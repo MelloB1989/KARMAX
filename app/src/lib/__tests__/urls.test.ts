@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 
 import {
-  isProtectedUrl,
+  isPrivateUrl,
   isTailnetUrl,
+  isTypedCodeUrl,
   normalizeBaseUrl,
   orderCandidates,
   orderPairedCandidates,
@@ -70,7 +71,9 @@ describe('parsePairLink', () => {
       pairId: PID,
       secret: SECRET,
       urls: ['http://100.64.0.7:9091', 'https://pc2.tailnet-example.ts.net', 'http://192.0.2.10:9091'],
+      privateOnly: true,
     });
+    expect(parsePairLink(`${link}&t=any`)).toMatchObject({ privateOnly: false });
   });
   test('reads a typed code', () => {
     expect(parsePairLink(' abc-def ghj ')).toEqual({ kind: 'code', code: 'ABCDEFGHJ', urls: [] });
@@ -80,12 +83,17 @@ describe('parsePairLink', () => {
     expect(parsePairLink('karmax://pair?code=ABCDEFGHJ')).toBeNull();
     expect(parsePairLink('')).toBeNull();
   });
-  test('typed codes go only to protected addresses', () => {
-    expect(isProtectedUrl('https://pc2.tailnet-example.ts.net')).toBe(true);
-    expect(isProtectedUrl('http://100.64.0.7:9091')).toBe(true);
-    expect(isProtectedUrl('http://localhost:9091')).toBe(true);
-    expect(isProtectedUrl('http://192.0.2.10:9091')).toBe(false);
-    expect(isProtectedUrl('http://karmax.local:9091')).toBe(false);
+  test('typed codes go only over https or to this device', () => {
+    expect(isTypedCodeUrl('https://pc2.tailnet-example.ts.net')).toBe(true);
+    expect(isTypedCodeUrl('http://localhost:9091')).toBe(true);
+    expect(isTypedCodeUrl('http://100.64.0.7:9091')).toBe(false);
+    expect(isTypedCodeUrl('http://pc2.tailnet-example.ts.net:9091')).toBe(false);
+    expect(isTypedCodeUrl('http://192.0.2.10:9091')).toBe(false);
+  });
+  test('private transport', () => {
+    expect(isPrivateUrl('http://100.64.0.7:9091')).toBe(true);
+    expect(isPrivateUrl('https://pc2.example.com')).toBe(true);
+    expect(isPrivateUrl('http://192.0.2.10:9091')).toBe(false);
   });
 });
 
@@ -98,8 +106,12 @@ describe('orderPairedCandidates', () => {
     'https://pc2.tailnet-example.ts.net',
     'http://localhost:9091',
   ];
-  test('https, then tailnet, then LAN; never mDNS or localhost', () => {
-    expect(orderPairedCandidates(paired)).toEqual([
+  test('private only by default: no LAN http', () => {
+    expect(orderPairedCandidates(paired)).toEqual(['https://pc2.tailnet-example.ts.net', 'http://100.64.0.7:9091']);
+    expect(orderPairedCandidates(paired, 'http://192.0.2.10:9091')[0]).toBe('https://pc2.tailnet-example.ts.net');
+  });
+  test('with LAN allowed: https, then tailnet, then LAN; never mDNS or localhost', () => {
+    expect(orderPairedCandidates(paired, null, false)).toEqual([
       'https://pc2.tailnet-example.ts.net',
       'http://100.64.0.7:9091',
       'http://192.0.2.10:9091',
@@ -110,9 +122,9 @@ describe('orderPairedCandidates', () => {
     expect(got.includes('http://pc2.tailnet-example.ts.net:9091')).toBe(false);
   });
   test('the last good URL goes first, unless a rule drops it', () => {
-    expect(orderPairedCandidates(paired, 'http://192.0.2.10:9091')[0]).toBe('http://192.0.2.10:9091');
-    expect(orderPairedCandidates(paired, 'http://karmax.local:9091')[0]).toBe('https://pc2.tailnet-example.ts.net');
-    expect(orderPairedCandidates(paired, 'http://pc2.tailnet-example.ts.net:9091')[0]).toBe(
+    expect(orderPairedCandidates(paired, 'http://192.0.2.10:9091', false)[0]).toBe('http://192.0.2.10:9091');
+    expect(orderPairedCandidates(paired, 'http://karmax.local:9091', false)[0]).toBe('https://pc2.tailnet-example.ts.net');
+    expect(orderPairedCandidates(paired, 'http://pc2.tailnet-example.ts.net:9091', false)[0]).toBe(
       'https://pc2.tailnet-example.ts.net',
     );
   });

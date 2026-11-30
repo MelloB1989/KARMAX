@@ -53,7 +53,7 @@ export async function resolveReachable<T>(
 // PairLink is what pairing starts from: the QR link (a pairing id and its
 // 256-bit secret, with the daemon's addresses), or a typed code.
 export type PairLink =
-  | { kind: 'link'; pairId: string; secret: string; urls: string[] }
+  | { kind: 'link'; pairId: string; secret: string; urls: string[]; privateOnly: boolean }
   | { kind: 'code'; code: string; urls: string[] };
 
 // parsePairLink reads what `karmax device pair` puts in its QR code —
@@ -81,17 +81,37 @@ export function parsePairLink(raw: string): PairLink | null {
   const pairId = params.get('p') ?? '';
   const secret = params.get('s') ?? '';
   if (!/^[0-9a-f]{32}$/.test(pairId) || !/^[A-Za-z0-9_-]{43,}$/.test(secret)) return null;
-  return { kind: 'link', pairId, secret, urls: splitUrls(params.get('urls') ?? '') };
+  // t=any only when the daemon allows LAN http; anything else is private.
+  const privateOnly = params.get('t') !== 'any';
+  return { kind: 'link', pairId, secret, urls: splitUrls(params.get('urls') ?? ''), privateOnly };
 }
 
-// isProtectedUrl: a URL a typed pairing code may go to — https (TLS), a
-// tailnet address or MagicDNS name (WireGuard), or this device itself.
-export function isProtectedUrl(u: string): boolean {
+// isTypedCodeUrl: where a typed pairing code may go — https only (the
+// certificate says who receives it), or this device itself. Not a tailnet
+// http address: the phone cannot tell that Tailscale is carrying it.
+export function isTypedCodeUrl(u: string): boolean {
   const n = normalizeBaseUrl(u);
   if (!n) return false;
-  if (n.startsWith('https://')) return true;
   const h = hostOf(n);
-  return isTailnetUrl(n) || h === 'localhost' || h.startsWith('127.');
+  return n.startsWith('https://') || h === 'localhost' || h.startsWith('127.');
+}
+
+// isPrivateUrl: a transport nobody on the phone's network can read — https,
+// or a tailnet address or MagicDNS name (WireGuard).
+export function isPrivateUrl(u: string): boolean {
+  const n = normalizeBaseUrl(u);
+  return !!n && (n.startsWith('https://') || isTailnetUrl(n));
+}
+
+// transportOf says in words what carries a connection, for the settings screen.
+export function transportOf(u: string | null): { label: string; private: boolean } {
+  if (!u) return { label: '—', private: false };
+  const n = normalizeBaseUrl(u);
+  const h = hostOf(n);
+  if (n.startsWith('https://')) return { label: 'https — encrypted', private: true };
+  if (isTailnetUrl(n)) return { label: 'tailnet — encrypted (WireGuard)', private: true };
+  if (h === 'localhost' || h.startsWith('127.')) return { label: 'this device', private: true };
+  return { label: 'LAN http — readable by anyone on this network', private: false };
 }
 
 // splitUrls reads the comma-joined list a pairing link carries.
@@ -131,8 +151,10 @@ function isLocalOnly(u: string): boolean {
 //    karmax.local on whatever network it happens to be on;
 //  - never http for a host that has an https URL: no falling back from
 //    https to http.
-export function orderPairedCandidates(urls: readonly string[], lastGood?: string | null): string[] {
-  const all = orderCandidates(urls).filter((u) => !isLocalOnly(u));
+//  - while the daemon requires private transport (privateOnly), only https
+//    and tailnet addresses.
+export function orderPairedCandidates(urls: readonly string[], lastGood?: string | null, privateOnly = true): string[] {
+  const all = orderCandidates(urls).filter((u) => !isLocalOnly(u) && (!privateOnly || isPrivateUrl(u)));
   const httpsHosts = new Set(all.filter((u) => u.startsWith('https://')).map(hostOf));
   const allowed = all.filter((u) => u.startsWith('https://') || !httpsHosts.has(hostOf(u)));
   const rank = (u: string) => (u.startsWith('https://') ? 0 : isTailnetUrl(u) ? 1 : 2);

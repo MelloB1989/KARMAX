@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { newNonce } from './random';
-import { decodeCred, signHeaders, verifyResponse } from './signing';
+import { decodeCred, signHeaders, verifyResponse, verifySignedStream } from './signing';
 
 // ---- Schemas (validate everything the daemon returns) ----
 
@@ -94,7 +94,19 @@ export async function apiFetch(url: string, init: RequestInit = {}): Promise<Res
     const res = await fetch(url, { ...init, method, headers: { ...headers, ...signed }, redirect: 'error' });
     refuseRedirect(res);
     const text = await res.text();
-    if (!verifyResponse(cred.key, nonce, res.status, text, res.headers.get('X-Karmax-Signature'))) {
+    const sigHeader = res.headers.get('X-Karmax-Signature');
+    if (sigHeader === 'lines') {
+      // A stream: every line is followed by its signature. Only the lines
+      // that verify, in order, are passed on; the first that does not ends
+      // the stream, and the answer says it was cut short.
+      if (res.headers.get('X-Karmax-Nonce') !== nonce) throw new ResponseUnverified(res.status);
+      const { lines, complete } = verifySignedStream(cred.key, nonce, text);
+      return new Response(lines.join('\n'), {
+        status: res.status,
+        headers: { 'Content-Type': 'application/x-ndjson', 'X-Karmax-Stream-Complete': String(complete) },
+      });
+    }
+    if (!verifyResponse(cred.key, nonce, res.status, text, sigHeader)) {
       throw new ResponseUnverified(res.status);
     }
     if (res.status === 409 && attempt === 0) {
@@ -543,6 +555,7 @@ const PairResponseSchema = z.object({
   device: DeviceSchema,
   urls: z.array(z.string()).default([]),
   chat: z.boolean().default(true),
+  private: z.boolean().default(true),
   server_nonce: z.string(),
   sealed_key: z.string().regex(/^[0-9a-f]{64}$/),
   mac: z.string(),
@@ -609,6 +622,7 @@ const DeviceMeSchema = z.object({
   device: DeviceSchema.optional(),
   urls: z.array(z.string()).default([]),
   chat: z.boolean().optional(),
+  private: z.boolean().default(true),
 });
 
 // fetchDeviceMe checks the token still works and refreshes the list of
@@ -642,4 +656,34 @@ export async function sendTestPing(baseUrl: string, token: string): Promise<numb
   });
   if (!res.ok) throw new ApiError(await errorDetail(res, 'Ping failed'), res.status);
   return ((await res.json()) as { devices?: number }).devices ?? 0;
+}
+
+// streamChat sends one chat turn on the streaming route and returns its
+// events — only those the daemon signed, in order (apiFetch). complete is
+// false when the stream was cut short or a line did not verify.
+export async function streamChat(
+  baseUrl: string,
+  token: string,
+  message: string,
+  conversationId?: string,
+): Promise<{ events: Record<string, unknown>[]; complete: boolean }> {
+  const res = await apiFetch(`${baseUrl}/api/chat/stream`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(conversationId ? { message, conversationId } : { message }),
+  });
+  if (!res.ok) throw new ApiError(await errorDetail(res, 'Chat failed'), res.status);
+  const text = await res.text();
+  const events = text
+    .split('\n')
+    .filter(Boolean)
+    .map((l) => {
+      try {
+        return JSON.parse(l) as Record<string, unknown>;
+      } catch {
+        return null;
+      }
+    })
+    .filter((e): e is Record<string, unknown> => e !== null);
+  return { events, complete: res.headers.get('X-Karmax-Stream-Complete') !== 'false' };
 }

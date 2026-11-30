@@ -5,13 +5,16 @@ import { create } from 'zustand';
 import { ApiError, fetchDeviceMe, fetchPairChallenge, pairWithCode, pairWithSecret, ping, ResponseUnverified } from '@/lib/api';
 import { newNonce } from '@/lib/random';
 import { decodeCred, encodeCred, pairKeyFromCode, pairKeyFromSecret, phoneProof, serverProof, unsealPairing } from '@/lib/signing';
-import { isProtectedUrl, orderCandidates, orderPairedCandidates, type PairLink } from '@/lib/urls';
+import { isPrivateUrl, isTypedCodeUrl, orderCandidates, orderPairedCandidates, type PairLink } from '@/lib/urls';
 
 const URL_KEY = 'karmax.baseUrl'; // the URL that last answered signed
 const URLS_KEY = 'karmax.urls'; // the daemon's addresses, as it told this phone in a signed answer
 const TOKEN_KEY = 'karmax.token'; // the device credential (kmxs:<id>:<key>), or 'open'
 const DEVICE_KEY = 'karmax.deviceName';
 const LAST_SYNC_KEY = 'karmax.lastSyncAt';
+// Whether the daemon requires private transport (tailnet or https), as it
+// last said in a signed answer. Unknown counts as yes.
+const PRIVATE_KEY = 'karmax.privateOnly';
 // Left behind by earlier builds; deleted on sight.
 const OLD_KEYS = ['karmax.deviceId', 'karmax.serverKey'];
 
@@ -48,6 +51,7 @@ type ConnectionState = {
   deviceName: string | null;
   agent: string | null;
   chat: boolean;
+  privateOnly: boolean;
   status: ConnStatus;
   lastError: string | null;
   lastSyncAt: string | null;
@@ -76,6 +80,7 @@ export const useConnection = create<ConnectionState>((set, get) => ({
   deviceName: null,
   agent: null,
   chat: true,
+  privateOnly: true,
   status: 'unknown',
   lastError: null,
   lastSyncAt: null,
@@ -89,12 +94,13 @@ export const useConnection = create<ConnectionState>((set, get) => ({
   hydrate: () => {
     if (get().hydrated) return Promise.resolve();
     hydrating ??= (async () => {
-      const [savedUrl, savedUrls, savedToken, deviceName, lastSyncAt] = await Promise.all([
+      const [savedUrl, savedUrls, savedToken, deviceName, lastSyncAt, savedPrivate] = await Promise.all([
         SecureStore.getItemAsync(URL_KEY),
         SecureStore.getItemAsync(URLS_KEY),
         SecureStore.getItemAsync(TOKEN_KEY),
         SecureStore.getItemAsync(DEVICE_KEY),
         SecureStore.getItemAsync(LAST_SYNC_KEY),
+        SecureStore.getItemAsync(PRIVATE_KEY),
       ]);
       await Promise.all(OLD_KEYS.map((k) => SecureStore.deleteItemAsync(k).catch(() => {})));
       let token = savedToken ?? '';
@@ -111,7 +117,16 @@ export const useConnection = create<ConnectionState>((set, get) => ({
       } catch {
         urls = [];
       }
-      set({ baseUrl: savedUrl ?? null, urls, token, deviceId: cred?.id ?? null, deviceName, lastSyncAt, hydrated: true });
+      set({
+        baseUrl: savedUrl ?? null,
+        urls,
+        token,
+        deviceId: cred?.id ?? null,
+        deviceName,
+        lastSyncAt,
+        privateOnly: savedPrivate !== '0',
+        hydrated: true,
+      });
     })();
     return hydrating;
   },
@@ -146,10 +161,11 @@ export const useConnection = create<ConnectionState>((set, get) => ({
       return false;
     }
 
-    for (const u of orderPairedCandidates(urls, baseUrl)) {
+    for (const u of orderPairedCandidates(urls, baseUrl, get().privateOnly)) {
       try {
         const me = await withTimeout(fetchDeviceMe(u, token), 4000);
-        set({ baseUrl: u, chat: me.chat ?? true, deviceName: me.device?.name ?? get().deviceName });
+        set({ baseUrl: u, chat: me.chat ?? true, privateOnly: me.private, deviceName: me.device?.name ?? get().deviceName });
+        await SecureStore.setItemAsync(PRIVATE_KEY, me.private ? '1' : '0', KEYCHAIN);
         await SecureStore.setItemAsync(URL_KEY, u, KEYCHAIN);
         if (me.urls.length) await saveUrls(set, me.urls);
         set({ status: 'connected' });
@@ -170,7 +186,12 @@ export const useConnection = create<ConnectionState>((set, get) => ({
         if (e instanceof ResponseUnverified) continue;
       }
     }
-    set({ status: 'error', lastError: 'no address answered as your KARMAX' });
+    set({
+      status: 'error',
+      lastError: get().privateOnly
+        ? 'no tailnet or https address answered as your KARMAX (is Tailscale on?)'
+        : 'no address answered as your KARMAX',
+    });
     return false;
   },
 
@@ -198,7 +219,8 @@ export const useConnection = create<ConnectionState>((set, get) => ({
     let used = '';
     if (link.kind === 'link') {
       const pairKey = pairKeyFromSecret(link.secret);
-      for (const u of orderCandidates(link.urls)) {
+      // While the daemon requires private transport, pair only over it.
+      for (const u of orderCandidates(link.urls).filter((x) => !link.privateOnly || isPrivateUrl(x))) {
         const ch = await fetchPairChallenge(u, link.pairId, nonce);
         if (!ch || ch.proof !== serverProof(pairKey, link.pairId, nonce, ch.server_nonce)) continue;
         try {
@@ -206,7 +228,7 @@ export const useConnection = create<ConnectionState>((set, get) => ({
             p: link.pairId,
             nonce,
             server_nonce: ch.server_nonce,
-            proof: phoneProof(pairKey, link.pairId, nonce, ch.server_nonce),
+            proof: phoneProof(pairKey, link.pairId, nonce, ch.server_nonce, deviceName, Platform.OS),
             name: deviceName,
             platform: Platform.OS,
           });
@@ -219,9 +241,9 @@ export const useConnection = create<ConnectionState>((set, get) => ({
       }
       if (!cred) fail('No address proved it holds this pairing (expired, already used, or not your KARMAX).');
     } else {
-      const targets = orderCandidates(link.urls).filter(isProtectedUrl);
+      const targets = orderCandidates(link.urls).filter(isTypedCodeUrl);
       if (!targets.length) {
-        fail('A typed code goes only to a tailnet or https address (or scan the QR code). Add the address.');
+        fail('A typed code goes only to an https address (or scan the QR code). Add the address.');
       }
       const pairKey = pairKeyFromCode(link.code);
       for (const u of targets) {
@@ -243,7 +265,15 @@ export const useConnection = create<ConnectionState>((set, get) => ({
       SecureStore.setItemAsync(TOKEN_KEY, token, KEYCHAIN),
       SecureStore.setItemAsync(URL_KEY, used, KEYCHAIN),
     ]);
-    set({ token, deviceId: cred!.id, baseUrl: used, chat: answer!.chat, deviceName: answer!.device.name ?? deviceName });
+    set({
+      token,
+      deviceId: cred!.id,
+      baseUrl: used,
+      chat: answer!.chat,
+      privateOnly: answer!.private,
+      deviceName: answer!.device.name ?? deviceName,
+    });
+    await SecureStore.setItemAsync(PRIVATE_KEY, answer!.private ? '1' : '0', KEYCHAIN);
     await SecureStore.setItemAsync(DEVICE_KEY, get().deviceName ?? deviceName, KEYCHAIN);
     await saveUrls(set, [used, ...answer!.urls]);
     await get().detect();
@@ -262,7 +292,7 @@ export const useConnection = create<ConnectionState>((set, get) => ({
     for (const hook of unpairHooks) {
       await hook().catch(() => {});
     }
-    await Promise.all([TOKEN_KEY, DEVICE_KEY, URLS_KEY, URL_KEY].map((k) => SecureStore.deleteItemAsync(k)));
+    await Promise.all([TOKEN_KEY, DEVICE_KEY, URLS_KEY, URL_KEY, PRIVATE_KEY].map((k) => SecureStore.deleteItemAsync(k)));
     set({
       token: '',
       deviceId: null,

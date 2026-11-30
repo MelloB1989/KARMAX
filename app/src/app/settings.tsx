@@ -16,7 +16,7 @@ import {
 } from '@/lib/location';
 import { usePushState } from '@/lib/notifications';
 import { useSpeech } from '@/lib/speech';
-import { isProtectedUrl, orderCandidates, parsePairLink, type PairLink } from '@/lib/urls';
+import { isTypedCodeUrl, orderCandidates, parsePairLink, transportOf, type PairLink } from '@/lib/urls';
 import { Pressable, ScrollView, Text, View } from '@/tw';
 import { useConnection, type ConnStatus } from '@/stores/connection';
 
@@ -212,6 +212,7 @@ export default function ConfigScreen() {
     lastSyncAt,
     lastError,
     chat,
+    privateOnly,
     pendingPair,
     dismissPair,
     pair,
@@ -238,7 +239,7 @@ export default function ConfigScreen() {
     pendingPair ?? (typed ? { ...typed, urls: [...typed.urls, ...(urlInput.trim() ? [urlInput.trim()] : [])] } : null);
   const candidateHosts = candidate
     ? candidate.kind === 'code'
-      ? orderCandidates(candidate.urls).filter(isProtectedUrl)
+      ? orderCandidates(candidate.urls).filter(isTypedCodeUrl)
       : orderCandidates(candidate.urls)
     : [];
 
@@ -283,8 +284,22 @@ export default function ConfigScreen() {
             {agent ? <Text className="font-mono text-xs text-km-muted">{`· ${agent}`}</Text> : null}
           </View>
           <Row label="via" value={baseUrl ?? '—'} />
+          {baseUrl ? (
+            <Row
+              label="transport"
+              value={transportOf(baseUrl).label}
+              color={transportOf(baseUrl).private ? KM.green : KM.red}
+            />
+          ) : null}
           <Row label="this phone" value={paired ? (deviceName ?? 'paired') : token === 'open' ? 'open daemon (no auth)' : 'not paired'} />
           <Row label="last sync" value={ago(lastSyncAt)} />
+          {paired ? (
+            <Row
+              label="daemon"
+              value={privateOnly ? 'answers only over the tailnet or https' : 'also answers over LAN http (readable on the network)'}
+              color={privateOnly ? KM.green : KM.amber}
+            />
+          ) : null}
           {lastError ? <Row label="problem" value={lastError} color={KM.red} /> : null}
         </View>
         <Button label="reconnect" onPress={() => void detect()} />
@@ -320,10 +335,10 @@ export default function ConfigScreen() {
               <>
                 <Field label="pairing code or link" value={pairInput} onChangeText={setPairInput} placeholder="ABC-DEF-GHJ" />
                 <Field
-                  label="address (for a typed code: tailnet or https)"
+                  label="address (for a typed code: https)"
                   value={urlInput}
                   onChangeText={setUrlInput}
-                  placeholder="http://100.x.y.z:9091 or https://<host>.ts.net"
+                  placeholder="https://<host>.<tailnet>.ts.net"
                 />
               </>
             ) : null}
@@ -332,8 +347,8 @@ export default function ConfigScreen() {
                 <Text className="font-mono text-[12px] text-km-text">Pair this phone with the KARMAX at:</Text>
                 {candidate.kind === 'code' && candidateHosts.length === 0 ? (
                   <Text className="font-mono text-[11px] leading-4 text-km-red">
-                    A typed code goes only to a tailnet (100.x / .ts.net) or https address. Add one above, or scan
-                    the QR code instead.
+                    A typed code goes only to an https address (tailscale serve). Add one above, or scan the QR
+                    code instead.
                   </Text>
                 ) : null}
                 {candidateHosts.map((h) => (

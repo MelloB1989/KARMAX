@@ -14,6 +14,7 @@ import {
   signHeaders,
   unsealPairing,
   verifyResponse,
+  verifySignedStream,
 } from '../signing';
 import { hmacSha256, fromHex, toHex, utf8 } from '../hmac';
 
@@ -28,12 +29,12 @@ const BODY = '{"points":[{"lat":12.9,"lon":77.6}]}';
 const V = {
   pairKey: '2c4580586d9cf21dc4222d31dee8d845a7ed9bd9bf8a0937391bc96cb1a2c25a',
   serverProof: '46d24a945e6a3ba4b7b9db6e87b20262cd91a40b0554f27bdbfb75d65e45e03d',
-  phoneProof: '8fb87de9cbf52e8665c642f53b2f4460e2b33c14c79a23df243f6670534f6c77',
+  phoneProof: '19cefd57eeac8c8de44081ba6a7e0295b7bd02ed5ea27e1c88c7b4e6063ba119',
   request: 'd3db35713761f73a61df4c434517648e43160ee3ae36eaf760ec91c9c8beede3',
   response: '670a017e9eef633938391101e8248411d5e8602608adc5cc0045ad2c7413eaab',
   line: 'fff23c64c64aa142630f7240715e31ef2f76f577b6258a5974d21c574cbfeacd',
   sealed: 'f1c7be966c844f13d81796dc80804ab64c645d3e97709db3ccddd38ffc8e704a',
-  mac: 'f4cb3e68431c59a7c81a8678bd43668aeeec0726ed3bc641ee79914ef2170083',
+  mac: '45053eda5fde91fd36c1cc0cd50db49060727d0e10946d55877b7c329ef50516',
   codeKey: 'a79f6c78bd6996b2f806d2e9ba7ad557a75d6daf28c1988d758cfa13c85e8a68',
 };
 
@@ -48,13 +49,15 @@ describe('matches the daemon', () => {
     expect(pairKeyFromSecret(SECRET)).toBe(V.pairKey);
     expect(pairKeyFromCode('ABC-def-GHJ')).toBe(V.codeKey);
     expect(serverProof(V.pairKey, PAIR_ID, NONCE, SERVER_NONCE)).toBe(V.serverProof);
-    expect(phoneProof(V.pairKey, PAIR_ID, NONCE, SERVER_NONCE)).toBe(V.phoneProof);
+    expect(phoneProof(V.pairKey, PAIR_ID, NONCE, SERVER_NONCE, 'iPhone', 'ios')).toBe(V.phoneProof);
+    expect(phoneProof(V.pairKey, PAIR_ID, NONCE, SERVER_NONCE, 'renamed', 'ios')).not.toBe(V.phoneProof);
   });
   test('unseals the device key and checks the answer', () => {
     const answer = {
       device: { id: DEVICE },
       urls: ['http://100.64.0.7:9091', 'http://192.0.2.10:9091'],
       chat: true,
+      private: true,
       server_nonce: SERVER_NONCE,
       sealed_key: V.sealed,
       mac: V.mac,
@@ -90,5 +93,23 @@ describe('requests', () => {
     expect(decodeCred(encodeCred(c))).toEqual(c);
     expect(decodeCred('kmxd_old_bearer')).toBeNull();
     expect(decodeCred('open')).toBeNull();
+  });
+});
+
+describe('verifySignedStream', () => {
+  const lines = ['{"kind":"conversation","id":"c"}', '{"kind":"message","text":"hi"}', '{"kind":"done"}'];
+  const signed = (ls: string[]) =>
+    ls.map((l, i) => `${l}\n${JSON.stringify({ kind: 'sig', seq: i, sig: lineSignature(KEY, NONCE, i, l) })}`).join('\n') + '\n';
+  test('accepts a fully signed stream', () => {
+    expect(verifySignedStream(KEY, NONCE, signed(lines))).toEqual({ lines, complete: true });
+  });
+  test('stops at an injected, reordered or unsigned line', () => {
+    const good = signed(lines).split('\n');
+    const injected = [...good.slice(0, 2), '{"kind":"message","text":"forged"}', ...good.slice(2)].join('\n');
+    expect(verifySignedStream(KEY, NONCE, injected)).toEqual({ lines: [lines[0]], complete: false });
+    const swapped = [good[2], good[3], good[0], good[1]].join('\n');
+    expect(verifySignedStream(KEY, NONCE, swapped).lines).toHaveLength(0);
+    expect(verifySignedStream(KEY, NONCE, `${lines[0]}\n`).complete).toBe(false);
+    expect(verifySignedStream(KEY, 'f'.repeat(64), signed(lines)).lines).toHaveLength(0);
   });
 });

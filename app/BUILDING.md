@@ -79,17 +79,25 @@ moves that.
   key sealed under it, so this works over any network. Show it only to your
   phone.
 - **Or type the code** in **config → pair this phone**, with the daemon's
-  tailnet or https address. A typed code is accepted only over the tailnet,
-  https (`tailscale serve`) or on the daemon's own machine — never over
-  plain LAN http — because a short code is guessable from a recorded
-  exchange.
+  https address (`tailscale serve`, below). A typed code is accepted only
+  over https or on the daemon's own machine: it carries no proof of who
+  receives it, so only a certificate can say. Over http — even to a tailnet
+  address — scan the QR code instead.
 
 A link does nothing while the phone is already paired.
 
 After pairing the phone holds a device key, not a token: it signs every
 request (method, path, body, time, a fresh nonce) and believes only answers
-the daemon signed (`internal/api/identity.go`). There is nothing on the wire
-that can be replayed or reused.
+the daemon signed (`internal/api/identity.go`). The daemon refuses a request
+whose nonce it has seen in the last two minutes, or that was stamped before
+the daemon last started, so a captured request cannot be replayed — the one
+gap is two daemon processes serving the same database at once.
+
+By default (`api.device.require_private_transport: true`) the daemon answers
+a paired phone, and pairs one, only over the tailnet, https or on its own
+machine, and the phone only tries those addresses. The config screen says
+which transport is in use; "LAN http" in red means the operator turned the
+setting off.
 
 **What a paired phone can do.** It never reaches the tool or configuration
 routes. But a phone that may chat (`api.device.chat`, on by default) talks to
@@ -122,24 +130,30 @@ and deletes its queued points.
 
 ## 4. Reaching the daemon away from home
 
-A paired phone tries, in order: the address that last proved itself, then
-https URLs (`api.device.urls`), then the tailnet address and MagicDNS name,
-then the daemon's LAN addresses. It never looks for `karmax.local` once
-paired, and never falls back from an https URL to http for the same host.
+A paired phone tries, in order: the address that last answered signed, then
+https URLs (`api.device.urls`), then the tailnet address and MagicDNS name —
+and the daemon's LAN addresses only if `require_private_transport` is off.
+It never looks for `karmax.local` once paired, and never falls back from an
+https URL to http for the same host.
 Away from home it needs Tailscale on the phone, logged in to the same
 tailnet. Nothing is opened to the internet.
 
-**What someone on the same network can and cannot do.** Over plain http on a
-LAN they can read what the phone and the daemon say (chat text, location,
-contact names, approvals travel unencrypted) and can drop or delay it. They
-cannot: pair a phone of their own (the QR secret never crosses the wire, a
-typed code is refused on the LAN); impersonate the daemon to the phone or
-the phone to the daemon (every request and answer is signed with a key that
-never crosses the wire after pairing); replay or alter a request (a fresh
-nonce, a two-minute window, the body in the signature); make the phone
-unpair (only a signed 401 does that); or lock you out of pairing (limits are
-per address). On the tailnet (WireGuard) or over https they cannot read it
-either, so prefer those away from home and on networks you do not control.
+**What someone on the same network can and cannot do.** With the default
+(private transport) the phone sends nothing over plain LAN http, so they
+see only that it talks to a tailnet or https address. They can block that.
+If the operator allows LAN http, they can also read what the phone and the
+daemon say there (chat text, approvals, location, contact names) and drop or
+delay it. In either case they cannot: pair a phone of their own; recover the
+device key from a pairing over the tailnet or https; sign as the phone or
+the daemon (only the phone's keychain and the daemon's
+`device-identity.key` hold the key — protect that file); alter a request or
+an answer; replay a request (see above); make the phone unpair (only a
+signed 401 does that); or lock you out of pairing (limits are per address).
+
+Pairing is not forward-secret: anyone who has the QR code's secret and
+recorded the pairing exchange can recover that phone's key. Show the QR
+code only to your phone; over the tailnet or https nothing is recorded in
+the clear. The daemon erases a pairing's secrets once it is used or expired.
 
 For HTTPS on the tailnet, front the daemon with Tailscale's own certificate
 and list that URL first:

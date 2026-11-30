@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
-import { ApiError, ResponseUnverified, apiFetch, setNonceSourceForTests } from '../api';
-import { encodeCred, requestToSign, responseSignature } from '../signing';
+import { ApiError, ResponseUnverified, apiFetch, setNonceSourceForTests, streamChat } from '../api';
+import { encodeCred, lineSignature, requestToSign, responseSignature } from '../signing';
 import { fromHex, hmacSha256, toHex, utf8 } from '../hmac';
 
 const KEY = '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f';
@@ -112,5 +112,26 @@ describe('apiFetch', () => {
     );
     expect(times).toHaveLength(2);
     expect(Math.abs(times[1] - serverTime)).toBeLessThanOrEqual(2);
+  });
+});
+
+describe('streamChat', () => {
+  test('passes on only the signed lines, and says when a stream was forged', async () => {
+    const lines = ['{"kind":"message","text":"hi"}', '{"kind":"done"}'];
+    await withFetch(
+      (req) => {
+        const nonce = req.headers['X-Karmax-Nonce'];
+        const body =
+          `${lines[0]}\n${JSON.stringify({ kind: 'sig', seq: 0, sig: lineSignature(KEY, nonce, 0, lines[0]) })}\n` +
+          '{"kind":"message","text":"injected"}\n' +
+          `${lines[1]}\n${JSON.stringify({ kind: 'sig', seq: 1, sig: lineSignature(KEY, nonce, 1, lines[1]) })}\n`;
+        return new Response(body, { status: 200, headers: { 'X-Karmax-Signature': 'lines', 'X-Karmax-Nonce': nonce } });
+      },
+      async () => {
+        const { events, complete } = await streamChat('http://h:1', CRED, 'hi');
+        expect(events).toEqual([{ kind: 'message', text: 'hi' }]);
+        expect(complete).toBe(false);
+      },
+    );
   });
 });

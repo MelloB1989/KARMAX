@@ -94,14 +94,24 @@ export function serverProof(pairKey: string, pairId: string, nonce: string, serv
   return hmacTextKey(pairKey, `karmax-pair|v2|S\n${pairId}\n${nonce}\n${serverNonce}`);
 }
 
-export function phoneProof(pairKey: string, pairId: string, nonce: string, serverNonce: string): string {
-  return hmacTextKey(pairKey, `karmax-pair|v2|P\n${pairId}\n${nonce}\n${serverNonce}`);
+// phoneProof covers the name and platform the phone pairs under, so nobody
+// relaying the pairing can rename the device.
+export function phoneProof(
+  pairKey: string,
+  pairId: string,
+  nonce: string,
+  serverNonce: string,
+  name: string,
+  platform: string,
+): string {
+  return hmacTextKey(pairKey, `karmax-pair|v2|P\n${pairId}\n${nonce}\n${serverNonce}\n${name}\n${platform}`);
 }
 
 export type PairAnswer = {
   device: { id: string };
   urls: string[];
   chat: boolean;
+  private: boolean;
   server_nonce: string;
   sealed_key: string;
   mac: string;
@@ -113,7 +123,7 @@ export type PairAnswer = {
 export function unsealPairing(pairKey: string, pairId: string, nonce: string, a: PairAnswer): DeviceCred {
   const mac = hmacTextKey(
     pairKey,
-    `karmax-pair|v2|R\n${pairId}\n${nonce}\n${a.server_nonce}\n${a.device.id}\n${a.sealed_key}\n${a.urls.join(',')}\n${a.chat}`,
+    `karmax-pair|v2|R\n${pairId}\n${nonce}\n${a.server_nonce}\n${a.device.id}\n${a.sealed_key}\n${a.urls.join(',')}\n${a.chat}\n${a.private}`,
   );
   if (!equalHex(mac, (a.mac ?? '').toLowerCase())) throw new Error('the pairing answer did not verify');
   const pad = hmacSha256(utf8(pairKey), utf8(`karmax-pair|v2|K\n${pairId}\n${nonce}\n${a.server_nonce}`));
@@ -122,4 +132,37 @@ export function unsealPairing(pairKey: string, pairId: string, nonce: string, a:
   const key = new Uint8Array(32);
   for (let i = 0; i < 32; i++) key[i] = sealed[i] ^ pad[i];
   return { id: a.device.id, key: toHex(key) };
+}
+
+// verifySignedStream reads a line-signed stream (the daemon signs each line of
+// a stream answer and follows it with {"kind":"sig","seq":n,"sig":…}). It
+// returns the lines that verified, in order, and stops at the first line
+// that is unsigned, out of order or forged: whatever follows is not the
+// daemon's. complete is true when every line verified.
+export function verifySignedStream(keyHex: string, nonce: string, text: string): { lines: string[]; complete: boolean } {
+  const raw = text.split('\n').filter((l) => l.length > 0);
+  const out: string[] = [];
+  let seq = 0;
+  for (let i = 0; i < raw.length; i += 2) {
+    const line = raw[i];
+    const sigLine = raw[i + 1];
+    if (sigLine === undefined) return { lines: out, complete: false };
+    let sig: { kind?: unknown; seq?: unknown; sig?: unknown };
+    try {
+      sig = JSON.parse(sigLine) as typeof sig;
+    } catch {
+      return { lines: out, complete: false };
+    }
+    if (
+      sig.kind !== 'sig' ||
+      sig.seq !== seq ||
+      typeof sig.sig !== 'string' ||
+      !equalHex(sig.sig.toLowerCase(), lineSignature(keyHex, nonce, seq, line))
+    ) {
+      return { lines: out, complete: false };
+    }
+    out.push(line);
+    seq++;
+  }
+  return { lines: out, complete: true };
 }
