@@ -238,6 +238,47 @@ loops:
 #     orchestrator:
 #       skills: [fleet]           # a kind's own list replaces the default; [] for none
 #     # inherit_user_config: true # a kind that needs your whole Claude Code config
+#   # CPU and memory caps for every session KARMAX starts (systemd units),
+#   # through a transient systemd scope. Where none can be made, sessions run
+#   # unlimited and the daemon logs a warning.
+#   limits:
+#     cpu_quota: "200%"           # two cores' worth
+#     memory_max: "4G"
+
+# The machines KARMAX may use. Every turn is told each one's state in a line,
+# and every session KARMAX starts is told the rule: heavy work (builds, test
+# suites, renders, training) goes to a build host that is up, else a temporary
+# cloud instance — never to this host. Hosts are reached over ssh with a key
+# (batch mode: never a password, and an unknown host key counts as down). A
+# host that is off is shown down; it is never an error or a page.
+resources:
+  hosts:
+    - name: home-box
+      role: self                  # this machine; probed in place, no ssh
+      notes: runs KARMAX; small, keep it light
+    - name: builder
+      ssh: ops@builder.example.com
+      role: build                 # self · build · fleet · spare
+      notes: 32 cores, Docker; the place for builds and test suites
+    - name: fleet-1
+      ssh: ops@192.0.2.20
+      role: fleet
+      notes: runs the coding agents
+    - name: old-laptop
+      ssh: spare-laptop           # an alias from ~/.ssh/config works too
+      role: spare
+      notes: often asleep
+  every: 5m                       # how often each host is probed
+  timeout: 10s                    # one probe's limit
+  # One directory per secret group KARMAX can grant. Only the names are read.
+  secrets_dir: ~/.karmax/secrets
+  digest_loop: tech-news          # whose latest output is "what is going on"
+  # Warns once a day, through the sources path, before this machine's disk
+  # fills, naming the largest directories to clean.
+  host_watch:
+    every: 15m
+    min_free_percent: 10          # low below 10% or 20 GB free,
+    min_free_gb: 20               # whichever is the larger amount
 
 # System One. Every event is screened by a cheap, fast probability model before
 # the expensive brain looks at it: one call answers what to do with it, how

@@ -25,6 +25,8 @@ type KarmaxConfig struct {
 	// Policy is how KARMAX acts for the operator and when it reaches them:
 	// act then report, the hard floor, and what reaches their WhatsApp.
 	Policy policy.Config `yaml:"policy"`
+	// Resources are the machines KARMAX may use, and the watch on its own.
+	Resources ResourcesConfig `yaml:"resources"`
 	// Which services this install manages. Omitted means every one compiled
 	// in, so an upgrade never switches somebody's integrations off.
 	Connectors   RegistryConfig `yaml:"connectors"`
@@ -67,6 +69,9 @@ type HarnessConfig struct {
 	WorkdirRoot string `yaml:"workdir_root"`
 	// Kinds are the per-use-case policies, keyed by kind name.
 	Kinds map[string]HarnessKindConfig `yaml:"kinds"`
+	// Limits caps the CPU and memory of every session KARMAX starts, so a
+	// session's build cannot starve the host KARMAX runs on.
+	Limits HarnessLimits `yaml:"limits"`
 	// MCPServers, when set, are the only MCP servers a session runs, each in
 	// Claude Code's own shape (type, command, args, env). Unset, a session
 	// also starts every server in the operator's own Claude config and its
@@ -331,4 +336,58 @@ type AgentTriggersConfig struct {
 type ScheduleTriggerConfig struct {
 	Cron    string         `yaml:"cron"`
 	Payload map[string]any `yaml:"payload"`
+}
+
+// ResourcesConfig is what KARMAX knows about the machines it may use: its own
+// host, where heavy work goes, and the rest. Each host is probed on a
+// schedule; one that is off is reported down, never as a fault.
+type ResourcesConfig struct {
+	// Hosts are the machines, each reached over ssh with a key. A host with
+	// the self role is this machine; when none is listed one is assumed.
+	Hosts []ResourceHostConfig `yaml:"hosts"`
+	// Every is how often the hosts are probed (default 5m); Timeout bounds
+	// one probe (default 10s).
+	Every   string `yaml:"every"`
+	Timeout string `yaml:"timeout"`
+	// SecretsDir holds one directory per secret group KARMAX can grant. Only
+	// the directory names are ever read, never a file in them.
+	SecretsDir string `yaml:"secrets_dir"`
+	// DigestLoop is the loop whose latest output is the day's news in every
+	// turn's context (default tech-news).
+	DigestLoop string `yaml:"digest_loop"`
+	// HostWatch watches this machine's disk.
+	HostWatch HostWatchConfig `yaml:"host_watch"`
+}
+
+// ResourceHostConfig is one machine.
+type ResourceHostConfig struct {
+	Name string `yaml:"name"`
+	// SSH is an ssh destination ("user@host" or an alias from ~/.ssh/config).
+	// Key authentication only: there is no field for a password, and a
+	// destination carrying one is refused.
+	SSH string `yaml:"ssh"`
+	// Role is self, build, fleet or spare.
+	Role  string `yaml:"role"`
+	Notes string `yaml:"notes"`
+}
+
+// HostWatchConfig warns, at most once a day, before this machine's disk
+// fills.
+type HostWatchConfig struct {
+	Off bool `yaml:"off"`
+	// Every is how often the disk is read (default 15m).
+	Every string `yaml:"every"`
+	// The disk is low below MinFreePercent or MinFreeGB free, whichever is
+	// the larger amount (defaults 10 and 20).
+	MinFreePercent float64 `yaml:"min_free_percent"`
+	MinFreeGB      float64 `yaml:"min_free_gb"`
+}
+
+// HarnessLimits caps each harness session's CPU and memory, with systemd's
+// units: cpu_quota "200%" is two cores, memory_max "4G". Applied through a
+// transient systemd scope; where none can be made, sessions run unlimited
+// and the daemon logs a warning.
+type HarnessLimits struct {
+	CPUQuota  string `yaml:"cpu_quota"`
+	MemoryMax string `yaml:"memory_max"`
 }

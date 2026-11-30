@@ -749,6 +749,9 @@ func (k *loopKit) Remember(fact string) error {
 	if k.mem == nil {
 		return fmt.Errorf("memory unavailable")
 	}
+	// The latest, where a turn can read it without a search (a daily digest's
+	// "what is going on"; resourceshost.go).
+	k.rt.keepLatest(k.loopName, fact)
 	// Within a run, the line waits for the run's one write: see looplog.go.
 	if k.rt != nil {
 		if held, err := k.rt.logLine(k.loopName, fact); held {

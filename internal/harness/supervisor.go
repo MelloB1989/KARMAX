@@ -133,6 +133,15 @@ type Config struct {
 	// --settings — what a session would otherwise have taken from the
 	// operator's own settings, such as effortLevel.
 	Settings map[string]any
+	// Guard is appended to every session's system prompt: the standing rules
+	// for a session KARMAX starts, such as where heavy work may run. Fixed
+	// text — a change respawns live sessions on their next turn.
+	Guard string
+	// Limits caps each session's CPU and memory. Empty runs them unlimited.
+	Limits Limits
+	// ScopeCheck says whether Limits can be applied here. Nil tries
+	// systemd-run once, when the supervisor is made.
+	ScopeCheck ScopeCheck
 	// OnBackgroundTurn hears every turn a session ran that no caller is
 	// waiting for and none claimed — a message from another session arriving
 	// while it was idle starts one; the rest of a turn whose caller gave up
@@ -157,6 +166,10 @@ type Supervisor struct {
 	// session at once (ReviveResident and a message, at daemon start) would
 	// otherwise spawn two processes on one transcript and lose track of one.
 	opening sync.Map // key → *sync.Mutex
+
+	// limit is the argv prefix that holds a session to Config.Limits; nil
+	// when there are none or they cannot be applied here.
+	limit []string
 }
 
 func (s *Supervisor) keyLock(key string) *sync.Mutex {
@@ -177,10 +190,24 @@ func New(cfg Config, st Store, br *Breaker, log Logger, audit func(string, ToolC
 	if cfg.Binary == "" {
 		cfg.Binary = "claude"
 	}
-	return &Supervisor{
+	s := &Supervisor{
 		cfg: cfg, store: st, breaker: br, log: log, audit: audit,
 		live: map[string]*Session{},
 	}
+	prefix, err := limitPrefix(cfg.Limits, cfg.ScopeCheck)
+	switch {
+	case err != nil:
+		if log != nil {
+			log.Warn("harness: session CPU/memory limits are set but cannot be applied here; sessions run unlimited",
+				"cpu_quota", cfg.Limits.CPUQuota, "memory_max", cfg.Limits.MemoryMax, "err", err.Error())
+		}
+	case prefix != nil:
+		s.limit = prefix
+		if log != nil {
+			log.Info("harness: sessions run under limits", "cpu_quota", cfg.Limits.CPUQuota, "memory_max", cfg.Limits.MemoryMax)
+		}
+	}
+	return s
 }
 
 // ErrBreakerOpen is returned when quota policy forbids a harness call, so the
@@ -383,6 +410,7 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 		wantModel = requested
 	}
 	wantEffort := strings.TrimSpace(opt.Effort)
+	opt.SystemPrompt = withGuard(opt.SystemPrompt, s.cfg.Guard)
 
 	// A live process is reused whatever model it was started on. Killing a warm
 	// session to change tier would pay ~12.7k tokens of cold start to save a
@@ -452,7 +480,7 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 	sess := &Session{Key: key, Kind: kind, ID: id, Model: wantModel, Pinned: requested != "",
 		Effort: wantEffort, Thinking: opt.Thinking, MCPConfig: opt.MCPConfig, SystemPrompt: opt.SystemPrompt,
 		Name: pol.Name, Launch: pol.Launch, InheritMCP: pol.InheritMCP,
-		OnlyMCPConfig: s.cfg.OnlyMCPConfig}
+		OnlyMCPConfig: s.cfg.OnlyMCPConfig, Limit: s.limit}
 	s.customise(sess, pol)
 	sess.onBackground = func(t Turn, claim func(Turn)) { s.background(key, kind, t, claim) }
 

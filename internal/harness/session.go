@@ -58,9 +58,12 @@ type Session struct {
 	// Claude Code config loads. Settings, PluginDirs and SkillsDir are what
 	// the session gets instead (customise), all fixed at spawn.
 	InheritUserConfig bool
-	Settings          string // --settings JSON, "" for none
-	PluginDirs        []string
-	SkillsDir         string // --add-dir holding .claude/skills
+	// Limit is the argv prefix that holds the process to the supervisor's
+	// CPU and memory limits, outside Launch; nil runs it unlimited.
+	Limit      []string
+	Settings   string // --settings JSON, "" for none
+	PluginDirs []string
+	SkillsDir  string // --add-dir holding .claude/skills
 
 	cmd    *exec.Cmd
 	stdin  *bufio.Writer
@@ -228,6 +231,7 @@ func spawn(ctx context.Context, bin string, s *Session, workdir string, resume b
 	}
 
 	name, argv := launchArgv(s.Launch, workdir, bin, args)
+	name, argv = wrapArgv(s.Limit, name, argv)
 	cmd := exec.Command(name, argv...)
 	cmd.Dir = workdir
 	cmd.Env = env

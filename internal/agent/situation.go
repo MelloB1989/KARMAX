@@ -1,0 +1,277 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/MelloB1989/karmax/internal/tools"
+)
+
+// Situation is what the agent is told, every turn, about itself and the world
+// around it: the machines it runs on and may use, what it has installed, the
+// day's news, and where the operator is. The runtime supplies it; each part
+// may be nil, and a nil part's block is simply absent.
+type Situation struct {
+	Self        func() SelfFacts
+	News        func() (Digest, bool)
+	Whereabouts LocationSource
+}
+
+// SelfFacts are the facts the self block is made of, gathered by the runtime.
+type SelfFacts struct {
+	// Host is this machine's state in a few words ("up, 4 cores, …").
+	Host string
+	// Resources are the other hosts, one line each, already formatted.
+	Resources []string
+	// Loops are the names of the loops switched on.
+	Loops []string
+	// SecretGroups are the names of the secret groups KARMAX can grant.
+	SecretGroups []string
+	// Rule is the standing rule for heavy work.
+	Rule string
+}
+
+// Digest is the freshest news digest a loop produced.
+type Digest struct {
+	Source string // the loop that wrote it
+	Text   string
+	At     time.Time
+}
+
+// Location is where one of the operator's devices last said it was. It
+// mirrors the store's record so the agent does not depend on how it is kept.
+type Location struct {
+	Lat, Lon, AccuracyM float64
+	Label               string
+	At                  time.Time
+	Device              string
+}
+
+// LocationSource is the one thing the agent needs from wherever phone
+// locations are kept.
+type LocationSource interface {
+	LatestLocation(ctx context.Context) (Location, bool, error)
+}
+
+// LocationFunc adapts a function to LocationSource.
+type LocationFunc func(ctx context.Context) (Location, bool, error)
+
+func (f LocationFunc) LatestLocation(ctx context.Context) (Location, bool, error) { return f(ctx) }
+
+// Caps on the blocks, in characters.
+const (
+	selfBlockCap  = 1200
+	newsTextCap   = 600
+	newsMaxAge    = 48 * time.Hour
+	whereaboutAge = 12 * time.Hour
+)
+
+// SetSituation gives the agent its situation.
+func (a *Agent) SetSituation(s Situation) {
+	a.mu.Lock()
+	a.situation = s
+	a.mu.Unlock()
+}
+
+func (a *Agent) currentSituation() Situation {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.situation
+}
+
+// buildSelfContext is the self block: what KARMAX is and who it works for,
+// this host, the other hosts, what it has installed, the secrets it can
+// grant, and where heavy work goes. Kept under selfBlockCap: what is cut
+// first is the tail of the host list and the loop names, never the rule.
+func (a *Agent) buildSelfContext() string {
+	sit := a.currentSituation()
+	if sit.Self == nil {
+		return ""
+	}
+	f := sit.Self()
+	a.mu.RLock()
+	nTools := len(a.allTools)
+	who := a.who
+	a.mu.RUnlock()
+	operator := strings.TrimSpace(who.Name())
+	if operator == "" {
+		operator = "your operator"
+	}
+	return formatSelf(f, operator, nTools)
+}
+
+func formatSelf(f SelfFacts, operator string, nTools int) string {
+	head := "## You: KARMAX\n\nYou are KARMAX, " + operator + "'s always-on assistant: a daemon on this host that holds memory, " +
+		"watches events and acts through tools, loops and coding sessions.\n"
+	if f.Host != "" {
+		head += "This host (self): " + f.Host + ".\n"
+	}
+	tail := fmt.Sprintf("Tools: %d (`karmax tool list`).", nTools)
+	if f.Rule != "" {
+		tail += "\nRule: " + f.Rule
+	}
+	tail += "\n\n"
+
+	budget := selfBlockCap - len(head) - len(tail)
+	var mid strings.Builder
+	add := func(s string) bool {
+		if len(s) > budget {
+			return false
+		}
+		mid.WriteString(s)
+		budget -= len(s)
+		return true
+	}
+
+	if len(f.Resources) > 0 {
+		add("Other hosts:\n")
+		for i, r := range f.Resources {
+			more := ""
+			if rest := len(f.Resources) - i - 1; rest > 0 {
+				more = fmt.Sprintf("- …and %d more (`resources.status`)\n", rest)
+			}
+			// Keep room to say what was left out.
+			if len("- "+r+"\n")+len(more) > budget {
+				add(more)
+				break
+			}
+			add("- " + r + "\n")
+		}
+	}
+	if len(f.SecretGroups) > 0 {
+		add(clip("Secret groups you can grant (names only): "+strings.Join(f.SecretGroups, ", "), budget/2) + "\n")
+	}
+	if len(f.Loops) > 0 {
+		line := fmt.Sprintf("Loops on: %d (`karmax loops list`): ", len(f.Loops))
+		names := strings.Join(f.Loops, ", ")
+		add(clip(line+names, budget-1) + "\n")
+	}
+	return head + mid.String() + tail
+}
+
+// clip cuts s to n characters on a word boundary, marking the cut.
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	if n < 2 {
+		return ""
+	}
+	cut := s[:n-1]
+	if i := strings.LastIndexAny(cut, " ,"); i > n/2 {
+		cut = cut[:i]
+	}
+	return strings.TrimRight(cut, " ,") + "…"
+}
+
+// buildNewsContext is the "what is going on" block: the freshest news digest,
+// dated, when it is under two days old.
+func (a *Agent) buildNewsContext() string {
+	sit := a.currentSituation()
+	if sit.News == nil {
+		return ""
+	}
+	d, ok := sit.News()
+	return formatNews(d, ok, time.Now())
+}
+
+func formatNews(d Digest, ok bool, now time.Time) string {
+	text := strings.TrimSpace(d.Text)
+	if !ok || text == "" || d.At.IsZero() || now.Sub(d.At) > newsMaxAge {
+		return ""
+	}
+	src := ""
+	if d.Source != "" {
+		src = ", from " + d.Source
+	}
+	return fmt.Sprintf("## What is going on (news digest of %s%s)\n\n%s\n\n", d.At.Format("Mon 2 Jan"), src, clip(text, newsTextCap))
+}
+
+// buildWhereaboutsContext says where the operator's phone last was, when it
+// said so in the last twelve hours.
+func (a *Agent) buildWhereaboutsContext(ctx context.Context) string {
+	sit := a.currentSituation()
+	if sit.Whereabouts == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	loc, ok, err := sit.Whereabouts.LatestLocation(ctx)
+	if err != nil || !ok {
+		return ""
+	}
+	return formatWhereabouts(loc, time.Now())
+}
+
+func formatWhereabouts(loc Location, now time.Time) string {
+	if loc.At.IsZero() || now.Sub(loc.At) > whereaboutAge {
+		return ""
+	}
+	return "## Where the operator is\n\n" + describeLocation(loc, now) + "\n\n"
+}
+
+func describeLocation(loc Location, now time.Time) string {
+	place := strings.TrimSpace(loc.Label)
+	coords := fmt.Sprintf("%.5f, %.5f", loc.Lat, loc.Lon)
+	if loc.AccuracyM > 0 {
+		coords += fmt.Sprintf(" ±%.0f m", loc.AccuracyM)
+	}
+	if place == "" {
+		place = coords
+	} else {
+		place += " (" + coords + ")"
+	}
+	s := "Last known location: " + place
+	if loc.Device != "" {
+		s += ", from " + loc.Device
+	}
+	return s + ", " + ago(now.Sub(loc.At)) + "."
+}
+
+func ago(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%d min ago", int(d.Minutes()))
+	default:
+		return fmt.Sprintf("%.1f h ago", d.Hours())
+	}
+}
+
+// WhereaboutsTool answers where the operator last was. The runtime registers
+// it only when a location source is wired.
+type WhereaboutsTool struct {
+	Source LocationSource
+}
+
+func (t *WhereaboutsTool) Manifest() tools.ToolManifest {
+	return tools.ToolManifest{
+		Name:        "operator.whereabouts",
+		Description: "Where the operator's phone last reported being: place label, coordinates, accuracy, device and when. Says so when no location is on record.",
+		Parameters:  json.RawMessage(`{"type":"object","properties":{}}`),
+	}
+}
+
+func (t *WhereaboutsTool) Execute(ctx context.Context, _ map[string]any) (tools.ToolResult, error) {
+	if t.Source == nil {
+		return tools.ErrorResult(fmt.Errorf("no location source is connected")), nil
+	}
+	loc, ok, err := t.Source.LatestLocation(ctx)
+	if err != nil {
+		return tools.ErrorResult(err), nil
+	}
+	if !ok {
+		return tools.SuccessResult(map[string]any{"known": false}), nil
+	}
+	now := time.Now()
+	return tools.SuccessResult(map[string]any{
+		"known": true, "label": loc.Label, "lat": loc.Lat, "lon": loc.Lon,
+		"accuracy_m": loc.AccuracyM, "device": loc.Device,
+		"at": loc.At.Format(time.RFC3339), "age": ago(now.Sub(loc.At)),
+		"summary": describeLocation(loc, now),
+	}), nil
+}

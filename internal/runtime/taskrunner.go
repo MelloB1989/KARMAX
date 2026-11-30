@@ -209,7 +209,7 @@ func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
 	turn, err := rt.harness.SendWith(turnCtx, task.SessionKey, "task",
 		taskPrompt(task), harness.Options{
 			Workdir:      task.Workdir,
-			Instructions: taskBrief(task, rt.policy),
+			Instructions: withMachines(taskBrief(task, rt.policy), rt.machinesBrief()),
 			// A round whose time ran out may still finish. What it did then is
 			// where the next round starts, not lost.
 			OnLate: func(t harness.Turn) {
@@ -778,4 +778,14 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// withMachines closes a task's brief with the machines it may use and where
+// heavy work goes: a task's workdir may be anywhere, out of reach of the
+// shared brief at the data root.
+func withMachines(brief, machines string) string {
+	if strings.TrimSpace(machines) == "" {
+		return brief
+	}
+	return strings.TrimRight(brief, "\n") + "\n\n" + strings.TrimSpace(machines) + "\n"
 }
