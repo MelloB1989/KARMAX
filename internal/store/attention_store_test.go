@@ -1,8 +1,13 @@
 package store
 
 import (
+	"database/sql"
+	"fmt"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"go.uber.org/zap"
 )
 
 func TestAttentionItemsAreRecordedOnceAndClaimedOnce(t *testing.T) {
@@ -77,5 +82,47 @@ func TestAttentionPrefsAndPages(t *testing.T) {
 	}
 	if counts, _ := s.AttentionPageCounts(now.Add(-time.Hour)); counts["useful"] != 1 {
 		t.Errorf("counts: %v", counts)
+	}
+}
+
+// A database that ran 037 as first written — attention_pages without asks —
+// gains the column from its own migration, and keeps working on every boot.
+func TestAttentionAsksIsAddedToAnEarlier037(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	raw, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`CREATE TABLE attention_pages (
+		id          TEXT PRIMARY KEY,
+		item_id     TEXT NOT NULL DEFAULT '',
+		source      TEXT NOT NULL DEFAULT '',
+		type        TEXT NOT NULL DEFAULT '',
+		subjects    TEXT NOT NULL DEFAULT '',
+		title       TEXT NOT NULL DEFAULT '',
+		level       TEXT NOT NULL DEFAULT '',
+		reason      TEXT NOT NULL DEFAULT '',
+		sent_at     DATETIME NOT NULL,
+		outcome     TEXT NOT NULL DEFAULT '',
+		outcome_at  DATETIME
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	for boot := 0; boot < 2; boot++ {
+		s, err := New(path, zap.NewNop())
+		if err != nil {
+			t.Fatalf("boot %d: migrate: %v", boot, err)
+		}
+		now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+		if err := s.RecordAttentionPage(AttentionPage{ID: fmt.Sprintf("p%d", boot), Asks: true, SentAt: now}); err != nil {
+			t.Fatalf("boot %d: record: %v", boot, err)
+		}
+		pages, err := s.OpenAttentionPages(now.Add(-time.Hour))
+		if err != nil || len(pages) != boot+1 || !pages[0].Asks {
+			t.Fatalf("boot %d: pages %+v %v", boot, pages, err)
+		}
+		s.Close()
 	}
 }

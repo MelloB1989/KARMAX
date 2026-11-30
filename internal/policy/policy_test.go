@@ -207,3 +207,30 @@ policy:
 		t.Error("an unreadable quiet setting should fall back to the default, and say so")
 	}
 }
+
+func TestPreferencesAreReadFromTheConfig(t *testing.T) {
+	var cfg struct {
+		Policy Config `yaml:"policy"`
+	}
+	raw := `
+policy:
+  prefer:
+    - {source: aws, subject_key: account, subject: staging, level: routine}
+    - {source: aws, level: critical}
+    - {level: log}
+  critical_cooldown: 30m
+`
+	if err := yaml.Unmarshal([]byte(raw), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	p := New(cfg.Policy)
+	if got := p.Preferences(); len(got) != 1 || got[0].Subject != "staging" || got[0].Level != "routine" {
+		t.Errorf("preferences %+v, want the one valid rule", got)
+	}
+	if len(p.Unread()) != 2 {
+		t.Errorf("a critical level and a rule matching nothing should be reported unread: %v", p.Unread())
+	}
+	if p.CriticalCooldown() != 30*time.Minute {
+		t.Errorf("cooldown %v", p.CriticalCooldown())
+	}
+}

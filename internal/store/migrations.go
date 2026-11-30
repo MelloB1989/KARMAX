@@ -1081,6 +1081,7 @@ var migrations = []string{
 	`CREATE TABLE IF NOT EXISTS attention_flushes (
 		flush_key   TEXT PRIMARY KEY,
 		content     TEXT NOT NULL DEFAULT '',
+		week        TEXT NOT NULL DEFAULT '',
 		status      TEXT NOT NULL DEFAULT 'pending',
 		created_at  DATETIME NOT NULL,
 		sent_at     DATETIME
@@ -1094,7 +1095,6 @@ var migrations = []string{
 		title       TEXT NOT NULL DEFAULT '',
 		level       TEXT NOT NULL DEFAULT '',
 		reason      TEXT NOT NULL DEFAULT '',
-		asks        INTEGER NOT NULL DEFAULT 0,
 		sent_at     DATETIME NOT NULL,
 		outcome     TEXT NOT NULL DEFAULT '',
 		outcome_at  DATETIME
@@ -1124,6 +1124,11 @@ var migrations = []string{
 		paged       INTEGER NOT NULL DEFAULT 0,
 		item_id     TEXT NOT NULL DEFAULT ''
 	)`,
+
+	// 038_attention_asks — whether a page was about something a person sent,
+	// which a reply would answer: only then is silence evidence. Its own
+	// step, so a database that ran 037 as first written gains it.
+	`ALTER TABLE attention_pages ADD COLUMN asks INTEGER NOT NULL DEFAULT 0`,
 }
 
 // schema is the translated form of `migrations` for the backend in use, built

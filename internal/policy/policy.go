@@ -66,6 +66,28 @@ type Config struct {
 	HealthGrace time.Duration `yaml:"health_grace"`
 	// Learn is how the operator's reactions to pages are read.
 	Learn LearnConfig `yaml:"learn"`
+	// Prefer are the operator's standing attention preferences, as they
+	// would tell KARMAX one: "alarms named *-staging-* are routine".
+	Prefer []PreferRule `yaml:"prefer"`
+	// CriticalCooldown is how long after a critical page another about the
+	// same subject — an alarm flapping — is folded into one digest line
+	// instead of paging again. Default 1h.
+	CriticalCooldown time.Duration `yaml:"critical_cooldown"`
+}
+
+// PreferRule is one attention preference in karmax.yaml. Every field it sets
+// must match; Subject matches any subject's value (or SubjectKey's), as a
+// glob when it has * ? or [, else as part of the name.
+type PreferRule struct {
+	Source     string `yaml:"source"`
+	Type       string `yaml:"type"`
+	SubjectKey string `yaml:"subject_key"`
+	Subject    string `yaml:"subject"`
+	Contains   string `yaml:"contains"`
+	// Level is urgent (always page, outside quiet hours), routine (digest
+	// only) or log (never tell).
+	Level string `yaml:"level"`
+	Note  string `yaml:"note"`
 }
 
 // DefaultHardFloor is what KARMAX never does without asking, whatever the
@@ -198,7 +220,7 @@ func (p Policy) Brief() string {
 		fmt.Fprintf(&b, "- **Quiet hours %02d:%02d–%02d:%02d** (%s): only something critical reaches them then — a hard-floor approval, an outage, a security matter, or something that cannot wait for morning. KARMAX holds the rest and delivers it when quiet hours end.\n",
 			p.sched.quietFrom/60, p.sched.quietFrom%60, p.sched.quietTo/60, p.sched.quietTo%60, p.sched.loc)
 	}
-	b.WriteString("- **When the operator says how they want to be told about something** (\"don't ping me for X\", \"always tell me when Y\", \"what do you no longer ping me about?\"), record, list or undo it with `attention.preferences` in that turn. It applies to the very next matching item.\n")
+	b.WriteString("- **When the operator says how they want to be told about something** (\"don't ping me for X\", \"always tell me when Y\", \"stop waking me for these\", \"what do you no longer ping me about?\"), record, list or undo it with `attention.preferences` in that turn. It applies to the very next matching item, and it is the only way their \"don't tell me\" is learned: nothing reads it from their words otherwise. A request that merely mentions telling or sending (\"don't tell me you forgot the invoice\") is not one.\n")
 	if p.whatsapp[Urgent] || p.whatsapp[Sent] {
 		b.WriteString("- **KARMAX reports for you; do not message the operator about an event yourself.** ")
 		if p.whatsapp[Urgent] {

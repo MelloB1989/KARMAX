@@ -99,6 +99,9 @@ const (
 	DefaultIgnoredToDemote = 4
 	// DefaultHalfLife is how fast learned evidence fades.
 	DefaultHalfLife = 30 * 24 * time.Hour
+	// DefaultCriticalCooldown is how long a critical page about one subject
+	// keeps another about it from paging.
+	DefaultCriticalCooldown = time.Hour
 )
 
 // schedule is the resolved quiet hours, digests and timezone.
@@ -112,6 +115,8 @@ type schedule struct {
 	window    time.Duration
 	demoteAt  int
 	halfLife  time.Duration
+	cooldown  time.Duration
+	prefer    []PreferRule
 	unread    []string // what could not be read, for the log
 }
 
@@ -181,6 +186,20 @@ func newSchedule(cfg Config) schedule {
 	s.halfLife = cfg.Learn.HalfLife
 	if s.halfLife <= 0 {
 		s.halfLife = DefaultHalfLife
+	}
+	s.cooldown = cfg.CriticalCooldown
+	if s.cooldown <= 0 {
+		s.cooldown = DefaultCriticalCooldown
+	}
+	for _, r := range cfg.Prefer {
+		lvl := strings.ToLower(strings.TrimSpace(r.Level))
+		named := strings.TrimSpace(r.Source+r.Type+r.Subject+r.Contains) != ""
+		if (lvl != "urgent" && lvl != "routine" && lvl != "log") || !named {
+			s.unread = append(s.unread, fmt.Sprintf("prefer %+v (needs a level of urgent, routine or log, and something to match)", r))
+			continue
+		}
+		r.Level = lvl
+		s.prefer = append(s.prefer, r)
 	}
 	return s
 }
@@ -270,3 +289,10 @@ func (p Policy) IgnoredToDemote() int { return p.sched.demoteAt }
 
 // HalfLife is how fast learned evidence fades.
 func (p Policy) HalfLife() time.Duration { return p.sched.halfLife }
+
+// CriticalCooldown is how long a critical page about one subject keeps
+// another about it from paging.
+func (p Policy) CriticalCooldown() time.Duration { return p.sched.cooldown }
+
+// Preferences are the attention preferences written in karmax.yaml.
+func (p Policy) Preferences() []PreferRule { return append([]PreferRule(nil), p.sched.prefer...) }

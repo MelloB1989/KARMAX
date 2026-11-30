@@ -19,6 +19,7 @@ package attention
 import (
 	"fmt"
 	"math"
+	"path"
 	"strings"
 	"time"
 
@@ -116,6 +117,9 @@ type Decision struct {
 	Reason string
 	// Pref names the preference that changed the level, if one did.
 	Pref string
+	// Missed marks an item that would have paged but was over before it
+	// could: it is a digest line saying so.
+	Missed bool
 }
 
 // DigestUrgency is the screener's urgency at or above which an item that is
@@ -124,36 +128,48 @@ const DigestUrgency = 0.5
 
 // Decide is the one function that sets an item's level. Its rules, in order:
 //
-//  1. A hard-floor approval is critical.
-//  2. Backlog is log: it happened before KARMAX was watching. So is anything
-//     that has already expired (a meeting reminder after the meeting began).
-//  3. Something its source or raiser marked critical (production down, a
+//  1. A hard-floor approval is critical. Nothing below touches it.
+//  2. Backlog is log: it happened before KARMAX was watching.
+//  3. The operator's own preference (explicit: said to KARMAX, or written in
+//     karmax.yaml) that matches sets the level it names — over the source's
+//     critical mark and over the expiry promotion below. The operator knows
+//     which alarms are production and which meetings matter at 05:45.
+//  4. Otherwise, something its source marked critical (production down, a
 //     security alert) is critical while it is news.
-//  4. The evidence sets a base level: urgent when the source marked it
-//     urgent or critical, the screener escalated it, or the screener's
-//     urgency is at the policy's threshold; else routine when its caller
-//     marked it notable or the screener scored it at DigestUrgency; else log.
-//  5. An urgent item during quiet hours that expires before they end is
+//  5. Otherwise the evidence sets a base level: urgent when the source
+//     marked it urgent, the screener escalated it, or the screener's urgency
+//     is at the policy's threshold; else routine when its caller marked it
+//     notable or the screener scored it at DigestUrgency; else log.
+//  6. An urgent item during quiet hours that expires before they end is
 //     critical: waiting would mean never.
-//
-// Nothing after this point touches a critical item.
-//
-//  6. The operator's own instruction (an explicit preference) that matches
-//     sets the level it names. Without one, learned evidence about the
-//     item's subject moves it one level: down for the ignored and the
-//     unwanted, up for the useful. Evidence about several distinct subjects
-//     of the same kind moves that whole kind (see learnedFor).
-//  7. An urgent item that happened too long ago to be news is routine.
+//  7. Learned evidence about the item's subject — or about its kind, when
+//     several distinct subjects agree — moves a level that is not critical
+//     by one: down for the ignored, up for the useful. Never a critical one.
+//  8. An urgent item that happened too long ago to be news is routine.
+//  9. An item that would have paged but has already expired (a reminder for
+//     a meeting that began while its turn ran) is a digest line, Missed.
 func Decide(it Item, p policy.Policy, prefs []store.AttentionPref, now time.Time) Decision {
 	switch {
 	case it.Approval:
 		return Decision{Level: Critical, Reason: "an approval on the hard floor waits on you"}
 	case it.Backlog:
 		return Decision{Level: Log, Reason: "from before KARMAX was watching"}
-	case !it.ExpiresAt.IsZero() && !it.ExpiresAt.After(now):
-		return Decision{Level: Log, Reason: "over before it reached you"}
-	case it.Critical && p.Fresh(it.At, now):
-		return Decision{Level: Critical, Reason: "marked critical"}
+	}
+	expired := !it.ExpiresAt.IsZero() && !it.ExpiresAt.After(now)
+	missed := func(d Decision) Decision {
+		if expired && d.Level >= Urgent {
+			return Decision{Level: Routine, Reason: "over before it reached you: " + d.Reason, Pref: d.Pref, Missed: true}
+		}
+		return d
+	}
+
+	if pr, ok := explicitFor(it, prefs); ok {
+		if lvl, ok := ParseLevel(pr.Level); ok {
+			return missed(Decision{Level: lvl, Reason: "you asked: " + describePref(pr), Pref: pr.ID})
+		}
+	}
+	if it.Critical && p.Fresh(it.At, now) {
+		return missed(Decision{Level: Critical, Reason: "marked critical"})
 	}
 
 	var d Decision
@@ -172,7 +188,7 @@ func Decide(it Item, p policy.Policy, prefs []store.AttentionPref, now time.Time
 		d = Decision{Level: Log, Reason: "nothing says you need it"}
 	}
 
-	if d.Level == Urgent && p.Fresh(it.At, now) && p.InQuiet(now) {
+	if d.Level == Urgent && !expired && p.Fresh(it.At, now) && p.InQuiet(now) {
 		expires := it.ExpiresAt
 		if expires.IsZero() && it.At.After(now) {
 			expires = it.At
@@ -182,11 +198,7 @@ func Decide(it Item, p policy.Policy, prefs []store.AttentionPref, now time.Time
 		}
 	}
 
-	if pr, ok := explicitFor(it, prefs); ok {
-		if lvl, ok := ParseLevel(pr.Level); ok && lvl != Critical && lvl != d.Level {
-			d = Decision{Level: lvl, Reason: "you asked: " + describePref(pr), Pref: pr.ID}
-		}
-	} else if pr, effect, ok := learnedFor(it, prefs, p, now); ok {
+	if pr, effect, ok := learnedFor(it, prefs, p, now); ok {
 		switch {
 		case effect < 0 && d.Level > Log:
 			d = Decision{Level: d.Level - 1, Reason: "you have not wanted these: " + describePref(pr), Pref: pr.ID}
@@ -198,7 +210,7 @@ func Decide(it Item, p policy.Policy, prefs []store.AttentionPref, now time.Time
 	if d.Level == Urgent && !p.Fresh(it.At, now) {
 		d = Decision{Level: Routine, Reason: "too old to be news: " + d.Reason, Pref: d.Pref}
 	}
-	return d
+	return missed(d)
 }
 
 // matches reports whether a preference applies to an item, and how specific
@@ -242,7 +254,21 @@ func subjectMatches(pr store.AttentionPref, it Item) bool {
 			continue
 		}
 		v = strings.ToLower(strings.TrimSpace(v))
-		if v == want || (pr.Explicit && strings.Contains(v, want)) {
+		if v == want {
+			return true
+		}
+		if !pr.Explicit {
+			continue
+		}
+		// The operator's own may name a pattern ("*-staging-*") or part of
+		// a name ("Alex" for "Alex Example").
+		if strings.ContainsAny(want, "*?[") {
+			if ok, _ := path.Match(want, v); ok {
+				return true
+			}
+			continue
+		}
+		if strings.Contains(v, want) {
 			return true
 		}
 	}
@@ -305,6 +331,7 @@ func learnedFor(it Item, prefs []store.AttentionPref, p policy.Policy, now time.
 		found      bool
 		down, up   int
 	)
+	primary := primaryKey(it.Subjects)
 	for _, pr := range prefs {
 		if pr.Explicit || !pr.RemovedAt.IsZero() {
 			continue
@@ -318,7 +345,11 @@ func learnedFor(it Item, prefs []store.AttentionPref, p policy.Policy, now time.
 			}
 			continue
 		}
-		if strings.EqualFold(pr.Source, it.Source) && strings.EqualFold(pr.Type, it.Type) {
+		// The kind counts distinct values of one subject key — the one that
+		// says who or what asked — so one person's DMs, filed by sender and
+		// by space, are one subject, not two.
+		if strings.EqualFold(pr.Source, it.Source) && strings.EqualFold(pr.Type, it.Type) &&
+			pr.SubjectKey != "" && strings.EqualFold(pr.SubjectKey, primary) {
 			switch effect {
 			case -1:
 				down++
@@ -330,7 +361,7 @@ func learnedFor(it Item, prefs []store.AttentionPref, p policy.Policy, now time.
 	if found {
 		return best, bestEffect, bestEffect != 0
 	}
-	kind := store.AttentionPref{ID: kindPrefID(it.Source, it.Type), Source: it.Source, Type: it.Type}
+	kind := store.AttentionPref{ID: kindPrefID(it.Source, it.Type, primary), Source: it.Source, Type: it.Type}
 	switch {
 	case down >= KindWideSubjects && up == 0:
 		kind.Note = fmt.Sprintf("learned from %d of its kind", down)
@@ -342,8 +373,8 @@ func learnedFor(it Item, prefs []store.AttentionPref, p policy.Policy, now time.
 	return store.AttentionPref{}, 0, false
 }
 
-func kindPrefID(source, typ string) string {
-	return strings.ToLower(kindPrefPrefix + source + "|" + typ)
+func kindPrefID(source, typ, key string) string {
+	return strings.ToLower(kindPrefPrefix + source + "|" + typ + "|" + key)
 }
 
 func abs(n int) int {

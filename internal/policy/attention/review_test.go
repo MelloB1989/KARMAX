@@ -60,26 +60,116 @@ func TestAnAlarmFiringAtNightPagesThroughTheEventPath(t *testing.T) {
 	if route := r.engine.Route(throughBus(t, meetingSoon(at("03:00"), at("03:10")))); route.Level != Critical {
 		t.Errorf("a 03:10 meeting reminder at 03:00 was %+v, want critical", route)
 	}
-	// Once the meeting has begun the reminder is not news.
+	// Once the meeting has begun the reminder cannot page, but it is not
+	// lost: a digest line says it was missed.
 	r.clock.Set(at("03:11"))
-	if route := r.engine.Route(throughBus(t, meetingSoon(at("03:01"), at("03:10")))); route.Level != Log {
-		t.Errorf("a reminder for a meeting already started was %+v, want log", route)
+	missed := throughBus(t, meetingSoon(at("03:01"), at("03:10")))
+	missed.ID = "event:missed"
+	if route := r.engine.Route(missed); route.Level != Routine || !route.Missed || !route.Held {
+		t.Errorf("a reminder for a meeting already started was %+v, want a held Missed line", route)
+	}
+	if held, _ := r.store.HeldAttentionItems(); len(held) == 0 || !strings.HasPrefix(held[len(held)-1].Title, "Missed: ") {
+		t.Errorf("the held line does not say it was missed: %+v", held)
 	}
 }
 
-// Item 2: expiry beats preferences, the operator's own included.
-func TestExpiryBeatsPreferences(t *testing.T) {
-	r := newRig(t, testPolicy(policy.Config{}), at("03:00"))
-	if _, err := r.engine.Prefer(PrefSpec{Source: "gcal", Level: "routine"}); err != nil {
+// The operator's own preference beats the expiry promotion: with "never
+// tell me about calendar", a meeting before quiet hours end stays quiet.
+// Learned evidence does not: it never lowers a critical item.
+func TestAnExplicitPreferenceBeatsExpiryButLearningDoesNot(t *testing.T) {
+	r := newRig(t, testPolicy(policy.Config{}), at("05:45"))
+	pr, err := r.engine.Prefer(PrefSpec{Source: "gcal", Level: "log"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if route := r.engine.Route(throughBus(t, meetingSoon(at("03:00"), at("03:10")))); route.Level != Critical || !route.Page {
-		t.Errorf("a preference sent a 03:10 meeting to the digest: %+v", route)
+	if route := r.engine.Route(throughBus(t, meetingSoon(at("05:45"), at("06:00")))); route.Page || route.Level != Log {
+		t.Errorf("\"never tell me about calendar\" still paged a 06:00 meeting: %+v", route)
 	}
-	// By day the preference holds.
-	r.clock.Set(at("12:00"))
-	if route := r.engine.Route(throughBus(t, meetingSoon(at("12:00"), at("12:10")))); route.Level != Routine {
-		t.Errorf("by day, the preference was ignored: %+v", route)
+	if _, err := r.engine.Forget(pr.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Learned "not wanted" for this calendar, strongly.
+	if err := r.store.PutAttentionPref(store.AttentionPref{ID: "learned:gcal|event.starting_soon|calendar=team",
+		Source: "gcal", Type: "event.starting_soon", SubjectKey: "calendar", SubjectValue: "Team",
+		Score: -20, Evidence: 20, LastSeen: at("05:00")}); err != nil {
+		t.Fatal(err)
+	}
+	soon := throughBus(t, meetingSoon(at("05:45"), at("06:00")))
+	soon.ID = "event:soon-2"
+	if route := r.engine.Route(soon); route.Level != Critical || !route.Page {
+		t.Errorf("learned evidence lowered a meeting before quiet hours end: %+v", route)
+	}
+}
+
+// The operator's own preference beats a source's critical mark — it is how
+// they say an alarm is not production — but nothing lowers an approval.
+func TestAnExplicitPreferenceLowersANamedAlarmButNotAnApproval(t *testing.T) {
+	r := newRig(t, testPolicy(policy.Config{}), at("03:00"))
+	if _, err := r.engine.Prefer(PrefSpec{Source: "aws", SubjectKey: "alarm", SubjectValue: "*-staging-*", Level: "routine"}); err != nil {
+		t.Fatal(err)
+	}
+	staging := alarmFiring(at("03:00"))
+	staging.Data = map[string]any{"alarm": "api-staging-5xx"}
+	if route := r.engine.Route(throughBus(t, staging)); route.Page || route.Level != Routine {
+		t.Errorf("a staging alarm under \"*-staging-*: routine\" was %+v", route)
+	}
+	if route := r.engine.Route(throughBus(t, alarmFiring(at("03:00")))); route.Level != Critical {
+		t.Errorf("the production alarm was %+v, want critical", route)
+	}
+	if _, err := r.engine.Prefer(PrefSpec{Source: "proposal", Level: "log"}); err != nil {
+		t.Fatal(err)
+	}
+	if route := r.engine.Route(Item{ID: "approval:1", Source: "proposal", Approval: true}); route.Level != Critical {
+		t.Errorf("a preference lowered a hard-floor approval: %+v", route)
+	}
+}
+
+// Preferences written in karmax.yaml apply like the operator's own, are
+// listed, and are changed there, not by the tool.
+func TestPreferencesFromTheConfig(t *testing.T) {
+	r := newRig(t, testPolicy(policy.Config{Prefer: []policy.PreferRule{
+		{Source: "aws", SubjectKey: "account", Subject: "staging", Level: "routine", Note: "staging is not production"},
+	}}), at("03:00"))
+	staging := alarmFiring(at("03:00"))
+	staging.Account = "staging"
+	if route := r.engine.Route(throughBus(t, staging)); route.Level != Routine {
+		t.Errorf("an alarm in the staging account was %+v", route)
+	}
+	views, _ := r.engine.Prefs()
+	if len(views) != 1 || views[0].Kind != "karmax.yaml" {
+		t.Fatalf("listed %+v", views)
+	}
+	if _, err := r.engine.Forget(views[0].ID); err == nil {
+		t.Error("the tool removed a preference written in karmax.yaml")
+	}
+}
+
+// An alarm flapping pages once; the rest within the cooldown are one line.
+func TestAFlappingAlarmPagesOnce(t *testing.T) {
+	r := newRig(t, testPolicy(policy.Config{}), at("05:45"))
+	for i, when := range []string{"05:45", "05:55", "06:05", "06:15"} {
+		r.clock.Set(at(when))
+		it := throughBus(t, alarmFiring(at(when)))
+		it.ID = "event:flap" + string(rune('a'+i))
+		if _, err := r.engine.Deliver(it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := r.out.messages(); len(got) != 1 {
+		t.Fatalf("a flapping alarm paged %d times: %q", len(got), got)
+	}
+	r.clock.Set(at("08:31"))
+	r.engine.Sweep()
+	got := r.out.messages()
+	if len(got) != 2 || strings.Count(got[1], "api-5xx") != 1 || !strings.Contains(got[1], "again, 3 times") {
+		t.Errorf("the repeats are not one line: %q", got)
+	}
+	// After the cooldown it pages again.
+	r.clock.Set(at("09:00").Add(r.engine.Policy().CriticalCooldown()))
+	it := throughBus(t, alarmFiring(r.clock.Now()))
+	it.ID = "event:flap-later"
+	if route, _ := r.engine.Deliver(it); !route.Page {
+		t.Errorf("after the cooldown the alarm was %+v", route)
 	}
 }
 
@@ -208,18 +298,25 @@ func TestUnrelatedMessagesAreNoEvidence(t *testing.T) {
 		t.Errorf("a reply naming the sender did not count: %v", counts)
 	}
 
+	// Item 4 of the second review: words are never read as "not wanted",
+	// however they are put.
 	openPage(t, r, "event:2", "Lee Example")
-	r.engine.Observe("don't ping me about this", false, r.clock.Now())
-	if counts, _ := r.store.AttentionPageCounts(time.Time{}); counts[OutcomeUnwanted] != 1 {
-		t.Errorf("telling KARMAX to stop did not count: %v", counts)
+	for _, msg := range []string{
+		"don't tell me you forgot the invoice again",
+		"never ping me after 9",
+		"why did you ping Jo?",
+		"do not send me the report until Friday",
+		"don't ping me about this",
+	} {
+		r.engine.Observe(msg, false, r.clock.Now())
 	}
-	openPage(t, r, "event:3", "Sam Example")
+	if counts, _ := r.store.AttentionPageCounts(time.Time{}); counts[OutcomeUnwanted] != 0 {
+		t.Errorf("words were read as not wanted: %v", counts)
+	}
+	// A quoted reply while it is the only open page is a reply to it.
 	r.engine.Observe("👍", true, r.clock.Now())
 	if counts, _ := r.store.AttentionPageCounts(time.Time{}); counts[OutcomeUseful] != 2 {
 		t.Errorf("a quoted reply did not count: %v", counts)
-	}
-	if AddressesPaging("not needed, irrelevant, useless spam", false) {
-		t.Error("bare words were read as pushing the paging away")
 	}
 }
 
@@ -378,4 +475,45 @@ func TestAPersonsMessageAsksAndAnAlarmDoesNot(t *testing.T) {
 		t.Error("an alarm asks")
 	}
 	_ = bus.EventWebhookFired
+}
+
+// A DM names its sender and its space. Ignored DMs from two people are two
+// subjects, not four, and do not move "every DM"; undoing one person leaves
+// nothing — no space row — that keeps them quiet.
+func TestTwoSendersDoNotMoveTheKindAndUndoLeavesNoSibling(t *testing.T) {
+	r := newRig(t, testPolicy(policy.Config{Quiet: &policy.QuietHours{Off: true}}), at("09:00"))
+	dm := func(id, sender, space string) Item {
+		it := chatDM(id, sender, r.clock.Now())
+		it.Subjects = map[string]string{"sender": sender, "space": space}
+		return it
+	}
+	n := r.engine.Policy().IgnoredToDemote()
+	for _, who := range []string{"Jo Example", "Lee Example"} {
+		for i := 0; i < n; i++ {
+			if _, err := r.engine.Deliver(dm("event:"+who+string(rune('a'+i)), who, "DM with "+who)); err != nil {
+				t.Fatal(err)
+			}
+			r.clock.Add(3 * time.Hour)
+			r.engine.Sweep()
+		}
+	}
+	if route := r.engine.Route(dm("event:pat", "Pat Example", "DM with Pat Example")); !route.Page {
+		t.Errorf("two ignored senders demoted a third never seen: %+v", route)
+	}
+	if prefs, _ := r.store.AttentionPrefs(); len(prefs) != 2 {
+		t.Errorf("learned %d rows from two senders, want one each: %+v", len(prefs), prefs)
+	}
+	views, _ := r.engine.Prefs()
+	var jo string
+	for _, v := range views {
+		if strings.Contains(v.About, "Jo Example") {
+			jo = v.ID
+		}
+	}
+	if _, err := r.engine.Forget(jo); err != nil || jo == "" {
+		t.Fatalf("forget %q: %v", jo, err)
+	}
+	if route := r.engine.Route(dm("event:jo-after", "Jo Example", "DM with Jo Example")); !route.Page {
+		t.Errorf("after undoing Jo, Jo is still quiet: %+v", route)
+	}
 }

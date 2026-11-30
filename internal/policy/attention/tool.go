@@ -22,9 +22,10 @@ func (t *PrefsTool) Manifest() tools.ToolManifest {
 		Description: "What pages the operator, and what only reaches their digest. Use it whenever the operator says how they want to be told about something " +
 			"(\"don't ping me for CI failures on the docs repo\", \"always tell me when Alex Example writes\", \"stop telling me about calendar reminders\") — " +
 			"add it at once; it applies to the very next matching item and outranks anything learned. " +
-			"Use list when they ask what you no longer ping them about (it shows their own preferences and the ones learned from pages they ignored or pushed away), " +
+			"Use list when they ask what you no longer ping them about (it shows their own preferences and the ones learned from pages they ignored), " +
 			"and remove to undo one by its id. Levels: urgent = always page (outside quiet hours), routine = digest only, log = never tell. " +
-			"Nothing can lower a critical item (a hard-floor approval, an outage, a security matter).",
+			"The operator's own preference outranks a source's critical mark (it is how they say an alarm is not production) and the quiet-hours deadline rule; nothing lowers a hard-floor approval. " +
+			"When the operator pushes a page away (\"stop pinging me about these\", \"why did you wake me for this?\"), that is a preference: add it — KARMAX does not guess it from their words.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -32,8 +33,8 @@ func (t *PrefsTool) Manifest() tools.ToolManifest {
     "level": {"type": "string", "enum": ["urgent", "routine", "log"], "description": "add: what matching items get"},
     "source": {"type": "string", "description": "add: where it comes from, e.g. github, gchat, gcal, slack, aws, health, app.notification"},
     "type": {"type": "string", "description": "add: the source's kind of item, e.g. review_requested, dm, event_starting"},
-    "subject": {"type": "string", "description": "add: who or what it is about: a person, a repo, a space, an alarm, a component (part of the name is enough)"},
-    "subject_key": {"type": "string", "description": "add: which kind of subject, when it matters: sender, repo, space, alarm, component…"},
+    "subject": {"type": "string", "description": "add: who or what it is about: a person, a repo, a space, an alarm, a component, an account (part of the name is enough; * and ? make a pattern, e.g. *-staging-*)"},
+    "subject_key": {"type": "string", "description": "add: which kind of subject, when it matters: sender, repo, space, alarm, component, account…"},
     "contains": {"type": "string", "description": "add: words its title or text contains"},
     "note": {"type": "string", "description": "add: the operator's words, for the record"},
     "id": {"type": "string", "description": "remove: the preference's id, from list"}

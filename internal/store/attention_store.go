@@ -342,6 +342,21 @@ func (s *Store) OpenAttentionPages(since time.Time) ([]AttentionPage, error) {
 	return s.attentionPages(`WHERE outcome = '' AND sent_at >= ? ORDER BY sent_at DESC`, since)
 }
 
+// AttentionPagesSince lists pages sent since `since`, newest first.
+func (s *Store) AttentionPagesSince(since time.Time) ([]AttentionPage, error) {
+	return s.attentionPages(`WHERE sent_at >= ? ORDER BY sent_at DESC`, since)
+}
+
+// CountAttentionThreadSince counts the items of a thread recorded since
+// `since`, whatever became of them.
+func (s *Store) CountAttentionThreadSince(thread string, since time.Time) (int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var n int
+	err := s.queryRow(`SELECT COUNT(*) FROM attention_items WHERE thread = ? AND created_at >= ?`, thread, since).Scan(&n)
+	return n, err
+}
+
 // UnansweredAttentionPages lists pages sent before `before` that never got an
 // outcome, oldest first.
 func (s *Store) UnansweredAttentionPages(before time.Time) ([]AttentionPage, error) {
@@ -386,6 +401,20 @@ func (s *Store) SetAttentionPageOutcome(id, outcome string, at time.Time) (bool,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	res, err := s.exec(`UPDATE attention_pages SET outcome = ?, outcome_at = ? WHERE id = ? AND outcome = ''`, outcome, at, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// ReviseAttentionPageOutcome records outcome over none or `from`: the
+// operator's explicit word about a page outranks what their reply was taken
+// to mean.
+func (s *Store) ReviseAttentionPageOutcome(id, from, outcome string, at time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.exec(`UPDATE attention_pages SET outcome = ?, outcome_at = ? WHERE id = ? AND (outcome = '' OR outcome = ?)`, outcome, at, id, from)
 	if err != nil {
 		return false, err
 	}

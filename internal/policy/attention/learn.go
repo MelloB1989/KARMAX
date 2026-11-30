@@ -2,8 +2,6 @@ package attention
 
 import (
 	"fmt"
-	"regexp"
-	"sort"
 	"strings"
 	"time"
 
@@ -14,13 +12,20 @@ import (
 // Learning from the operator.
 //
 // Every page is recorded with what it was about. What the operator does in
-// the window after it is its outcome: a reply that names it or quotes it
-// means it was useful; a reply that pushes the paging itself away means it
-// was not wanted; silence after a page a person sent means it was ignored, a
-// weak no. Silence after a page that asks nothing — a reminder, an alarm — is
-// no evidence at all, and neither is anything that cannot clearly be tied to
-// a page. Each outcome adds evidence about each subject the page was about,
-// fading with time. Decide reads it.
+// the window after it is its outcome: a reply that names it, or quotes it
+// while it is the only page open, means it was useful; silence after a page
+// a person sent means it was ignored, a weak no. Silence after a page that
+// asks nothing (a reminder, an alarm) is no evidence, and neither is anything
+// that cannot clearly be tied to a page.
+//
+// "Don't tell me about this" is not read here. The operator's message
+// reaches their own turn, and the model, which can read it, records it with
+// the attention.preferences tool as an explicit preference: that applies at
+// once and outranks anything learned. A pattern over free text cannot tell
+// "stop pinging me about CI" from "don't tell me you forgot the invoice".
+//
+// Each outcome is evidence about the page's primary subject — who or what
+// asked: the sender, the alarm, the component — fading with time.
 
 // Outcomes of a page.
 const (
@@ -37,44 +42,12 @@ var outcomeWeight = map[string]float64{
 	OutcomeIgnored:  -1,
 }
 
-// pagingVerbs are what KARMAX does when it pages; a reply that tells it to
-// stop doing one of them is about the paging, not about the world.
-const pagingVerbs = `(?:ping|pinging|tell|telling|notify|notifying|alert|alerting|message|messaging|text|texting|bother|bothering|wake|waking|send|sending|page|paging|remind|reminding)`
-
-// pushAway are the ways a reply pushes the paging itself away. Bare words
-// ("spam", "not important") are not among them: "check my spam folder" and
-// "it's not important which day" are about something else.
-var pushAway = []*regexp.Regexp{
-	regexp.MustCompile(`\b(?:don'?t|do not|dont|stop|quit|no need to|never|no more)\s+` + pagingVerbs + `\b(?:\s+\w+){0,2}?\s+(?:me|us)\b`),
-	regexp.MustCompile(`\bwhy\s+(?:did|do|are|would|were)\s+you\s+` + pagingVerbs + `\b`),
-	regexp.MustCompile(`\bnot\s+worth\s+(?:a\s+)?` + pagingVerbs + `\b`),
-	regexp.MustCompile(`\b(?:stop|no more)\s+(?:these|this|those)\s+(?:pings|alerts|messages|notifications|reminders|pages)\b`),
-}
-
-// AddressesPaging reports a reply that tells KARMAX not to page about
-// something: "don't ping me for this", "why did you wake me for that", "stop
-// these alerts". quoted marks a reply quoting a KARMAX message, for which a
-// bare thumbs-down is enough.
-func AddressesPaging(text string, quoted bool) bool {
-	t := strings.ToLower(strings.ReplaceAll(text, "’", "'"))
-	if quoted && strings.TrimSpace(t) == "👎" {
-		return true
-	}
-	for _, re := range pushAway {
-		if re.MatchString(t) {
-			return true
-		}
-	}
-	return false
-}
-
 // Observe reads a message the operator sent KARMAX for what it says about
 // recent pages. quoted marks a reply quoting one of KARMAX's own messages.
 //
-// A message is feedback on a page only when it clearly names what the page
-// was about (a sender, a repo, an alarm — the whole name), or quotes a
-// KARMAX message while that page is the only one open, or tells KARMAX to
-// stop paging while that page is the only one open. Anything else is no
+// A message is a reply to a page only when it names, as a whole word or
+// phrase, what the page was about, or quotes a KARMAX message while that page
+// is the only one open. Then the page was useful. Anything else is no
 // evidence.
 func (e *Engine) Observe(text string, quoted bool, at time.Time) {
 	if strings.TrimSpace(text) == "" {
@@ -93,25 +66,17 @@ func (e *Engine) Observe(text string, quoted bool, at time.Time) {
 			before = append(before, p)
 		}
 	}
-	if len(before) == 0 {
-		return
-	}
-	pushed := AddressesPaging(text, quoted)
 	var about []store.AttentionPage
 	for _, p := range before {
 		if namesSubject(text, p) {
 			about = append(about, p)
 		}
 	}
-	if len(about) == 0 && len(before) == 1 && (quoted || pushed) {
+	if len(about) == 0 && len(before) == 1 && quoted {
 		about = before
 	}
-	outcome := OutcomeUseful
-	if pushed {
-		outcome = OutcomeUnwanted
-	}
 	for _, p := range about {
-		e.setOutcome(p, outcome, at)
+		e.setOutcome(p, OutcomeUseful, at)
 	}
 }
 
@@ -212,26 +177,18 @@ func (e *Engine) setOutcome(p store.AttentionPage, outcome string, at time.Time)
 	}
 }
 
-// learnedKeys are the learned preferences a page is evidence for: one per
-// thing it was about, within its kind. Never the kind alone and never the
-// account: what one sender's pages taught is about that sender.
+// learnedKeys are the learned preferences a page is evidence for: one, about
+// its primary subject — who or what asked. Never the kind, never the account,
+// and never a second subject of the same page (a DM's space as well as its
+// sender), which would let one person's pages speak for a whole space.
 func learnedKeys(p store.AttentionPage) []store.AttentionPref {
-	keys := make([]string, 0, len(p.Subjects))
-	for k := range p.Subjects {
-		if k != "account" {
-			keys = append(keys, k)
-		}
+	k := primaryKey(p.Subjects)
+	if k == "" {
+		return nil
 	}
-	sort.Strings(keys)
-	var out []store.AttentionPref
-	for _, k := range keys {
-		if v := strings.TrimSpace(p.Subjects[k]); v != "" {
-			pr := store.AttentionPref{Source: p.Source, Type: p.Type, SubjectKey: k, SubjectValue: v}
-			pr.ID = learnedID(pr)
-			out = append(out, pr)
-		}
-	}
-	return out
+	pr := store.AttentionPref{Source: p.Source, Type: p.Type, SubjectKey: k, SubjectValue: strings.TrimSpace(p.Subjects[k])}
+	pr.ID = learnedID(pr)
+	return []store.AttentionPref{pr}
 }
 
 func learnedID(pr store.AttentionPref) string {
@@ -308,7 +265,30 @@ func (e *Engine) Prefer(s PrefSpec) (store.AttentionPref, error) {
 	pr.ID = strings.ToLower("you:" + pr.Source + "|" + pr.Type + "|" + pr.SubjectKey + "=" + pr.SubjectValue + "|" + pr.Contains)
 	now := e.now()
 	pr.CreatedAt, pr.LastSeen, pr.ChangedAt = now, now, now
-	return pr, e.store.PutAttentionPref(pr)
+	if err := e.store.PutAttentionPref(pr); err != nil {
+		return pr, err
+	}
+	if lvl < Urgent {
+		e.markUnwanted(pr, now)
+	}
+	return pr, nil
+}
+
+// markUnwanted records, for the week's count, that the open pages a new
+// "don't tell me" preference covers were not wanted. Only the outcome: the
+// preference itself is the lesson, and undoing it must leave nothing behind.
+func (e *Engine) markUnwanted(pr store.AttentionPref, now time.Time) {
+	e.learnMu.Lock()
+	defer e.learnMu.Unlock()
+	recent, err := e.store.AttentionPagesSince(now.Add(-e.policy.LearnWindow()))
+	if err != nil {
+		return
+	}
+	for _, p := range recent {
+		if ok, _ := matches(pr, Item{Source: p.Source, Type: p.Type, Subjects: p.Subjects, Title: p.Title}); ok {
+			_, _ = e.store.ReviseAttentionPageOutcome(p.ID, OutcomeUseful, OutcomeUnwanted, now)
+		}
+	}
 }
 
 // Forget undoes a preference. The operator's own is removed. A learned one
@@ -316,6 +296,9 @@ func (e *Engine) Prefer(s PrefSpec) (store.AttentionPref, error) {
 // a kind-wide one resets every subject it was learned from.
 func (e *Engine) Forget(id string) (bool, error) {
 	id = strings.ToLower(strings.TrimSpace(id))
+	if strings.HasPrefix(id, configPrefPrefix) {
+		return false, fmt.Errorf("%s is written in karmax.yaml (policy.prefer); it is changed there", id)
+	}
 	e.learnMu.Lock()
 	defer e.learnMu.Unlock()
 	now := e.now()
@@ -334,7 +317,7 @@ func (e *Engine) Forget(id string) (bool, error) {
 			return e.store.RemoveAttentionPref(id, now)
 		case pr.ID == id:
 			return true, reset(pr)
-		case !pr.Explicit && strings.HasPrefix(id, kindPrefPrefix) && kindPrefID(pr.Source, pr.Type) == id &&
+		case !pr.Explicit && strings.HasPrefix(id, kindPrefPrefix) && kindPrefID(pr.Source, pr.Type, pr.SubjectKey) == id &&
 			learnedEffect(pr, e.policy, now) != 0:
 			if err := reset(pr); err != nil {
 				return done, err
@@ -348,7 +331,7 @@ func (e *Engine) Forget(id string) (bool, error) {
 // PrefView is a preference as the operator reads it.
 type PrefView struct {
 	ID       string `json:"id"`
-	Kind     string `json:"kind"` // "yours" or "learned"
+	Kind     string `json:"kind"` // "yours", "karmax.yaml" or "learned"
 	About    string `json:"about"`
 	Effect   string `json:"effect"`
 	Evidence int    `json:"evidence,omitempty"`
@@ -372,6 +355,9 @@ func (e *Engine) Prefs() ([]PrefView, error) {
 	}
 	kinds := map[string]*tally{}
 	var order []string
+	for _, pr := range e.configPrefs() {
+		out = append(out, PrefView{ID: pr.ID, Kind: "karmax.yaml", About: describePref(pr), Effect: effectWords(pr.Level), Note: pr.Note})
+	}
 	for _, pr := range prefs {
 		v := PrefView{ID: pr.ID, About: describePref(pr), Note: pr.Note, LastSeen: pr.LastSeen.In(loc).Format("2006-01-02 15:04")}
 		if pr.Explicit {
@@ -383,10 +369,10 @@ func (e *Engine) Prefs() ([]PrefView, error) {
 		if effect == 0 {
 			continue
 		}
-		id := kindPrefID(pr.Source, pr.Type)
+		id := kindPrefID(pr.Source, pr.Type, pr.SubjectKey)
 		k := kinds[id]
 		if k == nil {
-			k = &tally{pr: store.AttentionPref{ID: id, Source: pr.Source, Type: pr.Type}}
+			k = &tally{pr: store.AttentionPref{ID: id, Source: pr.Source, Type: pr.Type, SubjectKey: pr.SubjectKey}}
 			kinds[id] = k
 			order = append(order, id)
 		}

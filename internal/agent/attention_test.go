@@ -105,3 +105,24 @@ func TestAnAlarmFiringPagesInQuietHours(t *testing.T) {
 		t.Errorf("a firing alarm did not page in quiet hours:\n%s", report)
 	}
 }
+
+// A turn retried after a crash finds its event routed to page but never
+// confirmed: its report pages, and confirms it, so the event is not also a
+// digest line ten minutes later.
+func TestARetriedTurnConfirmsItsPage(t *testing.T) {
+	p := policy.New(policy.Config{Quiet: &policy.QuietHours{Off: true}})
+	a, s := attentionAgent(t, p)
+	evt := accountEvent(true)
+	// The first attempt routed it and died before sending.
+	a.turnReport(evt, time.Now(), "Looking.")
+	var got []string
+	a.SetOperatorReport(func(text string) error { got = append(got, text); return nil })
+	a.deliverTurnReport(evt, time.Now(), "Looked at it; Dana has it.")
+	if len(got) != 1 || !strings.Contains(got[0], "Urgent") {
+		t.Fatalf("the retried turn did not page: %q", got)
+	}
+	item, ok, _ := s.GetAttentionItem("event:" + evt.ID)
+	if !ok || item.Status != store.AttentionPaged {
+		t.Errorf("the retried page is %q, want confirmed", item.Status)
+	}
+}

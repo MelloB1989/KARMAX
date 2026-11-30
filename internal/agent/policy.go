@@ -261,6 +261,11 @@ func (a *Agent) pagesNow(evt bus.Event, response, header string, sentAny bool) (
 		it.Body += "\n" + truncateStr(done, 700)
 	}
 	r := gate.Route(it)
+	if r.Duplicate && r.Unconfirmed {
+		// Routed to page by a turn that never got to send it (the daemon
+		// stopped): this report carries it, and confirms it when sent.
+		return true, &unsentPage{item: it, decision: r.Decision, at: time.Now()}
+	}
 	if r.Duplicate {
 		return r.WasPaged, nil
 	}

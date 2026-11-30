@@ -19,6 +19,21 @@ var subjectKeys = []string{
 // personKeys are the subject keys that name a person who wrote.
 var personKeys = []string{"sender", "from", "author", "person"}
 
+// primaryOrder ranks the subject keys by how well each says who or what an
+// item came from: a person, then the thing that fired, then where it was.
+var primaryOrder = append(append([]string(nil), personKeys...),
+	"alarm", "component", "service", "resource", "repo", "project", "calendar", "space", "channel", "subject")
+
+// primaryKey is the subject key that names who or what an item came from.
+func primaryKey(subjects map[string]string) string {
+	for _, k := range primaryOrder {
+		if strings.TrimSpace(subjects[k]) != "" {
+			return k
+		}
+	}
+	return ""
+}
+
 // ItemFromEvent is an event's turn as an attention item: what it was about,
 // with its source's mark and its screening as evidence. Body and NeedsYou are
 // the caller's, who knows what the turn did.

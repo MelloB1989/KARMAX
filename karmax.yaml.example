@@ -296,14 +296,33 @@ policy:
   quiet: {from: "00:30", to: "08:30"}   # `quiet: off` for none
   digest: ["08:30", "19:00"]    # one message each, needs-you first; [] or `off` for none
   health_grace: 15m             # a component down this long pages once; a blip never does
-  # How your reactions to pages are read. A reply about a page within the
-  # window means it was useful; "don't ping me for this" means not wanted;
-  # silence means ignored. This many ignored pages about the same thing (net
-  # of the useful ones) lower its level by one, never for a critical item.
-  # Evidence fades with the half-life. Your own "don't ping me for X" / "always
-  # tell me when Y" applies at once and outranks anything learned; ask "what
-  # do you no longer ping me about?" to list and undo them.
+  # How your reactions to pages are read. A reply that names what a page was
+  # about (or quotes it, when it is the only one open) within the window
+  # means it was useful; silence after a page someone sent you means it was
+  # ignored. This many ignored pages from the same sender (or alarm, or
+  # component), net of the useful ones, lower its level by one; three such
+  # senders lower the whole kind for people never seen. Never a critical item.
+  # Evidence fades with the half-life. "Don't ping me for X" / "always tell
+  # me when Y" is not guessed from your words: say it to KARMAX and it records
+  # it as your preference, at once; ask "what do you no longer ping me
+  # about?" to list and undo them.
   learn:
     window: 2h
     ignored_to_demote: 4
     half_life: 720h
+  # Your standing preferences, as you would tell KARMAX one. Each matches by
+  # source, type, subject (a sender, repo, space, alarm, component, account —
+  # part of the name, or a pattern with * and ?) and/or words it contains,
+  # and gives what matches a level: urgent, routine or log. Yours outrank a
+  # source's own marks and anything learned; only a hard-floor approval is
+  # above them.
+  #
+  # Which alarms are production: every CloudWatch alarm going into ALARM is
+  # treated as production down (critical: it pages even in quiet hours).
+  # Lower the ones that are not:
+  prefer:
+    - {source: aws, subject_key: account, subject: staging, level: routine, note: "staging is not production"}
+    - {source: aws, subject_key: alarm, subject: "*-cost-*", level: urgent}
+  # A critical page about the same thing — an alarm flapping — pages once;
+  # the repeats within this long are one digest line.
+  critical_cooldown: 1h

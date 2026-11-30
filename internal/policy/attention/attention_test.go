@@ -346,15 +346,23 @@ func TestARepliedPageCountsAsUseful(t *testing.T) {
 	if pages[OutcomeUseful] != 1 {
 		t.Errorf("outcomes %v, want one useful", pages)
 	}
-	// Pushed away: unwanted.
+	// Pushed away: the operator's turn records it as a preference, which
+	// counts the open page as unwanted — and nothing is guessed from words.
 	if _, err := r.engine.Deliver(chatDM("event:2", "Lee Example", r.clock.Now())); err != nil {
 		t.Fatal(err)
 	}
 	r.clock.Add(time.Minute)
 	r.engine.Observe("don't ping me for this", true, r.clock.Now())
 	pages, _ = r.store.AttentionPageCounts(at("00:00"))
+	if pages[OutcomeUnwanted] != 0 {
+		t.Errorf("outcomes %v: words were read as a preference", pages)
+	}
+	if _, err := r.engine.Prefer(PrefSpec{Source: "gchat", SubjectValue: "Lee Example", Level: "routine"}); err != nil {
+		t.Fatal(err)
+	}
+	pages, _ = r.store.AttentionPageCounts(at("00:00"))
 	if pages[OutcomeUnwanted] != 1 {
-		t.Errorf("outcomes %v, want one unwanted", pages)
+		t.Errorf("outcomes %v, want the open page unwanted by the preference", pages)
 	}
 }
 

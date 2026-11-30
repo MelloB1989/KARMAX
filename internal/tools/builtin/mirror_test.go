@@ -3,6 +3,7 @@ package builtin
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -66,5 +67,22 @@ func TestQuietPushAndSuppressedRepeatsAreNotMirrored(t *testing.T) {
 	PushAppNotification(s, "", "alert", "same", "b")
 	if len(*got) != 1 {
 		t.Fatalf("repeat alert mirrored %d times, want 1", len(*got))
+	}
+}
+
+// What may wake the operator in their quiet hours comes from a source's own
+// knowledge or the hard floor: the model's app.push cannot mark it critical.
+func TestAppPushCannotMarkCritical(t *testing.T) {
+	s := mirrorStore(t)
+	got := captureMirror(t)
+	tool := &AppPushTool{Store: s}
+	if strings.Contains(string(tool.Manifest().Parameters), "critical") {
+		t.Error("app.push offers the model a critical flag")
+	}
+	if _, err := tool.Execute(context.Background(), map[string]any{"title": "Prod down", "body": "b", "urgent": true, "critical": true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != 1 || (*got)[0].Critical || !(*got)[0].Urgent {
+		t.Errorf("mirrored %+v, want urgent and not critical", *got)
 	}
 }

@@ -3,6 +3,7 @@ package attention
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -90,13 +91,34 @@ func (e *Engine) SetClock(now func() time.Time) { e.now = now }
 // Policy is the policy the engine applies.
 func (e *Engine) Policy() policy.Policy { return e.policy }
 
-// Decide is Decide with the stored preferences and the engine's clock.
-func (e *Engine) Decide(it Item) Decision {
+// configPrefPrefix names a preference written in karmax.yaml.
+const configPrefPrefix = "karmax.yaml:"
+
+// configPrefs are the policy's preferences as explicit ones.
+func (e *Engine) configPrefs() []store.AttentionPref {
+	var out []store.AttentionPref
+	for i, r := range e.policy.Preferences() {
+		out = append(out, store.AttentionPref{
+			ID: fmt.Sprintf("%s%d", configPrefPrefix, i+1), Explicit: true,
+			Source: r.Source, Type: r.Type, SubjectKey: r.SubjectKey, SubjectValue: r.Subject,
+			Contains: r.Contains, Level: r.Level, Note: r.Note,
+		})
+	}
+	return out
+}
+
+// allPrefs are the stored preferences and those in karmax.yaml.
+func (e *Engine) allPrefs() []store.AttentionPref {
 	prefs, err := e.store.AttentionPrefs()
 	if err != nil {
 		e.log.Warn("could not read attention preferences; deciding without them", zap.Error(err))
 	}
-	return Decide(it, e.policy, prefs, e.now())
+	return append(prefs, e.configPrefs()...)
+}
+
+// Decide is Decide with every preference and the engine's clock.
+func (e *Engine) Decide(it Item) Decision {
+	return Decide(it, e.policy, e.allPrefs(), e.now())
 }
 
 // Route is what happens to an item.
@@ -109,8 +131,14 @@ type Route struct {
 	DueAt time.Time
 	// Duplicate: this item was routed before. WasPaged says whether it
 	// reached the operator on its own then, so a follow-up to it can too.
-	Duplicate bool
-	WasPaged  bool
+	// Unconfirmed: it was routed to page but never confirmed sent — a turn
+	// retried after a crash — so whoever sends it now confirms it.
+	Duplicate   bool
+	WasPaged    bool
+	Unconfirmed bool
+	// Folded: a critical page about the same subject went out within the
+	// cooldown, so this one is a digest line counting the repeats.
+	Folded bool
 }
 
 // Route decides an item's level and records what happens to it: a page the
@@ -125,10 +153,25 @@ func (e *Engine) Route(it Item) Route {
 	if prev, ok, err := e.store.GetAttentionItem(it.ID); err == nil && ok {
 		lvl, _ := ParseLevel(prev.Level)
 		return Route{Decision: Decision{Level: lvl, Reason: prev.Reason}, Duplicate: true,
-			WasPaged: prev.Status == store.AttentionPaged || prev.Status == store.AttentionPaging}
+			WasPaged:    prev.Status == store.AttentionPaged || prev.Status == store.AttentionPaging,
+			Unconfirmed: prev.Status == store.AttentionPaging}
 	}
 	d := e.Decide(it)
 	r := Route{Decision: d}
+	if d.Missed {
+		it.Title = "Missed: " + it.Title
+	}
+	if d.Level == Critical && !it.Approval {
+		if n, since, ok := e.recentCritical(it, now); ok {
+			// The same thing again — an alarm flapping — inside the
+			// cooldown: the first page said it; the rest are one line.
+			r.Folded = true
+			d = Decision{Level: Routine, Reason: fmt.Sprintf("paged at %s; again %d time%s since", since.In(e.policy.Location()).Format("15:04"), n, plural(n))}
+			r.Decision = d
+			it.Title = fmt.Sprintf("%s — again, %d time%s since the page at %s", it.Title, n, plural(n), since.In(e.policy.Location()).Format("15:04"))
+			it.Thread = "repeat:" + subjectSignature(it)
+		}
+	}
 	status := store.AttentionLogged
 	switch d.Level {
 	case Critical:
@@ -182,6 +225,47 @@ func (e *Engine) Route(it Item) Route {
 	e.log.Info("attention routed an item", zap.String("item", it.ID), zap.String("level", d.Level.String()),
 		zap.Bool("page", r.Page), zap.Bool("held", r.Held), zap.String("reason", d.Reason))
 	return r
+}
+
+// subjectSignature names what an item is about, whatever event carried it:
+// its kind and its subjects other than the account.
+func subjectSignature(it Item) string {
+	keys := make([]string, 0, len(it.Subjects))
+	for k := range it.Subjects {
+		if k != "account" {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	b.WriteString(strings.ToLower(it.Source + "|" + it.Type))
+	for _, k := range keys {
+		b.WriteString("|" + k + "=" + strings.ToLower(strings.TrimSpace(it.Subjects[k])))
+	}
+	return b.String()
+}
+
+// recentCritical reports a critical page about the same subject within the
+// cooldown: when it went, and how many items about it have come since,
+// this one included.
+func (e *Engine) recentCritical(it Item, now time.Time) (int, time.Time, bool) {
+	since := now.Add(-e.policy.CriticalCooldown())
+	pages, err := e.store.AttentionPagesSince(since)
+	if err != nil {
+		return 0, time.Time{}, false
+	}
+	sig := subjectSignature(it)
+	for _, p := range pages {
+		if p.Level != Critical.String() {
+			continue
+		}
+		if subjectSignature(Item{Source: p.Source, Type: p.Type, Subjects: p.Subjects}) != sig {
+			continue
+		}
+		n, _ := e.store.CountAttentionThreadSince("repeat:"+sig, p.SentAt)
+		return n + 1, p.SentAt, true
+	}
+	return 0, time.Time{}, false
 }
 
 // titleLimit is how long a digest line may be.
