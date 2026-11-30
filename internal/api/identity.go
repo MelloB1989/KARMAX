@@ -1,45 +1,58 @@
 package api
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
-// The daemon's identity, as a paired phone knows it.
+// How a paired phone and the daemon know each other.
 //
-// A phone must not hand its token to whatever answers at an address: a
-// hotspot can answer for karmax.local or a LAN IP, and a pairing link can name
-// any host. So before a phone sends a secret it asks the host to prove it is
-// the daemon it paired with:
+// No bearer token. Each paired device has a 256-bit key the daemon derives
+// from an instance secret (HMAC(secret, device id)); the phone receives it
+// once, sealed, at pairing, and from then on:
 //
-//   - At pairing, the phone holds the one-time code; the host proves it knows
-//     the code by returning HMAC(sha256(code), nonce) for the phone's nonce
-//     (pairProof). An impostor does not know the code. Only then does the
-//     phone send the code.
-//   - The pairing response gives the phone a per-device server key,
-//     HMAC(instance secret, device id), derived from a secret kept in the
-//     data directory, never stored in the database and never sent again.
-//   - Every later connection starts with GET /api/device/hello?device=&nonce=,
-//     which answers HMAC(server key, nonce). The phone checks it before it
-//     sends its token, a urls list is believed, or a 401 is taken to mean the
-//     phone was unpaired.
+//   - every request it makes is signed: HMAC(key, method, path and query,
+//     timestamp, a fresh nonce, SHA-256 of the body). The daemon checks the
+//     signature, refuses a timestamp more than two minutes off, and refuses a
+//     nonce it has already seen in that window. So a request read off the
+//     wire cannot be replayed, altered or turned into a different one, and
+//     there is no token to steal.
+//   - every response to a signed request is signed with the same key over the
+//     request's nonce, the status and the body. The phone believes nothing —
+//     a urls list, a 401 meaning "you were revoked" — that does not verify.
 //
-// Symmetric keys rather than signatures because the phone has no signature
-// library and this branch could not add one; HMAC-SHA256 is a few dozen
-// lines of TypeScript (app/src/lib/hmac.ts) checked against Go's.
+// Pairing: the QR link carries a pairing id and a 256-bit pairing secret.
+// The phone sends a nonce, the daemon answers with a fresh server nonce and
+// a proof keyed by the secret's hash; the phone checks it, proves the secret
+// back, and receives its device key encrypted and authenticated under a key
+// derived from the secret and both nonces. Nothing that crosses the wire
+// lets anyone pair, or learn the device key — there is no oracle for the
+// secret (it is 256 bits) and none for the short typed code, which the
+// daemon accepts only over a channel that is already protected
+// (typedCodeChannelOK).
 //
-// What this does not do: over plain HTTP an attacker who sits on the path
-// between the phone and the real daemon can relay the challenge and read the
-// token that follows. Only the transport stops that — WireGuard on the
-// tailnet addresses, TLS on https URLs. The proof stops a host that merely
-// answers.
+// What someone on the same network can still do, on plain http: read what
+// the phone and the daemon say to each other (chat text, location, contact
+// names travel in the clear), and drop or delay it. They cannot impersonate
+// either side, replay or alter a request, pair a phone of their own, or make
+// the phone unpair. On the tailnet (WireGuard) or over https they cannot read
+// it either.
+//
+// HMAC rather than signatures because the phone has no signature library
+// and this branch could not add one; app/src/lib/hmac.ts implements it and is
+// checked against the vectors in identity_test.go.
 
 // identityFile holds the instance secret, 0600, in the data directory.
 const identityFile = "device-identity.key"
@@ -100,40 +113,251 @@ func loadOrCreateSecret(path string) ([]byte, error) {
 	return b, nil
 }
 
-func hmacHex(key []byte, msg string) string {
+func hmacBytes(key []byte, msg string) []byte {
 	m := hmac.New(sha256.New, key)
 	m.Write([]byte(msg))
-	return hex.EncodeToString(m.Sum(nil))
+	return m.Sum(nil)
 }
 
-// deviceServerKey is the key a paired device checks the daemon's proofs
-// with. Derived, so nothing new is stored, and per device, so one revoked
-// phone cannot answer as the daemon to another.
-func (s *Server) deviceServerKey(deviceID string) ([]byte, error) {
+func hmacHex(key []byte, msg string) string { return hex.EncodeToString(hmacBytes(key, msg)) }
+
+func bodyHash(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// deviceKey is the key a paired device signs with and checks the daemon's
+// signatures with. Derived, so nothing new is stored, and per device, so one
+// revoked phone cannot speak for another.
+func (s *Server) deviceKey(deviceID string) ([]byte, error) {
 	secret, err := s.identitySecret()
 	if err != nil {
 		return nil, err
 	}
-	b, _ := hex.DecodeString(hmacHex(secret, "karmax-device-server-key|v1|"+deviceID))
-	return b, nil
+	return hmacBytes(secret, "karmax-device-key|v1|"+deviceID), nil
 }
 
-// helloProof is the daemon's answer to a paired device's challenge.
-func helloProof(serverKey []byte, deviceID, nonce string) string {
-	return hmacHex(serverKey, "karmax-hello|v1|"+deviceID+"|"+nonce)
-}
-
-// pairProof shows knowledge of a pairing code without revealing it: keyed
-// with the code's SHA-256 (hex), which is what the store keeps.
-func pairProof(codeHash, nonce string) string {
-	return hmacHex([]byte(codeHash), "karmax-pair|v1|"+nonce)
-}
-
-// validNonce: 32–128 hex characters, from the phone's random source.
+// validNonce: 32–128 hex characters, from the caller's random source.
 func validNonce(n string) bool {
 	if len(n) < 32 || len(n) > 128 {
 		return false
 	}
 	_, err := hex.DecodeString(n)
 	return err == nil
+}
+
+func newServerNonce() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// ---- Signed requests ----
+
+// Request signature headers.
+const (
+	hdrDevice    = "X-Karmax-Device"
+	hdrTime      = "X-Karmax-Time"
+	hdrNonce     = "X-Karmax-Nonce"
+	hdrSignature = "X-Karmax-Signature"
+)
+
+// signatureWindow is how far a request's timestamp may be from the daemon's
+// clock, and so how long a nonce must be remembered.
+const signatureWindow = 2 * time.Minute
+
+// requestToSign is the canonical form of a request, as both sides build it.
+func requestToSign(method, requestURI, ts, nonce string, body []byte) string {
+	return "karmax-req|v1\n" + method + "\n" + requestURI + "\n" + ts + "\n" + nonce + "\n" + bodyHash(body)
+}
+
+func responseToSign(nonce string, status int, body []byte) string {
+	return "karmax-resp|v1\n" + nonce + "\n" + strconv.Itoa(status) + "\n" + bodyHash(body)
+}
+
+func lineToSign(nonce string, seq int, line []byte) string {
+	return "karmax-line|v1\n" + nonce + "\n" + strconv.Itoa(seq) + "\n" + bodyHash(line)
+}
+
+// replayGuard remembers the nonces seen inside the signature window.
+type replayGuard struct {
+	mu   sync.Mutex
+	seen map[string]time.Time
+}
+
+// fresh records a device's nonce and reports whether it was new.
+func (g *replayGuard) fresh(deviceID, nonce string, now time.Time) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.seen == nil {
+		g.seen = map[string]time.Time{}
+	}
+	for k, t := range g.seen {
+		if now.Sub(t) > 2*signatureWindow {
+			delete(g.seen, k)
+		}
+	}
+	k := deviceID + "|" + nonce
+	if _, dup := g.seen[k]; dup {
+		return false
+	}
+	g.seen[k] = now
+	return true
+}
+
+// signedWriter buffers a response to a signed request and signs it on
+// finish; or, for a stream, signs it line by line as it goes.
+type signedWriter struct {
+	http.ResponseWriter
+	key    []byte
+	nonce  string
+	status int
+	buf    bytes.Buffer
+	// streaming: each complete line is written at once, followed by a
+	// {"kind":"sig","seq":n,"sig":…} line over it.
+	streaming bool
+	seq       int
+	partial   []byte
+	finished  bool
+}
+
+func (w *signedWriter) WriteHeader(status int) {
+	if w.streaming {
+		w.ResponseWriter.WriteHeader(status)
+		return
+	}
+	if w.status == 0 {
+		w.status = status
+	}
+}
+
+func (w *signedWriter) Write(b []byte) (int, error) {
+	if !w.streaming {
+		if w.status == 0 {
+			w.status = http.StatusOK
+		}
+		return w.buf.Write(b)
+	}
+	w.partial = append(w.partial, b...)
+	for {
+		i := bytes.IndexByte(w.partial, '\n')
+		if i < 0 {
+			break
+		}
+		line := w.partial[:i]
+		if _, err := w.ResponseWriter.Write(append(append([]byte{}, line...), '\n')); err != nil {
+			return 0, err
+		}
+		sig := hmacHex(w.key, lineToSign(w.nonce, w.seq, line))
+		fmt.Fprintf(w.ResponseWriter, "{\"kind\":\"sig\",\"seq\":%d,\"sig\":%q}\n", w.seq, sig)
+		w.seq++
+		w.partial = w.partial[i+1:]
+	}
+	return len(b), nil
+}
+
+// Flush passes through while streaming; a buffered response is sent whole.
+func (w *signedWriter) Flush() {
+	if w.streaming {
+		if f, ok := w.ResponseWriter.(http.Flusher); ok {
+			f.Flush()
+		}
+	}
+}
+
+// streamLines switches to line-by-line signing; call before the first write.
+func (w *signedWriter) streamLines() {
+	w.streaming = true
+	w.Header().Set(hdrSignature, "lines")
+	w.Header().Set(hdrNonce, w.nonce)
+}
+
+func (w *signedWriter) finish() {
+	if w.finished || w.streaming {
+		return
+	}
+	w.finished = true
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	body := w.buf.Bytes()
+	w.Header().Set(hdrNonce, w.nonce)
+	w.Header().Set(hdrSignature, hmacHex(w.key, responseToSign(w.nonce, w.status, body)))
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.ResponseWriter.WriteHeader(w.status)
+	_, _ = w.ResponseWriter.Write(body)
+}
+
+// writeSigned answers a signed request directly (before any handler runs),
+// signed so the phone can trust it.
+func writeSigned(w http.ResponseWriter, key []byte, nonce string, status int, body any) {
+	sw := &signedWriter{ResponseWriter: w, key: key, nonce: nonce}
+	writeJSON(sw, status, body)
+	sw.finish()
+}
+
+// ---- Pairing proofs ----
+
+// The pairing key is the SHA-256 (hex) of the pairing secret — what the
+// store keeps — or, on a protected channel, of the typed code.
+func pairServerProof(pairKey, pairID, clientNonce, serverNonce string) string {
+	return hmacHex([]byte(pairKey), "karmax-pair|v2|S\n"+pairID+"\n"+clientNonce+"\n"+serverNonce)
+}
+
+func pairPhoneProof(pairKey, pairID, clientNonce, serverNonce string) string {
+	return hmacHex([]byte(pairKey), "karmax-pair|v2|P\n"+pairID+"\n"+clientNonce+"\n"+serverNonce)
+}
+
+// sealDeviceKey encrypts the 32-byte device key under a pad derived from the
+// pairing key and both nonces, and authenticates what the phone is told.
+func sealDeviceKey(pairKey, pairID, clientNonce, serverNonce string, deviceKey []byte, deviceID string, urls []string, chat bool) (sealed, mac string) {
+	pad := hmacBytes([]byte(pairKey), "karmax-pair|v2|K\n"+pairID+"\n"+clientNonce+"\n"+serverNonce)
+	out := make([]byte, len(deviceKey))
+	for i := range deviceKey {
+		out[i] = deviceKey[i] ^ pad[i]
+	}
+	sealed = hex.EncodeToString(out)
+	mac = hmacHex([]byte(pairKey), pairResultToSign(pairID, clientNonce, serverNonce, deviceID, sealed, urls, chat))
+	return sealed, mac
+}
+
+func pairResultToSign(pairID, clientNonce, serverNonce, deviceID, sealed string, urls []string, chat bool) string {
+	return "karmax-pair|v2|R\n" + pairID + "\n" + clientNonce + "\n" + serverNonce + "\n" + deviceID + "\n" + sealed +
+		"\n" + strings.Join(urls, ",") + "\n" + strconv.FormatBool(chat)
+}
+
+// pairChallenges are server nonces handed out for a pairing, single use.
+type pairChallenges struct {
+	mu sync.Mutex
+	m  map[string]pairChallenge
+}
+
+type pairChallenge struct {
+	pairID, clientNonce string
+	expires             time.Time
+}
+
+func (c *pairChallenges) issue(pairID, clientNonce string, now time.Time) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m == nil {
+		c.m = map[string]pairChallenge{}
+	}
+	for k, v := range c.m {
+		if now.After(v.expires) {
+			delete(c.m, k)
+		}
+	}
+	sn := newServerNonce()
+	c.m[sn] = pairChallenge{pairID: pairID, clientNonce: clientNonce, expires: now.Add(2 * time.Minute)}
+	return sn
+}
+
+// take spends a server nonce issued for exactly this pairing and client nonce.
+func (c *pairChallenges) take(serverNonce, pairID, clientNonce string, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ch, ok := c.m[serverNonce]
+	delete(c.m, serverNonce)
+	return ok && now.Before(ch.expires) && ch.pairID == pairID && ch.clientNonce == clientNonce
 }

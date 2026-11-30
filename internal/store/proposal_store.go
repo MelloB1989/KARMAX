@@ -30,6 +30,21 @@ const proposalCols = `id, agent_id, COALESCE(kind,''), title, COALESCE(summary,'
 	`COALESCE(context,''), COALESCE(proposed_action,''), status, COALESCE(decision_note,''), ` +
 	`COALESCE(result,''), COALESCE(decided_by,''), COALESCE(floor,''), created_at, decided_at`
 
+// Proposal floor verdicts. "" means unknown — no one has classified it —
+// and a paired phone may approve only a proposal recorded as FloorOff.
+const (
+	FloorOff        = "off"
+	FloorClassified = "on: classified as on the hard floor"
+)
+
+// SetProposalFloor records whether a proposal is on the hard floor, without
+// overwriting a rule its raiser named.
+func (s *Store) SetProposalFloor(id, floor string) error {
+	_, err := s.exec(`UPDATE proposals SET floor = ? WHERE id = ? AND (floor = '' OR floor IS NULL OR floor = ? OR floor = ?)`,
+		floor, id, FloorOff, FloorClassified)
+	return err
+}
+
 // HasSimilarProposal reports whether a near-identical proposal already exists:
 // still pending with the same title, OR any with the same title created within
 // `within`. This stops the proxy/scan loops from flooding the inbox with

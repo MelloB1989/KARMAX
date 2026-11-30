@@ -52,12 +52,16 @@ func (s *Store) SaveLocation(ctx context.Context, l Location) error {
 	return err
 }
 
-// LatestLocation is the most recent point by the time it was taken. false
-// means no point has ever been stored.
+// LatestLocation is where the operator is: the most recent point, by the
+// time it was taken, from the operator's own phone (the live primary device)
+// or posted with the operator's full token. Points from other paired devices
+// never move it. false means there is no such point.
 func (s *Store) LatestLocation(ctx context.Context) (Location, bool, error) {
 	var l Location
 	err := s.queryRowCtx(ctx,
-		`SELECT device, lat, lon, accuracy_m, label, at FROM locations ORDER BY at DESC, id DESC LIMIT 1`).
+		`SELECT device, lat, lon, accuracy_m, label, at FROM locations
+		 WHERE device = 'operator' OR device IN (SELECT id FROM devices WHERE is_primary = 1 AND revoked_at IS NULL)
+		 ORDER BY at DESC, id DESC LIMIT 1`).
 		Scan(&l.Device, &l.Lat, &l.Lon, &l.AccuracyM, &l.Label, &l.At)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Location{}, false, nil
@@ -88,11 +92,15 @@ const maxLabelRunes = 64
 
 // SanitizeLabel makes a device-supplied label safe to store: one line, no
 // control characters, at most 64 characters. It does not make it trusted.
-func SanitizeLabel(label string) string {
+func SanitizeLabel(label string) string { return SanitizeName(label, maxLabelRunes) }
+
+// SanitizeName bounds device-supplied text: one line, no control or
+// line-separator characters, whitespace collapsed, at most max characters.
+func SanitizeName(label string, max int) string {
 	var b strings.Builder
 	n := 0
 	for _, r := range label {
-		if n >= maxLabelRunes {
+		if n >= max {
 			break
 		}
 		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {

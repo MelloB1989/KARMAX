@@ -1,7 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"crypto/hmac"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,19 +25,17 @@ import (
 
 // Paired devices.
 //
-// A phone pairs once: the operator runs `karmax device pair`, which asks the
-// daemon (with the full token) for a one-time code; the phone checks the
-// daemon knows that code (identity.go), sends it to POST /api/device/pair and
-// gets back a token of its own. That token is accepted only on the routes
-// wrapped in appAuth and refused on every other route, the tool and
-// configuration routes above all.
+// A phone pairs once (`karmax device pair`), receives a device key, and signs
+// every request with it (identity.go); there is no bearer token. A signed
+// request is accepted only on the routes wrapped in appAuth and refused on
+// every other route, the tool and configuration routes above all.
 //
-// It is NOT a harmless token. A phone that may chat (api.device.chat, on by
-// default) talks to the agent with the operator's authority, the way their
-// WhatsApp chat does, and the agent can use every tool it has, shell
-// included. It can also approve pending proposals that are not on the hard
-// floor. A lost phone must be revoked at once: `karmax device revoke` refuses
-// its token, cancels its in-flight chats and the tasks its requests became,
+// It is NOT a harmless credential. A phone that may chat (api.device.chat,
+// on by default) talks to the agent with the operator's authority, the way
+// their WhatsApp chat does, and the agent can use every tool it has, shell
+// included. It can also approve pending proposals recorded as off the hard
+// floor. A lost phone must be revoked at once: `karmax device revoke`
+// refuses it, cancels its in-flight chats and the tasks its requests became,
 // and drops its push tokens.
 
 // deviceState is the API's in-memory bookkeeping for paired devices.
@@ -41,8 +43,10 @@ type deviceState struct {
 	mu sync.Mutex
 	// lastTouch throttles last_seen_at writes to one a minute per device.
 	lastTouch map[string]time.Time
-	// failures are recent failed pairing attempts per client address.
-	failures map[string][]time.Time
+	// failures are recent failed pairing attempts per client address;
+	// challenges are recent pairing challenges per client address.
+	failures   map[string][]time.Time
+	challenges map[string][]time.Time
 	// inflight are the cancel functions of chat turns running for a device,
 	// so revoking it stops them.
 	inflight map[string]map[int]context.CancelFunc
@@ -50,48 +54,66 @@ type deviceState struct {
 	// revoked are devices revoked since this process started: a running
 	// stream checks it on every event.
 	revoked map[string]bool
+
+	replay  replayGuard
+	pairing pairChallenges
 }
 
 func newDeviceState() *deviceState {
 	return &deviceState{
-		lastTouch: map[string]time.Time{},
-		failures:  map[string][]time.Time{},
-		inflight:  map[string]map[int]context.CancelFunc{},
-		revoked:   map[string]bool{},
+		lastTouch:  map[string]time.Time{},
+		failures:   map[string][]time.Time{},
+		challenges: map[string][]time.Time{},
+		inflight:   map[string]map[int]context.CancelFunc{},
+		revoked:    map[string]bool{},
 	}
 }
 
-// pairFailureLimit failed pairing attempts from one client within
-// pairFailureWindow and that client gets 429 until the window moves on.
-// Only failures count, and only the failing client is held back: a valid
-// code from anyone else always works. A code is ~44 bits and lives minutes,
-// so guessing is out of reach even without this.
+// Pairing limits per client address: failed redemptions, and challenges
+// asked for. Only the client over a limit is held back; a valid pairing
+// from anyone else always works.
 const (
-	pairFailureLimit  = 10
-	pairFailureWindow = 10 * time.Minute
+	pairFailureLimit   = 10
+	pairChallengeLimit = 30
+	pairLimitWindow    = 10 * time.Minute
 )
 
-func (d *deviceState) pairBlocked(client string, now time.Time) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	kept := d.failures[client][:0]
-	for _, t := range d.failures[client] {
-		if now.Sub(t) < pairFailureWindow {
+func countRecent(m map[string][]time.Time, client string, now time.Time) int {
+	kept := m[client][:0]
+	for _, t := range m[client] {
+		if now.Sub(t) < pairLimitWindow {
 			kept = append(kept, t)
 		}
 	}
 	if len(kept) == 0 {
-		delete(d.failures, client)
+		delete(m, client)
 	} else {
-		d.failures[client] = kept
+		m[client] = kept
 	}
-	return len(kept) >= pairFailureLimit
+	return len(kept)
+}
+
+func (d *deviceState) pairBlocked(client string, now time.Time) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return countRecent(d.failures, client, now) >= pairFailureLimit
 }
 
 func (d *deviceState) pairFailed(client string, now time.Time) {
 	d.mu.Lock()
 	d.failures[client] = append(d.failures[client], now)
 	d.mu.Unlock()
+}
+
+// challengeAllowed counts a challenge and reports whether it is within limit.
+func (d *deviceState) challengeAllowed(client string, now time.Time) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if countRecent(d.challenges, client, now) >= pairChallengeLimit {
+		return false
+	}
+	d.challenges[client] = append(d.challenges[client], now)
+	return true
 }
 
 func (d *deviceState) shouldTouch(id string, now time.Time) bool {
@@ -150,68 +172,103 @@ func (d *deviceState) isRevoked(deviceID string) bool {
 
 type deviceCtxKey struct{}
 
-// deviceFromContext is the paired device a request was authenticated as;
-// false for a request made with the full or browser token.
+// deviceFromContext is the paired device a request was signed by; false for
+// a request made with the full or browser token.
 func deviceFromContext(ctx context.Context) (store.Device, bool) {
 	d, ok := ctx.Value(deviceCtxKey{}).(store.Device)
 	return d, ok
 }
 
-// errDeviceLookup is a store failure while checking a device token. It is
-// answered 503, never 401: a phone deletes its token on a verified 401, and a
-// database hiccup must not unpair it.
-var errDeviceLookup = errors.New("could not check the device token")
+// isSigned reports whether a request claims to be a paired device's.
+func isSigned(r *http.Request) bool { return r.Header.Get(hdrSignature) != "" }
 
-// lookupDevice resolves a bearer token to a live paired device.
-func (s *Server) lookupDevice(token string) (store.Device, bool, error) {
-	if s.store == nil || !strings.HasPrefix(token, store.DeviceTokenPrefix) {
-		return store.Device{}, false, nil
+// maxSignedBody bounds what is read to check a signature.
+const maxSignedBody = 4 << 20
+
+// verifySigned checks a device's signed request. On success it returns the
+// device, its key and the request's nonce, with r.Body restored. Otherwise
+// it has already answered: 401 unsigned for a bad signature (the phone does
+// not trust it), 401 signed for a revoked device (the phone does), 409
+// signed with the daemon's time for a clock too far off, 503 for a store
+// failure — never a 401 the phone could take for revocation.
+func (s *Server) verifySigned(w http.ResponseWriter, r *http.Request) (store.Device, []byte, string, bool) {
+	id, ts, nonce, sig := r.Header.Get(hdrDevice), r.Header.Get(hdrTime), r.Header.Get(hdrNonce), r.Header.Get(hdrSignature)
+	unauthorized := func() { writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"}) }
+	if id == "" || !validNonce(nonce) {
+		unauthorized()
+		return store.Device{}, nil, "", false
 	}
-	d, ok, err := s.store.DeviceByToken(token)
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxSignedBody+1))
+	if err != nil || len(body) > maxSignedBody {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "body too large"})
+		return store.Device{}, nil, "", false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	key, err := s.deviceKey(id)
 	if err != nil {
-		s.log.Warn("device token lookup failed", zap.Error(err))
-		return store.Device{}, false, errDeviceLookup
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "identity unavailable"})
+		return store.Device{}, nil, "", false
 	}
-	if ok && s.devices.isRevoked(d.ID) {
-		return store.Device{}, false, nil
+	want := hmacBytes(key, requestToSign(r.Method, r.URL.RequestURI(), ts, nonce, body))
+	got, err := hex.DecodeString(sig)
+	if err != nil || !hmac.Equal(got, want) {
+		unauthorized()
+		return store.Device{}, nil, "", false
 	}
-	if ok && s.devices.shouldTouch(d.ID, time.Now()) {
+	// The signature is the device key's. Everything from here is answered
+	// signed, so the phone can tell it came from its daemon.
+	now := time.Now()
+	sec, err := strconv.ParseInt(ts, 10, 64)
+	if err != nil || now.Sub(time.Unix(sec, 0)).Abs() > signatureWindow {
+		writeSigned(w, key, nonce, http.StatusConflict, map[string]any{"error": "clock skew", "server_time": now.Unix()})
+		return store.Device{}, nil, "", false
+	}
+	if !s.devices.replay.fresh(id, nonce, now) {
+		writeSigned(w, key, nonce, http.StatusConflict, map[string]any{"error": "replayed request"})
+		return store.Device{}, nil, "", false
+	}
+	d, ok, err := s.store.DeviceByID(id)
+	if err != nil {
+		s.log.Warn("device lookup failed", zap.Error(err))
+		writeSigned(w, key, nonce, http.StatusServiceUnavailable, map[string]any{"error": "could not check the device"})
+		return store.Device{}, nil, "", false
+	}
+	if !ok || d.RevokedAt != nil || s.devices.isRevoked(id) {
+		writeSigned(w, key, nonce, http.StatusUnauthorized, map[string]any{"error": "this device is not paired", "revoked": true})
+		return store.Device{}, nil, "", false
+	}
+	if s.devices.shouldTouch(d.ID, now) {
 		_ = s.store.TouchDevice(d.ID)
 	}
-	return d, ok, nil
+	return d, key, nonce, true
 }
 
 // appAuth is auth for the routes a paired phone may use. The full and
-// browser tokens pass exactly as they do through auth; a live device token
-// passes too, tagged scopeDevice and carrying its device. A device speaks as
-// the operator it was paired by and nothing else, so ?agent= and ?as= are
-// refused from it on every route.
+// browser tokens pass exactly as they do through auth; a validly signed
+// device request passes too, tagged scopeDevice, carrying its device, and
+// answered signed. A device speaks as the operator it was paired by and
+// nothing else, so ?agent= and ?as= are refused from it on every route.
 func (s *Server) appAuth(next http.HandlerFunc) http.HandlerFunc {
 	full := s.auth(next)
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.token != "" {
-			header := r.Header.Get("Authorization")
-			if strings.HasPrefix(header, "Bearer ") {
-				supplied := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
-				d, ok, err := s.lookupDevice(supplied)
-				if err != nil {
-					writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
-					return
-				}
-				if ok {
-					q := r.URL.Query()
-					if q.Get("agent") != "" || q.Get("as") != "" {
-						writeJSON(w, http.StatusForbidden, map[string]any{"error": "a paired device speaks as the operator only: agent and as are not accepted"})
-						return
-					}
-					ctx := context.WithValue(r.Context(), scopeCtxKey{}, scopeDevice)
-					ctx = context.WithValue(ctx, deviceCtxKey{}, d)
-					next(w, r.WithContext(ctx))
-					return
-				}
-			}
+		if s.token == "" || !isSigned(r) {
+			full(w, r)
+			return
 		}
-		full(w, r)
+		d, key, nonce, ok := s.verifySigned(w, r)
+		if !ok {
+			return
+		}
+		sw := &signedWriter{ResponseWriter: w, key: key, nonce: nonce}
+		defer sw.finish()
+		q := r.URL.Query()
+		if q.Get("agent") != "" || q.Get("as") != "" {
+			writeJSON(sw, http.StatusForbidden, map[string]any{"error": "a paired device speaks as the operator only: agent and as are not accepted"})
+			return
+		}
+		ctx := context.WithValue(r.Context(), scopeCtxKey{}, scopeDevice)
+		ctx = context.WithValue(ctx, deviceCtxKey{}, d)
+		next(sw, r.WithContext(ctx))
 	}
 }
 
@@ -229,16 +286,16 @@ func (s *Server) chatAuth(next http.HandlerFunc) http.HandlerFunc {
 
 // registerDeviceRoutes adds pairing, device management, location and ping.
 func (s *Server) registerDeviceRoutes(mux *http.ServeMux) {
-	// Unauthenticated: the daemon proving who it is, and a phone trading a
-	// one-time code for its token (rate-limited per client on failures).
-	mux.HandleFunc("GET /api/device/hello", s.handleDeviceHello)
+	// Unauthenticated pairing, rate-limited per client address.
 	mux.HandleFunc("GET /api/device/pair/challenge", s.handlePairChallenge)
 	mux.HandleFunc("POST /api/device/pair", s.handleDevicePair)
+	mux.HandleFunc("POST /api/device/pair/code", s.handleDevicePairCode)
 
-	// Operator only (full token): minting codes and managing devices.
+	// Operator only (full token): minting pairings and managing devices.
 	mux.HandleFunc("POST /api/devices/pair", s.auth(s.requireFull(s.handleCreatePairCode)))
 	mux.HandleFunc("GET /api/devices", s.auth(s.requireFull(s.handleListDevices)))
 	mux.HandleFunc("DELETE /api/devices/{id}", s.auth(s.requireFull(s.handleRevokeDevice)))
+	mux.HandleFunc("POST /api/devices/{id}/primary", s.auth(s.requireFull(s.handlePrimaryDevice)))
 
 	// The phone's own routes.
 	mux.HandleFunc("GET /api/device/me", s.appAuth(s.handleDeviceMe))
@@ -248,8 +305,7 @@ func (s *Server) registerDeviceRoutes(mux *http.ServeMux) {
 }
 
 // requireFull refuses anything but the operator's full token (or auth
-// disabled). The browser token passes auth() but must not mint device
-// credentials.
+// disabled). The browser token passes auth() but must not mint pairings.
 func (s *Server) requireFull(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if scopeFromContext(r.Context()) != scopeFull {
@@ -307,17 +363,20 @@ func (s *Server) deviceCfg() deviceSettings {
 	return out
 }
 
-// clientAddr is who is asking, for the pairing limiter. Behind a local
+// clientAddr is who is asking, for the pairing limits. Behind a local
 // reverse proxy (`tailscale serve`) every request comes from loopback, so
-// there — and only there — the proxy's X-Forwarded-For is believed.
+// there — and only there — X-Forwarded-For is read, and only its LAST
+// element: the one the proxy itself appended. Anything before it the client
+// wrote.
 func clientAddr(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
 	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
-		if xff := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0]); xff != "" {
-			return xff
+		parts := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+		if last := strings.TrimSpace(parts[len(parts)-1]); last != "" {
+			return last
 		}
 	}
 	return host
@@ -334,58 +393,43 @@ func isForwarded(r *http.Request) bool {
 	return false
 }
 
-// ---- Identity ----
-
-// handleDeviceHello answers a paired device's challenge (identity.go).
-func (s *Server) handleDeviceHello(w http.ResponseWriter, r *http.Request) {
-	id, nonce := r.URL.Query().Get("device"), r.URL.Query().Get("nonce")
-	if id == "" || !validNonce(nonce) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "device and a 32-128 hex-digit nonce are required"})
-		return
-	}
-	if _, ok, err := s.store.DeviceByID(id); err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "store unavailable"})
-		return
-	} else if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown device"})
-		return
-	}
-	key, err := s.deviceServerKey(id)
+// typedCodeChannelOK decides whether a typed pairing code may be accepted on
+// this request: only where nobody between the phone and the daemon can read
+// or answer it. That is the daemon's own host (loopback, not proxied), a
+// tailnet peer speaking to the daemon directly (WireGuard authenticates and
+// encrypts it), or `tailscale serve` relaying a tailnet peer over HTTPS
+// (loopback with the Tailscale identity headers, and not a Funnel request
+// from the internet). A LAN request is never one.
+func typedCodeChannelOK(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "identity unavailable"})
-		return
+		return false
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"service": "karmax", "proof": helloProof(key, id, nonce)})
-}
-
-// handlePairChallenge proves knowledge of the live pairing codes without
-// revealing them: one proof per live code, the phone looks for its own.
-func (s *Server) handlePairChallenge(w http.ResponseWriter, r *http.Request) {
-	nonce := r.URL.Query().Get("nonce")
-	if !validNonce(nonce) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "a 32-128 hex-digit nonce is required"})
-		return
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
 	}
-	hashes, err := s.store.LivePairCodeHashes()
-	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "store unavailable"})
-		return
+	if ip.IsLoopback() {
+		if r.Header.Get("Tailscale-Funnel-Request") != "" {
+			return false
+		}
+		if !isForwarded(r) {
+			return true
+		}
+		return r.Header.Get("Tailscale-User-Login") != ""
 	}
-	proofs := make([]string, 0, len(hashes))
-	for _, h := range hashes {
-		proofs = append(proofs, pairProof(h, nonce))
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"service": "karmax", "proofs": proofs})
+	return ip.To4() != nil && isTailnetIP(ip) && !isForwarded(r)
 }
 
 // ---- Pairing ----
 
 // pairLink is what the QR code holds: a link the phone's camera opens in the
-// app, carrying the code and where to reach the daemon. Opening it only
-// fills in the pairing screen; the person confirms the host there.
-func pairLink(code string, urls []string) string {
+// app, carrying the pairing id, its secret and where to reach the daemon.
+// Opening it only fills in the pairing screen; the person confirms there.
+func pairLink(pairID, secret string, urls []string) string {
 	q := url.Values{}
-	q.Set("code", code)
+	q.Set("p", pairID)
+	q.Set("s", secret)
 	q.Set("urls", strings.Join(urls, ","))
 	return "karmax://pair?" + q.Encode()
 }
@@ -394,27 +438,59 @@ func (s *Server) handleCreatePairCode(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name    string `json:"name"`
 		Minutes int    `json:"minutes"`
+		Primary bool   `json:"primary"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
 	ttl := s.deviceCfg().pairCodeTTL
 	if req.Minutes > 0 && req.Minutes <= 60 {
 		ttl = time.Duration(req.Minutes) * time.Minute
 	}
-	code, expires, err := s.store.CreatePairCode(strings.TrimSpace(req.Name), ttl)
+	p, err := s.store.CreatePairing(store.SanitizeName(req.Name, 64), ttl, req.Primary)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	urls := s.deviceURLs(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
-		"code":       code,
-		"expires_at": expires.UTC().Format(time.RFC3339),
+		"code":       p.Code,
+		"pair_id":    p.ID,
+		"expires_at": p.Expires.UTC().Format(time.RFC3339),
 		"urls":       urls,
-		"link":       pairLink(code, urls),
+		"link":       pairLink(p.ID, p.Secret, urls),
 		"chat":       s.deviceCfg().chat,
 	})
 }
 
+// handlePairChallenge: the daemon proves it holds the pairing secret, with a
+// fresh server nonce mixed in. One answer whatever the pairing id: an id
+// that is not live gets a proof that verifies against nothing, so the
+// challenge says neither whether nor how many pairings are live.
+func (s *Server) handlePairChallenge(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
+	if !s.devices.challengeAllowed(clientAddr(r), now) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too many pairing challenges from this address; wait a few minutes"})
+		return
+	}
+	pairID, nonce := r.URL.Query().Get("p"), r.URL.Query().Get("nonce")
+	if pairID == "" || len(pairID) > 64 || !validNonce(nonce) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "p and a 32-128 hex-digit nonce are required"})
+		return
+	}
+	key, ok, err := s.store.LivePairingSecretHash(pairID)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "store unavailable"})
+		return
+	}
+	sn := s.devices.pairing.issue(pairID, nonce, now)
+	proof := newServerNonce() + newServerNonce() // 32 random bytes: proves nothing
+	if ok {
+		proof = pairServerProof(key, pairID, nonce, sn)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"service": "karmax", "server_nonce": sn, "proof": proof})
+}
+
+// handleDevicePair completes a pairing from the QR link: the phone proves it
+// holds the secret, and gets its device key sealed under it.
 func (s *Server) handleDevicePair(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	client := clientAddr(r)
@@ -423,15 +499,73 @@ func (s *Server) handleDevicePair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
+		Pair        string `json:"p"`
+		Nonce       string `json:"nonce"`
+		ServerNonce string `json:"server_nonce"`
+		Proof       string `json:"proof"`
+		Name        string `json:"name"`
+		Platform    string `json:"platform"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req); err != nil || req.Pair == "" || !validNonce(req.Nonce) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "p, nonce, server_nonce and proof are required"})
+		return
+	}
+	fail := func() {
+		s.devices.pairFailed(client, now)
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": store.ErrPairCodeInvalid.Error()})
+	}
+	if !s.devices.pairing.take(req.ServerNonce, req.Pair, req.Nonce, now) {
+		fail()
+		return
+	}
+	key, ok, err := s.store.LivePairingSecretHash(req.Pair)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "store unavailable"})
+		return
+	}
+	want, _ := hex.DecodeString(pairPhoneProof(key, req.Pair, req.Nonce, req.ServerNonce))
+	got, derr := hex.DecodeString(req.Proof)
+	if !ok || derr != nil || !hmac.Equal(got, want) {
+		fail()
+		return
+	}
+	d, err := s.store.RedeemPairing(req.Pair, req.Name, req.Platform)
+	if errors.Is(err, store.ErrPairCodeInvalid) {
+		fail()
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	s.answerPaired(w, r, d, key, req.Pair, req.Nonce, req.ServerNonce)
+}
+
+// handleDevicePairCode completes a pairing from the typed code — only over a
+// protected channel (typedCodeChannelOK), so the code is never readable on
+// the way and there is no oracle for it anywhere.
+func (s *Server) handleDevicePairCode(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
+	client := clientAddr(r)
+	if !typedCodeChannelOK(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "a typed pairing code is accepted only over the tailnet, https (tailscale serve) or on the daemon's own machine; scan the QR code instead"})
+		return
+	}
+	if s.devices.pairBlocked(client, now) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too many failed pairing attempts from this address; wait a few minutes"})
+		return
+	}
+	var req struct {
 		Code     string `json:"code"`
+		Nonce    string `json:"nonce"`
 		Name     string `json:"name"`
 		Platform string `json:"platform"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || strings.TrimSpace(req.Code) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "code is required"})
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || strings.TrimSpace(req.Code) == "" || !validNonce(req.Nonce) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "code and nonce are required"})
 		return
 	}
-	d, token, err := s.store.RedeemPairCode(req.Code, req.Name, req.Platform)
+	d, err := s.store.RedeemPairCode(req.Code, req.Name, req.Platform)
 	if errors.Is(err, store.ErrPairCodeInvalid) {
 		s.devices.pairFailed(client, now)
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error()})
@@ -441,18 +575,28 @@ func (s *Server) handleDevicePair(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	key, err := s.deviceServerKey(d.ID)
+	s.answerPaired(w, r, d, store.PairCodeHash(req.Code), "code", req.Nonce, newServerNonce())
+}
+
+// answerPaired hands a newly paired device its key, sealed and authenticated
+// under the pairing key and both nonces.
+func (s *Server) answerPaired(w http.ResponseWriter, r *http.Request, d store.Device, pairKey, pairID, clientNonce, serverNonce string) {
+	devKey, err := s.deviceKey(d.ID)
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "identity unavailable"})
 		return
 	}
-	s.log.Info("device paired", zap.String("device", d.ID), zap.String("name", d.Name))
+	urls := s.deviceURLs(r.Context())
+	chat := s.deviceCfg().chat
+	sealed, mac := sealDeviceKey(pairKey, pairID, clientNonce, serverNonce, devKey, d.ID, urls, chat)
+	s.log.Info("device paired", zap.String("device", d.ID), zap.String("name", d.Name), zap.Bool("primary", d.Primary))
 	writeJSON(w, http.StatusOK, map[string]any{
-		"token":      token,
-		"device":     deviceJSON(d),
-		"urls":       s.deviceURLs(r.Context()),
-		"server_key": fmt.Sprintf("%x", key),
-		"chat":       s.deviceCfg().chat,
+		"device":       deviceJSON(d),
+		"urls":         urls,
+		"chat":         chat,
+		"server_nonce": serverNonce,
+		"sealed_key":   sealed,
+		"mac":          mac,
 	})
 }
 
@@ -461,6 +605,7 @@ func deviceJSON(d store.Device) map[string]any {
 		"id":         d.ID,
 		"name":       d.Name,
 		"platform":   d.Platform,
+		"primary":    d.Primary,
 		"created_at": d.CreatedAt.UTC().Format(time.RFC3339),
 	}
 	if d.LastSeenAt != nil {
@@ -485,8 +630,8 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"devices": out})
 }
 
-// handleRevokeDevice refuses the device's token, cuts its in-flight chats,
-// cancels the tasks its requests turned into and drops its push tokens.
+// handleRevokeDevice refuses the device, cuts its in-flight chats, cancels
+// the tasks its requests turned into and drops its push tokens.
 func (s *Server) handleRevokeDevice(w http.ResponseWriter, r *http.Request) {
 	d, ok, err := s.store.RevokeDevice(r.PathValue("id"))
 	if err != nil {
@@ -508,6 +653,21 @@ func (s *Server) handleRevokeDevice(w http.ResponseWriter, r *http.Request) {
 		out["tasks_error"] = terr.Error()
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// handlePrimaryDevice marks the operator's own phone: its location is where
+// the operator is.
+func (s *Server) handlePrimaryDevice(w http.ResponseWriter, r *http.Request) {
+	d, ok, err := s.store.SetPrimaryDevice(r.PathValue("id"))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "no single live device matches that id"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"primary": deviceJSON(d)})
 }
 
 func (s *Server) handleDeviceMe(w http.ResponseWriter, r *http.Request) {
@@ -789,80 +949,4 @@ func (s *Server) handleDevicePing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sent": true, "devices": n})
-}
-
-// isLiveDevice reports whether token is a paired, unrevoked device's; the
-// error is a store failure (answer 503, see errDeviceLookup).
-func isLiveDevice(s *Server, token string) (bool, error) {
-	_, ok, err := s.lookupDevice(token)
-	return ok, err
-}
-
-// ---- Hard floor ----
-
-// hardFloorWords screen a proposal that names no floor rule for the things
-// the operating policy keeps on the hard floor. Proposals the runtime's
-// classifier put on the floor are not marked as such in the store, so a
-// phone is kept from approving anything that reads like one: a false
-// positive sends that approval to WhatsApp or the full token, a false
-// negative would let a phone approve a payment.
-var hardFloorWords = []string{
-	"pay", "payment", "invoice", "transfer", "wire", "refund", "purchase", "buy", "subscribe", "charge", "billing",
-	"upi", "bank", "credit card", "debit card", "money", "₹", "$", "€", "£",
-	"delete", "deleting", "deletion", "remove", "removing", "erase", "erasing", "wipe", "wiping", "drop", "destroy",
-	"terminate", "terminating", "purge", "purging", "trash", "unsubscribe", "paying", "transferring",
-	"secret", "password", "passphrase", "token", "credential", "api key", "apikey", "private key", "ssh key", "2fa", "otp",
-	"share access", "grant access", "make public",
-}
-
-// onHardFloor: named by its raiser, or reads like one.
-func onHardFloor(p store.StoredProposal) bool {
-	if strings.TrimSpace(p.Floor) != "" {
-		return true
-	}
-	text := strings.ToLower(p.Kind + " " + p.Title + " " + p.Summary + " " + p.ProposedAction)
-	for _, w := range hardFloorWords {
-		if containsWord(text, w) {
-			return true
-		}
-	}
-	return false
-}
-
-// containsWord matches w at a word start, allowing a plain inflection after
-// it (delete, deletes, deleted, deleting) but not a longer word ("pay" is not
-// found in "display" or "payload"). A symbol matches anywhere.
-func containsWord(text, w string) bool {
-	isWord := func(r byte) bool {
-		return r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_'
-	}
-	if len(w) == 0 || !isWord(w[0]) {
-		return strings.Contains(text, w)
-	}
-	for i := 0; i < len(text); {
-		j := strings.Index(text[i:], w)
-		if j < 0 {
-			return false
-		}
-		start, end := i+j, i+j+len(w)
-		before := start == 0 || !isWord(text[start-1])
-		after := end == len(text) || !isWord(text[end]) || inflectionAt(text, end)
-		if before && after {
-			return true
-		}
-		i = start + 1
-	}
-	return false
-}
-
-func inflectionAt(text string, at int) bool {
-	for _, suf := range []string{"s", "d", "ed", "es", "ing", "ment", "ments"} {
-		if strings.HasPrefix(text[at:], suf) {
-			end := at + len(suf)
-			if end == len(text) || !(text[end] >= 'a' && text[end] <= 'z') {
-				return true
-			}
-		}
-	}
-	return false
 }

@@ -33,6 +33,11 @@ func (rt *KarmaxRuntime) chatTurn(ctx context.Context, id, message string, opts 
 	// starts, and continued as a task when the turn cannot finish it.
 	req := rt.chatRequest(id, message)
 	defer req.Settle()
+	if req != nil {
+		// A paired phone's request is recorded against it, so revoking the
+		// phone cancels the task this request may become.
+		api.NoteChatRequest(ctx, req.ID)
+	}
 	// One dedupe set per turn, closed over by OnEvent below: a tool_update
 	// can repeat for the same call, and a ticket must not.
 	seenTickets := map[string]bool{}

@@ -30,18 +30,19 @@ func deviceCmd() *cobra.Command {
 			"Set api.device.chat: false in karmax.yaml to pair phones for location,\n" +
 			"notifications and approvals only.",
 	}
-	cmd.AddCommand(devicePairCmd(), deviceLsCmd(), deviceRevokeCmd(), devicePingCmd())
+	cmd.AddCommand(devicePairCmd(), deviceLsCmd(), deviceRevokeCmd(), devicePrimaryCmd(), devicePingCmd())
 	return cmd
 }
 
 func devicePairCmd() *cobra.Command {
 	var name string
 	var minutes int
+	var primary bool
 	cmd := &cobra.Command{
 		Use:   "pair",
 		Short: "Print a one-time pairing code and QR code for the phone app",
 		RunE: func(*cobra.Command, []string) error {
-			out, err := apiPOSTJSON("/api/devices/pair", map[string]any{"name": name, "minutes": minutes}, 0)
+			out, err := apiPOSTJSON("/api/devices/pair", map[string]any{"name": name, "minutes": minutes, "primary": primary}, 0)
 			if err != nil {
 				return err
 			}
@@ -65,7 +66,7 @@ func devicePairCmd() *cobra.Command {
 				BlackWhiteChar: qrterminal.BLACK_WHITE, WhiteBlackChar: qrterminal.WHITE_BLACK,
 				QuietZone: 2,
 			})
-			fmt.Printf("\n  code     %s\n", formatPairCode(code))
+			fmt.Printf("\n  code     %s   (typed: only over the tailnet, https or on this machine)\n", formatPairCode(code))
 			if t, err := time.Parse(time.RFC3339, expires); err == nil {
 				fmt.Printf("  expires  %s (in %s, single use)\n", t.Local().Format("15:04"), time.Until(t).Round(time.Minute))
 			}
@@ -73,12 +74,13 @@ func devicePairCmd() *cobra.Command {
 			for _, u := range urls {
 				fmt.Printf("    %s\n", u)
 			}
-			fmt.Printf("\n  link     %s\n", link)
+			fmt.Printf("\n  The QR code holds a one-time pairing secret: show it only to your phone.\n")
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "what to call this phone (default: the name the phone gives)")
 	cmd.Flags().IntVar(&minutes, "minutes", 0, "how long the code lives, at most 60 (default: api.device.pair_code_minutes, 10)")
+	cmd.Flags().BoolVar(&primary, "primary", false, "this is your own phone: its location is where you are (the first phone paired is, by default)")
 	return cmd
 }
 
@@ -110,6 +112,9 @@ func deviceLsCmd() *cobra.Command {
 			shown := 0
 			for _, d := range devs {
 				state := "active"
+				if p, _ := d["primary"].(bool); p {
+					state = "active, your phone"
+				}
 				if r, _ := d["revoked_at"].(string); r != "" {
 					if !all {
 						continue
@@ -163,6 +168,25 @@ func deviceRevokeCmd() *cobra.Command {
 			if e, _ := out["tasks_error"].(string); e != "" {
 				fmt.Printf("  could not cancel its tasks: %s — check `karmax task list`\n", e)
 			}
+			return nil
+		},
+	}
+}
+
+func devicePrimaryCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "primary <id>",
+		Short: "Mark your own phone: its location is where you are",
+		Long: "Only the primary phone's location (or a point posted with your own token)\n" +
+			"moves \"where the operator is\". Other paired phones keep their own history.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			out, err := apiPOSTJSON("/api/devices/"+url.PathEscape(args[0])+"/primary", nil, 0)
+			if err != nil {
+				return err
+			}
+			d, _ := out["primary"].(map[string]any)
+			fmt.Printf("%v (%v) is now your phone.\n", d["name"], d["id"])
 			return nil
 		},
 	}

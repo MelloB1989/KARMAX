@@ -1,11 +1,17 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,7 +19,9 @@ import (
 )
 
 // These go through the real mux (srv.httpSrv.Handler), so they also check
-// which wrapper each route was registered with.
+// which wrapper each route was registered with. A paired device is driven
+// the way the phone drives it: it pairs through the QR link's secret, signs
+// every request, and checks every response's signature.
 
 const fullTok = "full-secret"
 
@@ -33,102 +41,400 @@ func stubTailnet(t *testing.T) {
 	t.Cleanup(func() { tailnetSelf = orig })
 }
 
-func do(t *testing.T, srv *Server, method, path, token string, body any) (*httptest.ResponseRecorder, map[string]any) {
-	t.Helper()
-	var rd *bytes.Reader
-	if body != nil {
-		b, _ := json.Marshal(body)
-		rd = bytes.NewReader(b)
-	} else {
-		rd = bytes.NewReader(nil)
+// A device credential in these tests is "dev:<id>:<key hex>"; do() signs
+// with it. Anything else is sent as a bearer token.
+func devCred(id string, key []byte) string { return "dev:" + id + ":" + hex.EncodeToString(key) }
+
+func parseCred(cred string) (string, []byte, bool) {
+	parts := strings.SplitN(cred, ":", 3)
+	if len(parts) != 3 || parts[0] != "dev" {
+		return "", nil, false
 	}
-	r := httptest.NewRequest(method, path, rd)
-	if token != "" {
-		r.Header.Set("Authorization", "Bearer "+token)
+	key, err := hex.DecodeString(parts[2])
+	return parts[1], key, err == nil
+}
+
+var testNonceSeq int
+
+func testNonce() string {
+	testNonceSeq++
+	return strings.Repeat("0", 56) + strconv.FormatInt(int64(0x10000000+testNonceSeq), 16)
+}
+
+// signRequest signs r as the phone does (app/src/lib/signing.ts).
+func signRequest(r *http.Request, id string, key []byte, body []byte, at time.Time) string {
+	nonce := testNonce()
+	ts := strconv.FormatInt(at.Unix(), 10)
+	r.Header.Set(hdrDevice, id)
+	r.Header.Set(hdrTime, ts)
+	r.Header.Set(hdrNonce, nonce)
+	r.Header.Set(hdrSignature, hmacHex(key, requestToSign(r.Method, r.URL.RequestURI(), ts, nonce, body)))
+	return nonce
+}
+
+// responseSigned reports whether a buffered response verifies under key.
+func responseSigned(w *httptest.ResponseRecorder, key []byte, nonce string) bool {
+	sig, _ := hex.DecodeString(w.Header().Get(hdrSignature))
+	want := hmacBytes(key, responseToSign(nonce, w.Code, w.Body.Bytes()))
+	return len(sig) > 0 && hmac.Equal(sig, want) && w.Header().Get(hdrNonce) == nonce
+}
+
+func do(t *testing.T, srv *Server, method, path, cred string, body any) (*httptest.ResponseRecorder, map[string]any) {
+	t.Helper()
+	var b []byte
+	if body != nil {
+		b, _ = json.Marshal(body)
+	}
+	r := httptest.NewRequest(method, path, bytes.NewReader(b))
+	var key []byte
+	var nonce string
+	if id, k, ok := parseCred(cred); ok {
+		key = k
+		nonce = signRequest(r, id, k, b, time.Now())
+	} else if cred != "" {
+		r.Header.Set("Authorization", "Bearer "+cred)
 	}
 	w := httptest.NewRecorder()
 	srv.httpSrv.Handler.ServeHTTP(w, r)
+	if key != nil && w.Header().Get(hdrSignature) != "lines" && w.Code != http.StatusUnauthorized {
+		if !responseSigned(w, key, nonce) {
+			t.Errorf("%s %s: response %d is not signed by the daemon", method, path, w.Code)
+		}
+	}
 	var out map[string]any
 	_ = json.Unmarshal(w.Body.Bytes(), &out)
 	return w, out
 }
 
-// pair runs the whole flow: the operator mints a code, the phone redeems it.
-func pair(t *testing.T, srv *Server) (code, token, id string) {
+// pairVia runs the QR flow from a link, as the phone does: challenge, check
+// the daemon's proof, prove the secret, unseal the device key.
+func pairVia(t *testing.T, srv *Server, link string) (id string, key []byte, res map[string]any, code int) {
+	t.Helper()
+	u, err := url.Parse(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, secret := u.Query().Get("p"), u.Query().Get("s")
+	pairKey := store.PairSecretHash(secret)
+	cn := testNonce()
+	_, ch := do(t, srv, "GET", "/api/device/pair/challenge?p="+pid+"&nonce="+cn, "", nil)
+	sn, _ := ch["server_nonce"].(string)
+	if ch["proof"] != pairServerProof(pairKey, pid, cn, sn) {
+		return "", nil, nil, -1 // the phone stops here: this is not its daemon, or the pairing is spent
+	}
+	w, out := do(t, srv, "POST", "/api/device/pair", "", map[string]any{
+		"p": pid, "nonce": cn, "server_nonce": sn, "proof": pairPhoneProof(pairKey, pid, cn, sn), "platform": "ios",
+	})
+	if w.Code != 200 {
+		return "", nil, out, w.Code
+	}
+	return unseal(t, pairKey, pid, cn, out), nil, out, 200
+}
+
+// unseal checks the pairing answer's MAC and recovers the device key; it
+// returns the id and stores the key in lastKey for the caller.
+var lastKey []byte
+
+func unseal(t *testing.T, pairKey, pid, cn string, out map[string]any) string {
+	t.Helper()
+	dev := out["device"].(map[string]any)
+	id := dev["id"].(string)
+	sn := out["server_nonce"].(string)
+	sealed := out["sealed_key"].(string)
+	var urls []string
+	for _, u := range out["urls"].([]any) {
+		urls = append(urls, u.(string))
+	}
+	chat, _ := out["chat"].(bool)
+	if out["mac"] != hmacHex([]byte(pairKey), pairResultToSign(pid, cn, sn, id, sealed, urls, chat)) {
+		t.Fatal("the pairing answer's MAC does not verify")
+	}
+	pad := hmacBytes([]byte(pairKey), "karmax-pair|v2|K\n"+pid+"\n"+cn+"\n"+sn)
+	raw, _ := hex.DecodeString(sealed)
+	key := make([]byte, len(raw))
+	for i := range raw {
+		key[i] = raw[i] ^ pad[i]
+	}
+	lastKey = key
+	return id
+}
+
+// pair runs the whole flow: the operator mints a pairing, the phone pairs
+// through its QR link. It returns the link, the device credential and id.
+func pair(t *testing.T, srv *Server) (link, cred, id string) {
 	t.Helper()
 	w, out := do(t, srv, "POST", "/api/devices/pair", fullTok, map[string]any{"name": "test phone"})
 	if w.Code != 200 {
-		t.Fatalf("mint code: %d %s", w.Code, w.Body)
+		t.Fatalf("mint pairing: %d %s", w.Code, w.Body)
 	}
-	code, _ = out["code"].(string)
-	w, out = do(t, srv, "POST", "/api/device/pair", "", map[string]any{"code": code, "platform": "ios"})
-	if w.Code != 200 {
-		t.Fatalf("redeem: %d %s", w.Code, w.Body)
+	link = out["link"].(string)
+	id, _, _, code := pairVia(t, srv, link)
+	if code != 200 {
+		t.Fatalf("pair: %d", code)
 	}
-	token, _ = out["token"].(string)
-	id, _ = out["device"].(map[string]any)["id"].(string)
-	return code, token, id
+	key := lastKey
+	if want, _ := srv.deviceKey(id); !bytes.Equal(key, want) {
+		t.Fatal("unsealed key is not the device key")
+	}
+	return link, devCred(id, key), id
 }
 
-func TestPairingCodeIsSingleUseAndHandsOutTailnetURLs(t *testing.T) {
+func TestPairingByLinkIsSingleUseAndHandsOutTailnetURLs(t *testing.T) {
 	srv := newDeviceTestServer(t)
-	w, out := do(t, srv, "POST", "/api/devices/pair", fullTok, map[string]any{"name": "p"})
-	if w.Code != 200 {
-		t.Fatalf("mint: %d", w.Code)
+	link, _, _ := pair(t, srv)
+	u, _ := url.Parse(link)
+	urls := u.Query().Get("urls")
+	if !strings.Contains(urls, "http://100.64.0.7:0") || !strings.Contains(urls, "pc2.tailnet-example.ts.net") {
+		t.Fatalf("pairing urls %q lack the tailnet address or MagicDNS name", urls)
 	}
-	urls, _ := out["urls"].([]any)
-	var sawTailnet, sawMagic bool
-	for _, u := range urls {
-		sawTailnet = sawTailnet || u == "http://100.64.0.7:0"
-		sawMagic = sawMagic || u == "http://pc2.tailnet-example.ts.net:0"
+	if strings.Contains(urls, ".local") {
+		t.Fatalf("pairing urls %q hand out the mDNS name", urls)
 	}
-	if !sawTailnet || !sawMagic {
-		t.Fatalf("pairing urls %v lack the tailnet address or MagicDNS name", urls)
-	}
-	code := out["code"].(string)
-	if w, _ := do(t, srv, "POST", "/api/device/pair", "", map[string]any{"code": code}); w.Code != 200 {
-		t.Fatalf("first redeem: %d", w.Code)
-	}
-	if w, _ := do(t, srv, "POST", "/api/device/pair", "", map[string]any{"code": code}); w.Code != http.StatusUnauthorized {
-		t.Fatalf("second redeem: %d, want 401", w.Code)
+	if _, _, _, code := pairVia(t, srv, link); code == 200 {
+		t.Fatal("a link paired twice")
 	}
 }
 
-func TestPairingCodeExpires(t *testing.T) {
+func TestPairingExpires(t *testing.T) {
 	srv := newDeviceTestServer(t)
-	code, _, err := srv.store.CreatePairCode("", time.Millisecond)
+	p, err := srv.store.CreatePairing("", time.Millisecond, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(5 * time.Millisecond)
-	if w, _ := do(t, srv, "POST", "/api/device/pair", "", map[string]any{"code": code}); w.Code != http.StatusUnauthorized {
-		t.Fatalf("expired code: %d, want 401", w.Code)
+	link := pairLink(p.ID, p.Secret, nil)
+	u, _ := url.Parse(link)
+	cn := testNonce()
+	_, ch := do(t, srv, "GET", "/api/device/pair/challenge?p="+p.ID+"&nonce="+cn, "", nil)
+	if ch["proof"] == pairServerProof(store.PairSecretHash(u.Query().Get("s")), p.ID, cn, ch["server_nonce"].(string)) {
+		t.Fatal("an expired pairing still proves itself")
 	}
 }
 
-func TestPairingIsRateLimitedOnFailures(t *testing.T) {
+// A proof made with the wrong secret, or with a server nonce issued for
+// something else, pairs nothing.
+func TestPairingNeedsTheSecretAndAFreshServerNonce(t *testing.T) {
 	srv := newDeviceTestServer(t)
-	for i := 0; i < pairFailureLimit; i++ {
-		do(t, srv, "POST", "/api/device/pair", "", map[string]any{"code": "WRONGCODE"})
+	_, out := do(t, srv, "POST", "/api/devices/pair", fullTok, nil)
+	u, _ := url.Parse(out["link"].(string))
+	pid := u.Query().Get("p")
+	cn := testNonce()
+	_, ch := do(t, srv, "GET", "/api/device/pair/challenge?p="+pid+"&nonce="+cn, "", nil)
+	sn := ch["server_nonce"].(string)
+	wrong := store.PairSecretHash("not the secret")
+	if w, _ := do(t, srv, "POST", "/api/device/pair", "", map[string]any{"p": pid, "nonce": cn, "server_nonce": sn, "proof": pairPhoneProof(wrong, pid, cn, sn)}); w.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong secret: %d", w.Code)
 	}
-	if w, _ := do(t, srv, "POST", "/api/device/pair", "", map[string]any{"code": "WRONGCODE"}); w.Code != http.StatusTooManyRequests {
-		t.Fatalf("after %d failures: %d, want 429", pairFailureLimit, w.Code)
+	right := store.PairSecretHash(u.Query().Get("s"))
+	// The server nonce was spent by the failed attempt.
+	if w, _ := do(t, srv, "POST", "/api/device/pair", "", map[string]any{"p": pid, "nonce": cn, "server_nonce": sn, "proof": pairPhoneProof(right, pid, cn, sn)}); w.Code != http.StatusUnauthorized {
+		t.Fatalf("reused server nonce: %d", w.Code)
 	}
 }
 
-func TestOnlyTheFullTokenMintsCodes(t *testing.T) {
-	srv := newScopeTestServer(t, fullTok, "browser-secret")
+// The challenge reveals nothing: a live pairing and a made-up id get the
+// same shape of answer, and proofs differ every time (server nonce).
+func TestPairChallengeIsNoOracle(t *testing.T) {
+	srv := newDeviceTestServer(t)
+	_, out := do(t, srv, "POST", "/api/devices/pair", fullTok, nil)
+	u, _ := url.Parse(out["link"].(string))
+	pid := u.Query().Get("p")
+	cn := testNonce()
+	_, a := do(t, srv, "GET", "/api/device/pair/challenge?p="+pid+"&nonce="+cn, "", nil)
+	_, b := do(t, srv, "GET", "/api/device/pair/challenge?p="+pid+"&nonce="+cn, "", nil)
+	_, c := do(t, srv, "GET", "/api/device/pair/challenge?p=00000000000000000000000000000000&nonce="+cn, "", nil)
+	if a["proof"] == b["proof"] {
+		t.Fatal("the same client nonce got the same proof twice: no server nonce mixed in")
+	}
+	if len(c) != len(a) || len(c["proof"].(string)) != len(a["proof"].(string)) {
+		t.Fatalf("an unknown pairing id answers differently: %v vs %v", c, a)
+	}
+	if _, ok := a["proofs"]; ok {
+		t.Fatal("the challenge lists proofs (reveals how many pairings are live)")
+	}
+	// Throttled per client.
+	srv2 := newDeviceTestServer(t)
+	for i := 0; i < pairChallengeLimit; i++ {
+		doFrom(t, srv2, "192.0.2.66:1", "GET", "/api/device/pair/challenge?p=x&nonce="+cn, "", nil, nil)
+	}
+	if w, _ := doFrom(t, srv2, "192.0.2.66:1", "GET", "/api/device/pair/challenge?p=x&nonce="+cn, "", nil, nil); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("challenge %d from one address: %d, want 429", pairChallengeLimit+1, w.Code)
+	}
+	if w, _ := doFrom(t, srv2, "192.0.2.67:1", "GET", "/api/device/pair/challenge?p=x&nonce="+cn, "", nil, nil); w.Code != 200 {
+		t.Fatalf("another address: %d", w.Code)
+	}
+}
+
+// A typed code is accepted only over a protected channel.
+func TestTypedCodeOnlyOverAProtectedChannel(t *testing.T) {
+	srv := newDeviceTestServer(t)
+	mint := func() string {
+		_, out := do(t, srv, "POST", "/api/devices/pair", fullTok, nil)
+		return out["code"].(string)
+	}
+	code := mint()
+	body := map[string]any{"code": code, "nonce": testNonce()}
+	for _, c := range []struct {
+		remote string
+		header map[string]string
+	}{
+		{"192.0.2.10:5000", nil}, // LAN
+		{"127.0.0.1:5000", map[string]string{"X-Forwarded-For": "192.0.2.10"}},                                           // proxied, not tailscale
+		{"127.0.0.1:5000", map[string]string{"Tailscale-User-Login": "op@example.com", "Tailscale-Funnel-Request": "1"}}, // funnel
+		{"100.64.0.9:5000", map[string]string{"X-Forwarded-For": "192.0.2.10"}},                                          // tailnet but proxied
+	} {
+		if w, _ := doFrom(t, srv, c.remote, "POST", "/api/device/pair/code", "", body, c.header); w.Code != http.StatusForbidden {
+			t.Errorf("typed code from %s %v: %d, want 403", c.remote, c.header, w.Code)
+		}
+	}
+	for _, c := range []struct {
+		remote string
+		header map[string]string
+	}{
+		{"100.64.0.9:5000", nil},
+		{"127.0.0.1:5000", nil},
+		{"127.0.0.1:5000", map[string]string{"X-Forwarded-For": "100.64.0.9", "Tailscale-User-Login": "op@example.com"}},
+	} {
+		w, out := doFrom(t, srv, c.remote, "POST", "/api/device/pair/code", "", map[string]any{"code": mint(), "nonce": testNonce()}, c.header)
+		if w.Code != 200 || out["sealed_key"] == nil {
+			t.Errorf("typed code from %s %v: %d, want 200", c.remote, c.header, w.Code)
+		}
+	}
+}
+
+// A signed request cannot be replayed, altered or sent with a stale clock.
+func TestSignedRequests(t *testing.T) {
+	srv := newDeviceTestServer(t)
+	_, cred, id := pair(t, srv)
+	_, key, _ := parseCred(cred)
+
+	send := func(r *http.Request) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		srv.httpSrv.Handler.ServeHTTP(w, r)
+		return w
+	}
+	body := []byte(`{"points":[{"lat":1,"lon":1}]}`)
+	r := httptest.NewRequest("POST", "/api/device/location", bytes.NewReader(body))
+	signRequest(r, id, key, body, time.Now())
+	hdr := r.Header.Clone()
+	if w := send(r); w.Code != 200 {
+		t.Fatalf("signed request: %d", w.Code)
+	}
+	// Replayed as is.
+	r2 := httptest.NewRequest("POST", "/api/device/location", bytes.NewReader(body))
+	r2.Header = hdr.Clone()
+	if w := send(r2); w.Code != http.StatusConflict {
+		t.Fatalf("replay: %d, want 409", w.Code)
+	}
+	// Altered body, same headers (fresh nonce so it is not merely a replay).
+	r3 := httptest.NewRequest("POST", "/api/device/location", bytes.NewReader([]byte(`{"points":[{"lat":89,"lon":1}]}`)))
+	r3.Header = hdr.Clone()
+	r3.Header.Set(hdrNonce, testNonce())
+	if w := send(r3); w.Code != http.StatusUnauthorized || w.Header().Get(hdrSignature) != "" {
+		t.Fatalf("altered request: %d (signed=%v), want an unsigned 401", w.Code, w.Header().Get(hdrSignature) != "")
+	}
+	// Stale clock: a signed 409 with the daemon's time.
+	r4 := httptest.NewRequest("GET", "/api/device/me", nil)
+	n4 := signRequest(r4, id, key, nil, time.Now().Add(-10*time.Minute))
+	w4 := send(r4)
+	if w4.Code != http.StatusConflict || !responseSigned(w4, key, n4) || !strings.Contains(w4.Body.String(), "server_time") {
+		t.Fatalf("stale clock: %d %s", w4.Code, w4.Body)
+	}
+	// Another device's key.
+	r5 := httptest.NewRequest("GET", "/api/device/me", nil)
+	signRequest(r5, id, []byte("not the device key"), nil, time.Now())
+	if w := send(r5); w.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong key: %d", w.Code)
+	}
+	// No bearer token is ever accepted for a device: there is none.
+	if w, _ := do(t, srv, "GET", "/api/device/me", "kmxd_anything", nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("a bearer device token: %d", w.Code)
+	}
+}
+
+// A stream to a signed request is signed line by line.
+func TestSignedStream(t *testing.T) {
+	srv := newDeviceTestServer(t)
+	_, cred, id := pair(t, srv)
+	_, key, _ := parseCred(cred)
+	srv.chatTurn = func(ctx context.Context, convID, msg string, _ ChatTurnOptions, sink func(ChatEvent)) (string, error) {
+		sink(ChatEvent{Kind: "message", Text: "hello"})
+		return "hello", nil
+	}
+	body := []byte(`{"message":"hi"}`)
+	r := httptest.NewRequest("POST", "/api/chat/stream", bytes.NewReader(body))
+	nonce := signRequest(r, id, key, body, time.Now())
+	w := httptest.NewRecorder()
+	srv.httpSrv.Handler.ServeHTTP(w, r)
+	if w.Header().Get(hdrSignature) != "lines" {
+		t.Fatalf("stream not marked signed: %v", w.Header())
+	}
+	sc := bufio.NewScanner(strings.NewReader(w.Body.String()))
+	var prev []byte
+	seq, lines := 0, 0
+	for sc.Scan() {
+		line := append([]byte{}, sc.Bytes()...)
+		var m map[string]any
+		_ = json.Unmarshal(line, &m)
+		if m["kind"] == "sig" {
+			if m["sig"] != hmacHex(key, lineToSign(nonce, seq, prev)) || int(m["seq"].(float64)) != seq {
+				t.Fatalf("line %d: bad signature", seq)
+			}
+			seq++
+			continue
+		}
+		prev = line
+		lines++
+	}
+	if lines == 0 || seq != lines {
+		t.Fatalf("%d lines, %d signatures", lines, seq)
+	}
+}
+
+func TestLocationPostAndLatest(t *testing.T) {
+	srv := newDeviceTestServer(t)
 	_, token, _ := pair(t, srv)
-	for _, tok := range []string{token, "browser-secret", ""} {
-		if w, _ := do(t, srv, "POST", "/api/devices/pair", tok, nil); w.Code == 200 {
-			t.Fatalf("token %q minted a pairing code", tok)
-		}
-		if w, _ := do(t, srv, "GET", "/api/devices", tok, nil); w.Code == 200 {
-			t.Fatalf("token %q listed devices", tok)
-		}
+	now := time.Now().UTC()
+	body := map[string]any{"points": []map[string]any{
+		{"lat": 12.9, "lon": 77.6, "accuracy_m": 40, "at": now.Add(-30 * time.Minute).Format(time.RFC3339)},
+		{"lat": 13.0, "lon": 77.7, "accuracy_m": 25, "at": now.Format(time.RFC3339)},
+		{"lat": 999, "lon": 0}, // invalid
+		{"lat": 1, "lon": 1, "at": now.Add(time.Hour).Format(time.RFC3339)}, // future
+	}}
+	w, out := do(t, srv, "POST", "/api/device/location", token, body)
+	if w.Code != 200 || out["stored"] != float64(2) || out["rejected"] != float64(2) {
+		t.Fatalf("post: %d %v", w.Code, out)
+	}
+	_, out = do(t, srv, "GET", "/api/device/location/latest", token, nil)
+	loc, _ := out["location"].(map[string]any)
+	if loc == nil || loc["lat"] != 13.0 || loc["device"] == "test phone" || loc["device"] == "" {
+		t.Fatalf("latest = %v", out)
 	}
 }
-
+func TestPendingDeviceActionsExpireAndAreCapped(t *testing.T) {
+	srv := newDeviceTestServer(t)
+	_, token, _ := pair(t, srv)
+	for i, id := range []string{"old", "a", "b"} {
+		_ = srv.store.CreateDeviceAction(store.StoredDeviceAction{ID: id, AgentID: "x", Kind: "reminder", Payload: "{}"})
+		at := time.Now().Add(time.Duration(i-3) * time.Minute)
+		if id == "old" {
+			at = time.Now().Add(-21 * 24 * time.Hour)
+		}
+		if _, err := srv.store.DB().Exec(`UPDATE device_actions SET created_at = ? WHERE id = ?`, at.UTC(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv.cfg.API.Device.ActionsPerSync = 1
+	_, out := do(t, srv, "GET", "/api/device/actions?status=pending", token, nil)
+	acts, _ := out["actions"].([]any)
+	if len(acts) != 1 || acts[0].(map[string]any)["id"] != "a" {
+		t.Fatalf("pending = %v; want just 'a' (stale one expired, capped at 1, oldest first)", acts)
+	}
+	expired, _ := srv.store.ListDeviceActions("expired", 10)
+	if len(expired) != 1 || expired[0].ID != "old" {
+		t.Fatalf("expired = %+v", expired)
+	}
+}
 func TestDeviceTokenIsRefusedOnToolRoutesAndAcceptedOnAppRoutes(t *testing.T) {
 	srv := newDeviceTestServer(t)
 	calls := withExecuteAgentToolSpy(t)
@@ -172,7 +478,6 @@ func TestDeviceTokenIsRefusedOnToolRoutesAndAcceptedOnAppRoutes(t *testing.T) {
 		t.Fatalf("full token on an app route: %d", w.Code)
 	}
 }
-
 func TestRevokedDeviceTokenIsRefused(t *testing.T) {
 	srv := newDeviceTestServer(t)
 	_, token, id := pair(t, srv)
@@ -184,51 +489,5 @@ func TestRevokedDeviceTokenIsRefused(t *testing.T) {
 	}
 	if w, _ := do(t, srv, "GET", "/api/device/me", token, nil); w.Code != http.StatusUnauthorized {
 		t.Fatalf("after revoke: %d, want 401", w.Code)
-	}
-}
-
-func TestLocationPostAndLatest(t *testing.T) {
-	srv := newDeviceTestServer(t)
-	_, token, _ := pair(t, srv)
-	now := time.Now().UTC()
-	body := map[string]any{"points": []map[string]any{
-		{"lat": 12.9, "lon": 77.6, "accuracy_m": 40, "at": now.Add(-30 * time.Minute).Format(time.RFC3339)},
-		{"lat": 13.0, "lon": 77.7, "accuracy_m": 25, "at": now.Format(time.RFC3339)},
-		{"lat": 999, "lon": 0}, // invalid
-		{"lat": 1, "lon": 1, "at": now.Add(time.Hour).Format(time.RFC3339)}, // future
-	}}
-	w, out := do(t, srv, "POST", "/api/device/location", token, body)
-	if w.Code != 200 || out["stored"] != float64(2) || out["rejected"] != float64(2) {
-		t.Fatalf("post: %d %v", w.Code, out)
-	}
-	_, out = do(t, srv, "GET", "/api/device/location/latest", token, nil)
-	loc, _ := out["location"].(map[string]any)
-	if loc == nil || loc["lat"] != 13.0 || loc["device"] == "test phone" || loc["device"] == "" {
-		t.Fatalf("latest = %v", out)
-	}
-}
-
-func TestPendingDeviceActionsExpireAndAreCapped(t *testing.T) {
-	srv := newDeviceTestServer(t)
-	_, token, _ := pair(t, srv)
-	for i, id := range []string{"old", "a", "b"} {
-		_ = srv.store.CreateDeviceAction(store.StoredDeviceAction{ID: id, AgentID: "x", Kind: "reminder", Payload: "{}"})
-		at := time.Now().Add(time.Duration(i-3) * time.Minute)
-		if id == "old" {
-			at = time.Now().Add(-21 * 24 * time.Hour)
-		}
-		if _, err := srv.store.DB().Exec(`UPDATE device_actions SET created_at = ? WHERE id = ?`, at.UTC(), id); err != nil {
-			t.Fatal(err)
-		}
-	}
-	srv.cfg.API.Device.ActionsPerSync = 1
-	_, out := do(t, srv, "GET", "/api/device/actions?status=pending", token, nil)
-	acts, _ := out["actions"].([]any)
-	if len(acts) != 1 || acts[0].(map[string]any)["id"] != "a" {
-		t.Fatalf("pending = %v; want just 'a' (stale one expired, capped at 1, oldest first)", acts)
-	}
-	expired, _ := srv.store.ListDeviceActions("expired", 10)
-	if len(expired) != 1 || expired[0].ID != "old" {
-		t.Fatalf("expired = %+v", expired)
 	}
 }

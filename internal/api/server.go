@@ -400,18 +400,12 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 			next(w, r.WithContext(context.WithValue(r.Context(), scopeCtxKey{}, scopeFull)))
 		case hasBearer && s.browserToken != "" && supplied == s.browserToken:
 			next(w, r.WithContext(context.WithValue(r.Context(), scopeCtxKey{}, scopeBrowserOnly)))
-		case hasBearer && strings.HasPrefix(supplied, store.DeviceTokenPrefix):
-			// A paired phone's token on a route that is not one of the app's:
-			// 403 if genuine, so the app does not think it is unpaired; 503 if
-			// the store could not say, so a hiccup does not unpair it either.
-			live, err := isLiveDevice(s, supplied)
-			switch {
-			case err != nil:
-				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
-			case live:
-				writeJSON(w, http.StatusForbidden, map[string]any{"error": "not available to a paired device"})
-			default:
-				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+		case !hasBearer && isSigned(r):
+			// A paired phone's signed request on a route that is not one of
+			// the app's: a signed 403 if the signature is good, so the phone
+			// does not think it is unpaired; verifySigned answers otherwise.
+			if _, key, nonce, ok := s.verifySigned(w, r); ok {
+				writeSigned(w, key, nonce, http.StatusForbidden, map[string]any{"error": "not available to a paired device"})
 			}
 		default:
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
@@ -495,7 +489,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	ctx = agent.WithRequest(ctx, request)
 	if isDevice {
 		// So revoking the phone also cancels a task this request becomes.
-		if err := s.store.RecordDeviceRequest(device.ID, request.ID, ""); err != nil {
+		if err := s.store.RecordDeviceRequest(device.ID, request.ID); err != nil {
 			s.log.Warn("could not record a device request", zap.Error(err))
 		}
 	}
@@ -667,9 +661,12 @@ func (s *Server) handleProposalDecision(w http.ResponseWriter, r *http.Request) 
 
 // devicePolicyForDecision is what a paired phone may decide: a plain approve
 // or reject of a pending proposal. Not an edit — approve-with-edit runs the
-// edited text as the operator's instruction. Not a proposal on the hard
-// floor unless api.device.approve_hard_floor says so. Not a note while chat
-// is off for phones: a note reaches the agent as the operator's words, which
+// edited text as the operator's instruction. An approval only of a proposal
+// the classifier recorded as OFF the hard floor (store.FloorOff): one on it,
+// or not yet classified, or created where nothing classifies, is the
+// operator's to approve on WhatsApp or with the full token — unless
+// api.device.approve_hard_floor says a phone may. Not a note while chat is
+// off for phones: a note reaches the agent as the operator's words, which
 // would be chat by another door. 0 means allowed.
 func (s *Server) devicePolicyForDecision(p store.StoredProposal, decision, edit, note string) (int, string) {
 	cfg := s.deviceCfg()
@@ -679,8 +676,12 @@ func (s *Server) devicePolicyForDecision(p store.StoredProposal, decision, edit,
 	if strings.TrimSpace(note) != "" && !cfg.chat {
 		return http.StatusForbidden, "a note reaches the agent as your words, and chat from a paired phone is off (api.device.chat)"
 	}
-	if decision == "approve" && !cfg.approveHardFloor && onHardFloor(p) {
-		return http.StatusForbidden, "this proposal is on (or reads like) the hard floor — payments, deletions, secrets — and a paired phone may not approve it (api.device.approve_hard_floor); approve it on WhatsApp or with the full token"
+	if decision == "approve" && !cfg.approveHardFloor && p.Floor != store.FloorOff {
+		why := "it is on the hard floor (" + p.Floor + ")"
+		if p.Floor == "" {
+			why = "it has not been classified as off the hard floor"
+		}
+		return http.StatusForbidden, "a paired phone may not approve this: " + why + ". Approve it on WhatsApp or with the full token (or set api.device.approve_hard_floor)."
 	}
 	return 0, ""
 }

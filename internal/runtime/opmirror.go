@@ -43,6 +43,10 @@ type operatorMirror struct {
 	// approve decides a proposal as the policy (see installOperatorMirror).
 	// Nil leaves every proposal to the operator.
 	approve func(id, note string) error
+	// recordFloor keeps the classifier's verdict on a proposal, so a paired
+	// phone can be allowed only what is recorded as off the hard floor. Nil
+	// records nothing.
+	recordFloor func(id string, onFloor bool)
 
 	mu       sync.Mutex
 	inFlight map[string]int
@@ -99,10 +103,23 @@ func (m *operatorMirror) handle(ev builtin.MirrorEvent) {
 // first" every one is the operator's to give; under "act, then report" only
 // one on the hard floor is — named so by its raiser, or placed there by Jev.
 func (m *operatorMirror) waitsForOperator(ctx context.Context, ev builtin.MirrorEvent) bool {
-	if !m.policy.ActFirst() || strings.TrimSpace(ev.Floor) != "" {
+	if strings.TrimSpace(ev.Floor) != "" {
+		return true // named by its raiser, and stored so
+	}
+	if !m.policy.ActFirst() {
+		// Every approval is the operator's under "ask first"; it is
+		// classified only when there is somewhere to record the verdict, so
+		// a paired phone knows which ones it may approve.
+		if m.recordFloor != nil {
+			m.recordFloor(ev.ProposalID, m.onFloor(ctx, ev))
+		}
 		return true
 	}
-	return m.onFloor(ctx, ev)
+	on := m.onFloor(ctx, ev)
+	if m.recordFloor != nil {
+		m.recordFloor(ev.ProposalID, on)
+	}
+	return on
 }
 
 // policyNote is recorded with a proposal the policy approved: why no one was
@@ -251,6 +268,18 @@ func (rt *KarmaxRuntime) installOperatorMirror(s *store.Store, agentID string, s
 	// agent, its outcome recorded on the proposal, its sends reported.
 	if rt.api != nil {
 		m.approve = func(id, note string) error { return rt.api.DecideProposal(id, "approve", note, api.ByPolicy) }
+	}
+	m.recordFloor = func(id string, onFloor bool) {
+		if id == "" {
+			return
+		}
+		verdict := store.FloorOff
+		if onFloor {
+			verdict = store.FloorClassified
+		}
+		if err := s.SetProposalFloor(id, verdict); err != nil {
+			m.log.Warn("could not record a proposal's floor verdict", zap.String("proposal", id), zap.Error(err))
+		}
 	}
 	builtin.SetMirrorHook(m.Hook)
 	rt.comms.SetProactiveNotifier(m.Notifier(func(target, content string) {

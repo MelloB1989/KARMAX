@@ -1113,6 +1113,18 @@ var migrations = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_device_requests_device ON device_requests(device_id)`,
 	`CREATE INDEX IF NOT EXISTS idx_locations_device ON locations(device, at)`,
+
+	// 040_device_pairing_v2 — a pairing carries a 256-bit secret in its QR
+	// link (kept as its SHA-256) next to the typed code, so the phone can
+	// check the daemon without the short code ever being guessable offline;
+	// a primary device is the one whose location is "where the operator
+	// is"; a contact a paired phone named is marked so it never overwrites
+	// one from anywhere else.
+	`ALTER TABLE device_pair_codes ADD COLUMN pair_id TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE device_pair_codes ADD COLUMN secret_hash TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE device_pair_codes ADD COLUMN make_primary INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE devices ADD COLUMN is_primary INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE contacts ADD COLUMN source TEXT NOT NULL DEFAULT 'operator'`,
 }
 
 // schema is the translated form of `migrations` for the backend in use, built

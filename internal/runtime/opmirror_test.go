@@ -384,3 +384,43 @@ func TestProposalDecideGateAndExecution(t *testing.T) {
 		t.Error("an already-decided proposal was decided again")
 	}
 }
+
+// The classifier's verdict is recorded with the proposal, so a paired phone
+// may approve only what is recorded as off the floor — under "act, then
+// report", and under "ask first", where it is classified only to record it.
+func TestTheFloorVerdictIsRecorded(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		pol    policy.Policy
+		noul   float64
+		floor  string
+		wantOn *bool
+	}{
+		{"act-first off", policy.Default(), 0.1, "", ptr(false)},
+		{"act-first on", policy.Default(), 0.9, "", ptr(true)},
+		{"ask-first off", policy.New(policy.Config{Autonomy: "ask"}), 0.1, "", ptr(false)},
+		{"named rule", policy.Default(), 0.1, "payments", nil},
+	} {
+		got := map[string]bool{}
+		m := mirrorWith(&sendSink{}, jevAnswers(nil, map[string]loopkit.Answer{"floor": {Noul: tc.noul}}), tc.pol)
+		m.recordFloor = func(id string, on bool) { got[id] = on }
+		m.handle(builtin.MirrorEvent{Kind: builtin.MirrorApproval, Title: "t", Body: "b", ProposalID: "p", Floor: tc.floor})
+		on, recorded := got["p"]
+		switch {
+		case tc.wantOn == nil && recorded:
+			t.Errorf("%s: a named rule was re-classified", tc.name)
+		case tc.wantOn != nil && (!recorded || on != *tc.wantOn):
+			t.Errorf("%s: recorded=%v on=%v, want on=%v", tc.name, recorded, on, *tc.wantOn)
+		}
+	}
+	// Jev down: recorded as on the floor (fail closed).
+	got := map[string]bool{}
+	m := mirrorWith(&sendSink{}, jevDown, policy.Default())
+	m.recordFloor = func(id string, on bool) { got[id] = on }
+	m.handle(builtin.MirrorEvent{Kind: builtin.MirrorApproval, Title: "t", Body: "b", ProposalID: "p"})
+	if on, ok := got["p"]; !ok || !on {
+		t.Error("an unclassifiable proposal was not recorded as on the floor")
+	}
+}
+
+func ptr(b bool) *bool { return &b }

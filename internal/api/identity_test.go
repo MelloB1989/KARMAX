@@ -10,25 +10,58 @@ import (
 	"github.com/MelloB1989/karmax/internal/store"
 )
 
-// The phone computes the same proofs in TypeScript (app/src/lib/identity.ts);
-// app/src/lib/__tests__/identity.test.ts asserts these exact values, so the
+// The phone computes the same values in TypeScript (app/src/lib/signing.ts);
+// app/src/lib/__tests__/signing.test.ts asserts these exact strings, so the
 // two sides cannot drift apart.
 const (
-	vecNonce     = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
-	vecDevice    = "d3c0ffee-0000-4000-8000-000000000001"
-	vecServerKey = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
-	vecCode      = "ABC-def-GHJ"
-	vecHello     = "6fcd6d7a48e36f781b14a65c76eb7cedb71d52e27f719057c2b5331157881dc4"
-	vecPair      = "c99eafe0d3cc9544f89308df6ad7d156c071556d01a16a3a128da2766f16e6ac"
+	vecKey         = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+	vecNonce       = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	vecServerNonce = "ffeeddccbbaa99887766554433221100"
+	vecPairID      = "0123456789abcdef0123456789abcdef"
+	vecSecret      = "c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0LXNlY3I"
+	vecDevice      = "d3c0ffee-0000-4000-8000-000000000001"
+	vecBody        = `{"points":[{"lat":12.9,"lon":77.6}]}`
 )
 
-func TestProofVectors(t *testing.T) {
-	key, _ := hex.DecodeString(vecServerKey)
-	if got := helloProof(key, vecDevice, vecNonce); got != vecHello {
-		t.Errorf("hello proof = %s, want %s", got, vecHello)
+var vectors = map[string]string{
+	"pairKey":     "2c4580586d9cf21dc4222d31dee8d845a7ed9bd9bf8a0937391bc96cb1a2c25a",
+	"serverProof": "46d24a945e6a3ba4b7b9db6e87b20262cd91a40b0554f27bdbfb75d65e45e03d",
+	"phoneProof":  "8fb87de9cbf52e8665c642f53b2f4460e2b33c14c79a23df243f6670534f6c77",
+	"request":     "d3db35713761f73a61df4c434517648e43160ee3ae36eaf760ec91c9c8beede3",
+	"response":    "670a017e9eef633938391101e8248411d5e8602608adc5cc0045ad2c7413eaab",
+	"line":        "fff23c64c64aa142630f7240715e31ef2f76f577b6258a5974d21c574cbfeacd",
+	"sealed":      "f1c7be966c844f13d81796dc80804ab64c645d3e97709db3ccddd38ffc8e704a",
+	"mac":         "f4cb3e68431c59a7c81a8678bd43668aeeec0726ed3bc641ee79914ef2170083",
+	"codeKey":     "a79f6c78bd6996b2f806d2e9ba7ad557a75d6daf28c1988d758cfa13c85e8a68",
+}
+
+func computeVectors() map[string]string {
+	key, _ := hex.DecodeString(vecKey)
+	pk := store.PairSecretHash(vecSecret)
+	sealed, mac := sealDeviceKey(pk, vecPairID, vecNonce, vecServerNonce, key, vecDevice, []string{"http://100.64.0.7:9091", "http://192.0.2.10:9091"}, true)
+	return map[string]string{
+		"request":     hmacHex(key, requestToSign("POST", "/api/device/location?x=1", "1764460800", vecNonce, []byte(vecBody))),
+		"response":    hmacHex(key, responseToSign(vecNonce, 200, []byte(`{"ok":true}`))),
+		"line":        hmacHex(key, lineToSign(vecNonce, 3, []byte(`{"kind":"message","text":"hi"}`))),
+		"pairKey":     pk,
+		"serverProof": pairServerProof(pk, vecPairID, vecNonce, vecServerNonce),
+		"phoneProof":  pairPhoneProof(pk, vecPairID, vecNonce, vecServerNonce),
+		"sealed":      sealed,
+		"mac":         mac,
+		"codeKey":     store.PairCodeHash("ABC-def-GHJ"),
 	}
-	if got := pairProof(store.PairCodeHash(vecCode), vecNonce); got != vecPair {
-		t.Errorf("pair proof = %s, want %s", got, vecPair)
+}
+
+func TestProofVectors(t *testing.T) {
+	got := computeVectors()
+	for k, v := range got {
+		t.Logf("%s = %s", k, v)
+		if want, ok := vectors[k]; ok && want != v {
+			t.Errorf("%s = %s, want %s", k, v, want)
+		}
+	}
+	if len(vectors) != len(got) {
+		t.Errorf("vectors not pinned: %d of %d", len(vectors), len(got))
 	}
 }
 
@@ -36,21 +69,21 @@ func TestIdentitySecretPersists(t *testing.T) {
 	dir := t.TempDir()
 	a := &Server{cfg: &config.KarmaxConfig{}}
 	a.cfg.Karmax.DataDir = dir
-	ka, err := a.deviceServerKey("dev")
+	ka, err := a.deviceKey("dev")
 	if err != nil {
 		t.Fatal(err)
 	}
 	b := &Server{cfg: a.cfg}
-	kb, _ := b.deviceServerKey("dev")
+	kb, _ := b.deviceKey("dev")
 	if hex.EncodeToString(ka) != hex.EncodeToString(kb) {
-		t.Fatal("the server key changed across restarts: every phone would have to pair again")
+		t.Fatal("the device key changed across restarts: every phone would have to pair again")
 	}
 	fi, err := os.Stat(filepath.Join(dir, identityFile))
 	if err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("identity file: %v %v", fi, err)
 	}
-	other, _ := b.deviceServerKey("other")
+	other, _ := b.deviceKey("other")
 	if hex.EncodeToString(other) == hex.EncodeToString(ka) {
-		t.Fatal("two devices share a server key")
+		t.Fatal("two devices share a key")
 	}
 }
