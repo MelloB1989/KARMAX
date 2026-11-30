@@ -71,3 +71,48 @@ func (s *Store) CompleteDeviceAction(id, status, result string) error {
 	)
 	return err
 }
+
+// ExpireDeviceActions marks pending actions queued before olderThan as
+// expired instead of letting them run. An action is a request made in a
+// moment — "add this to my calendar" — and a phone that was away for weeks
+// must not carry out a backlog of them all at once when it reconnects.
+func (s *Store) ExpireDeviceActions(olderThan time.Time) (int64, error) {
+	res, err := s.exec(
+		`UPDATE device_actions SET status = 'expired', result = 'expired: not picked up in time', done_at = ?
+		 WHERE status = 'pending' AND created_at < ?`,
+		time.Now(), olderThan,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// PendingDeviceActions returns up to limit pending actions, oldest first, so
+// a phone works through its queue in the order KARMAX made the requests.
+func (s *Store) PendingDeviceActions(limit int) ([]StoredDeviceAction, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	rows, err := s.query(
+		`SELECT id, agent_id, kind, payload, status, COALESCE(result,''), created_at, done_at
+		 FROM device_actions WHERE status = 'pending' ORDER BY created_at ASC, id ASC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []StoredDeviceAction
+	for rows.Next() {
+		var a StoredDeviceAction
+		var done sql.NullTime
+		if err := rows.Scan(&a.ID, &a.AgentID, &a.Kind, &a.Payload, &a.Status, &a.Result, &a.CreatedAt, &done); err != nil {
+			return nil, err
+		}
+		if done.Valid {
+			t := done.Time
+			a.DoneAt = &t
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}

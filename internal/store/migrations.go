@@ -1054,6 +1054,49 @@ var migrations = []string{
 		updated_at   DATETIME NOT NULL
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_loop_triggers_status ON loop_triggers(status, created_at)`,
+
+	// 037_devices — a paired phone and the token it was given. The token is
+	// kept only as its SHA-256: a copy of the database is not a copy of a
+	// phone's credential. revoked_at set means refused from then on.
+	`CREATE TABLE IF NOT EXISTS devices (
+		id           TEXT PRIMARY KEY,
+		name         TEXT NOT NULL DEFAULT '',
+		platform     TEXT NOT NULL DEFAULT '',
+		token_hash   TEXT NOT NULL UNIQUE,
+		created_at   DATETIME NOT NULL,
+		last_seen_at DATETIME,
+		revoked_at   DATETIME
+	)`,
+	// A one-time pairing code, also kept hashed. used_at set, or expires_at
+	// past, and the code is worth nothing.
+	`CREATE TABLE IF NOT EXISTS device_pair_codes (
+		code_hash   TEXT PRIMARY KEY,
+		name        TEXT NOT NULL DEFAULT '',
+		created_at  DATETIME NOT NULL,
+		expires_at  DATETIME NOT NULL,
+		used_at     DATETIME,
+		device_id   TEXT NOT NULL DEFAULT ''
+	)`,
+	// Which device a push token belongs to (so revoking the phone stops its
+	// pushes), and when Expo last said the token is dead.
+	`ALTER TABLE push_tokens ADD COLUMN device_id TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE push_tokens ADD COLUMN dead_at DATETIME`,
+
+	// 038_locations — where the operator's phone has been: the latest point
+	// and a bounded history (see PruneLocations). (device, at) is unique so a
+	// batch the phone resends after a lost response is not stored twice.
+	`CREATE TABLE IF NOT EXISTS locations (
+		id          INTEGER PRIMARY KEY AUTOINCREMENT,
+		device      TEXT NOT NULL DEFAULT '',
+		lat         REAL NOT NULL,
+		lon         REAL NOT NULL,
+		accuracy_m  REAL NOT NULL DEFAULT 0,
+		label       TEXT NOT NULL DEFAULT '',
+		at          DATETIME NOT NULL,
+		created_at  DATETIME NOT NULL,
+		UNIQUE (device, at)
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_locations_at ON locations(at)`,
 }
 
 // schema is the translated form of `migrations` for the backend in use, built
