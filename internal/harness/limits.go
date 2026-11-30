@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -164,9 +165,11 @@ func withUnit(prefix []string, unit string) []string {
 	return out
 }
 
-// unitName is a scope unit for a session: the supervisor's prefix, then the
-// key and session id made safe for a unit name.
-func unitName(prefix, key, id string) string {
+// unitName is a scope unit for one spawn of a session: the supervisor's
+// prefix, the key and session id made safe for a unit name, and the spawn's
+// number. Unique per spawn: a resumed session's old scope may still be loaded
+// (a process it started is still running), and systemd refuses a name in use.
+func unitName(prefix, key, id string, seq uint64) string {
 	k := sanitize(key)
 	if len(k) > 40 {
 		k = k[:40]
@@ -174,14 +177,40 @@ func unitName(prefix, key, id string) string {
 	if len(id) > 8 {
 		id = id[:8]
 	}
-	return prefix + k + "-" + sanitize(id) + ".scope"
+	return fmt.Sprintf("%s%s-%s-%d.scope", prefix, k, sanitize(id), seq)
 }
 
-// unitPrefix is the start of every unit this supervisor names: one per
-// workdir root, so two daemons on one account never stop each other's.
-func unitPrefix(root string) string {
-	h := sha256.Sum256([]byte(filepath.Clean(root)))
-	return "karmax-" + hex.EncodeToString(h[:4]) + "-"
+// scopeFailure reports whether a dead session's stderr is systemd-run's:
+// the scope, not the CLI, is what failed.
+func scopeFailure(stderr string) bool {
+	l := strings.ToLower(stderr)
+	return strings.Contains(l, "transient scope") || strings.Contains(l, "systemd-run") ||
+		strings.Contains(l, "failed to connect to bus") || strings.Contains(l, "failed to create bus")
+}
+
+// scopeUnavailable reports whether a scope failure is the mechanism's — no
+// user systemd, no bus, no permission — rather than about one unit, such as a
+// name still loaded. Only the former sets the scope aside for every session.
+func scopeUnavailable(stderr string) bool {
+	l := strings.ToLower(stderr)
+	for _, oneUnit := range []string{"already loaded", "already exists", "fragment file", "invalid unit name"} {
+		if strings.Contains(l, oneUnit) {
+			return false
+		}
+	}
+	return true
+}
+
+// UnitPrefixFor is the start of every unit name an instance makes, from what
+// makes the instance unique — its data directory and install id — so one
+// instance's reap never matches another's scopes.
+func UnitPrefixFor(parts ...string) string {
+	h := sha256.New()
+	for _, p := range parts {
+		h.Write([]byte(filepath.Clean(p)))
+		h.Write([]byte{0})
+	}
+	return "karmax-" + hex.EncodeToString(h.Sum(nil)[:6]) + "-"
 }
 
 // Systemctl runs `systemctl --user` with args. The default gives it ten

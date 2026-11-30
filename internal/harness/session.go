@@ -258,6 +258,10 @@ func spawn(ctx context.Context, bin string, s *Session, workdir string, resume b
 	// The last of what it says on stderr, for saying why it died.
 	s.stderr = &tailBuffer{}
 	cmd.Stderr = s.stderr
+	// stderr is copied through a pipe; a child the CLI left behind can hold
+	// that pipe open long after the CLI died. Wait gives it this long, then
+	// closes it, so a dead CLI is noticed in a moment, not the child's life.
+	cmd.WaitDelay = stderrGrace
 
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start harness: %w", err)
@@ -857,6 +861,9 @@ func (s *Session) Close() {
 		}
 	})
 }
+
+// stderrGrace is how long Wait lets a dead CLI's children hold its stderr.
+const stderrGrace = 250 * time.Millisecond
 
 // diedWithin reports whether the process exited within d of now.
 func (s *Session) diedWithin(d time.Duration) bool {
