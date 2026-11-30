@@ -27,6 +27,39 @@ type Utterance struct {
 	// heard in full — they cut it off, or spoke again before it played. A
 	// brain that knows this can pick up rather than assume it landed.
 	Interrupted bool
+	// Overheard is what was said on the line since the last answered turn and judged not meant for
+	// the assistant, so a later "what do you think?" has something to refer to.
+	Overheard []string
+}
+
+// Heard is what the caller has said so far in a turn that has not ended.
+type Heard struct {
+	Text string
+	// Speaking means the assistant is mid-reply while this is said.
+	Speaking  bool
+	Overheard []string
+	// Before is the turn the assistant already took up when Text is that turn with late-transcribed
+	// words added; the verdict then says whether they change it.
+	Before string
+}
+
+// Verdict is a Screener's judgement of what it heard.
+type Verdict struct {
+	// Respond: the words call for an answer from the assistant.
+	Respond bool
+	// Done: the speaker finished the thought rather than pausing mid-sentence.
+	Done bool
+	// Stop: the assistant should stop talking and let them speak; judged only while it speaks.
+	Stop bool
+	// Amends: the late words change what the assistant should say; judged only with Before.
+	Amends bool
+}
+
+// Screener is a Brain that judges what it hears before answering: whether it was meant for the
+// assistant, whether the speaker has finished, and whether to stop talking over them. Screen never
+// fails; when it cannot judge it returns the verdict to answer and to stop.
+type Screener interface {
+	Screen(ctx context.Context, h Heard) Verdict
 }
 
 type sayKey struct{}
@@ -87,6 +120,15 @@ type Call struct {
 	Brief string
 	// Tags says the voice performs inline audio tags like [laughs].
 	Tags bool
+	// VoiceName is what the voice is called, which callers may address the assistant by.
+	VoiceName string
+	// Provider is the integration the call came through; "" is one that does
+	// not say (wacli's WhatsApp calling).
+	Provider string
+	// Unverified: the integration cannot vouch for Peer. A WhatsApp caller is
+	// who WhatsApp says they are; a telephone caller ID is whatever the caller
+	// set. An unverified caller is never the operator.
+	Unverified bool
 }
 
 // CallOptions shape an outgoing call.
@@ -94,6 +136,10 @@ type CallOptions struct {
 	Language string
 	Voice    string
 	RingFor  int // seconds; zero means the integration's default
+	// Brief is why the call is placed: what the brain opens with and what it
+	// is there to get done. A call without one has nothing to say when the
+	// person answers.
+	Brief string
 }
 
 // Provider is a voice integration that can place calls. Answering is the

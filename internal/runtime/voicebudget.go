@@ -21,6 +21,7 @@ var unknownRate = cost.Rate{In: 3, Out: 15}
 type voiceLedger struct {
 	store     *store.Store
 	fp        string
+	provider  string // whose bill the key pays
 	capUSD    float64
 	worstTurn float64
 	alert     func(string) error
@@ -49,18 +50,18 @@ func worstTurnUSD(models []string) float64 {
 	return total
 }
 
-func newVoiceLedger(s *store.Store, key string, capUSD float64, models []string,
+func newVoiceLedger(s *store.Store, key, provider string, capUSD float64, models []string,
 	alert func(string) error, log *zap.Logger) *voiceLedger {
 	if s == nil || capUSD <= 0 {
 		return nil
 	}
-	return &voiceLedger{store: s, fp: keyFingerprint(key), capUSD: capUSD,
+	return &voiceLedger{store: s, fp: keyFingerprint(key), provider: provider, capUSD: capUSD,
 		worstTurn: worstTurnUSD(models), alert: alert, log: log}
 }
 
-// record bills one model call and returns its cost; only Bedrock spend counts against the key.
+// record bills one model call and returns its cost; only spend with the key's own provider counts against it.
 func (l *voiceLedger) record(u karmahelper.Usage) float64 {
-	if l == nil || u.Provider != "bedrock" {
+	if l == nil || u.Provider != l.provider {
 		return 0
 	}
 	usd, ok := cost.Estimate(cost.Usage{Model: u.Model, InputTokens: int64(u.InputTokens),

@@ -3,12 +3,14 @@ package runtime
 import (
 	"context"
 	"errors"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/MelloB1989/karma/models"
+	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/voice"
@@ -50,7 +52,7 @@ func newTestBrain(sess voiceSession, l *voiceLedger) *voiceBrain {
 
 func TestLedgerAccountsAndKeysByFingerprint(t *testing.T) {
 	s := testStore(t)
-	l := newVoiceLedger(s, "secret-key", 20, []string{"qwen.qwen3-next-80b-a3b"}, nil, zap.NewNop())
+	l := newVoiceLedger(s, "secret-key", "bedrock", 20, []string{"qwen.qwen3-next-80b-a3b"}, nil, zap.NewNop())
 	usd := l.record(karmahelper.Usage{Provider: "bedrock", Model: "qwen.qwen3-next-80b-a3b", InputTokens: 1_000_000, OutputTokens: 1_000_000})
 	if usd < 1.34 || usd > 1.36 {
 		t.Fatalf("cost = %v, want 1.35", usd)
@@ -67,11 +69,36 @@ func TestLedgerAccountsAndKeysByFingerprint(t *testing.T) {
 	}
 }
 
+// A call on the Anthropic API is metered against its own key: a fallback on
+// another engine is not that key's spend, and the Bedrock key is not this one.
+func TestACallOnTheAnthropicAPIIsMeteredOnItsOwnKey(t *testing.T) {
+	keys := voiceKeys{bedrock: "b-key", anthropic: "a-key", workspace: "w"}
+	if key, from := keys.metered("anthropic"); key != "a-key" || from != "anthropic" {
+		t.Fatalf("an anthropic call is metered on %q from %q", key, from)
+	}
+	if key, from := keys.metered("bedrock"); key != "b-key" || from != "bedrock" {
+		t.Fatalf("a bedrock call is metered on %q from %q", key, from)
+	}
+	s := testStore(t)
+	l := newVoiceLedger(s, "a-key", "anthropic", 20, []string{"claude-haiku-5-5"}, nil, zap.NewNop())
+	usd := l.record(karmahelper.Usage{Provider: "anthropic", Model: "claude-haiku-5-5",
+		InputTokens: 1_000_000, OutputTokens: 1_000_000, CacheRead: 1_000_000})
+	if usd < 0.609 || usd > 0.611 {
+		t.Fatalf("cost = %v, want 0.61 (input 0.10, output 0.50, a cached million 0.01)", usd)
+	}
+	if l.record(karmahelper.Usage{Provider: "bedrock", Model: "qwen.qwen3-next-80b-a3b", InputTokens: 9e6}) != 0 {
+		t.Fatal("another provider's spend counted against the Anthropic key")
+	}
+	if got, _ := s.VoiceSpent(keyFingerprint("a-key")); got != usd {
+		t.Fatalf("ledger holds %v, want %v", got, usd)
+	}
+}
+
 func TestOverCapTurnHangsUpAndAlertsOnce(t *testing.T) {
 	s := testStore(t)
 	var alerts []string
 	var mu sync.Mutex
-	l := newVoiceLedger(s, "k", 1, []string{"qwen.qwen3-next-80b-a3b"}, func(m string) error {
+	l := newVoiceLedger(s, "k", "bedrock", 1, []string{"qwen.qwen3-next-80b-a3b"}, func(m string) error {
 		mu.Lock()
 		alerts = append(alerts, m)
 		mu.Unlock()
@@ -104,7 +131,7 @@ func TestOverCapTurnHangsUpAndAlertsOnce(t *testing.T) {
 
 func TestGreetingOverCapQueuesHangup(t *testing.T) {
 	s := testStore(t)
-	l := newVoiceLedger(s, "k", 0.0001, []string{"qwen.qwen3-next-80b-a3b"}, nil, zap.NewNop())
+	l := newVoiceLedger(s, "k", "bedrock", 0.0001, []string{"qwen.qwen3-next-80b-a3b"}, nil, zap.NewNop())
 	b := newTestBrain(&fakeSession{}, l)
 	if b.Greeting(context.Background(), "p") != "" {
 		t.Fatal("spoke a greeting over the cap")
@@ -129,6 +156,62 @@ func TestVoiceCallerIsOperator(t *testing.T) {
 	if !voiceCallerIsOperator("op", isOp) || voiceCallerIsOperator("stranger", isOp) {
 		t.Fatal("misjudged the peer")
 	}
+}
+
+// A caller the integration cannot vouch for is never the operator, even on the
+// operator's own number: a telephone caller ID is whatever the caller set.
+func TestAnUnverifiedCallerIsNeverTheOperator(t *testing.T) {
+	isOp := func(p string) bool { return p == "op" }
+	if !callIsOperators(voice.Call{Peer: "op"}, isOp) {
+		t.Fatal("the operator's own verified line is the operator")
+	}
+	if callIsOperators(voice.Call{Peer: "op", Unverified: true, Provider: "telephone"}, isOp) {
+		t.Fatal("an unverified line showing the operator's number was taken for the operator")
+	}
+	if n := notOperatorNote(voice.Call{Unverified: true}); !strings.Contains(n, "not verified") {
+		t.Fatalf("the brain is not told the caller ID is unverified: %q", n)
+	}
+}
+
+// With no integrations listed there is WhatsApp calling through wacli, as
+// before; a listed one is built from its kind and its endpoints are mounted
+// under its own name; one that cannot be built does not take the others down.
+func TestVoiceIntegrationsComeFromConfig(t *testing.T) {
+	if got := voiceProviders(&config.KarmaxConfig{}); len(got) != 1 || got[0].Name != "whatsapp" || got[0].Kind != wacliKind {
+		t.Fatalf("default = %+v", got)
+	}
+	voice.RegisterKind("test-mounted", func(s voice.Setup) (voice.Provider, error) {
+		if s.Converse == nil {
+			t.Error("an integration is not given a way to hold a conversation")
+		}
+		return mountedProvider{s.Name}, nil
+	})
+	cfg := &config.KarmaxConfig{}
+	cfg.Voice.Providers = []config.VoiceProviderConfig{
+		{Name: "Desk-Phone", Kind: "test-mounted"},
+		{Name: "broken", Kind: "no-such-kind"},
+		{Name: "whatsapp", Kind: wacliKind, Settings: map[string]string{"api_url": "http://127.0.0.1:1"}},
+	}
+	rt := &KarmaxRuntime{cfg: cfg, log: zap.NewNop(), voice: voice.NewRegistry()}
+	var mounted []string
+	built := rt.buildVoiceProviders("ws://brain", nil, func(p string, _ http.HandlerFunc) { mounted = append(mounted, p) })
+	if len(built) != 2 || strings.Join(rt.voice.Names(), ",") != "desk-phone,whatsapp" {
+		t.Fatalf("built %d, registered %v", len(built), rt.voice.Names())
+	}
+	if len(mounted) != 1 || mounted[0] != "/voice/desk-phone/events" {
+		t.Fatalf("mounted = %v", mounted)
+	}
+	if wa, ok := built[1].(*wacliVoice); !ok || wa.apiURL != "http://127.0.0.1:1" || wa.brainURL != "ws://brain" {
+		t.Fatalf("wacli = %+v", built[1])
+	}
+}
+
+type mountedProvider struct{ name string }
+
+func (m mountedProvider) Name() string                                           { return m.name }
+func (m mountedProvider) Place(context.Context, string, voice.CallOptions) error { return nil }
+func (m mountedProvider) Routes() map[string]http.HandlerFunc {
+	return map[string]http.HandlerFunc{"/events": func(http.ResponseWriter, *http.Request) {}}
 }
 
 func TestVoiceTaskCreateForcesOperatorChannel(t *testing.T) {
@@ -177,6 +260,35 @@ func TestBriefDrivesFirstTurn(t *testing.T) {
 	s3 := &fakeSession{}
 	if newTestBrain(s3, nil).Greeting(context.Background(), "p") == "" || len(s3.asked) != 0 {
 		t.Fatal("plain greeting should not call the model")
+	}
+}
+
+// A hand-off tells the orchestrator who is asking. Only the operator's own
+// line is called the operator; anyone else's request arrives as theirs, with
+// the call's purpose, so a stranger's "yes" is never read as the operator's.
+func TestAHandOffSaysWhoIsAsking(t *testing.T) {
+	b := newTestBrain(&fakeSession{}, nil)
+	b.peer, b.peerName, b.direction, b.callBrief = "15550100123@s.whatsapp.net", "Asha", "outgoing", "ask whether the release can go out"
+	got := b.handoff("the release should go out today")
+	for _, want := range []string{"NOT the operator", "Asha (15550100123@s.whatsapp.net)", "placed this call",
+		"ask whether the release can go out", "Request: the release should go out today"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("a stranger's hand-off lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "The operator asked") {
+		t.Fatalf("a stranger was called the operator:\n%s", got)
+	}
+
+	b.operator = true
+	got = b.handoff("book the 5 pm slot")
+	if !strings.Contains(got, "The operator asked") || strings.Contains(got, "NOT the operator") {
+		t.Fatalf("the operator's own hand-off:\n%s", got)
+	}
+
+	// Nobody identified is nobody trusted.
+	if got = newTestBrain(&fakeSession{}, nil).handoff("x"); !strings.Contains(got, "an unidentified caller") || !strings.Contains(got, "NOT the operator") {
+		t.Fatalf("an unidentified caller's hand-off:\n%s", got)
 	}
 }
 

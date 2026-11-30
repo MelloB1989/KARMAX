@@ -65,10 +65,25 @@ type SessionConfig struct {
 	// its fallbacks) instead of a process-wide env var.
 	BedrockAPIKey string
 	BedrockRegion string
+	// AnthropicAPIKey, on an "anthropic" session, is a key of the session's
+	// own: its turns go straight to the Anthropic API and stream, and the key
+	// never enters the process environment (see direct). AnthropicWorkspace
+	// names the workspace a key not scoped to one spends from.
+	// AnthropicBaseURL is another endpoint, for tests.
+	AnthropicAPIKey    string
+	AnthropicWorkspace string
+	AnthropicBaseURL   string
+	// Thinking is ThinkingOff for a session that wants the first word soonest
+	// (a phone call); empty leaves it to the model. A model that will not
+	// run without thinking is asked again with it, once, and remembered.
+	Thinking string
 	// OnUsage sees this session's own model calls with the model that actually
 	// answered, in addition to the package meter.
 	OnUsage func(Usage)
 }
+
+// ThinkingOff asks a model to answer without thinking first.
+const ThinkingOff = "off"
 
 // Usage is one model call's cost, as reported to the meter.
 type Usage struct {
@@ -128,7 +143,8 @@ type Session struct {
 	cfg        SessionConfig
 	tools      []tools.Tool
 	history    models.AIChatHistory
-	kai        *ai.KarmaAI
+	kai        *ai.KarmaAI // karma's client; nil on a Claude Code or direct session
+	eng        engine      // what answers a turn; nil on a Claude Code session
 	LastTokens TokenInfo
 	rec        *callRecorder
 	// actor is who this turn acts on behalf of.
@@ -236,7 +252,10 @@ func NewSession(cfg SessionConfig, agentTools []tools.Tool) *Session {
 	// resolve an unknown provider name, and an unknown provider falls through
 	// to real OpenAI.
 	if !IsClaudeCode(cfg.Provider) {
-		s.kai = buildKarmaAI(cfg, agentTools, rec, s.currentActor)
+		s.eng = buildEngine(cfg, agentTools, rec, s.currentActor)
+		if k, ok := s.eng.(karmaEngine); ok {
+			s.kai = k.kai
+		}
 	}
 	return s
 }
@@ -300,13 +319,13 @@ func (s *Session) ChatWithTurnTools(ctx context.Context, userMessage string, ext
 		return s.chatViaClaudeCode(ctx, userMessage, turnToolSet(s.tools, extra, withhold))
 	}
 	if len(extra) == 0 && len(withhold) == 0 {
-		return s.chat(ctx, userMessage, s.kai, s.tools)
+		return s.chat(ctx, userMessage, s.eng, s.tools)
 	}
 	turnTools := turnToolSet(s.tools, extra, withhold)
-	return s.chat(ctx, userMessage, buildKarmaAI(s.cfg, turnTools, s.rec, s.currentActor), turnTools)
+	return s.chat(ctx, userMessage, buildEngine(s.cfg, turnTools, s.rec, s.currentActor), turnTools)
 }
 
-func (s *Session) chat(ctx context.Context, userMessage string, kai *ai.KarmaAI, turnTools []tools.Tool) (string, []ToolCallRecord, TokenInfo, error) {
+func (s *Session) chat(ctx context.Context, userMessage string, kai engine, turnTools []tools.Tool) (string, []ToolCallRecord, TokenInfo, error) {
 	if IsClaudeCode(s.cfg.Provider) {
 		return s.chatViaClaudeCode(ctx, userMessage, turnTools)
 	}
@@ -373,7 +392,7 @@ func (s *Session) chat(ctx context.Context, userMessage string, kai *ai.KarmaAI,
 	if isToolPassExhaustion(primaryErr) {
 		log.Printf("[karmahelper] tool passes exhausted; asking for an answer with tools off")
 		sanitizeHistory(&s.history)
-		if resp, ferr := chatWithRetry(ctx, buildKarmaAI(s.cfg, nil, s.rec, s.currentActor), &s.history, 1, s.rec.acted, gate); ferr == nil {
+		if resp, ferr := chatWithRetry(ctx, buildEngine(s.cfg, nil, s.rec, s.currentActor), &s.history, 1, s.rec.acted, gate); ferr == nil {
 			if strings.TrimSpace(CleanContent(resp.AIResponse)) != "" {
 				return s.processResponse(resp)
 			}
@@ -409,7 +428,7 @@ func (s *Session) chat(ctx context.Context, userMessage string, kai *ai.KarmaAI,
 		// Built with the TURN's tools, not the session's: a fallback that
 		// silently dropped the lent ones would answer without the tools the
 		// question needed and look like the model simply chose not to use them.
-		fbKai := buildKarmaAI(fbCfg, turnTools, s.rec, s.currentActor)
+		fbKai := buildEngine(fbCfg, turnTools, s.rec, s.currentActor)
 
 		// Re-sanitize before each fallback attempt
 		sanitizeHistory(&s.history)
@@ -776,7 +795,8 @@ func (g *streamGate) attemptFailed() {
 }
 
 // SetTurnStream sends this session's assistant text to fn as it streams, for
-// the turns that follow; nil turns it off. Only Bedrock streams.
+// the turns that follow; nil turns it off. Bedrock and a direct Anthropic
+// session stream.
 func (s *Session) SetTurnStream(fn func(string)) {
 	s.streamMu.Lock()
 	s.onText = fn
@@ -806,7 +826,7 @@ func withEarlierPasses(streamed, final string) string {
 
 // chatWithRetry retries a completion that failed or came back empty. acted,
 // when set, says whether the attempt ran any tools: see the empty-response case.
-func chatWithRetry(ctx context.Context, kai *ai.KarmaAI, history *models.AIChatHistory, maxRetries int, acted func() bool, gate *streamGate) (*models.AIChatResponse, error) {
+func chatWithRetry(ctx context.Context, kai engine, history *models.AIChatHistory, maxRetries int, acted func() bool, gate *streamGate) (*models.AIChatResponse, error) {
 	var lastErr error
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
@@ -820,7 +840,7 @@ func chatWithRetry(ctx context.Context, kai *ai.KarmaAI, history *models.AIChatH
 			}
 		}
 
-		resp, err := completeManaged(ctx, kai, history, gate)
+		resp, err := kai.complete(ctx, history, gate)
 		if err == nil && resp == nil {
 			err = fmt.Errorf("model returned no response")
 		}
@@ -869,6 +889,21 @@ func chatWithRetry(ctx context.Context, kai *ai.KarmaAI, history *models.AIChatH
 	}
 
 	return nil, fmt.Errorf("exhausted %d retries: %w", maxRetries, lastErr)
+}
+
+// karmaEngine answers through karma's client for the session's provider.
+type karmaEngine struct{ kai *ai.KarmaAI }
+
+func (e karmaEngine) complete(ctx context.Context, history *models.AIChatHistory, gate *streamGate) (*models.AIChatResponse, error) {
+	return completeManaged(ctx, e.kai, history, gate)
+}
+
+// buildEngine is what answers a session's turns with these tools.
+func buildEngine(cfg SessionConfig, agentTools []tools.Tool, rec *callRecorder, actor func() string) engine {
+	if direct(cfg) {
+		return newAnthropicEngine(cfg, agentTools, rec, actor)
+	}
+	return karmaEngine{buildKarmaAI(cfg, agentTools, rec, actor)}
 }
 
 // buildKarmaAI creates a new KarmaAI instance from a session config and tools.
@@ -997,60 +1032,68 @@ func karmaxToolToGoFunctionTool(t tools.Tool, rec *callRecorder, actor func() st
 		manifest.Description,
 		fp,
 		func(ctx context.Context, args ai.FuncParams) (string, error) {
-			// karma hands us a context descended from context.Background(),
-			// so put back the one thing the tool cannot work without.
-			if actor != nil && connectorkit.ActorFrom(ctx) == "" {
-				if who := actor(); who != "" {
-					ctx = connectorkit.WithActor(ctx, who)
-				}
-			}
 			input := make(map[string]any)
 			for k, v := range args {
 				if k != "__history" {
 					input[k] = v
 				}
 			}
-
-			result, err := t.Execute(ctx, input)
-			// Recorded here because this is the only point that sees the call:
-			// karma runs the tool itself and its final response says nothing
-			// about what ran. Recorded on failure too — "it tried and the tool
-			// refused" is a different turn from "it did nothing".
-			if rec != nil {
-				rec.add(ToolCallRecord{
-					Name:   manifest.Name,
-					Input:  input,
-					Result: result,
-					Error:  err,
-				})
-			}
-			if err != nil {
-				return "", err
-			}
-			if result.IsError {
-				// A failing tool may still return the thing that makes the next
-				// attempt work — the candidates behind "which Dev did you mean",
-				// the field that was missing. Dropping Output on the error path
-				// handed the model a dead end and kept the way out in a struct
-				// nobody read.
-				if result.Output != nil {
-					if details, mErr := json.Marshal(result.Output); mErr == nil {
-						return fmt.Sprintf("Error: %s\n%s", result.Error, capToolOutput(string(details))), nil
-					}
-				}
-				return fmt.Sprintf("Error: %s", result.Error), nil
-			}
-
-			output, err := json.Marshal(result.Output)
-			if err == nil {
-				output = []byte(capToolOutput(string(output)))
-			}
-			if err != nil {
-				return fmt.Sprintf("%v", result.Output), nil
-			}
-			return string(output), nil
+			return execTool(ctx, t, input, rec, actor)
 		},
 	)
+}
+
+// execTool runs one tool for the model and returns what to tell it. Every
+// engine's tool calls come through here, so a call is recorded, and acts as
+// the turn's actor, whichever engine made it.
+func execTool(ctx context.Context, t tools.Tool, input map[string]any, rec *callRecorder, actor func() string) (string, error) {
+	manifest := t.Manifest()
+	// An engine may hand over a context that is not the caller's (karma's
+	// descends from context.Background()), so put back the one thing the
+	// tool cannot work without.
+	if actor != nil && connectorkit.ActorFrom(ctx) == "" {
+		if who := actor(); who != "" {
+			ctx = connectorkit.WithActor(ctx, who)
+		}
+	}
+	result, err := t.Execute(ctx, input)
+	// Recorded here because this is the only point that sees the call:
+	// karma runs the tool itself and its final response says nothing
+	// about what ran. Recorded on failure too — "it tried and the tool
+	// refused" is a different turn from "it did nothing".
+	if rec != nil {
+		rec.add(ToolCallRecord{
+			Name:   manifest.Name,
+			Input:  input,
+			Result: result,
+			Error:  err,
+		})
+	}
+	if err != nil {
+		return "", err
+	}
+	if result.IsError {
+		// A failing tool may still return the thing that makes the next
+		// attempt work — the candidates behind "which Dev did you mean",
+		// the field that was missing. Dropping Output on the error path
+		// handed the model a dead end and kept the way out in a struct
+		// nobody read.
+		if result.Output != nil {
+			if details, mErr := json.Marshal(result.Output); mErr == nil {
+				return fmt.Sprintf("Error: %s\n%s", result.Error, capToolOutput(string(details))), nil
+			}
+		}
+		return fmt.Sprintf("Error: %s", result.Error), nil
+	}
+
+	output, err := json.Marshal(result.Output)
+	if err == nil {
+		output = []byte(capToolOutput(string(output)))
+	}
+	if err != nil {
+		return fmt.Sprintf("%v", result.Output), nil
+	}
+	return string(output), nil
 }
 
 func resolveProvider(name string) ai.Provider {

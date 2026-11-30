@@ -251,6 +251,52 @@ func TestLateLookupHitsJoinTheNextTurn(t *testing.T) {
 	}
 }
 
+// Memory is searched while the caller is still speaking, so the turn that
+// asked gets it: the search is under way before the turn arrives, and is not
+// begun again for a word or two more.
+func TestMemoryIsSearchedWhileTheCallerSpeaks(t *testing.T) {
+	t.Setenv("KARMAX_VOICE_LOOKUP_MS", "40")
+	var mu sync.Mutex
+	var searched []string
+	b := newTestBrain(&fakeSession{}, nil)
+	b.find = func(text string) []string {
+		mu.Lock()
+		searched = append(searched, text)
+		mu.Unlock()
+		time.Sleep(150 * time.Millisecond) // far past the turn's budget
+		return []string{"found for: " + text}
+	}
+	b.lookAhead("when is")                           // too little to search for
+	b.lookAhead("when is my dentist appointment")    // begun
+	b.lookAhead("when is my dentist appointment on") // nearly the same words: not begun again
+	time.Sleep(200 * time.Millisecond)               // the caller finishes the sentence
+
+	start := time.Now()
+	got := b.collectHits("When is my dentist appointment on Thursday?")
+	if len(got) != 1 || got[0] != "found for: when is my dentist appointment" {
+		t.Fatalf("hits = %q, want the search begun while speaking", got)
+	}
+	if took := time.Since(start); took > 30*time.Millisecond {
+		t.Fatalf("the turn waited %v for a search that had already finished", took)
+	}
+	mu.Lock()
+	n := len(searched)
+	mu.Unlock()
+	if n != 1 {
+		t.Fatalf("searched %d times (%q), want once", n, searched)
+	}
+
+	// Words that turned into a different question are searched for afresh.
+	b.lookAhead("what is the weather like")
+	if got := b.collectHits("Call my brother Mateo right now"); len(got) != 0 {
+		t.Fatalf("a search for other words answered this turn: %q", got)
+	}
+	time.Sleep(250 * time.Millisecond)
+	if got := b.collectHits("thanks"); len(got) != 1 || got[0] != "found for: Call my brother Mateo right now" {
+		t.Fatalf("the turn's own search should arrive late, for the next turn: %q", got)
+	}
+}
+
 func TestAudioTagsArePreservedOnlyWhenTheVoicePerformsThem(t *testing.T) {
 	in := "[laughs] That is **funny** — really, [excited] truly."
 	if got := speakableFor(in, true); got != "[laughs] That is funny, really, [excited] truly." {
@@ -276,7 +322,10 @@ func TestStreamedTagsFollowTheCapabilityFlag(t *testing.T) {
 			t.Errorf("tags=%v spoken %q", tags, got)
 		}
 	}
-	if !strings.Contains(callPrompt(true), "[laughs]") || strings.Contains(callPrompt(false), "[laughs]") {
+	if !strings.Contains(callPrompt(true, ""), "[laughs]") || strings.Contains(callPrompt(false, ""), "[laughs]") {
 		t.Error("tag guidance must appear only for tag voices")
+	}
+	if !strings.Contains(callPrompt(false, "Jean"), "Your voice is named Jean") || strings.Contains(callPrompt(false, ""), "Your voice is named") {
+		t.Error("the voice's name must be in the prompt exactly when it is known")
 	}
 }

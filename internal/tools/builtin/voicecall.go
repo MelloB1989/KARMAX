@@ -27,17 +27,20 @@ func (t *VoiceCallTool) Manifest() tools.ToolManifest {
 		Name: "call.start",
 		Description: "Ring somebody and TALK to them — a live two-way conversation, not a recorded " +
 			"message. Use it when speaking is genuinely better than messaging: something urgent, or the " +
-			"operator asked you to call. A phone call interrupts, so prefer comms.send otherwise.",
+			"operator asked you to call. A phone call interrupts, so prefer comms.send otherwise. " +
+			"The voice on the call is a separate, fast model that knows nothing of this conversation: " +
+			"everything it should say, ask and bring back goes in `purpose`.",
 		Parameters: json.RawMessage(`{
 			"type": "object",
 			"properties": {
 				"to": {"type": "string", "description": "Who to call: phone number, JID, or contact name."},
+				"purpose": {"type": "string", "description": "Why you are calling, written for the voice that will speak: who it is calling for, what to tell them, each question to ask, and what to do with the answers (for example: relay them with orchestrator.send). It opens the call from this, so a call without it has nothing to say."},
 				"provider": {"type": "string", "description": "Which voice integration to call through. Omit for the default."},
 				"language": {"type": "string", "description": "Speech language, e.g. 'en-IN' or 'hi-IN'. Defaults to en-IN."},
 				"voice": {"type": "string", "description": "Speaker voice. Omit for the default."},
 				"ring_for_seconds": {"type": "integer", "description": "How long to ring before giving up."}
 			},
-			"required": ["to"]
+			"required": ["to", "purpose"]
 		}`),
 	}
 }
@@ -50,8 +53,13 @@ func (t *VoiceCallTool) Execute(ctx context.Context, input map[string]any) (tool
 	if t.Voice == nil {
 		return tools.ErrorResult(fmt.Errorf("voice calling is not available on this instance")), nil
 	}
+	purpose, _ := input["purpose"].(string)
+	if strings.TrimSpace(purpose) == "" {
+		return tools.ErrorResult(fmt.Errorf("say what the call is for (purpose): the voice on the call knows nothing of this conversation, " +
+			"and a call with no purpose answers \"hello?\" with nothing")), nil
+	}
 	provider, _ := input["provider"].(string)
-	opts := voice.CallOptions{}
+	opts := voice.CallOptions{Brief: strings.TrimSpace(purpose)}
 	if v, ok := input["language"].(string); ok {
 		opts.Language = strings.TrimSpace(v)
 	}

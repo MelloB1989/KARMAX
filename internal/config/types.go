@@ -22,6 +22,7 @@ type KarmaxConfig struct {
 	ColdScan ColdScanConfig        `yaml:"cold_scan"`
 	Harness  HarnessConfig         `yaml:"harness"`
 	Reflex   reflex.Config         `yaml:"reflex"`
+	Voice    VoiceConfig           `yaml:"voice"`
 	// Policy is how KARMAX acts for the operator and when it reaches them:
 	// act then report, the hard floor, and what reaches their WhatsApp.
 	Policy policy.Config `yaml:"policy"`
@@ -205,6 +206,21 @@ type KarmaxCoreConfig struct {
 	// OAuthCallbackHost is the host in that URL. Defaults to 127.0.0.1; set it
 	// to "localhost" for a provider that refuses the bare-IP form.
 	OAuthCallbackHost string `yaml:"oauth_callback_host"`
+}
+
+// VoiceConfig says which voice integrations place and hold calls. With none
+// listed there is one: WhatsApp calling through wacli, named "whatsapp".
+type VoiceConfig struct {
+	Providers []VoiceProviderConfig `yaml:"providers"`
+}
+
+// VoiceProviderConfig is one voice integration: the name calls name it by,
+// its kind (what this build can make: "wacli"), and that kind's own settings.
+// A secret is named in settings by its environment variable, never written.
+type VoiceProviderConfig struct {
+	Name     string            `yaml:"name"`
+	Kind     string            `yaml:"kind"`
+	Settings map[string]string `yaml:"settings"`
 }
 
 type WebhooksConfig struct {

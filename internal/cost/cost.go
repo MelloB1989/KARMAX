@@ -27,6 +27,9 @@ var modelRates = map[string]Rate{
 	"claude-haiku-4-5":  {1.00, 5.00},
 	"claude-opus-4.6":   {5.00, 25.00},
 	"claude-opus-4-6":   {5.00, 25.00},
+	"claude-haiku-5-5":  {0.10, 0.50},
+	"claude-sonnet-5-5": {2.00, 10.00},
+	"claude-opus-5-5":   {4.00, 20.00},
 
 	"qwen3-next-80b-a3b": {0.15, 1.20},
 	"ministral-3-14b":    {0.20, 0.20},

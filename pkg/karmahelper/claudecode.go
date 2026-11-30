@@ -344,8 +344,13 @@ func CallTurnTool(ctx context.Context, token, name string, input map[string]any)
 //
 // The prompt is composed now and the turn returned to be run later, so the
 // caller can run it in the background without it reading the session's
-// context while a real turn is changing it. Nil for any other provider.
+// context while a real turn is changing it. A direct Anthropic session
+// warms its connection and prompt cache instead; nil for any other provider.
 func (s *Session) PrimeTurn(note string) func(context.Context) error {
+	if e, ok := s.eng.(*anthropicEngine); ok {
+		// Nothing to start, but a connection to open and a prompt to cache.
+		return e.warm
+	}
 	if !IsClaudeCode(s.cfg.Provider) {
 		return nil
 	}

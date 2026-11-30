@@ -128,6 +128,29 @@ agents:
       model: "claude-sonnet-4.6"
       provider: "anthropic"
 
+    # Phone calls (voice) speak with a model of their own: a caller waits on
+    # the first words, so it must stream. Without voice_model a call uses
+    # memory_model.
+    #
+    # provider "anthropic": the Anthropic API, streamed, with thinking off,
+    #   over a key that only calls use, in KARMAX_VOICE_ANTHROPIC_API_KEY
+    #   (and KARMAX_VOICE_ANTHROPIC_WORKSPACE for a key not scoped to one
+    #   workspace). Never put that key in ANTHROPIC_API_KEY: every Claude Code
+    #   session the daemon starts would inherit it and bill the API.
+    # provider "bedrock": a Bedrock model over the key named by
+    #   voice_bedrock_api_key_env, in voice_bedrock_region.
+    # voice_budget_usd is a hard lifetime cap on what calls spend on that key;
+    # at the cap calls say so and hang up. voice_fallback_models are tried
+    # before memory_model when the call model fails.
+    #
+    # voice_model:
+    #   model: "claude-haiku-5-5"
+    #   provider: "anthropic"
+    # voice_budget_usd: 20
+    # voice_fallback_models:
+    #   - provider: "anthropic"
+    #     model: "claude-sonnet-5-5"
+
     # Fallback models — tried in order when the primary model fails.
     # All route through the same local gateway under the "anthropic" provider.
     fallback_models:
@@ -247,6 +270,17 @@ loops:
 # Reflex never fails closed. With no key, a timeout or a rate limit, every event
 # is handled exactly as it was before this block existed — so turning it on is
 # safe and turning it off is instant.
+# Voice integrations: what places and holds calls. With none listed there is
+# one, WhatsApp calling through wacli, named "whatsapp". The first listed is
+# the default for call.start; docs/VOICE.md says how another kind is added.
+#
+# voice:
+#   providers:
+#     - name: whatsapp
+#       kind: wacli
+#       # settings:
+#       #   api_url: "http://127.0.0.1:8765"
+
 reflex:
   enabled: true
   # Falls back to TYPESAFE_API_KEY, which is the better place for it.

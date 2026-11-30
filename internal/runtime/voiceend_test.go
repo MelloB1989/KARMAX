@@ -12,7 +12,7 @@ import (
 )
 
 func endBrain(t *testing.T, verdict func(context.Context, any) (float64, error)) *voiceBrain {
-	b := newTestBrain(&fakeSession{reply: "Alright, bye."}, newVoiceLedger(testStore(t), "k", 1000, []string{"m"}, nil, zap.NewNop()))
+	b := newTestBrain(&fakeSession{reply: "Alright, bye."}, newVoiceLedger(testStore(t), "k", "bedrock", 1000, []string{"m"}, nil, zap.NewNop()))
 	b.endVerdict, b.endAbove = verdict, 0.7
 	return b
 }

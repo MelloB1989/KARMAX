@@ -747,7 +747,7 @@ func (w *WhatsAppChannel) routeIncomingCall(env wacliWebhookEnvelope) {
 	body := fmt.Sprintf(
 		"[%s is calling you on WhatsApp right now (%s call). You CANNOT answer an incoming call — "+
 			"the bridge only streams outgoing ones. If it is worth talking, call them straight back with "+
-			"call.start(to=%q) and open with something like \"you rang?\". Otherwise send a message.]",
+			"call.start(to=%q, purpose=\"they rang a moment ago and it could not be answered: open with something like 'you rang?', hear what they want, and pass it on\"). Otherwise send a message.]",
 		who, kind, peer)
 
 	cm := comms.Message{
