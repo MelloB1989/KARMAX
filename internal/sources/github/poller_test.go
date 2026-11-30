@@ -31,13 +31,14 @@ type hub struct {
 	tokens   map[string]string
 	interval string
 	reqs     []hubReq
+	authors  map[string]string // thread id → subject author outside contoso/app; "!" fails the read
 }
 
 type hubReq struct{ login, path, query, ims string }
 
 func newHub(t *testing.T) *hub {
 	h := &hub{t: t, notes: map[string][]map[string]any{}, lastMod: map[string]string{},
-		tokens: map[string]string{}, interval: "60"}
+		tokens: map[string]string{}, interval: "60", authors: map[string]string{}}
 	h.srv = httptest.NewServer(http.HandlerFunc(h.serve))
 	t.Cleanup(h.srv.Close)
 	return h
@@ -76,6 +77,18 @@ func (h *hub) addIn(login, id, repo, reason string, updated time.Time) {
 	h.lastMod[login] = updated.Add(time.Second).Format(http.TimeFormat)
 }
 
+// addCI puts a finished workflow run in login's inbox: no subject URL to read.
+func (h *hub) addCI(login, id, repo string, updated time.Time) {
+	h.addIn(login, id, repo, "ci_activity", updated)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, n := range h.notes[login] {
+		if n["id"] == id {
+			n["subject"] = map[string]any{"title": "CI failed", "type": "CheckSuite"}
+		}
+	}
+}
+
 // clear empties an inbox, as marking everything done on github.com does.
 func (h *hub) clear(login string) {
 	h.mu.Lock()
@@ -109,6 +122,8 @@ func (h *hub) serve(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	h.reqs = append(h.reqs, hubReq{login: login, path: rest, query: r.URL.RawQuery, ims: r.Header.Get("If-Modified-Since")})
 	want, notes, lastMod, interval := h.tokens[login], append([]map[string]any(nil), h.notes[login]...), h.lastMod[login], h.interval
+	_, id, isPull := strings.Cut(rest, "/pulls/")
+	author, hasAuthor := h.authors[id]
 	h.mu.Unlock()
 
 	if want == "" || r.Header.Get("Authorization") != "Bearer "+want {
@@ -146,6 +161,10 @@ func (h *hub) serve(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Link", fmt.Sprintf(`<%s/notifications?%s>; rel="next"`, h.base(login), q.Encode()))
 		}
 		_ = json.NewEncoder(w).Encode(notes[lo:hi])
+	case isPull && hasAuthor && author == "!":
+		w.WriteHeader(http.StatusBadGateway)
+	case isPull && hasAuthor:
+		fmt.Fprintf(w, `{"number":%s,"state":"open","user":{"login":%q}}`, id, author)
 	case strings.HasPrefix(rest, "/repos/contoso/app/pulls/"):
 		n := strings.TrimPrefix(rest, "/repos/contoso/app/pulls/")
 		fmt.Fprintf(w, `{"number":%s,"state":"open","html_url":"https://github.com/contoso/app/pull/%s","user":{"login":"alice"}}`, n, n)
@@ -517,6 +536,71 @@ func TestAnAccountsScopeKeepsOutOtherRepositories(t *testing.T) {
 	}
 }
 
+// In an own-only repository a thread someone else opened is never an event,
+// even a review requested of the account; its own PRs and runs still are.
+func TestOwnOnlyKeepsOutThreadsTheAccountDidNotOpen(t *testing.T) {
+	r := newRig(t, "octo-work", "octo-user")
+	r.p.OwnOnly = ParseScope("octo-work=contoso/*")
+	r.hub.authors["1"], r.hub.authors["2"], r.hub.authors["3"] = "octo-work", "carol", "carol"
+	r.hub.authors["5"], r.hub.authors["6"] = "!", "dave"
+	r.hub.addIn("octo-work", "1", "contoso/api", "mention", t0.Add(-5*time.Hour))
+	r.hub.addIn("octo-work", "2", "contoso/api", "review_requested", t0.Add(-4*time.Hour))
+	r.hub.addIn("octo-work", "3", "contoso/web", "mention", t0.Add(-3*time.Hour))
+	r.hub.addCI("octo-work", "4", "contoso/api", t0.Add(-2*time.Hour))
+	r.hub.addIn("octo-work", "5", "contoso/api", "comment", t0.Add(-90*time.Minute))
+	r.hub.addIn("octo-work", "6", "northwind/app", "review_requested", t0.Add(-time.Hour))
+	r.hub.addIn("octo-user", "7", "contoso/app", "review_requested", t0.Add(-time.Hour))
+	r.tick(t)
+	if got := fmt.Sprint(keys(r.take())); got != "[octo-work:1 octo-work:4 octo-work:6 octo-user:7]" {
+		t.Fatalf("published %s, want the account's own PR and run, an unnamed owner's thread, and another login's", got)
+	}
+
+	// Others' threads move again: still not news. The unread one is read again and, once known, decided.
+	r.now = t0.Add(5 * time.Minute)
+	r.hub.mu.Lock()
+	r.hub.authors["5"] = "octo-work"
+	r.hub.mu.Unlock()
+	r.hub.addIn("octo-work", "2", "contoso/api", "review_requested", t0.Add(4*time.Minute))
+	r.tick(t)
+	if got := fmt.Sprint(keys(r.take())); got != "[octo-work:5]" {
+		t.Errorf("second tick published %s, want only the thread whose author is now known to be the account", got)
+	}
+}
+
+// A thread whose author could not be read is read again even when the inbox has not changed, and dropped if it stays unreadable.
+func TestOwnOnlyRereadsAnUndecidedThreadThenGivesUp(t *testing.T) {
+	r := newRig(t, "octo-work")
+	r.p.OwnOnly = ParseScope("octo-work=contoso/*")
+	r.hub.authors["1"], r.hub.authors["2"] = "!", "!"
+	r.hub.addIn("octo-work", "1", "contoso/api", "comment", t0.Add(-3*time.Hour))
+	r.hub.addIn("octo-work", "2", "contoso/web", "comment", t0.Add(-150*time.Minute))
+	r.hub.addIn("octo-work", "3", "northwind/app", "mention", t0.Add(-time.Hour))
+	r.tick(t)
+	if got := fmt.Sprint(keys(r.take())); got != "[octo-work:3]" {
+		t.Fatalf("first tick published %s", got)
+	}
+
+	r.hub.mu.Lock()
+	r.hub.authors["1"] = "octo-work"
+	r.hub.mu.Unlock()
+	r.now = t0.Add(5 * time.Minute)
+	r.tick(t)
+	if got := fmt.Sprint(keys(r.take())); got != "[octo-work:1]" {
+		t.Fatalf("unchanged inbox: published %s, want the thread whose author is now readable", got)
+	}
+
+	r.now = t0.Add(5 * time.Hour)
+	r.tick(t)
+	if got := r.take(); len(got) != 0 {
+		t.Fatalf("published %v", keys(got))
+	}
+	var st state
+	_ = json.Unmarshal([]byte(r.kv[stateGroup+"/octo-work"]), &st)
+	if st.Floor.Before(t0.Add(-2 * time.Hour)) {
+		t.Errorf("floor %v is still held by a thread unreadable for over %v", st.Floor, holdUndecided)
+	}
+}
+
 func TestParseScope(t *testing.T) {
 	if sc := ParseScope("  "); !sc.Allows("anyone", "any/repo") {
 		t.Error("an empty scope must allow everything")
@@ -542,5 +626,23 @@ func TestParseScope(t *testing.T) {
 		if got := sc.Allows(c.account, c.repo); got != c.want {
 			t.Errorf("Allows(%q, %q) = %v, want %v", c.account, c.repo, got, c.want)
 		}
+	}
+	// Names is a plain match: an owner no pattern names is not named.
+	for _, c := range []struct {
+		account, repo string
+		want          bool
+	}{
+		{"Octo-Work", "Contoso/Eval-API", true},
+		{"octo-work", "contoso/billing", false},
+		{"octo-work", "northwind/app", false},
+		{"octo-user", "fabrikam/grade-x", true},
+		{"octo-user", "contoso/web", false},
+	} {
+		if got := sc.Names(c.account, c.repo); got != c.want {
+			t.Errorf("Names(%q, %q) = %v, want %v", c.account, c.repo, got, c.want)
+		}
+	}
+	if (Scope)(nil).Names("anyone", "any/repo") {
+		t.Error("a nil scope must name nothing")
 	}
 }

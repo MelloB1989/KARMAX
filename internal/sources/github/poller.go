@@ -28,6 +28,8 @@ const (
 	// maxDetails bounds the extra reads (subject, latest comment) per account
 	// per tick; beyond it an event is published from the notification alone.
 	maxDetails = 30
+	// holdUndecided is how long an own-only thread whose author cannot be read is retried before it is dropped.
+	holdUndecided = 6 * time.Hour
 )
 
 // KV is where the poller keeps its place: the store's KV in production.
@@ -51,6 +53,8 @@ type Poller struct {
 	// Scope limits the repositories each account's events come from; nil
 	// limits nothing.
 	Scope Scope
+	// OwnOnly names repositories where only the account's own threads and runs are events.
+	OwnOnly Scope
 }
 
 // AccountResult is how one account's tick went.
@@ -224,10 +228,32 @@ func (p *Poller) account(ctx context.Context, a ghconn.Account) AccountResult {
 	}
 	sort.SliceStable(fresh, func(i, j int) bool { return fresh[i].UpdatedAt.Before(fresh[j].UpdatedAt) })
 
+	var undecided *time.Time
 	for i, n := range fresh {
 		var d Detail
 		if i < maxDetails {
 			d = p.detail(ctx, c, n)
+		}
+		if p.OwnOnly.Names(a.Name(), n.Repository.FullName) {
+			mine, known := owned(a.Login, n, d)
+			if !known && now.Sub(n.UpdatedAt) > holdUndecided {
+				known = true // still unreadable: dropped rather than holding the floor back
+			}
+			if !known {
+				// Author unread: not published or marked; the floor and Last-Modified wait so the next tick reads it.
+				if undecided == nil {
+					at := n.UpdatedAt
+					undecided = &at
+				}
+				continue
+			}
+			if !mine {
+				if err := seen.Set(seen.Group, a.Name()+"/"+n.Key(), "1", seen.TTL); err != nil {
+					r.Err = err
+					return r
+				}
+				continue
+			}
 		}
 		// The first look at an account publishes the last day so the agent has
 		// it as context; none of it is news, so none of it may page the
@@ -247,10 +273,16 @@ func (p *Poller) account(ctx context.Context, a ghconn.Account) AccountResult {
 		r.Published++
 	}
 
-	if f := newest.Add(-overlap); f.After(st.Floor) {
+	f := newest.Add(-overlap)
+	if undecided != nil && undecided.Before(f) {
+		f = *undecided
+	}
+	if f.After(st.Floor) {
 		st.Floor = f
 	}
-	st.LastModified = lastModified
+	if undecided == nil {
+		st.LastModified = lastModified
+	}
 	r.Err = p.save(a.Name(), st)
 	return r
 }
@@ -299,6 +331,19 @@ func (p *Poller) detail(ctx context.Context, c client, n Notification) Detail {
 		}
 	}
 	return d
+}
+
+// owned reports whether the thread is login's own (opened by it, or a run it started), and whether that is known.
+func owned(login string, n Notification, d Detail) (mine, known bool) {
+	switch {
+	case n.Reason == "ci_activity":
+		return true, true
+	case n.Subject.URL == "":
+		return false, true
+	case d.Author == "":
+		return false, false
+	}
+	return strings.EqualFold(d.Author, login), true
 }
 
 func (p *Poller) load(account string) (state, bool, error) {

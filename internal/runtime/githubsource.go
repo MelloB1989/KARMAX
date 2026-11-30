@@ -51,9 +51,11 @@ func registerGitHubSource(getenv func(string) string, s *store.Store, b *bus.Log
 		// KARMAX_GITHUB_SCOPE limits an account's events to the repositories
 		// the operator cares about: "login=owner/glob,owner/glob;login=…".
 		Scope: sourcegh.ParseScope(getenv("KARMAX_GITHUB_SCOPE")),
+		// KARMAX_GITHUB_OWN_ONLY, same form: there only the account's own PRs, issues and runs are events.
+		OwnOnly: sourcegh.ParseScope(getenv("KARMAX_GITHUB_OWN_ONLY")),
 	}
-	if len(poller.Scope) > 0 {
-		log.Info("github source scoped", zap.Any("scope", poller.Scope))
+	if len(poller.Scope) > 0 || len(poller.OwnOnly) > 0 {
+		log.Info("github source scoped", zap.Any("scope", poller.Scope), zap.Any("own_only", poller.OwnOnly))
 	}
 	loopkit.Register(loopkit.Loop{
 		Name: "github-source",

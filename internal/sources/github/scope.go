@@ -33,6 +33,19 @@ func ParseScope(s string) Scope {
 	return sc
 }
 
+// Names reports whether a pattern for account, or for every login, matches repo.
+func (sc Scope) Names(account, repo string) bool {
+	repo = strings.ToLower(repo)
+	for _, key := range []string{strings.ToLower(account), "*"} {
+		for _, g := range sc[key] {
+			if ok, _ := path.Match(g, repo); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Allows reports whether account's events from repo (owner/name) are wanted.
 // The login's own patterns decide first; then those for every login; an owner
 // no pattern names is not limited.
