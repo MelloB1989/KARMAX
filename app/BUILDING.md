@@ -68,22 +68,36 @@ karmax device pair --name "iPhone"
 ```
 
 It prints a QR code, a code like `ABC-DEF-GHJ` (single use, 10 minutes) and
-the addresses the phone will try. Scan the QR code with the iPhone camera: it
-opens KARMAX on **config**, which shows the addresses the link names and asks
-you to confirm — check they are your own machine. Or, in the app, **config →
-pair this phone**, and paste the link or type the code. A link does nothing
-while the phone is already paired.
+the addresses the phone will try. The first phone you pair is "your phone"
+(its location is where you are); `--primary` or `karmax device primary <id>`
+moves that.
 
-The phone sends the code only to an address that first proves it holds that
-code, and from then on sends its token only to an address that proves it is
-the daemon it paired with (see `internal/api/identity.go`).
+- **Scan the QR code** with the iPhone camera. It opens KARMAX on **config**,
+  which shows the addresses the link names and asks you to confirm — check
+  they are your own machine. The QR code carries a one-time 256-bit secret:
+  the phone pairs only with a daemon that proves it holds it, and gets its
+  key sealed under it, so this works over any network. Show it only to your
+  phone.
+- **Or type the code** in **config → pair this phone**, with the daemon's
+  tailnet or https address. A typed code is accepted only over the tailnet,
+  https (`tailscale serve`) or on the daemon's own machine — never over
+  plain LAN http — because a short code is guessable from a recorded
+  exchange.
+
+A link does nothing while the phone is already paired.
+
+After pairing the phone holds a device key, not a token: it signs every
+request (method, path, body, time, a fresh nonce) and believes only answers
+the daemon signed (`internal/api/identity.go`). There is nothing on the wire
+that can be replayed or reused.
 
 **What a paired phone can do.** It never reaches the tool or configuration
 routes. But a phone that may chat (`api.device.chat`, on by default) talks to
 the agent **with your authority**, the way your WhatsApp chat does, and the
 agent can use every tool it has, shell included. It can also approve pending
-proposals that are not on the hard floor (payments, deletions, secrets stay
-with WhatsApp or the full token unless `api.device.approve_hard_floor: true`).
+proposals that KARMAX's classifier recorded as off your hard floor; anything
+on it, or not classified, stays with WhatsApp or the full token unless
+`api.device.approve_hard_floor: true`.
 Treat it like a logged-in session. Set `api.device.chat: false` to pair a
 phone for location, notifications and approvals only.
 
@@ -115,10 +129,17 @@ paired, and never falls back from an https URL to http for the same host.
 Away from home it needs Tailscale on the phone, logged in to the same
 tailnet. Nothing is opened to the internet.
 
-Plain-http LAN addresses are the weak link: the identity proof stops a
-machine that merely answers at that address, but not one that sits between
-the phone and the daemon on a hostile network. Tailnet addresses (WireGuard)
-and https URLs (TLS) do not have that gap.
+**What someone on the same network can and cannot do.** Over plain http on a
+LAN they can read what the phone and the daemon say (chat text, location,
+contact names, approvals travel unencrypted) and can drop or delay it. They
+cannot: pair a phone of their own (the QR secret never crosses the wire, a
+typed code is refused on the LAN); impersonate the daemon to the phone or
+the phone to the daemon (every request and answer is signed with a key that
+never crosses the wire after pairing); replay or alter a request (a fresh
+nonce, a two-minute window, the body in the signature); make the phone
+unpair (only a signed 401 does that); or lock you out of pairing (limits are
+per address). On the tailnet (WireGuard) or over https they cannot read it
+either, so prefer those away from home and on networks you do not control.
 
 For HTTPS on the tailnet, front the daemon with Tailscale's own certificate
 and list that URL first:

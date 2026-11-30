@@ -23,8 +23,8 @@ func deviceCmd() *cobra.Command {
 			"location), never the tool or configuration routes directly.\n\n" +
 			"But a phone that may chat (api.device.chat, on by default) talks to the agent\n" +
 			"with YOUR authority, as your WhatsApp chat does, and the agent can use every\n" +
-			"tool it has, shell included. It can also approve pending proposals that are not\n" +
-			"on the hard floor. Treat a paired phone like a logged-in session: if it is lost,\n" +
+			"tool it has, shell included. It can also approve pending proposals classified\n" +
+			"as off your hard floor. Treat a paired phone like a logged-in session: if lost,\n" +
 			"run `karmax device revoke` at once. That refuses its token, stops its running\n" +
 			"chats, cancels the tasks its requests became and drops its push tokens.\n" +
 			"Set api.device.chat: false in karmax.yaml to pair phones for location,\n" +

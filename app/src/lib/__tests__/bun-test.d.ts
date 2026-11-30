@@ -8,6 +8,7 @@ declare module 'bun:test' {
     toHaveLength(n: number): void;
     toBeGreaterThan(n: number): void;
     toBeLessThanOrEqual(n: number): void;
+    toBeUndefined(): void;
     not: Matchers;
   };
   export function describe(name: string, fn: () => void): void;

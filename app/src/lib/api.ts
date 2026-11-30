@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+import { newNonce } from './random';
+import { decodeCred, signHeaders, verifyResponse } from './signing';
+
 // ---- Schemas (validate everything the daemon returns) ----
 
 export const PingSchema = z.object({
@@ -38,13 +41,76 @@ export class ApiError extends Error {
   }
 }
 
-// apiFetch is fetch with redirects refused: a request may carry this phone's
-// token, and the daemon's API never redirects, so a redirect can only send
-// the token somewhere it should not go.
-function apiFetch(url: string, init?: RequestInit): Promise<Response> {
-  return fetch(url, { ...init, redirect: 'error' });
+// The daemon's clock minus this phone's, learned from a signed "clock skew"
+// answer, so a phone with a wrong clock still signs acceptable timestamps.
+let clockOffsetSec = 0;
+let nonceSource: () => string = () => newNonce();
+
+// Tests only: a fixed nonce source.
+export function setNonceSourceForTests(fn: () => string) {
+  nonceSource = fn;
 }
 
+// ResponseUnverified is an answer that did not come signed by this phone's
+// daemon: nothing in it is believed (not a urls list, not a 401 meaning
+// "unpaired").
+export class ResponseUnverified extends Error {
+  status: number;
+  constructor(status: number) {
+    super(`the answer was not signed by your KARMAX (${status})`);
+    this.name = 'ResponseUnverified';
+    this.status = status;
+  }
+}
+
+// refuseRedirect: the daemon's API never redirects, so a 3xx can only send
+// this phone somewhere it should not go. Checked here, in the app's own
+// code, whatever the platform's fetch does with redirect: 'error'.
+export function refuseRedirect(res: Response): void {
+  if ((res.status >= 300 && res.status < 400) || res.type === 'opaqueredirect' || res.redirected) {
+    throw new ApiError(`refused a redirect (${res.status})`, res.status);
+  }
+}
+
+// apiFetch is how every request reaches the daemon. With this phone's device
+// credential it signs the request instead of sending a token, and returns
+// the answer only if the daemon signed it; a signed 409 carrying the daemon's
+// time is retried once with the clock corrected. Redirects are refused.
+export async function apiFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  const headers: Record<string, string> = { ...((init.headers as Record<string, string>) ?? {}) };
+  const auth = headers.Authorization ?? '';
+  const cred = auth.startsWith('Bearer ') ? decodeCred(auth.slice('Bearer '.length)) : null;
+  if (!cred) {
+    const res = await fetch(url, { ...init, redirect: 'error' });
+    refuseRedirect(res);
+    return res;
+  }
+  delete headers.Authorization;
+  const body = typeof init.body === 'string' ? init.body : '';
+  const method = (init.method ?? 'GET').toUpperCase();
+  for (let attempt = 0; ; attempt++) {
+    const nonce = nonceSource();
+    const signed = signHeaders(cred, method, url, body, nonce, Date.now() / 1000 + clockOffsetSec);
+    const res = await fetch(url, { ...init, method, headers: { ...headers, ...signed }, redirect: 'error' });
+    refuseRedirect(res);
+    const text = await res.text();
+    if (!verifyResponse(cred.key, nonce, res.status, text, res.headers.get('X-Karmax-Signature'))) {
+      throw new ResponseUnverified(res.status);
+    }
+    if (res.status === 409 && attempt === 0) {
+      try {
+        const st = (JSON.parse(text) as { server_time?: unknown }).server_time;
+        if (typeof st === 'number') {
+          clockOffsetSec = st - Date.now() / 1000;
+          continue;
+        }
+      } catch {
+        // not a clock answer
+      }
+    }
+    return new Response(text === '' ? null : text, { status: res.status, headers: res.headers });
+  }
+}
 function authHeaders(token: string): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -474,63 +540,66 @@ export const DeviceSchema = z.object({
 export type PairedDevice = z.infer<typeof DeviceSchema>;
 
 const PairResponseSchema = z.object({
-  token: z.string(),
   device: DeviceSchema,
   urls: z.array(z.string()).default([]),
-  server_key: z.string().regex(/^[0-9a-f]{64}$/),
-  chat: z.boolean().optional(),
+  chat: z.boolean().default(true),
+  server_nonce: z.string(),
+  sealed_key: z.string().regex(/^[0-9a-f]{64}$/),
+  mac: z.string(),
 });
+export type PairResponse = z.infer<typeof PairResponseSchema>;
 
-// fetchHello asks a host to prove it is the daemon this phone paired with
-// (see lib/identity.ts). Returns the proof, or null when the host does not
-// answer like a KARMAX daemon. Sends nothing secret.
-export async function fetchHello(baseUrl: string, deviceId: string, nonce: string, timeoutMs = 3000): Promise<string | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await apiFetch(
-      `${baseUrl}/api/device/hello?device=${encodeURIComponent(deviceId)}&nonce=${nonce}`,
-      { signal: controller.signal },
-    );
-    if (!res.ok) return null;
-    const body = (await res.json()) as { service?: string; proof?: string };
-    return body.service === 'karmax' && typeof body.proof === 'string' ? body.proof : null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-// fetchPairChallenge asks a host to prove it holds the pairing code, before
-// the code is sent to it.
-export async function fetchPairChallenge(baseUrl: string, nonce: string, timeoutMs = 3000): Promise<string[] | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await apiFetch(`${baseUrl}/api/device/pair/challenge?nonce=${nonce}`, { signal: controller.signal });
-    if (!res.ok) return null;
-    const body = (await res.json()) as { service?: string; proofs?: unknown };
-    return body.service === 'karmax' && Array.isArray(body.proofs) ? (body.proofs as string[]) : null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-// pairDevice trades a one-time pairing code (from `karmax device pair`) for
-// this phone's own token. No auth: the code is the credential.
-export async function pairDevice(
+// fetchPairChallenge asks a host to prove it holds the pairing secret,
+// before anything is sent to it. Sends only the pairing id and a nonce.
+export async function fetchPairChallenge(
   baseUrl: string,
-  code: string,
-  name: string,
-  platform: string,
-): Promise<z.infer<typeof PairResponseSchema>> {
+  pairId: string,
+  nonce: string,
+  timeoutMs = 3000,
+): Promise<{ server_nonce: string; proof: string } | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await apiFetch(`${baseUrl}/api/device/pair/challenge?p=${encodeURIComponent(pairId)}&nonce=${nonce}`, {
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const body = (await res.json()) as { service?: string; server_nonce?: unknown; proof?: unknown };
+    if (body.service !== 'karmax' || typeof body.server_nonce !== 'string' || typeof body.proof !== 'string') return null;
+    return { server_nonce: body.server_nonce, proof: body.proof };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// pairWithSecret completes a QR pairing: the phone's proof of the secret
+// for the device key, sealed (lib/signing.ts unsealPairing opens it).
+export async function pairWithSecret(
+  baseUrl: string,
+  body: { p: string; nonce: string; server_nonce: string; proof: string; name: string; platform: string },
+): Promise<PairResponse> {
   const res = await apiFetch(`${baseUrl}/api/device/pair`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code, name, platform }),
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new ApiError(await errorDetail(res, 'Pairing failed'), res.status);
+  return PairResponseSchema.parse(await res.json());
+}
+
+// pairWithCode completes a pairing from a typed code. The daemon accepts it
+// only over the tailnet, https or its own machine; the app sends it nowhere
+// else either (stores/connection.ts).
+export async function pairWithCode(
+  baseUrl: string,
+  body: { code: string; nonce: string; name: string; platform: string },
+): Promise<PairResponse> {
+  const res = await apiFetch(`${baseUrl}/api/device/pair/code`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
   });
   if (!res.ok) throw new ApiError(await errorDetail(res, 'Pairing failed'), res.status);
   return PairResponseSchema.parse(await res.json());

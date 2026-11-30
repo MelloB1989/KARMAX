@@ -2,32 +2,27 @@ import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 import { create } from 'zustand';
 
-import { ApiError, fetchDeviceMe, fetchHello, fetchPairChallenge, pairDevice, ping } from '@/lib/api';
-import { checkHello, checkPairChallenge, newNonce } from '@/lib/identity';
-import { orderCandidates, orderPairedCandidates, resolveReachable, type PairLink } from '@/lib/urls';
+import { ApiError, fetchDeviceMe, fetchPairChallenge, pairWithCode, pairWithSecret, ping, ResponseUnverified } from '@/lib/api';
+import { newNonce } from '@/lib/random';
+import { decodeCred, encodeCred, pairKeyFromCode, pairKeyFromSecret, phoneProof, serverProof, unsealPairing } from '@/lib/signing';
+import { isProtectedUrl, orderCandidates, orderPairedCandidates, type PairLink } from '@/lib/urls';
 
-const URL_KEY = 'karmax.baseUrl'; // the URL that last proved itself
-const URLS_KEY = 'karmax.urls'; // the daemon's addresses, as it told this phone after proving itself
-const TOKEN_KEY = 'karmax.token';
+const URL_KEY = 'karmax.baseUrl'; // the URL that last answered signed
+const URLS_KEY = 'karmax.urls'; // the daemon's addresses, as it told this phone in a signed answer
+const TOKEN_KEY = 'karmax.token'; // the device credential (kmxs:<id>:<key>), or 'open'
 const DEVICE_KEY = 'karmax.deviceName';
-const DEVICE_ID_KEY = 'karmax.deviceId';
-const SERVER_KEY = 'karmax.serverKey'; // checks the daemon's proofs (lib/identity.ts)
 const LAST_SYNC_KEY = 'karmax.lastSyncAt';
+// Left behind by earlier builds; deleted on sight.
+const OLD_KEYS = ['karmax.deviceId', 'karmax.serverKey'];
 
 // Readable after the first unlock since boot, so a background location or
 // sync wake with the phone locked still works — and THIS_DEVICE_ONLY, so the
-// token and server key never travel in a backup to another phone.
+// device key never travels in a backup to another phone.
 const KEYCHAIN = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
 
-// A paired phone's token starts with this (see the daemon's
-// store.DeviceTokenPrefix). Anything else is the operator's full-scope
-// KARMAX_API_TOKEN from before pairing existed, which this app no longer
-// holds; 'open' is the placeholder for a daemon running without auth.
-const DEVICE_TOKEN_PREFIX = 'kmxd_';
-
-// Where an UNPAIRED phone looks, to show whether a daemon is around and to
-// pair by typed code. Nothing secret goes to them unchecked: a pairing code
-// is sent only to a host that proved it holds that code.
+// Where an UNPAIRED phone looks, to show whether a daemon is around. Nothing
+// secret goes to them: a QR pairing proves the daemon before anything is
+// sent, and a typed code goes only to a protected address (isProtectedUrl).
 export const DEFAULT_CANDIDATES = [
   'http://localhost:9091', // simulator / same host
   'http://karmax.local:9091', // mDNS (same network)
@@ -46,9 +41,10 @@ export function onUnpair(fn: () => Promise<void>) {
 type ConnectionState = {
   baseUrl: string | null;
   urls: string[];
+  // token is the device credential (signing.ts encodeCred) or 'open' for a
+  // daemon without auth; the API layer signs with it, never sends it.
   token: string;
   deviceId: string | null;
-  serverKey: string | null;
   deviceName: string | null;
   agent: string | null;
   chat: boolean;
@@ -64,7 +60,7 @@ type ConnectionState = {
   hydrate: () => Promise<void>;
   init: () => Promise<void>;
   detect: () => Promise<boolean>;
-  pair: (code: string, urls: string[], name?: string) => Promise<void>;
+  pair: (link: PairLink, name?: string) => Promise<void>;
   addUrl: (url: string) => Promise<void>;
   unpair: (reason?: string) => Promise<void>;
   markSynced: () => Promise<void>;
@@ -77,7 +73,6 @@ export const useConnection = create<ConnectionState>((set, get) => ({
   urls: [],
   token: '',
   deviceId: null,
-  serverKey: null,
   deviceName: null,
   agent: null,
   chat: true,
@@ -94,19 +89,19 @@ export const useConnection = create<ConnectionState>((set, get) => ({
   hydrate: () => {
     if (get().hydrated) return Promise.resolve();
     hydrating ??= (async () => {
-      const [savedUrl, savedUrls, savedToken, deviceName, deviceId, serverKey, lastSyncAt] = await Promise.all([
+      const [savedUrl, savedUrls, savedToken, deviceName, lastSyncAt] = await Promise.all([
         SecureStore.getItemAsync(URL_KEY),
         SecureStore.getItemAsync(URLS_KEY),
         SecureStore.getItemAsync(TOKEN_KEY),
         SecureStore.getItemAsync(DEVICE_KEY),
-        SecureStore.getItemAsync(DEVICE_ID_KEY),
-        SecureStore.getItemAsync(SERVER_KEY),
         SecureStore.getItemAsync(LAST_SYNC_KEY),
       ]);
+      await Promise.all(OLD_KEYS.map((k) => SecureStore.deleteItemAsync(k).catch(() => {})));
       let token = savedToken ?? '';
-      // The old full-scope token, or a device token from before the daemon
-      // could prove itself (no server key): drop it. The phone pairs again.
-      if (token && token !== 'open' && (!token.startsWith(DEVICE_TOKEN_PREFIX) || !serverKey || !deviceId)) {
+      const cred = decodeCred(token);
+      // Anything but a device credential — the old full-scope token, an old
+      // bearer device token — is dropped. The phone pairs again.
+      if (token && token !== 'open' && !cred) {
         token = '';
         await SecureStore.deleteItemAsync(TOKEN_KEY);
       }
@@ -116,7 +111,7 @@ export const useConnection = create<ConnectionState>((set, get) => ({
       } catch {
         urls = [];
       }
-      set({ baseUrl: savedUrl ?? null, urls, token, deviceName, deviceId, serverKey, lastSyncAt, hydrated: true });
+      set({ baseUrl: savedUrl ?? null, urls, token, deviceId: cred?.id ?? null, deviceName, lastSyncAt, hydrated: true });
     })();
     return hydrating;
   },
@@ -127,131 +122,149 @@ export const useConnection = create<ConnectionState>((set, get) => ({
   },
 
   // detect finds the daemon. A paired phone tries its paired addresses in
-  // the order of orderPairedCandidates and takes the first that PROVES it is
-  // the daemon this phone paired with; only then does the token go to it, its
-  // address list get believed, or a 401 from it count as being unpaired.
+  // the order of orderPairedCandidates with a signed request and takes the
+  // first whose answer is signed by its daemon. Only a signed answer is
+  // believed: its urls list, and a 401 meaning this phone was revoked.
   detect: async () => {
     await get().hydrate();
     set({ status: 'connecting', lastError: null });
-    const { baseUrl, urls, token, deviceId, serverKey } = get();
+    const { baseUrl, urls, token } = get();
 
-    if (!token || token === 'open' || !deviceId || !serverKey) {
+    if (!decodeCred(token)) {
       // Not paired: look around, but send nothing.
-      const hit = await resolveReachable(orderCandidates([...urls, ...DEFAULT_CANDIDATES], baseUrl), (u) => ping(u));
-      if (hit && hit.result.auth === false) {
-        // A daemon running without auth needs no pairing.
-        set({ baseUrl: hit.url, agent: hit.result.agent ?? null, token: 'open', status: 'connected' });
-        return true;
-      }
-      set({ baseUrl: hit?.url ?? null, agent: hit?.result.agent ?? null, status: 'unpaired' });
-      return false;
-    }
-
-    let nonce: string;
-    try {
-      nonce = newNonce();
-    } catch (e) {
-      set({ status: 'error', lastError: (e as Error).message });
-      return false;
-    }
-    const hit = await resolveReachable(orderPairedCandidates(urls, baseUrl), async (u) => {
-      const proof = await fetchHello(u, deviceId, nonce);
-      return checkHello(serverKey, deviceId, nonce, proof) ? true : null;
-    });
-    if (!hit) {
-      set({ status: 'error', lastError: 'no address proved to be your KARMAX' });
-      return false;
-    }
-    set({ baseUrl: hit.url });
-    await SecureStore.setItemAsync(URL_KEY, hit.url, KEYCHAIN);
-
-    try {
-      const me = await fetchDeviceMe(hit.url, token);
-      if (me.urls.length) await saveUrls(set, me.urls);
-      set({ deviceName: me.device?.name ?? get().deviceName, chat: me.chat ?? true });
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 401) {
-        // From the verified daemon: this phone was revoked.
-        await get().unpair('this phone was unpaired on the daemon — pair it again');
+      for (const u of orderCandidates([...urls, ...DEFAULT_CANDIDATES], baseUrl)) {
+        const p = await ping(u);
+        if (!p) continue;
+        if (p.auth === false) {
+          set({ baseUrl: u, agent: p.agent ?? null, token: 'open', status: 'connected' });
+          return true;
+        }
+        set({ baseUrl: u, agent: p.agent ?? null, status: 'unpaired' });
         return false;
       }
-      // 503 (the daemon's store), a timeout: still paired, try again later.
-      set({ status: 'error', lastError: (e as Error).message });
+      set({ baseUrl: null, status: token === 'open' ? 'error' : 'unpaired' });
       return false;
     }
-    set({ status: 'connected' });
-    return true;
+
+    for (const u of orderPairedCandidates(urls, baseUrl)) {
+      try {
+        const me = await withTimeout(fetchDeviceMe(u, token), 4000);
+        set({ baseUrl: u, chat: me.chat ?? true, deviceName: me.device?.name ?? get().deviceName });
+        await SecureStore.setItemAsync(URL_KEY, u, KEYCHAIN);
+        if (me.urls.length) await saveUrls(set, me.urls);
+        set({ status: 'connected' });
+        return true;
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 401) {
+          // Signed by the daemon (apiFetch verified it): revoked.
+          await get().unpair('this phone was unpaired on the daemon — pair it again');
+          return false;
+        }
+        if (e instanceof ApiError && e.status === 503) {
+          // The daemon, signed, but its store is down: still paired.
+          set({ baseUrl: u, status: 'error', lastError: e.message });
+          return false;
+        }
+        // Unreachable, unsigned (not our daemon: ResponseUnverified), timed
+        // out: try the next address.
+        if (e instanceof ResponseUnverified) continue;
+      }
+    }
+    set({ status: 'error', lastError: 'no address answered as your KARMAX' });
+    return false;
   },
 
-  // pair trades a one-time code for this phone's token. It runs only from
-  // the config screen, after the person has seen the hosts and confirmed,
-  // and only while unpaired. The code goes only to a host that first proves
-  // it holds that code; the token, server key and addresses come back from
-  // that host.
-  pair: async (code, urls, name) => {
+  // pair runs only from the config screen, after the person has seen the
+  // addresses and confirmed, and only while unpaired.
+  //  - A QR link: each address is asked to prove it holds the pairing
+  //    secret (with a fresh server nonce); the phone proves it back and gets
+  //    its device key sealed under the secret. Nothing usable crosses the
+  //    wire, whoever answers.
+  //  - A typed code: sent only to a protected address (https, tailnet, this
+  //    device), which the daemon also insists on.
+  pair: async (link, name) => {
     await get().hydrate();
-    const st = get();
-    if (st.token && st.token !== 'open') {
-      throw new Error('This phone is already paired. Unpair it first.');
-    }
+    if (decodeCred(get().token)) throw new Error('This phone is already paired. Unpair it first.');
     set({ status: 'connecting', lastError: null, pendingPair: null });
+    const deviceName = name?.trim() || defaultDeviceName();
     const nonce = newNonce();
-    const candidates = orderCandidates(urls.length ? urls : DEFAULT_CANDIDATES);
-    const hit = await resolveReachable(candidates, async (u) => {
-      const proofs = await fetchPairChallenge(u, nonce);
-      return checkPairChallenge(code, nonce, proofs) ? true : null;
-    });
-    if (!hit) {
-      const msg = 'No address proved it holds this pairing code (expired, mistyped, or not your KARMAX).';
+    const fail = (msg: string): never => {
       set({ status: 'unpaired', lastError: msg });
       throw new Error(msg);
+    };
+
+    let cred: { id: string; key: string } | null = null;
+    let answer: Awaited<ReturnType<typeof pairWithSecret>> | null = null;
+    let used = '';
+    if (link.kind === 'link') {
+      const pairKey = pairKeyFromSecret(link.secret);
+      for (const u of orderCandidates(link.urls)) {
+        const ch = await fetchPairChallenge(u, link.pairId, nonce);
+        if (!ch || ch.proof !== serverProof(pairKey, link.pairId, nonce, ch.server_nonce)) continue;
+        try {
+          answer = await pairWithSecret(u, {
+            p: link.pairId,
+            nonce,
+            server_nonce: ch.server_nonce,
+            proof: phoneProof(pairKey, link.pairId, nonce, ch.server_nonce),
+            name: deviceName,
+            platform: Platform.OS,
+          });
+          cred = unsealPairing(pairKey, link.pairId, nonce, answer);
+          used = u;
+          break;
+        } catch (e) {
+          fail((e as Error).message);
+        }
+      }
+      if (!cred) fail('No address proved it holds this pairing (expired, already used, or not your KARMAX).');
+    } else {
+      const targets = orderCandidates(link.urls).filter(isProtectedUrl);
+      if (!targets.length) {
+        fail('A typed code goes only to a tailnet or https address (or scan the QR code). Add the address.');
+      }
+      const pairKey = pairKeyFromCode(link.code);
+      for (const u of targets) {
+        try {
+          answer = await pairWithCode(u, { code: link.code, nonce, name: deviceName, platform: Platform.OS });
+          cred = unsealPairing(pairKey, 'code', nonce, answer);
+          used = u;
+          break;
+        } catch (e) {
+          if (e instanceof ApiError && e.status > 0) fail(e.message);
+          // unreachable: try the next
+        }
+      }
+      if (!cred) fail('Could not reach KARMAX at that address.');
     }
-    const deviceName = name?.trim() || defaultDeviceName();
-    let res;
-    try {
-      res = await pairDevice(hit.url, code, deviceName, Platform.OS);
-    } catch (e) {
-      set({ status: 'unpaired', lastError: (e as Error).message });
-      throw e;
-    }
+
+    const token = encodeCred(cred!);
     await Promise.all([
-      SecureStore.setItemAsync(TOKEN_KEY, res.token, KEYCHAIN),
-      SecureStore.setItemAsync(SERVER_KEY, res.server_key, KEYCHAIN),
-      SecureStore.setItemAsync(DEVICE_ID_KEY, res.device.id, KEYCHAIN),
-      SecureStore.setItemAsync(URL_KEY, hit.url, KEYCHAIN),
-      SecureStore.setItemAsync(DEVICE_KEY, res.device.name, KEYCHAIN),
+      SecureStore.setItemAsync(TOKEN_KEY, token, KEYCHAIN),
+      SecureStore.setItemAsync(URL_KEY, used, KEYCHAIN),
     ]);
-    set({
-      token: res.token,
-      serverKey: res.server_key,
-      deviceId: res.device.id,
-      baseUrl: hit.url,
-      deviceName: res.device.name,
-      chat: res.chat ?? true,
-    });
-    await saveUrls(set, [hit.url, ...res.urls]);
+    set({ token, deviceId: cred!.id, baseUrl: used, chat: answer!.chat, deviceName: answer!.device.name ?? deviceName });
+    await SecureStore.setItemAsync(DEVICE_KEY, get().deviceName ?? deviceName, KEYCHAIN);
+    await saveUrls(set, [used, ...answer!.urls]);
     await get().detect();
   },
 
-  // addUrl puts a typed address in the list. It is used only once it proves
-  // itself like any other.
+  // addUrl puts a typed address in the list. It is used only if it answers
+  // signed, like any other.
   addUrl: async (url) => {
     await saveUrls(set, [url, ...get().urls]);
     await get().detect();
   },
 
-  // unpair forgets the pairing on this phone: token, server key, addresses,
+  // unpair forgets the pairing on this phone: the device key, addresses,
   // and — through the hooks — location sharing and its queued points.
   unpair: async (reason) => {
     for (const hook of unpairHooks) {
       await hook().catch(() => {});
     }
-    await Promise.all(
-      [TOKEN_KEY, SERVER_KEY, DEVICE_ID_KEY, DEVICE_KEY, URLS_KEY, URL_KEY].map((k) => SecureStore.deleteItemAsync(k)),
-    );
+    await Promise.all([TOKEN_KEY, DEVICE_KEY, URLS_KEY, URL_KEY].map((k) => SecureStore.deleteItemAsync(k)));
     set({
       token: '',
-      serverKey: null,
       deviceId: null,
       deviceName: null,
       urls: [],
@@ -274,12 +287,28 @@ async function saveUrls(set: (s: Partial<ConnectionState>) => void, urls: string
   await SecureStore.setItemAsync(URLS_KEY, JSON.stringify(ordered), KEYCHAIN);
 }
 
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('timed out')), ms);
+    p.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(t);
+        reject(e);
+      },
+    );
+  });
+}
+
 function defaultDeviceName(): string {
   return Platform.OS === 'ios' ? 'iPhone' : Platform.OS === 'android' ? 'Android phone' : 'phone';
 }
 
 // connectionForBackground is what a background task uses: hydrated state,
-// with the daemon re-proved when this JS context has not done so yet.
+// with the daemon re-found when this JS context has not done so yet.
 export async function connectionForBackground(): Promise<{ baseUrl: string; token: string; deviceId: string } | null> {
   await useConnection.getState().hydrate();
   if (useConnection.getState().status !== 'connected') await useConnection.getState().detect();

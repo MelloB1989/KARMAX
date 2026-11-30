@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import {
+  isProtectedUrl,
   isTailnetUrl,
   normalizeBaseUrl,
   orderCandidates,
@@ -58,21 +59,33 @@ describe('resolveReachable', () => {
 });
 
 describe('parsePairLink', () => {
+  const PID = '0123456789abcdef0123456789abcdef';
+  const SECRET = 'c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0LXNlY3I';
   test('reads the QR link', () => {
     const link =
-      'karmax://pair?code=ABC-DEF-GHJ&urls=' +
-      encodeURIComponent('http://192.0.2.10:9091,https://pc2.tailnet-example.ts.net,http://100.64.0.7:9091');
+      `karmax://pair?p=${PID}&s=${SECRET}&urls=` +
+      encodeURIComponent('http://100.64.0.7:9091,https://pc2.tailnet-example.ts.net,http://192.0.2.10:9091');
     expect(parsePairLink(link)).toEqual({
-      code: 'ABCDEFGHJ',
-      urls: ['http://192.0.2.10:9091', 'https://pc2.tailnet-example.ts.net', 'http://100.64.0.7:9091'],
+      kind: 'link',
+      pairId: PID,
+      secret: SECRET,
+      urls: ['http://100.64.0.7:9091', 'https://pc2.tailnet-example.ts.net', 'http://192.0.2.10:9091'],
     });
   });
   test('reads a typed code', () => {
-    expect(parsePairLink(' abc-def ghj ')).toEqual({ code: 'ABCDEFGHJ', urls: [] });
+    expect(parsePairLink(' abc-def ghj ')).toEqual({ kind: 'code', code: 'ABCDEFGHJ', urls: [] });
   });
-  test('rejects a link with no code', () => {
-    expect(parsePairLink('karmax://pair?urls=x')).toBeNull();
+  test('rejects a link without a full secret', () => {
+    expect(parsePairLink(`karmax://pair?p=${PID}&s=short`)).toBeNull();
+    expect(parsePairLink('karmax://pair?code=ABCDEFGHJ')).toBeNull();
     expect(parsePairLink('')).toBeNull();
+  });
+  test('typed codes go only to protected addresses', () => {
+    expect(isProtectedUrl('https://pc2.tailnet-example.ts.net')).toBe(true);
+    expect(isProtectedUrl('http://100.64.0.7:9091')).toBe(true);
+    expect(isProtectedUrl('http://localhost:9091')).toBe(true);
+    expect(isProtectedUrl('http://192.0.2.10:9091')).toBe(false);
+    expect(isProtectedUrl('http://karmax.local:9091')).toBe(false);
   });
 });
 

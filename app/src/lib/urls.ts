@@ -50,17 +50,21 @@ export async function resolveReachable<T>(
   return null;
 }
 
-export type PairLink = { code: string; urls: string[] };
+// PairLink is what pairing starts from: the QR link (a pairing id and its
+// 256-bit secret, with the daemon's addresses), or a typed code.
+export type PairLink =
+  | { kind: 'link'; pairId: string; secret: string; urls: string[] }
+  | { kind: 'code'; code: string; urls: string[] };
 
-// parsePairLink reads what `karmax device pair` puts in its QR code:
-// karmax://pair?code=ABC-DEF-GHI&urls=http%3A%2F%2F192.0.2.10%3A9091,... —
-// or just a typed code. null when there is no code in it.
+// parsePairLink reads what `karmax device pair` puts in its QR code —
+// karmax://pair?p=<id>&s=<secret>&urls=http%3A%2F%2F100.64.0.7%3A9091,… —
+// or a typed code. null when it is neither.
 export function parsePairLink(raw: string): PairLink | null {
   const text = raw.trim();
   if (!text) return null;
   if (!/^karmax:\/\//i.test(text)) {
     const code = cleanCode(text);
-    return code ? { code, urls: [] } : null;
+    return code ? { kind: 'code', code, urls: [] } : null;
   }
   const q = text.indexOf('?');
   if (q < 0) return null;
@@ -74,9 +78,20 @@ export function parsePairLink(raw: string): PairLink | null {
       // a malformed escape: skip that parameter
     }
   }
-  const code = cleanCode(params.get('code') ?? '');
-  if (!code) return null;
-  return { code, urls: splitUrls(params.get('urls') ?? '') };
+  const pairId = params.get('p') ?? '';
+  const secret = params.get('s') ?? '';
+  if (!/^[0-9a-f]{32}$/.test(pairId) || !/^[A-Za-z0-9_-]{43,}$/.test(secret)) return null;
+  return { kind: 'link', pairId, secret, urls: splitUrls(params.get('urls') ?? '') };
+}
+
+// isProtectedUrl: a URL a typed pairing code may go to — https (TLS), a
+// tailnet address or MagicDNS name (WireGuard), or this device itself.
+export function isProtectedUrl(u: string): boolean {
+  const n = normalizeBaseUrl(u);
+  if (!n) return false;
+  if (n.startsWith('https://')) return true;
+  const h = hostOf(n);
+  return isTailnetUrl(n) || h === 'localhost' || h.startsWith('127.');
 }
 
 // splitUrls reads the comma-joined list a pairing link carries.

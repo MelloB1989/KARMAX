@@ -46,7 +46,8 @@ webhooks:
 #     # an HTTPS MagicDNS name fronted by `tailscale serve --bg 9091`.
 #     urls: ["https://pc2.tailnet-example.ts.net"]
 #     chat: true                 # false: phones get location, notifications, approvals only
-#     approve_hard_floor: false  # true lets a phone approve payments, deletions, secrets
+#     approve_hard_floor: false  # a phone approves only proposals classified OFF the hard floor;
+#                                # true lets it approve anything, payments and deletions included
 #     pair_code_minutes: 10
 #     location_retention_days: 30
 #     location_max_points: 20000

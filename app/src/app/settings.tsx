@@ -16,7 +16,7 @@ import {
 } from '@/lib/location';
 import { usePushState } from '@/lib/notifications';
 import { useSpeech } from '@/lib/speech';
-import { orderCandidates, parsePairLink } from '@/lib/urls';
+import { isProtectedUrl, orderCandidates, parsePairLink, type PairLink } from '@/lib/urls';
 import { Pressable, ScrollView, Text, View } from '@/tw';
 import { useConnection, type ConnStatus } from '@/stores/connection';
 
@@ -230,15 +230,16 @@ export default function ConfigScreen() {
   const autoSpeak = useSpeech((s) => s.autoSpeak);
   const setAutoSpeak = useSpeech((s) => s.setAutoSpeak);
 
-  const paired = token.startsWith('kmxd_');
+  const paired = token.startsWith('kmxs:');
   // What would be paired with: the link the app was opened with, or what was
   // pasted or typed here. Nothing happens until "pair with these" is tapped.
   const typed = parsePairLink(pairInput);
-  const candidate = pendingPair ?? (typed ? { code: typed.code, urls: [...typed.urls, ...(urlInput.trim() ? [urlInput.trim()] : [])] } : null);
+  const candidate: PairLink | null =
+    pendingPair ?? (typed ? { ...typed, urls: [...typed.urls, ...(urlInput.trim() ? [urlInput.trim()] : [])] } : null);
   const candidateHosts = candidate
-    ? candidate.urls.length
-      ? orderCandidates(candidate.urls)
-      : ['this network (karmax.local) — no address given']
+    ? candidate.kind === 'code'
+      ? orderCandidates(candidate.urls).filter(isProtectedUrl)
+      : orderCandidates(candidate.urls)
     : [];
 
   const onPair = async () => {
@@ -249,7 +250,7 @@ export default function ConfigScreen() {
     setBusy(true);
     setPairError(null);
     try {
-      await pair(candidate.code, candidate.urls);
+      await pair(candidate);
       setPairInput('');
       setUrlInput('');
     } catch (e) {
@@ -304,7 +305,7 @@ export default function ConfigScreen() {
             ) : null}
             <Text className="font-mono text-[11px] leading-4 text-km-muted">
               {chat
-                ? 'This phone can chat with KARMAX, and a chat acts with your authority — the agent can use every tool it has. If the phone is lost, run `karmax device revoke` at once.'
+                ? 'This phone signs every request with its own key, never sends a token, and believes only answers your KARMAX signed. It can chat with KARMAX, and a chat acts with your authority — the agent can use every tool it has. If the phone is lost, run `karmax device revoke` at once.'
                 : 'Chat from phones is off: this phone shares location and gets notifications and approvals.'}
             </Text>
             <Button label="unpair this phone" onPress={() => void unpair()} />
@@ -319,16 +320,22 @@ export default function ConfigScreen() {
               <>
                 <Field label="pairing code or link" value={pairInput} onChangeText={setPairInput} placeholder="ABC-DEF-GHJ" />
                 <Field
-                  label="address (only if it is not found)"
+                  label="address (for a typed code: tailnet or https)"
                   value={urlInput}
                   onChangeText={setUrlInput}
-                  placeholder="http://<karmax-host>:9091"
+                  placeholder="http://100.x.y.z:9091 or https://<host>.ts.net"
                 />
               </>
             ) : null}
             {candidate ? (
               <View className="gap-2 rounded-md border border-km-line bg-km-panel p-3" style={{ borderCurve: 'continuous' }}>
                 <Text className="font-mono text-[12px] text-km-text">Pair this phone with the KARMAX at:</Text>
+                {candidate.kind === 'code' && candidateHosts.length === 0 ? (
+                  <Text className="font-mono text-[11px] leading-4 text-km-red">
+                    A typed code goes only to a tailnet (100.x / .ts.net) or https address. Add one above, or scan
+                    the QR code instead.
+                  </Text>
+                ) : null}
                 {candidateHosts.map((h) => (
                   <Text key={h} selectable className="font-mono text-xs text-km-amber">
                     {h}
@@ -337,7 +344,12 @@ export default function ConfigScreen() {
                 <Text className="font-mono text-[11px] leading-4 text-km-muted">
                   Only if these are your own machine. Whatever this pairs with gets your chats, contacts and location.
                 </Text>
-                <Button label={busy ? 'pairing…' : 'pair with these'} onPress={onPair} disabled={busy} primary />
+                <Button
+                  label={busy ? 'pairing…' : 'pair with these'}
+                  onPress={onPair}
+                  disabled={busy || candidateHosts.length === 0}
+                  primary
+                />
                 {pendingPair ? <Button label="cancel" onPress={dismissPair} disabled={busy} /> : null}
               </View>
             ) : null}
