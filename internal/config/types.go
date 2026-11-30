@@ -249,9 +249,48 @@ type WebhooksConfig struct {
 // 0.0.0.0 so it is reachable over both the LAN and Tailscale. Auth is via the
 // KARMAX_API_TOKEN environment variable.
 type APIConfig struct {
-	Enabled bool   `yaml:"enabled"`
-	Port    int    `yaml:"port"`
-	Host    string `yaml:"host"`
+	Enabled bool            `yaml:"enabled"`
+	Port    int             `yaml:"port"`
+	Host    string          `yaml:"host"`
+	Device  DeviceAPIConfig `yaml:"device"`
+}
+
+// DeviceAPIConfig is what the API does for a paired phone. Zero values mean
+// the defaults noted on each field.
+type DeviceAPIConfig struct {
+	// URLs are base URLs handed to a phone at pairing, tried before the
+	// addresses the daemon finds for itself (LAN, tailnet, MagicDNS) — e.g.
+	// an https://<machine>.<tailnet>.ts.net name fronted by `tailscale serve`.
+	// Keep them private to the tailnet: nothing here is meant to be public.
+	URLs []string `yaml:"urls"`
+	// PairCodeMinutes is how long a pairing code lives (default 10).
+	PairCodeMinutes int `yaml:"pair_code_minutes"`
+	// LocationRetentionDays bounds location history by age (default 30);
+	// LocationMaxPoints by count (default 20000). The latest point is kept
+	// whatever its age.
+	LocationRetentionDays int `yaml:"location_retention_days"`
+	LocationMaxPoints     int `yaml:"location_max_points"`
+	// ActionMaxAgeHours: a queued on-device action not picked up within this
+	// many hours expires instead of running (default 24).
+	ActionMaxAgeHours int `yaml:"action_max_age_hours"`
+	// ActionsPerSync caps how many queued actions one sync hands a phone
+	// (default 20).
+	ActionsPerSync int `yaml:"actions_per_sync"`
+	// Chat lets a paired phone talk to the agent (default true). A phone
+	// that may chat acts with the operator's authority through the agent,
+	// which can use every tool the agent has. Set false to pair a phone for
+	// location, notifications and approvals only.
+	Chat *bool `yaml:"chat"`
+	// ApproveHardFloor lets a paired phone approve a proposal on the hard
+	// floor (payments, deletions, sharing secrets). Default false: those are
+	// approved with the full token or on WhatsApp, not from a phone alone.
+	ApproveHardFloor bool `yaml:"approve_hard_floor"`
+	// RequirePrivateTransport (default true): a paired phone is answered only
+	// over the tailnet, https (tailscale serve) or on the daemon's own
+	// machine — never over plain LAN http, where anyone on the network can
+	// read chats, approvals and location. Pairing too. Set false to allow
+	// LAN http.
+	RequirePrivateTransport *bool `yaml:"require_private_transport"`
 }
 
 type WebhookRouteConfig struct {

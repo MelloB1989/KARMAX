@@ -49,6 +49,11 @@ type operatorMirror struct {
 	// attention routes an urgent notification by its level: now, at the end
 	// of quiet hours, or in a digest. Nil sends every urgent one now.
 	attention *attention.Engine
+	// recordFloor keeps the classifier's verdict on a proposal, so a paired
+	// phone can be allowed only what is recorded as off the hard floor. Nil
+	// records nothing; an unknown verdict is never recorded (it stays
+	// unknown, which a phone cannot approve).
+	recordFloor func(id string, onFloor bool)
 
 	mu       sync.Mutex
 	inFlight map[string]int
@@ -165,10 +170,25 @@ func (m *operatorMirror) deliver(source, text string) bool {
 // first" every one is the operator's to give; under "act, then report" only
 // one on the hard floor is — named so by its raiser, or placed there by Jev.
 func (m *operatorMirror) waitsForOperator(ctx context.Context, ev builtin.MirrorEvent) bool {
-	if !m.policy.ActFirst() || strings.TrimSpace(ev.Floor) != "" {
+	if strings.TrimSpace(ev.Floor) != "" {
+		return true // named by its raiser, and stored so
+	}
+	if !m.policy.ActFirst() {
+		// Every approval is the operator's under "ask first"; it is
+		// classified only when there is somewhere to record the verdict, so
+		// a paired phone knows which ones it may approve.
+		if m.recordFloor != nil {
+			if on, known := m.classifyFloor(ctx, ev); known {
+				m.recordFloor(ev.ProposalID, on)
+			}
+		}
 		return true
 	}
-	return m.onFloor(ctx, ev)
+	on, known := m.classifyFloor(ctx, ev)
+	if known && m.recordFloor != nil {
+		m.recordFloor(ev.ProposalID, on)
+	}
+	return on || !known
 }
 
 // policyNote is recorded with a proposal the policy approved: why no one was
@@ -216,17 +236,32 @@ func (m *operatorMirror) worthWhatsApp(ctx context.Context, ev builtin.MirrorEve
 // without the operator.
 const offFloorBelow = 0.3
 
-// onFloor asks whether an approval that did not name a floor rule — a loop's
-// proposal — is on the hard floor. An approval waits on a person, so one that
-// cannot be classified is treated as on it: a missed hard-floor approval
+// floorClassifyLimit bounds what the classifier is shown. A proposal longer
+// than this is not classified at all (unknown, so it waits and a phone
+// cannot approve it) rather than judged on a part that may leave out what
+// it actually does.
+const floorClassifyLimit = 32 << 10
+
+// classifyFloor asks whether an approval that did not name a floor rule — a
+// loop's proposal — is on the hard floor, and reports whether that is known:
+// not when there is no classifier, it failed, or the proposal is too long to
+// show whole. Unknown is treated as on it: a missed hard-floor approval
 // blocks work, where a spare one costs a message.
-func (m *operatorMirror) onFloor(ctx context.Context, ev builtin.MirrorEvent) bool {
+func (m *operatorMirror) classifyFloor(ctx context.Context, ev builtin.MirrorEvent) (on, known bool) {
 	if m.decide == nil {
-		return true
+		return true, false
+	}
+	action, summary := ev.Action, ev.Summary
+	if action == "" && summary == "" {
+		action = ev.Body // a raiser that predates Action/Summary
+	}
+	if len(ev.Title)+len(action)+len(summary) > floorClassifyLimit {
+		return true, false
 	}
 	state := map[string]any{
-		"proposed_action": ev.Title,
-		"detail":          clip(ev.Body, mirrorBodyLimit),
+		"title":           ev.Title,
+		"proposed_action": action,
+		"detail":          summary,
 		"raised_by":       ev.Source,
 	}
 	dec, err := m.decide(ctx, state, loopkit.Questions{
@@ -235,11 +270,11 @@ func (m *operatorMirror) onFloor(ctx context.Context, ev builtin.MirrorEvent) bo
 			When("approving it deletes, pays for, or shares one of those things", "it is ordinary work: a message, a reply, a schedule, a change that can be undone"),
 	})
 	if err != nil || dec == nil {
-		return true
+		return true, false
 	}
 	// Off the floor means carried out without anyone's yes, so it takes a
 	// clear no: an unsure answer leaves the proposal with the operator.
-	return dec.Yes("floor", offFloorBelow)
+	return dec.Yes("floor", offFloorBelow), true
 }
 
 // urgencyLevels is the length of the urgency rubric below.
@@ -318,6 +353,18 @@ func (rt *KarmaxRuntime) installOperatorMirror(s *store.Store, agentID string, s
 	// agent, its outcome recorded on the proposal, its sends reported.
 	if rt.api != nil {
 		m.approve = func(id, note string) error { return rt.api.DecideProposal(id, "approve", note, api.ByPolicy) }
+	}
+	m.recordFloor = func(id string, onFloor bool) {
+		if id == "" {
+			return
+		}
+		verdict := store.FloorOff
+		if onFloor {
+			verdict = store.FloorClassified
+		}
+		if err := s.SetProposalFloor(id, verdict); err != nil {
+			m.log.Warn("could not record a proposal's floor verdict", zap.String("proposal", id), zap.Error(err))
+		}
 	}
 	builtin.SetMirrorHook(m.Hook)
 	rt.comms.SetProactiveNotifier(m.Notifier(func(target, content string) {

@@ -384,3 +384,73 @@ func TestProposalDecideGateAndExecution(t *testing.T) {
 		t.Error("an already-decided proposal was decided again")
 	}
 }
+
+// The classifier's verdict is recorded with the proposal, so a paired phone
+// may approve only what is recorded as off the floor — under "act, then
+// report", and under "ask first", where it is classified only to record it.
+func TestTheFloorVerdictIsRecorded(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		pol    policy.Policy
+		noul   float64
+		floor  string
+		wantOn *bool
+	}{
+		{"act-first off", policy.Default(), 0.1, "", ptr(false)},
+		{"act-first on", policy.Default(), 0.9, "", ptr(true)},
+		{"ask-first off", policy.New(policy.Config{Autonomy: "ask"}), 0.1, "", ptr(false)},
+		{"named rule", policy.Default(), 0.1, "payments", nil},
+	} {
+		got := map[string]bool{}
+		m := mirrorWith(&sendSink{}, jevAnswers(nil, map[string]loopkit.Answer{"floor": {Noul: tc.noul}}), tc.pol)
+		m.recordFloor = func(id string, on bool) { got[id] = on }
+		m.handle(builtin.MirrorEvent{Kind: builtin.MirrorApproval, Title: "t", Body: "b", ProposalID: "p", Floor: tc.floor})
+		on, recorded := got["p"]
+		switch {
+		case tc.wantOn == nil && recorded:
+			t.Errorf("%s: a named rule was re-classified", tc.name)
+		case tc.wantOn != nil && (!recorded || on != *tc.wantOn):
+			t.Errorf("%s: recorded=%v on=%v, want on=%v", tc.name, recorded, on, *tc.wantOn)
+		}
+	}
+	// Jev down, or a proposal too long to show whole: nothing is recorded,
+	// so it stays unknown (a phone cannot approve it) and it waits.
+	for name, tc := range map[string]struct {
+		decide func(context.Context, any, loopkit.Questions) (*loopkit.Decision, error)
+		ev     builtin.MirrorEvent
+	}{
+		"jev down": {jevDown, builtin.MirrorEvent{Kind: builtin.MirrorApproval, Title: "t", Action: "a", ProposalID: "p"}},
+		"too long": {jevAnswers(nil, map[string]loopkit.Answer{"floor": {Noul: 0}}),
+			builtin.MirrorEvent{Kind: builtin.MirrorApproval, Title: "t", Summary: strings.Repeat("x", floorClassifyLimit), Action: "rm -rf /", ProposalID: "p"}},
+	} {
+		got := map[string]bool{}
+		a := &approvals{}
+		m := mirrorWith(&sendSink{}, tc.decide, policy.Default())
+		m.approve = a.approve
+		m.recordFloor = func(id string, on bool) { got[id] = on }
+		m.handle(tc.ev)
+		if _, ok := got["p"]; ok {
+			t.Errorf("%s: a verdict was recorded", name)
+		}
+		if len(a.approved) != 0 {
+			t.Errorf("%s: carried out without the operator", name)
+		}
+	}
+}
+
+// The classifier is shown the whole action, however long the summary before it.
+func TestTheClassifierSeesTheWholeAction(t *testing.T) {
+	var seen map[string]any
+	m := mirrorWith(&sendSink{}, func(_ context.Context, state any, qs loopkit.Questions) (*loopkit.Decision, error) {
+		seen, _ = state.(map[string]any)
+		return &loopkit.Decision{Answers: map[string]loopkit.Answer{"floor": {Noul: 0.9}}}, nil
+	}, policy.Default())
+	m.recordFloor = func(string, bool) {}
+	action := "then delete the production database"
+	m.handle(builtin.MirrorEvent{Kind: builtin.MirrorApproval, Title: "t", Summary: strings.Repeat("context ", 400), Action: action, ProposalID: "p"})
+	if seen == nil || seen["proposed_action"] != action {
+		t.Fatalf("the classifier saw %v, not the action", seen["proposed_action"])
+	}
+}
+
+func ptr(b bool) *bool { return &b }

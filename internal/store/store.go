@@ -103,6 +103,14 @@ func (s *Store) exec(q string, args ...any) (sql.Result, error) {
 	return s.db.Exec(s.sqlFor(q), utcArgs(args)...)
 }
 
+func (s *Store) execCtx(ctx context.Context, q string, args ...any) (sql.Result, error) {
+	return s.db.ExecContext(ctx, s.sqlFor(q), utcArgs(args)...)
+}
+
+func (s *Store) queryRowCtx(ctx context.Context, q string, args ...any) *sql.Row {
+	return s.db.QueryRowContext(ctx, s.sqlFor(q), utcArgs(args)...)
+}
+
 func (s *Store) query(q string, args ...any) (*sql.Rows, error) {
 	return s.db.Query(s.sqlFor(q), utcArgs(args)...)
 }

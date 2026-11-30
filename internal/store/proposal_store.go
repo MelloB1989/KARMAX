@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -19,13 +20,53 @@ type StoredProposal struct {
 	DecisionNote   string
 	Result         string
 	DecidedBy      string
-	CreatedAt      time.Time
-	DecidedAt      *time.Time
+	// Floor is the hard-floor rule the raiser named for this approval
+	// (payments, deletions, sharing secrets …), "" when none was named.
+	Floor     string
+	CreatedAt time.Time
+	DecidedAt *time.Time
 }
 
 const proposalCols = `id, agent_id, COALESCE(kind,''), title, COALESCE(summary,''), ` +
 	`COALESCE(context,''), COALESCE(proposed_action,''), status, COALESCE(decision_note,''), ` +
-	`COALESCE(result,''), COALESCE(decided_by,''), created_at, decided_at`
+	`COALESCE(result,''), COALESCE(decided_by,''), COALESCE(floor,''), created_at, decided_at`
+
+// Proposal floor values. "" means unknown — no one has classified it — and a
+// paired phone may approve only a proposal recorded as FloorOff. A rule a
+// raiser named is always stored as "rule: <text>" (CreateProposal), so no
+// raiser can write a verdict.
+const (
+	FloorOff        = "verdict:off"
+	FloorClassified = "verdict:on"
+	floorRulePrefix = "rule: "
+)
+
+// SetProposalFloor records the classifier's verdict. It only ever tightens:
+// unknown may become off or on, off may become on, and nothing becomes off
+// once it is on or a named rule.
+func (s *Store) SetProposalFloor(id, verdict string) error {
+	if verdict != FloorOff && verdict != FloorClassified {
+		return fmt.Errorf("not a floor verdict: %q", verdict)
+	}
+	if verdict == FloorOff {
+		_, err := s.exec(`UPDATE proposals SET floor = ? WHERE id = ? AND (floor = '' OR floor IS NULL)`, verdict, id)
+		return err
+	}
+	_, err := s.exec(`UPDATE proposals SET floor = ? WHERE id = ? AND (floor = '' OR floor IS NULL OR floor = ?)`, verdict, id, FloorOff)
+	return err
+}
+
+// floorRule is how a raiser's named rule is stored: never a verdict.
+func floorRule(named string) string {
+	named = SanitizeName(named, 200)
+	if named == "" {
+		return ""
+	}
+	if strings.HasPrefix(named, floorRulePrefix) {
+		return named
+	}
+	return floorRulePrefix + named
+}
 
 // HasSimilarProposal reports whether a near-identical proposal already exists:
 // still pending with the same title, OR any with the same title created within
@@ -45,10 +86,11 @@ func (s *Store) CreateProposal(p StoredProposal) error {
 	if p.Status == "" {
 		p.Status = "pending"
 	}
+	p.Floor = floorRule(p.Floor)
 	_, err := s.exec(
-		`INSERT INTO proposals (id, agent_id, kind, title, summary, context, proposed_action, status)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, p.AgentID, p.Kind, p.Title, p.Summary, p.Context, p.ProposedAction, p.Status,
+		`INSERT INTO proposals (id, agent_id, kind, title, summary, context, proposed_action, status, floor)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.AgentID, p.Kind, p.Title, p.Summary, p.Context, p.ProposedAction, p.Status, p.Floor,
 	)
 	return err
 }
@@ -106,7 +148,7 @@ func scanProposals(rows *sql.Rows) ([]StoredProposal, error) {
 		var p StoredProposal
 		var decided sql.NullTime
 		if err := rows.Scan(&p.ID, &p.AgentID, &p.Kind, &p.Title, &p.Summary, &p.Context,
-			&p.ProposedAction, &p.Status, &p.DecisionNote, &p.Result, &p.DecidedBy, &p.CreatedAt, &decided); err != nil {
+			&p.ProposedAction, &p.Status, &p.DecisionNote, &p.Result, &p.DecidedBy, &p.Floor, &p.CreatedAt, &decided); err != nil {
 			return nil, err
 		}
 		if decided.Valid {

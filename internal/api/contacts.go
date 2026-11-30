@@ -44,7 +44,13 @@ func (s *Server) handleSyncContacts(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	n, err := s.store.UpsertContacts(list)
+	upsert := s.store.UpsertContacts
+	if _, isDevice := deviceFromContext(r.Context()); isDevice {
+		// A phone's names are marked as such and never overwrite a name
+		// from anywhere else; the store bounds them to one short line.
+		upsert = s.store.UpsertDeviceContacts
+	}
+	n, err := upsert(list)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return

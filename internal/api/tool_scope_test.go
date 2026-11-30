@@ -41,6 +41,9 @@ func newScopeTestServer(t *testing.T, fullToken, browserToken string) *Server {
 		t.Fatalf("register agent: %v", err)
 	}
 
+	// No test may run a real binary that looks outside the test: the
+	// tailscale CLI would report this machine's tailnet.
+	stubTailnet(t)
 	return New("127.0.0.1:0", 0, fullToken, browserToken, reg, db, nil, nil, &config.KarmaxConfig{}, zap.NewNop())
 }
 

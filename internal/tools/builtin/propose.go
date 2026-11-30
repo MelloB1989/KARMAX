@@ -136,6 +136,7 @@ func CreateProposalOnFloor(s *store.Store, agentID, kind, title, summary, action
 		Summary:        summary,
 		ProposedAction: action,
 		Status:         "pending",
+		Floor:          floor,
 	}); err != nil {
 		return "", err
 	}
@@ -157,7 +158,7 @@ func CreateProposalOnFloor(s *store.Store, agentID, kind, title, summary, action
 	// The observer applies the operating policy — a proposal it clears needs
 	// no one and is not announced — so the phone push is its to send. With no
 	// observer the approval waits, and the phone is told now.
-	if !notifyMirror(MirrorEvent{Kind: MirrorApproval, Title: title, Body: body, Source: "proposal:" + kind,
+	if !notifyMirror(MirrorEvent{Kind: MirrorApproval, Title: title, Body: body, Summary: summary, Action: action, Source: "proposal:" + kind,
 		ProposalID: id, Floor: floor, Push: push}) {
 		push()
 	}

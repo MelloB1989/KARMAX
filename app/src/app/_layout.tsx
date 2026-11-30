@@ -16,7 +16,8 @@ import { AppState } from 'react-native';
 
 import AppTabs from '@/components/app-tabs';
 import { useContactSync, useProcessDeviceActions, usePushRegistration } from '@/lib/hooks';
-import { addNotificationListeners } from '@/lib/notifications';
+import { initLocation, flushLocations } from '@/lib/location';
+import { addNotificationListeners, screenForNotification } from '@/lib/notifications';
 import { QueryProvider } from '@/lib/query-provider';
 import { useSpeech } from '@/lib/speech';
 import { useConnection } from '@/stores/connection';
@@ -36,7 +37,7 @@ function AppBootstrap() {
   useContactSync();
 
   useEffect(() => {
-    init();
+    void init().then(() => initLocation().catch(() => {}));
     void useSpeech.getState().init();
   }, [init]);
 
@@ -47,7 +48,7 @@ function AppBootstrap() {
   }, []);
 
   // Refresh on incoming push; deep-link to the right surface when tapped
-  // (approvals → inbox, otherwise → chat).
+  // (approvals → inbox, a ping → the screen it names, otherwise → chat).
   useEffect(() => {
     return addNotificationListeners(
       () => {
@@ -56,10 +57,8 @@ function AppBootstrap() {
         queryClient.invalidateQueries({ queryKey: ['notifications'] });
       },
       (response) => {
-        const data = response.notification.request.content.data as { type?: string } | undefined;
-        if (data?.type === 'proposal') router.navigate('/inbox');
-        else if (data?.type === 'notification') router.navigate('/inbox?tab=notifications');
-        else router.navigate('/');
+        const data = response.notification.request.content.data as { type?: string; screen?: string } | undefined;
+        router.navigate(screenForNotification(data) as Parameters<typeof router.navigate>[0]);
       },
     );
   }, [queryClient, router]);
@@ -68,7 +67,10 @@ function AppBootstrap() {
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
-        void useConnection.getState().detect();
+        void useConnection
+          .getState()
+          .detect()
+          .then(() => flushLocations().catch(() => 0));
         queryClient.invalidateQueries({ queryKey: ['messages'] });
       }
     });

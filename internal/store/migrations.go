@@ -1141,6 +1141,82 @@ var migrations = []string{
 		repeats       INTEGER NOT NULL DEFAULT 0
 	)`,
 	`ALTER TABLE attention_prefs ADD COLUMN covers_critical INTEGER NOT NULL DEFAULT 0`,
+
+	// 040_devices — a paired phone and the token it was given. The token is
+	// kept only as its SHA-256: a copy of the database is not a copy of a
+	// phone's credential. revoked_at set means refused from then on.
+	`CREATE TABLE IF NOT EXISTS devices (
+		id           TEXT PRIMARY KEY,
+		name         TEXT NOT NULL DEFAULT '',
+		platform     TEXT NOT NULL DEFAULT '',
+		token_hash   TEXT NOT NULL UNIQUE,
+		created_at   DATETIME NOT NULL,
+		last_seen_at DATETIME,
+		revoked_at   DATETIME
+	)`,
+	// A one-time pairing code, also kept hashed. used_at set, or expires_at
+	// past, and the code is worth nothing.
+	`CREATE TABLE IF NOT EXISTS device_pair_codes (
+		code_hash   TEXT PRIMARY KEY,
+		name        TEXT NOT NULL DEFAULT '',
+		created_at  DATETIME NOT NULL,
+		expires_at  DATETIME NOT NULL,
+		used_at     DATETIME,
+		device_id   TEXT NOT NULL DEFAULT ''
+	)`,
+	// Which device a push token belongs to (so revoking the phone stops its
+	// pushes), and when Expo last said the token is dead.
+	`ALTER TABLE push_tokens ADD COLUMN device_id TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE push_tokens ADD COLUMN dead_at DATETIME`,
+
+	// 041_locations — where the operator's phone has been: the latest point
+	// and a bounded history (see PruneLocations). (device, at) is unique so a
+	// batch the phone resends after a lost response is not stored twice.
+	`CREATE TABLE IF NOT EXISTS locations (
+		id          INTEGER PRIMARY KEY AUTOINCREMENT,
+		device      TEXT NOT NULL DEFAULT '',
+		lat         REAL NOT NULL,
+		lon         REAL NOT NULL,
+		accuracy_m  REAL NOT NULL DEFAULT 0,
+		label       TEXT NOT NULL DEFAULT '',
+		at          DATETIME NOT NULL,
+		created_at  DATETIME NOT NULL,
+		UNIQUE (device, at)
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_locations_at ON locations(at)`,
+
+	// 042_device_scope — the hard-floor rule a proposal's raiser named, so a
+	// paired phone can be kept from approving it; and which requests a paired
+	// phone made, so revoking it can cancel the tasks they turned into. A
+	// streamed chat's request is made by the runtime, so it is found by its
+	// conversation id instead (request_id '' then).
+	`ALTER TABLE proposals ADD COLUMN floor TEXT NOT NULL DEFAULT ''`,
+	`CREATE TABLE IF NOT EXISTS device_requests (
+		id              INTEGER PRIMARY KEY AUTOINCREMENT,
+		device_id       TEXT NOT NULL,
+		request_id      TEXT NOT NULL DEFAULT '',
+		conversation_id TEXT NOT NULL DEFAULT '',
+		created_at      DATETIME NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_device_requests_device ON device_requests(device_id)`,
+	`CREATE INDEX IF NOT EXISTS idx_locations_device ON locations(device, at)`,
+
+	// 043_device_pairing_v2 — a pairing carries a 256-bit secret in its QR
+	// link (kept as its SHA-256) next to the typed code, so the phone can
+	// check the daemon without the short code ever being guessable offline;
+	// a primary device is the one whose location is "where the operator
+	// is"; a contact a paired phone named is marked so it never overwrites
+	// one from anywhere else.
+	`ALTER TABLE device_pair_codes ADD COLUMN pair_id TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE device_pair_codes ADD COLUMN secret_hash TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE device_pair_codes ADD COLUMN make_primary INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE devices ADD COLUMN is_primary INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE contacts ADD COLUMN source TEXT NOT NULL DEFAULT 'operator'`,
+
+	// 044_device_signed_high — the latest request timestamp the daemon has
+	// accepted from each device, so a request accepted before a restart is
+	// refused after it (the nonce cache is memory only).
+	`ALTER TABLE devices ADD COLUMN last_signed_at INTEGER NOT NULL DEFAULT 0`,
 }
 
 // schema is the translated form of `migrations` for the backend in use, built

@@ -12,6 +12,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/policy"
 	"github.com/MelloB1989/karmax/internal/policy/attention"
 	"github.com/MelloB1989/karmax/internal/sources"
+	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"go.uber.org/zap"
@@ -360,7 +361,10 @@ func (a *Agent) sentSince(since time.Time) (out, dests []string) {
 		to := a.recipientName(r.ChannelID)
 		out = append(out, fmt.Sprintf("%s → %s: “%s”", label, to,
 			truncateStr(strings.Join(strings.Fields(r.Content), " "), 90)))
-		dests = append(dests, r.ChannelID, to)
+		// The bare name too: a name a paired phone supplied carries a marker
+		// for the model to read (store.DeviceNameMarker); the model writes
+		// the name without it, and the dedupe must still see one send.
+		dests = append(dests, r.ChannelID, to, strings.TrimSuffix(to, store.DeviceNameMarker))
 	}
 	return out, dests
 }

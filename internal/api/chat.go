@@ -10,6 +10,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -20,7 +21,20 @@ import (
 	"github.com/MelloB1989/karmax/internal/chatlog"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
+
+type chatRequestNoterKey struct{}
+
+// NoteChatRequest is how the runtime, which makes a streamed chat's request,
+// tells the API that request's id when it makes it — so a paired phone's
+// request is recorded against the phone at the moment it exists. A context
+// that did not come from a phone's chat does nothing.
+func NoteChatRequest(ctx context.Context, requestID string) {
+	if f, ok := ctx.Value(chatRequestNoterKey{}).(func(string)); ok && requestID != "" {
+		f(requestID)
+	}
+}
 
 // harnessEvent is a local alias for ChatEvent: this file only forwards events
 // the runtime adapter already shaped, so it needs no harness import for a type
@@ -187,8 +201,18 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	id, isNew := body.ConversationID, false
 	if strings.TrimSpace(id) == "" {
 		id, isNew = uuid.New().String(), true
+	} else if _, err := uuid.Parse(id); err != nil {
+		// Conversations are named by the daemon, always a UUID; the id is a
+		// session name and a file name downstream.
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "conversationId must be a UUID"})
+		return
 	}
 
+	// A signed device request is answered line by line, each line followed
+	// by its signature (identity.go): a stream cannot wait to be signed whole.
+	if sw, ok := w.(*signedWriter); ok {
+		sw.streamLines()
+	}
 	// Nothing may buffer this. A progress stream that arrives at the end is
 	// not a progress stream.
 	w.Header().Set("Content-Type", "application/x-ndjson")
@@ -197,8 +221,39 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 
 	opts := ChatTurnOptions{Model: body.Model, Effort: body.Effort}
+	ctx := r.Context()
+	device, isDevice := deviceFromContext(ctx)
+	if isDevice {
+		// Revoking the phone cancels this turn, and the stream stops at its
+		// next event even if the turn ignores the cancel; the runtime makes
+		// this turn's request, so it is found later by conversation id.
+		var stop func()
+		ctx, stop = s.devices.watch(ctx, device.ID)
+		defer stop()
+		// The runtime makes this turn's request; it tells us its id
+		// (NoteChatRequest) so revoking the phone cancels exactly the task
+		// that request becomes.
+		ctx = context.WithValue(ctx, chatRequestNoterKey{}, func(requestID string) {
+			if err := s.store.RecordDeviceRequest(device.ID, requestID); err != nil {
+				s.log.Warn("could not record a device request", zap.Error(err))
+			}
+		})
+	}
 	streamTurn(w, id, isNew, func(sink func(harnessEvent)) (string, error) {
-		return s.chatTurn(r.Context(), id, body.Message, opts, sink)
+		guarded := sink
+		if isDevice {
+			guarded = func(e harnessEvent) {
+				if s.devices.isRevoked(device.ID) || ctx.Err() != nil {
+					return // revoked: nothing more reaches that phone
+				}
+				sink(e)
+			}
+		}
+		text, err := s.chatTurn(ctx, id, body.Message, opts, guarded)
+		if isDevice && s.devices.isRevoked(device.ID) {
+			return "", errors.New("this phone was revoked")
+		}
+		return text, err
 	})
 }
 
