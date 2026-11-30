@@ -655,6 +655,11 @@ func (m *Manager) send(ctx context.Context, producer, channelID, target, content
 	}
 	defer m.guard.release(guardKey)
 
+	// Only a conversational reply is paced. A notice, an alert, a status or a
+	// loop's post is not a person typing, and is delivered at once.
+	if !IsAnswerProducer(producer) {
+		ctx = WithoutPacing(ctx)
+	}
 	if err := entry.channel.Send(ctx, target, content); err != nil {
 		// A bad address is the caller's mistake and is returned to them to fix.
 		// Alerting on it woke the operator over a tool argument, and — because

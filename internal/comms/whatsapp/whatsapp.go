@@ -189,6 +189,7 @@ func New(id, wacliPath, targetChat, webhookSecret string, log *zap.Logger) *What
 		webhookSecret: webhookSecret,
 		inbox:         make(chan comms.Message, 256),
 		log:           log,
+		pacer:         comms.NewPacer(comms.Pacing{}),
 	}
 }
 
@@ -217,15 +218,12 @@ func (w *WhatsAppChannel) SetNames(fn func(jid string) string) {
 	w.mu.Unlock()
 }
 
-// SetPacing turns on human pacing of conversational text sent to anyone but the
-// operator (see comms.Pacing). Without it every send goes out at once.
+// SetPacing sets the human pacing of conversational text sent to one person who
+// is not the operator (see comms.Pacing). The channel starts with it off: every
+// send goes out at once, though still in order per chat.
 func (w *WhatsAppChannel) SetPacing(cfg comms.Pacing) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !cfg.Enabled {
-		w.pacer = nil
-		return
-	}
 	w.pacer = comms.NewPacer(cfg)
 }
 
@@ -233,9 +231,28 @@ func (w *WhatsAppChannel) noteInbound(chatJID string) {
 	w.mu.RLock()
 	pacer := w.pacer
 	w.mu.RUnlock()
-	if pacer != nil {
-		pacer.NoteInbound(normalizeJID(chatJID))
+	if !IsGroupJID(chatJID) {
+		pacer.NoteInbound(chatKey(chatJID))
 	}
+}
+
+// shouldPace says whether a send to target is a person-to-person conversation:
+// one other person, known by their phone number. When in doubt it is not, so
+// the operator's own messages are never slowed down by a guess:
+//   - a group is not one person;
+//   - a target that did not resolve to an address is not known to be anyone;
+//   - a LID is how WhatsApp may address the operator's own account before it has
+//     been learned, so it is not paced either;
+//   - the operator's chat and the default target chat are the operator's.
+func (w *WhatsAppChannel) shouldPace(target string) bool {
+	target = strings.TrimSpace(target)
+	if target == "" || !isAddress(target) || IsGroupJID(target) {
+		return false
+	}
+	if i := strings.Index(target, "@"); i >= 0 && !strings.HasPrefix(target[i:], "@s.whatsapp.net") {
+		return false
+	}
+	return !w.isOperatorChat(target)
 }
 
 // isOperatorChat reports whether target is the operator's own chat: one of
@@ -573,49 +590,62 @@ func (w *WhatsAppChannel) sendText(ctx context.Context, target, content string, 
 	// Conversational text to anyone but the operator is paced and kept in
 	// order; a send to the operator's own chat goes out at once, since they are
 	// waiting on it.
-	paced := allowPacing && !w.isOperatorChat(target)
+	paced := allowPacing && w.shouldPace(target)
 	return w.deliver(ctx, target, content, paced)
 }
 
 // deliver sends text to a resolved target. Every send to a chat goes through
 // the chat's turn so two overlapping ones never interleave; paced says whether
-// it also gets the pause, typing and splitting into parts.
+// it also gets the pause and typing.
+//
+// Only the pause and typing of a paced send follow the channel's context, so
+// shutdown stops a message that has not started and never one already handed
+// to wacli; an unpaced send (the operator's own chat, a notice) is untouched.
 func (w *WhatsAppChannel) deliver(ctx context.Context, target, content string, paced bool) error {
 	w.mu.RLock()
 	pacer, stopped := w.pacer, w.ctx
 	w.mu.RUnlock()
 
-	send := func(ctx context.Context, text string) error {
-		if paced {
-			// Pacing is over once a part is due. Shutdown or a cancelled caller
-			// stops what has not started, never a send already begun, so a
-			// message is delivered whole or not at all.
-			ctx = context.WithoutCancel(ctx)
-		}
-		sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
-		defer cancel()
-		return w.sendChunks(sendCtx, target, text)
-	}
-	if pacer == nil {
-		return send(ctx, content)
-	}
-
-	// The daemon stopping ends a delivery in the middle of a pause like the
-	// caller's own cancellation does.
-	if stopped != nil {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithCancel(ctx)
-		defer cancel()
-		defer context.AfterFunc(stopped, cancel)()
-	}
 	return pacer.Deliver(ctx, comms.Delivery{
-		Chat:   normalizeJID(target),
+		Chat:   chatKey(target),
 		Target: target,
 		Text:   content,
 		Paced:  paced,
+		Stop:   stopped,
 		Typing: w,
-		Send:   send,
+		Send: func(ctx context.Context, text string) error {
+			sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
+			defer cancel()
+			return w.sendChunks(sendCtx, target, text)
+		},
 	})
+}
+
+// chatKey is what orders deliveries to a person and what remembers when they
+// last wrote: their account, however it was written — "+1555…", "1555…" and
+// "1555…@s.whatsapp.net:7" are one person and one lane.
+func chatKey(target string) string { return identity.Bare(target) }
+
+// Queued is how many sends to target's chat hold or wait for its turn.
+func (w *WhatsAppChannel) Queued(target string) int {
+	w.mu.RLock()
+	pacer := w.pacer
+	w.mu.RUnlock()
+	return pacer.Queued(chatKey(target))
+}
+
+// Exclusive runs fn holding target's turn, resolved like a send. For what is
+// not text (a file, a quoted reply) sent by something other than Send, so it
+// is ordered with the text around it.
+func (w *WhatsAppChannel) Exclusive(ctx context.Context, target string, fn func(context.Context) error) error {
+	resolved, err := w.resolveTarget(ctx, target)
+	if err != nil {
+		return err
+	}
+	w.mu.RLock()
+	pacer := w.pacer
+	w.mu.RUnlock()
+	return pacer.Exclusive(ctx, chatKey(resolved), fn)
 }
 
 // sendChunks sends text, split at WhatsApp's practical limit.

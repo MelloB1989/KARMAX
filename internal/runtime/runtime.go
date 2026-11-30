@@ -606,6 +606,11 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	waTools := builtin.AttributeSpeakers(builtin.GuardUntrusted(
 		builtin.FromGoFunctionTools(wacli.All(wacli.New(hostpaths.WacliAPIURL()))),
 		"WhatsApp, written by whoever sent it"), labelSpeaker)
+	// A reply to another person goes through the channel, so it is paced and
+	// kept in order with every other send to that chat.
+	if waChannel != nil {
+		waTools = builtin.RouteWhatsAppSend(waTools, waChannel)
+	}
 	for _, t := range waTools {
 		toolReg.Register(t)
 	}
@@ -1991,9 +1996,6 @@ func pacingFrom(c config.PacingConfig) comms.Pacing {
 	sec(c.MaxTypingSeconds, &p.MaxTyping)
 	if c.TypingCharsPerSecond > 0 {
 		p.TypingCPS = c.TypingCharsPerSecond
-	}
-	if c.MaxParts > 0 {
-		p.MaxParts = c.MaxParts
 	}
 	return p
 }

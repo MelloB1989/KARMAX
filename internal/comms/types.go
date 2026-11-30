@@ -131,5 +131,8 @@ func (e *AmbiguousTargetError) Error() string {
 func isAddressingMistake(err error) bool {
 	var unresolved *UnresolvedTargetError
 	var ambiguous *AmbiguousTargetError
-	return errors.As(err, &unresolved) || errors.As(err, &ambiguous)
+	var stopped *StoppedError
+	// A paced send stopped during its pause (shutdown, a caller that gave up)
+	// is not a broken channel either: nothing was attempted.
+	return errors.As(err, &unresolved) || errors.As(err, &ambiguous) || errors.As(err, &stopped)
 }

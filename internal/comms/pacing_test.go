@@ -3,11 +3,16 @@ package comms
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/store"
+	"go.uber.org/zap"
 )
 
 // rig is a pacer on a fake clock: Sleep advances time instead of waiting, and
@@ -77,28 +82,24 @@ func (r *rig) delivery(text string, typing bool) Delivery {
 	return d
 }
 
-func TestTypingIsOnBeforeAndOffAfterEachPart(t *testing.T) {
-	r := newRig(t, DefaultPacing())
-	if err := r.Deliver(context.Background(), r.delivery("One.\n\nTwo.\n\nThree.", true)); err != nil {
-		t.Fatal(err)
-	}
-	var kinds []string
+func (r *rig) sent() []string {
+	var out []string
 	for _, e := range r.events() {
-		switch {
-		case strings.HasPrefix(e, "typing on"):
-			kinds = append(kinds, "on")
-		case strings.HasPrefix(e, "typing off"):
-			kinds = append(kinds, "off")
-		case strings.HasPrefix(e, "send"):
-			kinds = append(kinds, "send")
+		if p, ok := strings.CutPrefix(e, "send "); ok {
+			out = append(out, p)
 		}
 	}
-	want := "on send off on send off on send off"
-	if got := strings.Join(kinds, " "); got != want {
-		t.Errorf("order = %q, want %q (events %v)", got, want, r.events())
+	return out
+}
+
+func TestTypingIsOnBeforeTheSendAndOffAfterIt(t *testing.T) {
+	r := newRig(t, DefaultPacing())
+	if err := r.Deliver(context.Background(), r.delivery("hello", true)); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(strings.Join(r.events(), "|"), "typing on chat1@example.com") {
-		t.Errorf("typing is shown at the target, not the chat key: %v", r.events())
+	want := []string{"sleep 2s", "typing on chat1@example.com", "sleep 800ms", "send hello", "typing off chat1@example.com"}
+	if got := r.events(); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("events = %v, want %v", got, want)
 	}
 }
 
@@ -146,6 +147,20 @@ func TestTypingStaysWithinTheBoundsWhateverTheJitter(t *testing.T) {
 	}
 }
 
+// The worst a single message can be held before it is handed to wacli, which
+// the duplicate guard, `karmax send` and a workflow's tool call must outlast.
+func TestTheLongestHoldIsBoundedAndTheGuardOutlastsIt(t *testing.T) {
+	p := NewPacer(DefaultPacing())
+	max := p.MaxPacedDelay()
+	// queue wait 90s + cold pause 2s*1.15 + 3s presence call + 8s typing
+	if want := 90*time.Second + 2300*time.Millisecond + 3*time.Second + 8*time.Second; max != want {
+		t.Errorf("MaxPacedDelay = %v, want %v", max, want)
+	}
+	if inflightMax < max+30*time.Second+3*time.Second {
+		t.Errorf("the in-flight guard (%v) expires before a paced send plus its transport timeout and typing-off call can finish (%v)", inflightMax, max)
+	}
+}
+
 func TestAConversationThatIsFlowingGetsTheShorterPause(t *testing.T) {
 	cfg := DefaultPacing()
 	r := newRig(t, cfg)
@@ -157,7 +172,6 @@ func TestAConversationThatIsFlowingGetsTheShorterPause(t *testing.T) {
 		t.Errorf("pause = %v, want the warm pause %v", r.sleeps[0], cfg.WarmPause)
 	}
 
-	// Long after, it is cold again.
 	r2 := newRig(t, cfg)
 	r2.NoteInbound("chat1")
 	r2.mu.Lock()
@@ -171,14 +185,14 @@ func TestAConversationThatIsFlowingGetsTheShorterPause(t *testing.T) {
 	}
 }
 
-func TestADeliveryThatIsNotPacedIsSentAtOnceAndInOnePiece(t *testing.T) {
+func TestADeliveryThatIsNotPacedIsSentAtOnce(t *testing.T) {
 	r := newRig(t, DefaultPacing())
-	d := r.delivery("One.\n\nTwo.", true)
-	d.Paced = false // the operator's own chat
+	d := r.delivery("hi", true)
+	d.Paced = false // the operator's own chat, a notice
 	if err := r.Deliver(context.Background(), d); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.events(); len(got) != 1 || got[0] != "send One.\n\nTwo." {
+	if got := r.events(); len(got) != 1 || got[0] != "send hi" {
 		t.Errorf("events = %v, want one immediate send with no pause and no typing", got)
 	}
 }
@@ -187,7 +201,7 @@ func TestPacingSwitchedOffSendsAtOnce(t *testing.T) {
 	cfg := DefaultPacing()
 	cfg.Enabled = false
 	r := newRig(t, cfg)
-	if err := r.Deliver(context.Background(), r.delivery("One.\n\nTwo.", true)); err != nil {
+	if err := r.Deliver(context.Background(), r.delivery("hi", true)); err != nil {
 		t.Fatal(err)
 	}
 	if got := r.events(); len(got) != 1 {
@@ -195,32 +209,26 @@ func TestPacingSwitchedOffSendsAtOnce(t *testing.T) {
 	}
 }
 
-func TestAThreeParagraphReplyArrivesAsThreeMessagesInOrder(t *testing.T) {
+func TestWithoutPacingSendsAtOnce(t *testing.T) {
 	r := newRig(t, DefaultPacing())
-	text := "Hi Sam, thanks for waiting.\n\nThe invoice went out on Friday.\n\nShout if it has not arrived."
-	if err := r.Deliver(context.Background(), r.delivery(text, false)); err != nil {
+	if err := r.Deliver(WithoutPacing(context.Background()), r.delivery("hi", true)); err != nil {
 		t.Fatal(err)
 	}
-	var sent []string
-	for _, e := range r.events() {
-		if p, ok := strings.CutPrefix(e, "send "); ok {
-			sent = append(sent, p)
-		}
-	}
-	want := []string{"Hi Sam, thanks for waiting.", "The invoice went out on Friday.", "Shout if it has not arrived."}
-	if strings.Join(sent, "|") != strings.Join(want, "|") {
-		t.Errorf("sent %q, want %q", sent, want)
-	}
-	// Each part after the first waits only the warm pause.
-	if r.sleeps[2] != DefaultPacing().WarmPause {
-		t.Errorf("pause before the second part = %v, want the warm pause", r.sleeps[2])
+	if got := r.events(); len(got) != 1 {
+		t.Errorf("events = %v", got)
 	}
 }
 
-func TestAReplyLongerThanTheCapGoesAsTheCapWithTheRestInTheLast(t *testing.T) {
-	parts := SplitParts("a\n\nb\n\nc\n\nd\n\ne\n\nf", 4)
-	if len(parts) != 4 || parts[0] != "a" || parts[2] != "c" || parts[3] != "d\n\ne\n\nf" {
-		t.Errorf("parts = %q", parts)
+// Nothing here changes what is said: line breaks, indentation, a bold span
+// across two sentences and blank lines go out exactly as given, in one message.
+func TestTheTextIsSentExactlyAsGivenInOneMessage(t *testing.T) {
+	r := newRig(t, DefaultPacing())
+	text := "Dear Dev.\n  Thanks for the *quick. And careful* review.\n\n\n```\nmake build\n\nmake test\n```\n- a\n- b\nRegards.\nKARMAX"
+	if err := r.Deliver(context.Background(), r.delivery(text, true)); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.sent(); len(got) != 1 || got[0] != text {
+		t.Errorf("sent %q, want exactly %q", got, text)
 	}
 }
 
@@ -229,50 +237,75 @@ func TestTwoOverlappingSendsToOneChatDoNotInterleave(t *testing.T) {
 	inFirstSend := make(chan struct{})
 	release := make(chan struct{})
 
-	first := r.delivery("A1\n\nA2", false)
+	first := r.delivery("A", false)
+	first.Paced = false
 	first.Send = func(_ context.Context, part string) error {
+		r.add("begin " + part)
+		close(inFirstSend)
+		<-release // the first delivery is mid-send
 		r.add("send " + part)
-		if part == "A1" {
-			close(inFirstSend)
-			<-release // the first delivery is mid-reply
-		}
 		return nil
 	}
-	second := r.delivery("B1\n\nB2", false)
+	second := r.delivery("B", true)
 
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() { defer wg.Done(); _ = r.Deliver(context.Background(), first) }()
 	<-inFirstSend
 	go func() { defer wg.Done(); _ = r.Deliver(context.Background(), second) }()
-	// Wait until the second is queued behind the first.
-	for i := 0; ; i++ {
-		r.Pacer.mu.Lock()
-		l := r.Pacer.lanes["chat1"]
-		queued := l != nil && l.refs == 2
-		r.Pacer.mu.Unlock()
-		if queued {
-			break
-		}
-		if i > 1e6 {
-			t.Fatal("the second delivery never queued")
-		}
-		runtime.Gosched()
-	}
+	r.waitQueued(t, "chat1", 2)
 	close(release)
 	wg.Wait()
 
-	var sent []string
-	for _, e := range r.events() {
-		if p, ok := strings.CutPrefix(e, "send "); ok {
-			sent = append(sent, p)
-		}
+	ev := r.events()
+	if ev[0] != "begin A" || ev[1] != "send A" {
+		t.Errorf("events = %v: B began before A finished", ev)
 	}
-	if got := strings.Join(sent, " "); got != "A1 A2 B1 B2" {
-		t.Errorf("sent %q, want A1 A2 B1 B2 — one reply finished before the next began", got)
+	if got := r.sent(); strings.Join(got, " ") != "A B" {
+		t.Errorf("sent %q, want A B", got)
 	}
 	if len(r.Pacer.lanes) != 0 {
 		t.Errorf("%d chat lanes left over", len(r.Pacer.lanes))
+	}
+}
+
+func (r *rig) waitQueued(t *testing.T, chat string, n int) {
+	t.Helper()
+	for i := 0; ; i++ {
+		r.Pacer.mu.Lock()
+		l := r.Pacer.lanes[chat]
+		ok := l != nil && l.refs == n
+		r.Pacer.mu.Unlock()
+		if ok {
+			return
+		}
+		if i > 1e6 {
+			t.Fatalf("%d never queued on %s", n, chat)
+		}
+		runtime.Gosched()
+	}
+}
+
+func TestAnExclusiveActionTakesItsTurnInOrder(t *testing.T) {
+	r := newRig(t, DefaultPacing())
+	inSend := make(chan struct{})
+	release := make(chan struct{})
+	first := r.delivery("A", false)
+	first.Paced = false
+	first.Send = func(context.Context, string) error { close(inSend); <-release; r.add("send A"); return nil }
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); _ = r.Deliver(context.Background(), first) }()
+	<-inSend
+	go func() {
+		defer wg.Done()
+		_ = r.Exclusive(context.Background(), "chat1", func(context.Context) error { r.add("file"); return nil })
+	}()
+	r.waitQueued(t, "chat1", 2)
+	close(release)
+	wg.Wait()
+	if got := strings.Join(r.events(), "|"); got != "send A|file" {
+		t.Errorf("events = %s, want the file after the text", got)
 	}
 }
 
@@ -296,15 +329,18 @@ func TestADifferentChatIsNotHeldUpByAnotherChatsDelivery(t *testing.T) {
 func TestACancelledContextClearsTypingAndSendsNothingFurther(t *testing.T) {
 	r := newRig(t, DefaultPacing())
 	ctx, cancel := context.WithCancel(context.Background())
-	// The daemon stops while the first part is being "typed" (the 2nd wait).
 	r.onSleep = func(n int, _ time.Duration) {
-		if n == 2 {
+		if n == 2 { // while "typing"
 			cancel()
 		}
 	}
-	err := r.Deliver(ctx, r.delivery("One.\n\nTwo.\n\nThree.", true))
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v, want it to wrap context.Canceled", err)
+	err := r.Deliver(ctx, r.delivery("One.", true))
+	var stopped *StoppedError
+	if !errors.As(err, &stopped) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want a *StoppedError wrapping context.Canceled", err)
+	}
+	if isAddressingMistake(err) != true {
+		t.Errorf("a stopped delivery would raise an alert")
 	}
 	ev := strings.Join(r.events(), "|")
 	if strings.Contains(ev, "send") {
@@ -315,33 +351,76 @@ func TestACancelledContextClearsTypingAndSendsNothingFurther(t *testing.T) {
 	}
 }
 
-func TestAContextCancelledBetweenPartsSendsNoMoreAndSaysHowManyWent(t *testing.T) {
+// Shutdown ends the pause and typing of a paced send and nothing else.
+func TestStopEndsAPacedPauseButNeitherAnUnpacedSendNorOneAlreadyHandedOver(t *testing.T) {
+	// During the pause: nothing sent.
 	r := newRig(t, DefaultPacing())
-	ctx, cancel := context.WithCancel(context.Background())
-	d := r.delivery("One.\n\nTwo.", true)
-	d.Send = func(_ context.Context, part string) error { r.add("send " + part); cancel(); return nil }
-	err := r.Deliver(ctx, d)
-	if err == nil || !strings.Contains(err.Error(), "after 1 of 2 parts") {
-		t.Fatalf("err = %v", err)
-	}
-	n := 0
-	for _, e := range r.events() {
-		if strings.HasPrefix(e, "send") {
-			n++
+	stop, shutdown := context.WithCancel(context.Background())
+	r.onSleep = func(n int, _ time.Duration) {
+		if n == 1 {
+			shutdown()
 		}
 	}
-	if n != 1 {
-		t.Errorf("%d sends, want only the one before the cancel", n)
+	d := r.delivery("hi", true)
+	d.Stop = stop
+	r.Pacer.Sleep = wrapWaitFor(r.Pacer.Sleep, stop)
+	var stoppedErr *StoppedError
+	if err := r.Deliver(context.Background(), d); !errors.As(err, &stoppedErr) {
+		t.Fatalf("err = %v, want stopped", err)
 	}
-	if last := r.events()[len(r.events())-1]; last != "typing off chat1@example.com" {
-		t.Errorf("last event %q: typing left on", last)
+	if got := r.sent(); len(got) != 0 {
+		t.Errorf("sent %q after shutdown during the pause", got)
+	}
+
+	// An unpaced send (the operator's chat): sent whole although Stop is done.
+	r2 := newRig(t, DefaultPacing())
+	d2 := r2.delivery("to the operator", false)
+	d2.Stop = stop
+	if err := r2.Deliver(context.Background(), d2); err != nil {
+		t.Fatal(err)
+	}
+	if got := r2.sent(); len(got) != 1 {
+		t.Errorf("an unpaced send was stopped by shutdown: %q", got)
+	}
+
+	// A paced send already handed over: shutdown arrives during the send and
+	// the send's own context does not follow it.
+	r3 := newRig(t, DefaultPacing())
+	stop3, shutdown3 := context.WithCancel(context.Background())
+	d3 := r3.delivery("hi", true)
+	d3.Stop = stop3
+	d3.Send = func(ctx context.Context, text string) error {
+		shutdown3()
+		<-stop3.Done()
+		if ctx.Err() != nil {
+			t.Errorf("the send's context ended with shutdown: %v", ctx.Err())
+		}
+		r3.add("send " + text)
+		return nil
+	}
+	if err := r3.Deliver(context.Background(), d3); err != nil {
+		t.Fatal(err)
+	}
+	if got := r3.sent(); len(got) != 1 {
+		t.Errorf("sent %q", got)
+	}
+}
+
+// wrapWaitFor makes a fake sleep wait until ctx is done once it has been asked
+// to stop, so the derived context has followed it (it does so asynchronously).
+func wrapWaitFor(inner func(context.Context, time.Duration) error, stop context.Context) func(context.Context, time.Duration) error {
+	return func(ctx context.Context, d time.Duration) error {
+		if stop.Err() != nil {
+			<-ctx.Done()
+		}
+		return inner(ctx, d)
 	}
 }
 
 func TestAFailedSendClearsTypingAndReturnsTheError(t *testing.T) {
 	r := newRig(t, DefaultPacing())
 	boom := errors.New("bridge down")
-	d := r.delivery("One.\n\nTwo.", true)
+	d := r.delivery("One.", true)
 	d.Send = func(context.Context, string) error { return boom }
 	if err := r.Deliver(context.Background(), d); !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want the send's own", err)
@@ -350,24 +429,19 @@ func TestAFailedSendClearsTypingAndReturnsTheError(t *testing.T) {
 	if ev[len(ev)-1] != "typing off chat1@example.com" {
 		t.Errorf("typing left on after a failed send: %v", ev)
 	}
-	for _, e := range ev {
-		if e == "typing on chat1@example.com" && strings.Count(strings.Join(ev, "|"), "typing on") > 1 {
-			t.Errorf("went on to the next part after a failed one: %v", ev)
-		}
-	}
 }
 
 func TestAChannelWithoutPresenceStillPausesAndSends(t *testing.T) {
 	r := newRig(t, DefaultPacing())
-	if err := r.Deliver(context.Background(), r.delivery("One.\n\nTwo.", false)); err != nil {
+	if err := r.Deliver(context.Background(), r.delivery("One.", false)); err != nil {
 		t.Fatal(err)
 	}
 	ev := strings.Join(r.events(), "|")
 	if strings.Contains(ev, "typing") {
 		t.Errorf("typing shown without a presence capability: %v", ev)
 	}
-	if !strings.HasPrefix(ev, "sleep 2s|sleep ") || strings.Count(ev, "send") != 2 {
-		t.Errorf("want pauses then two sends, got %v", ev)
+	if ev != "sleep 2s|sleep 800ms|send One." {
+		t.Errorf("want a pause, a typing wait and the send, got %v", ev)
 	}
 }
 
@@ -378,75 +452,49 @@ func TestANewerInboundMessageWhileTypingDoesNotCancelTheSend(t *testing.T) {
 			r.NoteInbound("chat1") // they wrote again while we are "typing"
 		}
 	}
-	if err := r.Deliver(context.Background(), r.delivery("One.\n\nTwo.", true)); err != nil {
+	if err := r.Deliver(context.Background(), r.delivery("One.", true)); err != nil {
 		t.Fatal(err)
 	}
-	n := 0
-	for _, e := range r.events() {
-		if strings.HasPrefix(e, "send") {
-			n++
-		}
-	}
-	if n != 2 {
-		t.Errorf("%d sends, want both parts", n)
+	if got := r.sent(); len(got) != 1 {
+		t.Errorf("%d sends, want 1", len(got))
 	}
 }
 
-func TestWithoutPacingSendsAtOnce(t *testing.T) {
-	r := newRig(t, DefaultPacing())
-	if err := r.Deliver(WithoutPacing(context.Background()), r.delivery("One.\n\nTwo.", true)); err != nil {
+// --- the manager: only a conversational reply is paced ---
+
+type ctxChannel struct {
+	*fakeChannel
+	unpaced []bool
+}
+
+func (c *ctxChannel) Send(ctx context.Context, target, content string) error {
+	c.mu.Lock()
+	c.unpaced = append(c.unpaced, ctx.Value(unpacedKey{}) != nil)
+	c.mu.Unlock()
+	return nil
+}
+
+func TestOnlyAConversationalReplyIsPacedNoticesStatusAlertsAndLoopPostsAreNot(t *testing.T) {
+	s, err := store.New(filepath.Join(t.TempDir(), "karmax.db"), zap.NewNop())
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := r.events(); len(got) != 1 {
-		t.Errorf("events = %v", got)
+	defer s.Close()
+	mgr := NewManager(bus.NewLog(s, store.DefaultWorkspace, zap.NewNop()), s, zap.NewNop())
+	ch := &ctxChannel{fakeChannel: newFakeChannel("wa", "whatsapp")}
+	if err := mgr.Register(ch, "agent"); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestSplitPartsNeverCutsACodeBlockAListOrAURL(t *testing.T) {
-	code := "Run this:\n\n```\nmake build\n\nmake test\n```\n\nThen tell me."
-	if got := SplitParts(code, 10); len(got) != 2 || !strings.Contains(got[0], "make build\n\nmake test") || !strings.HasPrefix(got[0], "Run this:") {
-		t.Errorf("code block cut or separated from its intro: %q", got)
-	}
-
-	list := "The plan:\n\n- first thing\n\n- second thing\n- third thing\n\nOkay?"
-	if got := SplitParts(list, 10); len(got) != 2 || got[0] != "The plan:\n\n- first thing\n\n- second thing\n- third thing" || got[1] != "Okay?" {
-		t.Errorf("list cut: %q", got)
-	}
-
-	numbered := "1. one\n2. two\n\n3. three"
-	if got := SplitParts(numbered, 10); len(got) != 1 {
-		t.Errorf("numbered list cut: %q", got)
-	}
-
-	// A long paragraph is cut at sentence ends, never inside a URL or after an abbreviation.
-	long := "I looked at the dashboard at https://example.com/a.b/c?d=1.5 and the numbers are fine, e.g. the weekly total is stable. " +
-		strings.Repeat("The second thing is that the report you asked for is ready and attached below. ", 3) +
-		"Let me know if anything looks off to you."
-	got := SplitParts(long, 10)
-	if len(got) < 2 {
-		t.Fatalf("a long paragraph was not split at sentences: %q", got)
-	}
-	joined := strings.Join(got, " ")
-	if !strings.Contains(joined, "https://example.com/a.b/c?d=1.5") || !strings.Contains(joined, "e.g. the weekly total") {
-		t.Errorf("cut inside a URL or after an abbreviation: %q", got)
-	}
-	for _, p := range got {
-		if strings.Contains(p, "https://") && !strings.Contains(p, "https://example.com/a.b/c?d=1.5") {
-			t.Errorf("URL cut: %q", p)
-		}
-		if strings.HasPrefix(p, "the weekly") {
-			t.Errorf("cut after e.g.: %q", p)
+	producers := []string{"", ProducerStatus, ProducerNotice, ProducerSystem, ProducerLoop}
+	for i, p := range producers {
+		if err := mgr.SendFrom(p, "wa", "15550100002@s.whatsapp.net", "message "+string(rune('a'+i))); err != nil {
+			t.Fatal(err)
 		}
 	}
-}
-
-func TestShortTextIsOnePart(t *testing.T) {
-	for _, s := range []string{"ok", "Sounds good. See you at 3. Bring the laptop.", "  spaced  "} {
-		if got := SplitParts(s, 4); len(got) != 1 || got[0] != strings.TrimSpace(s) {
-			t.Errorf("%q -> %q", s, got)
+	want := []bool{false, true, true, true, true} // unpaced?
+	for i, got := range ch.unpaced {
+		if got != want[i] {
+			t.Errorf("producer %q: unpaced = %v, want %v", producers[i], got, want[i])
 		}
-	}
-	if got := SplitParts("   ", 4); got != nil {
-		t.Errorf("blank -> %q", got)
 	}
 }

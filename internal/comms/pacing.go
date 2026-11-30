@@ -2,9 +2,7 @@ package comms
 
 import (
 	"context"
-	"fmt"
 	"math/rand/v2"
-	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -12,9 +10,8 @@ import (
 
 // Pacing is how a chat channel delivers conversational text to a person who is
 // not the operator, so that it reads as a person on the operator's team
-// writing it rather than a program: a beat before it starts, "typing…" for a
-// time that fits what is sent, a long reply as the few messages a person would
-// send. It changes how a message is delivered, never what it says.
+// writing it rather than a program: a beat before it starts and "typing…" for a
+// time that fits what is sent. It changes how a message is delivered, never what it says.
 //
 // The numbers are a person's, not a benchmark's:
 //   - A cold message waits ColdPause (someone picks up the phone); one in a
@@ -25,23 +22,20 @@ import (
 //     what makes the pacing safe: a 600-character reply that took a minute to
 //     "type" would be worse than a bot, and a presence indicator the bridge set
 //     once is only trusted by WhatsApp for about ten seconds.
-//   - MaxParts bounds how many messages a long reply becomes, so a wall of text
-//     is never turned into a flood of twenty.
 type Pacing struct {
 	Enabled    bool
 	ColdPause  time.Duration // before the first words of a message with no conversation going
-	WarmPause  time.Duration // before words in a conversation that is flowing, and between parts
+	WarmPause  time.Duration // before words in a conversation that is flowing
 	WarmWindow time.Duration // how recently the person wrote for the conversation to count as flowing
 	TypingCPS  float64       // characters typed per second
 	MinTyping  time.Duration
 	MaxTyping  time.Duration
-	MaxParts   int // a longer reply is cut into this many; the rest goes in the last
 }
 
 // DefaultPacing is on, and tuned to a person typing on a phone who is not in a
 // hurry: 2s to pick the conversation up cold, 0.8s when it is flowing (the
 // person wrote within the last minute), 7 characters a second, never typing for
-// less than 0.8s or more than 8s, and at most 4 messages per reply.
+// less than 0.8s or more than 8s.
 func DefaultPacing() Pacing {
 	return Pacing{
 		Enabled:    true,
@@ -51,7 +45,6 @@ func DefaultPacing() Pacing {
 		TypingCPS:  7,
 		MinTyping:  800 * time.Millisecond,
 		MaxTyping:  8 * time.Second,
-		MaxParts:   4,
 	}
 }
 
@@ -79,9 +72,6 @@ func (p Pacing) normalized() Pacing {
 	}
 	if p.MaxTyping < p.MinTyping {
 		p.MaxTyping = p.MinTyping
-	}
-	if p.MaxParts <= 0 {
-		p.MaxParts = d.MaxParts
 	}
 	return p
 }
@@ -171,6 +161,16 @@ func (p *Pacer) NoteInbound(chat string) {
 	}
 }
 
+// Queued is how many deliveries hold or wait for chat's turn.
+func (p *Pacer) Queued(chat string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if l := p.lanes[chat]; l != nil {
+		return l.refs
+	}
+	return 0
+}
+
 func (p *Pacer) flowing(chat string) bool {
 	p.mu.Lock()
 	t, ok := p.inbound[chat]
@@ -207,23 +207,79 @@ func (p *Pacer) acquire(ctx context.Context, chat string) (func(), error) {
 	}
 }
 
-// Delivery is one message to hand to a chat.
-type Delivery struct {
-	Chat   string // the chat's key: what orders deliveries and what inbound is noted under
-	Target string // where typing is shown; Chat when empty
-	Text   string
-	Paced  bool            // false for a file, a notice, or the operator's own chat: sent at once, but still in order
-	Typing TypingIndicator // optional
-	// Send puts one part on the wire. It is called once per part, in order.
-	Send func(ctx context.Context, part string) error
+// StoppedError says a paced delivery ended during its pause or typing — the
+// daemon is stopping, the caller gave up, or the chat's queue did not clear in
+// time — and nothing was sent. It is not a fault of the channel or of the
+// address, so it is not alerted on.
+type StoppedError struct{ Cause error }
+
+func (e *StoppedError) Error() string {
+	return "delivery stopped before it was sent: " + e.Cause.Error()
+}
+func (e *StoppedError) Unwrap() error { return e.Cause }
+
+// laneWait bounds how long a delivery waits for the chat's earlier ones.
+const laneWait = 90 * time.Second
+
+// MaxPacedDelay is the longest a paced delivery can hold a send before the
+// message is handed to the transport: waiting for the chat's turn, the pause,
+// typing, and the presence call that starts it (each presence call is cut at
+// presenceCallMax). Callers that wait on a send, and the in-flight duplicate
+// guard, must outlast it plus the transport's own send timeout.
+func (p *Pacer) MaxPacedDelay() time.Duration {
+	pause := p.cfg.ColdPause
+	if p.cfg.WarmPause > pause {
+		pause = p.cfg.WarmPause
+	}
+	pause = pause * 115 / 100 // jitter
+	return laneWait + pause + presenceCallMax + p.cfg.MaxTyping
 }
 
-// pause is the wait before a part starts. The first part of a reply waits
-// ColdPause unless the person wrote recently; every later part is a person
-// already mid-reply and waits WarmPause.
-func (p *Pacer) pause(chat string, first bool) time.Duration {
+// presenceCallMax is the longest a single typing on/off call may take.
+const presenceCallMax = 3 * time.Second
+
+// Delivery is one message to hand to a chat.
+type Delivery struct {
+	Chat   string // the chat's key: what orders deliveries and what NoteInbound is told
+	Target string // where typing is shown; Chat when empty
+	Text   string
+	Paced  bool // false for a file, a notice, or the operator's own chat: sent at once, but still in order
+	// Stop, when set, ends the pause and typing of a paced delivery when it is
+	// done (the daemon stopping). It never reaches an unpaced send or a message
+	// already handed to the transport.
+	Stop   context.Context
+	Typing TypingIndicator // optional
+	// Send puts the message on the wire, once, whole.
+	Send func(ctx context.Context, text string) error
+}
+
+func (d Delivery) target() string {
+	if d.Target != "" {
+		return d.Target
+	}
+	return d.Chat
+}
+
+// Exclusive runs fn holding chat's turn, so something that is not text — a file,
+// a quoted reply — goes out in order with the text around it.
+func (p *Pacer) Exclusive(ctx context.Context, chat string, fn func(ctx context.Context) error) error {
+	release, err := p.acquire(ctx, chat)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return fn(ctx)
+}
+
+// Deliver hands d.Text to the chat, exactly as given. Deliveries to one chat
+// run one at a time, in the order they got their turn, so two overlapping
+// sends never interleave.
+//
+// pause is the wait before a message starts: ColdPause, or WarmPause when the
+// person wrote recently.
+func (p *Pacer) pause(chat string) time.Duration {
 	d := p.cfg.WarmPause
-	if first && !p.flowing(chat) {
+	if !p.flowing(chat) {
 		d = p.cfg.ColdPause
 	}
 	return p.jittered(d)
@@ -250,246 +306,54 @@ func (p *Pacer) jittered(d time.Duration) time.Duration {
 	return time.Duration(float64(d) * (1 + (p.Jitter()-0.5)*0.3))
 }
 
-func (d Delivery) target() string {
-	if d.Target != "" {
-		return d.Target
-	}
-	return d.Chat
-}
-
-// Deliver hands d.Text to the chat. Deliveries to one chat run one at a time,
-// in the order they got their turn, so two overlapping sends never interleave.
-//
-// A paced delivery is cut into parts (SplitParts), and before each part waits
-// its pause, shows typing for as long as the part would take to type, sends it,
-// and clears typing — on success, on a failed send, and when ctx ends. If ctx
-// ends before a part is sent, that part and the rest are not sent and the error
-// says how many went: a part is sent whole or not at all.
+// A paced delivery first waits its pause, shows typing for as long as the text
+// would take to type, sends, and clears typing — on success, on a failed send,
+// and when it is stopped. If it is stopped before the message is handed over,
+// nothing is sent and the error is a *StoppedError. Once handed over the send
+// runs to completion on a context that no longer follows the caller or Stop.
 func (p *Pacer) Deliver(ctx context.Context, d Delivery) error {
-	release, err := p.acquire(ctx, d.Chat)
-	if err != nil {
-		return err
-	}
-	defer release()
-
 	if !d.Paced || !p.cfg.Enabled || ctx.Value(unpacedKey{}) != nil {
+		release, err := p.acquire(ctx, d.Chat)
+		if err != nil {
+			return err
+		}
+		defer release()
 		return d.Send(ctx, d.Text)
 	}
 
-	parts := SplitParts(d.Text, p.cfg.MaxParts)
-	for i, part := range parts {
-		if err := p.deliverPart(ctx, d, part, i == 0); err != nil {
-			if ctx.Err() != nil {
-				return fmt.Errorf("stopped after %d of %d parts: %w", i, len(parts), err)
-			}
-			return err
-		}
+	pctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if d.Stop != nil {
+		defer context.AfterFunc(d.Stop, cancel)()
 	}
-	return nil
-}
+	waitCtx, cancelWait := context.WithTimeout(pctx, laneWait)
+	release, err := p.acquire(waitCtx, d.Chat)
+	cancelWait()
+	if err != nil {
+		return &StoppedError{Cause: err}
+	}
+	defer release()
 
-func (p *Pacer) deliverPart(ctx context.Context, d Delivery, part string, first bool) error {
-	if err := p.Sleep(ctx, p.pause(d.Chat, first)); err != nil {
-		return err
+	if err := p.Sleep(pctx, p.pause(d.Chat)); err != nil {
+		return &StoppedError{Cause: err}
 	}
 	if d.Typing != nil {
-		// Presence is cosmetic: failing to show it never fails or delays a send.
-		_ = d.Typing.SetTyping(ctx, d.target(), true)
-		// Cleared on every way out, with a context of its own: ctx may be the
+		// Presence is cosmetic: failing to show it never fails or delays a send
+		// beyond presenceCallMax.
+		_ = d.Typing.SetTyping(pctx, d.target(), true)
+		// Cleared on every way out, with a context of its own: pctx may be the
 		// very thing that ended.
 		defer func() {
-			clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-			defer cancel()
+			clearCtx, c := context.WithTimeout(context.WithoutCancel(ctx), presenceCallMax)
+			defer c()
 			_ = d.Typing.SetTyping(clearCtx, d.target(), false)
 		}()
 	}
-	if err := p.Sleep(ctx, p.TypingFor(part)); err != nil {
-		return err
+	if err := p.Sleep(pctx, p.TypingFor(d.Text)); err != nil {
+		return &StoppedError{Cause: err}
 	}
-	if err := ctx.Err(); err != nil {
-		return err
+	if err := pctx.Err(); err != nil {
+		return &StoppedError{Cause: err}
 	}
-	return d.Send(ctx, part)
-}
-
-// SplitParts cuts a reply into the messages a person would send. It splits at
-// paragraph boundaries; a single long paragraph is split at sentence
-// boundaries. A code block, a list (with the line that introduces it) and a
-// URL are never cut. More than max parts: the first max-1 stay and the rest
-// goes as one. Joining the parts with a blank line gives back the text.
-func SplitParts(text string, max int) []string {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return nil
-	}
-	if max < 1 {
-		max = 1
-	}
-	blocks := paragraphBlocks(text)
-	if len(blocks) == 1 && !blocks[0].atomic && utf8.RuneCountInString(blocks[0].text) > sentenceSplitMin {
-		parts := sentenceParts(blocks[0].text)
-		blocks = blocks[:0]
-		for _, s := range parts {
-			blocks = append(blocks, block{text: s})
-		}
-	}
-	parts := make([]string, 0, len(blocks))
-	for _, b := range blocks {
-		parts = append(parts, b.text)
-	}
-	if len(parts) > max {
-		tail := strings.Join(parts[max-1:], "\n\n")
-		parts = append(parts[:max-1:max-1], tail)
-	}
-	return parts
-}
-
-const (
-	// A paragraph shorter than this is one message however many sentences it has.
-	sentenceSplitMin = 280
-	// A part made of sentences is cut once it has this many characters, and a
-	// tail shorter than sentenceTailMin joins the part before it.
-	sentenceTarget  = 160
-	sentenceTailMin = 60
-)
-
-type block struct {
-	text   string
-	atomic bool // a code block or list: never cut further
-}
-
-// paragraphBlocks groups text into blocks at blank lines, keeping together
-// what must not be cut: a fenced code block (blank lines inside it included),
-// the items of a list, and a line ending in a colon with what follows it.
-func paragraphBlocks(text string) []block {
-	var blocks []block
-	var cur []string
-	curList, inFence := false, false
-	flush := func() {
-		if len(cur) == 0 {
-			return
-		}
-		blocks = append(blocks, block{text: strings.TrimRight(strings.Join(cur, "\n"), "\n"), atomic: curList})
-		cur, curList = nil, false
-	}
-	var pendingBlank bool
-	for _, line := range strings.Split(text, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if inFence {
-			cur = append(cur, line)
-			if strings.HasPrefix(trimmed, "```") {
-				inFence = false
-			}
-			continue
-		}
-		if trimmed == "" {
-			pendingBlank = true
-			continue
-		}
-		fence := strings.HasPrefix(trimmed, "```")
-		item := isListItem(trimmed)
-		if pendingBlank && len(cur) > 0 {
-			// A blank line ends a paragraph — unless the next line is another
-			// item of the same list, or the paragraph only introduces what follows.
-			continuesList := curList && item
-			introduces := strings.HasSuffix(strings.TrimSpace(cur[len(cur)-1]), ":")
-			if continuesList {
-				cur = append(cur, "")
-			} else if introduces {
-				cur = append(cur, "")
-			} else {
-				flush()
-			}
-		}
-		pendingBlank = false
-		if item || fence {
-			curList = true
-		}
-		if fence {
-			inFence = true
-		}
-		cur = append(cur, line)
-	}
-	flush()
-	return blocks
-}
-
-func isListItem(trimmed string) bool {
-	if len(trimmed) >= 2 && strings.ContainsRune("-*•", rune(trimmed[0])) && trimmed[1] == ' ' {
-		return true
-	}
-	if strings.HasPrefix(trimmed, "• ") {
-		return true
-	}
-	i := 0
-	for i < len(trimmed) && trimmed[i] >= '0' && trimmed[i] <= '9' {
-		i++
-	}
-	return i > 0 && i < 4 && i+1 < len(trimmed) && (trimmed[i] == '.' || trimmed[i] == ')') && trimmed[i+1] == ' '
-}
-
-var abbreviations = map[string]bool{
-	"e.g.": true, "i.e.": true, "etc.": true, "vs.": true, "mr.": true, "mrs.": true,
-	"ms.": true, "dr.": true, "no.": true, "approx.": true,
-}
-
-// sentenceParts cuts one paragraph at sentence ends: a ".", "!" or "?" followed
-// by whitespace, outside an inline code span and not after a common
-// abbreviation. Because it cuts only at whitespace, it never cuts inside a URL.
-func sentenceParts(s string) []string {
-	var sentences []string
-	start, inCode := 0, false
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '`':
-			inCode = !inCode
-		case '.', '!', '?':
-			if inCode || i+1 >= len(s) {
-				continue
-			}
-			// Closing quotes and brackets stay with their sentence.
-			j := i + 1
-			for j < len(s) && strings.ContainsRune(`"')]*_`, rune(s[j])) {
-				j++
-			}
-			if j >= len(s) || (s[j] != ' ' && s[j] != '\n') {
-				continue
-			}
-			word := s[start : i+1]
-			if k := strings.LastIndexAny(word, " \n"); k >= 0 {
-				word = word[k+1:]
-			}
-			if abbreviations[strings.ToLower(word)] {
-				continue
-			}
-			sentences = append(sentences, strings.TrimSpace(s[start:j]))
-			start = j
-			i = j - 1
-		}
-	}
-	if rest := strings.TrimSpace(s[start:]); rest != "" {
-		sentences = append(sentences, rest)
-	}
-
-	var parts []string
-	var cur string
-	for _, sent := range sentences {
-		if cur == "" {
-			cur = sent
-		} else {
-			cur += " " + sent
-		}
-		if utf8.RuneCountInString(cur) >= sentenceTarget {
-			parts = append(parts, cur)
-			cur = ""
-		}
-	}
-	if cur != "" {
-		if n := len(parts); n > 0 && utf8.RuneCountInString(cur) < sentenceTailMin {
-			parts[n-1] += " " + cur
-		} else {
-			parts = append(parts, cur)
-		}
-	}
-	return parts
+	return d.Send(context.WithoutCancel(ctx), d.Text)
 }

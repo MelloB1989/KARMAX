@@ -37,7 +37,9 @@ import (
 
 // providedToolTimeout bounds one call into a workflow. Generous, because the
 // handler may itself call back out to the host for memory or an integration.
-const providedToolTimeout = 60 * time.Second
+// Four minutes, so a send the tool makes that is paced (comms.Pacer.MaxPacedDelay
+// plus the transport timeout) is not cut off while in fact being sent.
+const providedToolTimeout = 4 * time.Minute
 
 // providedTool exposes one of a workflow's tools as an ordinary tools.Tool.
 type providedTool struct {

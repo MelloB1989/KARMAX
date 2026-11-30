@@ -4,17 +4,21 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/identity"
+	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
 )
 
@@ -118,45 +122,76 @@ func (r *pacedRig) texts(t *testing.T) []string {
 	return out
 }
 
-func TestAReplyToSomeoneElseShowsTypingBeforeAndClearsItAfterEachPart(t *testing.T) {
+func TestAReplyToSomeoneElseShowsTypingBeforeAndClearsItAfter(t *testing.T) {
 	r := newPacedRig(t)
-	text := "Hi Sam, thanks for waiting.\n\nThe invoice went out on Friday.\n\nShout if it has not arrived."
+	text := "Hi Sam, thanks for waiting.\n\nThe invoice went out on Friday.\n  Shout if it has not arrived."
 	if err := r.w.Send(context.Background(), contactChat, text); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{contactChat + ":on", contactChat + ":off", contactChat + ":on", contactChat + ":off", contactChat + ":on", contactChat + ":off"}
+	want := []string{contactChat + ":on", contactChat + ":off"}
 	if got := r.presence(); strings.Join(got, " ") != strings.Join(want, " ") {
-		t.Errorf("presence = %v, want on/off for each of three parts", got)
+		t.Errorf("presence = %v, want on then off", got)
 	}
-	got := r.texts(t)
-	if len(got) != 3 || got[0] != "Hi Sam, thanks for waiting." || got[2] != "Shout if it has not arrived." {
-		t.Errorf("wacli was asked to send %q, want the three paragraphs in order", got)
+	if got := r.texts(t); len(got) != 1 || got[0] != text {
+		t.Errorf("wacli was asked to send %q, want the text once, exactly as given", got)
 	}
-	// Per part: pause, then typing already on and nothing sent yet, then the send.
-	if len(r.sleeps) != 6 {
-		t.Fatalf("%d waits, want a pause and a typing wait for each part: %v", len(r.sleeps), r.sleeps)
+	// Pause, then typing already on and nothing sent yet, then the send.
+	if len(r.sleeps) != 2 {
+		t.Fatalf("%d waits, want a pause and a typing wait: %v", len(r.sleeps), r.sleeps)
 	}
 	if r.typingAtSleep[1] != 1 || r.sendsAtSleep[1] != 0 {
-		t.Errorf("while typing the first part: %d presence calls, %d sends; want typing on and nothing sent", r.typingAtSleep[1], r.sendsAtSleep[1])
-	}
-	if r.sendsAtSleep[2] != 1 {
-		t.Errorf("before the second part had %d sends, want 1", r.sendsAtSleep[2])
+		t.Errorf("while typing: %d presence calls, %d sends; want typing on and nothing sent", r.typingAtSleep[1], r.sendsAtSleep[1])
 	}
 }
 
-func TestTheOperatorsOwnChatIsNotPaced(t *testing.T) {
+// Who is paced: one other person, known by phone number — nothing else.
+func TestOnlyAPersonToPersonSendToAKnownNumberIsPaced(t *testing.T) {
 	r := newPacedRig(t)
-	for _, target := range []string{operatorChat, "15550100001:7@s.whatsapp.net"} {
-		if err := r.w.Send(context.Background(), target, "One.\n\nTwo.\n\nThree."); err != nil {
+	for target, want := range map[string]bool{
+		contactChat:                    true,
+		"15550100002":                  true,
+		"+15550100002":                 true,
+		"15550100002:9@s.whatsapp.net": true,
+		operatorChat:                   false,
+		"+15550100001":                 false,
+		"15550100001:7@s.whatsapp.net": false,
+		"120363000000000001@g.us":      false, // a group is not one person
+		"987654321@lid":                false, // may be the operator's own, not yet learned
+		"Sam":                          false, // did not resolve to an address
+		"":                             false,
+	} {
+		if got := r.w.shouldPace(target); got != want {
+			t.Errorf("shouldPace(%q) = %v, want %v", target, got, want)
+		}
+	}
+}
+
+func TestTheOperatorsGroupsLIDsAndUnresolvedNamesAreSentAtOnce(t *testing.T) {
+	r := newPacedRig(t)
+	for _, target := range []string{operatorChat, "+15550100001", "15550100001:7@s.whatsapp.net", "120363000000000001@g.us", "987654321@lid"} {
+		if err := r.w.Send(context.Background(), target, "One.\n\nTwo."); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if len(r.sleeps) != 0 || len(r.presence()) != 0 {
-		t.Errorf("the operator's chat was paced: waits %v, presence %v", r.sleeps, r.presence())
+		t.Errorf("paced where it must not be: waits %v, presence %v", r.sleeps, r.presence())
 	}
-	// Whole, in one send each: it is not cut into parts either.
-	if got := r.texts(t); len(got) != 2 || got[0] != "One.\n\nTwo.\n\nThree." {
+	if got := r.texts(t); len(got) != 5 || got[0] != "One.\n\nTwo." {
 		t.Errorf("sends = %q", got)
+	}
+}
+
+func TestAGroupMessageDoesNotMakeAPersonsConversationFlowing(t *testing.T) {
+	r := newPacedRig(t)
+	route(t, r.w, `{"event":"incoming_message","payload":{
+		"chat":{"jid":"120363000000000001@g.us","name":"Contoso founders","is_group":true},
+		"message":{"id":"m1","chat_jid":"120363000000000001@g.us","sender_jid":"`+contactChat+`","content":"any news?"},
+		"source":"whatsapp_event"}}`)
+	if err := r.w.Send(context.Background(), contactChat, "Not yet."); err != nil {
+		t.Fatal(err)
+	}
+	if want := comms.DefaultPacing().ColdPause; r.sleeps[0] != want {
+		t.Errorf("pause = %v, want the cold pause %v: a group message is not that person writing", r.sleeps[0], want)
 	}
 }
 
@@ -208,32 +243,37 @@ func TestChannelPresenceFailureDoesNotStopTheMessage(t *testing.T) {
 	}
 }
 
-// The daemon stopping while a reply waits: nothing more is sent and typing is
-// cleared.
-func TestStoppingTheChannelDuringThePauseSendsNothingAndClearsTyping(t *testing.T) {
+// One person is one lane however their number is written.
+func TestAPersonWrittenThreeWaysIsOneLane(t *testing.T) {
 	r := newPacedRig(t)
-	ctx, stop := context.WithCancel(context.Background())
-	r.w.ctx = ctx // what Start sets and Stop cancels
+	release := make(chan struct{})
+	entered := make(chan struct{}, 1)
 	p := r.w.pacer
 	inner := p.Sleep
-	n := 0
-	p.Sleep = func(c context.Context, d time.Duration) error {
-		n++
-		if n == 2 { // typing
-			stop()
-			<-c.Done() // the delivery's own context follows the channel's
+	first := true
+	p.Sleep = func(ctx context.Context, d time.Duration) error {
+		if first {
+			first = false
+			entered <- struct{}{}
+			<-release // the first send is mid-pause, holding the lane
 		}
-		return inner(c, d)
+		return inner(ctx, d)
 	}
-	err := r.w.Send(context.Background(), contactChat, "One.\n\nTwo.")
-	if err == nil {
-		t.Fatal("a stopped delivery reported success")
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); _ = r.w.Send(context.Background(), "+15550100002", "first") }()
+	<-entered
+	go func() { defer wg.Done(); _ = r.w.Send(context.Background(), contactChat, "second") }()
+	for i := 0; p.Queued("15550100002") != 2; i++ {
+		if i > 1e6 {
+			t.Fatalf("the second send is not queued on the first's lane (queued=%d)", p.Queued("15550100002"))
+		}
+		runtime.Gosched()
 	}
-	if got := r.texts(t); len(got) != 0 {
-		t.Errorf("sent after the channel stopped: %q", got)
-	}
-	if got := r.presence(); len(got) != 2 || !strings.HasSuffix(got[1], ":off") {
-		t.Errorf("presence = %v, want on then off", got)
+	close(release)
+	wg.Wait()
+	if got := strings.Join(r.texts(t), " "); got != "first second" {
+		t.Errorf("sent %q, want first second", got)
 	}
 }
 
@@ -250,8 +290,148 @@ func TestTwoOverlappingSendsToOneChatAreDeliveredOneAfterTheOther(t *testing.T) 
 		}()
 	}
 	wg.Wait()
-	got := strings.Join(r.texts(t), " ")
-	if got != "A1 A2 B1 B2" && got != "B1 B2 A1 A2" {
-		t.Errorf("sent %q: the two replies interleaved", got)
+	got := r.texts(t)
+	if len(got) != 2 || !(got[0] == "A1\n\nA2" && got[1] == "B1\n\nB2" || got[0] == "B1\n\nB2" && got[1] == "A1\n\nA2") {
+		t.Errorf("sent %q", got)
+	}
+}
+
+// Shutdown: a paced send stops in its pause, sends nothing and clears typing.
+func TestShutdownDuringAPacedPauseSendsNothingAndClearsTyping(t *testing.T) {
+	r := newPacedRig(t)
+	ctx, stop := context.WithCancel(context.Background())
+	r.w.ctx = ctx // what Start sets and Stop cancels
+	p := r.w.pacer
+	inner := p.Sleep
+	n := 0
+	p.Sleep = func(c context.Context, d time.Duration) error {
+		n++
+		if n == 2 { // typing
+			stop()
+			<-c.Done() // the delivery's own context follows the channel's
+		}
+		return inner(c, d)
+	}
+	err := r.w.Send(context.Background(), contactChat, "One.")
+	var stopped *comms.StoppedError
+	if !errors.As(err, &stopped) {
+		t.Fatalf("err = %v, want a stopped delivery", err)
+	}
+	if got := r.texts(t); len(got) != 0 {
+		t.Errorf("sent after the channel stopped: %q", got)
+	}
+	if got := r.presence(); len(got) != 2 || !strings.HasSuffix(got[1], ":off") {
+		t.Errorf("presence = %v, want on then off", got)
+	}
+}
+
+// Shutdown does not touch the operator's own chat.
+func TestShutdownDuringAnOperatorSendLetsItFinish(t *testing.T) {
+	r := newPacedRig(t)
+	ctx, stop := context.WithCancel(context.Background())
+	r.w.ctx = ctx
+	stop() // shutdown has begun
+	if err := r.w.Send(context.Background(), operatorChat, "your answer"); err != nil {
+		t.Fatalf("an operator send failed during shutdown: %v", err)
+	}
+	if got := r.texts(t); len(got) != 1 || got[0] != "your answer" {
+		t.Errorf("sent %q", got)
+	}
+	if len(r.sleeps) != 0 {
+		t.Errorf("an operator send waited: %v", r.sleeps)
+	}
+}
+
+// altChannel is a second WhatsApp-type channel, to see whether an alert went out.
+type altChannel struct {
+	mu   sync.Mutex
+	sent []string
+}
+
+func (a *altChannel) ID() string                             { return "alt" }
+func (a *altChannel) Type() string                           { return "whatsapp" }
+func (a *altChannel) Start(context.Context) error            { return nil }
+func (a *altChannel) Stop() error                            { return nil }
+func (a *altChannel) IncomingMessages() <-chan comms.Message { return nil }
+func (a *altChannel) Send(_ context.Context, _, c string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.sent = append(a.sent, c)
+	return nil
+}
+func (a *altChannel) SendEmbed(context.Context, string, comms.Embed) error   { return nil }
+func (a *altChannel) SendFile(context.Context, string, string, []byte) error { return nil }
+
+func managerWith(t *testing.T, w *WhatsAppChannel) (*comms.Manager, *altChannel) {
+	t.Helper()
+	s, err := store.New(filepath.Join(t.TempDir(), "karmax.db"), zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	mgr := comms.NewManager(bus.NewLog(s, store.DefaultWorkspace, zap.NewNop()), s, zap.NewNop())
+	alt := &altChannel{}
+	if err := mgr.Register(w, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Register(alt, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	return mgr, alt
+}
+
+// A send stopped in its pause is not a broken channel: nobody is alerted.
+func TestAStoppedSendRaisesNoAlertButARealFailureDoes(t *testing.T) {
+	r := newPacedRig(t)
+	mgr, alt := managerWith(t, r.w)
+
+	ctx, stop := context.WithCancel(context.Background())
+	r.w.ctx = ctx
+	p := r.w.pacer
+	inner := p.Sleep
+	p.Sleep = func(c context.Context, d time.Duration) error {
+		stop()
+		<-c.Done()
+		return inner(c, d)
+	}
+	if err := mgr.SendFrom("", "wa", contactChat, "hello"); err == nil {
+		t.Fatal("a stopped send reported success")
+	}
+	if len(alt.sent) != 0 {
+		t.Errorf("a send stopped by shutdown raised an alert: %q", alt.sent)
+	}
+	if got := r.texts(t); len(got) != 0 {
+		t.Errorf("sent %q", got)
+	}
+
+	// Control: a real failure still alerts.
+	r2 := newPacedRig(t)
+	r2.w.wacliPath = "/nonexistent/wacli"
+	mgr2, alt2 := managerWith(t, r2.w)
+	if err := mgr2.SendFrom("", "wa", contactChat, "hello"); err == nil {
+		t.Fatal("expected a failure")
+	}
+	if len(alt2.sent) == 0 {
+		t.Error("a real send failure raised no alert")
+	}
+}
+
+// Notices, acks, status, alerts and loop posts are instant even to another person.
+func TestNoticesAndStatusToAnotherPersonAreInstantButAReplyIsPaced(t *testing.T) {
+	r := newPacedRig(t)
+	mgr, _ := managerWith(t, r.w)
+	for i, producer := range []string{comms.ProducerStatus, comms.ProducerNotice, comms.ProducerSystem, comms.ProducerLoop} {
+		if err := mgr.SendFrom(producer, "wa", contactChat, "notice "+string(rune('a'+i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(r.sleeps) != 0 || len(r.presence()) != 0 {
+		t.Errorf("a notice was paced: %v %v", r.sleeps, r.presence())
+	}
+	if err := mgr.SendFrom("", "wa", contactChat, "a reply"); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.sleeps) != 2 {
+		t.Errorf("a reply was not paced: %v", r.sleeps)
 	}
 }
