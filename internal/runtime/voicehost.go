@@ -126,6 +126,13 @@ type voiceBrain struct {
 	// tags: the call's voice performs inline audio tags.
 	tags bool
 
+	// lastSpoke is when the assistant last said something the caller heard,
+	// as far as is known, and lastHeard the time before that reply: what
+	// lastSpoke goes back to when the reply turns out unheard (under talkMu).
+	lastSpoke, lastHeard time.Time
+	// unheard: the integration said the last reply did not reach the caller,
+	// and the model's history has yet to say so.
+	unheard atomic.Bool
 	// callBrief is why an outbound call was placed; it replaces the greeting.
 	callBrief string
 	// peer and peerName are who is on the line, and operator whether that is
@@ -300,7 +307,7 @@ func (b *voiceBrain) Answer(ctx context.Context, u voice.Utterance) (voice.Reply
 	hits := b.collectHits(u.Text)
 	lookupTook := time.Since(lookupStart)
 	b.session.SetContext(b.turnContext(hits))
-	if u.Interrupted {
+	if u.Interrupted || b.unheard.Swap(false) {
 		b.markLastReplyUnheard()
 	}
 	ts := b.startStream(ctx)
@@ -467,6 +474,11 @@ func (b *voiceBrain) noteTalk(who, text string) {
 	}
 	b.talkMu.Lock()
 	defer b.talkMu.Unlock()
+	if who == "assistant" {
+		// What was said before this is taken as heard: nothing said it was not.
+		b.lastHeard = b.lastSpoke
+		b.lastSpoke = time.Now()
+	}
 	b.talk = append(b.talk, who+": "+text)
 	if len(b.talk) > screenTalkTurns {
 		b.talk = b.talk[len(b.talk)-screenTalkTurns:]
@@ -492,15 +504,7 @@ func (b *voiceBrain) Screen(ctx context.Context, h voice.Heard) voice.Verdict {
 	if b.screen == nil {
 		return open
 	}
-	state := map[string]any{
-		"heard":              h.Text,
-		"assistant_speaking": h.Speaking,
-		"conversation":       b.recentTalk(),
-		"group_call":         b.group,
-	}
-	if len(h.Overheard) > 0 {
-		state["recent_side_talk"] = h.Overheard
-	}
+	state := b.screenState(h, time.Now())
 	qs := screenQuestions(h.Speaking, b.names)
 	if h.Before != "" {
 		state["assistant_heard_first"] = h.Before
@@ -529,6 +533,33 @@ func (b *voiceBrain) Screen(ctx context.Context, h voice.Heard) voice.Verdict {
 	return v
 }
 
+// screenState is what the judge is told about the moment: the words, the
+// conversation so far, and how the call stands. How long the assistant has
+// been quiet is part of it: the same "hello?" is a listening noise two
+// seconds after a reply and a person asking whether anyone is there after
+// twenty, and words alone cannot tell the judge which.
+func (b *voiceBrain) screenState(h voice.Heard, now time.Time) map[string]any {
+	state := map[string]any{
+		"heard":              h.Text,
+		"assistant_speaking": h.Speaking,
+		"conversation":       b.recentTalk(),
+		"group_call":         b.group,
+	}
+	if len(h.Overheard) > 0 {
+		state["recent_side_talk"] = h.Overheard
+	}
+	if b.direction == "outgoing" {
+		state["assistant_placed_this_call"] = true
+	}
+	b.talkMu.Lock()
+	last := b.lastSpoke
+	b.talkMu.Unlock()
+	if !h.Speaking && !last.IsZero() {
+		state["seconds_since_assistant_last_spoke"] = int(now.Sub(last).Seconds())
+	}
+	return state
+}
+
 const screenRespondQuestion = "This is a live phone call between an AI assistant and a caller. Other people may be in the room with the caller " +
 	"or on the call, and the transcription of the caller's line can be imperfect. 'heard' is the latest speech from that line. " +
 	"Should the assistant reply to it?"
@@ -550,7 +581,7 @@ func screenQuestions(speaking bool, names []string) loopkit.Questions {
 	}
 	qs := loopkit.Questions{
 		"respond": loopkit.Noul(screenRespondQuestion+called).When(
-			"it is said to the assistant: a question, request, instruction or correction, an answer to what the assistant just asked, a check on whether it did what it said it would or is still there, or a greeting or goodbye to it",
+			"it is said to the assistant: a question, request, instruction or correction, an answer to what the assistant just asked, a check on whether it did what it said it would or is still there (a \"hello?\" after it has been quiet for a while is one), or a greeting or goodbye to it",
 			"people talking among themselves or to someone else, background talk or media, garbled or meaningless transcription, or a bare acknowledgement that answers nothing the assistant asked"),
 		"done": loopkit.Noul(screenDoneQuestion).When(
 			"it is a complete thought, question or answer, however short",
@@ -694,6 +725,10 @@ func (b *voiceBrain) collectHits(text string) []string {
 // knows the caller cut it off. Without this the history says the reply was
 // delivered in full, and the model builds on words the caller never heard.
 func (b *voiceBrain) markLastReplyUnheard() {
+	b.markTalkUnheard()
+	if b.session == nil {
+		return
+	}
 	h := b.session.GetHistory()
 	for i := len(h.Messages) - 1; i >= 0; i-- {
 		if h.Messages[i].Role != models.Assistant {
@@ -705,6 +740,41 @@ func (b *voiceBrain) markLastReplyUnheard() {
 		}
 		return
 	}
+}
+
+// unheardTalk is how the judge's conversation shows a reply the caller never
+// heard out.
+const unheardTalk = "assistant (the caller did not hear this): "
+
+// markTalkUnheard corrects the judge's view of the conversation: the last
+// reply was composed but cut off or never played, so to the caller the
+// assistant has been quiet since the reply before it. Without this the judge
+// reads a conversation that did not happen, and takes a "hello?" into that
+// silence for someone answering.
+func (b *voiceBrain) markTalkUnheard() {
+	b.talkMu.Lock()
+	defer b.talkMu.Unlock()
+	for i := len(b.talk) - 1; i >= 0; i-- {
+		if strings.HasPrefix(b.talk[i], unheardTalk) {
+			return
+		}
+		if rest, ok := strings.CutPrefix(b.talk[i], "assistant: "); ok {
+			b.talk[i] = unheardTalk + rest
+			b.lastSpoke = b.lastHeard
+			return
+		}
+	}
+}
+
+// ReplyUnheard is the integration saying the reply it was last given did not
+// reach the caller: cut off, or dropped before it played.
+//
+// It arrives while a turn may be composing, so it corrects only what the judge
+// reads here; the model's own history is corrected at the start of the next
+// turn, where nothing else is writing it.
+func (b *voiceBrain) ReplyUnheard() {
+	b.markTalkUnheard()
+	b.unheard.Store(true)
 }
 
 // voiceHangupTool ends the call after the current reply.

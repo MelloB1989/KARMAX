@@ -21,6 +21,7 @@ From the integration:
 | `utterance` | a turn it takes as finished | `id` (rising), `text`, `interrupted` (said over a reply), `provisional` |
 | `hearing` | words so far in a turn still being spoken | `seq`, `text`, `speaking` (the assistant is mid-reply) |
 | `settled` | a provisional utterance's words are confirmed | `for` |
+| `unheard` | the reply to an utterance was cut off or never played | `for` |
 
 From the brain:
 

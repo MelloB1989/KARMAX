@@ -38,7 +38,8 @@ const (
 //
 // From the integration: "start" (once, first), "hearing" (words so far in a
 // turn still being spoken), "utterance" (a turn it takes as finished) and
-// "settled" (a provisional utterance's words are confirmed). From the brain:
+// "settled" (a provisional utterance's words are confirmed) and "unheard" (the
+// reply to an utterance was cut off or never played). From the brain:
 // "hello", "ack", "verdict", "ignore", "say", "flush" and "hangup". An
 // integration that does its own turn-taking sends only "start" and
 // "utterance" and reads only "say", "flush" and "hangup".
@@ -263,6 +264,12 @@ func Serve(ctx context.Context, line Line, factory Factory, log *zap.Logger) {
 				}
 			case m.Type == "settled":
 				settle.settle(m.For)
+			case m.Type == "unheard":
+				// The reply to m.For was not heard; only the latest reply's
+				// fate changes what the brain believes was said.
+				if l, ok := brain.(Listener); ok && m.For >= latest.Load() {
+					l.ReplyUnheard()
+				}
 			case m.Type == "utterance" && judge != nil:
 				select {
 				case heard <- m:

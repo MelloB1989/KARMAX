@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karma/models"
 	"github.com/MelloB1989/karmax/internal/config"
@@ -155,6 +156,61 @@ func TestVoiceCallerIsOperator(t *testing.T) {
 	}
 	if !voiceCallerIsOperator("op", isOp) || voiceCallerIsOperator("stranger", isOp) {
 		t.Fatal("misjudged the peer")
+	}
+}
+
+// The judge is told how the call stands, not only the words: how long the
+// assistant has been quiet, and that it placed the call. While it is speaking
+// the silence is not a fact, and a call it never spoke on has none to give.
+func TestTheJudgeIsToldHowLongTheAssistantHasBeenQuiet(t *testing.T) {
+	b := newTestBrain(&fakeSession{}, nil)
+	now := time.Now()
+	if st := b.screenState(voice.Heard{Text: "Hello."}, now); st["seconds_since_assistant_last_spoke"] != nil || st["assistant_placed_this_call"] != nil {
+		t.Fatalf("a call with nothing said yet: %v", st)
+	}
+	b.direction = "outgoing"
+	b.noteTalk("assistant", "Should the release go out today?")
+	b.noteTalk("caller", "Hello.")
+	st := b.screenState(voice.Heard{Text: "Hello."}, now.Add(21*time.Second))
+	if q, _ := st["seconds_since_assistant_last_spoke"].(int); q < 20 || q > 22 {
+		t.Fatalf("quiet for %v seconds, want about 21: %v", st["seconds_since_assistant_last_spoke"], st)
+	}
+	if st["assistant_placed_this_call"] != true || st["heard"] != "Hello." {
+		t.Fatalf("state = %v", st)
+	}
+	if st := b.screenState(voice.Heard{Text: "wait", Speaking: true}, now.Add(21*time.Second)); st["seconds_since_assistant_last_spoke"] != nil {
+		t.Fatalf("silence reported while the assistant speaks: %v", st)
+	}
+}
+
+// A reply the caller never heard is not part of the conversation the judge
+// reads, and the assistant has been quiet since the reply before it: so a
+// "hello?" into that silence is judged against the truth.
+func TestAnUnheardReplyIsNotWhatTheJudgeReads(t *testing.T) {
+	b := newTestBrain(&fakeSession{}, nil)
+	start := time.Now()
+	b.noteTalk("assistant", "Should the release go out today?")
+	b.talkMu.Lock()
+	b.lastSpoke = start.Add(-40 * time.Second) // the opening, heard
+	b.talkMu.Unlock()
+	b.noteTalk("caller", "what time is it")
+	b.noteTalk("assistant", "It is four o'clock.")
+
+	b.ReplyUnheard()
+	b.ReplyUnheard() // said twice by the integration: marked once
+	talk := b.recentTalk()
+	if got := talk[len(talk)-1]; got != unheardTalk+"It is four o'clock." {
+		t.Fatalf("the judge still reads the reply as said: %q", got)
+	}
+	if talk[0] != "assistant: Should the release go out today?" {
+		t.Fatalf("a heard reply was marked: %q", talk[0])
+	}
+	st := b.screenState(voice.Heard{Text: "Hello."}, start)
+	if q, _ := st["seconds_since_assistant_last_spoke"].(int); q < 39 || q > 41 {
+		t.Fatalf("quiet for %v seconds, want about 40 (since the reply that was heard)", st["seconds_since_assistant_last_spoke"])
+	}
+	if !b.unheard.Load() {
+		t.Fatal("the model's history is not due its correction")
 	}
 }
 

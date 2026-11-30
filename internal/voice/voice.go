@@ -103,6 +103,13 @@ type Notifier interface {
 	Notices() <-chan Reply
 }
 
+// Listener is a Brain that wants to know when a reply did not reach the
+// caller (it was cut off, or dropped before it played), so that what it
+// believes was said matches what was heard.
+type Listener interface {
+	ReplyUnheard()
+}
+
 // Ender is a Brain that wants to know the call is over — to stop waiting on
 // work, or to route a late result somewhere the caller will still see it.
 type Ender interface {
