@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,11 +17,14 @@ const sampleProbe = "cores 32\nload 1.25\nmemkb 50331648\ndiskkb 1048576000 5242
 
 // fakeRunner answers per host name; a host with no answer is unreachable.
 type fakeRunner struct {
+	mu    sync.Mutex
 	out   map[string]string
 	calls []string
 }
 
 func (f *fakeRunner) Run(_ context.Context, h Host, script string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, h.Name)
 	if script == "" {
 		return "", errors.New("empty script")
