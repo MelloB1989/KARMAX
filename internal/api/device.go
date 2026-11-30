@@ -57,6 +57,11 @@ type deviceState struct {
 
 	replay  replayGuard
 	pairing pairChallenges
+	// baseline is, per device, the latest timestamp accepted before this
+	// process started (the persisted high-water mark as first read). A
+	// request stamped at or below it may have been accepted by an earlier
+	// run, whose nonces this run never saw, so it is refused.
+	baseline map[string]int64
 
 	tailnetOn bool
 	tailnetAt time.Time
@@ -69,6 +74,7 @@ func newDeviceState() *deviceState {
 		challenges: map[string][]time.Time{},
 		inflight:   map[string]map[int]context.CancelFunc{},
 		revoked:    map[string]bool{},
+		baseline:   map[string]int64{},
 	}
 }
 
@@ -229,8 +235,25 @@ func (s *Server) verifySigned(w http.ResponseWriter, r *http.Request) (store.Dev
 		writeSigned(w, key, nonce, http.StatusConflict, map[string]any{"error": "clock skew", "server_time": now.Unix()})
 		return store.Device{}, nil, "", false
 	}
+	// Replays: this run's nonces, and — for what an earlier run accepted —
+	// the persisted high-water mark as it stood when this run first saw the
+	// device. A stamp at or below it is refused with the daemon's time, and
+	// the phone signs afresh.
+	base, err := s.signedBaseline(id)
+	if err != nil {
+		writeSigned(w, key, nonce, http.StatusServiceUnavailable, map[string]any{"error": "could not check the device"})
+		return store.Device{}, nil, "", false
+	}
+	if sec <= base {
+		writeSigned(w, key, nonce, http.StatusConflict, map[string]any{"error": "clock skew", "server_time": max(now.Unix(), base+1)})
+		return store.Device{}, nil, "", false
+	}
 	if !s.devices.replay.fresh(id, nonce, now) {
 		writeSigned(w, key, nonce, http.StatusConflict, map[string]any{"error": "replayed request"})
+		return store.Device{}, nil, "", false
+	}
+	if err := s.store.RaiseSignedHighWater(id, sec); err != nil {
+		writeSigned(w, key, nonce, http.StatusServiceUnavailable, map[string]any{"error": "could not record the request"})
 		return store.Device{}, nil, "", false
 	}
 	d, ok, err := s.store.DeviceByID(id)
@@ -254,6 +277,29 @@ func (s *Server) verifySigned(w http.ResponseWriter, r *http.Request) (store.Dev
 		_ = s.store.TouchDevice(d.ID)
 	}
 	return d, key, nonce, true
+}
+
+// signedBaseline is the device's persisted high-water mark as it stood when
+// this process first checked it: what earlier runs accepted.
+func (s *Server) signedBaseline(deviceID string) (int64, error) {
+	s.devices.mu.Lock()
+	b, ok := s.devices.baseline[deviceID]
+	s.devices.mu.Unlock()
+	if ok {
+		return b, nil
+	}
+	b, err := s.store.SignedHighWater(deviceID)
+	if err != nil {
+		return 0, err
+	}
+	s.devices.mu.Lock()
+	if prev, ok := s.devices.baseline[deviceID]; ok {
+		b = prev
+	} else {
+		s.devices.baseline[deviceID] = b
+	}
+	s.devices.mu.Unlock()
+	return b, nil
 }
 
 // appAuth is auth for the routes a paired phone may use. The full and

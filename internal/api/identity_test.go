@@ -33,6 +33,7 @@ var vectors = map[string]string{
 	"sealed":      "f1c7be966c844f13d81796dc80804ab64c645d3e97709db3ccddd38ffc8e704a",
 	"mac":         "45053eda5fde91fd36c1cc0cd50db49060727d0e10946d55877b7c329ef50516",
 	"codeKey":     "a79f6c78bd6996b2f806d2e9ba7ad557a75d6daf28c1988d758cfa13c85e8a68",
+	"end":         "0fee130a08c47eb23b4b6dd43a33dff655071cf5ce7da1287eeec52020d515cf",
 }
 
 func computeVectors() map[string]string {
@@ -43,6 +44,7 @@ func computeVectors() map[string]string {
 		"request":     hmacHex(key, requestToSign("POST", "/api/device/location?x=1", "1764460800", vecNonce, []byte(vecBody))),
 		"response":    hmacHex(key, responseToSign(vecNonce, 200, []byte(`{"ok":true}`))),
 		"line":        hmacHex(key, lineToSign(vecNonce, 3, []byte(`{"kind":"message","text":"hi"}`))),
+		"end":         hmacHex(key, endToSign(vecNonce, 2)),
 		"pairKey":     pk,
 		"serverProof": pairServerProof(pk, vecPairID, vecNonce, vecServerNonce),
 		"phoneProof":  pairPhoneProof(pk, vecPairID, vecNonce, vecServerNonce, "iPhone", "ios"),

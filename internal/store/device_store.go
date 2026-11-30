@@ -416,3 +416,21 @@ func (s *Store) CancelDeviceTasks(deviceID string) ([]string, error) {
 	}
 	return cancelled, nil
 }
+
+// SignedHighWater is the latest request timestamp (unix seconds) the daemon
+// has accepted from a device, across restarts.
+func (s *Store) SignedHighWater(deviceID string) (int64, error) {
+	var t int64
+	err := s.queryRow(`SELECT last_signed_at FROM devices WHERE id = ?`, deviceID).Scan(&t)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return t, err
+}
+
+// RaiseSignedHighWater records that a request stamped ts was accepted; it
+// only ever moves forward.
+func (s *Store) RaiseSignedHighWater(deviceID string, ts int64) error {
+	_, err := s.exec(`UPDATE devices SET last_signed_at = ? WHERE id = ? AND last_signed_at < ?`, ts, deviceID, ts)
+	return err
+}

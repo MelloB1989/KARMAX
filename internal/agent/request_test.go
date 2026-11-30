@@ -12,6 +12,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/policy"
+	"github.com/MelloB1989/karmax/internal/store"
 )
 
 // fakeOwner is the task machinery: it records what it was handed.
@@ -211,4 +212,23 @@ func TestARequestRoundTripsThroughTheJournal(t *testing.T) {
 		t.Errorf("round trip = %+v", back)
 	}
 	back.settle() // a read-back request can be settled like any other
+}
+
+// A recipient a paired phone named carries a marker for the model to read;
+// the model's own "SENT:" line names them without it, and it is still the
+// same send, listed once.
+func TestASendToAPhoneNamedContactIsListedOnce(t *testing.T) {
+	a := policyAgent(t, policy.Default())
+	if _, err := a.store.UpsertDeviceContacts([]store.Contact{{Phone: "15555550124", Name: "Dana"}}); err != nil {
+		t.Fatal(err)
+	}
+	since := time.Now().Add(-time.Minute)
+	outbound(t, a, "s1", "15555550124@s.whatsapp.net", "karmax", "See you Thursday.")
+	got, dests := a.sentSince(since)
+	if len(got) != 1 || !strings.Contains(got[0], "Dana"+store.DeviceNameMarker) {
+		t.Fatalf("report = %v; the phone-supplied name should be marked for the model", got)
+	}
+	if left := newDeclarations([]string{"SENT: WhatsApp → Dana: See you Thursday."}, dests); len(left) != 0 {
+		t.Fatalf("the model's own line for the same send was kept: %v", left)
+	}
 }

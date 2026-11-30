@@ -1125,6 +1125,11 @@ var migrations = []string{
 	`ALTER TABLE device_pair_codes ADD COLUMN make_primary INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE devices ADD COLUMN is_primary INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE contacts ADD COLUMN source TEXT NOT NULL DEFAULT 'operator'`,
+
+	// 041_device_signed_high — the latest request timestamp the daemon has
+	// accepted from each device, so a request accepted before a restart is
+	// refused after it (the nonce cache is memory only).
+	`ALTER TABLE devices ADD COLUMN last_signed_at INTEGER NOT NULL DEFAULT 0`,
 }
 
 // schema is the translated form of `migrations` for the backend in use, built

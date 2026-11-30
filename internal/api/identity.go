@@ -26,13 +26,17 @@ import (
 //   - every request it makes is signed: HMAC(key, method, path and query,
 //     timestamp, a fresh nonce, SHA-256 of the body). The daemon checks the
 //     signature and refuses a timestamp more than two minutes off, one from
-//     before this process started, or a nonce it has seen in the window. So
-//     a request read off the wire cannot be altered or turned into another,
-//     and cannot be replayed — within a run (the nonce cache) or after a
-//     restart (the start time). The one gap: two daemon processes serving
-//     the same store at once do not share a nonce cache.
+//     before this process started, a nonce it has seen in the window, or a
+//     timestamp at or below the latest one an earlier run accepted from that
+//     device (persisted per device as it is accepted). So a request read
+//     off the wire cannot be altered or turned into another, and cannot be
+//     replayed — within a run (the nonce cache) or after a restart (the
+//     persisted mark, which holds even when the stamp leads the restart
+//     because the phone's clock is ahead). The one gap: two daemon
+//     processes serving the same store at once do not share a nonce cache.
 //   - every response to a signed request is signed with the same key over the
-//     request's nonce, the status and the body. The phone believes nothing —
+//     request's nonce, the status and the body (a stream: each line, then
+//     its end with the line count). The phone believes nothing —
 //     a urls list, a 401 meaning "you were revoked" — that does not verify.
 //
 // The device key never crosses the wire after pairing. Only the phone (its
@@ -185,6 +189,12 @@ func responseToSign(nonce string, status int, body []byte) string {
 	return "karmax-resp|v1\n" + nonce + "\n" + strconv.Itoa(status) + "\n" + bodyHash(body)
 }
 
+// endToSign closes a line-signed stream: how many lines it had, so a stream
+// cut at a line boundary does not pass for a whole one.
+func endToSign(nonce string, count int) string {
+	return "karmax-end|v1\n" + nonce + "\n" + strconv.Itoa(count)
+}
+
 func lineToSign(nonce string, seq int, line []byte) string {
 	return "karmax-line|v1\n" + nonce + "\n" + strconv.Itoa(seq) + "\n" + bodyHash(line)
 }
@@ -283,7 +293,17 @@ func (w *signedWriter) streamLines() {
 }
 
 func (w *signedWriter) finish() {
-	if w.finished || w.streaming {
+	if w.finished {
+		return
+	}
+	if w.streaming {
+		// The end is signed too: {"kind":"end","count":n,"sig":…}.
+		w.finished = true
+		sig := hmacHex(w.key, endToSign(w.nonce, w.seq))
+		fmt.Fprintf(w.ResponseWriter, "{\"kind\":\"end\",\"count\":%d,\"sig\":%q}\n", w.seq, sig)
+		if f, ok := w.ResponseWriter.(http.Flusher); ok {
+			f.Flush()
+		}
 		return
 	}
 	w.finished = true

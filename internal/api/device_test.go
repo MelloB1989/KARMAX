@@ -380,11 +380,18 @@ func TestSignedStream(t *testing.T) {
 	}
 	sc := bufio.NewScanner(strings.NewReader(w.Body.String()))
 	var prev []byte
-	seq, lines := 0, 0
+	seq, lines, ended := 0, 0, false
 	for sc.Scan() {
 		line := append([]byte{}, sc.Bytes()...)
 		var m map[string]any
 		_ = json.Unmarshal(line, &m)
+		if m["kind"] == "end" {
+			if ended || int(m["count"].(float64)) != seq || m["sig"] != hmacHex(key, endToSign(nonce, seq)) {
+				t.Fatalf("bad end line %s", line)
+			}
+			ended = true
+			continue
+		}
 		if m["kind"] == "sig" {
 			if m["sig"] != hmacHex(key, lineToSign(nonce, seq, prev)) || int(m["seq"].(float64)) != seq {
 				t.Fatalf("line %d: bad signature", seq)
@@ -395,8 +402,8 @@ func TestSignedStream(t *testing.T) {
 		prev = line
 		lines++
 	}
-	if lines == 0 || seq != lines {
-		t.Fatalf("%d lines, %d signatures", lines, seq)
+	if lines == 0 || seq != lines || !ended {
+		t.Fatalf("%d lines, %d signatures, end signed: %v", lines, seq, ended)
 	}
 }
 

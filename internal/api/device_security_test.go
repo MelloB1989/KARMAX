@@ -495,3 +495,84 @@ func TestFloorVerdictCannotBeForged(t *testing.T) {
 		t.Fatalf("a recorded on became %q", p.Floor)
 	}
 }
+
+// The reviewer's case: a request stamped ahead of the daemon's clock (the
+// phone's clock is fast) is accepted, the daemon restarts, and the same
+// request is sent again. Its stamp leads the new start time, so only the
+// persisted high-water mark can refuse it.
+func TestReplayOfALeadingStampAfterRestart(t *testing.T) {
+	srv := newDeviceTestServer(t)
+	srv.cfg.Karmax.DataDir = t.TempDir()
+	_, cred, id := pair(t, srv)
+	_, key, _ := parseCred(cred)
+	body := []byte(`{"points":[{"lat":1,"lon":1}]}`)
+	mk := func() *http.Request {
+		r := httptest.NewRequest("POST", "/api/device/location", bytes.NewReader(body))
+		r.RemoteAddr = "100.64.0.50:1"
+		return r
+	}
+	first := mk()
+	signRequest(first, id, key, body, time.Now().Add(30*time.Second))
+	hdr := first.Header.Clone()
+	w := httptest.NewRecorder()
+	srv.httpSrv.Handler.ServeHTTP(w, first)
+	if w.Code != 200 {
+		t.Fatalf("first send: %d %s", w.Code, w.Body)
+	}
+
+	fresh := New("127.0.0.1:0", 0, fullTok, "", srv.agents, srv.store, nil, nil, srv.cfg, srv.log)
+	again := mk()
+	again.Header = hdr
+	w = httptest.NewRecorder()
+	fresh.httpSrv.Handler.ServeHTTP(w, again)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("replay to a fresh server: %d %s, want 409", w.Code, w.Body)
+	}
+	if n, _ := srv.store.CountLocations(context.Background()); n != 1 {
+		t.Fatalf("%d points stored, want 1 (the replay stored one)", n)
+	}
+
+	// The phone, told the daemon's time, signs afresh and gets through.
+	var skew struct {
+		ServerTime int64 `json:"server_time"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &skew)
+	retry := mk()
+	signRequest(retry, id, key, body, time.Unix(skew.ServerTime, 0))
+	w = httptest.NewRecorder()
+	fresh.httpSrv.Handler.ServeHTTP(w, retry)
+	if w.Code != 200 {
+		t.Fatalf("re-signed after the 409: %d %s", w.Code, w.Body)
+	}
+}
+
+// A phone whose clock is behind a daemon that has just started is not locked
+// out: the signed 409 carries the daemon's time, the phone re-signs, 200.
+func TestPhoneBehindAFreshDaemonIsNotLockedOut(t *testing.T) {
+	srv := newDeviceTestServer(t)
+	srv.cfg.Karmax.DataDir = t.TempDir() // one instance secret, as on disk
+	_, cred, id := pair(t, srv)
+	_, key, _ := parseCred(cred)
+	fresh := New("127.0.0.1:0", 0, fullTok, "", srv.agents, srv.store, nil, nil, srv.cfg, srv.log)
+
+	r := httptest.NewRequest("GET", "/api/device/me", nil)
+	r.RemoteAddr = "100.64.0.50:1"
+	nonce := signRequest(r, id, key, nil, time.Now().Add(-90*time.Second))
+	w := httptest.NewRecorder()
+	fresh.httpSrv.Handler.ServeHTTP(w, r)
+	if w.Code != http.StatusConflict || !responseSigned(w, key, nonce) {
+		t.Fatalf("phone 90 s behind: %d, want a signed 409", w.Code)
+	}
+	var skew struct {
+		ServerTime int64 `json:"server_time"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &skew)
+	r2 := httptest.NewRequest("GET", "/api/device/me", nil)
+	r2.RemoteAddr = "100.64.0.50:1"
+	signRequest(r2, id, key, nil, time.Unix(skew.ServerTime, 0))
+	w = httptest.NewRecorder()
+	fresh.httpSrv.Handler.ServeHTTP(w, r2)
+	if w.Code != 200 {
+		t.Fatalf("re-signed: %d %s", w.Code, w.Body)
+	}
+}
