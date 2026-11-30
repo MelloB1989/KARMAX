@@ -164,7 +164,12 @@ type WhatsAppChannel struct {
 	names func(jid string) string
 	// echo hears the account's sends made through wacli directly. Guarded
 	// by mu.
-	echo   func(comms.Echo)
+	echo func(comms.Echo)
+	// pacer, when set, paces text to people other than the operator and keeps
+	// each chat's messages in order; apiURL is wacli's HTTP API, for the typing
+	// indicator. Both guarded by mu.
+	pacer  *comms.Pacer
+	apiURL string
 	ctx    context.Context
 	cancel context.CancelFunc
 	mu     sync.RWMutex
@@ -210,6 +215,39 @@ func (w *WhatsAppChannel) SetNames(fn func(jid string) string) {
 	w.mu.Lock()
 	w.names = fn
 	w.mu.Unlock()
+}
+
+// SetPacing turns on human pacing of conversational text sent to anyone but the
+// operator (see comms.Pacing). Without it every send goes out at once.
+func (w *WhatsAppChannel) SetPacing(cfg comms.Pacing) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !cfg.Enabled {
+		w.pacer = nil
+		return
+	}
+	w.pacer = comms.NewPacer(cfg)
+}
+
+func (w *WhatsAppChannel) noteInbound(chatJID string) {
+	w.mu.RLock()
+	pacer := w.pacer
+	w.mu.RUnlock()
+	if pacer != nil {
+		pacer.NoteInbound(normalizeJID(chatJID))
+	}
+}
+
+// isOperatorChat reports whether target is the operator's own chat: one of
+// their accounts, or the default target chat (which is the operator's).
+func (w *WhatsAppChannel) isOperatorChat(target string) bool {
+	w.mu.RLock()
+	who, def := w.who, w.targetChat
+	w.mu.RUnlock()
+	if who.IsOperator(target) {
+		return true
+	}
+	return def != "" && identity.Bare(def) == identity.Bare(target)
 }
 
 // speaker is who sent a message, decided from their account.
@@ -389,6 +427,8 @@ func (w *WhatsAppChannel) routeEvent(env wacliWebhookEnvelope) {
 	switch env.Event {
 	case "incoming_message":
 		// A message from the OTHER party — the only thing we ever respond to.
+		// It makes the conversation count as flowing for the pacing of a reply.
+		w.noteInbound(chatJID)
 	case "outgoing_message":
 		// This is a message the OPERATOR'S OWN account sent — either KARMAX
 		// itself via the API (source "wacli_api") OR the operator typing from
@@ -501,6 +541,12 @@ func (w *WhatsAppChannel) Stop() error {
 // Send sends a text message to the given target (JID or phone number).
 // If target is empty, the configured targetChat is used.
 func (w *WhatsAppChannel) Send(ctx context.Context, target, content string) error {
+	return w.sendText(ctx, target, content, true)
+}
+
+// sendText is Send; allowPacing false is for a caller whose text is not a
+// conversation (an embed is a structured notice).
+func (w *WhatsAppChannel) sendText(ctx context.Context, target, content string, allowPacing bool) error {
 	if strings.TrimSpace(content) == "" {
 		w.log.Debug("skipping empty whatsapp message",
 			zap.String("channel_id", w.id),
@@ -524,12 +570,57 @@ func (w *WhatsAppChannel) Send(ctx context.Context, target, content string) erro
 	}
 	target = resolved
 
-	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
-	defer cancel()
+	// Conversational text to anyone but the operator is paced and kept in
+	// order; a send to the operator's own chat goes out at once, since they are
+	// waiting on it.
+	paced := allowPacing && !w.isOperatorChat(target)
+	return w.deliver(ctx, target, content, paced)
+}
 
-	// Split long messages at WhatsApp's practical limit.
-	chunks := splitContent(content, 4096)
-	for _, chunk := range chunks {
+// deliver sends text to a resolved target. Every send to a chat goes through
+// the chat's turn so two overlapping ones never interleave; paced says whether
+// it also gets the pause, typing and splitting into parts.
+func (w *WhatsAppChannel) deliver(ctx context.Context, target, content string, paced bool) error {
+	w.mu.RLock()
+	pacer, stopped := w.pacer, w.ctx
+	w.mu.RUnlock()
+
+	send := func(ctx context.Context, text string) error {
+		if paced {
+			// Pacing is over once a part is due. Shutdown or a cancelled caller
+			// stops what has not started, never a send already begun, so a
+			// message is delivered whole or not at all.
+			ctx = context.WithoutCancel(ctx)
+		}
+		sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
+		defer cancel()
+		return w.sendChunks(sendCtx, target, text)
+	}
+	if pacer == nil {
+		return send(ctx, content)
+	}
+
+	// The daemon stopping ends a delivery in the middle of a pause like the
+	// caller's own cancellation does.
+	if stopped != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		defer context.AfterFunc(stopped, cancel)()
+	}
+	return pacer.Deliver(ctx, comms.Delivery{
+		Chat:   normalizeJID(target),
+		Target: target,
+		Text:   content,
+		Paced:  paced,
+		Typing: w,
+		Send:   send,
+	})
+}
+
+// sendChunks sends text, split at WhatsApp's practical limit.
+func (w *WhatsAppChannel) sendChunks(sendCtx context.Context, target, content string) error {
+	for _, chunk := range splitContent(content, 4096) {
 		out, err := w.runSend(sendCtx, "--to", target, "--text", chunk)
 		if err != nil {
 			w.log.Error("failed to send whatsapp message",
@@ -584,7 +675,7 @@ func (w *WhatsAppChannel) SendEmbed(ctx context.Context, target string, embed co
 		sb.WriteString("_")
 	}
 
-	return w.Send(ctx, target, sb.String())
+	return w.sendText(ctx, target, sb.String(), false)
 }
 
 // SendFile writes data to a temporary file and sends it via wacli --media flag.

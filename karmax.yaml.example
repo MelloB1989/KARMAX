@@ -87,6 +87,19 @@ comms:
       settings:
         wacli_path: "/path/to/wacli"          # Path to wacli binary
         target_chat: "YOUR_PHONE_NUMBER"       # Target WhatsApp number (e.g., "9198XXXXXXXX")
+  # Pacing: text KARMAX sends to anyone but you is delivered like a person on
+  # your team writing it — a short pause, "typing..." for a time that fits the
+  # text, a long reply as a few messages. Your own chat is never paced.
+  # Everything below is optional; the values shown are the defaults.
+  pacing:
+    enabled: true                  # false sends everything at once
+    cold_pause_seconds: 2          # wait before a message when they have not written lately
+    warm_pause_seconds: 0.8        # ...when they have, and between parts of a reply
+    warm_window_seconds: 60        # how recently counts as "lately"
+    typing_chars_per_second: 7     # typing speed shown
+    min_typing_seconds: 0.8        # typing is shown at least this long...
+    max_typing_seconds: 8          # ...and at most this long, however long the text
+    max_parts: 4                   # a longer reply is sent as this many messages; the rest goes in the last
 
 # Agent definitions
 agents:
