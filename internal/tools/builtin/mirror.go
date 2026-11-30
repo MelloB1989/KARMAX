@@ -14,6 +14,11 @@ type MirrorEvent struct {
 	Body       string
 	Source     string
 	ProposalID string
+	// Summary and Action are an approval's own text, whole, for whoever
+	// must judge it (the hard-floor classifier); Body is them joined for
+	// display.
+	Summary string
+	Action  string
 	// Floor names the hard-floor rule an approval falls under, when whoever
 	// raised it said so. Empty means unknown, not "not on the floor".
 	Floor string

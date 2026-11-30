@@ -164,13 +164,13 @@ func TestDeviceContactsNeverOverrideAndAreBounded(t *testing.T) {
 	if got := s.LookupContactName("12025550101"); got != "Ram" {
 		t.Fatalf("a device renamed an operator contact to %q", got)
 	}
-	got := s.LookupContactName("12025550102")
+	got := strings.TrimSuffix(s.LookupContactName("12025550102"), DeviceNameMarker)
 	if strings.ContainsAny(got, "\n\r ") || len([]rune(got)) > 80 || !strings.HasPrefix(got, "Mom SYSTEM") {
 		t.Fatalf("device name stored as %q", got)
 	}
 	// A device may rename a name a device gave; the operator overrides any.
 	_, _ = s.UpsertDeviceContacts([]Contact{{Phone: "12025550103", Name: "DHL courier"}})
-	if got := s.LookupContactName("12025550103"); got != "DHL courier" {
+	if got := s.LookupContactName("12025550103"); got != "DHL courier"+DeviceNameMarker {
 		t.Fatalf("device rename of its own name: %q", got)
 	}
 	_, _ = s.UpsertContacts([]Contact{{Phone: "12025550103", Name: "Courier (work)"}})
@@ -183,16 +183,30 @@ func TestDeviceContactsNeverOverrideAndAreBounded(t *testing.T) {
 func TestProposalFloorVerdict(t *testing.T) {
 	s := newTestStore(t)
 	_ = s.CreateProposal(StoredProposal{ID: "named", AgentID: "a", Title: "t", Status: "pending", Floor: "payments"})
+	_ = s.CreateProposal(StoredProposal{ID: "sneaky", AgentID: "a", Title: "t", Status: "pending", Floor: FloorOff})
 	_ = s.CreateProposal(StoredProposal{ID: "open", AgentID: "a", Title: "t", Status: "pending"})
 	_ = s.SetProposalFloor("named", FloorOff)
 	_ = s.SetProposalFloor("open", FloorOff)
 	n, _ := s.GetProposal("named")
+	sn, _ := s.GetProposal("sneaky")
 	o, _ := s.GetProposal("open")
-	if n.Floor != "payments" {
-		t.Fatalf("a named rule was overwritten: %q", n.Floor)
+	if n.Floor != "rule: payments" {
+		t.Fatalf("a named rule was overwritten or not marked as a rule: %q", n.Floor)
+	}
+	if sn.Floor == FloorOff {
+		t.Fatal("a raiser wrote the off verdict")
 	}
 	if o.Floor != FloorOff {
 		t.Fatalf("verdict not recorded: %q", o.Floor)
+	}
+	// Tighten only: off may become on, on never becomes off.
+	_ = s.SetProposalFloor("open", FloorClassified)
+	_ = s.SetProposalFloor("open", FloorOff)
+	if o, _ = s.GetProposal("open"); o.Floor != FloorClassified {
+		t.Fatalf("on was loosened to %q", o.Floor)
+	}
+	if err := s.SetProposalFloor("open", "anything"); err == nil {
+		t.Fatal("a non-verdict was accepted")
 	}
 }
 
@@ -268,5 +282,27 @@ func TestStaleDeviceActionsExpireAndPendingDrainsOldestFirst(t *testing.T) {
 	all, _ := s.ListDeviceActions("expired", 10)
 	if len(all) != 1 || all[0].ID != "a1" {
 		t.Fatalf("expired list = %+v", all)
+	}
+}
+
+// Spending or outliving a pairing forgets its secrets.
+func TestPairingSecretsAreForgotten(t *testing.T) {
+	s := newTestStore(t)
+	used, _ := s.CreatePairing("", time.Minute, false)
+	if _, err := s.RedeemPairing(used.ID, "p", "ios"); err != nil {
+		t.Fatal(err)
+	}
+	old, _ := s.CreatePairing("", time.Millisecond, false)
+	time.Sleep(5 * time.Millisecond)
+	if err := s.ForgetExpiredPairings(); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []Pairing{used, old} {
+		var n int
+		_ = s.queryRow(`SELECT COUNT(*) FROM device_pair_codes WHERE code_hash = ? OR (pair_id = ? AND secret_hash <> '')`,
+			PairCodeHash(p.Code), p.ID).Scan(&n)
+		if n != 0 {
+			t.Errorf("pairing %s still holds its code or secret hash", p.ID)
+		}
 	}
 }

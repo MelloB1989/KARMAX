@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -30,19 +31,41 @@ const proposalCols = `id, agent_id, COALESCE(kind,''), title, COALESCE(summary,'
 	`COALESCE(context,''), COALESCE(proposed_action,''), status, COALESCE(decision_note,''), ` +
 	`COALESCE(result,''), COALESCE(decided_by,''), COALESCE(floor,''), created_at, decided_at`
 
-// Proposal floor verdicts. "" means unknown — no one has classified it —
-// and a paired phone may approve only a proposal recorded as FloorOff.
+// Proposal floor values. "" means unknown — no one has classified it — and a
+// paired phone may approve only a proposal recorded as FloorOff. A rule a
+// raiser named is always stored as "rule: <text>" (CreateProposal), so no
+// raiser can write a verdict.
 const (
-	FloorOff        = "off"
-	FloorClassified = "on: classified as on the hard floor"
+	FloorOff        = "verdict:off"
+	FloorClassified = "verdict:on"
+	floorRulePrefix = "rule: "
 )
 
-// SetProposalFloor records whether a proposal is on the hard floor, without
-// overwriting a rule its raiser named.
-func (s *Store) SetProposalFloor(id, floor string) error {
-	_, err := s.exec(`UPDATE proposals SET floor = ? WHERE id = ? AND (floor = '' OR floor IS NULL OR floor = ? OR floor = ?)`,
-		floor, id, FloorOff, FloorClassified)
+// SetProposalFloor records the classifier's verdict. It only ever tightens:
+// unknown may become off or on, off may become on, and nothing becomes off
+// once it is on or a named rule.
+func (s *Store) SetProposalFloor(id, verdict string) error {
+	if verdict != FloorOff && verdict != FloorClassified {
+		return fmt.Errorf("not a floor verdict: %q", verdict)
+	}
+	if verdict == FloorOff {
+		_, err := s.exec(`UPDATE proposals SET floor = ? WHERE id = ? AND (floor = '' OR floor IS NULL)`, verdict, id)
+		return err
+	}
+	_, err := s.exec(`UPDATE proposals SET floor = ? WHERE id = ? AND (floor = '' OR floor IS NULL OR floor = ?)`, verdict, id, FloorOff)
 	return err
+}
+
+// floorRule is how a raiser's named rule is stored: never a verdict.
+func floorRule(named string) string {
+	named = SanitizeName(named, 200)
+	if named == "" {
+		return ""
+	}
+	if strings.HasPrefix(named, floorRulePrefix) {
+		return named
+	}
+	return floorRulePrefix + named
 }
 
 // HasSimilarProposal reports whether a near-identical proposal already exists:
@@ -63,6 +86,7 @@ func (s *Store) CreateProposal(p StoredProposal) error {
 	if p.Status == "" {
 		p.Status = "pending"
 	}
+	p.Floor = floorRule(p.Floor)
 	_, err := s.exec(
 		`INSERT INTO proposals (id, agent_id, kind, title, summary, context, proposed_action, status, floor)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,

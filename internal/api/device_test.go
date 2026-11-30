@@ -86,6 +86,8 @@ func do(t *testing.T, srv *Server, method, path, cred string, body any) (*httpte
 		b, _ = json.Marshal(body)
 	}
 	r := httptest.NewRequest(method, path, bytes.NewReader(b))
+	// A tailnet peer: private transport (the daemon's tailnet is stubbed).
+	r.RemoteAddr = "100.64.0.50:1234"
 	var key []byte
 	var nonce string
 	if id, k, ok := parseCred(cred); ok {
@@ -123,7 +125,7 @@ func pairVia(t *testing.T, srv *Server, link string) (id string, key []byte, res
 		return "", nil, nil, -1 // the phone stops here: this is not its daemon, or the pairing is spent
 	}
 	w, out := do(t, srv, "POST", "/api/device/pair", "", map[string]any{
-		"p": pid, "nonce": cn, "server_nonce": sn, "proof": pairPhoneProof(pairKey, pid, cn, sn), "platform": "ios",
+		"p": pid, "nonce": cn, "server_nonce": sn, "proof": pairPhoneProof(pairKey, pid, cn, sn, "", "ios"), "platform": "ios",
 	})
 	if w.Code != 200 {
 		return "", nil, out, w.Code
@@ -146,7 +148,8 @@ func unseal(t *testing.T, pairKey, pid, cn string, out map[string]any) string {
 		urls = append(urls, u.(string))
 	}
 	chat, _ := out["chat"].(bool)
-	if out["mac"] != hmacHex([]byte(pairKey), pairResultToSign(pid, cn, sn, id, sealed, urls, chat)) {
+	private, _ := out["private"].(bool)
+	if out["mac"] != hmacHex([]byte(pairKey), pairResultToSign(pid, cn, sn, id, sealed, urls, chat, private)) {
 		t.Fatal("the pairing answer's MAC does not verify")
 	}
 	pad := hmacBytes([]byte(pairKey), "karmax-pair|v2|K\n"+pid+"\n"+cn+"\n"+sn)
@@ -202,7 +205,7 @@ func TestPairingExpires(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(5 * time.Millisecond)
-	link := pairLink(p.ID, p.Secret, nil)
+	link := pairLink(p.ID, p.Secret, nil, true)
 	u, _ := url.Parse(link)
 	cn := testNonce()
 	_, ch := do(t, srv, "GET", "/api/device/pair/challenge?p="+p.ID+"&nonce="+cn, "", nil)
@@ -222,12 +225,12 @@ func TestPairingNeedsTheSecretAndAFreshServerNonce(t *testing.T) {
 	_, ch := do(t, srv, "GET", "/api/device/pair/challenge?p="+pid+"&nonce="+cn, "", nil)
 	sn := ch["server_nonce"].(string)
 	wrong := store.PairSecretHash("not the secret")
-	if w, _ := do(t, srv, "POST", "/api/device/pair", "", map[string]any{"p": pid, "nonce": cn, "server_nonce": sn, "proof": pairPhoneProof(wrong, pid, cn, sn)}); w.Code != http.StatusUnauthorized {
+	if w, _ := do(t, srv, "POST", "/api/device/pair", "", map[string]any{"p": pid, "nonce": cn, "server_nonce": sn, "proof": pairPhoneProof(wrong, pid, cn, sn, "", "")}); w.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong secret: %d", w.Code)
 	}
 	right := store.PairSecretHash(u.Query().Get("s"))
 	// The server nonce was spent by the failed attempt.
-	if w, _ := do(t, srv, "POST", "/api/device/pair", "", map[string]any{"p": pid, "nonce": cn, "server_nonce": sn, "proof": pairPhoneProof(right, pid, cn, sn)}); w.Code != http.StatusUnauthorized {
+	if w, _ := do(t, srv, "POST", "/api/device/pair", "", map[string]any{"p": pid, "nonce": cn, "server_nonce": sn, "proof": pairPhoneProof(right, pid, cn, sn, "", "")}); w.Code != http.StatusUnauthorized {
 		t.Fatalf("reused server nonce: %d", w.Code)
 	}
 }
@@ -255,35 +258,36 @@ func TestPairChallengeIsNoOracle(t *testing.T) {
 	// Throttled per client.
 	srv2 := newDeviceTestServer(t)
 	for i := 0; i < pairChallengeLimit; i++ {
-		doFrom(t, srv2, "192.0.2.66:1", "GET", "/api/device/pair/challenge?p=x&nonce="+cn, "", nil, nil)
+		doFrom(t, srv2, "100.64.0.66:1", "GET", "/api/device/pair/challenge?p=x&nonce="+cn, "", nil, nil)
 	}
-	if w, _ := doFrom(t, srv2, "192.0.2.66:1", "GET", "/api/device/pair/challenge?p=x&nonce="+cn, "", nil, nil); w.Code != http.StatusTooManyRequests {
+	if w, _ := doFrom(t, srv2, "100.64.0.66:1", "GET", "/api/device/pair/challenge?p=x&nonce="+cn, "", nil, nil); w.Code != http.StatusTooManyRequests {
 		t.Fatalf("challenge %d from one address: %d, want 429", pairChallengeLimit+1, w.Code)
 	}
-	if w, _ := doFrom(t, srv2, "192.0.2.67:1", "GET", "/api/device/pair/challenge?p=x&nonce="+cn, "", nil, nil); w.Code != 200 {
+	if w, _ := doFrom(t, srv2, "100.64.0.67:1", "GET", "/api/device/pair/challenge?p=x&nonce="+cn, "", nil, nil); w.Code != 200 {
 		t.Fatalf("another address: %d", w.Code)
 	}
 }
 
-// A typed code is accepted only over a protected channel.
-func TestTypedCodeOnlyOverAProtectedChannel(t *testing.T) {
+// A typed code is accepted only over https (tailscale serve) or on the
+// daemon's own machine.
+func TestTypedCodeOnlyOverHTTPSOrLocally(t *testing.T) {
 	srv := newDeviceTestServer(t)
 	mint := func() string {
 		_, out := do(t, srv, "POST", "/api/devices/pair", fullTok, nil)
 		return out["code"].(string)
 	}
-	code := mint()
-	body := map[string]any{"code": code, "nonce": testNonce()}
+	tsHTTPS := map[string]string{"X-Forwarded-For": "100.64.0.9", "X-Forwarded-Proto": "https", "Tailscale-User-Login": "op@example.com"}
 	for _, c := range []struct {
 		remote string
 		header map[string]string
 	}{
 		{"192.0.2.10:5000", nil}, // LAN
-		{"127.0.0.1:5000", map[string]string{"X-Forwarded-For": "192.0.2.10"}},                                           // proxied, not tailscale
-		{"127.0.0.1:5000", map[string]string{"Tailscale-User-Login": "op@example.com", "Tailscale-Funnel-Request": "1"}}, // funnel
-		{"100.64.0.9:5000", map[string]string{"X-Forwarded-For": "192.0.2.10"}},                                          // tailnet but proxied
+		{"100.64.0.9:5000", nil}, // tailnet over http: not provably Tailscale
+		{"127.0.0.1:5000", map[string]string{"X-Forwarded-For": "192.0.2.10"}},                                                                         // some other proxy
+		{"127.0.0.1:5000", map[string]string{"Tailscale-User-Login": "op@example.com"}},                                                                // serve over http
+		{"127.0.0.1:5000", map[string]string{"Tailscale-User-Login": "op@example.com", "X-Forwarded-Proto": "https", "Tailscale-Funnel-Request": "1"}}, // funnel
 	} {
-		if w, _ := doFrom(t, srv, c.remote, "POST", "/api/device/pair/code", "", body, c.header); w.Code != http.StatusForbidden {
+		if w, _ := doFrom(t, srv, c.remote, "POST", "/api/device/pair/code", "", map[string]any{"code": mint(), "nonce": testNonce()}, c.header); w.Code != http.StatusForbidden {
 			t.Errorf("typed code from %s %v: %d, want 403", c.remote, c.header, w.Code)
 		}
 	}
@@ -291,9 +295,8 @@ func TestTypedCodeOnlyOverAProtectedChannel(t *testing.T) {
 		remote string
 		header map[string]string
 	}{
-		{"100.64.0.9:5000", nil},
 		{"127.0.0.1:5000", nil},
-		{"127.0.0.1:5000", map[string]string{"X-Forwarded-For": "100.64.0.9", "Tailscale-User-Login": "op@example.com"}},
+		{"127.0.0.1:5000", tsHTTPS},
 	} {
 		w, out := doFrom(t, srv, c.remote, "POST", "/api/device/pair/code", "", map[string]any{"code": mint(), "nonce": testNonce()}, c.header)
 		if w.Code != 200 || out["sealed_key"] == nil {
@@ -314,34 +317,39 @@ func TestSignedRequests(t *testing.T) {
 		return w
 	}
 	body := []byte(`{"points":[{"lat":1,"lon":1}]}`)
-	r := httptest.NewRequest("POST", "/api/device/location", bytes.NewReader(body))
+	req := func(method, path string, b []byte) *http.Request {
+		r := httptest.NewRequest(method, path, bytes.NewReader(b))
+		r.RemoteAddr = "100.64.0.50:1"
+		return r
+	}
+	r := req("POST", "/api/device/location", body)
 	signRequest(r, id, key, body, time.Now())
 	hdr := r.Header.Clone()
 	if w := send(r); w.Code != 200 {
 		t.Fatalf("signed request: %d", w.Code)
 	}
 	// Replayed as is.
-	r2 := httptest.NewRequest("POST", "/api/device/location", bytes.NewReader(body))
+	r2 := req("POST", "/api/device/location", body)
 	r2.Header = hdr.Clone()
 	if w := send(r2); w.Code != http.StatusConflict {
 		t.Fatalf("replay: %d, want 409", w.Code)
 	}
 	// Altered body, same headers (fresh nonce so it is not merely a replay).
-	r3 := httptest.NewRequest("POST", "/api/device/location", bytes.NewReader([]byte(`{"points":[{"lat":89,"lon":1}]}`)))
+	r3 := req("POST", "/api/device/location", []byte(`{"points":[{"lat":89,"lon":1}]}`))
 	r3.Header = hdr.Clone()
 	r3.Header.Set(hdrNonce, testNonce())
 	if w := send(r3); w.Code != http.StatusUnauthorized || w.Header().Get(hdrSignature) != "" {
 		t.Fatalf("altered request: %d (signed=%v), want an unsigned 401", w.Code, w.Header().Get(hdrSignature) != "")
 	}
 	// Stale clock: a signed 409 with the daemon's time.
-	r4 := httptest.NewRequest("GET", "/api/device/me", nil)
+	r4 := req("GET", "/api/device/me", nil)
 	n4 := signRequest(r4, id, key, nil, time.Now().Add(-10*time.Minute))
 	w4 := send(r4)
 	if w4.Code != http.StatusConflict || !responseSigned(w4, key, n4) || !strings.Contains(w4.Body.String(), "server_time") {
 		t.Fatalf("stale clock: %d %s", w4.Code, w4.Body)
 	}
 	// Another device's key.
-	r5 := httptest.NewRequest("GET", "/api/device/me", nil)
+	r5 := req("GET", "/api/device/me", nil)
 	signRequest(r5, id, []byte("not the device key"), nil, time.Now())
 	if w := send(r5); w.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong key: %d", w.Code)
@@ -363,6 +371,7 @@ func TestSignedStream(t *testing.T) {
 	}
 	body := []byte(`{"message":"hi"}`)
 	r := httptest.NewRequest("POST", "/api/chat/stream", bytes.NewReader(body))
+	r.RemoteAddr = "100.64.0.50:1"
 	nonce := signRequest(r, id, key, body, time.Now())
 	w := httptest.NewRecorder()
 	srv.httpSrv.Handler.ServeHTTP(w, r)

@@ -84,10 +84,22 @@ func TestDeviceChatCanBeTurnedOff(t *testing.T) {
 	}
 }
 
+// pendingProposal makes a pending proposal; floor is a verdict the
+// classifier records (store.FloorOff / FloorClassified) or a rule a raiser
+// named.
 func pendingProposal(t *testing.T, srv *Server, id, title, action, floor string) {
 	t.Helper()
-	if err := srv.store.CreateProposal(store.StoredProposal{ID: id, AgentID: "a", Title: title, ProposedAction: action, Status: "pending", Floor: floor}); err != nil {
+	named := floor
+	if floor == store.FloorOff || floor == store.FloorClassified {
+		named = ""
+	}
+	if err := srv.store.CreateProposal(store.StoredProposal{ID: id, AgentID: "a", Title: title, ProposedAction: action, Status: "pending", Floor: named}); err != nil {
 		t.Fatal(err)
+	}
+	if named == "" && floor != "" {
+		if err := srv.store.SetProposalFloor(id, floor); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -315,16 +327,16 @@ func TestPairingLimiterUsesTheProxysForwardedAddress(t *testing.T) {
 	for i := 0; i < pairFailureLimit; i++ {
 		doFrom(t, srv, "127.0.0.1:1", "POST", "/api/device/pair/code", "",
 			map[string]any{"code": "WRONGCODE", "nonce": testNonce()},
-			map[string]string{"X-Forwarded-For": victim + ", 100.64.0.66", "Tailscale-User-Login": "attacker@example.com"})
+			map[string]string{"X-Forwarded-For": victim + ", 100.64.0.66", "Tailscale-User-Login": "attacker@example.com", "X-Forwarded-Proto": "https"})
 	}
 	if w, _ := doFrom(t, srv, "127.0.0.1:1", "POST", "/api/device/pair/code", "",
 		map[string]any{"code": out["code"], "nonce": testNonce()},
-		map[string]string{"X-Forwarded-For": victim, "Tailscale-User-Login": "op@example.com"}); w.Code != 200 {
+		map[string]string{"X-Forwarded-For": victim, "Tailscale-User-Login": "op@example.com", "X-Forwarded-Proto": "https"}); w.Code != 200 {
 		t.Fatalf("the victim's valid code: %d, want 200 (the attacker locked out the wrong address)", w.Code)
 	}
 	if w, _ := doFrom(t, srv, "127.0.0.1:1", "POST", "/api/device/pair/code", "",
 		map[string]any{"code": "WRONGCODE", "nonce": testNonce()},
-		map[string]string{"X-Forwarded-For": "100.64.0.66", "Tailscale-User-Login": "attacker@example.com"}); w.Code != http.StatusTooManyRequests {
+		map[string]string{"X-Forwarded-For": "100.64.0.66", "Tailscale-User-Login": "attacker@example.com", "X-Forwarded-Proto": "https"}); w.Code != http.StatusTooManyRequests {
 		t.Fatalf("the guessing address: %d, want 429", w.Code)
 	}
 }
@@ -358,8 +370,12 @@ func TestDeviceContactsAreMarkedAndBounded(t *testing.T) {
 	if got := srv.store.LookupContactName("12025550101"); got != "Ram" {
 		t.Fatalf("a phone renamed an operator contact to %q", got)
 	}
-	if got := srv.store.LookupContactName("12025550102"); strings.Contains(got, "\n") || len([]rune(got)) > 80 {
-		t.Fatalf("device name stored as %q", got)
+	got := srv.store.LookupContactName("12025550102")
+	if !strings.HasSuffix(got, store.DeviceNameMarker) {
+		t.Fatalf("a phone-supplied name is not marked: %q", got)
+	}
+	if name := strings.TrimSuffix(got, store.DeviceNameMarker); strings.Contains(name, "\n") || len([]rune(name)) > 80 {
+		t.Fatalf("device name stored as %q", name)
 	}
 }
 
@@ -374,5 +390,108 @@ func TestGlobalLatestComesFromThePrimaryPhone(t *testing.T) {
 	l, ok, _ := srv.store.LatestLocation(context.Background())
 	if !ok || l.Device != ownID {
 		t.Fatalf("global latest from %q, want the primary phone %q", l.Device, ownID)
+	}
+}
+
+// A request captured before a restart does not replay after it: the nonce
+// cache is gone, but anything stamped before the process started is refused
+// (signed 409 with the daemon's time, so the phone signs afresh).
+func TestCapturedRequestDoesNotReplayAfterRestart(t *testing.T) {
+	srv := newDeviceTestServer(t)
+	// One instance secret on disk, as a real restart has.
+	srv.cfg.Karmax.DataDir = t.TempDir()
+	_, cred, id := pair(t, srv)
+	_, key, _ := parseCred(cred)
+	body := []byte(`{"points":[{"lat":1,"lon":1}]}`)
+	captured := httptest.NewRequest("POST", "/api/device/location", bytes.NewReader(body))
+	captured.RemoteAddr = "100.64.0.50:1"
+	signRequest(captured, id, key, body, time.Now())
+	hdr := captured.Header.Clone()
+
+	// "Restart": a new server over the same store, started after the capture.
+	time.Sleep(1100 * time.Millisecond)
+	fresh := New("127.0.0.1:0", 0, fullTok, "", srv.agents, srv.store, nil, nil, srv.cfg, srv.log)
+	replay := httptest.NewRequest("POST", "/api/device/location", bytes.NewReader(body))
+	replay.RemoteAddr = "100.64.0.50:1"
+	replay.Header = hdr
+	w := httptest.NewRecorder()
+	fresh.httpSrv.Handler.ServeHTTP(w, replay)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "server_time") {
+		t.Fatalf("replay after restart: %d %s, want a signed 409", w.Code, w.Body)
+	}
+	if n, _ := srv.store.CountLocations(context.Background()); n != 0 {
+		t.Fatalf("the replayed request stored %d point(s)", n)
+	}
+}
+
+// With require_private_transport (the default), a paired phone is answered
+// only over the tailnet, https or locally; the operator can turn it off.
+func TestPrivateTransportIsRequiredByDefault(t *testing.T) {
+	srv := newDeviceTestServer(t)
+	_, cred, id := pair(t, srv)
+	_, key, _ := parseCred(cred)
+	send := func(remote string, hdr map[string]string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "/api/device/me", nil)
+		r.RemoteAddr = remote
+		for k, v := range hdr {
+			r.Header.Set(k, v)
+		}
+		signRequest(r, id, key, nil, time.Now())
+		w := httptest.NewRecorder()
+		srv.httpSrv.Handler.ServeHTTP(w, r)
+		return w
+	}
+	if w := send("192.0.2.10:1", nil); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "private") {
+		t.Fatalf("LAN http: %d %s, want a signed 403", w.Code, w.Body)
+	}
+	for _, c := range []struct {
+		remote string
+		hdr    map[string]string
+	}{
+		{"100.64.0.50:1", nil},
+		{"127.0.0.1:1", nil},
+		{"127.0.0.1:1", map[string]string{"X-Forwarded-Proto": "https", "Tailscale-User-Login": "op@example.com", "X-Forwarded-For": "100.64.0.50"}},
+	} {
+		if w := send(c.remote, c.hdr); w.Code != 200 {
+			t.Errorf("%s %v: %d, want 200", c.remote, c.hdr, w.Code)
+		}
+	}
+	// A 100.64/10 source when this machine is on no tailnet is just a LAN.
+	tailnetSelf = func(context.Context) tailnet { return tailnet{} }
+	srv.devices.tailnetAt = time.Time{}
+	if w := send("100.64.0.50:1", nil); w.Code != http.StatusForbidden {
+		t.Fatalf("100.64/10 with no tailnet here: %d, want 403", w.Code)
+	}
+	// LAN http only once the operator allows it; then LAN addresses are handed out too.
+	off := false
+	srv.cfg.API.Device.RequirePrivateTransport = &off
+	if w := send("192.0.2.10:1", nil); w.Code != 200 {
+		t.Fatalf("LAN http with the setting off: %d", w.Code)
+	}
+	// And QR pairing over LAN http is refused while it is on.
+	on := true
+	srv.cfg.API.Device.RequirePrivateTransport = &on
+	if w, _ := doFrom(t, srv, "192.0.2.10:1", "GET", "/api/device/pair/challenge?p=x&nonce="+testNonce(), "", nil, nil); w.Code != http.StatusForbidden {
+		t.Fatalf("pairing challenge over LAN http: %d, want 403", w.Code)
+	}
+}
+
+// A raiser cannot name its rule as a verdict, and a recorded "on" never
+// becomes "off".
+func TestFloorVerdictCannotBeForged(t *testing.T) {
+	srv := newDeviceTestServer(t)
+	_, cred, _ := pair(t, srv)
+	for _, named := range []string{"off", store.FloorOff, "verdict:off"} {
+		id := "p-" + named
+		_ = srv.store.CreateProposal(store.StoredProposal{ID: id, AgentID: "a", Title: "t", Status: "pending", Floor: named})
+		if w, _ := do(t, srv, "POST", "/api/proposals/"+id+"/decision", cred, map[string]any{"decision": "approve"}); w.Code != http.StatusForbidden {
+			t.Errorf("a raiser that named its rule %q got a phone approval: %d", named, w.Code)
+		}
+	}
+	_ = srv.store.CreateProposal(store.StoredProposal{ID: "p-on", AgentID: "a", Title: "t", Status: "pending"})
+	_ = srv.store.SetProposalFloor("p-on", store.FloorClassified)
+	_ = srv.store.SetProposalFloor("p-on", store.FloorOff)
+	if p, _ := srv.store.GetProposal("p-on"); p.Floor != store.FloorClassified {
+		t.Fatalf("a recorded on became %q", p.Floor)
 	}
 }

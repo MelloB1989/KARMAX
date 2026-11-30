@@ -57,6 +57,9 @@ type deviceState struct {
 
 	replay  replayGuard
 	pairing pairChallenges
+
+	tailnetOn bool
+	tailnetAt time.Time
 }
 
 func newDeviceState() *deviceState {
@@ -219,7 +222,10 @@ func (s *Server) verifySigned(w http.ResponseWriter, r *http.Request) (store.Dev
 	// signed, so the phone can tell it came from its daemon.
 	now := time.Now()
 	sec, err := strconv.ParseInt(ts, 10, 64)
-	if err != nil || now.Sub(time.Unix(sec, 0)).Abs() > signatureWindow {
+	// Stamped before this process started: possibly captured before a
+	// restart emptied the nonce cache. The signed 409 makes the phone sign
+	// afresh with the daemon's time.
+	if err != nil || now.Sub(time.Unix(sec, 0)).Abs() > signatureWindow || sec < s.startedAt.Unix() {
 		writeSigned(w, key, nonce, http.StatusConflict, map[string]any{"error": "clock skew", "server_time": now.Unix()})
 		return store.Device{}, nil, "", false
 	}
@@ -235,6 +241,13 @@ func (s *Server) verifySigned(w http.ResponseWriter, r *http.Request) (store.Dev
 	}
 	if !ok || d.RevokedAt != nil || s.devices.isRevoked(id) {
 		writeSigned(w, key, nonce, http.StatusUnauthorized, map[string]any{"error": "this device is not paired", "revoked": true})
+		return store.Device{}, nil, "", false
+	}
+	if s.deviceCfg().privateOnly && !s.privateTransport(r) {
+		writeSigned(w, key, nonce, http.StatusForbidden, map[string]any{
+			"error":   "this daemon answers paired phones only over the tailnet or https (api.device.require_private_transport)",
+			"private": true,
+		})
 		return store.Device{}, nil, "", false
 	}
 	if s.devices.shouldTouch(d.ID, now) {
@@ -325,6 +338,7 @@ type deviceSettings struct {
 	actionsPerSync    int
 	chat              bool
 	approveHardFloor  bool
+	privateOnly       bool
 }
 
 func (s *Server) deviceCfg() deviceSettings {
@@ -335,6 +349,7 @@ func (s *Server) deviceCfg() deviceSettings {
 		actionMaxAge:      24 * time.Hour,
 		actionsPerSync:    20,
 		chat:              true,
+		privateOnly:       true,
 	}
 	if s.cfg == nil {
 		return out
@@ -360,6 +375,9 @@ func (s *Server) deviceCfg() deviceSettings {
 		out.chat = *c.Chat
 	}
 	out.approveHardFloor = c.ApproveHardFloor
+	if c.RequirePrivateTransport != nil {
+		out.privateOnly = *c.RequirePrivateTransport
+	}
 	return out
 }
 
@@ -393,32 +411,67 @@ func isForwarded(r *http.Request) bool {
 	return false
 }
 
-// typedCodeChannelOK decides whether a typed pairing code may be accepted on
-// this request: only where nobody between the phone and the daemon can read
-// or answer it. That is the daemon's own host (loopback, not proxied), a
-// tailnet peer speaking to the daemon directly (WireGuard authenticates and
-// encrypts it), or `tailscale serve` relaying a tailnet peer over HTTPS
-// (loopback with the Tailscale identity headers, and not a Funnel request
-// from the internet). A LAN request is never one.
-func typedCodeChannelOK(r *http.Request) bool {
+// viaTailscaleHTTPS: a request `tailscale serve` relayed from a tailnet peer
+// over https — loopback, the proxy's https and identity headers, and not a
+// Funnel request from the internet. The phone checked the certificate.
+func viaTailscaleHTTPS(r *http.Request, ip net.IP) bool {
+	return ip.IsLoopback() && r.Header.Get("Tailscale-Funnel-Request") == "" &&
+		r.Header.Get("Tailscale-User-Login") != "" && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}
+
+func remoteIP(r *http.Request) net.IP {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return false
+		return nil
 	}
-	ip := net.ParseIP(host)
+	return net.ParseIP(host)
+}
+
+// typedCodeChannelOK decides whether a typed pairing code may be accepted:
+// a typed code carries no proof of who receives it, so only over https
+// (tailscale serve, where the phone checked the certificate) or on the
+// daemon's own machine (loopback, not proxied). Never over http, not even
+// to a tailnet address — the phone cannot tell that Tailscale is carrying
+// it. Do not put a plain-http proxy in front of the daemon on loopback: it
+// would look like the daemon's own machine.
+func typedCodeChannelOK(r *http.Request) bool {
+	ip := remoteIP(r)
 	if ip == nil {
 		return false
 	}
-	if ip.IsLoopback() {
-		if r.Header.Get("Tailscale-Funnel-Request") != "" {
-			return false
-		}
-		if !isForwarded(r) {
-			return true
-		}
-		return r.Header.Get("Tailscale-User-Login") != ""
+	return (ip.IsLoopback() && !isForwarded(r)) || viaTailscaleHTTPS(r, ip)
+}
+
+// privateTransport: a request nobody on the phone's network can read — the
+// daemon's own machine, https through tailscale serve, or a tailnet peer
+// reaching the daemon directly. A 100.64.0.0/10 source counts only when this
+// machine is itself on a tailnet (otherwise that range can be anyone's LAN).
+func (s *Server) privateTransport(r *http.Request) bool {
+	ip := remoteIP(r)
+	if ip == nil {
+		return false
 	}
-	return ip.To4() != nil && isTailnetIP(ip) && !isForwarded(r)
+	if (ip.IsLoopback() && !isForwarded(r)) || viaTailscaleHTTPS(r, ip) {
+		return true
+	}
+	return ip.To4() != nil && isTailnetIP(ip) && !isForwarded(r) && s.onTailnet()
+}
+
+// onTailnet reports whether this machine has a tailnet address, cached for
+// a minute (tailnetSelf may run the tailscale CLI).
+func (s *Server) onTailnet() bool {
+	s.devices.mu.Lock()
+	if time.Since(s.devices.tailnetAt) < time.Minute {
+		on := s.devices.tailnetOn
+		s.devices.mu.Unlock()
+		return on
+	}
+	s.devices.mu.Unlock()
+	on := len(tailnetSelf(context.Background()).IPs) > 0
+	s.devices.mu.Lock()
+	s.devices.tailnetOn, s.devices.tailnetAt = on, time.Now()
+	s.devices.mu.Unlock()
+	return on
 }
 
 // ---- Pairing ----
@@ -426,11 +479,16 @@ func typedCodeChannelOK(r *http.Request) bool {
 // pairLink is what the QR code holds: a link the phone's camera opens in the
 // app, carrying the pairing id, its secret and where to reach the daemon.
 // Opening it only fills in the pairing screen; the person confirms there.
-func pairLink(pairID, secret string, urls []string) string {
+func pairLink(pairID, secret string, urls []string, private bool) string {
 	q := url.Values{}
 	q.Set("p", pairID)
 	q.Set("s", secret)
 	q.Set("urls", strings.Join(urls, ","))
+	if private {
+		q.Set("t", "private")
+	} else {
+		q.Set("t", "any")
+	}
 	return "karmax://pair?" + q.Encode()
 }
 
@@ -456,7 +514,7 @@ func (s *Server) handleCreatePairCode(w http.ResponseWriter, r *http.Request) {
 		"pair_id":    p.ID,
 		"expires_at": p.Expires.UTC().Format(time.RFC3339),
 		"urls":       urls,
-		"link":       pairLink(p.ID, p.Secret, urls),
+		"link":       pairLink(p.ID, p.Secret, urls, s.deviceCfg().privateOnly),
 		"chat":       s.deviceCfg().chat,
 	})
 }
@@ -467,6 +525,9 @@ func (s *Server) handleCreatePairCode(w http.ResponseWriter, r *http.Request) {
 // challenge says neither whether nor how many pairings are live.
 func (s *Server) handlePairChallenge(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
+	if !s.pairTransportOK(w, r) {
+		return
+	}
 	if !s.devices.challengeAllowed(clientAddr(r), now) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too many pairing challenges from this address; wait a few minutes"})
 		return
@@ -489,10 +550,24 @@ func (s *Server) handlePairChallenge(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"service": "karmax", "server_nonce": sn, "proof": proof})
 }
 
+// pairTransportOK refuses QR pairing over plain LAN http while
+// api.device.require_private_transport is on.
+func (s *Server) pairTransportOK(w http.ResponseWriter, r *http.Request) bool {
+	if s.deviceCfg().privateOnly && !s.privateTransport(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "pair over the tailnet or https (api.device.require_private_transport)"})
+		return false
+	}
+	return true
+}
+
 // handleDevicePair completes a pairing from the QR link: the phone proves it
 // holds the secret, and gets its device key sealed under it.
 func (s *Server) handleDevicePair(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
+	if !s.pairTransportOK(w, r) {
+		return
+	}
+	_ = s.store.ForgetExpiredPairings()
 	client := clientAddr(r)
 	if s.devices.pairBlocked(client, now) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too many failed pairing attempts from this address; wait a few minutes"})
@@ -523,7 +598,7 @@ func (s *Server) handleDevicePair(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "store unavailable"})
 		return
 	}
-	want, _ := hex.DecodeString(pairPhoneProof(key, req.Pair, req.Nonce, req.ServerNonce))
+	want, _ := hex.DecodeString(pairPhoneProof(key, req.Pair, req.Nonce, req.ServerNonce, req.Name, req.Platform))
 	got, derr := hex.DecodeString(req.Proof)
 	if !ok || derr != nil || !hmac.Equal(got, want) {
 		fail()
@@ -548,7 +623,7 @@ func (s *Server) handleDevicePairCode(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	client := clientAddr(r)
 	if !typedCodeChannelOK(r) {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "a typed pairing code is accepted only over the tailnet, https (tailscale serve) or on the daemon's own machine; scan the QR code instead"})
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "a typed pairing code is accepted only over https (tailscale serve) or on the daemon's own machine; scan the QR code instead"})
 		return
 	}
 	if s.devices.pairBlocked(client, now) {
@@ -587,13 +662,14 @@ func (s *Server) answerPaired(w http.ResponseWriter, r *http.Request, d store.De
 		return
 	}
 	urls := s.deviceURLs(r.Context())
-	chat := s.deviceCfg().chat
-	sealed, mac := sealDeviceKey(pairKey, pairID, clientNonce, serverNonce, devKey, d.ID, urls, chat)
+	chat, private := s.deviceCfg().chat, s.deviceCfg().privateOnly
+	sealed, mac := sealDeviceKey(pairKey, pairID, clientNonce, serverNonce, devKey, d.ID, urls, chat, private)
 	s.log.Info("device paired", zap.String("device", d.ID), zap.String("name", d.Name), zap.Bool("primary", d.Primary))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"device":       deviceJSON(d),
 		"urls":         urls,
 		"chat":         chat,
+		"private":      private,
 		"server_nonce": serverNonce,
 		"sealed_key":   sealed,
 		"mac":          mac,
@@ -671,7 +747,7 @@ func (s *Server) handlePrimaryDevice(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeviceMe(w http.ResponseWriter, r *http.Request) {
-	out := map[string]any{"urls": s.deviceURLs(r.Context()), "chat": s.deviceCfg().chat}
+	out := map[string]any{"urls": s.deviceURLs(r.Context()), "chat": s.deviceCfg().chat, "private": s.deviceCfg().privateOnly}
 	if d, ok := deviceFromContext(r.Context()); ok {
 		out["device"] = deviceJSON(d)
 	}
@@ -708,9 +784,12 @@ func (s *Server) deviceURLs(ctx context.Context) []string {
 	if ts.DNSName != "" {
 		add(fmt.Sprintf("http://%s:%d", ts.DNSName, s.port))
 	}
-	for _, ip := range localIPv4s() {
-		if parsed := net.ParseIP(ip); parsed != nil && parsed.IsPrivate() {
-			add(fmt.Sprintf("http://%s:%d", ip, s.port))
+	// Plain LAN http only when the operator allowed it.
+	if !s.deviceCfg().privateOnly {
+		for _, ip := range localIPv4s() {
+			if parsed := net.ParseIP(ip); parsed != nil && parsed.IsPrivate() {
+				add(fmt.Sprintf("http://%s:%d", ip, s.port))
+			}
 		}
 	}
 	return out

@@ -69,6 +69,10 @@ type Server struct {
 	// identity is the instance secret paired phones check the daemon by —
 	// see identity.go.
 	identity instanceIdentity
+	// startedAt: a signed request stamped before this is refused, so one
+	// captured before a restart cannot be replayed after it (the nonce
+	// cache is memory only).
+	startedAt time.Time
 }
 
 // ChatTurnOptions is one turn's own request to override the chat kind's
@@ -188,7 +192,7 @@ func (s *Server) SetChatTurn(fn func(ctx context.Context, conversationID, messag
 // API without also being able to drive every connector.
 func New(addr string, port int, token string, browserToken string, agents *agent.Registry, s *store.Store, sched *scheduler.Scheduler, mem *memory.ManagerFactory, cfg *config.KarmaxConfig, log *zap.Logger) *Server {
 	srv := &Server{addr: addr, port: port, token: strings.TrimSpace(token), browserToken: strings.TrimSpace(browserToken), agents: agents, store: s, scheduler: sched, mem: mem, cfg: cfg, log: log,
-		registryCache: loopregistry.NewIndexCache(5 * time.Minute), devices: newDeviceState()}
+		registryCache: loopregistry.NewIndexCache(5 * time.Minute), devices: newDeviceState(), startedAt: time.Now()}
 
 	// Routes wrapped in appAuth (and chatAuth) are the ones a paired phone's
 	// device token may use (see device.go); auth alone refuses that token.

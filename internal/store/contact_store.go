@@ -14,6 +14,10 @@ const (
 	ContactFromDevice   = "device"
 )
 
+// DeviceNameMarker follows a contact name a paired phone supplied, wherever
+// LookupContactName hands it out.
+const DeviceNameMarker = " (name from the phone's contacts)"
+
 // maxContactName bounds a contact name: one line, no control characters.
 const maxContactName = 80
 
@@ -92,11 +96,16 @@ func (s *Store) LookupContactName(phone string) string {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	var name string
-	_ = s.queryRow(`SELECT name FROM contacts WHERE phone = ? LIMIT 1`, phone).Scan(&name)
+	var name, source string
+	_ = s.queryRow(`SELECT name, source FROM contacts WHERE phone = ? LIMIT 1`, phone).Scan(&name, &source)
 	if name == "" && len(phone) >= 10 {
 		suffix := phone[len(phone)-10:]
-		_ = s.queryRow(`SELECT name FROM contacts WHERE phone LIKE ? LIMIT 1`, "%"+suffix).Scan(&name)
+		_ = s.queryRow(`SELECT name, source FROM contacts WHERE phone LIKE ? LIMIT 1`, "%"+suffix).Scan(&name, &source)
+	}
+	if name != "" && source == ContactFromDevice {
+		// Whoever sees this name — the agent, a WhatsApp sender line — sees
+		// that a paired phone supplied it, not KARMAX's own knowledge.
+		name += DeviceNameMarker
 	}
 	return name
 }

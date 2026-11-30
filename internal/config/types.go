@@ -264,6 +264,12 @@ type DeviceAPIConfig struct {
 	// floor (payments, deletions, sharing secrets). Default false: those are
 	// approved with the full token or on WhatsApp, not from a phone alone.
 	ApproveHardFloor bool `yaml:"approve_hard_floor"`
+	// RequirePrivateTransport (default true): a paired phone is answered only
+	// over the tailnet, https (tailscale serve) or on the daemon's own
+	// machine — never over plain LAN http, where anyone on the network can
+	// read chats, approvals and location. Pairing too. Set false to allow
+	// LAN http.
+	RequirePrivateTransport *bool `yaml:"require_private_transport"`
 }
 
 type WebhookRouteConfig struct {

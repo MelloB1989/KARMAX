@@ -86,6 +86,9 @@ func PairSecretHash(secret string) string { return hashSecret(secret) }
 // CreatePairing mints a pairing valid for ttl. primary marks the device it
 // pairs as the operator's own phone.
 func (s *Store) CreatePairing(name string, ttl time.Duration, primary bool) (Pairing, error) {
+	if err := s.ForgetExpiredPairings(); err != nil {
+		return Pairing{}, err
+	}
 	code := make([]byte, PairCodeLength)
 	for i := range code {
 		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(pairCodeAlphabet))))
@@ -114,6 +117,33 @@ func (s *Store) CreatePairing(name string, ttl time.Duration, primary bool) (Pai
 		PairCodeHash(p.Code), name, time.Now(), p.Expires, p.ID, PairSecretHash(p.Secret), boolInt(primary),
 	)
 	return p, err
+}
+
+// ForgetExpiredPairings drops the secrets of pairings that expired unused,
+// for the same reason redeem drops a spent pairing's. The row stays (its
+// code_hash, a key, becomes a random placeholder).
+func (s *Store) ForgetExpiredPairings() error {
+	rows, err := s.query(`SELECT code_hash FROM device_pair_codes WHERE expires_at <= ? AND secret_hash <> ''`, time.Now())
+	if err != nil {
+		return err
+	}
+	var stale []string
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			rows.Close()
+			return err
+		}
+		stale = append(stale, h)
+	}
+	rows.Close()
+	for _, h := range stale {
+		if _, err := s.exec(`UPDATE device_pair_codes SET code_hash = ?, secret_hash = '' WHERE code_hash = ?`,
+			"expired:"+uuid.NewString(), h); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // LivePairingSecretHash is the stored secret hash of an unused, unexpired
@@ -177,9 +207,13 @@ func (s *Store) redeem(where, key, name, platform string) (Device, error) {
 	if d.Name == "" {
 		d.Name = "phone"
 	}
+	// Spending a pairing also forgets its secrets: the code's and the QR
+	// secret's hashes are what the sealed device key could be recovered
+	// with, so a copy of the database taken later holds neither.
 	res, err := s.exec(
-		`UPDATE device_pair_codes SET used_at = ?, device_id = ? WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?`,
-		now, d.ID, codeHash, now,
+		`UPDATE device_pair_codes SET used_at = ?, device_id = ?, code_hash = ?, secret_hash = ''
+		 WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?`,
+		now, d.ID, "spent:"+uuid.NewString(), codeHash, now,
 	)
 	if err != nil {
 		return Device{}, err

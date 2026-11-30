@@ -25,31 +25,41 @@ import (
 //
 //   - every request it makes is signed: HMAC(key, method, path and query,
 //     timestamp, a fresh nonce, SHA-256 of the body). The daemon checks the
-//     signature, refuses a timestamp more than two minutes off, and refuses a
-//     nonce it has already seen in that window. So a request read off the
-//     wire cannot be replayed, altered or turned into a different one, and
-//     there is no token to steal.
+//     signature and refuses a timestamp more than two minutes off, one from
+//     before this process started, or a nonce it has seen in the window. So
+//     a request read off the wire cannot be altered or turned into another,
+//     and cannot be replayed — within a run (the nonce cache) or after a
+//     restart (the start time). The one gap: two daemon processes serving
+//     the same store at once do not share a nonce cache.
 //   - every response to a signed request is signed with the same key over the
 //     request's nonce, the status and the body. The phone believes nothing —
 //     a urls list, a 401 meaning "you were revoked" — that does not verify.
 //
+// The device key never crosses the wire after pairing. Only the phone (its
+// keychain) and the daemon (the instance secret in the data directory) can
+// make these signatures: whoever copies that file, or the phone's keychain,
+// can speak as either side.
+//
 // Pairing: the QR link carries a pairing id and a 256-bit pairing secret.
 // The phone sends a nonce, the daemon answers with a fresh server nonce and
 // a proof keyed by the secret's hash; the phone checks it, proves the secret
-// back, and receives its device key encrypted and authenticated under a key
-// derived from the secret and both nonces. Nothing that crosses the wire
-// lets anyone pair, or learn the device key — there is no oracle for the
-// secret (it is 256 bits) and none for the short typed code, which the
-// daemon accepts only over a channel that is already protected
-// (typedCodeChannelOK).
+// back (with the name and platform it pairs under), and receives its device
+// key sealed and authenticated under the secret and both nonces. There is
+// no oracle for the secret or for the typed code, which the daemon accepts
+// only over https or on its own machine (typedCodeChannelOK). The secret's
+// and code's hashes are erased when the pairing is spent or expires. Not
+// forward-secret: whoever holds the QR secret and recorded the pairing
+// exchange can recover the device key, which is why the QR is shown only to
+// the phone and, by default, pairing happens only over the tailnet or https.
 //
-// What someone on the same network can still do, on plain http: read what
-// the phone and the daemon say to each other (chat text, location, contact
-// names travel in the clear), and drop or delay it. They cannot impersonate
-// either side, replay or alter a request, pair a phone of their own, or make
-// the phone unpair. On the tailnet (WireGuard) or over https they cannot read
-// it either.
-//
+// Transport (api.device.require_private_transport, on by default): the
+// daemon answers a paired phone, and pairs one, only over the tailnet, https
+// or its own machine, so on the phone's network there is nothing to read.
+// With it off, plain LAN http is allowed: then someone on that network can
+// read what the phone and the daemon say (chat, approvals, location, contact
+// names) and drop or delay it, but still not pair, forge, alter, replay or
+// make the phone unpair.
+
 // HMAC rather than signatures because the phone has no signature library
 // and this branch could not add one; app/src/lib/hmac.ts implements it and is
 // checked against the vectors in identity_test.go.
@@ -304,26 +314,28 @@ func pairServerProof(pairKey, pairID, clientNonce, serverNonce string) string {
 	return hmacHex([]byte(pairKey), "karmax-pair|v2|S\n"+pairID+"\n"+clientNonce+"\n"+serverNonce)
 }
 
-func pairPhoneProof(pairKey, pairID, clientNonce, serverNonce string) string {
-	return hmacHex([]byte(pairKey), "karmax-pair|v2|P\n"+pairID+"\n"+clientNonce+"\n"+serverNonce)
+// pairPhoneProof covers the name and platform the phone pairs under, so
+// nobody relaying the pairing can rename the device.
+func pairPhoneProof(pairKey, pairID, clientNonce, serverNonce, name, platform string) string {
+	return hmacHex([]byte(pairKey), "karmax-pair|v2|P\n"+pairID+"\n"+clientNonce+"\n"+serverNonce+"\n"+name+"\n"+platform)
 }
 
 // sealDeviceKey encrypts the 32-byte device key under a pad derived from the
 // pairing key and both nonces, and authenticates what the phone is told.
-func sealDeviceKey(pairKey, pairID, clientNonce, serverNonce string, deviceKey []byte, deviceID string, urls []string, chat bool) (sealed, mac string) {
+func sealDeviceKey(pairKey, pairID, clientNonce, serverNonce string, deviceKey []byte, deviceID string, urls []string, chat, private bool) (sealed, mac string) {
 	pad := hmacBytes([]byte(pairKey), "karmax-pair|v2|K\n"+pairID+"\n"+clientNonce+"\n"+serverNonce)
 	out := make([]byte, len(deviceKey))
 	for i := range deviceKey {
 		out[i] = deviceKey[i] ^ pad[i]
 	}
 	sealed = hex.EncodeToString(out)
-	mac = hmacHex([]byte(pairKey), pairResultToSign(pairID, clientNonce, serverNonce, deviceID, sealed, urls, chat))
+	mac = hmacHex([]byte(pairKey), pairResultToSign(pairID, clientNonce, serverNonce, deviceID, sealed, urls, chat, private))
 	return sealed, mac
 }
 
-func pairResultToSign(pairID, clientNonce, serverNonce, deviceID, sealed string, urls []string, chat bool) string {
+func pairResultToSign(pairID, clientNonce, serverNonce, deviceID, sealed string, urls []string, chat, private bool) string {
 	return "karmax-pair|v2|R\n" + pairID + "\n" + clientNonce + "\n" + serverNonce + "\n" + deviceID + "\n" + sealed +
-		"\n" + strings.Join(urls, ",") + "\n" + strconv.FormatBool(chat)
+		"\n" + strings.Join(urls, ",") + "\n" + strconv.FormatBool(chat) + "\n" + strconv.FormatBool(private)
 }
 
 // pairChallenges are server nonces handed out for a pairing, single use.
