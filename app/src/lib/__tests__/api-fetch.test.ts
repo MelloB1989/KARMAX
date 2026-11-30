@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import { ApiError, ResponseUnverified, apiFetch, setNonceSourceForTests, streamChat } from '../api';
-import { encodeCred, lineSignature, requestToSign, responseSignature } from '../signing';
+import { encodeCred, endSignature, lineSignature, requestToSign, responseSignature } from '../signing';
 import { fromHex, hmacSha256, toHex, utf8 } from '../hmac';
 
 const KEY = '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f';
@@ -124,7 +124,8 @@ describe('streamChat', () => {
         const body =
           `${lines[0]}\n${JSON.stringify({ kind: 'sig', seq: 0, sig: lineSignature(KEY, nonce, 0, lines[0]) })}\n` +
           '{"kind":"message","text":"injected"}\n' +
-          `${lines[1]}\n${JSON.stringify({ kind: 'sig', seq: 1, sig: lineSignature(KEY, nonce, 1, lines[1]) })}\n`;
+          `${lines[1]}\n${JSON.stringify({ kind: 'sig', seq: 1, sig: lineSignature(KEY, nonce, 1, lines[1]) })}\n` +
+          `${JSON.stringify({ kind: 'end', count: 2, sig: endSignature(KEY, nonce, 2) })}\n`;
         return new Response(body, { status: 200, headers: { 'X-Karmax-Signature': 'lines', 'X-Karmax-Nonce': nonce } });
       },
       async () => {

@@ -82,16 +82,28 @@ moves that.
   https address (`tailscale serve`, below). A typed code is accepted only
   over https or on the daemon's own machine: it carries no proof of who
   receives it, so only a certificate can say. Over http — even to a tailnet
-  address — scan the QR code instead.
+  address — scan the QR code instead. The daemon decides "its own machine"
+  by a loopback connection that carries no forwarding headers, so any proxy
+  on the same machine that forwards to it without adding X-Forwarded-For
+  (or Tailscale's headers) is taken for the machine itself: run no such
+  proxy in front of the daemon.
 
 A link does nothing while the phone is already paired.
 
 After pairing the phone holds a device key, not a token: it signs every
 request (method, path, body, time, a fresh nonce) and believes only answers
-the daemon signed (`internal/api/identity.go`). The daemon refuses a request
-whose nonce it has seen in the last two minutes, or that was stamped before
-the daemon last started, so a captured request cannot be replayed — the one
-gap is two daemon processes serving the same database at once.
+the daemon signed (`internal/api/identity.go`). A captured request cannot be
+replayed: within a run the daemon remembers every nonce for the two-minute
+window, and it records in the database, per phone, the latest timestamp it
+has accepted, refusing after a restart anything stamped at or before what an
+earlier run accepted (and anything stamped before it started). A phone whose
+clock is off is told the daemon's time in a signed answer and signs again.
+The one gap left is two daemon processes serving the same database at once.
+
+The streaming chat route is signed line by line and its end is signed with
+the line count; the app's `streamChat` checks both. No screen uses
+`streamChat` yet — the chat screen uses `/api/chat`, whose whole answer is
+signed.
 
 By default (`api.device.require_private_transport: true`) the daemon answers
 a paired phone, and pairs one, only over the tailnet, https or on its own
@@ -170,6 +182,31 @@ api:
 
 Then reconnect: the app refreshes its address list from the daemon each time
 it connects (after the daemon proves itself).
+
+**Check the https path once** (nobody has run it through a real `tailscale
+serve` yet; it depends on the headers that proxy adds). On a machine in the
+tailnet, logged in as a person (Tailscale sets no user headers for a tagged
+device), with the daemon running and `tailscale serve --bg 9091` set up:
+
+```bash
+H=https://<machine>.<tailnet>.ts.net
+N=$(openssl rand -hex 32)
+# 1. Through serve, over https: the channel is accepted, the code is not.
+curl -sS -o /dev/stderr -w '%{http_code}\n' -X POST "$H/api/device/pair/code" \
+  -H 'Content-Type: application/json' -d "{\"code\":\"WRONGCODE\",\"nonce\":\"$N\"}"
+# 2. The same over plain http to the tailnet address: refused.
+curl -sS -o /dev/stderr -w '%{http_code}\n' -X POST "http://<tailnet-ip>:9091/api/device/pair/code" \
+  -H 'Content-Type: application/json' -d "{\"code\":\"WRONGCODE\",\"nonce\":\"$N\"}"
+```
+
+A pass: the first prints `{"error":"pairing code is invalid, used or
+expired"}` and `401`; the second prints the "accepted only over https" error
+and `403`. If the first also says 403, `tailscale serve` is not passing
+`X-Forwarded-Proto: https` and `Tailscale-User-Login` through: typed codes
+and the https transport will not work, and the phone should be paired by QR
+over the tailnet address instead. (Each wrong code counts toward that
+address's ten-failures-in-ten-minutes pairing limit.) A paired phone that
+connects through it shows "https — encrypted" in config.
 
 Behind `tailscale serve` every request reaches the daemon from 127.0.0.1. The
 daemon treats a request carrying proxy headers (X-Forwarded-For, Tailscale-*)

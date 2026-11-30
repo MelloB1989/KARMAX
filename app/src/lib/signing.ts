@@ -134,26 +134,43 @@ export function unsealPairing(pairKey: string, pairId: string, nonce: string, a:
   return { id: a.device.id, key: toHex(key) };
 }
 
-// verifySignedStream reads a line-signed stream (the daemon signs each line of
-// a stream answer and follows it with {"kind":"sig","seq":n,"sig":…}). It
-// returns the lines that verified, in order, and stops at the first line
-// that is unsigned, out of order or forged: whatever follows is not the
-// daemon's. complete is true when every line verified.
+export function endSignature(keyHex: string, nonce: string, count: number): string {
+  return hmacHex(keyHex, `karmax-end|v1\n${nonce}\n${count}`);
+}
+
+// verifySignedStream reads a line-signed stream: the daemon follows each line
+// with {"kind":"sig","seq":n,"sig":…} and closes the stream with
+// {"kind":"end","count":n,"sig":…}. It returns the lines that verified, in
+// order, and stops at the first line that is unsigned, out of order or
+// forged: whatever follows is not the daemon's. complete is true only when
+// the signed end arrives with the right count, so a stream cut short —
+// even at a line boundary — is reported as such.
 export function verifySignedStream(keyHex: string, nonce: string, text: string): { lines: string[]; complete: boolean } {
   const raw = text.split('\n').filter((l) => l.length > 0);
   const out: string[] = [];
-  let seq = 0;
-  for (let i = 0; i < raw.length; i += 2) {
-    const line = raw[i];
-    const sigLine = raw[i + 1];
-    if (sigLine === undefined) return { lines: out, complete: false };
-    let sig: { kind?: unknown; seq?: unknown; sig?: unknown };
+  const parse = (l: string): { kind?: unknown; seq?: unknown; count?: unknown; sig?: unknown } | null => {
     try {
-      sig = JSON.parse(sigLine) as typeof sig;
+      return JSON.parse(l) as { kind?: unknown; seq?: unknown; count?: unknown; sig?: unknown };
     } catch {
-      return { lines: out, complete: false };
+      return null;
     }
+  };
+  let seq = 0;
+  let i = 0;
+  while (i < raw.length) {
+    const head = parse(raw[i]);
+    if (head?.kind === 'end') {
+      const ok =
+        i === raw.length - 1 &&
+        head.count === seq &&
+        typeof head.sig === 'string' &&
+        equalHex(head.sig.toLowerCase(), endSignature(keyHex, nonce, seq));
+      return { lines: out, complete: ok };
+    }
+    const line = raw[i];
+    const sig = raw[i + 1] === undefined ? null : parse(raw[i + 1]);
     if (
+      !sig ||
       sig.kind !== 'sig' ||
       sig.seq !== seq ||
       typeof sig.sig !== 'string' ||
@@ -163,6 +180,7 @@ export function verifySignedStream(keyHex: string, nonce: string, text: string):
     }
     out.push(line);
     seq++;
+    i += 2;
   }
-  return { lines: out, complete: true };
+  return { lines: out, complete: false }; // no signed end: cut short
 }

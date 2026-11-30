@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   decodeCred,
   encodeCred,
+  endSignature,
   lineSignature,
   pairKeyFromCode,
   pairKeyFromSecret,
@@ -36,6 +37,7 @@ const V = {
   sealed: 'f1c7be966c844f13d81796dc80804ab64c645d3e97709db3ccddd38ffc8e704a',
   mac: '45053eda5fde91fd36c1cc0cd50db49060727d0e10946d55877b7c329ef50516',
   codeKey: 'a79f6c78bd6996b2f806d2e9ba7ad557a75d6daf28c1988d758cfa13c85e8a68',
+  end: '0fee130a08c47eb23b4b6dd43a33dff655071cf5ce7da1287eeec52020d515cf',
 };
 
 describe('matches the daemon', () => {
@@ -44,6 +46,7 @@ describe('matches the daemon', () => {
     expect(req).toBe(V.request);
     expect(responseSignature(KEY, NONCE, 200, '{"ok":true}')).toBe(V.response);
     expect(lineSignature(KEY, NONCE, 3, '{"kind":"message","text":"hi"}')).toBe(V.line);
+    expect(endSignature(KEY, NONCE, 2)).toBe(V.end);
   });
   test('pairing proofs and keys', () => {
     expect(pairKeyFromSecret(SECRET)).toBe(V.pairKey);
@@ -98,18 +101,27 @@ describe('requests', () => {
 
 describe('verifySignedStream', () => {
   const lines = ['{"kind":"conversation","id":"c"}', '{"kind":"message","text":"hi"}', '{"kind":"done"}'];
-  const signed = (ls: string[]) =>
-    ls.map((l, i) => `${l}\n${JSON.stringify({ kind: 'sig', seq: i, sig: lineSignature(KEY, NONCE, i, l) })}`).join('\n') + '\n';
-  test('accepts a fully signed stream', () => {
-    expect(verifySignedStream(KEY, NONCE, signed(lines))).toEqual({ lines, complete: true });
+  const body = (ls: string[], end = true) =>
+    ls.map((l, i) => `${l}\n${JSON.stringify({ kind: 'sig', seq: i, sig: lineSignature(KEY, NONCE, i, l) })}`).join('\n') +
+    '\n' +
+    (end ? `${JSON.stringify({ kind: 'end', count: ls.length, sig: endSignature(KEY, NONCE, ls.length) })}\n` : '');
+  test('accepts a fully signed stream with its signed end', () => {
+    expect(verifySignedStream(KEY, NONCE, body(lines))).toEqual({ lines, complete: true });
+  });
+  test('a stream cut at a line boundary is not complete', () => {
+    expect(verifySignedStream(KEY, NONCE, body(lines.slice(0, 2), false))).toEqual({ lines: lines.slice(0, 2), complete: false });
+    // A forged end that claims the short count does not verify with a wrong count or key.
+    const cut = body(lines.slice(0, 2), false) + `${JSON.stringify({ kind: 'end', count: 3, sig: endSignature(KEY, NONCE, 3) })}\n`;
+    expect(verifySignedStream(KEY, NONCE, cut).complete).toBe(false);
   });
   test('stops at an injected, reordered or unsigned line', () => {
-    const good = signed(lines).split('\n');
+    const good = body(lines).split('\n');
     const injected = [...good.slice(0, 2), '{"kind":"message","text":"forged"}', ...good.slice(2)].join('\n');
     expect(verifySignedStream(KEY, NONCE, injected)).toEqual({ lines: [lines[0]], complete: false });
     const swapped = [good[2], good[3], good[0], good[1]].join('\n');
     expect(verifySignedStream(KEY, NONCE, swapped).lines).toHaveLength(0);
-    expect(verifySignedStream(KEY, NONCE, `${lines[0]}\n`).complete).toBe(false);
-    expect(verifySignedStream(KEY, 'f'.repeat(64), signed(lines)).lines).toHaveLength(0);
+    expect(verifySignedStream(KEY, 'f'.repeat(64), body(lines)).lines).toHaveLength(0);
+    // Lines after the end are not the daemon's.
+    expect(verifySignedStream(KEY, NONCE, body(lines) + '{"kind":"message","text":"after"}\n').complete).toBe(false);
   });
 });
