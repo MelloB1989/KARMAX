@@ -52,6 +52,20 @@ type Config struct {
 	// item that happened hours before it reached KARMAX — a source catching up
 	// after a restart or on first sight — is context, not news. Default 2h.
 	UrgentMaxAge time.Duration `yaml:"urgent_max_age"`
+	// Timezone is the operator's, as an IANA name ("Asia/Kolkata"), for quiet
+	// hours and digests. Unset means the daemon's own.
+	Timezone string `yaml:"timezone"`
+	// Quiet is when only a critical item pages the operator; what is urgent
+	// waits for the end. Unset means 00:30-08:30; `off` means none.
+	Quiet *QuietHours `yaml:"quiet"`
+	// Digest is when held routine items are delivered, as one message each.
+	// Unset means 08:30 and 19:00; [] or `off` means none.
+	Digest DigestTimes `yaml:"digest"`
+	// HealthGrace is how long a component may be down before the operator is
+	// paged about it. Default 15m.
+	HealthGrace time.Duration `yaml:"health_grace"`
+	// Learn is how the operator's reactions to pages are read.
+	Learn LearnConfig `yaml:"learn"`
 }
 
 // DefaultHardFloor is what KARMAX never does without asking, whatever the
@@ -78,6 +92,7 @@ type Policy struct {
 	whatsapp  map[Class]bool
 	threshold float64
 	maxAge    time.Duration
+	sched     schedule
 }
 
 // New resolves a config against the defaults.
@@ -86,6 +101,7 @@ func New(cfg Config) Policy {
 		actFirst:  !strings.EqualFold(strings.TrimSpace(cfg.Autonomy), "ask"),
 		threshold: cfg.UrgencyThreshold,
 		whatsapp:  map[Class]bool{},
+		sched:     newSchedule(cfg),
 	}
 	if p.threshold <= 0 || p.threshold > 1 {
 		p.threshold = DefaultUrgencyThreshold

@@ -1,0 +1,294 @@
+package attention
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/policy"
+	"github.com/MelloB1989/karmax/internal/store"
+	"go.uber.org/zap"
+)
+
+// Engine routes what is bound for the operator by its level, holds what
+// waits, delivers digests, and learns from the operator's reactions. Its state
+// is in the store, so a restart loses nothing and sends nothing twice. Safe
+// for concurrent use. A nil Engine is not usable; callers keep their old path
+// without one.
+type Engine struct {
+	store  *store.Store
+	policy policy.Policy
+	send   func(text string) error
+	log    *zap.Logger
+
+	mu  sync.Mutex // serialises sweeps and health transitions
+	now func() time.Time
+}
+
+// New builds an engine. send delivers a message to the operator; nil keeps
+// everything in the store (and so holds digests until one is installed).
+func New(s *store.Store, p policy.Policy, send func(string) error, log *zap.Logger) *Engine {
+	if log == nil {
+		log = zap.NewNop()
+	}
+	return &Engine{store: s, policy: p, send: send, log: log, now: time.Now}
+}
+
+// SetClock replaces the clock, for tests.
+func (e *Engine) SetClock(now func() time.Time) { e.now = now }
+
+// Policy is the policy the engine applies.
+func (e *Engine) Policy() policy.Policy { return e.policy }
+
+// Decide is Decide with the stored preferences and the engine's clock.
+func (e *Engine) Decide(it Item) Decision {
+	prefs, err := e.store.AttentionPrefs()
+	if err != nil {
+		e.log.Warn("could not read attention preferences; deciding without them", zap.Error(err))
+	}
+	return Decide(it, e.policy, prefs, e.now())
+}
+
+// Route is what happens to an item.
+type Route struct {
+	Decision
+	// Page: deliver it now, then call Paged.
+	Page bool
+	// Held until DueAt, for quiet hours to end or a digest.
+	Held  bool
+	DueAt time.Time
+	// Duplicate: this item was routed before. WasPaged says whether it
+	// reached the operator then, so a follow-up to it can too.
+	Duplicate bool
+	WasPaged  bool
+}
+
+// Route decides an item's level and records what happens to it: a page the
+// caller delivers now, an item held for later, or a record. The same item ID
+// is routed once; a second call reports it as a duplicate.
+func (e *Engine) Route(it Item) Route {
+	now := e.now()
+	if it.ID == "" {
+		it.ID = "item:" + now.UTC().Format(time.RFC3339Nano)
+	}
+	if prev, ok, err := e.store.GetAttentionItem(it.ID); err == nil && ok {
+		lvl, _ := ParseLevel(prev.Level)
+		return Route{Decision: Decision{Level: lvl, Reason: prev.Reason}, Duplicate: true, WasPaged: prev.Status == store.AttentionPaged}
+	}
+	d := e.Decide(it)
+	r := Route{Decision: d}
+	status := store.AttentionLogged
+	switch d.Level {
+	case Critical:
+		r.Page, status = true, store.AttentionPaged
+	case Urgent:
+		if end := e.policy.QuietEnd(now); !end.IsZero() {
+			r.Held, r.DueAt, status = true, end, store.AttentionHeld
+		} else {
+			r.Page, status = true, store.AttentionPaged
+		}
+	case Routine:
+		due := e.policy.NextDigest(now)
+		if due.IsZero() {
+			// No digests: what is routine waits only for quiet hours, and is
+			// otherwise recorded.
+			due = e.policy.QuietEnd(now)
+		}
+		if !due.IsZero() {
+			r.Held, r.DueAt, status = true, due, store.AttentionHeld
+		}
+	}
+	if d.Level == Log {
+		// A record is the turn's own log and the app; a row per routine
+		// event would only grow the table.
+		e.log.Debug("attention: recorded only", zap.String("item", it.ID), zap.String("reason", d.Reason))
+		return r
+	}
+	inserted, err := e.store.AddAttentionItem(store.AttentionItem{
+		ID: it.ID, Level: d.Level.String(), Source: it.Source, Type: it.Type, Subjects: it.Subjects,
+		Title: oneLine(it.Title, 160), Body: it.Body, Thread: it.Thread, NeedsYou: it.NeedsYou,
+		Reason: d.Reason, Status: status, CreatedAt: now, DueAt: r.DueAt,
+	})
+	if err != nil {
+		// A store that cannot record is no reason to withhold a page; a held
+		// item that cannot be kept is paged instead of lost, unless routine.
+		e.log.Warn("attention: could not record an item", zap.String("item", it.ID), zap.Error(err))
+		if r.Held && d.Level >= Urgent {
+			return Route{Decision: d, Page: true}
+		}
+		return Route{Decision: d}
+	}
+	if !inserted {
+		return Route{Decision: d, Duplicate: true}
+	}
+	if it.Thread != "" {
+		// What is newer about the same thing replaces what was waiting.
+		if _, err := e.store.CloseAttentionThread(it.Thread, it.ID, store.AttentionSuperseded); err != nil {
+			e.log.Debug("attention: could not supersede a thread", zap.Error(err))
+		}
+	}
+	e.log.Info("attention routed an item", zap.String("item", it.ID), zap.String("level", d.Level.String()),
+		zap.Bool("page", r.Page), zap.Bool("held", r.Held), zap.String("reason", d.Reason))
+	return r
+}
+
+// Paged records that an item reached the operator, so their reaction to it
+// can be read.
+func (e *Engine) Paged(it Item, d Decision) {
+	if err := e.store.RecordAttentionPage(store.AttentionPage{
+		ID: "page:" + it.ID, ItemID: it.ID, Source: it.Source, Type: it.Type, Subjects: it.Subjects,
+		Title: oneLine(it.Title, 160), Level: d.Level.String(), Reason: d.Reason, SentAt: e.now(),
+	}); err != nil {
+		e.log.Warn("attention: could not record a page", zap.String("item", it.ID), zap.Error(err))
+	}
+}
+
+// Deliver routes an item and, when it pages, sends its body (or title) to
+// the operator and records the page.
+func (e *Engine) Deliver(it Item) (Route, error) {
+	r := e.Route(it)
+	if !r.Page {
+		return r, nil
+	}
+	text := strings.TrimSpace(it.Body)
+	if text == "" {
+		text = strings.TrimSpace(it.Title)
+	}
+	if e.send == nil || text == "" {
+		return r, nil
+	}
+	if err := e.send(text); err != nil && !errors.Is(err, comms.ErrDuplicateSend) {
+		return r, err
+	}
+	e.Paged(it, r.Decision)
+	return r, nil
+}
+
+// Resolve closes what is held about a thread: it stopped mattering before it
+// was delivered.
+func (e *Engine) Resolve(thread string) {
+	if _, err := e.store.CloseAttentionThread(thread, "", store.AttentionResolved); err != nil {
+		e.log.Debug("attention: could not resolve a thread", zap.String("thread", thread), zap.Error(err))
+	}
+}
+
+// Sweep does what time makes due: digests and the end of quiet hours,
+// components down past their grace, pages nobody answered, and the week's
+// summary. The runtime calls it every minute and once at start.
+func (e *Engine) Sweep() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := e.now()
+	e.sweepHealth(now)
+	e.sweepIgnored(now)
+	e.queueWeekly(now)
+	e.flush(now)
+}
+
+// flush delivers what is due as one message, exactly once.
+//
+// The digest is claimed in the store — its text recorded and its items moved
+// out of the held set, in one transaction — before it is sent, and marked
+// sent after. A restart between the two finds it pending and sends it again;
+// comms refuses the same words to the same person twice, which is what makes
+// that resend safe.
+func (e *Engine) flush(now time.Time) {
+	if e.send == nil {
+		return
+	}
+	due, err := e.store.DueAttentionItems(now)
+	if err != nil {
+		e.log.Warn("attention: could not read held items", zap.Error(err))
+		return
+	}
+	if text := Digest(due, e.policy.Location()); text != "" {
+		latest := due[0].DueAt
+		ids := make([]string, 0, len(due))
+		for _, it := range due {
+			ids = append(ids, it.ID)
+			if it.DueAt.After(latest) {
+				latest = it.DueAt
+			}
+		}
+		key := "digest:" + latest.UTC().Format(time.RFC3339)
+		if _, err := e.store.ClaimAttentionFlush(store.AttentionFlush{Key: key, Content: text, CreatedAt: now}, ids); err != nil {
+			e.log.Warn("attention: could not claim a digest", zap.Error(err))
+			return
+		}
+	}
+	pending, err := e.store.PendingAttentionFlushes()
+	if err != nil {
+		e.log.Warn("attention: could not read pending digests", zap.Error(err))
+		return
+	}
+	for _, f := range pending {
+		if err := e.send(f.Content); err != nil && !errors.Is(err, comms.ErrDuplicateSend) {
+			e.log.Warn("attention: could not send a digest; it is retried", zap.String("digest", f.Key), zap.Error(err))
+			continue
+		}
+		if err := e.store.FinishAttentionFlush(f.Key, now); err != nil {
+			e.log.Warn("attention: could not record a digest sent", zap.String("digest", f.Key), zap.Error(err))
+		}
+		e.log.Info("attention sent a digest", zap.String("digest", f.Key))
+	}
+}
+
+// Digest is held items as one message: what needs the operator first, then
+// what was handled for them, one line each. Empty when there is nothing.
+func Digest(items []store.AttentionItem, loc *time.Location) string {
+	var needs, handled []string
+	for _, it := range items {
+		line := "• " + digestLine(it, loc)
+		if it.NeedsYou {
+			needs = append(needs, line)
+		} else {
+			handled = append(handled, line)
+		}
+	}
+	if len(needs)+len(handled) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("🗂 While you were away")
+	if n := len(needs) + len(handled); n > 1 {
+		fmt.Fprintf(&b, " — %d items", n)
+	}
+	b.WriteString("\n")
+	if len(needs) > 0 {
+		b.WriteString("\nNeeds you:\n" + strings.Join(needs, "\n") + "\n")
+	}
+	if len(handled) > 0 {
+		b.WriteString("\nHandled for you:\n" + strings.Join(handled, "\n") + "\n")
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func digestLine(it store.AttentionItem, loc *time.Location) string {
+	title := strings.TrimSpace(it.Title)
+	if title == "" {
+		title = oneLine(it.Body, 160)
+	}
+	var tags []string
+	if it.Source != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(it.Source)) {
+		tags = append(tags, it.Source)
+	}
+	if !it.CreatedAt.IsZero() && loc != nil {
+		tags = append(tags, it.CreatedAt.In(loc).Format("15:04"))
+	}
+	if len(tags) > 0 {
+		return title + " (" + strings.Join(tags, " · ") + ")"
+	}
+	return title
+}
+
+// oneLine is s on one line, at most n bytes.
+func oneLine(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) <= n {
+		return s
+	}
+	return strings.TrimSpace(s[:n]) + "…"
+}
