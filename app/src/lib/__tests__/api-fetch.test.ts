@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { ApiError, ResponseUnverified, apiFetch, setNonceSourceForTests, streamChat } from '../api';
+import { ApiError, ResponseUnverified, apiFetch, setNonceSourceForTests, setSleepForTests, streamChat } from '../api';
 import { encodeCred, endSignature, lineSignature, requestToSign, responseSignature } from '../signing';
 import { fromHex, hmacSha256, toHex, utf8 } from '../hmac';
 
@@ -134,5 +134,51 @@ describe('streamChat', () => {
         expect(complete).toBe(false);
       },
     );
+  });
+});
+
+describe('clock skew', () => {
+  test('a mark far ahead: the phone waits at most the window, signs at not_before, and is answered', async () => {
+    const st = Math.floor(Date.now() / 1000);
+    const nb = st + 121; // the daemon's clamp: at most window + 1 ahead
+    const slept: number[] = [];
+    setSleepForTests(async (ms) => {
+      slept.push(ms);
+    });
+    const times: number[] = [];
+    await withFetch(
+      (req) => {
+        times.push(Number(req.headers['X-Karmax-Time']));
+        if (times.length === 1) return signedResponse(req, 409, JSON.stringify({ error: 'clock skew', server_time: st, not_before: nb }));
+        return signedResponse(req, 200, '{}');
+      },
+      async () => {
+        const res = await apiFetch('http://h:1/api/device/me', { headers: { Authorization: `Bearer ${CRED}` } });
+        expect(res.status).toBe(200);
+      },
+    );
+    expect(times[1]).toBe(nb);
+    expect(slept).toEqual([2000]);
+  });
+
+  test('a not_before further ahead than the window is not followed', async () => {
+    const st = Math.floor(Date.now() / 1000);
+    const slept: number[] = [];
+    setSleepForTests(async (ms) => {
+      slept.push(ms);
+    });
+    let calls = 0;
+    await withFetch(
+      (req) => {
+        calls++;
+        return signedResponse(req, 409, JSON.stringify({ error: 'clock skew', server_time: st, not_before: st + 3601 }));
+      },
+      async () => {
+        const res = await apiFetch('http://h:1/api/device/me', { headers: { Authorization: `Bearer ${CRED}` } });
+        expect(res.status).toBe(409);
+      },
+    );
+    expect(calls).toBe(1);
+    expect(slept).toHaveLength(0);
   });
 });

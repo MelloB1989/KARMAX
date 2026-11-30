@@ -245,7 +245,11 @@ func (s *Server) verifySigned(w http.ResponseWriter, r *http.Request) (store.Dev
 		return store.Device{}, nil, "", false
 	}
 	if sec <= base {
-		writeSigned(w, key, nonce, http.StatusConflict, map[string]any{"error": "clock skew", "server_time": max(now.Unix(), base+1)})
+		// server_time is always the daemon's own clock; not_before is the
+		// first stamp it will take from this phone. The two are at most the
+		// window apart (signedBaseline clamps), so a phone that waits until
+		// not_before is inside the window gets through.
+		writeSigned(w, key, nonce, http.StatusConflict, map[string]any{"error": "clock skew", "server_time": now.Unix(), "not_before": base + 1})
 		return store.Device{}, nil, "", false
 	}
 	if !s.devices.replay.fresh(id, nonce, now) {
@@ -280,7 +284,11 @@ func (s *Server) verifySigned(w http.ResponseWriter, r *http.Request) (store.Dev
 }
 
 // signedBaseline is the device's persisted high-water mark as it stood when
-// this process first checked it: what earlier runs accepted.
+// this process first checked it: what earlier runs accepted. A mark further
+// ahead than the signature window (the daemon's clock was fast when it
+// accepted something) is clamped to now plus the window: no stamp beyond that
+// passes the window check anyway, so the clamp lets no replay through, and
+// it keeps that phone from being refused until real time catches up.
 func (s *Server) signedBaseline(deviceID string) (int64, error) {
 	s.devices.mu.Lock()
 	b, ok := s.devices.baseline[deviceID]
@@ -291,6 +299,9 @@ func (s *Server) signedBaseline(deviceID string) (int64, error) {
 	b, err := s.store.SignedHighWater(deviceID)
 	if err != nil {
 		return 0, err
+	}
+	if limit := time.Now().Add(signatureWindow).Unix(); b > limit {
+		b = limit
 	}
 	s.devices.mu.Lock()
 	if prev, ok := s.devices.baseline[deviceID]; ok {

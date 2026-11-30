@@ -46,9 +46,17 @@ export class ApiError extends Error {
 let clockOffsetSec = 0;
 let nonceSource: () => string = () => newNonce();
 
-// Tests only: a fixed nonce source.
+// The daemon's signature window (internal/api identity.go): how far a
+// stamp may be from the daemon's clock.
+const SIGNATURE_WINDOW_SEC = 120;
+let sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+// Tests only: a fixed nonce source, and a sleep that does not wait.
 export function setNonceSourceForTests(fn: () => string) {
   nonceSource = fn;
+}
+export function setSleepForTests(fn: (ms: number) => Promise<void>) {
+  sleep = fn;
 }
 
 // ResponseUnverified is an answer that did not come signed by this phone's
@@ -75,7 +83,9 @@ export function refuseRedirect(res: Response): void {
 // apiFetch is how every request reaches the daemon. With this phone's device
 // credential it signs the request instead of sending a token, and returns
 // the answer only if the daemon signed it; a signed 409 carrying the daemon's
-// time is retried once with the clock corrected. Redirects are refused.
+// time is retried once with the clock corrected (and, when the daemon names
+// a first stamp it will take, at that stamp — never one further ahead of
+// the daemon's clock than its window). Redirects are refused.
 export async function apiFetch(url: string, init: RequestInit = {}): Promise<Response> {
   const headers: Record<string, string> = { ...((init.headers as Record<string, string>) ?? {}) };
   const auth = headers.Authorization ?? '';
@@ -88,9 +98,11 @@ export async function apiFetch(url: string, init: RequestInit = {}): Promise<Res
   delete headers.Authorization;
   const body = typeof init.body === 'string' ? init.body : '';
   const method = (init.method ?? 'GET').toUpperCase();
+  let minStamp = 0;
   for (let attempt = 0; ; attempt++) {
     const nonce = nonceSource();
-    const signed = signHeaders(cred, method, url, body, nonce, Date.now() / 1000 + clockOffsetSec);
+    const stamp = Math.max(Date.now() / 1000 + clockOffsetSec, minStamp);
+    const signed = signHeaders(cred, method, url, body, nonce, stamp);
     const res = await fetch(url, { ...init, method, headers: { ...headers, ...signed }, redirect: 'error' });
     refuseRedirect(res);
     const text = await res.text();
@@ -110,14 +122,30 @@ export async function apiFetch(url: string, init: RequestInit = {}): Promise<Res
       throw new ResponseUnverified(res.status);
     }
     if (res.status === 409 && attempt === 0) {
+      let skew: { server_time?: unknown; not_before?: unknown } = {};
       try {
-        const st = (JSON.parse(text) as { server_time?: unknown }).server_time;
-        if (typeof st === 'number') {
-          clockOffsetSec = st - Date.now() / 1000;
-          continue;
-        }
+        skew = JSON.parse(text) as typeof skew;
       } catch {
         // not a clock answer
+      }
+      const st = skew.server_time;
+      const nb = skew.not_before;
+      if (typeof st === 'number') {
+        // server_time is the daemon's own clock, signed: adopt it.
+        clockOffsetSec = st - Date.now() / 1000;
+        if (typeof nb === 'number') {
+          // The first stamp the daemon will take. It is never more than the
+          // window ahead of its clock; one that is, is not followed.
+          const lead = nb - st;
+          if (lead > SIGNATURE_WINDOW_SEC + 1) {
+            return new Response(text === '' ? null : text, { status: res.status, headers: res.headers });
+          }
+          // Wait until that stamp is inside the window, then sign at it.
+          const waitSec = Math.max(0, lead - SIGNATURE_WINDOW_SEC + 1);
+          if (waitSec > 0) await sleep(waitSec * 1000);
+          minStamp = nb;
+        }
+        continue;
       }
     }
     return new Response(text === '' ? null : text, { status: res.status, headers: res.headers });

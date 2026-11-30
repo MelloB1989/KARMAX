@@ -532,13 +532,15 @@ func TestReplayOfALeadingStampAfterRestart(t *testing.T) {
 		t.Fatalf("%d points stored, want 1 (the replay stored one)", n)
 	}
 
-	// The phone, told the daemon's time, signs afresh and gets through.
+	// The phone, told the first stamp the daemon will take, signs afresh
+	// and gets through.
 	var skew struct {
 		ServerTime int64 `json:"server_time"`
+		NotBefore  int64 `json:"not_before"`
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &skew)
 	retry := mk()
-	signRequest(retry, id, key, body, time.Unix(skew.ServerTime, 0))
+	signRequest(retry, id, key, body, time.Unix(max(skew.ServerTime, skew.NotBefore), 0))
 	w = httptest.NewRecorder()
 	fresh.httpSrv.Handler.ServeHTTP(w, retry)
 	if w.Code != 200 {
@@ -574,5 +576,48 @@ func TestPhoneBehindAFreshDaemonIsNotLockedOut(t *testing.T) {
 	fresh.httpSrv.Handler.ServeHTTP(w, r2)
 	if w.Code != 200 {
 		t.Fatalf("re-signed: %d %s", w.Code, w.Body)
+	}
+}
+
+// The daemon's clock was fast when it accepted a request: the persisted mark
+// sits an hour in the future. After a restart the phone is told the daemon's
+// real time and a first stamp at most the window ahead of it, and is
+// answered after one retry rather than refused for an hour.
+func TestAMarkFarAheadDoesNotLockThePhoneOut(t *testing.T) {
+	srv := newDeviceTestServer(t)
+	srv.cfg.Karmax.DataDir = t.TempDir()
+	_, cred, id := pair(t, srv)
+	_, key, _ := parseCred(cred)
+	if _, err := srv.store.DB().Exec(`UPDATE devices SET last_signed_at = ? WHERE id = ?`, time.Now().Add(time.Hour).Unix(), id); err != nil {
+		t.Fatal(err)
+	}
+	fresh := New("127.0.0.1:0", 0, fullTok, "", srv.agents, srv.store, nil, nil, srv.cfg, srv.log)
+	send := func(at time.Time) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "/api/device/me", nil)
+		r.RemoteAddr = "100.64.0.50:1"
+		signRequest(r, id, key, nil, at)
+		w := httptest.NewRecorder()
+		fresh.httpSrv.Handler.ServeHTTP(w, r)
+		return w
+	}
+	w := send(time.Now())
+	var skew struct {
+		ServerTime int64 `json:"server_time"`
+		NotBefore  int64 `json:"not_before"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &skew)
+	now := time.Now().Unix()
+	if w.Code != http.StatusConflict || skew.ServerTime < now-2 || skew.ServerTime > now+2 {
+		t.Fatalf("first: %d %s; want a 409 with the daemon's real time", w.Code, w.Body)
+	}
+	lead := skew.NotBefore - skew.ServerTime
+	if lead > int64(signatureWindow/time.Second)+1 {
+		t.Fatalf("told to sign %d s ahead; at most the window", lead)
+	}
+	// The phone's one retry, as the app does it: wait until not_before is
+	// inside the window, then sign at not_before.
+	time.Sleep(time.Duration(max(0, lead-int64(signatureWindow/time.Second)+1)) * time.Second)
+	if w := send(time.Unix(skew.NotBefore, 0)); w.Code != 200 {
+		t.Fatalf("after one retry: %d %s", w.Code, w.Body)
 	}
 }
