@@ -110,7 +110,9 @@ type fakeLocations struct {
 	err error
 }
 
-func (f fakeLocations) LatestLocation(context.Context) (Location, bool, error) { return f.loc, f.ok, f.err }
+func (f fakeLocations) LatestLocation(context.Context) (Location, bool, error) {
+	return f.loc, f.ok, f.err
+}
 
 func TestWhereabouts(t *testing.T) {
 	recent := Location{Lat: 17.385, Lon: 78.4867, AccuracyM: 25, Label: "Office", Device: "phone", At: time.Now().Add(-2 * time.Hour)}
