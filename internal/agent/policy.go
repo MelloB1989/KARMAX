@@ -9,6 +9,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/policy"
+	"github.com/MelloB1989/karmax/internal/policy/attention"
 	"github.com/MelloB1989/karmax/internal/sources"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
@@ -38,6 +39,23 @@ type policyState struct {
 	// have arrived from, with when.
 	accounts func() []AccountInfo
 	seen     map[string]time.Time
+	// attention decides whether an event's turn pages the operator now,
+	// waits for quiet hours or a digest, or is only recorded. Nil keeps the
+	// fixed rule: urgent when its source or the screener said so.
+	attention *attention.Engine
+}
+
+// SetAttention installs the attention engine that routes an event's report.
+func (a *Agent) SetAttention(e *attention.Engine) {
+	a.ops.mu.Lock()
+	a.ops.attention = e
+	a.ops.mu.Unlock()
+}
+
+func (a *Agent) attentionEngine() *attention.Engine {
+	a.ops.mu.Lock()
+	defer a.ops.mu.Unlock()
+	return a.ops.attention
 }
 
 // SetPolicy installs the operating policy. Without one the agent runs on the
@@ -127,16 +145,21 @@ func (a *Agent) reportFor(evt bus.Event, since time.Time, response, header strin
 		}
 	}
 	p := a.operatingPolicy()
+	var sent []string
+	if p.ToWhatsApp(policy.Sent) {
+		recorded, dests := a.sentSince(since)
+		sent = append(recorded, newDeclarations(declaredSends(response), dests)...)
+	}
 	var b strings.Builder
-	if p.ToWhatsApp(policy.Urgent) && turnIsUrgent(evt, p) {
+	if p.ToWhatsApp(policy.Urgent) && a.pagesNow(evt, response, header, len(sent) > 0) {
 		b.WriteString(header + eventHeadline(evt) + "\n")
 		if done := strings.TrimSpace(withoutSentLines(response)); done != "" {
 			b.WriteString(truncateStr(done, 700) + "\n")
 		}
 	}
+	// What was sent as the operator is reported at once, whatever the hour:
+	// it is their voice, and they hear about it when it is used.
 	if p.ToWhatsApp(policy.Sent) {
-		recorded, dests := a.sentSince(since)
-		sent := append(recorded, newDeclarations(declaredSends(response), dests)...)
 		if len(sent) > 0 {
 			if b.Len() > 0 {
 				b.WriteString("\n")
@@ -148,6 +171,42 @@ func (a *Agent) reportFor(evt bus.Event, since time.Time, response, header strin
 		}
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// pagesNow decides whether an event's turn is reported to the operator now.
+//
+// With an attention engine, the event is routed by its level: a page now, an
+// item held for the end of quiet hours or the next digest, or a record. A
+// follow-up to a turn whose event already paged (the turn finished late)
+// reaches the operator too; one whose event is waiting does not, and the
+// digest carries it. Without an engine, the fixed rule.
+func (a *Agent) pagesNow(evt bus.Event, response, header string, sentAny bool) bool {
+	gate := a.attentionEngine()
+	if gate == nil || evt.ID == "" {
+		return turnIsUrgent(evt, a.operatingPolicy())
+	}
+	it := attention.ItemFromEvent(evt)
+	done := strings.TrimSpace(withoutSentLines(response))
+	// Handled when the turn answered for the operator; otherwise it is
+	// theirs to look at.
+	it.NeedsYou = !sentAny
+	if !it.NeedsYou && done != "" {
+		it.Title = eventHeadline(evt) + " — " + firstLineOf(done)
+	} else {
+		it.Title = eventHeadline(evt)
+	}
+	it.Body = header + eventHeadline(evt)
+	if done != "" {
+		it.Body += "\n" + truncateStr(done, 700)
+	}
+	r := gate.Route(it)
+	if r.Duplicate {
+		return r.WasPaged
+	}
+	if r.Page {
+		gate.Paged(it, r.Decision)
+	}
+	return r.Page
 }
 
 // turnIsUrgent: the source flagged it, or the screener scored it at the

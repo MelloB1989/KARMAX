@@ -99,7 +99,8 @@ type Item struct {
 	Urgency  float64
 	Escalate bool
 	// NeedsYou marks an item that waits on the operator, as against one
-	// KARMAX handled for them.
+	// KARMAX handled for them. It places the item in a digest; it does not
+	// change its level.
 	NeedsYou bool
 	// Notable marks an item worth a digest line when nothing else says so.
 	Notable bool
@@ -124,8 +125,8 @@ const DigestUrgency = 0.5
 //  2. Backlog is log: it happened before KARMAX was watching.
 //  3. The evidence sets a base level: urgent when the source marked it, the
 //     screener escalated it, or the screener's urgency is at the policy's
-//     threshold; else routine when it waits on the operator, its caller
-//     marked it notable, or the screener scored it at DigestUrgency; else log.
+//     threshold; else routine when its caller marked it notable or the
+//     screener scored it at DigestUrgency; else log.
 //  4. The operator's own instruction (an explicit preference) that matches
 //     sets the level it names. Without one, a learned preference with enough
 //     net evidence moves it one level: down for the ignored and the unwanted,
@@ -151,8 +152,6 @@ func Decide(it Item, p policy.Policy, prefs []store.AttentionPref, now time.Time
 		d = Decision{Level: Urgent, Reason: "screening escalated it"}
 	case it.Screened && it.Urgency >= p.Threshold():
 		d = Decision{Level: Urgent, Reason: fmt.Sprintf("screened urgency %.2f", it.Urgency)}
-	case it.NeedsYou:
-		d = Decision{Level: Routine, Reason: "waits on you, not urgent"}
 	case it.Notable:
 		d = Decision{Level: Routine, Reason: "worth a line in the digest"}
 	case it.Screened && it.Urgency >= DigestUrgency:

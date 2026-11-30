@@ -2,13 +2,16 @@ package runtime
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/policy"
+	"github.com/MelloB1989/karmax/internal/policy/attention"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
@@ -43,6 +46,9 @@ type operatorMirror struct {
 	// approve decides a proposal as the policy (see installOperatorMirror).
 	// Nil leaves every proposal to the operator.
 	approve func(id, note string) error
+	// attention routes an urgent notification by its level: now, at the end
+	// of quiet hours, or in a digest. Nil sends every urgent one now.
+	attention *attention.Engine
 
 	mu       sync.Mutex
 	inFlight map[string]int
@@ -73,14 +79,58 @@ func (m *operatorMirror) handle(ev builtin.MirrorEvent) {
 		}
 		// Off the floor it waits in the app only; WhatsApp is for the floor.
 		worth = waits && m.policy.ToWhatsApp(policy.Approval)
+	} else if m.attention != nil && !m.policy.ToWhatsApp(policy.Notification) {
+		m.routeNotification(ctx, ev)
+		return
 	} else {
 		worth = m.worthWhatsApp(ctx, ev)
 	}
-	if !worth || m.send == nil {
+	if !worth {
 		return
 	}
-	text := mirrorText(ev)
+	m.deliver(ev.Source, mirrorText(ev))
+}
 
+// routeNotification gives an urgent notification its attention level and
+// delivers it accordingly. One that is not urgent stays in the app, as it
+// always did.
+func (m *operatorMirror) routeNotification(ctx context.Context, ev builtin.MirrorEvent) {
+	if !m.policy.ToWhatsApp(policy.Urgent) || !(ev.Urgent || m.urgent(ctx, ev)) {
+		return
+	}
+	it := notificationItem(ev, time.Now())
+	r := m.attention.Route(it)
+	if !r.Page {
+		return
+	}
+	if m.deliver(ev.Source, it.Body) {
+		m.attention.Paged(it, r.Decision)
+	}
+}
+
+// notificationItem is an app notification as an attention item: about its
+// title, from its source ("app.notification:alert" is source
+// app.notification, type alert), urgent by the mark that got it here.
+func notificationItem(ev builtin.MirrorEvent, now time.Time) attention.Item {
+	source, typ, _ := strings.Cut(ev.Source, ":")
+	title := strings.TrimSpace(ev.Title)
+	sum := sha256.Sum256([]byte(ev.Source + "\x00" + title + "\x00" + ev.Body))
+	return attention.Item{
+		// The same notice within the hour is the same item.
+		ID:     fmt.Sprintf("notice:%x:%s", sum[:8], now.UTC().Truncate(time.Hour).Format("2006010215")),
+		Source: source, Type: typ, Title: title, Body: mirrorText(ev),
+		Subjects: map[string]string{"subject": title},
+		Thread:   "notice:" + ev.Source + ":" + title,
+		At:       now, SourceUrgent: true, NeedsYou: true,
+	}
+}
+
+// deliver sends text to the operator's WhatsApp, marked in flight so its
+// echo is not mirrored back. It reports whether it went.
+func (m *operatorMirror) deliver(source, text string) bool {
+	if m.send == nil {
+		return false
+	}
 	m.mu.Lock()
 	m.inFlight[text]++
 	m.mu.Unlock()
@@ -91,8 +141,10 @@ func (m *operatorMirror) handle(ev builtin.MirrorEvent) {
 	}
 	m.mu.Unlock()
 	if err != nil {
-		m.log.Warn("could not mirror to the operator's WhatsApp", zap.String("source", ev.Source), zap.Error(err))
+		m.log.Warn("could not mirror to the operator's WhatsApp", zap.String("source", source), zap.Error(err))
+		return false
 	}
+	return true
 }
 
 // waitsForOperator applies the operating policy to a proposal: under "ask
@@ -246,6 +298,7 @@ func clip(s string, n int) string {
 // installOperatorMirror wires the mirror and re-registers the proactive notifier behind its guard.
 func (rt *KarmaxRuntime) installOperatorMirror(s *store.Store, agentID string, send func(string) error) {
 	m := newOperatorMirror(rt.log.Named("opmirror"), send, rt.decide, rt.policy)
+	m.attention = rt.attention
 	// A proposal the policy clears goes through the operator's own approval
 	// path: decided once (whoever is first), carried out as a turn of the
 	// agent, its outcome recorded on the proposal, its sends reported.

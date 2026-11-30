@@ -75,16 +75,20 @@ func TestWebhookHeadersNeverLeaveForTheScreener(t *testing.T) {
 	}
 }
 
-// A source marks what the operator must hear about now. That is not the
-// screener's to overrule: an urgent event is never dropped or merely filed,
-// and it is escalated whatever urgency the model put on it.
-func TestAnUrgentEventIsNeverSilencedAndIsEscalated(t *testing.T) {
+// A source marks what the operator may need to hear about. That is not the
+// screener's to silence: an urgent event is never dropped or merely filed. But
+// the mark is evidence for its attention level, not a verdict: it is not
+// escalated unless the screener escalates it.
+func TestAnUrgentEventIsNeverSilencedButNotForcedToEscalate(t *testing.T) {
 	for _, disposition := range []string{"drop", "remember", "handle"} {
 		v := Decide(result(sheet{disposition: disposition, confidence: 0.97, urgency: 0, remember: 0.9}),
 			Hint{Urgent: true}, DefaultThresholds)
-		if v.Action != ActionEscalate {
-			t.Errorf("%s on an urgent event became %q, want escalate", disposition, v.Action)
+		if v.Action != ActionHandle {
+			t.Errorf("%s on an urgent event became %q, want handle", disposition, v.Action)
 		}
+	}
+	if v := Decide(result(sheet{disposition: "escalate", confidence: 0.97}), Hint{Urgent: true}, DefaultThresholds); v.Action != ActionEscalate {
+		t.Errorf("an escalate verdict on an urgent event became %q", v.Action)
 	}
 	// Not urgent: the model's verdict stands.
 	if v := Decide(result(sheet{disposition: "drop", confidence: 0.97}), Hint{}, DefaultThresholds); v.Action != ActionDrop {

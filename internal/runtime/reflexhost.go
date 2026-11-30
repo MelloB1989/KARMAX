@@ -31,6 +31,9 @@ func (rt *KarmaxRuntime) screenEvent(ctx context.Context, evt bus.Event) (bus.Ev
 	// event from a conversation a memory loop reads learns it: the turn acts
 	// on it and leaves filing what it says to the loop.
 	evt = rt.memorySynced.Mark(evt)
+	// And where the operator's reply to a page is read as their reaction to
+	// it, screened or not.
+	rt.observeOperator(evt)
 	if !rt.reflex.Available() {
 		return evt, true
 	}

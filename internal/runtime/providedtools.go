@@ -192,6 +192,7 @@ func (rt *KarmaxRuntime) attributeJobs(loop string, calls []karmahelper.ToolCall
 func (rt *KarmaxRuntime) lentToolsForEvent(evt bus.Event) []tools.Tool {
 	lent := append(rt.providedToolsForEvent(evt), rt.operatorTurnTools(evt)...)
 	lent = append(lent, rt.googleToolsForEvent(evt)...)
+	lent = append(lent, rt.attentionTools(evt)...)
 	return append(lent, rt.sourceToolsForEvent(evt)...)
 }
 

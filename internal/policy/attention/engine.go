@@ -21,8 +21,10 @@ import (
 type Engine struct {
 	store  *store.Store
 	policy policy.Policy
-	send   func(text string) error
 	log    *zap.Logger
+
+	sendMu sync.RWMutex
+	send   func(text string) error
 
 	mu  sync.Mutex // serialises sweeps and health transitions
 	now func() time.Time
@@ -35,6 +37,19 @@ func New(s *store.Store, p policy.Policy, send func(string) error, log *zap.Logg
 		log = zap.NewNop()
 	}
 	return &Engine{store: s, policy: p, send: send, log: log, now: time.Now}
+}
+
+// SetSender installs what delivers a message to the operator.
+func (e *Engine) SetSender(send func(string) error) {
+	e.sendMu.Lock()
+	e.send = send
+	e.sendMu.Unlock()
+}
+
+func (e *Engine) sender() func(string) error {
+	e.sendMu.RLock()
+	defer e.sendMu.RUnlock()
+	return e.send
 }
 
 // SetClock replaces the clock, for tests.
@@ -157,10 +172,11 @@ func (e *Engine) Deliver(it Item) (Route, error) {
 	if text == "" {
 		text = strings.TrimSpace(it.Title)
 	}
-	if e.send == nil || text == "" {
+	send := e.sender()
+	if send == nil || text == "" {
 		return r, nil
 	}
-	if err := e.send(text); err != nil && !errors.Is(err, comms.ErrDuplicateSend) {
+	if err := send(text); err != nil && !errors.Is(err, comms.ErrDuplicateSend) {
 		return r, err
 	}
 	e.Paged(it, r.Decision)
@@ -196,7 +212,8 @@ func (e *Engine) Sweep() {
 // comms refuses the same words to the same person twice, which is what makes
 // that resend safe.
 func (e *Engine) flush(now time.Time) {
-	if e.send == nil {
+	send := e.sender()
+	if send == nil {
 		return
 	}
 	due, err := e.store.DueAttentionItems(now)
@@ -225,7 +242,7 @@ func (e *Engine) flush(now time.Time) {
 		return
 	}
 	for _, f := range pending {
-		if err := e.send(f.Content); err != nil && !errors.Is(err, comms.ErrDuplicateSend) {
+		if err := send(f.Content); err != nil && !errors.Is(err, comms.ErrDuplicateSend) {
 			e.log.Warn("attention: could not send a digest; it is retried", zap.String("digest", f.Key), zap.Error(err))
 			continue
 		}
