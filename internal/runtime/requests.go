@@ -271,6 +271,17 @@ func (rt *KarmaxRuntime) sentAlready(d store.Delivery, since time.Time) bool {
 }
 
 // sendFrom sends through comms, or the task runner's test seam.
+// sendConversation is sendFrom for text written to a person, which is paced.
+func (rt *KarmaxRuntime) sendConversation(producer, channelID, target, text string) error {
+	if rt.taskHooks.send != nil {
+		return rt.taskHooks.send(channelID, target, text)
+	}
+	if rt.comms == nil {
+		return fmt.Errorf("no comms")
+	}
+	return rt.comms.SendConversation(producer, channelID, target, text)
+}
+
 func (rt *KarmaxRuntime) sendFrom(producer, channelID, target, text string) error {
 	if rt.taskHooks.send != nil {
 		return rt.taskHooks.send(channelID, target, text)

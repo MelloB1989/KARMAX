@@ -45,7 +45,7 @@ func (r *Runner) ProvidedTools() []ToolSpec { return r.manifest.Provides }
 
 // InvokeTool runs one of the workflow's provided tools.
 //
-// It takes toolMu, NOT the mutex Run holds for the whole of a run. A workflow
+// It takes the tool lock, NOT the mutex Run holds for the whole of a run. A workflow
 // whose `ask` triggers its own provided tool would otherwise deadlock against
 // itself on the very first call — the run holding the lock, waiting on an agent
 // turn, waiting on this.
@@ -61,11 +61,15 @@ func (r *Runner) InvokeTool(ctx context.Context, name string, input map[string]a
 		return "", err
 	}
 
-	r.toolMu.Lock()
-	defer r.toolMu.Unlock()
-
+	// The wait for the lock counts against the call's own deadline and the
+	// caller's: a call queued behind one that hangs gives up when its caller
+	// does, not when the hung one finally ends.
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	if err := r.lockTool(callCtx); err != nil {
+		return "", fmt.Errorf("wasmloop: %s is busy with another call to its tools and %s waited too long: %w", r.name, name, err)
+	}
+	defer r.unlockTool()
 
 	cfg := wazero.NewModuleConfig().
 		WithName("").
@@ -155,6 +159,20 @@ func (r *Runner) writeGuest(ctx context.Context, mod api.Module, data []byte) (u
 
 // AllocExport is the guest's allocator, used to hand it a request.
 const AllocExport = "karmax_alloc"
+
+// lockTool takes the tool lock, or gives up when ctx ends. A plain mutex made
+// every caller wait out whoever held it, whatever its own deadline said.
+func (r *Runner) lockTool(ctx context.Context) error {
+	r.toolOnce.Do(func() { r.toolSem = make(chan struct{}, 1) })
+	select {
+	case r.toolSem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (r *Runner) unlockTool() { <-r.toolSem }
 
 func (r *Runner) provides(name string) bool {
 	for _, p := range r.manifest.Provides {

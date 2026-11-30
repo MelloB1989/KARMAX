@@ -3,6 +3,7 @@ package wasmloop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -185,5 +186,31 @@ func TestConcurrentProvidedToolCallsAreSerialised(t *testing.T) {
 		if !strings.Contains(outs[i], "stage 3") {
 			t.Errorf("call %d came back wrong: %q", i, outs[i])
 		}
+	}
+}
+
+// A call queued behind one that holds the tools gives up at its own deadline,
+// not when the holder finishes.
+func TestACallWaitingForTheToolLockHonoursItsOwnDeadline(t *testing.T) {
+	r := &Runner{name: "slow", manifest: Manifest{Provides: []ToolSpec{{Name: "t"}}}}
+	if err := r.lockTool(context.Background()); err != nil { // a call that hangs
+		t.Fatal(err)
+	}
+	defer r.unlockTool()
+
+	start := time.Now()
+	_, err := r.InvokeTool(context.Background(), "t", nil, 50*time.Millisecond)
+	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want the wait to end at the call's deadline", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Errorf("waited %v for a lock held by another call", time.Since(start))
+	}
+
+	// And the caller's own context ends the wait, whatever the call's timeout.
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := r.InvokeTool(ctx, "t", nil, time.Hour); err == nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want the caller's deadline to end the wait", err)
 	}
 }

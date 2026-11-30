@@ -183,6 +183,28 @@ type LoopConfig struct {
 
 type CommsConfig struct {
 	Channels []ChannelConfig `yaml:"channels"`
+	Pacing   PacingConfig    `yaml:"pacing"`
+}
+
+// PacingConfig is how a chat channel delivers conversational text to people
+// other than the operator so that it does not read as a bot: a pause, "typing…"
+// for a time that fits the text. It never changes what is said or how it is
+// divided, and the operator's own chat is never paced. Zero
+// values mean the defaults noted on each field.
+type PacingConfig struct {
+	Enabled *bool `yaml:"enabled"` // defaults to true
+	// ColdPauseSeconds is the wait before a message when the person has not
+	// written lately (default 2); WarmPauseSeconds when they have
+	// (default 0.8). WarmWindowSeconds is how recently
+	// counts as lately (default 60).
+	ColdPauseSeconds  float64 `yaml:"cold_pause_seconds"`
+	WarmPauseSeconds  float64 `yaml:"warm_pause_seconds"`
+	WarmWindowSeconds float64 `yaml:"warm_window_seconds"`
+	// TypingCharsPerSecond is the typing speed shown (default 7), kept within
+	// MinTypingSeconds (default 0.8) and MaxTypingSeconds (default 8).
+	TypingCharsPerSecond float64 `yaml:"typing_chars_per_second"`
+	MinTypingSeconds     float64 `yaml:"min_typing_seconds"`
+	MaxTypingSeconds     float64 `yaml:"max_typing_seconds"`
 }
 
 type ChannelConfig struct {

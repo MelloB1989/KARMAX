@@ -426,6 +426,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 				waAgentID = chCfg.AgentID
 			}
 			ch := whatsapp.New(chCfg.ID, wacliPath, targetChat, waWebhookSecret, log)
+			ch.SetPacing(pacingFrom(cfg.Comms.Pacing))
 			waChannel = ch
 			if err := commsMgr.RegisterWithOptions(ch, chCfg.AgentID, comms.ChannelOptions{
 				DND: dndEnabled(chCfg.Settings),
@@ -605,6 +606,11 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	waTools := builtin.AttributeSpeakers(builtin.GuardUntrusted(
 		builtin.FromGoFunctionTools(wacli.All(wacli.New(hostpaths.WacliAPIURL()))),
 		"WhatsApp, written by whoever sent it"), labelSpeaker)
+	// A reply to another person goes through the channel, so it is paced and
+	// kept in order with every other send to that chat.
+	if waChannel != nil {
+		waTools = builtin.RouteWhatsAppSend(waTools, waChannel)
+	}
 	for _, t := range waTools {
 		toolReg.Register(t)
 	}
@@ -1971,4 +1977,25 @@ func voiceFallbackDefs(in []config.FallbackModelConfig) []agent.FallbackModelDef
 		out = append(out, agent.FallbackModelDef{Provider: f.Provider, Model: f.Model})
 	}
 	return out
+}
+
+// pacingFrom reads comms.pacing: on unless switched off, each unset number its
+// default.
+func pacingFrom(c config.PacingConfig) comms.Pacing {
+	p := comms.DefaultPacing()
+	p.Enabled = c.Enabled == nil || *c.Enabled
+	sec := func(v float64, into *time.Duration) {
+		if v > 0 {
+			*into = time.Duration(v * float64(time.Second))
+		}
+	}
+	sec(c.ColdPauseSeconds, &p.ColdPause)
+	sec(c.WarmPauseSeconds, &p.WarmPause)
+	sec(c.WarmWindowSeconds, &p.WarmWindow)
+	sec(c.MinTypingSeconds, &p.MinTyping)
+	sec(c.MaxTypingSeconds, &p.MaxTyping)
+	if c.TypingCharsPerSecond > 0 {
+		p.TypingCPS = c.TypingCharsPerSecond
+	}
+	return p
 }

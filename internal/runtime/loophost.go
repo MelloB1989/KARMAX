@@ -840,7 +840,8 @@ func (k *loopKit) SendWhatsApp(_ context.Context, target, content string) error 
 		return fmt.Errorf("no whatsapp channel registered")
 	}
 	k.rt.markTriggerActed(k.loopName, k.trigger)
-	return k.rt.comms.SendFrom(comms.ProducerLoop, channelID, target, content)
+	// A message written to a person, so paced (to the operator it is not).
+	return k.rt.comms.SendConversation(comms.ProducerLoop, channelID, target, content)
 }
 
 func (k *loopKit) ReadWhatsApp(ctx context.Context, chat string, limit int) (string, error) {

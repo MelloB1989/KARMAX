@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"strings"
@@ -1104,6 +1105,31 @@ func (a *Agent) lentTools(evt bus.Event) []tools.Tool {
 	return lent
 }
 
+// deliverFallbackReply sends the model's final text to the chat it answers. A
+// reply whose delivery was stopped before it was handed over — it waited too
+// long for the chat's turn, or the caller gave up — is tried once more, and if
+// that is stopped too the operator is told it was not sent: a reply is never
+// dropped without a word.
+func (a *Agent) deliverFallbackReply(channelID, target, reply string) {
+	err := a.commsSend(channelID, target, reply)
+	var stopped *comms.StoppedError
+	if errors.As(err, &stopped) && (a.ctx == nil || a.ctx.Err() == nil) {
+		a.log.Info("reply stopped before it was sent; trying once more",
+			zap.String("channel", channelID), zap.Error(err))
+		err = a.commsSend(channelID, target, reply)
+	}
+	if err == nil {
+		a.log.Info("delivered reply (model did not call comms.send)",
+			zap.String("channel", channelID), zap.Int("len", len(reply)))
+		return
+	}
+	a.log.Warn("fallback auto-reply failed", zap.String("channel", channelID), zap.Error(err))
+	if errors.As(err, &stopped) {
+		a.sendReport(fmt.Sprintf("I did not manage to send my reply to %s (%v). It was: %q",
+			shortTarget(target), err, truncateAction(reply)))
+	}
+}
+
 func (a *Agent) handleEvent(evt bus.Event) error {
 	// Harness loops (e.g. tech-news) run their prompt directly through a coding
 	// harness and ingest the result, bypassing the main model entirely — so they
@@ -1318,13 +1344,7 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 			}
 			reply := strings.TrimSpace(response)
 			if karmaxChannelID != "" && reply != "" && !alreadyAnswered {
-				if err := a.commsSend(karmaxChannelID, target, reply); err != nil {
-					a.log.Warn("fallback auto-reply failed",
-						zap.String("channel", karmaxChannelID), zap.Error(err))
-				} else {
-					a.log.Info("delivered reply (model did not call comms.send)",
-						zap.String("channel", karmaxChannelID), zap.Int("len", len(reply)))
-				}
+				a.deliverFallbackReply(karmaxChannelID, target, reply)
 			}
 		}
 

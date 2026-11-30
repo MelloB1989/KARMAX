@@ -45,6 +45,12 @@ type sendGuard struct {
 	inflight map[string]time.Time
 }
 
+// inflightMax is how long a send may hold its message. It outlasts the longest
+// a paced delivery can take (waiting for the chat's turn, pausing, typing) plus
+// the transport's own timeout, so the guard never lets a duplicate in while the
+// first is still on its way.
+const inflightMax = 5 * time.Minute
+
 func newSendGuard() *sendGuard {
 	return &sendGuard{inflight: make(map[string]time.Time)}
 }
@@ -54,7 +60,7 @@ func (g *sendGuard) reserve(key string, now time.Time) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for k, at := range g.inflight {
-		if now.Sub(at) > time.Minute {
+		if now.Sub(at) > inflightMax {
 			delete(g.inflight, k)
 		}
 	}

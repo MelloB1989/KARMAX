@@ -1,6 +1,7 @@
 package whatsapp
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
@@ -164,7 +166,12 @@ type WhatsAppChannel struct {
 	names func(jid string) string
 	// echo hears the account's sends made through wacli directly. Guarded
 	// by mu.
-	echo   func(comms.Echo)
+	echo func(comms.Echo)
+	// pacer, when set, paces text to people other than the operator and keeps
+	// each chat's messages in order; apiURL is wacli's HTTP API, for the typing
+	// indicator. Both guarded by mu.
+	pacer  *comms.Pacer
+	apiURL string
 	ctx    context.Context
 	cancel context.CancelFunc
 	mu     sync.RWMutex
@@ -184,6 +191,7 @@ func New(id, wacliPath, targetChat, webhookSecret string, log *zap.Logger) *What
 		webhookSecret: webhookSecret,
 		inbox:         make(chan comms.Message, 256),
 		log:           log,
+		pacer:         comms.NewPacer(comms.Pacing{}),
 	}
 }
 
@@ -210,6 +218,55 @@ func (w *WhatsAppChannel) SetNames(fn func(jid string) string) {
 	w.mu.Lock()
 	w.names = fn
 	w.mu.Unlock()
+}
+
+// SetPacing sets the human pacing of conversational text sent to one person who
+// is not the operator (see comms.Pacing). The channel starts with it off: every
+// send goes out at once, though still in order per chat.
+func (w *WhatsAppChannel) SetPacing(cfg comms.Pacing) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.pacer = comms.NewPacer(cfg)
+}
+
+func (w *WhatsAppChannel) noteInbound(chatJID string) {
+	w.mu.RLock()
+	pacer := w.pacer
+	w.mu.RUnlock()
+	if !IsGroupJID(chatJID) {
+		pacer.NoteInbound(chatKey(chatJID))
+	}
+}
+
+// shouldPace says whether a send to target is a person-to-person conversation:
+// one other person, known by their phone number. When in doubt it is not, so
+// the operator's own messages are never slowed down by a guess:
+//   - a group is not one person;
+//   - a target that did not resolve to an address is not known to be anyone;
+//   - a LID is how WhatsApp may address the operator's own account before it has
+//     been learned, so it is not paced either;
+//   - the operator's chat and the default target chat are the operator's.
+func (w *WhatsAppChannel) shouldPace(target string) bool {
+	target = strings.TrimSpace(target)
+	if target == "" || !isAddress(target) || IsGroupJID(target) {
+		return false
+	}
+	if i := strings.Index(target, "@"); i >= 0 && !strings.HasPrefix(target[i:], "@s.whatsapp.net") {
+		return false
+	}
+	return !w.isOperatorChat(target)
+}
+
+// isOperatorChat reports whether target is the operator's own chat: one of
+// their accounts, or the default target chat (which is the operator's).
+func (w *WhatsAppChannel) isOperatorChat(target string) bool {
+	w.mu.RLock()
+	who, def := w.who, w.targetChat
+	w.mu.RUnlock()
+	if who.IsOperator(target) {
+		return true
+	}
+	return def != "" && identity.Bare(def) == identity.Bare(target)
 }
 
 // speaker is who sent a message, decided from their account.
@@ -389,6 +446,8 @@ func (w *WhatsAppChannel) routeEvent(env wacliWebhookEnvelope) {
 	switch env.Event {
 	case "incoming_message":
 		// A message from the OTHER party — the only thing we ever respond to.
+		// It makes the conversation count as flowing for the pacing of a reply.
+		w.noteInbound(chatJID)
 	case "outgoing_message":
 		// This is a message the OPERATOR'S OWN account sent — either KARMAX
 		// itself via the API (source "wacli_api") OR the operator typing from
@@ -501,36 +560,123 @@ func (w *WhatsAppChannel) Stop() error {
 // Send sends a text message to the given target (JID or phone number).
 // If target is empty, the configured targetChat is used.
 func (w *WhatsAppChannel) Send(ctx context.Context, target, content string) error {
+	_, err := w.sendText(ctx, target, content, "", true, transportLimit)
+	return err
+}
+
+// SendReplying is Send that can quote a message (replyTo is its id in that chat)
+// and returns what wacli answered — the sent message's record, its id and the
+// resolved recipient — as JSON, or nil when it said nothing parseable. A quoted
+// reply is still a conversation: it is paced like any other text.
+//
+// The text goes whole, as one message, up to wholeTextLimit: wacli has no limit
+// of its own and WhatsApp takes about 65,000 characters, so cutting at the
+// 4096-byte transport size that Send uses would turn one message into several.
+func (w *WhatsAppChannel) SendReplying(ctx context.Context, target, content, replyTo string) ([]byte, error) {
+	return w.sendText(ctx, target, content, replyTo, true, wholeTextLimit)
+}
+
+// sendText is Send; allowPacing false is for a caller whose text is not a
+// conversation (an embed is a structured notice).
+func (w *WhatsAppChannel) sendText(ctx context.Context, target, content, replyTo string, allowPacing bool, maxLen int) ([]byte, error) {
 	if strings.TrimSpace(content) == "" {
 		w.log.Debug("skipping empty whatsapp message",
 			zap.String("channel_id", w.id),
 			zap.String("target", target),
 		)
-		return nil
+		return nil, nil
 	}
 
 	if target == "" {
 		target = w.targetChat
 	}
 	if target == "" {
-		return fmt.Errorf("no target specified and no default target_chat configured")
+		return nil, fmt.Errorf("no target specified and no default target_chat configured")
 	}
 
 	// Resolved before sending, so a name matching several people comes back as a
 	// choice the caller can make rather than a send that simply failed.
 	resolved, err := w.resolveTarget(ctx, target)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	target = resolved
 
-	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
-	defer cancel()
+	// Conversational text to anyone but the operator is paced and kept in
+	// order; a send to the operator's own chat goes out at once, since they are
+	// waiting on it.
+	paced := allowPacing && w.shouldPace(target)
+	return w.deliver(ctx, target, content, replyTo, paced, maxLen)
+}
 
-	// Split long messages at WhatsApp's practical limit.
-	chunks := splitContent(content, 4096)
-	for _, chunk := range chunks {
-		out, err := w.runSend(sendCtx, "--to", target, "--text", chunk)
+// deliver sends text to a resolved target. Every send to a chat goes through
+// the chat's turn so two overlapping ones never interleave; paced says whether
+// it also gets the pause and typing.
+//
+// Only the pause and typing of a paced send follow the channel's context, so
+// shutdown stops a message that has not started and never one already handed
+// to wacli; an unpaced send (the operator's own chat, a notice) is untouched.
+func (w *WhatsAppChannel) deliver(ctx context.Context, target, content, replyTo string, paced bool, maxLen int) ([]byte, error) {
+	w.mu.RLock()
+	pacer, stopped := w.pacer, w.ctx
+	w.mu.RUnlock()
+
+	var answer []byte
+	err := pacer.Deliver(ctx, comms.Delivery{
+		Chat:   chatKey(target),
+		Target: target,
+		Text:   content,
+		Paced:  paced,
+		Stop:   stopped,
+		Typing: w,
+		Send: func(ctx context.Context, text string) error {
+			sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
+			defer cancel()
+			var err error
+			answer, err = w.sendChunks(sendCtx, target, text, replyTo, maxLen)
+			return err
+		},
+	})
+	return answer, err
+}
+
+// chatKey is what orders deliveries to a person and what remembers when they
+// last wrote: their account, however it was written — "+1555…", "1555…" and
+// "1555…@s.whatsapp.net:7" are one person and one lane.
+func chatKey(target string) string { return identity.Bare(target) }
+
+// Queued is how many sends to target's chat hold or wait for its turn.
+func (w *WhatsAppChannel) Queued(target string) int {
+	w.mu.RLock()
+	pacer := w.pacer
+	w.mu.RUnlock()
+	return pacer.Queued(chatKey(target))
+}
+
+// Exclusive runs fn holding target's turn, resolved like a send. For what is
+// not text (a file, a quoted reply) sent by something other than Send, so it
+// is ordered with the text around it.
+func (w *WhatsAppChannel) Exclusive(ctx context.Context, target string, fn func(context.Context) error) error {
+	resolved, err := w.resolveTarget(ctx, target)
+	if err != nil {
+		return err
+	}
+	w.mu.RLock()
+	pacer := w.pacer
+	w.mu.RUnlock()
+	return pacer.Exclusive(ctx, chatKey(resolved), fn)
+}
+
+// sendChunks sends text, split at WhatsApp's practical limit.
+func (w *WhatsAppChannel) sendChunks(sendCtx context.Context, target, content, replyTo string, maxLen int) ([]byte, error) {
+	var answer []byte
+	chunks := splitContent(content, maxLen)
+	for i, chunk := range chunks {
+		args := []string{"--to", target, "--text", chunk}
+		if replyTo != "" && i == 0 {
+			args = append(args, "--reply-to", replyTo)
+		}
+		out, err := w.runSend(sendCtx, args...)
 		if err != nil {
 			w.log.Error("failed to send whatsapp message",
 				zap.String("channel_id", w.id),
@@ -543,19 +689,35 @@ func (w *WhatsAppChannel) Send(ctx context.Context, target, content string) erro
 			// unresolvable recipient from a disconnected bridge — one is fixed by
 			// retrying with a JID, the other cannot be fixed by retrying at all.
 			reason := strings.TrimSpace(string(out))
+			if i > 0 {
+				// Earlier parts are already with the recipient: say so, so
+				// nothing sends them again.
+				return nil, &PartialSendError{Sent: i, Total: len(chunks), Err: fmt.Errorf("send whatsapp message to %q: %s", target, firstNonEmpty(reason, err.Error()))}
+			}
 			// wacli reports an address it cannot resolve in its own words. Typed
 			// here so the send path can tell "you named a non-existent recipient"
 			// from "the bridge is down" and only escalate the second.
 			if strings.Contains(reason, "no matches found") {
-				return &comms.UnresolvedTargetError{Target: target, Reason: reason}
+				return nil, &comms.UnresolvedTargetError{Target: target, Reason: reason}
 			}
 			if reason != "" {
-				return fmt.Errorf("send whatsapp message to %q: %s", target, reason)
+				return nil, fmt.Errorf("send whatsapp message to %q: %s", target, reason)
 			}
-			return fmt.Errorf("send whatsapp message to %q: %w", target, err)
+			return nil, fmt.Errorf("send whatsapp message to %q: %w", target, err)
 		}
+		answer = wacliAnswer(out)
 	}
-	return nil
+	return answer, nil
+}
+
+// wacliAnswer is the JSON object `wacli send` printed — the API's answer: ok,
+// resolved_to and the sent message's record — or nil if there is none in out.
+func wacliAnswer(out []byte) []byte {
+	i, j := bytes.IndexByte(out, '{'), bytes.LastIndexByte(out, '}')
+	if i < 0 || j < i || !json.Valid(out[i:j+1]) {
+		return nil
+	}
+	return out[i : j+1]
 }
 
 // SendEmbed formats a comms.Embed as plain text and sends it via Send.
@@ -584,7 +746,8 @@ func (w *WhatsAppChannel) SendEmbed(ctx context.Context, target string, embed co
 		sb.WriteString("_")
 	}
 
-	return w.Send(ctx, target, sb.String())
+	_, err := w.sendText(ctx, target, sb.String(), "", false, transportLimit)
+	return err
 }
 
 // SendFile writes data to a temporary file and sends it via wacli --media flag.
@@ -655,7 +818,37 @@ func (w *WhatsAppChannel) runSend(ctx context.Context, args ...string) ([]byte, 
 	}
 }
 
-// splitContent breaks s into chunks of at most maxLen bytes.
+const (
+	// transportLimit is how long one chunk of Send's text may be, in bytes.
+	transportLimit = 4096
+	// wholeTextLimit is where SendReplying finally cuts: well under WhatsApp's
+	// own limit of about 65,000 characters, in bytes so that Devanagari or emoji
+	// text, which takes several bytes a character, still fits.
+	wholeTextLimit = 60000
+)
+
+// PartialSendError says a long text went out in parts and a later one failed:
+// the first Sent of Total parts were delivered, so sending the text again would
+// say them twice.
+type PartialSendError struct {
+	Sent, Total int
+	Err         error
+}
+
+func (e *PartialSendError) Error() string {
+	return fmt.Sprintf("only %d of %d parts were sent (the rest were not; do not send it all again): %v", e.Sent, e.Total, e.Err)
+}
+func (e *PartialSendError) Unwrap() error { return e.Err }
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// splitContent breaks s into chunks of at most maxLen bytes, never inside a
+// character.
 func splitContent(s string, maxLen int) []string {
 	if len(s) <= maxLen {
 		return []string{s}
@@ -663,8 +856,15 @@ func splitContent(s string, maxLen int) []string {
 	var chunks []string
 	for len(s) > 0 {
 		end := maxLen
-		if end > len(s) {
-			end = len(s)
+		if end >= len(s) {
+			chunks = append(chunks, s)
+			break
+		}
+		for end > 0 && !utf8.RuneStart(s[end]) {
+			end--
+		}
+		if end == 0 { // a single character wider than maxLen
+			end = maxLen
 		}
 		chunks = append(chunks, s[:end])
 		s = s[end:]

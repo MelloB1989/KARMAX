@@ -81,7 +81,9 @@ func newSendCmd() *cobra.Command {
 			if channelID != "" {
 				input["channel_id"] = channelID
 			}
-			return callTool("comms.send", input, time.Minute)
+			// Longer than the longest paced delivery (comms.Pacer.MaxPacedDelay) plus
+			// the transport timeout, so a send that is paced is not reported as failed.
+			return callTool("comms.send", input, 4*time.Minute)
 		},
 	}
 	cmd.Flags().StringVar(&channelID, "channel", "", "KARMAX channel id (default: the agent's primary channel)")
