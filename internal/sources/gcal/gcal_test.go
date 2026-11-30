@@ -247,6 +247,10 @@ func TestStartingSoonIsUrgentAndToldOnce(t *testing.T) {
 	if !strings.Contains(got[0].Title, "12 min") {
 		t.Errorf("title %q should say how soon", got[0].Title)
 	}
+	// It is news until the meeting starts, and not after.
+	if !got[0].Expires.Equal(e.Start) {
+		t.Errorf("a starting-soon reminder expires at %v, want the start %v", got[0].Expires, e.Start)
+	}
 	r.now = r.now.Add(5 * time.Minute)
 	if again := r.tick(t, Page{Complete: true, Events: []Event{e, declined, allDay}}); len(again) != 0 {
 		t.Fatalf("starting soon told twice: %q", types(again))

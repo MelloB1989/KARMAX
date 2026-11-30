@@ -86,8 +86,8 @@ type Item struct {
 
 	// Approval marks a decision on the hard floor that waits on the operator.
 	Approval bool
-	// Critical marks something down, a security matter, or a critical system
-	// alert.
+	// Critical marks something down in production, a security matter, or a
+	// critical system alert, as its source or raiser knows it.
 	Critical bool
 	// SourceUrgent is the source's own mark that the operator should hear
 	// about this now. Evidence, not a verdict.
@@ -98,6 +98,10 @@ type Item struct {
 	Screened bool
 	Urgency  float64
 	Escalate bool
+	// Asks marks an item a person sent the operator, which a reply would
+	// answer. Silence after a page about one is evidence it was not wanted;
+	// silence after a page that asks nothing (a reminder, an alarm) is not.
+	Asks bool
 	// NeedsYou marks an item that waits on the operator, as against one
 	// KARMAX handled for them. It places the item in a digest; it does not
 	// change its level.
@@ -120,33 +124,41 @@ const DigestUrgency = 0.5
 
 // Decide is the one function that sets an item's level. Its rules, in order:
 //
-//  1. A hard-floor approval, or an item marked critical, is critical. Nothing
-//     below can lower it.
-//  2. Backlog is log: it happened before KARMAX was watching.
-//  3. The evidence sets a base level: urgent when the source marked it, the
-//     screener escalated it, or the screener's urgency is at the policy's
-//     threshold; else routine when its caller marked it notable or the
-//     screener scored it at DigestUrgency; else log.
-//  4. The operator's own instruction (an explicit preference) that matches
-//     sets the level it names. Without one, a learned preference with enough
-//     net evidence moves it one level: down for the ignored and the unwanted,
-//     up for the useful.
-//  5. An urgent item that happened too long ago to be news is routine.
-//  6. An urgent item during quiet hours that expires before they end is
+//  1. A hard-floor approval is critical.
+//  2. Backlog is log: it happened before KARMAX was watching. So is anything
+//     that has already expired (a meeting reminder after the meeting began).
+//  3. Something its source or raiser marked critical (production down, a
+//     security alert) is critical while it is news.
+//  4. The evidence sets a base level: urgent when the source marked it
+//     urgent or critical, the screener escalated it, or the screener's
+//     urgency is at the policy's threshold; else routine when its caller
+//     marked it notable or the screener scored it at DigestUrgency; else log.
+//  5. An urgent item during quiet hours that expires before they end is
 //     critical: waiting would mean never.
+//
+// Nothing after this point touches a critical item.
+//
+//  6. The operator's own instruction (an explicit preference) that matches
+//     sets the level it names. Without one, learned evidence about the
+//     item's subject moves it one level: down for the ignored and the
+//     unwanted, up for the useful. Evidence about several distinct subjects
+//     of the same kind moves that whole kind (see learnedFor).
+//  7. An urgent item that happened too long ago to be news is routine.
 func Decide(it Item, p policy.Policy, prefs []store.AttentionPref, now time.Time) Decision {
 	switch {
 	case it.Approval:
 		return Decision{Level: Critical, Reason: "an approval on the hard floor waits on you"}
-	case it.Critical:
-		return Decision{Level: Critical, Reason: "marked critical"}
 	case it.Backlog:
 		return Decision{Level: Log, Reason: "from before KARMAX was watching"}
+	case !it.ExpiresAt.IsZero() && !it.ExpiresAt.After(now):
+		return Decision{Level: Log, Reason: "over before it reached you"}
+	case it.Critical && p.Fresh(it.At, now):
+		return Decision{Level: Critical, Reason: "marked critical"}
 	}
 
 	var d Decision
 	switch {
-	case it.SourceUrgent:
+	case it.SourceUrgent || it.Critical:
 		d = Decision{Level: Urgent, Reason: "its source marked it urgent"}
 	case it.Escalate:
 		d = Decision{Level: Urgent, Reason: "screening escalated it"}
@@ -160,34 +172,31 @@ func Decide(it Item, p policy.Policy, prefs []store.AttentionPref, now time.Time
 		d = Decision{Level: Log, Reason: "nothing says you need it"}
 	}
 
-	if pr, ok := explicitFor(it, prefs); ok {
-		if lvl, ok := ParseLevel(pr.Level); ok && lvl != Critical && lvl != d.Level {
-			d = Decision{Level: lvl, Reason: "you asked: " + describePref(pr), Pref: pr.ID}
-		}
-	} else if pr, score, ok := learnedFor(it, prefs, p, now); ok {
-		// Rounded: evidence fades a little between pages, and the fourth of
-		// four ignored pages an hour apart is still the fourth.
-		limit, score := float64(p.IgnoredToDemote()), math.Round(score)
-		switch {
-		case score <= -limit && d.Level > Log:
-			d = Decision{Level: d.Level - 1, Reason: fmt.Sprintf("you have not wanted these (%s, %.1f)", describePref(pr), score), Pref: pr.ID}
-		case score >= limit && d.Level == Routine:
-			d = Decision{Level: Urgent, Reason: fmt.Sprintf("you act on these (%s, %.1f)", describePref(pr), score), Pref: pr.ID}
-		}
-	}
-
-	if d.Level == Urgent && !p.Fresh(it.At, now) {
-		d = Decision{Level: Routine, Reason: "too old to be news: " + d.Reason, Pref: d.Pref}
-	}
-
-	if d.Level == Urgent && p.InQuiet(now) {
+	if d.Level == Urgent && p.Fresh(it.At, now) && p.InQuiet(now) {
 		expires := it.ExpiresAt
 		if expires.IsZero() && it.At.After(now) {
 			expires = it.At
 		}
 		if !expires.IsZero() && expires.Before(p.QuietEnd(now)) {
-			d = Decision{Level: Critical, Reason: "expires before quiet hours end: " + d.Reason, Pref: d.Pref}
+			return Decision{Level: Critical, Reason: "over before your quiet hours end: " + d.Reason}
 		}
+	}
+
+	if pr, ok := explicitFor(it, prefs); ok {
+		if lvl, ok := ParseLevel(pr.Level); ok && lvl != Critical && lvl != d.Level {
+			d = Decision{Level: lvl, Reason: "you asked: " + describePref(pr), Pref: pr.ID}
+		}
+	} else if pr, effect, ok := learnedFor(it, prefs, p, now); ok {
+		switch {
+		case effect < 0 && d.Level > Log:
+			d = Decision{Level: d.Level - 1, Reason: "you have not wanted these: " + describePref(pr), Pref: pr.ID}
+		case effect > 0 && d.Level == Routine:
+			d = Decision{Level: Urgent, Reason: "you act on these: " + describePref(pr), Pref: pr.ID}
+		}
+	}
+
+	if d.Level == Urgent && !p.Fresh(it.At, now) {
+		d = Decision{Level: Routine, Reason: "too old to be news: " + d.Reason, Pref: d.Pref}
 	}
 	return d
 }
@@ -260,36 +269,88 @@ func explicitFor(it Item, prefs []store.AttentionPref) (store.AttentionPref, boo
 	return best, bestN > 0
 }
 
-// minLearnedScore is the faded score below which a learned preference is no
-// longer evidence of anything.
-const minLearnedScore = 0.5
+// KindWideSubjects is how many distinct subjects of one kind (source and
+// type) must each have earned the same learned effect before that effect
+// applies to the whole kind — to subjects never seen. Four ignored DMs from
+// one person say something about that person, not about everyone.
+const KindWideSubjects = 3
 
-// learnedFor is the most specific learned preference that matches and still
-// carries evidence, with its score faded to now.
-func learnedFor(it Item, prefs []store.AttentionPref, p policy.Policy, now time.Time) (store.AttentionPref, float64, bool) {
+// kindPrefPrefix names a kind-wide learned preference. It is derived from
+// the subjects' evidence each time, never stored, so undoing it undoes them.
+const kindPrefPrefix = "learned-kind:"
+
+// learnedEffect is what a learned preference's evidence does now: -1 lowers,
+// +1 raises, 0 nothing. Rounded: evidence fades a little between pages, and
+// the fourth of four ignored pages an hour apart is still the fourth.
+func learnedEffect(pr store.AttentionPref, p policy.Policy, now time.Time) int {
+	score := math.Round(Faded(pr, p.HalfLife(), now))
+	limit := float64(p.IgnoredToDemote())
+	switch {
+	case score <= -limit:
+		return -1
+	case score >= limit:
+		return 1
+	}
+	return 0
+}
+
+// learnedFor is the learned evidence that applies to an item: about one of
+// its subjects when there is any, else about its kind, when enough distinct
+// subjects of that kind agree. It returns the preference to name, and its
+// effect.
+func learnedFor(it Item, prefs []store.AttentionPref, p policy.Policy, now time.Time) (store.AttentionPref, int, bool) {
 	var (
-		best      store.AttentionPref
-		bestScore float64
-		bestN     int
+		best       store.AttentionPref
+		bestEffect int
+		found      bool
+		down, up   int
 	)
 	for _, pr := range prefs {
 		if pr.Explicit || !pr.RemovedAt.IsZero() {
 			continue
 		}
-		ok, n := matches(pr, it)
-		if !ok {
+		effect := learnedEffect(pr, p, now)
+		if ok, _ := matches(pr, it); ok {
+			// Evidence about this very subject decides, even when it says
+			// "no change": it outranks what the kind suggests.
+			if !found || abs(effect) > abs(bestEffect) {
+				best, bestEffect, found = pr, effect, true
+			}
 			continue
 		}
-		score := Faded(pr, p.HalfLife(), now)
-		if math.Abs(score) < minLearnedScore {
-			continue
-		}
-		// The more specific wins; between equals, the stronger evidence.
-		if n > bestN || (n == bestN && math.Abs(score) > math.Abs(bestScore)) {
-			best, bestScore, bestN = pr, score, n
+		if strings.EqualFold(pr.Source, it.Source) && strings.EqualFold(pr.Type, it.Type) {
+			switch effect {
+			case -1:
+				down++
+			case 1:
+				up++
+			}
 		}
 	}
-	return best, bestScore, bestN > 0
+	if found {
+		return best, bestEffect, bestEffect != 0
+	}
+	kind := store.AttentionPref{ID: kindPrefID(it.Source, it.Type), Source: it.Source, Type: it.Type}
+	switch {
+	case down >= KindWideSubjects && up == 0:
+		kind.Note = fmt.Sprintf("learned from %d of its kind", down)
+		return kind, -1, true
+	case up >= KindWideSubjects && down == 0:
+		kind.Note = fmt.Sprintf("learned from %d of its kind", up)
+		return kind, 1, true
+	}
+	return store.AttentionPref{}, 0, false
+}
+
+func kindPrefID(source, typ string) string {
+	return strings.ToLower(kindPrefPrefix + source + "|" + typ)
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
 }
 
 // Faded is a learned preference's score as of now: evidence halves every
@@ -301,27 +362,30 @@ func Faded(pr store.AttentionPref, halfLife time.Duration, now time.Time) float6
 	return pr.Score * math.Pow(0.5, float64(now.Sub(pr.LastSeen))/float64(halfLife))
 }
 
-// describePref names what a preference matches, in words.
+// describePref names what a preference matches, as the operator would say
+// it: "gchat dm from Alex Example", "every github ci_failed".
 func describePref(pr store.AttentionPref) string {
-	var parts []string
-	if pr.Source != "" {
-		parts = append(parts, pr.Source)
+	kind := strings.TrimSpace(strings.ReplaceAll(pr.Source+" "+pr.Type, "_", " "))
+	if kind == "" {
+		kind = "anything"
 	}
-	if pr.Type != "" {
-		parts = append(parts, pr.Type)
-	}
-	if pr.SubjectValue != "" {
-		if pr.SubjectKey != "" {
-			parts = append(parts, pr.SubjectKey+" "+pr.SubjectValue)
-		} else {
-			parts = append(parts, pr.SubjectValue)
+	var b strings.Builder
+	b.WriteString(kind)
+	if v := pr.SubjectValue; v != "" {
+		switch strings.ToLower(pr.SubjectKey) {
+		case "sender", "from", "author", "person":
+			b.WriteString(" from " + v)
+		case "repo", "space", "channel", "project", "calendar":
+			b.WriteString(" in " + v)
+		default:
+			b.WriteString(" about " + v)
 		}
 	}
 	if pr.Contains != "" {
-		parts = append(parts, fmt.Sprintf("mentioning %q", pr.Contains))
+		fmt.Fprintf(&b, " mentioning %q", pr.Contains)
 	}
-	if len(parts) == 0 {
-		return "everything"
+	if strings.HasPrefix(pr.ID, kindPrefPrefix) {
+		return "every " + b.String() + " (" + pr.Note + ")"
 	}
-	return strings.Join(parts, " · ")
+	return b.String()
 }

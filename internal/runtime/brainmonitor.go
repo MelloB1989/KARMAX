@@ -71,7 +71,13 @@ const (
 // brainMonitorLatch edge-triggers the down/recovered alert across ticks, so
 // one outage produces exactly one alert and one recovery message — not a
 // message on every ten-minute tick it persists for.
-type brainMonitorLatch struct{ down bool }
+type brainMonitorLatch struct {
+	down bool
+	// last is what the latest tick found, for whoever keeps its own record
+	// of the brain's state (the attention engine's, which outlives a
+	// restart where this latch does not).
+	last brainHealth
+}
 
 // tick runs one health check and reports what changed, if anything.
 //
@@ -82,6 +88,7 @@ type brainMonitorLatch struct{ down bool }
 // to happen on.
 func (m *brainMonitorLatch) tick(ctx context.Context, h brainMonitorSender) (brainMonitorEvent, string) {
 	health, reason := checkBrainHealth(ctx, h)
+	m.last = health
 	switch health {
 	case brainPaused:
 		return brainMonitorNone, reason

@@ -1081,7 +1081,6 @@ var migrations = []string{
 	`CREATE TABLE IF NOT EXISTS attention_flushes (
 		flush_key   TEXT PRIMARY KEY,
 		content     TEXT NOT NULL DEFAULT '',
-		week        TEXT NOT NULL DEFAULT '',
 		status      TEXT NOT NULL DEFAULT 'pending',
 		created_at  DATETIME NOT NULL,
 		sent_at     DATETIME
@@ -1095,6 +1094,7 @@ var migrations = []string{
 		title       TEXT NOT NULL DEFAULT '',
 		level       TEXT NOT NULL DEFAULT '',
 		reason      TEXT NOT NULL DEFAULT '',
+		asks        INTEGER NOT NULL DEFAULT 0,
 		sent_at     DATETIME NOT NULL,
 		outcome     TEXT NOT NULL DEFAULT '',
 		outcome_at  DATETIME

@@ -312,7 +312,10 @@ func (s *Source) alarmEvent(r reader, t Transition, a *Alarm, urgent bool) sourc
 		URL:     alarmURL(r.region, t.Alarm),
 		At:      t.At,
 		Urgent:  urgent,
-		Data:    data,
+		// An alarm that is in ALARM now is something down in production:
+		// it reaches the operator whatever the hour.
+		Critical: urgent && t.To == "ALARM",
+		Data:     data,
 	}
 }
 

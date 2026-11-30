@@ -905,23 +905,27 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 				pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 				defer cancel()
 				event, reason := brainLatch.tick(pctx, h.harness)
+				downMsg := fmt.Sprintf("⚠️ KARMAX brain is DOWN (harness: %.140s). Your messages won't be answered until it recovers.", reason)
+				upMsg := "✅ KARMAX brain is back online. Resend anything I missed."
 				switch event {
 				case brainMonitorAlertDown:
-					// One notice, urgent: the app, and WhatsApp through the
-					// policy. It used to go to WhatsApp twice — directly, and
-					// again through the mirror of the app notification.
 					// Recorded in the app now; the operator is paged only if it
 					// is still down after the policy's grace period.
-					msg := fmt.Sprintf("⚠️ KARMAX brain is DOWN (harness: %.140s). Your messages won't be answered until it recovers.", reason)
-					builtin.PushAppNotificationQuiet(s, waAgentID, "alert", "⚠️ KARMAX brain is down", msg)
-					attn.Health(brainComponent, false, msg)
+					builtin.PushAppNotificationQuiet(s, waAgentID, "alert", "⚠️ KARMAX brain is down", downMsg)
 					k.Logf("brain-monitor: DOWN (%s)", reason)
 				case brainMonitorAlertRecovered:
-					// Pages only if the outage did; otherwise a digest line.
-					msg := "✅ KARMAX brain is back online. Resend anything I missed."
-					builtin.PushAppNotificationQuiet(s, waAgentID, "update", "✅ KARMAX brain recovered", msg)
-					attn.Health(brainComponent, true, msg)
+					builtin.PushAppNotificationQuiet(s, waAgentID, "update", "✅ KARMAX brain recovered", upMsg)
 					k.Logf("brain-monitor: recovered")
+				}
+				// Every reading, not only the changes: the engine's record of
+				// an outage survives a restart and this latch does not, so the
+				// first reading after one is what reconciles the two. A paused
+				// breaker is neither up nor down.
+				switch brainLatch.last {
+				case brainHealthy:
+					attn.Health(brainComponent, true, upMsg)
+				case brainDownState:
+					attn.Health(brainComponent, false, downMsg)
 				}
 				return nil
 			},

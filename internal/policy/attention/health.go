@@ -17,8 +17,13 @@ import (
 // only if it is still down after the policy's grace period; its recovery
 // pages only if the outage did, and is otherwise a digest line.
 
-// Health reports a component's state. text says what is wrong (down) or
-// what came back (up), in words for the operator.
+// Health reports a component's state as just observed. Report every
+// reading, not only changes: the record of an outage is kept in the store
+// and outlives a restart, and the first reading after one is what reconciles
+// it — a component found up closes an outage that ended while the daemon was
+// away, and one recorded down by an earlier process is not paged about until
+// it is seen down again. text says what is wrong (down) or what came back
+// (up), in words for the operator.
 func (e *Engine) Health(component string, up bool, text string) {
 	component = strings.TrimSpace(component)
 	if component == "" {
@@ -26,6 +31,7 @@ func (e *Engine) Health(component string, up bool, text string) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.observed[component] = true
 	now := e.now()
 	down, err := e.store.AttentionHealthDown()
 	if err != nil {
@@ -77,20 +83,21 @@ func (e *Engine) Health(component string, up bool, text string) {
 	}
 }
 
-// sweepHealth pages a component still down past the grace period, once.
+// sweepHealth pages a component seen down past the grace period, once. A
+// page that cannot be sent is held, and the digest retries it.
 func (e *Engine) sweepHealth(now time.Time) {
 	down, err := e.store.AttentionHealthDown()
 	if err != nil {
 		return
 	}
 	for _, h := range down {
-		if h.ItemID != "" || now.Sub(h.DownSince) < e.policy.HealthGrace() {
+		if h.ItemID != "" || !e.observed[h.Component] || now.Sub(h.DownSince) < e.policy.HealthGrace() {
 			continue
 		}
 		it := Item{
 			ID:     fmt.Sprintf("health:%s:%d:down", h.Component, h.DownSince.Unix()),
 			Source: "health", Type: "down", Subjects: map[string]string{"component": h.Component},
-			Thread: "health:" + h.Component, At: h.DownSince, SourceUrgent: true, NeedsYou: true,
+			Thread: "health:" + h.Component, At: now, SourceUrgent: true, NeedsYou: true,
 			Title: fmt.Sprintf("%s has been down since %s", h.Component, h.DownSince.In(e.policy.Location()).Format("15:04")),
 			Body:  h.Text,
 		}
@@ -99,10 +106,9 @@ func (e *Engine) sweepHealth(now time.Time) {
 		}
 		r, err := e.Deliver(it)
 		if err != nil {
-			e.log.Warn("attention: could not page a component down; retried next sweep", zap.Error(err))
-			continue
+			e.log.Warn("attention: could not page a component down; the digest retries it", zap.Error(err))
 		}
-		h.ItemID, h.Paged = it.ID, r.Page || r.WasPaged
+		h.ItemID, h.Paged = it.ID, r.Page && err == nil
 		if err := e.store.PutAttentionHealth(h); err != nil {
 			e.log.Warn("attention: could not record a component paged", zap.Error(err))
 		}

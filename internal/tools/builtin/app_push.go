@@ -23,7 +23,7 @@ type AppPushTool struct {
 func (t *AppPushTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
 		Name:        "app.push",
-		Description: "Log a notification to the operator's KARMAX phone app: saved to the in-app feed and delivered as a push. This is where status updates, briefings and FYIs go. It reaches the operator's WhatsApp only when urgent is true — set that only for what cannot wait (something broken that blocks them, a deadline within the hour), since their WhatsApp is for approvals and urgent items only. Always succeeds (the feed entry is saved even if no device is registered for push).",
+		Description: "Log a notification to the operator's KARMAX phone app: saved to the in-app feed and delivered as a push. This is where status updates, briefings and FYIs go. It reaches the operator's WhatsApp only when urgent is true — set that only for what cannot wait (something broken that blocks them, a deadline within the hour), since their WhatsApp is for approvals and urgent items only; an urgent item waits out their quiet hours. Set critical only for production down, a security matter, or something that will be over before their quiet hours end: that reaches them at any hour. Always succeeds (the feed entry is saved even if no device is registered for push).",
 		Parameters: json.RawMessage(`{
 			"type": "object",
 			"properties": {
@@ -32,7 +32,8 @@ func (t *AppPushTool) Manifest() tools.ToolManifest {
 				"kind": {"type": "string", "description": "Optional category: briefing, reminder, alert, update."},
 				"data": {"type": "string", "description": "Optional JSON string of extra data delivered with the notification."},
 				"priority": {"type": "string", "enum": ["default", "high"], "description": "Delivery priority (default 'high')."},
-				"urgent": {"type": "boolean", "description": "True only if the operator must see this now; it then also reaches their WhatsApp."}
+				"urgent": {"type": "boolean", "description": "True only if the operator must see this now; it then also reaches their WhatsApp (after their quiet hours)."},
+				"critical": {"type": "boolean", "description": "True only for production down, a security matter, or something over before their quiet hours end: reaches them at any hour."}
 			},
 			"required": ["body"]
 		}`),
@@ -78,7 +79,8 @@ func (t *AppPushTool) Execute(ctx context.Context, input map[string]any) (tools.
 
 	devices, _, err := SendExpoPush(t.Store, title, body, priority, data)
 	urgent, _ := input["urgent"].(bool)
-	notifyMirror(MirrorEvent{Kind: MirrorNotification, Title: title, Body: body, Source: "app.push", Urgent: urgent})
+	critical, _ := input["critical"].(bool)
+	notifyMirror(MirrorEvent{Kind: MirrorNotification, Title: title, Body: body, Source: "app.push", Urgent: urgent || critical, Critical: critical})
 	return tools.SuccessResult(map[string]any{
 		"saved":      true,
 		"id":         notifID,
@@ -109,6 +111,13 @@ func PushAppNotificationUrgent(s *store.Store, agentID, kind, title, body string
 	pushAppNotificationMirrored(s, agentID, kind, title, body, true, true)
 }
 
+// PushAppNotificationCritical is PushAppNotificationUrgent for something that
+// must reach the operator even in their quiet hours: production down, a
+// security matter.
+func PushAppNotificationCritical(s *store.Store, agentID, kind, title, body string) {
+	pushAppNotificationMarked(s, agentID, kind, title, body, true, true, true)
+}
+
 // PushAppNotificationQuiet is PushAppNotification without the WhatsApp mirror,
 // for notices that are themselves the echo of a WhatsApp send.
 func PushAppNotificationQuiet(s *store.Store, agentID, kind, title, body string) {
@@ -120,6 +129,10 @@ func pushAppNotification(s *store.Store, agentID, kind, title, body string, mirr
 }
 
 func pushAppNotificationMirrored(s *store.Store, agentID, kind, title, body string, mirror, urgent bool) {
+	pushAppNotificationMarked(s, agentID, kind, title, body, mirror, urgent, false)
+}
+
+func pushAppNotificationMarked(s *store.Store, agentID, kind, title, body string, mirror, urgent, critical bool) {
 	if s == nil || strings.TrimSpace(body) == "" {
 		return
 	}
@@ -150,7 +163,7 @@ func pushAppNotificationMirrored(s *store.Store, agentID, kind, title, body stri
 	data := map[string]any{"type": "notification", "notification_id": id}
 	_, _, _ = SendExpoPush(s, title, body, "default", data)
 	if mirror {
-		notifyMirror(MirrorEvent{Kind: MirrorNotification, Title: title, Body: body, Source: "app.notification:" + kind, Urgent: urgent})
+		notifyMirror(MirrorEvent{Kind: MirrorNotification, Title: title, Body: body, Source: "app.notification:" + kind, Urgent: urgent || critical, Critical: critical})
 	}
 }
 

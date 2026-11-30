@@ -16,6 +16,7 @@ import (
 const (
 	AttentionHeld       = "held"       // waiting for quiet hours to end or a digest
 	AttentionFlushed    = "flushed"    // carried by a digest
+	AttentionPaging     = "paging"     // to be sent to the operator on its own, not confirmed yet
 	AttentionPaged      = "paged"      // sent to the operator on its own
 	AttentionLogged     = "logged"     // recorded only
 	AttentionResolved   = "resolved"   // stopped mattering before it was delivered
@@ -118,11 +119,16 @@ func (s *Store) CloseAttentionThread(thread, except, status string) (int, error)
 	return int(n), nil
 }
 
-// SetAttentionItemStatus moves one item to status.
-func (s *Store) SetAttentionItemStatus(id, status string) error {
+// SetAttentionItemStatus moves one item to status, and to a new due time
+// when one is given.
+func (s *Store) SetAttentionItemStatus(id, status string, due time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.exec(`UPDATE attention_items SET status = ? WHERE id = ?`, status, id)
+	if due.IsZero() {
+		_, err := s.exec(`UPDATE attention_items SET status = ? WHERE id = ?`, status, id)
+		return err
+	}
+	_, err := s.exec(`UPDATE attention_items SET status = ?, due_at = ? WHERE id = ?`, status, due, id)
 	return err
 }
 
@@ -164,6 +170,19 @@ func (s *Store) HeldAttentionItems() ([]AttentionItem, error) {
 	return scanAttentionItems(rows)
 }
 
+// UnconfirmedAttentionPages lists items routed to page that were never
+// confirmed sent, created before `before`: the daemon stopped between
+// deciding to page and the send.
+func (s *Store) UnconfirmedAttentionPages(before time.Time) ([]AttentionItem, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.query(attentionItemSelect+` WHERE status = ? AND created_at < ? ORDER BY created_at ASC`, AttentionPaging, before)
+	if err != nil {
+		return nil, err
+	}
+	return scanAttentionItems(rows)
+}
+
 const attentionItemSelect = `
 SELECT id, level, source, type, subjects, title, body, thread, needs_you, reason, status, flush_key, created_at, due_at
 FROM attention_items`
@@ -196,7 +215,6 @@ func scanAttentionItems(rows *sql.Rows) ([]AttentionItem, error) {
 type AttentionFlush struct {
 	Key       string
 	Content   string
-	Week      string
 	Sent      bool
 	CreatedAt time.Time
 }
@@ -217,8 +235,8 @@ func (s *Store) ClaimAttentionFlush(f AttentionFlush, itemIDs []string) (bool, e
 	}
 	defer tx.Rollback()
 	res, err := tx.Exec(`
-INSERT INTO attention_flushes (flush_key, content, week, status, created_at) VALUES (?, ?, ?, 'pending', ?)
-ON CONFLICT(flush_key) DO NOTHING`, f.Key, f.Content, f.Week, f.CreatedAt)
+INSERT INTO attention_flushes (flush_key, content, status, created_at) VALUES (?, ?, 'pending', ?)
+ON CONFLICT(flush_key) DO NOTHING`, f.Key, f.Content, f.CreatedAt)
 	if err != nil {
 		return false, err
 	}
@@ -234,11 +252,36 @@ ON CONFLICT(flush_key) DO NOTHING`, f.Key, f.Content, f.Week, f.CreatedAt)
 	return true, tx.Commit()
 }
 
+// ReleaseAttentionFlush undoes a claimed digest that was never sent: its
+// items are held again, due when they were, and the digest is gone. It
+// reports false when the digest is not pending.
+func (s *Store) ReleaseAttentionFlush(key string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM attention_flushes WHERE flush_key = ? AND status = 'pending'`, key)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return false, nil
+	}
+	if _, err := tx.Exec(`UPDATE attention_items SET status = ?, flush_key = '' WHERE flush_key = ? AND status = ?`,
+		AttentionHeld, key, AttentionFlushed); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
 // PendingAttentionFlushes lists digests claimed but not yet sent.
 func (s *Store) PendingAttentionFlushes() ([]AttentionFlush, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.query(`SELECT flush_key, content, week, created_at FROM attention_flushes WHERE status = 'pending' ORDER BY created_at ASC`)
+	rows, err := s.query(`SELECT flush_key, content, created_at FROM attention_flushes WHERE status = 'pending' ORDER BY created_at ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -246,7 +289,7 @@ func (s *Store) PendingAttentionFlushes() ([]AttentionFlush, error) {
 	var out []AttentionFlush
 	for rows.Next() {
 		var f AttentionFlush
-		if err := rows.Scan(&f.Key, &f.Content, &f.Week, &f.CreatedAt); err != nil {
+		if err := rows.Scan(&f.Key, &f.Content, &f.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, f)
@@ -262,27 +305,20 @@ func (s *Store) FinishAttentionFlush(key string, at time.Time) error {
 	return err
 }
 
-// AttentionWeekSummarised reports whether a digest already carried the
-// weekly summary for week.
-func (s *Store) AttentionWeekSummarised(week string) (bool, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	var n int
-	err := s.queryRow(`SELECT COUNT(*) FROM attention_flushes WHERE week = ?`, week).Scan(&n)
-	return n > 0, err
-}
-
 // AttentionPage is one message that reached the operator on its own, and
 // what they did about it.
 type AttentionPage struct {
-	ID        string
-	ItemID    string
-	Source    string
-	Type      string
-	Subjects  map[string]string
-	Title     string
-	Level     string
-	Reason    string
+	ID       string
+	ItemID   string
+	Source   string
+	Type     string
+	Subjects map[string]string
+	Title    string
+	Level    string
+	Reason   string
+	// Asks marks a page about something a person sent, which a reply would
+	// answer: only its silence is evidence.
+	Asks      bool
 	SentAt    time.Time
 	Outcome   string
 	OutcomeAt time.Time
@@ -293,10 +329,10 @@ func (s *Store) RecordAttentionPage(p AttentionPage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.exec(`
-INSERT INTO attention_pages (id, item_id, source, type, subjects, title, level, reason, sent_at, outcome)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '')
+INSERT INTO attention_pages (id, item_id, source, type, subjects, title, level, reason, asks, sent_at, outcome)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')
 ON CONFLICT(id) DO NOTHING`,
-		p.ID, p.ItemID, p.Source, p.Type, encodeSubjects(p.Subjects), p.Title, p.Level, p.Reason, p.SentAt)
+		p.ID, p.ItemID, p.Source, p.Type, encodeSubjects(p.Subjects), p.Title, p.Level, p.Reason, boolInt(p.Asks), p.SentAt)
 	return err
 }
 
@@ -316,7 +352,7 @@ func (s *Store) attentionPages(where string, args ...any) ([]AttentionPage, erro
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	rows, err := s.query(`
-SELECT id, item_id, source, type, subjects, title, level, reason, sent_at, outcome, outcome_at
+SELECT id, item_id, source, type, subjects, title, level, reason, asks, sent_at, outcome, outcome_at
 FROM attention_pages `+where, args...)
 	if err != nil {
 		return nil, err
@@ -327,12 +363,14 @@ FROM attention_pages `+where, args...)
 		var (
 			p        AttentionPage
 			subjects string
+			asks     int
 			at       sql.NullTime
 		)
 		if err := rows.Scan(&p.ID, &p.ItemID, &p.Source, &p.Type, &subjects, &p.Title, &p.Level,
-			&p.Reason, &p.SentAt, &p.Outcome, &at); err != nil {
+			&p.Reason, &asks, &p.SentAt, &p.Outcome, &at); err != nil {
 			return nil, err
 		}
+		p.Asks = asks != 0
 		p.Subjects = decodeSubjects(subjects)
 		if at.Valid {
 			p.OutcomeAt = at.Time

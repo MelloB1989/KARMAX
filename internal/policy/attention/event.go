@@ -16,6 +16,9 @@ var subjectKeys = []string{
 	"channel", "space", "calendar", "resource", "alarm", "component", "service",
 }
 
+// personKeys are the subject keys that name a person who wrote.
+var personKeys = []string{"sender", "from", "author", "person"}
+
 // ItemFromEvent is an event's turn as an attention item: what it was about,
 // with its source's mark and its screening as evidence. Body and NeedsYou are
 // the caller's, who knows what the turn did.
@@ -24,7 +27,9 @@ func ItemFromEvent(evt bus.Event) Item {
 	if src, ok := sources.FromBusEvent(evt); ok {
 		it.Source, it.Type = src.Source, src.Type
 		it.At = src.At
-		it.SourceUrgent = src.Urgent
+		it.SourceUrgent = src.Urgent || src.Critical
+		it.Critical = src.Critical
+		it.ExpiresAt = src.Expires
 		it.Backlog = src.Backlog
 		it.Title = src.Title
 		if it.Title == "" {
@@ -39,6 +44,13 @@ func ItemFromEvent(evt bus.Event) Item {
 		}
 		if src.Key != "" {
 			it.Thread = src.Source + ":" + src.Key
+		}
+		// A person wrote: a reply would answer it, so silence after a page
+		// about it says something.
+		for _, k := range personKeys {
+			if it.Subjects[k] != "" {
+				it.Asks = true
+			}
 		}
 	} else {
 		for _, k := range []string{"title", "summary", "content", "message"} {

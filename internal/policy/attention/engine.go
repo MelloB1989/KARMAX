@@ -28,7 +28,38 @@ type Engine struct {
 
 	mu  sync.Mutex // serialises sweeps and health transitions
 	now func() time.Time
+
+	// learnMu serialises outcomes and what they teach: Observe runs on
+	// conversation workers, the sweep on its own.
+	learnMu sync.Mutex
+
+	// Owned by the sweep (under mu).
+	firstSweep time.Time
+	// retry is when a digest whose send failed may be tried again, and how
+	// many times it has failed: a channel that is down is not hammered once
+	// a minute, each failure raising an alert of its own.
+	retry map[string]retryState
+	// observed is the components whose state was reported since this
+	// process started: a component recorded down by an earlier one is not
+	// paged about until it is seen to be down now.
+	observed map[string]bool
 }
+
+type retryState struct {
+	at    time.Time
+	fails int
+}
+
+// Retry backoff for a digest that could not be sent.
+const (
+	retryFirst = time.Minute
+	retryMax   = time.Hour
+)
+
+// unconfirmedAfter is how long a page may stay unconfirmed before the sweep
+// takes it for lost — the daemon stopped mid-send — and holds it for the
+// next digest instead.
+const unconfirmedAfter = 10 * time.Minute
 
 // New builds an engine. send delivers a message to the operator; nil keeps
 // everything in the store (and so holds digests until one is installed).
@@ -36,7 +67,8 @@ func New(s *store.Store, p policy.Policy, send func(string) error, log *zap.Logg
 	if log == nil {
 		log = zap.NewNop()
 	}
-	return &Engine{store: s, policy: p, send: send, log: log, now: time.Now}
+	return &Engine{store: s, policy: p, send: send, log: log, now: time.Now,
+		retry: map[string]retryState{}, observed: map[string]bool{}}
 }
 
 // SetSender installs what delivers a message to the operator.
@@ -76,14 +108,15 @@ type Route struct {
 	Held  bool
 	DueAt time.Time
 	// Duplicate: this item was routed before. WasPaged says whether it
-	// reached the operator then, so a follow-up to it can too.
+	// reached the operator on its own then, so a follow-up to it can too.
 	Duplicate bool
 	WasPaged  bool
 }
 
 // Route decides an item's level and records what happens to it: a page the
-// caller delivers now, an item held for later, or a record. The same item ID
-// is routed once; a second call reports it as a duplicate.
+// caller delivers now and then confirms with Paged (or hands back with
+// Failed), an item held for later, or a record. The same item ID is routed
+// once; a second call reports it as a duplicate.
 func (e *Engine) Route(it Item) Route {
 	now := e.now()
 	if it.ID == "" {
@@ -91,19 +124,20 @@ func (e *Engine) Route(it Item) Route {
 	}
 	if prev, ok, err := e.store.GetAttentionItem(it.ID); err == nil && ok {
 		lvl, _ := ParseLevel(prev.Level)
-		return Route{Decision: Decision{Level: lvl, Reason: prev.Reason}, Duplicate: true, WasPaged: prev.Status == store.AttentionPaged}
+		return Route{Decision: Decision{Level: lvl, Reason: prev.Reason}, Duplicate: true,
+			WasPaged: prev.Status == store.AttentionPaged || prev.Status == store.AttentionPaging}
 	}
 	d := e.Decide(it)
 	r := Route{Decision: d}
 	status := store.AttentionLogged
 	switch d.Level {
 	case Critical:
-		r.Page, status = true, store.AttentionPaged
+		r.Page, status = true, store.AttentionPaging
 	case Urgent:
 		if end := e.policy.QuietEnd(now); !end.IsZero() {
 			r.Held, r.DueAt, status = true, end, store.AttentionHeld
 		} else {
-			r.Page, status = true, store.AttentionPaged
+			r.Page, status = true, store.AttentionPaging
 		}
 	case Routine:
 		due := e.policy.NextDigest(now)
@@ -124,7 +158,7 @@ func (e *Engine) Route(it Item) Route {
 	}
 	inserted, err := e.store.AddAttentionItem(store.AttentionItem{
 		ID: it.ID, Level: d.Level.String(), Source: it.Source, Type: it.Type, Subjects: it.Subjects,
-		Title: oneLine(it.Title, 160), Body: it.Body, Thread: it.Thread, NeedsYou: it.NeedsYou,
+		Title: oneLine(it.Title, titleLimit), Body: it.Body, Thread: it.Thread, NeedsYou: it.NeedsYou,
 		Reason: d.Reason, Status: status, CreatedAt: now, DueAt: r.DueAt,
 	})
 	if err != nil {
@@ -150,19 +184,35 @@ func (e *Engine) Route(it Item) Route {
 	return r
 }
 
-// Paged records that an item reached the operator, so their reaction to it
-// can be read.
+// titleLimit is how long a digest line may be.
+const titleLimit = 240
+
+// Paged confirms that a page reached the operator: only now is it a page,
+// whose outcome is read and learned from.
 func (e *Engine) Paged(it Item, d Decision) {
+	if err := e.store.SetAttentionItemStatus(it.ID, store.AttentionPaged, time.Time{}); err != nil {
+		e.log.Warn("attention: could not confirm a page", zap.String("item", it.ID), zap.Error(err))
+	}
 	if err := e.store.RecordAttentionPage(store.AttentionPage{
 		ID: "page:" + it.ID, ItemID: it.ID, Source: it.Source, Type: it.Type, Subjects: it.Subjects,
-		Title: oneLine(it.Title, 160), Level: d.Level.String(), Reason: d.Reason, SentAt: e.now(),
+		Title: oneLine(it.Title, titleLimit), Level: d.Level.String(), Reason: d.Reason, Asks: it.Asks, SentAt: e.now(),
 	}); err != nil {
 		e.log.Warn("attention: could not record a page", zap.String("item", it.ID), zap.Error(err))
 	}
 }
 
+// Failed hands back a page that could not be sent. It is not a page — no
+// evidence of anything — and it is held for the next sweep's digest, which
+// retries until the channel takes it.
+func (e *Engine) Failed(it Item) {
+	if err := e.store.SetAttentionItemStatus(it.ID, store.AttentionHeld, e.now()); err != nil {
+		e.log.Warn("attention: could not hold a page that failed", zap.String("item", it.ID), zap.Error(err))
+	}
+}
+
 // Deliver routes an item and, when it pages, sends its body (or title) to
-// the operator and records the page.
+// the operator: confirmed when the send succeeds, held for retry when it
+// fails.
 func (e *Engine) Deliver(it Item) (Route, error) {
 	r := e.Route(it)
 	if !r.Page {
@@ -174,9 +224,11 @@ func (e *Engine) Deliver(it Item) (Route, error) {
 	}
 	send := e.sender()
 	if send == nil || text == "" {
-		return r, nil
+		e.Failed(it)
+		return r, errors.New("attention: nothing to send the page with")
 	}
 	if err := send(text); err != nil && !errors.Is(err, comms.ErrDuplicateSend) {
+		e.Failed(it)
 		return r, err
 	}
 	e.Paged(it, r.Decision)
@@ -216,24 +268,58 @@ func (e *Engine) flush(now time.Time) {
 	if send == nil {
 		return
 	}
+	if lost, err := e.store.UnconfirmedAttentionPages(now.Add(-unconfirmedAfter)); err == nil {
+		for _, it := range lost {
+			_ = e.store.SetAttentionItemStatus(it.ID, store.AttentionHeld, now)
+		}
+	}
+	// A digest this process failed to send is certainly unsent: when its
+	// retry is due, its items rejoin what is held, so one message carries
+	// everything rather than one per sweep the channel was down for. (One
+	// left pending by an earlier process may have gone out before it
+	// stopped: that one is resent as it was, for comms to recognise.)
+	var carried retryState
+	for key, r := range e.retry {
+		if now.Before(r.at) {
+			continue
+		}
+		if ok, err := e.store.ReleaseAttentionFlush(key); err == nil && ok {
+			if r.fails > carried.fails {
+				carried = r
+			}
+		}
+		delete(e.retry, key)
+	}
 	due, err := e.store.DueAttentionItems(now)
 	if err != nil {
 		e.log.Warn("attention: could not read held items", zap.Error(err))
 		return
 	}
-	if text := Digest(due, e.policy.Location()); text != "" {
-		latest := due[0].DueAt
+	// While a digest waits out its backoff the channel is failing: what
+	// falls due joins it when it is retried, rather than trying the channel
+	// again (and alerting again) every minute.
+	waiting := false
+	for _, r := range e.retry {
+		waiting = waiting || now.Before(r.at)
+	}
+	if text := Digest(due, e.policy.Location()); text != "" && !waiting {
 		ids := make([]string, 0, len(due))
 		for _, it := range due {
 			ids = append(ids, it.ID)
-			if it.DueAt.After(latest) {
-				latest = it.DueAt
-			}
 		}
-		key := "digest:" + latest.UTC().Format(time.RFC3339)
-		if _, err := e.store.ClaimAttentionFlush(store.AttentionFlush{Key: key, Content: text, CreatedAt: now}, ids); err != nil {
-			e.log.Warn("attention: could not claim a digest", zap.Error(err))
-			return
+		// Named for the sweep that made it: each claim is its own digest.
+		key := "digest:" + now.UTC().Format(time.RFC3339Nano)
+		claimed, err := e.store.ClaimAttentionFlush(store.AttentionFlush{Key: key, Content: text, CreatedAt: now}, ids)
+		if claimed && carried.fails > 0 {
+			// It carries what failed before: it keeps their backoff.
+			carried.at = now
+			e.retry[key] = carried
+		}
+		switch {
+		case err != nil:
+			e.log.Warn("attention: could not claim a digest; retried next sweep", zap.Error(err))
+		case !claimed:
+			e.log.Warn("attention: a digest's key was taken; its items stay held for the next sweep", zap.String("digest", key))
 		}
 	}
 	pending, err := e.store.PendingAttentionFlushes()
@@ -242,10 +328,23 @@ func (e *Engine) flush(now time.Time) {
 		return
 	}
 	for _, f := range pending {
-		if err := send(f.Content); err != nil && !errors.Is(err, comms.ErrDuplicateSend) {
-			e.log.Warn("attention: could not send a digest; it is retried", zap.String("digest", f.Key), zap.Error(err))
+		if r, ok := e.retry[f.Key]; ok && now.Before(r.at) {
 			continue
 		}
+		if err := send(f.Content); err != nil && !errors.Is(err, comms.ErrDuplicateSend) {
+			r := e.retry[f.Key]
+			r.fails++
+			wait := retryFirst << (r.fails - 1)
+			if wait > retryMax || wait <= 0 {
+				wait = retryMax
+			}
+			r.at = now.Add(wait)
+			e.retry[f.Key] = r
+			e.log.Warn("attention: could not send a digest; retrying later", zap.String("digest", f.Key),
+				zap.Duration("in", wait), zap.Error(err))
+			continue
+		}
+		delete(e.retry, f.Key)
 		if err := e.store.FinishAttentionFlush(f.Key, now); err != nil {
 			e.log.Warn("attention: could not record a digest sent", zap.String("digest", f.Key), zap.Error(err))
 		}

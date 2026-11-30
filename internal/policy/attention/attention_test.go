@@ -97,7 +97,7 @@ func chatDM(id, sender string, when time.Time) Item {
 	return Item{
 		ID: id, Source: "gchat", Type: "dm", Subjects: map[string]string{"sender": sender},
 		Title: sender + " asked about the release", Body: "⚠️ Urgent — " + sender + " asked about the release",
-		At: when, SourceUrgent: true, NeedsYou: true,
+		At: when, SourceUrgent: true, NeedsYou: true, Asks: true,
 	}
 }
 

@@ -95,7 +95,7 @@ func (m *operatorMirror) handle(ev builtin.MirrorEvent) {
 // delivers it accordingly. One that is not urgent stays in the app, as it
 // always did.
 func (m *operatorMirror) routeNotification(ctx context.Context, ev builtin.MirrorEvent) {
-	if !m.policy.ToWhatsApp(policy.Urgent) || !(ev.Urgent || m.urgent(ctx, ev)) {
+	if !m.policy.ToWhatsApp(policy.Urgent) || !(ev.Critical || ev.Urgent || m.urgent(ctx, ev)) {
 		return
 	}
 	it := notificationItem(ev, time.Now())
@@ -105,25 +105,37 @@ func (m *operatorMirror) routeNotification(ctx context.Context, ev builtin.Mirro
 	}
 	if m.deliver(ev.Source, it.Body) {
 		m.attention.Paged(it, r.Decision)
+	} else {
+		m.attention.Failed(it)
 	}
 }
 
-// notificationItem is an app notification as an attention item: about its
-// title, from its source ("app.notification:alert" is source
-// app.notification, type alert), urgent by the mark that got it here.
+// notificationItem is an app notification as an attention item: from its
+// source ("app.notification:alert" is source app.notification, type alert),
+// urgent by the mark that got it here, critical when its raiser said so.
+// Two notices that share a title but say different things are different
+// items: the thread and the digest line carry what distinguishes them.
 func notificationItem(ev builtin.MirrorEvent, now time.Time) attention.Item {
 	source, typ, _ := strings.Cut(ev.Source, ":")
 	title := strings.TrimSpace(ev.Title)
 	sum := sha256.Sum256([]byte(ev.Source + "\x00" + title + "\x00" + ev.Body))
+	line := title
+	if body := strings.Join(strings.Fields(ev.Body), " "); body != "" && body != title {
+		if line == "" {
+			line = body
+		} else {
+			line += " — " + body
+		}
+	}
 	return attention.Item{
 		// The same notice within the hour is the same item.
 		ID:     fmt.Sprintf("notice:%x:%s", sum[:8], now.UTC().Truncate(time.Hour).Format("2006010215")),
-		Source: source, Type: typ, Title: title, Body: mirrorText(ev),
+		Source: source, Type: typ, Title: line, Body: mirrorText(ev),
 		Subjects: map[string]string{"subject": title},
-		Thread:   "notice:" + ev.Source + ":" + title,
+		Thread:   fmt.Sprintf("notice:%s:%x", ev.Source, sum[:8]),
 		// Undated: a notice is news when it is raised, and has no deadline
 		// of its own.
-		SourceUrgent: true, NeedsYou: true,
+		SourceUrgent: true, Critical: ev.Critical, NeedsYou: true,
 	}
 }
 

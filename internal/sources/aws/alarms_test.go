@@ -43,6 +43,10 @@ func TestAnAlarmGoingOffIsPublishedOnceAndUrgent(t *testing.T) {
 	if e.Backlog {
 		t.Error("an alarm going off after the first read was published as backlog")
 	}
+	// In ALARM now is something down: it reaches the operator at any hour.
+	if !e.Critical {
+		t.Error("an alarm in ALARM was not marked critical")
+	}
 	for _, want := range []string{"Threshold Crossed", "CPUUtilization", "80", "GreaterThanThreshold", "InstanceId=i-0example"} {
 		if !strings.Contains(e.Summary, want) {
 			t.Errorf("summary %q lacks %q", e.Summary, want)
@@ -79,7 +83,7 @@ func TestARecoveryIsPublishedButNotUrgent(t *testing.T) {
 	h.now = h.now.Add(5 * time.Minute)
 	h.src.PollAlarms(context.Background())
 	evs := h.take()
-	if len(evs) != 1 || evs[0].Type != "alarm.OK" || evs[0].Urgent {
+	if len(evs) != 1 || evs[0].Type != "alarm.OK" || evs[0].Urgent || evs[0].Critical {
 		t.Fatalf("events = %+v, want one non-urgent alarm.OK", evs)
 	}
 }
@@ -100,7 +104,7 @@ func TestAnAlarmThatAlreadyRecoveredIsNotUrgent(t *testing.T) {
 	h.now = h.now.Add(5 * time.Minute)
 	h.src.PollAlarms(context.Background())
 	evs := h.take()
-	if len(evs) != 2 || evs[0].Type != "alarm.ALARM" || evs[0].Urgent || evs[1].Type != "alarm.OK" {
+	if len(evs) != 2 || evs[0].Type != "alarm.ALARM" || evs[0].Urgent || evs[0].Critical || evs[1].Type != "alarm.OK" {
 		t.Fatalf("events = %+v", evs)
 	}
 	if !strings.Contains(evs[0].Summary, "since recovered") {

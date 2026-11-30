@@ -39,7 +39,7 @@ func TestAnUrgentNoticeWaitsOutQuietHoursButAnApprovalDoesNot(t *testing.T) {
 	sink := &sendSink{}
 	m, e, clock := attentionMirror(t, sink, night)
 
-	m.handle(builtin.MirrorEvent{Kind: builtin.MirrorNotification, Title: "Disk 90% full on pc2", Body: "the data volume", Source: "app.notification:alert", Urgent: true})
+	m.handle(builtin.MirrorEvent{Kind: builtin.MirrorNotification, Title: "Disk 90% full on build-host-7", Body: "the data volume", Source: "app.notification:alert", Urgent: true})
 	if got := sink.all(); len(got) != 0 {
 		t.Fatalf("an urgent notice paged during quiet hours: %q", got)
 	}
@@ -61,13 +61,41 @@ func TestAnUrgentNoticeWaitsOutQuietHoursButAnApprovalDoesNot(t *testing.T) {
 func TestAnUrgentNoticeByDayPages(t *testing.T) {
 	sink := &sendSink{}
 	m, _, _ := attentionMirror(t, sink, time.Date(2026, 11, 30, 11, 0, 0, 0, time.UTC))
-	m.handle(builtin.MirrorEvent{Kind: builtin.MirrorNotification, Title: "Disk 90% full on pc2", Source: "app.notification:alert", Urgent: true})
+	m.handle(builtin.MirrorEvent{Kind: builtin.MirrorNotification, Title: "Disk 90% full on build-host-7", Source: "app.notification:alert", Urgent: true})
 	if got := sink.all(); len(got) != 1 || !strings.Contains(got[0], "Disk 90% full") {
 		t.Fatalf("an urgent notice by day: %q", got)
 	}
 	// The same notice again in the hour is the same item.
-	m.handle(builtin.MirrorEvent{Kind: builtin.MirrorNotification, Title: "Disk 90% full on pc2", Source: "app.notification:alert", Urgent: true})
+	m.handle(builtin.MirrorEvent{Kind: builtin.MirrorNotification, Title: "Disk 90% full on build-host-7", Source: "app.notification:alert", Urgent: true})
 	if got := sink.all(); len(got) != 1 {
 		t.Errorf("the same notice paged twice: %q", got)
+	}
+}
+
+// A notice its raiser marked critical reaches the operator at any hour.
+func TestACriticalNoticePagesInQuietHours(t *testing.T) {
+	sink := &sendSink{}
+	m, _, _ := attentionMirror(t, sink, time.Date(2026, 11, 30, 3, 0, 0, 0, time.UTC))
+	m.handle(builtin.MirrorEvent{Kind: builtin.MirrorNotification, Title: "Production API down", Body: "every request is failing",
+		Source: "app.push", Urgent: true, Critical: true})
+	if got := sink.all(); len(got) != 1 || !strings.Contains(got[0], "Production API down") {
+		t.Fatalf("a critical notice at 03:00: %q", got)
+	}
+}
+
+// Two notices that share a title but say different things are both
+// delivered, each saying what it is.
+func TestNoticesSharingATitleAreBothDelivered(t *testing.T) {
+	sink := &sendSink{}
+	m, e, clock := attentionMirror(t, sink, time.Date(2026, 11, 30, 2, 0, 0, 0, time.UTC))
+	for _, body := range []string{"the data volume", "the log volume"} {
+		m.handle(builtin.MirrorEvent{Kind: builtin.MirrorNotification, Title: "Disk 90% full", Body: body,
+			Source: "app.notification:alert", Urgent: true})
+	}
+	*clock = time.Date(2026, 11, 30, 8, 31, 0, 0, time.UTC)
+	e.Sweep()
+	got := sink.all()
+	if len(got) != 1 || !strings.Contains(got[0], "data volume") || !strings.Contains(got[0], "log volume") {
+		t.Errorf("a notice sharing a title was lost: %q", got)
 	}
 }
