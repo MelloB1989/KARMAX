@@ -11,25 +11,28 @@ import (
 	"time"
 )
 
-func TestLimitPrefix(t *testing.T) {
-	if p, err := limitPrefix(Limits{}, func(context.Context, []string) error {
+func TestScopePrefix(t *testing.T) {
+	if newLimiter(Limits{}, func(context.Context, []string) error {
 		t.Fatal("no limits, nothing to check")
 		return nil
-	}); p != nil || err != nil {
-		t.Fatalf("no limits: %v %v", p, err)
+	}, nil) != nil {
+		t.Fatal("no limits, no limiter")
 	}
 	ok := func(context.Context, []string) error { return nil }
-	p, err := limitPrefix(Limits{CPUQuota: "200%", MemoryMax: "4G"}, ok)
+	p := newLimiter(Limits{CPUQuota: "200%", MemoryMax: "4G"}, ok, nil).prefix(time.Now())
 	want := []string{"systemd-run", "--user", "--scope", "--quiet", "--collect", "-p", "CPUQuota=200%", "-p", "MemoryMax=4G", "--"}
-	if err != nil || !slices.Equal(p, want) {
-		t.Fatalf("got %q %v", p, err)
+	if !slices.Equal(p, want) {
+		t.Fatalf("got %q", p)
 	}
-	if p, _ := limitPrefix(Limits{MemoryMax: "1G"}, ok); slices.Contains(p, "CPUQuota=") || !slices.Contains(p, "MemoryMax=1G") {
+	if p := newLimiter(Limits{MemoryMax: "1G"}, ok, nil).prefix(time.Now()); slices.Contains(p, "CPUQuota=") || !slices.Contains(p, "MemoryMax=1G") {
 		t.Fatalf("only what is set: %q", p)
 	}
+	if got := withUnit(want, "karmax-x.scope"); !slices.Equal(got[len(got)-2:], []string{"--unit=karmax-x.scope", "--"}) {
+		t.Fatalf("unit: %q", got)
+	}
 	no := func(context.Context, []string) error { return errors.New("Failed to connect to bus") }
-	if p, err := limitPrefix(Limits{CPUQuota: "100%"}, no); p != nil || err == nil {
-		t.Fatalf("unavailable: %q %v", p, err)
+	if p := newLimiter(Limits{CPUQuota: "100%"}, no, nil).prefix(time.Now()); p != nil {
+		t.Fatalf("unavailable: %q", p)
 	}
 }
 
@@ -71,8 +74,8 @@ func TestUnavailableLimitsWarnAndRunUnlimited(t *testing.T) {
 		WorkdirRoot: t.TempDir(), Limits: Limits{CPUQuota: "200%"},
 		ScopeCheck: func(context.Context, []string) error { return errors.New("no user systemd") },
 	}, newMemStore(), NewBreaker(0.95, nil), log, nil)
-	if sup.limit != nil || len(log.warns) != 1 {
-		t.Fatalf("limit=%q warns=%q", sup.limit, log.warns)
+	if sup.limiter.prefix(time.Now()) != nil || len(log.warns) != 1 {
+		t.Fatalf("warns=%q", log.warns)
 	}
 }
 
@@ -96,6 +99,7 @@ func TestSessionRunsUnderLimitsWithTheGuard(t *testing.T) {
 		Guard:      guard,
 		Limits:     Limits{CPUQuota: "150%", MemoryMax: "2G"},
 		ScopeCheck: func(context.Context, []string) error { return nil },
+		Systemctl:  func(...string) error { return nil },
 	}, newMemStore(), NewBreaker(0.95, nil), testLog{t}, nil)
 	t.Cleanup(sup.Shutdown)
 

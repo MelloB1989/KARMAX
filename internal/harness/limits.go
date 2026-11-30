@@ -2,8 +2,12 @@ package harness
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -63,20 +67,170 @@ type scopeError struct {
 
 func (e *scopeError) Error() string { return e.err.Error() + ": " + e.msg }
 
-// limitPrefix is the prefix sessions run under for l, or nil — with the
-// reason — when limits are unset or cannot be applied.
-func limitPrefix(l Limits, check ScopeCheck) ([]string, error) {
+// scopeRetry is how long sessions run unlimited after the scope could not be
+// made, before it is tried again: a check that timed out on a loaded boot, or
+// a systemd-run that failed when a session started.
+var scopeRetry = 10 * time.Minute
+
+// scopeSettle is how long a scoped spawn must stay up to count as started.
+// A systemd-run that cannot make the scope exits at once; waiting this long
+// on a scoped spawn only is what lets the session fall back instead of
+// failing every turn.
+var scopeSettle = 300 * time.Millisecond
+
+// limiter decides, spawn by spawn, whether a session runs under the scope.
+type limiter struct {
+	limits Limits
+	check  ScopeCheck
+	log    Logger
+
+	mu      sync.Mutex
+	ok      bool      // the check passed
+	retryAt time.Time // not before this, after a failure
+}
+
+func newLimiter(l Limits, check ScopeCheck, log Logger) *limiter {
 	if l.Empty() {
-		return nil, nil
+		return nil
 	}
 	if check == nil {
 		check = checkScope
 	}
-	p := l.scopePrefix()
-	if err := check(context.Background(), p); err != nil {
-		return nil, err
+	lm := &limiter{limits: l, check: check, log: log}
+	lm.tryLocked(time.Now())
+	return lm
+}
+
+// tryLocked runs the check; the caller holds mu, or is the constructor.
+func (lm *limiter) tryLocked(now time.Time) {
+	if err := lm.check(context.Background(), lm.limits.scopePrefix()); err != nil {
+		lm.ok, lm.retryAt = false, now.Add(scopeRetry)
+		if lm.log != nil {
+			lm.log.Warn("harness: session CPU/memory limits are set but cannot be applied now; sessions run unlimited until a retry",
+				"cpu_quota", lm.limits.CPUQuota, "memory_max", lm.limits.MemoryMax, "retry_in", scopeRetry.String(), "err", err.Error())
+		}
+		return
 	}
-	return p, nil
+	lm.ok = true
+	if lm.log != nil {
+		lm.log.Info("harness: sessions run under limits", "cpu_quota", lm.limits.CPUQuota, "memory_max", lm.limits.MemoryMax)
+	}
+}
+
+// prefix is the scope prefix for a spawn now, or nil to run unlimited.
+func (lm *limiter) prefix(now time.Time) []string {
+	if lm == nil {
+		return nil
+	}
+	lm.mu.Lock()
+	defer lm.mu.Unlock()
+	if now.Before(lm.retryAt) {
+		return nil
+	}
+	if !lm.ok {
+		lm.tryLocked(now)
+		if !lm.ok {
+			return nil
+		}
+	}
+	return lm.limits.scopePrefix()
+}
+
+// failed takes the scope out of use for a while after a scoped spawn died at
+// once, saying why in systemd-run's own words.
+func (lm *limiter) failed(now time.Time, stderr string) {
+	if lm == nil {
+		return
+	}
+	lm.mu.Lock()
+	lm.ok, lm.retryAt = false, now.Add(scopeRetry)
+	lm.mu.Unlock()
+	if lm.log != nil {
+		lm.log.Warn("harness: a session could not start under its CPU/memory scope; it runs unlimited, and the scope is not tried again for a while",
+			"retry_in", scopeRetry.String(), "stderr", strings.TrimSpace(stderr))
+	}
+}
+
+// withUnit names the scope's unit, so the session's whole cgroup can be
+// stopped by name.
+func withUnit(prefix []string, unit string) []string {
+	out := make([]string, 0, len(prefix)+1)
+	for _, p := range prefix {
+		if p == "--" {
+			out = append(out, "--unit="+unit)
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// unitName is a scope unit for a session: the supervisor's prefix, then the
+// key and session id made safe for a unit name.
+func unitName(prefix, key, id string) string {
+	k := sanitize(key)
+	if len(k) > 40 {
+		k = k[:40]
+	}
+	if len(id) > 8 {
+		id = id[:8]
+	}
+	return prefix + k + "-" + sanitize(id) + ".scope"
+}
+
+// unitPrefix is the start of every unit this supervisor names: one per
+// workdir root, so two daemons on one account never stop each other's.
+func unitPrefix(root string) string {
+	h := sha256.Sum256([]byte(filepath.Clean(root)))
+	return "karmax-" + hex.EncodeToString(h[:4]) + "-"
+}
+
+// Systemctl runs `systemctl --user` with args. The default gives it ten
+// seconds.
+type Systemctl func(args ...string) error
+
+func runSystemctl(args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, "systemctl", append([]string{"--user"}, args...)...).Run()
+}
+
+// stopUnits kills what is left in the named units (globs allowed) and stops
+// them. A scoped session's processes are outside the daemon's cgroup, so
+// nothing else ends the ones that left its process group.
+func stopUnits(ctl Systemctl, units ...string) {
+	if ctl == nil || len(units) == 0 {
+		return
+	}
+	_ = ctl(append([]string{"kill", "--signal=SIGKILL"}, units...)...)
+	_ = ctl(append([]string{"stop", "--no-block"}, units...)...)
+}
+
+// tailBuffer keeps the last bytes written to it: a session's stderr, for
+// saying why it died.
+type tailBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+const tailMax = 4096
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf = append(t.buf, p...)
+	if len(t.buf) > tailMax {
+		t.buf = append([]byte(nil), t.buf[len(t.buf)-tailMax:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string {
+	if t == nil {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return string(t.buf)
 }
 
 // wrapArgv runs name/argv under prefix, when there is one.

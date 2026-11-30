@@ -59,8 +59,14 @@ type Session struct {
 	// the session gets instead (customise), all fixed at spawn.
 	InheritUserConfig bool
 	// Limit is the argv prefix that holds the process to the supervisor's
-	// CPU and memory limits, outside Launch; nil runs it unlimited.
-	Limit      []string
+	// CPU and memory limits, outside Launch; nil runs it unlimited. Unit is
+	// the scope unit it runs in, stopped by stopUnit when the session
+	// closes: the scope is outside the daemon's cgroup.
+	Limit    []string
+	Unit     string
+	stopUnit func(string)
+	// stderr keeps the last of what the process said there.
+	stderr     *tailBuffer
 	Settings   string // --settings JSON, "" for none
 	PluginDirs []string
 	SkillsDir  string // --add-dir holding .claude/skills
@@ -249,7 +255,9 @@ func spawn(ctx context.Context, bin string, s *Session, workdir string, resume b
 	if err != nil {
 		return fmt.Errorf("harness stdout: %w", err)
 	}
-	cmd.Stderr = nil
+	// The last of what it says on stderr, for saying why it died.
+	s.stderr = &tailBuffer{}
+	cmd.Stderr = s.stderr
 
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start harness: %w", err)
@@ -844,7 +852,20 @@ func (s *Session) Close() {
 			}
 		}
 		endLeftovers(pid, tree)
+		if s.Unit != "" && s.stopUnit != nil {
+			s.stopUnit(s.Unit)
+		}
 	})
+}
+
+// diedWithin reports whether the process exited within d of now.
+func (s *Session) diedWithin(d time.Duration) bool {
+	select {
+	case <-s.exited:
+		return true
+	case <-time.After(d):
+		return false
+	}
 }
 
 func (s *Session) hasExited() bool {

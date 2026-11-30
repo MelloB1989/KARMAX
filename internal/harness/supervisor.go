@@ -140,8 +140,11 @@ type Config struct {
 	// Limits caps each session's CPU and memory. Empty runs them unlimited.
 	Limits Limits
 	// ScopeCheck says whether Limits can be applied here. Nil tries
-	// systemd-run once, when the supervisor is made.
+	// systemd-run when the supervisor is made, and again every scopeRetry
+	// while it fails.
 	ScopeCheck ScopeCheck
+	// Systemctl stops a scoped session's unit. Nil runs systemctl --user.
+	Systemctl Systemctl
 	// OnBackgroundTurn hears every turn a session ran that no caller is
 	// waiting for and none claimed — a message from another session arriving
 	// while it was idle starts one; the rest of a turn whose caller gave up
@@ -167,9 +170,10 @@ type Supervisor struct {
 	// otherwise spawn two processes on one transcript and lose track of one.
 	opening sync.Map // key → *sync.Mutex
 
-	// limit is the argv prefix that holds a session to Config.Limits; nil
-	// when there are none or they cannot be applied here.
-	limit []string
+	// limiter holds sessions to Config.Limits; nil when there are none.
+	limiter *limiter
+	// units starts the name of every scope unit this supervisor makes.
+	units string
 }
 
 func (s *Supervisor) keyLock(key string) *sync.Mutex {
@@ -194,18 +198,10 @@ func New(cfg Config, st Store, br *Breaker, log Logger, audit func(string, ToolC
 		cfg: cfg, store: st, breaker: br, log: log, audit: audit,
 		live: map[string]*Session{},
 	}
-	prefix, err := limitPrefix(cfg.Limits, cfg.ScopeCheck)
-	switch {
-	case err != nil:
-		if log != nil {
-			log.Warn("harness: session CPU/memory limits are set but cannot be applied here; sessions run unlimited",
-				"cpu_quota", cfg.Limits.CPUQuota, "memory_max", cfg.Limits.MemoryMax, "err", err.Error())
-		}
-	case prefix != nil:
-		s.limit = prefix
-		if log != nil {
-			log.Info("harness: sessions run under limits", "cpu_quota", cfg.Limits.CPUQuota, "memory_max", cfg.Limits.MemoryMax)
-		}
+	s.limiter = newLimiter(cfg.Limits, cfg.ScopeCheck, log)
+	s.units = unitPrefix(cfg.WorkdirRoot)
+	if s.cfg.Systemctl == nil {
+		s.cfg.Systemctl = runSystemctl
 	}
 	return s
 }
@@ -477,12 +473,22 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 	if workdir == "" {
 		workdir = filepath.Join(s.cfg.WorkdirRoot, sanitize(key))
 	}
-	sess := &Session{Key: key, Kind: kind, ID: id, Model: wantModel, Pinned: requested != "",
-		Effort: wantEffort, Thinking: opt.Thinking, MCPConfig: opt.MCPConfig, SystemPrompt: opt.SystemPrompt,
-		Name: pol.Name, Launch: pol.Launch, InheritMCP: pol.InheritMCP,
-		OnlyMCPConfig: s.cfg.OnlyMCPConfig, Limit: s.limit}
-	s.customise(sess, pol)
-	sess.onBackground = func(t Turn, claim func(Turn)) { s.background(key, kind, t, claim) }
+	build := func(limit []string, unit string) *Session {
+		sess := &Session{Key: key, Kind: kind, ID: id, Model: wantModel, Pinned: requested != "",
+			Effort: wantEffort, Thinking: opt.Thinking, MCPConfig: opt.MCPConfig, SystemPrompt: opt.SystemPrompt,
+			Name: pol.Name, Launch: pol.Launch, InheritMCP: pol.InheritMCP,
+			OnlyMCPConfig: s.cfg.OnlyMCPConfig, Limit: limit, Unit: unit, stopUnit: s.stopUnit}
+		s.customise(sess, pol)
+		sess.onBackground = func(t Turn, claim func(Turn)) { s.background(key, kind, t, claim) }
+		return sess
+	}
+	var sess *Session
+	if p := s.limiter.prefix(time.Now()); p != nil {
+		unit := unitName(s.units, key, id)
+		sess = build(withUnit(p, unit), unit)
+	} else {
+		sess = build(nil, "")
+	}
 
 	// Written BEFORE the spawn. A crash in between leaves a row the startup
 	// sweep can find; the reverse leaves a process nothing knows about.
@@ -507,7 +513,25 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 			"key", key, "workdir", workdir, "err", err.Error())
 	}
 
-	if err := spawn(ctx, s.cfg.Binary, sess, workdir, resume, s.cfg.Env, s.cfg.FallbackModel); err != nil {
+	err = spawn(ctx, s.cfg.Binary, sess, workdir, resume, s.cfg.Env, s.cfg.FallbackModel)
+	if err == nil && sess.Limit != nil && sess.diedWithin(scopeSettle) {
+		// The scope could not be made: run this session unlimited, and do
+		// not try the scope again for a while (see limiter.failed).
+		why := sess.stderr.String()
+		sess.Close()
+		plain := build(nil, "")
+		if err = spawn(ctx, s.cfg.Binary, plain, workdir, resume, s.cfg.Env, s.cfg.FallbackModel); err == nil {
+			if plain.diedWithin(scopeSettle) {
+				// It was not the scope: the session dies either way, and says
+				// so on its first turn as it always has.
+				s.log.Warn("harness: a session died at once with and without its scope", "key", key, "stderr", strings.TrimSpace(plain.stderr.String()))
+			} else {
+				s.limiter.failed(time.Now(), why)
+			}
+		}
+		sess = plain
+	}
+	if err != nil {
 		s.breaker.TripOn(fmt.Sprintf("could not start %s: %v", s.cfg.Binary, err))
 		_ = s.store.SetHarnessState(key, HarnessDead, err.Error(), time.Now())
 		return nil, err
@@ -760,6 +784,12 @@ func (s *Supervisor) ReapOrphans() {
 	if err != nil {
 		return
 	}
+	// Scoped sessions live outside this daemon's cgroup: a crash or restart
+	// did not end them, nor what they started. Their units are stopped by
+	// this supervisor's prefix.
+	if s.limiter != nil {
+		stopUnits(s.cfg.Systemctl, s.units+"*.scope")
+	}
 	for _, r := range recs {
 		if r.PID > 0 {
 			if p, err := os.FindProcess(r.PID); err == nil {
@@ -891,3 +921,6 @@ func writeInstructions(workdir, content string) error {
 	}
 	return os.WriteFile(path, []byte(content), 0o644)
 }
+
+// stopUnit ends a closed session's scope unit and whatever is left in it.
+func (s *Supervisor) stopUnit(unit string) { stopUnits(s.cfg.Systemctl, unit) }
