@@ -47,6 +47,9 @@ func TestAnAlarmGoingOffIsPublishedOnceAndUrgent(t *testing.T) {
 	if !e.Critical {
 		t.Error("an alarm in ALARM was not marked critical")
 	}
+	if e.Condition == "" || !strings.Contains(e.Condition, "111122223333") || e.Clears {
+		t.Errorf("condition %q clears=%v, want the alarm in its account and region", e.Condition, e.Clears)
+	}
 	for _, want := range []string{"Threshold Crossed", "CPUUtilization", "80", "GreaterThanThreshold", "InstanceId=i-0example"} {
 		if !strings.Contains(e.Summary, want) {
 			t.Errorf("summary %q lacks %q", e.Summary, want)
@@ -85,6 +88,9 @@ func TestARecoveryIsPublishedButNotUrgent(t *testing.T) {
 	evs := h.take()
 	if len(evs) != 1 || evs[0].Type != "alarm.OK" || evs[0].Urgent || evs[0].Critical {
 		t.Fatalf("events = %+v, want one non-urgent alarm.OK", evs)
+	}
+	if !evs[0].Clears || evs[0].Condition == "" {
+		t.Errorf("a return to OK does not clear its condition: %+v", evs[0])
 	}
 }
 

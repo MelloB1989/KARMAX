@@ -3,7 +3,7 @@ package attention
 import (
 	"errors"
 	"fmt"
-	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -161,15 +161,41 @@ func (e *Engine) Route(it Item) Route {
 	if d.Missed {
 		it.Title = "Missed: " + it.Title
 	}
-	if d.Level == Critical && !it.Approval {
-		if n, since, ok := e.recentCritical(it, now); ok {
-			// The same thing again — an alarm flapping — inside the
-			// cooldown: the first page said it; the rest are one line.
+	if it.Condition != "" && it.Clears {
+		// The condition ended: its next return pages, and a repeat waiting
+		// to re-page is moot.
+		if err := e.store.ClearAttentionCondition(it.Condition); err != nil {
+			e.log.Debug("attention: could not clear a condition", zap.Error(err))
+		}
+		e.Resolve(repeatThread(it.Condition))
+	}
+	if d.Level == Critical && !it.Approval && it.Condition != "" {
+		// The claim is made before the send, so two items about one
+		// condition cannot both page while the first is being sent.
+		claimed, c, err := e.store.ClaimAttentionCondition(it.Condition, it.ID, now, e.policy.CriticalCooldown())
+		if err == nil && !claimed {
+			// The same condition again — an alarm flapping — inside the
+			// cooldown. The first page said it; this is held as one line
+			// counting the repeats, and re-pages when the cooldown ends
+			// unless the condition clears first.
+			at := c.PagedAt.In(e.policy.Location()).Format("15:04")
 			r.Folded = true
-			d = Decision{Level: Routine, Reason: fmt.Sprintf("paged at %s; again %d time%s since", since.In(e.policy.Location()).Format("15:04"), n, plural(n))}
-			r.Decision = d
-			it.Title = fmt.Sprintf("%s — again, %d time%s since the page at %s", it.Title, n, plural(n), since.In(e.policy.Location()).Format("15:04"))
-			it.Thread = "repeat:" + subjectSignature(it)
+			r.Decision = Decision{Level: Critical, Reason: fmt.Sprintf("paged at %s; again %d time%s since", at, c.Repeats, plural(c.Repeats))}
+			d = r.Decision
+			it.Title = fmt.Sprintf("%s — again, %d time%s since the page at %s, and not cleared", it.Title, c.Repeats, plural(c.Repeats), at)
+			it.Thread = repeatThread(it.Condition)
+			inserted, err := e.store.AddAttentionItem(store.AttentionItem{
+				ID: it.ID, Level: d.Level.String(), Source: it.Source, Type: it.Type, Subjects: it.Subjects,
+				Title: oneLine(it.Title, titleLimit), Body: it.Body, Thread: it.Thread, NeedsYou: true,
+				Reason: d.Reason, Status: store.AttentionHeld, CreatedAt: now, DueAt: c.PagedAt.Add(e.policy.CriticalCooldown()),
+			})
+			if err != nil || !inserted {
+				return Route{Decision: d, Duplicate: !inserted && err == nil}
+			}
+			_, _ = e.store.CloseAttentionThread(it.Thread, it.ID, store.AttentionSuperseded)
+			r.Held, r.DueAt = true, c.PagedAt.Add(e.policy.CriticalCooldown())
+			e.log.Info("attention folded a repeat of a condition", zap.String("item", it.ID), zap.String("condition", it.Condition))
+			return r
 		}
 	}
 	status := store.AttentionLogged
@@ -194,6 +220,9 @@ func (e *Engine) Route(it Item) Route {
 		}
 	}
 	if d.Level == Log {
+		if it.Critical && d.Pref != "" {
+			e.noteSwallowed(d.Pref, it, now)
+		}
 		// A record is the turn's own log and the app; a row per routine
 		// event would only grow the table.
 		e.log.Debug("attention: recorded only", zap.String("item", it.ID), zap.String("reason", d.Reason))
@@ -227,45 +256,55 @@ func (e *Engine) Route(it Item) Route {
 	return r
 }
 
-// subjectSignature names what an item is about, whatever event carried it:
-// its kind and its subjects other than the account.
-func subjectSignature(it Item) string {
-	keys := make([]string, 0, len(it.Subjects))
-	for k := range it.Subjects {
-		if k != "account" {
-			keys = append(keys, k)
-		}
-	}
-	sort.Strings(keys)
-	var b strings.Builder
-	b.WriteString(strings.ToLower(it.Source + "|" + it.Type))
-	for _, k := range keys {
-		b.WriteString("|" + k + "=" + strings.ToLower(strings.TrimSpace(it.Subjects[k])))
-	}
-	return b.String()
-}
+func repeatThread(condition string) string { return "repeat:" + condition }
 
-// recentCritical reports a critical page about the same subject within the
-// cooldown: when it went, and how many items about it have come since,
-// this one included.
-func (e *Engine) recentCritical(it Item, now time.Time) (int, time.Time, bool) {
-	since := now.Add(-e.policy.CriticalCooldown())
-	pages, err := e.store.AttentionPagesSince(since)
-	if err != nil {
-		return 0, time.Time{}, false
-	}
-	sig := subjectSignature(it)
-	for _, p := range pages {
-		if p.Level != Critical.String() {
-			continue
+// noteSwallowed tells the operator what a "never tell me" preference cost
+// them: the first critical item it keeps from them in a day puts a line in
+// the next digest, naming the preference and how to undo it, and later ones
+// that day add to its count while it waits.
+func (e *Engine) noteSwallowed(prefID string, it Item, now time.Time) {
+	var about string
+	for _, pr := range e.allPrefs() {
+		if pr.ID == prefID {
+			about = describePref(pr)
 		}
-		if subjectSignature(Item{Source: p.Source, Type: p.Type, Subjects: p.Subjects}) != sig {
-			continue
-		}
-		n, _ := e.store.CountAttentionThreadSince("repeat:"+sig, p.SentAt)
-		return n + 1, p.SentAt, true
 	}
-	return 0, time.Time{}, false
+	id := "swallowed:" + prefID + ":" + now.In(e.policy.Location()).Format("2006-01-02")
+	n := 1
+	if prev, ok, err := e.store.GetAttentionItem(id); err != nil {
+		return
+	} else if ok {
+		if prev.Status != store.AttentionHeld {
+			return // told once today already
+		}
+		if c, err := strconv.Atoi(prev.Body); err == nil {
+			n = c + 1
+		}
+	}
+	undo := "say so to undo it (attention.preferences remove " + prefID + ")"
+	if strings.HasPrefix(prefID, configPrefPrefix) {
+		undo = "it is in karmax.yaml under policy.prefer"
+	}
+	title := fmt.Sprintf("Your preference “%s” kept %d critical item%s from you today, the latest: %s — %s",
+		about, n, plural(n), oneLine(it.Title, 100), undo)
+	if n > 1 {
+		_ = e.store.RewordAttentionItem(id, oneLine(title, titleLimit), strconv.Itoa(n))
+		return
+	}
+	due := e.policy.NextDigest(now)
+	if due.IsZero() {
+		due = e.policy.QuietEnd(now)
+	}
+	if due.IsZero() {
+		due = now
+	}
+	if _, err := e.store.AddAttentionItem(store.AttentionItem{
+		ID: id, Level: Routine.String(), Source: "karmax", Type: "preference", Title: oneLine(title, titleLimit),
+		Body: "1", NeedsYou: true, Reason: "a preference kept a critical item from you", Status: store.AttentionHeld,
+		CreatedAt: now, DueAt: due,
+	}); err != nil {
+		e.log.Debug("attention: could not note a swallowed item", zap.Error(err))
+	}
 }
 
 // titleLimit is how long a digest line may be.
@@ -291,6 +330,10 @@ func (e *Engine) Paged(it Item, d Decision) {
 func (e *Engine) Failed(it Item) {
 	if err := e.store.SetAttentionItemStatus(it.ID, store.AttentionHeld, e.now()); err != nil {
 		e.log.Warn("attention: could not hold a page that failed", zap.String("item", it.ID), zap.Error(err))
+	}
+	if it.Condition != "" {
+		// It did not page: the next item about the condition may.
+		_ = e.store.ReleaseAttentionCondition(it.Condition, it.ID)
 	}
 }
 

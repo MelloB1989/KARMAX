@@ -17,6 +17,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // Class is a kind of thing that might reach the operator.
@@ -88,6 +90,43 @@ type PreferRule struct {
 	// only) or log (never tell).
 	Level string `yaml:"level"`
 	Note  string `yaml:"note"`
+}
+
+// preferKeys are the keys a prefer rule may have.
+var preferKeys = map[string]bool{"source": true, "type": true, "subject_key": true, "subject": true, "contains": true, "level": true, "note": true}
+
+// UnmarshalYAML reads a prefer rule strictly. A misspelled key would leave
+// the rule matching more than meant ("subjet: staging" is no subject at all,
+// so every alarm), so it is an error, as is a rule without a level of
+// urgent, routine or log, one that names nothing to match, and a contains
+// shorter than three characters.
+func (r *PreferRule) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.MappingNode {
+		return fmt.Errorf("policy.prefer: line %d: a rule is a mapping", n.Line)
+	}
+	for i := 0; i < len(n.Content); i += 2 {
+		if k := n.Content[i].Value; !preferKeys[k] {
+			return fmt.Errorf("policy.prefer: line %d: unknown key %q (source, type, subject_key, subject, contains, level, note)", n.Content[i].Line, k)
+		}
+	}
+	type plain PreferRule
+	var p plain
+	if err := n.Decode(&p); err != nil {
+		return err
+	}
+	*r = PreferRule(p)
+	switch strings.ToLower(strings.TrimSpace(r.Level)) {
+	case "urgent", "routine", "log":
+	default:
+		return fmt.Errorf("policy.prefer: line %d: level must be urgent, routine or log, not %q", n.Line, r.Level)
+	}
+	if strings.TrimSpace(r.Source+r.Type+r.Subject+r.Contains) == "" {
+		return fmt.Errorf("policy.prefer: line %d: a rule must name a source, type, subject or contains", n.Line)
+	}
+	if c := strings.TrimSpace(r.Contains); c != "" && len([]rune(c)) < 3 {
+		return fmt.Errorf("policy.prefer: line %d: contains %q is too short to mean anything (3 characters at least)", n.Line, c)
+	}
+	return nil
 }
 
 // DefaultHardFloor is what KARMAX never does without asking, whatever the

@@ -19,7 +19,7 @@ package attention
 import (
 	"fmt"
 	"math"
-	"path"
+	"regexp"
 	"strings"
 	"time"
 
@@ -99,6 +99,10 @@ type Item struct {
 	Screened bool
 	Urgency  float64
 	Escalate bool
+	// Condition names the standing condition the item reports, and Clears
+	// marks one saying it ended (see sources.Event).
+	Condition string
+	Clears    bool
 	// Asks marks an item a person sent the operator, which a reply would
 	// answer. Silence after a page about one is evidence it was not wanted;
 	// silence after a page that asks nothing (a reminder, an alarm) is not.
@@ -131,9 +135,12 @@ const DigestUrgency = 0.5
 //  1. A hard-floor approval is critical. Nothing below touches it.
 //  2. Backlog is log: it happened before KARMAX was watching.
 //  3. The operator's own preference (explicit: said to KARMAX, or written in
-//     karmax.yaml) that matches sets the level it names — over the source's
-//     critical mark and over the expiry promotion below. The operator knows
-//     which alarms are production and which meetings matter at 05:45.
+//     karmax.yaml) that lowers (routine, log) sets that level — over the
+//     source's critical mark and over the expiry promotion below: the
+//     operator knows which alarms are production and which meetings matter
+//     at 05:45. A "log" said in conversation stops at routine for a critical
+//     item unless they said it covers critical ones. One that raises
+//     (urgent) only ever raises, after everything else (rule 7).
 //  4. Otherwise, something its source marked critical (production down, a
 //     security alert) is critical while it is news.
 //  5. Otherwise the evidence sets a base level: urgent when the source
@@ -142,9 +149,10 @@ const DigestUrgency = 0.5
 //     notable or the screener scored it at DigestUrgency; else log.
 //  6. An urgent item during quiet hours that expires before they end is
 //     critical: waiting would mean never.
-//  7. Learned evidence about the item's subject — or about its kind, when
-//     several distinct subjects agree — moves a level that is not critical
-//     by one: down for the ignored, up for the useful. Never a critical one.
+//  7. An explicit "urgent" raises what is below urgent to urgent. Without
+//     one, learned evidence about the item's subject — or about its kind,
+//     when several distinct subjects agree — moves a level that is not
+//     critical by one: down for the ignored, up for the useful.
 //  8. An urgent item that happened too long ago to be news is routine.
 //  9. An item that would have paged but has already expired (a reminder for
 //     a meeting that began while its turn ran) is a digest line, Missed.
@@ -163,10 +171,30 @@ func Decide(it Item, p policy.Policy, prefs []store.AttentionPref, now time.Time
 		return d
 	}
 
-	if pr, ok := explicitFor(it, prefs); ok {
-		if lvl, ok := ParseLevel(pr.Level); ok {
-			return missed(Decision{Level: lvl, Reason: "you asked: " + describePref(pr), Pref: pr.ID})
+	// The operator's own word. One that lowers (routine, log) is applied
+	// here, over the source's critical mark and the expiry rule. One that
+	// raises (urgent) only ever raises: it is applied at the end, and never
+	// holds back what would have paged anyway.
+	explicit, hasExplicit := explicitFor(it, prefs)
+	raise := false
+	if hasExplicit {
+		if lvl, ok := ParseLevel(explicit.Level); ok && lvl < Urgent {
+			// A "never tell me" said in conversation lowers a critical item
+			// only as far as the digest, unless the operator said it covers
+			// critical ones too: an outage is never silently lost to a
+			// preference about the noise around it.
+			if lvl == Log && it.Critical && !explicit.CoversCritical && !strings.HasPrefix(explicit.ID, configPrefPrefix) {
+				lvl = Routine
+			}
+			return missed(Decision{Level: lvl, Reason: "you asked: " + describePref(explicit), Pref: explicit.ID})
 		}
+		raise = true
+	}
+	raised := func(d Decision) Decision {
+		if raise && d.Level < Urgent {
+			return Decision{Level: Urgent, Reason: "you asked: " + describePref(explicit), Pref: explicit.ID}
+		}
+		return d
 	}
 	if it.Critical && p.Fresh(it.At, now) {
 		return missed(Decision{Level: Critical, Reason: "marked critical"})
@@ -198,7 +226,9 @@ func Decide(it Item, p policy.Policy, prefs []store.AttentionPref, now time.Time
 		}
 	}
 
-	if pr, effect, ok := learnedFor(it, prefs, p, now); ok {
+	if raise {
+		d = raised(d)
+	} else if pr, effect, ok := learnedFor(it, prefs, p, now); ok {
 		switch {
 		case effect < 0 && d.Level > Log:
 			d = Decision{Level: d.Level - 1, Reason: "you have not wanted these: " + describePref(pr), Pref: pr.ID}
@@ -207,7 +237,7 @@ func Decide(it Item, p policy.Policy, prefs []store.AttentionPref, now time.Time
 		}
 	}
 
-	if d.Level == Urgent && !p.Fresh(it.At, now) {
+	if d.Level == Urgent && !p.Fresh(it.At, now) && !raise {
 		d = Decision{Level: Routine, Reason: "too old to be news: " + d.Reason, Pref: d.Pref}
 	}
 	return missed(d)
@@ -262,8 +292,8 @@ func subjectMatches(pr store.AttentionPref, it Item) bool {
 		}
 		// The operator's own may name a pattern ("*-staging-*") or part of
 		// a name ("Alex" for "Alex Example").
-		if strings.ContainsAny(want, "*?[") {
-			if ok, _ := path.Match(want, v); ok {
+		if strings.ContainsAny(want, "*?") {
+			if globMatch(want, v) {
 				return true
 			}
 			continue
@@ -273,6 +303,26 @@ func subjectMatches(pr store.AttentionPref, it Item) bool {
 		}
 	}
 	return false
+}
+
+// globMatch matches a pattern whose * and ? stand for any characters, / and
+// all: "*docs*" matches "acme/docs".
+func globMatch(pattern, v string) bool {
+	var b strings.Builder
+	b.WriteString("^")
+	for _, r := range pattern {
+		switch r {
+		case '*':
+			b.WriteString(".*")
+		case '?':
+			b.WriteString(".")
+		default:
+			b.WriteString(regexp.QuoteMeta(string(r)))
+		}
+	}
+	b.WriteString("$")
+	re, err := regexp.Compile(b.String())
+	return err == nil && re.MatchString(v)
 }
 
 // explicitFor is the most specific of the operator's own preferences that

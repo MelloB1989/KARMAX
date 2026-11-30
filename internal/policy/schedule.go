@@ -194,7 +194,8 @@ func newSchedule(cfg Config) schedule {
 	for _, r := range cfg.Prefer {
 		lvl := strings.ToLower(strings.TrimSpace(r.Level))
 		named := strings.TrimSpace(r.Source+r.Type+r.Subject+r.Contains) != ""
-		if (lvl != "urgent" && lvl != "routine" && lvl != "log") || !named {
+		short := r.Contains != "" && len([]rune(strings.TrimSpace(r.Contains))) < 3
+		if (lvl != "urgent" && lvl != "routine" && lvl != "log") || !named || short {
 			s.unread = append(s.unread, fmt.Sprintf("prefer %+v (needs a level of urgent, routine or log, and something to match)", r))
 			continue
 		}

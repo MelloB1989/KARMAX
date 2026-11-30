@@ -62,5 +62,9 @@ func (rt *KarmaxRuntime) attentionTools(evt bus.Event) []tools.Tool {
 	if rt.attention == nil || !isOperatorTurn(evt, rt.isOperatorChat) {
 		return nil
 	}
-	return []tools.Tool{&attention.PrefsTool{Engine: rt.attention}}
+	said, _ := evt.Payload["content"].(string)
+	if said == "" {
+		said, _ = evt.Payload["message"].(string)
+	}
+	return []tools.Tool{&attention.PrefsTool{Engine: rt.attention, OperatorSaid: said}}
 }

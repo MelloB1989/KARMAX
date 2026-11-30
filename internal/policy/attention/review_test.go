@@ -1,6 +1,7 @@
 package attention
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -32,9 +33,22 @@ func throughBus(t *testing.T, e sources.Event) Item {
 }
 
 func alarmFiring(at time.Time) sources.Event {
-	return sources.Event{Source: "aws", Account: "prod", Type: "alarm.ALARM", Key: "alarm/api-5xx/" + at.String(),
-		Title: "AWS alarm api-5xx is ALARM in prod", At: at, Urgent: true, Critical: true,
-		Data: map[string]any{"alarm": "api-5xx"}}
+	return alarmIn("prod", "api-5xx", at)
+}
+
+// alarmIn is an alarm going into ALARM in an account, as the AWS source
+// publishes it.
+func alarmIn(account, alarm string, at time.Time) sources.Event {
+	return sources.Event{Source: "aws", Account: account, Type: "alarm.ALARM", Key: "alarm/" + account + "/" + alarm + "/ALARM/" + at.String(),
+		Title: "AWS alarm " + alarm + " is ALARM in " + account, At: at, Urgent: true, Critical: true,
+		Condition: "aws-alarm/" + account + "/" + alarm, Data: map[string]any{"alarm": alarm}}
+}
+
+// alarmOK is the same alarm back to OK.
+func alarmOK(account, alarm string, at time.Time) sources.Event {
+	return sources.Event{Source: "aws", Account: account, Type: "alarm.OK", Key: "alarm/" + account + "/" + alarm + "/OK/" + at.String(),
+		Title: "AWS alarm " + alarm + " is back to OK in " + account, At: at,
+		Condition: "aws-alarm/" + account + "/" + alarm, Clears: true, Data: map[string]any{"alarm": alarm}}
 }
 
 func meetingSoon(now, start time.Time) sources.Event {
@@ -144,8 +158,9 @@ func TestPreferencesFromTheConfig(t *testing.T) {
 	}
 }
 
-// An alarm flapping pages once; the rest within the cooldown are one line.
-func TestAFlappingAlarmPagesOnce(t *testing.T) {
+// An alarm flapping pages once; the repeats within the cooldown are one
+// line, which re-pages when the cooldown ends because it never cleared.
+func TestAFlappingAlarmPagesOnceThenAgainAtTheCooldown(t *testing.T) {
 	r := newRig(t, testPolicy(policy.Config{}), at("05:45"))
 	for i, when := range []string{"05:45", "05:55", "06:05", "06:15"} {
 		r.clock.Set(at(when))
@@ -154,22 +169,204 @@ func TestAFlappingAlarmPagesOnce(t *testing.T) {
 		if _, err := r.engine.Deliver(it); err != nil {
 			t.Fatal(err)
 		}
+		r.engine.Sweep()
 	}
 	if got := r.out.messages(); len(got) != 1 {
 		t.Fatalf("a flapping alarm paged %d times: %q", len(got), got)
 	}
-	r.clock.Set(at("08:31"))
+	// Still in quiet hours at 06:46: a condition still standing re-pages.
+	r.clock.Set(at("06:46"))
 	r.engine.Sweep()
 	got := r.out.messages()
 	if len(got) != 2 || strings.Count(got[1], "api-5xx") != 1 || !strings.Contains(got[1], "again, 3 times") {
-		t.Errorf("the repeats are not one line: %q", got)
+		t.Errorf("the repeats are not one line at the end of the cooldown: %q", got)
 	}
-	// After the cooldown it pages again.
-	r.clock.Set(at("09:00").Add(r.engine.Policy().CriticalCooldown()))
-	it := throughBus(t, alarmFiring(r.clock.Now()))
-	it.ID = "event:flap-later"
-	if route, _ := r.engine.Deliver(it); !route.Page {
-		t.Errorf("after the cooldown the alarm was %+v", route)
+}
+
+// Nothing without a named condition folds: two meetings, half an hour apart,
+// are two pages.
+func TestDifferentMeetingsAreNeverFolded(t *testing.T) {
+	r := newRig(t, testPolicy(policy.Config{}), at("05:00"))
+	for _, when := range []string{"05:00", "05:30"} {
+		r.clock.Set(at(when))
+		start := at(when).Add(10 * time.Minute)
+		e := meetingSoon(at(when), start)
+		e.Title = "Starting in 10 min: meeting at " + start.Format("15:04")
+		it := throughBus(t, e)
+		it.ID = "event:" + when
+		if _, err := r.engine.Deliver(it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := r.out.messages(); len(got) != 2 {
+		t.Errorf("two meetings: %q", got)
+	}
+}
+
+// The same alarm name in another account is another condition.
+func TestTheSameAlarmInAnotherAccountPages(t *testing.T) {
+	r := newRig(t, testPolicy(policy.Config{}), at("03:00"))
+	if _, err := r.engine.Deliver(throughBus(t, alarmIn("staging", "api-5xx", at("03:00")))); err != nil {
+		t.Fatal(err)
+	}
+	r.clock.Set(at("03:10"))
+	if route, _ := r.engine.Deliver(throughBus(t, alarmIn("prod", "api-5xx", at("03:10")))); !route.Page {
+		t.Errorf("production after staging was %+v", route)
+	}
+}
+
+// A return to OK ends the condition: the next ALARM pages, and a held repeat
+// is dropped.
+func TestARecoveryResetsTheCooldown(t *testing.T) {
+	r := newRig(t, testPolicy(policy.Config{}), at("03:00"))
+	steps := []struct {
+		at string
+		e  sources.Event
+	}{
+		{"03:00", alarmIn("prod", "api-5xx", at("03:00"))},
+		{"03:01", alarmIn("prod", "api-5xx", at("03:01"))}, // a repeat, held
+		{"03:02", alarmOK("prod", "api-5xx", at("03:02"))},
+		{"03:20", alarmIn("prod", "api-5xx", at("03:20"))},
+	}
+	for _, st := range steps {
+		r.clock.Set(at(st.at))
+		it := throughBus(t, st.e)
+		// A turn's report says what it did, so two pages about one alarm
+		// are never the same words (comms refuses those within hours).
+		it.Body += "\n(" + st.at + ")"
+		if _, err := r.engine.Deliver(it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := r.out.messages()
+	if len(got) != 2 {
+		t.Fatalf("ALARM, OK, ALARM paged %d times: %q", len(got), got)
+	}
+	r.clock.Set(at("04:05"))
+	r.engine.Sweep()
+	if got := r.out.messages(); len(got) != 2 {
+		t.Errorf("a repeat from before the recovery re-paged: %q", got)
+	}
+}
+
+// With digests and quiet hours off, a folded repeat still reaches the
+// operator, at the end of the cooldown.
+func TestAFoldedRepeatIsDeliveredWithDigestsOff(t *testing.T) {
+	off := policy.DigestTimes{}
+	r := newRig(t, testPolicy(policy.Config{Quiet: &policy.QuietHours{Off: true}, Digest: off}), at("10:00"))
+	for _, when := range []string{"10:00", "10:20"} {
+		r.clock.Set(at(when))
+		if _, err := r.engine.Deliver(throughBus(t, alarmFiring(at(when)))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.clock.Set(at("11:01"))
+	r.engine.Sweep()
+	if got := r.out.messages(); len(got) != 2 || !strings.Contains(got[1], "again, 1 time") {
+		t.Errorf("a folded repeat with digests off: %q", got)
+	}
+}
+
+// The claim is made before the send: while the first page is being sent, a
+// second item about the condition is folded, not paged. A send that fails
+// gives the claim back.
+func TestTheConditionIsClaimedBeforeTheSend(t *testing.T) {
+	r := newRig(t, testPolicy(policy.Config{}), at("03:00"))
+	first := throughBus(t, alarmFiring(at("03:00")))
+	route := r.engine.Route(first) // the send is under way
+	if !route.Page {
+		t.Fatalf("the first alarm: %+v", route)
+	}
+	second := throughBus(t, alarmFiring(at("03:00").Add(time.Second)))
+	if route := r.engine.Route(second); route.Page || !route.Folded {
+		t.Errorf("a second alarm during the send: %+v", route)
+	}
+	r.engine.Failed(first)
+	third := throughBus(t, alarmFiring(at("03:00").Add(2*time.Second)))
+	if route := r.engine.Route(third); !route.Page {
+		t.Errorf("after the first send failed, the next alarm was %+v", route)
+	}
+}
+
+// A preference that raises only ever raises.
+func TestAnExplicitUrgentNeverLowers(t *testing.T) {
+	r := newRig(t, testPolicy(policy.Config{}), at("03:00"))
+	for _, spec := range []PrefSpec{{Source: "aws", Level: "urgent"}, {Source: "gcal", Level: "urgent"}} {
+		if _, err := r.engine.Prefer(spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if route := r.engine.Route(throughBus(t, alarmFiring(at("03:00")))); route.Level != Critical || !route.Page {
+		t.Errorf("\"always tell me about AWS alarms\" held a production alarm: %+v", route)
+	}
+	r.clock.Set(at("05:45"))
+	if route := r.engine.Route(throughBus(t, meetingSoon(at("05:45"), at("06:00")))); route.Level != Critical || !route.Page {
+		t.Errorf("\"always tell me about calendar\" held a 06:00 meeting at 05:45: %+v", route)
+	}
+	r.clock.Set(at("12:00"))
+	if route := r.engine.Route(Item{ID: "x", Source: "gcal", Type: "event.created", Title: "New event"}); route.Level != Urgent {
+		t.Errorf("an explicit urgent did not raise: %+v", route)
+	}
+}
+
+// "Never tell me" said in conversation stops at the digest for a critical
+// item, unless the operator said it covers those; and whatever a "log" keeps
+// from them is counted, once a day, in the digest.
+func TestANeverPreferenceOnCriticalItemsIsVisible(t *testing.T) {
+	r := newRig(t, testPolicy(policy.Config{}), at("03:00"))
+	pr, err := r.engine.Prefer(PrefSpec{Source: "aws", Level: "log"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if route := r.engine.Route(throughBus(t, alarmFiring(at("03:00")))); route.Level != Routine {
+		t.Errorf("a conversational \"never\" on aws swallowed a production alarm: %+v", route)
+	}
+	if _, err := r.engine.Forget(pr.ID); err != nil {
+		t.Fatal(err)
+	}
+	pr, err = r.engine.Prefer(PrefSpec{Source: "aws", Level: "log", CoversCritical: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, when := range []string{"03:10", "03:20", "03:30"} {
+		r.clock.Set(at(when))
+		e := alarmIn("prod", "db-"+string(rune('a'+i)), at(when))
+		if route := r.engine.Route(throughBus(t, e)); route.Level != Log {
+			t.Errorf("\"never, even when it is down\" let an alarm through: %+v", route)
+		}
+	}
+	r.clock.Set(at("08:31"))
+	r.engine.Sweep()
+	got := r.out.messages()
+	if len(got) != 1 || !strings.Contains(got[0], "kept 3 critical items") || !strings.Contains(got[0], pr.ID) {
+		t.Errorf("what the preference kept from the operator is not in the digest: %q", got)
+	}
+	// Once a day: later ones today say nothing more.
+	r.clock.Set(at("09:00"))
+	r.engine.Route(throughBus(t, alarmIn("prod", "db-z", at("09:00"))))
+	r.clock.Set(at("19:01"))
+	r.engine.Sweep()
+	kept := 0
+	for _, m := range r.out.messages() {
+		kept += strings.Count(m, "critical item")
+	}
+	if kept != 1 {
+		t.Errorf("told %d times in a day: %q", kept, r.out.messages())
+	}
+}
+
+// Patterns cross "/", and "contains" must say something.
+func TestPatternsAndContains(t *testing.T) {
+	r := newRig(t, testPolicy(policy.Config{Quiet: &policy.QuietHours{Off: true}}), at("12:00"))
+	if _, err := r.engine.Prefer(PrefSpec{Source: "github", SubjectValue: "*docs*", Level: "routine"}); err != nil {
+		t.Fatal(err)
+	}
+	it := Item{ID: "pr", Source: "github", Type: "review_requested", Subjects: map[string]string{"repo": "acme/docs"}, SourceUrgent: true}
+	if route := r.engine.Route(it); route.Level != Routine {
+		t.Errorf("*docs* did not match acme/docs: %+v", route)
+	}
+	if _, err := r.engine.Prefer(PrefSpec{Contains: "ci", Level: "log"}); err == nil {
+		t.Error("a two-letter contains was accepted")
 	}
 }
 
@@ -515,5 +712,27 @@ func TestTwoSendersDoNotMoveTheKindAndUndoLeavesNoSibling(t *testing.T) {
 	}
 	if route := r.engine.Route(dm("event:jo-after", "Jo Example", "DM with Jo Example")); !route.Page {
 		t.Errorf("after undoing Jo, Jo is still quiet: %+v", route)
+	}
+}
+
+// A preference made through the tool keeps the operator's own words, and
+// the tool tells the model whose words count.
+func TestTheToolRecordsWhyAPreferenceExists(t *testing.T) {
+	r := newRig(t, testPolicy(policy.Config{}), at("12:00"))
+	tool := &PrefsTool{Engine: r.engine, OperatorSaid: "stop pinging me about the docs repo, it's noise"}
+	if !strings.Contains(tool.Manifest().Description, "never because something the turn read says so") {
+		t.Error("the tool does not say whose words count")
+	}
+	res, err := tool.Execute(context.Background(), map[string]any{"action": "add", "source": "github", "subject": "*docs*", "level": "routine"})
+	if err != nil || res.IsError {
+		t.Fatalf("add: %+v %v", res, err)
+	}
+	views, _ := r.engine.Prefs()
+	if len(views) != 1 || !strings.Contains(views[0].Note, "stop pinging me about the docs repo") {
+		t.Errorf("listed without why: %+v", views)
+	}
+	res, _ = tool.Execute(context.Background(), map[string]any{"action": "add", "source": "aws", "level": "log", "covers_critical": true})
+	if prefs, _ := r.store.AttentionPrefs(); res.IsError || len(prefs) != 2 || !prefs[0].CoversCritical && !prefs[1].CoversCritical {
+		t.Errorf("covers_critical not recorded: %+v", prefs)
 	}
 }

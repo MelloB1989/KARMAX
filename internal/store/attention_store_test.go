@@ -126,3 +126,28 @@ func TestAttentionAsksIsAddedToAnEarlier037(t *testing.T) {
 		s.Close()
 	}
 }
+
+// A flap claims its condition once; a repeat within the cooldown counts,
+// after it the condition pages again, and a release or a clear frees it.
+func TestAttentionConditionsAreClaimedOnce(t *testing.T) {
+	s := newTestStore(t)
+	now := time.Date(2026, 11, 30, 3, 0, 0, 0, time.UTC)
+	if ok, _, err := s.ClaimAttentionCondition("c", "i1", now, time.Hour); err != nil || !ok {
+		t.Fatalf("first claim: %v %v", ok, err)
+	}
+	ok, c, _ := s.ClaimAttentionCondition("c", "i2", now.Add(time.Minute), time.Hour)
+	if ok || c.Repeats != 1 || !c.PagedAt.Equal(now) {
+		t.Errorf("a repeat claimed: %v %+v", ok, c)
+	}
+	if ok, _, _ := s.ClaimAttentionCondition("c", "i3", now.Add(time.Hour), time.Hour); !ok {
+		t.Error("after the cooldown the condition was not claimable")
+	}
+	_ = s.ReleaseAttentionCondition("c", "i3")
+	if ok, _, _ := s.ClaimAttentionCondition("c", "i4", now.Add(time.Hour+time.Minute), time.Hour); !ok {
+		t.Error("a released claim was kept")
+	}
+	_ = s.ClearAttentionCondition("c")
+	if ok, _, _ := s.ClaimAttentionCondition("c", "i5", now.Add(time.Hour+2*time.Minute), time.Hour); !ok {
+		t.Error("a cleared condition was kept")
+	}
+}

@@ -132,6 +132,14 @@ func (s *Store) SetAttentionItemStatus(id, status string, due time.Time) error {
 	return err
 }
 
+// RewordAttentionItem changes a held item's title and body.
+func (s *Store) RewordAttentionItem(id, title, body string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.exec(`UPDATE attention_items SET title = ?, body = ? WHERE id = ? AND status = ?`, title, body, id, AttentionHeld)
+	return err
+}
+
 // GetAttentionItem reads one item.
 func (s *Store) GetAttentionItem(id string) (AttentionItem, bool, error) {
 	s.mu.RLock()
@@ -347,16 +355,6 @@ func (s *Store) AttentionPagesSince(since time.Time) ([]AttentionPage, error) {
 	return s.attentionPages(`WHERE sent_at >= ? ORDER BY sent_at DESC`, since)
 }
 
-// CountAttentionThreadSince counts the items of a thread recorded since
-// `since`, whatever became of them.
-func (s *Store) CountAttentionThreadSince(thread string, since time.Time) (int, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	var n int
-	err := s.queryRow(`SELECT COUNT(*) FROM attention_items WHERE thread = ? AND created_at >= ?`, thread, since).Scan(&n)
-	return n, err
-}
-
 // UnansweredAttentionPages lists pages sent before `before` that never got an
 // outcome, oldest first.
 func (s *Store) UnansweredAttentionPages(before time.Time) ([]AttentionPage, error) {
@@ -459,10 +457,13 @@ type AttentionPref struct {
 	Score        float64
 	Evidence     int
 	Note         string
-	CreatedAt    time.Time
-	LastSeen     time.Time
-	ChangedAt    time.Time
-	RemovedAt    time.Time
+	// CoversCritical marks an operator's lowering preference they said
+	// covers critical items too (an outage, an alarm).
+	CoversCritical bool
+	CreatedAt      time.Time
+	LastSeen       time.Time
+	ChangedAt      time.Time
+	RemovedAt      time.Time
 }
 
 // PutAttentionPref writes a preference, replacing one with its id (and
@@ -484,16 +485,16 @@ func (s *Store) PutAttentionPref(p AttentionPref) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.exec(`
-INSERT INTO attention_prefs (id, explicit, source, type, subject_key, subject_value, contains, level, score, evidence, note, created_at, last_seen, changed_at, removed_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+INSERT INTO attention_prefs (id, explicit, source, type, subject_key, subject_value, contains, level, score, evidence, note, covers_critical, created_at, last_seen, changed_at, removed_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
 ON CONFLICT(id) DO UPDATE SET
   explicit = excluded.explicit, source = excluded.source, type = excluded.type,
   subject_key = excluded.subject_key, subject_value = excluded.subject_value,
   contains = excluded.contains, level = excluded.level, score = excluded.score,
-  evidence = excluded.evidence, note = excluded.note, last_seen = excluded.last_seen,
+  evidence = excluded.evidence, note = excluded.note, covers_critical = excluded.covers_critical, last_seen = excluded.last_seen,
   changed_at = excluded.changed_at, removed_at = NULL`,
 		p.ID, boolInt(p.Explicit), p.Source, p.Type, p.SubjectKey, p.SubjectValue, p.Contains, p.Level,
-		p.Score, p.Evidence, p.Note, p.CreatedAt, p.LastSeen, p.ChangedAt)
+		p.Score, p.Evidence, p.Note, boolInt(p.CoversCritical), p.CreatedAt, p.LastSeen, p.ChangedAt)
 	return err
 }
 
@@ -535,7 +536,7 @@ func (s *Store) attentionPrefs(where string, args ...any) ([]AttentionPref, erro
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	rows, err := s.query(`
-SELECT id, explicit, source, type, subject_key, subject_value, contains, level, score, evidence, note, created_at, last_seen, changed_at, removed_at
+SELECT id, explicit, source, type, subject_key, subject_value, contains, level, score, evidence, note, covers_critical, created_at, last_seen, changed_at, removed_at
 FROM attention_prefs `+where, args...)
 	if err != nil {
 		return nil, err
@@ -546,13 +547,15 @@ FROM attention_prefs `+where, args...)
 		var (
 			p        AttentionPref
 			explicit int
+			covers   int
 			removed  sql.NullTime
 		)
 		if err := rows.Scan(&p.ID, &explicit, &p.Source, &p.Type, &p.SubjectKey, &p.SubjectValue, &p.Contains,
-			&p.Level, &p.Score, &p.Evidence, &p.Note, &p.CreatedAt, &p.LastSeen, &p.ChangedAt, &removed); err != nil {
+			&p.Level, &p.Score, &p.Evidence, &p.Note, &covers, &p.CreatedAt, &p.LastSeen, &p.ChangedAt, &removed); err != nil {
 			return nil, err
 		}
 		p.Explicit = explicit != 0
+		p.CoversCritical = covers != 0
 		if removed.Valid {
 			p.RemovedAt = removed.Time
 		}
@@ -612,4 +615,55 @@ func (s *Store) AttentionHealthDown() ([]AttentionHealth, error) {
 		out = append(out, h)
 	}
 	return out, rows.Err()
+}
+
+// AttentionCondition is a standing condition that paged: when, by which
+// item, and how many times it has come back since.
+type AttentionCondition struct {
+	Condition string
+	ItemID    string
+	PagedAt   time.Time
+	Repeats   int
+}
+
+// ClaimAttentionCondition decides, atomically, whether an item about a
+// condition pages: it does when the condition has not paged within the
+// cooldown, and the claim is recorded before the send. Otherwise it counts
+// one more repeat, and returns the condition as it stands.
+func (s *Store) ClaimAttentionCondition(condition, itemID string, now time.Time, cooldown time.Duration) (bool, AttentionCondition, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := AttentionCondition{Condition: condition}
+	err := s.queryRow(`SELECT item_id, paged_at, repeats FROM attention_conditions WHERE condition_key = ?`, condition).
+		Scan(&c.ItemID, &c.PagedAt, &c.Repeats)
+	switch {
+	case err == sql.ErrNoRows || (err == nil && !now.Before(c.PagedAt.Add(cooldown))):
+		c = AttentionCondition{Condition: condition, ItemID: itemID, PagedAt: now}
+		_, err = s.exec(`
+INSERT INTO attention_conditions (condition_key, item_id, paged_at, repeats) VALUES (?, ?, ?, 0)
+ON CONFLICT(condition_key) DO UPDATE SET item_id = excluded.item_id, paged_at = excluded.paged_at, repeats = 0`,
+			condition, itemID, now)
+		return err == nil, c, err
+	case err != nil:
+		return false, c, err
+	}
+	c.Repeats++
+	_, err = s.exec(`UPDATE attention_conditions SET repeats = ? WHERE condition_key = ?`, c.Repeats, condition)
+	return false, c, err
+}
+
+// ReleaseAttentionCondition gives back a claim whose page could not be sent.
+func (s *Store) ReleaseAttentionCondition(condition, itemID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.exec(`DELETE FROM attention_conditions WHERE condition_key = ? AND item_id = ?`, condition, itemID)
+	return err
+}
+
+// ClearAttentionCondition ends a condition: the next item about it pages.
+func (s *Store) ClearAttentionCondition(condition string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.exec(`DELETE FROM attention_conditions WHERE condition_key = ?`, condition)
+	return err
 }

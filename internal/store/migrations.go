@@ -1129,6 +1129,18 @@ var migrations = []string{
 	// which a reply would answer: only then is silence evidence. Its own
 	// step, so a database that ran 037 as first written gains it.
 	`ALTER TABLE attention_pages ADD COLUMN asks INTEGER NOT NULL DEFAULT 0`,
+
+	// 039_attention_conditions — a standing condition (an alarm in one
+	// account and region) that paged, claimed before the send so a flap
+	// pages once; and whether an operator's "never tell me" was meant to
+	// cover critical items too.
+	`CREATE TABLE IF NOT EXISTS attention_conditions (
+		condition_key TEXT PRIMARY KEY,
+		item_id       TEXT NOT NULL DEFAULT '',
+		paged_at      DATETIME NOT NULL,
+		repeats       INTEGER NOT NULL DEFAULT 0
+	)`,
+	`ALTER TABLE attention_prefs ADD COLUMN covers_critical INTEGER NOT NULL DEFAULT 0`,
 }
 
 // schema is the translated form of `migrations` for the backend in use, built

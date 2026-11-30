@@ -216,8 +216,6 @@ func TestPreferencesAreReadFromTheConfig(t *testing.T) {
 policy:
   prefer:
     - {source: aws, subject_key: account, subject: staging, level: routine}
-    - {source: aws, level: critical}
-    - {level: log}
   critical_cooldown: 30m
 `
 	if err := yaml.Unmarshal([]byte(raw), &cfg); err != nil {
@@ -225,12 +223,24 @@ policy:
 	}
 	p := New(cfg.Policy)
 	if got := p.Preferences(); len(got) != 1 || got[0].Subject != "staging" || got[0].Level != "routine" {
-		t.Errorf("preferences %+v, want the one valid rule", got)
-	}
-	if len(p.Unread()) != 2 {
-		t.Errorf("a critical level and a rule matching nothing should be reported unread: %v", p.Unread())
+		t.Errorf("preferences %+v", got)
 	}
 	if p.CriticalCooldown() != 30*time.Minute {
 		t.Errorf("cooldown %v", p.CriticalCooldown())
+	}
+	// A rule that would match more than meant is refused, not skipped.
+	for _, bad := range []string{
+		"{source: aws, subjet: staging, level: routine}",
+		"{source: aws, level: critical}",
+		"{level: log}",
+		"{contains: ab, level: log}",
+	} {
+		if err := yaml.Unmarshal([]byte("policy:\n  prefer:\n    - "+bad+"\n"), &cfg); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	// Built by hand, a bad rule is skipped and reported.
+	if p := New(Config{Prefer: []PreferRule{{Source: "aws", Level: "critical"}}}); len(p.Preferences()) != 0 || len(p.Unread()) != 1 {
+		t.Errorf("a bad rule was used: %+v %v", p.Preferences(), p.Unread())
 	}
 }

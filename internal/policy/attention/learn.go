@@ -244,6 +244,9 @@ type PrefSpec struct {
 	// (only in the digest), "log" (never tell me).
 	Level string
 	Note  string
+	// CoversCritical: for a "log", the operator said it covers critical
+	// items too.
+	CoversCritical bool
 }
 
 // Prefer records the operator's own preference. It applies to the next
@@ -262,6 +265,10 @@ func (e *Engine) Prefer(s PrefSpec) (store.AttentionPref, error) {
 	if pr.Source == "" && pr.Type == "" && pr.SubjectValue == "" && pr.Contains == "" {
 		return store.AttentionPref{}, fmt.Errorf("say what it is about: a source, a type, a subject or words it contains")
 	}
+	if pr.Contains != "" && len([]rune(pr.Contains)) < MinContains {
+		return store.AttentionPref{}, fmt.Errorf("contains must be %d characters at least: %q matches too much", MinContains, pr.Contains)
+	}
+	pr.CoversCritical = s.CoversCritical && lvl == Log
 	pr.ID = strings.ToLower("you:" + pr.Source + "|" + pr.Type + "|" + pr.SubjectKey + "=" + pr.SubjectValue + "|" + pr.Contains)
 	now := e.now()
 	pr.CreatedAt, pr.LastSeen, pr.ChangedAt = now, now, now
@@ -290,6 +297,9 @@ func (e *Engine) markUnwanted(pr store.AttentionPref, now time.Time) {
 		}
 	}
 }
+
+// MinContains is the shortest "contains" a preference may match on.
+const MinContains = 3
 
 // Forget undoes a preference. The operator's own is removed. A learned one
 // is reset to no evidence — kept, so nothing broader stands in for it — and

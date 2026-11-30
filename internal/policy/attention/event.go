@@ -45,6 +45,7 @@ func ItemFromEvent(evt bus.Event) Item {
 		it.SourceUrgent = src.Urgent || src.Critical
 		it.Critical = src.Critical
 		it.ExpiresAt = src.Expires
+		it.Condition, it.Clears = src.Condition, src.Clears
 		it.Backlog = src.Backlog
 		it.Title = src.Title
 		if it.Title == "" {

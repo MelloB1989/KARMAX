@@ -37,6 +37,8 @@ func FromBusEvent(evt bus.Event) (Event, bool) {
 	e.Urgent, _ = evt.Payload["urgent"].(bool)
 	e.Backlog, _ = evt.Payload["backlog"].(bool)
 	e.Critical, _ = evt.Payload["critical"].(bool)
+	e.Condition = str("condition")
+	e.Clears, _ = evt.Payload["clears"].(bool)
 	switch v := evt.Payload["expires_at"].(type) {
 	case string:
 		e.Expires, _ = time.Parse(time.RFC3339, v)
