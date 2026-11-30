@@ -171,11 +171,12 @@ type Runner struct {
 	triggerKind string
 
 	mu sync.Mutex
-	// toolMu guards provided-tool invocations, deliberately separate from mu.
+	// toolSem guards provided-tool invocations, deliberately separate from mu.
 	// A run holds mu for its whole duration; a provided tool is often called
 	// DURING a run, by the agent turn that run is waiting on, so sharing the
 	// lock would deadlock the workflow against itself.
-	toolMu   sync.Mutex
+	toolSem  chan struct{} // one slot; see lockTool
+	toolOnce sync.Once
 	runtime  wazero.Runtime
 	compiled wazero.CompiledModule
 }
