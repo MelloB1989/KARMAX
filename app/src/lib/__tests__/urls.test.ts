@@ -1,6 +1,13 @@
 import { describe, expect, test } from 'bun:test';
 
-import { normalizeBaseUrl, orderCandidates, parsePairLink, resolveReachable } from '../urls';
+import {
+  isTailnetUrl,
+  normalizeBaseUrl,
+  orderCandidates,
+  orderPairedCandidates,
+  parsePairLink,
+  resolveReachable,
+} from '../urls';
 
 describe('normalizeBaseUrl', () => {
   test('adds http when no scheme, keeps https', () => {
@@ -66,5 +73,39 @@ describe('parsePairLink', () => {
   test('rejects a link with no code', () => {
     expect(parsePairLink('karmax://pair?urls=x')).toBeNull();
     expect(parsePairLink('')).toBeNull();
+  });
+});
+
+describe('orderPairedCandidates', () => {
+  const paired = [
+    'http://192.0.2.10:9091',
+    'http://karmax.local:9091',
+    'http://100.64.0.7:9091',
+    'http://pc2.tailnet-example.ts.net:9091',
+    'https://pc2.tailnet-example.ts.net',
+    'http://localhost:9091',
+  ];
+  test('https, then tailnet, then LAN; never mDNS or localhost', () => {
+    expect(orderPairedCandidates(paired)).toEqual([
+      'https://pc2.tailnet-example.ts.net',
+      'http://100.64.0.7:9091',
+      'http://192.0.2.10:9091',
+    ]);
+  });
+  test('never falls back from https to http for the same host', () => {
+    const got = orderPairedCandidates(paired);
+    expect(got.includes('http://pc2.tailnet-example.ts.net:9091')).toBe(false);
+  });
+  test('the last good URL goes first, unless a rule drops it', () => {
+    expect(orderPairedCandidates(paired, 'http://192.0.2.10:9091')[0]).toBe('http://192.0.2.10:9091');
+    expect(orderPairedCandidates(paired, 'http://karmax.local:9091')[0]).toBe('https://pc2.tailnet-example.ts.net');
+    expect(orderPairedCandidates(paired, 'http://pc2.tailnet-example.ts.net:9091')[0]).toBe(
+      'https://pc2.tailnet-example.ts.net',
+    );
+  });
+  test('recognises tailnet addresses', () => {
+    expect(isTailnetUrl('http://100.100.1.2:1')).toBe(true);
+    expect(isTailnetUrl('http://100.63.1.2:1')).toBe(false);
+    expect(isTailnetUrl('http://192.0.2.1:1')).toBe(false);
   });
 });

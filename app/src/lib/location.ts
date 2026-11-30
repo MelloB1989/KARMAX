@@ -11,22 +11,31 @@ import { create } from 'zustand';
 
 import { postLocations } from '@/lib/api';
 import { DEFAULT_QUEUE_OPTIONS, LocationQueue, type LocationPoint, type QueueStorage } from '@/lib/location-queue';
-import { connectionForBackground } from '@/stores/connection';
+import { connectionForBackground, onUnpair, useConnection } from '@/stores/connection';
 
 export const LOCATION_TASK = 'karmax-location';
 const ENABLED_KEY = 'karmax.location.enabled';
 const INTERVAL_KEY = 'karmax.location.intervalMin';
 export const INTERVAL_CHOICES = [5, 15, 30, 60];
 
+// The queue lives in the caches directory: never in an iCloud or Android
+// backup. The OS may clear it under storage pressure, which loses points
+// waiting for a connection, never anything else.
+const queueFile = () => new File(Paths.cache, 'location-queue.json');
+
 const fileStorage: QueueStorage = {
   async load() {
-    const f = new File(Paths.document, 'location-queue.json');
+    const f = queueFile();
     return f.exists ? f.text() : null;
   },
   async save(json: string) {
-    const f = new File(Paths.document, 'location-queue.json');
+    const f = queueFile();
     if (!f.exists) f.create();
     f.write(json);
+  },
+  async remove() {
+    const f = queueFile();
+    if (f.exists) f.delete();
   },
 };
 
@@ -65,7 +74,7 @@ export async function flushLocations(force = false): Promise<number> {
   if (!force && !(await locationQueue.dueForFlush())) return 0;
   const conn = await connectionForBackground();
   if (!conn) return 0;
-  const sent = await locationQueue.flush(async (batch) => {
+  const sent = await locationQueue.flush(conn.deviceId, async (batch) => {
     await postLocations(conn.baseUrl, conn.token, batch);
   });
   await refreshQueueState();
@@ -77,6 +86,16 @@ export async function flushLocations(force = false): Promise<number> {
 TaskManager.defineTask<{ locations: Location.LocationObject[] }>(LOCATION_TASK, async ({ data, error }) => {
   if (error || !data?.locations?.length) return;
   await loadSettings();
+  // Not paired (unpaired or revoked while the OS kept delivering): stop,
+  // and keep nothing.
+  await useConnection.getState().hydrate();
+  const { deviceId, token } = useConnection.getState();
+  if (!deviceId || !token) {
+    await stopLocationSharing().catch(() => {});
+    await locationQueue.clear();
+    return;
+  }
+  await locationQueue.claim(deviceId);
   const points: LocationPoint[] = data.locations.map((l) => ({
     lat: l.coords.latitude,
     lon: l.coords.longitude,
@@ -138,6 +157,9 @@ function updateOptions(intervalMin: number): Location.LocationTaskOptions {
 // OS requires) and starts background updates. Returns the permission state.
 export async function startLocationSharing(): Promise<LocationPermission> {
   await loadSettings();
+  const { deviceId } = useConnection.getState();
+  if (!deviceId) throw new Error('Pair this phone first.');
+  await locationQueue.claim(deviceId);
   const fg = await Location.requestForegroundPermissionsAsync();
   if (fg.status !== 'granted') {
     useLocationState.getState().patch({ permission: 'denied', enabled: false });
@@ -155,7 +177,7 @@ export async function startLocationSharing(): Promise<LocationPermission> {
   }
   const { intervalMin } = useLocationState.getState();
   await Location.startLocationUpdatesAsync(LOCATION_TASK, updateOptions(intervalMin));
-  await SecureStore.setItemAsync(ENABLED_KEY, '1', { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK });
+  await SecureStore.setItemAsync(ENABLED_KEY, '1', { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY });
   useLocationState.getState().patch({ permission, enabled: true, error: null });
 
   // Send a first point now rather than waiting for the phone to move.
@@ -180,14 +202,14 @@ export async function stopLocationSharing(): Promise<void> {
   if (await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK).catch(() => false)) {
     await Location.stopLocationUpdatesAsync(LOCATION_TASK);
   }
-  await SecureStore.setItemAsync(ENABLED_KEY, '0', { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK });
+  await SecureStore.setItemAsync(ENABLED_KEY, '0', { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY });
   useLocationState.getState().patch({ enabled: false });
 }
 
 // setIntervalMin changes "at least every N minutes while moving" and
 // restarts updates with it if sharing is on.
 export async function setIntervalMin(intervalMin: number): Promise<void> {
-  await SecureStore.setItemAsync(INTERVAL_KEY, String(intervalMin), { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK });
+  await SecureStore.setItemAsync(INTERVAL_KEY, String(intervalMin), { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY });
   locationQueue.setOptions({ intervalMin, minGapMs: Math.min(2, intervalMin) * 60_000 });
   useLocationState.getState().patch({ intervalMin });
   if (useLocationState.getState().enabled && (await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK).catch(() => false))) {
@@ -198,13 +220,27 @@ export async function setIntervalMin(intervalMin: number): Promise<void> {
 // initLocation runs at launch: loads settings and the queue, reads the
 // permission, resumes updates if sharing was on (the OS may have dropped
 // them), and sends anything left queued.
+// On unpair or a verified revoke: stop updates and delete what is queued.
+onUnpair(async () => {
+  await stopLocationSharing().catch(() => {});
+  await locationQueue.clear();
+  await refreshQueueState();
+});
+
 export async function initLocation(): Promise<void> {
   await loadSettings();
+  if (!useConnection.getState().deviceId) {
+    // Not paired: make sure nothing is collecting.
+    if (await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK).catch(() => false)) {
+      await Location.stopLocationUpdatesAsync(LOCATION_TASK).catch(() => {});
+    }
+    await locationQueue.clear();
+  }
   const permission = await readPermission();
   useLocationState.getState().patch({ permission });
   await refreshQueueState();
   const { enabled, intervalMin } = useLocationState.getState();
-  if (enabled && permission === 'always') {
+  if (enabled && permission === 'always' && useConnection.getState().deviceId) {
     const started = await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK).catch(() => false);
     if (!started) await Location.startLocationUpdatesAsync(LOCATION_TASK, updateOptions(intervalMin)).catch(() => {});
   }

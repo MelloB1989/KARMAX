@@ -69,8 +69,23 @@ karmax device pair --name "iPhone"
 
 It prints a QR code, a code like `ABC-DEF-GHJ` (single use, 10 minutes) and
 the addresses the phone will try. Scan the QR code with the iPhone camera: it
-opens KARMAX, which pairs and lands on **config**. Or, in the app, **config →
-pair this phone**, and paste the link or type the code.
+opens KARMAX on **config**, which shows the addresses the link names and asks
+you to confirm — check they are your own machine. Or, in the app, **config →
+pair this phone**, and paste the link or type the code. A link does nothing
+while the phone is already paired.
+
+The phone sends the code only to an address that first proves it holds that
+code, and from then on sends its token only to an address that proves it is
+the daemon it paired with (see `internal/api/identity.go`).
+
+**What a paired phone can do.** It never reaches the tool or configuration
+routes. But a phone that may chat (`api.device.chat`, on by default) talks to
+the agent **with your authority**, the way your WhatsApp chat does, and the
+agent can use every tool it has, shell included. It can also approve pending
+proposals that are not on the hard floor (payments, deletions, secrets stay
+with WhatsApp or the full token unless `api.device.approve_hard_floor: true`).
+Treat it like a logged-in session. Set `api.device.chat: false` to pair a
+phone for location, notifications and approvals only.
 
 Then in **config**:
 
@@ -82,16 +97,28 @@ Manage phones:
 
 ```bash
 karmax device ls            # paired phones, last seen
-karmax device revoke <id>   # refuse its token and drop its push tokens
+karmax device revoke <id>   # if the phone is lost: do this at once
 karmax device ping --screen inbox --message "hello"
 ```
 
+`karmax device revoke` refuses the phone's token from that moment, stops any
+chat it has running, cancels the tasks its requests turned into, and drops its
+push tokens. The phone, next time it reaches the daemon, stops sharing location
+and deletes its queued points.
+
 ## 4. Reaching the daemon away from home
 
-The phone tries, in order: anything in `api.device.urls` in `karmax.yaml`, the
-daemon's LAN address, `karmax.local`, its tailnet address and its MagicDNS
-name — the one that worked last first. Away from home it needs Tailscale on
-the phone, logged in to the same tailnet. Nothing is opened to the internet.
+A paired phone tries, in order: the address that last proved itself, then
+https URLs (`api.device.urls`), then the tailnet address and MagicDNS name,
+then the daemon's LAN addresses. It never looks for `karmax.local` once
+paired, and never falls back from an https URL to http for the same host.
+Away from home it needs Tailscale on the phone, logged in to the same
+tailnet. Nothing is opened to the internet.
+
+Plain-http LAN addresses are the weak link: the identity proof stops a
+machine that merely answers at that address, but not one that sits between
+the phone and the daemon on a hostile network. Tailnet addresses (WireGuard)
+and https URLs (TLS) do not have that gap.
 
 For HTTPS on the tailnet, front the daemon with Tailscale's own certificate
 and list that URL first:
@@ -106,5 +133,10 @@ api:
     urls: ["https://<machine>.<tailnet>.ts.net"]
 ```
 
-Then pair again (or reconnect: the app refreshes its address list from the
-daemon each time it connects).
+Then reconnect: the app refreshes its address list from the daemon each time
+it connects (after the daemon proves itself).
+
+Behind `tailscale serve` every request reaches the daemon from 127.0.0.1. The
+daemon treats a request carrying proxy headers (X-Forwarded-For, Tailscale-*)
+as not local, so the loopback-only `/debug/goroutines` stays closed to tailnet
+peers, and the pairing limiter counts the forwarded client address.

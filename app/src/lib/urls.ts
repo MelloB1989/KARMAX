@@ -88,3 +88,40 @@ function cleanCode(s: string): string {
   const c = s.toUpperCase().replace(/[\s-]/g, '');
   return /^[A-Z0-9]{4,16}$/.test(c) ? c : '';
 }
+
+function hostOf(u: string): string {
+  return u.replace(/^https?:\/\//i, '').split(/[/:]/)[0].toLowerCase();
+}
+
+// isTailnetUrl: a tailnet address (100.64.0.0/10) or MagicDNS name, which
+// WireGuard protects and which work from any network the phone is on.
+export function isTailnetUrl(u: string): boolean {
+  const h = hostOf(u);
+  if (h.endsWith('.ts.net')) return true;
+  const m = /^100\.(\d+)\.\d+\.\d+$/.exec(h);
+  return !!m && Number(m[1]) >= 64 && Number(m[1]) <= 127;
+}
+
+function isLocalOnly(u: string): boolean {
+  const h = hostOf(u);
+  return h.endsWith('.local') || h === 'localhost' || h.startsWith('127.');
+}
+
+// orderPairedCandidates is where a paired phone looks for its daemon:
+//  - the URL that last worked first, unless a rule below drops it;
+//  - then https URLs, then tailnet addresses, then LAN addresses — the
+//    tailnet before the LAN because a LAN address may belong to anyone on
+//    a network the phone has never seen;
+//  - never an mDNS name or localhost: a phone does not go looking for
+//    karmax.local on whatever network it happens to be on;
+//  - never http for a host that has an https URL: no falling back from
+//    https to http.
+export function orderPairedCandidates(urls: readonly string[], lastGood?: string | null): string[] {
+  const all = orderCandidates(urls).filter((u) => !isLocalOnly(u));
+  const httpsHosts = new Set(all.filter((u) => u.startsWith('https://')).map(hostOf));
+  const allowed = all.filter((u) => u.startsWith('https://') || !httpsHosts.has(hostOf(u)));
+  const rank = (u: string) => (u.startsWith('https://') ? 0 : isTailnetUrl(u) ? 1 : 2);
+  const sorted = [...allowed].sort((a, b) => rank(a) - rank(b));
+  const last = lastGood ? normalizeBaseUrl(lastGood) : '';
+  return last && sorted.includes(last) ? [last, ...sorted.filter((u) => u !== last)] : sorted;
+}

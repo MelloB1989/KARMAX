@@ -39,6 +39,10 @@ export const DEFAULT_QUEUE_OPTIONS: QueueOptions = {
 };
 
 export type QueueState = {
+  // owner is the pairing (device id) the points were gathered under. They
+  // are only ever sent to that pairing: a phone unpaired and paired again,
+  // perhaps with a different daemon, starts from nothing.
+  owner: string | null;
   pending: LocationPoint[];
   lastKept: LocationPoint | null;
   lastSentAt: string | null; // when a batch last reached the daemon
@@ -47,18 +51,24 @@ export type QueueState = {
   nextAttemptAt: string | null;
 };
 
-export const EMPTY_STATE: QueueState = {
-  pending: [],
-  lastKept: null,
-  lastSentAt: null,
-  lastSentPoint: null,
-  failures: 0,
-  nextAttemptAt: null,
-};
+// emptyState is a fresh state. A function, not a shared constant: spreading
+// one constant would hand every queue the same pending array.
+export function emptyState(owner: string | null = null): QueueState {
+  return {
+    owner,
+    pending: [],
+    lastKept: null,
+    lastSentAt: null,
+    lastSentPoint: null,
+    failures: 0,
+    nextAttemptAt: null,
+  };
+}
 
 export type QueueStorage = {
   load(): Promise<string | null>;
   save(json: string): Promise<void>;
+  remove(): Promise<void>;
 };
 
 // distanceM is the great-circle distance between two points in metres.
@@ -90,7 +100,7 @@ export function backoffMs(failures: number): number {
 }
 
 export class LocationQueue {
-  private state: QueueState = { ...EMPTY_STATE };
+  private state: QueueState = emptyState();
   private loaded = false;
   private flushing: Promise<number> | null = null;
 
@@ -108,10 +118,33 @@ export class LocationQueue {
     return { ...this.state, pending: [...this.state.pending] };
   }
 
+  // claim makes owner the pairing the queue belongs to. Anything gathered
+  // under another pairing is dropped, never sent. Returns points dropped.
+  async claim(owner: string): Promise<number> {
+    await this.load();
+    if (this.state.owner === owner) return 0;
+    const dropped = this.state.pending.length;
+    this.state = emptyState(owner);
+    await this.save();
+    return dropped;
+  }
+
+  // clear forgets everything and deletes the file: on unpair or revoke.
+  async clear(): Promise<void> {
+    this.state = emptyState();
+    this.loaded = true;
+    try {
+      await this.storage.remove();
+    } catch {
+      // nothing stored
+    }
+  }
+
   // add filters fixes through shouldKeep and queues the kept ones; returns
-  // how many were kept.
+  // how many were kept. Without an owner (not paired) nothing is kept.
   async add(points: LocationPoint[]): Promise<number> {
     await this.load();
+    if (!this.state.owner) return 0;
     const sorted = [...points].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     let kept = 0;
     for (const p of sorted) {
@@ -138,17 +171,30 @@ export class LocationQueue {
   // leaves the queue only once the daemon accepted it; a failure keeps it
   // and everything after it, and backs off. Returns the points sent. Two
   // overlapping calls (foreground and a background wake) share one run.
-  flush(send: (batch: LocationPoint[]) => Promise<void>, now: () => Date = () => new Date()): Promise<number> {
+  flush(
+    owner: string,
+    send: (batch: LocationPoint[]) => Promise<void>,
+    now: () => Date = () => new Date(),
+  ): Promise<number> {
     if (!this.flushing) {
-      this.flushing = this.runFlush(send, now).finally(() => {
+      this.flushing = this.runFlush(owner, send, now).finally(() => {
         this.flushing = null;
       });
     }
     return this.flushing;
   }
 
-  private async runFlush(send: (batch: LocationPoint[]) => Promise<void>, now: () => Date): Promise<number> {
+  private async runFlush(
+    owner: string,
+    send: (batch: LocationPoint[]) => Promise<void>,
+    now: () => Date,
+  ): Promise<number> {
     await this.load();
+    // Points from another pairing never go out.
+    if (this.state.owner !== owner) {
+      await this.claim(owner);
+      return 0;
+    }
     let sent = 0;
     while (this.state.pending.length) {
       const batch = this.state.pending.slice(0, this.opts.batchSize);
@@ -176,9 +222,9 @@ export class LocationQueue {
     this.loaded = true;
     try {
       const raw = await this.storage.load();
-      if (raw) this.state = { ...EMPTY_STATE, ...(JSON.parse(raw) as Partial<QueueState>) };
+      if (raw) this.state = { ...emptyState(), ...(JSON.parse(raw) as Partial<QueueState>) };
     } catch {
-      this.state = { ...EMPTY_STATE };
+      this.state = emptyState();
     }
   }
 

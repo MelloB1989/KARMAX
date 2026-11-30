@@ -38,6 +38,13 @@ export class ApiError extends Error {
   }
 }
 
+// apiFetch is fetch with redirects refused: a request may carry this phone's
+// token, and the daemon's API never redirects, so a redirect can only send
+// the token somewhere it should not go.
+function apiFetch(url: string, init?: RequestInit): Promise<Response> {
+  return fetch(url, { ...init, redirect: 'error' });
+}
+
 function authHeaders(token: string): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -50,7 +57,7 @@ export async function ping(baseUrl: string, timeoutMs = 2500): Promise<Ping | nu
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(`${baseUrl}/api/ping`, { signal: controller.signal });
+    const res = await apiFetch(`${baseUrl}/api/ping`, { signal: controller.signal });
     if (!res.ok) return null;
     const parsed = PingSchema.safeParse(await res.json());
     if (!parsed.success || parsed.data.service !== 'karmax') return null;
@@ -63,13 +70,13 @@ export async function ping(baseUrl: string, timeoutMs = 2500): Promise<Ping | nu
 }
 
 export async function fetchMessages(baseUrl: string, token: string, limit = 50): Promise<Message[]> {
-  const res = await fetch(`${baseUrl}/api/messages?limit=${limit}`, { headers: authHeaders(token) });
+  const res = await apiFetch(`${baseUrl}/api/messages?limit=${limit}`, { headers: authHeaders(token) });
   if (!res.ok) throw new ApiError(`Failed to load messages (${res.status})`, res.status);
   return MessagesResponseSchema.parse(await res.json()).messages;
 }
 
 export async function sendChat(baseUrl: string, token: string, message: string): Promise<string> {
-  const res = await fetch(`${baseUrl}/api/chat`, {
+  const res = await apiFetch(`${baseUrl}/api/chat`, {
     method: 'POST',
     headers: authHeaders(token),
     body: JSON.stringify({ message }),
@@ -88,7 +95,7 @@ export async function sendChat(baseUrl: string, token: string, message: string):
 }
 
 export async function resetConversation(baseUrl: string, token: string): Promise<void> {
-  const res = await fetch(`${baseUrl}/api/conversation/reset`, {
+  const res = await apiFetch(`${baseUrl}/api/conversation/reset`, {
     method: 'POST',
     headers: authHeaders(token),
   });
@@ -104,7 +111,7 @@ export type CleanupQuestion = {
 };
 
 export async function fetchCleanupQuestion(baseUrl: string, token: string): Promise<CleanupQuestion> {
-  const res = await fetch(`${baseUrl}/api/memory/cleanup/question`, { headers: authHeaders(token) });
+  const res = await apiFetch(`${baseUrl}/api/memory/cleanup/question`, { headers: authHeaders(token) });
   if (!res.ok) throw new ApiError(`Cleanup failed (${res.status})`, res.status);
   return (await res.json()) as CleanupQuestion;
 }
@@ -114,7 +121,7 @@ export async function submitCleanupAnswer(
   token: string,
   body: { memory_id: string; memory: string; question: string; answer: string },
 ): Promise<void> {
-  const res = await fetch(`${baseUrl}/api/memory/cleanup/answer`, {
+  const res = await apiFetch(`${baseUrl}/api/memory/cleanup/answer`, {
     method: 'POST',
     headers: authHeaders(token),
     body: JSON.stringify(body),
@@ -127,7 +134,7 @@ export async function syncContacts(
   token: string,
   contacts: { name: string; phones: string[] }[],
 ): Promise<{ synced: number; total: number }> {
-  const res = await fetch(`${baseUrl}/api/contacts/sync`, {
+  const res = await apiFetch(`${baseUrl}/api/contacts/sync`, {
     method: 'POST',
     headers: authHeaders(token),
     body: JSON.stringify({ contacts }),
@@ -137,7 +144,7 @@ export async function syncContacts(
 }
 
 export async function fetchContactsCount(baseUrl: string, token: string): Promise<number> {
-  const res = await fetch(`${baseUrl}/api/contacts`, { headers: authHeaders(token) });
+  const res = await apiFetch(`${baseUrl}/api/contacts`, { headers: authHeaders(token) });
   if (!res.ok) throw new ApiError(`Contacts status failed (${res.status})`, res.status);
   const j = (await res.json()) as { count?: number };
   return j.count ?? 0;
@@ -149,7 +156,7 @@ export async function registerPushToken(
   expoPushToken: string,
   platform: string,
 ): Promise<void> {
-  const res = await fetch(`${baseUrl}/api/push/register`, {
+  const res = await apiFetch(`${baseUrl}/api/push/register`, {
     method: 'POST',
     headers: authHeaders(token),
     body: JSON.stringify({ token: expoPushToken, platform }),
@@ -181,7 +188,7 @@ export async function fetchProposals(
   token: string,
   status = 'pending',
 ): Promise<Proposal[]> {
-  const res = await fetch(`${baseUrl}/api/proposals?status=${encodeURIComponent(status)}`, {
+  const res = await apiFetch(`${baseUrl}/api/proposals?status=${encodeURIComponent(status)}`, {
     headers: authHeaders(token),
   });
   if (!res.ok) throw new ApiError(`Failed to load approvals (${res.status})`, res.status);
@@ -196,7 +203,7 @@ export async function decideProposal(
   edit?: string,
   note?: string,
 ): Promise<Proposal> {
-  const res = await fetch(`${baseUrl}/api/proposals/${id}/decision`, {
+  const res = await apiFetch(`${baseUrl}/api/proposals/${id}/decision`, {
     method: 'POST',
     headers: authHeaders(token),
     body: JSON.stringify({ decision, edit, note }),
@@ -231,7 +238,7 @@ export async function fetchNotifications(
   token: string,
   limit = 50,
 ): Promise<{ notifications: Notification[]; unread: number }> {
-  const res = await fetch(`${baseUrl}/api/notifications?limit=${limit}`, {
+  const res = await apiFetch(`${baseUrl}/api/notifications?limit=${limit}`, {
     headers: authHeaders(token),
   });
   if (!res.ok) throw new ApiError(`Failed to load notifications (${res.status})`, res.status);
@@ -243,7 +250,7 @@ export async function markNotificationRead(
   token: string,
   id: string,
 ): Promise<void> {
-  const res = await fetch(`${baseUrl}/api/notifications/${id}/read`, {
+  const res = await apiFetch(`${baseUrl}/api/notifications/${id}/read`, {
     method: 'POST',
     headers: authHeaders(token),
   });
@@ -251,7 +258,7 @@ export async function markNotificationRead(
 }
 
 export async function markAllNotificationsRead(baseUrl: string, token: string): Promise<void> {
-  const res = await fetch(`${baseUrl}/api/notifications/read-all`, {
+  const res = await apiFetch(`${baseUrl}/api/notifications/read-all`, {
     method: 'POST',
     headers: authHeaders(token),
   });
@@ -296,13 +303,13 @@ export const ActivitySchema = z.object({
 export type Activity = z.infer<typeof ActivitySchema>;
 
 export async function fetchActivity(baseUrl: string, token: string): Promise<Activity> {
-  const res = await fetch(`${baseUrl}/api/activity`, { headers: authHeaders(token) });
+  const res = await apiFetch(`${baseUrl}/api/activity`, { headers: authHeaders(token) });
   if (!res.ok) throw new ApiError(`Failed to load activity (${res.status})`, res.status);
   return ActivitySchema.parse(await res.json());
 }
 
 export async function runJob(baseUrl: string, token: string, id: string): Promise<void> {
-  const res = await fetch(`${baseUrl}/api/jobs/${id}/run`, { method: 'POST', headers: authHeaders(token) });
+  const res = await apiFetch(`${baseUrl}/api/jobs/${id}/run`, { method: 'POST', headers: authHeaders(token) });
   if (!res.ok) throw new ApiError(`Run failed (${res.status})`, res.status);
 }
 
@@ -331,7 +338,7 @@ export type MemTreeNode = {
 };
 
 export async function fetchMemoryEntries(baseUrl: string, token: string, q = ''): Promise<MemoryEntry[]> {
-  const res = await fetch(`${baseUrl}/api/memory/entries?q=${encodeURIComponent(q)}`, {
+  const res = await apiFetch(`${baseUrl}/api/memory/entries?q=${encodeURIComponent(q)}`, {
     headers: authHeaders(token),
   });
   if (!res.ok) throw new ApiError(`Failed to load memory (${res.status})`, res.status);
@@ -339,7 +346,7 @@ export async function fetchMemoryEntries(baseUrl: string, token: string, q = '')
 }
 
 export async function forgetMemoryEntry(baseUrl: string, token: string, id: string): Promise<void> {
-  const res = await fetch(`${baseUrl}/api/memory/entries/${id}`, {
+  const res = await apiFetch(`${baseUrl}/api/memory/entries/${id}`, {
     method: 'DELETE',
     headers: authHeaders(token),
   });
@@ -347,7 +354,7 @@ export async function forgetMemoryEntry(baseUrl: string, token: string, id: stri
 }
 
 export async function fetchMemoryTree(baseUrl: string, token: string): Promise<MemTreeNode | null> {
-  const res = await fetch(`${baseUrl}/api/memory/tree`, { headers: authHeaders(token) });
+  const res = await apiFetch(`${baseUrl}/api/memory/tree`, { headers: authHeaders(token) });
   if (!res.ok) throw new ApiError(`Failed to load tree (${res.status})`, res.status);
   const json = (await res.json()) as { tree?: MemTreeNode | null };
   return json.tree ?? null;
@@ -358,14 +365,14 @@ export type GraphLink = { from: string; to: string; relation?: string };
 export type MemoryGraph = { nodes: GraphNode[]; links: GraphLink[] };
 
 export async function fetchMemoryGraph(baseUrl: string, token: string): Promise<MemoryGraph> {
-  const res = await fetch(`${baseUrl}/api/memory/graph`, { headers: authHeaders(token) });
+  const res = await apiFetch(`${baseUrl}/api/memory/graph`, { headers: authHeaders(token) });
   if (!res.ok) throw new ApiError(`Graph failed (${res.status})`, res.status);
   const j = (await res.json()) as Partial<MemoryGraph>;
   return { nodes: j.nodes ?? [], links: j.links ?? [] };
 }
 
 export async function rebuildMemoryGraph(baseUrl: string, token: string): Promise<MemoryGraph> {
-  const res = await fetch(`${baseUrl}/api/memory/graph/rebuild`, {
+  const res = await apiFetch(`${baseUrl}/api/memory/graph/rebuild`, {
     method: 'POST',
     headers: authHeaders(token),
   });
@@ -375,14 +382,14 @@ export async function rebuildMemoryGraph(baseUrl: string, token: string): Promis
 }
 
 export async function fetchProfile(baseUrl: string, token: string): Promise<string> {
-  const res = await fetch(`${baseUrl}/api/profile`, { headers: authHeaders(token) });
+  const res = await apiFetch(`${baseUrl}/api/profile`, { headers: authHeaders(token) });
   if (!res.ok) throw new ApiError(`Failed to load profile (${res.status})`, res.status);
   const json = (await res.json()) as { profile?: string };
   return json.profile ?? '';
 }
 
 export async function saveProfile(baseUrl: string, token: string, content: string): Promise<void> {
-  const res = await fetch(`${baseUrl}/api/profile`, {
+  const res = await apiFetch(`${baseUrl}/api/profile`, {
     method: 'PUT',
     headers: authHeaders(token),
     body: JSON.stringify({ content }),
@@ -405,7 +412,7 @@ export type DeviceAction = z.infer<typeof DeviceActionSchema>;
 const DeviceActionsResponseSchema = z.object({ actions: z.array(DeviceActionSchema).default([]) });
 
 export async function fetchDeviceActions(baseUrl: string, token: string, status = ''): Promise<DeviceAction[]> {
-  const res = await fetch(`${baseUrl}/api/device/actions?status=${encodeURIComponent(status)}`, {
+  const res = await apiFetch(`${baseUrl}/api/device/actions?status=${encodeURIComponent(status)}`, {
     headers: authHeaders(token),
   });
   if (!res.ok) throw new ApiError(`Failed to load device actions (${res.status})`, res.status);
@@ -419,7 +426,7 @@ export async function completeDeviceAction(
   status: string,
   result: string,
 ): Promise<void> {
-  const res = await fetch(`${baseUrl}/api/device/actions/${id}/complete`, {
+  const res = await apiFetch(`${baseUrl}/api/device/actions/${id}/complete`, {
     method: 'POST',
     headers: authHeaders(token),
     body: JSON.stringify({ status, result }),
@@ -440,7 +447,7 @@ export type Integration = z.infer<typeof IntegrationSchema>;
 const IntegrationsResponseSchema = z.object({ integrations: z.array(IntegrationSchema).default([]) });
 
 export async function fetchIntegrations(baseUrl: string, token: string): Promise<Integration[]> {
-  const res = await fetch(`${baseUrl}/api/integrations`, { headers: authHeaders(token) });
+  const res = await apiFetch(`${baseUrl}/api/integrations`, { headers: authHeaders(token) });
   if (!res.ok) throw new ApiError(`Failed to load integrations (${res.status})`, res.status);
   return IntegrationsResponseSchema.parse(await res.json()).integrations;
 }
@@ -470,7 +477,47 @@ const PairResponseSchema = z.object({
   token: z.string(),
   device: DeviceSchema,
   urls: z.array(z.string()).default([]),
+  server_key: z.string().regex(/^[0-9a-f]{64}$/),
+  chat: z.boolean().optional(),
 });
+
+// fetchHello asks a host to prove it is the daemon this phone paired with
+// (see lib/identity.ts). Returns the proof, or null when the host does not
+// answer like a KARMAX daemon. Sends nothing secret.
+export async function fetchHello(baseUrl: string, deviceId: string, nonce: string, timeoutMs = 3000): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await apiFetch(
+      `${baseUrl}/api/device/hello?device=${encodeURIComponent(deviceId)}&nonce=${nonce}`,
+      { signal: controller.signal },
+    );
+    if (!res.ok) return null;
+    const body = (await res.json()) as { service?: string; proof?: string };
+    return body.service === 'karmax' && typeof body.proof === 'string' ? body.proof : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// fetchPairChallenge asks a host to prove it holds the pairing code, before
+// the code is sent to it.
+export async function fetchPairChallenge(baseUrl: string, nonce: string, timeoutMs = 3000): Promise<string[] | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await apiFetch(`${baseUrl}/api/device/pair/challenge?nonce=${nonce}`, { signal: controller.signal });
+    if (!res.ok) return null;
+    const body = (await res.json()) as { service?: string; proofs?: unknown };
+    return body.service === 'karmax' && Array.isArray(body.proofs) ? (body.proofs as string[]) : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // pairDevice trades a one-time pairing code (from `karmax device pair`) for
 // this phone's own token. No auth: the code is the credential.
@@ -480,7 +527,7 @@ export async function pairDevice(
   name: string,
   platform: string,
 ): Promise<z.infer<typeof PairResponseSchema>> {
-  const res = await fetch(`${baseUrl}/api/device/pair`, {
+  const res = await apiFetch(`${baseUrl}/api/device/pair`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ code, name, platform }),
@@ -492,12 +539,13 @@ export async function pairDevice(
 const DeviceMeSchema = z.object({
   device: DeviceSchema.optional(),
   urls: z.array(z.string()).default([]),
+  chat: z.boolean().optional(),
 });
 
 // fetchDeviceMe checks the token still works and refreshes the list of
 // addresses the daemon can be reached at.
 export async function fetchDeviceMe(baseUrl: string, token: string): Promise<z.infer<typeof DeviceMeSchema>> {
-  const res = await fetch(`${baseUrl}/api/device/me`, { headers: authHeaders(token) });
+  const res = await apiFetch(`${baseUrl}/api/device/me`, { headers: authHeaders(token) });
   if (!res.ok) throw new ApiError(await errorDetail(res, 'Device check failed'), res.status);
   return DeviceMeSchema.parse(await res.json());
 }
@@ -507,7 +555,7 @@ export async function postLocations(
   token: string,
   points: { lat: number; lon: number; accuracy_m: number; at: string }[],
 ): Promise<{ stored: number; rejected: number }> {
-  const res = await fetch(`${baseUrl}/api/device/location`, {
+  const res = await apiFetch(`${baseUrl}/api/device/location`, {
     method: 'POST',
     headers: authHeaders(token),
     body: JSON.stringify({ points }),
@@ -518,7 +566,7 @@ export async function postLocations(
 
 // sendTestPing asks the daemon to push a "ping" to this phone.
 export async function sendTestPing(baseUrl: string, token: string): Promise<number> {
-  const res = await fetch(`${baseUrl}/api/device/ping`, {
+  const res = await apiFetch(`${baseUrl}/api/device/ping`, {
     method: 'POST',
     headers: authHeaders(token),
     body: JSON.stringify({ screen: 'settings', body: 'Test ping — push reaches this phone.' }),

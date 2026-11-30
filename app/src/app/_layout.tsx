@@ -41,19 +41,6 @@ function AppBootstrap() {
     void useSpeech.getState().init();
   }, [init]);
 
-  // A pairing link the app was opened with (see +native-intent.tsx).
-  const pendingPair = useConnection((s) => s.pendingPair);
-  useEffect(() => {
-    if (!pendingPair) return;
-    useConnection.setState({ pendingPair: null });
-    useConnection
-      .getState()
-      .pair(pendingPair.code, pendingPair.urls)
-      .catch(() => {
-        // pair() records the reason in lastError; config shows it
-      });
-  }, [pendingPair]);
-
   // Register background execution (periodic BGTaskScheduler sync + push-triggered
   // background sync) so KARMAX's queued on-device actions run while backgrounded.
   useEffect(() => {

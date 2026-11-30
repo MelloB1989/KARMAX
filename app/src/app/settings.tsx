@@ -16,7 +16,7 @@ import {
 } from '@/lib/location';
 import { usePushState } from '@/lib/notifications';
 import { useSpeech } from '@/lib/speech';
-import { parsePairLink } from '@/lib/urls';
+import { orderCandidates, parsePairLink } from '@/lib/urls';
 import { Pressable, ScrollView, Text, View } from '@/tw';
 import { useConnection, type ConnStatus } from '@/stores/connection';
 
@@ -202,8 +202,23 @@ function PushSection() {
 
 export default function ConfigScreen() {
   const insets = useSafeAreaInsets();
-  const { baseUrl, urls, token, status, agent, deviceName, lastSyncAt, lastError, pair, addUrl, unpair, detect } =
-    useConnection();
+  const {
+    baseUrl,
+    urls,
+    token,
+    status,
+    agent,
+    deviceName,
+    lastSyncAt,
+    lastError,
+    chat,
+    pendingPair,
+    dismissPair,
+    pair,
+    addUrl,
+    unpair,
+    detect,
+  } = useConnection();
   const [pairInput, setPairInput] = useState('');
   const [urlInput, setUrlInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -216,18 +231,27 @@ export default function ConfigScreen() {
   const setAutoSpeak = useSpeech((s) => s.setAutoSpeak);
 
   const paired = token.startsWith('kmxd_');
+  // What would be paired with: the link the app was opened with, or what was
+  // pasted or typed here. Nothing happens until "pair with these" is tapped.
+  const typed = parsePairLink(pairInput);
+  const candidate = pendingPair ?? (typed ? { code: typed.code, urls: [...typed.urls, ...(urlInput.trim() ? [urlInput.trim()] : [])] } : null);
+  const candidateHosts = candidate
+    ? candidate.urls.length
+      ? orderCandidates(candidate.urls)
+      : ['this network (karmax.local) — no address given']
+    : [];
 
   const onPair = async () => {
-    const link = parsePairLink(pairInput);
-    if (!link) {
+    if (!candidate) {
       setPairError('Paste the link or type the code `karmax device pair` printed.');
       return;
     }
     setBusy(true);
     setPairError(null);
     try {
-      await pair(link.code, [...link.urls, ...(urlInput.trim() ? [urlInput.trim()] : [])]);
+      await pair(candidate.code, candidate.urls);
       setPairInput('');
+      setUrlInput('');
     } catch (e) {
       setPairError((e as Error).message);
     } finally {
@@ -268,21 +292,55 @@ export default function ConfigScreen() {
       <View className="gap-3">
         <Text className="font-mono text-xs uppercase text-km-muted">{paired ? 'pairing' : 'pair this phone'}</Text>
         {paired ? (
-          <Button label="unpair this phone" onPress={() => void unpair()} />
+          <>
+            {pendingPair ? (
+              <View className="gap-2 rounded-md border border-km-line bg-km-panel p-3" style={{ borderCurve: 'continuous' }}>
+                <Text className="font-mono text-[12px] leading-4 text-km-amber">
+                  A pairing link was opened, but this phone is already paired. Unpair it first if you really mean to
+                  pair it with something else.
+                </Text>
+                <Button label="ignore the link" onPress={dismissPair} />
+              </View>
+            ) : null}
+            <Text className="font-mono text-[11px] leading-4 text-km-muted">
+              {chat
+                ? 'This phone can chat with KARMAX, and a chat acts with your authority — the agent can use every tool it has. If the phone is lost, run `karmax device revoke` at once.'
+                : 'Chat from phones is off: this phone shares location and gets notifications and approvals.'}
+            </Text>
+            <Button label="unpair this phone" onPress={() => void unpair()} />
+          </>
         ) : (
           <>
             <Text className="font-mono text-[11px] leading-4 text-km-muted">
               On the computer running KARMAX, run `karmax device pair` and scan the QR code with the camera — or
               paste its link or type its code here.
             </Text>
-            <Field label="pairing code or link" value={pairInput} onChangeText={setPairInput} placeholder="ABC-DEF-GHJ" />
-            <Field
-              label="address (only if it is not found)"
-              value={urlInput}
-              onChangeText={setUrlInput}
-              placeholder="http://<karmax-host>:9091"
-            />
-            <Button label={busy ? 'pairing…' : 'pair'} onPress={onPair} disabled={busy} primary />
+            {!pendingPair ? (
+              <>
+                <Field label="pairing code or link" value={pairInput} onChangeText={setPairInput} placeholder="ABC-DEF-GHJ" />
+                <Field
+                  label="address (only if it is not found)"
+                  value={urlInput}
+                  onChangeText={setUrlInput}
+                  placeholder="http://<karmax-host>:9091"
+                />
+              </>
+            ) : null}
+            {candidate ? (
+              <View className="gap-2 rounded-md border border-km-line bg-km-panel p-3" style={{ borderCurve: 'continuous' }}>
+                <Text className="font-mono text-[12px] text-km-text">Pair this phone with the KARMAX at:</Text>
+                {candidateHosts.map((h) => (
+                  <Text key={h} selectable className="font-mono text-xs text-km-amber">
+                    {h}
+                  </Text>
+                ))}
+                <Text className="font-mono text-[11px] leading-4 text-km-muted">
+                  Only if these are your own machine. Whatever this pairs with gets your chats, contacts and location.
+                </Text>
+                <Button label={busy ? 'pairing…' : 'pair with these'} onPress={onPair} disabled={busy} primary />
+                {pendingPair ? <Button label="cancel" onPress={dismissPair} disabled={busy} /> : null}
+              </View>
+            ) : null}
             {pairError ? <Text className="font-mono text-[11px] text-km-red">{pairError}</Text> : null}
           </>
         )}
