@@ -199,6 +199,8 @@ func (rt *KarmaxRuntime) startLoopkitLoops(ctx context.Context) {
 					loopkit.Trigger{Kind: loopkit.TriggerWebhook, Payload: payload})
 			})
 	}
+	// The self block names the loops switched on; read now that they are built.
+	rt.refreshLoopNames()
 }
 
 // setLoopTrust decides whether the broker gates this loop.
@@ -749,8 +751,8 @@ func (k *loopKit) Remember(fact string) error {
 	if k.mem == nil {
 		return fmt.Errorf("memory unavailable")
 	}
-	// The latest, where a turn can read it without a search (a daily digest's
-	// "what is going on"; resourceshost.go).
+	// The digest loop's latest, where a turn can read it without a search
+	// ("what is going on"; resourceshost.go). Screened there before it is kept.
 	k.rt.keepLatest(k.loopName, fact)
 	// Within a run, the line waits for the run's one write: see looplog.go.
 	if k.rt != nil {

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/agent"
@@ -105,8 +106,14 @@ type KarmaxRuntime struct {
 
 	// harness runs coding harnesses as long-lived conversations. Nil when the
 	// feature is off, and every caller treats nil as "use the API path".
-	// resources probes the machines KARMAX may use (resourceshost.go).
-	resources *resources.Monitor
+	// resources probes the machines KARMAX may use (resourceshost.go); nil
+	// when resources.off. loopNames and the secrets cache feed the self block
+	// without a disk read per turn.
+	resources    *resources.Monitor
+	loopNames    atomic.Value // []string
+	secretsMu    sync.Mutex
+	secretsAt    time.Time
+	secretsCache []string
 
 	harness        *harness.Supervisor
 	harnessBreaker *harness.Breaker

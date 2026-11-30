@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/resources"
 )
 
@@ -52,19 +53,28 @@ func probedMonitor(t *testing.T) *resources.Monitor {
 	return m
 }
 
-func TestTaskBriefCarriesTheMachines(t *testing.T) {
-	rt := &KarmaxRuntime{resources: probedMonitor(t)}
-	got := withMachines("Do the task.\n", rt.machinesBrief())
-	for _, want := range []string{"Do the task.\n\n## Machines", resources.HeavyWorkRule, "builder (build, up): `ssh ops@builder.example.com` — for builds", "old-laptop (spare, down)"} {
+// Item 8: a task's brief is written once into its workdir, which may be a
+// checkout a session commits from. It carries the rule and where to look,
+// never a host, an address or a state that would go stale.
+func TestTaskBriefCarriesTheRuleOnly(t *testing.T) {
+	rt := &KarmaxRuntime{resources: probedMonitor(t), cfg: &config.KarmaxConfig{}}
+	got := withMachines("Do the task.\n", rt.taskMachinesNote())
+	for _, want := range []string{"Do the task.\n\n## Machines", resources.HeavyWorkRule, "resources.status"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("lacks %q:\n%s", want, got)
 		}
 	}
-	if withMachines("Do the task.", "") != "Do the task." {
-		t.Fatal("no machines, brief unchanged")
+	for _, never := range []string{"builder", "old-laptop", "ops@", "spare-laptop", "for builds", " up", "down"} {
+		if strings.Contains(strings.TrimPrefix(got, "Do the task."), never) && !strings.Contains(resources.HeavyWorkRule+resources.StatusHint, never) {
+			t.Fatalf("the task brief carries %q:\n%s", never, got)
+		}
 	}
-	if (&KarmaxRuntime{}).machinesBrief() != "" {
-		t.Fatal("no monitor, no section")
+	if withMachines("Do the task.", "") != "Do the task." {
+		t.Fatal("no note, brief unchanged")
+	}
+	rt.cfg.Resources.SessionGuard = "off"
+	if rt.taskMachinesNote() != "" || rt.sessionGuard() != "" {
+		t.Fatal("session_guard off leaves the rule out")
 	}
 }
 
@@ -95,7 +105,7 @@ func TestResourcesStatusTool(t *testing.T) {
 	if b["up"] != true || b["cores"] != 32 || b["ssh"] != "ops@builder.example.com" {
 		t.Fatalf("builder: %+v", b)
 	}
-	if laptop["up"] != false || !strings.Contains(laptop["last_error"].(string), "timed out") {
+	if laptop["up"] != false || laptop["last_error"] != "no answer in time" {
 		t.Fatalf("laptop: %+v", laptop)
 	}
 	if r, _ := (&resourcesStatusTool{}).Execute(context.Background(), nil); r.IsError {

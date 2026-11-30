@@ -251,7 +251,14 @@ loops:
 # cloud instance — never to this host. Hosts are reached over ssh with a key
 # (batch mode: never a password, and an unknown host key counts as down). A
 # host that is off is shown down; it is never an error or a page.
+#
+# With this section absent, all of it is ON with defaults: this machine is
+# probed every 5m, its disk is watched every 15m, sessions carry the heavy-work
+# rule, and the tech-news digest feeds "what is going on". Each part switches
+# off on its own: off (the monitor), session_guard, digest_loop, host_watch.off.
 resources:
+  # off: true                     # no probes, host lines or Machines section
+  # session_guard: off            # sessions KARMAX starts are not told the rule
   hosts:
     - name: home-box
       role: self                  # this machine; probed in place, no ssh
@@ -272,10 +279,11 @@ resources:
   timeout: 10s                    # one probe's limit
   # One directory per secret group KARMAX can grant. Only the names are read.
   secrets_dir: ~/.karmax/secrets
-  digest_loop: tech-news          # whose latest output is "what is going on"
-  # Warns once a day, through the sources path, before this machine's disk
-  # fills, naming the largest directories to clean.
+  digest_loop: tech-news          # whose latest output is "what is going on" (off: none)
+  # Warns at most once in 24 hours, through the sources path, before this
+  # machine's disk fills, naming the largest directories to clean.
   host_watch:
+    # off: true
     every: 15m
     min_free_percent: 10          # low below 10% or 20 GB free,
     min_free_gb: 20               # whichever is the larger amount

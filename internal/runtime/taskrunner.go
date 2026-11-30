@@ -209,7 +209,7 @@ func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
 	turn, err := rt.harness.SendWith(turnCtx, task.SessionKey, "task",
 		taskPrompt(task), harness.Options{
 			Workdir:      task.Workdir,
-			Instructions: withMachines(taskBrief(task, rt.policy), rt.machinesBrief()),
+			Instructions: withMachines(taskBrief(task, rt.policy), rt.taskMachinesNote()),
 			// A round whose time ran out may still finish. What it did then is
 			// where the next round starts, not lost.
 			OnLate: func(t harness.Turn) {

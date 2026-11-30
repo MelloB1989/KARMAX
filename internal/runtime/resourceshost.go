@@ -4,21 +4,27 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/resources"
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/sources"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"go.uber.org/zap"
 )
 
-// newResourceMonitor builds the monitor for the configured hosts. Probes run
-// over ssh in batch mode; the self host is probed in place.
+// newResourceMonitor builds the monitor for the configured hosts, or nil
+// when resources.off is set. Probes run over ssh in batch mode; the self host
+// is probed in place.
 func newResourceMonitor(rc config.ResourcesConfig) *resources.Monitor {
+	if rc.Off {
+		return nil
+	}
 	hosts := make([]resources.Host, 0, len(rc.Hosts))
 	for _, h := range rc.Hosts {
 		hosts = append(hosts, resources.Host{
@@ -26,49 +32,76 @@ func newResourceMonitor(rc config.ResourcesConfig) *resources.Monitor {
 			Role: resources.Role(h.Role), Notes: strings.TrimSpace(h.Notes),
 		})
 	}
-	return resources.NewMonitor(hosts, resources.ExecRunner{}, durationSetting(rc.Timeout))
+	m := resources.NewMonitor(hosts, resources.ExecRunner{}, durationSetting(rc.Timeout))
+	// A host's line gives its age once three probes have been missed.
+	m.SetStaleAfter(3 * monitorEvery(rc))
+	return m
+}
+
+func monitorEvery(rc config.ResourcesConfig) time.Duration {
+	if d := durationSetting(rc.Every); d > 0 {
+		return d
+	}
+	return 5 * time.Minute
 }
 
 // registerResources starts the loops that probe the hosts and watch this
-// machine's disk.
+// machine's disk. Each is switchable: resources.off, host_watch.off.
 func (rt *KarmaxRuntime) registerResources() {
-	if rt.resources == nil {
+	rt.registerResourceMonitor()
+	rt.registerHostWatch()
+}
+
+func (rt *KarmaxRuntime) registerResourceMonitor() {
+	mon := rt.resources
+	if mon == nil {
+		rt.log.Info("the resource monitor is off (resources.off)")
 		return
 	}
-	rc := rt.cfg.Resources
-	every := rc.Every
-	if durationSetting(every) <= 0 {
-		every = "5m"
-	}
-	mon := rt.resources
+	every := monitorEvery(rt.cfg.Resources)
 	loopkit.Register(loopkit.Loop{
 		Name:        "resource-monitor",
 		Description: "Probes the machines KARMAX may use (reachable, cores, load, free memory and disk) for every turn's context. A host that is off is shown down; it never pages.",
-		Schedule:    loopkit.Every(every),
-		Run: func(ctx context.Context, k loopkit.Kit) error {
-			if changed := mon.Tick(ctx); len(changed) > 0 {
-				for _, s := range mon.Snapshot() {
-					for _, name := range changed {
-						if s.Host.Name == name {
-							k.Logf("resource-monitor: %s", s.Line())
-						}
-					}
-				}
-				// Sessions read the brief as they start: keep it current.
-				rt.refreshRootBrief()
-			}
+		Schedule:    loopkit.Every(every.String()),
+		Run: func(ctx context.Context, _ loopkit.Kit) error {
+			rt.probeResources(ctx)
+			// Loops started before this one ran; the list is read here, not
+			// on every turn.
+			rt.refreshLoopNames()
 			return nil
 		},
 	})
-	// One probe now rather than a blank first five minutes.
+	// One probe now rather than a blank first interval.
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*resources.DefaultTimeout)
 		defer cancel()
-		mon.Tick(ctx)
+		rt.probeResources(ctx)
 		rt.refreshRootBrief()
 	}()
+	rt.log.Info("resource monitor registered", zap.Int("hosts", len(mon.Hosts())), zap.Duration("every", every))
+}
 
-	hw := rc.HostWatch
+// probeResources probes every host once, logging what came or went. What a
+// failed probe printed goes to the daemon's log only.
+func (rt *KarmaxRuntime) probeResources(ctx context.Context) {
+	mon := rt.resources
+	changed := mon.Tick(ctx)
+	if len(changed) == 0 {
+		return
+	}
+	for _, s := range mon.Snapshot() {
+		for _, name := range changed {
+			if s.Host.Name == name {
+				rt.log.Info("resource-monitor: a host came or went", zap.String("host", s.Line()), zap.String("detail", s.Detail))
+			}
+		}
+	}
+	// Sessions read the brief as they start: keep it current.
+	rt.refreshRootBrief()
+}
+
+func (rt *KarmaxRuntime) registerHostWatch() {
+	hw := rt.cfg.Resources.HostWatch
 	if hw.Off {
 		rt.log.Info("host-watch is off (resources.host_watch.off)")
 		return
@@ -79,12 +112,16 @@ func (rt *KarmaxRuntime) registerResources() {
 	}
 	agentID := rt.primaryAgentID()
 	home, _ := os.UserHomeDir()
+	account := "self"
+	if rt.resources != nil {
+		account = rt.resources.Self().Host.Name
+	}
 	w := &resources.Watch{
 		StateDir:       rt.stateDir(),
 		Home:           home,
 		MinFreePercent: hw.MinFreePercent,
 		MinFreeGB:      hw.MinFreeGB,
-		Account:        mon.Self().Host.Name,
+		Account:        account,
 		Publish: func(e sources.Event) error {
 			return rt.bus.Publish(e.BusEvent(agentID))
 		},
@@ -92,19 +129,39 @@ func (rt *KarmaxRuntime) registerResources() {
 	if rt.store != nil {
 		w.Get, w.Set = rt.store.KVGet, rt.store.KVSet
 	}
+	// While the disk has room: recording a warning later needs no new block.
+	w.Start()
+	var lastErr string
 	loopkit.Register(loopkit.Loop{
 		Name:        "host-watch",
-		Description: "Warns, at most once a day, before the disk KARMAX runs on fills, naming the largest directories to clean.",
+		Description: "Warns, at most once in 24 hours, before the disk KARMAX runs on fills, naming the largest directories to clean.",
 		Schedule:    loopkit.Every(watchEvery),
-		Run: func(ctx context.Context, k loopkit.Kit) error {
-			fired, err := w.Check(ctx)
-			if fired {
-				k.Logf("host-watch: disk is low; the operator has been told")
-			}
-			return err
+		Run: func(ctx context.Context, _ loopkit.Kit) error {
+			runHostWatch(ctx, w, rt.log, &lastErr)
+			return nil
 		},
 	})
-	rt.log.Info("resources registered", zap.Int("hosts", len(mon.Hosts())), zap.String("every", every), zap.String("host_watch_every", watchEvery))
+	rt.log.Info("host-watch registered", zap.String("every", watchEvery))
+}
+
+// runHostWatch checks the disk once. It never fails the loop: a disk that
+// cannot be read, or a warning that cannot be sent, is logged once per
+// distinct cause, and the next check tries again — without walking the disk
+// again for a warning already composed.
+func runHostWatch(ctx context.Context, w *resources.Watch, log *zap.Logger, lastErr *string) {
+	fired, err := w.Check(ctx)
+	switch {
+	case err != nil:
+		if err.Error() != *lastErr {
+			log.Warn("host-watch: could not check the disk or send the warning; trying again next time", zap.Error(err))
+		}
+		*lastErr = err.Error()
+	case fired:
+		*lastErr = ""
+		log.Warn("host-watch: the disk is low; the operator has been told")
+	default:
+		*lastErr = ""
+	}
 }
 
 // stateDir is KARMAX's data directory.
@@ -117,8 +174,9 @@ func (rt *KarmaxRuntime) stateDir() string {
 	return hostDataDir()
 }
 
-// machinesBrief is the "Machines" section of what a session KARMAX starts is
-// told: the heavy-work rule and each host, up or down.
+// machinesBrief is the "Machines" section of the shared brief at the data
+// root — not a repository: the heavy-work rule, and each host by name, role
+// and state, rewritten when a host comes or goes. "" when resources.off.
 func (rt *KarmaxRuntime) machinesBrief() string {
 	if rt.resources == nil {
 		return ""
@@ -126,11 +184,25 @@ func (rt *KarmaxRuntime) machinesBrief() string {
 	return resources.SessionBrief(rt.resources.Snapshot())
 }
 
+// taskMachinesNote is what a task's brief says about machines. The brief is
+// written once into the task's workdir, which may be a checkout a session
+// commits from: so it is fixed text — the rule, and where the current state
+// is — with no host, address or state in it.
+func (rt *KarmaxRuntime) taskMachinesNote() string {
+	if rt.sessionGuard() == "" {
+		return ""
+	}
+	return "## Machines\n\n" + resources.HeavyWorkRule + "\n\n" + resources.StatusHint + "\n"
+}
+
 // sessionGuard is the fixed rule every harness session's system prompt
-// carries.
+// carries; "" when resources.session_guard is off.
 func (rt *KarmaxRuntime) sessionGuard() string {
+	if rt.cfg != nil && strings.EqualFold(strings.TrimSpace(rt.cfg.Resources.SessionGuard), "off") {
+		return ""
+	}
 	if rt.resources == nil {
-		return "You run on KARMAX's own host, which is small. " + resources.HeavyWorkRule
+		return resources.HeavyWorkRule
 	}
 	return resources.GuardPrompt(rt.resources.Hosts())
 }
@@ -147,21 +219,47 @@ func (rt *KarmaxRuntime) situation() agent.Situation {
 	}
 }
 
+// selfFacts gathers the self block's facts. Called on every turn, so it reads
+// only what is already in memory: the monitor's last probe and the loop
+// names kept by refreshLoopNames.
 func (rt *KarmaxRuntime) selfFacts() agent.SelfFacts {
 	f := agent.SelfFacts{Rule: resources.HeavyWorkRule}
-	if rt.resources != nil {
-		f.Host = rt.resources.Self().Capacity()
-		for _, s := range rt.resources.Others() {
-			f.Resources = append(f.Resources, s.Line())
+	if mon := rt.resources; mon != nil {
+		f.Host = mon.Describe(mon.Self())
+		for _, s := range mon.Others() {
+			f.Resources = append(f.Resources, s.Host.Name+" ("+string(s.Host.Role)+"): "+mon.Describe(s))
 		}
 	}
+	if names, ok := rt.loopNames.Load().([]string); ok {
+		f.Loops = names
+	}
+	f.SecretGroups = rt.secretGroups()
+	return f
+}
+
+// secretGroups names the secret groups, read at most once a minute.
+func (rt *KarmaxRuntime) secretGroups() []string {
+	rt.secretsMu.Lock()
+	defer rt.secretsMu.Unlock()
+	if time.Since(rt.secretsAt) > time.Minute {
+		rt.secretsCache = resources.SecretGroups(expandHome(rt.cfg.Resources.SecretsDir))
+		rt.secretsAt = time.Now()
+	}
+	return rt.secretsCache
+}
+
+// refreshLoopNames keeps the names of the loops switched on, for the self
+// block. Called where the loops are known to be built: at the end of
+// startLoopkitLoops and on each resource-monitor tick.
+func (rt *KarmaxRuntime) refreshLoopNames() {
+	var names []string
 	for _, l := range rt.listLoopInfos() {
 		if l.Enabled {
-			f.Loops = append(f.Loops, l.Name)
+			names = append(names, l.Name)
 		}
 	}
-	f.SecretGroups = resources.SecretGroups(expandHome(rt.cfg.Resources.SecretsDir))
-	return f
+	sort.Strings(names)
+	rt.loopNames.Store(names)
 }
 
 // Where a loop's latest output is kept, so a turn can read it without a
@@ -176,27 +274,49 @@ type latestOutput struct {
 	At   time.Time `json:"at"`
 }
 
-// keepLatest records what a loop last remembered.
+// digestLoop is the loop whose latest output is the day's news, by its own
+// name ("tech-news"); "" when the news block is off.
+func (rt *KarmaxRuntime) digestLoop() string {
+	if rt == nil || rt.cfg == nil {
+		return ""
+	}
+	d := strings.TrimSpace(rt.cfg.Resources.DigestLoop)
+	switch {
+	case d == "":
+		return "tech-news"
+	case strings.EqualFold(d, "off"):
+		return ""
+	}
+	return strings.TrimPrefix(d, "recipe:")
+}
+
+// keepLatest records what the digest loop last remembered, under the
+// loop's own name: a recipe runs as "recipe:<name>", a compiled loop as
+// "<name>", and both are the same digest. Any other loop's line costs nothing.
 func (rt *KarmaxRuntime) keepLatest(loop, text string) {
-	if rt == nil || rt.store == nil || strings.TrimSpace(loop) == "" || strings.TrimSpace(text) == "" {
+	d := rt.digestLoop()
+	if d == "" || (loop != d && loop != "recipe:"+d) || rt.store == nil || strings.TrimSpace(text) == "" {
+		return
+	}
+	// Screened as memory screens it: the digest is web-derived, and what is
+	// kept here sits in every turn for two days. (The turn still fences it.)
+	if err := safety.CheckWrite(text); err != nil {
+		rt.log.Warn("the digest loop's output was refused for the news block", zap.String("loop", loop), zap.Error(err))
 		return
 	}
 	b, _ := json.Marshal(latestOutput{Text: text, At: time.Now()})
-	if err := rt.store.KVSet(latestGroup, loop, string(b), latestTTL); err != nil {
-		rt.log.Debug("could not keep a loop's latest output", zap.String("loop", loop), zap.Error(err))
+	if err := rt.store.KVSet(latestGroup, d, string(b), latestTTL); err != nil {
+		rt.log.Debug("could not keep the digest loop's latest output", zap.String("loop", loop), zap.Error(err))
 	}
 }
 
 // latestDigest is the digest loop's latest output.
 func (rt *KarmaxRuntime) latestDigest() (agent.Digest, bool) {
-	if rt.store == nil {
+	d := rt.digestLoop()
+	if rt.store == nil || d == "" {
 		return agent.Digest{}, false
 	}
-	loop := strings.TrimSpace(rt.cfg.Resources.DigestLoop)
-	if loop == "" {
-		loop = "tech-news"
-	}
-	return readDigest(rt.store.KVGet, loop)
+	return readDigest(rt.store.KVGet, d)
 }
 
 func readDigest(get func(group, key string) (string, bool, error), loop string) (agent.Digest, bool) {

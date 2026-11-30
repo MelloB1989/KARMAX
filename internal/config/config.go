@@ -383,6 +383,11 @@ func validateResources(rc ResourcesConfig) error {
 	if selves > 1 {
 		return fmt.Errorf("resources.hosts: only one host can have the self role")
 	}
+	switch strings.ToLower(strings.TrimSpace(rc.SessionGuard)) {
+	case "", "on", "off":
+	default:
+		return fmt.Errorf("resources.session_guard must be on or off, not %q", rc.SessionGuard)
+	}
 	if p := rc.HostWatch.MinFreePercent; p < 0 || p >= 100 {
 		return fmt.Errorf("resources.host_watch.min_free_percent must be between 0 and 100")
 	}

@@ -341,7 +341,17 @@ type ScheduleTriggerConfig struct {
 // ResourcesConfig is what KARMAX knows about the machines it may use: its own
 // host, where heavy work goes, and the rest. Each host is probed on a
 // schedule; one that is off is reported down, never as a fault.
+//
+// With the section absent, all of it is on with defaults: the self host is
+// probed, its disk is watched, sessions carry the heavy-work rule, and the
+// tech-news digest feeds the news block. Each part switches off on its own.
 type ResourcesConfig struct {
+	// Off stops the resource monitor: no probes, no host lines in the
+	// context, no Machines section in the session brief.
+	Off bool `yaml:"off"`
+	// SessionGuard "off" leaves the heavy-work rule out of the sessions
+	// KARMAX starts (their system prompt and task briefs). On by default.
+	SessionGuard string `yaml:"session_guard"`
 	// Hosts are the machines, each reached over ssh with a key. A host with
 	// the self role is this machine; when none is listed one is assumed.
 	Hosts []ResourceHostConfig `yaml:"hosts"`
@@ -353,7 +363,8 @@ type ResourcesConfig struct {
 	// the directory names are ever read, never a file in them.
 	SecretsDir string `yaml:"secrets_dir"`
 	// DigestLoop is the loop whose latest output is the day's news in every
-	// turn's context (default tech-news).
+	// turn's context, by its own name (default tech-news; a recipe's name
+	// matches its run as "recipe:<name>"). "off" keeps nothing.
 	DigestLoop string `yaml:"digest_loop"`
 	// HostWatch watches this machine's disk.
 	HostWatch HostWatchConfig `yaml:"host_watch"`
