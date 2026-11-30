@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/policy"
 	"github.com/MelloB1989/karmax/internal/policy/attention"
+	"github.com/MelloB1989/karmax/internal/sources"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
@@ -97,5 +99,33 @@ func TestNoticesSharingATitleAreBothDelivered(t *testing.T) {
 	got := sink.all()
 	if len(got) != 1 || !strings.Contains(got[0], "data volume") || !strings.Contains(got[0], "log volume") {
 		t.Errorf("a notice sharing a title was lost: %q", got)
+	}
+}
+
+// The runtime clears a condition where the event is first seen, before (and
+// whatever) the screener decides.
+func TestScreeningClearsAConditionWhateverTheVerdict(t *testing.T) {
+	sink := &sendSink{}
+	_, e, clock := attentionMirror(t, sink, time.Date(2026, 11, 30, 3, 0, 0, 0, time.UTC))
+	rt := &KarmaxRuntime{attention: e}
+	alarm := func(state string, at time.Time) sources.Event {
+		return sources.Event{Source: "aws", Account: "prod", Type: "alarm." + state, Key: state + at.String(),
+			Title: "AWS alarm api-5xx is " + state + " at " + at.Format("15:04"), At: at, Urgent: state == "ALARM",
+			Critical: state == "ALARM", Condition: "aws-alarm/prod/api-5xx", Clears: state == "OK"}
+	}
+	first := alarm("ALARM", *clock)
+	it := attention.ItemFromEvent(first.BusEvent("nexus"))
+	it.Body = first.Title
+	if _, err := e.Deliver(it); err != nil {
+		t.Fatal(err)
+	}
+	*clock = clock.Add(2 * time.Minute)
+	rt.screenEvent(context.Background(), alarm("OK", *clock).BusEvent("nexus"))
+	*clock = clock.Add(15 * time.Minute)
+	again := alarm("ALARM", *clock)
+	it = attention.ItemFromEvent(again.BusEvent("nexus"))
+	it.Body = again.Title
+	if route, _ := e.Deliver(it); !route.Page {
+		t.Errorf("an OK seen by screening did not clear the alarm: %+v", route)
 	}
 }

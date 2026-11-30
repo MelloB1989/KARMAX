@@ -736,3 +736,41 @@ func TestTheToolRecordsWhyAPreferenceExists(t *testing.T) {
 		t.Errorf("covers_critical not recorded: %+v", prefs)
 	}
 }
+
+// An OK ends its condition where it is first seen, even when nothing routes
+// it afterwards (the screener dropped it): the next ALARM pages at once.
+func TestAnOKClearsItsConditionWithoutBeingRouted(t *testing.T) {
+	r := newRig(t, testPolicy(policy.Config{}), at("03:00"))
+	if _, err := r.engine.Deliver(throughBus(t, alarmIn("prod", "api-5xx", at("03:00")))); err != nil {
+		t.Fatal(err)
+	}
+	r.clock.Set(at("03:01"))
+	r.engine.Route(throughBus(t, alarmIn("prod", "api-5xx", at("03:01")))) // a repeat, held
+	r.clock.Set(at("03:02"))
+	r.engine.ClearedBy(alarmOK("prod", "api-5xx", at("03:02")).BusEvent("nexus"))
+	r.clock.Set(at("03:20"))
+	it := throughBus(t, alarmIn("prod", "api-5xx", at("03:20")))
+	it.Body += " (again)"
+	if route, _ := r.engine.Deliver(it); !route.Page {
+		t.Errorf("after an OK nobody routed, the next ALARM was %+v", route)
+	}
+	if held, _ := r.store.HeldAttentionItems(); len(held) != 0 {
+		t.Errorf("a repeat from before the OK is still held: %+v", held)
+	}
+}
+
+// A stored preference whose level cannot be read is no preference: it
+// neither raises nor lowers.
+func TestAnUnreadablePreferenceLevelIsNoPreference(t *testing.T) {
+	r := newRig(t, testPolicy(policy.Config{}), at("12:00"))
+	if err := r.store.PutAttentionPref(store.AttentionPref{ID: "you:gcal", Explicit: true, Source: "gcal", Level: "urgnet", CreatedAt: at("11:00")}); err != nil {
+		t.Fatal(err)
+	}
+	if route := r.engine.Route(Item{ID: "x", Source: "gcal", Type: "event.created", Title: "New event"}); route.Level != Log {
+		t.Errorf("an unreadable level raised an item: %+v", route)
+	}
+	if d := Decide(Item{Source: "gcal"}, testPolicy(policy.Config{}),
+		[]store.AttentionPref{{ID: "p", Explicit: true, Source: "gcal", Level: "nonsense"}}, at("12:00")); d.Level != Log || d.Pref != "" {
+		t.Errorf("Decide used an unreadable preference: %+v", d)
+	}
+}

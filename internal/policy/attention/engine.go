@@ -8,8 +8,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/policy"
+	"github.com/MelloB1989/karmax/internal/sources"
 	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
 )
@@ -29,6 +31,10 @@ type Engine struct {
 
 	mu  sync.Mutex // serialises sweeps and health transitions
 	now func() time.Time
+
+	// warned are the unreadable preferences already logged.
+	warnMu sync.Mutex
+	warned map[string]bool
 
 	// learnMu serialises outcomes and what they teach: Observe runs on
 	// conversation workers, the sweep on its own.
@@ -69,7 +75,7 @@ func New(s *store.Store, p policy.Policy, send func(string) error, log *zap.Logg
 		log = zap.NewNop()
 	}
 	return &Engine{store: s, policy: p, send: send, log: log, now: time.Now,
-		retry: map[string]retryState{}, observed: map[string]bool{}}
+		retry: map[string]retryState{}, observed: map[string]bool{}, warned: map[string]bool{}}
 }
 
 // SetSender installs what delivers a message to the operator.
@@ -107,13 +113,30 @@ func (e *Engine) configPrefs() []store.AttentionPref {
 	return out
 }
 
-// allPrefs are the stored preferences and those in karmax.yaml.
+// allPrefs are the stored preferences and those in karmax.yaml. An explicit
+// one whose level cannot be read is no preference at all — never a raise,
+// never a lowering — and is logged once.
 func (e *Engine) allPrefs() []store.AttentionPref {
 	prefs, err := e.store.AttentionPrefs()
 	if err != nil {
 		e.log.Warn("could not read attention preferences; deciding without them", zap.Error(err))
 	}
-	return append(prefs, e.configPrefs()...)
+	prefs = append(prefs, e.configPrefs()...)
+	out := prefs[:0]
+	for _, pr := range prefs {
+		if pr.Explicit && !validPrefLevel(pr.Level) {
+			e.warnMu.Lock()
+			if !e.warned[pr.ID] {
+				e.warned[pr.ID] = true
+				e.log.Warn("attention: a preference has a level that cannot be read; it is ignored",
+					zap.String("preference", pr.ID), zap.String("level", pr.Level))
+			}
+			e.warnMu.Unlock()
+			continue
+		}
+		out = append(out, pr)
+	}
+	return out
 }
 
 // Decide is Decide with every preference and the engine's clock.
@@ -162,12 +185,7 @@ func (e *Engine) Route(it Item) Route {
 		it.Title = "Missed: " + it.Title
 	}
 	if it.Condition != "" && it.Clears {
-		// The condition ended: its next return pages, and a repeat waiting
-		// to re-page is moot.
-		if err := e.store.ClearAttentionCondition(it.Condition); err != nil {
-			e.log.Debug("attention: could not clear a condition", zap.Error(err))
-		}
-		e.Resolve(repeatThread(it.Condition))
+		e.Cleared(it.Condition)
 	}
 	if d.Level == Critical && !it.Approval && it.Condition != "" {
 		// The claim is made before the send, so two items about one
@@ -257,6 +275,26 @@ func (e *Engine) Route(it Item) Route {
 }
 
 func repeatThread(condition string) string { return "repeat:" + condition }
+
+// Cleared ends a condition: its next return pages, and a repeat waiting to
+// re-page is moot. Call it where the clearing event is first seen, whatever
+// becomes of it after: an OK the screener drops still ends the outage.
+func (e *Engine) Cleared(condition string) {
+	if condition == "" {
+		return
+	}
+	if err := e.store.ClearAttentionCondition(condition); err != nil {
+		e.log.Debug("attention: could not clear a condition", zap.Error(err))
+	}
+	e.Resolve(repeatThread(condition))
+}
+
+// ClearedBy ends the condition an event reports cleared, if it does.
+func (e *Engine) ClearedBy(evt bus.Event) {
+	if src, ok := sources.FromBusEvent(evt); ok && src.Clears {
+		e.Cleared(src.Condition)
+	}
+}
 
 // noteSwallowed tells the operator what a "never tell me" preference cost
 // them: the first critical item it keeps from them in a day puts a line in

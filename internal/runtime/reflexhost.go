@@ -34,6 +34,11 @@ func (rt *KarmaxRuntime) screenEvent(ctx context.Context, evt bus.Event) (bus.Ev
 	// And where the operator's reply to a page is read as their reaction to
 	// it, screened or not.
 	rt.observeOperator(evt)
+	// And where an event that ends a condition (an alarm back to OK) ends
+	// it, whatever the screener then makes of the event.
+	if rt.attention != nil {
+		rt.attention.ClearedBy(evt)
+	}
 	if !rt.reflex.Available() {
 		return evt, true
 	}

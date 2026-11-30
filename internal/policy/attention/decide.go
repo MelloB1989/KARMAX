@@ -176,6 +176,9 @@ func Decide(it Item, p policy.Policy, prefs []store.AttentionPref, now time.Time
 	// raises (urgent) only ever raises: it is applied at the end, and never
 	// holds back what would have paged anyway.
 	explicit, hasExplicit := explicitFor(it, prefs)
+	if hasExplicit && !validPrefLevel(explicit.Level) {
+		hasExplicit = false // unreadable: no preference, never a raise
+	}
 	raise := false
 	if hasExplicit {
 		if lvl, ok := ParseLevel(explicit.Level); ok && lvl < Urgent {
@@ -303,6 +306,12 @@ func subjectMatches(pr store.AttentionPref, it Item) bool {
 		}
 	}
 	return false
+}
+
+// validPrefLevel reports a level an explicit preference may name.
+func validPrefLevel(level string) bool {
+	lvl, ok := ParseLevel(level)
+	return ok && lvl != Critical
 }
 
 // globMatch matches a pattern whose * and ? stand for any characters, / and
