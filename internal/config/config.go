@@ -383,13 +383,29 @@ func validateResources(rc ResourcesConfig) error {
 	if selves > 1 {
 		return fmt.Errorf("resources.hosts: only one host can have the self role")
 	}
-	switch strings.ToLower(strings.TrimSpace(rc.SessionGuard)) {
-	case "", "on", "off":
-	default:
-		return fmt.Errorf("resources.session_guard must be on or off, not %q", rc.SessionGuard)
+	if !validSwitch(rc.SessionGuard) {
+		return fmt.Errorf("resources.session_guard must be on or off (or true/false), not %q", rc.SessionGuard)
 	}
 	if p := rc.HostWatch.MinFreePercent; p < 0 || p >= 100 {
 		return fmt.Errorf("resources.host_watch.min_free_percent must be between 0 and 100")
 	}
 	return nil
+}
+
+// SwitchOff reports whether a switch's value turns it off: off, false, no or
+// 0, in any case. Empty is on.
+func SwitchOff(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "off", "false", "no", "0":
+		return true
+	}
+	return false
+}
+
+func validSwitch(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "on", "true", "yes", "1", "off", "false", "no", "0":
+		return true
+	}
+	return false
 }

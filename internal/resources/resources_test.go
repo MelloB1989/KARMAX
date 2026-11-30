@@ -257,7 +257,7 @@ func TestSecretGroupsAreNamesOnly(t *testing.T) {
 func TestBriefs(t *testing.T) {
 	m := NewMonitor(testHosts(), &fakeRunner{out: map[string]string{"home-box": sampleProbe, "builder": sampleProbe}}, time.Second)
 	m.Tick(context.Background())
-	b := SessionBrief(m.Snapshot())
+	b := SessionBrief(m.Snapshot(), true)
 	for _, want := range []string{HeavyWorkRule, "- builder (build, up at ", "- old-laptop (spare, down at ", "home-box (self, up at ", StatusHint} {
 		if !strings.Contains(b, want) {
 			t.Fatalf("brief lacks %q:\n%s", want, b)
@@ -270,10 +270,33 @@ func TestBriefs(t *testing.T) {
 		}
 	}
 	g := GuardPrompt(m.Hosts())
-	if !strings.Contains(g, HeavyWorkRule) || !strings.Contains(g, "builder (build, ssh ops@builder.example.com)") || strings.Contains(g, "home-box") {
+	if !strings.Contains(g, HeavyWorkRule) || !strings.Contains(g, "builder (build), old-laptop (spare)") || strings.Contains(g, "home-box") {
 		t.Fatalf("guard: %s", g)
 	}
 	if strings.Contains(g, ", up)") || strings.Contains(g, "down") || strings.Contains(g, "load") {
 		t.Fatalf("the guard names no live state: %s", g)
+	}
+}
+
+// Item 7 (second review): the guard goes on a command line, which every local
+// user can read in ps: names and roles only.
+func TestGuardNamesNoDestination(t *testing.T) {
+	g := GuardPrompt(testHosts())
+	for _, never := range []string{"ops@", "builder.example.com", "spare-laptop", "ssh "} {
+		if strings.Contains(g, never) {
+			t.Fatalf("the guard carries %q: %s", never, g)
+		}
+	}
+	if !strings.Contains(g, StatusHint) {
+		t.Fatalf("the guard does not say where to look: %s", g)
+	}
+}
+
+// Item 5 (second review): with the guard off the brief still lists the
+// machines, without the rule.
+func TestBriefWithoutTheRule(t *testing.T) {
+	b := SessionBrief(NewMonitor(testHosts(), &fakeRunner{}, time.Second).Snapshot(), false)
+	if strings.Contains(b, HeavyWorkRule) || !strings.Contains(b, "builder (build") {
+		t.Fatalf("brief: %s", b)
 	}
 }

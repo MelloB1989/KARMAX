@@ -2,8 +2,11 @@ package runtime
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -65,9 +68,6 @@ func (rt *KarmaxRuntime) registerResourceMonitor() {
 		Schedule:    loopkit.Every(every.String()),
 		Run: func(ctx context.Context, _ loopkit.Kit) error {
 			rt.probeResources(ctx)
-			// Loops started before this one ran; the list is read here, not
-			// on every turn.
-			rt.refreshLoopNames()
 			return nil
 		},
 	})
@@ -164,6 +164,29 @@ func runHostWatch(ctx context.Context, w *resources.Watch, log *zap.Logger, last
 	}
 }
 
+// installID is this install's own id, kept in the data directory and made on
+// first use. "" when it can be neither read nor made.
+func (rt *KarmaxRuntime) installID() string {
+	return installIDIn(rt.stateDir())
+}
+
+func installIDIn(dir string) string {
+	p := filepath.Join(dir, ".install-id")
+	if b, err := os.ReadFile(p); err == nil && len(strings.TrimSpace(string(b))) > 0 {
+		return strings.TrimSpace(string(b))
+	}
+	buf := make([]byte, 12)
+	if _, err := rand.Read(buf); err != nil {
+		return ""
+	}
+	id := hex.EncodeToString(buf)
+	_ = os.MkdirAll(dir, 0o700)
+	if err := os.WriteFile(p, []byte(id+"\n"), 0o600); err != nil {
+		return ""
+	}
+	return id
+}
+
 // stateDir is KARMAX's data directory.
 func (rt *KarmaxRuntime) stateDir() string {
 	if rt.cfg != nil {
@@ -181,7 +204,7 @@ func (rt *KarmaxRuntime) machinesBrief() string {
 	if rt.resources == nil {
 		return ""
 	}
-	return resources.SessionBrief(rt.resources.Snapshot())
+	return resources.SessionBrief(rt.resources.Snapshot(), rt.guardOn())
 }
 
 // taskMachinesNote is what a task's brief says about machines. The brief is
@@ -198,13 +221,22 @@ func (rt *KarmaxRuntime) taskMachinesNote() string {
 // sessionGuard is the fixed rule every harness session's system prompt
 // carries; "" when resources.session_guard is off.
 func (rt *KarmaxRuntime) sessionGuard() string {
-	if rt.cfg != nil && strings.EqualFold(strings.TrimSpace(rt.cfg.Resources.SessionGuard), "off") {
+	if !rt.guardOn() {
 		return ""
 	}
 	if rt.resources == nil {
 		return resources.HeavyWorkRule
 	}
 	return resources.GuardPrompt(rt.resources.Hosts())
+}
+
+// guardOn reports whether sessions KARMAX starts are told the heavy-work
+// rule (resources.session_guard; YAML booleans and on/off both read).
+func (rt *KarmaxRuntime) guardOn() bool {
+	if rt.cfg == nil {
+		return true
+	}
+	return !config.SwitchOff(rt.cfg.Resources.SessionGuard)
 }
 
 // situation is what an agent's turns are told about KARMAX and the world.
@@ -230,9 +262,7 @@ func (rt *KarmaxRuntime) selfFacts() agent.SelfFacts {
 			f.Resources = append(f.Resources, s.Host.Name+" ("+string(s.Host.Role)+"): "+mon.Describe(s))
 		}
 	}
-	if names, ok := rt.loopNames.Load().([]string); ok {
-		f.Loops = names
-	}
+	f.Loops = rt.currentLoopNames()
 	f.SecretGroups = rt.secretGroups()
 	return f
 }
@@ -248,9 +278,27 @@ func (rt *KarmaxRuntime) secretGroups() []string {
 	return rt.secretsCache
 }
 
+// loopNamesTTL is how long the kept loop names serve before a turn reads them
+// again: recipes are switched on and off while the daemon runs.
+const loopNamesTTL = 5 * time.Minute
+
+// currentLoopNames is the kept list of loops switched on, read again when it
+// is older than loopNamesTTL — and only once the loop table is built
+// (loopsBuilt), never on a turn that races its building.
+func (rt *KarmaxRuntime) currentLoopNames() []string {
+	if rt.loopsBuilt.Load() {
+		if at, _ := rt.loopNamesAt.Load().(time.Time); time.Since(at) > loopNamesTTL && rt.loopNamesBusy.CompareAndSwap(false, true) {
+			rt.refreshLoopNames()
+			rt.loopNamesBusy.Store(false)
+		}
+	}
+	names, _ := rt.loopNames.Load().([]string)
+	return names
+}
+
 // refreshLoopNames keeps the names of the loops switched on, for the self
-// block. Called where the loops are known to be built: at the end of
-// startLoopkitLoops and on each resource-monitor tick.
+// block. Called once the loop table is built (startLoopkitLoops, on every
+// way out), then by currentLoopNames as the list ages.
 func (rt *KarmaxRuntime) refreshLoopNames() {
 	var names []string
 	for _, l := range rt.listLoopInfos() {
@@ -260,6 +308,7 @@ func (rt *KarmaxRuntime) refreshLoopNames() {
 	}
 	sort.Strings(names)
 	rt.loopNames.Store(names)
+	rt.loopNamesAt.Store(time.Now())
 }
 
 // Where a loop's latest output is kept, so a turn can read it without a

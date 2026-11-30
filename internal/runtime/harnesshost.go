@@ -123,6 +123,8 @@ func (rt *KarmaxRuntime) startHarness() *harness.Supervisor {
 		// Every session is told where heavy work goes, and held to limits.
 		Guard:  rt.sessionGuard(),
 		Limits: harness.Limits{CPUQuota: hc.Limits.CPUQuota, MemoryMax: hc.Limits.MemoryMax},
+		// Unique to this instance, so its reap never stops another's sessions.
+		UnitPrefix: harness.UnitPrefixFor(rt.stateDir(), rt.installID()),
 		OnBackgroundTurn: func(key, kind string, t harness.Turn) {
 			_ = rt.bus.Publish(backgroundTurnEvent(key, kind, t))
 			rt.reportBackgroundTurn(key, t) // to the operator, per policy (latereply.go)

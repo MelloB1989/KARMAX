@@ -37,10 +37,15 @@ func SecretGroups(dir string) []string {
 // was up at the last look. Nothing that says how to reach a host — no ssh
 // destination, no notes — goes in a file a session could commit; the status
 // tool has those, and the current state.
-func SessionBrief(statuses []Status) string {
+//
+// withRule false leaves the heavy-work rule out (resources.session_guard
+// off): the machines are still listed.
+func SessionBrief(statuses []Status, withRule bool) string {
 	var sb strings.Builder
 	sb.WriteString("## Machines\n\n")
-	sb.WriteString(HeavyWorkRule + "\n\n")
+	if withRule {
+		sb.WriteString(HeavyWorkRule + "\n\n")
+	}
 	for _, s := range statuses {
 		state := "not checked yet"
 		switch {
@@ -69,21 +74,23 @@ func SessionBrief(statuses []Status) string {
 const StatusHint = "For each machine's current state and how to reach it: `karmax tool call resources.status`."
 
 // GuardPrompt is the rule for the system prompt of a session KARMAX starts,
-// with the hosts as configured. Worded for a session wherever it runs — on
-// KARMAX's host, or launched elsewhere by a kind's prefix. It names no live state, so it changes only
-// when the configuration does and never forces a running session to restart.
+// with the hosts as configured, by name and role only. A command line is
+// visible to every local user in ps, so how to reach a host stays with the
+// resources.status tool. It names no live state, so it changes only when the
+// configuration does and never forces a running session to restart. Worded
+// for a session wherever it runs — on KARMAX's host, or launched elsewhere.
 func GuardPrompt(hosts []Host) string {
 	var sb strings.Builder
 	sb.WriteString(HeavyWorkRule)
 	var others []string
 	for _, h := range hosts {
-		if h.Role == RoleSelf || h.SSH == "" {
+		if h.Role == RoleSelf {
 			continue
 		}
-		others = append(others, h.Name+" ("+string(h.Role)+", ssh "+h.SSH+")")
+		others = append(others, h.Name+" ("+string(h.Role)+")")
 	}
 	if len(others) > 0 {
-		sb.WriteString(" Hosts: " + strings.Join(others, "; ") + ". Any of them may be offline; check before relying on one.")
+		sb.WriteString(" Hosts: " + strings.Join(others, ", ") + ". Any of them may be offline. " + StatusHint)
 	}
 	return sb.String()
 }

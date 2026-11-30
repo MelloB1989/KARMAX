@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestApplyDefaultsAddsFallbacks(t *testing.T) {
 	cfg := &KarmaxConfig{
@@ -164,5 +167,31 @@ func TestExampleConfigLoadsResources(t *testing.T) {
 	}
 	if rc.SecretsDir == "" || rc.DigestLoop != "tech-news" || rc.HostWatch.MinFreeGB != 20 {
 		t.Fatalf("resources: %+v", rc)
+	}
+}
+
+// session_guard takes YAML booleans as well as on/off.
+func TestSessionGuardSwitch(t *testing.T) {
+	for _, v := range []string{"", "on", "off", "false", "no", "true", "yes", "OFF"} {
+		if err := validateResources(ResourcesConfig{SessionGuard: v}); err != nil {
+			t.Errorf("%q refused: %v", v, err)
+		}
+	}
+	if validateResources(ResourcesConfig{SessionGuard: "maybe"}) == nil {
+		t.Error("maybe accepted")
+	}
+	for v, off := range map[string]bool{"off": true, "false": true, "no": true, "": false, "on": false, "true": false} {
+		if SwitchOff(v) != off {
+			t.Errorf("SwitchOff(%q) = %v", v, !off)
+		}
+	}
+	dir := t.TempDir()
+	path := dir + "/k.yaml"
+	if err := os.WriteFile(path, []byte("resources:\n  session_guard: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil || !SwitchOff(cfg.Resources.SessionGuard) {
+		t.Fatalf("session_guard: false: %v %+v", err, cfg)
 	}
 }

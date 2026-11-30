@@ -6,8 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/config"
+	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/recipes"
 	"github.com/MelloB1989/karmax/internal/resources"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
@@ -119,5 +121,53 @@ func TestSelfFactsUseKeptLoopNames(t *testing.T) {
 	rt.loopNames.Store([]string{"host-watch", "tech-news"})
 	if got := rt.selfFacts().Loops; len(got) != 2 || got[1] != "tech-news" {
 		t.Fatalf("loops: %v", got)
+	}
+}
+
+// Item 5 (second review): session_guard off (in any of its spellings) leaves
+// the rule out of the root brief too.
+func TestGuardOffLeavesTheRuleOutOfTheRootBrief(t *testing.T) {
+	for _, v := range []string{"off", "false", "no"} {
+		rt := &KarmaxRuntime{resources: probedMonitor(t), cfg: &config.KarmaxConfig{}}
+		rt.cfg.Resources.SessionGuard = v
+		if b := rt.machinesBrief(); strings.Contains(b, resources.HeavyWorkRule) || !strings.Contains(b, "builder") {
+			t.Fatalf("%s: %s", v, b)
+		}
+		if rt.sessionGuard() != "" || rt.taskMachinesNote() != "" {
+			t.Fatalf("%s: guard still on", v)
+		}
+	}
+}
+
+// Item 6 (second review): with resources.off there is no monitor tick, and
+// the loop names still follow the loops once the table is built.
+func TestLoopNamesFollowWithResourcesOff(t *testing.T) {
+	rt := loopRuntime(t)
+	rt.cfg.Resources.Off = true
+	if got := rt.currentLoopNames(); got != nil {
+		t.Fatalf("read before the loop table was built: %v", got)
+	}
+	rt.loopkitLoops = map[string]loopkit.Loop{"night-watch": {Name: "night-watch"}}
+	rt.loopsBuilt.Store(true)
+	if got := rt.currentLoopNames(); len(got) != 1 || got[0] != "night-watch" {
+		t.Fatalf("names: %v", got)
+	}
+	rt.loopkitLoops["day-watch"] = loopkit.Loop{Name: "day-watch"}
+	rt.loopNamesAt.Store(time.Now().Add(-2 * loopNamesTTL))
+	if got := rt.currentLoopNames(); len(got) != 2 {
+		t.Fatalf("stale names not read again: %v", got)
+	}
+}
+
+// Item 3 (second review): two instances' unit prefixes differ even when
+// their sessions directories are the same, and one install keeps its id.
+func TestUnitPrefixIsPerInstance(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	ida, idb := installIDIn(a), installIDIn(b)
+	if ida == "" || ida == idb || installIDIn(a) != ida {
+		t.Fatalf("install ids: %q %q", ida, idb)
+	}
+	if harness.UnitPrefixFor(a, ida) == harness.UnitPrefixFor(b, idb) {
+		t.Fatal("two instances share a unit prefix")
 	}
 }

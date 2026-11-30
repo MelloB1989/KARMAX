@@ -146,7 +146,7 @@ func (w *Watch) Check(ctx context.Context) (bool, error) {
 		if free >= limit {
 			return false, nil
 		}
-		if last := w.lastPaged(); !last.IsZero() && now.Sub(last) < pageEvery {
+		if last := w.lastPaged(now); !last.IsZero() && now.Sub(last) < pageEvery {
 			return false, nil
 		}
 		ev := w.compose(ctx, now, total, free, limit)
@@ -215,18 +215,28 @@ func (w *Watch) account() string {
 }
 
 // lastPaged is the latest record of a warning: this process's, the marker's
-// or the store's.
-func (w *Watch) lastPaged() time.Time {
-	last := w.last
+// or the store's. A record later than now counts as none: a clock that was
+// briefly ahead must not mute the watch until that date.
+func (w *Watch) lastPaged(now time.Time) time.Time {
+	var last time.Time
+	consider := func(t time.Time) {
+		if t.After(now.Add(time.Minute)) {
+			return
+		}
+		if t.After(last) {
+			last = t
+		}
+	}
+	consider(w.last)
 	if p := w.marker(); p != "" {
-		if st, err := os.Stat(p); err == nil && st.ModTime().After(last) {
-			last = st.ModTime()
+		if st, err := os.Stat(p); err == nil {
+			consider(st.ModTime())
 		}
 	}
 	if w.Get != nil {
 		if v, ok, err := w.Get(watchGroup, watchKey); err == nil && ok {
-			if t, perr := time.Parse(time.RFC3339, v); perr == nil && t.After(last) {
-				last = t
+			if t, perr := time.Parse(time.RFC3339, v); perr == nil {
+				consider(t)
 			}
 		}
 	}
@@ -296,14 +306,19 @@ func duEntries(ctx context.Context, dir, skip string) ([]DirSize, error) {
 	return runDu(ctx, args, "")
 }
 
-// runDu runs du under nice, bounded by walkTimeout, and parses what it
+// runDu runs du under nice (and ionice's idle class where there is one),
+// bounded by walkTimeout, and parses what it
 // printed. Unreadable entries are skipped rather than failing the list; a
 // walk that ran out of time returns what it reached with ErrPartial.
 func runDu(ctx context.Context, args []string, self string) ([]DirSize, error) {
 	ctx, cancel := context.WithTimeout(ctx, walkTimeout)
 	defer cancel()
 	var out bytes.Buffer
-	cmd := exec.CommandContext(ctx, "nice", append([]string{"du"}, args...)...)
+	argv := append([]string{"nice", "du"}, args...)
+	if p, err := exec.LookPath("ionice"); err == nil {
+		argv = append([]string{p, "-c", "3"}, argv...)
+	}
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	ownGroup(cmd)
 	cmd.WaitDelay = time.Second
 	cmd.Stdout = &out

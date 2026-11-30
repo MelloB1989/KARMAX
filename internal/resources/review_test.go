@@ -3,6 +3,7 @@ package resources
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -162,5 +163,27 @@ func TestPartialWalkIsLabelled(t *testing.T) {
 	w.Check(context.Background())
 	if !strings.Contains(got.Summary, "partial") {
 		t.Fatalf("summary: %s", got.Summary)
+	}
+}
+
+// Item 4 (second review): a last-warned time in the future counts as never —
+// a clock that was briefly ahead must not mute the watch until that date.
+func TestAFutureDatedRecordDoesNotMuteTheWatch(t *testing.T) {
+	now := time.Date(2026, 11, 30, 9, 0, 0, 0, time.Local)
+	dir := t.TempDir()
+	w := &Watch{StateDir: dir, Disk: lowDisk,
+		Sizes: func(context.Context, string) ([]DirSize, error) { return nil, nil },
+		Get: func(string, string) (string, bool, error) {
+			return now.AddDate(0, 3, 0).Format(time.RFC3339), true, nil
+		},
+		Publish: func(sources.Event) error { return nil },
+		Now:     func() time.Time { return now }}
+	w.Start()
+	future := now.AddDate(1, 0, 0)
+	if err := os.Chtimes(dir+"/"+markerName, future, future); err != nil {
+		t.Fatal(err)
+	}
+	if fired, err := w.Check(context.Background()); !fired || err != nil {
+		t.Fatalf("muted by a future record: %v %v", fired, err)
 	}
 }

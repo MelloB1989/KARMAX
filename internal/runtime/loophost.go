@@ -39,6 +39,12 @@ import (
 // the runner below executes them directly via a loopKit, bypassing the agent
 // prompt path (a loopkit loop is real Go code, not a prompt).
 func (rt *KarmaxRuntime) startLoopkitLoops(ctx context.Context) {
+	// The self block names the loops switched on: readable once the table
+	// is built, on every way out of here.
+	defer func() {
+		rt.loopsBuilt.Store(true)
+		rt.refreshLoopNames()
+	}()
 	loops := loopkit.Registered()
 
 	yamlNames := map[string]bool{}
@@ -199,8 +205,6 @@ func (rt *KarmaxRuntime) startLoopkitLoops(ctx context.Context) {
 					loopkit.Trigger{Kind: loopkit.TriggerWebhook, Payload: payload})
 			})
 	}
-	// The self block names the loops switched on; read now that they are built.
-	rt.refreshLoopNames()
 }
 
 // setLoopTrust decides whether the broker gates this loop.

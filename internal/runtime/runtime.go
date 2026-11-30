@@ -109,11 +109,14 @@ type KarmaxRuntime struct {
 	// resources probes the machines KARMAX may use (resourceshost.go); nil
 	// when resources.off. loopNames and the secrets cache feed the self block
 	// without a disk read per turn.
-	resources    *resources.Monitor
-	loopNames    atomic.Value // []string
-	secretsMu    sync.Mutex
-	secretsAt    time.Time
-	secretsCache []string
+	resources     *resources.Monitor
+	loopNames     atomic.Value // []string
+	loopNamesAt   atomic.Value // time.Time
+	loopNamesBusy atomic.Bool
+	loopsBuilt    atomic.Bool
+	secretsMu     sync.Mutex
+	secretsAt     time.Time
+	secretsCache  []string
 
 	harness        *harness.Supervisor
 	harnessBreaker *harness.Breaker
