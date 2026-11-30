@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -133,6 +134,26 @@ type Config struct {
 	// --settings — what a session would otherwise have taken from the
 	// operator's own settings, such as effortLevel.
 	Settings map[string]any
+	// Guard is appended to every session's system prompt: the standing rules
+	// for a session KARMAX starts, such as where heavy work may run. Fixed
+	// text — a change respawns live sessions on their next turn.
+	Guard string
+	// Limits caps each session's CPU and memory. Empty runs them unlimited.
+	Limits Limits
+	// ScopeCheck says whether Limits can be applied here. Nil tries
+	// systemd-run when the supervisor is made, and again every scopeRetry
+	// while it fails.
+	ScopeCheck ScopeCheck
+	// Systemctl stops a scoped session's unit. Nil runs systemctl --user.
+	Systemctl Systemctl
+	// UnitPrefix starts the name of every scope unit this supervisor makes,
+	// and is what its reap stops: unique to the instance (UnitPrefixFor), or
+	// two daemons on one account would stop each other's sessions. Empty
+	// derives one from WorkdirRoot.
+	UnitPrefix string
+	// PreviousUnitPrefixes are prefixes this instance used before (its
+	// install id had to be made again): the reap stops their units too.
+	PreviousUnitPrefixes []string
 	// OnBackgroundTurn hears every turn a session ran that no caller is
 	// waiting for and none claimed — a message from another session arriving
 	// while it was idle starts one; the rest of a turn whose caller gave up
@@ -157,6 +178,13 @@ type Supervisor struct {
 	// session at once (ReviveResident and a message, at daemon start) would
 	// otherwise spawn two processes on one transcript and lose track of one.
 	opening sync.Map // key → *sync.Mutex
+
+	// limiter holds sessions to Config.Limits; nil when there are none.
+	limiter *limiter
+	// units starts the name of every scope unit this supervisor makes;
+	// spawns numbers them, so no two spawns share a unit name.
+	units  string
+	spawns atomic.Uint64
 }
 
 func (s *Supervisor) keyLock(key string) *sync.Mutex {
@@ -177,10 +205,19 @@ func New(cfg Config, st Store, br *Breaker, log Logger, audit func(string, ToolC
 	if cfg.Binary == "" {
 		cfg.Binary = "claude"
 	}
-	return &Supervisor{
+	s := &Supervisor{
 		cfg: cfg, store: st, breaker: br, log: log, audit: audit,
 		live: map[string]*Session{},
 	}
+	s.limiter = newLimiter(cfg.Limits, cfg.ScopeCheck, log)
+	s.units = cfg.UnitPrefix
+	if s.units == "" {
+		s.units = UnitPrefixFor(cfg.WorkdirRoot)
+	}
+	if s.cfg.Systemctl == nil {
+		s.cfg.Systemctl = defaultSystemctl
+	}
+	return s
 }
 
 // ErrBreakerOpen is returned when quota policy forbids a harness call, so the
@@ -302,6 +339,14 @@ func (s *Supervisor) SendWith(ctx context.Context, key, kind, text string, opt O
 		return turn, err
 	}
 	if err != nil {
+		// A scope that failed after the settle wait shows up here, as a
+		// session that died mid-turn with systemd-run's words on its stderr.
+		// It is blamed as at spawn; the next call resumes unlimited.
+		if sess.Limit != nil && sess.hasExited() {
+			if why := sess.stderr.String(); scopeFailure(why) && scopeUnavailable(why) {
+				s.limiter.failed(time.Now(), why)
+			}
+		}
 		// A failed turn leaves a process that may still be mid-thought. Drop it
 		// and let the next call resume the transcript instead.
 		s.kill(key, HarnessDead, err.Error())
@@ -383,6 +428,7 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 		wantModel = requested
 	}
 	wantEffort := strings.TrimSpace(opt.Effort)
+	opt.SystemPrompt = withGuard(opt.SystemPrompt, s.cfg.Guard)
 
 	// A live process is reused whatever model it was started on. Killing a warm
 	// session to change tier would pay ~12.7k tokens of cold start to save a
@@ -409,8 +455,14 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 		s.mu.Unlock()
 		sess.Close()
 	} else {
+		dead := s.live[key]
 		delete(s.live, key)
 		s.mu.Unlock()
+		// A CLI that died on its own leaves its scope behind while anything it
+		// started is still running in it: stop that, as Close would have.
+		if dead != nil && dead.Unit != "" {
+			s.stopUnit(dead.Unit)
+		}
 	}
 
 	rec, err := s.store.GetHarnessSession(key)
@@ -449,12 +501,22 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 	if workdir == "" {
 		workdir = filepath.Join(s.cfg.WorkdirRoot, sanitize(key))
 	}
-	sess := &Session{Key: key, Kind: kind, ID: id, Model: wantModel, Pinned: requested != "",
-		Effort: wantEffort, Thinking: opt.Thinking, MCPConfig: opt.MCPConfig, SystemPrompt: opt.SystemPrompt,
-		Name: pol.Name, Launch: pol.Launch, InheritMCP: pol.InheritMCP,
-		OnlyMCPConfig: s.cfg.OnlyMCPConfig}
-	s.customise(sess, pol)
-	sess.onBackground = func(t Turn, claim func(Turn)) { s.background(key, kind, t, claim) }
+	build := func(limit []string, unit string) *Session {
+		sess := &Session{Key: key, Kind: kind, ID: id, Model: wantModel, Pinned: requested != "",
+			Effort: wantEffort, Thinking: opt.Thinking, MCPConfig: opt.MCPConfig, SystemPrompt: opt.SystemPrompt,
+			Name: pol.Name, Launch: pol.Launch, InheritMCP: pol.InheritMCP,
+			OnlyMCPConfig: s.cfg.OnlyMCPConfig, Limit: limit, Unit: unit, stopUnit: s.stopUnit}
+		s.customise(sess, pol)
+		sess.onBackground = func(t Turn, claim func(Turn)) { s.background(key, kind, t, claim) }
+		return sess
+	}
+	var sess *Session
+	if p := s.limiter.prefix(time.Now()); p != nil {
+		unit := unitName(s.units, key, id, s.spawns.Add(1))
+		sess = build(withUnit(p, unit), unit)
+	} else {
+		sess = build(nil, "")
+	}
 
 	// Written BEFORE the spawn. A crash in between leaves a row the startup
 	// sweep can find; the reverse leaves a process nothing knows about.
@@ -479,7 +541,29 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 			"key", key, "workdir", workdir, "err", err.Error())
 	}
 
-	if err := spawn(ctx, s.cfg.Binary, sess, workdir, resume, s.cfg.Env, s.cfg.FallbackModel); err != nil {
+	err = spawn(ctx, s.cfg.Binary, sess, workdir, resume, s.cfg.Env, s.cfg.FallbackModel)
+	if err == nil && sess.Limit != nil && sess.diedWithin(scopeSettle) {
+		// The scope could not be made: run this session unlimited. Only when
+		// the scope mechanism itself failed is it set aside for every
+		// session for a while (limiter.failed); a refusal about this one
+		// unit is this session's alone.
+		why := sess.stderr.String()
+		sess.Close()
+		plain := build(nil, "")
+		if err = spawn(ctx, s.cfg.Binary, plain, workdir, resume, s.cfg.Env, s.cfg.FallbackModel); err == nil {
+			if plain.diedWithin(scopeSettle) {
+				// It was not the scope: the session dies either way, and says
+				// so on its first turn as it always has.
+				s.log.Warn("harness: a session died at once with and without its scope", "key", key, "stderr", strings.TrimSpace(plain.stderr.String()))
+			} else if scopeUnavailable(why) {
+				s.limiter.failed(time.Now(), why)
+			} else {
+				s.log.Warn("harness: systemd refused this session's scope unit; this session runs unlimited", "key", key, "stderr", strings.TrimSpace(why))
+			}
+		}
+		sess = plain
+	}
+	if err != nil {
 		s.breaker.TripOn(fmt.Sprintf("could not start %s: %v", s.cfg.Binary, err))
 		_ = s.store.SetHarnessState(key, HarnessDead, err.Error(), time.Now())
 		return nil, err
@@ -732,6 +816,17 @@ func (s *Supervisor) ReapOrphans() {
 	if err != nil {
 		return
 	}
+	// Scoped sessions live outside this daemon's cgroup: a crash or restart
+	// did not end them, nor what they started. Their units are stopped by
+	// this instance's prefix — whether or not limits are still configured,
+	// since the last run may have had them.
+	globs := []string{s.units + "*.scope"}
+	for _, p := range s.cfg.PreviousUnitPrefixes {
+		if validUnitPrefix(p) && p != s.units {
+			globs = append(globs, p+"*.scope")
+		}
+	}
+	stopUnits(s.cfg.Systemctl, globs...)
 	for _, r := range recs {
 		if r.PID > 0 {
 			if p, err := os.FindProcess(r.PID); err == nil {
@@ -863,3 +958,6 @@ func writeInstructions(workdir, content string) error {
 	}
 	return os.WriteFile(path, []byte(content), 0o644)
 }
+
+// stopUnit ends a closed session's scope unit and whatever is left in it.
+func (s *Supervisor) stopUnit(unit string) { stopUnits(s.cfg.Systemctl, unit) }

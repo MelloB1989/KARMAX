@@ -58,9 +58,18 @@ type Session struct {
 	// Claude Code config loads. Settings, PluginDirs and SkillsDir are what
 	// the session gets instead (customise), all fixed at spawn.
 	InheritUserConfig bool
-	Settings          string // --settings JSON, "" for none
-	PluginDirs        []string
-	SkillsDir         string // --add-dir holding .claude/skills
+	// Limit is the argv prefix that holds the process to the supervisor's
+	// CPU and memory limits, outside Launch; nil runs it unlimited. Unit is
+	// the scope unit it runs in, stopped by stopUnit when the session
+	// closes: the scope is outside the daemon's cgroup.
+	Limit    []string
+	Unit     string
+	stopUnit func(string)
+	// stderr keeps the last of what the process said there.
+	stderr     *tailBuffer
+	Settings   string // --settings JSON, "" for none
+	PluginDirs []string
+	SkillsDir  string // --add-dir holding .claude/skills
 
 	cmd    *exec.Cmd
 	stdin  *bufio.Writer
@@ -228,6 +237,7 @@ func spawn(ctx context.Context, bin string, s *Session, workdir string, resume b
 	}
 
 	name, argv := launchArgv(s.Launch, workdir, bin, args)
+	name, argv = wrapArgv(s.Limit, name, argv)
 	cmd := exec.Command(name, argv...)
 	cmd.Dir = workdir
 	cmd.Env = env
@@ -245,7 +255,13 @@ func spawn(ctx context.Context, bin string, s *Session, workdir string, resume b
 	if err != nil {
 		return fmt.Errorf("harness stdout: %w", err)
 	}
-	cmd.Stderr = nil
+	// The last of what it says on stderr, for saying why it died.
+	s.stderr = &tailBuffer{}
+	cmd.Stderr = s.stderr
+	// stderr is copied through a pipe; a child the CLI left behind can hold
+	// that pipe open long after the CLI died. Wait gives it this long, then
+	// closes it, so a dead CLI is noticed in a moment, not the child's life.
+	cmd.WaitDelay = stderrGrace
 
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start harness: %w", err)
@@ -840,7 +856,23 @@ func (s *Session) Close() {
 			}
 		}
 		endLeftovers(pid, tree)
+		if s.Unit != "" && s.stopUnit != nil {
+			s.stopUnit(s.Unit)
+		}
 	})
+}
+
+// stderrGrace is how long Wait lets a dead CLI's children hold its stderr.
+const stderrGrace = 250 * time.Millisecond
+
+// diedWithin reports whether the process exited within d of now.
+func (s *Session) diedWithin(d time.Duration) bool {
+	select {
+	case <-s.exited:
+		return true
+	case <-time.After(d):
+		return false
+	}
 }
 
 func (s *Session) hasExited() bool {

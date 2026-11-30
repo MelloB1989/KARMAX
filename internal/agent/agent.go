@@ -112,6 +112,10 @@ type Agent struct {
 	// requests the agent's thinking is on, oldest first. See request.go.
 	taskOwner TaskOwner
 	current   []*Request
+
+	// situation is what each turn is told about KARMAX itself, its machines,
+	// the news and the operator's whereabouts. See situation.go.
+	situation Situation
 }
 
 // CommsChannelInfo describes a communication channel available to the agent.
@@ -1163,7 +1167,7 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 
 	// Combine dynamic context and inject into the main session
 	// Identity first: it is what everything after it must not contradict.
-	dynamicCtx := a.buildIdentityContext() + a.buildOrgContext() + a.buildTimeContext() + a.buildProfileContext() + a.operatingContextFor(evt) + a.buildReviewContext() + a.buildRecentActionsContext() + sessionCtx + commsCtx + retrievedCtx + screeningOf(evt).contextFor(a.operatingPolicy())
+	dynamicCtx := a.buildIdentityContext() + a.buildOrgContext() + a.buildSelfContext() + a.buildTimeContext() + a.buildWhereaboutsContext(a.ctx) + a.buildNewsContext() + a.buildProfileContext() + a.operatingContextFor(evt) + a.buildReviewContext() + a.buildRecentActionsContext() + sessionCtx + commsCtx + retrievedCtx + screeningOf(evt).contextFor(a.operatingPolicy())
 	if dynamicCtx != "" && a.mainSession == nil {
 		userPrompt = dynamicCtx + userPrompt
 	}
@@ -1569,12 +1573,14 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	}
 	ic := a.buildIdentityContext()
 	opc := a.buildOperatingContext()
-	dynamicCtx := ic + oc + tc + pc + opc + rc + ac + sc + cc + mc
+	selfc, wc, nc := a.buildSelfContext(), a.buildWhereaboutsContext(ctx), a.buildNewsContext()
+	dynamicCtx := ic + oc + selfc + tc + wc + nc + pc + opc + rc + ac + sc + cc + mc
 	// What the turn actually pays for, block by block. A total cannot say which
 	// block grew, and a block repeating what another already said is invisible
 	// in a single number.
 	a.log.Info("turn context assembled",
-		zap.Int("identity", len(ic)), zap.Int("org", len(oc)), zap.Int("time", len(tc)), zap.Int("profile", len(pc)), zap.Int("operating", len(opc)),
+		zap.Int("identity", len(ic)), zap.Int("org", len(oc)), zap.Int("self", len(selfc)), zap.Int("time", len(tc)),
+		zap.Int("whereabouts", len(wc)), zap.Int("news", len(nc)), zap.Int("profile", len(pc)), zap.Int("operating", len(opc)),
 		zap.Int("review", len(rc)), zap.Int("recent_actions", len(ac)),
 		zap.Int("sessions", len(sc)), zap.Int("comms", len(cc)), zap.Int("memory", len(mc)),
 		zap.Int("total", len(dynamicCtx)), zap.Int("system", len(a.def.SystemPrompt)))

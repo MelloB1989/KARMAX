@@ -108,6 +108,7 @@ func (rt *KarmaxRuntime) startHarness() *harness.Supervisor {
 		cheap = "haiku"
 	}
 
+	unitPrefix, previousPrefixes := unitPrefixesIn(rt.stateDir())
 	sup := harness.New(harness.Config{
 		Binary:        hc.Binary,
 		WorkdirRoot:   root,
@@ -120,6 +121,13 @@ func (rt *KarmaxRuntime) startHarness() *harness.Supervisor {
 		Plugins:       harnessPluginRefs(hc.Plugins),
 		Skills:        harnessSkillDirs(hc.Skills),
 		Settings:      hc.Settings,
+		// Every session is told where heavy work goes, and held to limits.
+		Guard:  rt.sessionGuard(),
+		Limits: harness.Limits{CPUQuota: hc.Limits.CPUQuota, MemoryMax: hc.Limits.MemoryMax},
+		// Unique to this instance, so its reap never stops another's sessions;
+		// and the one before, if the install id had to be made again.
+		UnitPrefix:           unitPrefix,
+		PreviousUnitPrefixes: previousPrefixes,
 		OnBackgroundTurn: func(key, kind string, t harness.Turn) {
 			_ = rt.bus.Publish(backgroundTurnEvent(key, kind, t))
 			rt.reportBackgroundTurn(key, t) // to the operator, per policy (latereply.go)
@@ -285,10 +293,19 @@ func (rt *KarmaxRuntime) startHarnessReaper(ctx context.Context) {
 // every session ahead of anything a workflow, a thread or memory says. Empty
 // leaves the brief as it was.
 func writeRootBrief(root, who string) error { //nolint:revive // root is the data dir
+	return writeRootBriefWith(root, who, "")
+}
+
+// writeRootBriefWith is writeRootBrief with a closing section — the machines
+// KARMAX may use and where heavy work goes (resourceshost.go).
+func writeRootBriefWith(root, who, machines string) error {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return err
 	}
 	content := rootBrief
+	if machines = strings.TrimSpace(machines); machines != "" {
+		content += "\n" + machines + "\n"
+	}
 	if who = strings.TrimSpace(who); who != "" {
 		const after = "## Reaching KARMAX"
 		if i := strings.Index(content, after); i >= 0 {
@@ -307,7 +324,7 @@ func writeRootBrief(root, who string) error { //nolint:revive // root is the dat
 // refreshRootBrief rewrites the shared brief with the current who-is-who —
 // at start, and again when the linked account becomes known.
 func (rt *KarmaxRuntime) refreshRootBrief() {
-	if err := writeRootBrief(hostDataDir(), rt.who.Brief()); err != nil {
+	if err := writeRootBriefWith(hostDataDir(), rt.who.Brief(), rt.machinesBrief()); err != nil {
 		rt.log.Warn("harness: could not write the shared session brief", zap.Error(err))
 	}
 }

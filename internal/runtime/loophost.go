@@ -39,6 +39,12 @@ import (
 // the runner below executes them directly via a loopKit, bypassing the agent
 // prompt path (a loopkit loop is real Go code, not a prompt).
 func (rt *KarmaxRuntime) startLoopkitLoops(ctx context.Context) {
+	// The self block names the loops switched on: readable once the table
+	// is built, on every way out of here.
+	defer func() {
+		rt.loopsBuilt.Store(true)
+		rt.refreshLoopNames()
+	}()
 	loops := loopkit.Registered()
 
 	yamlNames := map[string]bool{}
@@ -749,6 +755,9 @@ func (k *loopKit) Remember(fact string) error {
 	if k.mem == nil {
 		return fmt.Errorf("memory unavailable")
 	}
+	// The digest loop's latest, where a turn can read it without a search
+	// ("what is going on"; resourceshost.go). Screened there before it is kept.
+	k.rt.keepLatest(k.loopName, fact)
 	// Within a run, the line waits for the run's one write: see looplog.go.
 	if k.rt != nil {
 		if held, err := k.rt.logLine(k.loopName, fact); held {

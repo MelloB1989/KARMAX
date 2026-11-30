@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/agent"
@@ -43,6 +44,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/policy/attention"
 	"github.com/MelloB1989/karmax/internal/recipes"
 	"github.com/MelloB1989/karmax/internal/reflex"
+	"github.com/MelloB1989/karmax/internal/resources"
 	"github.com/MelloB1989/karmax/internal/review"
 	"github.com/MelloB1989/karmax/internal/scheduler"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -105,6 +107,18 @@ type KarmaxRuntime struct {
 
 	// harness runs coding harnesses as long-lived conversations. Nil when the
 	// feature is off, and every caller treats nil as "use the API path".
+	// resources probes the machines KARMAX may use (resourceshost.go); nil
+	// when resources.off. loopNames and the secrets cache feed the self block
+	// without a disk read per turn.
+	resources     *resources.Monitor
+	loopNames     atomic.Value // []string
+	loopNamesAt   atomic.Value // time.Time
+	loopNamesBusy atomic.Bool
+	loopsBuilt    atomic.Bool
+	secretsMu     sync.Mutex
+	secretsAt     time.Time
+	secretsCache  []string
+
 	harness        *harness.Supervisor
 	harnessBreaker *harness.Breaker
 	// browserMCPCache holds the last --mcp-config probe, refreshed on the
@@ -518,6 +532,9 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	toolReg.Register(&harnessModelTool{ref: harnessRT})
 	toolReg.Register(&harnessTranscriptTool{ref: harnessRT})
 	toolReg.Register(&harnessPruneTool{ref: harnessRT})
+	// The machines KARMAX may use, probed by the resource-monitor loop.
+	resMon := newResourceMonitor(cfg.Resources)
+	toolReg.Register(&resourcesStatusTool{mon: resMon})
 	// Work the orchestrator hands to itself, and keeps until it is done.
 	toolReg.Register(&taskCreateTool{ref: harnessRT, agentID: agentIDOf(cfg)})
 	toolReg.Register(&taskListTool{ref: harnessRT})
@@ -1103,6 +1120,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	}
 	rt := &KarmaxRuntime{
 		cfg:          cfg,
+		resources:    resMon,
 		log:          log,
 		store:        s,
 		bus:          b,
@@ -1181,6 +1199,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		a.SetDecider(rt.decide)
 		rt.applyOperatingPolicy(a)
 		a.SetAccounts(accountsFrom(integrationReg))
+		a.SetSituation(rt.situation())
 	}
 
 	// The tools were registered before the agents; this is the runtime they
@@ -1216,6 +1235,9 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// credentials exist. See internal/sources.
 	rt.registerSlackSource(integrationReg)
 	rt.registerPostHogSource(integrationReg)
+
+	// The machines KARMAX may use, and the watch on its own disk.
+	rt.registerResources()
 
 	return rt, nil
 }

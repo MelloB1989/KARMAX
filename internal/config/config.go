@@ -245,6 +245,9 @@ func ensureDefaultFallbacks(fallbacks []FallbackModelConfig) []FallbackModelConf
 }
 
 func validate(cfg *KarmaxConfig) error {
+	if err := validateResources(cfg.Resources); err != nil {
+		return err
+	}
 	seen := make(map[string]bool)
 	for _, a := range cfg.Agents {
 		if a.ID == "" {
@@ -341,4 +344,68 @@ func defaultConfig() KarmaxConfig {
 			},
 		},
 	}
+}
+
+// validateResources refuses a host list KARMAX could not use safely: a host
+// with no name or an unknown role, two of the same name, more than one self,
+// or an ssh destination that is an option or carries a password.
+func validateResources(rc ResourcesConfig) error {
+	seen := map[string]bool{}
+	selves := 0
+	for i, h := range rc.Hosts {
+		name := strings.TrimSpace(h.Name)
+		if name == "" {
+			return fmt.Errorf("resources.hosts[%d]: name is required", i)
+		}
+		if seen[name] {
+			return fmt.Errorf("resources.hosts: duplicate host %q", name)
+		}
+		seen[name] = true
+		switch h.Role {
+		case "self":
+			selves++
+		case "build", "fleet", "spare":
+			if strings.TrimSpace(h.SSH) == "" {
+				return fmt.Errorf("resources.hosts %q: ssh is required for a %s host", name, h.Role)
+			}
+		default:
+			return fmt.Errorf("resources.hosts %q: role must be self, build, fleet or spare, not %q", name, h.Role)
+		}
+		ssh := strings.TrimSpace(h.SSH)
+		if strings.HasPrefix(ssh, "-") || strings.ContainsAny(ssh, " \t\n") {
+			return fmt.Errorf("resources.hosts %q: ssh must be a destination like user@host, not %q", name, ssh)
+		}
+		dest := strings.TrimPrefix(ssh, "ssh://")
+		if at := strings.LastIndex(dest, "@"); at > 0 && strings.Contains(dest[:at], ":") {
+			return fmt.Errorf("resources.hosts %q: ssh must not carry a password; use key authentication", name)
+		}
+	}
+	if selves > 1 {
+		return fmt.Errorf("resources.hosts: only one host can have the self role")
+	}
+	if !validSwitch(rc.SessionGuard) {
+		return fmt.Errorf("resources.session_guard must be on or off (or true/false), not %q", rc.SessionGuard)
+	}
+	if p := rc.HostWatch.MinFreePercent; p < 0 || p >= 100 {
+		return fmt.Errorf("resources.host_watch.min_free_percent must be between 0 and 100")
+	}
+	return nil
+}
+
+// SwitchOff reports whether a switch's value turns it off: off, false, no or
+// 0, in any case. Empty is on.
+func SwitchOff(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "off", "false", "no", "0":
+		return true
+	}
+	return false
+}
+
+func validSwitch(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "on", "true", "yes", "1", "off", "false", "no", "0":
+		return true
+	}
+	return false
 }
