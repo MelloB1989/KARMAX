@@ -48,7 +48,12 @@
       "predictiveBackGestureEnabled": false,
       "permissions": [
         "android.permission.READ_CALENDAR",
-        "android.permission.WRITE_CALENDAR"
+        "android.permission.WRITE_CALENDAR",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_BACKGROUND_LOCATION",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_LOCATION"
       ]
     },
     "web": {
@@ -75,6 +80,17 @@
       ],
       "expo-notifications",
       "expo-background-task",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "KARMAX sends your location to your own KARMAX server (nobody else) so it knows where you are when it plans, reminds and reaches you.",
+          "locationAlwaysAndWhenInUsePermission": "KARMAX sends your location to your own KARMAX server (nobody else), also while the app is closed: a point when you move a fair way and at most every few minutes while moving, nothing while you stay put. Turn it off any time in KARMAX → config.",
+          "locationAlwaysPermission": "KARMAX sends your location to your own KARMAX server (nobody else), also while the app is closed: a point when you move a fair way and at most every few minutes while moving, nothing while you stay put. Turn it off any time in KARMAX → config.",
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ],
       [
         "expo-contacts",
         {

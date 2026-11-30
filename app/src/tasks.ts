@@ -7,27 +7,27 @@ import * as Notifications from 'expo-notifications';
 import * as TaskManager from 'expo-task-manager';
 
 import { syncDeviceActions } from '@/lib/device-sync';
-import { useConnection } from '@/stores/connection';
+import { flushLocations } from '@/lib/location';
+import { connectionForBackground, useConnection } from '@/stores/connection';
 
 export const BG_SYNC_TASK = 'karmax-bg-sync';
 export const BG_NOTIFICATION_TASK = 'karmax-bg-notification';
 
-// runSync locates the daemon (saved/known addresses) and applies any pending
-// on-device actions KARMAX queued (calendar, reminders). Used by both the
+// runSync locates the daemon (saved/paired addresses), applies any pending
+// on-device actions KARMAX queued (calendar, reminders, contacts) and sends
+// location points still queued from a stretch offline. Used by both the
 // periodic task and the push-triggered task.
 async function runSync(): Promise<boolean> {
-  let { baseUrl, token } = useConnection.getState();
-  if (!baseUrl || !token) {
-    await useConnection.getState().detect();
-    ({ baseUrl, token } = useConnection.getState());
-  }
-  if (!baseUrl || !token) return false;
+  const conn = await connectionForBackground();
+  if (!conn) return false;
   try {
-    await syncDeviceActions(baseUrl, token);
-    return true;
+    await syncDeviceActions(conn.baseUrl, conn.token);
+    await useConnection.getState().markSynced();
   } catch {
     return false;
   }
+  await flushLocations().catch(() => 0);
+  return true;
 }
 
 // Periodic background task (BGTaskScheduler) — iOS runs it opportunistically,

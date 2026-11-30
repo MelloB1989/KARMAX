@@ -444,3 +444,85 @@ export async function fetchIntegrations(baseUrl: string, token: string): Promise
   if (!res.ok) throw new ApiError(`Failed to load integrations (${res.status})`, res.status);
   return IntegrationsResponseSchema.parse(await res.json()).integrations;
 }
+
+// ---- Paired device ----
+
+async function errorDetail(res: Response, fallback: string): Promise<string> {
+  try {
+    const body = (await res.json()) as { error?: string };
+    if (body?.error) return String(body.error);
+  } catch {
+    // non-JSON error body
+  }
+  return `${fallback} (${res.status})`;
+}
+
+export const DeviceSchema = z.object({
+  id: z.string(),
+  name: z.string().optional().default(''),
+  platform: z.string().optional().default(''),
+  created_at: z.string().optional(),
+  last_seen_at: z.string().optional(),
+});
+export type PairedDevice = z.infer<typeof DeviceSchema>;
+
+const PairResponseSchema = z.object({
+  token: z.string(),
+  device: DeviceSchema,
+  urls: z.array(z.string()).default([]),
+});
+
+// pairDevice trades a one-time pairing code (from `karmax device pair`) for
+// this phone's own token. No auth: the code is the credential.
+export async function pairDevice(
+  baseUrl: string,
+  code: string,
+  name: string,
+  platform: string,
+): Promise<z.infer<typeof PairResponseSchema>> {
+  const res = await fetch(`${baseUrl}/api/device/pair`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code, name, platform }),
+  });
+  if (!res.ok) throw new ApiError(await errorDetail(res, 'Pairing failed'), res.status);
+  return PairResponseSchema.parse(await res.json());
+}
+
+const DeviceMeSchema = z.object({
+  device: DeviceSchema.optional(),
+  urls: z.array(z.string()).default([]),
+});
+
+// fetchDeviceMe checks the token still works and refreshes the list of
+// addresses the daemon can be reached at.
+export async function fetchDeviceMe(baseUrl: string, token: string): Promise<z.infer<typeof DeviceMeSchema>> {
+  const res = await fetch(`${baseUrl}/api/device/me`, { headers: authHeaders(token) });
+  if (!res.ok) throw new ApiError(await errorDetail(res, 'Device check failed'), res.status);
+  return DeviceMeSchema.parse(await res.json());
+}
+
+export async function postLocations(
+  baseUrl: string,
+  token: string,
+  points: { lat: number; lon: number; accuracy_m: number; at: string }[],
+): Promise<{ stored: number; rejected: number }> {
+  const res = await fetch(`${baseUrl}/api/device/location`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ points }),
+  });
+  if (!res.ok) throw new ApiError(await errorDetail(res, 'Location upload failed'), res.status);
+  return (await res.json()) as { stored: number; rejected: number };
+}
+
+// sendTestPing asks the daemon to push a "ping" to this phone.
+export async function sendTestPing(baseUrl: string, token: string): Promise<number> {
+  const res = await fetch(`${baseUrl}/api/device/ping`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ screen: 'settings', body: 'Test ping — push reaches this phone.' }),
+  });
+  if (!res.ok) throw new ApiError(await errorDetail(res, 'Ping failed'), res.status);
+  return ((await res.json()) as { devices?: number }).devices ?? 0;
+}

@@ -1,10 +1,22 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { KM } from '@/components/km/colors';
 import { Field } from '@/components/km/field';
+import { sendTestPing } from '@/lib/api';
 import { useContactsStatus, useIntegrations, useSyncContactsNow } from '@/lib/hooks';
+import {
+  INTERVAL_CHOICES,
+  readPermission,
+  setIntervalMin,
+  startLocationSharing,
+  stopLocationSharing,
+  useLocationState,
+  type LocationPermission,
+} from '@/lib/location';
+import { usePushState } from '@/lib/notifications';
 import { useSpeech } from '@/lib/speech';
+import { parsePairLink } from '@/lib/urls';
 import { Pressable, ScrollView, Text, View } from '@/tw';
 import { useConnection, type ConnStatus } from '@/stores/connection';
 
@@ -16,6 +28,8 @@ function statusLine(status: ConnStatus): { label: string; color: string } {
       return { label: 'connecting…', color: KM.amber };
     case 'error':
       return { label: 'offline', color: KM.red };
+    case 'unpaired':
+      return { label: 'not paired', color: KM.amber };
     default:
       return { label: '—', color: KM.muted };
   }
@@ -39,13 +53,161 @@ function intColor(status: string): string {
   }
 }
 
+// ago renders an ISO time as "3m ago"; '—' when there is none.
+function ago(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
+  if (Number.isNaN(s)) return '—';
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.round(s / 60)}m ago`;
+  if (s < 86400) return `${Math.round(s / 3600)}h ago`;
+  return `${Math.round(s / 86400)}d ago`;
+}
+
+function permissionLine(p: LocationPermission): { label: string; color: string } {
+  switch (p) {
+    case 'always':
+      return { label: 'always (background)', color: KM.green };
+    case 'foreground-only':
+      return { label: 'while using only — needs "Always"', color: KM.amber };
+    case 'denied':
+      return { label: 'denied — allow it in Settings', color: KM.red };
+    case 'undetermined':
+      return { label: 'not asked yet', color: KM.muted };
+    default:
+      return { label: '—', color: KM.muted };
+  }
+}
+
+function Row({ label, value, color }: { label: string; value: string; color?: string }) {
+  return (
+    <View className="flex-row items-center gap-2">
+      <Text className="w-24 font-mono text-[11px] uppercase text-km-muted">{label}</Text>
+      <Text selectable className="flex-1 font-mono text-xs" style={{ color: color ?? KM.text }} numberOfLines={2}>
+        {value}
+      </Text>
+    </View>
+  );
+}
+
+function Button({ label, onPress, disabled, primary }: { label: string; onPress: () => void; disabled?: boolean; primary?: boolean }) {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      className={primary ? 'items-center rounded-md py-3' : 'items-center rounded-md border border-km-line py-3'}
+      style={{ borderCurve: 'continuous', ...(primary ? { backgroundColor: KM.amber } : {}), opacity: disabled ? 0.5 : 1 }}>
+      <Text className="font-mono-bold text-[13px]" style={{ color: primary ? KM.ink : KM.text }}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+function LocationSection() {
+  const loc = useLocationState();
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    void readPermission().then((permission) => useLocationState.getState().patch({ permission }));
+  }, []);
+  const perm = permissionLine(loc.permission);
+  const p = loc.lastSentPoint;
+
+  const toggle = async () => {
+    setBusy(true);
+    try {
+      if (loc.enabled) await stopLocationSharing();
+      else await startLocationSharing();
+    } catch (e) {
+      useLocationState.getState().patch({ error: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <View className="gap-2">
+      <Text className="font-mono text-xs uppercase text-km-muted">location</Text>
+      <View className="gap-2.5 rounded-md border border-km-line bg-km-panel p-3" style={{ borderCurve: 'continuous' }}>
+        <Text className="font-mono text-[11px] leading-4 text-km-muted">
+          Shared only with your own KARMAX server: a point when you move a fair way, and at least every{' '}
+          {loc.intervalMin} minutes while you are moving. Nothing while you stay put.
+        </Text>
+        <Row label="permission" value={perm.label} color={perm.color} />
+        <Row label="sharing" value={loc.enabled ? 'on' : 'off'} color={loc.enabled ? KM.green : KM.muted} />
+        <Row
+          label="last sent"
+          value={p ? `${ago(loc.lastSentAt)} · ${p.lat.toFixed(4)}, ${p.lon.toFixed(4)} ±${Math.round(p.accuracy_m)}m` : '—'}
+        />
+        <Row label="queued" value={loc.queued ? `${loc.queued} point(s) waiting for a connection` : 'none'} />
+        <View className="flex-row gap-2">
+          {INTERVAL_CHOICES.map((m) => (
+            <Pressable
+              key={m}
+              onPress={() => void setIntervalMin(m)}
+              className="flex-1 items-center rounded-md border border-km-line py-2"
+              style={{ borderCurve: 'continuous', backgroundColor: loc.intervalMin === m ? KM.amber : 'transparent' }}>
+              <Text className="font-mono-bold text-[11px]" style={{ color: loc.intervalMin === m ? KM.ink : KM.muted }}>
+                {`${m}m`}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+        <Button label={busy ? '…' : loc.enabled ? 'stop sharing location' : 'share location'} onPress={toggle} disabled={busy} primary={!loc.enabled} />
+        {loc.error ? <Text className="font-mono text-[11px] text-km-red">{loc.error}</Text> : null}
+      </View>
+    </View>
+  );
+}
+
+function PushSection() {
+  const push = usePushState();
+  const baseUrl = useConnection((s) => s.baseUrl);
+  const token = useConnection((s) => s.token);
+  const connected = useConnection((s) => s.status === 'connected');
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const color = push.status === 'registered' ? KM.green : push.status === 'unknown' ? KM.muted : KM.red;
+
+  const ping = async () => {
+    if (!baseUrl) return;
+    setBusy(true);
+    try {
+      const n = await sendTestPing(baseUrl, token);
+      setResult({ ok: true, text: `✓ sent to ${n} token(s) — it should arrive in a few seconds` });
+    } catch (e) {
+      setResult({ ok: false, text: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <View className="gap-2">
+      <Text className="font-mono text-xs uppercase text-km-muted">push</Text>
+      <View className="gap-2.5 rounded-md border border-km-line bg-km-panel p-3" style={{ borderCurve: 'continuous' }}>
+        <Row label="state" value={push.status} color={color} />
+        {push.detail ? <Row label="detail" value={push.detail} /> : null}
+        <Row label="registered" value={ago(push.at)} />
+        <Button label={busy ? 'sending…' : 'send test ping'} onPress={ping} disabled={busy || !connected} />
+        {result ? (
+          <Text className="font-mono text-[11px]" style={{ color: result.ok ? KM.green : KM.red }}>
+            {result.text}
+          </Text>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
 export default function ConfigScreen() {
   const insets = useSafeAreaInsets();
-  const { baseUrl, token, status, agent, knownAddresses, setBaseUrl, setToken, detect } =
+  const { baseUrl, urls, token, status, agent, deviceName, lastSyncAt, lastError, pair, addUrl, unpair, detect } =
     useConnection();
-  const [urlInput, setUrlInput] = useState(baseUrl ?? '');
-  const [tokenInput, setTokenInput] = useState(token);
+  const [pairInput, setPairInput] = useState('');
+  const [urlInput, setUrlInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const [pairError, setPairError] = useState<string | null>(null);
   const s = statusLine(status);
   const integrations = useIntegrations();
   const contactsStatus = useContactsStatus();
@@ -53,12 +215,21 @@ export default function ConfigScreen() {
   const autoSpeak = useSpeech((s) => s.autoSpeak);
   const setAutoSpeak = useSpeech((s) => s.setAutoSpeak);
 
-  const onSave = async () => {
+  const paired = token.startsWith('kmxd_');
+
+  const onPair = async () => {
+    const link = parsePairLink(pairInput);
+    if (!link) {
+      setPairError('Paste the link or type the code `karmax device pair` printed.');
+      return;
+    }
     setBusy(true);
+    setPairError(null);
     try {
-      await setToken(tokenInput.trim());
-      if (urlInput.trim()) await setBaseUrl(urlInput.trim());
-      else await detect();
+      await pair(link.code, [...link.urls, ...(urlInput.trim() ? [urlInput.trim()] : [])]);
+      setPairInput('');
+    } catch (e) {
+      setPairError((e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -86,44 +257,39 @@ export default function ConfigScreen() {
             <Text className="font-mono-medium text-[13px] text-km-text">{s.label}</Text>
             {agent ? <Text className="font-mono text-xs text-km-muted">{`· ${agent}`}</Text> : null}
           </View>
-          {baseUrl ? (
-            <Text selectable className="font-mono text-xs text-km-muted">
-              {baseUrl}
-            </Text>
-          ) : null}
+          <Row label="via" value={baseUrl ?? '—'} />
+          <Row label="this phone" value={paired ? (deviceName ?? 'paired') : token === 'open' ? 'open daemon (no auth)' : 'not paired'} />
+          <Row label="last sync" value={ago(lastSyncAt)} />
+          {lastError ? <Row label="problem" value={lastError} color={KM.red} /> : null}
         </View>
+        <Button label="reconnect" onPress={() => void detect()} />
       </View>
 
       <View className="gap-3">
-        <Field
-          label="endpoint"
-          value={urlInput}
-          onChangeText={setUrlInput}
-          placeholder="http://<karmax-host>:9091 (blank = auto)"
-        />
-        <Field
-          label="access token"
-          value={tokenInput}
-          onChangeText={setTokenInput}
-          placeholder="KARMAX_API_TOKEN"
-          secure
-        />
-        <Pressable
-          onPress={onSave}
-          disabled={busy}
-          className="items-center rounded-md py-3"
-          style={{ borderCurve: 'continuous', backgroundColor: KM.amber }}>
-          <Text className="font-mono-bold text-[13px]" style={{ color: KM.ink }}>
-            {busy ? 'linking…' : 'save & connect'}
-          </Text>
-        </Pressable>
-        <Pressable
-          onPress={() => detect()}
-          className="items-center rounded-md border border-km-line py-3"
-          style={{ borderCurve: 'continuous' }}>
-          <Text className="font-mono-medium text-[13px] text-km-text">scan</Text>
-        </Pressable>
+        <Text className="font-mono text-xs uppercase text-km-muted">{paired ? 'pairing' : 'pair this phone'}</Text>
+        {paired ? (
+          <Button label="unpair this phone" onPress={() => void unpair()} />
+        ) : (
+          <>
+            <Text className="font-mono text-[11px] leading-4 text-km-muted">
+              On the computer running KARMAX, run `karmax device pair` and scan the QR code with the camera — or
+              paste its link or type its code here.
+            </Text>
+            <Field label="pairing code or link" value={pairInput} onChangeText={setPairInput} placeholder="ABC-DEF-GHJ" />
+            <Field
+              label="address (only if it is not found)"
+              value={urlInput}
+              onChangeText={setUrlInput}
+              placeholder="http://<karmax-host>:9091"
+            />
+            <Button label={busy ? 'pairing…' : 'pair'} onPress={onPair} disabled={busy} primary />
+            {pairError ? <Text className="font-mono text-[11px] text-km-red">{pairError}</Text> : null}
+          </>
+        )}
       </View>
+
+      <LocationSection />
+      <PushSection />
 
       <View className="gap-2">
         <Text className="font-mono text-xs uppercase text-km-muted">integrations</Text>
@@ -203,25 +369,33 @@ export default function ConfigScreen() {
         </Pressable>
       </View>
 
-      {knownAddresses.length > 0 ? (
-        <View className="gap-2">
-          <Text className="font-mono text-xs uppercase text-km-muted">known addresses</Text>
-          {knownAddresses.map((addr) => (
-            <Pressable
-              key={addr}
+      <View className="gap-2">
+        <Text className="font-mono text-xs uppercase text-km-muted">addresses (tried in order)</Text>
+        {urls.map((addr) => (
+          <View
+            key={addr}
+            className="flex-row items-center gap-2 rounded-md border border-km-line bg-km-panel px-3 py-3"
+            style={{ borderCurve: 'continuous' }}>
+            <View
+              style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: addr === baseUrl ? KM.green : KM.line }}
+            />
+            <Text selectable className="flex-1 font-mono text-xs text-km-text">
+              {addr}
+            </Text>
+          </View>
+        ))}
+        {paired ? (
+          <>
+            <Field label="add an address" value={urlInput} onChangeText={setUrlInput} placeholder="https://<host>.<tailnet>.ts.net" />
+            <Button
+              label="add & connect"
               onPress={() => {
-                setUrlInput(addr);
-                setBaseUrl(addr);
+                if (urlInput.trim()) void addUrl(urlInput.trim()).then(() => setUrlInput(''));
               }}
-              className="rounded-md border border-km-line bg-km-panel px-3 py-3"
-              style={{ borderCurve: 'continuous' }}>
-              <Text selectable className="font-mono text-xs text-km-text">
-                {addr}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-      ) : null}
+            />
+          </>
+        ) : null}
+      </View>
     </ScrollView>
   );
 }

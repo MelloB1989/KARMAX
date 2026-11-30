@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import * as Notifications from 'expo-notifications';
 import { useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
 
 import {
-  completeDeviceAction,
   decideProposal,
   fetchActivity,
   fetchDeviceActions,
@@ -30,13 +30,8 @@ import {
   fetchContactsCount,
 } from '@/lib/api';
 import { getAllContacts } from '@/lib/contacts';
-import {
-  createCalendarEvent,
-  createReminder,
-  type CalendarEventSpec,
-  type ReminderSpec,
-} from '@/lib/calendar';
-import { registerForPushAsync } from '@/lib/notifications';
+import { syncDeviceActions } from '@/lib/device-sync';
+import { registerForPushAsync, usePushState } from '@/lib/notifications';
 import { useConnection } from '@/stores/connection';
 
 export function useMessages() {
@@ -177,6 +172,9 @@ export function useDeviceActions(status = '') {
 
 // useProcessDeviceActions polls for pending on-device actions and performs them
 // locally (EventKit calendar/reminders), reporting each result back to KARMAX.
+// useProcessDeviceActions works through the actions KARMAX queued for this
+// phone while the app is open. The daemon expires stale ones and hands them
+// over oldest first, a capped batch per sync (see device-sync.ts).
 export function useProcessDeviceActions() {
   const baseUrl = useConnection((s) => s.baseUrl);
   const token = useConnection((s) => s.token);
@@ -190,20 +188,8 @@ export function useProcessDeviceActions() {
       if (busy.current) return;
       busy.current = true;
       try {
-        const pending = await fetchDeviceActions(baseUrl, token, 'pending');
-        for (const a of pending) {
-          try {
-            let result = 'unsupported';
-            if (a.kind === 'calendar_event') {
-              result = `event:${await createCalendarEvent(a.payload as unknown as CalendarEventSpec)}`;
-            } else if (a.kind === 'reminder') {
-              result = `reminder:${await createReminder(a.payload as unknown as ReminderSpec)}`;
-            }
-            await completeDeviceAction(baseUrl, token, a.id, 'done', result);
-          } catch (e) {
-            await completeDeviceAction(baseUrl, token, a.id, 'failed', (e as Error)?.message ?? 'failed');
-          }
-        }
+        await syncDeviceActions(baseUrl, token);
+        await useConnection.getState().markSynced();
       } catch {
         // ignore; retry next tick
       } finally {
@@ -373,28 +359,39 @@ export function useMarkAllNotificationsRead() {
 // usePushRegistration obtains the Expo push token once connected and registers
 // it with KARMAX so the agent can proactively push to this device. No-ops in
 // Expo Go / on a simulator (token unavailable) and retries when inputs change.
+// usePushRegistration registers this phone's push token with the daemon on
+// every launch (and every reconnect to a different address), and again
+// whenever the OS hands the app a new token — a token the daemon last saw
+// months ago is how pushes silently stopped arriving.
 export function usePushRegistration() {
   const baseUrl = useConnection((s) => s.baseUrl);
   const token = useConnection((s) => s.token);
   const status = useConnection((s) => s.status);
-  const registered = useRef(false);
 
   useEffect(() => {
-    if (registered.current) return;
     if (status !== 'connected' || !baseUrl || !token) return;
-
-    registered.current = true;
-    (async () => {
-      const expoPushToken = await registerForPushAsync();
-      if (!expoPushToken) {
-        registered.current = false;
-        return;
-      }
+    let cancelled = false;
+    const send = async (expoPushToken: string) => {
       try {
         await registerPushToken(baseUrl, token, expoPushToken, Platform.OS);
-      } catch {
-        registered.current = false;
+        if (!cancelled) usePushState.getState().set('registered', `…${expoPushToken.slice(-10)}`);
+      } catch (e) {
+        if (!cancelled) usePushState.getState().set('error', (e as Error)?.message ?? 'registration failed');
       }
-    })();
+    };
+    void registerForPushAsync().then((t) => {
+      if (t && !cancelled) void send(t);
+    });
+    // The OS rotates push tokens now and then; the new one arrives here.
+    // Its data is the native token, so ask for the Expo token again.
+    const sub = Notifications.addPushTokenListener(() => {
+      void registerForPushAsync().then((t) => {
+        if (t && !cancelled) void send(t);
+      });
+    });
+    return () => {
+      cancelled = true;
+      sub.remove();
+    };
   }, [status, baseUrl, token]);
 }
