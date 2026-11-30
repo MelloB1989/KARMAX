@@ -287,3 +287,23 @@ policy:
   # (A source's first look at an account is never a page either: it is marked
   # backlog.)
   urgent_max_age: 2h
+  # Attention. Everything bound for you gets a level: critical (pages now, even
+  # in quiet hours: hard-floor approvals, outages, security, anything that
+  # expires before quiet hours end), urgent (pages now outside quiet hours),
+  # routine (never pages: the next digest), log (recorded only). A source's
+  # urgent mark is evidence for the level, not the level.
+  timezone: Europe/London       # yours, for quiet hours and digests; unset = the daemon's
+  quiet: {from: "00:30", to: "08:30"}   # `quiet: off` for none
+  digest: ["08:30", "19:00"]    # one message each, needs-you first; [] or `off` for none
+  health_grace: 15m             # a component down this long pages once; a blip never does
+  # How your reactions to pages are read. A reply about a page within the
+  # window means it was useful; "don't ping me for this" means not wanted;
+  # silence means ignored. This many ignored pages about the same thing (net
+  # of the useful ones) lower its level by one, never for a critical item.
+  # Evidence fades with the half-life. Your own "don't ping me for X" / "always
+  # tell me when Y" applies at once and outranks anything learned; ask "what
+  # do you no longer ping me about?" to list and undo them.
+  learn:
+    window: 2h
+    ignored_to_demote: 4
+    half_life: 720h

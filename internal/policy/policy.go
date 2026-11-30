@@ -52,7 +52,7 @@ type Config struct {
 	// item that happened hours before it reached KARMAX — a source catching up
 	// after a restart or on first sight — is context, not news. Default 2h.
 	UrgentMaxAge time.Duration `yaml:"urgent_max_age"`
-	// Timezone is the operator's, as an IANA name ("Asia/Kolkata"), for quiet
+	// Timezone is the operator's, as an IANA name ("Europe/London"), for quiet
 	// hours and digests. Unset means the daemon's own.
 	Timezone string `yaml:"timezone"`
 	// Quiet is when only a critical item pages the operator; what is urgent
@@ -194,6 +194,11 @@ func (p Policy) Brief() string {
 		fmt.Fprintf(&b, "- **The operator's WhatsApp is for %s only.** No digests, status lines or FYIs: those are logged to their app (`app.push`, which reaches WhatsApp only with `urgent` set and only when it truly cannot wait).\n", strings.Join(reach, ", "))
 	}
 	b.WriteString("- Replying to the operator in a conversation they started is always fine; this is about reaching out unprompted.\n")
+	if p.sched.quiet {
+		fmt.Fprintf(&b, "- **Quiet hours %02d:%02d–%02d:%02d** (%s): only something critical reaches them then — a hard-floor approval, an outage, a security matter, or something that cannot wait for morning. KARMAX holds the rest and delivers it when quiet hours end.\n",
+			p.sched.quietFrom/60, p.sched.quietFrom%60, p.sched.quietTo/60, p.sched.quietTo%60, p.sched.loc)
+	}
+	b.WriteString("- **When the operator says how they want to be told about something** (\"don't ping me for X\", \"always tell me when Y\", \"what do you no longer ping me about?\"), record, list or undo it with `attention.preferences` in that turn. It applies to the very next matching item.\n")
 	if p.whatsapp[Urgent] || p.whatsapp[Sent] {
 		b.WriteString("- **KARMAX reports for you; do not message the operator about an event yourself.** ")
 		if p.whatsapp[Urgent] {

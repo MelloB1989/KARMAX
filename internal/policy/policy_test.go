@@ -172,7 +172,7 @@ func TestQuietHoursAndDigestsCanBeTurnedOff(t *testing.T) {
 	}
 	raw := `
 policy:
-  timezone: Asia/Kolkata
+  timezone: Europe/London
   quiet: off
   digest: off
   health_grace: 30m
@@ -185,7 +185,7 @@ policy:
 	if p.HasQuietHours() || p.HasDigests() {
 		t.Error("quiet: off / digest: off left them on")
 	}
-	if p.Location().String() != "Asia/Kolkata" || p.HealthGrace() != 30*time.Minute || p.LearnWindow() != time.Hour || p.IgnoredToDemote() != 6 {
+	if p.Location().String() != "Europe/London" || p.HealthGrace() != 30*time.Minute || p.LearnWindow() != time.Hour || p.IgnoredToDemote() != 6 {
 		t.Errorf("settings not read: %v %v %v %v", p.Location(), p.HealthGrace(), p.LearnWindow(), p.IgnoredToDemote())
 	}
 	if !p.NextDigest(time.Now()).IsZero() || !p.QuietEnd(time.Now()).IsZero() {
