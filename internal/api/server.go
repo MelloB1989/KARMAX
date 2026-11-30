@@ -66,6 +66,9 @@ type Server struct {
 	runApproved func(ctx context.Context, prompt string) (string, error)
 	// devices is the bookkeeping for paired phones — see device.go.
 	devices *deviceState
+	// identity is the instance secret paired phones check the daemon by —
+	// see identity.go.
+	identity instanceIdentity
 }
 
 // ChatTurnOptions is one turn's own request to override the chat kind's
@@ -187,10 +190,12 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 	srv := &Server{addr: addr, port: port, token: strings.TrimSpace(token), browserToken: strings.TrimSpace(browserToken), agents: agents, store: s, scheduler: sched, mem: mem, cfg: cfg, log: log,
 		registryCache: loopregistry.NewIndexCache(5 * time.Minute), devices: newDeviceState()}
 
-	// Routes wrapped in appAuth are the ones a paired phone's device token
-	// may use (see device.go); auth alone refuses that token. A route joins
-	// that set only if the app needs it and it cannot run a tool, change
-	// configuration or rewrite memory.
+	// Routes wrapped in appAuth (and chatAuth) are the ones a paired phone's
+	// device token may use (see device.go); auth alone refuses that token.
+	// Chat is the exception that matters: through chatAuth a phone talks to
+	// the agent with the operator's authority, and the agent can use every
+	// tool it has. Nothing else a phone reaches runs a tool directly, changes
+	// configuration, rewrites memory or erases a record.
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/ping", srv.handlePing)
 	// A goroutine dump for the machine's own operator. The alternative was
@@ -198,29 +203,31 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 	// destroys the state it is diagnosing. Loopback only: a stack trace is a
 	// map of the program.
 	mux.HandleFunc("/debug/goroutines", func(w http.ResponseWriter, r *http.Request) {
+		// Behind a local reverse proxy (`tailscale serve`) a tailnet peer's
+		// request arrives from loopback too; a forwarded one is not local.
 		host, _, _ := net.SplitHostPort(r.RemoteAddr)
-		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() || isForwarded(r) {
 			http.Error(w, "loopback only", http.StatusForbidden)
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain")
 		_ = pprof.Lookup("goroutine").WriteTo(w, 2)
 	})
-	mux.HandleFunc("/api/chat", srv.appAuth(srv.handleChat))
-	mux.HandleFunc("POST /api/chat/stream", srv.appAuth(srv.handleChatStream))
-	mux.HandleFunc("GET /api/chat/options", srv.appAuth(srv.handleChatOptions))
-	mux.HandleFunc("GET /api/chat/conversations", srv.appAuth(srv.handleChatConversations))
-	mux.HandleFunc("GET /api/chat/conversations/{id}", srv.appAuth(srv.handleChatHistory))
-	mux.HandleFunc("DELETE /api/chat/conversations/{id}", srv.appAuth(srv.handleChatDelete))
-	mux.HandleFunc("/api/messages", srv.appAuth(srv.handleMessages))
-	mux.HandleFunc("POST /api/conversation/reset", srv.appAuth(srv.handleResetConversation))
+	mux.HandleFunc("/api/chat", srv.chatAuth(srv.handleChat))
+	mux.HandleFunc("POST /api/chat/stream", srv.chatAuth(srv.handleChatStream))
+	mux.HandleFunc("GET /api/chat/options", srv.chatAuth(srv.handleChatOptions))
+	mux.HandleFunc("GET /api/chat/conversations", srv.chatAuth(srv.handleChatConversations))
+	mux.HandleFunc("GET /api/chat/conversations/{id}", srv.chatAuth(srv.handleChatHistory))
+	mux.HandleFunc("DELETE /api/chat/conversations/{id}", srv.auth(srv.handleChatDelete))
+	mux.HandleFunc("/api/messages", srv.chatAuth(srv.handleMessages))
+	mux.HandleFunc("POST /api/conversation/reset", srv.auth(srv.handleResetConversation))
 	mux.HandleFunc("/api/push/register", srv.appAuth(srv.handlePushRegister))
 	mux.HandleFunc("GET /api/proposals", srv.appAuth(srv.handleProposals))
 	mux.HandleFunc("POST /api/proposals/{id}/decision", srv.appAuth(srv.handleProposalDecision))
 	mux.HandleFunc("GET /api/notifications", srv.appAuth(srv.handleNotifications))
 	mux.HandleFunc("POST /api/notifications/read-all", srv.appAuth(srv.handleReadAllNotifications))
 	mux.HandleFunc("GET /api/reviews", srv.appAuth(srv.handleListReviews))
-	mux.HandleFunc("POST /api/reviews/{id}/answer", srv.appAuth(srv.handleAnswerReview))
+	mux.HandleFunc("POST /api/reviews/{id}/answer", srv.auth(srv.handleAnswerReview))
 	mux.HandleFunc("POST /api/notifications/{id}/read", srv.appAuth(srv.handleReadNotification))
 	mux.HandleFunc("GET /api/activity", srv.appAuth(srv.handleActivity))
 	mux.HandleFunc("POST /api/jobs/{id}/run", srv.auth(srv.handleRunJob))
@@ -393,10 +400,19 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 			next(w, r.WithContext(context.WithValue(r.Context(), scopeCtxKey{}, scopeFull)))
 		case hasBearer && s.browserToken != "" && supplied == s.browserToken:
 			next(w, r.WithContext(context.WithValue(r.Context(), scopeCtxKey{}, scopeBrowserOnly)))
-		case hasBearer && isLiveDevice(s, supplied):
-			// A paired phone's token is genuine but this route is not one of
-			// the app's: 403, not 401, so the app does not think it is unpaired.
-			writeJSON(w, http.StatusForbidden, map[string]any{"error": "not available to a paired device"})
+		case hasBearer && strings.HasPrefix(supplied, store.DeviceTokenPrefix):
+			// A paired phone's token on a route that is not one of the app's:
+			// 403 if genuine, so the app does not think it is unpaired; 503 if
+			// the store could not say, so a hiccup does not unpair it either.
+			live, err := isLiveDevice(s, supplied)
+			switch {
+			case err != nil:
+				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
+			case live:
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "not available to a paired device"})
+			default:
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+			}
 		default:
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 		}
@@ -448,6 +464,12 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "message is required"})
 		return
 	}
+	device, isDevice := deviceFromContext(r.Context())
+	if isDevice && (strings.TrimSpace(req.Agent) != "" || strings.TrimSpace(req.As) != "") {
+		// A phone speaks as the operator who paired it, to the default agent.
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "a paired device speaks as the operator only: agent and as are not accepted"})
+		return
+	}
 	ag := s.resolveAgent(req.Agent)
 	if ag == nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "no agent available"})
@@ -456,6 +478,12 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 	defer cancel()
+	if isDevice {
+		// Revoking the phone stops this turn.
+		var stop func()
+		ctx, stop = s.devices.watch(ctx, device.ID)
+		defer stop()
+	}
 	if member := strings.TrimSpace(req.As); member != "" {
 		ctx = connectorkit.WithActor(ctx, member)
 	}
@@ -465,6 +493,12 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	request := agent.NewRequest("chat-"+uuid.New().String(), agent.RequestChat)
 	request.Asked, request.Where = req.Message, "the operator, in the KARMAX app"
 	ctx = agent.WithRequest(ctx, request)
+	if isDevice {
+		// So revoking the phone also cancels a task this request becomes.
+		if err := s.store.RecordDeviceRequest(device.ID, request.ID, ""); err != nil {
+			s.log.Warn("could not record a device request", zap.Error(err))
+		}
+	}
 
 	reply, err := ag.Chat(ctx, req.Message)
 	if err != nil {
@@ -601,6 +635,12 @@ func (s *Server) handleProposalDecision(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "decision must be 'approve' or 'reject'"})
 		return
 	}
+	if _, isDevice := deviceFromContext(r.Context()); isDevice {
+		if status, msg := s.devicePolicyForDecision(*p, req.Decision, req.Edit, req.Note); status != 0 {
+			writeJSON(w, status, map[string]any{"error": msg})
+			return
+		}
+	}
 	if req.Decision == "approve" && !s.canRunApproval() {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "no agent available"})
 		return
@@ -623,6 +663,26 @@ func (s *Server) handleProposalDecision(w http.ResponseWriter, r *http.Request) 
 	}
 	updated, _ := s.store.GetProposal(id)
 	writeJSON(w, http.StatusOK, map[string]any{"proposal": proposalJSON(*updated)})
+}
+
+// devicePolicyForDecision is what a paired phone may decide: a plain approve
+// or reject of a pending proposal. Not an edit — approve-with-edit runs the
+// edited text as the operator's instruction. Not a proposal on the hard
+// floor unless api.device.approve_hard_floor says so. Not a note while chat
+// is off for phones: a note reaches the agent as the operator's words, which
+// would be chat by another door. 0 means allowed.
+func (s *Server) devicePolicyForDecision(p store.StoredProposal, decision, edit, note string) (int, string) {
+	cfg := s.deviceCfg()
+	if strings.TrimSpace(edit) != "" {
+		return http.StatusForbidden, "a paired phone cannot approve with an edit; approve or reject as proposed, or edit with the full token"
+	}
+	if strings.TrimSpace(note) != "" && !cfg.chat {
+		return http.StatusForbidden, "a note reaches the agent as your words, and chat from a paired phone is off (api.device.chat)"
+	}
+	if decision == "approve" && !cfg.approveHardFloor && onHardFloor(p) {
+		return http.StatusForbidden, "this proposal is on (or reads like) the hard floor — payments, deletions, secrets — and a paired phone may not approve it (api.device.approve_hard_floor); approve it on WhatsApp or with the full token"
+	}
+	return 0, ""
 }
 
 // ErrAlreadyDecided is a decision on a proposal someone has already decided.
@@ -1190,7 +1250,15 @@ func (s *Server) handleCompleteDeviceAction(w http.ResponseWriter, r *http.Reque
 	if status == "" {
 		status = "done"
 	}
+	if status != "done" && status != "failed" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "status must be done or failed"})
+		return
+	}
 	if err := s.store.CompleteDeviceAction(id, status, req.Result); err != nil {
+		if errors.Is(err, store.ErrDeviceActionNotPending) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
@@ -1291,6 +1359,14 @@ func (s *Server) handleIntegrations(w http.ResponseWriter, r *http.Request) {
 		add("ntfy", "ntfy", "off", "NTFY_TOPIC not set")
 	}
 
+	// Details carry paths, base URLs and the ntfy topic, which is in effect
+	// a credential (anyone who knows it can post to the operator). A paired
+	// phone gets name and status only.
+	if _, isDevice := deviceFromContext(r.Context()); isDevice {
+		for _, it := range out {
+			it["detail"] = ""
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"integrations": out})
 }
 

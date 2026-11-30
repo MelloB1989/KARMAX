@@ -33,14 +33,20 @@ webhooks:
   #   signature_header: "X-Hub-Signature-256"
 
 # API the phone app talks to (auth: KARMAX_API_TOKEN for you; a paired phone
-# gets its own narrower token from `karmax device pair`).
+# gets its own token from `karmax device pair`). A paired phone never reaches
+# the tool or configuration routes, but one that may chat acts with YOUR
+# authority through the agent, which can use every tool it has. If a phone is
+# lost, `karmax device revoke <id>` at once: it refuses the token, stops its
+# running chats, cancels the tasks its requests became and drops its pushes.
 # api:
 #   enabled: true
 #   port: 9091
 #   device:
-#     # Tried before the LAN / tailnet addresses the daemon finds itself, e.g.
+#     # Tried before the tailnet / LAN addresses the daemon finds itself, e.g.
 #     # an HTTPS MagicDNS name fronted by `tailscale serve --bg 9091`.
 #     urls: ["https://pc2.tailnet-example.ts.net"]
+#     chat: true                 # false: phones get location, notifications, approvals only
+#     approve_hard_floor: false  # true lets a phone approve payments, deletions, secrets
 #     pair_code_minutes: 10
 #     location_retention_days: 30
 #     location_max_points: 20000

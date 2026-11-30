@@ -255,6 +255,15 @@ type DeviceAPIConfig struct {
 	// ActionsPerSync caps how many queued actions one sync hands a phone
 	// (default 20).
 	ActionsPerSync int `yaml:"actions_per_sync"`
+	// Chat lets a paired phone talk to the agent (default true). A phone
+	// that may chat acts with the operator's authority through the agent,
+	// which can use every tool the agent has. Set false to pair a phone for
+	// location, notifications and approvals only.
+	Chat *bool `yaml:"chat"`
+	// ApproveHardFloor lets a paired phone approve a proposal on the hard
+	// floor (payments, deletions, sharing secrets). Default false: those are
+	// approved with the full token or on WhatsApp, not from a phone alone.
+	ApproveHardFloor bool `yaml:"approve_hard_floor"`
 }
 
 type WebhookRouteConfig struct {

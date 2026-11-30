@@ -232,3 +232,126 @@ func scanDevice(r rowScanner) (Device, error) {
 	}
 	return d, nil
 }
+
+// RecordDeviceRequest notes that a paired device made a chat request: by its
+// request id when the API made the request, by its conversation id when the
+// runtime did (a streamed chat). CancelDeviceTasks reads these back.
+func (s *Store) RecordDeviceRequest(deviceID, requestID, conversationID string) error {
+	_, err := s.exec(
+		`INSERT INTO device_requests (device_id, request_id, conversation_id, created_at) VALUES (?, ?, ?, ?)`,
+		deviceID, requestID, conversationID, time.Now(),
+	)
+	return err
+}
+
+// CancelDeviceTasks cancels every unfinished task that continues a request a
+// device made, so revoking a lost phone also stops what it set going. It
+// returns the ids of the tasks it cancelled. A round already running finishes
+// its current step; the task is not picked up again.
+func (s *Store) CancelDeviceTasks(deviceID string) ([]string, error) {
+	rows, err := s.query(`SELECT request_id, conversation_id FROM device_requests WHERE device_id = ?`, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	var requestIDs, conversations []string
+	for rows.Next() {
+		var rid, cid string
+		if err := rows.Scan(&rid, &cid); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if rid != "" {
+			requestIDs = append(requestIDs, rid)
+		}
+		if cid != "" {
+			conversations = append(conversations, cid)
+		}
+	}
+	rows.Close()
+
+	// A streamed chat's request is journalled by the runtime with its
+	// conversation in Where: "… (conversation <id>)".
+	for _, cid := range conversations {
+		r, err := s.query(`SELECT event_id FROM agent_turns WHERE event_kind = 'request.chat' AND event_json LIKE ?`,
+			"%(conversation "+likeEscape(cid)+")%")
+		if err != nil {
+			return nil, err
+		}
+		for r.Next() {
+			var id string
+			if err := r.Scan(&id); err == nil {
+				requestIDs = append(requestIDs, id)
+			}
+		}
+		r.Close()
+	}
+
+	var cancelled []string
+	for _, rid := range requestIDs {
+		r, err := s.query(`SELECT id, status FROM tasks WHERE request_id = ?`, rid)
+		if err != nil {
+			return cancelled, err
+		}
+		type ts struct{ id, status string }
+		var found []ts
+		for r.Next() {
+			var t ts
+			if err := r.Scan(&t.id, &t.status); err == nil {
+				found = append(found, t)
+			}
+		}
+		r.Close()
+		for _, t := range found {
+			switch t.status {
+			case TaskDone, TaskFailed, TaskCancelled:
+				continue
+			}
+			if err := s.SetTaskStatus(t.id, TaskCancelled); err != nil {
+				return cancelled, err
+			}
+			cancelled = append(cancelled, t.id)
+		}
+	}
+	return cancelled, nil
+}
+
+// likeEscape keeps a value from acting as a LIKE pattern. Conversation ids
+// are uuids, so this is belt and braces.
+func likeEscape(s string) string {
+	return strings.NewReplacer("%", "", "_", "").Replace(s)
+}
+
+// LivePairCodeHashes are the hashes of the pairing codes still unused and
+// unexpired — what the daemon proves knowledge of to a pairing phone.
+func (s *Store) LivePairCodeHashes() ([]string, error) {
+	rows, err := s.query(`SELECT code_hash FROM device_pair_codes WHERE used_at IS NULL AND expires_at > ?`, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// DeviceByID finds a device, revoked or not.
+func (s *Store) DeviceByID(id string) (Device, bool, error) {
+	d, err := scanDevice(s.queryRow(
+		`SELECT id, name, platform, created_at, last_seen_at, revoked_at FROM devices WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Device{}, false, nil
+	}
+	if err != nil {
+		return Device{}, false, err
+	}
+	return d, true, nil
+}
+
+// PairCodeHash is the form a code is stored and proven in.
+func PairCodeHash(code string) string { return hashSecret(NormalizePairCode(code)) }

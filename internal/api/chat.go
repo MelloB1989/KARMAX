@@ -20,6 +20,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/chatlog"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 // harnessEvent is a local alias for ChatEvent: this file only forwards events
@@ -197,8 +198,34 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 
 	opts := ChatTurnOptions{Model: body.Model, Effort: body.Effort}
+	ctx := r.Context()
+	device, isDevice := deviceFromContext(ctx)
+	if isDevice {
+		// Revoking the phone cancels this turn, and the stream stops at its
+		// next event even if the turn ignores the cancel; the runtime makes
+		// this turn's request, so it is found later by conversation id.
+		var stop func()
+		ctx, stop = s.devices.watch(ctx, device.ID)
+		defer stop()
+		if err := s.store.RecordDeviceRequest(device.ID, "", id); err != nil {
+			s.log.Warn("could not record a device conversation", zap.Error(err))
+		}
+	}
 	streamTurn(w, id, isNew, func(sink func(harnessEvent)) (string, error) {
-		return s.chatTurn(r.Context(), id, body.Message, opts, sink)
+		guarded := sink
+		if isDevice {
+			guarded = func(e harnessEvent) {
+				if s.devices.isRevoked(device.ID) || ctx.Err() != nil {
+					return // revoked: nothing more reaches that phone
+				}
+				sink(e)
+			}
+		}
+		text, err := s.chatTurn(ctx, id, body.Message, opts, guarded)
+		if isDevice && s.devices.isRevoked(device.ID) {
+			return "", errors.New("this phone was revoked")
+		}
+		return text, err
 	})
 }
 

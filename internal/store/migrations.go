@@ -1097,6 +1097,22 @@ var migrations = []string{
 		UNIQUE (device, at)
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_locations_at ON locations(at)`,
+
+	// 039_device_scope — the hard-floor rule a proposal's raiser named, so a
+	// paired phone can be kept from approving it; and which requests a paired
+	// phone made, so revoking it can cancel the tasks they turned into. A
+	// streamed chat's request is made by the runtime, so it is found by its
+	// conversation id instead (request_id '' then).
+	`ALTER TABLE proposals ADD COLUMN floor TEXT NOT NULL DEFAULT ''`,
+	`CREATE TABLE IF NOT EXISTS device_requests (
+		id              INTEGER PRIMARY KEY AUTOINCREMENT,
+		device_id       TEXT NOT NULL,
+		request_id      TEXT NOT NULL DEFAULT '',
+		conversation_id TEXT NOT NULL DEFAULT '',
+		created_at      DATETIME NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_device_requests_device ON device_requests(device_id)`,
+	`CREATE INDEX IF NOT EXISTS idx_locations_device ON locations(device, at)`,
 }
 
 // schema is the translated form of `migrations` for the backend in use, built

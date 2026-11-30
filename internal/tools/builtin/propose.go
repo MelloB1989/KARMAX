@@ -136,6 +136,7 @@ func CreateProposalOnFloor(s *store.Store, agentID, kind, title, summary, action
 		Summary:        summary,
 		ProposedAction: action,
 		Status:         "pending",
+		Floor:          floor,
 	}); err != nil {
 		return "", err
 	}

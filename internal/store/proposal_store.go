@@ -19,13 +19,16 @@ type StoredProposal struct {
 	DecisionNote   string
 	Result         string
 	DecidedBy      string
-	CreatedAt      time.Time
-	DecidedAt      *time.Time
+	// Floor is the hard-floor rule the raiser named for this approval
+	// (payments, deletions, sharing secrets …), "" when none was named.
+	Floor     string
+	CreatedAt time.Time
+	DecidedAt *time.Time
 }
 
 const proposalCols = `id, agent_id, COALESCE(kind,''), title, COALESCE(summary,''), ` +
 	`COALESCE(context,''), COALESCE(proposed_action,''), status, COALESCE(decision_note,''), ` +
-	`COALESCE(result,''), COALESCE(decided_by,''), created_at, decided_at`
+	`COALESCE(result,''), COALESCE(decided_by,''), COALESCE(floor,''), created_at, decided_at`
 
 // HasSimilarProposal reports whether a near-identical proposal already exists:
 // still pending with the same title, OR any with the same title created within
@@ -46,9 +49,9 @@ func (s *Store) CreateProposal(p StoredProposal) error {
 		p.Status = "pending"
 	}
 	_, err := s.exec(
-		`INSERT INTO proposals (id, agent_id, kind, title, summary, context, proposed_action, status)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, p.AgentID, p.Kind, p.Title, p.Summary, p.Context, p.ProposedAction, p.Status,
+		`INSERT INTO proposals (id, agent_id, kind, title, summary, context, proposed_action, status, floor)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.AgentID, p.Kind, p.Title, p.Summary, p.Context, p.ProposedAction, p.Status, p.Floor,
 	)
 	return err
 }
@@ -106,7 +109,7 @@ func scanProposals(rows *sql.Rows) ([]StoredProposal, error) {
 		var p StoredProposal
 		var decided sql.NullTime
 		if err := rows.Scan(&p.ID, &p.AgentID, &p.Kind, &p.Title, &p.Summary, &p.Context,
-			&p.ProposedAction, &p.Status, &p.DecisionNote, &p.Result, &p.DecidedBy, &p.CreatedAt, &decided); err != nil {
+			&p.ProposedAction, &p.Status, &p.DecisionNote, &p.Result, &p.DecidedBy, &p.Floor, &p.CreatedAt, &decided); err != nil {
 			return nil, err
 		}
 		if decided.Valid {

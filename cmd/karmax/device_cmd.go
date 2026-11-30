@@ -18,9 +18,17 @@ func deviceCmd() *cobra.Command {
 		Use:     "device",
 		Aliases: []string{"devices"},
 		Short:   "Pair the phone app and manage paired phones",
-		Long: "A phone pairs once and gets a token of its own, which reaches only what the\n" +
-			"app needs (chat, approvals, notifications, memory reads, device actions, push,\n" +
-			"location) and can never run a tool. Revoke it here if the phone is lost.",
+		Long: "A phone pairs once and gets a token of its own. It reaches only the app's\n" +
+			"routes (chat, approvals, notifications, memory reads, device actions, push,\n" +
+			"location), never the tool or configuration routes directly.\n\n" +
+			"But a phone that may chat (api.device.chat, on by default) talks to the agent\n" +
+			"with YOUR authority, as your WhatsApp chat does, and the agent can use every\n" +
+			"tool it has, shell included. It can also approve pending proposals that are not\n" +
+			"on the hard floor. Treat a paired phone like a logged-in session: if it is lost,\n" +
+			"run `karmax device revoke` at once. That refuses its token, stops its running\n" +
+			"chats, cancels the tasks its requests became and drops its push tokens.\n" +
+			"Set api.device.chat: false in karmax.yaml to pair phones for location,\n" +
+			"notifications and approvals only.",
 	}
 	cmd.AddCommand(devicePairCmd(), deviceLsCmd(), deviceRevokeCmd(), devicePingCmd())
 	return cmd
@@ -42,8 +50,14 @@ func devicePairCmd() *cobra.Command {
 			expires, _ := out["expires_at"].(string)
 			urls := asStrList(out["urls"])
 
-			fmt.Println("Scan this with the phone's camera (it opens KARMAX), or in the app go to")
+			fmt.Println("Scan this with the phone's camera (it opens KARMAX's pairing screen, which")
+			fmt.Println("shows the addresses below and asks you to confirm), or in the app go to")
 			fmt.Println("config → pair this phone and type the code.")
+			if chat, _ := out["chat"].(bool); chat {
+				fmt.Println("This phone will be able to chat: it acts with your authority through the agent.")
+			} else {
+				fmt.Println("Chat from phones is off (api.device.chat): location, notifications, approvals.")
+			}
 			fmt.Println()
 			qrterminal.GenerateWithConfig(link, qrterminal.Config{
 				Level: qrterminal.L, Writer: os.Stdout, HalfBlocks: true,
@@ -143,7 +157,12 @@ func deviceRevokeCmd() *cobra.Command {
 				return err
 			}
 			d, _ := out["revoked"].(map[string]any)
-			fmt.Printf("Revoked %v (%v). It can no longer reach KARMAX and gets no pushes.\n", d["name"], d["id"])
+			fmt.Printf("Revoked %v (%v): its token is refused and it gets no pushes.\n", d["name"], d["id"])
+			fmt.Printf("  chats stopped    %v\n", out["chats_stopped"])
+			fmt.Printf("  tasks cancelled  %d\n", len(asStrList(out["tasks_cancelled"])))
+			if e, _ := out["tasks_error"].(string); e != "" {
+				fmt.Printf("  could not cancel its tasks: %s — check `karmax task list`\n", e)
+			}
 			return nil
 		},
 	}

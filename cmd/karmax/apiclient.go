@@ -71,7 +71,12 @@ func apiDo(method, path string, body any, timeout time.Duration) (map[string]any
 	if timeout <= 0 {
 		timeout = 20 * time.Second
 	}
-	resp, err := (&http.Client{Timeout: timeout}).Do(req)
+	// Never follow a redirect: the request carries the full token, and a
+	// redirect is not something the daemon's API sends.
+	client := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("KARMAX API unreachable at %s — is it running? (start it with `karmax start`)", base)
 	}

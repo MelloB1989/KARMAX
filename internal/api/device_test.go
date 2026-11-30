@@ -19,12 +19,18 @@ const fullTok = "full-secret"
 
 func newDeviceTestServer(t *testing.T) *Server {
 	t.Helper()
-	srv := newScopeTestServer(t, fullTok, "")
+	return newScopeTestServer(t, fullTok, "")
+}
+
+// stubTailnet fixes what the daemon believes about its tailnet for one test,
+// so no test runs the real tailscale CLI.
+func stubTailnet(t *testing.T) {
+	t.Helper()
+	orig := tailnetSelf
 	tailnetSelf = func(context.Context) tailnet {
 		return tailnet{IPs: []string{"100.64.0.7"}, DNSName: "pc2.tailnet-example.ts.net"}
 	}
-	t.Cleanup(func() { tailnetSelf = defaultTailnetSelf })
-	return srv
+	t.Cleanup(func() { tailnetSelf = orig })
 }
 
 func do(t *testing.T, srv *Server, method, path, token string, body any) (*httptest.ResponseRecorder, map[string]any) {
@@ -197,7 +203,7 @@ func TestLocationPostAndLatest(t *testing.T) {
 	}
 	_, out = do(t, srv, "GET", "/api/device/location/latest", token, nil)
 	loc, _ := out["location"].(map[string]any)
-	if loc == nil || loc["lat"] != 13.0 || loc["device"] != "test phone" {
+	if loc == nil || loc["lat"] != 13.0 || loc["device"] == "test phone" || loc["device"] == "" {
 		t.Fatalf("latest = %v", out)
 	}
 }

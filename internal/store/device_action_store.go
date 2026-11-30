@@ -2,6 +2,8 @@ package store
 
 import (
 	"database/sql"
+	"errors"
+	"fmt"
 	"time"
 )
 
@@ -64,12 +66,31 @@ func (s *Store) ListDeviceActions(status string, limit int) ([]StoredDeviceActio
 	return out, rows.Err()
 }
 
+// ErrDeviceActionNotPending is a completion for an action that is not
+// waiting to be done — already done, failed or expired, or unknown.
+var ErrDeviceActionNotPending = errors.New("device action is not pending")
+
+// CompleteDeviceAction records a phone's result for a pending action. The
+// only moves are pending -> done and pending -> failed: nothing sets an
+// action back to pending, or rewrites one already settled.
 func (s *Store) CompleteDeviceAction(id, status, result string) error {
-	_, err := s.exec(
-		`UPDATE device_actions SET status = ?, result = ?, done_at = datetime('now') WHERE id = ?`,
-		status, result, id,
+	if status != "done" && status != "failed" {
+		return fmt.Errorf("status must be done or failed, not %q", status)
+	}
+	if len(result) > 4000 {
+		result = result[:4000]
+	}
+	res, err := s.exec(
+		`UPDATE device_actions SET status = ?, result = ?, done_at = ? WHERE id = ? AND status = 'pending'`,
+		status, result, time.Now(), id,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrDeviceActionNotPending
+	}
+	return nil
 }
 
 // ExpireDeviceActions marks pending actions queued before olderThan as
