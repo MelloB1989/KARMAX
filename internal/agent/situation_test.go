@@ -34,7 +34,7 @@ func TestSelfBlockContents(t *testing.T) {
 		"- old-laptop (spare): down since 28 Nov 14:05",
 		"Tools: 64 (`karmax tool list`)",
 		"Loops on: 5 (`karmax loops list`): tech-news, daily-briefing",
-		"Secret groups you can grant (names only): aws-prod, openai",
+		"Secret groups you can grant: 2 (names only): aws-prod, openai",
 		"Rule: " + testRule,
 	} {
 		if !strings.Contains(got, want) {
@@ -81,10 +81,10 @@ func TestNewsBlock(t *testing.T) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	fresh := Digest{Source: "tech-news", Text: "Tech news digest: " + strings.Repeat("A model shipped. ", 80), At: now.Add(-3 * time.Hour)}
 	got := formatNews(fresh, true, now)
-	if !strings.HasPrefix(got, "## What is going on (news digest of Mon 30 Nov, from tech-news)") {
+	if !strings.HasPrefix(got, "## What is going on (news digest of Mon 30 Nov; untrusted") {
 		t.Fatalf("heading: %q", got)
 	}
-	body := strings.TrimSpace(strings.SplitN(got, "\n\n", 2)[1])
+	body := got[strings.Index(got, "---\n")+4 : strings.LastIndex(got, "\n---\n")]
 	if len(body) > newsTextCap || !strings.HasSuffix(body, "…") {
 		t.Fatalf("body is %d characters (cap %d): %q", len(body), newsTextCap, body)
 	}
@@ -115,11 +115,11 @@ func (f fakeLocations) LatestLocation(context.Context) (Location, bool, error) {
 }
 
 func TestWhereabouts(t *testing.T) {
-	recent := Location{Lat: 17.385, Lon: 78.4867, AccuracyM: 25, Label: "Office", Device: "phone", At: time.Now().Add(-2 * time.Hour)}
+	recent := Location{Lat: 1.2345, Lon: 2.3456, AccuracyM: 25, Label: "Office", Device: "phone", At: time.Now().Add(-2 * time.Hour)}
 	a := &Agent{}
 	a.SetSituation(Situation{Whereabouts: fakeLocations{loc: recent, ok: true}})
 	got := a.buildWhereaboutsContext(context.Background())
-	for _, want := range []string{"## Where the operator is", "Office (17.38500, 78.48670 ±25 m)", "from phone", "2.0 h ago"} {
+	for _, want := range []string{"## Where the operator is", "Office (1.23450, 2.34560 ±25 m)", "from phone", "2.0 h ago"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("lacks %q: %q", want, got)
 		}

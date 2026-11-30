@@ -9,7 +9,7 @@ import (
 // HeavyWorkRule is the standing rule for where heavy work runs. Stated in
 // every turn's context and in every session KARMAX starts.
 const HeavyWorkRule = "Heavy work (builds, test suites, renders, training, bulk data processing) runs on a `build` host that is up; " +
-	"when none is, ask for a temporary cloud instance. Never run it on this host (`self`): it is small, and when it is starved " +
+	"when none is, ask for a temporary cloud instance. Never run it on KARMAX's own host (`self`): it is small, and when it is starved " +
 	"or its disk fills, KARMAX stops answering."
 
 // SecretGroups names the secret groups under dir: its subdirectories, by name
@@ -32,10 +32,11 @@ func SecretGroups(dir string) []string {
 	return out
 }
 
-// SessionBrief is what a session KARMAX starts is told about the machines:
-// the rule, and each host by name, role, how to reach it and whether it was
-// up at the last look. Load and free space are left out so the text changes
-// only when a host comes or goes.
+// SessionBrief is what a session KARMAX starts is told about the machines,
+// in a file beside it: the rule, and each host by name, role and whether it
+// was up at the last look. Nothing that says how to reach a host — no ssh
+// destination, no notes — goes in a file a session could commit; the status
+// tool has those, and the current state.
 func SessionBrief(statuses []Status) string {
 	var sb strings.Builder
 	sb.WriteString("## Machines\n\n")
@@ -49,27 +50,31 @@ func SessionBrief(statuses []Status) string {
 		default:
 			state = "down"
 		}
-		line := "- " + s.Host.Name + " (" + string(s.Host.Role) + ", " + state + ")"
-		switch {
-		case s.Host.Role == RoleSelf:
-			line += ": this machine"
-		case s.Host.SSH != "":
-			line += ": `ssh " + s.Host.SSH + "`"
+		line := "- " + s.Host.Name + " (" + string(s.Host.Role) + ", " + state
+		if !s.Checked.IsZero() {
+			line += " at " + s.Checked.Format("2 Jan 15:04")
 		}
-		if n := strings.TrimSpace(s.Host.Notes); n != "" {
-			line += " — " + n
+		line += ")"
+		if s.Host.Role == RoleSelf {
+			line += ": KARMAX's own host"
 		}
 		sb.WriteString(line + "\n")
 	}
+	sb.WriteString("\n" + StatusHint + "\n")
 	return sb.String()
 }
 
+// StatusHint says where the machines' current state, and how to reach each,
+// is found.
+const StatusHint = "For each machine's current state and how to reach it: `karmax tool call resources.status`."
+
 // GuardPrompt is the rule for the system prompt of a session KARMAX starts,
-// with the hosts as configured. It names no live state, so it changes only
+// with the hosts as configured. Worded for a session wherever it runs — on
+// KARMAX's host, or launched elsewhere by a kind's prefix. It names no live state, so it changes only
 // when the configuration does and never forces a running session to restart.
 func GuardPrompt(hosts []Host) string {
 	var sb strings.Builder
-	sb.WriteString("You run on KARMAX's own host, which is small. " + HeavyWorkRule)
+	sb.WriteString(HeavyWorkRule)
 	var others []string
 	for _, h := range hosts {
 		if h.Role == RoleSelf || h.SSH == "" {

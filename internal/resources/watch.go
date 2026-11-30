@@ -4,13 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
+	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/sources"
@@ -23,18 +25,25 @@ const (
 	DefaultMinFreeGB      = 20
 )
 
+// pageEvery is how far apart two disk warnings are, at least.
+const pageEvery = 24 * time.Hour
+
+// ErrPartial is returned by a Sizes walk that was cut short, beside what it
+// did list.
+var ErrPartial = errors.New("the walk was cut short")
+
 // DirSize is one directory and how much it holds.
 type DirSize struct {
 	Path string
 	MB   int64
 }
 
-// Watch looks after the disk KARMAX runs on, and says so — once a day at
-// most — before it fills.
+// Watch looks after the disk KARMAX runs on, and says so — at most once in
+// 24 hours — before it fills.
 type Watch struct {
 	// StateDir is KARMAX's data directory; its disk is the one watched, and
 	// its largest directories are named in the warning. Home's top level is
-	// named too.
+	// named too, without walking the state directory a second time.
 	StateDir string
 	Home     string
 	// MinFreePercent and MinFreeGB set the threshold; zero takes the default.
@@ -46,20 +55,54 @@ type Watch struct {
 	// Disk reports a path's filesystem size and free space in MB. Nil uses
 	// statfs.
 	Disk func(path string) (totalMB, freeMB int64, err error)
-	// Sizes lists a directory's immediate children by size. Nil uses du.
+	// Sizes lists a directory's immediate children by size, or the named
+	// entries when there are any. ErrPartial beside a list says the walk
+	// was cut short. Nil uses du.
 	Sizes func(ctx context.Context, dir string) ([]DirSize, error)
-	// Get and Set remember the day the warning last went out, so a restart
-	// does not send it again. Nil keeps it in this process only.
+	// Get and Set keep when the warning last went out, as a second record
+	// beside the marker file (see Start). Nil keeps only the marker.
 	Get func(group, key string) (string, bool, error)
 	Set func(group, key, value string, ttl time.Duration) error
 	// Publish sends the event (through the sources path).
 	Publish func(sources.Event) error
 	Now     func() time.Time
 
-	lastDay string
+	mu      sync.Mutex
+	last    time.Time      // when the warning last went out, as far as known
+	pending *sources.Event // a warning whose publish failed, sent as it was
 }
 
 const watchGroup, watchKey = "host-watch", "disk-low"
+
+// markerName is the file in the state directory whose modification time is
+// when the warning last went out. Made while the disk has room (Start) so
+// that recording a warning on a full disk needs no new block: updating a
+// file's times works when writing one does not.
+const markerName = ".host-watch-paged"
+
+// Start makes the marker file, while the disk still has room. Safe to call
+// more than once.
+func (w *Watch) Start() {
+	p := w.marker()
+	if p == "" {
+		return
+	}
+	if _, err := os.Stat(p); err == nil {
+		return
+	}
+	if f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+		f.Close()
+		// A new marker records nothing yet.
+		_ = os.Chtimes(p, time.Unix(0, 0), time.Unix(0, 0))
+	}
+}
+
+func (w *Watch) marker() string {
+	if w.StateDir == "" {
+		return ""
+	}
+	return filepath.Join(w.StateDir, markerName)
+}
 
 // Threshold is the free space, in MB, below which the disk counts as low.
 func (w *Watch) Threshold(totalMB int64) int64 {
@@ -78,30 +121,49 @@ func (w *Watch) Threshold(totalMB int64) int64 {
 	return byGB
 }
 
-// Check reads the disk and, when it is low and today's warning has not gone
-// out, publishes it. It reports whether it did.
+// Check reads the disk and, when it is low and no warning went out in the
+// last 24 hours, publishes one. It reports whether it did, and an error when
+// the disk could not be read or the warning not sent; the caller logs that
+// and carries on — the next check tries again, without walking the disk
+// again for a warning already composed.
 func (w *Watch) Check(ctx context.Context) (bool, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	now := time.Now()
 	if w.Now != nil {
 		now = w.Now()
 	}
-	disk := w.Disk
-	if disk == nil {
-		disk = statfs
+	if w.pending == nil {
+		disk := w.Disk
+		if disk == nil {
+			disk = statfs
+		}
+		total, free, err := disk(w.StateDir)
+		if err != nil {
+			return false, fmt.Errorf("host-watch: %w", err)
+		}
+		limit := w.Threshold(total)
+		if free >= limit {
+			return false, nil
+		}
+		if last := w.lastPaged(); !last.IsZero() && now.Sub(last) < pageEvery {
+			return false, nil
+		}
+		ev := w.compose(ctx, now, total, free, limit)
+		w.pending = &ev
 	}
-	total, free, err := disk(w.StateDir)
-	if err != nil {
-		return false, fmt.Errorf("host-watch: %w", err)
+	if w.Publish != nil {
+		if err := w.Publish(*w.pending); err != nil {
+			return false, fmt.Errorf("host-watch: publish: %w", err)
+		}
 	}
-	limit := w.Threshold(total)
-	if free >= limit {
-		return false, nil
-	}
-	day := now.Format("2006-01-02")
-	if w.sentOn(day) {
-		return false, nil
-	}
+	w.pending = nil
+	w.markPaged(now)
+	return true, nil
+}
 
+// compose walks the disk, once, for what to name.
+func (w *Watch) compose(ctx context.Context, now time.Time, total, free, limit int64) sources.Event {
 	pct := float64(free) * 100 / float64(max64(total, 1))
 	title := fmt.Sprintf("KARMAX host disk is low: %s free (%.0f%%), under the %s line", gb(free), pct, gb(limit))
 	var sb strings.Builder
@@ -110,42 +172,39 @@ func (w *Watch) Check(ctx context.Context) (bool, error) {
 	if sizes == nil {
 		sizes = duSizes
 	}
-	largest := map[string][]DirSize{}
-	for _, dir := range []string{w.StateDir, w.Home} {
-		if dir == "" || largest[dir] != nil {
-			continue
-		}
-		ds, err := sizes(ctx, dir)
-		if err != nil || len(ds) == 0 {
-			continue
-		}
-		largest[dir] = ds
-		fmt.Fprintf(&sb, "\nLargest under %s:\n", dir)
-		for _, d := range top(ds, 6) {
-			fmt.Fprintf(&sb, "- %s  %s\n", d.Path, gb(d.MB))
-		}
-	}
-
 	data := map[string]any{"free_mb": free, "total_mb": total, "threshold_mb": limit}
-	for dir, ds := range largest {
+	for _, dir := range []string{w.StateDir, w.Home} {
+		if dir == "" || (dir == w.Home && filepath.Clean(w.Home) == filepath.Clean(w.StateDir)) {
+			continue
+		}
+		var ds []DirSize
+		var err error
+		if dir == w.Home && w.Sizes == nil {
+			// Home's top level, less the state directory just walked.
+			ds, err = duEntries(ctx, w.Home, filepath.Clean(w.StateDir))
+		} else {
+			ds, err = sizes(ctx, dir)
+		}
+		if len(ds) == 0 {
+			continue
+		}
+		partial := ""
+		if errors.Is(err, ErrPartial) {
+			partial = " (partial: the walk was cut short, so these are what it reached)"
+		}
+		fmt.Fprintf(&sb, "\nLargest under %s%s:\n", dir, partial)
 		var names []string
 		for _, d := range top(ds, 6) {
+			fmt.Fprintf(&sb, "- %s  %s\n", d.Path, gb(d.MB))
 			names = append(names, d.Path)
 		}
 		data["largest:"+dir] = names
 	}
-	ev := sources.Event{
+	return sources.Event{
 		Source: "host", Account: w.account(), Type: "disk.low",
-		Key: "disk-low:" + day, Title: title, Summary: strings.TrimSpace(sb.String()),
+		Key: "disk-low:" + now.Format("2006-01-02T15"), Title: title, Summary: strings.TrimSpace(sb.String()),
 		At: now, Urgent: true, Data: data,
 	}
-	if w.Publish != nil {
-		if err := w.Publish(ev); err != nil {
-			return false, fmt.Errorf("host-watch: publish: %w", err)
-		}
-	}
-	w.markSent(day)
-	return true, nil
 }
 
 func (w *Watch) account() string {
@@ -155,23 +214,39 @@ func (w *Watch) account() string {
 	return "self"
 }
 
-func (w *Watch) sentOn(day string) bool {
-	if w.lastDay == day {
-		return true
-	}
-	if w.Get != nil {
-		if v, ok, err := w.Get(watchGroup, watchKey); err == nil && ok && v == day {
-			w.lastDay = day
-			return true
+// lastPaged is the latest record of a warning: this process's, the marker's
+// or the store's.
+func (w *Watch) lastPaged() time.Time {
+	last := w.last
+	if p := w.marker(); p != "" {
+		if st, err := os.Stat(p); err == nil && st.ModTime().After(last) {
+			last = st.ModTime()
 		}
 	}
-	return false
+	if w.Get != nil {
+		if v, ok, err := w.Get(watchGroup, watchKey); err == nil && ok {
+			if t, perr := time.Parse(time.RFC3339, v); perr == nil && t.After(last) {
+				last = t
+			}
+		}
+	}
+	return last
 }
 
-func (w *Watch) markSent(day string) {
-	w.lastDay = day
+// markPaged records a warning wherever it can: in this process always, on
+// the marker by its times (which needs no free block), and in the store.
+func (w *Watch) markPaged(now time.Time) {
+	w.last = now
+	if p := w.marker(); p != "" {
+		if err := os.Chtimes(p, now, now); err != nil {
+			if f, cerr := os.OpenFile(p, os.O_CREATE|os.O_WRONLY, 0o600); cerr == nil {
+				f.Close()
+				_ = os.Chtimes(p, now, now)
+			}
+		}
+	}
 	if w.Set != nil {
-		_ = w.Set(watchGroup, watchKey, day, 72*time.Hour)
+		_ = w.Set(watchGroup, watchKey, now.Format(time.RFC3339), 2*pageEvery)
 	}
 }
 
@@ -191,30 +266,53 @@ func max64(a, b int64) int64 {
 	return b
 }
 
-func statfs(path string) (int64, int64, error) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(path, &st); err != nil {
-		return 0, 0, err
-	}
-	bs := int64(st.Bsize)
-	return int64(st.Blocks) * bs / (1 << 20), int64(st.Bavail) * bs / (1 << 20), nil
-}
+// walkTimeout bounds one du.
+var walkTimeout = 2 * time.Minute
 
 // duSizes lists dir's immediate children by size, on dir's own filesystem.
-// Unreadable entries are skipped rather than failing the list.
 func duSizes(ctx context.Context, dir string) ([]DirSize, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	return runDu(ctx, []string{"-x", "-k", "-d", "1", dir}, filepath.Clean(dir))
+}
+
+// duEntries sizes dir's top-level entries except skip, each as a whole.
+func duEntries(ctx context.Context, dir, skip string) ([]DirSize, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	args := []string{"-x", "-k", "-s"}
+	n := 0
+	for _, e := range entries {
+		p := filepath.Join(dir, e.Name())
+		if filepath.Clean(p) == skip || e.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		args = append(args, p)
+		n++
+	}
+	if n == 0 {
+		return nil, nil
+	}
+	return runDu(ctx, args, "")
+}
+
+// runDu runs du under nice, bounded by walkTimeout, and parses what it
+// printed. Unreadable entries are skipped rather than failing the list; a
+// walk that ran out of time returns what it reached with ErrPartial.
+func runDu(ctx context.Context, args []string, self string) ([]DirSize, error) {
+	ctx, cancel := context.WithTimeout(ctx, walkTimeout)
 	defer cancel()
 	var out bytes.Buffer
-	cmd := exec.CommandContext(ctx, "nice", "du", "-x", "-k", "-d", "1", dir)
+	cmd := exec.CommandContext(ctx, "nice", append([]string{"du"}, args...)...)
+	ownGroup(cmd)
+	cmd.WaitDelay = time.Second
 	cmd.Stdout = &out
 	_ = cmd.Run() // du exits non-zero on any unreadable entry; what it printed still counts
-	clean := filepath.Clean(dir)
 	var ds []DirSize
 	sc := bufio.NewScanner(&out)
 	for sc.Scan() {
 		f := strings.SplitN(sc.Text(), "\t", 2)
-		if len(f) != 2 || filepath.Clean(f[1]) == clean {
+		if len(f) != 2 || (self != "" && filepath.Clean(f[1]) == self) {
 			continue
 		}
 		kb, err := strconv.ParseInt(f[0], 10, 64)
@@ -223,8 +321,8 @@ func duSizes(ctx context.Context, dir string) ([]DirSize, error) {
 		}
 		ds = append(ds, DirSize{Path: f[1], MB: kb / 1024})
 	}
-	if len(ds) == 0 && ctx.Err() != nil {
-		return nil, ctx.Err()
+	if ctx.Err() != nil {
+		return ds, ErrPartial
 	}
 	return ds, nil
 }

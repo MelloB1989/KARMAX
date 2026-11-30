@@ -66,6 +66,9 @@ func TestUnreachableHostIsDownNotAnError(t *testing.T) {
 	if laptop.Up || laptop.Err == "" || !laptop.Since.Equal(t0) {
 		t.Fatalf("an unreachable host is down since its first look: %+v", laptop)
 	}
+	if laptop.Err != "unreachable" || !strings.Contains(laptop.Detail, "No route") {
+		t.Fatalf("classified: %q, logged: %q", laptop.Err, laptop.Detail)
+	}
 	if got := laptop.Line(); got != "old-laptop (spare): down since 28 Nov 14:05" {
 		t.Fatalf("down line: %q", got)
 	}
@@ -255,9 +258,15 @@ func TestBriefs(t *testing.T) {
 	m := NewMonitor(testHosts(), &fakeRunner{out: map[string]string{"home-box": sampleProbe, "builder": sampleProbe}}, time.Second)
 	m.Tick(context.Background())
 	b := SessionBrief(m.Snapshot())
-	for _, want := range []string{HeavyWorkRule, "builder (build, up): `ssh ops@builder.example.com`", "old-laptop (spare, down)", "home-box (self, up): this machine"} {
+	for _, want := range []string{HeavyWorkRule, "- builder (build, up at ", "- old-laptop (spare, down at ", "home-box (self, up at ", StatusHint} {
 		if !strings.Contains(b, want) {
 			t.Fatalf("brief lacks %q:\n%s", want, b)
+		}
+	}
+	// Item 8: a file a session could commit never says how to reach a host.
+	for _, never := range []string{"ops@builder.example.com", "spare-laptop", "ssh "} {
+		if strings.Contains(b, never) {
+			t.Fatalf("brief carries %q:\n%s", never, b)
 		}
 	}
 	g := GuardPrompt(m.Hosts())

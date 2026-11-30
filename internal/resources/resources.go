@@ -12,6 +12,7 @@ package resources
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -73,9 +74,12 @@ type Status struct {
 	MemFreeMB   int64
 	DiskFreeMB  int64
 	DiskTotalMB int64
-	// Err is why the last probe failed, for logs and the status tool. It is
-	// never shown as a fault: a host that is off is simply down.
+	// Err is why the last probe failed, in KARMAX's own words, for the status
+	// tool. It is never shown as a fault: a host that is off is simply down.
 	Err string
+	// Detail is what the failed probe printed, for the daemon's log only: it
+	// comes from the remote and is never shown to a model.
+	Detail string
 }
 
 // DiskFreePct is the free share of the disk, or -1 when unknown.
@@ -139,9 +143,16 @@ type Monitor struct {
 	timeout time.Duration
 	now     func() time.Time
 
+	// staleAfter is how old a host's state may be before a line says so.
+	staleAfter time.Duration
+
 	mu     sync.RWMutex
 	status map[string]Status
 }
+
+// DefaultStaleAfter is how old a host's state may be before its line gives
+// its age.
+const DefaultStaleAfter = 15 * time.Minute
 
 // DefaultTimeout bounds one probe. Short on purpose: an offline host should
 // cost a few seconds, not a stalled loop.
@@ -159,7 +170,7 @@ func NewMonitor(hosts []Host, run Runner, timeout time.Duration) *Monitor {
 	if _, ok := selfOf(hs); !ok {
 		hs = append([]Host{{Name: "self", Role: RoleSelf}}, hs...)
 	}
-	return &Monitor{hosts: hs, run: run, timeout: timeout, now: time.Now, status: map[string]Status{}}
+	return &Monitor{hosts: hs, run: run, timeout: timeout, now: time.Now, staleAfter: DefaultStaleAfter, status: map[string]Status{}}
 }
 
 func selfOf(hs []Host) (Host, bool) {
@@ -169,6 +180,66 @@ func selfOf(hs []Host) (Host, bool) {
 		}
 	}
 	return Host{}, false
+}
+
+// SetStaleAfter sets how old a host's state may be before its line says so:
+// a few probe intervals.
+func (m *Monitor) SetStaleAfter(d time.Duration) {
+	if d > 0 {
+		m.staleAfter = d
+	}
+}
+
+// Lines are Snapshot's lines, each marked with its age when it is stale.
+func (m *Monitor) Lines() []string {
+	now := m.now()
+	var out []string
+	for _, s := range m.Snapshot() {
+		out = append(out, s.Host.Name+" ("+string(s.Host.Role)+"): "+m.describe(s, now))
+	}
+	return out
+}
+
+// Describe is a host's capacity, marked with its age when it is stale.
+func (m *Monitor) Describe(s Status) string { return m.describe(s, m.now()) }
+
+func (m *Monitor) describe(s Status, now time.Time) string {
+	c := s.Capacity()
+	if !s.Checked.IsZero() && now.Sub(s.Checked) > m.staleAfter {
+		c += fmt.Sprintf(" (as of %s, %s ago)", s.Checked.Format("15:04"), roughAge(now.Sub(s.Checked)))
+	}
+	return c
+}
+
+func roughAge(d time.Duration) string {
+	switch {
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	}
+}
+
+// classify describes a failed probe in KARMAX's own words. What ssh printed
+// is the remote's to choose and never travels further than the logs.
+func classify(err error) string {
+	msg := strings.ToLower(err.Error())
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) || strings.Contains(msg, "no answer") || strings.Contains(msg, "timed out"):
+		return "no answer in time"
+	case strings.Contains(msg, "permission denied") || strings.Contains(msg, "host key"):
+		return "ssh refused the login (key or host key)"
+	case strings.Contains(msg, "could not resolve") || strings.Contains(msg, "name or service not known"):
+		return "name does not resolve"
+	case strings.Contains(msg, "no route") || strings.Contains(msg, "unreachable") || strings.Contains(msg, "connection refused"):
+		return "unreachable"
+	case strings.Contains(msg, "executable file not found"):
+		return "ssh is not installed here"
+	default:
+		return "probe failed"
+	}
 }
 
 // SetClock replaces the clock, for tests.
@@ -196,9 +267,16 @@ func (m *Monitor) Tick(ctx context.Context) (changed []string) {
 		}(h)
 	}
 	for range m.hosts {
-		r := <-results
-		if m.record(r.h, r.out, r.err) {
-			changed = append(changed, r.h.Name)
+		select {
+		case r := <-results:
+			if m.record(r.h, r.out, r.err) {
+				changed = append(changed, r.h.Name)
+			}
+		case <-ctx.Done():
+			// A runner that ignores its context must not hold the loop: what
+			// answered is recorded, the rest keep their last state.
+			sort.Strings(changed)
+			return changed
 		}
 	}
 	sort.Strings(changed)
@@ -209,7 +287,7 @@ func (m *Monitor) record(h Host, out string, err error) bool {
 	now := m.now()
 	s := Status{Host: h, Checked: now, Up: err == nil}
 	if err != nil {
-		s.Err = firstLine(err.Error())
+		s.Err, s.Detail = classify(err), firstLine(err.Error())
 	} else {
 		parseProbe(out, &s)
 	}
