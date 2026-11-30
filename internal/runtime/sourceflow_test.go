@@ -304,9 +304,11 @@ func TestASourceEventScreenedAsHandleReachesTheTurnWithItsAccount(t *testing.T) 
 	}
 }
 
-// An urgent event is escalated whatever the screener thought of it, and the
-// turn is told so.
-func TestAnUrgentSourceEventIsEscalatedToTheTurn(t *testing.T) {
+// An urgent event is never silenced whatever the screener thought of it, the
+// turn is told it is urgent, and the operator hears about it. The source's
+// mark is evidence for the attention level, not a forced escalation: the
+// screener's own verdict stands unless it would silence the event.
+func TestAnUrgentSourceEventIsNeverSilencedAndReachesTheOperator(t *testing.T) {
 	f := newSourceFlow(t, "drop", 0)
 	f.brain.reply = "Paged the on-call and opened an incident."
 	e := reviewRequest()
@@ -324,9 +326,7 @@ func TestAnUrgentSourceEventIsEscalatedToTheTurn(t *testing.T) {
 	if !strings.Contains(strings.ToLower(prompts[0]), "urgent") {
 		t.Errorf("the turn was not told the event is urgent:\n%s", prompts[0])
 	}
-	if !strings.Contains(ctxs[0]+prompts[0], "[TRIAGE]") {
-		t.Errorf("the escalation did not reach the turn:\n%s", ctxs[0])
-	}
+	_ = ctxs
 	// The operator hears about it once, with what was done.
 	got := f.toOperator()
 	if len(got) != 1 || !strings.Contains(got[0], "Urgent") || !strings.Contains(got[0], "CloudWatch alarm api-5xx") ||
