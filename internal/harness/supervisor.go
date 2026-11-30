@@ -151,6 +151,9 @@ type Config struct {
 	// two daemons on one account would stop each other's sessions. Empty
 	// derives one from WorkdirRoot.
 	UnitPrefix string
+	// PreviousUnitPrefixes are prefixes this instance used before (its
+	// install id had to be made again): the reap stops their units too.
+	PreviousUnitPrefixes []string
 	// OnBackgroundTurn hears every turn a session ran that no caller is
 	// waiting for and none claimed — a message from another session arriving
 	// while it was idle starts one; the rest of a turn whose caller gave up
@@ -212,7 +215,7 @@ func New(cfg Config, st Store, br *Breaker, log Logger, audit func(string, ToolC
 		s.units = UnitPrefixFor(cfg.WorkdirRoot)
 	}
 	if s.cfg.Systemctl == nil {
-		s.cfg.Systemctl = runSystemctl
+		s.cfg.Systemctl = defaultSystemctl
 	}
 	return s
 }
@@ -817,7 +820,13 @@ func (s *Supervisor) ReapOrphans() {
 	// did not end them, nor what they started. Their units are stopped by
 	// this instance's prefix — whether or not limits are still configured,
 	// since the last run may have had them.
-	stopUnits(s.cfg.Systemctl, s.units+"*.scope")
+	globs := []string{s.units + "*.scope"}
+	for _, p := range s.cfg.PreviousUnitPrefixes {
+		if validUnitPrefix(p) && p != s.units {
+			globs = append(globs, p+"*.scope")
+		}
+	}
+	stopUnits(s.cfg.Systemctl, globs...)
 	for _, r := range recs {
 		if r.PID > 0 {
 			if p, err := os.FindProcess(r.PID); err == nil {

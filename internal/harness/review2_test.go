@@ -33,6 +33,7 @@ while [ "$1" != "--" ]; do shift; done; shift; exec "$@"
 		Policies:   map[string]Policy{"task": {TurnTimeout: 5 * time.Second}},
 		Limits:     Limits{MemoryMax: "2G"},
 		ScopeCheck: func(context.Context, []string) error { return nil },
+		Systemctl:  runSystemctl, // reaches this test's own fake on PATH
 	}, newMemStore(), NewBreaker(0.95, nil), &recLog{}, nil)
 	t.Cleanup(sup.Shutdown)
 
@@ -110,6 +111,7 @@ func TestASlowScopeFailureIsBlamedOnTheScope(t *testing.T) {
 		Policies:   map[string]Policy{"task": {TurnTimeout: 5 * time.Second}},
 		Limits:     Limits{CPUQuota: "100%"},
 		ScopeCheck: func(context.Context, []string) error { return nil },
+		Systemctl:  runSystemctl, // reaches this test's own fake on PATH
 	}, newMemStore(), NewBreaker(0.95, nil), log, nil)
 	t.Cleanup(sup.Shutdown)
 	if _, err := sup.SendWith(context.Background(), "task:1", "task", "hi", Options{}); err == nil {
@@ -144,5 +146,27 @@ func TestReapStopsOnlyThisInstancesUnits(t *testing.T) {
 	mk(a, Limits{}).ReapOrphans() // limits since removed from the config
 	if len(calls) == 0 || !strings.Contains(strings.Join(calls, "\n"), a+"*.scope") || strings.Contains(strings.Join(calls, "\n"), b) {
 		t.Fatalf("reap: %q", calls)
+	}
+}
+
+// The reap also stops units under a prefix the instance used before its
+// install id was made again; a recorded prefix of any other shape is ignored.
+func TestReapCoversThePreviousPrefix(t *testing.T) {
+	var calls []string
+	ctl := func(args ...string) error { calls = append(calls, strings.Join(args, " ")); return nil }
+	cur, old := UnitPrefixFor("/home/op/.karmax", "new-id"), UnitPrefixFor("/home/op/.karmax", "old-id")
+	New(Config{WorkdirRoot: t.TempDir(), UnitPrefix: cur, PreviousUnitPrefixes: []string{old, "karmax-*", ""}, Systemctl: ctl},
+		newMemStore(), NewBreaker(0.95, nil), &recLog{}, nil).ReapOrphans()
+	all := strings.Join(calls, "\n")
+	if !strings.Contains(all, cur+"*.scope") || !strings.Contains(all, old+"*.scope") || strings.Contains(all, "karmax-*.scope") {
+		t.Fatalf("reap: %q", calls)
+	}
+}
+
+// This machine's own no-bus message is a scope failure, set aside globally.
+func TestNoUserBusIsAScopeFailure(t *testing.T) {
+	msg := "Failed to connect to user scope bus via local transport: No such file or directory"
+	if !scopeFailure(msg) || !scopeUnavailable(msg) {
+		t.Fatal("not recognised")
 	}
 }

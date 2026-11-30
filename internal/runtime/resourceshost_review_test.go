@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -169,5 +170,27 @@ func TestUnitPrefixIsPerInstance(t *testing.T) {
 	}
 	if harness.UnitPrefixFor(a, ida) == harness.UnitPrefixFor(b, idb) {
 		t.Fatal("two instances share a unit prefix")
+	}
+}
+
+// A lost install id is made again; the prefix it replaces is still reaped.
+func TestALostInstallIDKeepsThePreviousPrefix(t *testing.T) {
+	dir := t.TempDir()
+	first, prev := unitPrefixesIn(dir)
+	if len(prev) != 0 {
+		t.Fatalf("a first start has no previous prefix: %v", prev)
+	}
+	if again, prev := unitPrefixesIn(dir); again != first || len(prev) != 0 {
+		t.Fatalf("a restart keeps its prefix: %q %v", again, prev)
+	}
+	if err := os.Remove(filepath.Join(dir, ".install-id")); err != nil {
+		t.Fatal(err)
+	}
+	next, prev := unitPrefixesIn(dir)
+	if next == first || len(prev) != 1 || prev[0] != first {
+		t.Fatalf("after a lost id: %q %v (was %q)", next, prev, first)
+	}
+	if _, prev := unitPrefixesIn(dir); len(prev) != 0 {
+		t.Fatalf("the previous prefix is reaped once, then forgotten: %v", prev)
 	}
 }

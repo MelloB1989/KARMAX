@@ -61,6 +61,7 @@ func TestAFailingScopeFallsBackToAnUnlimitedSession(t *testing.T) {
 		Policies:   map[string]Policy{"task": {TurnTimeout: 5 * time.Second}},
 		Limits:     Limits{CPUQuota: "150%"},
 		ScopeCheck: func(context.Context, []string) error { return nil },
+		Systemctl:  runSystemctl, // reaches this test's own fake on PATH
 	}, newMemStore(), NewBreaker(0.95, nil), log, nil)
 	t.Cleanup(sup.Shutdown)
 
@@ -93,6 +94,7 @@ func TestScopedSessionsAreStoppedByUnit(t *testing.T) {
 		Policies:   map[string]Policy{"task": {TurnTimeout: 5 * time.Second}},
 		Limits:     Limits{MemoryMax: "2G"},
 		ScopeCheck: func(context.Context, []string) error { return nil },
+		Systemctl:  runSystemctl, // reaches this test's own fake on PATH
 	}
 	sup := New(cfg, st, NewBreaker(0.95, nil), testLog{t}, nil)
 	if _, err := sup.SendWith(context.Background(), "task:1", "task", "hi", Options{}); err != nil {

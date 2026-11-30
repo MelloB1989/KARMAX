@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -95,7 +96,11 @@ func newLimiter(l Limits, check ScopeCheck, log Logger) *limiter {
 		return nil
 	}
 	if check == nil {
-		check = checkScope
+		check = defaultScopeCheck
+	}
+	if check == nil {
+		// No check to run (tests): the scope is taken as unavailable.
+		check = func(context.Context, []string) error { return errNoScopeCheck }
 	}
 	lm := &limiter{limits: l, check: check, log: log}
 	lm.tryLocked(time.Now())
@@ -185,7 +190,8 @@ func unitName(prefix, key, id string, seq uint64) string {
 func scopeFailure(stderr string) bool {
 	l := strings.ToLower(stderr)
 	return strings.Contains(l, "transient scope") || strings.Contains(l, "systemd-run") ||
-		strings.Contains(l, "failed to connect to bus") || strings.Contains(l, "failed to create bus")
+		strings.Contains(l, "failed to connect to bus") || strings.Contains(l, "failed to create bus") ||
+		strings.Contains(l, "scope bus") || strings.Contains(l, "local transport")
 }
 
 // scopeUnavailable reports whether a scope failure is the mechanism's — no
@@ -213,9 +219,34 @@ func UnitPrefixFor(parts ...string) string {
 	return "karmax-" + hex.EncodeToString(h.Sum(nil)[:6]) + "-"
 }
 
+// validUnitPrefix reports whether p has the shape UnitPrefixFor makes, so a
+// recorded prefix can never widen a reap past this instance's own units.
+func validUnitPrefix(p string) bool {
+	h, ok := strings.CutPrefix(p, "karmax-")
+	if !ok || !strings.HasSuffix(h, "-") {
+		return false
+	}
+	h = strings.TrimSuffix(h, "-")
+	if len(h) != 12 {
+		return false
+	}
+	_, err := hex.DecodeString(h)
+	return err == nil
+}
+
 // Systemctl runs `systemctl --user` with args. The default gives it ten
 // seconds.
 type Systemctl func(args ...string) error
+
+// defaultSystemctl and defaultScopeCheck are what a supervisor uses when its
+// Config names none. Package variables so the tests can make both fakes for
+// every supervisor at once (main_test.go).
+var (
+	defaultSystemctl  Systemctl  = runSystemctl
+	defaultScopeCheck ScopeCheck = checkScope
+)
+
+var errNoScopeCheck = errors.New("no scope check available")
 
 func runSystemctl(args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

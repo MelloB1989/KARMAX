@@ -13,6 +13,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/config"
+	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/resources"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/sources"
@@ -185,6 +186,30 @@ func installIDIn(dir string) string {
 		return ""
 	}
 	return id
+}
+
+// unitPrefixesIn is this instance's scope-unit prefix, from its data dir and
+// install id, and the one it recorded last time when that differs (the
+// install id was lost and made again): units under it are still this
+// instance's to reap. The current prefix is recorded for next time.
+func unitPrefixesIn(dir string) (string, []string) {
+	cur := harness.UnitPrefixFor(dir, installIDIn(dir))
+	p := filepath.Join(dir, ".unit-prefix")
+	var prev []string
+	if b, err := os.ReadFile(p); err == nil {
+		if old := strings.TrimSpace(string(b)); old != "" && old != cur {
+			prev = append(prev, old)
+		}
+	}
+	if len(prev) > 0 || !fileExists(p) {
+		_ = os.WriteFile(p, []byte(cur+"\n"), 0o600)
+	}
+	return cur, prev
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }
 
 // stateDir is KARMAX's data directory.

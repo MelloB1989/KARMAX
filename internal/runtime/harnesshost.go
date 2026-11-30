@@ -108,6 +108,7 @@ func (rt *KarmaxRuntime) startHarness() *harness.Supervisor {
 		cheap = "haiku"
 	}
 
+	unitPrefix, previousPrefixes := unitPrefixesIn(rt.stateDir())
 	sup := harness.New(harness.Config{
 		Binary:        hc.Binary,
 		WorkdirRoot:   root,
@@ -123,8 +124,10 @@ func (rt *KarmaxRuntime) startHarness() *harness.Supervisor {
 		// Every session is told where heavy work goes, and held to limits.
 		Guard:  rt.sessionGuard(),
 		Limits: harness.Limits{CPUQuota: hc.Limits.CPUQuota, MemoryMax: hc.Limits.MemoryMax},
-		// Unique to this instance, so its reap never stops another's sessions.
-		UnitPrefix: harness.UnitPrefixFor(rt.stateDir(), rt.installID()),
+		// Unique to this instance, so its reap never stops another's sessions;
+		// and the one before, if the install id had to be made again.
+		UnitPrefix:           unitPrefix,
+		PreviousUnitPrefixes: previousPrefixes,
 		OnBackgroundTurn: func(key, kind string, t harness.Turn) {
 			_ = rt.bus.Publish(backgroundTurnEvent(key, kind, t))
 			rt.reportBackgroundTurn(key, t) // to the operator, per policy (latereply.go)
