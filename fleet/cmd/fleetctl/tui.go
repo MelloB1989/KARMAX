@@ -283,6 +283,10 @@ func (a *apiClient) ChangeAccess(ctx context.Context, c fleetapi.AccessChange) (
 	return &l, nil
 }
 
+func (a *apiClient) RefreshQuota(ctx context.Context) error {
+	return a.do(ctx, "POST", fleetapi.PathQuotaRefresh, struct{}{}, nil, time.Minute)
+}
+
 func (a *apiClient) AWS(ctx context.Context, refresh bool) (*fleetapi.AWSReport, error) {
 	p := fleetapi.PathAWS
 	if refresh {

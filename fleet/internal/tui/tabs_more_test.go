@@ -500,3 +500,19 @@ func tabGolden(t *testing.T, name, got string) {
 		t.Errorf("%s differs from the golden file; run go test -update and review the diff:\n%s", name, got)
 	}
 }
+
+func TestQuotaRefreshAsksFleetdToReadEveryAccount(t *testing.T) {
+	c, f := tabCtx(t, fleetapi.RoleAdmin)
+	q := newQuota().(*quota)
+	cmd := q.Update(tabKey("r"), c)
+	if cmd == nil {
+		t.Fatal("r did nothing")
+	}
+	tabRun(cmd)
+	if !slices.Contains(f.Calls, "quota refresh") {
+		t.Errorf("calls %q", f.Calls)
+	}
+	if q.flying.Load() {
+		t.Error("still refreshing after the answer")
+	}
+}

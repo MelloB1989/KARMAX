@@ -108,6 +108,9 @@ func printRecall(w io.Writer, res *memory.Result) {
 		fmt.Fprintf(w, "nothing in memory for %q\n", res.Query)
 		return
 	}
+	if res.Support == memory.SupportWeak {
+		fmt.Fprintf(w, "(nothing in memory answers %q directly; the closest are below: leads, not answers)\n\n", res.Query)
+	}
 	for i, m := range res.Memories {
 		if i > 0 {
 			fmt.Fprintln(w)

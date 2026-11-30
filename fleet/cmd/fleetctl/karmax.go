@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
@@ -33,11 +34,48 @@ func myName() string {
 // karmaxCmd is `karmax tools|call`: the operator's integrations that KARMAX
 // holds, through fleetd, which alone holds KARMAX's token.
 func karmaxCmd(args []string) error {
-	const usage = `karmax tools [--json] | karmax call <tool> [k=v | k:=<json>]… [--json-args '{}'] --reason "<why>" [--timeout 30m] [--json]`
+	const usage = `karmax ask "<question>" [--from NAME] [--timeout 10m] [--json] | karmax tools [--json] | karmax call <tool> [k=v | k:=<json>]… [--json-args '{}'] --reason "<why>" [--timeout 30m] [--json]`
 	if len(args) == 0 {
 		return fmt.Errorf("usage: fleetctl %s", usage)
 	}
 	switch args[0] {
+	case "ask":
+		from := sessionName()
+		timeout := daemon.DefaultOrchestratorAskTimeout
+		var asJSON bool
+		_, pos, err := flags("karmax ask", args[1:], func(fs *flag.FlagSet) {
+			fs.StringVar(&from, "from", from, "")
+			fs.DurationVar(&timeout, "timeout", timeout, "")
+			fs.BoolVar(&asJSON, "json", false, "")
+		})
+		if err != nil {
+			return err
+		}
+		if len(pos) == 0 || strings.TrimSpace(strings.Join(pos, " ")) == "" {
+			return fmt.Errorf("usage: fleetctl %s", usage)
+		}
+		c, err := newClient()
+		if err != nil {
+			return err
+		}
+		c.timeout = timeout + 5*time.Minute
+		var ans daemon.OrchestratorAnswer
+		body := map[string]string{"from": from, "text": strings.Join(pos, " "), "timeout": timeout.String()}
+		if err := doAgain(c, "POST", fleetapi.PathKarmaxAsk, body, &ans); err != nil {
+			return err
+		}
+		if asJSON {
+			if err := json.NewEncoder(os.Stdout).Encode(ans); err != nil {
+				return err
+			}
+		} else if ans.Answered {
+			fmt.Println(ans.Text)
+		}
+		if !ans.Answered {
+			fmt.Fprintln(os.Stderr, "fleetctl:", ans.Note)
+			return exitCode{4} // as a wait that timed out
+		}
+		return nil
 	case "tools":
 		return getAndPrint(args[1:], "/v1/karmax/tools", func(raw json.RawMessage) error {
 			var tools []daemon.GatewayTool

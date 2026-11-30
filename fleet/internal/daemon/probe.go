@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -19,10 +20,12 @@ type QuotaReader interface {
 // has them only as of a session's last turn, so an idle account's are old.
 type quotaProbe struct {
 	read   QuotaReader
-	tokens map[string]string // account -> its token
+	tokens map[string]func() string // account -> its token now ("" when it has none)
 	every  time.Duration
 
 	wg    sync.WaitGroup
+	refMu sync.Mutex // RefreshQuota: one at a time
+	refAt time.Time
 	mu    sync.Mutex
 	busy  bool
 	at    time.Time
@@ -32,7 +35,7 @@ type quotaProbe struct {
 
 // ProbeQuota turns on the live reading: each account's windows are read by
 // its own token every `every`, and win over what a status line last said.
-func (f *Fleet) ProbeQuota(r QuotaReader, tokens map[string]string, every time.Duration) {
+func (f *Fleet) ProbeQuota(r QuotaReader, tokens map[string]func() string, every time.Duration) {
 	f.qprobe = &quotaProbe{read: r, tokens: tokens, every: every, got: map[string]reconcile.Quota{}, fails: map[string]string{}}
 }
 
@@ -72,14 +75,19 @@ func (f *Fleet) probeAll(ctx context.Context, now time.Time) {
 	p := f.qprobe
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 4)
-	for acct, tok := range p.tokens {
+	for acct, tokFn := range p.tokens {
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
 			defer func() { <-sem; wg.Done() }()
 			cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 			defer cancel()
-			r, err := p.read.Read(cctx, tok)
+			tok := tokFn()
+			var r quotaprobe.Reading
+			err := errors.New("no token to read it with (expired or missing)")
+			if tok != "" {
+				r, err = p.read.Read(cctx, tok)
+			}
 			p.mu.Lock()
 			if err != nil {
 				if p.fails[acct] != err.Error() {
@@ -101,4 +109,25 @@ func (f *Fleet) probeAll(ctx context.Context, now time.Time) {
 	}
 	wg.Wait()
 	f.touch()
+}
+
+// RefreshQuota reads every account's live windows now and returns when they
+// are in (a refresh within 5s of the last is that one). The tick's own
+// reads go on as before.
+func (f *Fleet) RefreshQuota(ctx context.Context) error {
+	p := f.qprobe
+	if p == nil {
+		return errors.New("quota_probe is off in fleet.yaml")
+	}
+	p.refMu.Lock()
+	defer p.refMu.Unlock()
+	if time.Since(p.refAt) < 5*time.Second {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	now := time.Now()
+	f.probeAll(ctx, now)
+	p.refAt = time.Now()
+	return nil
 }

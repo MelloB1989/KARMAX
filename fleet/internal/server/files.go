@@ -74,6 +74,8 @@ func filesOf(ops Ops) (FilesOps, *LAN) {
 			return w.files, w.lan
 		case withDesk:
 			ops = w.Ops
+		case withSkills:
+			ops = w.Ops
 		default:
 			return nil, nil
 		}

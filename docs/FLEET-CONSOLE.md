@@ -223,6 +223,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/usage` | full, console, guest | `fleetctl usage` | tokens and cost, by agent or model; a guest's lent agents' only, by agent |
 | `GET /v1/history` | full, console | `fleetctl history` | an agent's past tasks |
 | `GET /v1/quota` | full, console, guest | `fleetctl quota` | each subscription's 5 h and 7 d windows |
+| `POST /v1/quota/refresh` | full, console | `fleetctl quota refresh`, Quota tab `r` | fleetd reads every account's live windows now (one token of Haiku by each account's own token; the orchestrator's by this machine's Claude login) and answers when they are in; a refresh within 5 s of the last is that one; an error naming `quota_probe` when it is off in fleet.yaml |
 | `GET /v1/tasks/{id}` | full, console, guest, sandbox | `fleetctl result` | a task with its conversation (brief, reports, follow-ups, oldest first, each with from/to) and the commits on its branch; 404 unknown |
 | `GET /v1/tasks` | full, console, guest | `fleetctl tasks` | tasks, open or all; a guest's own |
 | `GET /v1/activity` | full, console, guest | `fleetctl activity` | event counts per agent in time buckets; a guest's lent agents' only |
@@ -264,6 +265,10 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/desk/workspaces` | full | `fleetctl tui` (Sessions) | make a workspace (`name`, `layout`: tabs, columns, rows, grid or main) |
 | `PATCH /v1/desk/workspaces/{id}` | full | `fleetctl tui` (Sessions) | rename a workspace, change its layout, or move it in front of `before` |
 | `DELETE /v1/desk/workspaces/{id}` | full | `fleetctl tui` (Sessions) | remove a workspace; 409 while sessions are in it, unless `end=1` ends them; the desk keeps one |
+| `POST /v1/karmax/ask` | full, console | `fleetctl karmax ask` | put a question `text` from one of the operator's sessions (`from`; the console's is the operator) to the orchestrator and hold the request for its answer, up to `timeout` (10m): `{answered, from, text, at}`, or `answered: false` with a `note` saying the answer will be in the asker's inbox; the asker is given an inbox if it has none |
+| `GET /v1/skills` | full, relay, console | `fleetctl skills` | the operator's Claude Code skills fleetd publishes from its own machine (`fleet.yaml` `skills`): each one's `name`, `description`, `files`, `bytes` and `sum`, which changes when any file in it does (`fleetapi.SkillList`); 404 when `skills.enabled` is false |
+| `GET /v1/skills/{name}` | full, relay, console | `fleetctl skills install`, `skills sync` | that skill as a gzipped tar of its regular files under its name (links, `.git` and the install marker left out), its sum in `X-Fleet-Skill-Sum`; 404 for a name not published |
+| `POST /v1/desk/{name}/tell` | full | `fleetctl sessions tell` | send the Claude Code in session `name` (its name, or a label only one has) a message `text` from `from` (`fleetapi.DeskTell`), over Claude Code's own channel between sessions, by a relay on fleetd's machine; the session answers with `fleetctl tell <from>`; 400 without `from` or when no Claude Code in it takes messages, 404 for no such session |
 | `POST /v1/desk/paste` | full | `fleetctl tui` (Sessions) | write a file pasted, dropped or Ctrl+V'd into session `session` (the body, at most 512 MB, named `file`; `kind=tar`: a folder's tar, unpacked) on fleetd's machine, kept 7 days; answers the `path` to type |
 | `GET /v1/desk/file` | full | `fleetctl tui` (Sessions) | the regular file at `path` on fleetd's machine, as a download |
 | `GET /v1/files` | full | `fleetctl tui` (Files) | the folder at `path` on fleetd's machine (a file's path: its folder, the file as `focus`), gzipped when big |

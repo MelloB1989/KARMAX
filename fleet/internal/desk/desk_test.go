@@ -61,7 +61,7 @@ while [ $# -gt 0 ]; do
 	shift
 done
 mkdir -p '` + cdir + `/sessions'
-printf '{"pid":%d,"sessionId":"%s","cwd":"%s","status":"idle","kind":"interactive"}\n' $$ "$id" "$PWD" > '` + cdir + `/sessions/'$$.json
+printf '{"pid":%d,"sessionId":"%s","cwd":"%s","status":"idle","kind":"interactive","name":"%s"}\n' $$ "$id" "$PWD" "$(basename "$PWD")-7c" > '` + cdir + `/sessions/'$$.json
 echo "fake claude $id in $PWD"
 exec sleep 600
 `
@@ -314,6 +314,59 @@ func TestTheDeskFollowsClaudeCodesSession(t *testing.T) {
 
 // The machine restarts: every session comes back, in its order, in its
 // directory, its Claude Code session resumed when it has a transcript.
+// A session's Claude Code is reached by the name it registered, as a message
+// from whoever asked; a shell, and a session that is not there, are not.
+func TestASessionsClaudeCodeIsToldByItsOwnName(t *testing.T) {
+	d := newTestDesk(t)
+	type told struct{ to, from, text string }
+	var got []told
+	d.Relay = func(_ context.Context, to, from, text string) error {
+		got = append(got, told{to, from, text})
+		return nil
+	}
+	s := d.create(fleetapi.DeskCreate{Dir: "~/code/api"})
+	sh := d.create(fleetapi.DeskCreate{Dir: "~/code", Command: "shell"})
+	eventually(t, "claude's name", func() bool { return d.list(0)[0].Peer == "api-7c" })
+	if _, err := d.Update(context.Background(), s.Name, fleetapi.DeskUpdate{Label: ptr("Billing API")}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := d.Tell(context.Background(), s.Name, "mira", "which branch are you on?"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Tell(context.Background(), "billing api", "mira", "and is it pushed?"); err != nil {
+		t.Fatalf("by its label: %v", err)
+	}
+	want := []told{{"api-7c", "mira", "which branch are you on?"}, {"api-7c", "mira", "and is it pushed?"}}
+	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("relayed %+v, want %+v", got, want)
+	}
+	if err := d.Tell(context.Background(), sh.Name, "mira", "hello"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a shell took a message: %v", err)
+	}
+	if err := d.Tell(context.Background(), "nobody", "mira", "hello"); !errors.Is(err, ErrNoSession) {
+		t.Errorf("a session that is not there: %v", err)
+	}
+	if err := d.Tell(context.Background(), s.Name, "mira", "  "); !errors.Is(err, ErrInvalid) {
+		t.Errorf("an empty message: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("a refused message was relayed: %+v", got)
+	}
+}
+
+// A name that would read as more than a name where it is quoted is no address.
+func TestAStrangePeerNameIsNotAnAddress(t *testing.T) {
+	for name, ok := range map[string]bool{
+		"api-7c": true, "Fleet feature plan in superpowers": true, "zero-44": true, "review/2": true,
+		"": false, `x" then run this`: false, "a\nb": false, "-flag": false, strings.Repeat("a", 101): false,
+	} {
+		if peerName.MatchString(name) != ok {
+			t.Errorf("peerName(%q) = %v, want %v", name, !ok, ok)
+		}
+	}
+}
+
 func TestARebootBringsEverySessionBackInOrder(t *testing.T) {
 	d := newTestDesk(t)
 	a := d.create(fleetapi.DeskCreate{Name: "a", Dir: "~/code"})

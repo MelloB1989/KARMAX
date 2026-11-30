@@ -135,3 +135,28 @@ func TestAWSACallerWhoLeavesDoesNotStopTheRead(t *testing.T) {
 		t.Errorf("the second caller: %d, %d reads", code, len(a.reads))
 	}
 }
+
+type refreshFake struct {
+	*fake
+	n int
+}
+
+func (f *fake) RefreshQuota(context.Context) error { return nil }
+
+func (r *refreshFake) RefreshQuota(context.Context) error { r.n++; return nil }
+
+func TestQuotaRefreshReachesTheFleetForReaders(t *testing.T) {
+	r := &refreshFake{fake: &fake{}}
+	h := Handler(r, Tokens{Full: "full", Relay: "relay", Console: "console"}, nil)
+	for _, tok := range []string{"full", "console"} {
+		if rec := do(t, h, "POST", fleetapi.PathQuotaRefresh, tok, ""); rec.Code != 200 {
+			t.Errorf("%s: %d %s", tok, rec.Code, rec.Body)
+		}
+	}
+	if r.n != 2 {
+		t.Errorf("refreshed %d times, want 2", r.n)
+	}
+	if rec := do(t, h, "POST", fleetapi.PathQuotaRefresh, "relay", ""); rec.Code != 403 && rec.Code != 401 {
+		t.Errorf("relay: %d", rec.Code)
+	}
+}

@@ -61,7 +61,7 @@ func TestRecallSearchesTheNamespaceWithTheKeyAndReturnsTheMemories(t *testing.T)
 		t.Fatalf("requests = %q", g.reqs)
 	}
 	got := g.reqs[0]
-	for _, want := range []string{"GET /v1/retrieve?", "namespace=mira", "q=who+is+ram", "limit=3", "auth=Bearer " + key} {
+	for _, want := range []string{"GET /v1/retrieve?", "namespace=mira", "q=who+is+ram", "limit=3", "rank=fused", "max_chars=3600", "no_provenance=1", "auth=Bearer " + key} {
 		if !strings.Contains(got, want) {
 			t.Errorf("request %q lacks %q", got, want)
 		}

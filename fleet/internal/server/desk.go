@@ -36,6 +36,8 @@ type DeskOps interface {
 	Dirs(prefix string) []string
 	// Terminal is where the terminal route reaches a session.
 	Terminal(name string) (term.Target, bool)
+	// Tell sends a session's Claude Code a message from another session.
+	Tell(ctx context.Context, name, from, text string) error
 }
 
 // WithDesk is ops with the desk: the API serves it, and the terminal route
@@ -54,6 +56,8 @@ func deskOf(ops Ops) DeskOps {
 		case withDesk:
 			return w.desk
 		case withFiles:
+			ops = w.Ops
+		case withSkills:
 			ops = w.Ops
 		default:
 			return nil
@@ -120,6 +124,20 @@ func deskRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 	})
 	handle("DELETE "+fleetapi.PathDesk+"/{name}", func(r *http.Request) (any, error) {
 		if err := d.End(r.Context(), r.PathValue("name")); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+	})
+	handle("POST "+fleetapi.PathDesk+"/{name}"+fleetapi.PathDeskTell, func(r *http.Request) (any, error) {
+		var in fleetapi.DeskTell
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		if in.From == "" {
+			// It is told who to answer, so it must be someone.
+			return nil, badRequest{errors.New("from is required: the name the session answers with `fleetctl tell`")}
+		}
+		if err := d.Tell(r.Context(), r.PathValue("name"), in.From, in.Text); err != nil {
 			return nil, err
 		}
 		return map[string]bool{"ok": true}, nil

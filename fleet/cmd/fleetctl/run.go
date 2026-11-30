@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
 
 // runCmd is `run <brief…>`: POST /v1/run, print where it went, and with
@@ -25,8 +26,9 @@ func runCmd(args []string) error {
 	var repo, agent, task, briefFile, model string
 	var queue, timeout time.Duration
 	var wait, asJSON bool
-	var attach repeated
+	var attach, withSkills repeated
 	_, pos, err := flags("run", args, func(fs *flag.FlagSet) {
+		fs.Var(&withSkills, "skill", "")
 		fs.StringVar(&repo, "repo", "", "")
 		fs.StringVar(&agent, "agent", "", "")
 		fs.StringVar(&task, "task", "", "")
@@ -42,7 +44,7 @@ func runCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	const usage = `run <brief…|-> [--repo R] [--agent A] [--model M] [--task ID] [--from NAME] [--queue 30m] [--attach P]… [--wait] [--timeout 2h] [--json] [--brief-file F]`
+	const usage = `run <brief…|-> [--repo R] [--agent A] [--model M] [--skill S]… [--task ID] [--from NAME] [--queue 30m] [--attach P]… [--wait] [--timeout 2h] [--json] [--brief-file F]`
 	var brief string
 	switch {
 	case briefFile != "":
@@ -66,6 +68,20 @@ func runCmd(args []string) error {
 	c, err := newClient()
 	if err != nil {
 		return err
+	}
+	if len(withSkills) > 0 {
+		// Checked against what fleetd publishes before a task is placed: an
+		// agent told to install a skill that is not there has been sent
+		// looking for one.
+		var l fleetapi.SkillList
+		if err := c.do("GET", fleetapi.PathSkills, nil, &l); err != nil {
+			return err
+		}
+		line, err := skillsLine(withSkills, l.Skills)
+		if err != nil {
+			return err
+		}
+		brief = line + "\n\n" + brief
 	}
 	if task == "" {
 		// Made here, not by fleetd: a run sent again after fleetd went away

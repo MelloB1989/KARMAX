@@ -96,7 +96,15 @@ type claudeSession struct {
 	ID        string `json:"sessionId"`
 	Status    string `json:"status"` // idle, busy, waiting
 	ProcStart string `json:"procStart"`
+	// Name is what other Claude Code sessions on this machine call it: the
+	// address of a peer message.
+	Name string `json:"name"`
 }
+
+// peerName is a session name fit to address a message to: what Claude Code
+// derives or the operator typed, never something that reads as more than a
+// name where it is quoted.
+var peerName = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N} ._:/@+-]{0,99}$`)
 
 // claudeUnder is the session of the first claude in pid's tree: the
 // process whose session file (ClaudeDir/sessions/<pid>.json) is its own.

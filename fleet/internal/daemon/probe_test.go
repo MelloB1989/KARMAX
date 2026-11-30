@@ -30,7 +30,7 @@ func TestTheLiveReadingBeatsAnIdleStatusLine(t *testing.T) {
 		s.Quota = reconcile.Quota{FiveHour: 10, FiveHourResets: resets, SevenDay: 20, SevenDayResets: week, At: t0.Add(-5 * time.Hour)}
 	})
 	f.ProbeQuota(fakeReader{"tok-1": {FiveHour: 55, FiveResets: resets, SevenDay: 70, SevenResets: week}},
-		map[string]string{acct("agent-01"): "tok-1", acct("agent-02"): "tok-bad"}, time.Minute)
+		map[string]func() string{acct("agent-01"): func() string { return "tok-1" }, acct("agent-02"): func() string { return "tok-bad" }, "gone": func() string { return "" }}, time.Minute)
 	f.probeAll(context.Background(), t0)
 
 	st := f.sharedQuota(f.State("agent-01"), t0)
@@ -55,7 +55,7 @@ func TestTheLiveReadingBeatsAnIdleStatusLine(t *testing.T) {
 func TestTheProbeRunsOnTheTickOnItsInterval(t *testing.T) {
 	f, _ := newPool(t)
 	w, _ := f.cfg.Worker("agent-01")
-	f.ProbeQuota(fakeReader{"tok-1": {FiveHour: 5, SevenDay: 6}}, map[string]string{w.Account: "tok-1"}, time.Minute)
+	f.ProbeQuota(fakeReader{"tok-1": {FiveHour: 5, SevenDay: 6}}, map[string]func() string{w.Account: func() string { return "tok-1" }}, time.Minute)
 	f.probeDue(t0)
 	f.probeWait()
 	if _, ok := f.Probed(w.Account, t0, time.Minute); !ok {
@@ -77,3 +77,19 @@ func TestTheProbeRunsOnTheTickOnItsInterval(t *testing.T) {
 }
 
 func (f *Fleet) probeWait() { f.qprobe.wg.Wait() }
+
+func TestRefreshReadsEveryAccountNow(t *testing.T) {
+	f, _ := newPool(t)
+	w, _ := f.cfg.Worker("agent-01")
+	f.ProbeQuota(fakeReader{"tok-1": {FiveHour: 5, SevenDay: 6}}, map[string]func() string{w.Account: func() string { return "tok-1" }}, time.Hour)
+	if err := f.RefreshQuota(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.Probed(w.Account, time.Now(), time.Minute); !ok {
+		t.Error("not read by the refresh")
+	}
+	g, _ := newPool(t)
+	if g.RefreshQuota(context.Background()) == nil {
+		t.Error("a refresh with the probe off said nothing")
+	}
+}

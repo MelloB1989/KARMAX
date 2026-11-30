@@ -10,6 +10,14 @@ import (
 // example names, documentation IPs). The AWS tab's tests and fleetctl tui
 // --demo run on it.
 
+// RefreshQuota changes the windows in no way the demo shows.
+func (f *Fake) RefreshQuota(ctx context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Calls = append(f.Calls, "quota refresh")
+	return nil
+}
+
 func (f *Fake) AWS(ctx context.Context, refresh bool) (*AWSReport, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

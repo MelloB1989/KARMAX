@@ -571,9 +571,14 @@ func TestSkillInstallWritesTheSkill(t *testing.T) {
 	dir := t.TempDir()
 	op := &fakeFleetd{reply: map[string]string{"/v1/whoami": whoOperator}}
 	out, err := fleetctl(t, op, "skill", "install", "--dir", dir)
-	p, pm := dir+"/fleet/SKILL.md", dir+"/fleet-memory/SKILL.md"
-	if err != nil || strings.TrimSpace(out) != p+"\n"+pm {
+	p, pm, pk := dir+"/fleet/SKILL.md", dir+"/fleet-memory/SKILL.md", dir+"/karmax/SKILL.md"
+	if err != nil || strings.TrimSpace(out) != p+"\n"+pm+"\n"+pk {
 		t.Fatalf("out = %q, %v", out, err)
+	}
+	// Every session on the operator's side is told what KARMAX is and how to
+	// reach it from where it runs.
+	if b, _ := os.ReadFile(pk); !strings.HasPrefix(string(b), "---\nname: karmax\n") || !strings.Contains(string(b), "fleetctl karmax ask") {
+		t.Fatalf("karmax skill starts %q", b[:min(len(b), 30)])
 	}
 	b, _ := os.ReadFile(p)
 	st, _ := os.Stat(p)
@@ -646,11 +651,14 @@ func TestSkillInstallGivesAMemberTheFleetSkillAlone(t *testing.T) {
 	if _, err := os.Stat(dir + "/fleet-memory"); err == nil {
 		t.Fatal("the fleet-memory skill is still there")
 	}
+	if _, err := os.Stat(dir + "/karmax"); err == nil || !strings.Contains(out, "removed "+dir+"/karmax/SKILL.md") {
+		t.Fatalf("the karmax skill is still there for a member: %q", out)
+	}
 	if _, err := os.Stat(dir + "/fleet/SKILL.md"); err != nil {
 		t.Fatal(err)
 	}
-	if out, _ := fleetctl(t, member, "skill", "install", "--print"); strings.Contains(out, "name: fleet-memory") {
-		t.Fatal("--print shows a member the memory skill")
+	if out, _ := fleetctl(t, member, "skill", "install", "--print"); strings.Contains(out, "name: fleet-memory") || strings.Contains(out, "name: karmax") {
+		t.Fatal("--print shows a member the operator's skills")
 	}
 
 	// Beside something of the person's own, only the skill goes.

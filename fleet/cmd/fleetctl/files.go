@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/filexfer"
+	"github.com/MelloB1989/karmax/fleet/internal/identity"
 )
 
 // remoteSpec is <agent>:<path>. An agent's name is two characters or more, so
@@ -51,6 +52,9 @@ func (c *client) open(ctx context.Context, method, path string, body io.Reader, 
 	}
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if c.agent != "" {
+		req.Header.Set(identity.Header, c.agent)
 	}
 	for k, v := range hdr {
 		req.Header.Set(k, v)

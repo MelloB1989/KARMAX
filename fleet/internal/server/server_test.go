@@ -42,6 +42,14 @@ func (f *fake) TellKind(_ context.Context, from, to, text, kind string, _ time.T
 	f.calls = append(f.calls, "tell "+from+" "+to+" "+text+kind)
 	return nil
 }
+func (f *fake) AskOrchestrator(_ context.Context, from, text string, timeout time.Duration, _ time.Time) (daemon.OrchestratorAnswer, error) {
+	f.calls = append(f.calls, fmt.Sprintf("ask-orchestrator %s %s: %s", from, timeout, text))
+	if text == "anyone there?" {
+		return daemon.OrchestratorAnswer{From: "karmax", Note: "karmax has not answered"}, nil
+	}
+	return daemon.OrchestratorAnswer{Answered: true, From: "karmax", Text: "yes: " + text}, nil
+}
+
 func (f *fake) Ask(_ context.Context, from, text string, timeout time.Duration, _ time.Time) (daemon.AskReply, error) {
 	f.calls = append(f.calls, fmt.Sprintf("ask %s %s %s", from, text, timeout))
 	return daemon.AskReply{Task: "T1", Answer: "use the second"}, nil

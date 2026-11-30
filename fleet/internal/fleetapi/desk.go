@@ -16,6 +16,9 @@ const (
 	// DeskCreate.
 	PathDesk     = "/v1/desk"
 	PathDeskDirs = "/v1/desk/dirs" // GET ?prefix=P: directories on fleetd's machine, for the launch form
+	// POST PathDesk + "/{name}/tell" with DeskTell sends the session's
+	// Claude Code a message from another session.
+	PathDeskTell = "/tell"
 	// DELETE PathDesk + "/{name}" ends a session and forgets it; PATCH
 	// PathDesk + "/{name}" with DeskUpdate changes its label or workspace, or
 	// moves it.
@@ -100,6 +103,9 @@ type DeskSession struct {
 	// git branch.
 	Cwd    string `json:"cwd,omitempty"`
 	Branch string `json:"branch,omitempty"`
+	// Peer is the name its Claude Code takes messages under from other
+	// sessions; "" when none can reach it (a shell, or still starting).
+	Peer string `json:"peer,omitempty"`
 	// Note is what its Claude Code last said it needs (its hooks), nil when
 	// nothing: the operator answered, or no hook has run.
 	Note *DeskNote `json:"note,omitempty"`
@@ -108,6 +114,13 @@ type DeskSession struct {
 	Cols  int       `json:"cols,omitempty"`
 	At    time.Time `json:"at,omitzero"` // when the screen was captured
 	Error string    `json:"error,omitempty"`
+}
+
+// DeskTell is a message for a session's Claude Code: who it is from (the
+// name it answers with `fleetctl tell <from>`) and what it says.
+type DeskTell struct {
+	From string `json:"from"`
+	Text string `json:"text"`
 }
 
 // DeskNote is what a session's Claude Code said through its hooks.

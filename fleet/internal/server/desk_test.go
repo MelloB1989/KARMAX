@@ -20,8 +20,10 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/MelloB1989/karmax/fleet/internal/config"
+	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/skills"
 	"github.com/MelloB1989/karmax/fleet/internal/term"
 )
 
@@ -122,6 +124,14 @@ func (d *fakeDesk) Dirs(prefix string) []string {
 	return []string{"/home/op/code"}
 }
 
+func (d *fakeDesk) Tell(_ context.Context, name, from, text string) error {
+	d.record("tell %s from %s: %s", name, from, text)
+	if name == "gone" {
+		return desk.ErrNoSession
+	}
+	return nil
+}
+
 func (d *fakeDesk) Terminal(name string) (term.Target, bool) {
 	d.record("terminal %s", name)
 	return term.Target{}, false
@@ -148,6 +158,7 @@ func TestTheDeskIsTheOperatorsAlone(t *testing.T) {
 		{"PATCH", "/v1/desk/workspaces/main", `{"layout":"grid"}`},
 		{"DELETE", "/v1/desk/workspaces/w1", ""},
 		{"POST", "/v1/desk/paste?session=api&file=shot.png", "PNG"},
+		{"POST", "/v1/desk/api/tell", `{"from":"mira","text":"which branch are you on?"}`},
 	}
 	for _, r := range routes {
 		for tok, want := range map[string]int{"relay": 403, "console": 403, "": 401} {
@@ -171,6 +182,24 @@ func TestTheDeskIsTheOperatorsAlone(t *testing.T) {
 		if rec := tdo(t, tn, r.method, r.path, opIP, "", r.body); rec.Code != 200 {
 			t.Errorf("%s %s from an admin device: %d %s", r.method, r.path, rec.Code, rec.Body)
 		}
+	}
+}
+
+// A word to a session's Claude Code names who it is from, since that is who
+// the session answers; a session that is not there is a 404.
+func TestASessionIsToldWhoIsAsking(t *testing.T) {
+	d, api, _ := deskSetup(t)
+	if rec := do(t, api, "POST", "/v1/desk/api/tell", "full", `{"from":"mira","text":"which branch are you on?"}`); rec.Code != 200 {
+		t.Fatalf("tell: %d %s", rec.Code, rec.Body)
+	}
+	if c := d.asked(); len(c) != 1 || c[0] != "tell api from mira: which branch are you on?" {
+		t.Fatalf("the desk was asked %v", c)
+	}
+	if rec := do(t, api, "POST", "/v1/desk/api/tell", "full", `{"text":"hello"}`); rec.Code != 400 {
+		t.Errorf("a message from nobody: %d %s, want 400", rec.Code, rec.Body)
+	}
+	if rec := do(t, api, "POST", "/v1/desk/gone/tell", "full", `{"from":"mira","text":"hello"}`); rec.Code != 404 {
+		t.Errorf("a session that is not there: %d %s, want 404", rec.Code, rec.Body)
 	}
 }
 
@@ -401,5 +430,95 @@ func TestATerminalOnADeskSession(t *testing.T) {
 	out, _ := exec.Command(real, "-L", m.Socket, "capture-pane", "-p", "-t", "=api:").Output()
 	if strings.Contains(string(out), "watched-2") {
 		t.Fatalf("a watcher typed:\n%s", out)
+	}
+}
+
+// The operator's skills are for the operator's side: the operator, the
+// console and agents read and download them; a guest and a sandbox do not.
+func TestSkillsAreForTheOperatorsSide(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "edit-video"), 0o755)
+	os.WriteFile(filepath.Join(dir, "edit-video", "SKILL.md"), []byte("---\ndescription: Cut a video\n---\n"), 0o644)
+	f := &fake{}
+	api := Handler(WithSkills(WithDesk(f, &fakeDesk{}), &skills.Registry{Dirs: []string{dir}}), Tokens{Full: "full", Relay: "relay", Console: "console"}, nil)
+	tn := Tailnet(api, tailnetWho, tagDevices(t), &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: t.TempDir()})
+	for _, tok := range []string{"full", "relay", "console"} {
+		rec := do(t, api, "GET", "/v1/skills", tok, "")
+		var l fleetapi.SkillList
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &l) != nil || len(l.Skills) != 1 || l.Skills[0].Name != "edit-video" || l.Skills[0].Description != "Cut a video" {
+			t.Fatalf("list as %s: %d %s", tok, rec.Code, rec.Body)
+		}
+		rec = do(t, api, "GET", "/v1/skills/edit-video", tok, "")
+		if rec.Code != 200 || rec.Header().Get(fleetapi.HeaderSkillSum) != l.Skills[0].Sum || rec.Body.Len() == 0 {
+			t.Fatalf("download as %s: %d sum %q", tok, rec.Code, rec.Header().Get(fleetapi.HeaderSkillSum))
+		}
+	}
+	if rec := do(t, api, "GET", "/v1/skills/nobody", "full", ""); rec.Code != 404 {
+		t.Errorf("a skill that is not published: %d", rec.Code)
+	}
+	if rec := do(t, api, "GET", "/v1/skills", "", ""); rec.Code != 401 {
+		t.Errorf("no token: %d", rec.Code)
+	}
+	for _, path := range []string{"/v1/skills", "/v1/skills/edit-video"} {
+		for _, ip := range []string{ramIP, friendIP} {
+			if rec := tdo(t, tn, "GET", path, ip, "", ""); rec.Code != 403 {
+				t.Errorf("%s as a guest: %d %s, want 403", path, rec.Code, rec.Body)
+			}
+		}
+		if rec := tdo(t, tn, "GET", path, opIP, "", ""); rec.Code != 200 {
+			t.Errorf("%s from an admin device: %d", path, rec.Code)
+		}
+	}
+	// With no registry the routes say why.
+	off := Handler(f, Tokens{Full: "full"}, nil)
+	if rec := do(t, off, "GET", "/v1/skills", "full", ""); rec.Code != 404 || !strings.Contains(rec.Body.String(), "skills.enabled") {
+		t.Errorf("skills off: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// Any of the operator's sessions asks the orchestrator through fleetd and is
+// given its answer; an agent, a guest and a sandbox are not the operator's
+// sessions.
+func TestTheOperatorsSessionsAskTheOrchestrator(t *testing.T) {
+	f := &fake{}
+	api := Handler(f, Tokens{Full: "full", Relay: "relay", Console: "console"}, nil)
+	tn := Tailnet(api, tailnetWho, tagDevices(t), &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: t.TempDir()})
+	rec := do(t, api, "POST", "/v1/karmax/ask", "full", `{"from":"cc-12ab34cd","text":"who owns the billing migration?","timeout":"2m"}`)
+	var ans daemon.OrchestratorAnswer
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &ans) != nil || !ans.Answered || ans.Text != "yes: who owns the billing migration?" {
+		t.Fatalf("ask: %d %s", rec.Code, rec.Body)
+	}
+	if len(f.calls) != 1 || f.calls[0] != "ask-orchestrator cc-12ab34cd 2m0s: who owns the billing migration?" {
+		t.Fatalf("fleet was asked %v", f.calls)
+	}
+	// No answer in time is an answer of its own, not an error.
+	rec = do(t, api, "POST", "/v1/karmax/ask", "full", `{"from":"cc-12ab34cd","text":"anyone there?"}`)
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &ans) != nil || ans.Answered || ans.Note == "" {
+		t.Fatalf("unanswered: %d %s", rec.Code, rec.Body)
+	}
+	// The console is the operator's keyboard, whatever name it sends.
+	f.calls = nil
+	if rec := do(t, api, "POST", "/v1/karmax/ask", "console", `{"from":"someone","text":"hello"}`); rec.Code != 200 || !strings.HasPrefix(f.calls[0], "ask-orchestrator operator ") {
+		t.Fatalf("console: %d %v", rec.Code, f.calls)
+	}
+	for body, want := range map[string]int{`{"text":"no sender"}`: 400, `{"from":"cc-1","text":" "}`: 400, `{"from":"cc-1","text":"x","timeout":"soon"}`: 400} {
+		if rec := do(t, api, "POST", "/v1/karmax/ask", "full", body); rec.Code != want {
+			t.Errorf("%s: %d %s, want %d", body, rec.Code, rec.Body, want)
+		}
+	}
+	f.calls = nil
+	if rec := do(t, api, "POST", "/v1/karmax/ask", "relay", `{"from":"agent-03","text":"hello"}`); rec.Code != 403 {
+		t.Errorf("an agent asked the orchestrator as a session: %d", rec.Code)
+	}
+	for _, ip := range []string{ramIP, friendIP} {
+		if rec := tdo(t, tn, "POST", "/v1/karmax/ask", ip, "", `{"from":"cc-1","text":"hello"}`); rec.Code != 403 {
+			t.Errorf("a guest asked the orchestrator: %d %s", rec.Code, rec.Body)
+		}
+	}
+	if rec := tdo(t, tn, "POST", "/v1/karmax/ask", opIP, "", `{"from":"cc-1","text":"hello"}`); rec.Code != 200 {
+		t.Errorf("an admin device could not ask: %d %s", rec.Code, rec.Body)
+	}
+	if len(f.calls) != 1 {
+		t.Fatalf("refused callers reached the fleet: %v", f.calls)
 	}
 }

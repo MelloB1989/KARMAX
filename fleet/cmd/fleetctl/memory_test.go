@@ -37,6 +37,28 @@ func TestMemoryRecallAsksFleetdAndPrintsWhatItFound(t *testing.T) {
 	}
 }
 
+// A weak match is shown as a lead, so a reader does not take a neighbouring
+// memory for the answer; a server that does not judge prints as before.
+func TestAWeakMatchIsShownAsALead(t *testing.T) {
+	weak := `{"query":"ram's shoe size","support":"weak","memories":[{"path":"people/ram.md","content":"Ram runs the build host.","support":"weak"}]}`
+	f := &fakeFleetd{reply: map[string]string{"/v1/memory/recall": weak}}
+	out, err := fleetctl(t, f, "memory", "recall", "ram's shoe size")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "leads, not answers") || !strings.Contains(out, "Ram runs the build host.") {
+		t.Fatalf("a weak match must be shown, and called one:\n%s", out)
+	}
+	out, _ = fleetctl(t, f, "memory", "recall", "ram's shoe size", "--json")
+	if !strings.Contains(out, `"support": "weak"`) {
+		t.Fatalf("--json drops the support: %s", out)
+	}
+	f.reply["/v1/memory/recall"] = recallReply
+	if out, _ = fleetctl(t, f, "memory", "recall", "who is ram"); strings.Contains(out, "leads") {
+		t.Fatalf("an unjudged answer was called weak:\n%s", out)
+	}
+}
+
 func TestMemorySuggestSendsTheFactAndWhy(t *testing.T) {
 	f := &fakeFleetd{reply: map[string]string{"/v1/memory/suggest": `{"ok":true,"to":"karmax"}`}}
 	out, err := fleetctl(t, f, "memory", "suggest", "Ram prefers squash merges", "--why", "he said so in review")

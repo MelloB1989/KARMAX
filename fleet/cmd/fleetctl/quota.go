@@ -27,6 +27,12 @@ func quotaCmd(args []string) error {
 	if len(args) > 0 && args[0] == "wait" {
 		return quotaWaitCmd(args[1:])
 	}
+	if len(args) > 0 && (args[0] == "refresh" || args[0] == "--refresh" || args[0] == "-r") {
+		if err := refreshQuota(); err != nil {
+			return err
+		}
+		args = args[1:]
+	}
 	return getAndPrint(args, "/v1/quota", func(raw json.RawMessage) error {
 		var q map[string]ledger.Quota
 		if err := json.Unmarshal(raw, &q); err != nil {
@@ -319,4 +325,15 @@ func nonNil(h []agentHold) []agentHold {
 		return []agentHold{}
 	}
 	return h
+}
+
+// refreshQuota has fleetd read every account's live windows now.
+func refreshQuota() error {
+	c, err := newClient()
+	if err != nil {
+		return err
+	}
+	c.timeout = time.Minute // every account is asked
+	var out json.RawMessage
+	return c.do("POST", fleetapi.PathQuotaRefresh, struct{}{}, &out)
 }

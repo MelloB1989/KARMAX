@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"charm.land/bubbles/v2/key"
@@ -16,7 +18,10 @@ import (
 // quota is the Quota tab: a row per Claude account with its 5-hour and
 // 7-day windows, burn rate and predicted run-out, the orchestrator's last,
 // and the day's totals below.
-type quota struct{ off int }
+type quota struct {
+	off    int
+	flying atomic.Bool // a refresh is under way
+}
 
 func newQuota() Tab { return &quota{} }
 
@@ -26,7 +31,25 @@ func (q *quota) Capturing() bool             { return false }
 
 var quotaScroll = key.NewBinding(key.WithKeys("up", "down", "k", "j"), key.WithHelp("↑↓", "scroll"))
 
-func (q *quota) Help() []key.Binding { return []key.Binding{quotaScroll} }
+func (q *quota) Help() []key.Binding { return []key.Binding{quotaScroll, keyIs("r", "refresh")} }
+
+// refresh has fleetd read every account's live windows now.
+func (q *quota) refresh(c *Ctx) tea.Cmd {
+	if c.Client == nil || !q.flying.CompareAndSwap(false, true) {
+		return nil
+	}
+	cl := c.Client
+	run := func() tea.Msg {
+		defer q.flying.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if err := cl.RefreshQuota(ctx); err != nil {
+			return ToastMsg{Text: "quota refresh: " + err.Error(), Err: true}
+		}
+		return ToastMsg{Text: "quotas read just now"}
+	}
+	return tea.Batch(toastCmd("reading every account's live quota…", false), run)
+}
 
 func (q *quota) Update(msg tea.Msg, c *Ctx) tea.Cmd {
 	switch keyOf(msg) {
@@ -34,6 +57,8 @@ func (q *quota) Update(msg tea.Msg, c *Ctx) tea.Cmd {
 		q.off = max(0, q.off-1)
 	case "down", "j":
 		q.off++
+	case "r":
+		return q.refresh(c)
 	}
 	return nil
 }

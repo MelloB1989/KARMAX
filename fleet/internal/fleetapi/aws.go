@@ -7,6 +7,10 @@ import "time"
 // minutes unless refresh is asked for.
 const PathAWS = "/v1/aws"
 
+// PathQuotaRefresh is POST /v1/quota/refresh: every account's live 5-hour and
+// 7-day windows are read now; the answer comes when they are in.
+const PathQuotaRefresh = "/v1/quota/refresh"
+
 // AWSReport is GET /v1/aws.
 type AWSReport struct {
 	At      time.Time     `json:"at"` // when it was read

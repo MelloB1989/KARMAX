@@ -156,6 +156,7 @@ type pane struct {
 	cols    int
 	busy    bool
 	status  string // fleetapi.Status*, when Claude Code runs in it
+	peer    string // the name its Claude Code answers to as a peer
 	cwd     string // the pane's directory now
 	title   string // the pane's title, as the program in it set it
 }

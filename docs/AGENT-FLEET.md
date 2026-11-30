@@ -459,7 +459,7 @@ Plus the archives (transcripts and manifests) and fleetd's own log in journald.
 | **The orchestrator, pushed** | fleetd POSTs state changes (`fleet.agent.cooling`, `.quota_held`, `.quota_reset`, `.disabled`, `.stale`, `.idle_on_task`, `.crashed`) to a KARMAX **webhook route** — `webhooks.routes` in `karmax.yaml` already turns a POST into a bus event — so they arrive as orchestrator turns. Existing feature, no daemon code. |
 | **You, at a terminal** | `fleetctl ls` (AGENT HOST STATE TASK IDLE 5H% RESET 7D% WEEK ROOM CTX% MODELS), `fleetctl quota` (each account's windows and week room, and the agents their quota holds back, until when), `fleetctl quota wait [<agent>…]` (until a hold lifts; exit 4 at `--timeout`, 12 h), `fleetctl events agent-03 --since 2h`, `fleetctl usage --by agent --since 7d`, `fleetctl history agent-03`. All take `--json`. |
 | **You, in the KARMAX app** | A **Fleet** dashboard, created once with KARMAX's existing `dashboard` tool. fleetd rewrites its `data/*.json` under `~/.karmax/dashboards/<id>/` every tick; the app renders straight off those files. No daemon code. |
-| **Quota holds** | An agent is held back from new tasks by its quota while it is rate-limited (`cooling`), `low` (5 h ≥ `low_5h`) or `reserved` (7 d ≥ `reserved_7d`); its slots share the hold. Slot 1's tick tells the orchestrator once when a low or reserved hold begins (`quota_held`, with when it lifts; a rate limit is told as `cooling`) and once when the hold lifts (`quota_reset`), even if the agent was down or out of reach at the reset (`quota_held` in its state remembers the hold until its end is told). Claude sessions, which get no pushes, run `fleetctl quota wait` in the background. Short of a hold, the week decides who gets work: `week_room_per_day` is on every row of `status --json`, every candidate of `pick`, and every account in the TUI's Quota tab (WEEK ROOM: amber under half a fresh week's pace, red under a quarter). The fleet skill and the orchestrator's brief say how to spend the weeks. A status line has the windows only as of a session's last turn, so fleetd also reads each account's live windows itself every `quota_probe` (default 1m, at least 20s, negative is off; one token of Haiku asked with the agent's own token, the answer's rate-limit headers read, source `probe` in `fleetctl quota`): the Quota tab, the Fleet cards and the pick always have the newest of the two. |
+| **Quota holds** | An agent is held back from new tasks by its quota while it is rate-limited (`cooling`), `low` (5 h ≥ `low_5h`) or `reserved` (7 d ≥ `reserved_7d`); its slots share the hold. Slot 1's tick tells the orchestrator once when a low or reserved hold begins (`quota_held`, with when it lifts; a rate limit is told as `cooling`) and once when the hold lifts (`quota_reset`), even if the agent was down or out of reach at the reset (`quota_held` in its state remembers the hold until its end is told). Claude sessions, which get no pushes, run `fleetctl quota wait` in the background. Short of a hold, the week decides who gets work: `week_room_per_day` is on every row of `status --json`, every candidate of `pick`, and every account in the TUI's Quota tab (WEEK ROOM: amber under half a fresh week's pace, red under a quarter). The fleet skill and the orchestrator's brief say how to spend the weeks. A status line has the windows only as of a session's last turn, so fleetd also reads each account's live windows itself every `quota_probe` (default 1m, at least 20s, negative is off; one token of Haiku asked with the agent's own token, the answer's rate-limit headers read, source `probe` in `fleetctl quota`): the Quota tab, the Fleet cards and the pick always have the newest of the two. `r` in the Quota tab (or `fleetctl quota refresh`) reads every account now, the orchestrator's too (by this machine's Claude login). |
 | **You, on your phone** | `karmax notify` for the few things worth a push: an agent disabled, all agents cooling, a crash loop, a 7-day window ≥ 90 %. |
 
 ## Putting the fleet to work from any Claude session
@@ -491,6 +491,9 @@ The orchestrator keeps the operator's long-term memory in a gitloom namespace. f
     fleetctl memory suggest "<fact>" [--why "..."]           # POST /v1/memory/suggest
     claude mcp add --scope user fleet -- fleetctl mcp       # the same, as MCP tools memory_recall and memory_suggest
 
+- **How it asks.** The way the orchestrator's own search does: gitloom's fused ranking (unranked, hits tied
+  at 1.0 came back in path order), a share of content per hit (1,200 characters each, at least 3,000 and at
+  most 24,000 in all: whole files ran to 145 KB for five hits) and no provenance, a git-log walk per memory.
 - **Only the orchestrator writes.** A gitloom key cannot be made read-only, so it stays in fleetd, which
   sends it only on GETs of gitloom's read routes and never returns it, in an answer or an error. A
   suggestion is a message to the orchestrator (filed under the agent's task); it saves it with its own
@@ -931,6 +934,108 @@ desk:
 Deploying it needs nothing beyond fleetd: lingering is on already (`loginctl enable-linger`, for fleetd
 itself), which keeps the user manager, and so the desk's scope, up while you are logged out and starts
 them at boot.
+
+### Other sessions see the desk and write to it — `fleetctl sessions`
+
+The orchestrator, and any session of the operator's, can know what is open on
+the desk and say something to it, without a terminal:
+
+    fleetctl sessions [--json]                       # each session: workspace, state, directory @branch, what it is working on, what it waits for
+    fleetctl sessions peek <name> [--lines 40]       # its screen now, as text
+    fleetctl sessions tell <name> "<text>" [--from NAME]
+
+"What it is working on" is Claude Code's own summary of the conversation (the
+pane's title); "needs" is the last thing its hooks said it waits for, and is
+blank while it is in a turn. A session is named by its name or by a label
+only one has.
+
+`tell` sends the session's Claude Code a message over Claude Code's own
+channel between sessions (`POST /v1/desk/{name}/tell`): fleetd reads the name
+that Claude Code registered for the session (`~/.claude/sessions/<pid>.json`,
+checked to be a plain name) and has a relay on its own machine deliver it,
+the way a word to the orchestrator is delivered. It arrives beside whatever
+the session is doing, headed with who sent it, and the session answers with
+`fleetctl tell <from> "<text>"`: to the orchestrator that is a message like
+an agent's; to another session it waits in that session's inbox. A shell, a
+stopped session and one whose Claude Code has not registered yet are refused
+with the reason. The routes are the full scope's, as the rest of the desk is.
+
+The orchestrator's brief says when to use it: to know what the operator has
+in hand before answering about it or starting the same work, and to ask a
+session what it knows. It is told never to give a session orders, and never
+to answer a session's permission prompt for the operator.
+
+## The operator's skills — `fleetctl skills`
+
+fleetd publishes the operator's Claude Code skills from its own machine, so
+that any session on the operator's side installs them with one command:
+
+    fleetctl skills [--json]                         # what is published, and whether it is installed here
+    fleetctl skills install <name>… | --all [--dir D] [--force]
+    fleetctl skills sync                             # update the ones fleetctl installed here
+    fleetctl skills rm <name>…                       # remove ones fleetctl installed
+    fleetctl run --skill <name> [--skill …] "<brief>"
+
+```yaml
+skills:
+  enabled: true                  # default
+  dirs: [~/.claude/skills]       # default; the first directory to have a name wins it
+  except: [fleet, fleet-memory, synced]   # default: the two `skill install` writes, and Claude Code's own synced folder
+```
+
+A skill is a directory holding a `SKILL.md` that opens with front matter; its
+name is the directory's. The registry (`internal/skills`) reads the
+directories each time it is asked, so a skill written or edited on fleetd's
+machine is published as it is, with no step in between. A link is followed to
+a directory that exists; a dangling one, a folder without a `SKILL.md`, and a
+skill over 64 MB are not published. Each skill has a sum over its files'
+paths, modes and contents.
+
+`install` downloads a skill as a gzipped tar of its regular files (links,
+`.git`, `node_modules` and the marker are left out), unpacks it beside its
+place and swaps it in whole, then writes the sum it installed to
+`.fleet-skill` in it. That marker is how `sync` and `rm` know a copy is
+fleetctl's: a skill in the directory that fleetctl did not install is left
+alone, and replaced only with `--force`. `GET /v1/skills` and
+`GET /v1/skills/{name}` are for the operator's side: the full scope, the
+console and agents. A guest device and a sandbox are refused.
+
+`run --skill` checks the names against what is published and opens the brief
+with them and the command that installs them, so the agent has the skill
+before it reads the task. Skills an agent installs live in its own
+`~/.claude/skills` volume and outlast its sessions.
+
+## Every session knows KARMAX — the `karmax` skill and `fleetctl karmax ask`
+
+A Claude Code session on any machine with fleetctl is one of the operator's
+sessions, and KARMAX is the colleague that knows the rest: their memory,
+their accounts, the fleet, what their other sessions are doing, and how to
+reach them. Two things make that true everywhere fleetctl is installed.
+
+`fleetctl skill install` (which the tailnet installer runs, and an upgrade
+runs again) writes a third skill beside `fleet` and `fleet-memory`:
+`~/.claude/skills/karmax/SKILL.md`. It says what KARMAX is, when to turn to
+it, and the commands that reach it from where the session runs: `karmax ask`,
+`memory recall`, `karmax tools` and `call`, `sessions`, `skills`, `run`. Like
+the memory skill it is for the operator's side: a guest's install does not
+write it, and removes one fleetctl wrote earlier.
+
+    fleetctl karmax ask "<question or request>" [--from NAME] [--timeout 10m] [--json]
+
+puts the question to the orchestrator and prints its answer
+(`POST /v1/karmax/ask`, the full scope and the console). fleetd relays it as
+a question from the session's name, headed with how to answer; the
+orchestrator answers with `fleetctl tell <that name>`, and the first thing it
+files for the asker after the question is the answer. A session that has
+never run a task has no inbox, so asking gives it one (`askers` in the
+ledger). When the orchestrator is in a turn the question is held and
+delivered when it can be. With no answer inside the timeout the command says
+so on stderr and exits 4, as a wait that timed out does; the answer is then
+in `fleetctl inbox --as <name>` when it comes. An agent does not ask this
+way: it asks whoever gave it its task (`fleetctl ask`).
+
+All of it travels over the tailnet to fleetd, which is the one thing a
+device needs to reach: KARMAX's own API is never exposed to a device.
 
 ## Fleetd's machine's files — `fleetctl tui`'s Files tab
 

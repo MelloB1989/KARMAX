@@ -40,7 +40,7 @@ build account, one at a time fleet-wide (they queue on the host's `flock ~/heavy
 `fleetctl run --wait` does the first two steps in one command. `run` takes the brief as arguments, as `-`
 (read stdin, byte for byte: use it for anything with quotes, newlines or code) or `--brief-file F`. Flags go before or after arguments; `--` ends them. `wait` and `inbox --follow` ride out a fleetd restart.
 Useful flags: `--repo R`, `--agent A` (a particular agent, if it is free), `--task ID`, `--from NAME`
-(who the agent should report to; defaults to you), `--queue 30m`, `--timeout 2h`, `--json`.
+(who the agent should report to; defaults to you), `--queue 30m`, `--timeout 2h`, `--json`, `--skill S` (one of the operator's skills, which the agent installs first: `fleetctl skills` lists them, `skills install <name>…|--all` puts them in your own ~/.claude/skills).
 
 Then review. The agent's claim is not the work:
 
@@ -153,10 +153,10 @@ secret exec OPENAI_API_KEY=openai -- <cmd>` (or `get --to`), only on your side's
 
 ## Looking around
 
-    fleetctl ls                 # the roster: phase, task, quota use for every agent and slot
-    fleetctl tui                # all of it live, full-screen: agents, tasks, events (tui --demo: a made-up fleet)
+    fleetctl ls                 # the roster: phase, task, quota use for every agent and slot; fleetctl tui: all of it live (tui --demo: a made-up fleet)
     fleetctl pick --repo R      # who would get a task, and why the others would not
     fleetctl peek agent-02      # the agent's screen now (do not poll it: `wait` returns when it reports)
+    fleetctl sessions           # the operator's own Claude Code sessions on the fleet host; `sessions peek <name>`; `sessions tell <name> "<text>"`: ask, never order
     fleetctl ssh agent-02       # its live session in your terminal: --type to type, --shell a shell; Ctrl-] leaves (q too, watching)
     fleetctl tasks --open       # every task still open; fleetctl quota: windows, week room, who is held back
 

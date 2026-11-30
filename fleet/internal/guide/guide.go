@@ -35,6 +35,23 @@ const memoryFrontmatter = "---\nname: fleet-memory\n" +
 // the fleet-memory skill, installed beside the fleet skill.
 func MemorySkill() string { return memoryFrontmatter + strings.TrimRight(memoryText, "\n") + "\n" }
 
+//go:embed karmax.md
+var karmaxText string
+
+const karmaxFrontmatter = "---\nname: karmax\n" +
+	"description: Use when a task depends on something about the operator that is not in front of you (a person, " +
+	"a past decision, a preference, their systems, their accounts), when something must be done or sent on " +
+	"their behalf, when you need to know what their other sessions or agents are doing, or when you are blocked " +
+	"on a decision that is theirs: KARMAX, the operator's personal AI, is reachable with fleetctl.\n---\n\n"
+
+// KarmaxSkill tells a session what KARMAX is and how to reach it: the karmax
+// skill, installed beside the fleet skill on the operator's side.
+func KarmaxSkill() string { return karmaxFrontmatter + strings.TrimRight(karmaxText, "\n") + "\n" }
+
+// IsKarmaxSkill is whether a SKILL.md is the karmax skill fleetctl writes
+// (any version of its text), not one of someone's own.
+func IsKarmaxSkill(text string) bool { return strings.HasPrefix(text, karmaxFrontmatter) }
+
 // IsMemorySkill is whether a SKILL.md is the fleet-memory skill fleetctl
 // writes (any version of its text), not one of someone's own.
 func IsMemorySkill(text string) bool { return strings.HasPrefix(text, memoryFrontmatter) }

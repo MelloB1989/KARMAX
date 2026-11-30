@@ -93,6 +93,8 @@ type Config struct {
 	Desk Desk `yaml:"desk"`
 	// HostFiles is fleetd's own machine's files, for the Files tab.
 	HostFiles HostFiles `yaml:"host_files"`
+	// Skills are the operator's Claude Code skills fleetd publishes.
+	Skills Skills `yaml:"skills"`
 	// AWS is the account fleetctl's AWS tab shows (aws.go); nil means none.
 	AWS *AWS `yaml:"aws"`
 }
@@ -110,6 +112,47 @@ type Desk struct {
 
 // On reports whether fleetd serves the desk.
 func (d Desk) On() bool { return d.Enabled == nil || *d.Enabled }
+
+// Skills are the Claude Code skills fleetd publishes to the operator's side
+// (`fleetctl skills`): every skill in Dirs on fleetd's own machine, read as
+// it is each time, so one written or edited there needs no publishing step.
+type Skills struct {
+	// Enabled publishes them; on unless set false.
+	Enabled *bool `yaml:"enabled"`
+	// Dirs hold the skills, a directory each; default the operator's
+	// ~/.claude/skills. The first directory to have a name wins it.
+	Dirs []string `yaml:"dirs"`
+	// Except are names never published; default the two fleetctl writes
+	// itself (`skill install`) and Claude Code's own synced folder.
+	Except []string `yaml:"except"`
+}
+
+// On reports whether fleetd publishes skills.
+func (s Skills) On() bool { return s.Enabled == nil || *s.Enabled }
+
+// SkillDirs are the directories read, ~ and all: home is the operator's.
+func (s Skills) SkillDirs(home string) []string {
+	dirs := s.Dirs
+	if len(dirs) == 0 {
+		dirs = []string{"~/.claude/skills"}
+	}
+	out := make([]string, 0, len(dirs))
+	for _, d := range dirs {
+		if d == "~" || strings.HasPrefix(d, "~/") {
+			d = filepath.Join(home, strings.TrimPrefix(d, "~"))
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// Unpublished are the names never published.
+func (s Skills) Unpublished() []string {
+	if s.Except != nil {
+		return s.Except
+	}
+	return []string{"fleet", "fleet-memory", "synced"}
+}
 
 // HostFiles is fleetd's own machine's files, browsed and moved from
 // fleetctl's Files tab (internal/hostfiles). Admins only.

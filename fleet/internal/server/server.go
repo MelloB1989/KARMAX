@@ -49,6 +49,9 @@ type Ops interface {
 	IsWorker(name string) bool
 	TellKind(ctx context.Context, from, to, text, kind string, now time.Time) error
 	Ask(ctx context.Context, from, text string, timeout time.Duration, now time.Time) (daemon.AskReply, error)
+	// AskOrchestrator puts one of the operator's sessions' questions to the
+	// orchestrator and waits for its answer.
+	AskOrchestrator(ctx context.Context, from, text string, timeout time.Duration, now time.Time) (daemon.OrchestratorAnswer, error)
 	Answer(ctx context.Context, task, from, text string, now time.Time) (bool, error)
 	Assign(ctx context.Context, name, task, from, brief string, now time.Time) error
 	Followup(ctx context.Context, task, from, text string, now time.Time) error
@@ -72,6 +75,8 @@ type Ops interface {
 	Usage(by string, since time.Time) ([]ledger.UsageRow, error)
 	History(agent string, n int) ([]ledger.Session, error)
 	Quota() (map[string]ledger.Quota, error)
+	// RefreshQuota reads every account's live windows now.
+	RefreshQuota(ctx context.Context) error
 	Tasks(open bool, agent, assigner string, n int) ([]ledger.Task, error)
 	TaskAgent(task string) (*ledger.Task, error)
 	Activity(since time.Time, bucket time.Duration, now time.Time) (daemon.ActivityReply, error)
@@ -393,6 +398,28 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		defer cancel()
 		return ok, ops.TellKind(ctx, in.From, in.To, in.Text, in.Kind, time.Now())
 	}, everyone...)
+	route("POST "+fleetapi.PathKarmaxAsk, long(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var in struct{ From, Text, Timeout string }
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		if scopeOf(r) == console {
+			in.From = ledger.Operator // the console is the operator's keyboard
+		}
+		if in.From == "" || strings.TrimSpace(in.Text) == "" {
+			return nil, badRequest{fmt.Errorf("a question for the orchestrator needs from and text")}
+		}
+		timeout := daemon.DefaultOrchestratorAskTimeout
+		if in.Timeout != "" {
+			var err error
+			if timeout, err = time.ParseDuration(in.Timeout); err != nil || timeout <= 0 {
+				return nil, badRequest{fmt.Errorf("timeout %q: want a duration like 10m", in.Timeout)}
+			}
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout+3*time.Minute)
+		defer cancel()
+		return ops.AskOrchestrator(ctx, in.From, in.Text, timeout, time.Now())
+	}), readers...)
 	route("POST /v1/ask", long(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var err error
 		var in struct{ From, Text, Timeout string }
@@ -813,6 +840,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		n, _ := strconv.Atoi(r.URL.Query().Get("n"))
 		return ops.History(r.URL.Query().Get("agent"), n)
 	}, readers...)
+	route("POST "+fleetapi.PathQuotaRefresh, func(w http.ResponseWriter, r *http.Request) (any, error) {
+		return map[string]bool{"ok": true}, ops.RefreshQuota(r.Context())
+	}, readers...)
 	route("GET /v1/quota", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		qs, err := ops.Quota()
 		if all, lent := lentAgents(r); !all && err == nil {
@@ -1072,6 +1102,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	awsRoutes(route, ops) // aws.go
 	deskRoutes(route, long, ops)
 	fileRoutes(route, ops)
+	skillRoutes(route, ops)
 
 	return withSandbox(tok, ops.IsWorker, withAgent(tok, ops.IsWorker, mux))
 }

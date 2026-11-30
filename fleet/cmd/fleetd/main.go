@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -33,6 +34,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
 	"github.com/MelloB1989/karmax/fleet/internal/quotaprobe"
 	"github.com/MelloB1989/karmax/fleet/internal/server"
+	"github.com/MelloB1989/karmax/fleet/internal/skills"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
@@ -144,14 +146,17 @@ func run(cfgPath string, once bool) error {
 			CacheFile: filepath.Join(cfg.StateDir, "aws-cache.json")})
 	}
 	if cfg.QuotaProbe > 0 {
-		tokens := map[string]string{}
+		tokens := map[string]func() string{}
 		for _, n := range cfg.AgentNames() {
-			if a := cfg.Agents[n]; env[a.TokenEnv] != "" && tokens[a.Account] == "" {
-				tokens[a.Account] = env[a.TokenEnv]
+			if a := cfg.Agents[n]; env[a.TokenEnv] != "" && tokens[a.Account] == nil {
+				tok := env[a.TokenEnv]
+				tokens[a.Account] = func() string { return tok }
 			}
 		}
-		if t := env[cfg.Orchestrator.TokenEnv]; t != "" && !cfg.Orchestrator.Native {
-			tokens[cfg.Orchestrator.Name] = t
+		if o := cfg.Orchestrator; o.Native {
+			tokens[o.Name] = claudeLogin(filepath.Join(cfg.Home, ".claude", ".credentials.json"))
+		} else if tok := env[o.TokenEnv]; tok != "" {
+			tokens[o.Name] = func() string { return tok }
 		}
 		f.ProbeQuota(quotaprobe.Prober{}, tokens, cfg.QuotaProbe)
 	}
@@ -200,7 +205,13 @@ func run(cfgPath string, once bool) error {
 	if cfg.Desk.On() {
 		dk = desk.New(cfg.Desk.Socket, cfg.StateDir)
 		dk.Log = log.Printf
+		// A word to a session's Claude Code goes the way a word to the
+		// orchestrator does: a relay on this machine, under its own login.
+		dk.Relay = (&agent.Agent{Name: "desk", C: target.Container{}}).Relay
 		ops = server.WithDesk(f, dk)
+	}
+	if cfg.Skills.On() {
+		ops = server.WithSkills(ops, &skills.Registry{Dirs: cfg.Skills.SkillDirs(cfg.Home), Except: cfg.Skills.Unpublished()})
 	}
 	// The files of this machine, for admins; their bulk routes on the
 	// local network too, for a client there.
@@ -346,4 +357,25 @@ func checkTokens(t server.Tokens, cfg *config.Config) error {
 		return fmt.Errorf("%s has the same value as %s or %s: the console needs a token of its own", cfg.Console.TokenEnv, cfg.TokenEnv, cfg.RelayTokenEnv)
 	}
 	return nil
+}
+
+// claudeLogin is this machine's Claude login's access token, read each time
+// (Claude Code renews it), "" when it has run out.
+func claudeLogin(file string) func() string {
+	return func() string {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return ""
+		}
+		var c struct {
+			Oauth struct {
+				Token   string `json:"accessToken"`
+				Expires int64  `json:"expiresAt"`
+			} `json:"claudeAiOauth"`
+		}
+		if json.Unmarshal(b, &c) != nil || c.Oauth.Expires <= time.Now().UnixMilli() {
+			return ""
+		}
+		return c.Oauth.Token
+	}
 }

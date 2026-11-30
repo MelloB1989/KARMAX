@@ -93,6 +93,9 @@ type Manager struct {
 	// written by fleetd; "" runs Claude Code without them. Notes is where
 	// the hooks leave their notes; "" is desk-notes beside State.
 	HookScript, HookSettings, Notes string
+	// Relay sends a message to the Claude Code session named to on this
+	// machine, from another session (Tell); nil and nobody can.
+	Relay func(ctx context.Context, to, from, text string) error
 
 	mu     sync.Mutex
 	st     state
@@ -273,6 +276,9 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 			}
 			p.busy = c.Status == "busy"
 			p.status = claudeStatus(c.Status)
+			if peerName.MatchString(c.Name) {
+				p.peer = c.Name
+			}
 			live[r.Name] = p
 		}
 	}
@@ -470,7 +476,7 @@ func (m *Manager) List(ctx context.Context, lines int) (fleetapi.DeskList, error
 		s := r.view()
 		if p, up := live[r.Name]; up {
 			s.Running, s.Clients, s.Busy, s.Cols = true, p.clients, p.busy, p.cols
-			s.Status, s.Title, s.Cwd = p.status, cleanTitle(p.title, m.Host), p.cwd
+			s.Status, s.Title, s.Cwd, s.Peer = p.status, cleanTitle(p.title, m.Host), p.cwd, p.peer
 			if isClaude(r.Command) {
 				s.Note = m.note(r.Name)
 			}
@@ -493,6 +499,50 @@ func (m *Manager) List(ctx context.Context, lines int) (fleetapi.DeskList, error
 func (r record) view() fleetapi.DeskSession {
 	return fleetapi.DeskSession{Name: r.Name, Dir: r.Dir, Command: r.Command, Order: r.Order, Created: r.Created,
 		Claude: r.Claude, Restored: r.Restored, Error: r.Error, Workspace: r.Workspace, Label: r.Label}
+}
+
+// Tell delivers text to the Claude Code running in a session, as a message
+// from another session (from), over Claude Code's own channel between
+// sessions: it arrives beside whatever the session is doing, and the session
+// answers `from` when it chooses to. A session is named by its name or, when
+// only one has it, its label.
+func (m *Manager) Tell(ctx context.Context, name, from, text string) error {
+	if strings.TrimSpace(text) == "" {
+		return invalidf("nothing to tell %s", name)
+	}
+	if m.Relay == nil {
+		return invalidf("this fleetd cannot message sessions")
+	}
+	m.mu.Lock()
+	live, err := m.sync(ctx)
+	var found []record
+	for _, r := range m.st.Sessions {
+		if r.Name == name {
+			found = []record{r}
+			break
+		}
+		if r.Label != "" && strings.EqualFold(r.Label, name) {
+			found = append(found, r)
+		}
+	}
+	m.mu.Unlock()
+	switch {
+	case err != nil:
+		return err
+	case len(found) == 0:
+		return missingf("no session named %s", name)
+	case len(found) > 1:
+		return invalidf("%d sessions are labelled %s: name one of them", len(found), name)
+	}
+	r := found[0]
+	p, up := live[r.Name]
+	switch {
+	case !up:
+		return invalidf("%s is not running", r.Name)
+	case !isClaude(r.Command) || p.peer == "":
+		return invalidf("no Claude Code in %s is taking messages (it is a shell, or still starting)", r.Name)
+	}
+	return m.Relay(ctx, p.peer, from, text)
 }
 
 // Terminal is where the terminal route reaches a session: its tmux session

@@ -55,6 +55,18 @@ Roster and records (fleetd):
                                       until a hold lifts: on those named, else on every agent held now;
                                       --all: until all of them are free (exit 0; 4 timeout). fleetd also
                                       tells the orchestrator (fleet.agent.quota_held, .quota_reset)
+  sessions [--json]                   the operator's own Claude Code sessions on fleetd's machine (the desk):
+                                      where each is, what it is working on, what it waits for (full scope)
+  sessions peek <name> [--lines 40]   a session's screen now
+  sessions tell <name> "<text>" [--from NAME]
+                                      a message to a session's Claude Code, over Claude Code's own channel
+                                      between sessions; it answers with: fleetctl tell <from> "<text>"
+  skills [--json]                     the operator's own Claude Code skills, as fleetd publishes them from its
+                                      machine (fleet.yaml skills), and which are installed here
+  skills install <name>… | --all [--dir D] [--force]
+                                      install or update them in ~/.claude/skills (--force replaces a copy
+                                      fleetctl did not install); skills sync updates the ones it installed;
+                                      skills rm <name>… removes ones it installed
   events <agent> [--since 2h] [--json]
   usage [--by agent|model] [--since 7d] [--json]
   history <agent> [-n 20] [--json]
@@ -67,7 +79,7 @@ Roster and records (fleetd):
                                       archives; never work found nowhere else. fleetd also runs it daily
 
 Work (fleetd):
-  run <brief…|-> [--repo R] [--agent A] [--model M] [--task ID] [--from NAME] [--queue 30m] [--attach P]… [--wait] [--timeout 2h] [--json] [--brief-file F]
+  run <brief…|-> [--repo R] [--agent A] [--model M] [--skill S]… [--task ID] [--from NAME] [--queue 30m] [--attach P]… [--wait] [--timeout 2h] [--json] [--brief-file F]
                                       pick a free agent, record the task, deliver the brief; prints the
                                       task id and agent. Brief "-" reads stdin. --wait then waits for the
                                       report (exit 0; 3 down/cooling/disabled; 4 timeout); no free agent: exit 5.
@@ -598,6 +610,10 @@ func run(cmd string, args []string) error {
 
 	case "quota":
 		return quotaCmd(args)
+	case "sessions":
+		return sessionsCmd(args)
+	case "skills":
+		return skillsCmd(args)
 
 	case "events":
 		var since string

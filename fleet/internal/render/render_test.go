@@ -281,6 +281,18 @@ func TestOrchestratorBrief(t *testing.T) {
 			t.Errorf("orchestrator brief lacks %q", want)
 		}
 	}
+	// The operator's own sessions: what is open, and a word to one, answered
+	// to the orchestrator by its name. A key the template has no value for
+	// renders as "<no value>", silently.
+	for _, want := range []string{"fleetctl sessions", "fleetctl sessions tell <name>", "never answer a session's permission prompt",
+		"fleetctl karmax ask", "fleetctl tell <that name>"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("orchestrator brief lacks %q", want)
+		}
+	}
+	if strings.Contains(b, "<no value>") {
+		t.Errorf("the brief has a hole in it:\n%s", b[max(0, strings.Index(b, "<no value>")-200):])
+	}
 	// KARMAX's task.create starts a worker session of its own, which then
 	// watches the agent too; fleet work is tracked by fleetd alone.
 	if strings.Contains(b, "task.open") || strings.Contains(b, "task.update") || !strings.Contains(b, "Do not open a KARMAX task") {

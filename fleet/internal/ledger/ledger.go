@@ -63,6 +63,8 @@ CREATE TABLE IF NOT EXISTS model_override (
 CREATE TABLE IF NOT EXISTS relays (
   id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT, recipient TEXT, at INTEGER,
   size INTEGER, delivered INTEGER, text TEXT, error TEXT);
+CREATE TABLE IF NOT EXISTS askers (
+  name TEXT PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS cursors (
   task TEXT NOT NULL, reader TEXT NOT NULL, seen INTEGER NOT NULL, PRIMARY KEY (task, reader));
 CREATE TABLE IF NOT EXISTS host (
@@ -795,7 +797,18 @@ func (db *DB) IsSession(name string) bool {
 		return false
 	}
 	var one int
-	return db.sql.QueryRow(`SELECT 1 FROM tasks WHERE assigner=? LIMIT 1`, name).Scan(&one) == nil
+	if db.sql.QueryRow(`SELECT 1 FROM tasks WHERE assigner=? LIMIT 1`, name).Scan(&one) == nil {
+		return true
+	}
+	return db.sql.QueryRow(`SELECT 1 FROM askers WHERE name=? LIMIT 1`, name).Scan(&one) == nil
+}
+
+// AddAsker records a session that asked the orchestrator something: from then
+// on it has an inbox, as a session that ran a task has, so the answer has
+// somewhere to go.
+func (db *DB) AddAsker(name string, at time.Time) error {
+	_, err := db.sql.Exec(`INSERT INTO askers (name, at) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET at=excluded.at`, name, at.Unix())
+	return err
 }
 
 // Inbox is the messages to the operator with an id above after, oldest first.

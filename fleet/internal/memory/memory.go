@@ -38,7 +38,18 @@ type Memory struct {
 	Content string   `json:"content"`
 	Score   float64  `json:"score,omitempty"`
 	Updated wireTime `json:"updated_at,omitzero"`
+	// Support is how well this memory matches the question, when gitloom
+	// says: Support*.
+	Support string `json:"support,omitempty"`
 }
+
+// How well what was found matches the question, by gitloom's own judgement.
+// "" is a server that does not judge.
+const (
+	SupportStrong = "strong"
+	SupportWeak   = "weak" // related at best: read it as a lead, not an answer
+	SupportNone   = "none" // nothing stored is close to the question
+)
 
 // wireTime is a memory's time as gitloom sends it: unix seconds, or RFC 3339
 // (time_format=iso). It encodes as RFC 3339.
@@ -71,10 +82,16 @@ type Result struct {
 	Namespace string   `json:"namespace"`
 	Query     string   `json:"query"`
 	Memories  []Memory `json:"memories"`
+	// Support is the answer's as a whole (Support*): an empty answer with
+	// SupportNone was judged and found empty, not merely unmatched.
+	Support string `json:"support,omitempty"`
 }
 
 // DefaultLimit and MaxLimit bound how many memories one search returns.
 const DefaultLimit, MaxLimit = 5, 20
+
+// charsPerHit is each memory's share of the content a search returns.
+const charsPerHit = 1200
 
 // Recall searches the namespace (GET /v1/retrieve).
 func (c *Client) Recall(ctx context.Context, query string, limit int) (*Result, error) {
@@ -85,7 +102,12 @@ func (c *Client) Recall(ctx context.Context, query string, limit int) (*Result, 
 		limit = DefaultLimit
 	}
 	limit = min(limit, MaxLimit)
-	q := url.Values{"namespace": {c.Namespace}, "q": {query}, "limit": {strconv.Itoa(limit)}}
+	q := url.Values{"namespace": {c.Namespace}, "q": {query}, "limit": {strconv.Itoa(limit)},
+		// The orchestrator's own search asks the same way: the fused ranking
+		// (unranked, hits tie at 1.0 and come back in path order), a share of
+		// content per hit (whole files ran to 145 KB for five hits), and no
+		// provenance, which is a git-log walk per memory.
+		"rank": {"fused"}, "max_chars": {strconv.Itoa(min(max(limit*charsPerHit, 3000), 24000))}, "no_provenance": {"1"}}
 	var res Result
 	if err := c.get(ctx, "/v1/retrieve?"+q.Encode(), &res); err != nil {
 		return nil, err
