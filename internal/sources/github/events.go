@@ -86,6 +86,14 @@ func Urgent(n Notification) bool {
 	return n.Reason == "ci_activity" && runFailed.MatchString(n.Subject.Title)
 }
 
+// Critical reports whether this must reach the operator even in their quiet
+// hours: a security alert on a repository they maintain, still unread. It is
+// read from the reason GitHub gives, never from the thread's words; a failed
+// run is urgent, not critical, since it takes nothing down.
+func Critical(n Notification) bool {
+	return n.Unread && n.Reason == "security_alert"
+}
+
 // Event turns a thread into what every source publishes.
 func Event(account string, n Notification, d Detail) sources.Event {
 	number := d.Number
@@ -125,16 +133,17 @@ func Event(account string, n Notification, d Detail) sources.Event {
 	}
 
 	return sources.Event{
-		Source:  "github",
-		Account: account,
-		Type:    n.Reason + "." + n.Subject.Type,
-		Key:     n.Key(),
-		Title:   fmt.Sprintf("%s: %s (%s)", headline(n), subject, ref),
-		Summary: summary(account, n, d, ref),
-		URL:     url,
-		At:      n.UpdatedAt,
-		Urgent:  Urgent(n),
-		Data:    data,
+		Source:   "github",
+		Account:  account,
+		Type:     n.Reason + "." + n.Subject.Type,
+		Key:      n.Key(),
+		Title:    fmt.Sprintf("%s: %s (%s)", headline(n), subject, ref),
+		Summary:  summary(account, n, d, ref),
+		URL:      url,
+		At:       n.UpdatedAt,
+		Urgent:   Urgent(n),
+		Critical: Critical(n),
+		Data:     data,
 	}
 }
 

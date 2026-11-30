@@ -68,6 +68,31 @@ func TestAReviewRequestIsAnUrgentEventOnTheAccountItCameTo(t *testing.T) {
 	}
 }
 
+// A security alert is the one GitHub thread that cannot wait for morning: it
+// is critical while unread, and nothing else is, however its title reads.
+func TestOnlyAnUnreadSecurityAlertIsCritical(t *testing.T) {
+	cases := []struct {
+		reason, title string
+		unread, want  bool
+	}{
+		{"security_alert", "Critical vulnerability in a dependency", true, true},
+		{"security_alert", "Critical vulnerability in a dependency", false, false},
+		{"ci_activity", "Deploy workflow run failed for main branch", true, false},
+		{"mention", "critical: security alert, production is down", true, false},
+		{"approval_requested", "Deploy to production", true, false},
+	}
+	for _, c := range cases {
+		n := Notification{Reason: c.reason, Unread: c.unread}
+		n.Subject.Title, n.Subject.Type = c.title, "RepositoryVulnerabilityAlert"
+		if got := Critical(n); got != c.want {
+			t.Errorf("%s %q unread=%v: critical = %v, want %v", c.reason, c.title, c.unread, got, c.want)
+		}
+		if ev := Event("octo", n, Detail{}); ev.Critical != c.want {
+			t.Errorf("%s: the published event's critical = %v, want %v", c.reason, ev.Critical, c.want)
+		}
+	}
+}
+
 func TestUrgentIsAPersonNeedingTheOperator(t *testing.T) {
 	cases := []struct {
 		reason, title string
