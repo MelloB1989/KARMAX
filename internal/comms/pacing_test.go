@@ -498,3 +498,26 @@ func TestOnlyAConversationalReplyIsPacedNoticesStatusAlertsAndLoopPostsAreNot(t 
 		}
 	}
 }
+
+// A loop's message to a person is a conversation, though a loop's post is not.
+func TestAMessageWrittenToAPersonIsPacedWhoeverProducedIt(t *testing.T) {
+	s, err := store.New(filepath.Join(t.TempDir(), "karmax.db"), zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	mgr := NewManager(bus.NewLog(s, store.DefaultWorkspace, zap.NewNop()), s, zap.NewNop())
+	ch := &ctxChannel{fakeChannel: newFakeChannel("wa", "whatsapp")}
+	if err := mgr.Register(ch, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.SendConversation(ProducerLoop, "wa", "15550100002@s.whatsapp.net", "your report is ready"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.SendFrom(ProducerLoop, "wa", "15550100002@s.whatsapp.net", "a loop's post"); err != nil {
+		t.Fatal(err)
+	}
+	if len(ch.unpaced) != 2 || ch.unpaced[0] || !ch.unpaced[1] {
+		t.Errorf("unpaced = %v, want [false true]: a conversation paced, a post not", ch.unpaced)
+	}
+}

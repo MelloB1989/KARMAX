@@ -413,7 +413,21 @@ func IsAnswerProducer(producer string) bool {
 // SendFrom is Send with the producer recorded on the stored outbound, so the
 // agent can tell its own answer from a loop post landing in the same chat.
 func (m *Manager) SendFrom(producer, channelID, target, content string) error {
-	err := m.send(context.Background(), producer, channelID, target, content, true)
+	return m.sendFrom(context.Background(), producer, channelID, target, content)
+}
+
+type conversationalKey struct{}
+
+// SendConversation is SendFrom for text that is a conversation with a person —
+// a result or a message written to them — whoever produced it. A loop's post is
+// not paced as a producer, but a loop's message to a person is paced as a
+// message: producers say who sent it, this says what kind of message it is.
+func (m *Manager) SendConversation(producer, channelID, target, content string) error {
+	return m.sendFrom(context.WithValue(context.Background(), conversationalKey{}, true), producer, channelID, target, content)
+}
+
+func (m *Manager) sendFrom(ctx context.Context, producer, channelID, target, content string) error {
+	err := m.send(ctx, producer, channelID, target, content, true)
 	if err != nil {
 		return err
 	}
@@ -657,7 +671,7 @@ func (m *Manager) send(ctx context.Context, producer, channelID, target, content
 
 	// Only a conversational reply is paced. A notice, an alert, a status or a
 	// loop's post is not a person typing, and is delivered at once.
-	if !IsAnswerProducer(producer) {
+	if !IsAnswerProducer(producer) && ctx.Value(conversationalKey{}) == nil {
 		ctx = WithoutPacing(ctx)
 	}
 	if err := entry.channel.Send(ctx, target, content); err != nil {

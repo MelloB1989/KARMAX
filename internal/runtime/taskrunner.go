@@ -383,7 +383,7 @@ func (rt *KarmaxRuntime) deliverOwed(d store.Delivery) error {
 		_, err := rt.deliverWith(d, func() error { return rt.sendFileTo(d.ChannelID, d.Target, d.FilePath) })
 		return err
 	}
-	_, err := rt.deliverWith(d, func() error { return rt.sendFrom(comms.ProducerLoop, d.ChannelID, d.Target, d.Content) })
+	_, err := rt.deliverWith(d, func() error { return rt.sendConversation(comms.ProducerLoop, d.ChannelID, d.Target, d.Content) })
 	return err
 }
 
