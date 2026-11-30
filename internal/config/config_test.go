@@ -120,3 +120,49 @@ func TestHarnessMCPServersBecomeOneMCPConfig(t *testing.T) {
 		t.Fatalf("got %s, want %s", got, want)
 	}
 }
+
+func TestValidateResources(t *testing.T) {
+	ok := ResourcesConfig{Hosts: []ResourceHostConfig{
+		{Name: "home-box", Role: "self"},
+		{Name: "builder", SSH: "ops@builder.example.com", Role: "build"},
+		{Name: "fleet-1", SSH: "ssh://ops@192.0.2.20:2222", Role: "fleet"},
+		{Name: "old-laptop", SSH: "spare-laptop", Role: "spare"},
+	}}
+	if err := validateResources(ok); err != nil {
+		t.Fatalf("valid: %v", err)
+	}
+	for name, h := range map[string]ResourceHostConfig{
+		"no name":       {SSH: "ops@builder.example.com", Role: "build"},
+		"bad role":      {Name: "x", SSH: "ops@builder.example.com", Role: "gpu"},
+		"no ssh":        {Name: "x", Role: "build"},
+		"password":      {Name: "x", SSH: "ops:hunter2@builder.example.com", Role: "build"},
+		"url password":  {Name: "x", SSH: "ssh://ops:hunter2@builder.example.com", Role: "build"},
+		"option":        {Name: "x", SSH: "-oProxyCommand=sh", Role: "build"},
+		"spaces":        {Name: "x", SSH: "ops@builder.example.com sh", Role: "build"},
+		"duplicate":     {Name: "builder", SSH: "ops@192.0.2.9", Role: "spare"},
+		"a second self": {Name: "other", Role: "self"},
+	} {
+		rc := ResourcesConfig{Hosts: append(append([]ResourceHostConfig(nil), ok.Hosts...), h)}
+		if err := validateResources(rc); err == nil {
+			t.Errorf("%s: accepted %+v", name, h)
+		}
+	}
+	if err := validateResources(ResourcesConfig{HostWatch: HostWatchConfig{MinFreePercent: 120}}); err == nil {
+		t.Error("a percentage over 100 is refused")
+	}
+}
+
+// The example file documents the resources section and must load.
+func TestExampleConfigLoadsResources(t *testing.T) {
+	cfg, err := Load("../../karmax.yaml.example")
+	if err != nil {
+		t.Fatalf("example config: %v", err)
+	}
+	rc := cfg.Resources
+	if len(rc.Hosts) != 4 || rc.Hosts[0].Role != "self" || rc.Hosts[1].Role != "build" {
+		t.Fatalf("hosts: %+v", rc.Hosts)
+	}
+	if rc.SecretsDir == "" || rc.DigestLoop != "tech-news" || rc.HostWatch.MinFreeGB != 20 {
+		t.Fatalf("resources: %+v", rc)
+	}
+}
