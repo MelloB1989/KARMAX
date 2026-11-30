@@ -288,6 +288,9 @@ func digestLine(it store.AttentionItem, loc *time.Location) string {
 	if title == "" {
 		title = oneLine(it.Body, 160)
 	}
+	if it.Type == "weekly" {
+		return title
+	}
 	var tags []string
 	if it.Source != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(it.Source)) {
 		tags = append(tags, it.Source)

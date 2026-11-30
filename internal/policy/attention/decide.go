@@ -165,7 +165,9 @@ func Decide(it Item, p policy.Policy, prefs []store.AttentionPref, now time.Time
 			d = Decision{Level: lvl, Reason: "you asked: " + describePref(pr), Pref: pr.ID}
 		}
 	} else if pr, score, ok := learnedFor(it, prefs, p, now); ok {
-		limit := float64(p.IgnoredToDemote())
+		// Rounded: evidence fades a little between pages, and the fourth of
+		// four ignored pages an hour apart is still the fourth.
+		limit, score := float64(p.IgnoredToDemote()), math.Round(score)
 		switch {
 		case score <= -limit && d.Level > Log:
 			d = Decision{Level: d.Level - 1, Reason: fmt.Sprintf("you have not wanted these (%s, %.1f)", describePref(pr), score), Pref: pr.ID}

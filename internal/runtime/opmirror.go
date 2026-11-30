@@ -121,7 +121,9 @@ func notificationItem(ev builtin.MirrorEvent, now time.Time) attention.Item {
 		Source: source, Type: typ, Title: title, Body: mirrorText(ev),
 		Subjects: map[string]string{"subject": title},
 		Thread:   "notice:" + ev.Source + ":" + title,
-		At:       now, SourceUrgent: true, NeedsYou: true,
+		// Undated: a notice is news when it is raised, and has no deadline
+		// of its own.
+		SourceUrgent: true, NeedsYou: true,
 	}
 }
 

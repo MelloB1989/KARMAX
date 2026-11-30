@@ -218,6 +218,7 @@ func (e *Engine) learn(key store.AttentionPref, weight float64, at time.Time) {
 // effect is what a learned score does: -1 lowers, +1 raises, 0 nothing.
 func (e *Engine) effect(score float64) int {
 	limit := float64(e.policy.IgnoredToDemote())
+	score = math.Round(score)
 	switch {
 	case score <= -limit:
 		return -1
