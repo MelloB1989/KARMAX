@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
@@ -559,7 +560,7 @@ func (w *WhatsAppChannel) Stop() error {
 // Send sends a text message to the given target (JID or phone number).
 // If target is empty, the configured targetChat is used.
 func (w *WhatsAppChannel) Send(ctx context.Context, target, content string) error {
-	_, err := w.sendText(ctx, target, content, "", true)
+	_, err := w.sendText(ctx, target, content, "", true, transportLimit)
 	return err
 }
 
@@ -567,13 +568,17 @@ func (w *WhatsAppChannel) Send(ctx context.Context, target, content string) erro
 // and returns what wacli answered — the sent message's record, its id and the
 // resolved recipient — as JSON, or nil when it said nothing parseable. A quoted
 // reply is still a conversation: it is paced like any other text.
+//
+// The text goes whole, as one message, up to wholeTextLimit: wacli has no limit
+// of its own and WhatsApp takes about 65,000 characters, so cutting at the
+// 4096-byte transport size that Send uses would turn one message into several.
 func (w *WhatsAppChannel) SendReplying(ctx context.Context, target, content, replyTo string) ([]byte, error) {
-	return w.sendText(ctx, target, content, replyTo, true)
+	return w.sendText(ctx, target, content, replyTo, true, wholeTextLimit)
 }
 
 // sendText is Send; allowPacing false is for a caller whose text is not a
 // conversation (an embed is a structured notice).
-func (w *WhatsAppChannel) sendText(ctx context.Context, target, content, replyTo string, allowPacing bool) ([]byte, error) {
+func (w *WhatsAppChannel) sendText(ctx context.Context, target, content, replyTo string, allowPacing bool, maxLen int) ([]byte, error) {
 	if strings.TrimSpace(content) == "" {
 		w.log.Debug("skipping empty whatsapp message",
 			zap.String("channel_id", w.id),
@@ -601,7 +606,7 @@ func (w *WhatsAppChannel) sendText(ctx context.Context, target, content, replyTo
 	// order; a send to the operator's own chat goes out at once, since they are
 	// waiting on it.
 	paced := allowPacing && w.shouldPace(target)
-	return w.deliver(ctx, target, content, replyTo, paced)
+	return w.deliver(ctx, target, content, replyTo, paced, maxLen)
 }
 
 // deliver sends text to a resolved target. Every send to a chat goes through
@@ -611,7 +616,7 @@ func (w *WhatsAppChannel) sendText(ctx context.Context, target, content, replyTo
 // Only the pause and typing of a paced send follow the channel's context, so
 // shutdown stops a message that has not started and never one already handed
 // to wacli; an unpaced send (the operator's own chat, a notice) is untouched.
-func (w *WhatsAppChannel) deliver(ctx context.Context, target, content, replyTo string, paced bool) ([]byte, error) {
+func (w *WhatsAppChannel) deliver(ctx context.Context, target, content, replyTo string, paced bool, maxLen int) ([]byte, error) {
 	w.mu.RLock()
 	pacer, stopped := w.pacer, w.ctx
 	w.mu.RUnlock()
@@ -628,7 +633,7 @@ func (w *WhatsAppChannel) deliver(ctx context.Context, target, content, replyTo 
 			sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
 			defer cancel()
 			var err error
-			answer, err = w.sendChunks(sendCtx, target, text, replyTo)
+			answer, err = w.sendChunks(sendCtx, target, text, replyTo, maxLen)
 			return err
 		},
 	})
@@ -663,9 +668,10 @@ func (w *WhatsAppChannel) Exclusive(ctx context.Context, target string, fn func(
 }
 
 // sendChunks sends text, split at WhatsApp's practical limit.
-func (w *WhatsAppChannel) sendChunks(sendCtx context.Context, target, content, replyTo string) ([]byte, error) {
+func (w *WhatsAppChannel) sendChunks(sendCtx context.Context, target, content, replyTo string, maxLen int) ([]byte, error) {
 	var answer []byte
-	for i, chunk := range splitContent(content, 4096) {
+	chunks := splitContent(content, maxLen)
+	for i, chunk := range chunks {
 		args := []string{"--to", target, "--text", chunk}
 		if replyTo != "" && i == 0 {
 			args = append(args, "--reply-to", replyTo)
@@ -683,6 +689,11 @@ func (w *WhatsAppChannel) sendChunks(sendCtx context.Context, target, content, r
 			// unresolvable recipient from a disconnected bridge — one is fixed by
 			// retrying with a JID, the other cannot be fixed by retrying at all.
 			reason := strings.TrimSpace(string(out))
+			if i > 0 {
+				// Earlier parts are already with the recipient: say so, so
+				// nothing sends them again.
+				return nil, &PartialSendError{Sent: i, Total: len(chunks), Err: fmt.Errorf("send whatsapp message to %q: %s", target, firstNonEmpty(reason, err.Error()))}
+			}
 			// wacli reports an address it cannot resolve in its own words. Typed
 			// here so the send path can tell "you named a non-existent recipient"
 			// from "the bridge is down" and only escalate the second.
@@ -735,7 +746,7 @@ func (w *WhatsAppChannel) SendEmbed(ctx context.Context, target string, embed co
 		sb.WriteString("_")
 	}
 
-	_, err := w.sendText(ctx, target, sb.String(), "", false)
+	_, err := w.sendText(ctx, target, sb.String(), "", false, transportLimit)
 	return err
 }
 
@@ -807,7 +818,37 @@ func (w *WhatsAppChannel) runSend(ctx context.Context, args ...string) ([]byte, 
 	}
 }
 
-// splitContent breaks s into chunks of at most maxLen bytes.
+const (
+	// transportLimit is how long one chunk of Send's text may be, in bytes.
+	transportLimit = 4096
+	// wholeTextLimit is where SendReplying finally cuts: well under WhatsApp's
+	// own limit of about 65,000 characters, in bytes so that Devanagari or emoji
+	// text, which takes several bytes a character, still fits.
+	wholeTextLimit = 60000
+)
+
+// PartialSendError says a long text went out in parts and a later one failed:
+// the first Sent of Total parts were delivered, so sending the text again would
+// say them twice.
+type PartialSendError struct {
+	Sent, Total int
+	Err         error
+}
+
+func (e *PartialSendError) Error() string {
+	return fmt.Sprintf("only %d of %d parts were sent (the rest were not; do not send it all again): %v", e.Sent, e.Total, e.Err)
+}
+func (e *PartialSendError) Unwrap() error { return e.Err }
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// splitContent breaks s into chunks of at most maxLen bytes, never inside a
+// character.
 func splitContent(s string, maxLen int) []string {
 	if len(s) <= maxLen {
 		return []string{s}
@@ -815,8 +856,15 @@ func splitContent(s string, maxLen int) []string {
 	var chunks []string
 	for len(s) > 0 {
 		end := maxLen
-		if end > len(s) {
-			end = len(s)
+		if end >= len(s) {
+			chunks = append(chunks, s)
+			break
+		}
+		for end > 0 && !utf8.RuneStart(s[end]) {
+			end--
+		}
+		if end == 0 { // a single character wider than maxLen
+			end = maxLen
 		}
 		chunks = append(chunks, s[:end])
 		s = s[end:]

@@ -375,12 +375,24 @@ func TestStopEndsAPacedPauseButNeitherAnUnpacedSendNorOneAlreadyHandedOver(t *te
 	// An unpaced send (the operator's chat): sent whole although Stop is done.
 	r2 := newRig(t, DefaultPacing())
 	d2 := r2.delivery("to the operator", false)
+	d2.Paced = false
 	d2.Stop = stop
 	if err := r2.Deliver(context.Background(), d2); err != nil {
 		t.Fatal(err)
 	}
 	if got := r2.sent(); len(got) != 1 {
 		t.Errorf("an unpaced send was stopped by shutdown: %q", got)
+	}
+
+	// A paced send whose Stop is already done before it starts: nothing is sent.
+	r4 := newRig(t, DefaultPacing())
+	d4 := r4.delivery("hi", true)
+	d4.Stop = stop
+	if err := r4.Deliver(context.Background(), d4); !errors.As(err, &stoppedErr) {
+		t.Fatalf("err = %v, want stopped", err)
+	}
+	if got := r4.events(); len(got) != 0 {
+		t.Errorf("events %v: a paced send started after shutdown", got)
 	}
 
 	// A paced send already handed over: shutdown arrives during the send and

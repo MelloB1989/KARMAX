@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
@@ -457,5 +458,56 @@ func TestAQuotedReplyToAnotherPersonIsPacedAndKeepsItsQuote(t *testing.T) {
 	}
 	if !strings.Contains(string(answer), `"id": "3EB0AAA"`) && !strings.Contains(string(answer), `"id":"3EB0AAA"`) {
 		t.Errorf("the send did not return wacli's answer: %s", answer)
+	}
+}
+
+// A long text is one message on the tool's path, and never cut inside a
+// character on Send's.
+func TestALongHindiTextIsOneMessageOnTheToolPathAndNeverCutMidCharacter(t *testing.T) {
+	text := strings.Repeat("नमस्ते दुनिया। ", 400) // ~ 18 KB, 3 bytes a character
+	if len(text) <= 4096 {
+		t.Fatal("test text too short")
+	}
+	r := newPacedRig(t)
+	if _, err := r.w.SendReplying(context.Background(), contactChat, text, "3EB0Q"); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.texts(t); len(got) != 1 || got[0] != text {
+		t.Fatalf("the tool path sent %d message(s), want the text whole in one", len(got))
+	}
+
+	r = newPacedRig(t)
+	if err := r.w.Send(context.Background(), contactChat, text); err != nil {
+		t.Fatal(err)
+	}
+	got := r.texts(t)
+	if len(got) < 2 || strings.Join(got, "") != text {
+		t.Fatalf("Send's parts = %d, joined equal = %v", len(got), strings.Join(got, "") == text)
+	}
+	for i, c := range got {
+		if len(c) > 4096 || !utf8.ValidString(c) {
+			t.Errorf("part %d: %d bytes, valid UTF-8 = %v", i, len(c), utf8.ValidString(c))
+		}
+	}
+}
+
+// A failure after the first part says how many went, so nothing resends them.
+func TestAFailureOnALaterPartSaysHowManyWereSent(t *testing.T) {
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	bin := filepath.Join(dir, "wacli")
+	script := "#!/bin/bash\necho x >> " + calls + "\nn=$(wc -l < " + calls + ")\n" +
+		"if [ \"$n\" -ge 2 ]; then echo 'send: connection lost'; exit 1; fi\necho '{\"ok\": true}'\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w := New("wa", bin, "", "", zap.NewNop())
+	err := w.Send(context.Background(), contactChat, strings.Repeat("a", 5000))
+	var partial *PartialSendError
+	if !errors.As(err, &partial) || partial.Sent != 1 || partial.Total != 2 {
+		t.Fatalf("err = %v, want a PartialSendError for 1 of 2", err)
+	}
+	if !strings.Contains(err.Error(), "only 1 of 2 parts were sent") {
+		t.Errorf("message = %q", err.Error())
 	}
 }

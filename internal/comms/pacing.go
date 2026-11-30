@@ -321,6 +321,11 @@ func (p *Pacer) Deliver(ctx context.Context, d Delivery) error {
 		return d.Send(ctx, d.Text)
 	}
 
+	// Already stopped: decided here, not left to the timing of the cancel
+	// propagating below.
+	if d.Stop != nil && d.Stop.Err() != nil {
+		return &StoppedError{Cause: d.Stop.Err()}
+	}
 	pctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if d.Stop != nil {
