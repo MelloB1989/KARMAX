@@ -321,10 +321,59 @@ func writeRootBriefWith(root, who, machines string) error {
 	return os.WriteFile(path, []byte(content), 0o644)
 }
 
+// operatorRulesFile is the operator's own rules, in their words, for every
+// session KARMAX starts: a private markdown file in the data directory. The
+// shared brief is rebuilt from code on every start, so rules written into it
+// by hand would not last; written here, they do.
+const operatorRulesFile = "rules.md"
+
+// operatorRulesMax caps them: rules, not a manual.
+const operatorRulesMax = 32 << 10
+
+// operatorRules is the operator's rules file as a section of the shared brief,
+// "" when there is none.
+func operatorRules(dir string, log *zap.Logger) string {
+	b, err := os.ReadFile(filepath.Join(dir, operatorRulesFile))
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) && log != nil {
+			log.Warn("harness: the operator's rules could not be read", zap.Error(err))
+		}
+		return ""
+	}
+	if len(b) > operatorRulesMax {
+		if log != nil {
+			log.Warn("harness: the operator's rules are over 32 KiB; only the first 32 KiB are given", zap.Int("bytes", len(b)))
+		}
+		b = b[:operatorRulesMax]
+	}
+	t := strings.TrimSpace(string(b))
+	if t == "" {
+		return ""
+	}
+	return "## The operator's rules\n\n" + nestHeadings(t) + "\n\n"
+}
+
+// nestHeadings puts a section's own headings under it, outside code fences.
+func nestHeadings(text string) string {
+	lines := strings.Split(text, "\n")
+	fence := false
+	for i, l := range lines {
+		if strings.HasPrefix(strings.TrimSpace(l), "```") {
+			fence = !fence
+			continue
+		}
+		if t := strings.TrimLeft(l, "#"); !fence && t != l && strings.HasPrefix(t, " ") {
+			lines[i] = "###" + t
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 // refreshRootBrief rewrites the shared brief with the current who-is-who —
 // at start, and again when the linked account becomes known.
 func (rt *KarmaxRuntime) refreshRootBrief() {
-	if err := writeRootBriefWith(hostDataDir(), rt.who.Brief(), rt.machinesBrief()); err != nil {
+	extra := operatorRules(hostDataDir(), rt.log) + rt.machinesBrief()
+	if err := writeRootBriefWith(hostDataDir(), rt.who.Brief(), extra); err != nil {
 		rt.log.Warn("harness: could not write the shared session brief", zap.Error(err))
 	}
 }

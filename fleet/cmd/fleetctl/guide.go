@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/guide"
 )
 
@@ -58,9 +59,11 @@ func skillCmd(args []string) error {
 	scope, whoErr := whoScope()
 	memory := whoErr == nil && mayUse(scope, "memory_recall")
 	if memory {
-		// The operator's side: their memory, and KARMAX itself.
+		// The operator's side: their memory, and KARMAX itself, with the
+		// operator's own notes (their machines, accounts and rules), which
+		// fleetd keeps and this binary, shipped everywhere, never holds.
 		skills = append(skills, struct{ name, text string }{"fleet-memory", guide.MemorySkill()},
-			struct{ name, text string }{"karmax", guide.KarmaxSkill()})
+			struct{ name, text string }{"karmax", guide.KarmaxSkill() + karmaxNotes()})
 	}
 	if print {
 		for i, sk := range skills {
@@ -113,4 +116,24 @@ func skillCmd(args []string) error {
 		}
 	}
 	return nil
+}
+
+// karmaxNotes is the operator's own part of the karmax skill, as fleetd has
+// it: their machines, accounts and rules. "" when there are none or fleetd
+// cannot say; the skill is whole without them.
+func karmaxNotes() string {
+	c, err := newClient()
+	if err != nil {
+		return ""
+	}
+	var n fleetapi.KarmaxNotes
+	if err := c.do("GET", fleetapi.PathKarmaxNotes, nil, &n); err != nil {
+		fmt.Fprintf(os.Stderr, "fleetctl: the operator's notes for the karmax skill could not be read (%v): it is written without them\n", err)
+		return ""
+	}
+	t := strings.TrimSpace(n.Text)
+	if t == "" {
+		return ""
+	}
+	return "\n## The operator's setup\n\n" + guide.NotesBody(t) + "\n"
 }

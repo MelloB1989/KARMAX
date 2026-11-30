@@ -25,6 +25,8 @@ func skillsOf(ops Ops) *skills.Registry {
 			ops = w.Ops
 		case withFiles:
 			ops = w.Ops
+		case withKarmaxNotes:
+			ops = w.Ops
 		default:
 			return nil
 		}

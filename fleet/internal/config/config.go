@@ -122,7 +122,7 @@ type Skills struct {
 	// Dirs hold the skills, a directory each; default the operator's
 	// ~/.claude/skills. The first directory to have a name wins it.
 	Dirs []string `yaml:"dirs"`
-	// Except are names never published; default the two fleetctl writes
+	// Except are names never published; default the three fleetctl writes
 	// itself (`skill install`) and Claude Code's own synced folder.
 	Except []string `yaml:"except"`
 }
@@ -151,7 +151,7 @@ func (s Skills) Unpublished() []string {
 	if s.Except != nil {
 		return s.Except
 	}
-	return []string{"fleet", "fleet-memory", "synced"}
+	return []string{"fleet", "fleet-memory", "karmax", "synced"}
 }
 
 // HostFiles is fleetd's own machine's files, browsed and moved from
@@ -434,6 +434,12 @@ type Karmax struct {
 	// approval, a deny is refused. Unlisted tools are classed by name
 	// (ToolClass); a few are always denied, whatever this says.
 	Tools map[string]string `yaml:"tools"`
+	// SkillNotes is a markdown file of the operator's own that the karmax
+	// skill carries on their side: their machines and what each is for,
+	// their accounts, their rules. It is private and never part of
+	// fleetctl, which ships everywhere. Default <state_dir>/karmax-skill.md;
+	// a missing file is no notes.
+	SkillNotes string `yaml:"skill_notes"`
 }
 
 // Thresholds is everything the reconciler decides on.
@@ -526,6 +532,7 @@ func (c *Config) defaults() {
 	or(&c.Code, filepath.Join(c.Home, "code"))
 	or(&c.EnvFile, filepath.Join(c.Home, ".karmax", ".env"))
 	or(&c.StateDir, filepath.Join(c.Home, ".karmax", "fleet"))
+	or(&c.Karmax.SkillNotes, filepath.Join(c.StateDir, "karmax-skill.md"))
 	if c.QuotaProbe == 0 {
 		c.QuotaProbe = time.Minute
 	} else if c.QuotaProbe > 0 {

@@ -63,7 +63,7 @@ Roster and records (fleetd):
                                       between sessions; it answers with: fleetctl tell <from> "<text>"
   skills [--json]                     the operator's own Claude Code skills, as fleetd publishes them from its
                                       machine (fleet.yaml skills), and which are installed here
-  skills install <name>… | --all [--dir D] [--force]
+  skills install <name>… | --all [--dir D]
                                       install or update them in ~/.claude/skills (--force replaces a copy
                                       fleetctl did not install); skills sync updates the ones it installed;
                                       skills rm <name>… removes ones it installed

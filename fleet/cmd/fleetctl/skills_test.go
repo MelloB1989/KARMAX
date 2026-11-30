@@ -98,19 +98,44 @@ func TestSkillsInstallUpdateAndLeaveOthersAlone(t *testing.T) {
 		t.Fatalf("download leftovers: %v", m)
 	}
 
-	// A skill someone is writing here is not fleetctl's to replace or remove.
+	// Install replaces whatever copy is there. One written here by hand is
+	// not lost: it is kept aside, and rm still never takes it.
 	put(t, filepath.Join(dst, "review", "SKILL.md"), "---\ndescription: mine, in progress\n---\n", 0o644)
-	if err := installSkills(c, reg.List(), []string{"review"}, dst, false, &out); err == nil || !strings.Contains(err.Error(), "--force") {
-		t.Fatalf("an unmanaged copy was replaced: %v", err)
-	}
-	if b, _ := os.ReadFile(filepath.Join(dst, "review", "SKILL.md")); !strings.Contains(string(b), "in progress") {
-		t.Fatal("the unmanaged copy changed")
-	}
 	if err := removeSkill(dst, "review"); err == nil {
 		t.Fatal("removed a skill fleetctl did not install")
 	}
-	if err := installSkills(c, reg.List(), []string{"review"}, dst, true, &out); err != nil {
-		t.Fatalf("with --force: %v", err)
+	out.Reset()
+	if err := installSkills(c, reg.List(), []string{"review"}, dst, false, &out); err != nil {
+		t.Fatalf("install over a hand-made copy: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "review", "SKILL.md")); strings.Contains(string(b), "in progress") {
+		t.Fatal("the hand-made copy was not replaced")
+	}
+	kept, _ := filepath.Glob(filepath.Join(dst, ".replaced", "review-*", "SKILL.md"))
+	if len(kept) != 1 || !strings.Contains(out.String(), ".replaced") {
+		t.Fatalf("the hand-made copy was not kept aside: %v %q", kept, out.String())
+	}
+	if b, _ := os.ReadFile(kept[0]); !strings.Contains(string(b), "in progress") {
+		t.Fatal("what was kept aside is not the hand-made copy")
+	}
+
+	// A copy fleetctl installed and someone edited since is replaced too,
+	// and the edit kept aside; one installed and untouched is just replaced.
+	put(t, filepath.Join(dst, "edit-video", "SKILL.md"), "---\ndescription: Cut a video to the beat\n---\nv2, with my note\n", 0o644)
+	out.Reset()
+	if err := installSkills(c, reg.List(), []string{"edit-video"}, dst, false, &out); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "edit-video", "SKILL.md")); strings.Contains(string(b), "my note") || !strings.Contains(out.String(), ".replaced") {
+		t.Fatalf("an edited install was not replaced and kept: %q / %q", b, out.String())
+	}
+	put(t, filepath.Join(src, "edit-video", "SKILL.md"), "---\ndescription: Cut a video to the beat\n---\nv3\n", 0o644)
+	out.Reset()
+	if err := installSkills(c, reg.List(), []string{"edit-video"}, dst, false, &out); err != nil || strings.Contains(out.String(), ".replaced") {
+		t.Fatalf("an untouched install was kept aside: %v %q", err, out.String())
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "edit-video", "SKILL.md")); !strings.HasSuffix(string(b), "v3\n") {
+		t.Fatalf("not updated: %q", b)
 	}
 	if err := removeSkill(dst, "review"); err != nil {
 		t.Fatal(err)

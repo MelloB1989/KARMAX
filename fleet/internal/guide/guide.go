@@ -55,3 +55,24 @@ func IsKarmaxSkill(text string) bool { return strings.HasPrefix(text, karmaxFron
 // IsMemorySkill is whether a SKILL.md is the fleet-memory skill fleetctl
 // writes (any version of its text), not one of someone's own.
 func IsMemorySkill(text string) bool { return strings.HasPrefix(text, memoryFrontmatter) }
+
+// NotesBody is the operator's notes as a part of the karmax skill: their
+// headings sit under the section that holds them, whatever level they were
+// written at, so a note cannot pass for a section of the skill itself.
+func NotesBody(notes string) string {
+	lines := strings.Split(strings.TrimSpace(notes), "\n")
+	fence := false
+	for i, l := range lines {
+		if strings.HasPrefix(strings.TrimSpace(l), "```") {
+			fence = !fence
+			continue
+		}
+		if fence {
+			continue
+		}
+		if t := strings.TrimLeft(l, "#"); t != l && strings.HasPrefix(t, " ") {
+			lines[i] = "###" + t
+		}
+	}
+	return strings.Join(lines, "\n")
+}

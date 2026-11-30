@@ -591,6 +591,19 @@ func TestSkillInstallWritesTheSkill(t *testing.T) {
 	if _, err := fleetctl(t, op, "skill", "install", "--dir", dir); err != nil {
 		t.Fatalf("reinstall over our own skill: %v", err)
 	}
+
+	// The operator's own notes join the karmax skill, their headings under
+	// the section that holds them.
+	op.reply["/v1/karmax/notes"] = `{"text":"# Machines\n- build-box: builds and test suites\n## Accounts\n- keep each account's events apart"}`
+	if _, err := fleetctl(t, op, "skill", "install", "--dir", dir); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = os.ReadFile(pk)
+	for _, want := range []string{"\n## The operator's setup\n", "\n### Machines\n", "build-box: builds", "\n### Accounts\n", "fleetctl karmax ask"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("the karmax skill lacks %q:\n%s", want, b)
+		}
+	}
 }
 
 func TestSkillInstallRefusesAnUnrelatedFile(t *testing.T) {

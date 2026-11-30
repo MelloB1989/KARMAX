@@ -1103,6 +1103,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	deskRoutes(route, long, ops)
 	fileRoutes(route, ops)
 	skillRoutes(route, ops)
+	karmaxNotesRoutes(route, ops)
 
 	return withSandbox(tok, ops.IsWorker, withAgent(tok, ops.IsWorker, mux))
 }

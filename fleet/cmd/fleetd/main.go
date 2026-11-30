@@ -213,6 +213,9 @@ func run(cfgPath string, once bool) error {
 	if cfg.Skills.On() {
 		ops = server.WithSkills(ops, &skills.Registry{Dirs: cfg.Skills.SkillDirs(cfg.Home), Except: cfg.Skills.Unpublished()})
 	}
+	// The operator's own notes for the karmax skill: private, on this
+	// machine, read by their side only.
+	ops = server.WithKarmaxNotes(ops, cfg.Karmax.SkillNotes)
 	// The files of this machine, for admins; their bulk routes on the
 	// local network too, for a client there.
 	var fm *hostfiles.Manager

@@ -15,6 +15,15 @@ const (
 // answer (daemon.OrchestratorAnswer).
 const PathKarmaxAsk = "/v1/karmax/ask"
 
+// PathKarmaxNotes: GET is KarmaxNotes, the operator's own notes the karmax
+// skill carries on their side (their machines, accounts and rules).
+const PathKarmaxNotes = "/v1/karmax/notes"
+
+// KarmaxNotes is the operator's notes for the karmax skill; Text "" is none.
+type KarmaxNotes struct {
+	Text string `json:"text"`
+}
+
 // SkillList is GET /v1/skills.
 type SkillList struct {
 	Skills []skills.Skill `json:"skills"`

@@ -29,7 +29,7 @@ import (
 //	fleetctl skills sync                             update the ones fleetctl installed here
 //	fleetctl skills rm <name>…                       remove ones fleetctl installed
 func skillsCmd(args []string) error {
-	const use = "skills [ls] [--json] | skills install <name>… | --all [--dir D] [--force] | skills sync [--dir D] | skills rm <name>… [--dir D]"
+	const use = "skills [ls] [--json] | skills install <name>… | --all [--dir D] | skills sync [--dir D] | skills rm <name>… [--dir D]"
 	sub := "ls"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		sub, args = args[0], args[1:]
@@ -126,9 +126,9 @@ func printSkills(w io.Writer, list []skills.Skill, dir string) {
 	fmt.Fprintln(tw, "SKILL\tHERE\tSIZE\tWHAT IT IS FOR")
 	for _, s := range list {
 		here := "-"
-		if sum, ours := installedSum(dir, s.Name); ours && sum == s.Sum {
+		if localSum(dir, s.Name) == s.Sum {
 			here = "installed"
-		} else if ours {
+		} else if _, ours := installedSum(dir, s.Name); ours {
 			here = "outdated"
 		} else if _, err := os.Stat(filepath.Join(dir, s.Name)); err == nil {
 			here = "its own copy"
@@ -139,9 +139,12 @@ func printSkills(w io.Writer, list []skills.Skill, dir string) {
 	fmt.Fprintf(w, "`fleetctl skills install <name>…` (or --all) installs into %s; `fleetctl skills sync` updates what it installed.\n", dir)
 }
 
-// installSkills puts each wanted skill in dir as fleetd has it now. A skill
-// already there that fleetctl did not install is left alone without force:
-// it may be the one being written.
+// installSkills puts each wanted skill in dir as fleetd has it now, replacing
+// whatever copy is there. A copy that is not exactly what fleetd publishes
+// and that fleetctl did not put there as it is (edited after installing, or
+// someone else's) is kept beside it, under .replaced, so nothing written by
+// hand is lost. force is accepted for older scripts; replacing is the
+// default.
 func installSkills(c *client, list []skills.Skill, want []string, dir string, force bool, out io.Writer) error {
 	by := map[string]skills.Skill{}
 	for _, s := range list {
@@ -158,20 +161,32 @@ func installSkills(c *client, list []skills.Skill, want []string, dir string, fo
 	for _, name := range want {
 		s := by[name]
 		dst := filepath.Join(dir, name)
-		sum, ours := installedSum(dir, name)
-		switch {
-		case ours && sum == s.Sum:
+		here := localSum(dir, name)
+		if here == s.Sum {
 			fmt.Fprintf(out, "%s is up to date\n", name)
 			continue
-		case !ours && !force:
-			if _, err := os.Lstat(dst); err == nil {
-				return fmt.Errorf("%s exists and fleetctl did not install it; pass --force to replace it", dst)
+		}
+		kept := ""
+		if _, err := os.Lstat(dst); err == nil {
+			// fleetctl's own, untouched since: replaced outright. Anything
+			// else (edited since, or put there by hand) is kept aside.
+			if sum, ours := installedSum(dir, name); !ours || here != sum {
+				var err error
+				if kept, err = keepAside(dir, name); err != nil {
+					return fmt.Errorf("%s: keeping the copy that is there: %w", name, err)
+				}
 			}
 		}
 		if err := fetchSkill(c, s, dir); err != nil {
+			if kept != "" {
+				_ = os.Rename(kept, dst) // nothing new arrived: put it back
+			}
 			return fmt.Errorf("%s: %w", name, err)
 		}
 		fmt.Fprintf(out, "installed %s (%d files, %s) in %s\n", name, s.Files, filexfer.Size(s.Bytes), dst)
+		if kept != "" {
+			fmt.Fprintf(out, "  the copy that was there differed from it and is kept in %s\n", kept)
+		}
 	}
 	return nil
 }
@@ -219,6 +234,30 @@ func fetchSkill(c *client, s skills.Skill, dir string) error {
 		return err
 	}
 	return nil
+}
+
+// localSum is the sum of the skill in dir as it is now, by the same rule
+// fleetd sums what it publishes; "" when there is none there.
+func localSum(dir, name string) string {
+	s, err := (&skills.Registry{Dirs: []string{dir}}).Get(name)
+	if err != nil {
+		return ""
+	}
+	return s.Sum
+}
+
+// keepAside moves the skill in dir out of the way, into dir/.replaced, and
+// says where it went.
+func keepAside(dir, name string) (string, error) {
+	aside := filepath.Join(dir, ".replaced")
+	if err := os.MkdirAll(aside, 0o755); err != nil {
+		return "", err
+	}
+	to := filepath.Join(aside, name+"-"+time.Now().Format("20060102-150405"))
+	if err := os.Rename(filepath.Join(dir, name), to); err != nil {
+		return "", err
+	}
+	return to, nil
 }
 
 // removeSkill deletes a skill fleetctl installed, and only such a one.

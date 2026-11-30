@@ -965,13 +965,24 @@ in hand before answering about it or starting the same work, and to ask a
 session what it knows. It is told never to give a session orders, and never
 to answer a session's permission prompt for the operator.
 
+## The karmax skill's private part
+
+`fleetctl skill install` writes, on the operator's side, a `karmax` skill: what
+KARMAX is and how to reach it. The part about the operator themselves (their
+machines and what each is for, their accounts, their rules) is not in fleetctl,
+which is public and ships everywhere: it is a markdown file on fleetd's
+machine, `karmax.skill_notes` in fleet.yaml (default
+`~/.karmax/fleet/karmax-skill.md`), which fleetd gives only to the operator's
+side (`GET /v1/karmax/notes`) and `skill install` appends under "The operator's
+setup". Edit the file, then run `fleetctl skill install` again on each machine.
+
 ## The operator's skills — `fleetctl skills`
 
 fleetd publishes the operator's Claude Code skills from its own machine, so
 that any session on the operator's side installs them with one command:
 
     fleetctl skills [--json]                         # what is published, and whether it is installed here
-    fleetctl skills install <name>… | --all [--dir D] [--force]
+    fleetctl skills install <name>… | --all [--dir D]   # replaces the copy here; one edited or made by hand is kept in .replaced
     fleetctl skills sync                             # update the ones fleetctl installed here
     fleetctl skills rm <name>…                       # remove ones fleetctl installed
     fleetctl run --skill <name> [--skill …] "<brief>"
@@ -980,7 +991,7 @@ that any session on the operator's side installs them with one command:
 skills:
   enabled: true                  # default
   dirs: [~/.claude/skills]       # default; the first directory to have a name wins it
-  except: [fleet, fleet-memory, synced]   # default: the two `skill install` writes, and Claude Code's own synced folder
+  except: [fleet, fleet-memory, karmax, synced]   # default: the three `skill install` writes, and Claude Code's own synced folder
 ```
 
 A skill is a directory holding a `SKILL.md` that opens with front matter; its

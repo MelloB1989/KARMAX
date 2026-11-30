@@ -40,10 +40,33 @@ the code. If no answer comes in time, it arrives later in `fleetctl inbox`.
 
 `memory recall` is faster and cheaper than asking when a fact is all you need.
 
+## Doing things in the operator's accounts
+
+KARMAX holds the sign-ins: mail, calendars, Google Chat and Drive on each Google account, WhatsApp, GitHub, AWS
+and the rest. You never see a token; you name the tool and what it should do.
+
+    fleetctl karmax tools                                  # every tool you may call, each read or write
+    fleetctl karmax call google.accounts --reason "which accounts are signed in"
+    fleetctl karmax call gmail.read account=<address> thread_id=<id> --reason "read the invoice thread"
+    fleetctl karmax call whatsapp.read chat="<name or number>" limit=20 --reason "what the vendor last said"
+    fleetctl karmax call gchat.send account=<address> to=<person> text="…" --reason "tell them the build is out"
+
+A read runs at once. A write (sending, posting, deleting, scheduling) waits for the orchestrator, who asks the
+operator first for anything that goes to another person; the command prints the result when it is approved, or
+why it was refused. A tool that acts as an account takes `account=`: always pass it, as the address the work
+belongs to. Shell, files, secrets and anything that runs code are refused outright. When the task is a judgement
+("reply to whoever is waiting on me", "find a time next week that suits both of them"), ask with `karmax ask`
+instead and let KARMAX choose the tools.
+
 ## Rules
 
 - What KARMAX holds is the operator's private life. Take what the task needs, and keep it out of commits, logs,
   issues and anything public.
+- Keep each account, organisation and person apart. Mail, events, chats, files and contacts belong to the account
+  they came from: never copy, merge, deduplicate or reconcile one account's with another's, never answer for one
+  organisation with another's data, never act as one account about another's business, and say which account a
+  fact or an event comes from whenever you report it. When you cannot tell which account something belongs to,
+  ask; do not guess.
 - Never send it a secret, and never ask it for one in the clear: keys are handed over with `fleetctl secret`.
 - A write to the operator's accounts (sending, deleting, posting) is theirs to approve. Ask for it with a reason;
   do not look for another way when it is refused.

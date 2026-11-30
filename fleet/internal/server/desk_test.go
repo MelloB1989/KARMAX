@@ -476,6 +476,44 @@ func TestSkillsAreForTheOperatorsSide(t *testing.T) {
 	}
 }
 
+// The operator's notes for the karmax skill name their machines, accounts
+// and rules: their side reads them; an agent's relay and a guest never do.
+func TestTheKarmaxSkillNotesAreForTheOperatorAlone(t *testing.T) {
+	dir := t.TempDir()
+	notes := filepath.Join(dir, "karmax-skill.md")
+	os.WriteFile(notes, []byte("# Machines\n- build-box: builds\n"), 0o600)
+	f := &fake{}
+	api := Handler(WithKarmaxNotes(WithSkills(WithDesk(f, &fakeDesk{}), &skills.Registry{Dirs: []string{dir}}), notes), Tokens{Full: "full", Relay: "relay", Console: "console"}, nil)
+	tn := Tailnet(api, tailnetWho, tagDevices(t), &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: t.TempDir()})
+	for _, tok := range []string{"full", "console"} {
+		rec := do(t, api, "GET", "/v1/karmax/notes", tok, "")
+		var n fleetapi.KarmaxNotes
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &n) != nil || !strings.Contains(n.Text, "build-box") {
+			t.Fatalf("as %s: %d %s", tok, rec.Code, rec.Body)
+		}
+	}
+	if rec := do(t, api, "GET", "/v1/karmax/notes", "relay", ""); rec.Code != 403 {
+		t.Errorf("an agent read the notes: %d", rec.Code)
+	}
+	for _, ip := range []string{ramIP, friendIP} {
+		if rec := tdo(t, tn, "GET", "/v1/karmax/notes", ip, "", ""); rec.Code != 403 {
+			t.Errorf("a guest read the notes: %d", rec.Code)
+		}
+	}
+	if rec := tdo(t, tn, "GET", "/v1/karmax/notes", opIP, "", ""); rec.Code != 200 {
+		t.Errorf("the operator's device: %d", rec.Code)
+	}
+	// The other wrappers still find what they wrap beneath this one.
+	if rec := do(t, api, "GET", "/v1/skills", "full", ""); rec.Code != 200 {
+		t.Errorf("skills under the notes wrapper: %d", rec.Code)
+	}
+	// No file is no notes, not an error.
+	os.Remove(notes)
+	if rec := do(t, api, "GET", "/v1/karmax/notes", "full", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"text":""`) {
+		t.Errorf("no file: %d %s", rec.Code, rec.Body)
+	}
+}
+
 // Any of the operator's sessions asks the orchestrator through fleetd and is
 // given its answer; an agent, a guest and a sandbox are not the operator's
 // sessions.
