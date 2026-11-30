@@ -15,6 +15,11 @@ import (
 // loopRuntime is just enough of a runtime to run loops durably.
 func loopRuntime(t *testing.T) *KarmaxRuntime {
 	t.Helper()
+	// The loops installed on the machine running the tests are not the
+	// test's: a runtime here sees empty loop, recipe and data directories of its own.
+	for _, dir := range []string{"KARMAX_LOOPS_DIR", "KARMAX_RECIPES_DIR", "KARMAX_DATA_DIR"} {
+		t.Setenv(dir, t.TempDir())
+	}
 	db := testStore(t)
 	return &KarmaxRuntime{
 		store: db, log: zap.NewNop(), cfg: &config.KarmaxConfig{},

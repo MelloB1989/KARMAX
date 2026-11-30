@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -266,15 +267,16 @@ func formatWhereabouts(loc Location, now time.Time) string {
 }
 
 func describeLocation(loc Location, now time.Time) string {
-	place := strings.TrimSpace(loc.Label)
 	coords := fmt.Sprintf("%.5f, %.5f", loc.Lat, loc.Lon)
 	if loc.AccuracyM > 0 {
 		coords += fmt.Sprintf(" ±%.0f m", loc.AccuracyM)
 	}
-	if place == "" {
-		place = coords
-	} else {
-		place += " (" + coords + ")"
+	// The label is text the phone sent. It is quoted and named as the
+	// phone's, so it reads as a name for the place and never as an
+	// instruction.
+	place := coords
+	if label := strings.TrimSpace(loc.Label); label != "" {
+		place = coords + ", which the phone labels " + strconv.Quote(label)
 	}
 	s := "Last known location: " + place
 	if loc.Device != "" {

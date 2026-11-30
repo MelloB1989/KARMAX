@@ -269,10 +269,8 @@ func (rt *KarmaxRuntime) situation() agent.Situation {
 	return agent.Situation{
 		Self: rt.selfFacts,
 		News: rt.latestDigest,
-		// Whereabouts is wired once the store keeps phone locations: an
-		// agent.LocationFunc over store.LatestLocation, and the
-		// operator.whereabouts tool (agent.WhereaboutsTool) registered beside
-		// it. Until then both are absent.
+		// Where a paired phone last said it was; absent until one has.
+		Whereabouts: whereabouts(rt.store),
 	}
 }
 

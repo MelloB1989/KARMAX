@@ -535,6 +535,10 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// The machines KARMAX may use, probed by the resource-monitor loop.
 	resMon := newResourceMonitor(cfg.Resources)
 	toolReg.Register(&resourcesStatusTool{mon: resMon})
+	// Where the operator's phone last said it was, from the paired app.
+	if src := whereabouts(s); src != nil {
+		toolReg.Register(&agent.WhereaboutsTool{Source: src})
+	}
 	// Work the orchestrator hands to itself, and keeps until it is done.
 	toolReg.Register(&taskCreateTool{ref: harnessRT, agentID: agentIDOf(cfg)})
 	toolReg.Register(&taskListTool{ref: harnessRT})
