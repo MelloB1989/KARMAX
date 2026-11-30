@@ -48,7 +48,10 @@ func newPacedRig(t *testing.T) *pacedRig {
 	calls := filepath.Join(dir, "calls")
 	bin := filepath.Join(dir, "wacli")
 	// One line per send: its text, base64, so a multi-line text stays one line.
-	if err := os.WriteFile(bin, []byte("#!/bin/bash\nprintf '%s' \"${@: -1}\" | base64 -w0 >> "+calls+"\necho >> "+calls+"\necho sent\n"), 0o755); err != nil {
+	script := "#!/bin/bash\nt=; r=\nwhile [ $# -gt 0 ]; do case \"$1\" in --text) t=\"$2\";; --reply-to) r=\"$2\";; esac; shift; done\n" +
+		"printf '%s' \"$t\" | base64 -w0 >> " + calls + "\necho >> " + calls + "\necho \"$r\" >> " + calls + ".replies\n" +
+		"echo '{\"ok\": true, \"resolved_to\": {\"jid\": \"x\"}, \"message\": {\"id\": \"3EB0AAA\"}}'\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	r := &pacedRig{calls: calls}
@@ -433,5 +436,26 @@ func TestNoticesAndStatusToAnotherPersonAreInstantButAReplyIsPaced(t *testing.T)
 	}
 	if len(r.sleeps) != 2 {
 		t.Errorf("a reply was not paced: %v", r.sleeps)
+	}
+}
+
+func TestAQuotedReplyToAnotherPersonIsPacedAndKeepsItsQuote(t *testing.T) {
+	r := newPacedRig(t)
+	answer, err := r.w.SendReplying(context.Background(), contactChat, "Sounds good.", "3EB0QUOTED")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.sleeps) != 2 || strings.Join(r.presence(), " ") != contactChat+":on "+contactChat+":off" {
+		t.Errorf("a quoted reply was not paced: waits %v, presence %v", r.sleeps, r.presence())
+	}
+	b, _ := os.ReadFile(r.calls + ".replies")
+	if strings.TrimSpace(string(b)) != "3EB0QUOTED" {
+		t.Errorf("wacli was asked to quote %q, want 3EB0QUOTED", b)
+	}
+	if got := r.texts(t); len(got) != 1 || got[0] != "Sounds good." {
+		t.Errorf("sent %q", got)
+	}
+	if !strings.Contains(string(answer), `"id": "3EB0AAA"`) && !strings.Contains(string(answer), `"id":"3EB0AAA"`) {
+		t.Errorf("the send did not return wacli's answer: %s", answer)
 	}
 }
