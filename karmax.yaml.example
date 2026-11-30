@@ -321,3 +321,49 @@ policy:
   # (A source's first look at an account is never a page either: it is marked
   # backlog.)
   urgent_max_age: 2h
+  # Attention. Everything bound for you gets a level: critical (pages now, even
+  # in quiet hours: hard-floor approvals, outages, security, anything that
+  # expires before quiet hours end), urgent (pages now outside quiet hours),
+  # routine (never pages: the next digest), log (recorded only). A source's
+  # urgent mark is evidence for the level, not the level.
+  timezone: Europe/London       # yours, for quiet hours and digests; unset = the daemon's
+  quiet: {from: "00:30", to: "08:30"}   # `quiet: off` for none
+  digest: ["08:30", "19:00"]    # one message each, needs-you first; [] or `off` for none
+  health_grace: 15m             # a component down this long pages once; a blip never does
+  # How your reactions to pages are read. A reply that names what a page was
+  # about (or quotes it, when it is the only one open) within the window
+  # means it was useful; silence after a page someone sent you means it was
+  # ignored. This many ignored pages from the same sender (or alarm, or
+  # component), net of the useful ones, lower its level by one; three such
+  # senders lower the whole kind for people never seen. Never a critical item.
+  # Evidence fades with the half-life. "Don't ping me for X" / "always tell
+  # me when Y" is not guessed from your words: say it to KARMAX and it records
+  # it as your preference, at once; ask "what do you no longer ping me
+  # about?" to list and undo them.
+  learn:
+    window: 2h
+    ignored_to_demote: 4
+    half_life: 720h
+  # Your standing preferences, as you would tell KARMAX one. Each matches by
+  # source, type, subject (a sender, repo, space, alarm, component, account —
+  # part of the name, or a pattern where * and ? match any characters, "/"
+  # included) and/or words it contains (3 characters at least), and gives
+  # what matches a level: urgent, routine or log. One that lowers (routine,
+  # log) outranks a source's own critical mark and anything learned; one that
+  # raises (urgent) only ever raises. Only a hard-floor approval is above
+  # them. A misspelled key or a bad level is an error at startup, not a rule
+  # that quietly matches more than you meant. A "log" here silences even
+  # critical items; KARMAX counts what it kept from you in the next digest,
+  # once a day.
+  #
+  # Which alarms are production: every CloudWatch alarm going into ALARM is
+  # treated as production down (critical: it pages even in quiet hours).
+  # Lower the ones that are not:
+  prefer:
+    - {source: aws, subject_key: account, subject: staging, level: routine, note: "staging is not production"}
+    - {source: aws, subject_key: alarm, subject: "*-cost-*", level: urgent}
+  # A critical page about one standing condition (an alarm in one account and
+  # region) pages once; its repeats within this long are one line, which
+  # pages again when the time is up unless the alarm went back to OK. A
+  # return to OK ends the condition: the next ALARM pages at once.
+  critical_cooldown: 1h

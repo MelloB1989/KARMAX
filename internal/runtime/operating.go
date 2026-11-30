@@ -14,6 +14,9 @@ import (
 // configured; the agent then keeps its reports in the app.
 func (rt *KarmaxRuntime) applyOperatingPolicy(a *agent.Agent) {
 	a.SetPolicy(rt.policy)
+	if rt.attention != nil {
+		a.SetAttention(rt.attention)
+	}
 	if rt.reportOperator != nil {
 		a.SetOperatorReport(rt.reportOperator)
 	}

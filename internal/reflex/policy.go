@@ -74,10 +74,11 @@ type Hint struct {
 	Channel  string
 	Sender   string
 	Recent   []string
-	// Urgent is the source's own mark that the operator must hear about this
-	// now — an alarm firing, a person asking them directly. Like Operator, it
-	// comes from the event's origin, never from the model, and the screener
-	// cannot overrule it.
+	// Urgent is the source's own mark that the operator should hear about
+	// this now — an alarm firing, a person asking them directly. Like
+	// Operator, it comes from the event's origin, never from the model, and
+	// the screener cannot silence it; whether it pages is the attention
+	// level's to decide.
 	Urgent bool
 }
 
@@ -194,12 +195,16 @@ func Decide(res *jev.Result, hint Hint, th Thresholds) Verdict {
 	}
 
 	// The urgent floor. A source that marks an event urgent has said the
-	// operator must hear about it now; the screener decides how it is handled,
-	// never that it is dropped, filed, or left to wait.
-	if hint.Urgent && v.Action != ActionEscalate {
+	// operator may need to hear about it; the screener decides how it is
+	// handled, never that it is dropped or filed unseen. Whether it pages is
+	// not decided here: the mark is evidence for the attention level
+	// (policy/attention.Decide), weighed with this verdict, the policy and
+	// what the operator's reactions have taught. It used to force escalate,
+	// which made every DM and every review request a page.
+	if hint.Urgent && v.Silent() {
 		v.Floored = true
 		v.Reason = "urgent floor: " + string(v.Action)
-		v.Action = ActionEscalate
+		v.Action = ActionHandle
 	}
 
 	if v.Reason == "" {

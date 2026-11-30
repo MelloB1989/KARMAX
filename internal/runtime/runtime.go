@@ -40,6 +40,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/memmerge"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/policy"
+	"github.com/MelloB1989/karmax/internal/policy/attention"
 	"github.com/MelloB1989/karmax/internal/recipes"
 	"github.com/MelloB1989/karmax/internal/reflex"
 	"github.com/MelloB1989/karmax/internal/review"
@@ -158,6 +159,9 @@ type KarmaxRuntime struct {
 	messageOperator func(text string) error
 	// reportOperator delivers a turn's report there, as a notice.
 	reportOperator func(text string) error
+	// attention decides what reaches the operator now, what waits for the
+	// end of quiet hours or a digest, and learns from how they react.
+	attention *attention.Engine
 
 	// voice holds the voice integrations this instance can place calls through.
 	voice *voice.Registry
@@ -633,7 +637,12 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// The tool enforces the operating policy: under act-then-report it is for
 	// the hard floor only.
 	operating := policy.New(cfg.Policy)
+	if bad := operating.Unread(); len(bad) > 0 {
+		log.Warn("policy: could not read these settings; their defaults apply", zap.Strings("settings", bad))
+	}
 	toolReg.Register(&builtin.ProposeTool{Store: s, Policy: &operating})
+	// Its sender is installed once the operator's channel is known, below.
+	attn := attention.New(s, operating, nil, log.Named("attention"))
 	toolReg.Register(&builtin.CalendarAddTool{Store: s})
 	toolReg.Register(&builtin.ReminderAddTool{Store: s})
 	toolReg.Register(&builtin.ContactAddTool{Store: s})
@@ -886,7 +895,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		brainLatch := &brainMonitorLatch{}
 		loopkit.Register(loopkit.Loop{
 			Name:        "brain-monitor",
-			Description: "Pings the harness (the agent's real brain) every few minutes on the cheapest tier and alerts you if it goes down or comes back — in the app, and on WhatsApp as an urgent item when the operating policy sends those — so an outage never silently deafens KARMAX. A paused circuit breaker (quota policy) is never reported as down.",
+			Description: "Pings the harness (the agent's real brain) every few minutes on the cheapest tier and records in the app when it goes down or comes back. It pages you only if it stays down past the policy's health grace (an urgent item, held through quiet hours), and its recovery pages only if the outage did — otherwise it is a digest line — so an outage never silently deafens KARMAX. A paused circuit breaker (quota policy) is never reported as down.",
 			Schedule:    loopkit.Every("10m"),
 			Run: func(ctx context.Context, k loopkit.Kit) error {
 				h := harnessRT.get()
@@ -896,19 +905,27 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 				pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 				defer cancel()
 				event, reason := brainLatch.tick(pctx, h.harness)
+				downMsg := fmt.Sprintf("⚠️ KARMAX brain is DOWN (harness: %.140s). Your messages won't be answered until it recovers.", reason)
+				upMsg := "✅ KARMAX brain is back online. Resend anything I missed."
 				switch event {
 				case brainMonitorAlertDown:
-					// One notice, urgent: the app, and WhatsApp through the
-					// policy. It used to go to WhatsApp twice — directly, and
-					// again through the mirror of the app notification.
-					msg := fmt.Sprintf("⚠️ KARMAX brain is DOWN (harness: %.140s). Your messages won't be answered until it recovers.", reason)
-					builtin.PushAppNotificationUrgent(s, waAgentID, "alert", "⚠️ KARMAX brain is down", msg)
+					// Recorded in the app now; the operator is paged only if it
+					// is still down after the policy's grace period.
+					builtin.PushAppNotificationQuiet(s, waAgentID, "alert", "⚠️ KARMAX brain is down", downMsg)
 					k.Logf("brain-monitor: DOWN (%s)", reason)
 				case brainMonitorAlertRecovered:
-					// Closes the urgent item above, so it travels the same way.
-					msg := "✅ KARMAX brain is back online. Resend anything I missed."
-					builtin.PushAppNotificationUrgent(s, waAgentID, "update", "✅ KARMAX brain recovered", msg)
+					builtin.PushAppNotificationQuiet(s, waAgentID, "update", "✅ KARMAX brain recovered", upMsg)
 					k.Logf("brain-monitor: recovered")
+				}
+				// Every reading, not only the changes: the engine's record of
+				// an outage survives a restart and this latch does not, so the
+				// first reading after one is what reconciles the two. A paused
+				// breaker is neither up nor down.
+				switch brainLatch.last {
+				case brainHealthy:
+					attn.Health(brainComponent, true, upMsg)
+				case brainDownState:
+					attn.Health(brainComponent, false, downMsg)
 				}
 				return nil
 			},
@@ -1113,6 +1130,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		voice:        voiceReg,
 		routedKinds:  routedKinds,
 		policy:       operating,
+		attention:    attn,
 		pending:      newPendingTriggers(),
 		startedAt:    startedAt,
 		wasmByName:   map[string]*wasmloop.Runner{},
@@ -1182,6 +1200,15 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 			zap.Float64("drop_threshold", rt.reflex.Thresholds().Drop))
 	}
 
+	// Pages and digests reach the operator as notices, like a turn's report;
+	// without a channel they are kept in the app.
+	attn.SetSender(func(text string) error {
+		if rt.reportOperator != nil {
+			return rt.reportOperator(text)
+		}
+		builtin.PushAppNotificationQuiet(s, waAgentID, "report", "For your attention", text)
+		return nil
+	})
 	rt.installOperatorMirror(s, waAgentID, rt.messageOperator)
 
 	// Event sources: each polls its accounts and publishes what happened as a
@@ -1222,6 +1249,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	rt.startRecipes(ctx)
 	rt.startAgentRouter(ctx)
 	rt.startCriticalAlertLoop(ctx)
+	rt.startAttentionSweep(ctx)
 	rt.startDeadLetterAlerts()
 
 	// Runs parked on an event: this daemon is answerable for them and would
@@ -1661,6 +1689,12 @@ func (rt *KarmaxRuntime) raiseCritical(evt bus.Event) error {
 	// retry and dead-letter path is for.
 	if err := rt.comms.AlertAlternative(evt.AgentID, primary, "Critical KARMAX alert: "+message); err != nil {
 		return fmt.Errorf("alternative channel alert for %s: %w", evt.AgentID, err)
+	}
+	if rt.attention != nil {
+		// Critical whatever anything has learned: recorded so the week's
+		// count of pages is whole, never so it can be learned away.
+		it := attention.Item{ID: "critical:" + evt.ID, Source: "karmax", Type: "critical", Title: message, Critical: true}
+		rt.attention.Paged(it, attention.Decision{Level: attention.Critical, Reason: "critical system alert"})
 	}
 	return nil
 }

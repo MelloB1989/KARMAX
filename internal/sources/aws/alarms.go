@@ -312,7 +312,14 @@ func (s *Source) alarmEvent(r reader, t Transition, a *Alarm, urgent bool) sourc
 		URL:     alarmURL(r.region, t.Alarm),
 		At:      t.At,
 		Urgent:  urgent,
-		Data:    data,
+		// An alarm that is in ALARM now is something down in production:
+		// it reaches the operator whatever the hour.
+		Critical: urgent && t.To == "ALARM",
+		// One alarm in one account and region is one condition: a flap
+		// pages once, and its return to OK ends it.
+		Condition: fmt.Sprintf("aws-alarm/%s/%s/%s", r.account, r.region, t.Alarm),
+		Clears:    t.To == "OK",
+		Data:      data,
 	}
 }
 

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -9,6 +10,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/policy"
+	"github.com/MelloB1989/karmax/internal/policy/attention"
 	"github.com/MelloB1989/karmax/internal/sources"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
@@ -38,6 +40,33 @@ type policyState struct {
 	// have arrived from, with when.
 	accounts func() []AccountInfo
 	seen     map[string]time.Time
+	// attention decides whether an event's turn pages the operator now,
+	// waits for quiet hours or a digest, or is only recorded. Nil keeps the
+	// fixed rule: urgent when its source or the screener said so.
+	attention *attention.Engine
+	// unsent are pages routed for a report not yet sent, by the report's
+	// text: confirmed when it goes, handed back when it cannot.
+	unsent map[string][]unsentPage
+}
+
+// unsentPage is an event's page riding in a report not yet sent.
+type unsentPage struct {
+	item     attention.Item
+	decision attention.Decision
+	at       time.Time
+}
+
+// SetAttention installs the attention engine that routes an event's report.
+func (a *Agent) SetAttention(e *attention.Engine) {
+	a.ops.mu.Lock()
+	a.ops.attention = e
+	a.ops.mu.Unlock()
+}
+
+func (a *Agent) attentionEngine() *attention.Engine {
+	a.ops.mu.Lock()
+	defer a.ops.mu.Unlock()
+	return a.ops.attention
 }
 
 // SetPolicy installs the operating policy. Without one the agent runs on the
@@ -93,10 +122,50 @@ func (a *Agent) sendReport(text string) {
 		builtin.PushAppNotificationQuiet(a.store, a.def.ID, "report", "What KARMAX did", text)
 	}
 	if send == nil {
+		a.settlePages(text, false)
 		return
 	}
-	if err := send(text); err != nil {
+	if err := send(text); err != nil && !errors.Is(err, comms.ErrDuplicateSend) {
 		a.log.Warn("could not send the turn report to the operator", zap.Error(err))
+		a.settlePages(text, false)
+		return
+	}
+	a.settlePages(text, true)
+}
+
+// expectPage notes a page that rides in the report text, until it is sent.
+func (a *Agent) expectPage(text string, p unsentPage) {
+	a.ops.mu.Lock()
+	defer a.ops.mu.Unlock()
+	if a.ops.unsent == nil {
+		a.ops.unsent = map[string][]unsentPage{}
+	}
+	for k, ps := range a.ops.unsent {
+		if len(ps) > 0 && time.Since(ps[0].at) > time.Hour {
+			delete(a.ops.unsent, k)
+		}
+	}
+	a.ops.unsent[text] = append(a.ops.unsent[text], p)
+}
+
+// settlePages confirms the pages a report carried once it is sent, or hands
+// them back to be held for the next digest when it could not be: a page that
+// never reached the operator is not a page, and teaches nothing.
+func (a *Agent) settlePages(text string, sent bool) {
+	a.ops.mu.Lock()
+	ps := a.ops.unsent[text]
+	delete(a.ops.unsent, text)
+	gate := a.ops.attention
+	a.ops.mu.Unlock()
+	if gate == nil {
+		return
+	}
+	for _, p := range ps {
+		if sent {
+			gate.Paged(p.item, p.decision)
+		} else {
+			gate.Failed(p.item)
+		}
 	}
 }
 
@@ -127,16 +196,31 @@ func (a *Agent) reportFor(evt bus.Event, since time.Time, response, header strin
 		}
 	}
 	p := a.operatingPolicy()
-	var b strings.Builder
-	if p.ToWhatsApp(policy.Urgent) && turnIsUrgent(evt, p) {
-		b.WriteString(header + eventHeadline(evt) + "\n")
-		if done := strings.TrimSpace(withoutSentLines(response)); done != "" {
-			b.WriteString(truncateStr(done, 700) + "\n")
-		}
-	}
+	var sent []string
 	if p.ToWhatsApp(policy.Sent) {
 		recorded, dests := a.sentSince(since)
-		sent := append(recorded, newDeclarations(declaredSends(response), dests)...)
+		sent = append(recorded, newDeclarations(declaredSends(response), dests)...)
+	}
+	var b strings.Builder
+	var page *unsentPage
+	if p.ToWhatsApp(policy.Urgent) {
+		var now bool
+		now, page = a.pagesNow(evt, response, header, len(sent) > 0)
+		if now {
+			b.WriteString(header + eventHeadline(evt) + "\n")
+			if done := strings.TrimSpace(withoutSentLines(response)); done != "" {
+				b.WriteString(truncateStr(done, 700) + "\n")
+			}
+		}
+	}
+	defer func() {
+		if page != nil {
+			a.expectPage(strings.TrimSpace(b.String()), *page)
+		}
+	}()
+	// What was sent as the operator is reported at once, whatever the hour:
+	// it is their voice, and they hear about it when it is used.
+	if p.ToWhatsApp(policy.Sent) {
 		if len(sent) > 0 {
 			if b.Len() > 0 {
 				b.WriteString("\n")
@@ -148,6 +232,47 @@ func (a *Agent) reportFor(evt bus.Event, since time.Time, response, header strin
 		}
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// pagesNow decides whether an event's turn is reported to the operator now.
+//
+// With an attention engine, the event is routed by its level: a page now, an
+// item held for the end of quiet hours or the next digest, or a record. A
+// follow-up to a turn whose event already paged (the turn finished late)
+// reaches the operator too; one whose event is waiting does not, and the
+// digest carries it. A new page is returned, to be confirmed when the report
+// carrying it is sent. Without an engine, the fixed rule.
+func (a *Agent) pagesNow(evt bus.Event, response, header string, sentAny bool) (bool, *unsentPage) {
+	gate := a.attentionEngine()
+	if gate == nil || evt.ID == "" {
+		return turnIsUrgent(evt, a.operatingPolicy()), nil
+	}
+	it := attention.ItemFromEvent(evt)
+	done := strings.TrimSpace(withoutSentLines(response))
+	// Handled when the turn answered for the operator; otherwise it is
+	// theirs to look at. Either way its digest line says what was done.
+	it.NeedsYou = !sentAny
+	it.Title = eventHeadline(evt)
+	if done != "" {
+		it.Title += " — " + strings.Join(strings.Fields(done), " ")
+	}
+	it.Body = header + eventHeadline(evt)
+	if done != "" {
+		it.Body += "\n" + truncateStr(done, 700)
+	}
+	r := gate.Route(it)
+	if r.Duplicate && r.Unconfirmed {
+		// Routed to page by a turn that never got to send it (the daemon
+		// stopped): this report carries it, and confirms it when sent.
+		return true, &unsentPage{item: it, decision: r.Decision, at: time.Now()}
+	}
+	if r.Duplicate {
+		return r.WasPaged, nil
+	}
+	if !r.Page {
+		return false, nil
+	}
+	return true, &unsentPage{item: it, decision: r.Decision, at: time.Now()}
 }
 
 // turnIsUrgent: the source flagged it, or the screener scored it at the

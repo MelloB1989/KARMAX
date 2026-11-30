@@ -19,6 +19,10 @@ type MirrorEvent struct {
 	Floor string
 	// Urgent marks a notification whoever raised it judged cannot wait.
 	Urgent bool
+	// Critical marks a notification that must reach the operator even in
+	// their quiet hours: something down in production, a security matter,
+	// something that will not wait for morning. It implies Urgent.
+	Critical bool
 	// Push tells the operator's phone an approval is waiting. The observer
 	// calls it when the approval does wait for them; one the operating
 	// policy clears needs no one, and is not announced.

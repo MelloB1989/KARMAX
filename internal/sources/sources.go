@@ -28,6 +28,21 @@ type Event struct {
 	// Urgent marks what the operator must hear about now: an alarm firing, a
 	// bill spike, a person asking them directly.
 	Urgent bool
+	// Critical marks what must reach the operator even in their quiet hours:
+	// production down (an alarm in ALARM), a security alert. Set only from
+	// what the source itself knows about the item, never from a model. It
+	// implies Urgent.
+	Critical bool
+	// Expires is when the item stops mattering, when the source knows it: a
+	// meeting's start. Something that expires before the operator's quiet
+	// hours end cannot wait for them.
+	Expires time.Time
+	// Condition names the standing condition the item reports, when it is
+	// one — an alarm in one account and region — so that a condition
+	// flapping pages once. Empty means each item is news of its own. Clears
+	// marks an item that says the condition has ended (an alarm back to OK).
+	Condition string
+	Clears    bool
 	// Backlog marks an item published on first sight of an account: it
 	// happened before KARMAX was watching, so it is context, not news, and it
 	// never pages the operator however urgent it is.
@@ -56,6 +71,19 @@ func (e Event) BusEvent(agentID string) bus.Event {
 	})
 	if e.Backlog {
 		ev.Payload["backlog"] = true
+	}
+	if e.Critical {
+		ev.Payload["critical"] = true
+		ev.Payload["urgent"] = true
+	}
+	if e.Condition != "" {
+		ev.Payload["condition"] = e.Condition
+		if e.Clears {
+			ev.Payload["clears"] = true
+		}
+	}
+	if !e.Expires.IsZero() {
+		ev.Payload["expires_at"] = e.Expires.UTC().Format(time.RFC3339)
 	}
 	if e.MemorySynced {
 		ev.Payload[memorySyncedKey] = true

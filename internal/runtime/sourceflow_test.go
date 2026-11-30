@@ -304,9 +304,11 @@ func TestASourceEventScreenedAsHandleReachesTheTurnWithItsAccount(t *testing.T) 
 	}
 }
 
-// An urgent event is escalated whatever the screener thought of it, and the
-// turn is told so.
-func TestAnUrgentSourceEventIsEscalatedToTheTurn(t *testing.T) {
+// An urgent event is never silenced whatever the screener thought of it, the
+// turn is told it is urgent, and the operator hears about it. The source's
+// mark is evidence for the attention level, not a forced escalation: the
+// screener's own verdict stands unless it would silence the event.
+func TestAnUrgentSourceEventIsNeverSilencedAndReachesTheOperator(t *testing.T) {
 	f := newSourceFlow(t, "drop", 0)
 	f.brain.reply = "Paged the on-call and opened an incident."
 	e := reviewRequest()
@@ -324,14 +326,37 @@ func TestAnUrgentSourceEventIsEscalatedToTheTurn(t *testing.T) {
 	if !strings.Contains(strings.ToLower(prompts[0]), "urgent") {
 		t.Errorf("the turn was not told the event is urgent:\n%s", prompts[0])
 	}
-	if !strings.Contains(ctxs[0]+prompts[0], "[TRIAGE]") {
-		t.Errorf("the escalation did not reach the turn:\n%s", ctxs[0])
+	// The screener said drop: floored to handle, not escalated. The turn is
+	// not told the event is time-critical on the source's word alone.
+	if strings.Contains(ctxs[0]+prompts[0], "[TRIAGE] This is time-critical") {
+		t.Errorf("the source's mark forced an escalation:\n%s", ctxs[0])
 	}
 	// The operator hears about it once, with what was done.
 	got := f.toOperator()
 	if len(got) != 1 || !strings.Contains(got[0], "Urgent") || !strings.Contains(got[0], "CloudWatch alarm api-5xx") ||
 		!strings.Contains(got[0], "Paged the on-call") {
 		t.Errorf("the operator was told %q", got)
+	}
+}
+
+// When the screener itself escalates an urgent event, the turn is told it is
+// time-critical.
+func TestAnEscalatedSourceEventIsToldItIsTimeCritical(t *testing.T) {
+	f := newSourceFlow(t, "escalate", 1)
+	f.brain.reply = "Paged the on-call and opened an incident."
+	e := reviewRequest()
+	e.Urgent = true
+	e.Title = "CloudWatch alarm api-5xx is in ALARM"
+	evt := f.route(t, e)
+	select {
+	case <-f.brain.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("an escalated event was silenced")
+	}
+	f.turnStatus(t, evt.ID)
+	prompts, ctxs := f.brain.turns()
+	if !strings.Contains(ctxs[0]+prompts[0], "[TRIAGE] This is time-critical") {
+		t.Errorf("the escalation did not reach the turn:\n%s", ctxs[0])
 	}
 }
 

@@ -1,6 +1,7 @@
 package sources
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -96,5 +97,24 @@ func TestAnItemFromBeforeTheFirstLookIsBacklog(t *testing.T) {
 	}
 	if e := (Event{At: since.Add(time.Minute), Backlog: true}).WatchedSince(since); !e.Backlog {
 		t.Error("an item its source already marked backlog lost the mark")
+	}
+}
+
+// A source's critical mark and expiry survive the bus, where the payload is
+// stored as JSON and read back as a generic map.
+func TestCriticalAndExpiresSurviveTheBus(t *testing.T) {
+	start := time.Date(2026, 11, 30, 3, 10, 0, 0, time.UTC)
+	evt := Event{Source: "aws", Account: "prod", Type: "alarm.ALARM", Critical: true, Expires: start}.BusEvent("nexus")
+	raw, err := json.Marshal(evt.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evt.Payload = nil
+	if err := json.Unmarshal(raw, &evt.Payload); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := FromBusEvent(evt)
+	if !ok || !got.Critical || !got.Urgent || !got.Expires.Equal(start) {
+		t.Errorf("read back critical=%v urgent=%v expires=%v", got.Critical, got.Urgent, got.Expires)
 	}
 }

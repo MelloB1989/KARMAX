@@ -17,6 +17,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // Class is a kind of thing that might reach the operator.
@@ -52,6 +54,79 @@ type Config struct {
 	// item that happened hours before it reached KARMAX — a source catching up
 	// after a restart or on first sight — is context, not news. Default 2h.
 	UrgentMaxAge time.Duration `yaml:"urgent_max_age"`
+	// Timezone is the operator's, as an IANA name ("Europe/London"), for quiet
+	// hours and digests. Unset means the daemon's own.
+	Timezone string `yaml:"timezone"`
+	// Quiet is when only a critical item pages the operator; what is urgent
+	// waits for the end. Unset means 00:30-08:30; `off` means none.
+	Quiet *QuietHours `yaml:"quiet"`
+	// Digest is when held routine items are delivered, as one message each.
+	// Unset means 08:30 and 19:00; [] or `off` means none.
+	Digest DigestTimes `yaml:"digest"`
+	// HealthGrace is how long a component may be down before the operator is
+	// paged about it. Default 15m.
+	HealthGrace time.Duration `yaml:"health_grace"`
+	// Learn is how the operator's reactions to pages are read.
+	Learn LearnConfig `yaml:"learn"`
+	// Prefer are the operator's standing attention preferences, as they
+	// would tell KARMAX one: "alarms named *-staging-* are routine".
+	Prefer []PreferRule `yaml:"prefer"`
+	// CriticalCooldown is how long after a critical page another about the
+	// same subject — an alarm flapping — is folded into one digest line
+	// instead of paging again. Default 1h.
+	CriticalCooldown time.Duration `yaml:"critical_cooldown"`
+}
+
+// PreferRule is one attention preference in karmax.yaml. Every field it sets
+// must match; Subject matches any subject's value (or SubjectKey's), as a
+// glob when it has * ? or [, else as part of the name.
+type PreferRule struct {
+	Source     string `yaml:"source"`
+	Type       string `yaml:"type"`
+	SubjectKey string `yaml:"subject_key"`
+	Subject    string `yaml:"subject"`
+	Contains   string `yaml:"contains"`
+	// Level is urgent (always page, outside quiet hours), routine (digest
+	// only) or log (never tell).
+	Level string `yaml:"level"`
+	Note  string `yaml:"note"`
+}
+
+// preferKeys are the keys a prefer rule may have.
+var preferKeys = map[string]bool{"source": true, "type": true, "subject_key": true, "subject": true, "contains": true, "level": true, "note": true}
+
+// UnmarshalYAML reads a prefer rule strictly. A misspelled key would leave
+// the rule matching more than meant ("subjet: staging" is no subject at all,
+// so every alarm), so it is an error, as is a rule without a level of
+// urgent, routine or log, one that names nothing to match, and a contains
+// shorter than three characters.
+func (r *PreferRule) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.MappingNode {
+		return fmt.Errorf("policy.prefer: line %d: a rule is a mapping", n.Line)
+	}
+	for i := 0; i < len(n.Content); i += 2 {
+		if k := n.Content[i].Value; !preferKeys[k] {
+			return fmt.Errorf("policy.prefer: line %d: unknown key %q (source, type, subject_key, subject, contains, level, note)", n.Content[i].Line, k)
+		}
+	}
+	type plain PreferRule
+	var p plain
+	if err := n.Decode(&p); err != nil {
+		return err
+	}
+	*r = PreferRule(p)
+	switch strings.ToLower(strings.TrimSpace(r.Level)) {
+	case "urgent", "routine", "log":
+	default:
+		return fmt.Errorf("policy.prefer: line %d: level must be urgent, routine or log, not %q", n.Line, r.Level)
+	}
+	if strings.TrimSpace(r.Source+r.Type+r.Subject+r.Contains) == "" {
+		return fmt.Errorf("policy.prefer: line %d: a rule must name a source, type, subject or contains", n.Line)
+	}
+	if c := strings.TrimSpace(r.Contains); c != "" && len([]rune(c)) < 3 {
+		return fmt.Errorf("policy.prefer: line %d: contains %q is too short to mean anything (3 characters at least)", n.Line, c)
+	}
+	return nil
 }
 
 // DefaultHardFloor is what KARMAX never does without asking, whatever the
@@ -78,6 +153,7 @@ type Policy struct {
 	whatsapp  map[Class]bool
 	threshold float64
 	maxAge    time.Duration
+	sched     schedule
 }
 
 // New resolves a config against the defaults.
@@ -86,6 +162,7 @@ func New(cfg Config) Policy {
 		actFirst:  !strings.EqualFold(strings.TrimSpace(cfg.Autonomy), "ask"),
 		threshold: cfg.UrgencyThreshold,
 		whatsapp:  map[Class]bool{},
+		sched:     newSchedule(cfg),
 	}
 	if p.threshold <= 0 || p.threshold > 1 {
 		p.threshold = DefaultUrgencyThreshold
@@ -178,6 +255,11 @@ func (p Policy) Brief() string {
 		fmt.Fprintf(&b, "- **The operator's WhatsApp is for %s only.** No digests, status lines or FYIs: those are logged to their app (`app.push`, which reaches WhatsApp only with `urgent` set and only when it truly cannot wait).\n", strings.Join(reach, ", "))
 	}
 	b.WriteString("- Replying to the operator in a conversation they started is always fine; this is about reaching out unprompted.\n")
+	if p.sched.quiet {
+		fmt.Fprintf(&b, "- **Quiet hours %02d:%02d–%02d:%02d** (%s): only something critical reaches them then — a hard-floor approval, an outage, a security matter, or something that cannot wait for morning. KARMAX holds the rest and delivers it when quiet hours end.\n",
+			p.sched.quietFrom/60, p.sched.quietFrom%60, p.sched.quietTo/60, p.sched.quietTo%60, p.sched.loc)
+	}
+	b.WriteString("- **When the operator says how they want to be told about something** (\"don't ping me for X\", \"always tell me when Y\", \"stop waking me for these\", \"what do you no longer ping me about?\"), record, list or undo it with `attention.preferences` in that turn. It applies to the very next matching item, and it is the only way their \"don't tell me\" is learned: nothing reads it from their words otherwise. A request that merely mentions telling or sending (\"don't tell me you forgot the invoice\") is not one.\n")
 	if p.whatsapp[Urgent] || p.whatsapp[Sent] {
 		b.WriteString("- **KARMAX reports for you; do not message the operator about an event yourself.** ")
 		if p.whatsapp[Urgent] {

@@ -1054,6 +1054,93 @@ var migrations = []string{
 		updated_at   DATETIME NOT NULL
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_loop_triggers_status ON loop_triggers(status, created_at)`,
+
+	// 037_attention — what is bound for the operator and has not reached
+	// them yet, what did reach them and how they took it, and what that
+	// taught. An item held for quiet hours or a digest is a row until the
+	// digest that carries it is sent, so a restart neither loses it nor
+	// sends it twice.
+	`CREATE TABLE IF NOT EXISTS attention_items (
+		id          TEXT PRIMARY KEY,
+		level       TEXT NOT NULL,
+		source      TEXT NOT NULL DEFAULT '',
+		type        TEXT NOT NULL DEFAULT '',
+		subjects    TEXT NOT NULL DEFAULT '',
+		title       TEXT NOT NULL DEFAULT '',
+		body        TEXT NOT NULL DEFAULT '',
+		thread      TEXT NOT NULL DEFAULT '',
+		needs_you   INTEGER NOT NULL DEFAULT 0,
+		reason      TEXT NOT NULL DEFAULT '',
+		status      TEXT NOT NULL DEFAULT 'held',
+		flush_key   TEXT NOT NULL DEFAULT '',
+		created_at  DATETIME NOT NULL,
+		due_at      DATETIME
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_attention_items_status ON attention_items(status, due_at)`,
+	`CREATE INDEX IF NOT EXISTS idx_attention_items_thread ON attention_items(thread, status)`,
+	`CREATE TABLE IF NOT EXISTS attention_flushes (
+		flush_key   TEXT PRIMARY KEY,
+		content     TEXT NOT NULL DEFAULT '',
+		week        TEXT NOT NULL DEFAULT '',
+		status      TEXT NOT NULL DEFAULT 'pending',
+		created_at  DATETIME NOT NULL,
+		sent_at     DATETIME
+	)`,
+	`CREATE TABLE IF NOT EXISTS attention_pages (
+		id          TEXT PRIMARY KEY,
+		item_id     TEXT NOT NULL DEFAULT '',
+		source      TEXT NOT NULL DEFAULT '',
+		type        TEXT NOT NULL DEFAULT '',
+		subjects    TEXT NOT NULL DEFAULT '',
+		title       TEXT NOT NULL DEFAULT '',
+		level       TEXT NOT NULL DEFAULT '',
+		reason      TEXT NOT NULL DEFAULT '',
+		sent_at     DATETIME NOT NULL,
+		outcome     TEXT NOT NULL DEFAULT '',
+		outcome_at  DATETIME
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_attention_pages_sent ON attention_pages(sent_at)`,
+	`CREATE TABLE IF NOT EXISTS attention_prefs (
+		id            TEXT PRIMARY KEY,
+		explicit      INTEGER NOT NULL DEFAULT 0,
+		source        TEXT NOT NULL DEFAULT '',
+		type          TEXT NOT NULL DEFAULT '',
+		subject_key   TEXT NOT NULL DEFAULT '',
+		subject_value TEXT NOT NULL DEFAULT '',
+		contains      TEXT NOT NULL DEFAULT '',
+		level         TEXT NOT NULL DEFAULT '',
+		score         REAL NOT NULL DEFAULT 0,
+		evidence      INTEGER NOT NULL DEFAULT 0,
+		note          TEXT NOT NULL DEFAULT '',
+		created_at    DATETIME NOT NULL,
+		last_seen     DATETIME NOT NULL,
+		changed_at    DATETIME NOT NULL,
+		removed_at    DATETIME
+	)`,
+	`CREATE TABLE IF NOT EXISTS attention_health (
+		component   TEXT PRIMARY KEY,
+		down_since  DATETIME NOT NULL,
+		text        TEXT NOT NULL DEFAULT '',
+		paged       INTEGER NOT NULL DEFAULT 0,
+		item_id     TEXT NOT NULL DEFAULT ''
+	)`,
+
+	// 038_attention_asks — whether a page was about something a person sent,
+	// which a reply would answer: only then is silence evidence. Its own
+	// step, so a database that ran 037 as first written gains it.
+	`ALTER TABLE attention_pages ADD COLUMN asks INTEGER NOT NULL DEFAULT 0`,
+
+	// 039_attention_conditions — a standing condition (an alarm in one
+	// account and region) that paged, claimed before the send so a flap
+	// pages once; and whether an operator's "never tell me" was meant to
+	// cover critical items too.
+	`CREATE TABLE IF NOT EXISTS attention_conditions (
+		condition_key TEXT PRIMARY KEY,
+		item_id       TEXT NOT NULL DEFAULT '',
+		paged_at      DATETIME NOT NULL,
+		repeats       INTEGER NOT NULL DEFAULT 0
+	)`,
+	`ALTER TABLE attention_prefs ADD COLUMN covers_critical INTEGER NOT NULL DEFAULT 0`,
 }
 
 // schema is the translated form of `migrations` for the backend in use, built

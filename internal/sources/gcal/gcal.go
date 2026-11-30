@@ -590,6 +590,8 @@ func (t *Tracker) cancelled(account string, was Event, at time.Time) sources.Eve
 func (t *Tracker) startingSoon(account string, e Event, now time.Time) sources.Event {
 	ev := t.base(account, "event.starting_soon", e, now)
 	ev.Urgent = true
+	// It is news until the meeting starts, and not after.
+	ev.Expires = e.Start
 	ev.Key = key(account, e.ID, "soon", stamp(e.Start))
 	mins := int(e.Start.Sub(now).Round(time.Minute) / time.Minute)
 	ev.Title = fmt.Sprintf("Starting in %d min: %s", mins, title(e))
