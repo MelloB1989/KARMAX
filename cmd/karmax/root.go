@@ -52,6 +52,7 @@ func newRootCmd() *cobra.Command {
 		wloopCmd(),
 		migrateCmd(),
 		accessCmd(),
+		deviceCmd(),
 		browserCmd(),
 		newToolCmd(),
 		newMCPCmd(),

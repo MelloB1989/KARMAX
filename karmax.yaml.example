@@ -32,6 +32,21 @@ webhooks:
   #   secret: "YOUR_WEBHOOK_SECRET"
   #   signature_header: "X-Hub-Signature-256"
 
+# API the phone app talks to (auth: KARMAX_API_TOKEN for you; a paired phone
+# gets its own narrower token from `karmax device pair`).
+# api:
+#   enabled: true
+#   port: 9091
+#   device:
+#     # Tried before the LAN / tailnet addresses the daemon finds itself, e.g.
+#     # an HTTPS MagicDNS name fronted by `tailscale serve --bg 9091`.
+#     urls: ["https://pc2.tailnet-example.ts.net"]
+#     pair_code_minutes: 10
+#     location_retention_days: 30
+#     location_max_points: 20000
+#     action_max_age_hours: 24   # queued on-device actions older than this expire
+#     actions_per_sync: 20
+
 # AI provider configuration
 ai:
   default_provider: "anthropic"

@@ -64,6 +64,8 @@ type Server struct {
 	// runApproved carries out an approved proposal's action; nil runs it as
 	// a turn of the default agent (runApproval). A field so a test can watch.
 	runApproved func(ctx context.Context, prompt string) (string, error)
+	// devices is the bookkeeping for paired phones — see device.go.
+	devices *deviceState
 }
 
 // ChatTurnOptions is one turn's own request to override the chat kind's
@@ -183,8 +185,12 @@ func (s *Server) SetChatTurn(fn func(ctx context.Context, conversationID, messag
 // API without also being able to drive every connector.
 func New(addr string, port int, token string, browserToken string, agents *agent.Registry, s *store.Store, sched *scheduler.Scheduler, mem *memory.ManagerFactory, cfg *config.KarmaxConfig, log *zap.Logger) *Server {
 	srv := &Server{addr: addr, port: port, token: strings.TrimSpace(token), browserToken: strings.TrimSpace(browserToken), agents: agents, store: s, scheduler: sched, mem: mem, cfg: cfg, log: log,
-		registryCache: loopregistry.NewIndexCache(5 * time.Minute)}
+		registryCache: loopregistry.NewIndexCache(5 * time.Minute), devices: newDeviceState()}
 
+	// Routes wrapped in appAuth are the ones a paired phone's device token
+	// may use (see device.go); auth alone refuses that token. A route joins
+	// that set only if the app needs it and it cannot run a tool, change
+	// configuration or rewrite memory.
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/ping", srv.handlePing)
 	// A goroutine dump for the machine's own operator. The alternative was
@@ -200,23 +206,23 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 		w.Header().Set("Content-Type", "text/plain")
 		_ = pprof.Lookup("goroutine").WriteTo(w, 2)
 	})
-	mux.HandleFunc("/api/chat", srv.auth(srv.handleChat))
-	mux.HandleFunc("POST /api/chat/stream", srv.auth(srv.handleChatStream))
-	mux.HandleFunc("GET /api/chat/options", srv.auth(srv.handleChatOptions))
-	mux.HandleFunc("GET /api/chat/conversations", srv.auth(srv.handleChatConversations))
-	mux.HandleFunc("GET /api/chat/conversations/{id}", srv.auth(srv.handleChatHistory))
-	mux.HandleFunc("DELETE /api/chat/conversations/{id}", srv.auth(srv.handleChatDelete))
-	mux.HandleFunc("/api/messages", srv.auth(srv.handleMessages))
-	mux.HandleFunc("POST /api/conversation/reset", srv.auth(srv.handleResetConversation))
-	mux.HandleFunc("/api/push/register", srv.auth(srv.handlePushRegister))
-	mux.HandleFunc("GET /api/proposals", srv.auth(srv.handleProposals))
-	mux.HandleFunc("POST /api/proposals/{id}/decision", srv.auth(srv.handleProposalDecision))
-	mux.HandleFunc("GET /api/notifications", srv.auth(srv.handleNotifications))
-	mux.HandleFunc("POST /api/notifications/read-all", srv.auth(srv.handleReadAllNotifications))
-	mux.HandleFunc("GET /api/reviews", srv.auth(srv.handleListReviews))
-	mux.HandleFunc("POST /api/reviews/{id}/answer", srv.auth(srv.handleAnswerReview))
-	mux.HandleFunc("POST /api/notifications/{id}/read", srv.auth(srv.handleReadNotification))
-	mux.HandleFunc("GET /api/activity", srv.auth(srv.handleActivity))
+	mux.HandleFunc("/api/chat", srv.appAuth(srv.handleChat))
+	mux.HandleFunc("POST /api/chat/stream", srv.appAuth(srv.handleChatStream))
+	mux.HandleFunc("GET /api/chat/options", srv.appAuth(srv.handleChatOptions))
+	mux.HandleFunc("GET /api/chat/conversations", srv.appAuth(srv.handleChatConversations))
+	mux.HandleFunc("GET /api/chat/conversations/{id}", srv.appAuth(srv.handleChatHistory))
+	mux.HandleFunc("DELETE /api/chat/conversations/{id}", srv.appAuth(srv.handleChatDelete))
+	mux.HandleFunc("/api/messages", srv.appAuth(srv.handleMessages))
+	mux.HandleFunc("POST /api/conversation/reset", srv.appAuth(srv.handleResetConversation))
+	mux.HandleFunc("/api/push/register", srv.appAuth(srv.handlePushRegister))
+	mux.HandleFunc("GET /api/proposals", srv.appAuth(srv.handleProposals))
+	mux.HandleFunc("POST /api/proposals/{id}/decision", srv.appAuth(srv.handleProposalDecision))
+	mux.HandleFunc("GET /api/notifications", srv.appAuth(srv.handleNotifications))
+	mux.HandleFunc("POST /api/notifications/read-all", srv.appAuth(srv.handleReadAllNotifications))
+	mux.HandleFunc("GET /api/reviews", srv.appAuth(srv.handleListReviews))
+	mux.HandleFunc("POST /api/reviews/{id}/answer", srv.appAuth(srv.handleAnswerReview))
+	mux.HandleFunc("POST /api/notifications/{id}/read", srv.appAuth(srv.handleReadNotification))
+	mux.HandleFunc("GET /api/activity", srv.appAuth(srv.handleActivity))
 	mux.HandleFunc("POST /api/jobs/{id}/run", srv.auth(srv.handleRunJob))
 	mux.HandleFunc("POST /api/loops/{name}/run", srv.auth(srv.handleRunLoop))
 	mux.HandleFunc("POST /api/loops/{name}/enable", srv.auth(srv.handleEnableLoop))
@@ -233,20 +239,20 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 	mux.HandleFunc("GET /api/loops/registry/{name}", srv.auth(srv.handleLoopsRegistryDetail))
 	mux.HandleFunc("POST /api/loops/registry/{name}/install", srv.auth(srv.handleLoopsRegistryInstall))
 	mux.HandleFunc("DELETE /api/loops/registry/{name}", srv.auth(srv.handleLoopsRegistryUninstall))
-	mux.HandleFunc("GET /api/memory/tree", srv.auth(srv.handleMemoryTree))
-	mux.HandleFunc("GET /api/memory/entries", srv.auth(srv.handleMemoryEntries))
+	mux.HandleFunc("GET /api/memory/tree", srv.appAuth(srv.handleMemoryTree))
+	mux.HandleFunc("GET /api/memory/entries", srv.appAuth(srv.handleMemoryEntries))
 	mux.HandleFunc("GET /api/memory/cleanup/question", srv.auth(srv.handleCleanupQuestion))
 	mux.HandleFunc("POST /api/memory/cleanup/answer", srv.auth(srv.handleCleanupAnswer))
-	mux.HandleFunc("GET /api/memory/graph", srv.auth(srv.handleMemoryGraph))
+	mux.HandleFunc("GET /api/memory/graph", srv.appAuth(srv.handleMemoryGraph))
 	mux.HandleFunc("POST /api/memory/graph/rebuild", srv.auth(srv.handleRebuildGraph))
-	mux.HandleFunc("POST /api/contacts/sync", srv.auth(srv.handleSyncContacts))
-	mux.HandleFunc("GET /api/contacts", srv.auth(srv.handleGetContacts))
+	mux.HandleFunc("POST /api/contacts/sync", srv.appAuth(srv.handleSyncContacts))
+	mux.HandleFunc("GET /api/contacts", srv.appAuth(srv.handleGetContacts))
 	mux.HandleFunc("DELETE /api/memory/entries/{id}", srv.auth(srv.handleDeleteMemoryEntry))
-	mux.HandleFunc("GET /api/profile", srv.auth(srv.handleGetProfile))
+	mux.HandleFunc("GET /api/profile", srv.appAuth(srv.handleGetProfile))
 	mux.HandleFunc("PUT /api/profile", srv.auth(srv.handlePutProfile))
-	mux.HandleFunc("GET /api/device/actions", srv.auth(srv.handleDeviceActions))
-	mux.HandleFunc("POST /api/device/actions/{id}/complete", srv.auth(srv.handleCompleteDeviceAction))
-	mux.HandleFunc("GET /api/integrations", srv.auth(srv.handleIntegrations))
+	mux.HandleFunc("GET /api/device/actions", srv.appAuth(srv.handleDeviceActions))
+	mux.HandleFunc("POST /api/device/actions/{id}/complete", srv.appAuth(srv.handleCompleteDeviceAction))
+	mux.HandleFunc("GET /api/integrations", srv.appAuth(srv.handleIntegrations))
 	mux.HandleFunc("GET /api/access", srv.auth(srv.handleGetAccess))
 	mux.HandleFunc("PUT /api/access", srv.auth(srv.handlePutAccess))
 	mux.HandleFunc("GET /api/browser", srv.auth(srv.handleBrowserStatus))
@@ -256,6 +262,7 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 	mux.HandleFunc("GET /api/tools", srv.auth(srv.handleListTools))
 	mux.HandleFunc("POST /api/tools/{name}", srv.auth(srv.handleCallTool))
 	mux.HandleFunc("GET /api/tasks/{taskId}/transcript", srv.auth(srv.handleTaskTranscript))
+	srv.registerDeviceRoutes(mux)
 
 	srv.httpSrv = &http.Server{
 		Addr:              addr,
@@ -302,6 +309,9 @@ const (
 	// the tools in browserScopedTools are permitted. See handleCallTool and
 	// handleListTools.
 	scopeBrowserOnly
+	// scopeDevice is a paired phone's own token: only the routes wrapped in
+	// appAuth, and no tool at all.
+	scopeDevice
 )
 
 // browserScopedTools is the entire grant a browser-scoped token carries.
@@ -320,6 +330,9 @@ func scopeAllowsTool(scope toolScope, name string) bool {
 	if scope == scopeFull {
 		return true
 	}
+	if scope == scopeDevice {
+		return false
+	}
 	return browserScopedTools[tools.CanonicalName(name)]
 }
 
@@ -331,6 +344,9 @@ func filterManifestsForScope(scope toolScope, manifests []tools.ToolManifest) []
 		return manifests
 	}
 	out := make([]tools.ToolManifest, 0, len(manifests))
+	if scope == scopeDevice {
+		return out
+	}
 	for _, m := range manifests {
 		if browserScopedTools[tools.CanonicalName(m.Name)] {
 			out = append(out, m)
@@ -377,6 +393,10 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 			next(w, r.WithContext(context.WithValue(r.Context(), scopeCtxKey{}, scopeFull)))
 		case hasBearer && s.browserToken != "" && supplied == s.browserToken:
 			next(w, r.WithContext(context.WithValue(r.Context(), scopeCtxKey{}, scopeBrowserOnly)))
+		case hasBearer && isLiveDevice(s, supplied):
+			// A paired phone's token is genuine but this route is not one of
+			// the app's: 403, not 401, so the app does not think it is unpaired.
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "not available to a paired device"})
 		default:
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 		}
@@ -520,7 +540,11 @@ func (s *Server) handlePushRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "token is required"})
 		return
 	}
-	if err := s.store.RegisterPushToken(req.Token, req.Platform); err != nil {
+	deviceID := ""
+	if d, ok := deviceFromContext(r.Context()); ok {
+		deviceID = d.ID
+	}
+	if err := s.store.RegisterDevicePushToken(req.Token, req.Platform, deviceID); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
@@ -1117,7 +1141,24 @@ func (s *Server) handleDeviceActions(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	actions, err := s.store.ListDeviceActions(status, limit)
+	var (
+		actions []store.StoredDeviceAction
+		err     error
+	)
+	if status == "pending" {
+		// What a phone is about to carry out: first expire what waited too
+		// long, then hand over the rest oldest first, a bounded batch at a
+		// time, so a phone back after weeks does not fire a backlog at once.
+		dc := s.deviceCfg()
+		if n, xerr := s.store.ExpireDeviceActions(time.Now().Add(-dc.actionMaxAge)); xerr != nil {
+			s.log.Warn("expire device actions failed", zap.Error(xerr))
+		} else if n > 0 {
+			s.log.Info("expired stale device actions", zap.Int64("count", n))
+		}
+		actions, err = s.store.PendingDeviceActions(min(limit, dc.actionsPerSync))
+	} else {
+		actions, err = s.store.ListDeviceActions(status, limit)
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
