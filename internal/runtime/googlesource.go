@@ -167,6 +167,8 @@ type googleSources struct {
 
 	calMu, chatMu, mailMu sync.Mutex // one tick of each at a time
 
+	now func() time.Time // the clock; nil is time.Now
+
 	mu         sync.Mutex
 	health     map[string]map[string]sourceHealth // account -> source -> last outcome
 	registered map[string]bool
@@ -177,7 +179,20 @@ type sourceHealth struct {
 	err  error
 	note string
 	at   time.Time
+	// since and fails are the unbroken run of ticks that could not reach
+	// the account: when it began, and how many.
+	since time.Time
+	fails int
 }
+
+// A sign-out Google did not itself declare is told only once it has held
+// this long, over this many ticks: one failed call is far more often the
+// host (a full disk, a power cut, two calls refreshing one token) than the
+// login, and a page for it costs the operator a sign-in they did not need.
+const (
+	signOutConfirm = 30 * time.Minute
+	signOutTicks   = 3
+)
 
 const (
 	googleSeenGroup  = "google-source-seen"
@@ -460,7 +475,22 @@ func (g *googleSources) note(account, source string, err error, note string) {
 	if g.health[account] == nil {
 		g.health[account] = map[string]sourceHealth{}
 	}
-	g.health[account][source] = sourceHealth{err: err, note: note, at: time.Now()}
+	h := sourceHealth{err: err, note: note, at: g.clock()}
+	if isUnreachable(err) {
+		was := g.health[account][source]
+		h.since, h.fails = was.since, was.fails+1
+		if was.fails == 0 {
+			h.since = h.at
+		}
+	}
+	g.health[account][source] = h
+}
+
+func (g *googleSources) clock() time.Time {
+	if g.now != nil {
+		return g.now()
+	}
+	return time.Now()
 }
 
 // outcome records a tick's result, and tells the operator once when an
@@ -470,6 +500,9 @@ func (g *googleSources) outcome(account, source string, err error) {
 	was := g.health[account][source].err
 	g.mu.Unlock()
 	g.note(account, source, err, "")
+	g.mu.Lock()
+	run := g.health[account][source]
+	g.mu.Unlock()
 
 	if !isUnreachable(err) {
 		if was != nil && isUnreachable(was) && err == nil {
@@ -480,15 +513,26 @@ func (g *googleSources) outcome(account, source string, err error) {
 	if was == nil || !isUnreachable(was) {
 		g.log.Warn("google account cannot be reached", zap.String("account", account), zap.String("source", source), zap.Error(err))
 	}
+	now := g.clock()
+	title := fmt.Sprintf("Google account %s is signed out on the KARMAX host: its calendar, chat and mail are not being read", account)
+	var ae *googleacct.AuthError
+	if !errors.As(err, &ae) || !ae.Revoked() {
+		held := now.Sub(run.since)
+		if run.fails < signOutTicks || held < signOutConfirm {
+			return // not yet known to be the login; health says so meanwhile
+		}
+		title = fmt.Sprintf("Google account %s has not been reachable from the KARMAX host for %s (Google has not said it is signed out): its calendar, chat and mail are not being read",
+			account, held.Round(time.Minute))
+	}
 	// Keyed by the day, so a restart during a long outage tells at most once
 	// more, and both sources together tell once.
 	e := sources.Event{
 		Source: source, Account: account, Type: "account.signed_out",
-		Key:     "google|" + account + "|signed_out|" + time.Now().In(g.loc).Format("2006-01-02"),
-		Title:   fmt.Sprintf("Google account %s is signed out on the KARMAX host: its calendar, chat and mail are not being read", account),
+		Key:     "google|" + account + "|signed_out|" + now.In(g.loc).Format("2006-01-02"),
+		Title:   title,
 		Summary: err.Error(),
 		Urgent:  true,
-		At:      time.Now(),
+		At:      now,
 	}
 	if first, serr := g.seen.First(e.Key); serr == nil && first {
 		if perr := g.emit(e); perr != nil {

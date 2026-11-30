@@ -15,6 +15,9 @@ import (
 type Client struct {
 	h   *Host
 	loc *time.Location
+	// RetryPause is how long a login is left alone before the one second
+	// try an auth failure gets, unless Google itself said the grant is gone.
+	RetryPause time.Duration
 
 	mu     sync.Mutex
 	health map[string]Health
@@ -25,7 +28,7 @@ func NewClient(h *Host, loc *time.Location) *Client {
 	if loc == nil {
 		loc = time.UTC
 	}
-	return &Client{h: h, loc: loc, health: map[string]Health{}}
+	return &Client{h: h, loc: loc, RetryPause: 2 * time.Second, health: map[string]Health{}}
 }
 
 // Host is the machine the client reaches Google through.
@@ -83,6 +86,18 @@ func (e *AuthError) Error() string {
 	}
 	fmt.Fprintf(&b, ". To fix, run on the KARMAX host: %s", strings.Join(e.Fixes(), "  — or —  "))
 	return b.String()
+}
+
+// Revoked reports that Google itself refused a login — the grant is expired
+// or revoked, or the login never held a refresh token — as opposed to a call
+// that failed in a way a later one may not.
+func (e *AuthError) Revoked() bool {
+	for _, w := range e.Why {
+		if refused(strings.ToLower(w)) {
+			return true
+		}
+	}
+	return false
 }
 
 // Fixes are the commands that would restore access, best first.
@@ -149,6 +164,18 @@ func (c *Client) with(ctx context.Context, account, service string, op func(Logi
 		}
 		err := op(l)
 		var ce *cliError
+		if errors.As(err, &ce) && ce.auth && !refused(strings.ToLower(ce.detail)) {
+			// One odd answer is not a sign-out: a token being refreshed by
+			// another call, a cache half-written on a full disk, a clock
+			// just set. The same call a moment later says which it was.
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(c.RetryPause):
+			}
+			err = op(l)
+			ce = nil
+		}
 		if errors.As(err, &ce) && ce.auth {
 			ae.Tried, ae.Why = append(ae.Tried, l), append(ae.Why, ce.detail)
 			continue

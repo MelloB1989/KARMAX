@@ -43,6 +43,8 @@ type googleRig struct {
 	answers   map[string]string // command words -> stdout
 	scopes    []string          // what the login was granted
 	failAuth  bool
+	failWith  string // a failure that is not Google refusing the login
+	failTimes int    // how many calls failWith answers; below zero is all
 	published []bus.Event
 	regs      map[string]integration.Integration
 	g         *googleSources
@@ -65,6 +67,10 @@ func newGoogleRig(t *testing.T, getenv func(string) string) *googleRig {
 		}
 		if r.failAuth {
 			return nil, []byte("invalid_grant: Token has been expired or revoked."), 2, fmt.Errorf("exit status 2")
+		}
+		if r.failWith != "" && r.failTimes != 0 {
+			r.failTimes--
+			return nil, []byte(r.failWith), 2, fmt.Errorf("exit status 2")
 		}
 		for words, out := range r.answers {
 			match := true
@@ -155,6 +161,102 @@ func TestASignedOutAccountSurfacesInHealthOnce(t *testing.T) {
 	}
 	if err := in.Health(context.Background(), connectorCreds()); err != nil {
 		t.Errorf("recovered account still unhealthy: %v", err)
+	}
+}
+
+const oddAnswer = `error[api]: Request had invalid authentication credentials. { "error": { "code": 401 } }`
+
+func signOuts(r *googleRig) (n int, title string) {
+	for _, e := range r.published {
+		if e.Payload["type"] == "account.signed_out" {
+			n++
+			title = fmt.Sprint(e.Payload["title"])
+		}
+	}
+	return n, title
+}
+
+// One call Google answered oddly is tried again before anything is made of
+// it: the 11-17 page was a single 401 after a power cut, and the login was
+// fine.
+func TestOneOddAnswerIsTriedAgainNotReported(t *testing.T) {
+	r := newGoogleRig(t, noEnv)
+	r.g.client.RetryPause = 0
+	r.answers["calendar events list"] = `{"items":[],"nextSyncToken":"s1"}`
+	r.failWith, r.failTimes = oddAnswer, 1
+	if err := r.g.tick(context.Background(), "gcal"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.regs["google_account:priya@example.com"].Health(context.Background(), connectorCreds()); err != nil {
+		t.Fatalf("the second try worked, yet the account reads unhealthy: %v", err)
+	}
+	if n, _ := signOuts(r); n != 0 {
+		t.Fatalf("told about a sign-out %d times for one odd answer", n)
+	}
+}
+
+// A failure Google did not call a sign-out pages only once it has held for
+// the confirm window, over several ticks; it then says what is known.
+func TestAnUnconfirmedSignOutWaitsBeforeItPages(t *testing.T) {
+	r := newGoogleRig(t, noEnv)
+	r.g.client.RetryPause = 0
+	now := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+	r.g.now = func() time.Time { return now }
+	r.failWith, r.failTimes = oddAnswer, -1
+
+	for i := 0; i < 5; i++ { // five ticks, ten minutes: many, but not long
+		if err := r.g.tick(context.Background(), "gcal"); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(2 * time.Minute)
+	}
+	if n, _ := signOuts(r); n != 0 {
+		t.Fatalf("paged %d times after ten minutes of failures", n)
+	}
+	if err := r.regs["google_account:priya@example.com"].Health(context.Background(), connectorCreds()); err == nil {
+		t.Fatal("health should already say the account cannot be reached")
+	}
+	now = now.Add(signOutConfirm)
+	for i := 0; i < 2; i++ {
+		if err := r.g.tick(context.Background(), "gcal"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, title := signOuts(r)
+	if n != 1 {
+		t.Fatalf("paged %d times once the failure had held, want once", n)
+	}
+	if !strings.Contains(title, "has not been reachable") || strings.Contains(title, "is signed out on") {
+		t.Fatalf("the page claims more than is known: %q", title)
+	}
+}
+
+// A run of failures broken by one good tick starts again from nothing.
+func TestAGoodTickEndsTheRunOfFailures(t *testing.T) {
+	r := newGoogleRig(t, noEnv)
+	r.g.client.RetryPause = 0
+	now := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+	r.g.now = func() time.Time { return now }
+	r.answers["calendar events list"] = `{"items":[],"nextSyncToken":"s1"}`
+	tick := func() {
+		t.Helper()
+		if err := r.g.tick(context.Background(), "gcal"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.failWith, r.failTimes = oddAnswer, -1
+	tick()
+	tick()
+	now = now.Add(signOutConfirm - time.Minute)
+	r.failTimes = 0
+	tick() // reached
+	now = now.Add(2 * time.Minute)
+	r.failTimes = -1
+	tick()
+	tick()
+	tick()
+	if n, _ := signOuts(r); n != 0 {
+		t.Fatalf("paged %d times: the run should have restarted at the good tick", n)
 	}
 }
 

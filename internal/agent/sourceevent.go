@@ -144,7 +144,7 @@ func relatedMemoryQueries(evt bus.Event) []string {
 		return []string{e.Subject(), e.Title}
 	}
 	switch evt.Kind {
-	case bus.EventCommsMessage, bus.EventUserDefined:
+	case bus.EventCommsMessage, bus.EventUserDefined, chatTurn:
 		content, _ := evt.Payload["content"].(string)
 		content = strings.TrimSpace(content)
 		if len([]rune(content)) < minRelatedQuery {

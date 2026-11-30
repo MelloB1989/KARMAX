@@ -1555,13 +1555,18 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	a.lastEvent = time.Now()
 	a.mu.Unlock()
 
-	evt := bus.Event{Kind: "api.chat", AgentID: a.def.ID, Payload: map[string]any{"content": text}}
+	evt := bus.Event{Kind: chatTurn, AgentID: a.def.ID, Payload: map[string]any{"content": text}}
 
 	// Inject the same dynamic context the event loop uses: active coding
 	// sessions, available comms channels, and retrieved long-term memory.
 	oc, tc, pc, rc := a.buildOrgContext(), a.buildTimeContext(), a.buildProfileContext(), a.buildReviewContext()
 	ac, sc, cc := a.buildRecentActionsContext(), a.buildSessionContext(), a.buildCommsContext()
+	// The same two steps an event turn takes: the retrieval model when the
+	// text warrants one, else a direct search for what the text is about.
 	mc := a.buildProactiveMemoryContext(ctx, evt, text)
+	if mc == "" {
+		mc = a.buildRelatedMemoryContext(evt)
+	}
 	ic := a.buildIdentityContext()
 	opc := a.buildOperatingContext()
 	dynamicCtx := ic + oc + tc + pc + opc + rc + ac + sc + cc + mc
@@ -1742,8 +1747,13 @@ func (a *Agent) buildProactiveMemoryContext(ctx context.Context, evt bus.Event, 
 		results + "\n\n"
 }
 
+// chatTurn is the kind of a turn asked for through Chat — the app, a loop's
+// ask, the operator's own request passed on — as opposed to one an event
+// began.
+const chatTurn bus.EventKind = "api.chat"
+
 func shouldRetrieveMemory(evt bus.Event, userPrompt string) bool {
-	if evt.Kind != bus.EventCommsMessage && evt.Kind != bus.EventUserDefined && evt.Kind != bus.EventWebhookFired {
+	if evt.Kind != bus.EventCommsMessage && evt.Kind != bus.EventUserDefined && evt.Kind != bus.EventWebhookFired && evt.Kind != chatTurn {
 		return false
 	}
 	// An account's event brings its related memory by direct search instead

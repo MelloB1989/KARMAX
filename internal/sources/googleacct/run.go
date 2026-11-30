@@ -111,9 +111,16 @@ func classify(path Path, op string, code int, stdout, stderr []byte, runErr erro
 	return e
 }
 
+// refused reports Google's own word that a login is gone: nothing but
+// signing in again brings it back.
+func refused(low string) bool {
+	return strings.Contains(low, "invalid_grant") || strings.Contains(low, "expired or revoked") ||
+		strings.Contains(low, "no refresh token")
+}
+
 // unanswered reports a network or Google-side failure, as opposed to Google refusing the login.
 func unanswered(low string) bool {
-	if strings.Contains(low, "invalid_grant") || strings.Contains(low, "expired or revoked") {
+	if refused(low) {
 		return false
 	}
 	for _, m := range []string{"connection failure", "connect error", "connection refused", "connection reset",

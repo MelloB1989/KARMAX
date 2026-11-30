@@ -183,6 +183,16 @@ func TestRelatedMemoryComesWithAMessage(t *testing.T) {
 	if got := a.buildRelatedMemoryContext(msg); !strings.Contains(got, "starts on Monday") {
 		t.Errorf("related memory missing for a message:\n%s", got)
 	}
+	// A turn asked for through Chat is about something too: 126 of 126 such
+	// turns once ran with no memory at all.
+	chat := bus.Event{Kind: chatTurn, AgentID: "nexus", Payload: map[string]any{"content": "Contoso pilot"}}
+	if got := a.buildRelatedMemoryContext(chat); !strings.Contains(got, "starts on Monday") {
+		t.Errorf("related memory missing for a chat turn:\n%s", got)
+	}
+	asks := bus.Event{Kind: chatTurn, AgentID: "nexus", Payload: map[string]any{"content": "why did we decide on the Contoso pilot"}}
+	if !shouldRetrieveMemory(asks, "") {
+		t.Error("a chat turn that asks about a decision should reach the retrieval model")
+	}
 	ack := bus.NewEvent(bus.EventCommsMessage, "nexus", map[string]any{"content": "ok thanks", "channel_id": "x"})
 	if got := a.buildRelatedMemoryContext(ack); got != "" {
 		t.Errorf("an acknowledgement searched memory:\n%s", got)
