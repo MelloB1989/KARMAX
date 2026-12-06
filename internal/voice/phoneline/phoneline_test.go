@@ -39,29 +39,39 @@ func newLineAPI(t *testing.T) *lineAPI {
 	return a
 }
 
-// contacts answers name lookups the way the instance's contact store does.
+// contacts answers lookups the way the instance's contact store does: every match, best first.
 func contacts(t *testing.T) *httptest.Server {
+	type m = map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reply := func(code int, v any) {
-			w.WriteHeader(code)
-			_ = json.NewEncoder(w).Encode(v)
-		}
+		matches := func(ms ...m) { _ = json.NewEncoder(w).Encode(m{"matches": ms}) }
 		switch r.URL.Query().Get("ref") {
 		case "Asha":
-			reply(200, map[string]any{"match": map[string]any{"jid": "15550100123@s.whatsapp.net", "name": "Asha Rao"}})
-		case "Ravi":
-			reply(200, map[string]any{"match": map[string]any{"jid": "9999000011112222@lid", "name": "Ravi", "phone": "+15550100456"}})
-		case "Hidden":
-			reply(200, map[string]any{"match": map[string]any{"jid": "9999000011113333@lid", "name": "Hidden"}})
+			matches(m{"jid": "15550100123@s.whatsapp.net", "name": "Asha Rao", "phone": "15550100123", "score": 760})
+		case "Ravi", "99990000111122@lid":
+			// A private id: the number is on the contact's record, and the id sits where a number would.
+			matches(m{"jid": "99990000111122@lid", "name": "Ravi", "phone": "99990000111122", "score": 950,
+				"contact": m{"phone": "+15550100456"}})
+		case "Hidden", "99990000111133@lid":
+			matches(m{"jid": "99990000111133@lid", "name": "Hidden", "phone": "99990000111133", "score": 950})
 		case "Team":
-			reply(200, map[string]any{"match": map[string]any{"jid": "120363000000000001@g.us", "name": "Team", "is_group": true}})
+			matches(m{"jid": "120363000000000001@g.us", "name": "Team", "is_group": true, "score": 950})
 		case "Dev":
-			reply(409, map[string]any{"candidates": []map[string]any{
-				{"jid": "15550100001@s.whatsapp.net", "name": "Dev A", "phone": "+15550100001"},
-				{"jid": "15550100002@s.whatsapp.net", "name": "Dev B", "phone": "+15550100002"},
-			}})
+			matches(
+				m{"jid": "15550100001@s.whatsapp.net", "name": "Dev A", "score": 760},
+				m{"jid": "15550100002@s.whatsapp.net", "name": "Dev B", "score": 760})
+		case "Mina":
+			// An exact name beats one that only contains it.
+			matches(
+				m{"jid": "15550100789@s.whatsapp.net", "name": "Mina", "score": 950},
+				m{"jid": "15550100790@s.whatsapp.net", "name": "Mina's office", "score": 760})
+		case "Chosen":
+			// A store that makes the choice itself.
+			_ = json.NewEncoder(w).Encode(m{"match": m{"jid": "15550100321@s.whatsapp.net", "name": "Chosen One"}})
+		case "Twins":
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(m{"candidates": []m{{"name": "Twin A"}, {"name": "Twin B"}}})
 		default:
-			reply(404, map[string]any{"error": "no match"})
+			matches()
 		}
 	}))
 	t.Cleanup(srv.Close)
@@ -94,6 +104,9 @@ func TestPlaceTurnsWhoIntoANumber(t *testing.T) {
 		{"0015550100123", "+15550100123", "15550100123@s.whatsapp.net", ""},
 		{"Asha", "+15550100123", "15550100123@s.whatsapp.net", "Asha Rao"},
 		{"Ravi", "+15550100456", "15550100456@s.whatsapp.net", "Ravi"},
+		{"99990000111122@lid", "+15550100456", "15550100456@s.whatsapp.net", "Ravi"},
+		{"Mina", "+15550100789", "15550100789@s.whatsapp.net", "Mina"},
+		{"Chosen", "+15550100321", "15550100321@s.whatsapp.net", "Chosen One"},
 	}
 	for _, c := range cases {
 		api := newLineAPI(t)
@@ -134,7 +147,9 @@ func TestANationalNumberTakesTheConfiguredCountryCode(t *testing.T) {
 // Somebody with no number is refused with a reason, and the line is never asked to dial a guess.
 func TestPlaceRefusesWhoHasNoNumber(t *testing.T) {
 	for to, want := range map[string]string{
-		"9999000011112222@lid":    "no telephone number",
+		"99990000111133@lid":      "no telephone number",
+		"99990000111144@lid":      "no telephone number",
+		"Twins":                   "several people",
 		"120363000000000001@g.us": "no telephone number",
 		"Hidden":                  "no telephone number",
 		"Team":                    "group",

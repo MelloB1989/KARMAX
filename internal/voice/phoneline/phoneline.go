@@ -140,7 +140,15 @@ func (l *line) target(ctx context.Context, to string) (target, error) {
 	}
 	if user, server, isChat := strings.Cut(to, "@"); isChat {
 		if "@"+strings.ToLower(server) != phoneChat {
-			return target{}, l.noNumber(to)
+			// An address with no number in it may still belong to a contact that has one.
+			if l.contactsURL == "" || strings.EqualFold(server, "g.us") {
+				return target{}, l.noNumber(to)
+			}
+			t, err := l.lookUp(ctx, to)
+			if err != nil {
+				return target{}, l.noNumber(to)
+			}
+			return t, nil
 		}
 		digits, ok := numberDigits(user)
 		if !ok {
@@ -189,63 +197,93 @@ func (l *line) noNumber(who string) error {
 	return fmt.Errorf("%s has no telephone number here, so the %s line cannot ring them: call through another voice integration, or give a number", who, l.name)
 }
 
-// lookUp finds a name among the instance's contacts.
-func (l *line) lookUp(ctx context.Context, name string) (target, error) {
+// contact is one answer of the contact store to a lookup.
+type contact struct {
+	JID     string `json:"jid"`
+	Name    string `json:"name"`
+	Phone   string `json:"phone"`
+	IsGroup bool   `json:"is_group"`
+	Score   int    `json:"score"`
+	Contact struct {
+		Phone string `json:"phone"`
+	} `json:"contact"`
+}
+
+// number is the telephone number the store holds for the contact.
+func (c contact) number() (string, bool) {
+	user, server, _ := strings.Cut(c.JID, "@")
+	if "@"+strings.ToLower(server) == phoneChat {
+		return numberDigits(user)
+	}
+	// An address that carries no number repeats its own id where a number would be.
+	for _, p := range []string{c.Contact.Phone, c.Phone} {
+		if digits, ok := numberDigits(p); ok && digits != user {
+			return digits, true
+		}
+	}
+	return "", false
+}
+
+// clearWinner is the score from which the store's best answer is taken over a weaker second one.
+const clearWinner = 940
+
+// lookUp finds who is meant among the instance's contacts.
+func (l *line) lookUp(ctx context.Context, who string) (target, error) {
 	if l.contactsURL == "" {
-		return target{}, fmt.Errorf("the %s line dials numbers, and %q is not one: give the number", l.name, name)
+		return target{}, fmt.Errorf("the %s line dials numbers, and %q is not one: give the number", l.name, who)
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet,
-		l.contactsURL+"/resolve?best=1&kind=chat&allow_direct=1&ref="+url.QueryEscape(name), nil)
+		l.contactsURL+"/resolve?best=1&kind=chat&ref="+url.QueryEscape(who), nil)
 	if err != nil {
 		return target{}, err
 	}
 	resp, err := l.client.Do(req)
 	if err != nil {
-		return target{}, fmt.Errorf("could not look up %q to find a number (%v): give the number", name, err)
+		return target{}, fmt.Errorf("could not look up %q to find a number (%v): give the number", who, err)
 	}
 	defer resp.Body.Close()
-	type match struct {
-		JID     string `json:"jid"`
-		Name    string `json:"name"`
-		Phone   string `json:"phone"`
-		IsGroup bool   `json:"is_group"`
-	}
+	// The store answers with its one choice, or with every match, best first.
 	var body struct {
-		Match      match   `json:"match"`
-		Candidates []match `json:"candidates"`
-		Error      string  `json:"error"`
+		Match      contact   `json:"match"`
+		Matches    []contact `json:"matches"`
+		Candidates []contact `json:"candidates"`
 	}
-	_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body)
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusConflict:
-		names := make([]string, 0, len(body.Candidates))
-		for _, c := range body.Candidates {
-			names = append(names, strings.TrimSpace(c.Name+" "+c.Phone))
-		}
-		return target{}, fmt.Errorf("%q could be several people (%s): say which, or give the number", name, strings.Join(names, "; "))
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&body)
+	m, several := body.Match, body.Candidates
+	switch {
+	case resp.StatusCode == http.StatusConflict:
+	case resp.StatusCode != http.StatusOK:
+		return target{}, fmt.Errorf("nobody called %q was found: give the number", who)
+	case m.JID != "":
+	case len(body.Matches) == 0:
+		return target{}, fmt.Errorf("nobody called %q was found: give the number", who)
+	case len(body.Matches) == 1, body.Matches[0].Score >= clearWinner && body.Matches[0].Score > body.Matches[1].Score:
+		m = body.Matches[0]
 	default:
-		return target{}, fmt.Errorf("nobody called %q was found: give the number", name)
+		several = body.Matches
 	}
-	m := body.Match
-	if m.IsGroup {
-		return target{}, fmt.Errorf("%q is a group, and a telephone line rings one person", name)
-	}
-	// The contact's own number when it has one, else the number its chat address carries.
-	digits, ok := numberDigits(m.Phone)
-	if !ok {
-		if user, server, _ := strings.Cut(m.JID, "@"); "@"+strings.ToLower(server) == phoneChat {
-			digits, ok = numberDigits(user)
+	if m.JID == "" {
+		names := make([]string, 0, len(several))
+		for i, c := range several {
+			if i == 6 {
+				break
+			}
+			names = append(names, strings.TrimSpace(c.Name))
 		}
+		return target{}, fmt.Errorf("%q could be several people (%s): say which, or give the number", who, strings.Join(names, "; "))
 	}
+	if m.IsGroup {
+		return target{}, fmt.Errorf("%q is a group, and a telephone line rings one person", who)
+	}
+	digits, ok := m.number()
 	if !ok {
-		return target{}, l.noNumber(name)
+		return target{}, l.noNumber(who)
 	}
-	who := strings.TrimSpace(m.Name)
-	if who == "" {
-		who = name
+	name := strings.TrimSpace(m.Name)
+	if name == "" {
+		name = who
 	}
-	return target{dial: "+" + digits, peer: digits + phoneChat, name: who}, nil
+	return target{dial: "+" + digits, peer: digits + phoneChat, name: name}, nil
 }
