@@ -53,6 +53,12 @@ func contacts(t *testing.T) *httptest.Server {
 				"contact": m{"phone": "+15550100456"}})
 		case "Hidden", "99990000111133@lid":
 			matches(m{"jid": "99990000111133@lid", "name": "Hidden", "phone": "99990000111133", "score": 950})
+		case "Masked":
+			// A private id whose record holds another id, and an address whose "number" is too long to be one.
+			matches(
+				m{"jid": "99990000111177@lid", "name": "Masked", "phone": "99990000111188", "score": 950,
+					"contact": m{"phone": "99990000111188"}},
+				m{"jid": "999900001111999@s.whatsapp.net", "name": "Masked", "score": 940})
 		case "Team":
 			matches(m{"jid": "120363000000000001@g.us", "name": "Team", "is_group": true, "score": 950})
 		case "Dev":
@@ -64,6 +70,17 @@ func contacts(t *testing.T) *httptest.Server {
 			matches(
 				m{"jid": "15550100789@s.whatsapp.net", "name": "Mina", "score": 950},
 				m{"jid": "15550100790@s.whatsapp.net", "name": "Mina's office", "score": 760})
+		case "Lena":
+			// One person twice: a chat under a private id, and a contact with the number.
+			matches(
+				m{"jid": "99990000111155@lid", "name": "Lena", "phone": "99990000111155", "score": 950},
+				m{"jid": "15550100555@s.whatsapp.net", "name": "Lena", "phone": "+15550100555", "score": 940},
+				m{"jid": "15550100556@s.whatsapp.net", "name": "Lena's brother", "score": 740})
+		case "Sam":
+			// Two people of one name.
+			matches(
+				m{"jid": "15550100601@s.whatsapp.net", "name": "Sam", "score": 950},
+				m{"jid": "15550100602@s.whatsapp.net", "name": "Sam", "score": 940})
 		case "Chosen":
 			// A store that makes the choice itself.
 			_ = json.NewEncoder(w).Encode(m{"match": m{"jid": "15550100321@s.whatsapp.net", "name": "Chosen One"}})
@@ -106,6 +123,7 @@ func TestPlaceTurnsWhoIntoANumber(t *testing.T) {
 		{"Ravi", "+15550100456", "15550100456@s.whatsapp.net", "Ravi"},
 		{"99990000111122@lid", "+15550100456", "15550100456@s.whatsapp.net", "Ravi"},
 		{"Mina", "+15550100789", "15550100789@s.whatsapp.net", "Mina"},
+		{"Lena", "+15550100555", "15550100555@s.whatsapp.net", "Lena"},
 		{"Chosen", "+15550100321", "15550100321@s.whatsapp.net", "Chosen One"},
 	}
 	for _, c := range cases {
@@ -147,16 +165,19 @@ func TestANationalNumberTakesTheConfiguredCountryCode(t *testing.T) {
 // Somebody with no number is refused with a reason, and the line is never asked to dial a guess.
 func TestPlaceRefusesWhoHasNoNumber(t *testing.T) {
 	for to, want := range map[string]string{
-		"99990000111133@lid":      "no telephone number",
-		"99990000111144@lid":      "no telephone number",
-		"Twins":                   "several people",
-		"120363000000000001@g.us": "no telephone number",
-		"Hidden":                  "no telephone number",
-		"Team":                    "group",
-		"Dev":                     "several people",
-		"Nobody":                  "was found",
-		"":                        "say who",
-		"112":                     "was found",
+		"99990000111133@lid":             "no telephone number",
+		"99990000111144@lid":             "no telephone number",
+		"Twins":                          "several people",
+		"Masked":                         "no telephone number",
+		"999900001111999@s.whatsapp.net": "no telephone number",
+		"Sam":                            "number ending 0601",
+		"120363000000000001@g.us":        "no telephone number",
+		"Hidden":                         "no telephone number",
+		"Team":                           "group",
+		"Dev":                            "several people",
+		"Nobody":                         "was found",
+		"":                               "say who",
+		"112":                            "was found",
 	} {
 		api := newLineAPI(t)
 		p := newLine(t, api, nil)

@@ -150,7 +150,7 @@ func (l *line) target(ctx context.Context, to string) (target, error) {
 			}
 			return t, nil
 		}
-		digits, ok := numberDigits(user)
+		digits, ok := addressNumber(user)
 		if !ok {
 			return target{}, l.noNumber(to)
 		}
@@ -213,19 +213,77 @@ type contact struct {
 func (c contact) number() (string, bool) {
 	user, server, _ := strings.Cut(c.JID, "@")
 	if "@"+strings.ToLower(server) == phoneChat {
-		return numberDigits(user)
+		return addressNumber(user)
 	}
-	// An address that carries no number repeats its own id where a number would be.
+	// A contact known by a private id has that id, or another, where a number
+	// would be. Only what is written as a number (+ and country code) is one.
 	for _, p := range []string{c.Contact.Phone, c.Phone} {
-		if digits, ok := numberDigits(p); ok && digits != user {
+		p = strings.TrimSpace(p)
+		if digits, ok := addressNumber(p); ok && strings.HasPrefix(p, "+") && digits != user {
 			return digits, true
 		}
 	}
 	return "", false
 }
 
-// clearWinner is the score from which the store's best answer is taken over a weaker second one.
-const clearWinner = 940
+// longestStoredNumber is the most digits a number taken from an address or the
+// contact store may have. Private ids sit in the same fields and run longer
+// than telephone numbers do.
+const longestStoredNumber = 13
+
+// addressNumber is the telephone number in the user part of a chat address.
+func addressNumber(user string) (string, bool) {
+	digits, ok := numberDigits(user)
+	if !ok || len(digits) > longestStoredNumber {
+		return "", false
+	}
+	return digits, true
+}
+
+// exactMatch is the score from which the store counts a match as exact: the
+// whole name or the whole address, not a part of one.
+const exactMatch = 940
+
+// choose is the one contact a list of matches (best first) means, or the
+// several it could be. One person is often in the store twice, as a chat known
+// by a private id and as a contact with a number: exact matches that come to
+// one number between them are that person.
+func choose(matches []contact) (contact, []contact) {
+	var exact []contact
+	for _, c := range matches {
+		if c.Score >= exactMatch {
+			exact = append(exact, c)
+		}
+	}
+	if len(exact) == 0 {
+		// Only partial matches: a single one is taken, as the store itself would.
+		if len(matches) == 1 {
+			return matches[0], nil
+		}
+		return contact{}, matches
+	}
+	var numbered []contact
+	numbers := map[string]bool{}
+	for _, c := range exact {
+		if c.IsGroup {
+			continue
+		}
+		if digits, ok := c.number(); ok {
+			if !numbers[digits] {
+				numbered = append(numbered, c)
+			}
+			numbers[digits] = true
+		}
+	}
+	switch len(numbered) {
+	case 0:
+		// Nobody to ring: the best match says why.
+		return exact[0], nil
+	case 1:
+		return numbered[0], nil
+	}
+	return contact{}, numbered
+}
 
 // lookUp finds who is meant among the instance's contacts.
 func (l *line) lookUp(ctx context.Context, who string) (target, error) {
@@ -259,10 +317,8 @@ func (l *line) lookUp(ctx context.Context, who string) (target, error) {
 	case m.JID != "":
 	case len(body.Matches) == 0:
 		return target{}, fmt.Errorf("nobody called %q was found: give the number", who)
-	case len(body.Matches) == 1, body.Matches[0].Score >= clearWinner && body.Matches[0].Score > body.Matches[1].Score:
-		m = body.Matches[0]
 	default:
-		several = body.Matches
+		m, several = choose(body.Matches)
 	}
 	if m.JID == "" {
 		names := make([]string, 0, len(several))
@@ -270,7 +326,11 @@ func (l *line) lookUp(ctx context.Context, who string) (target, error) {
 			if i == 6 {
 				break
 			}
-			names = append(names, strings.TrimSpace(c.Name))
+			label := strings.TrimSpace(c.Name)
+			if digits, ok := c.number(); ok && len(digits) > 4 {
+				label += " (number ending " + digits[len(digits)-4:] + ")"
+			}
+			names = append(names, label)
 		}
 		return target{}, fmt.Errorf("%q could be several people (%s): say which, or give the number", who, strings.Join(names, "; "))
 	}
