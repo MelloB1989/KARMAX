@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,6 +96,27 @@ func TestToolTextIsNeverSpoken(t *testing.T) {
 	}
 	if got := dropToolText("Thanks for your time. call hangup", names); got != "Thanks for your time." {
 		t.Fatalf("final = %q", got)
+	}
+}
+
+// A sentence the model writes again after a tool call is spoken once.
+func TestASentenceRepeatedInOneTurnIsSpokenOnce(t *testing.T) {
+	var said []string
+	ts := newTurnSpeech(func(s string) bool { said = append(said, s); return true }, false)
+	ts.Write("Thank you, goodbye. ")
+	ts.Flush()
+	ts.Write("Thank you, goodbye. ")
+	ts.Flush()
+	ts.Write("No. No. ")
+	ts.Flush()
+	ts.Write("No. No. ")
+	ts.Flush()
+	got := strings.Join(said, "|")
+	if got != "Thank you, goodbye.|No. No.|No. No." {
+		t.Fatalf("spoke %q", got)
+	}
+	if ts.Spoken() != len(said) {
+		t.Fatalf("counted %d spoken; said %d", ts.Spoken(), len(said))
 	}
 }
 

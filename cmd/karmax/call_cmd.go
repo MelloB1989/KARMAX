@@ -14,16 +14,20 @@ import (
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/runtime"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
+	"github.com/MelloB1989/karmax/internal/voice"
+	// The kinds of voice integration this build can make, beside WhatsApp calling.
+	_ "github.com/MelloB1989/karmax/internal/voice/phoneline"
 	"github.com/spf13/cobra"
 )
 
 func callCmd() *cobra.Command {
-	var to, brief string
+	var to, brief, provider string
 	cmd := &cobra.Command{
 		Use:   "call",
 		Short: "Place a voice call that KARMAX's brain conducts",
 		Example: "  karmax call --to operator --brief 'ask whether the deploy can go out today'\n" +
-			"  karmax call --to 919876543210@s.whatsapp.net --brief '...'",
+			"  karmax call --to 15550100123@s.whatsapp.net --brief '...'\n" +
+			"  karmax call --to operator --provider whatsapp --brief '...'",
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			cfg, err := config.Load(findConfig())
@@ -40,17 +44,44 @@ func callCmd() *cobra.Command {
 			}
 			ctx, cancel := context.WithTimeout(c.Context(), 30*time.Second)
 			defer cancel()
-			if err := placeBrainCall(ctx, hostpaths.WacliAPIURL(), jid, brief, brain); err != nil {
+			pc, err := pickVoiceProvider(runtime.VoiceProviderConfigs(cfg), provider)
+			if err != nil {
 				return err
 			}
-			fmt.Println("calling.")
+			if pc.Kind == runtime.WacliVoiceKind {
+				err = placeBrainCall(ctx, hostpaths.WacliAPIURL(), jid, brief, brain)
+			} else {
+				var p voice.Provider
+				if p, err = voice.Build(pc.Kind, voice.Setup{Name: pc.Name, BrainURL: brain, Settings: pc.Settings}); err == nil {
+					err = p.Place(ctx, jid, voice.CallOptions{Brief: brief})
+				}
+			}
+			if err != nil {
+				return err
+			}
+			fmt.Printf("calling through %s.\n", pc.Name)
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&to, "to", "", "a WhatsApp jid, or \"operator\"")
+	cmd.Flags().StringVar(&to, "to", "", "a chat address, a telephone number, or \"operator\"")
 	cmd.Flags().StringVar(&brief, "brief", "", "what the call is for")
+	cmd.Flags().StringVar(&provider, "provider", "", "which voice integration to call through (default: the first configured)")
 	_ = cmd.MarkFlagRequired("to")
 	return cmd
+}
+
+// pickVoiceProvider is the configured integration of that name, or the first when no name is given.
+func pickVoiceProvider(all []config.VoiceProviderConfig, name string) (config.VoiceProviderConfig, error) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	var names []string
+	for _, pc := range all {
+		n := strings.ToLower(strings.TrimSpace(pc.Name))
+		if name == "" || n == name {
+			return pc, nil
+		}
+		names = append(names, n)
+	}
+	return config.VoiceProviderConfig{}, fmt.Errorf("no voice integration named %q: this instance has %s", name, strings.Join(names, ", "))
 }
 
 // resolveCallTarget turns "operator" into the first operator chat.

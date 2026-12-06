@@ -6,8 +6,9 @@ and crosses into KARMAX with text: what the caller said, and what to say
 back. That boundary is `internal/voice`, and it is the same for every
 integration, so the brain that answers a WhatsApp call answers any other.
 
-Today there is one integration: WhatsApp calling through wacli. This page is
-what the next one (a telephony provider, a hosted voice agent) plugs into.
+There are two kinds of integration: `wacli`, WhatsApp calling, and
+`phoneline`, a telephone line (below). This page is what the next one (a
+telephony provider, a hosted voice agent) plugs into.
 
 ## The conversation standard
 
@@ -99,6 +100,46 @@ instance's brain until the call ends.
    `wacli`. `call.start` takes `provider` to choose; omitted, the default.
 
 Nothing in the conversation loop, the brain or the call tools changes.
+
+## A telephone line (`phoneline`)
+
+A telephone line is held by two processes outside KARMAX. A *line daemon*
+registers with the carrier, places and answers calls, and carries their
+audio. A *voice server* gives each of those calls the conversation a WhatsApp
+call gets (transcription, synthesis, turn-taking) and speaks the standard to
+the brain over the websocket, naming the integration as `provider` on
+`start`. KARMAX's part is one request, to ask the daemon to ring somebody:
+
+```
+POST <api_url>/calls   {"to", "peer", "peer_name", "brief", "language", "voice", "ring_for_seconds"}
+```
+
+```yaml
+voice:
+  providers:
+    - name: phone
+      kind: phoneline
+      settings:
+        api_url: http://127.0.0.1:9093   # the line daemon
+        country_code: "1"                # of numbers written without one
+        # contacts_url: where names are looked up; default the WhatsApp bridge, "" for none
+    - name: whatsapp
+      kind: wacli
+```
+
+A line dials numbers and nothing else, so `to` becomes one: a number is used
+as written, a chat address that carries a number gives it up, and a name is
+looked up among the instance's contacts. Whoever has no number (a group, a
+contact known only by a private id) is refused with the reason, and the line
+is never asked to dial a guess. `peer` is the person's chat address, so the
+brain knows them as the same person by telephone as by chat.
+
+A call the line *placed* reached the number it dialled, so its peer is
+vouched for. A call that came *in* shows only what the caller's network
+claims: the daemon marks it `unverified`, and it is never the operator's.
+
+`karmax call --to operator --brief "…"` rings through the default
+integration, and `--provider` picks another.
 
 ## Who is on the line
 

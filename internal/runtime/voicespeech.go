@@ -144,6 +144,8 @@ type turnSpeech struct {
 	say     func(string) bool
 	spoken  int
 	stopped bool
+	// last is the sentence handed over before this one.
+	last string
 }
 
 func newTurnSpeech(say func(string) bool, tags bool) *turnSpeech {
@@ -195,6 +197,11 @@ func (t *turnSpeech) emit(sentences []string) {
 		if !hasSpeech(s) {
 			continue
 		}
+		// A model that calls a tool mid-turn often writes its sentence again after the result.
+		if s == t.last && len(strings.Fields(s)) >= 3 {
+			continue
+		}
+		t.last = s
 		if !t.say(s) {
 			t.stopped = true
 			return
