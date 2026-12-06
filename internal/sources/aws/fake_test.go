@@ -238,7 +238,10 @@ func newHarness(t *testing.T, cfg Config, apis map[string]*fakeAPI) *harness {
 		Config: cfg.withDefaults(),
 		Dial: func(_ context.Context, p Profile, region string) (API, error) {
 			h.dialed = append(h.dialed, p.Name+"@"+region)
-			a, ok := h.apis[p.Name]
+			a, ok := h.apis[p.Name+"@"+region] // a region of its own, when a test needs one
+			if !ok {
+				a, ok = h.apis[p.Name]
+			}
 			if !ok {
 				return nil, &AuthError{Err: errors.New("no fake for " + p.Name)}
 			}

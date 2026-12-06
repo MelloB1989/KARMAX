@@ -30,6 +30,7 @@ type SecurityReport struct {
 	Published int
 	Truncated int // CloudTrail windows with more writes than were read
 	Fixes     []string
+	Failed    []string // reads that failed while others worked
 }
 
 // PollSecurity reads each account and region's GuardDuty, Security Hub and IAM
@@ -51,14 +52,15 @@ func (s *Source) PollSecurity(ctx context.Context) (SecurityReport, error) {
 	rep.Fixes = fixes(health)
 	now := s.now().UTC()
 	trailDone := map[string]bool{} // account/region already read for CloudTrail this poll
-	var failed []string
+	readersFailed := 0
 	for _, r := range readers {
 		rep.Readers++
 		pub, cut, err := s.securityOf(ctx, r, now)
 		rep.Published += pub
 		rep.Truncated += cut
 		if err != nil {
-			failed = append(failed, r.label+": "+clip(err.Error(), 160))
+			readersFailed++
+			rep.Failed = append(rep.Failed, r.label+": "+clip(err.Error(), 160))
 		}
 		trailDone[r.account+"/"+r.region] = true
 		for _, region := range s.cfg.TrailRegions {
@@ -68,20 +70,21 @@ func (s *Source) PollSecurity(ctx context.Context) (SecurityReport, error) {
 			trailDone[r.account+"/"+region] = true
 			api, err := s.apiFor(ctx, r.profile, region)
 			if err != nil {
-				failed = append(failed, r.account+"/"+region+": "+clip(err.Error(), 160))
+				rep.Failed = append(rep.Failed, r.account+"/"+region+": "+clip(err.Error(), 160))
 				continue
 			}
 			g := reader{profile: r.profile, account: r.account, region: region, label: s.label(r.account, region), api: api}
 			pub, cut, err := s.trailOf(ctx, g, now)
 			rep.Published += pub
 			rep.Truncated += cut
-			if err != nil {
-				failed = append(failed, g.label+": "+clip(err.Error(), 160))
+			if err != nil && !isDenied(err) { // a region the role may not read is skipped, like a product
+				rep.Failed = append(rep.Failed, g.label+": "+clip(err.Error(), 160))
 			}
 		}
 	}
-	if len(failed) > 0 && len(failed) >= rep.Readers {
-		return rep, fmt.Errorf("security watch: %s", strings.Join(failed, "; "))
+	// Only a poll in which no account could be read fails; the rest is reported.
+	if readersFailed > 0 && readersFailed >= rep.Readers {
+		return rep, fmt.Errorf("security watch: %s", strings.Join(rep.Failed, "; "))
 	}
 	return rep, nil
 }

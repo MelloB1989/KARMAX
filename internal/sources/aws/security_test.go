@@ -166,6 +166,34 @@ func TestTrailIsReadInWindowsFromTheCursorAndTheGlobalRegion(t *testing.T) {
 	}
 }
 
+// The global trail region is an extra read: a role that may not read it, or a
+// region that fails, does not fail the account's own region.
+func TestAFailingGlobalTrailRegionDoesNotFailThePoll(t *testing.T) {
+	for name, regionErr := range map[string]error{
+		"denied":    &DeniedError{Err: errors.New("AccessDeniedException")},
+		"throttled": errors.New("ThrottlingException: Rate exceeded"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			acct := &fakeAPI{account: "444455556666"}
+			global := &fakeAPI{account: "444455556666", trailErr: regionErr}
+			h := newHarness(t, securityConfig("staging"), map[string]*fakeAPI{"staging": acct, "staging@us-east-1": global})
+			acct.trail = []TrailEvent{{ID: "e1", At: h.now.Add(-2 * time.Hour), Name: "PutRolePolicy", Service: "iam.amazonaws.com",
+				PrincipalType: "AssumedRole", Principal: "AdminSSO", Session: "alex"}}
+			rep, err := h.src.PollSecurity(context.Background())
+			if err != nil {
+				t.Fatalf("poll failed: %v", err)
+			}
+			if evs := ofType(h.take(), "security.trail"); len(evs) != 1 {
+				t.Fatalf("told %d trail groups; want the ap-south-1 one", len(evs))
+			}
+			denied := name == "denied"
+			if got := len(rep.Failed); (got == 0) != denied {
+				t.Errorf("failed = %v; a denied region is skipped quietly, any other failure is reported", rep.Failed)
+			}
+		})
+	}
+}
+
 // Request fields keep names, types and ranges; environment, user data,
 // policies and container definitions never reach an event.
 func TestTrailKeepsOnlySafeRequestFields(t *testing.T) {

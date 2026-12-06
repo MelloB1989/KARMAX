@@ -83,6 +83,9 @@ func registerAWSSource(getenv func(string) string, home string, s *store.Store, 
 				k.Logf("aws-security: %d account/regions, %d events published, %d CloudTrail windows cut short",
 					rep.Readers, rep.Published, rep.Truncated)
 			}
+			if err == nil && len(rep.Failed) > 0 {
+				k.Logf("aws-security: some reads failed and were skipped: %s", strings.Join(rep.Failed, "; "))
+			}
 			return err
 		},
 	})
