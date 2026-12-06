@@ -18,8 +18,8 @@ const (
 	trailWindow = time.Hour
 	trailLimit  = 1000
 	// trailSettle is how far behind now a read stops: CloudTrail delivers an
-	// event within minutes of the call, so the newest minutes are read next time.
-	trailSettle = 5 * time.Minute
+	// event up to about 15 minutes after the call, so the newest minutes are read next time.
+	trailSettle = 15 * time.Minute
 	// securityHubLimit bounds one poll's Security Hub read; the rest come next poll.
 	securityHubLimit = 200
 )
