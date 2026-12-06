@@ -2,6 +2,8 @@ package builtin
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -45,5 +47,61 @@ func TestACallCarriesItsPurpose(t *testing.T) {
 	}
 	if !strings.Contains(string(tool.Manifest().Parameters), `"required": ["to", "purpose"]`) {
 		t.Error("the tool does not require a purpose")
+	}
+}
+
+// namedVoice is an integration that refuses whoever it cannot reach.
+type namedVoice struct {
+	name   string
+	refuse error
+	rang   int
+}
+
+func (n *namedVoice) Name() string { return n.name }
+func (n *namedVoice) Place(context.Context, string, voice.CallOptions) error {
+	if n.refuse != nil {
+		return n.refuse
+	}
+	n.rang++
+	return nil
+}
+
+// With more than one way to call, the model is told the names, and a call one
+// integration cannot carry says which others could.
+func TestACallNamesTheOtherIntegrations(t *testing.T) {
+	line := &namedVoice{name: "phone", refuse: errors.New("no telephone number here")}
+	chat := &namedVoice{name: "whatsapp"}
+	reg := voice.NewRegistry()
+	reg.Register(line)
+	reg.Register(chat)
+	tool := &VoiceCallTool{Voice: reg}
+
+	var params struct {
+		Properties map[string]struct {
+			Description string `json:"description"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(tool.Manifest().Parameters, &params); err != nil {
+		t.Fatalf("the parameters are not JSON: %v", err)
+	}
+	if got := params.Properties["provider"].Description; !strings.Contains(got, "phone (the default) or whatsapp") {
+		t.Errorf("provider is described as %q", got)
+	}
+
+	res, _ := tool.Execute(context.Background(), map[string]any{"to": "Asha", "purpose": "Say hello."})
+	if !res.IsError || !strings.Contains(res.Error, "no telephone number here") || !strings.Contains(res.Error, "can also call through: whatsapp") {
+		t.Errorf("refusal = %+v", res)
+	}
+	res, _ = tool.Execute(context.Background(), map[string]any{"to": "Asha", "purpose": "Say hello.", "provider": "whatsapp"})
+	if res.IsError || chat.rang != 1 {
+		t.Errorf("the other integration did not ring: %+v", res)
+	}
+
+	// One integration: nothing to choose between, nothing to add.
+	solo := voice.NewRegistry()
+	solo.Register(line)
+	res, _ = (&VoiceCallTool{Voice: solo}).Execute(context.Background(), map[string]any{"to": "Asha", "purpose": "Say hello."})
+	if strings.Contains(res.Error, "can also call") {
+		t.Errorf("a lone integration offered others: %q", res.Error)
 	}
 }
