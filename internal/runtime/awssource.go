@@ -15,9 +15,11 @@ import (
 )
 
 // registerAWSSource turns on the AWS event source: every usable profile in
-// ~/.aws/config has its CloudWatch alarms and spend read, and what happened
-// reaches agentID as a webhook.fired event the router, reflex screening and
-// memory already handle. The agent gets aws.read to look deeper.
+// ~/.aws/config has its CloudWatch alarms and spend read (and, opted in, its
+// security findings and CloudTrail writes), and what happened reaches agentID
+// as a webhook.fired event the router, reflex screening and memory already
+// handle; with no agent, loops listening on webhook.fired get it. aws.read is
+// there to look deeper.
 //
 // Off with KARMAX_SOURCE_AWS=off; the other settings are in
 // awssource.ConfigFromEnv. Health is written per profile ("aws:<profile>")
@@ -65,6 +67,21 @@ func registerAWSSource(getenv func(string) string, home string, s *store.Store, 
 			if rep.BilledCalls > 0 || rep.Published > 0 || err != nil {
 				k.Logf("aws-cost: %d accounts, %d billed Cost Explorer calls, %d events published",
 					rep.Readers, rep.BilledCalls, rep.Published)
+			}
+			return err
+		},
+	})
+	loopkit.Register(loopkit.Loop{
+		Name: "aws-security",
+		Description: "With KARMAX_AWS_SECURITY=on, reads each AWS account's GuardDuty, Security Hub and IAM Access Analyzer findings and its CloudTrail write events, " +
+			"and tells KARMAX what is new: findings once per severity, writes grouped by who, what and outcome. Read-only; request fields are cut to names and types.",
+		Schedule: loopkit.Every("5m"),
+		Run: func(ctx context.Context, k loopkit.Kit) error {
+			rep, err := src.PollSecurity(ctx)
+			health.record(src.Health(), nil, false)
+			if rep.Published > 0 || rep.Truncated > 0 || err != nil {
+				k.Logf("aws-security: %d account/regions, %d events published, %d CloudTrail windows cut short",
+					rep.Readers, rep.Published, rep.Truncated)
 			}
 			return err
 		},

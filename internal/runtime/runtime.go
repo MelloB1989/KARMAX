@@ -957,6 +957,10 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 				return nil
 			},
 		})
+	} else {
+		// No agents: the AWS source still runs, for loops that listen on webhook.fired.
+		home, _ := os.UserHomeDir()
+		registerAWSSource(os.Getenv, home, s, b, "", toolReg, log)
 	}
 
 	agentReg := agent.NewRegistry(b, s, log)

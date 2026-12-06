@@ -129,3 +129,34 @@ func sortedCounts(m map[string]int) []string {
 	sort.Strings(out)
 	return out
 }
+
+// TestLiveSecurity runs one security poll against the real accounts and
+// prints how many of each kind it would tell, with their titles. Read-only.
+//
+//	KARMAX_LIVE_AWS_SECURITY=1 KARMAX_AWS_PROFILES=<profile> KARMAX_AWS_SECURITY_LOOKBACK=6h go test ./internal/sources/aws -run TestLiveSecurity -v
+func TestLiveSecurity(t *testing.T) {
+	if os.Getenv("KARMAX_LIVE_AWS_SECURITY") != "1" {
+		t.Skip("set KARMAX_LIVE_AWS_SECURITY=1 to read the real AWS accounts' findings and CloudTrail")
+	}
+	home, _ := os.UserHomeDir()
+	cfg, _ := ConfigFromEnv(os.Getenv, home)
+	cfg.Security = true
+	kv := map[string]string{}
+	var published []sources.Event
+	src := New(Options{
+		Config: cfg, Dial: SDKDialer(cfg),
+		KV: KV{
+			Get: func(g, k string) (string, bool, error) { v, ok := kv[g+"/"+k]; return v, ok, nil },
+			Set: func(g, k, v string, _ time.Duration) error { kv[g+"/"+k] = v; return nil },
+		},
+		Publish: func(e sources.Event) error { published = append(published, e); return nil },
+	})
+	rep, err := src.PollSecurity(context.Background())
+	t.Logf("readers=%d published=%d truncated=%d err=%v", rep.Readers, rep.Published, rep.Truncated, err)
+	byType := map[string]int{}
+	for _, e := range published {
+		byType[e.Type]++
+		t.Logf("%s urgent=%v %s", e.Type, e.Urgent, e.Title)
+	}
+	t.Logf("by type: %v", byType)
+}
