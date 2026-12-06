@@ -194,7 +194,9 @@ func (s *Source) publishHistory(r reader, hist []Transition, byName map[string]*
 		}
 		t := Transition{Alarm: a.Name, Composite: a.Composite, At: a.UpdatedAt, To: "ALARM", Reason: a.Reason}
 		recent := now.Sub(a.UpdatedAt) <= s.cfg.AlarmLookback
-		ok, err := s.emit(asBacklog(s.alarmEvent(r, t, a, recent), firstSight))
+		ev := s.alarmEvent(r, t, a, recent)
+		ev.At = now // told now; stamped with an old state change, every consumer would drop it as stale
+		ok, err := s.emit(asBacklog(ev, firstSight))
 		if err != nil {
 			return n, err
 		}
