@@ -1780,6 +1780,14 @@ func memoryLine(s string) string {
 // BrainURL is the voice brain's WebSocket URL for CLI callers, empty when voice is off.
 func BrainURL(cfg *config.KarmaxConfig) string { return brainURL(cfg) }
 
+// WacliVoiceKind is the kind of the WhatsApp calling integration.
+const WacliVoiceKind = wacliKind
+
+// VoiceProviderConfigs are the voice integrations the config asks for, the default first.
+func VoiceProviderConfigs(cfg *config.KarmaxConfig) []config.VoiceProviderConfig {
+	return voiceProviders(cfg)
+}
+
 // handoffTools start work that outlives the turn; a reply after one of them is not an empty promise.
 var handoffTools = map[string]bool{"orchestrator.send": true, "task.create": true}
 
