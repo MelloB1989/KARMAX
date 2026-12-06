@@ -114,6 +114,12 @@ func conversationOf(t loopkit.Trigger) string {
 			return key + ":" + id
 		}
 	}
+	// A source event names what it is about: the same key is the same thing
+	// told again, and different keys (two findings, two PRs) are not one thread.
+	if key, _ := t.Payload["key"].(string); key != "" {
+		src, _ := t.Payload["source"].(string)
+		return "key:" + src + ":" + key
+	}
 	return "kind:" + t.Kind
 }
 
