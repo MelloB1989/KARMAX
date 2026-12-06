@@ -29,10 +29,11 @@ import (
 // follow-up pass, which is what the lease was protecting against in the first
 // place, while two messages in different chats both survive.
 
-// maxPendingPerLoop bounds the queue. A loop far enough behind that this many
-// distinct conversations are waiting has a problem no queue fixes, and an
-// unbounded map here would be a way to run the daemon out of memory.
-const maxPendingPerLoop = 256
+// maxPendingPerLoop bounds the queue. A source's first read can tell a few
+// hundred distinct things at once, so the bound sits well above that; a loop
+// further behind has a problem no queue fixes, and an unbounded map here would
+// be a way to run the daemon out of memory.
+const maxPendingPerLoop = 1024
 
 // pendingTriggers holds what arrived during a run.
 type pendingTriggers struct {
