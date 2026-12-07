@@ -45,7 +45,7 @@ func TestAListenAccountIsReadByALoopOfItsOwn(t *testing.T) {
 	d := chatMemoryDeps{Store: testStore(t), Getenv: getenv, Home: t.TempDir(), Log: zap.NewNop(),
 		Covered: &sources.MemorySync{}, Register: func(l loopkit.Loop) { loops = append(loops, l.Name) }}
 
-	if n := startListenAccounts(d, &listChats{}, "http://127.0.0.1:1", nil); n != 1 || len(loops) != 1 || loops[0] != "wa-memory-personal" {
+	if n, _ := startListenAccounts(d, &listChats{}, "http://127.0.0.1:1", nil, listenHooks{}); n != 1 || len(loops) != 1 || loops[0] != "wa-memory-personal" {
 		t.Fatalf("started %d, loops %v; want wa-memory-personal", n, loops)
 	}
 	m := listenAccount{Name: "personal"}.memory()
@@ -56,7 +56,7 @@ func TestAListenAccountIsReadByALoopOfItsOwn(t *testing.T) {
 
 	env["KARMAX_WA_MEMORY_PERSONAL"] = "off"
 	loops = nil
-	if n := startListenAccounts(d, &listChats{}, "http://127.0.0.1:1", nil); n != 0 || len(loops) != 0 {
+	if n, _ := startListenAccounts(d, &listChats{}, "http://127.0.0.1:1", nil, listenHooks{}); n != 0 || len(loops) != 0 {
 		t.Errorf("switched off, yet started %d (%v)", n, loops)
 	}
 }
@@ -97,6 +97,24 @@ func TestAListenAccountLeavesOutWhatTheSpokenAccountReads(t *testing.T) {
 	}
 	if fmt.Sprint(names) != "[Only this account Avery]" {
 		t.Fatalf("read %v; want only the conversations the spoken account is not in", names)
+	}
+}
+
+// A group both accounts are in is read through the spoken account only while
+// that account still receives it.
+func TestASharedGroupTheSpokenAccountHasStoppedReceivingIsReadHere(t *testing.T) {
+	today := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	own := &listChats{chats: []chatmemory.Chat{
+		{ID: "120363000000000001@g.us", Name: "Both receive it", IsGroup: true, LastMessageAt: today},
+		{ID: "120363000000000002@g.us", Name: "The spoken account left", IsGroup: true, LastMessageAt: today},
+	}}
+	spoken := &listChats{chats: []chatmemory.Chat{
+		{ID: "120363000000000001@g.us", IsGroup: true, LastMessageAt: today.Add(-time.Minute)},
+		{ID: "120363000000000002@g.us", IsGroup: true, LastMessageAt: today.Add(-90 * 24 * time.Hour)},
+	}}
+	got, err := listenOver(own, spoken).Chats(context.Background())
+	if err != nil || len(got) != 1 || got[0].Name != "The spoken account left" {
+		t.Fatalf("read %v, err %v; want only the group the spoken account no longer receives", got, err)
 	}
 }
 

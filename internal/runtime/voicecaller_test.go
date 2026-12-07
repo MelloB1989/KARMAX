@@ -13,12 +13,18 @@ import (
 type fakeBook struct {
 	contact bookContact
 	found   bool
-	recent  []bookMessage
-	asked   string
+	// contacts, when set, are the numbers the book holds.
+	contacts map[string]bookContact
+	recent   []bookMessage
+	asked    string
 }
 
 func (f *fakeBook) Contact(_ context.Context, digits string) (bookContact, bool) {
 	f.asked = digits
+	if f.contacts != nil {
+		c, ok := f.contacts[digits]
+		return c, ok
+	}
 	return f.contact, f.found
 }
 
@@ -180,5 +186,39 @@ func TestTheOrchestratorIsToldWhoTheNumberIs(t *testing.T) {
 	b := &voiceBrain{peer: "15550100123@s.whatsapp.net", caller: newCallerCard("", "Asha Rao", true)}
 	if got := b.handoff("when is the delivery"); !strings.Contains(got, "Asha Rao, going by the number, (15550100123@s.whatsapp.net)") || !strings.Contains(got, "NOT the operator") {
 		t.Errorf("handoff:\n%s", got)
+	}
+}
+
+// A number is looked up in every account's book: the name the operator saved it under on their own
+// account is found although the account KARMAX speaks through has never heard of it.
+func TestACallerIsLookedUpInEveryAccountsBook(t *testing.T) {
+	spoken := &fakeBook{contacts: map[string]bookContact{
+		"15550100001": {Chosen: "ash", Chat: "15550100001@s.whatsapp.net", Notes: []string{"asked about the invoice"}},
+	}, recent: []bookMessage{{Text: "from the spoken account"}}}
+	own := &fakeBook{contacts: map[string]bookContact{
+		"15550100001": {Saved: "Asha Rao", Chat: "99900000000001@lid", Notes: []string{"a college friend"}},
+		"15550100002": {Saved: "Dev Mehta", Chat: "99900000000002@lid"},
+	}, recent: []bookMessage{{Text: "from the operator's own account"}}}
+	books := callerBooks{spoken, own}
+
+	both, ok := books.Contact(context.Background(), "15550100001")
+	if !ok || both.Saved != "Asha Rao" || both.Chosen != "ash" || len(both.Notes) != 2 {
+		t.Fatalf("a number both books hold: %+v, found %v; want both books' names and notes", both, ok)
+	}
+	if both.Chat != "15550100001@s.whatsapp.net" || both.in != callerBook(spoken) {
+		t.Fatalf("its conversation is %q; want the spoken account's, which comes first", both.Chat)
+	}
+	only, ok := books.Contact(context.Background(), "15550100002")
+	if !ok || only.Saved != "Dev Mehta" || only.in != callerBook(own) {
+		t.Fatalf("a number only the operator's own account holds: %+v, found %v", only, ok)
+	}
+	if _, ok := books.Contact(context.Background(), "15550100003"); ok {
+		t.Fatal("a number no book holds was found")
+	}
+
+	card := newCallerCard("", "", false)
+	card.fill("15550100002", books, nil)
+	if card.Name() != "Dev Mehta" || len(card.recent) != 1 || card.recent[0].Text != "from the operator's own account" {
+		t.Fatalf("card: name %q, recent %v; want the saved name and that account's messages", card.Name(), card.recent)
 	}
 }

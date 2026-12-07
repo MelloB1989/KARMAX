@@ -103,7 +103,11 @@ func (rt *KarmaxRuntime) callerBook() callerBook {
 	if rt.callerBookFor != nil {
 		return rt.callerBookFor()
 	}
-	return newWacliBook(hostpaths.WacliAPIURL())
+	books := callerBooks{newWacliBook(hostpaths.WacliAPIURL())}
+	for _, a := range listenAccounts(os.Getenv, rt.log) {
+		books = append(books, newWacliBook(a.API))
+	}
+	return books
 }
 
 // desk is the operator's open sessions on this machine, nil where there is no fleet.

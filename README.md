@@ -149,9 +149,13 @@ Each is linked to a wacli daemon of its own (its own `WACLI_HOME` and port, star
 `KARMAX_WA_LISTEN=name=url[,name=url]`, for example `personal=http://127.0.0.1:8766`.
 Such an account gets a memory loop of its own, `wa-memory-<name>`, with the same settings
 under its own name (`KARMAX_WA_MEMORY_PERSONAL_SINCE`, `~/.karmax/wa-memory-personal-deny.txt`),
-and nothing else: no channel, webhook or tool points at it, so a message there never starts a
-turn and nothing can be sent from it. A group both accounts are in, and the chat between the
-two, are left to the main account's loop. An account whose daemon is not running is skipped
+and nothing else: no channel or tool points at it, so a message there never starts a
+turn and nothing can be sent from it. KARMAX asks the daemon for one webhook, `/listen/<name>`,
+which says that a message arrived and not what it says; a signed post there makes the loop
+read once the account has been quiet for two minutes (ten at most) instead of waiting for its
+next tick, and does nothing else. A group both accounts receive, and the chat between the
+two, are left to the main account's loop. A caller's number is looked up in these accounts'
+contacts as well as the main one's. An account whose daemon is not running is skipped
 quietly, and a newly linked one is read only once its history has stopped arriving for a
 quarter of an hour, since a chat's cursor never goes back for older messages. A tick stops starting batches four minutes before its deadline, so a long backfill
 ends each run with work left over rather than failing inside a model call.
