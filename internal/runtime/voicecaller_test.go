@@ -28,7 +28,7 @@ type fakeCallerMemory struct{ asked string }
 
 func (f *fakeCallerMemory) linesWithin(text string, _ int, _ time.Duration) []string {
 	f.asked = text
-	return []string{"Asha runs the bakery on Mill Road."}
+	return []string{"The office lease ends in June.", "Asha runs the bakery on Mill Road.", "Call the bakery on 555 010-0123 before nine."}
 }
 
 func TestOnlyATelephoneNumberIsLookedUp(t *testing.T) {
@@ -63,6 +63,9 @@ func TestACallerIsKnownByTheirNumber(t *testing.T) {
 	if c.Name() != "Asha Bakery" {
 		t.Errorf("name %q", c.Name())
 	}
+	if strings.Contains(got, "office lease") {
+		t.Errorf("a memory that does not name the caller was put on their card:\n%s", got)
+	}
 }
 
 func TestTheOperatorsSavedNameComesBeforeTheServices(t *testing.T) {
@@ -94,8 +97,19 @@ func TestAnUnknownNumberSaysNothing(t *testing.T) {
 		t.Errorf("a card about nobody:\n%s", got)
 	}
 	c.fill("15550100199", &fakeBook{}, mem)
-	if mem.asked != "15550100199" {
-		t.Errorf("without a name memory is asked for the number, got %q", mem.asked)
+	if mem.asked != "5550100199" {
+		t.Errorf("without a name memory is asked for the number as it is dialled at home, got %q", mem.asked)
+	}
+	if got := c.brief(); strings.Contains(got, "by that name") || strings.Contains(got, "bakery") {
+		t.Errorf("a number nobody wrote down, and no name to find anything by:\n%s", got)
+	}
+	c = newCallerCard("", "", false)
+	c.fill("15550100123", &fakeBook{}, mem)
+	if got := c.brief(); !strings.Contains(got, "where this number is written down") || !strings.Contains(got, "before nine") || strings.Contains(got, "Mill Road") {
+		t.Errorf("only the memory that holds the number is about it:\n%s", got)
+	}
+	if c := newCallerCard("+1 555 010 0123", "Asha Rao", false); c.Name() != "Asha Rao" {
+		t.Errorf("a number sent in the name's place was taken for a name: %q", c.Name())
 	}
 	if got := (*callerCard)(nil).brief(); got != "" || (*callerCard)(nil).Name() != "" {
 		t.Error("the operator's own call has no card and must say nothing")

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/MelloB1989/karmax/internal/store"
 )
@@ -47,11 +48,14 @@ type callerMemory interface {
 }
 
 const (
-	// callerLookBudget bounds everything looked up about a caller after the call has started.
-	callerLookBudget = 3 * time.Second
-	callerMemoryMax  = 6
-	callerRecentMax  = 6
-	callerLineChars  = 220
+	// callerLookBudget bounds what is asked of the messaging service about a caller, and
+	// callerMemoryBudget the memory search: nothing waits on either, they only have to land
+	// while there is still a call to use them in.
+	callerLookBudget   = 3 * time.Second
+	callerMemoryBudget = 10 * time.Second
+	callerMemoryMax    = 6
+	callerRecentMax    = 6
+	callerLineChars    = 220
 )
 
 // callerDigits is a call's other end as a telephone number, "" for a group or an id that is not one.
@@ -99,7 +103,8 @@ func savedCallerName(s *store.Store, digits string) string {
 func newCallerCard(lineName, savedName string, unverified bool) *callerCard {
 	c := &callerCard{unverified: unverified}
 	switch {
-	case strings.TrimSpace(lineName) != "":
+	// A line that has no name for its caller may send the number in the name's place.
+	case strings.IndexFunc(lineName, unicode.IsLetter) >= 0:
 		c.name, c.from = strings.TrimSpace(lineName), nameFromLine
 	case savedName != "":
 		c.name, c.from = savedName, nameFromSaved
@@ -121,13 +126,14 @@ func (c *callerCard) Name() string {
 func (c *callerCard) fill(digits string, book callerBook, mem callerMemory) {
 	ctx, cancel := context.WithTimeout(context.Background(), callerLookBudget)
 	defer cancel()
-	deadline, _ := ctx.Deadline()
 	var wg sync.WaitGroup
 	remember := func(query string) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			lines := mem.linesWithin(query, callerMemoryMax, time.Until(deadline))
+			// Memory answers with what is nearest, which for a name it does not hold is something
+			// else entirely: only a line that names the caller, or their number, is about them.
+			lines := linesNaming(mem.linesWithin(query, 2*callerMemoryMax, callerMemoryBudget), query, callerMemoryMax)
 			c.mu.Lock()
 			c.memory = lines
 			c.mu.Unlock()
@@ -163,8 +169,11 @@ func (c *callerCard) fill(digits string, book callerBook, mem callerMemory) {
 		}
 	}
 	if mem != nil && known == "" {
-		// A bare number finds only a note of the number itself.
+		// A bare number finds only a note of the number itself, however it was written down.
 		query := digits
+		if len(query) > 10 {
+			query = query[len(query)-10:]
+		}
 		if name := c.Name(); name != "" {
 			query = name
 		}
@@ -215,8 +224,12 @@ func (c *callerCard) brief() string {
 		p.WriteString("Kept on them:\n- " + strings.Join(c.notes, "\n- ") + "\n")
 	}
 	if len(c.memory) > 0 {
-		p.WriteString("From memory, found by that name, so it may be about them or about someone else of the name:\n- " +
-			strings.Join(c.memory, "\n- ") + "\n")
+		if c.name != "" {
+			p.WriteString("From memory, found by that name, so it may be about them or about someone else of the name:\n- ")
+		} else {
+			p.WriteString("From memory, where this number is written down:\n- ")
+		}
+		p.WriteString(strings.Join(c.memory, "\n- ") + "\n")
 	}
 	if len(c.recent) > 0 {
 		p.WriteString("The last messages between this number and the operator, oldest first:\n")
@@ -232,6 +245,39 @@ func (c *callerCard) brief() string {
 		"where things stand. Never recite it, never say it was looked up, and say nothing from it that the caller " +
 		"would not already know.\n")
 	return p.String()
+}
+
+// linesNaming keeps the lines that hold a word of the name they were searched by (or the number), up to max.
+func linesNaming(lines []string, by string, max int) []string {
+	var words []string
+	for _, w := range strings.FieldsFunc(strings.ToLower(by), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+		if len([]rune(w)) >= 3 {
+			words = append(words, w)
+		}
+	}
+	var kept []string
+	for _, line := range lines {
+		lower := strings.ToLower(line)
+		if strings.Trim(by, "0123456789") == "" {
+			// A number is written with spaces, dashes and a country code as often as without.
+			lower = strings.Map(func(r rune) rune {
+				if r == ' ' || r == '-' || r == '(' || r == ')' {
+					return -1
+				}
+				return r
+			}, lower)
+		}
+		for _, w := range words {
+			if strings.Contains(lower, w) {
+				kept = append(kept, line)
+				break
+			}
+		}
+		if len(kept) >= max {
+			break
+		}
+	}
+	return kept
 }
 
 // oneLine is text as a single bounded line.
