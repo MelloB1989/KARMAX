@@ -75,6 +75,11 @@ const voiceTagPrompt = `
 
 The voice can perform audio tags written in square brackets right before the words they colour, such as [laughs], [excited], [sighs], [whispers] or [curious]. Use one only where it genuinely fits the moment, at most one or two in a reply, never as the whole reply, and never in a goodbye or a confirmation that needs to be clear.`
 
+// voiceSessionsPrompt is added when the call can reach the operator's open sessions itself.
+const voiceSessionsPrompt = `
+
+The operator's open Claude Code sessions are yours to see and to message directly, without KARMAX in between: sessions.list says what each is doing, sessions.peek reads one's screen, sessions.tell gives one a message and tells you when it has answered. Use these, not orchestrator.send, for anything about a session.`
+
 // callPrompt is the call's system prompt; name is what its voice is called, which callers use too,
 // and persona how it carries itself with the operator ("" on anyone else's call).
 func callPrompt(tags bool, name, persona string) string {
@@ -91,6 +96,14 @@ func callPrompt(tags bool, name, persona string) string {
 		return p + voiceTagPrompt
 	}
 	return p
+}
+
+// desk is the operator's open sessions on this machine, nil where there is no fleet.
+func (rt *KarmaxRuntime) desk() desk {
+	if rt.deskFor != nil {
+		return rt.deskFor()
+	}
+	return newFleetDesk()
 }
 
 // voiceManner is the voice's configured manner; empty without a configuration.
@@ -1117,11 +1130,20 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 				channelID: chID, target: target, notify: rt.messageOperator},
 			&taskListTool{ref: ref},
 		}, a.NamedTools("memory.ingest")...)
+		// The exception to every caller getting every tool: a message to one of the operator's
+		// sessions is work in their name, so only their own call can send one or read a screen.
+		sessionsNote := ""
+		if operator {
+			if st := voiceSessionTools(brain, rt.desk(), strings.TrimSpace(os.Getenv("FLEET_NAME"))); len(st) > 0 {
+				voiceTools = append(voiceTools, st...)
+				sessionsNote = voiceSessionsPrompt
+			}
+		}
 		session := karmahelper.NewSession(karmahelper.SessionConfig{
 			Kind:         "voice",
 			Provider:     m.provider,
 			Model:        m.model,
-			SystemPrompt: callPrompt(call.Tags, strings.TrimSpace(call.VoiceName), operatorOnly(operator, rt.voiceManner().Persona)),
+			SystemPrompt: callPrompt(call.Tags, strings.TrimSpace(call.VoiceName), operatorOnly(operator, rt.voiceManner().Persona)) + sessionsNote,
 			// Room for a tool call carrying a whole request. Sixty-four was a
 			// latency control, and it truncated orchestrator.send's arguments
 			// mid-JSON — the model saw a broken call, said "let me try that

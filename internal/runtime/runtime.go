@@ -63,6 +63,8 @@ import (
 )
 
 type KarmaxRuntime struct {
+	// deskFor replaces the fleet's own command as the way to the operator's sessions; tests set it.
+	deskFor   func() desk
 	cfg       *config.KarmaxConfig
 	log       *zap.Logger
 	store     *store.Store
