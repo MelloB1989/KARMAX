@@ -829,3 +829,23 @@ func TestMessagesOfTheSameSecondAreReadOnceEach(t *testing.T) {
 		})
 	}
 }
+
+// A tick that is nearly out of time starts no batch it could not finish.
+func TestATickNearItsDeadlineLeavesTheRestForTheNext(t *testing.T) {
+	h := newHarness(t, Config{Reserve: time.Minute})
+	h.chat("15550100001@s.whatsapp.net", "Avery", false,
+		msg("1", "15550100001@s.whatsapp.net", "15550100001@s.whatsapp.net", "the launch moved to Friday", t0, false))
+
+	short, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	res, err := h.s.Tick(short)
+	if err != nil || res.Batches != 0 || !res.More || len(h.ask.prompts) != 0 {
+		t.Fatalf("near its deadline: %d batches, more %v, err %v; want none started and work left", res.Batches, res.More, err)
+	}
+
+	long, cancel2 := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel2()
+	if res, err = h.s.Tick(long); err != nil || res.Batches != 1 {
+		t.Fatalf("with time in hand: %d batches, err %v; want the chat read", res.Batches, err)
+	}
+}
