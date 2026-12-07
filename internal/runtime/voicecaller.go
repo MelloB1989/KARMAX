@@ -58,6 +58,7 @@ const (
 	callerMemoryMax    = 6
 	callerRecentMax    = 6
 	callerLineChars    = 220
+	callerContextChars = 1800
 )
 
 // callerDigits is a call's other end as a telephone number, "" for a group or an id that is not one.
@@ -390,10 +391,14 @@ func (w *wacliBook) Contact(ctx context.Context, digits string) (bookContact, bo
 			break
 		}
 	}
-	for _, n := range []string{r.Contact.Bio, r.Contact.Notes, r.Contact.Memory} {
+	for _, n := range []string{r.Contact.Bio, r.Contact.Notes} {
 		if n = oneLine(n, 3*callerLineChars); n != "" {
 			c.Notes = append(c.Notes, n)
 		}
+	}
+	// What is remembered of a contact is written to be read whole: it ends with what is open.
+	if n := oneLine(r.Contact.Memory, callerContextChars); n != "" {
+		c.Notes = append(c.Notes, n)
 	}
 	return c, true
 }
