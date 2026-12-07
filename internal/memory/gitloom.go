@@ -727,8 +727,32 @@ func (g *gitloomBackend) search(ctx context.Context, query string, topK int, opt
 		zap.Int64("millis", res.Millis), zap.Int64("embed_ms", res.Timings.EmbedMillis),
 		zap.Int64("lanes_ms", res.Timings.LanesMillis), zap.Int64("rank_ms", res.Timings.RankMillis))
 
-	out := make([]SearchResult, 0, len(res.Memories))
-	for _, m := range res.Memories {
+	out := g.hits(cctx, res.Memories)
+	// Defined vocabulary is usually the most direct answer the store holds
+	// about a term, so it leads rather than being dropped.
+	for _, v := range res.Defined {
+		if strings.TrimSpace(v.Definition) == "" {
+			continue
+		}
+		if _, ok := g.asKnown(v.Path, v.Definition, time.Time{}); !ok {
+			continue
+		}
+		out = append([]SearchResult{{
+			Entry: MemoryEntry{
+				ID: v.Path, Namespace: g.cfg.Namespace, Role: RoleGitLoom,
+				Content: v.Term + ": " + v.Definition,
+			},
+			Score:   1.0,
+			Excerpt: truncate(v.Definition, 200),
+		}}, out...)
+	}
+	return out, nil
+}
+
+// hits renders the store's memories as KARMAX results, less what KARMAX has forgotten.
+func (g *gitloomBackend) hits(cctx context.Context, mems []gitloom.Memory) []SearchResult {
+	out := make([]SearchResult, 0, len(mems))
+	for _, m := range mems {
 		// Content is the whole memory. Before the retrieve API returned it, the
 		// snippet came back empty and every hit cost a second request for its
 		// body; that fetch remains only for a memory that still arrives bare.
@@ -791,23 +815,54 @@ func (g *gitloomBackend) search(ctx context.Context, query string, topK int, opt
 			Excerpt: truncate(excerpt, 200),
 		})
 	}
-	// Defined vocabulary is usually the most direct answer the store holds
-	// about a term, so it leads rather than being dropped.
-	for _, v := range res.Defined {
-		if strings.TrimSpace(v.Definition) == "" {
-			continue
-		}
-		if _, ok := g.asKnown(v.Path, v.Definition, time.Time{}); !ok {
-			continue
-		}
-		out = append([]SearchResult{{
-			Entry: MemoryEntry{
-				ID: v.Path, Namespace: g.cfg.Namespace, Role: RoleGitLoom,
-				Content: v.Term + ": " + v.Definition,
-			},
-			Score:   1.0,
-			Excerpt: truncate(v.Definition, 200),
-		}}, out...)
+	return out
+}
+
+// Answered is a question the store's own agent searched memory for, in
+// several steps, and answered.
+type Answered struct {
+	Answer string
+	Model  string
+	// Steps is how many searches and reads the agent made.
+	Steps int
+	// Sources are the memories the answer rests on, dated like any hit.
+	Sources []SearchResult
+}
+
+// ErrNoAgent is a store with no agent of its own to ask.
+var ErrNoAgent = errors.New("this memory has no agent of its own")
+
+// answerTimeout is longer than a search's: the store's agent may spend 24
+// seconds before it must answer.
+const answerTimeout = 45 * time.Second
+
+// answer asks the store's agent. It is a model call per step, so it is
+// asked for by the caller and never the default. A failure here says nothing
+// about the store's health: the search beside it still works.
+func (g *gitloomBackend) answer(ctx context.Context, query string, topK int) (Answered, error) {
+	if strings.TrimSpace(query) == "" {
+		return Answered{}, errors.New("nothing was asked")
 	}
-	return out, nil
+	cctx, cancel := context.WithTimeout(ctx, answerTimeout)
+	defer cancel()
+	// No Rank: the agent searches for itself, and the store refuses both.
+	res, err := g.client.Recall(cctx, query, &gitloom.RecallOptions{
+		Namespace: g.cfg.Namespace, Limit: topK, Mode: gitloom.ModeAgentic,
+		MaxChars: min(max(topK*charsPerHit, 3000), 24000), TZ: g.cfg.Timezone, NoProvenance: true,
+	})
+	if err != nil {
+		return Answered{}, err
+	}
+	if res == nil || strings.TrimSpace(res.Answer) == "" {
+		return Answered{}, errors.New("gitloom: the agent returned no answer")
+	}
+	steps := 0
+	for _, e := range res.Trace {
+		if e.Tool != "" {
+			steps++
+		}
+	}
+	g.log.Debug("gitloom: agentic recall", zap.String("namespace", g.cfg.Namespace), zap.String("model", res.Model),
+		zap.Int("steps", steps), zap.Int("sources", len(res.Memories)), zap.Int64("millis", res.Millis))
+	return Answered{Answer: strings.TrimSpace(res.Answer), Model: res.Model, Steps: steps, Sources: g.hits(cctx, res.Memories)}, nil
 }

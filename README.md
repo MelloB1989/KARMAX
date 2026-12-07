@@ -143,6 +143,21 @@ named after it: `KARMAX_WA_MEMORY=off` / `KARMAX_GCHAT_MEMORY=off` turn one off,
 to skip. While a loop reads a source's conversations, that source's event turns act on a
 message but leave filing it to the loop, so memory holds each conversation once.
 
+Reading a batch is one model call. By default it is a harness session of the `extract`
+kind; with `extract_model: {provider: anthropic, model: <id>}` on the agent it is one call
+to the Anthropic API instead, on a key of its own (`KARMAX_MEMORY_ANTHROPIC_API_KEY` and
+`_WORKSPACE`, or the call key when memory has none), never the process-wide one. A reply
+cut off at the output cap is a failed batch, not a short one, and a batch the API fails is
+read by the harness.
+
+Reading memory back is a direct search by default: `memory.retrieve` (and
+`karmax memory search`) return the matching memories with their dates in about a second,
+with no model. `agentic: true` (`karmax memory search --agentic`) is the caller's choice
+per call, for a question one search cannot answer: the store's own agent searches in
+several steps and answers, with the memories the answer rests on. It takes seconds and a
+model call per step, which is why it is never the default. A question with a time range, or
+asked while helping somebody, goes to KARMAX's own retriever instead, which honours both.
+
 The operator may have WhatsApp accounts KARMAX should hear and never speak through.
 Each is linked to a wacli daemon of its own (its own `WACLI_HOME` and port, started with
 `WACLI_LISTEN_ONLY=1` so the daemon itself refuses to send) and named in

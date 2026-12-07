@@ -382,6 +382,9 @@ type AgentDefConfig struct {
 	SummaryModel AgentModelConfig  `yaml:"summary_model"`
 	// VoiceModel answers calls. Unset, calls use memory_model.
 	VoiceModel AgentModelConfig `yaml:"voice_model"`
+	// ExtractModel reads chats into memory. On provider "anthropic" each
+	// batch is one call to the API; unset, it is a harness session.
+	ExtractModel AgentModelConfig `yaml:"extract_model"`
 	// VoiceFallbacks are tried in order when the call model fails, before
 	// memory_model.
 	VoiceFallbacks []FallbackModelConfig `yaml:"voice_fallback_models"`

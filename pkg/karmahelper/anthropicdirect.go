@@ -45,8 +45,11 @@ type anthropicEngine struct {
 	rec       *callRecorder
 	actor     func() string
 
+	whole bool // a reply cut at the output cap is an error
+
 	mu         sync.Mutex
 	noThinking bool // ask for no thinking, until the model refuses the setting
+	adaptive   bool // ask for adaptive thinking, until the model refuses the setting
 }
 
 // directClients keeps one client, and so one warm connection, per key and
@@ -92,6 +95,7 @@ func newAnthropicEngine(cfg SessionConfig, agentTools []tools.Tool, rec *callRec
 		maxTokens: int64(cfg.MaxTokens), passes: cfg.MaxToolPasses,
 		byName: map[string]tools.Tool{}, rec: rec, actor: actor,
 		noThinking: cfg.Thinking == ThinkingOff && !mustThink(cfg.Model),
+		adaptive:   cfg.Thinking == ThinkingAdaptive, whole: cfg.Whole,
 	}
 	if e.maxTokens <= 0 {
 		e.maxTokens = 4096
@@ -132,10 +136,13 @@ func (e *anthropicEngine) params(turnContext string) anthropic.MessageNewParams 
 		p.System = append(p.System, anthropic.TextBlockParam{Text: c})
 	}
 	e.mu.Lock()
-	off := e.noThinking
+	off, adaptive := e.noThinking, e.adaptive
 	e.mu.Unlock()
-	if off {
+	switch {
+	case off:
 		p.Thinking = anthropic.ThinkingConfigParamUnion{OfDisabled: &anthropic.ThinkingConfigDisabledParam{}}
+	case adaptive:
+		p.Thinking = anthropic.ThinkingConfigParamUnion{OfAdaptive: &anthropic.ThinkingConfigAdaptiveParam{}}
 	}
 	return p
 }
@@ -161,12 +168,17 @@ func mustThink(model string) bool {
 	return ok
 }
 
-// thinks records that this engine's model will not run with thinking off.
+// thinks records that this engine's model refused its thinking setting: one
+// that will not run with thinking off, or will not take adaptive thinking.
 func (e *anthropicEngine) thinks() {
-	thinkers.Store(e.model, true)
 	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.adaptive {
+		e.adaptive = false
+		return
+	}
+	thinkers.Store(e.model, true)
 	e.noThinking = false
-	e.mu.Unlock()
 }
 
 // conversation renders a history as the API's alternating turns. The history
@@ -263,6 +275,9 @@ func (e *anthropicEngine) complete(ctx context.Context, history *models.AIChatHi
 		if msg.StopReason == anthropic.StopReasonRefusal {
 			return nil, fmt.Errorf("anthropic: the model declined to answer (%s)", msg.StopDetails.Category)
 		}
+		if e.whole && msg.StopReason == anthropic.StopReasonMaxTokens {
+			return nil, fmt.Errorf("anthropic: %w", ErrCutOff)
+		}
 		if msg.StopReason != anthropic.StopReasonToolUse || len(calls) == 0 || last {
 			break
 		}
@@ -355,4 +370,44 @@ func (e *anthropicEngine) warm(ctx context.Context) error {
 		_, err = e.client.Messages.New(ctx, p)
 	}
 	return err
+}
+
+// AskDirect is one question put to the Anthropic API on the caller's own key:
+// no session, no history, no tools, and the reply exactly as the model wrote
+// it. A session's replies pass filters meant for conversation (a persona
+// check, a proxy-error check, stripped tags); a reply that is data about
+// somebody's chats can match any of them by quoting what was said.
+//
+// Only a failure of the call itself is retried, with the session's backoff.
+func AskDirect(ctx context.Context, cfg SessionConfig, prompt string) (string, error) {
+	if !direct(cfg) {
+		return "", errors.New("anthropic: a direct call needs the anthropic provider and a key of its own")
+	}
+	if strings.TrimSpace(prompt) == "" {
+		return "", errors.New("anthropic: nothing to answer")
+	}
+	e := newAnthropicEngine(cfg, nil, nil, nil)
+	var last error
+	for attempt := 0; attempt <= max(cfg.MaxRetries, 0); attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(time.Duration(1<<uint(attempt-1)) * time.Second):
+			}
+		}
+		history := &models.AIChatHistory{Messages: []models.AIMessage{{Role: models.User, Message: prompt}}}
+		resp, err := e.complete(ctx, history, nil)
+		if err == nil {
+			// Paid for whatever comes of the reply.
+			reportUsage(cfg, cfg.Provider, cfg.Model, TokenInfo{InputTokens: resp.InputTokens, OutputTokens: resp.OutputTokens,
+				CacheReadTokens: resp.CacheReadTokens, CacheWriteTokens: resp.CacheWriteTokens})
+			return resp.AIResponse, nil
+		}
+		last = err
+		if ctx.Err() != nil || errors.Is(err, ErrCutOff) || !isRetryableError(err) {
+			break
+		}
+	}
+	return "", last
 }

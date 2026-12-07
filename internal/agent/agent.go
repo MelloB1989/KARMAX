@@ -417,9 +417,30 @@ func (a *Agent) initModels() error {
 	return nil
 }
 
-// buildMemoryRetrieveTool creates a tools.Tool that wraps memoryModel.Retrieve().
+// buildMemoryRetrieveTool is memory.retrieve over this agent's memory: the
+// org's and, while helping somebody, theirs.
 func (a *Agent) buildMemoryRetrieveTool() tools.Tool {
-	return &memoryRetrieveTool{agent: a}
+	return &memoryRetrieveTool{
+		read: func(ctx context.Context) []recallIn {
+			if a.scopes == nil {
+				if a.memory == nil {
+					return nil
+				}
+				return []recallIn{{store: a.memory, label: "org"}}
+			}
+			var out []recallIn
+			for _, m := range a.scopes.Read(ctx) {
+				out = append(out, recallIn{store: m, label: scopeLabel(a.scopes, m)})
+			}
+			return out
+		},
+		retriever: func(ctx context.Context, query string) (string, error) {
+			if a.memoryModel == nil {
+				return "", errors.New("memory model not initialized")
+			}
+			return a.memoryModel.Retrieve(ctx, query)
+		},
+	}
 }
 
 func (a *Agent) bindAgentTools(in []tools.Tool) []tools.Tool {
@@ -491,68 +512,6 @@ func (a *Agent) bindAgentTools(in []tools.Tool) []tools.Tool {
 		}
 	}
 	return out
-}
-
-// memoryRetrieveTool wraps the agent's memory model as a tools.Tool.
-type memoryRetrieveTool struct {
-	agent *Agent
-}
-
-func (t *memoryRetrieveTool) Manifest() tools.ToolManifest {
-	return tools.ToolManifest{
-		Name:        "memory.retrieve",
-		Description: "Search the agent's memory and page index for relevant context. Use this to recall past conversations, decisions, facts, and project context.",
-		Parameters: json.RawMessage(`{
-			"type": "object",
-			"properties": {
-				"query": {"type": "string", "description": "The search query to find relevant memories and context"},
-				"since": {"type": "string", "description": "Optional: only things that happened on or after this date (2026-03-02) or RFC 3339 time."},
-				"until": {"type": "string", "description": "Optional: only things that happened on or before this date or RFC 3339 time."}
-			},
-			"required": ["query"]
-		}`),
-	}
-}
-
-func (t *memoryRetrieveTool) Execute(ctx context.Context, input map[string]any) (tools.ToolResult, error) {
-	query, _ := input["query"].(string)
-	if query == "" {
-		return tools.ErrorResult(fmt.Errorf("query is required")), nil
-	}
-
-	if t.agent.memoryModel == nil {
-		return tools.ErrorResult(fmt.Errorf("memory model not initialized")), nil
-	}
-
-	// The range rides the context to the search tool and is said in the question.
-	loc := memory.OperatorLocation()
-	var w memory.Window
-	if raw, _ := input["since"].(string); raw != "" {
-		w.Since, _ = memory.ParseWhen(raw, loc, false)
-	}
-	if raw, _ := input["until"].(string); raw != "" {
-		w.Until, _ = memory.ParseWhen(raw, loc, true)
-	}
-	if !w.Since.IsZero() || !w.Until.IsZero() {
-		ctx = memory.WithWindow(ctx, w)
-		query += "\n\n(Only memories about events"
-		if !w.Since.IsZero() {
-			query += " since " + w.Since.In(loc).Format(time.RFC3339)
-		}
-		if !w.Until.IsZero() {
-			query += " until " + w.Until.In(loc).Format(time.RFC3339)
-		}
-		query += ".)"
-	}
-
-	result, err := t.agent.memoryModel.Retrieve(ctx, query)
-	if err != nil {
-		return tools.ErrorResult(fmt.Errorf("memory retrieval failed: %w", err)), nil
-	}
-
-	return tools.SuccessResult(map[string]any{
-		"results": result,
-	}), nil
 }
 
 // commsEscalateTool sends permission requests through the best available
