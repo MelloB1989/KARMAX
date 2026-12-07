@@ -363,6 +363,55 @@ func TestAnAdaptiveSessionAsksTheModelToThink(t *testing.T) {
 	}
 }
 
+// A direct call returns what the model wrote, whatever it quotes: a batch of
+// somebody's chat can say any of the things a session reads as a failure.
+func TestADirectCallReturnsTheReplyAsWritten(t *testing.T) {
+	f := newClaudeFake(t)
+	reply := `[{"op":"add","fact":"The gateway answered \"I'm Kiro\" and then hit a rate limit; <think> was in the log."}]`
+	f.replies = append(f.replies, says(reply), says("never asked"))
+	cfg := f.cfg()
+	cfg.MaxRetries = 2
+	var metered []Usage
+	cfg.OnUsage = func(u Usage) { metered = append(metered, u) }
+	out, err := AskDirect(context.Background(), cfg, "a batch with <think> in one of its lines")
+	if err != nil || out != reply {
+		t.Fatalf("reply %q, err %v", out, err)
+	}
+	if f.requests() != 1 {
+		t.Errorf("%d requests for one reply", f.requests())
+	}
+	raw, _ := json.Marshal(f.asked(0)["messages"])
+	var sent []struct {
+		Content []struct{ Text string }
+	}
+	if _ = json.Unmarshal(raw, &sent); len(sent) != 1 || len(sent[0].Content) != 1 || sent[0].Content[0].Text != "a batch with <think> in one of its lines" {
+		t.Errorf("the prompt was altered on its way: %s", raw)
+	}
+	if len(metered) != 1 || metered[0].Kind != "voice" || metered[0].InputTokens == 0 {
+		t.Errorf("usage was not metered once: %+v", metered)
+	}
+}
+
+// A direct call asks again only when the call itself failed, and never for a
+// reply cut at the cap.
+func TestADirectCallRetriesOnlyAFailedCall(t *testing.T) {
+	f := newClaudeFake(t)
+	f.replies = append(f.replies, refuses(529, "overloaded"), says("Second time."))
+	cfg := f.cfg()
+	cfg.MaxRetries, cfg.Whole = 1, true
+	if out, err := AskDirect(context.Background(), cfg, "hi"); err != nil || out != "Second time." || f.requests() != 2 {
+		t.Fatalf("reply %q, err %v, %d requests", out, err, f.requests())
+	}
+	f.replies = append(f.replies, cutOff("half"), says("never asked"))
+	if _, err := AskDirect(context.Background(), cfg, "hi"); !errors.Is(err, ErrCutOff) || f.requests() != 3 {
+		t.Errorf("err %v, %d requests; want the cut-off once", err, f.requests())
+	}
+	cfg.AnthropicAPIKey = ""
+	if _, err := AskDirect(context.Background(), cfg, "hi"); err == nil || f.requests() != 3 {
+		t.Errorf("a call with no key of its own was made: err %v", err)
+	}
+}
+
 // A history that opens with the assistant — a call's greeting — is sent with
 // the turn before it, and neighbours of one role are one turn.
 func TestAGreetingFirstHistoryIsAValidConversation(t *testing.T) {

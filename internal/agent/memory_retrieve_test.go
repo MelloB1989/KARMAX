@@ -105,7 +105,7 @@ func TestMemoryRetrieveAsksTheStoresAgentWhenToldTo(t *testing.T) {
 		var windows []memory.Window
 		out := output(t, retrieveTool(&asked, &windows, nil, recallIn{store: org, label: "org"}),
 			map[string]any{"query": "why did the harbour review move?", "agentic": flag})
-		if out["mode"] != "agentic" || out["answer"] != "It moved to Friday, after the audit slipped." || out["searches"] != 3 {
+		if out["mode"] != "agentic" || out["answer"] != "It moved to Friday, after the audit slipped." || out["results"] != out["answer"] || out["searches"] != 3 {
 			t.Fatalf("output %v", out)
 		}
 		if src, _ := out["sources"].(string); !strings.Contains(src, "happened 2026-11-02") || !strings.Contains(src, "The harbour review moved to Friday.") {
@@ -126,7 +126,7 @@ func TestAnAgenticQuestionTheStoresAgentCannotTakeGoesToTheRetriever(t *testing.
 	var windows []memory.Window
 	out := output(t, retrieveTool(&asked, &windows, nil, recallIn{store: org, label: "org"}),
 		map[string]any{"query": "what was agreed?", "agentic": true, "since": "2026-03-02"})
-	if out["answer"] != "the retriever's answer" || len(org.asked) != 0 || len(asked) != 1 {
+	if out["answer"] != "the retriever's answer" || out["results"] != out["answer"] || len(org.asked) != 0 || len(asked) != 1 {
 		t.Fatalf("output %v, store agent asked %d, retriever %d", out, len(org.asked), len(asked))
 	}
 	if windows[0].Since.IsZero() || !strings.Contains(asked[0], "Only memories about events since 2026-03-02") {

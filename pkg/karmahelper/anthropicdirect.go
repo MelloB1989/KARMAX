@@ -371,3 +371,43 @@ func (e *anthropicEngine) warm(ctx context.Context) error {
 	}
 	return err
 }
+
+// AskDirect is one question put to the Anthropic API on the caller's own key:
+// no session, no history, no tools, and the reply exactly as the model wrote
+// it. A session's replies pass filters meant for conversation (a persona
+// check, a proxy-error check, stripped tags); a reply that is data about
+// somebody's chats can match any of them by quoting what was said.
+//
+// Only a failure of the call itself is retried, with the session's backoff.
+func AskDirect(ctx context.Context, cfg SessionConfig, prompt string) (string, error) {
+	if !direct(cfg) {
+		return "", errors.New("anthropic: a direct call needs the anthropic provider and a key of its own")
+	}
+	if strings.TrimSpace(prompt) == "" {
+		return "", errors.New("anthropic: nothing to answer")
+	}
+	e := newAnthropicEngine(cfg, nil, nil, nil)
+	var last error
+	for attempt := 0; attempt <= max(cfg.MaxRetries, 0); attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(time.Duration(1<<uint(attempt-1)) * time.Second):
+			}
+		}
+		history := &models.AIChatHistory{Messages: []models.AIMessage{{Role: models.User, Message: prompt}}}
+		resp, err := e.complete(ctx, history, nil)
+		if err == nil {
+			// Paid for whatever comes of the reply.
+			reportUsage(cfg, cfg.Provider, cfg.Model, TokenInfo{InputTokens: resp.InputTokens, OutputTokens: resp.OutputTokens,
+				CacheReadTokens: resp.CacheReadTokens, CacheWriteTokens: resp.CacheWriteTokens})
+			return resp.AIResponse, nil
+		}
+		last = err
+		if ctx.Err() != nil || errors.Is(err, ErrCutOff) || !isRetryableError(err) {
+			break
+		}
+	}
+	return "", last
+}

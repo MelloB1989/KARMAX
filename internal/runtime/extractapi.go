@@ -46,21 +46,22 @@ func (a *apiExtract) keys() (key, workspace string) {
 	return key, workspace
 }
 
-// extract answers one batch in a session of its own: each batch is one chat.
+// extract answers one batch in a call of its own: each batch is one chat.
 func (a *apiExtract) extract(ctx context.Context, _ string, prompt string) (string, error) {
 	key, workspace := a.keys()
 	if key == "" {
 		return "", errors.New("no key for the Anthropic API (" + memoryAnthropicKeyEnv + ")")
 	}
-	s := karmahelper.NewSession(karmahelper.SessionConfig{
+	// Not a session: a batch quotes people, and a session's filters for
+	// conversation would read a quoted "rate limit" as a failed call.
+	text, err := karmahelper.AskDirect(ctx, karmahelper.SessionConfig{
 		Kind: "extract", Provider: "anthropic", Model: a.model,
 		MaxTokens: extractTokens, MaxRetries: 2,
 		AnthropicAPIKey: key, AnthropicWorkspace: workspace, AnthropicBaseURL: a.base,
 		Thinking: karmahelper.ThinkingAdaptive,
 		// Half a reply would be parsed, applied, and the chat's cursor moved past the rest.
 		Whole: true,
-	}, nil)
-	text, _, _, err := s.Chat(ctx, prompt)
+	}, prompt)
 	if err != nil {
 		return "", err
 	}

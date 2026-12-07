@@ -137,7 +137,8 @@ func (t *memoryRetrieveTool) answer(ctx context.Context, stores []recallIn, quer
 		if err == nil {
 			var b strings.Builder
 			writeHits(&b, a.Sources, stores[0].label, 0)
-			return map[string]any{"mode": "agentic", "answer": a.Answer, "searches": a.Steps,
+			// "results" is the field callers have always read; here it is the answer.
+			return map[string]any{"mode": "agentic", "results": a.Answer, "answer": a.Answer, "searches": a.Steps,
 				"sources": strings.TrimSpace(b.String())}, nil
 		}
 		if ctx.Err() != nil {
@@ -167,7 +168,7 @@ func (t *memoryRetrieveTool) answer(ctx context.Context, stores []recallIn, quer
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"mode": "agentic", "answer": text}, nil
+	return map[string]any{"mode": "agentic", "results": text, "answer": text}, nil
 }
 
 // writeHits lists memories with whose they are and their dates: when the
