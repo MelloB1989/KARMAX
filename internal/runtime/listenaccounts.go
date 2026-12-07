@@ -2,10 +2,14 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"regexp"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/chatmemory"
 	"go.uber.org/zap"
@@ -81,8 +85,18 @@ type listenSource struct {
 	// names that account.
 	spoken func(ctx context.Context) ([]chatmemory.Chat, error)
 	self   func(ctx context.Context) ([]string, error)
-	log    *zap.Logger
+	// arrived is when the account's daemon last received history from the
+	// phone; the zero time when it never has.
+	arrived func(ctx context.Context) (time.Time, error)
+	now     func() time.Time
+	log     *zap.Logger
 }
+
+// listenSettle is how long an account's history must have stopped arriving
+// before it is read. A newly linked account receives its past in pieces, the
+// newest first, and a chat's cursor only moves forward: read while the pieces
+// are still coming, a chat would be passed before its older messages exist.
+const listenSettle = 15 * time.Minute
 
 // Chats lists the account's own conversations. An account whose daemon is not
 // running has none: it is not linked yet, or was stopped, and neither is a
@@ -95,6 +109,17 @@ func (l *listenSource) Chats(ctx context.Context) ([]chatmemory.Chat, error) {
 	}
 	if err != nil || len(chats) == 0 {
 		return nil, err
+	}
+	if l.arrived != nil {
+		at, err := l.arrived(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if since := l.now().Sub(at); !at.IsZero() && since < listenSettle {
+			l.log.Info("a listen-only account's history is still arriving; it is read once that has stopped",
+				zap.String("account", l.name), zap.Duration("last_piece_ago", since.Round(time.Second)))
+			return nil, nil
+		}
 	}
 	// Without knowing what the other account reads, nothing is read: the
 	// next tick asks again.
@@ -126,6 +151,29 @@ func (l *listenSource) Chats(ctx context.Context) ([]chatmemory.Chat, error) {
 	return out, nil
 }
 
+// historyArrivedAt asks a wacli daemon when it last received history.
+func historyArrivedAt(ctx context.Context, base string) (time.Time, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/status", nil)
+	if err != nil {
+		return time.Time{}, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return time.Time{}, fmt.Errorf("bridge status: %s", resp.Status)
+	}
+	var st struct {
+		LastHistorySync *time.Time `json:"last_history_sync"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil || st.LastHistorySync == nil {
+		return time.Time{}, err
+	}
+	return *st.LastHistorySync, nil
+}
+
 // bareID is an id without its device or server.
 func bareID(id string) string {
 	user, _, _ := strings.Cut(id, "@")
@@ -139,8 +187,9 @@ func bareID(id string) string {
 func startListenAccounts(d chatMemoryDeps, spoken chatmemory.Source, spokenAPI string, tune func(*chatmemory.Config)) int {
 	on := 0
 	for _, a := range listenAccounts(d.Getenv, d.Log) {
-		src := &listenSource{Source: chatmemory.NewWacli(a.API), name: a.Name, spoken: spoken.Chats, log: d.Log,
-			self: func(ctx context.Context) ([]string, error) { return linkedAccount(ctx, spokenAPI) }}
+		src := &listenSource{Source: chatmemory.NewWacli(a.API), name: a.Name, spoken: spoken.Chats, log: d.Log, now: time.Now,
+			self:    func(ctx context.Context) ([]string, error) { return linkedAccount(ctx, spokenAPI) },
+			arrived: func(ctx context.Context) (time.Time, error) { return historyArrivedAt(ctx, a.API) }}
 		if a.memory().start(d, src, tune, nil) {
 			d.Log.Info("a WhatsApp account is listened to and never spoken through", zap.String("account", a.Name), zap.String("loop", a.memory().Loop))
 			on++

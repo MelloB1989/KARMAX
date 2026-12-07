@@ -152,7 +152,8 @@ under its own name (`KARMAX_WA_MEMORY_PERSONAL_SINCE`, `~/.karmax/wa-memory-pers
 and nothing else: no channel, webhook or tool points at it, so a message there never starts a
 turn and nothing can be sent from it. A group both accounts are in, and the chat between the
 two, are left to the main account's loop. An account whose daemon is not running is skipped
-quietly. A tick stops starting batches four minutes before its deadline, so a long backfill
+quietly, and a newly linked one is read only once its history has stopped arriving for a
+quarter of an hour, since a chat's cursor never goes back for older messages. A tick stops starting batches four minutes before its deadline, so a long backfill
 ends each run with work left over rather than failing inside a model call.
 
 A write folds into the document that already holds its subject rather than replacing it, so

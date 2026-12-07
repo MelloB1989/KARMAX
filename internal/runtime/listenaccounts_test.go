@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/chatmemory"
 	"github.com/MelloB1989/karmax/internal/sources"
@@ -68,7 +71,7 @@ type listChats struct {
 func (l *listChats) Chats(context.Context) ([]chatmemory.Chat, error) { return l.chats, l.err }
 
 func listenOver(own, spoken *listChats, self ...string) *listenSource {
-	return &listenSource{Source: own, name: "personal", spoken: spoken.Chats, log: zap.NewNop(),
+	return &listenSource{Source: own, name: "personal", spoken: spoken.Chats, log: zap.NewNop(), now: time.Now,
 		self: func(context.Context) ([]string, error) { return self, nil }}
 }
 
@@ -110,5 +113,46 @@ func TestAListenAccountNotRunningIsQuietAndOneThatCannotBeComparedIsNotRead(t *t
 	broken := &listChats{err: errors.New("500")}
 	if _, err := listenOver(broken, &listChats{}).Chats(context.Background()); err == nil {
 		t.Error("a daemon that answers with an error is a failure, not an account with no chats")
+	}
+}
+
+// A newly linked account is read only once its history has stopped arriving.
+func TestAListenAccountIsNotReadWhileItsHistoryIsArriving(t *testing.T) {
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	arrived := now.Add(-2 * time.Minute)
+	l := listenOver(&listChats{chats: []chatmemory.Chat{{ID: "15550100001@s.whatsapp.net", Name: "Avery"}}}, &listChats{})
+	l.now = func() time.Time { return now }
+	l.arrived = func(context.Context) (time.Time, error) { return arrived, nil }
+
+	if got, err := l.Chats(context.Background()); err != nil || len(got) != 0 {
+		t.Fatalf("history arrived two minutes ago: read %d chats, err %v; want none yet", len(got), err)
+	}
+	arrived = now.Add(-listenSettle - time.Minute)
+	if got, err := l.Chats(context.Background()); err != nil || len(got) != 1 {
+		t.Fatalf("history settled: read %d chats, err %v; want the chat", len(got), err)
+	}
+	arrived = time.Time{} // an account that never received any
+	if got, err := l.Chats(context.Background()); err != nil || len(got) != 1 {
+		t.Fatalf("no history ever: read %d chats, err %v; want the chat", len(got), err)
+	}
+}
+
+func TestHistoryArrivalIsReadFromTheDaemonsStatus(t *testing.T) {
+	body := `{"connected":true,"last_history_sync":"2026-03-01T10:00:00Z"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/status" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, body)
+	}))
+	defer srv.Close()
+	at, err := historyArrivedAt(context.Background(), srv.URL)
+	if err != nil || !at.Equal(time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)) {
+		t.Fatalf("arrived at %v, err %v", at, err)
+	}
+	body = `{"connected":true}`
+	if at, err = historyArrivedAt(context.Background(), srv.URL); err != nil || !at.IsZero() {
+		t.Fatalf("no history: %v, err %v; want the zero time", at, err)
 	}
 }
