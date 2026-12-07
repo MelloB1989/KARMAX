@@ -34,6 +34,8 @@ type bookContact struct {
 	Chat string
 	// Notes are what the service keeps on them besides a name.
 	Notes []string
+	// in is the book Chat is in, when the contact was found through several.
+	in callerBook
 }
 
 type bookMessage struct {
@@ -160,7 +162,11 @@ func (c *callerCard) fill(digits string, book callerBook, mem callerMemory) {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					recent := book.Recent(ctx, contact.Chat, callerRecentMax)
+					from := book
+					if contact.in != nil {
+						from = contact.in
+					}
+					recent := from.Recent(ctx, contact.Chat, callerRecentMax)
 					c.mu.Lock()
 					c.recent = recent
 					c.mu.Unlock()
@@ -245,6 +251,43 @@ func (c *callerCard) brief() string {
 		"where things stand. Never recite it, never say it was looked up, and say nothing from it that the caller " +
 		"would not already know.\n")
 	return p.String()
+}
+
+// callerBooks is several records of a number, asked in turn: the account KARMAX speaks through
+// first, then the operator's other accounts, where their own contacts are saved.
+type callerBooks []callerBook
+
+// Contact is what the books hold on a number between them: the first name of each kind, every
+// book's notes, and the first conversation.
+func (b callerBooks) Contact(ctx context.Context, digits string) (bookContact, bool) {
+	var out bookContact
+	found := false
+	for _, book := range b {
+		c, ok := book.Contact(ctx, digits)
+		if !ok {
+			continue
+		}
+		found = true
+		if out.Saved == "" {
+			out.Saved = c.Saved
+		}
+		if out.Chosen == "" {
+			out.Chosen = c.Chosen
+		}
+		if out.Chat == "" && c.Chat != "" {
+			out.Chat, out.in = c.Chat, book
+		}
+		out.Notes = append(out.Notes, c.Notes...)
+	}
+	return out, found
+}
+
+// Recent reads a chat from the first book, for a contact that names no book of its own.
+func (b callerBooks) Recent(ctx context.Context, chat string, n int) []bookMessage {
+	if len(b) == 0 {
+		return nil
+	}
+	return b[0].Recent(ctx, chat, n)
 }
 
 // linesNaming keeps the lines that hold a word of the name they were searched by (or the number), up to max.
