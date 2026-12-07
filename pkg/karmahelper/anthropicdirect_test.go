@@ -3,6 +3,7 @@ package karmahelper
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -299,6 +300,66 @@ func TestAModelThatMustThinkIsAskedAgain(t *testing.T) {
 	}
 	if _, ok := f.asked(3)["thinking"]; ok || f.requests() != 4 {
 		t.Errorf("a new session asked the refused way again: %d requests", f.requests())
+	}
+}
+
+// cutOff streams some text and stops at the output cap.
+func cutOff(text string) func(http.ResponseWriter, map[string]any) {
+	return func(w http.ResponseWriter, _ map[string]any) {
+		startMessage(w)
+		sse(w, "content_block_start", map[string]any{"type": "content_block_start", "index": 0,
+			"content_block": map[string]any{"type": "text", "text": ""}})
+		sse(w, "content_block_delta", map[string]any{"type": "content_block_delta", "index": 0,
+			"delta": map[string]any{"type": "text_delta", "text": text}})
+		sse(w, "content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
+		endMessage(w, "max_tokens")
+	}
+}
+
+// A session that wants its replies whole fails a reply cut at the output
+// cap, once: asking again would pay for the same cut.
+func TestAWholeSessionRefusesAReplyCutAtTheCap(t *testing.T) {
+	f := newClaudeFake(t)
+	f.replies = append(f.replies, cutOff(`[{"op":"add","fact":"half a`), says("never asked"))
+	cfg := f.cfg()
+	cfg.Whole, cfg.MaxRetries = true, 2
+	out, _, _, err := NewSession(cfg, nil).Chat(context.Background(), "read this batch")
+	if !errors.Is(err, ErrCutOff) || out != "" {
+		t.Fatalf("reply %q, err %v; want the cut-off error and no reply", out, err)
+	}
+	if f.requests() != 1 {
+		t.Errorf("a cut-off reply was asked for %d times", f.requests())
+	}
+	// Without it, the cut reply is a reply: a call's short answer is spoken.
+	f.replies = []func(http.ResponseWriter, map[string]any){cutOff("One moment")}
+	cfg.Whole = false
+	if out, _, _, err := NewSession(cfg, nil).Chat(context.Background(), "hi"); err != nil || out != "One moment" {
+		t.Errorf("reply %q, err %v", out, err)
+	}
+}
+
+// A session may ask the model to think as the question needs, and a model
+// that will not take the setting is asked again without it.
+func TestAnAdaptiveSessionAsksTheModelToThink(t *testing.T) {
+	f := newClaudeFake(t)
+	f.replies = append(f.replies, says("Done."), refuses(400, "thinking.type: adaptive is not supported for this model"), says("Plain."))
+	cfg := f.cfg()
+	cfg.Thinking = ThinkingAdaptive
+	if out, _, _, err := NewSession(cfg, nil).Chat(context.Background(), "hi"); err != nil || out != "Done." {
+		t.Fatalf("reply %q, err %v", out, err)
+	}
+	if th, _ := f.asked(0)["thinking"].(map[string]any); th["type"] != "adaptive" {
+		t.Errorf("thinking was sent as %v", f.asked(0)["thinking"])
+	}
+	cfg.Model = "claude-no-adaptive"
+	if out, _, _, err := NewSession(cfg, nil).Chat(context.Background(), "hi"); err != nil || out != "Plain." {
+		t.Fatalf("reply %q, err %v", out, err)
+	}
+	if _, ok := f.asked(2)["thinking"]; ok {
+		t.Errorf("the second try still set thinking: %v", f.asked(2)["thinking"])
+	}
+	if mustThink(cfg.Model) {
+		t.Error("a model that refused adaptive thinking was recorded as one that must think")
 	}
 }
 

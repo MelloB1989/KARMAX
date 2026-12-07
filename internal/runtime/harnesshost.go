@@ -408,7 +408,14 @@ Before answering anything that refers to a person, a project, a deal or a
 decision, look it up:
 
     karmax memory search "<what you need to know>"
-    karmax tool call memory.retrieve query="<a harder question, multi-step>"
+
+That is a direct search: about a second, no model, dated memories back. Use it
+for almost everything, and search again with other words when the first try is
+thin. Only for a question one search cannot answer, because it needs several
+searches joined or a judgement across many memories, have a model search for
+you. It takes several seconds up to half a minute and is paid for per call:
+
+    karmax memory search --agentic "<the question>"
 
 After anything durable happens — a decision, a commitment, a deadline, a fact
 about someone, a changed status — write it down:

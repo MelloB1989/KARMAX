@@ -45,8 +45,11 @@ type anthropicEngine struct {
 	rec       *callRecorder
 	actor     func() string
 
+	whole bool // a reply cut at the output cap is an error
+
 	mu         sync.Mutex
 	noThinking bool // ask for no thinking, until the model refuses the setting
+	adaptive   bool // ask for adaptive thinking, until the model refuses the setting
 }
 
 // directClients keeps one client, and so one warm connection, per key and
@@ -92,6 +95,7 @@ func newAnthropicEngine(cfg SessionConfig, agentTools []tools.Tool, rec *callRec
 		maxTokens: int64(cfg.MaxTokens), passes: cfg.MaxToolPasses,
 		byName: map[string]tools.Tool{}, rec: rec, actor: actor,
 		noThinking: cfg.Thinking == ThinkingOff && !mustThink(cfg.Model),
+		adaptive:   cfg.Thinking == ThinkingAdaptive, whole: cfg.Whole,
 	}
 	if e.maxTokens <= 0 {
 		e.maxTokens = 4096
@@ -132,10 +136,13 @@ func (e *anthropicEngine) params(turnContext string) anthropic.MessageNewParams 
 		p.System = append(p.System, anthropic.TextBlockParam{Text: c})
 	}
 	e.mu.Lock()
-	off := e.noThinking
+	off, adaptive := e.noThinking, e.adaptive
 	e.mu.Unlock()
-	if off {
+	switch {
+	case off:
 		p.Thinking = anthropic.ThinkingConfigParamUnion{OfDisabled: &anthropic.ThinkingConfigDisabledParam{}}
+	case adaptive:
+		p.Thinking = anthropic.ThinkingConfigParamUnion{OfAdaptive: &anthropic.ThinkingConfigAdaptiveParam{}}
 	}
 	return p
 }
@@ -161,12 +168,17 @@ func mustThink(model string) bool {
 	return ok
 }
 
-// thinks records that this engine's model will not run with thinking off.
+// thinks records that this engine's model refused its thinking setting: one
+// that will not run with thinking off, or will not take adaptive thinking.
 func (e *anthropicEngine) thinks() {
-	thinkers.Store(e.model, true)
 	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.adaptive {
+		e.adaptive = false
+		return
+	}
+	thinkers.Store(e.model, true)
 	e.noThinking = false
-	e.mu.Unlock()
 }
 
 // conversation renders a history as the API's alternating turns. The history
@@ -262,6 +274,9 @@ func (e *anthropicEngine) complete(ctx context.Context, history *models.AIChatHi
 		}
 		if msg.StopReason == anthropic.StopReasonRefusal {
 			return nil, fmt.Errorf("anthropic: the model declined to answer (%s)", msg.StopDetails.Category)
+		}
+		if e.whole && msg.StopReason == anthropic.StopReasonMaxTokens {
+			return nil, fmt.Errorf("anthropic: %w", ErrCutOff)
 		}
 		if msg.StopReason != anthropic.StopReasonToolUse || len(calls) == 0 || last {
 			break
