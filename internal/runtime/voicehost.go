@@ -505,7 +505,10 @@ func (b *voiceBrain) Screen(ctx context.Context, h voice.Heard) voice.Verdict {
 		return open
 	}
 	state := b.screenState(h, time.Now())
-	qs := screenQuestions(h.Speaking, b.names)
+	qs := screenQuestions(h.Speaking, h.Newest != "", b.names)
+	if h.Speaking && h.Newest != "" {
+		state["newest_words"] = h.Newest
+	}
 	if h.Before != "" {
 		state["assistant_heard_first"] = h.Before
 		qs["amends"] = loopkit.Noul(screenAmendQuestion).When(
@@ -573,8 +576,12 @@ const screenAmendQuestion = "Transcription of the caller's line ran late: the as
 const screenStopQuestion = "The assistant is talking right now, and 'heard' was said over it. Should the assistant stop talking " +
 	"to let this person speak?"
 
+// screenNewestNote points the judge at the words that are new: a run of listening noises in front
+// of "stop" otherwise outweighs it.
+const screenNewestNote = " 'newest_words' is the part said since 'heard' was last judged: judge by that part, the words before it are what led up to it."
+
 // screenQuestions asks about what was heard; the assistant's names go in the question, where Jev weighs them.
-func screenQuestions(speaking bool, names []string) loopkit.Questions {
+func screenQuestions(speaking, newest bool, names []string) loopkit.Questions {
 	called := ""
 	if len(names) > 0 {
 		called = " The assistant answers to the name " + strings.Join(names, " or ") + ", which transcription often garbles."
@@ -588,8 +595,12 @@ func screenQuestions(speaking bool, names []string) loopkit.Questions {
 			"it breaks off mid-clause, for example ending on a preposition, article or conjunction"),
 	}
 	if speaking {
-		qs["stop"] = loopkit.Noul(screenStopQuestion+called).When(
-			"they are talking to the assistant: interrupting, correcting it, asking something, telling it to stop or wait, or changing the subject",
+		stop := screenStopQuestion
+		if newest {
+			stop += screenNewestNote
+		}
+		qs["stop"] = loopkit.Noul(stop+called).When(
+			"they are talking to the assistant: interrupting, correcting it, asking something, telling it to stop, wait, hang up or end the call, calling for its attention with a hello or its name, or changing the subject",
 			"a listening noise such as mm-hmm, yeah, okay or laughter, people talking among themselves or to someone else, background talk, or garbled transcription")
 	}
 	return qs
@@ -1125,7 +1136,7 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 		brain.endAbove = endAboveThreshold()
 		brain.respondAbove = voiceThreshold("KARMAX_VOICE_RESPOND_THRESHOLD", 0.45)
 		brain.doneAbove = voiceThreshold("KARMAX_VOICE_DONE_THRESHOLD", 0.25)
-		brain.stopAbove = voiceThreshold("KARMAX_VOICE_STOP_THRESHOLD", 0.65)
+		brain.stopAbove = voiceThreshold("KARMAX_VOICE_STOP_THRESHOLD", 0.6)
 		brain.amendAbove = voiceThreshold("KARMAX_VOICE_AMEND_THRESHOLD", 0.5)
 		brain.screen = rt.decide
 		brain.promiseAbove = voiceThreshold("KARMAX_VOICE_PROMISE_THRESHOLD", 0.7)

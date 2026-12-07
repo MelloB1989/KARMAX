@@ -63,14 +63,16 @@ type screening struct {
 	log   *zap.Logger
 	ctx   context.Context
 
-	mu        sync.Mutex
-	pending   *heardMsg
-	busy      bool
-	inflight  string
-	settle    *time.Timer
-	recent    []judged
-	waiters   map[string][]chan Verdict
-	overheard []string
+	mu       sync.Mutex
+	pending  *heardMsg
+	busy     bool
+	inflight string
+	settle   *time.Timer
+	recent   []judged
+	// talkedOver is what was last judged while the assistant spoke, so the next judgement knows which words are new.
+	talkedOver string
+	waiters    map[string][]chan Verdict
+	overheard  []string
 	// settled confirms a provisional utterance's words, releasing its reply.
 	settled func(id int64)
 	// activity is signalled on every hearing, so a held turn knows the caller is still talking.
@@ -138,9 +140,16 @@ func (s *screening) run() {
 		key := normWords(h.text)
 		s.inflight = key
 		over := append([]string(nil), s.overheard...)
+		newest := ""
+		if h.speaking {
+			newest = wordsSince(h.text, s.talkedOver)
+			s.talkedOver = h.text
+		} else {
+			s.talkedOver = ""
+		}
 		s.mu.Unlock()
 
-		v := s.judge(Heard{Text: h.text, Speaking: h.speaking, Overheard: over})
+		v := s.judge(Heard{Text: h.text, Speaking: h.speaking, Newest: newest, Overheard: over})
 
 		s.mu.Lock()
 		s.inflight = ""
@@ -148,6 +157,15 @@ func (s *screening) run() {
 		s.mu.Unlock()
 		s.write(wire{Type: "verdict", Seq: h.seq, Stop: h.speaking && v.Stop})
 	}
+}
+
+// wordsSince is what text adds to before, or "" when it does not carry on from it.
+func wordsSince(text, before string) string {
+	text, before = strings.TrimSpace(text), strings.TrimSpace(before)
+	if before == "" || len(text) <= len(before) || !strings.HasPrefix(text, before) {
+		return ""
+	}
+	return strings.TrimSpace(text[len(before):])
 }
 
 func (s *screening) judge(h Heard) Verdict {

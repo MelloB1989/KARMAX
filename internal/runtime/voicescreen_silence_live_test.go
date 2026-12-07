@@ -73,7 +73,7 @@ func TestLiveVoiceScreenAfterSilence(t *testing.T) {
 		without := b.screenState(h, now)
 		for name, st := range map[string]map[string]any{"told": with, "not told": without} {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			d, err := b.screen(ctx, st, screenQuestions(false, b.names))
+			d, err := b.screen(ctx, st, screenQuestions(false, false, b.names))
 			cancel()
 			if err != nil {
 				t.Errorf("rough line: %v", err)
@@ -95,7 +95,7 @@ func TestLiveVoiceScreenAfterSilence(t *testing.T) {
 		now := time.Now()
 		truthful.lastSpoke = now.Add(-40 * time.Second)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		d, err := truthful.screen(ctx, truthful.screenState(voice.Heard{Text: heard, Overheard: side[:2]}, now), screenQuestions(false, truthful.names))
+		d, err := truthful.screen(ctx, truthful.screenState(voice.Heard{Text: heard, Overheard: side[:2]}, now), screenQuestions(false, false, truthful.names))
 		cancel()
 		if err != nil {
 			t.Errorf("truthful: %v", err)
@@ -117,7 +117,7 @@ func TestLiveVoiceScreenAfterSilence(t *testing.T) {
 		score := func(state map[string]any) float64 {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			d, err := b.screen(ctx, state, screenQuestions(false, b.names))
+			d, err := b.screen(ctx, state, screenQuestions(false, false, b.names))
 			if err != nil {
 				t.Errorf("%q: %v", tc.heard, err)
 				return -1
