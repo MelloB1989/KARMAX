@@ -121,10 +121,25 @@ func (c *callerCard) Name() string {
 func (c *callerCard) fill(digits string, book callerBook, mem callerMemory) {
 	ctx, cancel := context.WithTimeout(context.Background(), callerLookBudget)
 	defer cancel()
-	var contact bookContact
+	deadline, _ := ctx.Deadline()
+	var wg sync.WaitGroup
+	remember := func(query string) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			lines := mem.linesWithin(query, callerMemoryMax, time.Until(deadline))
+			c.mu.Lock()
+			c.memory = lines
+			c.mu.Unlock()
+		}()
+	}
+	// A name finds what is remembered about a person; one already known need not wait for the book.
+	known := c.Name()
+	if mem != nil && known != "" {
+		remember(known)
+	}
 	if book != nil {
-		if got, ok := book.Contact(ctx, digits); ok {
-			contact = got
+		if contact, ok := book.Contact(ctx, digits); ok {
 			c.mu.Lock()
 			switch {
 			case c.name != "":
@@ -135,35 +150,34 @@ func (c *callerCard) fill(digits string, book callerBook, mem callerMemory) {
 			}
 			c.notes = contact.Notes
 			c.mu.Unlock()
+			if contact.Chat != "" {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					recent := book.Recent(ctx, contact.Chat, callerRecentMax)
+					c.mu.Lock()
+					c.recent = recent
+					c.mu.Unlock()
+				}()
+			}
 		}
 	}
-	var wg sync.WaitGroup
-	if book != nil && contact.Chat != "" {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			recent := book.Recent(ctx, contact.Chat, callerRecentMax)
-			c.mu.Lock()
-			c.recent = recent
-			c.mu.Unlock()
-		}()
-	}
-	if mem != nil {
-		// A name finds what is remembered about a person; a bare number finds only a note of the number itself.
+	if mem != nil && known == "" {
+		// A bare number finds only a note of the number itself.
 		query := digits
 		if name := c.Name(); name != "" {
 			query = name
 		}
-		left := callerLookBudget
-		if deadline, ok := ctx.Deadline(); ok {
-			left = time.Until(deadline)
-		}
-		lines := mem.linesWithin(query, callerMemoryMax, left)
-		c.mu.Lock()
-		c.memory = lines
-		c.mu.Unlock()
+		remember(query)
 	}
 	wg.Wait()
+}
+
+// found counts what the card holds, for the log: where the name came from, and how much else.
+func (c *callerCard) found() (nameFrom string, notes, memory, recent int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.from, len(c.notes), len(c.memory), len(c.recent)
 }
 
 // brief is the card as the voice reads it, "" when nothing is known.

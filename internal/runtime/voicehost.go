@@ -1253,7 +1253,13 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 		if digits := callerDigits(call.Peer); !operator && digits != "" {
 			brain.caller = newCallerCard(call.PeerName, savedCallerName(rt.store, digits), call.Unverified)
 			// The rest is a round trip or two: it arrives while the greeting plays.
-			go brain.caller.fill(digits, rt.callerBook(), lookup)
+			go func(card *callerCard) {
+				start := time.Now()
+				card.fill(digits, rt.callerBook(), lookup)
+				named, notes, memory, recent := card.found()
+				rt.log.Info("voice: looked the caller up", zap.String("call_id", call.CallID), zap.String("name_from", named),
+					zap.Int("notes", notes), zap.Int("memory", memory), zap.Int("messages", recent), zap.Duration("took", time.Since(start)))
+			}(brain.caller)
 		}
 		brain.lookup = lookup
 		brain.find = func(text string) []string { return lookup.linesFor(text, 5) }
