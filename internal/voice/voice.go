@@ -65,6 +65,13 @@ type Screener interface {
 	Screen(ctx context.Context, h Heard) Verdict
 }
 
+// Steady is a Screener whose reply nothing cuts but its own stop verdict: on a call where Steady
+// reports true, words said over the reply are not taken up as a turn, and the integration is asked
+// not to lower the reply while a sound is judged.
+type Steady interface {
+	Steady() bool
+}
+
 type sayKey struct{}
 
 // WithSay carries the function a brain streams speech through while it is still

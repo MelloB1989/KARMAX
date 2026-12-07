@@ -184,10 +184,13 @@ type voiceBrain struct {
 	caller *callerCard
 	// voiceName is what the voice calls itself, "" for KARMAX.
 	voiceName string
-	operator  bool
-	ledger    *voiceLedger
-	spendMu   sync.Mutex
-	spent     float64
+	// stopOnName makes being called voiceName the only thing that interrupts a reply.
+	stopOnName  bool
+	calledAbove float64
+	operator    bool
+	ledger      *voiceLedger
+	spendMu     sync.Mutex
+	spent       float64
 
 	// notices is what the brain says unprompted — a handed-off task coming
 	// back mid-call. done closes when the call ends, after which results go
@@ -560,8 +563,57 @@ const screenTalkTurns = 10
 // Screen asks Jev whether what the caller is saying is meant for the assistant, finished, and,
 // while the assistant talks, worth stopping for. It fails open to what calls did before screening:
 // answer everything, and stop for words over a reply (three of them in a group).
+// Steady reports that only the assistant's name interrupts it on this call.
+func (b *voiceBrain) Steady() bool { return b.stopOnName && b.voiceName != "" }
+
+// named is whether the name is plainly among the words, for when the judge cannot be asked.
+func named(text, name string) bool {
+	name = normWords(name)
+	for _, w := range strings.Fields(normWords(text)) {
+		if w == name {
+			return true
+		}
+	}
+	return false
+}
+
+// screenCalled judges words said over a reply that only the assistant's name interrupts.
+func (b *voiceBrain) screenCalled(ctx context.Context, h voice.Heard) voice.Verdict {
+	if b.screen == nil {
+		return voice.Verdict{Stop: named(h.Text, b.voiceName)}
+	}
+	state := map[string]any{"heard": h.Text, "assistant_name": b.voiceName}
+	start := time.Now()
+	d, err := b.screen(ctx, state, calledQuestions(b.voiceName))
+	if err != nil {
+		if !errors.Is(err, reflex.ErrUnavailable) {
+			b.log.Warn("voice: could not judge whether the name was called; going by the words", zap.Error(err))
+		}
+		return voice.Verdict{Stop: named(h.Text, b.voiceName)}
+	}
+	stop := d.Noul("called") >= b.calledAbove
+	b.log.Info("voice: screened", zap.String("heard", h.Text), zap.Bool("speaking", true),
+		zap.Float64("called", d.Noul("called")), zap.Duration("took", time.Since(start).Round(time.Millisecond)))
+	// Words that do not stop the reply are not a turn either: they were said over it.
+	return voice.Verdict{Stop: stop, Respond: stop, Done: true}
+}
+
+// calledQuestions asks only whether the assistant was called by its name.
+func calledQuestions(name string) loopkit.Questions {
+	return loopkit.Questions{
+		"called": loopkit.Noul("'heard' is a transcription of what a caller said while the assistant, whose name is "+name+
+			", was talking. The assistant carries on unless it is called by that name. Transcription often writes a name as a "+
+			"different word that sounds like it. Is the assistant's name among the words?").When(
+			"the name, or a word that sounds like the name and has no other business in the sentence, is said",
+			"the name is not said: any other words, however clearly meant for the assistant, such as stop, wait, hello, okay or a question"),
+	}
+}
+
 func (b *voiceBrain) Screen(ctx context.Context, h voice.Heard) voice.Verdict {
 	b.lookAhead(h.Text)
+	if h.Speaking && b.Steady() {
+		return b.screenCalled(ctx, h)
+	}
 	open := voice.Verdict{Respond: true, Done: true, Amends: h.Before != "",
 		Stop: h.Speaking && (!b.group || len(strings.Fields(h.Text)) >= 3)}
 	if b.screen == nil {
@@ -1250,6 +1302,8 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 			brain.names = append(brain.names, voiceName)
 		}
 		brain.voiceName = voiceName
+		brain.stopOnName = operator && rt.voiceManner().StopOnName
+		brain.calledAbove = voiceThreshold("KARMAX_VOICE_CALLED_THRESHOLD", 0.5)
 		if digits := callerDigits(call.Peer); !operator && digits != "" {
 			brain.caller = newCallerCard(call.PeerName, savedCallerName(rt.store, digits), call.Unverified)
 			// The rest is a round trip or two: it arrives while the greeting plays.

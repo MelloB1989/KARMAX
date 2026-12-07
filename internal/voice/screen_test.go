@@ -376,3 +376,59 @@ func TestNewWordsAreFoundThroughRevisedPunctuation(t *testing.T) {
 		}
 	}
 }
+
+// steadyBrain is a screening brain whose reply only its stop verdict cuts.
+type steadyBrain struct{ *screenBrain }
+
+func (steadyBrain) Steady() bool { return true }
+
+func startSteady(t *testing.T, brain Brain) (func(wire), func(time.Duration) (wire, bool), func()) {
+	t.Helper()
+	conn, done := dial(t, brain)
+	send(t, conn, wire{Type: "start", CallID: "t"})
+	if h, ok := recv(t, conn, 2*time.Second); !ok || h.Type != "hello" || !h.Screens || !h.Steady {
+		t.Fatalf("a steady brain must say so before the greeting, got %+v", h)
+	}
+	if g, ok := recv(t, conn, 2*time.Second); !ok || g.Text != "hi" {
+		t.Fatalf("greeting = %+v", g)
+	}
+	return func(m wire) { send(t, conn, m) }, func(d time.Duration) (wire, bool) { return recv(t, conn, d) }, done
+}
+
+func TestTalkOverASteadyReplyIsNotATurn(t *testing.T) {
+	brain := newScreenBrain()
+	put, get, done := startSteady(t, steadyBrain{brain})
+	defer done()
+	// Finished while the reply was still playing, and nothing in it stops the reply.
+	put(wire{Type: "utterance", ID: 1, Text: "skip the mail part", Speaking: true})
+	if m, ok := get(time.Second); !ok || m.Type != "ignore" || m.For != 1 {
+		t.Fatalf("talk over a steady reply must be let go, got %+v", m)
+	}
+	// The same over a reply, with the word that stops it, is a turn.
+	put(wire{Type: "utterance", ID: 2, Text: "wait skip the mail part", Speaking: true})
+	if m, ok := get(time.Second); !ok || m.Type != "ack" || m.For != 2 {
+		t.Fatalf("want ack for 2, got %+v", m)
+	}
+	if m, ok := get(time.Second); !ok || m.Type != "say" || m.For != 2 {
+		t.Fatalf("want the reply to 2, got %+v", m)
+	}
+	// Said once the reply was over, it is a turn like any other.
+	put(wire{Type: "utterance", ID: 3, Text: "and the calendar"})
+	if m, ok := get(time.Second); !ok || m.Type != "ack" || m.For != 3 {
+		t.Fatalf("want ack for 3, got %+v", m)
+	}
+	got := brain.answered()
+	if len(got) < 1 || len(got[0].Overheard) != 1 || got[0].Overheard[0] != "skip the mail part" {
+		t.Fatalf("what was said over the reply must reach the next turn as overheard: %+v", got)
+	}
+}
+
+func TestTalkOverAReplyIsStillATurnWithoutSteady(t *testing.T) {
+	brain := newScreenBrain()
+	put, get, done := startScreened(t, brain)
+	defer done()
+	put(wire{Type: "utterance", ID: 1, Text: "skip the mail part", Speaking: true})
+	if m, ok := get(time.Second); !ok || m.Type != "ack" || m.For != 1 {
+		t.Fatalf("want ack for 1, got %+v", m)
+	}
+}
