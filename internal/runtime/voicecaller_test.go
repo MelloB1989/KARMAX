@@ -152,6 +152,13 @@ func TestTheBookTakesOnlyTheNumberItself(t *testing.T) {
 	if !ok || c.Saved != "Asha" || c.Chosen != "asha" || c.Chat != "15550100123@s.whatsapp.net" || len(c.Notes) != 1 || c.Notes[0] != "Pays on time." {
 		t.Fatalf("contact %+v, %v", c, ok)
 	}
+	// What is remembered of a contact is read whole: its end is what is open with them.
+	remembered := strings.Repeat("Asha is a college friend. ", 50) + "She is owed the camera back by 2026-03-09."
+	hit = contact("15550100123", false)
+	hit["resolved"].(map[string]any)["contact"].(map[string]any)["memory"] = remembered
+	if c, _ := book.Contact(context.Background(), "15550100123"); len(c.Notes) != 2 || !strings.HasSuffix(c.Notes[1], "by 2026-03-09.") {
+		t.Fatalf("what is remembered of a contact was cut short: %d notes", len(c.Notes))
+	}
 	// A likeness is not the caller: another number, or a group of that name.
 	hit = contact("15550100124", false)
 	if _, ok := book.Contact(context.Background(), "15550100123"); ok {
