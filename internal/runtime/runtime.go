@@ -64,19 +64,21 @@ import (
 
 type KarmaxRuntime struct {
 	// deskFor replaces the fleet's own command as the way to the operator's sessions; tests set it.
-	deskFor   func() desk
-	cfg       *config.KarmaxConfig
-	log       *zap.Logger
-	store     *store.Store
-	bus       *bus.Log
-	memory    *memory.ManagerFactory
-	tools     *tools.Registry
-	mcpBridge *mcp.MCPBridge
-	agents    *agent.Registry
-	scheduler *scheduler.Scheduler
-	webhooks  *webhook.WebhookServer
-	comms     *comms.Manager
-	api       *api.Server
+	deskFor func() desk
+	// callerBookFor replaces wacli as the record of a caller's number; tests set it.
+	callerBookFor func() callerBook
+	cfg           *config.KarmaxConfig
+	log           *zap.Logger
+	store         *store.Store
+	bus           *bus.Log
+	memory        *memory.ManagerFactory
+	tools         *tools.Registry
+	mcpBridge     *mcp.MCPBridge
+	agents        *agent.Registry
+	scheduler     *scheduler.Scheduler
+	webhooks      *webhook.WebhookServer
+	comms         *comms.Manager
+	api           *api.Server
 	// google is the Google Calendar and Chat sources (googlesource.go).
 	google *googleSources
 	// memorySynced names the event sources a memory loop reads whole; their

@@ -325,7 +325,7 @@ func TestStreamedTagsFollowTheCapabilityFlag(t *testing.T) {
 	if !strings.Contains(callPrompt(true, "", ""), "[laughs]") || strings.Contains(callPrompt(false, "", ""), "[laughs]") {
 		t.Error("tag guidance must appear only for tag voices")
 	}
-	if !strings.Contains(callPrompt(false, "Jean", ""), "Your voice is named Jean") || strings.Contains(callPrompt(false, "", ""), "Your voice is named") {
+	if !strings.Contains(callPrompt(false, "Jean", ""), "On a call your name is Jean") || strings.Contains(callPrompt(false, "", ""), "On a call your name is") {
 		t.Error("the voice's name must be in the prompt exactly when it is known")
 	}
 }

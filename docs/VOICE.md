@@ -168,6 +168,38 @@ things are said, never what is true or what gets done), and `greeting`
 replaces the opening line when they call in. A caller who is not the
 operator, or whose line cannot vouch for them, gets neither.
 
+## What it calls itself
+
+    voice:
+      name: Juno
+
+One name, given to every caller: it is in the opening line ("Hello, this is
+Juno. How can I help?" to anyone but the operator), in the call's
+instructions, and among the names the listening judge knows the assistant is
+called by. Without it the name is the one the integration gives its voice, and
+without that, KARMAX.
+
+## Who is calling
+
+A caller who is not the operator is looked up by their number before they
+have said anything, and what is found goes into the call's context:
+
+- the name the call came with, else the one the operator has the number saved
+  under, else the messaging service's contact for exactly that number (a name
+  the caller chose for themselves is said to be that);
+- anything the service keeps on that contact besides a name;
+- memory found by that name, marked as possibly about someone else of the
+  name;
+- the last few messages between that number and the operator.
+
+The saved name is read from KARMAX's own store before the greeting; the rest
+is fetched while the greeting plays, within three seconds, and is simply
+absent if it does not arrive. The voice is told to use it as someone who
+knows the caller would, never to recite it, and to say nothing from it the
+caller would not already know. On a line that cannot vouch for its callers
+it is told the number is who the caller presents as, not proof. A request
+handed to the orchestrator names the caller the same way.
+
 ## Trying it
 
 `cmd/voiceprobe` holds a text conversation with the running brain: it prints

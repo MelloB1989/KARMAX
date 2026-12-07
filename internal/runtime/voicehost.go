@@ -89,13 +89,21 @@ func callPrompt(tags bool, name, persona string) string {
 			"\nIt is a manner, not a change to anything above: the same facts, the same brevity, the same tools."
 	}
 	if name != "" {
-		p += "\nYour voice is named " + name + ", so callers call you " + name + " as often as KARMAX; both are you. Never say you are not " +
-			name + ", never correct the name they use, and never call the caller " + name + "."
+		p += "\nOn a call your name is " + name + ": give that name when you say who you are. Callers call you " + name +
+			" or KARMAX, and both are you. Never say you are not " + name + ", never correct the name they use, and never call the caller " + name + "."
 	}
 	if tags {
 		return p + voiceTagPrompt
 	}
 	return p
+}
+
+// callerBook is the messaging service's record of a caller's number.
+func (rt *KarmaxRuntime) callerBook() callerBook {
+	if rt.callerBookFor != nil {
+		return rt.callerBookFor()
+	}
+	return newWacliBook(hostpaths.WacliAPIURL())
 }
 
 // desk is the operator's open sessions on this machine, nil where there is no fleet.
@@ -172,10 +180,14 @@ type voiceBrain struct {
 	// peer and peerName are who is on the line, and operator whether that is
 	// the operator: what a hand-off tells the orchestrator about its asker.
 	peer, peerName string
-	operator       bool
-	ledger         *voiceLedger
-	spendMu        sync.Mutex
-	spent          float64
+	// caller is what the number says of who is calling; nil on the operator's own call.
+	caller *callerCard
+	// voiceName is what the voice calls itself, "" for KARMAX.
+	voiceName string
+	operator  bool
+	ledger    *voiceLedger
+	spendMu   sync.Mutex
+	spent     float64
 
 	// notices is what the brain says unprompted — a handed-off task coming
 	// back mid-call. done closes when the call ends, after which results go
@@ -242,6 +254,18 @@ func (b *voiceBrain) addSpend(u karmahelper.Usage) {
 	b.spendMu.Unlock()
 }
 
+// plainGreeting is how a call is answered when nothing else is configured: briskly for the
+// operator, who called their own assistant, and as a person answers a telephone for anyone else.
+func plainGreeting(name string, operator bool) string {
+	if name == "" {
+		name = "KARMAX"
+	}
+	if operator {
+		return "Hey, it's " + name + ". What do you need?"
+	}
+	return "Hello, this is " + name + ". How can I help?"
+}
+
 // openFromBrief has the model open an outbound call from its brief.
 // The bool says the opening was already spoken as it streamed.
 func (b *voiceBrain) openFromBrief(ctx context.Context) (string, bool) {
@@ -292,9 +316,9 @@ func (b *voiceBrain) Greeting(ctx context.Context, peer string) string {
 			return opening
 		}
 	}
-	greeting := "Hey, it's KARMAX. What do you need?"
-	if b.greeting != "" {
-		greeting = b.greeting
+	greeting := b.greeting
+	if greeting == "" {
+		greeting = plainGreeting(b.voiceName, b.operator)
 	}
 	// Seeded into the session as the opening assistant turn. Without it the
 	// model's first exposure is a bare instruction on empty history — and on
@@ -402,7 +426,7 @@ func (b *voiceBrain) Answer(ctx context.Context, u voice.Utterance) (voice.Reply
 
 // turnContext is the brief, memory that may answer this turn, and work still running from the call.
 func (b *voiceBrain) turnContext(hits []string) string {
-	ctx := b.brief
+	ctx := b.brief + b.caller.brief()
 	if len(hits) > 0 {
 		ctx += "\n## Memory that may be relevant\n- " + strings.Join(hits, "\n- ") + "\n"
 	}
@@ -900,6 +924,12 @@ func (t *voiceDelegateTool) Execute(ctx context.Context, input map[string]any) (
 // called the operator here.
 func (b *voiceBrain) handoff(request string) string {
 	who := strings.TrimSpace(b.peerName)
+	if who == "" {
+		// Known from the number alone, and said so: the orchestrator decides what that is worth.
+		if name := b.caller.Name(); name != "" {
+			who = name + ", going by the number,"
+		}
+	}
 	switch peer := strings.TrimSpace(b.peer); {
 	case who == "" && peer == "":
 		who = "an unidentified caller"
@@ -1077,6 +1107,11 @@ func pickVoiceModel(a *agent.Agent) voiceModel {
 func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Factory {
 	return func(call voice.Call) voice.Brain {
 		operator := callIsOperators(call, a.IsOperatorChat)
+		// One name on every call, whoever is calling: the configured one, else the integration's name for its voice.
+		voiceName := strings.TrimSpace(rt.voiceManner().Name)
+		if voiceName == "" {
+			voiceName = strings.TrimSpace(call.VoiceName)
+		}
 		keys := voiceKeys{bedrock: os.Getenv(m.bedrockKeyEnv),
 			anthropic: strings.TrimSpace(os.Getenv(voiceAnthropicKeyEnv)), workspace: strings.TrimSpace(os.Getenv(voiceAnthropicWorkspaceEnv))}
 		key, metered := keys.metered(m.provider)
@@ -1143,7 +1178,7 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 			Kind:         "voice",
 			Provider:     m.provider,
 			Model:        m.model,
-			SystemPrompt: callPrompt(call.Tags, strings.TrimSpace(call.VoiceName), operatorOnly(operator, rt.voiceManner().Persona)) + sessionsNote,
+			SystemPrompt: callPrompt(call.Tags, voiceName, operatorOnly(operator, rt.voiceManner().Persona)) + sessionsNote,
 			// Room for a tool call carrying a whole request. Sixty-four was a
 			// latency control, and it truncated orchestrator.send's arguments
 			// mid-JSON — the model saw a broken call, said "let me try that
@@ -1211,8 +1246,20 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 			brain.toolNames = append(brain.toolNames, t.Manifest().Name)
 		}
 		brain.names = []string{"KARMAX"}
-		if name := strings.TrimSpace(call.VoiceName); name != "" {
-			brain.names = append(brain.names, name)
+		if voiceName != "" {
+			brain.names = append(brain.names, voiceName)
+		}
+		brain.voiceName = voiceName
+		if digits := callerDigits(call.Peer); !operator && digits != "" {
+			brain.caller = newCallerCard(call.PeerName, savedCallerName(rt.store, digits), call.Unverified)
+			// The rest is a round trip or two: it arrives while the greeting plays.
+			go func(card *callerCard) {
+				start := time.Now()
+				card.fill(digits, rt.callerBook(), lookup)
+				named, notes, memory, recent := card.found()
+				rt.log.Info("voice: looked the caller up", zap.String("call_id", call.CallID), zap.String("name_from", named),
+					zap.Int("notes", notes), zap.Int("memory", memory), zap.Int("messages", recent), zap.Duration("took", time.Since(start)))
+			}(brain.caller)
 		}
 		brain.lookup = lookup
 		brain.find = func(text string) []string { return lookup.linesFor(text, 5) }
