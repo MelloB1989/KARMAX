@@ -239,6 +239,13 @@ type KarmaxCoreConfig struct {
 // listed there is one: WhatsApp calling through wacli, named "whatsapp".
 type VoiceConfig struct {
 	Providers []VoiceProviderConfig `yaml:"providers"`
+	// Persona is how the voice carries itself on a call with the operator:
+	// its manner, what it calls them, the language it speaks. A call with
+	// anyone else is not given it.
+	Persona string `yaml:"persona"`
+	// Greeting is what the voice says when the operator calls; empty keeps
+	// the plain one.
+	Greeting string `yaml:"greeting"`
 }
 
 // VoiceProviderConfig is one voice integration: the name calls name it by,

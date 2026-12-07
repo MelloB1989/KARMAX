@@ -154,6 +154,20 @@ What a caller asks the assistant to pass on reaches the orchestrator labelled
 with who asked, whether that is the operator, and what the call was for. It
 is never presented as the operator's instruction unless it is.
 
+## How it is with the operator
+
+Two settings under `voice:` shape the operator's own calls and nobody else's:
+
+    voice:
+      persona: |
+        Warm and quick. Call them by their first name. English only.
+      greeting: "Hey, it's me. What do you need?"
+
+`persona` is added to the call's instructions as a manner (it changes how
+things are said, never what is true or what gets done), and `greeting`
+replaces the opening line when they call in. A caller who is not the
+operator, or whose line cannot vouch for them, gets neither.
+
 ## Trying it
 
 `cmd/voiceprobe` holds a text conversation with the running brain: it prints
