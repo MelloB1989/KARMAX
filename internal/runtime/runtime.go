@@ -876,11 +876,14 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 			Extract: func(ctx context.Context, key, prompt string) (string, error) {
 				return harnessRT.get().harnessExtract(ctx, key, prompt)
 			}}
-		waMemory.start(chatMem, waNames, func(c *chatmemory.Config) {
-			// The configured accounts, and the directory's answer, which
-			// includes the LIDs it has learned.
-			c.OperatorIDs, c.IsOperator = operatorChats, who.IsOperator
-		}, func(c chatmemory.Chat, text string, at time.Time) bool { return s.SentWhatsApp(c.ID, text, at) })
+		// The configured accounts, and the directory's answer, which includes
+		// the LIDs it has learned.
+		operatorIs := func(c *chatmemory.Config) { c.OperatorIDs, c.IsOperator = operatorChats, who.IsOperator }
+		waMemory.start(chatMem, waNames, operatorIs,
+			func(c chatmemory.Chat, text string, at time.Time) bool { return s.SentWhatsApp(c.ID, text, at) })
+		// The operator's other WhatsApp accounts, which KARMAX reads into
+		// memory and never speaks through. See listenaccounts.go.
+		startListenAccounts(chatMem, waNames, hostpaths.WacliAPIURL(), operatorIs)
 
 		// Google Calendar and Chat: every signed-in account's events to the
 		// primary agent, and the actions to answer them. See googlesource.go.

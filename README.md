@@ -143,6 +143,18 @@ named after it: `KARMAX_WA_MEMORY=off` / `KARMAX_GCHAT_MEMORY=off` turn one off,
 to skip. While a loop reads a source's conversations, that source's event turns act on a
 message but leave filing it to the loop, so memory holds each conversation once.
 
+The operator may have WhatsApp accounts KARMAX should hear and never speak through.
+Each is linked to a wacli daemon of its own (its own `WACLI_HOME` and port, started with
+`WACLI_LISTEN_ONLY=1` so the daemon itself refuses to send) and named in
+`KARMAX_WA_LISTEN=name=url[,name=url]`, for example `personal=http://127.0.0.1:8766`.
+Such an account gets a memory loop of its own, `wa-memory-<name>`, with the same settings
+under its own name (`KARMAX_WA_MEMORY_PERSONAL_SINCE`, `~/.karmax/wa-memory-personal-deny.txt`),
+and nothing else: no channel, webhook or tool points at it, so a message there never starts a
+turn and nothing can be sent from it. A group both accounts are in, and the chat between the
+two, are left to the main account's loop. An account whose daemon is not running is skipped
+quietly. A tick stops starting batches four minutes before its deadline, so a long backfill
+ends each run with work left over rather than failing inside a model call.
+
 A write folds into the document that already holds its subject rather than replacing it, so
 the fortieth fact about a project does not delete the previous thirty-nine. Two properties
 of that store shape everything built on it: a write is a **whole-file overwrite**, and reads

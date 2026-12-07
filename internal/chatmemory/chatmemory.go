@@ -168,6 +168,10 @@ type Config struct {
 	// BatchChars and BatchMessages bound one batch.
 	BatchChars    int
 	BatchMessages int
+	// Reserve is how long before a tick's deadline no further batch is
+	// started, so a long backfill ends its tick with work left over instead
+	// of being cut off inside a model call (four minutes).
+	Reserve time.Duration
 	// Location is the operator's zone: messages are shown, and facts dated,
 	// by the operator's own day. Nil is the machine's zone.
 	Location *time.Location
@@ -233,6 +237,9 @@ func New(cfg Config, src Source, mem Memory, cur Cursors, sent func(c Chat, text
 	}
 	if cfg.BatchMessages <= 0 {
 		cfg.BatchMessages = 150
+	}
+	if cfg.Reserve <= 0 {
+		cfg.Reserve = 4 * time.Minute
 	}
 	if cfg.Location == nil {
 		cfg.Location = time.Local
@@ -313,6 +320,13 @@ func (s *Syncer) start(c Chat, looked map[string]time.Time) (time.Time, error) {
 	return at.Add(-s.cfg.Lookback), nil
 }
 
+// outOfTime reports whether the tick is too near its deadline to start
+// another batch.
+func (s *Syncer) outOfTime(ctx context.Context) bool {
+	deadline, ok := ctx.Deadline()
+	return ok && time.Until(deadline) < s.cfg.Reserve
+}
+
 type pending struct {
 	chat Chat
 	cur  Cursor
@@ -383,7 +397,7 @@ func (s *Syncer) Tick(ctx context.Context) (Result, error) {
 	for len(queue) > 0 {
 		var next []pending
 		for _, p := range queue {
-			if res.Batches >= budget {
+			if res.Batches >= budget || s.outOfTime(ctx) {
 				res.More = true
 				return res, nil
 			}
