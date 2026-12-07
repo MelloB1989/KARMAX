@@ -249,6 +249,9 @@ type VoiceConfig struct {
 	// Greeting is what the voice says when the operator calls; empty keeps
 	// the plain one.
 	Greeting string `yaml:"greeting"`
+	// StopOnName makes Name the only thing that interrupts the voice on the
+	// operator's own calls: other talk over it, and noise, are let pass.
+	StopOnName bool `yaml:"stop_on_name"`
 }
 
 // VoiceProviderConfig is one voice integration: the name calls name it by,

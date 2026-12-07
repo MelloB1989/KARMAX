@@ -179,6 +179,27 @@ instructions, and among the names the listening judge knows the assistant is
 called by. Without it the name is the one the integration gives its voice, and
 without that, KARMAX.
 
+## Stopping it only by name
+
+    voice:
+      name: Juno
+      stop_on_name: true
+
+On the operator's own calls, with a name set, nothing interrupts a reply but
+that name. While the assistant talks the judge is asked one thing about what
+it hears, whether the name was said (a transcriber's near miss counts); if the
+judge cannot be reached, the name has to be plainly among the words. Anything
+else said over a reply, and any noise, is let pass, and reaches the next turn
+as talk that was overheard. Words said once the reply is over are a turn as on
+any call.
+
+The brain tells the integration so with `"steady": true` on `hello`. An
+integration that honours it leaves the reply at full volume while a sound is
+judged, and marks an `utterance` it took as finished while the reply was
+still playing with `"speaking": true`, which is what lets the brain let that
+turn go. One that knows neither field still gets name-only stop verdicts, but
+a whole turn spoken over a reply ends it as before.
+
 ## Who is calling
 
 A caller who is not the operator is looked up by their number before they

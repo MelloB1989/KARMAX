@@ -19,10 +19,14 @@ import (
 // assistant neither cuts it off nor gets a reply.
 //
 //	integration → brain: {"type":"hearing", "seq", "text", "speaking"}
-//	brain → integration: {"type":"hello", "screens":true}   — once, before the greeting
+//	brain → integration: {"type":"hello", "screens":true, "steady"} — once, before the greeting
 //	                     {"type":"verdict", "seq", "stop"}  — per judged hearing
 //	                     {"type":"ack", "for"}              — this utterance is being answered
 //	                     {"type":"ignore", "for"}           — this utterance gets no reply
+//
+// A steady brain's reply is cut by its stop verdict and nothing else: the integration leaves the
+// reply at full volume while a sound is judged, and a turn that finished while the reply was still
+// playing ("speaking" on the utterance) is let go unless the verdict on its words is to stop.
 //
 // An utterance marked "tail" is words the transcriber delivered after their turn was sent. They
 // join that turn, and a turn already being answered is answered again only if they change it.
@@ -75,6 +79,8 @@ type screening struct {
 	overheard  []string
 	// settled confirms a provisional utterance's words, releasing its reply.
 	settled func(id int64)
+	// steady lets go of a turn that finished over the reply unless its words stop the reply.
+	steady bool
 	// activity is signalled on every hearing, so a held turn knows the caller is still talking.
 	activity chan struct{}
 }
@@ -308,6 +314,14 @@ func (s *screening) screenTurns(in <-chan wire, accept func(wire, []string)) {
 			text = whole
 		}
 		last, lastTaken = text, false
+		if s.steady && m.Speaking {
+			if over := s.judge(Heard{Text: text, Speaking: true}); !over.Stop {
+				s.log.Info("voice: talk over the reply did not stop it", zap.Int64("id", m.ID), zap.String("heard", text))
+				s.addOverheard(text)
+				s.write(wire{Type: "ignore", For: m.ID})
+				continue
+			}
+		}
 		v := s.verdictFor(text)
 		if !v.Respond {
 			s.log.Info("voice: not answering what was heard", zap.Int64("id", m.ID), zap.String("heard", text))
