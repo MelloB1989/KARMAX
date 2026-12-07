@@ -314,3 +314,50 @@ func TestLateWordsThatChangeNothingReleaseTheHeldReply(t *testing.T) {
 		}
 	}
 }
+
+func TestTheJudgeIsToldWhichWordsAreNew(t *testing.T) {
+	brain := newScreenBrain()
+	put, get, done := startScreened(t, brain)
+	defer done()
+	put(wire{Type: "hearing", Seq: 1, Text: "okay okay", Speaking: true})
+	if _, ok := get(time.Second); !ok {
+		t.Fatal("no verdict for the first words")
+	}
+	put(wire{Type: "hearing", Seq: 2, Text: "okay okay wait stop", Speaking: true})
+	if v, ok := get(time.Second); !ok || !v.Stop {
+		t.Fatalf("the order to stop must stop the reply: %+v", v)
+	}
+	put(wire{Type: "hearing", Seq: 3, Text: "something else", Speaking: true})
+	if _, ok := get(time.Second); !ok {
+		t.Fatal("no verdict for a new stretch of talk")
+	}
+	brain.mu.Lock()
+	defer brain.mu.Unlock()
+	if len(brain.judged) != 3 {
+		t.Fatalf("judged %d times, want 3", len(brain.judged))
+	}
+	for i, want := range []string{"", "wait stop", ""} {
+		if got := brain.judged[i].Newest; got != want {
+			t.Errorf("judgement %d: newest = %q, want %q", i+1, got, want)
+		}
+	}
+}
+
+func TestWordsSaidWhileQuietAreNotNewOverAReply(t *testing.T) {
+	brain := newScreenBrain()
+	put, get, done := startScreened(t, brain)
+	defer done()
+	put(wire{Type: "hearing", Seq: 1, Text: "so about", Speaking: false})
+	if _, ok := get(time.Second); !ok {
+		t.Fatal("no verdict")
+	}
+	put(wire{Type: "hearing", Seq: 2, Text: "so about tomorrow", Speaking: true})
+	if _, ok := get(time.Second); !ok {
+		t.Fatal("no verdict")
+	}
+	brain.mu.Lock()
+	defer brain.mu.Unlock()
+	if got := brain.judged[len(brain.judged)-1].Newest; got != "" {
+		t.Errorf("newest = %q for words first judged over the reply", got)
+	}
+}

@@ -77,7 +77,7 @@ func TestLiveVoiceScreenFollowUps(t *testing.T) {
 		if tc.side != nil {
 			state["recent_side_talk"] = tc.side
 		}
-		d, err := rt.decide(context.Background(), state, screenQuestions(false, b.names))
+		d, err := rt.decide(context.Background(), state, screenQuestions(false, false, b.names))
 		if err != nil {
 			t.Fatal(err)
 		}

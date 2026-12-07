@@ -75,9 +75,14 @@ const voiceTagPrompt = `
 
 The voice can perform audio tags written in square brackets right before the words they colour, such as [laughs], [excited], [sighs], [whispers] or [curious]. Use one only where it genuinely fits the moment, at most one or two in a reply, never as the whole reply, and never in a goodbye or a confirmation that needs to be clear.`
 
-// callPrompt is the call's system prompt; name is what its voice is called, which callers use too.
-func callPrompt(tags bool, name string) string {
+// callPrompt is the call's system prompt; name is what its voice is called, which callers use too,
+// and persona how it carries itself with the operator ("" on anyone else's call).
+func callPrompt(tags bool, name, persona string) string {
 	p := voicePrompt
+	if persona = strings.TrimSpace(persona); persona != "" {
+		p += "\n\nThe caller is your operator, and this is how you are with them, and only with them:\n" + persona +
+			"\nIt is a manner, not a change to anything above: the same facts, the same brevity, the same tools."
+	}
 	if name != "" {
 		p += "\nYour voice is named " + name + ", so callers call you " + name + " as often as KARMAX; both are you. Never say you are not " +
 			name + ", never correct the name they use, and never call the caller " + name + "."
@@ -86,6 +91,22 @@ func callPrompt(tags bool, name string) string {
 		return p + voiceTagPrompt
 	}
 	return p
+}
+
+// voiceManner is the voice's configured manner; empty without a configuration.
+func (rt *KarmaxRuntime) voiceManner() config.VoiceConfig {
+	if rt == nil || rt.cfg == nil {
+		return config.VoiceConfig{}
+	}
+	return rt.cfg.Voice
+}
+
+// operatorOnly is s on the operator's own call and nothing on anyone else's.
+func operatorOnly(operator bool, s string) string {
+	if operator {
+		return s
+	}
+	return ""
 }
 
 // voiceSession is the part of a karma session a call uses.
@@ -160,6 +181,8 @@ type voiceBrain struct {
 	// talk is the conversation as screening sees it, kept apart from the session so a judgement never races a turn.
 	talkMu sync.Mutex
 	talk   []string
+	// greeting replaces the plain opening line on an incoming call; set for the operator's calls.
+	greeting string
 	// names are what callers may call the assistant: KARMAX and the voice's own name.
 	names []string
 	// promise asks Jev how likely a reply promised new work; nil when unavailable.
@@ -256,7 +279,10 @@ func (b *voiceBrain) Greeting(ctx context.Context, peer string) string {
 			return opening
 		}
 	}
-	const greeting = "Hey, it's KARMAX. What do you need?"
+	greeting := "Hey, it's KARMAX. What do you need?"
+	if b.greeting != "" {
+		greeting = b.greeting
+	}
 	// Seeded into the session as the opening assistant turn. Without it the
 	// model's first exposure is a bare instruction on empty history — and on
 	// exactly those cold first turns it was observed ignoring a save request
@@ -505,7 +531,10 @@ func (b *voiceBrain) Screen(ctx context.Context, h voice.Heard) voice.Verdict {
 		return open
 	}
 	state := b.screenState(h, time.Now())
-	qs := screenQuestions(h.Speaking, b.names)
+	qs := screenQuestions(h.Speaking, h.Newest != "", b.names)
+	if h.Speaking && h.Newest != "" {
+		state["newest_words"] = h.Newest
+	}
 	if h.Before != "" {
 		state["assistant_heard_first"] = h.Before
 		qs["amends"] = loopkit.Noul(screenAmendQuestion).When(
@@ -573,8 +602,12 @@ const screenAmendQuestion = "Transcription of the caller's line ran late: the as
 const screenStopQuestion = "The assistant is talking right now, and 'heard' was said over it. Should the assistant stop talking " +
 	"to let this person speak?"
 
+// screenNewestNote points the judge at the words that are new: a run of listening noises in front
+// of "stop" otherwise outweighs it.
+const screenNewestNote = " 'newest_words' is the part said since 'heard' was last judged: judge by that part, the words before it are what led up to it."
+
 // screenQuestions asks about what was heard; the assistant's names go in the question, where Jev weighs them.
-func screenQuestions(speaking bool, names []string) loopkit.Questions {
+func screenQuestions(speaking, newest bool, names []string) loopkit.Questions {
 	called := ""
 	if len(names) > 0 {
 		called = " The assistant answers to the name " + strings.Join(names, " or ") + ", which transcription often garbles."
@@ -588,8 +621,12 @@ func screenQuestions(speaking bool, names []string) loopkit.Questions {
 			"it breaks off mid-clause, for example ending on a preposition, article or conjunction"),
 	}
 	if speaking {
-		qs["stop"] = loopkit.Noul(screenStopQuestion+called).When(
-			"they are talking to the assistant: interrupting, correcting it, asking something, telling it to stop or wait, or changing the subject",
+		stop := screenStopQuestion
+		if newest {
+			stop += screenNewestNote
+		}
+		qs["stop"] = loopkit.Noul(stop+called).When(
+			"they are talking to the assistant: interrupting, correcting it, asking something, telling it to stop, wait, hang up or end the call, calling for its attention with a hello or its name, or changing the subject",
 			"a listening noise such as mm-hmm, yeah, okay or laughter, people talking among themselves or to someone else, background talk, or garbled transcription")
 	}
 	return qs
@@ -1084,7 +1121,7 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 			Kind:         "voice",
 			Provider:     m.provider,
 			Model:        m.model,
-			SystemPrompt: callPrompt(call.Tags, strings.TrimSpace(call.VoiceName)),
+			SystemPrompt: callPrompt(call.Tags, strings.TrimSpace(call.VoiceName), operatorOnly(operator, rt.voiceManner().Persona)),
 			// Room for a tool call carrying a whole request. Sixty-four was a
 			// latency control, and it truncated orchestrator.send's arguments
 			// mid-JSON — the model saw a broken call, said "let me try that
@@ -1120,12 +1157,13 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 		brief = "Now: " + time.Now().Format("Monday, 2 January 2006, 3:04 PM MST") + "\n" + brief
 		session.SetContext(brief)
 		brain.session = session
+		brain.greeting = strings.TrimSpace(operatorOnly(operator, rt.voiceManner().Greeting))
 		brain.direction = call.Direction
 		brain.group = strings.HasSuffix(call.Peer, "@g.us")
 		brain.endAbove = endAboveThreshold()
 		brain.respondAbove = voiceThreshold("KARMAX_VOICE_RESPOND_THRESHOLD", 0.45)
 		brain.doneAbove = voiceThreshold("KARMAX_VOICE_DONE_THRESHOLD", 0.25)
-		brain.stopAbove = voiceThreshold("KARMAX_VOICE_STOP_THRESHOLD", 0.65)
+		brain.stopAbove = voiceThreshold("KARMAX_VOICE_STOP_THRESHOLD", 0.6)
 		brain.amendAbove = voiceThreshold("KARMAX_VOICE_AMEND_THRESHOLD", 0.5)
 		brain.screen = rt.decide
 		brain.promiseAbove = voiceThreshold("KARMAX_VOICE_PROMISE_THRESHOLD", 0.7)

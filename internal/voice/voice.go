@@ -36,7 +36,10 @@ type Utterance struct {
 type Heard struct {
 	Text string
 	// Speaking means the assistant is mid-reply while this is said.
-	Speaking  bool
+	Speaking bool
+	// Newest is the part of Text said since it was last judged over the same reply; empty when
+	// Text is all new. An order to stop that follows a run of listening noises is in here.
+	Newest    string
 	Overheard []string
 	// Before is the turn the assistant already took up when Text is that turn with late-transcribed
 	// words added; the verdict then says whether they change it.
