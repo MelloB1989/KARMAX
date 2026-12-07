@@ -361,3 +361,18 @@ func TestWordsSaidWhileQuietAreNotNewOverAReply(t *testing.T) {
 		t.Errorf("newest = %q for words first judged over the reply", got)
 	}
 }
+
+func TestNewWordsAreFoundThroughRevisedPunctuation(t *testing.T) {
+	for _, c := range []struct{ text, before, want string }{
+		{"Okay, okay, okay, sure. Hang up, hang up.", "okay okay okay.", "sure. Hang up, hang up."},
+		{"That's fine, stop now", "that's fine.", "stop now"},
+		{"okay okay", "okay okay", ""},
+		{"okay", "okay okay", ""},
+		{"no wait stop", "okay okay", ""},
+		{"okay then stop", "", ""},
+	} {
+		if got := wordsSince(c.text, c.before); got != c.want {
+			t.Errorf("wordsSince(%q, %q) = %q, want %q", c.text, c.before, got, c.want)
+		}
+	}
+}

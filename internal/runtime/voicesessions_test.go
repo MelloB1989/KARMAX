@@ -176,3 +176,25 @@ func TestOnlyTheOperatorsCallReachesSessions(t *testing.T) {
 		t.Errorf("%d tools, want list, peek and tell", len(got))
 	}
 }
+
+func TestASessionThatNeverPicksTheMessageUpHasNotAnswered(t *testing.T) {
+	d := &fakeDesk{states: []string{"idle"}}
+	b := sessionBrain()
+	tool := &sessionTellTool{brain: b, desk: d, from: "helper", poll: 5 * time.Millisecond, settle: 40 * time.Millisecond}
+	if _, err := tool.Execute(context.Background(), map[string]any{"session": "build", "message": "are you there"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case n := <-b.notices:
+		if !strings.Contains(n.Text, "has not picked it up yet") {
+			t.Fatalf("announced %q", n.Text)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("nothing was said")
+	}
+	b.runningMu.Lock()
+	defer b.runningMu.Unlock()
+	if strings.Contains(strings.Join(b.finished, "\n"), "checkout tests pass") {
+		t.Error("a screen that was there before the message was kept as its answer")
+	}
+}

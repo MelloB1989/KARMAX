@@ -185,8 +185,8 @@ const (
 	screenChars = 3000
 	// answerPoll is how often a told session is looked at, answerSettle how long it has to start
 	// on the message before quiet counts as its answer, and answerWait how long it is watched.
-	answerPoll   = 3 * time.Second
-	answerSettle = 20 * time.Second
+	answerPoll   = 1500 * time.Millisecond
+	answerSettle = 30 * time.Second
 	answerWait   = 5 * time.Minute
 )
 
@@ -286,6 +286,11 @@ func screenTail(screen string) string {
 	return out
 }
 
+// tellPreface says where a message to a session comes from, and how far to trust it: on a
+// telephone line the operator is known by their number.
+const tellPreface = "Said by the operator on a phone call with their voice assistant, which is passing it on. The caller is " +
+	"known by the line they called on, so for anything that cannot be undone, get their written word first. The message: "
+
 type sessionTellTool struct {
 	brain *voiceBrain
 	desk  desk
@@ -349,7 +354,7 @@ func (t *sessionTellTool) deliver(s deskSession, message string) {
 	defer b.inFlight.Add(-1)
 	defer b.track("a message to the session " + s.spoken())()
 	ctx, cancel := context.WithTimeout(context.Background(), deskTell)
-	err := t.desk.Tell(ctx, s.Name, t.from, "From the operator, on a phone call with their voice assistant: "+message)
+	err := t.desk.Tell(ctx, s.Name, t.from, tellPreface+message)
 	cancel()
 	if err != nil {
 		b.log.Warn("voice: a message to a session did not go through", zap.String("session", s.Name), zap.Error(err))
@@ -357,8 +362,12 @@ func (t *sessionTellTool) deliver(s deskSession, message string) {
 		return
 	}
 	b.log.Info("voice: told a session", zap.String("session", s.Name))
-	screen, ok := t.awaitAnswer(s.Name)
-	if !ok {
+	screen, state := t.awaitAnswer(s.Name)
+	switch state {
+	case answerNone:
+		b.announce(s.spoken()+" has the message, but has not picked it up yet.", "")
+		return
+	case answerPending:
 		b.announce(s.spoken()+" has the message, and is still working on it.", "")
 		return
 	}
@@ -366,9 +375,17 @@ func (t *sessionTellTool) deliver(s deskSession, message string) {
 		"The session "+s.spoken()+" was told: "+message+"\nIt has finished its turn. The end of its screen now reads:\n"+screenTail(screen))
 }
 
-// awaitAnswer watches a told session until its turn is over, and returns its screen then; false if
-// it is still at work when the watch ends, or the call ended first.
-func (t *sessionTellTool) awaitAnswer(name string) (string, bool) {
+// What a watch of a told session came to.
+const (
+	answerNone    = iota // it never started on the message
+	answerPending        // it started, and was still at work when the watch ended
+	answerGiven          // it worked and its turn is over: its screen is its answer
+)
+
+// awaitAnswer watches a told session until the turn it took the message up in is over, and
+// returns its screen then. A session never seen at work has not answered, whatever its screen
+// shows: that is what was there before.
+func (t *sessionTellTool) awaitAnswer(name string) (string, int) {
 	poll, settle := t.poll, t.settle
 	if poll <= 0 {
 		poll = answerPoll
@@ -381,7 +398,10 @@ func (t *sessionTellTool) awaitAnswer(name string) (string, bool) {
 	for time.Since(start) < answerWait {
 		select {
 		case <-t.brain.done:
-			return "", false
+			if worked {
+				return "", answerPending
+			}
+			return "", answerNone
 		case <-time.After(poll):
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), deskLook)
@@ -396,19 +416,22 @@ func (t *sessionTellTool) awaitAnswer(name string) (string, bool) {
 				status = s.Status
 			}
 		}
-		if status == "working" {
+		switch {
+		case status == "working":
 			worked = true
-			continue
-		}
-		// Quiet: its answer, once it has worked on the message or had the time to start.
-		if worked || time.Since(start) >= settle {
+		case worked:
 			ctx, cancel := context.WithTimeout(context.Background(), deskLook)
 			screen, err := t.desk.Screen(ctx, name, screenLines)
 			cancel()
-			return screen, err == nil
+			if err != nil {
+				return "", answerPending
+			}
+			return screen, answerGiven
+		case time.Since(start) >= settle:
+			return "", answerNone
 		}
 	}
-	return "", false
+	return "", answerPending
 }
 
 // announce says a line on the call and keeps what lies behind it for the turns that follow; after

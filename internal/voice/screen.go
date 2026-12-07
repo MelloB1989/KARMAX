@@ -159,13 +159,27 @@ func (s *screening) run() {
 	}
 }
 
-// wordsSince is what text adds to before, or "" when it does not carry on from it.
+// wordsSince is what text adds to before, or "" when it does not carry on from it. The words are
+// compared without case or punctuation: a transcriber revises both as a sentence grows.
 func wordsSince(text, before string) string {
-	text, before = strings.TrimSpace(text), strings.TrimSpace(before)
-	if before == "" || len(text) <= len(before) || !strings.HasPrefix(text, before) {
+	had := strings.Fields(normWords(before))
+	if len(had) == 0 {
 		return ""
 	}
-	return strings.TrimSpace(text[len(before):])
+	fields := strings.Fields(text)
+	n := 0
+	for i, f := range fields {
+		if n >= len(had) {
+			return strings.Join(fields[i:], " ")
+		}
+		for _, w := range strings.Fields(normWords(f)) {
+			if n >= len(had) || w != had[n] {
+				return ""
+			}
+			n++
+		}
+	}
+	return ""
 }
 
 func (s *screening) judge(h Heard) Verdict {
