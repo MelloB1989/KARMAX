@@ -63,12 +63,15 @@ type Message struct {
 	Brief string `json:"brief,omitempty"`
 	// VoiceName on start is what the voice is called.
 	VoiceName string `json:"voice_name,omitempty"`
-	// Seq numbers a hearing and names the one a verdict judges; Speaking says the assistant was mid-reply.
+	// Seq numbers a hearing and names the one a verdict judges; Speaking says the assistant was
+	// mid-reply, on a hearing when its words were heard and on an utterance when it was taken as finished.
 	Seq      int64 `json:"seq,omitempty"`
 	Speaking bool  `json:"speaking,omitempty"`
 	// Screens on hello says this brain judges hearings; Stop on a verdict says to stop talking.
 	Screens bool `json:"screens,omitempty"`
-	Stop    bool `json:"stop,omitempty"`
+	// Steady on hello asks that the reply be left at full volume until a verdict stops it.
+	Steady bool `json:"steady,omitempty"`
+	Stop   bool `json:"stop,omitempty"`
 	// Tail marks an utterance of late-transcribed words ending the previous one.
 	Tail bool `json:"tail,omitempty"`
 	// Provisional marks an utterance taken before its transcript caught up; its reply is held until
@@ -198,8 +201,12 @@ func Serve(ctx context.Context, line Line, factory Factory, log *zap.Logger) {
 		return &turnStream{ctx: ctx, answering: answering, latest: &latest, write: write}
 	}
 	scr, screens := brain.(Screener)
+	steady := false
+	if s, ok := brain.(Steady); ok && screens {
+		steady = s.Steady()
+	}
 	if screens {
-		write(wire{Type: "hello", Screens: true})
+		write(wire{Type: "hello", Screens: true, Steady: steady})
 	}
 	greet := stream(0)
 	greet.say(brain.Greeting(WithSay(ctx, greet.say), start.Peer))
@@ -233,6 +240,7 @@ func Serve(ctx context.Context, line Line, factory Factory, log *zap.Logger) {
 	if screens {
 		heard = make(chan wire, 16)
 		judge = newScreening(ctx, scr, write, log)
+		judge.steady = steady
 		judge.settled = settle.settle
 		go judge.screenTurns(heard, func(m wire, over []string) {
 			if m.ID != 0 && m.ID <= latest.Load() {

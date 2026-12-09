@@ -75,17 +75,63 @@ const voiceTagPrompt = `
 
 The voice can perform audio tags written in square brackets right before the words they colour, such as [laughs], [excited], [sighs], [whispers] or [curious]. Use one only where it genuinely fits the moment, at most one or two in a reply, never as the whole reply, and never in a goodbye or a confirmation that needs to be clear.`
 
-// callPrompt is the call's system prompt; name is what its voice is called, which callers use too.
-func callPrompt(tags bool, name string) string {
+// voiceSessionsPrompt is added when the call can reach the operator's open sessions itself.
+const voiceSessionsPrompt = `
+
+The operator's open Claude Code sessions are yours to see and to message directly, without KARMAX in between: sessions.list says what each is doing, sessions.peek reads one's screen, sessions.tell gives one a message and tells you when it has answered. Use these, not orchestrator.send, for anything about a session.`
+
+// callPrompt is the call's system prompt; name is what its voice is called, which callers use too,
+// and persona how it carries itself with the operator ("" on anyone else's call).
+func callPrompt(tags bool, name, persona string) string {
 	p := voicePrompt
+	if persona = strings.TrimSpace(persona); persona != "" {
+		p += "\n\nThe caller is your operator, and this is how you are with them, and only with them:\n" + persona +
+			"\nIt is a manner, not a change to anything above: the same facts, the same brevity, the same tools."
+	}
 	if name != "" {
-		p += "\nYour voice is named " + name + ", so callers call you " + name + " as often as KARMAX; both are you. Never say you are not " +
-			name + ", never correct the name they use, and never call the caller " + name + "."
+		p += "\nOn a call your name is " + name + ": give that name when you say who you are. Callers call you " + name +
+			" or KARMAX, and both are you. Never say you are not " + name + ", never correct the name they use, and never call the caller " + name + "."
 	}
 	if tags {
 		return p + voiceTagPrompt
 	}
 	return p
+}
+
+// callerBook is the messaging service's record of a caller's number.
+func (rt *KarmaxRuntime) callerBook() callerBook {
+	if rt.callerBookFor != nil {
+		return rt.callerBookFor()
+	}
+	books := callerBooks{newWacliBook(hostpaths.WacliAPIURL())}
+	for _, a := range listenAccounts(os.Getenv, rt.log) {
+		books = append(books, newWacliBook(a.API))
+	}
+	return books
+}
+
+// desk is the operator's open sessions on this machine, nil where there is no fleet.
+func (rt *KarmaxRuntime) desk() desk {
+	if rt.deskFor != nil {
+		return rt.deskFor()
+	}
+	return newFleetDesk()
+}
+
+// voiceManner is the voice's configured manner; empty without a configuration.
+func (rt *KarmaxRuntime) voiceManner() config.VoiceConfig {
+	if rt == nil || rt.cfg == nil {
+		return config.VoiceConfig{}
+	}
+	return rt.cfg.Voice
+}
+
+// operatorOnly is s on the operator's own call and nothing on anyone else's.
+func operatorOnly(operator bool, s string) string {
+	if operator {
+		return s
+	}
+	return ""
 }
 
 // voiceSession is the part of a karma session a call uses.
@@ -138,10 +184,17 @@ type voiceBrain struct {
 	// peer and peerName are who is on the line, and operator whether that is
 	// the operator: what a hand-off tells the orchestrator about its asker.
 	peer, peerName string
-	operator       bool
-	ledger         *voiceLedger
-	spendMu        sync.Mutex
-	spent          float64
+	// caller is what the number says of who is calling; nil on the operator's own call.
+	caller *callerCard
+	// voiceName is what the voice calls itself, "" for KARMAX.
+	voiceName string
+	// stopOnName makes being called voiceName the only thing that interrupts a reply.
+	stopOnName  bool
+	calledAbove float64
+	operator    bool
+	ledger      *voiceLedger
+	spendMu     sync.Mutex
+	spent       float64
 
 	// notices is what the brain says unprompted — a handed-off task coming
 	// back mid-call. done closes when the call ends, after which results go
@@ -160,6 +213,8 @@ type voiceBrain struct {
 	// talk is the conversation as screening sees it, kept apart from the session so a judgement never races a turn.
 	talkMu sync.Mutex
 	talk   []string
+	// greeting replaces the plain opening line on an incoming call; set for the operator's calls.
+	greeting string
 	// names are what callers may call the assistant: KARMAX and the voice's own name.
 	names []string
 	// promise asks Jev how likely a reply promised new work; nil when unavailable.
@@ -178,6 +233,8 @@ type voiceBrain struct {
 	deliver  func(text string) error
 	inFlight atomic.Int32
 	log      *zap.Logger
+	// ended is told once the conversation is over.
+	ended func()
 }
 
 // maxDelegations bounds work handed off from one call. A caller who asks for
@@ -195,6 +252,9 @@ func (b *voiceBrain) End() {
 		if b.ledger != nil {
 			b.log.Info("voice: call spend", zap.Float64("usd", spent))
 		}
+		if b.ended != nil {
+			b.ended()
+		}
 	})
 }
 
@@ -204,6 +264,18 @@ func (b *voiceBrain) addSpend(u karmahelper.Usage) {
 	b.spendMu.Lock()
 	b.spent += usd
 	b.spendMu.Unlock()
+}
+
+// plainGreeting is how a call is answered when nothing else is configured: briskly for the
+// operator, who called their own assistant, and as a person answers a telephone for anyone else.
+func plainGreeting(name string, operator bool) string {
+	if name == "" {
+		name = "KARMAX"
+	}
+	if operator {
+		return "Hey, it's " + name + ". What do you need?"
+	}
+	return "Hello, this is " + name + ". How can I help?"
 }
 
 // openFromBrief has the model open an outbound call from its brief.
@@ -256,7 +328,10 @@ func (b *voiceBrain) Greeting(ctx context.Context, peer string) string {
 			return opening
 		}
 	}
-	const greeting = "Hey, it's KARMAX. What do you need?"
+	greeting := b.greeting
+	if greeting == "" {
+		greeting = plainGreeting(b.voiceName, b.operator)
+	}
 	// Seeded into the session as the opening assistant turn. Without it the
 	// model's first exposure is a bare instruction on empty history — and on
 	// exactly those cold first turns it was observed ignoring a save request
@@ -363,7 +438,7 @@ func (b *voiceBrain) Answer(ctx context.Context, u voice.Utterance) (voice.Reply
 
 // turnContext is the brief, memory that may answer this turn, and work still running from the call.
 func (b *voiceBrain) turnContext(hits []string) string {
-	ctx := b.brief
+	ctx := b.brief + b.caller.brief()
 	if len(hits) > 0 {
 		ctx += "\n## Memory that may be relevant\n- " + strings.Join(hits, "\n- ") + "\n"
 	}
@@ -497,15 +572,67 @@ const screenTalkTurns = 10
 // Screen asks Jev whether what the caller is saying is meant for the assistant, finished, and,
 // while the assistant talks, worth stopping for. It fails open to what calls did before screening:
 // answer everything, and stop for words over a reply (three of them in a group).
+// Steady reports that only the assistant's name interrupts it on this call.
+func (b *voiceBrain) Steady() bool { return b.stopOnName && b.voiceName != "" }
+
+// named is whether the name is plainly among the words, for when the judge cannot be asked.
+func named(text, name string) bool {
+	name = normWords(name)
+	for _, w := range strings.Fields(normWords(text)) {
+		if w == name {
+			return true
+		}
+	}
+	return false
+}
+
+// screenCalled judges words said over a reply that only the assistant's name interrupts.
+func (b *voiceBrain) screenCalled(ctx context.Context, h voice.Heard) voice.Verdict {
+	if b.screen == nil {
+		return voice.Verdict{Stop: named(h.Text, b.voiceName)}
+	}
+	state := map[string]any{"heard": h.Text, "assistant_name": b.voiceName}
+	start := time.Now()
+	d, err := b.screen(ctx, state, calledQuestions(b.voiceName))
+	if err != nil {
+		if !errors.Is(err, reflex.ErrUnavailable) {
+			b.log.Warn("voice: could not judge whether the name was called; going by the words", zap.Error(err))
+		}
+		return voice.Verdict{Stop: named(h.Text, b.voiceName)}
+	}
+	stop := d.Noul("called") >= b.calledAbove
+	b.log.Info("voice: screened", zap.String("heard", h.Text), zap.Bool("speaking", true),
+		zap.Float64("called", d.Noul("called")), zap.Duration("took", time.Since(start).Round(time.Millisecond)))
+	// Words that do not stop the reply are not a turn either: they were said over it.
+	return voice.Verdict{Stop: stop, Respond: stop, Done: true}
+}
+
+// calledQuestions asks only whether the assistant was called by its name.
+func calledQuestions(name string) loopkit.Questions {
+	return loopkit.Questions{
+		"called": loopkit.Noul("'heard' is a transcription of what a caller said while the assistant, whose name is "+name+
+			", was talking. The assistant carries on unless it is called by that name. Transcription often writes a name as a "+
+			"different word that sounds like it. Is the assistant's name among the words?").When(
+			"the name, or a word that sounds like the name and has no other business in the sentence, is said",
+			"the name is not said: any other words, however clearly meant for the assistant, such as stop, wait, hello, okay or a question"),
+	}
+}
+
 func (b *voiceBrain) Screen(ctx context.Context, h voice.Heard) voice.Verdict {
 	b.lookAhead(h.Text)
+	if h.Speaking && b.Steady() {
+		return b.screenCalled(ctx, h)
+	}
 	open := voice.Verdict{Respond: true, Done: true, Amends: h.Before != "",
 		Stop: h.Speaking && (!b.group || len(strings.Fields(h.Text)) >= 3)}
 	if b.screen == nil {
 		return open
 	}
 	state := b.screenState(h, time.Now())
-	qs := screenQuestions(h.Speaking, b.names)
+	qs := screenQuestions(h.Speaking, h.Newest != "", b.names)
+	if h.Speaking && h.Newest != "" {
+		state["newest_words"] = h.Newest
+	}
 	if h.Before != "" {
 		state["assistant_heard_first"] = h.Before
 		qs["amends"] = loopkit.Noul(screenAmendQuestion).When(
@@ -573,8 +700,12 @@ const screenAmendQuestion = "Transcription of the caller's line ran late: the as
 const screenStopQuestion = "The assistant is talking right now, and 'heard' was said over it. Should the assistant stop talking " +
 	"to let this person speak?"
 
+// screenNewestNote points the judge at the words that are new: a run of listening noises in front
+// of "stop" otherwise outweighs it.
+const screenNewestNote = " 'newest_words' is the part said since 'heard' was last judged: judge by that part, the words before it are what led up to it."
+
 // screenQuestions asks about what was heard; the assistant's names go in the question, where Jev weighs them.
-func screenQuestions(speaking bool, names []string) loopkit.Questions {
+func screenQuestions(speaking, newest bool, names []string) loopkit.Questions {
 	called := ""
 	if len(names) > 0 {
 		called = " The assistant answers to the name " + strings.Join(names, " or ") + ", which transcription often garbles."
@@ -588,8 +719,12 @@ func screenQuestions(speaking bool, names []string) loopkit.Questions {
 			"it breaks off mid-clause, for example ending on a preposition, article or conjunction"),
 	}
 	if speaking {
-		qs["stop"] = loopkit.Noul(screenStopQuestion+called).When(
-			"they are talking to the assistant: interrupting, correcting it, asking something, telling it to stop or wait, or changing the subject",
+		stop := screenStopQuestion
+		if newest {
+			stop += screenNewestNote
+		}
+		qs["stop"] = loopkit.Noul(stop+called).When(
+			"they are talking to the assistant: interrupting, correcting it, asking something, telling it to stop, wait, hang up or end the call, calling for its attention with a hello or its name, or changing the subject",
 			"a listening noise such as mm-hmm, yeah, okay or laughter, people talking among themselves or to someone else, background talk, or garbled transcription")
 	}
 	return qs
@@ -850,6 +985,12 @@ func (t *voiceDelegateTool) Execute(ctx context.Context, input map[string]any) (
 // called the operator here.
 func (b *voiceBrain) handoff(request string) string {
 	who := strings.TrimSpace(b.peerName)
+	if who == "" {
+		// Known from the number alone, and said so: the orchestrator decides what that is worth.
+		if name := b.caller.Name(); name != "" {
+			who = name + ", going by the number,"
+		}
+	}
 	switch peer := strings.TrimSpace(b.peer); {
 	case who == "" && peer == "":
 		who = "an unidentified caller"
@@ -1027,6 +1168,11 @@ func pickVoiceModel(a *agent.Agent) voiceModel {
 func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Factory {
 	return func(call voice.Call) voice.Brain {
 		operator := callIsOperators(call, a.IsOperatorChat)
+		// One name on every call, whoever is calling: the configured one, else the integration's name for its voice.
+		voiceName := strings.TrimSpace(rt.voiceManner().Name)
+		if voiceName == "" {
+			voiceName = strings.TrimSpace(call.VoiceName)
+		}
 		keys := voiceKeys{bedrock: os.Getenv(m.bedrockKeyEnv),
 			anthropic: strings.TrimSpace(os.Getenv(voiceAnthropicKeyEnv)), workspace: strings.TrimSpace(os.Getenv(voiceAnthropicWorkspaceEnv))}
 		key, metered := keys.metered(m.provider)
@@ -1054,6 +1200,7 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 			late:      make(chan []string, 1),
 			done:      make(chan struct{}),
 			log:       rt.log,
+			ended:     rt.callEnded,
 			deliver:   rt.messageOperator,
 			callBrief: strings.TrimSpace(call.Brief),
 			peer:      call.Peer,
@@ -1080,11 +1227,20 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 				channelID: chID, target: target, notify: rt.messageOperator},
 			&taskListTool{ref: ref},
 		}, a.NamedTools("memory.ingest")...)
+		// The exception to every caller getting every tool: a message to one of the operator's
+		// sessions is work in their name, so only their own call can send one or read a screen.
+		sessionsNote := ""
+		if operator {
+			if st := voiceSessionTools(brain, rt.desk(), strings.TrimSpace(os.Getenv("FLEET_NAME"))); len(st) > 0 {
+				voiceTools = append(voiceTools, st...)
+				sessionsNote = voiceSessionsPrompt
+			}
+		}
 		session := karmahelper.NewSession(karmahelper.SessionConfig{
 			Kind:         "voice",
 			Provider:     m.provider,
 			Model:        m.model,
-			SystemPrompt: callPrompt(call.Tags, strings.TrimSpace(call.VoiceName)),
+			SystemPrompt: callPrompt(call.Tags, voiceName, operatorOnly(operator, rt.voiceManner().Persona)) + sessionsNote,
 			// Room for a tool call carrying a whole request. Sixty-four was a
 			// latency control, and it truncated orchestrator.send's arguments
 			// mid-JSON — the model saw a broken call, said "let me try that
@@ -1120,12 +1276,13 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 		brief = "Now: " + time.Now().Format("Monday, 2 January 2006, 3:04 PM MST") + "\n" + brief
 		session.SetContext(brief)
 		brain.session = session
+		brain.greeting = strings.TrimSpace(operatorOnly(operator, rt.voiceManner().Greeting))
 		brain.direction = call.Direction
 		brain.group = strings.HasSuffix(call.Peer, "@g.us")
 		brain.endAbove = endAboveThreshold()
 		brain.respondAbove = voiceThreshold("KARMAX_VOICE_RESPOND_THRESHOLD", 0.45)
 		brain.doneAbove = voiceThreshold("KARMAX_VOICE_DONE_THRESHOLD", 0.25)
-		brain.stopAbove = voiceThreshold("KARMAX_VOICE_STOP_THRESHOLD", 0.65)
+		brain.stopAbove = voiceThreshold("KARMAX_VOICE_STOP_THRESHOLD", 0.6)
 		brain.amendAbove = voiceThreshold("KARMAX_VOICE_AMEND_THRESHOLD", 0.5)
 		brain.screen = rt.decide
 		brain.promiseAbove = voiceThreshold("KARMAX_VOICE_PROMISE_THRESHOLD", 0.7)
@@ -1151,8 +1308,22 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 			brain.toolNames = append(brain.toolNames, t.Manifest().Name)
 		}
 		brain.names = []string{"KARMAX"}
-		if name := strings.TrimSpace(call.VoiceName); name != "" {
-			brain.names = append(brain.names, name)
+		if voiceName != "" {
+			brain.names = append(brain.names, voiceName)
+		}
+		brain.voiceName = voiceName
+		brain.stopOnName = operator && rt.voiceManner().StopOnName
+		brain.calledAbove = voiceThreshold("KARMAX_VOICE_CALLED_THRESHOLD", 0.5)
+		if digits := callerDigits(call.Peer); !operator && digits != "" {
+			brain.caller = newCallerCard(call.PeerName, savedCallerName(rt.store, digits), call.Unverified)
+			// The rest is a round trip or two: it arrives while the greeting plays.
+			go func(card *callerCard) {
+				start := time.Now()
+				card.fill(digits, rt.callerBook(), lookup)
+				named, notes, memory, recent := card.found()
+				rt.log.Info("voice: looked the caller up", zap.String("call_id", call.CallID), zap.String("name_from", named),
+					zap.Int("notes", notes), zap.Int("memory", memory), zap.Int("messages", recent), zap.Duration("took", time.Since(start)))
+			}(brain.caller)
 		}
 		brain.lookup = lookup
 		brain.find = func(text string) []string { return lookup.linesFor(text, 5) }

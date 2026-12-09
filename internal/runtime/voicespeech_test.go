@@ -322,10 +322,23 @@ func TestStreamedTagsFollowTheCapabilityFlag(t *testing.T) {
 			t.Errorf("tags=%v spoken %q", tags, got)
 		}
 	}
-	if !strings.Contains(callPrompt(true, ""), "[laughs]") || strings.Contains(callPrompt(false, ""), "[laughs]") {
+	if !strings.Contains(callPrompt(true, "", ""), "[laughs]") || strings.Contains(callPrompt(false, "", ""), "[laughs]") {
 		t.Error("tag guidance must appear only for tag voices")
 	}
-	if !strings.Contains(callPrompt(false, "Jean"), "Your voice is named Jean") || strings.Contains(callPrompt(false, ""), "Your voice is named") {
+	if !strings.Contains(callPrompt(false, "Jean", ""), "On a call your name is Jean") || strings.Contains(callPrompt(false, "", ""), "On a call your name is") {
 		t.Error("the voice's name must be in the prompt exactly when it is known")
+	}
+}
+
+func TestTheCallPersonaIsOnlyForTheOperator(t *testing.T) {
+	manner := "Speak slowly and call them captain."
+	if p := callPrompt(false, "", operatorOnly(true, manner)); !strings.Contains(p, manner) || !strings.Contains(p, "only with them") {
+		t.Errorf("the operator's call does not carry the persona")
+	}
+	if p := callPrompt(false, "", operatorOnly(false, manner)); strings.Contains(p, manner) || strings.Contains(p, "operator, and this is how") {
+		t.Errorf("another caller's call carries the operator's persona")
+	}
+	if (*KarmaxRuntime)(nil).voiceManner().Persona != "" {
+		t.Errorf("no configuration must mean no persona")
 	}
 }

@@ -36,7 +36,10 @@ type Utterance struct {
 type Heard struct {
 	Text string
 	// Speaking means the assistant is mid-reply while this is said.
-	Speaking  bool
+	Speaking bool
+	// Newest is the part of Text said since it was last judged over the same reply; empty when
+	// Text is all new. An order to stop that follows a run of listening noises is in here.
+	Newest    string
 	Overheard []string
 	// Before is the turn the assistant already took up when Text is that turn with late-transcribed
 	// words added; the verdict then says whether they change it.
@@ -60,6 +63,13 @@ type Verdict struct {
 // fails; when it cannot judge it returns the verdict to answer and to stop.
 type Screener interface {
 	Screen(ctx context.Context, h Heard) Verdict
+}
+
+// Steady is a Screener whose reply nothing cuts but its own stop verdict: on a call where Steady
+// reports true, words said over the reply are not taken up as a turn, and the integration is asked
+// not to lower the reply while a sound is judged.
+type Steady interface {
+	Steady() bool
 }
 
 type sayKey struct{}

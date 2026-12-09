@@ -19,10 +19,14 @@ import (
 // assistant neither cuts it off nor gets a reply.
 //
 //	integration → brain: {"type":"hearing", "seq", "text", "speaking"}
-//	brain → integration: {"type":"hello", "screens":true}   — once, before the greeting
+//	brain → integration: {"type":"hello", "screens":true, "steady"} — once, before the greeting
 //	                     {"type":"verdict", "seq", "stop"}  — per judged hearing
 //	                     {"type":"ack", "for"}              — this utterance is being answered
 //	                     {"type":"ignore", "for"}           — this utterance gets no reply
+//
+// A steady brain's reply is cut by its stop verdict and nothing else: the integration leaves the
+// reply at full volume while a sound is judged, and a turn that finished while the reply was still
+// playing ("speaking" on the utterance) is let go unless the verdict on its words is to stop.
 //
 // An utterance marked "tail" is words the transcriber delivered after their turn was sent. They
 // join that turn, and a turn already being answered is answered again only if they change it.
@@ -63,16 +67,20 @@ type screening struct {
 	log   *zap.Logger
 	ctx   context.Context
 
-	mu        sync.Mutex
-	pending   *heardMsg
-	busy      bool
-	inflight  string
-	settle    *time.Timer
-	recent    []judged
-	waiters   map[string][]chan Verdict
-	overheard []string
+	mu       sync.Mutex
+	pending  *heardMsg
+	busy     bool
+	inflight string
+	settle   *time.Timer
+	recent   []judged
+	// talkedOver is what was last judged while the assistant spoke, so the next judgement knows which words are new.
+	talkedOver string
+	waiters    map[string][]chan Verdict
+	overheard  []string
 	// settled confirms a provisional utterance's words, releasing its reply.
 	settled func(id int64)
+	// steady lets go of a turn that finished over the reply unless its words stop the reply.
+	steady bool
 	// activity is signalled on every hearing, so a held turn knows the caller is still talking.
 	activity chan struct{}
 }
@@ -138,9 +146,16 @@ func (s *screening) run() {
 		key := normWords(h.text)
 		s.inflight = key
 		over := append([]string(nil), s.overheard...)
+		newest := ""
+		if h.speaking {
+			newest = wordsSince(h.text, s.talkedOver)
+			s.talkedOver = h.text
+		} else {
+			s.talkedOver = ""
+		}
 		s.mu.Unlock()
 
-		v := s.judge(Heard{Text: h.text, Speaking: h.speaking, Overheard: over})
+		v := s.judge(Heard{Text: h.text, Speaking: h.speaking, Newest: newest, Overheard: over})
 
 		s.mu.Lock()
 		s.inflight = ""
@@ -148,6 +163,29 @@ func (s *screening) run() {
 		s.mu.Unlock()
 		s.write(wire{Type: "verdict", Seq: h.seq, Stop: h.speaking && v.Stop})
 	}
+}
+
+// wordsSince is what text adds to before, or "" when it does not carry on from it. The words are
+// compared without case or punctuation: a transcriber revises both as a sentence grows.
+func wordsSince(text, before string) string {
+	had := strings.Fields(normWords(before))
+	if len(had) == 0 {
+		return ""
+	}
+	fields := strings.Fields(text)
+	n := 0
+	for i, f := range fields {
+		if n >= len(had) {
+			return strings.Join(fields[i:], " ")
+		}
+		for _, w := range strings.Fields(normWords(f)) {
+			if n >= len(had) || w != had[n] {
+				return ""
+			}
+			n++
+		}
+	}
+	return ""
 }
 
 func (s *screening) judge(h Heard) Verdict {
@@ -276,6 +314,14 @@ func (s *screening) screenTurns(in <-chan wire, accept func(wire, []string)) {
 			text = whole
 		}
 		last, lastTaken = text, false
+		if s.steady && m.Speaking {
+			if over := s.judge(Heard{Text: text, Speaking: true}); !over.Stop {
+				s.log.Info("voice: talk over the reply did not stop it", zap.Int64("id", m.ID), zap.String("heard", text))
+				s.addOverheard(text)
+				s.write(wire{Type: "ignore", For: m.ID})
+				continue
+			}
+		}
 		v := s.verdictFor(text)
 		if !v.Respond {
 			s.log.Info("voice: not answering what was heard", zap.Int64("id", m.ID), zap.String("heard", text))

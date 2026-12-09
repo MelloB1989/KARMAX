@@ -239,12 +239,16 @@ func newMemoryCmd() *cobra.Command {
 	// --ids shows each hit's id, which is what memory.correct and memory.forget
 	// take: a wrong fact found by search could otherwise only be removed by
 	// a query that deletes whatever matches best.
-	var showIDs, full bool
+	var showIDs, full, agentic bool
 	search := &cobra.Command{
 		Use:   "search <query>",
 		Short: "Search long-term memory",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
+			if agentic {
+				// A model searches in steps and answers: slower, and paid for.
+				return callTool("memory.retrieve", map[string]any{"query": args[0], "agentic": true}, 3*time.Minute)
+			}
 			out, err := apiGET("/api/memory/entries?limit=25&q=" + url.QueryEscape(args[0]))
 			if err != nil {
 				return err
@@ -266,6 +270,7 @@ func newMemoryCmd() *cobra.Command {
 	}
 	search.Flags().BoolVar(&showIDs, "ids", false, "show each memory's id (for memory.correct / memory.forget)")
 	search.Flags().BoolVar(&full, "full", false, "show each memory's id and whole content")
+	search.Flags().BoolVar(&agentic, "agentic", false, "have a model search memory in several steps and answer (slower, paid per call); for a question one search cannot answer")
 
 	cmd.AddCommand(
 		search,

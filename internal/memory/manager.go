@@ -196,6 +196,23 @@ func (m *Manager) SearchWith(query string, topK int, opts SearchOpts) ([]SearchR
 	return opts.within(res), nil
 }
 
+// Answer asks the store's own agent a question one search cannot answer. It
+// costs a model call per step and takes seconds, so callers offer it as a
+// choice. ErrNoAgent is a store without one.
+func (m *Manager) Answer(ctx context.Context, query string, topK int) (Answered, error) {
+	m.mu.Lock()
+	remote := m.remote
+	m.mu.Unlock()
+	if remote == nil {
+		return Answered{}, ErrNoAgent
+	}
+	if topK <= 0 {
+		topK = 8
+	}
+	// Not under the lock: an answer takes many seconds, and memory is read and written meanwhile.
+	return remote.answer(ctx, query, topK)
+}
+
 func (m *Manager) search(query string, topK int, opts SearchOpts) ([]SearchResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

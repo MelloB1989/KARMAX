@@ -3,6 +3,7 @@ package karmahelper
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -76,7 +77,11 @@ type SessionConfig struct {
 	// Thinking is ThinkingOff for a session that wants the first word soonest
 	// (a phone call); empty leaves it to the model. A model that will not
 	// run without thinking is asked again with it, once, and remembered.
+	// ThinkingAdaptive lets the model think as much as the question needs.
 	Thinking string
+	// Whole makes a reply cut off at the output cap an error instead of a
+	// reply: half an answer that is parsed is worse than none.
+	Whole bool
 	// OnUsage sees this session's own model calls with the model that actually
 	// answered, in addition to the package meter.
 	OnUsage func(Usage)
@@ -84,6 +89,13 @@ type SessionConfig struct {
 
 // ThinkingOff asks a model to answer without thinking first.
 const ThinkingOff = "off"
+
+// ThinkingAdaptive asks a model to think first when the question needs it.
+const ThinkingAdaptive = "adaptive"
+
+// ErrCutOff is a reply that stopped at the output cap, on a session that
+// wants its replies whole.
+var ErrCutOff = errors.New("the reply stopped at the output cap")
 
 // Usage is one model call's cost, as reported to the meter.
 type Usage struct {

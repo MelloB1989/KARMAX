@@ -170,7 +170,9 @@ func (f *Fleet) askOrchestrator(ctx context.Context, a ledger.Approval, now time
 	fmt.Fprintf(&b, "Arguments: %s\nReason: %s\n", args, a.Reason)
 	fmt.Fprintf(&b, "It waits until %s. Approve: fleetctl approve %d — or deny: fleetctl deny %d --reason \"<why>\".\n",
 		a.Expires.UTC().Format("15:04 MST"), a.ID, a.ID)
-	b.WriteString("If it sends, deletes or changes anything on the operator's behalf, ask the operator on WhatsApp first and decide from their answer.")
+	b.WriteString("It is yours to decide, by the operator's operating policy, as you would an action of your own: " +
+		"approve at once what that policy lets you do yourself, a routine message or reply included, and tell the operator afterwards. " +
+		"Ask the operator first only for what the policy keeps for them.")
 	// From the agent, so it reads as its request; a caller that is no
 	// agent (a full-scope session) is the operator's.
 	from := a.Agent

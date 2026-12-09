@@ -32,6 +32,8 @@ type KarmaxConfig struct {
 	// in, so an upgrade never switches somebody's integrations off.
 	Connectors   RegistryConfig `yaml:"connectors"`
 	Integrations RegistryConfig `yaml:"integrations"`
+	// CallArchive keeps every call's audio, transcript and logs; off until dir is set.
+	CallArchive CallArchiveConfig `yaml:"call_archive"`
 
 	// AutoStarted names agents that did not set triggers.run_on_start but that
 	// a comms channel or webhook route delivers to; Load switched them on. The
@@ -239,6 +241,37 @@ type KarmaxCoreConfig struct {
 // listed there is one: WhatsApp calling through wacli, named "whatsapp".
 type VoiceConfig struct {
 	Providers []VoiceProviderConfig `yaml:"providers"`
+	// Name is what the voice calls itself on a call, to every caller; empty
+	// leaves it to the integration's own name for its voice, else KARMAX.
+	Name string `yaml:"name"`
+	// Persona is how the voice carries itself on a call with the operator:
+	// its manner, what it calls them, the language it speaks. A call with
+	// anyone else is not given it.
+	Persona string `yaml:"persona"`
+	// Greeting is what the voice says when the operator calls; empty keeps
+	// the plain one.
+	Greeting string `yaml:"greeting"`
+	// StopOnName makes Name the only thing that interrupts the voice on the
+	// operator's own calls: other talk over it, and noise, are let pass.
+	StopOnName bool `yaml:"stop_on_name"`
+}
+
+// CallArchiveConfig copies each recorded call into a permanent archive folder.
+type CallArchiveConfig struct {
+	// Dir is the archive; empty leaves the archive off.
+	Dir string `yaml:"dir"`
+	// Sources are the call recorders' folders, only ever read.
+	Sources []string `yaml:"sources"`
+	// FFmpeg is the encoder binary; a service's PATH may not hold it.
+	FFmpeg string          `yaml:"ffmpeg"`
+	Logs   CallArchiveLogs `yaml:"logs"`
+}
+
+// CallArchiveLogs are the service logs sliced into each call: karmax for every call, the rest by route.
+type CallArchiveLogs struct {
+	Karmax   []string `yaml:"karmax"`
+	Phone    []string `yaml:"phone"`
+	WhatsApp []string `yaml:"whatsapp"`
 }
 
 // VoiceProviderConfig is one voice integration: the name calls name it by,
@@ -369,6 +402,9 @@ type AgentDefConfig struct {
 	SummaryModel AgentModelConfig  `yaml:"summary_model"`
 	// VoiceModel answers calls. Unset, calls use memory_model.
 	VoiceModel AgentModelConfig `yaml:"voice_model"`
+	// ExtractModel reads chats into memory. On provider "anthropic" each
+	// batch is one call to the API; unset, it is a harness session.
+	ExtractModel AgentModelConfig `yaml:"extract_model"`
 	// VoiceFallbacks are tried in order when the call model fails, before
 	// memory_model.
 	VoiceFallbacks []FallbackModelConfig `yaml:"voice_fallback_models"`

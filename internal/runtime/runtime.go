@@ -18,6 +18,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/broker"
 	"github.com/MelloB1989/karmax/internal/browser"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/callarchive"
 	"github.com/MelloB1989/karmax/internal/chatmemory"
 	"github.com/MelloB1989/karmax/internal/clock"
 	"github.com/MelloB1989/karmax/internal/comms"
@@ -63,18 +64,22 @@ import (
 )
 
 type KarmaxRuntime struct {
-	cfg       *config.KarmaxConfig
-	log       *zap.Logger
-	store     *store.Store
-	bus       *bus.Log
-	memory    *memory.ManagerFactory
-	tools     *tools.Registry
-	mcpBridge *mcp.MCPBridge
-	agents    *agent.Registry
-	scheduler *scheduler.Scheduler
-	webhooks  *webhook.WebhookServer
-	comms     *comms.Manager
-	api       *api.Server
+	// deskFor replaces the fleet's own command as the way to the operator's sessions; tests set it.
+	deskFor func() desk
+	// callerBookFor replaces wacli as the record of a caller's number; tests set it.
+	callerBookFor func() callerBook
+	cfg           *config.KarmaxConfig
+	log           *zap.Logger
+	store         *store.Store
+	bus           *bus.Log
+	memory        *memory.ManagerFactory
+	tools         *tools.Registry
+	mcpBridge     *mcp.MCPBridge
+	agents        *agent.Registry
+	scheduler     *scheduler.Scheduler
+	webhooks      *webhook.WebhookServer
+	comms         *comms.Manager
+	api           *api.Server
 	// google is the Google Calendar and Chat sources (googlesource.go).
 	google *googleSources
 	// memorySynced names the event sources a memory loop reads whole; their
@@ -179,6 +184,8 @@ type KarmaxRuntime struct {
 
 	// voice holds the voice integrations this instance can place calls through.
 	voice *voice.Registry
+	// callArchive keeps every call's audio, transcript and logs; nil while unconfigured.
+	callArchive atomic.Pointer[callarchive.Archiver]
 
 	// pending holds event triggers that arrived while a loop was running, so a
 	// busy loop delays a message instead of destroying it.
@@ -785,6 +792,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// the store + the agent's model + the WhatsApp channel, so it's a runtime
 	// loop like memory-maintenance.
 	var googleSrc *googleSources
+	var listenHooked []*listenHook
 	memorySynced := newMemorySync()
 	if len(cfg.Agents) > 0 {
 		a0 := cfg.Agents[0]
@@ -869,14 +877,23 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		home, _ := os.UserHomeDir()
 		chatMem := chatMemoryDeps{Store: s, Memory: memFactory.For(a0.ID, ns), Getenv: os.Getenv,
 			Home: filepath.Join(home, ".karmax"), Log: log, Covered: memorySynced,
-			Extract: func(ctx context.Context, key, prompt string) (string, error) {
+			Extract: newAPIExtract(a0.ExtractModel, os.Getenv).orElse(func(ctx context.Context, key, prompt string) (string, error) {
 				return harnessRT.get().harnessExtract(ctx, key, prompt)
-			}}
-		waMemory.start(chatMem, waNames, func(c *chatmemory.Config) {
-			// The configured accounts, and the directory's answer, which
-			// includes the LIDs it has learned.
-			c.OperatorIDs, c.IsOperator = operatorChats, who.IsOperator
-		}, func(c chatmemory.Chat, text string, at time.Time) bool { return s.SentWhatsApp(c.ID, text, at) })
+			}, log)}
+		// The configured accounts, and the directory's answer, which includes
+		// the LIDs it has learned.
+		operatorIs := func(c *chatmemory.Config) { c.OperatorIDs, c.IsOperator = operatorChats, who.IsOperator }
+		waMemory.start(chatMem, waNames, operatorIs,
+			func(c chatmemory.Chat, text string, at time.Time) bool { return s.SentWhatsApp(c.ID, text, at) })
+		// The operator's other WhatsApp accounts, which KARMAX reads into
+		// memory and never speaks through. See listenaccounts.go.
+		_, listenHooked = startListenAccounts(chatMem, waNames, hostpaths.WacliAPIURL(), operatorIs, listenHooks{
+			Base: localWebhookBase(cfg.Webhooks.Host, cfg.Webhooks.Port),
+			Run: func(loop string) {
+				if rt := harnessRT.get(); rt != nil {
+					_, _ = rt.RunLoopByName(loop)
+				}
+			}})
 
 		// Google Calendar and Chat: every signed-in account's events to the
 		// primary agent, and the actions to answer them. See googlesource.go.
@@ -1047,6 +1064,11 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// Mount the WhatsApp event endpoint that wacli pushes message events to.
 	if waChannel != nil {
 		wh.AddHandler(whatsapp.WebhookPath, waChannel.HandleWebhook)
+	}
+	// Where a listen-only account's daemon says that a message arrived: it
+	// makes that account's memory loop read sooner, and nothing else.
+	for _, h := range listenHooked {
+		wh.AddHandler(h.path, h.ServeHTTP)
 	}
 	for _, ch := range webhookChannels {
 		wh.AddHandler(ch.InboundPath(), ch.HandleInbound)
@@ -1286,6 +1308,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	rt.startAgentRouter(ctx)
 	rt.startCriticalAlertLoop(ctx)
 	rt.startAttentionSweep(ctx)
+	rt.startCallArchive(ctx)
 	rt.startDeadLetterAlerts()
 
 	// Runs parked on an event: this daemon is answerable for them and would

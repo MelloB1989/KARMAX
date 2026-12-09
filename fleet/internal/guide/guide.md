@@ -204,9 +204,9 @@ one of their sessions or the orchestrator. A guest's task never may, and neither
     fleetctl approve 12                                    # full scope; never your own request
     fleetctl deny 12 --reason "not for this task"
 
-A read runs at once. A write waits (`--timeout`, 30m) for the orchestrator, who is told of it and asks
-the operator first for anything that sends or deletes; then it runs and prints its result, or exits 1
-with why it was refused or expired. Shell, files, raw HTTP, the harness, tasks, memory writes, secrets,
+A read runs at once. A write waits (`--timeout`, 30m) for the orchestrator, who is told of it and decides
+by the operator's policy, asking the operator first only for what that policy keeps for them; then it runs
+and prints its result, or exits 1 with why it was refused or expired. Shell, files, raw HTTP, the harness, tasks, memory writes, secrets,
 the fleet, and anything that runs code or starts an agent are refused outright. fleet.yaml's
 `karmax.tools` classes any other tool; else KARMAX's known read-only tools and read-verb names are reads.
 `fleetctl mcp` offers the same as the tools `karmax_tools` and `karmax_call`.

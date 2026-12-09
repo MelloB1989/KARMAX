@@ -154,6 +154,73 @@ What a caller asks the assistant to pass on reaches the orchestrator labelled
 with who asked, whether that is the operator, and what the call was for. It
 is never presented as the operator's instruction unless it is.
 
+## How it is with the operator
+
+Two settings under `voice:` shape the operator's own calls and nobody else's:
+
+    voice:
+      persona: |
+        Warm and quick. Call them by their first name. English only.
+      greeting: "Hey, it's me. What do you need?"
+
+`persona` is added to the call's instructions as a manner (it changes how
+things are said, never what is true or what gets done), and `greeting`
+replaces the opening line when they call in. A caller who is not the
+operator, or whose line cannot vouch for them, gets neither.
+
+## What it calls itself
+
+    voice:
+      name: Juno
+
+One name, given to every caller: it is in the opening line ("Hello, this is
+Juno. How can I help?" to anyone but the operator), in the call's
+instructions, and among the names the listening judge knows the assistant is
+called by. Without it the name is the one the integration gives its voice, and
+without that, KARMAX.
+
+## Stopping it only by name
+
+    voice:
+      name: Juno
+      stop_on_name: true
+
+On the operator's own calls, with a name set, nothing interrupts a reply but
+that name. While the assistant talks the judge is asked one thing about what
+it hears, whether the name was said (a transcriber's near miss counts); if the
+judge cannot be reached, the name has to be plainly among the words. Anything
+else said over a reply, and any noise, is let pass, and reaches the next turn
+as talk that was overheard. Words said once the reply is over are a turn as on
+any call.
+
+The brain tells the integration so with `"steady": true` on `hello`. An
+integration that honours it leaves the reply at full volume while a sound is
+judged, and marks an `utterance` it took as finished while the reply was
+still playing with `"speaking": true`, which is what lets the brain let that
+turn go. One that knows neither field still gets name-only stop verdicts, but
+a whole turn spoken over a reply ends it as before.
+
+## Who is calling
+
+A caller who is not the operator is looked up by their number before they
+have said anything, and what is found goes into the call's context:
+
+- the name the call came with, else the one the operator has the number saved
+  under, else the messaging service's contact for exactly that number (a name
+  the caller chose for themselves is said to be that);
+- anything the service keeps on that contact besides a name;
+- memory found by that name, marked as possibly about someone else of the
+  name;
+- the last few messages between that number and the operator.
+
+The saved name is read from KARMAX's own store before the greeting; the rest
+is fetched while the greeting plays, within three seconds, and is simply
+absent if it does not arrive. The voice is told to use it as someone who
+knows the caller would, never to recite it, and to say nothing from it the
+caller would not already know. On a line that cannot vouch for its callers
+it is told the number is who the caller presents as, not proof. A request
+handed to the orchestrator names the caller the same way.
+
 ## Trying it
 
 `cmd/voiceprobe` holds a text conversation with the running brain: it prints

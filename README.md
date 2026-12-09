@@ -143,6 +143,38 @@ named after it: `KARMAX_WA_MEMORY=off` / `KARMAX_GCHAT_MEMORY=off` turn one off,
 to skip. While a loop reads a source's conversations, that source's event turns act on a
 message but leave filing it to the loop, so memory holds each conversation once.
 
+Reading a batch is one model call. By default it is a harness session of the `extract`
+kind; with `extract_model: {provider: anthropic, model: <id>}` on the agent it is one call
+to the Anthropic API instead, on a key of its own (`KARMAX_MEMORY_ANTHROPIC_API_KEY` and
+`_WORKSPACE`, or the call key when memory has none), never the process-wide one. A reply
+cut off at the output cap is a failed batch, not a short one, and a batch the API fails is
+read by the harness.
+
+Reading memory back is a direct search by default: `memory.retrieve` (and
+`karmax memory search`) return the matching memories with their dates in about a second,
+with no model. `agentic: true` (`karmax memory search --agentic`) is the caller's choice
+per call, for a question one search cannot answer: the store's own agent searches in
+several steps and answers, with the memories the answer rests on. It takes seconds and a
+model call per step, which is why it is never the default. A question with a time range, or
+asked while helping somebody, goes to KARMAX's own retriever instead, which honours both.
+
+The operator may have WhatsApp accounts KARMAX should hear and never speak through.
+Each is linked to a wacli daemon of its own (its own `WACLI_HOME` and port, started with
+`WACLI_LISTEN_ONLY=1` so the daemon itself refuses to send) and named in
+`KARMAX_WA_LISTEN=name=url[,name=url]`, for example `personal=http://127.0.0.1:8766`.
+Such an account gets a memory loop of its own, `wa-memory-<name>`, with the same settings
+under its own name (`KARMAX_WA_MEMORY_PERSONAL_SINCE`, `~/.karmax/wa-memory-personal-deny.txt`),
+and nothing else: no channel or tool points at it, so a message there never starts a
+turn and nothing can be sent from it. KARMAX asks the daemon for one webhook, `/listen/<name>`,
+which says that a message arrived and not what it says; a signed post there makes the loop
+read once the account has been quiet for two minutes (ten at most) instead of waiting for its
+next tick, and does nothing else. A group both accounts receive, and the chat between the
+two, are left to the main account's loop. A caller's number is looked up in these accounts'
+contacts as well as the main one's. An account whose daemon is not running is skipped
+quietly, and a newly linked one is read only once its history has stopped arriving for a
+quarter of an hour, since a chat's cursor never goes back for older messages. A tick stops starting batches four minutes before its deadline, so a long backfill
+ends each run with work left over rather than failing inside a model call.
+
 A write folds into the document that already holds its subject rather than replacing it, so
 the fortieth fact about a project does not delete the previous thirty-nine. Two properties
 of that store shape everything built on it: a write is a **whole-file overwrite**, and reads
@@ -180,7 +212,40 @@ flowchart LR
   own tools, auth and event sources: GitHub, LinkedIn, X.
 - **Voice** (`internal/voice`) — the interface a voice integration plugs into; WhatsApp calls
   are answered and spoken through it.
+- **Call archive** (`internal/callarchive`) — a permanent record of every call, below.
 - **API** (`internal/api`) — bearer-auth HTTP API plus mDNS discovery for the app.
+
+### Call archive
+
+The voice integrations record each call into a folder of their own (both sides' audio, an
+event log and a summary) and prune those folders after a couple of weeks. With
+`call_archive.dir` set, KARMAX copies every finished call into an archive that is kept: it
+sweeps shortly after start, every 15 minutes, and twice after each conversation ends. The
+recorders' folders are only read, never changed.
+
+```yaml
+call_archive:
+  dir: ~/call-archive              # off while empty
+  sources: [~/.wacli/calls]        # the recorders' folders (this is the default)
+  ffmpeg: /opt/ffmpeg/bin/ffmpeg   # default "ffmpeg" on the service's PATH
+  logs:                            # sliced into each call; karmax for every call, the rest by route
+    karmax: [~/.karmax/karmax.log]
+    phone: [/var/log/example/phone-line.log]
+    whatsapp: [~/.karmax/wacli.log]
+```
+
+Each call becomes `<dir>/<YYYY-MM-DD>/<HHMMSS>_<route>_<direction>_<call id>/` with
+`audio.ogg` (Opus, caller left, assistant right), `transcript.md`, the recorder's
+`events.jsonl` and `meta.json`, a merged `call.json`, and `logs/` holding each service log
+from 10 s before the call to 30 s after it. An incoming landline call that rang and was never
+answered gets a `call.json` and its log slice. Every archived call is one line of
+`<dir>/index.jsonl`.
+
+```bash
+karmax calls --limit 10          # newest first
+karmax calls show <id-prefix>    # the transcript and the folder
+karmax calls archive --dry-run   # count what a sweep would do; without --dry-run, do it
+```
 
 ## Install (prebuilt)
 
