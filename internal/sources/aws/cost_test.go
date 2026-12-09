@@ -50,8 +50,8 @@ func TestCostIsReadInFullOnceADayThenRecheckedCheaply(t *testing.T) {
 	if acct.count("DailyCost") != 1 || acct.count("Anomalies") != 1 || acct.count("Budgets") != 1 {
 		t.Fatalf("full read calls = %v", acct.calls)
 	}
-	if got := acct.costAsk[0]; got != [2]string{"2026-10-01", "2026-11-01"} {
-		t.Errorf("full read asked for %v; want the month and the trailing week through today", got)
+	if got := acct.costAsk[0]; got != [2]string{"2026-09-30", "2026-11-01"} {
+		t.Errorf("full read asked for %v; want from a month before yesterday (the spike baseline) through today", got)
 	}
 
 	h.now = h.now.Add(time.Hour)
@@ -321,6 +321,42 @@ func TestCostIsReadOncePerAccount(t *testing.T) {
 	for _, d := range h.dialed {
 		if !strings.HasSuffix(d, "@us-east-1") {
 			t.Errorf("cost read through %s; billing answers in us-east-1", d)
+		}
+	}
+}
+
+// Monthly charges land on the same day each month: a day that is high against
+// the week but not against the same day a month ago is no spike, while one
+// high against both still is.
+func TestAMonthlyChargeDayIsNoSpike(t *testing.T) {
+	days := flat(100)
+	days["2026-09-30"], days["2026-10-30"] = 400, 420 // a month-end fee both months
+	acct := &fakeAPI{account: "111122223333", days: days}
+	h := newHarness(t, costConfig("ops-admin"), map[string]*fakeAPI{"ops-admin": acct})
+	if _, err := h.src.PollCost(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if spikes := ofType(h.take(), "cost.anomaly"); len(spikes) != 0 {
+		t.Fatalf("a monthly charge was told as a spike: %v", spikes[0].Summary)
+	}
+
+	days2 := flat(100)
+	days2["2026-10-30"] = 400
+	acct2 := &fakeAPI{account: "111122223333", days: days2}
+	h2 := newHarness(t, costConfig("ops-admin"), map[string]*fakeAPI{"ops-admin": acct2})
+	if _, err := h2.src.PollCost(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	spikes := ofType(h2.take(), "cost.anomaly")
+	if len(spikes) != 1 || !strings.Contains(spikes[0].Summary, "2026-09-30 cost $100.00") {
+		t.Fatalf("spikes = %v; want one naming the month-ago day", spikes)
+	}
+}
+
+func TestSameDayLastMonthClampsToShortMonths(t *testing.T) {
+	for in, want := range map[string]string{"2026-03-31": "2026-02-28", "2026-12-01": "2026-11-01", "2026-01-15": "2025-12-15"} {
+		if got := sameDayLastMonth(in); got != want {
+			t.Errorf("sameDayLastMonth(%s) = %s; want %s", in, got, want)
 		}
 	}
 }

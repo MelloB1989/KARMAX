@@ -34,6 +34,20 @@ type Config struct {
 	// default: an account running on credits would otherwise read as costing
 	// nothing, and a spike burning through credits would go unseen.
 	IncludeCredits bool
+
+	// Security is the security watch: GuardDuty, Security Hub, IAM Access
+	// Analyzer and CloudTrail write events. Off unless KARMAX_AWS_SECURITY=on.
+	Security bool
+	// SecurityLookback is how far back the first read of an account goes;
+	// what it finds is told as backlog.
+	SecurityLookback time.Duration
+	// GuardDutyMinSeverity and SecurityHubMinLabel are the least severe
+	// findings told.
+	GuardDutyMinSeverity float64
+	SecurityHubMinLabel  string
+	// TrailRegions are read for CloudTrail writes besides each profile's own
+	// region: global services (IAM, CloudFront, Route 53, sign-in) log in us-east-1.
+	TrailRegions []string
 }
 
 // Defaults.
@@ -43,7 +57,14 @@ const (
 	DefaultSpikeFloor    = 5.0
 	DefaultTrailingDays  = 7
 	DefaultCostRecheck   = 6 * time.Hour
+
+	DefaultSecurityLookback     = 24 * time.Hour
+	DefaultGuardDutyMinSeverity = 4.0
+	DefaultSecurityHubMinLabel  = "HIGH"
 )
+
+// DefaultTrailRegions are read for CloudTrail writes besides each profile's region.
+var DefaultTrailRegions = []string{"us-east-1"}
 
 func (c Config) withDefaults() Config {
 	if c.AlarmLookback <= 0 {
@@ -61,6 +82,18 @@ func (c Config) withDefaults() Config {
 	if c.CostRecheck < 0 {
 		c.CostRecheck = 0
 	}
+	if c.SecurityLookback <= 0 {
+		c.SecurityLookback = DefaultSecurityLookback
+	}
+	if c.GuardDutyMinSeverity <= 0 {
+		c.GuardDutyMinSeverity = DefaultGuardDutyMinSeverity
+	}
+	if c.SecurityHubMinLabel == "" {
+		c.SecurityHubMinLabel = DefaultSecurityHubMinLabel
+	}
+	if c.TrailRegions == nil {
+		c.TrailRegions = DefaultTrailRegions
+	}
 	return c
 }
 
@@ -75,6 +108,11 @@ func (c Config) withDefaults() Config {
 //	KARMAX_AWS_COST_TRAILING_DAYS  days in the trailing mean (default 7)
 //	KARMAX_AWS_COST_RECHECK        how often to look at today's cost again (default 6h; 0 or off for never)
 //	KARMAX_AWS_COST_INCLUDE_CREDITS=1  count credits and refunds against spend (default: spend before credits)
+//	KARMAX_AWS_SECURITY=on         the security watch: GuardDuty, Security Hub, Access Analyzer, CloudTrail writes (default off)
+//	KARMAX_AWS_SECURITY_LOOKBACK   how far the first security read looks back (default 24h)
+//	KARMAX_AWS_GUARDDUTY_MIN_SEVERITY  least GuardDuty severity told, 1-10 (default 4, medium)
+//	KARMAX_AWS_SECURITYHUB_MIN_SEVERITY  least Security Hub label told (default HIGH)
+//	KARMAX_AWS_TRAIL_REGIONS       extra regions read for CloudTrail writes (default us-east-1; "none" for only the profiles' own)
 func ConfigFromEnv(getenv func(string) string, home string) (Config, bool) {
 	env := func(k string) string { return strings.TrimSpace(getenv(k)) }
 	if strings.EqualFold(env("KARMAX_SOURCE_AWS"), "off") {
@@ -119,6 +157,27 @@ func ConfigFromEnv(getenv func(string) string, home string) (Config, bool) {
 		c.TrailingDays = n
 	}
 	c.IncludeCredits, _ = strconv.ParseBool(env("KARMAX_AWS_COST_INCLUDE_CREDITS"))
+	switch strings.ToLower(env("KARMAX_AWS_SECURITY")) {
+	case "on", "true", "1", "yes":
+		c.Security = true
+	}
+	if d, err := time.ParseDuration(env("KARMAX_AWS_SECURITY_LOOKBACK")); err == nil && d > 0 {
+		c.SecurityLookback = d
+	}
+	if f, err := strconv.ParseFloat(env("KARMAX_AWS_GUARDDUTY_MIN_SEVERITY"), 64); err == nil && f > 0 {
+		c.GuardDutyMinSeverity = f
+	}
+	c.SecurityHubMinLabel = strings.ToUpper(env("KARMAX_AWS_SECURITYHUB_MIN_SEVERITY"))
+	switch v := env("KARMAX_AWS_TRAIL_REGIONS"); {
+	case strings.EqualFold(v, "none"):
+		c.TrailRegions = []string{}
+	case v != "":
+		for _, r := range strings.Split(v, ",") {
+			if r = strings.TrimSpace(r); r != "" {
+				c.TrailRegions = append(c.TrailRegions, r)
+			}
+		}
+	}
 	switch v := env("KARMAX_AWS_COST_RECHECK"); {
 	case strings.EqualFold(v, "off") || v == "0":
 		c.CostRecheck = 0

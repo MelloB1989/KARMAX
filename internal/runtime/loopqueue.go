@@ -29,10 +29,11 @@ import (
 // follow-up pass, which is what the lease was protecting against in the first
 // place, while two messages in different chats both survive.
 
-// maxPendingPerLoop bounds the queue. A loop far enough behind that this many
-// distinct conversations are waiting has a problem no queue fixes, and an
-// unbounded map here would be a way to run the daemon out of memory.
-const maxPendingPerLoop = 256
+// maxPendingPerLoop bounds the queue. A source's first read can tell a few
+// hundred distinct things at once, so the bound sits well above that; a loop
+// further behind has a problem no queue fixes, and an unbounded map here would
+// be a way to run the daemon out of memory.
+const maxPendingPerLoop = 1024
 
 // pendingTriggers holds what arrived during a run.
 type pendingTriggers struct {
@@ -113,6 +114,12 @@ func conversationOf(t loopkit.Trigger) string {
 		if id, _ := t.Payload[key].(string); id != "" {
 			return key + ":" + id
 		}
+	}
+	// A source event names what it is about: the same key is the same thing
+	// told again, and different keys (two findings, two PRs) are not one thread.
+	if key, _ := t.Payload["key"].(string); key != "" {
+		src, _ := t.Payload["source"].(string)
+		return "key:" + src + ":" + key
 	}
 	return "kind:" + t.Kind
 }

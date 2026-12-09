@@ -66,6 +66,26 @@ func TestDifferentChatsAllSurvive(t *testing.T) {
 	}
 }
 
+// Source events are not chats: a burst of different findings must all survive,
+// while the same finding told twice is one pass on the latest.
+func TestSourceEventsCoalesceOnlyByTheirKey(t *testing.T) {
+	p := newPendingTriggers()
+	ev := func(key, title string) loopkit.Trigger {
+		return loopkit.Trigger{Kind: loopkit.TriggerEvent, Payload: map[string]any{"source": "aws", "key": key, "title": title}}
+	}
+	p.add("security", ev("finding/a", "a"))
+	p.add("security", ev("trail/b", "b"))
+	p.add("security", ev("finding/a", "a again"))
+
+	got := p.take("security")
+	if len(got) != 2 {
+		t.Fatalf("took %d events, want 2", len(got))
+	}
+	if got[0].Payload["title"] != "a again" || got[1].Payload["title"] != "b" {
+		t.Errorf("got %v, %v", got[0].Payload["title"], got[1].Payload["title"])
+	}
+}
+
 // A later message in an already-queued chat must not re-order that chat behind
 // chats queued after it.
 func TestCoalescingKeepsTheOriginalPlace(t *testing.T) {
@@ -133,6 +153,8 @@ func TestConversationKeys(t *testing.T) {
 	}{
 		"channel_id": {loopkit.Trigger{Payload: map[string]any{"channel_id": "x@g.us"}}, "channel_id:x@g.us"},
 		"chat_id":    {loopkit.Trigger{Payload: map[string]any{"chat_id": "y"}}, "chat_id:y"},
+		"source key": {loopkit.Trigger{Kind: "event", Payload: map[string]any{"source": "aws", "key": "finding/x"}}, "key:aws:finding/x"},
+		"chat first": {loopkit.Trigger{Payload: map[string]any{"chat_id": "y", "key": "k"}}, "chat_id:y"},
 		"unkeyed":    {loopkit.Trigger{Kind: "event"}, "kind:event"},
 		"empty id":   {loopkit.Trigger{Kind: "event", Payload: map[string]any{"channel_id": ""}}, "kind:event"},
 	} {

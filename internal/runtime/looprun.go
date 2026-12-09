@@ -108,6 +108,12 @@ func (rt *KarmaxRuntime) runLoopOn(parent context.Context, l loopkit.Loop, trigg
 			rt.markTrigger(l.Name, trigger, store.LoopTriggerQueued, false)
 			return
 		}
+		if trigger.Kind == loopkit.TriggerEvent {
+			// Its row stays open, so the next start replays it.
+			rt.log.Warn("loop's queue is full; this event waits for the next start",
+				zap.String("loop", l.Name), zap.String("conversation", conversationOf(trigger)))
+			return
+		}
 		rt.log.Info("loop already running; skipping this trigger",
 			zap.String("loop", l.Name), zap.String("trigger", trigger.Kind))
 		return

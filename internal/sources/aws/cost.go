@@ -140,6 +140,11 @@ func (s *Source) costOf(ctx context.Context, r reader, now time.Time) (costResul
 		} else if first := utc.AddDate(0, 0, -1).Format("2006-01") + "-01"; first < from {
 			from = first // yesterday's month from its first day, for month to date
 		}
+		if full {
+			if prev := sameDayLastMonth(day(-1)); prev < from {
+				from = prev // the month-ago baseline for yesterday's spike check
+			}
+		}
 		res.billed++
 		days, err := r.api.DailyCost(ctx, from, day(1))
 		switch {
@@ -301,6 +306,13 @@ func (s *Source) spike(r reader, st costState, date string, soFar bool) (sources
 	if amount <= s.cfg.SpikeFactor*mean || amount <= s.cfg.SpikeFloor {
 		return sources.Event{}, false
 	}
+	// Monthly charges (tax, fees, monthly usage) land on the same day each month,
+	// so a day is no spike when it is not also well above that day a month ago.
+	prevDate := sameDayLastMonth(date)
+	prev, havePrev := st.Days[prevDate]
+	if havePrev && amount <= s.cfg.SpikeFactor*prev {
+		return sources.Event{}, false
+	}
 	unit := st.Unit
 	when := "on " + date
 	if soFar {
@@ -310,8 +322,11 @@ func (s *Source) spike(r reader, st costState, date string, soFar bool) (sources
 	if mean > 0 {
 		ratio = fmt.Sprintf("%.1f× the %d-day mean of %s", amount/mean, s.cfg.TrailingDays, money(mean, unit))
 	}
-	summary := fmt.Sprintf("Unblended cost %s was %s, %s. The rule: above %s× the trailing %d-day mean and above %s.",
-		when, money(amount, unit), ratio, trimFloat(s.cfg.SpikeFactor), s.cfg.TrailingDays, money(s.cfg.SpikeFloor, unit))
+	summary := fmt.Sprintf("Unblended cost %s was %s, %s. The rule: above %s× the trailing %d-day mean, above %s, and above %s× the same day a month before.",
+		when, money(amount, unit), ratio, trimFloat(s.cfg.SpikeFactor), s.cfg.TrailingDays, money(s.cfg.SpikeFloor, unit), trimFloat(s.cfg.SpikeFactor))
+	if havePrev {
+		summary += fmt.Sprintf(" %s cost %s.", prevDate, money(prev, unit))
+	}
 	if mtd, from := monthToDate(st, date); mtd > 0 {
 		summary += fmt.Sprintf(" Month to date (from %s): %s.", from, money(mtd, unit))
 	}
@@ -330,9 +345,17 @@ func (s *Source) spike(r reader, st costState, date string, soFar bool) (sources
 		Data: map[string]any{
 			"kind": "spike", "profile": r.profile.Name, "account_id": r.account, "date": date, "so_far": soFar,
 			"amount": amount, "mean": mean, "factor": s.cfg.SpikeFactor, "floor": s.cfg.SpikeFloor, "unit": unit,
-			"inspect": inspect,
+			"inspect": inspect, "month_ago_date": prevDate, "month_ago": monthAgo(prev, havePrev),
 		},
 	}, true
+}
+
+// monthAgo is the month-ago amount for event data, or nil when it was not read.
+func monthAgo(v float64, ok bool) any {
+	if !ok {
+		return nil
+	}
+	return v
 }
 
 // dailySummary is yesterday's spend, told quietly so memory keeps the trend.
@@ -381,6 +404,17 @@ func (s *Source) dailySummary(r reader, st costState, now time.Time) (sources.Ev
 			"inspect": s.costInspect(r, date),
 		},
 	}, true
+}
+
+// sameDayLastMonth is date's day in the month before, or that month's last day when it is shorter.
+func sameDayLastMonth(date string) string {
+	d, err := time.Parse(dateLayout, date)
+	if err != nil {
+		return ""
+	}
+	firstOfPrev := time.Date(d.Year(), d.Month()-1, 1, 0, 0, 0, 0, time.UTC)
+	last := firstOfPrev.AddDate(0, 1, -1).Day()
+	return time.Date(firstOfPrev.Year(), firstOfPrev.Month(), min(d.Day(), last), 0, 0, 0, 0, time.UTC).Format(dateLayout)
 }
 
 // monthToDate sums date's month from its first day through date.
