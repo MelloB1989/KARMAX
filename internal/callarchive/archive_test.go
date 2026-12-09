@@ -324,6 +324,43 @@ func TestAnUnansweredCallWithNoAudioIsArchivedWithoutIt(t *testing.T) {
 	}
 }
 
+func TestARingThatJustEndedWaitsForItsRecording(t *testing.T) {
+	w := newWorld(t)
+	a := w.archiver()
+	over := w.t0.Add(time.Hour + 15*time.Second)
+	a.now = func() time.Time { return over.Add(20 * time.Second) }
+	res, err := a.Sweep(context.Background(), SweepOptions{DryRun: true})
+	if err != nil || res.Missed != 0 || res.Pending != 1 {
+		t.Fatalf("just after the ring: %+v, %v", res, err)
+	}
+	a.now = func() time.Time { return over.Add(2 * time.Minute) }
+	res, err = a.Sweep(context.Background(), SweepOptions{DryRun: true})
+	if err != nil || res.Missed != 1 || res.Pending != 0 {
+		t.Fatalf("later: %+v, %v", res, err)
+	}
+}
+
+func TestLongNamesAreClippedToAFolderName(t *testing.T) {
+	w := newWorld(t)
+	c := fakeCall{root: w.rootA, id: strings.Repeat("a", 128), provider: strings.Repeat("p", 120), direction: strings.Repeat("d", 120),
+		outcome: "call ended", start: w.t0.Add(6 * time.Hour), dur: time.Second, caller: 16000, assistant: 16000,
+		events: []map[string]any{evt(0, "start"), evt(1, "finished", "reason", "call ended")}}
+	c.write(t, false)
+	res, err := w.archiver().Sweep(context.Background(), SweepOptions{LockWait: time.Second})
+	if err != nil || res.Archived != 1 || res.Failed != 0 {
+		t.Fatalf("result = %+v, %v", res, err)
+	}
+	days, _ := os.ReadDir(filepath.Join(w.archive, "2026-11-02"))
+	if len(days) != 2 {
+		t.Fatalf("%d folders", len(days))
+	}
+	for _, d := range days {
+		if len(d.Name()) > 255 {
+			t.Fatalf("folder name is %d bytes", len(d.Name()))
+		}
+	}
+}
+
 func TestOneSweepAtATime(t *testing.T) {
 	dir := t.TempDir()
 	unlock, err := lockDir(context.Background(), dir, 0)

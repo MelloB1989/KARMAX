@@ -56,6 +56,8 @@ const (
 	windowAfter  = 30 * time.Second
 	// overlapSlack is how close a missed ring may sit to a recording and still be that call.
 	overlapSlack = 5 * time.Second
+	// missedSettle is how long after a ring ends before it is filed as missed.
+	missedSettle = time.Minute
 	indexFile    = "index.jsonl"
 	lockFile     = ".lock"
 	tmpPrefix    = ".tmp-"
@@ -159,7 +161,9 @@ func (a *Archiver) Sweep(ctx context.Context, opt SweepOptions) (Result, error) 
 		a.addSlices(j, logKey)
 		jobs = append(jobs, j)
 	}
-	for _, m := range a.missed(recs, done) {
+	missed, waiting := a.missed(recs, done)
+	res.Pending += waiting
+	for _, m := range missed {
 		if _, ok := done[m.key()]; ok {
 			res.Already++
 			continue
@@ -207,8 +211,9 @@ func cmpStr(s, def string) string {
 	return s
 }
 
-// missed is the landline calls that rang unanswered and left no recording, in the sources or the archive.
-func (a *Archiver) missed(recs []*recording, done map[string]archivedCall) []missedCall {
+// missed is the landline calls that rang unanswered and left no recording, in the sources or the archive;
+// a ring that only just ended is counted as waiting, since its recording may still be settling.
+func (a *Archiver) missed(recs []*recording, done map[string]archivedCall) (out []missedCall, waiting int) {
 	var files []string
 	seen := map[string]bool{}
 	for _, p := range a.cfg.Logs["phone"] {
@@ -234,7 +239,7 @@ func (a *Archiver) missed(recs []*recording, done map[string]archivedCall) []mis
 			calls = append(calls, known{c.callID, c.start})
 		}
 	}
-	var out []missedCall
+	now := a.now()
 	for _, m := range missedPhoneCalls(files) {
 		recorded := false
 		for _, c := range calls {
@@ -244,11 +249,15 @@ func (a *Archiver) missed(recs []*recording, done map[string]archivedCall) []mis
 				break
 			}
 		}
-		if !recorded {
+		switch {
+		case recorded:
+		case now.Sub(m.over) < missedSettle:
+			waiting++
+		default:
 			out = append(out, m)
 		}
 	}
-	return out
+	return out, waiting
 }
 
 // addSlices asks for the brain's log and the route's own logs over the call's window.
@@ -435,11 +444,16 @@ func (a *Archiver) commit(tmp string, j *job, rec map[string]any) error {
 	if err := os.MkdirAll(day, 0o700); err != nil {
 		return err
 	}
-	base := fmt.Sprintf("%s_%s_%s_%s", j.hms, safeName(j.route), safeName(j.direction), safeName(j.callID))
+	// Clipped so the name stays under the usual 255-byte limit.
+	base := fmt.Sprintf("%s_%s_%s_%s", j.hms, clip(safeName(j.route), 32), clip(safeName(j.direction), 32), safeName(j.callID))
 	final := filepath.Join(day, base)
 	for n := 2; ; n++ {
-		if _, err := os.Stat(final); os.IsNotExist(err) {
+		_, err := os.Lstat(final)
+		if os.IsNotExist(err) {
 			break
+		}
+		if err != nil {
+			return err
 		}
 		final = filepath.Join(day, fmt.Sprintf("%s-%d", base, n))
 	}
@@ -460,6 +474,13 @@ func (a *Archiver) commit(tmp string, j *job, rec map[string]any) error {
 		a.log.Warn("call archive: could not index a call", zap.String("dir", rel), zap.Error(err))
 	}
 	return nil
+}
+
+func clip(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
 }
 
 func contains(list []string, s string) bool {
