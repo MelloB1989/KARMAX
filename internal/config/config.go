@@ -192,6 +192,50 @@ func applyDefaults(cfg *KarmaxConfig) {
 	}
 
 	normalizeLoops(cfg)
+	applyCallArchiveDefaults(&cfg.CallArchive, cfg.Karmax.DataDir)
+}
+
+// applyCallArchiveDefaults fills a configured archive from the installer's layout; an unset dir stays off.
+func applyCallArchiveDefaults(c *CallArchiveConfig, dataDir string) {
+	if strings.TrimSpace(c.Dir) == "" {
+		c.Dir = ""
+		return
+	}
+	home, _ := os.UserHomeDir()
+	if len(c.Sources) == 0 && home != "" {
+		c.Sources = []string{filepath.Join(home, ".wacli", "calls")}
+	}
+	if strings.TrimSpace(c.FFmpeg) == "" {
+		c.FFmpeg = "ffmpeg"
+	}
+	if len(c.Logs.Karmax) == 0 {
+		c.Logs.Karmax = []string{filepath.Join(dataDir, "karmax.log")}
+	}
+	if len(c.Logs.WhatsApp) == 0 {
+		c.Logs.WhatsApp = []string{filepath.Join(dataDir, "wacli.log")}
+	}
+	c.Dir = ExpandHome(c.Dir)
+	c.FFmpeg = ExpandHome(c.FFmpeg)
+	for _, l := range []*[]string{&c.Sources, &c.Logs.Karmax, &c.Logs.Phone, &c.Logs.WhatsApp} {
+		out := (*l)[:0]
+		for _, p := range *l {
+			if p = strings.TrimSpace(p); p != "" {
+				out = append(out, ExpandHome(p))
+			}
+		}
+		*l = out
+	}
+}
+
+// ExpandHome turns a leading ~/ into the user's home directory.
+func ExpandHome(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, strings.TrimPrefix(p, "~"))
+		}
+	}
+	return p
 }
 
 // normalizeLoops fills loop defaults: a default agent (first agent), enabled=true,

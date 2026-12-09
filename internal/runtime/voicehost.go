@@ -233,6 +233,8 @@ type voiceBrain struct {
 	deliver  func(text string) error
 	inFlight atomic.Int32
 	log      *zap.Logger
+	// ended is told once the conversation is over.
+	ended func()
 }
 
 // maxDelegations bounds work handed off from one call. A caller who asks for
@@ -249,6 +251,9 @@ func (b *voiceBrain) End() {
 		b.spendMu.Unlock()
 		if b.ledger != nil {
 			b.log.Info("voice: call spend", zap.Float64("usd", spent))
+		}
+		if b.ended != nil {
+			b.ended()
 		}
 	})
 }
@@ -1195,6 +1200,7 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 			late:      make(chan []string, 1),
 			done:      make(chan struct{}),
 			log:       rt.log,
+			ended:     rt.callEnded,
 			deliver:   rt.messageOperator,
 			callBrief: strings.TrimSpace(call.Brief),
 			peer:      call.Peer,
