@@ -41,9 +41,9 @@ func bracketing(r *deskRig, ft *fleetapi.FakeTerm, name string) {
 
 // fastRetry makes a lost terminal come back at once.
 func fastRetry(t *testing.T) {
-	old := minBackTerm
-	minBackTerm = 10 * time.Millisecond
-	t.Cleanup(func() { minBackTerm = old })
+	lo, hi := minBackTerm, maxBackTerm
+	minBackTerm, maxBackTerm = 10*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { minBackTerm, maxBackTerm = lo, hi })
 }
 
 // newTerm waits for name's terminal after old to be live: the link back.
@@ -58,46 +58,54 @@ func newTerm(r *deskRig, name string, old *fleetapi.FakeTerm) *fleetapi.FakeTerm
 	return ft
 }
 
-// cutInHalf says whether a terminal got a paste's start without its end.
-func cutInHalf(ft *fleetapi.FakeTerm) bool {
+// halves is how many pastes a terminal got the start of without the end.
+func halves(ft *fleetapi.FakeTerm) int {
 	s := ft.TypedText()
-	return strings.Count(s, pasteOpen) != strings.Count(s, pasteClose)
+	return strings.Count(s, pasteOpen) - strings.Count(s, pasteClose)
 }
 
 func typedSummary(ft *fleetapi.FakeTerm) string {
 	s := ft.TypedText()
-	return fmt.Sprintf("%d bytes in %d sends, %d opens, %d closes", len(s), ft.Sends(), strings.Count(s, pasteOpen), strings.Count(s, pasteClose))
+	return fmt.Sprintf("%d bytes in %d messages, %d opens, %d closes", len(s), len(ft.Sends()), strings.Count(s, pasteOpen), strings.Count(s, pasteClose))
 }
 
-// A 200 KB paste on a slow link that drops in the middle of it: the session
-// gets it whole on the next connection, and no connection gets half of one
-// (its program would wait for the rest of the paste forever: the hang).
+func waitTyped(ft *fleetapi.FakeTerm, want string, d time.Duration) bool {
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if strings.Contains(ft.TypedText(), want) {
+			return true
+		}
+	}
+	return false
+}
+
+// A 200 KB paste on a slow link that drops with 50 KB of it across (as
+// fleetd drops a client whose pong is stuck behind a long paste): it
+// arrives whole on exactly one connection, and half of it on none, whose
+// program would wait for the rest of the paste for ever: the hang.
 func TestALongPasteSurvivesASlowLinkThatDrops(t *testing.T) {
 	fastRetry(t)
 	r := newRig(t, 120, 30)
 	r.press("enter")
 	ft := r.term("api")
 	bracketing(r, ft, "api")
-	r.f.SlowTerm(2 * time.Millisecond) // 200 KB takes 0.4 s
-	ft.Close()                         // the next terminal is on the slow link
+	r.f.SlowTerm(time.Millisecond)
+	ft.Close() // the next terminal is on the slow link
 	ft2 := newTerm(r, "api", ft)
+	ft2.CutAt(50 << 10)
 	text := pasteText(200 << 10)
 	r.send(tea.PasteMsg{Content: text})
-	time.Sleep(100 * time.Millisecond)
-	ft2.Close() // the link drops while the paste is on its way
 	ft3 := newTerm(r, "api", ft2)
 	want := pasteOpen + text + pasteClose
-	deadline := time.Now().Add(5 * time.Second)
-	for !strings.Contains(ft3.TypedText(), want) && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !strings.Contains(ft3.TypedText(), want) {
-		t.Errorf("the paste never arrived whole: the dropped link got %s; the next one %s", typedSummary(ft2), typedSummary(ft3))
-	}
+	waitTyped(ft3, want, 5*time.Second)
+	whole := 0
 	for i, f := range []*fleetapi.FakeTerm{ft2, ft3} {
-		if cutInHalf(f) {
+		whole += strings.Count(f.TypedText(), want)
+		if halves(f) != 0 {
 			t.Errorf("connection %d got half a paste (%s): its program waits for the rest", i+1, typedSummary(f))
 		}
+	}
+	if whole != 1 {
+		t.Errorf("the paste arrived whole %d times, want once: the dropped link got %s; the next one %s", whole, typedSummary(ft2), typedSummary(ft3))
 	}
 }
 
@@ -110,26 +118,22 @@ func TestWhatIsTypedWhileTheLinkIsDownGoesOnceItIsBack(t *testing.T) {
 	ft := r.term("api")
 	r.f.TermDown(true)
 	ft.Close()
-	eventually(t, "the terminal down", func() bool { st, _, _ := r.d.term("api").status(); return st == termDown })
+	tm := r.d.term("api")
+	eventually(t, "the terminal down", func() bool { st, _, _ := tm.status(); return st == termDown })
 	path := "/home/op/.karmax/fleet/desk-paste/clipboard-120000.png"
 	r.send(deskPastedMsg{session: "api", kind: "image", paths: []string{path}, names: []string{"clipboard-120000.png"}, bytes: 2048})
-	time.Sleep(50 * time.Millisecond)
 	r.f.TermDown(false)
+	r.d.mgr.retryNow(tm) // as Enter does
 	ft2 := newTerm(r, "api", ft)
-	deadline := time.Now().Add(3 * time.Second)
-	for !strings.Contains(ft2.TypedText(), path) && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !strings.Contains(ft2.TypedText(), path) {
+	if !waitTyped(ft2, path, 3*time.Second) {
 		t.Fatalf("the path typed while the link was down never arrived: the new terminal got %q", ft2.TypedText())
 	}
 }
 
 // A paste is one message to fleetd, whole, and keys typed while it is on
-// its way go together in one more: not one send per piece the emulator
-// wrote. A 2 MB paste in 32 KB pieces outruns fleetd's 64 pending writes
-// (term.Session) on a fast link, and it drops the paste's end.
-func TestAPasteIsOneSendAndKeysQueuedBehindItAnother(t *testing.T) {
+// its way go together in one more: not a message per piece the emulator
+// wrote.
+func TestAPasteIsOneMessageAndKeysQueuedBehindItAnother(t *testing.T) {
 	fastRetry(t)
 	r := newRig(t, 120, 30)
 	r.press("enter")
@@ -139,12 +143,39 @@ func TestAPasteIsOneSendAndKeysQueuedBehindItAnother(t *testing.T) {
 	ft.Close()
 	ft2 := newTerm(r, "api", ft)
 	text := pasteText(200 << 10)
-	before := ft2.Sends()
+	before := len(ft2.Sends())
 	r.send(tea.PasteMsg{Content: text})
 	r.press("h", "e", "l", "l", "o")
 	want := pasteOpen + text + pasteClose + "hello"
-	eventually(t, "the paste and the keys", typedIn(ft2, want))
-	if n := ft2.Sends() - before; n > 2 {
-		t.Fatalf("%d sends for a paste and five keys behind it, want 2 at most", n)
+	if !waitTyped(ft2, want, 3*time.Second) {
+		t.Fatalf("the paste and the keys did not arrive in order: %s", typedSummary(ft2))
+	}
+	if n := len(ft2.Sends()) - before; n > 2 {
+		t.Fatalf("%d messages for a paste and five keys behind it, want 2 at most", n)
+	}
+}
+
+// A 2 MB paste on a fast link goes in a few messages, each under fleetd's
+// 1 MiB read limit. In 32 KB pieces it outruns the 64 writes fleetd keeps
+// pending for tmux (term.Session), which drops the rest: its end with it.
+func TestABigPasteIsAFewMessagesUnderFleetdsLimit(t *testing.T) {
+	r := newRig(t, 120, 30)
+	r.press("enter")
+	ft := r.term("api")
+	bracketing(r, ft, "api")
+	text := pasteText(2 << 20)
+	before := len(ft.Sends())
+	r.send(tea.PasteMsg{Content: text})
+	if !waitTyped(ft, pasteOpen+text+pasteClose, 5*time.Second) {
+		t.Fatalf("the 2 MB paste did not arrive whole: %s", typedSummary(ft))
+	}
+	sends := ft.Sends()[before:]
+	if len(sends) > 4 {
+		t.Errorf("%d messages for a 2 MB paste, want 4 at most", len(sends))
+	}
+	for _, n := range sends {
+		if n >= 1<<20 {
+			t.Errorf("a %d-byte message: fleetd reads 1 MiB at most", n)
+		}
 	}
 }

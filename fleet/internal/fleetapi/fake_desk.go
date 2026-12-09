@@ -501,7 +501,7 @@ func (f *Fake) DeskTerm(ctx context.Context, name string, cols, rows int, force 
 	t := &FakeTerm{Name: name, in: make(chan fakeTermMsg, 256), done: make(chan struct{}), slowKB: f.slowKB}
 	t.in <- fakeTermMsg{frame: &TermFrame{Type: FrameHello, Worker: DeskWorker(name), Mode: TermType, Cols: cols, Rows: rows}}
 	screen := strings.ReplaceAll(fakeDeskScreen(f.desk[i], f.step), "\n", "\r\n")
-	t.in <- fakeTermMsg{data: []byte("\x1b[H\x1b[2J" + screen + "\r\n$ ")}
+	t.in <- fakeTermMsg{data: []byte(f.termHello + "\x1b[H\x1b[2J" + screen + "\r\n$ ")}
 	f.record("desk term %s %dx%d force=%v", name, cols, rows, force)
 	if f.terms == nil {
 		f.terms = map[string]*FakeTerm{}
@@ -524,18 +524,34 @@ type FakeTerm struct {
 	done chan struct{}
 	once sync.Once
 	// Typed is everything sent, Sizes every resize: what a test reads.
-	Typed  []byte
-	Sizes  [][2]int
-	sends  int
-	slowKB time.Duration
+	Typed []byte
+	Sizes [][2]int
+	sent  []int // each message's size, as it lands
+
+	// A slow link: a Send is buffered at once and crosses at slowKB a KB;
+	// fleetd keeps a message only once all of it is across.
+	slowKB  time.Duration
+	queue   [][]byte
+	pumping bool
+	wire    int // bytes across
+	cutAt   int // CutAt
+	moved   chan struct{}
 }
 
 // SlowTerm makes the desk terminals dialed from now on take per for each KB
-// a Send carries: a slow link.
+// they carry: a slow link, its socket buffer as big as it needs.
 func (f *Fake) SlowTerm(per time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.slowKB = per
+}
+
+// TermGreeting puts s before the screen a new desk terminal first sends,
+// as tmux's queries of the terminal come first.
+func (f *Fake) TermGreeting(s string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.termHello = s
 }
 
 // TermDown refuses new desk terminals while down: the link is out.
@@ -543,6 +559,14 @@ func (f *Fake) TermDown(down bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.linkOut = down
+}
+
+// CutAt drops the link once n bytes are across, wherever in a message that
+// falls; what is not yet across is lost.
+func (t *FakeTerm) CutAt(n int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.cutAt = n
 }
 
 func (t *FakeTerm) Recv(ctx context.Context) ([]byte, *TermFrame, error) {
@@ -556,34 +580,117 @@ func (t *FakeTerm) Recv(ctx context.Context) ([]byte, *TermFrame, error) {
 	}
 }
 
-// Send is one message to fleetd: on a link closed before it is all across,
-// fleetd keeps none of it.
+// Send is one message to fleetd. On a slow link it is buffered and returns
+// at once, as a socket does.
 func (t *FakeTerm) Send(ctx context.Context, data []byte) error {
-	if t.slowKB > 0 {
-		select {
-		case <-time.After(t.slowKB * time.Duration(len(data)) / 1024):
-		case <-t.done:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
 	select {
 	case <-t.done:
 		return io.EOF
 	default:
 	}
+	data = append([]byte(nil), data...)
+	if t.slowKB <= 0 {
+		t.land(data)
+		return nil
+	}
+	t.mu.Lock()
+	t.queue = append(t.queue, data)
+	if !t.pumping {
+		t.pumping = true
+		go t.pump()
+	}
+	t.mu.Unlock()
+	return nil
+}
+
+// pump carries the buffered messages across, a KB at a time.
+func (t *FakeTerm) pump() {
+	for {
+		t.mu.Lock()
+		if len(t.queue) == 0 {
+			t.pumping = false
+			t.mu.Unlock()
+			t.nudge()
+			return
+		}
+		m := t.queue[0]
+		t.mu.Unlock()
+		for off := 0; off < len(m); off += 1024 {
+			select {
+			case <-time.After(t.slowKB):
+			case <-t.done:
+				return
+			}
+			t.mu.Lock()
+			t.wire += min(1024, len(m)-off)
+			cut := t.cutAt > 0 && t.wire >= t.cutAt
+			t.mu.Unlock()
+			if cut {
+				t.Close()
+				return
+			}
+		}
+		t.land(m)
+		t.mu.Lock()
+		t.queue = t.queue[1:]
+		t.mu.Unlock()
+	}
+}
+
+// land is a message all across: typed, and echoed.
+func (t *FakeTerm) land(data []byte) {
 	t.mu.Lock()
 	t.Typed = append(t.Typed, data...)
-	t.sends++
+	t.sent = append(t.sent, len(data))
 	t.mu.Unlock()
+	t.nudge()
 	echo := strings.ReplaceAll(string(data), "\r", "\r\n$ ")
 	select {
 	case t.in <- fakeTermMsg{data: []byte(echo)}:
 	case <-t.done:
-		return io.EOF
 	default: // nobody reads: drop the echo
 	}
-	return nil
+}
+
+func (t *FakeTerm) nudge() {
+	t.mu.Lock()
+	if t.moved == nil {
+		t.moved = make(chan struct{}, 1)
+	}
+	ch := t.moved
+	t.mu.Unlock()
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+// Sync returns once every message sent is across: fleetd has read them.
+func (t *FakeTerm) Sync(ctx context.Context) error {
+	t.nudge()
+	t.mu.Lock()
+	ch := t.moved
+	t.mu.Unlock()
+	for {
+		select {
+		case <-t.done:
+			return io.EOF
+		default:
+		}
+		t.mu.Lock()
+		idle := len(t.queue) == 0
+		t.mu.Unlock()
+		if idle {
+			return nil
+		}
+		select {
+		case <-ch:
+		case <-t.done:
+			return io.EOF
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 func (t *FakeTerm) Resize(ctx context.Context, cols, rows int) error {
@@ -605,11 +712,11 @@ func (t *FakeTerm) TypedText() string {
 	return string(t.Typed)
 }
 
-// Sends is how many Sends carried something.
-func (t *FakeTerm) Sends() int {
+// Sends is the size of each message that reached fleetd, in order.
+func (t *FakeTerm) Sends() []int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.sends
+	return slices.Clone(t.sent)
 }
 
 // Emit is the session's program writing data: a test's output.

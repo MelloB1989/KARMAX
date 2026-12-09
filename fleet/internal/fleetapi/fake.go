@@ -18,20 +18,21 @@ type Fake struct {
 	Role Role
 	Now  func() time.Time
 
-	mu      sync.Mutex
-	step    int
-	seq     uint64
-	changed chan struct{}
-	tasks   []Task
-	devices []Device
-	knocks  []Knock
-	desk    []DeskSession
-	deskWS  []DeskWorkspace
-	deskVer int
-	terms   map[string]*FakeTerm // each session's latest terminal
-	slowKB  time.Duration        // SlowTerm
-	linkOut bool                 // TermDown
-	Calls   []string
+	mu        sync.Mutex
+	step      int
+	seq       uint64
+	changed   chan struct{}
+	tasks     []Task
+	devices   []Device
+	knocks    []Knock
+	desk      []DeskSession
+	deskWS    []DeskWorkspace
+	deskVer   int
+	terms     map[string]*FakeTerm // each session's latest terminal
+	slowKB    time.Duration        // SlowTerm
+	linkOut   bool                 // TermDown
+	termHello string               // TermGreeting
+	Calls     []string
 	// ScreensAsked is the workers of each Screens call, in order.
 	ScreensAsked [][]string
 	// HostFiles is what the Files calls reach (hostfiles.Direct over a
