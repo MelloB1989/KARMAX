@@ -451,3 +451,14 @@ policy:
   # pages again when the time is up unless the alarm went back to OK. A
   # return to OK ends the condition: the next ALARM pages at once.
   critical_cooldown: 1h
+
+# Keep every call: audio, transcript and logs, copied from the voice recorders'
+# folders (which are only read). Off while dir is empty. See README "Call archive".
+# call_archive:
+#   dir: ~/call-archive
+#   sources: [~/.wacli/calls]
+#   ffmpeg: ffmpeg
+#   logs:
+#     karmax: [~/.karmax/karmax.log]
+#     phone: []
+#     whatsapp: [~/.karmax/wacli.log]

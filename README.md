@@ -212,7 +212,40 @@ flowchart LR
   own tools, auth and event sources: GitHub, LinkedIn, X.
 - **Voice** (`internal/voice`) — the interface a voice integration plugs into; WhatsApp calls
   are answered and spoken through it.
+- **Call archive** (`internal/callarchive`) — a permanent record of every call, below.
 - **API** (`internal/api`) — bearer-auth HTTP API plus mDNS discovery for the app.
+
+### Call archive
+
+The voice integrations record each call into a folder of their own (both sides' audio, an
+event log and a summary) and prune those folders after a couple of weeks. With
+`call_archive.dir` set, KARMAX copies every finished call into an archive that is kept: it
+sweeps shortly after start, every 15 minutes, and twice after each conversation ends. The
+recorders' folders are only read, never changed.
+
+```yaml
+call_archive:
+  dir: ~/call-archive              # off while empty
+  sources: [~/.wacli/calls]        # the recorders' folders (this is the default)
+  ffmpeg: /opt/ffmpeg/bin/ffmpeg   # default "ffmpeg" on the service's PATH
+  logs:                            # sliced into each call; karmax for every call, the rest by route
+    karmax: [~/.karmax/karmax.log]
+    phone: [/var/log/example/phone-line.log]
+    whatsapp: [~/.karmax/wacli.log]
+```
+
+Each call becomes `<dir>/<YYYY-MM-DD>/<HHMMSS>_<route>_<direction>_<call id>/` with
+`audio.ogg` (Opus, caller left, assistant right), `transcript.md`, the recorder's
+`events.jsonl` and `meta.json`, a merged `call.json`, and `logs/` holding each service log
+from 10 s before the call to 30 s after it. An incoming landline call that rang and was never
+answered gets a `call.json` and its log slice. Every archived call is one line of
+`<dir>/index.jsonl`.
+
+```bash
+karmax calls --limit 10          # newest first
+karmax calls show <id-prefix>    # the transcript and the folder
+karmax calls archive --dry-run   # count what a sweep would do; without --dry-run, do it
+```
 
 ## Install (prebuilt)
 

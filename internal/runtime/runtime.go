@@ -18,6 +18,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/broker"
 	"github.com/MelloB1989/karmax/internal/browser"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/callarchive"
 	"github.com/MelloB1989/karmax/internal/chatmemory"
 	"github.com/MelloB1989/karmax/internal/clock"
 	"github.com/MelloB1989/karmax/internal/comms"
@@ -183,6 +184,8 @@ type KarmaxRuntime struct {
 
 	// voice holds the voice integrations this instance can place calls through.
 	voice *voice.Registry
+	// callArchive keeps every call's audio, transcript and logs; nil while unconfigured.
+	callArchive atomic.Pointer[callarchive.Archiver]
 
 	// pending holds event triggers that arrived while a loop was running, so a
 	// busy loop delays a message instead of destroying it.
@@ -1301,6 +1304,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	rt.startAgentRouter(ctx)
 	rt.startCriticalAlertLoop(ctx)
 	rt.startAttentionSweep(ctx)
+	rt.startCallArchive(ctx)
 	rt.startDeadLetterAlerts()
 
 	// Runs parked on an event: this daemon is answerable for them and would
