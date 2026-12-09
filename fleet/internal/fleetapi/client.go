@@ -51,8 +51,10 @@ type TermConn interface {
 	// Recv is the next thing fleetd sends: the terminal's bytes, or a
 	// control frame (hello, held, released, error, exit).
 	Recv(ctx context.Context) (data []byte, frame *TermFrame, err error)
-	// Send types data.
+	// Send types data: one message, which fleetd takes whole or not at all.
 	Send(ctx context.Context, data []byte) error
+	// Sync returns once fleetd has read everything sent before it.
+	Sync(ctx context.Context) error
 	// Resize says the terminal is now cols×rows.
 	Resize(ctx context.Context, cols, rows int) error
 	Close() error

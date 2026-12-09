@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/vt"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -37,6 +39,8 @@ var (
 
 const paintGap = 12 * time.Millisecond // a burst of output is one paint
 
+var primeWait = 2 * time.Second // pastes wait this long after hello for tmux to draw
+
 type termState int
 
 const (
@@ -53,7 +57,7 @@ const (
 type deskTerm struct {
 	name string
 	emu  *vt.SafeEmulator
-	out  chan []byte // what the emulator sends (keys, its answers), for the connection
+	box  *outbox // what the emulator sends (keys, its answers, pastes), for the connection
 
 	mu      sync.Mutex
 	state   termState
@@ -63,6 +67,7 @@ type deskTerm struct {
 	cancel  context.CancelFunc
 	gen     int  // the connection's generation: an older one's news is dropped
 	held    bool // this TUI had the keyboard: a reconnect takes it back
+	primed  bool // live, and its tmux has drawn: pastes may go
 	back    time.Duration
 	retry   *time.Timer
 	want    bool      // the manager wants it connected
@@ -87,11 +92,35 @@ type termMgr struct {
 
 	kick    chan struct{} // a screen changed (cap 1)
 	clips   chan string   // what a program in a session copied (OSC 52)
+	notes   chan string   // what the operator must hear of their typing
 	waiters atomic.Int32  // paint waiters out
 }
 
 func newTermMgr(ctx context.Context, cl fleetapi.Client) *termMgr {
-	return &termMgr{cl: cl, ctx: ctx, terms: map[string]*deskTerm{}, kick: make(chan struct{}, 1), clips: make(chan string, 8)}
+	return &termMgr{cl: cl, ctx: ctx, terms: map[string]*deskTerm{}, kick: make(chan struct{}, 1),
+		clips: make(chan string, 8), notes: make(chan string, 8)}
+}
+
+// takeNotes is what the operator must hear, taken by the desk tab itself so another tab's paint loses none.
+func (m *termMgr) takeNotes() []string {
+	var out []string
+	for {
+		select {
+		case n := <-m.notes:
+			out = append(out, n)
+		default:
+			return out
+		}
+	}
+}
+
+// note tells the operator something of session name's typing.
+func (m *termMgr) note(name, s string) {
+	select {
+	case m.notes <- name + ": " + s:
+	default:
+	}
+	m.ping()
 }
 
 func (m *termMgr) ping() {
@@ -120,17 +149,17 @@ func (m *termMgr) wait() tea.Cmd {
 			return nil
 		}
 		time.Sleep(paintGap)
-		var clips []string
+		var msg deskPaintMsg
 		for {
 			select {
 			case c := <-m.clips:
-				clips = append(clips, c)
+				msg.clips = append(msg.clips, c)
 				continue
 			default:
 			}
 			break
 		}
-		return deskPaintMsg{clips: clips}
+		return msg
 	}
 }
 
@@ -141,7 +170,8 @@ func (m *termMgr) get(name string, cols, rows int) *deskTerm {
 	if t := m.terms[name]; t != nil {
 		return t
 	}
-	t := &deskTerm{name: name, emu: vt.NewSafeEmulator(max(cols, 2), max(rows, 1)), out: make(chan []byte, 1024)}
+	t := &deskTerm{name: name, emu: vt.NewSafeEmulator(max(cols, 2), max(rows, 1))}
+	t.box = newOutbox(func(s string) { m.note(name, s) })
 	// tmux keeps the history (its copy mode, the wheel): the emulator's own
 	// would be 10000 lines a session for nothing.
 	t.emu.SetScrollbackSize(100)
@@ -183,36 +213,78 @@ func osc52(data []byte) (string, bool) {
 	return string(b), true
 }
 
-// drain reads what the emulator sends into t.out at once: the emulator
-// writes its answers under its lock, into a pipe, and a slow link must not
-// hold that (nor so the screen).
+// drain queues what the emulator sends at once: it writes under its lock, which a slow link must not hold.
 func (m *termMgr) drain(t *deskTerm) {
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := t.emu.Read(buf)
 		if n > 0 {
-			select {
-			case t.out <- append([]byte(nil), buf[:n]...):
-			default: // 1024 sends behind: a dead link, typing dropped
-			}
+			t.box.put(buf[:n], time.Now())
 		}
 		if err != nil {
-			close(t.out)
+			t.box.end()
 			return
 		}
 	}
 }
 
-// send types what the emulator sends into the connection of the moment;
-// with none, it is dropped.
+// send types what is queued into the live connection of the moment.
 func (m *termMgr) send(t *deskTerm) {
-	for b := range t.out {
-		t.mu.Lock()
-		c, live := t.conn, t.state == termLive
-		t.mu.Unlock()
-		if c != nil && live {
-			c.Send(m.ctx, b)
+	for {
+		select {
+		case <-t.box.ready:
+		case <-t.box.gone:
+			return
+		case <-m.ctx.Done():
+			return
 		}
+		t.box.expire(time.Now())
+		for m.sendNext(t) {
+		}
+	}
+}
+
+// sendNext sends the next thing queued, a paste counting once fleetd has read it; false when nothing may go.
+func (m *termMgr) sendNext(t *deskTerm) bool {
+	t.mu.Lock()
+	c, live, primed := t.conn, t.state == termLive, t.primed
+	t.mu.Unlock()
+	if c == nil || !live {
+		return false
+	}
+	u, b := t.box.next(primed)
+	if u == nil {
+		return false
+	}
+	err := c.Send(m.ctx, b)
+	if err == nil && u.paste {
+		ctx, cancel := context.WithTimeout(m.ctx, syncWait(len(b)))
+		err = c.Sync(ctx)
+		cancel()
+	}
+	if err != nil {
+		t.box.lost(u, time.Now())
+		c.Close() // run sees it and dials again
+		return false
+	}
+	t.box.sent(u, len(b))
+	return true
+}
+
+// syncWait is how long fleetd may take to read n bytes on a slow link.
+func syncWait(n int) time.Duration { return time.Minute + time.Duration(n>>10)*time.Second }
+
+// prime lets pastes go on connection gen once tmux has drawn and its queries' answers are queued.
+func (m *termMgr) prime(t *deskTerm, gen int) {
+	t.emu.InputPipe().Write(nil) // drain has queued the answers
+	t.mu.Lock()
+	ok := t.gen == gen && t.state == termLive && !t.primed
+	if ok {
+		t.primed = true
+	}
+	t.mu.Unlock()
+	if ok {
+		t.box.prime()
 	}
 }
 
@@ -237,9 +309,10 @@ func (m *termMgr) connect(t *deskTerm, force bool) {
 	t.gen++
 	gen := t.gen
 	ctx, cancel := context.WithCancel(m.ctx)
-	t.cancel, t.state, t.err, t.holder = cancel, termConnecting, "", ""
+	t.cancel, t.state, t.err, t.holder, t.primed = cancel, termConnecting, "", "", false
 	force = force || t.held
 	t.mu.Unlock()
+	t.box.fresh()
 	cols, rows := t.emu.Width(), t.emu.Height()
 	m.ping()
 	go m.run(t, ctx, gen, cols, rows, force)
@@ -264,16 +337,22 @@ func (m *termMgr) run(t *deskTerm, ctx context.Context, gen, cols, rows int, for
 	if w, h := t.emu.Width(), t.emu.Height(); w != cols || h != rows {
 		conn.Resize(ctx, w, h)
 	}
+	drawn := false
 	for {
 		data, f, err := conn.Recv(ctx)
 		if err != nil {
 			conn.Close()
+			t.box.cut(time.Now())
 			m.down(t, gen, err)
 			return
 		}
 		if f == nil {
 			t.emu.Write(data)
 			m.ping()
+			if !drawn {
+				drawn = true
+				m.prime(t, gen)
+			}
 			continue
 		}
 		t.mu.Lock()
@@ -282,21 +361,30 @@ func (m *termMgr) run(t *deskTerm, ctx context.Context, gen, cols, rows int, for
 			conn.Close()
 			return
 		}
+		why := ""
 		switch f.Type {
 		case fleetapi.FrameHello:
 			t.state, t.held, t.back = termLive, true, 0
+			time.AfterFunc(primeWait, func() { m.prime(t, gen) })
 		case fleetapi.FrameHeld:
 			t.state, t.holder, t.conn = termHeld, f.Holder, nil
+			why = f.Holder + " has the keyboard"
 		case fleetapi.FrameReleased:
 			t.state, t.holder, t.held = termReleased, f.Holder, false
+			why = f.Holder + " took the keyboard"
 		case fleetapi.FrameExit, fleetapi.FrameError:
 			t.state, t.err, t.conn = termEnded, f.Error, nil
 			if t.err == "" {
 				t.err = "its terminal ended"
 			}
+			why = t.err
 		}
 		st := t.state
 		t.mu.Unlock()
+		if why != "" {
+			t.box.clear(why)
+		}
+		t.box.kick()
 		m.ping()
 		if st == termHeld || st == termEnded {
 			conn.Close()
@@ -463,6 +551,7 @@ func (m *termMgr) drop(t *deskTerm) {
 	t.want = false
 	t.mu.Unlock()
 	m.release(t)
+	t.box.clear("the session is gone")
 	// The emulator's Close sets a flag its Read looks at unguarded: ending
 	// its pipe ends the drain the same way, with no race.
 	if pw, ok := t.emu.InputPipe().(*io.PipeWriter); ok {
@@ -481,8 +570,21 @@ func (t *deskTerm) key(k tea.KeyPressMsg) {
 	t.emu.SendKey(uv.KeyPressEvent{Text: k.Text, Mod: k.Mod, Code: k.Code, ShiftedCode: k.ShiftedCode, BaseCode: k.BaseCode})
 }
 
-// paste types text as a paste: bracketed when the program asked for that.
-func (t *deskTerm) paste(text string) { t.emu.Paste(text) }
+// unbracket takes paste brackets out of pasted text, where they would end or open a paste.
+var unbracket = strings.NewReplacer(ansi.BracketedPasteStart, "", ansi.BracketedPasteEnd, "")
+
+// paste queues text as one bracketed paste: tmux passes the brackets on only to a program that asked.
+func (t *deskTerm) paste(text string) error {
+	text = unbracket.Replace(text)
+	if len(text) > maxPaste {
+		return fmt.Errorf("%s is too long to type (%s at most): copy it as a file and Ctrl+V", bytesOf(int64(len(text))), bytesOf(int64(maxPaste)))
+	}
+	t.box.begin(time.Now())
+	t.emu.SendText(ansi.BracketedPasteStart + text + ansi.BracketedPasteEnd) // not emu.Paste: its mode is stale before tmux draws
+	t.emu.InputPipe().Write(nil)                                             // drain has queued all of it
+	t.box.seal()
+	return nil
+}
 
 // mouse gives a mouse event, at a cell of t's, to its program.
 func (t *deskTerm) mouse(ev uv.MouseEvent) { t.emu.SendMouse(ev) }
