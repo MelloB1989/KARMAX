@@ -29,6 +29,8 @@ type Fake struct {
 	deskWS  []DeskWorkspace
 	deskVer int
 	terms   map[string]*FakeTerm // each session's latest terminal
+	slowKB  time.Duration        // SlowTerm
+	linkOut bool                 // TermDown
 	Calls   []string
 	// ScreensAsked is the workers of each Screens call, in order.
 	ScreensAsked [][]string

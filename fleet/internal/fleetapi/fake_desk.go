@@ -2,6 +2,7 @@ package fleetapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path"
@@ -494,7 +495,10 @@ func (f *Fake) DeskTerm(ctx context.Context, name string, cols, rows int, force 
 	if i < 0 {
 		return nil, fmt.Errorf("404: no desk session %q", name)
 	}
-	t := &FakeTerm{Name: name, in: make(chan fakeTermMsg, 256), done: make(chan struct{})}
+	if f.linkOut {
+		return nil, errors.New("fleetd unreachable: the link is down")
+	}
+	t := &FakeTerm{Name: name, in: make(chan fakeTermMsg, 256), done: make(chan struct{}), slowKB: f.slowKB}
 	t.in <- fakeTermMsg{frame: &TermFrame{Type: FrameHello, Worker: DeskWorker(name), Mode: TermType, Cols: cols, Rows: rows}}
 	screen := strings.ReplaceAll(fakeDeskScreen(f.desk[i], f.step), "\n", "\r\n")
 	t.in <- fakeTermMsg{data: []byte("\x1b[H\x1b[2J" + screen + "\r\n$ ")}
@@ -520,8 +524,25 @@ type FakeTerm struct {
 	done chan struct{}
 	once sync.Once
 	// Typed is everything sent, Sizes every resize: what a test reads.
-	Typed []byte
-	Sizes [][2]int
+	Typed  []byte
+	Sizes  [][2]int
+	sends  int
+	slowKB time.Duration
+}
+
+// SlowTerm makes the desk terminals dialed from now on take per for each KB
+// a Send carries: a slow link.
+func (f *Fake) SlowTerm(per time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.slowKB = per
+}
+
+// TermDown refuses new desk terminals while down: the link is out.
+func (f *Fake) TermDown(down bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.linkOut = down
 }
 
 func (t *FakeTerm) Recv(ctx context.Context) ([]byte, *TermFrame, error) {
@@ -535,9 +556,25 @@ func (t *FakeTerm) Recv(ctx context.Context) ([]byte, *TermFrame, error) {
 	}
 }
 
+// Send is one message to fleetd: on a link closed before it is all across,
+// fleetd keeps none of it.
 func (t *FakeTerm) Send(ctx context.Context, data []byte) error {
+	if t.slowKB > 0 {
+		select {
+		case <-time.After(t.slowKB * time.Duration(len(data)) / 1024):
+		case <-t.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	select {
+	case <-t.done:
+		return io.EOF
+	default:
+	}
 	t.mu.Lock()
 	t.Typed = append(t.Typed, data...)
+	t.sends++
 	t.mu.Unlock()
 	echo := strings.ReplaceAll(string(data), "\r", "\r\n$ ")
 	select {
@@ -568,10 +605,25 @@ func (t *FakeTerm) TypedText() string {
 	return string(t.Typed)
 }
 
+// Sends is how many Sends carried something.
+func (t *FakeTerm) Sends() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.sends
+}
+
 // Emit is the session's program writing data: a test's output.
 func (t *FakeTerm) Emit(data []byte) {
 	select {
 	case t.in <- fakeTermMsg{data: data}:
+	case <-t.done:
+	}
+}
+
+// EmitFrame is fleetd sending a control frame (held, released, exit).
+func (t *FakeTerm) EmitFrame(f TermFrame) {
+	select {
+	case t.in <- fakeTermMsg{frame: &f}:
 	case <-t.done:
 	}
 }
