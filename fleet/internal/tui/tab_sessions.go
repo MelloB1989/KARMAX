@@ -382,6 +382,9 @@ func (d *deskTab) Update(msg tea.Msg, c *Ctx) tea.Cmd {
 		for _, s := range m.clips {
 			cmds = append(cmds, tea.SetClipboard(s), toastCmd(fmt.Sprintf("copied %d characters", len([]rune(s))), false))
 		}
+		if notes := d.mgr.takeNotes(); len(notes) > 0 {
+			cmds = append(cmds, toastCmd(strings.Join(notes, " · "), true))
+		}
 	case deskDoneMsg:
 		if m.err != nil {
 			cmds = append(cmds, toastCmd(m.err.Error(), true))
@@ -858,12 +861,15 @@ func (d *deskTab) typeKey(m tea.KeyPressMsg, c *Ctx) tea.Cmd {
 		d.mode = navMode
 		return nil
 	}
+	if k == "ctrl+v" { // the upload needs no terminal: its path waits for the link
+		if why := cannotType(t); why != "" {
+			return toastCmd(why, true)
+		}
+		return tea.Batch(ctrlV(c.Client, c.Clipboard, name, c.Local), d.uploading(c, "the clipboard"))
+	}
 	st, _, _ := t.status()
 	switch st {
 	case termLive:
-		if k == "ctrl+v" {
-			return tea.Batch(ctrlV(c.Client, c.Clipboard, name, c.Local), d.uploading(c, "the clipboard"))
-		}
 		t.key(m)
 	case termHeld, termReleased:
 		if k == "enter" {
@@ -1315,7 +1321,35 @@ func (d *deskTab) paste(m tea.PasteMsg, c *Ctx) tea.Cmd {
 		}
 		return tea.Batch(pasteFiles(c.Client, name, files, c.Local), d.uploading(c, strings.Join(names, ", ")))
 	}
-	t.paste(m.Content)
+	return typePaste(t, m.Content, "")
+}
+
+// cannotType is why nothing can be typed into t, or "".
+func cannotType(t *deskTerm) string {
+	switch st, holder, _ := t.status(); st {
+	case termHeld, termReleased:
+		return "not typed: " + holder + " has " + t.name + "'s keyboard · Enter takes it"
+	case termEnded:
+		return "not typed: " + t.name + "'s terminal ended"
+	}
+	return ""
+}
+
+// typePaste types text into t as a paste, or says why not; done is what to say once it is queued.
+func typePaste(t *deskTerm, text, done string) tea.Cmd {
+	if why := cannotType(t); why != "" {
+		return toastCmd(why, true)
+	}
+	st, _, _ := t.status()
+	if err := t.paste(text); err != nil {
+		return toastCmd("not typed: "+err.Error(), true)
+	}
+	if st != termLive {
+		return toastCmd(strings.TrimPrefix(done+" · ", " · ")+"typed into "+t.name+" once its link is back", false)
+	}
+	if done != "" {
+		return toastCmd(done, false)
+	}
 	return nil
 }
 
@@ -1329,10 +1363,12 @@ func (d *deskTab) pasted(m deskPastedMsg) tea.Cmd {
 		return toastCmd(m.session+" is gone: nothing pasted", true)
 	}
 	if m.kind == "none" { // Ctrl+V with no file or image: the key, as typed
+		if st, _, _ := t.status(); st != termLive {
+			return toastCmd("no file or image on the clipboard, and no link to "+t.name+" for the key", true)
+		}
 		t.emu.SendText("\x16")
 		return nil
 	}
-	t.paste(typedPaths(m.paths))
 	what := strings.Join(m.names, ", ")
 	if len(m.names) > 2 {
 		what = fmt.Sprintf("%d files", len(m.names))
@@ -1340,7 +1376,7 @@ func (d *deskTab) pasted(m deskPastedMsg) tea.Cmd {
 	if m.bytes > 0 {
 		what += " · " + bytesOf(m.bytes)
 	}
-	return toastCmd("pasted "+what, false)
+	return typePaste(t, typedPaths(m.paths), "pasted "+what)
 }
 
 // ---- the mouse ----

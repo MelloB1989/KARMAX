@@ -161,9 +161,39 @@ func (t *wsTerm) write(ctx context.Context, typ websocket.MessageType, b []byte)
 	return t.ws.Write(ctx, typ, b)
 }
 
+// A long message goes in slices; the link is dead only once a slice stalls.
+const (
+	sendSlice = 32 << 10
+	sendStall = 30 * time.Second
+)
+
 func (t *wsTerm) Send(ctx context.Context, data []byte) error {
-	return t.write(ctx, websocket.MessageBinary, data)
+	if len(data) <= sendSlice {
+		return t.write(ctx, websocket.MessageBinary, data)
+	}
+	t.wmu.Lock()
+	defer t.wmu.Unlock()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stall := time.AfterFunc(sendStall, cancel)
+	defer stall.Stop()
+	w, err := t.ws.Writer(ctx, websocket.MessageBinary)
+	if err != nil {
+		return err
+	}
+	for len(data) > 0 {
+		n := min(len(data), sendSlice)
+		if _, err := w.Write(data[:n]); err != nil {
+			return err
+		}
+		data = data[n:]
+		stall.Reset(sendStall)
+	}
+	return w.Close()
 }
+
+// Sync is a ping, which fleetd answers after reading all sent before it.
+func (t *wsTerm) Sync(ctx context.Context) error { return t.ws.Ping(ctx) }
 
 func (t *wsTerm) Resize(ctx context.Context, cols, rows int) error {
 	b, _ := json.Marshal(fleetapi.TermFrame{Type: fleetapi.FrameResize, Cols: cols, Rows: rows})

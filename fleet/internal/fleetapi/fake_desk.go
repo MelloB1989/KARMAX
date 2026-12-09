@@ -498,7 +498,7 @@ func (f *Fake) DeskTerm(ctx context.Context, name string, cols, rows int, force 
 	if f.linkOut {
 		return nil, errors.New("fleetd unreachable: the link is down")
 	}
-	t := &FakeTerm{Name: name, in: make(chan fakeTermMsg, 256), done: make(chan struct{}), slowKB: f.slowKB}
+	t := &FakeTerm{Name: name, in: make(chan fakeTermMsg, 256), done: make(chan struct{}), slowKB: f.slowKB, cutAt: f.cutAt}
 	t.in <- fakeTermMsg{frame: &TermFrame{Type: FrameHello, Worker: DeskWorker(name), Mode: TermType, Cols: cols, Rows: rows}}
 	screen := strings.ReplaceAll(fakeDeskScreen(f.desk[i], f.step), "\n", "\r\n")
 	t.in <- fakeTermMsg{data: []byte(f.termHello + "\x1b[H\x1b[2J" + screen + "\r\n$ ")}
@@ -528,8 +528,7 @@ type FakeTerm struct {
 	Sizes [][2]int
 	sent  []int // each message's size, as it lands
 
-	// A slow link: a Send is buffered at once and crosses at slowKB a KB;
-	// fleetd keeps a message only once all of it is across.
+	// A slow link: a Send is buffered and crosses at slowKB a KB, kept only once all across.
 	slowKB  time.Duration
 	queue   [][]byte
 	pumping bool
@@ -538,16 +537,14 @@ type FakeTerm struct {
 	moved   chan struct{}
 }
 
-// SlowTerm makes the desk terminals dialed from now on take per for each KB
-// they carry: a slow link, its socket buffer as big as it needs.
+// SlowTerm puts desk terminals dialed from now on on a link taking per for each KB.
 func (f *Fake) SlowTerm(per time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.slowKB = per
 }
 
-// TermGreeting puts s before the screen a new desk terminal first sends,
-// as tmux's queries of the terminal come first.
+// TermGreeting puts s before a new desk terminal's first screen, as tmux's queries come.
 func (f *Fake) TermGreeting(s string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -561,8 +558,14 @@ func (f *Fake) TermDown(down bool) {
 	f.linkOut = down
 }
 
-// CutAt drops the link once n bytes are across, wherever in a message that
-// falls; what is not yet across is lost.
+// CutTermsAt makes desk terminals dialed from now on CutAt n; 0 does not.
+func (f *Fake) CutTermsAt(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cutAt = n
+}
+
+// CutAt drops the link once n bytes are across; what is not yet across is lost.
 func (t *FakeTerm) CutAt(n int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -580,8 +583,7 @@ func (t *FakeTerm) Recv(ctx context.Context) ([]byte, *TermFrame, error) {
 	}
 }
 
-// Send is one message to fleetd. On a slow link it is buffered and returns
-// at once, as a socket does.
+// Send is one message to fleetd; on a slow link it is buffered and returns at once, as a socket does.
 func (t *FakeTerm) Send(ctx context.Context, data []byte) error {
 	select {
 	case <-t.done:
@@ -665,7 +667,7 @@ func (t *FakeTerm) nudge() {
 	}
 }
 
-// Sync returns once every message sent is across: fleetd has read them.
+// Sync returns once every message sent is across.
 func (t *FakeTerm) Sync(ctx context.Context) error {
 	t.nudge()
 	t.mu.Lock()

@@ -595,6 +595,7 @@ func (c *stubConn) Recv(ctx context.Context) ([]byte, *fleetapi.TermFrame, error
 }
 func (c *stubConn) Send(context.Context, []byte) error     { return nil }
 func (c *stubConn) Resize(context.Context, int, int) error { return nil }
+func (c *stubConn) Sync(context.Context) error             { return nil }
 func (c *stubConn) Close() error                           { return nil }
 
 // A lost connection comes back by itself, taking the keyboard it had; one

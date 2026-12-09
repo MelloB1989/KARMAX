@@ -32,6 +32,7 @@ type Fake struct {
 	slowKB    time.Duration        // SlowTerm
 	linkOut   bool                 // TermDown
 	termHello string               // TermGreeting
+	cutAt     int                  // CutTermsAt
 	Calls     []string
 	// ScreensAsked is the workers of each Screens call, in order.
 	ScreensAsked [][]string
