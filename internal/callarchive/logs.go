@@ -192,7 +192,10 @@ func readEntries(path string, fileIdx int, fn func(e entry) bool) error {
 	for {
 		line, err := br.ReadString('\n')
 		if line != "" {
-			line = strings.TrimRight(ansi.ReplaceAllString(line, ""), "\r\n")
+			if strings.IndexByte(line, 0x1b) >= 0 {
+				line = ansi.ReplaceAllString(line, "")
+			}
+			line = strings.TrimRight(line, "\r\n")
 			if at, tod, full, ok := parseStamp(line); ok {
 				if cur != nil && !fn(*cur) {
 					return nil
