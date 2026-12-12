@@ -57,3 +57,16 @@ func TestAWideHookIsNeverNarrowed(t *testing.T) {
 		t.Fatalf("the wide hook was touched:\n%s", got)
 	}
 }
+
+// A wide hook with the wrong secret fails every delivery; it is reported, not rebuilt.
+func TestAWideHookWithoutTheSecretIsReported(t *testing.T) {
+	bin, calls := fakeWacli(t, wideHooks)
+	tool := &WhatsAppMonitorTool{WacliPath: bin, WebhookURL: testHookURL, Secret: "rotated"}
+	changed, _, err := tool.Reconcile(context.Background())
+	if changed || err == nil || !strings.Contains(err.Error(), "secret") {
+		t.Fatalf("changed=%v err=%v, want an error naming the secret", changed, err)
+	}
+	if got := recorded(t, calls); strings.Contains(got, "webhooks") {
+		t.Fatalf("the wide hook was touched:\n%s", got)
+	}
+}

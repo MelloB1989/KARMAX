@@ -153,6 +153,9 @@ func (t *WhatsAppMonitorTool) Reconcile(ctx context.Context) (bool, int, error) 
 	t.mirror(set)
 	ids, chats, secured := set.ids, set.chats, set.secured
 	if set.wide {
+		if !secured {
+			return false, len(ids), fmt.Errorf("the all_unlocked webhook does not carry KARMAX's secret, so its deliveries are refused; recreate it with --secret")
+		}
 		return false, len(ids), nil // a hook delivering every unlocked chat is never narrowed
 	}
 	if len(chats) == 0 {
