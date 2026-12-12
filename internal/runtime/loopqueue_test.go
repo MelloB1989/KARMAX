@@ -49,6 +49,21 @@ func TestSameChatCoalescesToTheLatest(t *testing.T) {
 	}
 }
 
+// A message that tags the assistant must still be there after the group chats on.
+func TestAMentionIsNotReplacedByLaterChatter(t *testing.T) {
+	p := newPendingTriggers()
+	tagged := event("group@g.us", "@ava where's the brief?")
+	tagged.Payload["mentions_me"], tagged.Payload["sender_id"] = true, "15550100003"
+	p.add("wa-monitor", tagged)
+	p.add("wa-monitor", event("group@g.us", "lunch?"))
+	p.add("wa-monitor", event("group@g.us", "yes"))
+
+	got := p.take("wa-monitor")
+	if len(got) != 2 || got[0].Payload["content"] != "@ava where's the brief?" || got[1].Payload["content"] != "yes" {
+		t.Fatalf("took %v, want the mention and the latest chatter", got)
+	}
+}
+
 // Different chats have no ordering relationship and must all survive.
 func TestDifferentChatsAllSurvive(t *testing.T) {
 	p := newPendingTriggers()
@@ -135,6 +150,10 @@ func TestConversationKeys(t *testing.T) {
 		"chat_id":    {loopkit.Trigger{Payload: map[string]any{"chat_id": "y"}}, "chat_id:y"},
 		"unkeyed":    {loopkit.Trigger{Kind: "event"}, "kind:event"},
 		"empty id":   {loopkit.Trigger{Kind: "event", Payload: map[string]any{"channel_id": ""}}, "kind:event"},
+		"mention": {loopkit.Trigger{Payload: map[string]any{"channel_id": "x@g.us", "mentions_me": true, "sender_id": "15550100003"}},
+			"channel_id:x@g.us|to-me:15550100003"},
+		"quote": {loopkit.Trigger{Payload: map[string]any{"channel_id": "x@g.us", "quoted_is_from_me": true, "sender_id": "15550100004"}},
+			"channel_id:x@g.us|to-me:15550100004"},
 	} {
 		if got := conversationOf(tc.trigger); got != tc.want {
 			t.Errorf("%s: key = %q, want %q", name, got, tc.want)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/identity"
 	"io"
 	"net/http"
 	"net/url"
@@ -1205,7 +1206,24 @@ func (k *loopKit) Sleep(ctx context.Context, d time.Duration) error {
 }
 
 func (k *loopKit) Config(key string) string {
-	return os.Getenv("KARMAX_LOOP_" + envSanitize(k.loopName) + "_" + envSanitize(key))
+	if v := os.Getenv("KARMAX_LOOP_" + envSanitize(k.loopName) + "_" + envSanitize(key)); v != "" {
+		return v
+	}
+	return k.hostDefault(key)
+}
+
+// hostDefault answers the few settings KARMAX itself knows, so a loop need not be told them twice.
+func (k *loopKit) hostDefault(key string) string {
+	if k.rt == nil || k.rt.cfg == nil {
+		return ""
+	}
+	switch key {
+	case "assistant_name":
+		return strings.TrimSpace(k.rt.cfg.Voice.Name)
+	case "operator_name":
+		return identity.NameFromEnv(os.Getenv)
+	}
+	return ""
 }
 
 func (k *loopKit) Logf(format string, args ...any) {
