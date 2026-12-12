@@ -184,6 +184,9 @@ func (m *Manager) logf(format string, args ...any) {
 // Run brings the desk back after the machine restarted, then looks at it
 // every SyncEvery, until ctx ends.
 func (m *Manager) Run(ctx context.Context) {
+	woke := make(chan struct{})
+	go func() { m.wake(ctx); close(woke) }()
+	defer func() { <-woke }() // Run is over only once nothing it started runs
 	var last string
 	t := time.NewTicker(SyncEvery)
 	defer t.Stop()
@@ -276,6 +279,9 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 			}
 			p.busy = c.Status == "busy"
 			p.status = claudeStatus(c.Status)
+			if c.StatusAt > 0 {
+				p.statusAt = time.UnixMilli(c.StatusAt)
+			}
 			if peerName.MatchString(c.Name) {
 				p.peer = c.Name
 			}
@@ -478,7 +484,8 @@ func (m *Manager) List(ctx context.Context, lines int) (fleetapi.DeskList, error
 			s.Running, s.Clients, s.Busy, s.Cols = true, p.clients, p.busy, p.cols
 			s.Status, s.Title, s.Cwd, s.Peer = p.status, cleanTitle(p.title, m.Host), p.cwd, p.peer
 			if isClaude(r.Command) {
-				s.Note = m.note(r.Name)
+				n, at := m.note(r.Name)
+				s.Note = standing(n, at, p)
 			}
 			s.Branch = m.branches.of(p.cwd, m.Now())
 			if lines > 0 {

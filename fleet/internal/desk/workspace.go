@@ -68,6 +68,8 @@ func claudeStatus(s string) string {
 		return fleetapi.StatusWorking
 	case "waiting":
 		return fleetapi.StatusWaiting
+	case "shell": // its turn is over; seen while shells it started run on
+		return fleetapi.StatusIdle
 	}
 	return fleetapi.StatusIdle
 }

@@ -94,7 +94,8 @@ func (m *Manager) resumable(id string) bool {
 type claudeSession struct {
 	PID       int    `json:"pid"`
 	ID        string `json:"sessionId"`
-	Status    string `json:"status"` // idle, busy, waiting
+	Status    string `json:"status"`          // idle, busy, waiting, shell
+	StatusAt  int64  `json:"statusUpdatedAt"` // unix ms
 	ProcStart string `json:"procStart"`
 	// Name is what other Claude Code sessions on this machine call it: the
 	// address of a peer message.
