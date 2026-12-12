@@ -5,9 +5,7 @@ package desk
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -89,8 +87,9 @@ func TestAStatusChangeAnswersALongPollAtOnce(t *testing.T) {
 	for i, st := range []string{"busy", "waiting", "idle"} {
 		v, _ := d.Changes(bg, "", 0)
 		got := d.waiter(t, v.Version)
+		f := d.statusFile(t, "a")
 		start := time.Now()
-		d.setStatus(t, "a", st, i%2 == 1)
+		f.write(st, start, i%2 == 1)
 		if l := answered(t, got, start, 500*time.Millisecond); l.Sessions[0].Status != claudeStatus(st) {
 			t.Fatalf("%s: listed %q", st, l.Sessions[0].Status)
 		}
@@ -131,15 +130,11 @@ func TestOtherFilesDoNotAnswerALongPoll(t *testing.T) {
 	d.create(fleetapi.DeskCreate{Dir: "~", Name: "a"})
 	eventually(t, "claude's state", func() bool { return d.all().Sessions[0].Status == fleetapi.StatusIdle })
 	os.MkdirAll(d.notesDir(), 0o700)
-	calls := filepath.Join(t.TempDir(), "calls")
-	real, _ := exec.LookPath("tmux")
-	wrap := filepath.Join(t.TempDir(), "tmux")
-	os.WriteFile(wrap, []byte("#!/bin/sh\necho \"$*\" >> '"+calls+"'\nexec '"+real+"' \"$@\"\n"), 0o755)
-	d.Tmux = wrap
 	d.run(t)
 	v, _ := d.Changes(bg, "", 0)
 	got := d.waiter(t, v.Version)
-	os.Remove(calls)
+	made := func() time.Time { d.snap.mu.Lock(); defer d.snap.mu.Unlock(); return d.snap.at }
+	before := made()
 	os.WriteFile(filepath.Join(d.ClaudeDir, "sessions", "123.abc.key"), []byte("k"), 0o600)
 	os.WriteFile(filepath.Join(d.ClaudeDir, "sessions", ".123.json.tmp"), []byte("{}"), 0o600)
 	os.WriteFile(filepath.Join(d.notesDir(), ".a.123"), []byte("stop 1\n"), 0o600)
@@ -148,8 +143,8 @@ func TestOtherFilesDoNotAnswerALongPoll(t *testing.T) {
 		t.Fatalf("answered %+v", l)
 	case <-time.After(600 * time.Millisecond):
 	}
-	if b, _ := os.ReadFile(calls); strings.Contains(string(b), "list-sessions") {
-		t.Fatalf("the list was made again:\n%s", b)
+	if !made().Equal(before) {
+		t.Fatal("the list was made again")
 	}
 }
 
@@ -162,9 +157,10 @@ func TestALateWindowLooksWhenTheListIsDue(t *testing.T) {
 	early := d.waiter(t, first.Version)
 	time.Sleep(SnapEvery - 200*time.Millisecond)
 	late := d.waiter(t, first.Version)
+	f := d.statusFile(t, "a")
 	time.Sleep(250 * time.Millisecond) // past the early one's look
 	start := time.Now()
-	d.setStatus(t, "a", "busy", false)
+	f.write("busy", start, false)
 	answered(t, early, start, SnapEvery+400*time.Millisecond)
 	if l := answered(t, late, start, SnapEvery+400*time.Millisecond); l.Sessions[0].Status != fleetapi.StatusWorking {
 		t.Fatalf("listed %q", l.Sessions[0].Status)

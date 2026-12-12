@@ -111,10 +111,21 @@ func TestClaudeCodesHooksLeaveTheSessionsNote(t *testing.T) {
 // setStatus rewrites session name's Claude Code session file with status, in place or by rename.
 func (d *testDesk) setStatus(t *testing.T, name, status string, rename bool) {
 	t.Helper()
-	d.writeStatus(t, name, status, time.Now(), rename)
+	d.statusFile(t, name).write(status, time.Now(), rename)
 }
 
 func (d *testDesk) writeStatus(t *testing.T, name, status string, at time.Time, rename bool) {
+	t.Helper()
+	d.statusFile(t, name).write(status, at, rename)
+}
+
+// sessionFile is a fake Claude Code's session file, found before any clock starts.
+type sessionFile struct {
+	path string
+	f    map[string]any
+}
+
+func (d *testDesk) statusFile(t *testing.T, name string) sessionFile {
 	t.Helper()
 	var id string
 	for _, s := range d.all().Sessions {
@@ -128,20 +139,23 @@ func (d *testDesk) writeStatus(t *testing.T, name, status string, at time.Time, 
 		p := filepath.Join(dir, e.Name())
 		b, _ := os.ReadFile(p)
 		var f map[string]any
-		if id == "" || json.Unmarshal(b, &f) != nil || f["sessionId"] != id {
-			continue
+		if id != "" && json.Unmarshal(b, &f) == nil && f["sessionId"] == id {
+			return sessionFile{p, f}
 		}
-		f["status"], f["statusUpdatedAt"] = status, at.UnixMilli()
-		b, _ = json.Marshal(f)
-		if !rename {
-			os.WriteFile(p, b, 0o600)
-			return
-		}
-		os.WriteFile(p+".tmp", b, 0o600)
-		os.Rename(p+".tmp", p)
-		return
 	}
 	t.Fatalf("no session file for %s", name)
+	return sessionFile{}
+}
+
+func (s sessionFile) write(status string, at time.Time, rename bool) {
+	s.f["status"], s.f["statusUpdatedAt"] = status, at.UnixMilli()
+	b, _ := json.Marshal(s.f)
+	if !rename {
+		os.WriteFile(s.path, b, 0o600)
+		return
+	}
+	os.WriteFile(s.path+".tmp", b, 0o600)
+	os.Rename(s.path+".tmp", s.path)
 }
 
 // A need Claude Code has moved past (it went back to work, or idle) is no longer listed; one it still waits on is.
