@@ -28,7 +28,10 @@ import (
 // operator's own from that list is ours.
 
 // WhatsAppMonitoredTool reports which chats KARMAX is watching.
-type WhatsAppMonitoredTool struct{}
+type WhatsAppMonitoredTool struct {
+	// Watch holds the watched list a hook scoped to every unlocked chat cannot carry.
+	Watch WatchStore
+}
 
 func (t *WhatsAppMonitoredTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
@@ -58,18 +61,14 @@ func (t *WhatsAppMonitoredTool) Execute(ctx context.Context, _ map[string]any) (
 	for _, c := range OperatorChats() {
 		operator[NormalizeChatID(c)] = true
 	}
-	chats := []string{}
+	var hookChats []string
 	for _, wh := range resp.Webhooks {
 		if !wh.Enabled || !strings.Contains(wh.URL, "/comms/whatsapp") {
 			continue
 		}
-		for _, c := range wh.ChatJIDs {
-			if !operator[NormalizeChatID(c)] {
-				chats = append(chats, c)
-			}
-		}
+		hookChats = append(hookChats, wh.ChatJIDs...)
 	}
-	return tools.SuccessResult(map[string]any{"chats": chats}), nil
+	return tools.SuccessResult(map[string]any{"chats": watchedChats(hookChats, loadWatch(t.Watch), operator)}), nil
 }
 
 // OperatorChats is which chats are the operator's own rather than a third

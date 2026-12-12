@@ -624,7 +624,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// KARMAX's own policy on top of wacli's facts: which of the watched chats
 	// are third parties rather than the operator's own. wacli knows the
 	// webhooks; the subtraction is ours.
-	toolReg.Register(&builtin.WhatsAppMonitoredTool{})
+	toolReg.Register(&builtin.WhatsAppMonitoredTool{Watch: s})
 	toolReg.Register(&builtin.WhatsAppViewMediaTool{WacliPath: waCLIPath, Store: s, AgentID: waAgentID})
 	// The memory model and the loop host each built one of these privately, so
 	// the agent that actually talks to the operator was the only caller without
@@ -638,6 +638,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 			WebhookURL: fmt.Sprintf("http://127.0.0.1:%d/comms/whatsapp", cfg.Webhooks.Port),
 			Secret:     waWebhookSecret,
 			Protected:  operatorChats,
+			Watch:      s,
 		}
 		toolReg.Register(waMonitorTool)
 

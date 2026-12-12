@@ -111,10 +111,21 @@ func (p *pendingTriggers) waiting(loop string) int {
 func conversationOf(t loopkit.Trigger) string {
 	for _, key := range []string{"channel_id", "chat_id", "chat"} {
 		if id, _ := t.Payload[key].(string); id != "" {
-			return key + ":" + id
+			return key + ":" + id + addressedBy(t.Payload)
 		}
 	}
 	return "kind:" + t.Kind
+}
+
+// addressedBy keeps a group message that speaks to the assistant from being replaced by later chatter.
+func addressedBy(p map[string]any) string {
+	mentions, _ := p["mentions_me"].(bool)
+	quoted, _ := p["quoted_is_from_me"].(bool)
+	if !mentions && !quoted {
+		return ""
+	}
+	sender, _ := p["sender_id"].(string)
+	return "|to-me:" + sender
 }
 
 // drainPending runs whatever queued up while a loop held the lease.
