@@ -489,7 +489,7 @@ func (m *Manager) List(ctx context.Context, lines int) (fleetapi.DeskList, error
 			if isClaude(r.Command) {
 				n, at, over := m.note(r.Name)
 				s.Note = standing(n, at, p)
-				if s.Status = turnStatus(p, over, at); s.Status == fleetapi.StatusBackground {
+				if s.Status = turnStatus(p, over, at, m.Now()); s.Status == fleetapi.StatusBackground {
 					s.Busy = false
 				}
 			}

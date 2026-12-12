@@ -158,9 +158,12 @@ func turnOver(b []byte) bool {
 	return false
 }
 
+// settleFor is how long a turn's end stands before a busy file reads background: a turn's own idle stamp may come just after its Stop.
+const settleFor = time.Second
+
 // turnStatus is background while the file still says busy from before the turn's end, else the file's status.
-func turnStatus(p pane, over bool, at time.Time) string {
-	if p.status == fleetapi.StatusWorking && over && !p.statusAt.After(at) {
+func turnStatus(p pane, over bool, at, now time.Time) string {
+	if p.status == fleetapi.StatusWorking && over && !p.statusAt.After(at) && !now.Before(at.Add(settleFor)) {
 		return fleetapi.StatusBackground
 	}
 	return p.status

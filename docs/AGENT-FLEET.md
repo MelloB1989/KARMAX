@@ -914,9 +914,9 @@ desk:
   - Claude Code's "still waiting for your input" a minute after a turn ended is not news again.
   - Claude Code keeps its session file at busy after a turn ends while work the turn started (a
     background command or agent) runs on. A session whose note says its turn ended (a Stop, or that
-    reminder) while its file still says busy from before then is `background` ("idle · background"),
-    not `working`: a prompt, a tool of its own, or the file changing after the Stop makes it `working`
-    again.
+    reminder) at least a second ago while its file still says busy from before then is `background`
+    ("idle · background"), not `working`: a prompt, a tool of its own, or the file changing after the
+    Stop makes it `working` again.
 - **Pastes.** `POST /v1/desk/paste?session=S&file=F` writes a file pasted, dropped or Ctrl+V'd into a session in the TUI (the
   body, at most 512 MB; `kind=tar` a folder's tar, unpacked: directories and regular files only, each
   inside it) to `desk-paste/<day>/<random>/<F>` in fleetd's state directory, and answers its path: typed

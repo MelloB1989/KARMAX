@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -96,6 +97,31 @@ func TestATurnOverWithWorkRunningOnIsBackground(t *testing.T) {
 	if s := wantStatus(t, d, "a permission asked", fleetapi.StatusWorking); s.Note == nil || s.Note.Kind != fleetapi.NoteNeeds {
 		t.Fatalf("the need: %+v", s.Note)
 	}
+}
+
+// A busy file reads background only once the turn's end has stood a moment: the turn's own idle stamp may land just after its Stop.
+func TestABusyFileReadsBackgroundOnceTheTurnsEndSettles(t *testing.T) {
+	d := hookedDesk(t)
+	d.create(fleetapi.DeskCreate{Dir: "~", Name: "a"})
+	eventually(t, "claude's state", func() bool { return d.all().Sessions[0].Status == fleetapi.StatusIdle })
+	stop := time.Now().Add(-time.Hour).Truncate(time.Second)
+	var clock atomic.Int64
+	clock.Store(stop.UnixNano())
+	now := func() time.Time { return time.Unix(0, clock.Load()) }
+	d.Now = now
+	d.writeStatus(t, "a", "busy", stop.Add(-time.Minute), false)
+	hook(t, d, "a", "stop", `{}`)
+	noteAt(t, d, "a", stop)
+	wantStatus(t, d, "at its Stop", fleetapi.StatusWorking)
+	clock.Store(stop.Add(999 * time.Millisecond).UnixNano())
+	wantStatus(t, d, "just after its Stop", fleetapi.StatusWorking)
+	clock.Store(stop.Add(time.Second).UnixNano())
+	wantStatus(t, d, "a second after its Stop", background)
+	d.restart()
+	d.Now = now
+	wantStatus(t, d, "that, after a restart", background)
+	d.writeStatus(t, "a", "idle", stop.Add(1500*time.Millisecond), false)
+	wantStatus(t, d, "its work done", fleetapi.StatusIdle)
 }
 
 // settingsOf is each hook event's command in a settings file, and its matcher.
