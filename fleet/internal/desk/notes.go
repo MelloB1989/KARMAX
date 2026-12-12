@@ -29,6 +29,13 @@ const hookScript = `#!/bin/sh
 s=$FLEET_DESK_SESSION
 case "$s" in ""|*/*|.*) cat >/dev/null; exit 0 ;; esac
 d=${FLEET_DESK_NOTES:-$HOME/.karmax/fleet/desk-notes}
+if [ "$1" = tool ]; then
+	# a subagent's tool is not its session's turn; a note saying a turn runs is not written again
+	grep -c '"agent_id" *: *"[^"]' >/dev/null 2>&1 && exit 0
+	e=
+	[ -r "$d/$s" ] && read -r e _ 2>/dev/null <"$d/$s"
+	case "$e" in prompt|tool) exit 0 ;; esac
+fi
 mkdir -p "$d" 2>/dev/null || { cat >/dev/null; exit 0; }
 t="$d/.$s.$$"
 if [ "$1" = notification ]; then
@@ -46,10 +53,13 @@ func hookSettings(script string) []byte {
 	cmd := func(ev string) []map[string]any {
 		return []map[string]any{{"hooks": []map[string]any{{"type": "command", "command": shq(script) + " " + ev, "timeout": 10}}}}
 	}
+	tool := cmd("tool") // a turn begun without a prompt; sessions started before it never get it
+	tool[0]["matcher"] = "*"
 	b, _ := json.MarshalIndent(map[string]any{"hooks": map[string]any{
 		"Notification":     cmd("notification"),
 		"Stop":             cmd("stop"),
 		"UserPromptSubmit": cmd("prompt"),
+		"PreToolUse":       tool,
 	}}, "", "  ")
 	return append(b, '\n')
 }
@@ -100,11 +110,12 @@ type noteSeen struct {
 	mod  time.Time
 	size int64
 	note *fleetapi.DeskNote
+	over bool // turnOver
 }
 
 // note is what session name's Claude Code last said it needs, nil for
-// nothing (it was answered, or no hook ran), and when its file was written.
-func (m *Manager) note(name string) (*fleetapi.DeskNote, time.Time) {
+// nothing (it was answered, or no hook ran), when its file was written, and turnOver.
+func (m *Manager) note(name string) (*fleetapi.DeskNote, time.Time, bool) {
 	p := filepath.Join(m.notesDir(), name)
 	fi, err := os.Stat(p)
 	m.notes.mu.Lock()
@@ -114,19 +125,48 @@ func (m *Manager) note(name string) (*fleetapi.DeskNote, time.Time) {
 	}
 	if err != nil {
 		delete(m.notes.m, name)
-		return nil, time.Time{}
+		return nil, time.Time{}, false
 	}
 	old, seen := m.notes.m[name]
 	if seen && old.mod.Equal(fi.ModTime()) && old.size == fi.Size() {
-		return old.note, old.mod
+		return old.note, old.mod, old.over
 	}
 	b, err := os.ReadFile(p)
 	if err != nil {
-		return old.note, old.mod
+		return old.note, old.mod, old.over
 	}
 	n := parseNote(b, old.note)
-	m.notes.m[name] = noteSeen{mod: fi.ModTime(), size: fi.Size(), note: n}
-	return n, fi.ModTime()
+	over := n != nil && turnOver(b)
+	m.notes.m[name] = noteSeen{mod: fi.ModTime(), size: fi.Size(), note: n, over: over}
+	return n, fi.ModTime(), over
+}
+
+// turnOver says a note's event ended the turn (Stop, or the idle reminder), from the file alone so a restart agrees.
+func turnOver(b []byte) bool {
+	head, rest, _ := bytes.Cut(b, []byte("\n"))
+	ev, _, _ := strings.Cut(string(head), " ")
+	switch ev {
+	case "stop":
+		return true
+	case "notification":
+		var p struct {
+			Type string `json:"notification_type"`
+		}
+		json.Unmarshal(rest, &p)
+		return p.Type == "idle_prompt"
+	}
+	return false
+}
+
+// settleFor is how long a turn's end stands before a busy file reads background: a turn's own idle stamp may come just after its Stop.
+const settleFor = time.Second
+
+// turnStatus is background while the file still says busy from before the turn's end, else the file's status.
+func turnStatus(p pane, over bool, at, now time.Time) string {
+	if p.status == fleetapi.StatusWorking && over && !p.statusAt.After(at) && !now.Before(at.Add(settleFor)) {
+		return fleetapi.StatusBackground
+	}
+	return p.status
 }
 
 // answeredAfter is how much later than a need Claude Code's status must be to have moved past it.
@@ -175,7 +215,7 @@ func parseNote(b []byte, prev *fleetapi.DeskNote) *fleetapi.DeskNote {
 		}
 		return &fleetapi.DeskNote{Kind: fleetapi.NoteNeeds, Text: oneLine(text), At: at}
 	}
-	return nil // prompt: the operator answered
+	return nil // prompt: the operator answered; tool: a turn runs
 }
 
 func oneLine(s string) string {

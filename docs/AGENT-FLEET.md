@@ -900,15 +900,23 @@ desk:
   `set-clipboard on` (a program in a session may set the clipboard of the terminal looking at it, OSC 52),
   focus events and 20000 lines of history. They are set when the server starts, and when fleetd does.
 - **Claude Code's notes.**
-  - Every Claude Code the desk starts or resumes also runs with `--settings desk-hooks.json` (fleetd writes
-    it, and `desk-hook.sh`, in its state directory).
+  - Every Claude Code the desk starts or resumes also runs with `--settings desk-hooks-v2.json` (fleetd
+    writes it, and `desk-hook.sh`, in its state directory). Sessions started before it keep
+    `desk-hooks.json`, which is no longer written: the settings file gets a new name whenever the hooks
+    change, so a running session's hooks never change under it.
   - Those hooks run `desk-hook.sh` at a notification (it needs a permission, asks something, or waits for
-    you), at the end of a turn, and when you send a prompt. The script leaves a note for the session in
-    `desk-notes/<name>`: tmux gives each session `FLEET_DESK_SESSION`, and a prompt's note keeps nothing of
-    the prompt.
+    you), at the end of a turn, when you send a prompt, and before each tool the session's own turn runs
+    (not a subagent's). The script leaves a note for the session in `desk-notes/<name>`: tmux gives each
+    session `FLEET_DESK_SESSION`, and a prompt's or a tool's note keeps nothing of either. A tool's note is
+    written only when the note does not already say a turn runs.
   - The list carries each session's note (`note`: `needs` with Claude Code's words, or `done`); a prompt
     clears it.
   - Claude Code's "still waiting for your input" a minute after a turn ended is not news again.
+  - Claude Code keeps its session file at busy after a turn ends while work the turn started (a
+    background command or agent) runs on. A session whose note says its turn ended (a Stop, or that
+    reminder) at least a second ago while its file still says busy from before then is `background`
+    ("idle · background"), not `working`: a prompt, a tool of its own, or the file changing after the
+    Stop makes it `working` again.
 - **Pastes.** `POST /v1/desk/paste?session=S&file=F` writes a file pasted, dropped or Ctrl+V'd into a session in the TUI (the
   body, at most 512 MB; `kind=tar` a folder's tar, unpacked: directories and regular files only, each
   inside it) to `desk-paste/<day>/<random>/<F>` in fleetd's state directory, and answers its path: typed
@@ -916,7 +924,8 @@ desk:
   is a file the other way, as a download.
 - **Ending.** `DELETE /v1/desk/<name>` kills the tmux session and forgets it; the rest close up the order.
 - **Listing.** `GET /v1/desk?lines=N`: the workspaces and the sessions in order, running or not, attached
-  clients, each session's Claude Code status (`working`, `waiting` when it asks you something, `idle`),
+  clients, each session's Claude Code status (`working`, `waiting` when it asks you something, `idle`,
+  `background` when its turn is over but work it started runs on),
   its title (what Claude Code calls the conversation, without the spinner), its pane's directory now and
   that directory's git branch, and with `lines` (at most 500) each screen's last lines with ANSI: one
   `tmux list-sessions` and one `capture-pane` per session. Without `lines`, `?since=<version>&wait=<s>`

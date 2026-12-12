@@ -60,3 +60,16 @@ func TestSessionsTableSaysWhatEachIsOnAndWhatItWaitsFor(t *testing.T) {
 		t.Errorf("stripANSI = %q", got)
 	}
 }
+
+func TestSessionsTableSaysABackgroundTurnIsIdle(t *testing.T) {
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	var b strings.Builder
+	printSessions(&b, fleetapi.DeskList{Host: "kali", Sessions: []fleetapi.DeskSession{
+		{Name: "api", Running: true, Status: "background", Command: "claude", Cwd: "/home/op/code/api",
+			Note: &fleetapi.DeskNote{Kind: fleetapi.NoteDone, Text: "finished its turn", At: now.Add(-time.Minute)}},
+	}}, now)
+	lines := strings.Split(strings.TrimSpace(b.String()), "\n")
+	if len(lines) != 3 || !strings.Contains(lines[1], "idle · background") || strings.Contains(lines[1], "finished") {
+		t.Fatalf("table:\n%s", b.String())
+	}
+}
