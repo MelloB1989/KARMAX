@@ -184,7 +184,9 @@ func (m *Manager) logf(format string, args ...any) {
 // Run brings the desk back after the machine restarted, then looks at it
 // every SyncEvery, until ctx ends.
 func (m *Manager) Run(ctx context.Context) {
-	go m.wake(ctx)
+	woke := make(chan struct{})
+	go func() { m.wake(ctx); close(woke) }()
+	defer func() { <-woke }() // Run is over only once nothing it started runs
 	var last string
 	t := time.NewTicker(SyncEvery)
 	defer t.Stop()
