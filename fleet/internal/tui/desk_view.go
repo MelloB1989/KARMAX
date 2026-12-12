@@ -139,6 +139,8 @@ func statusGlyph(s fleetapi.DeskSession, frame int) string {
 		return "◆"
 	case s.Status == fleetapi.StatusWorking:
 		return deskSpinner[frame%len(deskSpinner)]
+	case s.Status == fleetapi.StatusBackground:
+		return "◌"
 	case isClaude(s.Command):
 		return "○"
 	}
@@ -400,15 +402,18 @@ func glyphColor(th *Theme, pal deskPalette, s fleetapi.DeskSession, onSand bool)
 // else how many work, else idle.
 func (d *deskTab) wsStatus(c *Ctx, ss []fleetapi.DeskSession, text, muted, accent color.Color) []seg {
 	var asking, done []fleetapi.DeskSession
-	working := 0
+	working, background := 0, 0
 	for _, s := range ss {
 		if needs(s) != "" {
 			asking = append(asking, s)
 		} else if d.unread[s.Name] != "" {
 			done = append(done, s)
 		}
-		if s.Status == fleetapi.StatusWorking {
+		switch s.Status {
+		case fleetapi.StatusWorking:
 			working++
+		case fleetapi.StatusBackground:
+			background++
 		}
 	}
 	switch {
@@ -422,6 +427,10 @@ func (d *deskTab) wsStatus(c *Ctx, ss []fleetapi.DeskSession, text, muted, accen
 		return []seg{{s: fmt.Sprintf("● %d finished", len(done)), fg: text, bold: true}}
 	case working > 0:
 		return []seg{{s: deskSpinner[c.Frame%len(deskSpinner)] + fmt.Sprintf(" %d working", working), fg: accent}}
+	case background == 1:
+		return []seg{{s: "◌ " + fleetapi.StatusLabel(fleetapi.StatusBackground), fg: muted}}
+	case background > 1:
+		return []seg{{s: fmt.Sprintf("◌ idle · %d background", background), fg: muted}}
 	case len(ss) == 0:
 		return []seg{{s: "empty", fg: muted}}
 	}
@@ -622,8 +631,13 @@ func (d *deskTab) drawPaneHead(c *Ctx, put func(x, y, w int, s string), s fleeta
 			acc = pal.sandAccent
 		}
 		segs = append(segs, seg{s: "  ◆ " + n, fg: acc, bold: true})
-	} else if u := d.unread[s.Name]; u != "" {
-		segs = append(segs, seg{s: " " + dotOf(u), fg: th.Amber, bold: true})
+	} else {
+		if u := d.unread[s.Name]; u != "" {
+			segs = append(segs, seg{s: " " + dotOf(u), fg: th.Amber, bold: true})
+		}
+		if s.Status == fleetapi.StatusBackground {
+			segs = append(segs, seg{s: "  " + fleetapi.StatusLabel(s.Status), fg: muted})
+		}
 	}
 	segs = append(segs, seg{s: "   " + where, fg: muted})
 	put(b.x, b.y, b.w, line(b.w, bg, segs...))

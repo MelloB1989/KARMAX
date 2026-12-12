@@ -141,13 +141,16 @@ type record struct {
 	Label     string `json:"label,omitempty"`
 }
 
+// hookSettingsFile is new with each change of hooks: a running session keeps the file it was started with.
+const hookSettingsFile = "desk-hooks-v2.json"
+
 // New is the desk on tmux socket, its record in stateDir.
 func New(socket, stateDir string) *Manager {
 	home, _ := os.UserHomeDir()
 	host, _ := os.Hostname()
 	m := &Manager{Socket: socket, State: filepath.Join(stateDir, "desk.json"), Tmux: "tmux", Shell: loginShell(),
 		Claude: "claude", ClaudeDir: filepath.Join(home, ".claude"), Home: home, BootID: bootID, Now: time.Now, Host: host,
-		HookScript: filepath.Join(stateDir, "desk-hook.sh"), HookSettings: filepath.Join(stateDir, "desk-hooks.json")}
+		HookScript: filepath.Join(stateDir, "desk-hook.sh"), HookSettings: filepath.Join(stateDir, hookSettingsFile)}
 	if p, err := exec.LookPath("systemd-run"); err == nil {
 		m.SystemdRun = p
 	}
@@ -484,8 +487,11 @@ func (m *Manager) List(ctx context.Context, lines int) (fleetapi.DeskList, error
 			s.Running, s.Clients, s.Busy, s.Cols = true, p.clients, p.busy, p.cols
 			s.Status, s.Title, s.Cwd, s.Peer = p.status, cleanTitle(p.title, m.Host), p.cwd, p.peer
 			if isClaude(r.Command) {
-				n, at := m.note(r.Name)
+				n, at, over := m.note(r.Name)
 				s.Note = standing(n, at, p)
+				if s.Status = turnStatus(p, over, at); s.Status == fleetapi.StatusBackground {
+					s.Busy = false
+				}
 			}
 			s.Branch = m.branches.of(p.cwd, m.Now())
 			if lines > 0 {

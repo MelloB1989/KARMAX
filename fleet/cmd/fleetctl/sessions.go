@@ -135,7 +135,7 @@ func printSessions(w io.Writer, l fleetapi.DeskList, now time.Time) {
 		if s.Label != "" {
 			name += " (" + s.Label + ")"
 		}
-		state := s.Status
+		state := fleetapi.StatusLabel(s.Status)
 		switch {
 		case !s.Running:
 			state = "stopped"

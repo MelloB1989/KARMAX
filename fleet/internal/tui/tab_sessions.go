@@ -564,7 +564,7 @@ func (d *deskTab) news(l *fleetapi.DeskList, first bool, c *Ctx) tea.Cmd {
 		switch {
 		case now == fleetapi.StatusWaiting:
 			fresh = append(fresh, notice{at: c.Now, session: s.Name, ws: s.Workspace, kind: fleetapi.NoteNeeds, text: "needs you"})
-		case was == fleetapi.StatusWorking && now == fleetapi.StatusIdle:
+		case was == fleetapi.StatusWorking && (now == fleetapi.StatusIdle || now == fleetapi.StatusBackground):
 			fresh = append(fresh, notice{at: c.Now, session: s.Name, ws: s.Workspace, kind: fleetapi.NoteDone, text: "finished its turn"})
 		}
 	}

@@ -64,7 +64,17 @@ const (
 	StatusWorking = "working" // in a turn
 	StatusWaiting = "waiting" // asks the operator something (a permission, a question)
 	StatusIdle    = "idle"    // its turn is over: the operator's move
+	// StatusBackground: its turn is over (its Stop hook ran), but work the turn started runs on.
+	StatusBackground = "background"
 )
+
+// StatusLabel is how a status reads to the operator.
+func StatusLabel(status string) string {
+	if status == StatusBackground {
+		return "idle · background"
+	}
+	return status
+}
 
 // DeskPrefix names a desk session where a worker is expected: the terminal
 // route (fleetctl ssh, the TUI's attach) takes desk:<name> for one.
@@ -88,7 +98,7 @@ type DeskSession struct {
 	// or a resume): the one a restart resumes.
 	Claude   string    `json:"claude_session,omitempty"`
 	Restored time.Time `json:"restored,omitzero"` // when a restart last brought it back
-	Busy     bool      `json:"busy,omitempty"`    // Claude Code is in a turn
+	Busy     bool      `json:"busy,omitempty"`    // Claude Code is in a turn (not StatusBackground)
 	Clients  int       `json:"clients,omitempty"` // terminals attached now
 	// Workspace is the id of the workspace it is in; Label the name the
 	// operator gave it ("" shows Name).
