@@ -107,3 +107,101 @@ func TestClaudeCodesHooksLeaveTheSessionsNote(t *testing.T) {
 		t.Fatal("an ended session's note stays")
 	}
 }
+
+// setStatus rewrites session name's Claude Code session file with status, in place or by rename.
+func (d *testDesk) setStatus(t *testing.T, name, status string, rename bool) {
+	t.Helper()
+	d.writeStatus(t, name, status, time.Now(), rename)
+}
+
+func (d *testDesk) writeStatus(t *testing.T, name, status string, at time.Time, rename bool) {
+	t.Helper()
+	var id string
+	for _, s := range d.all().Sessions {
+		if s.Name == name {
+			id = s.Claude
+		}
+	}
+	dir := filepath.Join(d.ClaudeDir, "sessions")
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		p := filepath.Join(dir, e.Name())
+		b, _ := os.ReadFile(p)
+		var f map[string]any
+		if id == "" || json.Unmarshal(b, &f) != nil || f["sessionId"] != id {
+			continue
+		}
+		f["status"], f["statusUpdatedAt"] = status, at.UnixMilli()
+		b, _ = json.Marshal(f)
+		if !rename {
+			os.WriteFile(p, b, 0o600)
+			return
+		}
+		os.WriteFile(p+".tmp", b, 0o600)
+		os.Rename(p+".tmp", p)
+		return
+	}
+	t.Fatalf("no session file for %s", name)
+}
+
+// A need Claude Code has moved past (it went back to work, or idle) is no longer listed; one it still waits on is.
+func TestAnAnsweredNeedIsNotListed(t *testing.T) {
+	d := newTestDesk(t)
+	state := filepath.Dir(d.State)
+	d.HookScript, d.HookSettings = filepath.Join(state, "desk-hook.sh"), filepath.Join(state, "desk-hooks.json")
+	d.create(fleetapi.DeskCreate{Dir: "~", Name: "a"})
+	eventually(t, "claude's state", func() bool { return d.all().Sessions[0].Status == fleetapi.StatusIdle })
+	asked := time.Now().Add(-time.Minute)
+	d.writeStatus(t, "a", "waiting", asked.Add(-6*time.Second), false) // the dialog, before its notification
+	hook(t, d, "a", "notification", `{"message":"Claude needs your permission to use Bash","notification_type":"permission_prompt"}`)
+	os.Chtimes(filepath.Join(d.notesDir(), "a"), asked, asked)
+	got := func() fleetapi.DeskSession { t.Helper(); return d.all().Sessions[0] }
+	if s := got(); s.Status != fleetapi.StatusWaiting || s.Note == nil || s.Note.Kind != fleetapi.NoteNeeds {
+		t.Fatalf("asking: %s %+v", s.Status, s.Note)
+	}
+	for _, c := range []struct {
+		status string
+		at     time.Time
+		listed bool
+	}{
+		{"busy", asked.Add(-time.Second), true},           // busy from before it asked
+		{"busy", asked.Add(500 * time.Millisecond), true}, // too close to tell
+		{"waiting", asked.Add(5 * time.Second), true},     // it still waits
+		{"busy", asked.Add(13 * time.Second), false},      // answered: back at work
+		{"idle", asked.Add(20 * time.Second), false},      // answered: its turn ended
+		{"shell", asked.Add(25 * time.Second), false},
+	} {
+		d.writeStatus(t, "a", c.status, c.at, false)
+		if s := got(); (s.Note != nil) != c.listed || s.Status != claudeStatus(c.status) {
+			t.Errorf("%s at +%s: %s, note %+v; want listed %v", c.status, c.at.Sub(asked), s.Status, s.Note, c.listed)
+		}
+	}
+	d.writeStatus(t, "a", "busy", asked.Add(30*time.Second), false)
+	hook(t, d, "a", "stop", `{}`)
+	if s := got(); s.Note == nil || s.Note.Kind != fleetapi.NoteDone {
+		t.Fatalf("a turn's end is listed whatever the status: %+v", s.Note)
+	}
+}
+
+func TestClaudeStatus(t *testing.T) {
+	for in, want := range map[string]string{"busy": fleetapi.StatusWorking, "waiting": fleetapi.StatusWaiting, "idle": fleetapi.StatusIdle,
+		"shell": fleetapi.StatusIdle, "": fleetapi.StatusIdle, "new-one": fleetapi.StatusIdle} {
+		if got := claudeStatus(in); got != want {
+			t.Errorf("claudeStatus(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// hook runs session's hook for event as Claude Code does.
+func hook(t *testing.T, d *testDesk, session, event, payload string) {
+	t.Helper()
+	if !d.hooks() {
+		t.Fatal("no hooks")
+	}
+	c := exec.Command("sh", "-c", shq(d.HookScript)+" "+event)
+	c.Env = append(os.Environ(), "FLEET_DESK_SESSION="+session, "FLEET_DESK_NOTES="+d.notesDir())
+	c.Stdin = strings.NewReader(payload)
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("%s hook: %v %s", event, err, out)
+	}
+}

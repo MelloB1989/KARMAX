@@ -151,14 +151,15 @@ func randHex(n int) string {
 // pane is a running session as tmux says: its clients, its pane's process
 // and width; busy is Claude Code's, from its session file.
 type pane struct {
-	clients int
-	pid     int
-	cols    int
-	busy    bool
-	status  string // fleetapi.Status*, when Claude Code runs in it
-	peer    string // the name its Claude Code answers to as a peer
-	cwd     string // the pane's directory now
-	title   string // the pane's title, as the program in it set it
+	clients  int
+	pid      int
+	cols     int
+	busy     bool
+	status   string    // fleetapi.Status*, when Claude Code runs in it
+	statusAt time.Time // when Claude Code wrote status; zero when it did not say
+	peer     string    // the name its Claude Code answers to as a peer
+	cwd      string    // the pane's directory now
+	title    string    // the pane's title, as the program in it set it
 }
 
 // panes is every session on the server, in one call; none when no server

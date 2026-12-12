@@ -4,7 +4,6 @@ package desk
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -78,37 +77,6 @@ func answered(t *testing.T, ch <-chan fleetapi.DeskList, start time.Time, within
 		t.Fatalf("not answered in 3s, want within %s", within)
 	}
 	return fleetapi.DeskList{}
-}
-
-// setStatus rewrites session name's Claude Code session file with status, in place or by rename.
-func (d *testDesk) setStatus(t *testing.T, name, status string, rename bool) {
-	t.Helper()
-	var id string
-	for _, s := range d.all().Sessions {
-		if s.Name == name {
-			id = s.Claude
-		}
-	}
-	dir := filepath.Join(d.ClaudeDir, "sessions")
-	ents, _ := os.ReadDir(dir)
-	for _, e := range ents {
-		p := filepath.Join(dir, e.Name())
-		b, _ := os.ReadFile(p)
-		var f map[string]any
-		if id == "" || json.Unmarshal(b, &f) != nil || f["sessionId"] != id {
-			continue
-		}
-		f["status"], f["statusUpdatedAt"] = status, time.Now().UnixMilli()
-		b, _ = json.Marshal(f)
-		if !rename {
-			os.WriteFile(p, b, 0o600)
-			return
-		}
-		os.WriteFile(p+".tmp", b, 0o600)
-		os.Rename(p+".tmp", p)
-		return
-	}
-	t.Fatalf("no session file for %s", name)
 }
 
 // A status Claude Code writes answers a waiting window at once, not at its next look.
@@ -200,19 +168,5 @@ func TestALateWindowLooksWhenTheListIsDue(t *testing.T) {
 	answered(t, early, start, SnapEvery+400*time.Millisecond)
 	if l := answered(t, late, start, SnapEvery+400*time.Millisecond); l.Sessions[0].Status != fleetapi.StatusWorking {
 		t.Fatalf("listed %q", l.Sessions[0].Status)
-	}
-}
-
-// hook runs session's hook for event as Claude Code does.
-func hook(t *testing.T, d *testDesk, session, event, payload string) {
-	t.Helper()
-	if !d.hooks() {
-		t.Fatal("no hooks")
-	}
-	c := exec.Command("sh", "-c", shq(d.HookScript)+" "+event)
-	c.Env = append(os.Environ(), "FLEET_DESK_SESSION="+session, "FLEET_DESK_NOTES="+d.notesDir())
-	c.Stdin = strings.NewReader(payload)
-	if out, err := c.CombinedOutput(); err != nil {
-		t.Fatalf("%s hook: %v %s", event, err, out)
 	}
 }

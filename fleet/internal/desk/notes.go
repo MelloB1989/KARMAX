@@ -103,8 +103,8 @@ type noteSeen struct {
 }
 
 // note is what session name's Claude Code last said it needs, nil for
-// nothing (it was answered, or no hook ran).
-func (m *Manager) note(name string) *fleetapi.DeskNote {
+// nothing (it was answered, or no hook ran), and when its file was written.
+func (m *Manager) note(name string) (*fleetapi.DeskNote, time.Time) {
 	p := filepath.Join(m.notesDir(), name)
 	fi, err := os.Stat(p)
 	m.notes.mu.Lock()
@@ -114,18 +114,30 @@ func (m *Manager) note(name string) *fleetapi.DeskNote {
 	}
 	if err != nil {
 		delete(m.notes.m, name)
-		return nil
+		return nil, time.Time{}
 	}
 	old, seen := m.notes.m[name]
 	if seen && old.mod.Equal(fi.ModTime()) && old.size == fi.Size() {
-		return old.note
+		return old.note, old.mod
 	}
 	b, err := os.ReadFile(p)
 	if err != nil {
-		return old.note
+		return old.note, old.mod
 	}
 	n := parseNote(b, old.note)
 	m.notes.m[name] = noteSeen{mod: fi.ModTime(), size: fi.Size(), note: n}
+	return n, fi.ModTime()
+}
+
+// answeredAfter is how much later than a need Claude Code's status must be to have moved past it.
+const answeredAfter = time.Second
+
+// standing is a note unless it is a need Claude Code has since moved past: it went back to work, or idle.
+func standing(n *fleetapi.DeskNote, at time.Time, p pane) *fleetapi.DeskNote {
+	if n != nil && n.Kind == fleetapi.NoteNeeds && p.status != "" && p.status != fleetapi.StatusWaiting &&
+		!p.statusAt.IsZero() && !p.statusAt.Before(at.Add(answeredAfter)) {
+		return nil
+	}
 	return n
 }
 
