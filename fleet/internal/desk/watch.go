@@ -70,6 +70,14 @@ func (m *Manager) current(ctx context.Context) (fleetapi.DeskList, error) {
 	return l, err
 }
 
+// due is how long until the shared list is old enough to be made again: every waiter looks then.
+func (m *Manager) due() time.Duration {
+	m.snap.mu.Lock()
+	at := m.snap.at
+	m.snap.mu.Unlock()
+	return max(SnapEvery-m.Now().Sub(at), 10*time.Millisecond)
+}
+
 // version is a list's fingerprint: what a waiter compares.
 func version(l fleetapi.DeskList) string {
 	b, _ := json.Marshal(l)
@@ -87,7 +95,7 @@ func (m *Manager) Changes(ctx context.Context, since string, wait time.Duration)
 		if err != nil || since == "" || l.Version != since || !m.Now().Before(deadline) {
 			return l, err
 		}
-		t := time.NewTimer(min(SnapEvery, deadline.Sub(m.Now())))
+		t := time.NewTimer(min(m.due(), deadline.Sub(m.Now())))
 		select {
 		case <-ctx.Done():
 			t.Stop()
