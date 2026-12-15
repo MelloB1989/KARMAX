@@ -63,3 +63,22 @@ func TestEverySettingComesFromTheEnvironment(t *testing.T) {
 		t.Errorf("config = %+v", c)
 	}
 }
+
+// The security watch reads more and tells more, so an instance opts in.
+func TestTheSecurityWatchIsOptIn(t *testing.T) {
+	c, _ := ConfigFromEnv(envOf(nil), "/home/example")
+	if c.Security {
+		t.Fatal("the security watch is on without KARMAX_AWS_SECURITY=on")
+	}
+	if c.SecurityLookback != 24*time.Hour || c.GuardDutyMinSeverity != 4 || c.SecurityHubMinLabel != "HIGH" ||
+		!reflect.DeepEqual(c.TrailRegions, []string{"us-east-1"}) {
+		t.Errorf("security defaults = %+v", c)
+	}
+	c, _ = ConfigFromEnv(envOf(map[string]string{
+		"KARMAX_AWS_SECURITY": "on", "KARMAX_AWS_SECURITY_LOOKBACK": "72h", "KARMAX_AWS_GUARDDUTY_MIN_SEVERITY": "7",
+		"KARMAX_AWS_SECURITYHUB_MIN_SEVERITY": "critical", "KARMAX_AWS_TRAIL_REGIONS": "none",
+	}), "/home/example")
+	if !c.Security || c.SecurityLookback != 72*time.Hour || c.GuardDutyMinSeverity != 7 || c.SecurityHubMinLabel != "CRITICAL" || len(c.TrailRegions) != 0 {
+		t.Errorf("security settings = %+v", c)
+	}
+}

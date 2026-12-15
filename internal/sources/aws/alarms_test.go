@@ -154,6 +154,11 @@ func TestAStandingAlarmIsToldOnceOnFirstSight(t *testing.T) {
 	if !evs[0].Backlog {
 		t.Errorf("a first-sight alarm was published as news: %+v", evs[0])
 	}
+	// Told now: stamped with the month-old state change, it is older than any
+	// consumer of the bus accepts, and reaches no one.
+	if ts := evs[0].BusEvent("").Timestamp; !ts.Equal(h.now) {
+		t.Errorf("the standing alarm is stamped %v; want the time it is told, %v", ts, h.now)
+	}
 	h.now = h.now.Add(5 * time.Minute)
 	h.src.PollAlarms(context.Background())
 	if again := h.take(); len(again) != 0 {
