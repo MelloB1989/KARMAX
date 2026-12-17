@@ -177,7 +177,7 @@ def _free_display() -> int:
 class XvfbSmokeTest(unittest.TestCase):
     def test_xdotool_sees_virtual_display(self) -> None:
         disp = f":{_free_display()}"
-        proc = subprocess.Popen(["Xvfb", disp, "-screen", "0", "1280x800x24", "-ac", "-nolisten", "tcp"],
+        proc = subprocess.Popen(["Xvfb", disp, "-screen", "0", "1280x800x24", "-ac", "-noreset", "-nolisten", "tcp"],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             env = {k: v for k, v in os.environ.items() if k != "XAUTHORITY"}
