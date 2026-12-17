@@ -33,6 +33,7 @@ browser** (`karmax browser` + Playwright MCP over CDP).
 | `karmax-panel.py` | GTK3 EWMH top dock: launchers, window tabs + right-click menu, tiling, CPU/RAM, clock |
 | `karmax-launcher.py` | Searchable GTK3 app launcher (installed as `~/.local/bin/karmax-launcher`) |
 | `desktop_entries.py` | Pure-Python `.desktop` parser/filter shared by the launcher and MCP `list_apps` |
+| `atspi_dump.py` | AT-SPI2 tree dump; `inspect_ui` runs it under `/usr/bin/python3` when the MCP venv lacks PyGObject |
 | `panel_helpers.py` | Pure helpers: `compute_tile_geometry`, `/proc` CPU/RAM parsing |
 | `desktop-seed.sh` | Idempotent seeding of XDG dirs, `~/Desktop` shortcuts, GTK bookmarks, `xdg-mime` defaults |
 | `browser-session.sh` | Keeps `karmax browser` running headed on `:1`, maximized to the desktop |

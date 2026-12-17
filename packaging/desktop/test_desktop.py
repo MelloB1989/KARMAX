@@ -128,16 +128,22 @@ class ShellAndInstallTest(unittest.TestCase):
 
 class SeedScriptTest(unittest.TestCase):
     def run_seed(self, home: str, bin_dir: str) -> subprocess.CompletedProcess:
-        env = {"HOME": home, "PATH": f"{bin_dir}:/usr/bin:/bin"}
-        return subprocess.run(["bash", str(HERE / "desktop-seed.sh")], capture_output=True, text=True, env=env)
+        # Hermetic: PATH is only bin_dir, so host GUI apps (e.g. google-chrome) cannot leak in.
+        env = {"HOME": home, "PATH": bin_dir}
+        return subprocess.run(["/bin/bash", str(HERE / "desktop-seed.sh")], capture_output=True, text=True, env=env)
 
     def test_seed_creates_dirs_shortcuts_bookmarks_and_is_idempotent(self) -> None:
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as bin_dir:
+            for tool in ("mkdir", "chmod", "cat"):
+                real = shutil.which(tool)
+                self.assertIsNotNone(real, f"{tool} missing on host")
+                os.symlink(real, Path(bin_dir, tool))
             for tool in ("xterm", "mousepad", "thunar"):
                 p = Path(bin_dir, tool)
                 p.write_text("#!/bin/sh\n")
                 p.chmod(0o755)
-            self.assertEqual(self.run_seed(home, bin_dir).returncode, 0)
+            res = self.run_seed(home, bin_dir)
+            self.assertEqual(res.returncode, 0, res.stderr)
             for d in ("Desktop", "Downloads", "Documents"):
                 self.assertTrue(Path(home, d).is_dir())
             self.assertIn("XDG_DESKTOP_DIR", Path(home, ".config/user-dirs.dirs").read_text())
@@ -160,14 +166,22 @@ class SeedScriptTest(unittest.TestCase):
             self.assertEqual(Path(home, ".config/gtk-3.0/bookmarks").read_text(), "custom\n")
 
 
+def _free_display() -> int:
+    for n in range(90, 200):
+        if not Path(f"/tmp/.X{n}-lock").exists() and not Path(f"/tmp/.X11-unix/X{n}").exists():
+            return n
+    raise unittest.SkipTest("no free X display number")
+
+
 @unittest.skipUnless(shutil.which("Xvfb") and shutil.which("xdotool"), "Xvfb/xdotool not installed")
 class XvfbSmokeTest(unittest.TestCase):
     def test_xdotool_sees_virtual_display(self) -> None:
-        disp = ":97"
-        proc = subprocess.Popen(["Xvfb", disp, "-screen", "0", "1280x800x24", "-nolisten", "tcp"],
+        disp = f":{_free_display()}"
+        proc = subprocess.Popen(["Xvfb", disp, "-screen", "0", "1280x800x24", "-ac", "-nolisten", "tcp"],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            env = {**os.environ, "DISPLAY": disp}
+            env = {k: v for k, v in os.environ.items() if k != "XAUTHORITY"}
+            env["DISPLAY"] = disp
             out = ""
             for _ in range(50):
                 res = subprocess.run(["xdotool", "getdisplaygeometry"], capture_output=True, text=True, env=env)
@@ -178,10 +192,16 @@ class XvfbSmokeTest(unittest.TestCase):
             if not out:
                 self.skipTest("Xvfb did not start")
             self.assertEqual(out, "1280 800")
-            subprocess.run(["xdotool", "mousemove", "300", "200"], env=env, check=True)
-            loc = subprocess.run(["xdotool", "getmouselocation", "--shell"], capture_output=True, text=True, env=env)
-            self.assertIn("X=300", loc.stdout)
-            self.assertIn("Y=200", loc.stdout)
+            loc = ""
+            for _ in range(10):
+                subprocess.run(["xdotool", "mousemove", "--sync", "300", "200"], env=env, check=True)
+                loc = subprocess.run(["xdotool", "getmouselocation", "--shell"],
+                                     capture_output=True, text=True, env=env).stdout
+                if "X=300" in loc and "Y=200" in loc:
+                    break
+                time.sleep(0.1)
+            self.assertIn("X=300", loc)
+            self.assertIn("Y=200", loc)
         finally:
             proc.terminate()
             proc.wait(timeout=5)

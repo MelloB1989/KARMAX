@@ -6,7 +6,7 @@
 #     (Xvnc on :1 at 1280x800x24, 96 DPI, lightweight WM, zero blanking/animations)
 #   - Loopback-only VNC (127.0.0.1:5901) + noVNC web viewer (127.0.0.1:6080)
 #   - Searchable app launcher, EWMH panel with tiling, native Files/Terminal/Editor/PDF/Image apps
-#   - xdotool + xclip + wmctrl + ImageMagick + fast Python Computer Use MCP server
+#   - xdotool + xclip (+ wmctrl on Debian) + ImageMagick + fast Python Computer Use MCP server
 #   - Google Chrome Stable running headed on :1 via `karmax browser` (CDP + Playwright MCP)
 #   - Claude Code CLI wired with both `computer-use` and `playwright` user MCP servers
 #
@@ -135,7 +135,6 @@ if should_run packages; then
         xdpyinfo xrandr xterm dbus-x11 metacity ImageMagick \
         adwaita-icon-theme adwaita-cursor-theme python3-gobject \
         nautilus ptyxis gnome-text-editor papers loupe gnome-calculator gnome-system-monitor \
-        xclip wmctrl \
         dejavu-sans-fonts dejavu-serif-fonts dejavu-sans-mono-fonts liberation-fonts \
         libX11-devel libXtst-devel libXi-devel libXinerama-devel libxkbcommon-devel libXmu-devel \
         libXcomposite libXcursor libXdamage libXext libXi libXtst cups-libs \
@@ -315,6 +314,7 @@ if should_run files; then
   run install -m 0755 "$SELF_DIR/karmax-panel.py" "$DESKTOP_DIR/karmax-panel.py"
   run install -m 0755 "$SELF_DIR/karmax-launcher.py" "$DESKTOP_DIR/karmax-launcher.py"
   run install -m 0644 "$SELF_DIR/desktop_entries.py" "$DESKTOP_DIR/desktop_entries.py"
+  run install -m 0755 "$SELF_DIR/atspi_dump.py" "$DESKTOP_DIR/atspi_dump.py"
   run install -m 0644 "$SELF_DIR/panel_helpers.py" "$DESKTOP_DIR/panel_helpers.py"
   run install -m 0755 "$SELF_DIR/desktop-seed.sh" "$DESKTOP_DIR/desktop-seed.sh"
   run install -m 0755 "$SELF_DIR/desktop-session.sh" "$DESKTOP_DIR/desktop-session.sh"

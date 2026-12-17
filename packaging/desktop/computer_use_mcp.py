@@ -752,12 +752,27 @@ def open_file(target: str) -> dict[str, Any]:
     return {"ok": True, "pid": proc.pid, "target": target}
 
 
-INTERACTIVE_ROLES = {
-    "push button", "toggle button", "check box", "radio button", "menu item", "menu",
-    "text", "entry", "password text", "combo box", "link", "page tab", "list item",
-    "tree item", "table cell", "slider", "spin button", "check menu item", "radio menu item",
-    "terminal", "document frame", "document web", "document text", "frame", "dialog",
-}
+SYSTEM_PYTHON = "/usr/bin/python3"
+
+
+def _inspect_via_system_python(max_depth: int, max_nodes: int) -> dict[str, Any]:
+    """Run atspi_dump.py under the system python (the uv venv has no PyGObject)."""
+    if not os.path.exists(SYSTEM_PYTHON):
+        return {"available": False, "reason": f"{SYSTEM_PYTHON} not found"}
+    env = _env()
+    env.setdefault("XAUTHORITY", os.path.expanduser("~/.Xauthority"))
+    env["NO_AT_BRIDGE"] = "0"
+    helper = str(Path(__file__).resolve().parent / "atspi_dump.py")
+    try:
+        res = subprocess.run([SYSTEM_PYTHON, helper, str(max_depth), str(max_nodes)],
+                             capture_output=True, text=True, env=env, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"available": False, "reason": f"AT-SPI2 helper failed to run: {exc}"}
+    try:
+        return json.loads(res.stdout)
+    except ValueError:
+        err = (res.stderr or res.stdout).strip()[-300:]
+        return {"available": False, "reason": f"AT-SPI2 helper failed (exit {res.returncode}): {err}"}
 
 
 @mcp.tool()
@@ -765,60 +780,22 @@ def inspect_ui(max_depth: int = 4, max_nodes: int = 120) -> dict[str, Any]:
     """Best-effort AT-SPI2 accessibility tree: interactive roles, names and screen bounds.
 
     Many apps only expose accessibility when launched with it enabled (the desktop session
-    sets this up, but GTK4/Chrome may still be sparse). Falls back to
-    {"available": false, "reason": ...}; use screenshot(grid=True) then.
+    sets this up, but GTK4/Chrome may still be sparse). Uses in-process PyGObject when present,
+    otherwise /usr/bin/python3. Falls back to {"available": false, "reason": ...}; use
+    screenshot(grid=True) then.
     """
     max_depth = max(1, min(int(max_depth), 10))
     max_nodes = max(1, min(int(max_nodes), 500))
     try:
-        import gi
-
-        gi.require_version("Atspi", "2.0")
-        from gi.repository import Atspi
-    except Exception as exc:
-        return {"available": False, "reason": f"AT-SPI2 python bindings unavailable: {exc}"}
+        import gi  # noqa: F401
+    except Exception:
+        return _inspect_via_system_python(max_depth, max_nodes)
     try:
-        desktop = Atspi.get_desktop(0)
-        n_apps = desktop.get_child_count()
+        import atspi_dump
+
+        return atspi_dump.collect(max_depth, max_nodes)
     except Exception as exc:
-        return {"available": False, "reason": f"AT-SPI2 bus not reachable: {exc}"}
-
-    nodes: list[dict[str, Any]] = []
-    truncated = False
-
-    def walk(acc: Any, depth: int, app: str) -> None:
-        nonlocal truncated
-        if truncated:
-            return
-        try:
-            role = acc.get_role_name()
-            name = acc.get_name() or ""
-            if role in INTERACTIVE_ROLES and (name or role in {"text", "entry", "terminal"}):
-                try:
-                    ext = acc.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
-                    bounds = {"x": ext.x, "y": ext.y, "width": ext.width, "height": ext.height}
-                except Exception:
-                    bounds = None
-                if bounds is None or (bounds["width"] > 0 and bounds["height"] > 0):
-                    if len(nodes) >= max_nodes:
-                        truncated = True
-                        return
-                    nodes.append({"app": app, "role": role, "name": name[:80], "bounds": bounds})
-            if depth >= max_depth:
-                return
-            for i in range(acc.get_child_count()):
-                walk(acc.get_child_at_index(i), depth + 1, app)
-        except Exception:
-            return
-
-    for i in range(n_apps):
-        try:
-            app = desktop.get_child_at_index(i)
-            walk(app, 0, app.get_name() or f"app{i}")
-        except Exception:
-            continue
-    reason = "" if nodes else "AT-SPI2 reachable but no accessible UI nodes found (apps may not expose accessibility)"
-    return {"available": True, "apps": n_apps, "truncated": truncated, "nodes": nodes, **({"note": reason} if reason else {})}
+        return {"available": False, "reason": f"AT-SPI2 inspection failed: {exc}"}
 
 
 @mcp.tool()

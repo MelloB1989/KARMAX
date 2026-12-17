@@ -170,11 +170,31 @@ class ComputerUseHelpersTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             cu.resolve_window("  ")
 
-    def test_inspect_ui_falls_back_without_atspi(self) -> None:
-        with mock.patch.dict(sys.modules, {"gi": None}):
+    def test_inspect_ui_uses_system_python_when_gi_missing(self) -> None:
+        payload = '{"available": true, "apps": 1, "truncated": false, "nodes": []}'
+        done = types.SimpleNamespace(returncode=0, stdout=payload, stderr="")
+        with mock.patch.dict(sys.modules, {"gi": None}), \
+                mock.patch.object(cu.os.path, "exists", return_value=True), \
+                mock.patch.object(cu.subprocess, "run", return_value=done) as run:
+            res = cu.inspect_ui(3, 50)
+        self.assertIs(res["available"], True)
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[0], "/usr/bin/python3")
+        self.assertTrue(argv[1].endswith("atspi_dump.py"))
+        self.assertEqual(argv[2:], ["3", "50"])
+        self.assertIn("DISPLAY", run.call_args.kwargs["env"])
+        self.assertIn("XAUTHORITY", run.call_args.kwargs["env"])
+
+    def test_inspect_ui_falls_back_when_helper_fails(self) -> None:
+        bad = types.SimpleNamespace(returncode=1, stdout="", stderr="boom")
+        with mock.patch.dict(sys.modules, {"gi": None}), \
+                mock.patch.object(cu.os.path, "exists", return_value=True), \
+                mock.patch.object(cu.subprocess, "run", return_value=bad):
             res = cu.inspect_ui()
         self.assertIs(res["available"], False)
-        self.assertTrue(res["reason"])
+        self.assertIn("boom", res["reason"])
+        with mock.patch.dict(sys.modules, {"gi": None}), mock.patch.object(cu.os.path, "exists", return_value=False):
+            self.assertIs(cu.inspect_ui()["available"], False)
 
     def test_list_apps_filters(self) -> None:
         apps = [
