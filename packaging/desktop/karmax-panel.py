@@ -8,7 +8,8 @@ computer use and human noVNC sessions:
   - Explicit icon + text app buttons (Chrome, Terminal, Files, Editor, Apps)
     so vision models never have to guess unlabeled icons.
   - Live open-window switcher showing every application window and active state.
-  - Fit/Maximize button and readable clock.
+  - Right-click window menu (Focus/Tile/Maximize/Minimize/Close), compact tiling
+    buttons (Left/Right/Max/Desktop), CPU/RAM indicator and a readable clock.
 """
 
 from __future__ import annotations
@@ -18,7 +19,9 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import time
+from pathlib import Path
 from typing import Any
 
 import gi
@@ -26,6 +29,9 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import panel_helpers as ph  # noqa: E402
 
 PANEL_TITLE = "KARMAX Desktop Panel"
 PANEL_HEIGHT = int(os.environ.get("KARMAX_PANEL_HEIGHT", "36"))
@@ -84,6 +90,12 @@ button.util-btn {
 button.util-btn:hover {
     background-color: #363a4f;
     color: #cdd6f4;
+}
+label.sysstat {
+    color: #a6adc8;
+    padding: 0 6px;
+    font-family: "DejaVu Sans Mono", monospace;
+    font-size: 11px;
 }
 label.clock {
     color: #cdd6f4;
@@ -189,6 +201,53 @@ def _list_client_windows() -> tuple[str | None, list[dict[str, str]]]:
     return active_wid, windows
 
 
+def _screen_geometry() -> tuple[int, int]:
+    """Primary monitor size via Gdk.Display (no deprecated Gdk.Screen sizes), fallback 1280x800."""
+    try:
+        display = Gdk.Display.get_default()
+        mon = display.get_primary_monitor() or display.get_monitor(0)
+        geo = mon.get_geometry()
+        if geo.width > 0 and geo.height > 0:
+            return geo.width, geo.height
+    except Exception:
+        pass
+    return 1280, 800
+
+
+def _read_proc(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def _tile_window(wid: str, layout: str) -> None:
+    w, h = _screen_geometry()
+    x, y, tw, th = ph.compute_tile_geometry(layout, w, h, PANEL_HEIGHT)
+    # Un-maximize first so the WM honours the new geometry.
+    if shutil.which("wmctrl"):
+        _run(["wmctrl", "-ir", hex(int(wid)), "-b", "remove,maximized_vert,maximized_horz"])
+    _run(["xdotool", "windowmove", wid, str(x), str(y), "windowsize", wid, str(tw), str(th)])
+
+
+def _active_window() -> str | None:
+    wid = _run(["xdotool", "getactivewindow"])
+    return wid if wid.isdigit() else None
+
+
+def _minimize_window(wid: str) -> None:
+    _run(["xdotool", "windowminimize", wid])
+
+
+def _close_window(wid: str) -> None:
+    """Ask politely (WM_DELETE_WINDOW) via wmctrl or xdotool windowquit."""
+    if shutil.which("wmctrl"):
+        _run(["wmctrl", "-ic", hex(int(wid))])
+    else:
+        _run(["xdotool", "windowquit", wid])
+
+
 def _focus_or_spawn(class_pattern: str, spawn_argv: list[str] | None) -> None:
     _, wins = _list_client_windows()
     pat = re.compile(class_pattern, re.IGNORECASE)
@@ -214,8 +273,7 @@ class KarmaxPanel(Gtk.Window):
         self.stick()
 
         screen = Gdk.Screen.get_default()
-        self.screen_w = screen.get_width() if screen else 1280
-        self.screen_h = screen.get_height() if screen else 800
+        self.screen_w, self.screen_h = _screen_geometry()
         self.set_default_size(self.screen_w, PANEL_HEIGHT)
         self.set_size_request(self.screen_w, PANEL_HEIGHT)
         self.move(0, 0)
@@ -243,9 +301,9 @@ class KarmaxPanel(Gtk.Window):
         apps_btn.get_style_context().add_class("launcher")
         apps_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         apps_box.pack_start(Gtk.Image.new_from_icon_name("view-app-grid-symbolic", Gtk.IconSize.MENU), False, False, 0)
-        apps_box.pack_start(Gtk.Label(label="Apps ▾"), False, False, 0)
+        apps_box.pack_start(Gtk.Label(label="Apps"), False, False, 0)
         apps_btn.add(apps_box)
-        apps_btn.connect("clicked", self._show_apps_menu)
+        apps_btn.connect("clicked", self._open_launcher)
         left.pack_start(apps_btn, False, False, 0)
 
         sep1 = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
@@ -256,26 +314,39 @@ class KarmaxPanel(Gtk.Window):
         self.win_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         root.pack_start(self.win_box, True, True, 0)
 
-        # Right: window fit utility + readable clock.
-        right = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        # Right: tiling buttons, CPU/RAM indicator, readable clock.
+        right = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         root.pack_end(right, False, False, 2)
 
-        fit_btn = Gtk.Button(label="Fit Window")
-        fit_btn.get_style_context().add_class("util-btn")
-        fit_btn.set_tooltip_text("Resize active window to fill the desktop work area")
-        fit_btn.connect("clicked", self._fit_active_window)
-        right.pack_start(fit_btn, False, False, 0)
+        for label, tip, cb in (
+            ("Left", "Tile active window to the left half", lambda _b: self._tile_active("left")),
+            ("Right", "Tile active window to the right half", lambda _b: self._tile_active("right")),
+            ("Max", "Maximize active window to the work area", lambda _b: self._tile_active("full")),
+            ("Desktop", "Show desktop / restore all windows", self._toggle_desktop),
+        ):
+            btn = Gtk.Button(label=label)
+            btn.get_style_context().add_class("util-btn")
+            btn.set_tooltip_text(tip)
+            btn.connect("clicked", cb)
+            right.pack_start(btn, False, False, 0)
+
+        self.stat_lbl = Gtk.Label()
+        self.stat_lbl.get_style_context().add_class("sysstat")
+        right.pack_start(self.stat_lbl, False, False, 0)
 
         self.clock_lbl = Gtk.Label()
         self.clock_lbl.get_style_context().add_class("clock")
         right.pack_start(self.clock_lbl, False, False, 2)
 
+        self._cpu_prev: tuple[int, int] | None = None
+        self._desktop_hidden: list[str] = []
         self._last_sig: tuple[Any, ...] = ()
         self._last_active_wid: str | None = None
         self.connect("realize", self._on_realize)
         self.connect("destroy", Gtk.main_quit)
 
         self._update_clock()
+        self._update_stats()
         self._refresh_windows()
         GLib.timeout_add_seconds(1, self._tick)
 
@@ -315,33 +386,64 @@ class KarmaxPanel(Gtk.Window):
         cmd = _first_cmd(["gnome-text-editor"], ["gedit"], ["mousepad"])
         _focus_or_spawn(r"TextEditor|gnome-text-editor|gedit|mousepad", cmd)
 
-    def _show_apps_menu(self, btn: Gtk.Widget) -> None:
+    def _open_launcher(self, _btn: Gtk.Widget) -> None:
+        here = Path(__file__).resolve().parent
+        cmd = _first_cmd(["karmax-launcher"], [sys.executable, str(here / "karmax-launcher.py")])
+        _spawn(cmd)
+
+    def _target_window(self) -> str | None:
+        return _active_window() or self._last_active_wid
+
+    def _tile_active(self, layout: str) -> None:
+        wid = self._target_window()
+        if wid:
+            _tile_window(wid, layout)
+
+    def _toggle_desktop(self, _btn: Gtk.Widget) -> None:
+        """Minimize every window; press again to restore exactly those windows."""
+        if self._desktop_hidden:
+            for wid in self._desktop_hidden:
+                _run(["xdotool", "windowactivate", wid])
+            self._desktop_hidden = []
+            return
+        _, wins = _list_client_windows()
+        self._desktop_hidden = [w["id"] for w in wins]
+        for wid in self._desktop_hidden:
+            _minimize_window(wid)
+
+    def _window_menu(self, wid: str, event: Gdk.EventButton) -> None:
         menu = Gtk.Menu()
-        items = [
-            ("New Terminal", _first_cmd(["ptyxis", "--new-window"], ["xfce4-terminal"], ["xterm"])),
-            ("Files (Home)", _first_cmd(["nautilus", os.path.expanduser("~")], ["thunar", os.path.expanduser("~")])),
-            ("Text Editor", _first_cmd(["gnome-text-editor"], ["gedit"], ["mousepad"])),
-            ("PDF Viewer", _first_cmd(["papers"], ["evince"])),
-            ("Image Viewer", _first_cmd(["loupe"], ["eog"])),
-            ("Calculator", _first_cmd(["gnome-calculator"], ["galculator"])),
-            ("System Monitor", _first_cmd(["gnome-system-monitor"])),
-            ("XTerm (Fallback)", _first_cmd(["xterm"])),
-        ]
-        for label, argv in items:
-            if not argv:
-                continue
+        actions = (
+            ("Focus", lambda: _run(["xdotool", "windowactivate", wid])),
+            ("Tile Left", lambda: _tile_window(wid, "left")),
+            ("Tile Right", lambda: _tile_window(wid, "right")),
+            ("Maximize", lambda: _tile_window(wid, "full")),
+            ("Minimize", lambda: _minimize_window(wid)),
+            ("Close", lambda: _close_window(wid)),
+        )
+        for label, fn in actions:
             item = Gtk.MenuItem(label=label)
-            item.connect("activate", lambda _w, a=argv: _spawn(a))
+            item.connect("activate", lambda _w, f=fn: f())
             menu.append(item)
         menu.show_all()
-        menu.popup_at_widget(btn, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None)
+        menu.popup_at_pointer(event)
 
-    def _fit_active_window(self, _btn: Gtk.Widget) -> None:
-        wid = self._last_active_wid
-        if not wid:
+    def _on_tab_press(self, _btn: Gtk.Widget, event: Gdk.EventButton, wid: str) -> bool:
+        if event.button == 3:
+            self._window_menu(wid, event)
+            return True
+        return False
+
+    def _update_stats(self) -> None:
+        try:
+            cur = ph.parse_cpu_stat(_read_proc("/proc/stat"))
+            used, total = ph.parse_meminfo(_read_proc("/proc/meminfo"))
+        except ValueError:
+            self.stat_lbl.set_text("")
             return
-        work_h = max(200, self.screen_h - PANEL_HEIGHT)
-        _run(["xdotool", "windowactivate", wid, "windowmove", wid, "0", str(PANEL_HEIGHT), "windowsize", wid, str(self.screen_w), str(work_h)])
+        pct = ph.cpu_percent(self._cpu_prev, cur)
+        self._cpu_prev = cur
+        self.stat_lbl.set_text(ph.format_status(pct, used, total))
 
     def _update_clock(self) -> None:
         self.clock_lbl.set_text(time.strftime("%a %d %b  %H:%M"))
@@ -358,10 +460,10 @@ class KarmaxPanel(Gtk.Window):
         for child in self.win_box.get_children():
             self.win_box.remove(child)
 
-        for w in wins[:8]:
+        for w in wins[:6]:
             title = w["title"]
-            if len(title) > 26:
-                title = title[:25] + "…"
+            if len(title) > 16:
+                title = title[:15] + "…"
             btn = Gtk.Button(label=title)
             ctx = btn.get_style_context()
             ctx.add_class("win-btn")
@@ -369,11 +471,13 @@ class KarmaxPanel(Gtk.Window):
                 ctx.add_class("active")
             btn.set_tooltip_text(w["title"])
             btn.connect("clicked", lambda _b, wid=w["id"]: _run(["xdotool", "windowactivate", wid]))
+            btn.connect("button-press-event", self._on_tab_press, w["id"])
             self.win_box.pack_start(btn, False, False, 0)
         self.win_box.show_all()
 
     def _tick(self) -> bool:
         self._update_clock()
+        self._update_stats()
         self._refresh_windows()
         return True
 
