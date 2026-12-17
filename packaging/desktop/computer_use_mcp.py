@@ -34,6 +34,8 @@ except ImportError:  # pragma: no cover - optional in unit tests
 DISPLAY = os.environ.get("DISPLAY", ":1")
 DEFAULT_SCREEN_WIDTH = int(os.environ.get("KARMAX_DESKTOP_WIDTH", "1280"))
 DEFAULT_SCREEN_HEIGHT = int(os.environ.get("KARMAX_DESKTOP_HEIGHT", "800"))
+PANEL_HEIGHT = int(os.environ.get("KARMAX_PANEL_HEIGHT", "36"))
+PANEL_TITLE = "KARMAX Desktop Panel"
 
 mcp = _MCPServer("karmax-computer-use")
 
@@ -121,6 +123,7 @@ MOUSE_BUTTONS: dict[str, str] = {
 def _env() -> dict[str, str]:
     env = os.environ.copy()
     env["DISPLAY"] = DISPLAY
+    env.setdefault("GSK_RENDERER", "cairo")
     return env
 
 
@@ -494,7 +497,9 @@ def list_windows() -> list[dict[str, Any]]:
                 k, v = line.split("=", 1)
                 if k in {"X", "Y", "WIDTH", "HEIGHT"} and v.lstrip("-").isdigit():
                     geom[k.lower()] = int(v)
-        # Skip invisible 1x1 window-manager helper windows (e.g. metacity's offscreen sentinel).
+        # Skip the top desktop panel and invisible 1x1 window-manager sentinels.
+        if name == PANEL_TITLE:
+            continue
         if geom.get("width", 2) <= 1 and geom.get("height", 2) <= 1:
             continue
         windows.append({"id": wid, "title": name, "geometry": geom})
@@ -518,7 +523,8 @@ def focus_window(window_id_or_name: str, maximize: bool = False) -> dict[str, An
     _xdotool("windowactivate", "--sync", wid)
     if maximize:
         w, h = get_screen_size()
-        _xdotool("windowmove", wid, "0", "0", "windowsize", wid, str(w), str(h))
+        work_h = max(200, h - PANEL_HEIGHT)
+        _xdotool("windowmove", wid, "0", str(PANEL_HEIGHT), "windowsize", wid, str(w), str(work_h))
     title = _run(["xdotool", "getwindowname", wid]).stdout.strip()
     return {"ok": True, "id": wid, "title": title, "maximized": maximize}
 

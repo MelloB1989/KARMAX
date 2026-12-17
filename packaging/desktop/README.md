@@ -12,9 +12,13 @@ browser** (`karmax browser` + Playwright MCP over CDP).
   loopback-only VNC server (`127.0.0.1:5901`). Paired with **noVNC** (`127.0.0.1:6080`), you can
   open the live desktop in your local browser over an SSH tunnel to sign into accounts or watch
   Claude drive the UI.
-- **Deterministic, zero-clutter X11 session:** `metacity --no-composite` (AL2023) or `openbox`
-  (Debian/Ubuntu), `dbus-launch`, flat dark backdrop (`#1e1e2e`), DPMS/screensaver/animations off,
-  and readable DejaVu/Liberation fonts.
+- **Deterministic, computer-use-first desktop UI:** `metacity --no-composite` (AL2023) or `openbox`
+  (Debian/Ubuntu), `dbus-launch`, zero animations/blanking (`GSK_RENDERER=cairo` so GTK4 apps render
+  fast with zero GPU), and **`karmax-panel.py`** — a crisp 36 px EWMH top dock (`_NET_WM_STRUT_PARTIAL`)
+  with explicitly labeled app buttons (`Chrome`, `Terminal`, `Files`, `Editor`, `Apps ▾`), a live
+  open-window switcher, a `Fit Window` button, and a clock. Ships with real desktop apps: Files
+  (`nautilus`/`thunar`), Terminal (`ptyxis`/`xfce4-terminal`), Text Editor (`gnome-text-editor`/`mousepad`),
+  PDF Viewer (`papers`/`evince`), Image Viewer (`loupe`), Calculator, and System Monitor.
 - **Fast Computer Use MCP (`desktop`):** Uses `mss` (X11 SHM) for ~15 ms screenshots with a
   high-contrast cursor target indicator and optional crop zoom, plus `xdotool` input, window focus,
   app launching, and `xclip` clipboard helpers (registered in Claude Code as `desktop`, since
@@ -29,7 +33,8 @@ browser** (`karmax browser` + Playwright MCP over CDP).
 | File | What it is |
 | --- | --- |
 | `install.sh` | Idempotent installer for Amazon Linux 2023 (`dnf`) and Ubuntu/Debian (`apt`) |
-| `desktop-session.sh` | Starts and supervises `Xvnc` (`:1`, `1280x800`), D-Bus, X settings, and WM |
+| `desktop-session.sh` | Starts and supervises `Xvnc` (`:1`, `1280x800`), D-Bus, WM, and `karmax-panel.py` |
+| `karmax-panel.py` | High-contrast GTK3 EWMH top dock (labeled launchers, live window switcher, clock) |
 | `browser-session.sh` | Keeps `karmax browser` running headed on `:1`, maximized to the desktop |
 | `computer_use_mcp.py` | Python MCP server exposing screenshots, mouse/keyboard, windows, clipboard |
 | `karmax-playwright-mcp.sh` | Dynamic Playwright MCP launcher attached to `~/.karmax/browser/session.json` |

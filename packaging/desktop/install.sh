@@ -129,6 +129,8 @@ if should_run packages; then
         nodejs22 nodejs22-npm \
         tigervnc-server xorg-x11-server-Xvfb xorg-x11-xauth xorg-x11-utils xorg-x11-server-utils \
         xdpyinfo xrandr xterm dbus-x11 metacity ImageMagick \
+        adwaita-icon-theme adwaita-cursor-theme python3-gobject \
+        nautilus ptyxis gnome-text-editor papers loupe gnome-calculator gnome-system-monitor \
         dejavu-sans-fonts dejavu-serif-fonts dejavu-sans-mono-fonts liberation-fonts \
         libX11-devel libXtst-devel libXi-devel libXinerama-devel libxkbcommon-devel libXmu-devel \
         libXcomposite libXcursor libXdamage libXext libXi libXtst cups-libs \
@@ -142,6 +144,8 @@ if should_run packages; then
         git jq tmux python3-pip sqlite3 build-essential pkg-config curl ca-certificates gnupg \
         tigervnc-standalone-server xvfb xauth x11-utils x11-xserver-utils xterm dbus-x11 \
         openbox imagemagick xdotool xclip \
+        adwaita-icon-theme python3-gi gir1.2-gtk-3.0 \
+        thunar xfce4-terminal mousepad evince gnome-calculator \
         fonts-dejavu fonts-liberation fonts-noto-color-emoji xdg-utils logrotate
       if ! command -v node >/dev/null 2>&1; then
         run sudo apt-get install -y nodejs npm
@@ -303,6 +307,7 @@ if should_run files; then
   say "Step 6/9: Installing desktop scripts & MCP launchers"
   run mkdir -p "$DESKTOP_DIR" "$PREFIX"
   run install -m 0755 "$SELF_DIR/computer_use_mcp.py" "$DESKTOP_DIR/computer_use_mcp.py"
+  run install -m 0755 "$SELF_DIR/karmax-panel.py" "$DESKTOP_DIR/karmax-panel.py"
   run install -m 0755 "$SELF_DIR/desktop-session.sh" "$DESKTOP_DIR/desktop-session.sh"
   run install -m 0755 "$SELF_DIR/browser-session.sh" "$DESKTOP_DIR/browser-session.sh"
   run install -m 0755 "$SELF_DIR/karmax-playwright-mcp.sh" "$PREFIX/karmax-playwright-mcp"

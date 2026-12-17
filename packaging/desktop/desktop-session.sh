@@ -27,6 +27,26 @@ export DISPLAY="$DISP"
 export XAUTHORITY="$XAUTH_FILE"
 export NO_AT_BRIDGE=1
 export GTK_OVERLAY_SCROLLING=0
+export GSK_RENDERER=cairo
+export LIBGL_ALWAYS_SOFTWARE=1
+
+DESKTOP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Seed crisp, zero-animation GTK3/GTK4 theme defaults for readable screenshots.
+for gtk_ver in gtk-3.0 gtk-4.0; do
+  mkdir -p "$HOME/.config/$gtk_ver"
+  if [ ! -f "$HOME/.config/$gtk_ver/settings.ini" ]; then
+    cat > "$HOME/.config/$gtk_ver/settings.ini" <<'EOF'
+[Settings]
+gtk-theme-name=Adwaita
+gtk-icon-theme-name=Adwaita
+gtk-cursor-theme-name=Adwaita
+gtk-font-name=DejaVu Sans 10
+gtk-enable-animations=0
+gtk-application-prefer-dark-theme=0
+EOF
+  fi
+done
 
 # Clean stale lock files left by an unclean reboot/crash.
 rm -f "/tmp/.X${DISP_NUM}-lock" "/tmp/.X11-unix/X${DISP_NUM}" 2>/dev/null || true
@@ -119,13 +139,25 @@ if command -v openbox >/dev/null 2>&1; then
   openbox &
   WM_PID=$!
 elif command -v metacity >/dev/null 2>&1; then
-  metacity --no-composite --replace &
+  metacity --compositor=none --replace &
   WM_PID=$!
 elif command -v fluxbox >/dev/null 2>&1; then
   fluxbox &
   WM_PID=$!
 fi
 [ -n "$WM_PID" ] && PIDS+=("$WM_PID")
+
+# Give the WM a moment to claim EWMH root properties, then launch the top panel.
+sleep 0.6
+if [ -x "$DESKTOP_DIR/karmax-panel.py" ] && /usr/bin/python3 -c 'import gi' >/dev/null 2>&1; then
+  (
+    while kill -0 "$X_PID" 2>/dev/null; do
+      /usr/bin/python3 "$DESKTOP_DIR/karmax-panel.py" || true
+      sleep 1
+    done
+  ) &
+  PIDS+=("$!")
+fi
 
 # Monitor the X server; exit cleanly if it dies so systemd restarts the whole session.
 wait "$X_PID"

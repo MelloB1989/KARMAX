@@ -16,6 +16,8 @@ SESSION_JSON="$DATA_DIR/browser/session.json"
 GEOM="${KARMAX_DESKTOP_GEOMETRY:-1280x800}"
 WIN_W="${GEOM%x*}"
 WIN_H="${GEOM#*x}"
+PANEL_H="${KARMAX_PANEL_HEIGHT:-36}"
+WORK_H=$((WIN_H - PANEL_H))
 KARMAX_BIN="${KARMAX_BIN:-$(command -v karmax || echo "$HOME/.local/bin/karmax")}"
 
 # Wait for X11 desktop to come up.
@@ -56,7 +58,7 @@ fit_browser_window() {
     local wid
     wid="$(xdotool search --onlyvisible --class "google-chrome|chromium|chrome" 2>/dev/null | tail -n1 || true)"
     if [ -n "$wid" ]; then
-      xdotool windowmove "$wid" 0 0 windowsize "$wid" "$WIN_W" "$WIN_H" windowactivate "$wid" 2>/dev/null || true
+      xdotool windowmove "$wid" 0 "$PANEL_H" windowsize "$wid" "$WIN_W" "$WORK_H" windowactivate "$wid" 2>/dev/null || true
       return 0
     fi
     sleep 0.3
