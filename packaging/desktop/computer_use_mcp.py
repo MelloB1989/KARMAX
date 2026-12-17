@@ -2,8 +2,9 @@
 """KARMAX Computer Use MCP server for X11 virtual desktops.
 
 Bridges Claude Code to an X11 display (typically Xvnc :1 at 1280x800) with
-low-latency screenshots (mss X11 SHM, ImageMagick fallback), xdotool input
-control, window management, and clipboard helpers.
+low-latency screenshots (mss X11 SHM, ImageMagick fallback, optional coordinate
+grid), xdotool input control, window management and tiling, clipboard paste,
+native-app discovery (.desktop files), and best-effort AT-SPI2 UI inspection.
 """
 
 from __future__ import annotations
@@ -16,15 +17,21 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import time
+from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import desktop_entries as _de  # noqa: E402
+from panel_helpers import compute_tile_geometry  # noqa: E402,F401  (re-exported)
 
 try:
     from mcp.server.mcpserver import MCPServer as _MCPServer
 except ImportError:  # pragma: no cover - mcp 1.x fallback
     from mcp.server.fastmcp import FastMCP as _MCPServer  # type: ignore[no-redef]
 from mcp.types import ImageContent, TextContent
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 try:
     import mss
@@ -288,14 +295,52 @@ def _draw_cursor(img: Image.Image, x: int, y: int) -> None:
     draw.ellipse((x - 2, y - 2, x + 2, y + 2), fill=(255, 64, 64))
 
 
+GRID_STEP = 100
+
+
+def draw_grid(img: Image.Image, step: int = GRID_STEP) -> Image.Image:
+    """Overlay a semi-transparent coordinate grid with pixel labels on the top/left edges.
+
+    Lines are drawn every `step` px in absolute screen coordinates; labels are
+    the absolute X (top edge) and Y (left edge) values. Returns a new RGB image.
+    """
+    base = img.convert("RGBA")
+    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    w, h = base.size
+    try:
+        font = ImageFont.load_default(size=11)
+    except TypeError:  # Pillow < 10.1 has a fixed-size default font
+        font = ImageFont.load_default()
+    line = (255, 0, 255, 110)
+    for x in range(step, w, step):
+        draw.line((x, 0, x, h), fill=line, width=1)
+    for y in range(step, h, step):
+        draw.line((0, y, w, y), fill=line, width=1)
+
+    def label(xy: tuple[int, int], text: str) -> None:
+        l, t, r, b = draw.textbbox(xy, text, font=font)
+        draw.rectangle((l - 2, t - 1, r + 2, b + 1), fill=(0, 0, 0, 200))
+        draw.text(xy, text, fill=(255, 255, 0, 255), font=font)
+
+    for x in range(0, w, step):
+        label((x + 3, 2), str(x))
+    for y in range(step, h, step):
+        label((3, y + 2), str(y))
+    return Image.alpha_composite(base, overlay).convert("RGB")
+
+
 @mcp.tool()
 def screenshot(
     region: list[int] | None = None,
     include_cursor: bool = True,
+    grid: bool = False,
 ) -> list[ImageContent | TextContent]:
     """Capture the virtual desktop screen (or a [x, y, w, h] crop region) as a PNG image.
 
-    Returns the PNG screenshot along with screen dimensions, cursor coordinates, and active window.
+    With grid=True a faint 100 px coordinate grid is drawn with absolute pixel labels on the
+    top/left edges (labels are screen coordinates, even when cropping) so click targets can be
+    read off precisely. Returns the PNG plus screen dimensions, cursor coordinates, active window.
     """
     img = _capture_image()
     width, height = img.size
@@ -304,6 +349,8 @@ def screenshot(
     if include_cursor:
         cx, cy = clamp_coord(cursor["x"], cursor["y"], width, height)
         _draw_cursor(img, cx, cy)
+    if grid:
+        img = draw_grid(img)
 
     crop = parse_region(region, width, height)
     if crop is not None:
@@ -320,6 +367,7 @@ def screenshot(
         "image_width": img.size[0],
         "image_height": img.size[1],
         "region": list(crop) if crop else None,
+        "grid": grid,
         "cursor": cursor,
         "active_window": get_active_window_info(),
     }
@@ -448,12 +496,73 @@ def scroll(x: int, y: int, direction: str = "down", amount: int = 3) -> dict[str
     return {"ok": True, "x": cx, "y": cy, "direction": direction.lower(), "amount": clicks}
 
 
+TYPE_CHUNK = 400
+
+
+def split_type_chunks(text: str, size: int = TYPE_CHUNK) -> list[tuple[str, str]]:
+    """Split text into ('text'|'enter'|'tab', payload) steps for xdotool.
+
+    Newlines become real Return key presses and tabs become Tab presses (xdotool type
+    on raw control characters is unreliable); long runs are chunked so one call never
+    exceeds the timeout.
+    """
+    steps: list[tuple[str, str]] = []
+    buf: list[str] = []
+
+    def flush() -> None:
+        run = "".join(buf)
+        buf.clear()
+        for i in range(0, len(run), size):
+            steps.append(("text", run[i:i + size]))
+
+    for ch in text.replace("\r\n", "\n").replace("\r", "\n"):
+        if ch == "\n":
+            flush()
+            steps.append(("key", "Return"))
+        elif ch == "\t":
+            flush()
+            steps.append(("key", "Tab"))
+        else:
+            buf.append(ch)
+    flush()
+    return steps
+
+
 @mcp.tool()
 def type_text(text: str, delay_ms: int = 12) -> dict[str, Any]:
-    """Type text into the currently focused X11 window using xdotool."""
+    """Type text into the focused window with xdotool (best for single-line ASCII).
+
+    Newlines are sent as Return and tabs as Tab, and long text is chunked. Beware that editors
+    with auto-indent will compound indentation of multiline code, and non-ASCII characters can
+    be flaky: use paste_text for code blocks, multiline text and Unicode.
+    """
     delay = max(1, min(int(delay_ms), 250))
-    _xdotool("type", "--clearmodifiers", "--delay", str(delay), "--", text)
+    for kind, payload in split_type_chunks(text):
+        if kind == "text":
+            _xdotool("type", "--clearmodifiers", "--delay", str(delay), "--", payload,
+                     timeout=max(15.0, len(payload) * delay / 1000.0 * 2 + 10))
+        else:
+            _xdotool("key", "--clearmodifiers", payload)
     return {"ok": True, "length": len(text)}
+
+
+def paste_shortcut(terminal: bool) -> str:
+    """Clipboard paste chord: terminals use ctrl+shift+v, everything else ctrl+v."""
+    return "ctrl+shift+v" if terminal else "ctrl+v"
+
+
+@mcp.tool()
+def paste_text(text: str, terminal: bool = False) -> dict[str, Any]:
+    """Put text on the X11 clipboard and paste it into the focused window.
+
+    Reliable for Unicode, multiline text and code. Set terminal=True for terminal emulators,
+    which paste with ctrl+shift+v. Overwrites the current clipboard contents.
+    """
+    clipboard_set(text)
+    time.sleep(0.05)
+    shortcut = paste_shortcut(terminal)
+    _xdotool("key", "--clearmodifiers", shortcut)
+    return {"ok": True, "length": len(text), "shortcut": shortcut}
 
 
 @mcp.tool()
@@ -509,17 +618,7 @@ def list_windows() -> list[dict[str, Any]]:
 @mcp.tool()
 def focus_window(window_id_or_name: str, maximize: bool = False) -> dict[str, Any]:
     """Focus/activate a window by numeric X11 window ID or substring of its title."""
-    target = window_id_or_name.strip()
-    if not target:
-        raise ValueError("window_id_or_name cannot be empty")
-    if target.isdigit():
-        wid = target
-    else:
-        res = _run(["xdotool", "search", "--onlyvisible", "--name", target])
-        ids = [line.strip() for line in res.stdout.splitlines() if line.strip()]
-        if not ids:
-            raise RuntimeError(f"no visible window matching {target!r}")
-        wid = ids[-1]
+    wid = resolve_window(window_id_or_name)
     _xdotool("windowactivate", "--sync", wid)
     if maximize:
         w, h = get_screen_size()
@@ -527,6 +626,71 @@ def focus_window(window_id_or_name: str, maximize: bool = False) -> dict[str, An
         _xdotool("windowmove", wid, "0", str(PANEL_HEIGHT), "windowsize", wid, str(w), str(work_h))
     title = _run(["xdotool", "getwindowname", wid]).stdout.strip()
     return {"ok": True, "id": wid, "title": title, "maximized": maximize}
+
+
+def resolve_window(window_id_or_name: str) -> str:
+    """Resolve a numeric window ID or title substring to a window ID string."""
+    target = window_id_or_name.strip()
+    if not target:
+        raise ValueError("window_id_or_name cannot be empty")
+    if target.isdigit():
+        return target
+    res = _run(["xdotool", "search", "--onlyvisible", "--name", target])
+    ids = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+    if not ids:
+        raise RuntimeError(f"no visible window matching {target!r}")
+    return ids[-1]
+
+
+def _unmaximize(wid: str) -> None:
+    if shutil.which("wmctrl"):
+        _run(["wmctrl", "-ir", hex(int(wid)), "-b", "remove,maximized_vert,maximized_horz"])
+
+
+@mcp.tool()
+def resize_window(window_id_or_name: str, x: int, y: int, width: int, height: int) -> dict[str, Any]:
+    """Move and resize a window to the given screen rectangle (clamped to the screen)."""
+    wid = resolve_window(window_id_or_name)
+    sw, sh = get_screen_size()
+    width = max(50, min(int(width), sw))
+    height = max(50, min(int(height), sh))
+    x = max(0, min(int(x), sw - 1))
+    y = max(0, min(int(y), sh - 1))
+    _unmaximize(wid)
+    _xdotool("windowmove", wid, str(x), str(y), "windowsize", wid, str(width), str(height))
+    return {"ok": True, "id": wid, "geometry": {"x": x, "y": y, "width": width, "height": height}}
+
+
+@mcp.tool()
+def tile_window(window_id_or_name: str, layout: str = "full") -> dict[str, Any]:
+    """Tile a window below the top panel: layout is 'left', 'right', 'full' or 'center'."""
+    wid = resolve_window(window_id_or_name)
+    sw, sh = get_screen_size()
+    x, y, w, h = compute_tile_geometry(layout, sw, sh, PANEL_HEIGHT)
+    _unmaximize(wid)
+    _xdotool("windowactivate", "--sync", wid, "windowmove", wid, str(x), str(y), "windowsize", wid, str(w), str(h))
+    return {"ok": True, "id": wid, "layout": layout.lower(), "geometry": {"x": x, "y": y, "width": w, "height": h}}
+
+
+@mcp.tool()
+def minimize_window(window_id_or_name: str) -> dict[str, Any]:
+    """Minimize (iconify) a window; restore it later with focus_window using its numeric ID (minimized windows are not listed)."""
+    wid = resolve_window(window_id_or_name)
+    _xdotool("windowminimize", wid)
+    return {"ok": True, "id": wid}
+
+
+@mcp.tool()
+def close_window(window_id_or_name: str) -> dict[str, Any]:
+    """Politely close a window (WM_DELETE_WINDOW), so apps can prompt to save."""
+    wid = resolve_window(window_id_or_name)
+    if shutil.which("wmctrl"):
+        res = _run(["wmctrl", "-ic", hex(int(wid))])
+        if res.returncode != 0:
+            raise RuntimeError(f"wmctrl failed to close {wid}: {res.stderr.strip()}")
+    else:
+        _xdotool("windowquit", wid)
+    return {"ok": True, "id": wid}
 
 
 @mcp.tool()
@@ -544,6 +708,94 @@ def launch_app(command: str) -> dict[str, Any]:
         start_new_session=True,
     )
     return {"ok": True, "pid": proc.pid, "argv": argv}
+
+
+def parse_desktop_entry(text: str) -> dict[str, Any] | None:
+    """Parse a .desktop file body; None if hidden (NoDisplay/Hidden) or not an Application."""
+    return _de.parse_desktop_entry(text)
+
+
+strip_field_codes = _de.strip_field_codes
+
+
+@mcp.tool()
+def list_apps(query: str = "") -> list[dict[str, Any]]:
+    """List installed GUI apps from .desktop files (name, exec, comment, categories).
+
+    `query` filters case-insensitively on name/comment/categories/exec. Launch one with
+    launch_app(<exec>) or open_file for documents.
+    """
+    apps = _de.filter_entries(_de.load_entries(), query)
+    return [{k: a[k] for k in ("name", "exec", "comment", "categories", "id")} for a in apps[:200]]
+
+
+@mcp.tool()
+def open_file(target: str) -> dict[str, Any]:
+    """Open a local file, folder or URL with its default app (xdg-open), detached on DISPLAY."""
+    target = target.strip()
+    if not target:
+        raise ValueError("target cannot be empty")
+    if not shutil.which("xdg-open"):
+        raise RuntimeError("xdg-open is not installed")
+    if "://" not in target and not target.startswith("mailto:"):
+        target = os.path.abspath(os.path.expanduser(target))
+        if not os.path.exists(target):
+            raise FileNotFoundError(target)
+    proc = subprocess.Popen(
+        ["xdg-open", target],
+        env=_env(),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    return {"ok": True, "pid": proc.pid, "target": target}
+
+
+SYSTEM_PYTHON = "/usr/bin/python3"
+
+
+def _inspect_via_system_python(max_depth: int, max_nodes: int) -> dict[str, Any]:
+    """Run atspi_dump.py under the system python (the uv venv has no PyGObject)."""
+    if not os.path.exists(SYSTEM_PYTHON):
+        return {"available": False, "reason": f"{SYSTEM_PYTHON} not found"}
+    env = _env()
+    env.setdefault("XAUTHORITY", os.path.expanduser("~/.Xauthority"))
+    env["NO_AT_BRIDGE"] = "0"
+    helper = str(Path(__file__).resolve().parent / "atspi_dump.py")
+    try:
+        res = subprocess.run([SYSTEM_PYTHON, helper, str(max_depth), str(max_nodes)],
+                             capture_output=True, text=True, env=env, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"available": False, "reason": f"AT-SPI2 helper failed to run: {exc}"}
+    try:
+        return json.loads(res.stdout)
+    except ValueError:
+        err = (res.stderr or res.stdout).strip()[-300:]
+        return {"available": False, "reason": f"AT-SPI2 helper failed (exit {res.returncode}): {err}"}
+
+
+@mcp.tool()
+def inspect_ui(max_depth: int = 4, max_nodes: int = 120) -> dict[str, Any]:
+    """Best-effort AT-SPI2 accessibility tree: interactive roles, names and screen bounds.
+
+    Many apps only expose accessibility when launched with it enabled (the desktop session
+    sets this up, but GTK4/Chrome may still be sparse). Uses in-process PyGObject when present,
+    otherwise /usr/bin/python3. Falls back to {"available": false, "reason": ...}; use
+    screenshot(grid=True) then.
+    """
+    max_depth = max(1, min(int(max_depth), 10))
+    max_nodes = max(1, min(int(max_nodes), 500))
+    try:
+        import gi  # noqa: F401
+    except Exception:
+        return _inspect_via_system_python(max_depth, max_nodes)
+    try:
+        import atspi_dump
+
+        return atspi_dump.collect(max_depth, max_nodes)
+    except Exception as exc:
+        return {"available": False, "reason": f"AT-SPI2 inspection failed: {exc}"}
 
 
 @mcp.tool()

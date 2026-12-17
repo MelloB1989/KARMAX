@@ -25,7 +25,9 @@ XAUTH_FILE="${XAUTHORITY:-$HOME/.Xauthority}"
 
 export DISPLAY="$DISP"
 export XAUTHORITY="$XAUTH_FILE"
-export NO_AT_BRIDGE=1
+# AT-SPI2 stays enabled so the MCP inspect_ui tool can read accessibility trees.
+export NO_AT_BRIDGE=0
+export GTK_A11Y=atspi
 export GTK_OVERLAY_SCROLLING=0
 export GSK_RENDERER=cairo
 export LIBGL_ALWAYS_SOFTWARE=1
@@ -47,6 +49,11 @@ gtk-application-prefer-dark-theme=0
 EOF
   fi
 done
+
+# XDG dirs, ~/Desktop shortcuts, file-manager bookmarks and xdg-mime default apps.
+if [ -x "$DESKTOP_DIR/desktop-seed.sh" ]; then
+  "$DESKTOP_DIR/desktop-seed.sh" || true
+fi
 
 # Clean stale lock files left by an unclean reboot/crash.
 rm -f "/tmp/.X${DISP_NUM}-lock" "/tmp/.X11-unix/X${DISP_NUM}" 2>/dev/null || true
@@ -131,6 +138,7 @@ if command -v gsettings >/dev/null 2>&1; then
   gsettings set org.gnome.desktop.interface enable-animations false 2>/dev/null || true
   gsettings set org.gnome.desktop.screensaver lock-enabled false 2>/dev/null || true
   gsettings set org.gnome.desktop.session idle-delay 0 2>/dev/null || true
+  gsettings set org.gnome.desktop.interface toolkit-accessibility true 2>/dev/null || true
 fi
 
 # Start a lightweight X11 window manager (no compositor overhead, clean focus & borders).

@@ -5,7 +5,8 @@
 #   - Persistent virtual X11 desktop tuned for Claude Code computer use
 #     (Xvnc on :1 at 1280x800x24, 96 DPI, lightweight WM, zero blanking/animations)
 #   - Loopback-only VNC (127.0.0.1:5901) + noVNC web viewer (127.0.0.1:6080)
-#   - xdotool + xclip + ImageMagick + fast Python Computer Use MCP server
+#   - Searchable app launcher, EWMH panel with tiling, native Files/Terminal/Editor/PDF/Image apps
+#   - xdotool + xclip (+ wmctrl on Debian) + ImageMagick + fast Python Computer Use MCP server
 #   - Google Chrome Stable running headed on :1 via `karmax browser` (CDP + Playwright MCP)
 #   - Claude Code CLI wired with both `computer-use` and `playwright` user MCP servers
 #
@@ -101,6 +102,9 @@ if [ "$ACTION" = "check" ]; then
   note "Xvnc:    $(command -v Xvnc || echo 'not installed')"
   note "xdotool: $(command -v xdotool || echo 'not installed')"
   note "xclip:   $(command -v xclip || echo 'not installed')"
+  note "wmctrl:  $(command -v wmctrl || echo 'not installed (close/tile fall back to xdotool)')"
+  note "launcher: $(command -v karmax-launcher || echo 'not installed')"
+  note "AT-SPI:  $(/usr/bin/python3 -c 'import gi; gi.require_version("Atspi","2.0")' 2>/dev/null && echo 'python bindings ok' || echo 'bindings missing (inspect_ui falls back)')"
   for svc in karmax-desktop karmax-novnc karmax-browser karmax; do
     note "service $svc: $(systemctl --user is-active "$svc.service" 2>/dev/null || echo inactive)"
   done
@@ -143,9 +147,9 @@ if should_run packages; then
       run sudo apt-get install -y \
         git jq tmux python3-pip sqlite3 build-essential pkg-config curl ca-certificates gnupg \
         tigervnc-standalone-server xvfb xauth x11-utils x11-xserver-utils xterm dbus-x11 \
-        openbox imagemagick xdotool xclip \
-        adwaita-icon-theme python3-gi gir1.2-gtk-3.0 \
-        thunar xfce4-terminal mousepad evince gnome-calculator \
+        openbox imagemagick xdotool xclip wmctrl \
+        adwaita-icon-theme python3-gi gir1.2-gtk-3.0 gir1.2-atspi-2.0 at-spi2-core \
+        thunar xfce4-terminal mousepad evince eog gnome-calculator \
         fonts-dejavu fonts-liberation fonts-noto-color-emoji xdg-utils logrotate
       if ! command -v node >/dev/null 2>&1; then
         run sudo apt-get install -y nodejs npm
@@ -308,13 +312,29 @@ if should_run files; then
   run mkdir -p "$DESKTOP_DIR" "$PREFIX"
   run install -m 0755 "$SELF_DIR/computer_use_mcp.py" "$DESKTOP_DIR/computer_use_mcp.py"
   run install -m 0755 "$SELF_DIR/karmax-panel.py" "$DESKTOP_DIR/karmax-panel.py"
+  run install -m 0755 "$SELF_DIR/karmax-launcher.py" "$DESKTOP_DIR/karmax-launcher.py"
+  run install -m 0644 "$SELF_DIR/desktop_entries.py" "$DESKTOP_DIR/desktop_entries.py"
+  run install -m 0755 "$SELF_DIR/atspi_dump.py" "$DESKTOP_DIR/atspi_dump.py"
+  run install -m 0644 "$SELF_DIR/panel_helpers.py" "$DESKTOP_DIR/panel_helpers.py"
+  run install -m 0755 "$SELF_DIR/desktop-seed.sh" "$DESKTOP_DIR/desktop-seed.sh"
   run install -m 0755 "$SELF_DIR/desktop-session.sh" "$DESKTOP_DIR/desktop-session.sh"
   run install -m 0755 "$SELF_DIR/browser-session.sh" "$DESKTOP_DIR/browser-session.sh"
   run install -m 0755 "$SELF_DIR/karmax-playwright-mcp.sh" "$PREFIX/karmax-playwright-mcp"
 
   if [ "$DRY_RUN" = "1" ]; then
+    echo "[dry-run] write $PREFIX/karmax-launcher"
+    echo "[dry-run] seed ~/Desktop shortcuts, XDG dirs, gtk bookmarks, xdg-mime defaults"
     echo "[dry-run] write $PREFIX/karmax-computer-use-mcp"
   else
+    cat > "$PREFIX/karmax-launcher" <<EOF
+#!/usr/bin/env bash
+export DISPLAY="\${DISPLAY:-$DISP}"
+export XAUTHORITY="\${XAUTHORITY:-\$HOME/.Xauthority}"
+export GSK_RENDERER=cairo
+exec /usr/bin/python3 "$DESKTOP_DIR/karmax-launcher.py" "\$@"
+EOF
+    chmod 0755 "$PREFIX/karmax-launcher"
+    "$DESKTOP_DIR/desktop-seed.sh" || true
     cat > "$PREFIX/karmax-computer-use-mcp" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
