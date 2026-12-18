@@ -316,6 +316,13 @@ loops:
 #   limits:
 #     cpu_quota: "200%"           # two cores' worth
 #     memory_max: "4G"
+#   # One session per conversation (docs/CONVERSATIONS.md): each chat, mail
+#   # thread, issue or call the agent handles gets its own Claude Code session,
+#   # resumed by its next message after it closes. On by default.
+#   conversations:
+#     enabled: true               # false: every turn shares the agent's one session
+#     max_live: 4                 # conversation sessions running, and turns in flight
+#     idle: 30m                   # close a quiet one (it resumes); empty: the agent kind's idle
 
 # The machines KARMAX may use. Every turn is told each one's state in a line,
 # and every session KARMAX starts is told the rule: heavy work (builds, test
