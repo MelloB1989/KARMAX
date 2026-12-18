@@ -71,6 +71,14 @@ type Session struct {
 	PluginDirs []string
 	SkillsDir  string // --add-dir holding .claude/skills
 
+	// resumed says the process was started with --resume. lostHistory says
+	// it was started fresh for a key that had a transcript before (past the
+	// turn limit, or the transcript was gone): its first turn carries the
+	// caller's recap (Options.OnFresh). Both are set by open, before anyone
+	// else can hold the session.
+	resumed     bool
+	lostHistory bool
+
 	cmd    *exec.Cmd
 	stdin  *bufio.Writer
 	pipe   io.WriteCloser // stdin's own end, closed by Close to send EOF
@@ -223,6 +231,11 @@ func spawnArgs(s *Session, resume bool, fallbackModel string) []string {
 	return append(args, extraArgs(Options{MCPConfig: s.MCPConfig, SystemPrompt: s.SystemPrompt})...)
 }
 
+// SessionEnv names the variable every session's process is started with,
+// holding its supervisor key: what a call back into KARMAX from the
+// session's shell reports as the session it came from.
+const SessionEnv = "KARMAX_HARNESS_SESSION"
+
 // spawn starts a harness process for this session.
 //
 // resume decides which of the two mutually exclusive session flags is used: the
@@ -241,6 +254,9 @@ func spawn(ctx context.Context, bin string, s *Session, workdir string, resume b
 	cmd := exec.Command(name, argv...)
 	cmd.Dir = workdir
 	cmd.Env = env
+	// The session's own key, so a tool its shell calls back into KARMAX
+	// with (karmax tool call …) can say which session it is acting for.
+	cmd.Env = append(cmd.Env, SessionEnv+"="+s.Key)
 	setProcessGroup(cmd)
 	if s.Thinking {
 		// Extended thinking is off unless the child is given a budget for it.
