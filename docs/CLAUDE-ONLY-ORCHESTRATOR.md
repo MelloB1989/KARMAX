@@ -169,3 +169,28 @@ freshness check on first delivery; once parked, they are redelivered for up to
 The startup log and `karmax doctor` state the mode in one line,
 `brain: Claude Code only (exclusive); API: voice only`, followed by the
 fallback policy.
+
+## Amendment (2026-12-18): one session per conversation
+
+The orchestrator's own session (`agent` in the tier table) is now one
+session per conversation. A turn for an event that belongs to a conversation
+(a chat, a mail thread, an issue, a call) runs in
+`agent:<id>:conv:<channel>:<id>`, with the same kind, prompt, tools and
+directory as `agent:<id>`. Events that belong to no conversation (jobs,
+loops, alarms) still use `agent:<id>`. The details, limits and keys are in
+[CONVERSATIONS.md](CONVERSATIONS.md).
+
+How this interacts with the rest of this document:
+
+- **Exclusive mode and the fallback** are unchanged. The gate is per agent,
+  not per session, and a conversation's turn the harness declines is parked
+  exactly as before. When it is redelivered, it comes back to the same
+  conversation's session, because the parked event still carries its
+  conversation.
+- **Quota.** Each conversation session pays its own cold start, so the cap
+  matters: `harness.conversations.max_live` (default 4) bounds conversation
+  sessions running and conversation turns in flight. A closed conversation
+  is resumed rather than started over, so idling one out costs a respawn, not
+  its context.
+- **Persona once per process** still holds: `--append-system-prompt` is sent
+  at spawn and on each resume of a conversation's session.
