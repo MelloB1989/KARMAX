@@ -1,0 +1,127 @@
+{
+  "activity.recent": {
+    "properties": {
+      "days": {
+        "type": "integer"
+      },
+      "limit": {
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "google": {
+    "properties": {
+      "account": {
+        "type": "string"
+      },
+      "args": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "args"
+    ],
+    "type": "object"
+  },
+  "linkedin.post": {
+    "properties": {
+      "text": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "text"
+    ],
+    "type": "object"
+  },
+  "whatsapp.monitored": {
+    "properties": {},
+    "type": "object"
+  },
+  "whatsapp_list_chats": {
+    "properties": {
+      "filter": {
+        "enum": [
+          "all",
+          "locked",
+          "unlocked",
+          "groups",
+          "dms"
+        ],
+        "type": "string"
+      },
+      "limit": {
+        "type": "integer"
+      },
+      "query": {
+        "type": "string"
+      }
+    },
+    "required": [],
+    "type": "object"
+  },
+  "whatsapp_search_messages": {
+    "properties": {
+      "chat": {
+        "type": "string"
+      },
+      "from_me": {
+        "enum": [
+          "true",
+          "false",
+          ""
+        ],
+        "type": "string"
+      },
+      "limit": {
+        "type": "integer"
+      },
+      "media_only": {
+        "type": "boolean"
+      },
+      "query": {
+        "type": "string"
+      },
+      "sender": {
+        "type": "string"
+      }
+    },
+    "required": [],
+    "type": "object"
+  },
+  "whatsapp_send_message": {
+    "properties": {
+      "media": {
+        "type": "string"
+      },
+      "reply_to": {
+        "type": "string"
+      },
+      "text": {
+        "type": "string"
+      },
+      "to": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "to"
+    ],
+    "type": "object"
+  },
+  "x.post": {
+    "properties": {
+      "text": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "text"
+    ],
+    "type": "object"
+  }
+}

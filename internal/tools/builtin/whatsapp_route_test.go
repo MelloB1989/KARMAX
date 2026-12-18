@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/MelloB1989/karmax/internal/comms"
@@ -204,5 +205,87 @@ func TestTheRoutedToolReturnsWhatWaclisToolReturns(t *testing.T) {
 	}
 	if !strings.Contains(got.Output.(map[string]any)["raw"].(string), "3EB0C0FFEE") {
 		t.Error("the message id is missing")
+	}
+}
+
+// wacliTool is wacli's own tool by name, against a wacli API at url.
+func wacliTool(t *testing.T, url, name string) tools.Tool {
+	t.Helper()
+	for _, tl := range FromGoFunctionTools(wacli.All(wacli.New(url))) {
+		if tl.Manifest().Name == name {
+			return tl
+		}
+	}
+	t.Fatalf("wacli has no tool %s", name)
+	return nil
+}
+
+// wacliAPI answers every request with status and body, and counts them.
+func wacliAPI(t *testing.T, status int, body string) (string, *atomic.Int32) {
+	t.Helper()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, &hits
+}
+
+func sentRaw(res tools.ToolResult) string {
+	m, _ := res.Output.(map[string]any)
+	s, _ := m["raw"].(string)
+	return s
+}
+
+// Live on 19 Dec: an update sent as {to, message} was refused by wacli, and the tool called that a success.
+func TestASendWithNothingToSayIsAnError(t *testing.T) {
+	url, hits := wacliAPI(t, http.StatusOK, `{"ok":true,"message":{"id":"3EB0AAA"}}`)
+	ch := &fakeSender{}
+	tool := RouteWhatsAppSend([]tools.Tool{wacliTool(t, url, "whatsapp_send_message")}, ch)[0]
+	for _, in := range []map[string]any{
+		{"to": "15550100001@s.whatsapp.net"},
+		{"to": "15550100001@s.whatsapp.net", "text": "  "},
+		{"to": "15550100001@s.whatsapp.net", "reply_to": "m1"},
+	} {
+		res, err := tool.Execute(context.Background(), in)
+		if err != nil || !res.IsError {
+			t.Errorf("%v: err %v, result %+v; want an error result", in, err, res)
+		}
+	}
+	if hits.Load() != 0 || len(ch.sent) != 0 {
+		t.Errorf("%d wacli requests, %d channel sends; want none", hits.Load(), len(ch.sent))
+	}
+}
+
+func TestMessageIsTakenAsTheText(t *testing.T) {
+	url, _ := wacliAPI(t, http.StatusOK, `{"ok":true,"message":{"id":"3EB0AAA"}}`)
+	ch := &fakeSender{}
+	tool := RouteWhatsAppSend([]tools.Tool{wacliTool(t, url, "whatsapp_send_message")}, ch)[0]
+	res, err := tool.Execute(context.Background(), map[string]any{"to": "15550100001@s.whatsapp.net", "message": "the update"})
+	if err != nil || res.IsError {
+		t.Fatalf("err %v, result %+v", err, res)
+	}
+	if len(ch.sent) != 1 || ch.sent[0] != "15550100001@s.whatsapp.net|the update|" {
+		t.Errorf("channel sends %q; want the message as its text", ch.sent)
+	}
+	if !strings.Contains(sentRaw(res), "3EB0AAA") {
+		t.Errorf("raw %q carries no message id", sentRaw(res))
+	}
+}
+
+// wacli's own tool answers a refusal with {"ok":false} and no error; that is a failure, with its detail kept.
+func TestWaclisRefusalIsAnErrorThatKeepsItsDetail(t *testing.T) {
+	url, hits := wacliAPI(t, http.StatusBadRequest, `{"ok":false,"error":"no matches found for Sam"}`)
+	ch := &fakeSender{sendErr: &comms.UnresolvedTargetError{Target: "Sam"}}
+	tool := RouteWhatsAppSend([]tools.Tool{wacliTool(t, url, "whatsapp_send_message")}, ch)[0]
+	res, err := tool.Execute(context.Background(), map[string]any{"to": "Sam", "text": "hi"})
+	if err != nil || !res.IsError {
+		t.Fatalf("err %v, result %+v; want an error result", err, res)
+	}
+	if hits.Load() != 1 || !strings.Contains(res.Error+sentRaw(res), "no matches") {
+		t.Errorf("%d requests, error %q, raw %q; want wacli's reason kept", hits.Load(), res.Error, sentRaw(res))
 	}
 }
