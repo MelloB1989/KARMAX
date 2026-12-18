@@ -32,6 +32,7 @@ type ChatSender interface {
 //     the chat's turn (ordered with the text around it) and instant.
 //   - A recipient that does not resolve is left to the wacli tool to explain,
 //     in its own words, before anything is sent.
+//   - Nothing to send, or wacli's {"ok":false} (a success to its tool), is an error; "message" is the text.
 func RouteWhatsAppSend(in []tools.Tool, ch ChatSender) []tools.Tool {
 	out := make([]tools.Tool, 0, len(in))
 	for _, t := range in {
@@ -51,12 +52,16 @@ type routedSend struct {
 func (r *routedSend) Manifest() tools.ToolManifest { return r.inner.Manifest() }
 
 func (r *routedSend) Execute(ctx context.Context, input map[string]any) (tools.ToolResult, error) {
+	input = withTextAlias(input)
 	str := func(k string) string { s, _ := input[k].(string); return strings.TrimSpace(s) }
 	to, text := str("to"), str("text")
-	if to == "" {
-		return r.inner.Execute(ctx, input)
+	if text == "" && str("media") == "" {
+		return tools.ErrorResult(errors.New("nothing to send: give text, media, or both")), nil
 	}
-	if str("media") != "" || text == "" {
+	if to == "" {
+		return refused(r.inner.Execute(ctx, input))
+	}
+	if str("media") != "" {
 		var res tools.ToolResult
 		var innerErr error
 		err := r.ch.Exclusive(ctx, to, func(ctx context.Context) error {
@@ -64,16 +69,16 @@ func (r *routedSend) Execute(ctx context.Context, input map[string]any) (tools.T
 			return nil
 		})
 		if err != nil {
-			return r.inner.Execute(ctx, input) // unresolved: the tool says why
+			return refused(r.inner.Execute(ctx, input)) // unresolved: the tool says why
 		}
-		return res, innerErr
+		return refused(res, innerErr)
 	}
 	rawText, _ := input["text"].(string) // as given: not trimmed
 	answer, err := r.ch.SendReplying(ctx, to, rawText, str("reply_to"))
 	var unresolved *comms.UnresolvedTargetError
 	var ambiguous *comms.AmbiguousTargetError
 	if errors.As(err, &unresolved) || errors.As(err, &ambiguous) {
-		return r.inner.Execute(ctx, input)
+		return refused(r.inner.Execute(ctx, input))
 	}
 	if err != nil {
 		return tools.ErrorResult(err), nil
@@ -86,4 +91,41 @@ func (r *routedSend) Execute(ctx context.Context, input map[string]any) (tools.T
 	}
 	raw, _ := json.Marshal(decoded)
 	return tools.SuccessResult(map[string]any{"raw": string(raw)}), nil
+}
+
+// withTextAlias reads "message" as the text, on a copy, when no text is given.
+func withTextAlias(in map[string]any) map[string]any {
+	msg, ok := in["message"].(string)
+	if text, _ := in["text"].(string); !ok || strings.TrimSpace(text) != "" {
+		return in
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		if k != "message" {
+			out[k] = v
+		}
+	}
+	out["text"] = msg
+	return out
+}
+
+// refused makes wacli's {"ok":false,"error":...} an error result, keeping its answer for the caller.
+func refused(res tools.ToolResult, err error) (tools.ToolResult, error) {
+	if err != nil || res.IsError {
+		return res, err
+	}
+	out, _ := res.Output.(map[string]any)
+	raw, _ := out["raw"].(string)
+	var answer struct {
+		OK    *bool  `json:"ok"`
+		Error string `json:"error"`
+	}
+	if json.Unmarshal([]byte(raw), &answer) != nil || answer.OK == nil || *answer.OK {
+		return res, nil
+	}
+	reason := strings.TrimSpace(answer.Error)
+	if reason == "" {
+		reason = "wacli did not send it"
+	}
+	return tools.ToolResult{Output: res.Output, Error: reason, IsError: true}, nil
 }
