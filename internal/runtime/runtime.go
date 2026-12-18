@@ -122,6 +122,9 @@ type KarmaxRuntime struct {
 
 	harness        *harness.Supervisor
 	harnessBreaker *harness.Breaker
+	// harnessConversations caps the agents' conversation sessions; nil when
+	// harness.conversations is off (conversations.go).
+	harnessConversations *conversationSessions
 	// exclusive is harness.exclusive's state (exclusive.go); nil when off.
 	exclusive *exclusiveMode
 	// browserMCPCache holds the last --mcp-config probe, refreshed on the

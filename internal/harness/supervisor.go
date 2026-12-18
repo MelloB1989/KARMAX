@@ -836,6 +836,12 @@ func (s *Supervisor) Reap(now time.Time) {
 	}
 }
 
+// WorkdirFor is the directory a session for key runs in when its caller
+// names none.
+func (s *Supervisor) WorkdirFor(key string) string {
+	return filepath.Join(s.cfg.WorkdirRoot, sanitize(key))
+}
+
 // idleFor is how long key may sit idle: Config.KeyIdle's longest matching
 // prefix, else its kind's window.
 func (s *Supervisor) idleFor(key string, pol Policy) time.Duration {

@@ -264,8 +264,11 @@ func (rt *KarmaxRuntime) busyReport() map[string]any {
 		"busy":         turns > 0 || harnessBusy > 0 || meeting != "",
 		"turns":        turns,
 		"harness_busy": harnessBusy,
-		"meeting":      meeting,
-		"delegations":  delegations,
-		"stopping":     rt.stopping.Load(),
+		// Conversation sessions running: each holds a conversation's context,
+		// and comes back by resuming after a restart.
+		"conversations": rt.harnessConversations.count(),
+		"meeting":       meeting,
+		"delegations":   delegations,
+		"stopping":      rt.stopping.Load(),
 	}
 }
