@@ -470,6 +470,12 @@ func validateHarnessExclusive(cfg *KarmaxConfig) error {
 	if _, err := parseOptionalDuration(h.AlertAfter); err != nil {
 		return fmt.Errorf("harness.alert_after: %q is not a duration (e.g. 10m): %v", h.AlertAfter, err)
 	}
+	if _, err := parseOptionalDuration(h.Conversations.Idle); err != nil {
+		return fmt.Errorf("harness.conversations.idle: %q is not a duration (e.g. 30m): %v", h.Conversations.Idle, err)
+	}
+	if h.Conversations.MaxLive < 0 {
+		return fmt.Errorf("harness.conversations.max_live must not be negative")
+	}
 	if s := strings.TrimSpace(h.AlertSpace); s != "" && (!strings.HasPrefix(s, "spaces/") || strings.ContainsAny(s, " \t\n")) {
 		return fmt.Errorf("harness.alert_space must be a Google Chat space name like spaces/AAAA, not %q", s)
 	}

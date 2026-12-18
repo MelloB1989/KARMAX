@@ -1272,6 +1272,9 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 		// argument, or the model could choose whose mailbox it reads.
 		turnCtx = connectorkit.WithActor(turnCtx, a.actingMember(evt))
 		turnCtx = memory.WithSource(turnCtx, a.memorySource(evt))
+		// The conversation the turn is for: its own session (convsession.go).
+		convKey := ConversationKeyOf(evt)
+		turnCtx = WithConversationKey(turnCtx, convKey)
 		lent := a.lentTools(evt)
 		// With the call, not parked on the brain: other conversations share it.
 		turnCtx = WithTurnContext(turnCtx, dynamicCtx)
@@ -1322,6 +1325,7 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 				"2. If you literally CANNOT (you're missing information — e.g. you don't have the credentials/file/detail it needs), say so plainly in ONE sentence and ask the one specific thing you need. Never a vague \"standing by\".\n" +
 				"Do not just acknowledge again. Act or state the blocker."
 			rctx, rcancel := context.WithTimeout(a.ctx, turnBudget(brain))
+			rctx = WithConversationKey(rctx, convKey)
 			resp2, tc2, err2 := brain.ProcessMessageWithheld(rctx, nudge, nil, nil)
 			rcancel()
 			if err2 == nil && strings.TrimSpace(resp2) != "" {

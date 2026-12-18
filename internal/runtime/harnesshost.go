@@ -128,6 +128,7 @@ func (rt *KarmaxRuntime) startHarness() *harness.Supervisor {
 		// and the one before, if the install id had to be made again.
 		UnitPrefix:           unitPrefix,
 		PreviousUnitPrefixes: previousPrefixes,
+		KeyIdle:              conversationIdle(rt.cfg),
 		OnBackgroundTurn: func(key, kind string, t harness.Turn) {
 			_ = rt.bus.Publish(backgroundTurnEvent(key, kind, t))
 			rt.reportBackgroundTurn(key, t) // to the operator, per policy (latereply.go)
@@ -178,7 +179,7 @@ func backgroundTurnEvent(key, kind string, t harness.Turn) bus.Event {
 	if t.Err != nil {
 		payload["error"] = t.Err.Error()
 	}
-	return bus.NewEvent(bus.EventHarnessBackgroundTurn, strings.TrimPrefix(key, "agent:"), payload)
+	return bus.NewEvent(bus.EventHarnessBackgroundTurn, agentOfSession(key), payload)
 }
 
 // harnessPolicies turns the configured kinds into the supervisor's policies.
@@ -715,16 +716,39 @@ func (c *browserMCPCache) invalidate() {
 type harnessSenderFor struct {
 	sup     *harness.Supervisor
 	browser browserConfigger
-	// prompts maps a session key to the agent brief it is spawned with.
+	// prompts maps an agent's session key to the brief it is spawned with;
+	// its conversations' sessions are spawned with the same one.
 	prompts map[string]string
+	// conv runs conversations' sessions within the host's means; nil when
+	// harness.conversations is off, and every turn uses the agent's session.
+	conv *conversationSessions
 }
 
 func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (agent.HarnessTurn, error) {
-	turn, err := h.sup.SendWith(ctx, key, kind, text, harness.Options{
+	base, conv := agent.SplitConversationSessionKey(key)
+	if conv != "" && h.conv == nil {
+		key, conv = base, ""
+	}
+	opt := harness.Options{
 		MCPConfig:    browserMCPConfig(ctx, h.browser, kind),
-		SystemPrompt: h.prompts[key],
+		SystemPrompt: h.prompts[base],
 		OnLate:       lateReplyTo(agent.LateReplyFrom(ctx)),
-	})
+	}
+	if conv != "" {
+		release, err := h.conv.acquire(ctx, key)
+		if err != nil {
+			return agent.HarnessTurn{Available: false, Reason: err.Error()}, err
+		}
+		defer release()
+		// The agent's own directory, so every conversation of it runs in the
+		// same place, under the same project files, as its own session.
+		opt.Workdir = h.sup.WorkdirFor(base)
+		opt.OnFresh = func() string { return h.conv.recap(key) }
+	}
+	turn, err := h.sup.SendWith(ctx, key, kind, text, opt)
+	if conv != "" && err == nil {
+		h.conv.remember(key, agent.HarnessUserMessage(ctx), turn.Text, time.Now())
+	}
 	calls := make([]agent.HarnessToolCall, 0, len(turn.ToolCalls))
 	for _, tc := range turn.ToolCalls {
 		calls = append(calls, agent.HarnessToolCall{Name: tc.Name, Input: tc.Input, Failed: tc.Failed})
@@ -772,6 +796,16 @@ func (rt *KarmaxRuntime) wireHarnessBrains() {
 		return
 	}
 	sender := harnessSenderFor{sup: rt.harness, browser: rt.browserMCPCache, prompts: map[string]string{}}
+	if cc := rt.cfg.Harness.Conversations; cc.On() {
+		var kv recapStore
+		if rt.store != nil {
+			kv = rt.store
+		}
+		rt.harnessConversations = newConversationSessions(rt.harness, cc.Live(), kv)
+		sender.conv = rt.harnessConversations
+		rt.log.Info("harness: each conversation gets its own agent session",
+			zap.Int("max_live", cc.Live()), zap.Duration("idle", cc.IdleWindow()))
+	}
 	if rt.exclusive != nil {
 		// No API session to fall back to, by design (exclusive.go).
 		rt.wireExclusiveBrains(sender)
@@ -851,4 +885,31 @@ func (rt *KarmaxRuntime) harnessAnswer(ctx context.Context, key, prompt string) 
 		return "", false
 	}
 	return turn.Text, true
+}
+
+// conversationIdle is harness.conversations.idle for every agent's
+// conversation sessions; nil leaves them the agent kind's window.
+func conversationIdle(cfg *config.KarmaxConfig) map[string]time.Duration {
+	cc := cfg.Harness.Conversations
+	d := cc.IdleWindow()
+	if !cc.On() || d <= 0 {
+		return nil
+	}
+	out := map[string]time.Duration{}
+	for _, a := range cfg.Agents {
+		out["agent:"+a.ID+agent.ConversationMarker] = d
+	}
+	return out
+}
+
+// agentOfSession is the agent whose session key is key, for the agent's own
+// session ("agent:<id>") and its conversations' ("agent:<id>:conv:…"); ""
+// for a session that is not an agent's.
+func agentOfSession(key string) string {
+	base, _ := agent.SplitConversationSessionKey(key)
+	id, ok := strings.CutPrefix(base, "agent:")
+	if !ok {
+		return strings.TrimPrefix(key, "agent:")
+	}
+	return id
 }
