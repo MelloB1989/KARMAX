@@ -147,6 +147,18 @@ type Config struct {
 	Tag string
 	// Operator is the name the operator's own messages are attributed to.
 	Operator string
+	// Material is what one batch holds, plural, for the prompt: "messages"
+	// (the default), "emails", "GitHub events", "calendar events", "meeting notes".
+	Material string
+	// Guidance is what the model should know about this source in particular.
+	Guidance string
+	// Trusted are the people, besides the operator, whose word about other
+	// people is taken as fact. Anyone else's claim about a
+	// person is never stored as fact.
+	Trusted []string
+	// Subjects, when set, lists the subjects memory already has a file for
+	// (people, projects, ...), so a fact about one reuses its name.
+	Subjects func(ctx context.Context) []string
 	// OperatorIDs are the operator's other accounts; their messages are his.
 	OperatorIDs []string
 	// IsOperator, when set, is the identity directory's answer to "is this

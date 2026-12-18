@@ -111,11 +111,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Ack immediately — trackers retry aggressively on a slow endpoint.
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(`{"ok":true}`))
-
 	var n *normalized
 	switch h.cfg.Source {
 	case GitHub:
@@ -126,14 +121,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		n = parseYouTrack(body)
 	}
 	if n == nil {
-		return // event type we deliberately ignore
+		writeOK(w) // event type we deliberately ignore
+		return
 	}
 
 	h.log.Info("tracker event",
 		zap.String("source", n.Source), zap.String("kind", n.Kind),
 		zap.String("action", n.Action), zap.String("ref", n.Ref))
 
-	if err := h.bus.Publish(bus.NewEvent(EventKind, h.cfg.AgentID, map[string]any{
+	evt := bus.NewEvent(EventKind, h.cfg.AgentID, map[string]any{
 		"source":    n.Source,
 		"kind":      n.Kind,
 		"action":    n.Action,
@@ -146,10 +142,38 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"body":      n.Body,
 		"summary":   n.summary(),
 		"timestamp": time.Now(),
-	})); err != nil {
+	})
+	if id := deliveryID(r); id != "" {
+		// A sender's retry of one delivery is one event.
+		evt.ID = bus.StableID("tracker", string(h.cfg.Source), id)
+	}
+	// Recorded before the ack: a 200 for an event that was never recorded
+	// would lose it, where a 5xx makes the sender retry. The append is local,
+	// so the ack is not slow for it.
+	if err := h.bus.Publish(evt); err != nil {
 		h.log.Error("tracker event could not be recorded",
 			zap.String("source", n.Source), zap.Error(err))
+		http.Error(w, "could not record event", http.StatusServiceUnavailable)
+		return
 	}
+	writeOK(w)
+}
+
+func writeOK(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(`{"ok":true}`))
+}
+
+// deliveryID is the sender's id for this delivery, the same on its retries,
+// or "" when it sends none.
+func deliveryID(r *http.Request) string {
+	for _, h := range []string{"X-GitHub-Delivery", "X-Atlassian-Webhook-Identifier"} {
+		if v := strings.TrimSpace(r.Header.Get(h)); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // authorized verifies the delivery really came from the platform.

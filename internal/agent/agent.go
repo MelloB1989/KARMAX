@@ -24,6 +24,11 @@ import (
 )
 
 type Agent struct {
+	// inflight counts turns being handled; draining stops new ones starting
+	// while a shutdown waits for those to finish (Drain).
+	inflight atomic.Int32
+	draining atomic.Bool
+
 	def       AgentDef
 	status    AgentStatus
 	restarts  int
@@ -59,6 +64,12 @@ type Agent struct {
 	// (built-in + agent-scoped memory/profile tools + MCP). Kept so the API/CLI
 	// can list and invoke exactly what the harness itself has.
 	allTools []tools.Tool
+	// sessionTools and sessionPrompt are what the main session was built
+	// with, for building its exclusive-mode API fallback alike.
+	sessionTools  []tools.Tool
+	sessionPrompt string
+	// onParked hears that a turn was parked (exclusive mode).
+	onParked func()
 
 	// lentToolsFor returns tools that belong on the turn handling one event and
 	// nowhere else — a WASM workflow's provided tools, on the turn that
@@ -70,6 +81,9 @@ type Agent struct {
 	// worth a turn at all. Nil means every event gets one.
 	screener Screener
 	decider  Decider
+	// guidance picks the standing rules and skills a turn needs (Jev over
+	// GitLoom's rules/ and the harness skills). Nil adds nothing.
+	guidance func(ctx context.Context, evt bus.Event, text string) string
 
 	// conversations archives the OPERATOR's conversations in GitLoom. Nil when
 	// GitLoom is not configured. See conversation.go.
@@ -397,6 +411,7 @@ func (a *Agent) initModels() error {
 	a.mainSession = mainSession
 	a.mu.Lock()
 	a.allTools = allTools
+	a.sessionTools, a.sessionPrompt = sessionTools, systemPrompt
 	a.mu.Unlock()
 
 	// Initialize summary model with same fallback models
@@ -848,6 +863,33 @@ func (a *Agent) buildCommsContext() string {
 	return sb.String()
 }
 
+// shuttingDown is whether the agent is stopping or draining for a shutdown.
+func (a *Agent) shuttingDown() bool {
+	if a.draining.Load() {
+		return true
+	}
+	a.mu.RLock()
+	stopping := a.status == StatusStopping || a.status == StatusStopped
+	ctx := a.ctx
+	a.mu.RUnlock()
+	return stopping || (ctx != nil && ctx.Err() != nil)
+}
+
+// Drain stops new turns from starting and waits, until deadline, for the
+// turns already running to finish. It reports how many are still running.
+// Turns not started, and turns still running when Stop cuts them off, keep
+// their journal rows open and are redelivered on the next start.
+func (a *Agent) Drain(deadline time.Time) int {
+	a.draining.Store(true)
+	for a.inflight.Load() > 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	return int(a.inflight.Load())
+}
+
+// Inflight is how many turns the agent is handling now.
+func (a *Agent) Inflight() int { return int(a.inflight.Load()) }
+
 func (a *Agent) Stop() error {
 	a.mu.Lock()
 	if a.status != StatusRunning && a.status != StatusPaused {
@@ -957,6 +999,13 @@ func (a *Agent) run() {
 // The panic guard is per event rather than per agent: one bad payload used to
 // crash the single worker and deafen the agent entirely.
 func (a *Agent) handleOne(evt bus.Event) {
+	// A shutdown is draining: this turn is not started. Its journal row stays
+	// open, so the next start redelivers it (resumeInterruptedTurns).
+	if a.draining.Load() {
+		return
+	}
+	a.inflight.Add(1)
+	defer a.inflight.Add(-1)
 	defer func() {
 		if r := recover(); r != nil {
 			a.log.Error("panic while handling an event",
@@ -999,6 +1048,33 @@ func (a *Agent) handleOne(evt bus.Event) {
 
 	started := time.Now()
 	if err := a.handleEvent(evt); err != nil {
+		// Cut off by the daemon stopping, not failed: the row stays open and
+		// the next start redelivers the turn. Closed as failed, it would be
+		// lost — the event log has already moved past it.
+		if a.shuttingDown() {
+			a.log.Warn("turn interrupted by shutdown; it is redelivered on the next start",
+				zap.String("event", evt.ID), zap.String("kind", string(evt.Kind)), zap.Error(err))
+			return
+		}
+		// Exclusive mode set the turn aside: its brain could not take it and
+		// nothing else may. It is not a failure — nothing is reported as one,
+		// nothing counts toward a restart — it is redelivered at retry_at.
+		if p, ok := Parked(err); ok && a.store != nil && evt.ID != "" {
+			if perr := a.store.ParkAgentTurn(evt.ID, p.RetryAt, p.Error()); perr == nil {
+				a.log.Warn("turn parked: Claude Code could not take it",
+					zap.String("event", evt.ID), zap.String("kind", string(evt.Kind)),
+					zap.Time("retry_at", p.RetryAt), zap.String("reason", p.Reason))
+				a.mu.RLock()
+				onParked := a.onParked
+				a.mu.RUnlock()
+				if onParked != nil {
+					onParked()
+				}
+				return
+			} else {
+				a.log.Warn("could not park a turn; reporting it as failed", zap.Error(perr))
+			}
+		}
 		a.finishTurn(evt, store.TurnFailed, err.Error())
 		streak := a.recordEventError(err)
 		a.log.Error("event handling failed", zap.Error(err))
@@ -1152,7 +1228,7 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 
 	// Combine dynamic context and inject into the main session
 	// Identity first: it is what everything after it must not contradict.
-	dynamicCtx := a.buildIdentityContext() + a.buildOrgContext() + a.buildSelfContext() + a.buildTimeContext() + a.buildWhereaboutsContext(a.ctx) + a.buildNewsContext() + a.buildProfileContext() + a.operatingContextFor(evt) + a.buildReviewContext() + a.buildRecentActionsContext() + sessionCtx + commsCtx + retrievedCtx + screeningOf(evt).contextFor(a.operatingPolicy())
+	dynamicCtx := a.buildIdentityContext() + a.buildOrgContext() + a.buildSelfContext() + a.buildTimeContext() + a.buildWhereaboutsContext(a.ctx) + a.buildNewsContext() + a.buildProfileContext() + a.operatingContextFor(evt) + a.buildReviewContext() + a.buildRecentActionsContext() + sessionCtx + commsCtx + retrievedCtx + a.buildGuidance(a.ctx, evt, userPrompt) + screeningOf(evt).contextFor(a.operatingPolicy())
 	if dynamicCtx != "" && a.mainSession == nil {
 		userPrompt = dynamicCtx + userPrompt
 	}
@@ -1553,7 +1629,8 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	ic := a.buildIdentityContext()
 	opc := a.buildOperatingContext()
 	selfc, wc, nc := a.buildSelfContext(), a.buildWhereaboutsContext(ctx), a.buildNewsContext()
-	dynamicCtx := ic + oc + selfc + tc + wc + nc + pc + opc + rc + ac + sc + cc + mc
+	gc := a.buildGuidance(ctx, evt, text)
+	dynamicCtx := ic + oc + selfc + tc + wc + nc + pc + opc + rc + ac + sc + cc + mc + gc
 	// What the turn actually pays for, block by block. A total cannot say which
 	// block grew, and a block repeating what another already said is invisible
 	// in a single number.
@@ -1561,7 +1638,7 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 		zap.Int("identity", len(ic)), zap.Int("org", len(oc)), zap.Int("self", len(selfc)), zap.Int("time", len(tc)),
 		zap.Int("whereabouts", len(wc)), zap.Int("news", len(nc)), zap.Int("profile", len(pc)), zap.Int("operating", len(opc)),
 		zap.Int("review", len(rc)), zap.Int("recent_actions", len(ac)),
-		zap.Int("sessions", len(sc)), zap.Int("comms", len(cc)), zap.Int("memory", len(mc)),
+		zap.Int("sessions", len(sc)), zap.Int("comms", len(cc)), zap.Int("memory", len(mc)), zap.Int("guidance", len(gc)),
 		zap.Int("total", len(dynamicCtx)), zap.Int("system", len(a.def.SystemPrompt)))
 
 	// A call made for a request — a workflow's ask, the app's chat — is
@@ -2299,6 +2376,35 @@ func (a *Agent) SetScopes(sc *memory.Scopes) {
 // owns the history and the token counting, and still answers every turn the
 // harness declines. Nothing is removed, so turning this off is setting it back
 // to nil.
+// SetOnParked installs what hears that a turn was parked (exclusive mode).
+func (a *Agent) SetOnParked(fn func()) {
+	a.mu.Lock()
+	a.onParked = fn
+	a.mu.Unlock()
+}
+
+// APIFallbackBrain builds this agent's metered fallback for exclusive mode: an
+// API session with the agent's own tools and system prompt, on the Anthropic
+// API with a key of its own (never the process environment), labelled with
+// the kind exclusive mode permits only during a declared fallback period.
+// Call after the agent has started.
+func (a *Agent) APIFallbackBrain(kind, model, apiKey string) (Brain, error) {
+	a.mu.RLock()
+	ts, prompt := a.sessionTools, a.sessionPrompt
+	a.mu.RUnlock()
+	if ts == nil && prompt == "" {
+		return nil, fmt.Errorf("agent %s has not started", a.def.ID)
+	}
+	if strings.TrimSpace(model) == "" {
+		model = a.def.Model
+	}
+	return NewMainModelSession(MainModelConfig{
+		Kind: kind, Provider: "anthropic", Model: model, AnthropicAPIKey: apiKey,
+		SystemPrompt: prompt, Temperature: a.def.Temperature, MaxTokens: a.def.MaxTokens,
+		CompactionThreshold: a.def.CompactionThreshold, CompactionKeepRecent: a.def.CompactionKeepRecent,
+	}, ts, a.store, a.def.ID, a.log)
+}
+
 func (a *Agent) SetHarnessBrain(b Brain) {
 	a.mu.Lock()
 	a.harnessBrain = b

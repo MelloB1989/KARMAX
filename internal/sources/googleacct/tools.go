@@ -216,7 +216,7 @@ func (t *sendTool) Manifest() tools.ToolManifest {
 			"properties": {
 				` + accountParam + `,
 				"space": {"type": "string", "description": "The space, e.g. spaces/AAAA."},
-				"thread": {"type": "string", "description": "The thread to reply in, e.g. spaces/AAAA/threads/BBBB."},
+				"thread": {"type": "string", "description": "The thread to reply in, e.g. spaces/AAAA/threads/BBBB. Ignored in a direct message: DM replies always go to the main conversation."},
 				"to": {"type": "string", "description": "A person's address, for a direct message instead of a space."},
 				"text": {"type": "string"}
 			},

@@ -111,8 +111,8 @@ func newStatusCmd() *cobra.Command {
 			// Worst first — the server already sorts dark and failing to the
 			// top, and a status page whose first line is fine is a status page
 			// nobody finishes reading.
-			fmt.Printf("%-20s %-9s %-16s %-8s %s\n", "LOOP", "STATE", "LAST SUCCESS", "FAILS", "NOTE")
-			fmt.Println(strings.Repeat("─", 88))
+			fmt.Printf("%-20s %-9s %-9s %-16s %-8s %s\n", "LOOP", "STATE", "VERSION", "LAST SUCCESS", "FAILS", "NOTE")
+			fmt.Println(strings.Repeat("─", 98))
 			problems := 0
 			for _, l := range loops {
 				name := asStr(l["name"])
@@ -134,8 +134,12 @@ func newStatusCmd() *cobra.Command {
 				if e := asStr(l["last_error"]); e != "" && note == "" {
 					note = truncQ(oneLineStr(e), 40)
 				}
-				fmt.Printf("%-20s %-9s %-16s %-8d %s\n",
-					truncQ(name, 20), state, humanTime(asStr(l["last_success"])),
+				version := asStr(l["version"]) // signed loops only
+				if version == "" {
+					version = "-"
+				}
+				fmt.Printf("%-20s %-9s %-9s %-16s %-8d %s\n",
+					truncQ(name, 20), state, truncQ(version, 9), humanTime(asStr(l["last_success"])),
 					numOf(l["consecutive_failures"]), note)
 			}
 			fmt.Println()
@@ -255,6 +259,15 @@ func newDoctorCmd() *cobra.Command {
 				fmt.Printf("FAIL (%v)\n", cfgErr)
 			} else {
 				fmt.Println("OK")
+				// What the daemon thinks with, and what may reach a model API.
+				line, fb := runtime.ExclusiveModeLine(cfg.Harness, os.Getenv)
+				fmt.Println(line)
+				if fb != "" {
+					fmt.Println(fb)
+				}
+				if cfg.Harness.Exclusive && cfg.Harness.AlertSpace != "" {
+					fmt.Printf("Harness alerts: %s (after %s of outage)\n", cfg.Harness.AlertSpace, strings.TrimSuffix(cfg.Harness.AlertAfterDuration().String(), "0s"))
+				}
 			}
 
 			home, _ := os.UserHomeDir()

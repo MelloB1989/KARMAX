@@ -64,11 +64,7 @@ func (l *voiceLedger) record(u karmahelper.Usage) float64 {
 	if l == nil || u.Provider != l.provider {
 		return 0
 	}
-	usd, ok := cost.Estimate(cost.Usage{Model: u.Model, InputTokens: int64(u.InputTokens),
-		OutputTokens: int64(u.OutputTokens), CacheRead: int64(u.CacheRead), CacheWrite: int64(u.CacheWrite)})
-	if !ok {
-		usd = (float64(u.InputTokens)*unknownRate.In + float64(u.OutputTokens)*unknownRate.Out) / 1e6
-	}
+	usd := priceUsage(u)
 	if _, err := l.store.AddVoiceSpend(l.fp, usd); err != nil {
 		l.log.Warn("voice: could not record spend", zap.Error(err))
 	}
@@ -96,4 +92,14 @@ func (l *voiceLedger) blocked() bool {
 		}
 	}
 	return true
+}
+
+// priceUsage is what one model call cost, priced high when the model is unknown.
+func priceUsage(u karmahelper.Usage) float64 {
+	usd, ok := cost.Estimate(cost.Usage{Model: u.Model, InputTokens: int64(u.InputTokens),
+		OutputTokens: int64(u.OutputTokens), CacheRead: int64(u.CacheRead), CacheWrite: int64(u.CacheWrite)})
+	if !ok {
+		usd = (float64(u.InputTokens)*unknownRate.In + float64(u.OutputTokens)*unknownRate.Out) / 1e6
+	}
+	return usd
 }

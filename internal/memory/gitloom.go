@@ -866,3 +866,27 @@ func (g *gitloomBackend) answer(ctx context.Context, query string, topK int) (An
 		zap.Int("steps", steps), zap.Int("sources", len(res.Memories)), zap.Int64("millis", res.Millis))
 	return Answered{Answer: strings.TrimSpace(res.Answer), Model: res.Model, Steps: steps, Sources: g.hits(cctx, res.Memories)}, nil
 }
+
+func (g *gitloomBackend) folder(ctx context.Context, prefix string, max int) ([]Doc, error) {
+	cctx, cancel := context.WithTimeout(ctx, g.cfg.Timeout)
+	defer cancel()
+	res, err := g.client.Tree(cctx, &gitloom.TreeOptions{Namespace: g.cfg.Namespace, Path: prefix, Depth: 4})
+	if err != nil {
+		if isAbsent(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var out []Doc
+	for _, n := range leafNodes(&res.Tree, nil) {
+		if len(out) >= max {
+			break
+		}
+		m, err := g.client.Get(cctx, n.Path, &gitloom.RecallOptions{Namespace: g.cfg.Namespace})
+		if err != nil || m == nil || strings.TrimSpace(m.Content) == "" {
+			continue
+		}
+		out = append(out, Doc{Path: n.Path, Title: n.Title, Content: truncate(strings.TrimSpace(m.Content), 2500)})
+	}
+	return out, nil
+}

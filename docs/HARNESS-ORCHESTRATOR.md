@@ -196,7 +196,8 @@ let sessions run `--restricted`. It is deliberately not phase 1.
 ## Phasing
 
 Each phase lands verifiable and revertible on its own. The API path is never
-removed — it is the fallback, permanently.
+removed — it is the fallback, permanently. (With `harness.exclusive: true` it
+is not an immediate fallback: see the amendment in CLAUDE-ONLY-ORCHESTRATOR.md.)
 
 **Phase 0 — supervisor, no routing changes.** Table, spawn/send/close/reap,
 budget ledger, audit sink. Nothing calls it yet.

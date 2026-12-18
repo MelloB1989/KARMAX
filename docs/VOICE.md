@@ -6,8 +6,8 @@ and crosses into KARMAX with text: what the caller said, and what to say
 back. That boundary is `internal/voice`, and it is the same for every
 integration, so the brain that answers a WhatsApp call answers any other.
 
-There are two kinds of integration: `wacli`, WhatsApp calling, and
-`phoneline`, a telephone line (below). This page is what the next one (a
+There are three kinds of integration: `wacli`, WhatsApp calling,
+`phoneline`, a telephone line, and `gmeet`, Google Meet (both below). This page is what the next one (a
 telephony provider, a hosted voice agent) plugs into.
 
 ## The conversation standard
@@ -19,7 +19,7 @@ From the integration:
 | type | when | fields |
 |---|---|---|
 | `start` | once, first | `call_id`, `peer`, `peer_name`, `direction` (`incoming`/`outgoing`), `language`, `brief` (why an outgoing call was placed), `provider`, `unverified` |
-| `utterance` | a turn it takes as finished | `id` (rising), `text`, `interrupted` (said over a reply), `provisional` |
+| `utterance` | a turn it takes as finished | `id` (rising), `text`, `interrupted` (said over a reply), `provisional`, `speaker` (who said it, on a shared line) |
 | `hearing` | words so far in a turn still being spoken | `seq`, `text`, `speaking` (the assistant is mid-reply) |
 | `settled` | a provisional utterance's words are confirmed | `for` |
 | `unheard` | the reply to an utterance was cut off or never played | `for` |
@@ -140,6 +140,46 @@ claims: the daemon marks it `unverified`, and it is never the operator's.
 
 `karmax call --to operator --brief "…"` rings through the default
 integration, and `--provider` picks another.
+
+## A Google Meet meeting (`gmeet`)
+
+A meeting is held by a meet helper outside KARMAX (none ships with it): a browser extension in
+the assistant's signed-in profile joins it, reads Meet's live captions and gives it a camera and a mic, and a local server speaks the
+standard to the brain, one conversation per meeting, with `provider: gmeet` and `unverified: true`
+on `start` (nobody in a meeting is the operator). Each `hearing` and `utterance` is
+`"Speaker: words"`, with `speaker` set too. The server does its own barge-in (a caption from
+someone else stops the reply at once, and it sends `unheard`), so it ignores `verdict`.
+
+KARMAX's part, besides answering, is joining: `call.start --provider gmeet --to <meet link>` asks
+the server to join (`POST <api_url>/meet/join`). In a meeting the brain answers only what is
+addressed to it, has a `meet.chat` tool for links, a spend cap of its own, a conversation limit of
+`max_call_minutes`, and when the meeting ends the orchestrator writes its notes from the transcript.
+
+```yaml
+voice:
+  name: Ada                       # what the assistant calls itself (default KARMAX)
+  providers:
+    - name: gmeet
+      kind: gmeet
+      settings:
+        api_url: http://127.0.0.1:8791
+        budget_usd: "0.50"        # per meeting
+        max_call_minutes: "180"
+org:
+  name: Acme                      # optional: "Ada (AI) from Acme here", and the notes' signature
+  domain: example.com             # optional: the default for meet.domain
+meet:
+  auto_join: true                 # join internal invites from the calendar at their start
+  domain: example.com             # only meetings whose organiser and guests are all here
+  command: /usr/local/bin/meet-join   # the helper: <command> join <url> --event ...; auto-join is off without it
+  name_aliases: [Aida, Ida]       # words live captions make of the name
+```
+
+On joining, the assistant says and posts a disclosure: that it is an AI, that it records and
+transcribes the meeting, and how to make it leave. After the meeting the notes and transcript are
+emailed, from the assistant's signed-in account in `meet.domain` (or `meet.account`), to the
+participants in that domain; nobody outside it is sent them, and with no domain set nothing is
+emailed.
 
 ## Who is on the line
 

@@ -360,6 +360,11 @@ func TestAThreadWithNewActivityIsPublishedAgain(t *testing.T) {
 	if len(first) != 1 || len(again) != 1 || first[0].Key == again[0].Key {
 		t.Fatalf("first %v then %v, want the thread twice under two keys", first, again)
 	}
+	// Each version of the thread has its own deterministic bus id, so a
+	// republish after a crash is absorbed while new activity is not.
+	if first[0].ID == "" || first[0].ID != first[0].Stable().ID || first[0].ID == again[0].ID {
+		t.Errorf("bus ids %q then %q, want stable and distinct per version", first[0].ID, again[0].ID)
+	}
 	// Activity after the first look is news.
 	if again[0].Backlog {
 		t.Errorf("new activity was published as backlog: %+v", again[0])

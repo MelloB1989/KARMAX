@@ -105,6 +105,7 @@ agents:
   - id: "karmax-agent"
     name: "KARMAX Personal Agent"
     description: "Autonomous personal AI agent with full system access and decision-making capability"
+    # system_prompt_file: ~/.karmax/persona.md   # read at start and put ahead of system_prompt
     system_prompt: |
       You are KARMAX, an autonomous AI agent. You have complete context about your operator and their projects.
 
@@ -296,6 +297,19 @@ loops:
 #     orchestrator:
 #       skills: [fleet]           # a kind's own list replaces the default; [] for none
 #     # inherit_user_config: true # a kind that needs your whole Claude Code config
+#   # Claude Code as the only brain (docs/CLAUDE-ONLY-ORCHESTRATOR.md). Every
+#   # model session except a phone call's runs on the harness, whatever its
+#   # provider; a turn the harness cannot take is parked and retried, never
+#   # handed to a metered API — unless the harness has been out, unbroken, for
+#   # api_fallback_after, when agent turns may use the Anthropic API with
+#   # KARMAX_FALLBACK_ANTHROPIC_API_KEY (and no other key) until it recovers.
+#   # ai.providers.anthropic.api_key must then be empty.
+#   exclusive: true
+#   api_fallback_after: 30m       # 0 or empty: never
+#   api_fallback_model: ""        # default: the agent's own model
+#   alert_space: spaces/AAAA      # a Google Chat space told of outages (optional)
+#   alert_after: 10m              # how long before an outage is announced
+#   alert_signature: "Assistant (AI)"
 #   # CPU and memory caps for every session KARMAX starts (systemd units),
 #   # through a transient systemd scope. Where none can be made, sessions run
 #   # unlimited and the daemon logs a warning.
@@ -364,6 +378,30 @@ resources:
 #       kind: wacli
 #       # settings:
 #       #   api_url: "http://127.0.0.1:8765"
+#     - name: gmeet               # Google Meet, through an external meet helper (docs/VOICE.md)
+#       kind: gmeet
+#       settings:
+#         api_url: http://127.0.0.1:8791
+#         budget_usd: "0.50"      # per meeting
+#   name: KARMAX                  # what the assistant calls itself on calls and in meetings
+
+# The organisation the assistant works for, if any. Both optional: with neither
+# set it introduces and signs itself by name alone, and no meeting is internal.
+#
+# org:
+#   name: Acme                    # "KARMAX (AI) from Acme here"; the meeting notes' signature
+#   domain: example.com           # the default for meet.domain
+
+# The assistant in Google Meet (needs a gmeet voice provider above).
+#
+# meet:
+#   auto_join: true               # join internal calendar invites at their start
+#   domain: example.com           # internal = organiser and every guest here (default org.domain)
+#   account: ""                   # the calendar read and the notes sent from (default: first account in domain)
+#   command: ""                   # the meet helper: <command> join <url> --event ...; auto-join is off without it
+#   name_aliases: []              # words live captions make of the name, e.g. [Karmacks, Carmax]
+#   join_early_seconds: 30
+#   join_late_minutes: 10
 
 reflex:
   enabled: true

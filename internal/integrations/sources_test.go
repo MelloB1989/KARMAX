@@ -21,39 +21,6 @@ func field(m integration.Manifest, key string) (connectorkit.ConfigField, bool) 
 	return connectorkit.ConfigField{}, false
 }
 
-// `karmax login posthog` stores a personal API key the way every other
-// connector's key is stored, and a second login is an account.
-func TestPostHogIsAnIntegrationLoginCanStore(t *testing.T) {
-	t.Setenv("KARMAX_POSTHOG_ACCOUNTS", "work")
-	reg := Build(&config.KarmaxConfig{}, nil)
-
-	for _, id := range []string{"posthog", "posthog:work"} {
-		in, ok := reg.Get(id)
-		if !ok {
-			t.Fatalf("%s is not registered", id)
-		}
-		m := in.Manifest()
-		if in.Auth().Kind != connectorkit.AuthAPIKey || in.Auth().APIKeyField != "posthog_api_key" {
-			t.Errorf("%s auth %+v", id, in.Auth())
-		}
-		key, ok := field(m, "posthog_api_key")
-		if !ok || !key.Secret || !key.Required {
-			t.Errorf("%s: the key must be asked for, required and never echoed: %+v", id, key)
-		}
-		if _, ok := field(m, "posthog_host"); !ok {
-			t.Errorf("%s does not ask for the host", id)
-		}
-		if _, ok := field(m, "posthog_project_ids"); !ok {
-			t.Errorf("%s does not ask for project ids", id)
-		}
-	}
-	// Unconfigured, its health says exactly what to run.
-	err := mustIntegration(t, reg, "posthog").Health(context.Background(), connectorkit.Credentials{})
-	if err == nil || !strings.Contains(err.Error(), "karmax login posthog") {
-		t.Errorf("unconfigured health: %v", err)
-	}
-}
-
 func mustIntegration(t *testing.T, reg *integration.Registry, id string) integration.Integration {
 	t.Helper()
 	in, ok := reg.Get(id)
@@ -62,25 +29,6 @@ func mustIntegration(t *testing.T, reg *integration.Registry, id string) integra
 	}
 	return in
 }
-
-// The environment names a key can come from are PostHog's own, never a bare
-// API_KEY some other tool set.
-func TestPostHogAccountsReadTheirOwnEnvironment(t *testing.T) {
-	t.Setenv("API_KEY", "not-for-posthog")
-	t.Setenv("POSTHOG_API_KEY", "phx_from_env")
-	t.Setenv("POSTHOG_PROJECT_IDS", "101, 202")
-	reg := Build(&config.KarmaxConfig{}, nil)
-
-	accs := PostHogAccounts(reg)
-	if len(accs) != 1 || accs[0].Integration != "posthog" || accs[0].APIKey != "phx_from_env" {
-		t.Fatalf("accounts %+v", redactAccounts(accs))
-	}
-	if strings.Join(accs[0].ProjectIDs, ",") != "101,202" {
-		t.Errorf("project ids %v", accs[0].ProjectIDs)
-	}
-}
-
-func redactAccounts[T any](v []T) int { return len(v) }
 
 // The Slack login asks for the operator's own user token, which is what lets
 // KARMAX read their DMs and mentions and answer as them.

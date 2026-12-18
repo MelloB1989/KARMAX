@@ -258,7 +258,7 @@ func (p *Poller) account(ctx context.Context, a ghconn.Account) AccountResult {
 		// The first look at an account publishes the last day so the agent has
 		// it as context; none of it is news, so none of it may page the
 		// operator, however many of those threads are marked urgent.
-		e := Event(a.Name(), n, d)
+		e := Event(a.Name(), n, d).Stable()
 		e.Backlog = first
 		// Published, then marked: a crash between the two repeats an event
 		// rather than losing one.

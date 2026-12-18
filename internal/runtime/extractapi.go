@@ -12,8 +12,11 @@ import (
 
 // Reading chats into memory can run on the Anthropic API instead of a harness
 // session: one call per batch, with a key of its own. The key is named so
-// that nothing else reads it (see voiceAnthropicKeyEnv); unset, the call
-// key is used, so one metered key serves both.
+// that nothing else reads it. It never borrows the call path's key
+// (voiceAnthropicKeyEnv): that key is for calls, and a memory backfill on it
+// would spend a budget set aside for something else. Unset, extraction runs
+// on the harness. (In exclusive mode see exclusive.go: harness only, and the
+// fallback key during a declared fallback period.)
 const (
 	memoryAnthropicKeyEnv       = "KARMAX_MEMORY_ANTHROPIC_API_KEY"
 	memoryAnthropicWorkspaceEnv = "KARMAX_MEMORY_ANTHROPIC_WORKSPACE"
@@ -39,11 +42,7 @@ func newAPIExtract(m config.AgentModelConfig, getenv func(string) string) *apiEx
 
 // keys are read per call, so a key rotated in the environment file needs no rebuild.
 func (a *apiExtract) keys() (key, workspace string) {
-	key, workspace = strings.TrimSpace(a.getenv(memoryAnthropicKeyEnv)), strings.TrimSpace(a.getenv(memoryAnthropicWorkspaceEnv))
-	if key == "" {
-		key, workspace = strings.TrimSpace(a.getenv(voiceAnthropicKeyEnv)), strings.TrimSpace(a.getenv(voiceAnthropicWorkspaceEnv))
-	}
-	return key, workspace
+	return strings.TrimSpace(a.getenv(memoryAnthropicKeyEnv)), strings.TrimSpace(a.getenv(memoryAnthropicWorkspaceEnv))
 }
 
 // extract answers one batch in a call of its own: each batch is one chat.

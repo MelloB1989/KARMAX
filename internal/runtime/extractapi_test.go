@@ -107,17 +107,19 @@ func TestABatchIsReadOnTheAPIWithItsOwnKey(t *testing.T) {
 	}
 }
 
-// Memory has no key of its own until one is set: the call key serves both.
-func TestExtractionUsesTheCallKeyWhenMemoryHasNone(t *testing.T) {
+// Memory never borrows the call path's key: with no key of its own, no API
+// call is made at all and the harness reads the batch.
+func TestExtractionNeverBorrowsTheCallKey(t *testing.T) {
 	api := newExtractAPI(t, `[]`)
 	a := newAPIExtract(config.AgentModelConfig{Provider: "anthropic", Model: "claude-test"}, envOf(map[string]string{
 		voiceAnthropicKeyEnv: "k-voice", voiceAnthropicWorkspaceEnv: "wrkspc_voice"}))
 	a.base = api.srv.URL
-	if _, err := a.extract(context.Background(), "wa-memory", "the batch"); err != nil {
+	var harness int
+	if _, err := a.orElse(harnessSpy(&harness), zap.NewNop())(context.Background(), "wa-memory", "the batch"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, head := api.asked(); head.Get("Authorization") != "Bearer k-voice" || head.Get("Anthropic-Workspace-Id") != "wrkspc_voice" {
-		t.Errorf("the call did not carry the call key and its workspace")
+	if n, _, _ := api.asked(); n != 0 || harness != 1 {
+		t.Fatalf("%d API calls (want 0) and %d harness batches (want 1)", n, harness)
 	}
 }
 

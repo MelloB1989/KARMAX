@@ -348,6 +348,9 @@ func CallTurnTool(ctx context.Context, token, name string, input map[string]any)
 // warms its connection and prompt cache instead; nil for any other provider.
 func (s *Session) PrimeTurn(note string) func(context.Context) error {
 	if e, ok := s.eng.(*anthropicEngine); ok {
+		if permitAPI(s.cfg, s.cfg.Provider) != nil {
+			return nil // exclusive mode: no call this moment is allowed to make
+		}
 		// Nothing to start, but a connection to open and a prompt to cache.
 		return e.warm
 	}

@@ -116,7 +116,13 @@ func (d *CustomDispatcher) serve(w http.ResponseWriter, r *http.Request) {
 	// Published as the operator's chosen kind, which is the point: the recipe
 	// subscriber matches on kind and fires the workflow, and no agent is woken
 	// to read a payload a workflow can handle on its own.
-	if err := d.bus.Publish(bus.NewEvent(bus.EventKind(ep.EventKind), ep.AgentID, payload)); err != nil {
+	delivery := deliveryID(r)
+	evt := bus.NewEvent(bus.EventKind(ep.EventKind), ep.AgentID, payload)
+	if delivery != "" {
+		// A sender's retry of one delivery is one event on the bus.
+		evt.ID = bus.StableID("webhook", ep.Slug, ep.EventKind, delivery)
+	}
+	if err := d.bus.Publish(evt); err != nil {
 		d.record(ep, r, "error", "could not publish the event: "+err.Error(), body)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -136,9 +142,20 @@ func (d *CustomDispatcher) serve(w http.ResponseWriter, r *http.Request) {
 			agentPayload[k] = v
 		}
 		agentPayload["event_kind"] = ep.EventKind
-		if err := d.bus.Publish(bus.NewEvent(bus.EventUserDefined, ep.AgentID, agentPayload)); err != nil {
+		agentEvt := bus.NewEvent(bus.EventUserDefined, ep.AgentID, agentPayload)
+		if delivery != "" {
+			agentEvt.ID = bus.StableID("webhook", ep.Slug, "agent", delivery)
+		}
+		if err := d.bus.Publish(agentEvt); err != nil {
 			d.log.Warn("webhook event published but not delivered to the agent",
 				zap.String("slug", ep.Slug), zap.String("agent", ep.AgentID), zap.Error(err))
+			if delivery != "" {
+				// The sender's retry republishes both under the same ids:
+				// the first is absorbed, and the agent hears this time.
+				d.record(ep, r, "error", "could not deliver the event to the agent: "+err.Error(), body)
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
 		}
 	}
 
@@ -229,6 +246,17 @@ func decode(body []byte) map[string]any {
 }
 
 // source names who sent a delivery, for the history view.
+// deliveryID is the sender's own id for a delivery, the same on its retries,
+// or "" when it sends none.
+func deliveryID(r *http.Request) string {
+	for _, h := range []string{"X-GitHub-Delivery", "X-Gitlab-Event-UUID", "X-Atlassian-Webhook-Identifier"} {
+		if v := strings.TrimSpace(r.Header.Get(h)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 func source(r *http.Request) string {
 	for _, h := range []string{"X-GitHub-Event", "X-Gitlab-Event", "X-Event-Key", "User-Agent"} {
 		if v := strings.TrimSpace(r.Header.Get(h)); v != "" {

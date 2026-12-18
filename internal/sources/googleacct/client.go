@@ -21,6 +21,10 @@ type Client struct {
 
 	mu     sync.Mutex
 	health map[string]Health
+
+	// spaceTypes caches each Chat space's type (account|space -> SPACE,
+	// GROUP_CHAT or DIRECT_MESSAGE); a space never changes type.
+	spaceTypes sync.Map
 }
 
 // NewClient builds a client over a host. loc is where all-day dates fall.

@@ -1,23 +1,22 @@
-<p align="center">
-  <img src="app/assets/images/icon.png" alt="KARMAX logo" width="128" />
-</p>
-
 <h1 align="center">KARMAX</h1>
 
-A personal AI "Jarvis" — an always-on **orchestration daemon** you can delegate anything to, with a phone app as the cockpit. KARMAX senses (WhatsApp, news, your profile), **proposes** actions for your approval, **acts** through real tools, and **remembers** everything.
+A personal AI "Jarvis" — an always-on **orchestration daemon** you can delegate anything to, KARMAX senses (WhatsApp, news, your profile), **proposes** actions for your approval, **acts** through real tools, and **remembers** everything.
+
+> This is the **thin build** of KARMAX: the daemon, its CLI and HTTP API, with the phone app, the agent fleet, prebuilt releases and several connectors (X, LinkedIn, Lyzn, PostHog, AWS alarms) removed. See [What the thin build changes](#what-the-thin-build-changes).
 
 > Personal project. KARMAX runs with broad access to your machine and accounts, gated by a human-in-the-loop approval flow. Review it before pointing it at real accounts.
 
 ## What it is
 
-KARMAX is **orchestration-only**: a Go daemon that coordinates, remembers, and communicates, delegating the actual heavy work (coding, web research, building) to coding harnesses (**Claude Code** / **Codex**). It runs autonomous loops, maintains long-term memory, and talks to you over WhatsApp, Slack, and a companion app.
+KARMAX is **orchestration-only**: a Go daemon that coordinates, remembers, and communicates, delegating the actual heavy work (coding, web research, building) to coding harnesses (**Claude Code** / **Codex**). It runs autonomous loops, maintains long-term memory, and talks to you over WhatsApp, Slack and Google Chat.
 
 The core loop: **Sense → Propose → Approve → Act → Remember.**
 
 ## Repository layout
 
-- `/` — the KARMAX daemon (Go).
-- `/app` — the companion app (Expo / React Native): the cockpit — **chat**, **approvals inbox**, **activity**, **memory explorer** (entries · 2D tree · 3D page-index graph · profile · cleanup), and **config**.
+- `/` — the KARMAX daemon (Go): `cmd/`, `internal/`, `pkg/`.
+- `/packaging/macos` — a launchd installer for running the daemon from source.
+- `/docs` — design docs.
 
 ## Architecture
 
@@ -34,7 +33,7 @@ flowchart LR
         CH[Slack · Google Chat]
         TR[Issue trackers · code hosts]
         CL[Clock · scheduler]
-        API[Phone app · CLI]
+        API[HTTP API · CLI]
     end
 
     BUS[("Durable event log<br/><i>internal/bus</i><br/>at-least-once · per-subscriber offsets")]
@@ -62,7 +61,7 @@ flowchart LR
 The core cycle is **Sense → Propose → Approve → Act → Remember**, though most actions skip
 the approval step by design: outbound messages go straight out and the operator is shown
 what was sent, while only genuinely irreversible things (spending money, posting publicly,
-deleting data) become proposals in the app's inbox.
+deleting data) become proposals that wait for a human (`POST /api/proposals/{id}/decision`).
 
 ### The orchestrator is deliberately thin
 
@@ -205,15 +204,15 @@ flowchart LR
 ### The rest
 
 - **Human-in-the-loop** (`propose` tool + `/api/proposals`) — irreversible actions become
-  proposals you approve in the app.
+  proposals a human approves (`POST /api/proposals/{id}/decision`).
 - **Safety** (`internal/safety`) — checks applied to text and requests KARMAX did not write
   itself, including a privacy guard every social post must pass.
 - **Connectors** (`internal/connectors`, `pkg/connectorkit`) — integrations that mount their
-  own tools, auth and event sources: GitHub, LinkedIn, X.
+  own tools, auth and event sources: GitHub and Google.
 - **Voice** (`internal/voice`) — the interface a voice integration plugs into; WhatsApp calls
   are answered and spoken through it.
 - **Call archive** (`internal/callarchive`) — a permanent record of every call, below.
-- **API** (`internal/api`) — bearer-auth HTTP API plus mDNS discovery for the app.
+- **API** (`internal/api`) — bearer-auth HTTP API (proposals, notifications, loops, memory).
 
 ### Call archive
 
@@ -247,57 +246,11 @@ karmax calls show <id-prefix>    # the transcript and the folder
 karmax calls archive --dry-run   # count what a sweep would do; without --dry-run, do it
 ```
 
-## Install (prebuilt)
+## Install
 
-Each tagged release ships installers that drop the `karmax` binary and register
-a background service that starts on login and **restarts aggressively** if it
-ever stops — systemd (`Restart=always` + linger) on Linux, launchd `KeepAlive`
-on macOS, a hidden supervised Scheduled Task on Windows.
-
-**Linux / macOS**
-```bash
-curl -fsSL https://github.com/MelloB1989/KARMAX/releases/latest/download/install.sh | bash
-```
-
-**Windows** (PowerShell)
-```powershell
-irm https://github.com/MelloB1989/KARMAX/releases/latest/download/install.ps1 | iex
-```
-
-The binary lands in `~/.local/bin` (Linux/macOS) or `%LOCALAPPDATA%\KARMAX`
-(Windows); data and config live in `~/.karmax`. After installing, set your
-provider credentials in `~/.karmax/.env` and review `~/.karmax/karmax.yaml`.
-
-> Releases are built by [`.github/workflows/release.yml`](.github/workflows/release.yml):
-> native CGO builds per OS — Linux amd64/arm64, a macOS universal binary, and
-> Windows amd64. Cut one by pushing a `v*` tag.
-
-### Code signing (optional)
-
-Builds are unsigned until you add the signing secrets, at which point the
-pipeline codesigns + notarizes automatically (no workflow edits). Add these in
-**Settings ▸ Secrets and variables ▸ Actions**:
-
-**macOS** (Developer ID + notarization — needs a paid Apple Developer account):
-| Secret | What it is |
-| --- | --- |
-| `MACOS_CERTIFICATE` | base64 of your *Developer ID Application* `.p12` |
-| `MACOS_CERTIFICATE_PWD` | the `.p12` export password |
-| `MACOS_SIGN_IDENTITY` | e.g. `Developer ID Application: Name (TEAMID)` |
-| `MACOS_NOTARY_KEY` | base64 of the App Store Connect API key `.p8` |
-| `MACOS_NOTARY_KEY_ID` | the API key ID |
-| `MACOS_NOTARY_ISSUER_ID` | the API key issuer UUID |
-
-**Windows** (Authenticode — any OV/EV code-signing `.pfx`):
-| Secret | What it is |
-| --- | --- |
-| `WINDOWS_CERTIFICATE` | base64 of your code-signing `.pfx` |
-| `WINDOWS_CERTIFICATE_PWD` | the `.pfx` password |
-
-`base64 -w0 cert.p12` (Linux) or `base64 -i cert.p12` (macOS) produces the value.
-A bare CLI binary can't be *stapled*, so macOS notarization is verified online
-on first run; the macOS installer also clears the Gatekeeper quarantine, so it
-runs cleanly either way.
+The thin build ships no prebuilt releases. Build from source (below); on macOS,
+`packaging/macos/install.sh` registers a launchd agent that starts KARMAX on login and
+restarts it if it stops.
 
 ## Setup (from source)
 
@@ -325,15 +278,6 @@ go build -o karmax ./cmd/karmax
 ./karmax start
 ```
 
-### Run the app
-```bash
-cd app
-bun install
-bunx eas-cli build --platform ios --profile development   # device build (enables 3D, push, calendar)
-bunx expo start --dev-client
-```
-The app auto-detects the daemon over mDNS / your network; enter the host in **Settings** if needed.
-
 ## CLI = full harness parity
 Everything the orchestrator agent can do is also reachable from the `karmax` CLI (it talks to the running daemon's API), so delegated harnesses (Claude Code) and scripts have the same powers as the agent:
 
@@ -342,7 +286,7 @@ karmax tool list                        # every live tool (built-in + memory/pro
 karmax tool call <name> [k=v ...]       # invoke ANY tool (or --json '{...}')
 karmax memory search "<query>"          # recall long-term memory
 karmax memory add "<fact>"              # save a durable fact
-karmax notify "<title>" "<body>"        # push to the phone app (feed + push)
+karmax notify "<title>" "<body>"        # record a notification (GET /api/notifications; ntfy if set)
 karmax send "<target>" "<message>"      # WhatsApp/Slack via the default channel
 karmax ask "<prompt>"                   # ask the orchestrator agent itself
 karmax loops list|run <name>            # inspect / trigger loops
@@ -360,6 +304,32 @@ with a Haiku fallback. Inference runs on AWS Bedrock via SigV4 (`KARMA_ANTHROPIC
 native one carries no tool definitions and would silently break every tool call. Model ids are
 global inference profiles; the bare id is not invokable on demand. See the table under
 [Architecture](#the-orchestrator-is-deliberately-thin) for why each role gets the model it does.
+
+## What the thin build changes
+
+Compared with full KARMAX, this build is smaller and leans harder on Claude Code:
+
+- **Removed:** the companion app (`app/`), the agent fleet and its console (`fleet/`),
+  prebuilt releases and their installers (`release.yml`, `packaging/{linux,windows,fleet,console,multi-tenant,bootstrap,desktop}`),
+  the X, LinkedIn, Lyzn and Slack connectors (Slack messaging stays), social posting, and the AWS and PostHog
+  sources. Proposals are decided through the API (`POST /api/proposals/{id}/decision`).
+- **Claude Code as the only brain** (`harness.exclusive`): every turn runs in a Claude Code
+  session; a turn it cannot take is parked and retried, and only after
+  `harness.api_fallback_after` of unbroken outage do agent turns use
+  `KARMAX_FALLBACK_ANTHROPIC_API_KEY`. Outages are announced once per change of state
+  (`harness.alert_space`). See [docs/CLAUDE-ONLY-ORCHESTRATOR.md](docs/CLAUDE-ONLY-ORCHESTRATOR.md).
+- **Restarts lose nothing:** work is journalled before it starts and resumed after a restart,
+  sources publish before marking seen, a stop drains running turns, background delegations
+  outlive the daemon, and missed schedules catch up. See [docs/DURABILITY.md](docs/DURABILITY.md).
+- **Guidance per turn:** an agent's `system_prompt_file` (a persona file) goes ahead of its
+  prompt, and Jev picks which GitLoom `rules/` and which `harness.skills` each turn needs.
+- **Memory:** a fixed GitLoom taxonomy, memory loops for Gmail, Calendar, GitHub and meeting
+  notes beside Google Chat, and an opt-in daily organiser. See
+  [docs/GITLOOM-MEMORY.md](docs/GITLOOM-MEMORY.md#the-taxonomy).
+- **Google Meet:** the assistant can join internal meetings from its calendar, answer when
+  addressed, and email notes afterwards (`org`, `meet`, and a `gmeet` voice provider; the
+  browser-side meet helper is not part of KARMAX). See [docs/VOICE.md](docs/VOICE.md).
+- **Google Chat:** replies to a direct message are posted unthreaded.
 
 ## Security
 - Secrets live in `.env` (gitignored); `karmax.yaml` is gitignored too — commit only the `.example` templates.

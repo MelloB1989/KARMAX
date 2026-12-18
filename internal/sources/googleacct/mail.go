@@ -293,6 +293,34 @@ func (c *Client) Recent(ctx context.Context, account string, max int, unread boo
 	return out, err
 }
 
+// SearchMail lists the messages a Gmail search finds, newest first, at most
+// max of them. The search is Gmail's own query language ("after:1700000000
+// -category:promotions"), so a login granted only metadata cannot run it.
+func (c *Client) SearchMail(ctx context.Context, account, query string, max int) ([]gmail.Ref, error) {
+	var out []gmail.Ref
+	err := c.with(ctx, account, GmailBody, func(l Login) error {
+		out = nil
+		var listed struct {
+			Messages []struct {
+				ID       string `json:"id"`
+				ThreadID string `json:"threadId"`
+			} `json:"messages"`
+		}
+		var err error
+		if l.Path == Gws {
+			err = c.gws(ctx, l, "gmail messages list", &listed, "gmail", "users", "messages", "list",
+				"--params", jsonArg(me(map[string]any{"q": query, "maxResults": max})))
+		} else {
+			err = c.gog(ctx, l, "gmail search", &listed, "gmail", "messages", "search", query, "--max", fmt.Sprint(max))
+		}
+		for _, m := range listed.Messages {
+			out = append(out, gmail.Ref{ID: m.ID, ThreadID: m.ThreadID})
+		}
+		return err
+	})
+	return out, err
+}
+
 // Message reads one message's labels, headers, snippet and attachment names,
 // never its body (gmail.API).
 func (c *Client) Message(ctx context.Context, account, id string) (gmail.Message, error) {
@@ -362,12 +390,14 @@ type Mail struct {
 	Labels      []string `json:"labels,omitempty"`
 	Attachments []string `json:"attachments,omitempty"`
 	Body        string   `json:"body"`
+	// At is when Gmail received the message (its internal date).
+	At time.Time `json:"at,omitempty"`
 }
 
 func (m gmailMessage) mail() Mail {
 	g := m.message()
 	return Mail{ID: m.ID, ThreadID: m.ThreadID, From: g.Header("From"), To: g.Header("To"), Cc: g.Header("Cc"),
-		Date: g.Header("Date"), Subject: g.Header("Subject"), Labels: m.LabelIDs, Attachments: g.Attachments, Body: m.text()}
+		Date: g.Header("Date"), Subject: g.Header("Subject"), Labels: m.LabelIDs, Attachments: g.Attachments, Body: m.text(), At: g.At}
 }
 
 // ReadMail reads one message with its body.

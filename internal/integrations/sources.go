@@ -8,7 +8,6 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/integration"
-	posthogsrc "github.com/MelloB1989/karmax/internal/sources/posthog"
 	slacksrc "github.com/MelloB1989/karmax/internal/sources/slack"
 	"github.com/MelloB1989/karmax/pkg/connectorkit"
 )
@@ -53,65 +52,6 @@ func SlackWorkspaces(cfg *config.KarmaxConfig, reg *integration.Registry) []slac
 		}
 	}
 	return out
-}
-
-// postHogIDs are the PostHog integrations: the primary, and one per name in
-// KARMAX_POSTHOG_ACCOUNTS for keys to other organisations.
-func postHogIDs() []string {
-	ids := []string{"posthog"}
-	for _, a := range splitCSV(os.Getenv("KARMAX_POSTHOG_ACCOUNTS")) {
-		ids = append(ids, "posthog:"+a)
-	}
-	return ids
-}
-
-// PostHogAccounts is every PostHog login, keyed or not; the source reports
-// the ones without a key as off.
-func PostHogAccounts(reg *integration.Registry) []posthogsrc.Account {
-	var out []posthogsrc.Account
-	for _, id := range postHogIDs() {
-		creds, _, _ := reg.Credentials(id)
-		out = append(out, postHogAccount(id, creds))
-	}
-	return out
-}
-
-func postHogAccount(id string, c connectorkit.Credentials) posthogsrc.Account {
-	return posthogsrc.Account{
-		Integration: id,
-		APIKey:      strings.TrimSpace(c.Get("posthog_api_key")),
-		Host:        c.Get("posthog_host"),
-		ProjectIDs:  splitCSV(c.Get("posthog_project_ids")),
-	}
-}
-
-// postHog is a personal API key. The field names carry the provider so the
-// bare environment fallback reads POSTHOG_API_KEY rather than whatever API_KEY
-// some other tool left in the daemon's environment.
-func postHog(id string) integration.Integration {
-	_, account := integration.SplitID(id)
-	return integration.APIKey(integration.Manifest{
-		ID:   id,
-		Name: "PostHog",
-		Description: "Product analytics as events: new and spiking errors, insight alerts going off, " +
-			"and a daily look at the busiest metrics.",
-		Kind:     integration.KindConnector,
-		SetupURL: "https://us.posthog.com/settings/user-api-keys",
-		Account:  account,
-		Config: []connectorkit.ConfigField{
-			{Key: "posthog_api_key", Description: "personal API key (phx_…) with the scopes " + posthogsrc.Scopes +
-				", from Settings → Personal API keys", Required: true, Secret: true},
-			{Key: "posthog_host", Description: "https://us.posthog.com, https://eu.posthog.com, or your own instance",
-				Default: "https://us.posthog.com"},
-			{Key: "posthog_project_ids", Description: "project ids to watch, comma-separated; empty watches every project the key can see"},
-		},
-	}, "posthog_api_key", func(ctx context.Context, c connectorkit.Credentials) error {
-		a := postHogAccount(id, c)
-		if a.APIKey == "" && !SourceOn(posthogsrc.Name) {
-			return nil
-		}
-		return posthogsrc.Health(ctx, a)
-	})
 }
 
 // slackAPI is the Web API base the channel's health check calls.

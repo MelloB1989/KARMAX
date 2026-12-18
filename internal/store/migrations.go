@@ -1217,6 +1217,11 @@ var migrations = []string{
 	// accepted from each device, so a request accepted before a restart is
 	// refused after it (the nonce cache is memory only).
 	`ALTER TABLE devices ADD COLUMN last_signed_at INTEGER NOT NULL DEFAULT 0`,
+
+	// 045_agent_turn_retry_at — a turn parked because its brain could not
+	// take it (exclusive mode) is redelivered at retry_at.
+	`ALTER TABLE agent_turns ADD COLUMN retry_at DATETIME`,
+	`CREATE INDEX IF NOT EXISTS idx_agent_turns_retry ON agent_turns(status, retry_at)`,
 }
 
 // schema is the translated form of `migrations` for the backend in use, built

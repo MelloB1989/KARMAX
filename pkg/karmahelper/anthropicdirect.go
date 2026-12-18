@@ -383,6 +383,9 @@ func AskDirect(ctx context.Context, cfg SessionConfig, prompt string) (string, e
 	if !direct(cfg) {
 		return "", errors.New("anthropic: a direct call needs the anthropic provider and a key of its own")
 	}
+	if err := permitAPI(cfg, cfg.Provider); err != nil {
+		return "", err
+	}
 	if strings.TrimSpace(prompt) == "" {
 		return "", errors.New("anthropic: nothing to answer")
 	}

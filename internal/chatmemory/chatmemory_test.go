@@ -849,3 +849,19 @@ func TestATickNearItsDeadlineLeavesTheRestForTheNext(t *testing.T) {
 		t.Fatalf("with time in hand: %d batches, err %v; want the chat read", res.Batches, err)
 	}
 }
+
+func TestThePromptCarriesTheTrustAndPrivacyRules(t *testing.T) {
+	h := newHarness(t, Config{Trusted: []string{"Priya Raman"}, Material: "emails", Guidance: "Each line is one email.",
+		Subjects: func(context.Context) []string { return []string{"atlas (project)"} }})
+	h.chat("111@s.whatsapp.net", "Omar", false, msg("a", "111@s.whatsapp.net", "111@s.whatsapp.net", "hello there", t0, false))
+	if _, err := h.s.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	p := h.ask.prompts[0]
+	for _, want := range []string{"Trusted about people: Priya Raman", "(unverified)", "Private matters", "Never store a password",
+		"Correct instead of adding", "WHO said", "Each line is one email.", "KNOWN SUBJECTS: atlas (project)", "EMAILS:"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("prompt lacks %q", want)
+		}
+	}
+}

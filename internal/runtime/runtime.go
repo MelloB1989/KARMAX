@@ -30,10 +30,6 @@ import (
 	githubconn "github.com/MelloB1989/karmax/internal/connectors/github"
 	googleconn "github.com/MelloB1989/karmax/internal/connectors/google"
 	googleworkspaceconn "github.com/MelloB1989/karmax/internal/connectors/googleworkspace"
-	linkedinconn "github.com/MelloB1989/karmax/internal/connectors/linkedin"
-	lyznconn "github.com/MelloB1989/karmax/internal/connectors/lyzn"
-	slackconn "github.com/MelloB1989/karmax/internal/connectors/slack"
-	xconn "github.com/MelloB1989/karmax/internal/connectors/x"
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/identity"
@@ -126,6 +122,8 @@ type KarmaxRuntime struct {
 
 	harness        *harness.Supervisor
 	harnessBreaker *harness.Breaker
+	// exclusive is harness.exclusive's state (exclusive.go); nil when off.
+	exclusive *exclusiveMode
 	// browserMCPCache holds the last --mcp-config probe, refreshed on the
 	// browser's own start/stop signal rather than once per turn. Nil exactly
 	// when harness is nil.
@@ -206,6 +204,9 @@ type KarmaxRuntime struct {
 	// does not report every scheduled loop as dark.
 	startedAt time.Time
 
+	// stopping is set once a shutdown has begun.
+	stopping atomic.Bool
+
 	// sourceTools are lent to the turn handling an event from that source
 	// (internal/sources): the Slack source's send-as-the-operator, for one.
 	sourceToolsMu sync.Mutex
@@ -213,6 +214,23 @@ type KarmaxRuntime struct {
 }
 
 func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
+	// Exclusive mode decides what every model session is built on, so it
+	// goes first: before any agent definition is read and any session made.
+	excl := newExclusiveMode(cfg, os.Getenv)
+	if excl != nil {
+		applyExclusiveRouting(cfg)
+		excl.install()
+	} else {
+		karmahelper.SetExclusive(nil)
+	}
+	{
+		line, fb := ExclusiveModeLine(cfg.Harness, os.Getenv)
+		if fb != "" {
+			log.Info(line, zap.String("fallback", fb))
+		} else {
+			log.Info(line)
+		}
+	}
 	dataDir := cfg.Karmax.DataDir
 	os.MkdirAll(dataDir, 0755)
 	os.MkdirAll(filepath.Join(dataDir, "memory"), 0755)
@@ -243,19 +261,6 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	for _, account := range splitCSV(os.Getenv("KARMAX_GITHUB_ACCOUNTS")) {
 		connHost.Register(githubconn.New(account))
 	}
-	// LYZN hears a promise and this machine keeps it. Paired with a
-	// six-character code rather than a key, because the product it talks to
-	// has no login for a laptop to hold — the code is redeemed once, for a
-	// token bound to this machine, and revoked from the phone that minted it.
-	connHost.Register(lyznconn.New())
-	// Slack is already wired as a COMMS CHANNEL — the thing that receives
-	// mentions and replies in threads. That is a different subsystem, which is
-	// why Slack never appeared on the Connectors page despite obviously being
-	// connected. Registering it here does not replace the channel; it makes the
-	// workspace visible where an operator looks for it, gives it a health check
-	// that catches a missing app-level token, and adds the few tools that are
-	// about the workspace rather than about a conversation.
-	connHost.Register(slackconn.New())
 	// Google is PER EMPLOYEE: the org registers one OAuth app and each person
 	// authorises their own account against it. The host resolves whose token to
 	// use from who is being acted for.
@@ -287,18 +292,6 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		}
 		return uc, nil
 	})
-	// The public accounts. These are the only integrations that can make
-	// something visible to strangers with nobody having read it, so both are
-	// handed the list of names a post may not contain — built from this
-	// operator's own contacts and memory, and consulted at the moment of
-	// posting rather than trusted to whatever wrote the draft.
-	forbidden := newForbiddenNames(s, log)
-	socialLimit := newSocialLimiter(s)
-	// Unconditional: their tools exist before either account is connected, so a
-	// dry run can show what KARMAX would say without an X or LinkedIn account
-	// existing yet. Publishing for real still needs real credentials.
-	connHost.RegisterUnconditional(xconn.New(forbidden.Guard, socialLimit))
-	connHost.RegisterUnconditional(linkedinconn.New(forbidden.Guard, socialLimit))
 	// Google through the gog CLI, as a connector so it obeys the connectors:
 	// allowlist and appears in `karmax login` like everything else.
 	// Unconditional for the same reason its Auth is AuthCLI: there is no
@@ -463,9 +456,6 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 			log.Warn("unknown comms channel type", zap.String("type", chCfg.Type))
 		}
 	}
-
-	// Now that the channel exists, the dry run has somewhere to send a draft.
-	socialLimit.Preview = socialPreview(commsMgr, waTarget, log)
 
 	// Operator identity: the operator's own chats (commands to KARMAX) vs
 	// monitored third-party chats (proactive proxy). Comma-separated
@@ -700,7 +690,6 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	toolReg.Register(&builtin.TaskStatusTool{Store: s})
 
 	memFactory := memory.NewFactory(filepath.Join(dataDir, "memory"), s, log)
-	forbidden.attach(memFactory)
 
 	// Long-term memory IS GitLoom when a key is configured. Without one KARMAX
 	// stays entirely local, which is the self-hosted default and what an
@@ -877,8 +866,8 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		// chatmemoryhost.go and internal/chatmemory.
 		home, _ := os.UserHomeDir()
 		chatMem := chatMemoryDeps{Store: s, Memory: memFactory.For(a0.ID, ns), Getenv: os.Getenv,
-			Home: filepath.Join(home, ".karmax"), Log: log, Covered: memorySynced,
-			Extract: newAPIExtract(a0.ExtractModel, os.Getenv).orElse(func(ctx context.Context, key, prompt string) (string, error) {
+			Home: filepath.Join(home, ".karmax"), Log: log, Covered: memorySynced, Self: a0.Name,
+			Extract: chatExtractor(excl, a0, cfg.Harness, func(ctx context.Context, key, prompt string) (string, error) {
 				return harnessRT.get().harnessExtract(ctx, key, prompt)
 			}, log)}
 		// The configured accounts, and the directory's answer, which includes
@@ -901,12 +890,10 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		googleSrc = startGoogleSources(s, b, toolReg, integrationReg, a0.ID, log)
 		// Google Chat → memory, through the same logins. While it runs, Chat
 		// events are acted on but not filed again (sources.MemorySync).
-		gchatMemory.start(chatMem, googleSrc.chatMemorySource(log), nil, gchatSentAs(s))
-
-		// AWS: every usable profile's CloudWatch alarms and spend, as events
-		// to the primary agent. KARMAX_SOURCE_AWS=off turns it off. See
-		// awssource.go and internal/sources/aws.
-		registerAWSSource(os.Getenv, home, s, b, a0.ID, toolReg, log)
+		gchatMemory.start(chatMem, googleSrc.chatMemorySource(log), memoryTune(chatMem, knownSubjects(gitloomClient(os.Getenv)), nil), gchatSentAs(s))
+		// Gmail, Calendar, GitHub and Meet → memory, and the daily organiser.
+		// See memoryloops.go.
+		startSourceMemory(chatMem, googleSrc)
 
 		// GitHub → events, and acting as the right login: every account gh
 		// is logged in to. Before the agents bind their tools. See
@@ -1152,6 +1139,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		}
 	}
 	rt := &KarmaxRuntime{
+		exclusive:    excl,
 		cfg:          cfg,
 		resources:    resMon,
 		log:          log,
@@ -1229,6 +1217,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	for _, a := range agentReg.List() {
 		a.SetLentTools(rt.lentToolsForEvent)
 		a.SetScreener(rt.screenEvent)
+		a.SetGuidance(rt.guidanceFor(a))
 		a.SetDecider(rt.decide)
 		rt.applyOperatingPolicy(a)
 		a.SetAccounts(accountsFrom(integrationReg))
@@ -1267,16 +1256,27 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// webhook.fired event, and stays off — saying what to run — until its
 	// credentials exist. See internal/sources.
 	rt.registerSlackSource(integrationReg)
-	rt.registerPostHogSource(integrationReg)
 
 	// The machines KARMAX may use, and the watch on its own disk.
 	rt.registerResources()
+
+	// Continuous deployment of this daemon, when KARMAX_DEPLOY_WATCH names a script.
+	rt.registerDeployWatch()
+
+	// Joining internal meetings from the calendar, when the gmeet integration is configured. See meetjoin.go.
+	rt.registerMeetAutoJoin()
 
 	return rt, nil
 }
 
 func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	rt.printBanner()
+	// workCtx is what turns run under. A shutdown signal ends ctx at once;
+	// workCtx ends only once the agents have drained (shutdownDrain), so a
+	// turn already running gets the chance to finish instead of being cut
+	// off by the signal itself.
+	workCtx, stopWork := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopWork()
 
 	// Started before anything can ask for a session, and it reaps the previous
 	// process's orphans on the way up.
@@ -1289,7 +1289,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	// runs on the harness, and one opened before this would find no path.
 	rt.wireClaudeCodeInference()
 	if rt.harness != nil {
-		rt.startHarnessReaper(ctx)
+		rt.startHarnessReaper(workCtx)
 		// Brains are wired AFTER agents start, further down. An agent's API
 		// session — the harness's fallback — does not exist until StartAll
 		// runs initModels, and capturing it here captures nil.
@@ -1302,7 +1302,6 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	// restart is worse — it teaches people the column means nothing.
 	rt.connectors.StartProbing(ctx)
 	rt.startRecipes(ctx)
-	rt.startAgentRouter(ctx)
 	rt.startCriticalAlertLoop(ctx)
 	rt.startAttentionSweep(ctx)
 	rt.startCallArchive(ctx)
@@ -1331,6 +1330,11 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	if rt.webhooks != nil {
 		if a, ok := rt.agents.Get(rt.voiceAgentID()); ok {
 			rt.mountVoice(rt.webhooks, a)
+			// Meetings that ended while the daemon was down or restarting
+			// still get their notes (meetrecover.go).
+			if brainURL(rt.cfg) != "" {
+				rt.startMeetNotesSweep(ctx, a)
+			}
 		}
 	}
 
@@ -1338,10 +1342,14 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 		rt.log.Info("agent has no triggers.run_on_start but a comms channel or webhook route delivers to it; starting it so messages are not dead-lettered",
 			zap.String("agent", id))
 	}
-	if err := rt.agents.StartAll(ctx); err != nil {
+	if err := rt.agents.StartAll(workCtx); err != nil {
 		rt.log.Error("agent start error", zap.Error(err))
 		rt.publishCritical("", "agent start error", map[string]any{"error": err.Error()})
 	}
+	// After the agents are up: before, an event routed to an agent that is
+	// not running yet fails its retries and is dead-lettered. Until now
+	// events wait in the durable log.
+	rt.startAgentRouter(ctx)
 
 	// Owned work is driven forward on its own clock, not by whoever happens to
 	// send the next message.
@@ -1354,6 +1362,8 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	if rt.harness != nil {
 		rt.wireHarnessBrains()
 	}
+	// Parked turns, outage alerts: exclusive mode's clock.
+	rt.startExclusiveWorkers(ctx)
 	// A request a turn cannot finish continues as a task (requests.go). Only
 	// with a harness to work tasks; without one, requests run as before.
 	if owner := rt.requestOwner(); owner != nil {
@@ -1454,6 +1464,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 		rt.api.SetRunLoop(rt.RunLoopByName)
 		rt.api.SetChatTurn(rt.chatTurn)
 		rt.api.SetLoopHealth(func() (any, error) { return rt.LoopHealthReport() })
+		rt.api.SetBusy(rt.busyReport)
 		// listLoopInfos (loopinfo.go) covers every tier, including disabled
 		// ones — this used to only walk rt.loopkitLoops, which misses the
 		// recipe and prompt tiers entirely and drops anything disabled.
@@ -1500,9 +1511,24 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	}()
 
 	<-ctx.Done()
+	rt.stopping.Store(true)
 	rt.log.Info("shutting down...")
 
+	// Drain: no new turns start, and the ones running get until the drain
+	// deadline to finish. Whatever is still running then is cut off and, its
+	// journal row still open, redelivered on the next start.
+	drain := shutdownDrain(os.Getenv)
+	if busy := rt.agents.DrainAll(time.Now().Add(drain)); busy > 0 {
+		rt.log.Warn("shutdown: turns still running after the drain; they resume on the next start",
+			zap.Int("turns", busy), zap.Duration("drain", drain))
+	} else {
+		rt.log.Info("shutdown: every running turn finished")
+	}
+	stopWork()
 	rt.agents.StopAll()
+	if rt.harness != nil {
+		rt.harness.Shutdown() // after the agents, so no turn is cut off by its session closing
+	}
 	rt.scheduler.Stop()
 	rt.comms.StopAll()
 	rt.mcpBridge.StopAll()
@@ -1512,10 +1538,19 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 		rt.api.Stop()
 	}
 	rt.closeWasmLoops(context.Background())
-	rt.store.Close()
-
 	wg.Wait()
+	rt.store.Close()
 	return nil
+}
+
+// shutdownDrain is how long a shutdown waits for running turns
+// (KARMAX_SHUTDOWN_DRAIN, default 40s). The service manager's stop timeout
+// must be longer (packaging/macos/install.sh sets launchd's ExitTimeOut to 90s).
+func shutdownDrain(getenv func(string) string) time.Duration {
+	if d, err := time.ParseDuration(strings.TrimSpace(getenv("KARMAX_SHUTDOWN_DRAIN"))); err == nil && d >= 0 {
+		return d
+	}
+	return 40 * time.Second
 }
 
 // startAgentRouter delivers routed events to agent inboxes. No agent means
@@ -1625,7 +1660,13 @@ func (rt *KarmaxRuntime) openTurn(evt bus.Event) bool {
 // startup cannot be running — this process has only just begun — so it is reaped
 // and handed back to its agent.
 func (rt *KarmaxRuntime) resumeInterruptedTurns() {
-	turns, err := rt.store.ReapStaleTurns(time.Now(), maxTurnAttempts)
+	// Only turns from before this process: one this process opened for an
+	// event that arrived while it was starting is running, not stale.
+	cutoff := rt.startedAt
+	if cutoff.IsZero() {
+		cutoff = time.Now()
+	}
+	turns, err := rt.store.ReapStaleTurns(cutoff, maxTurnAttempts)
 	if err != nil {
 		rt.log.Warn("could not reap interrupted turns", zap.Error(err))
 		return
@@ -1855,7 +1896,7 @@ func configToAgentDef(cfg config.AgentDefConfig) agent.AgentDef {
 		Name:                 cfg.Name,
 		Description:          cfg.Description,
 		Tags:                 cfg.Tags,
-		SystemPrompt:         cfg.SystemPrompt,
+		SystemPrompt:         withPromptFile(cfg.SystemPromptFile, cfg.SystemPrompt),
 		Model:                cfg.Model,
 		Provider:             cfg.Provider,
 		Temperature:          cfg.Temperature,

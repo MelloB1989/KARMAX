@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -38,6 +39,19 @@ type Event struct {
 	Meta      map[string]string `json:"meta,omitempty"`
 	// Seq is the log position, set on read. Zero on an event not yet appended.
 	Seq int64 `json:"seq,omitempty"`
+}
+
+// stableNS namespaces derived event ids, so they never collide with a random
+// one.
+var stableNS = uuid.MustParse("6f1d8a0e-4c2b-5e7a-9b3d-1a2b3c4d5e6f")
+
+// StableID is a deterministic, UUID-shaped event id for parts: the same parts
+// always name the same event. Publishing an event under an id already in the
+// log is a no-op, so a producer that may publish one thing twice (a poller
+// that crashed before marking it seen, a sender retrying a webhook) names it
+// with StableID and the second publish is absorbed.
+func StableID(parts ...string) string {
+	return uuid.NewSHA1(stableNS, []byte(strings.Join(parts, "\x00"))).String()
 }
 
 func NewEvent(kind EventKind, agentID string, payload map[string]any) Event {

@@ -56,6 +56,7 @@ type Server struct {
 	runLoop      func(name string) (bool, error)                                                                                          // injected: run a loopkit loop by name
 	listLoops    func() []LoopInfo                                                                                                        // injected: the daemon's ACTIVE loops
 	loopsChanged func()                                                                                                                   // injected: re-apply what can change without a restart
+	busy         func() map[string]any                                                                                                    // injected: what a restart now would interrupt (GET /api/busy)
 	loopHealth   func() (any, error)                                                                                                      // injected: per-loop run health
 	chatTurn     func(ctx context.Context, conversationID, message string, opts ChatTurnOptions, onEvent func(ChatEvent)) (string, error) // injected: run one watched harness turn
 	// registryCache holds the public loop registry's index for a few minutes
@@ -161,6 +162,11 @@ type LoopInfo struct {
 // SetRunLoop wires the manual loop-run callback (POST /api/loops/{name}/run).
 func (s *Server) SetRunLoop(fn func(name string) (bool, error)) { s.runLoop = fn }
 
+// SetBusy wires GET /api/busy: what a restart now would interrupt (running
+// turns, busy harness sessions, a meeting in progress). The deployer asks it
+// before restarting the daemon.
+func (s *Server) SetBusy(fn func() map[string]any) { s.busy = fn }
+
 // SetLoopHealth wires the per-loop health report (GET /api/loops/health).
 // Separate from the loop listing because health is about RUNS — what succeeded,
 // what is failing, and what has gone quiet — which the static listing cannot
@@ -202,6 +208,7 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 	// configuration, rewrites memory or erases a record.
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/ping", srv.handlePing)
+	mux.HandleFunc("/api/busy", srv.handleBusy)
 	// A goroutine dump for the machine's own operator. The alternative was
 	// SIGQUIT, which dumps and then kills the process — a diagnostic that
 	// destroys the state it is diagnosing. Loopback only: a stack trace is a
@@ -425,6 +432,21 @@ func (s *Server) BrowserToken() string { return s.browserToken }
 // of what a spawned harness needs to call back into it (see
 // internal/tools/builtin/claude_code.go's EngineAPIURL/EngineBrowserToken).
 func (s *Server) BaseURL() string { return fmt.Sprintf("http://localhost:%d", s.port) }
+
+// handleBusy answers GET /api/busy, loopback only and with counts alone, so
+// the deployer can wait for a safe moment without a token.
+func (s *Server) handleBusy(w http.ResponseWriter, r *http.Request) {
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+		http.Error(w, "loopback only", http.StatusForbidden)
+		return
+	}
+	out := map[string]any{"busy": false}
+	if s.busy != nil {
+		out = s.busy()
+	}
+	writeJSON(w, http.StatusOK, out)
+}
 
 func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
 	agentID := ""

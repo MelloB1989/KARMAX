@@ -40,3 +40,21 @@ func terminateGroup(cmd *exec.Cmd, done <-chan struct{}) error {
 	}()
 	return nil
 }
+
+// groupAlive reports whether any process of the group led by pgid is alive.
+func groupAlive(pgid int) bool {
+	return pgid > 0 && syscall.Kill(-pgid, 0) == nil
+}
+
+// killGroup ends the group led by pgid: SIGTERM, then SIGKILL after grace.
+func killGroup(pgid int, grace time.Duration) {
+	if pgid <= 0 {
+		return
+	}
+	_ = syscall.Kill(-pgid, syscall.SIGTERM)
+	deadline := time.Now().Add(grace)
+	for groupAlive(pgid) && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	_ = syscall.Kill(-pgid, syscall.SIGKILL)
+}

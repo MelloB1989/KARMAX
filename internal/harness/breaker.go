@@ -58,6 +58,9 @@ type Decision struct {
 	// Degrade asks for the cheapest model. The turn still happens.
 	Degrade bool
 	Reason  string
+	// ResetsAt, on a refusal, is the window's own reset when the account
+	// named one; zero otherwise.
+	ResetsAt time.Time
 }
 
 // Decide reports whether to run, and on which tier.
@@ -71,7 +74,7 @@ func (b *Breaker) Decide() Decision {
 		if b.windowRolled() || time.Since(b.hardAt) > 15*time.Minute {
 			b.clear()
 		} else {
-			return Decision{Allow: false, Reason: b.reason}
+			return Decision{Allow: false, Reason: b.reason, ResetsAt: b.clearsAtLocked()}
 		}
 	}
 	return Decision{Allow: true, Degrade: b.soft, Reason: b.reason}
@@ -117,6 +120,20 @@ func (b *Breaker) Status() (tripped bool, reason string, rl *RateLimit) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return !b.hardAt.IsZero() || b.soft, b.reason, b.last
+}
+
+// clearsAtLocked is when the account said its refusal clears: the worst
+// window's reset, zero when it named none (a login or binary problem, whose
+// end nobody can predict). Must be called with the lock held.
+func (b *Breaker) clearsAtLocked() time.Time {
+	if b.last != nil {
+		if _, worst := b.last.Worst(); worst.ResetsAt > 0 {
+			if r := time.Unix(worst.ResetsAt, 0); r.After(time.Now()) {
+				return r
+			}
+		}
+	}
+	return time.Time{}
 }
 
 // windowRolled reports whether the window the breaker named has since reset.

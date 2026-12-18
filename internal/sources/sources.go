@@ -10,6 +10,7 @@
 package sources
 
 import (
+	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
@@ -53,6 +54,23 @@ type Event struct {
 	// conversation once.
 	MemorySynced bool
 	Data         map[string]any
+	// ID is the bus event id. Empty mints a random one; Stable derives one
+	// from the item, so a republish after a crash between publishing and
+	// marking the item seen is absorbed by the bus log's dedup on id.
+	ID string
+}
+
+// StableID is a deterministic, UUID-shaped bus event id for parts.
+func StableID(parts ...string) string { return bus.StableID(parts...) }
+
+// Stable gives the event a deterministic bus id from its source, account and
+// key, plus any version that tells apart two legitimate events of one item.
+// The same item publishes under the same id, so at-least-once delivery from
+// a polling source does not become a duplicate on the bus.
+func (e Event) Stable(version ...string) Event {
+	parts := append([]string{e.Source, strings.ToLower(e.Account), e.Key}, version...)
+	e.ID = StableID(parts...)
+	return e
 }
 
 // BusEvent is the event as the agent router delivers it.
@@ -92,6 +110,9 @@ func (e Event) BusEvent(agentID string) bus.Event {
 		ev.Timestamp = e.At
 	}
 	ev.Meta = map[string]string{"source": e.Source, "account": e.Account}
+	if e.ID != "" {
+		ev.ID = e.ID
+	}
 	return ev
 }
 
@@ -141,7 +162,20 @@ type Seen struct {
 	Set   func(group, key, value string, ttl time.Duration) error
 }
 
-// First reports whether key is new, and marks it seen.
+// Has reports whether key was already marked seen.
+func (s Seen) Has(key string) (bool, error) {
+	_, ok, err := s.Get(s.Group, key)
+	return ok, err
+}
+
+// Mark marks key seen. A source marks an item only after publishing it, so a
+// crash or a failed publish in between leaves it to be read and told again.
+func (s Seen) Mark(key string) error {
+	return s.Set(s.Group, key, "1", s.TTL)
+}
+
+// First reports whether key is new, and marks it seen. It is for items that
+// are never published; one that is must be published before it is Marked.
 func (s Seen) First(key string) (bool, error) {
 	if _, ok, err := s.Get(s.Group, key); err != nil || ok {
 		return false, err

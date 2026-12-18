@@ -22,20 +22,38 @@ type Scheduler struct {
 	log   *zap.Logger
 	jobs  map[string]*jobEntry
 	mu    sync.RWMutex
+
+	// Catch-up state (see catchup.go). started gates catch-up so jobs loaded
+	// before Start are considered once, by Start, rather than twice.
+	started        bool
+	catchUpPending map[string]bool
+	catchUpSeq     int
+
+	// Seams for tests: the clock, and how a delayed catch-up is armed.
+	now       func() time.Time
+	afterFunc func(time.Duration, func())
+	jitter    func() time.Duration
 }
 
 type jobEntry struct {
 	job     ScheduledJob
 	entryID cron.EntryID
+	// createdAt is when the job was first registered (the store's created_at),
+	// the anchor for a job that has never run.
+	createdAt time.Time
 }
 
 func New(s *store.Store, b *bus.Log, log *zap.Logger) *Scheduler {
 	return &Scheduler{
-		cron:  cron.New(cron.WithSeconds()),
-		store: s,
-		bus:   b,
-		log:   log,
-		jobs:  make(map[string]*jobEntry),
+		cron:           cron.New(cron.WithSeconds()),
+		store:          s,
+		bus:            b,
+		log:            log,
+		jobs:           make(map[string]*jobEntry),
+		catchUpPending: make(map[string]bool),
+		now:            time.Now,
+		afterFunc:      func(d time.Duration, f func()) { time.AfterFunc(d, f) },
+		jitter:         defaultJitter,
 	}
 }
 
@@ -85,12 +103,43 @@ func (s *Scheduler) AddJob(j ScheduledJob) error {
 			if j.RunCount == 0 {
 				j.RunCount = existing.job.RunCount
 			}
+			if j.LastRun == nil {
+				j.LastRun = existing.job.LastRun
+			}
 		}
 	}
 
 	// Remove existing if replacing
+	createdAt := time.Time{}
 	if existing, ok := s.jobs[j.ID]; ok {
 		s.cron.Remove(existing.entryID)
+		createdAt = existing.createdAt
+		if j.LastRun == nil {
+			j.LastRun = existing.job.LastRun
+		}
+		if j.RunCount == 0 {
+			j.RunCount = existing.job.RunCount
+		}
+	}
+
+	// Re-registering a job must not erase its history. Every loop re-adds its
+	// job at boot with no LastRun, and SaveJob used to write that nil over the
+	// persisted last_run, so no restart ever knew when a loop had last fired.
+	if s.store != nil && (j.LastRun == nil || createdAt.IsZero()) {
+		if prev, err := s.store.GetJob(j.ID); err == nil && prev != nil {
+			if j.LastRun == nil {
+				j.LastRun = prev.LastRun
+			}
+			if j.RunCount == 0 {
+				j.RunCount = prev.RunCount
+			}
+			if createdAt.IsZero() {
+				createdAt = prev.CreatedAt
+			}
+		}
+	}
+	if createdAt.IsZero() {
+		createdAt = s.now()
 	}
 
 	j.Cron = withSeconds(j.Cron)
@@ -102,8 +151,12 @@ func (s *Scheduler) AddJob(j ScheduledJob) error {
 	}
 
 	s.jobs[j.ID] = &jobEntry{
-		job:     j,
-		entryID: entryID,
+		job:       j,
+		entryID:   entryID,
+		createdAt: createdAt,
+	}
+	if s.started {
+		s.considerCatchUpLocked(j.ID)
 	}
 
 	payloadJSON, _ := json.Marshal(j.Payload)
@@ -169,6 +222,16 @@ func (s *Scheduler) Start(ctx context.Context) error {
 	}
 
 	s.cron.Start()
+
+	// Runs missed while the daemon was down. Jobs added after this point (the
+	// loops register theirs after Start) are considered by AddJob.
+	s.mu.Lock()
+	s.started = true
+	for id := range s.jobs {
+		s.considerCatchUpLocked(id)
+	}
+	s.mu.Unlock()
+
 	s.log.Info("scheduler started", zap.Int("jobs", len(s.jobs)))
 
 	go func() {
@@ -227,11 +290,13 @@ func (s *Scheduler) fireJob(id string) {
 	}
 
 	j := entry.job
-	now := time.Now()
+	now := s.now()
 
 	s.log.Info("firing scheduled job", zap.String("job", j.Name), zap.String("agent", j.AgentID))
 
-	if err := s.bus.Publish(bus.NewEvent(bus.EventScheduledJob, j.AgentID, map[string]any{
+	if s.bus == nil {
+		s.log.Warn("scheduled job has no bus to fire on", zap.String("job", j.Name))
+	} else if err := s.bus.Publish(bus.NewEvent(bus.EventScheduledJob, j.AgentID, map[string]any{
 		"job_id":   j.ID,
 		"job_name": j.Name,
 		"agent_id": j.AgentID,
@@ -253,7 +318,12 @@ func (s *Scheduler) fireJob(id string) {
 		nextRun = &next
 	}
 
-	s.store.UpdateJobRun(id, now, nextRun)
+	if s.store != nil {
+		if err := s.store.UpdateJobRun(id, now, nextRun); err != nil {
+			s.log.Warn("could not persist a job's last run; a restart may re-run it",
+				zap.String("job", j.Name), zap.Error(err))
+		}
+	}
 }
 
 // sameJobName compares job names the way a model re-writes them: case and the
