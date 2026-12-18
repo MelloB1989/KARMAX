@@ -162,7 +162,10 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 
 	prompt := composeHarnessPrompt(dyn, userMessage, lent, withhold)
 
-	turn, err := h.send.Send(ctx, h.sessionKey, h.kind, prompt)
+	// The conversation's own session, when the turn is for one.
+	key := ConversationSessionKey(h.sessionKey, ConversationKeyFrom(ctx))
+	ctx = context.WithValue(ctx, harnessUserMessageCtx{}, userMessage)
+	turn, err := h.send.Send(ctx, key, h.kind, prompt)
 	if h.gate != nil {
 		return h.exclusiveTurn(ctx, turn, err, userMessage, lent, withhold)
 	}

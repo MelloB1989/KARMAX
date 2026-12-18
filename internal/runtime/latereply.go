@@ -40,10 +40,10 @@ const backgroundSendWindow = 5 * time.Minute
 // reportBackgroundTurn hands a turn no caller claimed to the agent whose
 // session ran it, to report to the operator per policy.
 func (rt *KarmaxRuntime) reportBackgroundTurn(key string, t harness.Turn) {
-	id, ok := strings.CutPrefix(key, "agent:")
-	if !ok || rt.agents == nil {
+	if !strings.HasPrefix(key, "agent:") || rt.agents == nil {
 		return
 	}
+	id := agentOfSession(key)
 	a, found := rt.agents.Get(id)
 	if !found || a == nil {
 		return

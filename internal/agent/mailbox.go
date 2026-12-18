@@ -133,6 +133,11 @@ func (m *mailboxes) active() int {
 // messages in different chats must not wait for each other, and a scheduled job
 // has no ordering relationship with either.
 func conversationKey(e bus.Event) string {
+	// A message's conversation, as its emitter declared it: the same lane
+	// whichever channel it came on, and the one its session is keyed by.
+	if k := ConversationKeyOf(e); k != "" {
+		return k
+	}
 	switch e.Kind {
 	case bus.EventCommsMessage, bus.EventCommsSent:
 		if id, _ := e.Payload["channel_id"].(string); id != "" {

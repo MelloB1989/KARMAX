@@ -128,6 +128,41 @@ type HarnessConfig struct {
 	AlertAfter string `yaml:"alert_after"`
 	// AlertSignature starts every alert, e.g. "Assistant (AI)". Default "KARMAX".
 	AlertSignature string `yaml:"alert_signature"`
+	// Conversations gives each conversation (a chat, a mail thread, an
+	// issue) its own agent session. See docs/CONVERSATIONS.md.
+	Conversations HarnessConversations `yaml:"conversations"`
+}
+
+// HarnessConversations is how an agent's conversations get sessions of
+// their own: one per conversation, resumed by its next message after being
+// closed, at most MaxLive running at once.
+type HarnessConversations struct {
+	// Enabled, unset, is on. Off, every turn shares the agent's one session.
+	Enabled *bool `yaml:"enabled"`
+	// MaxLive caps conversation sessions running at once and conversation
+	// turns in flight at once (default 4); the least recently used idle one
+	// is closed to make room, and stays resumable.
+	MaxLive int `yaml:"max_live"`
+	// Idle closes a conversation's session after this long without a turn
+	// (a duration such as "30m"). Empty uses the agent kind's idle window.
+	Idle string `yaml:"idle"`
+}
+
+// On reports whether conversations get sessions of their own.
+func (c HarnessConversations) On() bool { return c.Enabled == nil || *c.Enabled }
+
+// Live is MaxLive, defaulting to 4.
+func (c HarnessConversations) Live() int {
+	if c.MaxLive <= 0 {
+		return 4
+	}
+	return c.MaxLive
+}
+
+// IdleWindow is Idle parsed; zero means the agent kind's own window.
+func (c HarnessConversations) IdleWindow() time.Duration {
+	d, _ := parseOptionalDuration(c.Idle)
+	return d
 }
 
 // APIFallbackKeyEnv names the only variable the exclusive-mode API fallback
