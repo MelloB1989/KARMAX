@@ -2,6 +2,7 @@ package github
 
 import (
 	"encoding/json"
+	"github.com/MelloB1989/karmax/internal/bus"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +59,9 @@ func TestAReviewRequestIsAnUrgentEventOnTheAccountItCameTo(t *testing.T) {
 		if !strings.Contains(e.Summary, want) {
 			t.Errorf("summary lacks %q:\n%s", want, e.Summary)
 		}
+	}
+	if c, ok := bus.ConversationOf(e.BusEvent("a")); !ok || c.Key() != "conv:github:contoso/app#12" {
+		t.Errorf("conversation %+v, want the pull request", c)
 	}
 	for k, want := range map[string]any{"repo": "contoso/app", "owner": "contoso", "number": 12,
 		"subject_type": "PullRequest", "state": "open", "author": "alice", "reason": "review_requested",

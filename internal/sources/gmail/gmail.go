@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/sources"
 )
 
@@ -651,6 +652,16 @@ func addressed(own map[string]bool, lists ...[]string) bool {
 	return false
 }
 
+// Conversation is the conversation an email belongs to: its thread, on the
+// account that received it. A message without a thread id is its own.
+func Conversation(account, threadID, messageID, from string) bus.Conversation {
+	id := threadID
+	if id == "" {
+		id = messageID
+	}
+	return bus.Conversation{Channel: Name, ID: strings.ToLower(account) + "/" + id, Person: from}
+}
+
 // URL opens a thread in Gmail as the account.
 func URL(account, threadID string) string {
 	return "https://mail.google.com/mail/?authuser=" + url.QueryEscape(strings.ToLower(account)) + "#all/" + threadID
@@ -678,6 +689,7 @@ func (w *Watcher) event(account string, own map[string]bool, m Message, inThread
 	e := sources.Event{Source: Name, Account: strings.ToLower(account), Type: "message", Key: m.ID,
 		Title: fmt.Sprintf("Email from %s: %s", who, subject), Summary: strings.TrimSpace(html.UnescapeString(m.Snippet)),
 		URL: URL(account, m.ThreadID), At: m.At}
+	e.Conversation = Conversation(account, m.ThreadID, m.ID, addr)
 	if inThread {
 		e.Type = "reply"
 		e.Title = fmt.Sprintf("%s replied: %s", who, subject)

@@ -30,6 +30,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/sources"
 )
 
@@ -621,6 +622,7 @@ func batch(c *conv, evs []sources.Event) sources.Event {
 	}
 	data["messages"], data["count"] = msgs, len(evs)
 	data["thread_ts"] = "" // an answer to the conversation goes in the channel
+	last.Conversation = Conversation(fmt.Sprint(last.Data["workspace"]), c.id, "", last.Conversation.Person)
 
 	e := last
 	e.Data, e.URL = data, first.URL
@@ -724,6 +726,8 @@ func (s *Source) event(ctx context.Context, t *team, c *conv, m message) (source
 		URL:     permalink(t.base, c.id, m.TS, m.ThreadTS),
 		At:      tsTime(m.TS),
 		Urgent:  urgent,
+		// A DM is one conversation; in a channel, each thread is its own.
+		Conversation: Conversation(t.account, c.id, threadOf(c.kind, reply), m.User),
 		Data: map[string]any{
 			"workspace":    t.account,
 			"team":         t.name,
@@ -742,6 +746,24 @@ func (s *Source) event(ctx context.Context, t *team, c *conv, m message) (source
 			"reply_with":   "slack.send_as_operator with this workspace, channel and thread_ts",
 		},
 	}, true
+}
+
+// Conversation is the conversation a Slack message belongs to: the DM or
+// channel on its workspace, and within a channel the thread when there is one.
+func Conversation(workspace, channel, threadTS, person string) bus.Conversation {
+	id := strings.ToLower(workspace) + "/" + channel
+	if threadTS != "" {
+		id += "/" + threadTS
+	}
+	return bus.Conversation{Channel: Name, ID: id, Person: person}
+}
+
+// threadOf is the thread a message's conversation is keyed by: none in a DM.
+func threadOf(kind, threadTS string) string {
+	if kind == "dm" || kind == "group_dm" {
+		return ""
+	}
+	return threadTS
 }
 
 // searchMentions finds the operator's mentions that history cannot see:
