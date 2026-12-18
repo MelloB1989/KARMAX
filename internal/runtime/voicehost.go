@@ -19,6 +19,7 @@ import (
 
 	"github.com/MelloB1989/karma/models"
 	"github.com/MelloB1989/karmax/internal/agent"
+	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/memory"
@@ -1251,6 +1252,9 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 			// The orchestrator's own turn, with its own tools — the difference
 			// between the brain that talks and the agent that does.
 			delegate: func(ctx context.Context, request string) (string, error) {
+				// A call (a phone call or a meeting) is a conversation: what it
+				// hands the orchestrator runs in that call's own session.
+				ctx = agent.WithConversationKey(ctx, bus.Conversation{Channel: "call", ID: call.CallID}.Key())
 				out, _, err := a.ChatDetailed(ctx, request, nil)
 				return out, err
 			},
