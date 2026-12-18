@@ -304,15 +304,22 @@ func (t *Tracker) Tick(ctx context.Context, account string, publish func(sources
 
 	res := Result{First: first, Listed: len(page.Events), Known: len(st.Events)}
 	for _, e := range out {
-		isNew, err := t.seen.First(e.Key)
+		told, err := t.seen.Has(e.Key)
 		if err != nil {
 			return res, fmt.Errorf("gcal %s: seen: %w", account, err)
 		}
-		if !isNew {
+		if told {
 			continue
 		}
-		if err := publish(e); err != nil {
+		// Published, then marked, and the state saved only after all of it:
+		// a failed publish leaves the item unseen and the cursor where it
+		// was, so it is told next tick; a crash in between republishes under
+		// the same id, which the bus absorbs.
+		if err := publish(e.Stable()); err != nil {
 			return res, fmt.Errorf("gcal %s: publish: %w", account, err)
+		}
+		if err := t.seen.Mark(e.Key); err != nil {
+			return res, fmt.Errorf("gcal %s: seen: %w", account, err)
 		}
 		res.Published++
 	}

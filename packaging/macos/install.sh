@@ -57,6 +57,9 @@ cat > "$PLIST" <<EOF
 	<key>RunAtLoad</key><true/>
 	<key>KeepAlive</key><true/>
 	<key>ThrottleInterval</key><integer>2</integer>
+	<!-- A stop drains running turns first (KARMAX_SHUTDOWN_DRAIN, 40s by default):
+	     give it longer than launchd's 20s before SIGKILL. -->
+	<key>ExitTimeOut</key><integer>90</integer>
 	<key>ProcessType</key><string>Background</string>
 	<key>StandardOutPath</key><string>$DATA_DIR/logs/karmax.out.log</string>
 	<key>StandardErrorPath</key><string>$DATA_DIR/logs/karmax.err.log</string>

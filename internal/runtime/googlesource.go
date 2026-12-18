@@ -534,9 +534,13 @@ func (g *googleSources) outcome(account, source string, err error) {
 		Urgent:  true,
 		At:      now,
 	}
-	if first, serr := g.seen.First(e.Key); serr == nil && first {
-		if perr := g.emit(e); perr != nil {
+	// Published, then marked: a failed publish is tried again next tick, and
+	// a crash in between republishes under the same id, which the bus absorbs.
+	if told, serr := g.seen.Has(e.Key); serr == nil && !told {
+		if perr := g.emit(e.Stable()); perr != nil {
 			g.log.Warn("could not publish a signed-out account", zap.Error(perr))
+		} else if merr := g.seen.Mark(e.Key); merr != nil {
+			g.log.Warn("could not mark a signed-out account told", zap.Error(merr))
 		}
 	}
 }

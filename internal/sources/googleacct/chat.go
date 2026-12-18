@@ -362,6 +362,12 @@ func (c *Client) Send(ctx context.Context, account, space, thread, text string) 
 	}
 	var out Sent
 	err := c.with(ctx, account, "chat", func(l Login) error {
+		// Replies in a direct message go to the main conversation, never a
+		// thread: a one-to-one chat reads best flat, and the model
+		// keeps passing the event's thread anyway, so it is enforced here.
+		if thread != "" && c.isDM(ctx, l, account, space) {
+			thread = ""
+		}
 		if l.Path == Gws {
 			m, err := c.gwsSend(ctx, l, space, thread, text)
 			out = sentOf(m, space)
@@ -421,4 +427,33 @@ func (c *Client) SendDirect(ctx context.Context, account, to, text string) (Sent
 		return err
 	})
 	return out, err
+}
+
+// isDM reports whether a space is a direct message, asking Chat once per
+// space and remembering the answer. When the lookup fails it says false, so a
+// send still goes out as asked.
+func (c *Client) isDM(ctx context.Context, l Login, account, space string) bool {
+	key := strings.ToLower(account) + "|" + space
+	if v, ok := c.spaceTypes.Load(key); ok {
+		return v.(string) == "DIRECT_MESSAGE"
+	}
+	var sp struct {
+		SpaceType string `json:"spaceType"`
+		Type      string `json:"type"`
+	}
+	var err error
+	if l.Path == Gws {
+		err = c.gws(ctx, l, "chat spaces get", &sp, "chat", "spaces", "get", "--params", jsonArg(map[string]any{"name": space}))
+	} else {
+		err = c.gog(ctx, l, "chat spaces get", &sp, "chat", "spaces", "get", space)
+	}
+	if err != nil {
+		return false
+	}
+	t := sp.SpaceType
+	if t == "" && sp.Type == "DM" {
+		t = "DIRECT_MESSAGE"
+	}
+	c.spaceTypes.Store(key, t)
+	return t == "DIRECT_MESSAGE"
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/google/uuid"
 )
 
@@ -100,10 +101,19 @@ func (t *ClaudeCodeTool) journalDelegation(jobID string, input map[string]any, p
 func (t *ClaudeCodeTool) runDelegation(jobID string, input map[string]any, prompt string) {
 	// Not the caller's context: it dies with the turn, which is the whole
 	// point of running this after the turn is over.
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), delegationBudget)
 	defer cancel()
-	res, err := t.run(ctx, input, prompt)
+	d := t.durableRunFor(jobID)
+	res, err := t.run(withDurableRun(ctx, d), input, prompt)
+	t.announceDelegation(jobID, prompt, res, err, d)
+}
 
+// delegationBudget bounds one delegation's run, an adopted one's included.
+const delegationBudget = 20 * time.Minute
+
+// announceDelegation announces a delegation's end and closes its row; its
+// run files go once it is announced.
+func (t *ClaudeCodeTool) announceDelegation(jobID, prompt string, res tools.ToolResult, err error, d *durableRun) {
 	task := prompt
 	payload := map[string]any{"job_id": jobID, "tool": "claude_code.call"}
 	if t.Store != nil {
@@ -140,12 +150,14 @@ func (t *ClaudeCodeTool) runDelegation(jobID string, input map[string]any, promp
 	evt := bus.NewEvent(bus.EventDelegationDone, t.AgentID, payload)
 	evt.ID = DelegationEventID(jobID)
 	if err := t.Publish(evt); err != nil {
-		// The work happened; only the announcement failed. The row stays open,
-		// so the next start announces it rather than nobody ever hearing.
+		// The work happened; only the announcement failed. The row stays open
+		// and the run's files stay, so the next start announces it from them
+		// rather than running it again.
 		fmt.Fprintf(os.Stderr, "karmax: background delegation %s finished but could not be announced: %v\n", jobID, err)
 		return
 	}
 	t.closeDelegation(jobID, status, output)
+	d.clean()
 }
 
 // closeDelegation records a delegation's end, once it has been announced.
@@ -191,25 +203,67 @@ func ResumeDelegations(base ClaudeCodeTool) int {
 			t.closeDelegation(jobID, "completed", row.Reported)
 			continue
 		}
-		var input map[string]any
-		if err := json.Unmarshal([]byte(row.Progress), &input); err != nil || input == nil {
-			input = map[string]any{"prompt": row.Goal}
+		// Its process may have outlived the daemon (durablerun.go).
+		if d := t.durableRunFor(jobID); d != nil {
+			switch state, pid := d.state(); state {
+			case durableFinished:
+				res, err := d.result(row.SessionKey)
+				go t.announceDelegation(jobID, row.Goal, res, err, d)
+				n++
+				continue
+			case durableRunning:
+				go t.adoptDelegation(jobID, row, d, pid)
+				n++
+				continue
+			}
 		}
-		prompt := row.Goal
-		if sid := row.SessionKey; looksLikeUUID(sid) && sessionCreated(sid) {
-			// Its transcript exists: the same session goes on, told why.
-			delete(input, freshSessionKey)
-			input["session_id"] = sid
-			prompt = interruptedPrompt(row.Goal)
-		} else if looksLikeUUID(sid) {
-			// It died before writing anything: the same work, under the same id.
-			delete(input, "session_id")
-			input[freshSessionKey] = sid
+		if !t.resumeDelegation(jobID, row) {
+			continue
 		}
-		go t.runDelegation(jobID, input, prompt)
 		n++
 	}
 	return n
+}
+
+// adoptPoll is how often an adopted delegation's process is looked at.
+var adoptPoll = 2 * time.Second
+
+// adoptDelegation waits for a delegation whose process outlived the daemon,
+// then announces it — or resumes it, if it died without recording its end.
+func (t ClaudeCodeTool) adoptDelegation(jobID string, row store.Task, d *durableRun, pid int) {
+	deadline := time.Time{}
+	if at := d.startedAt(); !at.IsZero() {
+		deadline = at.Add(delegationBudget)
+	}
+	d.wait(pid, deadline, adoptPoll)
+	if state, _ := d.state(); state == durableFinished {
+		res, err := d.result(row.SessionKey)
+		t.announceDelegation(jobID, row.Goal, res, err, d)
+		return
+	}
+	t.resumeDelegation(jobID, row)
+}
+
+// resumeDelegation runs a delegation the daemon died during again, in its
+// own session when its transcript exists.
+func (t ClaudeCodeTool) resumeDelegation(jobID string, row store.Task) bool {
+	var input map[string]any
+	if err := json.Unmarshal([]byte(row.Progress), &input); err != nil || input == nil {
+		input = map[string]any{"prompt": row.Goal}
+	}
+	prompt := row.Goal
+	if sid := row.SessionKey; looksLikeUUID(sid) && sessionCreated(sid) {
+		// Its transcript exists: the same session goes on, told why.
+		delete(input, freshSessionKey)
+		input["session_id"] = sid
+		prompt = interruptedPrompt(row.Goal)
+	} else if looksLikeUUID(sid) {
+		// It died before writing anything: the same work, under the same id.
+		delete(input, "session_id")
+		input[freshSessionKey] = sid
+	}
+	go t.runDelegation(jobID, input, prompt)
+	return true
 }
 
 func firstLine(s string) string {

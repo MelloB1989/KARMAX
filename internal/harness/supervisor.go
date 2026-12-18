@@ -222,7 +222,11 @@ func New(cfg Config, st Store, br *Breaker, log Logger, audit func(string, ToolC
 
 // ErrBreakerOpen is returned when quota policy forbids a harness call, so the
 // caller can fall back rather than fail.
-type ErrBreakerOpen struct{ Reason string }
+type ErrBreakerOpen struct {
+	Reason string
+	// ResetsAt is when the refusal is expected to clear; zero when unknown.
+	ResetsAt time.Time
+}
 
 func (e ErrBreakerOpen) Error() string { return "harness unavailable: " + e.Reason }
 
@@ -302,7 +306,7 @@ func (s *Supervisor) Send(ctx context.Context, key, kind, text string) (Turn, er
 func (s *Supervisor) SendWith(ctx context.Context, key, kind, text string, opt Options) (Turn, error) {
 	decision := s.breaker.Decide()
 	if !decision.Allow {
-		return Turn{}, ErrBreakerOpen{Reason: decision.Reason}
+		return Turn{}, ErrBreakerOpen{Reason: decision.Reason, ResetsAt: decision.ResetsAt}
 	}
 	pol := s.policy(kind)
 

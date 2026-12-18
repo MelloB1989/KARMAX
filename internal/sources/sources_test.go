@@ -118,3 +118,49 @@ func TestCriticalAndExpiresSurviveTheBus(t *testing.T) {
 		t.Errorf("read back critical=%v urgent=%v expires=%v", got.Critical, got.Urgent, got.Expires)
 	}
 }
+
+// A source event's bus id is derived from the item, so the same item
+// republished is one event on the bus, and a new version is another.
+func TestAStableEventKeepsItsBusIDAcrossPublishes(t *testing.T) {
+	e := Event{Source: "gmail", Account: "Priya@Example.com", Key: "m1", Title: "hi"}
+	a, b := e.Stable().BusEvent("nexus"), e.Stable().BusEvent("nexus")
+	if a.ID == "" || a.ID != b.ID {
+		t.Fatalf("ids %q and %q, want one stable id", a.ID, b.ID)
+	}
+	lower := e
+	lower.Account = "priya@example.com"
+	if lower.Stable().ID != a.ID {
+		t.Error("the account's case must not change the id")
+	}
+	if e.Stable("v2").ID == a.ID {
+		t.Error("a version must change the id")
+	}
+	other := e
+	other.Key = "m2"
+	if other.Stable().ID == a.ID {
+		t.Error("two items share an id")
+	}
+	if r1, r2 := e.BusEvent(""), e.BusEvent(""); r1.ID == r2.ID {
+		t.Error("an event that is not made stable must keep a random id")
+	}
+}
+
+// Has and Mark split First, so a source can publish between them.
+func TestSeenHasAndMark(t *testing.T) {
+	kv := map[string]string{}
+	s := Seen{Group: "g",
+		Get: func(g, k string) (string, bool, error) { v, ok := kv[g+"/"+k]; return v, ok, nil },
+		Set: func(g, k, v string, _ time.Duration) error { kv[g+"/"+k] = v; return nil }}
+	if ok, err := s.Has("k"); err != nil || ok {
+		t.Fatalf("Has before Mark = %v, %v", ok, err)
+	}
+	if err := s.Mark("k"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := s.Has("k"); !ok {
+		t.Fatal("Has after Mark = false")
+	}
+	if first, _ := s.First("k"); first {
+		t.Fatal("First after Mark says new")
+	}
+}

@@ -235,6 +235,11 @@ type voiceBrain struct {
 	log      *zap.Logger
 	// ended is told once the conversation is over.
 	ended func()
+	// meeting is the Google Meet meeting this call is, nil on a phone call (meethost.go).
+	meeting *meetingInfo
+	// postChat posts in the meeting chat; worstTurn bounds one turn's cost for the meeting cap.
+	postChat  func(ctx context.Context, text string) error
+	worstTurn float64
 }
 
 // maxDelegations bounds work handed off from one call. A caller who asks for
@@ -255,12 +260,19 @@ func (b *voiceBrain) End() {
 		if b.ended != nil {
 			b.ended()
 		}
+		if b.meeting != nil && b.meeting.summarize != nil {
+			go b.meeting.summarize()
+		}
 	})
 }
 
 // addSpend is the session's usage hook.
 func (b *voiceBrain) addSpend(u karmahelper.Usage) {
 	usd := b.ledger.record(u)
+	if b.meeting != nil {
+		// A meeting's cap counts every model it paid for, whatever key paid.
+		usd = priceUsage(u)
+	}
 	b.spendMu.Lock()
 	b.spent += usd
 	b.spendMu.Unlock()
@@ -323,7 +335,7 @@ func (b *voiceBrain) Greeting(ctx context.Context, peer string) string {
 		b.notices <- voice.Reply{Text: voiceBudgetLine, Hangup: true}
 		return ""
 	}
-	if b.callBrief != "" {
+	if b.callBrief != "" && b.meeting == nil {
 		if opening, streamed := b.openFromBrief(ctx); streamed || opening != "" {
 			return opening
 		}
@@ -356,8 +368,11 @@ func (b *voiceBrain) Greeting(ctx context.Context, peer string) string {
 	if b.lookup != nil {
 		go b.lookup.search(peer, 1)
 	}
-	if prime := b.session.PrimeTurn("A phone call has just connected, and you have already said to the caller: \"" +
-		greeting + "\". Nothing has been said back yet. Reply to this message with only: ok"); prime != nil {
+	primer := "A phone call has just connected, and you have already said to the caller: \""
+	if b.meeting != nil {
+		primer = "You have just joined the meeting, and you have already said to everyone: \""
+	}
+	if prime := b.session.PrimeTurn(primer + greeting + "\". Nothing has been said back yet. Reply to this message with only: ok"); prime != nil {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
@@ -370,6 +385,9 @@ func (b *voiceBrain) Greeting(ctx context.Context, peer string) string {
 }
 
 func (b *voiceBrain) Answer(ctx context.Context, u voice.Utterance) (voice.Reply, error) {
+	if b.meeting != nil && (b.overCallCap() || b.ledger.blocked()) {
+		return b.meetingCapReply(), nil
+	}
 	if b.ledger.blocked() {
 		return voice.Reply{Text: voiceBudgetLine, Hangup: true}, nil
 	}
@@ -451,6 +469,12 @@ func (b *voiceBrain) turnContext(hits []string) string {
 		ctx += "\n## Handed to KARMAX from this call and finished; the caller was told\n- " + strings.Join(finished, "\n- ") + "\n"
 	}
 	b.runningMu.Unlock()
+	if so := b.meetingSoFar(); so != "" {
+		ctx += "\n## The meeting so far (live transcript; you are \"" + b.voiceName + " (AI)\")\n" + so + "\n"
+	}
+	if b.oneOnOne() {
+		ctx += "\nOnly you and one other person are in this meeting now: what they say is said to you.\n"
+	}
 	return ctx
 }
 
@@ -620,6 +644,9 @@ func calledQuestions(name string) loopkit.Questions {
 
 func (b *voiceBrain) Screen(ctx context.Context, h voice.Heard) voice.Verdict {
 	b.lookAhead(h.Text)
+	if b.meeting != nil {
+		return b.screenMeeting(ctx, h)
+	}
 	if h.Speaking && b.Steady() {
 		return b.screenCalled(ctx, h)
 	}
@@ -984,6 +1011,9 @@ func (t *voiceDelegateTool) Execute(ctx context.Context, input map[string]any) (
 // do that if it is told who is asking, so nobody but the operator is ever
 // called the operator here.
 func (b *voiceBrain) handoff(request string) string {
+	if b.meeting != nil {
+		return b.meetingHandoff(request)
+	}
 	who := strings.TrimSpace(b.peerName)
 	if who == "" {
 		// Known from the number alone, and said so: the orchestrator decides what that is worth.
@@ -1039,6 +1069,17 @@ func (b *voiceBrain) runDelegation(request, label string) {
 		b.log.Warn("voice: a handed-off task failed", zap.String("request", request), zap.Error(err))
 		text = "The task I handed off did not go through: " + speakableFor(err.Error(), b.tags)
 	default:
+		if b.meeting != nil && b.postChat != nil {
+			spoken, links := splitLinks(out)
+			if len(links) > 0 {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				if perr := b.postChat(ctx, strings.Join(links, "\n")); perr != nil {
+					b.log.Warn("meet: could not post a link in the meeting chat", zap.Error(perr))
+				}
+				cancel()
+			}
+			out = spoken
+		}
 		text = speakableFor(out, b.tags)
 	}
 	if strings.TrimSpace(text) == "" {
@@ -1218,6 +1259,11 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 		lookup := &voiceMemoryLookup{store: rt.store, mem: mem, namespace: m.namespace}
 		chID, target := rt.operatorDM()
 		ref := &harnessRef{rt: rt}
+		meetP, inMeeting := meetingProvider(rt.cfg, call)
+		if inMeeting {
+			operator = false
+			brain.operator = false
+		}
 		// Every caller gets every tool, by the operator's choice.
 		voiceTools := append([]tools.Tool{
 			&voiceHangupTool{brain: brain},
@@ -1230,6 +1276,22 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 		// The exception to every caller getting every tool: a message to one of the operator's
 		// sessions is work in their name, so only their own call can send one or read a screen.
 		sessionsNote := ""
+		prompt := callPrompt(call.Tags, voiceName, operatorOnly(operator, rt.voiceManner().Persona))
+		if inMeeting {
+			// A meeting reports through the orchestrator and the meeting chat, not the operator's WhatsApp.
+			voiceTools = append([]tools.Tool{&voiceHangupTool{brain: brain}, lookup, &voiceDelegateTool{brain: brain},
+				&meetChatTool{brain: brain, post: func(ctx context.Context, text string) error {
+					if brain.postChat == nil {
+						return fmt.Errorf("no meeting chat")
+					}
+					return brain.postChat(ctx, text)
+				}}}, a.NamedTools("memory.ingest")...)
+			who := meetIdentity(rt.cfg)
+			if voiceName != "" {
+				who.name = voiceName
+			}
+			prompt = meetingCallPrompt(who)
+		}
 		if operator {
 			if st := voiceSessionTools(brain, rt.desk(), strings.TrimSpace(os.Getenv("FLEET_NAME"))); len(st) > 0 {
 				voiceTools = append(voiceTools, st...)
@@ -1240,7 +1302,7 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 			Kind:         "voice",
 			Provider:     m.provider,
 			Model:        m.model,
-			SystemPrompt: callPrompt(call.Tags, voiceName, operatorOnly(operator, rt.voiceManner().Persona)) + sessionsNote,
+			SystemPrompt: prompt + sessionsNote,
 			// Room for a tool call carrying a whole request. Sixty-four was a
 			// latency control, and it truncated orchestrator.send's arguments
 			// mid-JSON — the model saw a broken call, said "let me try that
@@ -1327,6 +1389,21 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 		}
 		brain.lookup = lookup
 		brain.find = func(text string) []string { return lookup.linesFor(text, 5) }
+		brain.worstTurn = worstTurnUSD(chain)
+		if inMeeting {
+			if voiceName == "" {
+				voiceName = meetIdentity(rt.cfg).name
+				brain.voiceName = voiceName
+				brain.names = append(brain.names, voiceName)
+			}
+			rt.setUpMeeting(brain, a, call, meetP, voiceName)
+			brief = "Meeting: " + call.PeerName + " (Google Meet " + call.Peer + "). Everyone in it is " + notOperatorNote(call) + ".\n" +
+				strings.Replace(brief, "Caller: "+call.Peer+" ("+notOperatorNote(call)+")\n", "", 1)
+			if call.Brief != "" {
+				brief = "About the meeting: " + call.Brief + "\n" + brief
+			}
+			session.SetContext(brief)
+		}
 		brain.brief = brief
 		return brain
 	}

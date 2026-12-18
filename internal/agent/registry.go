@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/memory"
@@ -72,6 +74,39 @@ func (r *Registry) StartAll(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// DrainAll drains every agent at once (Agent.Drain) until deadline and
+// reports how many turns were still running.
+func (r *Registry) DrainAll(deadline time.Time) int {
+	r.mu.RLock()
+	agents := make([]*Agent, 0, len(r.agents))
+	for _, a := range r.agents {
+		agents = append(agents, a)
+	}
+	r.mu.RUnlock()
+	var wg sync.WaitGroup
+	var busy atomic.Int32
+	for _, a := range agents {
+		wg.Add(1)
+		go func(a *Agent) {
+			defer wg.Done()
+			busy.Add(int32(a.Drain(deadline)))
+		}(a)
+	}
+	wg.Wait()
+	return int(busy.Load())
+}
+
+// Inflight is how many turns all agents are handling now.
+func (r *Registry) Inflight() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	n := 0
+	for _, a := range r.agents {
+		n += a.Inflight()
+	}
+	return n
 }
 
 func (r *Registry) StopAll() error {

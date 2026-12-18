@@ -2,6 +2,7 @@ package memory
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -24,23 +25,33 @@ import (
 
 // topicFor maps a KARMAX category onto a GitLoom tier and topic directory.
 //
-// Tasks land in incidents/ rather than facts/ because that is what they are:
-// time-bound, and the only tier GitLoom will ever expire. Everything else is a
-// standing fact about the operator's world.
+// The directories are the memory taxonomy: one file per subject under
+// facts/people, facts/projects, facts/org, facts/decisions, the operator's own
+// folder (SelfTopic) and facts/reference; standing rules under the rules tier;
+// one file per meeting under incidents/meetings. Tasks land in
+// incidents/<yyyy>/<mm> because that is what they are: time-bound, and the
+// only tier GitLoom will ever expire. Anything else is facts/context, which
+// the organiser (memory-organise, when switched on) refiles.
 func topicFor(category string, when time.Time) string {
 	switch strings.ToLower(strings.TrimSpace(category)) {
 	case "relationship", "people", "person":
 		return "facts/people"
 	case "project", "projects":
 		return "facts/projects"
+	case "org", "organisation", "organization", "team", "teams":
+		return "facts/org"
 	case "decision", "decisions":
 		return "facts/decisions"
-	case "preference", "preferences", "user_info":
-		return "facts/operator"
+	case "preference", "preferences", "user_info", "self":
+		return SelfTopic()
+	case "rule", "rules":
+		return "rules"
 	case "reference":
 		return "facts/reference"
 	case "feedback":
 		return "facts/feedback"
+	case "meeting", "meetings":
+		return "incidents/meetings"
 	case "task":
 		if when.IsZero() {
 			when = time.Now()
@@ -50,6 +61,20 @@ func topicFor(category string, when time.Time) string {
 		return "facts/context"
 	}
 }
+
+// SelfTopic is where facts about the operator themselves (their accounts,
+// machine, setup and own preferences) are filed: facts/operator, or the
+// folder GITLOOM_SELF_TOPIC names ("facts/<name>"), for an install where
+// "operator" means somebody else.
+func SelfTopic() string {
+	if t := strings.Trim(strings.TrimSpace(os.Getenv("GITLOOM_SELF_TOPIC")), "/"); selfTopicOK.MatchString(t) {
+		return t
+	}
+	return "facts/operator"
+}
+
+// selfTopicOK is a folder SelfTopic may name: one level under facts/.
+var selfTopicOK = regexp.MustCompile(`^facts/[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 // confidenceFor turns KARMAX's 1–4 importance into GitLoom's [0,1] confidence.
 // A pinned memory is one the operator asserted rather than one an extractor
@@ -101,6 +126,7 @@ var leadingFiller = map[string]bool{
 var genericTags = map[string]bool{
 	"relationship": true, "project": true, "task": true, "context": true,
 	"decision": true, "preference": true, "user_info": true, "reference": true,
+	"org": true, "rule": true, "rules": true, "meeting": true, "meetings": true, "self": true,
 	"feedback": true, "memory": true, "reviewed": true,
 	"people": true, "person": true, "projects": true, "decisions": true, "preferences": true,
 	"high": true, "medium": true, "low": true, "critical": true,
@@ -205,8 +231,21 @@ func PathFor(e MemoryEntry, _ map[string]bool) string {
 		}
 		return fmt.Sprintf("facts/context/%s/%s.md", logSubject(e), when.Format("2006-01"))
 	}
-	return fmt.Sprintf("%s/%s.md", topicFor(e.Category, EventTime(e)), subjectOf(e))
+	topic := topicFor(e.Category, EventTime(e))
+	subject := subjectOf(e)
+	if topic == "incidents/meetings" && !datedSlug.MatchString(subject) {
+		// One file per meeting, named by its day: incidents/meetings/<yyyy-mm-dd>-<slug>.md.
+		when := EventTime(e)
+		if when.IsZero() {
+			when = time.Now()
+		}
+		subject = when.Format("2006-01-02") + "-" + subject
+	}
+	return fmt.Sprintf("%s/%s.md", topic, subject)
 }
+
+// datedSlug is a subject that already starts with its day.
+var datedSlug = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}-`)
 
 // CategoryLog is a loop's record of what it did, as opposed to a fact about
 // the operator's world.

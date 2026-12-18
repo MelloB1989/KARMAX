@@ -21,8 +21,6 @@ import (
 	"github.com/MelloB1989/karmax/internal/config"
 	githubconn "github.com/MelloB1989/karmax/internal/connectors/github"
 	googleworkspaceconn "github.com/MelloB1989/karmax/internal/connectors/googleworkspace"
-	linkedinconn "github.com/MelloB1989/karmax/internal/connectors/linkedin"
-	xconn "github.com/MelloB1989/karmax/internal/connectors/x"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/integration"
 	slacksrc "github.com/MelloB1989/karmax/internal/sources/slack"
@@ -59,16 +57,6 @@ func Build(cfg *config.KarmaxConfig, db *store.Store) *integration.Registry {
 	// Every login the gh CLI holds, each with its own health: the GitHub
 	// source reads them and the github.* acting tools act as them.
 	registerGitHubLogins(context.Background(), reg, GhLogins(), nil)
-	// The public accounts. Registered with no forbidden-names list, because this
-	// registry only ever asks them to authenticate and report health — the list
-	// is supplied by the runtime, which is where posting actually happens.
-	reg.Register(integration.FromConnector(xconn.New(nil, nil), ""))
-	reg.Register(integration.FromConnector(linkedinconn.New(nil, nil), ""))
-	// PostHog is an event source rather than a set of tools: its key is
-	// stored here so `karmax login posthog` works like every other key.
-	for _, id := range postHogIDs() {
-		reg.Register(postHog(id))
-	}
 
 	// The token-based channels, one per configured channel so two Slack
 	// workspaces are two integrations rather than one that silently wins.

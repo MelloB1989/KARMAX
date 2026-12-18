@@ -86,4 +86,86 @@ failed tasks are reported, not retried forever.
 
 Rows in `tasks`; survives restarts by construction.
 
-##
+## Amendment (2026-12-12): what is implemented, and a delayed fallback
+
+`harness.exclusive: true` is implemented. Where it differs from the design
+above, this section wins.
+
+**Every session on Claude Code.** `karmahelper.SetExclusive` is the single
+choke point every model session is built through. A session whose kind is not
+an *API kind* is moved to the `claude-code` provider whatever it was
+configured with, and its non-Claude-Code fallback models are dropped. Its kind
+still picks the harness kind (`sessionHarnessKinds` in
+`internal/runtime/claudecode.go`), and so the model:
+
+| session kind | harness kind | tier in the table above |
+|---|---|---|
+| `loop-gateway`, `gateway`, `review` | `gateway` | classify |
+| `summary`, `loop-summarize`, `memory-merge`, `cleanup` | `summary` | summarize |
+| `memory` | `memory` | retrieve |
+| `main`, `agent-aux`, `subagent` | `chat` | chat |
+| the agent's own turns | `agent` (or the agent's `harness_kind`) | agent |
+| chat-memory extraction | `extract` | (sonnet, ephemeral) |
+
+A harness kind that is not configured runs on `harness.cheap_model` (haiku).
+The runtime also rewrites the agents' `provider`, `memory_model` and
+`summary_model` to `claude-code` at startup, so nothing is even built for an
+API. The *API kinds* are `voice` (calls, always allowed: a call cannot wait on
+a harness), `api-fallback` and `extract` (both only during a declared fallback
+period, below). Every API call asks the policy first, `AskDirect` included.
+
+**Parking.** An agent turn the harness declines or fails without having acted
+is returned as `agent.ParkedError{RetryAt}`. The agent writes the turn row as
+`waiting` with `retry_at` (column added by migration 045), and does not report
+it as a failure or count it toward a restart. A runtime worker redelivers due
+turns every 30 seconds, including ones parked before a restart, and abandons a
+turn more than 24 hours old (the operator is notified). `retry_at` is the
+quota window's reset when the account named one, else two minutes, and never
+later than the moment the fallback would engage. A turn that acted before the
+harness failed is reported, as before, and never parked or rerun. A
+synchronous request (`karmax ask`, `/api/chat`) cannot be parked, because its
+caller is waiting: it fails with the same "Claude Code unavailable until
+HH:MM" text.
+
+**Delayed API fallback** (replaces "nothing falls back to a metered API"). With
+`harness.api_fallback_after` set (for example `30m`; empty or `0` means never), once
+the harness has been **continuously** unavailable that long, queued and new
+agent turns may run on the Anthropic API until a harness turn succeeds again.
+`internal/harnessgate` keeps the outage clock. A refusal, or a harness that
+cannot start or keep a session, starts it; a busy or slow turn does not; any
+successful harness call, from an agent or any other session, ends it. A quota
+refusal whose window resets sooner than `api_fallback_after` is waited out,
+not bridged. Agent turns still try the harness first, so recovery is noticed
+on the next turn.
+
+- The fallback key is read only from `KARMAX_FALLBACK_ANTHROPIC_API_KEY`. It is
+  never `ANTHROPIC_API_KEY`, and `ai.providers.anthropic.api_key` must be empty
+  in exclusive mode (validated). The fallback brain is an API session built with
+  the agent's own tools and prompt and a key of its own
+  (`SessionConfig.AnthropicAPIKey`); the key never enters the process
+  environment.
+- `harnessEnviron` strips every `*ANTHROPIC*_KEY/_TOKEN` and
+  `*BEDROCK*_KEY/_TOKEN` variable from Claude Code sessions, including the
+  fallback, call and memory keys.
+- Chat-memory extraction never borrows the call key
+  (`KARMAX_VOICE_ANTHROPIC_API_KEY`), in any mode. In exclusive mode it runs on
+  the harness, and on the API with the fallback key only during a declared
+  fallback period.
+
+**Telling the operators.** One message per change of state: (a) the outage
+has lasted `alert_after` (default 10m): "Claude Code unavailable since HH:MM
+(reason); N turn(s) waiting"; (b) the API fallback engaged; (c) recovery, with
+the duration and the number of turns the API served. Each goes to the app
+notification feed and, when `harness.alert_space` is set, to that Google Chat
+space through `gchat.send`, signed with `harness.alert_signature`. An outage
+that ends before it was announced is not announced at all.
+
+**Not done yet.** Loops do not return `loopkit.ErrQuotaPaused`: a loop whose
+model call fails during an outage fails, and the loop retry worker retries it
+as before. Operator messages from comms channels still pass the 15-minute
+freshness check on first delivery; once parked, they are redelivered for up to
+24 hours.
+
+The startup log and `karmax doctor` state the mode in one line,
+`brain: Claude Code only (exclusive); API: voice only`, followed by the
+fallback policy.

@@ -111,6 +111,14 @@ func category(c string) string {
 		return "preference"
 	case "reference":
 		return "reference"
+	case "org", "organisation", "organization", "team", "space":
+		return "org"
+	case "rule", "rules", "policy":
+		return "rule"
+	case "self", "me":
+		return "self"
+	case "meeting", "meetings":
+		return "meeting"
 	case "task", "tasks", "commitment", "deadline":
 		return "task"
 	}

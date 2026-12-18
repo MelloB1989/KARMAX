@@ -16,6 +16,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/internal/voice"
 	// The kinds of voice integration this build can make, beside WhatsApp calling.
+	_ "github.com/MelloB1989/karmax/internal/voice/gmeet"
 	_ "github.com/MelloB1989/karmax/internal/voice/phoneline"
 	"github.com/spf13/cobra"
 )

@@ -219,21 +219,64 @@ func (rt *KarmaxRuntime) auditHarnessTool(sessionKey string, tc harness.ToolCall
 // The harness authenticates as itself; leaking the daemon's provider keys in
 // would let it bill the operator's metered account instead of the subscription
 // the whole design is trying to use.
+//
+// KARMAX's own scoped keys go too — the call path's, memory's, the exclusive
+// mode fallback's (KARMAX_*ANTHROPIC*_KEY, *BEDROCK*_KEY): a session has no
+// use for them, and one in reach is one a session could spend.
 func harnessEnviron() []string {
+	return stripModelCredentials(os.Environ())
+}
+
+func stripModelCredentials(env []string) []string {
 	drop := map[string]bool{
 		"ANTHROPIC_API_KEY": true, "ANTHROPIC_AUTH_TOKEN": true,
 		"ANTHROPIC_BASE_URL": true, "AZURE_OPENAI_API_KEY": true,
 		"AZURE_OPENAI_BASE_URL": true, "OPENAI_API_KEY": true,
 		"KARMA_ANTHROPIC_BEDROCK": true,
 	}
-	out := make([]string, 0, len(os.Environ()))
-	for _, kv := range os.Environ() {
-		if i := strings.IndexByte(kv, '='); i > 0 && drop[kv[:i]] {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		i := strings.IndexByte(kv, '=')
+		if i <= 0 {
+			out = append(out, kv)
+			continue
+		}
+		name := kv[:i]
+		if drop[name] || scopedModelKey(name) {
 			continue
 		}
 		out = append(out, kv)
 	}
 	return out
+}
+
+// scopedModelKey: a variable holding a model provider's key or token under a
+// name of KARMAX's own, e.g. KARMAX_VOICE_ANTHROPIC_API_KEY.
+func scopedModelKey(name string) bool {
+	u := strings.ToUpper(name)
+	if !strings.Contains(u, "ANTHROPIC") && !strings.Contains(u, "BEDROCK") {
+		return false
+	}
+	return strings.HasSuffix(u, "_KEY") || strings.HasSuffix(u, "_TOKEN")
+}
+
+// harnessOutage reports whether a harness failure is about the harness
+// itself — refused, or unable to start or keep a session — rather than about
+// one turn (busy, out of time, cancelled), which no outage clock should count.
+func harnessOutage(err error) bool {
+	if err == nil {
+		return false
+	}
+	var open harness.ErrBreakerOpen
+	if asBreakerOpen(err, &open) {
+		return true
+	}
+	if errors.Is(err, harness.ErrSessionBusy) || errors.Is(err, harness.ErrTurnNotSent) ||
+		errors.Is(err, harness.ErrTurnTimedOut) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, context.Canceled) {
+		return false
+	}
+	return true
 }
 
 func parseDur(s string, def time.Duration) time.Duration {
@@ -269,7 +312,8 @@ func (rt *KarmaxRuntime) startHarnessReaper(ctx context.Context) {
 		for {
 			select {
 			case <-ctx.Done():
-				rt.harness.Shutdown() // never leave processes behind
+				// Start's shutdown closes the sessions once the agents
+				// have drained (never leave processes behind).
 				return
 			case now := <-t.C:
 				rt.harness.Reap(now)
@@ -689,14 +733,14 @@ func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (age
 		var open harness.ErrBreakerOpen
 		if asBreakerOpen(err, &open) {
 			// Not an error to the caller: the brain falls back on this.
-			return agent.HarnessTurn{Available: false, Reason: open.Reason}, nil
+			return agent.HarnessTurn{Available: false, Reason: open.Reason, Outage: true, ResetsAt: open.ResetsAt}, nil
 		}
 		// What the turn did before it failed travels with the failure: the
 		// brain must not hand a turn that already acted to its fallback. A
 		// turn that was written and ran out of time says so: for a request,
 		// that is work longer than a turn, which a task continues.
 		return agent.HarnessTurn{Available: false, Reason: err.Error(), ToolCalls: calls,
-			TimedOut: turnRanOutOfTime(err)}, err
+			TimedOut: turnRanOutOfTime(err), Outage: harnessOutage(err)}, err
 	}
 	return agent.HarnessTurn{Available: true, Text: turn.Text, ToolCalls: calls}, nil
 }
@@ -728,6 +772,11 @@ func (rt *KarmaxRuntime) wireHarnessBrains() {
 		return
 	}
 	sender := harnessSenderFor{sup: rt.harness, browser: rt.browserMCPCache, prompts: map[string]string{}}
+	if rt.exclusive != nil {
+		// No API session to fall back to, by design (exclusive.go).
+		rt.wireExclusiveBrains(sender)
+		return
+	}
 	for _, a := range rt.agents.List() {
 		// No fallback means a declined turn has nowhere to go, and the agent
 		// answers nothing at all. The metered path is worse than the harness;

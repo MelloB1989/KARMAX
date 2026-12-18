@@ -53,6 +53,9 @@ type chatMemory struct {
 	Covers      string
 	Every       string
 	Description string
+	// Material and Guidance tell the model what one batch holds ("emails")
+	// and what matters in it (chatmemory.Config).
+	Material, Guidance string
 }
 
 var (
@@ -86,6 +89,7 @@ func (m chatMemory) config(getenv func(string) string, karmaxHome string) (chatm
 		cfg.BatchesPerTick = n
 	}
 	cfg.Operator = identity.NameFromEnv(getenv)
+	cfg.Material, cfg.Guidance = m.Material, m.Guidance
 	deny := strings.TrimSpace(getenv(m.env("DENY_FILE")))
 	if deny == "" {
 		deny = filepath.Join(karmaxHome, m.Loop+"-deny.txt")
@@ -132,6 +136,9 @@ type chatMemoryDeps struct {
 	Covered *sources.MemorySync
 	// Register registers a loop; nil is loopkit.Register.
 	Register func(loopkit.Loop)
+	// Self is the agent's own name, whose memory this is, when
+	// KARMAX_OPERATOR_NAME names nobody.
+	Self string
 }
 
 // start registers the loop when it is on, reading src. tune sets what only
@@ -146,6 +153,9 @@ func (m chatMemory) start(d chatMemoryDeps, src chatmemory.Source, tune func(*ch
 	}
 	if cfg.Since.IsZero() {
 		cfg.FirstLook = m.firstLook(d.Store, time.Now)
+	}
+	if cfg.Operator == "" {
+		cfg.Operator = d.Self // the agent's own name, never "the operator"
 	}
 	if tune != nil {
 		tune(&cfg)

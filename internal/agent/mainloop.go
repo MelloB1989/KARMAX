@@ -41,20 +41,30 @@ type MainModelConfig struct {
 	CompactionThreshold  int
 	CompactionKeepRecent int
 	FallbackModels       []karmahelper.FallbackModel
+	// Kind labels the session (default "main"). AnthropicAPIKey, on the
+	// anthropic provider, is a key of the session's own, never put in the
+	// process environment.
+	Kind            string
+	AnthropicAPIKey string
 }
 
 // NewMainModelSession creates a new MainModelSession, loading any persisted
 // chat history from the store and resuming token tracking.
 func NewMainModelSession(cfg MainModelConfig, agentTools []tools.Tool, s *store.Store, agentID string, log *zap.Logger) (*MainModelSession, error) {
+	kind := cfg.Kind
+	if kind == "" {
+		kind = "main"
+	}
 	sess := karmahelper.NewSession(karmahelper.SessionConfig{
-		Kind:           "main",
-		SessionKey:     "main/" + agentID,
-		Provider:       cfg.Provider,
-		Model:          cfg.Model,
-		SystemPrompt:   cfg.SystemPrompt,
-		Temperature:    cfg.Temperature,
-		MaxTokens:      cfg.MaxTokens,
-		FallbackModels: cfg.FallbackModels,
+		Kind:            kind,
+		SessionKey:      kind + "/" + agentID,
+		AnthropicAPIKey: cfg.AnthropicAPIKey,
+		Provider:        cfg.Provider,
+		Model:           cfg.Model,
+		SystemPrompt:    cfg.SystemPrompt,
+		Temperature:     cfg.Temperature,
+		MaxTokens:       cfg.MaxTokens,
+		FallbackModels:  cfg.FallbackModels,
 	}, agentTools)
 
 	// Load persisted chat history.

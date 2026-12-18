@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karma/models"
+	"github.com/MelloB1989/karmax/internal/harnessgate"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
 )
@@ -29,6 +30,12 @@ type HarnessTurn struct {
 	// TimedOut: the turn was written and its time ran out before it ended —
 	// the work is longer than a turn, not broken.
 	TimedOut bool
+	// Outage: the turn failed because of the harness, not the turn — a
+	// tripped breaker, an exhausted window, a login or binary problem. A
+	// decline (Available false with no error) is always one.
+	Outage bool
+	// ResetsAt is when a quota refusal clears, when the harness said.
+	ResetsAt time.Time
 }
 
 // HarnessToolCall is a tool the harness invoked during a turn.
@@ -53,7 +60,12 @@ type harnessBrain struct {
 
 	// fallback is the metered path, used whenever the harness declines. It is
 	// never removed: an engine that can be rate-limited needs one that cannot.
+	// In exclusive mode it is used only when gate says so, and may be nil.
 	fallback Brain
+
+	// gate, when set, is exclusive mode: a turn the harness does not take is
+	// parked (ParkedError) unless the gate has declared a fallback period.
+	gate HarnessGate
 
 	mu        sync.Mutex
 	turnCtx   string
@@ -64,6 +76,45 @@ type harnessBrain struct {
 // its fallback.
 func NewHarnessBrain(send HarnessSender, sessionKey, kind string, fallback Brain) Brain {
 	return &harnessBrain{send: send, sessionKey: sessionKey, kind: kind, fallback: fallback}
+}
+
+// HarnessGate is exclusive mode's memory of harness outages
+// (internal/harnessgate.Gate).
+type HarnessGate interface {
+	Failed(reason string, resetsAt time.Time) harnessgate.Verdict
+	Defer(reason string) harnessgate.Verdict
+	Succeeded()
+	ServedByAPI()
+}
+
+// NewExclusiveHarnessBrain wires an agent to a harness session in exclusive
+// mode: no metered fallback unless the gate has declared one, and a turn the
+// harness could not take is parked rather than answered by anything else.
+// fallback may be nil (no fallback key, or none configured).
+func NewExclusiveHarnessBrain(send HarnessSender, sessionKey, kind string, gate HarnessGate, fallback Brain) Brain {
+	return &harnessBrain{send: send, sessionKey: sessionKey, kind: kind, gate: gate, fallback: fallback}
+}
+
+// ParkedError is a turn exclusive mode set aside because Claude Code could
+// not take it: it is to be delivered again at RetryAt, not answered by a
+// metered API and not dropped.
+type ParkedError struct {
+	RetryAt time.Time
+	Reason  string
+}
+
+func (e *ParkedError) Error() string {
+	return fmt.Sprintf("Claude Code unavailable until about %s (%s); the turn is queued and will be retried",
+		e.RetryAt.Local().Format("15:04"), e.Reason)
+}
+
+// Parked reports whether err is a parked turn, and returns it.
+func Parked(err error) (*ParkedError, bool) {
+	var p *ParkedError
+	if errors.As(err, &p) {
+		return p, true
+	}
+	return nil, false
 }
 
 // harnessBudget is a HarnessSender that knows how long a turn of a kind can
@@ -112,6 +163,9 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 	prompt := composeHarnessPrompt(dyn, userMessage, lent, withhold)
 
 	turn, err := h.send.Send(ctx, h.sessionKey, h.kind, prompt)
+	if h.gate != nil {
+		return h.exclusiveTurn(ctx, turn, err, userMessage, lent, withhold)
+	}
 	if err != nil || !turn.Available {
 		if err == nil {
 			err = fmt.Errorf("harness unavailable: %s", turn.Reason)
@@ -150,6 +204,54 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 	// counters all decide from this list. A brain that returned none would look
 	// like an agent that promised things and did nothing.
 	return turn.Text, harnessRecords(turn.ToolCalls), nil
+}
+
+// exclusiveTurn settles a harness turn in exclusive mode. The metered
+// fallback is reached only through the gate's verdict; everything else the
+// harness did not answer is parked.
+func (h *harnessBrain) exclusiveTurn(ctx context.Context, turn HarnessTurn, err error,
+	userMessage string, lent []tools.Tool, withhold map[string]bool) (string, []karmahelper.ToolCallRecord, error) {
+	if err == nil && turn.Available {
+		h.gate.Succeeded()
+		return turn.Text, harnessRecords(turn.ToolCalls), nil
+	}
+	// A decline (no error, not available) is the harness saying no before it
+	// ran anything: always an outage. A failure is one when the sender says so.
+	outage := err == nil || turn.Outage
+	if err == nil {
+		err = fmt.Errorf("harness unavailable: %s", turn.Reason)
+	}
+	// What acted is never run again, on anything (see the non-exclusive path).
+	if n := len(turn.ToolCalls); n > 0 {
+		return "", harnessRecords(turn.ToolCalls), fmt.Errorf("harness turn failed after %d tool call(s), so it is not run again: %w", n, &unfinishedError{err})
+	}
+	if turn.TimedOut && RequestFrom(ctx) != nil {
+		return "", nil, &unfinishedError{err}
+	}
+	reason := strings.TrimSpace(turn.Reason)
+	if reason == "" {
+		reason = err.Error()
+	}
+	var v harnessgate.Verdict
+	if outage {
+		v = h.gate.Failed(reason, turn.ResetsAt)
+	} else {
+		v = h.gate.Defer(reason)
+	}
+	if v.UseAPI && h.fallback != nil && ctx.Err() == nil {
+		out, recs, ferr := h.fallback.ProcessMessageWithheld(ctx, userMessage, lent, withhold)
+		if ferr == nil {
+			h.gate.ServedByAPI()
+			return out, recs, nil
+		}
+		// The fallback failing is not a reason to drop the turn either.
+		reason = reason + "; the API fallback also failed: " + ferr.Error()
+		v.RetryAt = time.Now().Add(2 * time.Minute)
+	}
+	if v.RetryAt.IsZero() {
+		v.RetryAt = time.Now().Add(2 * time.Minute)
+	}
+	return "", nil, &ParkedError{RetryAt: v.RetryAt, Reason: reason}
 }
 
 // unfinishedError is a harness failure that is ErrUnfinished: it reads as

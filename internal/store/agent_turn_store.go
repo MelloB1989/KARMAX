@@ -30,6 +30,9 @@ const (
 	// TakeOverRequest). Final: the task owns the work from then on, so the
 	// turn is neither finished over nor resumed.
 	TurnHandedOff = "handed_off"
+	// TurnWaiting is a turn parked because the brain (Claude Code, in
+	// exclusive mode) could not take it: redelivered at retry_at.
+	TurnWaiting = "waiting"
 )
 
 // AgentTurn is one attempt at handling one event.
@@ -82,11 +85,11 @@ func startTurnSQL(k Kind) string {
 INSERT INTO agent_turns (id, agent_id, event_id, event_kind, event_json, status, attempt, started_at)
 VALUES (?, ?, ?, ?, ?, 'running', ?, ?)
 ON CONFLICT(event_id) DO UPDATE SET
-	attempt     = CASE WHEN agent_turns.status IN ('interrupted', 'failed') THEN agent_turns.attempt + 1 ELSE agent_turns.attempt END,
-	started_at  = CASE WHEN agent_turns.status IN ('interrupted', 'failed') THEN excluded.started_at ELSE agent_turns.started_at END,
-	finished_at = CASE WHEN agent_turns.status IN ('interrupted', 'failed') THEN NULL ELSE agent_turns.finished_at END,
-	error       = CASE WHEN agent_turns.status IN ('interrupted', 'failed') THEN '' ELSE agent_turns.error END,
-	status      = CASE WHEN agent_turns.status IN ('interrupted', 'failed') THEN 'running' ELSE agent_turns.status END`
+	attempt     = CASE WHEN agent_turns.status IN ('interrupted', 'failed', 'waiting') THEN agent_turns.attempt + 1 ELSE agent_turns.attempt END,
+	started_at  = CASE WHEN agent_turns.status IN ('interrupted', 'failed', 'waiting') THEN excluded.started_at ELSE agent_turns.started_at END,
+	finished_at = CASE WHEN agent_turns.status IN ('interrupted', 'failed', 'waiting') THEN NULL ELSE agent_turns.finished_at END,
+	error       = CASE WHEN agent_turns.status IN ('interrupted', 'failed', 'waiting') THEN '' ELSE agent_turns.error END,
+	status      = CASE WHEN agent_turns.status IN ('interrupted', 'failed', 'waiting') THEN 'running' ELSE agent_turns.status END`
 	}
 	return `
 INSERT INTO agent_turns (id, agent_id, event_id, event_kind, event_json, status, attempt, started_at)
@@ -101,7 +104,7 @@ ON CONFLICT(event_id) DO UPDATE SET
 	-- complete" from that timestamp got the wrong answer.
 	finished_at = NULL,
 	error       = ''
-WHERE agent_turns.status IN ('interrupted', 'failed')`
+WHERE agent_turns.status IN ('interrupted', 'failed', 'waiting')`
 }
 
 // FinishAgentTurn closes a turn. A turn whose request was handed to a task
@@ -210,4 +213,51 @@ DELETE FROM agent_turns WHERE started_at < ? AND status NOT IN ('running', 'dead
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// ParkAgentTurn sets a turn aside until retryAt: status waiting, with why.
+// A turn a task took over stays the task's.
+func (s *Store) ParkAgentTurn(eventID string, retryAt time.Time, reason string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.exec(`
+UPDATE agent_turns SET status = 'waiting', retry_at = ?, finished_at = ?, error = ? WHERE event_id = ? AND status != 'handed_off'`,
+		retryAt, time.Now(), reason, eventID)
+	return err
+}
+
+// DueWaitingTurns returns parked turns whose retry time has come, oldest first.
+func (s *Store) DueWaitingTurns(now time.Time, limit int) ([]AgentTurn, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.query(`
+SELECT id, agent_id, event_id, event_kind, event_json, attempt, started_at
+FROM agent_turns WHERE status = 'waiting' AND (retry_at IS NULL OR retry_at <= ?)
+ORDER BY started_at ASC LIMIT ?`, now, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AgentTurn
+	for rows.Next() {
+		var t AgentTurn
+		if err := rows.Scan(&t.ID, &t.AgentID, &t.EventID, &t.EventKind, &t.EventJSON, &t.Attempt, &t.StartedAt); err != nil {
+			return nil, err
+		}
+		t.Status = TurnWaiting
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// CountWaitingTurns is how many turns are parked.
+func (s *Store) CountWaitingTurns() (int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var n int
+	err := s.queryRow(`SELECT COUNT(*) FROM agent_turns WHERE status = 'waiting'`).Scan(&n)
+	return n, err
 }

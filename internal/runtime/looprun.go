@@ -502,6 +502,10 @@ type LoopHealth struct {
 	// no way to express while memory-merge quietly stopped for three days.
 	Dark      bool   `json:"dark"`
 	LastError string `json:"last_error,omitempty"`
+	// Version is the manifest version of a signed loop as the daemon loaded
+	// it, so a deploy can check the running daemon picked up an upgrade.
+	// Empty for compiled-in loops and recipes.
+	Version string `json:"version,omitempty"`
 }
 
 // LoopHealthReport returns the standing of every registered loop.
@@ -533,6 +537,11 @@ func (rt *KarmaxRuntime) LoopHealthReport() ([]LoopHealth, error) {
 			h.Running = st.LeaseUntil != nil && st.LeaseUntil.After(now)
 		}
 		h.Dark = isDark(l.Schedule, h.LastSuccess, seen, now, rt.startedAt)
+		rt.providedMu.RLock()
+		if r := rt.wasmByName[name]; r != nil {
+			h.Version = r.Version()
+		}
+		rt.providedMu.RUnlock()
 		out = append(out, h)
 	}
 	sortLoopHealth(out)

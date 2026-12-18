@@ -163,6 +163,10 @@ func (s *WebhookServer) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	if route.BusEvent != "" {
 		evt.Kind = bus.EventKind(route.BusEvent)
 	}
+	if id := deliveryID(r); id != "" {
+		// A sender's retry of one delivery is one event on the bus.
+		evt.ID = bus.StableID("webhook", path, id)
+	}
 
 	// A 200 before the event is durable means the caller never retries.
 	if err := s.bus.Publish(evt); err != nil {

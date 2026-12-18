@@ -277,15 +277,22 @@ func (w *Watcher) Tick(ctx context.Context, account string, publish func(sources
 	}
 
 	for _, e := range out {
-		isNew, err := w.seen.First(e.Key)
+		told, err := w.seen.Has(e.Key)
 		if err != nil {
 			return res, fmt.Errorf("gchat %s: seen: %w", account, err)
 		}
-		if !isNew {
+		if told {
 			continue
 		}
-		if err := publish(e); err != nil {
+		// Published, then marked, and the state saved only after all of it:
+		// a failed publish leaves the item unseen and the cursor where it
+		// was, so it is told next tick; a crash in between republishes under
+		// the same id, which the bus absorbs.
+		if err := publish(e.Stable()); err != nil {
 			return res, fmt.Errorf("gchat %s: publish: %w", account, err)
+		}
+		if err := w.seen.Mark(e.Key); err != nil {
+			return res, fmt.Errorf("gchat %s: seen: %w", account, err)
 		}
 		res.Published++
 	}

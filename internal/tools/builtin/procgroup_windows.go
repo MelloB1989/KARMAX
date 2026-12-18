@@ -2,7 +2,10 @@
 
 package builtin
 
-import "os/exec"
+import (
+	"os/exec"
+	"time"
+)
 
 // setupProcessGroup is a no-op on windows: exec.Cmd has no equivalent of a
 // unix process group here, so a stop falls back to killing the direct
@@ -19,3 +22,9 @@ func terminateGroup(cmd *exec.Cmd, done <-chan struct{}) error {
 	}
 	return cmd.Process.Kill()
 }
+
+// groupAlive: a delegation outliving the daemon is not adopted on windows.
+func groupAlive(pgid int) bool { return false }
+
+// killGroup is a no-op on windows (see groupAlive).
+func killGroup(pgid int, grace time.Duration) {}

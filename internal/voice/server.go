@@ -82,6 +82,12 @@ type Message struct {
 	// forged): such a caller is never taken for the operator.
 	Provider   string `json:"provider,omitempty"`
 	Unverified bool   `json:"unverified,omitempty"`
+	// Speaker on an utterance or hearing names who said it, on a line several people share (a
+	// meeting); the integration also writes it in front of Text, so a brain that ignores it still knows.
+	Speaker string `json:"speaker,omitempty"`
+	// Participants on an utterance or hearing is how many are on the line, the assistant included,
+	// when the integration can tell (a meeting's people count); 0 when it cannot.
+	Participants int `json:"participants,omitempty"`
 
 	overheard []string
 }
@@ -161,14 +167,13 @@ func Serve(ctx context.Context, line Line, factory Factory, log *zap.Logger) {
 		log.Error("voice: no brain factory; refusing the call")
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, maxCall)
-	defer cancel()
-
 	start, err := readStart(ctx, line)
 	if err != nil {
 		log.Warn("voice: handshake failed", zap.Error(err))
 		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, MaxCallFor(start.Provider))
+	defer cancel()
 	brain := factory(Call{
 		CallID: start.CallID, Peer: start.Peer, PeerName: start.PeerName,
 		Direction: start.Direction, Language: start.Language, Brief: start.Brief, Tags: start.TTSTags,
@@ -265,6 +270,9 @@ func Serve(ctx context.Context, line Line, factory Factory, log *zap.Logger) {
 			if err != nil {
 				return
 			}
+			if rs, ok := brain.(RoomSizer); ok && m.Participants > 0 && (m.Type == "hearing" || m.Type == "utterance") {
+				rs.SetParticipants(m.Participants)
+			}
 			switch {
 			case m.Type == "hearing":
 				if judge != nil {
@@ -341,6 +349,7 @@ func Serve(ctx context.Context, line Line, factory Factory, log *zap.Logger) {
 				reply, err := brain.Answer(WithSay(tctx, turn.say), Utterance{
 					CallID: start.CallID, Peer: start.Peer, PeerName: start.PeerName,
 					Language: start.Language, Text: text, Interrupted: m.Interrupted, Overheard: m.overheard,
+					Speaker: m.Speaker,
 				})
 				turnMu.Lock()
 				cancelTurn = nil
@@ -386,6 +395,33 @@ func Serve(ctx context.Context, line Line, factory Factory, log *zap.Logger) {
 			}
 		}
 	}
+}
+
+var (
+	maxCallMu sync.RWMutex
+	maxCalls  = map[string]time.Duration{}
+)
+
+// SetMaxCall bounds the conversations of one integration (the provider its start names) to d
+// instead of the default ten minutes: a meeting runs as long as a meeting, a phone call should not.
+func SetMaxCall(provider string, d time.Duration) {
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider == "" || d <= 0 {
+		return
+	}
+	maxCallMu.Lock()
+	defer maxCallMu.Unlock()
+	maxCalls[provider] = d
+}
+
+// MaxCallFor is how long a conversation through provider may run.
+func MaxCallFor(provider string) time.Duration {
+	maxCallMu.RLock()
+	defer maxCallMu.RUnlock()
+	if d, ok := maxCalls[strings.ToLower(strings.TrimSpace(provider))]; ok {
+		return d
+	}
+	return maxCall
 }
 
 // readStart waits for the opening frame.

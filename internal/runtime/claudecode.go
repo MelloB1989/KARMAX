@@ -17,13 +17,26 @@ import (
 // whatever the CLI would pick by itself.
 
 // sessionHarnessKinds maps a model session's usage kind to a harness kind.
+//
+// The harness kinds named here are the tiers of
+// docs/CLAUDE-ONLY-ORCHESTRATOR.md: "gateway" is classification, "summary"
+// summarising, "memory" retrieval (all cheap, haiku by default through the
+// cheap model when not configured), "chat" and "agent" the conversational
+// tier, "task" the heavy one.
 var sessionHarnessKinds = map[string]string{
-	"main":         "chat",
-	"memory":       "memory",
-	"summary":      "summary",
-	"voice":        "voice",
-	"loop-gateway": "gateway",
-	"gateway":      "gateway",
+	"main":           "chat",
+	"memory":         "memory",
+	"summary":        "summary",
+	"voice":          "voice",
+	"loop-gateway":   "gateway",
+	"gateway":        "gateway",
+	"review":         "gateway",
+	"loop-summarize": "summary",
+	"memory-merge":   "summary",
+	"cleanup":        "summary",
+	"agent-aux":      "chat",
+	"subagent":       "chat",
+	"api-fallback":   "chat",
 }
 
 func harnessKindFor(sessionKind string) string {
@@ -45,6 +58,9 @@ func (rt *KarmaxRuntime) wireClaudeCodeInference() {
 	sup := rt.harness
 	karmahelper.SetClaudeCodeRunner(func(ctx context.Context, turn karmahelper.ClaudeCodeTurn) (string, error) {
 		t, err := sup.Send(ctx, turn.Key, harnessKindFor(turn.Kind), turn.Prompt)
+		// Every harness call is evidence about the harness: exclusive mode's
+		// outage clock starts and stops on these as well as on agent turns.
+		rt.observeHarness(err)
 		if err != nil {
 			return "", err
 		}

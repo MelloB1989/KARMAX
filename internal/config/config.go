@@ -292,6 +292,9 @@ func validate(cfg *KarmaxConfig) error {
 	if err := validateResources(cfg.Resources); err != nil {
 		return err
 	}
+	if err := validateHarnessExclusive(cfg); err != nil {
+		return err
+	}
 	seen := make(map[string]bool)
 	for _, a := range cfg.Agents {
 		if a.ID == "" {
@@ -452,4 +455,38 @@ func validSwitch(v string) bool {
 		return true
 	}
 	return false
+}
+
+// validateHarnessExclusive refuses an exclusive-mode configuration that could
+// not keep its promise: one with no harness to be exclusive to, durations that
+// do not parse, an alert target that is not a Chat space, or a process-wide
+// Anthropic credential, which every Claude Code session would inherit and
+// bill to the API.
+func validateHarnessExclusive(cfg *KarmaxConfig) error {
+	h := cfg.Harness
+	if _, err := parseOptionalDuration(h.APIFallbackAfter); err != nil {
+		return fmt.Errorf("harness.api_fallback_after: %q is not a duration (e.g. 30m; 0 or empty for never): %v", h.APIFallbackAfter, err)
+	}
+	if _, err := parseOptionalDuration(h.AlertAfter); err != nil {
+		return fmt.Errorf("harness.alert_after: %q is not a duration (e.g. 10m): %v", h.AlertAfter, err)
+	}
+	if s := strings.TrimSpace(h.AlertSpace); s != "" && (!strings.HasPrefix(s, "spaces/") || strings.ContainsAny(s, " \t\n")) {
+		return fmt.Errorf("harness.alert_space must be a Google Chat space name like spaces/AAAA, not %q", s)
+	}
+	if !h.Exclusive {
+		if strings.TrimSpace(h.APIFallbackAfter) != "" && h.FallbackAfter() > 0 {
+			return fmt.Errorf("harness.api_fallback_after only applies with harness.exclusive: true")
+		}
+		return nil
+	}
+	if !h.Enabled {
+		return fmt.Errorf("harness.exclusive needs harness.enabled: true (there is no other brain to run on)")
+	}
+	if p, ok := cfg.AI.Providers["anthropic"]; ok {
+		if strings.TrimSpace(p.APIKey) != "" || strings.TrimSpace(p.AuthToken) != "" {
+			return fmt.Errorf("harness.exclusive: ai.providers.anthropic.api_key and auth_token must be empty; " +
+				"a process-wide Anthropic key reaches every Claude Code session (put a fallback key in " + APIFallbackKeyEnv + ")")
+		}
+	}
+	return nil
 }

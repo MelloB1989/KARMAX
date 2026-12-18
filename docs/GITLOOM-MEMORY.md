@@ -1,5 +1,9 @@
 # Offloading KARMAX's memory layer to GitLoom Cloud
 
+> GitLoom Cloud is not required: the same API can run locally (for example
+> `http://127.0.0.1:8787`), and the daemon points at it with `GITLOOM_BASE_URL`. Create the
+> namespace first (`POST /v1/namespaces`); `karmax migrate-memory run` does not.
+
 ## Why
 
 KARMAX's memory today is a SQLite table plus a hand-rolled retrieval function.
@@ -195,3 +199,39 @@ what is written is kept to what changes something.
   run's own date and clock time masked (`memory.LogLineKey`). Any other date
   or time in a line is compared as written. A run with nothing new to say
   writes nothing.
+
+## The taxonomy
+
+Every memory is filed at one canonical path per subject, so a person, project or meeting
+is one file whose dated sections are its facts:
+
+```
+facts/people/<full-name>.md      facts/projects/<project>.md     facts/org/<topic>.md
+facts/decisions/<topic>.md       facts/operator/<topic>.md       facts/reference/<topic>.md
+facts/feedback/<topic>.md        rules/<topic>.md                incidents/meetings/<yyyy-mm-dd>-<slug>.md
+incidents/<yyyy>/<mm>/<slug>.md  facts/context/<loop>/<yyyy-mm>.md
+```
+
+`topicFor` (`internal/memory/gitloommap.go`) maps KARMAX categories onto it: `person` →
+`facts/people`, `org` → `facts/org`, `rule` → the `rules` tier, `meeting` →
+`incidents/meetings` (dated by the meeting), and `preference`/`user_info`/`self` →
+`facts/operator`. An install where "operator" means somebody else (an assistant that works
+for a team, say) can name that folder with `GITLOOM_SELF_TOPIC=facts/<name>`. The extraction
+prompt (`internal/chatmemory/extract.go`) lists the subjects memory already has
+(`Config.Subjects`), so a new fact reuses an existing file's name, and states the trust
+rule (`Config.Trusted`, from `KARMAX_MEMORY_TRUSTED`): only the person themselves, the
+operator, or a trusted person can establish a fact about a person.
+
+The same syncer reads Gmail, Calendar, GitHub and Meet notes through
+`internal/memsources` (`gmail-memory`, `calendar-memory`, `github-memory` for the
+organisations in `KARMAX_GITHUB_MEMORY_ORGS`, `meet-memory`; each switched off with
+`KARMAX_<LOOP>=off`, like `gchat-memory`).
+
+`memory-organise` (`internal/memorganise`, off unless `KARMAX_MEMORY_ORGANISE=on`) runs
+once a day: it lists every file off the taxonomy and every likely duplicate (`priya.md`
+beside `priya-raman.md`), asks Claude Code where each belongs, checks the answer against
+the taxonomy, and moves the files with GitLoom's move-and-merge (`POST /v1/memories/move`,
+`merge: true`), which folds a file into its target as a dated section and keeps its tags,
+cues, links and history. It never forgets anything. `memory-health`
+(`KARMAX_MEMORY_HEALTH=on` and `KARMAX_MEMORY_HEALTH_SPACE=spaces/...`) posts the counts
+to a Google Chat space once a week.

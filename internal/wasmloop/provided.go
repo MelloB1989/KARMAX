@@ -43,6 +43,9 @@ const ToolExport = "tool"
 // manifest. Empty for a workflow that provides none, which is most of them.
 func (r *Runner) ProvidedTools() []ToolSpec { return r.manifest.Provides }
 
+// Version is the version of the loop this runner loaded, from its signed manifest.
+func (r *Runner) Version() string { return r.manifest.Version }
+
 // InvokeTool runs one of the workflow's provided tools.
 //
 // It takes the tool lock, NOT the mutex Run holds for the whole of a run. A workflow

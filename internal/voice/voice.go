@@ -30,6 +30,8 @@ type Utterance struct {
 	// Overheard is what was said on the line since the last answered turn and judged not meant for
 	// the assistant, so a later "what do you think?" has something to refer to.
 	Overheard []string
+	// Speaker is who said it, on a line several people share; empty on a call with one caller.
+	Speaker string
 }
 
 // Heard is what the caller has said so far in a turn that has not ended.
@@ -124,6 +126,13 @@ type Listener interface {
 // work, or to route a late result somewhere the caller will still see it.
 type Ender interface {
 	End()
+}
+
+// RoomSizer is a Brain that wants to know how many are on a shared line (a meeting), the
+// assistant included, as the integration counts them: a meeting of the assistant and one person
+// is a conversation with that person, not a room to stay quiet in.
+type RoomSizer interface {
+	SetParticipants(n int)
 }
 
 // Factory builds the brain for one call. A conversation has its own history,

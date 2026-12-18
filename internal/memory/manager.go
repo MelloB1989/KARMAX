@@ -1030,3 +1030,20 @@ func splitSectionPath(handle string) (file, slug string, ok bool) {
 	}
 	return file, slug, true
 }
+
+// Doc is one stored memory document, whole.
+type Doc struct {
+	Path, Title, Content string
+}
+
+// Folder returns up to max documents under a GitLoom folder (e.g. "rules"),
+// each with its full text. Empty without GitLoom.
+func (m *Manager) Folder(ctx context.Context, prefix string, max int) ([]Doc, error) {
+	m.mu.Lock()
+	remote := m.remote
+	m.mu.Unlock()
+	if remote == nil {
+		return nil, nil
+	}
+	return remote.folder(ctx, prefix, max)
+}

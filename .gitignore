@@ -43,3 +43,31 @@ core.[0-9]*
 
 # Page snapshots a Playwright MCP session leaves in its working directory.
 .playwright-mcp/
+
+# Real configuration and secrets never enter git; only *.example templates are
+# tracked.
+.env.*
+!.env.example
+!**/*.env.example
+karmax.yml
+*.karmax.yaml
+*.karmax.yml
+# Runtime data dirs and local stores (data_dir defaults to ~/.karmax, but a
+# KARMAX_DATA_DIR inside the checkout must never be committed).
+/.karmax/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+# Credentials and key material.
+secrets/
+credentials*.json
+service-account*.json
+*.pem
+*.p8
+*.p12
+*.pfx
+*.key
+*.kloop
+.DS_Store

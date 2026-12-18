@@ -176,3 +176,27 @@ func TestTheGoogleActionsRecordWhatTheySentAsTheOperator(t *testing.T) {
 		t.Errorf("invitation recorded as %+v", i)
 	}
 }
+
+// A reply in a direct message never goes into a thread, whatever thread the
+// caller passes; in a space the thread is kept.
+func TestReplyInADirectMessageIsNeverThreaded(t *testing.T) {
+	f, c := twoAccounts()
+	f.on("gws", "", "chat spaces get spaces/DM1", reply{out: `{"name":"spaces/DM1","spaceType":"DIRECT_MESSAGE"}`})
+	f.on("gws", "", "chat spaces get spaces/S1", reply{out: `{"name":"spaces/S1","spaceType":"SPACE"}`})
+	f.on("gws", "", "chat spaces messages create", reply{out: `{"name":"spaces/X/messages/r"}`})
+	send := toolNamed(t, Tools(c, time.UTC, "", nil), "gchat.send")
+
+	if res := run(t, send, map[string]any{"account": acctAddr, "space": "spaces/DM1", "thread": "spaces/DM1/threads/T", "text": "hi"}); res.IsError {
+		t.Fatalf("send in DM: %v", res.Error)
+	}
+	if got := f.find(t, "gws", "chat", "messages", "create", "spaces/DM1"); strings.Contains(strings.Join(got.args, " "), "threads/T") {
+		t.Errorf("a DM reply was threaded: %v", got)
+	}
+
+	if res := run(t, send, map[string]any{"account": acctAddr, "space": "spaces/S1", "thread": "spaces/S1/threads/T", "text": "hi"}); res.IsError {
+		t.Fatalf("send in space: %v", res.Error)
+	}
+	if got := f.find(t, "gws", "chat", "messages", "create", "spaces/S1"); !strings.Contains(strings.Join(got.args, " "), "threads/T") {
+		t.Errorf("a space reply lost its thread: %v", got)
+	}
+}

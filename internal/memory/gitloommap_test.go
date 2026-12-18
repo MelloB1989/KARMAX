@@ -25,6 +25,10 @@ func TestCategoryBecomesATopicDirectory(t *testing.T) {
 		"decision":     "facts/decisions/",
 		"preference":   "facts/operator/",
 		"user_info":    "facts/operator/",
+		"self":         "facts/operator/",
+		"org":          "facts/org/",
+		"rule":         "rules/",
+		"meeting":      "incidents/meetings/",
 		"":             "facts/context/",
 	}
 	for category, wantPrefix := range cases {
@@ -297,7 +301,7 @@ func TestATaskIsFiledInTheMonthItHappened(t *testing.T) {
 func TestPluralCategoriesAreFiledWhereTheirSingularsAre(t *testing.T) {
 	for cat, want := range map[string]string{
 		"people": "facts/people", "person": "facts/people", "projects": "facts/projects",
-		"decisions": "facts/decisions", "preferences": "facts/operator",
+		"decisions": "facts/decisions", "preferences": "facts/operator", "rules": "rules", "organisation": "facts/org",
 	} {
 		if got := topicFor(cat, time.Time{}); got != want {
 			t.Errorf("topicFor(%q) = %q, want %q", cat, got, want)
@@ -309,5 +313,38 @@ func TestAPluralCategoryIsNotTheSubject(t *testing.T) {
 	e := MemoryEntry{Category: "people", Tags: []string{"people"}, Content: "Omar moved to Fabrikam in October."}
 	if got := PathFor(e, nil); got != "facts/people/omar.md" {
 		t.Errorf("PathFor = %q, want facts/people/omar.md", got)
+	}
+}
+
+func TestAMeetingIsOneFileNamedByItsDay(t *testing.T) {
+	e := MemoryEntry{Category: "meeting", Tags: []string{"omar-lena"}, Content: "Meeting notes.",
+		OccurredAt: time.Date(2026, 12, 13, 12, 30, 0, 0, time.UTC)}
+	if got := PathFor(e, nil); got != "incidents/meetings/2026-12-13-omar-lena.md" {
+		t.Errorf("PathFor = %q", got)
+	}
+	e.Tags = []string{"2026-12-12-ada-self-test"}
+	if got := PathFor(e, nil); got != "incidents/meetings/2026-12-12-ada-self-test.md" {
+		t.Errorf("a dated subject is not dated twice: %q", got)
+	}
+}
+
+func TestARuleIsFiledInTheRulesTier(t *testing.T) {
+	e := MemoryEntry{Category: "rule", Tags: []string{"privacy"}, Content: "Ada keeps people's details private."}
+	if got := PathFor(e, nil); got != "rules/privacy.md" {
+		t.Errorf("PathFor = %q", got)
+	}
+}
+
+func TestSelfTopicIsConfigurable(t *testing.T) {
+	if got := SelfTopic(); got != "facts/operator" {
+		t.Fatalf("default SelfTopic = %q", got)
+	}
+	t.Setenv("GITLOOM_SELF_TOPIC", "facts/assistant/")
+	if got := SelfTopic(); got != "facts/assistant" {
+		t.Fatalf("SelfTopic = %q", got)
+	}
+	t.Setenv("GITLOOM_SELF_TOPIC", "../etc")
+	if got := SelfTopic(); got != "facts/operator" {
+		t.Fatalf("an unsafe folder was accepted: %q", got)
 	}
 }

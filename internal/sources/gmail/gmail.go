@@ -476,15 +476,21 @@ func (w *Watcher) consider(ctx context.Context, account string, st State, own ma
 		e.Urgent = false // context, never a page
 	}
 
-	isNew, err := w.seen.First(key)
+	told, err := w.seen.Has(key)
 	if err != nil {
 		return fmt.Errorf("gmail %s: seen: %w", account, err)
 	}
-	if !isNew {
+	if told {
 		return nil
 	}
-	if err := publish(e); err != nil {
+	// Published, then marked: a failed publish leaves the message unseen and
+	// the history id held, so it is told next tick; a crash in between
+	// republishes under the same id, which the bus absorbs.
+	if err := publish(e.Stable()); err != nil {
 		return fmt.Errorf("gmail %s: publish: %w", account, err)
+	}
+	if err := w.seen.Mark(key); err != nil {
+		return fmt.Errorf("gmail %s: seen: %w", account, err)
 	}
 	res.Published++
 	if e.Urgent {

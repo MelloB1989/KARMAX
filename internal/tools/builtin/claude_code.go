@@ -479,7 +479,19 @@ func (t *ClaudeCodeTool) runCLIOnce(ctx context.Context, workingDir, prompt, ses
 	timeoutCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(timeoutCtx, "claude", args...)
+	// A background delegation's run outlives the daemon (durablerun.go).
+	durable := durableRunFrom(ctx)
+	var durableOut *os.File
+	var cmd *exec.Cmd
+	if durable != nil {
+		var err error
+		if cmd, durableOut, err = durable.command(timeoutCtx, args); err != nil {
+			durable, cmd = nil, nil
+		}
+	}
+	if cmd == nil {
+		cmd = exec.CommandContext(timeoutCtx, "claude", args...)
+	}
 	cmd.Dir = workingDir
 	cmd.Env = t.harnessCmdEnv() // use claude's own auth, not KARMAX's gateway; karmax itself resolvable on PATH
 	if t.EngineBrowserToken != "" {
@@ -507,6 +519,9 @@ func (t *ClaudeCodeTool) runCLIOnce(ctx context.Context, workingDir, prompt, ses
 	cmd.Cancel = func() error { return terminateGroup(cmd, done) }
 	cmd.WaitDelay = 5 * time.Second
 
+	if durable != nil {
+		return durable.run(cmd, durableOut)
+	}
 	return cmd.CombinedOutput()
 }
 

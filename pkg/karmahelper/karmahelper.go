@@ -247,6 +247,9 @@ type ToolCallRecord struct {
 }
 
 func NewSession(cfg SessionConfig, agentTools []tools.Tool) *Session {
+	// Exclusive mode moves every session that may not reach an API onto
+	// Claude Code before anything is built for it (exclusive.go).
+	cfg = routeExclusive(cfg)
 	rec := &callRecorder{}
 	s := &Session{
 		cfg:   cfg,
@@ -341,6 +344,11 @@ func (s *Session) chat(ctx context.Context, userMessage string, kai engine, turn
 	if IsClaudeCode(s.cfg.Provider) {
 		return s.chatViaClaudeCode(ctx, userMessage, turnTools)
 	}
+	// Refused before anything is sent or added to history: in exclusive mode
+	// an API call happens only when the policy allows it at this moment.
+	if err := permitAPI(s.cfg, s.cfg.Provider); err != nil {
+		return "", nil, TokenInfo{}, err
+	}
 	// Taken from the caller's context, before the model sees anything — never
 	// from a tool argument, or the model could choose whose mailbox it reads.
 	s.setActor(connectorkit.ActorFrom(ctx))
@@ -431,6 +439,10 @@ func (s *Session) chat(ctx context.Context, userMessage string, kai engine, turn
 				return out, recs, info, nil
 			}
 			log.Printf("[karmahelper] fallback to claude-code failed: %v", ccErr)
+			continue
+		}
+		if err := permitAPI(s.cfg, fb.Provider); err != nil {
+			log.Printf("[karmahelper] fallback model %s/%s skipped: %v", fb.Provider, fb.Model, err)
 			continue
 		}
 		fbCfg := s.cfg

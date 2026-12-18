@@ -3,6 +3,8 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/mcp"
 	"github.com/MelloB1989/karmax/internal/policy"
@@ -34,6 +36,10 @@ type KarmaxConfig struct {
 	Integrations RegistryConfig `yaml:"integrations"`
 	// CallArchive keeps every call's audio, transcript and logs; off until dir is set.
 	CallArchive CallArchiveConfig `yaml:"call_archive"`
+	// Meet is the assistant in Google Meet: joining from the calendar.
+	Meet MeetConfig `yaml:"meet"`
+	// Org is the organisation the assistant works for, when it works for one.
+	Org OrgConfig `yaml:"org"`
 
 	// AutoStarted names agents that did not set triggers.run_on_start but that
 	// a comms channel or webhook route delivers to; Load switched them on. The
@@ -95,6 +101,69 @@ type HarnessConfig struct {
 	// disableAllHooks, …): what a session would otherwise have taken from the
 	// operator's own settings.
 	Settings map[string]any `yaml:"settings"`
+
+	// Exclusive makes the harness the only brain. Every model session that is
+	// not a phone call runs on Claude Code, whatever provider it is
+	// configured with; a turn the harness declines or fails is parked and
+	// retried rather than handed to a metered API; and nothing but the call
+	// path (and, past APIFallbackAfter, the agent-turn fallback) may reach a
+	// model API. See docs/CLAUDE-ONLY-ORCHESTRATOR.md.
+	Exclusive bool `yaml:"exclusive"`
+	// APIFallbackAfter, in exclusive mode, is how long the harness must have
+	// been unavailable without a break before agent turns may run on the
+	// metered API (a duration such as "30m"). Empty or "0" means never. A
+	// quota refusal whose window resets sooner than this is waited out.
+	APIFallbackAfter string `yaml:"api_fallback_after"`
+	// APIFallbackModel is the Anthropic model that fallback runs on. Empty
+	// uses the agent's own model. The key is read from
+	// KARMAX_FALLBACK_ANTHROPIC_API_KEY, and from nowhere else.
+	APIFallbackModel string `yaml:"api_fallback_model"`
+	// AlertSpace is a Google Chat space ("spaces/…") told when the harness
+	// has been out for AlertAfter, when the API fallback engages, and when
+	// the harness recovers: one message per change of state. Empty sends
+	// none; the operator's app notification fires either way.
+	AlertSpace string `yaml:"alert_space"`
+	// AlertAfter is how long an outage lasts before it is announced
+	// (default 10m).
+	AlertAfter string `yaml:"alert_after"`
+	// AlertSignature starts every alert, e.g. "Assistant (AI)". Default "KARMAX".
+	AlertSignature string `yaml:"alert_signature"`
+}
+
+// APIFallbackKeyEnv names the only variable the exclusive-mode API fallback
+// reads its key from. Deliberately not ANTHROPIC_API_KEY, which every Claude
+// Code session would inherit and bill to the API instead of the subscription.
+const APIFallbackKeyEnv = "KARMAX_FALLBACK_ANTHROPIC_API_KEY"
+
+// FallbackAfter is APIFallbackAfter parsed; zero means never.
+func (h HarnessConfig) FallbackAfter() time.Duration {
+	d, _ := parseOptionalDuration(h.APIFallbackAfter)
+	return d
+}
+
+// AlertAfterDuration is AlertAfter parsed, defaulting to ten minutes.
+func (h HarnessConfig) AlertAfterDuration() time.Duration {
+	d, _ := parseOptionalDuration(h.AlertAfter)
+	if d <= 0 {
+		return 10 * time.Minute
+	}
+	return d
+}
+
+// parseOptionalDuration reads "", "0" or a Go duration.
+func parseOptionalDuration(s string) (time.Duration, error) {
+	s = strings.TrimSpace(s)
+	if s == "" || s == "0" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, err
+	}
+	if d < 0 {
+		return 0, fmt.Errorf("must not be negative")
+	}
+	return d, nil
 }
 
 // MCPConfigJSON is MCPServers as a --mcp-config value, "" when none are set.
@@ -256,6 +325,44 @@ type VoiceConfig struct {
 	StopOnName bool `yaml:"stop_on_name"`
 }
 
+// OrgConfig names the organisation the assistant works for. Both fields are
+// optional: with none set, the assistant introduces and signs itself by its
+// name alone, and nothing is judged internal by email domain.
+type OrgConfig struct {
+	// Name is how the assistant names the organisation ("Ada (AI) from Acme").
+	Name string `yaml:"name"`
+	// Domain is the organisation's email domain (example.com): the default for
+	// meet.domain, and what "a colleague" means where the assistant follows up.
+	Domain string `yaml:"domain"`
+}
+
+// MeetConfig is the assistant in Google Meet (the gmeet voice integration).
+type MeetConfig struct {
+	// AutoJoin joins, at their start time, meetings on the assistant's own calendar that it is
+	// invited to, that have a Meet link, and that are internal: organised from Domain, with every
+	// guest in Domain. Unset means on; it only acts when the gmeet integration is configured.
+	AutoJoin *bool `yaml:"auto_join"`
+	// Domain is the organisation's email domain (default org.domain); meetings with anyone outside
+	// it are never joined, and the notes are emailed only to participants in it.
+	Domain string `yaml:"domain"`
+	// Account is the calendar read, by default the first signed-in account in Domain.
+	Account string `yaml:"account"`
+	// Command joins a meeting: Command join <url> --event ... It is an external helper that opens
+	// the meeting in a browser and connects it to the gmeet integration's meet server; auto-join
+	// stays off until it is set.
+	Command string `yaml:"command"`
+	// NameAliases are words live captions make of the assistant's name (voice.name), each one
+	// heard as the name anywhere in a sentence: "Aida", "Ida" for "Ada". The name itself always is.
+	NameAliases []string `yaml:"name_aliases"`
+	// JoinEarlySeconds is how long before the start it joins (default 30); JoinLateMinutes is how
+	// long after the start it still joins a meeting it has not joined (default 10).
+	JoinEarlySeconds int `yaml:"join_early_seconds"`
+	JoinLateMinutes  int `yaml:"join_late_minutes"`
+}
+
+// AutoJoinOn reads auto_join, which is on unless set false.
+func (m MeetConfig) AutoJoinOn() bool { return m.AutoJoin == nil || *m.AutoJoin }
+
 // CallArchiveConfig copies each recorded call into a permanent archive folder.
 type CallArchiveConfig struct {
 	// Dir is the archive; empty leaves the archive off.
@@ -386,13 +493,16 @@ type AgentDefConfig struct {
 	Description  string   `yaml:"description"`
 	Tags         []string `yaml:"tags"`
 	SystemPrompt string   `yaml:"system_prompt"`
-	Model        string   `yaml:"model"`
-	Provider     string   `yaml:"provider"`
-	Temperature  float32  `yaml:"temperature"`
-	MaxTokens    int      `yaml:"max_tokens"`
-	Tools        []string `yaml:"tools"`
-	CoreTools    []string `yaml:"core_tools"`
-	MCPs         []string `yaml:"mcps"`
+	// SystemPromptFile is read when the agent starts and placed ahead of
+	// SystemPrompt, so a persona kept in a repo is never a stale inline copy.
+	SystemPromptFile string   `yaml:"system_prompt_file"`
+	Model            string   `yaml:"model"`
+	Provider         string   `yaml:"provider"`
+	Temperature      float32  `yaml:"temperature"`
+	MaxTokens        int      `yaml:"max_tokens"`
+	Tools            []string `yaml:"tools"`
+	CoreTools        []string `yaml:"core_tools"`
+	MCPs             []string `yaml:"mcps"`
 	// HarnessKind is the harness.kinds entry this agent thinks in. Empty is
 	// "agent". Lets one agent run as the fleet's orchestrator (a launched,
 	// named, resident kind) without making every agent one.

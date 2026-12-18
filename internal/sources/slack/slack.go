@@ -554,9 +554,9 @@ func (s *Source) readConv(ctx context.Context, t *team, c *conv, res *Result) er
 		if fresh {
 			e = e.WatchedSince(t.watchedSince)
 		}
-		if first, err := s.seen.First(e.Key); err != nil {
+		if told, err := s.seen.Has(e.Key); err != nil {
 			return err
-		} else if !first {
+		} else if told {
 			continue
 		}
 		// A channel's ordinary talk goes out as one event per read; a DM or
@@ -565,7 +565,13 @@ func (s *Source) readConv(ctx context.Context, t *team, c *conv, res *Result) er
 			chatter = append(chatter, e)
 			continue
 		}
-		if err := s.publish(e); err != nil {
+		// Published, then marked, and the cursor moved only after all of it:
+		// a failed publish leaves the message to be told next read; a crash
+		// in between republishes under the same id, which the bus absorbs.
+		if err := s.publish(e.Stable()); err != nil {
+			return err
+		}
+		if err := s.seen.Mark(e.Key); err != nil {
 			return err
 		}
 		res.Published++
@@ -573,6 +579,11 @@ func (s *Source) readConv(ctx context.Context, t *team, c *conv, res *Result) er
 	if len(chatter) > 0 {
 		if err := s.publish(batch(c, chatter)); err != nil {
 			return err
+		}
+		for _, e := range chatter {
+			if err := s.seen.Mark(e.Key); err != nil {
+				return err
+			}
 		}
 		res.Published++
 	}
@@ -594,7 +605,7 @@ func (s *Source) readConv(ctx context.Context, t *team, c *conv, res *Result) er
 // with every line in the summary and the messages in its data.
 func batch(c *conv, evs []sources.Event) sources.Event {
 	if len(evs) == 1 {
-		return evs[0]
+		return evs[0].Stable()
 	}
 	first, last := evs[0], evs[len(evs)-1]
 	lines := make([]string, 0, len(evs))
@@ -617,7 +628,8 @@ func batch(c *conv, evs []sources.Event) sources.Event {
 		clip(firstLine(fmt.Sprint(last.Data["said"])), 120))
 	e.Summary = clip(fmt.Sprintf("New in #%s on the %v Slack:\n%s", c.name, firstNonEmpty(fmt.Sprint(last.Data["team"]),
 		fmt.Sprint(last.Data["workspace"])), strings.Join(lines, "\n")), 6000)
-	return e
+	// Named by the messages it spans, so the same read republished is one event.
+	return e.Stable("batch", first.Key)
 }
 
 // offer publishes a message if it is an event and new. fresh is a read with
@@ -631,11 +643,14 @@ func (s *Source) offer(ctx context.Context, t *team, c *conv, m message, fresh b
 	if fresh {
 		e = e.WatchedSince(t.watchedSince)
 	}
-	first, err := s.seen.First(e.Key)
-	if err != nil || !first {
+	told, err := s.seen.Has(e.Key)
+	if err != nil || told {
 		return err
 	}
-	if err := s.publish(e); err != nil {
+	if err := s.publish(e.Stable()); err != nil {
+		return err
+	}
+	if err := s.seen.Mark(e.Key); err != nil {
 		return err
 	}
 	res.Published++
