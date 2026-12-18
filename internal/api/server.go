@@ -1518,6 +1518,9 @@ func (s *Server) handleCallTool(w http.ResponseWriter, r *http.Request) {
 	if member := strings.TrimSpace(r.URL.Query().Get("as")); member != "" {
 		ctx = connectorkit.WithActor(ctx, member)
 	}
+	// A call from a harness session's shell says which session it came from,
+	// so work it starts can find its way back to that conversation.
+	ctx = tools.WithCallerSession(ctx, r.Header.Get(tools.CallerSessionHeader))
 
 	res, err := executeAgentTool(ctx, ag, name, input)
 	if err != nil {

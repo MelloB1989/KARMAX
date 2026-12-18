@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/config"
+	"github.com/MelloB1989/karmax/internal/harness"
+	"github.com/MelloB1989/karmax/internal/tools"
 )
 
 // Small HTTP client for talking to a running KARMAX instance's API. Commands
@@ -64,6 +66,11 @@ func apiDo(method, path string, body any, timeout time.Duration) (map[string]any
 		req.Header.Set("Authorization", "Bearer "+t)
 	}
 	req.Header.Set("Accept", "application/json")
+	// Run from a harness session's shell: say which session, so the daemon
+	// can route what this call starts back to that conversation.
+	if k := strings.TrimSpace(os.Getenv(harness.SessionEnv)); k != "" {
+		req.Header.Set(tools.CallerSessionHeader, k)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

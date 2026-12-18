@@ -39,6 +39,10 @@ type DelegationOrigin struct {
 // exist yet; run() starts it under that id instead of resuming it.
 const freshSessionKey = "_fresh_session_id"
 
+// originSessionKey carries, in a delegation's journalled input, the harness
+// session that started it; announced as origin_session.
+const originSessionKey = "_origin_session"
+
 // delegationRowID is a delegation's journal row.
 func delegationRowID(jobID string) string { return "delegation-" + jobID }
 
@@ -124,6 +128,12 @@ func (t *ClaudeCodeTool) announceDelegation(jobID, prompt string, res tools.Tool
 				payload["origin_channel_id"] = row.ChannelID
 				payload["origin_target"] = row.Target
 				payload["origin_where"] = row.Context
+			}
+			var in map[string]any
+			if json.Unmarshal([]byte(row.Progress), &in) == nil {
+				if k, _ := in[originSessionKey].(string); k != "" {
+					payload["origin_session"] = k
+				}
 			}
 		}
 	}
