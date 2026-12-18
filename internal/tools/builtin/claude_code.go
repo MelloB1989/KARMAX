@@ -219,7 +219,7 @@ func (t *ClaudeCodeTool) Execute(ctx context.Context, input map[string]any) (too
 	// inline, it holds the agent's session for ten minutes and every other chat
 	// waits. Backgrounding it is what keeps the agent answering meanwhile.
 	if bg, _ := input["background"].(bool); bg && t.Publish != nil {
-		return t.startBackground(input, prompt), nil
+		return t.startBackground(ctx, input, prompt), nil
 	}
 	return t.run(ctx, input, prompt)
 }
@@ -230,9 +230,14 @@ func (t *ClaudeCodeTool) Execute(ctx context.Context, input map[string]any) (too
 // delegation is journalled first (delegation.go): which session it runs
 // under, its input, and whose request it serves. A restart resumes it from
 // there, and its result still reaches whoever asked.
-func (t *ClaudeCodeTool) startBackground(input map[string]any, prompt string) tools.ToolResult {
+func (t *ClaudeCodeTool) startBackground(ctx context.Context, input map[string]any, prompt string) tools.ToolResult {
 	jobID := uuid.New().String()
 	input = t.pinSession(input, prompt)
+	// The session that asked for it, so its result is told in the same
+	// conversation (delegation.completed's origin_session).
+	if k := tools.CallerSession(ctx); k != "" {
+		input[originSessionKey] = k
+	}
 	t.journalDelegation(jobID, input, prompt)
 	go t.runDelegation(jobID, input, prompt)
 
