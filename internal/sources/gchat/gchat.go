@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/sources"
 )
 
@@ -453,7 +454,23 @@ func (w *Watcher) event(account string, me Me, sp Space, m Message, p Person) so
 	if p.Email != "" {
 		e.Data["sender_email"] = p.Email
 	}
+	person := p.Email
+	if person == "" {
+		person = m.Sender
+	}
+	e.Conversation = Conversation(account, sp, m, person)
 	return e
+}
+
+// Conversation is the conversation a Chat message belongs to: a direct
+// message or group chat is one conversation; in a space, each thread is
+// its own (a space holds many unrelated threads).
+func Conversation(account string, sp Space, m Message, person string) bus.Conversation {
+	id := strings.ToLower(account) + "/" + sp.Name
+	if sp.Type == "SPACE" && m.Thread != "" {
+		id = strings.ToLower(account) + "/" + m.Thread
+	}
+	return bus.Conversation{Channel: SourceName, ID: id, Person: person}
 }
 
 // ErrNotWorkspace is returned by a path when the account is a personal Google

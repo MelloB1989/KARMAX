@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/MelloB1989/karmax/internal/bus"
 	"strings"
 	"testing"
 	"time"
@@ -235,6 +236,9 @@ func TestANewMessageIsAnEventAboutItsSender(t *testing.T) {
 	}
 	if st := r.store[acct]; st.HistoryID != "200" {
 		t.Errorf("history id not advanced: %+v", st)
+	}
+	if c, ok := bus.ConversationOf(e.BusEvent("a")); !ok || c.Key() != "conv:gmail:"+acct+"/m1" || c.Person != "dana@example.org" {
+		t.Errorf("conversation %+v, want the thread on the account", c)
 	}
 	if r.api.calls["thread:m1"] != 0 {
 		t.Error("the first message of a thread needs no thread lookup")

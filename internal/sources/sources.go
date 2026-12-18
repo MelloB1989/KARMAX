@@ -53,6 +53,11 @@ type Event struct {
 	// leaves filing what it says to the syncer, so memory holds the
 	// conversation once.
 	MemorySynced bool
+	// Conversation is who the item belongs to, for an item that is a message
+	// someone wrote (a chat message, an email, an issue comment): the source
+	// sets it in one place, and the orchestrator gives each conversation its
+	// own session (docs/CONVERSATIONS.md). Zero for anything else.
+	Conversation bus.Conversation
 	Data         map[string]any
 	// ID is the bus event id. Empty mints a random one; Stable derives one
 	// from the item, so a republish after a crash between publishing and
@@ -109,6 +114,7 @@ func (e Event) BusEvent(agentID string) bus.Event {
 	if !e.At.IsZero() {
 		ev.Timestamp = e.At
 	}
+	ev = bus.WithConversation(ev, e.Conversation)
 	ev.Meta = map[string]string{"source": e.Source, "account": e.Account}
 	if e.ID != "" {
 		ev.ID = e.ID
