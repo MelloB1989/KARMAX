@@ -161,6 +161,10 @@ type Config struct {
 	// (usage, breaker, audit) before this is called. Nil drops it after
 	// accounting.
 	OnBackgroundTurn func(key, kind string, t Turn)
+	// KeyIdle overrides the kind's idle window for sessions whose key starts
+	// with a prefix here (the longest matching prefix wins): one kind can
+	// serve sessions that should stay warm for different lengths of time.
+	KeyIdle map[string]time.Duration
 }
 
 // Supervisor owns every live harness session.
@@ -291,6 +295,16 @@ type Options struct {
 	// final text, marked Late. Called off the session's reader, after the
 	// turn is accounted. Nil leaves such a turn to OnBackgroundTurn.
 	OnLate func(Turn)
+	// OnFresh is asked for a recap when this key's conversation had a
+	// transcript and the session had to start without it: past the turn
+	// limit, or because the transcript to resume was gone. What it returns
+	// is put before the turn's text, so the conversation is not lost
+	// outright. Nil, or an empty recap, sends the text as it is.
+	OnFresh func() string
+
+	// forceFresh starts the session over even though its record names a
+	// transcript: the resume was tried and the transcript is gone.
+	forceFresh bool
 }
 
 // Send is the whole caller-facing surface: give it a key and a message.
@@ -322,7 +336,21 @@ func (s *Supervisor) SendWith(ctx context.Context, key, kind, text string, opt O
 		return Turn{}, err
 	}
 
-	turn, err := sess.send(ctx, text, pol.TurnTimeout, opt.OnEvent, opt.OnLate)
+	turn, err := sess.send(ctx, withRecap(sess, text, opt), pol.TurnTimeout, opt.OnEvent, opt.OnLate)
+
+	// A resume whose transcript is gone (cleaned up, another machine, a
+	// moved workdir) fails at once, and would fail on every message after:
+	// the record still names it. Started over once, with the caller's recap.
+	if err != nil && sess.resumed && len(turn.ToolCalls) == 0 && transcriptMissing(sess) {
+		s.log.Warn("harness: the transcript to resume is gone; starting the conversation over", "key", key, "session", sess.ID)
+		s.kill(key, HarnessDead, "transcript to resume is gone")
+		opt.forceFresh = true
+		sess, err = s.open(ctx, key, kind, pol, opt)
+		if err != nil {
+			return Turn{}, err
+		}
+		turn, err = sess.send(ctx, withRecap(sess, text, opt), pol.TurnTimeout, opt.OnEvent, opt.OnLate)
+	}
 
 	// Quota is reported per turn, so the breaker learns from every call
 	// including the ones that fail.
@@ -369,6 +397,36 @@ func (s *Supervisor) SendWith(ctx context.Context, key, kind, text string, opt O
 		}
 	}
 	return turn, nil
+}
+
+// withRecap is the turn's text, after the caller's recap when the session
+// started over without the conversation's transcript. Asked once per such
+// session: its later turns have the recap in their own transcript.
+func withRecap(sess *Session, text string, opt Options) string {
+	if !sess.lostHistory {
+		return text
+	}
+	sess.lostHistory = false
+	if opt.OnFresh == nil {
+		return text
+	}
+	recap := strings.TrimSpace(opt.OnFresh())
+	if recap == "" {
+		return text
+	}
+	return recap + "\n\n" + text
+}
+
+// transcriptMissing reports whether a resumed process died because the CLI
+// found no transcript under the session id it was given.
+func transcriptMissing(sess *Session) bool {
+	// It exits at once; a failed write can be seen a moment before the
+	// process is reaped and its stderr complete.
+	if sess.stderr == nil || !sess.diedWithin(2*time.Second) {
+		return false
+	}
+	why := strings.ToLower(sess.stderr.String())
+	return strings.Contains(why, "no conversation found")
 }
 
 // background accounts a turn no caller was waiting for, exactly as SendWith
@@ -491,10 +549,18 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 		resume = false
 		opt.SessionID = ""
 	}
+	// Started over, by the turn limit or a transcript that is gone: the
+	// conversation had a history this session will not have.
+	lost := !resume && rec != nil && rec.Turns > 0
+	if opt.forceFresh && resume {
+		resume, lost = false, true
+	}
 	id := ""
 	switch {
 	case resume:
 		id = rec.HarnessSessionID
+	case opt.forceFresh:
+		id = uuid.New().String()
 	case strings.TrimSpace(opt.SessionID) != "":
 		id = strings.TrimSpace(opt.SessionID)
 	default:
@@ -512,6 +578,7 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 			OnlyMCPConfig: s.cfg.OnlyMCPConfig, Limit: limit, Unit: unit, stopUnit: s.stopUnit}
 		s.customise(sess, pol)
 		sess.onBackground = func(t Turn, claim func(Turn)) { s.background(key, kind, t, claim) }
+		sess.resumed, sess.lostHistory = resume, lost
 		return sess
 	}
 	var sess *Session
@@ -755,7 +822,8 @@ func (s *Supervisor) Reap(now time.Time) {
 	}
 	for _, r := range recs {
 		pol := s.policy(r.Kind)
-		if pol.Resident || pol.Idle <= 0 || now.Sub(r.LastActivityAt) <= pol.Idle {
+		idle := s.idleFor(r.Key, pol)
+		if pol.Resident || idle <= 0 || now.Sub(r.LastActivityAt) <= idle {
 			continue
 		}
 		if s.CloseIfIdle(r.Key) {
@@ -766,6 +834,68 @@ func (s *Supervisor) Reap(now time.Time) {
 		// turn does not update LastActivityAt until it finishes, so without
 		// this the reaper would go after the session doing the most work.
 	}
+}
+
+// idleFor is how long key may sit idle: Config.KeyIdle's longest matching
+// prefix, else its kind's window.
+func (s *Supervisor) idleFor(key string, pol Policy) time.Duration {
+	best, idle := -1, pol.Idle
+	for prefix, d := range s.cfg.KeyIdle {
+		if d > 0 && strings.HasPrefix(key, prefix) && len(prefix) > best {
+			best, idle = len(prefix), d
+		}
+	}
+	return idle
+}
+
+// MakeRoom keeps the live sessions match selects below max: while there are
+// max or more, it closes the least recently used of them that is idle,
+// never keep. A closed session stays resumable, so the next message to it
+// picks its conversation up again. Reports how many it closed. Like the
+// global cap, this is soft: sessions that are all mid-turn are not cut off.
+func (s *Supervisor) MakeRoom(match func(key string) bool, max int, keep string) int {
+	if max <= 0 || match == nil {
+		return 0
+	}
+	count := func() int {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		n := 0
+		for k, sess := range s.live {
+			if match(k) && sess.Alive() {
+				n++
+			}
+		}
+		return n
+	}
+	if count() < max {
+		return 0
+	}
+	recs, err := s.store.ListHarnessSessions(HarnessLive, HarnessIdle)
+	if err != nil {
+		return 0
+	}
+	sort.Slice(recs, func(i, j int) bool { return recs[i].LastActivityAt.Before(recs[j].LastActivityAt) })
+	closed := 0
+	for _, r := range recs {
+		if count() < max {
+			break
+		}
+		if r.Key == keep || !match(r.Key) {
+			continue
+		}
+		s.mu.Lock()
+		running := s.live[r.Key].Alive()
+		s.mu.Unlock()
+		if !running {
+			continue
+		}
+		if s.CloseIfIdle(r.Key) {
+			closed++
+			s.log.Info("harness: at the group's session cap, closed the least recently used", "key", r.Key)
+		}
+	}
+	return closed
 }
 
 // ReviveResident restarts every resident session that is not running, so its
