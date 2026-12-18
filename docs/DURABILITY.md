@@ -55,6 +55,7 @@ deploy as a job of its own (it restarts this daemon). The script decides what
 | **Memory loops** (`gchat-memory`, `gmail-memory`, ...) | `<loop>-cursor` KV | Cursor moves only after a batch is applied, so an interrupted batch is read again. |
 | **Proposals** | `proposals` | Pending ones survive and can be decided after a restart. |
 | **Harness sessions** | `harness_sessions` | Orphans are reaped at start; the next message resumes the session from its transcript. |
+| **Conversation sessions** (`agent:<id>:conv:…`, [CONVERSATIONS.md](CONVERSATIONS.md)) | `harness_sessions` (the conversation → Claude session id mapping), a recap of the last exchanges in KV `harness-conversation-recap` | Each conversation's next message resumes its own transcript. A journalled, parked or interrupted turn is redelivered with its event, which still carries its conversation, so it resumes into the same session. A transcript that cannot be resumed is started over once with the recap. A background delegation's result returns to the conversation that started it (`origin_session`, journalled with the delegation). |
 
 ## Meetings
 
@@ -86,6 +87,10 @@ Notes are written once per meeting, when the meeting is over:
   running, announced from disk when finished while down, resumed when killed,
   files cleaned up), plus the existing `delegation_test.go`.
 - Drain and shutdown: `internal/agent/drain_test.go`.
+- Conversation sessions: `internal/runtime/conversations_test.go` (resumed
+  after a restart, after the cap closed one, recap when the transcript is
+  gone), `internal/harness/conversations_test.go`, and
+  `internal/tools/builtin/delegation_conversation_test.go`.
 - Boot double run: `TestBootResumesOnlyTurnsFromBeforeThisProcess`.
 - Meeting notes: `internal/runtime/meetrecover_test.go`.
 - Catch-up: `internal/scheduler/catchup_test.go`.
@@ -115,6 +120,9 @@ Notes are written once per meeting, when the meeting is over:
 - **Delegation resumes** have no attempt limit, and a resumed delegation uses
   the default 10-minute CLI timeout, not the original call's.
 - **Parked turns** are only re-sent while exclusive mode is on.
+- **A conversation's recap** holds only exchanges completed since this
+  change, shortened to 600 characters a side. A conversation that loses its
+  transcript before any exchange was kept starts over with no history.
 - **Freshness windows**: after downtime, chat events older than 15 min and
   other events older than 24h are dropped by the router on purpose.
 - **Webhooks without a delivery id** get random ids, so a sender's retry is a
