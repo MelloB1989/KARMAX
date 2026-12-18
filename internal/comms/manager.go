@@ -313,7 +313,7 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 			senderLabel, _ := msg.Metadata["sender_label"].(string)
 
 			// Publish to event bus.
-			m.bus.Publish(bus.NewEvent(EventCommsMessage, agentID, map[string]any{
+			m.bus.Publish(bus.WithConversation(bus.NewEvent(EventCommsMessage, agentID, map[string]any{
 				"sender_jid":         senderJID,
 				"sender_role":        senderRole,
 				"sender_is_operator": senderIsOperator,
@@ -336,7 +336,7 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 				// The originating WhatsApp message id, so a loop can reply
 				// quoting the exact message that triggered it.
 				"wacli_message_id": wacliMessageID,
-			}))
+			}), MessageConversation(ch, msg)))
 		}
 	}
 }
@@ -812,4 +812,20 @@ func isDuplicateMessage(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "unique") || strings.Contains(msg, "duplicate")
+}
+
+// MessageConversation is the conversation an inbound message belongs to,
+// the same rule for every comms channel: the chat it arrived in, on the
+// KARMAX channel (account) that received it. Every channel's messages pass
+// through here, so a new channel needs nothing of its own to get one.
+func MessageConversation(ch Channel, msg Message) bus.Conversation {
+	chatID := strings.TrimSpace(msg.ChannelID)
+	if chatID == "" {
+		return bus.Conversation{}
+	}
+	kind := strings.TrimSpace(msg.ChannelType)
+	if kind == "" {
+		kind = ch.Type()
+	}
+	return bus.Conversation{Channel: kind, ID: ch.ID() + "/" + chatID, Person: msg.SenderID}
 }

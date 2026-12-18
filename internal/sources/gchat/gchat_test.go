@@ -3,6 +3,7 @@ package gchat
 import (
 	"context"
 	"errors"
+	"github.com/MelloB1989/karmax/internal/bus"
 	"strings"
 	"testing"
 	"time"
@@ -214,6 +215,21 @@ func TestNewMessagesMentionsAndDMs(t *testing.T) {
 	}
 	if !strings.Contains(got[2].Title, "Launch crew") || !strings.Contains(got[2].Title, "mentioned you") {
 		t.Errorf("mention title %q", got[2].Title)
+	}
+	// Every message names its conversation: a DM is one, whoever writes in
+	// it; in a space, each thread is its own.
+	conv := func(e sources.Event) string {
+		c, ok := bus.ConversationOf(e.BusEvent("a"))
+		if !ok {
+			t.Fatalf("%s %q has no conversation", e.Type, e.Title)
+		}
+		return c.Key()
+	}
+	if conv(got[0]) != conv(got[1]) || conv(got[0]) != "conv:gchat:"+acct+"/"+dm {
+		t.Errorf("the DM's two messages are conversations %q and %q", conv(got[0]), conv(got[1]))
+	}
+	if conv(got[2]) == conv(got[3]) || !strings.HasPrefix(conv(got[2]), "conv:gchat:"+acct+"/"+team+"/threads/") {
+		t.Errorf("two threads in a space share a conversation, or it is not the thread: %q %q", conv(got[2]), conv(got[3]))
 	}
 }
 
