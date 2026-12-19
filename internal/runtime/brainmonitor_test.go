@@ -3,9 +3,14 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/harness"
+	"github.com/MelloB1989/karmax/internal/store"
 )
 
 // fakeBrainSender stands in for *harness.Supervisor: just enough to drive
@@ -23,112 +28,230 @@ func (f *fakeBrainSender) Send(ctx context.Context, key, kind, text string) (har
 	return f.turn, f.err
 }
 
-// The harness answering at all — any non-empty reply — is a healthy brain.
-func TestBrainMonitorReportsHealthyWhenTheHarnessAnswers(t *testing.T) {
-	h := &fakeBrainSender{turn: harness.Turn{Text: "OK"}}
-	health, reason := checkBrainHealth(context.Background(), h)
-	if health != brainHealthy {
-		t.Fatalf("health = %v, want brainHealthy (reason %q)", health, reason)
+type fakeOutageStore struct {
+	mu   sync.Mutex
+	rows map[string]store.AttentionHealth
+}
+
+func (f *fakeOutageStore) AttentionHealthDown() ([]store.AttentionHealth, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []store.AttentionHealth
+	for _, r := range f.rows {
+		out = append(out, r)
+	}
+	return out, nil
+}
+func (f *fakeOutageStore) PutAttentionHealth(h store.AttentionHealth) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rows[h.Component] = h
+	return nil
+}
+func (f *fakeOutageStore) DeleteAttentionHealth(c string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.rows, c)
+	return nil
+}
+
+// watchRig is a brainWatch on a fake clock, store and WhatsApp, flushing inline.
+type watchRig struct {
+	w     *brainWatch
+	st    *fakeOutageStore
+	at    time.Time
+	sent  []string // confirmed sends
+	tries int
+	fail  int // sends still to fail unconfirmed
+}
+
+func newWatchRig() *watchRig {
+	r := &watchRig{st: &fakeOutageStore{rows: map[string]store.AttentionHealth{}}, at: time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)}
+	r.w = r.watch()
+	return r
+}
+
+func (r *watchRig) watch() *brainWatch {
+	w := newBrainWatch(r.st, func(_ context.Context, text string) (string, error) {
+		r.tries++
+		if r.fail > 0 {
+			r.fail--
+			return "", errors.New("wacli did not confirm the send with a message id")
+		}
+		r.sent = append(r.sent, text)
+		return fmt.Sprintf("3EB0%d", len(r.sent)), nil
+	}, nil, nil)
+	w.now = func() time.Time { return r.at }
+	w.kick = func() { w.flush(context.Background()) }
+	return w
+}
+
+func (r *watchRig) turn(err error, after time.Duration) {
+	r.at = r.at.Add(after)
+	r.w.onTurn("api/summary", "summary", err)
+}
+
+var errHarness = errors.New("harness stdin closed: write |1: broken pipe")
+
+func TestOneOutageGivesOneAlertAndOneRecovery(t *testing.T) {
+	r := newWatchRig()
+	for i := 0; i < 10; i++ {
+		r.turn(errHarness, 30*time.Second)
+	}
+	if len(r.sent) != 1 {
+		t.Fatalf("sent %d alerts for one outage: %q", len(r.sent), r.sent)
+	}
+	if !strings.Contains(r.sent[0], "broken pipe") || !strings.Contains(r.sent[0], "Claude Code") {
+		t.Fatalf("the alert does not say what failed: %q", r.sent[0])
+	}
+	r.w.flush(context.Background()) // a monitor tick mid-outage
+	for i := 0; i < 3; i++ {
+		r.turn(nil, time.Minute)
+	}
+	r.w.flush(context.Background())
+	if len(r.sent) != 2 || !strings.Contains(r.sent[1], "answering again") {
+		t.Fatalf("want exactly one alert and one recovery, sent %q", r.sent)
 	}
 }
 
-// A real error from the harness — not a breaker trip — is what "down" means.
-func TestBrainMonitorReportsDownWhenTheHarnessFails(t *testing.T) {
-	h := &fakeBrainSender{err: errors.New("harness process crashed")}
-	health, reason := checkBrainHealth(context.Background(), h)
-	if health != brainDownState {
-		t.Fatalf("health = %v, want brainDownState", health)
+func TestABlipIsNotAnOutage(t *testing.T) {
+	r := newWatchRig()
+	for i := 0; i < 3; i++ {
+		r.turn(errHarness, 5*time.Second)
 	}
-	if reason == "" {
-		t.Fatal("reason is empty, want the underlying error")
-	}
-}
-
-// The single most important distinction: an open circuit breaker means the
-// daemon is deliberately pausing on quota — the system working as designed —
-// and must never be reported as the brain being down.
-func TestAnOpenBreakerIsNotReportedAsDown(t *testing.T) {
-	h := &fakeBrainSender{err: harness.ErrBreakerOpen{Reason: "5h window is 92% used"}}
-	health, reason := checkBrainHealth(context.Background(), h)
-	if health == brainDownState {
-		t.Fatalf("health = brainDownState, want anything but that for a breaker-open error")
-	}
-	if health != brainPaused {
-		t.Fatalf("health = %v, want brainPaused", health)
-	}
-	if reason != "5h window is 92% used" {
-		t.Fatalf("reason = %q, want the breaker's own reason", reason)
+	r.turn(nil, time.Second)
+	if r.tries != 0 {
+		t.Fatalf("three failures in fifteen seconds paged the operator: %q", r.sent)
 	}
 }
 
-// Edge-triggered: a real outage produces exactly one alert while it persists,
-// and exactly one recovery message when it clears — never a message every
-// tick. A breaker-open reading in between must not reset the latch or alert.
-func TestBrainMonitorDoesNotAlertTwiceForOneOutage(t *testing.T) {
-	m := &brainMonitorLatch{}
-	down := &fakeBrainSender{err: errors.New("connection refused")}
-
-	event, _ := m.tick(context.Background(), down)
-	if event != brainMonitorAlertDown {
-		t.Fatalf("first failing tick: event = %v, want brainMonitorAlertDown", event)
+func TestAnUnconfirmedAlertIsSentAgainAndOnlyOnceConfirmed(t *testing.T) {
+	r := newWatchRig()
+	r.fail = 1
+	for i := 0; i < 4; i++ {
+		r.turn(errHarness, 30*time.Second)
 	}
-
-	event, _ = m.tick(context.Background(), down)
-	if event != brainMonitorNone {
-		t.Fatalf("second failing tick: event = %v, want brainMonitorNone (no repeat alert)", event)
+	if len(r.sent) != 0 || r.tries != 1 {
+		t.Fatalf("tries = %d, sent = %q", r.tries, r.sent)
 	}
-
-	event, _ = m.tick(context.Background(), down)
-	if event != brainMonitorNone {
-		t.Fatalf("third failing tick: event = %v, want brainMonitorNone (no repeat alert)", event)
-	}
-
-	// A breaker trip mid-outage is not a recovery and not a fresh down: it
-	// must produce no event and must not clear the latch.
-	paused := &fakeBrainSender{err: harness.ErrBreakerOpen{Reason: "window exhausted"}}
-	event, _ = m.tick(context.Background(), paused)
-	if event != brainMonitorNone {
-		t.Fatalf("paused tick mid-outage: event = %v, want brainMonitorNone", event)
-	}
-
-	healthy := &fakeBrainSender{turn: harness.Turn{Text: "OK"}}
-	event, _ = m.tick(context.Background(), healthy)
-	if event != brainMonitorAlertRecovered {
-		t.Fatalf("recovering tick: event = %v, want brainMonitorAlertRecovered", event)
-	}
-
-	// And recovery itself only fires once.
-	event, _ = m.tick(context.Background(), healthy)
-	if event != brainMonitorNone {
-		t.Fatalf("second healthy tick: event = %v, want brainMonitorNone (no repeat recovery)", event)
+	r.w.flush(context.Background()) // the next tick
+	r.w.flush(context.Background())
+	if len(r.sent) != 1 || r.tries != 2 {
+		t.Fatalf("an unconfirmed alert was not retried exactly once: tries = %d, sent = %q", r.tries, r.sent)
 	}
 }
 
-// A breaker-open reading before any outage was ever observed must not be
-// mistaken for one: no alert, no latched "down" state.
-func TestAnOpenBreakerNeverLatchesDownFromHealthy(t *testing.T) {
-	m := &brainMonitorLatch{}
-	paused := &fakeBrainSender{err: harness.ErrBreakerOpen{Reason: "quota"}}
-	event, _ := m.tick(context.Background(), paused)
-	if event != brainMonitorNone {
-		t.Fatalf("event = %v, want brainMonitorNone", event)
+func TestNoRecoveryForAnAlertThatNeverWentOut(t *testing.T) {
+	r := newWatchRig()
+	r.fail = 100
+	for i := 0; i < 4; i++ {
+		r.turn(errHarness, 30*time.Second)
 	}
-	if m.down {
-		t.Fatal("latch.down = true, want false — a paused breaker is not a down brain")
+	r.fail = 0
+	r.turn(nil, time.Minute)
+	r.w.flush(context.Background())
+	if len(r.sent) != 0 {
+		t.Fatalf("told the operator it recovered from an outage they never heard of: %q", r.sent)
+	}
+}
+
+func TestARestartMidOutageDoesNotAlertAgain(t *testing.T) {
+	r := newWatchRig()
+	for i := 0; i < 4; i++ {
+		r.turn(errHarness, 30*time.Second)
+	}
+	r.w = r.watch() // the daemon restarted; the outage is on record
+	for i := 0; i < 4; i++ {
+		r.turn(errHarness, 30*time.Second)
+	}
+	r.w.flush(context.Background())
+	if len(r.sent) != 1 {
+		t.Fatalf("a restart repeated the alert: %q", r.sent)
+	}
+	r.turn(nil, time.Minute)
+	if len(r.sent) != 2 || !strings.Contains(r.sent[1], "answering again") {
+		t.Fatalf("no recovery after the restart: %q", r.sent)
+	}
+}
+
+// The account refusing turns is the brain being out, whatever the cause.
+func TestARefusingAccountIsAnOutage(t *testing.T) {
+	r := newWatchRig()
+	for i := 0; i < 4; i++ {
+		r.turn(harness.ErrBreakerOpen{Reason: "the account refused: rejected"}, 30*time.Second)
+	}
+	if len(r.sent) != 1 || !strings.Contains(r.sent[0], "the account refused: rejected") {
+		t.Fatalf("sent %q", r.sent)
+	}
+}
+
+func TestBusyOrAbandonedTurnsAreNotFailures(t *testing.T) {
+	r := newWatchRig()
+	for _, err := range []error{harness.ErrSessionBusy, harness.ErrTurnNotSent, context.Canceled,
+		fmt.Errorf("%w: %w", harness.ErrSessionBusy, context.DeadlineExceeded)} {
+		for i := 0; i < 3; i++ {
+			r.turn(err, time.Minute)
+		}
+	}
+	if r.tries != 0 {
+		t.Fatalf("a busy session paged the operator: %q", r.sent)
+	}
+}
+
+func TestTheMonitorsPingIsCountedOnce(t *testing.T) {
+	r := newWatchRig()
+	h := &fakeBrainSender{err: errHarness}
+	for i := 0; i < 3; i++ {
+		r.at = r.at.Add(10 * time.Minute)
+		r.w.probe(context.Background(), h)
+		r.w.onTurn(brainMonitorKey, brainMonitorKind, errHarness) // the same ping, heard through OnTurn
+	}
+	if len(r.sent) != 1 {
+		t.Fatalf("sent %q", r.sent)
+	}
+	r.w.mu.Lock()
+	streak := r.w.streak
+	r.w.mu.Unlock()
+	if streak != 3 {
+		t.Fatalf("streak = %d, want each ping counted once", streak)
+	}
+}
+
+func TestAnEmptyReplyIsAFailure(t *testing.T) {
+	r := newWatchRig()
+	h := &fakeBrainSender{turn: harness.Turn{Text: "  "}}
+	for i := 0; i < 3; i++ {
+		r.at = r.at.Add(10 * time.Minute)
+		r.w.probe(context.Background(), h)
+	}
+	if len(r.sent) != 1 {
+		t.Fatalf("sent %q", r.sent)
 	}
 }
 
 // The health check must never spend an operator-priority kind — that would
 // bill a person's own conversation quota for a background health check.
 func TestBrainMonitorPingsOnTheCheapestKind(t *testing.T) {
+	r := newWatchRig()
 	h := &fakeBrainSender{turn: harness.Turn{Text: "OK"}}
-	_, _ = checkBrainHealth(context.Background(), h)
+	r.w.probe(context.Background(), h)
 	if len(h.kinds) != 1 {
 		t.Fatalf("Send called %d times, want 1", len(h.kinds))
 	}
 	for _, operatorKind := range []string{"chat", "agent", "task"} {
 		if h.kinds[0] == operatorKind {
 			t.Fatalf("kind = %q, must not be the operator-priority kind %q", h.kinds[0], operatorKind)
+		}
+	}
+}
+
+func TestOnlyASendWithAMessageIDIsConfirmed(t *testing.T) {
+	if id, err := sentMessageID([]byte(`{"ok": true, "resolved_to": {"jid": "x"}, "message": {"id": "3EB0AAA"}}`)); err != nil || id != "3EB0AAA" {
+		t.Fatalf("id = %q, err = %v", id, err)
+	}
+	for _, answer := range []string{`{"ok": true}`, `{"ok": false, "error": "not connected"}`, ``, `sent`} {
+		if _, err := sentMessageID([]byte(answer)); err == nil {
+			t.Fatalf("%q was taken as a confirmed send", answer)
 		}
 	}
 }

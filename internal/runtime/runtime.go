@@ -126,6 +126,8 @@ type KarmaxRuntime struct {
 
 	harness        *harness.Supervisor
 	harnessBreaker *harness.Breaker
+	// brainWatch hears every harness turn and tells the operator when the brain is out.
+	brainWatch *brainWatch
 	// browserMCPCache holds the last --mcp-config probe, refreshed on the
 	// browser's own start/stop signal rather than once per turn. Nil exactly
 	// when harness is nil.
@@ -678,6 +680,9 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	toolReg.Register(&builtin.ProposeTool{Store: s, Policy: &operating})
 	// Its sender is installed once the operator's channel is known, below.
 	attn := attention.New(s, operating, nil, log.Named("attention"))
+	brainW := newBrainWatch(s, operatorWhatsAppConfirmed(waChannel, waTarget), func(kind, title, body string) {
+		builtin.PushAppNotificationQuiet(s, waAgentID, kind, title, body)
+	}, log.Named("brain"))
 	toolReg.Register(&builtin.CalendarAddTool{Store: s})
 	toolReg.Register(&builtin.ReminderAddTool{Store: s})
 	toolReg.Register(&builtin.ContactAddTool{Store: s})
@@ -917,30 +922,14 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		// the one recorder (sentas.go), so its sends are told after.
 		toolReg.GiveSentRecorder(recordSentAs(s, a0.ID))
 
-		// Brain monitor: pings the actual brain the agent depends on — the
-		// harness (Claude Code via the supervisor; see
-		// docs/CLAUDE-ONLY-ORCHESTRATOR.md), not the metered API path nothing
-		// in this daemon actually answers on — and alerts the operator (app +
-		// WhatsApp, fixed text — NOT model-composed, since a dead brain can't
-		// write) the moment it goes down, and again when it recovers. Latched
-		// so it alerts on transitions, not every tick.
-		//
-		// An open circuit breaker is reported as healthy-but-paused, never as
-		// down: it means the daemon is deliberately declining to spend quota
-		// right now, which is the system working as designed. Reporting that
-		// as an outage would replace one false alarm with another that fires
-		// on exactly the schedule a quota pause is likeliest to happen on.
-		// checkBrainHealth (brainmonitor.go) makes that distinction the same
-		// way harnesstools.go's asBreakerOpen does.
-		//
-		// Rides the cheapest kind ("classify" — see the tier table in
-		// CLAUDE-ONLY-ORCHESTRATOR.md) on its own session key, never an
-		// operator-priority kind: a ten-minute health check must not spend a
-		// share of the operator's own quota.
-		brainLatch := &brainMonitorLatch{}
+		// Brain monitor: the ping that keeps brainWatch (brainmonitor.go) fed
+		// when nothing else talks to the harness, on the cheapest kind and its
+		// own key. Real turns reach the watch through the supervisor's OnTurn.
+		// The alert is fixed text, confirmed by WhatsApp's message id; the
+		// account refusing turns (an open breaker) counts as an outage.
 		loopkit.Register(loopkit.Loop{
 			Name:        "brain-monitor",
-			Description: "Pings the harness (the agent's real brain) every few minutes on the cheapest tier and records in the app when it goes down or comes back. It pages you only if it stays down past the policy's health grace (an urgent item, held through quiet hours), and its recovery pages only if the outage did — otherwise it is a digest line — so an outage never silently deafens KARMAX. A paused circuit breaker (quota policy) is never reported as down.",
+			Description: "Watches every turn of the harness (the agent's real brain) and pings it on the cheapest tier every few minutes. When turns keep failing — errors, timeouts, the account refusing them — it tells you once on WhatsApp, with the reason, and once more when it answers again.",
 			Schedule:    loopkit.Every("10m"),
 			Run: func(ctx context.Context, k loopkit.Kit) error {
 				h := harnessRT.get()
@@ -949,29 +938,8 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 				}
 				pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 				defer cancel()
-				event, reason := brainLatch.tick(pctx, h.harness)
-				downMsg := fmt.Sprintf("⚠️ KARMAX brain is DOWN (harness: %.140s). Your messages won't be answered until it recovers.", reason)
-				upMsg := "✅ KARMAX brain is back online. Resend anything I missed."
-				switch event {
-				case brainMonitorAlertDown:
-					// Recorded in the app now; the operator is paged only if it
-					// is still down after the policy's grace period.
-					builtin.PushAppNotificationQuiet(s, waAgentID, "alert", "⚠️ KARMAX brain is down", downMsg)
-					k.Logf("brain-monitor: DOWN (%s)", reason)
-				case brainMonitorAlertRecovered:
-					builtin.PushAppNotificationQuiet(s, waAgentID, "update", "✅ KARMAX brain recovered", upMsg)
-					k.Logf("brain-monitor: recovered")
-				}
-				// Every reading, not only the changes: the engine's record of
-				// an outage survives a restart and this latch does not, so the
-				// first reading after one is what reconciles the two. A paused
-				// breaker is neither up nor down.
-				switch brainLatch.last {
-				case brainHealthy:
-					attn.Health(brainComponent, true, upMsg)
-				case brainDownState:
-					attn.Health(brainComponent, false, downMsg)
-				}
+				brainW.probe(pctx, h.harness)
+				brainW.flush(ctx) // an alert that did not go out is sent again
 				return nil
 			},
 		})
@@ -1182,6 +1150,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		routedKinds:  routedKinds,
 		policy:       operating,
 		attention:    attn,
+		brainWatch:   brainW,
 		pending:      newPendingTriggers(),
 		startedAt:    startedAt,
 		wasmByName:   map[string]*wasmloop.Runner{},
