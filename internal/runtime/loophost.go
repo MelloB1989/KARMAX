@@ -121,6 +121,7 @@ func (rt *KarmaxRuntime) startLoopkitLoops(ctx context.Context) {
 
 		rt.log.Info("registered loopkit loop", zap.String("loop", l.Name), zap.Strings("triggers", triggers))
 	}
+	rt.noteLoopKinds(loopEvents)
 	if len(rt.loopkitLoops) == 0 {
 		return
 	}
@@ -1411,4 +1412,19 @@ func (k *loopKit) gatewayViaHarness(ctx context.Context, prompt string) (string,
 		return "", err
 	}
 	return turn.Text, nil
+}
+
+// noteLoopKinds records which event kinds a loaded loop listens on.
+func (rt *KarmaxRuntime) noteLoopKinds(events map[bus.EventKind][]string) {
+	kinds := make(map[bus.EventKind]bool, len(events))
+	for k, names := range events {
+		kinds[k] = len(names) > 0
+	}
+	rt.loopKinds.Store(&kinds)
+}
+
+// loopListens reports whether a loaded loop listens on kind.
+func (rt *KarmaxRuntime) loopListens(kind bus.EventKind) bool {
+	kinds := rt.loopKinds.Load()
+	return kinds != nil && (*kinds)[kind]
 }

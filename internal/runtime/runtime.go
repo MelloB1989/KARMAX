@@ -160,6 +160,8 @@ type KarmaxRuntime struct {
 	loopkitLoops     map[string]loopkit.Loop
 	loopWebhooks     map[string]string // webhook route -> loop name
 	loopDefaultAgent string
+	// loopKinds are the bus event kinds some loaded loop listens on.
+	loopKinds atomic.Pointer[map[bus.EventKind]bool]
 
 	// waChannel is kept so voice can teach it to answer incoming calls once the
 	// brain is up — the channel is built long before the brain is.
@@ -542,6 +544,8 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	toolReg.Register(&harnessModelTool{ref: harnessRT})
 	toolReg.Register(&harnessTranscriptTool{ref: harnessRT})
 	toolReg.Register(&harnessPruneTool{ref: harnessRT})
+	// What his own Claude Code sessions know, for answering someone.
+	toolReg.Register(sessionsConsultTool(cfg, harnessRT))
 	// The machines KARMAX may use, probed by the resource-monitor loop.
 	resMon := newResourceMonitor(cfg.Resources)
 	toolReg.Register(&resourcesStatusTool{mon: resMon})
@@ -1099,8 +1103,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// EventTimerFired is here so the agent can wake ITSELF: self.remind arms a
 	// durable timer, and without this the timer fired into the loops subscriber
 	// only and the agent never heard about the reminder it set.
-	routedKinds := []bus.EventKind{bus.EventWebhookFired, bus.EventScheduledJob, bus.EventUserDefined,
-		bus.EventCommsMessage, bus.EventDelegationDone, bus.EventTimerFired}
+	routedKinds := append([]bus.EventKind(nil), agentRoutedKinds...)
 	seenKinds := map[bus.EventKind]bool{}
 	for _, k := range routedKinds {
 		seenKinds[k] = true
@@ -1168,6 +1171,9 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		memorySynced:    memorySynced,
 		apiBrowserToken: apiBrowserToken,
 		apiBaseURL:      apiBaseURL,
+	}
+	if googleSrc != nil {
+		googleSrc.listens = rt.loopListens
 	}
 	recipeTool.Run = func(ctx context.Context, name string) (bool, error) {
 		rt.recipeMu.RLock()
@@ -1243,6 +1249,10 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 
 	return rt, nil
 }
+
+// agentRoutedKinds reach agent inboxes whatever the config adds.
+var agentRoutedKinds = []bus.EventKind{bus.EventWebhookFired, bus.EventScheduledJob, bus.EventUserDefined,
+	bus.EventCommsMessage, bus.EventDelegationDone, bus.EventTimerFired}
 
 func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	rt.printBanner()

@@ -82,7 +82,12 @@ type State struct {
 	Cursors   map[string]time.Time `json:"cursors"`
 	Names     map[string]Person    `json:"names,omitempty"`
 	Rotate    int                  `json:"rotate,omitempty"`
+	// Threads are the threads the operator wrote in, with when he last did.
+	Threads map[string]time.Time `json:"threads,omitempty"`
 }
+
+// threadMemory is how long a thread he wrote in counts as his.
+const threadMemory = 14 * 24 * time.Hour
 
 // Store keeps State per account.
 type Store interface {
@@ -164,6 +169,14 @@ func (w *Watcher) Tick(ctx context.Context, account string, publish func(sources
 	}
 	if st.Names == nil {
 		st.Names = map[string]Person{}
+	}
+	if st.Threads == nil {
+		st.Threads = map[string]time.Time{}
+	}
+	for th, at := range st.Threads {
+		if now.Sub(at) > threadMemory {
+			delete(st.Threads, th)
+		}
 	}
 	if st.Me.User == "" && st.Me.Name == "" {
 		// Without this the operator's own messages cannot be told apart from
@@ -249,6 +262,9 @@ func (w *Watcher) Tick(ctx context.Context, account string, publish func(sources
 				newest = m.Created
 			}
 			if w.own(st.Me, m) {
+				if m.Thread != "" && m.Created.After(st.Threads[m.Thread]) {
+					st.Threads[m.Thread] = m.Created
+				}
 				continue
 			}
 			if !has {
@@ -265,6 +281,8 @@ func (w *Watcher) Tick(ctx context.Context, account string, publish func(sources
 			}
 			p := w.sender(ctx, account, &st, m, &lookups)
 			e := w.event(account, st.Me, sp, m, p)
+			_, his := st.Threads[m.Thread]
+			e.Data["his_thread"] = m.Thread != "" && his
 			// Said before KARMAX started watching this account: context for
 			// the agent, never a page to the operator, however direct.
 			e.Backlog = !m.Created.After(st.FirstSeen)
@@ -348,6 +366,15 @@ func (w *Watcher) sender(ctx context.Context, account string, st *State, m Messa
 	}
 	p.Email = found.Email
 	return p
+}
+
+// bounded trims s to n runes, keeping its line breaks.
+func bounded(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
 }
 
 func spaceID(name string) string { return strings.TrimPrefix(name, "spaces/") }
@@ -442,6 +469,9 @@ func (w *Watcher) event(account string, me Me, sp Space, m Message, p Person) so
 		"sender_name": p.Name,
 		"mentions_me": mention,
 		"from_app":    bot,
+		// The words themselves and who the operator is here, so a responder need not parse the summary.
+		"text":          bounded(m.Text, 4000),
+		"operator_user": me.User,
 	}
 	if p.Email != "" {
 		e.Data["sender_email"] = p.Email

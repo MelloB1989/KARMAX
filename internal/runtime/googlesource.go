@@ -108,12 +108,24 @@ var nativeReplacements = map[string]string{
 	"gchat-watch": "KARMAX_SOURCE_GCHAT",
 }
 
-// supersededByNative reports whether an installed workflow stands down for a
-// compiled-in source.
-func supersededByNative(loop string, getenv func(string) string) bool {
+// gchatMessageKind is what a Chat message is published as when a loop answers Chat messages.
+const gchatMessageKind bus.EventKind = "gchat.message"
+
+// responderKinds are the kinds a source's messages take when a loop listens on them.
+var responderKinds = map[string]bus.EventKind{gchat.SourceName: gchatMessageKind}
+
+// supersededByNative reports whether an installed workflow stands down for a compiled-in source; one that answers its messages runs.
+func supersededByNative(loop string, events []string, getenv func(string) string) bool {
 	sw, ok := nativeReplacements[loop]
 	if !ok {
 		return false
+	}
+	for _, ev := range events {
+		for _, kind := range responderKinds {
+			if strings.TrimSpace(ev) == string(kind) {
+				return false
+			}
+		}
 	}
 	cal, chat := googleSourcesOn(getenv)
 	switch sw {
@@ -164,6 +176,8 @@ type googleSources struct {
 	log       *zap.Logger
 	register  func(integration.Integration)
 	sent      tools.SentRecorder
+	// listens reports whether a loaded loop listens on an event kind; nil is none.
+	listens func(bus.EventKind) bool
 
 	calMu, chatMu, mailMu sync.Mutex // one tick of each at a time
 
@@ -441,9 +455,18 @@ func isUnreachable(err error) bool {
 	return errors.As(err, &ae) || errors.As(err, &ue)
 }
 
-// emit publishes one event to the primary agent.
+// emit publishes to the primary agent, or to the loop that answers the source's messages: one owner per message.
 func (g *googleSources) emit(e sources.Event) error {
-	return g.publish(e.BusEvent(g.agentID))
+	ev := e.BusEvent(g.agentID)
+	if kind, ok := responderKinds[e.Source]; ok && isMessageEvent(e) && g.listens != nil && g.listens(kind) {
+		ev.Kind = kind
+	}
+	return g.publish(ev)
+}
+
+// isMessageEvent reports whether e is something a person said, not news about the account.
+func isMessageEvent(e sources.Event) bool {
+	return !strings.HasPrefix(e.Type, "account.")
 }
 
 // observe registers a health entry for every account seen, and remembers

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/sources/gcal"
+	"github.com/MelloB1989/karmax/internal/tools"
 )
 
 const acctAddr = "priya@example.com"
@@ -293,5 +294,64 @@ func TestSendingInAThreadAndDirectly(t *testing.T) {
 	}
 	if s := g.find(t, "gog", "chat", "messages", "send"); argValue(s.args, "--thread") != "spaces/S2/threads/q" || argValue(s.args, "--text") != "ok" {
 		t.Errorf("gog send %v", s)
+	}
+}
+
+// A responder reads the conversation through whichever login reaches the account, newest first.
+func TestChatRecentReadsTheLatestMessagesOnEitherPath(t *testing.T) {
+	f, c := gwsOnly()
+	f.on("gws", "", "chat spaces messages list", reply{out: `{"messages":[` +
+		`{"name":"spaces/S1/messages/b","text":"second","createTime":"2026-12-19T10:01:00Z","sender":{"name":"users/2","displayName":"Lee"},"thread":{"name":"spaces/S1/threads/t"}},` +
+		`{"name":"spaces/S1/messages/a","text":"first","createTime":"2026-12-19T10:00:00Z","sender":{"name":"users/1"}}]}`})
+	got, err := c.ChatRecent(context.Background(), acctAddr, "spaces/S1", 15)
+	if err != nil || len(got) != 2 || got[0].Name != "spaces/S1/messages/b" || got[0].SenderName != "Lee" || got[0].Thread != "spaces/S1/threads/t" {
+		t.Fatalf("gws recent = %+v, %v", got, err)
+	}
+	if p := params(t, f.find(t, "gws", "chat", "messages", "list")); p["orderBy"] != "createTime desc" || p["pageSize"] != float64(15) {
+		t.Errorf("gws params %v; want the newest first", p)
+	}
+
+	g, gc := gogOnly()
+	g.on("gog", "", "chat messages list spaces/S2", reply{out: `{"messages":[{"resource":"spaces/S2/messages/y","sender":"users/3","text":"hi","createTime":"2026-12-19T10:00:00Z"}]}`})
+	got, err = gc.ChatRecent(context.Background(), acctAddr, "spaces/S2", 5)
+	if err != nil || len(got) != 1 || got[0].Sender != "users/3" {
+		t.Fatalf("gog recent = %+v, %v", got, err)
+	}
+	if l := g.find(t, "gog", "chat", "messages", "list"); argValue(l.args, "--order") != "createTime desc" || argValue(l.args, "--max") != "5" {
+		t.Errorf("gog list %v", l)
+	}
+}
+
+// gchat.messages only reads, and says which account it read as.
+func TestTheMessagesToolReads(t *testing.T) {
+	f, c := gwsOnly()
+	f.on("gws", "", "chat spaces messages list", reply{out: `{"messages":[{"name":"spaces/S1/messages/a","text":"hi","createTime":"2026-12-19T10:00:00Z","sender":{"name":"users/1","displayName":"Lee"}}]}`})
+	var tl tools.Tool
+	for _, x := range Tools(c, nil, "", nil) {
+		if x.Manifest().Name == "gchat.messages" {
+			tl = x
+		}
+	}
+	if tl == nil {
+		t.Fatal("no gchat.messages tool")
+	}
+	res, _ := tl.Execute(context.Background(), map[string]any{"account": acctAddr, "space": "spaces/S1", "max": float64(99)})
+	if res.IsError {
+		t.Fatalf("error: %s", res.Error)
+	}
+	out := res.Output.(map[string]any)
+	rows := out["messages"].([]map[string]any)
+	if len(rows) != 1 || rows[0]["resource"] != "spaces/S1/messages/a" || rows[0]["sender"] != "users/1" || rows[0]["sender_name"] != "Lee" {
+		t.Errorf("rows = %v", rows)
+	}
+	if p := params(t, f.find(t, "gws", "chat", "messages", "list")); p["pageSize"] != float64(50) {
+		t.Errorf("max was not capped at 50: %v", p)
+	}
+	for _, c := range f.calls {
+		for _, a := range c.args {
+			if a == "create" || a == "send" {
+				t.Fatalf("a read ran %v", c)
+			}
+		}
 	}
 }

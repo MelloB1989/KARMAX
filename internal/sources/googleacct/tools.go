@@ -29,13 +29,13 @@ func Tools(c *Client, loc *time.Location, bound string, sent tools.SentRecorder)
 		loc = time.UTC
 	}
 	b := base{c: c, loc: loc, bound: strings.ToLower(strings.TrimSpace(bound)), sent: sent}
-	out := []tools.Tool{&accountsTool{b}, &sendTool{b}, &respondTool{b}, &rescheduleTool{b}, &createTool{b}}
+	out := []tools.Tool{&accountsTool{b}, &sendTool{b}, &messagesTool{b}, &respondTool{b}, &rescheduleTool{b}, &createTool{b}}
 	return append(out, gmailTools(b)...)
 }
 
 // ToolNames lists the names Tools returns, for callers that grant them.
 func ToolNames() []string {
-	out := []string{"google.accounts", "gchat.send", "gcal.respond", "gcal.reschedule", "gcal.create"}
+	out := []string{"google.accounts", "gchat.send", "gchat.messages", "gcal.respond", "gcal.reschedule", "gcal.create"}
 	return append(out, gmailToolNames()...)
 }
 
@@ -252,6 +252,60 @@ func (t *sendTool) Execute(ctx context.Context, in map[string]any) (tools.ToolRe
 	}
 	t.sent.Record(tools.SentAs{Service: "gchat", Account: account, To: where, Text: text})
 	return tools.SuccessResult(map[string]any{"sent_as": account, "message": sent.Name, "space": sent.Space, "thread": sent.Thread}), nil
+}
+
+// --- gchat.messages
+
+type messagesTool struct{ base }
+
+func (t *messagesTool) Manifest() tools.ToolManifest {
+	return tools.ToolManifest{
+		Name: "gchat.messages",
+		Description: "Read the latest messages in a Google Chat space, newest first, as a named Google account. " +
+			"Read-only. Each has its resource name, sender (users/… id), sender_name when Google gives one, text, createTime and thread.",
+		Parameters: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				` + accountParam + `,
+				"space": {"type": "string", "description": "The space, e.g. spaces/AAAA."},
+				"max": {"type": "integer", "description": "How many, 1-50 (15)."}
+			},
+			"required": ["space"]
+		}`),
+	}
+}
+
+func (t *messagesTool) Execute(ctx context.Context, in map[string]any) (tools.ToolResult, error) {
+	account, err := t.account(ctx, in)
+	if err != nil {
+		return tools.ErrorResult(err), nil
+	}
+	space := str(in, "space")
+	if space == "" {
+		return tools.ErrorResult(fmt.Errorf("space is required, e.g. spaces/AAAA")), nil
+	}
+	max := 15
+	if n, ok := in["max"].(float64); ok && n >= 1 {
+		max = min(int(n), 50)
+	}
+	msgs, err := t.c.ChatRecent(ctx, account, space, max)
+	if err != nil {
+		return tools.ErrorResult(err), nil
+	}
+	out := make([]map[string]any, 0, len(msgs))
+	for _, m := range msgs {
+		row := map[string]any{"resource": m.Name, "sender": m.Sender, "text": m.Text, "thread": m.Thread}
+		if m.Sender == "" {
+			row["sender"] = m.SenderName
+		} else if m.SenderName != "" {
+			row["sender_name"] = m.SenderName
+		}
+		if !m.Created.IsZero() {
+			row["createTime"] = m.Created.UTC().Format(time.RFC3339Nano)
+		}
+		out = append(out, row)
+	}
+	return tools.SuccessResult(map[string]any{"account": account, "space": space, "messages": out}), nil
 }
 
 // --- gcal.respond

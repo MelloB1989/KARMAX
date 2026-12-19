@@ -81,6 +81,9 @@ func renderEventData(data map[string]any) string {
 	sort.Strings(keys)
 	var b strings.Builder
 	for _, k := range keys {
+		if k == "text" {
+			continue // the summary already carries the words
+		}
 		var v string
 		switch t := data[k].(type) {
 		case nil:
