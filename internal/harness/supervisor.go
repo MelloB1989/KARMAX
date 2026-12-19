@@ -161,6 +161,11 @@ type Config struct {
 	// (usage, breaker, audit) before this is called. Nil drops it after
 	// accounting.
 	OnBackgroundTurn func(key, kind string, t Turn)
+	// OnTurn hears how every SendWith ended, nil error for a turn that answered.
+	OnTurn func(key, kind string, err error)
+	// TranscriptGone says a conversation's transcript is no longer on disk, so a
+	// local session starts over instead of resuming nothing. Nil assumes it is there.
+	TranscriptGone func(sessionID string) bool
 }
 
 // Supervisor owns every live harness session.
@@ -300,6 +305,14 @@ func (s *Supervisor) Send(ctx context.Context, key, kind, text string) (Turn, er
 // SendWith is Send with the workflow's own working directory and standing
 // instructions.
 func (s *Supervisor) SendWith(ctx context.Context, key, kind, text string, opt Options) (Turn, error) {
+	t, err := s.sendWith(ctx, key, kind, text, opt)
+	if s.cfg.OnTurn != nil {
+		s.cfg.OnTurn(key, kind, err)
+	}
+	return t, err
+}
+
+func (s *Supervisor) sendWith(ctx context.Context, key, kind, text string, opt Options) (Turn, error) {
 	decision := s.breaker.Decide()
 	if !decision.Allow {
 		return Turn{}, ErrBreakerOpen{Reason: decision.Reason}
@@ -319,6 +332,17 @@ func (s *Supervisor) SendWith(ctx context.Context, key, kind, text string, opt O
 	}
 
 	turn, err := sess.send(ctx, text, pol.TurnTimeout, opt.OnEvent, opt.OnLate)
+	if conversationGone(sess, err) {
+		// The CLI cleans old transcripts up; resuming one it no longer has failed on every turn after.
+		s.log.Warn("harness: the conversation it resumed is gone; starting it over", "key", key,
+			"said", clipWords(sess.stderr.String()))
+		s.kill(key, HarnessDead, err.Error())
+		_ = s.store.DeleteHarnessSession(key)
+		if sess, err = s.open(ctx, key, kind, pol, opt); err != nil {
+			return Turn{}, err
+		}
+		turn, err = sess.send(ctx, text, pol.TurnTimeout, opt.OnEvent, opt.OnLate)
+	}
 
 	// Quota is reported per turn, so the breaker learns from every call
 	// including the ones that fail.
@@ -345,6 +369,11 @@ func (s *Supervisor) SendWith(ctx context.Context, key, kind, text string, opt O
 		if sess.Limit != nil && sess.hasExited() {
 			if why := sess.stderr.String(); scopeFailure(why) && scopeUnavailable(why) {
 				s.limiter.failed(time.Now(), why)
+			}
+		}
+		if sess.hasExited() {
+			if why := clipWords(sess.stderr.String()); why != "" {
+				err = fmt.Errorf("%w (it said: %s)", err, why)
 			}
 		}
 		// A failed turn leaves a process that may still be mid-thought. Drop it
@@ -480,12 +509,17 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 	// error_during_execution — and an operator's message went unanswered.
 	// Such a record is started over under a fresh id; there is nothing in it
 	// to lose.
-	resume := rec != nil && rec.HarnessSessionID != "" && rec.Turns > 0
+	// An ephemeral session writes no transcript, so there is never one to resume.
+	resume := rec != nil && rec.HarnessSessionID != "" && rec.Turns > 0 && !pol.Ephemeral
 	// A session at its turn limit starts over; resuming it reloads the whole transcript on every message.
 	if resume && pol.MaxTurns > 0 && rec.Turns >= pol.MaxTurns {
 		s.log.Info("harness: starting a fresh session past the turn limit", "key", key, "turns", rec.Turns)
 		resume = false
 		opt.SessionID = ""
+	}
+	if resume && len(pol.Launch) == 0 && s.cfg.TranscriptGone != nil && s.cfg.TranscriptGone(rec.HarnessSessionID) {
+		s.log.Warn("harness: the session's transcript is gone; starting it over", "key", key, "session", rec.HarnessSessionID)
+		resume = false
 	}
 	id := ""
 	switch {
@@ -501,10 +535,14 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 	if workdir == "" {
 		workdir = filepath.Join(s.cfg.WorkdirRoot, sanitize(key))
 	}
+	if isHome(workdir, s.cfg.Env) {
+		// Never the operator's home: its transcripts would pile up among theirs.
+		workdir = filepath.Join(s.cfg.WorkdirRoot, sanitize(kind))
+	}
 	build := func(limit []string, unit string) *Session {
 		sess := &Session{Key: key, Kind: kind, ID: id, Model: wantModel, Pinned: requested != "",
 			Effort: wantEffort, Thinking: opt.Thinking, MCPConfig: opt.MCPConfig, SystemPrompt: opt.SystemPrompt,
-			Name: pol.Name, Launch: pol.Launch, InheritMCP: pol.InheritMCP,
+			Name: pol.Name, Launch: pol.Launch, InheritMCP: pol.InheritMCP, Ephemeral: pol.Ephemeral,
 			OnlyMCPConfig: s.cfg.OnlyMCPConfig, Limit: limit, Unit: unit, stopUnit: s.stopUnit}
 		s.customise(sess, pol)
 		sess.onBackground = func(t Turn, claim func(Turn)) { s.background(key, kind, t, claim) }
@@ -701,7 +739,8 @@ func (s *Supervisor) teardown(key string, sess *Session, retire bool) {
 	rec, _ := s.store.GetHarnessSession(key)
 	if rec != nil && s.policy(rec.Kind).Ephemeral {
 		_ = s.store.DeleteHarnessSession(key)
-		if rec.Workdir != "" {
+		// Only the session's own directory: a shared or caller-given one is not its to delete.
+		if rec.Workdir != "" && rec.Workdir == filepath.Join(s.cfg.WorkdirRoot, sanitize(key)) {
 			_ = os.RemoveAll(rec.Workdir)
 		}
 		return

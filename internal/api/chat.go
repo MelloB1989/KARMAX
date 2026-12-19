@@ -19,7 +19,7 @@ import (
 	"strings"
 
 	"github.com/MelloB1989/karmax/internal/chatlog"
-	"github.com/MelloB1989/karmax/internal/hostpaths"
+	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
@@ -120,7 +120,13 @@ func streamTurn(w io.Writer, conversationID string, isNew bool,
 	send(map[string]any{"kind": "done", "text": text})
 }
 
-func (s *Server) chatDir() string { return chatlog.Dir(hostpaths.WorkDir()) }
+func (s *Server) chatDir() string {
+	var h config.HarnessConfig
+	if s.cfg != nil {
+		h = s.cfg.Harness
+	}
+	return chatlog.Dir(h.ChatWorkdir())
+}
 
 func (s *Server) handleChatConversations(w http.ResponseWriter, r *http.Request) {
 	convs, err := chatlog.List(s.chatDir())

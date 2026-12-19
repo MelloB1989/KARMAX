@@ -260,7 +260,7 @@ func (t *ClaudeCodeTool) run(ctx context.Context, input map[string]any, prompt s
 	}
 
 	workingDir, _ := input["working_dir"].(string)
-	workingDir = hostpaths.Resolve(workingDir)
+	workingDir = t.runDir(workingDir, ephemeral)
 	if err := os.MkdirAll(workingDir, 0o755); err != nil {
 		return tools.ErrorResult(fmt.Errorf("could not create working directory %s: %w", workingDir, err)), nil
 	}
@@ -312,7 +312,7 @@ func (t *ClaudeCodeTool) run(ctx context.Context, input map[string]any, prompt s
 		sessionID = uuid.New().String()
 	}
 
-	output, cmdErr := t.runCLIOnce(ctx, workingDir, prompt, sessionID, resuming, registryKey)
+	output, cmdErr := t.runCLIOnce(ctx, workingDir, prompt, sessionID, resuming, ephemeral, registryKey)
 
 	// A stale key -> uuid mapping (the transcript is gone: a Cleanup already
 	// ran, the machine was migrated, the db was restored) must not fail the
@@ -334,7 +334,7 @@ func (t *ClaudeCodeTool) run(ctx context.Context, input map[string]any, prompt s
 		}
 		sessionID = uuid.New().String()
 		resuming = false
-		output, cmdErr = t.runCLIOnce(ctx, workingDir, prompt, sessionID, resuming, registryKey)
+		output, cmdErr = t.runCLIOnce(ctx, workingDir, prompt, sessionID, resuming, ephemeral, registryKey)
 	}
 
 	status := "completed"
@@ -420,7 +420,7 @@ func (t *ClaudeCodeTool) run(ctx context.Context, input map[string]any, prompt s
 // given to Execute, e.g. "lyzn:<task id>" — used only to register the run
 // so harness.stop has something to find and cancel. It is deliberately not
 // sessionID: sessionID may be a freshly minted uuid the caller never saw.
-func (t *ClaudeCodeTool) runCLIOnce(ctx context.Context, workingDir, prompt, sessionID string, resuming bool, registryKey string) ([]byte, error) {
+func (t *ClaudeCodeTool) runCLIOnce(ctx context.Context, workingDir, prompt, sessionID string, resuming, ephemeral bool, registryKey string) ([]byte, error) {
 	// How the harness is allowed to use its tools, which depends on whether the
 	// operator has said anything about what it may touch.
 	//
@@ -450,6 +450,9 @@ func (t *ClaudeCodeTool) runCLIOnce(ctx context.Context, workingDir, prompt, ses
 		args = append(args, "--resume", sessionID)
 	} else {
 		args = append(args, "--session-id", sessionID)
+	}
+	if ephemeral {
+		args = append(args, "--no-session-persistence")
 	}
 	// Every call carries the operator's KARMAX context (profile + relevant
 	// memory + how to query more), so the executor never starts cold.
@@ -610,6 +613,25 @@ func (t *ClaudeCodeTool) Cleanup(workingDir, sessionID string) error {
 		return t.Store.DeleteSessionKey(sessionKey)
 	}
 	return nil
+}
+
+// runDir is where a run's CLI starts: the caller's directory, except that the
+// operator's home becomes KARMAX's own sessions/<kind> dir (oneshot or claude_code).
+func (t *ClaudeCodeTool) runDir(dir string, ephemeral bool) string {
+	resolved := hostpaths.Resolve(dir)
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" || filepath.Clean(resolved) != filepath.Clean(home) {
+		return resolved
+	}
+	data := strings.TrimSpace(t.DataDir)
+	if data == "" {
+		data = filepath.Join(home, ".karmax")
+	}
+	kind := "claude_code"
+	if ephemeral {
+		kind = "oneshot"
+	}
+	return filepath.Join(data, "sessions", kind)
 }
 
 // resolveCleanupDir is hostpaths.Resolve, plus the one guard Cleanup needs
