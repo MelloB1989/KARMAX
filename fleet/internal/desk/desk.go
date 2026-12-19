@@ -507,7 +507,9 @@ func (m *Manager) List(ctx context.Context, lines int) (fleetapi.DeskList, error
 			if line == "" {
 				line = r.current()
 			}
-			s.Run = cliOf(line)
+			if s.Run = p.shown; s.Run == "" {
+				s.Run = cliOf(line)
+			}
 			if p.claude || isClaude(line) { // notes are Claude Code's: none once it has gone
 				n, at, over := m.note(r.Name)
 				s.Note = standing(n, at, p)

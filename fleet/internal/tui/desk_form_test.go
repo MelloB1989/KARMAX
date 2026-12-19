@@ -28,6 +28,21 @@ func TestSStartsAShellHereAtOnce(t *testing.T) {
 	}
 }
 
+// ⌘S while typing starts the shell where the focused session is, after a step to another.
+func TestSuperSWhileTypingFollowsTheFocus(t *testing.T) {
+	r := newRig(t, 120, 40)
+	r.press("enter", "super+]")
+	focused, _ := r.d.session(r.d.focused())
+	if r.d.mode != typeMode || focused.Name == "" {
+		t.Fatalf("not typing in a session: mode %v, %q", r.d.mode, focused.Name)
+	}
+	r.press("super+s")
+	want := `desk new name="" dir="` + focused.Cwd + `" command="shell" branch=""`
+	if !slices.Contains(r.f.Calls, want) {
+		t.Fatalf("calls %q, want %q", r.f.Calls, want)
+	}
+}
+
 // A filled-in directory is taken as is: tab, two arrows to Shell, ⏎.
 func TestTheFormsShellIsTabAndTwoArrows(t *testing.T) {
 	r := newRig(t, 120, 40)

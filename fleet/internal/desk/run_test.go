@@ -177,8 +177,8 @@ func TestOnlyAProgramThatHeldIsKept(t *testing.T) {
 	d.typeLine("job", "sleep 600")
 	time.Sleep(300 * time.Millisecond)
 	for range 5 {
-		if s := d.session("job"); s.Run != fleetapi.RunShell {
-			t.Fatalf("a job read as %q", s.Run)
+		if s := d.session("job"); s.Run != "sleep" {
+			t.Fatalf("a job read as %q, want it shown running", s.Run)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -235,6 +235,26 @@ func TestResumeLine(t *testing.T) {
 		if got := resumeLine(c.line, c.id); got != c.want {
 			t.Errorf("resumeLine(%q, %q) = %q, want %q", c.line, c.id, got, c.want)
 		}
+	}
+}
+
+// A claude typed in a shell comes back with its flags, never its prompt or its session's.
+func TestATypedClaudeKeepsItsFlagsNotItsPrompt(t *testing.T) {
+	for _, c := range []struct{ args, want []string }{
+		{[]string{"--model", "opus"}, []string{"claude", "--model", "opus"}},
+		{[]string{"--model", "opus", "fix the build"}, []string{"claude", "--model", "opus"}},
+		{[]string{"-r", "old", "--model=sonnet", "-c"}, []string{"claude", "--model=sonnet"}},
+		{[]string{"--append-system-prompt", "be brief", "--model", "opus"}, []string{"claude"}},
+		{[]string{"--settings", "/x/hooks.json", Dangerous}, []string{"claude", Dangerous}},
+		{[]string{"fix it"}, []string{"claude"}},
+	} {
+		if got := claudeArgv(c.args); !slices.Equal(got, c.want) {
+			t.Errorf("claudeArgv(%q) = %q, want %q", c.args, got, c.want)
+		}
+	}
+	const id = "5e0f7a1c-0d6a-4c39-9d43-0b3c9f5e2b3d"
+	if got := claudeLine("claude", shellLine(claudeArgv([]string{"--model", "opus", "fix it"})), id, true); got != "'claude' --resume "+id+" "+Dangerous+" --model opus" {
+		t.Errorf("its resume: %q", got)
 	}
 }
 

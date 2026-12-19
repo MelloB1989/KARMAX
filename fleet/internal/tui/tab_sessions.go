@@ -1133,9 +1133,9 @@ func (d *deskTab) openForm(c *Ctx) tea.Cmd {
 	return nil
 }
 
-// shellHere starts a shell where the cursor's session is now, and types in it; the form when there is none.
+// shellHere starts a shell where the focused session is now, and types in it; the form when there is none.
 func (d *deskTab) shellHere(c *Ctx) tea.Cmd {
-	s, ok := d.session(d.cursorSession())
+	s, ok := d.session(d.focused())
 	dir := s.Cwd
 	if dir == "" {
 		dir = s.Dir

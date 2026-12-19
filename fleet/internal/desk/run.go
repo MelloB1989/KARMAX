@@ -43,38 +43,47 @@ func (m *Manager) settle() time.Duration {
 	return DefaultSettle
 }
 
-// look is the line that runs what has p's terminal now (runShell at a prompt), and the process whose tree holds it.
-func (m *Manager) look(p pane, r record) (line string, root int, ok bool) {
+// look is the line to keep for what has p's terminal now (runShell at a prompt or under a job), its name as shown, and the process whose tree holds it.
+func (m *Manager) look(p pane, r record) (line, shown string, root int, ok bool) {
 	if p.pid <= 0 {
-		return "", 0, false
+		return "", "", 0, false
 	}
 	fg, ok := fgGroup(p.pid)
 	if !ok || fg <= 0 {
-		return "", 0, false
+		return "", "", 0, false
 	}
 	if fg == p.pid {
 		argv := cmdline(p.pid)
 		switch {
 		case len(argv) == 0:
-			return "", 0, false
+			return "", "", 0, false
 		case m.wrapper(argv): // the line it was started with still runs
-			return r.current(), p.pid, true
+			return r.current(), cliOf(r.current()), p.pid, true
 		case isShellName(argv[0]):
-			return runShell, p.pid, true
+			return runShell, runShell, p.pid, true
 		}
-	}
-	if !rawTTY(p.tty) { // a job, or a terminal fleetd cannot read: its shell is what comes back
-		return runShell, p.pid, true
 	}
 	argv := cmdline(fg)
 	if len(argv) == 0 {
-		return "", 0, false
+		return "", "", 0, false
 	}
 	argv = program(argv)
 	if filepath.Base(argv[0]) == "claude" {
-		argv[0] = "claude"
+		argv = claudeArgv(argv[1:])
 	}
-	return shellLine(argv), fg, true
+	if !rawTTY(p.tty) { // a job (a build): shown running, but its shell is what comes back
+		return runShell, filepath.Base(argv[0]), p.pid, true
+	}
+	return shellLine(argv), filepath.Base(argv[0]), fg, true
+}
+
+// claudeDrop is Claude Code's flags a resume replaces: its session's, print mode's, and the desk's own settings.
+var claudeDrop = map[string]bool{"--resume": true, "-r": true, "--session-id": true, "--continue": false, "-c": false,
+	"--fork-session": false, "--print": false, "-p": false, "--settings": true}
+
+// claudeArgv is a typed claude's line as a restart takes it: its flags, never its prompt.
+func claudeArgv(args []string) []string {
+	return append([]string{"claude"}, leadingFlags(args, claudeDrop)...)
 }
 
 // wrapper is paneArgv's login shell with -lc, still running the line it was started with.
@@ -211,12 +220,12 @@ func resumeLine(line, id string) string {
 	return shellLine(slices.Concat(argv[:1], leadingFlags(argv[1:], agyDrop), []string{"--conversation", id}))
 }
 
-// leadingFlags is args' flags, with their values, up to the first other word, less those in drop.
+// leadingFlags is args' flags, with their values, up to the first other word, less those in drop; never a sentence.
 func leadingFlags(args []string, drop map[string]bool) []string {
 	var out []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if !strings.HasPrefix(a, "-") || a == "-" || a == "--" {
+		if !strings.HasPrefix(a, "-") || a == "-" || a == "--" || strings.ContainsAny(a, " \t\n") {
 			break
 		}
 		name, _, eq := strings.Cut(a, "=")
@@ -227,8 +236,11 @@ func leadingFlags(args []string, drop map[string]bool) []string {
 			}
 			continue
 		}
+		if next && strings.ContainsAny(args[i+1], " \t\n") {
+			break // a prompt, or a value that is one: neither is kept
+		}
 		out = append(out, a)
-		if next && !strings.ContainsAny(args[i+1], " \t\n") {
+		if next {
 			out = append(out, args[i+1])
 			i++
 		}
@@ -277,11 +289,11 @@ func openUnder(root int, match func(path string) string) string {
 
 // follow sets p's line at once and keeps it in r once it has held for Settle; true when r changed (m.mu held).
 func (m *Manager) follow(r *record, p *pane) bool {
-	line, root, ok := m.look(*p, *r)
+	line, shown, root, ok := m.look(*p, *r)
 	if !ok {
 		return false
 	}
-	p.line = line
+	p.line, p.shown = line, shown
 	cwd, err := os.Readlink("/proc/" + strconv.Itoa(root) + "/cwd")
 	if err != nil || !filepath.IsAbs(cwd) {
 		cwd = p.cwd
