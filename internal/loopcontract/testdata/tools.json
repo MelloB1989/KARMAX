@@ -10,6 +10,46 @@
     },
     "type": "object"
   },
+  "gchat.messages": {
+    "properties": {
+      "account": {
+        "type": "string"
+      },
+      "max": {
+        "type": "integer"
+      },
+      "space": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "space"
+    ],
+    "type": "object"
+  },
+  "gchat.send": {
+    "properties": {
+      "account": {
+        "type": "string"
+      },
+      "space": {
+        "type": "string"
+      },
+      "text": {
+        "type": "string"
+      },
+      "thread": {
+        "type": "string"
+      },
+      "to": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "text"
+    ],
+    "type": "object"
+  },
   "google": {
     "properties": {
       "account": {
@@ -35,6 +75,36 @@
     },
     "required": [
       "text"
+    ],
+    "type": "object"
+  },
+  "sessions.consult": {
+    "properties": {
+      "account": {
+        "type": "string"
+      },
+      "asker": {
+        "type": "string"
+      },
+      "max_sessions": {
+        "type": "integer"
+      },
+      "mode": {
+        "enum": [
+          "read",
+          "ask"
+        ],
+        "type": "string"
+      },
+      "question": {
+        "type": "string"
+      },
+      "where": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "question"
     ],
     "type": "object"
   },

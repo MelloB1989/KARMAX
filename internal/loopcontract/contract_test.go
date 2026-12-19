@@ -11,6 +11,8 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/connectors/linkedin"
 	"github.com/MelloB1989/karmax/internal/connectors/x"
+	"github.com/MelloB1989/karmax/internal/sessionconsult"
+	"github.com/MelloB1989/karmax/internal/sources/googleacct"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	wacli "github.com/MelloB1989/wacli/tools"
@@ -22,6 +24,7 @@ var update = flag.Bool("update", false, "rewrite testdata/tools.json from the re
 var loopTools = []string{
 	"whatsapp_send_message", "whatsapp_search_messages", "whatsapp_list_chats", "whatsapp.monitored",
 	"google", "activity.recent", "x.post", "linkedin.post",
+	"gchat.send", "gchat.messages", "sessions.consult",
 }
 
 const contractFile = "testdata/tools.json"
@@ -32,7 +35,8 @@ func realSchemas(t *testing.T) map[string]any {
 	params := map[string]json.RawMessage{}
 	wa := builtin.RouteWhatsAppSend(builtin.AttributeSpeakers(builtin.GuardUntrusted(
 		builtin.FromGoFunctionTools(wacli.All(wacli.New(""))), "WhatsApp"), nil), nil)
-	for _, tl := range append(wa, &builtin.WhatsAppMonitoredTool{}, &builtin.GogTool{}, &builtin.ActivityTool{}) {
+	all := append(wa, &builtin.WhatsAppMonitoredTool{}, &builtin.GogTool{}, &builtin.ActivityTool{}, &sessionconsult.Tool{})
+	for _, tl := range append(all, googleacct.Tools(nil, nil, "", nil)...) {
 		m := tl.Manifest()
 		params[tools.CanonicalName(m.Name)] = m.Parameters
 	}

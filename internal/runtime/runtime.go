@@ -544,6 +544,8 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	toolReg.Register(&harnessModelTool{ref: harnessRT})
 	toolReg.Register(&harnessTranscriptTool{ref: harnessRT})
 	toolReg.Register(&harnessPruneTool{ref: harnessRT})
+	// What his own Claude Code sessions know, for answering someone.
+	toolReg.Register(sessionsConsultTool(cfg, harnessRT))
 	// The machines KARMAX may use, probed by the resource-monitor loop.
 	resMon := newResourceMonitor(cfg.Resources)
 	toolReg.Register(&resourcesStatusTool{mon: resMon})

@@ -569,6 +569,10 @@ func (rt *KarmaxRuntime) lendableTool(name string) (loopkit.Tool, bool) {
 
 	// Anything else a loop names is resolved from the registry.
 	if t, ok := rt.tools.Get(name); ok {
+		// A tool with a read-only copy is lent as that copy; acting stays with the loop's own code.
+		if ro, ok := t.(interface{ ReadOnly() tools.Tool }); ok {
+			t = ro.ReadOnly()
+		}
 		return asLoopkitTool(t), true
 	}
 	// memory.retrieve is not in the registry: it is built inside the agent,
