@@ -114,6 +114,10 @@ func deskKey(k string) tea.KeyPressMsg {
 		return tea.KeyPressMsg{Code: 'b', Mod: tea.ModSuper}
 	case "super+1":
 		return tea.KeyPressMsg{Code: '1', Mod: tea.ModSuper}
+	case "super+s":
+		return tea.KeyPressMsg{Code: 's', Mod: tea.ModSuper}
+	case "super+]":
+		return tea.KeyPressMsg{Code: ']', Mod: tea.ModSuper}
 	case "alt+2":
 		return tea.KeyPressMsg{Code: '2', Mod: tea.ModAlt}
 	}
@@ -793,7 +797,7 @@ func TestALaunchOnABranchGoesToItsWorktree(t *testing.T) {
 	}
 	f.dir.SetValue("/home/op/code/api")
 	f.sugg = nil
-	r.press("tab") // nothing to complete: on to the branch
+	r.press("tab", "tab") // nothing to complete: on to the command, then the branch
 	if f.field != launchBranch {
 		t.Fatalf("tab went to field %d, not the branch", f.field)
 	}

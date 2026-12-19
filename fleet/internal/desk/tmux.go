@@ -160,12 +160,16 @@ type pane struct {
 	peer     string    // the name its Claude Code answers to as a peer
 	cwd      string    // the pane's directory now
 	title    string    // the pane's title, as the program in it set it
+	tty      string    // its terminal
+	claude   bool      // a Claude Code with a session file runs in it
+	line     string    // what has its terminal now, as kept (run.go); "" when not told
+	shown    string    // its name, as listed
 }
 
 // panes is every session on the server, in one call; none when no server
 // runs.
 func (m *Manager) panes(ctx context.Context) (map[string]pane, error) {
-	out, err := m.tmux(ctx, "list-sessions", "-F", "#{session_name}\t#{session_attached}\t#{pane_pid}\t#{pane_width}\t#{pane_current_path}\t#{pane_title}")
+	out, err := m.tmux(ctx, "list-sessions", "-F", "#{session_name}\t#{session_attached}\t#{pane_pid}\t#{pane_width}\t#{pane_tty}\t#{pane_current_path}\t#{pane_title}")
 	if err != nil {
 		if gone(err) {
 			return map[string]pane{}, nil
@@ -174,7 +178,7 @@ func (m *Manager) panes(ctx context.Context) (map[string]pane, error) {
 	}
 	live := map[string]pane{}
 	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		f := strings.SplitN(l, "\t", 6) // the title last: it may hold a tab
+		f := strings.SplitN(l, "\t", 7) // the title last: it may hold a tab
 		if len(f) < 4 || f[0] == "" {
 			continue
 		}
@@ -182,8 +186,8 @@ func (m *Manager) panes(ctx context.Context) (map[string]pane, error) {
 		p.clients, _ = strconv.Atoi(f[1])
 		p.pid, _ = strconv.Atoi(f[2])
 		p.cols, _ = strconv.Atoi(f[3])
-		if len(f) == 6 {
-			p.cwd, p.title = f[4], f[5]
+		if len(f) == 7 {
+			p.tty, p.cwd, p.title = f[4], f[5], f[6]
 		}
 		live[f[0]] = p
 	}
@@ -213,18 +217,25 @@ func lastLines(s string, n int) string {
 
 // paneArgv is what a session's pane runs: its command in the operator's
 // login shell, and the login shell after it, so the session stays when the
-// command ends. Claude Code starts with the session id the desk chose, or,
-// after a restart, resumes the session it ran last.
+// command ends. Claude Code starts with the session id the desk chose; a
+// restart runs what ran last, resumed.
 func (m *Manager) paneArgv(r record, restart bool) []string {
-	if r.Command == "shell" {
+	cmd := r.Command
+	if restart {
+		cmd = r.current()
+	}
+	if cmd == runShell {
 		return []string{m.Shell, "-l"}
 	}
-	line := r.Command
-	if isClaude(r.Command) {
-		line = claudeLine(m.Claude, r.Command, r.Claude, restart && m.resumable(r.Claude))
+	line := cmd
+	switch {
+	case isClaude(cmd):
+		line = claudeLine(m.Claude, cmd, r.Claude, restart && m.resumable(r.Claude))
 		if m.hooks() {
 			line += " --settings " + shq(m.HookSettings)
 		}
+	case restart:
+		line = resumeLine(cmd, r.RunID)
 	}
 	return []string{m.Shell, "-lc", line + "; exec " + shq(m.Shell) + " -l"}
 }
