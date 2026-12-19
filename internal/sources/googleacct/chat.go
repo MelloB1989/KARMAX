@@ -214,6 +214,42 @@ func (m gogMessage) toMessage(space string) gchat.Message {
 	return out // Mentions stay nil: gog does not say, so the text is read instead
 }
 
+// ChatRecent returns a space's latest messages, newest first, through whichever login reaches the account.
+func (c *Client) ChatRecent(ctx context.Context, account, space string, max int) ([]gchat.Message, error) {
+	var out []gchat.Message
+	err := c.with(ctx, account, "chat", func(l Login) error {
+		out = nil
+		if l.Path == Gws {
+			var p struct {
+				Messages []apiMessage `json:"messages"`
+			}
+			params := map[string]any{"parent": space, "pageSize": max, "orderBy": "createTime desc"}
+			if err := c.gws(ctx, l, "chat messages list", &p, "chat", "spaces", "messages", "list",
+				"--params", jsonArg(params)); err != nil {
+				return err
+			}
+			for _, m := range p.Messages {
+				if len(m.DeletionMetadata) == 0 || string(m.DeletionMetadata) == "null" {
+					out = append(out, m.toMessage(space))
+				}
+			}
+			return nil
+		}
+		var listed struct {
+			Messages []gogMessage `json:"messages"`
+		}
+		if err := c.gog(ctx, l, "chat messages list", &listed, "chat", "messages", "list", space,
+			"--max", fmt.Sprint(max), "--order", "createTime desc"); err != nil {
+			return err
+		}
+		for _, m := range listed.Messages {
+			out = append(out, m.toMessage(space))
+		}
+		return nil
+	})
+	return out, err
+}
+
 // Messages returns messages created after `after`, oldest first (gchat.API).
 func (c *Client) Messages(ctx context.Context, account, space string, after time.Time, max int) ([]gchat.Message, error) {
 	var out []gchat.Message

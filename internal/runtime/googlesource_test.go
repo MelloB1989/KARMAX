@@ -11,6 +11,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/integration"
+	"github.com/MelloB1989/karmax/internal/sources"
 	"github.com/MelloB1989/karmax/internal/sources/googleacct"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/pkg/connectorkit"
@@ -274,13 +275,13 @@ func TestOffSwitchesAndTheWorkflowTheChatSourceReplaces(t *testing.T) {
 	if cal, chat := googleSourcesOn(env(map[string]string{"KARMAX_SOURCE_GCAL": "off", "KARMAX_SOURCE_GCHAT": "OFF"})); cal || chat {
 		t.Fatal("off switches ignored")
 	}
-	if !supersededByNative("gchat-watch", noEnv) {
+	if !supersededByNative("gchat-watch", nil, noEnv) {
 		t.Error("the gchat-watch workflow should stand down while the native Chat source runs")
 	}
-	if supersededByNative("gchat-watch", env(map[string]string{"KARMAX_SOURCE_GCHAT": "off"})) {
+	if supersededByNative("gchat-watch", nil, env(map[string]string{"KARMAX_SOURCE_GCHAT": "off"})) {
 		t.Error("with the Chat source off, gchat-watch is the operator's to run")
 	}
-	if supersededByNative("wa-monitor", noEnv) {
+	if supersededByNative("wa-monitor", nil, noEnv) {
 		t.Error("an unrelated workflow was stood down")
 	}
 
@@ -336,3 +337,52 @@ func TestLentGoogleToolsRecordWhatTheySend(t *testing.T) {
 }
 
 func connectorCreds() connectorkit.Credentials { return connectorkit.Credentials{} }
+
+// A workflow that answers the Chat source's messages runs beside it instead of standing down.
+func TestAChatResponderDoesNotStandDown(t *testing.T) {
+	if supersededByNative("gchat-watch", []string{string(gchatMessageKind)}, noEnv) {
+		t.Error("an event-driven gchat-watch stood down; nothing would answer Chat")
+	}
+	if !supersededByNative("gchat-watch", []string{"comms.message"}, noEnv) {
+		t.Error("a gchat-watch that does not listen on Chat messages should still stand down")
+	}
+}
+
+// One owner per Chat message: the agent while no loop answers them, the loop once one does.
+func TestChatMessagesGoToTheLoopThatAnswersThem(t *testing.T) {
+	r := newGoogleRig(t, noEnv)
+	at := time.Now()
+	dm := sources.Event{Source: "gchat", Account: "priya@example.com", Type: "dm", Key: "k1", At: at}
+	if err := r.g.emit(dm); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.published[0].Kind; got != bus.EventWebhookFired {
+		t.Fatalf("with no responder loaded the DM went out as %s, want the agent's webhook.fired", got)
+	}
+
+	r.g.listens = func(k bus.EventKind) bool { return k == gchatMessageKind }
+	for _, e := range []sources.Event{
+		dm,
+		{Source: "gchat", Account: "priya@example.com", Type: "account.signed_out", Key: "k2", At: at},
+		{Source: "github", Account: "octo", Type: "review_requested", Key: "k3", At: at},
+	} {
+		if err := r.g.emit(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := r.published[1:]
+	if got[0].Kind != gchatMessageKind {
+		t.Errorf("with a responder loaded the DM went out as %s, want %s", got[0].Kind, gchatMessageKind)
+	}
+	for _, k := range agentRoutedKinds {
+		if k == gchatMessageKind {
+			t.Error("the responder's kind is also routed to the agent: the DM would be answered twice")
+		}
+	}
+	if got[1].Kind != bus.EventWebhookFired {
+		t.Errorf("a signed-out account went to the loop (%s); the agent tells the operator about those", got[1].Kind)
+	}
+	if got[2].Kind != bus.EventWebhookFired {
+		t.Errorf("another source's event was taken from the agent (%s)", got[2].Kind)
+	}
+}

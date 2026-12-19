@@ -346,3 +346,49 @@ func TestMeWrote(t *testing.T) {
 		t.Error("with no user of its own, the account claimed a message that names its user")
 	}
 }
+
+// A thread the operator wrote in is marked his, and the words and his identity travel with the event.
+func TestAThreadHeWroteInIsMarkedHis(t *testing.T) {
+	r := newRig(Config{})
+	r.api.spaces = []Space{{Name: team, DisplayName: "Launch crew", Type: "SPACE", LastActive: t0.Add(-48 * time.Hour)}}
+	r.tick(t)
+
+	r.now = t0.Add(10 * time.Minute)
+	r.api.spaces[0].LastActive = t0.Add(9 * time.Minute)
+	his := msg(team, "a", "users/100", "shipping today", t0.Add(5*time.Minute))
+	reply := msg(team, "b", "users/300", "is it\nlive yet?", t0.Add(7*time.Minute))
+	reply.Thread = his.Thread
+	elsewhere := msg(team, "c", "users/300", "lunch?", t0.Add(8*time.Minute))
+	r.api.msgs[team] = []Message{his, reply, elsewhere}
+
+	got := r.tick(t)
+	if len(got) != 2 {
+		t.Fatalf("published %d events, want 2", len(got))
+	}
+	if v, _ := got[0].Data["his_thread"].(bool); !v {
+		t.Error("a reply in a thread the operator wrote in was not marked his")
+	}
+	if v, _ := got[1].Data["his_thread"].(bool); v {
+		t.Error("a thread he never wrote in was marked his")
+	}
+	if got[0].Data["text"] != "is it\nlive yet?" {
+		t.Errorf("text = %q, want the words with their line break", got[0].Data["text"])
+	}
+	if got[0].Data["operator_user"] != me.User {
+		t.Errorf("operator_user = %v, want %s", got[0].Data["operator_user"], me.User)
+	}
+
+	// Remembered across ticks, so a later reply in his thread is still his.
+	r.now = t0.Add(20 * time.Minute)
+	r.api.spaces[0].LastActive = t0.Add(19 * time.Minute)
+	later := msg(team, "d", "users/300", "ping", t0.Add(19*time.Minute))
+	later.Thread = his.Thread
+	r.api.msgs[team] = append(r.api.msgs[team], later)
+	got = r.tick(t)
+	if len(got) != 1 {
+		t.Fatalf("published %d events on the second tick, want 1", len(got))
+	}
+	if v, _ := got[0].Data["his_thread"].(bool); !v {
+		t.Error("his thread was forgotten between ticks")
+	}
+}

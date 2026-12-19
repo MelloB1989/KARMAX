@@ -62,19 +62,19 @@ func (rt *KarmaxRuntime) startWasmLoops(ctx context.Context) map[bus.EventKind][
 		if !e.Enabled || disabled[e.Name] {
 			continue
 		}
-		// A compiled-in source now does this workflow's job; running both
-		// would act on the same message twice. See nativeReplacements.
-		if supersededByNative(e.Name, os.Getenv) {
-			rt.log.Info("installed loop stands down for the compiled-in source that replaces it",
-				zap.String("loop", e.Name), zap.String("switch", nativeReplacements[e.Name]+"=off runs it again"))
-			continue
-		}
 		// Verified again on load, against the lockfile rather than only against
 		// the file's own manifest — a wholesale replacement would otherwise be
 		// self-consistent and pass.
 		a, err := in.Load(e.Name)
 		if err != nil {
 			rt.log.Error("refusing to run an installed loop", zap.String("loop", e.Name), zap.Error(err))
+			continue
+		}
+		// A compiled-in source now does this workflow's job; running both
+		// would act on the same message twice. See nativeReplacements.
+		if supersededByNative(e.Name, a.Manifest.Events, os.Getenv) {
+			rt.log.Info("installed loop stands down for the compiled-in source that replaces it",
+				zap.String("loop", e.Name), zap.String("switch", nativeReplacements[e.Name]+"=off runs it again"))
 			continue
 		}
 
