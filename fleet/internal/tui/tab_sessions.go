@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -108,6 +109,7 @@ type deskTab struct {
 	viewedAt  time.Time            // View last drew the tab: it is on screen
 	panel     *noticePanel         // the notices, listed (!)
 	recent    []string
+	cmds      []string // commands launched from here, newest first (kept)
 	// want is a workspace just made: shown once the desk has it.
 	want   string
 	state  string // where the window's choices are kept ("" nowhere)
@@ -168,11 +170,12 @@ func (d *deskTab) Fullscreen() bool { return true }
 // Mouse: clicks choose, the wheel scrolls a session's history.
 func (d *deskTab) Mouse() bool { return true }
 
-var deskKeys = struct{ Type, Nav, Move, New, Workspace, Layout, Rename, MoveTo, End, Zoom, Sidebar, Order key.Binding }{
+var deskKeys = struct{ Type, Nav, Move, New, Shell, Workspace, Layout, Rename, MoveTo, End, Zoom, Sidebar, Order key.Binding }{
 	Type:      key.NewBinding(key.WithKeys("enter", "i"), key.WithHelp("⏎", "type in it")),
 	Nav:       keyIs("ctrl+]", "step out (typing)"),
 	Move:      key.NewBinding(key.WithKeys("up", "down", "k", "j"), key.WithHelp("↑↓", "workspaces, sessions")),
 	New:       keyIs("n", "new session"),
+	Shell:     key.NewBinding(key.WithKeys("s"), key.WithHelp("s/⌘S", "a shell here, at once")),
 	Workspace: keyIs("W", "new workspace"),
 	Layout:    keyIs("l", "layout"),
 	Rename:    keyIs("r", "rename"),
@@ -185,7 +188,7 @@ var deskKeys = struct{ Type, Nav, Move, New, Workspace, Layout, Rename, MoveTo, 
 
 func (d *deskTab) Help() []key.Binding {
 	k := deskKeys
-	return []key.Binding{k.Type, k.Nav, k.Move, k.New, k.Workspace, k.Layout, k.Rename, k.MoveTo, k.End, k.Zoom, k.Sidebar, k.Order,
+	return []key.Binding{k.Type, k.Nav, k.Move, k.New, k.Shell, k.Workspace, k.Layout, k.Rename, k.MoveTo, k.End, k.Zoom, k.Sidebar, k.Order,
 		keyIs("[ ]", "sessions"), keyIs("{ }", "workspaces"), keyIs("alt+1–9", "workspace N"), keyIs("ctrl+v", "paste a file or image (typing)")}
 }
 
@@ -328,6 +331,7 @@ type deskUI struct {
 	Active  string            `json:"active"`
 	Focus   map[string]string `json:"focus"`
 	Sidebar bool              `json:"sidebar"`
+	Cmds    []string          `json:"cmds,omitempty"`
 }
 
 func (d *deskTab) loadUI(c *Ctx) {
@@ -346,7 +350,7 @@ func (d *deskTab) loadUI(c *Ctx) {
 	if json.Unmarshal(b, &u) != nil {
 		return
 	}
-	d.active, d.sidebar = u.Active, u.Sidebar
+	d.active, d.sidebar, d.cmds = u.Active, u.Sidebar, u.Cmds
 	for k, v := range u.Focus {
 		d.focus[k] = v
 	}
@@ -356,7 +360,7 @@ func (d *deskTab) saveUI() {
 	if d.state == "" {
 		return
 	}
-	b, _ := json.Marshal(deskUI{Active: d.active, Focus: d.focus, Sidebar: d.sidebar})
+	b, _ := json.Marshal(deskUI{Active: d.active, Focus: d.focus, Sidebar: d.sidebar, Cmds: d.cmds})
 	os.MkdirAll(filepath.Dir(d.state), 0o700)
 	tmp := d.state + ".new"
 	if os.WriteFile(tmp, b, 0o600) == nil {
@@ -827,6 +831,8 @@ func (d *deskTab) superKey(k string, c *Ctx) (tea.Cmd, bool) {
 		return nil, true
 	case "n", "t", "e":
 		return d.openForm(c), true
+	case "s":
+		return d.shellHere(c), true
 	case "shift+n", "shift+t", "shift+e":
 		d.askWorkspace()
 		return nil, true
@@ -931,6 +937,8 @@ func (d *deskTab) navKey(k string, c *Ctx) tea.Cmd {
 		return d.toggleSidebar()
 	case "n":
 		return d.openForm(c)
+	case "s":
+		return d.shellHere(c)
 	case "W", "N":
 		d.askWorkspace()
 		return nil
@@ -1111,16 +1119,60 @@ func (d *deskTab) setLayout(id, layout string) {
 }
 
 func (d *deskTab) openForm(c *Ctx) tea.Cmd {
-	d.form = newLaunchForm(c.Theme, d.recents())
+	d.form = newLaunchForm(c.Theme, d.recents(), d.recentCmds())
 	if s, ok := d.session(d.focused()); ok && s.Cwd != "" {
 		d.form.dir.SetValue(shortDir(s.Cwd) + "/")
 		d.form.dir.CursorEnd()
-		return d.form.edited()
+		cmd := d.form.edited()
+		d.form.prefilled = true // tab goes on to the command, not into a directory under it
+		return cmd
 	}
 	if len(d.form.recents) == 0 {
 		return d.form.lookup(c)
 	}
 	return nil
+}
+
+// shellHere starts a shell where the cursor's session is now, and types in it; the form when there is none.
+func (d *deskTab) shellHere(c *Ctx) tea.Cmd {
+	s, ok := d.session(d.cursorSession())
+	dir := s.Cwd
+	if dir == "" {
+		dir = s.Dir
+	}
+	if !ok || dir == "" || c.Client == nil {
+		cmd := d.openForm(c)
+		d.form.cmd = slices.IndexFunc(d.form.chips, func(ch chip) bool { return ch.cmd == fleetapi.RunShell })
+		return cmd
+	}
+	req := fleetapi.DeskCreate{Dir: dir, Command: fleetapi.RunShell, Workspace: d.active}
+	cl := c.Client
+	return tea.Batch(toastCmd("◌ a shell in "+shortDir(dir)+"…", false), func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+		defer cancel()
+		s, err := cl.DeskCreate(ctx, req)
+		if err == nil && s == nil {
+			err = errors.New("fleetd made no session")
+		}
+		return deskMadeMsg{s: s, err: err}
+	})
+}
+
+// recentCmds is the commands launched from here, then what runs on the desk, newest first.
+func (d *deskTab) recentCmds() []string {
+	ss := slices.Clone(d.sessions())
+	slices.SortStableFunc(ss, func(a, b fleetapi.DeskSession) int { return b.Created.Compare(a.Created) })
+	all := slices.Clone(d.cmds)
+	for _, s := range ss {
+		all = append(all, s.Run, s.Command)
+	}
+	var out []string
+	for _, x := range all {
+		if x != "" && x != fleetapi.RunShell && !isClaude(x) && !slices.Contains(out, x) {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 // recents is the directories offered before anything is typed: those
@@ -1158,6 +1210,10 @@ func (d *deskTab) made(m deskMadeMsg) tea.Cmd {
 	}
 	d.form = nil
 	d.recent = append([]string{s.Dir}, slices.DeleteFunc(d.recent, func(x string) bool { return x == s.Dir })...)
+	if cmd := s.Command; cmd != fleetapi.RunShell && !isClaude(cmd) {
+		d.cmds = append([]string{cmd}, slices.DeleteFunc(d.cmds, func(x string) bool { return x == cmd })...)
+		d.cmds = d.cmds[:min(len(d.cmds), 8)]
+	}
 	if d.list != nil && !slices.ContainsFunc(d.list.Sessions, func(x fleetapi.DeskSession) bool { return x.Name == s.Name }) {
 		if s.Workspace == "" {
 			s.Workspace = d.active
@@ -1236,7 +1292,7 @@ func (d *deskTab) askEnd(c *Ctx) tea.Cmd {
 		return nil
 	}
 	why := "Its Claude Code session stays on disk."
-	if !isClaude(s.Command) {
+	if !isClaude(runOf(s)) {
 		why = "What runs in it stops."
 	}
 	d.confirm = &confirm{ask: fmt.Sprintf("End %s? %s", shownName(s), why), act: d.do(c, "ended "+shownName(s), func(ctx context.Context, cl fleetapi.Client) (deskDoneMsg, error) {

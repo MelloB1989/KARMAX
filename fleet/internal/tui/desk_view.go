@@ -141,10 +141,20 @@ func statusGlyph(s fleetapi.DeskSession, frame int) string {
 		return deskSpinner[frame%len(deskSpinner)]
 	case s.Status == fleetapi.StatusBackground:
 		return "◌"
-	case isClaude(s.Command):
+	case isClaude(runOf(s)):
 		return "○"
+	case !runsShell(s):
+		return "»" // a program other than Claude Code has the terminal
 	}
 	return "›"
+}
+
+// runNote is the program a session runs, or "shell"; "" for Claude Code.
+func runNote(s fleetapi.DeskSession) string {
+	if isClaude(runOf(s)) {
+		return ""
+	}
+	return cmdLabel(runOf(s))
 }
 
 var deskSpinner = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
@@ -255,7 +265,7 @@ func (d *deskTab) drawSidebar(c *Ctx, put func(x, y, w int, s string), side box)
 		host = ansi.Truncate(d.list.Host, w-17, "…")
 	}
 	put(x, 0, w, brand+strings.Repeat(" ", max(0, w-16-lipgloss.Width(host)))+th.Muted.Render(host))
-	hints := []string{"⏎ type", "^] out", "n new", "W workspace", "l layout", "r rename", "m move", "x end", "u news", "! notices"}
+	hints := []string{"⏎ type", "^] out", "n new", "s shell", "W workspace", "l layout", "r rename", "m move", "x end", "u news", "! notices"}
 	if d.mode == typeMode {
 		hints = []string{"^] step out", "^V paste file/image", "⌘B sidebar", "⌘U news"}
 	}
@@ -312,6 +322,9 @@ func (d *deskTab) drawSidebar(c *Ctx, put func(x, y, w int, s string), side box)
 				}
 				segs := []seg{{s: mark, fg: accent}, {s: statusGlyph(s, c.Frame) + " ", fg: glyphColor(th, pal, s, true)},
 					{s: shownName(s), fg: text, bold: s.Name == d.focused()}}
+				if r := runNote(s); r != "" {
+					segs = append(segs, seg{s: " · " + r, fg: muted})
+				}
 				if u := d.unread[s.Name]; u != "" {
 					segs = append(segs, seg{s: " " + dotOf(u), fg: accent, bold: true})
 				}
@@ -638,6 +651,9 @@ func (d *deskTab) drawPaneHead(c *Ctx, put func(x, y, w int, s string), s fleeta
 		if s.Status == fleetapi.StatusBackground {
 			segs = append(segs, seg{s: "  " + fleetapi.StatusLabel(s.Status), fg: muted})
 		}
+		if r := runNote(s); r != "" {
+			segs = append(segs, seg{s: "  " + r, fg: muted})
+		}
 	}
 	segs = append(segs, seg{s: "   " + where, fg: muted})
 	put(b.x, b.y, b.w, line(b.w, bg, segs...))
@@ -717,7 +733,7 @@ func (d *deskTab) footer(c *Ctx, w int) string {
 		return " " + hintsFit(th, w-1, "typing in "+shownNameOf(d, d.focused()), "Ctrl-] step out", "Ctrl+V paste a file or image",
 			"⌘B sidebar", "⌘1–9 workspace", "⌘U what needs you")
 	}
-	return " " + hintsFit(th, w-1, "↑↓ choose", "⏎ type", "u what needs you", "! notices", "n new", "W workspace", "l layout",
+	return " " + hintsFit(th, w-1, "↑↓ choose", "⏎ type", "u what needs you", "! notices", "n new", "s shell here", "W workspace", "l layout",
 		"z zoom", "r rename", "m move", "x end", "b sidebar", "1–9 fleetctl's tabs", "? keys")
 }
 

@@ -47,6 +47,17 @@ func isClaude(cmd string) bool {
 	return len(f) == 0 || f[0] == "claude"
 }
 
+// runOf is what runs in a session now: fleetd's word, else what was launched (an older fleetd).
+func runOf(s fleetapi.DeskSession) string {
+	if s.Run != "" {
+		return s.Run
+	}
+	return s.Command
+}
+
+// runsShell: the session's shell waits at its prompt.
+func runsShell(s fleetapi.DeskSession) bool { return runOf(s) == fleetapi.RunShell }
+
 // cmdLabel is a session's command in a word: claude, its model, shell, or
 // the program it runs.
 func cmdLabel(cmd string) string {
@@ -149,26 +160,48 @@ func deskCard(col color.Color, title, right string, lines []string, w int) []str
 	return append(out, bs.Render("╰"+strings.Repeat("─", in)+"╯"))
 }
 
-// The launch form's fields.
+// The launch form's fields, in their order.
 const (
 	launchDir    = iota
-	launchBranch // a worktree of the directory's repository (worktrunk)
-	launchCmd
+	launchCmd    // the chips
 	launchCustom // only when Custom… is chosen
+	launchBranch // a worktree of the directory's repository (worktrunk)
 	launchName
 )
 
-// launchCmds is the command picker's chips: the label, a shorter one for a
-// narrow form, and the command sent ("" is Claude Code's default).
-var launchCmds = []struct{ label, short, cmd string }{
+// chip is a command offered: its label, a short one, and the command sent ("" is Claude Code's default).
+type chip struct{ label, short, cmd string }
+
+// launchChips is the picker's own chips; recent commands and Custom… follow.
+var launchChips = []chip{
 	{"Claude", "Claude", ""},
+	{"agy", "agy", "agy"},
+	{"Shell", "Shell", "shell"},
 	{"Claude Opus", "Opus", "claude --model opus"},
 	{"Claude Sonnet", "Sonnet", "claude --model sonnet"},
-	{"Shell", "Shell", "shell"},
-	{"Custom…", "Custom…", ""},
 }
 
-const launchCustomCmd = 4 // Custom…: the command is typed
+// customChip is the last chip: the command is typed.
+var customChip = chip{"Custom…", "Custom…", ""}
+
+// maxRecentChips is how many recent commands the picker offers.
+const maxRecentChips = 3
+
+// chipsFor is the picker's chips with recent commands (newest first) not among them.
+func chipsFor(recent []string) []chip {
+	out := slices.Clone(launchChips)
+	n := 0
+	for _, cmd := range recent {
+		cmd = strings.TrimSpace(cmd)
+		if cmd == "" || isClaude(cmd) || n == maxRecentChips || slices.ContainsFunc(out, func(c chip) bool { return c.cmd == cmd }) {
+			continue
+		}
+		label := ansi.Truncate(cmd, 18, "…")
+		out = append(out, chip{label, ansi.Truncate(cmd, 10, "…"), cmd})
+		n++
+	}
+	return append(out, customChip)
+}
 
 // launchForm is n's form: a directory, completed from fleetd's machine as
 // it is typed, a branch to work on in a worktree of its own (worktrunk),
@@ -176,7 +209,9 @@ const launchCustomCmd = 4 // Custom…: the command is typed
 type launchForm struct {
 	dir, branch, custom, name textinput.Model
 	field                     int
+	chips                     []chip
 	cmd                       int      // the chosen chip
+	prefilled                 bool     // the directory is the focused session's, untouched: tab moves on
 	sugg                      []string // the directories offered under the field
 	recent                    bool     // they are the recent ones: nothing is typed
 	hi, top                   int      // the highlighted one, the first in view
@@ -189,13 +224,17 @@ type launchForm struct {
 	recents                   []string
 }
 
-func newLaunchForm(t *Theme, recents []string) *launchForm {
+// isCustom: Custom… is chosen.
+func (f *launchForm) isCustom() bool { return f.cmd == len(f.chips)-1 }
+
+func newLaunchForm(t *Theme, recents, cmds []string) *launchForm {
 	in := func(ph string) textinput.Model {
 		m := textinput.New()
 		m.Prompt, m.Placeholder = "", ph
 		return m
 	}
-	f := &launchForm{dir: in("type a path · tab completes"), branch: in("none: the directory itself · a branch: a worktree of its own"), custom: in("a command, run in the directory"), name: in(""), recents: recents}
+	f := &launchForm{dir: in("type a path · tab completes"), branch: in("none: the directory itself · a branch: a worktree of its own"),
+		custom: in("any command, run in the directory"), name: in(""), recents: recents, chips: chipsFor(cmds)}
 	f.dir.ShowSuggestions = true
 	f.style(t)
 	f.dir.Focus()
@@ -222,9 +261,9 @@ func (f *launchForm) offerRecent() {
 	f.ghost()
 }
 
-// ghost shows the rest of the highlighted directory after what is typed.
+// ghost shows the rest of the highlighted directory after what is typed; none when filled in.
 func (f *launchForm) ghost() {
-	if f.hi < len(f.sugg) {
+	if f.hi < len(f.sugg) && !f.prefilled {
 		f.dir.SetSuggestions([]string{f.sugg[f.hi]})
 	} else {
 		f.dir.SetSuggestions(nil)
@@ -232,10 +271,10 @@ func (f *launchForm) ghost() {
 }
 
 func (f *launchForm) fields() []int {
-	if f.cmd == launchCustomCmd {
-		return []int{launchDir, launchBranch, launchCmd, launchCustom, launchName}
+	if f.isCustom() {
+		return []int{launchDir, launchCmd, launchCustom, launchBranch, launchName}
 	}
-	return []int{launchDir, launchBranch, launchCmd, launchName}
+	return []int{launchDir, launchCmd, launchBranch, launchName}
 }
 
 // next is the field after this one (by), wrapping.
@@ -281,19 +320,19 @@ func (d *deskTab) formKey(m tea.KeyPressMsg, c *Ctx) tea.Cmd {
 	case launchDir:
 		switch k {
 		case "tab":
-			if f.accept() {
+			if !f.prefilled && f.accept() {
 				return f.lookup(c)
 			}
 			return f.focus(f.next(1))
 		case "up", "ctrl+p":
 			if f.hi > 0 {
-				f.hi, f.moved = f.hi-1, true
+				f.hi, f.moved, f.prefilled = f.hi-1, true, false
 				f.ghost()
 			}
 			return nil
 		case "down", "ctrl+n":
 			if f.hi+1 < len(f.sugg) {
-				f.hi, f.moved = f.hi+1, true
+				f.hi, f.moved, f.prefilled = f.hi+1, true, false
 				f.ghost()
 				return nil
 			}
@@ -301,16 +340,21 @@ func (d *deskTab) formKey(m tea.KeyPressMsg, c *Ctx) tea.Cmd {
 		}
 		return f.typeInto(m)
 	case launchCmd:
-		n := len(launchCmds)
+		n := len(f.chips)
 		switch k {
-		case "left", "h":
+		case "left":
 			f.cmd = (f.cmd + n - 1) % n
-		case "right", "l", "space":
+		case "right", "space":
 			f.cmd = (f.cmd + 1) % n
-		case "tab", "down", "j":
+		case "tab", "down":
 			return f.focus(f.next(1))
-		case "up", "k":
+		case "up":
 			return f.focus(f.next(-1))
+		default:
+			if typed(m) { // any command is typed straight in: it is Custom…
+				f.cmd = n - 1
+				return tea.Batch(f.focus(launchCustom), f.typeInto(m))
+			}
 		}
 		return nil
 	}
@@ -323,9 +367,19 @@ func (d *deskTab) formKey(m tea.KeyPressMsg, c *Ctx) tea.Cmd {
 	return f.typeInto(m)
 }
 
+// typed: the key is a character, as a field takes it.
+func typed(m tea.KeyPressMsg) bool {
+	r := []rune(m.Text)
+	return len(r) == 1 && r[0] > ' ' && m.Mod&^tea.ModShift == 0
+}
+
 // typeInto gives a key or a paste to the field in focus; an edit of the
 // directory looks again.
 func (f *launchForm) typeInto(msg tea.Msg) tea.Cmd {
+	if _, paste := msg.(tea.PasteMsg); paste && f.field == launchCmd { // a command pasted on the chips is Custom…
+		f.cmd = len(f.chips) - 1
+		return tea.Batch(f.focus(launchCustom), f.typeInto(msg))
+	}
 	in := map[int]*textinput.Model{launchDir: &f.dir, launchBranch: &f.branch, launchCustom: &f.custom, launchName: &f.name}[f.field]
 	if in == nil {
 		return nil
@@ -347,7 +401,7 @@ func (f *launchForm) typeInto(msg tea.Msg) tea.Cmd {
 // still match at once, and fleetd is asked once typing pauses.
 func (f *launchForm) edited() tea.Cmd {
 	f.n++
-	f.moved = false
+	f.moved, f.prefilled = false, false
 	v := f.dir.Value()
 	if v == "" {
 		f.offerRecent()
@@ -466,8 +520,8 @@ func (d *deskTab) launch(c *Ctx) tea.Cmd {
 		f.err = "type a directory"
 		return f.focus(launchDir)
 	}
-	command := launchCmds[f.cmd].cmd
-	if f.cmd == launchCustomCmd {
+	command := f.chips[f.cmd].cmd
+	if f.isCustom() {
 		if command = strings.TrimSpace(f.custom.Value()); command == "" {
 			f.err = "type the command to run"
 			return f.focus(launchCustom)
@@ -508,17 +562,22 @@ func (d *deskTab) formView(c *Ctx, w, h int) []string {
 		}
 		return th.Muted.Render(Fit("  "+s, lw))
 	}
-	rows := min(deskSuggests, max(1, h-15))
+	rows := min(deskSuggests, max(1, h-17))
 	f.dir.SetWidth(fw - 1)
 	lines := []string{"", label(launchDir, "Directory") + fieldView(f.dir.View(), fw)}
 	lines = append(lines, f.offersView(th, rows, lw, fw)...)
-	f.branch.SetWidth(fw - 1)
-	lines = append(lines, label(launchBranch, "Branch")+fieldView(f.branch.View(), fw))
 	lines = append(lines, "", label(launchCmd, "Command")+f.chipsView(th, fw))
-	if f.cmd == launchCustomCmd {
+	switch {
+	case f.isCustom():
 		f.custom.SetWidth(fw - 1)
 		lines = append(lines, label(launchCustom, "Run")+fieldView(f.custom.View(), fw))
+	case f.field == launchCmd:
+		lines = append(lines, strings.Repeat(" ", lw)+th.Muted.Render(Fit("←→ choose · or type any command", fw)))
+	default:
+		lines = append(lines, "")
 	}
+	f.branch.SetWidth(fw - 1)
+	lines = append(lines, label(launchBranch, "Branch")+fieldView(f.branch.View(), fw))
 	f.name.Placeholder = "from the directory"
 	if b := f.branchName(); b != "" {
 		f.name.Placeholder = autoName(strings.ReplaceAll(b, "/", "-"), d.sessions())
@@ -538,9 +597,13 @@ func (d *deskTab) formView(c *Ctx, w, h int) []string {
 	case f.branchName() != "":
 		lines = append(lines, th.Muted.Render("in a worktree of its own (worktrunk), in tmux on "+d.host()))
 	default:
-		lines = append(lines, th.Muted.Render("in tmux on "+d.host()+": it outlives fleetctl and restarts"))
+		lines = append(lines, th.Muted.Render("in tmux on "+d.host()+" · a reboot brings back what ran last"))
 	}
-	keys := []string{hint(th, keyIs("⏎", "launch")), hint(th, keyIs("tab", "complete")), hint(th, keyIs("esc", "cancel"))}
+	tab := "next"
+	if f.field == launchDir && !f.prefilled && f.hi < len(f.sugg) {
+		tab = "complete"
+	}
+	keys := []string{hint(th, keyIs("⏎", "launch")), hint(th, keyIs("tab", tab)), hint(th, keyIs("esc", "cancel"))}
 	foot := strings.Join(keys, th.Muted.Render(" · "))
 	if lipgloss.Width(foot) > in {
 		foot = hint(th, keyIs("⏎", "launch"))
@@ -586,7 +649,7 @@ func (f *launchForm) offersView(th *Theme, rows, lw, fw int) []string {
 		j := f.top + i
 		s := f.sugg[j]
 		var line string
-		if j == f.hi {
+		if j == f.hi && !f.prefilled { // a filled-in directory is the one launched in: none is chosen
 			line = paint(th.Amber, "▸ ") + th.Selected.Render(s)
 		} else if typed != "" && strings.HasPrefix(s, typed) {
 			line = "  " + th.Muted.Render(s[:len(typed)]) + lipgloss.NewStyle().Foreground(th.Text).Render(s[len(typed):])
@@ -605,11 +668,15 @@ func (f *launchForm) offersView(th *Theme, rows, lw, fw int) []string {
 	return out
 }
 
-// chipsView is the command picker, w wide at most: the chosen chip lit.
+// chipsView is the picker in w, the chosen chip lit; recent ones that do not fit are left out.
 func (f *launchForm) chipsView(th *Theme, w int) string {
-	render := func(short bool) string {
+	render := func(short bool, drop int) string {
 		var parts []string
-		for i, ch := range launchCmds {
+		last := len(f.chips) - 1
+		for i, ch := range f.chips {
+			if i >= len(launchChips) && i < last && i >= last-drop && i != f.cmd {
+				continue
+			}
 			l := ch.label
 			if short {
 				l = ch.short
@@ -625,9 +692,12 @@ func (f *launchForm) chipsView(th *Theme, w int) string {
 		}
 		return strings.Join(parts, "")
 	}
-	s := render(false)
-	if lipgloss.Width(s) > w {
-		s = render(true)
+	recent := len(f.chips) - len(launchChips) - 1
+	for drop := 0; ; drop++ {
+		for _, short := range []bool{false, true} {
+			if s := render(short, drop); lipgloss.Width(s) <= w || drop >= recent && short {
+				return s
+			}
+		}
 	}
-	return s
 }

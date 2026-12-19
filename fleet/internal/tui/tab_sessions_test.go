@@ -793,7 +793,7 @@ func TestALaunchOnABranchGoesToItsWorktree(t *testing.T) {
 	}
 	f.dir.SetValue("/home/op/code/api")
 	f.sugg = nil
-	r.press("tab") // nothing to complete: on to the branch
+	r.press("tab", "tab") // nothing to complete: on to the command, then the branch
 	if f.field != launchBranch {
 		t.Fatalf("tab went to field %d, not the branch", f.field)
 	}
