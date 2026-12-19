@@ -57,12 +57,13 @@ func (f *fakeOutageStore) DeleteAttentionHealth(c string) error {
 
 // watchRig is a brainWatch on a fake clock, store and WhatsApp, flushing inline.
 type watchRig struct {
-	w     *brainWatch
-	st    *fakeOutageStore
-	at    time.Time
-	sent  []string // confirmed sends
-	tries int
-	fail  int // sends still to fail unconfirmed
+	w      *brainWatch
+	st     *fakeOutageStore
+	at     time.Time
+	sent   []string // confirmed sends
+	tries  int
+	fail   int    // sends still to fail unconfirmed
+	during func() // runs while a send is in flight
 }
 
 func newWatchRig() *watchRig {
@@ -74,6 +75,10 @@ func newWatchRig() *watchRig {
 func (r *watchRig) watch() *brainWatch {
 	w := newBrainWatch(r.st, func(_ context.Context, text string) (string, error) {
 		r.tries++
+		if f := r.during; f != nil {
+			r.during = nil
+			f()
+		}
 		if r.fail > 0 {
 			r.fail--
 			return "", errors.New("wacli did not confirm the send with a message id")
@@ -138,6 +143,20 @@ func TestAnUnconfirmedAlertIsSentAgainAndOnlyOnceConfirmed(t *testing.T) {
 	r.w.flush(context.Background())
 	if len(r.sent) != 1 || r.tries != 2 {
 		t.Fatalf("an unconfirmed alert was not retried exactly once: tries = %d, sent = %q", r.tries, r.sent)
+	}
+}
+
+func TestABrainBackWhileTheAlertIsSendingStillGetsItsRecovery(t *testing.T) {
+	r := newWatchRig()
+	r.w.kick = func() {} // flushes run when the test says
+	for i := 0; i < 4; i++ {
+		r.turn(errHarness, 30*time.Second)
+	}
+	r.during = func() { r.turn(nil, time.Minute) }
+	r.w.flush(context.Background())
+	r.w.flush(context.Background())
+	if len(r.sent) != 2 || !strings.Contains(r.sent[1], "answering again") {
+		t.Fatalf("the operator heard it was down and never that it was back: %q", r.sent)
 	}
 }
 

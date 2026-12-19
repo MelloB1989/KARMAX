@@ -205,12 +205,15 @@ func (w *brainWatch) flush(ctx context.Context) {
 			return
 		}
 		w.mu.Lock()
-		if w.down && w.since.Equal(since) {
+		switch {
+		case w.down && w.since.Equal(since):
 			w.told = true
 			if e := w.store.PutAttentionHealth(store.AttentionHealth{Component: brainComponent,
 				DownSince: since, Text: reason, Paged: true, ItemID: brainWatchItem}); e != nil {
 				w.log.Warn("brain watch: could not record the alert sent", zap.Error(e))
 			}
+		case !w.down:
+			w.owedUp = true // it came back while the alert was going out
 		}
 		w.mu.Unlock()
 		w.log.Warn("brain watch: told the operator the brain is down", zap.String("reason", reason), zap.String("message_id", id))
