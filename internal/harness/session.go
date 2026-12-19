@@ -53,6 +53,10 @@ type Session struct {
 	// InheritMCP comes from the kind's policy: false spawns with
 	// --strict-mcp-config, so only MCPConfig's servers start.
 	InheritMCP bool
+	// Ephemeral comes from the kind's policy: such a session writes no transcript.
+	Ephemeral bool
+	// resumed says the process was started with --resume.
+	resumed bool
 	// InheritUserConfig comes from the kind's policy: false spawns with
 	// --setting-sources project,local, so nothing of the operator's own
 	// Claude Code config loads. Settings, PluginDirs and SkillsDir are what
@@ -176,6 +180,9 @@ func spawnArgs(s *Session, resume bool, fallbackModel string) []string {
 	} else {
 		args = append(args, "--session-id", s.ID)
 	}
+	if s.Ephemeral {
+		args = append(args, "--no-session-persistence")
+	}
 	if s.Model != "" {
 		args = append(args, "--model", s.Model)
 	}
@@ -268,6 +275,7 @@ func spawn(ctx context.Context, bin string, s *Session, workdir string, resume b
 	}
 
 	s.cmd = cmd
+	s.resumed = resume
 	s.pipe = stdin
 	s.stdin = bufio.NewWriter(stdin)
 	s.events = make(chan event, 64)
@@ -291,7 +299,9 @@ func spawn(ctx context.Context, bin string, s *Session, workdir string, resume b
 		for sc.Scan() {
 			var ev event
 			if json.Unmarshal(sc.Bytes(), &ev) != nil {
-				continue // an unknown line is not a reason to kill a session
+				// Not a reason to kill a session, but kept with stderr: it may say why one died.
+				_, _ = s.stderr.Write(append(append([]byte(nil), sc.Bytes()...), '\n'))
+				continue
 			}
 			if !s.dispatch(ev) {
 				return

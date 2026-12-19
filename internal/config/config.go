@@ -227,6 +227,16 @@ func applyCallArchiveDefaults(c *CallArchiveConfig, dataDir string) {
 	}
 }
 
+// ChatWorkdir is where the app's chat sessions run and where their transcripts are read.
+func (h HarnessConfig) ChatWorkdir() string {
+	root := ExpandHome(h.WorkdirRoot)
+	if root == "" {
+		home, _ := os.UserHomeDir()
+		root = filepath.Join(home, ".karmax", "sessions")
+	}
+	return filepath.Join(root, "chat")
+}
+
 // ExpandHome turns a leading ~/ into the user's home directory.
 func ExpandHome(p string) string {
 	p = strings.TrimSpace(p)

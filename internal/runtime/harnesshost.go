@@ -132,6 +132,8 @@ func (rt *KarmaxRuntime) startHarness() *harness.Supervisor {
 			_ = rt.bus.Publish(backgroundTurnEvent(key, kind, t))
 			rt.reportBackgroundTurn(key, t) // to the operator, per policy (latereply.go)
 		},
+		// The CLI deletes old transcripts; a session whose transcript is gone starts over.
+		TranscriptGone: harness.TranscriptGoneIn(harnessEnviron()),
 	}, harnessStore{rt.store}, breaker, harnessLog{rt.log}, rt.auditHarnessTool)
 
 	// The brief every session inherits, at the DATA ROOT rather than the

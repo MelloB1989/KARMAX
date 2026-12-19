@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"sort"
 	"strconv"
@@ -49,6 +50,8 @@ type Agent struct {
 	// Slot is the worker's slot; 0 or 1 is the agent's own.
 	Slot int
 	C    target.Container
+	// RelayDir is where a relay's claude runs on this machine; a container's relays keep its own.
+	RelayDir string
 }
 
 // PaneOf is the tmux session a slot's claude runs in.
@@ -466,11 +469,19 @@ func (a *Agent) Relay(ctx context.Context, to, from, text string) error {
 		header = `[relayed from the operator, through the fleet — reply with: fleetctl tell operator "<text>"; to ask a question and wait for the answer: fleetctl ask "<question>"]`
 	}
 	prompt := fmt.Sprintf(relayPrompt, to, header, from, text)
-	out, err := a.C.RunInEnv(ctx, []string{"FLEET_ROLE=relay"}, strings.NewReader(prompt),
-		"claude", "-p", "--model", "haiku", "--name", "relay-from-"+from,
+	// A one-shot: nothing resumes a relay, so it keeps no transcript.
+	argv := []string{"claude", "-p", "--no-session-persistence", "--model", "haiku", "--name", "relay-from-" + from,
 		"--permission-mode", "bypassPermissions", "--tools", "SendMessage,ListAgents",
 		"--allowedTools", "SendMessage,ListAgents", "--strict-mcp-config", "--max-turns", "4",
-		"--settings", relaySettings, "--output-format", "stream-json", "--verbose")
+		"--settings", relaySettings, "--output-format", "stream-json", "--verbose"}
+	if a.RelayDir != "" {
+		// Not fleetd's own cwd, which is the operator's home under systemd.
+		if err := os.MkdirAll(a.RelayDir, 0o755); err != nil {
+			return fmt.Errorf("relay to %s: %w", to, err)
+		}
+		argv = append([]string{"sh", "-c", `cd "$0" && exec "$@"`, a.RelayDir}, argv...)
+	}
+	out, err := a.C.RunInEnv(ctx, []string{"FLEET_ROLE=relay"}, strings.NewReader(prompt), argv...)
 	if err != nil {
 		return fmt.Errorf("relay to %s: %w (%s)", to, err, clip(strings.TrimSpace(string(out)), 400))
 	}

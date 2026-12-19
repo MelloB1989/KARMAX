@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -118,6 +119,19 @@ type verdict struct {
 	Confidence  float64 `json:"confidence"`
 }
 
+// withoutGateway is env without the model gateway's endpoint and credentials.
+func withoutGateway(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		switch k, _, _ := strings.Cut(kv, "="); k {
+		case "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY":
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
 // ask runs one prompt through the Claude Code harness.
 //
 // The harness rather than the model gateway because the gateway is a single
@@ -128,7 +142,15 @@ func ask(ctx context.Context, prompt string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "claude", "-p", "--model", auditModel, prompt)
+	cmd := exec.CommandContext(ctx, "claude", "-p", "--no-session-persistence", "--model", auditModel, prompt)
+	// A one-shot: its own dir, not the operator's home, and Claude Code's own login, not the gateway's.
+	if home, herr := os.UserHomeDir(); herr == nil {
+		cmd.Dir = filepath.Join(home, ".karmax", "sessions", "audit")
+		if err := os.MkdirAll(cmd.Dir, 0o755); err != nil {
+			return "", fmt.Errorf("audit session dir: %w", err)
+		}
+	}
+	cmd.Env = withoutGateway(os.Environ())
 	out, err := cmd.Output()
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok && len(ee.Stderr) > 0 {

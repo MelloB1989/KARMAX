@@ -108,10 +108,12 @@ func run(cfgPath string, once bool) error {
 	}
 	o := cfg.Orchestrator
 	oc := target.Container{Exec: cfg.Hosts[o.Host].Exec, Name: o.Container}
+	relayDir := ""
 	if o.Native {
 		oc = target.Container{} // this machine: relays run under its own Claude login
+		relayDir = filepath.Join(cfg.StateDir, "relay")
 	}
-	boxes[o.Name] = &agent.Agent{Name: o.Name, C: oc}
+	boxes[o.Name] = &agent.Agent{Name: o.Name, C: oc, RelayDir: relayDir}
 
 	var push daemon.Pusher
 	if cfg.Karmax.WebhookURL != "" {
@@ -207,7 +209,7 @@ func run(cfgPath string, once bool) error {
 		dk.Log = log.Printf
 		// A word to a session's Claude Code goes the way a word to the
 		// orchestrator does: a relay on this machine, under its own login.
-		dk.Relay = (&agent.Agent{Name: "desk", C: target.Container{}}).Relay
+		dk.Relay = (&agent.Agent{Name: "desk", C: target.Container{}, RelayDir: filepath.Join(cfg.StateDir, "relay")}).Relay
 		ops = server.WithDesk(f, dk)
 	}
 	if cfg.Skills.On() {

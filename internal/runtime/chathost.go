@@ -9,7 +9,6 @@ import (
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/harness"
-	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"go.uber.org/zap"
 )
 
@@ -43,9 +42,9 @@ func (rt *KarmaxRuntime) chatTurn(ctx context.Context, id, message string, opts 
 	seenTickets := map[string]bool{}
 	turn, err := rt.harness.SendWith(ctx, "chat:"+id, "chat", message, harness.Options{
 		OnLate: rt.requestLateHandler(req),
-		// Where chatlog reads. Left to the supervisor's default this lands in
+		// Where chatlog reads (api chatDir). Left to the supervisor's default this lands in
 		// a per-conversation directory nothing ever lists.
-		Workdir:   hostpaths.WorkDir(),
+		Workdir:   rt.cfg.Harness.ChatWorkdir(),
 		SessionID: id,
 		// Empty means the chat kind's own configured model / no --effort flag
 		// — see api.ChatTurnOptions and harness.Options.Model/Effort. A
