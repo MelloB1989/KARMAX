@@ -73,3 +73,20 @@ func TestSessionsTableSaysABackgroundTurnIsIdle(t *testing.T) {
 		t.Fatalf("table:\n%s", b.String())
 	}
 }
+
+// A session says what runs now, whatever it was launched with.
+func TestSessionsTableSaysWhatRunsNow(t *testing.T) {
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	var b strings.Builder
+	printSessions(&b, fleetapi.DeskList{Host: "kali", Sessions: []fleetapi.DeskSession{
+		{Name: "a", Running: true, Command: "claude", Run: "agy", Cwd: "/home/op/code/api"},
+		{Name: "b", Running: true, Command: "claude", Run: fleetapi.RunShell, Cwd: "/home/op/code/web"},
+		{Name: "c", Running: true, Command: "claude", Run: "claude", Cwd: "/home/op/code/web"},
+	}}, now)
+	lines := strings.Split(strings.TrimSpace(b.String()), "\n")
+	for i, want := range []string{"running agy", "shell", "starting"} {
+		if !strings.Contains(lines[i+1], want) {
+			t.Errorf("row %d lacks %q:\n%s", i+1, want, b.String())
+		}
+	}
+}

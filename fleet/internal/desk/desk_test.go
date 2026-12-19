@@ -73,6 +73,7 @@ exec sleep 600
 	m.Shell = "/bin/sh"
 	m.Claude = fake
 	m.ClaudeDir = cdir
+	m.AgyDir = filepath.Join(home, ".agy")
 	m.Home = home
 	m.SystemdRun = ""
 	m.HookScript, m.HookSettings = "", "" // the fake claude's argv stays as the tests read it; notes_test.go has them
@@ -102,6 +103,7 @@ func (d *testDesk) restart() {
 	m.Conf, m.Shell, m.Claude, m.ClaudeDir, m.Home = o.Conf, o.Shell, o.Claude, o.ClaudeDir, o.Home
 	m.SystemdRun, m.Host, m.BootID, m.Env, m.Log = o.SystemdRun, o.Host, o.BootID, o.Env, o.Log
 	m.HookScript, m.HookSettings, m.Notes = o.HookScript, o.HookSettings, o.Notes
+	m.AgyDir, m.Settle = o.AgyDir, o.Settle
 	d.Manager = m
 }
 

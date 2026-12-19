@@ -7,8 +7,8 @@ import (
 
 // The desk: tmux sessions on fleetd's own machine, for the operator alone
 // (admins). Each runs a command in a directory, Claude Code by default, and
-// is brought back after the machine restarts, in its place in the order, its
-// Claude Code session resumed.
+// is brought back after the machine restarts, in its place in the order,
+// running what ran in it last (Claude Code and agy resumed in their sessions).
 const (
 	// GET ?lines=N: the sessions, with their screens; with since=V and
 	// wait=S (seconds, at most DeskMaxWait) it answers once the list is no
@@ -68,6 +68,9 @@ const (
 	StatusBackground = "background"
 )
 
+// RunShell is DeskSession.Run for a session whose shell waits at its prompt.
+const RunShell = "shell"
+
 // StatusLabel is how a status reads to the operator.
 func StatusLabel(status string) string {
 	if status == StatusBackground {
@@ -116,6 +119,8 @@ type DeskSession struct {
 	// Peer is the name its Claude Code takes messages under from other
 	// sessions; "" when none can reach it (a shell, or still starting).
 	Peer string `json:"peer,omitempty"`
+	// Run is what has its terminal now, in a word ("claude", "agy", RunShell): what a restart brings back.
+	Run string `json:"run,omitempty"`
 	// Note is what its Claude Code last said it needs (its hooks), nil when
 	// nothing: the operator answered, or no hook has run.
 	Note *DeskNote `json:"note,omitempty"`

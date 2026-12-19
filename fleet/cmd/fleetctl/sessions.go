@@ -139,8 +139,10 @@ func printSessions(w io.Writer, l fleetapi.DeskList, now time.Time) {
 		switch {
 		case !s.Running:
 			state = "stopped"
-		case state == "" && isShell(s.Command):
+		case state == "" && (s.Run == fleetapi.RunShell || s.Run == "" && isShell(s.Command)):
 			state = "shell"
+		case state == "" && s.Run != "" && s.Run != "claude":
+			state = "running " + s.Run
 		case state == "":
 			state = "starting"
 		}

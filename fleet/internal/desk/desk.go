@@ -4,8 +4,9 @@
 //
 // The server is started in a systemd scope of its own, outside fleetd's
 // cgroup, so that restarting fleetd does not end it. After the machine
-// restarts, every session is made again, in its order and directory, its
-// Claude Code session resumed. The record is desk.json in fleetd's state
+// restarts, every session is made again, in its order, running what ran in
+// it last where it ran (run.go): Claude Code and agy resumed in their
+// sessions, a shell in its directory. The record is desk.json in fleetd's state
 // directory, with the boot it was written in: a session missing on the same
 // boot was closed by the operator, and is forgotten.
 package desk
@@ -72,7 +73,11 @@ type Manager struct {
 	// ClaudeDir is Claude Code's own (~/.claude): sessions/ says which
 	// session each claude process runs, projects/ which ones can resume.
 	ClaudeDir string
-	Home      string
+	// AgyDir is agy's own (~/.gemini/antigravity-cli): presence/ has a lock per open conversation.
+	AgyDir string
+	Home   string
+	// Settle is how long what runs must hold before the record keeps it; 0 is DefaultSettle.
+	Settle time.Duration
 	// SystemdRun, when set, starts the tmux server in a scope of its own
 	// (systemd-run --user --scope), outside fleetd's cgroup: a restart of
 	// fleetd ends everything in that. "" starts it plainly.
@@ -101,11 +106,12 @@ type Manager struct {
 	st     state
 	loaded bool
 
-	notes    noteCache   // each session's note (notes.go)
-	snap     snapshot    // the list the long poll answers with (watch.go)
-	branches branchCache // cwd → git branch
-	swept    time.Time   // pastes were last swept
-	optsSet  bool        // the server's options are set (serverOptions)
+	notes    noteCache             // each session's note (notes.go)
+	pending  map[string]pendingRun // what runs, until it has held (run.go)
+	snap     snapshot              // the list the long poll answers with (watch.go)
+	branches branchCache           // cwd → git branch
+	swept    time.Time             // pastes were last swept
+	optsSet  bool                  // the server's options are set (serverOptions)
 }
 
 // state is desk.json.
@@ -139,6 +145,10 @@ type record struct {
 	// operator gave it.
 	Workspace string `json:"workspace,omitempty"`
 	Label     string `json:"label,omitempty"`
+	// Run, RunID and Cwd are what runs in it now, the session it holds, and where: what a restart brings back (run.go).
+	Run   string `json:"run,omitempty"`
+	RunID string `json:"run_session,omitempty"`
+	Cwd   string `json:"cwd,omitempty"`
 }
 
 // hookSettingsFile is new with each change of hooks: a running session keeps the file it was started with.
@@ -149,7 +159,7 @@ func New(socket, stateDir string) *Manager {
 	home, _ := os.UserHomeDir()
 	host, _ := os.Hostname()
 	m := &Manager{Socket: socket, State: filepath.Join(stateDir, "desk.json"), Tmux: "tmux", Shell: loginShell(),
-		Claude: "claude", ClaudeDir: filepath.Join(home, ".claude"), Home: home, BootID: bootID, Now: time.Now, Host: host,
+		Claude: "claude", ClaudeDir: filepath.Join(home, ".claude"), AgyDir: filepath.Join(home, ".gemini", "antigravity-cli"), Home: home, BootID: bootID, Now: time.Now, Host: host,
 		HookScript: filepath.Join(stateDir, "desk-hook.sh"), HookSettings: filepath.Join(stateDir, hookSettingsFile)}
 	if p, err := exec.LookPath("systemd-run"); err == nil {
 		m.SystemdRun = p
@@ -249,7 +259,8 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 				continue
 			}
 			r.Restored, r.Error = m.Now(), ""
-			m.logf("%s: restored in %s", r.Name, r.Dir)
+			dir, _ := restoreDir(*r)
+			m.logf("%s: restored in %s: %s", r.Name, dir, cliOf(r.current()))
 		}
 		m.st.Boot, changed = boot, true
 		if live, err = m.panes(ctx); err != nil {
@@ -265,6 +276,7 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 			}
 			m.logf("%s: closed", r.Name)
 			m.forgetNote(r.Name)
+			delete(m.pending, r.Name)
 			changed = true
 		}
 		m.st.Sessions = keep
@@ -280,6 +292,7 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 			if c.ID != r.Claude {
 				r.Claude, changed = c.ID, true
 			}
+			p.claude = true
 			p.busy = c.Status == "busy"
 			p.status = claudeStatus(c.Status)
 			if c.StatusAt > 0 {
@@ -288,8 +301,11 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 			if peerName.MatchString(c.Name) {
 				p.peer = c.Name
 			}
-			live[r.Name] = p
 		}
+		if m.follow(r, &p) {
+			changed = true
+		}
+		live[r.Name] = p
 	}
 	if changed {
 		m.save()
@@ -297,13 +313,13 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 	return live, nil
 }
 
-// restore makes r's session again, after a restart: Claude Code resumes the
-// session it ran last.
+// restore makes r's session again after a restart: what ran in it last, where it ran, resumed.
 func (m *Manager) restore(ctx context.Context, r *record) error {
-	if fi, err := os.Stat(r.Dir); err != nil || !fi.IsDir() {
+	dir, ok := restoreDir(*r)
+	if !ok {
 		return fmt.Errorf("%s is gone", r.Dir)
 	}
-	return m.started(ctx, r.Name, r.Dir, m.paneArgv(*r, true))
+	return m.started(ctx, r.Name, dir, m.paneArgv(*r, true))
 }
 
 func (m *Manager) renumber() {
@@ -344,7 +360,7 @@ func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.D
 	} else if m.workspace(ws) < 0 {
 		return fleetapi.DeskSession{}, invalidf("no workspace %q", ws)
 	}
-	r := record{Name: name, Dir: dir, Command: cmd, Order: len(m.st.Sessions), Created: m.Now(), Workspace: ws, Label: cleanLabel(c.Label)}
+	r := record{Name: name, Dir: dir, Command: cmd, Order: len(m.st.Sessions), Created: m.Now(), Workspace: ws, Label: cleanLabel(c.Label), Cwd: dir}
 	if isClaude(cmd) && !choosesSession(cmd) {
 		r.Claude = newUUID()
 	}
@@ -448,6 +464,7 @@ func (m *Manager) End(ctx context.Context, name string) error {
 	m.save()
 	m.touch()
 	m.forgetNote(name)
+	delete(m.pending, name)
 	m.logf("%s: ended", name)
 	return nil
 }
@@ -486,7 +503,12 @@ func (m *Manager) List(ctx context.Context, lines int) (fleetapi.DeskList, error
 		if p, up := live[r.Name]; up {
 			s.Running, s.Clients, s.Busy, s.Cols = true, p.clients, p.busy, p.cols
 			s.Status, s.Title, s.Cwd, s.Peer = p.status, cleanTitle(p.title, m.Host), p.cwd, p.peer
-			if isClaude(r.Command) {
+			line := p.line
+			if line == "" {
+				line = r.current()
+			}
+			s.Run = cliOf(line)
+			if p.claude || isClaude(line) { // notes are Claude Code's: none once it has gone
 				n, at, over := m.note(r.Name)
 				s.Note = standing(n, at, p)
 				if s.Status = turnStatus(p, over, at, m.Now()); s.Status == fleetapi.StatusBackground {
@@ -552,7 +574,7 @@ func (m *Manager) Tell(ctx context.Context, name, from, text string) error {
 	switch {
 	case !up:
 		return invalidf("%s is not running", r.Name)
-	case !isClaude(r.Command) || p.peer == "":
+	case p.peer == "":
 		return invalidf("no Claude Code in %s is taking messages (it is a shell, or still starting)", r.Name)
 	}
 	return m.Relay(ctx, p.peer, from, text)
