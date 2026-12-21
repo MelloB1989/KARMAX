@@ -119,6 +119,7 @@ func migrate(db *sql.DB) error {
 		{"relays", "reply_to", "INTEGER"},
 		{"relays", "thread", "INTEGER"},
 		{"relays", "read_at", "INTEGER"},
+		{"relays", "from_task", "TEXT"},
 		{"approvals", "kind", "TEXT"},
 		{"approvals", "project", "TEXT"},
 		{"approvals", "ref", "TEXT"},
@@ -764,11 +765,14 @@ type Relay struct {
 	// Alerted: you were told it has been held a long time (HeldBefore).
 	Alerted bool `json:"-"`
 	// Thread metadata of a message between agents (threads.go).
-	Project string    `json:"project,omitempty"`
-	ToTask  string    `json:"to_task,omitempty"`  // the receiver's task when it was sent
-	ReplyTo int64     `json:"reply_to,omitempty"` // the message it answers
-	Thread  int64     `json:"thread,omitempty"`   // the first message of its thread
-	ReadAt  time.Time `json:"read_at,omitzero"`
+	Project  string    `json:"project,omitempty"`
+	FromTask string    `json:"from_task,omitempty"` // the sender's task; Task stays the assigner's thread
+	ToTask   string    `json:"to_task,omitempty"`   // the receiver's task when it was sent
+	ReplyTo  int64     `json:"reply_to,omitempty"`  // the message it answers
+	Thread   int64     `json:"thread,omitempty"`    // the first message of its thread
+	ReadAt   time.Time `json:"read_at,omitzero"`
+	// DeliveredAt is when a held message got through; zero for one delivered as it was sent.
+	DeliveredAt time.Time `json:"delivered_at,omitzero"`
 }
 
 // What a message filed under a task is. An agent's report is the default; a
@@ -1019,10 +1023,10 @@ func (db *DB) addRelay(r Relay) (int64, error) {
 	if r.Kind == "" {
 		r.Kind = KindReport
 	}
-	res, err := db.sql.Exec(`INSERT INTO relays(sender, recipient, at, size, delivered, text, error, task, kind, project, to_task, reply_to, thread)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	res, err := db.sql.Exec(`INSERT INTO relays(sender, recipient, at, size, delivered, text, error, task, kind, project, from_task, to_task, reply_to, thread)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		r.From, r.To, r.At.Unix(), len(r.Text), r.Delivered, r.Text, nullStr(r.Error), nullStr(r.Task), r.Kind,
-		nullStr(r.Project), nullStr(r.ToTask), nullInt(r.ReplyTo), nullInt(r.Thread))
+		nullStr(r.Project), nullStr(r.FromTask), nullStr(r.ToTask), nullInt(r.ReplyTo), nullInt(r.Thread))
 	if err != nil {
 		return 0, err
 	}

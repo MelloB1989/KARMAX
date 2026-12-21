@@ -8,7 +8,7 @@ import (
 
 // Routes for big projects (docs/superpowers/specs/2026-12-21-fleet-projects-design.md).
 const (
-	PathProjects  = "/v1/projects"  // GET: []ProjectSummary
+	PathProjects  = "/v1/projects"  // GET: []ProjectSummary; POST ProjectAdd: ProjectSummary
 	PathProject   = "/v1/projects/" // GET /v1/projects/{id}: ProjectDetail; POST /v1/projects/{id}/import: re-read plan.yaml
 	PathThreads   = "/v1/threads"   // GET ?project=&task=&agent=&kind=&thread=&after=: []ThreadMessage; POST ThreadSend
 	PathJobs      = "/v1/jobs"      // GET ?project=&task=&state=: JobBoard; POST JobRequest: Job
@@ -55,6 +55,15 @@ type ProjectSummary struct {
 	JobsQueued int                `json:"jobs_queued"`
 	Agents     []string           `json:"agents"` // workers on its tasks now
 	Updated    time.Time          `json:"updated"`
+	Note       string             `json:"note,omitempty"` // what went wrong adding it: no lead, no plan yet
+}
+
+// ProjectAdd registers a project (POST /v1/projects); fleetd starts its lead and reads its plan.
+type ProjectAdd struct {
+	ID   string `json:"id"`
+	Repo string `json:"repo"`           // under the code directory
+	Plan string `json:"plan,omitempty"` // the plan's path in the repo; default projects.plan_path
+	Base string `json:"base,omitempty"` // default projects.base
 }
 
 // MilestoneSummary is a milestone's progress.
@@ -91,7 +100,8 @@ type PlanTask struct {
 	ID        string    `json:"id"`
 	Milestone string    `json:"milestone"`
 	Title     string    `json:"title"`
-	State     string    `json:"state"` // planned ready working blocked parked review queued merged cancelled
+	Brief     string    `json:"brief,omitempty"` // its brief: a path in the repo, or the text
+	State     string    `json:"state"`           // planned ready working blocked parked review queued merged cancelled
 	Repo      string    `json:"repo,omitempty"`
 	Task      string    `json:"task,omitempty"` // the fleet task
 	Agent     string    `json:"agent,omitempty"`
