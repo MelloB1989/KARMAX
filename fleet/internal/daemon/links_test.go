@@ -187,8 +187,12 @@ func newLinkedPool(t *testing.T, up bool) *linked {
 	t.Cleanup(cancel)
 	f.initLinks(ctx)
 	s := f.links.syncers["pc2"]
-	s.CodeUser, s.AgentUser = "", ""            // the shim runs it as us
-	s.RemoteCode = filepath.Join(tmp, "runner") // the host's code dir, at its own path here
+	s.CodeUser, s.AgentUser = "", ""                                                           // the shim runs it as us
+	s.RemoteCode = filepath.Join(tmp, "runner")                                                // the host's code dir, at its own path here
+	s.TestStickyParents = true                                                                 // t.TempDir is under /tmp
+	f.links.in = func(ctx context.Context, _, script string, args ...string) ([]byte, error) { // the agent's container
+		return exec.CommandContext(ctx, "sh", append([]string{"-c", script, "sh"}, args...)...).Output()
+	}
 	l, _ := f.links.set.Link("pc2")
 	l.Command = func(ctx context.Context, argv []string) *exec.Cmd {
 		if !up {
