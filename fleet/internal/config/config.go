@@ -56,6 +56,9 @@ type Config struct {
 	// RelayTokenEnv the one agents get, good for tell and status only.
 	TokenEnv      string `yaml:"token_env"`
 	RelayTokenEnv string `yaml:"relay_token_env"`
+	// OperatorTokenEnv names the operator's own token: the full scope, and
+	// the only token that decides a project's approvals.
+	OperatorTokenEnv string `yaml:"operator_token_env"`
 	// SockDir is where Claude Code puts its messaging sockets inside the
 	// containers (XDG_RUNTIME_DIR); one volume shares it per host. Spike S1
 	// confirms the path.
@@ -465,6 +468,9 @@ type KarmaxAsks struct {
 	TokenEnv string `yaml:"token_env"`
 	// CallbackURL is fleetd's API as KARMAX reaches it; the decision comes back to <callback_url>/v1/approvals/{id}/callback.
 	CallbackURL string `yaml:"callback_url"`
+	// CallbackListen is the listener that takes the callback, the one KARMAX reaches: api (listen, the default), relay
+	// or tailnet; every other refuses it.
+	CallbackListen string `yaml:"callback_listen"`
 }
 
 // Thresholds is everything the reconciler decides on.
@@ -599,6 +605,9 @@ func (c *Config) defaults() {
 	if c.RelayTokenEnv == "" {
 		c.RelayTokenEnv = "FLEET_RELAY_TOKEN"
 	}
+	if c.OperatorTokenEnv == "" {
+		c.OperatorTokenEnv = "FLEET_OPERATOR_TOKEN"
+	}
 	if c.SockDir == "" {
 		c.SockDir = "/run/fleet"
 	}
@@ -611,6 +620,7 @@ func (c *Config) defaults() {
 	if a := c.Karmax.Asks; a != nil {
 		or(&a.URL, c.Karmax.APIURL)
 		or(&a.TokenEnv, "KARMAX_API_TOKEN")
+		or(&a.CallbackListen, "api")
 	}
 	if c.Orchestrator.Name == "" {
 		c.Orchestrator.Name = "karmax"
@@ -695,6 +705,9 @@ func (c *Config) defaults() {
 }
 
 func (c *Config) validate() error {
+	if a := c.Karmax.Asks; a != nil && a.CallbackListen != "api" && a.CallbackListen != "relay" && a.CallbackListen != "tailnet" {
+		return fmt.Errorf("karmax: asks: callback_listen %q: want api, relay or tailnet", a.CallbackListen)
+	}
 	// A native orchestrator needs no host: its fleetd may start before its runners are declared.
 	if len(c.Hosts) == 0 {
 		if !c.Orchestrator.Native {

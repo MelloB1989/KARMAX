@@ -144,6 +144,7 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if name, ok := verifiedAgent(r); ok {
 			m.From = name // an agent sends as itself, never as a name it gives
 		}
+		asLead(r, &m.From)
 		id, err := p.SendThread(r.Context(), m, time.Now())
 		return map[string]any{"ok": err == nil, "id": id}, err
 	}, agents...)
@@ -159,6 +160,7 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if name, ok := verifiedAgent(r); ok {
 			b.From = name
 		}
+		asLead(r, &b.From)
 		return p.Block(r.Context(), b, time.Now())
 	}, agents...)
 	route("POST "+fleetapi.PathPark, func(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -173,6 +175,7 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if name, ok := verifiedAgent(r); ok {
 			in.From = name
 		}
+		asLead(r, &in.From)
 		return map[string]bool{"ok": true}, p.Park(r.Context(), in, time.Now())
 	}, agents...)
 
@@ -199,6 +202,7 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			}
 			in.From = name
 		}
+		asLead(r, &in.From)
 		return j.SubmitJob(r.Context(), in, time.Now())
 	}, agents...)
 	route("GET "+fleetapi.PathJob+"{id}", func(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -234,6 +238,7 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if by == "" {
 			by = "operator"
 		}
+		asLead(r, &by)
 		err = j.CancelJob(r.Context(), r.PathValue("id"), by, time.Now())
 		if errors.Is(err, ledger.ErrNoJob) {
 			return nil, notFound{err}
@@ -264,6 +269,7 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err := body(r, &in); err != nil {
 			return nil, err
 		}
+		asLead(r, &in.From)
 		return m.RequestMerge(r.Context(), in, time.Now())
 	}, fullOnly...)
 

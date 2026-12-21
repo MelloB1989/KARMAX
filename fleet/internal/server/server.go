@@ -109,7 +109,8 @@ type Ops interface {
 	KarmaxCall(ctx context.Context, who daemon.Requester, tool string, args map[string]any, reason string, timeout time.Duration, now time.Time) (daemon.CallReply, error)
 	AwaitApproval(ctx context.Context, who daemon.Requester, id int64) (daemon.CallReply, error)
 	Approvals(state string, limit int) ([]ledger.Approval, error)
-	Decide(id int64, by string, approve bool, reason string, now time.Time) (ledger.Approval, error)
+	// Decide decides a request as by; operator says by was verified as the operator, by "" is the full token's.
+	Decide(id int64, by string, operator, approve bool, reason string, now time.Time) (ledger.Approval, error)
 
 	watchOps  // watch.go
 	TermOps   // term.go: terminals and screen previews
@@ -119,9 +120,13 @@ type Ops interface {
 
 // Tokens are the bearer tokens, one per scope. Sandboxes are the sandbox
 // agents, each with a key of its own that is scope sandbox (sandbox.go).
+// Operator is the operator's own token: what Full may, and the only token
+// that decides a project's approvals. Leads says which project's lead holds
+// a token, if any: scope lead.
 type Tokens struct {
-	Full, Relay, Console string
-	Sandboxes            []string
+	Full, Relay, Console, Operator string
+	Sandboxes                      []string
+	Leads                          func(token string) (project string, ok bool)
 }
 
 // A scope is what a token may do. Each route names the scopes it allows.
@@ -133,6 +138,12 @@ const (
 	relay   scope = "relay"   // every agent: status, tell, its reports
 	console scope = "console" // fleet-console: reads, prompt, rotate, as the operator
 	guest   scope = "guest"   // a guest device on the tailnet: its lent agents, its own tasks
+	// operator is the operator's own token, and lead a project lead's: each
+	// acts as full in the handlers; route() keeps a lead to leadMay.
+	operator scope = "operator"
+	lead     scope = "lead"
+	// callback is a route with no fleet token: the handler checks its own (KARMAX's callback).
+	callback scope = "callback"
 )
 
 var (
@@ -157,6 +168,13 @@ func (t Tokens) scope(r *http.Request) scope {
 		return relay
 	case eq(t.Console):
 		return console
+	case eq(t.Operator):
+		return operator
+	}
+	if t.Leads != nil && got != "" && r.Header.Get("Authorization") != "" {
+		if _, ok := t.Leads(got); ok {
+			return lead
+		}
 	}
 	if _, ok := t.sandboxOf(got); ok {
 		return sandbox
@@ -247,12 +265,28 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 				return
 			}
 			s := tok.scope(r)
+			isOperator, leadOfToken := s == operator, ""
 			if c := callerOf(r); c != nil {
 				s = c.scope() // the tailnet: who, not a token
+				isOperator = c.Role == "admin"
+			}
+			if slices.Contains(allowed, callback) {
+				s, isOperator = callback, false // its handler checks the caller
 			}
 			if s == none {
 				writeErr(w, http.StatusUnauthorized, fmt.Errorf("a fleet token is required (FLEET_TOKEN)"))
 				return
+			}
+			switch s {
+			case operator:
+				s = full
+			case lead:
+				leadOfToken, _ = tok.Leads(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+				if !leadMay(r.Method, pattern, allowed) {
+					writeErr(w, http.StatusForbidden, fmt.Errorf("a project lead's token may read, run tasks and queue merges; not %s", pattern))
+					return
+				}
+				s = full
 			}
 			if !slices.Contains(allowed, s) {
 				who := fmt.Sprintf("this token (scope %s)", s)
@@ -262,7 +296,12 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 				writeErr(w, http.StatusForbidden, fmt.Errorf("%s may: %s", who, strings.Join(may[s], ", ")))
 				return
 			}
-			v, err := h(w, r.WithContext(context.WithValue(r.Context(), scopeKey{}, s)))
+			ctx := context.WithValue(r.Context(), scopeKey{}, s)
+			ctx = context.WithValue(ctx, operatorKey{}, isOperator)
+			if leadOfToken != "" {
+				ctx = context.WithValue(ctx, leadKey{}, leadOfToken)
+			}
+			v, err := h(w, r.WithContext(ctx))
 			if _, done := v.(streamed); done && err == nil {
 				return // the handler wrote the response itself
 			}
@@ -296,6 +335,12 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 				if errors.Is(err, errDraining) {
 					code = http.StatusServiceUnavailable
 				}
+				if ue, ok := err.(unauthorized); ok {
+					code, err = http.StatusUnauthorized, ue.error
+				}
+				if te, ok := err.(tooMany); ok {
+					code, err = http.StatusTooManyRequests, te.error
+				}
 				if _, big := err.(tooLarge); big || errors.Is(err, filexfer.ErrTooLarge) {
 					code = http.StatusRequestEntityTooLarge
 				}
@@ -324,7 +369,6 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	}
 	ok := map[string]bool{"ok": true}
 
-	mux.HandleFunc("POST /v1/approvals/{id}/callback", approvalCallback(ops)) // gateway.go: KARMAX's answer, by the approval's own token
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"version": Version, "uptime_s": int64(time.Since(started).Seconds())})
@@ -340,6 +384,12 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			if a, ok := verifiedAgent(r); ok {
 				name = a // the worker its container's key proved
 			}
+		}
+		if isOperator(r) && callerOf(r) == nil {
+			s = operator
+		}
+		if p, ok := leadOf(r); ok {
+			s, name = lead, "lead-"+p
 		}
 		out := map[string]string{"scope": string(s), "name": name}
 		if c := callerOf(r); c != nil {
@@ -392,6 +442,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 				in.From = name
 			}
 		}
+		asLead(r, &in.From)
 		if in.From == "" || in.To == "" || strings.TrimSpace(in.Text) == "" {
 			return nil, badRequest{fmt.Errorf("tell needs from, to and text")}
 		}
@@ -456,6 +507,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if in.From == "" {
 			in.From = ledger.Operator
 		}
+		asLead(r, &in.From)
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 		defer cancel()
 		return ok, ops.Assign(ctx, in.Agent, in.Task, in.From, in.Brief, time.Now())
@@ -490,6 +542,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 				return nil, forbidden{fmt.Errorf("%s is not lent to this device: yours are %s", in.Agent, strings.Join(among, ", "))}
 			}
 		}
+		asLead(r, &in.From)
 		// A queued run holds the request open for the queue time.
 		ctx, cancel := context.WithTimeout(r.Context(), queue+3*time.Minute)
 		defer cancel()
@@ -545,6 +598,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if c := callerOf(r); c != nil && scopeOf(r) == guest {
 			in.From = memberFrom(c, in.From)
 		}
+		asLead(r, &in.From)
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 		defer cancel()
 		return ok, ops.Followup(ctx, r.PathValue("id"), in.From, in.Text, time.Now())
@@ -563,6 +617,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if c := callerOf(r); c != nil && scopeOf(r) == guest {
 			in.From = memberFrom(c, in.From)
 		}
+		asLead(r, &in.From)
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 		defer cancel()
 		return ok, ops.Cancel(ctx, r.PathValue("id"), in.From, in.Reason, time.Now())
@@ -601,6 +656,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 				return nil, forbidden{fmt.Errorf("task %s was not assigned by %q: an agent answers only its own tasks' questions", id, in.From)}
 			}
 		}
+		asLead(r, &in.From)
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 		defer cancel()
 		blocked, err := ops.Answer(ctx, id, in.From, in.Text, time.Now())
@@ -621,6 +677,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if c := callerOf(r); c != nil && scopeOf(r) == guest {
 			in.From = memberFrom(c, in.From)
 		}
+		asLead(r, &in.From)
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 		defer cancel()
 		return ok, ops.Brief(ctx, r.PathValue("id"), in.From, in.Repo, in.Brief, time.Now())
@@ -1365,6 +1422,50 @@ func scopeOf(r *http.Request) scope {
 	return s
 }
 
+type operatorKey struct{}
+
+// isOperator says the caller was verified as the operator: the operator's
+// token, or an admin device on the tailnet. The full token is not.
+func isOperator(r *http.Request) bool {
+	ok, _ := r.Context().Value(operatorKey{}).(bool)
+	return ok
+}
+
+type leadKey struct{}
+
+// leadOf is the project whose lead's token the caller holds.
+func leadOf(r *http.Request) (string, bool) {
+	p, ok := r.Context().Value(leadKey{}).(string)
+	return p, ok && p != ""
+}
+
+// asLead makes a lead's request its own: it speaks as lead-<project>, never as a name it gives.
+func asLead(r *http.Request, from *string) {
+	if p, ok := leadOf(r); ok {
+		*from = "lead-" + p
+	}
+}
+
+// leadWrites are the writes a project lead's token may make: run and steer
+// tasks, its project's plan and threads, jobs and the merge queue.
+var leadWrites = map[string]bool{
+	"POST /v1/run": true, "POST /v1/assign": true, "POST /v1/tell": true,
+	"POST /v1/tasks/{id}/followup": true, "POST /v1/tasks/{id}/cancel": true, "POST /v1/tasks/{id}/brief": true,
+	"POST /v1/tasks/{id}/answer": true,
+	"POST " + fleetapi.PathMerges: true, "POST " + fleetapi.PathProject + "{id}/import": true,
+	"POST " + fleetapi.PathProject + "{id}/dispatch": true, "POST " + fleetapi.PathThreads: true,
+	"POST " + fleetapi.PathBlock: true, "POST " + fleetapi.PathPark: true,
+	"POST " + fleetapi.PathJobs: true, "POST " + fleetapi.PathJob + "{id}/cancel": true,
+}
+
+// leadMay says a lead's token may use a route: one of leadWrites, or a read the console may make too.
+func leadMay(method, pattern string, allowed []scope) bool {
+	if leadWrites[pattern] {
+		return slices.Contains(allowed, full)
+	}
+	return method == http.MethodGet && slices.Contains(allowed, console) && slices.Contains(allowed, full)
+}
+
 // splitList is a comma list without blanks.
 func splitList(s string) []string {
 	var out []string
@@ -1393,6 +1494,10 @@ type badRequest struct{ error }
 type forbidden struct{ error }
 
 type notFound struct{ error }
+
+type unauthorized struct{ error }
+
+type tooMany struct{ error }
 
 // crossSite is a request a web page made: a browser says where the page is
 // from (Origin), or how it got here (Sec-Fetch-Site). The tailnet says who

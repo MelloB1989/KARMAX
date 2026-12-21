@@ -327,30 +327,42 @@ func (f *Fleet) Approvals(state string, limit int) ([]ledger.Approval, error) {
 }
 
 // Decide approves or denies a pending request. Nobody decides on their own
-// request; one that has expired or been decided stays as it is.
-func (f *Fleet) Decide(id int64, by string, approve bool, reason string, now time.Time) (ledger.Approval, error) {
+// request; one that has expired or been decided stays as it is. A project
+// approval (merge, plan, spec, milestone), and one asked for with the full
+// token, is the operator's alone: operator says the caller was verified as
+// the operator. An empty by with the full token is the orchestrator.
+func (f *Fleet) Decide(id int64, by string, operator, approve bool, reason string, now time.Time) (ledger.Approval, error) {
 	f.expire(now)
 	a, err := f.approval(id)
 	if err != nil {
 		return a, err
 	}
+	if by == "" && !operator {
+		by = f.cfg.Orchestrator.Name // the full token: the orchestrator
+	}
 	if by == "" {
 		return a, fmt.Errorf("%w: a decision needs who made it", ErrBadInput)
 	}
+	if !operator && f.known(a.Agent) != nil {
+		return a, fmt.Errorf("%w: approval %d was asked for with the full token: only the operator decides it", ErrRefused, id)
+	}
 	if by == a.Agent {
 		return a, fmt.Errorf("%w: %s asked for approval %d and cannot decide on it", ErrRefused, by, id)
+	}
+	if a.Kind != ledger.ApprovalKarmax && !operator {
+		return a, fmt.Errorf("%w: approval %d is a project %s gate: only the operator decides it (an operator token, an admin device, or the chat)", ErrRefused, id, a.Kind)
 	}
 	to := ledger.Denied
 	if approve {
 		to, reason = ledger.Approved, ""
 	}
-	won, err := f.db.MoveApproval(id, ledger.Pending, to, by, reason, now)
+	won, err := f.db.DecideApproval(id, to, by, reason, now)
 	if err != nil {
 		return a, err
 	}
 	if !won {
 		cur, _ := f.approval(id)
-		return cur, fmt.Errorf("%w: approval %d is %s, not pending", ErrConflict, id, cur.State)
+		return cur, fmt.Errorf("%w: approval %d is %s, not pending (or past its time)", ErrConflict, id, cur.State)
 	}
 	if a.Kind != ledger.ApprovalKarmax {
 		cur, err := f.approval(id)
@@ -467,12 +479,10 @@ func (f *Fleet) projectDecided(a ledger.Approval, closeAsk bool, now time.Time) 
 // pending approval moves, so a second answer, here or there, is refused.
 func (f *Fleet) ApprovalCallback(id int64, bearer string, body []byte, now time.Time) error {
 	hash, err := f.db.ApprovalAskToken(id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("%w: no approval %d", ErrNoTask, id)
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	// A missing approval and a wrong token look the same: the caller learns nothing of which ids exist.
 	sum := sha256.Sum256([]byte(bearer))
 	if hash == "" || bearer == "" || subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(hash)) != 1 {
 		return fmt.Errorf("%w: not this approval's callback", ErrForbidden)
@@ -503,19 +513,32 @@ func (f *Fleet) ApprovalCallback(id int64, bearer string, body []byte, now time.
 	if ask.DecidedVia != "" {
 		by += " via " + ask.DecidedVia
 	}
-	won, err := f.db.MoveApproval(id, ledger.Pending, to, by, note, now)
+	var won bool
+	if to == ledger.Expired {
+		won, err = f.db.MoveApproval(id, ledger.Pending, to, by, note, now)
+	} else {
+		won, err = f.db.DecideApproval(id, to, by, note, now)
+	}
 	if err != nil {
 		return err
 	}
 	if !won {
 		cur, _ := f.approval(id)
-		return fmt.Errorf("%w: approval %d is %s, not pending", ErrConflict, id, cur.State)
+		return fmt.Errorf("%w: approval %d is %s, not pending (or past its time)", ErrConflict, id, cur.State)
 	}
 	if a, err = f.approval(id); err != nil {
 		return err
 	}
 	f.projectDecided(a, false, now)
 	return nil
+}
+
+// CallbackListen is the listener KARMAX's callback is taken on: api (the loopback listen, the default), relay or tailnet.
+func (f *Fleet) CallbackListen() string {
+	if a := f.cfg.Karmax.Asks; a != nil && a.CallbackListen != "" {
+		return a.CallbackListen
+	}
+	return "api"
 }
 
 // argNames is the names of a call's arguments, never their values: the

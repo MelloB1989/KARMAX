@@ -94,7 +94,7 @@ func configure(cfgPath string, once bool) (*config.Config, map[string]string, se
 		log.Printf("%s: warning: %s", cfgPath, w)
 	}
 	env := loadEnv(cfg.EnvFile)
-	tokens := server.Tokens{Full: env[cfg.TokenEnv], Relay: env[cfg.RelayTokenEnv]}
+	tokens := server.Tokens{Full: env[cfg.TokenEnv], Relay: env[cfg.RelayTokenEnv], Operator: env[cfg.OperatorTokenEnv]}
 	if cfg.Console != nil {
 		tokens.Console = env[cfg.Console.TokenEnv]
 	}
@@ -263,6 +263,7 @@ func run(cfgPath string, once bool) error {
 		}
 		ops = server.WithFiles(ops, server.HostFiles(fm), lan)
 	}
+	tokens.Leads = f.LeadProject // each project lead's own token (lead.go)
 	api, drain := server.DrainingHandler(ops, tokens, orchQuota.Load)
 	var servers []*http.Server
 	serve := func(addr string, h http.Handler, what string, lc net.ListenConfig) {
@@ -270,6 +271,9 @@ func run(cfgPath string, once bool) error {
 			return
 		}
 		s := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second}
+		// Which listener a request came in on: KARMAX's callback is taken on one only.
+		name := map[string]string{"api": "api", "relay api": "relay", "tailnet api": "tailnet"}[what]
+		s.BaseContext = func(net.Listener) context.Context { return server.OnListener(context.Background(), name) }
 		servers = append(servers, s)
 		go func() {
 			log.Printf("%s listening on %s", what, addr)
@@ -375,6 +379,9 @@ func writeDashboard(d outbound.Dashboard, f *daemon.Fleet, db *ledger.DB, orch *
 // checkTokens refuses a console token whose value is the full or relay
 // token's: two scopes sharing one secret are one scope (the widest).
 func checkTokens(t server.Tokens, cfg *config.Config) error {
+	if t.Operator != "" && (t.Operator == t.Full || t.Operator == t.Relay || t.Operator == t.Console) {
+		return fmt.Errorf("%s has the same value as another fleet token: the operator's token is its own", cfg.OperatorTokenEnv)
+	}
 	if t.Console == "" {
 		return nil
 	}
