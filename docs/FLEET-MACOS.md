@@ -9,6 +9,7 @@ installed. It does need git, rsync, ssh and the Xcode command line tools
 | what | where |
 |---|---|
 | fleetd, fleetctl, docker, tmux, claude | `~/.local/bin` |
+| docker compose plugin | `~/.docker/cli-plugins/docker-compose` |
 | config | `~/.karmax/fleet/fleet.yaml` (`FLEET_CONFIG`), tokens in its env file |
 | launchd agent | `~/Library/LaunchAgents/dev.fleet.fleetd.plist` (from `fleet/packaging/macos/`) |
 | log | `~/Library/Logs/fleetd/fleetd.log` |
@@ -38,14 +39,15 @@ when tmux is to be built, the Xcode command line tools: a failed check leaves
 the Mac as it was.
 
 It installs the binaries, the static docker CLI (download.docker.com, pinned
-and checksummed), tmux (built from pinned, checksummed sources, with libevent
+and checksummed), its compose plugin (the pinned docker/compose release, checksummed,
+for this user only; a plugin of that version or newer is left alone), tmux (built from pinned, checksummed sources, with libevent
 utf8proc and jemalloc linked in statically; only the binary, no man page), and Claude Code's native binary (a pinned
 version, checked against the SHA-256 its release manifest lists, which then
 installs itself and updates itself from then on). Then it checks the config
 with `fleetd -check`, in launchd's environment, and only if fleetd takes it
 installs and loads the agent, ending with `fleetctl whoami` against the local
 fleetd. Without a `fleet.yaml`, or with one fleetd refuses, the agent is not
-installed and the installer says what to do next. `--no-docker`, `--no-tmux`
+installed and the installer says what to do next. `--no-docker`, `--no-compose`, `--no-tmux`
 and `--no-claude` leave those alone, and do not run them.
 
 A config with a native orchestrator and no agents, or no hosts yet, passes
@@ -122,7 +124,7 @@ turn on automatic login for that user.
     launchctl bootout gui/$(id -u)/dev.fleet.fleetd
     ~/.local/bin/tmux -L fleet-desk kill-server   # the desk's sessions, if they should go too
     rm ~/Library/LaunchAgents/dev.fleet.fleetd.plist
-    rm ~/.local/bin/{fleetd,fleetctl,docker,tmux}
+    rm ~/.local/bin/{fleetd,fleetctl,docker,tmux} ~/.docker/cli-plugins/docker-compose
     rm -f ~/.local/share/man/man1/tmux.1          # left by installers before this one
     rm -r ~/Library/Logs/fleetd
 
