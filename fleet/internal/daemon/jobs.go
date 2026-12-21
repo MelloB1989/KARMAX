@@ -513,6 +513,9 @@ func (f *Fleet) reapJobs(ctx context.Context, jobs []ledger.Job, observed map[st
 		s.mu.Lock()
 		cancel, live := s.live[a.Job]
 		s.mu.Unlock()
+		if a.Kind != sched.ActKill && !live && !f.jobOpen(a.Job) {
+			continue // its runner ended it meanwhile
+		}
 		switch a.Kind {
 		case sched.ActKill:
 			f.Log("build host %s: removing container %s of job %s: %s", a.Host, a.Container, a.Job, a.Reason)
@@ -557,6 +560,10 @@ func (f *Fleet) reapJobs(ctx context.Context, jobs []ledger.Job, observed map[st
 		if live {
 			continue
 		}
+		if !f.jobOpen(j.ID) {
+			keep = keep[:len(keep)-1]
+			continue
+		}
 		cs, reached := observed[j.Host]
 		if !reached {
 			continue
@@ -573,6 +580,12 @@ func (f *Fleet) reapJobs(ctx context.Context, jobs []ledger.Job, observed map[st
 		keep = keep[:len(keep)-1]
 	}
 	return keep
+}
+
+// jobOpen reports whether the ledger still has a job open.
+func (f *Fleet) jobOpen(id string) bool {
+	j, err := f.db.GetJob(id)
+	return err == nil && !j.Done()
 }
 
 // placeJobs puts each queued job that fits on a host and starts its runner.
@@ -782,7 +795,8 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 		fail(ledger.JobFailed, "log: "+err.Error())
 		return
 	}
-	lf, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	// A followed container's log comes again from its start.
+	lf, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
 		fail(ledger.JobFailed, "log: "+err.Error())
 		return
