@@ -50,6 +50,7 @@ func diffCmd(args []string) error {
 const (
 	sgrBold  = "\x1b[1m"
 	sgrCyan  = "\x1b[36m"
+	sgrDim   = "\x1b[2m"
 	sgrGreen = "\x1b[32m"
 	sgrRed   = "\x1b[31m"
 	sgrReset = "\x1b[0m"
@@ -104,6 +105,8 @@ func printDiff(w io.Writer, d *fleetapi.Diff, color bool) {
 					s = paint(sgrGreen, s)
 				case '-':
 					s = paint(sgrRed, s)
+				case '\\':
+					s = paint(sgrDim, "\\ "+l.Text)
 				}
 				fmt.Fprintln(w, s)
 			}

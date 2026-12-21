@@ -22,7 +22,7 @@ func sampleDiff() fleetapi.TaskDiff {
 	return fleetapi.TaskDiff{
 		Diff: fleetapi.Diff{Base: "origin/main", Head: "fleet/agent-03/x", Files: []fleetapi.FileDiff{
 			{Path: "run.go", Status: fleetapi.DiffAdded, Added: 2, Hunks: []fleetapi.Hunk{{NewStart: 1, NewLines: 2,
-				Lines: []fleetapi.DiffLine{{Kind: '+', New: 1, Text: "package main"}, {Kind: '+', New: 2, Text: "func run() {}"}}}}},
+				Lines: []fleetapi.DiffLine{{Kind: '+', New: 1, Text: "package main"}, {Kind: '+', New: 2, Text: "func run() {}"}, {Kind: '\\', Text: "No newline at end of file"}}}}},
 			{Path: "main.go", Status: fleetapi.DiffModified, Added: 1, Deleted: 1, Hunks: []fleetapi.Hunk{{OldStart: 3, OldLines: 1, NewStart: 3, NewLines: 1, Header: "func main()",
 				Lines: []fleetapi.DiffLine{{Kind: '-', Old: 3, Text: "\tmain()"}, {Kind: '+', New: 3, Text: "\trun()"}}}}},
 			{Path: "logo.png", Status: fleetapi.DiffBinary},
@@ -46,6 +46,7 @@ new file
 @@ -0,0 +1,2 @@
 +package main
 +func run() {}
+\ No newline at end of file
 diff --git a/main.go b/main.go
 --- a/main.go
 +++ b/main.go
