@@ -151,6 +151,7 @@ type Fleet struct {
 
 	// Big projects (big.go): each part keeps its state in its own type, in its own file.
 	proj   projState
+	views  viewRuns // view commands run, by hash (viewrun.go)
 	sched  schedState
 	snaps  snapState
 	merges mergeState
