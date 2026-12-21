@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -269,20 +268,17 @@ func (m *Manager) heldID(cli string, root int) string {
 
 // openUnder is the first answer match gives for a file open in root's tree.
 func openUnder(root int, match func(path string) string) string {
-	queue, seen := []int{root}, 0
-	for len(queue) > 0 && seen < 64 {
+	queue, tree := []int{root}, []int(nil)
+	for len(queue) > 0 && len(tree) < 64 {
 		p := queue[0]
 		queue = queue[1:]
-		seen++
-		fds, _ := os.ReadDir("/proc/" + strconv.Itoa(p) + "/fd")
-		for _, fd := range fds {
-			if target, err := os.Readlink("/proc/" + strconv.Itoa(p) + "/fd/" + fd.Name()); err == nil {
-				if v := match(target); v != "" {
-					return v
-				}
-			}
-		}
+		tree = append(tree, p)
 		queue = append(queue, children(p)...)
+	}
+	for _, target := range openFiles(tree) {
+		if v := match(target); v != "" {
+			return v
+		}
 	}
 	return ""
 }
@@ -294,7 +290,7 @@ func (m *Manager) follow(r *record, p *pane) bool {
 		return false
 	}
 	p.line, p.shown = line, shown
-	cwd, err := os.Readlink("/proc/" + strconv.Itoa(root) + "/cwd")
+	cwd, err := procCwd(root)
 	if err != nil || !filepath.IsAbs(cwd) {
 		cwd = p.cwd
 	}
@@ -340,32 +336,4 @@ func restoreDir(r record) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-// fgGroup is the foreground process group of pid's terminal (stat's 8th field).
-func fgGroup(pid int) (int, bool) {
-	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
-	if err != nil {
-		return 0, false
-	}
-	s := string(b)
-	i := strings.LastIndexByte(s, ')')
-	if i < 0 {
-		return 0, false
-	}
-	f := strings.Fields(s[i+1:])
-	if len(f) < 6 {
-		return 0, false
-	}
-	n, err := strconv.Atoi(f[5])
-	return n, err == nil
-}
-
-// cmdline is a process's argv.
-func cmdline(pid int) []string {
-	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
-	if err != nil || len(b) == 0 {
-		return nil
-	}
-	return strings.Split(strings.TrimRight(string(b), "\x00"), "\x00")
 }

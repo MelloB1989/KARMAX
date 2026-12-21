@@ -144,37 +144,3 @@ func (m *Manager) sessionOf(pid int) (claudeSession, bool) {
 	}
 	return s, true
 }
-
-// children is pid's child processes, from each of its threads.
-func children(pid int) []int {
-	tasks, _ := filepath.Glob("/proc/" + strconv.Itoa(pid) + "/task/*/children")
-	var out []int
-	for _, t := range tasks {
-		b, _ := os.ReadFile(t)
-		for _, f := range strings.Fields(string(b)) {
-			if n, err := strconv.Atoi(f); err == nil {
-				out = append(out, n)
-			}
-		}
-	}
-	return out
-}
-
-// procStart is a process's start time, in clock ticks since boot (stat's
-// 22nd field), as Claude Code writes it.
-func procStart(pid int) (string, bool) {
-	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
-	if err != nil {
-		return "", false
-	}
-	s := string(b)
-	i := strings.LastIndexByte(s, ')') // the name may hold spaces and parens
-	if i < 0 {
-		return "", false
-	}
-	f := strings.Fields(s[i+1:]) // state is the 3rd field: f[0]
-	if len(f) < 20 {
-		return "", false
-	}
-	return f[19], true
-}

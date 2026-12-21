@@ -167,11 +167,6 @@ func New(socket, stateDir string) *Manager {
 	return m
 }
 
-func bootID() string {
-	b, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
-	return strings.TrimSpace(string(b))
-}
-
 // loginShell is the operator's: $SHELL, or /etc/passwd's, or sh.
 func loginShell() string {
 	if s := os.Getenv("SHELL"); s != "" {
