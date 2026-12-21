@@ -29,28 +29,130 @@ const (
 	subJobs
 )
 
-// diffPane is the Diff sub-tab; the diff renderer (diff*.go) fills it.
-type diffPane interface {
-	Update(msg tea.Msg, c *Ctx) tea.Cmd
-	View(c *Ctx, w, h int) string
-	Help() []key.Binding
+// diffSource loads a task's diffs; fleetapi.Client gains it with the snapshots and diffs track.
+type diffSource interface {
+	Timeline(ctx context.Context, project, task string) (*fleetapi.Timeline, error)
+	Diff(ctx context.Context, project, task, ref string) (*fleetapi.Diff, error)
 }
 
-// newDiffPane is a task's Diff sub-tab; the diff renderer replaces it once it lands.
-var newDiffPane = func(project string, pt fleetapi.PlanTask, c *Ctx) diffPane { return &diffPending{pt: pt} }
+// taskDiff is the Diff sub-tab: the task's branch in a DiffView, with its
+// timeline and its newest snapshot as the work tree.
+type taskDiff struct {
+	v    *DiffView
+	pt   fleetapi.PlanTask
+	src  diffSource // nil: the client has no diffs yet
+	err  error
+	have bool
+}
 
-// diffPending stands in for the diff renderer: the latest snapshot's stats.
-type diffPending struct{ pt fleetapi.PlanTask }
+type (
+	paneDiffMsg struct {
+		task string
+		d    *fleetapi.Diff
+		err  error
+	}
+	paneTimelineMsg struct {
+		task string
+		tl   *fleetapi.Timeline
+		err  error
+	}
+	paneWorkTreeMsg struct {
+		task string
+		d    *fleetapi.Diff
+	}
+)
 
-func (d *diffPending) Update(tea.Msg, *Ctx) tea.Cmd { return nil }
-func (d *diffPending) Help() []key.Binding          { return nil }
-func (d *diffPending) View(c *Ctx, w, h int) string {
+func newTaskDiff(project string, pt fleetapi.PlanTask, c *Ctx) (*taskDiff, tea.Cmd) {
+	d := &taskDiff{v: NewDiffView(), pt: pt}
+	src, ok := c.Client.(diffSource)
+	if !ok || pt.Task == "" {
+		return d, nil
+	}
+	d.src = src
+	task := pt.Task
+	d.v.Load = func(it fleetapi.TimelineItem) tea.Cmd {
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+			defer cancel()
+			x, err := src.Diff(ctx, project, task, it.Ref)
+			return DiffLoadedMsg{Ref: it.Ref, Diff: x, Err: err}
+		}
+	}
+	head := func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+		defer cancel()
+		x, err := src.Diff(ctx, project, task, "")
+		return paneDiffMsg{task: task, d: x, err: err}
+	}
+	tl := func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+		defer cancel()
+		t, err := src.Timeline(ctx, project, task)
+		return paneTimelineMsg{task: task, tl: t, err: err}
+	}
+	return d, tea.Batch(head, tl)
+}
+
+func (d *taskDiff) capturing() bool { return d.v.Capturing() }
+
+func (d *taskDiff) update(msg tea.Msg, c *Ctx, project string) tea.Cmd {
+	switch m := msg.(type) {
+	case paneDiffMsg:
+		if m.task == d.pt.Task {
+			d.err = m.err
+			if m.err == nil {
+				d.v.SetDiff(m.d)
+				d.have = true
+			}
+		}
+		return nil
+	case paneTimelineMsg:
+		if m.task != d.pt.Task || m.err != nil || m.tl == nil {
+			return nil
+		}
+		d.v.SetTimeline(m.tl)
+		n := len(m.tl.Items)
+		if n == 0 || m.tl.Items[n-1].Kind != fleetapi.TimelineSnapshot {
+			return nil
+		}
+		src, task, ref := d.src, d.pt.Task, m.tl.Items[n-1].Ref
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+			defer cancel()
+			x, err := src.Diff(ctx, project, task, ref)
+			if err != nil {
+				return nil
+			}
+			return paneWorkTreeMsg{task: task, d: x}
+		}
+	case paneWorkTreeMsg:
+		if m.task == d.pt.Task {
+			d.v.SetWorkTree(m.d)
+		}
+		return nil
+	}
+	return d.v.Update(msg, c)
+}
+
+func (d *taskDiff) view(c *Ctx, w, h int) string {
+	if d.src != nil && d.have {
+		return d.v.View(c, w, h)
+	}
 	t := c.Theme
 	lines := []string{t.Muted.Render("branch ") + lipgloss.NewStyle().Foreground(t.Text).Render(cmpStr(d.pt.Branch, "—"))}
 	if s := diffStat(t, d.pt); s != "" {
 		lines = append(lines, t.Muted.Render("latest snapshot ")+s)
 	}
-	lines = append(lines, "", t.Muted.Render("The diff viewer is not in this build yet."))
+	switch {
+	case d.pt.Task == "":
+		lines = append(lines, "", t.Muted.Render("No fleet task yet, so no diff."))
+	case d.src == nil:
+		lines = append(lines, "", t.Muted.Render("This fleetd's client has no diffs yet."))
+	case d.err != nil:
+		lines = append(lines, "", t.Muted.Render("diff: "+oneLine(d.err.Error())))
+	default:
+		lines = append(lines, "", t.Muted.Render("loading…"))
+	}
 	return fillBody(lines, w, h)
 }
 
@@ -73,7 +175,7 @@ type taskPane struct {
 	logs     map[string]string
 	logNext  map[string]int64
 	logAsked map[string]bool
-	diff     diffPane
+	diff     *taskDiff
 	files    *filesTab // the artifact open in the Files viewer
 	w, h     int       // the terminal's, for the viewer
 }
@@ -111,11 +213,12 @@ type (
 
 func newTaskPane(ps *projState, pt fleetapi.PlanTask, c *Ctx) (*taskPane, tea.Cmd) {
 	p := &taskPane{ps: ps, pt: pt, logs: map[string]string{}, logNext: map[string]int64{}, logAsked: map[string]bool{}}
-	p.diff = newDiffPane(ps.id, pt, c)
+	d, dc := newTaskDiff(ps.id, pt, c)
+	p.diff = d
 	if s := ps.termSize; s[0] > 0 {
 		p.w, p.h = s[0], s[1]
 	}
-	return p, tea.Batch(p.fetchBrief(c), p.fetchPeers(c), p.fetchArts(c), p.fetchJobs(c))
+	return p, tea.Batch(p.fetchBrief(c), p.fetchPeers(c), p.fetchArts(c), p.fetchJobs(c), dc)
 }
 
 // fleetTask is the fleet task on the plan task, "" before one is given out.
@@ -203,6 +306,9 @@ func (p *taskPane) job() (fleetapi.Job, bool) {
 // viewing: an artifact is open in the Files viewer, full screen.
 func (p *taskPane) viewing() bool { return p.files != nil && p.files.view != nil }
 
+// capturing: the viewer or the diff's search has every key.
+func (p *taskPane) capturing() bool { return p.viewing() || p.sub == subDiff && p.diff.capturing() }
+
 func (p *taskPane) update(msg tea.Msg, c *Ctx) tea.Cmd {
 	if p.viewing() {
 		if _, ok := msg.(tea.KeyPressMsg); !ok {
@@ -267,10 +373,7 @@ func (p *taskPane) update(msg tea.Msg, c *Ctx) tea.Cmd {
 	case tea.KeyPressMsg:
 		return p.key(m, c)
 	}
-	if p.sub == subDiff {
-		return p.diff.Update(msg, c)
-	}
-	return nil
+	return p.diff.update(msg, c, p.ps.id)
 }
 
 // key handles a key; done (esc) is the host's to see with closes().
@@ -283,6 +386,12 @@ func (p *taskPane) key(m tea.KeyPressMsg, c *Ctx) tea.Cmd {
 		return cmd
 	}
 	k := m.String()
+	if p.sub == subDiff && p.diff.capturing() {
+		return p.diff.update(m, c, p.ps.id)
+	}
+	if p.sub == subDiff && (k == "[" || k == "]") {
+		return p.diff.update(m, c, p.ps.id) // the diff's timeline
+	}
 	switch k {
 	case "[", "left", "h":
 		p.sub, p.top = (p.sub+len(taskSubs)-1)%len(taskSubs), 0
@@ -326,7 +435,7 @@ func (p *taskPane) key(m tea.KeyPressMsg, c *Ctx) tea.Cmd {
 			return p.fetchLog(c)
 		}
 	case subDiff:
-		return p.diff.Update(m, c)
+		return p.diff.update(m, c, p.ps.id)
 	}
 	return nil
 }
@@ -370,7 +479,10 @@ func (p *taskPane) help() []key.Binding {
 	case subJobs:
 		b = append(b, keyIs("↑↓", "job"))
 	case subDiff:
-		b = append(b, p.diff.Help()...)
+		if p.diff.capturing() {
+			return p.diff.v.Help()
+		}
+		b = append(b, p.diff.v.Help()...)
 	default:
 		b = append(b, keyIs("↑↓", "scroll"))
 	}
@@ -424,7 +536,7 @@ func (p *taskPane) view(c *Ctx, w, h int) string {
 	case subThread:
 		body = scrolled(p.threadLines(c, w), &p.top, bh)
 	case subDiff:
-		body = strings.Split(p.diff.View(c, w, bh), "\n")
+		body = strings.Split(p.diff.view(c, w, bh), "\n")
 	case subArtifacts:
 		body = p.artLines(c, w, bh)
 	case subJobs:

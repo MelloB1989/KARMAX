@@ -21,8 +21,8 @@ type projBase struct {
 func (b *projBase) Visible(fleetapi.Me) bool { return true }
 func (b *projBase) Fullscreen() bool         { return b.pane != nil && b.pane.viewing() }
 
-// paneCapturing: the artifact viewer takes every key but ctrl+c.
-func (b *projBase) paneCapturing() bool { return b.pane != nil && b.pane.viewing() }
+// paneCapturing: the artifact viewer or the diff's search takes the keys.
+func (b *projBase) paneCapturing() bool { return b.pane != nil && b.pane.capturing() }
 
 // common takes the shared messages and the detail's keys; done says the key was used.
 func (b *projBase) common(msg tea.Msg, c *Ctx) (cmd tea.Cmd, done bool) {
@@ -32,7 +32,7 @@ func (b *projBase) common(msg tea.Msg, c *Ctx) (cmd tea.Cmd, done bool) {
 	}
 	k, isKey := msg.(tea.KeyPressMsg)
 	if b.pane != nil {
-		if isKey && k.String() == "esc" && !b.pane.viewing() {
+		if isKey && k.String() == "esc" && !b.pane.capturing() {
 			b.pane = nil
 			return cmd, true
 		}
