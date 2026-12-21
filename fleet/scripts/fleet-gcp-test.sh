@@ -74,7 +74,7 @@ has ssh-config-build "$out" "IdentityFile ~/.ssh/fleetd_ed25519"
 # items 1-5: metadata, static IP, net-down, --ssh-from, the CI box
 out=$(fg up runner runner-1 --dry-run --ssh-key "$t/key.pub" 2>&1)
 has meta "$out" "block-project-ssh-keys=TRUE"
-has static-ip "$out" "gcloud compute addresses create fleet-ip-runner-1 --region asia-south1 --ip-version IPV4"
+has static-ip "$out" "gcloud compute addresses create fleet-ip-runner-1 --region asia-south1"
 has static-ip "$out" "--address fleet-ip-runner-1"
 out=$(fg up runner runner-1 --dry-run --ssh-key "$t/key.pub" --ephemeral-ip 2>&1)
 lacks ephemeral "$out" "addresses create"

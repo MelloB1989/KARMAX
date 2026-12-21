@@ -8,7 +8,7 @@
 #                              [--user fleet] [--code DIR] [--home DIR] [--ephemeral-ip]
 #   fleet-gcp down NAME [--yes]
 #   fleet-gcp ls
-#   fleet-gcp net-down [--network fleet-net]
+#   fleet-gcp net-down [--network fleet-net] [--yes]
 #   fleet-gcp stop NAME | start NAME
 #   fleet-gcp ssh-config NAME [--identity FILE] [--role runner|build, for --dry-run]
 #
@@ -175,7 +175,7 @@ up)
   if [ "$ephemeral" = 0 ]; then
     note "a reserved static external IPv4 for the VM, reused if it is there"
     if [ "$dry" = 1 ] || ! gcloud compute addresses describe "$addr" --region "$region" "${proj[@]}" >/dev/null 2>&1; then
-      g compute addresses create "$addr" --region "$region" --ip-version IPV4 "${proj[@]}"
+      g compute addresses create "$addr" --region "$region" "${proj[@]}"
     fi
   fi
   create=("${inst[@]}" create "$name" --zone "$zone" "${proj[@]}" --machine-type "$type"
