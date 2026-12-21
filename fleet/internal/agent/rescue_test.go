@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -293,6 +294,41 @@ func TestRescueScriptKeepsNestedWork(t *testing.T) {
 			run(t, n, "git", "add", "-A")
 			run(t, n, "git", "commit", "-qm", "local only")
 		}},
+		{name: "nested repository, a stash", mess: func(t *testing.T, wt string) {
+			n := filepath.Join(wt, "lib")
+			run(t, wt, "git", "init", "-q", n)
+			write(t, n, "x.go", "package x\n")
+			run(t, n, "git", "add", "-A")
+			run(t, n, "git", "commit", "-qm", "x")
+			run(t, n, "git", "remote", "add", "origin", n)
+			run(t, n, "git", "fetch", "-q", "origin")
+			write(t, n, "x.go", "package x // stashed\n")
+			run(t, n, "git", "stash", "-q")
+		}},
+		{name: "submodule, a branch no remote has", mess: func(t *testing.T, wt string) {
+			s := submodule(t, wt)
+			run(t, s, "git", "checkout", "-qb", "side")
+			write(t, s, "s.go", "package s // side\n")
+			run(t, s, "git", "commit", "-qam", "side only")
+			run(t, s, "git", "checkout", "-q", "-")
+		}},
+		{name: "submodule, a tag no remote has", mess: func(t *testing.T, wt string) {
+			s := submodule(t, wt)
+			write(t, s, "s.go", "package s // tagged\n")
+			run(t, s, "git", "commit", "-qam", "tagged only")
+			run(t, s, "git", "tag", "v9")
+			run(t, s, "git", "checkout", "-q", "HEAD~1")
+		}},
+		{name: "submodule, a stash", mess: func(t *testing.T, wt string) {
+			s := submodule(t, wt)
+			write(t, s, "s.go", "package s // stashed\n")
+			run(t, s, "git", "stash", "-q")
+		}},
+		{name: "submodule, assume-unchanged", mess: func(t *testing.T, wt string) {
+			s := submodule(t, wt)
+			run(t, s, "git", "update-index", "--assume-unchanged", "s.go")
+			write(t, s, "s.go", "package s // hidden\n")
+		}},
 		{name: "submodule, unpushed", mess: func(t *testing.T, wt string) {
 			sub := filepath.Join(t.TempDir(), "sub.git")
 			seed := filepath.Join(t.TempDir(), "seed")
@@ -387,5 +423,167 @@ func TestRescueScriptRunsNoHooks(t *testing.T) {
 	}
 	if _, err := os.Stat(ran); err == nil {
 		t.Fatal("a hook ran")
+	}
+}
+
+// submodule adds a submodule to the worktree, everything pushed, and
+// returns its directory: its repository lives in the worktree's own git
+// dir, which removing the worktree deletes.
+func submodule(t *testing.T, wt string) string {
+	t.Helper()
+	sub := filepath.Join(t.TempDir(), "sub.git")
+	seed := filepath.Join(t.TempDir(), "seed")
+	run(t, wt, "git", "init", "-q", "--bare", "-b", "main", sub)
+	run(t, wt, "git", "clone", "-q", sub, seed)
+	write(t, seed, "s.go", "package s\n")
+	run(t, seed, "git", "add", "-A")
+	run(t, seed, "git", "commit", "-qm", "s")
+	run(t, seed, "git", "push", "-q", "origin", "HEAD:main")
+	run(t, wt, "git", "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "sub")
+	run(t, wt, "git", "commit", "-qm", "sub")
+	run(t, wt, "git", "push", "-q", "origin", "fleet/agent-01/x")
+	return filepath.Join(wt, "sub")
+}
+
+// Changes git status does not show are changes: an edit marked
+// assume-unchanged or skip-worktree, an untracked file under
+// status.showUntrackedFiles=no. Each is rescued before the worktree goes.
+func TestRescueScriptSeesHiddenChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, body string
+		mess             func(t *testing.T, repo, wt string)
+	}{
+		{name: "assume-unchanged", file: "a.go", body: "package a // hidden", mess: func(t *testing.T, _, wt string) {
+			run(t, wt, "git", "update-index", "--assume-unchanged", "a.go")
+			write(t, wt, "a.go", "package a // hidden\n")
+		}},
+		{name: "skip-worktree", file: "a.go", body: "package a // hidden", mess: func(t *testing.T, _, wt string) {
+			run(t, wt, "git", "update-index", "--skip-worktree", "a.go")
+			write(t, wt, "a.go", "package a // hidden\n")
+		}},
+		{name: "untracked, not shown", file: "new.go", body: "package a // new", mess: func(t *testing.T, repo, wt string) {
+			run(t, repo, "git", "config", "status.showUntrackedFiles", "no")
+			write(t, wt, "new.go", "package a // new\n")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			remote, repo, wt := gitRepo(t)
+			tc.mess(t, repo, wt)
+			if st := run(t, wt, "git", "status", "--porcelain"); st != "" {
+				t.Fatalf("git status shows %q: the test hides nothing", st)
+			}
+			if r := rescue(t, wt, "t1", "dry", "", "0", "", "", ""); r.Result != RescueWouldRescue {
+				t.Fatalf("dry run: %+v", r)
+			}
+			r := rescueAll(t, wt, "t1", nil)
+			if r.Result != RescueRescued || !rescueRef.MatchString(r.Ref) {
+				t.Fatalf("got %+v", r)
+			}
+			if got := run(t, remote, "git", "show", r.Ref+":"+tc.file); got != tc.body {
+				t.Fatalf("rescued %s = %q", tc.file, got)
+			}
+		})
+	}
+}
+
+// What a rescue does not take keeps the worktree for review: an ignored
+// .env written since it was made, a stash made on its branch.
+func TestRescueScriptKeepsWhatItDoesNotTakeForReview(t *testing.T) {
+	for _, tc := range []struct {
+		name, why string
+		mess      func(t *testing.T, wt string)
+	}{
+		{name: "an ignored .env", why: "ignored, on the deny-list", mess: func(t *testing.T, wt string) {
+			write(t, wt, ".env", "TOKEN=not-for-a-remote\n")
+		}},
+		{name: "a stash on its branch", why: "1 stashed on fleet/agent-01/x", mess: func(t *testing.T, wt string) {
+			write(t, wt, "a.go", "package a // stashed\n")
+			run(t, wt, "git", "stash", "-q")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, wt := gitRepo(t)
+			write(t, wt, ".gitignore", ".env\n")
+			run(t, wt, "git", "add", "-A")
+			run(t, wt, "git", "commit", "-qm", "ignore")
+			run(t, wt, "git", "push", "-q", "origin", "fleet/agent-01/x")
+			time.Sleep(20 * time.Millisecond)
+			tc.mess(t, wt)
+			if r := rescue(t, wt, "t1", "dry", "", "0", "", "", ""); r.Result != RescueWouldKeep {
+				t.Fatalf("dry run: %+v", r)
+			}
+			r := rescueAll(t, wt, "t1", nil)
+			if r.Result != RescuePendingReview || !strings.Contains(r.Why, tc.why) {
+				t.Fatalf("got %+v", r)
+			}
+			if gone(t, wt) {
+				t.Fatal("removed")
+			}
+			// Released, it goes.
+			if r := rescue(t, wt, "t1", "release", "", "0", "", "", ""); r.Result != RescueReady {
+				t.Fatalf("release: %+v", r)
+			}
+		})
+	}
+}
+
+// A rescue of a worktree unchanged since its last pushes nothing new.
+func TestRescueScriptPushesAnUnchangedWorktreeOnce(t *testing.T) {
+	remote, _, wt := gitRepo(t)
+	write(t, wt, "a.go", "package a // changed\n")
+	write(t, wt, ".env", "TOKEN=x\n")
+	r1 := rescue(t, wt, "t1", "rescue", "", "0", "", "", "")
+	if r1.Result != RescuePendingReview || r1.Ref == "" || r1.Key() == "" {
+		t.Fatalf("first: %+v", r1)
+	}
+	r2 := rescue(t, wt, "t1", "rescue", "", "0", "", "", "", r1.Key())
+	if r2.Result != RescuePendingReview || r2.Ref != "" || r2.Key() != r1.Key() {
+		t.Fatalf("unchanged: %+v", r2)
+	}
+	if refs := run(t, remote, "git", "for-each-ref", "--format=%(refname)", "refs/fleet/rescue/"); refs != r1.Ref {
+		t.Fatalf("remote has %q", refs)
+	}
+	write(t, wt, "a.go", "package a // changed again\n")
+	if r3 := rescue(t, wt, "t1", "rescue", "", "0", "", "", "", r1.Key()); r3.Ref == "" || r3.Ref == r1.Ref {
+		t.Fatalf("changed: %+v", r3)
+	}
+}
+
+// A time check that cannot use GNU touch -d still sees what changed: one
+// that cannot run at all keeps the worktree.
+func TestRescueScriptSeesChangesWithoutGNUTouch(t *testing.T) {
+	_, _, wt := gitRepo(t)
+	bin := t.TempDir()
+	real, err := exec.LookPath("touch")
+	if err != nil {
+		t.Skip("no touch")
+	}
+	// A touch with no -d, as BSD's has none for @seconds.
+	if err := os.WriteFile(filepath.Join(bin, "touch"), []byte("#!/bin/sh\ncase $1 in -d) exit 1 ;; esac\nexec "+real+" \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	since := strconv.FormatInt(time.Now().Add(-time.Hour).Unix(), 10)
+	write(t, wt, "a.go", "package a // changed after\n")
+	cmd := exec.Command("sh", "-c", RescueScript, "sh", wt, "t1", "rescue", "", since, "", "", "")
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := ParseRescue(out); err != nil || r.Result != RescueUsed {
+		t.Fatalf("got %+v, %v", r, err)
+	}
+	// No touch that works: it cannot tell, so it is kept.
+	if err := os.WriteFile(filepath.Join(bin, "touch"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, wt, "a.go", "package a // changed before\n")
+	old := time.Now().Add(-2 * time.Hour)
+	_ = os.Chtimes(filepath.Join(wt, "a.go"), old, old)
+	cmd = exec.Command("sh", "-c", RescueScript, "sh", wt, "t1", "rescue", "", since, "", "", "")
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	out, err = cmd.Output()
+	if r, perr := ParseRescue(out); err != nil || perr != nil || r.Result != RescueUsed || !strings.Contains(r.Why, "cannot tell") {
+		t.Fatalf("got %+v, %v %v", r, err, perr)
 	}
 }

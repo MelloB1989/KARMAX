@@ -22,7 +22,9 @@ git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.
 snap() {
 	_i=$(mktemp) || return 1
 	cp "$(git -C "$1" rev-parse --path-format=absolute --git-path index)" "$_i" 2>/dev/null || rm -f "$_i"
-	if git -C "$1" ls-files -z | GIT_INDEX_FILE=$_i git -C "$1" update-index -z --no-assume-unchanged --no-skip-worktree --stdin >/dev/null 2>&1 &&
+	# update-index takes one of the two a pass.
+	if git -C "$1" ls-files -z | GIT_INDEX_FILE=$_i git -C "$1" update-index -z --no-assume-unchanged --stdin >/dev/null 2>&1 &&
+		git -C "$1" ls-files -z | GIT_INDEX_FILE=$_i git -C "$1" update-index -z --no-skip-worktree --stdin >/dev/null 2>&1 &&
 		GIT_INDEX_FILE=$_i git -C "$1" add -A >/dev/null 2>&1; then :; else rm -f "$_i"; return 1; fi
 	printf '%s\n' "$2" | while IFS= read -r _p; do
 		[ -z "$_p" ] || GIT_INDEX_FILE=$_i git -C "$1" update-index --force-remove -- "$_p" >/dev/null 2>&1
