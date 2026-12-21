@@ -173,19 +173,23 @@ write.
 
 ```
 fleetctl secret exec OPENAI_API_KEY=openai -- <cmd> [args]   # the secret in cmd's environment; nothing printed; cmd's exit code
-fleetctl secret get deploy-key --to deploy_key               # a 0600 file under /work/.secrets (other paths refused)
+fleetctl secret exec K=ec2-key -- sh -c 'eval "$(ssh-agent -s)" >/dev/null; printf "%s\n" "$K" | ssh-add -; ssh ubuntu@<addr> …; ssh-agent -k >/dev/null'   # an ssh key, never on disk
 ```
 
-The brief names a secret granted to you (never its value). Grants belong to a
-task and end when it closes. Never use `--print` or `cat` the file: what you
-print enters your context.
+`secret exec` is the only way to a secret's value: there is no `get`, no
+`--to`, no `--print`. Never write a value to a file or echo it: what you
+print enters your context. The brief names a secret granted to you (never
+its value). A grant is to your task, to you, or to your task's project; it
+ends when the task closes or its TTL passes. Every read is logged, and the
+operator is alerted to a first read, a burst of reads, and reads in quiet
+hours.
 
 | Refusal | What it means | What to do |
 |---|---|---|
-| 403, not granted | no grant for your task or agent, or it expired | say so in your report; do not look for another way in |
+| 403, not granted | no grant for your task, agent or project, or it expired | say so in your report; do not look for another way in |
 | 403, not the operator's task | a team member gave this task | secrets are for the operator's tasks only |
 | 403, does not verify | your `FLEET_AGENT_KEY` is missing or wrong | report it; the fleet needs a re-render |
-| `--to` refused | the path is outside `/work/.secrets` or escapes it | use a plain name under it |
+| `secret get is gone` | `get`, `--to` and `--print` were removed | use `secret exec` |
 
 `kbuild` does not carry a secret to the build host: run what needs it here.
 
