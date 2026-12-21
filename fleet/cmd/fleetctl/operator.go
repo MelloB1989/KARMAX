@@ -18,10 +18,11 @@ func operatorTokenFile() string {
 }
 
 // operatorToken is the operator's token from the environment, else from its
-// file, which must be 0600; "" when there is neither.
+// file, which must be 0600; "" when there is neither. Set empty (a lead's
+// desk) it is none: the file is not read.
 func operatorToken() (string, error) {
-	if t := strings.TrimSpace(os.Getenv(operatorTokenEnv)); t != "" {
-		return t, nil
+	if t, ok := os.LookupEnv(operatorTokenEnv); ok {
+		return strings.TrimSpace(t), nil
 	}
 	return readOperatorToken(operatorTokenFile())
 }

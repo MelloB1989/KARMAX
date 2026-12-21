@@ -37,6 +37,9 @@ func viewFileRoutes(route func(string, func(http.ResponseWriter, *http.Request) 
 		if err := guestProject(r, ops, project); err != nil {
 			return nil, err
 		}
+		if err := leadProject(r, project); err != nil {
+			return nil, err
+		}
 		v, err := opsAs[ViewFileOps](ops)
 		if err != nil {
 			return nil, err

@@ -739,9 +739,13 @@ the specs, a milestone's sign-off) are decided by the operator only:
   warns at start): replace it with its hash.
 
 The full token (the orchestrator's) decides KARMAX writes agents ask for, and
-never a project gate nor a request filed with the full token itself. A `--by`
-is ignored: the ledger records who the request proved to be. A decision lands
-only while the approval has not expired.
+never a project gate nor a request filed with the full token itself. Who
+decides is who the request proved to be, never a `by` in the body (`--by` is
+ignored): an admin device's tailnet login, else `operator` for the operator's
+token and the full token alike. Only the operator's token and an admin device
+count as the verified operator a project gate (merge, plan, spec, milestone,
+view) needs. A lead's token, an agent, the console and a guest device decide
+nothing. A decision lands only while the approval has not expired.
 
 Each project's lead runs on the desk with a token of its own, scope `lead`,
 made by fleetd per project (`<state_dir>/leads/<project>.token`, 0600). The
@@ -749,16 +753,22 @@ lead's session gets `FLEET_TOKEN_FILE` with its path, never the value on a
 command line, and `FLEETD_URL`. A lead token reads, runs and steers tasks,
 imports and dispatches its plan, posts to threads, runs jobs and queues
 merges, always as `lead-<project>`; it never decides an approval, nor reaches
-secrets, the gateway, rotate, restore or cleanup. It reaches only tasks it
+secrets, the gateway, the operator's karmax notes, repo trust, model
+overrides, access, view runs, the skills library routes, the desk, host
+files, rotate, restore or cleanup. It names no project but its own: a run's
+`--project` (and so its library's skills; never the operator's published
+ones), a plan's import or dispatch, a merge, a view's file. It reaches only tasks it
 gave (assigned by `lead-<project>`, and filed under no other project): never
 the operator's, another project's, or fleetd's own merge reviews; its task
 list, inbox and threads are its own project's. A lead's runs, and its plan's
 tasks, are never admin work: their agents get no memory and no gateway, and
 of secrets only what is granted to the project or the task
 (`fleetctl secret grant --project`), never a grant to the agent. The lead's
-session gets `FLEET_TOKEN=` set empty, and fleetctl never swaps a token set
-in its environment (`FLEET_TOKEN`, even empty, or `FLEET_TOKEN_FILE`) for the
-env file's.
+session gets `FLEET_TOKEN=` and `FLEET_OPERATOR_TOKEN=` set empty, exported
+again after the login shell's profile so a profile's tokens never reach it,
+and fleetctl never swaps a token set in its environment (`FLEET_TOKEN`, even
+empty, or `FLEET_TOKEN_FILE`) for the env file's, nor reads the operator's
+token file while `FLEET_OPERATOR_TOKEN` is set, even empty.
 
 **Residual risk.** A lead runs as the same OS user as fleetd, so a determined
 lead can read fleetd's env file (and with it the full token, and the

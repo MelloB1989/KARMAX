@@ -108,6 +108,9 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		return p.ProjectDetail(r.PathValue("id"))
 	}, readers...)
 	route("POST "+fleetapi.PathProject+"{id}/import", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if err := leadProject(r, r.PathValue("id")); err != nil {
+			return nil, err
+		}
 		p, err := opsAs[ProjectOps](ops)
 		if err != nil {
 			return nil, err
@@ -115,6 +118,9 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		return map[string]bool{"ok": true}, p.ImportPlan(r.Context(), r.PathValue("id"), time.Now())
 	}, fullOnly...)
 	route("POST "+fleetapi.PathProject+"{id}/dispatch", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if err := leadProject(r, r.PathValue("id")); err != nil {
+			return nil, err
+		}
 		p, err := opsAs[ProjectOps](ops)
 		if err != nil {
 			return nil, err
@@ -274,15 +280,21 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		return m.MergeList(q(r, "project"), q(r, "open") == "1")
 	}, readers...)
 	route("POST "+fleetapi.PathMerges, func(w http.ResponseWriter, r *http.Request) (any, error) {
-		m, err := opsAs[MergeOps](ops)
-		if err != nil {
-			return nil, err
-		}
 		var in fleetapi.MergeRequest
 		if err := body(r, &in); err != nil {
 			return nil, err
 		}
 		asLead(r, &in.From)
+		if lp, ok := leadOf(r); ok && in.Project == "" {
+			in.Project = lp // a lead's merge is in its own project
+		}
+		if err := leadProject(r, in.Project); err != nil {
+			return nil, err
+		}
+		m, err := opsAs[MergeOps](ops)
+		if err != nil {
+			return nil, err
+		}
 		return m.RequestMerge(r.Context(), in, time.Now())
 	}, fullOnly...)
 	route("POST "+fleetapi.PathMerges+"/cancel", func(w http.ResponseWriter, r *http.Request) (any, error) {

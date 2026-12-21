@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
 // A project lead's work is never admin work, however it is given: its run, its assignment, or its plan's dispatch
@@ -68,5 +71,57 @@ func TestALeadsTaskReadsOnlyItsProjectsGrants(t *testing.T) {
 	assignAs(t, f, "agent-03", "T-op", "operator")
 	if _, err := f.SecretRead("agent-03", "openai", t0); err != nil {
 		t.Fatalf("the operator's task: %v", err)
+	}
+}
+
+// A lead's run (never admin work) gives skills from its own project's library only: not another project's, not the
+// operator's published ones, and a lead-<name> of no project gives none.
+func TestALeadGivesOnlyItsOwnLibrarysSkills(t *testing.T) {
+	f, _ := newPool(t)
+	withLibs(t, f)
+	for _, c := range []struct {
+		in   RunRequest
+		want error
+	}{
+		{RunRequest{Task: "L1", From: "lead-shop", Project: "shop", Skills: []string{"postgres"}}, nil},
+		{RunRequest{Task: "L2", From: "lead-shop", Project: "web", Skills: []string{"go-service"}}, ErrForbidden},
+		{RunRequest{Task: "L3", From: "lead-web", Project: "shop", Skills: []string{"postgres"}}, ErrForbidden},
+		{RunRequest{Task: "L4", From: "lead-ghost", Project: "shop", Skills: []string{"postgres"}}, ErrForbidden},
+		{RunRequest{Task: "L5", From: "lead-shop", Skills: []string{"edit-video"}}, ErrBadInput},
+		{RunRequest{Task: "L6", From: "lead-shop", Project: "shop", Skills: []string{"edit-video"}}, ErrBadInput},
+	} {
+		c.in.Brief, c.in.Agent = "x", "agent-01"
+		_, err := f.Run(context.Background(), c.in, t0)
+		if c.want == nil && err != nil || c.want != nil && !errors.Is(err, c.want) {
+			t.Errorf("%s: err = %v, want %v", c.in.Task, err, c.want)
+		}
+		_ = f.Close(c.in.Agent, c.in.Task, "done", "", "", t0)
+	}
+}
+
+// Every project gate (merge, plan, spec, milestone, view) needs a verified operator: the full token's decision (by the
+// operator's name, operator false), a lead's and an agent's are refused. A KARMAX write is the full token's to decide,
+// and is recorded as decided by the operator.
+func TestEveryProjectGateNeedsAVerifiedOperator(t *testing.T) {
+	f, _, _ := newFleet(t)
+	now := time.Now()
+	for _, kind := range []string{ledger.ApprovalMerge, ledger.ApprovalPlan, ledger.ApprovalSpec, ledger.ApprovalMilestone, ledger.ApprovalView} {
+		id := addApproval(t, f, ledger.Approval{Agent: "lead-shop", Tool: kind, Kind: kind, Project: "shop", Ref: "r-" + kind,
+			At: now, Expires: now.Add(time.Hour)})
+		for _, c := range []struct {
+			by       string
+			operator bool
+		}{{"operator", false}, {"lead-shop", false}, {"lead-shop", true}, {"agent-03", false}, {"karmax", false}} {
+			if _, err := f.Decide(id, c.by, c.operator, true, "", now); !errors.Is(err, ErrRefused) {
+				t.Errorf("%s: %q (operator %v) decided it: %v", kind, c.by, c.operator, err)
+			}
+		}
+		if a, err := f.Decide(id, "operator", true, false, "no", now); err != nil || a.DecidedBy != "operator" {
+			t.Errorf("%s: the operator's decision: %+v %v", kind, a, err)
+		}
+	}
+	call := addApproval(t, f, ledger.Approval{Agent: "agent-03", Tool: "google.mail.send", At: now, Expires: now.Add(time.Hour)})
+	if a, err := f.Decide(call, "operator", false, true, "", now); err != nil || a.DecidedBy != "operator" {
+		t.Fatalf("the full token's decision of a KARMAX write: %+v %v", a, err)
 	}
 }

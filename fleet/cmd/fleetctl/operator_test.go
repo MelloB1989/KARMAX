@@ -28,11 +28,19 @@ func TestTheOperatorTokenComesFromTheEnvironmentOrAPrivateFile(t *testing.T) {
 		{"file 0400", "", "op-file", 0o400, "op-file", ""},
 		{"file 0644 refused", "", "op-file", 0o644, "", "chmod 600"},
 		{"file 0640 refused", "", "op-file", 0o640, "", "chmod 600"},
+		{"set empty: not the file (a lead's desk)", "-", "op-file\n", 0o600, "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
-			t.Setenv(operatorTokenEnv, c.env)
+			t.Setenv(operatorTokenEnv, "") // put back when the test ends
+			switch c.env {
+			case "":
+				os.Unsetenv(operatorTokenEnv)
+			case "-":
+			default:
+				t.Setenv(operatorTokenEnv, c.env)
+			}
 			if c.file != "" {
 				p := operatorTokenFile()
 				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {

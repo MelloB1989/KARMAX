@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -259,8 +260,29 @@ func (m *Manager) paneArgv(r record, restart bool) []string {
 	case restart:
 		line = resumeLine(cmd, r.RunID)
 	}
+	// The login shell's profile may set what the session's own environment sets (a FLEET_TOKEN): its own wins.
+	if ex := exports(r.Env); ex != "" {
+		line = ex + "; " + line
+	}
 	return []string{m.Shell, "-lc", line + "; exec " + shq(m.Shell) + " -l"}
 }
+
+// exports is a shell's export of env, past whatever a profile set; names that are no variable's are left out.
+func exports(env []string) string {
+	var out []string
+	for _, kv := range env {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok && envName.MatchString(k) {
+			out = append(out, k+"="+shq(v))
+		}
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	return "export " + strings.Join(out, " ")
+}
+
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // shq quotes s for a POSIX shell.
 func shq(s string) string {

@@ -54,9 +54,10 @@ func (f *Fleet) startLead(ctx context.Context, p ledger.Project) (string, error)
 	if err != nil {
 		return "", fmt.Errorf("the lead's token: %w", err)
 	}
-	// The lead's fleetctl reads its token from the file: its value is on no command line. FLEET_TOKEN set
-	// empty is no fallback: never a token the desk's own environment holds.
-	env := []string{"FLEET_TOKEN=", "FLEET_TOKEN_FILE=" + file, "FLEETD_URL=http://" + f.cfg.Listen}
+	// The lead's fleetctl reads its token from the file: its value is on no command line. FLEET_TOKEN and
+	// FLEET_OPERATOR_TOKEN set empty are no fallback: never a token the desk's or a profile's environment holds,
+	// nor the operator's token file.
+	env := []string{"FLEET_TOKEN=", "FLEET_OPERATOR_TOKEN=", "FLEET_TOKEN_FILE=" + file, "FLEETD_URL=http://" + f.cfg.Listen}
 	s, err := d.Create(ctx, fleetapi.DeskCreate{Name: leadName(p.ID), Dir: filepath.Join(f.cfg.Code, p.Repo), Command: cmd,
 		Label: "lead " + p.ID, Env: env})
 	if err != nil {

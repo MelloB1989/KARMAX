@@ -102,12 +102,11 @@ func gatewayRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			if !approve && strings.TrimSpace(in.Reason) == "" {
 				return nil, badRequest{fmt.Errorf("a deny needs --reason: the agent is told it")}
 			}
-			by := ""
-			switch c := callerOf(r); {
-			case c != nil:
+			// Who decides is who the request proved: a tailnet login, else the operator's side (the operator's token or
+			// the full token). Only a verified operator (operator=true) decides a project gate.
+			by := ledger.Operator
+			if c := callerOf(r); c != nil {
 				by = c.Login // on the tailnet, who Tailscale says
-			case isOperator(r):
-				by = ledger.Operator
 			}
 			return ops.Decide(id, by, isOperator(r), approve, in.Reason, time.Now())
 		}

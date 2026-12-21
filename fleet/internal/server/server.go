@@ -565,6 +565,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if scopeOf(r) != full && (in.Project != "" || len(in.Skills) > 0) {
 			return nil, forbidden{fmt.Errorf("a task's skills and a project's library are the operator's side's to give")}
 		}
+		if err := leadProject(r, in.Project); err != nil {
+			return nil, err
+		}
 		// A queued run holds the request open for the queue time.
 		ctx, cancel := context.WithTimeout(r.Context(), queue+3*time.Minute)
 		defer cancel()
@@ -1539,6 +1542,14 @@ func leadOwns(r *http.Request, ops Ops, task string) error {
 	return nil
 }
 
+// leadProject refuses a project lead's token a project that is not its own; "" is no project.
+func leadProject(r *http.Request, project string) error {
+	if p, ok := leadOf(r); ok && project != "" && project != p {
+		return forbidden{fmt.Errorf("project %s is not %s's: a lead reaches its own project only", project, "lead-"+p)}
+	}
+	return nil
+}
+
 // leadWrites are the writes a project lead's token may make: run and steer
 // tasks, its project's plan and threads, jobs and the merge queue.
 var leadWrites = map[string]bool{
@@ -1551,8 +1562,14 @@ var leadWrites = map[string]bool{
 	"POST " + fleetapi.PathJobs: true, "POST " + fleetapi.PathJob + "{id}/cancel": true,
 }
 
+// leadReadsNot are the console's reads a lead's token may not make: the operator's own notes.
+var leadReadsNot = map[string]bool{"GET " + fleetapi.PathKarmaxNotes: true}
+
 // leadMay says a lead's token may use a route: one of leadWrites, or a read the console may make too.
 func leadMay(method, pattern string, allowed []scope) bool {
+	if leadReadsNot[pattern] {
+		return false
+	}
 	if leadWrites[pattern] {
 		return slices.Contains(allowed, full)
 	}
