@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
 // WorktreeWait bounds making a worktree: worktrunk runs the repository's
@@ -69,9 +70,7 @@ func checkBranch(ctx context.Context, dir, branch string) error {
 	if branch == "" || strings.HasPrefix(branch, "-") || strings.ContainsAny(branch, " \t\n") {
 		return invalidf("branch %q: not a branch name", branch)
 	}
-	cmd := exec.CommandContext(ctx, "git", "check-ref-format", "--branch", branch)
-	cmd.Dir = dir
-	if err := cmd.Run(); err != nil {
+	if safegit.CheckBranch(branch) != nil {
 		return invalidf("branch %q: not a branch name git takes", branch)
 	}
 	return nil
@@ -80,8 +79,10 @@ func checkBranch(ctx context.Context, dir, branch string) error {
 // hasBranch: dir's repository has branch, or one of its remotes does (wt
 // then makes the local branch, tracking it).
 func hasBranch(ctx context.Context, dir, branch string) bool {
-	cmd := exec.CommandContext(ctx, "git", "for-each-ref", "--format=%(refname)", "refs/heads/"+branch, "refs/remotes/")
-	cmd.Dir = dir
+	cmd, err := safegit.Command(ctx, dir, nil, "for-each-ref", "--format=%(refname)", "--end-of-options", "refs/heads/"+branch, "refs/remotes/")
+	if err != nil {
+		return false
+	}
 	out, err := cmd.Output()
 	if err != nil {
 		return false

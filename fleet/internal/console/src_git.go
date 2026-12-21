@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
 
@@ -16,8 +17,11 @@ import (
 // origin's) and the commits on main in 7 days.
 func readRepo(ctx context.Context, run target.Runner, path string, now time.Time) (Repo, error) {
 	r := Repo{Name: filepath.Base(path), At: now, Branches: []Branch{}}
+	if err := safegit.Check(path); err != nil {
+		return r, err
+	}
 	git := func(args ...string) (string, error) {
-		out, err := run.Run(ctx, append([]string{"git", "-C", path}, args...), nil)
+		out, err := run.Run(ctx, safegit.Argv(path, args...), nil)
 		return strings.TrimSpace(string(out)), err
 	}
 	head, err := git("log", "-1", "--format=%h%x09%cI%x09%s", "main")

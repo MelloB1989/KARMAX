@@ -16,7 +16,8 @@ import (
 type Options struct {
 	Protocols  string                    // GIT_ALLOW_PROTOCOL; "ssh:https" when empty
 	SSHCommand string                    // fleetd's own ssh command for git, if any
-	Alert      func(repo, reason string) // a refused or suspicious repo, once per repo per hour
+	Alert      func(repo, reason string) // a refused repo, once per repo per hour
+	Warn       func(repo, reason string) // a planted hook (it never runs), once per repo per hour
 }
 
 var opts atomic.Pointer[Options]
@@ -67,8 +68,9 @@ func vars() []string {
 	return v
 }
 
-// Args is git's argv after "git": the overrides, then args, with
-// --no-ext-diff --no-textconv after a diff, log or show.
+// Args is git's argv after "git": the overrides, then args (which may start
+// with -c pairs of the caller's), with --no-ext-diff --no-textconv after a
+// diff, log or show.
 func Args(args ...string) []string {
 	ssh := current().SSHCommand
 	if ssh == "" {
@@ -79,15 +81,19 @@ func Args(args ...string) []string {
 		full = append(full, "-c", kv)
 	}
 	full = append(full, "-c", "core.sshCommand="+ssh)
-	if len(args) == 0 {
-		return full
+	i := 0
+	for i+1 < len(args) && args[i] == "-c" {
+		i += 2 // the caller's own -c, before the subcommand
 	}
-	full = append(full, args[0])
-	switch args[0] {
+	if i >= len(args) {
+		return append(full, args...)
+	}
+	full = append(full, args[:i+1]...)
+	switch args[i] {
 	case "diff", "log", "show":
 		full = append(full, "--no-ext-diff", "--no-textconv")
 	}
-	return append(full, args[1:]...)
+	return append(full, args[i+1:]...)
 }
 
 // Command is git args in dir, once dir's repo has passed the gate. The caller

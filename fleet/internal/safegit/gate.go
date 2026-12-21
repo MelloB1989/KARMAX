@@ -50,7 +50,7 @@ var gate = struct {
 func Check(dir string) error {
 	gitDir, common, err := locate(dir)
 	if ue := (*UnsafeRepoError)(nil); errors.As(err, &ue) {
-		alert(ue.Repo, ue.Reason)
+		alert(ue.Repo, ue.Reason, false)
 	}
 	if err != nil {
 		return err
@@ -70,24 +70,28 @@ func Check(dir string) error {
 	}
 	switch {
 	case v.err != nil:
-		alert(common, v.err.(*UnsafeRepoError).Reason)
+		alert(common, v.err.(*UnsafeRepoError).Reason, false)
 	case v.warn != "":
-		alert(common, v.warn)
+		alert(common, v.warn, true)
 	}
 	return v.err
 }
 
-func alert(repo, reason string) {
-	now := time.Now()
+func alert(repo, reason string, warn bool) {
+	now, key := time.Now(), fmt.Sprint(warn, repo)
 	gate.Lock()
-	last, ok := gate.alerted[repo]
+	last, ok := gate.alerted[key]
 	if ok && now.Sub(last) < AlertEvery {
 		gate.Unlock()
 		return
 	}
-	gate.alerted[repo] = now
+	gate.alerted[key] = now
 	gate.Unlock()
-	if a := current().Alert; a != nil {
+	a := current().Alert
+	if warn {
+		a = current().Warn
+	}
+	if a != nil {
 		a(repo, reason)
 	}
 }

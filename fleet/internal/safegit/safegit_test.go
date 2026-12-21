@@ -149,7 +149,8 @@ func signedCommit(t *testing.T, dir string) {
 func watchAlerts(t *testing.T) func() int {
 	var mu sync.Mutex
 	n := 0
-	Configure(Options{Alert: func(string, string) { mu.Lock(); n++; mu.Unlock() }})
+	count := func(string, string) { mu.Lock(); n++; mu.Unlock() }
+	Configure(Options{Alert: count, Warn: count})
 	t.Cleanup(func() { Configure(Options{}) })
 	return func() int { mu.Lock(); defer mu.Unlock(); return n }
 }
@@ -242,5 +243,17 @@ func TestCheckRefMatchesGit(t *testing.T) {
 		if got := CheckBranch(name) == nil; got != (err == nil) && !strings.HasPrefix(name, "@") {
 			t.Errorf("CheckBranch(%q) ok = %v, git says %v", name, got, err == nil)
 		}
+	}
+}
+
+func TestArgsPutsNoExtDiffAfterTheSubcommand(t *testing.T) {
+	for _, args := range [][]string{{"log", "-1"}, {"-c", "core.quotepath=false", "diff", "a"}} {
+		got := strings.Join(Args(args...), " ")
+		if !strings.Contains(got, args[len(args)-2]+" --no-ext-diff --no-textconv "+args[len(args)-1]) {
+			t.Errorf("Args(%v) = %s", args, got)
+		}
+	}
+	if got := Args("-c", "x=1", "rev-parse"); got[len(got)-1] != "rev-parse" {
+		t.Errorf("Args = %v", got)
 	}
 }
