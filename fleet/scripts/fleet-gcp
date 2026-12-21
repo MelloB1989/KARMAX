@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+# fleet-gcp — GCE VMs for the fleet: a runner (agent containers) or a build host (job
+# containers), provisioned for fleetd to drive over ssh. Run by whoever holds gcloud auth.
+#
+#   fleet-gcp up runner|build NAME [--type c2d-standard-8] [--zone asia-south1-a] [--disk 200]
+#                              [--spot] [--idle-stop 30m] [--project P] [--network fleet-net]
+#                              [--ssh-from CIDR[,CIDR]] [--ssh-key FILE] [--uid N] [--gid N]
+#                              [--user fleet] [--code DIR] [--home DIR]
+#   fleet-gcp down NAME [--yes]
+#   fleet-gcp ls
+#   fleet-gcp stop NAME | start NAME
+#   fleet-gcp ssh-config NAME [--identity FILE] [--role runner|build, for --dry-run]
+#
+# Every command takes --dry-run: it prints each gcloud command and runs none.
+# --uid, --gid, --code, --home default to fleet.yaml's (FLEET_CONFIG, else
+# ~/.karmax/fleet/fleet.yaml); --ssh-key is fleetd's ssh PUBLIC key file. They must match
+# fleet.yaml: uid and gid for files under the shared code, code and home for bind mounts.
+# --project, --zone, --type, --network default from FLEET_GCP_PROJECT, _ZONE, _TYPE, _NETWORK.
+#
+# up creates the VM with no service account (it holds no GCP credentials), with only ssh open
+# (tag fleet-ssh, in the network fleet-net, which has no other inbound rule), and with
+# fleet-gcp-startup.sh as its startup script, then waits until that reports ready. No Claude
+# token or key is ever passed: fleetd hands agents their tokens when it starts their containers.
+set -euo pipefail
+
+die() { echo "fleet-gcp: $*" >&2; exit 2; }
+use() { sed -n '3,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+startup=$here/fleet-gcp-startup.sh
+dry=0 project=${FLEET_GCP_PROJECT:-} zone=${FLEET_GCP_ZONE:-asia-south1-a}
+type=${FLEET_GCP_TYPE:-c2d-standard-8} network=${FLEET_GCP_NETWORK:-fleet-net}
+disk=200 spot=0 idle= yes=0 ssh_from=0.0.0.0/0 ssh_key= user=fleet identity=
+uid= gid= code= home= want_role=
+wait_secs=${FLEET_GCP_WAIT:-600}
+
+conf=${FLEET_CONFIG:-$HOME/.karmax/fleet/fleet.yaml}
+conf_key() { [ -r "$conf" ] && awk -v k="$1" '$1==k":"{sub(/^[^:]*:[ \t]*/,""); sub(/[ \t]*#.*/,""); gsub(/["'\'']/,""); print; exit}' "$conf" || true; }
+
+# g runs gcloud, or with --dry-run prints the command.
+g() {
+  local a=(gcloud "$@") w out=
+  if [ "$dry" = 1 ]; then
+    for w in "${a[@]}"; do
+      if [[ $w =~ ^[A-Za-z0-9_@%+=:,./-]+$ ]]; then out+="$w "; else out+="$(printf '%q' "$w") "; fi
+    done
+    echo "${out% }"
+  else "${a[@]}"; fi
+}
+# gq is g for a command whose output is needed: a dry run prints it and yields $DRY.
+# With QUIET=1 gcloud's errors are dropped (a describe of a VM that may not exist).
+gq() {
+  if [ "$dry" = 1 ]; then g "$@" >&2; printf '%s' "${DRY-}"
+  elif [ "${QUIET-}" = 1 ]; then gcloud "$@" 2>/dev/null; else gcloud "$@"; fi
+}
+note() { [ "$dry" = 1 ] && echo "# $*" || true; }
+
+cmd=${1:-}; [ $# -gt 0 ] && shift || true
+role= name=
+case $cmd in
+  up) role=${1:-}; [ $# -gt 0 ] && shift || true; name=${1:-}; [ $# -gt 0 ] && shift || true
+      case $role in runner | build) ;; *) use ;; esac ;;
+  down | stop | start | ssh-config) name=${1:-}; [ $# -gt 0 ] && shift || true ;;
+  ls) ;;
+  *) use ;;
+esac
+[ "$cmd" = ls ] || [[ $name =~ ^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$ ]] || die "NAME is a GCE instance name: lower case letters, digits and -"
+while [ $# -gt 0 ]; do
+  case $1 in
+    --dry-run) dry=1; shift ;;
+    --project) project=${2:?}; shift 2 ;;
+    --zone) zone=${2:?}; shift 2 ;;
+    --type) type=${2:?}; shift 2 ;;
+    --disk) disk=${2:?}; shift 2 ;;
+    --network) network=${2:?}; shift 2 ;;
+    --spot) spot=1; shift ;;
+    --idle-stop) idle=${2:?}; shift 2 ;;
+    --ssh-from) ssh_from=${2:?}; shift 2 ;;
+    --ssh-key) ssh_key=${2:?}; shift 2 ;;
+    --user) user=${2:?}; shift 2 ;;
+    --uid) uid=${2:?}; shift 2 ;;
+    --gid) gid=${2:?}; shift 2 ;;
+    --code) code=${2:?}; shift 2 ;;
+    --home) home=${2:?}; shift 2 ;;
+    --identity) identity=${2:?}; shift 2 ;;
+    --role) want_role=${2:?}; shift 2 ;;
+    --yes) yes=1; shift ;;
+    *) use ;;
+  esac
+done
+
+proj=() ; [ -z "$project" ] || proj=(--project "$project")
+inst=(compute instances)
+
+# role_of prints the VM's fleet-role label: empty when it does not exist or is not ours.
+role_of() {
+  QUIET=1 gq "${inst[@]}" describe "$name" --zone "$zone" "${proj[@]}" --format 'value(labels.fleet-role)' || true
+}
+managed() { # NAME must be a fleet-gcp VM
+  local r
+  r=$(DRY=runner role_of)
+  [ -n "$r" ] || die "no fleet VM $name in $zone (fleet-gcp ls)"
+}
+
+seconds() { # 30m, 2h, 90s, 1800 -> seconds
+  local n=${1%[smh]} u=${1: -1}
+  [[ $n =~ ^[0-9]+$ ]] || die "bad duration '$1' (30m, 2h, 90s)"
+  case $u in s) echo "$n" ;; m) echo $((n * 60)) ;; h) echo $((n * 3600)) ;; *) echo "$1" ;; esac
+}
+
+firewall() { # the network and the ssh-only rule; created, or brought in line if there
+  local rule=fleet-ssh
+  note "the network, if it is not there (auto subnets, and no inbound rule of its own)"
+  if [ "$dry" = 1 ] || ! gcloud compute networks describe "$network" "${proj[@]}" >/dev/null 2>&1; then
+    g compute networks create "$network" --subnet-mode auto "${proj[@]}"
+  fi
+  note "the ssh rule: created, or updated when it exists"
+  if [ "$dry" = 1 ] || ! gcloud compute firewall-rules describe "$rule-$network" "${proj[@]}" >/dev/null 2>&1; then
+    g compute firewall-rules create "$rule-$network" --network "$network" --direction INGRESS \
+      --allow tcp:22 --target-tags "$rule" --source-ranges "$ssh_from" "${proj[@]}"
+  fi
+  if [ "$dry" = 1 ] || gcloud compute firewall-rules describe "$rule-$network" "${proj[@]}" >/dev/null 2>&1; then
+    g compute firewall-rules update "$rule-$network" --source-ranges "$ssh_from" "${proj[@]}"
+  fi
+}
+
+case $cmd in
+up)
+  [ -n "$uid" ] || uid=$(conf_key uid); [ -n "$gid" ] || gid=$(conf_key gid)
+  [ -n "$code" ] || code=$(conf_key code); [ -n "$home" ] || home=$(conf_key home)
+  [ -n "$uid" ] && [ -n "$gid" ] && [ -n "$code" ] && [ -n "$home" ] ||
+    die "need --uid, --gid, --code and --home (or a readable fleet.yaml with them)"
+  [[ $uid =~ ^[0-9]+$ && $gid =~ ^[0-9]+$ ]] || die "--uid and --gid are numbers"
+  [[ $code =~ ^/ && $home =~ ^/ ]] || die "--code and --home are absolute paths (as in fleet.yaml)"
+  [ -n "$ssh_key" ] || die "--ssh-key is required: the path of fleetd's ssh public key"
+  [ -r "$ssh_key" ] || die "cannot read $ssh_key"
+  grep -Eq '^(ssh-|ecdsa-|sk-)' "$ssh_key" || die "$ssh_key is not an ssh public key (give the .pub file, never the private key)"
+  [[ $disk =~ ^[0-9]+$ ]] && [ "$disk" -ge 20 ] && [ "$disk" -le 10000 ] || die "--disk is 20 to 10000 (GB)"
+  idle_s=0
+  if [ -n "$idle" ]; then
+    idle_s=$(seconds "$idle")
+    [ "$idle_s" -ge 300 ] || die "--idle-stop is at least 5m"
+  fi
+  [ -r "$startup" ] || die "cannot read $startup"
+
+  # `up` on a VM that exists brings its metadata in line and starts it if stopped.
+  exists=$(QUIET=1 DRY= gq "${inst[@]}" describe "$name" --zone "$zone" "${proj[@]}" --format 'value(status)' || true)
+  meta="fleet-role=$role,fleet-uid=$uid,fleet-gid=$gid,fleet-user=$user,fleet-code=$code,fleet-home=$home,fleet-idle-stop=$idle_s,enable-guest-attributes=TRUE"
+  [ "$role" != build ] || meta+=",fleet-cache-dir=/var/cache/fleet-deps,fleet-job-root=/var/tmp/fleet-jobs"
+  files="startup-script=$startup,fleet-ssh-key=$ssh_key"
+  if [ -n "$exists" ] && [ "$dry" = 0 ]; then
+    echo "fleet-gcp: $name exists ($exists); updating its metadata, which the startup script reads at each boot"
+    g "${inst[@]}" add-metadata "$name" --zone "$zone" "${proj[@]}" --metadata "$meta" --metadata-from-file "$files"
+    [ "$exists" != TERMINATED ] || g "${inst[@]}" start "$name" --zone "$zone" "${proj[@]}"
+    exit 0
+  fi
+  firewall
+  create=("${inst[@]}" create "$name" --zone "$zone" "${proj[@]}" --machine-type "$type"
+    --image-family debian-12 --image-project debian-cloud
+    --boot-disk-size "${disk}GB" --boot-disk-type pd-balanced
+    --network "$network" --tags fleet-ssh --labels "fleet-managed=true,fleet-role=$role"
+    --no-service-account --no-scopes
+    --metadata "$meta" --metadata-from-file "$files")
+  [ "$spot" = 0 ] || create+=(--provisioning-model SPOT --instance-termination-action STOP)
+  g "${create[@]}"
+  note "waits for the startup script: fleet/ready is ok (failed ends the wait), at most ${wait_secs}s"
+  if [ "$dry" = 0 ]; then
+    end=$((SECONDS + wait_secs))
+    while :; do
+      st=$(gcloud "${inst[@]}" get-guest-attributes "$name" --zone "$zone" "${proj[@]}" --query-path fleet/ready --format 'value(value)' 2>/dev/null || true)
+      [ "$st" != ok ] || break
+      [ "$st" != failed ] || die "the startup script failed: gcloud compute instances get-serial-port-output $name --zone $zone"
+      [ $SECONDS -lt $end ] || die "not ready after ${wait_secs}s: gcloud compute instances get-serial-port-output $name --zone $zone"
+      sleep 10
+    done
+  else
+    g "${inst[@]}" get-guest-attributes "$name" --zone "$zone" "${proj[@]}" --query-path fleet/ready --format 'value(value)'
+  fi
+  echo "fleet-gcp: $name is ready. Next: fleet-gcp ssh-config $name"
+  ;;
+down)
+  managed
+  if [ "$yes" = 1 ]; then q=(--quiet); else q=(); fi
+  g "${inst[@]}" delete "$name" --zone "$zone" "${proj[@]}" --delete-disks all "${q[@]}"
+  ;;
+stop) managed; g "${inst[@]}" stop "$name" --zone "$zone" "${proj[@]}" ;;
+start) managed; g "${inst[@]}" start "$name" --zone "$zone" "${proj[@]}" ;;
+ls)
+  g "${inst[@]}" list "${proj[@]}" --filter 'labels.fleet-managed=true' \
+    --format 'table(name,labels.fleet-role:label=ROLE,zone.basename(),machineType.basename(),status,networkInterfaces[0].accessConfigs[0].natIP:label=EXTERNAL_IP)'
+  ;;
+ssh-config)
+  row=$(DRY=$'runner\t<EXTERNAL_IP>' gq "${inst[@]}" describe "$name" --zone "$zone" "${proj[@]}" \
+    --format 'value(labels.fleet-role,networkInterfaces[0].accessConfigs[0].natIP)')
+  r=${row%%$'\t'*} ip=${row#*$'\t'}
+  [ "$dry" = 0 ] || r=${want_role:-$r}
+  [ -n "$r" ] && [ -n "$ip" ] || die "$name has no role label or no external address (is it running?)"
+  idf=${identity:-'~/.ssh/fleetd_ed25519'}
+  cat <<OUT
+# ~/.ssh/config of the user fleetd runs as
+Host $name
+    HostName $ip
+    User $user
+    IdentityFile $idf
+    IdentitiesOnly yes
+    StrictHostKeyChecking accept-new
+    ServerAliveInterval 30
+    ServerAliveCountMax 4
+
+# once: docker context create $name --docker host=ssh://$user@$name
+# fleet.yaml
+OUT
+  if [ "$r" = build ]; then
+    cat <<OUT
+build_hosts:
+  $name:
+    exec: [docker, --context, $name]
+    ssh: $user@$name
+    capacity: { cpu: <vCPUs to give jobs>, mem_gb: <GB to give jobs>, disk_gb: <free GB>, max_jobs: 0 }
+    job_root: /var/tmp/fleet-jobs
+    cache_dir: /var/cache/fleet-deps
+OUT
+  else
+    cat <<OUT
+hosts:
+  $name:
+    exec: [docker, --context, $name]
+    fleetd_url: http://<address agents on $name reach fleetd at>:7879
+    otlp_url: http://<same address>:4318
+agents:
+  agent-NN:
+    host: $name
+    token_env: <its token variable in ~/.karmax/.env>
+OUT
+  fi
+  ;;
+esac
