@@ -45,7 +45,9 @@ func (j *jobsFake) JobLog(id, viewer string, after int64) (string, int64, error)
 	return "line\n"[after:], 5, nil
 }
 
-func (j *jobsFake) JobBoard(fleetapi.JobQuery) (*fleetapi.JobBoard, error) { return &fleetapi.JobBoard{}, nil }
+func (j *jobsFake) JobBoard(fleetapi.JobQuery) (*fleetapi.JobBoard, error) {
+	return &fleetapi.JobBoard{}, nil
+}
 
 func (j *jobsFake) SubmitJob(_ context.Context, r fleetapi.JobRequest, _ time.Time) (*fleetapi.Job, error) {
 	j.did = append(j.did, "submit "+r.From)

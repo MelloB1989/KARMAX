@@ -432,13 +432,13 @@ func TestAJobPastItsTimeoutIsStopped(t *testing.T) {
 func TestASubmitIsRefusedPastItsLimits(t *testing.T) {
 	f, _, _ := jobFleet(t, nil)
 	for name, r := range map[string]fleetapi.JobRequest{
-		"no task":          {From: "agent-05", Cmd: "make", Dir: "/w"},
-		"too big":          {Cmd: "make", CPU: 9},
-		"too long":         {Cmd: "make", TimeoutS: int64((7 * time.Hour).Seconds())},
-		"no command":       {Cmd: " "},
-		"bad kind":         {Cmd: "make", Kind: "deploy"},
-		"escaping glob":    {Cmd: "make", Artifacts: []string{"../etc/*"}},
-		"ungranted secret": {Cmd: "make", Secrets: []string{"TOKEN=npm"}},
+		"no task":           {From: "agent-05", Cmd: "make", Dir: "/w"},
+		"too big":           {Cmd: "make", CPU: 9},
+		"too long":          {Cmd: "make", TimeoutS: int64((7 * time.Hour).Seconds())},
+		"no command":        {Cmd: " "},
+		"bad kind":          {Cmd: "make", Kind: "deploy"},
+		"escaping glob":     {Cmd: "make", Artifacts: []string{"../etc/*"}},
+		"ungranted secret":  {Cmd: "make", Secrets: []string{"TOKEN=npm"}},
 		"outside worktrees": {Cmd: "make", Dir: "/etc"},
 		"a worktree root":   {Cmd: "make", Dir: "/work/wt"},
 		"escaping dir":      {Cmd: "make", Dir: "/work/wt/../../etc"},
