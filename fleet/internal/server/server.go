@@ -1137,6 +1137,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	skillLibRoutes(route, ops) // skilllib.go
 	karmaxNotesRoutes(route, ops)
 	projectRoutes(route, ops)  // projects.go
+	jobRoutes(route, ops)      // jobs.go
 	diffRoutes(route, ops)     // diff.go
 	viewFileRoutes(route, ops) // viewfile.go
 
