@@ -213,8 +213,13 @@ func (v *DiffView) leftPane(c *Ctx, d *fleetapi.Diff, w, h int) []string {
 			if len(short) > 7 {
 				short = short[:7]
 			}
+			if w < 30 {
+				short = ""
+			} else {
+				short += " "
+			}
 			age := Since(c.Now, it.At)
-			text := Fit(mark+lipgloss.NewStyle().Foreground(gc).Render(glyph)+" "+t.Muted.Render(short)+" "+st.Render(it.Subject), max(0, w-3-len(age)))
+			text := Fit(mark+lipgloss.NewStyle().Foreground(gc).Render(glyph)+" "+t.Muted.Render(short)+st.Render(it.Subject), max(0, w-3-len(age)))
 			body = append(body, text+" "+t.Muted.Render(age))
 		}
 		top := keepInView(0, v.at, len(body), th-2)
