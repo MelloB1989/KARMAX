@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 package desk
 
@@ -18,6 +18,6 @@ func rawTTY(tty string) bool {
 		return false
 	}
 	defer unix.Close(fd)
-	t, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+	t, err := unix.IoctlGetTermios(fd, getTermios)
 	return err == nil && t.Lflag&unix.ICANON == 0
 }

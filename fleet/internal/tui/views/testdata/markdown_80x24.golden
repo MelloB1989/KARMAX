@@ -1,0 +1,24 @@
+   Release notes                                                                
+                                                                                
+  The views engine reads YAML specs.                                            
+                                                                                
+  • tables                                                                      
+  • boards                                                                      
+  • sparks                                                                      
+                                                                                
+    kbuild go test ./...                                                        
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+ 9 lines                                                        updated 12s ago 
