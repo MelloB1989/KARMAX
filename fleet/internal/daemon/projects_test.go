@@ -164,7 +164,7 @@ func TestImportReleasesAndDispatchesPlanTasks(t *testing.T) {
 	if err != nil || ft.Assigner != "lead-shop" || !ft.Closed.IsZero() {
 		t.Fatalf("cart's fleet task %q: %+v %v", cart.Task, ft, err)
 	}
-	if skills, _ := f.db.TaskSkills(cart.Task); len(skills) != 1 || skills[0] != "postgres" {
+	if skills, _ := f.db.TaskSkills(cart.Task); len(skills) != 1 || parseEntry(skills[0]).name != "postgres" {
 		t.Fatalf("skills: %v", skills)
 	}
 	if _, err := os.Stat(filepath.Join(homes[ft.Agent].home, ".claude", "skills", "postgres", "SKILL.md")); err != nil {
