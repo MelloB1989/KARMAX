@@ -20,7 +20,7 @@ const apiKey = "sk-test-0123456789abcdef"
 
 func putSecret(t *testing.T, f *Fleet, name, value string) {
 	t.Helper()
-	if err := f.SecretPut(name, []byte(value), t0); err != nil {
+	if _, err := f.SecretPut(name, []byte(value), false, t0); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -253,10 +253,8 @@ func TestRevokeAndRemoveEndReads(t *testing.T) {
 
 func TestNoErrorQuotesAValue(t *testing.T) {
 	f, _, _ := newFleet(t)
-	errs := []error{
-		f.SecretPut("bad name", []byte(apiKey), t0),
-		f.SecretPut("big", bytes.Repeat([]byte(apiKey), 5000), t0),
-	}
+	put := func(name string, v []byte) error { _, err := f.SecretPut(name, v, false, t0); return err }
+	errs := []error{put("bad name", []byte(apiKey)), put("big", bytes.Repeat([]byte(apiKey), 5000))}
 	putSecret(t, f, "openai", apiKey)
 	_, err := f.SecretRead("agent-03", "openai", t0)
 	errs = append(errs, err, f.SecretGrant("openai", "T1", "agent-03", "operator", 0, t0))

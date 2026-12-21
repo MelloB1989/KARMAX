@@ -45,23 +45,57 @@ func checkSecretName(name string) error {
 	return nil
 }
 
-// SecretPut stores a value under a name, replacing one before it.
-func (f *Fleet) SecretPut(name string, value []byte, now time.Time) error {
+// minSecret is the shortest value redaction covers: a shorter one is too
+// common a string to cut from every message and log.
+const minSecret = 8
+
+// SecretPut stores a value under a name, replacing one before it. A value
+// shorter than minSecret is refused unless allowShort, and then stored with
+// a warning that it is never redacted.
+func (f *Fleet) SecretPut(name string, value []byte, allowShort bool, now time.Time) (warning string, err error) {
 	if err := checkSecretName(name); err != nil {
-		return err
+		return "", err
 	}
 	if len(value) == 0 || len(value) > maxSecret {
-		return fmt.Errorf("%w: a secret is 1 byte to %d KiB (this one is %d bytes)", ErrBadInput, maxSecret>>10, len(value))
+		return "", fmt.Errorf("%w: a secret is 1 byte to %d KiB (this one is %d bytes)", ErrBadInput, maxSecret>>10, len(value))
+	}
+	short := tooShort(value)
+	if short && !allowShort {
+		return "", fmt.Errorf("%w: secret %s is under %d bytes, too short to redact from messages and logs: put a longer one, or pass --allow-short to keep it unredacted",
+			ErrBadInput, name, minSecret)
 	}
 	sealed, err := f.vault.Seal(name, value)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := f.db.PutSecret(name, sealed, now); err != nil {
-		return err
+		return "", err
 	}
-	f.event("", "fleet.secret.put", "", map[string]any{"secret": name, "size": len(value)})
-	return nil
+	f.event("", "fleet.secret.put", "", map[string]any{"secret": name, "size": len(value), "short": short})
+	if short {
+		return shortWarning(name), nil
+	}
+	return "", nil
+}
+
+func tooShort(value []byte) bool { return len(bytes.TrimSpace(value)) < minSecret }
+
+func shortWarning(name string) string {
+	return fmt.Sprintf("secret %s is under %d bytes: it is never redacted from messages or job logs", name, minSecret)
+}
+
+// SecretWarning is what a grant of a secret should warn of: "" unless its
+// value is too short to redact.
+func (f *Fleet) SecretWarning(name string) string {
+	v, err := f.openSecret(name)
+	if err != nil {
+		return ""
+	}
+	defer clear(v)
+	if tooShort(v) {
+		return shortWarning(name)
+	}
+	return ""
 }
 
 // Secrets is every secret's name, grants and last read: never a value.
@@ -266,7 +300,45 @@ func (f *Fleet) redactSecrets(text string) string {
 // with [secret:<name>]; its needles are the longest first.
 type redactor struct{ ns []needle }
 
-type needle struct{ value, repl []byte }
+// needle is one value; fail is its KMP failure function, for hold.
+type needle struct {
+	value, repl []byte
+	fail        []int32
+}
+
+func newNeedle(value, repl []byte) needle {
+	fail := make([]int32, len(value))
+	for i, k := 1, int32(0); i < len(value); i++ {
+		for k > 0 && value[i] != value[k] {
+			k = fail[k-1]
+		}
+		if value[i] == value[k] {
+			k++
+		}
+		fail[i] = k
+	}
+	return needle{value: value, repl: repl, fail: fail}
+}
+
+// tail is the length of the longest suffix of b that is a proper prefix of n.
+func (n needle) tail(b []byte) int {
+	if len(b) >= len(n.value) {
+		b = b[len(b)-len(n.value)+1:]
+	}
+	k := int32(0)
+	for _, c := range b {
+		for k > 0 && c != n.value[k] {
+			k = n.fail[k-1]
+		}
+		if c == n.value[k] {
+			k++
+		}
+		if int(k) == len(n.value) {
+			k = n.fail[k-1]
+		}
+	}
+	return int(k)
+}
 
 // secretRedactor snapshots every stored secret for redaction. On an error it
 // still covers the secrets it could read; a job does not start on one.
@@ -280,7 +352,7 @@ func (f *Fleet) secretRedactor() (*redactor, error) {
 	add := func(v, name string) {
 		if !seen[v] {
 			seen[v] = true
-			r.ns = append(r.ns, needle{[]byte(v), []byte("[secret:" + name + "]")})
+			r.ns = append(r.ns, newNeedle([]byte(v), []byte("[secret:"+name+"]")))
 		}
 	}
 	var errs []error
@@ -292,7 +364,7 @@ func (f *Fleet) secretRedactor() (*redactor, error) {
 		}
 		whole := strings.TrimSpace(string(v))
 		var parts []string
-		if len(whole) >= 4 {
+		if len(whole) >= minSecret {
 			parts = append(parts, whole)
 		}
 		if strings.Contains(whole, "\n") {
@@ -320,31 +392,49 @@ func (r *redactor) Redact(text string) string {
 	return string(out)
 }
 
-// hold is how many bytes a stream keeps back so no needle is cut in two.
-func (r *redactor) hold() int {
-	if len(r.ns) == 0 {
-		return 0
+// hold is how many bytes at the end of b a stream keeps back: the longest
+// that could still begin a needle, so none is cut in two.
+func (r *redactor) hold(b []byte) int {
+	h := 0
+	for _, n := range r.ns {
+		h = max(h, n.tail(b))
 	}
-	return len(r.ns[0].value) - 1
+	return h
 }
 
-// cut redacts b up to all but hold() bytes of it (all of it when final) and
-// says how many bytes of b it took; a needle starting in what it takes ends
-// inside b.
+// cut redacts b up to all but hold(b) bytes of it (all of it when final)
+// and says how many bytes of b it took; a needle starting in what it takes
+// ends inside b. At each point the longest needle there wins. It is one pass:
+// each needle's next place is found once and looked for again only after
+// the cut passes it.
 func (r *redactor) cut(b []byte, final bool) ([]byte, int) {
 	safe := len(b)
 	if !final {
-		safe -= r.hold()
+		safe -= r.hold(b)
 	}
 	if safe <= 0 {
 		return nil, 0
 	}
+	next := make([]int, len(r.ns)) // -1: none from here on
+	find := func(k, from int) {
+		if x := bytes.Index(b[from:], r.ns[k].value); x >= 0 {
+			next[k] = from + x
+		} else {
+			next[k] = -1
+		}
+	}
+	for k := range r.ns {
+		find(k, 0)
+	}
 	var out []byte
 	for i := 0; ; {
-		pos, at := -1, needle{}
-		for _, n := range r.ns {
-			if k := bytes.Index(b[i:], n.value); k >= 0 && (pos < 0 || i+k < pos) {
-				pos, at = i+k, n
+		pos, at := -1, -1
+		for k := range r.ns {
+			if next[k] >= 0 && next[k] < i {
+				find(k, i)
+			}
+			if next[k] >= 0 && (pos < 0 || next[k] < pos) { // the longest first, so a tie keeps it
+				pos, at = next[k], k
 			}
 		}
 		if pos < 0 || pos >= safe {
@@ -353,7 +443,7 @@ func (r *redactor) cut(b []byte, final bool) ([]byte, int) {
 			}
 			return out, max(i, safe)
 		}
-		out = append(append(out, b[i:pos]...), at.repl...)
-		i = pos + len(at.value)
+		out = append(append(out, b[i:pos]...), r.ns[at].repl...)
+		i = pos + len(r.ns[at].value)
 	}
 }

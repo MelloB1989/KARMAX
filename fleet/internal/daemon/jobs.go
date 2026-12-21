@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -368,11 +369,12 @@ func (f *Fleet) JobInfo(id string) (*fleetapi.Job, error) {
 	return &out, nil
 }
 
-// apiJob is a job as the API shows it, its command redacted.
+// apiJob is a job as the API shows it, its command and error redacted: an
+// error can quote output, and a secret put after the job ended.
 func apiJob(j ledger.Job, red *redactor) fleetapi.Job {
 	return fleetapi.Job{ID: j.ID, Task: j.Task, Project: j.Project, Agent: j.Agent, Kind: j.Kind, Cmd: red.Redact(j.Cmd),
 		CPU: j.CPU, MemGB: j.MemGB, DiskGB: j.DiskGB, Host: j.Host, State: j.State, ExitCode: j.ExitCode,
-		Queued: j.Queued, Started: j.Started, Ended: j.Ended, CacheHit: j.CacheHit, Error: j.Error}
+		Queued: j.Queued, Started: j.Started, Ended: j.Ended, CacheHit: j.CacheHit, Error: red.Redact(j.Error)}
 }
 
 // JobBoard is the build hosts' load and the jobs a query picks.
@@ -1084,18 +1086,29 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 	f.event(j.Agent, "fleet.job."+state, "", map[string]any{"job": j.ID, "exit": code})
 }
 
-// redactWriter redacts one stream on its way to w. It holds back the
-// longest needle less a byte, so a secret split across writes is still
-// caught; Flush writes the rest.
+// redactWriter redacts one stream on its way to w. It holds back what could
+// still begin a secret, so one split across writes is still caught, and the
+// end of a line not yet ended, so stdout and stderr sharing w interleave by
+// whole lines; a line past maxHeldLine goes out unended. Flush writes the rest.
 type redactWriter struct {
 	w   io.Writer
 	r   *redactor
 	buf []byte
 }
 
+// maxHeldLine is the most of an unended line a stream holds back.
+const maxHeldLine = 16 << 10
+
 func (rw *redactWriter) Write(p []byte) (int, error) {
 	rw.buf = append(rw.buf, p...)
-	out, n := rw.r.cut(rw.buf, false)
+	end := bytes.LastIndexByte(rw.buf, '\n') + 1
+	if len(rw.buf)-end > maxHeldLine {
+		end = len(rw.buf)
+	}
+	if end == 0 {
+		return len(p), nil
+	}
+	out, n := rw.r.cut(rw.buf[:end], false)
 	if n > 0 {
 		rw.buf = append(rw.buf[:0], rw.buf[n:]...)
 		if _, err := rw.w.Write(out); err != nil {
