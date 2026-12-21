@@ -153,6 +153,19 @@ func TestJobRoutesActAsTheVerifiedAgentOnly(t *testing.T) {
 		t.Errorf("did %q, want %q", jf.did, want)
 	}
 
+	for _, tc := range []struct {
+		token, agent string
+		code         int
+	}{{"relay", "", 403}, {"relay", "agent-05", 200}, {"full", "", 200}, {"console", "", 200}} {
+		req := newReq("GET", "/v1/jobs", tc.token, "")
+		if tc.agent != "" {
+			req = asAgent(req, tc.agent)
+		}
+		if res := serve(h, req); res.StatusCode != tc.code {
+			t.Errorf("the job list as %s %q: %d, want %d", tc.token, tc.agent, res.StatusCode, tc.code)
+		}
+	}
+
 	var j fleetapi.Job
 	res := serve(h, asAgent(newReq("GET", "/v1/jobs/j1", "relay", ""), "agent-05"))
 	if err := json.NewDecoder(res.Body).Decode(&j); err != nil || res.StatusCode != 200 || strings.Contains(j.Error, "secret build output") {

@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"mime"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -37,14 +40,104 @@ func (f *Fleet) artifactDir(project, task string) string {
 	return filepath.Join(f.cfg.Compute.ArtifactsDir, or(project), or(task))
 }
 
+// jobLog is a job's stored log. Past max bytes it keeps its newest half,
+// and <log>.base holds how many bytes went before it, so offsets keep growing.
+type jobLog struct {
+	mu              sync.Mutex
+	path            string
+	f               *os.File
+	size, base, max int64
+}
+
+// openJobLog starts a job's log afresh; max 0 is no cap.
+func openJobLog(path string, max int64) (*jobLog, error) {
+	if err := os.Remove(path + ".base"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	lf, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	return &jobLog{path: path, f: lf, max: max}, nil
+}
+
+func (l *jobLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n, err := l.f.Write(p)
+	l.size += int64(n)
+	if err == nil && l.max > 0 && l.size > l.max {
+		err = l.trim()
+	}
+	return n, err
+}
+
+// trim keeps the newest half of the cap.
+func (l *jobLog) trim() error {
+	keep := l.max / 2
+	tail := make([]byte, keep)
+	src, err := os.Open(l.path)
+	if err != nil {
+		return err
+	}
+	_, err = src.ReadAt(tail, l.size-keep)
+	src.Close()
+	if err != nil {
+		return err
+	}
+	tmp := l.path + ".tmp"
+	if err := os.WriteFile(tmp, tail, 0o644); err != nil {
+		return err
+	}
+	base := l.base + l.size - keep
+	if err := writeFileAtomic(l.path+".base", []byte(strconv.FormatInt(base, 10)), 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, l.path); err != nil {
+		return err
+	}
+	l.f.Close()
+	if l.f, err = os.OpenFile(l.path, os.O_WRONLY|os.O_APPEND, 0o644); err != nil {
+		return err
+	}
+	l.size, l.base = keep, base
+	return nil
+}
+
+func (l *jobLog) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.f.Close()
+}
+
+func writeFileAtomic(path string, b []byte, mode os.FileMode) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, mode); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// logBase is how many bytes of a job's log were dropped before its file's first.
+func logBase(logPath string) int64 {
+	b, err := os.ReadFile(logPath + ".base")
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	return max(n, 0)
+}
+
 // JobLog is a job's log from byte offset after, at most 1 MiB of it,
 // secrets redacted, and the offset to ask from next. viewer is the agent
-// asking, "" for the full scope and the console.
+// asking, "" for the full scope and the console. An offset in what was
+// dropped from a long log reads on from its kept tail.
 func (f *Fleet) JobLog(id, viewer string, after int64) (string, int64, error) {
 	if err := f.MayReadJob(id, viewer); err != nil {
 		return "", after, err
 	}
-	lf, err := os.Open(f.jobLogPath(id))
+	lp := f.jobLogPath(id)
+	lf, err := os.Open(lp)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", after, nil
 	}
@@ -55,14 +148,19 @@ func (f *Fleet) JobLog(id, viewer string, after int64) (string, int64, error) {
 	if after < 0 {
 		after = 0
 	}
-	if _, err := lf.Seek(after, io.SeekStart); err != nil {
+	base, note := logBase(lp), ""
+	if after < base {
+		note = fmt.Sprintf("[fleet: %d bytes of this log were dropped: it keeps its last %d]\n", base-after, f.cfg.Compute.MaxJobLog/2)
+		after = base
+	}
+	if _, err := lf.Seek(after-base, io.SeekStart); err != nil {
 		return "", after, err
 	}
 	b, err := io.ReadAll(io.LimitReader(lf, 1<<20))
 	if err != nil {
 		return "", after, err
 	}
-	return f.redactSecrets(string(b)), after + int64(len(b)), nil
+	return note + f.redactSecrets(string(b)), after + int64(len(b)), nil
 }
 
 // MayReadJob says whether viewer may read a job's log: "" (the full scope
@@ -107,13 +205,20 @@ func logTail(path string, n int64) string {
 
 // collectArtifacts brings back what a job left in its artifacts dir to
 // artifacts_dir/<project>/<task>/<job>/ and records each file; a file past
-// compute.max_artifact_bytes is dropped.
+// compute.max_artifact_bytes is dropped, and a fetch past what is left of
+// compute.max_task_artifacts, or that fails, keeps nothing.
 func (f *Fleet) collectArtifacts(ctx context.Context, j ledger.Job, h sched.Host, sc sched.Config) {
 	if len(j.Artifacts) == 0 {
 		return
 	}
+	left := f.taskArtifactsLeft(j.Project, j.Task)
+	if left <= 0 {
+		f.Log("job %s: artifacts not fetched: task %s has max_task_artifacts %d bytes already", j.ID, j.Task, f.cfg.Compute.MaxTaskArtifacts)
+		return
+	}
 	dest := filepath.Join(f.artifactDir(j.Project, j.Task), j.ID)
-	if err := f.sched.hosts.Fetch(ctx, h, sc, j.ID, dest); err != nil {
+	if err := f.sched.hosts.Fetch(ctx, h, sc, j.ID, dest, left); err != nil {
+		os.RemoveAll(dest)
 		f.Log("job %s: fetch artifacts: %v", j.ID, err)
 		return
 	}
@@ -129,6 +234,24 @@ func (f *Fleet) collectArtifacts(ctx context.Context, j ledger.Job, h sched.Host
 		}
 		return nil
 	})
+}
+
+// taskArtifactsLeft is how many bytes a task may still keep under compute.max_task_artifacts; MaxInt64 with no cap.
+func (f *Fleet) taskArtifactsLeft(project, task string) int64 {
+	limit := f.cfg.Compute.MaxTaskArtifacts
+	if limit <= 0 {
+		return math.MaxInt64
+	}
+	var used int64
+	_ = filepath.WalkDir(f.artifactDir(project, task), func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			if info, err := d.Info(); err == nil {
+				used += info.Size()
+			}
+		}
+		return nil
+	})
+	return limit - used
 }
 
 // recordArtifact hashes and records a file already in place; one past the cap is removed.
@@ -190,6 +313,13 @@ func (f *Fleet) PutArtifact(ctx context.Context, agent, name, kind string, r io.
 	if name == "/" || name == "." {
 		return nil, fmt.Errorf("%w: an artifact needs a file name", ErrBadInput)
 	}
+	limit := f.cfg.Compute.MaxArtifactBytes
+	if left := f.taskArtifactsLeft(project, task); left < limit {
+		if left <= 0 {
+			return nil, fmt.Errorf("%w: task %s keeps max_task_artifacts %d bytes already", ErrRefused, task, f.cfg.Compute.MaxTaskArtifacts)
+		}
+		limit = left
+	}
 	dir := filepath.Join(f.artifactDir(project, task), "added")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
@@ -199,13 +329,12 @@ func (f *Fleet) PutArtifact(ctx context.Context, agent, name, kind string, r io.
 	if err != nil {
 		return nil, err
 	}
-	limit := f.cfg.Compute.MaxArtifactBytes
 	n, err := io.Copy(out, io.LimitReader(r, limit+1))
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
 	if err == nil && n > limit {
-		err = fmt.Errorf("the file is past max_artifact_bytes %d", limit)
+		err = fmt.Errorf("the file is past %d bytes (max_artifact_bytes, or what is left of max_task_artifacts)", limit)
 	}
 	if err != nil {
 		os.Remove(p)

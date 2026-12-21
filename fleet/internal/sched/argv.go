@@ -158,9 +158,10 @@ func (c Config) ExitArgs(h Host, jobID string) ([]string, error) {
 }
 
 // RsyncTo is the argv that ships a worktree, uncommitted files included, to
-// the job's src dir on the host. Every .gitignore excludes what it lists, but
-// rsync does not honour its ! negations: a re-included file is not shipped.
-func (c Config) RsyncTo(h Host, jobID, worktree string) ([]string, error) {
+// the job's src dir on the host. filter, when set, is a file of rsync rules
+// the caller wrote; no rule is ever read from the tree, so a link in it is
+// never followed for one.
+func (c Config) RsyncTo(h Host, jobID, worktree, filter string) ([]string, error) {
 	if err := c.checkHelper(h, jobID); err != nil {
 		return nil, err
 	}
@@ -171,8 +172,10 @@ func (c Config) RsyncTo(h Host, jobID, worktree string) ([]string, error) {
 	for _, d := range depDirs {
 		a = append(a, "--exclude="+d)
 	}
-	a = append(a, "--filter=:- .gitignore",
-		"--rsh="+c.rsh(h, nil, bind(c.jobRoot(), c.jobRoot(), false)),
+	if filter != "" {
+		a = append(a, "--filter=merge "+filter)
+	}
+	a = append(a, "--rsh="+c.rsh(h, nil, bind(c.jobRoot(), c.jobRoot(), false)),
 		strings.TrimSuffix(worktree, "/")+"/", "env:"+path.Join(c.JobDir(jobID), "src")+"/")
 	return a, nil
 }
