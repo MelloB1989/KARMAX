@@ -28,11 +28,15 @@ type Options struct {
 
 // Diff is head's change against its merge-base with base.
 func Diff(ctx context.Context, repoDir, base, head string, opts Options) (*fleetapi.Diff, error) {
-	mb, err := run(ctx, repoDir, nil, "merge-base", base, head)
+	b, h, err := commitIDs(ctx, repoDir, base, head)
 	if err != nil {
 		return nil, err
 	}
-	d, err := diffTrees(ctx, repoDir, mb, head, opts)
+	mb, err := run(ctx, repoDir, nil, "merge-base", "--end-of-options", b, h)
+	if err != nil {
+		return nil, err
+	}
+	d, err := diffTrees(ctx, repoDir, mb, h, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +74,7 @@ func diffTrees(ctx context.Context, dir, from, to string, opts Options) (*fleeta
 	if opts.Context > 0 {
 		args = append(args, "-U"+strconv.Itoa(opts.Context))
 	}
-	args = append(args, from, to, "--")
+	args = append(args, "--end-of-options", from, to, "--")
 	args = append(args, opts.Paths...)
 	max := opts.MaxBytes
 	if max <= 0 {
@@ -126,6 +130,17 @@ func worktreeTree(ctx context.Context, dir string) (tree, head string, err error
 	}
 	tree, err = run(ctx, dir, env, "write-tree")
 	return tree, head, err
+}
+
+// commitIDs is the commit ids of base and head, each read only as a
+// revision, never as an option.
+func commitIDs(ctx context.Context, dir, base, head string) (string, string, error) {
+	b, err := run(ctx, dir, nil, "rev-parse", "--verify", "--end-of-options", base+"^{commit}")
+	if err != nil {
+		return "", "", err
+	}
+	h, err := run(ctx, dir, nil, "rev-parse", "--verify", "--end-of-options", head+"^{commit}")
+	return b, h, err
 }
 
 // emptyTree is the id of the empty tree in dir's object format.

@@ -5,7 +5,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,7 +53,7 @@ index 0000000..3333333
 +
 `, []fleetapi.FileDiff{
 			{Path: "a.txt", Status: "modified", Added: 1, Deleted: 1, Hunks: []fleetapi.Hunk{{OldStart: 1, OldLines: 1, NewStart: 1, NewLines: 1,
-				Lines: []fleetapi.DiffLine{dl('-', 1, 0, "old"), dl('+', 0, 1, "new")}}}},
+				Lines: []fleetapi.DiffLine{dl('-', 1, 0, "old"), dl('\\', 0, 0, noEOL), dl('+', 0, 1, "new"), dl('\\', 0, 0, noEOL)}}}},
 			{Path: "new file.txt", Status: "added", Added: 2, Hunks: []fleetapi.Hunk{{OldStart: 0, OldLines: 0, NewStart: 1, NewLines: 2,
 				Lines: []fleetapi.DiffLine{dl('+', 0, 1, "x"), dl('+', 0, 2, "")}}}},
 		}},
@@ -82,6 +85,19 @@ deleted file mode 100644
 			{Path: "té\tst", Status: "deleted", Deleted: 1, Hunks: []fleetapi.Hunk{{OldStart: 1, OldLines: 1, NewStart: 0, NewLines: 0,
 				Lines: []fleetapi.DiffLine{dl('-', 1, 0, "gone")}}}},
 		}},
+		{"line endings and the last newline", "diff --git a/w.txt b/w.txt\n--- a/w.txt\n+++ b/w.txt\n" +
+			"@@ -1,2 +1,2 @@ head\r\n-crlf\r\n+crlf\n same\n\\ No newline at end of file\n", []fleetapi.FileDiff{
+			{Path: "w.txt", Status: "modified", Added: 1, Deleted: 1, Hunks: []fleetapi.Hunk{{OldStart: 1, OldLines: 2, NewStart: 1, NewLines: 2, Header: "head",
+				Lines: []fleetapi.DiffLine{dl('-', 1, 0, "crlf\r"), dl('+', 0, 1, "crlf"), dl(' ', 2, 2, "same"), dl('\\', 0, 0, noEOL)}}}},
+		}},
+		{"control bytes in a path", `diff --git "a/a\nb" "b/a\nb"
+new file mode 100644
+--- /dev/null
++++ "b/a\nb"
+@@ -0,0 +1 @@
++x
+`, []fleetapi.FileDiff{{Path: "a\nb", Status: "added", Added: 1, Hunks: []fleetapi.Hunk{{NewStart: 1, NewLines: 1,
+			Lines: []fleetapi.DiffLine{dl('+', 0, 1, "x")}}}}}},
 		{"cut short", `diff --git a/a b/a
 --- a/a
 +++ b/a
@@ -100,6 +116,8 @@ deleted file mode 100644
 		})
 	}
 }
+
+const noEOL = "No newline at end of file"
 
 func dl(kind byte, old, new int, text string) fleetapi.DiffLine {
 	return fleetapi.DiffLine{Kind: kind, Old: old, New: new, Text: text}
@@ -264,13 +282,13 @@ func TestSnapshotAndTimeline(t *testing.T) {
 	dir := repo(t)
 	ctx := context.Background()
 	git(t, dir, "checkout", "-q", "-b", "work")
-	if sha, err := Snapshot(ctx, dir, "refs/fleet/snap/t1/1"); err != nil || sha != "" {
+	if sha, _, err := Snapshot(ctx, dir, "refs/fleet/snap/t1/1"); err != nil || sha != "" {
 		t.Fatalf("a clean worktree made a snapshot: %q %v", sha, err)
 	}
 	write(t, dir, "wip.go", "package a\n")
 	before := git(t, dir, "status", "--porcelain")
-	sha, err := Snapshot(ctx, dir, "refs/fleet/snap/t1/1")
-	if err != nil || sha == "" {
+	sha, at, err := Snapshot(ctx, dir, "refs/fleet/snap/t1/1")
+	if err != nil || sha == "" || at != "refs/fleet/snap/t1/1" {
 		t.Fatalf("no snapshot: %q %v", sha, err)
 	}
 	if after := git(t, dir, "status", "--porcelain"); after != before {
@@ -282,7 +300,7 @@ func TestSnapshotAndTimeline(t *testing.T) {
 	if got := git(t, dir, "show", "--format=", "--name-only", sha); got != "wip.go" {
 		t.Errorf("the snapshot holds %q", got)
 	}
-	if again, err := Snapshot(ctx, dir, "refs/fleet/snap/t1/2"); err != nil || again != "" {
+	if again, _, err := Snapshot(ctx, dir, "refs/fleet/snap/t1/2"); err != nil || again != "" {
 		t.Errorf("an unchanged worktree made a snapshot: %q %v", again, err)
 	}
 	time.Sleep(1100 * time.Millisecond) // commit times are in seconds
@@ -310,7 +328,132 @@ func TestSnapshotAndTimeline(t *testing.T) {
 func TestErrorsNameTheCommand(t *testing.T) {
 	dir := repo(t)
 	_, err := Diff(context.Background(), dir, "main", "no-such-branch", Options{})
-	if err == nil || !strings.HasPrefix(err.Error(), "git merge-base") {
+	if err == nil || !strings.HasPrefix(err.Error(), "git rev-parse") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestSnapshotRefusesOtherRefs(t *testing.T) {
+	dir := repo(t)
+	write(t, dir, "wip.go", "package a\n")
+	main := git(t, dir, "rev-parse", "refs/heads/main")
+	for _, ref := range []string{"refs/heads/main", "HEAD", "refs/fleet/snap/1", "refs/fleet/snap/t1/x",
+		"refs/fleet/snap/t1/-1", "refs/fleet/snap/../heads/main/1", "refs/fleet/snapx/t1/1", "-x"} {
+		if sha, _, err := Snapshot(context.Background(), dir, ref); err == nil {
+			t.Errorf("%s: wrote %s", ref, sha)
+		}
+	}
+	if got := git(t, dir, "rev-parse", "refs/heads/main"); got != main {
+		t.Errorf("main moved to %s", got)
+	}
+}
+
+func TestSnapshotNeverMovesARef(t *testing.T) {
+	dir := repo(t)
+	ctx := context.Background()
+	first := git(t, dir, "rev-parse", "HEAD")
+	git(t, dir, "update-ref", "refs/fleet/snap/t1/3", first)
+	write(t, dir, "wip.go", "package a\n")
+	sha, at, err := Snapshot(ctx, dir, "refs/fleet/snap/t1/3")
+	if err != nil || at != "refs/fleet/snap/t1/4" {
+		t.Fatalf("snapshot at %q: %v", at, err)
+	}
+	if got := git(t, dir, "rev-parse", "refs/fleet/snap/t1/3"); got != first {
+		t.Errorf("the taken ref moved to %s", got)
+	}
+	if got := git(t, dir, "rev-parse", at); got != sha {
+		t.Errorf("%s holds %s, not %s", at, got, sha)
+	}
+}
+
+func TestConcurrentSnapshots(t *testing.T) {
+	dir := repo(t)
+	ctx := context.Background()
+	const n = 4
+	dirs := make([]string, n)
+	for i := range dirs {
+		dirs[i] = filepath.Join(t.TempDir(), "wt")
+		git(t, dir, "worktree", "add", "-q", "--detach", dirs[i])
+		write(t, dirs[i], "wip.go", "package a // "+strconv.Itoa(i)+"\n")
+	}
+	type res struct{ sha, at string }
+	got := make([]res, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range dirs {
+		wg.Go(func() {
+			got[i].sha, got[i].at, errs[i] = Snapshot(ctx, dirs[i], "refs/fleet/snap/t1/1")
+		})
+	}
+	wg.Wait()
+	seen := map[string]bool{}
+	for i, r := range got {
+		if errs[i] != nil || r.sha == "" {
+			t.Fatalf("snapshot %d: %q %v", i, r.sha, errs[i])
+		}
+		if seen[r.at] {
+			t.Errorf("two snapshots wrote %s", r.at)
+		}
+		seen[r.at] = true
+		if h := git(t, dir, "rev-parse", r.at); h != r.sha {
+			t.Errorf("%s holds %s, not snapshot %d's %s", r.at, h, i, r.sha)
+		}
+	}
+}
+
+func TestRevsAreNeverOptions(t *testing.T) {
+	dir := repo(t)
+	ctx := context.Background()
+	git(t, dir, "checkout", "-q", "-b", "work")
+	write(t, dir, "b.go", "package a\n")
+	commit(t, dir, "b")
+	git(t, dir, "update-ref", "refs/heads/-x", "refs/heads/work")
+	d, err := Diff(ctx, dir, "main", "-x", Options{})
+	if err != nil || len(d.Files) != 1 || d.Files[0].Path != "b.go" || d.Head != "-x" {
+		t.Errorf("diff of -x: %+v %v", d, err)
+	}
+	tl, err := Timeline(ctx, dir, "main", "-x", "")
+	if err != nil || len(tl.Items) != 2 {
+		t.Errorf("timeline of -x: %+v %v", tl, err)
+	}
+	out := filepath.Join(t.TempDir(), "out")
+	for _, rev := range []string{"--output=" + out, "--no-index"} {
+		if _, err := Diff(ctx, dir, "main", rev, Options{}); err == nil {
+			t.Errorf("%s: no error", rev)
+		}
+		if _, err := Diff(ctx, dir, rev, "main", Options{}); err == nil {
+			t.Errorf("%s as base: no error", rev)
+		}
+		if _, err := Timeline(ctx, dir, "main", rev, ""); err == nil {
+			t.Errorf("timeline %s: no error", rev)
+		}
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Error("--output wrote a file")
+	}
+}
+
+func TestLineEndingChangesShow(t *testing.T) {
+	dir := repo(t)
+	ctx := context.Background()
+	write(t, dir, "crlf.txt", "one\r\ntwo\r\n")
+	write(t, dir, "eol.txt", "one\ntwo")
+	commit(t, dir, "files")
+	git(t, dir, "checkout", "-q", "-b", "work")
+	write(t, dir, "crlf.txt", "one\r\ntwo\n")
+	write(t, dir, "eol.txt", "one\ntwo\n")
+	commit(t, dir, "endings")
+	d, err := Diff(ctx, dir, "main", "work", Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := byPath(d)
+	if f := m["crlf.txt"]; len(f.Hunks) != 1 || !slices.Contains(f.Hunks[0].Lines, dl('-', 2, 0, "two\r")) ||
+		!slices.Contains(f.Hunks[0].Lines, dl('+', 0, 2, "two")) {
+		t.Errorf("crlf.txt: %+v", f)
+	}
+	want := []fleetapi.DiffLine{dl(' ', 1, 1, "one"), dl('-', 2, 0, "two"), dl('\\', 0, 0, noEOL), dl('+', 0, 2, "two")}
+	if f := m["eol.txt"]; len(f.Hunks) != 1 || !slices.Equal(f.Hunks[0].Lines, want) {
+		t.Errorf("eol.txt: %+v", f)
 	}
 }

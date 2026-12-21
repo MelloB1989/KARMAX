@@ -48,17 +48,22 @@ func (v *DiffView) fileRows(c *Ctx, d *fleetapi.Diff, i int) []drow {
 			continue
 		}
 		// Side by side, a run of removed lines faces the added run after it.
+		// A no-newline marker stays on the side of the line before it.
+		in := func(li int, kind byte) bool {
+			k := h.Lines[li].Kind
+			return k == kind || k == '\\' && li > 0 && h.Lines[li-1].Kind == kind
+		}
 		for li := 0; li < len(h.Lines); {
-			if h.Lines[li].Kind == ' ' {
+			if k := h.Lines[li].Kind; k != '-' && k != '+' {
 				out = append(out, drow{hunk: hi, l: li, r: li})
 				li++
 				continue
 			}
 			var dels, adds []int
-			for ; li < len(h.Lines) && h.Lines[li].Kind == '-'; li++ {
+			for ; li < len(h.Lines) && in(li, '-'); li++ {
 				dels = append(dels, li)
 			}
-			for ; li < len(h.Lines) && h.Lines[li].Kind == '+'; li++ {
+			for ; li < len(h.Lines) && in(li, '+'); li++ {
 				adds = append(adds, li)
 			}
 			for j := range max(len(dels), len(adds)) {
@@ -118,7 +123,7 @@ func (hc *hlCache) lines(d *fleetapi.Diff, i int, dark bool) [][]string {
 			for li, l := range h.Lines {
 				if l.Kind == ' ' || l.Kind == side {
 					idx = append(idx, li)
-					text = append(text, l.Text)
+					text = append(text, visible(l.Text))
 				}
 			}
 			hl := highlight(f.Path, strings.Join(text, "\n"), dark)
@@ -133,6 +138,30 @@ func (hc *hlCache) lines(d *fleetapi.Diff, i int, dark bool) [][]string {
 	}
 	hc.files[i] = out
 	return out
+}
+
+// visible is s with what plainLines lets through shown too: \r as ␍
+// (a change of line ending stays visible) and C1 controls as ·.
+func visible(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\r':
+			return '␍'
+		case r >= 0x80 && r < 0xa0:
+			return '·'
+		}
+		return r
+	}, s)
+}
+
+// clean is s on one line, safe to draw: control bytes and escapes shown,
+// never sent, as plainLines does, and a newline as ␤.
+func clean(s string) string {
+	parts := strings.Split(visible(s), "\n")
+	for i, p := range parts {
+		parts[i] = plainLines(p)[0]
+	}
+	return strings.Join(parts, "␤")
 }
 
 // Tints of added and removed lines.
@@ -219,7 +248,7 @@ func (v *DiffView) leftPane(c *Ctx, d *fleetapi.Diff, w, h int) []string {
 				short += " "
 			}
 			age := Since(c.Now, it.At)
-			text := Fit(mark+lipgloss.NewStyle().Foreground(gc).Render(glyph)+" "+t.Muted.Render(short)+st.Render(it.Subject), max(0, w-3-len(age)))
+			text := Fit(mark+lipgloss.NewStyle().Foreground(gc).Render(glyph)+" "+t.Muted.Render(clean(short))+st.Render(clean(it.Subject)), max(0, w-3-len(age)))
 			body = append(body, text+" "+t.Muted.Render(age))
 		}
 		top := keepInView(0, v.at, len(body), th-2)
@@ -235,7 +264,7 @@ func (v *DiffView) leftPane(c *Ctx, d *fleetapi.Diff, w, h int) []string {
 			counts = t.Muted.Render("bin")
 		}
 		cw := lipgloss.Width(counts)
-		name := leftCut(f.Path, max(1, w-2-4-cw-1))
+		name := leftCut(clean(f.Path), max(1, w-2-4-cw-1))
 		st := lipgloss.NewStyle().Foreground(t.Text)
 		mark := "  "
 		if i == v.file {
@@ -272,9 +301,9 @@ func (v *DiffView) diffPane(c *Ctx, d *fleetapi.Diff, w, h int) []string {
 		return tileBox(t, t.Title.Render("Diff"), frame, !v.onFiles, v.paneFoot(c, d, nil, iw, ih), w, h)
 	}
 	f := d.Files[v.file]
-	title := statusMark(t, f.Status) + " " + t.Title.Render(f.Path)
+	title := statusMark(t, f.Status) + " " + t.Title.Render(clean(f.Path))
 	if f.OldPath != "" && f.OldPath != f.Path {
-		title += t.Muted.Render(" ← " + f.OldPath)
+		title += t.Muted.Render(" ← " + clean(f.OldPath))
 	}
 	rows := v.rows(c)
 	v.off = max(0, min(v.off, len(rows)-1))
@@ -308,10 +337,11 @@ func (v *DiffView) paneFoot(c *Ctx, d *fleetapi.Diff, body []string, iw, ih int)
 	if d == v.worktree {
 		src = "uncommitted"
 	} else if v.at < len(v.items) {
-		src = "at " + v.items[v.at].Short
-		if len(src) > 10 {
-			src = src[:10]
+		src = v.items[v.at].Short
+		if len(src) > 7 {
+			src = src[:7]
 		}
+		src = "at " + clean(src)
 	}
 	mode := "unified"
 	if v.sideBySide() {
@@ -322,11 +352,11 @@ func (v *DiffView) paneFoot(c *Ctx, d *fleetapi.Diff, body []string, iw, ih int)
 	left := t.Muted.Render(src + " · " + mode)
 	switch {
 	case v.loading != "":
-		left = lipgloss.NewStyle().Foreground(t.Cyan).Render("loading " + shortRef(v.loading) + "…")
+		left = lipgloss.NewStyle().Foreground(t.Cyan).Render("loading " + clean(shortRef(v.loading)) + "…")
 	case v.loadErr != "":
-		left = t.Danger.Render(v.loadErr)
+		left = t.Danger.Render(clean(v.loadErr))
 	case v.note != "":
-		left = lipgloss.NewStyle().Foreground(t.Amber).Render(v.note)
+		left = lipgloss.NewStyle().Foreground(t.Amber).Render(clean(v.note))
 		v.note = ""
 	}
 	pos := ""
@@ -343,7 +373,7 @@ func (v *DiffView) drawRow(t *Theme, f fleetapi.FileDiff, hl [][]string, r drow,
 		at := fmt.Sprintf("@@ -%d,%d +%d,%d @@", h.OldStart, h.OldLines, h.NewStart, h.NewLines)
 		s := lipgloss.NewStyle().Foreground(t.Cyan).Render(at)
 		if h.Header != "" {
-			s += " " + t.Muted.Render(h.Header)
+			s += " " + t.Muted.Render(clean(h.Header))
 		}
 		return Fit(s, iw)
 	}
@@ -371,6 +401,8 @@ func (v *DiffView) drawRow(t *Theme, f fleetapi.FileDiff, hl [][]string, r drow,
 // code is a line's marker and highlighted text, w wide, tinted by kind.
 func (v *DiffView) code(t *Theme, l fleetapi.DiffLine, text string, w int, add, del string) string {
 	switch l.Kind {
+	case '\\':
+		return tinted(t.Muted.Render(clean(`\ `+l.Text)), w, "")
 	case '+':
 		return tinted(lipgloss.NewStyle().Foreground(t.Green).Render("+")+text, w, add)
 	case '-':
