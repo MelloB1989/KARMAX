@@ -60,8 +60,9 @@ anything else compute-heavy runs elsewhere, in this order:
    The answer names the instance (`ubuntu@<ip>`, passwordless sudo) and the
    secret that holds its ssh key, with the command that loads the key into
    an ssh-agent (never onto disk): `fleetctl secret exec K=<secret> -- sh -c
-   'ssh-agent -a /work/.ssh-<task>.sock -t <N>h >/dev/null && printenv K |
-   SSH_AUTH_SOCK=/work/.ssh-<task>.sock ssh-add -q -'`, then `export
+   'env -u K ssh-agent -a /work/.ssh-<task>.sock -t <N>h >/dev/null &&
+   printenv K | SSH_AUTH_SOCK=/work/.ssh-<task>.sock ssh-add -q -'` (the
+   agent starts without K, so the key is not left in its environment), then `export
    SSH_AUTH_SOCK=/work/.ssh-<task>.sock` and `ssh -o
    StrictHostKeyChecking=accept-new ubuntu@<ip>`. It is terminated at the
    time the answer gives: copy results back before then, and say in your

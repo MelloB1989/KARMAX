@@ -141,7 +141,7 @@ $id ($type, $arch, ${disk} GiB, $region) is up at $pub for task $task.
 It powers off and is terminated at $ends ($hours h) whatever happens; end it sooner with: fleet-ec2 down $task
 Answer the agent with:
 
-  fleetctl answer $task "Your EC2 instance is ubuntu@$pub ($type, passwordless sudo; it is terminated at $ends, so copy results back before then). Its key is granted to this task as $secret and never touches disk: load it into an ssh-agent once with fleetctl secret exec K=$secret -- sh -c 'ssh-agent -a /work/.ssh-$task.sock -t ${hours}h >/dev/null && printenv K | SSH_AUTH_SOCK=/work/.ssh-$task.sock ssh-add -q -', then export SSH_AUTH_SOCK=/work/.ssh-$task.sock and ssh -o StrictHostKeyChecking=accept-new ubuntu@$pub (rsync and scp use the same agent). It may take a minute to accept ssh. Say in your report when you are done with it."
+  fleetctl answer $task "Your EC2 instance is ubuntu@$pub ($type, passwordless sudo; it is terminated at $ends, so copy results back before then). Its key is granted to this task as $secret and never touches disk: load it into an ssh-agent once with fleetctl secret exec K=$secret -- sh -c 'env -u K ssh-agent -a /work/.ssh-$task.sock -t ${hours}h >/dev/null && printenv K | SSH_AUTH_SOCK=/work/.ssh-$task.sock ssh-add -q -', then export SSH_AUTH_SOCK=/work/.ssh-$task.sock and ssh -o StrictHostKeyChecking=accept-new ubuntu@$pub (rsync and scp use the same agent). It may take a minute to accept ssh. Say in your report when you are done with it."
 EOF
   ;;
 esac

@@ -606,8 +606,8 @@ and grant it to a task or an agent:
 The brief names the secret, never its value. The agent uses it without seeing it:
 `fleetctl secret exec OPENAI_API_KEY=openai -- <cmd>` runs a command with the value in its environment.
 That is the only way to a value: `secret get`, `--to` and `--print` are gone. An ssh key goes into an
-ssh-agent the same way (`fleetctl secret exec K=<key> -- sh -c '… printenv K | ssh-add -'`), never onto
-disk. A scheduled job gets its secrets in a docker `--env-file` on tmpfs (`JobSecretEnv`): one
+ssh-agent the same way (`fleetctl secret exec K=<key> -- sh -c 'env -u K ssh-agent … && printenv K |
+ssh-add -'`), never onto disk; `env -u K` keeps the key out of the long-lived agent's environment. A scheduled job gets its secrets in a docker `--env-file` on tmpfs (`JobSecretEnv`): one
 `NAME=value` line each, verbatim, so a value with a NUL, CR or LF, that is not UTF-8, or whose line is
 over 64 KiB is refused rather than mangled.
 
