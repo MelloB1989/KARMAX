@@ -29,6 +29,9 @@ while [ $# -gt 0 ]; do
 done
 shift
 [ "$1" = "--" ] && shift
+if [ -n "$FLEET_TEST_CLOSED_CWD" ]; then
+  d=$(mktemp -d -p "$FLEET_TEST_CLOSED_CWD") && cd "$d" && chmod 0 "$d" || exit 1
+fi
 exec sh -c "$*"
 `
 
@@ -609,6 +612,89 @@ func TestCheckUsersOverLink(t *testing.T) {
 	s.CodeUser = "no-such-user-here"
 	if err := s.CheckUsers(context.Background()); err == nil {
 		t.Fatal("a missing user passed")
+	}
+}
+
+// recording is a Remote that keeps every script it runs.
+type recording struct {
+	Remote
+	scripts *[]string
+}
+
+func (r recording) Run(ctx context.Context, script string) ([]byte, error) {
+	*r.scripts = append(*r.scripts, script)
+	return r.Remote.Run(ctx, script)
+}
+
+// startsInRoot reports whether a script fleetd runs on the host, under sudo or
+// sh -c, first changes to /.
+func startsInRoot(script string) bool {
+	script = regexp.MustCompile(`^sudo -n -u \S+ -- `).ReplaceAllString(script, "")
+	script = strings.TrimPrefix(strings.TrimPrefix(script, "sh -c "), "'")
+	return strings.HasPrefix(script, "cd /")
+}
+
+// Every script fleetd runs on the host starts from /: the ssh user's home
+// (cwd on arrival) may be closed to code_user and agent_user.
+func TestScriptsStartInRoot(t *testing.T) {
+	s, canon, _ := fixture(t)
+	var scripts []string
+	s.Remote = recording{s.Remote, &scripts}
+	ctx := context.Background()
+	if _, err := s.Out(ctx, "proj"); err != nil {
+		t.Fatal(err)
+	}
+	commit(t, canon, "b")
+	if _, err := s.Out(ctx, "proj"); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.CheckUsers(ctx)
+	s.CodeUser = "fleet-git"
+	scripts = append(scripts, s.receivePack(), s.uploadPack(), s.checkoutPack(ctx, "box", boxSpec{image: "img"}),
+		as(s.CodeUser, "true"), as("", "true"))
+	if len(scripts) < 8 {
+		t.Fatalf("only %d scripts ran", len(scripts))
+	}
+	for _, sc := range scripts {
+		if !startsInRoot(sc) {
+			t.Errorf("script does not start with cd /: %.120q", sc)
+		}
+	}
+}
+
+// A sync works when fleetd's scripts arrive in a cwd they cannot read, as
+// sudo to code_user from the ssh user's 0700 home leaves them.
+func TestSyncFromAClosedCwd(t *testing.T) {
+	s, canon, _ := fixture(t)
+	t.Setenv("FLEET_TEST_CLOSED_CWD", t.TempDir())
+	ctx := context.Background()
+	if _, err := s.Out(ctx, "proj"); err != nil {
+		t.Fatal(err)
+	}
+	b := commit(t, canon, "b")
+	res, err := s.Out(ctx, "proj")
+	if err != nil || res.Mirror != b {
+		t.Fatalf("second sync: %v %+v", err, res)
+	}
+}
+
+// A guard that cannot check the mirror refuses it out loud, never with an empty error.
+func TestGuardFailsLoudly(t *testing.T) {
+	s, _, _ := fixture(t)
+	ctx := context.Background()
+	if _, err := s.Out(ctx, "proj"); err != nil {
+		t.Fatal(err)
+	}
+	closed := t.TempDir()
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o755) })
+	// The guard as it ran before cd /: in a cwd find cannot return to.
+	cmd := exec.Command("sh", "-c", `cd "$1" && chmod 0 . && exec sh -c "$2" sh "$3"`, "sh", closed, "set -e\n"+s.guard()+"echo ok", s.MirrorPath("proj"))
+	out, err := cmd.CombinedOutput()
+	if err == nil && strings.TrimSpace(string(out)) == "ok" {
+		return // this find needs no cwd: nothing to refuse
+	}
+	if err == nil || !strings.Contains(string(out), "fleet: mirror refused") {
+		t.Fatalf("guard from a closed cwd: %v: %q", err, out)
 	}
 }
 

@@ -198,6 +198,7 @@ func TestStateTellsAMissingContainerFromAnUnreachableHost(t *testing.T) {
 	}{
 		{"docker --context pc2 inspect: exit status 1: Error: No such object: agent-01", false},
 		{"docker inspect: exit status 1: Error response from daemon: No such container: agent-01", false},
+		{"docker --context pc2 inspect: exit status 1: error: no such object: agent-01", false},
 		{"docker --context pc2 inspect: exit status 1: error during connect: ssh: connect to host 192.0.2.26 port 22: Network is unreachable", true},
 		{"docker inspect: exit status 1: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?", true},
 	} {

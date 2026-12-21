@@ -189,9 +189,20 @@ func (s Spec) Run(ctx context.Context, script string) ([]byte, error) {
 	cmd := target.HardenCtx(exec.CommandContext(ctx, argv[0], argv[1:]...))
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		return out.Bytes(), fmt.Errorf("ssh %s: %w: %s", s.Host, err, clip(errb.String()))
+		return out.Bytes(), fmt.Errorf("ssh %s: %w: %s", s.Host, err, runWhy(errb.String(), out.String()))
 	}
 	return out.Bytes(), nil
+}
+
+// runWhy is a failed run's stderr, capped; its stdout when stderr is empty, so a failure always says something.
+func runWhy(stderr, stdout string) string {
+	if s := clip(stderr); s != "" {
+		return s
+	}
+	if s := clip(stdout); s != "" {
+		return "no stderr; stdout: " + s
+	}
+	return "no output from the host"
 }
 
 // ShellJoin quotes argv for sh.
