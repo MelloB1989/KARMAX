@@ -16,8 +16,8 @@ import (
 // the tables runs once (secrets_migrations has its name after that): it
 // copies an older ledger's grants over, leaving secret_grants as it was,
 // and seeds the release log and the readers from fleet.secret.read events,
-// so no reader before it is alerted as new. With no such events but
-// secrets already kept, first-read alerts wait 24 h instead.
+// so no reader before it is alerted as new; with no such events, only each
+// secret's last reader is known, and any other's next read is alerted.
 const secretsSchema = `
 CREATE TABLE IF NOT EXISTS secrets (
   name TEXT PRIMARY KEY, sealed BLOB NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL,
@@ -54,12 +54,10 @@ INSERT OR IGNORE INTO secret_readers(secret, agent, first_at, alerted)
   WHERE COALESCE(read_agent, '')<>'' AND read_at IS NOT NULL AND EXISTS (SELECT 1 FROM secrets_todo);
 INSERT OR REPLACE INTO secret_alert_state(key, value)
   SELECT 'cursor', COALESCE(MAX(id), 0) FROM secret_releases WHERE EXISTS (SELECT 1 FROM secrets_todo);
-INSERT OR REPLACE INTO secret_alert_state(key, value)
-  SELECT 'first_read_grace', CAST(strftime('%s','now') AS INTEGER) + 86400 WHERE EXISTS (SELECT 1 FROM secrets_todo)
-    AND NOT EXISTS (SELECT 1 FROM secret_releases) AND EXISTS (SELECT 1 FROM secrets);
 INSERT OR IGNORE INTO secrets_migrations(name, at)
   SELECT 'secrets-v2', CAST(strftime('%s','now') AS INTEGER) WHERE EXISTS (SELECT 1 FROM secrets_todo);
 DROP TABLE secrets_todo;
+DELETE FROM secret_alert_state WHERE key='first_read_grace';
 COMMIT;
 `
 
@@ -127,17 +125,29 @@ func (db *DB) SealedSecrets() (map[string][]byte, error) {
 	return out, rows.Err()
 }
 
-// RemoveSecret drops a secret and its grants. false: there was none.
+// RemoveSecret drops a secret, its grants and its readers, so a secret put
+// again under the name has its first reads alerted afresh. Its releases stay
+// in the log. false: there was none.
 func (db *DB) RemoveSecret(name string) (bool, error) {
-	if _, err := db.sql.Exec(`DELETE FROM secret_grants_v2 WHERE secret=?`, name); err != nil {
+	tx, err := db.sql.Begin()
+	if err != nil {
 		return false, err
 	}
-	res, err := db.sql.Exec(`DELETE FROM secrets WHERE name=?`, name)
+	defer tx.Rollback()
+	for _, q := range []string{`DELETE FROM secret_grants_v2 WHERE secret=?`, `DELETE FROM secret_readers WHERE secret=?`} {
+		if _, err := tx.Exec(q, name); err != nil {
+			return false, err
+		}
+	}
+	res, err := tx.Exec(`DELETE FROM secrets WHERE name=?`, name)
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n > 0, err
+	if err != nil {
+		return false, err
+	}
+	return n > 0, tx.Commit()
 }
 
 // AddGrant records a grant, replacing one to the same task, agent or
@@ -237,6 +247,21 @@ func (db *DB) Secrets(now time.Time) ([]SecretInfo, error) {
 		}
 	}
 	return out, rows.Err()
+}
+
+// TaskProject is the project a task is filed under (tasks.project, which the
+// projects core sets), for project grants; false when it has none, or the
+// ledger has no such column yet.
+func (db *DB) TaskProject(task string) (string, bool) {
+	var has int
+	if err := db.sql.QueryRow(`SELECT count(*) FROM pragma_table_info('tasks') WHERE name='project'`).Scan(&has); err != nil || has == 0 {
+		return "", false
+	}
+	var p sql.NullString
+	if err := db.sql.QueryRow(`SELECT project FROM tasks WHERE id=?`, task).Scan(&p); err != nil || p.String == "" {
+		return "", false
+	}
+	return p.String, true
 }
 
 // endTaskGrants drops the grants to tasks that have closed.

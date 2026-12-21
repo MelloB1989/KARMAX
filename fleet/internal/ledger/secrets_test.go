@@ -103,25 +103,67 @@ func TestOpenSeedsTheReleaseLogFromTheReadEvents(t *testing.T) {
 	if c, _ := db.SecretAlertState("cursor"); c != rs[1].ID {
 		t.Fatalf("cursor = %d: the seeded log is not walked for alerts", c)
 	}
-	if g, _ := db.SecretAlertState("first_read_grace"); g != 0 {
-		t.Fatalf("grace = %d with a read log", g)
-	}
 }
 
-// With secrets but no read log, first-read alerts wait a day; a new ledger
-// has nothing to wait for.
-func TestOpenWithNoReadLogHoldsFirstReadAlertsADay(t *testing.T) {
-	db, err := Open(oldLedger(t, `INSERT INTO secrets VALUES('openai', x'00', 1, 1, NULL, NULL, NULL)`))
+// With secrets but no read log, nothing waits: the last reader is known,
+// and any other agent's first read is new from the start.
+func TestOpenWithNoReadLogKnowsTheLastReaderOnly(t *testing.T) {
+	db, err := Open(oldLedger(t, `INSERT INTO secrets VALUES('openai', x'00', 1, 1, 5, 'agent-03', 'T1')`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, _ := db.SecretAlertState("first_read_grace")
-	if d := time.Until(time.Unix(g, 0)); d < 23*time.Hour || d > 25*time.Hour {
-		t.Fatalf("grace ends in %s", d)
+	if g, _ := db.SecretAlertState("first_read_grace"); g != 0 {
+		t.Fatalf("grace = %d", g)
 	}
-	db.Close()
-	if g, _ := open(t).SecretAlertState("first_read_grace"); g != 0 {
-		t.Fatalf("a new ledger's grace = %d", g)
+	first, err := db.AddReleases([]Release{
+		{At: t0, Secret: "openai", Agent: "agent-03", Via: "exec"},
+		{At: t0, Secret: "openai", Agent: "agent-05", Via: "exec"},
+	})
+	if err != nil || !slices.Equal(first, []bool{false, true}) {
+		t.Fatalf("first = %v, %v", first, err)
+	}
+	if nr, _ := db.NewReaders(); len(nr) != 1 || nr[0].Agent != "agent-05" {
+		t.Fatalf("new readers = %+v", nr)
+	}
+}
+
+// Removing a secret forgets its readers, so the same name put again has
+// its first reads alerted; its releases stay in the log.
+func TestRemoveSecretForgetsItsReaders(t *testing.T) {
+	db := open(t)
+	for _, n := range []string{"openai", "npm"} {
+		if err := db.PutSecret(n, []byte{0}, t0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.AddReleases([]Release{{At: t0, Secret: n, Agent: "agent-03", Via: "exec"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nr, _ := db.NewReaders()
+	if err := db.ReadersAlerted(nr); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := db.RemoveSecret("openai"); !ok || err != nil {
+		t.Fatalf("remove = %v, %v", ok, err)
+	}
+	if err := db.PutSecret("openai", []byte{1}, t0); err != nil {
+		t.Fatal(err)
+	}
+	first, err := db.AddReleases([]Release{
+		{At: t0, Secret: "openai", Agent: "agent-03", Via: "exec"},
+		{At: t0, Secret: "npm", Agent: "agent-03", Via: "exec"},
+	})
+	if err != nil || !slices.Equal(first, []bool{true, false}) {
+		t.Fatalf("first = %v, %v", first, err)
+	}
+	if rs, _ := db.Releases("openai", time.Time{}); len(rs) != 2 {
+		t.Fatalf("releases = %+v", rs)
+	}
+	if ok, _ := db.RemoveSecret("openai"); !ok {
+		t.Fatal("remove again")
+	}
+	if ok, err := db.RemoveSecret("openai"); ok || err != nil {
+		t.Fatalf("remove twice = %v, %v", ok, err)
 	}
 }
 
@@ -219,5 +261,30 @@ func TestConcurrentReadsHaveOneFirst(t *testing.T) {
 	wg.Wait()
 	if n := firsts.Load(); n != 1 {
 		t.Fatalf("%d firsts", n)
+	}
+}
+
+// A task's project is the projects core's tasks.project; a ledger without
+// that column has none.
+func TestTaskProjectIsTheTasksProjectColumn(t *testing.T) {
+	db := open(t)
+	if err := db.OpenTask("T1", "agent-03", "operator", t0); err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := db.TaskProject("T1"); ok {
+		t.Fatalf("project with no column = %q", p)
+	}
+	_, _ = db.sql.Exec(`ALTER TABLE tasks ADD COLUMN project TEXT`) // the projects core's, if not there already
+	if p, ok := db.TaskProject("T1"); ok {
+		t.Fatalf("project unset = %q", p)
+	}
+	if _, err := db.sql.Exec(`UPDATE tasks SET project='karmax' WHERE id='T1'`); err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := db.TaskProject("T1"); !ok || p != "karmax" {
+		t.Fatalf("project = %q, %v", p, ok)
+	}
+	if p, ok := db.TaskProject("T9"); ok {
+		t.Fatalf("an unknown task's project = %q", p)
 	}
 }

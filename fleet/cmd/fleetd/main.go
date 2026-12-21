@@ -130,6 +130,7 @@ func run(cfgPath string, once bool) error {
 	}
 	f.Log = log.Printf
 	f.SetSecretsPolicy(cfg.Secrets)
+	f.SetTaskProject(db.TaskProject) // project grants: the task's project, as the projects core files it
 	f.Version, f.Started = server.Version, time.Now() // the watch snapshot's fleetd
 	if karmax.APIToken != "" {
 		f.Karmax = karmax // the gateway: agents call KARMAX's tools, never holding its token
