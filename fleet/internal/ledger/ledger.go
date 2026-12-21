@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite"
 
@@ -458,8 +459,8 @@ func (db *DB) EventsWhere(q EventQuery) ([]Event, error) {
 		var ors []string
 		for _, k := range q.Kinds {
 			if strings.HasSuffix(k, ".") {
-				ors = append(ors, `kind LIKE ? ESCAPE '\'`)
-				args = append(args, likeEscape(k)+"%")
+				ors = append(ors, "substr(kind, 1, ?) = ?") // case-sensitive, unlike LIKE
+				args = append(args, utf8.RuneCountInString(k), k)
 			} else {
 				ors = append(ors, "kind = ?")
 				args = append(args, k)

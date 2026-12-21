@@ -68,12 +68,17 @@ type Config struct {
 	Hosts        map[string]Host  `yaml:"hosts"`
 	Orchestrator Orchestrator     `yaml:"orchestrator"`
 	Agents       map[string]Agent `yaml:"agents"`
-	Karmax       Karmax           `yaml:"karmax"`
-	Build        Build            `yaml:"build"`
-	GitHub       GitHub           `yaml:"github"`
-	Git          Git              `yaml:"git"`
-	Thresholds   Thresholds       `yaml:"thresholds"`
-	Files        Files            `yaml:"files"`
+
+	// Warnings is what Parse let through but fleetd should say: a fleet with no runners yet.
+	Warnings   []string   `yaml:"-"`
+	Karmax     Karmax     `yaml:"karmax"`
+	Build      Build      `yaml:"build"`
+	GitHub     GitHub     `yaml:"github"`
+	Git        Git        `yaml:"git"`
+	Thresholds Thresholds `yaml:"thresholds"`
+	Files      Files      `yaml:"files"`
+	// Secrets is how agents get secrets and when you are told of a read.
+	Secrets SecretsPolicy `yaml:"secrets"`
 	// Console is the fleet console on one host; nil means none.
 	Console *Console `yaml:"console"`
 	// Tailnet opens the API to people on the Tailscale network; nil means
@@ -515,7 +520,11 @@ func Parse(b []byte) (*Config, error) {
 		}
 	}
 	c.defaults()
+	c.Secrets.Defaults()
 	if err := c.validate(); err != nil {
+		return nil, fmt.Errorf("fleet.yaml: %w", err)
+	}
+	if err := c.Secrets.Validate(); err != nil {
 		return nil, fmt.Errorf("fleet.yaml: %w", err)
 	}
 	return &c, nil
@@ -678,15 +687,19 @@ func (c *Config) defaults() {
 }
 
 func (c *Config) validate() error {
+	// A native orchestrator needs no host: its fleetd may start before its runners are declared.
 	if len(c.Hosts) == 0 {
-		return fmt.Errorf("no hosts")
+		if !c.Orchestrator.Native {
+			return fmt.Errorf("no hosts: the orchestrator's container runs on one (or set orchestrator.native)")
+		}
+		c.Warnings = append(c.Warnings, "no hosts: only the native orchestrator runs until one is declared")
 	}
 	for name, h := range c.Hosts {
 		if len(h.Exec) == 0 {
 			return fmt.Errorf("host %q: exec is empty (want e.g. [docker] or [docker, --context, %s])", name, name)
 		}
 	}
-	if _, ok := c.Hosts[c.Orchestrator.Host]; !ok {
+	if _, ok := c.Hosts[c.Orchestrator.Host]; !ok && len(c.Hosts) > 0 {
 		return fmt.Errorf("orchestrator: unknown host %q", c.Orchestrator.Host)
 	}
 	if !c.Orchestrator.Native {
@@ -695,7 +708,7 @@ func (c *Config) validate() error {
 		}
 	}
 	if len(c.Agents) == 0 {
-		return fmt.Errorf("no agents")
+		c.Warnings = append(c.Warnings, "no agents: fleetd runs, with nobody to hand work to")
 	}
 	if c.Cleanup.Every < time.Hour {
 		return fmt.Errorf("cleanup: every %s: want at least 1h", c.Cleanup.Every)
