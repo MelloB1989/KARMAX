@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -255,7 +256,11 @@ tailnet:
 		t.Fatal(err)
 	}
 	tn := c.Tailnet
-	if tn.GuestOpen != 2 || tn.Socket != "/var/run/tailscale/tailscaled.sock" || tn.Dist != "/home/op/.karmax/fleet/dist" {
+	sock := "/var/run/tailscale/tailscaled.sock"
+	if runtime.GOOS == "darwin" { // the open-source tailscaled's: the Tailscale app has no socket
+		sock = "/var/run/tailscaled.socket"
+	}
+	if tn.GuestOpen != 2 || tn.Socket != sock || tn.Dist != "/home/op/.karmax/fleet/dist" {
 		t.Errorf("defaults: %+v", tn)
 	}
 }
