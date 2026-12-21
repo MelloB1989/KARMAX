@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -81,7 +82,7 @@ func (db *DB) AddMerge(m Merge) (int64, error) {
 	res, err := db.sql.Exec(`INSERT INTO merges(project, item, task, repo, branch, base, state, review, ci, risky, requested_by, at, updated, head, checked)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.Project, nullStr(m.Item), m.Task, m.Repo, m.Branch, m.Base, m.State, m.Review, m.CI,
-		nullStr(strings.Join(m.Risky, "\n")), nullStr(m.RequestedBy), m.At.Unix(), m.At.Unix(), nullStr(m.Head), nullStr(m.Checked))
+		riskyValue(m.Risky), nullStr(m.RequestedBy), m.At.Unix(), m.At.Unix(), nullStr(m.Head), nullStr(m.Checked))
 	if err != nil {
 		return 0, err
 	}
@@ -122,7 +123,7 @@ func (db *DB) updateMerge(id int64, was string, u MergeUpdate, now time.Time) (b
 	}
 	if u.Risky != nil {
 		sets = append(sets, "risky=?")
-		args = append(args, nullStr(strings.Join(*u.Risky, "\n")))
+		args = append(args, riskyValue(*u.Risky))
 	}
 	if u.Approval != nil {
 		sets = append(sets, "approval=?")
@@ -153,6 +154,29 @@ const mergeCols = `id, project, COALESCE(item,''), task, repo, branch, base, sta
 	COALESCE(review_note,''), ci, COALESCE(ci_job,''), COALESCE(risky,''), COALESCE(approval,0), COALESCE(requested_by,''),
 	at, updated, merged, COALESCE(merge_commit,''), COALESCE(error,''), COALESCE(head,''), COALESCE(checked,''), COALESCE(nonce,'')`
 
+// riskyValue is a merge's risky paths as stored: a JSON array (a path may hold a newline), NULL for none.
+func riskyValue(paths []string) any {
+	if len(paths) == 0 {
+		return nil
+	}
+	b, _ := json.Marshal(paths)
+	return string(b)
+}
+
+// parseRisky reads riskyValue's array, or an older fleetd's newline-joined paths: a value not starting with '['.
+func parseRisky(v string) []string {
+	if v == "" {
+		return nil
+	}
+	if strings.HasPrefix(v, "[") {
+		var out []string
+		if json.Unmarshal([]byte(v), &out) == nil {
+			return out
+		}
+	}
+	return strings.Split(v, "\n")
+}
+
 func scanMerge(row interface{ Scan(...any) error }) (Merge, error) {
 	var m Merge
 	var risky string
@@ -161,9 +185,7 @@ func scanMerge(row interface{ Scan(...any) error }) (Merge, error) {
 	err := row.Scan(&m.ID, &m.Project, &m.Item, &m.Task, &m.Repo, &m.Branch, &m.Base, &m.State, &m.Review, &m.ReviewTask,
 		&m.ReviewNote, &m.CI, &m.CIJob, &risky, &m.Approval, &m.RequestedBy, &at, &up, &merged, &m.MergeCommit, &m.Error,
 		&m.Head, &m.Checked, &m.Nonce)
-	if risky != "" {
-		m.Risky = strings.Split(risky, "\n")
-	}
+	m.Risky = parseRisky(risky)
 	m.At, m.Updated, m.Merged = time.Unix(at, 0).UTC(), time.Unix(up, 0).UTC(), fromUnix(merged)
 	return m, err
 }

@@ -3,6 +3,7 @@ package ledger
 import (
 	"database/sql"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -131,5 +132,57 @@ func TestADecisionNeverMovesAnExpiredRequest(t *testing.T) {
 	}
 	if ok, err := db.DecideApproval(id, Approved, "operator", "", t0.Add(time.Second)); err != nil || !ok {
 		t.Fatalf("a live request: %v %v", ok, err)
+	}
+}
+
+// Risky paths are kept as a JSON array, so a path may hold a newline; an older fleetd's newline-joined rows still read.
+func TestRiskyPathsAreAJSONArrayAndTheOldFormStillReads(t *testing.T) {
+	db := open(t)
+	for _, c := range []struct {
+		name   string
+		risky  []string
+		stored string // the column as written
+	}{
+		{"none", nil, ""},
+		{"one", []string{"migrations/001.sql"}, `["migrations/001.sql"]`},
+		{"a newline in a path", []string{"a\nb.sql", "[x].sql"}, `["a\nb.sql","[x].sql"]`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			id, err := db.AddMerge(Merge{Project: "shop", Task: "t1", Repo: "shop", Branch: "b", Base: "main", Risky: c.risky, At: t0})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var raw sql.NullString
+			if err := db.sql.QueryRow(`SELECT risky FROM merges WHERE id=?`, id).Scan(&raw); err != nil || raw.String != c.stored {
+				t.Fatalf("stored %q, %v; want %q", raw.String, err, c.stored)
+			}
+			if m, err := db.GetMerge(id); err != nil || !slices.Equal(m.Risky, c.risky) {
+				t.Fatalf("read %q, %v; want %q", m.Risky, err, c.risky)
+			}
+			if err := db.UpdateMerge(id, MergeUpdate{Risky: &c.risky}, t0); err != nil {
+				t.Fatal(err)
+			}
+			if m, _ := db.GetMerge(id); !slices.Equal(m.Risky, c.risky) {
+				t.Fatalf("updated: %q, want %q", m.Risky, c.risky)
+			}
+		})
+	}
+	for _, c := range []struct {
+		legacy string
+		want   []string
+	}{
+		{"migrations/001.sql\ninfra/main.tf", []string{"migrations/001.sql", "infra/main.tf"}},
+		{"[x].sql\ny.sql", []string{"[x].sql", "y.sql"}}, // starts with '[' but is no JSON
+	} {
+		id, err := db.AddMerge(Merge{Project: "shop", Task: "t1", Repo: "shop", Branch: "b", Base: "main", At: t0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.sql.Exec(`UPDATE merges SET risky=? WHERE id=?`, c.legacy, id); err != nil {
+			t.Fatal(err)
+		}
+		if m, err := db.GetMerge(id); err != nil || !slices.Equal(m.Risky, c.want) {
+			t.Fatalf("legacy %q read as %q, %v", c.legacy, m.Risky, err)
+		}
 	}
 }
