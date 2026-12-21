@@ -567,7 +567,7 @@ func (f *Fleet) dispatch(ctx context.Context, p ledger.Project, t *ledger.PlanTa
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchTimeout)
 	defer cancel()
 	rep, err := f.Run(dctx, RunRequest{Brief: f.planBrief(dctx, p, &was, firstNonEmpty(handoff, was.Handoff)), Repo: firstNonEmpty(t.Repo, p.Repo), From: leadOf(p),
-		Task: id, AdminWork: true, Project: p.ID, Skills: was.Skills}, now)
+		Task: id, AdminWork: true, Project: p.ID, Milestone: was.Milestone, Item: was.ID, Skills: was.Skills}, now)
 	if err != nil {
 		// A brief that went out and did not get through closed its task as undelivered; planTaskClosed keeps it named
 		// until undelivered knows whether it landed. Anything else never reached an agent: back as it was.
@@ -838,6 +838,9 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 	}
 	if err == nil {
 		err = f.db.SetTaskRepo(id, repo)
+	}
+	if err == nil {
+		err = f.db.SetTaskPlan(id, p.ID, t.Milestone, t.ID)
 	}
 	f.runMu.Unlock()
 	if err != nil {
