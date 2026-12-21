@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -35,16 +34,6 @@ func jobViewer(r *http.Request) (string, error) {
 		return "", forbidden{fmt.Errorf("an agent proves who it is with its FLEET_AGENT_KEY (%s) to use jobs", identity.Header)}
 	}
 	return name, nil
-}
-
-// noLogTail is a job without its log's tail, for an agent that may not read its log.
-func noLogTail(j *fleetapi.Job) *fleetapi.Job {
-	if i := strings.Index(j.Error, "\n--- log tail ---"); i >= 0 {
-		j.Error = j.Error[:i]
-	} else if strings.HasPrefix(j.Error, "--- log tail ---") {
-		j.Error = ""
-	}
-	return j
 }
 
 // ArtifactPutOps keeps a file an agent uploads by hand (scheduler wiring).
