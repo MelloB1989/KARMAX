@@ -59,10 +59,12 @@ used() {
 unsafe() {
 	find "$1" -xdev -name .git -prune -print 2>/dev/null | while IFS= read -r g; do
 		d=${g%/.git}
-		if ! s=$(git -C "$d" --no-optional-locks status --porcelain 2>/dev/null) || ! t=$(snap "$d"); then
+		if ! s=$(git -C "$d" --no-optional-locks status --porcelain 2>/dev/null); then
 			echo "git cannot read $d"; break
 		fi
-		if [ -n "$s" ] || [ "$t" != "$(base "$d")" ]; then echo "uncommitted changes in $d"; break; fi
+		if [ -n "$s" ]; then echo "uncommitted changes in $d"; break; fi
+		if ! t=$(snap "$d"); then echo "git cannot read $d"; break; fi
+		if [ "$t" != "$(base "$d")" ]; then echo "uncommitted changes in $d"; break; fi
 		own=1
 		gd=$(git -C "$d" rev-parse --path-format=absolute --git-dir 2>/dev/null)
 		common=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)

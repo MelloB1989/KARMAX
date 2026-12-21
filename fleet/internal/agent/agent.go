@@ -895,8 +895,10 @@ busy() {
 nested() {
 	find "$d" -xdev -mindepth 2 -name .git -prune -print 2>/dev/null | while IFS= read -r g; do
 		n=${g%/.git}
-		if ! s=$(git -C "$n" --no-optional-locks status --porcelain 2>/dev/null) || ! t=$(snap "$n"); then echo "git cannot read $n"; break; fi
-		if [ -n "$s" ] || [ "$t" != "$(base "$n")" ]; then echo "uncommitted changes in $n"; break; fi
+		if ! s=$(git -C "$n" --no-optional-locks status --porcelain 2>/dev/null); then echo "git cannot read $n"; break; fi
+		if [ -n "$s" ]; then echo "uncommitted changes in $n"; break; fi
+		if ! t=$(snap "$n"); then echo "git cannot read $n"; break; fi
+		if [ "$t" != "$(base "$n")" ]; then echo "uncommitted changes in $n"; break; fi
 		refs="--branches --tags"
 		if git -C "$n" rev-parse -q --verify HEAD >/dev/null 2>&1; then refs="HEAD $refs"; fi
 		if ! c=$(git -C "$n" rev-list --count $refs --not --remotes 2>/dev/null); then echo "git cannot count the commits in $n"; break; fi
