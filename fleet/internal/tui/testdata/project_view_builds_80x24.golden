@@ -1,0 +1,24 @@
+╭─ KARMAX ▸ fleetctl ▸ project shop ─────────────── admin · operator ── 21:04 ─╮
+│  1 Overview 2 Board 3 Threads 4 Compute 5 Approvals 6 Burndown 7 Builds    ● │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ shop · shop@main · plan 4f1c2a9                               updated 0s ago │
+│   id     agent    kind  host    state                                        │
+│ ▌ j-0192 agent-05 check build-1 running                                      │
+│   j-0193 agent-01 test  build-2 running                                      │
+│   j-0194 agent-06 build         queued                                       │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│  3 of 5 rows                                                 updated 0s ago  │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ ↑↓ select · / filter · ⏎ open · ? help · q quit      made by MelloB · v0.3.0 │
+╰──────────────────────────────────────────────────────────────────────────────╯

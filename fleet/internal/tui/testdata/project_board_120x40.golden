@@ -1,0 +1,40 @@
+╭─ KARMAX ▸ fleetctl ▸ project shop ───────────────────────────── admin · operator ── 20 workers · 3 working ── 21:04 ─╮
+│  1 Overview   2 Board   3 Threads   4 Compute   5 Approvals   6 Burndown   7 Builds                           ● live │
+├──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ shop · shop@main · plan 4f1c2a9                                                           updated 0s ago     ◂ 1/8 ▸ │
+│ ○ planned 2        ◌ ready 1          ● working 1        ⊘ blocked 1        ‖ parked 1         ◐ review 1            │
+│ ────────────────── ────────────────── ────────────────── ────────────────── ────────────────── ──────────────────    │
+│ ▌m3-admin          │m2-search         │m2-cart           │m2-checkout       │m2-email          │m2-pricing           │
+│ ▌Admin dashboard   │Product search    │Cart service      │Checkout flow     │Order emails      │Pricing rules en…    │
+│ ▌⇢ m2-checkout     │unassigned        │agent-01          │⇢ m2-cart         │⇢ m2-pricing      │agent-07             │
+│                                                                                                                      │
+│ │m3-reports                                                                                                          │
+│ │Sales reports                                                                                                       │
+│ │⇢ m3-admin                                                                                                          │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+├──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ ←→ column · ↑↓ card · ⏎ open the task · ? help · q quit                                      made by MelloB · v0.3.0 │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯

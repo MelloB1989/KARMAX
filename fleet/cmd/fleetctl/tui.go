@@ -27,20 +27,26 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/tui"
 )
 
-// tuiCmd is `fleetctl tui [--demo [--guest]] [--no-anim]`: the full-screen
-// TUI on fleetd, or on a made-up fleet with --demo.
+// tuiCmd is `fleetctl tui [--demo [--guest]] [--no-anim] [--project [id]]`:
+// the full-screen TUI on fleetd, or on a made-up fleet with --demo;
+// --project opens the project view.
 func tuiCmd(args []string) error {
 	var demo, guest, noAnim bool
+	var project projectFlag
 	_, pos, err := flags("tui", args, func(fs *flag.FlagSet) {
 		fs.BoolVar(&demo, "demo", false, "")
 		fs.BoolVar(&guest, "guest", false, "")
 		fs.BoolVar(&noAnim, "no-anim", false, "")
+		fs.Var(&project, "project", "")
 	})
 	if err != nil {
 		return err
 	}
+	if project.set && project.id == "" && len(pos) == 1 {
+		project.id, pos = pos[0], nil
+	}
 	if len(pos) > 0 {
-		return errors.New("usage: fleetctl tui [--demo [--guest]] [--no-anim]")
+		return errors.New("usage: fleetctl tui [--demo [--guest]] [--no-anim] [--project [id]]")
 	}
 	if guest && !demo {
 		return errors.New("--guest shows the demo as a guest sees it: add --demo")
@@ -75,7 +81,26 @@ func tuiCmd(args []string) error {
 			opts.DeskState, opts.FilesState = "", ""
 		}
 	}
+	if project.set {
+		return tui.RunProject(ctx, opts, project.id)
+	}
 	return tui.Run(ctx, opts)
+}
+
+// projectFlag is --project, alone (pick one) or with a project's id.
+type projectFlag struct {
+	set bool
+	id  string
+}
+
+func (p *projectFlag) String() string   { return p.id }
+func (p *projectFlag) IsBoolFlag() bool { return true }
+func (p *projectFlag) Set(v string) error {
+	p.set = true
+	if v != "true" {
+		p.id = v
+	}
+	return nil
 }
 
 // onFleetdsMachine: fleetd runs where fleetctl does (its address is this
