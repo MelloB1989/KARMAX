@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.com/karmax/fleet/views.schema.json",
+  "title": "Fleet TUI view",
+  "description": "A custom tab for the fleet TUI: where its rows come from and how to lay them out.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["source"],
+  "properties": {
+    "title": {"type": "string", "description": "The tab's title; the file's name when empty."},
+    "order": {"type": "integer", "description": "Tabs sort by order, then by file name.", "default": 0},
+    "refresh": {"$ref": "#/$defs/duration", "description": "How often to re-fetch: at least 2s, at most 24h.", "default": "30s"},
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Exactly one of fleet, command and file.",
+      "oneOf": [
+        {"required": ["fleet"], "not": {"anyOf": [{"required": ["command"]}, {"required": ["file"]}]}},
+        {"required": ["command"], "not": {"anyOf": [{"required": ["fleet"]}, {"required": ["file"]}]}},
+        {"required": ["file"], "not": {"anyOf": [{"required": ["fleet"]}, {"required": ["command"]}]}}
+      ],
+      "properties": {
+        "fleet": {"enum": ["tasks", "threads", "jobs", "approvals", "milestones", "agents", "events"]},
+        "command": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "string"},
+          "description": "argv, run by fleetd on the orchestrator host. Templates: {{project.<name>}}, {{vars.<name>}}."
+        },
+        "file": {"type": "string", "pattern": "^(?!/)(?!(?:.*/)?\\.\\.(?:/|$))", "description": "A path inside the project dir: not absolute, no .. segment."},
+        "format": {
+          "enum": ["json", "jsonl", "table", "text", "markdown"],
+          "description": "json: a list, or an object with a list in items. table: a header row, then rows, split on tabs or spaces. Default: json for fleet, by extension for file, text for command."
+        },
+        "timeout": {"$ref": "#/$defs/duration", "description": "1s to 5m.", "default": "10s"}
+      }
+    },
+    "where": {
+      "type": "string",
+      "maxLength": 4096,
+      "description": "A row filter: fields, \"strings\", numbers, true/false/null, [lists], == != < <= > >=, in, contains, matches \"regex\", !, &&, || and parentheses."
+    },
+    "group_by": {"$ref": "#/$defs/field"},
+    "sort": {
+      "type": "array",
+      "items": {"type": "string", "pattern": "^[-+]?[A-Za-z_][A-Za-z0-9_\\-]*(\\.[A-Za-z_][A-Za-z0-9_\\-]*)*$"},
+      "description": "Fields to sort by, a leading - for descending."
+    },
+    "columns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["field"],
+        "properties": {
+          "field": {"$ref": "#/$defs/field"},
+          "title": {"type": "string"},
+          "width": {"type": "integer", "minimum": 0, "maximum": 500, "description": "0 sizes it to its content."},
+          "format": {"enum": ["text", "age", "bytes", "bar", "spark", "badge", "count", "time"], "default": "text"},
+          "align": {"enum": ["left", "right"], "description": "Default: right for age, bytes and count."}
+        }
+      },
+      "description": "The fields shown, in order. Default: every field the source returns."
+    },
+    "layout": {
+      "enum": ["table", "board", "list", "kv", "markdown", "log", "spark", "split"],
+      "description": "Default: markdown for markdown, log for text, else table."
+    },
+    "board": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "by": {"$ref": "#/$defs/field", "default": "state"},
+        "order": {"type": "array", "items": {"type": "string"}, "description": "Lanes shown first, even when empty."}
+      }
+    },
+    "on_enter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["open"],
+      "properties": {
+        "open": {"enum": ["task", "diff", "thread", "file", "url"]},
+        "field": {"$ref": "#/$defs/field", "description": "The row field naming what to open. Default: the open kind's name."}
+      }
+    },
+    "vars": {
+      "type": "object",
+      "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_\\-]*$"},
+      "additionalProperties": {"type": "string", "description": "May use {{project.<name>}}."}
+    }
+  },
+  "$defs": {
+    "duration": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$"},
+    "field": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_\\-]*(\\.[A-Za-z_][A-Za-z0-9_\\-]*)*$"}
+  }
+}

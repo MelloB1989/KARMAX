@@ -31,9 +31,9 @@ func eachRef(s string, f func(ref string) (string, error)) (string, error) {
 	}
 }
 
-// checkTemplate checks that s refers only to project.* and, when vars is not
-// nil, to vars it declares.
-func checkTemplate(s string, vars map[string]string) error {
+// checkTemplate checks that s refers only to project.* and to declared vars;
+// a var's own value (inVar) may refer only to project.*.
+func checkTemplate(s string, vars map[string]string, inVar bool) error {
 	_, err := eachRef(s, func(ref string) (string, error) {
 		ns, name, ok := strings.Cut(ref, ".")
 		if !ok || !identName.MatchString(name) {
@@ -43,7 +43,7 @@ func checkTemplate(s string, vars map[string]string) error {
 		case "project":
 			return "", nil
 		case "vars":
-			if vars == nil {
+			if inVar {
 				return "", fmt.Errorf("{{%s}}: vars may refer only to project values", ref)
 			}
 			if _, ok := vars[name]; !ok {

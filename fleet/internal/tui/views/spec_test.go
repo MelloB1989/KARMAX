@@ -1,8 +1,11 @@
 package views
 
 import (
+	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -193,4 +196,44 @@ func TestLoad(t *testing.T) {
 	if specs, errs := Load(filepath.Join(dir, "missing")); specs != nil || errs != nil {
 		t.Errorf("missing dir: %v %v", specs, errs)
 	}
+}
+
+func TestSchemaMatches(t *testing.T) {
+	b, err := os.ReadFile("schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type obj struct {
+		Properties map[string]struct {
+			Enum       []string `json:"enum"`
+			Properties map[string]struct {
+				Enum []string `json:"enum"`
+			} `json:"properties"`
+			Items struct {
+				Properties map[string]struct {
+					Enum []string `json:"enum"`
+				} `json:"properties"`
+			} `json:"items"`
+		} `json:"properties"`
+	}
+	var s obj
+	if err := json.Unmarshal(b, &s); err != nil {
+		t.Fatal(err)
+	}
+	same := func(what string, got []string, want []string) {
+		t.Helper()
+		if !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want))) {
+			t.Errorf("schema %s = %v, want %v", what, got, want)
+		}
+	}
+	same("keys", slices.Collect(maps.Keys(s.Properties)), keys[""])
+	same("source keys", slices.Collect(maps.Keys(s.Properties["source"].Properties)), keys["source"])
+	same("column keys", slices.Collect(maps.Keys(s.Properties["columns"].Items.Properties)), keys["columns[]"])
+	same("board keys", slices.Collect(maps.Keys(s.Properties["board"].Properties)), keys["board"])
+	same("on_enter keys", slices.Collect(maps.Keys(s.Properties["on_enter"].Properties)), keys["on_enter"])
+	same("layouts", s.Properties["layout"].Enum, Layouts)
+	same("fleet kinds", s.Properties["source"].Properties["fleet"].Enum, FleetKinds)
+	same("formats", s.Properties["source"].Properties["format"].Enum, Formats)
+	same("cell formats", s.Properties["columns"].Items.Properties["format"].Enum, CellFmts)
+	same("opens", s.Properties["on_enter"].Properties["open"].Enum, Opens)
 }

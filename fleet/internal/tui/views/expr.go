@@ -14,6 +14,10 @@ import (
 // The where language: field names, string/number/bool/null literals, lists,
 // ==, !=, <, <=, >, >=, in, contains, matches "re", !, && and ||, with
 // parentheses. It reads a row and calls nothing.
+//
+// Null: a missing field, an explicit null and "" are one empty value. They
+// equal each other, so x == null and x == "" both mean x is empty, and they
+// sort before everything else.
 
 // Limits on an expression.
 const (
@@ -189,13 +193,8 @@ func Text(v any) string {
 }
 
 func equal(a, b any) bool {
-	if a == nil || b == nil {
-		// a missing field equals null and ""
-		s, ok := a.(string)
-		if a == nil {
-			s, ok = b.(string)
-		}
-		return a == b || ok && s == ""
+	if empty(a) || empty(b) {
+		return empty(a) && empty(b)
 	}
 	if x, ok := a.(bool); ok {
 		y, ok := b.(bool)
@@ -212,15 +211,21 @@ func equal(a, b any) bool {
 	return Text(a) == Text(b)
 }
 
+// empty is whether v is null, missing or "".
+func empty(v any) bool {
+	s, ok := v.(string)
+	return v == nil || ok && s == ""
+}
+
 // Compare orders two values: numerically when both are numbers, else as
-// text. nil sorts first.
+// text. Empty values sort first.
 func Compare(a, b any) int {
-	switch {
-	case a == nil && b == nil:
+	switch ea, eb := empty(a), empty(b); {
+	case ea && eb:
 		return 0
-	case a == nil:
+	case ea:
 		return -1
-	case b == nil:
+	case eb:
 		return 1
 	}
 	if x, ok := number(a); ok {

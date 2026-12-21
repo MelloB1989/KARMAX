@@ -407,19 +407,19 @@ func build(r *rawSpec) (*Spec, error) {
 		}
 	}
 	for k, v := range s.Vars {
-		if err := checkTemplate(v, nil); err != nil {
+		if err := checkTemplate(v, nil, true); err != nil {
 			return nil, fmt.Errorf("vars.%s: %v", k, err)
 		}
 	}
 	for i, a := range s.Source.Command {
-		if err := checkTemplate(a, s.Vars); err != nil {
+		if err := checkTemplate(a, s.Vars, false); err != nil {
 			return nil, fmt.Errorf("source.command[%d]: %v", i, err)
 		}
 	}
-	if err := checkTemplate(s.Source.File, s.Vars); err != nil {
+	if err := checkTemplate(s.Source.File, s.Vars, false); err != nil {
 		return nil, fmt.Errorf("source.file: %v", err)
 	}
-	if err := checkTemplate(s.Title, s.Vars); err != nil {
+	if err := checkTemplate(s.Title, s.Vars, false); err != nil {
 		return nil, fmt.Errorf("title: %v", err)
 	}
 	return s, nil
