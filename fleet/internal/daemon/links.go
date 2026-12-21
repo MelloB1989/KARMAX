@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	syncTimeout      = 2 * time.Minute  // one repo with one host, in the background
+	syncTimeout      = 2 * time.Minute  // one repo with one host; a sandbox in it ends 10s before
 	backTimeout      = 20 * time.Second // before a report or done goes on
 	bootstrapTimeout = 2 * time.Hour    // a repo's first push to a host
 	syncTries        = 3
@@ -261,7 +261,7 @@ func (f *Fleet) syncOut(ctx context.Context, worker, repo string) (string, error
 		return "", &MirrorNotReady{Host: s.Host, Repo: repo, Cause: err}
 	}
 	return fmt.Sprintf("origin/%s here is %s, canonical is %s; fetch, and say so if behind (fleetd could not sync it: %s).",
-		base, shortSHA(mt), shortSHA(ct), clip(err.Error(), 200)), nil
+		base, shortSHA(mt), shortSHA(ct), oneLine(clip(err.Error(), 200))), nil
 }
 
 var errLinkDown = errors.New("its link is down")
@@ -340,7 +340,7 @@ func (f *Fleet) syncBack(ctx context.Context, worker, task string) []string {
 		res, err := s.Back(ctx, r)
 		f.synced(s.Host, r, "back", res, err)
 		if err != nil {
-			notes = append(notes, fmt.Sprintf("could not take %s's branches of %s into canonical: %s", s.Host, r, clip(err.Error(), 200)))
+			notes = append(notes, fmt.Sprintf("could not take %s's branches of %s into canonical: %s", s.Host, r, oneLine(clip(err.Error(), 200))))
 			continue
 		}
 		notes = append(notes, res.Notes...)
@@ -366,7 +366,15 @@ func withSyncNotes(text string, notes []string) string {
 	if len(notes) == 0 {
 		return text
 	}
+	for i, n := range notes {
+		notes[i] = oneLine(n)
+	}
 	return text + "\n\n[fleetd] " + strings.Join(notes, "\n[fleetd] ")
+}
+
+// oneLine keeps a note to its own line: nothing in it starts another.
+func oneLine(s string) string {
+	return strings.Join(strings.FieldsFunc(s, func(r rune) bool { return r == '\n' || r == '\r' }), " ")
 }
 
 // staleTip says when a task's branch in its host's checkout is not canonical's,
@@ -477,8 +485,12 @@ func (f *Fleet) synced(host, repo, way string, res mirror.Result, err error) {
 	for _, sk := range res.Skipped {
 		f.Log("sync %s %s %s: left %s alone: %s", way, host, repo, sk.Ref, sk.Why)
 	}
-	for _, n := range res.Notes {
+	for _, n := range append(res.Notes, res.Warnings...) {
 		f.Log("sync %s %s %s: %s", way, host, repo, n)
+	}
+	var be *mirror.BoxError
+	if errors.As(err, &be) {
+		f.Log("sync %s %s %s: the git sandbox printed: %q", way, host, repo, clip(be.Detail, 2000))
 	}
 	f.links.mu.Lock()
 	defer f.links.mu.Unlock()

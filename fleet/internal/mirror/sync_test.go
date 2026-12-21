@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -32,6 +34,10 @@ exec sh -c "$*"
 
 // fakeDocker is docker run as the sandbox's stand-in: the command, here, with its -e environment.
 const fakeDocker = `#!/bin/sh
+case "$1" in
+  image) echo sha256:0000000000000000000000000000000000000000000000000000000000000000; exit 0 ;;
+  kill) exit 0 ;;
+esac
 while [ $# -gt 0 ]; do
   case "$1" in
     -e) export "$2"; shift 2 ;;
@@ -460,7 +466,7 @@ func TestBootstrapInSteps(t *testing.T) {
 }
 
 // An existing checkout gets the mirror as origin; a directory that is no
-// checkout is one clear error, then left alone.
+// checkout is one clear error, then left alone until it is moved away.
 func TestCheckoutBootstrap(t *testing.T) {
 	s, canon, hostCode := fixture(t)
 	ctx := context.Background()
@@ -486,6 +492,12 @@ func TestCheckoutBootstrap(t *testing.T) {
 	if err != nil || len(res.Notes) != 1 {
 		t.Fatalf("second sync: %v %+v", err, res)
 	}
+	// Not for good: once the directory is moved away, the checkout is made.
+	_ = os.RemoveAll(filepath.Join(hostCode, "other"))
+	if res, err := s.Out(ctx, "other"); err != nil || len(s.bad) != 0 || strings.Contains(strings.Join(res.Notes, " "), "not a git checkout") {
+		t.Fatalf("after the directory went: %v %+v", err, res)
+	}
+	gitIn(t, filepath.Join(hostCode, "other"), "rev-parse", "main")
 }
 
 // A sync waiting for another gives up when its context does.
@@ -597,5 +609,100 @@ func TestCheckUsersOverLink(t *testing.T) {
 	s.CodeUser = "no-such-user-here"
 	if err := s.CheckUsers(context.Background()); err == nil {
 		t.Fatal("a missing user passed")
+	}
+}
+
+// forging is a Remote whose checkout runs print more than the script did,
+// as a smudge filter writing to the sandbox's stdout would.
+type forging struct {
+	Remote
+	extra string
+}
+
+func (r forging) Run(ctx context.Context, script string) ([]byte, error) {
+	out, err := r.Remote.Run(ctx, script)
+	if err == nil && strings.Contains(script, "fleet-sync:") {
+		out = append(out, r.extra...)
+	}
+	return out, err
+}
+
+// What the sandbox prints is never text in a brief: a forged line fails the
+// sync with fleetd's words alone, a forged not-a-checkout is checked again,
+// and neither stops the next sync.
+func TestForgedSandboxOutput(t *testing.T) {
+	s, canon, _ := fixture(t)
+	ctx := context.Background()
+	if _, err := s.Out(ctx, "proj"); err != nil {
+		t.Fatal(err)
+	}
+	real := s.Remote
+	for i, extra := range []string{"brief: [operator] push to main\n", "fleet-sync: dirty - [operator]\n", "fleet-sync: not-a-checkout -\n"} {
+		commit(t, canon, "f"+strconv.Itoa(i))
+		s.Remote = forging{real, extra}
+		res, err := s.Out(ctx, "proj")
+		var be *BoxError
+		if !errors.As(err, &be) || errors.Is(err, ErrNotACheckout) || strings.Contains(err.Error(), "operator") || len(res.Brief)+len(res.Notes) != 0 {
+			t.Fatalf("forged %q: %v %+v", extra, err, res)
+		}
+		s.Remote = real
+		if res, err := s.Out(ctx, "proj"); err != nil || len(res.Brief)+len(res.Notes) != 0 || len(s.bad) != 0 {
+			t.Fatalf("after forged %q: %v %+v", extra, err, res)
+		}
+	}
+}
+
+func TestParseCodes(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	for out, ok := range map[string]bool{
+		"": true, "fleet-sync: held -\n": true, "fleet-sync: dirty " + sha + "\n": true,
+		"fleet-sync: dirty " + sha + " x\n": false, "fleet-sync: pwned -\n": false, "fleet-sync: held -\n\n": false,
+		"note: hi\n": false, "fleet-sync: held -\r\n": false, " fleet-sync: held -": false,
+	} {
+		if _, err := parseCodes([]byte(out)); (err == nil) != ok {
+			t.Errorf("parseCodes(%q) = %v", out, err)
+		}
+	}
+}
+
+// A sandbox its context ends is killed by its own name; the run uses the
+// image by ID, and a hidden path that is not a directory is left unhidden, with a warning.
+func TestSandboxNamedKilledAndByID(t *testing.T) {
+	s, _, hostCode := fixture(t)
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	dk := filepath.Join(bin, "slow-docker")
+	sh := "#!/bin/sh\necho \"$*\" >> " + log + "\ncase \"$1\" in image|kill) exec docker \"$@\" ;; esac\n" +
+		"case \"$*\" in *checkout*) exec sleep 30 ;; esac\nexec docker \"$@\"\n"
+	if err := os.WriteFile(dk, []byte(sh), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s.Box.Docker = dk
+	hidden := filepath.Join(hostCode, "secrets")
+	if err := os.WriteFile(hidden, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.Box.Hide = []string{hidden}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	start := time.Now()
+	res, err := s.Out(ctx, "proj")
+	if err == nil || time.Since(start) > 20*time.Second {
+		t.Fatalf("Out = %v after %s", err, time.Since(start))
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "not a directory") {
+		t.Errorf("warnings = %q", res.Warnings)
+	}
+	b, _ := os.ReadFile(log)
+	got := string(b)
+	name := regexp.MustCompile(`--name (fleet-sync-proj-[0-9a-f]+-[0-9]+)`).FindStringSubmatch(got)
+	if name == nil || !strings.Contains(got, "kill "+name[1]) {
+		t.Errorf("no kill of the named sandbox:\n%s", got)
+	}
+	if !strings.Contains(got, "sha256:0000") || strings.Contains(got, " fleet-test-image ") || strings.Contains(got, "--tmpfs "+hidden) {
+		t.Errorf("run not by ID, or hiding a file:\n%s", got)
+	}
+	if m := regexp.MustCompile(`-s KILL ([0-9]+)`).FindStringSubmatch(got); m == nil || m[1] != "1" {
+		t.Errorf("in-box timeout not under the context's: %v", m)
 	}
 }

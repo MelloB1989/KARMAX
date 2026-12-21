@@ -53,7 +53,7 @@ func TestCheckoutPackIgnoresGlobalConfig(t *testing.T) {
 	}
 	_ = os.Remove(marker)
 	gitIn(t, canon, "update-ref", "-d", "refs/fleettest/x")
-	fetch(s.checkoutPack())
+	fetch(s.checkoutPack(context.Background(), "fleet-sync-test", boxSpec{image: s.Box.Image}))
 	if b, err := os.ReadFile(marker); err == nil {
 		t.Fatalf("global config ran in checkoutPack: %s", b)
 	}

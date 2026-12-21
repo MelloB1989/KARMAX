@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -76,8 +77,8 @@ func (s *Syncer) uploadPack() string {
 
 // checkoutPack is upload-pack in the host's checkout, in the sandbox: its
 // config is the agents', so it runs only where they could run it themselves.
-func (s *Syncer) checkoutPack() string {
-	return "sh -c " + q(s.boxed(untrusted+` upload-pack "$1"`)) + " sh"
+func (s *Syncer) checkoutPack(ctx context.Context, name string, b boxSpec) string {
+	return "sh -c " + q(s.boxed(ctx, name, b, untrusted+` upload-pack "$1"`)) + " sh"
 }
 
 // CheckUsers asks the host for the uids of the ssh user, code_user and
@@ -145,8 +146,8 @@ type Syncer struct {
 
 	once  sync.Once
 	sem   chan struct{}
-	ready map[string]bool  // repos whose mirror exists and is configured
-	bad   map[string]error // checkouts reported once as not a checkout
+	ready map[string]bool // repos whose mirror exists and is configured
+	bad   map[string]bool // checkouts already reported as not a checkout
 }
 
 // Result is what one sync did.
@@ -160,6 +161,8 @@ type Result struct {
 	Notes       []string
 	// Brief is what the briefed agent should know about its checkout's base.
 	Brief []string
+	// Warnings are for fleetd's log alone.
+	Warnings []string
 }
 
 // MirrorPath is a repo's bare mirror on the host.
@@ -204,7 +207,7 @@ func (s *Syncer) Out(ctx context.Context, repo string) (Result, error) {
 		s.ready[repo] = true
 	}
 	dir := filepath.Join(s.Code, repo)
-	canon, mirror, err := s.refs(ctx, repo, false)
+	canon, mirror, _, err := s.refs(ctx, repo, false)
 	if err != nil {
 		return Result{}, err
 	}
@@ -248,7 +251,7 @@ func (s *Syncer) Out(ctx context.Context, repo string) (Result, error) {
 		}
 		res.BaseSkipped = res.Mirror != res.Canon
 	}
-	res.Notes, res.Brief, err = s.checkout(ctx, repo, res.Base)
+	err = s.checkout(ctx, repo, &res)
 	return res, err
 }
 
@@ -327,42 +330,106 @@ func (s *Syncer) base(ctx context.Context, dir string) string {
 // checkout points the mirror's HEAD at base, then in the sandbox makes the
 // host's checkout (or points an existing one's origin at the mirror), fetches
 // the mirror's branches and fast-forwards its base: checked out, or not.
-func (s *Syncer) checkout(ctx context.Context, repo, base string) (notes, brief []string, err error) {
-	if err := s.bad[repo]; err != nil {
-		return []string{err.Error()}, nil, nil
+// The sandbox prints codes alone; every word in res is fleetd's.
+func (s *Syncer) checkout(ctx context.Context, repo string, res *Result) error {
+	b, warn, err := s.prepBox(ctx)
+	res.Warnings = append(res.Warnings, warn...)
+	if err != nil {
+		return err
 	}
-	if err := s.boxArgs(); err != nil {
-		return nil, nil, err
-	}
+	base := res.Base
 	m, w := s.MirrorPath(repo), filepath.Join(s.RemoteCode, repo)
 	if base != "" {
 		if _, err := s.Remote.Run(ctx, as(s.CodeUser, s.guard()+git+` --git-dir="$m" symbolic-ref HEAD "$2"`)+" "+q(m)+" "+q(heads+base)); err != nil {
-			return nil, nil, fmt.Errorf("mirror %s on %s: HEAD: %w", repo, s.Host, err)
+			return fmt.Errorf("mirror %s on %s: HEAD: %w", repo, s.Host, err)
 		}
 	}
+	what := fmt.Sprintf("checkout %s on %s", repo, s.Host)
 	// The checkout's pushes land in itself: fleetd takes the agents' branches from there.
-	script := "set -e; m=" + q(m) + "; w=" + q(w) + "; b=" + q(base) + "\n" + checkoutScript
-	out, err := s.Remote.Run(ctx, s.boxed("sh -c "+q(script)))
+	vars := "set -e; m=" + q(m) + "; w=" + q(w) + "; b=" + q(base) + "\n"
+	name := boxName(repo)
+	out, err := s.runBox(ctx, what, name, s.boxed(ctx, name, b, "sh -c "+q(vars+checkoutScript)))
 	if err != nil {
-		return nil, nil, fmt.Errorf("checkout %s on %s: %w", repo, s.Host, err)
+		return err
 	}
-	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		switch {
-		case l == "not-a-checkout":
-			err := fmt.Errorf("checkout %s on %s: %s is %w and not empty (or a symlink): move it away, and fleetd makes a checkout of the mirror there", repo, s.Host, w, ErrNotACheckout)
-			if s.bad == nil {
-				s.bad = map[string]error{}
-			}
-			s.bad[repo] = err
-			return nil, nil, err
-		case strings.HasPrefix(l, "note: "):
-			notes = append(notes, strings.TrimPrefix(l, "note: "))
-		case strings.HasPrefix(l, "brief: "):
-			brief = append(brief, strings.TrimPrefix(l, "brief: "))
+	codes, err := parseCodes(out)
+	if err != nil {
+		return &BoxError{What: what, Detail: err.Error()}
+	}
+	if len(codes) > 0 && codes[0].code == "not-a-checkout" {
+		// A forged line could say so: fleetd asks again, with no git in the box.
+		name := boxName(repo)
+		out, err := s.runBox(ctx, what, name, s.boxed(ctx, name, b, "sh -c "+q(vars+probeScript+"echo 'fleet-sync: checkout -'\n")))
+		if err != nil {
+			return err
+		}
+		if pc, err := parseCodes(out); err != nil || len(pc) != 1 || pc[0].code != "not-a-checkout" {
+			return &BoxError{What: what, Detail: fmt.Sprintf("the sandbox said not-a-checkout and the probe did not: %q", clipText(string(out), 200))}
+		}
+		if s.bad[repo] {
+			res.Notes = append(res.Notes, fmt.Sprintf("%s on %s is still %v: left alone", w, s.Host, ErrNotACheckout))
+			return nil
+		}
+		if s.bad == nil {
+			s.bad = map[string]bool{}
+		}
+		s.bad[repo] = true
+		return fmt.Errorf("%s: %s is %w and not empty (or a symlink): move it away, and fleetd makes a checkout of the mirror there", what, w, ErrNotACheckout)
+	}
+	delete(s.bad, repo)
+	for _, c := range codes {
+		at := ""
+		if c.sha != "" {
+			at = " (at " + short(c.sha) + ")"
+		}
+		switch c.code {
+		case "repointed":
+			res.Notes = append(res.Notes, "origin of "+w+" pointed elsewhere; it is the mirror now")
+		case "no-checkout":
+			res.Brief = append(res.Brief, fmt.Sprintf("%s could not check out %s: run git checkout -B %s --track origin/%s", w, base, base, base))
+		case "dirty":
+			res.Brief = append(res.Brief, fmt.Sprintf("%s is checked out dirty in %s%s: not fast-forwarded; run git merge --ff-only origin/%s when it is clean", base, w, at, base))
+		case "ahead":
+			res.Brief = append(res.Brief, fmt.Sprintf("%s in %s%s has commits origin lacks: not fast-forwarded", base, w, at))
+		case "held":
+			res.Notes = append(res.Notes, fmt.Sprintf("%s in %s is checked out elsewhere or ahead: not fast-forwarded", base, w))
+		default:
+			return &BoxError{What: what, Detail: "the sandbox printed " + c.code + " out of place"}
 		}
 	}
-	return notes, brief, nil
+	return nil
 }
+
+// boxCode is one line the sandbox prints: fleet-sync: <code> <sha or ->.
+type boxCode struct{ code, sha string }
+
+var (
+	codeLine  = regexp.MustCompile(`^fleet-sync: ([a-z-]+) (-|[0-9a-f]{40}|[0-9a-f]{64})$`)
+	codeNames = map[string]bool{"not-a-checkout": true, "checkout": true, "repointed": true, "no-checkout": true, "dirty": true, "ahead": true, "held": true}
+)
+
+// parseCodes reads the sandbox's output strictly: one line that is not a
+// known code fails it whole, and nothing of it is trusted.
+func parseCodes(out []byte) ([]boxCode, error) {
+	if len(out) == 0 {
+		return nil, nil
+	}
+	var codes []boxCode
+	for i, l := range strings.Split(strings.TrimSuffix(string(out), "\n"), "\n") {
+		m := codeLine.FindStringSubmatch(l)
+		if m == nil || !codeNames[m[1]] {
+			return nil, fmt.Errorf("the sandbox printed line %d, no code: %q", i+1, clipText(l, 200))
+		}
+		c := boxCode{code: m[1]}
+		if m[2] != "-" {
+			c.sha = m[2]
+		}
+		codes = append(codes, c)
+	}
+	return codes, nil
+}
+
+func clipText(s string, n int) string { return s[:min(len(s), n)] }
 
 // untrusted is every git fleetd has run in a checkout the agents own, in the
 // sandbox, whose config is theirs: no command it names runs, and no transport but a local path.
@@ -383,37 +450,41 @@ var denyProtocols = func() string {
 // or repoints the checkout $w of the mirror $m, fetches the mirror's branches
 // into its refs/remotes/origin, and brings base $b up to them: checked out
 // and clean by a fast-forward merge, else by fetch (which refuses a branch
-// checked out anywhere). Whatever its config names runs only in the sandbox.
-var checkoutScript = `export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_PAGER=cat GIT_ALLOW_PROTOCOL=file
+// checked out anywhere). Whatever its config names runs only in the sandbox,
+// and it prints codes alone, which fleetd reads strictly (parseCodes).
+var checkoutScript = probeScript + `export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_PAGER=cat GIT_ALLOW_PROTOCOL=file
 g() { ` + untrusted + ` "$@"; }
-cd /
-if [ -L "$w" ]; then echo not-a-checkout; exit 0
-elif [ -e "$w/.git" ]; then :
-elif [ -d "$w" ] && [ -n "$(ls -A "$w")" ]; then echo not-a-checkout; exit 0
+if [ -e "$w/.git" ]; then :
 else
   umask 002; g init -q --template= "$w"; [ -z "$b" ] || g -C "$w" symbolic-ref HEAD "refs/heads/$b"
 fi
 cd "$w"
 if [ "$(g config remote.origin.url || true)" != "$m" ]; then
   g remote set-url origin "$m" 2>/dev/null || g remote add origin "$m"
-  echo "note: origin of $w pointed elsewhere; it is the mirror now"
+  echo "fleet-sync: repointed -"
 fi
 [ "$(g config remote.origin.pushurl || true)" = "$w" ] || g config remote.origin.pushurl "$w"
 [ -n "$b" ] || exit 0
 g fetch -q --no-tags --no-write-fetch-head --no-recurse-submodules --upload-pack=git-upload-pack "$m" '+refs/heads/*:refs/remotes/origin/*'
 if [ "$(g symbolic-ref -q --short HEAD || true)" = "$b" ]; then
   if ! g rev-parse -q --verify HEAD >/dev/null; then
-    g checkout -q -B "$b" --track "origin/$b" >/dev/null 2>&1 || echo "brief: $w could not check out $b: run git checkout -B $b --track origin/$b"
+    g checkout -q -B "$b" --track "origin/$b" >/dev/null 2>&1 || echo "fleet-sync: no-checkout -"
   elif [ "$(g rev-parse HEAD)" = "$(g rev-parse "refs/remotes/origin/$b")" ]; then :
   elif [ -n "$(g status --porcelain --ignore-submodules=all)" ]; then
-    echo "brief: $b is checked out dirty in $w: not fast-forwarded; run git merge --ff-only origin/$b when it is clean"
+    echo "fleet-sync: dirty $(g rev-parse HEAD)"
   else
-    g merge -q --ff-only "refs/remotes/origin/$b" >/dev/null 2>&1 || echo "brief: $b in $w has commits origin lacks: not fast-forwarded"
+    g merge -q --ff-only "refs/remotes/origin/$b" >/dev/null 2>&1 || echo "fleet-sync: ahead $(g rev-parse HEAD)"
   fi
 elif g rev-parse -q --verify "refs/heads/$b" >/dev/null; then
   g fetch -q --no-tags --no-write-fetch-head --no-recurse-submodules --upload-pack=git-upload-pack "$m" "refs/heads/$b:refs/heads/$b" 2>/dev/null ||
-    echo "note: $b in $w is checked out elsewhere or ahead: not fast-forwarded"
+    echo "fleet-sync: held -"
 fi
+`
+
+// probeScript runs no git: it says not-a-checkout when $w is a symlink or a
+// directory with files and no .git in it.
+var probeScript = `cd /
+if [ -L "$w" ] || { [ ! -e "$w/.git" ] && [ -d "$w" ] && [ -n "$(ls -A "$w")" ]; }; then echo "fleet-sync: not-a-checkout -"; exit 0; fi
 `
 
 // Back takes this host's agents' branches and its tasks' snapshots from the
@@ -424,9 +495,9 @@ func (s *Syncer) Back(ctx context.Context, repo string) (Result, error) {
 		return Result{}, err
 	}
 	defer s.unlock()
-	canon, mirror, err := s.refs(ctx, repo, true)
+	canon, mirror, warn, err := s.refs(ctx, repo, true)
 	if err != nil {
-		return Result{}, err
+		return Result{Warnings: warn}, err
 	}
 	dir := filepath.Join(s.Code, repo)
 	out, err := s.git(ctx, dir, "worktree", "list", "--porcelain")
@@ -465,7 +536,7 @@ func (s *Syncer) Back(ctx context.Context, repo string) (Result, error) {
 		}
 		done = append(done, u)
 	}
-	return Result{Updated: done, Skipped: skips, Notes: notes}, nil
+	return Result{Updated: done, Skipped: skips, Notes: notes, Warnings: warn}, nil
 }
 
 // rescue keeps u.Old under refs/fleet/rescue/<task>/<n>, n the first free.
@@ -551,26 +622,26 @@ func (s *Syncer) Tip(ctx context.Context, repo, branch string) string {
 
 // refs are canonical's refs and, freshly fetched into their stage, the
 // mirror's or (checkout) the agents' branches and snapshots in the host's checkout.
-func (s *Syncer) refs(ctx context.Context, repo string, checkout bool) (canon, theirs map[string]string, err error) {
+func (s *Syncer) refs(ctx context.Context, repo string, checkout bool) (canon, theirs map[string]string, warn []string, err error) {
 	if err := s.Remote.Master(); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	dir := filepath.Join(s.Code, repo)
 	st := s.stage()
 	if checkout {
 		st = s.from()
-		if err := s.fetchCheckout(ctx, dir, repo); err != nil {
-			return nil, nil, err
+		if warn, err = s.fetchCheckout(ctx, dir, repo); err != nil {
+			return nil, nil, warn, err
 		}
 	} else if _, err = s.git(ctx, dir, "-c", "transfer.fsckObjects=true", "fetch", "-q", "--no-tags", "--prune", "--no-write-fetch-head", "--no-recurse-submodules",
 		"--upload-pack="+s.uploadPack(), s.Remote.URL(s.MirrorPath(repo)),
 		"+refs/heads/*:"+st+"heads/*", "+refs/tags/*:"+st+"tags/*", "+refs/fleet/snap/*:"+st+"fleet/snap/*",
 		"+refs/fleet/rescue/*:"+st+"fleet/rescue/*", "+refs/fleet/bootstrap/*:"+st+"fleet/bootstrap/*"); err != nil {
-		return nil, nil, err
+		return nil, nil, warn, err
 	}
 	out, err := s.git(ctx, dir, "for-each-ref", "--format=%(objectname) %(refname)")
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, warn, err
 	}
 	canon, theirs = map[string]string{}, map[string]string{}
 	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
@@ -586,19 +657,23 @@ func (s *Syncer) refs(ctx context.Context, repo string, checkout bool) (canon, t
 			canon[r] = sha
 		}
 	}
-	return canon, theirs, nil
+	return canon, theirs, warn, nil
 }
 
 // fetchCheckout lists the refs in the host's checkout and fetches into its
 // stage only those Takeable passes, each by name; the stage loses the rest.
-func (s *Syncer) fetchCheckout(ctx context.Context, dir, repo string) error {
-	if err := s.boxArgs(); err != nil {
-		return err
-	}
-	url, st := s.Remote.URL(filepath.Join(s.RemoteCode, repo)), s.from()
-	out, err := s.git(ctx, dir, "ls-remote", "--upload-pack="+s.checkoutPack(), url, "refs/heads/fleet/*", "refs/fleet/snap/*")
+func (s *Syncer) fetchCheckout(ctx context.Context, dir, repo string) ([]string, error) {
+	b, warn, err := s.prepBox(ctx)
 	if err != nil {
-		return err
+		return warn, err
+	}
+	what := fmt.Sprintf("branches of %s on %s", repo, s.Host)
+	url, st := s.Remote.URL(filepath.Join(s.RemoteCode, repo)), s.from()
+	name := boxName(repo)
+	out, err := s.git(ctx, dir, "ls-remote", "--upload-pack="+s.checkoutPack(ctx, name, b), url, "refs/heads/fleet/*", "refs/fleet/snap/*")
+	if err != nil {
+		s.boxDone(ctx, name)
+		return warn, &BoxError{What: what, Detail: err.Error(), Err: err}
 	}
 	take := map[string]bool{}
 	var specs strings.Builder
@@ -609,14 +684,16 @@ func (s *Syncer) fetchCheckout(ctx context.Context, dir, repo string) error {
 		}
 	}
 	if len(take) > 0 {
+		name := boxName(repo)
 		if _, err := s.gitIn(ctx, dir, specs.String(), "-c", "transfer.fsckObjects=true", "fetch", "-q", "--no-tags", "--no-write-fetch-head",
-			"--no-recurse-submodules", "--upload-pack="+s.checkoutPack(), "--stdin", url); err != nil {
-			return err
+			"--no-recurse-submodules", "--upload-pack="+s.checkoutPack(ctx, name, b), "--stdin", url); err != nil {
+			s.boxDone(ctx, name)
+			return warn, &BoxError{What: what, Detail: err.Error(), Err: err}
 		}
 	}
 	have, err := s.git(ctx, dir, "for-each-ref", "--format=%(refname)", st)
 	if err != nil {
-		return err
+		return warn, err
 	}
 	var gone strings.Builder
 	for _, r := range strings.Fields(have) {
@@ -627,7 +704,7 @@ func (s *Syncer) fetchCheckout(ctx context.Context, dir, repo string) error {
 	if gone.Len() > 0 {
 		_, err = s.gitIn(ctx, dir, gone.String(), "update-ref", "--stdin")
 	}
-	return err
+	return warn, err
 }
 
 func (s *Syncer) ancestor(ctx context.Context, dir string) Ancestor {
