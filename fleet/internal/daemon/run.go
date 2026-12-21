@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
@@ -319,6 +321,7 @@ type RunReply struct {
 	// placed: the task was already open on Agent — this run is a retry of
 	// one whose answer was lost — and nothing was assigned or sent.
 	placed bool
+	token  uint64 // this run's entry in starting
 }
 
 // Run hands a brief to a free agent: pick (or check the named agent), make
@@ -382,12 +385,15 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 
 // starting is the tasks a Run of this fleetd is giving their skills and
 // brief, from place on: a retry of one meanwhile is not sent it twice.
-var starting sync.Map // skillKey{f, task} → struct{}
+var (
+	starting sync.Map // skillKey{f, task} → the token of the run that holds it
+	startSeq atomic.Uint64
+)
 
 // start gives a placed task its skills, then its brief (unless files come
 // first). A task its skills cannot be given is closed undelivered.
 func (f *Fleet) start(ctx context.Context, in RunRequest, rep RunReply, admin bool, now time.Time) (RunReply, error) {
-	defer starting.Delete(skillKey{f, rep.Task})
+	defer starting.CompareAndDelete(skillKey{f, rep.Task}, rep.token)
 	want, err := f.taskSkills(in.Project, in.From, in.Skills, admin, admin && !f.Sandbox(rep.Agent))
 	if err == nil {
 		err = f.giveSkills(ctx, rep.Agent, rep.Task, want)
@@ -408,11 +414,12 @@ func (f *Fleet) start(ctx context.Context, in RunRequest, rep RunReply, admin bo
 // stopped before its brief was begun is given its skills and brief now; a
 // brief begun is the agent's already, or resend's.
 func (f *Fleet) retried(ctx context.Context, in RunRequest, rep RunReply, admin bool, now time.Time) (RunReply, error) {
-	if _, busy := starting.LoadOrStore(skillKey{f, rep.Task}, struct{}{}); busy {
+	rep.token = startSeq.Add(1)
+	if _, busy := starting.LoadOrStore(skillKey{f, rep.Task}, rep.token); busy {
 		return rep, nil
 	}
 	if id, err := f.db.LastInstruction(rep.Task); err != nil || id > 0 {
-		starting.Delete(skillKey{f, rep.Task})
+		starting.CompareAndDelete(skillKey{f, rep.Task}, rep.token)
 		return rep, err
 	}
 	got, err := f.start(ctx, in, rep, admin, now)
@@ -432,11 +439,15 @@ func (f *Fleet) place(in RunRequest, want []taskSkill, now time.Time) (RunReply,
 		// The same id again is the same run, retried: never a second agent.
 		// A brief cut short on its way is sent again by the tick (resend).
 		// Only from whoever ran it, with its scope: another's id is not theirs.
-		if t, err := f.db.Task(in.Task); err == nil {
+		t, err := f.db.Task(in.Task)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return RunReply{}, err
+		}
+		if err == nil {
 			switch {
 			case t.Assigner != in.From || t.AdminWork != (in.AdminWork && f.adminWork(t.Agent, in.From)) ||
 				len(in.Among) > 0 && !slices.Contains(in.Among, identity.Base(t.Agent)):
-				return RunReply{}, fmt.Errorf("%w: task id %s is taken: run with another", ErrConflict, in.Task)
+				return RunReply{}, fmt.Errorf("%w: task id %s is taken: run with another", ErrForbidden, in.Task)
 			case t.Closed.IsZero():
 				return RunReply{Task: t.ID, Agent: t.Agent, Why: "already assigned to " + t.Agent, placed: true}, nil
 			case t.Outcome != "undelivered": // its brief never got there: run it again
@@ -492,7 +503,8 @@ func (f *Fleet) place(in RunRequest, want []taskSkill, now time.Time) (RunReply,
 	if err := f.db.SetTaskModel(rep.Task, in.Model); err != nil {
 		return RunReply{}, err
 	}
-	starting.Store(skillKey{f, rep.Task}, struct{}{}) // Run's until start is done with it
+	rep.token = startSeq.Add(1)
+	starting.Store(skillKey{f, rep.Task}, rep.token) // Run's until start is done with it
 	return rep, nil
 }
 
