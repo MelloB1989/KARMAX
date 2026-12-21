@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
@@ -334,8 +335,10 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 	if in.From == "" {
 		in.From = "operator"
 	}
-	want, err := f.taskSkills(in.Project, in.From, in.Skills)
-	if err != nil {
+	// Checked before anything is placed; again once the agent is known, as
+	// the operator's published skills never go to a sandbox.
+	admin := in.AdminWork && f.OperatorAssigner(in.From)
+	if _, err := f.taskSkills(in.Project, in.From, in.Skills, admin, admin && (in.Agent == "" || !f.Sandbox(in.Agent))); err != nil {
 		return RunReply{}, err
 	}
 	start := time.Now()
@@ -343,19 +346,14 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 	for {
 		rep, err := f.place(in, now.Add(time.Since(start)))
 		if err == nil && rep.placed {
-			return rep, nil // a retry of a run that landed: its brief is the agent's already
+			return f.retried(ctx, in, rep, admin, now)
 		}
 		if err == nil {
-			if err := f.giveSkills(ctx, rep.Agent, rep.Task, want); err != nil {
-				if cerr := f.Close(rep.Agent, rep.Task, "undelivered", "", "", now); cerr != nil {
-					f.Log("run: close undelivered %s: %v", rep.Task, cerr)
-				}
-				return RunReply{}, err
-			}
-			if in.Attach {
+			rep, err = f.start(ctx, in, rep, admin, now)
+			if err == nil {
 				return rep, nil
 			}
-			return f.deliver(ctx, in, rep, now)
+			in.Task = rep.Task // waited for, it is the same run
 		}
 		if !errors.Is(err, ErrConflict) || !time.Now().Add(f.waitEvery).Before(deadline) {
 			return RunReply{}, err
@@ -366,6 +364,49 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 		case <-time.After(f.waitEvery):
 		}
 	}
+}
+
+// starting is the tasks a Run of this fleetd is giving their skills and
+// brief, from place on: a retry of one meanwhile is not sent it twice.
+var starting sync.Map // skillKey{f, task} → struct{}
+
+// start gives a placed task its skills, then its brief (unless files come
+// first). A task its skills cannot be given is closed undelivered.
+func (f *Fleet) start(ctx context.Context, in RunRequest, rep RunReply, admin bool, now time.Time) (RunReply, error) {
+	defer starting.Delete(skillKey{f, rep.Task})
+	want, err := f.taskSkills(in.Project, in.From, in.Skills, admin, admin && !f.Sandbox(rep.Agent))
+	if err == nil {
+		err = f.giveSkills(ctx, rep.Agent, rep.Task, want)
+	}
+	if err != nil {
+		if cerr := f.Close(rep.Agent, rep.Task, "undelivered", "", "", now); cerr != nil {
+			f.Log("run: close undelivered %s: %v", rep.Task, cerr)
+		}
+		return rep, err
+	}
+	if in.Attach {
+		return rep, nil
+	}
+	return f.deliver(ctx, in, rep, now)
+}
+
+// retried answers a retry of a run whose task is open already. One a fleetd
+// stopped before its brief was begun is given its skills and brief now; a
+// brief begun is the agent's already, or resend's.
+func (f *Fleet) retried(ctx context.Context, in RunRequest, rep RunReply, admin bool, now time.Time) (RunReply, error) {
+	if _, busy := starting.LoadOrStore(skillKey{f, rep.Task}, struct{}{}); busy {
+		return rep, nil
+	}
+	if id, err := f.db.LastInstruction(rep.Task); err != nil || id > 0 {
+		starting.Delete(skillKey{f, rep.Task})
+		return rep, err
+	}
+	got, err := f.start(ctx, in, rep, admin, now)
+	if err != nil {
+		return RunReply{}, err
+	}
+	got.placed = false
+	return got, nil
 }
 
 // place picks and assigns under runMu.
@@ -432,6 +473,7 @@ func (f *Fleet) place(in RunRequest, now time.Time) (RunReply, error) {
 	if err := f.db.SetTaskModel(rep.Task, in.Model); err != nil {
 		return RunReply{}, err
 	}
+	starting.Store(skillKey{f, rep.Task}, struct{}{}) // Run's until start is done with it
 	return rep, nil
 }
 

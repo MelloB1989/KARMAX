@@ -911,6 +911,10 @@ func (f *Fleet) Assign(ctx context.Context, name, task, from, brief string, now 
 	if err := f.db.SetTaskAdminWork(task, f.adminWork(name, from)); err != nil {
 		return err
 	}
+	// It gives no skills, so the previous task's go (giveSkills).
+	if err := f.giveSkills(ctx, name, task, nil); err != nil {
+		return err
+	}
 	if strings.TrimSpace(brief) == "" {
 		return nil
 	}

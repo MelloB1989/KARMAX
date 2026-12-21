@@ -11,7 +11,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MelloB1989/karmax/fleet/internal/config"
+	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/server"
 	"github.com/MelloB1989/karmax/fleet/internal/skills"
 )
 
@@ -157,25 +161,57 @@ func TestSkillsInstallUpdateAndLeaveOthersAlone(t *testing.T) {
 	}
 }
 
-func TestALeadKeepsAProjectsSkillsLibraryOnFleetdsMachine(t *testing.T) {
-	dir := t.TempDir()
-	yml := "home: /home/op\nstate_dir: " + dir + "/state\nhosts:\n  h1: {exec: [docker]}\n" +
-		"orchestrator: {host: h1, native: true}\nagents:\n  agent-01: {host: h1, token_env: T1}\n"
-	if err := os.WriteFile(dir+"/fleet.yaml", []byte(yml), 0o600); err != nil {
+// libFleetd is a real fleetd (daemon behind the API) with projects shop, led
+// by lead-shop, and web, led by lead-web; fleetctl is pointed at it.
+func libFleetd(t *testing.T) (lib string) {
+	t.Helper()
+	cfg, err := config.Parse([]byte("home: /home/op\nhosts: {h1: {exec: [docker]}}\norchestrator: {host: h1, token_env: O}\nagents:\n  agent-01: {host: h1, token_env: T1}\n"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	src := filepath.Join(dir, "src", "go-service")
+	cfg.StateDir = t.TempDir()
+	cfg.Projects.SkillsDir = filepath.Join(cfg.StateDir, "skills")
+	db, err := ledger.Open(filepath.Join(cfg.StateDir, "fleet.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	for _, p := range []ledger.Project{{ID: "shop", Lead: "lead-shop"}, {ID: "web", Lead: "lead-web"}} {
+		p.Repo, p.PlanPath, p.Base = "shop", "plan.yaml", "main"
+		if err := db.PutProject(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := daemon.New(cfg, db, func(string) daemon.Box { return nil }, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(server.Handler(f, server.Tokens{Full: "tok", Relay: "relay"}, nil))
+	t.Cleanup(srv.Close)
+	ctlEnv(t, &serve{})
+	t.Setenv("FLEETD_URL", srv.URL)
+	t.Setenv("FLEET_AGENT_KEY", "")
+	t.Setenv("FLEET_SANDBOX_KEY", "")
+	return filepath.Join(cfg.Projects.SkillsDir, "shop")
+}
+
+// writeLibSkill makes a skill at dir/name whose body is body.
+func writeLibSkill(t *testing.T, dir, name, body string) string {
+	t.Helper()
+	src := filepath.Join(dir, name)
 	if err := os.MkdirAll(src, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(src, "SKILL.md"), []byte("---\nname: go-service\ndescription: Write a Go service\n---\nv1\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(src, "SKILL.md"), []byte("---\nname: "+name+"\ndescription: Write a Go service\n---\n"+body+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s := &serve{out: map[string]string{"/v1/whoami": `{"scope":"full"}`}}
-	ctlEnv(t, s)
-	t.Setenv("FLEET_CONFIG", dir+"/fleet.yaml")
-	lib := filepath.Join(dir, "state", "skills", "shop")
+	return src
+}
 
+func TestALeadKeepsAProjectsSkillsLibraryThroughFleetd(t *testing.T) {
+	lib := libFleetd(t)
+	dir := t.TempDir()
+	src := writeLibSkill(t, dir, "go-service", "v1")
 	if _, err := ctlRun("skills", "lib", "shop", "add", src); err != nil {
 		t.Fatal(err)
 	}
@@ -183,39 +219,65 @@ func TestALeadKeepsAProjectsSkillsLibraryOnFleetdsMachine(t *testing.T) {
 		t.Fatalf("ls: %q, %v", out, err)
 	}
 
-	// Added again, it replaces the copy whole.
-	if err := os.WriteFile(filepath.Join(src, "SKILL.md"), []byte("---\nname: go-service\ndescription: Write a Go service\n---\nv2\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ctlRun("skills", "lib", "shop", "add", src); err != nil {
-		t.Fatal(err)
+	// Added again, it replaces the copy whole; a skill named old as well.
+	writeLibSkill(t, dir, "go-service", "v2")
+	old := writeLibSkill(t, dir, "old", "the old one")
+	for _, p := range []string{src, old} {
+		if _, err := ctlRun("skills", "lib", "shop", "add", p); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if b, _ := os.ReadFile(filepath.Join(lib, "go-service", "SKILL.md")); !strings.Contains(string(b), "v2") {
 		t.Errorf("after the second add: %q", b)
 	}
-	if ents, _ := os.ReadDir(lib); len(ents) != 1 {
-		t.Errorf("library holds %d entries, want 1", len(ents))
+	if b, _ := os.ReadFile(filepath.Join(lib, "old", "SKILL.md")); !strings.Contains(string(b), "the old one") {
+		t.Errorf("old: %q", b)
+	}
+	if ents, _ := os.ReadDir(lib); len(ents) != 2 {
+		t.Errorf("library holds %d entries, want 2", len(ents))
 	}
 
-	if _, err := ctlRun("skills", "lib", "shop", "add", filepath.Join(dir, "src")); err == nil {
-		t.Error("added a directory that is not a skill")
+	for _, args := range [][]string{
+		{"skills", "lib", "shop", "add", dir},                                       // not a skill
+		{"skills", "lib", "shop", "add", writeLibSkill(t, dir, "worktrunk", "x")},   // the image's
+		{"skills", "lib", "shop", "add", writeLibSkill(t, dir, "fleet-agent", "x")}, // the image's
+		{"skills", "lib", "shop", "rm", "../shop"},
+		{"skills", "lib", "../x", "ls"},
+		{"skills", "lib", "nope", "ls"}, // no such project
+	} {
+		if _, err := ctlRun(args...); err == nil {
+			t.Errorf("%q was taken", args)
+		}
 	}
-	if _, err := ctlRun("skills", "lib", "shop", "rm", "../shop"); err == nil {
-		t.Error("rm took a path for a name")
+	if _, err := os.Stat(filepath.Join(lib, "worktrunk")); err == nil {
+		t.Error("an image skill's name went into the library")
 	}
-	if _, err := ctlRun("skills", "lib", "../x", "ls"); err == nil {
-		t.Error("a path was taken for a project")
+
+	// Its lead may; another project's lead may not, and learns nothing of it.
+	t.Setenv("FLEET_SESSION", "lead-shop")
+	if out, err := ctlRun("skills", "lib", "shop", "ls"); err != nil || !strings.Contains(out, "go-service") {
+		t.Errorf("its lead: %q, %v", out, err)
 	}
+	t.Setenv("FLEET_SESSION", "lead-web")
+	if out, err := ctlRun("skills", "lib", "shop", "ls"); err == nil || strings.Contains(out+err.Error(), "go-service") {
+		t.Errorf("web's lead: %q, %v", out, err)
+	}
+	if _, err := ctlRun("skills", "lib", "shop", "rm", "go-service"); err == nil {
+		t.Error("web's lead removed shop's skill")
+	}
+	t.Setenv("FLEET_SESSION", "")
+
+	// Only the full scope reaches a library.
+	t.Setenv("FLEET_TOKEN", "relay")
+	if _, err := ctlRun("skills", "lib", "shop", "ls"); err == nil {
+		t.Error("relay scope listed it")
+	}
+	t.Setenv("FLEET_TOKEN", "tok")
+
 	if _, err := ctlRun("skills", "lib", "shop", "rm", "go-service"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(lib, "go-service")); err == nil {
 		t.Error("rm left the skill there")
-	}
-
-	// Only the full scope keeps a library.
-	s.out["/v1/whoami"] = `{"scope":"relay"}`
-	if _, err := ctlRun("skills", "lib", "shop", "add", src); err == nil || !strings.Contains(err.Error(), "full scope") {
-		t.Errorf("relay scope: %v", err)
 	}
 }
