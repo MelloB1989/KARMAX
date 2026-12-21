@@ -2,12 +2,71 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
+
+const tellUsage = `tell <name|plan-task> "<text>" [--from NAME] [--kind report|question|progress|answer|blocker|handoff|fyi] [--reply-to ID]`
+
+// tellCmd is fleetctl tell: a report or question through /v1/tell, or a thread message between agents through /v1/threads.
+func tellCmd(args []string) error {
+	from, kind := sessionName(), ""
+	var replyTo int64
+	_, pos, err := flags("tell", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&from, "from", from, "")
+		fs.StringVar(&kind, "kind", "", "")
+		fs.Int64Var(&replyTo, "reply-to", 0, "")
+	})
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 2, tellUsage); err != nil {
+		return err
+	}
+	if !ledger.ValidKind(kind) && !ledger.ValidPeerKind(kind) {
+		return fmt.Errorf("kind %q: want report, question, progress, answer, blocker, handoff or fyi", kind)
+	}
+	c, err := newClient()
+	if err != nil {
+		return err
+	}
+	to, text := pos[0], strings.Join(pos[1:], " ")
+	if replyTo != 0 || !ledger.ValidKind(kind) {
+		return sendThread(c, fleetapi.ThreadSend{From: from, To: to, Kind: kind, Text: text, ReplyTo: replyTo})
+	}
+	said, err := tellKind(c, from, to, kind, text, outboxDir(), time.Sleep)
+	var se *statusError
+	if errors.As(err, &se) && os.Getenv("FLEET_AGENT") != "" && strings.Contains(se.msg, "no agent named") {
+		// Not an agent: a plan task of the sender's project, which only threads resolve.
+		return sendThread(c, fleetapi.ThreadSend{From: from, To: to, Kind: kind, Text: text})
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Println(said)
+	return nil
+}
+
+// sendThread posts a message between agents and prints its id, which a reply names with --reply-to.
+func sendThread(c *client, m fleetapi.ThreadSend) error {
+	var out struct {
+		ID int64 `json:"id"`
+	}
+	if err := c.do("POST", fleetapi.PathThreads, m, &out); err != nil {
+		return err
+	}
+	fmt.Printf("ok #%d\n", out.ID)
+	return nil
+}
 
 // tellBackoff is the pauses between tries of a tell fleetd did not answer.
 var tellBackoff = []time.Duration{2 * time.Second, 5 * time.Second}

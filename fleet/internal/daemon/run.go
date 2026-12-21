@@ -290,6 +290,11 @@ type RunRequest struct {
 	// Among, when set, is the only agents the run may go to: a guest's lent
 	// ones. The server sets it for a guest.
 	Among []string
+	// Skills are installed in the agent before the brief, from Project's
+	// library first, then the operator's published skills; the previous
+	// task's are cleared.
+	Skills  []string
+	Project string
 }
 
 // RunReply is where a run went.
@@ -329,6 +334,10 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 	if in.From == "" {
 		in.From = "operator"
 	}
+	want, err := f.taskSkills(in.Project, in.From, in.Skills)
+	if err != nil {
+		return RunReply{}, err
+	}
 	start := time.Now()
 	deadline := start.Add(in.Queue)
 	for {
@@ -336,10 +345,16 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 		if err == nil && rep.placed {
 			return rep, nil // a retry of a run that landed: its brief is the agent's already
 		}
-		if err == nil && in.Attach {
-			return rep, nil
-		}
 		if err == nil {
+			if err := f.giveSkills(ctx, rep.Agent, rep.Task, want); err != nil {
+				if cerr := f.Close(rep.Agent, rep.Task, "undelivered", "", "", now); cerr != nil {
+					f.Log("run: close undelivered %s: %v", rep.Task, cerr)
+				}
+				return RunReply{}, err
+			}
+			if in.Attach {
+				return rep, nil
+			}
 			return f.deliver(ctx, in, rep, now)
 		}
 		if !errors.Is(err, ErrConflict) || !time.Now().Add(f.waitEvery).Before(deadline) {

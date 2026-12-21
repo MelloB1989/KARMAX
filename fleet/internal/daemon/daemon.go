@@ -779,7 +779,9 @@ func (f *Fleet) rotate(ctx context.Context, name string, b Box, st reconcile.Sta
 	f.event(name, "fleet.rotate", a.Session, map[string]string{"reason": a.Reason, "task": a.Task})
 	f.reap(ctx, name, b, a.Session)
 	if a.Task != "" && a.Reason != reconcile.ReasonTaskDone {
-		_ = f.db.CloseTask(a.Task, now, a.Reason, "", "")
+		if err := f.db.CloseTask(a.Task, now, a.Reason, "", ""); err == nil {
+			f.planTaskClosed(a.Task, a.Reason, now) // projects.go
+		}
 	}
 	if m == nil {
 		return nil
@@ -935,6 +937,7 @@ func (f *Fleet) assign(name, task, from string, now time.Time) error {
 	old, err := f.db.SupersedeOpen(name, task, now)
 	for _, id := range old {
 		f.event(name, "fleet.superseded", st.SessionID, map[string]string{"task": id, "by": task})
+		f.planTaskClosed(id, "superseded", now) // projects.go
 	}
 	if err != nil {
 		return err
@@ -980,7 +983,11 @@ func (f *Fleet) Done(name, task, outcome, branch, pr string, now time.Time) erro
 	if outcome == "" {
 		outcome = "done"
 	}
-	return f.db.CloseTask(task, now, outcome, branch, pr)
+	if err := f.db.CloseTask(task, now, outcome, branch, pr); err != nil {
+		return err
+	}
+	f.planTaskClosed(task, outcome, now) // projects.go
+	return nil
 }
 
 // rotateSoon looks at an agent whose task is done every soonEvery, for two
@@ -1033,7 +1040,11 @@ func (f *Fleet) Close(name, task, outcome, branch, pr string, now time.Time) err
 		f.setState(st)
 	}
 	f.event(name, "fleet.close", st.SessionID, map[string]string{"task": task, "outcome": outcome})
-	return f.db.CloseTask(task, now, outcome, branch, pr)
+	if err := f.db.CloseTask(task, now, outcome, branch, pr); err != nil {
+		return err
+	}
+	f.planTaskClosed(task, outcome, now) // projects.go
+	return nil
 }
 
 // Enable clears a disabled agent, once you have fixed its subscription:
@@ -1158,12 +1169,18 @@ func (f *Fleet) unable(to string) error {
 }
 
 func (f *Fleet) deliverMsg(ctx context.Context, from, to, text, task, kind string, now time.Time, hold bool) error {
+	_, err := f.deliverRelay(ctx, from, to, text, task, kind, 0, now, hold)
+	return err
+}
+
+// deliverRelay is deliverMsg with what the message replies to, returning its id on the ledger (0 if it is not there).
+func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind string, replyTo int64, now time.Time, hold bool) (int64, error) {
 	text = f.redactSecrets(text)
 	// The receiver is told who sent it and replies there, so the sender must
 	// be someone a reply can reach (or a person, who reads the ledger).
 	if from != f.cfg.Orchestrator.Name && !f.inbox(from) {
 		if err := f.known(from); err != nil {
-			return fmt.Errorf("unknown sender: %w", err)
+			return 0, fmt.Errorf("unknown sender: %w", err)
 		}
 	}
 	// What an agent writes while it has a task is filed under that task (done
@@ -1185,24 +1202,27 @@ func (f *Fleet) deliverMsg(ctx context.Context, from, to, text, task, kind strin
 	// A person's or a session's inbox: stored, read with Inbox and Wait.
 	if f.inbox(to) {
 		if f.inbox(from) && ledger.IsPerson(from) && ledger.IsPerson(to) {
-			return fmt.Errorf("%s does not message %s through the fleet: people read the ledger", from, to)
+			return 0, fmt.Errorf("%s does not message %s through the fleet: people read the ledger", from, to)
 		}
 		if err := f.db.AddRelay(ledger.Relay{From: from, To: to, Task: task, Text: text, Kind: kind, At: now, Delivered: true}); err != nil {
-			return err
+			return 0, err
 		}
 		f.event(from, "fleet.report", "", map[string]any{"to": to, "size": len(text)})
-		return nil
+		return 0, nil
 	}
 	if to != f.cfg.Orchestrator.Name {
 		if err := f.known(to); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	// On the ledger before it is sent: a fleetd that dies sending it leaves it
 	// there, and the next one sends it again (resend).
-	id, berr := f.db.BeginRelay(ledger.Relay{From: from, To: to, Task: task, Text: text, Kind: kind, At: now})
+	r, peer := f.threadMeta(ledger.Relay{From: from, To: to, Task: task, Text: text, Kind: kind, At: now, ReplyTo: replyTo}, now) // threads.go
+	id, berr := f.db.BeginRelay(r)
 	if berr != nil {
 		f.Log("ledger: relay to %s: %v", to, berr)
+	} else {
+		text = f.threadStarted(id, r, peer) // threads.go
 	}
 	var err error
 	if hold && berr == nil {
@@ -1223,10 +1243,10 @@ func (f *Fleet) deliverMsg(ctx context.Context, from, to, text, task, kind strin
 		if err != nil {
 			if e := f.db.HoldRelay(id); e != nil {
 				f.Log("ledger: hold relay %d: %v", id, e)
-				return err
+				return id, err
 			}
 			f.event(to, "fleet.relay", "", map[string]any{"from": from, "task": task, "delivered": false, "held": true, "size": len(text), "error": err.Error()})
-			return &Held{To: to, Cause: err}
+			return id, &Held{To: to, Cause: err}
 		}
 	} else {
 		err = f.relay(ctx, f.box(to), to, from, text)
@@ -1237,7 +1257,10 @@ func (f *Fleet) deliverMsg(ctx context.Context, from, to, text, task, kind strin
 		}
 	}
 	f.event(to, "fleet.relay", "", map[string]any{"from": from, "task": task, "delivered": err == nil, "size": len(text)})
-	return err
+	if berr != nil {
+		id = 0
+	}
+	return id, err
 }
 
 // relay sends a message, and tries again (relayBackoff) when it did not get
@@ -1381,6 +1404,11 @@ func (f *Fleet) wait(ctx context.Context, agent, task string, after int64, reade
 // Restore puts an archived session back on an agent (its own by default):
 // the current session is archived first, then the restored one resumed.
 func (f *Fleet) Restore(ctx context.Context, id, onto string, now time.Time) error {
+	return f.restore(ctx, id, onto, "", now)
+}
+
+// restore is Restore leaving the agent on task, which a resume reserved it for ("" for none).
+func (f *Fleet) restore(ctx context.Context, id, onto, task string, now time.Time) error {
 	m, err := archive.Load(f.archiveRoot(), id)
 	if err != nil {
 		return err
@@ -1407,7 +1435,11 @@ func (f *Fleet) Restore(ctx context.Context, id, onto string, now time.Time) err
 	}
 	var curM *archive.Manifest
 	if cur != "" {
-		if curM, err = f.archiveSession(ctx, name, b, st, cur, st.Task, reconcile.ReasonRestored, now); err != nil {
+		curTask := st.Task
+		if curTask == task {
+			curTask = "" // reserved for the restored session, not the one it replaces
+		}
+		if curM, err = f.archiveSession(ctx, name, b, st, cur, curTask, reconcile.ReasonRestored, now); err != nil {
 			return fmt.Errorf("archiving the current session first: %w", err)
 		}
 	}
@@ -1420,7 +1452,7 @@ func (f *Fleet) Restore(ctx context.Context, id, onto string, now time.Time) err
 	if curM != nil {
 		_ = b.DeleteTranscript(ctx, cur)
 	}
-	st.SessionID, st.Task, st.Done, st.Phase = m.SessionID, "", false, reconcile.Standby
+	st.SessionID, st.Task, st.Done, st.Phase = m.SessionID, task, false, reconcile.Standby
 	st.LastBusy, st.NudgedAt, st.CompactedAt = now, time.Time{}, 0
 	st.TurnOpen = false // that turn was the replaced session's
 	f.setState(st)

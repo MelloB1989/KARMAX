@@ -15,9 +15,11 @@ var errNotBuilt = errors.New("not built yet in this fleetd")
 
 // ProjectOps is projects, plans, links and threads (projects core).
 type ProjectOps interface {
+	AddProject(ctx context.Context, in fleetapi.ProjectAdd, now time.Time) (*fleetapi.ProjectSummary, error)
 	ProjectList(all bool) ([]fleetapi.ProjectSummary, error)
 	ProjectDetail(id string) (*fleetapi.ProjectDetail, error)
 	ImportPlan(ctx context.Context, id string, now time.Time) error
+	DispatchPlanTask(ctx context.Context, project, id string, now time.Time) (*fleetapi.PlanTask, error)
 	Threads(q fleetapi.ThreadQuery) ([]fleetapi.ThreadMessage, error)
 	SendThread(ctx context.Context, m fleetapi.ThreadSend, now time.Time) (int64, error)
 	Block(ctx context.Context, b fleetapi.BlockRequest, now time.Time) (*fleetapi.TaskLink, error)
@@ -85,6 +87,17 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		}
 		return p.ProjectList(q(r, "all") == "1")
 	}, readers...)
+	route("POST "+fleetapi.PathProjects, func(w http.ResponseWriter, r *http.Request) (any, error) {
+		p, err := opsAs[ProjectOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		var in fleetapi.ProjectAdd
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		return p.AddProject(r.Context(), in, time.Now())
+	}, fullOnly...)
 	route("GET "+fleetapi.PathProject+"{id}", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		p, err := opsAs[ProjectOps](ops)
 		if err != nil {
@@ -98,6 +111,17 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			return nil, err
 		}
 		return map[string]bool{"ok": true}, p.ImportPlan(r.Context(), r.PathValue("id"), time.Now())
+	}, fullOnly...)
+	route("POST "+fleetapi.PathProject+"{id}/dispatch", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		p, err := opsAs[ProjectOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		var in fleetapi.ProjectDispatch
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		return p.DispatchPlanTask(r.Context(), r.PathValue("id"), in.Task, time.Now())
 	}, fullOnly...)
 	route("GET "+fleetapi.PathThreads, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		p, err := opsAs[ProjectOps](ops)
