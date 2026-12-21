@@ -67,6 +67,9 @@ Roster and records (fleetd):
                                       install or update them in ~/.claude/skills (--force replaces a copy
                                       fleetctl did not install); skills sync updates the ones it installed;
                                       skills rm <name>… removes ones it installed
+  skills lib <project> ls | add <dir> | rm <name>
+                                      a project's skills library on fleetd's machine, which run --skill and
+                                      plan.yaml skills: install for a task
   events <agent> [--since 2h] [--json]
   usage [--by agent|model] [--since 7d] [--json]
   history <agent> [-n 20] [--json]
@@ -79,11 +82,12 @@ Roster and records (fleetd):
                                       archives; never work found nowhere else. fleetd also runs it daily
 
 Work (fleetd):
-  run <brief…|-> [--repo R] [--agent A] [--model M] [--skill S]… [--task ID] [--from NAME] [--queue 30m] [--attach P]… [--wait] [--timeout 2h] [--json] [--brief-file F]
+  run <brief…|-> [--repo R] [--project P] [--agent A] [--model M] [--skill S]… [--task ID] [--from NAME] [--queue 30m] [--attach P]… [--wait] [--timeout 2h] [--json] [--brief-file F]
                                       pick a free agent, record the task, deliver the brief; prints the
                                       task id and agent. Brief "-" reads stdin. --wait then waits for the
                                       report (exit 0; 3 down/cooling/disabled; 4 timeout); no free agent: exit 5.
-                                      --attach (repeatable) copies files into /work/inbox/<task>/ before the brief
+                                      --attach (repeatable) copies files into /work/inbox/<task>/ before the brief;
+                                      --project files the task under a project
   pick [--repo R] [--json]            who a run would pick and why the others were passed over (exit 5: none free)
   give <agent> --task <id> <brief…>   record a task and deliver its brief; the agent reports to you
   assign <agent> --task <id> [--brief <text>] [--from <name>]
@@ -112,6 +116,24 @@ Work (fleetd):
   sync [--delete] [--dry-run] [--exclude P] <localdir> <agent>:<dir>   (or the reverse) rsync through fleetd
                                       (full scope; needs rsync here and in the image)
   rsh <agent> <cmd…>                  run a command in the container, stdin and stdout streamed (rsync -e; full scope)
+
+Projects (fleetd):
+  project add <id> --repo R [--plan P] [--base B]
+                                      register a project: fleetd starts its lead and imports its plan
+  project ls [--all] [--json] | project show <id> [--json]
+                                      projects and their milestones, tasks, open links and loops
+  project import <id>                 read the plan from its base now
+  project dispatch <id> <plan-task>   start a plan task now
+  threads [--project P] [--task T] [--agent A] [--kind K] [--thread N] [--follow] [--json]
+                                      messages between agents; --follow keeps printing new ones
+  block --on <task|plan-task> "<what you need>" [--park --handoff FILE]
+                                      for agents: your task waits on another's, and its agent is told
+  park --handoff FILE | park "<where you got to>"
+                                      for agents: free your slot with a handoff; fleetd resumes the session
+                                      when its links resolve
+  diff <task> [--snapshot N | --commit H] [--stat] [--path P] [--color]
+                                      a task's diff: its branch against its base, a snapshot of its
+                                      uncommitted work, or one commit; --stat lists files, commits, snapshots
 
 Who you are: --from NAME, else FLEET_SESSION, else the fleet container's name, else the Claude Code
 session you run in (cc-<first 8 of CLAUDE_CODE_SESSION_ID>), else operator. A session's name is an inbox:
