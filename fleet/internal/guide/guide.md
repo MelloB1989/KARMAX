@@ -145,14 +145,11 @@ to stop and leave its branch, and closes the task as cancelled; the session is k
 
 ## Handing an agent a secret
 
-    fleetctl secret put openai < key.txt       # or --file <path>; `secret ls`: names, grants, never values
+    fleetctl secret put openai < key.txt       # or --file <path>; `ls`: names, grants, never values; `audit [--name N]`: releases
     fleetctl secret grant openai --task T42    # or --agent agent-02 | --project P [--ttl 2h]; a task's ends at close; also revoke, rm
-    fleetctl secret audit --name openai        # who was released it, for which task, project or job [--since 24h] [--json]
 
-Never put a key in a brief or under the shared code; name it ("granted as `openai`"): the agent runs `fleetctl
-secret exec OPENAI_API_KEY=openai -- <cmd>`, the only way to a value (no file, no print), only on your side's
-tasks. Every release is logged; you are alerted to an agent's first read of a secret, to more reads than
-`secrets.burst_reads` in `secrets.burst_window`, and to reads in `secrets.quiet_hours`.
+Never put a key in a brief or under the shared code; name it ("granted as `openai`"): the agent runs `fleetctl secret exec
+OPENAI_API_KEY=openai -- <cmd>`, the only way to a value (no file, no print), on your side's tasks only. You are alerted to first reads, bursts and quiet-hours reads (fleet.yaml `secrets:`).
 
 ## Looking around
 

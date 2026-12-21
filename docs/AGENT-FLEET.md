@@ -634,14 +634,23 @@ that command did with it fleetd cannot see.
   audit`): when, the secret, the agent, its task, project and job, and `via` exec, job, or log (a read
   by an older fleetd, copied from its event log). The row is written before the value is opened; if it
   cannot be, the read is refused. Every read is also a `fleet.secret.read` event; a refusal is
-  `fleet.secret.denied`. Put, grant, revoke and rm are events too. `secret ls` shows the last read.
+  `fleet.secret.denied`. Put, grant, revoke and rm are events too. `secret ls` shows the last read. An
+  agent's hooks cannot write a `fleet.*` event: fleetd refuses those kinds from its event log, so no
+  agent can forge an old read. `rm` forgets a secret's readers too (its releases stay in the log), so
+  a secret put again under that name has its first reads alerted afresh.
 - **Alerts.** fleetd tells you (KARMAX notify) of an agent's first read of a secret, of more reads in
-  `secrets.burst_window` than `secrets.burst_reads` (default 20 in 10m; once per burst), and of a read
-  in `secrets.quiet_hours` (once per night), all in fleet.yaml's `secrets:`. They go out from a
-  sender of their own, never on the read's path; an alert is marked sent only once Notify takes it, and
-  is tried again (30s, doubling to 10m) until it does. When this release log first appears on a
-  ledger, it is seeded from the `fleet.secret.read` events still kept, so no earlier reader is alerted
-  as new; a ledger with secrets but no such events holds first-read alerts for a day instead.
+  `secrets.burst_window` than `secrets.burst_reads` (default 20 in 10m), and of a read in
+  `secrets.quiet_hours` (once per night), all in fleet.yaml's `secrets:`. A burst is one alert however
+  long it lasts: it ends only once a full window has passed at or under the limit, so a job reading
+  just under the limit's pace is not an alert a read. Alerts go out from a sender fleetd starts at
+  boot (a pass at once, for what a restart left untold) and stops at shutdown, never on the read's
+  path; an alert is marked sent only once Notify takes it, and is tried again (30s, doubling to 10m)
+  until it does. When this release log first appears on a ledger, it is seeded from the
+  `fleet.secret.read` events still kept, and each secret's last reader, so no earlier reader is
+  alerted as new; there is no grace period, so with no such events another agent's first read after
+  the upgrade is alerted.
+- **Project grants** match the task's project as the projects core files it (`tasks.project`);
+  a task under no project matches none.
 - **Redaction.** Before fleetd stores or delivers any message (tell, report, brief, follow-up, the outbox),
   it replaces every stored secret's value with `[secret:<name>]`. That covers secrets granted now or
   earlier, and each long line of a multi-line key. This is one hook, `redactSecrets` in
