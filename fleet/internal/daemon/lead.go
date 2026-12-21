@@ -54,8 +54,9 @@ func (f *Fleet) startLead(ctx context.Context, p ledger.Project) (string, error)
 	if err != nil {
 		return "", fmt.Errorf("the lead's token: %w", err)
 	}
-	// The lead's fleetctl reads its token from the file: its value is on no command line.
-	env := []string{"FLEET_TOKEN_FILE=" + file, "FLEETD_URL=http://" + f.cfg.Listen}
+	// The lead's fleetctl reads its token from the file: its value is on no command line. FLEET_TOKEN set
+	// empty is no fallback: never a token the desk's own environment holds.
+	env := []string{"FLEET_TOKEN=", "FLEET_TOKEN_FILE=" + file, "FLEETD_URL=http://" + f.cfg.Listen}
 	s, err := d.Create(ctx, fleetapi.DeskCreate{Name: leadName(p.ID), Dir: filepath.Join(f.cfg.Code, p.Repo), Command: cmd,
 		Label: "lead " + p.ID, Env: env})
 	if err != nil {
@@ -163,4 +164,40 @@ func (f *Fleet) LeadProject(token string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// TaskProject is the project a task is filed under (tasks.project), if any.
+func (f *Fleet) TaskProject(task string) (string, bool) { return f.db.TaskProject(task) }
+
+// leadProject is the project whose lead from is, "" for anyone else. A
+// lead-<name> of no project known is a lead still: it never passes as the operator.
+func (f *Fleet) leadProject(from string) (string, error) {
+	if from == "" || strings.Contains(from, "@") {
+		return "", nil
+	}
+	all, err := f.db.Projects(true)
+	if err != nil {
+		return "", err
+	}
+	for _, q := range all {
+		if leadOf(q) == from {
+			return q.ID, nil
+		}
+	}
+	if p, ok := strings.CutPrefix(from, "lead-"); ok && p != "" {
+		return p, nil
+	}
+	return "", nil
+}
+
+// leadWork is the project of a task its project's lead gave, "" for any other task.
+func (f *Fleet) leadWork(t *ledger.Task) string {
+	p, err := f.leadProject(t.Assigner)
+	if err != nil || p == "" {
+		return ""
+	}
+	if in, ok := f.db.TaskProject(t.ID); ok && in != p {
+		return ""
+	}
+	return p
 }

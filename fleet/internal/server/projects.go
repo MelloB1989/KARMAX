@@ -130,8 +130,17 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
-		return p.Threads(fleetapi.ThreadQuery{Project: q(r, "project"), Task: q(r, "task"), Agent: q(r, "agent"),
-			Kind: q(r, "kind"), Thread: num(r, "thread"), After: num(r, "after")})
+		tq := fleetapi.ThreadQuery{Project: q(r, "project"), Task: q(r, "task"), Agent: q(r, "agent"),
+			Kind: q(r, "kind"), Thread: num(r, "thread"), After: num(r, "after")}
+		if lp, ok := leadOf(r); ok { // a lead reads its project's threads, and of a task only its own
+			tq.Project = lp
+			if tq.Task != "" {
+				if err := leadOwns(r, ops, tq.Task); err != nil {
+					return nil, err
+				}
+			}
+		}
+		return p.Threads(tq)
 	}, readers...)
 	route("POST "+fleetapi.PathThreads, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		p, err := opsAs[ProjectOps](ops)

@@ -203,13 +203,20 @@ func (f *Fleet) secretScope(agent string) (task, project string, err error) {
 			project = p
 		}
 	}
+	if t, err := f.db.Task(task); err == nil && !t.AdminWork {
+		project = f.leadWork(t) // a lead's task: its project's grants
+	}
 	return task, project, nil
 }
 
 // checkGrant is nil when a secret is granted to the agent, task or project
 // now.
 func (f *Fleet) checkGrant(name, agent, task, project string, now time.Time) error {
-	ok, err := f.db.Granted(name, agent, task, project, now)
+	grantee := agent
+	if t, err := f.db.Task(task); err == nil && !t.AdminWork {
+		grantee = "" // a lead's task: a grant to its agent is for the operator's work, not this
+	}
+	ok, err := f.db.Granted(name, grantee, task, project, now)
 	if err != nil {
 		return err
 	}
@@ -227,9 +234,9 @@ func (f *Fleet) openSecret(name string) ([]byte, error) {
 	return f.vault.Open(name, sealed)
 }
 
-// mayUseSecrets is the agent's open task when that task lets it use secrets
-// (and memory, and the gateway): one the operator, an operator's session or
-// the orchestrator gave it.
+// mayUseSecrets is the agent's open task when that task lets it use secrets:
+// one the operator, an operator's session or the orchestrator gave it, or a
+// project's lead (its project's and its task's grants only: secretScope).
 func (f *Fleet) mayUseSecrets(agent string) (string, error) {
 	if err := f.known(agent); err != nil {
 		return "", fmt.Errorf("%w: %v", ErrForbidden, err)
@@ -242,7 +249,7 @@ func (f *Fleet) mayUseSecrets(agent string) (string, error) {
 	if err != nil || t.Agent != agent || !t.Closed.IsZero() {
 		return task, fmt.Errorf("%w: %s has no open task", ErrForbidden, agent)
 	}
-	if !t.AdminWork || f.Sandbox(agent) {
+	if !t.AdminWork && f.leadWork(t) == "" || f.Sandbox(agent) {
 		return task, fmt.Errorf("%w: task %s is not the operator's work (assigned by %s): its agent may not use the operator's secrets",
 			ErrForbidden, task, cmp.Or(t.Assigner, "nobody on record"))
 	}

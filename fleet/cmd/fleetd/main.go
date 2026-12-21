@@ -6,6 +6,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -94,7 +96,11 @@ func configure(cfgPath string, once bool) (*config.Config, map[string]string, se
 		log.Printf("%s: warning: %s", cfgPath, w)
 	}
 	env := loadEnv(cfg.EnvFile)
-	tokens := server.Tokens{Full: env[cfg.TokenEnv], Relay: env[cfg.RelayTokenEnv], Operator: env[cfg.OperatorTokenEnv]}
+	tokens := server.Tokens{Full: env[cfg.TokenEnv], Relay: env[cfg.RelayTokenEnv],
+		OperatorSHA256: strings.ToLower(strings.TrimSpace(env[operatorHashEnv(cfg)]))}
+	if env[cfg.OperatorTokenEnv] != "" {
+		log.Printf("%s: %s is no longer read: fleetd keeps only its sha256, in %s; remove it", cfg.EnvFile, cfg.OperatorTokenEnv, operatorHashEnv(cfg))
+	}
 	if cfg.Console != nil {
 		tokens.Console = env[cfg.Console.TokenEnv]
 	}
@@ -382,11 +388,21 @@ func writeDashboard(d outbound.Dashboard, f *daemon.Fleet, db *ledger.DB, orch *
 	})
 }
 
+// operatorHashEnv is the env file's variable with the operator's token's hex sha256.
+func operatorHashEnv(cfg *config.Config) string { return cfg.OperatorTokenEnv + "_SHA256" }
+
 // checkTokens refuses a console token whose value is the full or relay
 // token's: two scopes sharing one secret are one scope (the widest).
 func checkTokens(t server.Tokens, cfg *config.Config) error {
-	if t.Operator != "" && (t.Operator == t.Full || t.Operator == t.Relay || t.Operator == t.Console) {
-		return fmt.Errorf("%s has the same value as another fleet token: the operator's token is its own", cfg.OperatorTokenEnv)
+	if h := t.OperatorSHA256; h != "" {
+		if b, err := hex.DecodeString(h); err != nil || len(b) != sha256.Size {
+			return fmt.Errorf("%s: want the operator's token's sha256, 64 hex digits", operatorHashEnv(cfg))
+		}
+		for _, other := range []string{t.Full, t.Relay, t.Console} {
+			if other != "" && server.TokenSHA256(other) == h {
+				return fmt.Errorf("%s is the hash of another fleet token: the operator's token is its own", operatorHashEnv(cfg))
+			}
+		}
 	}
 	if t.Console == "" {
 		return nil

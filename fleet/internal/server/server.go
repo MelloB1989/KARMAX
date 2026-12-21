@@ -16,7 +16,9 @@ package server
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -123,13 +125,21 @@ type Ops interface {
 
 // Tokens are the bearer tokens, one per scope. Sandboxes are the sandbox
 // agents, each with a key of its own that is scope sandbox (sandbox.go).
-// Operator is the operator's own token: what Full may, and the only token
-// that decides a project's approvals. Leads says which project's lead holds
-// a token, if any: scope lead.
+// OperatorSHA256 is the hex sha256 of the operator's own token: what Full
+// may, and the only token that decides a project's approvals; fleetd keeps
+// only the hash. Operator is that token in plain, for tests. Leads says
+// which project's lead holds a token, if any: scope lead.
 type Tokens struct {
 	Full, Relay, Console, Operator string
+	OperatorSHA256                 string
 	Sandboxes                      []string
 	Leads                          func(token string) (project string, ok bool)
+}
+
+// TokenSHA256 is a token's hex sha256, as OperatorSHA256 holds it.
+func TokenSHA256(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
 }
 
 // A scope is what a token may do. Each route names the scopes it allows.
@@ -172,6 +182,9 @@ func (t Tokens) scope(r *http.Request) scope {
 	case eq(t.Console):
 		return console
 	case eq(t.Operator):
+		return operator
+	case got != "" && t.OperatorSHA256 != "" &&
+		subtle.ConstantTimeCompare([]byte(TokenSHA256(got)), []byte(strings.ToLower(t.OperatorSHA256))) == 1:
 		return operator
 	}
 	if t.Leads != nil && got != "" && r.Header.Get("Authorization") != "" {
@@ -437,13 +450,15 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			if ledger.IsPerson(in.From) {
 				return nil, forbidden{fmt.Errorf("an agent does not speak as %s: only that person does", in.From)}
 			}
-			// An agent that proved who it is speaks as itself only.
-			if name, ok := verifiedAgent(r); ok {
-				if in.From != "" && in.From != name {
-					return nil, forbidden{fmt.Errorf("this is %s's key: it does not speak as %s", name, in.From)}
-				}
-				in.From = name
+			// An agent tells only with its key, and as itself only.
+			name, ok := verifiedAgent(r)
+			if !ok {
+				return nil, forbidden{fmt.Errorf("an agent proves who it is with its FLEET_AGENT_KEY (%s) to tell", identity.Header)}
 			}
+			if in.From != "" && in.From != name {
+				return nil, forbidden{fmt.Errorf("this is %s's key: it does not speak as %s", name, in.From)}
+			}
+			in.From = name
 		}
 		asLead(r, &in.From)
 		if in.From == "" || in.To == "" || strings.TrimSpace(in.Text) == "" {
@@ -554,7 +569,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		defer cancel()
 		return ops.Run(ctx, daemon.RunRequest{Brief: in.Brief, Repo: in.Repo, Agent: in.Agent, From: in.From,
 			Task: in.Task, Model: in.Model, Queue: queue, Limit: limit, Attach: in.Attach,
-			Among: among, AdminWork: scopeOf(r) == full, Skills: in.Skills, Project: in.Project}, time.Now())
+			Among: among, AdminWork: adminScope(r), Skills: in.Skills, Project: in.Project}, time.Now())
 	}, and(fullOnly, guest)...)
 	route("GET /v1/pick", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		if all, lent := lentAgents(r); !all {
@@ -792,6 +807,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if to == "" {
 			to = ledger.Operator
 		}
+		if p, ok := leadOf(r); ok {
+			to = "lead-" + p // a lead reads its own inbox only
+		}
 		msgs, err := ops.InboxOf(to, after)
 		if msgs == nil {
 			msgs = []ledger.Relay{}
@@ -932,6 +950,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		var by string
 		if c := callerOf(r); c != nil && scopeOf(r) == guest {
 			by = c.Login // a guest's own
+		}
+		if p, ok := leadOf(r); ok {
+			by = "lead-" + p // a lead's own
 		}
 		return ops.Tasks(q.Get("open") == "1" || q.Get("open") == "true", q.Get("agent"), by, int(n))
 	}, and(readers, guest)...)
@@ -1338,6 +1359,9 @@ func (c *Caller) scope() scope {
 // own refuses a guest a task someone else asked for, and a sandbox any task
 // but its own. Everyone else may.
 func own(r *http.Request, ops Ops, task string) error {
+	if err := leadOwns(r, ops, task); err != nil {
+		return err
+	}
 	if scopeOf(r) == sandbox {
 		return sandboxOwns(r, ops, task)
 	}
@@ -1473,6 +1497,43 @@ func asLead(r *http.Request, from *string) {
 	if p, ok := leadOf(r); ok {
 		*from = "lead-" + p
 	}
+}
+
+// adminScope says a run is the operator's side's (RunRequest.AdminWork): the
+// full scope, and not a project lead's token, which handlers see as full.
+func adminScope(r *http.Request) bool {
+	_, isLead := leadOf(r)
+	return scopeOf(r) == full && !isLead
+}
+
+// taskProjects is fleetd's tasks.project lookup (*daemon.Fleet).
+type taskProjects interface {
+	TaskProject(task string) (string, bool)
+}
+
+// leadOwns refuses a project lead's token a task it did not give: the
+// operator's, another project's, or fleetd's own (a merge review).
+func leadOwns(r *http.Request, ops Ops, task string) error {
+	p, ok := leadOf(r)
+	if !ok {
+		return nil
+	}
+	if task == "" {
+		return forbidden{fmt.Errorf("a project lead names the task: it reaches only its own")}
+	}
+	t, err := ops.TaskAgent(task)
+	if err != nil {
+		return err
+	}
+	if t.Assigner != "lead-"+p {
+		return forbidden{fmt.Errorf("task %s is not project %s's lead's", task, p)}
+	}
+	if tp, err := opsAs[taskProjects](ops); err == nil {
+		if in, ok := tp.TaskProject(task); ok && in != p {
+			return forbidden{fmt.Errorf("task %s is project %s's, not %s's", task, in, p)}
+		}
+	}
+	return nil
 }
 
 // leadWrites are the writes a project lead's token may make: run and steer
