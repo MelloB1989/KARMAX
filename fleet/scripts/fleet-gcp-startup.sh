@@ -3,14 +3,15 @@
 # boot and is idempotent. Its parameters are instance metadata (fleet-role, fleet-uid, fleet-gid,
 # fleet-user, fleet-code, fleet-home, fleet-cache-dir, fleet-job-root, fleet-idle-stop,
 # fleet-ssh-key); it reads no secrets and writes none. It reports fleet/ready=ok|failed as a
-# guest attribute, which `fleet-gcp up` waits for.
+# guest attribute, which `fleet-gcp up` waits for; on failure fleet/error holds the reason.
 set -euo pipefail
 
 md_url=http://metadata.google.internal/computeMetadata/v1
 md() { curl -fsS -H 'Metadata-Flavor: Google' "$md_url/instance/attributes/$1" 2>/dev/null || true; }
-report() { curl -fsS -X PUT --data "$1" -H 'Metadata-Flavor: Google' "$md_url/instance/guest-attributes/fleet/ready" >/dev/null 2>&1 || true; }
+report_to() { curl -fsS -X PUT --data "${2:0:1000}" -H 'Metadata-Flavor: Google' "$md_url/instance/guest-attributes/fleet/$1" >/dev/null 2>&1 || true; }
+report() { report_to ready "$1"; }
 log() { echo "fleet-gcp-startup: $*"; }
-die() { log "$*" >&2; exit 1; }
+die() { log "$*" >&2; trap - ERR; report_to error "$*"; report failed; exit 1; }
 trap 'report failed' ERR
 report provisioning
 
@@ -74,22 +75,54 @@ JSON
   systemctl enable --now docker >/dev/null 2>&1
 }
 
+# The Google guest agent grants sudo through the google-sudoers group; the fleet account must
+# never be in it, and the agent must not add anyone to it.
+no_sudo_groups() {
+  local g
+  for g in google-sudoers sudo admin wheel; do
+    if [[ ,$(getent group "$g" | cut -d: -f4), == *",$user,"* ]]; then gpasswd -d "$user" "$g" >/dev/null; fi
+  done
+}
+
+guest_agent_config() {
+  local cfg=/etc/default/instance_configs.cfg want
+  want=$(cat <<'CFG'
+[Accounts]
+gpasswd_add_cmd = /bin/true
+CFG
+)
+  if [ "$(cat "$cfg" 2>/dev/null || true)" != "$want" ]; then
+    printf '%s\n' "$want" >"$cfg"
+    systemctl try-restart google-guest-agent >/dev/null 2>&1 || true
+  fi
+}
+
 # The account fleetd's docker context and rsync log in as. The docker group is root on this
 # machine, so this account is for fleetd and nothing else.
 fleet_user() {
-  local g
+  local g members owner
   g=$(getent group "$gid" | cut -d: -f1 || true)
+  if [ "$g" = google-sudoers ]; then
+    members=$(getent group "$g" | cut -d: -f4)
+    [ -z "$members" ] || die "gid $gid is google-sudoers, which has members ($members); give fleet.yaml another gid"
+    local free=60000
+    while getent group "$free" >/dev/null; do free=$((free + 1)); done
+    groupmod -g "$free" google-sudoers
+    g=''
+  fi
+  if [ -n "$g" ] && [ "$g" != "$user" ]; then die "gid $gid belongs to group $g; give fleet.yaml another gid"; fi
   if [ -z "$g" ]; then
     groupadd -g "$gid" "$user"
-    g=$user
   fi
   if id "$user" >/dev/null 2>&1; then
     [ "$(id -u "$user")" = "$uid" ] || die "$user exists with another uid"
     usermod -g "$gid" -d "$home" -s /bin/bash -aG docker "$user"
   else
-    getent passwd "$uid" >/dev/null && die "uid $uid belongs to another account"
+    owner=$(getent passwd "$uid" | cut -d: -f1 || true)
+    [ -z "$owner" ] || die "uid $uid belongs to another account ($owner)"
     useradd -u "$uid" -g "$gid" -d "$home" -M -s /bin/bash -G docker "$user"
   fi
+  no_sudo_groups
   install -d -o "$uid" -g "$gid" -m 0755 "$code"
   install -d -o "$uid" -g "$gid" -m 0755 "$home"
   if [ "$role" = build ]; then
@@ -168,11 +201,25 @@ UNIT
   systemctl enable --now fleet-idle-stop.timer >/dev/null 2>&1
 }
 
+# Fails the boot if the fleet account has any route to root other than the docker group.
+no_sudo_final_check() {
+  local g
+  for g in google-sudoers sudo admin wheel; do
+    [[ " $(id -nG "$user") " != *" $g "* ]] || die "$user is in group $g"
+  done
+  if grep -rEqs "^[[:space:]]*($user|%$(id -gn "$user"))[[:space:]]" /etc/sudoers /etc/sudoers.d; then die "sudoers grants $user sudo"; fi
+  if command -v sudo >/dev/null 2>&1; then
+    [[ $(sudo -n -l -U "$user" 2>/dev/null || true) != *"may run the following"* ]] || die "$user has sudo"
+  fi
+}
+
 install_packages
 docker_daemon
+guest_agent_config
 fleet_user
 sshd_config
 idle_stop_timer
+no_sudo_final_check
 trap - ERR
 report ok
 log "ready ($role)"

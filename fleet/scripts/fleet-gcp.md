@@ -18,6 +18,11 @@ Then paste the Host block into the ssh config of the user fleetd runs as, run th
 `docker context create` it prints, and add the fleet.yaml stanza. Check with
 `docker --context runner-1 ps`.
 
+`--ssh-from` takes IPv4 CIDRs only; find yours with `curl -4 ifconfig.me`. Each VM gets a reserved
+static external IPv4 (`fleet-ip-NAME`) so fleetd's ssh config survives stop/start; `--ephemeral-ip`
+opts out, and `down` releases it. `fleet-gcp net-down` deletes the ssh rule and `fleet-net` once no
+fleet VM is left. `fleet-build-1` (the CI box) is refused by every command.
+
 `up` on a VM that exists only refreshes its metadata (read again at each boot) and starts it
 if stopped. `down` asks before deleting unless `--yes`; it refuses a VM fleet-gcp did not make.
 
@@ -29,6 +34,10 @@ if stopped. `down` asks before deleting unless `--yes`; it refuses a VM fleet-gc
   the VM: only fleetd's key may log in). `--code` and `--home` exist, owned by it, at the paths
   fleet.yaml says. Build hosts also get `/var/tmp/fleet-jobs` and `/var/cache/fleet-deps`
   (fleet.yaml `job_root`/`cache_dir`; defaults match).
+- Project ssh keys are blocked (`block-project-ssh-keys`), the guest agent is configured not to add
+  anyone to `google-sudoers`, and the startup script fails if the fleet account has sudo. A
+  `google-sudoers` group sitting on the wanted gid is moved to a free gid; any other holder of the
+  uid or gid fails the boot, and `up` prints the reason (`fleet/error`).
 - sshd: key-only, `GatewayPorts clientspecified`, `ClientAliveInterval 30`. fleetd's public key is in
   `/etc/ssh/authorized_keys.d/fleet`, root-owned and outside `home`, which is mounted into agent
   containers.

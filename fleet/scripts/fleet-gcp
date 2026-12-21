@@ -5,11 +5,17 @@
 #   fleet-gcp up runner|build NAME [--type c2d-standard-8] [--zone asia-south1-a] [--disk 200]
 #                              [--spot] [--idle-stop 30m] [--project P] [--network fleet-net]
 #                              [--ssh-from CIDR[,CIDR]] [--ssh-key FILE] [--uid N] [--gid N]
-#                              [--user fleet] [--code DIR] [--home DIR]
+#                              [--user fleet] [--code DIR] [--home DIR] [--ephemeral-ip]
 #   fleet-gcp down NAME [--yes]
 #   fleet-gcp ls
+#   fleet-gcp net-down [--network fleet-net]
 #   fleet-gcp stop NAME | start NAME
 #   fleet-gcp ssh-config NAME [--identity FILE] [--role runner|build, for --dry-run]
+#
+# --ssh-from is IPv4 CIDRs only (find yours with `curl -4 ifconfig.me`). Each VM gets a reserved
+# static external IPv4 (fleet-ip-NAME, released by `down`) so its address survives stop/start;
+# --ephemeral-ip opts out. net-down deletes the ssh rule and the network once no fleet VM is left.
+# The VM named fleet-build-1 (the CI box) is refused by every command.
 #
 # Every command takes --dry-run: it prints each gcloud command and runs none.
 # --uid, --gid, --code, --home default to fleet.yaml's (FLEET_CONFIG, else
@@ -24,14 +30,14 @@
 set -euo pipefail
 
 die() { echo "fleet-gcp: $*" >&2; exit 2; }
-use() { sed -n '3,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+use() { sed -n '3,14p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 startup=$here/fleet-gcp-startup.sh
 dry=0 project=${FLEET_GCP_PROJECT:-} zone=${FLEET_GCP_ZONE:-asia-south1-a}
 type=${FLEET_GCP_TYPE:-c2d-standard-8} network=${FLEET_GCP_NETWORK:-fleet-net}
 disk=200 spot=0 idle='' yes=0 ssh_from=0.0.0.0/0 ssh_key='' user=fleet identity=''
-uid='' gid='' code='' home='' want_role=''
+uid='' gid='' code='' home='' want_role='' ephemeral=0
 wait_secs=${FLEET_GCP_WAIT:-600}
 
 conf=${FLEET_CONFIG:-$HOME/.karmax/fleet/fleet.yaml}
@@ -61,10 +67,11 @@ case $cmd in
   up) role=${1:-}; [ $# -gt 0 ] && shift || true; name=${1:-}; [ $# -gt 0 ] && shift || true
       case $role in runner | build) ;; *) use ;; esac ;;
   down | stop | start | ssh-config) name=${1:-}; [ $# -gt 0 ] && shift || true ;;
-  ls) ;;
+  ls | net-down) ;;
   *) use ;;
 esac
-[ "$cmd" = ls ] || [[ $name =~ ^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$ ]] || die "NAME is a GCE instance name: lower case letters, digits and -"
+[ "$name" != fleet-build-1 ] || die "fleet-build-1 is the CI box; fleet-gcp never touches it"
+[ "$cmd" = ls ] || [ "$cmd" = net-down ] || [[ $name =~ ^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$ ]] || die "NAME is a GCE instance name: lower case letters, digits and -"
 while [ $# -gt 0 ]; do
   case $1 in
     --dry-run) dry=1; shift ;;
@@ -84,11 +91,13 @@ while [ $# -gt 0 ]; do
     --home) home=${2:?}; shift 2 ;;
     --identity) identity=${2:?}; shift 2 ;;
     --role) want_role=${2:?}; shift 2 ;;
+    --ephemeral-ip) ephemeral=1; shift ;;
     --yes) yes=1; shift ;;
     *) use ;;
   esac
 done
 
+region=${zone%-*} addr=fleet-ip-$name
 proj=() ; [ -z "$project" ] || proj=(--project "$project")
 inst=(compute instances)
 
@@ -142,10 +151,18 @@ up)
     [ "$idle_s" -ge 300 ] || die "--idle-stop is at least 5m"
   fi
   [ -r "$startup" ] || die "cannot read $startup"
+  IFS=, read -ra cidrs <<<"$ssh_from"
+  [ ${#cidrs[@]} -gt 0 ] || die "--ssh-from is IPv4 CIDRs, e.g. 192.0.2.7/32 (curl -4 ifconfig.me)"
+  for c in "${cidrs[@]}"; do
+    [[ $c =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})/([0-9]{1,2})$ ]] &&
+      [ "${BASH_REMATCH[1]}" -le 255 ] && [ "${BASH_REMATCH[2]}" -le 255 ] &&
+      [ "${BASH_REMATCH[3]}" -le 255 ] && [ "${BASH_REMATCH[4]}" -le 255 ] && [ "${BASH_REMATCH[5]}" -le 32 ] ||
+      die "--ssh-from must be IPv4 CIDRs like 192.0.2.7/32 (got '$c'; IPv6 is not supported, use curl -4 ifconfig.me)"
+  done
 
   # `up` on a VM that exists brings its metadata in line and starts it if stopped.
   exists=$(QUIET=1 DRY='' gq "${inst[@]}" describe "$name" --zone "$zone" "${proj[@]}" --format 'value(status)' || true)
-  meta="fleet-role=$role,fleet-uid=$uid,fleet-gid=$gid,fleet-user=$user,fleet-code=$code,fleet-home=$home,fleet-idle-stop=$idle_s,enable-guest-attributes=TRUE"
+  meta="fleet-role=$role,fleet-uid=$uid,fleet-gid=$gid,fleet-user=$user,fleet-code=$code,fleet-home=$home,fleet-idle-stop=$idle_s,enable-guest-attributes=TRUE,block-project-ssh-keys=TRUE"
   [ "$role" != build ] || meta+=",fleet-cache-dir=/var/cache/fleet-deps,fleet-job-root=/var/tmp/fleet-jobs"
   files="startup-script=$startup,fleet-ssh-key=$ssh_key"
   if [ -n "$exists" ] && [ "$dry" = 0 ]; then
@@ -155,12 +172,19 @@ up)
     exit 0
   fi
   firewall
+  if [ "$ephemeral" = 0 ]; then
+    note "a reserved static external IPv4 for the VM, reused if it is there"
+    if [ "$dry" = 1 ] || ! gcloud compute addresses describe "$addr" --region "$region" "${proj[@]}" >/dev/null 2>&1; then
+      g compute addresses create "$addr" --region "$region" --ip-version IPV4 "${proj[@]}"
+    fi
+  fi
   create=("${inst[@]}" create "$name" --zone "$zone" "${proj[@]}" --machine-type "$type"
     --image-family debian-12 --image-project debian-cloud
     --boot-disk-size "${disk}GB" --boot-disk-type pd-balanced
     --network "$network" --tags fleet-ssh --labels "fleet-managed=true,fleet-role=$role"
     --no-service-account --no-scopes
     --metadata "$meta" --metadata-from-file "$files")
+  [ "$ephemeral" = 1 ] || create+=(--address "$addr")
   [ "$spot" = 0 ] || create+=(--provisioning-model SPOT --instance-termination-action STOP)
   g "${create[@]}"
   note "waits for the startup script: fleet/ready is ok (failed ends the wait), at most ${wait_secs}s"
@@ -169,7 +193,10 @@ up)
     while :; do
       st=$(gcloud "${inst[@]}" get-guest-attributes "$name" --zone "$zone" "${proj[@]}" --query-path fleet/ready --format 'value(value)' 2>/dev/null || true)
       [ "$st" != ok ] || break
-      [ "$st" != failed ] || die "the startup script failed: gcloud compute instances get-serial-port-output $name --zone $zone"
+      if [ "$st" = failed ]; then
+        why=$(gcloud "${inst[@]}" get-guest-attributes "$name" --zone "$zone" "${proj[@]}" --query-path fleet/error --format 'value(value)' 2>/dev/null || true)
+        die "the startup script failed: ${why:-no reason given}; see: gcloud compute instances get-serial-port-output $name --zone $zone"
+      fi
       [ $SECONDS -lt $end ] || die "not ready after ${wait_secs}s: gcloud compute instances get-serial-port-output $name --zone $zone"
       sleep 10
     done
@@ -182,6 +209,21 @@ down)
   managed
   if [ "$yes" = 1 ]; then q=(--quiet); else q=(); fi
   g "${inst[@]}" delete "$name" --zone "$zone" "${proj[@]}" --delete-disks all "${q[@]}"
+  note "its reserved IP, if it has one"
+  if [ "$dry" = 1 ] || gcloud compute addresses describe "$addr" --region "$region" "${proj[@]}" >/dev/null 2>&1; then
+    g compute addresses delete "$addr" --region "$region" "${proj[@]}" --quiet
+  fi
+  ;;
+net-down)
+  [[ $network == fleet-* ]] || die "net-down only deletes a network named fleet-*, not $network"
+  left=$(DRY='' gq "${inst[@]}" list "${proj[@]}" --filter 'labels.fleet-managed=true' --format 'value(name)')
+  [ -z "$left" ] || die "fleet VMs remain (${left//$'\n'/ }); fleet-gcp down them first"
+  if [ "$dry" = 1 ] || gcloud compute firewall-rules describe "fleet-ssh-$network" "${proj[@]}" >/dev/null 2>&1; then
+    g compute firewall-rules delete "fleet-ssh-$network" "${proj[@]}" --quiet
+  fi
+  if [ "$dry" = 1 ] || gcloud compute networks describe "$network" "${proj[@]}" >/dev/null 2>&1; then
+    g compute networks delete "$network" "${proj[@]}" --quiet
+  fi
   ;;
 stop) managed; g "${inst[@]}" stop "$name" --zone "$zone" "${proj[@]}" ;;
 start) managed; g "${inst[@]}" start "$name" --zone "$zone" "${proj[@]}" ;;
