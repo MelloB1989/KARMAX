@@ -43,6 +43,20 @@ type ThreadQuery struct {
 // HeldForTask is the error of a message to a plan task nobody is on: it waits there, not in any agent's queue.
 const HeldForTask = "held for task"
 
+// HoldForTask parks a message just begun (BeginRelay) for a plan task nobody is on.
+func (db *DB) HoldForTask(id int64) error {
+	_, err := db.sql.Exec(`UPDATE relays SET delivered=0, error=? WHERE id=?`, HeldForTask, id)
+	return err
+}
+
+// KindOr is a message's kind, report when it has none.
+func KindOr(k string) string {
+	if k == "" {
+		return KindReport
+	}
+	return k
+}
+
 // PlanTaskAddr is the recipient of a message held for whoever takes a plan task.
 func PlanTaskAddr(project, id string) string { return "plan:" + project + "/" + id }
 
