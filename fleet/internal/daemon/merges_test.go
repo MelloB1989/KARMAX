@@ -290,6 +290,32 @@ func TestAQueuedMergeWaitsForItsGatesThenMergesAndReleasesWhatWaitedOnIt(t *test
 	}
 }
 
+// With no agent free, the review waits and starts on the first tick that finds one.
+func TestAReviewWaitsForAFreeAgent(t *testing.T) {
+	r := newMergeRig(t, mergePlan)
+	r.reported(t, "cart.go", "package cart\n")
+	other := "agent-05"
+	if planTask(t, r.f, "cart").Task != "" {
+		if ft, _ := r.f.db.Task(planTask(t, r.f, "cart").Task); ft.Agent == "agent-05" {
+			other = "agent-03"
+		}
+	}
+	if err := r.f.Assign(context.Background(), other, "T9", "operator", "", r.tick()); err != nil {
+		t.Fatal(err)
+	}
+	if m := r.queue(t); m.ReviewTask != "" || m.Review != ledger.GatePending {
+		t.Fatalf("a review with nobody free: %+v", m)
+	}
+	r.f.tickMerges(context.Background(), r.tick())
+	if m := r.merge(t); m.ReviewTask != "" {
+		t.Fatalf("a review started on a busy fleet: %+v", m)
+	}
+	r.rotate() // the cart's agent starts fresh, free
+	if m := r.merge(t); m.ReviewTask == "" {
+		t.Fatalf("the review did not start once an agent was free: %+v", m)
+	}
+}
+
 // A branch that touches a risky path waits for the operator's approval; the lead cannot give it, the operator can.
 func TestARiskyPathWaitsOnTheOperatorsApproval(t *testing.T) {
 	r := newMergeRig(t, mergePlan)

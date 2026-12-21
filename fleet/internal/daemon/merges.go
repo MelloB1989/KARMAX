@@ -432,6 +432,9 @@ func (f *Fleet) advanceMerges(ctx context.Context, project string, now time.Time
 			continue
 		}
 		f.newCommits(ctx, p, m, now)
+		if m.Review == ledger.GatePending && m.ReviewTask == "" && f.cfg.Merge.Reviews() {
+			f.startReview(ctx, p, m, now) // nobody was free when it was queued
+		}
 		f.settleMerge(ctx, p, m.ID, now)
 	}
 }
