@@ -6,23 +6,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
 // DefaultTimeout bounds each git command when the context has no deadline.
 const DefaultTimeout = 30 * time.Second
 
-// gitCmd is the command line every call starts from: no pager, no color, no
-// external diff, paths unquoted but for the bytes that need it.
-func gitCmd(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
-	full := append([]string{"-C", dir, "--no-pager", "-c", "core.quotepath=false", "-c", "color.ui=false"}, args...)
-	cmd := exec.CommandContext(ctx, "git", full...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
-	cmd.Env = append(cmd.Env, env...)
-	return cmd
+// gitCmd is the command line every call starts from: safegit's, no color,
+// paths unquoted but for the bytes that need it.
+func gitCmd(ctx context.Context, dir string, env []string, args ...string) (*exec.Cmd, error) {
+	full := append([]string{"-c", "core.quotepath=false", "-c", "color.ui=false"}, args...)
+	return safegit.Command(ctx, dir, append([]string{"GIT_OPTIONAL_LOCKS=0", "LC_ALL=C"}, env...), full...)
 }
 
 // bound is ctx with DefaultTimeout when it has no deadline of its own.
@@ -38,7 +36,10 @@ func run(ctx context.Context, dir string, env []string, args ...string) (string,
 	ctx, cancel := bound(ctx)
 	defer cancel()
 	var out, errb bytes.Buffer
-	cmd := gitCmd(ctx, dir, env, args...)
+	cmd, err := gitCmd(ctx, dir, env, args...)
+	if err != nil {
+		return "", err
+	}
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
 		return "", gitErr(ctx, args, errb.String(), err)
@@ -52,7 +53,10 @@ func runCapped(ctx context.Context, dir string, max int, args ...string) (out []
 	ctx, cancel := bound(ctx)
 	defer cancel()
 	var errb bytes.Buffer
-	cmd := gitCmd(ctx, dir, nil, args...)
+	cmd, err := gitCmd(ctx, dir, nil, args...)
+	if err != nil {
+		return nil, false, err
+	}
 	cmd.Stderr = &errb
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {

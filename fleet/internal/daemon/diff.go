@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -17,6 +16,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/gitdiff"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
 // maxCommits caps the commits a diff lists.
@@ -167,7 +167,7 @@ func firstRef(ctx context.Context, dir string, refs ...string) string {
 		if strings.HasPrefix(r, "-") {
 			continue
 		}
-		if _, err := gitOut(ctx, dir, "rev-parse", "--verify", "-q", r+"^{commit}"); err == nil {
+		if _, err := gitOut(ctx, dir, "rev-parse", "--verify", "-q", "--end-of-options", r+"^{commit}"); err == nil {
 			return r
 		}
 	}
@@ -177,7 +177,7 @@ func firstRef(ctx context.Context, dir string, refs ...string) string {
 // commits are the commits from base to head, oldest first, with their numstat totals.
 func commits(ctx context.Context, dir, base, head string) ([]fleetapi.Commit, error) {
 	out, err := gitOut(ctx, dir, "log", "--reverse", "-n", strconv.Itoa(maxCommits), "--no-color", "--numstat",
-		"--format=%x01%H%x00%h%x00%an%x00%ct%x00%s", base+".."+head, "--")
+		"--format=%x01%H%x00%h%x00%an%x00%ct%x00%s", "--end-of-options", base+".."+head, "--")
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +222,10 @@ func gitOut(ctx context.Context, dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, gitdiff.DefaultTimeout)
 	defer cancel()
 	var out, errb bytes.Buffer
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "--no-pager", "-c", "core.quotepath=false"}, args...)...)
+	cmd, err := safegit.Command(ctx, dir, nil, append([]string{"-c", "core.quotepath=false"}, args...)...)
+	if err != nil {
+		return "", err
+	}
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
 		msg, _, _ := strings.Cut(strings.TrimSpace(errb.String()), "\n")
