@@ -55,6 +55,7 @@ var guestAllowed = []string{
 	"GET /v1/peek", "PUT /v1/agents/{agent}/files", "GET /v1/agents/{agent}/files", "POST /v1/agents/{agent}/rsh",
 	"GET /v1/watch", "GET /v1/screens", "GET /v1/term/{worker}",
 	"GET /v1/events", "GET /v1/status", "GET /v1/quota", "GET /v1/usage", "GET /v1/activity", "GET /v1/today",
+	"GET /v1/views/file",
 }
 
 // noLendsIP is a guest device with nothing lent.
