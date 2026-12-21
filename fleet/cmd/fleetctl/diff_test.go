@@ -158,7 +158,9 @@ func TestDiffAgainstATestFleetd(t *testing.T) {
 	snap := g("commit-tree", "-p", "HEAD", "-m", "snapshot 1 of T1", tree)
 	g("update-ref", "refs/fleet/snap/T1/1", snap)
 
-	cfg, err := config.Parse([]byte("home: /h\ncode: " + code + "\nhosts: {build-1: {exec: [docker]}}\norchestrator: {host: build-1, token_env: O}\nagents:\n  agent-03: {host: build-1, token_env: T3}\n"))
+	// build-1 is a runner of its own (a fleetd_url): no agent on fleetd's
+	// host writes code, so its git runs here, not in the box.
+	cfg, err := config.Parse([]byte("home: /h\ncode: " + code + "\nhosts: {build-1: {exec: [docker], fleetd_url: \"http://192.0.2.10:7879\"}}\norchestrator: {host: build-1, token_env: O}\nagents:\n  agent-03: {host: build-1, token_env: T3}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
