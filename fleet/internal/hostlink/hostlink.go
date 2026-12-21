@@ -112,10 +112,18 @@ func (s Spec) URL(path string) string { return s.Target + ":" + path }
 // fleetd never falls back to a connection of its own.
 var ErrNoMaster = errors.New("the link's ssh master is not up")
 
+// Master is ErrNoMaster when the link's master is not there to carry a command.
+func (s Spec) Master() error {
+	if _, err := os.Stat(s.ControlPath()); err != nil {
+		return fmt.Errorf("ssh %s: %w", s.Host, ErrNoMaster)
+	}
+	return nil
+}
+
 // Run runs a shell command on the host, through the master only.
 func (s Spec) Run(ctx context.Context, script string) ([]byte, error) {
-	if _, err := os.Stat(s.ControlPath()); err != nil {
-		return nil, fmt.Errorf("ssh %s: %w", s.Host, ErrNoMaster)
+	if err := s.Master(); err != nil {
+		return nil, err
 	}
 	argv := s.RunArgv(script)
 	var out, errb bytes.Buffer

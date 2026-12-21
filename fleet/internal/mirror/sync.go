@@ -17,6 +17,8 @@ import (
 
 // Remote is a host reached over its link: hostlink.Spec.
 type Remote interface {
+	// Master fails when the link cannot carry git without a connection of its own.
+	Master() error
 	Run(ctx context.Context, script string) ([]byte, error)
 	GitSSH() string
 	URL(path string) string
@@ -395,6 +397,9 @@ func (s *Syncer) Tip(ctx context.Context, repo, branch string) string {
 
 // refs are canonical's refs and the mirror's, freshly fetched into the stage.
 func (s *Syncer) refs(ctx context.Context, repo string) (canon, mirror map[string]string, err error) {
+	if err := s.Remote.Master(); err != nil {
+		return nil, nil, err
+	}
 	dir := filepath.Join(s.Code, repo)
 	st := s.stage()
 	_, err = s.git(ctx, dir, "fetch", "-q", "--no-tags", "--prune", "--no-write-fetch-head", "--upload-pack="+uploadPack,
