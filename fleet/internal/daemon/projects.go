@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,7 @@ import (
 type projState struct {
 	mu        sync.Mutex
 	desk      LeadDesk
+	leads     map[string]string // a lead token's hash to its project (lead.go)
 	importAt  map[string]time.Time
 	importErr map[string]string
 	loopAt    time.Time
@@ -181,6 +183,28 @@ func (f *Fleet) ImportPlan(ctx context.Context, id string, now time.Time) error 
 	return nil
 }
 
+// normSettings checks the plan's risky patterns and specs, and keeps them as they are matched; a bad one refuses the plan.
+func normSettings(pl *ledger.Plan, s *plan.Settings) error {
+	for i, r := range s.Risky {
+		if err := CheckPattern(r); err != nil {
+			return fmt.Errorf("plan: %w", err)
+		}
+		s.Risky[i] = normPattern(r)
+	}
+	if s.Specs != "" {
+		if err := CheckPattern(s.Specs); err != nil {
+			return fmt.Errorf("plan: specs: %w", err)
+		}
+		s.Specs = strings.Trim(strings.TrimSpace(s.Specs), "/")
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	pl.Settings = string(b)
+	return nil
+}
+
 func notFoundProject(err error) error {
 	if errors.Is(err, ledger.ErrNoProject) {
 		return fmt.Errorf("%w: %v", ErrNoTask, err)
@@ -198,11 +222,11 @@ func (f *Fleet) importPlan(ctx context.Context, p ledger.Project, force bool, no
 		p.PlanCommit = cur.PlanCommit
 	}
 	dir := f.cfg.Code + "/" + p.Repo
-	out, err := f.git(ctx, dir, "rev-parse", "--verify", "--end-of-options", p.Base+"^{commit}")
+	// The plan merges build on: the push remote's base after a fetch, never a working copy someone can move.
+	commit, err := f.baseHead(ctx, dir, f.fetch(ctx, dir), p.Base)
 	if err != nil {
 		return err
 	}
-	commit := strings.TrimSpace(out)
 	if commit == p.PlanCommit && !force {
 		return nil
 	}
@@ -216,6 +240,9 @@ func (f *Fleet) importPlan(ctx context.Context, p ledger.Project, force bool, no
 	}
 	if s.Project != "" && s.Project != p.ID {
 		return fmt.Errorf("plan: project %q, but this is project %s", s.Project, p.ID)
+	}
+	if err := normSettings(&pl, &s); err != nil {
+		return err
 	}
 	before, err := f.db.PlanTasks(p.ID, "")
 	if err != nil {
