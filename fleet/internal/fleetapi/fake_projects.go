@@ -285,3 +285,81 @@ func (f *Fake) JobLog(ctx context.Context, id string, after int64) (string, int6
 	}
 	return l[max(after, 0):], int64(len(l)), nil
 }
+
+// The shop's diffs (DiffClient): the cart branch has two commits and a snapshot of work in progress.
+
+const (
+	fakeCartTask    = "20261221-m2-cart-7a8b"
+	fakeCartCommit1 = "3e1f0a7c9b2d4e6f8a0b1c2d3e4f5a6b7c8d9e0f"
+	fakeCartCommit2 = "8c4d2b6e0f1a3c5e7a9b0c1d2e3f4a5b6c7d8e9f"
+)
+
+func (f *Fake) Timeline(ctx context.Context, task string) (*Timeline, error) {
+	if task != fakeCartTask {
+		return nil, fmt.Errorf("no diff for task %q", task)
+	}
+	now := f.Now()
+	return &Timeline{Items: []TimelineItem{
+		{Kind: TimelineBase, Ref: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", Short: "a1b2c3d", Subject: "main", At: now.Add(-50 * time.Minute)},
+		{Kind: TimelineCommit, Ref: fakeCartCommit1, Short: fakeCartCommit1[:7], Subject: "cart: the Cart service and its store", At: now.Add(-35 * time.Minute)},
+		{Kind: TimelineCommit, Ref: fakeCartCommit2, Short: fakeCartCommit2[:7], Subject: "cart: Reserve holds stock for a checkout", At: now.Add(-12 * time.Minute)},
+		{Kind: TimelineSnapshot, Ref: "refs/fleet/snap/" + fakeCartTask + "/4", Short: "snap 4", Subject: "work in progress", At: now.Add(-3 * time.Minute)},
+	}}, nil
+}
+
+func (f *Fake) Diff(ctx context.Context, q DiffQuery) (*Diff, error) {
+	if q.Task != fakeCartTask {
+		return nil, fmt.Errorf("no diff for task %q", q.Task)
+	}
+	if q.Snapshot != 0 && q.Commit != "" {
+		return nil, fmt.Errorf("a snapshot or a commit, not both")
+	}
+	store := FileDiff{Path: "cart/store.go", Status: DiffAdded, Added: 6, Hunks: []Hunk{{OldStart: 0, OldLines: 0, NewStart: 1, NewLines: 6, Lines: []DiffLine{
+		{Kind: '+', New: 1, Text: "package cart"}, {Kind: '+', New: 2, Text: ""},
+		{Kind: '+', New: 3, Text: "// Store keeps carts and the stock held for them."},
+		{Kind: '+', New: 4, Text: "type Store interface {"}, {Kind: '+', New: 5, Text: "\tHold(ctx context.Context, sku string, qty int) (HoldID, error)"},
+		{Kind: '+', New: 6, Text: "}"}}}}}
+	reserve := FileDiff{Path: "cart/cart.go", Status: DiffModified, Added: 7, Deleted: 2, Hunks: []Hunk{{OldStart: 18, OldLines: 6, NewStart: 18, NewLines: 11, Header: "func (c *Cart) Add(sku string, qty int) error {", Lines: []DiffLine{
+		{Kind: ' ', Old: 18, New: 18, Text: "\treturn nil"}, {Kind: ' ', Old: 19, New: 19, Text: "}"}, {Kind: ' ', Old: 20, New: 20, Text: ""},
+		{Kind: '-', Old: 21, Text: "// Reserve is not there yet."}, {Kind: '-', Old: 22, Text: "func (c *Cart) Reserve() {}"},
+		{Kind: '+', New: 21, Text: "// Reserve holds qty of sku for a checkout, so it cannot be sold twice."},
+		{Kind: '+', New: 22, Text: "func (c *Cart) Reserve(ctx context.Context, sku string, qty int) (HoldID, error) {"},
+		{Kind: '+', New: 23, Text: "\tif qty <= 0 {"}, {Kind: '+', New: 24, Text: "\t\treturn \"\", ErrBadQty"}, {Kind: '+', New: 25, Text: "\t}"},
+		{Kind: '+', New: 26, Text: "\treturn c.store.Hold(ctx, sku, qty)"}, {Kind: '+', New: 27, Text: "}"},
+		{Kind: ' ', Old: 23, New: 28, Text: ""}}}}}
+	test := FileDiff{Path: "cart/cart_test.go", Status: DiffModified, Added: 6, Hunks: []Hunk{{OldStart: 40, OldLines: 2, NewStart: 40, NewLines: 8, Lines: []DiffLine{
+		{Kind: ' ', Old: 40, New: 40, Text: "}"}, {Kind: ' ', Old: 41, New: 41, Text: ""},
+		{Kind: '+', New: 42, Text: "func TestReserveRefusesOversell(t *testing.T) {"}, {Kind: '+', New: 43, Text: "\tc := newCart(t, 1)"},
+		{Kind: '+', New: 44, Text: "\tif _, err := c.Reserve(ctx, \"sku-1\", 2); err == nil {"}, {Kind: '+', New: 45, Text: "\t\tt.Fatal(\"oversold\")"},
+		{Kind: '+', New: 46, Text: "\t}"}, {Kind: '+', New: 47, Text: "}"}}}}}
+	d := &Diff{Base: "main", Head: "fleet/agent-01/m2-cart", MergeBase: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"}
+	switch {
+	case q.Snapshot != 0:
+		d.Head, d.Files = fmt.Sprintf("refs/fleet/snap/%s/%d", q.Task, q.Snapshot), []FileDiff{test}
+	case q.Commit == fakeCartCommit1:
+		d.Head, d.Files = q.Commit, []FileDiff{store}
+	case q.Commit == fakeCartCommit2:
+		d.Head, d.Files = q.Commit, []FileDiff{reserve}
+	case q.Commit != "":
+		return nil, fmt.Errorf("no commit %s on %s", q.Commit, q.Task)
+	default:
+		d.Files = []FileDiff{reserve, store}
+	}
+	if q.Path != "" {
+		var keep []FileDiff
+		for _, x := range d.Files {
+			if x.Path == q.Path {
+				keep = append(keep, x)
+			}
+		}
+		d.Files = keep
+	}
+	if q.Stat {
+		for i := range d.Files {
+			d.Files[i].Hunks = nil
+		}
+	}
+	return d, nil
+}
+
+var _ DiffClient = (*Fake)(nil)

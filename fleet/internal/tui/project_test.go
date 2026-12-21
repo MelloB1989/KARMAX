@@ -359,3 +359,44 @@ func TestOneProjectNeedsNoPicker(t *testing.T) {
 		t.Errorf("one project was not opened at once: %q", a.proj.id)
 	}
 }
+
+func TestTheDiffTabStepsThroughCommitsAndSnapshots(t *testing.T) {
+	a, _ := projApp(t, fleetapi.RoleAdmin, 160, 50)
+	openTask(t, a, "m2-cart")
+	pressSettle(a, "right", "right")
+	shows(t, a, "cart/cart.go", "cart/store.go", "Reserve holds qty of sku")
+	p := a.current().(*projOverview).pane
+	if p.diff.v.Shown() == nil || len(p.diff.v.Shown().Files) != 2 {
+		t.Fatalf("the branch diff is not shown: %+v", p.diff.v.Shown())
+	}
+	pressSettle(a, "[")
+	if p.sub != subDiff {
+		t.Fatal("[ left the Diff tab")
+	}
+	if d := p.diff.v.Shown(); d == nil || d.Head != fakeCommit(2) {
+		t.Errorf("[ did not load the second commit: %+v", d)
+	}
+	pressSettle(a, "w")
+	if d := p.diff.v.Shown(); d == nil || len(d.Files) != 1 || d.Files[0].Path != "cart/cart_test.go" {
+		t.Errorf("w did not show the newest snapshot's work: %+v", d)
+	}
+}
+
+func fakeCommit(n int) string {
+	return map[int]string{1: "3e1f0a7c9b2d4e6f8a0b1c2d3e4f5a6b7c8d9e0f", 2: "8c4d2b6e0f1a3c5e7a9b0c1d2e3f4a5b6c7d8e9f"}[n]
+}
+
+func TestATimelineItemIsItsDiffQuery(t *testing.T) {
+	for _, c := range []struct {
+		it   fleetapi.TimelineItem
+		want fleetapi.DiffQuery
+	}{
+		{fleetapi.TimelineItem{Kind: fleetapi.TimelineBase, Ref: "abc"}, fleetapi.DiffQuery{Task: "t1"}},
+		{fleetapi.TimelineItem{Kind: fleetapi.TimelineCommit, Ref: "abc"}, fleetapi.DiffQuery{Task: "t1", Commit: "abc"}},
+		{fleetapi.TimelineItem{Kind: fleetapi.TimelineSnapshot, Ref: "refs/fleet/snap/t1/7"}, fleetapi.DiffQuery{Task: "t1", Snapshot: 7}},
+	} {
+		if got := diffAt("t1", c.it); got != c.want {
+			t.Errorf("%+v: %+v, want %+v", c.it, got, c.want)
+		}
+	}
+}

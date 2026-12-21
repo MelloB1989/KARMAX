@@ -4,37 +4,37 @@
 │ ● m2-cart Cart service                                                                            working · agent-01 │
 │  Brief  Thread 3  Diff  Artifacts 1  Jobs 2                                                                          │
 │ ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────── │
-│ branch fleet/agent-01/m2-cart                                                                                        │
-│ latest snapshot +388 −21 9f                                                                                          │
-│                                                                                                                      │
-│ The diff viewer is not in this build yet.                                                                            │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
+│ ╭─ Timeline ─────────────────────╮┏━ M cart/cart.go ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓ │
+│ │  ◆ a1b2c3d main             50m│┃@@ -18,6 +18,11 @@ func (c *Cart) Add(sku string, qty int) error {              ┃ │
+│ │  ● 3e1f0a7 cart: the Cart … 35m│┃18 18      return nil                                                           ┃ │
+│ │  ● 8c4d2b6 cart: Reserve h… 12m│┃19 19  }                                                                        ┃ │
+│ │▸ ◌ snap 4 work in progress   3m│┃20 20                                                                           ┃ │
+│ ╰────────────────────────────────╯┃21    -// Reserve is not there yet.                                             ┃ │
+│ ╭─ Files 2 +13 −2 ───────────────╮┃22    -func (c *Cart) Reserve() {}                                              ┃ │
+│ │▸ M cart/cart.go           +7 −2│┃   21 +// Reserve holds qty of sku for a checkout, so it cannot be sold twice.  ┃ │
+│ │  A cart/store.go          +6 −0│┃   22 +func (c *Cart) Reserve(ctx context.Context, sku string, qty int) (HoldID…┃ │
+│ │                                │┃   23 +    if qty <= 0 {                                                        ┃ │
+│ │                                │┃   24 +        return "", ErrBadQty                                             ┃ │
+│ │                                │┃   25 +    }                                                                    ┃ │
+│ │                                │┃   26 +    return c.store.Hold(ctx, sku, qty)                                   ┃ │
+│ │                                │┃   27 +}                                                                        ┃ │
+│ │                                │┃23 28                                                                           ┃ │
+│ │                                │┃                                                                                ┃ │
+│ │                                │┃                                                                                ┃ │
+│ │                                │┃                                                                                ┃ │
+│ │                                │┃                                                                                ┃ │
+│ │                                │┃                                                                                ┃ │
+│ │                                │┃                                                                                ┃ │
+│ │                                │┃                                                                                ┃ │
+│ │                                │┃                                                                                ┃ │
+│ │                                │┃                                                                                ┃ │
+│ │                                │┃                                                                                ┃ │
+│ │                                │┃                                                                                ┃ │
+│ │                                │┃                                                                                ┃ │
+│ │                                │┃                                                                                ┃ │
+│ │                                │┃                                                                                ┃ │
+│ │                                │┃at snap 4 · unified                                                         1/14┃ │
+│ ╰────────────────────────────────╯┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛ │
 ├──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-│ ←→ brief · thread · diff · artifacts · jobs · esc back · ? help · q quit                     made by MelloB · v0.3.0 │
+│ ←→ brief · thread · diff · artifacts · jobs · ↑↓ scroll · f files · s side by side · n/N h…  made by MelloB · v0.3.0 │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
