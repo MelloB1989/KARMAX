@@ -20,13 +20,15 @@ CREATE TABLE IF NOT EXISTS milestones (
 CREATE TABLE IF NOT EXISTS plan_tasks (
   project TEXT NOT NULL, id TEXT NOT NULL, milestone TEXT NOT NULL, ord INTEGER NOT NULL,
   title TEXT NOT NULL, brief TEXT, repo TEXT, compute TEXT, state TEXT NOT NULL,
-  task TEXT, session TEXT, handoff TEXT, note TEXT, skills TEXT, updated INTEGER NOT NULL,
+  task TEXT, session TEXT, handoff TEXT, note TEXT, skills TEXT, updated INTEGER NOT NULL, tries INTEGER,
   PRIMARY KEY (project, id));
 CREATE INDEX IF NOT EXISTS plan_tasks_task ON plan_tasks(task);
 CREATE TABLE IF NOT EXISTS task_links (
   id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, src TEXT NOT NULL, dst TEXT NOT NULL,
   kind TEXT NOT NULL, reason TEXT, by TEXT, at INTEGER NOT NULL, resolved INTEGER,
   UNIQUE (project, src, dst, kind));
+CREATE TABLE IF NOT EXISTS project_told (
+  project TEXT NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (project, key));
 `
 
 // Project states.
@@ -111,6 +113,7 @@ type PlanTask struct {
 	Handoff   string    `json:"handoff,omitempty"`
 	Note      string    `json:"note,omitempty"`
 	Skills    []string  `json:"skills,omitempty"` // from the project's skills library, besides fleet
+	Tries     int       `json:"tries,omitempty"`  // runs that ended without a report since the last one that did
 	Updated   time.Time `json:"updated"`
 }
 
@@ -229,6 +232,11 @@ func (db *DB) ImportPlan(project string, p Plan, now time.Time) error {
 		append([]any{PlanCancelled, now.Unix(), project, PlanMerged, PlanCancelled}, idsOf(p.Tasks, func(t PlanTask) string { return t.ID })...)...); err != nil {
 		return err
 	}
+	// A task dropped and added again starts clean: no run, session, handoff, note or tries of its last life.
+	if _, err := tx.Exec(`UPDATE plan_tasks SET task=NULL, session=NULL, handoff=NULL, note=NULL, tries=NULL WHERE project=? AND state=? AND id IN (`+placeholders(len(p.Tasks))+`)`,
+		append([]any{project, PlanCancelled}, idsOf(p.Tasks, func(t PlanTask) string { return t.ID })...)...); err != nil {
+		return err
+	}
 	for _, t := range p.Tasks {
 		if t.State == "" {
 			t.State = PlanPlanned
@@ -242,6 +250,7 @@ func (db *DB) ImportPlan(project string, p Plan, now time.Time) error {
 			return err
 		}
 	}
+
 	if _, err := tx.Exec(`DELETE FROM task_links WHERE project=? AND kind=?`, project, LinkDependsOn); err != nil {
 		return err
 	}
@@ -250,6 +259,12 @@ func (db *DB) ImportPlan(project string, p Plan, now time.Time) error {
 			project, l.Src, l.Dst, LinkDependsOn, nullStr(l.Reason), "plan", now.Unix()); err != nil {
 			return err
 		}
+	}
+	// A ready task nobody took that gained a dependency waits for it again.
+	if _, err := tx.Exec(`UPDATE plan_tasks SET state=?, updated=? WHERE project=? AND state=? AND task IS NULL
+		AND id IN (SELECT src FROM task_links WHERE project=? AND kind=? AND resolved IS NULL)`,
+		PlanPlanned, now.Unix(), project, PlanReady, project, LinkDependsOn); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -297,14 +312,14 @@ func (db *DB) SetMilestoneState(project, id, state string, now time.Time) error 
 }
 
 const planTaskCols = `project, id, milestone, ord, title, COALESCE(brief,''), COALESCE(repo,''), COALESCE(compute,''), state,
-	COALESCE(task,''), COALESCE(session,''), COALESCE(handoff,''), COALESCE(note,''), COALESCE(skills,''), updated`
+	COALESCE(task,''), COALESCE(session,''), COALESCE(handoff,''), COALESCE(note,''), COALESCE(skills,''), COALESCE(tries,0), updated`
 
 func scanPlanTask(row interface{ Scan(...any) error }) (PlanTask, error) {
 	var t PlanTask
 	var up int64
 	var skills string
 	err := row.Scan(&t.Project, &t.ID, &t.Milestone, &t.Ord, &t.Title, &t.Brief, &t.Repo, &t.Compute, &t.State,
-		&t.Task, &t.Session, &t.Handoff, &t.Note, &skills, &up)
+		&t.Task, &t.Session, &t.Handoff, &t.Note, &skills, &t.Tries, &up)
 	t.Updated = time.Unix(up, 0)
 	if skills != "" {
 		t.Skills = strings.Split(skills, ",")
@@ -347,10 +362,28 @@ func (db *DB) PlanTaskOf(task string) (*PlanTask, error) {
 // PlanTaskUpdate changes a plan task's live state; a nil field is left as it is.
 type PlanTaskUpdate struct {
 	State, Task, Session, Handoff, Note *string
+	Tries                               *int
 }
 
 // UpdatePlanTask applies u to one plan task.
 func (db *DB) UpdatePlanTask(project, id string, u PlanTaskUpdate, now time.Time) error {
+	n, err := db.updatePlanTask(project, id, u, nil, now)
+	if err == nil && n == 0 {
+		return ErrNoPlanTask
+	}
+	return err
+}
+
+// PlanTaskWas is what a plan task must still be for a conditional update: its state, and the fleet task it names ("" for none).
+type PlanTaskWas struct{ State, Task string }
+
+// UpdatePlanTaskIf applies u only if the plan task is still as was says; false when it moved meanwhile.
+func (db *DB) UpdatePlanTaskIf(project, id string, was PlanTaskWas, u PlanTaskUpdate, now time.Time) (bool, error) {
+	n, err := db.updatePlanTask(project, id, u, &was, now)
+	return n == 1, err
+}
+
+func (db *DB) updatePlanTask(project, id string, u PlanTaskUpdate, was *PlanTaskWas, now time.Time) (int64, error) {
 	sets, args := []string{"updated=?"}, []any{now.Unix()}
 	for _, f := range []struct {
 		col string
@@ -361,14 +394,54 @@ func (db *DB) UpdatePlanTask(project, id string, u PlanTaskUpdate, now time.Time
 			args = append(args, nullStr(*f.v))
 		}
 	}
-	res, err := db.sql.Exec(`UPDATE plan_tasks SET `+strings.Join(sets, ", ")+` WHERE project=? AND id=?`, append(args, project, id)...)
+	if u.Tries != nil {
+		sets = append(sets, "tries=?")
+		args = append(args, nullInt(int64(*u.Tries)))
+	}
+	q := `UPDATE plan_tasks SET ` + strings.Join(sets, ", ") + ` WHERE project=? AND id=?`
+	args = append(args, project, id)
+	if was != nil {
+		q += ` AND state=? AND COALESCE(task,'')=?`
+		args = append(args, was.State, was.Task)
+	}
+	res, err := db.sql.Exec(q, args...)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNoPlanTask
+	return res.RowsAffected()
+}
+
+// Told records that a project's lead was told of key; false when it had been already.
+func (db *DB) Told(project, key string, now time.Time) (bool, error) {
+	res, err := db.sql.Exec(`INSERT OR IGNORE INTO project_told(project, key, at) VALUES(?,?,?)`, project, key, now.Unix())
+	if err != nil {
+		return false, err
 	}
-	return nil
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// ForgetTold drops a project's told keys with a prefix except those kept, so what comes back is told again.
+func (db *DB) ForgetTold(project, prefix string, keep []string) error {
+	q, args := `DELETE FROM project_told WHERE project=? AND substr(key, 1, ?)=?`, []any{project, len(prefix), prefix}
+	if len(keep) > 0 {
+		q += ` AND key NOT IN (` + placeholders(len(keep)) + `)`
+		args = append(args, idsOf(keep, func(k string) string { return k })...)
+	}
+	_, err := db.sql.Exec(q, args...)
+	return err
+}
+
+// ResolveLink marks one link resolved.
+func (db *DB) ResolveLink(id int64, now time.Time) error {
+	_, err := db.sql.Exec(`UPDATE task_links SET resolved=? WHERE id=? AND resolved IS NULL`, now.Unix(), id)
+	return err
+}
+
+// ResolveLinksFrom marks resolved every open link of a kind from src: what it waited on no longer matters.
+func (db *DB) ResolveLinksFrom(project, src, kind string, now time.Time) error {
+	_, err := db.sql.Exec(`UPDATE task_links SET resolved=? WHERE project=? AND src=? AND kind=? AND resolved IS NULL`, now.Unix(), project, src, kind)
+	return err
 }
 
 // AddLink records that src waits on dst and returns its id; the same open link twice is one.
