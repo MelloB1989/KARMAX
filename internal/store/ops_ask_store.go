@@ -122,6 +122,7 @@ func (s *Store) CreateOpsAsk(a OpsAsk) error {
 	if a.State == "" {
 		a.State = OpsAskPending
 	}
+	a.CreatedAt, a.ExpiresAt = a.CreatedAt.UTC(), a.ExpiresAt.UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var n int
@@ -193,6 +194,34 @@ func (s *Store) ListOpsAsks(state string, limit int) ([]OpsAsk, error) {
 	return out, rows.Err()
 }
 
+// ListOpsAsksAfter pages through asks in state oldest first: pass the last
+// row's created_at and id to get the next page.
+func (s *Store) ListOpsAsksAfter(state string, created time.Time, id string, limit int) ([]OpsAsk, error) {
+	if err := s.EnsureOpsAsks(); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	created = created.UTC()
+	rows, err := s.query(`SELECT `+opsAskColumns+` FROM ops_asks
+WHERE state = ? AND (created_at > ? OR (created_at = ? AND id > ?))
+ORDER BY created_at, id LIMIT ?`, state, created, created, id, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []OpsAsk
+	for rows.Next() {
+		a, err := scanOpsAsk(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 // SetOpsAskDeliveries records where an ask was posted.
 func (s *Store) SetOpsAskDeliveries(id, deliveriesJSON string) error {
 	s.mu.Lock()
@@ -202,13 +231,19 @@ func (s *Store) SetOpsAskDeliveries(id, deliveriesJSON string) error {
 }
 
 // ResolveOpsAsk moves a pending ask to state (decided or expired) and reports
-// whether this call did it: the first answer wins.
+// whether this call did it: the first answer wins. An ask is decided only
+// before it expires, and expired only after.
 func (s *Store) ResolveOpsAsk(id, state, decision, reason, by, via string, at time.Time) (bool, error) {
+	at = at.UTC()
+	expiry := `expires_at > ?`
+	if state == OpsAskExpired {
+		expiry = `expires_at <= ?`
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	res, err := s.exec(`
 UPDATE ops_asks SET state = ?, decision = ?, reason = ?, decided_by = ?, decided_via = ?, decided_at = ?
-WHERE id = ? AND state = 'pending'`, state, decision, reason, by, via, at, id)
+WHERE id = ? AND state = 'pending' AND `+expiry, state, decision, reason, by, via, at, id, at)
 	if err != nil {
 		return false, err
 	}
@@ -219,6 +254,7 @@ WHERE id = ? AND state = 'pending'`, state, decision, reason, by, via, at, id)
 // MarkOpsAskReminded records the one reminder, and reports whether this call
 // did it.
 func (s *Store) MarkOpsAskReminded(id string, at time.Time) (bool, error) {
+	at = at.UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	res, err := s.exec(`UPDATE ops_asks SET reminded_at = ? WHERE id = ? AND state = 'pending' AND reminded_at IS NULL`, at, id)
