@@ -354,7 +354,7 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 	for _, e := range o.Events {
 		// fleet.* is fleetd's own record (a secret read, an alert): an agent's
 		// hook cannot write one.
-		if strings.HasPrefix(e.Event, "fleet.") {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(e.Event)), "fleet.") {
 			f.Log("%s: a hook event of kind %q refused", name, e.Event)
 			continue
 		}

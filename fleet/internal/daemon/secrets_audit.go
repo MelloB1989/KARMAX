@@ -264,9 +264,15 @@ func (f *Fleet) alertNewReaders(ctx context.Context) error {
 	if err != nil || len(readers) == 0 {
 		return err
 	}
+	if err := f.alertLogReaders(ctx, readers); err != nil {
+		return err
+	}
 	byAgent := map[string][]ledger.NewReader{}
 	var agents []string
 	for _, r := range readers {
+		if r.Via == "log" {
+			continue
+		}
 		if byAgent[r.Agent] == nil {
 			agents = append(agents, r.Agent)
 		}
@@ -289,40 +295,95 @@ func (f *Fleet) alertNewReaders(ctx context.Context) error {
 	return nil
 }
 
-// alertReleases walks releases after cursor in order, the window of those
-// before them rebuilt from the log. A burst starts at a read that takes the
-// window over the limit, and is one alert however long it lasts: it ends
-// only once a full window has passed at or under the limit, so reads that
-// hover at the limit are not a burst each. burst_until is when the window
-// last fell back to the limit, or will with no more reads.
+// alertLogReaders is one alert for every reader known only from an older
+// fleetd's event log, which hooks could write: who, by that log, read what.
+func (f *Fleet) alertLogReaders(ctx context.Context, readers []ledger.NewReader) error {
+	var rs []ledger.NewReader
+	read := map[string][]string{}
+	var agents []string
+	for _, r := range readers {
+		if r.Via != "log" {
+			continue
+		}
+		if read[r.Agent] == nil {
+			agents = append(agents, r.Agent)
+		}
+		read[r.Agent] = append(read[r.Agent], r.Secret)
+		rs = append(rs, r)
+	}
+	if len(rs) == 0 {
+		return nil
+	}
+	sort.Strings(agents)
+	var parts []string
+	for _, a := range agents {
+		sort.Strings(read[a])
+		parts = append(parts, a+" read "+strings.Join(read[a], ", "))
+	}
+	text := fmt.Sprintf("Secret: an older fleetd's event log, which agents' hooks could write, says %s; fleetd has no record of its own of these: fleetctl secret audit",
+		strings.Join(parts, "; "))
+	if err := f.notifySecret(ctx, "", text); err != nil {
+		return err
+	}
+	return f.db.ReadersAlerted(rs)
+}
+
+// alertReleases walks releases after cursor in order, each agent's window
+// of those before them rebuilt from the log. An agent's burst starts at a
+// read that takes its window over the limit, and is one alert, again only
+// when its count doubles past the last one told: it ends once a full window
+// has passed at or under the limit, so reads that hover at the limit are not
+// a burst each. burst_until:<agent> is when its window last fell back to the
+// limit, or will with no more reads; burst_told:<agent> the count last told.
 func (f *Fleet) alertReleases(ctx context.Context, p config.SecretsPolicy, cursor int64, rs []ledger.Release) error {
 	before, err := f.db.Releases("", rs[0].At.Add(-p.BurstWindow))
 	if err != nil {
 		return err
 	}
-	var window []time.Time
+	windows := map[string][]time.Time{}
 	for _, r := range before {
 		if r.ID <= cursor {
-			window = append(window, r.At)
+			windows[r.Agent] = append(windows[r.Agent], r.At)
 		}
 	}
 	spell, err := f.db.SecretAlertState("quiet_spell")
 	if err != nil {
 		return err
 	}
-	until, err := f.db.SecretAlertState("burst_until")
-	if err != nil {
-		return err
+	type burst struct{ until, told int64 }
+	bursts := map[string]*burst{}
+	burstOf := func(agent string) (*burst, error) {
+		if b, ok := bursts[agent]; ok {
+			return b, nil
+		}
+		u, err := f.db.SecretAlertState("burst_until:" + agent)
+		if err != nil {
+			return nil, err
+		}
+		t, err := f.db.SecretAlertState("burst_told:" + agent)
+		if err != nil {
+			return nil, err
+		}
+		bursts[agent] = &burst{u, t}
+		return bursts[agent], nil
 	}
 	for _, r := range rs {
-		window = slices.DeleteFunc(window, func(at time.Time) bool { return !at.After(r.At.Add(-p.BurstWindow)) })
+		window := slices.DeleteFunc(windows[r.Agent], func(at time.Time) bool { return !at.After(r.At.Add(-p.BurstWindow)) })
 		window = append(window, r.At)
 		slices.SortFunc(window, time.Time.Compare)
+		windows[r.Agent] = window
+		b, err := burstOf(r.Agent)
+		if err != nil {
+			return err
+		}
 		var msgs []string
-		over := len(window) > p.BurstReads
-		if over && r.At.Unix()-until >= int64(p.BurstWindow/time.Second) {
-			msgs = append(msgs, fmt.Sprintf("Secret: %d reads in the last %s, more than the %d allowed; the latest by %s (%s): fleetctl secret audit",
-				len(window), Dur(p.BurstWindow), p.BurstReads, r.Agent, releaseWho(r)))
+		n := int64(len(window))
+		over := n > int64(p.BurstReads)
+		fresh := over && r.At.Unix()-b.until >= int64(p.BurstWindow/time.Second)
+		told := over && (fresh || n >= 2*b.told)
+		if told {
+			msgs = append(msgs, fmt.Sprintf("Secret: %s made %d reads in the last %s, more than the %d allowed; the latest of %s (%s): fleetctl secret audit",
+				r.Agent, n, Dur(p.BurstWindow), p.BurstReads, r.Secret, releaseWho(r)))
 		}
 		s, quiet := p.QuietSpell(r.At)
 		if quiet = quiet && s.Unix() != spell; quiet {
@@ -333,10 +394,16 @@ func (f *Fleet) alertReleases(ctx context.Context, p config.SecretsPolicy, curso
 				return err
 			}
 		}
+		if told {
+			b.told = n
+			if err := f.db.SetSecretAlertState("burst_told:"+r.Agent, n); err != nil {
+				return err
+			}
+		}
 		if over {
-			if u := window[len(window)-p.BurstReads-1].Add(p.BurstWindow).Unix(); u > until {
-				until = u
-				if err := f.db.SetSecretAlertState("burst_until", until); err != nil {
+			if u := window[len(window)-p.BurstReads-1].Add(p.BurstWindow).Unix(); u > b.until {
+				b.until = u
+				if err := f.db.SetSecretAlertState("burst_until:"+r.Agent, u); err != nil {
 					return err
 				}
 			}

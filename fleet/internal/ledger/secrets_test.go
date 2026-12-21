@@ -71,7 +71,8 @@ func TestOpenMovesAnOldLedgersGrantsOnceAndKeepsThem(t *testing.T) {
 }
 
 // An older fleetd's reads, in its event log, seed the release log and the
-// readers: none of them is a first read, and nothing before is alerted.
+// readers: none of them is a first read, and those known only from the log
+// wait to be alerted.
 func TestOpenSeedsTheReleaseLogFromTheReadEvents(t *testing.T) {
 	p := oldLedger(t,
 		`INSERT INTO secrets VALUES('openai', x'00', 1, 1, 300, 'agent-07', 'T7')`,
@@ -89,7 +90,9 @@ func TestOpenSeedsTheReleaseLogFromTheReadEvents(t *testing.T) {
 	if len(rs) != 2 || rs[0].Via != "log" || rs[0].Agent != "agent-03" || rs[0].Task != "T1" || rs[1].Task != "T2" {
 		t.Fatalf("seeded = %+v", rs)
 	}
-	if nr, _ := db.NewReaders(); len(nr) != 0 {
+	// agent-03 is only in the events, which hooks could write: not trusted.
+	// agent-07 is the secret's last reader, fleetd's own record.
+	if nr, _ := db.NewReaders(); len(nr) != 1 || nr[0].Agent != "agent-03" || nr[0].Via != "log" {
 		t.Fatalf("new readers = %+v", nr)
 	}
 	first, _ := db.AddReleases([]Release{
@@ -164,6 +167,18 @@ func TestRemoveSecretForgetsItsReaders(t *testing.T) {
 	}
 	if ok, err := db.RemoveSecret("openai"); ok || err != nil {
 		t.Fatalf("remove twice = %v, %v", ok, err)
+	}
+	// The read after the put was never alerted: rm keeps it until it is.
+	nr, _ = db.NewReaders()
+	if len(nr) != 1 || nr[0].Secret != "openai" || nr[0].Agent != "agent-03" {
+		t.Fatalf("pending after rm = %+v", nr)
+	}
+	if err := db.ReadersAlerted(nr); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.sql.QueryRow(`SELECT count(*) FROM secret_readers WHERE secret='openai'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("a removed secret's readers once alerted: %d, %v", n, err)
 	}
 }
 
@@ -271,10 +286,15 @@ func TestTaskProjectIsTheTasksProjectColumn(t *testing.T) {
 	if err := db.OpenTask("T1", "agent-03", "operator", t0); err != nil {
 		t.Fatal(err)
 	}
-	if p, ok := db.TaskProject("T1"); ok {
+	if _, err := db.sql.Exec(`ALTER TABLE tasks DROP COLUMN project`); err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := db.TaskProject("T1"); ok || db.HasTaskProjects() {
 		t.Fatalf("project with no column = %q", p)
 	}
-	_, _ = db.sql.Exec(`ALTER TABLE tasks ADD COLUMN project TEXT`) // the projects core's, if not there already
+	if _, err := db.sql.Exec(`ALTER TABLE tasks ADD COLUMN project TEXT`); err != nil {
+		t.Fatal(err)
+	}
 	if p, ok := db.TaskProject("T1"); ok {
 		t.Fatalf("project unset = %q", p)
 	}

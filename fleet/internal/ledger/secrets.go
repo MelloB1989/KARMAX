@@ -15,9 +15,10 @@ import (
 // secret_grants_v2 is secret_grants with a project. The migration after
 // the tables runs once (secrets_migrations has its name after that): it
 // copies an older ledger's grants over, leaving secret_grants as it was,
-// and seeds the release log and the readers from fleet.secret.read events,
-// so no reader before it is alerted as new; with no such events, only each
-// secret's last reader is known, and any other's next read is alerted.
+// and seeds the release log and the readers from fleet.secret.read events.
+// An older fleetd let hooks write those, so a reader found only there is
+// not trusted: it waits as not alerted, for one summary alert at boot. Each
+// secret's last reader (secrets.read_agent, fleetd's own) is alerted.
 const secretsSchema = `
 CREATE TABLE IF NOT EXISTS secrets (
   name TEXT PRIMARY KEY, sealed BLOB NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL,
@@ -48,16 +49,17 @@ INSERT INTO secret_releases(at, secret, agent, task, via)
   WHERE kind='fleet.secret.read' AND json_valid(detail) AND json_extract(detail, '$.secret') IS NOT NULL
     AND EXISTS (SELECT 1 FROM secrets_todo) ORDER BY id;
 INSERT OR IGNORE INTO secret_readers(secret, agent, release_id, first_at, alerted)
-  SELECT secret, agent, MIN(id), MIN(at), 1 FROM secret_releases WHERE EXISTS (SELECT 1 FROM secrets_todo) GROUP BY secret, agent;
-INSERT OR IGNORE INTO secret_readers(secret, agent, first_at, alerted)
+  SELECT secret, agent, MIN(id), MIN(at), 0 FROM secret_releases WHERE EXISTS (SELECT 1 FROM secrets_todo) GROUP BY secret, agent;
+INSERT INTO secret_readers(secret, agent, first_at, alerted)
   SELECT name, read_agent, read_at, 1 FROM secrets
-  WHERE COALESCE(read_agent, '')<>'' AND read_at IS NOT NULL AND EXISTS (SELECT 1 FROM secrets_todo);
+  WHERE COALESCE(read_agent, '')<>'' AND read_at IS NOT NULL AND EXISTS (SELECT 1 FROM secrets_todo)
+  ON CONFLICT(secret, agent) DO UPDATE SET alerted=1;
 INSERT OR REPLACE INTO secret_alert_state(key, value)
   SELECT 'cursor', COALESCE(MAX(id), 0) FROM secret_releases WHERE EXISTS (SELECT 1 FROM secrets_todo);
 INSERT OR IGNORE INTO secrets_migrations(name, at)
   SELECT 'secrets-v2', CAST(strftime('%s','now') AS INTEGER) WHERE EXISTS (SELECT 1 FROM secrets_todo);
 DROP TABLE secrets_todo;
-DELETE FROM secret_alert_state WHERE key='first_read_grace';
+DELETE FROM secret_alert_state WHERE key IN ('first_read_grace', 'burst_until');
 COMMIT;
 `
 
@@ -125,16 +127,17 @@ func (db *DB) SealedSecrets() (map[string][]byte, error) {
 	return out, rows.Err()
 }
 
-// RemoveSecret drops a secret, its grants and its readers, so a secret put
-// again under the name has its first reads alerted afresh. Its releases stay
-// in the log. false: there was none.
+// RemoveSecret drops a secret, its grants and its alerted readers, so a
+// secret put again under the name has its first reads alerted afresh. A
+// reader not yet alerted stays until it is (ReadersAlerted). Its releases
+// stay in the log. false: there was none.
 func (db *DB) RemoveSecret(name string) (bool, error) {
 	tx, err := db.sql.Begin()
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
-	for _, q := range []string{`DELETE FROM secret_grants_v2 WHERE secret=?`, `DELETE FROM secret_readers WHERE secret=?`} {
+	for _, q := range []string{`DELETE FROM secret_grants_v2 WHERE secret=?`, `DELETE FROM secret_readers WHERE secret=? AND alerted=1`} {
 		if _, err := tx.Exec(q, name); err != nil {
 			return false, err
 		}
@@ -249,12 +252,19 @@ func (db *DB) Secrets(now time.Time) ([]SecretInfo, error) {
 	return out, rows.Err()
 }
 
+// HasTaskProjects reports whether tasks have a project column, which the
+// projects core adds.
+func (db *DB) HasTaskProjects() bool {
+	var has int
+	err := db.sql.QueryRow(`SELECT count(*) FROM pragma_table_info('tasks') WHERE name='project'`).Scan(&has)
+	return err == nil && has > 0
+}
+
 // TaskProject is the project a task is filed under (tasks.project, which the
 // projects core sets), for project grants; false when it has none, or the
-// ledger has no such column yet.
+// ledger has no such column.
 func (db *DB) TaskProject(task string) (string, bool) {
-	var has int
-	if err := db.sql.QueryRow(`SELECT count(*) FROM pragma_table_info('tasks') WHERE name='project'`).Scan(&has); err != nil || has == 0 {
+	if !db.HasTaskProjects() {
 		return "", false
 	}
 	var p sql.NullString
@@ -350,10 +360,15 @@ func (db *DB) NewReaders() ([]NewReader, error) {
 	return out, rows.Err()
 }
 
-// ReadersAlerted marks first releases as alerted.
+// ReadersAlerted marks first releases as alerted, and forgets those of a
+// secret removed meanwhile.
 func (db *DB) ReadersAlerted(rs []NewReader) error {
 	for _, r := range rs {
 		if _, err := db.sql.Exec(`UPDATE secret_readers SET alerted=1 WHERE secret=? AND agent=?`, r.Secret, r.Agent); err != nil {
+			return err
+		}
+		if _, err := db.sql.Exec(`DELETE FROM secret_readers WHERE secret=? AND agent=? AND NOT EXISTS (SELECT 1 FROM secrets WHERE name=?)`,
+			r.Secret, r.Agent, r.Secret); err != nil {
 			return err
 		}
 	}

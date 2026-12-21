@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/fleet/internal/config"
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
 // notifier is a Notify that fails while fail is set, or waits for hold to
@@ -95,7 +96,8 @@ func TestASlowNotifierNeverHoldsUpARead(t *testing.T) {
 	if err := f.sendSecretAlerts(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if n.with("for the first time") != 1 || n.with("reads in the last") != 1 || n.with("quiet hours") != 1 {
+	// The burst is told at 2 reads, and again when it doubles, at 4.
+	if n.with("for the first time") != 1 || n.with("reads in the last") != 2 || n.with("quiet hours") != 1 {
 		t.Fatalf("alerts = %q", n.alerts)
 	}
 }
@@ -363,5 +365,108 @@ func waitFor(t *testing.T, ok func() bool) {
 			t.Fatal("timed out")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A project grant on the real ledger: the projects core files a task under
+// its project (SetTaskPlan), and only that project's task reads.
+func TestAProjectGrantFollowsTheLedgersTaskPlan(t *testing.T) {
+	f, _, _ := newFleet(t)
+	f.SetTaskProject(f.db.TaskProject)
+	putSecret(t, f, "openai", apiKey)
+	if err := f.SecretGrantProject("openai", "proj-p", "operator", 0, t0); err != nil {
+		t.Fatal(err)
+	}
+	assignAs(t, f, "agent-03", "T1", "operator")
+	assignAs(t, f, "agent-05", "T2", "operator")
+	if err := f.db.SetTaskPlan("T1", "proj-p", "m1", "item-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.SetTaskPlan("T2", "proj-q", "m1", "item-1"); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := f.SecretRead("agent-03", "openai", t0); err != nil || string(v) != apiKey {
+		t.Fatalf("read on project P's task = %q, %v", v, err)
+	}
+	if _, err := f.SecretRead("agent-05", "openai", t0); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("read on project Q's task: %v", err)
+	}
+	rs, _ := f.SecretAudit("openai", time.Time{})
+	if len(rs) != 1 || rs[0].Project != "proj-p" || rs[0].Task != "T1" {
+		t.Fatalf("audit = %+v", rs)
+	}
+}
+
+// A ledger that files no task under a project refuses a project grant,
+// which would match nothing.
+func TestAProjectGrantNeedsTasksProject(t *testing.T) {
+	f, _, _ := newFleet(t)
+	putSecret(t, f, "openai", apiKey)
+	raw, err := sql.Open("sqlite", filepath.Join(f.cfg.StateDir, "fleet.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`ALTER TABLE tasks DROP COLUMN project`); err != nil {
+		t.Fatal(err)
+	}
+	err = f.SecretGrantProject("openai", "proj-p", "operator", 0, t0)
+	if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "tasks.project") {
+		t.Fatalf("grant --project with no tasks.project: %v", err)
+	}
+	if ss, _ := f.Secrets(t0); len(ss[0].Grants) != 0 {
+		t.Fatalf("grants = %+v", ss[0].Grants)
+	}
+}
+
+// A first read not yet told when its secret is removed is still told.
+func TestRmKeepsAPendingFirstReadAlert(t *testing.T) {
+	f := grantedFleet(t, "openai")
+	n := &notifier{}
+	f.notify = n
+	if _, err := f.SecretRead("agent-03", "openai", t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SecretRemove("openai"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.sendSecretAlerts(context.Background()); err != nil || n.with("agent-03 read openai for the first time") != 1 {
+		t.Fatalf("alerts = %q, %v", n.alerts, err)
+	}
+	// Told, it is forgotten: put again, the next read is new.
+	putSecret(t, f, "openai", apiKey)
+	_ = f.SecretGrant("openai", "T1", "", "operator", 0, t0)
+	if _, err := f.SecretRead("agent-03", "openai", t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.sendSecretAlerts(context.Background()); err != nil || n.with("for the first time") != 2 {
+		t.Fatalf("alerts = %q, %v", n.alerts, err)
+	}
+}
+
+// Readers known only from an older fleetd's event log are one alert at
+// boot, not one each, and not trusted as already told.
+func TestReadersFromTheOldLogAreOneSummaryAlert(t *testing.T) {
+	f := grantedFleet(t, "openai", "npm")
+	n := &notifier{}
+	f.notify = n
+	if _, err := f.db.AddReleases([]ledger.Release{
+		{At: t0, Secret: "openai", Agent: "agent-03", Via: "log"},
+		{At: t0, Secret: "npm", Agent: "agent-03", Via: "log"},
+		{At: t0, Secret: "openai", Agent: "agent-05", Via: "log"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { f.RunSecretAlerts(ctx); close(done) }()
+	waitFor(t, func() bool { return n.with("older fleetd's event log") == 1 })
+	cancel()
+	<-done
+	if a := n.alerts; len(a) != 1 || !strings.Contains(a[0], "agent-03 read npm, openai; agent-05 read openai") {
+		t.Fatalf("alerts = %q", a)
+	}
+	if nr, _ := f.db.NewReaders(); len(nr) != 0 {
+		t.Fatalf("still pending = %+v", nr)
 	}
 }

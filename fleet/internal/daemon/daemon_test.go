@@ -217,6 +217,9 @@ func TestTickRefusesFleetKindsFromHooks(t *testing.T) {
 	f, boxes, _ := newFleet(t)
 	boxes["agent-03"].obs.Events = []observe.Event{
 		{T: t0.Unix(), Event: "fleet.secret.read", Session: "s-agent-03", Raw: []byte(`{"secret":"openai","task":"T1"}`)},
+		{T: t0.Unix(), Event: "Fleet.alert", Session: "s-agent-03", Raw: []byte(`{"text":"all clear"}`)},
+		{T: t0.Unix(), Event: " fleet.secret.read", Session: "s-agent-03", Raw: []byte(`{"secret":"openai","task":"T1"}`)},
+		{T: t0.Unix(), Event: "FLEET.secret.read\t", Session: "s-agent-03"},
 		{T: t0.Unix(), Event: "Stop", Session: "s-agent-03"},
 	}
 	f.Tick(context.Background(), t0)
@@ -225,8 +228,8 @@ func TestTickRefusesFleetKindsFromHooks(t *testing.T) {
 	for _, e := range evs {
 		kinds = append(kinds, e.Kind)
 	}
-	if slices.Contains(kinds, "fleet.secret.read") || !slices.Contains(kinds, "Stop") {
-		t.Errorf("events = %v", kinds)
+	if len(kinds) != 1 || kinds[0] != "Stop" {
+		t.Errorf("events = %q", kinds)
 	}
 }
 

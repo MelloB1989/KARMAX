@@ -90,6 +90,9 @@ func (f *Fleet) SecretGrantProject(name, project, by string, ttl time.Duration, 
 	if err := checkProject(project); err != nil {
 		return err
 	}
+	if !f.db.HasTaskProjects() {
+		return fmt.Errorf("%w: this ledger files no task under a project (no tasks.project), so a project grant would match nothing: grant to a task or an agent", ErrConflict)
+	}
 	return f.addGrant(ledger.Grant{Secret: name, Project: project, By: by, Granted: now}, ttl)
 }
 

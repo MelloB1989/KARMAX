@@ -237,19 +237,64 @@ func TestMoreReadsThanTheWindowAllowsAlertOncePerBurst(t *testing.T) {
 	if got := alertsWith(f, out, "reads in the last"); len(got) != 0 {
 		t.Fatalf("at the limit: %q", got)
 	}
-	for i := range 5 { // the fourth read starts a burst; the rest are in it
+	for i := range 4 { // the fourth read starts a burst; the rest are in it
 		read(t0.Add(time.Duration(3+i) * time.Minute))
 	}
 	if got := alertsWith(f, out, "reads in the last"); len(got) != 1 || !strings.Contains(got[0], "4 reads in the last 10m") {
 		t.Fatalf("one burst: %q", got)
+	}
+	read(t0.Add(7 * time.Minute)) // twice the count told: told again
+	if got := alertsWith(f, out, "reads in the last"); len(got) != 2 || !strings.Contains(got[1], "8 reads in the last 10m") {
+		t.Fatalf("the burst doubled: %q", got)
 	}
 	// Quiet again, then a second burst is a second episode.
 	read(t0.Add(time.Hour))
 	for i := range 4 {
 		read(t0.Add(time.Hour + time.Duration(i+1)*time.Minute))
 	}
-	if got := alertsWith(f, out, "reads in the last"); len(got) != 2 {
+	if got := alertsWith(f, out, "reads in the last"); len(got) != 3 {
 		t.Fatalf("two bursts: %q", got)
+	}
+}
+
+// Each agent has its own window: one reading at its limit hides no other's
+// burst.
+func TestAnAgentsBurstIsAlertedWhileAnotherReadsAtTheLimit(t *testing.T) {
+	f, _, out := newFleet(t)
+	f.SetSecretsPolicy(config.SecretsPolicy{BurstReads: 20, BurstWindow: time.Minute})
+	putSecret(t, f, "openai", apiKey)
+	assignAs(t, f, "agent-03", "T1", "operator")
+	assignAs(t, f, "agent-05", "T2", "operator")
+	_ = f.SecretGrant("openai", "T1", "", "operator", 0, t0)
+	_ = f.SecretGrant("openai", "T2", "", "operator", 0, t0)
+	at := t0
+	for range 120 { // agent-03: 20 a minute, for six minutes
+		if _, err := f.SecretRead("agent-03", "openai", at); err != nil {
+			t.Fatal(err)
+		}
+		at = at.Add(3 * time.Second)
+	}
+	if got := alertsWith(f, out, "reads in the last"); len(got) != 0 {
+		t.Fatalf("at the limit: %q", got)
+	}
+	spike := t0.Add(3 * time.Minute)
+	for i := range 200 { // agent-05: 200 in a minute, while agent-03 reads on
+		if _, err := f.SecretRead("agent-05", "openai", spike.Add(time.Duration(i)*250*time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := alertsWith(f, out, "reads in the last")
+	if len(got) == 0 || !strings.Contains(got[0], "agent-05 made 21 reads") {
+		t.Fatalf("agent-05's spike: %q", got)
+	}
+	for _, a := range got {
+		if strings.Contains(a, "agent-03 made") {
+			t.Fatalf("agent-03 at its limit was alerted: %q", got)
+		}
+	}
+	// Told at 21, 42, 84 and 168: each doubling, not each read.
+	if len(got) != 4 {
+		t.Fatalf("agent-05's alerts: %q", got)
 	}
 }
 
