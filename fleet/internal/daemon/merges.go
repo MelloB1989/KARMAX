@@ -491,7 +491,7 @@ func (f *Fleet) approvalGate(a ledger.Approval, now time.Time) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	f.advanceMerges(ctx, a.Project, now)
+	f.advanceMerges(ctx, a.Project, true, now)
 }
 
 // tickMerges moves every active project's merges: gates that answered, new commits, rechecks after a rebase.
@@ -504,15 +504,21 @@ func (f *Fleet) tickMerges(ctx context.Context, now time.Time) {
 	}
 	for _, p := range ps {
 		if p.State == ledger.ProjectActive {
-			f.advanceMerges(ctx, p.ID, now)
+			f.advanceMerges(ctx, p.ID, false, now)
 		}
 	}
 }
 
-// advanceMerges moves one project's open merges, under its lock.
-func (f *Fleet) advanceMerges(ctx context.Context, project string, now time.Time) {
+// advanceMerges moves one project's open merges, under its lock; without wait, a project busy elsewhere (a plans pass
+// in git) waits for the next tick instead of stalling this one.
+func (f *Fleet) advanceMerges(ctx context.Context, project string, wait bool, now time.Time) {
 	mu := f.projLock(project)
-	mu.Lock()
+	if !wait && !mu.TryLock() {
+		return
+	}
+	if wait {
+		mu.Lock()
+	}
 	defer mu.Unlock()
 	p, err := f.db.Project(project)
 	if err != nil {

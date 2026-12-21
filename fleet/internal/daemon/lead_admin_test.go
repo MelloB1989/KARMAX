@@ -45,6 +45,8 @@ func TestALeadsTaskReadsOnlyItsProjectsGrants(t *testing.T) {
 	putSecret(t, f, "openai", apiKey)
 	putSecret(t, f, "github", apiKey+"-gh")
 	putSecret(t, f, "deploy", apiKey+"-dp")
+	putProject(t, f, "shop")
+	putProject(t, f, "web")
 	if err := f.SecretGrant("openai", "", "agent-03", "operator", 0, t0); err != nil {
 		t.Fatal(err)
 	}
