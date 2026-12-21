@@ -182,7 +182,7 @@ func (f *Fleet) SubmitJob(ctx context.Context, r fleetapi.JobRequest, now time.T
 	if t, err := f.db.Task(task); err != nil || t.Agent != r.From || !t.Closed.IsZero() {
 		return nil, fmt.Errorf("%w: %s has no open task", ErrBadInput, r.From)
 	}
-	project, err := f.db.TaskProject(task)
+	project, err := f.db.ProjectOfTask(task)
 	if err != nil {
 		return nil, err
 	}
@@ -280,7 +280,8 @@ func (f *Fleet) checkJobSecrets(agent string, pairs []string, now time.Time) err
 			return fmt.Errorf("%w: secret %q: want NAME=secret, each NAME once", ErrBadInput, p)
 		}
 		seen[name] = true
-		granted, err := f.db.Granted(secret, agent, task, now)
+		project, _ := f.db.ProjectOfTask(task)
+		granted, err := f.db.Granted(secret, agent, task, project, now)
 		if err != nil {
 			return err
 		}
@@ -329,9 +330,9 @@ func envName(s string) bool {
 	return true
 }
 
-// jobEnv is the env file of a job's secrets, read through the grants of
+// schedJobEnv is the env file of a job's secrets, read through the grants of
 // the job's own task now, whatever task its agent has moved on to.
-func (f *Fleet) jobEnv(j ledger.Job, now time.Time) ([]byte, error) {
+func (f *Fleet) schedJobEnv(j ledger.Job, now time.Time) ([]byte, error) {
 	if len(j.Secrets) == 0 {
 		return nil, nil
 	}
@@ -359,7 +360,7 @@ func (f *Fleet) jobSecret(j ledger.Job, name string, now time.Time) ([]byte, err
 	}
 	if err == nil {
 		var ok bool
-		if ok, err = f.db.Granted(name, j.Agent, j.Task, now); err == nil && !ok {
+		if ok, err = f.db.Granted(name, j.Agent, j.Task, j.Project, now); err == nil && !ok {
 			err = fmt.Errorf("%w: %s is not granted to %s or its task %s", ErrForbidden, name, j.Agent, j.Task)
 		}
 	}
@@ -1005,7 +1006,7 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 			fail(st, msg)
 			return
 		}
-		env, err := f.jobEnv(j, s.clock())
+		env, err := f.schedJobEnv(j, s.clock())
 		if err != nil {
 			fail(ledger.JobFailed, "secrets: "+err.Error())
 			return

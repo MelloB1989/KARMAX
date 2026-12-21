@@ -29,16 +29,16 @@ func TestATasksProjectIsReadFromTheLedger(t *testing.T) {
 	if err := db.OpenTask("t1", "agent-01", "operator", t0); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := db.TaskProject("t1"); err != nil || p != "" {
+	if p, err := db.ProjectOfTask("t1"); err != nil || p != "" {
 		t.Fatalf("before: %q %v", p, err)
 	}
 	if err := db.SetTaskPlan("t1", "shop", "m1", "api"); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := db.TaskProject("t1"); err != nil || p != "shop" {
+	if p, err := db.ProjectOfTask("t1"); err != nil || p != "shop" {
 		t.Fatalf("after: %q %v", p, err)
 	}
-	if p, err := db.TaskProject("nope"); err != nil || p != "" {
+	if p, err := db.ProjectOfTask("nope"); err != nil || p != "" {
 		t.Fatalf("unknown task: %q %v", p, err)
 	}
 }

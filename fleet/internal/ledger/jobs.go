@@ -332,8 +332,8 @@ func (db *DB) artifacts(where string, args ...any) ([]Artifact, error) {
 	return out, rows.Err()
 }
 
-// TaskProject is the project a fleet task is filed under, "" for none.
-func (db *DB) TaskProject(task string) (string, error) {
+// ProjectOfTask is the project a fleet task is filed under, "" for none.
+func (db *DB) ProjectOfTask(task string) (string, error) {
 	var p string
 	err := db.sql.QueryRow(`SELECT COALESCE(project,'') FROM tasks WHERE id=?`, task).Scan(&p)
 	if errors.Is(err, sql.ErrNoRows) {
