@@ -334,6 +334,9 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 	if in.Attach && !inboxName.MatchString(in.Task) {
 		return RunReply{}, fmt.Errorf("%w: --attach needs a task id of letters, digits, '.', '_' and '-' (it names the inbox directory)", ErrBadInput)
 	}
+	if in.Task != "" && !inboxName.MatchString(in.Task) {
+		return RunReply{}, fmt.Errorf("%w: task id %q: want letters, digits, '.', '_' and '-' (it names refs and directories)", ErrBadInput, in.Task)
+	}
 	if strings.Contains(in.Repo, "..") || strings.HasPrefix(in.Repo, "/") {
 		return RunReply{}, fmt.Errorf("%w: repo %q: want a name relative to the code directory", ErrBadInput, in.Repo)
 	}

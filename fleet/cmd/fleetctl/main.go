@@ -138,14 +138,17 @@ Secrets (fleetd; a value is never listed, logged or put in an event):
   secret put <name> [--file <path>]   store one, the value from stdin (one trailing newline dropped)
                                       or the file as it is; replaces one of that name
   secret ls [--json]                  names, grants and last read; never values
-  secret grant <name> --task T | --agent A [--ttl 2h]
-                                      let that task's agent, or that agent, read it; a task's
-                                      grant ends when the task closes, any grant at its ttl
-  secret revoke <name> --task T | --agent A | secret rm <name>
+  secret grant <name> --task T | --agent A | --project P [--ttl 2h]
+                                      let that task's agent, that agent, or the agent of any open
+                                      task of that project read it; a task's grant ends when the
+                                      task closes, any grant at its ttl
+  secret revoke <name> --task T | --agent A | --project P | secret rm <name>
+  secret audit [--name S] [--since 24h] [--json]
+                                      every release of a value: when, which secret, to which agent,
+                                      task, project or job, and how (exec, job; log: an older read)
   An agent, while granted, on a task the operator or the orchestrator gave it:
-  secret exec NAME=<secret>… -- <cmd> [args…]  run cmd with each secret in its environment
-  secret get <name> --to <file>       write it 0600 under /work/.secrets (nowhere else)
-  secret get <name> --print           to stdout: avoid, your output is the model's context
+  secret exec NAME=<secret>… -- <cmd> [args…]  run cmd with each secret in its environment, the only
+                                      way to a value (there is no get); a release is logged before it
 
 The TUI (plain fleetctl on a terminal opens it):
   tui [--demo [--guest]] [--no-anim]  the fleet full-screen and live: agents, tasks, events, quota;

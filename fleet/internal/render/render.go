@@ -177,7 +177,7 @@ func Render(c *config.Config, env map[string]string, dir string) error {
 		if c.Hosts[c.Agents[n].Host].OTLPURL != "" && env[c.RelayTokenEnv] != "" {
 			kv["OTEL_EXPORTER_OTLP_HEADERS"] = "Authorization=Bearer%20" + env[c.RelayTokenEnv]
 		}
-		if c.Build.DockerHost != "" {
+		if c.Build.DockerHost != "" && c.Secrets.BuildKeyForAgents() {
 			kv["FLEET_BUILD_KEY"] = env[c.Build.KeyEnv]
 		}
 		if c.GitHub.TokenEnv != "" {

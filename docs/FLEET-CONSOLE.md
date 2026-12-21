@@ -248,10 +248,11 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/approvals/{id}/deny` | full | `fleetctl deny` | deny a pending request; `reason` is required and the agent is told it |
 | `POST /v1/secrets` | full | `fleetctl secret put` | store a secret (`name`, base64 `value`), sealed with fleetd's key; replaces one of that name |
 | `GET /v1/secrets` | full | `fleetctl secret ls` | each secret's name, grants and last read; never a value |
-| `POST /v1/secrets/{name}/grant` | full | `fleetctl secret grant` | let a `task`'s agent, or an `agent`, read it, for `ttl` if set; a task's grant ends when the task closes |
-| `POST /v1/secrets/{name}/revoke` | full | `fleetctl secret revoke` | end a grant to a `task` or an `agent` (404 when there is none) |
+| `POST /v1/secrets/{name}/grant` | full | `fleetctl secret grant` | let a `task`'s agent, an `agent`, or the agent of an open task of a `project` read it, for `ttl` if set; a task's grant ends when the task closes |
+| `POST /v1/secrets/{name}/revoke` | full | `fleetctl secret revoke` | end a grant to a `task`, an `agent` or a `project` (404 when there is none) |
+| `GET /v1/secrets/audit` | full | `fleetctl secret audit` | the release log, oldest first: of one secret (`name`), from `since` (RFC 3339); names, never values |
 | `DELETE /v1/secrets/{name}` | full | `fleetctl secret rm` | drop a secret and its grants |
-| `POST /v1/secrets/{name}/read` | relay | `fleetctl secret exec`, `get` | a granted secret's value, for a verified agent, not a sandbox, whose open task is admin work (403 otherwise); every read and refusal is an event |
+| `POST /v1/secrets/{name}/read` | relay | `fleetctl secret exec` | a granted secret's value, for a verified agent, not a sandbox, whose open task is admin work (403 otherwise); the release is logged before the value is opened, and every read and refusal is an event |
 | `GET /v1/access` | full | `fleetctl access` | tagged devices (role, lent agents, last seen) and the devices that asked and are not tagged |
 | `POST /v1/access` | full | `fleetctl access admin`, `lend`, `unlend`, `revoke` | change a device's tag (`op`, `device`, `agents`); only sandbox agents can be lent, and an admin device is never lent to; the new listing |
 | `GET /v1/watch` | full, console, guest | `fleetctl tui` | the TUI's one stream: a long poll (`since`, the last snapshot's `seq`) answered at once when fleetd has another snapshot, else when the next is made, and after 25 s at most; one `fleetapi.Snapshot` (workers with their activity, tasks, events, quota with burn and run-out, today, hosts, fleetd) cut to the caller: a guest sees only its lent agents and its own tasks |
@@ -286,6 +287,8 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/projects` | full | `fleetctl project add` | register a project: fleetd starts its lead on the desk and reads its plan |
 | `GET /v1/projects/{id}` | full,console | `fleetctl project show` | one project: milestones, plan tasks, task links |
 | `POST /v1/projects/{id}/import` | full | `fleetctl project import` | read the plan file from the base branch now |
+| `GET /v1/diff` | full,console | `fleetctl diff`, `fleetctl tui` (task detail) | a task's diff, parsed: its branch against its base, a snapshot (`snapshot=N`) or a commit (`commit=H`: one on the branch past its base, or a snapshot's; any other is 404), `path=` and `stat=1`, with its commits and snapshots. A guest gets 403, even for its own task: a diff is the shared repo's code. Snapshots leave out `snapshots.deny` (secrets: `.env*`, keys, `.ssh/`, ...) and files over `max_file_bytes` |
+| `GET /v1/diff/timeline` | full,console | `fleetctl tui` (task detail) | a task's merge-base, commits and snapshots, oldest first |
 | `POST /v1/projects/{id}/dispatch` | full | `fleetctl project dispatch` | run a ready or parked plan task now; its tries start over |
 | `GET /v1/projects/{id}/skills` | full | `fleetctl skills lib <id> ls` | the project's skills library (`[]skills.Skill`) for the operator's side. Leads are desk sessions with the operator's key, so they count as the operator; the rule that keeps one project's lead out of another's library applies once leads have keys of their own (future work) |
 | `POST /v1/projects/{id}/skills` | full | `fleetctl skills lib <id> add <dir>` | body: one skill as a gzipped tar under its name; swapped in whole for one of that name; the fleet's and the image's skill names are refused |
