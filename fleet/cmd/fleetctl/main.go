@@ -245,7 +245,7 @@ func loadConfig() (*config.Config, error) {
 	return c, err
 }
 
-// client finds fleetd: FLEETD_URL and FLEET_TOKEN from the environment, else
+// client finds fleetd: FLEETD_URL and FLEET_TOKEN (or FLEET_TOKEN_FILE) from the environment, else
 // fleet.yaml's listen address and the env file's token, else (no fleet.yaml:
 // not a fleet host) the fleetd connect saved, on the tailnet, with no token.
 type client struct {
@@ -257,6 +257,18 @@ type client struct {
 
 func newClient() (*client, error) {
 	c := &client{base: os.Getenv("FLEETD_URL"), token: os.Getenv("FLEET_TOKEN")}
+	// A token given in the environment is the only one: never the config's, even when it is empty (a lead's is scoped).
+	_, given := os.LookupEnv("FLEET_TOKEN")
+	if file, ok := os.LookupEnv("FLEET_TOKEN_FILE"); ok {
+		given = true
+		if c.token == "" && file != "" {
+			b, err := os.ReadFile(file)
+			if err != nil {
+				return nil, fmt.Errorf("FLEET_TOKEN_FILE: %w", err)
+			}
+			c.token = strings.TrimSpace(string(b))
+		}
+	}
 	if key := os.Getenv("FLEET_AGENT_KEY"); key != "" {
 		name := os.Getenv("FLEET_NAME") // the worker; its container's key
 		if name == "" {
@@ -287,7 +299,7 @@ func newClient() (*client, error) {
 		c.base = strings.TrimRight(c.base, "/")
 		return c, nil
 	}
-	if c.base == "" || c.token == "" {
+	if c.base == "" || (c.token == "" && !given) {
 		cfg, err := loadConfig()
 		if err != nil {
 			return nil, fmt.Errorf("set FLEETD_URL and FLEET_TOKEN, or %w", err)
@@ -295,7 +307,7 @@ func newClient() (*client, error) {
 		if c.base == "" {
 			c.base = "http://" + cfg.Listen
 		}
-		if c.token == "" {
+		if c.token == "" && !given {
 			env, _ := outbound.ReadEnv(cfg.EnvFile)
 			c.token = env[cfg.TokenEnv]
 		}
