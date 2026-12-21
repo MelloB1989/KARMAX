@@ -127,3 +127,31 @@ func TestNobodyButFleetdAndTheOperatorTellsAReviewer(t *testing.T) {
 		t.Errorf("after the review: %v", err)
 	}
 }
+
+// A submodule added, moved or removed is risky, whatever its path: a gitlink is code fleetd never reviewed.
+func TestASubmoduleChangeIsRisky(t *testing.T) {
+	r := newMergeRig(t, strings.Replace(mergePlan, `risky: ["migrations/**"]`, `risky: []`, 1))
+	r.reported(t, "cart.go", "package cart\n")
+	_, _, wt := r.cartBranch(t)
+	other := gitIn(t, r.origin, "rev-parse", "main")
+	gitIn(t, wt, "update-index", "--add", "--cacheinfo", "160000,"+other+",vendor/lib")
+	gitIn(t, wt, "commit", "--quiet", "-m", "a submodule")
+	m := r.queue(t)
+	if len(m.Risky) != 1 || m.Risky[0] != "vendor/lib" || m.Approval == 0 {
+		t.Fatalf("the gitlink is not risky: %+v", m)
+	}
+}
+
+// What steers an agent (its settings, CLAUDE.md, AGENTS.md, MCP servers) is risky by default.
+func TestAgentConfigIsRiskyByDefault(t *testing.T) {
+	for _, file := range []string{".claude/settings.json", "svc/.claude/commands/x.md", "CLAUDE.md", "web/CLAUDE.md", "AGENTS.md",
+		".mcp.json", "web/.mcp.json", ".fleet/views/x.yaml"} {
+		t.Run(file, func(t *testing.T) {
+			r := newMergeRig(t, strings.Replace(mergePlan, `risky: ["migrations/**"]`, `risky: []`, 1))
+			r.reported(t, file, "x\n")
+			if m := r.queue(t); len(m.Risky) != 1 || m.Risky[0] != file || m.Approval == 0 {
+				t.Fatalf("%s is not risky: %+v", file, m)
+			}
+		})
+	}
+}

@@ -1306,8 +1306,14 @@ func (f *Fleet) riskyBetween(ctx context.Context, p *ledger.Project, dir, from, 
 	if strings.HasSuffix(from, "...") {
 		rng = from + to
 	}
-	// -z with quotepath off: every path as it is, whatever its bytes, and nothing of stderr mixed in.
-	out, err := f.git(ctx, dir, "-c", "core.quotepath=false", "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--end-of-options", rng)
+	// -z with quotepath off: every path as it is, whatever its bytes, and nothing of stderr mixed in. Submodules are
+	// listed: a gitlink added, removed or moved is risky whatever its path.
+	out, err := f.git(ctx, dir, "-c", "core.quotepath=false", "diff", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv",
+		"--ignore-submodules=none", "--end-of-options", rng)
+	if err != nil {
+		return nil, err
+	}
+	names, links, err := rawDiff(out)
 	if err != nil {
 		return nil, err
 	}
@@ -1320,7 +1326,11 @@ func (f *Fleet) riskyBetween(ctx context.Context, p *ledger.Project, dir, from, 
 		pats = append(pats, strings.TrimSuffix(normPattern(specs), "/**")+"/**")
 	}
 	risky := []string{}
-	for _, name := range nulSplit(out) {
+	for _, name := range names {
+		if links[name] {
+			risky = append(risky, name)
+			continue
+		}
 		for _, pat := range pats {
 			if pat = normPattern(pat); pat != "" && globMatch(pat, name) {
 				risky = append(risky, name)
@@ -1329,6 +1339,24 @@ func (f *Fleet) riskyBetween(ctx context.Context, p *ledger.Project, dir, from, 
 		}
 	}
 	return risky, nil
+}
+
+// rawDiff reads diff --raw -z: the paths it changes, and those that are a gitlink (a submodule) on either side.
+func rawDiff(out string) ([]string, map[string]bool, error) {
+	f := strings.Split(out, "\x00")
+	var names []string
+	links := map[string]bool{}
+	for i := 0; i+1 < len(f); i += 2 {
+		meta := strings.Fields(strings.TrimPrefix(f[i], ":"))
+		if len(meta) < 5 {
+			return nil, nil, fmt.Errorf("git diff --raw: unexpected %q", clip(f[i], 80))
+		}
+		names = append(names, f[i+1])
+		if meta[0] == "160000" || meta[1] == "160000" {
+			links[f[i+1]] = true
+		}
+	}
+	return names, links, nil
 }
 
 func nulSplit(out string) []string {
