@@ -816,6 +816,13 @@ own bare clone, `<state_dir>/merges/<repo>.git`, whose config fleetd writes:
   `git diff <base>..<head>`); fleetd assigns the review, not the lead, and no
   agent that wrote a commit of the branch (any slot) reviews it.
 
+**Risky paths.** A merge that touches one waits for the operator. Built in
+(`config.RiskyDefault`): views and `.fleet/`, plans and specs, Makefiles and
+justfiles, Dockerfiles and compose files, CI configs (`.github/**` and the
+like), package manifests and lock files, `.gitattributes`, `.gitmodules`.
+`merge.risky` in fleet.yaml adds to them; `merge.risky_defaults: false` says
+the list replaces them. A plan's `risky:` adds per project.
+
 **Protect the base branch on the remote.** fleetd is the only writer the
 pipeline expects: on GitHub, a branch protection rule (or ruleset) on the base
 that blocks force pushes and deletion, and lets only the fleet's account push,

@@ -1254,7 +1254,7 @@ func (f *Fleet) riskyBetween(ctx context.Context, p *ledger.Project, dir, from, 
 	if err != nil {
 		return nil, fmt.Errorf("%w: project %s's settings: %v", ErrConflict, p.ID, err)
 	}
-	pats := append(append([]string{p.PlanPath}, f.cfg.Merge.Risky...), set.Risky...)
+	pats := append(append([]string{p.PlanPath}, f.cfg.Merge.RiskyPatterns()...), set.Risky...)
 	if specs := firstNonEmpty(set.Specs, f.cfg.Projects.SpecsDir); specs != "" {
 		pats = append(pats, strings.TrimSuffix(normPattern(specs), "/**")+"/**")
 	}

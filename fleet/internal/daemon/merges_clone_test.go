@@ -147,3 +147,16 @@ func (r *mergeRig) cartAgent(t *testing.T) string {
 	ft, _, _ := r.cartBranch(t)
 	return ft.Agent
 }
+
+// What builds, installs or runs in CI or on fleetd's host is risky with no risky list of the plan's.
+func TestTheBuiltInRiskyPathsHoldAMerge(t *testing.T) {
+	for _, file := range []string{"Makefile", "web/package.json", ".github/workflows/ci.yml", "svc/Dockerfile", "views/board.yaml", "yarn.lock"} {
+		t.Run(file, func(t *testing.T) {
+			r := newMergeRig(t, strings.Replace(mergePlan, `risky: ["migrations/**"]`, `risky: []`, 1))
+			r.reported(t, file, "x\n")
+			if m := r.queue(t); len(m.Risky) != 1 || m.Risky[0] != file || m.Approval == 0 {
+				t.Fatalf("%s is not risky: %+v", file, m)
+			}
+		})
+	}
+}

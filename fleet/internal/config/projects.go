@@ -144,12 +144,36 @@ type Merge struct {
 	ReviewModel string `yaml:"review_model"`
 	// ApprovalTTL expires an approval nobody decided; default 72h.
 	ApprovalTTL time.Duration `yaml:"approval_ttl"`
-	// Risky are paths whose merges wait for the operator, in every project (glob, ** for any depth).
+	// Risky are paths whose merges wait for the operator, in every project (glob, ** for any depth), beside RiskyDefault.
 	Risky []string `yaml:"risky"`
+	// RiskyDefaults keeps RiskyDefault in force; on unless set false, which says the list replaces them.
+	RiskyDefaults *bool `yaml:"risky_defaults"`
 	// Strategy is ff (rebase, then fast-forward) or merge (a merge commit); default ff.
 	Strategy string `yaml:"strategy"`
 	// PushRemote is where a merged base is pushed; unset is origin when the repo has one, "" is the local repo only.
 	PushRemote *string `yaml:"push_remote"`
+}
+
+// RiskyDefault are the paths every merge waits on the operator for: what runs on fleetd's host or in CI, builds and
+// installs, and what leads maintain (views, plans, specs).
+var RiskyDefault = []string{
+	"views/**", ".fleet/**", "**/plan.yaml", "specs/**", "docs/specs/**",
+	"**/Makefile", "**/GNUmakefile", "**/*.mk", "**/justfile", "**/Justfile", "**/Taskfile.yml", "**/Taskfile.yaml",
+	"**/Dockerfile", "**/Dockerfile.*", "**/*.Dockerfile", "**/Containerfile", "**/docker-compose*.yml", "**/docker-compose*.yaml",
+	"**/compose.yml", "**/compose.yaml", ".dockerignore",
+	".github/**", ".gitlab-ci.yml", ".gitlab/**", ".circleci/**", ".buildkite/**", "Jenkinsfile", ".travis.yml",
+	"azure-pipelines.yml", "bitbucket-pipelines.yml", ".drone.yml", ".woodpecker/**", ".woodpecker.yml",
+	"**/package.json", "**/*.lock", "**/package-lock.json", "**/pnpm-lock.yaml", "**/.npmrc", "**/.yarnrc.yml",
+	"**/go.mod", "**/go.sum", "**/pyproject.toml", "**/setup.py", "**/Cargo.toml", "**/build.rs",
+	".gitattributes", "**/.gitattributes", ".gitmodules", ".envrc", ".pre-commit-config.yaml", ".husky/**", ".config/wt.toml",
+}
+
+// RiskyPatterns are the risky paths in force: RiskyDefault (unless risky_defaults is false) and Risky.
+func (m Merge) RiskyPatterns() []string {
+	if m.RiskyDefaults != nil && !*m.RiskyDefaults {
+		return m.Risky
+	}
+	return append(append([]string{}, RiskyDefault...), m.Risky...)
 }
 
 // Reviews reports whether merges wait for an agent review.

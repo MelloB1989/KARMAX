@@ -593,3 +593,26 @@ func TestRiskyPatternsAreCheckedAtLoad(t *testing.T) {
 		})
 	}
 }
+
+// The built-in risky paths are in force beside merge.risky, and go only when risky_defaults says so.
+func TestRiskyDefaultsAreExtended(t *testing.T) {
+	for _, pat := range RiskyDefault {
+		if err := CheckRiskyPattern(pat); err != nil {
+			t.Errorf("default %q: %v", pat, err)
+		}
+	}
+	off := false
+	for _, c := range []struct {
+		name string
+		m    Merge
+		want []string
+	}{
+		{"defaults and the list", Merge{Risky: []string{"db/**"}}, append(append([]string{}, RiskyDefault...), "db/**")},
+		{"defaults alone", Merge{}, RiskyDefault},
+		{"the list replaces them", Merge{Risky: []string{"db/**"}, RiskyDefaults: &off}, []string{"db/**"}},
+	} {
+		if got := c.m.RiskyPatterns(); strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+}
