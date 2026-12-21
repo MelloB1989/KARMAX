@@ -100,6 +100,8 @@ type RunRequest struct {
 	Repo  string `json:"repo,omitempty"`
 	Agent string `json:"agent,omitempty"`
 	Model string `json:"model,omitempty"`
+	// Skills are installed in the agent before the brief; fleetd refuses one it does not have.
+	Skills []string `json:"skills,omitempty"`
 }
 
 // RunReply is POST /v1/run's answer.

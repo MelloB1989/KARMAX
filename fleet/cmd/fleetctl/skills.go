@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -28,11 +29,15 @@ import (
 //	fleetctl skills install <name>… | --all          install or update them
 //	fleetctl skills sync                             update the ones fleetctl installed here
 //	fleetctl skills rm <name>…                       remove ones fleetctl installed
+//	fleetctl skills lib <project> ls|add <dir>|rm <name>  a project's library, on fleetd's machine
 func skillsCmd(args []string) error {
-	const use = "skills [ls] [--json] | skills install <name>… | --all [--dir D] | skills sync [--dir D] | skills rm <name>… [--dir D]"
+	const use = "skills [ls] [--json] | skills install <name>… | --all [--dir D] | skills sync [--dir D] | skills rm <name>… [--dir D] | skills lib <project> ls|add <dir>|rm <name>"
 	sub := "ls"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		sub, args = args[0], args[1:]
+	}
+	if sub == "lib" {
+		return libCmd(args)
 	}
 	var dir string
 	var all, force, asJSON bool
@@ -271,32 +276,120 @@ func removeSkill(dir, name string) error {
 	return os.RemoveAll(filepath.Join(dir, name))
 }
 
-// skillsLine is what a brief opens with when its task comes with skills: the
-// names, and the one command that puts them where the agent's Claude Code
-// reads them.
-func skillsLine(want []string, published []skills.Skill) (string, error) {
-	have := map[string]bool{}
-	for _, s := range published {
-		have[s.Name] = true
-	}
-	var names []string
-	seen := map[string]bool{}
+// skillNames is --skill's names, split at commas, each once.
+func skillNames(want []string) []string {
+	var out []string
 	for _, w := range want {
 		for _, n := range strings.Split(w, ",") {
-			n = strings.TrimSpace(n)
-			if n == "" || seen[n] {
-				continue
+			if n = strings.TrimSpace(n); n != "" && !slices.Contains(out, n) {
+				out = append(out, n)
 			}
-			if !have[n] {
-				return "", fmt.Errorf("fleetd publishes no skill named %s (fleetctl skills lists them)", n)
-			}
-			seen[n] = true
-			names = append(names, n)
 		}
 	}
-	if len(names) == 0 {
-		return "", errors.New("--skill needs a skill's name")
+	return out
+}
+
+// libCmd is `skills lib <project> ls|add <dir>|rm <name>`: a lead's skills
+// library for a project, in projects.skills_dir on fleetd's machine. Full
+// scope only.
+func libCmd(args []string) error {
+	const use = "skills lib <project> ls | add <dir> | rm <name>"
+	if len(args) < 2 {
+		return errors.New("usage: fleetctl " + use)
 	}
-	return fmt.Sprintf("Skills for this task: %s. Before anything else run `fleetctl skills install %s`, then use each one as it says.",
-		strings.Join(names, ", "), strings.Join(names, " ")), nil
+	project, sub, pos := args[0], args[1], args[2:]
+	if !skills.Name.MatchString(project) {
+		return fmt.Errorf("%q is not a project's name", project)
+	}
+	if scope, err := whoScope(); err != nil {
+		return err
+	} else if scope != "full" {
+		return fmt.Errorf("a project's skills library is the lead's: it needs the full scope (yours is %s)", scope)
+	}
+	cfg, err := loadConfig()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(cfg.Projects.SkillsDir, project)
+	switch {
+	case sub == "ls" && len(pos) == 0:
+		printLib(os.Stdout, dir)
+		return nil
+	case sub == "add" && len(pos) == 1:
+		name, err := libAdd(dir, pos[0])
+		if err != nil {
+			return err
+		}
+		fmt.Printf("added %s to %s's library (%s)\n", name, project, filepath.Join(dir, name))
+		return nil
+	case sub == "rm" && len(pos) == 1:
+		if err := libRm(dir, pos[0]); err != nil {
+			return err
+		}
+		fmt.Printf("removed %s from %s's library\n", pos[0], project)
+		return nil
+	}
+	return errors.New("usage: fleetctl " + use)
+}
+
+func printLib(w io.Writer, dir string) {
+	list := (&skills.Registry{Dirs: []string{dir}}).List()
+	if len(list) == 0 {
+		fmt.Fprintf(w, "no skills in %s\n", dir)
+		return
+	}
+	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "SKILL\tFILES\tSIZE\tWHAT IT IS FOR")
+	for _, s := range list {
+		fmt.Fprintf(tw, "%s\t%d\t%s\t%s\n", s.Name, s.Files, filexfer.Size(s.Bytes), clipText(s.Description, 90))
+	}
+	tw.Flush()
+}
+
+// libAdd copies the skill at src into the library dir under its directory's
+// name, replacing one of that name whole.
+func libAdd(dir, src string) (string, error) {
+	src, err := filepath.Abs(src)
+	if err != nil {
+		return "", err
+	}
+	name := filepath.Base(src)
+	from := &skills.Registry{Dirs: []string{filepath.Dir(src)}}
+	if _, err := from.Get(name); err != nil {
+		return "", fmt.Errorf("%s is not a skill: want a directory named as the skill, holding a SKILL.md with front matter", src)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	tmp, err := os.MkdirTemp(dir, ".add-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmp)
+	pr, pw := io.Pipe()
+	go func() { pw.CloseWithError(from.Pack(name, pw)) }()
+	gz, err := gzip.NewReader(pr)
+	if err == nil {
+		err = filexfer.Extract(tmp, gz)
+	}
+	pr.CloseWithError(err)
+	if err != nil {
+		return "", err
+	}
+	dst := filepath.Join(dir, name)
+	if err := os.Rename(dst, filepath.Join(tmp, "old")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return name, os.Rename(filepath.Join(tmp, name), dst)
+}
+
+// libRm removes a skill from the library dir.
+func libRm(dir, name string) error {
+	if !skills.Name.MatchString(name) {
+		return fmt.Errorf("%q is not a skill's name", name)
+	}
+	if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+		return fmt.Errorf("no skill %s in %s", name, dir)
+	}
+	return os.RemoveAll(filepath.Join(dir, name))
 }
