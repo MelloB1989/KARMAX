@@ -468,17 +468,10 @@ func TestAClosedSessionIsForgotten(t *testing.T) {
 		t.Fatalf("saved %+v", st)
 	}
 	// The whole server gone, on the same boot: everything was closed.
+	// While it is still going, tmux answers "server exited unexpectedly":
+	// the desk asks again until it is gone.
 	d.tmux("kill-server")
-	// While it is still going, tmux answers "server exited unexpectedly"
-	// (Sync errs and leaves the desk alone): ask until it is gone.
-	var err error
-	for range 100 {
-		if err = d.Sync(context.Background()); err == nil || !strings.Contains(err.Error(), "exited unexpectedly") {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if err != nil {
+	if err := d.Sync(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if ss := d.list(0); len(ss) != 0 {
