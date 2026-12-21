@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -264,15 +266,13 @@ func TestTaskOfWorktree(t *testing.T) {
 func TestFleetctlCleanupRescuesTheBacklog(t *testing.T) {
 	f, _, _ := newSlots(t)
 	f.cfg.Code = t.TempDir()
-	rescueLocally(f)
-	remote, repo := gitRepos(t)
+	steps := fakeRescueHere(t, f)
 	dir := filepath.Join(f.cfg.Code, ".worktrees", "agent-01")
 	old, stray, parked := filepath.Join(dir, "old"), filepath.Join(dir, "stray"), filepath.Join(dir, "parked")
-	for p, br := range map[string]string{old: "fleet/agent-01/old", stray: "fleet/agent-01/stray", parked: "fleet/agent-01/parked"} {
-		worktree(t, repo, p, br)
-		put(t, p, "a.go", "package a // left behind\n")
+	for _, p := range []string{old, stray, parked} {
+		put(t, mkdir(t, p), "a.go", "package a // left behind\n")
 	}
-	now := time.Now().Truncate(time.Second)
+	now := t0
 	_ = f.db.OpenTask("t1", "agent-01", "operator", now.Add(-10*24*time.Hour))
 	_ = f.db.CloseTask("t1", now.Add(-9*24*time.Hour), "done", "fleet/agent-01/old", "")
 	_ = f.db.OpenTask("t2", "agent-01:2", "operator", now.Add(-10*24*time.Hour))
@@ -286,7 +286,7 @@ func TestFleetctlCleanupRescuesTheBacklog(t *testing.T) {
 		}
 		return out
 	}
-	later := time.Now().Add(time.Hour)
+	later := now.Add(time.Hour)
 
 	sched := f.rescueKept(context.Background(), "", items(), later, false, true, later)
 	for _, it := range sched {
@@ -294,8 +294,11 @@ func TestFleetctlCleanupRescuesTheBacklog(t *testing.T) {
 			t.Fatalf("the scheduled pass: %+v", it)
 		}
 	}
+	if s := steps(); len(s) != 0 {
+		t.Fatalf("the scheduled pass ran the rescue: %q", s)
+	}
 	dry := f.rescueKept(context.Background(), "", items(), later, true, false, later)
-	if dry[0].Action != fleetapi.CleanupWould || !strings.Contains(dry[0].Why, "would rescue") || !strings.Contains(dry[0].Why, "refs/fleet/rescue/t1/") {
+	if dry[0].Action != fleetapi.CleanupWould || !strings.Contains(dry[0].Why, "would rescue") || !strings.Contains(dry[0].Why, "refs/fleet/rescue/t1/") || !exists(old) {
 		t.Fatalf("dry run: %+v", dry[0])
 	}
 	got := f.rescueKept(context.Background(), "", items(), later, false, false, later)
@@ -308,22 +311,56 @@ func TestFleetctlCleanupRescuesTheBacklog(t *testing.T) {
 	if got[2].Action != fleetapi.CleanupKept || !strings.Contains(got[2].Why, "task t2 is open or not ended for good (parked)") || !exists(parked) {
 		t.Fatalf("a parked task's: %+v", got[2])
 	}
-	if b, _ := os.ReadFile(filepath.Join(stray, "a.go")); string(b) != "package a // left behind\n" {
-		t.Fatalf("the stray worktree's work: %q", b)
-	}
-	refs := sh(t, remote, "git", "for-each-ref", "--format=%(refname)", "refs/fleet/rescue/")
-	if !strings.HasPrefix(refs, "refs/fleet/rescue/t1/") || strings.Count(refs, "\n") != 0 {
-		t.Fatalf("rescue refs: %q", refs)
+	if s, want := steps(), []string{"dry " + old, "rescue " + old, "drop " + old}; !slices.Equal(s, want) {
+		t.Fatalf("rescue steps = %q, want %q", s, want)
 	}
 
 	// Released by hand, the stray goes, rescued first.
 	rel, err := f.ReleaseWorktrees(context.Background(), stray, true, later)
-	if err != nil || len(rel) != 1 || rel[0].Result != agent.RescueRescued || exists(stray) {
+	if err != nil || len(rel) != 1 || rel[0].Result != agent.RescueRescued || rel[0].Ref == "" || exists(stray) {
 		t.Fatalf("release: %+v %v", rel, err)
 	}
-	if got := sh(t, remote, "git", "show", rel[0].Ref+":a.go"); got != "package a // left behind" {
-		t.Fatalf("rescued %q", got)
+	if s := steps()[3:]; len(s) != 2 || s[1] != "drop "+stray {
+		t.Fatalf("release steps = %q", s)
 	}
+}
+
+// fakeRescueHere answers the rescue script for worktrees under the shared
+// code as for one with changes, without git: a drop removes the directory.
+// It returns what it was asked: "<step> <path>".
+func fakeRescueHere(t *testing.T, f *Fleet) func() []string {
+	t.Helper()
+	var mu sync.Mutex
+	var steps []string
+	was := rescueHere
+	t.Cleanup(func() { rescueHere = was })
+	rescueHere = func(ctx context.Context, args ...string) ([]byte, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		path, task, step := args[0], args[1], args[2]
+		steps = append(steps, step+" "+path)
+		ref := "refs/fleet/rescue/" + task + "/1-abc1234"
+		switch step {
+		case "dry":
+			return []byte("would-rescue\t" + ref + "\tuncommitted changes\t\n"), nil
+		case "drop":
+			if err := os.RemoveAll(path); err != nil {
+				return nil, err
+			}
+			return []byte("removed\t\tremoved\t\n"), nil
+		}
+		return []byte("ready\t" + ref + "\tuncommitted changes\tm k\n"), nil
+	}
+	f.cleanIn = func(ctx context.Context, worker, script string, args ...string) ([]byte, error) { return nil, nil }
+	return func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(steps) }
+}
+
+func mkdir(t *testing.T, p string) string {
+	t.Helper()
+	if err := os.MkdirAll(p, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
 
 // The scheduled pass, end to end: a stale worktree of a closed task with
