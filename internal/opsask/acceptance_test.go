@@ -43,8 +43,8 @@ func TestOneAskOnEveryChannelFirstAnswerWins(t *testing.T) {
 	})
 
 	svc := opsask.New(s, mgr, opsask.Config{Targets: []opsask.Target{
-		{Channel: "whatsapp", From: []string{"15550100001"}},
-		{Channel: "gchat", From: []string{"spaces/AAAA"}},
+		{Channel: "whatsapp", Chats: []string{"15550100001"}},
+		{Channel: "gchat", From: []string{"users/1"}},
 	}}, zap.NewNop())
 	defer svc.Close()
 	mgr.SetInterceptor(svc.HandleInbound)

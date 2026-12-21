@@ -17,10 +17,12 @@ import (
 //	POST /api/asks                 create; 201 with the ask
 //	GET  /api/asks?state=pending   list, newest first
 //	GET  /api/asks/{id}?wait=60s   one ask by id or code; wait long-polls while pending
-//	POST /api/asks/{id}/decide     {"decision","reason","by","via"}; 409 once decided
+//	POST /api/asks/{id}/decide     {"decision","reason"}; 409 once decided
 //
 // Only the operator's full token reaches these: a scoped token deciding an
-// ask would be an agent approving itself.
+// ask would be an agent approving itself. Who decided and where are the
+// server's to say, never the caller's: by is the token's holder, via is
+// "fleet" for fleetd (X-Karmax-Client: fleet) and "api" otherwise.
 
 // SetAsks wires the operator ask service; without it the routes answer 503.
 func (s *Server) SetAsks(svc *opsask.Service) { s.asks = svc }
@@ -116,8 +118,6 @@ func (s *Server) handleGetAsk(w http.ResponseWriter, r *http.Request) {
 type decideAskRequest struct {
 	Decision string `json:"decision"`
 	Reason   string `json:"reason"`
-	By       string `json:"by"`
-	Via      string `json:"via"`
 }
 
 func (s *Server) handleDecideAsk(w http.ResponseWriter, r *http.Request) {
@@ -125,10 +125,12 @@ func (s *Server) handleDecideAsk(w http.ResponseWriter, r *http.Request) {
 	if !decodeAsk(w, r, &req) {
 		return
 	}
-	if req.Via == "" {
-		req.Via = "fleet"
+	via := "api"
+	if r.Header.Get("X-Karmax-Client") == "fleet" {
+		via = "fleet"
 	}
-	a, err := s.asks.Decide(r.PathValue("id"), req.Decision, req.Reason, req.By, req.Via)
+	// askAuth admits only the operator's full token, so its holder decided.
+	a, err := s.asks.Decide(r.PathValue("id"), req.Decision, req.Reason, "operator", via)
 	if err != nil {
 		writeAskError(w, err, a)
 		return

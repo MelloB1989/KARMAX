@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/config"
@@ -17,8 +18,11 @@ type Target struct {
 	Channel string `json:"channel"`
 	// To is the send target on that channel; empty is the channel's default.
 	To string `json:"to,omitempty"`
-	// From are chat or sender ids whose messages count as the operator's.
+	// From are the operator's own sender ids (a phone, users/<id>): their
+	// message decides wherever they write it.
 	From []string `json:"from,omitempty"`
+	// Chats are the operator's one-to-one chats, where every message is theirs.
+	Chats []string `json:"chats,omitempty"`
 }
 
 // TargetsFromChannels picks the channels marked operator in karmax.yaml:
@@ -36,8 +40,8 @@ type Target struct {
 //	        preset: googlechat
 //	        operator: "true"
 //	        operator_target: ""            # send target; empty = the channel default
-//	        operator_from: spaces/AAAA     # chats/senders whose replies decide
-func TargetsFromChannels(chs []config.ChannelConfig) []Target {
+//	        operator_from: users/1234567   # senders whose replies decide; never a space
+func TargetsFromChannels(chs []config.ChannelConfig) ([]Target, error) {
 	var out []Target
 	for _, ch := range chs {
 		if !truthy(ch.Settings["operator"]) {
@@ -45,19 +49,25 @@ func TargetsFromChannels(chs []config.ChannelConfig) []Target {
 		}
 		t := Target{Channel: ch.ID, To: strings.TrimSpace(ch.Settings["operator_target"])}
 		for _, f := range strings.Split(ch.Settings["operator_from"], ",") {
-			if f = strings.TrimSpace(f); f != "" {
-				t.From = append(t.From, f)
+			if f = strings.TrimSpace(f); f == "" {
+				continue
 			}
+			if strings.HasPrefix(strings.ToLower(f), "spaces/") {
+				return nil, fmt.Errorf("channel %s: operator_from %q is a space; name the operator's user id (users/<id>), since anyone in a space can write there", ch.ID, f)
+			}
+			t.From = append(t.From, f)
 		}
-		if t.To != "" {
-			t.From = append(t.From, t.To)
-		}
-		if ch.Type == "whatsapp" && ch.Settings["target_chat"] != "" {
-			t.From = append(t.From, ch.Settings["target_chat"])
+		// On WhatsApp the operator's own chat is their number.
+		if ch.Type == "whatsapp" {
+			for _, c := range []string{t.To, ch.Settings["target_chat"]} {
+				if c = strings.TrimSpace(c); c != "" {
+					t.Chats = append(t.Chats, c)
+				}
+			}
 		}
 		out = append(out, t)
 	}
-	return out
+	return out, nil
 }
 
 func truthy(s string) bool {
@@ -77,19 +87,25 @@ func (s *Service) target(channelID string) (Target, bool) {
 	return Target{}, false
 }
 
-// fromOperator reports whether msg is the operator writing in their own chat:
-// never a group, and either the channel vouches for the sender or the chat is
-// one configured as theirs.
+// fromOperator reports whether msg is the operator writing: a sender named as
+// theirs anywhere, or, outside a group, a sender the channel vouches for or a
+// chat configured as theirs. A chat or space id never vouches in a group.
 func fromOperator(t Target, msg comms.Message) bool {
+	sender := normalize(msg.SenderID)
+	for _, f := range t.From {
+		if n := normalize(f); n != "" && n == sender {
+			return true
+		}
+	}
 	if g, _ := msg.Metadata["is_group"].(bool); g {
 		return false
 	}
 	if op, _ := msg.Metadata["sender_is_operator"].(bool); op {
 		return true
 	}
-	chat, sender := normalize(msg.ChannelID), normalize(msg.SenderID)
-	for _, f := range t.From {
-		if n := normalize(f); n != "" && (n == chat || n == sender) {
+	chat := normalize(msg.ChannelID)
+	for _, c := range t.Chats {
+		if n := normalize(c); n != "" && n == chat {
 			return true
 		}
 	}
@@ -165,37 +181,45 @@ func matchOption(options []string, word string) (string, bool) {
 	return "", false
 }
 
-// HandleInbound is the comms interceptor: it consumes a message that answers
-// an ask, and lets every other message through untouched.
+// recentlyClosed is how long after an ask closes an answer naming it is still
+// told so rather than passed on as chat.
+const recentlyClosed = time.Hour
+
+// HandleInbound is the comms interceptor: it consumes a message only when it
+// is the operator answering an ask they can mean — its code, or a quoted reply
+// to that ask's own post — and lets every other message through untouched.
 func (s *Service) HandleInbound(channelID string, msg comms.Message) bool {
 	t, ok := s.target(channelID)
-	if !ok || msg.Direction == comms.Outbound {
+	if !ok || msg.Direction == comms.Outbound || !fromOperator(t, msg) {
 		return false
 	}
 	r, ok := parseReply(msg.Content)
-	if !ok || !fromOperator(t, msg) {
+	if !ok {
 		return false
 	}
 	var a Ask
-	var err error
 	if r.code != "" {
-		if a, err = s.Get(r.code); errors.Is(err, ErrNotFound) {
-			s.answer(channelID, msg, fmt.Sprintf("There is no ask %s.", r.code))
-			return true
+		var err error
+		if a, err = s.Get(r.code); err != nil {
+			if !errors.Is(err, ErrNotFound) {
+				s.log.Warn("ask reply not handled", zap.Error(err))
+			}
+			return false
+		}
+		if !s.live(a) {
+			return false
+		}
+		if _, ok := matchOption(a.Options, r.verb); !ok && !knownVerb(r.verb) {
+			return false
 		}
 	} else {
 		var found bool
-		a, found, err = s.repliedTo(channelID, msg, r.verb)
-		if errors.Is(err, errAmbiguous) {
-			return true
-		}
-		if !found {
+		if a, found = s.repliedTo(channelID, msg); !found || !s.live(a) {
 			return false
 		}
-	}
-	if err != nil {
-		s.log.Warn("ask reply not handled", zap.Error(err))
-		return false
+		if _, ok := matchOption(a.Options, r.verb); !ok {
+			return false
+		}
 	}
 	by := msg.SenderName
 	if by == "" {
@@ -216,54 +240,59 @@ func (s *Service) HandleInbound(channelID string, msg comms.Message) bool {
 	return true
 }
 
-var errAmbiguous = errors.New("several asks open")
-
-// repliedTo finds the ask a code-less answer is replying to: the thread it
-// was posted in, or, for a quoted reply where only one ask is open on this
-// channel, that one.
-func (s *Service) repliedTo(channelID string, msg comms.Message, verb string) (Ask, bool, error) {
-	threadKey, _ := msg.Metadata["thread_key"].(string)
-	quoted, _ := msg.Metadata["quoted_is_from_me"].(bool)
-	if msg.ReplyToID == "" && threadKey == "" && !quoted {
-		return Ask{}, false, nil
+// live is an ask an answer can still be about: pending, or closed so lately
+// that the operator is answering it late.
+func (s *Service) live(a Ask) bool {
+	closedAt := a.Expires
+	switch {
+	case a.State == StatePending:
+		return true
+	case a.DecidedAt != nil:
+		closedAt = *a.DecidedAt
 	}
-	// Every recent ask, not only pending ones: an answer in the thread of one
-	// already decided is told so rather than passed on as chat.
+	return s.cfg.Now().Sub(closedAt) < recentlyClosed
+}
+
+// knownVerb is a word that reads as an answer to any ask.
+func knownVerb(word string) bool {
+	for _, syns := range synonyms {
+		for _, syn := range syns {
+			if syn == word {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// repliedTo finds the ask whose own post a code-less answer replies to: the
+// thread it was posted in, or the message a quote names. Nothing else counts,
+// however few asks are open.
+func (s *Service) repliedTo(channelID string, msg comms.Message) (Ask, bool) {
+	threadKey, _ := msg.Metadata["thread_key"].(string)
+	quotedID, _ := msg.Metadata["quoted_id"].(string)
+	if msg.ReplyToID == "" && threadKey == "" && quotedID == "" {
+		return Ask{}, false
+	}
 	recent, err := s.List("")
 	if err != nil {
-		return Ask{}, false, err
+		s.log.Warn("ask reply not handled", zap.Error(err))
+		return Ask{}, false
 	}
-	var here []Ask
 	for _, a := range recent {
-		if _, ok := matchOption(a.Options, verb); !ok {
-			continue
-		}
 		for _, d := range a.Deliveries {
 			if d.Channel != channelID || d.Error != "" {
 				continue
 			}
 			if d.Thread != "" && (d.Thread == msg.ReplyToID || d.Thread == threadKey) {
-				return a, true, nil
+				return a, true
 			}
-			if a.State == StatePending {
-				here = append(here, a)
+			if d.MessageID != "" && (d.MessageID == quotedID || d.MessageID == msg.ReplyToID) {
+				return a, true
 			}
-			break
 		}
 	}
-	if !quoted || len(here) == 0 {
-		return Ask{}, false, nil
-	}
-	if len(here) > 1 {
-		codes := make([]string, len(here))
-		for i, a := range here {
-			codes[i] = a.Code
-		}
-		s.answer(channelID, msg, fmt.Sprintf("Several asks are open (%s): reply with the code, e.g. \"approve %s\".",
-			strings.Join(codes, ", "), codes[0]))
-		return Ask{}, false, errAmbiguous
-	}
-	return here[0], true, nil
+	return Ask{}, false
 }
 
 func (s *Service) answer(channelID string, msg comms.Message, text string) {
@@ -271,7 +300,7 @@ func (s *Service) answer(channelID string, msg comms.Message, text string) {
 	if k, _ := msg.Metadata["thread_key"].(string); k != "" {
 		thread = k
 	}
-	if _, err := s.post(context.Background(), channelID, msg.ChannelID, thread, text); err != nil {
+	if _, _, err := s.post(context.Background(), channelID, msg.ChannelID, thread, text); err != nil {
 		s.log.Warn("ask answer not delivered", zap.String("channel", channelID), zap.Error(err))
 	}
 }

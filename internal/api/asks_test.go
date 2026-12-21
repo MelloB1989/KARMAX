@@ -22,11 +22,11 @@ type askPosts struct {
 	texts []string
 }
 
-func (p *askPosts) PostThread(_ context.Context, channelID, _, _, content string) (string, error) {
+func (p *askPosts) PostThreadID(_ context.Context, channelID, _, _, content string) (string, string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.texts = append(p.texts, channelID+": "+content)
-	return "", nil
+	return "", "", nil
 }
 
 func newAskServer(t *testing.T) (http.Handler, *askPosts) {
@@ -87,8 +87,9 @@ func TestAsksAPI(t *testing.T) {
 	if code != http.StatusBadRequest {
 		t.Fatalf("bad option = %d %v", code, bad)
 	}
-	code, dec := askCall(t, h, "op-token", "POST", "/api/asks/"+id+"/decide", `{"decision":"approve","reason":"ok","by":"operator"}`)
-	if code != http.StatusOK || dec["decision"] != "approve" || dec["decided_via"] != "fleet" {
+	// The caller cannot say who decided or where.
+	code, dec := askCall(t, h, "op-token", "POST", "/api/asks/"+id+"/decide", `{"decision":"approve","reason":"ok","by":"Someone","via":"whatsapp"}`)
+	if code != http.StatusOK || dec["decision"] != "approve" || dec["decided_via"] != "api" || dec["decided_by"] != "operator" {
 		t.Fatalf("decide = %d %v", code, dec)
 	}
 	code, again := askCall(t, h, "op-token", "POST", "/api/asks/"+askCode+"/decide", `{"decision":"deny"}`)
@@ -99,6 +100,21 @@ func TestAsksAPI(t *testing.T) {
 	code, list = askCall(t, h, "op-token", "GET", "/api/asks?state=decided", "")
 	if asks, _ := list["asks"].([]any); code != http.StatusOK || len(asks) != 1 {
 		t.Errorf("decided list = %d %v", code, list)
+	}
+}
+
+func TestAsksAPIDecidedViaFleet(t *testing.T) {
+	h, _ := newAskServer(t)
+	_, created := askCall(t, h, "op-token", "POST", "/api/asks", `{"title":"From the TUI"}`)
+	r := httptest.NewRequest("POST", "/api/asks/"+created["id"].(string)+"/decide", strings.NewReader(`{"decision":"deny","via":"gchat"}`))
+	r.Header.Set("Authorization", "Bearer op-token")
+	r.Header.Set("X-Karmax-Client", "fleet")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	var dec map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &dec)
+	if w.Code != http.StatusOK || dec["decided_via"] != "fleet" || dec["decided_by"] != "operator" {
+		t.Fatalf("decide = %d %v", w.Code, dec)
 	}
 }
 

@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -92,12 +93,15 @@ type Delivery struct {
 	Channel string `json:"channel"`
 	To      string `json:"to,omitempty"`
 	Thread  string `json:"thread,omitempty"`
-	Error   string `json:"error,omitempty"`
+	// MessageID is the platform's id for the posted ask, which a quoted reply
+	// names; empty where the channel does not say.
+	MessageID string `json:"message_id,omitempty"`
+	Error     string `json:"error,omitempty"`
 }
 
 // Sender posts to a KARMAX channel; *comms.Manager is one.
 type Sender interface {
-	PostThread(ctx context.Context, channelID, target, thread, content string) (string, error)
+	PostThreadID(ctx context.Context, channelID, target, thread, content string) (threadID, messageID string, err error)
 }
 
 // Repo is where asks live; *store.Store is one.
@@ -106,6 +110,7 @@ type Repo interface {
 	GetOpsAsk(id string) (store.OpsAsk, error)
 	GetOpsAskByCode(code string) (store.OpsAsk, error)
 	ListOpsAsks(state string, limit int) ([]store.OpsAsk, error)
+	ListOpsAsksAfter(state string, created time.Time, id string, limit int) ([]store.OpsAsk, error)
 	SetOpsAskDeliveries(id, deliveriesJSON string) error
 	ResolveOpsAsk(id, state, decision, reason, by, via string, at time.Time) (bool, error)
 	MarkOpsAskReminded(id string, at time.Time) (bool, error)
@@ -124,8 +129,11 @@ type Config struct {
 	Tick time.Duration
 	// MaxWait caps a long poll (5m).
 	MaxWait time.Duration
-	Now     func() time.Time
-	HTTP    *http.Client
+	// CallbackHosts are the hosts (host or host:port) a callback may reach
+	// besides loopback.
+	CallbackHosts []string
+	Now           func() time.Time
+	HTTP          *http.Client
 }
 
 // Service is the ask layer.
@@ -159,6 +167,10 @@ func New(repo Repo, send Sender, cfg Config, log *zap.Logger) *Service {
 	if cfg.HTTP == nil {
 		cfg.HTTP = &http.Client{Timeout: 10 * time.Second}
 	}
+	// A callback goes where it was allowed to, never where a redirect points.
+	hc := *cfg.HTTP
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	cfg.HTTP = &hc
 	if log == nil {
 		log = zap.NewNop()
 	}
@@ -207,6 +219,9 @@ func (s *Service) Create(ctx context.Context, in Ask) (Ask, error) {
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return Ask{}, fmt.Errorf("%w: callback_url must be an http(s) URL", ErrInvalid)
 		}
+		if !s.callbackAllowed(u) {
+			return Ask{}, fmt.Errorf("%w: callback_url host %s is not allowed", ErrInvalid, u.Host)
+		}
 	}
 	in.ID = uuid.New().String()
 	in.State = StatePending
@@ -228,12 +243,12 @@ func (s *Service) Create(ctx context.Context, in Ask) (Ask, error) {
 	text := askText(in, now)
 	for _, t := range s.cfg.Targets {
 		d := Delivery{Channel: t.Channel, To: t.To}
-		thread, err := s.post(ctx, t.Channel, t.To, "", text)
+		thread, msgID, err := s.post(ctx, t.Channel, t.To, "", text)
 		if err != nil {
 			d.Error = err.Error()
 			s.log.Warn("ask not delivered", zap.String("ask", in.Code), zap.String("channel", t.Channel), zap.Error(err))
 		}
-		d.Thread = thread
+		d.Thread, d.MessageID = thread, msgID
 		in.Deliveries = append(in.Deliveries, d)
 	}
 	b, _ := json.Marshal(in.Deliveries)
@@ -337,7 +352,13 @@ func (s *Service) Decide(idOrCode, option, reason, by, via string) (Ask, error) 
 	if by == "" {
 		by = "operator"
 	}
-	won, err := s.repo.ResolveOpsAsk(a.ID, StateDecided, choice, strings.TrimSpace(reason), by, via, s.cfg.Now())
+	now := s.cfg.Now()
+	if !now.Before(a.Expires) {
+		s.expire(a, now)
+		a, _ = s.Get(a.ID)
+		return a, ErrAlreadyClosed
+	}
+	won, err := s.repo.ResolveOpsAsk(a.ID, StateDecided, choice, strings.TrimSpace(reason), by, via, now)
 	if err != nil {
 		return a, err
 	}
@@ -345,6 +366,11 @@ func (s *Service) Decide(idOrCode, option, reason, by, via string) (Ask, error) 
 		return a, err
 	}
 	if !won {
+		if a.State == StatePending {
+			// It ran out between the read and the write.
+			s.expire(a, now)
+			a, _ = s.Get(a.ID)
+		}
 		return a, ErrAlreadyClosed
 	}
 	s.log.Info("ask decided", zap.String("ask", a.Code), zap.String("decision", choice), zap.String("via", via))
@@ -370,7 +396,7 @@ func (s *Service) broadcast(a Ask, line string) {
 		if d.Error != "" {
 			continue
 		}
-		if _, err := s.post(context.Background(), d.Channel, d.To, d.Thread, line); err != nil {
+		if _, _, err := s.post(context.Background(), d.Channel, d.To, d.Thread, line); err != nil {
 			s.log.Warn("ask follow-up not delivered", zap.String("ask", a.Code), zap.String("channel", d.Channel), zap.Error(err))
 		}
 	}
@@ -378,8 +404,27 @@ func (s *Service) broadcast(a Ask, line string) {
 
 // post sends as a notice: an ask is a fixed-frame report, so the near-duplicate
 // guard must not take a similar title or the follow-up for a repeat.
-func (s *Service) post(ctx context.Context, channelID, target, thread, text string) (string, error) {
-	return s.send.PostThread(comms.WithProducer(ctx, comms.ProducerNotice), channelID, target, thread, text)
+func (s *Service) post(ctx context.Context, channelID, target, thread, text string) (string, string, error) {
+	return s.send.PostThreadID(comms.WithProducer(ctx, comms.ProducerNotice), channelID, target, thread, text)
+}
+
+// callbackAllowed admits loopback and the configured hosts only, so an ask
+// cannot make KARMAX post to an arbitrary address.
+func (s *Service) callbackAllowed(u *url.URL) bool {
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	for _, h := range s.cfg.CallbackHosts {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h != "" && (h == strings.ToLower(u.Host) || h == host) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) callback(a Ask) {
@@ -422,35 +467,53 @@ func (s *Service) Run(ctx context.Context) {
 	}
 }
 
-// Sweep expires overdue asks and sends any reminder now due.
+// Sweep expires overdue asks and sends any reminder now due, over every
+// pending ask, a page at a time.
 func (s *Service) Sweep() {
-	pending, err := s.List(StatePending)
-	if err != nil {
-		s.log.Warn("ask sweep failed", zap.Error(err))
+	now := s.cfg.Now()
+	var last store.OpsAsk
+	for {
+		rows, err := s.repo.ListOpsAsksAfter(StatePending, last.CreatedAt, last.ID, sweepPage)
+		if err != nil {
+			s.log.Warn("ask sweep failed", zap.Error(err))
+			return
+		}
+		for _, r := range rows {
+			s.sweepOne(fromRow(r), now)
+		}
+		if len(rows) < sweepPage {
+			return
+		}
+		last = rows[len(rows)-1]
+	}
+}
+
+const sweepPage = 200
+
+func (s *Service) expire(a Ask, now time.Time) {
+	won, err := s.repo.ResolveOpsAsk(a.ID, StateExpired, "", "", "", "", now)
+	if err != nil || !won {
 		return
 	}
-	now := s.cfg.Now()
-	for _, a := range pending {
-		if !now.Before(a.Expires) {
-			won, err := s.repo.ResolveOpsAsk(a.ID, StateExpired, "", "", "", "", now)
-			if err != nil || !won {
-				continue
-			}
-			if a, err = s.Get(a.ID); err == nil {
-				s.closed(a, fmt.Sprintf("%s expired with no answer: %s", a.Code, a.Title))
-			}
-			continue
-		}
-		if a.RemindedAt != nil || s.cfg.RemindAt >= 1 {
-			continue
-		}
-		due := a.CreatedAt.Add(time.Duration(float64(a.Expires.Sub(a.CreatedAt)) * s.cfg.RemindAt))
-		if now.Before(due) {
-			continue
-		}
-		if won, err := s.repo.MarkOpsAskReminded(a.ID, now); err == nil && won {
-			s.broadcast(a, "Reminder: "+askText(a, now))
-		}
+	if a, err = s.Get(a.ID); err == nil {
+		s.closed(a, fmt.Sprintf("%s expired with no answer: %s", a.Code, a.Title))
+	}
+}
+
+func (s *Service) sweepOne(a Ask, now time.Time) {
+	if !now.Before(a.Expires) {
+		s.expire(a, now)
+		return
+	}
+	if a.RemindedAt != nil || s.cfg.RemindAt >= 1 {
+		return
+	}
+	due := a.CreatedAt.Add(time.Duration(float64(a.Expires.Sub(a.CreatedAt)) * s.cfg.RemindAt))
+	if now.Before(due) {
+		return
+	}
+	if won, err := s.repo.MarkOpsAskReminded(a.ID, now); err == nil && won {
+		s.broadcast(a, "Reminder: "+askText(a, now))
 	}
 }
 

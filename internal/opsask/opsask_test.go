@@ -23,7 +23,8 @@ type post struct {
 	channel, to, thread, text string
 }
 
-// fakeSender records posts and threads them per channel, like Google Chat.
+// fakeSender records posts. Google Chat threads them; WhatsApp does not, and
+// reports each sent message's id instead.
 type fakeSender struct {
 	mu    sync.Mutex
 	posts []post
@@ -31,18 +32,22 @@ type fakeSender struct {
 	n     int
 }
 
-func (f *fakeSender) PostThread(_ context.Context, channelID, target, thread, content string) (string, error) {
+func (f *fakeSender) PostThreadID(_ context.Context, channelID, target, thread, content string) (string, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.fail[channelID] {
-		return "", errors.New("channel down")
+		return "", "", errors.New("channel down")
+	}
+	f.n++
+	f.posts = append(f.posts, post{channelID, target, thread, content})
+	if channelID == "whatsapp" {
+		return "", fmt.Sprintf("wamid-%d", f.n), nil
 	}
 	if thread == "" {
-		f.n++
 		thread = fmt.Sprintf("%s-t%d", channelID, f.n)
+		f.posts[len(f.posts)-1].thread = thread
 	}
-	f.posts = append(f.posts, post{channelID, target, thread, content})
-	return thread, nil
+	return thread, "", nil
 }
 
 func (f *fakeSender) on(channel string) []post {
@@ -76,8 +81,8 @@ func newStore(t *testing.T) *store.Store {
 }
 
 var testTargets = []Target{
-	{Channel: "whatsapp", From: []string{"15550100001"}},
-	{Channel: "gchat", From: []string{"spaces/AAAA"}},
+	{Channel: "whatsapp", Chats: []string{"15550100001"}},
+	{Channel: "gchat", From: []string{"users/1001"}},
 }
 
 func newService(t *testing.T) (*Service, *fakeSender, *clock) {
@@ -325,44 +330,189 @@ func TestHandleInboundIgnoresWhatIsNotAnAnswer(t *testing.T) {
 	}
 }
 
-func TestHandleInboundAnswersUnknownCodesAndBadOptions(t *testing.T) {
+func TestHandleInboundPassesOrdinaryMessagesThrough(t *testing.T) {
 	svc, send, _ := newService(t)
-	a, _ := svc.Create(context.Background(), Ask{Title: "Pick", Options: []string{"ship", "hold"}})
+	a, _ := svc.Create(context.Background(), Ask{Title: "Merge it"})
 	op := map[string]any{"sender_is_operator": true}
-
-	if !svc.HandleInbound("whatsapp", comms.Message{Direction: comms.Inbound, ChannelID: "chat-1", Content: "approve ZZ99", Metadata: op}) {
-		t.Fatal("unknown code not consumed")
+	quotedOther := map[string]any{"sender_is_operator": true, "quoted_is_from_me": true, "quoted_id": "wamid-unrelated"}
+	tests := []struct {
+		name string
+		msg  comms.Message
+	}{
+		{"model names", comms.Message{Content: "GPT4 vs Claude?", Metadata: op}},
+		{"a flat", comms.Message{Content: "need a 3BHK near the office", Metadata: op}},
+		{"code-shaped word first", comms.Message{Content: "3BHK yes please", Metadata: op}},
+		{"code-shaped word second", comms.Message{Content: "book 2BHK tomorrow", Metadata: op}},
+		{"an unknown code with a verb", comms.Message{Content: "approve ZZ99", Metadata: op}},
+		{"the code with a word that is no answer", comms.Message{Content: a.Code + " tomorrow?", Metadata: op}},
+		{"plain yes", comms.Message{Content: "yes", Metadata: op}},
+		{"yes quoting KARMAX, no id", comms.Message{Content: "yes", Metadata: map[string]any{"sender_is_operator": true, "quoted_is_from_me": true}}},
+		{"yes quoting another KARMAX message", comms.Message{Content: "yes", Metadata: quotedOther}},
+		{"ok quoting another KARMAX message", comms.Message{Content: "ok sounds good", Metadata: quotedOther}},
+		{"a sentence", comms.Message{Content: "yes please book it", Metadata: op}},
 	}
-	if !svc.HandleInbound("whatsapp", comms.Message{Direction: comms.Inbound, ChannelID: "chat-1", Content: a.Code + " maybe", Metadata: op}) {
-		t.Fatal("bad option not consumed")
+	for _, tt := range tests {
+		tt.msg.Direction, tt.msg.ChannelID = comms.Inbound, "15550100001@s.whatsapp.net"
+		if svc.HandleInbound("whatsapp", tt.msg) {
+			t.Errorf("%s: consumed %q", tt.name, tt.msg.Content)
+		}
 	}
-	p := send.on("whatsapp")
-	if len(p) != 3 || p[1].text != "There is no ask ZZ99." || p[2].text != a.Code+": answer with ship or hold." {
-		t.Errorf("answers = %+v", p)
+	if got, _ := svc.Get(a.ID); got.State != StatePending {
+		t.Errorf("state = %s, want still pending", got.State)
+	}
+	if n := len(send.on("whatsapp")); n != 1 {
+		t.Errorf("whatsapp posts = %d, want only the ask and no replies", n)
 	}
 }
 
-func TestQuotedReplyWithSeveralOpenAsksAsksForTheCode(t *testing.T) {
+func TestHandleInboundAnswersBadOptionsForAKnownAsk(t *testing.T) {
 	svc, send, _ := newService(t)
-	a, _ := svc.Create(context.Background(), Ask{Title: "First"})
-	b, _ := svc.Create(context.Background(), Ask{Title: "Second"})
-	msg := comms.Message{Direction: comms.Inbound, ChannelID: "chat-1", Content: "yes",
-		Metadata: map[string]any{"sender_is_operator": true, "quoted_is_from_me": true}}
-	if !svc.HandleInbound("whatsapp", msg) {
-		t.Fatal("ambiguous reply not consumed")
+	a, _ := svc.Create(context.Background(), Ask{Title: "Pick", Options: []string{"ship", "hold"}})
+	op := map[string]any{"sender_is_operator": true}
+	if !svc.HandleInbound("whatsapp", comms.Message{Direction: comms.Inbound, ChannelID: "chat-1", Content: a.Code + " yes", Metadata: op}) {
+		t.Fatal("a known verb that is not an option was not consumed")
 	}
 	p := send.on("whatsapp")
-	if last := p[len(p)-1].text; !strings.Contains(last, "Several asks are open") {
-		t.Errorf("answer = %q", last)
+	if len(p) != 2 || p[1].text != a.Code+": answer with ship or hold." {
+		t.Errorf("answers = %+v", p)
 	}
-	if _, err := svc.Decide(b.ID, "deny", "", "op", "fleet"); err != nil {
+	if !svc.HandleInbound("whatsapp", comms.Message{Direction: comms.Inbound, ChannelID: "chat-1", Content: "hold " + a.Code, Metadata: op}) {
+		t.Fatal("an option was not consumed")
+	}
+	if got, _ := svc.Get(a.ID); got.Decision != "hold" {
+		t.Errorf("decision = %q", got.Decision)
+	}
+}
+
+func TestQuotedReplyDecidesOnlyTheAskItQuotes(t *testing.T) {
+	svc, _, _ := newService(t)
+	a, _ := svc.Create(context.Background(), Ask{Title: "First"})
+	b, _ := svc.Create(context.Background(), Ask{Title: "Second"})
+	idOf := func(x Ask) string {
+		for _, d := range x.Deliveries {
+			if d.Channel == "whatsapp" {
+				return d.MessageID
+			}
+		}
+		return ""
+	}
+	if idOf(a) == "" || idOf(a) == idOf(b) {
+		t.Fatalf("delivery ids %q %q, want one per ask", idOf(a), idOf(b))
+	}
+	msg := comms.Message{Direction: comms.Inbound, ChannelID: "chat-1", Content: "yes",
+		Metadata: map[string]any{"sender_is_operator": true, "quoted_is_from_me": true, "quoted_id": idOf(b)}}
+	if !svc.HandleInbound("whatsapp", msg) {
+		t.Fatal("a quoted reply to an ask was not consumed")
+	}
+	if got, _ := svc.Get(b.ID); got.Decision != "approve" || got.DecidedVia != "whatsapp" {
+		t.Errorf("quoted ask = %+v", got)
+	}
+	if got, _ := svc.Get(a.ID); got.State != StatePending {
+		t.Errorf("the other ask = %s, want pending", got.State)
+	}
+	// Chat in reply to the ask that is not an answer is the operator's to have.
+	msg.Content = "why is this needed?"
+	if svc.HandleInbound("whatsapp", msg) {
+		t.Error("a question quoting the ask was consumed")
+	}
+}
+
+func TestNonOperatorInASpaceCannotDecide(t *testing.T) {
+	svc, _, _ := newService(t)
+	a, _ := svc.Create(context.Background(), Ask{Title: "Merge it"})
+	space := map[string]any{"is_group": true}
+	if svc.HandleInbound("gchat", comms.Message{Direction: comms.Inbound, ChannelID: "spaces/AAAA", SenderID: "users/2002",
+		Content: "approve " + a.Code, Metadata: space}) {
+		t.Fatal("another member's answer was consumed")
+	}
+	if got, _ := svc.Get(a.ID); got.State != StatePending {
+		t.Fatalf("decided by a non-operator: %+v", got)
+	}
+	if !svc.HandleInbound("gchat", comms.Message{Direction: comms.Inbound, ChannelID: "spaces/AAAA", SenderID: "users/1001",
+		Content: "approve " + a.Code, Metadata: space}) {
+		t.Fatal("the operator's answer in the space was not consumed")
+	}
+	if got, _ := svc.Get(a.ID); got.Decision != "approve" || got.DecidedVia != "gchat" {
+		t.Errorf("ask = %+v", got)
+	}
+}
+
+func TestDecideAfterExpiryExpires(t *testing.T) {
+	svc, send, clk := newService(t)
+	a, _ := svc.Create(context.Background(), Ask{Title: "Late", Expires: clk.now().Add(time.Hour)})
+	clk.add(time.Hour)
+	got, err := svc.Decide(a.Code, "approve", "", "op", "fleet")
+	if !errors.Is(err, ErrAlreadyClosed) || got.State != StateExpired {
+		t.Fatalf("decide at expiry: %+v, %v", got, err)
+	}
+	if p := send.on("gchat"); !strings.Contains(p[len(p)-1].text, "expired with no answer") {
+		t.Errorf("last gchat post = %q", p[len(p)-1].text)
+	}
+}
+
+func TestSweepReachesEveryPendingAsk(t *testing.T) {
+	svc, _, clk := newService(t)
+	n := sweepPage + 5
+	for i := 0; i < n; i++ {
+		if _, err := svc.Create(context.Background(), Ask{Title: fmt.Sprintf("ask %d", i), Expires: clk.now().Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		clk.add(time.Second)
+	}
+	clk.add(2 * time.Hour)
+	svc.Sweep()
+	rows, err := svc.repo.ListOpsAsks(StatePending, 1000)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("%d asks still pending after the sweep (%v)", len(rows), err)
+	}
+}
+
+func TestCallbackURLMustBeAllowed(t *testing.T) {
+	clk := &clock{t: time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)}
+	svc := New(newStore(t), &fakeSender{}, Config{Targets: testTargets, Now: clk.now, CallbackHosts: []string{"fleetd.example.com:8787"}}, zap.NewNop())
+	tests := []struct {
+		url string
+		ok  bool
+	}{
+		{"http://127.0.0.1:8787/asks/done", true},
+		{"http://localhost:9000/cb", true},
+		{"http://[::1]:9000/cb", true},
+		{"https://fleetd.example.com:8787/cb", true},
+		{"https://fleetd.example.com:9999/cb", false},
+		{"https://example.com/cb", false},
+		{"http://192.0.2.10/cb", false},
+	}
+	for _, tt := range tests {
+		_, err := svc.Create(context.Background(), Ask{Title: "x", CallbackURL: tt.url})
+		if (err == nil) != tt.ok {
+			t.Errorf("%s: err = %v, want allowed %v", tt.url, err, tt.ok)
+		}
+	}
+}
+
+func TestCallbackDoesNotFollowRedirects(t *testing.T) {
+	hits := make(chan string, 4)
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits <- "elsewhere" }))
+	defer elsewhere.Close()
+	cb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits <- "callback"
+		http.Redirect(w, r, elsewhere.URL, http.StatusTemporaryRedirect)
+	}))
+	defer cb.Close()
+	svc, _, _ := newService(t)
+	a, err := svc.Create(context.Background(), Ask{Title: "x", CallbackURL: cb.URL})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !svc.HandleInbound("whatsapp", msg) {
-		t.Fatal("quoted reply with one open ask not consumed")
+	if _, err := svc.Decide(a.ID, "approve", "", "op", "fleet"); err != nil {
+		t.Fatal(err)
 	}
-	if got, _ := svc.Get(a.ID); got.Decision != "approve" || got.DecidedVia != "whatsapp" {
-		t.Errorf("first = %+v", got)
+	svc.Close()
+	close(hits)
+	for h := range hits {
+		if h == "elsewhere" {
+			t.Fatal("the callback followed a redirect")
+		}
 	}
 }
 
