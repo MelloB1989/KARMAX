@@ -31,7 +31,8 @@ type rigged struct {
 }
 
 func newRigged(role fleetapi.Role) *rigged {
-	return &rigged{Fake: fleetapi.NewFake(role, clock), calls: map[string]int{}}
+	// No custom views unless a test asks: each would leave its refresh timer running.
+	return &rigged{Fake: fleetapi.NewFake(role, clock), calls: map[string]int{}, views: []fleetapi.ViewSpec{}}
 }
 
 func (r *rigged) count(name string) int {
