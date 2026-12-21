@@ -403,11 +403,11 @@ func (p *parser) or(d int) (node, error) {
 	if err := p.deep(d); err != nil {
 		return nil, err
 	}
-	l, err := p.and(d + 1)
+	l, err := p.and(d)
 	for err == nil && p.isOp("||") {
 		p.next()
 		var r node
-		if r, err = p.and(d + 1); err == nil {
+		if r, err = p.and(d); err == nil {
 			l = logic{and: false, l: l, r: r}
 		}
 	}
@@ -415,11 +415,11 @@ func (p *parser) or(d int) (node, error) {
 }
 
 func (p *parser) and(d int) (node, error) {
-	l, err := p.unary(d + 1)
+	l, err := p.unary(d)
 	for err == nil && p.isOp("&&") {
 		p.next()
 		var r node
-		if r, err = p.unary(d + 1); err == nil {
+		if r, err = p.unary(d); err == nil {
 			l = logic{and: true, l: l, r: r}
 		}
 	}
@@ -438,11 +438,11 @@ func (p *parser) unary(d int) (node, error) {
 		}
 		return not{x}, nil
 	}
-	return p.cmp(d + 1)
+	return p.cmp(d)
 }
 
 func (p *parser) cmp(d int) (node, error) {
-	l, err := p.primary(d + 1)
+	l, err := p.primary(d)
 	if err != nil {
 		return nil, err
 	}
@@ -468,7 +468,7 @@ func (p *parser) cmp(d int) (node, error) {
 		}
 		return match{l: l, re: re}, nil
 	}
-	r, err := p.primary(d + 1)
+	r, err := p.primary(d)
 	if err != nil {
 		return nil, err
 	}

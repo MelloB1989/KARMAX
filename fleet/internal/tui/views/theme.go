@@ -15,6 +15,7 @@ import (
 // Theme is the few colors a view draws with. The TUI passes its own
 // (tui.Theme has the same field names); views cannot import it.
 type Theme struct {
+	Dark                                                              bool
 	Text, Dim, Line, Amber, Cyan, Alert, Green, Violet, Frost, Ground color.Color
 }
 
@@ -23,6 +24,7 @@ func DefaultTheme(dark bool) Theme {
 	ld := lipgloss.LightDark(dark)
 	c := func(light, darkHex string) color.Color { return ld(lipgloss.Color(light), lipgloss.Color(darkHex)) }
 	return Theme{
+		Dark:   dark,
 		Ground: c("#F7F9FB", "#05080C"),
 		Line:   c("#97A5B3", "#1B2A38"),
 		Amber:  c("#B86E00", "#FFB547"),

@@ -226,7 +226,7 @@ func checkKeys(n *yaml.Node, at string) error {
 	return nil
 }
 
-var yamlTypeErr = regexp.MustCompile(`line (\d+): cannot unmarshal !!(\w+) ` + "`" + `([^` + "`" + `]*)` + "`" + ` into (\S+)`)
+var yamlTypeErr = regexp.MustCompile(`line (\d+): cannot unmarshal !!(\w+) (?:` + "`" + `([^` + "`" + `]*)` + "`" + ` )?into (\S+)`)
 
 // cleanYAMLErr says a type error in the spec's words.
 func cleanYAMLErr(err error) error {
@@ -248,7 +248,14 @@ func cleanYAMLErr(err error) error {
 			default:
 				want = "a " + want
 			}
-			msgs = append(msgs, fmt.Sprintf("line %s: %q should be %s", m[1], m[3], want))
+			what := fmt.Sprintf("%q", m[3])
+			switch {
+			case m[2] == "map":
+				what = "a mapping"
+			case m[2] == "seq":
+				what = "a list"
+			}
+			msgs = append(msgs, fmt.Sprintf("line %s: %s should be %s", m[1], what, want))
 			continue
 		}
 		msgs = append(msgs, e)
