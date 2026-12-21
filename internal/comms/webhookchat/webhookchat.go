@@ -309,6 +309,9 @@ func (c *Channel) parse(raw []byte, contentType string) (msg comms.Message, ok b
 		msg.SenderName, msg.SenderID = s(sender, "displayName"), s(sender, "name")
 		msg.ChannelID = s(space, "name")
 		msg.ReplyToID = s(thread, "name")
+		if k := s(thread, "threadKey"); k != "" {
+			msg.Metadata["thread_key"] = k
+		}
 		msg.ID = first(s(gm, "name"), newKey())
 		if s(sender, "type") == "BOT" {
 			return msg, false, ""

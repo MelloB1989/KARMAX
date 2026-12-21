@@ -64,6 +64,7 @@ type Manager struct {
 	lastIncomingTargets map[string]map[string]string // agentID -> KARMAX channel ID -> target
 	operatorTargets     map[string]bool              // normalized targets that are the operator (never "proactive")
 	proactiveNotify     func(target, content string) // fired when a message is sent to a NON-operator target
+	intercept           func(channelID string, msg Message) bool
 	bus                 *bus.Log
 	store               *store.Store
 	log                 *zap.Logger
@@ -90,6 +91,15 @@ func NewManager(b *bus.Log, s *store.Store, log *zap.Logger) *Manager {
 func (m *Manager) SetProactiveNotifier(fn func(target, content string)) {
 	m.mu.Lock()
 	m.proactiveNotify = fn
+	m.mu.Unlock()
+}
+
+// SetInterceptor registers a hook that sees each inbound message before it is
+// published; returning true consumes it (an answer to an operator ask), so no
+// agent turn runs on it. The message is still stored.
+func (m *Manager) SetInterceptor(fn func(channelID string, msg Message) bool) {
+	m.mu.Lock()
+	m.intercept = fn
 	m.mu.Unlock()
 }
 
@@ -291,7 +301,11 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 				m.lastIncomingTargets[agentID] = make(map[string]string)
 			}
 			m.lastIncomingTargets[agentID][ch.ID()] = msg.ChannelID
+			intercept := m.intercept
 			m.mu.Unlock()
+			if intercept != nil && intercept(ch.ID(), msg) {
+				continue
+			}
 
 			// Surface metadata fields the proactive proxy uses for routing: group
 			// vs 1:1, chat display name, and whether the bot is being directly
