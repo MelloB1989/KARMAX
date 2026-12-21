@@ -7,11 +7,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const fakeKey = "sk-test-0123456789abcdef"
@@ -93,58 +95,145 @@ func TestSecretExecWantsNamePairsThenTheCommand(t *testing.T) {
 	}
 }
 
-func TestSecretGetWritesA0600FileUnderTheSecretsDirAndNowhereElse(t *testing.T) {
+func TestSecretGetAndItsFlagsAreGoneAndSayToUseExec(t *testing.T) {
 	reads := secretFleetd(t)
-	dir := secretsDir()
-	printed, err := stdout(t, func() error { return secretCmd([]string{"get", "openai", "--to", "openai.key"}) })
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "openai.key")
-	st, err := os.Stat(path)
-	if err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("file: %v %v", st, err)
-	}
-	if b, _ := os.ReadFile(path); string(b) != fakeKey {
-		t.Fatalf("file holds %q", b)
-	}
-	if strings.Contains(printed, fakeKey) || strings.TrimSpace(printed) != path {
-		t.Fatalf("printed %q", printed)
-	}
-	if st, _ := os.Stat(dir); st.Mode().Perm() != 0o700 {
-		t.Fatalf("dir mode %v", st.Mode().Perm())
-	}
-
-	outside := t.TempDir()
-	if err := os.Symlink(outside, filepath.Join(dir, "out")); err != nil {
-		t.Fatal(err)
-	}
-	n := reads.Load()
-	for _, to := range []string{filepath.Join(outside, "k"), dir + "/../k", "../k", "/tmp/k", dir} {
-		if err := secretCmd([]string{"get", "openai", "--to", to}); err == nil {
-			t.Errorf("--to %s: written", to)
+	for _, args := range [][]string{
+		{"get", "openai", "--to", "openai.key"},
+		{"get", "openai", "--print"},
+		{"get", "openai"},
+	} {
+		printed, err := stdout(t, func() error { return secretCmd(args) })
+		if err == nil || !strings.Contains(err.Error(), "secret exec") {
+			t.Errorf("%q: %v", args, err)
+		}
+		if strings.Contains(printed, fakeKey) {
+			t.Errorf("%q printed the value", args)
 		}
 	}
-	if reads.Load() != n {
-		t.Fatalf("a refused path still read the secret")
+	if reads.Load() != 0 {
+		t.Fatalf("a removed command read %d secrets", reads.Load())
 	}
-	// A symlink in the secrets dir does not lead out of it.
-	if err := secretCmd([]string{"get", "openai", "--to", filepath.Join(dir, "out", "k")}); err == nil {
-		t.Fatal("written through a symlink")
-	}
-	if _, err := os.Stat(filepath.Join(outside, "k")); err == nil {
-		t.Fatal("the value landed outside the secrets dir")
+	if entries, _ := os.ReadDir(filepath.Join(os.Getenv("FLEET_WORK"), ".secrets")); len(entries) != 0 {
+		t.Fatalf("a file was written: %v", entries)
 	}
 }
 
-func TestSecretGetPrintsOnlyWhenToldTo(t *testing.T) {
+// outputs is what f prints to stdout and stderr, its own and its children's.
+func outputs(t *testing.T, f func() error) (string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	o, _ := os.Create(filepath.Join(dir, "out"))
+	e, _ := os.Create(filepath.Join(dir, "err"))
+	oldOut, oldErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = o, e
+	ferr := f()
+	os.Stdout, os.Stderr = oldOut, oldErr
+	o.Close()
+	e.Close()
+	bo, _ := os.ReadFile(o.Name())
+	be, _ := os.ReadFile(e.Name())
+	return string(bo) + string(be), ferr
+}
+
+func TestSecretExecNeverShowsTheValueOrWritesIt(t *testing.T) {
 	secretFleetd(t)
-	if err := secretCmd([]string{"get", "openai"}); err == nil {
-		t.Fatal("get with neither --to nor --print: want an error")
+	work := os.Getenv("FLEET_WORK")
+	cases := [][]string{
+		{"exec", "K=openai", "--", "sh", "-c", `test -n "$K"; echo ran; echo oops >&2`},
+		{"exec", "K=openai", "--", "sh", "-c", "exit 7"},
+		{"exec", "K=openai", "--", "/no/such/command"},
+		{"exec", "K=openai", "openai", "--", "env"},
 	}
-	printed, err := stdout(t, func() error { return secretCmd([]string{"get", "openai", "--print"}) })
-	if err != nil || printed != fakeKey {
-		t.Fatalf("printed %q, %v", printed, err)
+	for _, args := range cases {
+		printed, err := outputs(t, func() error { return secretCmd(args) })
+		if strings.Contains(printed, fakeKey) || strings.Contains(printed, "sk-test") {
+			t.Errorf("%q printed the value: %q", args, printed)
+		}
+		if err != nil && strings.Contains(err.Error(), fakeKey) {
+			t.Errorf("%q: the error quotes the value: %v", args, err)
+		}
+	}
+	_ = filepath.WalkDir(work, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if b, _ := os.ReadFile(p); strings.Contains(string(b), fakeKey) {
+				t.Errorf("%s holds the value", p)
+			}
+		}
+		return nil
+	})
+}
+
+func TestSecretGrantTakesOneOfTaskAgentOrProject(t *testing.T) {
+	var got []map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		in["path"] = r.URL.Path
+		got = append(got, in)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	t.Setenv("FLEETD_URL", srv.URL)
+	t.Setenv("FLEET_TOKEN", "full")
+	for _, args := range [][]string{
+		{"grant", "openai", "--project", "karmax", "--ttl", "2h"},
+		{"revoke", "openai", "--project", "karmax"},
+	} {
+		if _, err := stdout(t, func() error { return secretCmd(args) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(got) != 2 || got[0]["project"] != "karmax" || got[0]["ttl"] != "2h" || got[0]["path"] != "/v1/secrets/openai/grant" ||
+		got[1]["project"] != "karmax" || got[1]["path"] != "/v1/secrets/openai/revoke" {
+		t.Fatalf("sent %v", got)
+	}
+	for _, args := range [][]string{
+		{"grant", "openai"},
+		{"grant", "openai", "--project", "karmax", "--task", "T1"},
+		{"revoke", "openai", "--agent", "agent-03", "--project", "karmax"},
+	} {
+		if err := secretCmd(args); err == nil {
+			t.Errorf("%q: want a usage error", args)
+		}
+	}
+	if len(got) != 2 {
+		t.Fatalf("a bad grant was sent: %v", got)
+	}
+}
+
+func TestSecretAuditAsksForTheLogAndShowsIt(t *testing.T) {
+	var query string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/v1/secrets/audit" {
+			http.Error(w, `{"error":"unexpected"}`, 500)
+			return
+		}
+		query = r.URL.RawQuery
+		_, _ = w.Write([]byte(`[{"id":1,"at":"2026-10-08T12:00:00Z","secret":"openai","agent":"agent-03","task":"T1","job":"job-1","via":"job"}]`))
+	}))
+	defer srv.Close()
+	t.Setenv("FLEETD_URL", srv.URL)
+	t.Setenv("FLEET_TOKEN", "full")
+	printed, err := stdout(t, func() error { return secretCmd([]string{"audit", "--name", "openai", "--since", "2h"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, _ := url.ParseQuery(query)
+	since, _ := time.Parse(time.RFC3339, q.Get("since"))
+	if q.Get("name") != "openai" || time.Since(since) < 119*time.Minute || time.Since(since) > 121*time.Minute {
+		t.Fatalf("query %q", query)
+	}
+	for _, w := range []string{"SECRET", "openai", "agent-03", "job", "T1", "job-1"} {
+		if !strings.Contains(printed, w) {
+			t.Fatalf("table lacks %q:\n%s", w, printed)
+		}
+	}
+	printed, err = stdout(t, func() error { return secretCmd([]string{"audit", "--json"}) })
+	if err != nil || !strings.Contains(printed, `"via": "job"`) {
+		t.Fatalf("--json = %q, %v", printed, err)
+	}
+	if err := secretCmd([]string{"audit", "--since", "yesterday"}); err == nil {
+		t.Fatal("a bad --since: want an error")
 	}
 }
 

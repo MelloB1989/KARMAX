@@ -388,6 +388,35 @@ func TestRenderPointsAgentsAtTheBuildHost(t *testing.T) {
 	}
 }
 
+// secrets.agent_build_key: false keeps the build host's key out of every
+// agent's env; unset or true renders it.
+func TestRenderHonoursAgentBuildKey(t *testing.T) {
+	for _, tc := range []struct {
+		secrets string
+		want    bool
+	}{
+		{"", true},
+		{"secrets: {agent_build_key: true}\n", true},
+		{"secrets: {agent_build_key: false}\n", false},
+	} {
+		c, err := config.Parse([]byte(nativeYAML + "build: {docker_host: \"ssh://fleetbuild@192.0.2.10\", key_env: FLEET_BUILD_KEY}\n" + tc.secrets))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Join(t.TempDir(), "render")
+		e := map[string]string{"CLAUDE_TOKEN_AGENT_01": "sk-ant-oat01-A1", "FLEET_TOKEN": "full", "FLEET_RELAY_TOKEN": "relay", "FLEET_BUILD_KEY": "a2V5"}
+		if err := Render(c, e, dir); err != nil {
+			t.Fatalf("%q: %v", tc.secrets, err)
+		}
+		for _, n := range c.AgentNames() {
+			got, ok := readEnv(t, filepath.Join(dir, "agents", n+".env"))["FLEET_BUILD_KEY"]
+			if ok != tc.want || (ok && got != "a2V5") {
+				t.Errorf("%q: %s.env FLEET_BUILD_KEY = %q, %v; want it %v", tc.secrets, n, got, ok, tc.want)
+			}
+		}
+	}
+}
+
 // An agent learns about kbuild only when there is a build host to send it to.
 func TestBriefTellsAgentsAboutTheBuildHost(t *testing.T) {
 	if b, _ := Brief(cfg(t), "agent-04"); strings.Contains(b, "kbuild") {
