@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -26,28 +27,32 @@ type dockerHosts struct{ f *Fleet }
 
 // packScript tars a worktree on stdout: a git checkout's tracked and
 // untracked files, ignored ones left out; otherwise all but .git and deps.
-// Its args are the dir, how many roots follow, the roots the dir must
-// resolve inside (none: anywhere), then the names never shipped untracked.
+// Its args are the dir, how many roots follow, then the roots the dir must
+// resolve inside (none: anywhere), each resolved in the container, /work
+// standing for $FLEET_WORK. untar keeps back what the deny-list names.
 const packScript = `cd -P -- "$1" || exit 1
 here=$(pwd -P) n=$2
 shift 2
 if [ "$n" -gt 0 ]; then
   ok=
-  while [ "$n" -gt 0 ]; do case "$here/" in "$1"/?*) ok=1 ;; esac; shift; n=$((n-1)); done
+  while [ "$n" -gt 0 ]; do
+    r=$1
+    case $r in /work/*) r=${FLEET_WORK:-/work}${r#/work} ;; esac
+    r=$(cd -P -- "$r" 2>/dev/null && pwd -P) && case "$here/" in "$r"/?*) ok=1 ;; esac
+    shift; n=$((n-1))
+  done
   [ -n "$ok" ] || { echo "$here is not inside one of the agent's worktrees" >&2; exit 1; }
 fi
-if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  for p; do set -- "$@" -x "$p"; shift; done
-  { git ls-files -z -c; git ls-files -z -o --exclude-standard "$@"; } | tar --null --ignore-failed-read --no-recursion -T - -cf -
+g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.untrackedCache=false -c log.showSignature=false "$@"; }
+if g rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  { g ls-files -z -c --; g ls-files -z -o --exclude-standard --; } | tar --null --ignore-failed-read --no-recursion -T - -cf -
 else
-  for p; do set -- "$@" --exclude="$p"; shift; done
-  tar --exclude=./.git --exclude=./node_modules --exclude=./.venv "$@" -cf - .
+  tar --exclude=.git --exclude=./node_modules --exclude=./.venv -cf - .
 fi`
 
 // packArgs is packScript's argv for a dir.
-func packArgs(dir string, roots, deny []string) []string {
-	a := append([]string{"sh", "-c", packScript, "sh", dir, strconv.Itoa(len(roots))}, roots...)
-	return append(a, deny...)
+func packArgs(dir string, roots []string) []string {
+	return append([]string{"sh", "-c", packScript, "sh", dir, strconv.Itoa(len(roots))}, roots...)
 }
 
 // packer writes a tar on w and says how it exited.
@@ -67,21 +72,29 @@ func packLocal(ctx context.Context, argv []string) packer {
 	}
 }
 
-// unpack runs pack into a pipe and extracts the tar into stage, returning its bytes.
-func unpack(stage string, lim untarLimits, pack packer) (int64, error) {
+// maxTarTrail is how much may follow a tar's end marker: GNU tar pads to a record.
+const maxTarTrail = 1 << 20
+
+// unpack runs pack into a pipe and extracts the tar into stage.
+func unpack(stage string, lim untarLimits, pack packer) (untarred, error) {
 	pr, pw := io.Pipe()
 	type result struct {
-		n   int64
+		u   untarred
 		err error
 	}
 	unpacked := make(chan result, 1)
 	go func() {
-		n, err := untar(pr, stage, lim)
+		u, err := untar(pr, stage, lim)
 		if err == nil {
-			_, err = io.Copy(io.Discard, pr) // GNU tar pads past the end marker
+			var n int64
+			if n, err = io.CopyN(io.Discard, pr, maxTarTrail); err == nil && n == maxTarTrail {
+				err = fmt.Errorf("more than %d bytes follow the tar's end", maxTarTrail)
+			} else if errors.Is(err, io.EOF) {
+				err = nil
+			}
 		}
 		pr.CloseWithError(err)
-		unpacked <- result{n, err}
+		unpacked <- result{u, err}
 	}()
 	res, err := pack(pw)
 	pw.Close()
@@ -92,75 +105,120 @@ func unpack(stage string, lim untarLimits, pack packer) (int64, error) {
 	if err == nil && res.Exit != 0 && res.Exit != 2 { // tar's 2 is a file that went away meanwhile
 		err = fmt.Errorf("exit %d: %s", res.Exit, clip(strings.TrimSpace(res.Stderr), 300))
 	}
-	return u.n, err
+	return u.u, err
 }
 
-func (d *dockerHosts) Ship(ctx context.Context, agent, dir string, h sched.Host, sc sched.Config, jobID, image string) ([]sched.CacheMount, error) {
+func (d *dockerHosts) Ship(ctx context.Context, agent, dir string, h sched.Host, sc sched.Config, jobID, image string) (shipped, error) {
 	cp := d.f.cfg.Compute
 	stage := filepath.Join(d.f.cfg.StateDir, "jobs", jobID)
 	if err := os.RemoveAll(stage); err != nil {
-		return nil, err
+		return shipped{}, err
 	}
 	if err := os.MkdirAll(stage, 0o700); err != nil {
-		return nil, err
+		return shipped{}, err
 	}
 	defer os.RemoveAll(stage)
 	pctx, cancel := context.WithTimeout(ctx, cp.ShipTimeout)
 	defer cancel()
-	lim := untarLimits{MaxBytes: cp.MaxShipBytes, MaxFiles: cp.MaxShipFiles}
+	lim := untarLimits{MaxBytes: cp.MaxShipBytes, MaxFiles: cp.MaxShipFiles, Deny: cp.ShipDeny}
 	var pack packer
 	if agent == fleetdAgent { // fleetd's own job: the dir is on this machine
-		pack = packLocal(pctx, packArgs(dir, nil, cp.ShipDeny))
+		pack = packLocal(pctx, packArgs(dir, nil))
 	} else {
-		argv := packArgs(dir, d.f.worktreeRoots(agent), cp.ShipDeny)
+		argv := packArgs(dir, d.f.worktreeRoots(agent))
 		pack = func(w io.Writer) (target.Result, error) { return d.f.box(agent).Rsh(pctx, argv, nil, w) }
 	}
-	size, err := unpack(stage, lim, pack)
+	u, err := unpack(stage, lim, pack)
 	if err != nil {
-		return nil, fmt.Errorf("pack %s in %s: %w", dir, agent, err)
+		return shipped{}, fmt.Errorf("pack %s in %s: %w", dir, agent, err)
 	}
-	argv, err := sc.RsyncTo(h, jobID, stage)
+	out := shipped{Skipped: u.Skipped}
+	// rsync's rules are fleetd's own, never a file of the tree's.
+	filter := stage + ".filter"
+	if err := os.WriteFile(filter, []byte(rsyncFilter(cp.ShipDeny)), 0o600); err != nil {
+		return out, err
+	}
+	defer os.Remove(filter)
+	argv, err := sc.RsyncTo(h, jobID, stage, filter)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
-	rctx, rcancel := context.WithTimeout(ctx, cp.ShipTimeout+time.Duration(float64(size)/(cp.ShipMBps*1e6)*float64(time.Second)))
+	rctx, rcancel := context.WithTimeout(ctx, cp.ShipTimeout+time.Duration(float64(u.Bytes)/(cp.ShipMBps*1e6)*float64(time.Second)))
 	defer rcancel()
 	if _, err := run(rctx, argv, nil); err != nil {
-		return nil, fmt.Errorf("ship to %s: %w", h.Name, err)
+		return out, fmt.Errorf("ship to %s: %w", h.Name, err)
 	}
 	if !d.f.cfg.Cache.On() {
-		return nil, nil
+		return out, nil
 	}
 	mounts, err := sc.CacheKey(os.DirFS(stage), image, jobID)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	for _, m := range mounts {
 		argv, err := sc.CacheInArgs(h, jobID, m)
 		if err != nil {
-			return nil, err
+			return out, err
 		}
 		if _, err := run(rctx, argv, nil); err != nil {
-			return nil, fmt.Errorf("restore %s cache on %s: %w", m.Tool, h.Name, err)
+			return out, fmt.Errorf("restore %s cache on %s: %w", m.Tool, h.Name, err)
 		}
 	}
-	return mounts, nil
+	out.Mounts = mounts
+	return out, nil
 }
 
-// untarLimits cap what one tar may unpack; zero is no cap.
+// rsyncFilter is the rsync rules a ship goes by: no .git and nothing the deny-list names, at any depth.
+func rsyncFilter(deny []string) string {
+	var b strings.Builder
+	b.WriteString("- .git\n")
+	for _, p := range deny {
+		if p != "" && !strings.ContainsAny(p, "\n\r") {
+			b.WriteString("- " + p + "\n")
+		}
+	}
+	return b.String()
+}
+
+// untarLimits cap what one tar may unpack; zero is no cap. Deny are names
+// (globs) kept back wherever they are in a path.
 type untarLimits struct {
 	MaxBytes int64
 	MaxFiles int
+	Deny     []string
 }
 
-// untar unpacks a tar stream into dir and returns the bytes of its files.
-// It writes only through an os.Root of dir: an absolute or .. name, a
-// symlink leaving dir, an entry under a symlink, and a device or fifo are
-// refused, and so is a tar past lim.
-func untar(r io.Reader, dir string, lim untarLimits) (int64, error) {
+// untarred is what an untar took: its files' bytes, and the entries the deny-list kept back.
+type untarred struct {
+	Bytes   int64
+	Skipped []string
+}
+
+// denied reports whether a clean relative path has a .git or a denied name in it.
+func denied(name string, pats []string) (git, deny bool) {
+	for _, e := range strings.Split(name, "/") {
+		if e == ".git" {
+			return true, false
+		}
+		for _, p := range pats {
+			if ok, _ := path.Match(p, e); ok {
+				deny = true
+			}
+		}
+	}
+	return false, deny
+}
+
+// untar unpacks a tar stream into dir. It writes only through an os.Root of
+// dir: an absolute or .. name, a symlink leaving dir (once every link is
+// made, following the links it passes), an entry under a symlink, and a
+// device or fifo are refused, and so is a tar past lim. Anything in a .git
+// is left out, and what lim.Deny names is kept back and listed.
+func untar(r io.Reader, dir string, lim untarLimits) (untarred, error) {
+	var u untarred
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return 0, err
+		return u, err
 	}
 	defer root.Close()
 	tr := tar.NewReader(r)
@@ -173,40 +231,45 @@ func untar(r io.Reader, dir string, lim untarLimits) (int64, error) {
 		}
 		return false
 	}
-	var total int64
 	for n := 1; ; n++ {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return total, nil
+			return u, linksStayInside(dir)
 		}
 		if err != nil {
-			return total, err
+			return u, err
 		}
 		if lim.MaxFiles > 0 && n > lim.MaxFiles {
-			return total, fmt.Errorf("more than %d entries", lim.MaxFiles)
+			return u, fmt.Errorf("more than %d entries", lim.MaxFiles)
 		}
 		name, err := tarName(hdr.Name)
 		if err != nil {
-			return total, err
+			return u, err
 		}
 		if name == "." {
 			continue
 		}
+		if git, deny := denied(name, lim.Deny); git || deny {
+			if deny && hdr.Typeflag != tar.TypeDir {
+				u.Skipped = append(u.Skipped, name)
+			}
+			continue
+		}
 		if under(name) {
-			return total, fmt.Errorf("tar entry %q is under a symlink", hdr.Name)
+			return u, fmt.Errorf("tar entry %q is under a symlink", hdr.Name)
 		}
 		if parent := path.Dir(name); parent != "." {
 			if err := root.MkdirAll(parent, 0o755); err != nil {
-				return total, err
+				return u, err
 			}
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
 			err = root.MkdirAll(name, 0o755)
 		case tar.TypeReg:
-			total += hdr.Size
-			if lim.MaxBytes > 0 && total > lim.MaxBytes {
-				return total, fmt.Errorf("past %d bytes", lim.MaxBytes)
+			u.Bytes += hdr.Size
+			if lim.MaxBytes > 0 && u.Bytes > lim.MaxBytes {
+				return u, fmt.Errorf("past %d bytes", lim.MaxBytes)
 			}
 			var out *os.File
 			if out, err = root.OpenFile(name, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, os.FileMode(hdr.Mode)&0o777|0o600); err == nil {
@@ -218,7 +281,7 @@ func untar(r io.Reader, dir string, lim untarLimits) (int64, error) {
 		case tar.TypeSymlink:
 			t := hdr.Linkname
 			if t == "" || path.IsAbs(t) || !local(path.Join(path.Dir(name), t)) {
-				return total, fmt.Errorf("tar entry %q links to %q, outside the tree", hdr.Name, t)
+				return u, fmt.Errorf("tar entry %q links to %q, outside the tree", hdr.Name, t)
 			}
 			if err = root.Symlink(t, name); err == nil {
 				links[name] = true
@@ -226,18 +289,74 @@ func untar(r io.Reader, dir string, lim untarLimits) (int64, error) {
 		case tar.TypeLink:
 			var t string
 			if t, err = tarName(hdr.Linkname); err == nil {
+				if git, deny := denied(t, lim.Deny); git || deny { // a denied file's content under another name
+					if deny {
+						u.Skipped = append(u.Skipped, name)
+					}
+					continue
+				}
 				if t == "." || under(t) {
-					return total, fmt.Errorf("tar entry %q hard-links to %q", hdr.Name, hdr.Linkname)
+					return u, fmt.Errorf("tar entry %q hard-links to %q", hdr.Name, hdr.Linkname)
 				}
 				err = root.Link(t, name)
 			}
 		default:
-			return total, fmt.Errorf("tar entry %q is of type %q: only files, dirs and links are taken", hdr.Name, hdr.Typeflag)
+			return u, fmt.Errorf("tar entry %q is of type %q: only files, dirs and links are taken", hdr.Name, hdr.Typeflag)
 		}
 		if err != nil {
-			return total, err
+			return u, err
 		}
 	}
+}
+
+// linksStayInside refuses a tree with a symlink that resolves outside it.
+func linksStayInside(dir string) error {
+	return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.Type()&fs.ModeSymlink == 0 {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		if !resolvesInside(dir, filepath.ToSlash(rel)) {
+			t, _ := os.Readlink(p)
+			return fmt.Errorf("tar entry %q links to %q, which resolves outside the tree", filepath.ToSlash(rel), t)
+		}
+		return nil
+	})
+}
+
+// resolvesInside follows a path in dir a name at a time, through each
+// symlink it meets, and reports whether it stays inside dir.
+func resolvesInside(dir, rel string) bool {
+	var at []string
+	todo := strings.Split(rel, "/")
+	for hops := 0; len(todo) > 0; {
+		c := todo[0]
+		todo = todo[1:]
+		switch c {
+		case "", ".":
+			continue
+		case "..":
+			if len(at) == 0 {
+				return false
+			}
+			at = at[:len(at)-1]
+			continue
+		}
+		p := filepath.Join(append([]string{dir}, append(at, c)...)...)
+		if fi, err := os.Lstat(p); err != nil || fi.Mode()&fs.ModeSymlink == 0 {
+			at = append(at, c)
+			continue
+		}
+		if hops++; hops > 40 {
+			return false
+		}
+		t, err := os.Readlink(p)
+		if err != nil || path.IsAbs(t) {
+			return false
+		}
+		todo = append(strings.Split(t, "/"), todo...)
+	}
+	return true
 }
 
 // tarName is a tar entry's name, relative and clean; "." for the root.
@@ -288,9 +407,9 @@ func (d *dockerHosts) Start(ctx context.Context, h sched.Host, sc sched.Config, 
 // followBackoff is the first and the longest wait between tries to learn how a job's container ended.
 var followBackoff = [2]time.Duration{time.Second, 30 * time.Second}
 
-func (d *dockerHosts) Follow(ctx context.Context, h sched.Host, sc sched.Config, jobID string, w io.Writer) (int, error) {
+func (d *dockerHosts) Follow(ctx context.Context, h sched.Host, sc sched.Config, jobID string, stdout, stderr io.Writer) (int, error) {
 	logs := exec.CommandContext(ctx, h.Exec[0], append(slices.Clone(h.Exec[1:]), "logs", "-f", sched.ContainerName(jobID))...)
-	logs.Stdout, logs.Stderr = w, w
+	logs.Stdout, logs.Stderr = stdout, stderr
 	if err := logs.Start(); err != nil {
 		return 0, err
 	}
@@ -349,8 +468,8 @@ func waitExit(ctx context.Context, backoff [2]time.Duration, wait, inspect, reco
 }
 
 // Fetch unpacks a tar of the job's artifacts into dest, stopping the copy
-// once it passes compute.max_fetch_bytes.
-func (d *dockerHosts) Fetch(ctx context.Context, h sched.Host, sc sched.Config, jobID, dest string) error {
+// once it passes maxBytes or compute.max_fetch_bytes.
+func (d *dockerHosts) Fetch(ctx context.Context, h sched.Host, sc sched.Config, jobID, dest string, maxBytes int64) error {
 	argv, err := sc.FetchArgs(h, jobID)
 	if err != nil {
 		return err
@@ -361,7 +480,11 @@ func (d *dockerHosts) Fetch(ctx context.Context, h sched.Host, sc sched.Config, 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cp := d.f.cfg.Compute
-	_, err = unpack(dest, untarLimits{MaxBytes: cp.MaxFetchBytes, MaxFiles: cp.MaxShipFiles}, packLocal(ctx, argv))
+	lim := untarLimits{MaxBytes: cp.MaxFetchBytes, MaxFiles: cp.MaxShipFiles}
+	if maxBytes > 0 && (lim.MaxBytes <= 0 || maxBytes < lim.MaxBytes) {
+		lim.MaxBytes = maxBytes
+	}
+	_, err = unpack(dest, lim, packLocal(ctx, argv))
 	return err
 }
 

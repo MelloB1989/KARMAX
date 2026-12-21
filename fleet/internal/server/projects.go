@@ -185,6 +185,9 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
+		if _, err := jobViewer(r); err != nil {
+			return nil, err
+		}
 		return j.JobBoard(fleetapi.JobQuery{Project: q(r, "project"), Task: q(r, "task"), State: q(r, "state")})
 	}, append(readers, relay)...)
 	route("POST "+fleetapi.PathJobs, func(w http.ResponseWriter, r *http.Request) (any, error) {

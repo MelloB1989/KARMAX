@@ -538,3 +538,25 @@ func TestKarmaxAsksAreOffUntilSetAndDefaultToTheAPI(t *testing.T) {
 		t.Fatalf("push_remote = %v", c.Merge.PushRemote)
 	}
 }
+
+func TestComputeCapsAndTheShipDenyListDefault(t *testing.T) {
+	c, err := Parse([]byte(example))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cp := c.Compute; cp.MaxTaskArtifacts != 10<<30 || cp.MaxJobLog != 50<<20 {
+		t.Errorf("max_task_artifacts %d, max_job_log %d", cp.MaxTaskArtifacts, cp.MaxJobLog)
+	}
+	for _, p := range []string{".npmrc", ".netrc", ".pypirc", "*.p12", "*.pfx", ".aws", "credentials*.json", ".dev.vars", "*.tfstate*", ".env*", "id_rsa*", "id_ed25519*"} {
+		if !slices.Contains(c.Compute.ShipDeny, p) {
+			t.Errorf("ship_deny lacks %s", p)
+		}
+	}
+	if slices.Contains(c.Compute.ShipDeny, "id_*") {
+		t.Error("ship_deny keeps id_*, which denies id_list.go")
+	}
+	c, err = Parse([]byte(example + "compute: {max_task_artifacts: 1048576, max_job_log: 4096}\n"))
+	if err != nil || c.Compute.MaxTaskArtifacts != 1<<20 || c.Compute.MaxJobLog != 4096 {
+		t.Fatalf("set: %+v %v", c.Compute, err)
+	}
+}

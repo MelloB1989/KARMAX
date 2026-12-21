@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -28,14 +27,15 @@ import (
 // dockerHosts (jobhosts.go) is the real one, tests use a fake.
 type jobHosts interface {
 	// Ship copies the agent's worktree to the job's dir on h and restores its
-	// dependency caches there, returning the cache mounts the job uses.
-	Ship(ctx context.Context, agent, dir string, h sched.Host, sc sched.Config, jobID, image string) ([]sched.CacheMount, error)
+	// dependency caches there, returning the cache mounts the job uses and
+	// the files the deny-list kept back.
+	Ship(ctx context.Context, agent, dir string, h sched.Host, sc sched.Config, jobID, image string) (shipped, error)
 	// Start writes the job's env file (when env is not empty) and starts its container.
 	Start(ctx context.Context, h sched.Host, sc sched.Config, j sched.Job, image string, mounts []sched.CacheMount, env []byte) error
-	// Follow streams the container's log into w until it exits, and returns its exit code.
-	Follow(ctx context.Context, h sched.Host, sc sched.Config, jobID string, w io.Writer) (int, error)
-	// Fetch brings the job's artifacts dir back into dest.
-	Fetch(ctx context.Context, h sched.Host, sc sched.Config, jobID, dest string) error
+	// Follow streams the container's stdout and stderr until it exits, and returns its exit code.
+	Follow(ctx context.Context, h sched.Host, sc sched.Config, jobID string, stdout, stderr io.Writer) (int, error)
+	// Fetch brings the job's artifacts dir back into dest, at most maxBytes of it.
+	Fetch(ctx context.Context, h sched.Host, sc sched.Config, jobID, dest string, maxBytes int64) error
 	// SaveCache keeps the job's copy of a cache as the host's entry and returns its size in MB;
 	// errCacheNotSaved when the job's install did not succeed.
 	SaveCache(ctx context.Context, h sched.Host, sc sched.Config, jobID string, m sched.CacheMount) (int64, error)
@@ -49,6 +49,12 @@ type jobHosts interface {
 	Kill(ctx context.Context, h sched.Host, container string) error
 	// JobFiles lists the jobs that have a dir or an env file on the host.
 	JobFiles(ctx context.Context, h sched.Host, sc sched.Config) ([]string, error)
+}
+
+// shipped is what a Ship did.
+type shipped struct {
+	Mounts  []sched.CacheMount
+	Skipped []string // kept back by compute.ship_deny, as paths in the worktree
 }
 
 // schedState is the scheduler wiring's state (jobs.go, jobhosts.go, artifacts.go).
@@ -253,14 +259,14 @@ func (f *Fleet) queueJob(r fleetapi.JobRequest, task, project string, now time.T
 	if err := f.db.AddJob(j); err != nil {
 		return nil, err
 	}
-	f.event(r.From, "fleet.job.queued", "", map[string]any{"job": j.ID, "task": task, "kind": kind, "cmd": clip(r.Cmd, 200)})
+	f.event(r.From, "fleet.job.queued", "", map[string]any{"job": j.ID, "task": task, "kind": kind, "cmd": clip(f.redactSecrets(r.Cmd), 200)})
 	return f.JobInfo(j.ID)
 }
 
 // checkJobSecrets refuses NAME=secret pairs the agent may not use, before
 // the job queues; the values are read only when it starts.
 func (f *Fleet) checkJobSecrets(agent string, pairs []string, now time.Time) error {
-	task, err := f.mayUseSecrets(agent)
+	task, project, err := f.secretScope(agent)
 	if err != nil {
 		return err
 	}
@@ -271,13 +277,8 @@ func (f *Fleet) checkJobSecrets(agent string, pairs []string, now time.Time) err
 			return fmt.Errorf("%w: secret %q: want NAME=secret, each NAME once", ErrBadInput, p)
 		}
 		seen[name] = true
-		project, _ := f.db.TaskProject(task)
-		granted, err := f.db.Granted(secret, agent, task, project, now)
-		if err != nil {
+		if err := f.checkGrant(secret, agent, task, project, now); err != nil {
 			return err
-		}
-		if !granted {
-			return fmt.Errorf("%w: %s is not granted to %s or its task %s", ErrForbidden, secret, agent, task)
 		}
 	}
 	return nil
@@ -321,57 +322,23 @@ func envName(s string) bool {
 	return true
 }
 
-// jobSecretsEnv is the env file of a job's secrets, read through the grants of
-// the job's own task now, whatever task its agent has moved on to.
-func (f *Fleet) jobSecretsEnv(j ledger.Job, now time.Time) ([]byte, error) {
+// jobEnvFile is a job's env file: its secrets through JobSecretEnv, which checks and logs each release, written as
+// the shell assignments the job's wrapper sources, every value single-quoted.
+func (f *Fleet) jobEnvFile(ctx context.Context, j ledger.Job) ([]byte, error) {
 	if len(j.Secrets) == 0 {
 		return nil, nil
 	}
-	vars := map[string]string{}
-	for _, p := range j.Secrets {
-		name, secret, _ := strings.Cut(p, "=")
-		v, err := f.jobSecret(j, secret, now)
-		if err != nil {
-			return nil, err
-		}
-		vars[name] = string(v)
-	}
-	return sched.EnvFileBody(vars)
-}
-
-// jobSecret reads one secret for a job: its task must still be open and the
-// operator's work, and the secret granted to its agent or that task.
-func (f *Fleet) jobSecret(j ledger.Job, name string, now time.Time) ([]byte, error) {
-	t, err := f.db.Task(j.Task)
-	switch {
-	case err != nil || t.Agent != j.Agent || !t.Closed.IsZero():
-		err = fmt.Errorf("%w: task %s is not open for %s", ErrForbidden, j.Task, j.Agent)
-	case !t.AdminWork || f.Sandbox(j.Agent):
-		err = fmt.Errorf("%w: task %s is not the operator's work: its job may not use the operator's secrets", ErrForbidden, j.Task)
-	}
-	if err == nil {
-		var ok bool
-		project, _ := f.db.TaskProject(j.Task)
-		if ok, err = f.db.Granted(name, j.Agent, j.Task, project, now); err == nil && !ok {
-			err = fmt.Errorf("%w: %s is not granted to %s or its task %s", ErrForbidden, name, j.Agent, j.Task)
-		}
-	}
-	var value []byte
-	if err == nil {
-		var sealed []byte
-		if sealed, err = f.db.SealedSecret(name); err == nil {
-			value, err = f.vault.Open(name, sealed)
-		}
-	}
+	body, err := f.JobSecretEnv(ctx, JobRef{Task: j.Task, Agent: j.Agent, Job: j.ID}, j.Secrets)
 	if err != nil {
-		f.event(j.Agent, "fleet.secret.denied", "", map[string]any{"secret": name, "task": j.Task, "job": j.ID, "error": err.Error()})
 		return nil, err
 	}
-	if err := f.db.SecretRead(name, j.Agent, j.Task, now); err != nil {
-		f.Log("ledger: secret read: %v", err)
+	defer clear(body)
+	vars := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSuffix(string(body), "\n"), "\n") {
+		k, v, _ := strings.Cut(line, "=") // one line each: JobSecretEnv refuses NUL, CR and LF in a value
+		vars[k] = v
 	}
-	f.event(j.Agent, "fleet.secret.read", "", map[string]any{"secret": name, "task": j.Task, "job": j.ID})
-	return value, nil
+	return sched.EnvFileBody(vars)
 }
 
 // JobInfo is one job, with what it brought back; a failed job's error ends
@@ -381,7 +348,11 @@ func (f *Fleet) JobInfo(id string) (*fleetapi.Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := apiJob(*j)
+	red, rerr := f.secretRedactor()
+	if rerr != nil {
+		f.Log("redact: %v", rerr)
+	}
+	out := apiJob(*j, red)
 	as, err := f.db.JobArtifacts(id)
 	if err != nil {
 		return nil, err
@@ -390,15 +361,16 @@ func (f *Fleet) JobInfo(id string) (*fleetapi.Job, error) {
 		out.Artifacts = append(out.Artifacts, a.ID)
 	}
 	if j.State == ledger.JobFailed || j.State == ledger.JobTimeout {
-		if tail := f.redactSecrets(logTail(j.LogPath, 2048)); tail != "" {
+		if tail := red.Redact(logTail(j.LogPath, 2048)); tail != "" {
 			out.Error = strings.TrimSpace(out.Error + "\n--- log tail ---\n" + tail)
 		}
 	}
 	return &out, nil
 }
 
-func apiJob(j ledger.Job) fleetapi.Job {
-	return fleetapi.Job{ID: j.ID, Task: j.Task, Project: j.Project, Agent: j.Agent, Kind: j.Kind, Cmd: j.Cmd,
+// apiJob is a job as the API shows it, its command redacted.
+func apiJob(j ledger.Job, red *redactor) fleetapi.Job {
+	return fleetapi.Job{ID: j.ID, Task: j.Task, Project: j.Project, Agent: j.Agent, Kind: j.Kind, Cmd: red.Redact(j.Cmd),
 		CPU: j.CPU, MemGB: j.MemGB, DiskGB: j.DiskGB, Host: j.Host, State: j.State, ExitCode: j.ExitCode,
 		Queued: j.Queued, Started: j.Started, Ended: j.Ended, CacheHit: j.CacheHit, Error: j.Error}
 }
@@ -457,14 +429,18 @@ func (f *Fleet) JobBoard(q fleetapi.JobQuery) (*fleetapi.JobBoard, error) {
 			board.Waiting = now.Sub(j.Queued)
 		}
 	}
+	red, err := f.secretRedactor()
+	if err != nil {
+		f.Log("redact: %v", err)
+	}
 	for _, j := range jobs {
-		board.Jobs = append(board.Jobs, apiJob(j))
+		board.Jobs = append(board.Jobs, apiJob(j, red))
 	}
 	return board, nil
 }
 
 // jobBoardLimit is how many jobs the board lists, the newest.
-const jobBoardLimit = 500
+var jobBoardLimit = 500
 
 func copyMap[K comparable, V any](m map[K]V) map[K]V {
 	out := make(map[K]V, len(m))
@@ -953,6 +929,7 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 	}
 	logPath := f.jobLogPath(j.ID)
 	var mounts []sched.CacheMount
+	var skipped []string
 	cleanup := func(ctx context.Context) {
 		if err := s.hosts.Cleanup(ctx, h, sc, j.ID); err != nil {
 			f.Log("job %s: cleanup on %s: %v", j.ID, j.Host, err)
@@ -977,18 +954,26 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 		}
 		return "", "", false
 	}
+	// Every secret is read once, here: a job whose log could not be redacted does not run.
+	red, err := f.secretRedactor()
+	if err != nil {
+		fail(ledger.JobFailed, "secrets: cannot read them to redact the job's log: "+err.Error())
+		return
+	}
 	if !attach {
 		if st, msg, ok := stopped(); ok { // cancelled as it was placed
 			fail(st, msg)
 			return
 		}
-		env, err := f.jobSecretsEnv(j, s.clock())
+		env, err := f.jobEnvFile(ctx, j)
 		if err != nil {
 			fail(ledger.JobFailed, "secrets: "+err.Error())
 			return
 		}
 		image := f.cfg.Compute.Image
-		mounts, err = s.hosts.Ship(ctx, j.Agent, j.Dir, h, sc, j.ID, image)
+		var sh shipped
+		sh, err = s.hosts.Ship(ctx, j.Agent, j.Dir, h, sc, j.ID, image)
+		mounts, skipped = sh.Mounts, sh.Skipped
 		if err == nil {
 			err = s.hosts.Start(ctx, h, sc, toSched(j), image, mounts, env)
 		}
@@ -1027,10 +1012,13 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 		return
 	}
 	// A followed container's log comes again from its start.
-	lf, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	lf, err := openJobLog(logPath, f.cfg.Compute.MaxJobLog)
 	if err != nil {
 		fail(ledger.JobFailed, "log: "+err.Error())
 		return
+	}
+	if len(skipped) > 0 {
+		io.WriteString(lf, red.Redact("fleet: not shipped (compute.ship_deny): "+strings.Join(skipped, ", "))+"\n")
 	}
 	runCtx, stop := ctx, context.CancelFunc(func() {})
 	if j.Timeout > 0 {
@@ -1040,17 +1028,18 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 		}
 		runCtx, stop = context.WithTimeoutCause(ctx, max(left, 0), errJobTimedOut)
 	}
-	lw := &redactWriter{w: lf, redact: f.redactSecrets}
+	stdout, stderr := &redactWriter{w: lf, r: red}, &redactWriter{w: lf, r: red}
 	s.mu.Lock()
 	s.follow[j.ID] = true
 	s.mu.Unlock()
-	exit, ferr := s.hosts.Follow(runCtx, h, sc, j.ID, lw)
+	exit, ferr := s.hosts.Follow(runCtx, h, sc, j.ID, stdout, stderr)
 	s.mu.Lock()
 	delete(s.follow, j.ID)
 	s.mu.Unlock()
 	timedOut := errors.Is(context.Cause(runCtx), errJobTimedOut)
 	stop()
-	lw.Flush()
+	stdout.Flush()
+	stderr.Flush()
 	lf.Close()
 
 	bg, done := context.WithTimeout(context.Background(), 10*time.Minute)
@@ -1095,36 +1084,33 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 	f.event(j.Agent, "fleet.job."+state, "", map[string]any{"job": j.ID, "exit": code})
 }
 
-// redactWriter writes whole lines, each batch through redact, so a secret
-// never reaches the log; a line past maxLine is written in parts.
+// redactWriter redacts one stream on its way to w. It holds back the
+// longest needle less a byte, so a secret split across writes is still
+// caught; Flush writes the rest.
 type redactWriter struct {
-	w      io.Writer
-	redact func(string) string
-	buf    []byte
+	w   io.Writer
+	r   *redactor
+	buf []byte
 }
 
-const maxLine = 64 << 10
-
-func (r *redactWriter) Write(p []byte) (int, error) {
-	r.buf = append(r.buf, p...)
-	cut := bytes.LastIndexByte(r.buf, '\n') + 1
-	if cut == 0 && len(r.buf) > maxLine {
-		cut = len(r.buf)
-	}
-	if cut > 0 {
-		if _, err := io.WriteString(r.w, r.redact(string(r.buf[:cut]))); err != nil {
+func (rw *redactWriter) Write(p []byte) (int, error) {
+	rw.buf = append(rw.buf, p...)
+	out, n := rw.r.cut(rw.buf, false)
+	if n > 0 {
+		rw.buf = append(rw.buf[:0], rw.buf[n:]...)
+		if _, err := rw.w.Write(out); err != nil {
 			return 0, err
 		}
-		r.buf = append(r.buf[:0], r.buf[cut:]...)
 	}
 	return len(p), nil
 }
 
-// Flush writes what is left of a last line.
-func (r *redactWriter) Flush() {
-	if len(r.buf) > 0 {
-		io.WriteString(r.w, r.redact(string(r.buf)))
-		r.buf = r.buf[:0]
+// Flush writes what is held back.
+func (rw *redactWriter) Flush() {
+	if len(rw.buf) > 0 {
+		out, _ := rw.r.cut(rw.buf, true)
+		rw.w.Write(out)
+		rw.buf = rw.buf[:0]
 	}
 }
 

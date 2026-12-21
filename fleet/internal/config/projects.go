@@ -62,10 +62,14 @@ type Compute struct {
 	MaxArtifactBytes int64 `yaml:"max_artifact_bytes"`
 	// MaxFetchBytes caps all a job brings back; default 4 GiB.
 	MaxFetchBytes int64 `yaml:"max_fetch_bytes"`
+	// MaxTaskArtifacts caps all a task's artifacts on fleetd's machine; default 10 GiB.
+	MaxTaskArtifacts int64 `yaml:"max_task_artifacts"`
+	// MaxJobLog caps a stored job log, which keeps its tail; default 50 MiB.
+	MaxJobLog int64 `yaml:"max_job_log"`
 	// MaxShipBytes and MaxShipFiles cap the worktree a job ships; default 8 GiB and 500000 files.
 	MaxShipBytes int64 `yaml:"max_ship_bytes"`
 	MaxShipFiles int   `yaml:"max_ship_files"`
-	// ShipDeny are file names (globs) never shipped, matched on each path element; default .env*, *.pem, *.key, id_*, .secrets.
+	// ShipDeny are file names (globs) never shipped, tracked or not, matched on each path element; default DefaultShipDeny.
 	ShipDeny []string `yaml:"ship_deny"`
 	// ShipTimeout bounds packing a worktree; copying it to the host gets this plus a second per ShipMBps MB; default 10m and 10.
 	ShipTimeout time.Duration `yaml:"ship_timeout"`
@@ -77,7 +81,8 @@ type Compute struct {
 }
 
 // DefaultShipDeny is what ShipDeny is when unset.
-var DefaultShipDeny = []string{".env*", "*.pem", "*.key", "id_*", ".secrets"}
+var DefaultShipDeny = []string{".env*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", "id_ecdsa*", "id_dsa*", ".secrets",
+	".npmrc", ".netrc", ".pypirc", "*.p12", "*.pfx", ".aws", "credentials*.json", ".dev.vars", "*.tfstate*"}
 
 // On reports whether jobs are scheduled.
 func (c Compute) On() bool { return c.Enabled == nil || *c.Enabled }
@@ -255,6 +260,12 @@ func (c *Config) projectDefaults() {
 	or(&cp.ArtifactsDir, filepath.Join(c.StateDir, "artifacts"))
 	if cp.MaxFetchBytes <= 0 {
 		cp.MaxFetchBytes = 4 << 30
+	}
+	if cp.MaxTaskArtifacts <= 0 {
+		cp.MaxTaskArtifacts = 10 << 30
+	}
+	if cp.MaxJobLog <= 0 {
+		cp.MaxJobLog = 50 << 20
 	}
 	if cp.MaxShipBytes <= 0 {
 		cp.MaxShipBytes = 8 << 30

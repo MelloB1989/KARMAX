@@ -45,7 +45,9 @@ func (j *jobsFake) JobLog(id, viewer string, after int64) (string, int64, error)
 	return "line\n"[after:], 5, nil
 }
 
-func (j *jobsFake) JobBoard(fleetapi.JobQuery) (*fleetapi.JobBoard, error) { return &fleetapi.JobBoard{}, nil }
+func (j *jobsFake) JobBoard(fleetapi.JobQuery) (*fleetapi.JobBoard, error) {
+	return &fleetapi.JobBoard{}, nil
+}
 
 func (j *jobsFake) SubmitJob(_ context.Context, r fleetapi.JobRequest, _ time.Time) (*fleetapi.Job, error) {
 	j.did = append(j.did, "submit "+r.From)
@@ -151,6 +153,19 @@ func TestJobRoutesActAsTheVerifiedAgentOnly(t *testing.T) {
 	want := []string{"submit agent-05", "cancel j1 by agent-05", "cancel j1 by agent-02", "cancel j1 by operator"}
 	if strings.Join(jf.did, "|") != strings.Join(want, "|") {
 		t.Errorf("did %q, want %q", jf.did, want)
+	}
+
+	for _, tc := range []struct {
+		token, agent string
+		code         int
+	}{{"relay", "", 403}, {"relay", "agent-05", 200}, {"full", "", 200}, {"console", "", 200}} {
+		req := newReq("GET", "/v1/jobs", tc.token, "")
+		if tc.agent != "" {
+			req = asAgent(req, tc.agent)
+		}
+		if res := serve(h, req); res.StatusCode != tc.code {
+			t.Errorf("the job list as %s %q: %d, want %d", tc.token, tc.agent, res.StatusCode, tc.code)
+		}
 	}
 
 	var j fleetapi.Job

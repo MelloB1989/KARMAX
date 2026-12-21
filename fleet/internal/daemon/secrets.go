@@ -1,9 +1,12 @@
 package daemon
 
 import (
+	"bytes"
 	"cmp"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -252,33 +255,105 @@ func (f *Fleet) mayUseSecrets(agent string) (string, error) {
 // read one before a revoke still knows it — and each long line of a
 // multi-line value (part of a key is still a leak).
 func (f *Fleet) redactSecrets(text string) string {
-	sealed, err := f.db.SealedSecrets()
-	if err != nil || len(sealed) == 0 {
-		return text
+	r, err := f.secretRedactor()
+	if err != nil {
+		f.Log("redact: %v", err)
 	}
-	type needle struct{ value, name string }
-	var ns []needle
+	return r.Redact(text)
+}
+
+// redactor replaces secret values, and their base64 and URL-escaped forms,
+// with [secret:<name>]; its needles are the longest first.
+type redactor struct{ ns []needle }
+
+type needle struct{ value, repl []byte }
+
+// secretRedactor snapshots every stored secret for redaction. On an error it
+// still covers the secrets it could read; a job does not start on one.
+func (f *Fleet) secretRedactor() (*redactor, error) {
+	r := &redactor{}
+	sealed, err := f.db.SealedSecrets()
+	if err != nil {
+		return r, fmt.Errorf("list secrets: %w", err)
+	}
+	seen := map[string]bool{}
+	add := func(v, name string) {
+		if !seen[v] {
+			seen[v] = true
+			r.ns = append(r.ns, needle{[]byte(v), []byte("[secret:" + name + "]")})
+		}
+	}
+	var errs []error
 	for name, s := range sealed {
 		v, err := f.vault.Open(name, s)
 		if err != nil {
-			f.Log("redact: secret %s: %v", name, err)
+			errs = append(errs, fmt.Errorf("secret %s: %w", name, err))
 			continue
 		}
 		whole := strings.TrimSpace(string(v))
+		var parts []string
 		if len(whole) >= 4 {
-			ns = append(ns, needle{whole, name})
+			parts = append(parts, whole)
 		}
 		if strings.Contains(whole, "\n") {
 			for _, line := range strings.Split(whole, "\n") {
 				if line = strings.TrimSpace(line); len(line) >= 20 {
-					ns = append(ns, needle{line, name})
+					parts = append(parts, line)
 				}
 			}
 		}
+		for _, p := range parts {
+			add(p, name)
+			for _, e := range []string{base64.RawStdEncoding.EncodeToString([]byte(p)), base64.RawURLEncoding.EncodeToString([]byte(p)),
+				url.QueryEscape(p), url.PathEscape(p)} {
+				add(e, name)
+			}
+		}
 	}
-	slices.SortFunc(ns, func(a, b needle) int { return len(b.value) - len(a.value) }) // the whole before its parts
-	for _, n := range ns {
-		text = strings.ReplaceAll(text, n.value, "[secret:"+n.name+"]")
+	slices.SortFunc(r.ns, func(a, b needle) int { return len(b.value) - len(a.value) }) // the whole before its parts
+	return r, errors.Join(errs...)
+}
+
+// Redact replaces every needle in text.
+func (r *redactor) Redact(text string) string {
+	out, _ := r.cut([]byte(text), true)
+	return string(out)
+}
+
+// hold is how many bytes a stream keeps back so no needle is cut in two.
+func (r *redactor) hold() int {
+	if len(r.ns) == 0 {
+		return 0
 	}
-	return text
+	return len(r.ns[0].value) - 1
+}
+
+// cut redacts b up to all but hold() bytes of it (all of it when final) and
+// says how many bytes of b it took; a needle starting in what it takes ends
+// inside b.
+func (r *redactor) cut(b []byte, final bool) ([]byte, int) {
+	safe := len(b)
+	if !final {
+		safe -= r.hold()
+	}
+	if safe <= 0 {
+		return nil, 0
+	}
+	var out []byte
+	for i := 0; ; {
+		pos, at := -1, needle{}
+		for _, n := range r.ns {
+			if k := bytes.Index(b[i:], n.value); k >= 0 && (pos < 0 || i+k < pos) {
+				pos, at = i+k, n
+			}
+		}
+		if pos < 0 || pos >= safe {
+			if i < safe {
+				out = append(out, b[i:safe]...)
+			}
+			return out, max(i, safe)
+		}
+		out = append(append(out, b[i:pos]...), at.repl...)
+		i = pos + len(at.value)
+	}
 }

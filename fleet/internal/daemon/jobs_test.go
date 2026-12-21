@@ -31,6 +31,8 @@ type fakeHosts struct {
 	env        map[string]string // each job's env file, as Start got it
 	say        string            // Follow writes this to the log too
 	jobFiles   []string          // what JobFiles finds
+	fetchMax   int64             // the last Fetch's maxBytes
+	fetchErr   error             // Fetch fails with it, after writing its files
 }
 
 func newFakeHosts() *fakeHosts { return &fakeHosts{containers: map[string][]sched.Container{}} }
@@ -49,17 +51,18 @@ func (h *fakeHosts) did(prefix string) int {
 	return n
 }
 
-func (h *fakeHosts) Ship(ctx context.Context, agent, dir string, host sched.Host, _ sched.Config, id, _ string) ([]sched.CacheMount, error) {
+func (h *fakeHosts) Ship(ctx context.Context, agent, dir string, host sched.Host, _ sched.Config, id, _ string) (shipped, error) {
 	h.log("ship " + id + " " + agent + ":" + dir + " " + host.Name)
 	if h.src == "" {
-		return nil, nil
+		return shipped{}, nil
 	}
 	stage := filepath.Join(h.stage, id)
 	if err := os.MkdirAll(stage, 0o700); err != nil {
-		return nil, err
+		return shipped{}, err
 	}
-	if _, err := unpack(stage, untarLimits{MaxBytes: 1 << 20, MaxFiles: 100}, packLocal(ctx, packArgs(h.src, nil, config.DefaultShipDeny))); err != nil {
-		return nil, err
+	u, err := unpack(stage, untarLimits{MaxBytes: 1 << 20, MaxFiles: 100, Deny: config.DefaultShipDeny}, packLocal(ctx, packArgs(h.src, nil)))
+	if err != nil {
+		return shipped{}, err
 	}
 	var got []string
 	_ = filepath.WalkDir(stage, func(p string, d os.DirEntry, err error) error {
@@ -72,7 +75,7 @@ func (h *fakeHosts) Ship(ctx context.Context, agent, dir string, host sched.Host
 	h.mu.Lock()
 	h.shipped = got
 	h.mu.Unlock()
-	return nil, nil
+	return shipped{Skipped: u.Skipped}, nil
 }
 
 func (h *fakeHosts) Start(_ context.Context, host sched.Host, _ sched.Config, j sched.Job, _ string, _ []sched.CacheMount, env []byte) error {
@@ -87,7 +90,7 @@ func (h *fakeHosts) Start(_ context.Context, host sched.Host, _ sched.Config, j 
 	return nil
 }
 
-func (h *fakeHosts) Follow(ctx context.Context, host sched.Host, _ sched.Config, id string, w io.Writer) (int, error) {
+func (h *fakeHosts) Follow(ctx context.Context, host sched.Host, _ sched.Config, id string, w, _ io.Writer) (int, error) {
 	io.WriteString(w, "building "+id+"\n"+h.say)
 	if h.hold != nil {
 		select {
@@ -106,8 +109,12 @@ func (h *fakeHosts) Follow(ctx context.Context, host sched.Host, _ sched.Config,
 	return 0, nil
 }
 
-func (h *fakeHosts) Fetch(_ context.Context, _ sched.Host, _ sched.Config, id, dest string) error {
+func (h *fakeHosts) Fetch(_ context.Context, _ sched.Host, _ sched.Config, id, dest string, maxBytes int64) error {
 	h.log("fetch " + id)
+	h.mu.Lock()
+	h.fetchMax = maxBytes
+	fail := h.fetchErr
+	h.mu.Unlock()
 	for name, body := range h.files {
 		p := filepath.Join(dest, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -117,7 +124,7 @@ func (h *fakeHosts) Fetch(_ context.Context, _ sched.Host, _ sched.Config, id, d
 			return err
 		}
 	}
-	return nil
+	return fail
 }
 
 func (h *fakeHosts) SaveCache(context.Context, sched.Host, sched.Config, string, sched.CacheMount) (int64, error) {
@@ -425,13 +432,13 @@ func TestAJobPastItsTimeoutIsStopped(t *testing.T) {
 func TestASubmitIsRefusedPastItsLimits(t *testing.T) {
 	f, _, _ := jobFleet(t, nil)
 	for name, r := range map[string]fleetapi.JobRequest{
-		"no task":          {From: "agent-05", Cmd: "make", Dir: "/w"},
-		"too big":          {Cmd: "make", CPU: 9},
-		"too long":         {Cmd: "make", TimeoutS: int64((7 * time.Hour).Seconds())},
-		"no command":       {Cmd: " "},
-		"bad kind":         {Cmd: "make", Kind: "deploy"},
-		"escaping glob":    {Cmd: "make", Artifacts: []string{"../etc/*"}},
-		"ungranted secret": {Cmd: "make", Secrets: []string{"TOKEN=npm"}},
+		"no task":           {From: "agent-05", Cmd: "make", Dir: "/w"},
+		"too big":           {Cmd: "make", CPU: 9},
+		"too long":          {Cmd: "make", TimeoutS: int64((7 * time.Hour).Seconds())},
+		"no command":        {Cmd: " "},
+		"bad kind":          {Cmd: "make", Kind: "deploy"},
+		"escaping glob":     {Cmd: "make", Artifacts: []string{"../etc/*"}},
+		"ungranted secret":  {Cmd: "make", Secrets: []string{"TOKEN=npm"}},
 		"outside worktrees": {Cmd: "make", Dir: "/etc"},
 		"a worktree root":   {Cmd: "make", Dir: "/work/wt"},
 		"escaping dir":      {Cmd: "make", Dir: "/work/wt/../../etc"},

@@ -72,10 +72,10 @@ func TestUntarRefusesWhatWouldLeaveItsRoot(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	n, err := untar(bytes.NewReader(tarOf(t, entry{name: "./", typ: tar.TypeDir}, entry{name: "src/a.go", typ: tar.TypeReg, body: "package a"},
+	u, err := untar(bytes.NewReader(tarOf(t, entry{name: "./", typ: tar.TypeDir}, entry{name: "src/a.go", typ: tar.TypeReg, body: "package a"},
 		entry{name: "src/link", link: "a.go", typ: tar.TypeSymlink}, entry{name: "src/hard", link: "src/a.go", typ: tar.TypeLink})), dir, untarLimits{MaxBytes: 100, MaxFiles: 10})
-	if err != nil || n != 9 {
-		t.Fatalf("a good tar: %d %v", n, err)
+	if err != nil || u.Bytes != 9 {
+		t.Fatalf("a good tar: %d %v", u.Bytes, err)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "src", "link")); err != nil || string(b) != "package a" {
 		t.Errorf("link: %q %v", b, err)
@@ -107,7 +107,7 @@ func TestRealGNUTarOutputUnpacksPaddingAndAll(t *testing.T) {
 	}
 }
 
-func TestThePackShipsNoUntrackedSecretsAndStaysInItsWorktrees(t *testing.T) {
+func TestTheShipKeepsBackSecretsTrackedOrNotAndStaysInItsWorktrees(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git here")
 	}
@@ -122,16 +122,23 @@ func TestThePackShipsNoUntrackedSecretsAndStaysInItsWorktrees(t *testing.T) {
 	}
 	git("init", "-q")
 	for name, body := range map[string]string{"main.go": "package main", "test.key": "tracked fixture", ".gitignore": "build/\n",
-		".env": "TOKEN=x", "id_ed25519": "k", "cert.pem": "c", ".secrets/a": "s", "notes.txt": "n", "build/out": "o"} {
+		".env": "TOKEN=x", "id_ed25519": "k", "cert.pem": "c", ".secrets/a": "s", "notes.txt": "n", "build/out": "o",
+		"web/.npmrc": "//registry/:_authToken=x", ".aws/credentials": "a", "infra/prod.tfstate.backup": "t", "id_list.go": "package main",
+		"vendor/lib/.git/config": "[core]", "vendor/lib/x.go": "package lib"} {
 		os.MkdirAll(filepath.Dir(filepath.Join(wt, name)), 0o755)
 		os.WriteFile(filepath.Join(wt, name), []byte(body), 0o644)
 	}
-	git("add", "main.go", "test.key", ".gitignore")
+	git("add", "main.go", "test.key", ".gitignore", "web/.npmrc", "id_list.go")
 	git("commit", "-qm", "init")
 
 	stage := t.TempDir()
-	if _, err := unpack(stage, untarLimits{}, packLocal(context.Background(), packArgs(wt, []string{filepath.Join(root, "wt")}, config.DefaultShipDeny))); err != nil {
+	u, err := unpack(stage, untarLimits{Deny: config.DefaultShipDeny}, packLocal(context.Background(), packArgs(wt, []string{filepath.Join(root, "wt")})))
+	if err != nil {
 		t.Fatal(err)
+	}
+	slices.Sort(u.Skipped)
+	if want := []string{".aws/credentials", ".env", ".secrets/a", "cert.pem", "id_ed25519", "infra/prod.tfstate.backup", "test.key", "web/.npmrc"}; !slices.Equal(u.Skipped, want) {
+		t.Errorf("skipped %q, want %q", u.Skipped, want)
 	}
 	var got []string
 	filepath.WalkDir(stage, func(p string, d os.DirEntry, err error) error {
@@ -142,13 +149,13 @@ func TestThePackShipsNoUntrackedSecretsAndStaysInItsWorktrees(t *testing.T) {
 		return nil
 	})
 	slices.Sort(got)
-	if want := []string{".gitignore", "main.go", "notes.txt", "test.key"}; !slices.Equal(got, want) {
+	if want := []string{".gitignore", "id_list.go", "main.go", "notes.txt", "vendor/lib/x.go"}; !slices.Equal(got, want) {
 		t.Errorf("shipped %q, want %q", got, want)
 	}
 
 	os.Symlink("/etc", filepath.Join(root, "wt", "escape"))
 	for _, dir := range []string{filepath.Join(root, "wt", "escape"), root} {
-		if _, err := unpack(t.TempDir(), untarLimits{}, packLocal(context.Background(), packArgs(dir, []string{filepath.Join(root, "wt")}, nil))); err == nil ||
+		if _, err := unpack(t.TempDir(), untarLimits{}, packLocal(context.Background(), packArgs(dir, []string{filepath.Join(root, "wt")}))); err == nil ||
 			!strings.Contains(err.Error(), "not inside") {
 			t.Errorf("packed %s: %v", dir, err)
 		}
@@ -359,11 +366,13 @@ func TestFollowRetriesUntilDockerKnows(t *testing.T) {
 func TestTheBoardListsTheNewestJobs(t *testing.T) {
 	f, hosts, _ := jobFleet(t, nil)
 	hosts.down = true
+	defer func(n int) { jobBoardLimit = n }(jobBoardLimit)
+	jobBoardLimit = 3
 	for i := range jobBoardLimit + 2 {
 		submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0.Add(time.Duration(i)*time.Second))
 	}
 	board, err := f.JobBoard(fleetapi.JobQuery{})
-	if err != nil || len(board.Jobs) != jobBoardLimit || !board.Jobs[0].Queued.Equal(t0.Add((jobBoardLimit+1)*time.Second)) {
+	if err != nil || len(board.Jobs) != jobBoardLimit || !board.Jobs[0].Queued.Equal(t0.Add(time.Duration(jobBoardLimit+1)*time.Second)) {
 		t.Fatalf("board: %d jobs, first %v, %v", len(board.Jobs), board.Jobs[0].Queued, err)
 	}
 }
