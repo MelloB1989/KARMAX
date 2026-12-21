@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -226,7 +227,7 @@ func TestTaskOfWorktree(t *testing.T) {
 		name string
 		w    agent.Worktree
 		sib  []ledger.Task
-		open []ledger.Task
+		open map[string]string
 		want string
 	}{
 		{name: "its branch", w: agent.Worktree{Branch: "fleet/agent-01/x"}, want: "t1"},
@@ -239,9 +240,9 @@ func TestTaskOfWorktree(t *testing.T) {
 		{name: "its branch, made while a sibling's task was open", w: agent.Worktree{Branch: "fleet/agent-01/x", Created: at(25).Unix()},
 			sib: []ledger.Task{{ID: "s1", Assigned: at(22)}}},
 		{name: "its branch, an open task names it too", w: agent.Worktree{Branch: "fleet/agent-01/x"},
-			open: []ledger.Task{{ID: "o1", Branch: "fleet/agent-01/x", Assigned: at(5)}}},
+			open: map[string]string{"fleet/agent-01/x": "o1"}},
 		{name: "made while open, an open task names its branch", w: agent.Worktree{Branch: "fleet/agent-01/z", Created: at(25).Unix()},
-			open: []ledger.Task{{ID: "o1", Branch: "fleet/agent-01/z", Assigned: at(5)}}},
+			open: map[string]string{"fleet/agent-01/z": "o1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, ok := taskOfWorktree(tc.w, ended, tc.sib, tc.open, at(40))
@@ -252,40 +253,73 @@ func TestTaskOfWorktree(t *testing.T) {
 	}
 }
 
-// The backlog: fleetctl cleanup rescues a stale worktree kept for its work,
-// then removes it; a dry run says so and touches nothing; the scheduled
-// pass never does, and keeps it.
+// The backlog: fleetctl cleanup rescues a stale worktree a done task's row
+// names, kept for its work, then removes it; a dry run says so and touches
+// nothing; the scheduled pass never does, and keeps it. One no row names,
+// or a parked task's, is never forced: it is kept and said, and only
+// fleetctl cleanup release --drop rescues and removes the former.
 func TestFleetctlCleanupRescuesTheBacklog(t *testing.T) {
 	f, _, _ := newSlots(t)
 	f.cfg.Code = t.TempDir()
 	rescueLocally(f)
 	remote, repo := gitRepos(t)
-	old := filepath.Join(f.cfg.Code, ".worktrees", "agent-01", "old")
-	worktree(t, repo, old, "fleet/agent-01/old")
-	put(t, old, "a.go", "package a // left behind\n")
-	item := func() []fleetapi.CleanupItem {
-		return []fleetapi.CleanupItem{{Path: old, Action: fleetapi.CleanupKept, Bytes: 4096, Why: "uncommitted changes in " + old}}
+	dir := filepath.Join(f.cfg.Code, ".worktrees", "agent-01")
+	old, stray, parked := filepath.Join(dir, "old"), filepath.Join(dir, "stray"), filepath.Join(dir, "parked")
+	for p, br := range map[string]string{old: "fleet/agent-01/old", stray: "fleet/agent-01/stray", parked: "fleet/agent-01/parked"} {
+		worktree(t, repo, p, br)
+		put(t, p, "a.go", "package a // left behind\n")
+	}
+	now := time.Now().Truncate(time.Second)
+	_ = f.db.OpenTask("t1", "agent-01", "operator", now.Add(-10*24*time.Hour))
+	_ = f.db.CloseTask("t1", now.Add(-9*24*time.Hour), "done", "fleet/agent-01/old", "")
+	_ = f.db.OpenTask("t2", "agent-01:2", "operator", now.Add(-10*24*time.Hour))
+	_ = f.db.CloseTask("t2", now.Add(-9*24*time.Hour), "parked", "", "")
+	_, _ = f.db.AddTaskWorktree(ledger.TaskWorktree{Task: "t1", Agent: "agent-01", Path: old, Branch: "fleet/agent-01/old", Recorded: now.Add(-9 * 24 * time.Hour), State: ledger.WorktreeLeft})
+	_, _ = f.db.AddTaskWorktree(ledger.TaskWorktree{Task: "t2", Agent: "agent-01:2", Path: parked, Branch: "fleet/agent-01/parked", Recorded: now.Add(-9 * 24 * time.Hour), State: ledger.WorktreeOpen})
+	items := func() []fleetapi.CleanupItem {
+		var out []fleetapi.CleanupItem
+		for _, p := range []string{old, stray, parked} {
+			out = append(out, fleetapi.CleanupItem{Path: p, Action: fleetapi.CleanupKept, Bytes: 4096, Why: "uncommitted changes in " + p})
+		}
+		return out
 	}
 	later := time.Now().Add(time.Hour)
 
-	sched := f.rescueKept(context.Background(), "", item(), later, false, true, later)
-	if sched[0].Action != fleetapi.CleanupKept || !exists(old) {
-		t.Fatalf("the scheduled pass: %+v", sched)
+	sched := f.rescueKept(context.Background(), "", items(), later, false, true, later)
+	for _, it := range sched {
+		if it.Action != fleetapi.CleanupKept || !exists(it.Path) {
+			t.Fatalf("the scheduled pass: %+v", it)
+		}
 	}
-	dry := f.rescueKept(context.Background(), "", item(), later, true, false, later)
-	if dry[0].Action != fleetapi.CleanupWould || !strings.Contains(dry[0].Why, "would rescue") || !strings.Contains(dry[0].Why, "refs/fleet/rescue/backlog/agent-01/old/") {
-		t.Fatalf("dry run: %+v", dry)
+	dry := f.rescueKept(context.Background(), "", items(), later, true, false, later)
+	if dry[0].Action != fleetapi.CleanupWould || !strings.Contains(dry[0].Why, "would rescue") || !strings.Contains(dry[0].Why, "refs/fleet/rescue/t1/") {
+		t.Fatalf("dry run: %+v", dry[0])
 	}
-	if !exists(old) {
-		t.Fatal("the dry run removed it")
-	}
-	got := f.rescueKept(context.Background(), "", item(), later, false, false, later)
+	got := f.rescueKept(context.Background(), "", items(), later, false, false, later)
 	if got[0].Action != fleetapi.CleanupDeleted || exists(old) {
-		t.Fatalf("pass: %+v", got)
+		t.Fatalf("pass: %+v", got[0])
 	}
-	refs := sh(t, remote, "git", "for-each-ref", "--format=%(refname)", "refs/fleet/rescue/backlog/agent-01/old/")
-	if strings.Count(refs, "\n") != 0 || refs == "" {
+	if got[1].Action != fleetapi.CleanupKept || !strings.Contains(got[1].Why, "no task's") || !exists(stray) {
+		t.Fatalf("a worktree no row names: %+v", got[1])
+	}
+	if got[2].Action != fleetapi.CleanupKept || !strings.Contains(got[2].Why, "task t2 is open or not ended for good (parked)") || !exists(parked) {
+		t.Fatalf("a parked task's: %+v", got[2])
+	}
+	if b, _ := os.ReadFile(filepath.Join(stray, "a.go")); string(b) != "package a // left behind\n" {
+		t.Fatalf("the stray worktree's work: %q", b)
+	}
+	refs := sh(t, remote, "git", "for-each-ref", "--format=%(refname)", "refs/fleet/rescue/")
+	if !strings.HasPrefix(refs, "refs/fleet/rescue/t1/") || strings.Count(refs, "\n") != 0 {
 		t.Fatalf("rescue refs: %q", refs)
+	}
+
+	// Released by hand, the stray goes, rescued first.
+	rel, err := f.ReleaseWorktrees(context.Background(), stray, true, later)
+	if err != nil || len(rel) != 1 || rel[0].Result != agent.RescueRescued || exists(stray) {
+		t.Fatalf("release: %+v %v", rel, err)
+	}
+	if got := sh(t, remote, "git", "show", rel[0].Ref+":a.go"); got != "package a // left behind" {
+		t.Fatalf("rescued %q", got)
 	}
 }
 
@@ -409,8 +443,12 @@ func TestAParkedTasksWorktreeIsThereWhenItResumes(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(wt, "build", "cache.bin")); err != nil || string(b) != "warm\n" {
 		t.Fatalf("the ignored files: %q %v", b, err)
 	}
-	if rows, _ := f.db.TaskWorktrees(checkout.Task); len(rows) != 0 {
-		t.Fatalf("recorded for removal: %+v", rows)
+	// Recorded, so it is known, but open: never removed while its task is.
+	if rows, _ := f.db.TaskWorktrees(checkout.Task); len(rows) != 1 || rows[0].State != ledger.WorktreeOpen || !rows[0].Removed.IsZero() {
+		t.Fatalf("rows: %+v", rows)
+	}
+	if rows, _ := f.db.PendingWorktrees(""); len(rows) != 0 {
+		t.Fatalf("to remove: %+v", rows)
 	}
 }
 
@@ -461,6 +499,10 @@ func TestTheDropRechecksTheTask(t *testing.T) {
 			_ = f.db.OpenTask("t2", "agent-01:2", "operator", time.Now())
 			_ = f.db.CloseTask("t2", time.Now(), "done", "fleet/agent-01/x", "")
 			_ = f.db.OpenTask("t2", "agent-01:2", "operator", time.Now())
+		}},
+		{name: "an open task's snapshot on its branch", why: "open task t3 names its branch", between: func(f *Fleet) {
+			_ = f.db.OpenTask("t3", "agent-01:2", "operator", time.Now())
+			_, _ = f.db.AddSnapshot(ledger.Snapshot{Task: "t3", Agent: "agent-01:2", Repo: "repo", Branch: "fleet/agent-01/x", Base: "main", Ref: "refs/x", At: time.Now()})
 		}},
 		{name: "a session in it", using: "2", why: "slot 2's session works in it"},
 	} {
@@ -532,5 +574,96 @@ func TestARescueThatLeavesFilesOutIsKeptForReview(t *testing.T) {
 	out.mu.Unlock()
 	if !strings.Contains(told, ".env") || !strings.Contains(told, wt) {
 		t.Fatalf("alerts: %q", told)
+	}
+}
+
+// A worktree kept for review is never removed on its own: fleetctl cleanup
+// rescues it again only when it changed, and release closes its row, or,
+// with --drop, rescues it a last time and removes it. A row whose worktree
+// is gone closes on the next pass.
+func TestAWorktreeKeptForReviewGoesOnlyWhenReleased(t *testing.T) {
+	f, _, _ := newSlots(t)
+	f.cfg.Code = t.TempDir()
+	rescueLocally(f)
+	remote, repo := gitRepos(t)
+	dir := filepath.Join(f.cfg.Code, ".worktrees", "agent-01")
+	wt, other := filepath.Join(dir, "x"), filepath.Join(dir, "y")
+	worktree(t, repo, wt, "fleet/agent-01/x")
+	worktree(t, repo, other, "fleet/agent-01/y")
+	put(t, wt, "a.go", "package a // half done\n")
+	put(t, wt, ".env", "TOKEN=not-a-real-one\n")
+	now := time.Now().Add(2 * time.Second).Truncate(time.Second)
+	_ = f.db.OpenTask("t1", "agent-01", "operator", now.Add(-10*time.Minute))
+	_ = f.db.CloseTask("t1", now.Add(-time.Minute), "done", "fleet/agent-01/x", "")
+	for _, p := range []string{wt, other} {
+		_, _ = f.db.AddTaskWorktree(ledger.TaskWorktree{Task: "t1", Agent: "agent-01", Path: p, Recorded: now})
+	}
+	rows, _ := f.db.PendingWorktrees("")
+	f.removeTaskWorktree(context.Background(), rows[0], now)
+	if r, _ := f.db.WorktreeAt(wt); r == nil || r.State != ledger.WorktreePendingReview || r.RescueKey == "" {
+		t.Fatalf("row: %+v", r)
+	}
+	countRefs := func() int {
+		return len(strings.Fields(sh(t, remote, "git", "for-each-ref", "--format=%(refname)", "refs/fleet/rescue/t1/")))
+	}
+	item := func() []fleetapi.CleanupItem {
+		return []fleetapi.CleanupItem{{Path: wt, Action: fleetapi.CleanupKept, Why: "uncommitted changes in " + wt}}
+	}
+	later := now.Add(time.Hour)
+	for range 2 {
+		got := f.rescueKept(context.Background(), "", item(), later, false, false, later)
+		if got[0].Action != fleetapi.CleanupKept || !exists(wt) || !strings.Contains(got[0].Why, "kept for review") {
+			t.Fatalf("pass: %+v", got)
+		}
+	}
+	if n := countRefs(); n != 1 {
+		t.Fatalf("%d rescue refs after two passes over an unchanged worktree, want 1", n)
+	}
+	put(t, wt, "a.go", "package a // more\n")
+	again := f.rescueKept(context.Background(), "", item(), later, false, false, later)
+	if n := countRefs(); n != 2 || !exists(wt) {
+		t.Fatalf("%d rescue refs after it changed, want 2 (there: %v): %+v", n, exists(wt), again)
+	}
+
+	// The other's worktree is gone: its row closes; review's stays.
+	sh(t, repo, "git", "worktree", "unlock", other)
+	sh(t, repo, "git", "worktree", "remove", other)
+	_ = f.db.WorktreeLeave("t1", other, "in use")
+	f.closeGone(context.Background(), later)
+	if r, _ := f.db.WorktreeAt(other); r != nil {
+		t.Fatalf("a gone worktree's row is open: %+v", r)
+	}
+	if r, _ := f.db.WorktreeAt(wt); r == nil {
+		t.Fatal("review's row closed")
+	}
+
+	rel, err := f.ReleaseWorktrees(context.Background(), "t1", true, later)
+	if err != nil || len(rel) != 1 || rel[0].Result != agent.RescueRescued || exists(wt) {
+		t.Fatalf("release --drop: %+v %v", rel, err)
+	}
+	if r, _ := f.db.WorktreeAt(wt); r != nil {
+		t.Fatalf("row open after release: %+v", r)
+	}
+	if _, err := f.ReleaseWorktrees(context.Background(), "t1", false, later); !errors.Is(err, ErrNoTask) {
+		t.Fatalf("release again: %v", err)
+	}
+}
+
+// Released without --drop, a worktree stays where it is, its row closed.
+func TestReleaseLeavesTheWorktree(t *testing.T) {
+	f, _, _ := newSlots(t)
+	_, repo := gitRepos(t)
+	wt := filepath.Join(t.TempDir(), "repo.agent-01-x")
+	worktree(t, repo, wt, "fleet/agent-01/x")
+	now := time.Now()
+	_, _ = f.db.AddTaskWorktree(ledger.TaskWorktree{Task: "t1", Agent: "agent-01", Path: wt, Recorded: now})
+	_ = f.db.WorktreeReview("t1", wt, "refs/fleet/rescue/t1/1-abc1234", "kept for review: .env", "")
+	rel, err := f.ReleaseWorktrees(context.Background(), wt, false, now)
+	if err != nil || len(rel) != 1 || rel[0].Result != "released" || !exists(wt) {
+		t.Fatalf("release: %+v %v", rel, err)
+	}
+	rows, _ := f.db.TaskWorktrees("t1")
+	if rows[0].State != ledger.WorktreeReleased || rows[0].Removed.IsZero() {
+		t.Fatalf("row: %+v", rows[0])
 	}
 }

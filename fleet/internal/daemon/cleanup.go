@@ -172,6 +172,7 @@ func (f *Fleet) cleanup(ctx context.Context, dry, scheduled bool, now time.Time)
 		}
 	}
 	if !dry {
+		f.closeGone(ctx, now)
 		f.recordCleanup(ctx, rep, looked, now)
 	} else {
 		f.recordListed(ctx, rep, now)

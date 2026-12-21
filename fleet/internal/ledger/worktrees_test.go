@@ -117,7 +117,7 @@ func TestWorktreeAtIgnoresRemovedRowsAndReviewIsNotPending(t *testing.T) {
 	if w, err := db.WorktreeAt(p); err != nil || w == nil || w.Task != "t1" {
 		t.Fatalf("at: %+v %v", w, err)
 	}
-	if err := db.WorktreeReview("t1", p, "refs/fleet/rescue/t1/1-abc1234", "kept for review: .env"); err != nil {
+	if err := db.WorktreeReview("t1", p, "refs/fleet/rescue/t1/1-abc1234", "kept for review: .env", ""); err != nil {
 		t.Fatal(err)
 	}
 	if ws, err := db.PendingWorktrees(""); err != nil || len(ws) != 0 {

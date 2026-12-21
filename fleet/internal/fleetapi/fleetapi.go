@@ -17,6 +17,8 @@ const (
 	PathTerm    = "/v1/term/"   // GET /v1/term/{worker}?mode=&cols=&rows=: websocket
 	PathAccess  = "/v1/access"  // GET: an AccessList; POST an AccessChange: the new AccessList
 	PathCleanup = "/v1/cleanup" // POST a CleanupRequest: a cleanup pass now, its CleanupReport
+	// PathCleanupRelease: POST a CleanupRelease; its []WorktreeRelease.
+	PathCleanupRelease = "/v1/cleanup/release"
 )
 
 // Role is what a caller may do: an admin everything, a guest only the
@@ -339,6 +341,24 @@ type CleanupItem struct {
 	Action string `json:"action"` // deleted, would_delete or kept
 	Bytes  int64  `json:"bytes"`
 	Why    string `json:"why"`
+}
+
+// CleanupRelease is POST /v1/cleanup/release: the worktrees still recorded
+// of a task, or one by its path (Target), are no task's any more; Drop
+// rescues each a last time, what review held back too, then removes it.
+type CleanupRelease struct {
+	Target string `json:"target"`
+	Drop   bool   `json:"drop"`
+}
+
+// WorktreeRelease is what a release did with one worktree: released (left
+// where it is), removed, rescued (then removed), gone, or why it is kept.
+type WorktreeRelease struct {
+	Task   string `json:"task"`
+	Path   string `json:"path"`
+	Result string `json:"result"`
+	Ref    string `json:"ref,omitempty"`
+	Why    string `json:"why,omitempty"`
 }
 
 // CleanupSkip is a place a pass did not look into.

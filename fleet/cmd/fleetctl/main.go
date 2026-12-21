@@ -76,7 +76,10 @@ Roster and records (fleetd):
   archive ls [--since 7d] [--json] | archive show <id> | archive prune --older 180d
   cleanup [--dry-run] [--json]        delete what finished work left unused for cleanup.stale (7d): agents'
                                       checkouts, scratch and caches, the shared code's .worktrees/<agent>, old
-                                      archives; never work found nowhere else. fleetd also runs it daily
+                                      archives; never work found nowhere else. fleetd also runs it daily.
+                                      A done task's ignored files are not rescued (cleanup --help)
+  cleanup release <task|path> [--drop]  a task's worktrees kept (for review) are no task's; --drop rescues
+                                      each a last time, then removes it
 
 Work (fleetd):
   run <brief…|-> [--repo R] [--agent A] [--model M] [--skill S]… [--task ID] [--from NAME] [--queue 30m] [--attach P]… [--wait] [--timeout 2h] [--json] [--brief-file F]

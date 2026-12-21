@@ -2,7 +2,10 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -25,7 +28,8 @@ import (
 // Work found nowhere else is rescued first (agent.RescueScript) to a rescue
 // ref; a worktree whose rescue cannot be pushed stays and is tried again
 // every tick. A worktree under <code>/.worktrees goes here, on fleetd's
-// machine; one under /work in the agent's container.
+// machine; one under /work in the agent's container. A task parked or
+// rotated has its worktrees recorded too, open: known, never removed.
 
 // wtLocks is one lock per agent and Fleet: its slots share their worktrees.
 var wtLocks sync.Map // "<fleet>/<agent>" → *sync.Mutex
@@ -66,13 +70,20 @@ func (f *Fleet) taskEnded(ctx context.Context, name string, b Box, task string, 
 	if task == "" {
 		return
 	}
-	if t, err := f.db.Task(task); err != nil || !isFinal(t) {
+	t, err := f.db.Task(task)
+	if err != nil || t == nil {
 		return
 	}
 	on := f.cleanupPolicy().RemoveOnDone()
+	if !isFinal(t) {
+		if on {
+			f.recordTaskWorktrees(name, task, m, now, false)
+		}
+		return
+	}
 	rest := m.Worktrees
 	if on {
-		rest = f.recordTaskWorktrees(name, task, m, now)
+		rest = f.recordTaskWorktrees(name, task, m, now, true)
 	}
 	a := f.worker(name).Agent
 	if mu := f.wtLock(a); mu.TryLock() {
@@ -85,37 +96,50 @@ func (f *Fleet) taskEnded(ctx context.Context, name string, b Box, task string, 
 }
 
 // recordTaskWorktrees matches the session's worktrees to its closed tasks:
-// the task's own, and any it closed or had superseded meanwhile. It returns
-// the ones of none.
-func (f *Fleet) recordTaskWorktrees(name, task string, m *archive.Manifest, now time.Time) []agent.Worktree {
-	if len(m.Worktrees) == 0 {
-		return nil
-	}
+// the task's own, and any it closed or had superseded meanwhile; not final,
+// to the task alone, its rows open. It returns the ones of none.
+func (f *Fleet) recordTaskWorktrees(name, task string, m *archive.Manifest, now time.Time, final bool) []agent.Worktree {
 	all, err := f.db.Tasks(false, name, 50)
 	if err != nil {
 		f.Log("ledger: tasks of %s: %v", name, err)
 		return nil
 	}
 	var ended []ledger.Task
+	var ids []string
 	for _, t := range all {
-		if isFinal(&t) && (t.ID == task || !m.Started.IsZero() && !t.Closed.Before(m.Started)) {
+		if final && isFinal(&t) && (t.ID == task || !m.Started.IsZero() && !t.Closed.Before(m.Started)) || !final && t.ID == task {
 			ended = append(ended, t)
+			ids = append(ids, t.ID)
 		}
 	}
+	state := ledger.WorktreeOpen
+	if final {
+		state = ""
+		for _, id := range ids {
+			if err := f.db.TaskWorktreesEnded(id); err != nil {
+				f.Log("ledger: worktrees of %s: %v", id, err)
+			}
+		}
+	}
+	if len(m.Worktrees) == 0 {
+		return nil
+	}
 	// A sibling's open task may own what was made while it was open; any
-	// open task may name its branch.
+	// other open task may name its branch.
 	sibs := f.cfg.Siblings(name)
-	var sib, open []ledger.Task
-	for _, wn := range f.cfg.WorkerNames() {
+	var sib []ledger.Task
+	for _, wn := range sibs {
 		o, err := f.db.Tasks(true, wn, 0)
 		if err != nil {
 			f.Log("ledger: tasks of %s: %v", wn, err)
 			return nil
 		}
-		open = append(open, o...)
-		if slices.Contains(sibs, wn) {
-			sib = append(sib, o...)
-		}
+		sib = append(sib, o...)
+	}
+	open, err := f.openBranches(ids...)
+	if err != nil {
+		f.Log("ledger: open tasks' branches: %v", err)
+		return nil
 	}
 	var rest []agent.Worktree
 	for _, w := range m.Worktrees {
@@ -125,11 +149,42 @@ func (f *Fleet) recordTaskWorktrees(name, task string, m *archive.Manifest, now 
 			continue
 		}
 		if _, err := f.db.AddTaskWorktree(ledger.TaskWorktree{Task: t, Agent: name, Path: w.Path, Branch: w.Branch,
-			Created: unixTime(w.Created), Recorded: now}); err != nil {
+			Created: unixTime(w.Created), Recorded: now, State: state}); err != nil {
 			f.Log("ledger: worktree %s: %v", w.Path, err)
 		}
 	}
 	return rest
+}
+
+// openBranches maps each branch an open task names to the task, but
+// except's: the one it reported at a close (a reopened task's), and every
+// one its snapshots were taken on.
+func (f *Fleet) openBranches(except ...string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, wn := range f.cfg.WorkerNames() {
+		open, err := f.db.Tasks(true, wn, 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range open {
+			if slices.Contains(except, o.ID) {
+				continue
+			}
+			if o.Branch != "" {
+				out[o.Branch] = o.ID
+			}
+			snaps, err := f.db.Snapshots(o.ID)
+			if err != nil {
+				return nil, err
+			}
+			for _, s := range snaps {
+				if s.Branch != "" {
+					out[s.Branch] = o.ID
+				}
+			}
+		}
+	}
+	return out, nil
 }
 
 // removeSafe removes a few worktrees of no task that have nothing to lose,
@@ -156,15 +211,13 @@ func (f *Fleet) removeSafe(ctx context.Context, b Box, wts []agent.Worktree) {
 // taskOfWorktree is the ended task a worktree belongs to: the one that
 // reported its branch, else the one open when it was made. Never one a
 // sibling slot works in, one made while a sibling's open task was too, nor
-// one whose branch an open task names.
-func taskOfWorktree(w agent.Worktree, ended, sib, open []ledger.Task, now time.Time) (string, bool) {
+// one whose branch an open task names (open: openBranches).
+func taskOfWorktree(w agent.Worktree, ended, sib []ledger.Task, open map[string]string, now time.Time) (string, bool) {
 	if w.UsedBySlot != 0 {
 		return "", false
 	}
-	for _, o := range open {
-		if o.Branch != "" && o.Branch == w.Branch {
-			return "", false
-		}
+	if _, ok := open[w.Branch]; ok && w.Branch != "" {
+		return "", false
 	}
 	made := unixTime(w.Created)
 	if w.Created != 0 {
@@ -258,7 +311,7 @@ func (f *Fleet) retryWorktrees(ctx context.Context, now time.Time) {
 
 // removeTaskWorktree rescues and removes one worktree, and records it.
 func (f *Fleet) removeTaskWorktree(ctx context.Context, r ledger.TaskWorktree, now time.Time) {
-	res, err := f.rescueAndRemove(ctx, r.Agent, r.Path, r.Task, r.Recorded, func() string { return f.stillOurs(r.Task, r.Branch) })
+	res, err := f.rescueAndRemove(ctx, r, "rescue", r.Recorded, func() string { return f.stillOurs(r.Task, r.Branch) })
 	if err != nil {
 		f.Log("rescue worktree %s: %v", r.Path, err)
 		return
@@ -287,12 +340,16 @@ func (f *Fleet) removeTaskWorktree(ctx context.Context, r ledger.TaskWorktree, n
 			f.Log("ledger: worktree %s: %v", r.Path, err)
 		}
 	case agent.RescuePendingReview:
-		if err := f.db.WorktreeReview(r.Task, r.Path, res.Ref, res.Why); err != nil {
+		if err := f.db.WorktreeReview(r.Task, r.Path, res.Ref, res.Why, res.Key()); err != nil {
 			f.Log("ledger: worktree %s: %v", r.Path, err)
 		}
 		f.event(r.Agent, "fleet.worktree.rescue_review", "", detail)
-		f.alert(ctx, r.Agent, fmt.Sprintf("Task %s's worktree %s was rescued to %s but is kept: %s. Look at what was left out, then remove it.",
-			r.Task, r.Path, res.Ref, res.Why))
+		what := "was rescued to " + res.Ref
+		if res.Ref == "" {
+			what = "has nothing to rescue"
+		}
+		f.alert(ctx, r.Agent, fmt.Sprintf("Task %s's worktree %s %s but is kept: %s. Look at what was left out, then: fleetctl cleanup release %s --drop",
+			r.Task, r.Path, what, res.Why, r.Task))
 	default: // pending, failed: kept, and tried again
 		if err := f.db.WorktreePending(r.Task, r.Path, res.Why, now); err != nil {
 			f.Log("ledger: worktree %s: %v", r.Path, err)
@@ -313,34 +370,40 @@ func (f *Fleet) removeTaskWorktree(ctx context.Context, r ledger.TaskWorktree, n
 	}
 }
 
-// rescueAndRemove rescues a worktree, then removes it unless keep, asked
-// again right before, says why not, a session names it, or anything in it
-// changed since the rescue's marker.
-func (f *Fleet) rescueAndRemove(ctx context.Context, worker, path, task string, since time.Time, keep func() string) (agent.Rescue, error) {
+// rescueAndRemove rescues a worktree (step rescue, or release), then removes
+// it unless keep, asked again right before, says why not, a session names it
+// or its branch, or anything in it changed since the rescue's marker. A
+// rescue that finds it as its last left it (r.RescueKey) pushes nothing, and
+// that last ref stands for it.
+func (f *Fleet) rescueAndRemove(ctx context.Context, r ledger.TaskWorktree, step string, since time.Time, keep func() string) (agent.Rescue, error) {
 	if why := keep(); why != "" {
 		return agent.Rescue{Result: agent.RescueUsed, Why: why}, nil
 	}
-	res, err := f.rescue(ctx, worker, path, task, "rescue", since, "", false)
+	res, err := f.rescue(ctx, r.Agent, r.Path, r.Task, step, since, "", false, r.RescueKey)
 	if err != nil || res.Result != agent.RescueReady {
 		return res, err
 	}
+	ref := res.Ref
+	if ref == "" && r.RescuedRef != "" && r.RescueKey != "" && res.Key() == r.RescueKey {
+		ref = r.RescuedRef
+	}
 	used := keep()
 	if used == "" {
-		used = f.sessionUsing(ctx, worker, path)
+		used = f.sessionUsing(ctx, r.Agent, r.Path, r.Branch)
 	}
 	if used != "" {
-		return agent.Rescue{Result: agent.RescueUsed, Ref: res.Ref, Why: used}, nil
+		return agent.Rescue{Result: agent.RescueUsed, Ref: ref, Why: used}, nil
 	}
-	d, err := f.rescue(ctx, worker, path, task, "drop", since, res.Mark, res.Ref != "")
+	d, err := f.rescue(ctx, r.Agent, r.Path, r.Task, "drop", since, res.Mark, ref != "", "")
 	if err != nil {
 		return agent.Rescue{}, err
 	}
 	switch {
 	case d.Result != agent.RescueRemoved:
-		d.Ref = res.Ref
+		d.Ref = ref
 		return d, nil
-	case res.Ref != "":
-		return agent.Rescue{Result: agent.RescueRescued, Ref: res.Ref, Why: res.Why}, nil
+	case ref != "":
+		return agent.Rescue{Result: agent.RescueRescued, Ref: ref, Why: res.Why}, nil
 	}
 	return agent.Rescue{Result: agent.RescueRemoved, Why: res.Why}, nil
 }
@@ -358,30 +421,27 @@ func (f *Fleet) stillOurs(task, branch string) string {
 	if branch == "" {
 		return ""
 	}
-	for _, wn := range f.cfg.WorkerNames() {
-		open, err := f.db.Tasks(true, wn, 0)
-		if err != nil {
-			return "ledger: " + err.Error()
-		}
-		for _, o := range open {
-			if o.ID != task && o.Branch == branch {
-				return fmt.Sprintf("open task %s names its branch %s", o.ID, branch)
-			}
-		}
+	open, err := f.openBranches(task)
+	if err != nil {
+		return "ledger: " + err.Error()
+	}
+	if o, ok := open[branch]; ok {
+		return fmt.Sprintf("open task %s names its branch %s", o, branch)
 	}
 	return ""
 }
 
-// sessionUsing says which slot's current session names a worktree, in its
-// agent's container; "" is none. An answer it cannot get is a use.
-func (f *Fleet) sessionUsing(ctx context.Context, worker, path string) string {
+// sessionUsing says which slot's current session names a worktree or its
+// branch, in its agent's container; "" is none. An answer it cannot get is
+// a use.
+func (f *Fleet) sessionUsing(ctx context.Context, worker, path, branch string) string {
 	if worker == "" {
 		worker = f.codeAgent(path)
 	}
 	if worker == "" {
 		return ""
 	}
-	out, err := f.cleanIn(ctx, worker, agent.SessionUsingScript, path)
+	out, err := f.cleanIn(ctx, worker, agent.SessionUsingScript, path, branch)
 	if err != nil {
 		return "could not ask " + worker + "'s sessions: " + clip(err.Error(), 200)
 	}
@@ -407,8 +467,8 @@ func (f *Fleet) codeAgent(path string) string {
 
 // rescue runs one step of agent.RescueScript for a worktree: here when it is
 // under the shared code, else in the worker's container. Nothing in it may
-// have changed after since.
-func (f *Fleet) rescue(ctx context.Context, worker, path, task, step string, since time.Time, mark string, force bool) (agent.Rescue, error) {
+// have changed after since; last is the key of its last rescue.
+func (f *Fleet) rescue(ctx context.Context, worker, path, task, step string, since time.Time, mark string, force bool, last string) (agent.Rescue, error) {
 	s := "0"
 	if !since.IsZero() {
 		s = strconv.FormatInt(since.Unix(), 10)
@@ -418,7 +478,7 @@ func (f *Fleet) rescue(ctx context.Context, worker, path, task, step string, sin
 		fo = "1"
 	}
 	p := f.cleanupPolicy()
-	args := []string{path, task, step, p.RescueRemote, s, strconv.FormatInt(p.MaxRescueFile(), 10), mark, fo}
+	args := []string{path, task, step, p.RescueRemote, s, strconv.FormatInt(p.MaxRescueFile(), 10), mark, fo, last}
 	var out []byte
 	var err error
 	if f.underCode(path) {
@@ -442,8 +502,10 @@ var keptWork = regexp.MustCompile(`^(uncommitted changes|\d+ commits? no remote 
 
 // rescueKept is fleetctl cleanup's backlog sweep: a stale worktree of a
 // closed task the cleanup script kept for its work is rescued, then
-// removed, as a task's are when it ends. A dry run says which would be. The
-// scheduled pass never does: it leaves them kept, and says so.
+// removed, as a task's are when it ends. One no task's row names is never
+// forced: it stays, and is said. One kept for review is rescued again only
+// when it changed, and stays. A dry run says which would be. The scheduled
+// pass never does: it leaves them kept, and says so.
 func (f *Fleet) rescueKept(ctx context.Context, worker string, items []fleetapi.CleanupItem, cut time.Time, dry, scheduled bool, now time.Time) []fleetapi.CleanupItem {
 	if !f.cleanupPolicy().RemoveOnDone() || scheduled {
 		return items
@@ -453,27 +515,38 @@ func (f *Fleet) rescueKept(ctx context.Context, worker string, items []fleetapi.
 		if it.Action != fleetapi.CleanupKept || m == nil || m[2] != it.Path || !f.isWorktreeDir(it.Path) {
 			continue
 		}
-		task := f.backlogKey(worker, it.Path)
-		keep := func() string { return "" }
 		row, err := f.db.WorktreeAt(it.Path)
-		if err == nil && row != nil {
-			task = row.Task
-			keep = func() string { return f.stillOurs(row.Task, row.Branch) }
-			if why := keep(); why != "" {
-				items[i].Why = it.Why + "; " + why
-				continue
-			}
+		if err != nil {
+			items[i].Why = it.Why + "; ledger: " + clip(err.Error(), 200)
+			continue
+		}
+		if row == nil {
+			items[i].Why = it.Why + "; no task's: kept, never forced (fleetctl cleanup release " + it.Path + " --drop rescues it, then removes it)"
+			continue
+		}
+		if row.Agent == "" {
+			row.Agent = worker
+		}
+		keep := func() string { return f.stillOurs(row.Task, row.Branch) }
+		if why := keep(); why != "" {
+			items[i].Why = it.Why + "; " + why
+			continue
+		}
+		if row.State == ledger.WorktreePendingReview {
+			items[i].Why = it.Why + "; " + f.reviewAgain(ctx, *row, cut, dry)
+			continue
 		}
 		var res agent.Rescue
 		if dry {
-			res, err = f.rescue(ctx, worker, it.Path, task, "dry", cut, "", false)
+			res, err = f.rescue(ctx, row.Agent, it.Path, row.Task, "dry", cut, "", false, "")
 		} else {
-			res, err = f.rescueAndRemove(ctx, worker, it.Path, task, cut, keep)
+			res, err = f.rescueAndRemove(ctx, *row, "rescue", cut, keep)
 		}
 		if err != nil {
 			items[i].Why = it.Why + "; rescue: " + clip(err.Error(), 200)
 			continue
 		}
+		detail := map[string]string{"task": row.Task, "path": it.Path, "ref": res.Ref, "why": res.Why}
 		switch res.Result {
 		case agent.RescueWouldRescue:
 			items[i].Action, items[i].Why = fleetapi.CleanupWould, fmt.Sprintf("would rescue %s to %s, then remove", res.Why, res.Ref)
@@ -481,22 +554,145 @@ func (f *Fleet) rescueKept(ctx context.Context, worker string, items []fleetapi.
 			items[i].Action, items[i].Why = fleetapi.CleanupWould, "would remove: "+res.Why
 		case agent.RescueRescued, agent.RescueRemoved:
 			items[i].Action, items[i].Why = fleetapi.CleanupDeleted, fmt.Sprintf("rescued %s to %s, then removed", res.Why, res.Ref)
-			if row != nil {
-				_ = f.db.WorktreeRemoved(row.Task, row.Path, res.Ref, res.Why, now)
-			}
-			f.event(worker, "fleet.worktree.rescued", "", map[string]string{"task": task, "path": it.Path, "ref": res.Ref, "why": res.Why})
-			f.event(worker, "fleet.worktree.removed", "", map[string]string{"task": task, "path": it.Path, "why": res.Why})
+			_ = f.db.WorktreeRemoved(row.Task, row.Path, res.Ref, res.Why, now)
+			f.event(worker, "fleet.worktree.rescued", "", detail)
+			f.event(worker, "fleet.worktree.removed", "", detail)
 		case agent.RescuePending, agent.RescuePendingReview:
 			items[i].Why = it.Why + "; rescue " + res.Result + ": " + res.Why
-			if res.Result == agent.RescuePendingReview && row != nil {
-				_ = f.db.WorktreeReview(row.Task, row.Path, res.Ref, res.Why)
+			if res.Result == agent.RescuePendingReview {
+				_ = f.db.WorktreeReview(row.Task, row.Path, res.Ref, res.Why, res.Key())
 			}
-			f.event(worker, "fleet.worktree.rescue_pending", "", map[string]string{"task": task, "path": it.Path, "ref": res.Ref, "why": res.Why})
+			f.event(worker, "fleet.worktree.rescue_pending", "", detail)
 		default:
 			items[i].Why = it.Why + "; " + res.Why
 		}
 	}
 	return items
+}
+
+// reviewAgain rescues a worktree kept for review again, if it changed since
+// its last rescue, and says so; it stays either way, until released.
+func (f *Fleet) reviewAgain(ctx context.Context, r ledger.TaskWorktree, cut time.Time, dry bool) string {
+	held := "kept for review (fleetctl cleanup release " + r.Task + " --drop removes it): " + r.Why
+	if dry {
+		return held
+	}
+	res, err := f.rescue(ctx, r.Agent, r.Path, r.Task, "rescue", cut, "", false, r.RescueKey)
+	if err != nil {
+		return held + "; rescue: " + clip(err.Error(), 200)
+	}
+	switch res.Result {
+	case agent.RescuePendingReview, agent.RescueReady:
+		if res.Ref == "" {
+			return held
+		}
+		_ = f.db.WorktreeReview(r.Task, r.Path, res.Ref, firstNonEmpty(r.Why, res.Why), res.Key())
+		f.event(r.Agent, "fleet.worktree.rescued", "", map[string]string{"task": r.Task, "path": r.Path, "ref": res.Ref, "why": res.Why})
+		return held + "; changed since, rescued again to " + res.Ref
+	}
+	return held + "; rescue " + res.Result + ": " + res.Why
+}
+
+// heldGoneScript prints "gone" when there is no worktree at $1.
+const heldGoneScript = `[ -e "$1/.git" ] || echo gone`
+
+// closeGone closes the rows still open whose worktree is gone: open, left
+// or for review, which nothing else retries.
+func (f *Fleet) closeGone(ctx context.Context, now time.Time) {
+	rows, err := f.db.HeldWorktrees()
+	if err != nil {
+		f.Log("ledger: worktrees: %v", err)
+		return
+	}
+	for _, r := range rows {
+		var gone bool
+		if f.underCode(r.Path) {
+			_, err := os.Stat(filepath.Join(r.Path, ".git"))
+			gone = errors.Is(err, fs.ErrNotExist)
+		} else if out, err := f.cleanIn(ctx, r.Agent, heldGoneScript, r.Path); err == nil {
+			gone = strings.TrimSpace(string(out)) == "gone"
+		}
+		if gone {
+			if err := f.db.WorktreeRemoved(r.Task, r.Path, "", "its worktree is gone", now); err != nil {
+				f.Log("ledger: worktree %s: %v", r.Path, err)
+			}
+		}
+	}
+}
+
+// ReleaseWorktrees is fleetctl cleanup release: the worktrees still
+// recorded of a task, or one by its path, are no task's any more. Each
+// stays where it is; with drop it is rescued a last time instead, what a
+// review held back too (but secrets and big files, which are never pushed),
+// then removed. A path no row names under the shared code can be dropped
+// too; under /work, only one a row names.
+func (f *Fleet) ReleaseWorktrees(ctx context.Context, target string, drop bool, now time.Time) ([]fleetapi.WorktreeRelease, error) {
+	// Fleetd's, not the caller's: a drop runs to its end.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupOne)
+	defer cancel()
+	var rows []ledger.TaskWorktree
+	norow := false
+	if strings.HasPrefix(target, "/") {
+		r, err := f.db.WorktreeAt(target)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case r != nil:
+			rows = append(rows, *r)
+		case drop && f.underCode(target) && f.isWorktreeDir(target):
+			norow = true
+			rows = append(rows, ledger.TaskWorktree{Task: f.backlogKey("", target), Path: target})
+		}
+	} else {
+		r, err := f.db.OpenTaskWorktrees(target)
+		if err != nil {
+			return nil, err
+		}
+		rows = r
+	}
+	if len(rows) == 0 {
+		return nil, fmt.Errorf("%w: no worktree of %s is recorded", ErrNoTask, target)
+	}
+	out := []fleetapi.WorktreeRelease{}
+	for _, r := range rows {
+		rel := fleetapi.WorktreeRelease{Task: r.Task, Path: r.Path, Result: "released", Why: "left where it is, no task's"}
+		if !drop {
+			if err := f.db.WorktreeReleased(r.Task, r.Path, rel.Why, now); err != nil {
+				return out, err
+			}
+			out = append(out, rel)
+			continue
+		}
+		keep := func() string { return f.stillOurs(r.Task, r.Branch) }
+		if norow {
+			keep = func() string { return "" }
+		}
+		mu := f.wtLock(firstNonEmpty(f.worker(r.Agent).Agent, f.codeAgent(r.Path)))
+		mu.Lock()
+		res, err := f.rescueAndRemove(ctx, r, "release", time.Time{}, keep)
+		mu.Unlock()
+		if err != nil {
+			rel.Result, rel.Why = agent.RescueFailed, clip(err.Error(), 200)
+			out = append(out, rel)
+			continue
+		}
+		rel.Result, rel.Ref, rel.Why = res.Result, res.Ref, res.Why
+		switch res.Result {
+		case agent.RescueRemoved, agent.RescueRescued, agent.RescueGone:
+			if !norow {
+				if err := f.db.WorktreeRemoved(r.Task, r.Path, res.Ref, "released: "+res.Why, now); err != nil {
+					f.Log("ledger: worktree %s: %v", r.Path, err)
+				}
+			}
+			if res.Result != agent.RescueGone {
+				f.event(firstNonEmpty(r.Agent, f.codeAgent(r.Path)), "fleet.worktree.removed", "",
+					map[string]string{"task": r.Task, "path": r.Path, "ref": res.Ref, "why": "released: " + res.Why})
+			}
+		}
+		out = append(out, rel)
+	}
+	return out, nil
 }
 
 // backlogKey is a worktree of no task's rescue key: backlog/<agent>/<name>.

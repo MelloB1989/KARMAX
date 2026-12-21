@@ -6,25 +6,28 @@ import (
 )
 
 // worktreesSchema: the worktrees each task made or reported, and what became
-// of each once the task ended (daemon/worktrees.go). A row whose worktree is
-// still there has no removed; state is rescue_pending while its work cannot
-// be pushed.
+// of each once the task ended (daemon/worktrees.go). A row still open has no
+// removed; state is rescue_pending while its work cannot be pushed.
 const worktreesSchema = `
 CREATE TABLE IF NOT EXISTS task_worktrees (
   task TEXT NOT NULL, agent TEXT NOT NULL, path TEXT NOT NULL, branch TEXT, created INTEGER,
   recorded INTEGER NOT NULL, n INTEGER NOT NULL, removed INTEGER, rescued_ref TEXT,
-  state TEXT, pending_since INTEGER, why TEXT, told INTEGER,
+  state TEXT, pending_since INTEGER, why TEXT, told INTEGER, rescue_key TEXT,
   PRIMARY KEY (task, path));
 CREATE INDEX IF NOT EXISTS task_worktrees_open ON task_worktrees(agent, removed);
 `
 
-// A row's state: rescue_pending while its rescue cannot be pushed; left once
-// its worktree is in use again, for the daily pass to find when stale;
-// pending_review when a rescue left something out, for you to look at.
+// A row's state: open while its task is (parked, rotated: known, never
+// removed); rescue_pending while its rescue cannot be pushed; left once its
+// worktree is in use again, for the daily pass to find when stale;
+// pending_review when a rescue left something out, for you to look at, until
+// you release it; released once you did, its worktree left where it is.
 const (
+	WorktreeOpen          = "open"
 	WorktreeRescuePending = "rescue_pending"
 	WorktreeLeft          = "left"
 	WorktreePendingReview = "pending_review"
+	WorktreeReleased      = "released"
 )
 
 // TaskWorktree is one worktree of a task.
@@ -45,14 +48,20 @@ type TaskWorktree struct {
 	PendingSince time.Time `json:"pending_since,omitzero"`
 	Why          string    `json:"why,omitempty"`
 	Told         bool      `json:"told,omitempty"`
+	// RescueKey is what the worktree held at its last rescue (HEAD and
+	// tree): unchanged, it is not pushed again.
+	RescueKey string `json:"rescue_key,omitempty"`
 }
 
 // AddTaskWorktree records a worktree of a task, numbered after the task's
-// others, and reports whether it is new. A row already there is left as it is.
+// others, in w.State ("" or open), and reports whether it is new. A row
+// already there is left as it is, but an open one its task has ended.
 func (db *DB) AddTaskWorktree(w TaskWorktree) (bool, error) {
-	res, err := db.sql.Exec(`INSERT OR IGNORE INTO task_worktrees(task, agent, path, branch, created, recorded, n)
-		VALUES(?,?,?,?,?,?, (SELECT COUNT(*)+1 FROM task_worktrees WHERE task=?))`,
-		w.Task, w.Agent, w.Path, nullStr(w.Branch), unix(w.Created), w.Recorded.Unix(), w.Task)
+	res, err := db.sql.Exec(`INSERT INTO task_worktrees(task, agent, path, branch, created, recorded, n, state)
+		VALUES(?,?,?,?,?,?, (SELECT COUNT(*)+1 FROM task_worktrees WHERE task=?), ?)
+		ON CONFLICT(task, path) DO UPDATE SET state=NULL, recorded=excluded.recorded
+		WHERE task_worktrees.state='open' AND task_worktrees.removed IS NULL AND excluded.state IS NULL`,
+		w.Task, w.Agent, w.Path, nullStr(w.Branch), unix(w.Created), w.Recorded.Unix(), w.Task, nullStr(w.State))
 	if err != nil {
 		return false, err
 	}
@@ -66,10 +75,36 @@ func (db *DB) TaskWorktrees(task string) ([]TaskWorktree, error) {
 }
 
 // PendingWorktrees lists the worktrees still to remove, of one worker's tasks
-// ("" is every worker's), oldest first: not removed, not left, not for review.
+// ("" is every worker's), oldest first: not removed, not open, left or for
+// review.
 func (db *DB) PendingWorktrees(agent string) ([]TaskWorktree, error) {
-	return db.queryWorktrees(`WHERE removed IS NULL AND COALESCE(state,'') NOT IN ('left','pending_review') AND (?='' OR agent=?)
+	return db.queryWorktrees(`WHERE removed IS NULL AND COALESCE(state,'') NOT IN ('open','left','pending_review') AND (?='' OR agent=?)
 		ORDER BY recorded, task, n`, agent, agent)
+}
+
+// HeldWorktrees lists the rows still open that nothing retries: open, left
+// or for review.
+func (db *DB) HeldWorktrees() ([]TaskWorktree, error) {
+	return db.queryWorktrees(`WHERE removed IS NULL AND state IN ('open','left','pending_review') ORDER BY recorded, task, n`)
+}
+
+// OpenTaskWorktrees lists a task's rows still open, in the order recorded.
+func (db *DB) OpenTaskWorktrees(task string) ([]TaskWorktree, error) {
+	return db.queryWorktrees(`WHERE task=? AND removed IS NULL ORDER BY n`, task)
+}
+
+// TaskWorktreesEnded marks a task's open rows as its: to go, now it ended.
+func (db *DB) TaskWorktreesEnded(task string) error {
+	_, err := db.sql.Exec(`UPDATE task_worktrees SET state=NULL WHERE task=? AND state='open' AND removed IS NULL`, task)
+	return err
+}
+
+// WorktreeReleased closes a row you released: its worktree, if any, stays
+// where it is, and is no task's.
+func (db *DB) WorktreeReleased(task, path, why string, at time.Time) error {
+	_, err := db.sql.Exec(`UPDATE task_worktrees SET removed=?, state=?, why=? WHERE task=? AND path=? AND removed IS NULL`,
+		at.Unix(), WorktreeReleased, nullStr(why), task, path)
+	return err
 }
 
 // WorktreeAt is the newest row for a worktree's path still there, if any.
@@ -83,8 +118,8 @@ func (db *DB) WorktreeAt(path string) (*TaskWorktree, error) {
 
 func (db *DB) queryWorktrees(where string, args ...any) ([]TaskWorktree, error) {
 	rows, err := db.sql.Query(`SELECT task, agent, path, COALESCE(branch,''), created, recorded, n, removed,
-		COALESCE(rescued_ref,''), COALESCE(state,''), pending_since, COALESCE(why,''), COALESCE(told,0)
-		FROM task_worktrees `+where, args...)
+		COALESCE(rescued_ref,''), COALESCE(state,''), pending_since, COALESCE(why,''), COALESCE(told,0),
+		COALESCE(rescue_key,'') FROM task_worktrees `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +129,7 @@ func (db *DB) queryWorktrees(where string, args ...any) ([]TaskWorktree, error) 
 		var w TaskWorktree
 		var cr, rm, ps sql.NullInt64
 		var rec int64
-		if err := rows.Scan(&w.Task, &w.Agent, &w.Path, &w.Branch, &cr, &rec, &w.N, &rm, &w.RescuedRef, &w.State, &ps, &w.Why, &w.Told); err != nil {
+		if err := rows.Scan(&w.Task, &w.Agent, &w.Path, &w.Branch, &cr, &rec, &w.N, &rm, &w.RescuedRef, &w.State, &ps, &w.Why, &w.Told, &w.RescueKey); err != nil {
 			return nil, err
 		}
 		w.Created, w.Removed, w.PendingSince = fromUnix(cr), fromUnix(rm), fromUnix(ps)
@@ -128,10 +163,12 @@ func (db *DB) WorktreeLeave(task, path, why string) error {
 }
 
 // WorktreeReview records that a worktree's rescue left something out: it
-// stays for you to look at, and is not tried again; ref is what was rescued.
-func (db *DB) WorktreeReview(task, path, ref, why string) error {
-	_, err := db.sql.Exec(`UPDATE task_worktrees SET state=?, rescued_ref=COALESCE(?, rescued_ref), why=? WHERE task=? AND path=?`,
-		WorktreePendingReview, nullStr(ref), nullStr(why), task, path)
+// stays for you to look at, and is not tried again; ref is what was rescued
+// ("" keeps the last), key what it held then.
+func (db *DB) WorktreeReview(task, path, ref, why, key string) error {
+	_, err := db.sql.Exec(`UPDATE task_worktrees SET state=?, rescued_ref=COALESCE(?, rescued_ref), why=?,
+		rescue_key=COALESCE(?, rescue_key) WHERE task=? AND path=?`,
+		WorktreePendingReview, nullStr(ref), nullStr(why), nullStr(key), task, path)
 	return err
 }
 
