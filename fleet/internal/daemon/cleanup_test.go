@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/archive"
+	"github.com/MelloB1989/karmax/fleet/internal/cleanup"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
@@ -34,6 +35,9 @@ type cleanups struct {
 func fakeCleanups(f *Fleet) *cleanups {
 	c := &cleanups{in: map[string][]string{}, runs: map[string]int{}, out: map[string]string{}, err: map[string]error{}}
 	f.cleanIn = func(ctx context.Context, worker, script string, args ...string) ([]byte, error) {
+		if script != cleanup.Script {
+			return nil, errors.New("not faked") // a rescue (worktrees.go) has tests of its own
+		}
 		c.mu.Lock()
 		blk := c.block
 		c.in[worker], c.runs[worker] = args, c.runs[worker]+1
