@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2015 # A && B || die means die when either fails
 # fleet-gcp — GCE VMs for the fleet: a runner (agent containers) or a build host (job
 # containers), provisioned for fleetd to drive over ssh. Run by whoever holds gcloud auth.
 #
 #   fleet-gcp up runner|build NAME [--type c2d-standard-8] [--zone asia-south1-a] [--disk 200]
 #                              [--spot] [--idle-stop 30m] [--project P] [--network fleet-net]
 #                              [--ssh-from CIDR[,CIDR]] [--ssh-from-add CIDR[,CIDR]] [--ssh-key FILE] [--uid N] [--gid N]
-#                              [--user fleet] [--code DIR] [--home DIR] [--ephemeral-ip]
+#                              [--ssh-user fleet] [--agent-user agent] [--code-user fleet-git]
+#                              [--mirror-dir /srv/fleet/mirror] [--code DIR] [--home DIR] [--ephemeral-ip]
+#                              [--identity FILE | --restart, for a running VM]
+#   fleet-gcp reconfigure NAME --identity FILE | --restart
+#   fleet-gcp hostkey NAME
 #   fleet-gcp down NAME [--yes]
 #   fleet-gcp ls
 #   fleet-gcp net-down [--network fleet-net] [--yes]
@@ -20,6 +25,13 @@
 # --ephemeral-ip opts out. net-down deletes the ssh rule and the network once no fleet VM is left.
 # The VM named fleet-build-1 (the CI box) is refused by every command.
 #
+# Each VM has three users: --ssh-user (fleetd's ssh login, docker group, a uid of its own), whose
+# only sudo is to act as --agent-user (the containers' --uid/--gid, owning --code) and --code-user
+# (a system user owning the mirrors in --mirror-dir). up prints the host key for fleet.yaml.
+# reconfigure (and up on a running VM) reruns the startup script after a metadata update: over ssh
+# as --ssh-user with fleetd's private key --identity, which reaches root through the docker group
+# (the VM allows no other ssh login), or with --restart by stopping and starting the VM.
+#
 # Every command takes --dry-run: it prints each gcloud command and runs none.
 # --uid, --gid, --code, --home default to fleet.yaml's (FLEET_CONFIG, else
 # ~/.karmax/fleet/fleet.yaml); --ssh-key is fleetd's ssh PUBLIC key file. They must match
@@ -33,13 +45,14 @@
 set -euo pipefail
 
 die() { echo "fleet-gcp: $*" >&2; exit 2; }
-use() { sed -n '3,14p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+use() { sed -n '4,19p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 startup=$here/fleet-gcp-startup.sh
 dry=0 project=${FLEET_GCP_PROJECT:-} zone=${FLEET_GCP_ZONE:-asia-south1-a}
 type=${FLEET_GCP_TYPE:-c2d-standard-8} network=${FLEET_GCP_NETWORK:-fleet-net}
 disk=200 spot=0 idle='' yes=0 ssh_from='' ssh_add='' ssh_key='' user=fleet identity=''
+agent_user=agent code_user=fleet-git mirror_dir=/srv/fleet/mirror restart=0
 uid='' gid='' code='' home='' want_role='' ephemeral=0
 wait_secs=${FLEET_GCP_WAIT:-600}
 
@@ -69,7 +82,7 @@ role='' name=''
 case $cmd in
   up) role=${1:-}; [ $# -gt 0 ] && shift || true; name=${1:-}; [ $# -gt 0 ] && shift || true
       case $role in runner | build) ;; *) use ;; esac ;;
-  down | stop | start | ssh-config) name=${1:-}; [ $# -gt 0 ] && shift || true ;;
+  down | stop | start | ssh-config | hostkey | reconfigure) name=${1:-}; [ $# -gt 0 ] && shift || true ;;
   ls | net-down) ;;
   *) use ;;
 esac
@@ -88,7 +101,11 @@ while [ $# -gt 0 ]; do
     --ssh-from) ssh_from=${2:?}; shift 2 ;;
     --ssh-from-add) ssh_add=${2:?}; shift 2 ;;
     --ssh-key) ssh_key=${2:?}; shift 2 ;;
-    --user) user=${2:?}; shift 2 ;;
+    --ssh-user | --user) user=${2:?}; shift 2 ;;
+    --agent-user) agent_user=${2:?}; shift 2 ;;
+    --code-user) code_user=${2:?}; shift 2 ;;
+    --mirror-dir) mirror_dir=${2:?}; shift 2 ;;
+    --restart) restart=1; shift ;;
     --uid) uid=${2:?}; shift 2 ;;
     --gid) gid=${2:?}; shift 2 ;;
     --code) code=${2:?}; shift 2 ;;
@@ -102,6 +119,7 @@ while [ $# -gt 0 ]; do
 done
 
 region=${zone%-*} addr=fleet-ip-$name
+config_id=${FLEET_GCP_CONFIG_ID:-$(date +%s)-$RANDOM}
 proj=() ; [ -z "$project" ] || proj=(--project "$project")
 inst=(compute instances)
 
@@ -150,15 +168,18 @@ merge_ranges() { printf '%s,%s\n' "$1" "$2" | tr ',' '\n' | awk 'NF && !seen[$0]
 
 guest_attr() { gcloud "${inst[@]}" get-guest-attributes "$name" --zone "$zone" "${proj[@]}" --query-path "fleet/$1" --format 'value(value)' 2>/dev/null || true; }
 
-# wait_ready [PREV_BOOT]: until fleet/ready is ok; failed ends it. With PREV_BOOT (a restart) the
-# ready left by the last boot is ignored until the startup script reports a new fleet/boot.
+# wait_ready ID: until the startup script run for config ID reports fleet/ready ok; failed ends it.
+# Each up or reconfigure sets a new fleet-config-id, so the ready of an earlier run never counts.
 wait_ready() {
-  local end=$((SECONDS + wait_secs)) st why b
+  local end=$((SECONDS + wait_secs)) st why n
   while :; do
-    b=$(guest_attr boot)
-    if [ -z "${1-}" ] || { [ -n "$b" ] && [ "$b" != "$1" ]; }; then
+    if [ "$(guest_attr config)" = "$1" ]; then
       st=$(guest_attr ready)
-      [ "$st" != ok ] || return 0
+      if [ "$st" = ok ]; then
+        n=$(guest_attr note)
+        [ -z "$n" ] || echo "fleet-gcp: note from $name: $n" >&2
+        return 0
+      fi
       if [ "$st" = failed ]; then
         why=$(guest_attr error)
         die "the startup script failed: ${why:-no reason given}; see: gcloud compute instances get-serial-port-output $name --zone $zone"
@@ -169,6 +190,39 @@ wait_ready() {
   done
 }
 
+# hostkey prints the VM's ed25519 host key, as the guest agent publishes it.
+hostkey() {
+  local k
+  k=$(DRY=$'ssh-ed25519\tAAAA<HOST_KEY>' gq "${inst[@]}" get-guest-attributes "$name" --zone "$zone" "${proj[@]}" \
+    --query-path=hostkeys/ --format 'value(key,value)' | awk '$1=="ssh-ed25519"{print $NF; exit}')
+  [ -n "$k" ] || die "$name has published no ssh-ed25519 host key (is it running, with enable-guest-attributes=TRUE?)"
+  echo "ssh-ed25519 $k"
+}
+
+# rerun ID: the startup script again on a running VM, for the metadata just set. Over ssh, root is
+# the docker group's: a privileged container enters the host and starts the script as a unit of
+# its own, so it outlives the session and the sshd reload. The host key is pinned.
+rerun() {
+  if [ "$restart" = 1 ]; then
+    g "${inst[@]}" stop "$name" --zone "$zone" "${proj[@]}"
+    g "${inst[@]}" start "$name" --zone "$zone" "${proj[@]}"
+    return 0
+  fi
+  [ -n "$identity" ] || die "$name is running: give --identity FILE (fleetd's ssh private key) to rerun its startup script over ssh, or --restart"
+  [ -r "$identity" ] || die "cannot read $identity"
+  local ip hk kh
+  ip=$(DRY='<EXTERNAL_IP>' gq "${inst[@]}" describe "$name" --zone "$zone" "${proj[@]}" --format 'value(networkInterfaces[0].accessConfigs[0].natIP)')
+  [ -n "$ip" ] || die "$name has no external address"
+  hk=$(hostkey)
+  kh=$(mktemp); printf '%s %s\n' "$ip" "$hk" >"$kh"
+  local run=(ssh -F none -i "$identity" -o IdentitiesOnly=yes -o BatchMode=yes -o "UserKnownHostsFile=$kh"
+    -o StrictHostKeyChecking=yes -o ConnectTimeout=20 "$user@$ip" docker run --rm --privileged --pid=host debian:12
+    nsenter -t 1 -m -u -i -n -p -- systemd-run --collect --on-active=5 --unit "fleet-reconfigure-$1" google_metadata_script_runner startup)
+  if [ "$dry" = 1 ]; then echo "${run[*]}"; rm -f "$kh"; return 0; fi
+  if ! "${run[@]}"; then rm -f "$kh"; die "could not rerun the startup script over ssh as $user@$ip (try --restart)"; fi
+  rm -f "$kh"
+}
+
 case $cmd in
 up)
   [ -n "$uid" ] || uid=$(conf_key uid); [ -n "$gid" ] || gid=$(conf_key gid)
@@ -176,7 +230,12 @@ up)
   [ -n "$uid" ] && [ -n "$gid" ] && [ -n "$code" ] && [ -n "$home" ] ||
     die "need --uid, --gid, --code and --home (or a readable fleet.yaml with them)"
   [[ $uid =~ ^[0-9]+$ && $gid =~ ^[0-9]+$ ]] || die "--uid and --gid are numbers"
-  [[ $code =~ ^/ && $home =~ ^/ ]] || die "--code and --home are absolute paths (as in fleet.yaml)"
+  [[ $code =~ ^/ && $home =~ ^/ && $mirror_dir =~ ^/ ]] || die "--code, --home and --mirror-dir are absolute paths (as in fleet.yaml)"
+  for u in "$user" "$agent_user" "$code_user"; do
+    [[ $u =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || die "'$u' is not a valid user name"
+  done
+  [[ $user != "$agent_user" && $user != "$code_user" && $agent_user != "$code_user" ]] ||
+    die "--ssh-user, --agent-user and --code-user must differ"
   [ -n "$ssh_key" ] || die "--ssh-key is required: the path of fleetd's ssh public key"
   [ -r "$ssh_key" ] || die "cannot read $ssh_key"
   grep -Eq '^(ssh-|ecdsa-|sk-)' "$ssh_key" || die "$ssh_key is not an ssh public key (give the .pub file, never the private key)"
@@ -198,19 +257,21 @@ up)
 
   # `up` on a VM that exists brings its metadata in line and starts it if stopped.
   exists=$(QUIET=1 DRY='' gq "${inst[@]}" describe "$name" --zone "$zone" "${proj[@]}" --format 'value(status)' || true)
-  meta="fleet-role=$role,fleet-uid=$uid,fleet-gid=$gid,fleet-user=$user,fleet-code=$code,fleet-home=$home,fleet-idle-stop=$idle_s,enable-guest-attributes=TRUE,block-project-ssh-keys=TRUE"
+  meta="fleet-role=$role,fleet-uid=$uid,fleet-gid=$gid,fleet-ssh-user=$user,fleet-agent-user=$agent_user,fleet-code-user=$code_user"
+  meta+=",fleet-mirror-dir=$mirror_dir,fleet-code=$code,fleet-home=$home,fleet-idle-stop=$idle_s"
+  meta+=",enable-guest-attributes=TRUE,block-project-ssh-keys=TRUE"
   [ "$role" != build ] || meta+=",fleet-cache-dir=/var/cache/fleet-deps,fleet-job-root=/var/tmp/fleet-jobs"
+  meta+=",fleet-config-id=$config_id"
   files="startup-script=$startup,fleet-ssh-key=$ssh_key"
   if [ -n "$exists" ] && [ "$dry" = 0 ]; then
-    echo "fleet-gcp: $name exists ($exists); updating its metadata, which the startup script reads at each boot"
+    [ "$exists" = TERMINATED ] || [ "$restart" = 1 ] || [ -n "$identity" ] ||
+      die "$name exists and is $exists: give --identity FILE (fleetd's ssh private key) to rerun its startup script over ssh, or --restart"
+    echo "fleet-gcp: $name exists ($exists); updating its metadata and rerunning its startup script"
     g "${inst[@]}" add-metadata "$name" --zone "$zone" "${proj[@]}" --metadata "$meta" --metadata-from-file "$files"
-    prev=''
-    if [ "$exists" = TERMINATED ]; then
-      prev=$(guest_attr boot)
-      g "${inst[@]}" start "$name" --zone "$zone" "${proj[@]}"
-    fi
-    wait_ready "$prev"
-    echo "fleet-gcp: $name is ready. Next: fleet-gcp ssh-config $name"
+    if [ "$exists" = TERMINATED ]; then g "${inst[@]}" start "$name" --zone "$zone" "${proj[@]}"; else rerun "$config_id"; fi
+    wait_ready "$config_id"
+    echo "fleet-gcp: $name is ready. Its host key, for fleet.yaml:"
+    echo "host_key: \"$(hostkey)\""
     exit 0
   fi
   firewall
@@ -230,11 +291,27 @@ up)
   [ "$spot" = 0 ] || create+=(--provisioning-model SPOT --instance-termination-action STOP)
   g "${create[@]}"
   note "waits for the startup script: fleet/ready is ok (failed ends the wait), at most ${wait_secs}s"
-  if [ "$dry" = 0 ]; then wait_ready; else
+  if [ "$dry" = 0 ]; then wait_ready "$config_id"; else
     g "${inst[@]}" get-guest-attributes "$name" --zone "$zone" "${proj[@]}" --query-path fleet/ready --format 'value(value)'
   fi
-  echo "fleet-gcp: $name is ready. Next: fleet-gcp ssh-config $name"
+  echo "fleet-gcp: $name is ready. Its host key, for fleet.yaml:"
+  echo "host_key: \"$(hostkey)\""
+  echo "Next: fleet-gcp ssh-config $name"
   ;;
+reconfigure)
+  managed
+  [ -r "$startup" ] || die "cannot read $startup"
+  st=$(DRY=RUNNING gq "${inst[@]}" describe "$name" --zone "$zone" "${proj[@]}" --format 'value(status)')
+  [ "$st" = TERMINATED ] || [ "$restart" = 1 ] || [ -n "$identity" ] ||
+    die "$name is $st: give --identity FILE (fleetd's ssh private key) to rerun its startup script over ssh, or --restart"
+  note "the newest startup script and a new config id; the other metadata stays as up set it"
+  g "${inst[@]}" add-metadata "$name" --zone "$zone" "${proj[@]}" --metadata "fleet-config-id=$config_id" --metadata-from-file "startup-script=$startup"
+  if [ "$st" = TERMINATED ]; then g "${inst[@]}" start "$name" --zone "$zone" "${proj[@]}"; else rerun "$config_id"; fi
+  if [ "$dry" = 0 ]; then wait_ready "$config_id"; fi
+  echo "fleet-gcp: $name is reconfigured. Its host key, for fleet.yaml:"
+  echo "host_key: \"$(hostkey)\""
+  ;;
+hostkey) managed; echo "host_key: \"$(hostkey)\"" ;;
 down)
   managed
   if [ "$yes" = 1 ]; then q=(--quiet); else q=(); fi
@@ -268,22 +345,23 @@ ssh-config)
   [ "$dry" = 0 ] || r=${want_role:-$r}
   [ -n "$r" ] && [ -n "$ip" ] || die "$name has no role label or no external address (is it running?)"
   idf=${identity:-'~/.ssh/fleetd_ed25519'}
-  cat <<OUT
+  hk=$(hostkey)
+  if [ "$r" = build ]; then
+    cat <<OUT
 # ~/.ssh/config of the user fleetd runs as
 Host $name
     HostName $ip
     User $user
     IdentityFile $idf
     IdentitiesOnly yes
-    StrictHostKeyChecking accept-new
+    StrictHostKeyChecking yes
     ServerAliveInterval 30
     ServerAliveCountMax 4
+# ~/.ssh/known_hosts of the same user
+$ip $hk
 
 # once: docker context create $name --docker host=ssh://$user@$name
 # fleet.yaml
-OUT
-  if [ "$r" = build ]; then
-    cat <<OUT
 build_hosts:
   $name:
     exec: [docker, --context, $name]
@@ -294,11 +372,18 @@ build_hosts:
 OUT
   else
     cat <<OUT
+# fleet.yaml (fleetd's own ssh link: no ~/.ssh/config or docker context needed)
 hosts:
   $name:
-    exec: [docker, --context, $name]
-    fleetd_url: http://<address agents on $name reach fleetd at>:7879
-    otlp_url: http://<same address>:4318
+    link: ssh
+    code: mirror
+    ssh:
+      target: $user@$ip
+      identity: $idf
+      mirror_dir: $mirror_dir
+      code_user: $code_user
+      agent_user: $agent_user
+      host_key: "$hk"
 agents:
   agent-NN:
     host: $name
