@@ -49,7 +49,7 @@ func defaultConfig() string {
 }
 
 func main() {
-	safegit.ServeHelper() // cleanup's script runs its git through fleetd's gate
+	safegit.ServeHelper() // cleanup's script runs its git through fleetd's gate, which fleetd serves it
 	cfgPath := flag.String("config", defaultConfig(), "fleet.yaml")
 	once := flag.Bool("once", false, "run one tick and exit")
 	check := flag.Bool("check", false, "check the config and its tokens, then exit")
@@ -152,6 +152,7 @@ func run(cfgPath string, once bool) error {
 		return err
 	}
 	f.Log = log.Printf
+	f.LogGitModes()
 	f.SetSecretsPolicy(cfg.Secrets)
 	f.SetTaskProject(db.TaskProject)                  // project grants: the task's project, as the projects core files it
 	f.Version, f.Started = server.Version, time.Now() // the watch snapshot's fleetd
