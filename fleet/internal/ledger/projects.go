@@ -450,3 +450,13 @@ func (db *DB) TaskSkills(task string) ([]string, error) {
 	}
 	return strings.Split(s, ","), err
 }
+
+// SessionArchive is the archive a session ended in, "" if it has none.
+func (db *DB) SessionArchive(sid string) (string, error) {
+	var id string
+	err := db.sql.QueryRow(`SELECT COALESCE(archive_id,'') FROM sessions WHERE id=?`, sid).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
