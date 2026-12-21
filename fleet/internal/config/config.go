@@ -106,6 +106,7 @@ type Config struct {
 	Merge      Merge                `yaml:"merge"`
 	Snapshots  Snapshots            `yaml:"snapshots"`
 	Views      Views                `yaml:"views"`
+	Sync       Sync                 `yaml:"sync"` // links.go
 }
 
 // Desk is the desk: the operator's tmux sessions on fleetd's own machine,
@@ -283,6 +284,8 @@ type Host struct {
 	OTLPURL string `yaml:"otlp_url"`
 	// KarmaxURL is how this host's containers reach the KARMAX API.
 	KarmaxURL string `yaml:"karmax_url"`
+
+	HostLink `yaml:",inline"` // links.go
 }
 
 // Orchestrator is KARMAX's own harness session, run inside karmax-brain —
@@ -672,6 +675,7 @@ func (c *Config) defaults() {
 		th.Reserved7d = 90
 	}
 	c.projectDefaults()
+	c.linkDefaults()
 }
 
 func (c *Config) validate() error {
@@ -836,6 +840,9 @@ func (c *Config) validate() error {
 	th := c.Thresholds
 	if th.Low5h < 0 || th.Low5h > 100 || th.Reserved7d < 0 || th.Reserved7d > 100 {
 		return fmt.Errorf("thresholds: low_5h and reserved_7d are percentages")
+	}
+	if err := c.linkValidate(); err != nil {
+		return err
 	}
 	return c.projectValidate()
 }

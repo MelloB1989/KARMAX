@@ -291,6 +291,7 @@ func run(cfgPath string, once bool) error {
 		// then it follows their Claude Code sessions.
 		go dk.Run(ctx)
 	}
+	f.StartLinks(ctx) // hosts with link: ssh, before the first tick uses their docker
 	tick(ctx)
 	t := time.NewTicker(cfg.Thresholds.Tick)
 	defer t.Stop()

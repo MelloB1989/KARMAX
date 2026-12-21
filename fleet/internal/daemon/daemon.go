@@ -6,6 +6,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -152,6 +153,8 @@ type Fleet struct {
 	sched  schedState
 	snaps  snapState
 	merges mergeState
+
+	links linkState // links.go: hosts over fleetd's own ssh, and their code mirrors
 }
 
 // New loads the fleet's remembered state.
@@ -318,6 +321,7 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 	}
 	f.scheduleCleanup(ctx, now)
 	f.tickProjects(ctx, now) // big.go
+	f.tickLinks(ctx, now)    // links.go
 }
 
 func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
@@ -951,6 +955,7 @@ func (f *Fleet) Done(name, task, outcome, branch, pr string, now time.Time) erro
 	if err := f.known(name); err != nil {
 		return err
 	}
+	f.syncBack(context.Background(), name, cmp.Or(task, f.State(name).Task)) // links.go
 	f.locks[name].Lock()
 	defer f.locks[name].Unlock()
 	st := f.State(name)
@@ -1176,6 +1181,7 @@ func (f *Fleet) deliverMsg(ctx context.Context, from, to, text, task, kind strin
 	if task == noTask {
 		task = ""
 	}
+	f.syncBack(ctx, from, task) // links.go: the agent's commits reach canonical first
 	// A person's or a session's inbox: stored, read with Inbox and Wait.
 	if f.inbox(to) {
 		if f.inbox(from) && ledger.IsPerson(from) && ledger.IsPerson(to) {
