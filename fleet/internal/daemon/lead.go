@@ -58,8 +58,11 @@ func (f *Fleet) startLead(ctx context.Context, p ledger.Project) (string, error)
 	// FLEET_OPERATOR_TOKEN set empty are no fallback: never a token the desk's or a profile's environment holds,
 	// nor the operator's token file.
 	env := []string{"FLEET_TOKEN=", "FLEET_OPERATOR_TOKEN=", "FLEET_TOKEN_FILE=" + file, "FLEETD_URL=http://" + f.cfg.Listen}
+	if f.cfg.Leads.User == "" {
+		f.Log("WARNING: lead %s: %s", leadName(p.ID), LeadUserWarning)
+	}
 	s, err := d.Create(ctx, fleetapi.DeskCreate{Name: leadName(p.ID), Dir: filepath.Join(f.cfg.Code, p.Repo), Command: cmd,
-		Label: "lead " + p.ID, Env: env})
+		Label: "lead " + p.ID, Env: env, User: f.cfg.Leads.User})
 	if err != nil {
 		return "", fmt.Errorf("starting the lead: %w", err)
 	}
@@ -108,7 +111,13 @@ func (f *Fleet) tellLead(ctx context.Context, p ledger.Project, text string, now
 	}
 }
 
-func (f *Fleet) leadsDir() string { return filepath.Join(f.cfg.StateDir, "leads") }
+// leadsDir holds the leads' token files: fleetd's state dir, or leads.token_dir when leads run as a user of their own.
+func (f *Fleet) leadsDir() string {
+	if f.cfg.Leads.User != "" {
+		return f.cfg.Leads.TokenDir
+	}
+	return filepath.Join(f.cfg.StateDir, "leads")
+}
 
 // leadToken is the file with a project lead's token, made once: scope lead, which may queue merges, run tasks and
 // read, and never decides an approval.
@@ -128,7 +137,14 @@ func (f *Fleet) leadToken(project string) (string, error) {
 		return "", err
 	}
 	tmp := file + ".new"
-	if err := os.WriteFile(tmp, []byte(hex.EncodeToString(raw)+"\n"), 0o600); err != nil {
+	mode := os.FileMode(0o600)
+	if f.cfg.Leads.User != "" {
+		mode = 0o640 // the lead's user reads it through token_dir's group
+	}
+	if err := os.WriteFile(tmp, []byte(hex.EncodeToString(raw)+"\n"), mode); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(tmp, mode); err != nil {
 		return "", err
 	}
 	if err := os.Rename(tmp, file); err != nil {

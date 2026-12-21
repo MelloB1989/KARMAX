@@ -184,6 +184,8 @@ type DeskCreate struct {
 	Branch    string `json:"branch,omitempty"`
 	// Env is the session's own environment (K=V), set by fleetd for a project's lead; never a secret's value.
 	Env []string `json:"env,omitempty"`
+	// User runs the command as this OS user (sudo -n -u); fleetd sets it for a lead, never a request.
+	User string `json:"-"`
 }
 
 // DeskWorktreeWait is how long fleetd waits on worktrunk for a Branch's

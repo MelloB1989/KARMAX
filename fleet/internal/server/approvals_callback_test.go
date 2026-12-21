@@ -154,6 +154,18 @@ func TestOnlyTheOperatorsIdentityReachesADecision(t *testing.T) {
 	}
 }
 
+// An approval's code goes through to fleetd, which checks it.
+func TestTheApprovalCodeReachesFleetd(t *testing.T) {
+	f := &fake{}
+	h := Handler(f, Tokens{Full: "full", Relay: "relay", Operator: "op-token"}, nil)
+	if rec := do(t, h, "POST", "/v1/approvals/1/approve", "op-token", `{"code":" 123456 "}`); rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if got := strings.Join(f.calls, ";"); got != `decide 1 by="operator" operator=true;code 123456` {
+		t.Fatalf("calls: %s", got)
+	}
+}
+
 // A lead's token reads, runs tasks and queues merges as its lead; it never decides, nor reaches secrets or the gateway.
 func TestALeadTokenIsScopedToItsLead(t *testing.T) {
 	f := &fake{}

@@ -36,6 +36,9 @@ type mergeState struct {
 	clones map[string]*sync.Mutex
 	// fileRemotes lets a test's push remote be a local path.
 	fileRemotes bool
+	// codes are the approval codes sent to the operator's chat (leaduser.go), and the wrong ones tried per approval.
+	codes     map[int64]approvalCode
+	codeFails map[int64]int
 	// syncBack, when set, brings a task's branch from its agent's host into fleetd's canonical repo first.
 	syncBack func(ctx context.Context, t *ledger.Task) error
 }

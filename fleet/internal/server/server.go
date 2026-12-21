@@ -115,8 +115,9 @@ type Ops interface {
 	KarmaxCall(ctx context.Context, who daemon.Requester, tool string, args map[string]any, reason string, timeout time.Duration, now time.Time) (daemon.CallReply, error)
 	AwaitApproval(ctx context.Context, who daemon.Requester, id int64) (daemon.CallReply, error)
 	Approvals(state string, limit int) ([]ledger.Approval, error)
-	// Decide decides a request as by; operator says by was verified as the operator, by "" is the full token's.
-	Decide(id int64, by string, operator, approve bool, reason string, now time.Time) (ledger.Approval, error)
+	// DecideCode decides a request as by; operator says by was verified as the operator, by "" is the full token's. A
+	// gate's approval may also need code, sent to the operator's chat.
+	DecideCode(id int64, by string, operator, approve bool, reason, code string, now time.Time) (ledger.Approval, error)
 
 	watchOps  // watch.go
 	TermOps   // term.go: terminals and screen previews
@@ -425,6 +426,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			return out, nil
 		}
 		out := map[string]any{"agents": rows}
+		if w, ok := ops.(interface{ Warnings() []string }); ok && len(w.Warnings()) > 0 {
+			out["warnings"] = w.Warnings() // a lead that can act as the operator: the TUI's banner
+		}
 		if orch != nil {
 			if q := orch(); q != nil {
 				out["orchestrator"] = q

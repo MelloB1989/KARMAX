@@ -158,6 +158,9 @@ func run(cfgPath string, once bool) error {
 		return err
 	}
 	f.Log = log.Printf
+	if err := f.CheckLeadUser(context.Background()); err != nil {
+		return err
+	}
 	f.LogGitModes()
 	f.SetSecretsPolicy(cfg.Secrets)
 	f.SetTaskProject(db.TaskProject)                  // project grants: the task's project, as the projects core files it

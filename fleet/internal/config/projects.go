@@ -223,6 +223,16 @@ func (m Merge) RiskyPatterns() []string {
 // Reviews reports whether merges wait for an agent review.
 func (m Merge) Reviews() bool { return m.Review == nil || *m.Review }
 
+// Leads is how project leads run on fleetd's machine.
+type Leads struct {
+	// User runs each lead as this OS user (sudo -n -u), one who can read neither fleetd's state dir nor the operator's
+	// token. Unset, a lead runs as fleetd's own user and can act as the operator: fleetd warns, and a gate approved
+	// from the terminal also needs a code sent to the operator's chat.
+	User string `yaml:"user"`
+	// TokenDir holds the leads' token files when User is set: a directory fleetd writes and User reads.
+	TokenDir string `yaml:"token_dir"`
+}
+
 // Snapshots take each working task's uncommitted changes as a git ref, for the diff view.
 type Snapshots struct {
 	Enabled *bool `yaml:"enabled"`
@@ -477,6 +487,12 @@ func (c *Config) projectValidate() error {
 		if err := CheckRiskyPattern(pat); err != nil {
 			return fmt.Errorf("merge: %w", err)
 		}
+	}
+	if u := c.Leads.User; u != "" && (!hostAlias.MatchString(u) || strings.HasPrefix(u, "-")) {
+		return fmt.Errorf("leads: user %q: want a user name", u)
+	}
+	if c.Leads.User != "" && !filepath.IsAbs(c.Leads.TokenDir) {
+		return fmt.Errorf("leads: user %s needs token_dir, an absolute directory fleetd writes and %s reads", c.Leads.User, c.Leads.User)
 	}
 	if filepath.IsAbs(c.Projects.PlanPath) || strings.HasPrefix(filepath.Clean(c.Projects.PlanPath), "..") {
 		return fmt.Errorf("projects: plan_path %q: want a path inside the repo", c.Projects.PlanPath)
