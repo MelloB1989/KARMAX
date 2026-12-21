@@ -1,0 +1,115 @@
+// Package safegit is the one way fleetd runs git on its host, in repos whose
+// .git an agent can write: a scrubbed environment, -c overrides that turn off
+// every config-driven program, and a gate that refuses a repo whose own config
+// names one.
+package safegit
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"strings"
+	"sync/atomic"
+)
+
+// Options are fleetd's own choices; the zero value is safe.
+type Options struct {
+	Protocols  string                    // GIT_ALLOW_PROTOCOL; "ssh:https" when empty
+	SSHCommand string                    // fleetd's own ssh command for git, if any
+	Alert      func(repo, reason string) // a refused or suspicious repo, once per repo per hour
+}
+
+var opts atomic.Pointer[Options]
+
+// Configure sets the Options every later call uses.
+func Configure(o Options) { opts.Store(&o) }
+
+func current() Options {
+	if o := opts.Load(); o != nil {
+		return *o
+	}
+	return Options{}
+}
+
+// overrides go on every call, before the subcommand.
+var overrides = []string{
+	"core.hooksPath=/dev/null", "core.fsmonitor=false", "core.pager=cat", "core.editor=true",
+	"core.askPass=", "core.gitProxy=", "log.showSignature=false", "gpg.program=false",
+	"commit.gpgSign=false", "tag.gpgSign=false", "credential.helper=", "protocol.file.allow=never",
+	"protocol.ext.allow=never", "uploadpack.packObjectsHook=", "diff.external=", "submodule.recurse=false",
+	"fetch.recurseSubmodules=false", "maintenance.auto=false", "gc.auto=0",
+}
+
+// Env is the environment for git: fleetd's own, without any GIT_* of it, and
+// the variables that keep git from reading global config or starting a program.
+func Env(extra ...string) []string {
+	env := []string{}
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GIT_") && !strings.HasPrefix(kv, "SSH_ASKPASS=") {
+			env = append(env, kv)
+		}
+	}
+	return append(append(env, vars()...), extra...)
+}
+
+func vars() []string {
+	o := current()
+	proto := o.Protocols
+	if proto == "" {
+		proto = "ssh:https"
+	}
+	v := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
+		"GIT_ASKPASS=true", "SSH_ASKPASS=", "GIT_PAGER=cat", "GIT_EDITOR=true", "GIT_SEQUENCE_EDITOR=true",
+		"GIT_EXTERNAL_DIFF=", "GIT_PROTOCOL_FROM_USER=0", "GIT_ALLOW_PROTOCOL=" + proto, "GIT_NO_REPLACE_OBJECTS=1"}
+	if o.SSHCommand != "" {
+		v = append(v, "GIT_SSH_COMMAND="+o.SSHCommand)
+	}
+	return v
+}
+
+// Args is git's argv after "git": the overrides, then args, with
+// --no-ext-diff --no-textconv after a diff, log or show.
+func Args(args ...string) []string {
+	ssh := current().SSHCommand
+	if ssh == "" {
+		ssh = "ssh" // not the repo's
+	}
+	full := []string{"--no-pager"}
+	for _, kv := range overrides {
+		full = append(full, "-c", kv)
+	}
+	full = append(full, "-c", "core.sshCommand="+ssh)
+	if len(args) == 0 {
+		return full
+	}
+	full = append(full, args[0])
+	switch args[0] {
+	case "diff", "log", "show":
+		full = append(full, "--no-ext-diff", "--no-textconv")
+	}
+	return append(full, args[1:]...)
+}
+
+// Command is git args in dir, once dir's repo has passed the gate. The caller
+// sets Stdout and Stderr; Env holds Env(extra...).
+func Command(ctx context.Context, dir string, extra []string, args ...string) (*exec.Cmd, error) {
+	if err := Check(dir); err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, Args(args...)...)...)
+	cmd.Env = Env(extra...)
+	return cmd, nil
+}
+
+// Argv is the whole command line for a runner that takes an argv and no env:
+// env(1) unsets fleetd's GIT_* and sets Env's. The caller gates dir with Check.
+func Argv(dir string, args ...string) []string {
+	argv := []string{"env"}
+	for _, kv := range os.Environ() {
+		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "GIT_") {
+			argv = append(argv, "-u", k)
+		}
+	}
+	argv = append(append(argv, vars()...), "git", "-C", dir)
+	return append(argv, Args(args...)...)
+}
