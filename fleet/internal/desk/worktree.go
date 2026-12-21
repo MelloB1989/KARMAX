@@ -15,22 +15,25 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
-// WorktreeWait bounds making a worktree: worktrunk runs the repository's
-// pre-start hooks (a dependency install, say) before it answers.
+// WorktreeWait bounds making a worktree.
 var WorktreeWait = fleetapi.DeskWorktreeWait
 
 // worktree is the worktree of dir's repository on branch, which a session on
 // that branch starts in: worktrunk's (wt), made if there is none, and the
 // branch with it when no remote has it either (from the default branch). wt
 // runs in the login shell, like the sessions, so the operator's PATH and
-// config are its: where worktrees go, and their hooks.
+// config are its (where worktrees go); it runs no hooks, and its git runs
+// with safegit's environment.
 func (m *Manager) worktree(ctx context.Context, dir, branch string) (string, error) {
 	if err := checkBranch(ctx, dir, branch); err != nil {
 		return "", err
 	}
+	if err := safegit.Check(dir); err != nil {
+		return "", invalidf("%v", err)
+	}
 	ctx, cancel := context.WithTimeout(ctx, WorktreeWait)
 	defer cancel()
-	args := []string{"-C", dir, "switch", branch, "--no-cd", "--format=json"}
+	args := []string{"-C", dir, "switch", branch, "--no-cd", "--no-hooks", "--format=json"}
 	if !hasBranch(ctx, dir, branch) {
 		args = append(args, "--create")
 	}
@@ -40,7 +43,7 @@ func (m *Manager) worktree(ctx context.Context, dir, branch string) (string, err
 	}
 	cmd := exec.CommandContext(ctx, m.Shell, append([]string{"-lc", `command -v "$0" >/dev/null 2>&1 || exit 127; exec "$0" "$@"`, wt}, args...)...)
 	cmd.Dir = dir
-	cmd.Env = append(m.env(), "NO_COLOR=1", "CLICOLOR=0")
+	cmd.Env = safegit.ChildEnv(m.env(), "NO_COLOR=1", "CLICOLOR=0")
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {

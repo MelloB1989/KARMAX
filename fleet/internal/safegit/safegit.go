@@ -6,8 +6,10 @@ package safegit
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync/atomic"
 )
@@ -53,6 +55,32 @@ func Env(extra ...string) []string {
 	return append(append(env, vars()...), extra...)
 }
 
+// ChildEnv is base for a program that runs git itself (worktrunk): no GIT_*
+// of base's, Env's variables, and the overrides as GIT_CONFIG_COUNT/KEY/VALUE.
+func ChildEnv(base []string, extra ...string) []string {
+	env := []string{}
+	for _, kv := range base {
+		if !strings.HasPrefix(kv, "GIT_") && !strings.HasPrefix(kv, "SSH_ASKPASS=") {
+			env = append(env, kv)
+		}
+	}
+	env = append(env, vars()...)
+	kvs := append(slices.Clone(overrides), "core.sshCommand="+sshCommand())
+	env = append(env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(kvs)))
+	for i, kv := range kvs {
+		k, v, _ := strings.Cut(kv, "=")
+		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, k), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, v))
+	}
+	return append(env, extra...)
+}
+
+func sshCommand() string {
+	if ssh := current().SSHCommand; ssh != "" {
+		return ssh
+	}
+	return "ssh" // not the repo's
+}
+
 func vars() []string {
 	o := current()
 	proto := o.Protocols
@@ -72,15 +100,11 @@ func vars() []string {
 // with -c pairs of the caller's), with --no-ext-diff --no-textconv after a
 // diff, log or show.
 func Args(args ...string) []string {
-	ssh := current().SSHCommand
-	if ssh == "" {
-		ssh = "ssh" // not the repo's
-	}
 	full := []string{"--no-pager"}
 	for _, kv := range overrides {
 		full = append(full, "-c", kv)
 	}
-	full = append(full, "-c", "core.sshCommand="+ssh)
+	full = append(full, "-c", "core.sshCommand="+sshCommand())
 	i := 0
 	for i+1 < len(args) && args[i] == "-c" {
 		i += 2 // the caller's own -c, before the subcommand

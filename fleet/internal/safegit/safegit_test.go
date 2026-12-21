@@ -257,3 +257,16 @@ func TestArgsPutsNoExtDiffAfterTheSubcommand(t *testing.T) {
 		t.Errorf("Args = %v", got)
 	}
 }
+
+func TestChildEnvCarriesTheOverrides(t *testing.T) {
+	dir, script, marker := setup(t)
+	setConfig(t, dir, "core.fsmonitor", script)
+	cmd := exec.Command("git", "-C", dir, "status", "--porcelain")
+	cmd.Env = ChildEnv(append(os.Environ(), "GIT_CONFIG_PARAMETERS='core.fsmonitor=true'"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("status: %v %s", err, out)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("fsmonitor ran under ChildEnv")
+	}
+}
