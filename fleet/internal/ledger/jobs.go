@@ -112,7 +112,13 @@ type JobUpdate struct {
 	ExitCode                               *int
 	CacheHit                               *bool
 	Started, Ended                         *time.Time
+	// If, when set, applies u only while the job is in one of these states;
+	// otherwise UpdateJob changes nothing and returns ErrJobMoved.
+	If []string
 }
+
+// ErrJobMoved is an UpdateJob whose If no longer holds: someone else moved the job first.
+var ErrJobMoved = errors.New("the job moved on meanwhile")
 
 // UpdateJob applies u to a job.
 func (db *DB) UpdateJob(id string, u JobUpdate) error {
@@ -142,12 +148,23 @@ func (db *DB) UpdateJob(id string, u JobUpdate) error {
 	if len(sets) == 0 {
 		return nil
 	}
-	res, err := db.sql.Exec(`UPDATE jobs SET `+strings.Join(sets, ", ")+` WHERE id=?`, append(args, id)...)
+	where := ` WHERE id=?`
+	args = append(args, id)
+	if len(u.If) > 0 {
+		where += ` AND state IN (` + placeholders(len(u.If)) + `)`
+		for _, st := range u.If {
+			args = append(args, st)
+		}
+	}
+	res, err := db.sql.Exec(`UPDATE jobs SET `+strings.Join(sets, ", ")+where, args...)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNoJob
+		if _, err := db.GetJob(id); err != nil {
+			return err
+		}
+		return ErrJobMoved
 	}
 	return nil
 }
@@ -197,10 +214,11 @@ func (db *DB) GetJob(id string) (*Job, error) {
 type JobQuery struct {
 	Task, Project, Agent, Host string
 	States                     []string
-	Limit                      int // <= 0 is 200
+	Limit                      int  // <= 0 is 200
+	Newest                     bool // newest queued first, and the limit keeps the newest
 }
 
-// Jobs lists jobs, oldest queued first.
+// Jobs lists jobs, oldest queued first (newest first with Newest).
 func (db *DB) Jobs(q JobQuery) ([]Job, error) {
 	if q.Limit <= 0 {
 		q.Limit = 200
@@ -213,7 +231,11 @@ func (db *DB) Jobs(q JobQuery) ([]Job, error) {
 			args = append(args, s)
 		}
 	}
-	rows, err := db.sql.Query(`SELECT `+jobCols+jobFrom+` WHERE `+where+` ORDER BY queued, id LIMIT ?`, append(args, q.Limit)...)
+	order := ` ORDER BY queued, id`
+	if q.Newest {
+		order = ` ORDER BY queued DESC, id DESC`
+	}
+	rows, err := db.sql.Query(`SELECT `+jobCols+jobFrom+` WHERE `+where+order+` LIMIT ?`, append(args, q.Limit)...)
 	if err != nil {
 		return nil, err
 	}
