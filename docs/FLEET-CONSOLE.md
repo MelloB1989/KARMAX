@@ -310,6 +310,8 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/merges` | full | `fleetctl merge` | queue a task's branch, or merge it once every gate passed |
 | `GET /v1/views` | full | `fleetctl tui` (project view) | a project's custom views |
 | `GET /v1/views/{project}/{name}/data` | full | `fleetctl tui` (project view) | a view's sources as fleetd last ran or read them; commands run on fleetd's machine |
+| `GET /v1/views/file` | full,console,guest | `fleetctl tui` (project view) | a view's `file:` source (`project=`, `path=`), read from the project's repo or, with an `@artifacts/` prefix, its artifacts dir; no `..`, no symlinks out, regular files only, 1 MiB at most. A guest only for a project its lent agents work on |
+| `POST /v1/views/run` | full,console,guest | `fleetctl tui` (project view) | a view's command, run on fleetd's machine in the project's repo dir only once the operator approved its hash (argv plus the repo files it runs); a new or changed one files a `view` approval and waits. Scrubbed env, 10s timeout (60s max), 256 KiB of output. A guest reads approved output for a lent project and never asks |
 <!-- routes:end -->
 
 `guest` is a device on the tailnet tagged guest (`fleetctl access lend`; no token: Tailscale says which device calls). A guest uses only the sandbox agents lent to its device, runs tasks as its login, at most `tailnet.guest_open` open at once, and the task routes answer it only for its own tasks (403 otherwise); `wait` needs `task`, and `done` closes by task alone. A device tagged admin has `full`; an untagged device is refused, and its request is listed in `fleetctl access` as a knock.

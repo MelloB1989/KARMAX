@@ -135,10 +135,10 @@ A separate mode, because all ten digit keys are taken. `fleetctl tui --project [
 - **Panel types:** table, board, list, chart, markdown, text and log.
 - **Sources:**
   - fleetd's data: `tasks`, `jobs`, `threads`, `merges`;
-  - `file:<path>`, a JSON file the lead writes;
-  - `command:<shell>`, run by fleetd on its own machine with `views.command_timeout`, refreshed every `every` (at least `views.min_every`) and cached.
+  - `file:<path>`, a file the lead writes, read by fleetd (`GET /v1/views/file`): inside the project's repo, or its artifacts with `@artifacts/`. It refuses `..` and symlinks out, and caps a file at 1 MiB.
+  - `command:<argv>`, run by fleetd on its own machine, in the project's repo dir (`POST /v1/views/run`). It runs only once the operator approved its hash (project, view, argv, and the sha256 of the repo files it runs: argv elements that are files, and the Makefile, justfile or package.json of make, just, npm, pnpm or yarn): a new or changed command files an approval of kind `view`, which only the operator decides. Until then the tab shows "waiting for approval" and the command. It runs with a scrubbed environment (no `FLEET_*`, tokens or secrets; safegit's git variables) and never as root. Its timeout is `views.command_timeout` (10s, at most 60s) and its output is capped at 256 KiB. Results are cached for `views.min_every`.
 - **Formats:** json, table, text and markdown.
-- **Scope:** command output reaches full-scope viewers only, never guests. The views engine (`internal/tui/views/`) is its own track.
+- **Scope:** the operator and the console run commands. A guest reads only already-approved commands' output and files, for a project its lent agents work on, and never files an approval. The views engine (`internal/tui/views/`) is its own track.
 
 ## Skills per task
 

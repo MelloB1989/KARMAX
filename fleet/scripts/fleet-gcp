@@ -78,7 +78,7 @@ gq() {
 note() { [ "$dry" = 1 ] && echo "# $*" || true; }
 
 cmd=${1:-}; [ $# -gt 0 ] && shift || true
-role='' name=''
+role='' name='' vm_role=''
 case $cmd in
   up) role=${1:-}; [ $# -gt 0 ] && shift || true; name=${1:-}; [ $# -gt 0 ] && shift || true
       case $role in runner | build) ;; *) use ;; esac ;;
@@ -129,8 +129,9 @@ role_of() {
 }
 managed() { # NAME must be a fleet-gcp VM
   local r
-  r=$(DRY=runner role_of)
+  r=$(DRY=${want_role:-runner} role_of)
   [ -n "$r" ] || die "no fleet VM $name in $zone (fleet-gcp ls)"
+  vm_role=$r
 }
 
 seconds() { # 30m, 2h, 90s, 1800 -> seconds
@@ -188,6 +189,17 @@ wait_ready() {
     [ $SECONDS -lt $end ] || die "not ready after ${wait_secs}s: gcloud compute instances get-serial-port-output $name --zone $zone"
     sleep "${FLEET_GCP_POLL:-10}"
   done
+}
+
+# meta_of KEY: the VM's metadata value, empty when it has none.
+meta_of() {
+  QUIET=1 DRY='' gq "${inst[@]}" describe "$name" --zone "$zone" "${proj[@]}" --format "value(metadata.items.extract($1).flatten())" || true
+}
+
+# hostkey_out ROLE: the fleet.yaml line, and for a build host where it goes.
+hostkey_out() {
+  echo "host_key: \"$(hostkey)\""
+  [ "$1" != build ] || echo "# under build_hosts.$name in fleet.yaml (trust_first_use: true there instead accepts the key on first contact)"
 }
 
 # hostkey prints the VM's ed25519 host key, as the guest agent publishes it.
@@ -271,7 +283,7 @@ up)
     if [ "$exists" = TERMINATED ]; then g "${inst[@]}" start "$name" --zone "$zone" "${proj[@]}"; else rerun "$config_id"; fi
     wait_ready "$config_id"
     echo "fleet-gcp: $name is ready. Its host key, for fleet.yaml:"
-    echo "host_key: \"$(hostkey)\""
+    hostkey_out "$role"
     exit 0
   fi
   firewall
@@ -295,7 +307,7 @@ up)
     g "${inst[@]}" get-guest-attributes "$name" --zone "$zone" "${proj[@]}" --query-path fleet/ready --format 'value(value)'
   fi
   echo "fleet-gcp: $name is ready. Its host key, for fleet.yaml:"
-  echo "host_key: \"$(hostkey)\""
+  hostkey_out "$role"
   echo "Next: fleet-gcp ssh-config $name"
   ;;
 reconfigure)
@@ -304,14 +316,25 @@ reconfigure)
   st=$(DRY=RUNNING gq "${inst[@]}" describe "$name" --zone "$zone" "${proj[@]}" --format 'value(status)')
   [ "$st" = TERMINATED ] || [ "$restart" = 1 ] || [ -n "$identity" ] ||
     die "$name is $st: give --identity FILE (fleetd's ssh private key) to rerun its startup script over ssh, or --restart"
-  note "the newest startup script and a new config id; the other metadata stays as up set it"
-  g "${inst[@]}" add-metadata "$name" --zone "$zone" "${proj[@]}" --metadata "fleet-config-id=$config_id" --metadata-from-file "startup-script=$startup"
+  # A VM made before the three users has fleet-user and none of the new keys: they are added, the
+  # old ssh user kept. Keys the VM has are left as up set them.
+  old_user=$(meta_of fleet-user)
+  have_user=$(meta_of fleet-ssh-user)
+  [ -n "$have_user" ] || [ -z "$old_user" ] || user=$old_user
+  [ -z "$have_user" ] || user=$have_user
+  meta="fleet-config-id=$config_id"
+  [ -n "$have_user" ] || meta+=",fleet-ssh-user=$user"
+  [ -n "$(meta_of fleet-agent-user)" ] || meta+=",fleet-agent-user=$agent_user"
+  [ -n "$(meta_of fleet-code-user)" ] || meta+=",fleet-code-user=$code_user"
+  [ -n "$(meta_of fleet-mirror-dir)" ] || meta+=",fleet-mirror-dir=$mirror_dir"
+  note "the newest startup script and a new config id, and the user and mirror keys the VM lacks"
+  g "${inst[@]}" add-metadata "$name" --zone "$zone" "${proj[@]}" --metadata "$meta" --metadata-from-file "startup-script=$startup"
   if [ "$st" = TERMINATED ]; then g "${inst[@]}" start "$name" --zone "$zone" "${proj[@]}"; else rerun "$config_id"; fi
   if [ "$dry" = 0 ]; then wait_ready "$config_id"; fi
   echo "fleet-gcp: $name is reconfigured. Its host key, for fleet.yaml:"
-  echo "host_key: \"$(hostkey)\""
+  hostkey_out "$vm_role"
   ;;
-hostkey) managed; echo "host_key: \"$(hostkey)\"" ;;
+hostkey) managed; hostkey_out "$vm_role" ;;
 down)
   managed
   if [ "$yes" = 1 ]; then q=(--quiet); else q=(); fi
@@ -366,6 +389,7 @@ build_hosts:
   $name:
     exec: [docker, --context, $name]
     ssh: $user@$name
+    host_key: "$hk"
     capacity: { cpu: <vCPUs to give jobs>, mem_gb: <GB to give jobs>, disk_gb: <free GB>, max_jobs: 0 }
     job_root: /var/tmp/fleet-jobs
     cache_dir: /var/cache/fleet-deps

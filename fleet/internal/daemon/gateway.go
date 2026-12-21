@@ -332,6 +332,9 @@ func (f *Fleet) Decide(id int64, by string, approve bool, reason string, now tim
 	if by == a.Agent {
 		return a, fmt.Errorf("%w: %s asked for approval %d and cannot decide on it", ErrRefused, by, id)
 	}
+	if a.Kind == ledger.ApprovalView && (by == f.cfg.Orchestrator.Name || f.known(by) == nil || strings.HasPrefix(by, leadName(""))) {
+		return a, fmt.Errorf("%w: approval %d runs a command on fleetd's host: only the operator decides it", ErrRefused, id)
+	}
 	to := ledger.Denied
 	if approve {
 		to, reason = ledger.Approved, ""
