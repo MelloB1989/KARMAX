@@ -46,6 +46,15 @@ func TestATaskWorktreeIsRecordedOnceThenPendingThenRemoved(t *testing.T) {
 	if err != nil || len(p) != 2 || p[0].Path != "/work/wt/r.agent-03-b" {
 		t.Fatalf("after removal: %+v %v", p, err)
 	}
+	if err := db.WorktreeLeave("t2", "/work/wt/r.agent-03-c", "in use"); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := db.PendingWorktrees(""); len(p) != 1 {
+		t.Fatalf("after one is left: %+v", p)
+	}
+	if w, err := db.WorktreeAt("/work/wt/r.agent-03-c"); err != nil || w == nil || w.State != WorktreeLeft {
+		t.Fatalf("at: %+v %v", w, err)
+	}
 	ws, _ = db.TaskWorktrees("t1")
 	if ws[0].RescuedRef != "refs/fleet/rescue/t1/1" || ws[0].State != "" || ws[0].Removed.IsZero() {
 		t.Fatalf("removed row: %+v", ws[0])

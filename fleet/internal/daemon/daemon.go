@@ -763,7 +763,7 @@ func (f *Fleet) execute(ctx context.Context, name string, b Box, old, next recon
 }
 
 // rotate ends the agent's session — archived and verified first — and starts
-// a fresh one. Worktrees with nothing to lose are removed; the rest are kept.
+// a fresh one. Its tasks' worktrees then go (taskEnded).
 func (f *Fleet) rotate(ctx context.Context, name string, b Box, st reconcile.State, a reconcile.Action, now time.Time) error {
 	m, err := f.archiveSession(ctx, name, b, st, a.Session, a.Task, a.Reason, now)
 	if err != nil {
@@ -786,26 +786,7 @@ func (f *Fleet) rotate(ctx context.Context, name string, b Box, st reconcile.Sta
 	if err := b.DeleteTranscript(ctx, a.Session); err != nil {
 		f.Log("delete transcript %s/%s: %v", name, a.Session, err)
 	}
-	// Each removal has its own deadline, not the tick's: an agent with a
-	// backlog of old worktrees (its kbuild ones under the shared code) must not
-	// use up the tick every other worker shares. A few per rotation; the rest
-	// go at the next one.
-	tries := 0
-	for _, w := range m.Worktrees {
-		if !w.Safe() {
-			continue
-		}
-		if tries == removePerRotate {
-			break
-		}
-		tries++
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), removeTimeout)
-		err := b.RemoveWorktree(rctx, w)
-		cancel()
-		if err != nil {
-			f.Log("remove worktree %s: %v", w.Path, err)
-		}
-	}
+	f.taskEnded(ctx, name, b, a.Task, m, now)
 	return nil
 }
 

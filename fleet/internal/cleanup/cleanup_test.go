@@ -168,7 +168,7 @@ func TestAnAgentsWorkIsDeletedOnceUnusedUnlessItHoldsWorkFoundNowhereElse(t *tes
 	tr.file(h+"/.npm/_cacache/index", "x")
 	tr.read(h + "/.npm/_cacache/index")
 
-	items := tr.run(false, Work(tr.cut, false))
+	items := tr.run(false, Work(tr.cut, false, w+"/.secrets/deploy_key")) // a dry run listed it
 
 	gone := []string{w + "/wt/merged", w + "/scratch", w + "/inbox/T1", w + "/.secrets/deploy_key",
 		h + "/.cache/go-build/ab/old-a", h + "/go/pkg/mod/example.com/old@v1.0.0",
@@ -303,7 +303,35 @@ func TestParse(t *testing.T) {
 }
 
 func TestNotDeletedIsTheScriptsWords(t *testing.T) {
-	if strings.Count(Script, `"`+NotDeleted+`"`) != 3 {
+	if strings.Count(Script, `"`+NotDeleted+`"`) != 4 {
 		t.Errorf("the script says %q other than as NotDeleted", NotDeleted)
+	}
+}
+
+// A secret file goes only once a dry run has listed it: the dry run lists
+// it, a pass deletes only what was listed and keeps the rest, and says why.
+func TestASecretFileGoesOnlyOnceADryRunListedIt(t *testing.T) {
+	tr := newTree(t)
+	w := tr.work
+	tr.file(w+"/.secrets/listed", "x")
+	tr.file(w+"/.secrets/new", "x")
+	dry := tr.run(true, Work(tr.cut, true))
+	for _, p := range []string{w + "/.secrets/listed", w + "/.secrets/new"} {
+		if it, ok := find(dry, p); !ok || it.Action != fleetapi.CleanupWould {
+			t.Errorf("dry run, %s: %+v", p, it)
+		}
+	}
+	items := tr.run(false, Work(tr.cut, false, w+"/.secrets/listed"))
+	if it, ok := find(items, w+"/.secrets/listed"); !ok || it.Action != "deleted" || exists(it.Path) {
+		t.Errorf("listed: %+v", it)
+	}
+	if it, ok := find(items, w+"/.secrets/new"); !ok || it.Action != "kept" || it.Why != SecretUnlisted || !exists(it.Path) {
+		t.Errorf("not listed: %+v", it)
+	}
+}
+
+func TestSecretUnlistedIsTheScriptsWords(t *testing.T) {
+	if strings.Count(Script, `"`+SecretUnlisted+`"`) != 1 {
+		t.Errorf("the script does not say SecretUnlisted")
 	}
 }

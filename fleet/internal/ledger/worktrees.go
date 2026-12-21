@@ -19,8 +19,12 @@ CREATE TABLE IF NOT EXISTS task_worktrees (
 CREATE INDEX IF NOT EXISTS task_worktrees_open ON task_worktrees(agent, removed);
 `
 
-// WorktreeRescuePending is a row's state while its rescue cannot be pushed.
-const WorktreeRescuePending = "rescue_pending"
+// A row's state: rescue_pending while its rescue cannot be pushed; left once
+// its worktree is in use again, for the daily pass to find when stale.
+const (
+	WorktreeRescuePending = "rescue_pending"
+	WorktreeLeft          = "left"
+)
 
 // TaskWorktree is one worktree of a task.
 type TaskWorktree struct {
@@ -84,10 +88,19 @@ func (db *DB) TaskWorktrees(task string) ([]TaskWorktree, error) {
 	return db.queryWorktrees(`WHERE task=? ORDER BY n`, task)
 }
 
-// PendingWorktrees lists the worktrees not yet removed, of one worker's tasks
-// ("" is every worker's), oldest first.
+// PendingWorktrees lists the worktrees still to remove, of one worker's tasks
+// ("" is every worker's), oldest first: not removed, not left.
 func (db *DB) PendingWorktrees(agent string) ([]TaskWorktree, error) {
-	return db.queryWorktrees(`WHERE removed IS NULL AND (?='' OR agent=?) ORDER BY recorded, task, n`, agent, agent)
+	return db.queryWorktrees(`WHERE removed IS NULL AND COALESCE(state,'')<>'left' AND (?='' OR agent=?) ORDER BY recorded, task, n`, agent, agent)
+}
+
+// WorktreeAt is the newest row for a worktree's path, if any.
+func (db *DB) WorktreeAt(path string) (*TaskWorktree, error) {
+	ws, err := db.queryWorktrees(`WHERE path=? ORDER BY recorded DESC LIMIT 1`, path)
+	if err != nil || len(ws) == 0 {
+		return nil, err
+	}
+	return &ws[0], nil
 }
 
 func (db *DB) queryWorktrees(where string, args ...any) ([]TaskWorktree, error) {
@@ -135,6 +148,16 @@ func (db *DB) WorktreePending(task, path, why string, at time.Time) error {
 	}
 	_, err := db.sql.Exec(`UPDATE task_worktrees SET state=?, pending_since=COALESCE(pending_since, ?), why=?
 		WHERE task=? AND path=?`, WorktreeRescuePending, at.Unix(), nullStr(why), task, path)
+	return err
+}
+
+// WorktreeLeave records that a worktree is in use again: no longer removed
+// when its task ends.
+func (db *DB) WorktreeLeave(task, path, why string) error {
+	if err := db.worktrees(); err != nil {
+		return err
+	}
+	_, err := db.sql.Exec(`UPDATE task_worktrees SET state=?, why=? WHERE task=? AND path=?`, WorktreeLeft, nullStr(why), task, path)
 	return err
 }
 

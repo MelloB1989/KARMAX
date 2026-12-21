@@ -28,7 +28,8 @@ import (
 //
 // In /work, .fleet (fleetd's and agent-run's own files), .claude (Claude
 // Code's, for sessions in /work) and code (a sandbox's code volume) are never
-// items, nor is any mount; wt, inbox and .secrets are directories of items. Caches are not anyone's work, so no git check: Go's
+// items, nor is any mount; wt, inbox and .secrets are directories of items,
+// and an item of .secrets goes only once a dry run has listed it. Caches are not anyone's work, so no git check: Go's
 // build cache goes by entry (Go marks an entry used by its mtime), Go's
 // module cache by module version and download zip, and every other cache
 // directory by what sits in it.
@@ -106,6 +107,22 @@ item() {
 	fi
 }
 
+# secret P LISTED...: a secret file. It goes only once a dry run has listed
+# it: LISTED are the paths the last one did.
+secret() {
+	used "$1" && return 0
+	p=$1
+	shift
+	k=$(kib "$p")
+	if [ "$dry" = 1 ]; then say would "$k" "$p" "a secret file, unused"; return 0; fi
+	for l; do
+		[ "$l" = "$p" ] || continue
+		if drop "$p"; then say deleted "$k" "$p" "a secret file, unused"; else say kept "$k" "$p" "could not delete all of it"; fi
+		return 0
+	done
+	say kept "$k" "$p" "a secret file no dry run has listed yet: fleetctl cleanup --dry-run lists it, the next pass deletes it"
+}
+
 # cached P: a cache's entry.
 cached() {
 	used "$1" && return 0
@@ -141,9 +158,10 @@ work)
 		[ -L "$e" ] || [ "$(stat -c %d "$e")" = "$dev" ] || continue # a mount
 		item "$e"
 	done
-	for d in wt inbox .secrets; do
+	for d in wt inbox; do
 		entries "$W/$d" | while IFS= read -r e; do item "$e"; done
 	done
+	entries "$W/.secrets" | while IFS= read -r e; do secret "$e" "$@"; done
 	H=$HOME
 	gc=${GOCACHE:-$H/.cache/go-build}
 	gp=${GOPATH:-$H/go}
@@ -185,8 +203,14 @@ exit 0
 // in it would not go (a mount, a file it may not remove).
 const NotDeleted = "could not delete all of it"
 
-// Work is the script's arguments for an agent's container.
-func Work(cut time.Time, dry bool) []string { return args(cut, dry, "work") }
+// SecretUnlisted is why a secret file is kept: no dry run listed it.
+const SecretUnlisted = "a secret file no dry run has listed yet: fleetctl cleanup --dry-run lists it, the next pass deletes it"
+
+// Work is the script's arguments for an agent's container; listed are the
+// secret files the last dry run listed there, which may go.
+func Work(cut time.Time, dry bool, listed ...string) []string {
+	return append(args(cut, dry, "work"), listed...)
+}
 
 // Dirs is the script's arguments for the entries of dirs, on fleetd's own
 // machine.
