@@ -324,6 +324,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	}
 	ok := map[string]bool{"ok": true}
 
+	mux.HandleFunc("POST /v1/approvals/{id}/callback", approvalCallback(ops)) // gateway.go: KARMAX's answer, by the approval's own token
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"version": Version, "uptime_s": int64(time.Since(started).Seconds())})

@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -140,4 +142,57 @@ func agentTask(ops Ops, name string) string {
 		}
 	}
 	return ""
+}
+
+// ApprovalCallbacks takes KARMAX's answer to an approval's ask; the approval's own token authenticates it.
+type ApprovalCallbacks interface {
+	ApprovalCallback(id int64, bearer string, body []byte, now time.Time) error
+}
+
+// approvalCallback is POST /v1/approvals/{id}/callback: KARMAX's callback, outside the fleet's tokens. Nothing of the
+// token is logged or echoed.
+func approvalCallback(ops Ops) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		cb, err := opsAs[ApprovalCallbacks](ops)
+		if err != nil {
+			writeErr(w, http.StatusNotImplemented, err)
+			return
+		}
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("approval %q: want its number", r.PathValue("id")))
+			return
+		}
+		bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || bearer == "" {
+			writeErr(w, http.StatusUnauthorized, errors.New("the approval's callback token is required"))
+			return
+		}
+		b, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		err = cb.ApprovalCallback(id, bearer, b, time.Now())
+		code := http.StatusOK
+		switch {
+		case err == nil:
+		case errors.Is(err, daemon.ErrForbidden):
+			code = http.StatusForbidden
+		case errors.Is(err, daemon.ErrNoTask):
+			code = http.StatusNotFound
+		case errors.Is(err, daemon.ErrConflict):
+			code = http.StatusConflict
+		case errors.Is(err, daemon.ErrBadInput):
+			code = http.StatusBadRequest
+		default:
+			code = http.StatusInternalServerError
+		}
+		if err != nil {
+			writeErr(w, code, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`+"\n")
+	}
 }
