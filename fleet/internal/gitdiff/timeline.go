@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
 // SnapPrefix is where Snapshot's refs live: SnapPrefix<task>/<n>.
@@ -95,7 +96,7 @@ func snapRef(ctx context.Context, dir, ref string) (string, int, error) {
 	if num == "" || strings.Trim(num, "0123456789") != "" || len(num) > 9 {
 		return "", 0, bad
 	}
-	if _, err := run(ctx, dir, nil, "check-ref-format", ref); err != nil {
+	if safegit.CheckRef(ref, false) != nil {
 		return "", 0, bad
 	}
 	n, _ := strconv.Atoi(num)
