@@ -287,7 +287,8 @@ func TestRunComposesBrief(t *testing.T) {
 
 func TestRunRejectsBadInput(t *testing.T) {
 	f, _ := newPool(t)
-	for _, in := range []RunRequest{{Brief: "  "}, {Brief: "x", Repo: "../etc"}, {Brief: "x", Repo: "a/../b"}} {
+	for _, in := range []RunRequest{{Brief: "  "}, {Brief: "x", Repo: "../etc"}, {Brief: "x", Repo: "a/../b"},
+		{Brief: "x", Task: "a/b"}, {Brief: "x", Task: "-x"}, {Brief: "x", Task: "a b"}} {
 		if _, err := f.Run(context.Background(), in, t0); !errors.Is(err, ErrBadInput) {
 			t.Errorf("%+v: err = %v", in, err)
 		}
