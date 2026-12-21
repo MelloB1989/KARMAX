@@ -488,3 +488,20 @@ func TestASandboxDefaultsToOneSlotAndASmallContainer(t *testing.T) {
 		t.Errorf("a subnet that is no CIDR: %v", err)
 	}
 }
+
+func TestKarmaxAsksAreOffUntilSetAndDefaultToTheAPI(t *testing.T) {
+	c, err := Parse([]byte(example))
+	if err != nil || c.Karmax.Asks != nil || c.Merge.PushRemote != nil {
+		t.Fatalf("default = %+v %v, %v", c.Karmax.Asks, c.Merge.PushRemote, err)
+	}
+	c, err = Parse([]byte(example + "karmax: {api_url: \"http://192.0.2.7:9091\", asks: {callback_url: \"http://192.0.2.8:7070\"}}\nmerge: {push_remote: \"\"}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := c.Karmax.Asks; a == nil || a.URL != "http://192.0.2.7:9091" || a.TokenEnv != "KARMAX_API_TOKEN" || a.CallbackURL != "http://192.0.2.8:7070" {
+		t.Fatalf("asks = %+v", a)
+	}
+	if c.Merge.PushRemote == nil || *c.Merge.PushRemote != "" {
+		t.Fatalf("push_remote = %v", c.Merge.PushRemote)
+	}
+}

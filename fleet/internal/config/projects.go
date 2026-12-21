@@ -125,6 +125,8 @@ type Merge struct {
 	Risky []string `yaml:"risky"`
 	// Strategy is ff (rebase, then fast-forward) or merge (a merge commit); default ff.
 	Strategy string `yaml:"strategy"`
+	// PushRemote is where a merged base is pushed; unset is origin when the repo has one, "" is the local repo only.
+	PushRemote *string `yaml:"push_remote"`
 }
 
 // Reviews reports whether merges wait for an agent review.

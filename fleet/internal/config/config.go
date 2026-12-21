@@ -449,6 +449,18 @@ type Karmax struct {
 	// fleetctl, which ships everywhere. Default <state_dir>/karmax-skill.md;
 	// a missing file is no notes.
 	SkillNotes string `yaml:"skill_notes"`
+	// Asks, when set, carries project approvals (merge, plan, spec) to the operator's chats as KARMAX asks.
+	Asks *KarmaxAsks `yaml:"asks"`
+}
+
+// KarmaxAsks is KARMAX's asks API as fleetd uses it: the first answer, in a chat or in fleetd, wins.
+type KarmaxAsks struct {
+	// URL is KARMAX's API; default api_url.
+	URL string `yaml:"url"`
+	// TokenEnv names the env var with KARMAX's full token; default KARMAX_API_TOKEN.
+	TokenEnv string `yaml:"token_env"`
+	// CallbackURL is fleetd's API as KARMAX reaches it; the decision comes back to <callback_url>/v1/approvals/{id}/callback.
+	CallbackURL string `yaml:"callback_url"`
 }
 
 // Thresholds is everything the reconciler decides on.
@@ -591,6 +603,10 @@ func (c *Config) defaults() {
 	}
 	if c.Karmax.APIURL == "" {
 		c.Karmax.APIURL = "http://127.0.0.1:9091"
+	}
+	if a := c.Karmax.Asks; a != nil {
+		or(&a.URL, c.Karmax.APIURL)
+		or(&a.TokenEnv, "KARMAX_API_TOKEN")
 	}
 	if c.Orchestrator.Name == "" {
 		c.Orchestrator.Name = "karmax"
