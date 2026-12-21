@@ -132,6 +132,30 @@ func TestEventsPagesByIDWithoutLossOrRepeat(t *testing.T) {
 	}
 }
 
+func TestUpRefusesWhenTheComposePluginIsMissing(t *testing.T) {
+	f, _, _ := newFleet(t)
+	dir := filepath.Join(f.cfg.StateDir, "render")
+	_ = os.MkdirAll(dir, 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "compose.pc2.yaml"), []byte("services:\n  agent-05:\n    image: img:2\n    container_name: agent-05\n"), 0o600)
+	var ran []string
+	old, oldDocker := HostRun, HostDocker
+	defer func() { HostRun, HostDocker = old, oldDocker }()
+	HostRun = func(_ context.Context, argv []string, w io.Writer) error {
+		ran = append(ran, strings.Join(argv, " "))
+		return nil
+	}
+	HostDocker = func(_ context.Context, argv []string) ([]byte, error) {
+		if strings.HasSuffix(strings.Join(argv, " "), "compose version") {
+			return nil, errors.New("docker: 'compose' is not a docker command")
+		}
+		return nil, errors.New("not a read-only call")
+	}
+	_, err := f.Up(context.Background(), []string{"pc2"})
+	if err == nil || !strings.Contains(err.Error(), "docker compose plugin not found") || len(ran) != 0 {
+		t.Fatalf("up must refuse before running anything: ran %v, %v", ran, err)
+	}
+}
+
 func TestUpAndDownRunComposeOnEachHostThatRunsSomething(t *testing.T) {
 	f, _, _ := newFleet(t)
 	dir := filepath.Join(f.cfg.StateDir, "render")
@@ -146,6 +170,8 @@ func TestUpAndDownRunComposeOnEachHostThatRunsSomething(t *testing.T) {
 	}
 	HostDocker = func(_ context.Context, argv []string) ([]byte, error) {
 		switch {
+		case strings.HasSuffix(strings.Join(argv, " "), "compose version"):
+			return []byte("Docker Compose version v2.29.0\n"), nil
 		case strings.Contains(strings.Join(argv, " "), "image inspect"):
 			return []byte("sha-2\n"), nil
 		case argv[len(argv)-2] == "inspect":
