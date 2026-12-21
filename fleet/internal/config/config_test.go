@@ -560,3 +560,35 @@ func TestComputeCapsAndTheShipDenyListDefault(t *testing.T) {
 		t.Fatalf("set: %+v %v", c.Compute, err)
 	}
 }
+
+// merge.risky is checked at load, by the merge pipeline's glob rules: a bad pattern fails fleet.yaml, not a merge.
+func TestRiskyPatternsAreCheckedAtLoad(t *testing.T) {
+	for _, c := range []struct {
+		pat, err string
+	}{
+		{"infra/**", ""},
+		{"/migrations/", ""},
+		{" *.tf ", ""},
+		{"**/secrets/*.yaml", ""},
+		{"deploy", ""},
+		{"", "is empty"},
+		{" / ", "is empty"},
+		{"a//b", "empty, . or .. segment"},
+		{"a/./b", "empty, . or .. segment"},
+		{"../x", "empty, . or .. segment"},
+		{"a/**b", "whole segment"},
+		{"x**", "whole segment"},
+		{"[a-", "syntax error"},
+	} {
+		t.Run(c.pat, func(t *testing.T) {
+			err := CheckRiskyPattern(c.pat)
+			if (c.err == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), c.err)) {
+				t.Fatalf("CheckRiskyPattern(%q) = %v, want %q", c.pat, err, c.err)
+			}
+			_, err = Parse([]byte(example + "merge: {risky: [\"" + c.pat + "\"]}\n"))
+			if (c.err == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), "merge: risky pattern")) {
+				t.Fatalf("parse with risky %q: %v", c.pat, err)
+			}
+		})
+	}
+}

@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -376,11 +377,43 @@ func (c *Config) projectValidate() error {
 	if c.Merge.Strategy != "ff" && c.Merge.Strategy != "merge" {
 		return fmt.Errorf("merge: strategy %q: want ff or merge", c.Merge.Strategy)
 	}
+	for _, pat := range c.Merge.Risky {
+		if err := CheckRiskyPattern(pat); err != nil {
+			return fmt.Errorf("merge: %w", err)
+		}
+	}
 	if filepath.IsAbs(c.Projects.PlanPath) || strings.HasPrefix(filepath.Clean(c.Projects.PlanPath), "..") {
 		return fmt.Errorf("projects: plan_path %q: want a path inside the repo", c.Projects.PlanPath)
 	}
 	if c.Views.CommandTimeout < time.Second || c.Views.MinEvery < time.Second {
 		return fmt.Errorf("views: command_timeout and min_every want at least 1s")
+	}
+	return nil
+}
+
+// CheckRiskyPattern says why a risky pattern is no glob, nil when it is one: the rules of the merge pipeline's own
+// check (daemon.CheckPattern), which config cannot import. Leading slashes and spaces go; a trailing slash is dir/**.
+func CheckRiskyPattern(pat string) error {
+	n := strings.TrimLeft(strings.TrimSpace(pat), "/")
+	if strings.HasSuffix(n, "/") {
+		n = strings.TrimRight(n, "/") + "/**"
+	}
+	if n == "" {
+		return fmt.Errorf("risky pattern %q is empty", pat)
+	}
+	for _, part := range strings.Split(n, "/") {
+		if part == "" || part == "." || part == ".." {
+			return fmt.Errorf("risky pattern %q: empty, . or .. segment", pat)
+		}
+		if part == "**" {
+			continue
+		}
+		if strings.Contains(part, "**") {
+			return fmt.Errorf("risky pattern %q: ** must be a whole segment", pat)
+		}
+		if _, err := path.Match(part, ""); err != nil {
+			return fmt.Errorf("risky pattern %q: %v", pat, err)
+		}
 	}
 	return nil
 }
