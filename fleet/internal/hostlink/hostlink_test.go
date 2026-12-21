@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -51,14 +52,17 @@ func TestArgv(t *testing.T) {
 const hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 
 // A pinned key is the only one fleetd's known_hosts holds, and checked
-// strictly; unpinned, the first key seen is kept there.
+// strictly; unpinned, the first key seen is kept there only with
+// trust_first_use, and without it the link is refused.
 func TestKnownHosts(t *testing.T) {
 	dir := t.TempDir()
 	kh := filepath.Join(dir, "links", "runner-1.known_hosts")
 	for _, tc := range []struct {
 		key, check string
-	}{{"", "accept-new"}, {"runner-1.example.com " + hostKey + " root@runner-1", "yes"}} {
-		s := Spec{Host: "runner-1", Target: "fleet@runner-1.example.com", Dir: dir, KnownHosts: kh, HostKey: tc.key}
+		tofu       bool
+		refused    bool
+	}{{"", "yes", false, true}, {"", "accept-new", true, false}, {"runner-1.example.com " + hostKey + " root@runner-1", "yes", false, false}} {
+		s := Spec{Host: "runner-1", Target: "fleet@runner-1.example.com", Dir: dir, KnownHosts: kh, HostKey: tc.key, TrustFirstUse: tc.tofu}
 		g := strings.Join(s.CheckArgv(), " ")
 		for _, o := range []string{"-o UserKnownHostsFile=" + kh, "-o GlobalKnownHostsFile=/dev/null",
 			"-o HostKeyAlias=fleet-runner-1", "-o StrictHostKeyChecking=" + tc.check} {
@@ -66,8 +70,8 @@ func TestKnownHosts(t *testing.T) {
 				t.Errorf("key %q: argv %s lacks %s", tc.key, g, o)
 			}
 		}
-		if err := s.WriteKnownHosts(); err != nil {
-			t.Fatal(err)
+		if err := s.WriteKnownHosts(); tc.refused != errors.Is(err, ErrNoHostKey) || !tc.refused && err != nil {
+			t.Fatalf("key %q, trust_first_use %v: %v", tc.key, tc.tofu, err)
 		}
 	}
 	b, err := os.ReadFile(kh)
@@ -103,7 +107,7 @@ home: /home/op
 relay_listen: :7879
 hosts:
   orch: {exec: [docker]}
-  runner-1: {link: ssh, ssh: {target: fleet@runner-1.example.com}}
+  runner-1: {link: ssh, ssh: {target: fleet@runner-1.example.com, trust_first_use: true}}
 orchestrator: {host: orch, token_env: CLAUDE_TOKEN_KARMAX}
 agents:
   agent-01: {host: runner-1, token_env: CLAUDE_TOKEN_AGENT_01}
@@ -165,6 +169,34 @@ func TestLinkRestarts(t *testing.T) {
 	}
 	if !strings.Contains(seen[1].Err, "gone") || seen[2].Restarts != 1 {
 		t.Errorf("down %+v, up again %+v", seen[1], seen[2])
+	}
+}
+
+// A master whose Verify fails is stopped and the link stays down with why.
+func TestLinkVerifyRefuses(t *testing.T) {
+	var ups atomic.Int32
+	downs := make(chan Status, 4)
+	l := New(Spec{Host: "runner-1", Target: "x", Dir: t.TempDir()}, func(s Status) {
+		if s.Up {
+			ups.Add(1)
+		} else {
+			downs <- s
+		}
+	})
+	l.Command = func(ctx context.Context, argv []string) *exec.Cmd { return exec.CommandContext(ctx, "sleep", "10") }
+	l.Check = func(context.Context) error { return nil }
+	l.Verify = func(context.Context) error { return errors.New("code_user and agent_user are one uid") }
+	l.MinBackoff = time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go l.Run(ctx)
+	select {
+	case s := <-downs:
+		if !strings.Contains(s.Err, "refused: code_user and agent_user are one uid") || ups.Load() != 0 {
+			t.Errorf("down %+v after %d ups", s, ups.Load())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("not reported down")
 	}
 }
 
@@ -336,5 +368,11 @@ func TestBackoff(t *testing.T) {
 	}
 	if st := l.Status(); st.Up || st.Err == "" {
 		t.Errorf("status = %+v", st)
+	}
+}
+
+func TestFingerprint(t *testing.T) {
+	if got := Fingerprint("runner-1 " + hostKey); got != "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU" {
+		t.Errorf("Fingerprint = %s", got)
 	}
 }

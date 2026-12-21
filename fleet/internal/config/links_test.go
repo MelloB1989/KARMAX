@@ -17,7 +17,8 @@ hosts:
   runner-1:
     link: ssh
     code: mirror
-    ssh: {target: fleet@runner-1.example.com, identity: ~/.ssh/fleet_runner, code_user: git, agent_user: agent}
+    ssh: {target: fleet@runner-1.example.com, identity: ~/.ssh/fleet_runner, code_user: git, agent_user: agent,
+      host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'}
 orchestrator: {host: orch, token_env: CLAUDE_TOKEN_KARMAX}
 agents:
   agent-01: {host: lan-1, token_env: CLAUDE_TOKEN_AGENT_01}
@@ -92,7 +93,8 @@ func TestLinkValidate(t *testing.T) {
 		{"code_user: git", "code_user: root", "root"},
 		{"agent_user: agent", "agent_user: root", "root"},
 		{"code_user: git", "code_user: agent", "agents cannot act as"},
-		{"code_user: git", "code_user: git, host_key: 'ssh-ed25519 not*base64'", "ssh.host_key"},
+		{"AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl", "not*base64", "ssh.host_key"},
+		{"agent_user: agent,\n      host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'", "agent_user: agent", "trust_first_use: true"},
 		{"repos: [KARMAX]", "every: 1s", "sync: every"},
 		{"lan-1: {exec: [docker, --context, lan-1],", "lan-1: {exec: [docker, --context, lan-1], ssh: {target: x},", "link is not ssh"},
 	} {
@@ -100,6 +102,18 @@ func TestLinkValidate(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s → %s: err %v, want %q", tc.from, tc.to, err, tc.want)
 		}
+	}
+}
+
+// An unpinned host links only with trust_first_use set.
+func TestLinkTrustFirstUse(t *testing.T) {
+	y := strings.Replace(linkExample, "host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'", "trust_first_use: true", 1)
+	c, err := Parse([]byte(y))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := c.Hosts["runner-1"].SSH; s.HostKey != "" || !s.TrustFirstUse {
+		t.Errorf("ssh = %+v", s)
 	}
 }
 

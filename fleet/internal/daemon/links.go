@@ -82,8 +82,15 @@ func (f *Fleet) initLinks(ctx context.Context) {
 	l.seen, l.synced, l.syncErr = map[string]map[string]bool{}, map[string]time.Time{}, map[string]map[string]string{}
 	l.skipped, l.booting = map[string]string{}, map[string]bool{}
 	for _, h := range f.cfg.HostNames() {
-		if sp, ok := hostlink.SpecFor(f.cfg, h); ok && !sp.Pinned() {
-			f.Log("link to %s: ssh.host_key is not set: the first key it shows is kept in %s (accept-new); set host_key to pin it", h, sp.KnownHosts)
+		sp, ok := hostlink.SpecFor(f.cfg, h)
+		switch {
+		case !ok:
+		case sp.Pinned():
+			f.Log("link to %s: host key pinned (%s), checked strictly", h, hostlink.Fingerprint(sp.HostKey))
+		case sp.TrustFirstUse:
+			f.Log("WARNING: link to %s: ssh.host_key is not set and trust_first_use is: the first key it shows is trusted unchecked and kept in %s; set host_key to pin it", h, sp.KnownHosts)
+		default:
+			f.Log("WARNING: link to %s: ssh.host_key is not set and trust_first_use is not: the link is refused", h)
 		}
 	}
 	for _, h := range f.cfg.MirrorHosts() {
@@ -95,9 +102,26 @@ func (f *Fleet) initLinks(ctx context.Context) {
 		l.syncers[h] = &mirror.Syncer{Host: h, Code: f.cfg.Code, RemoteCode: f.cfg.Code, MirrorDir: ssh.MirrorDir,
 			CodeUser: ssh.CodeUser, AgentUser: ssh.AgentUser, Remote: sp,
 			Owns: f.ownsBranch(h), OwnsTask: f.ownsTask(h), TaskOf: f.branchTask(h)}
+		if lk, ok := l.set.Link(h); ok {
+			lk.Verify = f.checkUsers(l.syncers[h])
+		}
 	}
 	if len(l.syncers) > 0 {
 		f.loadRepos()
+	}
+}
+
+// checkUsers is a mirror host's link-up check: its ssh user, code_user and
+// agent_user must be three distinct uids, none of them root.
+func (f *Fleet) checkUsers(s *mirror.Syncer) func(context.Context) error {
+	return func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		err := s.CheckUsers(ctx)
+		if err != nil {
+			f.Log("WARNING: link to %s refused: %v", s.Host, err)
+		}
+		return err
 	}
 }
 

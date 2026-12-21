@@ -7,6 +7,8 @@ package hostlink
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -34,6 +36,9 @@ type Spec struct {
 	Forwards     []config.Forward
 	// KnownHosts is fleetd's own known_hosts; HostKey, when set, the one key it holds.
 	KnownHosts, HostKey string
+	// TrustFirstUse keeps the first key seen when HostKey is unset; without
+	// either, the link is refused.
+	TrustFirstUse bool
 }
 
 // SpecFor is the link of a host with link: ssh.
@@ -44,7 +49,7 @@ func SpecFor(c *config.Config, host string) (Spec, bool) {
 	}
 	return Spec{Host: host, Target: h.SSH.Target, Port: h.SSH.Port, Identity: h.SSH.Identity,
 		Dir: c.LinkDir(host), DockerSocket: h.SSH.DockerSocket, Forwards: c.Forwards(host),
-		KnownHosts: c.KnownHostsFile(host), HostKey: h.SSH.HostKey}, true
+		KnownHosts: c.KnownHostsFile(host), HostKey: h.SSH.HostKey, TrustFirstUse: h.SSH.TrustFirstUse}, true
 }
 
 // ControlPath is the master's control socket.
@@ -65,7 +70,23 @@ func (s Spec) alias() string { return "fleet-" + s.Host }
 // Pinned reports whether the host's key is pinned; unpinned, the first key seen is kept.
 func (s Spec) Pinned() bool { return s.HostKey != "" }
 
-// WriteKnownHosts writes the pinned key to KnownHosts, which then holds it alone.
+// Fingerprint is a host key's SHA256 fingerprint as ssh-keygen -l prints it.
+func Fingerprint(hostKey string) string {
+	k, err := config.ParseHostKey(hostKey)
+	if err != nil {
+		return "unparsable"
+	}
+	_, b64, _ := strings.Cut(k, " ")
+	blob, _ := base64.StdEncoding.DecodeString(b64)
+	sum := sha256.Sum256(blob)
+	return "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
+}
+
+// ErrNoHostKey is a link with neither host_key nor trust_first_use.
+var ErrNoHostKey = errors.New("ssh.host_key is not set and trust_first_use is not true: the link is refused")
+
+// WriteKnownHosts writes the pinned key to KnownHosts, which then holds it
+// alone; unpinned, it is ErrNoHostKey unless TrustFirstUse is set.
 func (s Spec) WriteKnownHosts() error {
 	if s.KnownHosts == "" {
 		return nil
@@ -74,6 +95,9 @@ func (s Spec) WriteKnownHosts() error {
 		return err
 	}
 	if !s.Pinned() {
+		if !s.TrustFirstUse {
+			return fmt.Errorf("ssh %s: %w", s.Host, ErrNoHostKey)
+		}
 		return nil
 	}
 	key, err := config.ParseHostKey(s.HostKey)
@@ -93,9 +117,9 @@ func (s Spec) common() []string {
 		a = append(a, "-i", s.Identity, "-o", "IdentitiesOnly=yes")
 	}
 	if s.KnownHosts != "" {
-		check := "accept-new"
-		if s.Pinned() {
-			check = "yes"
+		check := "yes"
+		if !s.Pinned() && s.TrustFirstUse {
+			check = "accept-new"
 		}
 		a = append(a, "-o", "UserKnownHostsFile="+s.KnownHosts, "-o", "GlobalKnownHostsFile=/dev/null",
 			"-o", "HostKeyAlias="+s.alias(), "-o", "StrictHostKeyChecking="+check)
@@ -219,6 +243,9 @@ type Link struct {
 	MinBackoff, MaxBackoff, StableAfter time.Duration
 	// UpTimeout is how long a new master has to answer Check and confirm its forwards.
 	UpTimeout time.Duration
+	// Verify, when set, runs once the master answers: an error stops the
+	// master and the link stays down with it.
+	Verify func(ctx context.Context) error
 	// Exit asks a master left from before to stop, and Alive says whether a
 	// pid is still one of ours; tests replace them.
 	Exit  func(ctx context.Context) error
@@ -386,6 +413,13 @@ func (l *Link) once(ctx context.Context) string {
 			cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			up = l.Check(cctx) == nil
 			cancel()
+		}
+	}
+	if l.Verify != nil {
+		if err := l.Verify(ctx); err != nil {
+			_ = cmd.Process.Kill()
+			<-done
+			return "refused: " + err.Error()
 		}
 	}
 	l.set(true, "", time.Now())

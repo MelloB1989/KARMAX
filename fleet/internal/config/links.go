@@ -51,9 +51,11 @@ type HostSSH struct {
 	// AgentUser is the agents' user (the fleet image's uid), which owns the
 	// checkouts under code: fleetd runs git there only as it.
 	AgentUser string `yaml:"agent_user"`
-	// HostKey pins the host's ssh key ("ssh-ed25519 AAAA…", as fleet-gcp up
-	// prints it); unset, the first key seen is kept.
+	// HostKey pins the host's ssh key ("ssh-ed25519 AAAA…", a host_key: line
+	// fleet-gcp up prints); required unless TrustFirstUse.
 	HostKey string `yaml:"host_key"`
+	// TrustFirstUse, without HostKey, keeps the first key the host shows.
+	TrustFirstUse bool `yaml:"trust_first_use"`
 }
 
 // Sync is how fleetd keeps the code mirrors on code: mirror hosts current.
@@ -258,6 +260,8 @@ func (c *Config) linkValidate() error {
 			if _, err := ParseHostKey(s.HostKey); err != nil {
 				return fmt.Errorf("host %q: ssh.host_key: %w", name, err)
 			}
+		} else if !s.TrustFirstUse {
+			return fmt.Errorf("host %q: link: ssh needs ssh.host_key (a host_key: line fleet-gcp up prints), or trust_first_use: true to keep the first key the host shows", name)
 		}
 		if s.Port < 1 || s.Port > 65535 {
 			return fmt.Errorf("host %q: ssh.port %d: want 1 to 65535", name, s.Port)
