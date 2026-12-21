@@ -150,6 +150,8 @@ func run(cfgPath string, once bool) error {
 		return err
 	}
 	f.Log = log.Printf
+	f.SetSecretsPolicy(cfg.Secrets)
+	f.SetTaskProject(db.TaskProject)                  // project grants: the task's project, as the projects core files it
 	f.Version, f.Started = server.Version, time.Now() // the watch snapshot's fleetd
 	if karmax.APIToken != "" {
 		f.Karmax = karmax // the gateway: agents call KARMAX's tools, never holding its token
@@ -308,6 +310,9 @@ func run(cfgPath string, once bool) error {
 	}
 
 	log.Printf("%d agents (%d workers) on %d hosts, tick %s", len(cfg.Agents), len(cfg.WorkerNames()), len(cfg.Hosts), cfg.Thresholds.Tick)
+	// The secret alerts' sender: what a restart left untold goes out now.
+	alerts := make(chan struct{})
+	go func() { f.RunSecretAlerts(ctx); close(alerts) }()
 	if dk != nil {
 		// After a reboot, its sessions come back while the API serves;
 		// then it follows their Claude Code sessions.
@@ -327,6 +332,7 @@ func run(cfgPath string, once bool) error {
 				_ = s.Shutdown(sctx)
 			}
 			cancel()
+			<-alerts
 			log.Printf("stopped")
 			return nil
 		case <-t.C:

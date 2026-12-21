@@ -251,6 +251,10 @@ func TestEventsAfterIsACursorAndFiltersKinds(t *testing.T) {
 	if len(newest) != 2 || newest[0].Kind != "fleet.rotate" || newest[1].Kind != "PreToolUse" {
 		t.Fatalf("newest 2 = %+v, want the last two, oldest first", newest)
 	}
+	_ = db.AddEvent(Event{Agent: "agent-01", At: t0, Kind: "Fleet.alert"})
+	if got, _ := db.EventsWhere(EventQuery{Kinds: []string{"fleet."}}); len(got) != 2 {
+		t.Fatalf("a prefix matches its case only: %d fleet.* events, want 2", len(got))
+	}
 }
 
 func TestEventJSONCarriesIDAndRawDetail(t *testing.T) {

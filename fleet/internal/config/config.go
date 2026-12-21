@@ -77,6 +77,8 @@ type Config struct {
 	Git        Git        `yaml:"git"`
 	Thresholds Thresholds `yaml:"thresholds"`
 	Files      Files      `yaml:"files"`
+	// Secrets is how agents get secrets and when you are told of a read.
+	Secrets SecretsPolicy `yaml:"secrets"`
 	// Console is the fleet console on one host; nil means none.
 	Console *Console `yaml:"console"`
 	// Tailnet opens the API to people on the Tailscale network; nil means
@@ -516,7 +518,11 @@ func Parse(b []byte) (*Config, error) {
 		}
 	}
 	c.defaults()
+	c.Secrets.Defaults()
 	if err := c.validate(); err != nil {
+		return nil, fmt.Errorf("fleet.yaml: %w", err)
+	}
+	if err := c.Secrets.Validate(); err != nil {
 		return nil, fmt.Errorf("fleet.yaml: %w", err)
 	}
 	return &c, nil
