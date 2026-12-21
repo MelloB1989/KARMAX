@@ -157,7 +157,7 @@ func TestResultCommits(t *testing.T) {
 		t.Fatalf("commits = %+v", r)
 	}
 	if len(calls) != 1 || calls[0].dir != "/code/app" ||
-		strings.Join(calls[0].args, " ") != "log --format=%h %s main..fleet/agent-03/x" {
+		strings.Join(calls[0].args, " ") != "log --format=%h %s --end-of-options main..fleet/agent-03/x" {
 		t.Fatalf("git calls = %+v", calls)
 	}
 }

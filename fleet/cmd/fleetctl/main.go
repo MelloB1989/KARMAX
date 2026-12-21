@@ -134,6 +134,13 @@ The operator's integrations (KARMAX gateway; fleetd holds KARMAX's token, never 
   approve <id> | deny <id> --reason "<why>" [--by <name>]
                                       decide on one (full scope; never on your own request)
 
+Repos (the gate on the git fleetd runs in them):
+  repo ls [--json]                    each repo under the code root: clean, trusted, untrusted
+                                      (url rewrites, git-lfs and the like, until trusted), changed
+                                      since trusted, or refused (keys trust never covers)
+  repo trust <repo>                   the operator, at a terminal: trust the repo's git config as it
+                                      is now; any change to it refuses the repo again
+
 Secrets (fleetd; a value is never listed, logged or put in an event):
   secret put <name> [--file <path>] [--allow-short]
                                       store one, the value from stdin (one trailing newline dropped)
@@ -975,6 +982,8 @@ func run(cmd string, args []string) error {
 		return answerCmd(args)
 	case "secret":
 		return secretCmd(args)
+	case "repo":
+		return repoCmd(args)
 
 	case "tell":
 		return tellCmd(args) // tell.go

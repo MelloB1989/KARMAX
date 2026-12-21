@@ -284,6 +284,9 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `PUT /v1/files/untar` | full | `fleetctl tui` (Files) | a folder's tar, unpacked into `dir` |
 | `GET /v1/files/lan` | full | `fleetctl tui` (Files) | the files' local-network addresses, certificate hash and a 12-hour token |
 | `GET /v1/aws` | full | `fleetctl tui` (AWS) | the operator's AWS account (`fleetapi.AWSReport`): who fleetd reads as, the month's cost (Cost Explorer, read every `cost_every`), every resource in the regions (read every `every`; `refresh=1` at once), and the parts that could not be read. Callers at once share one read; 404 without `aws:` in fleet.yaml |
+| `GET /v1/repos` | full | `fleetctl repo ls` | each repo under the code root as fleetd's git gate (safegit) sees it: `clean`, `trusted`, `untrusted` (keys only trust lets pass), `changed` since trusted, or `refused`; why, a planted hook, and who trusted it when |
+| `GET /v1/repos/config` | full | `fleetctl repo trust` | every key (`?repo=`) of a repo's git config as the trust prompt shows it, url and credential values hashed, and the `digest` of those lines and the files' bytes; (400) when the config has a key trust never covers |
+| `POST /v1/repos/trust` | full | `fleetctl repo trust` | the operator trusts a repo's git config as they were shown it (`repo`, `from`, `digest`); refused (403) with an agent identity or a session other than the operator's, and (400) when the config changed since it was shown or has a key trust never covers |
 | `GET /v1/projects` | full,console | `fleetctl project ls`, `fleetctl tui` (project view) | the projects with milestone progress (`all=1`: archived too); 501 until projects land |
 | `POST /v1/projects` | full | `fleetctl project add` | register a project: fleetd starts its lead on the desk and reads its plan |
 | `GET /v1/projects/{id}` | full,console | `fleetctl project show` | one project: milestones, plan tasks, task links |
@@ -291,6 +294,9 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/diff` | full,console | `fleetctl diff`, `fleetctl tui` (task detail) | a task's diff, parsed: its branch against its base, a snapshot (`snapshot=N`) or a commit (`commit=H`: one on the branch past its base, or a snapshot's; any other is 404), `path=` and `stat=1`, with its commits and snapshots. A guest gets 403, even for its own task: a diff is the shared repo's code. Snapshots leave out `snapshots.deny` (secrets: `.env*`, keys, `.ssh/`, ...) and files over `max_file_bytes` |
 | `GET /v1/diff/timeline` | full,console | `fleetctl tui` (task detail) | a task's merge-base, commits and snapshots, oldest first |
 | `POST /v1/projects/{id}/dispatch` | full | `fleetctl project dispatch` | run a ready or parked plan task now; its tries start over |
+| `GET /v1/projects/{id}/skills` | full | `fleetctl skills lib <id> ls` | the project's skills library (`[]skills.Skill`) for the operator's side. Leads are desk sessions with the operator's key, so they count as the operator; the rule that keeps one project's lead out of another's library applies once leads have keys of their own (future work) |
+| `POST /v1/projects/{id}/skills` | full | `fleetctl skills lib <id> add <dir>` | body: one skill as a gzipped tar under its name; swapped in whole for one of that name; the fleet's and the image's skill names are refused |
+| `DELETE /v1/projects/{id}/skills/{name}` | full | `fleetctl skills lib <id> rm <name>` | take a skill out of the library |
 | `GET /v1/threads` | full,console | `fleetctl threads` | messages between agents with their metadata, by `project`, `task`, `agent`, `kind`, `thread`, `after` |
 | `POST /v1/threads` | full,relay | `fleetctl tell` | a message to another agent or plan task; an agent sends as itself |
 | `POST /v1/block` | full,relay | `fleetctl block` | the agent's task waits on another; the other agent is told |

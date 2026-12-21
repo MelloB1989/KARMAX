@@ -237,7 +237,7 @@ func (f *Fleet) dropSnapshots(ctx context.Context, now time.Time) {
 			if keep[ref] || !strings.HasPrefix(ref, snapRefPrefix+id+"/") {
 				continue
 			}
-			if _, err := f.git(ctx, dir, "update-ref", "-d", ref); err != nil {
+			if _, err := f.git(ctx, dir, "update-ref", "-d", "--end-of-options", ref); err != nil {
 				f.Log("delete %s: %v", ref, err)
 				ok = false
 			}

@@ -424,6 +424,9 @@ func OwnerTokenVar(owner string) string {
 type Git struct {
 	Name  string `yaml:"name"`
 	Email string `yaml:"email"`
+	// AllowProtocols is GIT_ALLOW_PROTOCOL for the git fleetd runs on its
+	// host (safegit), e.g. "ssh:https"; empty is that.
+	AllowProtocols string `yaml:"allow_protocols"`
 }
 
 // Karmax is where fleetd tells KARMAX things.
@@ -714,6 +717,9 @@ func (c *Config) validate() error {
 	if a := c.Karmax.Asks; a != nil && a.CallbackListen != "api" && a.CallbackListen != "relay" && a.CallbackListen != "tailnet" {
 		return fmt.Errorf("karmax: asks: callback_listen %q: want api, relay or tailnet", a.CallbackListen)
 	}
+	if p := c.Git.AllowProtocols; p != "" && !gitProtocols.MatchString(p) {
+		return fmt.Errorf("git.allow_protocols %q: want protocol names joined by colons, e.g. ssh:https", p)
+	}
 	// A native orchestrator needs no host: its fleetd may start before its runners are declared.
 	if len(c.Hosts) == 0 {
 		if !c.Orchestrator.Native {
@@ -882,6 +888,8 @@ func (c *Config) validate() error {
 	}
 	return c.projectValidate()
 }
+
+var gitProtocols = regexp.MustCompile(`^[a-z][a-z0-9+.-]*(:[a-z][a-z0-9+.-]*)*$`)
 
 var envName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
 

@@ -33,6 +33,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/otlp"
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
 	"github.com/MelloB1989/karmax/fleet/internal/quotaprobe"
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 	"github.com/MelloB1989/karmax/fleet/internal/server"
 	"github.com/MelloB1989/karmax/fleet/internal/skills"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
@@ -48,6 +49,7 @@ func defaultConfig() string {
 }
 
 func main() {
+	safegit.ServeHelper() // cleanup's script runs its git through fleetd's gate
 	cfgPath := flag.String("config", defaultConfig(), "fleet.yaml")
 	once := flag.Bool("once", false, "run one tick and exit")
 	check := flag.Bool("check", false, "check the config and its tokens, then exit")
