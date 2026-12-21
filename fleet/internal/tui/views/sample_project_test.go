@@ -17,7 +17,7 @@ func TestSampleProjectViewsLoad(t *testing.T) {
 	if b := specs[0]; b.Name != "board" || b.Source.Fleet != "tasks" || b.Layout != "board" {
 		t.Errorf("board: %+v", b)
 	}
-	if c := specs[1]; c.Name != "commits" || len(c.Source.Command) != 3 || c.Source.Command[0] != "sh" || c.Source.Format != "table" {
+	if c := specs[1]; c.Name != "specs" || len(c.Source.Command) != 3 || c.Source.Command[0] != "sh" || c.Source.Format != "table" {
 		t.Errorf("commits: %+v", c)
 	}
 }

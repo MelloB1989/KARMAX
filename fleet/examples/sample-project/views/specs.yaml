@@ -1,0 +1,14 @@
+# The specs' sizes, read on fleetd's machine; no git: a view's command never runs git in an agent's repo.
+title: Specs
+order: 2
+refresh: 1m
+vars:
+  specs: specs
+source:
+  command: [sh, -c, "cd {{project.dir}}/{{vars.specs}} && printf 'lines words file\\n' && wc -l -w -- *.md"]
+  format: table
+  timeout: 15s
+columns:
+  - {field: file}
+  - {field: lines, format: count}
+  - {field: words, format: count}

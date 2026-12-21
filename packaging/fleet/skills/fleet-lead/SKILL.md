@@ -194,10 +194,10 @@ on_enter: {open: task, field: task}   # task diff thread file url
 ```
 
 ```yaml
-title: Commits
-vars: {base: main}
+title: Specs
+vars: {specs: specs}
 source:
-  command: [sh, -c, "printf 'hash\\tauthor\\twhen\\tsubject\\n'; git -C {{project.dir}} log --format='%h%x09%an%x09%ar%x09%s' -n 30 {{vars.base}}"]
+  command: [sh, -c, "cd {{project.dir}}/{{vars.specs}} && printf 'lines words file\\n' && wc -l -w -- *.md"]
   format: table                   # json jsonl table text markdown; table's first line is its header
   timeout: 15s
 ```
@@ -206,7 +206,9 @@ source:
   `sh -c` script each value is single-quoted for you.
 - `where:` filters rows (`state == "blocked" && messages > 2`); `sort: [-updated]`;
   `group_by:`; column formats text, age, bytes, bar, spark, badge, count, time.
-- Commands run as fleetd: keep them read-only, quick (`views.command_timeout`
+- Commands run as fleetd on its host: never `git` there (host-side git goes
+  only through fleetd's safegit; an agent can write the repo's config), and
+  keep them read-only, quick (`views.command_timeout`
   20s) and not too frequent (`views.min_every` 10s). Only the full scope sees
   their output.
 - The full schema is `fleet/internal/tui/views/schema.json`; the sample's
