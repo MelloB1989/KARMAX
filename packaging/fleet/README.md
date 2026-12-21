@@ -247,9 +247,9 @@ is written, and the `token_env` variable is required only when the section exist
   yaml-language-server (versions are the `*_VERSION` ARGs in the Dockerfile).
   Claude Code's `LSP` tool reaches them through `home/plugins/fleet-tools`, a
   local marketplace with one plugin, `fleet-lsp`, whose `.lsp.json` maps file
-  extensions to servers. It is built into a read-only plugin seed
-  (`CLAUDE_CODE_PLUGIN_SEED_DIR=/opt/claude-seed`) and enabled by
-  `enabledPlugins` in `home/settings.json`, so it loads offline. Check with
+  extensions to servers. `agent-run` installs it at every start
+  (`claude plugin marketplace add`, then `plugin install`, each only when
+  missing), offline because the marketplace is a local directory. Check with
   `claude -p hi --output-format stream-json --verbose`: the `init` event lists
   `fleet-lsp` under `plugins` and `LSP` under `tools`. To add a language, add a server to `.lsp.json`
   and install its binary in the Dockerfile.

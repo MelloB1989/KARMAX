@@ -136,19 +136,13 @@ COPY packaging/fleet/home/plugins /opt/fleet/plugins
 COPY --from=build /out/karmax /out/fleetctl /usr/local/bin/
 # worktrunk's own skill beside the fleet's: agent-run copies them all in.
 RUN cp -R /opt/worktrunk /opt/fleet/skills/worktrunk
-# The LSP plugin, from the local marketplace above, into a read-only plugin
-# seed: Claude Code loads it at start without the network (settings.json
-# enables it; CLAUDE_CODE_PLUGIN_SEED_DIR points at the seed).
-RUN CLAUDE_CODE_PLUGIN_CACHE_DIR=/opt/claude-seed claude plugin marketplace add /opt/fleet/plugins/fleet-tools \
- && CLAUDE_CODE_PLUGIN_CACHE_DIR=/opt/claude-seed claude plugin install fleet-lsp@fleet-tools \
- && rm -rf /root/.claude /root/.claude.json
+# The LSP plugin is installed from /opt/fleet/plugins by agent-run at start.
 RUN chmod 755 /opt/fleet/agent-run /opt/fleet/*.sh /usr/local/bin/kbuild \
       /usr/local/bin/gh /usr/local/bin/git-credential-fleet /usr/local/bin/fleet-gh-token \
  && cp /opt/fleet/settings.json "$HOME_DIR/.claude/settings.json" && chown "$UID:$GID" "$HOME_DIR/.claude/settings.json"
 
 ENV HOME=${HOME_DIR} \
     DISABLE_AUTOUPDATER=1 \
-    CLAUDE_CODE_PLUGIN_SEED_DIR=/opt/claude-seed \
     COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
     TERM=xterm-256color \
     LANG=C.UTF-8 \
