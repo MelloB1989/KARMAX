@@ -1,8 +1,13 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -215,6 +220,9 @@ func (f *Fleet) AwaitApproval(ctx context.Context, who Requester, id int64) (Cal
 	if err != nil {
 		return CallReply{}, err
 	}
+	if a.Kind != ledger.ApprovalKarmax {
+		return CallReply{}, fmt.Errorf("%w: approval %d is a %s approval, not a KARMAX call", ErrRefused, id, a.Kind)
+	}
 	// Only the agent that asked runs it, and only on the task it asked on.
 	if a.Agent != who.Name || a.Task != who.Task {
 		return CallReply{}, fmt.Errorf("%w: approval %d is not a request of yours on this task", ErrRefused, id)
@@ -344,9 +352,170 @@ func (f *Fleet) Decide(id int64, by string, approve bool, reason string, now tim
 		cur, _ := f.approval(id)
 		return cur, fmt.Errorf("%w: approval %d is %s, not pending", ErrConflict, id, cur.State)
 	}
+	if a.Kind != ledger.ApprovalKarmax {
+		cur, err := f.approval(id)
+		if err != nil {
+			return cur, err
+		}
+		f.projectDecided(cur, true, now)
+		return cur, nil
+	}
 	f.event(a.Agent, "karmax.decision", "", map[string]any{"tool": a.Tool, "task": a.Task, "class": config.ToolWrite,
 		"decision": to, "approval": id, "by": by})
 	return f.approval(id)
+}
+
+// Asks is KARMAX's asks API: project approvals reach the operator's chats, and the first answer, there or here, wins.
+type Asks interface {
+	Create(ctx context.Context, a outbound.KarmaxAsk) (outbound.KarmaxAskState, error)
+	Decide(ctx context.Context, id, decision, reason string) error
+}
+
+// SetAsks carries project approvals to KARMAX's asks; without it they go out through notify.
+func (f *Fleet) SetAsks(a Asks) {
+	f.merges.mu.Lock()
+	defer f.merges.mu.Unlock()
+	f.merges.asks = a
+}
+
+func (f *Fleet) operatorAsks() Asks {
+	f.merges.mu.Lock()
+	defer f.merges.mu.Unlock()
+	if f.cfg.Karmax.Asks == nil {
+		return nil
+	}
+	return f.merges.asks
+}
+
+// askKinds maps an approval's kind to the kind of KARMAX ask that carries it.
+var askKinds = map[string]string{ledger.ApprovalMerge: "merge", ledger.ApprovalSpec: "spec", ledger.ApprovalMilestone: "milestone"}
+
+// fileProjectApproval files a project approval (merge, plan, spec) and puts it to the operator: as a KARMAX ask with a
+// callback when asks are configured, else through notify. Nobody may decide on it as a.Agent.
+func (f *Fleet) fileProjectApproval(ctx context.Context, a ledger.Approval, title, body string, now time.Time) (ledger.Approval, error) {
+	a.State, a.At, a.Expires = ledger.Pending, now, now.Add(f.cfg.Merge.ApprovalTTL)
+	if len(a.Args) == 0 {
+		a.Args = json.RawMessage("{}")
+	}
+	var err error
+	if a.ID, err = f.db.AddApproval(a); err != nil {
+		return a, err
+	}
+	f.event(a.Agent, "fleet.approval", "", map[string]any{"approval": a.ID, "kind": a.Kind, "project": a.Project, "ref": a.Ref})
+	how := fmt.Sprintf("Approve: fleetctl approve %d — or deny: fleetctl deny %d --reason \"<why>\".", a.ID, a.ID)
+	if asks := f.operatorAsks(); asks != nil {
+		err := f.putAsk(ctx, asks, &a, title, body)
+		if err == nil {
+			return a, nil
+		}
+		f.Log("approval %d: karmax ask: %v", a.ID, err)
+	}
+	if f.notify != nil {
+		text := fmt.Sprintf("Approval %d (%s): %s\n%s\n%s", a.ID, a.Kind, title, body, how)
+		if err := f.notify.Notify(ctx, text); err != nil {
+			f.Log("notify: %v", err)
+		}
+	}
+	return a, nil
+}
+
+// putAsk files a KARMAX ask for an approval, its callback checked by a one-time token kept only as a hash.
+func (f *Fleet) putAsk(ctx context.Context, asks Asks, a *ledger.Approval, title, body string) error {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return err
+	}
+	token := hex.EncodeToString(raw)
+	sum := sha256.Sum256([]byte(token))
+	in := outbound.KarmaxAsk{Kind: cmp.Or(askKinds[a.Kind], "generic"), Title: title, Body: body, Options: []string{"approve", "deny"},
+		From: "fleetd", Ref: fmt.Sprintf("fleet-approval:%d", a.ID), TTLSeconds: int(time.Until(a.Expires).Seconds())}
+	if cb := f.cfg.Karmax.Asks.CallbackURL; cb != "" {
+		in.CallbackURL, in.CallbackToken = fmt.Sprintf("%s/v1/approvals/%d/callback", strings.TrimRight(cb, "/"), a.ID), token
+	}
+	actx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	got, err := asks.Create(actx, in)
+	if err != nil {
+		return err
+	}
+	hash := ""
+	if in.CallbackURL != "" {
+		hash = hex.EncodeToString(sum[:])
+	}
+	a.AskID = got.ID
+	return f.db.SetApprovalAsk(a.ID, got.ID, hash)
+}
+
+// projectDecided acts on a decided project approval: closes its KARMAX ask when the answer came from here, and sets its gate.
+func (f *Fleet) projectDecided(a ledger.Approval, closeAsk bool, now time.Time) {
+	f.event(a.Agent, "fleet.approval", "", map[string]any{"approval": a.ID, "kind": a.Kind, "decision": a.State, "by": a.DecidedBy})
+	if asks := f.operatorAsks(); closeAsk && asks != nil && a.AskID != "" {
+		decision := "deny"
+		if a.State == ledger.Approved {
+			decision = "approve"
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		if err := asks.Decide(ctx, a.AskID, decision, a.Note); err != nil && !errors.Is(err, outbound.ErrAskDecided) {
+			f.Log("approval %d: close karmax ask %s: %v", a.ID, a.AskID, err)
+		}
+		cancel()
+	}
+	f.approvalGate(a, now) // merges.go
+}
+
+// ApprovalCallback takes KARMAX's answer to an approval's ask. The bearer must be the approval's own token; only a
+// pending approval moves, so a second answer, here or there, is refused.
+func (f *Fleet) ApprovalCallback(id int64, bearer string, body []byte, now time.Time) error {
+	hash, err := f.db.ApprovalAskToken(id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: no approval %d", ErrNoTask, id)
+	}
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256([]byte(bearer))
+	if hash == "" || bearer == "" || subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(hash)) != 1 {
+		return fmt.Errorf("%w: not this approval's callback", ErrForbidden)
+	}
+	var ask outbound.KarmaxAskState
+	if err := json.Unmarshal(body, &ask); err != nil {
+		return fmt.Errorf("%w: the ask: %v", ErrBadInput, err)
+	}
+	a, err := f.approval(id)
+	if err != nil {
+		return err
+	}
+	if ask.ID != a.AskID {
+		return fmt.Errorf("%w: ask %q is not approval %d's", ErrBadInput, ask.ID, id)
+	}
+	to, note := "", ""
+	switch {
+	case ask.State == "expired":
+		to = ledger.Expired
+	case ask.State == "decided" && ask.Decision == "approve":
+		to = ledger.Approved
+	case ask.State == "decided" && ask.Decision == "deny":
+		to, note = ledger.Denied, cmp.Or(strings.TrimSpace(ask.Reason), "denied in chat")
+	default:
+		return fmt.Errorf("%w: ask %s is %s %s", ErrBadInput, ask.ID, ask.State, ask.Decision)
+	}
+	by := cmp.Or(ask.DecidedBy, ledger.Operator)
+	if ask.DecidedVia != "" {
+		by += " via " + ask.DecidedVia
+	}
+	won, err := f.db.MoveApproval(id, ledger.Pending, to, by, note, now)
+	if err != nil {
+		return err
+	}
+	if !won {
+		cur, _ := f.approval(id)
+		return fmt.Errorf("%w: approval %d is %s, not pending", ErrConflict, id, cur.State)
+	}
+	if a, err = f.approval(id); err != nil {
+		return err
+	}
+	f.projectDecided(a, false, now)
+	return nil
 }
 
 // argNames is the names of a call's arguments, never their values: the

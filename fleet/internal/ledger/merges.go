@@ -89,10 +89,10 @@ func (db *DB) AddMerge(m Merge) (int64, error) {
 
 // MergeUpdate changes a queued merge; a nil field is left as it is.
 type MergeUpdate struct {
-	State, Review, ReviewTask, ReviewNote, CI, CIJob, MergeCommit, Error, Task, Head, Checked *string
-	Risky                                                                                     *[]string
-	Approval                                                                                  *int64
-	Merged                                                                                    *time.Time
+	State, Review, ReviewTask, ReviewNote, CI, CIJob, MergeCommit, Error, Task, Branch, Head, Checked *string
+	Risky                                                                                             *[]string
+	Approval                                                                                          *int64
+	Merged                                                                                            *time.Time
 }
 
 // UpdateMerge applies u to a merge.
@@ -113,7 +113,7 @@ func (db *DB) updateMerge(id int64, was string, u MergeUpdate, now time.Time) (b
 		v   *string
 	}{{"state", u.State}, {"review", u.Review}, {"review_task", u.ReviewTask}, {"review_note", u.ReviewNote},
 		{"ci", u.CI}, {"ci_job", u.CIJob}, {"merge_commit", u.MergeCommit}, {"error", u.Error},
-		{"task", u.Task}, {"head", u.Head}, {"checked", u.Checked}} {
+		{"task", u.Task}, {"branch", u.Branch}, {"head", u.Head}, {"checked", u.Checked}} {
 		if f.v != nil {
 			sets = append(sets, f.col+"=?")
 			args = append(args, nullStr(*f.v))
