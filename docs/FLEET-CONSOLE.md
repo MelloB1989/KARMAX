@@ -285,6 +285,9 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/projects` | full,console | `fleetctl project ls`, `fleetctl tui` (project view) | the projects with milestone progress (`all=1`: archived too); 501 until projects land |
 | `GET /v1/projects/{id}` | full,console | `fleetctl project show` | one project: milestones, plan tasks, task links |
 | `POST /v1/projects/{id}/import` | full | `fleetctl project import` | read the plan file from the base branch now |
+| `GET /v1/projects/{id}/skills` | full | `fleetctl skills lib <id> ls` | the project's skills library (`[]skills.Skill`); `from=` is the caller's session: the project's lead or the operator's side, never another project's lead |
+| `POST /v1/projects/{id}/skills` | full | `fleetctl skills lib <id> add <dir>` | body: one skill as a gzipped tar under its name; swapped in whole for one of that name; the fleet's and the image's skill names are refused |
+| `DELETE /v1/projects/{id}/skills/{name}` | full | `fleetctl skills lib <id> rm <name>` | take a skill out of the library |
 | `GET /v1/threads` | full,console | `fleetctl threads` | messages between agents with their metadata, by `project`, `task`, `agent`, `kind`, `thread`, `after` |
 | `POST /v1/threads` | full,relay | `fleetctl tell` | a message to another agent or plan task; an agent sends as itself |
 | `POST /v1/block` | full,relay | `fleetctl block` | the agent's task waits on another; the other agent is told |
