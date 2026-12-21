@@ -257,8 +257,10 @@ func (f *Fleet) sourceReg(source string) *skills.Registry {
 // skill (errSkillsBusy), and is never replaced under it; one missing is sent
 // again. The container is left alone only when its record says it holds that
 // already; the record is dropped before the script runs and written again
-// only when the script, the packing and the listing all say it worked. With
-// none to give, a clear that fails is logged, not fatal: the task runs without.
+// only when the script, the packing and the listing all say it worked, with
+// only the skills whose sum the container lists. A failed install clears the
+// task's skills. With none to give, a clear that fails is logged, not fatal:
+// the task runs without.
 func (f *Fleet) giveSkills(ctx context.Context, worker, task string, want []taskSkill) error {
 	agent := identity.Base(worker)
 	mu, _ := skillLocks.LoadOrStore(skillKey{f, agent}, &sync.Mutex{})
@@ -288,25 +290,28 @@ func (f *Fleet) giveSkills(ctx context.Context, worker, task string, want []task
 		return nil
 	}
 	err = f.setInstalled(agent, nil)
-	var have map[string]bool
+	var have map[string]string
 	if err == nil {
 		have, err = f.installSkills(ctx, worker, want, held)
 	}
 	if err == nil {
 		var missing []string
 		for _, s := range want {
-			if !have[s.name] {
+			if have[s.name] != s.sum {
 				missing = append(missing, s.name)
 			}
 		}
 		if len(missing) > 0 {
-			err = fmt.Errorf("the container does not list %s after the install", strings.Join(missing, ", "))
+			err = fmt.Errorf("the container does not list %s as sent after the install", strings.Join(missing, ", "))
 		}
 	}
 	if err != nil {
 		if len(want) == 0 {
 			f.Log("skills: clearing %s's skills for %s: %v", worker, task, err)
 			return nil
+		}
+		if cerr := f.db.SetTaskSkills(task, nil); cerr != nil {
+			f.Log("skills: clearing %s's skills record: %v", task, cerr)
 		}
 		names := make([]string, len(want))
 		for i, s := range want {
@@ -316,7 +321,7 @@ func (f *Fleet) giveSkills(ctx context.Context, worker, task string, want []task
 	}
 	rec := installedRec{Skills: []string{}}
 	for _, e := range union {
-		if have[parseEntry(e).name] {
+		if s := parseEntry(e); have[s.name] == s.sum {
 			rec.Skills = append(rec.Skills, e)
 		}
 	}
@@ -328,9 +333,9 @@ func (f *Fleet) giveSkills(ctx context.Context, worker, task string, want []task
 
 // installSkills runs installScript in worker's container with want's skills
 // and held's (kept where the container has them already) and returns the
-// skill names it lists after. An error from the container, the script or the
+// skills it lists after, by name, each with the sum its marker holds. An error from the container, the script or the
 // packing is the install's.
-func (f *Fleet) installSkills(ctx context.Context, worker string, want []taskSkill, held map[string]taskSkill) (map[string]bool, error) {
+func (f *Fleet) installSkills(ctx context.Context, worker string, want []taskSkill, held map[string]taskSkill) (map[string]string, error) {
 	var give []taskSkill
 	for _, s := range want {
 		if _, ok := held[s.name]; !ok {
@@ -370,11 +375,13 @@ func (f *Fleet) installSkills(ctx context.Context, worker string, want []taskSki
 	if err != nil {
 		return nil, err
 	}
-	have := map[string]bool{}
+	have := map[string]string{}
 	sc := bufio.NewScanner(&out)
 	for sc.Scan() {
-		if n, ok := strings.CutPrefix(sc.Text(), "have "); ok && skills.Name.MatchString(n) {
-			have[n] = true
+		if l, ok := strings.CutPrefix(sc.Text(), "have "); ok {
+			if n, sum, _ := strings.Cut(l, " "); skills.Name.MatchString(n) {
+				have[n] = sum
+			}
 		}
 	}
 	return have, sc.Err()
@@ -384,7 +391,8 @@ func (f *Fleet) installSkills(ctx context.Context, worker string, want []taskSki
 // those named in its arguments (a copy of one of those in the tar is used
 // only when it is missing), the fleet's own and the image's, and nothing
 // else. It stages first and swaps after, putting everything back should a
-// step fail; on success it lists, by name, the skill directories there.
+// step fail; on success it lists, by name, the skill directories there, each
+// with the sum in its marker.
 const installScript = `set -e
 d="$HOME/.claude/skills"
 o="${FLEET_OPT:-/opt/fleet}/skills"
@@ -441,11 +449,17 @@ done
 for p in "$d"/*; do
   [ -d "$p" ] && [ ! -L "$p" ] || continue
   n=${p##*/}
-  if named "$n"; then printf 'have %s\n' "$n"; fi
+  named "$n" || continue
+  s=
+  if [ -f "$p/.fleet-skill" ] && [ ! -L "$p/.fleet-skill" ]; then
+    s=$(head -c 64 "$p/.fleet-skill" | tr -cd '0-9a-f')
+  fi
+  printf 'have %s %s\n' "$n" "$s"
 done
 `
 
-// packSkills writes the skills as one plain tar, each under its name.
+// packSkills writes the skills as one plain tar, each under its name with a
+// marker holding its sum.
 func packSkills(want []taskSkill, w io.Writer) error {
 	tw := tar.NewWriter(w)
 	for _, s := range want {
@@ -455,6 +469,13 @@ func packSkills(want []taskSkill, w io.Writer) error {
 		pr.CloseWithError(err)
 		if err != nil {
 			return fmt.Errorf("packing %s: %w", s.name, err)
+		}
+		sum := []byte(s.sum + "\n")
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: s.name + "/" + skills.Marker, Mode: 0o644, Size: int64(len(sum))}); err != nil {
+			return err
+		}
+		if _, err := tw.Write(sum); err != nil {
+			return err
 		}
 	}
 	return tw.Close()
