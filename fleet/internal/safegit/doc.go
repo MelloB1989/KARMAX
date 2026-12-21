@@ -15,15 +15,24 @@
 //
 // Git reads the config again when it starts, after the gate has read it. A
 // process that can write the repo in between can swap a clean config for one
-// that names a program, and git runs it. The gate is therefore safe only
-// where nothing can write a repo's git dir while fleetd's git runs in it:
-// true where agents run on remote runners and fleetd's host holds the only
-// copy it runs git in. Where agents mount the shared code and write it
-// while fleetd reads it (the local-mount setup), callers set
-// Options.Untrusted; the -c overrides and the environment still turn off
-// fsmonitor, hooks, pagers, editors, ssh, credential helpers, external
-// diffs and textconv whatever the config says, but filters, merge drivers
-// and url rewrites are left to the gate. Running read-only commands for
-// such trees in a throwaway container (no network, read-only, nobody's
-// uid) is still to do.
+// that names a program, and git runs it; so can a nested repo's config,
+// which git reads when it looks into a populated gitlink. The gate alone is
+// therefore safe only where nothing can write a repo while fleetd's git runs
+// in it: on remote runners, where fleetd's host holds the only copy.
+//
+// Where agents on fleetd's host mount the code read-write, its dirs are
+// Options.Untrusted, and git there runs in the box: a long-lived container
+// with no network, no secrets, none of fleetd's environment, a read-only
+// root and the code mounted read-only, as a uid that is not root, through
+// docker exec with a time limit and a cap on its output. A program the repo
+// names runs there, and can read the code and write only the box's /tmp.
+// What git writes goes to a Scratch: an index and an object dir in that
+// /tmp, whose objects Keep unpacks into the repo. The repo itself is
+// written only on this host, by plumbing that reads no filter or driver
+// (hostWrite: update-ref, symbolic-ref, worktree remove|unlock|prune, and
+// Keep's unpack-objects).
+//
+// On this host, a command that reads the work tree first gates every repo
+// nested in it, and every call passes --ignore-submodules=all where git
+// takes it.
 package safegit

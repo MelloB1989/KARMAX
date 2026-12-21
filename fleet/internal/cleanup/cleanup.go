@@ -210,11 +210,16 @@ func args(cut time.Time, dry bool, mode string) []string {
 }
 
 // Local runs the script on this machine, its git through safegit's gate:
-// the program's own helper (safegit.ServeHelper), else no git at all, and
-// every checkout is then kept.
+// the program's own helper (safegit.ServeHelper), which asks this process
+// for each command, else no git at all, and every checkout is then kept.
 func Local(ctx context.Context, args ...string) ([]byte, error) {
+	senv, stop, err := safegit.HelperEnv(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer stop()
 	cmd := exec.CommandContext(ctx, "sh", append([]string{"-c", hostGit + script, "sh"}, args...)...)
-	cmd.Env = append(os.Environ(), "FLEET_SAFEGIT="+safegit.HelperArgv()[0])
+	cmd.Env = append(append(os.Environ(), "FLEET_SAFEGIT="+safegit.HelperArgv()[0]), senv...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

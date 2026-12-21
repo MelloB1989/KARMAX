@@ -35,10 +35,11 @@ func Snapshot(ctx context.Context, dir, ref string) (sha, at string, err error) 
 	if err != nil {
 		return "", "", err
 	}
-	tree, head, err := worktreeTree(ctx, dir)
+	tree, head, s, err := worktreeTree(ctx, dir)
 	if err != nil {
 		return "", "", err
 	}
+	defer s.Close()
 	if head != "" {
 		if ht, err := run(ctx, dir, nil, "rev-parse", "--verify", "--end-of-options", head+"^{tree}"); err == nil && ht == tree {
 			return "", "", nil
@@ -59,16 +60,19 @@ func Snapshot(ctx context.Context, dir, ref string) (sha, at string, err error) 
 		}
 	}
 	msg := "snapshot"
-	if st, err := run(ctx, dir, nil, "diff", "--shortstat", "--end-of-options", from, tree); err == nil && strings.TrimSpace(st) != "" {
+	if st, err := run(ctx, dir, s.Env(), "diff", "--shortstat", "--end-of-options", from, tree); err == nil && strings.TrimSpace(st) != "" {
 		msg += ":" + strings.TrimRight(st, " ")
 	}
 	args := []string{"commit-tree", "--no-gpg-sign", tree, "-m", msg}
 	if head != "" {
 		args = append(args, "-p", head)
 	}
-	env := []string{"GIT_AUTHOR_NAME=" + snapName, "GIT_AUTHOR_EMAIL=" + snapEmail,
-		"GIT_COMMITTER_NAME=" + snapName, "GIT_COMMITTER_EMAIL=" + snapEmail}
+	env := append(s.Env(), "GIT_AUTHOR_NAME="+snapName, "GIT_AUTHOR_EMAIL="+snapEmail,
+		"GIT_COMMITTER_NAME="+snapName, "GIT_COMMITTER_EMAIL="+snapEmail)
 	if sha, err = run(ctx, dir, env, args...); err != nil {
+		return "", "", err
+	}
+	if err := s.Keep(ctx); err != nil {
 		return "", "", err
 	}
 	for i := 0; ; i++ {
