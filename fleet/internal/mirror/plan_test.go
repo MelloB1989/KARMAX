@@ -3,6 +3,7 @@ package mirror
 import (
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -57,7 +58,6 @@ func TestPlanPush(t *testing.T) {
 	}
 	ups, skips := PlanPush(canon, mirror, anc)
 	wantUps := []Update{
-		{Ref: "refs/fleet/snap/t/1", Old: "b", New: "c", Force: true},
 		{Ref: "refs/heads/main", Old: "a", New: "c"},
 		{Ref: "refs/heads/new", New: "a"},
 		{Ref: "refs/tags/v2", New: "a"},
@@ -65,7 +65,7 @@ func TestPlanPush(t *testing.T) {
 	if !slices.Equal(ups, wantUps) {
 		t.Errorf("updates =\n %v\nwant\n %v", ups, wantUps)
 	}
-	wantSkips := []string{"refs/heads/moved", "refs/tags/v1"}
+	wantSkips := []string{"refs/fleet/snap/t/1", "refs/heads/moved", "refs/tags/v1"}
 	var got []string
 	for _, s := range skips {
 		got = append(got, s.Ref)
@@ -77,40 +77,54 @@ func TestPlanPush(t *testing.T) {
 		if u.Ref == "refs/heads/fleet/agent-01" {
 			t.Error("an agent's branch went out")
 		}
-		if u.Force && u.Ref[:11] == "refs/heads/" {
-			t.Errorf("forced a branch: %v", u)
+		if u.Rescue || u.Old != "" && !anc(u.Old, u.New) {
+			t.Errorf("not a fast-forward: %v", u)
 		}
 	}
 }
 
 func TestPlanFetch(t *testing.T) {
 	canon := map[string]string{
-		"refs/heads/main": "a", "refs/heads/fleet/same": "b", "refs/heads/fleet/behind": "a",
-		"refs/heads/fleet/ahead": "c", "refs/heads/fleet/diverged": "c", "refs/heads/fleet/busy": "a",
-		"refs/fleet/snap/t/1": "a",
+		"refs/heads/main": "a", "refs/heads/fleet/agent-01/same": "b", "refs/heads/fleet/agent-01/behind": "a",
+		"refs/heads/fleet/agent-01/ahead": "c", "refs/heads/fleet/agent-01/rebased": "c", "refs/heads/fleet/agent-01/busy": "a",
+		"refs/heads/fleet/agent-09/diverged": "c", "refs/heads/fleet/agent-01/twice": "a",
+		"refs/fleet/snap/t/1": "a", "refs/fleet/rescue/q/1": "a", "refs/fleet/rescue/q/1-runner-1": "b",
 	}
 	mirror := map[string]string{
-		"refs/heads/main": "c", "refs/heads/fleet/same": "b", "refs/heads/fleet/behind": "c",
-		"refs/heads/fleet/ahead": "b", "refs/heads/fleet/diverged": "x", "refs/heads/fleet/busy": "c",
-		"refs/heads/fleet/new": "x", "refs/tags/v9": "x", "refs/fleet/snap/t/1": "b", "refs/fleet/snap/t/2": "c",
-		"refs/fleet/rescue/r": "x",
+		"refs/heads/main": "c", "refs/heads/fleet/agent-01/same": "b", "refs/heads/fleet/agent-01/behind": "c",
+		"refs/heads/fleet/agent-01/ahead": "b", "refs/heads/fleet/agent-01/rebased": "x", "refs/heads/fleet/agent-01/busy": "c",
+		"refs/heads/fleet/agent-09/diverged": "x", "refs/heads/fleet/agent-09/new": "x", "refs/heads/fleet/agent-01/twice": "c",
+		"refs/tags/v9": "x", "refs/fleet/snap/t/1": "b", "refs/fleet/snap/t/2": "c", "refs/fleet/rescue/r": "x",
+		"refs/fleet/rescue/q/1": "c",
 	}
-	ups, skips := PlanFetch(canon, mirror, anc, map[string]bool{"refs/heads/fleet/busy": true})
+	owns := func(r string) bool { return strings.HasPrefix(r, "refs/heads/fleet/agent-01/") }
+	ups, skips := PlanFetch(canon, mirror, anc, Fetch{
+		CheckedOut: map[string]bool{"refs/heads/fleet/agent-01/busy": true},
+		Owns:       owns,
+		Elsewhere:  map[string]bool{"refs/heads/fleet/agent-01/twice": true},
+		Host:       "runner-1",
+	})
 	want := []Update{
 		{Ref: "refs/fleet/rescue/r", New: "x"},
+		{Ref: "refs/fleet/snap/t/1-runner-1", New: "b"}, // both made it: the host's kept beside canonical's
 		{Ref: "refs/fleet/snap/t/2", New: "c"},
-		{Ref: "refs/heads/fleet/behind", Old: "a", New: "c"},
-		{Ref: "refs/heads/fleet/new", New: "x"},
+		{Ref: "refs/heads/fleet/agent-01/behind", Old: "a", New: "c"},
+		{Ref: "refs/heads/fleet/agent-01/rebased", Old: "c", New: "x", Rescue: true},
+		{Ref: "refs/heads/fleet/agent-09/new", New: "x"},
 	}
 	if !slices.Equal(ups, want) {
 		t.Errorf("updates =\n %v\nwant\n %v", ups, want)
 	}
-	wantSkips := map[string]bool{"refs/heads/fleet/busy": true, "refs/heads/fleet/diverged": true}
+	wantSkips := map[string]string{
+		"refs/heads/fleet/agent-01/busy":     "checked out",
+		"refs/heads/fleet/agent-09/diverged": "diverged",
+		"refs/heads/fleet/agent-01/twice":    "two hosts",
+	}
 	if len(skips) != len(wantSkips) {
 		t.Errorf("skips = %v", skips)
 	}
 	for _, s := range skips {
-		if !wantSkips[s.Ref] {
+		if w, ok := wantSkips[s.Ref]; !ok || !strings.Contains(s.Why, w) {
 			t.Errorf("skipped %v", s)
 		}
 	}

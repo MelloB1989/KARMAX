@@ -8,10 +8,11 @@ import (
 	"strings"
 )
 
-// Update sets Ref from Old ("" when it is new) to New.
+// Update sets Ref from Old ("" when it is new) to New. Rescue keeps Old
+// under a rescue ref first: the update is not a fast-forward.
 type Update struct {
 	Ref, Old, New string
-	Force         bool
+	Rescue        bool
 }
 
 // Skip is a ref a plan leaves alone, and why.
@@ -72,7 +73,7 @@ func Outgoing(canon map[string]string, anc Ancestor) map[string]string {
 }
 
 // PlanPush is how a mirror catches up with canonical. A branch moves only by
-// fast-forward; a tag is only created; fleetd's own refs follow canonical.
+// fast-forward; a tag or one of fleetd's own refs is only created.
 func PlanPush(canon, mirror map[string]string, anc Ancestor) ([]Update, []Skip) {
 	var ups []Update
 	var skips []Skip
@@ -85,7 +86,7 @@ func PlanPush(canon, mirror map[string]string, anc Ancestor) ([]Update, []Skip) 
 		case !ok:
 			ups = append(ups, Update{Ref: r, New: want})
 		case isFleetRef(r):
-			ups = append(ups, Update{Ref: r, Old: have, New: want, Force: true})
+			skips = append(skips, Skip{r, "the mirror's differs: kept, and taken back under its own name"})
 		case strings.HasPrefix(r, tags):
 			skips = append(skips, Skip{r, "the mirror's tag differs"})
 		case anc(have, want):
@@ -97,10 +98,25 @@ func PlanPush(canon, mirror map[string]string, anc Ancestor) ([]Update, []Skip) 
 	return ups, skips
 }
 
+// Fetch is what PlanFetch needs besides the refs.
+type Fetch struct {
+	// CheckedOut are branches checked out in a canonical worktree: never moved.
+	CheckedOut map[string]bool
+	// Owns reports whether a fleet/<agent>/ branch is one of this host's
+	// agents': taken even when it was rebased, its old tip rescued.
+	Owns func(ref string) bool
+	// Elsewhere are branches another host's mirror has at another commit.
+	Elsewhere map[string]bool
+	// Host names the copy of a fleetd ref the mirror made differently.
+	Host string
+}
+
 // PlanFetch is what canonical takes back from a mirror: the agents' fleet/*
-// branches, by fast-forward only and never one checked out in canonical, and
-// fleetd's refs canonical lacks.
-func PlanFetch(canon, mirror map[string]string, anc Ancestor, checkedOut map[string]bool) ([]Update, []Skip) {
+// branches and fleetd's refs, never overwriting canonical's. A branch of this
+// host's own agents is taken even when it is not a fast-forward (its old tip
+// rescued); any other moves only by fast-forward, and a name two hosts both
+// pushed is left alone.
+func PlanFetch(canon, mirror map[string]string, anc Ancestor, p Fetch) ([]Update, []Skip) {
 	var ups []Update
 	var skips []Skip
 	for _, r := range sorted(mirror) {
@@ -110,18 +126,26 @@ func PlanFetch(canon, mirror map[string]string, anc Ancestor, checkedOut map[str
 		case isFleetRef(r):
 			if !ok {
 				ups = append(ups, Update{Ref: r, New: want})
+			} else if have != want && p.Host != "" {
+				if _, taken := canon[r+"-"+p.Host]; !taken {
+					ups = append(ups, Update{Ref: r + "-" + p.Host, New: want})
+				}
 			}
 		case !strings.HasPrefix(r, agentPfx):
 		case ok && have == want:
-		case checkedOut[r]:
+		case p.Elsewhere[r]:
+			skips = append(skips, Skip{r, "pushed from two hosts: another host's mirror has it at another commit"})
+		case p.CheckedOut[r]:
 			skips = append(skips, Skip{r, "checked out in a canonical worktree"})
 		case !ok:
 			ups = append(ups, Update{Ref: r, New: want})
 		case anc(have, want):
 			ups = append(ups, Update{Ref: r, Old: have, New: want})
-		case anc(want, have):
+		case anc(want, have): // canonical is ahead: nothing to take
+		case p.Owns != nil && p.Owns(r):
+			ups = append(ups, Update{Ref: r, Old: have, New: want, Rescue: true})
 		default:
-			skips = append(skips, Skip{r, "diverged: canonical and the mirror both have commits the other lacks"})
+			skips = append(skips, Skip{r, "diverged, and not a branch of this host's agents: canonical and the mirror both have commits the other lacks"})
 		}
 	}
 	return ups, skips

@@ -2,11 +2,14 @@ package mirror
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/hostlink"
 )
@@ -45,7 +48,10 @@ func commit(t *testing.T, dir, file string) string {
 	return gitIn(t, dir, "rev-parse", "HEAD")
 }
 
-func TestSyncOverLink(t *testing.T) {
+// fixture is canonical with one commit and a syncer to a host whose code is
+// a directory here, reached through the ssh shim.
+func fixture(t *testing.T) (s *Syncer, canon, hostCode string) {
+	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git")
 	}
@@ -64,28 +70,51 @@ func TestSyncOverLink(t *testing.T) {
 		"GIT_COMMITTER_NAME": "agent-01", "GIT_COMMITTER_EMAIL": "agent-01@example.com"} {
 		t.Setenv(k, v)
 	}
-
-	code, hostCode := filepath.Join(tmp, "code"), filepath.Join(tmp, "runner-1", "code")
-	canon := filepath.Join(code, "proj")
-	if err := os.MkdirAll(canon, 0o755); err != nil {
+	code := filepath.Join(tmp, "code")
+	hostCode = filepath.Join(tmp, "runner-1", "code")
+	canon = filepath.Join(code, "proj")
+	link := filepath.Join(tmp, "link")
+	for _, d := range []string{canon, hostCode, link, filepath.Join(tmp, "runner-1", "mirror")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(link, "ctl"), nil, 0o600); err != nil { // the master is up
 		t.Fatal(err)
 	}
 	gitIn(t, canon, "init", "-q", "-b", "main")
-	a := commit(t, canon, "a")
+	commit(t, canon, "a")
+	s = &Syncer{Host: "runner-1", Code: code, RemoteCode: hostCode, MirrorDir: filepath.Join(tmp, "runner-1", "mirror"),
+		Remote: hostlink.Spec{Host: "runner-1", Target: "fleet@runner-1.example.com", Dir: link},
+		Owns:   func(r string) bool { return strings.HasPrefix(r, "refs/heads/fleet/agent-01/") },
+		TaskOf: func(string) string { return "T1" }}
+	return s, canon, hostCode
+}
+
+func TestSyncOverLink(t *testing.T) {
+	s, canon, hostCode := fixture(t)
+	a := gitIn(t, canon, "rev-parse", "HEAD")
 	gitIn(t, canon, "tag", "v1")
 	gitIn(t, canon, "update-ref", "refs/fleet/snap/t1/1", a)
-
-	s := &Syncer{Host: "runner-1", Code: code, RemoteCode: hostCode,
-		Remote: hostlink.Spec{Host: "runner-1", Target: "fleet@runner-1.example.com", Dir: filepath.Join(tmp, "link")}}
 	ctx := context.Background()
 
 	// Dispatch to an empty host: the mirror and checkout are made and current.
-	if _, err := s.Out(ctx, "proj"); err != nil {
+	res, err := s.Out(ctx, "proj")
+	if err != nil {
 		t.Fatal(err)
 	}
+	if res.Base != "main" || res.Canon != a || res.Mirror != a || res.BaseSkipped {
+		t.Fatalf("first sync = %+v", res)
+	}
 	m := s.MirrorPath("proj")
+	if !strings.HasPrefix(m, s.MirrorDir) || strings.HasPrefix(m, hostCode) {
+		t.Fatalf("mirror %s is under the code dir", m)
+	}
 	if got := gitIn(t, m, "rev-parse", "refs/heads/main", "refs/tags/v1", "refs/fleet/snap/t1/1"); got != a+"\n"+a+"\n"+a {
 		t.Fatalf("mirror refs = %q", got)
+	}
+	if got := gitIn(t, m, "config", "core.hooksPath"); got != "/dev/null" {
+		t.Fatalf("mirror core.hooksPath = %q", got)
 	}
 	work := filepath.Join(hostCode, "proj")
 	if got := gitIn(t, work, "rev-parse", "HEAD"); got != a {
@@ -95,56 +124,199 @@ func TestSyncOverLink(t *testing.T) {
 		t.Fatalf("checkout origin = %s, want %s", got, m)
 	}
 
-	// Canonical moves on: the mirror fast-forwards.
+	// Canonical moves on: the mirror and the checkout's clean main fast-forward.
 	b := commit(t, canon, "b")
-	if _, err := s.Out(ctx, "proj"); err != nil {
-		t.Fatal(err)
+	if res, err = s.Out(ctx, "proj"); err != nil || res.BaseSkipped {
+		t.Fatal(err, res)
 	}
 	if got := gitIn(t, m, "rev-parse", "main"); got != b {
 		t.Fatalf("mirror main = %s, want %s", got, b)
 	}
+	if got := gitIn(t, work, "rev-parse", "main"); got != b {
+		t.Fatalf("checkout main = %s, want %s: not fast-forwarded", got, b)
+	}
+
+	// Checked out dirty, it is left as it is, and the sync says so.
+	if err := os.WriteFile(filepath.Join(work, "a"), []byte("edited"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c := commit(t, canon, "c")
+	if res, err = s.Out(ctx, "proj"); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitIn(t, work, "rev-parse", "main"); got != b || len(res.Notes) != 1 || !strings.Contains(res.Notes[0], "dirty") {
+		t.Fatalf("dirty checkout main = %s, notes %q", got, res.Notes)
+	}
+	gitIn(t, work, "checkout", "-q", "--", "a")
 
 	// An agent pushes its branch to origin: it comes back into canonical.
 	gitIn(t, work, "fetch", "-q", "origin")
 	gitIn(t, work, "switch", "-q", "-c", "fleet/agent-01/x", "origin/main")
 	x := commit(t, work, "x")
 	gitIn(t, work, "push", "-q", "origin", "fleet/agent-01/x")
-	res, err := s.Back(ctx, "proj")
-	if err != nil {
+	if res, err = s.Back(ctx, "proj"); err != nil {
 		t.Fatal(err)
 	}
 	if got := gitIn(t, canon, "rev-parse", "refs/heads/fleet/agent-01/x"); got != x {
 		t.Fatalf("canonical fleet/agent-01/x = %s, want %s (%+v)", got, x, res)
 	}
 
-	// Canonical's own fleet/ branch never overwrites the agent's on the mirror,
-	// and a mirror branch moved by someone else is left alone.
-	gitIn(t, canon, "update-ref", "refs/heads/fleet/agent-01/x", b)
+	// The agent rebases its branch and force-pushes: canonical takes it, and
+	// keeps the old tip under a rescue ref, which goes out to the mirror too.
+	gitIn(t, work, "reset", "-q", "--hard", "origin/main")
+	x2 := commit(t, work, "x2")
+	gitIn(t, work, "push", "-q", "-f", "origin", "fleet/agent-01/x")
+	if res, err = s.Back(ctx, "proj"); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitIn(t, canon, "rev-parse", "fleet/agent-01/x", "refs/fleet/rescue/T1/1"); got != x2+"\n"+x {
+		t.Fatalf("rebased branch and rescue = %q, want %s and %s (%+v)", got, x2, x, res)
+	}
+	if len(res.Notes) != 1 || !strings.Contains(res.Notes[0], "refs/fleet/rescue/T1/1") {
+		t.Errorf("notes = %q", res.Notes)
+	}
+
+	// Someone else's branch that diverged is reported, not taken.
+	gitIn(t, canon, "update-ref", "refs/heads/fleet/agent-09/y", b)
+	gitIn(t, work, "switch", "-q", "-c", "fleet/agent-09/y", a)
+	commit(t, work, "y")
+	gitIn(t, work, "push", "-q", "origin", "fleet/agent-09/y")
+	if res, err = s.Back(ctx, "proj"); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitIn(t, canon, "rev-parse", "fleet/agent-09/y"); got != b || len(res.Skipped) != 1 || !strings.Contains(res.Skipped[0].Why, "diverged") {
+		t.Fatalf("someone else's diverged branch: canonical %s, %+v", got, res)
+	}
+
+	// The mirror's main moved by someone else: the sync is not a success.
 	gitIn(t, work, "switch", "-q", "-c", "side", "origin/main")
 	side := commit(t, work, "side")
 	gitIn(t, work, "push", "-q", "origin", "side:main")
-	commit(t, canon, "c")
+	commit(t, canon, "d")
 	res, err = s.Out(ctx, "proj")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := gitIn(t, m, "rev-parse", "fleet/agent-01/x", "main"); got != x+"\n"+side {
-		t.Fatalf("mirror fleet/x and main = %q, want the agent's and side", got)
+	if !res.BaseSkipped || res.Mirror != side || res.Canon == side {
+		t.Fatalf("stuck main not flagged: %+v", res)
 	}
-	if len(res.Skipped) != 1 || res.Skipped[0].Ref != "refs/heads/main" {
-		t.Fatalf("skipped = %+v", res.Skipped)
+	if base, mt, ct := s.Tips(ctx, "proj"); base != "main" || mt != side || ct != res.Canon {
+		t.Errorf("tips = %s %s %s", base, mt, ct)
 	}
+	_ = c
 
 	// A branch checked out in a canonical worktree is not moved under it.
 	gitIn(t, work, "switch", "-q", "fleet/agent-01/x")
-	commit(t, work, "y")
+	commit(t, work, "z")
 	gitIn(t, work, "push", "-q", "origin", "fleet/agent-01/x")
-	gitIn(t, canon, "update-ref", "refs/heads/fleet/agent-01/x", x)
-	gitIn(t, canon, "worktree", "add", "-q", filepath.Join(tmp, "wt"), "fleet/agent-01/x")
+	gitIn(t, canon, "worktree", "add", "-q", filepath.Join(filepath.Dir(canon), "wt"), "fleet/agent-01/x")
 	if res, err = s.Back(ctx, "proj"); err != nil {
 		t.Fatal(err)
 	}
-	if got := gitIn(t, canon, "rev-parse", "fleet/agent-01/x"); got != x || len(res.Skipped) != 1 {
+	if got := gitIn(t, canon, "rev-parse", "fleet/agent-01/x"); got != x2 || len(res.Skipped) != 2 {
 		t.Fatalf("checked-out branch moved to %s (%+v)", got, res)
 	}
+}
+
+// Hooks an agent plants in the mirror (it can write there) never run as the
+// ssh user: not in hooks/, not through the mirror's config.
+func TestPlantedHookDoesNotRun(t *testing.T) {
+	s, canon, _ := fixture(t)
+	ctx := context.Background()
+	if _, err := s.Out(ctx, "proj"); err != nil {
+		t.Fatal(err)
+	}
+	m := s.MirrorPath("proj")
+	tmp := t.TempDir()
+	ran := filepath.Join(tmp, "ran")
+	hook := "#!/bin/sh\necho $0 >> " + ran + "\n"
+	evil := filepath.Join(tmp, "evil")
+	_ = os.MkdirAll(evil, 0o755)
+	_ = os.Chmod(filepath.Join(m, "hooks"), 0o755)
+	for _, d := range []string{filepath.Join(m, "hooks"), evil} {
+		for _, h := range []string{"pre-receive", "update", "post-receive", "post-update", "reference-transaction"} {
+			if err := os.WriteFile(filepath.Join(d, h), []byte(hook), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	gitIn(t, m, "config", "core.hooksPath", evil)
+	commit(t, canon, "b")
+	res, err := s.Out(ctx, "proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Updated) == 0 {
+		t.Fatal("nothing pushed: the hooks were never put to the test")
+	}
+	if _, err := s.Back(ctx, "proj"); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(ran); err == nil {
+		t.Fatalf("a planted hook ran: %s", b)
+	}
+}
+
+// A first push goes in steps to a scratch ref, which is gone once it lands.
+func TestBootstrapInSteps(t *testing.T) {
+	s, canon, _ := fixture(t)
+	for i := range 6 {
+		commit(t, canon, fmt.Sprint("f", i))
+	}
+	defer func(n int) { BootstrapChunk = n }(BootstrapChunk)
+	BootstrapChunk = 2
+	if _, err := s.Out(context.Background(), "proj"); err != nil {
+		t.Fatal(err)
+	}
+	m := s.MirrorPath("proj")
+	if got := gitIn(t, m, "for-each-ref", "refs/fleet/bootstrap/"); got != "" {
+		t.Errorf("scratch refs left: %s", got)
+	}
+	if gitIn(t, m, "rev-parse", "main") != gitIn(t, canon, "rev-parse", "main") {
+		t.Error("mirror main is not canonical's")
+	}
+}
+
+// An existing checkout gets the mirror as origin; a directory that is no
+// checkout is one clear error, then left alone.
+func TestCheckoutBootstrap(t *testing.T) {
+	s, canon, hostCode := fixture(t)
+	ctx := context.Background()
+	w := filepath.Join(hostCode, "proj")
+	gitIn(t, filepath.Dir(w), "clone", "-q", canon, w)
+	if _, err := s.Out(ctx, "proj"); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitIn(t, w, "remote", "get-url", "origin"); got != s.MirrorPath("proj") {
+		t.Errorf("origin = %s", got)
+	}
+
+	other := filepath.Join(filepath.Dir(canon), "other")
+	_ = os.MkdirAll(other, 0o755)
+	gitIn(t, other, "init", "-q", "-b", "main")
+	commit(t, other, "o")
+	_ = os.MkdirAll(filepath.Join(hostCode, "other"), 0o755)
+	_ = os.WriteFile(filepath.Join(hostCode, "other", "stray"), []byte("x"), 0o644)
+	if _, err := s.Out(ctx, "other"); !errors.Is(err, ErrNotACheckout) {
+		t.Fatalf("err = %v, want not a checkout", err)
+	}
+	res, err := s.Out(ctx, "other")
+	if err != nil || len(res.Notes) != 1 {
+		t.Fatalf("second sync: %v %+v", err, res)
+	}
+}
+
+// A sync waiting for another gives up when its context does.
+func TestLockRespectsContext(t *testing.T) {
+	s := &Syncer{Host: "runner-1"}
+	if err := s.lock(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := s.Out(ctx, "proj"); err == nil || time.Since(start) > 2*time.Second {
+		t.Fatalf("Out under a held lock: %v after %s", err, time.Since(start))
+	}
+	s.unlock()
 }
