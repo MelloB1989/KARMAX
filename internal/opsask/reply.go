@@ -227,12 +227,14 @@ func (s *Service) repliedTo(channelID string, msg comms.Message, verb string) (A
 	if msg.ReplyToID == "" && threadKey == "" && !quoted {
 		return Ask{}, false, nil
 	}
-	pending, err := s.List(StatePending)
+	// Every recent ask, not only pending ones: an answer in the thread of one
+	// already decided is told so rather than passed on as chat.
+	recent, err := s.List("")
 	if err != nil {
 		return Ask{}, false, err
 	}
 	var here []Ask
-	for _, a := range pending {
+	for _, a := range recent {
 		if _, ok := matchOption(a.Options, verb); !ok {
 			continue
 		}
@@ -243,7 +245,9 @@ func (s *Service) repliedTo(channelID string, msg comms.Message, verb string) (A
 			if d.Thread != "" && (d.Thread == msg.ReplyToID || d.Thread == threadKey) {
 				return a, true, nil
 			}
-			here = append(here, a)
+			if a.State == StatePending {
+				here = append(here, a)
+			}
 			break
 		}
 	}
