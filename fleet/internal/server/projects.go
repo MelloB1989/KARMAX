@@ -144,7 +144,7 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			tq.Agent = name
 		}
 		return p.Threads(tq)
-	}, agents...)
+	}, everyone...)
 	route("POST "+fleetapi.PathThreads, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		p, err := opsAs[ProjectOps](ops)
 		if err != nil {
