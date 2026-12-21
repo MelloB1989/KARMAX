@@ -24,10 +24,18 @@ type Action struct {
 	Reason    string
 }
 
+// Misses counts, by job, the reconcile ticks in a row its host was reached
+// and showed no live container; the caller keeps it between ticks (it
+// marshals as JSON).
+type Misses map[string]int
+
 // Reconcile compares the ledger's jobs with the containers observed on each
 // host. A host missing from observed was not reached this tick, and its jobs
-// are left alone. Placing jobs carry the time placement began in Started.
-func Reconcile(cfg Config, jobs []Job, observed map[string][]Container, now time.Time) []Action {
+// are left alone. Placing jobs carry the time placement began in Started. A
+// job is orphaned only after Config.OrphanAfter misses in a row, so a
+// container that just exited is left for its runner to collect. prev is the
+// previous call's Misses; the returned Misses replaces it.
+func Reconcile(cfg Config, jobs []Job, observed map[string][]Container, now time.Time, prev Misses) ([]Action, Misses) {
 	byID := make(map[string]Job, len(jobs))
 	for _, j := range jobs {
 		byID[j.ID] = j
@@ -50,7 +58,9 @@ func Reconcile(cfg Config, jobs []Job, observed map[string][]Container, now time
 				acts = append(acts, Action{Kind: ActKill, Job: c.Job, Host: host, Container: c.ID, Reason: why})
 				continue
 			}
-			seen[j.ID] = c
+			if old, dup := seen[j.ID]; !dup || (!old.Alive() && c.Alive()) {
+				seen[j.ID] = c
+			}
 		}
 	}
 
@@ -61,20 +71,37 @@ func Reconcile(cfg Config, jobs []Job, observed map[string][]Container, now time
 		}
 	}
 	sort.Slice(active, func(a, b int) bool { return active[a].ID < active[b].ID })
+	next := Misses{}
 	for _, j := range active {
 		c, found := seen[j.ID]
-		if j.State == Running && j.Ask.Timeout > 0 && !j.Started.IsZero() && now.Sub(j.Started) > j.Ask.Timeout {
+		timed := j.Ask.Timeout > 0 && !j.Started.IsZero() && now.Sub(j.Started) > j.Ask.Timeout
+		if timed && (j.State == Running || found) {
 			acts = append(acts, Action{Kind: ActTimeout, Job: j.ID, Host: j.Host, Container: c.ID,
 				Reason: fmt.Sprintf("ran past its %s timeout", j.Ask.Timeout)})
 			continue
 		}
-		if _, reached := observed[j.Host]; !reached || found {
+		if _, reached := observed[j.Host]; !reached {
+			if n, ok := prev[j.ID]; ok {
+				next[j.ID] = n
+			}
 			continue
 		}
-		if j.State == Placing && (j.Started.IsZero() || now.Sub(j.Started) < cfg.placeGrace()) {
+		if found && c.Alive() {
 			continue
 		}
-		acts = append(acts, Action{Kind: ActOrphaned, Job: j.ID, Host: j.Host, Reason: "no container on " + j.Host})
+		if !found && j.State == Placing && (j.Started.IsZero() || now.Sub(j.Started) < cfg.placeGrace()) {
+			continue
+		}
+		next[j.ID] = prev[j.ID] + 1
+		if next[j.ID] < cfg.orphanAfter() {
+			continue
+		}
+		delete(next, j.ID)
+		reason := "no container on " + j.Host
+		if found {
+			reason = "its container " + c.State + " and no runner collected it"
+		}
+		acts = append(acts, Action{Kind: ActOrphaned, Job: j.ID, Host: j.Host, Container: c.ID, Reason: reason})
 	}
-	return acts
+	return acts, next
 }
