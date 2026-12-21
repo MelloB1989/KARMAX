@@ -31,6 +31,8 @@ type mergeState struct {
 	repos map[string]*sync.Mutex
 	// clones serialises the fetches into each repo's clone (mergerepo.go).
 	clones map[string]*sync.Mutex
+	// fileRemotes lets a test's push remote be a local path.
+	fileRemotes bool
 	// syncBack, when set, brings a task's branch from its agent's host into fleetd's canonical repo first.
 	syncBack func(ctx context.Context, t *ledger.Task) error
 }
@@ -198,6 +200,9 @@ func (f *Fleet) queueMerge(ctx context.Context, p *ledger.Project, pt *ledger.Pl
 	}
 	if !ft.Closed.IsZero() && ft.Outcome != "done" {
 		return nil, fmt.Errorf("%w: task %s ended %s, not done", ErrConflict, ft.ID, ft.Outcome)
+	}
+	if _, err := f.pushRemote(p.Repo); err != nil {
+		return nil, err
 	}
 	if err := f.syncBack(ctx, ft); err != nil {
 		return nil, fmt.Errorf("sync %s back: %w", ft.Branch, err)
@@ -1071,24 +1076,17 @@ func mergeRef(id int64) string { return fmt.Sprintf("refs/fleet/merge/%d", id) }
 // finishMerge pushes result to the base, only while the base is still the commit it was combined onto, brings it
 // into the canonical repo, and releases what waited on the task.
 func (f *Fleet) finishMerge(ctx context.Context, p *ledger.Project, m *ledger.Merge, base, result string, now time.Time) error {
-	dir, remote, err := f.clone(ctx, m.Repo)
+	dir, rem, err := f.clone(ctx, m.Repo)
 	if err != nil {
 		f.backToReady(m, err.Error(), now)
 		return err
 	}
-	if remote != "" {
-		if err := f.pushBase(ctx, dir, remote, m.Base, base, result); err != nil {
-			why := fmt.Sprintf("push to %s: %v", m.Base, err)
-			f.backToReady(m, why, now)
-			return errors.New(why)
-		}
+	if err := f.pushBase(ctx, dir, rem, m.Base, base, result); err != nil {
+		why := fmt.Sprintf("push to %s: %v", m.Base, err)
+		f.backToReady(m, why, now)
+		return errors.New(why)
 	}
-	if err := f.advanceCanonical(ctx, m.Repo, m.Base, mergeRef(m.ID), remote != ""); err != nil {
-		if remote == "" {
-			why := "fast-forward " + m.Base + ": " + err.Error()
-			f.backToReady(m, why, now)
-			return errors.New(why)
-		}
+	if err := f.advanceCanonical(ctx, m.Repo, m.Base, mergeRef(m.ID)); err != nil {
 		f.Log("merge %d: local %s not moved (pushed already): %v", m.ID, m.Base, err)
 	}
 	if ok, err := f.db.UpdateMergeIf(m.ID, ledger.MergeRunning, ledger.MergeUpdate{State: ptr(ledger.MergeMerged), MergeCommit: &result, Merged: &now, Error: ptr("")}, now); err != nil || !ok {

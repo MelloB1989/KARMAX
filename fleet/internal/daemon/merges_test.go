@@ -89,6 +89,7 @@ func newMergeRig(t *testing.T, planYAML string) *mergeRig {
 
 	f, boxes, d, _ := projectFleet(t, planYAML)
 	f.git, f.cfg.Code = runGit, filepath.Join(root, "code")
+	f.cfg.Merge.PushRemote, f.merges.fileRemotes = &origin, true
 	f.cfg.Merge.ReviewModel = ""
 	f.cfg.BuildHosts = map[string]config.BuildHost{"build-1": {Exec: []string{"docker", "--context", "build-1"}, SSH: "fleetbuild@build-1",
 		Capacity: config.Capacity{CPU: 8, MemGB: 16, DiskGB: 100}, JobRoot: "/var/tmp/fleet-jobs", CacheDir: "/var/cache/fleet-deps"}}

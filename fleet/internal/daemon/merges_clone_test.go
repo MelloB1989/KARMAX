@@ -77,7 +77,7 @@ func TestThePushLeasesTheCheckedBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := r.landElsewhere(t, "docs.md", "docs\n")
-	if err := r.f.pushBase(ctx, dir, r.origin, "main", base, head); err == nil {
+	if err := r.f.pushBase(ctx, dir, remote{r.origin, "file"}, "main", base, head); err == nil {
 		t.Fatal("a push over a base that moved went through")
 	}
 	if o := gitIn(t, r.origin, "rev-parse", "main"); o != other {
@@ -167,9 +167,9 @@ func TestOnlyTheURLsProtocolIsAllowed(t *testing.T) {
 		args []string
 		want string
 	}{
-		{only("/srv/git/shop.git"), "GIT_ALLOW_PROTOCOL=file"},
-		{only("git@github.com:example/shop.git"), "GIT_ALLOW_PROTOCOL=ssh"},
-		{only("https://github.com/example/shop.git"), "GIT_ALLOW_PROTOCOL=https"},
+		{only("file"), "GIT_ALLOW_PROTOCOL=file"},
+		{only("ssh"), "GIT_ALLOW_PROTOCOL=ssh"},
+		{only("https"), "GIT_ALLOW_PROTOCOL=https"},
 		{[]string{"-c", "protocol.ext:file.allow=always"}, ""},
 		{[]string{"push", "-c", "protocol.file.allow=always"}, ""},
 	} {

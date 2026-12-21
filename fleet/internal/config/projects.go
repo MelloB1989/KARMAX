@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
 // BuildHost is a machine fleetd runs compute jobs on, in containers of the fleet image.
@@ -177,8 +179,22 @@ type Merge struct {
 	RiskyDefaults *bool `yaml:"risky_defaults"`
 	// Strategy is ff (rebase, then fast-forward) or merge (a merge commit); default ff.
 	Strategy string `yaml:"strategy"`
-	// PushRemote is where a merged base is pushed; unset is origin when the repo has one, "" is the local repo only.
+	// PushRemote is the URL (ssh://, user@host:path or https://) every base is fetched from and merged into; never a
+	// shared repo's own remote. With none, merges are refused.
 	PushRemote *string `yaml:"push_remote"`
+	// PushRemotes are per-repo URLs, keyed by the repo's directory name under code, over PushRemote.
+	PushRemotes map[string]string `yaml:"push_remotes"`
+}
+
+// PushURL is repo's push remote, "" for none.
+func (m Merge) PushURL(repo string) string {
+	if u, ok := m.PushRemotes[repo]; ok {
+		return u
+	}
+	if m.PushRemote != nil {
+		return *m.PushRemote
+	}
+	return ""
 }
 
 // RiskyDefault are the paths every merge waits on the operator for: what runs on fleetd's host or in CI, builds and
@@ -193,6 +209,7 @@ var RiskyDefault = []string{
 	"**/package.json", "**/*.lock", "**/package-lock.json", "**/pnpm-lock.yaml", "**/.npmrc", "**/.yarnrc.yml",
 	"**/go.mod", "**/go.sum", "**/pyproject.toml", "**/setup.py", "**/Cargo.toml", "**/build.rs",
 	".gitattributes", "**/.gitattributes", ".gitmodules", ".envrc", ".pre-commit-config.yaml", ".husky/**", ".config/wt.toml",
+	".claude/**", "**/.claude/**", "**/CLAUDE.md", "**/AGENTS.md", ".mcp.json", "**/.mcp.json",
 }
 
 // RiskyPatterns are the risky paths in force: RiskyDefault (unless risky_defaults is false) and Risky.
@@ -445,6 +462,16 @@ func (c *Config) projectValidate() error {
 	}
 	if c.Merge.Strategy != "ff" && c.Merge.Strategy != "merge" {
 		return fmt.Errorf("merge: strategy %q: want ff or merge", c.Merge.Strategy)
+	}
+	for repo, u := range c.Merge.PushRemotes {
+		if _, err := safegit.URLProtocol(u); err != nil {
+			return fmt.Errorf("merge: push_remotes: %s: %w", repo, err)
+		}
+	}
+	if u := c.Merge.PushURL(""); u != "" {
+		if _, err := safegit.URLProtocol(u); err != nil {
+			return fmt.Errorf("merge: push_remote: %w", err)
+		}
 	}
 	for _, pat := range c.Merge.Risky {
 		if err := CheckRiskyPattern(pat); err != nil {

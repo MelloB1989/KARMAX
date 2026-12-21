@@ -3,8 +3,10 @@ package safegit
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -87,17 +89,28 @@ func sshCommand() string {
 	return "ssh" // not the repo's
 }
 
-// URLProtocol is the transport git takes for url: file for a path or file://, ssh for user@host:path or ssh://,
-// else url's scheme.
-func URLProtocol(url string) string {
-	if scheme, _, ok := strings.Cut(url, "://"); ok && scheme != "" && !strings.ContainsAny(scheme, "/:@") {
-		return strings.ToLower(scheme)
+// scpURL is a push remote in scp form, user@host:path.
+var scpURL = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9][A-Za-z0-9.-]*:[^:]`)
+
+// URLProtocol is the transport of a push remote's URL: ssh for ssh:// or user@host:path, https for https://. Any other
+// (a path, file://, ext::, fd::, a host that reads as an option) is refused.
+func URLProtocol(raw string) (string, error) {
+	if raw == "" || strings.ContainsFunc(raw, func(r rune) bool { return r <= ' ' || r == 0x7f }) || strings.Contains(raw, "::") {
+		return "", fmt.Errorf("remote URL %q: want ssh://, https:// or user@host:path", raw)
 	}
-	colon := strings.IndexByte(url, ':')
-	if colon > 0 && !strings.Contains(url[:colon], "/") {
-		return "ssh"
+	if scheme, _, ok := strings.Cut(raw, "://"); ok {
+		u, err := url.Parse(raw)
+		proto := strings.ToLower(scheme)
+		if err != nil || (proto != "ssh" && proto != "https") || u.Hostname() == "" || strings.HasPrefix(u.Hostname(), "-") ||
+			strings.HasPrefix(u.User.Username(), "-") {
+			return "", fmt.Errorf("remote URL %q: want ssh://, https:// or user@host:path", raw)
+		}
+		return proto, nil
 	}
-	return "file"
+	if scpURL.MatchString(raw) && !strings.HasPrefix(raw, "-") {
+		return "ssh", nil
+	}
+	return "", fmt.Errorf("remote URL %q: want ssh://, https:// or user@host:path", raw)
 }
 
 func vars() []string {
