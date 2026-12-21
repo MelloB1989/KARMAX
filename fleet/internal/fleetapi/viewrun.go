@@ -56,9 +56,10 @@ type ViewRunClient interface {
 }
 
 // ViewCommandHash keys a view's command for its approval: the project, the
-// view and the argv as it runs, so any change to what runs asks again.
-func ViewCommandHash(project, view string, argv []string) string {
-	b, _ := json.Marshal(append([]string{project, view}, argv...))
+// view, the argv as it runs, and the contents of the repo files it runs
+// ("path sha256" each), so any change to what runs asks again.
+func ViewCommandHash(project, view string, argv []string, files ...string) string {
+	b, _ := json.Marshal([]any{project, view, argv, files})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }

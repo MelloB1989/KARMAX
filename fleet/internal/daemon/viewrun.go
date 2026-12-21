@@ -3,12 +3,17 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -44,7 +49,9 @@ func (f *Fleet) ViewRun(ctx context.Context, in fleetapi.ViewRun, by string, ask
 	if err := checkViewRun(in); err != nil {
 		return nil, err
 	}
-	hash := fleetapi.ViewCommandHash(p.ID, in.View, in.Argv)
+	dir := filepath.Join(f.cfg.Code, p.Repo)
+	files := viewFiles(dir, in.Argv)
+	hash := fleetapi.ViewCommandHash(p.ID, in.View, in.Argv, files...)
 	res := &fleetapi.ViewRunResult{Hash: hash, Command: fleetapi.CommandLine(in.Argv)}
 	f.expire(now)
 	as, err := f.db.ApprovalsFor(ledger.ApprovalView, hash)
@@ -71,7 +78,7 @@ func (f *Fleet) ViewRun(ctx context.Context, in fleetapi.ViewRun, by string, ask
 		}
 		res.State = fleetapi.ViewRunWaiting
 		if ask {
-			if res.Approval, err = f.askView(ctx, *p, in, hash, by, now); err != nil {
+			if res.Approval, err = f.askView(ctx, *p, in, hash, files, by, now); err != nil {
 				return nil, err
 			}
 		}
@@ -89,7 +96,7 @@ func (f *Fleet) ViewRun(ctx context.Context, in fleetapi.ViewRun, by string, ask
 		timeout = f.cfg.Views.CommandTimeout
 	}
 	timeout = min(timeout, fleetapi.ViewRunMax)
-	out, truncated, err := f.runView(ctx, filepath.Join(f.cfg.Code, p.Repo), in.Argv, timeout)
+	out, truncated, err := f.runView(ctx, dir, in.Argv, timeout)
 	res.State, res.Output, res.Truncated, res.At = fleetapi.ViewRunOK, out, truncated, now
 	if err != nil {
 		res.Error = err.Error()
@@ -137,8 +144,8 @@ func (f *Fleet) viewEntry(hash string) *viewRunEntry {
 
 // askView files the approval of a view's command, for the operator alone,
 // and tells them.
-func (f *Fleet) askView(ctx context.Context, p ledger.Project, in fleetapi.ViewRun, hash, by string, now time.Time) (int64, error) {
-	args, _ := json.Marshal(map[string]any{"view": in.View, "argv": in.Argv, "dir": p.Repo})
+func (f *Fleet) askView(ctx context.Context, p ledger.Project, in fleetapi.ViewRun, hash string, files []string, by string, now time.Time) (int64, error) {
+	args, _ := json.Marshal(map[string]any{"view": in.View, "argv": in.Argv, "dir": p.Repo, "files": files})
 	cmd := fleetapi.CommandLine(in.Argv)
 	ttl := f.cfg.Merge.ApprovalTTL
 	if ttl <= 0 {
@@ -152,9 +159,86 @@ func (f *Fleet) askView(ctx context.Context, p ledger.Project, in fleetapi.ViewR
 		return 0, err
 	}
 	f.event("", "fleet.view_approval", "", map[string]any{"project": p.ID, "view": in.View, "approval": id})
-	f.alert(ctx, "fleetd", fmt.Sprintf("Project %s: view %s wants to run a command on fleetd's host, in %s:\n%s\n"+
-		"Only you may decide: fleetctl approve %d, or fleetctl deny %d --reason \"<why>\".", p.ID, in.View, p.Repo, clip(cmd, 1000), id, id))
+	covers := ""
+	if len(files) > 0 {
+		covers = fmt.Sprintf("\nIt covers these files as they are now (a change asks again): %s", clip(strings.Join(filePaths(files), ", "), 500))
+	}
+	f.alert(ctx, "fleetd", fmt.Sprintf("Project %s: view %s wants to run a command on fleetd's host, in %s:\n%s%s\n"+
+		"Only you may decide: fleetctl approve %d, or fleetctl deny %d --reason \"<why>\".", p.ID, in.View, p.Repo, clip(cmd, 1000), covers, id, id))
 	return id, nil
+}
+
+// buildFiles are the files a build tool reads its recipes from.
+var buildFiles = map[string][]string{
+	"make": {"Makefile", "makefile", "GNUmakefile"},
+	"just": {"justfile", "Justfile", ".justfile"},
+	"npm":  {"package.json"},
+	"pnpm": {"package.json"},
+	"yarn": {"package.json"},
+}
+
+// viewFiles is "path sha256" of every repo file the command may run: each
+// argv element, or word of one (an sh -c script), that is a regular file
+// inside dir (no .., no symlink out), and the recipes of a build tool it
+// starts. A file it names later, or a change to one, changes the hash.
+func viewFiles(dir string, argv []string) []string {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	seen := map[string]bool{}
+	var out []string
+	add := func(p string) {
+		p = strings.TrimPrefix(filepath.ToSlash(p), "./")
+		if p == "" || seen[p] || len(seen) >= 256 || !fs.ValidPath(p) {
+			return
+		}
+		seen[p] = true
+		st, err := root.Stat(p)
+		if err != nil || !st.Mode().IsRegular() {
+			return
+		}
+		fh, err := root.Open(p)
+		if err != nil {
+			return
+		}
+		defer fh.Close()
+		h := sha256.New()
+		if _, err := io.Copy(h, fh); err != nil {
+			return
+		}
+		out = append(out, p+" "+hex.EncodeToString(h.Sum(nil)))
+	}
+	for _, a := range argv {
+		add(a)
+		for _, w := range strings.FieldsFunc(a, func(r rune) bool { return strings.ContainsRune(" \t\n;&|()<>'\"`", r) }) {
+			add(w)
+		}
+	}
+	tool := filepath.Base(argv[0])
+	if tool == "sh" || tool == "bash" {
+		for _, a := range argv[1:] {
+			for _, w := range strings.FieldsFunc(a, func(r rune) bool { return strings.ContainsRune(" \t\n;&|()", r) }) {
+				for _, b := range buildFiles[filepath.Base(w)] {
+					add(b)
+				}
+			}
+		}
+	}
+	for _, b := range buildFiles[tool] {
+		add(b)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func filePaths(files []string) []string {
+	out := make([]string, len(files))
+	for i, f := range files {
+		out[i], _, _ = strings.Cut(f, " ")
+	}
+	return out
 }
 
 // runView runs argv in dir with a scrubbed environment, never as root,

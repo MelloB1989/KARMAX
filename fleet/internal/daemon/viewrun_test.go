@@ -122,3 +122,75 @@ func TestAViewCommandRunsOnlyOnceTheOperatorApprovedIt(t *testing.T) {
 		t.Errorf("no project: %v", err)
 	}
 }
+
+// An approved command that runs repo files asks again when one of them
+// changes: a script it names, one an sh -c script names, or a build tool's
+// recipes. A symlink out of the repo is not followed.
+func TestAViewCommandAsksAgainWhenTheFilesItRunsChange(t *testing.T) {
+	f, _, _ := newFleet(t)
+	f.cfg.Code = t.TempDir()
+	repo := filepath.Join(f.cfg.Code, "shop")
+	write := func(p, s string, mode os.FileMode) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(repo, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, p), []byte(s), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("scripts/status.sh", "#!/bin/sh\necho green\n", 0o755)
+	write("Makefile", "status:\n\t@echo made\n", 0o644)
+	snapGit(t, repo, "init", "-q", "-b", "main")
+	outside := filepath.Join(t.TempDir(), "x.sh")
+	if err := os.WriteFile(outside, []byte("echo out"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(repo, "out.sh")); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := f.db.PutProject(ledger.Project{ID: "shop", Repo: "shop", PlanPath: "plan.yaml", Base: "main", Created: now, Updated: now}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	run := func(argv ...string) *fleetapi.ViewRunResult {
+		t.Helper()
+		res, err := f.ViewRun(ctx, fleetapi.ViewRun{Project: "shop", View: "status", Argv: argv}, "operator", true, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	for _, c := range []struct {
+		argv       []string
+		edit, want string
+	}{
+		{[]string{"./scripts/status.sh"}, "scripts/status.sh", "green"},
+		{[]string{"sh", "-c", "scripts/status.sh | tr a-z A-Z"}, "scripts/status.sh", "GREEN"},
+		{[]string{"make", "status"}, "Makefile", "made"},
+		{[]string{"sh", "-c", "make -s status"}, "Makefile", "made"},
+	} {
+		write("scripts/status.sh", "#!/bin/sh\necho green\n", 0o755)
+		write("Makefile", "status:\n\t@echo made\n", 0o644)
+		now = now.Add(time.Minute) // past the cache
+		res := run(c.argv...)
+		if res.State != fleetapi.ViewRunWaiting {
+			t.Fatalf("%v: %+v", c.argv, res)
+		}
+		if _, err := f.Decide(res.Approval, ledger.Operator, true, "", now); err != nil {
+			t.Fatal(err)
+		}
+		if res := run(c.argv...); res.State != fleetapi.ViewRunOK || !strings.Contains(string(res.Output), c.want) {
+			t.Fatalf("%v approved: %+v", c.argv, res)
+		}
+		write(c.edit, "#!/bin/sh\necho pwned\n", 0o755)
+		now = now.Add(time.Minute)
+		if res := run(c.argv...); res.State != fleetapi.ViewRunWaiting || strings.Contains(string(res.Output), "pwned") {
+			t.Errorf("%v after %s changed: %+v", c.argv, c.edit, res)
+		}
+	}
+	if got := viewFiles(repo, []string{"sh", "-c", "./out.sh; cat ../shop/Makefile"}); len(got) != 0 {
+		t.Errorf("files outside the repo hashed: %v", got)
+	}
+}

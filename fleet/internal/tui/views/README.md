@@ -34,8 +34,17 @@ says how to lay its rows out, and refreshes every `refresh`.
   (`views.FleetdRunner`). `LocalRunner` runs commands on the TUI's machine,
   for the demo and tests only.
 - **Approval:** fleetd runs a command only once the operator has approved its
-  hash: `fleetapi.ViewCommandHash`, which covers the project, the view's name
-  and the argv. A new or changed command files an approval of kind `view`.
+  hash: `fleetapi.ViewCommandHash`, which covers the project, the view's name,
+  the argv, and the sha256 of each repo file the command runs. Those files
+  are:
+  - every argv element, or word of one (an `sh -c` script), that is a regular
+    file inside the repo (read through `os.Root`, so no `..` and no symlinks
+    out);
+  - the `Makefile`, `justfile` or `package.json` when it starts `make`,
+    `just`, `npm`, `pnpm` or `yarn`.
+
+  A new or changed command, or a change to one of those files, files an
+  approval of kind `view`.
   - The operator is alerted, and the approval shows in the TUI's approvals
     with the command's text.
   - Until it is decided, the tab shows "waiting for approval" and the
@@ -58,5 +67,10 @@ says how to lay its rows out, and refreshes every `refresh`.
   for approvals. A guest may read the output of a command the operator
   already approved, on a project one of its lent agents works on, and never
   files an approval. Agents may do neither.
-- **Not done:** `views/**` and the views dir are not yet among the merge
-  pipeline's risky paths, because no default risky list exists yet.
+- **Not done:**
+  - `views/**` and the views dir are not yet among the merge pipeline's
+    risky paths, because no default risky list exists yet.
+  - Commands run on the host, not in safegit's git sandbox container. A
+    view may legitimately need the network (`gh` and the like), so a box
+    for them needs its own design. Files a hashed file reads in turn (a
+    script's own includes) are not covered.
