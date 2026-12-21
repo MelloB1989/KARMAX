@@ -3,6 +3,7 @@ package sched
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -15,7 +16,18 @@ const (
 	JobMount     = "/job"
 	JobWorkdir   = "/job/src"
 	JobArtifacts = "/job/artifacts"
+	JobExit      = "/job/exit"     // the wrapper writes the command's exit code here
+	JobCacheOK   = "/job/cache-ok" // a job may touch this once its install step succeeded
+	EnvMount     = "/run/fleet/env"
 )
+
+// jobWrapper starts every job command: it sources the env file, if mounted,
+// runs the command and records its exit code beside docker's own.
+const jobWrapper = `[ ! -e ` + EnvMount + ` ] || { set -a; . ` + EnvMount + `; set +a; }
+"$@"
+rc=$?
+echo "$rc" > ` + JobExit + `.tmp && mv -f ` + JobExit + `.tmp ` + JobExit + `
+exit "$rc"`
 
 // depDirs come from the dependency cache, never from the worktree; being
 // excluded also keeps rsync --delete off them.
@@ -50,7 +62,12 @@ func (c Config) JobDir(jobID string) string { return path.Join(c.jobRoot(), jobI
 // EnvFile is where the caller writes the job's secrets on the host.
 func (c Config) EnvFile(jobID string) string { return path.Join(c.secretDir(), jobID+".env") }
 
-// RunArgs is the argv that starts a job's container on its host.
+// RunArgs is the argv that starts a job's container on its host. The
+// container stays after it exits, so docker wait always finds it; CleanupArgs
+// removes it. With Secrets, the env file EnvFileArgs wrote must exist: it is
+// bind-mounted read-only and sourced inside, so no value reaches docker's
+// config. Env names come from fleetd's environment and must be in EnvAllow;
+// their values are visible to docker inspect.
 func (c Config) RunArgs(h Host, j Job, image, jobDir string, mounts []Mount) ([]string, error) {
 	if err := check(h, j.ID); err != nil {
 		return nil, err
@@ -58,7 +75,10 @@ func (c Config) RunArgs(h Host, j Job, image, jobDir string, mounts []Mount) ([]
 	if image == "" || jobDir == "" || len(j.Cmd) == 0 {
 		return nil, errors.New("sched: run needs an image, a job dir and a command")
 	}
-	a := append(slices.Clone(h.Exec), "run", "-d", "--rm", "--name", ContainerName(j.ID),
+	if !labelSafe(j.Task) || !labelSafe(j.Agent) {
+		return nil, errors.New("sched: task and agent names may not hold control characters")
+	}
+	a := append(slices.Clone(h.Exec), "run", "-d", "--init", "--name", ContainerName(j.ID),
 		"--label", LabelJob+"="+j.ID, "--label", LabelTask+"="+j.Task, "--label", LabelAgent+"="+j.Agent)
 	if j.Ask.CPU > 0 {
 		a = append(a, "--cpus", strconv.FormatFloat(j.Ask.CPU, 'f', -1, 64))
@@ -83,21 +103,42 @@ func (c Config) RunArgs(h Host, j Job, image, jobDir string, mounts []Mount) ([]
 			a = append(a, "-e", e)
 		}
 	}
-	for _, e := range j.Env {
+	for i, e := range j.Env {
 		if !envNameRe.MatchString(e) {
-			return nil, fmt.Errorf("sched: bad env name %q", e)
+			return nil, fmt.Errorf("sched: job env entry %d is not a variable name", i+1)
+		}
+		if !slices.Contains(c.EnvAllow, e) {
+			return nil, fmt.Errorf("sched: env %s is not on the allowlist", e)
 		}
 		a = append(a, "-e", e)
 	}
 	if len(j.Secrets) > 0 {
-		a = append(a, "--env-file", c.EnvFile(j.ID))
+		a = append(a, "--mount", bind(c.EnvFile(j.ID), EnvMount, true))
 	}
-	a = append(a, "-e", "FLEET_JOB="+j.ID, "-e", "FLEET_ARTIFACTS="+JobArtifacts, image)
+	a = append(a, "-e", "TINI_KILL_PROCESS_GROUP=1", "-e", "FLEET_JOB="+j.ID,
+		"-e", "FLEET_ARTIFACTS="+JobArtifacts, "-e", "FLEET_CACHE_OK="+JobCacheOK,
+		image, "sh", "-c", jobWrapper, "fleet-job")
 	return append(a, j.Cmd...), nil
 }
 
-// EnvFileArgs is the argv that writes its stdin to the job's env file on the
-// host, readable only by the job's user.
+// EnvFileBody is the env file for EnvFileArgs' stdin: one shell assignment
+// per variable, sorted, each value single-quoted.
+func EnvFileBody(vars map[string]string) ([]byte, error) {
+	var b strings.Builder
+	for _, k := range slices.Sorted(maps.Keys(vars)) {
+		if !envNameRe.MatchString(k) {
+			return nil, errors.New("sched: an env file variable has a bad name")
+		}
+		if strings.ContainsRune(vars[k], 0) {
+			return nil, fmt.Errorf("sched: env %s holds a NUL byte", k)
+		}
+		b.WriteString(k + "='" + strings.ReplaceAll(vars[k], "'", `'\''`) + "'\n")
+	}
+	return []byte(b.String()), nil
+}
+
+// EnvFileArgs is the argv that writes its stdin, an EnvFileBody, to the job's
+// env file on the host's tmpfs, readable only by the job's user.
 func (c Config) EnvFileArgs(h Host, jobID string) ([]string, error) {
 	if err := c.checkHelper(h, jobID); err != nil {
 		return nil, err
@@ -106,8 +147,19 @@ func (c Config) EnvFileArgs(h Host, jobID string) ([]string, error) {
 	return append(a, "sh", "-c", `umask 077 && cat > "$1"`, "sh", c.EnvFile(jobID)), nil
 }
 
+// ExitArgs is the argv that prints the exit code the job's wrapper recorded,
+// for when docker wait could not tell.
+func (c Config) ExitArgs(h Host, jobID string) ([]string, error) {
+	if err := c.checkHelper(h, jobID); err != nil {
+		return nil, err
+	}
+	dir := c.JobDir(jobID)
+	return append(c.helper(h, false, bind(dir, dir, true)), "cat", path.Join(dir, "exit")), nil
+}
+
 // RsyncTo is the argv that ships a worktree, uncommitted files included, to
-// the job's src dir on the host.
+// the job's src dir on the host. Every .gitignore excludes what it lists, but
+// rsync does not honour its ! negations: a re-included file is not shipped.
 func (c Config) RsyncTo(h Host, jobID, worktree string) ([]string, error) {
 	if err := c.checkHelper(h, jobID); err != nil {
 		return nil, err
@@ -115,17 +167,18 @@ func (c Config) RsyncTo(h Host, jobID, worktree string) ([]string, error) {
 	if worktree == "" {
 		return nil, errors.New("sched: rsync needs a worktree")
 	}
-	a := []string{"rsync", "-rlpt", "--compress", "--delete", "--mkpath", "--exclude=/.git"}
+	a := []string{"rsync", "-rlpt", "--compress", "--delete", "--mkpath", "--exclude=.git"}
 	for _, d := range depDirs {
 		a = append(a, "--exclude="+d)
 	}
 	a = append(a, "--filter=:- .gitignore",
-		"--rsh="+c.rsh(h, bind(c.jobRoot(), c.jobRoot(), false)),
+		"--rsh="+c.rsh(h, nil, bind(c.jobRoot(), c.jobRoot(), false)),
 		strings.TrimSuffix(worktree, "/")+"/", "env:"+path.Join(c.JobDir(jobID), "src")+"/")
 	return a, nil
 }
 
-// RsyncFrom is the argv that pulls the job's artifacts/ back into dest.
+// RsyncFrom is the argv that pulls the job's artifacts/ back into dest; a
+// job that made none is not an error.
 func (c Config) RsyncFrom(h Host, jobID, dest string) ([]string, error) {
 	if err := c.checkHelper(h, jobID); err != nil {
 		return nil, err
@@ -134,9 +187,10 @@ func (c Config) RsyncFrom(h Host, jobID, dest string) ([]string, error) {
 		return nil, errors.New("sched: rsync needs a destination")
 	}
 	dir := c.JobDir(jobID)
-	return []string{"rsync", "-rlpt", "--compress", "--mkpath",
-		"--rsh=" + c.rsh(h, bind(dir, dir, true)),
-		"env:" + path.Join(dir, "artifacts") + "/", strings.TrimSuffix(dest, "/") + "/"}, nil
+	art := path.Join(dir, "artifacts")
+	return []string{"rsync", "-rlpt", "--compress", "--mkpath", "--safe-links",
+		"--rsh=" + c.rsh(h, []string{"sh", "-c", `mkdir -p "$0" && exec "$@"`, art}, bind(dir, dir, false)),
+		"env:" + art + "/", strings.TrimSuffix(dest, "/") + "/"}, nil
 }
 
 // CleanupArgs are the argvs, run in order, that stop and remove the job's
@@ -198,6 +252,21 @@ func ParseOrphans(out string, knownJobs map[string]bool) ([]Container, error) {
 	return orphans, nil
 }
 
+// labelSafe keeps a label value from breaking OrphanScanArgs' line format.
+func labelSafe(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f })
+}
+
+// Alive reports whether docker still counts the container as live; an exited
+// or dead one is not.
+func (c Container) Alive() bool {
+	switch c.State {
+	case "exited", "dead", "removing":
+		return false
+	}
+	return true
+}
+
 func check(h Host, jobID string) error {
 	if len(h.Exec) == 0 {
 		return fmt.Errorf("sched: host %s has no docker exec prefix", h.Name)
@@ -236,9 +305,9 @@ func (c Config) helper(h Host, stdin bool, mounts ...string) []string {
 }
 
 // rsh is rsync's remote shell: a helper container whose command rsync
-// supplies after the host name "env", which env then runs.
-func (c Config) rsh(h Host, mounts ...string) string {
-	a := c.helper(h, true, mounts...)
+// supplies after the host name "env", which env then runs, after pre if set.
+func (c Config) rsh(h Host, pre []string, mounts ...string) string {
+	a := append(c.helper(h, true, mounts...), pre...)
 	q := make([]string, len(a))
 	for i, s := range a {
 		q[i] = rshQuote(s)
