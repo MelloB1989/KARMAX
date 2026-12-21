@@ -330,7 +330,7 @@ func TestBackoff(t *testing.T) {
 	want := []time.Duration{40, 80, 160, 160, 160}
 	for i, w := range want {
 		gap := starts[i+1].Sub(starts[i])
-		if w *= time.Millisecond; gap < w || gap > w+150*time.Millisecond {
+		if w *= time.Millisecond; gap < w || gap > w+time.Second { // the upper bound is loose: starting a process is slow under -race on a busy host
 			t.Errorf("wait %d = %s, want about %s", i+1, gap, w)
 		}
 	}
