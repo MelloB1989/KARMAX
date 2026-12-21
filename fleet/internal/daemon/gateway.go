@@ -349,6 +349,9 @@ func (f *Fleet) Decide(id int64, by string, operator, approve bool, reason strin
 	if by == a.Agent {
 		return a, fmt.Errorf("%w: %s asked for approval %d and cannot decide on it", ErrRefused, by, id)
 	}
+	if a.Kind == ledger.ApprovalView && (by == f.cfg.Orchestrator.Name || f.known(by) == nil || strings.HasPrefix(by, leadName(""))) {
+		return a, fmt.Errorf("%w: approval %d runs a command on fleetd's host: only the operator decides it", ErrRefused, id)
+	}
 	if a.Kind != ledger.ApprovalKarmax && !operator {
 		return a, fmt.Errorf("%w: approval %d is a project %s gate: only the operator decides it (an operator token, an admin device, or the chat)", ErrRefused, id, a.Kind)
 	}

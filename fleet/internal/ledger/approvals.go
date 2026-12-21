@@ -50,6 +50,7 @@ const (
 	ApprovalSpec      = "spec"      // a change to a project's specs
 	ApprovalPlan      = "plan"      // a plan breakdown, or a change to it
 	ApprovalMilestone = "milestone" // a milestone's sign-off
+	ApprovalView      = "view"      // a view's command, run by fleetd (Ref: its hash)
 )
 
 // AddApproval files a pending request and returns its id.
@@ -103,6 +104,24 @@ func (db *DB) Approvals(state string, limit int) ([]Approval, error) {
 	}
 	defer rows.Close()
 	out := []Approval{}
+	for rows.Next() {
+		a, err := scanApproval(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// ApprovalsFor is every request of kind about ref, newest first.
+func (db *DB) ApprovalsFor(kind, ref string) ([]Approval, error) {
+	rows, err := db.sql.Query(`SELECT `+approvalCols+` FROM approvals WHERE kind=? AND ref=? ORDER BY id DESC`, kind, ref)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Approval
 	for rows.Next() {
 		a, err := scanApproval(rows)
 		if err != nil {
