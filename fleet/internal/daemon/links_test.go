@@ -197,6 +197,10 @@ func newLinkedPool(t *testing.T, up bool) *linked {
 		return exec.CommandContext(ctx, "sh", "-c", "echo 'debug1: remote forward success for: listen 172.17.0.1:7879, connect x' >&2; sleep 60")
 	}
 	l.Check = func(context.Context) error { return nil }
+	if l.Verify == nil {
+		t.Fatal("a mirror host's link has no uid check")
+	}
+	l.Verify = nil // the shim's host has no code_user or agent_user; mirror's tests cover the check
 	l.MinBackoff = time.Hour
 	return &linked{f: f, boxes: boxes, canon: canon, work: filepath.Join(tmp, "runner", "proj"), link: l, cancel: cancel, tmp: tmp,
 		ctlPath: l.Spec.ControlPath()}
