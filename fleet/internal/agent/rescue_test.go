@@ -662,16 +662,12 @@ func TestRescueScriptKeepsWorkInProgress(t *testing.T) {
 		}},
 		{name: "merge conflict", why: "MERGE_HEAD", mess: func(t *testing.T, repo, wt string) string {
 			conflict(t, repo, wt)
-			cmd := exec.Command("git", "merge", "main")
-			cmd.Dir = wt
-			_ = cmd.Run()
+			fails(t, wt, "git", "merge", "main")
 			return ""
 		}},
 		{name: "cherry-pick conflict", why: "CHERRY_PICK_HEAD", mess: func(t *testing.T, repo, wt string) string {
 			c := conflict(t, repo, wt)
-			cmd := exec.Command("git", "cherry-pick", c)
-			cmd.Dir = wt
-			_ = cmd.Run()
+			fails(t, wt, "git", "cherry-pick", c)
 			return ""
 		}},
 		{name: "bisect", why: "BISECT_LOG", mess: func(t *testing.T, repo, wt string) string {
@@ -707,6 +703,17 @@ func TestRescueScriptKeepsWorkInProgress(t *testing.T) {
 				t.Fatalf("the autostash holds %q", got)
 			}
 		})
+	}
+}
+
+// fails runs a git command that stops on a conflict.
+func fails(t *testing.T, dir string, argv ...string) {
+	t.Helper()
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.com", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@example.com")
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "CONFLICT") {
+		t.Fatalf("%v did not stop on a conflict: %v\n%s", argv, err, out)
 	}
 }
 
