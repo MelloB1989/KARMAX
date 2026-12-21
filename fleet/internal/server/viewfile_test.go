@@ -24,8 +24,8 @@ func (f viewFileFake) ProjectList(bool) ([]fleetapi.ProjectSummary, error) {
 	return []fleetapi.ProjectSummary{{ID: "shop", Agents: []string{"agent-09:2"}}, {ID: "ops", Agents: []string{"agent-03"}}}, nil
 }
 
-func (f viewFileFake) ViewFile(project, path string) (*fleetapi.ViewFile, error) {
-	f.calls = append(f.calls, "viewfile "+project+" "+path)
+func (f viewFileFake) ViewFile(project, path string, guest bool) (*fleetapi.ViewFile, error) {
+	f.calls = append(f.calls, fmt.Sprintf("viewfile %s %s guest=%v", project, path, guest))
 	switch path {
 	case "big.json":
 		return nil, fmt.Errorf("big.json: %w", daemon.ErrTooBig)
@@ -76,6 +76,9 @@ func TestAViewFileIsReadThroughFleetd(t *testing.T) {
 		}
 		if c.want == 403 && len(f.calls) > 0 {
 			t.Errorf("%s as a guest reached the fleet: %v", c.path, f.calls)
+		}
+		if c.want == 200 && (len(f.calls) != 1 || !strings.HasSuffix(f.calls[0], "guest=true")) {
+			t.Errorf("%s as a guest was not read as one: %v", c.path, f.calls)
 		}
 	}
 }
