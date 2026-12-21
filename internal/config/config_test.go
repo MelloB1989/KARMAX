@@ -195,3 +195,14 @@ func TestSessionGuardSwitch(t *testing.T) {
 		t.Fatalf("session_guard: false: %v %+v", err, cfg)
 	}
 }
+
+func TestOpsAskAllowedCallbackHosts(t *testing.T) {
+	c := OpsAskConfig{FleetdURL: "http://build-1.example.com:8787/api", CallbackHosts: []string{"runner-1.example.com"}}
+	got := c.AllowedCallbackHosts()
+	if len(got) != 2 || got[0] != "runner-1.example.com" || got[1] != "build-1.example.com:8787" {
+		t.Errorf("AllowedCallbackHosts = %v", got)
+	}
+	if (OpsAskConfig{}).Enabled {
+		t.Error("asks are on by default")
+	}
+}

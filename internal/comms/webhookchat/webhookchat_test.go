@@ -93,6 +93,35 @@ func TestInboundUnderstandsGoogleChatAndGenericJSON(t *testing.T) {
 	}
 }
 
+func TestGoogleChatSpaceTypeSetsIsGroup(t *testing.T) {
+	ch := New("gchat", map[string]string{"preset": "googlechat"}, zap.NewNop())
+	tests := []struct {
+		name, space string
+		group       bool
+	}{
+		{"named space", `{"name":"spaces/AAA","spaceType":"SPACE"}`, true},
+		{"group chat", `{"name":"spaces/AAA","spaceType":"GROUP_CHAT"}`, true},
+		{"legacy room", `{"name":"spaces/AAA","type":"ROOM"}`, true},
+		{"unsaid", `{"name":"spaces/AAA"}`, true},
+		{"direct message", `{"name":"spaces/DDD","spaceType":"DIRECT_MESSAGE"}`, false},
+		{"legacy dm", `{"name":"spaces/DDD","type":"DM"}`, false},
+		{"bot dm", `{"name":"spaces/DDD","singleUserBotDm":true}`, false},
+	}
+	for _, tt := range tests {
+		raw := `{"type":"MESSAGE","message":{"name":"m1","text":"hi","sender":{"name":"users/1","type":"HUMAN"},"space":` + tt.space + `}}`
+		msg, ok, _ := ch.parse([]byte(raw), "application/json")
+		if !ok {
+			t.Fatalf("%s: not a message", tt.name)
+		}
+		if g, _ := msg.Metadata["is_group"].(bool); g != tt.group {
+			t.Errorf("%s: is_group = %v, want %v", tt.name, g, tt.group)
+		}
+		if msg.SenderID != "users/1" {
+			t.Errorf("%s: sender = %q", tt.name, msg.SenderID)
+		}
+	}
+}
+
 func TestGenericPostThreadSendsAndReturnsThreadKey(t *testing.T) {
 	var c capture
 	srv := c.server(t)

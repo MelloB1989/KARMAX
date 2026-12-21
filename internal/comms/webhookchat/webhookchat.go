@@ -308,7 +308,11 @@ func (c *Channel) parse(raw []byte, contentType string) (msg comms.Message, ok b
 		msg.Content = strings.TrimSpace(first(s(gm, "argumentText"), s(gm, "text")))
 		msg.SenderName, msg.SenderID = s(sender, "displayName"), s(sender, "name")
 		msg.ChannelID = s(space, "name")
+		msg.Metadata["is_group"] = !isDirectMessage(space)
 		msg.ReplyToID = s(thread, "name")
+		if k := s(thread, "threadKey"); k != "" {
+			msg.Metadata["thread_key"] = k
+		}
 		msg.ID = first(s(gm, "name"), newKey())
 		if s(sender, "type") == "BOT" {
 			return msg, false, ""
@@ -344,6 +348,15 @@ func challenge(raw []byte) string {
 		return ""
 	}
 	return s(m, "challenge")
+}
+
+// isDirectMessage reports whether a Google Chat space is a one-to-one DM; a
+// space that does not say is taken as a group.
+func isDirectMessage(space map[string]any) bool {
+	if dm, _ := space["singleUserBotDm"].(bool); dm {
+		return true
+	}
+	return s(space, "spaceType") == "DIRECT_MESSAGE" || s(space, "type") == "DM"
 }
 
 func s(m map[string]any, k string) string {
