@@ -960,27 +960,7 @@ func run(cmd string, args []string) error {
 		return secretCmd(args)
 
 	case "tell":
-		from, kind := sessionName(), ""
-		_, pos, err := flags(cmd, args, func(fs *flag.FlagSet) {
-			fs.StringVar(&from, "from", from, "")
-			fs.StringVar(&kind, "kind", "", "")
-		})
-		if err != nil {
-			return err
-		}
-		if err := need(pos, 2, `tell <name> "<text>" [--from NAME] [--kind report|question|progress]`); err != nil {
-			return err
-		}
-		c, err := newClient()
-		if err != nil {
-			return err
-		}
-		said, err := tellKind(c, from, pos[0], kind, strings.Join(pos[1:], " "), outboxDir(), time.Sleep)
-		if err != nil {
-			return err
-		}
-		fmt.Println(said)
-		return nil
+		return tellCmd(args) // tell.go
 
 	case "enable":
 		_, pos, err := flags(cmd, args, func(*flag.FlagSet) {})
