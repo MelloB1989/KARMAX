@@ -16,16 +16,20 @@ import (
 
 // Options are fleetd's own choices; the zero value is safe.
 type Options struct {
-	Protocols  string                    // GIT_ALLOW_PROTOCOL; "ssh:https" when empty
-	SSHCommand string                    // fleetd's own ssh command for git, if any
-	Alert      func(repo, reason string) // a refused repo, once per repo per hour
-	Warn       func(repo, reason string) // a planted hook (it never runs), once per repo per hour
+	Protocols  string                          // GIT_ALLOW_PROTOCOL; "ssh:https" when empty
+	SSHCommand string                          // fleetd's own ssh command for git, if any
+	Alert      func(repo, reason string)       // a refused repo, once per repo per hour
+	Warn       func(repo, reason string)       // a planted hook (it never runs), once per repo per hour
+	Trusted    func(repo string) (Trust, bool) // what the operator trusted of a repo's config
 }
 
 var opts atomic.Pointer[Options]
 
 // Configure sets the Options every later call uses.
-func Configure(o Options) { opts.Store(&o) }
+func Configure(o Options) {
+	opts.Store(&o)
+	Retrusted()
+}
 
 func current() Options {
 	if o := opts.Load(); o != nil {

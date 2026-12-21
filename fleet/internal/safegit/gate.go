@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,51 +35,75 @@ const AlertEvery = time.Hour
 
 type verdict struct {
 	stamp string
-	err   error
-	warn  string
+	Status
 }
 
 var gate = struct {
 	sync.Mutex
 	seen    map[string]verdict
 	alerted map[string]time.Time
+	gen     int // bumped when what is trusted may have changed
 }{seen: map[string]verdict{}, alerted: map[string]time.Time{}}
 
-// Check passes dir when its repo's config names no program and points
-// nowhere outside it; it reads the config with git config --file, which runs
-// nothing. A verdict is kept until a file it read changes.
-func Check(dir string) error {
-	gitDir, common, err := locate(dir)
-	if ue := (*UnsafeRepoError)(nil); errors.As(err, &ue) {
-		alert(ue.Repo, ue.Reason, false)
-	}
-	if err != nil {
-		return err
-	}
-	files := configFiles(gitDir, common)
-	stamp := stampOf(append(slices.Clone(files), filepath.Join(gitDir, "commondir"),
-		filepath.Join(common, "hooks"), filepath.Join(common, "objects", "info", "alternates")))
+// Retrusted drops every kept verdict: call it when a repo's trust changes.
+func Retrusted() {
 	gate.Lock()
-	v, ok := gate.seen[gitDir]
+	gate.gen++
 	gate.Unlock()
-	if !ok || v.stamp != stamp {
-		v = verdict{stamp: stamp}
-		v.warn, v.err = inspect(common, files)
-		gate.Lock()
-		gate.seen[gitDir] = v
-		gate.Unlock()
-	}
-	switch {
-	case v.err != nil:
-		alert(common, v.err.(*UnsafeRepoError).Reason, false)
-	case v.warn != "":
-		alert(common, v.warn, true)
-	}
-	return v.err
 }
 
+// Check passes dir when its repo's config names no program and points
+// nowhere outside it, or names only what the operator trusted; it reads the
+// config with git config --file, which runs nothing. A verdict is kept until
+// a file it read, or the trust, changes.
+func Check(dir string) error {
+	st := Inspect(dir)
+	switch {
+	case st.Err != nil:
+		if ue := (*UnsafeRepoError)(nil); errors.As(st.Err, &ue) {
+			alert(ue.Repo, ue.Reason, false)
+		}
+	case st.Warn != "":
+		alert(st.Repo, st.Warn, true)
+	}
+	return st.Err
+}
+
+// Status is the gate's verdict on a repo, for Check and for a listing.
+type Status struct {
+	Repo  string // the common git dir
+	State string // clean | trusted | untrusted | changed | refused
+	Err   error  // nil when git may run
+	Warn  string // a planted hook, which never runs
+}
+
+// Inspect is the gate's verdict on dir's repo, without alerting.
+func Inspect(dir string) Status {
+	gitDir, common, err := locate(dir)
+	if err != nil {
+		return Status{Repo: dir, State: "refused", Err: err}
+	}
+	files := configFiles(common)
+	gate.Lock()
+	gen := gate.gen
+	gate.Unlock()
+	stamp := fmt.Sprint(gen, ";", stampOf(append(slices.Clone(files), filepath.Join(gitDir, "commondir"),
+		filepath.Join(common, "hooks"), filepath.Join(common, "objects", "info", "alternates"))))
+	gate.Lock()
+	v, ok := gate.seen[common]
+	gate.Unlock()
+	if !ok || v.stamp != stamp {
+		v = verdict{stamp: stamp, Status: inspect(common, files)}
+		gate.Lock()
+		gate.seen[common] = v
+		gate.Unlock()
+	}
+	return v.Status
+}
+
+// alert says a reason for a repo once an hour; a new reason is said at once.
 func alert(repo, reason string, warn bool) {
-	now, key := time.Now(), fmt.Sprint(warn, repo)
+	now, key := time.Now(), fmt.Sprint(warn, repo, reason)
 	gate.Lock()
 	last, ok := gate.alerted[key]
 	if ok && now.Sub(last) < AlertEvery {
@@ -168,11 +193,11 @@ func isGitDir(p string) bool {
 	return true
 }
 
-func configFiles(gitDir, common string) []string {
-	files := []string{filepath.Join(common, "config"), filepath.Join(common, "config.worktree"),
-		filepath.Join(gitDir, "config.worktree")}
+// configFiles are the config files of a repo and all its worktrees.
+func configFiles(common string) []string {
+	files := []string{filepath.Join(common, "config"), filepath.Join(common, "config.worktree")}
 	wts, _ := filepath.Glob(filepath.Join(common, "worktrees", "*", "config.worktree"))
-	return slices.Compact(append(files, wts...))
+	return append(files, wts...)
 }
 
 // stampOf is the size and mtime of each path (a dir's entries too), so a
@@ -198,84 +223,59 @@ func stampOf(paths []string) string {
 	return b.String()
 }
 
-// inspect is the gate's verdict on a repo: a refusal, or a warning that
-// still lets it run.
-func inspect(common string, files []string) (string, error) {
-	refuse := func(why string) (string, error) { return "", &UnsafeRepoError{Repo: common, Reason: why} }
-	for _, f := range files {
-		if _, err := os.Stat(f); err != nil {
-			continue
-		}
-		keys, err := configKeys(f)
-		if err != nil {
-			return refuse(fmt.Sprintf("%s: unreadable config", filepath.Base(f)))
-		}
-		for _, k := range keys {
-			if Dangerous(k) {
-				return refuse(fmt.Sprintf("%s sets %s", filepath.Base(f), k))
-			}
-		}
+// inspect is the gate's verdict on a repo.
+func inspect(common string, files []string) Status {
+	refuse := func(state, why string) Status {
+		return Status{Repo: common, State: state, Err: &UnsafeRepoError{Repo: common, Reason: why}}
+	}
+	cur, soft, hard, err := snapshot(common, files)
+	if err != nil {
+		return refuse("refused", err.Error())
+	}
+	if hard != "" {
+		return refuse("refused", hard+", which trust does not cover")
 	}
 	if why := badAlternates(common); why != "" {
-		return refuse(why)
+		return refuse("refused", why)
 	}
-	return plantedHooks(common), nil
+	st := Status{Repo: common, State: "clean", Warn: plantedHooks(common)}
+	if soft == "" {
+		return st
+	}
+	retrust := "; trust it with: fleetctl repo trust " + repoName(common)
+	t, ok := Trust{}, false
+	if look := current().Trusted; look != nil {
+		t, ok = look(common)
+	}
+	switch {
+	case !ok:
+		return refuse("untrusted", soft+retrust)
+	case !maps.Equal(t.Files, cur.Files):
+		return refuse("changed", "config changed since it was trusted: "+diffKeys(t.Keys, cur.Keys)+retrust)
+	}
+	st.State = "trusted"
+	return st
 }
 
-// configKeys lists one config file's keys; includes are not followed, and
-// git runs from / so that no repo of the caller's is read.
-func configKeys(file string) ([]string, error) {
+// configEntries lists one config file's key=value lines; includes are not
+// followed, and git runs from / so that no repo of the caller's is read.
+func configEntries(file string) ([][2]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append(Args("config"), "--file", file, "--no-includes", "--list", "--name-only", "-z")...)
+	cmd := exec.CommandContext(ctx, "git", append(Args("config"), "--file", file, "--no-includes", "--list", "-z")...)
 	cmd.Dir, cmd.Env = "/", Env("GIT_CEILING_DIRECTORIES=/")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, err
 	}
-	var keys []string
-	for _, k := range bytes.Split(out, []byte{0}) {
-		if k := strings.TrimSpace(string(k)); k != "" {
-			keys = append(keys, k)
+	var kvs [][2]string
+	for _, e := range bytes.Split(out, []byte{0}) {
+		k, v, _ := strings.Cut(string(e), "\n")
+		if k = strings.TrimSpace(k); k != "" {
+			kvs = append(kvs, [2]string{k, v})
 		}
 	}
-	return keys, nil
-}
-
-// Dangerous is whether a config key names a program git may run, or sends
-// git somewhere else: such a key in a repo's own config refuses the repo.
-func Dangerous(key string) bool {
-	key = strings.ToLower(key)
-	sec, rest, ok := strings.Cut(key, ".")
-	if !ok {
-		return false
-	}
-	sub, name := "", rest
-	if i := strings.LastIndexByte(rest, '.'); i >= 0 {
-		sub, name = rest[:i], rest[i+1:]
-	}
-	in := func(names ...string) bool { return slices.Contains(names, name) }
-	switch sec {
-	case "include", "includeif", "gpg", "credential", "uploadpack", "receive", "alias":
-		return true
-	case "filter":
-		return sub != "" && in("clean", "smudge", "process")
-	case "diff":
-		return sub != "" && in("command", "textconv") || sub == "" && name == "external"
-	case "merge":
-		return sub != "" && name == "driver"
-	case "core":
-		return in("fsmonitor", "hookspath", "sshcommand", "pager", "editor", "askpass", "gitproxy", "worktree", "alternaterefscommand")
-	case "sequence":
-		return name == "editor"
-	case "url":
-		return sub != "" && in("insteadof", "pushinsteadof")
-	case "http":
-		return strings.Contains(name, "proxy")
-	case "remote":
-		return sub != "" && in("uploadpack", "receivepack", "proxy")
-	}
-	return false
+	return kvs, nil
 }
 
 // badAlternates is why objects/info/alternates points outside the repo, or "".
