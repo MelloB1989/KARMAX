@@ -23,12 +23,16 @@ static external IPv4 (`fleet-ip-NAME`) so fleetd's ssh config survives stop/star
 opts out, and `down` releases it. `fleet-gcp net-down` deletes the ssh rule and `fleet-net` once no
 fleet VM is left. `fleet-build-1` (the CI box) is refused by every command.
 
-`up` on a VM that exists only refreshes its metadata (read again at each boot) and starts it
-if stopped. `down` asks before deleting unless `--yes`; it refuses a VM fleet-gcp did not make.
+`--ssh-from` is required when `up` has to create the shared ssh rule; there is no default (anywhere
+is only ever what you type). An existing rule is never rewritten or widened by `up`: `--ssh-from` is
+ignored with a note, and `--ssh-from-add CIDR[,CIDR]` adds ranges to it.
+
+`up` on a VM that exists refreshes its metadata (read again at each boot), starts it if stopped, and
+waits for ready like a create (after a restart, for the new boot's ready, not the last one's). `down` asks before deleting unless `--yes`; it refuses a VM fleet-gcp did not make.
 
 ## What the VM is
 
-- Debian 12; Docker Engine from Docker's apt repo (daemon: json-file logs 50m x 3, live-restore);
+- Debian 12; Docker Engine 28.x (pinned and held, matching the fleet image's docker client major) from Docker's apt repo (daemon: json-file logs 50m x 3, live-restore);
   git, rsync, tmux.
 - Account `fleet` (`--user`) with fleet.yaml's `uid`/`gid`, in the `docker` group (that is root on
   the VM: only fleetd's key may log in). `--code` and `--home` exist, owned by it, at the paths
@@ -42,11 +46,15 @@ if stopped. `down` asks before deleting unless `--yes`; it refuses a VM fleet-gc
   `/etc/ssh/authorized_keys.d/fleet`, root-owned and outside `home`, which is mounted into agent
   containers.
 - Network `fleet-net` (created if missing) with one inbound rule, tcp:22 on tag `fleet-ssh` from
-  `--ssh-from` (default anywhere; give the orchestrator's egress address). No other inbound port.
+  `--ssh-from` (no default; give the orchestrator's egress address). No other inbound port.
 - No service account or scopes: the VM holds no GCP credentials.
-- `--idle-stop 30m`: a systemd timer powers the VM off (state TERMINATED, disks kept) when `docker
-  ps` has been empty that long; it counts from boot. fleetd starts it again with `fleet-gcp start`.
-  It assumes the VM runs fleet containers only.
+- `--idle-stop 30m`: a systemd timer powers the VM off (state TERMINATED, disks kept) once it has not
+  been busy that long; it counts from boot. fleetd starts it again with `fleet-gcp start`. Busy is
+  any of: a running container (a buildx builder is one); a `buildctl`, `docker-buildx` or `buildkitd`
+  process; `/run/fleet-build.lock` held (`flock /run/fleet-build.lock <build>` on the VM); a session
+  of the fleet user over ssh, i.e. any command or shell, which includes the `docker` client of a
+  `docker build` or `exec` through the ssh context (fleetd's link master alone, or a port forward, is not one).
+  It assumes the VM runs fleet work only.
 - `--spot`: SPOT provisioning, termination action STOP. Google can stop it at any time.
 
 ## Secrets: what a new runner needs for its agents (no values here)
