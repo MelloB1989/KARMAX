@@ -670,3 +670,58 @@ func TestReleaseLeavesTheWorktree(t *testing.T) {
 		t.Fatalf("row: %+v", rows[0])
 	}
 }
+
+// A rotation's worktrees of no ended task go only by the guarded rescue: a
+// clean one with nothing anywhere else goes; one with a repository in an
+// ignored directory holding commits of its own, one a parked task's row
+// names, and one on a parked task's branch stay.
+func TestARotationRemovesNoWorktreeATaskMayWant(t *testing.T) {
+	f, _, _ := newSlots(t)
+	rescueLocally(f)
+	_, repo := gitRepos(t)
+	dir := t.TempDir()
+	free, nested, row, parked := filepath.Join(dir, "repo.agent-01-free"), filepath.Join(dir, "repo.agent-01-nested"),
+		filepath.Join(dir, "repo.agent-01-row"), filepath.Join(dir, "repo.agent-01-parked")
+	for _, p := range []string{free, nested, row, parked} {
+		worktree(t, repo, p, "fleet/agent-01/"+filepath.Base(p)[len("repo.agent-01-"):])
+	}
+	put(t, nested, ".gitignore", "vendor/\n")
+	sh(t, nested, "git", "add", "-A")
+	sh(t, nested, "git", "commit", "-qm", "ignore vendor")
+	sh(t, nested, "git", "push", "-q", "origin", "fleet/agent-01/nested")
+	lib := filepath.Join(nested, "vendor", "lib")
+	sh(t, nested, "git", "init", "-q", lib)
+	put(t, lib, "x.go", "package x\n")
+	sh(t, lib, "git", "add", "-A")
+	sh(t, lib, "git", "commit", "-qm", "local only")
+
+	now := time.Now().Add(2 * time.Second).Truncate(time.Second)
+	_ = f.db.OpenTask("t0", "agent-01", "operator", now.Add(-2*time.Hour))
+	_ = f.db.CloseTask("t0", now.Add(-90*time.Minute), "parked", "fleet/agent-01/parked", "")
+	if _, err := f.db.AddTaskWorktree(ledger.TaskWorktree{Task: "t0", Agent: "agent-01", Path: row, Branch: "fleet/agent-01/row",
+		Recorded: now.Add(-90 * time.Minute), State: ledger.WorktreeOpen}); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.db.OpenTask("t1", "agent-01", "operator", now.Add(-10*time.Minute))
+	_ = f.db.CloseTask("t1", now.Add(-time.Minute), "done", "", "")
+	made := now.Add(-30 * time.Minute).Unix()
+	var wts []agent.Worktree
+	for _, p := range []string{free, nested, row, parked} {
+		wts = append(wts, agent.Worktree{Path: p, Branch: "fleet/agent-01/" + filepath.Base(p)[len("repo.agent-01-"):], Created: made})
+	}
+	m := &archive.Manifest{Started: now.Add(-10 * time.Minute), Worktrees: wts}
+	f.taskEnded(context.Background(), "agent-01", "t1", m, now)
+	f.cleanWG.Wait()
+
+	if exists(free) {
+		t.Error("the free worktree is still there")
+	}
+	for _, p := range []string{nested, row, parked} {
+		if !exists(p) {
+			t.Errorf("%s was removed", p)
+		}
+	}
+	if sh(t, lib, "git", "log", "--format=%s", "-1") != "local only" {
+		t.Error("the nested repository's commit is gone")
+	}
+}

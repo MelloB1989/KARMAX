@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -623,5 +624,323 @@ func TestSessionUsingScriptMatchesTheBranch(t *testing.T) {
 	}
 	if got := using("/work/wt/repo.agent-01-y", "main"); got != "" {
 		t.Fatalf("main: %q", got)
+	}
+}
+
+// A rebase, merge, pick, revert or bisect in progress keeps the worktree
+// for review, and what only its git dir holds (a rebase's autostash) is
+// rescued: released, it goes with the autostash on the rescue ref.
+func TestRescueScriptKeepsWorkInProgress(t *testing.T) {
+	conflict := func(t *testing.T, repo, wt string) string {
+		t.Helper()
+		write(t, repo, "a.go", "package a // main's\n")
+		run(t, repo, "git", "add", "-A")
+		run(t, repo, "git", "commit", "-qm", "main's a.go")
+		return run(t, repo, "git", "rev-parse", "HEAD")
+	}
+	for _, tc := range []struct {
+		name, why string
+		mess      func(t *testing.T, repo, wt string) (autostash string)
+	}{
+		{name: "rebase -i --autostash stopped at edit", why: "rebase-merge", mess: func(t *testing.T, repo, wt string) string {
+			write(t, wt, "README", "hello, stashed\n")
+			cmd := exec.Command("git", "rebase", "-i", "--autostash", "--force-rebase", "origin/main")
+			cmd.Dir = wt
+			cmd.Env = append(os.Environ(), "GIT_SEQUENCE_EDITOR=sed -i 1s/^pick/edit/", "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.com", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@example.com")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("rebase: %v\n%s", err, out)
+			}
+			if st := run(t, wt, "git", "status", "--porcelain"); st != "" {
+				t.Fatalf("the autostash left %q", st)
+			}
+			gd := run(t, wt, "git", "rev-parse", "--path-format=absolute", "--git-dir")
+			b, err := os.ReadFile(filepath.Join(gd, "rebase-merge", "autostash"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return strings.TrimSpace(string(b))
+		}},
+		{name: "merge conflict", why: "MERGE_HEAD", mess: func(t *testing.T, repo, wt string) string {
+			conflict(t, repo, wt)
+			cmd := exec.Command("git", "merge", "main")
+			cmd.Dir = wt
+			_ = cmd.Run()
+			return ""
+		}},
+		{name: "cherry-pick conflict", why: "CHERRY_PICK_HEAD", mess: func(t *testing.T, repo, wt string) string {
+			c := conflict(t, repo, wt)
+			cmd := exec.Command("git", "cherry-pick", c)
+			cmd.Dir = wt
+			_ = cmd.Run()
+			return ""
+		}},
+		{name: "bisect", why: "BISECT_LOG", mess: func(t *testing.T, repo, wt string) string {
+			run(t, wt, "git", "bisect", "start", "HEAD", "HEAD~1")
+			return ""
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			remote, repo, wt := gitRepo(t)
+			stash := tc.mess(t, repo, wt)
+			r := rescueAll(t, wt, "t1", nil)
+			if r.Result != RescuePendingReview || !strings.Contains(r.Why, "in progress: ") || !strings.Contains(r.Why, tc.why) {
+				t.Fatalf("got %+v", r)
+			}
+			if gone(t, wt) {
+				t.Fatal("removed with work in progress")
+			}
+			if stash == "" {
+				return
+			}
+			if !rescueRef.MatchString(r.Ref) {
+				t.Fatalf("the autostash is not rescued: %+v", r)
+			}
+			rel := rescue(t, wt, "t1", "release", "", "0", "", "", "")
+			if rel.Result != RescueReady {
+				t.Fatalf("release: %+v", rel)
+			}
+			if d := rescue(t, wt, "t1", "drop", "", "0", "", rel.Mark, "1"); d.Result != RescueRemoved {
+				t.Fatalf("drop: %+v", d)
+			}
+			run(t, remote, "git", "merge-base", "--is-ancestor", stash, r.Ref)
+			if got := run(t, remote, "git", "show", stash+":README"); got != "hello, stashed" {
+				t.Fatalf("the autostash holds %q", got)
+			}
+		})
+	}
+}
+
+// Commits only the worktree's HEAD reflog has (made detached, then left by a
+// checkout) are rescued before it goes.
+func TestRescueScriptRescuesCommitsOnlyItsReflogHas(t *testing.T) {
+	remote, _, wt := gitRepo(t)
+	run(t, wt, "git", "checkout", "-q", "--detach")
+	write(t, wt, "lost.go", "package a // detached\n")
+	run(t, wt, "git", "add", "-A")
+	run(t, wt, "git", "commit", "-qm", "detached")
+	lost := run(t, wt, "git", "rev-parse", "HEAD")
+	run(t, wt, "git", "checkout", "-q", "fleet/agent-01/x")
+	if st := run(t, wt, "git", "status", "--porcelain"); st != "" {
+		t.Fatalf("status %q", st)
+	}
+	r := rescueAll(t, wt, "t1", nil)
+	if r.Result != RescueRescued || !strings.Contains(r.Why, "1 only in its reflog") {
+		t.Fatalf("got %+v", r)
+	}
+	if !gone(t, wt) {
+		t.Fatal("still there")
+	}
+	run(t, remote, "git", "merge-base", "--is-ancestor", lost, r.Ref)
+}
+
+// The safe step rescues nothing: anything to rescue or review keeps it, a
+// repository in an ignored directory with commits of its own too; a clean
+// one goes by its marker.
+func TestRescueScriptSafeStepRemovesOnlyWhatHasNothingToLose(t *testing.T) {
+	_, _, wt := gitRepo(t)
+	write(t, wt, ".gitignore", "vendor/\n")
+	run(t, wt, "git", "add", "-A")
+	run(t, wt, "git", "commit", "-qm", "ignore vendor")
+	run(t, wt, "git", "push", "-q", "origin", "fleet/agent-01/x")
+	n := filepath.Join(wt, "vendor", "lib")
+	run(t, wt, "git", "init", "-q", n)
+	write(t, n, "x.go", "package x\n")
+	run(t, n, "git", "add", "-A")
+	run(t, n, "git", "commit", "-qm", "local only")
+	if st := run(t, wt, "git", "status", "--porcelain"); st != "" {
+		t.Fatalf("status %q", st)
+	}
+	if r := rescue(t, wt, "t1", "safe", "", "0", "", "", ""); r.Result != RescueFailed || !strings.Contains(r.Why, n) {
+		t.Fatalf("nested: %+v", r)
+	}
+	if err := os.RemoveAll(filepath.Join(wt, "vendor")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, wt, "a.go", "package a // changed\n")
+	if r := rescue(t, wt, "t1", "safe", "", "0", "", "", ""); r.Result != RescueUsed || r.Ref != "" {
+		t.Fatalf("dirty: %+v", r)
+	}
+	run(t, wt, "git", "checkout", "-q", "--", "a.go")
+	r := rescue(t, wt, "t1", "safe", "", "0", "", "", "")
+	if r.Result != RescueReady || r.Ref != "" {
+		t.Fatalf("clean: %+v", r)
+	}
+	if d := rescue(t, wt, "t1", "drop", "", "0", "", r.Mark, "0"); d.Result != RescueRemoved || !gone(t, wt) {
+		t.Fatalf("drop: %+v", d)
+	}
+}
+
+// A lock not fleet's own keeps the worktree, its reason as it was; fleet's
+// does not.
+func TestRescueScriptKeepsAWorktreeLockedByOthers(t *testing.T) {
+	_, repo, wt := gitRepo(t)
+	run(t, repo, "git", "worktree", "unlock", wt)
+	run(t, repo, "git", "worktree", "lock", "--reason", "do not touch", wt)
+	r := rescueAll(t, wt, "t1", nil)
+	if r.Result != RescuePendingReview || !strings.Contains(r.Why, "locked: do not touch") || gone(t, wt) {
+		t.Fatalf("got %+v", r)
+	}
+	if out := run(t, repo, "git", "worktree", "list", "--porcelain"); !strings.Contains(out, "locked do not touch") {
+		t.Fatalf("the lock changed:\n%s", out)
+	}
+	run(t, repo, "git", "worktree", "unlock", wt)
+	run(t, repo, "git", "worktree", "lock", "--reason", "fleet fleet/agent-01/x", wt)
+	if r := rescueAll(t, wt, "t1", nil); r.Result != RescueRemoved {
+		t.Fatalf("fleet's lock: %+v", r)
+	}
+}
+
+// A path with a control character is never pushed, whatever its name says
+// once split: foo⏎.env stays out, and keeps the worktree for review.
+func TestRescueScriptNeverPushesAPathWithAControlCharacter(t *testing.T) {
+	remote, _, wt := gitRepo(t)
+	write(t, wt, "foo\n.env", "TOKEN=not-for-a-remote\n")
+	write(t, wt, "big\nx", strings.Repeat("x", 2048))
+	write(t, wt, "ok.go", "package a\n")
+	r := rescue(t, wt, "t1", "rescue", "", "0", "1024", "", "")
+	if r.Result != RescuePendingReview || !rescueRef.MatchString(r.Ref) || !strings.Contains(r.Why, "foo?.env") {
+		t.Fatalf("got %+v", r)
+	}
+	if files := run(t, remote, "git", "ls-tree", "-r", "--name-only", r.Ref); files != "README\na.go\nok.go" {
+		t.Fatalf("the rescue holds %q", files)
+	}
+	if gone(t, wt) {
+		t.Fatal("removed")
+	}
+}
+
+// An ignored file on the deny-list written since the worktree was made
+// keeps it for review whichever ignore file hides it: .git/info/exclude,
+// or the global one.
+func TestRescueScriptReviewsDenyListedFilesHiddenByAnyIgnoreFile(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		hide func(t *testing.T, repo string) []string
+	}{
+		{name: "info/exclude", hide: func(t *testing.T, repo string) []string {
+			write(t, filepath.Join(repo, ".git", "info"), "exclude", ".env\n")
+			return nil
+		}},
+		{name: "global", hide: func(t *testing.T, repo string) []string {
+			cfg := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(cfg, "git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(cfg, "git"), "ignore", ".env\n")
+			return []string{"XDG_CONFIG_HOME=" + cfg}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, repo, wt := gitRepo(t)
+			env := tc.hide(t, repo)
+			time.Sleep(20 * time.Millisecond)
+			write(t, wt, ".env", "TOKEN=not-for-a-remote\n")
+			cmd := exec.Command("git", "status", "--porcelain")
+			cmd.Dir, cmd.Env = wt, append(os.Environ(), env...)
+			if out, _ := cmd.Output(); len(out) != 0 {
+				t.Fatalf("not ignored: %q", out)
+			}
+			cmd = exec.Command("sh", "-c", RescueScript, "sh", wt, "t1", "rescue", "", "0", "", "", "", "")
+			cmd.Env = append(os.Environ(), env...)
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := ParseRescue(out)
+			if err != nil || r.Result != RescuePendingReview || !strings.Contains(r.Why, ".env") {
+				t.Fatalf("got %+v, %v", r, err)
+			}
+		})
+	}
+}
+
+// busy reads every process's cwd it can. One it cannot (ssh-agent:
+// non-dumpable, its own session) is no use of the worktree; one in a claude
+// process's session is.
+func TestRescueScriptBusyFailsClosedOnlyInAClaudeSession(t *testing.T) {
+	proc := func(t *testing.T, root, pid, comm, cwd, session string) {
+		t.Helper()
+		d := filepath.Join(root, pid)
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		write(t, d, "comm", comm+"\n")
+		write(t, d, "status", "Name:\t"+comm+"\nState:\tS (sleeping)\n")
+		write(t, d, "stat", pid+" ("+comm+") S 1 "+session+" "+session+" 0 -1\n")
+		if cwd != "" {
+			if err := os.Symlink(cwd, filepath.Join(d, "cwd")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		procs  func(t *testing.T, root, wt string)
+		result string
+	}{
+		{name: "ssh-agent, unreadable", result: RescueRemoved, procs: func(t *testing.T, root, wt string) {
+			proc(t, root, "200", "claude", "/work", "200")
+			proc(t, root, "300", "ssh-agent", "", "300")
+		}},
+		{name: "unreadable, in a claude session", result: RescueUsed, procs: func(t *testing.T, root, wt string) {
+			proc(t, root, "200", "claude", "/work", "200")
+			proc(t, root, "201", "sudo", "", "200")
+		}},
+		{name: "readable, in it", result: RescueUsed, procs: func(t *testing.T, root, wt string) {
+			proc(t, root, "400", "go", filepath.Join(wt, "internal"), "400")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, wt := gitRepo(t)
+			root := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(root, "self"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("/", filepath.Join(root, "self", "cwd")); err != nil {
+				t.Fatal(err)
+			}
+			tc.procs(t, root, wt)
+			r := rescue(t, wt, "t1", "rescue", "", "0", "", "", "")
+			cmd := exec.Command("sh", "-c", RescueScript, "sh", wt, "t1", "drop", "", "0", "", r.Mark, "0")
+			cmd.Env = append(os.Environ(), "FLEET_TEST_PROC="+root)
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, err := ParseRescue(out)
+			if err != nil || d.Result != tc.result {
+				t.Fatalf("got %+v, %v", d, err)
+			}
+		})
+	}
+}
+
+// A real non-dumpable process in a session of its own, as ssh-agent is,
+// whose cwd nobody but root can read, does not keep the worktree.
+func TestRescueScriptIgnoresANonDumpableAgent(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("no python3")
+	}
+	_, _, wt := gitRepo(t)
+	cmd := exec.Command(py, "-c", "import ctypes,time; ctypes.CDLL(None).prctl(4,0,0,0,0); print('', flush=True); time.sleep(60)")
+	cmd.Dir = "/"
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	if _, err := out.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Readlink("/proc/" + strconv.Itoa(cmd.Process.Pid) + "/cwd"); err == nil {
+		t.Skip("its cwd is readable here")
+	}
+	if r := rescueAll(t, wt, "t1", nil); r.Result != RescueRemoved {
+		t.Fatalf("got %+v", r)
 	}
 }

@@ -60,7 +60,9 @@ const GitHelpers = `snap() {
 	_i=$(mktemp) || return 1
 	cp "$(sgit -C "$1" rev-parse --path-format=absolute --git-path index)" "$_i" 2>/dev/null || rm -f "$_i"
 	if [ "$(GIT_INDEX_FILE=$_i sgit -C "$1" rev-parse --git-path index 2>/dev/null)" != "$_i" ]; then rm -f "$_i"; return 1; fi
-	# update-index takes one of the two a pass.
+	# add first resolves a conflict's stages, which update-index refuses to
+	# mark; update-index takes one of the two a pass.
+	GIT_INDEX_FILE=$_i sgit -C "$1" add -A >/dev/null 2>&1
 	if sgit -C "$1" ls-files -z | GIT_INDEX_FILE=$_i sgit -C "$1" update-index -z --no-assume-unchanged --stdin >/dev/null 2>&1 &&
 		sgit -C "$1" ls-files -z | GIT_INDEX_FILE=$_i sgit -C "$1" update-index -z --no-skip-worktree --stdin >/dev/null 2>&1 &&
 		GIT_INDEX_FILE=$_i sgit -C "$1" add -A >/dev/null 2>&1; then :; else rm -f "$_i"; return 1; fi
