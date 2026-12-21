@@ -118,6 +118,7 @@ type Ops interface {
 	TermOps   // term.go: terminals and screen previews
 	AccessOps // access.go
 	AWSOps    // aws.go
+	RepoOps   // repos.go
 }
 
 // Tokens are the bearer tokens, one per scope. Sandboxes are the sandbox
@@ -1125,7 +1126,8 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	// Terminals and screen previews (term.go, screens.go).
 	termRoutes(route, long, ops)
 	screensRoutes(route, ops)
-	awsRoutes(route, ops) // aws.go
+	awsRoutes(route, ops)
+	repoRoutes(route, ops) // aws.go
 	deskRoutes(route, long, ops)
 	fileRoutes(route, ops)
 	skillRoutes(route, ops)
