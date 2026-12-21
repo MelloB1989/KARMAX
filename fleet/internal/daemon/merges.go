@@ -283,7 +283,7 @@ func (f *Fleet) startReview(ctx context.Context, p *ledger.Project, m *ledger.Me
 		return
 	}
 	f.setMerge(m, ledger.MergeUpdate{Review: ptr(ledger.GatePending), ReviewTask: ptr(""), ReviewNote: ptr(""), Nonce: &nonce}, now)
-	reviewer := f.reviewer(m, now)
+	reviewer := f.reviewer(m, leadOf(*p), now)
 	if reviewer == "" {
 		return // nobody but the author is free: the tick tries again
 	}
@@ -311,12 +311,12 @@ func (f *Fleet) startReview(ctx context.Context, p *ledger.Project, m *ledger.Me
 }
 
 // reviewer is the best free agent for a merge's review that is not its author, in any slot; "" when there is none.
-func (f *Fleet) reviewer(m *ledger.Merge, now time.Time) string {
+func (f *Fleet) reviewer(m *ledger.Merge, from string, now time.Time) string {
 	author := ""
 	if ft, err := f.db.Task(m.Task); err == nil {
 		author = identity.Base(ft.Agent)
 	}
-	for _, c := range f.pickAmong(m.Repo, "", f.cfg.Merge.ReviewModel, nil, now).Candidates {
+	for _, c := range f.pickAmong(m.Repo, from, f.cfg.Merge.ReviewModel, nil, now).Candidates {
 		if c.Eligible && (author == "" || identity.Base(c.Agent) != author) {
 			return c.Agent
 		}
