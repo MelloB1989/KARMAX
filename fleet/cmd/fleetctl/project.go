@@ -1,8 +1,340 @@
 package main
 
-import "errors"
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"strings"
+	"text/tabwriter"
+	"time"
 
-// projectCmd is a stub until the projects core and threads track lands.
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+)
+
+const projectUsage = `project add <id> --repo R [--plan P] [--base B] | project ls [--all] | project show <id> | project import <id>`
+
+// projectCmd is project, threads, block and park: big projects, their links and their agents' threads.
 func projectCmd(cmd string, args []string) error {
-	return errors.New("not built yet in this fleetctl")
+	switch cmd {
+	case "threads":
+		return threadsCmd(args)
+	case "block":
+		return blockCmd(args)
+	case "park":
+		return parkCmd(args)
+	}
+	if len(args) == 0 {
+		return errors.New("usage: fleetctl " + projectUsage)
+	}
+	sub, args := args[0], args[1:]
+	switch sub {
+	case "add":
+		var in fleetapi.ProjectAdd
+		_, pos, err := flags("project add", args, func(fs *flag.FlagSet) {
+			fs.StringVar(&in.Repo, "repo", "", "")
+			fs.StringVar(&in.Plan, "plan", "", "")
+			fs.StringVar(&in.Base, "base", "", "")
+		})
+		if err != nil {
+			return err
+		}
+		if len(pos) < 1 || in.Repo == "" {
+			return errors.New("usage: fleetctl project add <id> --repo R [--plan P] [--base B]")
+		}
+		in.ID = pos[0]
+		c, err := newClient()
+		if err != nil {
+			return err
+		}
+		var s fleetapi.ProjectSummary
+		if err := c.do("POST", fleetapi.PathProjects, in, &s); err != nil {
+			return err
+		}
+		fmt.Printf("added %s: repo %s, base %s, lead %s, %d plan tasks\n", s.ID, s.Repo, s.Base, dash(s.Lead), total(s.Counts))
+		if s.Note != "" {
+			fmt.Println("note: " + s.Note)
+		}
+		return nil
+	case "ls":
+		var all, asJSON bool
+		if _, _, err := flags("project ls", args, func(fs *flag.FlagSet) {
+			fs.BoolVar(&all, "all", false, "")
+			fs.BoolVar(&asJSON, "json", false, "")
+		}); err != nil {
+			return err
+		}
+		path := fleetapi.PathProjects
+		if all {
+			path += "?all=1"
+		}
+		return getAndPrint(jsonFlag(asJSON), path, func(raw json.RawMessage) error {
+			var ps []fleetapi.ProjectSummary
+			if err := json.Unmarshal(raw, &ps); err != nil {
+				return err
+			}
+			w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+			fmt.Fprintln(w, "PROJECT\tSTATE\tREPO\tLEAD\tMERGED\tWORKING\tBLOCKED\tPARKED\tQUEUE")
+			for _, p := range ps {
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d/%d\t%d\t%d\t%d\t%d\n", p.ID, p.State, p.Repo, leadLine(p), p.Counts["merged"], total(p.Counts),
+					p.Counts["working"], p.Blocked, p.Parked, p.Queue)
+			}
+			return w.Flush()
+		})
+	case "show":
+		var asJSON bool
+		_, pos, err := flags("project show", args, func(fs *flag.FlagSet) { fs.BoolVar(&asJSON, "json", false, "") })
+		if err != nil {
+			return err
+		}
+		if err := need(pos, 1, "project show <id> [--json]"); err != nil {
+			return err
+		}
+		return getAndPrint(jsonFlag(asJSON), fleetapi.PathProject+url.PathEscape(pos[0]), func(raw json.RawMessage) error {
+			var d fleetapi.ProjectDetail
+			if err := json.Unmarshal(raw, &d); err != nil {
+				return err
+			}
+			return printProject(os.Stdout, d)
+		})
+	case "import":
+		_, pos, err := flags("project import", args, func(*flag.FlagSet) {})
+		if err != nil {
+			return err
+		}
+		if err := need(pos, 1, "project import <id>"); err != nil {
+			return err
+		}
+		return post(fleetapi.PathProject+url.PathEscape(pos[0])+"/import", nil)
+	}
+	return fmt.Errorf("unknown project command %q (want add, ls, show or import)", sub)
+}
+
+func total(counts map[string]int) (n int) {
+	for k, c := range counts {
+		if k != "cancelled" {
+			n += c
+		}
+	}
+	return n
+}
+
+func leadLine(p fleetapi.ProjectSummary) string {
+	if p.Lead == "" {
+		return "-"
+	}
+	if p.LeadState == "" {
+		return p.Lead
+	}
+	return p.Lead + " (" + p.LeadState + ")"
+}
+
+// printProject is project show: the summary, each milestone's tasks, the links still open and any loops.
+func printProject(out io.Writer, d fleetapi.ProjectDetail) error {
+	s := d.Summary
+	fmt.Fprintf(out, "%s  %s  repo %s  base %s  plan %s  lead %s\n", s.ID, s.State, s.Repo, s.Base, dash(shortSHA(s.PlanCommit)), leadLine(s))
+	fmt.Fprintf(out, "%d/%d merged, %d blocked, %d parked, %d in the merge queue, %d approvals, %d jobs running, %d queued\n",
+		s.Counts["merged"], total(s.Counts), s.Blocked, s.Parked, s.Queue, s.Approvals, s.Jobs, s.JobsQueued)
+	for _, m := range s.Milestones {
+		fmt.Fprintf(out, "\n%s  %s  %s  %d/%d merged\n", m.ID, m.Title, m.State, m.Done, m.Total)
+		w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(w, "  TASK\tSTATE\tAGENT\tFLEET TASK\tWAITS ON\tMSGS\tNOTE")
+		for _, t := range d.Tasks {
+			if t.Milestone != m.ID {
+				continue
+			}
+			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%d\t%s\n", t.ID, t.State, dash(t.Agent), dash(t.Task), dash(strings.Join(t.WaitsOn, ",")), t.Messages, clip(t.Note, 60))
+		}
+		if err := w.Flush(); err != nil {
+			return err
+		}
+	}
+	var open []fleetapi.TaskLink
+	for _, l := range d.Links {
+		if l.Resolved.IsZero() && l.Kind == "blocked_on" {
+			open = append(open, l)
+		}
+	}
+	if len(open) > 0 {
+		fmt.Fprintln(out, "\nblocked:")
+		for _, l := range open {
+			fmt.Fprintf(out, "  %s waits on %s since %s (%s): %s\n", l.Src, l.Dst, clock(l.At), dash(l.By), l.Reason)
+		}
+	}
+	for _, ring := range d.Loops {
+		fmt.Fprintf(out, "\nloop: %s -> %s\n", strings.Join(ring, " -> "), ring[0])
+	}
+	return nil
+}
+
+func shortSHA(s string) string {
+	if len(s) > 10 {
+		return s[:10]
+	}
+	return s
+}
+
+// threadsCmd lists messages between agents; --follow keeps printing new ones.
+func threadsCmd(args []string) error {
+	var q fleetapi.ThreadQuery
+	var follow, asJSON bool
+	if _, _, err := flags("threads", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&q.Project, "project", "", "")
+		fs.StringVar(&q.Task, "task", "", "")
+		fs.StringVar(&q.Agent, "agent", "", "")
+		fs.StringVar(&q.Kind, "kind", "", "")
+		fs.Int64Var(&q.Thread, "thread", 0, "")
+		fs.BoolVar(&follow, "follow", false, "")
+		fs.BoolVar(&asJSON, "json", false, "")
+	}); err != nil {
+		return err
+	}
+	c, err := newClient()
+	if err != nil {
+		return err
+	}
+	for {
+		v := url.Values{}
+		for k, s := range map[string]string{"project": q.Project, "task": q.Task, "agent": q.Agent, "kind": q.Kind} {
+			if s != "" {
+				v.Set(k, s)
+			}
+		}
+		if q.Thread != 0 {
+			v.Set("thread", fmt.Sprint(q.Thread))
+		}
+		if q.After != 0 {
+			v.Set("after", fmt.Sprint(q.After))
+		}
+		var ms []fleetapi.ThreadMessage
+		err := c.do("GET", fleetapi.PathThreads+"?"+v.Encode(), nil, &ms)
+		if err != nil && (!follow || !retryable(err)) {
+			return err
+		}
+		for _, m := range ms {
+			if asJSON {
+				b, _ := json.Marshal(m)
+				fmt.Println(string(b))
+			} else {
+				printThreadMessage(os.Stdout, m)
+			}
+			q.After = m.ID
+		}
+		if !follow {
+			return nil
+		}
+		time.Sleep(2 * time.Second)
+	}
+}
+
+// printThreadMessage is one line: id, time, who to whom with their tasks, kind, thread, and where it got to.
+func printThreadMessage(out io.Writer, m fleetapi.ThreadMessage) {
+	end := func(name, task string) string {
+		if task == "" {
+			return name
+		}
+		return name + " (" + task + ")"
+	}
+	where := "sent"
+	switch {
+	case !m.Read.IsZero():
+		where = "read " + clock(m.Read)
+	case m.Held:
+		where = "held"
+	case m.Error != "":
+		where = "failed: " + m.Error
+	case !m.Delivered.IsZero():
+		where = "delivered"
+	}
+	thread := ""
+	if m.Thread != 0 && m.Thread != m.ID {
+		thread = fmt.Sprintf(" [thread #%d, re #%d]", m.Thread, m.ReplyTo)
+	}
+	fmt.Fprintf(out, "#%d %s %s -> %s %s%s (%s): %s\n", m.ID, clock(m.Sent), end(m.From, m.FromTask), end(m.To, m.ToTask), m.Kind, thread, where, m.Text)
+}
+
+// handoffText is --handoff's file, "-" for stdin.
+func handoffText(path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+	var b []byte
+	var err error
+	if path == "-" {
+		b, err = io.ReadAll(os.Stdin)
+	} else {
+		b, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return "", fmt.Errorf("handoff: %w", err)
+	}
+	return string(b), nil
+}
+
+// blockCmd records that this agent's task waits on another's, and tells the agent there.
+func blockCmd(args []string) error {
+	in := fleetapi.BlockRequest{From: sessionName()}
+	var handoff string
+	_, pos, err := flags("block", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&in.On, "on", "", "")
+		fs.BoolVar(&in.Park, "park", false, "")
+		fs.StringVar(&handoff, "handoff", "", "")
+	})
+	if err != nil {
+		return err
+	}
+	if in.On == "" || len(pos) == 0 {
+		return errors.New(`usage: fleetctl block --on <task|plan-task> "<what you need>" [--park --handoff FILE]`)
+	}
+	in.Reason = strings.Join(pos, " ")
+	if in.Handoff, err = handoffText(handoff); err != nil {
+		return err
+	}
+	if in.Handoff != "" && !in.Park {
+		return errors.New("--handoff goes with --park")
+	}
+	c, err := newClient()
+	if err != nil {
+		return err
+	}
+	var l fleetapi.TaskLink
+	if err := c.do("POST", fleetapi.PathBlock, in, &l); err != nil {
+		return err
+	}
+	fmt.Printf("blocked: %s waits on %s (link %d)\n", l.Src, l.Dst, l.ID)
+	if in.Park {
+		fmt.Println("parked: your slot is freed when this turn ends; fleetd resumes this session when the blocker lands")
+	}
+	return nil
+}
+
+// parkCmd frees this agent's slot with a handoff; fleetd resumes the session when its links resolve.
+func parkCmd(args []string) error {
+	var handoff string
+	_, pos, err := flags("park", args, func(fs *flag.FlagSet) { fs.StringVar(&handoff, "handoff", "", "") })
+	if err != nil {
+		return err
+	}
+	in := fleetapi.ParkRequest{From: sessionName()}
+	if in.Handoff, err = handoffText(handoff); err != nil {
+		return err
+	}
+	if in.Handoff == "" {
+		in.Handoff = strings.Join(pos, " ")
+	}
+	if strings.TrimSpace(in.Handoff) == "" {
+		return errors.New(`usage: fleetctl park --handoff FILE | park "<where you got to>"`)
+	}
+	c, err := newClient()
+	if err != nil {
+		return err
+	}
+	if err := c.do("POST", fleetapi.PathPark, in, nil); err != nil {
+		return err
+	}
+	fmt.Println("parked: your slot is freed when this turn ends; fleetd resumes this session when what you wait on lands")
+	return nil
 }
