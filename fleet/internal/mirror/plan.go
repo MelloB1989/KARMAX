@@ -28,22 +28,30 @@ const (
 	tags     = "refs/tags/"
 )
 
-// fleetd's own refs: snapshots and rescues of agents' work, kept on both sides.
-var fleetRefs = []string{"refs/fleet/snap/", "refs/fleet/rescue/"}
+const (
+	snapPfx   = "refs/fleet/snap/"
+	rescuePfx = "refs/fleet/rescue/"
+)
 
-func isFleetRef(r string) bool {
-	for _, p := range fleetRefs {
-		if strings.HasPrefix(r, p) {
-			return true
+// fleetTask is the task of one of fleetd's own refs (snapshots and rescues of
+// agents' work, refs/fleet/{snap,rescue}/<task>/<n>), "" for any other ref.
+func fleetTask(r string) string {
+	for _, p := range []string{snapPfx, rescuePfx} {
+		if rest, ok := strings.CutPrefix(r, p); ok {
+			if t, _, ok := strings.Cut(rest, "/"); ok {
+				return t
+			}
 		}
 	}
-	return false
+	return ""
 }
 
+func isFleetRef(r string) bool { return strings.HasPrefix(r, snapPfx) || strings.HasPrefix(r, rescuePfx) }
+
 // Outgoing is what canonical sends a mirror: each branch (the fresher of the
-// local branch and origin's), tags and fleetd's own refs. Agents' fleet/*
-// branches never go out.
-func Outgoing(canon map[string]string, anc Ancestor) map[string]string {
+// local branch and origin's), tags, and fleetd's own refs of the tasks
+// ownsTask (nil: none) names. Agents' fleet/* branches never go out.
+func Outgoing(canon map[string]string, anc Ancestor, ownsTask func(string) bool) map[string]string {
 	out := map[string]string{}
 	names := map[string]bool{}
 	for r, sha := range canon {
@@ -52,8 +60,12 @@ func Outgoing(canon map[string]string, anc Ancestor) map[string]string {
 			names[strings.TrimPrefix(r, origin)] = true
 		case strings.HasPrefix(r, heads):
 			names[strings.TrimPrefix(r, heads)] = true
-		case strings.HasPrefix(r, tags), isFleetRef(r):
+		case strings.HasPrefix(r, tags):
 			out[r] = sha
+		case isFleetRef(r):
+			if t := fleetTask(r); t != "" && ownsTask != nil && ownsTask(t) {
+				out[r] = sha
+			}
 		}
 	}
 	for n := range names {
@@ -74,10 +86,10 @@ func Outgoing(canon map[string]string, anc Ancestor) map[string]string {
 
 // PlanPush is how a mirror catches up with canonical. A branch moves only by
 // fast-forward; a tag or one of fleetd's own refs is only created.
-func PlanPush(canon, mirror map[string]string, anc Ancestor) ([]Update, []Skip) {
+func PlanPush(canon, mirror map[string]string, anc Ancestor, ownsTask func(string) bool) ([]Update, []Skip) {
 	var ups []Update
 	var skips []Skip
-	out := Outgoing(canon, anc)
+	out := Outgoing(canon, anc, ownsTask)
 	for _, r := range sorted(out) {
 		want := out[r]
 		have, ok := mirror[r]
@@ -86,7 +98,7 @@ func PlanPush(canon, mirror map[string]string, anc Ancestor) ([]Update, []Skip) 
 		case !ok:
 			ups = append(ups, Update{Ref: r, New: want})
 		case isFleetRef(r):
-			skips = append(skips, Skip{r, "the mirror's differs: kept, and taken back under its own name"})
+			skips = append(skips, Skip{r, "the mirror's differs: kept"})
 		case strings.HasPrefix(r, tags):
 			skips = append(skips, Skip{r, "the mirror's tag differs"})
 		case anc(have, want):
@@ -103,19 +115,21 @@ type Fetch struct {
 	// CheckedOut are branches checked out in a canonical worktree: never moved.
 	CheckedOut map[string]bool
 	// Owns reports whether a fleet/<agent>/ branch is one of this host's
-	// agents': taken even when it was rebased, its old tip rescued.
+	// agents' with a task open or just closed: only those are taken, even
+	// when rebased, their old tip rescued.
 	Owns func(ref string) bool
+	// OwnsTask reports whether a task is one of this host's: only its snapshots are taken.
+	OwnsTask func(task string) bool
 	// Elsewhere are branches another host's mirror has at another commit.
 	Elsewhere map[string]bool
 	// Host names the copy of a fleetd ref the mirror made differently.
 	Host string
 }
 
-// PlanFetch is what canonical takes back from a mirror: the agents' fleet/*
-// branches and fleetd's refs, never overwriting canonical's. A branch of this
-// host's own agents is taken even when it is not a fast-forward (its old tip
-// rescued); any other moves only by fast-forward, and a name two hosts both
-// pushed is left alone.
+// PlanFetch is what canonical takes back from a host's checkout: its own
+// agents' fleet/* branches and its own tasks' snapshots, never overwriting
+// canonical's. A branch is taken even when it is not a fast-forward (its old
+// tip rescued), unless two hosts both have it; a rescue ref never comes back.
 func PlanFetch(canon, mirror map[string]string, anc Ancestor, p Fetch) ([]Update, []Skip) {
 	var ups []Update
 	var skips []Skip
@@ -123,7 +137,11 @@ func PlanFetch(canon, mirror map[string]string, anc Ancestor, p Fetch) ([]Update
 		want := mirror[r]
 		have, ok := canon[r]
 		switch {
-		case isFleetRef(r):
+		case strings.HasPrefix(r, rescuePfx):
+		case strings.HasPrefix(r, snapPfx):
+			if t := fleetTask(r); t == "" || p.OwnsTask == nil || !p.OwnsTask(t) {
+				continue
+			}
 			if !ok {
 				ups = append(ups, Update{Ref: r, New: want})
 			} else if have != want && p.Host != "" {
@@ -133,6 +151,8 @@ func PlanFetch(canon, mirror map[string]string, anc Ancestor, p Fetch) ([]Update
 			}
 		case !strings.HasPrefix(r, agentPfx):
 		case ok && have == want:
+		case p.Owns == nil || !p.Owns(r):
+			skips = append(skips, Skip{r, "not a branch of an agent of this host with a task open or just closed"})
 		case p.Elsewhere[r]:
 			skips = append(skips, Skip{r, "pushed from two hosts: another host's mirror has it at another commit"})
 		case p.CheckedOut[r]:
@@ -142,10 +162,8 @@ func PlanFetch(canon, mirror map[string]string, anc Ancestor, p Fetch) ([]Update
 		case anc(have, want):
 			ups = append(ups, Update{Ref: r, Old: have, New: want})
 		case anc(want, have): // canonical is ahead: nothing to take
-		case p.Owns != nil && p.Owns(r):
-			ups = append(ups, Update{Ref: r, Old: have, New: want, Rescue: true})
 		default:
-			skips = append(skips, Skip{r, "diverged, and not a branch of this host's agents: canonical and the mirror both have commits the other lacks"})
+			ups = append(ups, Update{Ref: r, Old: have, New: want, Rescue: true})
 		}
 	}
 	return ups, skips

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -82,12 +83,16 @@ func fixture(t *testing.T) (s *Syncer, canon, hostCode string) {
 	if err := os.WriteFile(filepath.Join(link, "ctl"), nil, 0o600); err != nil { // the master is up
 		t.Fatal(err)
 	}
+	if err := os.Chmod(filepath.Join(tmp, "runner-1", "mirror"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	gitIn(t, canon, "init", "-q", "-b", "main")
 	commit(t, canon, "a")
 	s = &Syncer{Host: "runner-1", Code: code, RemoteCode: hostCode, MirrorDir: filepath.Join(tmp, "runner-1", "mirror"),
 		Remote: hostlink.Spec{Host: "runner-1", Target: "fleet@runner-1.example.com", Dir: link},
 		Owns:   func(r string) bool { return strings.HasPrefix(r, "refs/heads/fleet/agent-01/") },
-		TaskOf: func(string) string { return "T1" }}
+		OwnsTask: func(t string) bool { return t == "T1" || t == "t1" },
+		TaskOf:   func(string) string { return "T1" }}
 	return s, canon, hostCode
 }
 
@@ -149,7 +154,13 @@ func TestSyncOverLink(t *testing.T) {
 	}
 	gitIn(t, work, "checkout", "-q", "--", "a")
 
-	// An agent pushes its branch to origin: it comes back into canonical.
+	// The mirror is code_user's alone: nothing in it is writable by anyone else.
+	notOurs(t, m)
+	if got := gitIn(t, work, "config", "remote.origin.pushurl"); got != work {
+		t.Fatalf("checkout pushurl = %s, want the checkout itself", got)
+	}
+
+	// An agent pushes its branch: it lands in the checkout and comes back into canonical.
 	gitIn(t, work, "fetch", "-q", "origin")
 	gitIn(t, work, "switch", "-q", "-c", "fleet/agent-01/x", "origin/main")
 	x := commit(t, work, "x")
@@ -184,14 +195,14 @@ func TestSyncOverLink(t *testing.T) {
 	if res, err = s.Back(ctx, "proj"); err != nil {
 		t.Fatal(err)
 	}
-	if got := gitIn(t, canon, "rev-parse", "fleet/agent-09/y"); got != b || len(res.Skipped) != 1 || !strings.Contains(res.Skipped[0].Why, "diverged") {
-		t.Fatalf("someone else's diverged branch: canonical %s, %+v", got, res)
+	if got := gitIn(t, canon, "rev-parse", "fleet/agent-09/y"); got != b || len(res.Skipped) != 1 || !strings.Contains(res.Skipped[0].Why, "not a branch of an agent") {
+		t.Fatalf("someone else's branch: canonical %s, %+v", got, res)
 	}
 
-	// The mirror's main moved by someone else: the sync is not a success.
+	// The mirror's main moved by its owner: the sync is not a success.
 	gitIn(t, work, "switch", "-q", "-c", "side", "origin/main")
 	side := commit(t, work, "side")
-	gitIn(t, work, "push", "-q", "origin", "side:main")
+	gitIn(t, work, "push", "-q", m, "side:main")
 	commit(t, canon, "d")
 	res, err = s.Out(ctx, "proj")
 	if err != nil {
@@ -218,29 +229,36 @@ func TestSyncOverLink(t *testing.T) {
 	}
 }
 
-// Hooks an agent plants in the mirror (it can write there) never run as the
-// ssh user: not in hooks/, not through the mirror's config.
+// Hooks and commands planted in the checkout (the agents') or in the mirror's
+// config never run: not from hooks/, not through core.hooksPath or core.fsmonitor.
 func TestPlantedHookDoesNotRun(t *testing.T) {
-	s, canon, _ := fixture(t)
+	s, canon, hostCode := fixture(t)
 	ctx := context.Background()
 	if _, err := s.Out(ctx, "proj"); err != nil {
 		t.Fatal(err)
 	}
-	m := s.MirrorPath("proj")
+	m, work := s.MirrorPath("proj"), filepath.Join(hostCode, "proj")
+	gitIn(t, work, "switch", "-q", "-c", "fleet/agent-01/h")
+	commit(t, work, "h")
+	gitIn(t, work, "switch", "-q", "main")
 	tmp := t.TempDir()
 	ran := filepath.Join(tmp, "ran")
 	hook := "#!/bin/sh\necho $0 >> " + ran + "\n"
 	evil := filepath.Join(tmp, "evil")
 	_ = os.MkdirAll(evil, 0o755)
-	_ = os.Chmod(filepath.Join(m, "hooks"), 0o755)
-	for _, d := range []string{filepath.Join(m, "hooks"), evil} {
-		for _, h := range []string{"pre-receive", "update", "post-receive", "post-update", "reference-transaction"} {
+	for _, d := range []string{filepath.Join(m, "hooks"), filepath.Join(work, ".git", "hooks"), evil} {
+		_ = os.MkdirAll(d, 0o755)
+		for _, h := range []string{"pre-receive", "update", "post-receive", "post-update", "reference-transaction", "post-merge", "post-checkout", "fsmonitor"} {
 			if err := os.WriteFile(filepath.Join(d, h), []byte(hook), 0o755); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
-	gitIn(t, m, "config", "core.hooksPath", evil)
+	for _, g := range []string{m, work} {
+		gitIn(t, g, "config", "core.hooksPath", evil)
+		gitIn(t, g, "config", "core.fsmonitor", filepath.Join(evil, "fsmonitor"))
+		gitIn(t, g, "config", "uploadpack.packObjectsHook", filepath.Join(evil, "update"))
+	}
 	commit(t, canon, "b")
 	res, err := s.Out(ctx, "proj")
 	if err != nil {
@@ -249,11 +267,145 @@ func TestPlantedHookDoesNotRun(t *testing.T) {
 	if len(res.Updated) == 0 {
 		t.Fatal("nothing pushed: the hooks were never put to the test")
 	}
-	if _, err := s.Back(ctx, "proj"); err != nil {
-		t.Fatal(err)
+	if res, err := s.Back(ctx, "proj"); err != nil || len(res.Updated) != 1 {
+		t.Fatal(err, res)
 	}
 	if b, err := os.ReadFile(ran); err == nil {
 		t.Fatalf("a planted hook ran: %s", b)
+	}
+}
+
+// notOurs fails unless nothing under the mirror m is a symlink or writable by group or others.
+func notOurs(t *testing.T, m string) {
+	t.Helper()
+	err := filepath.Walk(m, func(p string, fi os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 || fi.Mode().Perm()&0o022 != 0 {
+			return fmt.Errorf("%s is %v", p, fi.Mode())
+		}
+		return nil
+	})
+	if err != nil {
+		t.Errorf("mirror open to others: %v", err)
+	}
+}
+
+// What an agent in the mirrors' group could once do to take over fleetd's
+// git: each is refused by the guard every git on the mirror passes first.
+func TestMirrorRefusesTampering(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		tamper func(t *testing.T, m string)
+	}{
+		{"config group-writable", func(t *testing.T, m string) { _ = os.Chmod(filepath.Join(m, "config"), 0o664) }},
+		{"config replaced by a symlink", func(t *testing.T, m string) {
+			evil := filepath.Join(t.TempDir(), "config")
+			_ = os.WriteFile(evil, []byte("[core]\n\tbare = false\n\tfsmonitor = /x\n[receive]\n\tdenyCurrentBranch = updateInstead\n"), 0o644)
+			_ = os.Rename(filepath.Join(m, "config"), filepath.Join(m, "config.old"))
+			if err := os.Symlink(evil, filepath.Join(m, "config")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"commondir planted", func(t *testing.T, m string) {
+			_ = os.WriteFile(filepath.Join(m, "commondir"), []byte(t.TempDir()+"\n"), 0o644)
+		}},
+		{"objects group-writable", func(t *testing.T, m string) { _ = os.Chmod(filepath.Join(m, "objects"), 0o2775) }},
+		{"mirror a symlink", func(t *testing.T, m string) {
+			other := filepath.Join(t.TempDir(), "other.git")
+			gitIn(t, filepath.Dir(other), "init", "-q", "--bare", other)
+			_ = os.RemoveAll(m)
+			if err := os.Symlink(other, m); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"mirror_dir group-writable", func(t *testing.T, m string) { _ = os.Chmod(filepath.Dir(m), 0o2775) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, canon, _ := fixture(t)
+			ctx := context.Background()
+			if _, err := s.Out(ctx, "proj"); err != nil {
+				t.Fatal(err)
+			}
+			tc.tamper(t, s.MirrorPath("proj"))
+			commit(t, canon, "b")
+			if _, err := s.Out(ctx, "proj"); err == nil || !strings.Contains(err.Error(), "mirror refused") {
+				t.Fatalf("sync after tampering: %v", err)
+			}
+			s.ready = nil // a restarted fleetd makes its mirrors again first
+			if _, err := s.Out(ctx, "proj"); err == nil || !strings.Contains(err.Error(), "mirror refused") {
+				t.Fatalf("first sync after tampering: %v", err)
+			}
+		})
+	}
+}
+
+// Another user (an agent) gets EACCES on every write that once took over the
+// mirror. It needs root to act as another uid.
+func TestMirrorClosedToAgents(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("needs root to run as another uid")
+	}
+	s, _, _ := fixture(t)
+	if _, err := s.Out(context.Background(), "proj"); err != nil {
+		t.Fatal(err)
+	}
+	m := s.MirrorPath("proj")
+	for _, d := range []string{filepath.Dir(m), filepath.Dir(filepath.Dir(m)), filepath.Dir(filepath.Dir(filepath.Dir(m)))} {
+		_ = os.Chmod(d, 0o755) // t.TempDir is 0700: let the agent reach the mirror at all
+	}
+	for name, sh := range map[string]string{
+		"config":    `mv "$1/config" "$1/config.old"`,
+		"commondir": `echo / > "$1/commondir"`,
+		"symlink":   `mv "$1" "$1.old"`,
+		"new repo":  `ln -s /tmp "$(dirname "$1")/evil.git"`,
+	} {
+		cmd := exec.Command("sh", "-c", sh, "sh", m)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "ermission denied") {
+			t.Errorf("%s as an agent: %v: %s", name, err, out)
+		}
+	}
+}
+
+// Rescue and snapshot refs planted in the checkout never come back, and a
+// rescue takes the next number after canonical's own.
+func TestPlantedRefsStayOnTheHost(t *testing.T) {
+	s, canon, hostCode := fixture(t)
+	ctx := context.Background()
+	if _, err := s.Out(ctx, "proj"); err != nil {
+		t.Fatal(err)
+	}
+	work := filepath.Join(hostCode, "proj")
+	gitIn(t, work, "switch", "-q", "-c", "fleet/agent-01/x")
+	x := commit(t, work, "x")
+	if _, err := s.Back(ctx, "proj"); err != nil {
+		t.Fatal(err)
+	}
+	a := gitIn(t, canon, "rev-parse", "main")
+	gitIn(t, canon, "update-ref", "refs/fleet/rescue/T1/7", a)
+	for _, r := range []string{"refs/fleet/rescue/T1/8", "refs/fleet/rescue/T1/9", "refs/fleet/snap/other/1", "refs/heads/fleet/agent-09/z"} {
+		gitIn(t, work, "update-ref", r, x)
+	}
+	gitIn(t, work, "reset", "-q", "--hard", "main")
+	x2 := commit(t, work, "x2")
+	res, err := s.Back(ctx, "proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := gitIn(t, canon, "rev-parse", "fleet/agent-01/x", "refs/fleet/rescue/T1/8"); got != x2+"\n"+x {
+		t.Fatalf("rebased branch and rescue = %q (%+v)", got, res)
+	}
+	if got := gitIn(t, canon, "for-each-ref", "--format=%(refname)", "refs/fleet/rescue/T1/9", "refs/fleet/snap/other/", "refs/heads/fleet/agent-09/"); got != "" {
+		t.Errorf("planted refs came back: %s", got)
+	}
+	if _, err := s.Out(ctx, "proj"); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitIn(t, s.MirrorPath("proj"), "rev-parse", "refs/fleet/rescue/T1/8"); got != x {
+		t.Errorf("the host's own rescue ref is not on its mirror: %s", got)
 	}
 }
 

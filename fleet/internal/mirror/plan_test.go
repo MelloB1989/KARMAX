@@ -34,16 +34,24 @@ func TestOutgoing(t *testing.T) {
 		"refs/remotes/origin/fleet/x":     "c",
 		"refs/tags/v1":                    "a",
 		"refs/fleet/snap/t1/1":            "x",
-		"refs/fleet/rescue/t2":            "b",
+		"refs/fleet/rescue/t2/1":          "b", // another host's task: stays here
+		"refs/fleet/rescue/t3/1":          "c",
+		"refs/fleet/rescue/t3":            "c",
 		"refs/fleet/mirrors/h/heads/main": "a",
 		"refs/stash":                      "x",
 	}
 	want := map[string]string{
 		"refs/heads/main": "c", "refs/heads/dev": "c", "refs/heads/wip": "c", "refs/heads/only-local": "a",
-		"refs/heads/feat": "b", "refs/tags/v1": "a", "refs/fleet/snap/t1/1": "x", "refs/fleet/rescue/t2": "b",
+		"refs/heads/feat": "b", "refs/tags/v1": "a", "refs/fleet/snap/t1/1": "x", "refs/fleet/rescue/t3/1": "c",
 	}
-	if got := Outgoing(canon, anc); !maps.Equal(got, want) {
+	ours := func(t string) bool { return t == "t1" || t == "t3" }
+	if got := Outgoing(canon, anc, ours); !maps.Equal(got, want) {
 		t.Errorf("Outgoing =\n %v\nwant\n %v", got, want)
+	}
+	for r := range Outgoing(canon, anc, nil) {
+		if isFleetRef(r) {
+			t.Errorf("no task of the host's, yet %s goes out", r)
+		}
 	}
 }
 
@@ -56,7 +64,7 @@ func TestPlanPush(t *testing.T) {
 		"refs/heads/main": "a", "refs/heads/same": "b", "refs/heads/moved": "x",
 		"refs/heads/fleet/agent-01": "x", "refs/tags/v1": "a", "refs/fleet/snap/t/1": "b",
 	}
-	ups, skips := PlanPush(canon, mirror, anc)
+	ups, skips := PlanPush(canon, mirror, anc, func(t string) bool { return t == "t" })
 	wantUps := []Update{
 		{Ref: "refs/heads/main", Old: "a", New: "c"},
 		{Ref: "refs/heads/new", New: "a"},
@@ -95,29 +103,29 @@ func TestPlanFetch(t *testing.T) {
 		"refs/heads/fleet/agent-01/ahead": "b", "refs/heads/fleet/agent-01/rebased": "x", "refs/heads/fleet/agent-01/busy": "c",
 		"refs/heads/fleet/agent-09/diverged": "x", "refs/heads/fleet/agent-09/new": "x", "refs/heads/fleet/agent-01/twice": "c",
 		"refs/tags/v9": "x", "refs/fleet/snap/t/1": "b", "refs/fleet/snap/t/2": "c", "refs/fleet/rescue/r": "x",
-		"refs/fleet/rescue/q/1": "c",
+		"refs/fleet/rescue/q/1": "c", "refs/fleet/rescue/t/1": "c", "refs/fleet/snap/u/1": "c", "refs/fleet/snap/t": "c",
 	}
 	owns := func(r string) bool { return strings.HasPrefix(r, "refs/heads/fleet/agent-01/") }
 	ups, skips := PlanFetch(canon, mirror, anc, Fetch{
 		CheckedOut: map[string]bool{"refs/heads/fleet/agent-01/busy": true},
 		Owns:       owns,
+		OwnsTask:   func(t string) bool { return t == "t" },
 		Elsewhere:  map[string]bool{"refs/heads/fleet/agent-01/twice": true},
 		Host:       "runner-1",
 	})
-	want := []Update{
-		{Ref: "refs/fleet/rescue/r", New: "x"},
+	want := []Update{ // no rescue ref, no other host's task, no other host's agent
 		{Ref: "refs/fleet/snap/t/1-runner-1", New: "b"}, // both made it: the host's kept beside canonical's
 		{Ref: "refs/fleet/snap/t/2", New: "c"},
 		{Ref: "refs/heads/fleet/agent-01/behind", Old: "a", New: "c"},
 		{Ref: "refs/heads/fleet/agent-01/rebased", Old: "c", New: "x", Rescue: true},
-		{Ref: "refs/heads/fleet/agent-09/new", New: "x"},
 	}
 	if !slices.Equal(ups, want) {
 		t.Errorf("updates =\n %v\nwant\n %v", ups, want)
 	}
 	wantSkips := map[string]string{
 		"refs/heads/fleet/agent-01/busy":     "checked out",
-		"refs/heads/fleet/agent-09/diverged": "diverged",
+		"refs/heads/fleet/agent-09/diverged": "not a branch of an agent of this host",
+		"refs/heads/fleet/agent-09/new":      "not a branch of an agent of this host",
 		"refs/heads/fleet/agent-01/twice":    "two hosts",
 	}
 	if len(skips) != len(wantSkips) {
