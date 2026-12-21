@@ -289,3 +289,79 @@ func runDocker(t *testing.T, env []byte, want string) {
 		t.Fatalf("docker printenv V = %q, %v; want %q", out, err, want)
 	}
 }
+
+// A job reading just under the limit's pace hovers at it: one burst, not an
+// alert a read. The burst ends only after a full window at or under the
+// limit; then the next is a burst of its own.
+func TestReadsThatHoverAtTheLimitAreOneBurst(t *testing.T) {
+	f := grantedFleet(t, "openai")
+	n := &notifier{}
+	f.notify = n
+	f.SetSecretsPolicy(config.SecretsPolicy{BurstReads: 20, BurstWindow: 10 * time.Minute})
+	at := t0
+	for range 250 { // two hours, a read every 29s
+		if _, err := f.SecretRead("agent-03", "openai", at); err != nil {
+			t.Fatal(err)
+		}
+		at = at.Add(29 * time.Second)
+	}
+	if err := f.sendSecretAlerts(context.Background()); err != nil || n.with("reads in the last") != 1 {
+		t.Fatalf("hovering at the limit: %d bursts, %v", n.with("reads in the last"), err)
+	}
+	// A minute's lull is less than a window: still the same burst.
+	at = at.Add(time.Minute)
+	for range 30 {
+		_, _ = f.SecretRead("agent-03", "openai", at)
+		at = at.Add(10 * time.Second)
+	}
+	if err := f.sendSecretAlerts(context.Background()); err != nil || n.with("reads in the last") != 1 {
+		t.Fatalf("after a short lull: %d bursts, %v", n.with("reads in the last"), err)
+	}
+	// A full window under the limit ends it.
+	at = at.Add(20 * time.Minute)
+	for range 21 {
+		_, _ = f.SecretRead("agent-03", "openai", at)
+		at = at.Add(time.Second)
+	}
+	if err := f.sendSecretAlerts(context.Background()); err != nil || n.with("reads in the last") != 2 {
+		t.Fatalf("after a full window: %d bursts, %v", n.with("reads in the last"), err)
+	}
+}
+
+// The sender runs from fleetd's start: what was left untold goes out at once,
+// a read wakes it, and it stops when its context ends.
+func TestTheAlertSenderStartsAtBootAndStopsOnShutdown(t *testing.T) {
+	f := grantedFleet(t, "openai", "npm")
+	n := &notifier{}
+	f.notify = n
+	if _, err := f.SecretRead("agent-03", "openai", t0); err != nil {
+		t.Fatal(err)
+	}
+	if n.with("for the first time") != 0 {
+		t.Fatal("a read sent an alert with no sender running")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() { f.RunSecretAlerts(ctx); close(stopped) }()
+	waitFor(t, func() bool { return n.with("openai for the first time") == 1 })
+	if _, err := f.SecretRead("agent-03", "npm", t0); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return n.with("npm for the first time") == 1 })
+	cancel()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sender did not stop")
+	}
+}
+
+func waitFor(t *testing.T, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); !ok(); {
+		if time.Now().After(end) {
+			t.Fatal("timed out")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

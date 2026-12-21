@@ -206,9 +206,10 @@ func TestAFirstReadByAnAgentAlertsOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// One pass: an agent's first reads are one alert.
 	got := alertsWith(f, out, "for the first time")
-	if len(got) != 3 || len(alertsWith(f, out, "agent-03 read openai for the first time")) != 1 ||
-		len(alertsWith(f, out, "agent-03 read npm for the first time")) != 1 || len(alertsWith(f, out, "agent-05 read openai for the first time")) != 1 {
+	if len(got) != 2 || len(alertsWith(f, out, "agent-03 read npm, openai for the first time")) != 1 ||
+		len(alertsWith(f, out, "agent-05 read openai for the first time")) != 1 {
 		t.Fatalf("first-read alerts = %q", got)
 	}
 	for _, a := range alertsWith(f, out, "") {
