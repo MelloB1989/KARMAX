@@ -161,3 +161,17 @@ func TestRescueScriptLeavesAWorktreeInUse(t *testing.T) {
 		t.Fatalf("missing: %+v", r)
 	}
 }
+
+// The rescue goes to the worktree's repository's origin, whatever the
+// branch's own remote is.
+func TestRescueScriptPushesToTheReposOrigin(t *testing.T) {
+	remote, repo, wt := gitRepo(t)
+	run(t, repo, "git", "remote", "add", "other", filepath.Join(t.TempDir(), "nowhere.git"))
+	run(t, repo, "git", "config", "branch.fleet/agent-01/x.remote", "other")
+	run(t, repo, "git", "config", "branch.fleet/agent-01/x.pushRemote", "other")
+	write(t, wt, "a.go", "package a // changed\n")
+	if r := rescue(t, wt, "t1", "1", "", "0", "0"); r.Result != RescueRescued || !strings.Contains(r.Why, "pushed to origin") {
+		t.Fatalf("got %+v", r)
+	}
+	run(t, remote, "git", "rev-parse", "--verify", "refs/fleet/rescue/t1/1")
+}

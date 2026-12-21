@@ -827,8 +827,9 @@ exit 1`
 // remote has go with the branch's push, or to that ref when the branch's
 // push is refused. Ignored files are not work and are not rescued.
 //
-// $1 is the worktree, $2 the task, $3 n, $4 the remote ("" is the branch's
-// push remote, else its upstream's, else origin), $5 1 for a dry run, $6 a
+// $1 is the worktree, $2 the task, $3 n, $4 the remote ("" is origin, as
+// the worktree's own repository defines it: a mirror where the checkout's
+// origin is one), $5 1 for a dry run, $6 a
 // time (unix seconds; 0 for none) after which nothing in it may have
 // changed, or it is in use again and left alone. It prints one line:
 // <result> TAB <ref> TAB <why>; result is one of the Rescue* constants.
@@ -851,9 +852,6 @@ head=$(git -C "$d" rev-parse -q --verify HEAD)
 unp=0
 if [ -n "$head" ]; then
 	unp=$(git -C "$d" rev-list --count HEAD --not --remotes 2>/dev/null) || say failed "" "git cannot count the commits in $d"
-fi
-if [ -z "$remote" ] && [ -n "$b" ]; then
-	remote=$(git -C "$d" config "branch.$b.pushRemote" || git -C "$d" config remote.pushDefault || git -C "$d" config "branch.$b.remote")
 fi
 remote=${remote:-origin}
 rref=refs/fleet/rescue/$task/$n
