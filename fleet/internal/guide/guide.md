@@ -40,7 +40,7 @@ build account, one at a time fleet-wide (they queue on the host's `flock ~/heavy
 `fleetctl run --wait` does the first two steps in one command. `run` takes the brief as arguments, as `-`
 (read stdin, byte for byte: use it for anything with quotes, newlines or code) or `--brief-file F`. Flags go before or after arguments; `--` ends them. `wait` and `inbox --follow` ride out a fleetd restart.
 Useful flags: `--repo R`, `--agent A` (a particular agent, if it is free), `--task ID`, `--from NAME`
-(who the agent should report to; defaults to you), `--queue 30m`, `--timeout 2h`, `--json`, `--skill S` (one of the operator's skills, which the agent installs first: `fleetctl skills` lists them, `skills install <name>…|--all` puts them in your own ~/.claude/skills).
+(who the agent should report to; defaults to you), `--queue 30m`, `--timeout 2h`, `--json`, `--skill S` (a skill fleetd installs in the agent before the brief and clears after the task: from `--project P`'s library, which its lead keeps with `fleetctl skills lib P ls|add <dir>|rm <name>`, or one of the operator's, `fleetctl skills`; never to a sandbox or for a guest). An agent never installs skills into its own ~/.claude/skills: whatever is there that its task was not given is cleared. An agent that needs one asks its lead to run the task with `--skill`.
 
 Then review. The agent's claim is not the work:
 
