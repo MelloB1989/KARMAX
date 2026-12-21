@@ -407,7 +407,7 @@ func (f *Fleet) advanceWith(ctx context.Context, project string, now time.Time, 
 		t := &v.tasks[i]
 		switch t.State {
 		case ledger.PlanWorking, ledger.PlanBlocked:
-			if f.runEnded(t, now) {
+			if f.runEnded(ctx, *p, t, now) {
 				continue
 			}
 		case ledger.PlanReady:
@@ -507,7 +507,7 @@ func (f *Fleet) idle(agent string) bool {
 }
 
 // runEnded catches a working or blocked plan task whose fleet task is gone, closed, or left by its agent; true when it moved.
-func (f *Fleet) runEnded(t *ledger.PlanTask, now time.Time) bool {
+func (f *Fleet) runEnded(ctx context.Context, p ledger.Project, t *ledger.PlanTask, now time.Time) bool {
 	if t.Task == "" {
 		return false
 	}
@@ -529,8 +529,42 @@ func (f *Fleet) runEnded(t *ledger.PlanTask, now time.Time) bool {
 			f.Log("project %s: close lost %s: %v", t.Project, t.Task, err)
 		}
 		return true
+	case f.State(ft.Agent).Task == t.Task && now.Sub(ft.Assigned) > briefGrace:
+		return f.undeliveredRun(ctx, p, t, ft, now)
 	}
 	return false
+}
+
+// undeliveredRun recovers a plan task's fleet task that was placed but never given its brief (fleetd stopped between):
+// an idle agent is given its skills and brief now; otherwise it is closed undelivered, and undelivered runs it again.
+func (f *Fleet) undeliveredRun(ctx context.Context, p ledger.Project, t *ledger.PlanTask, ft *ledger.Task, now time.Time) bool {
+	if _, busy := starting.Load(skillKey{f, ft.ID}); busy {
+		return false // a run of this fleetd is still giving it
+	}
+	if id, err := f.db.LastInstruction(ft.ID); err != nil || id > 0 {
+		return false
+	}
+	if f.idle(ft.Agent) {
+		from := leadOf(p)
+		in := RunRequest{Brief: f.planBrief(ctx, p, t, t.Handoff), Repo: firstNonEmpty(t.Repo, p.Repo), From: from, Task: ft.ID,
+			AdminWork: true, Project: p.ID, Milestone: t.Milestone, Item: t.ID, Skills: t.Skills}
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchTimeout)
+		defer cancel()
+		_, err := f.retried(dctx, in, RunReply{Task: ft.ID, Agent: ft.Agent}, f.OperatorAssigner(from), now)
+		if err == nil {
+			f.Log("project %s: gave %s its undelivered brief on %s", p.ID, ft.ID, ft.Agent)
+			return true
+		}
+		f.Log("project %s: brief %s again on %s: %v", p.ID, ft.ID, ft.Agent, err)
+		if cur, e := f.db.Task(ft.ID); e == nil && !cur.Closed.IsZero() {
+			return true // start closed it undelivered
+		}
+	}
+	if err := f.Close(ft.Agent, ft.ID, "undelivered", "", "", now); err != nil {
+		f.Log("project %s: close undelivered %s: %v", p.ID, ft.ID, err)
+		return false
+	}
+	return true
 }
 
 // undelivered settles a ready plan task whose brief did not get through: an agent that took it after all keeps it; else it is run again.
@@ -638,7 +672,7 @@ func (f *Fleet) dispatch(ctx context.Context, p ledger.Project, t *ledger.PlanTa
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchTimeout)
 	defer cancel()
 	rep, err := f.Run(dctx, RunRequest{Brief: f.planBrief(dctx, p, &was, firstNonEmpty(handoff, was.Handoff)), Repo: firstNonEmpty(t.Repo, p.Repo), From: leadOf(p),
-		Task: id, AdminWork: true, Project: p.ID, Skills: was.Skills}, now)
+		Task: id, AdminWork: true, Project: p.ID, Milestone: was.Milestone, Item: was.ID, Skills: was.Skills}, now)
 	if err != nil {
 		// A brief that went out and did not get through closed its task as undelivered; planTaskClosed keeps it named
 		// until undelivered knows whether it landed. Anything else never reached an agent: back as it was.
@@ -919,6 +953,9 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 	}
 	if err == nil {
 		err = f.db.SetTaskRepo(id, repo)
+	}
+	if err == nil {
+		err = f.db.SetTaskPlan(id, p.ID, t.Milestone, t.ID)
 	}
 	f.runMu.Unlock()
 	if err != nil {

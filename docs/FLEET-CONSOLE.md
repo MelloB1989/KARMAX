@@ -297,7 +297,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/projects/{id}/skills` | full | `fleetctl skills lib <id> ls` | the project's skills library (`[]skills.Skill`) for the operator's side. Leads are desk sessions with the operator's key, so they count as the operator; the rule that keeps one project's lead out of another's library applies once leads have keys of their own (future work) |
 | `POST /v1/projects/{id}/skills` | full | `fleetctl skills lib <id> add <dir>` | body: one skill as a gzipped tar under its name; swapped in whole for one of that name; the fleet's and the image's skill names are refused |
 | `DELETE /v1/projects/{id}/skills/{name}` | full | `fleetctl skills lib <id> rm <name>` | take a skill out of the library |
-| `GET /v1/threads` | full,console | `fleetctl threads` | messages between agents with their metadata, by `project`, `task`, `agent`, `kind`, `thread`, `after` |
+| `GET /v1/threads` | full,relay,console | `fleetctl threads` | messages between agents with their metadata, by `project`, `task`, `agent`, `kind`, `thread`, `after`; an agent reads only the messages it sent or was sent |
 | `POST /v1/threads` | full,relay | `fleetctl tell` | a message to another agent or plan task; an agent sends as itself |
 | `POST /v1/block` | full,relay | `fleetctl block` | the agent's task waits on another; the other agent is told |
 | `POST /v1/park` | full,relay | `fleetctl park` | the agent parks its blocked task with a handoff; its slot frees |

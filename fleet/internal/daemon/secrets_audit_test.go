@@ -36,6 +36,7 @@ func TestAProjectGrantIsReadOnAnOpenTaskOfThatProjectOnly(t *testing.T) {
 	f, _, _ := newFleet(t)
 	f.SetTaskProject(projects(map[string]string{"T1": "karmax", "T2": "other"}))
 	putSecret(t, f, "openai", apiKey)
+	putProject(t, f, "karmax")
 	if err := f.SecretGrantProject("openai", "karmax", "operator", 0, t0); err != nil {
 		t.Fatal(err)
 	}
@@ -81,6 +82,7 @@ func TestAProjectGrantWithATTLEndsWhenItPasses(t *testing.T) {
 	f.SetTaskProject(projects(map[string]string{"T1": "karmax"}))
 	putSecret(t, f, "openai", apiKey)
 	assignAs(t, f, "agent-03", "T1", "operator")
+	putProject(t, f, "karmax")
 	_ = f.SecretGrantProject("openai", "karmax", "operator", time.Hour, t0)
 	if _, err := f.SecretRead("agent-03", "openai", t0.Add(59*time.Minute)); err != nil {
 		t.Fatal(err)
@@ -99,6 +101,7 @@ func TestAJobGetsAnEnvFileOfItsGrantedSecretsAndEachIsRecorded(t *testing.T) {
 	putSecret(t, f, "other", "other-0123456789")
 	assignAs(t, f, "agent-03", "T1", "operator")
 	_ = f.SecretGrant("openai", "T1", "", "operator", 0, t0)
+	putProject(t, f, "karmax")
 	_ = f.SecretGrantProject("npm.token", "karmax", "operator", 0, t0)
 	_ = f.SecretGrantProject("deploy-key", "karmax", "operator", 0, t0)
 	ctx := context.Background()

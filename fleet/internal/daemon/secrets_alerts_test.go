@@ -376,6 +376,7 @@ func TestAProjectGrantFollowsTheLedgersTaskPlan(t *testing.T) {
 	f, _, _ := newFleet(t)
 	f.SetTaskProject(f.db.TaskProject)
 	putSecret(t, f, "openai", apiKey)
+	putProject(t, f, "proj-p")
 	if err := f.SecretGrantProject("openai", "proj-p", "operator", 0, t0); err != nil {
 		t.Fatal(err)
 	}
