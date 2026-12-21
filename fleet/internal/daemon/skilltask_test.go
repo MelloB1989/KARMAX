@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"os"
@@ -569,9 +570,10 @@ func TestAnotherRunnersTaskIDIsNotTheSameRun(t *testing.T) {
 		{From: "lead-web", AdminWork: true},
 		{From: "operator"}, // the same name without the full scope
 	} {
-		in.Brief, in.Task = "take it over", "T1"
-		if _, err := f.Run(ctx, in, t0); !errors.Is(err, ErrConflict) {
-			t.Errorf("%+v: %v", in, err)
+		in.Brief, in.Task, in.Queue = "take it over", "T1", 5*time.Second
+		start := time.Now()
+		if _, err := f.Run(ctx, in, t0); !errors.Is(err, ErrForbidden) || time.Since(start) > time.Second {
+			t.Errorf("%+v: %v after %v", in, err, time.Since(start))
 		}
 	}
 	if got := installed(t, homes["agent-01"]); !slices.Equal(got, before) {
@@ -623,7 +625,7 @@ func TestARecordIsWrittenOnlyOnAVerifiedInstall(t *testing.T) {
 
 	// The script ran and said nothing of postgres: a failure, and no record.
 	homes["agent-01"].path = fakeTar(t)
-	if err := run("T2", "go-service"); err == nil || !strings.Contains(err.Error(), "does not list go-service") {
+	if err := run("T2", "go-service"); err == nil || !strings.Contains(err.Error(), "does not list go-service as sent") {
 		t.Fatalf("unlisted: %v", err)
 	}
 	if _, ok := f.installed("agent-01"); ok {
@@ -720,7 +722,8 @@ func TestTheImagesSkillsAreFleetdsOwnNotWhatAContainerSays(t *testing.T) {
 	}
 	var got []string
 	for _, l := range strings.Split(strings.TrimSpace(out.String()), "\n") {
-		got = append(got, strings.TrimPrefix(l, "have "))
+		n, _, _ := strings.Cut(strings.TrimPrefix(l, "have "), " ")
+		got = append(got, n)
 	}
 	if !slices.Equal(got, with()) {
 		t.Errorf("listed %q", got)
@@ -838,5 +841,99 @@ func TestALibraryOnARealProjectGivesItsPlanTasksAndRunsTheirSkills(t *testing.T)
 	}
 	if b := skillBody(t, homes[identity.Base(rep.Agent)], "pg-tools"); !strings.Contains(b, "Use it.") {
 		t.Errorf("%s's pg-tools: %q", rep.Agent, b)
+	}
+}
+
+func TestATaskIDIsNotTakenOverWhenTheLedgerFails(t *testing.T) {
+	f, _ := newPool(t)
+	ctx := context.Background()
+	if _, err := f.Run(ctx, RunRequest{Brief: "x", Agent: "agent-01", Task: "T1"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", "file:"+filepath.Join(f.cfg.StateDir, "fleet.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	// T1's row cannot be read; other rows, and a new one, still can.
+	if _, err := raw.Exec(`UPDATE tasks SET assigned='not a time' WHERE id='T1'`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.Run(ctx, RunRequest{Brief: "take it over", Agent: "agent-02", Task: "T1", From: "ram@example.com"}, t0)
+	if err == nil || errors.Is(err, ErrConflict) || errors.Is(err, ErrForbidden) {
+		t.Errorf("run: %v", err)
+	}
+	var agent, assigner string
+	if err := raw.QueryRow(`SELECT agent, COALESCE(assigner,'') FROM tasks WHERE id='T1'`).Scan(&agent, &assigner); err != nil || agent != "agent-01" || assigner != "operator" {
+		t.Errorf("T1 is %s's, from %q: %v", agent, assigner, err)
+	}
+}
+
+func TestAFailedInstallLeavesTheTaskNoSkills(t *testing.T) {
+	f, _ := newPool(t)
+	homes := withLibs(t, f)
+	homes["agent-01"].fail = errors.New("container gone")
+	_, err := f.Run(context.Background(), RunRequest{Brief: "x", Agent: "agent-01", Task: "T1", Project: "shop", Skills: []string{"postgres"}, AdminWork: true}, t0)
+	if err == nil || !strings.Contains(err.Error(), "container gone") {
+		t.Fatalf("run: %v", err)
+	}
+	if es, _ := f.db.TaskSkills("T1"); len(es) != 0 {
+		t.Errorf("T1's skills: %q", es)
+	}
+}
+
+func TestASiblingsSkillIsKeptOnlyWhereTheContainerHoldsTheSameSum(t *testing.T) {
+	f, _, _ := newSlots(t)
+	homes := withLibs(t, f)
+	ctx := context.Background()
+	if _, err := f.Run(ctx, RunRequest{Brief: "x", Agent: "agent-01", Task: "T1", Project: "shop", Skills: []string{"postgres"}, AdminWork: true}, t0); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(homes["agent-01"].home, ".claude", "skills", "postgres", skills.Marker)
+	es, _ := f.db.TaskSkills("T1")
+	if b, _ := os.ReadFile(marker); strings.TrimSpace(string(b)) != parseEntry(es[0]).sum {
+		t.Fatalf("marker %q, T1's skills %q", b, es)
+	}
+
+	// As a fleetd that stopped mid-install leaves it: T1's postgres recorded,
+	// an older copy in the container, no record of what it holds.
+	writeSkill(t, filepath.Join(homes["agent-01"].home, ".claude", "skills"), "postgres", " An older one.")
+	if err := os.WriteFile(marker, []byte("0123456789abcdef\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.setInstalled("agent-01", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Run(ctx, RunRequest{Brief: "y", Agent: "agent-01:2", Task: "T2", Project: "shop", Skills: []string{"go-service"}, AdminWork: true}, t0); err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := f.installed("agent-01")
+	if len(rec.Skills) != 1 || parseEntry(rec.Skills[0]).name != "go-service" {
+		t.Errorf("record: %+v", rec)
+	}
+	f.Close("agent-01:2", "T2", "done", "", "", t0)
+	_, err := f.Run(ctx, RunRequest{Brief: "z", Agent: "agent-01:2", Task: "T3", Project: "shop", Skills: []string{"postgres"}, AdminWork: true}, t0)
+	if err == nil || !strings.Contains(err.Error(), "does not list postgres as sent") {
+		t.Errorf("the older copy was taken for T3's: %v", err)
+	}
+}
+
+func TestAFailedStartLeavesAnotherRunsStartingEntry(t *testing.T) {
+	f, _ := newPool(t)
+	homes := withLibs(t, f)
+	in := RunRequest{Brief: "x", Agent: "agent-01", Task: "T1", From: "operator", Project: "shop", Skills: []string{"postgres"}, AdminWork: true}
+	rep, err := f.place(in, nil, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := skillKey{f, "T1"}
+	defer starting.Delete(key)
+	starting.Store(key, rep.token+1000) // a later run's, placed since
+	homes["agent-01"].fail = errors.New("container gone")
+	if _, err := f.start(context.Background(), in, rep, true, t0); err == nil {
+		t.Fatal("start worked")
+	}
+	if v, ok := starting.Load(key); !ok || v != rep.token+1000 {
+		t.Errorf("starting = %v, %v", v, ok)
 	}
 }
