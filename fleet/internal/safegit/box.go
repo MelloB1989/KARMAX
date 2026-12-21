@@ -148,7 +148,7 @@ func ensureBox(ctx context.Context, o Options) error {
 	if err != nil {
 		return err
 	}
-	sum := sha256.Sum256([]byte(strings.Join(ra, "\x00")))
+	sum := sha256.Sum256([]byte(b.name() + "\x00" + strings.Join(ra, "\x00")))
 	spec := hex.EncodeToString(sum[:8])
 	boxState.Lock()
 	defer boxState.Unlock()
@@ -245,7 +245,7 @@ func NewScratch(ctx context.Context, dir string) (*Scratch, error) {
 	}
 	s.inBox = true
 	out, err := s.boxRun(ctx, "sh", "-c",
-		`d=$(mktemp -d) && mkdir "$d/objects" && if [ -e "$1" ]; then [ -f "$1" ] && cp -- "$1" "$d/index"; fi && echo "$d"`, "sh", idx)
+		`d=$(mktemp -d) && mkdir "$d/objects" && if [ -e "$1" ]; then [ -f "$1" ] && cp -p -- "$1" "$d/index"; fi && echo "$d"`, "sh", idx)
 	if err != nil {
 		return nil, fmt.Errorf("git sandbox: scratch: %w", err)
 	}
@@ -330,7 +330,8 @@ func (s *Scratch) boxRun(ctx context.Context, argv ...string) ([]byte, error) {
 	return out, nil
 }
 
-// copyRegular copies a regular file; there being none is no error.
+// copyRegular copies a regular file and its mtime; there being none is no
+// error.
 func copyRegular(from, to string) error {
 	fi, err := os.Stat(from)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -355,7 +356,10 @@ func copyRegular(from, to string) error {
 		dst.Close()
 		return err
 	}
-	return dst.Close()
+	if err := dst.Close(); err != nil {
+		return err
+	}
+	return os.Chtimes(to, fi.ModTime(), fi.ModTime()) // git takes entries as new as the index for racy
 }
 
 func firstLine(s string) string {

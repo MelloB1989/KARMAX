@@ -131,6 +131,9 @@ func Args(args ...string) []string {
 	return append(full, args[i+1:]...)
 }
 
+// afterGate is a test's hook between the gate and git: the race lost.
+var afterGate func(dir string)
+
 // Command is git args in dir, once dir's repo has passed the gate, on the
 // git dir and work tree the gate read: in the box when the repo is
 // untrusted, else on this host. The caller sets Stdout and Stderr.
@@ -138,6 +141,9 @@ func Command(ctx context.Context, dir string, extra []string, args ...string) (*
 	r, err := resolve(dir)
 	if err != nil {
 		return nil, err
+	}
+	if afterGate != nil {
+		afterGate(dir)
 	}
 	o := current()
 	if o.untrusted(r) && !hostWrite(args) {

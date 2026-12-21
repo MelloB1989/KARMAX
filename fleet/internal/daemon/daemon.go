@@ -167,10 +167,12 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		soonEvery: 5 * time.Second, holdAfter: 75 * time.Second, sendMus: map[string]*sync.Mutex{},
 		resendFailed: map[string]time.Time{}, resendFails: map[string]int{}, outboxAlerted: map[string]bool{}, asks: map[string]*ask{},
 		vault: vault.New(filepath.Join(cfg.StateDir, vault.KeyFile)), watch: newStream(), hosts: newHostSeries()}
+	untrusted, gitbox, _ := gitSandbox(cfg)
 	safegit.Configure(safegit.Options{
 		Alert:   func(repo, why string) { f.alert(context.Background(), "", "git refused "+repo+": "+why) },
 		Warn:    func(repo, why string) { f.Log("git: %s: %s", repo, why) },
 		Trusted: f.repoTrusted, Protocols: cfg.Git.AllowProtocols,
+		Untrusted: untrusted, Box: gitbox,
 	})
 	f.hostExec = f.rshHost
 	f.cleanIn, f.cleanHere, f.lastCleanup = f.rshHost, cleanup.Local, lastCleanupAt(db)
