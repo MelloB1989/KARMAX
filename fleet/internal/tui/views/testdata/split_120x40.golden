@@ -1,0 +1,40 @@
+  task                       state     age                        │ 20261220-fleetd-route-77c1                          
+  20261219-merge-train-aa01  merged   2d7h                        │                                                     
+▌ 20261220-fleetd-route-77c1 parked   1d1h                        │ task       20261220-fleetd-route-77c1               
+  20261221-docs-pass-0f0f    queued     5m                        │ agent      agent-05                                 
+  20261221-ui-tabs-1a2b      working 1h30m                        │ state      parked                                   
+  20261221-views-engine-9ba5 review  2h30m                        │ milestone  m2 api                                   
+                                                                  │ blocked_on 20261221-views-engine-9ba5               
+                                                                  │ age        90000                                    
+                                                                  │ pct        20                                       
+                                                                  │ trend      [5,4,1]                                  
+                                                                  │ updated    2026-12-20T16:00:00Z                     
+                                                                  │ size       12884901888                              
+                                                                  │ msgs       4                                        
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+                                                                  │                                                     
+ 5 rows                                                                                                 updated 12s ago 
