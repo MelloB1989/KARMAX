@@ -53,6 +53,7 @@ func newSlots(t *testing.T) (*Fleet, map[string]*box, *outbox) {
 	f.waitEvery = 5 * time.Millisecond
 	f.relayBackoff = []time.Duration{time.Millisecond, time.Millisecond}
 	f.soonEvery = 0
+	t.Cleanup(f.Shutdown) // before the ledger closes
 	return f, boxes, out
 }
 

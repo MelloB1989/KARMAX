@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,16 +45,18 @@ func (f *Fleet) tickSnapshots(ctx context.Context, now time.Time) {
 	if !c.On() || now.Sub(f.snaps.last) < c.Every || !f.snaps.mu.TryLock() {
 		return
 	}
-	f.snaps.last = now
-	f.snaps.wg.Add(1)
-	go func() {
-		defer f.snaps.wg.Done()
+	started := f.goPass(&f.snaps.wg, func(ctx context.Context) {
 		defer f.snaps.mu.Unlock()
-		pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), snapPassTimeout)
+		pctx, cancel := context.WithTimeout(ctx, snapPassTimeout)
 		defer cancel()
 		f.takeSnapshots(pctx, now)
 		f.dropSnapshots(pctx, now)
-	}()
+	})
+	if !started {
+		f.snaps.mu.Unlock()
+		return
+	}
+	f.snaps.last = now
 }
 
 // noteOnce logs a line the first time key is seen.
@@ -247,6 +250,50 @@ func (f *Fleet) dropSnapshots(ctx context.Context, now time.Time) {
 		}
 		if _, err := f.db.DropSnapshotsBefore(id, cut); err != nil {
 			f.Log("drop snapshots of %s: %v", id, err)
+		}
+	}
+	f.sweepSnapRefs(ctx, tasks, cut)
+}
+
+// sweepSnapRefs deletes the snapshot refs of tasks closed before cut that have no ledger rows (an add that failed after its ref,
+// a ledger restored from before), in every repo a task worked in.
+func (f *Fleet) sweepSnapRefs(ctx context.Context, withRows []string, cut time.Time) {
+	repos, err := f.db.TaskRepos()
+	if err != nil {
+		f.Log("snapshots: %v", err)
+		return
+	}
+	closed := map[string]bool{}
+	for _, repo := range repos {
+		if ctx.Err() != nil {
+			return
+		}
+		if filepath.IsAbs(repo) || slices.Contains(strings.Split(filepath.ToSlash(repo), "/"), "..") {
+			continue
+		}
+		dir := filepath.Join(f.cfg.Code, repo)
+		out, err := f.git(ctx, dir, "for-each-ref", "--format=%(refname)", snapRefPrefix)
+		if err != nil {
+			f.Log("snapshot refs in %s: %v", repo, err)
+			continue
+		}
+		for _, ref := range strings.Fields(out) {
+			id, _, ok := strings.Cut(strings.TrimPrefix(ref, snapRefPrefix), "/")
+			if !ok || !strings.HasPrefix(ref, snapRefPrefix) || !validRefName(ref) || slices.Contains(withRows, id) {
+				continue
+			}
+			gone, seen := closed[id]
+			if !seen {
+				t, err := f.db.Task(id)
+				gone = err == nil && t != nil && !t.Closed.IsZero() && t.Closed.Before(cut)
+				closed[id] = gone
+			}
+			if !gone {
+				continue // open, closed within snapshots.keep, or not this fleet's
+			}
+			if _, err := f.git(ctx, dir, "update-ref", "-d", "--end-of-options", ref); err != nil {
+				f.Log("delete %s in %s: %v", ref, repo, err)
+			}
 		}
 	}
 }

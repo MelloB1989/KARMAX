@@ -204,6 +204,7 @@ func newFleet(t *testing.T) (*Fleet, map[string]*box, *outbox) {
 	}
 	f.relayBackoff = []time.Duration{time.Millisecond, time.Millisecond}
 	f.soonEvery = 0
+	t.Cleanup(f.Shutdown) // before the ledger closes
 	return f, boxes, out
 }
 
