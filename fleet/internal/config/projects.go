@@ -158,7 +158,15 @@ type Snapshots struct {
 	Keep time.Duration `yaml:"keep"`
 	// MaxFileBytes leaves bigger files out of a snapshot; default 1 MiB.
 	MaxFileBytes int64 `yaml:"max_file_bytes"`
+	// Deny are gitignore-style patterns never put in a snapshot; default SnapshotDeny, [] for none.
+	Deny []string `yaml:"deny"`
+	// MaxUntracked skips a worktree with more untracked files than this; default 5000.
+	MaxUntracked int `yaml:"max_untracked"`
 }
+
+// SnapshotDeny is snapshots.deny's default: files that commonly hold secrets.
+var SnapshotDeny = []string{".env*", "*.pem", "*.key", "*.p12", "*.pfx", "id_*", ".secrets/", ".npmrc", ".netrc",
+	"*.tfstate*", "credentials*.json", "*service-account*.json", ".aws/", ".ssh/"}
 
 // On reports whether snapshots are taken.
 func (s Snapshots) On() bool { return s.Enabled == nil || *s.Enabled }
@@ -289,6 +297,12 @@ func (c *Config) projectDefaults() {
 	dur(&s.Keep, 7*24*time.Hour)
 	if s.MaxFileBytes <= 0 {
 		s.MaxFileBytes = 1 << 20
+	}
+	if s.Deny == nil {
+		s.Deny = SnapshotDeny
+	}
+	if s.MaxUntracked <= 0 {
+		s.MaxUntracked = 5000
 	}
 	or(&c.Views.Dir, filepath.Join(c.StateDir, "views"))
 	if c.Views.MaxDataBytes <= 0 {
