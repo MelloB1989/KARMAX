@@ -1,0 +1,24 @@
+                                                                                
+ ⚠ view error                                                                   
+                                                                                
+  views/bad.yaml: line 1: unknown field "titel" in the spec (did you mean       
+  "title"?)                                                                     
+                                                                                
+  spec  views/bad.yaml                                                          
+  fix the file; the tab reloads it                                              
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
