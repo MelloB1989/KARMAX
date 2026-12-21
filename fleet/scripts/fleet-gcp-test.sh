@@ -79,6 +79,7 @@ has ssh-config-users "$(fg ssh-config runner-1 --dry-run --ssh-user link --code-
 out=$(fg ssh-config build-1 --dry-run --role build 2>&1)
 has ssh-config-build "$out" "build_hosts:"
 has ssh-config-build "$out" "    ssh: fleet@build-1"
+has ssh-config-build "$out" '    host_key: "ssh-ed25519 AAAA<HOST_KEY>"'
 has ssh-config-build "$out" "Host build-1"
 has ssh-config-build "$out" "<EXTERNAL_IP> ssh-ed25519 AAAA<HOST_KEY>"
 has ssh-config-build "$out" "IdentityFile ~/.ssh/fleetd_ed25519"
@@ -121,6 +122,7 @@ case "$*" in
   *get-guest-attributes*fleet/config*) echo "${FAKE_CONFIG-cfg-1}" ;;
   *get-guest-attributes*fleet/note*) echo "${FAKE_NOTE-}" ;;
   *get-guest-attributes*hostkeys/*) printf 'ecdsa-sha2-nistp256\tAAAAE2ecdsa\nssh-ed25519\tAAAAC3fakehostkey\n' ;;
+  *"instances describe"*"metadata.items.extract("*) k=$(echo "$*" | sed 's/.*extract(\([^)]*\)).*/\1/'); printf '%s\n' "${FAKE_META-}" | sed -n "s/^$k=//p" ;;
   *"instances describe"*"natIP"*) echo 192.0.2.40 ;;
   *get-guest-attributes*fleet/ready*) echo "${FAKE_READY:-failed}" ;;
   *get-guest-attributes*fleet/error*) echo "uid 1000 belongs to another account (example)" ;;
@@ -203,8 +205,19 @@ FAKE_STATUS=RUNNING FAKE_READY=ok FAKE_SSH_RC=255 live_fails up-ssh-fails "try -
 : >"$t/live.log"
 out=$(FAKE_STATUS=RUNNING FAKE_READY=ok live reconfigure runner-1 --identity "$t/id")
 has reconfigure "$out" 'host_key: "ssh-ed25519 AAAAC3fakehostkey"'
-has reconfigure "$(cat "$t/live.log")" "add-metadata runner-1 --zone asia-south1-a --metadata fleet-config-id=cfg-1 --metadata-from-file startup-script=$here/fleet-gcp-startup.sh"
+has reconfigure "$(cat "$t/live.log")" "add-metadata runner-1 --zone asia-south1-a --metadata fleet-config-id=cfg-1,fleet-ssh-user=fleet,fleet-agent-user=agent,fleet-code-user=fleet-git,fleet-mirror-dir=/srv/fleet/mirror --metadata-from-file startup-script=$here/fleet-gcp-startup.sh"
 has reconfigure "$(cat "$t/live.log")" "fleet@192.0.2.40 docker run"
+# a VM that has the new keys keeps them; one with only the old fleet-user keeps that login
+: >"$t/live.log"
+FAKE_META=$'fleet-ssh-user=link\nfleet-agent-user=ag\nfleet-code-user=gm\nfleet-mirror-dir=/srv/m' FAKE_STATUS=RUNNING FAKE_READY=ok live reconfigure runner-1 --identity "$t/id" >/dev/null
+has reconfigure-new "$(cat "$t/live.log")" "--metadata fleet-config-id=cfg-1 --metadata-from-file"
+has reconfigure-new "$(cat "$t/live.log")" "link@192.0.2.40 docker run"
+: >"$t/live.log"
+FAKE_META='fleet-user=oldlogin' FAKE_STATUS=RUNNING FAKE_READY=ok live reconfigure runner-1 --identity "$t/id" >/dev/null
+has reconfigure-old "$(cat "$t/live.log")" "fleet-config-id=cfg-1,fleet-ssh-user=oldlogin,fleet-agent-user=agent,fleet-code-user=fleet-git,fleet-mirror-dir=/srv/fleet/mirror"
+has reconfigure-old "$(cat "$t/live.log")" "oldlogin@192.0.2.40 docker run"
+out=$(FAKE_ROLE=build FAKE_STATUS=RUNNING FAKE_READY=ok live reconfigure runner-1 --identity "$t/id")
+has reconfigure-build "$out" "under build_hosts.runner-1 in fleet.yaml"
 : >"$t/live.log"
 FAKE_STATUS=RUNNING FAKE_READY=ok live reconfigure runner-1 --restart >/dev/null
 has reconfigure-restart "$(cat "$t/live.log")" "instances stop runner-1"
@@ -218,6 +231,9 @@ has reconfigure-dry "$out" "fleet@<EXTERNAL_IP> docker run"
 
 # hostkey: the ed25519 one, in fleet.yaml form
 has hostkey "$(live hostkey runner-1)" 'host_key: "ssh-ed25519 AAAAC3fakehostkey"'
+lacks hostkey-runner "$(live hostkey runner-1)" "build_hosts"
+has hostkey-build "$(FAKE_ROLE=build live hostkey build-1)" "under build_hosts.build-1 in fleet.yaml"
+has up-build-snippet "$(fg up build build-1 --dry-run --ssh-key "$t/key.pub" 2>&1)" "under build_hosts.build-1 in fleet.yaml"
 has hostkey-dry "$(fg hostkey runner-1 --dry-run 2>&1)" "gcloud compute instances get-guest-attributes runner-1 --zone asia-south1-a --query-path=hostkeys/"
 
 # user flags
@@ -234,6 +250,39 @@ for pat in 'printf '"'"'%s ALL=(%s,%s) NOPASSWD: ALL\n'"'"'' "visudo -cqf" 'inst
   'useradd -u "$uid" -g "$gid" -d "$home" -M -s /usr/sbin/nologin "$agent"' 'usermod -l "$agent" "$user"' '*env_reset*' 'report_to config'; do
   has startup-users "$(cat "$here/fleet-gcp-startup.sh")" "$pat"
 done
+
+# the startup script itself, with stubs for every command that touches the machine: old metadata
+# (fleet-user only) is migrated to defaults, and a failure inside a function is reported at once
+# (set -E: the ERR trap fires in functions)
+mkdir "$t/bin3" "$t/md"
+cat >"$t/bin3/curl" <<'STUB'
+#!/bin/sh
+for a; do url=$a; done
+case " $* " in
+  *" PUT "*) while [ $# -gt 0 ]; do [ "$1" != --data ] || d=$2; shift; done; echo "${url##*/} $d" >>"$STUB_PUTS" ;;
+  *) cat "$STUB_MD/${url##*/}" 2>/dev/null || exit 22 ;;
+esac
+STUB
+printf '#!/bin/sh\nexit 0\n' >"$t/bin3/dpkg"
+printf '#!/bin/sh\nexit 0\n' >"$t/bin3/docker"
+printf '#!/bin/sh\nexit 1\n' >"$t/bin3/install"
+chmod +x "$t/bin3"/*
+for kv in fleet-role=runner fleet-uid=1001 fleet-gid=1002 fleet-user=oldlogin fleet-code=/home/op/code fleet-home=/home/op fleet-idle-stop=0; do
+  printf '%s' "${kv#*=}" >"$t/md/${kv%%=*}"
+done
+printf 'ssh-ed25519 AAAAexample' >"$t/md/fleet-ssh-key"
+stub_run() { : >"$t/puts"; STUB_PUTS=$t/puts STUB_MD=$t/md PATH="$t/bin3:$PATH" bash "$here/fleet-gcp-startup.sh" 2>&1; }
+SECONDS=0
+out=$(stub_run)
+has startup-fail-fast "$(cat "$t/puts")" "ready failed"
+if [ $SECONDS -lt 20 ]; then echo "ok   startup-fail-fast: quick"; else echo "FAIL startup-fail-fast: slow"; fails=$((fails + 1)); fi
+lacks startup-migrate "$out" "is not a valid account name"
+printf 'bad name' >"$t/md/fleet-ssh-user"
+out=$(stub_run)
+has startup-bad-user "$(cat "$t/puts")" "'bad name' is not a valid account name"
+rm "$t/md/fleet-ssh-user"
+has startup-set-E "$(cat "$here/fleet-gcp-startup.sh")" "set -eEuo pipefail"
+has startup-defaults "$(cat "$here/fleet-gcp-startup.sh")" ": \"\${agent:=agent}\""
 
 # the startup script's idle-stop and docker pin are checked for in its text
 for pat in "pgrep -x 'buildctl|docker-buildx|buildkitd'" "/run/fleet-build.lock" "pgrep -f '^sshd: \$user@'" "docker_major=28" "docker-ce=\$ver" "apt-mark hold"; do

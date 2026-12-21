@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -13,8 +14,12 @@ type BuildHost struct {
 	// Exec is the docker CLI prefix that reaches it, e.g. [docker, --context, build-1].
 	Exec []string `yaml:"exec"`
 	// SSH is the rsync target that ships code and artifacts, e.g. fleetbuild@build-1.
-	SSH      string   `yaml:"ssh"`
-	Capacity Capacity `yaml:"capacity"`
+	SSH string `yaml:"ssh"`
+	// HostKey pins the host's ssh key, as "ssh-ed25519 AAAA..." (fleet-gcp hostkey prints it).
+	HostKey string `yaml:"host_key"`
+	// TrustFirstUse accepts an unpinned host, learning its key on first contact.
+	TrustFirstUse bool     `yaml:"trust_first_use"`
+	Capacity      Capacity `yaml:"capacity"`
 	// JobRoot holds each job's code and output on the host; default /var/tmp/fleet-jobs.
 	JobRoot string `yaml:"job_root"`
 	// CacheDir holds the dependency cache on the host; default /var/cache/fleet-deps.
@@ -297,6 +302,13 @@ func (c *Config) projectValidate() error {
 		if h.SSH == "" {
 			return fmt.Errorf("build_hosts: %s: ssh is empty (the rsync target, e.g. fleetbuild@%s)", name, name)
 		}
+		if h.HostKey != "" {
+			if err := checkHostKey(h.HostKey); err != nil {
+				return fmt.Errorf("build_hosts: %s: host_key: %w", name, err)
+			}
+		} else if !h.TrustFirstUse {
+			return fmt.Errorf("build_hosts: %s: host_key is empty: pin it (fleet-gcp hostkey prints it) or set trust_first_use: true", name)
+		}
 		if h.Capacity.CPU <= 0 || h.Capacity.MemGB <= 0 {
 			return fmt.Errorf("build_hosts: %s: capacity needs cpu and mem_gb", name)
 		}
@@ -345,4 +357,25 @@ func (c *Config) BuildHostNames() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// checkHostKey wants one public key line: a type and its base64 blob, no options.
+func checkHostKey(k string) error {
+	f := strings.Fields(k)
+	if len(f) < 2 || len(f) > 3 || !(strings.HasPrefix(f[0], "ssh-") || strings.HasPrefix(f[0], "ecdsa-") || strings.HasPrefix(f[0], "sk-")) {
+		return fmt.Errorf("want \"ssh-ed25519 AAAA...\"")
+	}
+	if _, err := base64.StdEncoding.DecodeString(f[1]); err != nil {
+		return fmt.Errorf("the key is not base64")
+	}
+	return nil
+}
+
+// KnownHostsLine is the host's known_hosts entry for the address ssh dials, empty when unpinned.
+func (h BuildHost) KnownHostsLine(addr string) string {
+	f := strings.Fields(h.HostKey)
+	if len(f) < 2 {
+		return ""
+	}
+	return addr + " " + f[0] + " " + f[1]
 }
