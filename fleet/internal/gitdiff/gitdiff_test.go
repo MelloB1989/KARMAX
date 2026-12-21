@@ -182,8 +182,11 @@ func byPath(d *fleetapi.Diff) map[string]fleetapi.FileDiff {
 
 func TestDiffAgainstMergeBase(t *testing.T) {
 	dir := repo(t)
+	keep := strings.Repeat("// enough alike to be a rename\n", 8)
+	write(t, dir, "a.go", "package a\n\nfunc A() {}\n"+keep)
+	commit(t, dir, "longer")
 	git(t, dir, "checkout", "-q", "-b", "work")
-	write(t, dir, "a.go", "package a\n\nfunc A() { B() }\n")
+	write(t, dir, "a.go", "package a\n\nfunc A() { B() }\n"+keep)
 	git(t, dir, "mv", "a.go", "b.go")
 	write(t, dir, "img.bin", "\x00\x01\x02binary")
 	commit(t, dir, "work")
@@ -293,7 +296,7 @@ func TestSnapshotAndTimeline(t *testing.T) {
 	for _, it := range tl.Items {
 		kinds = append(kinds, it.Kind+":"+it.Subject)
 	}
-	want := "base:first snapshot: 1 file changed, 1 insertion(+) commit:wip done"
+	want := "base:first snapshot:snapshot: 1 file changed, 1 insertion(+) commit:wip done"
 	if got := strings.Join(kinds, " "); got != want {
 		t.Errorf("timeline %q, want %q", got, want)
 	}
