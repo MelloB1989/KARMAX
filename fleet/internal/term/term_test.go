@@ -358,8 +358,8 @@ func TestTheCommandPerMode(t *testing.T) {
 func TestADeskTargetRunsHere(t *testing.T) {
 	tg := Target{Worker: "desk:api", Socket: "fleet-desk", Pane: "api", Dir: "/home/op/code/api", Shell: "/bin/zsh"}
 	for mode, want := range map[fleetapi.TermMode]string{
-		fleetapi.TermWatch: "env -u TMUX FLEET_TERM=id1 tmux -L fleet-desk attach -t =api -f read-only,ignore-size",
-		fleetapi.TermType:  "env -u TMUX FLEET_TERM=id1 tmux -L fleet-desk attach -t =api",
+		fleetapi.TermWatch: "env -u TMUX FLEET_TERM=id1 tmux -u -L fleet-desk attach -t =api -f read-only,ignore-size",
+		fleetapi.TermType:  "env -u TMUX FLEET_TERM=id1 tmux -u -L fleet-desk attach -t =api",
 		fleetapi.TermShell: `env -u TMUX FLEET_TERM=id1 sh -c cd -- "$1" 2>/dev/null || cd; exec "$2" -l sh /home/op/code/api /bin/zsh`,
 	} {
 		if got := strings.Join(Argv(tg, mode, "id1"), " "); got != want {

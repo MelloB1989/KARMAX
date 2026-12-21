@@ -77,9 +77,9 @@ func localArgv(t Target, mode fleetapi.TermMode, id string) []string {
 		// A directory removed since falls back to home.
 		return append(argv, "sh", "-c", `cd -- "$1" 2>/dev/null || cd; exec "$2" -l`, "sh", t.Dir, sh)
 	case fleetapi.TermType:
-		return append(argv, "tmux", "-L", t.Socket, "attach", "-t", "="+t.Pane)
+		return append(argv, "tmux", "-u", "-L", t.Socket, "attach", "-t", "="+t.Pane)
 	}
-	return append(argv, "tmux", "-L", t.Socket, "attach", "-t", "="+t.Pane, "-f", "read-only,ignore-size")
+	return append(argv, "tmux", "-u", "-L", t.Socket, "attach", "-t", "="+t.Pane, "-f", "read-only,ignore-size")
 }
 
 // cleanupScript ends every process in the container that carries the
