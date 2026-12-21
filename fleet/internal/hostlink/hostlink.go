@@ -32,6 +32,8 @@ type Spec struct {
 	Dir          string // fleetd's side: control and docker sockets
 	DockerSocket string // the host's side
 	Forwards     []config.Forward
+	// KnownHosts is fleetd's own known_hosts; HostKey, when set, the one key it holds.
+	KnownHosts, HostKey string
 }
 
 // SpecFor is the link of a host with link: ssh.
@@ -41,7 +43,8 @@ func SpecFor(c *config.Config, host string) (Spec, bool) {
 		return Spec{}, false
 	}
 	return Spec{Host: host, Target: h.SSH.Target, Port: h.SSH.Port, Identity: h.SSH.Identity,
-		Dir: c.LinkDir(host), DockerSocket: h.SSH.DockerSocket, Forwards: c.Forwards(host)}, true
+		Dir: c.LinkDir(host), DockerSocket: h.SSH.DockerSocket, Forwards: c.Forwards(host),
+		KnownHosts: c.KnownHostsFile(host), HostKey: h.SSH.HostKey}, true
 }
 
 // ControlPath is the master's control socket.
@@ -56,8 +59,32 @@ func (s Spec) PidFile() string { return filepath.Join(s.Dir, "master.pid") }
 // ConnectTimeout bounds every ssh connection fleetd makes, with or without the master.
 const ConnectTimeout = 10
 
+// alias names the host in KnownHosts, whatever its address and port.
+func (s Spec) alias() string { return "fleet-" + s.Host }
+
+// Pinned reports whether the host's key is pinned; unpinned, the first key seen is kept.
+func (s Spec) Pinned() bool { return s.HostKey != "" }
+
+// WriteKnownHosts writes the pinned key to KnownHosts, which then holds it alone.
+func (s Spec) WriteKnownHosts() error {
+	if s.KnownHosts == "" {
+		return nil
+	}
+	if err := privateDir(filepath.Dir(s.KnownHosts)); err != nil {
+		return err
+	}
+	if !s.Pinned() {
+		return nil
+	}
+	key, err := config.ParseHostKey(s.HostKey)
+	if err != nil {
+		return fmt.Errorf("ssh %s: host_key: %w", s.Host, err)
+	}
+	return os.WriteFile(s.KnownHosts, []byte(s.alias()+" "+key+"\n"), 0o600)
+}
+
 func (s Spec) common() []string {
-	a := []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=" + strconv.Itoa(ConnectTimeout),
+	a := []string{"-F", "none", "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "BatchMode=yes", "-o", "ConnectTimeout=" + strconv.Itoa(ConnectTimeout),
 		"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-o", "ControlPath=" + s.ControlPath()}
 	if s.Port != 0 && s.Port != 22 {
 		a = append(a, "-p", fmt.Sprint(s.Port))
@@ -65,13 +92,21 @@ func (s Spec) common() []string {
 	if s.Identity != "" {
 		a = append(a, "-i", s.Identity, "-o", "IdentitiesOnly=yes")
 	}
+	if s.KnownHosts != "" {
+		check := "accept-new"
+		if s.Pinned() {
+			check = "yes"
+		}
+		a = append(a, "-o", "UserKnownHostsFile="+s.KnownHosts, "-o", "GlobalKnownHostsFile=/dev/null",
+			"-o", "HostKeyAlias="+s.alias(), "-o", "StrictHostKeyChecking="+check)
+	}
 	return a
 }
 
 // MasterArgv starts the master in the foreground: it lives as long as the process.
 func (s Spec) MasterArgv() []string {
 	a := []string{"ssh", "-N", "-o", "ControlMaster=yes", "-o", "ControlPersist=no", "-o", "ExitOnForwardFailure=yes",
-		"-o", "StreamLocalBindUnlink=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "LogLevel=DEBUG1"}
+		"-o", "StreamLocalBindUnlink=yes", "-o", "LogLevel=DEBUG1"}
 	a = append(a, s.common()...)
 	if s.DockerSocket != "" {
 		a = append(a, "-L", s.DockerSock()+":"+s.DockerSocket)
@@ -286,6 +321,10 @@ func (l *Link) clearStale(ctx context.Context) {
 // Run keeps the master up until ctx ends.
 func (l *Link) Run(ctx context.Context) {
 	if err := privateDir(l.Spec.Dir); err != nil {
+		l.set(false, err.Error(), time.Now())
+		return
+	}
+	if err := l.Spec.WriteKnownHosts(); err != nil {
 		l.set(false, err.Error(), time.Now())
 		return
 	}

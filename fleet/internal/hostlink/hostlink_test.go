@@ -21,7 +21,7 @@ var spec = Spec{Host: "runner-1", Target: "fleet@runner-1.example.com", Port: 22
 	Forwards: []config.Forward{{Bind: "172.17.0.1:7879", To: "127.0.0.1:7879"}, {Bind: "172.17.0.1:4318", To: "127.0.0.1:4318"}}}
 
 func TestArgv(t *testing.T) {
-	opts := "-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ControlPath="
+	opts := "-F none -o ForwardAgent=no -o ForwardX11=no -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ControlPath="
 	common := opts + "/state/links/runner-1/ctl -p 2222 -i /home/op/.ssh/fleet_runner -o IdentitiesOnly=yes"
 	for _, tc := range []struct {
 		name string
@@ -29,7 +29,7 @@ func TestArgv(t *testing.T) {
 		want string
 	}{
 		{"master", spec.MasterArgv(), "ssh -N -o ControlMaster=yes -o ControlPersist=no " +
-			"-o ExitOnForwardFailure=yes -o StreamLocalBindUnlink=yes -o StrictHostKeyChecking=accept-new -o LogLevel=DEBUG1 " + common +
+			"-o ExitOnForwardFailure=yes -o StreamLocalBindUnlink=yes -o LogLevel=DEBUG1 " + common +
 			" -L /state/links/runner-1/docker.sock:/var/run/docker.sock -R 172.17.0.1:7879:127.0.0.1:7879 -R 172.17.0.1:4318:127.0.0.1:4318 fleet@runner-1.example.com"},
 		{"check", spec.CheckArgv(), "ssh -O check " + common + " fleet@runner-1.example.com"},
 		{"exit", spec.ExitArgv(), "ssh -O exit " + common + " fleet@runner-1.example.com"},
@@ -48,6 +48,41 @@ func TestArgv(t *testing.T) {
 	}
 }
 
+const hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+
+// A pinned key is the only one fleetd's known_hosts holds, and checked
+// strictly; unpinned, the first key seen is kept there.
+func TestKnownHosts(t *testing.T) {
+	dir := t.TempDir()
+	kh := filepath.Join(dir, "links", "runner-1.known_hosts")
+	for _, tc := range []struct {
+		key, check string
+	}{{"", "accept-new"}, {"runner-1.example.com " + hostKey + " root@runner-1", "yes"}} {
+		s := Spec{Host: "runner-1", Target: "fleet@runner-1.example.com", Dir: dir, KnownHosts: kh, HostKey: tc.key}
+		g := strings.Join(s.CheckArgv(), " ")
+		for _, o := range []string{"-o UserKnownHostsFile=" + kh, "-o GlobalKnownHostsFile=/dev/null",
+			"-o HostKeyAlias=fleet-runner-1", "-o StrictHostKeyChecking=" + tc.check} {
+			if !strings.Contains(g, o) {
+				t.Errorf("key %q: argv %s lacks %s", tc.key, g, o)
+			}
+		}
+		if err := s.WriteKnownHosts(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := os.ReadFile(kh)
+	if err != nil || string(b) != "fleet-runner-1 "+hostKey+"\n" {
+		t.Errorf("known_hosts = %q, %v", b, err)
+	}
+	if fi, _ := os.Stat(kh); fi == nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("known_hosts mode = %v", fi)
+	}
+	bad := Spec{Host: "runner-1", KnownHosts: kh, HostKey: "ssh-ed25519 ***"}
+	if err := bad.WriteKnownHosts(); err == nil {
+		t.Error("a bad host key was written")
+	}
+}
+
 func TestQuote(t *testing.T) {
 	for in, want := range map[string]string{
 		"ssh": "ssh", "ControlPath=/a/b": "ControlPath=/a/b", "a b": "'a b'", "it's": `'it'\''s'`, "": "''", "$x": "'$x'",
@@ -56,7 +91,7 @@ func TestQuote(t *testing.T) {
 			t.Errorf("Quote(%q) = %s, want %s", in, g, want)
 		}
 	}
-	if g := (Spec{Target: "h", Dir: "/my dir"}).GitSSH(); g != "ssh -o ControlMaster=no -o BatchMode=yes -o ConnectTimeout=10 "+
+	if g := (Spec{Target: "h", Dir: "/my dir"}).GitSSH(); g != "ssh -o ControlMaster=no -F none -o ForwardAgent=no -o ForwardX11=no -o BatchMode=yes -o ConnectTimeout=10 "+
 		"-o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o 'ControlPath=/my dir/ctl'" {
 		t.Errorf("GitSSH = %s", g)
 	}

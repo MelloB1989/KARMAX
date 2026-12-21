@@ -91,6 +91,11 @@ func (c *Config) LinkDir(host string) string {
 	return filepath.Join("/tmp", "fleetd-"+hex.EncodeToString(h[:6]))
 }
 
+// KnownHostsFile is fleetd's own known_hosts for a host's link, under the state dir.
+func (c *Config) KnownHostsFile(host string) string {
+	return filepath.Join(c.StateDir, "links", host+".known_hosts")
+}
+
 // LinksFile is where fleetd remembers the repos each mirror host keeps.
 func (c *Config) LinksFile() string { return filepath.Join(c.StateDir, "links", "repos.json") }
 
