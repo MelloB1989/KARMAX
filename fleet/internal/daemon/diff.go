@@ -64,8 +64,8 @@ func (f *Fleet) Diff(ctx context.Context, q fleetapi.DiffQuery) (*fleetapi.TaskD
 		}
 		d, err = gitdiff.Diff(ctx, dt.dir, ref+"^", ref, opts)
 	case q.Commit != "":
-		sha, err := gitOut(ctx, dt.dir, "rev-parse", "--verify", "-q", q.Commit+"^{commit}")
-		if err != nil || !dt.holds(ctx, q.Task, strings.TrimSpace(sha)) {
+		sha, gerr := gitOut(ctx, dt.dir, "rev-parse", "--verify", "-q", q.Commit+"^{commit}")
+		if gerr != nil || !dt.holds(ctx, q.Task, strings.TrimSpace(sha)) {
 			return nil, fmt.Errorf("%w: no commit %s in task %s", ErrNoTask, q.Commit, q.Task)
 		}
 		d, err = gitdiff.Diff(ctx, dt.dir, q.Commit+"^", q.Commit, opts)

@@ -370,13 +370,64 @@ func TestSnapshotFailsClosedWhenTheSizeProbeFails(t *testing.T) {
 	}
 }
 
-// The deny-list is gitignore-ish: anywhere unless rooted, a directory with its trailing "/".
-func TestDenySpec(t *testing.T) {
-	for in, want := range map[string]string{".env*": "**/.env*", ".ssh/": "**/.ssh/**", "/secrets.json": "secrets.json",
-		"/conf/": "conf/**", " ": "", ":(top)x": ""} {
-		if got := denySpec(in); got != want {
-			t.Errorf("denySpec(%q) = %q, want %q", in, got, want)
+// The deny-list is gitignore-ish: anywhere unless rooted, and everything under a match.
+func TestDenySpecs(t *testing.T) {
+	for in, want := range map[string]string{".env*": "**/.env* **/.env*/**", ".ssh/": "**/.ssh **/.ssh/**", "/secrets.json": "secrets.json secrets.json/**",
+		"/conf/": "conf conf/**", " ": "", ":(top)x": ""} {
+		if got := strings.Join(denySpecs(in), " "); got != want {
+			t.Errorf("denySpecs(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestRefNames(t *testing.T) {
+	for id, want := range map[string]bool{"T1": true, "a.b-c_d": true, "a..b": false, "x.lock": false, "a.": false, "a@{b": false, ".hidden": false, "a b": false} {
+		if got := validTaskRef(id); got != want {
+			t.Errorf("validTaskRef(%q) = %v, want %v", id, got, want)
+		}
+	}
+	for b, want := range map[string]bool{"fleet/agent-01/x": true, "HEAD": true, "a//b": false, "a/.b": false, "a/b.lock": false, "a/": false, "a~1": false} {
+		if got := validRefName(b); got != want {
+			t.Errorf("validRefName(%q) = %v, want %v", b, got, want)
+		}
+	}
+}
+
+// Deny matching ignores case and reaches into a denied directory.
+func TestSnapshotDenyIsCaseInsensitiveAndDeep(t *testing.T) {
+	r := newSnapRig(t)
+	repo := filepath.Join(r.code, "app")
+	for _, p := range []string{".ENV", "ID_RSA", ".SSH/config", ".env.d/prod", ".envs/x", "id_dir/secret", "run.go"} {
+		writeSnapFile(t, filepath.Join(r.wt, p), "x\n")
+	}
+	r.f.cfg.Snapshots.Deny = []string{".env*", "id_*", ".ssh/"}
+	r.f.takeSnapshots(context.Background(), t0)
+	snaps, _ := r.f.db.Snapshots("T1")
+	if len(snaps) != 1 {
+		t.Fatalf("snapshots %+v", snaps)
+	}
+	if got := strings.Join(refFiles(t, repo, snaps[0].Ref), " "); got != ".gitignore main.go run.go" {
+		t.Fatalf("snapshot holds %v", got)
+	}
+}
+
+// A nested repo with no commit, or a path with a newline, skips the snapshot rather than failing the script.
+func TestSnapshotSkipsWhatItCannotTake(t *testing.T) {
+	r := newSnapRig(t)
+	writeSnapFile(t, filepath.Join(r.wt, "run.go"), "package main\n")
+	snapGit(t, r.wt, "init", "-q", "nested")
+	writeSnapFile(t, filepath.Join(r.wt, "nested", "f"), "x\n")
+	r.f.takeSnapshots(context.Background(), t0)
+	if s, _ := r.f.db.Snapshots("T1"); len(s) != 0 {
+		t.Fatalf("nested repo snapshotted %+v", s)
+	}
+	if err := os.RemoveAll(filepath.Join(r.wt, "nested")); err != nil {
+		t.Fatal(err)
+	}
+	writeSnapFile(t, filepath.Join(r.wt, "a\nb"), "x\n")
+	r.f.takeSnapshots(context.Background(), t0.Add(time.Minute))
+	if s, _ := r.f.db.Snapshots("T1"); len(s) != 0 {
+		t.Fatalf("newline path snapshotted %+v", s)
 	}
 }
 

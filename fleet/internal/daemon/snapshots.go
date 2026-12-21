@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -82,7 +83,7 @@ func (f *Fleet) takeSnapshots(ctx context.Context, now time.Time) {
 			// its code is its own copy under /work/code, which fleetd cannot read, and what it prints is the guest's to fake
 			f.noteOnce("sandbox "+w.Agent, "snapshots: %s is a sandbox agent; its worktrees are not snapshotted", w.Agent)
 			continue
-		case !inboxName.MatchString(t.ID):
+		case !validTaskRef(t.ID):
 			f.noteOnce("id "+t.ID, "snapshots: task id %q is not a ref name; not snapshotted", t.ID)
 			continue
 		}
@@ -122,9 +123,7 @@ func (f *Fleet) snapshot(ctx context.Context, t ledger.Task, now time.Time) (*le
 	args := []string{snapScript, t.ID, repoDir, strconv.FormatInt(maxFile, 10), name, agent.SlotDir(slot),
 		strconv.Itoa(maxUntracked), strings.Join(sibs, " ")}
 	for _, p := range deny {
-		if s := denySpec(p); s != "" {
-			args = append(args, s)
-		}
+		args = append(args, denySpecs(p)...)
 	}
 	in := f.snaps.in
 	if in == nil {
@@ -143,7 +142,8 @@ func (f *Fleet) snapshot(ctx context.Context, t ledger.Task, now time.Time) (*le
 		return nil, nil
 	}
 	p := strings.Split(line, "\t")
-	if len(p) != 7 || !strings.HasPrefix(p[0], snapRefPrefix+t.ID+"/") {
+	if len(p) != 7 || !strings.HasPrefix(p[0], snapRefPrefix+t.ID+"/") || !validRefName(p[0]) ||
+		!shaRe.MatchString(p[1]) || !shaRe.MatchString(p[2]) || (p[3] != "" && !validRefName(p[3])) {
 		return nil, fmt.Errorf("snapshot script said %q", clip(line, 200))
 	}
 	s := ledger.Snapshot{Task: t.ID, Agent: t.Agent, Repo: t.Repo, Ref: p[0], Head: p[2], Branch: p[3], Base: f.taskBase(t.ID), At: now}
@@ -159,20 +159,45 @@ func (f *Fleet) snapshot(ctx context.Context, t ledger.Task, now time.Time) (*le
 	return &s, nil
 }
 
-// denySpec is a gitignore-style deny pattern as a glob pathspec: anywhere in
-// the tree unless it starts with "/", everything under it when it ends with "/".
-func denySpec(p string) string {
+// denySpecs is a gitignore-style deny pattern as glob pathspecs: anywhere in
+// the tree unless it starts with "/", and everything under a match.
+func denySpecs(p string) []string {
 	p = strings.TrimSpace(p)
 	if p == "" || strings.ContainsAny(p, "\x00\n") || strings.HasPrefix(p, ":") {
-		return ""
+		return nil
 	}
-	if strings.HasSuffix(p, "/") {
-		p += "**"
-	}
+	p = strings.TrimSuffix(p, "/")
 	if rest, ok := strings.CutPrefix(p, "/"); ok {
-		return rest
+		return []string{rest, rest + "/**"}
 	}
-	return "**/" + p
+	return []string{"**/" + p, "**/" + p + "/**"}
+}
+
+var shaRe = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// validTaskRef is a task id that is safe as a directory name and a ref component.
+func validTaskRef(id string) bool {
+	return inboxName.MatchString(id) && validRefName(id)
+}
+
+// validRefName follows git check-ref-format for a name without a leading "refs/" requirement.
+func validRefName(s string) bool {
+	if s == "" || s == "@" || strings.HasSuffix(s, ".") || strings.HasSuffix(s, "/") ||
+		strings.Contains(s, "..") || strings.Contains(s, "@{") || strings.Contains(s, "//") ||
+		strings.ContainsAny(s, " ~^:?*[\\\x7f") {
+		return false
+	}
+	for _, r := range s {
+		if r < 0x20 {
+			return false
+		}
+	}
+	for _, c := range strings.Split(s, "/") {
+		if strings.HasPrefix(c, ".") || strings.HasSuffix(c, ".lock") {
+			return false
+		}
+	}
+	return true
 }
 
 // dropSnapshots deletes the refs of closed tasks' snapshots older than
@@ -315,17 +340,17 @@ u=$(grep -zc '^? ' "$tmp/ls")
 if [ "$u" -gt "$maxu" ]; then printf 'skip\t%s untracked files, more than %s\n' "$u" "$maxu"; exit 0; fi
 {
   printf '.\0'
-  for p; do printf ':(exclude,glob)%s\0' "$p"; done
+  for p; do printf ':(exclude,glob,icase)%s\0' "$p"; done
   sed -z 's|^..|./|' "$tmp/ls" | xargs -0 -r sh -c 'exec find "$@" -maxdepth 0 -type f -size +'"$maxb"'c -print0 2>/dev/null' sh |
     sed -z 's|^\./|:(exclude,literal)|'
 } >"$tmp/add"
-g add -A --pathspec-from-file="$tmp/add" --pathspec-file-nul >/dev/null || exit 1
+g add -A --pathspec-from-file="$tmp/add" --pathspec-file-nul >/dev/null 2>&1 || { printf 'skip\tgit add failed (a nested repo with no commit?)\n'; exit 0; }
 g diff --cached -z --name-only --no-renames "$head" >"$tmp/names" || exit 1
 GIT_LITERAL_PATHSPECS=1 xargs -0 -r -a "$tmp/names" git -c core.fsmonitor=false ls-files -s -z -- >"$tmp/staged" || exit 1
-awk 'BEGIN { RS = "\0"; ORS = "\n" } { t = index($0, "\t"); if (t == 0 || index(substr($0, t + 1), "\n")) bad = 1; else { split(substr($0, 1, t - 1), h, " "); if (h[1] != "160000") print h[2] " " substr($0, t + 1) } } END { exit bad }' "$tmp/staged" >"$tmp/shas" || exit 1
+awk 'BEGIN { RS = "\0"; ORS = "\n" } { t = index($0, "\t"); if (t == 0 || index(substr($0, t + 1), "\n")) bad = 1; else { split(substr($0, 1, t - 1), h, " "); if (h[1] != "160000") print h[2] " " substr($0, t + 1) } } END { exit bad }' "$tmp/staged" >"$tmp/shas" || { printf 'skip\ta changed path contains a newline\n'; exit 0; }
 g cat-file --batch-check='%(objectsize) %(rest)' <"$tmp/shas" >"$tmp/sizes" || exit 1
 {
-  for p; do printf ':(glob)%s\0' "$p"; done
+  for p; do printf ':(glob,icase)%s\0' "$p"; done
   awk -v m="$maxb" 'BEGIN { ORS = "\0" } $1 + 0 > m + 0 { sub(/^[^ ]* /, ""); print ":(literal)" $0 }' "$tmp/sizes"
 } >"$tmp/out"
 if [ -s "$tmp/out" ]; then g reset -q "$head" --pathspec-from-file="$tmp/out" --pathspec-file-nul >/dev/null || exit 1; fi
