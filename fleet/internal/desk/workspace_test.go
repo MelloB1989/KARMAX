@@ -215,7 +215,7 @@ func TestCleanTitle(t *testing.T) {
 		"kali":              "",
 		"kali.example.net":  "",
 		"":                  "",
-		"Acme Site":       "Acme Site",
+		"Acme Site":         "Acme Site",
 		"· 2 tasks\tleft\n": "2 tasks left",
 	} {
 		if got := cleanTitle(in, "kali.example.net"); got != want {
