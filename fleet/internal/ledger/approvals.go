@@ -33,7 +33,20 @@ type Approval struct {
 	At        time.Time `json:"at"`
 	Decided   time.Time `json:"decided,omitzero"`
 	Expires   time.Time `json:"expires"`
+	// Kind is what is asked (ApprovalKarmax when empty); Project and Ref say which project and what in it.
+	Kind    string `json:"kind"`
+	Project string `json:"project,omitempty"`
+	Ref     string `json:"ref,omitempty"`
 }
+
+// Approval kinds: a KARMAX tool write, and the gates of a project.
+const (
+	ApprovalKarmax    = "karmax"
+	ApprovalMerge     = "merge"     // a merge that touches a risky path
+	ApprovalSpec      = "spec"      // a change to a project's specs
+	ApprovalPlan      = "plan"      // a plan breakdown, or a change to it
+	ApprovalMilestone = "milestone" // a milestone's sign-off
+)
 
 // AddApproval files a pending request and returns its id.
 func (db *DB) AddApproval(a Approval) (int64, error) {
@@ -41,8 +54,11 @@ func (db *DB) AddApproval(a Approval) (int64, error) {
 	if args == "" {
 		args = "{}"
 	}
-	res, err := db.sql.Exec(`INSERT INTO approvals(agent, task, tool, args, reason, state, at, expires) VALUES(?,?,?,?,?,?,?,?)`,
-		a.Agent, nullStr(a.Task), a.Tool, args, a.Reason, Pending, a.At.Unix(), a.Expires.Unix())
+	if a.Kind == "" {
+		a.Kind = ApprovalKarmax
+	}
+	res, err := db.sql.Exec(`INSERT INTO approvals(agent, task, tool, args, reason, state, at, expires, kind, project, ref) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		a.Agent, nullStr(a.Task), a.Tool, args, a.Reason, Pending, a.At.Unix(), a.Expires.Unix(), a.Kind, nullStr(a.Project), nullStr(a.Ref))
 	if err != nil {
 		return 0, err
 	}
@@ -50,14 +66,14 @@ func (db *DB) AddApproval(a Approval) (int64, error) {
 }
 
 const approvalCols = `id, agent, COALESCE(task,''), tool, COALESCE(args,'{}'), COALESCE(reason,''), state,
-	COALESCE(decided_by,''), COALESCE(note,''), at, decided, expires`
+	COALESCE(decided_by,''), COALESCE(note,''), at, decided, expires, COALESCE(kind,'karmax'), COALESCE(project,''), COALESCE(ref,'')`
 
 func scanApproval(row interface{ Scan(...any) error }) (Approval, error) {
 	var a Approval
 	var args string
 	var at, expires int64
 	var decided sql.NullInt64
-	err := row.Scan(&a.ID, &a.Agent, &a.Task, &a.Tool, &args, &a.Reason, &a.State, &a.DecidedBy, &a.Note, &at, &decided, &expires)
+	err := row.Scan(&a.ID, &a.Agent, &a.Task, &a.Tool, &args, &a.Reason, &a.State, &a.DecidedBy, &a.Note, &at, &decided, &expires, &a.Kind, &a.Project, &a.Ref)
 	a.Args = json.RawMessage(args)
 	a.At, a.Decided, a.Expires = time.Unix(at, 0).UTC(), fromUnix(decided), time.Unix(expires, 0).UTC()
 	return a, err

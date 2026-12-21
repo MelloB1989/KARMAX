@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  fleetd as a launchd user agent on macOS. fleet/scripts/install-macos writes
+  it to ~/Library/LaunchAgents with @HOME@ and @SHELL@ filled in (launchd
+  expands neither ~ nor $VARS), then bootstraps it into gui/<uid>.
+
+  KeepAlive restarts fleetd when it exits with an error, at most every
+  ThrottleInterval seconds. When launchd stops fleetd it ends fleetd's process
+  group, and with it every child fleetd started; the desk's tmux server leads
+  a session and group of its own, so it survives, as it does in its own
+  systemd scope on Linux.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>dev.fleet.fleetd</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@HOME@/.local/bin/fleetd</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>FLEET_CONFIG</key>
+		<string>@HOME@/.karmax/fleet/fleet.yaml</string>
+		<key>PATH</key>
+		<string>@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>SHELL</key>
+		<string>@SHELL@</string>
+	</dict>
+	<key>WorkingDirectory</key>
+	<string>@HOME@</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>SoftResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>8192</integer>
+	</dict>
+	<key>HardResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>8192</integer>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>@HOME@/Library/Logs/fleetd/fleetd.log</string>
+	<key>StandardErrorPath</key>
+	<string>@HOME@/Library/Logs/fleetd/fleetd.log</string>
+</dict>
+</plist>

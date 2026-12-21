@@ -293,7 +293,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 				if errors.Is(err, daemon.ErrRefused) {
 					code = http.StatusForbidden
 				}
-				if errors.Is(err, daemon.ErrMemoryOff) {
+				if errors.Is(err, daemon.ErrMemoryOff) || errors.Is(err, errNotBuilt) {
 					code = http.StatusNotImplemented
 				}
 				if errors.Is(err, errDraining) {
@@ -464,8 +464,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	}, fullOnly...)
 	route("POST /v1/run", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var in struct {
-			Brief, Repo, Agent, From, Task, Queue, Model string
-			Attach                                       bool
+			Brief, Repo, Agent, From, Task, Queue, Model, Project string
+			Attach                                                bool
+			Skills                                                []string
 		}
 		if err := body(r, &in); err != nil {
 			return nil, err
@@ -496,7 +497,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		defer cancel()
 		return ops.Run(ctx, daemon.RunRequest{Brief: in.Brief, Repo: in.Repo, Agent: in.Agent, From: in.From,
 			Task: in.Task, Model: in.Model, Queue: queue, Limit: limit, Attach: in.Attach,
-			Among: among, AdminWork: scopeOf(r) == full}, time.Now())
+			Among: among, AdminWork: scopeOf(r) == full, Skills: in.Skills, Project: in.Project}, time.Now())
 	}, and(fullOnly, guest)...)
 	route("GET /v1/pick", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		if all, lent := lentAgents(r); !all {
@@ -1129,6 +1130,8 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	fileRoutes(route, ops)
 	skillRoutes(route, ops)
 	karmaxNotesRoutes(route, ops)
+	projectRoutes(route, ops) // projects.go
+	diffRoutes(route, ops)    // diff.go
 
 	return withSandbox(tok, ops.IsWorker, withAgent(tok, ops.IsWorker, mux))
 }

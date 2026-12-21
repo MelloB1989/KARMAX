@@ -1,0 +1,258 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+)
+
+// errNotBuilt is a route whose part of fleetd is not there yet: 501.
+var errNotBuilt = errors.New("not built yet in this fleetd")
+
+// ProjectOps is projects, plans, links and threads (projects core).
+type ProjectOps interface {
+	AddProject(ctx context.Context, in fleetapi.ProjectAdd, now time.Time) (*fleetapi.ProjectSummary, error)
+	ProjectList(all bool) ([]fleetapi.ProjectSummary, error)
+	ProjectDetail(id string) (*fleetapi.ProjectDetail, error)
+	ImportPlan(ctx context.Context, id string, now time.Time) error
+	DispatchPlanTask(ctx context.Context, project, id string, now time.Time) (*fleetapi.PlanTask, error)
+	Threads(q fleetapi.ThreadQuery) ([]fleetapi.ThreadMessage, error)
+	SendThread(ctx context.Context, m fleetapi.ThreadSend, now time.Time) (int64, error)
+	Block(ctx context.Context, b fleetapi.BlockRequest, now time.Time) (*fleetapi.TaskLink, error)
+	Park(ctx context.Context, p fleetapi.ParkRequest, now time.Time) error
+}
+
+// JobOps is compute jobs and their artifacts (scheduler wiring).
+type JobOps interface {
+	JobBoard(q fleetapi.JobQuery) (*fleetapi.JobBoard, error)
+	SubmitJob(ctx context.Context, r fleetapi.JobRequest, now time.Time) (*fleetapi.Job, error)
+	JobInfo(id string) (*fleetapi.Job, error)
+	CancelJob(ctx context.Context, id, by string, now time.Time) error
+	ArtifactList(project, task string) ([]fleetapi.Artifact, error)
+}
+
+// MergeOps is the merge queue (merge pipeline).
+type MergeOps interface {
+	MergeList(project string, open bool) ([]fleetapi.Merge, error)
+	RequestMerge(ctx context.Context, r fleetapi.MergeRequest, now time.Time) (*fleetapi.Merge, error)
+}
+
+// ViewOps is the project view's custom views (views engine): command output only for the full scope.
+type ViewOps interface {
+	ViewList(project string) ([]fleetapi.ViewSpec, error)
+	ViewOutput(ctx context.Context, project, name string, now time.Time) ([]fleetapi.ViewData, error)
+}
+
+// innerOps is ops without the wrappers fleetd's main puts around the daemon.
+func innerOps(ops Ops) Ops {
+	for {
+		switch w := ops.(type) {
+		case withSkills:
+			ops = w.Ops
+		case withDesk:
+			ops = w.Ops
+		case withFiles:
+			ops = w.Ops
+		case withKarmaxNotes:
+			ops = w.Ops
+		default:
+			return ops
+		}
+	}
+}
+
+func opsAs[T any](ops Ops) (T, error) {
+	t, ok := innerOps(ops).(T)
+	if !ok {
+		return t, errNotBuilt
+	}
+	return t, nil
+}
+
+// projectRoutes registers big projects' routes; each answers 501 until its part of fleetd implements its Ops.
+func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any, error), ...scope), ops Ops) {
+	readers := []scope{full, console}
+	agents := []scope{full, relay}
+	q := func(r *http.Request, k string) string { return r.URL.Query().Get(k) }
+	num := func(r *http.Request, k string) int64 { n, _ := strconv.ParseInt(q(r, k), 10, 64); return n }
+
+	route("GET "+fleetapi.PathProjects, func(w http.ResponseWriter, r *http.Request) (any, error) {
+		p, err := opsAs[ProjectOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		return p.ProjectList(q(r, "all") == "1")
+	}, readers...)
+	route("POST "+fleetapi.PathProjects, func(w http.ResponseWriter, r *http.Request) (any, error) {
+		p, err := opsAs[ProjectOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		var in fleetapi.ProjectAdd
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		return p.AddProject(r.Context(), in, time.Now())
+	}, fullOnly...)
+	route("GET "+fleetapi.PathProject+"{id}", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		p, err := opsAs[ProjectOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		return p.ProjectDetail(r.PathValue("id"))
+	}, readers...)
+	route("POST "+fleetapi.PathProject+"{id}/import", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		p, err := opsAs[ProjectOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, p.ImportPlan(r.Context(), r.PathValue("id"), time.Now())
+	}, fullOnly...)
+	route("POST "+fleetapi.PathProject+"{id}/dispatch", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		p, err := opsAs[ProjectOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		var in fleetapi.ProjectDispatch
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		return p.DispatchPlanTask(r.Context(), r.PathValue("id"), in.Task, time.Now())
+	}, fullOnly...)
+	route("GET "+fleetapi.PathThreads, func(w http.ResponseWriter, r *http.Request) (any, error) {
+		p, err := opsAs[ProjectOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		return p.Threads(fleetapi.ThreadQuery{Project: q(r, "project"), Task: q(r, "task"), Agent: q(r, "agent"),
+			Kind: q(r, "kind"), Thread: num(r, "thread"), After: num(r, "after")})
+	}, readers...)
+	route("POST "+fleetapi.PathThreads, func(w http.ResponseWriter, r *http.Request) (any, error) {
+		p, err := opsAs[ProjectOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		var m fleetapi.ThreadSend
+		if err := body(r, &m); err != nil {
+			return nil, err
+		}
+		if name, ok := verifiedAgent(r); ok {
+			m.From = name // an agent sends as itself, never as a name it gives
+		}
+		id, err := p.SendThread(r.Context(), m, time.Now())
+		return map[string]any{"ok": err == nil, "id": id}, err
+	}, agents...)
+	route("POST "+fleetapi.PathBlock, func(w http.ResponseWriter, r *http.Request) (any, error) {
+		p, err := opsAs[ProjectOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		var b fleetapi.BlockRequest
+		if err := body(r, &b); err != nil {
+			return nil, err
+		}
+		if name, ok := verifiedAgent(r); ok {
+			b.From = name
+		}
+		return p.Block(r.Context(), b, time.Now())
+	}, agents...)
+	route("POST "+fleetapi.PathPark, func(w http.ResponseWriter, r *http.Request) (any, error) {
+		p, err := opsAs[ProjectOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		var in fleetapi.ParkRequest
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		if name, ok := verifiedAgent(r); ok {
+			in.From = name
+		}
+		return map[string]bool{"ok": true}, p.Park(r.Context(), in, time.Now())
+	}, agents...)
+
+	route("GET "+fleetapi.PathJobs, func(w http.ResponseWriter, r *http.Request) (any, error) {
+		j, err := opsAs[JobOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		return j.JobBoard(fleetapi.JobQuery{Project: q(r, "project"), Task: q(r, "task"), State: q(r, "state")})
+	}, append(readers, relay)...)
+	route("POST "+fleetapi.PathJobs, func(w http.ResponseWriter, r *http.Request) (any, error) {
+		j, err := opsAs[JobOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		var in fleetapi.JobRequest
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		if name, ok := verifiedAgent(r); ok {
+			in.From = name
+		}
+		return j.SubmitJob(r.Context(), in, time.Now())
+	}, agents...)
+	route("GET "+fleetapi.PathJob+"{id}", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		j, err := opsAs[JobOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		return j.JobInfo(r.PathValue("id"))
+	}, append(readers, relay)...)
+	route("POST "+fleetapi.PathJob+"{id}/cancel", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		j, err := opsAs[JobOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		by := "operator"
+		if name, ok := verifiedAgent(r); ok {
+			by = name
+		}
+		return map[string]bool{"ok": true}, j.CancelJob(r.Context(), r.PathValue("id"), by, time.Now())
+	}, agents...)
+	route("GET "+fleetapi.PathArtifacts, func(w http.ResponseWriter, r *http.Request) (any, error) {
+		j, err := opsAs[JobOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		return j.ArtifactList(q(r, "project"), q(r, "task"))
+	}, readers...)
+
+	route("GET "+fleetapi.PathMerges, func(w http.ResponseWriter, r *http.Request) (any, error) {
+		m, err := opsAs[MergeOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		return m.MergeList(q(r, "project"), q(r, "open") == "1")
+	}, readers...)
+	route("POST "+fleetapi.PathMerges, func(w http.ResponseWriter, r *http.Request) (any, error) {
+		m, err := opsAs[MergeOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		var in fleetapi.MergeRequest
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		return m.RequestMerge(r.Context(), in, time.Now())
+	}, fullOnly...)
+
+	route("GET "+fleetapi.PathViews, func(w http.ResponseWriter, r *http.Request) (any, error) {
+		v, err := opsAs[ViewOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		return v.ViewList(q(r, "project"))
+	}, fullOnly...)
+	route("GET "+fleetapi.PathViews+"/{project}/{name}/data", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		v, err := opsAs[ViewOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		return v.ViewOutput(r.Context(), r.PathValue("project"), r.PathValue("name"), time.Now())
+	}, fullOnly...)
+}

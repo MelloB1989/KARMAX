@@ -87,7 +87,7 @@ func Open(path string) (*DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // one writer; fleetd is the only process that writes
-	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema); err != nil {
+	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ledger schema: %w", err)
 	}
@@ -110,6 +110,20 @@ func migrate(db *sql.DB) error {
 		{"relays", "alerted", "INTEGER"},
 		{"relays", "delivered_at", "INTEGER"},
 		{"tasks", "admin_work", "INTEGER"},
+		{"tasks", "project", "TEXT"},
+		{"tasks", "milestone", "TEXT"},
+		{"tasks", "item", "TEXT"},
+		{"tasks", "skills", "TEXT"},
+		{"relays", "project", "TEXT"},
+		{"relays", "to_task", "TEXT"},
+		{"relays", "reply_to", "INTEGER"},
+		{"relays", "thread", "INTEGER"},
+		{"relays", "read_at", "INTEGER"},
+		{"relays", "from_task", "TEXT"},
+		{"plan_tasks", "tries", "INTEGER"},
+		{"approvals", "kind", "TEXT"},
+		{"approvals", "project", "TEXT"},
+		{"approvals", "ref", "TEXT"},
 	}
 	for _, a := range adds {
 		var n int
@@ -751,6 +765,15 @@ type Relay struct {
 	Held bool `json:"held,omitempty"`
 	// Alerted: you were told it has been held a long time (HeldBefore).
 	Alerted bool `json:"-"`
+	// Thread metadata of a message between agents (threads.go).
+	Project  string    `json:"project,omitempty"`
+	FromTask string    `json:"from_task,omitempty"` // the sender's task; Task stays the assigner's thread
+	ToTask   string    `json:"to_task,omitempty"`   // the receiver's task when it was sent
+	ReplyTo  int64     `json:"reply_to,omitempty"`  // the message it answers
+	Thread   int64     `json:"thread,omitempty"`    // the first message of its thread
+	ReadAt   time.Time `json:"read_at,omitzero"`
+	// DeliveredAt is when a held message got through; zero for one delivered as it was sent.
+	DeliveredAt time.Time `json:"delivered_at,omitzero"`
 }
 
 // What a message filed under a task is. An agent's report is the default; a
@@ -1001,8 +1024,10 @@ func (db *DB) addRelay(r Relay) (int64, error) {
 	if r.Kind == "" {
 		r.Kind = KindReport
 	}
-	res, err := db.sql.Exec(`INSERT INTO relays(sender, recipient, at, size, delivered, text, error, task, kind) VALUES(?,?,?,?,?,?,?,?,?)`,
-		r.From, r.To, r.At.Unix(), len(r.Text), r.Delivered, r.Text, nullStr(r.Error), nullStr(r.Task), r.Kind)
+	res, err := db.sql.Exec(`INSERT INTO relays(sender, recipient, at, size, delivered, text, error, task, kind, project, from_task, to_task, reply_to, thread)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		r.From, r.To, r.At.Unix(), len(r.Text), r.Delivered, r.Text, nullStr(r.Error), nullStr(r.Task), r.Kind,
+		nullStr(r.Project), nullStr(r.FromTask), nullStr(r.ToTask), nullInt(r.ReplyTo), nullInt(r.Thread))
 	if err != nil {
 		return 0, err
 	}
@@ -1171,8 +1196,11 @@ func (db *DB) Retain(now time.Time, r Retention) error {
 		now.Add(-r.QuotaRaw).Unix(), now.Add(-r.QuotaRaw).Unix()); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM relays WHERE at < ? AND id NOT IN (SELECT r.id FROM relays r WHERE `+pendingWhere+`)`,
-		now.Add(-r.Relays).Unix(), Interrupted, Held); err != nil {
+	// A message held for a plan task waits as long as the task is open.
+	if _, err := tx.Exec(`DELETE FROM relays WHERE at < ? AND id NOT IN (SELECT r.id FROM relays r WHERE `+pendingWhere+`)
+		AND NOT (COALESCE(error,'')=? AND NOT COALESCE(delivered,0) AND EXISTS (SELECT 1 FROM plan_tasks p
+			WHERE relays.recipient='plan:'||p.project||'/'||p.id AND p.state NOT IN (?,?)))`,
+		now.Add(-r.Relays).Unix(), Interrupted, Held, HeldForTask, PlanMerged, PlanCancelled); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM host WHERE at < ?`, now.Add(-r.HostSamples).Unix()); err != nil {

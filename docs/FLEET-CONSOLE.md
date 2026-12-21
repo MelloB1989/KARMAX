@@ -283,6 +283,24 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `PUT /v1/files/untar` | full | `fleetctl tui` (Files) | a folder's tar, unpacked into `dir` |
 | `GET /v1/files/lan` | full | `fleetctl tui` (Files) | the files' local-network addresses, certificate hash and a 12-hour token |
 | `GET /v1/aws` | full | `fleetctl tui` (AWS) | the operator's AWS account (`fleetapi.AWSReport`): who fleetd reads as, the month's cost (Cost Explorer, read every `cost_every`), every resource in the regions (read every `every`; `refresh=1` at once), and the parts that could not be read. Callers at once share one read; 404 without `aws:` in fleet.yaml |
+| `GET /v1/projects` | full,console | `fleetctl project ls`, `fleetctl tui` (project view) | the projects with milestone progress (`all=1`: archived too); 501 until projects land |
+| `POST /v1/projects` | full | `fleetctl project add` | register a project: fleetd starts its lead on the desk and reads its plan |
+| `GET /v1/projects/{id}` | full,console | `fleetctl project show` | one project: milestones, plan tasks, task links |
+| `POST /v1/projects/{id}/import` | full | `fleetctl project import` | read the plan file from the base branch now |
+| `POST /v1/projects/{id}/dispatch` | full | `fleetctl project dispatch` | run a ready or parked plan task now; its tries start over |
+| `GET /v1/threads` | full,console | `fleetctl threads` | messages between agents with their metadata, by `project`, `task`, `agent`, `kind`, `thread`, `after` |
+| `POST /v1/threads` | full,relay | `fleetctl tell` | a message to another agent or plan task; an agent sends as itself |
+| `POST /v1/block` | full,relay | `fleetctl block` | the agent's task waits on another; the other agent is told |
+| `POST /v1/park` | full,relay | `fleetctl park` | the agent parks its blocked task with a handoff; its slot frees |
+| `GET /v1/jobs` | full,console,relay | `fleetctl jobs` | compute jobs and build host load (`fleetapi.JobBoard`) |
+| `POST /v1/jobs` | full,relay | `fleetctl job run` | a compute job on a build host |
+| `GET /v1/jobs/{id}` | full,console,relay | `fleetctl job` | one job |
+| `POST /v1/jobs/{id}/cancel` | full,relay | `fleetctl job cancel` | stop a job and clean up after it |
+| `GET /v1/artifacts` | full,console | `fleetctl artifacts` | artifacts by `project` and `task` |
+| `GET /v1/merges` | full,console | `fleetctl merge ls` | the merge queue and its gates (`open=1`: open only) |
+| `POST /v1/merges` | full | `fleetctl merge` | queue a task's branch, or merge it once every gate passed |
+| `GET /v1/views` | full | `fleetctl tui` (project view) | a project's custom views |
+| `GET /v1/views/{project}/{name}/data` | full | `fleetctl tui` (project view) | a view's sources as fleetd last ran or read them; commands run on fleetd's machine |
 <!-- routes:end -->
 
 `guest` is a device on the tailnet tagged guest (`fleetctl access lend`; no token: Tailscale says which device calls). A guest uses only the sandbox agents lent to its device, runs tasks as its login, at most `tailnet.guest_open` open at once, and the task routes answer it only for its own tasks (403 otherwise); `wait` needs `task`, and `done` closes by task alone. A device tagged admin has `full`; an untagged device is refused, and its request is listed in `fleetctl access` as a knock.

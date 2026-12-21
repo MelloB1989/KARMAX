@@ -44,6 +44,8 @@ type Client interface {
 	DeskTerm(ctx context.Context, name string, cols, rows int, force bool) (TermConn, error)
 	// Files is fleetd's machine's files (files.go); admins.
 	Files
+	// ProjectsClient is big projects (projects.go): the project view's data.
+	ProjectsClient
 }
 
 // TermConn is a terminal session on fleetd (GET /v1/term/{worker}).
@@ -82,6 +84,14 @@ type Message struct {
 	Task      string    `json:"task,omitempty"`
 	Kind      string    `json:"kind,omitempty"` // report | question | progress
 	Held      bool      `json:"held,omitempty"`
+	// Thread metadata of a message between agents.
+	Project     string    `json:"project,omitempty"`
+	FromTask    string    `json:"from_task,omitempty"`
+	ToTask      string    `json:"to_task,omitempty"`
+	ReplyTo     int64     `json:"reply_to,omitempty"`
+	Thread      int64     `json:"thread,omitempty"`
+	ReadAt      time.Time `json:"read_at,omitzero"`
+	DeliveredAt time.Time `json:"delivered_at,omitzero"`
 }
 
 // RunRequest is POST /v1/run's body, as the TUI's run form fills it.
@@ -90,6 +100,8 @@ type RunRequest struct {
 	Repo  string `json:"repo,omitempty"`
 	Agent string `json:"agent,omitempty"`
 	Model string `json:"model,omitempty"`
+	// Skills are installed in the agent before the brief; fleetd refuses one it does not have.
+	Skills []string `json:"skills,omitempty"`
 }
 
 // RunReply is POST /v1/run's answer.

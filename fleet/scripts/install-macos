@@ -1,0 +1,257 @@
+#!/bin/bash
+# Installs fleetd and fleetctl on macOS as a launchd user agent, with what
+# they need and without Homebrew: the static docker CLI (every engine is
+# remote), tmux built from source, and Claude Code's native install.
+# Safe to re-run: what is installed and current is left alone, and a running
+# fleetd is restarted on its new binary. Docs: docs/FLEET-MACOS.md.
+#
+#   GOOS=darwin GOARCH=amd64 go build -o dist/ ./cmd/fleetd ./cmd/fleetctl   # on any machine
+#   scripts/install-macos --fleetd dist/fleetd --fleetctl dist/fleetctl
+#
+# Written for macOS's own bash 3.2.
+set -euo pipefail
+
+label=dev.fleet.fleetd
+bin=$HOME/.local/bin
+logs=$HOME/Library/Logs/fleetd
+agents=$HOME/Library/LaunchAgents
+plist=$agents/$label.plist
+config=$HOME/.karmax/fleet/fleet.yaml
+here=$(cd "$(dirname "$0")" && pwd)
+template=$here/../packaging/macos/$label.plist
+
+# Pinned, with the SHA-256 of each download.
+docker_version=29.10.2
+docker_sha_x86_64=9c6e016313cca6e838e902a8506e3da2aed0ebcbe0f1d40ca483e65e5523a14d
+docker_sha_aarch64=d014808f55a299eb8f61c8c13c47fc673bf8092a92ff87c48b33dc975fe895f6
+tmux_version=3.8a
+tmux_sha=fabf29af2d69e2760f3d07aed912f281907290a25ec4459e31e4b8cff154d0c9
+libevent_version=2.1.13-stable
+libevent_sha=f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c
+utf8proc_version=2.12.0
+utf8proc_sha=f564011d38b2888d583d510b08e69ffa15aa117155db1b9b49ef1dfe1fa25111
+# Claude Code's native binary, as its release manifest lists it; it installs
+# itself, and updates itself from then on.
+claude_version=2.1.352
+claude_sha_x86_64=172c1ec0299008064dc4247800cdfa93099a24d820832b159ca30295f8e4bdc0
+claude_sha_aarch64=366bea1a9845844a54b928f99fb746a1c1924c3eaceac684b9f601e7a65d5148
+
+usage() {
+	cat <<EOF
+usage: $0 --fleetd <path> --fleetctl <path> [--no-docker] [--no-tmux] [--no-claude] [--rebuild-tmux]
+
+  --fleetd, --fleetctl   darwin binaries to install in $bin (built elsewhere)
+  --no-docker            leave the docker CLI as it is
+  --no-tmux              leave tmux as it is
+  --no-claude            leave Claude Code as it is
+  --rebuild-tmux         build tmux again even when $tmux_version is installed
+EOF
+	exit "${1:-2}"
+}
+
+say() { printf '==> %s\n' "$*"; }
+die() {
+	printf 'install-macos: %s\n' "$*" >&2
+	exit 1
+}
+
+fleetd_src='' fleetctl_src='' want_docker=1 want_tmux=1 want_claude=1 rebuild_tmux=0
+while [ $# -gt 0 ]; do
+	case $1 in
+	--fleetd) fleetd_src=${2:-}; shift ;;
+	--fleetctl) fleetctl_src=${2:-}; shift ;;
+	--no-docker) want_docker=0 ;;
+	--no-tmux) want_tmux=0 ;;
+	--no-claude) want_claude=0 ;;
+	--rebuild-tmux) rebuild_tmux=1 ;;
+	-h | --help) usage 0 ;;
+	*) usage ;;
+	esac
+	shift
+done
+if [ -z "$fleetd_src" ] || [ -z "$fleetctl_src" ]; then
+	usage
+fi
+
+[ "$(uname -s)" = Darwin ] || die "this is for macOS; on Linux use packaging/fleet/fleetd.service"
+case $(uname -m) in
+x86_64) arch=x86_64 goarch=x86_64 docker_sha=$docker_sha_x86_64 claude_platform=darwin-x64 claude_sha=$claude_sha_x86_64 ;;
+arm64) arch=aarch64 goarch=arm64 docker_sha=$docker_sha_aarch64 claude_platform=darwin-arm64 claude_sha=$claude_sha_aarch64 ;;
+*) die "unknown architecture $(uname -m)" ;;
+esac
+[ -f "$template" ] || die "no $template: run this from a checkout of the repo"
+
+for f in "$fleetd_src" "$fleetctl_src"; do
+	[ -f "$f" ] || die "$f: no such file"
+	file -b "$f" | grep -q "Mach-O.*$goarch" || die "$f is not a macOS $goarch binary: build it with GOOS=darwin GOARCH=${goarch/x86_64/amd64}"
+done
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/install-macos.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+# fetch downloads url to file and checks its SHA-256.
+fetch() {
+	local url=$1 file=$2 sha=$3 got
+	curl -fsSL --retry 3 -o "$file" "$url" || die "download failed: $url"
+	got=$(shasum -a 256 "$file" | cut -d' ' -f1)
+	[ "$got" = "$sha" ] || die "$url: SHA-256 $got, want $sha"
+}
+
+# docker_have is the installed docker CLI's version, or nothing: --version
+# alone: docker version asks the engine too, and waits for it.
+docker_have() {
+	"$bin/docker" --version 2>/dev/null | sed -n 's/^Docker version \([^,]*\),.*/\1/p'
+}
+
+# put installs src as dst, replacing it whole: a running copy keeps its file.
+put() {
+	install -m 755 "$1" "$2.new"
+	mv -f "$2.new" "$2"
+}
+
+mkdir -p "$bin" "$logs" "$agents"
+mkdir -p "$HOME/.karmax/fleet" && chmod 700 "$HOME/.karmax/fleet"
+
+say "fleetd, fleetctl → $bin"
+put "$fleetd_src" "$bin/fleetd"
+put "$fleetctl_src" "$bin/fleetctl"
+export PATH="$bin:$PATH"
+
+# --- docker: the static client alone; the engines are remote. ---
+if [ $want_docker = 1 ]; then
+	have=$(docker_have)
+	if [ "$have" = "$docker_version" ]; then
+		say "docker $have: current"
+	else
+		say "docker $docker_version (was ${have:-none})"
+		fetch "https://download.docker.com/mac/static/stable/$arch/docker-$docker_version.tgz" "$work/docker.tgz" "$docker_sha"
+		tar -xzf "$work/docker.tgz" -C "$work" docker/docker
+		put "$work/docker/docker" "$bin/docker"
+	fi
+fi
+
+# --- tmux: built from source against the Xcode command line tools, with
+# libevent and utf8proc linked in statically, so nothing but the system's
+# libraries is needed at run time. ---
+build_tmux() {
+	local src=$work/src prefix=$work/deps jobs
+	jobs=$(sysctl -n hw.ncpu 2>/dev/null || echo 2)
+	mkdir -p "$src" "$prefix/lib" "$prefix/include"
+	fetch "https://github.com/libevent/libevent/releases/download/release-$libevent_version/libevent-$libevent_version.tar.gz" "$src/libevent.tgz" "$libevent_sha"
+	fetch "https://github.com/JuliaStrings/utf8proc/archive/refs/tags/v$utf8proc_version.tar.gz" "$src/utf8proc.tgz" "$utf8proc_sha"
+	fetch "https://github.com/tmux/tmux/releases/download/$tmux_version/tmux-$tmux_version.tar.gz" "$src/tmux.tgz" "$tmux_sha"
+	for t in libevent utf8proc tmux; do tar -xzf "$src/$t.tgz" -C "$src"; done
+
+	say "  libevent $libevent_version"
+	(cd "$src/libevent-$libevent_version" &&
+		./configure --prefix="$prefix" --disable-shared --enable-static --with-pic --disable-openssl \
+			--disable-samples --disable-libevent-regress --disable-debug-mode >"$work/libevent.log" 2>&1 &&
+		make -j"$jobs" >>"$work/libevent.log" 2>&1 && make install >>"$work/libevent.log" 2>&1) ||
+		die "libevent did not build: $(tail -n 20 "$work/libevent.log")"
+
+	say "  utf8proc $utf8proc_version"
+	(cd "$src/utf8proc-$utf8proc_version" && make -j"$jobs" libutf8proc.a >"$work/utf8proc.log" 2>&1 &&
+		cp libutf8proc.a "$prefix/lib/" && cp utf8proc.h "$prefix/include/") ||
+		die "utf8proc did not build: $(tail -n 20 "$work/utf8proc.log")"
+
+	say "  tmux $tmux_version"
+	# No pkg-config here: what it would say is given.
+	(cd "$src/tmux-$tmux_version" &&
+		LIBEVENT_CORE_CFLAGS="-I$prefix/include" LIBEVENT_CORE_LIBS="$prefix/lib/libevent_core.a" \
+			LIBUTF8PROC_CFLAGS="-I$prefix/include" LIBUTF8PROC_LIBS="$prefix/lib/libutf8proc.a" \
+			CPPFLAGS="-I$prefix/include" ./configure --prefix="$HOME/.local" --enable-utf8proc >"$work/tmux.log" 2>&1 &&
+		make -j"$jobs" >>"$work/tmux.log" 2>&1) ||
+		die "tmux did not build: $(tail -n 20 "$work/tmux.log")"
+	put "$src/tmux-$tmux_version/tmux" "$bin/tmux"
+	mkdir -p "$HOME/.local/share/man/man1"
+	install -m 644 "$src/tmux-$tmux_version/tmux.1" "$HOME/.local/share/man/man1/tmux.1"
+}
+
+if [ $want_tmux = 1 ]; then
+	have=$("$bin/tmux" -V 2>/dev/null || true)
+	if [ "$have" = "tmux $tmux_version" ] && [ $rebuild_tmux = 0 ]; then
+		say "$have: current"
+	else
+		if ! xcode-select -p >/dev/null 2>&1 || ! xcrun --find cc >/dev/null 2>&1; then
+			die "tmux is built from source and needs the Xcode command line tools: run xcode-select --install, then this again"
+		fi
+		say "tmux $tmux_version (was ${have:-none}), from source"
+		build_tmux
+	fi
+fi
+
+# --- Claude Code, for the lead sessions: its pinned native binary, checked,
+# installs itself in ~/.local/bin and updates itself from then on. ---
+if [ $want_claude = 1 ]; then
+	if [ -x "$bin/claude" ]; then
+		say "claude $("$bin/claude" --version 2>/dev/null | head -n 1): present (it updates itself)"
+	else
+		say "Claude Code $claude_version, native install"
+		fetch "https://downloads.claude.ai/claude-code-releases/$claude_version/$claude_platform/claude" "$work/claude" "$claude_sha"
+		chmod 755 "$work/claude"
+		(cd "$work" && ./claude install) || die "Claude Code's install did not finish"
+		[ -x "$bin/claude" ] || die "Claude Code's install did not leave $bin/claude"
+	fi
+fi
+
+# --- the launchd agent ---
+user_shell=$(dscl . -read "/Users/$(id -un)" UserShell 2>/dev/null | awk '{print $2}')
+[ -n "$user_shell" ] || user_shell=${SHELL:-/bin/zsh}
+sed -e "s|@HOME@|$HOME|g" -e "s|@SHELL@|$user_shell|g" "$template" >"$work/$label.plist"
+plutil -lint -s "$work/$label.plist" || die "the plist does not parse"
+
+# The agent is installed only for a config fleetd takes, checked as launchd
+# will start it: with no environment but the plist's.
+if [ ! -f "$config" ]; then
+	say "no $config yet: fleetd is installed, its launchd agent is not"
+	say "next: cp packaging/fleet/fleet.yaml.example $config, edit it, then run this again"
+	exit 0
+fi
+if ! out=$(env -i HOME="$HOME" PATH="$bin:/usr/bin:/bin:/usr/sbin:/sbin" FLEET_CONFIG="$config" "$bin/fleetd" -check 2>&1); then
+	printf '%s\n' "$out" >&2
+	say "fleetd does not take $config: its launchd agent is not installed"
+	say "next: fix it (fleetd -check -config $config says why), then run this again"
+	exit 1
+fi
+
+changed=1
+if [ -f "$plist" ] && cmp -s "$work/$label.plist" "$plist"; then
+	changed=0
+fi
+if [ $changed = 1 ]; then
+	install -m 644 "$work/$label.plist" "$plist"
+fi
+
+domain=gui/$(id -u)
+loaded() { launchctl print "$domain/$label" >/dev/null 2>&1; }
+if loaded && [ $changed = 1 ]; then
+	say "the agent changed: unloading the old one"
+	launchctl bootout "$domain/$label" 2>/dev/null || true
+	for _ in 1 2 3 4 5 6 7 8 9 10; do loaded || break; sleep 1; done
+fi
+if loaded; then
+	say "restarting fleetd"
+	launchctl kickstart -k "$domain/$label"
+else
+	say "loading $plist"
+	launchctl enable "$domain/$label"
+	launchctl bootstrap "$domain" "$plist"
+fi
+
+# --- versions and health ---
+printf '\n'
+printf '  %-9s %s\n' fleetd "$bin/fleetd"
+[ ! -x "$bin/docker" ] || printf '  %-9s %s\n' docker "$(docker_have)"
+[ ! -x "$bin/tmux" ] || printf '  %-9s %s\n' tmux "$("$bin/tmux" -V 2>/dev/null)"
+[ ! -x "$bin/claude" ] || printf '  %-9s %s\n' claude "$("$bin/claude" --version 2>/dev/null | head -n 1)"
+printf '\n'
+for i in $(seq 1 30); do
+	if out=$(env -u FLEETD_URL -u FLEET_TOKEN FLEET_CONFIG="$config" "$bin/fleetctl" whoami 2>&1); then
+		say "fleetd is up: fleetctl whoami → $out"
+		exit 0
+	fi
+	[ "$i" = 30 ] || sleep 1
+done
+say "fleetd did not answer in 30s: fleetctl whoami → $out"
+say "its log: tail -n 50 $logs/fleetd.log"
+exit 1
