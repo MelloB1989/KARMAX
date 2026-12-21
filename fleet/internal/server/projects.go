@@ -15,6 +15,7 @@ var errNotBuilt = errors.New("not built yet in this fleetd")
 
 // ProjectOps is projects, plans, links and threads (projects core).
 type ProjectOps interface {
+	AddProject(ctx context.Context, in fleetapi.ProjectAdd, now time.Time) (*fleetapi.ProjectSummary, error)
 	ProjectList(all bool) ([]fleetapi.ProjectSummary, error)
 	ProjectDetail(id string) (*fleetapi.ProjectDetail, error)
 	ImportPlan(ctx context.Context, id string, now time.Time) error
@@ -85,6 +86,17 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		}
 		return p.ProjectList(q(r, "all") == "1")
 	}, readers...)
+	route("POST "+fleetapi.PathProjects, func(w http.ResponseWriter, r *http.Request) (any, error) {
+		p, err := opsAs[ProjectOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		var in fleetapi.ProjectAdd
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		return p.AddProject(r.Context(), in, time.Now())
+	}, fullOnly...)
 	route("GET "+fleetapi.PathProject+"{id}", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		p, err := opsAs[ProjectOps](ops)
 		if err != nil {
