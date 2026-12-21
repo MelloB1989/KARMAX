@@ -197,7 +197,7 @@ func TestTheCustomViewsComeAfterTheBuiltInTabs(t *testing.T) {
 		t.Errorf("tabs %v, want %v", titles, want)
 	}
 	goProjTab(t, a, "Burndown")
-	shows(t, a, "Cart and checkout", "Back office")
+	shows(t, a, "12-21", "merged")
 	goProjTab(t, a, "Builds")
 	shows(t, a, "j-0192", "j-0194")
 	goProjTab(t, a, "Status")

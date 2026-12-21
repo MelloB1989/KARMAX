@@ -252,7 +252,7 @@ func (f *Fake) Merge(ctx context.Context, r MergeRequest) (*Merge, error) {
 }
 
 func (f *Fake) Views(ctx context.Context, project string) ([]ViewSpec, error) {
-	burndown := json.RawMessage(`{"title":"Burndown","order":1,"refresh":"1m","source":{"fleet":"milestones"},"layout":"table","columns":[{"field":"title"},{"field":"done","format":"count","align":"right"},{"field":"total","format":"count","align":"right"},{"field":"state","format":"badge"}]}`)
+	burndown := json.RawMessage(`{"title":"Burndown","order":1,"refresh":"1m","source":{"command":["./scripts/burndown","--json"],"format":"json"},"layout":"table","columns":[{"field":"day"},{"field":"open","format":"count","align":"right"},{"field":"merged","format":"count","align":"right"}]}`)
 	builds := json.RawMessage(`{"title":"Builds","order":2,"refresh":"10s","source":{"fleet":"jobs"},"where":"state == \"queued\" || state == \"running\"","layout":"table","columns":[{"field":"id"},{"field":"agent"},{"field":"kind"},{"field":"host"},{"field":"state","format":"badge"}]}`)
 	status := json.RawMessage(`{"title":"Status","order":3,"refresh":"1m","source":{"file":"docs/status.md"},"layout":"markdown"}`)
 	checks := json.RawMessage(`{"title":"Checks","order":4,"refresh":"1m","source":{"command":["./scripts/checks","--short"],"format":"text"},"layout":"log"}`)
@@ -268,7 +268,8 @@ func (f *Fake) ViewData(ctx context.Context, project, name string) ([]ViewData, 
 	now := f.Now()
 	switch name {
 	case "burndown":
-		return []ViewData{{Source: "milestones", Format: "json", At: now}}, nil
+		return []ViewData{{Source: "command:./scripts/burndown --json", Format: "json", At: now.Add(-30 * time.Second),
+			Data: json.RawMessage(`[{"day":"12-17","open":10,"merged":0},{"day":"12-18","open":9,"merged":1},{"day":"12-19","open":8,"merged":2},{"day":"12-20","open":7,"merged":2},{"day":"12-21","open":8,"merged":2}]`)}}, nil
 	case "builds":
 		return []ViewData{{Source: "jobs", Format: "json", At: now}}, nil
 	case "status":

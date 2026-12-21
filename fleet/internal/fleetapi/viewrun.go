@@ -79,8 +79,21 @@ func CommandLine(argv []string) string {
 
 var _ ViewRunClient = (*Fake)(nil)
 
-// ViewRun is a made-up run for the demo: the command's text as its output.
+// ViewRun is a made-up run for the demo: the view's data when the Fake has
+// it for this command, else the command's text.
 func (f *Fake) ViewRun(ctx context.Context, r ViewRun) (*ViewRunResult, error) {
-	return &ViewRunResult{State: ViewRunOK, Hash: ViewCommandHash(r.Project, r.View, r.Argv), Command: CommandLine(r.Argv),
-		Output: []byte("ran on fleetd: " + CommandLine(r.Argv) + "\n"), At: time.Now()}, nil
+	res := &ViewRunResult{State: ViewRunOK, Hash: ViewCommandHash(r.Project, r.View, r.Argv), Command: CommandLine(r.Argv),
+		Output: []byte("ran on fleetd: " + CommandLine(r.Argv) + "\n"), At: time.Now()}
+	data, _ := f.ViewData(ctx, r.Project, r.View)
+	for _, d := range data {
+		if d.Source != "command:"+strings.Join(r.Argv, " ") {
+			continue
+		}
+		if len(d.Data) > 0 {
+			res.Output = d.Data
+		} else if d.Text != "" {
+			res.Output = []byte(d.Text)
+		}
+	}
+	return res, nil
 }
