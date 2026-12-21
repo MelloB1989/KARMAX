@@ -3,8 +3,11 @@ package hostlink
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -18,19 +21,20 @@ var spec = Spec{Host: "runner-1", Target: "fleet@runner-1.example.com", Port: 22
 	Forwards: []config.Forward{{Bind: "172.17.0.1:7879", To: "127.0.0.1:7879"}, {Bind: "172.17.0.1:4318", To: "127.0.0.1:4318"}}}
 
 func TestArgv(t *testing.T) {
-	common := "-o BatchMode=yes -o ControlPath=/state/links/runner-1/ctl -p 2222 -i /home/op/.ssh/fleet_runner -o IdentitiesOnly=yes"
+	opts := "-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ControlPath="
+	common := opts + "/state/links/runner-1/ctl -p 2222 -i /home/op/.ssh/fleet_runner -o IdentitiesOnly=yes"
 	for _, tc := range []struct {
 		name string
 		got  []string
 		want string
 	}{
-		{"master", spec.MasterArgv(), "ssh -N -o ControlMaster=yes -o ControlPersist=no -o ServerAliveInterval=15 -o ServerAliveCountMax=3 " +
-			"-o ExitOnForwardFailure=yes -o StreamLocalBindUnlink=yes -o StrictHostKeyChecking=accept-new " + common +
+		{"master", spec.MasterArgv(), "ssh -N -o ControlMaster=yes -o ControlPersist=no " +
+			"-o ExitOnForwardFailure=yes -o StreamLocalBindUnlink=yes -o StrictHostKeyChecking=accept-new -o LogLevel=DEBUG1 " + common +
 			" -L /state/links/runner-1/docker.sock:/var/run/docker.sock -R 172.17.0.1:7879:127.0.0.1:7879 -R 172.17.0.1:4318:127.0.0.1:4318 fleet@runner-1.example.com"},
 		{"check", spec.CheckArgv(), "ssh -O check " + common + " fleet@runner-1.example.com"},
 		{"exit", spec.ExitArgv(), "ssh -O exit " + common + " fleet@runner-1.example.com"},
 		{"run", spec.RunArgv("git init --bare /c/.mirror/r.git"), "ssh -o ControlMaster=no " + common + " -T fleet@runner-1.example.com -- git init --bare /c/.mirror/r.git"},
-		{"plain", Spec{Target: "runner-1", Dir: "/d"}.CheckArgv(), "ssh -O check -o BatchMode=yes -o ControlPath=/d/ctl runner-1"},
+		{"plain", Spec{Target: "runner-1", Dir: "/d"}.CheckArgv(), "ssh -O check " + opts + "/d/ctl runner-1"},
 	} {
 		if g := strings.Join(tc.got, " "); g != tc.want {
 			t.Errorf("%s:\n got %s\nwant %s", tc.name, g, tc.want)
@@ -52,7 +56,8 @@ func TestQuote(t *testing.T) {
 			t.Errorf("Quote(%q) = %s, want %s", in, g, want)
 		}
 	}
-	if g := (Spec{Target: "h", Dir: "/my dir"}).GitSSH(); g != "ssh -o ControlMaster=no -o BatchMode=yes -o 'ControlPath=/my dir/ctl'" {
+	if g := (Spec{Target: "h", Dir: "/my dir"}).GitSSH(); g != "ssh -o ControlMaster=no -o BatchMode=yes -o ConnectTimeout=10 "+
+		"-o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o 'ControlPath=/my dir/ctl'" {
 		t.Errorf("GitSSH = %s", g)
 	}
 }
@@ -149,5 +154,152 @@ func TestLinkNoAnswer(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("not reported down")
+	}
+}
+
+// fakeSSH is an ssh for the link: -O exit and -O check answer from the
+// control socket (a plain file), and a master makes it, confirms the
+// forwards named in $FWD and runs until killed.
+const fakeSSH = `#!/bin/sh
+echo "$*" >> "$SSHLOG"
+case " $* " in
+  *" -O exit "*) echo exit >> "$SSHLOG"; rm -f "$CTL"; exit 0 ;;
+  *" -O check "*) [ -e "$CTL" ]; exit $? ;;
+esac
+: > "$CTL"
+for b in $FWD; do echo "debug1: remote forward success for: listen $b, connect 127.0.0.1:1" >&2; done
+echo "debug1: some chatter" >&2
+while :; do sleep 0.05; done
+`
+
+func withFakeSSH(t *testing.T, sp Spec, fwd string) (log string) {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(fakeSSH), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	log = filepath.Join(bin, "log")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("SSHLOG", log)
+	t.Setenv("CTL", sp.ControlPath())
+	t.Setenv("FWD", fwd)
+	return log
+}
+
+var fwds = []config.Forward{{Bind: "172.17.0.1:7879", To: "127.0.0.1:7879"}, {Bind: "172.17.0.1:4318", To: "127.0.0.1:4318"}}
+
+// A master left by a fleetd that died is asked to exit and its process
+// stopped before a new one starts; the link is up only once ssh confirmed
+// every forward.
+func TestLeftoverMaster(t *testing.T) {
+	sp := Spec{Host: "runner-1", Target: "fleet@runner-1.example.com", Dir: t.TempDir(), Forwards: fwds}
+	log := withFakeSSH(t, sp, "172.17.0.1:7879 172.17.0.1:4318")
+	old := exec.Command("ssh", "-N", "leftover")
+	if err := old.Start(); err != nil {
+		t.Fatal(err)
+	}
+	oldDone := make(chan error, 1)
+	go func() { oldDone <- old.Wait() }()
+	if err := os.WriteFile(sp.PidFile(), []byte(strconv.Itoa(old.Process.Pid)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, err := os.Stat(sp.ControlPath()); err != nil; _, err = os.Stat(sp.ControlPath()) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := os.Chmod(sp.Dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ups := make(chan Status, 4)
+	l := New(sp, func(s Status) { ups <- s })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go l.Run(ctx)
+	select {
+	case s := <-ups:
+		if !s.Up {
+			t.Fatalf("down: %s", s.Err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("never up")
+	}
+	select {
+	case <-oldDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the leftover master still runs")
+	}
+	b, _ := os.ReadFile(log)
+	if !strings.Contains(string(b), "-O exit") {
+		t.Errorf("no -O exit before the new master: %s", b)
+	}
+	if fi, err := os.Stat(sp.Dir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("link dir mode = %v, %v; want 0700", fi.Mode().Perm(), err)
+	}
+	if b, err := os.ReadFile(sp.PidFile()); err != nil || strings.TrimSpace(string(b)) == strconv.Itoa(old.Process.Pid) {
+		t.Errorf("pid file = %q, %v", b, err)
+	}
+}
+
+// A master that answers but never confirms a forward is not up.
+func TestForwardsUnconfirmed(t *testing.T) {
+	sp := Spec{Host: "runner-1", Target: "fleet@runner-1.example.com", Dir: t.TempDir(), Forwards: fwds}
+	withFakeSSH(t, sp, "172.17.0.1:7879")
+	got := make(chan Status, 4)
+	l := New(sp, func(s Status) { got <- s })
+	l.UpTimeout, l.MinBackoff = 500*time.Millisecond, time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go l.Run(ctx)
+	select {
+	case s := <-got:
+		if s.Up || !strings.Contains(s.Err, "forwards not confirmed") || !strings.Contains(s.Err, "172.17.0.1:4318") {
+			t.Fatalf("status = %+v", s)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no status")
+	}
+}
+
+// Restarts wait twice as long each time, up to MaxBackoff.
+func TestBackoff(t *testing.T) {
+	var mu sync.Mutex
+	var starts []time.Time
+	l := New(Spec{Host: "runner-1", Target: "x", Dir: t.TempDir()}, nil)
+	l.Command = func(ctx context.Context, argv []string) *exec.Cmd {
+		mu.Lock()
+		starts = append(starts, time.Now())
+		mu.Unlock()
+		return exec.CommandContext(ctx, "false")
+	}
+	l.Check = func(context.Context) error { return errors.New("no") }
+	l.MinBackoff, l.MaxBackoff, l.StableAfter = 40*time.Millisecond, 160*time.Millisecond, time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { l.Run(ctx); close(done) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		mu.Lock()
+		n := len(starts)
+		mu.Unlock()
+		if n >= 6 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	if len(starts) < 6 {
+		t.Fatalf("%d starts", len(starts))
+	}
+	want := []time.Duration{40, 80, 160, 160, 160}
+	for i, w := range want {
+		gap := starts[i+1].Sub(starts[i])
+		if w *= time.Millisecond; gap < w || gap > w+150*time.Millisecond {
+			t.Errorf("wait %d = %s, want about %s", i+1, gap, w)
+		}
+	}
+	if st := l.Status(); st.Up || st.Err == "" {
+		t.Errorf("status = %+v", st)
 	}
 }
