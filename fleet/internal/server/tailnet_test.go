@@ -364,7 +364,7 @@ func TestTheInstallScriptRegistersTheMCPServerOnceAndReplacesAStalePath(t *testi
 		t.Helper()
 		_ = os.Remove(logf)
 		sh := exec.Command("sh", script)
-		sh.Env = []string{"PATH=" + path + ":/usr/bin:/bin", "HOME=" + tmp, "FLEETCTL_DIR=" + dir, "LOG=" + logf, "STATE=" + state}
+		sh.Env = []string{"PATH=" + path + ":/usr/bin:/bin", "HOME=" + tmp, "FLEETCTL_DIR=" + dir, "FLEETCTL_SYSTEM_DIR=" + filepath.Join(tmp, "sys"), "LOG=" + logf, "STATE=" + state}
 		b, err := sh.CombinedOutput()
 		if err != nil {
 			t.Fatalf("install.sh: %v\n%s", err, b)

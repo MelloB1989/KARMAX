@@ -41,6 +41,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/mcp"
 	"github.com/MelloB1989/karmax/internal/memmerge"
 	"github.com/MelloB1989/karmax/internal/memory"
+	"github.com/MelloB1989/karmax/internal/opsask"
 	"github.com/MelloB1989/karmax/internal/policy"
 	"github.com/MelloB1989/karmax/internal/policy/attention"
 	"github.com/MelloB1989/karmax/internal/recipes"
@@ -1294,6 +1295,20 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	if err := rt.mcpBridge.StartAll(ctx); err != nil {
 		rt.log.Error("MCP bridge start error", zap.Error(err))
 		rt.publishCritical("", "MCP bridge start error", map[string]any{"error": err.Error()})
+	}
+
+	// Operator asks: off until opsask.enabled; set before comms and the API start.
+	if oc := rt.cfg.OpsAsk; oc.Enabled {
+		if targets, err := opsask.TargetsFromChannels(rt.cfg.Comms.Channels); err != nil {
+			rt.publishCritical("", "operator asks are off: "+err.Error(), nil)
+		} else {
+			asks := opsask.New(rt.store, rt.comms, opsask.Config{Targets: targets, CallbackHosts: oc.AllowedCallbackHosts()}, rt.log.Named("opsask"))
+			rt.comms.SetInterceptor(asks.HandleInbound)
+			go asks.Run(ctx)
+			if rt.api != nil {
+				rt.api.SetAsks(asks)
+			}
+		}
 	}
 
 	if err := rt.comms.StartAll(ctx); err != nil {
