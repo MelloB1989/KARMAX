@@ -377,7 +377,7 @@ The repo states no prices; check the GCP pricing calculator for your region. Wha
     fleet/scripts/fleet-gcp stop build-1      # by hand: jobs on it fail; new ones queue
     fleet/scripts/fleet-gcp start build-1     # same IP and host key; docker --context build-1 ps
 
-- **fleetd never starts the builder itself.** When it is stopped (idle-stop, spot preemption or by hand), jobs wait in the queue, the operator is alerted after `compute.alert_after`, and a job fails after `compute.queue_timeout` (2h). Start it with `fleet-gcp start build-1`.
+- **fleetd never starts the builder itself.** When it is stopped (idle-stop, spot preemption or by hand), jobs wait in the queue, the operator is alerted after `compute.alert_after`, and a job fails after `compute.queue_timeout` (2h). Start it with `fleet-gcp start build-1`. Coming on `fleet/agent-01/builder-wake`: a `build_hosts.<name>.wake` command fleetd runs to start it when a job needs it.
 - **Keep it out of placement:** set `build_hosts.build-1.disabled: true` and restart fleetd to keep jobs off it while it is down for long.
 - **Re-provision:** `fleet-gcp up build build-1 …` again on an existing VM refreshes its metadata and reruns the startup script. A stopped VM is started; a running one needs `--identity ~/.ssh/fleetd_ed25519` or `--restart`. `fleet-gcp reconfigure build-1 --identity ~/.ssh/fleetd_ed25519` does the same.
 - **Host key:** it survives stop/start. After a `down` and `up` it is new: paste it again (step 3).
