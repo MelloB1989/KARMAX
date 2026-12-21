@@ -30,10 +30,11 @@ type jobHosts interface {
 	// Start writes the job's env file (when env is not empty) and starts its container.
 	Start(ctx context.Context, h sched.Host, sc sched.Config, j sched.Job, image string, mounts []sched.CacheMount, env []byte) error
 	// Follow streams the container's log into w until it exits, and returns its exit code.
-	Follow(ctx context.Context, h sched.Host, jobID string, w io.Writer) (int, error)
+	Follow(ctx context.Context, h sched.Host, sc sched.Config, jobID string, w io.Writer) (int, error)
 	// Fetch brings the job's artifacts dir back into dest.
 	Fetch(ctx context.Context, h sched.Host, sc sched.Config, jobID, dest string) error
-	// SaveCache keeps the job's copy of a cache as the host's entry and returns its size in MB.
+	// SaveCache keeps the job's copy of a cache as the host's entry and returns its size in MB;
+	// errCacheNotSaved when the job's install did not succeed.
 	SaveCache(ctx context.Context, h sched.Host, sc sched.Config, jobID string, m sched.CacheMount) (int64, error)
 	// Evict removes cache entries from the host.
 	Evict(ctx context.Context, h sched.Host, sc sched.Config, es []sched.CacheEntry) error
@@ -55,13 +56,15 @@ type schedState struct {
 	seen   map[string]time.Time // when each build host last answered
 	live   map[string]context.CancelCauseFunc
 	prev   sched.Episodes
+	misses sched.Misses
 	sent   map[string]bool // alert keys already sent
 	wg     sync.WaitGroup
 }
 
 var (
-	errJobCancelled = errors.New("cancelled")
-	errJobTimedOut  = errors.New("timed out")
+	errJobCancelled  = errors.New("cancelled")
+	errJobTimedOut   = errors.New("timed out")
+	errCacheNotSaved = errors.New("install did not succeed: cache not saved")
 )
 
 // openJobStates are jobs not yet ended.
@@ -261,19 +264,19 @@ func envName(s string) bool {
 
 // jobEnv is the env file of a job's secrets, read through the grants now.
 func (f *Fleet) jobEnv(j ledger.Job, now time.Time) ([]byte, error) {
-	var b strings.Builder
+	if len(j.Secrets) == 0 {
+		return nil, nil
+	}
+	vars := map[string]string{}
 	for _, p := range j.Secrets {
 		name, secret, _ := strings.Cut(p, "=")
 		v, err := f.SecretRead(j.Agent, secret, now)
 		if err != nil {
 			return nil, err
 		}
-		if strings.ContainsAny(string(v), "\r\n") {
-			return nil, fmt.Errorf("secret %s has more than one line: a job's env cannot carry it", secret)
-		}
-		b.WriteString(name + "=" + string(v) + "\n")
+		vars[name] = string(v)
 	}
-	return []byte(b.String()), nil
+	return sched.EnvFileBody(vars)
 }
 
 // JobInfo is one job, with what it brought back; a failed job's error ends
@@ -505,7 +508,12 @@ func (f *Fleet) reapJobs(ctx context.Context, jobs []ledger.Job, observed map[st
 		byID[j.ID] = j
 	}
 	ended := map[string]bool{}
-	for _, a := range sched.Reconcile(sched.Config{PlaceGrace: 10 * time.Minute}, sj, observed, now) {
+	_, sc0, _ := f.buildHost(f.cfg.BuildHostNames()[0])
+	s.mu.Lock()
+	acts, misses := sched.Reconcile(sc0, sj, observed, now, s.misses)
+	s.misses = misses
+	s.mu.Unlock()
+	for _, a := range acts {
 		h, sc, ok := f.buildHost(a.Host)
 		if !ok {
 			continue
@@ -590,7 +598,6 @@ func (f *Fleet) jobOpen(id string) bool {
 
 // placeJobs puts each queued job that fits on a host and starts its runner.
 func (f *Fleet) placeJobs(jobs []ledger.Job, now time.Time) {
-	s := &f.sched
 	var active, queue []sched.Job
 	byID := map[string]ledger.Job{}
 	perHost := map[string]int{}
@@ -606,19 +613,8 @@ func (f *Fleet) placeJobs(jobs []ledger.Job, now time.Time) {
 	if len(queue) == 0 {
 		return
 	}
-	s.mu.Lock()
-	seen := copyMap(s.seen)
-	s.mu.Unlock()
-	var hosts []sched.Host
-	for _, name := range f.cfg.BuildHostNames() {
-		h, _, _ := f.buildHost(name)
-		if _, ok := seen[name]; !ok || now.Sub(seen[name]) > f.cfg.Compute.Every*3+time.Minute {
-			h.Disabled = true // not reached: no new jobs
-		}
-		hosts = append(hosts, h)
-	}
 	_, sc, _ := f.buildHost(f.cfg.BuildHostNames()[0])
-	plan := sched.Place(sc, hosts, active, queue, now)
+	plan := sched.Place(sc, f.placeHosts(now), active, queue, now)
 	for _, p := range plan.Placed {
 		// sched has no per-host job cap; a placement past capacity.max_jobs waits.
 		if mj := f.cfg.BuildHosts[p.Host].Capacity.MaxJobs; mj > 0 && perHost[p.Host] >= mj {
@@ -635,6 +631,23 @@ func (f *Fleet) placeJobs(jobs []ledger.Job, now time.Time) {
 		f.event(j.Agent, "fleet.job.placed", "", map[string]string{"job": j.ID, "host": host})
 		f.runJob(j, false)
 	}
+}
+
+// placeHosts is the build hosts as placement sees them: one not reached lately takes no new jobs.
+func (f *Fleet) placeHosts(now time.Time) []sched.Host {
+	s := &f.sched
+	s.mu.Lock()
+	seen := copyMap(s.seen)
+	s.mu.Unlock()
+	var hosts []sched.Host
+	for _, name := range f.cfg.BuildHostNames() {
+		h, _, _ := f.buildHost(name)
+		if at, ok := seen[name]; !ok || now.Sub(at) > f.cfg.Compute.Every*3+time.Minute {
+			h.Disabled = true
+		}
+		hosts = append(hosts, h)
+	}
+	return hosts
 }
 
 // capacityAlerts tells the operator, once per episode, when a job has waited
@@ -656,12 +669,8 @@ func (f *Fleet) capacityAlerts(ctx context.Context, jobs []ledger.Job, now time.
 			active = append(active, toSched(j))
 		}
 	}
-	var hosts []sched.Host
-	for _, name := range f.cfg.BuildHostNames() {
-		h, _, _ := f.buildHost(name)
-		hosts = append(hosts, h)
-	}
 	_, sc, _ := f.buildHost(f.cfg.BuildHostNames()[0])
+	hosts := f.placeHosts(now)
 	s.mu.Lock()
 	alerts, next := sched.Pressure(sc, hosts, active, queue, now, s.prev)
 	s.prev = next
@@ -809,7 +818,7 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 		}
 		runCtx, stop = context.WithTimeoutCause(ctx, max(left, 0), errJobTimedOut)
 	}
-	exit, ferr := s.hosts.Follow(runCtx, h, j.ID, lf)
+	exit, ferr := s.hosts.Follow(runCtx, h, sc, j.ID, lf)
 	timedOut := errors.Is(context.Cause(runCtx), errJobTimedOut)
 	stop()
 	lf.Close()
@@ -831,9 +840,8 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 		code = &exit
 		if exit != 0 {
 			state, msg = ledger.JobFailed, fmt.Sprintf("exit %d", exit)
-		} else {
-			f.saveCaches(bg, j, h, sc, mounts)
 		}
+		f.saveCaches(bg, j, h, sc, mounts) // sched saves only after a good install
 	}
 	if err := s.hosts.Cleanup(bg, h, sc, j.ID); err != nil {
 		f.Log("job %s: cleanup on %s: %v", j.ID, j.Host, err)
@@ -855,7 +863,7 @@ func (f *Fleet) cacheHas(host string, m sched.CacheMount) bool {
 
 func cacheKey(m sched.CacheMount) string { return m.Tool + ":" + m.Key }
 
-// saveCaches keeps the caches a successful job filled, records them, and
+// saveCaches keeps the caches a job's good install filled, records them, and
 // evicts the least recently used past cache.max_gb.
 func (f *Fleet) saveCaches(ctx context.Context, j ledger.Job, h sched.Host, sc sched.Config, mounts []sched.CacheMount) {
 	if !f.cfg.Cache.On() || len(mounts) == 0 {
@@ -871,6 +879,9 @@ func (f *Fleet) saveCaches(ctx context.Context, j ledger.Job, h sched.Host, sc s
 			Made: now, Used: now}
 		if !hit {
 			mb, err := s.hosts.SaveCache(ctx, h, sc, j.ID, m)
+			if errors.Is(err, errCacheNotSaved) {
+				continue
+			}
 			if err != nil {
 				f.Log("job %s: save cache %s: %v", j.ID, m.Tool, err)
 				continue

@@ -57,7 +57,7 @@ func (h *fakeHosts) Start(_ context.Context, host sched.Host, _ sched.Config, j 
 	return nil
 }
 
-func (h *fakeHosts) Follow(ctx context.Context, host sched.Host, id string, w io.Writer) (int, error) {
+func (h *fakeHosts) Follow(ctx context.Context, host sched.Host, _ sched.Config, id string, w io.Writer) (int, error) {
 	io.WriteString(w, "building "+id+"\n")
 	if h.hold != nil {
 		select {

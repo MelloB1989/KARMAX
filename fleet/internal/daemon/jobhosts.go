@@ -138,7 +138,7 @@ func (d *dockerHosts) Start(ctx context.Context, h sched.Host, sc sched.Config, 
 	return err
 }
 
-func (d *dockerHosts) Follow(ctx context.Context, h sched.Host, jobID string, w io.Writer) (int, error) {
+func (d *dockerHosts) Follow(ctx context.Context, h sched.Host, sc sched.Config, jobID string, w io.Writer) (int, error) {
 	logs := exec.CommandContext(ctx, h.Exec[0], append(slices.Clone(h.Exec[1:]), "logs", "-f", sched.ContainerName(jobID))...)
 	logs.Stdout, logs.Stderr = w, w
 	if err := logs.Start(); err != nil {
@@ -150,7 +150,14 @@ func (d *dockerHosts) Follow(ctx context.Context, h sched.Host, jobID string, w 
 		return 0, err
 	}
 	if werr != nil {
-		return 0, fmt.Errorf("the container's exit code was not read (it may have gone already): %w", werr)
+		// docker wait could not tell: the wrapper's record of it may.
+		argv, err := sc.ExitArgs(h, jobID)
+		if err == nil {
+			out, err = run(ctx, argv, nil)
+		}
+		if err != nil {
+			return 0, fmt.Errorf("the job's exit code was not read: %w (and %v)", werr, err)
+		}
 	}
 	code, err := strconv.Atoi(strings.TrimSpace(string(out)))
 	if err != nil {
@@ -174,6 +181,9 @@ func (d *dockerHosts) SaveCache(ctx context.Context, h sched.Host, sc sched.Conf
 		return 0, err
 	}
 	out, err := run(ctx, argv, nil)
+	if ee := (*exec.ExitError)(nil); errors.As(err, &ee) && ee.ExitCode() == 3 {
+		return 0, errCacheNotSaved
+	}
 	if err != nil {
 		return 0, err
 	}
