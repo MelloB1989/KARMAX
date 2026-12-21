@@ -27,6 +27,11 @@ type BuildHost struct {
 	CacheDir string `yaml:"cache_dir"`
 	// Disabled takes no new jobs; running ones finish.
 	Disabled bool `yaml:"disabled"`
+	// Wake is an exec argv (no shell) that starts the host when it is stopped, e.g.
+	// [gcloud, compute, instances, start, build-1, --zone, Z, --project, P, --quiet].
+	Wake []string `yaml:"wake"`
+	// WakeTimeout is how long fleetd waits for a woken host to answer; default 5m.
+	WakeTimeout time.Duration `yaml:"wake_timeout"`
 }
 
 // Capacity is what a build host may give jobs at once.
@@ -246,6 +251,7 @@ func (c *Config) projectDefaults() {
 	for name, h := range c.BuildHosts {
 		or(&h.JobRoot, "/var/tmp/fleet-jobs")
 		or(&h.CacheDir, "/var/cache/fleet-deps")
+		dur(&h.WakeTimeout, 5*time.Minute)
 		if h.Capacity.CPU > largest.CPU {
 			largest.CPU = h.Capacity.CPU
 		}
@@ -385,6 +391,12 @@ func (c *Config) projectValidate() error {
 		}
 		if h.Capacity.CPU <= 0 || h.Capacity.MemGB <= 0 {
 			return fmt.Errorf("build_hosts: %s: capacity needs cpu and mem_gb", name)
+		}
+		if len(h.Wake) > 0 && strings.TrimSpace(h.Wake[0]) == "" {
+			return fmt.Errorf("build_hosts: %s: wake is an argv: its first word is empty", name)
+		}
+		if h.WakeTimeout < 0 {
+			return fmt.Errorf("build_hosts: %s: wake_timeout is negative", name)
 		}
 		if !filepath.IsAbs(h.JobRoot) || !filepath.IsAbs(h.CacheDir) {
 			return fmt.Errorf("build_hosts: %s: job_root and cache_dir must be absolute", name)

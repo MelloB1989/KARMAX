@@ -95,7 +95,10 @@ fleet-gcp did not make.
   `--ssh-from` (no default; give the orchestrator's egress address). No other inbound port.
 - No service account or scopes: the VM holds no GCP credentials.
 - `--idle-stop 30m`: a systemd timer powers the VM off (state TERMINATED, disks kept) once it has not
-  been busy that long; it counts from boot. fleetd starts it again with `fleet-gcp start`. Busy is
+  been busy that long; it counts from boot. fleetd does not start it again: jobs wait in the queue
+  (the operator is alerted after `compute.alert_after`, and a job fails after `compute.queue_timeout`)
+  until someone runs `fleet-gcp start NAME`. Coming (`fleet/agent-01/builder-wake`): a
+  `build_hosts.<name>.wake` command fleetd runs to start a stopped build host when a job needs it. Busy is
   any of: a running container (a buildx builder is one); a `buildctl`, `docker-buildx` or `buildkitd`
   process; `/run/fleet-build.lock` held (`flock /run/fleet-build.lock <build>` on the VM); a session
   of the fleet user over ssh, i.e. any command or shell, which includes the `docker` client of a
@@ -109,14 +112,15 @@ fleet-gcp passes no Claude token, GitHub token or key, and the startup script re
 a runner get theirs the way every agent does: `fleetctl render` writes each agent's 0600 env file
 from `~/.karmax/.env` (the variables named by `agents.<name>.token_env`, `github.token_env`,
 `orchestrator`/`karmax` entries and so on) and `fleetctl up` ships it with the compose file over
-the docker context. For a new runner:
+the host's docker (for `link: ssh`, the socket forwarded over fleetd's link). For a new runner:
 
-1. `hosts.<runner>` in fleet.yaml, with `fleetd_url` (and `otlp_url`, `karmax_url`) addresses the
-   VM can reach fleetd at; the relay listener (`relay_listen`) must be reachable from the VM, which
-   is not on the LAN: use the T9 ssh RemoteForwards or a tunnel.
+1. `hosts.<runner>` in fleet.yaml, as `ssh-config` prints it (`link: ssh`). fleetd's link forwards
+   `relay_listen` and `otlp_listen` onto the VM, and derives `exec`, `fleetd_url` and `otlp_url` from
+   it: set them only to override. `relay_listen` must be set.
 2. Each agent's `host:` set to it, and its `token_env` present in `~/.karmax/.env`.
 3. The fleet image on the VM: `fleetctl image ship <runner> --tag <tag>`.
 4. `fleetctl render && fleetctl up`.
 
-For a build host the container image is `compute.image` (default the agents' image), shipped the
-same way; jobs carry no agent token.
+For a build host the container image is `compute.image` (default the agents' image). `image ship`
+takes `hosts` only, so build it there (`DOCKER_CONTEXT=build-1 fleetctl image build`) or copy it with
+`docker save <tag> | docker --context build-1 load`; jobs carry no agent token.

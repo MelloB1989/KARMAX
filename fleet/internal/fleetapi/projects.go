@@ -205,6 +205,7 @@ type JobBoard struct {
 type BuildHostLoad struct {
 	Name         string    `json:"name"`
 	Reachable    bool      `json:"reachable"`
+	Waking       bool      `json:"waking,omitempty"` // a wake is under way: show "waking NAME"
 	Disabled     bool      `json:"disabled,omitempty"`
 	CPU          float64   `json:"cpu"`
 	MemGB        float64   `json:"mem_gb"`

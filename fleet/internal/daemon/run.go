@@ -311,6 +311,8 @@ type RunRequest struct {
 	// task's are cleared.
 	Skills  []string
 	Project string
+	// Milestone and Item are the plan task a dispatch runs, filed with Project in place.
+	Milestone, Item string
 }
 
 // RunReply is where a run went.
@@ -515,6 +517,22 @@ func (f *Fleet) place(in RunRequest, want []taskSkill, now time.Time) (RunReply,
 	}
 	if err := f.db.SetTaskModel(rep.Task, in.Model); err != nil {
 		return RunReply{}, err
+	}
+	// Filed before the brief, so the task's first secret exec sees its project.
+	if in.Project != "" {
+		if err := f.db.SetTaskPlan(rep.Task, in.Project, in.Milestone, in.Item); err != nil {
+			return RunReply{}, err
+		}
+	}
+	// Claimed under runMu, so a run to a sibling slot meanwhile sees them in pickWith; giveSkills records them again.
+	if len(want) > 0 {
+		entries := make([]string, len(want))
+		for i, s := range want {
+			entries[i] = s.entry()
+		}
+		if err := f.db.SetTaskSkills(rep.Task, entries); err != nil {
+			return RunReply{}, err
+		}
 	}
 	rep.token = startSeq.Add(1)
 	starting.Store(skillKey{f, rep.Task}, rep.token) // Run's until start is done with it

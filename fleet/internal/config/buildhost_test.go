@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBuildHostPinning(t *testing.T) {
@@ -42,5 +43,37 @@ func TestKnownHostsLine(t *testing.T) {
 	}
 	if (BuildHost{}).KnownHostsLine("x") != "" {
 		t.Fatal("unpinned has a line")
+	}
+}
+
+func TestBuildHostWake(t *testing.T) {
+	cases := []struct {
+		name string
+		wake []string
+		to   time.Duration
+		want string
+		dur  time.Duration
+	}{
+		{"none", nil, 0, "", 5 * time.Minute},
+		{"argv", []string{"gcloud", "compute", "instances", "start", "build-1"}, 0, "", 5 * time.Minute},
+		{"timeout", []string{"true"}, time.Minute, "", time.Minute},
+		{"empty word", []string{" "}, 0, "first word", 0},
+		{"negative", []string{"true"}, -time.Second, "negative", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := BuildHost{Wake: tc.wake, WakeTimeout: tc.to, TrustFirstUse: true}
+			h.Exec, h.SSH = []string{"docker", "--context", "build-1"}, "fleet@build-1"
+			h.Capacity = Capacity{CPU: 4, MemGB: 8}
+			c := &Config{BuildHosts: map[string]BuildHost{"build-1": h}}
+			c.projectDefaults()
+			err := c.projectValidate()
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+			if tc.want == "" && c.BuildHosts["build-1"].WakeTimeout != tc.dur {
+				t.Fatalf("wake_timeout = %s, want %s", c.BuildHosts["build-1"].WakeTimeout, tc.dur)
+			}
+		})
 	}
 }
