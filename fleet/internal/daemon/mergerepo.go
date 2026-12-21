@@ -65,14 +65,19 @@ func (f *Fleet) clone(ctx context.Context, repo string) (dir string, remote bool
 }
 
 func (f *Fleet) makeClone(ctx context.Context, repo, dir string) error {
-	if err := os.MkdirAll(f.mergesDir(), 0o700); err != nil {
+	// A bare repo laid out by hand: git init would run outside any repo the gate (safegit) has read.
+	for _, d := range []string{"objects/info", "objects/pack", "refs/heads", "refs/tags"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o700); err != nil {
+			return err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
 		return err
 	}
-	if _, err := f.git(ctx, f.mergesDir(), "init", "--quiet", "--bare", dir); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "config"), []byte("[core]\n\trepositoryformatversion = 0\n\tbare = true\n"), 0o600); err != nil {
 		return err
 	}
-	set := [][2]string{{"core.hooksPath", "/dev/null"}, {"core.fsmonitor", "false"}, {"transfer.fsckObjects", "true"},
-		{"user.name", "fleetd"}, {"user.email", "fleetd@localhost"}}
+	set := [][2]string{{"transfer.fsckObjects", "true"}, {"user.name", "fleetd"}, {"user.email", "fleetd@localhost"}}
 	if url := f.pushURL(ctx, repo); url != "" {
 		set = append(set, [2]string{"remote." + pushName + ".url", url})
 	}
