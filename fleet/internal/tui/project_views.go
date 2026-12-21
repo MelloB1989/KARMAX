@@ -1,13 +1,12 @@
 package tui
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"strings"
-	"testing/fstest"
 	"time"
 
 	"charm.land/bubbles/v2/key"
@@ -18,8 +17,9 @@ import (
 )
 
 // The custom views: one tab per spec the project's lead wrote, drawn by the
-// views engine. Commands and files are fleetd's to run and read (ViewData);
-// fleet sources read the project through the client.
+// views engine. Commands are fleetd's to run (ViewData); fleet sources read
+// the project through the client; file sources need the project's dir, which
+// the TUI does not have.
 
 type projView struct {
 	projBase
@@ -46,7 +46,6 @@ func newProjView(ps *projState, s fleetapi.ViewSpec, c *Ctx) *projView {
 		Project: map[string]string{"name": ps.id, "repo": sum.Repo, "base": sum.Base},
 		Fleet:   &projFleet{cl: c.Client, project: ps.id},
 		Runner:  &projRunner{cl: c.Client, project: ps.id},
-		Files:   &projFiles{cl: c.Client, project: ps.id, view: spec.Name},
 		Now:     ps.now,
 	}
 	v.m = views.New(spec, env, theme)
@@ -171,7 +170,9 @@ func records(v any) ([]map[string]any, error) {
 		return nil, err
 	}
 	var out []map[string]any
-	if err := json.Unmarshal(b, &out); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber() // as the engine reads JSON
+	if err := dec.Decode(&out); err != nil {
 		return nil, err
 	}
 	if out == nil {
@@ -203,31 +204,6 @@ func (r *projRunner) Run(ctx context.Context, view string, argv []string, timeou
 		}
 	}
 	return viewBytes(hit, "fleetd has not run this view's command yet")
-}
-
-// projFiles is a view's file sources, as fleetd read them.
-type projFiles struct {
-	cl            fleetapi.Client
-	project, view string
-}
-
-func (f *projFiles) Open(name string) (fs.File, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
-	defer cancel()
-	data, err := f.cl.ViewData(ctx, f.project, f.view)
-	if err != nil {
-		return nil, &fs.PathError{Op: "open", Path: name, Err: err}
-	}
-	for i := range data {
-		if data[i].Source == "file:"+name {
-			b, err := viewBytes(&data[i], "")
-			if err != nil {
-				return nil, &fs.PathError{Op: "open", Path: name, Err: err}
-			}
-			return fstest.MapFS{name: &fstest.MapFile{Data: b}}.Open(name)
-		}
-	}
-	return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
 }
 
 // viewBytes is a source's output as the engine parses it.
