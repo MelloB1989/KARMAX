@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -47,5 +48,26 @@ func TestPlaceClaimsTheSkillsBeforeTheInstall(t *testing.T) {
 		if c.Agent == "agent-01:2" && (c.Eligible || !strings.Contains(c.Why, "T1")) {
 			t.Errorf("agent-01:2: %+v", c)
 		}
+	}
+}
+
+// putProject files a project's row, as project create does.
+func putProject(t *testing.T, f *Fleet, id string) {
+	t.Helper()
+	if err := f.db.PutProject(ledger.Project{ID: id, Repo: id, PlanPath: "plan.yaml", Base: "main", Created: t0, Updated: t0}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A project grant names a project that exists.
+func TestAProjectGrantNeedsTheProject(t *testing.T) {
+	f, _, _ := newFleet(t)
+	putSecret(t, f, "openai", apiKey)
+	if err := f.SecretGrantProject("openai", "nope", "operator", 0, t0); !errors.Is(err, ErrNoTask) {
+		t.Fatalf("grant to an unknown project: %v", err)
+	}
+	putProject(t, f, "shop")
+	if err := f.SecretGrantProject("openai", "shop", "operator", 0, t0); err != nil {
+		t.Fatal(err)
 	}
 }
