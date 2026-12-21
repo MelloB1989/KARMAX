@@ -76,6 +76,10 @@ type Model struct {
 	logCache   []string
 	logFor     int64
 	renderErr  error // the last View's recovered panic
+
+	trust     *Trust
+	untrusted string   // the command's hash, until the operator allows it
+	argv      []string // the command, shown when it asks
 }
 
 type widthCache struct {
@@ -96,8 +100,17 @@ func New(spec *Spec, env Env, theme Theme) *Model {
 	}
 	m.title = clean(m.title)
 	m.src, m.bad = NewSource(spec, env)
+	if cs, ok := m.src.(*commandSource); ok && env.Trust != nil {
+		if h := CommandHash(env.Project["name"], spec.Name, cs.argv); !env.Trust.Trusted(h) {
+			m.trust, m.untrusted, m.argv = env.Trust, h, cs.argv
+		}
+	}
 	return m
 }
+
+// Untrusted reports whether the view waits for the operator to allow its
+// command (y), so the caller sends it keys.
+func (m *Model) Untrusted() bool { return m.untrusted != "" }
 
 // Broken is the tab for a spec file that did not load: it shows err.
 func Broken(path string, err error, theme Theme) *Model {
@@ -121,7 +134,7 @@ func (m *Model) Filtering() bool { return m.filtering }
 
 // Init starts the first fetch and the refresh ticks.
 func (m *Model) Init() tea.Cmd {
-	if m.bad != nil {
+	if m.bad != nil || m.untrusted != "" {
 		return nil
 	}
 	m.tickGen++
@@ -138,7 +151,7 @@ func (m *Model) tick() tea.Cmd {
 const fetchGrace = 5 * time.Second
 
 func (m *Model) fetch() tea.Cmd {
-	if m.loading || m.src == nil {
+	if m.loading || m.src == nil || m.untrusted != "" {
 		return nil
 	}
 	m.loading, m.loadAt = true, m.now()
@@ -253,6 +266,16 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	}
 	if m.bad != nil {
 		return nil
+	}
+	if m.untrusted != "" {
+		if k.String() != "y" {
+			return nil
+		}
+		if err := m.trust.Allow(m.untrusted); err != nil {
+			m.fetchErr = fmt.Errorf("could not record the command as allowed: %v", err)
+		}
+		m.untrusted = ""
+		return m.Init()
 	}
 	page := max(1, m.lastH-3)
 	switch k.String() {

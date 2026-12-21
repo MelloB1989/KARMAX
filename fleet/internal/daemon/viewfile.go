@@ -30,7 +30,7 @@ func (f *Fleet) ViewFile(project, path string) (*fleetapi.ViewFile, error) {
 	}
 	b, err := readInRoot(dir, rel, fleetapi.MaxViewFile)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, err
 	}
 	return &fleetapi.ViewFile{Path: path, Data: b}, nil
 }

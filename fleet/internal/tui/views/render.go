@@ -28,6 +28,9 @@ func (m *Model) View(w, h int) (out string) {
 	if m.bad != nil {
 		return m.errorPanel(m.bad, w, h)
 	}
+	if m.untrusted != "" {
+		return m.trustPanel(w, h)
+	}
 	if !m.have {
 		if m.fetchErr != nil {
 			return m.errorPanel(m.fetchErr, w, h)
@@ -88,6 +91,20 @@ func (m *Model) errorPanel(err error, w, h int) string {
 		hint = "r retries"
 	}
 	lines = append(lines, "  "+t.muted().Render(hint))
+	return fillBody(lines, w, h)
+}
+
+// trustPanel asks before a new or changed command runs on this machine.
+func (m *Model) trustPanel(w, h int) string {
+	t := m.theme
+	lines := []string{"", " " + t.fg(t.Amber).Bold(true).Render("⚠ "+m.Title()+": new or changed command"), "",
+		"  " + t.fg(t.Text).Render("This view runs a command on this machine:"), ""}
+	cmd := clean(strings.Join(m.argv, " "))
+	for l := range strings.SplitSeq(ansi.Wrap(cmd, max(10, w-6), " /,"), "\n") {
+		lines = append(lines, "    "+t.strong().Render(l))
+	}
+	lines = append(lines, "", "  "+t.muted().Render("spec  ")+t.fg(t.Text).Render(clean(m.path)),
+		"  "+t.muted().Render("y runs it, now and whenever it is unchanged; any other key leaves it off"))
 	return fillBody(lines, w, h)
 }
 
