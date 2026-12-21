@@ -15,8 +15,12 @@ func projects(m map[string]string) TaskProject {
 	return func(id string) (string, bool) { p, ok := m[id]; return p, ok }
 }
 
-// alertsWith is the alerts that went out holding s.
-func alertsWith(o *outbox, s string) []string {
+// alertsWith is the alerts that went out holding s, once the sender has
+// caught up.
+func alertsWith(f *Fleet, o *outbox, s string) []string {
+	if err := f.sendSecretAlerts(context.Background()); err != nil {
+		panic(err)
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	var out []string
@@ -202,12 +206,12 @@ func TestAFirstReadByAnAgentAlertsOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got := alertsWith(out, "for the first time")
-	if len(got) != 3 || len(alertsWith(out, "agent-03 read openai for the first time")) != 1 ||
-		len(alertsWith(out, "agent-03 read npm for the first time")) != 1 || len(alertsWith(out, "agent-05 read openai for the first time")) != 1 {
+	got := alertsWith(f, out, "for the first time")
+	if len(got) != 3 || len(alertsWith(f, out, "agent-03 read openai for the first time")) != 1 ||
+		len(alertsWith(f, out, "agent-03 read npm for the first time")) != 1 || len(alertsWith(f, out, "agent-05 read openai for the first time")) != 1 {
 		t.Fatalf("first-read alerts = %q", got)
 	}
-	for _, a := range out.alerts {
+	for _, a := range alertsWith(f, out, "") {
 		if strings.Contains(a, apiKey) {
 			t.Fatalf("an alert holds the value: %q", a)
 		}
@@ -229,13 +233,13 @@ func TestMoreReadsThanTheWindowAllowsAlertOncePerBurst(t *testing.T) {
 	for i := range 3 {
 		read(t0.Add(time.Duration(i) * time.Minute))
 	}
-	if got := alertsWith(out, "reads in the last"); len(got) != 0 {
+	if got := alertsWith(f, out, "reads in the last"); len(got) != 0 {
 		t.Fatalf("at the limit: %q", got)
 	}
 	for i := range 5 { // the fourth read starts a burst; the rest are in it
 		read(t0.Add(time.Duration(3+i) * time.Minute))
 	}
-	if got := alertsWith(out, "reads in the last"); len(got) != 1 || !strings.Contains(got[0], "4 reads in the last 10m") {
+	if got := alertsWith(f, out, "reads in the last"); len(got) != 1 || !strings.Contains(got[0], "4 reads in the last 10m") {
 		t.Fatalf("one burst: %q", got)
 	}
 	// Quiet again, then a second burst is a second episode.
@@ -243,7 +247,7 @@ func TestMoreReadsThanTheWindowAllowsAlertOncePerBurst(t *testing.T) {
 	for i := range 4 {
 		read(t0.Add(time.Hour + time.Duration(i+1)*time.Minute))
 	}
-	if got := alertsWith(out, "reads in the last"); len(got) != 2 {
+	if got := alertsWith(f, out, "reads in the last"); len(got) != 2 {
 		t.Fatalf("two bursts: %q", got)
 	}
 }
@@ -259,17 +263,17 @@ func TestAReadInQuietHoursAlertsOncePerQuietSpell(t *testing.T) {
 		at   time.Duration
 		want int
 	}{
-		{12 * time.Hour, 0},               // midday
-		{23 * time.Hour, 1},               // the night's first read
-		{26 * time.Hour, 1},               // 02:00, the same night
+		{12 * time.Hour, 0},                // midday
+		{23 * time.Hour, 1},                // the night's first read
+		{26 * time.Hour, 1},                // 02:00, the same night
 		{30*time.Hour + 59*time.Minute, 1}, // 06:59, still that night
-		{31 * time.Hour, 1},               // 07:00, morning
-		{46 * time.Hour, 2},               // the next night
+		{31 * time.Hour, 1},                // 07:00, morning
+		{46 * time.Hour, 2},                // the next night
 	} {
 		if _, err := f.SecretRead("agent-03", "openai", day.Add(c.at)); err != nil {
 			t.Fatal(err)
 		}
-		if got := alertsWith(out, "in quiet hours"); len(got) != c.want {
+		if got := alertsWith(f, out, "in quiet hours"); len(got) != c.want {
 			t.Fatalf("after a read at %s: %q", day.Add(c.at).Format("Jan 2 15:04"), got)
 		}
 	}
@@ -281,7 +285,7 @@ func TestNoQuietHoursNoQuietAlert(t *testing.T) {
 	assignAs(t, f, "agent-03", "T1", "operator")
 	_ = f.SecretGrant("openai", "T1", "", "operator", 0, t0)
 	_, _ = f.SecretRead("agent-03", "openai", time.Date(2026, 10, 8, 3, 0, 0, 0, time.UTC))
-	if got := alertsWith(out, "quiet hours"); len(got) != 0 {
+	if got := alertsWith(f, out, "quiet hours"); len(got) != 0 {
 		t.Fatalf("%q", got)
 	}
 }

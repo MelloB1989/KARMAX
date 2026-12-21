@@ -160,13 +160,20 @@ func (f *Fleet) SecretRemove(name string) error {
 // caller has verified. The rest is the ledger's word, not the agent's: its
 // task is the one fleetd gave it, open, assigned by someone who may hand out
 // secrets, and the secret is granted to the agent, that task or its project.
-// Every read is an event and a release in the audit log, and so is every
-// refusal an event; none carries the value.
+// Every read is a release in the audit log, written before the value is
+// opened (no log, no value), and an event; so is every refusal an event.
+// None carries the value.
 func (f *Fleet) SecretRead(agent, name string, now time.Time) ([]byte, error) {
 	task, project, err := f.secretScope(agent)
+	if err == nil {
+		err = f.checkGrant(name, agent, task, project, now)
+	}
+	if err == nil {
+		err = f.release([]ledger.Release{{At: now, Secret: name, Agent: agent, Task: task, Project: project, Via: "exec"}})
+	}
 	var value []byte
 	if err == nil {
-		value, err = f.grantedValue(name, agent, task, project, now)
+		value, err = f.openSecret(name)
 	}
 	if err != nil {
 		f.event(agent, "fleet.secret.denied", "", map[string]any{"secret": name, "task": task, "error": err.Error()})
@@ -176,7 +183,6 @@ func (f *Fleet) SecretRead(agent, name string, now time.Time) ([]byte, error) {
 		f.Log("ledger: secret read: %v", err)
 	}
 	f.event(agent, "fleet.secret.read", "", map[string]any{"secret": name, "task": task, "project": project})
-	f.released([]ledger.Release{{At: now, Secret: name, Agent: agent, Task: task, Project: project, Via: "exec"}}, now)
 	return value, nil
 }
 
@@ -187,21 +193,27 @@ func (f *Fleet) secretScope(agent string) (task, project string, err error) {
 		return task, "", err
 	}
 	if look := f.secretsState().project(); look != nil {
-		project, _ = look(task)
+		if p, ok := look(task); ok {
+			project = p
+		}
 	}
 	return task, project, nil
 }
 
-// grantedValue is a secret's value when it is granted to the agent, task or
-// project now.
-func (f *Fleet) grantedValue(name, agent, task, project string, now time.Time) ([]byte, error) {
+// checkGrant is nil when a secret is granted to the agent, task or project
+// now.
+func (f *Fleet) checkGrant(name, agent, task, project string, now time.Time) error {
 	ok, err := f.db.Granted(name, agent, task, project, now)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !ok {
-		return nil, fmt.Errorf("%w: %s is not granted to %s, its task %s or the task's project", ErrForbidden, name, agent, task)
+		return fmt.Errorf("%w: %s is not granted to %s, its task %s or the task's project", ErrForbidden, name, agent, task)
 	}
+	return nil
+}
+
+func (f *Fleet) openSecret(name string) ([]byte, error) {
 	sealed, err := f.db.SealedSecret(name)
 	if err != nil {
 		return nil, err

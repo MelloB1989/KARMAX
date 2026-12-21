@@ -12,8 +12,12 @@ import (
 // expiry goes when that passes. Every release of a value is a row of
 // secret_releases: names, never values.
 //
-// secret_grants_v2 is secret_grants with a project: the statements after it
-// move an older ledger's grants over, and find nothing to move after that.
+// secret_grants_v2 is secret_grants with a project. The migration after
+// the tables runs once (secrets_migrations has its name after that): it
+// copies an older ledger's grants over, leaving secret_grants as it was,
+// and seeds the release log and the readers from fleet.secret.read events,
+// so no reader before it is alerted as new. With no such events but
+// secrets already kept, first-read alerts wait 24 h instead.
 const secretsSchema = `
 CREATE TABLE IF NOT EXISTS secrets (
   name TEXT PRIMARY KEY, sealed BLOB NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL,
@@ -26,14 +30,37 @@ CREATE TABLE IF NOT EXISTS secret_grants_v2 (
   secret TEXT NOT NULL, task TEXT NOT NULL DEFAULT '', agent TEXT NOT NULL DEFAULT '',
   project TEXT, granted INTEGER NOT NULL, expires INTEGER, by TEXT);
 CREATE UNIQUE INDEX IF NOT EXISTS secret_grants_v2_key ON secret_grants_v2(secret, task, agent, COALESCE(project,''));
-INSERT OR IGNORE INTO secret_grants_v2(secret, task, agent, granted, expires, by)
-  SELECT secret, task, agent, granted, expires, by FROM secret_grants;
-DELETE FROM secret_grants;
 CREATE TABLE IF NOT EXISTS secret_releases (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, secret TEXT NOT NULL, agent TEXT NOT NULL,
   task TEXT, project TEXT, job TEXT, via TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS secret_releases_at ON secret_releases(at);
-CREATE INDEX IF NOT EXISTS secret_releases_reader ON secret_releases(secret, agent);
+CREATE TABLE IF NOT EXISTS secret_readers (
+  secret TEXT NOT NULL, agent TEXT NOT NULL, release_id INTEGER, first_at INTEGER NOT NULL,
+  alerted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (secret, agent));
+CREATE TABLE IF NOT EXISTS secret_alert_state (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS secrets_migrations (name TEXT PRIMARY KEY, at INTEGER NOT NULL);
+BEGIN IMMEDIATE;
+CREATE TEMP TABLE secrets_todo AS SELECT 1 AS x WHERE NOT EXISTS (SELECT 1 FROM secrets_migrations WHERE name='secrets-v2');
+INSERT OR IGNORE INTO secret_grants_v2(secret, task, agent, granted, expires, by)
+  SELECT secret, task, agent, granted, expires, by FROM secret_grants WHERE EXISTS (SELECT 1 FROM secrets_todo);
+INSERT INTO secret_releases(at, secret, agent, task, via)
+  SELECT at, json_extract(detail, '$.secret'), agent, NULLIF(json_extract(detail, '$.task'), ''), 'log' FROM events
+  WHERE kind='fleet.secret.read' AND json_valid(detail) AND json_extract(detail, '$.secret') IS NOT NULL
+    AND EXISTS (SELECT 1 FROM secrets_todo) ORDER BY id;
+INSERT OR IGNORE INTO secret_readers(secret, agent, release_id, first_at, alerted)
+  SELECT secret, agent, MIN(id), MIN(at), 1 FROM secret_releases WHERE EXISTS (SELECT 1 FROM secrets_todo) GROUP BY secret, agent;
+INSERT OR IGNORE INTO secret_readers(secret, agent, first_at, alerted)
+  SELECT name, read_agent, read_at, 1 FROM secrets
+  WHERE COALESCE(read_agent, '')<>'' AND read_at IS NOT NULL AND EXISTS (SELECT 1 FROM secrets_todo);
+INSERT OR REPLACE INTO secret_alert_state(key, value)
+  SELECT 'cursor', COALESCE(MAX(id), 0) FROM secret_releases WHERE EXISTS (SELECT 1 FROM secrets_todo);
+INSERT OR REPLACE INTO secret_alert_state(key, value)
+  SELECT 'first_read_grace', CAST(strftime('%s','now') AS INTEGER) + 86400 WHERE EXISTS (SELECT 1 FROM secrets_todo)
+    AND NOT EXISTS (SELECT 1 FROM secret_releases) AND EXISTS (SELECT 1 FROM secrets);
+INSERT OR IGNORE INTO secrets_migrations(name, at)
+  SELECT 'secrets-v2', CAST(strftime('%s','now') AS INTEGER) WHERE EXISTS (SELECT 1 FROM secrets_todo);
+DROP TABLE secrets_todo;
+COMMIT;
 `
 
 // ErrNoSecret is a secret the ledger does not have.
@@ -223,7 +250,9 @@ func (db *DB) endTaskGrants(ids ...string) error {
 }
 
 // Release is one secret's value handed out: to an agent's exec, or into a
-// job's environment. It names the secret, never the value.
+// job's environment. It names the secret, never the value. An exec release
+// is the value given to the agent's fleetctl, which puts it in a command's
+// environment; what that command does with it fleetd cannot see.
 type Release struct {
 	ID      int64     `json:"id"`
 	At      time.Time `json:"at"`
@@ -232,35 +261,110 @@ type Release struct {
 	Task    string    `json:"task,omitempty"`
 	Project string    `json:"project,omitempty"`
 	Job     string    `json:"job,omitempty"`
-	Via     string    `json:"via"` // exec or job
+	Via     string    `json:"via"` // exec, job, or log (an older fleetd's read, from its event log)
 }
 
-// AddRelease records a release.
-func (db *DB) AddRelease(r Release) error {
-	_, err := db.sql.Exec(`INSERT INTO secret_releases(at, secret, agent, task, project, job, via) VALUES(?,?,?,?,?,?,?)`,
-		r.At.Unix(), r.Secret, r.Agent, nullStr(r.Task), nullStr(r.Project), nullStr(r.Job), r.Via)
+// AddReleases records releases, all or none, and reports for each whether
+// it is its agent's first of that secret: of reads at once, one is.
+func (db *DB) AddReleases(rs []Release) (first []bool, err error) {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	for _, r := range rs {
+		res, err := tx.Exec(`INSERT INTO secret_releases(at, secret, agent, task, project, job, via) VALUES(?,?,?,?,?,?,?)`,
+			r.At.Unix(), r.Secret, r.Agent, nullStr(r.Task), nullStr(r.Project), nullStr(r.Job), r.Via)
+		if err != nil {
+			return nil, err
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			return nil, err
+		}
+		res, err = tx.Exec(`INSERT OR IGNORE INTO secret_readers(secret, agent, release_id, first_at) VALUES(?,?,?,?)`,
+			r.Secret, r.Agent, id, r.At.Unix())
+		if err != nil {
+			return nil, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		first = append(first, n == 1)
+	}
+	return first, tx.Commit()
+}
+
+// NewReader is an agent's first release of a secret, not yet alerted.
+type NewReader struct {
+	Release
+	FirstAt time.Time
+}
+
+// NewReaders is the first releases not yet alerted, oldest first.
+func (db *DB) NewReaders() ([]NewReader, error) {
+	rows, err := db.sql.Query(`SELECT r.secret, r.agent, r.first_at, COALESCE(s.id,0), COALESCE(s.task,''), COALESCE(s.project,''),
+		COALESCE(s.job,''), COALESCE(s.via,'')
+		FROM secret_readers r LEFT JOIN secret_releases s ON s.id=r.release_id WHERE r.alerted=0 ORDER BY r.first_at, r.release_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []NewReader
+	for rows.Next() {
+		var n NewReader
+		var at int64
+		if err := rows.Scan(&n.Secret, &n.Agent, &at, &n.ID, &n.Task, &n.Project, &n.Job, &n.Via); err != nil {
+			return nil, err
+		}
+		n.FirstAt = time.Unix(at, 0).UTC()
+		n.At = n.FirstAt
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// ReadersAlerted marks first releases as alerted.
+func (db *DB) ReadersAlerted(rs []NewReader) error {
+	for _, r := range rs {
+		if _, err := db.sql.Exec(`UPDATE secret_readers SET alerted=1 WHERE secret=? AND agent=?`, r.Secret, r.Agent); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SecretAlertState is a value the secret alerts keep (0 when unset).
+func (db *DB) SecretAlertState(key string) (int64, error) {
+	var v int64
+	err := db.sql.QueryRow(`SELECT value FROM secret_alert_state WHERE key=?`, key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return v, err
+}
+
+// SetSecretAlertState keeps a value for the secret alerts.
+func (db *DB) SetSecretAlertState(key string, v int64) error {
+	_, err := db.sql.Exec(`INSERT INTO secret_alert_state(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, v)
 	return err
 }
 
-// ReadBefore reports whether an agent was released a secret before.
-func (db *DB) ReadBefore(secret, agent string) (bool, error) {
-	var n int
-	err := db.sql.QueryRow(`SELECT count(*) FROM secret_releases WHERE secret=? AND agent=?`, secret, agent).Scan(&n)
-	return n > 0, err
-}
-
-// ReleasesSince counts the releases at or after since.
-func (db *DB) ReleasesSince(since time.Time) (int, error) {
-	var n int
-	err := db.sql.QueryRow(`SELECT count(*) FROM secret_releases WHERE at >= ?`, since.Unix()).Scan(&n)
-	return n, err
+// ReleasesAfter is up to limit releases with an id after id, by id.
+func (db *DB) ReleasesAfter(id int64, limit int) ([]Release, error) {
+	return db.releases(`id > ? ORDER BY id LIMIT ?`, id, limit)
 }
 
 // Releases is the log, oldest first: of one secret when name is set, from
 // since when it is not zero.
 func (db *DB) Releases(name string, since time.Time) ([]Release, error) {
+	return db.releases(`(?='' OR secret=?) AND at >= ? ORDER BY at, id`, name, name, since.Unix())
+}
+
+func (db *DB) releases(where string, args ...any) ([]Release, error) {
 	rows, err := db.sql.Query(`SELECT id, at, secret, agent, COALESCE(task,''), COALESCE(project,''), COALESCE(job,''), via
-		FROM secret_releases WHERE (?='' OR secret=?) AND at >= ? ORDER BY at, id`, name, name, since.Unix())
+		FROM secret_releases WHERE `+where, args...)
 	if err != nil {
 		return nil, err
 	}

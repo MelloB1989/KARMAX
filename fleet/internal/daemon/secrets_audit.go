@@ -1,12 +1,16 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -21,15 +25,17 @@ type TaskProject func(taskID string) (string, bool)
 type JobRef struct{ Task, Agent, Job string }
 
 // secretsExt is the secrets' own state beside a Fleet: its policy, the
-// task→project lookup and where each alert episode stands.
+// task→project lookup and the alert sender. What an alert episode has
+// reached is on the ledger (secret_readers, secret_alert_state).
 type secretsExt struct {
 	mu        sync.Mutex
 	policy    config.SecretsPolicy
 	projectOf TaskProject
-	// inBurst is while the reads in the window stay over the limit;
-	// quietSpell is the start of the quiet spell last alerted.
-	inBurst    bool
-	quietSpell time.Time
+	// wake is the alert sender's queue: one pending pass at most, since
+	// the work is the ledger's releases. sending runs one pass at a time.
+	wake    chan struct{}
+	start   sync.Once
+	sending sync.Mutex
 }
 
 var secretsExts sync.Map // *Fleet → *secretsExt
@@ -38,7 +44,7 @@ func (f *Fleet) secretsState() *secretsExt {
 	if v, ok := secretsExts.Load(f); ok {
 		return v.(*secretsExt)
 	}
-	st := &secretsExt{}
+	st := &secretsExt{wake: make(chan struct{}, 1)}
 	st.policy.Defaults()
 	v, _ := secretsExts.LoadOrStore(f, st)
 	return v.(*secretsExt)
@@ -67,62 +73,94 @@ func (f *Fleet) SetTaskProject(fn TaskProject) {
 	st.projectOf = fn
 }
 
-// JobSecretEnv is a job's secrets as an env file's body, one NAME=value a
-// line, for the scheduler to put on tmpfs for the job's life. Each name is a
-// secret, or ENV=secret to set another variable. The job's task must be its
-// agent's open task, and every secret granted as for exec: all or nothing.
-// Each release is recorded.
+// JobSecretEnv is a job's secrets as an env file's body, for the
+// scheduler to put on tmpfs for the job's life. Each name is a secret, or
+// ENV=secret to set another variable. The job's task must be its agent's
+// open task, and every secret granted as for exec: all or nothing. Every
+// release is logged before a value is opened.
+//
+// The body is docker run --env-file's format, which takes a line verbatim:
+// NAME=value and a newline, with no quoting or escapes, so $, quotes and
+// backslashes arrive as they are. A value it cannot carry exactly is
+// refused: one with NUL, CR or LF, one that is not UTF-8 (docker refuses the
+// file), and one whose line is longer than docker reads (64 KiB).
 func (f *Fleet) JobSecretEnv(ctx context.Context, job JobRef, names []string) ([]byte, error) {
-	now := time.Now()
-	body, project, err := f.jobEnv(job, names, now)
+	body, err := f.jobEnv(job, names, time.Now())
 	if err != nil {
 		f.event(job.Agent, "fleet.secret.denied", "", map[string]any{"task": job.Task, "job": job.Job, "error": err.Error()})
 		return nil, err
 	}
-	var rs []ledger.Release
-	var secrets []string
-	for _, n := range names {
-		_, secret := envPair(n)
-		secrets = append(secrets, secret)
-		rs = append(rs, ledger.Release{At: now, Secret: secret, Agent: job.Agent, Task: job.Task, Project: project, Job: job.Job, Via: "job"})
-	}
-	f.event(job.Agent, "fleet.secret.job", "", map[string]any{"secrets": secrets, "task": job.Task, "job": job.Job, "project": project})
-	f.releasedCtx(ctx, rs, now)
 	return body, nil
 }
 
-func (f *Fleet) jobEnv(job JobRef, names []string, now time.Time) ([]byte, string, error) {
+func (f *Fleet) jobEnv(job JobRef, names []string, now time.Time) ([]byte, error) {
 	if job.Job == "" || len(names) == 0 {
-		return nil, "", fmt.Errorf("%w: a job and at least one secret", ErrBadInput)
+		return nil, fmt.Errorf("%w: a job and at least one secret", ErrBadInput)
 	}
 	task, project, err := f.secretScope(job.Agent)
 	if err != nil {
-		return nil, project, err
+		return nil, err
 	}
 	if task != job.Task {
-		return nil, project, fmt.Errorf("%w: job %s is for task %s, not %s's open task", ErrForbidden, job.Job, job.Task, job.Agent)
+		return nil, fmt.Errorf("%w: job %s is for task %s, not %s's open task", ErrForbidden, job.Job, job.Task, job.Agent)
 	}
-	var b strings.Builder
+	type pair struct{ env, secret string }
+	var ps []pair
+	var rs []ledger.Release
 	seen := map[string]bool{}
 	for _, n := range names {
 		env, secret := envPair(n)
 		if !envVar.MatchString(env) || seen[env] {
-			return nil, project, fmt.Errorf("%w: %q: want a secret whose name is a variable's, or ENV=secret, each variable once", ErrBadInput, n)
+			return nil, fmt.Errorf("%w: %q: want a secret whose name is a variable's, or ENV=secret, each variable once", ErrBadInput, n)
 		}
 		seen[env] = true
 		if err := checkSecretName(secret); err != nil {
-			return nil, project, err
+			return nil, err
 		}
-		v, err := f.grantedValue(secret, job.Agent, task, project, now)
-		if err != nil {
-			return nil, project, err
+		if err := f.checkGrant(secret, job.Agent, task, project, now); err != nil {
+			return nil, err
 		}
-		if strings.ContainsAny(string(v), "\x00\r\n") {
-			return nil, project, fmt.Errorf("%w: secret %s spans lines, which an env file cannot hold", ErrBadInput, secret)
-		}
-		b.WriteString(env + "=" + string(v) + "\n")
+		ps = append(ps, pair{env, secret})
+		rs = append(rs, ledger.Release{At: now, Secret: secret, Agent: job.Agent, Task: task, Project: project, Job: job.Job, Via: "job"})
 	}
-	return []byte(b.String()), project, nil
+	var b strings.Builder
+	for _, p := range ps {
+		v, err := f.openSecret(p.secret)
+		if err != nil {
+			return nil, err
+		}
+		if err := envFileValue(p.env, v); err != nil {
+			return nil, fmt.Errorf("%w: secret %s %v", ErrBadInput, p.secret, err)
+		}
+		b.WriteString(p.env + "=" + string(v) + "\n")
+	}
+	if err := f.release(rs); err != nil {
+		return nil, err
+	}
+	var secrets []string
+	for _, p := range ps {
+		secrets = append(secrets, p.secret)
+	}
+	f.event(job.Agent, "fleet.secret.job", "", map[string]any{"secrets": secrets, "task": job.Task, "job": job.Job, "project": project})
+	return []byte(b.String()), nil
+}
+
+// envFileMax is the longest line docker reads from an env file, its newline
+// included (bufio.Scanner's default).
+const envFileMax = 64 << 10
+
+// envFileValue is nil when env=v is a line docker --env-file reads back as
+// exactly v.
+func envFileValue(env string, v []byte) error {
+	switch {
+	case bytes.ContainsAny(v, "\x00\r\n"):
+		return errors.New("holds NUL, CR or LF, which an env file line cannot")
+	case !utf8.Valid(v):
+		return errors.New("is not UTF-8, which docker refuses in an env file")
+	case len(env)+1+len(v)+1 > envFileMax:
+		return fmt.Errorf("makes a line longer than the %d KiB docker reads from an env file", envFileMax>>10)
+	}
+	return nil
 }
 
 // envPair splits ENV=secret; a bare secret is its own variable.
@@ -139,64 +177,188 @@ func (f *Fleet) SecretAudit(name string, since time.Time) ([]ledger.Release, err
 	return f.db.Releases(name, since)
 }
 
-func (f *Fleet) released(rs []ledger.Release, now time.Time) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	f.releasedCtx(ctx, rs, now)
+// release logs releases before their values are opened; a release that
+// cannot be logged is refused. The alerts go out after, apart from the read.
+func (f *Fleet) release(rs []ledger.Release) error {
+	if _, err := f.db.AddReleases(rs); err != nil {
+		f.Log("ledger: secret release: %v", err)
+		return fmt.Errorf("the audit log could not record this release, so nothing is released: %v", err)
+	}
+	f.secretAlertsDue()
+	return nil
 }
 
-// releasedCtx logs releases and alerts you, once per episode, of a first
-// read of a secret by an agent, of more reads in the window than the policy
-// allows, and of a read in quiet hours.
-func (f *Fleet) releasedCtx(ctx context.Context, rs []ledger.Release, now time.Time) {
-	var first []string
-	for _, r := range rs {
-		before, err := f.db.ReadBefore(r.Secret, r.Agent)
-		if err != nil {
-			f.Log("ledger: secret releases: %v", err)
+// secretAlertsDue asks the alert sender for a pass, never waiting on it.
+func (f *Fleet) secretAlertsDue() {
+	st := f.secretsState()
+	st.start.Do(func() { go f.secretAlertLoop(st) })
+	select {
+	case st.wake <- struct{}{}:
+	default: // a pass is pending; it will see these releases too
+	}
+}
+
+// secretAlertRetry is the first wait before a failed alert is tried again,
+// doubled for each failure in a row up to secretAlertRetryMax.
+const (
+	secretAlertRetry    = 30 * time.Second
+	secretAlertRetryMax = 10 * time.Minute
+)
+
+func (f *Fleet) secretAlertLoop(st *secretsExt) {
+	retry := time.NewTimer(0)
+	<-retry.C
+	wait := secretAlertRetry
+	for {
+		select {
+		case <-st.wake:
+		case <-retry.C:
 		}
-		if err := f.db.AddRelease(r); err != nil {
-			f.Log("ledger: secret release: %v", err)
+		if err := f.sendSecretAlerts(context.Background()); err != nil {
+			f.Log("secret alerts: %v; again in %s", err, wait)
+			retry.Reset(wait)
+			wait = min(2*wait, secretAlertRetryMax)
 			continue
 		}
-		if err == nil && !before {
-			first = append(first, r.Secret)
-		}
+		retry.Stop()
+		wait = secretAlertRetry
 	}
-	if len(rs) == 0 {
-		return
-	}
-	who, agent := releaseWho(rs[0]), rs[0].Agent
-	if len(first) > 0 {
-		sort.Strings(first)
-		f.alert(ctx, agent, fmt.Sprintf("Secret: %s read %s for the first time (%s)", agent, strings.Join(first, ", "), who))
-	}
+}
+
+// sendSecretAlerts tells you, once per episode, of an agent's first read
+// of a secret, of more reads in the window than the policy allows, and of
+// a read in quiet hours. An episode is marked told only once Notify takes
+// it: a failure leaves it for the next pass.
+func (f *Fleet) sendSecretAlerts(ctx context.Context) error {
 	st := f.secretsState()
+	st.sending.Lock()
+	defer st.sending.Unlock()
 	st.mu.Lock()
 	p := st.policy
 	st.mu.Unlock()
-	n, err := f.db.ReleasesSince(now.Add(-p.BurstWindow))
+	if err := f.alertNewReaders(ctx); err != nil {
+		return err
+	}
+	for {
+		cursor, err := f.db.SecretAlertState("cursor")
+		if err != nil {
+			return err
+		}
+		rs, err := f.db.ReleasesAfter(cursor, 500)
+		if err != nil || len(rs) == 0 {
+			return err
+		}
+		if err := f.alertReleases(ctx, p, cursor, rs); err != nil {
+			return err
+		}
+	}
+}
+
+func (f *Fleet) alertNewReaders(ctx context.Context) error {
+	readers, err := f.db.NewReaders()
+	if err != nil || len(readers) == 0 {
+		return err
+	}
+	grace, err := f.db.SecretAlertState("first_read_grace")
 	if err != nil {
-		f.Log("ledger: secret releases: %v", err)
+		return err
 	}
-	st.mu.Lock()
-	burst := err == nil && n > p.BurstReads && !st.inBurst
-	if err == nil {
-		st.inBurst = n > p.BurstReads
+	var quiet []ledger.NewReader
+	byAgent := map[string][]ledger.NewReader{}
+	var agents []string
+	for _, r := range readers {
+		if r.FirstAt.Unix() < grace {
+			quiet = append(quiet, r)
+			continue
+		}
+		if byAgent[r.Agent] == nil {
+			agents = append(agents, r.Agent)
+		}
+		byAgent[r.Agent] = append(byAgent[r.Agent], r)
 	}
-	spell, quiet := p.QuietSpell(now)
-	quiet = quiet && !spell.Equal(st.quietSpell)
-	if quiet {
-		st.quietSpell = spell
+	if err := f.db.ReadersAlerted(quiet); err != nil {
+		return err
 	}
-	st.mu.Unlock()
-	if burst {
-		f.alert(ctx, agent, fmt.Sprintf("Secret: %d reads in the last %s, more than the %d allowed; the latest by %s (%s): fleetctl secret audit",
-			n, Dur(p.BurstWindow), p.BurstReads, agent, who))
+	for _, a := range agents {
+		rs := byAgent[a]
+		var names []string
+		for _, r := range rs {
+			names = append(names, r.Secret)
+		}
+		sort.Strings(names)
+		if err := f.notifySecret(ctx, a, fmt.Sprintf("Secret: %s read %s for the first time (%s)", a, strings.Join(names, ", "), releaseWho(rs[0].Release))); err != nil {
+			return err
+		}
+		if err := f.db.ReadersAlerted(rs); err != nil {
+			return err
+		}
 	}
-	if quiet {
-		f.alert(ctx, agent, fmt.Sprintf("Secret: %s read %s in quiet hours (%s, %s)", agent, releaseNames(rs), p.QuietHours, who))
+	return nil
+}
+
+// alertReleases walks releases after cursor in order, the window of those
+// before them rebuilt from the log. A burst starts at the read that takes
+// the window one over the limit; it is one alert however long it lasts,
+// and a later read that does the same, the window having fallen back to the
+// limit meanwhile, is the next burst.
+func (f *Fleet) alertReleases(ctx context.Context, p config.SecretsPolicy, cursor int64, rs []ledger.Release) error {
+	before, err := f.db.Releases("", rs[0].At.Add(-p.BurstWindow))
+	if err != nil {
+		return err
 	}
+	var window []time.Time
+	for _, r := range before {
+		if r.ID <= cursor {
+			window = append(window, r.At)
+		}
+	}
+	spell, err := f.db.SecretAlertState("quiet_spell")
+	if err != nil {
+		return err
+	}
+	for _, r := range rs {
+		window = slices.DeleteFunc(window, func(at time.Time) bool { return !at.After(r.At.Add(-p.BurstWindow)) })
+		window = append(window, r.At)
+		var msgs []string
+		if len(window) == p.BurstReads+1 {
+			msgs = append(msgs, fmt.Sprintf("Secret: %d reads in the last %s, more than the %d allowed; the latest by %s (%s): fleetctl secret audit",
+				len(window), Dur(p.BurstWindow), p.BurstReads, r.Agent, releaseWho(r)))
+		}
+		s, quiet := p.QuietSpell(r.At)
+		if quiet = quiet && s.Unix() != spell; quiet {
+			msgs = append(msgs, fmt.Sprintf("Secret: %s read %s in quiet hours (%s, %s)", r.Agent, r.Secret, p.QuietHours, releaseWho(r)))
+		}
+		if len(msgs) == 0 {
+			continue
+		}
+		if err := f.notifySecret(ctx, r.Agent, strings.Join(msgs, "\n")); err != nil {
+			return err
+		}
+		if quiet {
+			spell = s.Unix()
+			if err := f.db.SetSecretAlertState("quiet_spell", spell); err != nil {
+				return err
+			}
+		}
+		if err := f.db.SetSecretAlertState("cursor", r.ID); err != nil {
+			return err
+		}
+	}
+	return f.db.SetSecretAlertState("cursor", rs[len(rs)-1].ID)
+}
+
+// notifySecret is alert's, but a failed Notify is an error, for a retry.
+func (f *Fleet) notifySecret(ctx context.Context, agent, text string) error {
+	f.Log("%s", text)
+	if f.notify != nil {
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if err := f.notify.Notify(ctx, text); err != nil {
+			return fmt.Errorf("alert %s: %w", agent, err)
+		}
+	}
+	f.event(agent, "fleet.alert", "", map[string]string{"text": text})
+	return nil
 }
 
 func releaseWho(r ledger.Release) string {
@@ -207,12 +369,4 @@ func releaseWho(r ledger.Release) string {
 		}
 	}
 	return strings.Join(parts, ", ")
-}
-
-func releaseNames(rs []ledger.Release) string {
-	var ns []string
-	for _, r := range rs {
-		ns = append(ns, r.Secret)
-	}
-	return strings.Join(ns, ", ")
 }

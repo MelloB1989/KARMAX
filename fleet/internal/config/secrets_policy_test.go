@@ -68,3 +68,29 @@ func TestQuietSpellIsTheNightARead(t *testing.T) {
 		t.Errorf("a spell within a day: %s %v", s, in)
 	}
 }
+
+func TestFleetYAMLsSecretsTakeEffect(t *testing.T) {
+	c, err := Parse([]byte(awsBase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Secrets.BuildKeyForAgents() || c.Secrets.BurstReads != 20 || c.Secrets.BurstWindow != 10*time.Minute {
+		t.Fatalf("no secrets block: %+v", c.Secrets)
+	}
+	c, err = Parse([]byte(awsBase + "secrets: {agent_build_key: false, burst_reads: 5, burst_window: 2m, quiet_hours: \"22:00-06:00\", tz: UTC}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := c.Secrets; p.BuildKeyForAgents() || p.BurstReads != 5 || p.BurstWindow != 2*time.Minute || p.QuietHours != "22:00-06:00" || p.TZ != "UTC" {
+		t.Fatalf("secrets = %+v", p)
+	}
+	for _, bad := range []string{
+		"secrets: {quiet_hours: soon}\n",
+		"secrets: {burst_window: 10s}\n",
+		"secrets: {tz: Nowhere/Atlantis}\n",
+	} {
+		if _, err := Parse([]byte(awsBase + bad)); err == nil || !strings.Contains(err.Error(), "secrets:") {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+}

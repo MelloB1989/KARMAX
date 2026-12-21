@@ -129,6 +129,7 @@ func run(cfgPath string, once bool) error {
 		return err
 	}
 	f.Log = log.Printf
+	f.SetSecretsPolicy(cfg.Secrets)
 	f.Version, f.Started = server.Version, time.Now() // the watch snapshot's fleetd
 	if karmax.APIToken != "" {
 		f.Karmax = karmax // the gateway: agents call KARMAX's tools, never holding its token
