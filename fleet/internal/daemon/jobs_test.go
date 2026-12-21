@@ -26,6 +26,11 @@ type fakeHosts struct {
 	down       bool
 	hold       chan struct{} // when set, Follow waits for it (or the job's end)
 	files      map[string]string
+	src, stage string            // Ship packs src (the worktree, here) and untars it into stage
+	shipped    []string          // what the last Ship unpacked
+	env        map[string]string // each job's env file, as Start got it
+	say        string            // Follow writes this to the log too
+	jobFiles   []string          // what JobFiles finds
 }
 
 func newFakeHosts() *fakeHosts { return &fakeHosts{containers: map[string][]sched.Container{}} }
@@ -44,21 +49,46 @@ func (h *fakeHosts) did(prefix string) int {
 	return n
 }
 
-func (h *fakeHosts) Ship(_ context.Context, agent, dir string, host sched.Host, _ sched.Config, id, _ string) ([]sched.CacheMount, error) {
+func (h *fakeHosts) Ship(ctx context.Context, agent, dir string, host sched.Host, _ sched.Config, id, _ string) ([]sched.CacheMount, error) {
 	h.log("ship " + id + " " + agent + ":" + dir + " " + host.Name)
+	if h.src == "" {
+		return nil, nil
+	}
+	stage := filepath.Join(h.stage, id)
+	if err := os.MkdirAll(stage, 0o700); err != nil {
+		return nil, err
+	}
+	if _, err := unpack(stage, untarLimits{MaxBytes: 1 << 20, MaxFiles: 100}, packLocal(ctx, packArgs(h.src, nil, config.DefaultShipDeny))); err != nil {
+		return nil, err
+	}
+	var got []string
+	_ = filepath.WalkDir(stage, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			rel, _ := filepath.Rel(stage, p)
+			got = append(got, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	h.mu.Lock()
+	h.shipped = got
+	h.mu.Unlock()
 	return nil, nil
 }
 
 func (h *fakeHosts) Start(_ context.Context, host sched.Host, _ sched.Config, j sched.Job, _ string, _ []sched.CacheMount, env []byte) error {
 	h.log("start " + j.ID + " " + strings.Join(j.Cmd, " "))
 	h.mu.Lock()
+	if h.env == nil {
+		h.env = map[string]string{}
+	}
+	h.env[j.ID] = string(env)
 	h.containers[host.Name] = append(h.containers[host.Name], sched.Container{ID: "c-" + j.ID, Job: j.ID, Task: j.Task, Agent: j.Agent, State: "running"})
 	h.mu.Unlock()
 	return nil
 }
 
 func (h *fakeHosts) Follow(ctx context.Context, host sched.Host, _ sched.Config, id string, w io.Writer) (int, error) {
-	io.WriteString(w, "building "+id+"\n")
+	io.WriteString(w, "building "+id+"\n"+h.say)
 	if h.hold != nil {
 		select {
 		case <-h.hold:
@@ -121,13 +151,19 @@ func (h *fakeHosts) Containers(_ context.Context, host sched.Host) ([]sched.Cont
 	return append([]sched.Container(nil), h.containers[host.Name]...), nil
 }
 
+func (h *fakeHosts) JobFiles(context.Context, sched.Host, sched.Config) ([]string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.jobFiles, nil
+}
+
 func (h *fakeHosts) Kill(_ context.Context, host sched.Host, container string) error {
 	h.log("kill " + container)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var keep []sched.Container
 	for _, c := range h.containers[host.Name] {
-		if c.ID != container {
+		if c.ID != container && sched.ContainerName(c.Job) != container {
 			keep = append(keep, c)
 		}
 	}
@@ -150,6 +186,10 @@ func jobFleet(t *testing.T, edit func(*config.Config)) (*Fleet, *fakeHosts, *out
 		edit(f.cfg)
 	}
 	hosts := newFakeHosts()
+	hosts.src, hosts.stage = t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(hosts.src, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	f.sched.hosts = hosts
 	f.sched.clock = func() time.Time { return t0 }
 	if err := f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0); err != nil {
@@ -204,11 +244,11 @@ func TestAJobIsQueuedPlacedRunAndDone(t *testing.T) {
 			t.Errorf("no %q in %v", step, hosts.calls)
 		}
 	}
-	text, next, err := f.JobLog(j.ID, 0)
+	text, next, err := f.JobLog(j.ID, "", 0)
 	if err != nil || text != "building "+j.ID+"\n" || next != int64(len(text)) {
 		t.Errorf("log: %q %d %v", text, next, err)
 	}
-	if rest, _, _ := f.JobLog(j.ID, next); rest != "" {
+	if rest, _, _ := f.JobLog(j.ID, "", next); rest != "" {
 		t.Errorf("log after its end: %q", rest)
 	}
 	board, err := f.JobBoard(fleetapi.JobQuery{Project: "shop"})
@@ -392,6 +432,9 @@ func TestASubmitIsRefusedPastItsLimits(t *testing.T) {
 		"bad kind":         {Cmd: "make", Kind: "deploy"},
 		"escaping glob":    {Cmd: "make", Artifacts: []string{"../etc/*"}},
 		"ungranted secret": {Cmd: "make", Secrets: []string{"TOKEN=npm"}},
+		"outside worktrees": {Cmd: "make", Dir: "/etc"},
+		"a worktree root":   {Cmd: "make", Dir: "/work/wt"},
+		"escaping dir":      {Cmd: "make", Dir: "/work/wt/../../etc"},
 	} {
 		if r.From == "" {
 			r.From = "agent-03"

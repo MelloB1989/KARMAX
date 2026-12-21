@@ -583,8 +583,11 @@ func (f *Fleet) expireQueued(jobs []ledger.Job, now time.Time) []ledger.Job {
 	for _, j := range jobs {
 		if j.State == ledger.JobQueued && qt > 0 && now.Sub(j.Queued) >= qt {
 			msg := fmt.Sprintf("no build host had room for cpu=%g mem=%gGB disk=%gGB within %s", j.CPU, j.MemGB, j.DiskGB, Dur(qt))
-			if err := f.endJob(j.ID, ledger.JobFailed, nil, msg, now); err != nil {
-				f.Log("ledger: job %s: %v", j.ID, err)
+			if err := f.endJobIf(j.ID, []string{ledger.JobQueued}, ledger.JobFailed, nil, msg, now); err != nil {
+				if !errors.Is(err, ledger.ErrJobMoved) {
+					f.Log("ledger: job %s: %v", j.ID, err)
+				}
+				continue
 			}
 			f.event(j.Agent, "fleet.job.expired", "", map[string]string{"job": j.ID, "task": j.Task})
 			continue
