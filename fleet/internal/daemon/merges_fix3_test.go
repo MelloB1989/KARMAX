@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -48,24 +49,23 @@ func TestTheSharedReposRemoteIsNeverThePushRemote(t *testing.T) {
 
 // With no push remote in fleet.yaml, or one that is a path, file://, ext:: or fd::, nothing is queued.
 func TestNoPushRemoteOrALocalOneRefusesTheMerge(t *testing.T) {
-	for _, url := range []string{"none", "ORIGIN", "file://ORIGIN", "ext::sh -c touch% RAN", "fd::3", "../origin.git"} {
-		t.Run(url, func(t *testing.T) {
-			r := newMergeRig(t, mergePlan)
-			r.reported(t, "cart.go", "package cart\n")
-			gitIn(t, r.canon, "config", "remote.origin.url", r.origin) // a shared repo's remote is no fallback
-			u := strings.NewReplacer("none", "", "ORIGIN", r.origin, "RAN", filepath.Join(r.root, "ran")).Replace(url)
-			r.f.cfg.Merge.PushRemote, r.f.merges.fileRemotes = &u, false
-			_, err := r.f.RequestMerge(context.Background(), fleetapi.MergeRequest{Project: "shop", Task: "cart", Queue: true, From: "lead-shop"}, r.tick())
-			if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "push remote") {
-				t.Fatalf("queued with push remote %q: %v", u, err)
-			}
-			if ms, _ := r.f.db.Merges("shop", false); len(ms) != 0 {
-				t.Fatalf("queued: %+v", ms)
-			}
-			if _, err := os.Stat(filepath.Join(r.root, "ran")); err == nil {
-				t.Fatal("ext:: ran")
-			}
-		})
+	r := newMergeRig(t, mergePlan)
+	r.reported(t, "cart.go", "package cart\n")
+	gitIn(t, r.canon, "config", "remote.origin.url", r.origin) // a shared repo's remote is no fallback
+	ran := filepath.Join(r.root, "ran")
+	r.f.merges.fileRemotes = false
+	for _, u := range []string{"", r.origin, "file://" + r.origin, "ext::sh -c touch% " + ran, "fd::3", "../origin.git"} {
+		r.f.cfg.Merge.PushRemote = &u
+		_, err := r.f.RequestMerge(context.Background(), fleetapi.MergeRequest{Project: "shop", Task: "cart", Queue: true, From: "lead-shop"}, r.tick())
+		if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "push remote") {
+			t.Errorf("queued with push remote %q: %v", u, err)
+		}
+	}
+	if ms, _ := r.f.db.Merges("shop", false); len(ms) != 0 {
+		t.Fatalf("queued: %+v", ms)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Fatal("ext:: ran")
 	}
 }
 
@@ -144,14 +144,17 @@ func TestASubmoduleChangeIsRisky(t *testing.T) {
 
 // What steers an agent (its settings, CLAUDE.md, AGENTS.md, MCP servers) is risky by default.
 func TestAgentConfigIsRiskyByDefault(t *testing.T) {
-	for _, file := range []string{".claude/settings.json", "svc/.claude/commands/x.md", "CLAUDE.md", "web/CLAUDE.md", "AGENTS.md",
-		".mcp.json", "web/.mcp.json", ".fleet/views/x.yaml"} {
-		t.Run(file, func(t *testing.T) {
-			r := newMergeRig(t, strings.Replace(mergePlan, `risky: ["migrations/**"]`, `risky: []`, 1))
-			r.reported(t, file, "x\n")
-			if m := r.queue(t); len(m.Risky) != 1 || m.Risky[0] != file || m.Approval == 0 {
-				t.Fatalf("%s is not risky: %+v", file, m)
-			}
-		})
+	files := []string{".claude/settings.json", "svc/.claude/commands/x.md", "CLAUDE.md", "web/CLAUDE.md", "AGENTS.md",
+		".mcp.json", "web/.mcp.json", ".fleet/views/x.yaml"}
+	r := newMergeRig(t, strings.Replace(mergePlan, `risky: ["migrations/**"]`, `risky: []`, 1))
+	_, branch, _ := r.cartBranch(t)
+	for _, file := range files[1:] {
+		r.work(t, branch, file, "x\n")
+	}
+	r.reported(t, files[0], "x\n")
+	m := r.queue(t)
+	slices.Sort(files)
+	if got := slices.Sorted(slices.Values(m.Risky)); !slices.Equal(got, files) || m.Approval == 0 {
+		t.Fatalf("risky %v, want %v", got, files)
 	}
 }
