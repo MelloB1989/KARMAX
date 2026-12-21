@@ -20,12 +20,17 @@ import (
 // hardened are the settings every fetch between fleetd's clone and the shared code runs with: no hooks, monitors,
 // submodules or background gc, and every object checked.
 var hardened = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "transfer.fsckObjects=true",
-	"-c", "protocol.file.allow=always", "-c", "fetch.recurseSubmodules=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
+	"-c", "fetch.recurseSubmodules=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
 	"-c", "core.alternateRefsCommand=true"}
 
-// fetchArgs is a hardened fetch from src of refspecs; src's own upload-pack setting never applies.
+// only lets one command use url's transport, and no other (runGit reads it).
+func only(url string) []string {
+	return []string{"-c", "protocol." + safegit.URLProtocol(url) + ".allow=always"}
+}
+
+// fetchArgs is a hardened fetch from src of refspecs, over src's transport alone; src's own upload-pack setting never applies.
 func fetchArgs(src string, refspecs ...string) []string {
-	args := append(append([]string{}, hardened...), "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
+	args := append(append(only(src), hardened...), "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
 		"--upload-pack=git-upload-pack", "--end-of-options", src)
 	return append(args, refspecs...)
 }
@@ -46,24 +51,27 @@ func (f *Fleet) cloneLock(repo string) *sync.Mutex {
 // cloneDir is fleetd's own clone of repo.
 func (f *Fleet) cloneDir(repo string) string { return filepath.Join(f.mergesDir(), repo+".git") }
 
-// pushName is the remote fleetd's clone pushes the base to, and fetches it from.
+// pushName is the remote whose URL fleetd's clone keeps: the base is pushed there and fetched from there, by URL.
 const pushName = "push"
 
-// clone is fleetd's clone of repo, made on first use, and whether it has a push remote. The push remote's URL is read
-// from the canonical repo once, when the clone is made, and kept in the clone's own config from then on.
-func (f *Fleet) clone(ctx context.Context, repo string) (dir string, remote bool, err error) {
+// clone is fleetd's clone of repo, made on first use, and its push remote's URL ("" for none). The URL is read from
+// the canonical repo once, when the clone is made, and kept in the clone's own config from then on.
+func (f *Fleet) clone(ctx context.Context, repo string) (dir, url string, err error) {
 	if repo == "" || repo != filepath.Base(repo) || strings.HasPrefix(repo, ".") {
-		return "", false, fmt.Errorf("repo %q is no directory name", repo)
+		return "", "", fmt.Errorf("repo %q is no directory name", repo)
 	}
 	dir = f.cloneDir(repo)
 	if _, err := os.Stat(filepath.Join(dir, "config")); err != nil {
 		if err := f.makeClone(ctx, repo, dir); err != nil {
 			_ = os.RemoveAll(dir)
-			return "", false, fmt.Errorf("fleetd's clone of %s: %w", repo, err)
+			return "", "", fmt.Errorf("fleetd's clone of %s: %w", repo, err)
 		}
 	}
 	out, err := f.git(ctx, dir, "config", "--get", "remote."+pushName+".url")
-	return dir, err == nil && strings.TrimSpace(out) != "", nil
+	if err != nil {
+		return dir, "", nil
+	}
+	return dir, strings.TrimSpace(out), nil
 }
 
 func (f *Fleet) makeClone(ctx context.Context, repo, dir string) error {
@@ -135,8 +143,8 @@ func (f *Fleet) fetchBase(ctx context.Context, repo, base string) (string, strin
 		return "", "", err
 	}
 	src := f.repoDir(repo)
-	if remote {
-		src = pushName
+	if remote != "" {
+		src = remote
 	}
 	mu := f.cloneLock(repo)
 	mu.Lock()
@@ -166,8 +174,8 @@ func (f *Fleet) fetchBranch(ctx context.Context, repo, task, branch string) (str
 	mu := f.cloneLock(repo)
 	mu.Lock()
 	_, err = f.git(ctx, dir, fetchArgs(f.repoDir(repo), spec)...)
-	if err != nil && remote {
-		_, err = f.git(ctx, dir, fetchArgs(pushName, spec)...)
+	if err != nil && remote != "" {
+		_, err = f.git(ctx, dir, fetchArgs(remote, spec)...)
 	}
 	mu.Unlock()
 	if err != nil {
@@ -188,10 +196,11 @@ func (f *Fleet) commitOf(ctx context.Context, dir, ref string) (string, error) {
 	return "", errors.New("no commit at " + ref)
 }
 
-// pushBase pushes result to the push remote's base, only while that base is still the commit fleetd checked.
-func (f *Fleet) pushBase(ctx context.Context, dir, base, checked, result string) error {
-	_, err := f.git(ctx, dir, "push", "--porcelain", "--no-verify", "--force-with-lease=refs/heads/"+base+":"+checked,
-		"--end-of-options", pushName, result+":refs/heads/"+base)
+// pushBase pushes result to the base at url, over url's transport alone, only while that base is still the commit
+// fleetd checked.
+func (f *Fleet) pushBase(ctx context.Context, dir, url, base, checked, result string) error {
+	_, err := f.git(ctx, dir, append(only(url), "push", "--porcelain", "--no-verify", "--force-with-lease=refs/heads/"+base+":"+checked,
+		"--end-of-options", url, result+":refs/heads/"+base)...)
 	return err
 }
 

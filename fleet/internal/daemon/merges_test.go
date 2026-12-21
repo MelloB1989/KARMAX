@@ -18,7 +18,6 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
-	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
 // gitIn runs git in dir for a test and returns its trimmed output.
@@ -90,8 +89,6 @@ func newMergeRig(t *testing.T, planYAML string) *mergeRig {
 
 	f, boxes, d, _ := projectFleet(t, planYAML)
 	f.git, f.cfg.Code = runGit, filepath.Join(root, "code")
-	safegit.Configure(safegit.Options{Protocols: "file"}) // origin is a path here
-	t.Cleanup(func() { safegit.Configure(safegit.Options{}) })
 	f.cfg.Merge.ReviewModel = ""
 	f.cfg.BuildHosts = map[string]config.BuildHost{"build-1": {Exec: []string{"docker", "--context", "build-1"}, SSH: "fleetbuild@build-1",
 		Capacity: config.Capacity{CPU: 8, MemGB: 16, DiskGB: 100}, JobRoot: "/var/tmp/fleet-jobs", CacheDir: "/var/cache/fleet-deps"}}

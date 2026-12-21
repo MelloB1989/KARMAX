@@ -1070,15 +1070,15 @@ func (f *Fleet) finishMerge(ctx context.Context, p *ledger.Project, m *ledger.Me
 		f.backToReady(m, err.Error(), now)
 		return err
 	}
-	if remote {
-		if err := f.pushBase(ctx, dir, m.Base, base, result); err != nil {
+	if remote != "" {
+		if err := f.pushBase(ctx, dir, remote, m.Base, base, result); err != nil {
 			why := fmt.Sprintf("push to %s: %v", m.Base, err)
 			f.backToReady(m, why, now)
 			return errors.New(why)
 		}
 	}
-	if err := f.advanceCanonical(ctx, m.Repo, m.Base, mergeRef(m.ID), remote); err != nil {
-		if !remote {
+	if err := f.advanceCanonical(ctx, m.Repo, m.Base, mergeRef(m.ID), remote != ""); err != nil {
+		if remote == "" {
 			why := "fast-forward " + m.Base + ": " + err.Error()
 			f.backToReady(m, why, now)
 			return errors.New(why)

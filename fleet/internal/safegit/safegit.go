@@ -87,17 +87,25 @@ func sshCommand() string {
 	return "ssh" // not the repo's
 }
 
-// Protocols is GIT_ALLOW_PROTOCOL as every call sets it.
-func Protocols() string {
-	if p := current().Protocols; p != "" {
-		return p
+// URLProtocol is the transport git takes for url: file for a path or file://, ssh for user@host:path or ssh://,
+// else url's scheme.
+func URLProtocol(url string) string {
+	if scheme, _, ok := strings.Cut(url, "://"); ok && scheme != "" && !strings.ContainsAny(scheme, "/:@") {
+		return strings.ToLower(scheme)
 	}
-	return "ssh:https"
+	colon := strings.IndexByte(url, ':')
+	if colon > 0 && !strings.Contains(url[:colon], "/") {
+		return "ssh"
+	}
+	return "file"
 }
 
 func vars() []string {
 	o := current()
-	proto := Protocols()
+	proto := o.Protocols
+	if proto == "" {
+		proto = "ssh:https"
+	}
 	v := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
 		"GIT_ASKPASS=true", "SSH_ASKPASS=", "GIT_PAGER=cat", "GIT_EDITOR=true", "GIT_SEQUENCE_EDITOR=true",
 		"GIT_EXTERNAL_DIFF=", "GIT_PROTOCOL_FROM_USER=0", "GIT_ALLOW_PROTOCOL=" + proto, "GIT_NO_REPLACE_OBJECTS=1",

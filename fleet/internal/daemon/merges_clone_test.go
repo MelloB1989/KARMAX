@@ -77,7 +77,7 @@ func TestThePushLeasesTheCheckedBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := r.landElsewhere(t, "docs.md", "docs\n")
-	if err := r.f.pushBase(ctx, dir, "main", base, head); err == nil {
+	if err := r.f.pushBase(ctx, dir, r.origin, "main", base, head); err == nil {
 		t.Fatal("a push over a base that moved went through")
 	}
 	if o := gitIn(t, r.origin, "rev-parse", "main"); o != other {
@@ -158,5 +158,24 @@ func TestTheBuiltInRiskyPathsHoldAMerge(t *testing.T) {
 				t.Fatalf("%s is not risky: %+v", file, m)
 			}
 		})
+	}
+}
+
+// A merge-pipeline command may use its own URL's transport and no other; any other command gets safegit's default.
+func TestOnlyTheURLsProtocolIsAllowed(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{only("/srv/git/shop.git"), "GIT_ALLOW_PROTOCOL=file"},
+		{only("git@github.com:example/shop.git"), "GIT_ALLOW_PROTOCOL=ssh"},
+		{only("https://github.com/example/shop.git"), "GIT_ALLOW_PROTOCOL=https"},
+		{[]string{"-c", "protocol.ext:file.allow=always"}, ""},
+		{[]string{"push", "-c", "protocol.file.allow=always"}, ""},
+	} {
+		got := strings.Join(onlyProtocol(append(c.args, "fetch")), ",")
+		if got != c.want {
+			t.Errorf("%v: %q, want %q", c.args, got, c.want)
+		}
 	}
 }

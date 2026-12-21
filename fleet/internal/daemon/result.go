@@ -84,7 +84,7 @@ func (f *Fleet) commits(repo, branch string) ([]string, string) {
 
 // runGit runs git in dir and returns its stdout; stderr goes only into the error.
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd, err := safegit.Command(ctx, dir, fileProtocol(args), args...)
+	cmd, err := safegit.Command(ctx, dir, onlyProtocol(args), args...)
 	if err != nil {
 		return "", err
 	}
@@ -97,12 +97,14 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 	return string(out), nil
 }
 
-// fileProtocol lets a fetch that asks for it (-c protocol.file.allow=always, the merge pipeline's between fleetd's clone
-// and the shared code) use local paths too.
-func fileProtocol(args []string) []string {
+// onlyProtocol is the transport a command that names one (-c protocol.<name>.allow=always: the merge pipeline's push
+// and fetches) may use, and no other.
+func onlyProtocol(args []string) []string {
 	for i := 0; i+1 < len(args) && args[i] == "-c"; i += 2 {
-		if args[i+1] == "protocol.file.allow=always" {
-			return []string{"GIT_ALLOW_PROTOCOL=file:" + safegit.Protocols()}
+		if p, ok := strings.CutPrefix(args[i+1], "protocol."); ok {
+			if name, ok := strings.CutSuffix(p, ".allow=always"); ok && name != "" && !strings.ContainsAny(name, ":=.") {
+				return []string{"GIT_ALLOW_PROTOCOL=" + name}
+			}
 		}
 	}
 	return nil
