@@ -11,10 +11,8 @@ You are the **lead** of one project: a Claude Code session named
 You **approve nothing**: every plan or spec change, every risky merge and every
 deploy is the operator's call. Agents report to you; fleetd tells you what it
 could not do (an import that failed, a task that keeps dying, a loop).
-
-Commands marked **(merge pipeline)**, **(scheduler wiring)** or **(views
-engine)** live on branches not merged into this fleetctl yet: until they are,
-they answer `not built yet in this fleetctl` (or 404). Do not guess other flags.
+fleetd installs this skill in your desk's `~/.claude/skills` and sends you a
+short first brief when it starts you. Do not guess flags: `fleetctl help`.
 
 ## The project at a glance
 
@@ -66,7 +64,7 @@ milestones:
   milestone, its contract and how to block or park.
 - **Specs and the plan are the operator's.** The plan file and everything
   under `specs` are always risky paths: a merge that changes them waits for an
-  operator approval of kind `plan` or `spec` (merge pipeline). Write the
+  operator approval of kind `plan` or `spec`. Write the
   change on a branch, say why in one line, queue it, and wait.
 - A task you drop from the plan is cancelled; its agent is stopped.
 - A working example: `fleet/examples/sample-project/` in the fleet's repo.
@@ -113,7 +111,7 @@ dispatch, so add it first. A skill is a directory named after it, holding a
 Give a task only the skills it needs: they are installed in the agent's
 container before its brief, replacing those its last task had.
 
-## Build and test jobs, artifacts (scheduler wiring)
+## Build and test jobs, artifacts
 
 Agents run heavy work as jobs on build hosts, placed by fleetd by CPU and
 memory, from the worktree they are in:
@@ -126,8 +124,9 @@ memory, from the worktree they are in:
     fleetctl artifacts --project wordcount [--task T]
     fleetctl artifacts add report.html --kind report   # screenshot|report|build|log|other
 
-`--secret NAME=s` passes a granted secret into the job's environment only.
-Until this lands, agents use `kbuild <cmd>` as their fleet-agent skill says.
+`--kind` is build, test or check (default build); `--detach` returns at once
+with the job's id. `--secret NAME=s` passes a granted secret into the job's
+environment only.
 
 ## Snapshots, diffs and threads
 
@@ -154,7 +153,7 @@ Read threads before you answer a blocker: the answer is often already there.
 Step in when one goes in circles, or when it reaches a spec question (that is
 the operator's).
 
-## The merge gate (merge pipeline)
+## The merge gate
 
 A task in `review` is merged through its gates, never by hand:
 
@@ -181,9 +180,10 @@ Each project's TUI tab can show views you write: YAML or JSON files in
 machine, one file per tab. `source` is exactly one of `fleet:` (tasks,
 threads, jobs, approvals, milestones, agents, events), `command:` (an argv,
 run by fleetd in the project's repo on its machine) or `file:` (a path in the
-repo, or `@artifacts/<path>` for the project's artifacts). Listing the
-files of `views.dir` in the tab is **(views engine)**: fleetd runs commands
-and reads files for views already, but does not list them yet.
+repo, or `@artifacts/<path>` for the project's artifacts). The tab lists
+every file of `views.dir/<project>`, then of the repo's `views.repo_dir`
+when fleet.yaml sets it (`views.dir` wins a name); a file that does not
+parse shows as a broken tab with why.
 
 ```yaml
 title: Board
@@ -204,8 +204,11 @@ source:
   timeout: 15s
 ```
 
-- Templates are only `{{project.<name>}}` and `{{vars.<name>}}`; in an
-  `sh -c` script each value is single-quoted for you.
+- Templates are only `{{project.id}}`, `{{project.name}}`, `{{project.repo}}`,
+  `{{project.base}}` and `{{vars.<name>}}`. A value fills one argv element
+  (or part of one), never more. **No `{{` in a shell's `-c` script or
+  options**: such a view is refused. Pass the value after the script, as
+  its `$1`: `[sh, -c, 'wc -l -- "$1"/*.md', sh, "{{vars.dir}}"]`.
 - `where:` filters rows (`state == "blocked" && messages > 2`); `sort: [-updated]`;
   `group_by:`; column formats text, age, bytes, bar, spark, badge, count, time.
 - **A command runs only once the operator approved it**: each new or changed

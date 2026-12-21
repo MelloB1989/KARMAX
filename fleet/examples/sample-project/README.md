@@ -19,5 +19,6 @@ directory, with `main` as its base, then on fleetd's machine:
     fleetctl project show wordcount
 
 `$STATE_DIR` is fleet.yaml's `state_dir` (views go in `views.dir`, default
-`state_dir/views`). `count-chars` and `stopwords` are ready at once;
+`state_dir/views`; or set `views.repo_dir: views` and fleetd lists
+the repo's own `views/` too). `count-chars` and `stopwords` are ready at once;
 `wc-flags` waits for `count-chars` to merge, `wc-json` for both.

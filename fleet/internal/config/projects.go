@@ -232,6 +232,8 @@ func (s Snapshots) On() bool { return s.Enabled == nil || *s.Enabled }
 type Views struct {
 	// Dir holds them, a folder per project; default state_dir/views.
 	Dir string `yaml:"dir"`
+	// RepoDir is a folder in each project's repo with more of them (views, say); "" reads none. Dir's win a name.
+	RepoDir string `yaml:"repo_dir"`
 	// MaxDataBytes caps one view's JSON data file; default 4 MiB.
 	MaxDataBytes int64 `yaml:"max_data_bytes"`
 	// CommandTimeout ends a source command when its view names none; default 10s, at most 60s.

@@ -42,7 +42,7 @@ func newProjView(ps *projState, s fleetapi.ViewSpec, c *Ctx) *projView {
 	spec.Name = cmpStr(s.Name, spec.Name)
 	sum, _ := ps.summary()
 	env := views.Env{
-		Project: map[string]string{"name": ps.id, "repo": sum.Repo, "base": sum.Base},
+		Project: map[string]string{"id": ps.id, "name": ps.id, "repo": sum.Repo, "base": sum.Base},
 		Fleet:   &projFleet{cl: c.Client, project: ps.id},
 		Now:     ps.now,
 	}
