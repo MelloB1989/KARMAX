@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -150,12 +151,8 @@ func TestSkillsInstallUpdateAndLeaveOthersAlone(t *testing.T) {
 		t.Fatal("rm took a path for a name")
 	}
 
-	// A task run with skills opens by saying which, and how to get them.
-	line, err := skillsLine([]string{"review,edit-video", "review"}, reg.List())
-	if err != nil || !strings.Contains(line, "Skills for this task: review, edit-video.") || !strings.Contains(line, "`fleetctl skills install review edit-video`") {
-		t.Fatalf("skills line %q, %v", line, err)
-	}
-	if _, err := skillsLine([]string{"nobody"}, reg.List()); err == nil {
-		t.Fatal("a task was given a skill fleetd does not publish")
+	// --skill names, split at commas, each once.
+	if got := skillNames([]string{"review,edit-video", " review "}); !slices.Equal(got, []string{"review", "edit-video"}) {
+		t.Fatalf("skill names %q", got)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -271,32 +272,15 @@ func removeSkill(dir, name string) error {
 	return os.RemoveAll(filepath.Join(dir, name))
 }
 
-// skillsLine is what a brief opens with when its task comes with skills: the
-// names, and the one command that puts them where the agent's Claude Code
-// reads them.
-func skillsLine(want []string, published []skills.Skill) (string, error) {
-	have := map[string]bool{}
-	for _, s := range published {
-		have[s.Name] = true
-	}
-	var names []string
-	seen := map[string]bool{}
+// skillNames is --skill's names, split at commas, each once.
+func skillNames(want []string) []string {
+	var out []string
 	for _, w := range want {
 		for _, n := range strings.Split(w, ",") {
-			n = strings.TrimSpace(n)
-			if n == "" || seen[n] {
-				continue
+			if n = strings.TrimSpace(n); n != "" && !slices.Contains(out, n) {
+				out = append(out, n)
 			}
-			if !have[n] {
-				return "", fmt.Errorf("fleetd publishes no skill named %s (fleetctl skills lists them)", n)
-			}
-			seen[n] = true
-			names = append(names, n)
 		}
 	}
-	if len(names) == 0 {
-		return "", errors.New("--skill needs a skill's name")
-	}
-	return fmt.Sprintf("Skills for this task: %s. Before anything else run `fleetctl skills install %s`, then use each one as it says.",
-		strings.Join(names, ", "), strings.Join(names, " ")), nil
+	return out
 }
