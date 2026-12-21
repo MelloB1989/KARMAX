@@ -2,8 +2,8 @@ package config
 
 import (
 	"os"
-	"slices"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
