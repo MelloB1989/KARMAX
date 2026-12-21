@@ -133,6 +133,13 @@ func run(cfgPath string, once bool) error {
 	if karmax.APIToken != "" {
 		f.Karmax = karmax // the gateway: agents call KARMAX's tools, never holding its token
 	}
+	if a := cfg.Karmax.Asks; a != nil {
+		if tok := env[a.TokenEnv]; tok != "" {
+			f.SetAsks(outbound.KarmaxAsks{URL: a.URL, Token: tok}) // project approvals reach the operator's chats
+		} else {
+			log.Printf("karmax.asks: %s is not set in %s; approvals go out through notify", a.TokenEnv, cfg.EnvFile)
+		}
+	}
 	if m := cfg.Memory; m != nil {
 		if key := env[m.KeyEnv]; key != "" {
 			f.Memory = &memory.Client{URL: m.URL, Key: key, Namespace: m.Namespace}
