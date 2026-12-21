@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 
 	"github.com/MelloB1989/karmax/internal/mcp"
 	"github.com/MelloB1989/karmax/internal/policy"
@@ -34,6 +35,9 @@ type KarmaxConfig struct {
 	Integrations RegistryConfig `yaml:"integrations"`
 	// CallArchive keeps every call's audio, transcript and logs; off until dir is set.
 	CallArchive CallArchiveConfig `yaml:"call_archive"`
+	// OpsAsk puts explicit decisions to the operator on every operator chat
+	// (internal/opsask); off until enabled.
+	OpsAsk OpsAskConfig `yaml:"opsask"`
 
 	// AutoStarted names agents that did not set triggers.run_on_start but that
 	// a comms channel or webhook route delivers to; Load switched them on. The
@@ -207,6 +211,23 @@ type PacingConfig struct {
 	TypingCharsPerSecond float64 `yaml:"typing_chars_per_second"`
 	MinTypingSeconds     float64 `yaml:"min_typing_seconds"`
 	MaxTypingSeconds     float64 `yaml:"max_typing_seconds"`
+}
+
+// OpsAskConfig turns on operator asks. An ask's callback may reach only
+// loopback, FleetdURL's host and CallbackHosts.
+type OpsAskConfig struct {
+	Enabled       bool     `yaml:"enabled"`
+	FleetdURL     string   `yaml:"fleetd_url"`
+	CallbackHosts []string `yaml:"callback_hosts"`
+}
+
+// AllowedCallbackHosts is FleetdURL's host:port and CallbackHosts.
+func (c OpsAskConfig) AllowedCallbackHosts() []string {
+	out := append([]string(nil), c.CallbackHosts...)
+	if u, err := url.Parse(c.FleetdURL); err == nil && u.Host != "" {
+		out = append(out, u.Host)
+	}
+	return out
 }
 
 type ChannelConfig struct {

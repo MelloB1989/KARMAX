@@ -1,0 +1,24 @@
+╭─ Timeline ───────────╮┏━ M internal/relay/relay.go ━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+│  ◆ Merge the relay 5h│┃@@ -10,7 +10,8 @@ import (                            ┃
+│  ● relay: a ti… 1h30m│┃10 10  // Relay carries a message to a peer on anothe…┃
+│  ◌ snapshot: 2 f… 40m│┃11 11  type Relay struct {                            ┃
+│▸ ● relay: test Se… 5m│┃12    -    Addr string                                ┃
+╰──────────────────────╯┃   12 +    Addr    string                             ┃
+╭─ Files 5 +8 −4 ──────╮┃   13 +    Timeout time.Duration                      ┃
+│▸ M …ay/relay.go +3 −2│┃13 14      /* the peers it knows,                     ┃
+│  R …cs/notes.md +0 −0│┃14 15         by name */                              ┃
+│  A …lay_test.go +5 −0│┃15 16      peers map[string]string                    ┃
+│  D build-1.sh   +0 −2│┃@@ -40,6 +41,6 @@ func (r *Relay) Send(to, text strin…┃
+│  B logo.png       bin│┃40 41      if _, ok := r.peers[to]; !ok {             ┃
+│                      │┃41 42          return fmt.Errorf("no peer %q", to)    ┃
+│                      │┃42 43      }                                          ┃
+│                      │┃43    -    return r.post(to, text)                    ┃
+│                      │┃   44 +    return r.post(to, text, "a rather long lin…┃
+│                      │┃44 45  }                                              ┃
+│                      │┃                                                      ┃
+│                      │┃                                                      ┃
+│                      │┃                                                      ┃
+│                      │┃                                                      ┃
+│                      │┃                                                      ┃
+│                      │┃at ddddddd · unified (too narrow for side by sid… 1/16┃
+╰──────────────────────╯┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
