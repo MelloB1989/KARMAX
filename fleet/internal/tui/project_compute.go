@@ -141,6 +141,9 @@ func hostLoad(t *Theme, hl fleetapi.BuildHostLoad, w int) string {
 	if hl.MaxJobs > 0 {
 		jobs += fmt.Sprintf("/%d", hl.MaxJobs)
 	}
+	if hl.Waking && !hl.Disabled {
+		return Fit(paint(t.Amber, "◐ waking ")+t.Strong.Render(hl.Name)+"  "+t.Muted.Render("jobs ")+lipgloss.NewStyle().Foreground(t.Text).Render(jobs), w)
+	}
 	parts := []string{state + " " + t.Strong.Render(Fit(hl.Name, 9)), gauge("cpu", hl.UsedCPU, hl.CPU, ""), gauge("mem", hl.UsedMemGB, hl.MemGB, "G"),
 		gauge("disk", hl.UsedDiskGB, hl.DiskGB, "G"), t.Muted.Render("jobs ") + lipgloss.NewStyle().Foreground(t.Text).Render(jobs)}
 	if w >= 120 {

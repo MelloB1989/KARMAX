@@ -4,7 +4,10 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
@@ -113,5 +116,16 @@ func TestAViewReadsTheMergeQueue(t *testing.T) {
 	}
 	if len(recs) != len(d.Merges) || recs[0]["task"] != d.Merges[0].Task {
 		t.Errorf("merges %v, want %d like %+v", recs, len(d.Merges), d.Merges[0])
+	}
+}
+
+func TestAWakingBuildHostSaysSo(t *testing.T) {
+	th := NewTheme(true)
+	got := ansi.Strip(hostLoad(th, fleetapi.BuildHostLoad{Name: "build-1", Waking: true, MaxJobs: 4}, 120))
+	if !strings.Contains(got, "waking build-1") || strings.Contains(got, "cpu") {
+		t.Errorf("a waking host shows %q", got)
+	}
+	if got := ansi.Strip(hostLoad(th, fleetapi.BuildHostLoad{Name: "build-1", Reachable: true, CPU: 8}, 120)); strings.Contains(got, "waking") {
+		t.Errorf("an awake host shows %q", got)
 	}
 }
