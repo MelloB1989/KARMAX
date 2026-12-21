@@ -37,6 +37,8 @@ type Approval struct {
 	Kind    string `json:"kind"`
 	Project string `json:"project,omitempty"`
 	Ref     string `json:"ref,omitempty"`
+	// AskID is the KARMAX ask that carries it to the operator's chats, if any.
+	AskID string `json:"ask_id,omitempty"`
 }
 
 // Approval kinds: a KARMAX tool write, and the gates of a project.
@@ -66,14 +68,14 @@ func (db *DB) AddApproval(a Approval) (int64, error) {
 }
 
 const approvalCols = `id, agent, COALESCE(task,''), tool, COALESCE(args,'{}'), COALESCE(reason,''), state,
-	COALESCE(decided_by,''), COALESCE(note,''), at, decided, expires, COALESCE(kind,'karmax'), COALESCE(project,''), COALESCE(ref,'')`
+	COALESCE(decided_by,''), COALESCE(note,''), at, decided, expires, COALESCE(kind,'karmax'), COALESCE(project,''), COALESCE(ref,''), COALESCE(ask_id,'')`
 
 func scanApproval(row interface{ Scan(...any) error }) (Approval, error) {
 	var a Approval
 	var args string
 	var at, expires int64
 	var decided sql.NullInt64
-	err := row.Scan(&a.ID, &a.Agent, &a.Task, &a.Tool, &args, &a.Reason, &a.State, &a.DecidedBy, &a.Note, &at, &decided, &expires, &a.Kind, &a.Project, &a.Ref)
+	err := row.Scan(&a.ID, &a.Agent, &a.Task, &a.Tool, &args, &a.Reason, &a.State, &a.DecidedBy, &a.Note, &at, &decided, &expires, &a.Kind, &a.Project, &a.Ref, &a.AskID)
 	a.Args = json.RawMessage(args)
 	a.At, a.Decided, a.Expires = time.Unix(at, 0).UTC(), fromUnix(decided), time.Unix(expires, 0).UTC()
 	return a, err
@@ -153,4 +155,17 @@ func (db *DB) ExpireApprovals(now time.Time) ([]Approval, error) {
 		}
 	}
 	return out, nil
+}
+
+// SetApprovalAsk records the KARMAX ask that carries a request and the hash of its callback token.
+func (db *DB) SetApprovalAsk(id int64, askID, tokenHash string) error {
+	_, err := db.sql.Exec(`UPDATE approvals SET ask_id=?, ask_token=? WHERE id=?`, nullStr(askID), nullStr(tokenHash), id)
+	return err
+}
+
+// ApprovalAskToken is the hash of a request's callback token, "" when it has none.
+func (db *DB) ApprovalAskToken(id int64) (string, error) {
+	var h string
+	err := db.sql.QueryRow(`SELECT COALESCE(ask_token,'') FROM approvals WHERE id=?`, id).Scan(&h)
+	return h, err
 }
