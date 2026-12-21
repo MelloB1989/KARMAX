@@ -156,3 +156,66 @@ func TestSkillsInstallUpdateAndLeaveOthersAlone(t *testing.T) {
 		t.Fatalf("skill names %q", got)
 	}
 }
+
+func TestALeadKeepsAProjectsSkillsLibraryOnFleetdsMachine(t *testing.T) {
+	dir := t.TempDir()
+	yml := "home: /home/op\nstate_dir: " + dir + "/state\nhosts:\n  h1: {exec: [docker]}\n" +
+		"orchestrator: {host: h1, native: true}\nagents:\n  agent-01: {host: h1, token_env: T1}\n"
+	if err := os.WriteFile(dir+"/fleet.yaml", []byte(yml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(dir, "src", "go-service")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "SKILL.md"), []byte("---\nname: go-service\ndescription: Write a Go service\n---\nv1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := &serve{out: map[string]string{"/v1/whoami": `{"scope":"full"}`}}
+	ctlEnv(t, s)
+	t.Setenv("FLEET_CONFIG", dir+"/fleet.yaml")
+	lib := filepath.Join(dir, "state", "skills", "shop")
+
+	if _, err := ctlRun("skills", "lib", "shop", "add", src); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := ctlRun("skills", "lib", "shop", "ls"); err != nil || !strings.Contains(out, "go-service") || !strings.Contains(out, "Write a Go service") {
+		t.Fatalf("ls: %q, %v", out, err)
+	}
+
+	// Added again, it replaces the copy whole.
+	if err := os.WriteFile(filepath.Join(src, "SKILL.md"), []byte("---\nname: go-service\ndescription: Write a Go service\n---\nv2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctlRun("skills", "lib", "shop", "add", src); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(lib, "go-service", "SKILL.md")); !strings.Contains(string(b), "v2") {
+		t.Errorf("after the second add: %q", b)
+	}
+	if ents, _ := os.ReadDir(lib); len(ents) != 1 {
+		t.Errorf("library holds %d entries, want 1", len(ents))
+	}
+
+	if _, err := ctlRun("skills", "lib", "shop", "add", filepath.Join(dir, "src")); err == nil {
+		t.Error("added a directory that is not a skill")
+	}
+	if _, err := ctlRun("skills", "lib", "shop", "rm", "../shop"); err == nil {
+		t.Error("rm took a path for a name")
+	}
+	if _, err := ctlRun("skills", "lib", "../x", "ls"); err == nil {
+		t.Error("a path was taken for a project")
+	}
+	if _, err := ctlRun("skills", "lib", "shop", "rm", "go-service"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(lib, "go-service")); err == nil {
+		t.Error("rm left the skill there")
+	}
+
+	// Only the full scope keeps a library.
+	s.out["/v1/whoami"] = `{"scope":"relay"}`
+	if _, err := ctlRun("skills", "lib", "shop", "add", src); err == nil || !strings.Contains(err.Error(), "full scope") {
+		t.Errorf("relay scope: %v", err)
+	}
+}
