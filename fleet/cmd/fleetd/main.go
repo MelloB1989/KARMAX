@@ -33,6 +33,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/otlp"
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
 	"github.com/MelloB1989/karmax/fleet/internal/quotaprobe"
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 	"github.com/MelloB1989/karmax/fleet/internal/server"
 	"github.com/MelloB1989/karmax/fleet/internal/skills"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
@@ -48,11 +49,20 @@ func defaultConfig() string {
 }
 
 func main() {
+	safegit.ServeHelper() // cleanup's script runs its git through fleetd's gate, which fleetd serves it
 	cfgPath := flag.String("config", defaultConfig(), "fleet.yaml")
 	once := flag.Bool("once", false, "run one tick and exit")
+	check := flag.Bool("check", false, "check the config and its tokens, then exit")
 	flag.Parse()
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	log.SetPrefix("fleetd: ")
+	if *check {
+		if _, _, _, err := configure(*cfgPath, false); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("%s: ok\n", *cfgPath)
+		return
+	}
 	if err := run(*cfgPath, *once); err != nil {
 		log.Fatal(err)
 	}
@@ -75,10 +85,15 @@ func loadEnv(path string) map[string]string {
 	return env
 }
 
-func run(cfgPath string, once bool) error {
+// configure is the config, its env file and the API's tokens, refused as run
+// would refuse them.
+func configure(cfgPath string, once bool) (*config.Config, map[string]string, server.Tokens, error) {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
-		return err
+		return nil, nil, server.Tokens{}, err
+	}
+	for _, w := range cfg.Warnings {
+		log.Printf("%s: warning: %s", cfgPath, w)
 	}
 	env := loadEnv(cfg.EnvFile)
 	tokens := server.Tokens{Full: env[cfg.TokenEnv], Relay: env[cfg.RelayTokenEnv]}
@@ -91,10 +106,18 @@ func run(cfgPath string, once bool) error {
 		}
 	}
 	if err := checkTokens(tokens, cfg); err != nil {
-		return err
+		return nil, nil, server.Tokens{}, err
 	}
 	if tokens.Full == "" && !once {
-		return fmt.Errorf("%s is not set in %s: fleetd refuses to serve its API without a token", cfg.TokenEnv, cfg.EnvFile)
+		return nil, nil, server.Tokens{}, fmt.Errorf("%s is not set in %s: fleetd refuses to serve its API without a token", cfg.TokenEnv, cfg.EnvFile)
+	}
+	return cfg, env, tokens, nil
+}
+
+func run(cfgPath string, once bool) error {
+	cfg, env, tokens, err := configure(cfgPath, once)
+	if err != nil {
+		return err
 	}
 	db, err := ledger.Open(filepath.Join(cfg.StateDir, "fleet.db"))
 	if err != nil {
@@ -129,6 +152,9 @@ func run(cfgPath string, once bool) error {
 		return err
 	}
 	f.Log = log.Printf
+	f.LogGitModes()
+	f.SetSecretsPolicy(cfg.Secrets)
+	f.SetTaskProject(db.TaskProject)                  // project grants: the task's project, as the projects core files it
 	f.Version, f.Started = server.Version, time.Now() // the watch snapshot's fleetd
 	if karmax.APIToken != "" {
 		f.Karmax = karmax // the gateway: agents call KARMAX's tools, never holding its token
@@ -198,6 +224,7 @@ func run(cfgPath string, once bool) error {
 	defer stop()
 	if once {
 		tick(ctx)
+		f.Settle() // the passes the tick started end before the ledger closes
 		return nil
 	}
 
@@ -266,7 +293,7 @@ func run(cfgPath string, once bool) error {
 	if t := cfg.Tailnet; t != nil {
 		// Who calls is who tailscaled says. The address is tailscale0's,
 		// which a boot may not have given it yet: bound regardless.
-		serve(t.Listen, server.Tailnet(api, &tailnet.Local{Socket: t.Socket}, f, t), "tailnet api", net.ListenConfig{Control: freebind})
+		serve(t.Listen, server.Tailnet(api, &tailnet.Local{Socket: t.Socket}, f, t), "tailnet api", net.ListenConfig{Control: tailnetBind(t.Socket)})
 	}
 
 	if lan != nil {
@@ -287,6 +314,9 @@ func run(cfgPath string, once bool) error {
 	}
 
 	log.Printf("%d agents (%d workers) on %d hosts, tick %s", len(cfg.Agents), len(cfg.WorkerNames()), len(cfg.Hosts), cfg.Thresholds.Tick)
+	// The secret alerts' sender: what a restart left untold goes out now.
+	alerts := make(chan struct{})
+	go func() { f.RunSecretAlerts(ctx); close(alerts) }()
 	if dk != nil {
 		// After a reboot, its sessions come back while the API serves;
 		// then it follows their Claude Code sessions.
@@ -306,6 +336,8 @@ func run(cfgPath string, once bool) error {
 				_ = s.Shutdown(sctx)
 			}
 			cancel()
+			<-alerts
+			f.Shutdown() // the plans and snapshots passes, cancelled and waited for before the ledger closes
 			log.Printf("stopped")
 			return nil
 		case <-t.C:
@@ -342,15 +374,6 @@ func writeDashboard(d outbound.Dashboard, f *daemon.Fleet, db *ledger.DB, orch *
 		"events":       events,
 		"updated":      map[string]any{"at": now.UTC()},
 	})
-}
-
-// freebind lets a socket bind an address this host does not have yet.
-func freebind(_, _ string, c syscall.RawConn) error {
-	var serr error
-	err := c.Control(func(fd uintptr) {
-		serr = syscall.SetsockoptInt(int(fd), syscall.SOL_IP, syscall.IP_FREEBIND, 1)
-	})
-	return errors.Join(err, serr)
 }
 
 // checkTokens refuses a console token whose value is the full or relay

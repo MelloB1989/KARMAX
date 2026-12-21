@@ -18,7 +18,8 @@ type DiffOps interface {
 
 var _ DiffOps = (*daemon.Fleet)(nil)
 
-// diffRoutes registers GET /v1/diff and GET /v1/diff/timeline, for the full and console scopes.
+// diffRoutes registers GET /v1/diff and GET /v1/diff/timeline, for the full and console scopes; never a
+// guest's, even for its own task, as a diff is the shared repo's code.
 func diffRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any, error), ...scope), ops Ops) {
 	route("GET "+fleetapi.PathDiff, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		d, err := opsAs[DiffOps](ops)

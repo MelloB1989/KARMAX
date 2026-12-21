@@ -40,7 +40,7 @@ build account, one at a time fleet-wide (they queue on the host's `flock ~/heavy
 `fleetctl run --wait` does the first two steps in one command. `run` takes the brief as arguments, as `-`
 (read stdin, byte for byte: use it for anything with quotes, newlines or code) or `--brief-file F`. Flags go before or after arguments; `--` ends them. `wait` and `inbox --follow` ride out a fleetd restart.
 Useful flags: `--repo R`, `--agent A` (a particular agent, if it is free), `--task ID`, `--from NAME`
-(who the agent should report to; defaults to you), `--queue 30m`, `--timeout 2h`, `--json`, `--skill S` (one of the operator's skills, which the agent installs first: `fleetctl skills` lists them, `skills install <name>…|--all` puts them in your own ~/.claude/skills).
+(who the agent should report to; defaults to you), `--queue 30m`, `--timeout 2h`, `--json`, `--skill S` (a skill fleetd installs in the agent before the brief and clears after the task: from `--project P`'s library, which its lead keeps with `fleetctl skills lib P ls|add <dir>|rm <name>`, or one of the operator's, `fleetctl skills`; never to a sandbox or for a guest). An agent never installs skills into its own ~/.claude/skills: whatever is there that its task was not given is cleared. An agent that needs one asks its lead to run the task with `--skill`.
 
 Then review. The agent's claim is not the work:
 
@@ -145,11 +145,11 @@ to stop and leave its branch, and closes the task as cancelled; the session is k
 
 ## Handing an agent a secret
 
-    fleetctl secret put openai < key.txt       # or --file <path>; `secret ls`: names, grants, never values
-    fleetctl secret grant openai --task T42    # or --agent agent-02 [--ttl 2h]; ends at close; also revoke, rm
+    fleetctl secret put openai < key.txt       # or --file <path>; `ls`: names, grants, never values; `audit [--name N]`: releases
+    fleetctl secret grant openai --task T42    # or --agent agent-02 | --project P [--ttl 2h]; a task's ends at close; also revoke, rm
 
-Never put a key in a brief or under the shared code; name it ("granted as `openai`"): the agent runs `fleetctl
-secret exec OPENAI_API_KEY=openai -- <cmd>` (or `get --to`), only on your side's tasks; reads are recorded.
+Never put a key in a brief or under the shared code; name it ("granted as `openai`"): the agent runs `fleetctl secret exec
+OPENAI_API_KEY=openai -- <cmd>`, the only way to a value (no file, no print), on your side's tasks only. You are alerted to first reads, bursts and quiet-hours reads (fleet.yaml `secrets:`).
 
 ## Looking around
 
@@ -242,9 +242,9 @@ to assign; console tokens may read.
 | `fleetctl memory recall`, `suggest` | `GET /v1/memory/recall?q=&limit=` → `{query, memories: [{path, title, content, score}]}`; `POST /v1/memory/suggest` `{text, why}` → `{to}` |
 | `fleetctl karmax tools`, `call` | `GET /v1/karmax/tools` → `[{name, description, class}]`; `POST /v1/karmax/call` `{tool, args, reason, timeout}` → `{result}` or `{approval}`, then `GET /v1/approvals/{id}?wait=5m` |
 | `fleetctl approvals`, `approve`, `deny` | `GET /v1/approvals?state=pending`; `POST /v1/approvals/{id}/approve`, `/deny` `{by, reason}` |
-| `fleetctl secret …` | `POST`/`GET /v1/secrets`, `POST /v1/secrets/{name}/grant` \| `revoke` `{task \| agent, ttl}`, `DELETE /v1/secrets/{name}` |
+| `fleetctl secret …` | `POST`/`GET /v1/secrets`, `POST /v1/secrets/{name}/grant` \| `revoke` `{task \| agent \| project, ttl}`, `DELETE /v1/secrets/{name}`, `GET /v1/secrets/audit?name=&since=` |
 
-Statuses: 400 bad input; 403 not yours to call (a guest, a guest's task, a denied tool, a refused write); 404 unknown task;
+Statuses: 400 bad input; 403 not yours to call (a guest, a guest's task, a task id taken by another runner, a denied tool, a refused write); 404 unknown task;
 409 no free agent (the body lists the candidates), agent busy, or task already closed.
 
 `fleetctl skill install` writes this guide as a Claude Code skill (`~/.claude/skills/fleet/SKILL.md`) so any session on this machine finds it (and, except for a guest, the fleet-memory skill). `fleetctl guide` prints it.

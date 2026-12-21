@@ -68,12 +68,17 @@ type Config struct {
 	Hosts        map[string]Host  `yaml:"hosts"`
 	Orchestrator Orchestrator     `yaml:"orchestrator"`
 	Agents       map[string]Agent `yaml:"agents"`
-	Karmax       Karmax           `yaml:"karmax"`
-	Build        Build            `yaml:"build"`
-	GitHub       GitHub           `yaml:"github"`
-	Git          Git              `yaml:"git"`
-	Thresholds   Thresholds       `yaml:"thresholds"`
-	Files        Files            `yaml:"files"`
+
+	// Warnings is what Parse let through but fleetd should say: a fleet with no runners yet.
+	Warnings   []string   `yaml:"-"`
+	Karmax     Karmax     `yaml:"karmax"`
+	Build      Build      `yaml:"build"`
+	GitHub     GitHub     `yaml:"github"`
+	Git        Git        `yaml:"git"`
+	Thresholds Thresholds `yaml:"thresholds"`
+	Files      Files      `yaml:"files"`
+	// Secrets is how agents get secrets and when you are told of a read.
+	Secrets SecretsPolicy `yaml:"secrets"`
 	// Console is the fleet console on one host; nil means none.
 	Console *Console `yaml:"console"`
 	// Tailnet opens the API to people on the Tailscale network; nil means
@@ -243,7 +248,8 @@ type Tailnet struct {
 	Listen string `yaml:"listen"`
 	// GuestOpen is how many open tasks one guest login may hold; 0 is 2.
 	GuestOpen int `yaml:"guest_open"`
-	// Socket is tailscaled's LocalAPI socket.
+	// Socket is tailscaled's LocalAPI socket; on macOS the open-source
+	// tailscaled's, as the Tailscale app has none.
 	Socket string `yaml:"socket"`
 	// Dist holds the fleetctl builds served at /dl/ (fleet/scripts/dist.sh).
 	Dist string `yaml:"dist"`
@@ -415,6 +421,9 @@ func OwnerTokenVar(owner string) string {
 type Git struct {
 	Name  string `yaml:"name"`
 	Email string `yaml:"email"`
+	// AllowProtocols is GIT_ALLOW_PROTOCOL for the git fleetd runs on its
+	// host (safegit), e.g. "ssh:https"; empty is that.
+	AllowProtocols string `yaml:"allow_protocols"`
 }
 
 // Karmax is where fleetd tells KARMAX things.
@@ -512,7 +521,11 @@ func Parse(b []byte) (*Config, error) {
 		}
 	}
 	c.defaults()
+	c.Secrets.Defaults()
 	if err := c.validate(); err != nil {
+		return nil, fmt.Errorf("fleet.yaml: %w", err)
+	}
+	if err := c.Secrets.Validate(); err != nil {
 		return nil, fmt.Errorf("fleet.yaml: %w", err)
 	}
 	return &c, nil
@@ -570,7 +583,7 @@ func (c *Config) defaults() {
 			t.GuestOpen = 2
 		}
 		if t.Socket == "" {
-			t.Socket = "/var/run/tailscale/tailscaled.sock"
+			t.Socket = tailscaledSocket
 		}
 		or(&t.Dist, filepath.Join(c.StateDir, "dist"))
 	}
@@ -675,15 +688,22 @@ func (c *Config) defaults() {
 }
 
 func (c *Config) validate() error {
+	if p := c.Git.AllowProtocols; p != "" && !gitProtocols.MatchString(p) {
+		return fmt.Errorf("git.allow_protocols %q: want protocol names joined by colons, e.g. ssh:https", p)
+	}
+	// A native orchestrator needs no host: its fleetd may start before its runners are declared.
 	if len(c.Hosts) == 0 {
-		return fmt.Errorf("no hosts")
+		if !c.Orchestrator.Native {
+			return fmt.Errorf("no hosts: the orchestrator's container runs on one (or set orchestrator.native)")
+		}
+		c.Warnings = append(c.Warnings, "no hosts: only the native orchestrator runs until one is declared")
 	}
 	for name, h := range c.Hosts {
 		if len(h.Exec) == 0 {
 			return fmt.Errorf("host %q: exec is empty (want e.g. [docker] or [docker, --context, %s])", name, name)
 		}
 	}
-	if _, ok := c.Hosts[c.Orchestrator.Host]; !ok {
+	if _, ok := c.Hosts[c.Orchestrator.Host]; !ok && len(c.Hosts) > 0 {
 		return fmt.Errorf("orchestrator: unknown host %q", c.Orchestrator.Host)
 	}
 	if !c.Orchestrator.Native {
@@ -692,7 +712,7 @@ func (c *Config) validate() error {
 		}
 	}
 	if len(c.Agents) == 0 {
-		return fmt.Errorf("no agents")
+		c.Warnings = append(c.Warnings, "no agents: fleetd runs, with nobody to hand work to")
 	}
 	if c.Cleanup.Every < time.Hour {
 		return fmt.Errorf("cleanup: every %s: want at least 1h", c.Cleanup.Every)
@@ -839,6 +859,8 @@ func (c *Config) validate() error {
 	}
 	return c.projectValidate()
 }
+
+var gitProtocols = regexp.MustCompile(`^[a-z][a-z0-9+.-]*(:[a-z][a-z0-9+.-]*)*$`)
 
 var envName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
 

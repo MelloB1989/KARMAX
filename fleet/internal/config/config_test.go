@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -78,6 +79,7 @@ func TestParseRejectsWhatWouldGoWrongLater(t *testing.T) {
 		"no exec":             "hosts: {kali: {}}\norchestrator: {host: kali, token_env: O}\nagents: {agent-01: {host: kali, token_env: T}}",
 		"low above reserved?": "thresholds: {low_5h: 120}\nagents: {agent-01: {host: kali, token_env: T}}",
 		"bad ssh alias":       "github: {ssh_aliases: ['gh; rm -rf /']}\nagents: {agent-01: {host: kali, token_env: T}}",
+		"git protocols":       "git: {allow_protocols: 'ssh;ext'}\nagents: {agent-01: {host: kali, token_env: T}}",
 		"bad owner":           "github: {owners: {'acme; rm': G}}\nagents: {agent-01: {host: kali, token_env: T}}",
 		"owner twice":         "github: {owners: {acme-org: G, Acme-Org: H}}\nagents: {agent-01: {host: kali, token_env: T}}",
 		"owner token inline":  "github: {owners: {acme-org: gho_abc}}\nagents: {agent-01: {host: kali, token_env: T}}",
@@ -105,9 +107,17 @@ func TestParseRejectsWhatWouldGoWrongLater(t *testing.T) {
 		"cleanup too often":   "cleanup: {every: 5m}\nagents: {agent-01: {host: kali, token_env: T}}",
 		"cleanup too eager":   "cleanup: {stale: 2h}\nagents: {agent-01: {host: kali, token_env: T}}",
 		"desk socket a path":  "desk: {socket: ../default}\nagents: {agent-01: {host: kali, token_env: T}}",
+		"no hosts":            "agents: {agent-01: {host: kali, token_env: T}}",
+		"no hosts, native":    "orchestrator: {host: kali, native: true}\nagents: {agent-01: {host: kali, token_env: T}}",
 	}
 	for name, body := range cases {
 		src := "home: /h\nhosts: {kali: {exec: [docker]}}\norchestrator: {host: kali, token_env: O}\n" + body
+		if name == "no hosts" || name == "no hosts, native" {
+			src = "home: /h\n" + body
+			if name == "no hosts" {
+				src += "\norchestrator: {host: kali, token_env: O}"
+			}
+		}
 		if name == "no exec" || name == "orchestrator host" || name == "name clash" || name == "orchestrator @" || name == "orchestrator slot" {
 			src = "home: /h\n" + body
 			if name != "no exec" {
@@ -190,6 +200,26 @@ func TestANativeOrchestratorNeedsNoToken(t *testing.T) {
 	}
 }
 
+func TestAnOrchestratorOnlyConfigParsesWithAWarning(t *testing.T) {
+	for name, src := range map[string]string{
+		"no hosts":  "home: /h\norchestrator: {host: mac-1, native: true}\n",
+		"no agents": "home: /h\nhosts: {build-1: {exec: [docker, --context, build-1]}}\norchestrator: {host: build-1, native: true}\n",
+	} {
+		c, err := Parse([]byte(src))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if len(c.Warnings) == 0 || len(c.Workers()) != 0 {
+			t.Errorf("%s: warnings %q, workers %v", name, c.Warnings, c.Workers())
+		}
+	}
+	c, err := Parse([]byte(example))
+	if err != nil || len(c.Warnings) != 0 {
+		t.Errorf("a full config: %v, warnings %q", err, c.Warnings)
+	}
+}
+
 func TestConsoleSectionFillsDefaults(t *testing.T) {
 	c, err := Parse([]byte("home: /h\nhosts: {pc2: {exec: [docker]}}\norchestrator: {host: pc2, token_env: O}\n" +
 		"console: {host: pc2, fleetd_url: 'http://f:7879', token_env: C, repos: [/h/code/r]}\n" +
@@ -255,7 +285,11 @@ tailnet:
 		t.Fatal(err)
 	}
 	tn := c.Tailnet
-	if tn.GuestOpen != 2 || tn.Socket != "/var/run/tailscale/tailscaled.sock" || tn.Dist != "/home/op/.karmax/fleet/dist" {
+	sock := "/var/run/tailscale/tailscaled.sock"
+	if runtime.GOOS == "darwin" { // the open-source tailscaled's: the Tailscale app has no socket
+		sock = "/var/run/tailscaled.socket"
+	}
+	if tn.GuestOpen != 2 || tn.Socket != sock || tn.Dist != "/home/op/.karmax/fleet/dist" {
 		t.Errorf("defaults: %+v", tn)
 	}
 }

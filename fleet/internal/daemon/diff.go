@@ -6,9 +6,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +16,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/gitdiff"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
 // maxCommits caps the commits a diff lists.
@@ -63,8 +64,9 @@ func (f *Fleet) Diff(ctx context.Context, q fleetapi.DiffQuery) (*fleetapi.TaskD
 		}
 		d, err = gitdiff.Diff(ctx, dt.dir, ref+"^", ref, opts)
 	case q.Commit != "":
-		if _, err := gitOut(ctx, dt.dir, "rev-parse", "--verify", "-q", q.Commit+"^{commit}"); err != nil {
-			return nil, fmt.Errorf("%w: no commit %s in %s", ErrNoTask, q.Commit, filepath.Base(dt.dir))
+		sha, gerr := gitOut(ctx, dt.dir, "rev-parse", "--verify", "-q", q.Commit+"^{commit}")
+		if gerr != nil || !dt.holds(ctx, q.Task, strings.TrimSpace(sha)) {
+			return nil, fmt.Errorf("%w: no commit %s in task %s", ErrNoTask, q.Commit, q.Task)
 		}
 		d, err = gitdiff.Diff(ctx, dt.dir, q.Commit+"^", q.Commit, opts)
 	case dt.head != "":
@@ -143,13 +145,29 @@ func (f *Fleet) diffTask(ctx context.Context, id string) (*diffTask, error) {
 	return dt, nil
 }
 
+// holds reports whether commit is the task's: on its branch past its base, or one of its snapshots.
+func (dt *diffTask) holds(ctx context.Context, task, commit string) bool {
+	if out, err := gitOut(ctx, dt.dir, "for-each-ref", "--format=%(objectname)", snapRefPrefix+task+"/"); err == nil &&
+		slices.Contains(strings.Fields(out), commit) {
+		return true
+	}
+	if dt.head == "" {
+		return false
+	}
+	if _, err := gitOut(ctx, dt.dir, "merge-base", "--is-ancestor", commit, dt.head); err != nil {
+		return false
+	}
+	out, err := gitOut(ctx, dt.dir, "rev-list", "-n", "1", commit, "^"+dt.base, "--")
+	return err == nil && strings.TrimSpace(out) == commit
+}
+
 // firstRef is the first of refs that names a commit in dir, "" when none does.
 func firstRef(ctx context.Context, dir string, refs ...string) string {
 	for _, r := range refs {
 		if strings.HasPrefix(r, "-") {
 			continue
 		}
-		if _, err := gitOut(ctx, dir, "rev-parse", "--verify", "-q", r+"^{commit}"); err == nil {
+		if _, err := gitOut(ctx, dir, "rev-parse", "--verify", "-q", "--end-of-options", r+"^{commit}"); err == nil {
 			return r
 		}
 	}
@@ -159,7 +177,7 @@ func firstRef(ctx context.Context, dir string, refs ...string) string {
 // commits are the commits from base to head, oldest first, with their numstat totals.
 func commits(ctx context.Context, dir, base, head string) ([]fleetapi.Commit, error) {
 	out, err := gitOut(ctx, dir, "log", "--reverse", "-n", strconv.Itoa(maxCommits), "--no-color", "--numstat",
-		"--format=%x01%H%x00%h%x00%an%x00%ct%x00%s", base+".."+head, "--")
+		"--format=%x01%H%x00%h%x00%an%x00%ct%x00%s", "--end-of-options", base+".."+head, "--")
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +222,10 @@ func gitOut(ctx context.Context, dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, gitdiff.DefaultTimeout)
 	defer cancel()
 	var out, errb bytes.Buffer
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "--no-pager", "-c", "core.quotepath=false"}, args...)...)
+	cmd, err := safegit.Command(ctx, dir, nil, append([]string{"-c", "core.quotepath=false"}, args...)...)
+	if err != nil {
+		return "", err
+	}
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
 		msg, _, _ := strings.Cut(strings.TrimSpace(errb.String()), "\n")

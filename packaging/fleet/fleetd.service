@@ -15,6 +15,8 @@ Wants=network-online.target
 [Service]
 ExecStart=%h/.local/bin/fleetd
 Environment=FLEET_CONFIG=%h/.karmax/fleet/fleet.yaml
+# Without /etc/locale.conf the user manager gives no locale: a UTF-8 one for tmux and the desk.
+Environment=LANG=C.UTF-8
 # Started at boot, before a login imports one, the user manager's PATH lacks
 # ~/.local/bin, where `karmax` (alerts) lives.
 Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

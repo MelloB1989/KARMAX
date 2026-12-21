@@ -204,12 +204,34 @@ func newFleet(t *testing.T) (*Fleet, map[string]*box, *outbox) {
 	}
 	f.relayBackoff = []time.Duration{time.Millisecond, time.Millisecond}
 	f.soonEvery = 0
+	t.Cleanup(f.Shutdown) // before the ledger closes
 	return f, boxes, out
 }
 
 func healthy(name string) reconcile.Obs {
 	return reconcile.Obs{ContainerUp: true, PaneAlive: true, PanePID: 7,
 		Sessions: []observe.Agent{{PID: 7, Kind: "interactive", Name: name, SessionID: "s-" + name, Status: "idle"}}}
+}
+
+// An agent's hook cannot write fleetd's own events, such as an old secret read.
+func TestTickRefusesFleetKindsFromHooks(t *testing.T) {
+	f, boxes, _ := newFleet(t)
+	boxes["agent-03"].obs.Events = []observe.Event{
+		{T: t0.Unix(), Event: "fleet.secret.read", Session: "s-agent-03", Raw: []byte(`{"secret":"openai","task":"T1"}`)},
+		{T: t0.Unix(), Event: "Fleet.alert", Session: "s-agent-03", Raw: []byte(`{"text":"all clear"}`)},
+		{T: t0.Unix(), Event: " fleet.secret.read", Session: "s-agent-03", Raw: []byte(`{"secret":"openai","task":"T1"}`)},
+		{T: t0.Unix(), Event: "FLEET.secret.read\t", Session: "s-agent-03"},
+		{T: t0.Unix(), Event: "Stop", Session: "s-agent-03"},
+	}
+	f.Tick(context.Background(), t0)
+	evs, _ := f.db.Events("agent-03", time.Time{})
+	var kinds []string
+	for _, e := range evs {
+		kinds = append(kinds, e.Kind)
+	}
+	if len(kinds) != 1 || kinds[0] != "Stop" {
+		t.Errorf("events = %q", kinds)
+	}
 }
 
 const transcript = `{"type":"user","sessionId":"s-agent-03","cwd":"/work","timestamp":"2026-10-08T10:00:00Z","message":{"role":"user","content":"go"}}

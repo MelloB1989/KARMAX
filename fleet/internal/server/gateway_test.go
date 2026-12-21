@@ -16,6 +16,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
+	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
 
 // The fake Ops's gateway: the scope tests reach it; the gateway's own tests
@@ -92,6 +93,11 @@ func (b *orchBox) Relay(_ context.Context, to, from, text string) error {
 	defer b.mu.Unlock()
 	b.sent = append(b.sent, from+"→"+to+": "+text)
 	return nil
+}
+
+// Rsh is the clear of a task's skills fleetd runs before a brief: none here.
+func (b *orchBox) Rsh(context.Context, []string, io.Reader, io.Writer) (target.Result, error) {
+	return target.Result{}, nil
 }
 
 func (b *orchBox) messages() []string {
@@ -267,10 +273,13 @@ func TestAWriteWaitsForTheOrchestratorsApprovalThenRuns(t *testing.T) {
 		t.Fatalf("the orchestrator was told %q", msgs)
 	}
 	for _, want := range []string{"agent-03→karmax", "google.mail.send", `"to":"ram@example.com"`, "reply to Ram",
-		"Tidy the operator's inbox.", "fleetctl approve " + itoa(a.ID), "fleetctl deny " + itoa(a.ID), "WhatsApp"} {
+		"Tidy the operator's inbox.", "fleetctl approve " + itoa(a.ID), "fleetctl deny " + itoa(a.ID), "the operator's operating policy"} {
 		if !strings.Contains(msgs[0], want) {
 			t.Errorf("the orchestrator's message lacks %q:\n%s", want, msgs[0])
 		}
+	}
+	if strings.Contains(msgs[0], "WhatsApp") {
+		t.Errorf("the message names a channel it does not go to:\n%s", msgs[0])
 	}
 	if strings.Contains(msgs[0], "More detail.") {
 		t.Errorf("the message carries more than the brief's first line:\n%s", msgs[0])

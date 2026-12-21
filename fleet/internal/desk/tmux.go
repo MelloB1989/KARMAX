@@ -18,13 +18,31 @@ import (
 const tmuxTimeout = 15 * time.Second
 
 // tmux runs a tmux command on the desk's server, in the sessions'
-// environment.
+// environment. A server that is exiting (killed, or its last session
+// ended) still takes a connection, then drops it unanswered: the command
+// never ran, so it is asked again until a server, or none, answers.
 func (m *Manager) tmux(ctx context.Context, args ...string) ([]byte, error) {
-	return m.run(ctx, append([]string{m.Tmux}, m.tmuxArgs(args...)...))
+	argv := append([]string{m.Tmux}, m.tmuxArgs(args...)...)
+	for range exitingTries {
+		out, err := m.run(ctx, argv)
+		if err == nil || !strings.Contains(err.Error(), "server exited unexpectedly") || ctx.Err() != nil {
+			return out, err
+		}
+		time.Sleep(exitingWait)
+	}
+	return m.run(ctx, argv)
 }
 
+// An exiting server is waited for this long at most.
+const (
+	exitingTries = 50
+	exitingWait  = 20 * time.Millisecond
+)
+
+// tmuxArgs starts with -u: without a UTF-8 locale (launchd, a bare unit)
+// tmux prints the list's tabs as _.
 func (m *Manager) tmuxArgs(args ...string) []string {
-	out := []string{"-L", m.Socket}
+	out := []string{"-u", "-L", m.Socket}
 	if m.Conf != "" {
 		out = append(out, "-f", m.Conf)
 	}

@@ -207,6 +207,7 @@ type JobBoard struct {
 type BuildHostLoad struct {
 	Name         string    `json:"name"`
 	Reachable    bool      `json:"reachable"`
+	Waking       bool      `json:"waking,omitempty"` // a wake is under way: show "waking NAME"
 	Disabled     bool      `json:"disabled,omitempty"`
 	CPU          float64   `json:"cpu"`
 	MemGB        float64   `json:"mem_gb"`
@@ -328,7 +329,7 @@ type ViewSpec struct {
 	Error   string          `json:"error,omitempty"` // why it did not load
 }
 
-// ViewData is one source's output: a command's (run by fleetd on its machine, full scope only), a file's, or fleetd's own data.
+// ViewData is one source's output: a command's (run by fleetd on its machine, in the repo, once the operator approved it), a file's, or fleetd's own data.
 type ViewData struct {
 	Source string          `json:"source"`
 	Format string          `json:"format"` // json table text markdown

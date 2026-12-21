@@ -6,6 +6,12 @@
   "attribution": false,
   "crossSessionInbound": "accept",
   "dialogExpiry": "never",
+  "extraKnownMarketplaces": {
+    "fleet-tools": {"source": {"source": "directory", "path": "/opt/fleet/plugins/fleet-tools"}}
+  },
+  "enabledPlugins": {
+    "fleet-lsp@fleet-tools": true
+  },
   "env": {
     "DISABLE_AUTOUPDATER": "1"
   },

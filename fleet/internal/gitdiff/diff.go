@@ -3,13 +3,10 @@ package gitdiff
 import (
 	"bytes"
 	"context"
-	"fmt"
-	"io"
-	"os"
-	"path/filepath"
 	"strconv"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
 // DefaultMaxBytes caps a diff's text; past it the diff is Truncated.
@@ -36,7 +33,7 @@ func Diff(ctx context.Context, repoDir, base, head string, opts Options) (*fleet
 	if err != nil {
 		return nil, err
 	}
-	d, err := diffTrees(ctx, repoDir, mb, h, opts)
+	d, err := diffTrees(ctx, repoDir, nil, mb, h, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -48,17 +45,18 @@ func Diff(ctx context.Context, repoDir, base, head string, opts Options) (*fleet
 // unstaged and untracked (but ignored) files. Neither the index nor the
 // worktree is changed.
 func WorkTree(ctx context.Context, dir string, opts Options) (*fleetapi.Diff, error) {
-	tree, head, err := worktreeTree(ctx, dir)
+	tree, head, s, err := worktreeTree(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
+	defer s.Close()
 	from := head
 	if from == "" {
 		if from, err = emptyTree(ctx, dir); err != nil {
 			return nil, err
 		}
 	}
-	d, err := diffTrees(ctx, dir, from, tree, opts)
+	d, err := diffTrees(ctx, dir, s.Env(), from, tree, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -67,8 +65,8 @@ func WorkTree(ctx context.Context, dir string, opts Options) (*fleetapi.Diff, er
 }
 
 // diffTrees is the parsed diff between two tree-ish, cut at its cap on a
-// file boundary.
-func diffTrees(ctx context.Context, dir, from, to string, opts Options) (*fleetapi.Diff, error) {
+// file boundary; env is a scratch's, when one holds them.
+func diffTrees(ctx context.Context, dir string, env []string, from, to string, opts Options) (*fleetapi.Diff, error) {
 	args := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames",
 		"--src-prefix=a/", "--dst-prefix=b/"}
 	if opts.Context > 0 {
@@ -80,7 +78,7 @@ func diffTrees(ctx context.Context, dir, from, to string, opts Options) (*fleeta
 	if max <= 0 {
 		max = DefaultMaxBytes
 	}
-	out, cut, err := runCapped(ctx, dir, max, args...)
+	out, cut, err := runCapped(ctx, dir, env, max, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -95,41 +93,21 @@ func diffTrees(ctx context.Context, dir, from, to string, opts Options) (*fleeta
 }
 
 // worktreeTree writes dir's worktree as it is (untracked files too) as a
-// tree, through a copy of the index: the tree, and HEAD ("" when unborn).
-func worktreeTree(ctx context.Context, dir string) (tree, head string, err error) {
+// tree, through a scratch copy of the index: the tree, HEAD ("" when
+// unborn), and the scratch that holds the tree, for the caller to close.
+func worktreeTree(ctx context.Context, dir string) (tree, head string, s *safegit.Scratch, err error) {
 	head, _ = run(ctx, dir, nil, "rev-parse", "--verify", "-q", "HEAD^{commit}")
-	idx, err := run(ctx, dir, nil, "rev-parse", "--git-path", "index")
+	if s, err = safegit.NewScratch(ctx, dir); err != nil {
+		return "", "", nil, err
+	}
+	if _, err = run(ctx, dir, s.Env(), "add", "-A"); err == nil {
+		tree, err = run(ctx, dir, s.Env(), "write-tree")
+	}
 	if err != nil {
-		return "", "", err
+		s.Close()
+		return "", "", nil, err
 	}
-	if !filepath.IsAbs(idx) {
-		idx = filepath.Join(dir, idx)
-	}
-	tmp, err := os.CreateTemp("", "gitdiff-index-*")
-	if err != nil {
-		return "", "", err
-	}
-	defer os.Remove(tmp.Name())
-	if src, err := os.Open(idx); err == nil {
-		_, err = io.Copy(tmp, src)
-		src.Close()
-		if err != nil {
-			tmp.Close()
-			return "", "", fmt.Errorf("copy the index: %w", err)
-		}
-	} else if !os.IsNotExist(err) {
-		tmp.Close()
-		return "", "", err
-	} else {
-		os.Remove(tmp.Name()) // git wants no file rather than an empty one
-	}
-	tmp.Close()
-	env := []string{"GIT_INDEX_FILE=" + tmp.Name()}
-	if _, err := run(ctx, dir, env, "add", "-A"); err != nil {
-		return "", "", err
-	}
-	tree, err = run(ctx, dir, env, "write-tree")
-	return tree, head, err
+	return tree, head, s, nil
 }
 
 // commitIDs is the commit ids of base and head, each read only as a

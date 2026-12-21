@@ -97,7 +97,10 @@ type Ops interface {
 	SecretPut(name string, value []byte, now time.Time) error
 	Secrets(now time.Time) ([]ledger.SecretInfo, error)
 	SecretGrant(name, task, agent, by string, ttl time.Duration, now time.Time) error
+	SecretGrantProject(name, project, by string, ttl time.Duration, now time.Time) error
 	SecretRevoke(name, task, agent string) error
+	SecretRevokeProject(name, project string) error
+	SecretAudit(name string, since time.Time) ([]ledger.Release, error)
 	SecretRemove(name string) error
 	SecretRead(agent, name string, now time.Time) ([]byte, error)
 	Up(ctx context.Context, hosts []string) (string, error)
@@ -115,6 +118,7 @@ type Ops interface {
 	TermOps   // term.go: terminals and screen previews
 	AccessOps // access.go
 	AWSOps    // aws.go
+	RepoOps   // repos.go
 }
 
 // Tokens are the bearer tokens, one per scope. Sandboxes are the sandbox
@@ -488,6 +492,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			if in.Agent != "" && !mayUseAgent(r, in.Agent) {
 				return nil, forbidden{fmt.Errorf("%s is not lent to this device: yours are %s", in.Agent, strings.Join(among, ", "))}
 			}
+		}
+		if scopeOf(r) != full && (in.Project != "" || len(in.Skills) > 0) {
+			return nil, forbidden{fmt.Errorf("a task's skills and a project's library are the operator's side's to give")}
 		}
 		// A queued run holds the request open for the queue time.
 		ctx, cancel := context.WithTimeout(r.Context(), queue+3*time.Minute)
@@ -1032,7 +1039,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		return ops.Secrets(time.Now())
 	}, fullOnly...)
 	route("POST /v1/secrets/{name}/grant", func(w http.ResponseWriter, r *http.Request) (any, error) {
-		var in struct{ Task, Agent, TTL string }
+		var in struct{ Task, Agent, Project, TTL string }
 		if err := body(r, &in); err != nil {
 			return nil, err
 		}
@@ -1047,14 +1054,36 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if c := callerOf(r); c != nil {
 			by = c.Login
 		}
+		if in.Project != "" {
+			if in.Task != "" || in.Agent != "" {
+				return nil, badRequest{fmt.Errorf("grant to a task, an agent or a project, one of them")}
+			}
+			return ok, ops.SecretGrantProject(r.PathValue("name"), in.Project, by, ttl, time.Now())
+		}
 		return ok, ops.SecretGrant(r.PathValue("name"), in.Task, in.Agent, by, ttl, time.Now())
 	}, fullOnly...)
 	route("POST /v1/secrets/{name}/revoke", func(w http.ResponseWriter, r *http.Request) (any, error) {
-		var in struct{ Task, Agent string }
+		var in struct{ Task, Agent, Project string }
 		if err := body(r, &in); err != nil {
 			return nil, err
 		}
+		if in.Project != "" {
+			if in.Task != "" || in.Agent != "" {
+				return nil, badRequest{fmt.Errorf("revoke from a task, an agent or a project, one of them")}
+			}
+			return ok, ops.SecretRevokeProject(r.PathValue("name"), in.Project)
+		}
 		return ok, ops.SecretRevoke(r.PathValue("name"), in.Task, in.Agent)
+	}, fullOnly...)
+	route("GET /v1/secrets/audit", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var since time.Time
+		if v := r.URL.Query().Get("since"); v != "" {
+			var err error
+			if since, err = time.Parse(time.RFC3339, v); err != nil {
+				return nil, badRequest{fmt.Errorf("since %q: want an RFC 3339 time", v)}
+			}
+		}
+		return ops.SecretAudit(r.URL.Query().Get("name"), since)
 	}, fullOnly...)
 	route("DELETE /v1/secrets/{name}", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		return ok, ops.SecretRemove(r.PathValue("name"))
@@ -1100,13 +1129,16 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	// Terminals and screen previews (term.go, screens.go).
 	termRoutes(route, long, ops)
 	screensRoutes(route, ops)
-	awsRoutes(route, ops) // aws.go
+	awsRoutes(route, ops)
+	repoRoutes(route, ops) // aws.go
 	deskRoutes(route, long, ops)
 	fileRoutes(route, ops)
 	skillRoutes(route, ops)
+	skillLibRoutes(route, ops) // skilllib.go
 	karmaxNotesRoutes(route, ops)
-	projectRoutes(route, ops) // projects.go
-	diffRoutes(route, ops)    // diff.go
+	projectRoutes(route, ops)  // projects.go
+	diffRoutes(route, ops)     // diff.go
+	viewFileRoutes(route, ops) // viewfile.go
 
 	return withSandbox(tok, ops.IsWorker, withAgent(tok, ops.IsWorker, mux))
 }

@@ -67,6 +67,9 @@ Roster and records (fleetd):
                                       install or update them in ~/.claude/skills (--force replaces a copy
                                       fleetctl did not install); skills sync updates the ones it installed;
                                       skills rm <name>… removes ones it installed
+  skills lib <project> ls | add <dir> | rm <name>
+                                      a project's skills library on fleetd's machine, which run --skill and
+                                      plan.yaml skills: install for a task
   events <agent> [--since 2h] [--json]
   usage [--by agent|model] [--since 7d] [--json]
   history <agent> [-n 20] [--json]
@@ -79,11 +82,12 @@ Roster and records (fleetd):
                                       archives; never work found nowhere else. fleetd also runs it daily
 
 Work (fleetd):
-  run <brief…|-> [--repo R] [--agent A] [--model M] [--skill S]… [--task ID] [--from NAME] [--queue 30m] [--attach P]… [--wait] [--timeout 2h] [--json] [--brief-file F]
+  run <brief…|-> [--repo R] [--project P] [--agent A] [--model M] [--skill S]… [--task ID] [--from NAME] [--queue 30m] [--attach P]… [--wait] [--timeout 2h] [--json] [--brief-file F]
                                       pick a free agent, record the task, deliver the brief; prints the
                                       task id and agent. Brief "-" reads stdin. --wait then waits for the
                                       report (exit 0; 3 down/cooling/disabled; 4 timeout); no free agent: exit 5.
-                                      --attach (repeatable) copies files into /work/inbox/<task>/ before the brief
+                                      --attach (repeatable) copies files into /work/inbox/<task>/ before the brief;
+                                      --project files the task under a project
   pick [--repo R] [--json]            who a run would pick and why the others were passed over (exit 5: none free)
   give <agent> --task <id> <brief…>   record a task and deliver its brief; the agent reports to you
   assign <agent> --task <id> [--brief <text>] [--from <name>]
@@ -113,6 +117,24 @@ Work (fleetd):
                                       (full scope; needs rsync here and in the image)
   rsh <agent> <cmd…>                  run a command in the container, stdin and stdout streamed (rsync -e; full scope)
 
+Projects (fleetd):
+  project add <id> --repo R [--plan P] [--base B]
+                                      register a project: fleetd starts its lead and imports its plan
+  project ls [--all] [--json] | project show <id> [--json]
+                                      projects and their milestones, tasks, open links and loops
+  project import <id>                 read the plan from its base now
+  project dispatch <id> <plan-task>   start a plan task now
+  threads [--project P] [--task T] [--agent A] [--kind K] [--thread N] [--follow] [--json]
+                                      messages between agents; --follow keeps printing new ones
+  block --on <task|plan-task> "<what you need>" [--park --handoff FILE]
+                                      for agents: your task waits on another's, and its agent is told
+  park --handoff FILE | park "<where you got to>"
+                                      for agents: free your slot with a handoff; fleetd resumes the session
+                                      when its links resolve
+  diff <task> [--snapshot N | --commit H] [--stat] [--path P] [--color]
+                                      a task's diff: its branch against its base, a snapshot of its
+                                      uncommitted work, or one commit; --stat lists files, commits, snapshots
+
 Who you are: --from NAME, else FLEET_SESSION, else the fleet container's name, else the Claude Code
 session you run in (cc-<first 8 of CLAUDE_CODE_SESSION_ID>), else operator. A session's name is an inbox:
 reports and questions to it are filed under the task, and wait/inbox read them.
@@ -134,18 +156,28 @@ The operator's integrations (KARMAX gateway; fleetd holds KARMAX's token, never 
   approve <id> | deny <id> --reason "<why>" [--by <name>]
                                       decide on one (full scope; never on your own request)
 
+Repos (the gate on the git fleetd runs in them):
+  repo ls [--json]                    each repo under the code root: clean, trusted, untrusted
+                                      (url rewrites, git-lfs and the like, until trusted), changed
+                                      since trusted, or refused (keys trust never covers)
+  repo trust <repo>                   the operator, at a terminal: trust the repo's git config as it
+                                      is now; any change to it refuses the repo again
+
 Secrets (fleetd; a value is never listed, logged or put in an event):
   secret put <name> [--file <path>]   store one, the value from stdin (one trailing newline dropped)
                                       or the file as it is; replaces one of that name
   secret ls [--json]                  names, grants and last read; never values
-  secret grant <name> --task T | --agent A [--ttl 2h]
-                                      let that task's agent, or that agent, read it; a task's
-                                      grant ends when the task closes, any grant at its ttl
-  secret revoke <name> --task T | --agent A | secret rm <name>
+  secret grant <name> --task T | --agent A | --project P [--ttl 2h]
+                                      let that task's agent, that agent, or the agent of any open
+                                      task of that project read it; a task's grant ends when the
+                                      task closes, any grant at its ttl
+  secret revoke <name> --task T | --agent A | --project P | secret rm <name>
+  secret audit [--name S] [--since 24h] [--json]
+                                      every release of a value: when, which secret, to which agent,
+                                      task, project or job, and how (exec, job; log: an older read)
   An agent, while granted, on a task the operator or the orchestrator gave it:
-  secret exec NAME=<secret>… -- <cmd> [args…]  run cmd with each secret in its environment
-  secret get <name> --to <file>       write it 0600 under /work/.secrets (nowhere else)
-  secret get <name> --print           to stdout: avoid, your output is the model's context
+  secret exec NAME=<secret>… -- <cmd> [args…]  run cmd with each secret in its environment, the only
+                                      way to a value (there is no get); a release is logged before it
 
 The TUI (plain fleetctl on a terminal opens it):
   tui [--demo [--guest]] [--no-anim]  the fleet full-screen and live: agents, tasks, events, quota;
@@ -958,6 +990,8 @@ func run(cmd string, args []string) error {
 		return answerCmd(args)
 	case "secret":
 		return secretCmd(args)
+	case "repo":
+		return repoCmd(args)
 
 	case "tell":
 		return tellCmd(args) // tell.go
