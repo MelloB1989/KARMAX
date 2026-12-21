@@ -367,14 +367,3 @@ func TestTheBoardListsTheNewestJobs(t *testing.T) {
 		t.Fatalf("board: %d jobs, first %v, %v", len(board.Jobs), board.Jobs[0].Queued, err)
 	}
 }
-
-func waitFor(t *testing.T, ok func() bool) {
-	t.Helper()
-	for range 500 {
-		if ok() {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("timed out waiting")
-}

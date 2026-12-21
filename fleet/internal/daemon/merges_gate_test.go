@@ -274,7 +274,7 @@ func TestASupersededHeadsWorktreeGoesAtOnce(t *testing.T) {
 	head := r.work(t, branch, "cart_test.go", "package cart\n")
 	r.f.tickMerges(context.Background(), r.tick())
 	ws, _ := filepath.Glob(filepath.Join(r.f.mergesDir(), "*"))
-	if len(ws) != 1 || !strings.HasSuffix(ws[0], short(head)) || strings.HasSuffix(ws[0], short(first)) {
+	if len(ws) != 1 || !strings.HasSuffix(ws[0], shortSHA(head)) || strings.HasSuffix(ws[0], shortSHA(first)) {
 		t.Fatalf("worktrees: %v", ws)
 	}
 	if j, _ := r.f.db.GetJob(m.CIJob); !j.Done() {

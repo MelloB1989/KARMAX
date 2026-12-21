@@ -176,10 +176,7 @@ func (f *Fleet) PutArtifact(ctx context.Context, agent, name, kind string, r io.
 	if task == "" {
 		return nil, fmt.Errorf("%s has no task: an artifact belongs to a task", agent)
 	}
-	project, err := f.db.TaskProject(task)
-	if err != nil {
-		return nil, err
-	}
+	project, _ := f.db.TaskProject(task)
 	if kind == "" {
 		kind = ledger.ArtifactOther
 	}
