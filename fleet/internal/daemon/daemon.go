@@ -44,7 +44,6 @@ type Box interface {
 	Peek(ctx context.Context, n int) (string, error)
 	StopPID(ctx context.Context, pid int) error
 	DeleteTranscript(ctx context.Context, sid string) error
-	RemoveWorktree(ctx context.Context, w agent.Worktree) error
 	Relay(ctx context.Context, to, from, text string) error
 	// Interrupt presses Escape in the agent's pane, stopping what it is doing.
 	Interrupt(ctx context.Context) error
@@ -805,7 +804,7 @@ func (f *Fleet) rotate(ctx context.Context, name string, b Box, st reconcile.Sta
 	if err := b.DeleteTranscript(ctx, a.Session); err != nil {
 		f.Log("delete transcript %s/%s: %v", name, a.Session, err)
 	}
-	f.taskEnded(ctx, name, b, a.Task, m, now)
+	f.taskEnded(ctx, name, a.Task, m, now)
 	return nil
 }
 

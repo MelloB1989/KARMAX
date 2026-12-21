@@ -466,7 +466,7 @@ func TestOnlyAFinalOutcomeRemovesATasksWorktrees(t *testing.T) {
 		{"parked", false}, {"stale", false}, {"crashed", false}, {"rotated", false}, {"superseded", false}, {"undelivered", false},
 	} {
 		t.Run(tc.outcome, func(t *testing.T) {
-			f, boxes, _ := newSlots(t)
+			f, _, _ := newSlots(t)
 			rescueLocally(f)
 			_, repo := gitRepos(t)
 			wt := filepath.Join(t.TempDir(), "repo.agent-01-x")
@@ -478,7 +478,7 @@ func TestOnlyAFinalOutcomeRemovesATasksWorktrees(t *testing.T) {
 			}
 			_ = f.db.CloseTask("t1", now.Add(-time.Minute), tc.outcome, "fleet/agent-01/x", "")
 			m := &archive.Manifest{Started: now.Add(-10 * time.Minute), Worktrees: []agent.Worktree{{Path: wt, Branch: "fleet/agent-01/x", Dirty: 1}}}
-			f.taskEnded(context.Background(), "agent-01", boxes["agent-01"], "t1", m, now)
+			f.taskEnded(context.Background(), "agent-01", "t1", m, now)
 			f.cleanWG.Wait()
 			if exists(wt) == tc.removed {
 				t.Fatalf("there: %v, want removed: %v", exists(wt), tc.removed)
@@ -547,7 +547,7 @@ func TestTheDropRechecksTheTask(t *testing.T) {
 // A rescue that leaves files out keeps the worktree for review: you are
 // told what, once, and it is not tried again.
 func TestARescueThatLeavesFilesOutIsKeptForReview(t *testing.T) {
-	f, boxes, out := newSlots(t)
+	f, _, out := newSlots(t)
 	rescueLocally(f)
 	_, repo := gitRepos(t)
 	wt := filepath.Join(t.TempDir(), "repo.agent-01-x")
@@ -558,7 +558,7 @@ func TestARescueThatLeavesFilesOutIsKeptForReview(t *testing.T) {
 	_ = f.db.OpenTask("t1", "agent-01", "operator", now.Add(-10*time.Minute))
 	_ = f.db.CloseTask("t1", now.Add(-time.Minute), "done", "fleet/agent-01/x", "")
 	m := &archive.Manifest{Started: now.Add(-10 * time.Minute), Worktrees: []agent.Worktree{{Path: wt, Branch: "fleet/agent-01/x", Dirty: 2}}}
-	f.taskEnded(context.Background(), "agent-01", boxes["agent-01"], "t1", m, now)
+	f.taskEnded(context.Background(), "agent-01", "t1", m, now)
 	f.cleanWG.Wait()
 	f.retryWorktrees(context.Background(), now.Add(time.Minute))
 	f.cleanWG.Wait()

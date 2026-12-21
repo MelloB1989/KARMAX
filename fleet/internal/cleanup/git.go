@@ -49,8 +49,8 @@ func RunHost(ctx context.Context, script string, args ...string) ([]byte, error)
 // what agents wrote. It defines:
 //
 //   - snap D [SKIP]: the tree of everything in D git would commit, but the
-//     paths in SKIP (one a line), from a temporary index that hides nothing:
-//     no assume-unchanged, no skip-worktree. It fails when git would not
+//     paths in the file SKIP (NUL-separated), from a temporary index that
+//     hides nothing: no assume-unchanged, no skip-worktree. It fails when git would not
 //     use the temporary index (a gate that drops GIT_INDEX_FILE).
 //   - base D: HEAD's tree, or the empty tree. D holds changes not committed
 //     whenever snap and base differ, whatever git status says.
@@ -64,9 +64,7 @@ const GitHelpers = `snap() {
 	if sgit -C "$1" ls-files -z | GIT_INDEX_FILE=$_i sgit -C "$1" update-index -z --no-assume-unchanged --stdin >/dev/null 2>&1 &&
 		sgit -C "$1" ls-files -z | GIT_INDEX_FILE=$_i sgit -C "$1" update-index -z --no-skip-worktree --stdin >/dev/null 2>&1 &&
 		GIT_INDEX_FILE=$_i sgit -C "$1" add -A >/dev/null 2>&1; then :; else rm -f "$_i"; return 1; fi
-	printf '%s\n' "$2" | while IFS= read -r _p; do
-		[ -z "$_p" ] || GIT_INDEX_FILE=$_i sgit -C "$1" update-index --force-remove -- "$_p" >/dev/null 2>&1
-	done
+	if [ -s "$2" ] && ! GIT_INDEX_FILE=$_i sgit -C "$1" update-index -z --force-remove --stdin <"$2" >/dev/null 2>&1; then rm -f "$_i"; return 1; fi
 	GIT_INDEX_FILE=$_i sgit -C "$1" write-tree
 	_r=$?
 	rm -f "$_i"

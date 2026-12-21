@@ -490,13 +490,14 @@ func TestRescueScriptSeesHiddenChanges(t *testing.T) {
 // .env written since it was made, a stash made on its branch.
 func TestRescueScriptKeepsWhatItDoesNotTakeForReview(t *testing.T) {
 	for _, tc := range []struct {
-		name, why string
-		mess      func(t *testing.T, wt string)
+		name, why, dry string
+		mess           func(t *testing.T, wt string)
 	}{
-		{name: "an ignored .env", why: "ignored, on the deny-list", mess: func(t *testing.T, wt string) {
+		{name: "an ignored .env", why: "ignored, on the deny-list", dry: RescueWouldKeep, mess: func(t *testing.T, wt string) {
 			write(t, wt, ".env", "TOKEN=not-for-a-remote\n")
 		}},
-		{name: "a stash on its branch", why: "1 stashed on fleet/agent-01/x", mess: func(t *testing.T, wt string) {
+		// The stash is rescued too, and still kept for review.
+		{name: "a stash on its branch", why: "1 stashed on fleet/agent-01/x", dry: RescueWouldRescue, mess: func(t *testing.T, wt string) {
 			write(t, wt, "a.go", "package a // stashed\n")
 			run(t, wt, "git", "stash", "-q")
 		}},
@@ -509,7 +510,7 @@ func TestRescueScriptKeepsWhatItDoesNotTakeForReview(t *testing.T) {
 			run(t, wt, "git", "push", "-q", "origin", "fleet/agent-01/x")
 			time.Sleep(20 * time.Millisecond)
 			tc.mess(t, wt)
-			if r := rescue(t, wt, "t1", "dry", "", "0", "", "", ""); r.Result != RescueWouldKeep {
+			if r := rescue(t, wt, "t1", "dry", "", "0", "", "", ""); r.Result != tc.dry {
 				t.Fatalf("dry run: %+v", r)
 			}
 			r := rescueAll(t, wt, "t1", nil)
@@ -536,16 +537,23 @@ func TestRescueScriptPushesAnUnchangedWorktreeOnce(t *testing.T) {
 	if r1.Result != RescuePendingReview || r1.Ref == "" || r1.Key() == "" {
 		t.Fatalf("first: %+v", r1)
 	}
-	r2 := rescue(t, wt, "t1", "rescue", "", "0", "", "", "", r1.Key())
+	r2 := rescue(t, wt, "t1", "rescue", "", "0", "", "", "", r1.Key(), r1.Ref)
 	if r2.Result != RescuePendingReview || r2.Ref != "" || r2.Key() != r1.Key() {
 		t.Fatalf("unchanged: %+v", r2)
 	}
 	if refs := run(t, remote, "git", "for-each-ref", "--format=%(refname)", "refs/fleet/rescue/"); refs != r1.Ref {
 		t.Fatalf("remote has %q", refs)
 	}
+	// Its last rescue gone from the remote, it is rescued again.
+	run(t, remote, "git", "update-ref", "-d", r1.Ref)
+	r3 := rescue(t, wt, "t1", "rescue", "", "0", "", "", "", r1.Key(), r1.Ref)
+	if r3.Ref == "" || r3.Ref == r1.Ref {
+		t.Fatalf("its last ref gone: %+v", r3)
+	}
+	run(t, remote, "git", "rev-parse", "--verify", r3.Ref)
 	write(t, wt, "a.go", "package a // changed again\n")
-	if r3 := rescue(t, wt, "t1", "rescue", "", "0", "", "", "", r1.Key()); r3.Ref == "" || r3.Ref == r1.Ref {
-		t.Fatalf("changed: %+v", r3)
+	if r4 := rescue(t, wt, "t1", "rescue", "", "0", "", "", "", r3.Key(), r3.Ref); r4.Ref == "" || r4.Ref == r3.Ref {
+		t.Fatalf("changed: %+v", r4)
 	}
 }
 

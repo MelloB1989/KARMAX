@@ -328,53 +328,6 @@ func TestWorktreesScriptForReal(t *testing.T) {
 	if w := byPath[broken]; w.Safe() || w.Dirty != -1 || w.Unpushed != -1 {
 		t.Fatalf("unreadable: %+v", w)
 	}
-	if err := l.a.RemoveWorktree(ctx, byPath[dirty]); err == nil {
-		t.Fatal("removed a worktree with unpushed work")
-	}
-	// worktrunk (a stand-in) removes it when the container has wt: unlocked
-	// first, from the repository, no hooks.
-	log := filepath.Join(t.TempDir(), "wt.log")
-	t.Setenv("WT_LOG", log)
-	fakeWT := `#!/bin/bash
-echo "$@" >> "$WT_LOG"
-[ -z "$WT_FAIL" ] || { echo "wt: no" >&2; exit 1; }
-exec git -C "$2" worktree remove "${@: -1}"
-`
-	if err := os.WriteFile(filepath.Join(l.bin, "wt"), []byte(fakeWT), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := l.a.RemoveWorktree(ctx, byPath[clean]); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(clean); !os.IsNotExist(err) {
-		t.Fatal("the clean, pushed worktree is still there")
-	}
-	if b, _ := os.ReadFile(log); strings.TrimSpace(string(b)) != "-C "+repo+" remove --foreground --no-hooks "+clean {
-		t.Fatalf("wt ran as %q", b)
-	}
-	// wt failing leaves it there, locked again.
-	t.Setenv("WT_FAIL", "1")
-	if err := l.a.RemoveWorktree(ctx, byPath[noU]); err == nil {
-		t.Fatal("wt failed, yet the removal did not")
-	}
-	if out, _ := exec.Command("git", "-C", repo, "worktree", "list", "--porcelain").Output(); !strings.Contains(string(out), "worktree "+noU+"\n") ||
-		!strings.Contains(strings.SplitN(string(out), "worktree "+noU+"\n", 2)[1], "locked") {
-		t.Fatalf("not kept locked:\n%s", out)
-	}
-	// Without wt (an image before it), git removes it.
-	if err := os.Remove(filepath.Join(l.bin, "wt")); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", l.bin+":/usr/local/bin:/usr/bin:/bin")
-	if _, err := exec.LookPath("wt"); err == nil {
-		t.Skip("wt is installed system-wide here: the git fallback cannot be tried")
-	}
-	if err := l.a.RemoveWorktree(ctx, byPath[noU]); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(noU); !os.IsNotExist(err) {
-		t.Fatal("without wt, the worktree is still there")
-	}
 }
 
 func TestEventScriptRecordsPreToolUse(t *testing.T) {
