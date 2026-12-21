@@ -189,18 +189,22 @@ idx=$(mktemp) || exit 1
 trap 'rm -f "$idx"' EXIT
 cp "$(git rev-parse --path-format=absolute --git-path index)" "$idx" 2>/dev/null || rm -f "$idx"
 export GIT_INDEX_FILE="$idx"
-git add -A >/dev/null || exit 1
-git -c core.quotepath=false diff --cached --name-only --diff-filter=AMT "$head" | while IFS= read -r f; do
-  [ -f "$f" ] && [ "$(stat -c %s -- "$f")" -gt "$3" ] && git reset -q "$head" -- "$f"
-done
+task=$1 maxb=$3
+set --
+while IFS= read -r f; do
+  [ -f "$f" ] && [ "$(stat -c %s -- "$f")" -gt "$maxb" ] && set -- "$@" ":(exclude,literal)$f"
+done <<EOF
+$(git -c core.quotepath=false ls-files -m -o --exclude-standard)
+EOF
+git add -A -- . "$@" >/dev/null || exit 1
 tree=$(git write-tree) || exit 1
 [ "$tree" = "$(git rev-parse "$head^{tree}")" ] && exit 0
-pre="refs/fleet/snap/$1"
+pre="refs/fleet/snap/$task"
 last=$(git for-each-ref --format='%(refname:lstrip=4)' "$pre/" | sort -n | tail -n 1)
 if [ -n "$last" ] && [ "$(git rev-parse "$pre/$last^{tree}" 2>/dev/null)" = "$tree" ]; then exit 0; fi
 n=$(( ${last:-0} + 1 ))
 sha=$(GIT_AUTHOR_NAME=fleet GIT_AUTHOR_EMAIL=fleet@example.invalid GIT_COMMITTER_NAME=fleet GIT_COMMITTER_EMAIL=fleet@example.invalid \
-  git commit-tree --no-gpg-sign -p "$head" -m "snapshot $n of $1" "$tree") || exit 1
+  git commit-tree --no-gpg-sign -p "$head" -m "snapshot $n of $task" "$tree") || exit 1
 git update-ref -m "fleet snapshot" "$pre/$n" "$sha" "" || exit 1
 st=$(git diff --numstat "$head" "$sha" | awk '{f++; if ($1 != "-") a += $1; if ($2 != "-") d += $2} END {printf "%d\t%d\t%d", f, a, d}')
 printf '%s\t%s\t%s\t%s\t%s\n' "$pre/$n" "$sha" "$head" "$branch" "$st"

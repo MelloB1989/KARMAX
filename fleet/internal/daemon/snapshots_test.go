@@ -106,6 +106,10 @@ func TestSnapshotRecordsUncommittedChangesAsARef(t *testing.T) {
 	if files := snapGit(t, repo, "diff", "--name-only", s.Ref+"^", s.Ref); files != "main.go\nrun.go" {
 		t.Fatalf("snapshot holds %q", files)
 	}
+	blob := snapGit(t, r.wt, "hash-object", "big.txt")
+	if exec.Command("git", "-C", repo, "cat-file", "-e", blob).Run() == nil {
+		t.Fatal("the big file was written to the shared repo")
+	}
 	if head := snapGit(t, repo, "rev-parse", s.Ref+"^"); head != s.Head {
 		t.Fatalf("snapshot's parent %s, head %s", head, s.Head)
 	}
@@ -254,5 +258,34 @@ func TestDiffIsTruncatedAtItsCap(t *testing.T) {
 	r.f.snaps.maxDiff = 0
 	if d, _ = r.f.Diff(context.Background(), fleetapi.DiffQuery{Task: "T1", Path: "b.txt"}); d.Truncated || len(d.Files) != 1 || d.Files[0].Path != "b.txt" {
 		t.Fatalf("path diff %+v", d.Files)
+	}
+}
+
+// The tick takes a pass once every snapshots.every, and none when snapshots are off.
+func TestTheTickSnapshotsOnceEveryInterval(t *testing.T) {
+	r := newSnapRig(t)
+	ctx := context.Background()
+	count := func() int { s, _ := r.f.db.Snapshots("T1"); return len(s) }
+	writeSnapFile(t, filepath.Join(r.wt, "a.go"), "package main\n")
+	r.f.tickSnapshots(ctx, t0)
+	r.f.snaps.wg.Wait()
+	writeSnapFile(t, filepath.Join(r.wt, "b.go"), "package main\n")
+	r.f.tickSnapshots(ctx, t0.Add(time.Minute))
+	r.f.snaps.wg.Wait()
+	if n := count(); n != 1 {
+		t.Fatalf("%d snapshots a minute apart, want 1", n)
+	}
+	off := false
+	r.f.cfg.Snapshots.Enabled = &off
+	r.f.tickSnapshots(ctx, t0.Add(time.Hour))
+	r.f.snaps.wg.Wait()
+	if n := count(); n != 1 {
+		t.Fatalf("%d snapshots with snapshots off, want 1", n)
+	}
+	r.f.cfg.Snapshots.Enabled = nil
+	r.f.tickSnapshots(ctx, t0.Add(time.Hour))
+	r.f.snaps.wg.Wait()
+	if n := count(); n != 2 {
+		t.Fatalf("%d snapshots after the interval, want 2", n)
 	}
 }
