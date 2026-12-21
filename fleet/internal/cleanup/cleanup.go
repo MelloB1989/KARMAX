@@ -33,15 +33,12 @@ import (
 // build cache goes by entry (Go marks an entry used by its mtime), Go's
 // module cache by module version and download zip, and every other cache
 // directory by what sits in it.
-const Script = `cut=$1 dry=$2 mode=$3
+const Script = GitSafe + `cut=$1 dry=$2 mode=$3
 shift 3
 ref=$(mktemp) || exit 1
 trap 'rm -f "$ref"' EXIT
-touch -d "@$cut" "$ref" || exit 1
+reftime "$ref" "$cut" || exit 1
 say() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4"; }
-# git runs no hooks, fsmonitor or signature checks: agents can write a
-# repository's .git.
-git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c log.showSignature=false "$@"; }
 kib() { du -skx -- "$1" 2>/dev/null | cut -f1; }
 plural() { if [ "$1" = 1 ]; then echo "1 $2"; else echo "$1 $3"; fi; }
 
@@ -56,23 +53,32 @@ used() {
 }
 
 # unsafe P says why deleting P would lose work found nowhere else: a git
-# checkout in it with changes not committed, or with commits no remote has
-# (a worktree's own HEAD; a repository of its own, every branch too).
+# checkout in it with changes not committed (hidden ones too), commits no
+# remote has, or a stash. A linked worktree of a repository outside P loses
+# only its HEAD; any other repository, every branch, tag and stash too.
 unsafe() {
 	find "$1" -xdev -name .git -prune -print 2>/dev/null | while IFS= read -r g; do
 		d=${g%/.git}
-		if ! s=$(git -C "$d" --no-optional-locks status --porcelain 2>/dev/null); then
+		if ! s=$(git -C "$d" --no-optional-locks status --porcelain 2>/dev/null) || ! t=$(snap "$d"); then
 			echo "git cannot read $d"; break
 		fi
-		if [ -n "$s" ]; then echo "uncommitted changes in $d"; break; fi
+		if [ -n "$s" ] || [ "$t" != "$(base "$d")" ]; then echo "uncommitted changes in $d"; break; fi
+		own=1
+		gd=$(git -C "$d" rev-parse --path-format=absolute --git-dir 2>/dev/null)
+		common=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+		if [ "$gd" != "$common" ]; then case $common/ in "$1"/*) ;; *) own=0 ;; esac; fi
 		refs=
-		if git -C "$d" rev-parse -q --verify HEAD >/dev/null 2>&1; then refs=HEAD; fi
-		if [ -d "$g" ]; then refs="$refs --branches"; fi
-		[ -n "$refs" ] || continue
-		if ! n=$(git -C "$d" rev-list --count $refs --not --remotes 2>/dev/null); then
-			echo "git cannot count the commits in $d"; break
+		if [ "$own" = 1 ]; then refs="--branches --tags"; fi
+		if git -C "$d" rev-parse -q --verify HEAD >/dev/null 2>&1; then refs="HEAD $refs"; fi
+		if [ -n "$refs" ]; then
+			if ! n=$(git -C "$d" rev-list --count $refs --not --remotes 2>/dev/null); then
+				echo "git cannot count the commits in $d"; break
+			fi
+			if [ "$n" != 0 ]; then echo "$(plural "$n" commit commits) no remote has in $d"; break; fi
 		fi
-		if [ "$n" != 0 ]; then echo "$(plural "$n" commit commits) no remote has in $d"; break; fi
+		[ "$own" = 1 ] || continue
+		if ! st=$(git -C "$d" stash list 2>/dev/null); then echo "git cannot read the stash in $d"; break; fi
+		if [ -n "$st" ]; then echo "a stash in $d"; break; fi
 	done
 }
 

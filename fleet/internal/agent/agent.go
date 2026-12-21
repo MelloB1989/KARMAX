@@ -36,6 +36,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/cleanup"
 	"github.com/MelloB1989/karmax/fleet/internal/observe"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
@@ -736,7 +737,7 @@ func (w Worktree) Safe() bool { return w.Dirty == 0 && w.Unpushed == 0 && w.Used
 // and unpushed are -1 when git could not say. Every slot of an agent shares
 // both, so a worktree the current session of another slot ($2 is this one's
 // directory) has named in its transcript is reported as that slot's.
-const worktreesScript = slotDirs + `B="${FLEET_WORK:-/work}/.fleet"
+const worktreesScript = cleanup.GitSafe + slotDirs + `B="${FLEET_WORK:-/work}/.fleet"
 others=""
 for f in "$B/current" "$B"/slot-*/current; do
   [ -f "$f" ] && [ "$f" != "$W/current" ] || continue
@@ -761,6 +762,10 @@ EOF
   if s=$(git -C "$d" status --porcelain 2>/dev/null); then n=$(printf '%s' "$s" | grep -c .); else n=-1; fi
   p=$(git -C "$d" rev-list --count HEAD --not --remotes 2>/dev/null) || p=-1
   st=$(git -C "$d" status --short 2>/dev/null | head -n 8)
+  if [ "$n" = 0 ]; then
+    if ! t=$(snap "$d"); then n=-1
+    elif [ "$t" != "$(base "$d")" ]; then n=1 st="changes git status does not show (assume-unchanged, skip-worktree)"; fi
+  fi
   c=$(stat -c %Z "$d/.git" 2>/dev/null) || c=0
   jq -nc --arg path "$d" --arg branch "$b" --arg up "$u" --arg st "$st" --argjson dirty "${n:--1}" --argjson unpushed "${p:--1}" \
     --argjson used "$used" --argjson created "${c:-0}" '{path:$path,branch:$branch,upstream:$up,dirty:$dirty,unpushed:$unpushed}
@@ -810,7 +815,7 @@ func (a *Agent) RemoveWorktree(ctx context.Context, w Worktree) error {
 	return err
 }
 
-const removeWorktreeScript = `repo=$(dirname "$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)")
+const removeWorktreeScript = cleanup.GitSafe + `repo=$(dirname "$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)")
 git -C "$repo" worktree unlock "$1" 2>/dev/null
 if command -v wt >/dev/null 2>&1; then
   wt -C "$repo" remove --foreground --no-hooks "$1" >&2 && exit 0
@@ -822,77 +827,88 @@ exit 1`
 
 // RescueScript rescues a worktree's work found nowhere else, then removes
 // it, keeping its branch, in two steps so the caller can look again in
-// between. Changes not committed go in a snapshot commit on top of HEAD (a
-// temporary index; the branch and the worktree's own index are not touched);
-// it, or HEAD when only commits no remote has, is pushed to a new ref
-// refs/fleet/rescue/<task>/<unix-nanos>-<shortsha>, never forced and never
-// written over. The branch itself is never pushed. Ignored files are not
-// work and are not rescued; an untracked one over the size cap or on the
-// deny-list is not either, and keeps the worktree. A repository or
-// submodule inside it with work found nowhere else keeps it too.
+// between. Changes not committed (hidden ones too: assume-unchanged,
+// skip-worktree, untracked files status would not show) go in a snapshot
+// commit on top of HEAD (a temporary index; the branch and the worktree's
+// own index are not touched); it, or HEAD when only commits no remote has,
+// is pushed to a new ref refs/fleet/rescue/<task>/<unix-nanos>-<shortsha>,
+// never forced and never written over. The branch itself is never pushed.
+//
+// Ignored files are not work and are not rescued. An untracked file over
+// the size cap or on the deny-list is not either, and keeps the worktree
+// for review; so does an ignored file on the deny-list written since the
+// worktree was made, and a stash made on its branch. A repository or
+// submodule inside it with work found nowhere else (a stash, any branch or
+// tag no remote has) keeps it, always.
 //
 // $1 is the worktree, $2 the task, $3 the step: dry (say what rescue would
-// do), rescue (snapshot and push, then print a marker) or drop (remove it,
-// unless anything changed since the marker), $4 the remote ("" is origin, as
-// the worktree's own repository defines it), $5 a time (unix seconds; 0 for
-// none) after which nothing in it may have changed, or it is in use again
-// and left alone, $6 the size cap in bytes, $7 drop's marker, $8 1 when drop
-// may force (its work was rescued). It prints one line:
+// do), rescue (snapshot and push, then print a marker), release (rescue,
+// but what is kept for review goes too) or drop (remove it, unless anything
+// changed since the marker), $4 the remote ("" is origin, as the worktree's
+// own repository defines it), $5 a time (unix seconds; 0 for none) after
+// which nothing in it may have changed, or it is in use again and left
+// alone, $6 the size cap in bytes, $7 drop's marker, $8 1 when drop may
+// force (its work was rescued), $9 the key of its last rescue: unchanged
+// since, it is not pushed again. It prints one line:
 // <result> TAB <ref> TAB <why> TAB <marker>; result is one of the Rescue*
-// constants.
-const RescueScript = `d=$1 task=$2 step=$3 remote=${4:-origin} since=${5:-0} max=${6:-0} mark=$7 force=$8
-export GIT_TERMINAL_PROMPT=0
+// constants, and a marker's second word is the worktree's key. A check
+// that cannot run keeps the worktree.
+const RescueScript = cleanup.GitSafe + `d=$1 task=$2 step=$3 remote=${4:-origin} since=${5:-0} max=${6:-0} mark=$7 force=$8 last=$9
 say() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4"; exit 0; }
-# git runs no hooks, fsmonitor or signature checks: agents can write a
-# repository's .git.
-git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c log.showSignature=false "$@"; }
-case $step in dry | rescue | drop) ;; *) echo "rescue: no step $step" >&2; exit 2 ;; esac
+case $step in dry | rescue | release | drop) ;; *) echo "rescue: no step $step" >&2; exit 2 ;; esac
 [ "$max" -gt 0 ] 2>/dev/null || max=5242880
 [ -e "$d/.git" ] || say gone "" "no worktree at $d"
 
-# newer T: a file in it, not git's own, written or moved after T (unix
-# seconds, with a fraction).
+# newer T says what in it, not git's own, was written or moved after T
+# (unix seconds, with a fraction), or that it cannot tell.
 newer() {
-	t=$(mktemp) || exit 1
-	touch -d "@$1" "$t"
-	find "$d" -xdev \( -newer "$t" -o -cnewer "$t" \) ! -name .git ! -path '*/.git/*' -print -quit 2>/dev/null
-	rm -f "$t"
+	_t=$(mktemp) || { echo "cannot tell what in $d changed"; return; }
+	if ! reftime "$_t" "$1"; then rm -f "$_t"; echo "cannot tell what in $d changed"; return; fi
+	_u=$(find "$d" -xdev \( -newer "$_t" -o -cnewer "$_t" \) ! -name .git ! -path '*/.git/*' -print -quit 2>/dev/null)
+	_rc=$?
+	rm -f "$_t"
+	if [ -n "$_u" ]; then echo "$_u changed"; elif [ "$_rc" != 0 ]; then echo "cannot read all of $d"; fi
+}
+
+# busy says which process works in it, or that it cannot tell.
+busy() {
+	if readlink /proc/self/cwd >/dev/null 2>&1; then
+		for _p in /proc/[0-9]*; do
+			if _c=$(readlink "$_p/cwd" 2>/dev/null); then
+				case $_c/ in "$d"/*) echo "process ${_p#/proc/} works in $d"; return ;; esac
+			elif [ -O "$_p" ] && [ -e "$_p/status" ] && ! grep -q '^State:[[:space:]]*Z' "$_p/status" 2>/dev/null; then
+				echo "cannot tell where process ${_p#/proc/} works"; return
+			fi
+		done
+	elif command -v lsof >/dev/null 2>&1; then
+		lsof -a -d cwd -Fn 2>/dev/null | while IFS= read -r _l; do
+			case $_l/ in n"$d"/*) echo "a process works in $d"; break ;; esac
+		done
+	else
+		echo "cannot tell which processes work in $d"
+	fi
 }
 
 # nested says why a repository or submodule inside it holds work found
-# nowhere else: changes not committed, or commits no remote has.
+# nowhere else: changes not committed, commits no remote has on any branch,
+# tag or HEAD, or a stash.
 nested() {
 	find "$d" -xdev -mindepth 2 -name .git -prune -print 2>/dev/null | while IFS= read -r g; do
 		n=${g%/.git}
-		if ! s=$(git -C "$n" --no-optional-locks status --porcelain 2>/dev/null); then echo "git cannot read $n"; break; fi
-		if [ -n "$s" ]; then echo "uncommitted changes in $n"; break; fi
-		refs=
-		if git -C "$n" rev-parse -q --verify HEAD >/dev/null 2>&1; then refs=HEAD; fi
-		if [ -d "$g" ]; then refs="$refs --branches"; fi
-		[ -n "$refs" ] || continue
+		if ! s=$(git -C "$n" --no-optional-locks status --porcelain 2>/dev/null) || ! t=$(snap "$n"); then echo "git cannot read $n"; break; fi
+		if [ -n "$s" ] || [ "$t" != "$(base "$n")" ]; then echo "uncommitted changes in $n"; break; fi
+		refs="--branches --tags"
+		if git -C "$n" rev-parse -q --verify HEAD >/dev/null 2>&1; then refs="HEAD $refs"; fi
 		if ! c=$(git -C "$n" rev-list --count $refs --not --remotes 2>/dev/null); then echo "git cannot count the commits in $n"; break; fi
 		if [ "$c" != 0 ]; then echo "$c unpushed in $n"; break; fi
+		if ! st=$(git -C "$n" stash list 2>/dev/null); then echo "git cannot read the stash in $n"; break; fi
+		if [ -n "$st" ]; then echo "a stash in $n"; break; fi
 	done
-}
-
-# tree prints the tree of everything in it git would commit, but the paths
-# in $1 (one a line), from a temporary index.
-tree() {
-	idx=$(mktemp) || return 1
-	cp "$(git -C "$d" rev-parse --path-format=absolute --git-path index)" "$idx" 2>/dev/null || rm -f "$idx"
-	if GIT_INDEX_FILE=$idx git -C "$d" add -A >/dev/null 2>&1; then :; else rm -f "$idx"; return 1; fi
-	printf '%s\n' "$1" | while IFS= read -r p; do
-		[ -z "$p" ] || GIT_INDEX_FILE=$idx git -C "$d" update-index --force-remove -- "$p" >/dev/null 2>&1
-	done
-	GIT_INDEX_FILE=$idx git -C "$d" write-tree
-	rc=$?
-	rm -f "$idx"
-	return $rc
 }
 
 if [ "$since" != 0 ]; then
 	u=$(newer "$since")
-	[ -z "$u" ] || say used "" "$u changed since its task ended"
+	[ -z "$u" ] || say used "" "$u since its task ended"
 fi
 common=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || say failed "" "git cannot read $d"
 case $common in */.git) repo=${common%/.git} ;; *) repo=$common ;; esac
@@ -909,19 +925,26 @@ drop() {
 	return 1
 }
 
+# key is what it holds: HEAD and the tree snap reads.
+key() {
+	_h=$(git -C "$d" rev-parse -q --verify HEAD) || _h=none
+	_a=$(snap "$d") || return 1
+	echo "$_h:$_a"
+}
+
 if [ "$step" = drop ]; then
 	at=${mark%% *} was=${mark#* }
 	[ -n "$at" ] && [ -n "$was" ] && [ "$at" != "$mark" ] || say failed "" "no marker to remove $d by"
 	u=$(newer "$at")
-	[ -z "$u" ] || say used "" "$u changed during the rescue"
-	for p in /proc/[0-9]*; do
-		c=$(readlink "$p/cwd" 2>/dev/null) || continue
-		case $c/ in "$d"/*) say used "" "process ${p#/proc/} works in $d" ;; esac
-	done
+	[ -z "$u" ] || say used "" "$u during the rescue"
 	w=$(nested)
 	[ -z "$w" ] || say failed "" "$w: kept"
-	now=$(tree "") || say failed "" "could not read $d"
+	now=$(key) || say failed "" "could not read $d"
 	[ "$now" = "$was" ] || say used "" "$d changed during the rescue"
+	u=$(busy)
+	[ -z "$u" ] || say used "" "$u"
+	u=$(newer "$at")
+	[ -z "$u" ] || say used "" "$u during the rescue"
 	if [ "$force" = 1 ]; then f=--force; else f=; fi
 	drop $f || say failed "" "could not remove $d"
 	say removed "" "removed"
@@ -930,7 +953,6 @@ fi
 at=$(date +%s.%N)
 w=$(nested)
 [ -z "$w" ] || say failed "" "$w: not rescued, kept"
-s=$(git -C "$d" status --porcelain 2>/dev/null) || say failed "" "git cannot read $d"
 head=$(git -C "$d" rev-parse -q --verify HEAD)
 unp=0
 if [ -n "$head" ]; then
@@ -942,30 +964,57 @@ while IFS= read -r p; do
 	case /$p in
 	*/.env* | *.pem | *.key | */id_* | */.secrets/* | *.p12 | */credentials*) skip="$skip$p
 " ;;
-	*) sz=$(stat -c %s -- "$d/$p" 2>/dev/null) || sz=0
-		[ "$sz" -le "$max" ] || skip="$skip$p
+	*) if [ -L "$d/$p" ]; then sz=0; else sz=$(wc -c <"$d/$p" 2>/dev/null | tr -d ' ') || sz=; fi
+		[ -n "$sz" ] && [ "$sz" -le "$max" ] || skip="$skip$p
 " ;;
 	esac
 done <<EOF
 $(git -C "$d" ls-files -z --others --exclude-standard 2>/dev/null | tr '\0' '\n')
 EOF
-skipped=$(printf '%s' "$skip" | head -n 10 | paste -sd, - | sed 's/,/, /g')
-[ "$(printf '%s' "$skip" | grep -c .)" -le 10 ] || skipped="$skipped, …"
+list() { _l=$(printf '%s' "$1" | head -n 10 | paste -sd, - | sed 's/,/, /g'); [ "$(printf '%s' "$1" | grep -c .)" -le 10 ] || _l="$_l, …"; echo "$_l"; }
+# Ignored files on the deny-list written since it was made (.env and the
+# like): not rescued, so it stays for review.
+ign=$(find "$d" -xdev -name .git -prune -o -type f \( -name '.env*' -o -name '*.pem' -o -name '*.key' -o -name 'id_*' -o -name '*.p12' -o -name 'credentials*' -o -path '*/.secrets/*' \) -newer "$d/.git" -print 2>/dev/null |
+	while IFS= read -r f; do f=${f#"$d"/}; git -C "$d" check-ignore -q -- "$f" 2>/dev/null && printf '%s\n' "$f"; done)
+b=$(git -C "$d" symbolic-ref --short -q HEAD) || b="(no branch)"
+st=$(git -C "$d" stash list --format=%gs 2>/dev/null) || say failed "" "git cannot read the stash of $d"
+stashed=$(printf '%s\n' "$st" | grep -ciF -- "on $b:")
+all=$(snap "$d") || say failed "" "could not snapshot $d"
+bt=$(base "$d")
+ch=0
+if [ "$all" != "$bt" ]; then
+	ch=$(git -C "$d" diff-tree -r --name-only "$bt" "$all" 2>/dev/null | grep -c .)
+	[ "$ch" -gt 0 ] || ch=1
+fi
+key=${head:-none}:$all
+held=
+[ -z "$skip" ] || held="not rescued: $(list "$skip")"
+[ -z "$ign" ] || held="${held:+$held; }ignored, on the deny-list and written since it was made: $(list "$ign")"
+[ "$stashed" = 0 ] || held="${held:+$held; }$stashed stashed on $b"
+[ "$step" != release ] || held=
 why=
-[ -z "$s" ] || why="$(printf '%s\n' "$s" | grep -c .) uncommitted"
+[ "$ch" = 0 ] || why="$ch uncommitted"
 [ "$unp" = 0 ] || why="${why:+$why, }$unp unpushed"
-all=$(tree "") || say failed "" "could not snapshot $d"
 if [ -z "$why" ]; then
-	[ "$step" != dry ] || say would-remove "" "clean, every commit on a remote"
-	say ready "" "clean, every commit on a remote" "$at $all"
+	clean="clean, every commit on a remote"
+	if [ -n "$held" ]; then
+		[ "$step" != dry ] || say would-keep "" "$clean; kept for review: $held"
+		say pending-review "" "$clean; kept for review: $held" "$at $key"
+	fi
+	[ "$step" != dry ] || say would-remove "" "$clean"
+	say ready "" "$clean" "$at $key"
 fi
 if [ "$step" = dry ]; then
-	[ -z "$skip" ] || say would-rescue "refs/fleet/rescue/$task/…" "$why: rescue to $remote, then keep it for what is not rescued: $skipped"
+	[ -z "$held" ] || say would-rescue "refs/fleet/rescue/$task/…" "$why: rescue to $remote, then keep it for review: $held"
 	say would-rescue "refs/fleet/rescue/$task/…" "$why: rescue to $remote, then remove"
 fi
+if [ -n "$last" ] && [ "$key" = "$last" ]; then
+	[ -z "$held" ] || say pending-review "" "$why, unchanged since its last rescue; kept for review: $held" "$at $key"
+	say ready "" "$why, unchanged since its last rescue" "$at $key"
+fi
 c=$head
-if [ -n "$s" ]; then
-	tr=$(tree "$skip") || say failed "" "could not snapshot $d"
+if [ "$ch" != 0 ]; then
+	tr=$(snap "$d" "$skip") || say failed "" "could not snapshot $d"
 	c=$(GIT_AUTHOR_NAME=fleetd GIT_AUTHOR_EMAIL=fleetd@localhost GIT_COMMITTER_NAME=fleetd GIT_COMMITTER_EMAIL=fleetd@localhost \
 		git -C "$d" commit-tree "$tr" ${head:+-p "$head"} -m "fleet: rescue of $d, task $task") || say failed "" "could not snapshot $d"
 fi
@@ -976,10 +1025,9 @@ if ! git -C "$d" push -q "$remote" "$ref:$ref" >&2; then
 	git -C "$d" update-ref -d "$ref" "$c" 2>/dev/null
 	say pending "$ref" "$why: could not push $ref to $remote"
 fi
-[ -z "$skip" ] || say pending-review "$ref" "$why, pushed to $remote; kept for what is not rescued: $skipped"
-say ready "$ref" "$why, pushed to $remote" "$at $all"
+[ -z "$held" ] || say pending-review "$ref" "$why, pushed to $remote; kept for review: $held" "$at $key"
+say ready "$ref" "$why, pushed to $remote" "$at $key"
 `
-
 // What RescueScript did, or would do. Ready is a rescue's step done: the
 // worktree may go, by its marker.
 const (
@@ -993,12 +1041,20 @@ const (
 	RescueFailed        = "failed"
 	RescueWouldRemove   = "would-remove"
 	RescueWouldRescue   = "would-rescue"
+	RescueWouldKeep     = "would-keep"
 )
 
 // Rescue is RescueScript's line. Mark is a ready rescue's marker, for the
-// drop step.
+// drop step; a ready or pending-review one's second word is its Key.
 type Rescue struct {
 	Result, Ref, Why, Mark string
+}
+
+// Key is what the worktree held at the rescue, "" when not said: the next
+// rescue's $9.
+func (r Rescue) Key() string {
+	_, k, _ := strings.Cut(r.Mark, " ")
+	return k
 }
 
 // ParseRescue reads RescueScript's line.
@@ -1012,7 +1068,7 @@ func ParseRescue(out []byte) (Rescue, error) {
 		return Rescue{}, fmt.Errorf("rescue line %q", l)
 	}
 	switch f[0] {
-	case RescueGone, RescueUsed, RescueReady, RescueRemoved, RescueRescued, RescuePending, RescuePendingReview, RescueFailed, RescueWouldRemove, RescueWouldRescue:
+	case RescueGone, RescueUsed, RescueReady, RescueRemoved, RescueRescued, RescuePending, RescuePendingReview, RescueFailed, RescueWouldRemove, RescueWouldRescue, RescueWouldKeep:
 	default:
 		return Rescue{}, fmt.Errorf("rescue line %q: no result %q", l, f[0])
 	}
@@ -1020,14 +1076,17 @@ func ParseRescue(out []byte) (Rescue, error) {
 }
 
 // SessionUsingScript prints the slot whose current session's transcript
-// names $1 ("1" for the first), or nothing.
+// names $1 ("1" for the first), or its branch $2 when that has a slash
+// (fleet/agent-01/x; main is in every transcript), or nothing.
 const SessionUsingScript = `B="${FLEET_WORK:-/work}/.fleet"
 for f in "$B/current" "$B"/slot-*/current; do
   [ -f "$f" ] || continue
   sid=$(cat "$f" 2>/dev/null); [ -n "$sid" ] || continue
   case "$f" in "$B/current") k=1 ;; *) k=${f%/current}; k=${k##*/slot-} ;; esac
   for t in "$HOME"/.claude/projects/*/"$sid".jsonl; do
-    [ -f "$t" ] && grep -qF -- "$1" "$t" 2>/dev/null && { echo "$k"; exit 0; }
+    [ -f "$t" ] || continue
+    grep -qF -- "$1" "$t" 2>/dev/null && { echo "$k"; exit 0; }
+    case $2 in */*) grep -qF -- "$2" "$t" 2>/dev/null && { echo "$k"; exit 0; } ;; esac
   done
 done
 true`
