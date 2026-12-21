@@ -4,7 +4,7 @@
 #
 #   fleet-gcp up runner|build NAME [--type c2d-standard-8] [--zone asia-south1-a] [--disk 200]
 #                              [--spot] [--idle-stop 30m] [--project P] [--network fleet-net]
-#                              [--ssh-from CIDR[,CIDR]] [--ssh-key FILE] [--uid N] [--gid N]
+#                              [--ssh-from CIDR[,CIDR]] [--ssh-from-add CIDR[,CIDR]] [--ssh-key FILE] [--uid N] [--gid N]
 #                              [--user fleet] [--code DIR] [--home DIR] [--ephemeral-ip]
 #   fleet-gcp down NAME [--yes]
 #   fleet-gcp ls
@@ -12,7 +12,10 @@
 #   fleet-gcp stop NAME | start NAME
 #   fleet-gcp ssh-config NAME [--identity FILE] [--role runner|build, for --dry-run]
 #
-# --ssh-from is IPv4 CIDRs only (find yours with `curl -4 ifconfig.me`). Each VM gets a reserved
+# --ssh-from is IPv4 CIDRs only (find yours with `curl -4 ifconfig.me`) and is REQUIRED when `up`
+# has to create the shared ssh rule; there is no default. An existing rule is never widened or
+# rewritten by `up`: --ssh-from-add adds ranges to it, and --ssh-from is ignored (with a note).
+# Each VM gets a reserved
 # static external IPv4 (fleet-ip-NAME, released by `down`) so its address survives stop/start;
 # --ephemeral-ip opts out. net-down deletes the ssh rule and the network once no fleet VM is left.
 # The VM named fleet-build-1 (the CI box) is refused by every command.
@@ -36,7 +39,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 startup=$here/fleet-gcp-startup.sh
 dry=0 project=${FLEET_GCP_PROJECT:-} zone=${FLEET_GCP_ZONE:-asia-south1-a}
 type=${FLEET_GCP_TYPE:-c2d-standard-8} network=${FLEET_GCP_NETWORK:-fleet-net}
-disk=200 spot=0 idle='' yes=0 ssh_from=0.0.0.0/0 ssh_key='' user=fleet identity=''
+disk=200 spot=0 idle='' yes=0 ssh_from='' ssh_add='' ssh_key='' user=fleet identity=''
 uid='' gid='' code='' home='' want_role='' ephemeral=0
 wait_secs=${FLEET_GCP_WAIT:-600}
 
@@ -83,6 +86,7 @@ while [ $# -gt 0 ]; do
     --spot) spot=1; shift ;;
     --idle-stop) idle=${2:?}; shift 2 ;;
     --ssh-from) ssh_from=${2:?}; shift 2 ;;
+    --ssh-from-add) ssh_add=${2:?}; shift 2 ;;
     --ssh-key) ssh_key=${2:?}; shift 2 ;;
     --user) user=${2:?}; shift 2 ;;
     --uid) uid=${2:?}; shift 2 ;;
@@ -117,20 +121,52 @@ seconds() { # 30m, 2h, 90s, 1800 -> seconds
   case $u in s) echo "$n" ;; m) echo $((n * 60)) ;; h) echo $((n * 3600)) ;; *) echo "$1" ;; esac
 }
 
-firewall() { # the network and the ssh-only rule; created, or brought in line if there
+firewall() { # the network and the ssh-only rule; created if missing, never widened except by --ssh-from-add
   local rule=fleet-ssh
   note "the network, if it is not there (auto subnets, and no inbound rule of its own)"
   if [ "$dry" = 1 ] || ! gcloud compute networks describe "$network" "${proj[@]}" >/dev/null 2>&1; then
     g compute networks create "$network" --subnet-mode auto "${proj[@]}"
   fi
-  note "the ssh rule: created, or updated when it exists"
-  if [ "$dry" = 1 ] || ! gcloud compute firewall-rules describe "$rule-$network" "${proj[@]}" >/dev/null 2>&1; then
-    g compute firewall-rules create "$rule-$network" --network "$network" --direction INGRESS \
-      --allow tcp:22 --target-tags "$rule" --source-ranges "$ssh_from" "${proj[@]}"
+  local r=$rule-$network have=0 cur
+  note "the ssh rule: created from --ssh-from if it is not there; an existing one is only added to (--ssh-from-add)"
+  if [ "$dry" = 1 ]; then
+    [ -n "$ssh_from" ] || [ -n "$ssh_add" ] || { note "--ssh-from is required if the rule is not there"; return 0; }
+    [ -n "$ssh_from" ] || have=1
+  elif gcloud compute firewall-rules describe "$r" "${proj[@]}" >/dev/null 2>&1; then have=1; fi
+  if [ "$have" = 0 ]; then
+    [ -n "$ssh_from" ] || die "the ssh rule $r does not exist: --ssh-from CIDR[,CIDR] is required (curl -4 ifconfig.me)"
+    g compute firewall-rules create "$r" --network "$network" --direction INGRESS \
+      --allow tcp:22 --target-tags "$rule" --source-ranges "$(merge_ranges "$ssh_from" "$ssh_add")" "${proj[@]}"
+    return 0
   fi
-  if [ "$dry" = 1 ] || gcloud compute firewall-rules describe "$rule-$network" "${proj[@]}" >/dev/null 2>&1; then
-    g compute firewall-rules update "$rule-$network" --source-ranges "$ssh_from" "${proj[@]}"
-  fi
+  [ -z "$ssh_from" ] || echo "fleet-gcp: $r exists; --ssh-from is ignored (use --ssh-from-add to add a range)" >&2
+  [ -n "$ssh_add" ] || return 0
+  cur=$(DRY='<EXISTING_RANGES>' gq compute firewall-rules describe "$r" "${proj[@]}" --format 'value(sourceRanges)' | tr ';' ',')
+  g compute firewall-rules update "$r" --source-ranges "$(merge_ranges "$cur" "$ssh_add")" "${proj[@]}"
+}
+
+# merge_ranges A B: the comma lists joined, without repeats.
+merge_ranges() { printf '%s,%s\n' "$1" "$2" | tr ',' '\n' | awk 'NF && !seen[$0]++' | paste -sd, -; }
+
+guest_attr() { gcloud "${inst[@]}" get-guest-attributes "$name" --zone "$zone" "${proj[@]}" --query-path "fleet/$1" --format 'value(value)' 2>/dev/null || true; }
+
+# wait_ready [PREV_BOOT]: until fleet/ready is ok; failed ends it. With PREV_BOOT (a restart) the
+# ready left by the last boot is ignored until the startup script reports a new fleet/boot.
+wait_ready() {
+  local end=$((SECONDS + wait_secs)) st why b
+  while :; do
+    b=$(guest_attr boot)
+    if [ -z "${1-}" ] || { [ -n "$b" ] && [ "$b" != "$1" ]; }; then
+      st=$(guest_attr ready)
+      [ "$st" != ok ] || return 0
+      if [ "$st" = failed ]; then
+        why=$(guest_attr error)
+        die "the startup script failed: ${why:-no reason given}; see: gcloud compute instances get-serial-port-output $name --zone $zone"
+      fi
+    fi
+    [ $SECONDS -lt $end ] || die "not ready after ${wait_secs}s: gcloud compute instances get-serial-port-output $name --zone $zone"
+    sleep "${FLEET_GCP_POLL:-10}"
+  done
 }
 
 case $cmd in
@@ -151,9 +187,9 @@ up)
     [ "$idle_s" -ge 300 ] || die "--idle-stop is at least 5m"
   fi
   [ -r "$startup" ] || die "cannot read $startup"
-  IFS=, read -ra cidrs <<<"$ssh_from"
-  [ ${#cidrs[@]} -gt 0 ] || die "--ssh-from is IPv4 CIDRs, e.g. 192.0.2.7/32 (curl -4 ifconfig.me)"
+  IFS=, read -ra cidrs <<<"$ssh_from,$ssh_add"
   for c in "${cidrs[@]}"; do
+    [ -n "$c" ] || continue
     [[ $c =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})/([0-9]{1,2})$ ]] &&
       [ "${BASH_REMATCH[1]}" -le 255 ] && [ "${BASH_REMATCH[2]}" -le 255 ] &&
       [ "${BASH_REMATCH[3]}" -le 255 ] && [ "${BASH_REMATCH[4]}" -le 255 ] && [ "${BASH_REMATCH[5]}" -le 32 ] ||
@@ -168,7 +204,13 @@ up)
   if [ -n "$exists" ] && [ "$dry" = 0 ]; then
     echo "fleet-gcp: $name exists ($exists); updating its metadata, which the startup script reads at each boot"
     g "${inst[@]}" add-metadata "$name" --zone "$zone" "${proj[@]}" --metadata "$meta" --metadata-from-file "$files"
-    [ "$exists" != TERMINATED ] || g "${inst[@]}" start "$name" --zone "$zone" "${proj[@]}"
+    prev=''
+    if [ "$exists" = TERMINATED ]; then
+      prev=$(guest_attr boot)
+      g "${inst[@]}" start "$name" --zone "$zone" "${proj[@]}"
+    fi
+    wait_ready "$prev"
+    echo "fleet-gcp: $name is ready. Next: fleet-gcp ssh-config $name"
     exit 0
   fi
   firewall
@@ -188,19 +230,7 @@ up)
   [ "$spot" = 0 ] || create+=(--provisioning-model SPOT --instance-termination-action STOP)
   g "${create[@]}"
   note "waits for the startup script: fleet/ready is ok (failed ends the wait), at most ${wait_secs}s"
-  if [ "$dry" = 0 ]; then
-    end=$((SECONDS + wait_secs))
-    while :; do
-      st=$(gcloud "${inst[@]}" get-guest-attributes "$name" --zone "$zone" "${proj[@]}" --query-path fleet/ready --format 'value(value)' 2>/dev/null || true)
-      [ "$st" != ok ] || break
-      if [ "$st" = failed ]; then
-        why=$(gcloud "${inst[@]}" get-guest-attributes "$name" --zone "$zone" "${proj[@]}" --query-path fleet/error --format 'value(value)' 2>/dev/null || true)
-        die "the startup script failed: ${why:-no reason given}; see: gcloud compute instances get-serial-port-output $name --zone $zone"
-      fi
-      [ $SECONDS -lt $end ] || die "not ready after ${wait_secs}s: gcloud compute instances get-serial-port-output $name --zone $zone"
-      sleep 10
-    done
-  else
+  if [ "$dry" = 0 ]; then wait_ready; else
     g "${inst[@]}" get-guest-attributes "$name" --zone "$zone" "${proj[@]}" --query-path fleet/ready --format 'value(value)'
   fi
   echo "fleet-gcp: $name is ready. Next: fleet-gcp ssh-config $name"
