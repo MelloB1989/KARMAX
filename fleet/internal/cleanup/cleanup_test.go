@@ -335,3 +335,66 @@ func TestSecretUnlistedIsTheScriptsWords(t *testing.T) {
 		t.Errorf("the script does not say SecretUnlisted")
 	}
 }
+
+// Work git status does not show is work: an edit marked assume-unchanged
+// or skip-worktree, an untracked file under status.showUntrackedFiles=no, a
+// stash, a tag or a submodule's branch no remote has. Each keeps its item.
+func TestWorkGitStatusDoesNotShowIsKept(t *testing.T) {
+	tr := newTree(t)
+	w := tr.work
+	tr.file(tr.repo+"/a.go", "package a\n")
+	tr.git(tr.repo, "add", "-A")
+	tr.commit(tr.repo, "a")
+	tr.git(tr.repo, "push", "-q", "origin", "main")
+	for _, f := range []string{"assume-unchanged", "skip-worktree"} {
+		p := w + "/wt/" + f
+		tr.worktree(p, "fleet/agent-01/"+f, true)
+		tr.git(p, "update-index", "--"+f, "a.go")
+		tr.file(p+"/a.go", "package a // hidden\n")
+	}
+	tr.git(tr.root, "clone", "-q", tr.root+"/remote.git", w+"/untracked")
+	tr.git(w+"/untracked", "config", "status.showUntrackedFiles", "no")
+	tr.file(w+"/untracked/notes.txt", "not committed")
+	tr.git(tr.root, "clone", "-q", tr.root+"/remote.git", w+"/stash")
+	tr.file(w+"/stash/a.go", "package a // stashed\n")
+	tr.git(w+"/stash", "stash", "-q")
+	tr.git(tr.root, "clone", "-q", tr.root+"/remote.git", w+"/tag")
+	tr.git(w+"/tag", "checkout", "-q", "--detach")
+	tr.commit(w+"/tag", "tagged only")
+	tr.git(w+"/tag", "tag", "v9")
+	tr.git(w+"/tag", "checkout", "-q", "main")
+	// A submodule's repository lives in its parent's .git: its branches
+	// are gone with it.
+	tr.git(tr.root, "init", "-q", "--bare", "-b", "main", "sub.git")
+	tr.git(tr.root, "clone", "-q", tr.root+"/sub.git", tr.root+"/seed")
+	tr.commit(tr.root+"/seed", "s")
+	tr.git(tr.root+"/seed", "push", "-q", "origin", "HEAD:main")
+	tr.git(tr.root, "clone", "-q", tr.root+"/remote.git", w+"/super")
+	tr.git(w+"/super", "-c", "protocol.file.allow=always", "submodule", "add", "-q", tr.root+"/sub.git", "sub")
+	tr.commit(w+"/super", "sub")
+	tr.git(w+"/super", "push", "-q", "origin", "HEAD:main")
+	tr.git(w+"/super/sub", "checkout", "-q", "-b", "side")
+	tr.commit(w+"/super/sub", "side only")
+	tr.git(w+"/super/sub", "checkout", "-q", "main")
+	if st := tr.git(w+"/super", "status", "--porcelain"); st != "" {
+		t.Fatalf("super: %q", st)
+	}
+
+	items := tr.run(false, Work(tr.cut, false))
+
+	for p, why := range map[string]string{
+		w + "/wt/assume-unchanged": "uncommitted changes",
+		w + "/wt/skip-worktree":    "uncommitted changes",
+		w + "/untracked":           "uncommitted changes",
+		w + "/stash":               "a stash",
+		w + "/tag":                 "1 commit no remote has",
+		w + "/super":               "1 commit no remote has in " + w + "/super/sub",
+	} {
+		if !exists(p) {
+			t.Errorf("%s was deleted", p)
+		}
+		if it, ok := find(items, p); !ok || it.Action != "kept" || !strings.Contains(it.Why, why) {
+			t.Errorf("%s: %+v, want kept for %q", p, it, why)
+		}
+	}
+}
