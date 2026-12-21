@@ -23,8 +23,10 @@ func (m *Manager) tmux(ctx context.Context, args ...string) ([]byte, error) {
 	return m.run(ctx, append([]string{m.Tmux}, m.tmuxArgs(args...)...))
 }
 
+// tmuxArgs starts with -u: without a UTF-8 locale (launchd, a bare unit)
+// tmux prints the list's tabs as _.
 func (m *Manager) tmuxArgs(args ...string) []string {
-	out := []string{"-L", m.Socket}
+	out := []string{"-u", "-L", m.Socket}
 	if m.Conf != "" {
 		out = append(out, "-f", m.Conf)
 	}
