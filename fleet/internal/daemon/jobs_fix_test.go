@@ -376,4 +376,3 @@ func TestTheBoardListsTheNewestJobs(t *testing.T) {
 		t.Fatalf("board: %d jobs, first %v, %v", len(board.Jobs), board.Jobs[0].Queued, err)
 	}
 }
-
