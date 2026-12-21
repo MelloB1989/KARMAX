@@ -43,8 +43,9 @@ if [ "$n" -gt 0 ]; then
   done
   [ -n "$ok" ] || { echo "$here is not inside one of the agent's worktrees" >&2; exit 1; }
 fi
-if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  { git ls-files -z -c; git ls-files -z -o --exclude-standard; } | tar --null --ignore-failed-read --no-recursion -T - -cf -
+g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.untrackedCache=false -c log.showSignature=false "$@"; }
+if g rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  { g ls-files -z -c --; g ls-files -z -o --exclude-standard --; } | tar --null --ignore-failed-read --no-recursion -T - -cf -
 else
   tar --exclude=.git --exclude=./node_modules --exclude=./.venv -cf - .
 fi`
