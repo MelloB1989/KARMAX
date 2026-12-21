@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -291,4 +292,36 @@ func TestAJobLogReadWhileItTrimsPairsItsBaseWithItsFile(t *testing.T) {
 		}
 	}
 	lw.Close()
+}
+
+func TestFleetdsOwnPackRunsGitThroughSafegitAndLeavesIgnoredFilesOut(t *testing.T) {
+	dir := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"config", "user.email", "ram@example.com"}, {"config", "user.name", "ram"}} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	for name, body := range map[string]string{"main.go": "package main", ".gitignore": "build/\n", "build/out.bin": "x", "notes.txt": "untracked"} {
+		os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755)
+		os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644)
+	}
+	if out, err := exec.Command("git", "-C", dir, "add", "main.go", ".gitignore").CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v %s", err, out)
+	}
+	stage := t.TempDir()
+	if _, err := unpack(stage, untarLimits{}, packGitLocal(context.Background(), dir)); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	filepath.WalkDir(stage, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			rel, _ := filepath.Rel(stage, p)
+			got = append(got, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	slices.Sort(got)
+	if !slices.Equal(got, []string{".gitignore", "main.go", "notes.txt"}) {
+		t.Errorf("packed %v", got)
+	}
 }

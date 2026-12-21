@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 	"github.com/MelloB1989/karmax/fleet/internal/sched"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
@@ -24,36 +25,6 @@ import (
 // dockerHosts runs jobs for real: sched's argv on fleetd's machine against
 // each host's docker, and a tar of the worktree out of the agent's container.
 type dockerHosts struct{ f *Fleet }
-
-// packScript tars a worktree on stdout: a git checkout's tracked and
-// untracked files, ignored ones left out; otherwise all but .git and deps.
-// Its args are the dir, how many roots follow, then the roots the dir must
-// resolve inside (none: anywhere), each resolved in the container, /work
-// standing for $FLEET_WORK. untar keeps back what the deny-list names.
-const packScript = `cd -P -- "$1" || exit 1
-here=$(pwd -P) n=$2
-shift 2
-if [ "$n" -gt 0 ]; then
-  ok=
-  while [ "$n" -gt 0 ]; do
-    r=$1
-    case $r in /work/*) r=${FLEET_WORK:-/work}${r#/work} ;; esac
-    r=$(cd -P -- "$r" 2>/dev/null && pwd -P) && case "$here/" in "$r"/?*) ok=1 ;; esac
-    shift; n=$((n-1))
-  done
-  [ -n "$ok" ] || { echo "$here is not inside one of the agent's worktrees" >&2; exit 1; }
-fi
-g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.untrackedCache=false -c log.showSignature=false "$@"; }
-if g rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  { g ls-files -z -c --; g ls-files -z -o --exclude-standard --; } | tar --null --ignore-failed-read --no-recursion -T - -cf -
-else
-  tar --exclude=.git --exclude=./node_modules --exclude=./.venv -cf - .
-fi`
-
-// packArgs is packScript's argv for a dir.
-func packArgs(dir string, roots []string) []string {
-	return append([]string{"sh", "-c", packScript, "sh", dir, strconv.Itoa(len(roots))}, roots...)
-}
 
 // packer writes a tar on w and says how it exited.
 type packer func(w io.Writer) (target.Result, error)
@@ -64,6 +35,38 @@ func packLocal(ctx context.Context, argv []string) packer {
 		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 		var stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = w, &stderr
+		err := cmd.Run()
+		if ee := (*exec.ExitError)(nil); errors.As(err, &ee) {
+			return target.Result{Exit: ee.ExitCode(), Stderr: stderr.String()}, nil
+		}
+		return target.Result{Stderr: stderr.String()}, err
+	}
+}
+
+// packGitLocal tars a dir on fleetd's machine as packScript would in a
+// container, its git run through safegit: a checkout's tracked and
+// untracked files, ignored ones left out; otherwise all but .git and deps.
+func packGitLocal(ctx context.Context, dir string) packer {
+	return func(w io.Writer) (target.Result, error) {
+		tarArgs := []string{"tar", "-C", dir, "--exclude=.git", "--exclude=./node_modules", "--exclude=./.venv", "-cf", "-", "."}
+		var list bytes.Buffer
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			for _, args := range [][]string{{"ls-files", "-z", "-c", "--"}, {"ls-files", "-z", "-o", "--exclude-standard", "--"}} {
+				cmd, err := safegit.Command(ctx, dir, nil, args...)
+				if err != nil {
+					return target.Result{}, err
+				}
+				var stderr bytes.Buffer
+				cmd.Stdout, cmd.Stderr = &list, &stderr
+				if err := cmd.Run(); err != nil {
+					return target.Result{}, fmt.Errorf("git %s: %w: %s", args[0], err, clip(strings.TrimSpace(stderr.String()), 300))
+				}
+			}
+			tarArgs = []string{"tar", "-C", dir, "--null", "--ignore-failed-read", "--no-recursion", "-T", "-", "-cf", "-"}
+		}
+		cmd := exec.CommandContext(ctx, tarArgs[0], tarArgs[1:]...)
+		var stderr bytes.Buffer
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = &list, w, &stderr
 		err := cmd.Run()
 		if ee := (*exec.ExitError)(nil); errors.As(err, &ee) {
 			return target.Result{Exit: ee.ExitCode(), Stderr: stderr.String()}, nil
@@ -123,7 +126,7 @@ func (d *dockerHosts) Ship(ctx context.Context, agent, dir string, h sched.Host,
 	lim := untarLimits{MaxBytes: cp.MaxShipBytes, MaxFiles: cp.MaxShipFiles, Deny: cp.ShipDeny}
 	var pack packer
 	if agent == fleetdAgent { // fleetd's own job: the dir is on this machine
-		pack = packLocal(pctx, packArgs(dir, nil))
+		pack = packGitLocal(pctx, dir)
 	} else {
 		argv := packArgs(dir, d.f.worktreeRoots(agent))
 		pack = func(w io.Writer) (target.Result, error) { return d.f.box(agent).Rsh(pctx, argv, nil, w) }
