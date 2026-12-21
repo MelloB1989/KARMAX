@@ -221,9 +221,8 @@ func (f *Fleet) importPlan(ctx context.Context, p ledger.Project, force bool, no
 	if cur, err := f.db.Project(p.ID); err == nil {
 		p.PlanCommit = cur.PlanCommit
 	}
-	dir := f.cfg.Code + "/" + p.Repo
-	// The plan merges build on: the push remote's base after a fetch, never a working copy someone can move.
-	commit, err := f.baseHead(ctx, dir, f.fetch(ctx, dir), p.Base)
+	// The plan merges build on: the push remote's base, fetched into fleetd's own clone, never the shared repo's refs.
+	dir, commit, err := f.fetchBase(ctx, p.Repo, p.Base)
 	if err != nil {
 		return err
 	}
@@ -636,7 +635,8 @@ func (f *Fleet) planBrief(ctx context.Context, p ledger.Project, t *ledger.PlanT
 	switch brief := strings.TrimSpace(t.Brief); {
 	case brief == "":
 	case briefPath.MatchString(brief):
-		if text, err := f.git(ctx, f.cfg.Code+"/"+p.Repo, "show", "--end-of-options", p.Base+":"+brief); err == nil {
+		// From fleetd's clone, at the commit the plan came from: never the shared repo's refs.
+		if text, err := f.git(ctx, f.cloneDir(p.Repo), "show", "--end-of-options", firstNonEmpty(p.PlanCommit, baseRef(p.Base))+":"+brief); err == nil {
 			fmt.Fprintf(&b, "%s (from %s):\n\n%s\n\n", brief, p.Base, strings.TrimSpace(text))
 		} else {
 			fmt.Fprintf(&b, "Your brief is %s in the repo, on %s.\n\n", brief, p.Base)

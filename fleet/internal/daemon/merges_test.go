@@ -267,8 +267,12 @@ func TestAQueuedMergeWaitsForItsGatesThenMergesAndReleasesWhatWaitedOnIt(t *test
 	if o := gitIn(t, r.origin, "rev-parse", "main"); o != head {
 		t.Fatalf("origin's main is %s, not the fast-forwarded %s", o, head)
 	}
-	if c := gitIn(t, r.canon, "rev-parse", "HEAD"); c != head || gitIn(t, r.canon, "status", "--porcelain") != "" {
-		t.Fatalf("the canonical checkout of main is at %s, or dirty", c)
+	if c := gitIn(t, r.canon, "rev-parse", "refs/remotes/origin/main"); c != head {
+		t.Fatalf("the canonical repo's origin/main is at %s, not %s", c, head)
+	}
+	// main is checked out there: fleetd never checks out in the shared code, so it stays, clean.
+	if c := gitIn(t, r.canon, "rev-parse", "HEAD"); c == head || gitIn(t, r.canon, "status", "--porcelain") != "" {
+		t.Fatalf("the canonical checkout of main moved to %s, or is dirty", c)
 	}
 	if pt := planTask(t, r.f, "cart"); pt.State != ledger.PlanMerged {
 		t.Fatalf("plan task: %+v", pt)
@@ -282,7 +286,7 @@ func TestAQueuedMergeWaitsForItsGatesThenMergesAndReleasesWhatWaitedOnIt(t *test
 	if !r.told("merged into main") || !r.told("released checkout") {
 		t.Fatalf("lead: %v", r.desk.toldLead())
 	}
-	if ws, _ := filepath.Glob(filepath.Join(r.f.mergesDir(), "*")); len(ws) != 0 {
+	if ws, _ := filepath.Glob(filepath.Join(r.f.mergesDir(), "[0-9]*")); len(ws) != 0 {
 		t.Fatalf("worktrees left: %v", ws)
 	}
 	r.rotate()
@@ -436,7 +440,7 @@ func TestAMovedBaseRunsTheChecksAgainBeforeTheMerge(t *testing.T) {
 	if got.State != ledger.MergeRunning || m.CI != ledger.GatePending || m.Checked == head || m.Checked == "" {
 		t.Fatalf("a rebased merge waits on its checks: %+v", m)
 	}
-	if parent := gitIn(t, r.canon, "rev-parse", m.Checked+"^"); parent != other {
+	if parent := gitIn(t, r.f.cloneDir("shop"), "rev-parse", m.Checked+"^"); parent != other {
 		t.Fatalf("the rebased commit's parent is %s, not the moved base %s", parent, other)
 	}
 	if _, err := r.mergeNow(); !errors.Is(err, ErrConflict) {
@@ -477,10 +481,10 @@ func TestAConflictFailsTheMergeCleanly(t *testing.T) {
 	if o := gitIn(t, r.origin, "rev-parse", "main"); o != other {
 		t.Fatalf("origin moved: %s", o)
 	}
-	if ws, _ := filepath.Glob(filepath.Join(r.f.mergesDir(), "*")); len(ws) != 0 {
+	if ws, _ := filepath.Glob(filepath.Join(r.f.mergesDir(), "[0-9]*")); len(ws) != 0 {
 		t.Fatalf("worktrees left: %v", ws)
 	}
-	if out := gitIn(t, r.canon, "worktree", "list"); strings.Contains(out, "merges") {
+	if out := gitIn(t, r.f.cloneDir("shop"), "worktree", "list"); strings.Contains(out, "merges/1-") {
 		t.Fatalf("git still lists a merge worktree: %s", out)
 	}
 	if !r.told("failed") {

@@ -1096,7 +1096,7 @@ func (f *Fleet) TellKind(ctx context.Context, from, to, text, kind string, now t
 // inbox reports whether messages to a name are filed on the ledger, for it
 // to read, instead of being relayed: a person, or a session that ran a task.
 func (f *Fleet) inbox(name string) bool {
-	if ledger.IsPerson(name) {
+	if ledger.IsPerson(name) || name == fleetdAgent { // fleetd's own tasks (reviews) report to the ledger
 		return true
 	}
 	if _, ok := f.cfg.Worker(name); ok || name == f.cfg.Orchestrator.Name {

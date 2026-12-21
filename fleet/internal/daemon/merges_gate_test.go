@@ -227,7 +227,7 @@ func TestUnreadableSettingsHoldTheMerge(t *testing.T) {
 	if m = r.merge(t); m.CI != ledger.GatePending || !strings.Contains(m.Error, "settings") {
 		t.Fatalf("unreadable settings: %+v", m)
 	}
-	if _, err := r.f.riskyPaths(context.Background(), p, r.canon, "", m.Head); err == nil {
+	if _, err := r.f.riskyBetween(context.Background(), p, r.f.cloneDir("shop"), m.Head+"...", m.Head); err == nil {
 		t.Fatal("risky paths with unreadable settings")
 	}
 }
@@ -273,7 +273,7 @@ func TestASupersededHeadsWorktreeGoesAtOnce(t *testing.T) {
 	_, branch, _ := r.cartBranch(t)
 	head := r.work(t, branch, "cart_test.go", "package cart\n")
 	r.f.tickMerges(context.Background(), r.tick())
-	ws, _ := filepath.Glob(filepath.Join(r.f.mergesDir(), "*"))
+	ws, _ := filepath.Glob(filepath.Join(r.f.mergesDir(), "[0-9]*"))
 	if len(ws) != 1 || !strings.HasSuffix(ws[0], shortSHA(head)) || strings.HasSuffix(ws[0], shortSHA(first)) {
 		t.Fatalf("worktrees: %v", ws)
 	}
@@ -287,15 +287,15 @@ func TestCancellingAMergeCleansUp(t *testing.T) {
 	r := newMergeRig(t, mergePlan)
 	r.reported(t, "migrations/001_cart.sql", "CREATE TABLE cart (id int);\n")
 	m := r.queue(t)
-	gitIn(t, r.canon, "update-ref", mergeRef(m.ID), m.Head)
+	gitIn(t, r.f.cloneDir("shop"), "update-ref", mergeRef(m.ID), m.Head)
 	got, err := r.f.CancelMerge(context.Background(), "shop", "cart", "operator", r.tick())
 	if err != nil || got.State != ledger.MergeCancelled {
 		t.Fatalf("cancel: %+v %v", got, err)
 	}
-	if ws, _ := filepath.Glob(filepath.Join(r.f.mergesDir(), "*")); len(ws) != 0 {
+	if ws, _ := filepath.Glob(filepath.Join(r.f.mergesDir(), "[0-9]*")); len(ws) != 0 {
 		t.Fatalf("worktrees left: %v", ws)
 	}
-	if out, err := runGit(context.Background(), r.canon, "for-each-ref", "refs/fleet/"); err != nil || out != "" {
+	if out, err := runGit(context.Background(), r.f.cloneDir("shop"), "for-each-ref", "refs/fleet/merge/"); err != nil || out != "" {
 		t.Fatalf("refs left: %q %v", out, err)
 	}
 	if a, _ := r.f.db.GetApproval(m.Approval); a.State != ledger.Expired {
