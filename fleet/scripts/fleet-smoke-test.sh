@@ -44,9 +44,11 @@ out=$(FAKE_MODE=pass "$here/fleet-smoke.sh" --repo example-repo --canonical "$t/
 rc_is pass "$rc" 0
 has pass "$out" "SMOKE OK"
 has pass "$out" "agent-01"
-has pass "$out" "branch pushed"
+has pass "$out" "branch arrived"
+has pass "$out" "1 commit(s) ahead on fleet/agent-01/smoke-"
+has pass-args "$(cat "$t/log")" "diff T1 --stat"
 has pass "$out" "build host build-1"
-has pass "$out" "push origin --delete smoke/"
+has pass "$out" "push origin --delete fleet/agent-01/smoke-"
 lacks pass "$out" "FAIL"
 lacks pass "$out" "secret-token-value"
 has pass-args "$(cat "$t/log")" "run --repo example-repo --json --model haiku"
@@ -59,7 +61,7 @@ has down "$out" "SMOKE FAILED"
 has down "$out" "agent agent-02"
 has down "$out" "phase down on runner-1"
 
-out=$(FAKE_MODE=timeout "$here/fleet-smoke.sh" --repo example-repo --timeout 1m 2>&1); rc=$?
+out=$(FAKE_MODE="timeout" "$here/fleet-smoke.sh" --repo example-repo --timeout 1m 2>&1); rc=$?
 rc_is timeout "$rc" 1
 has timeout "$out" "no report in 1m"
 has timeout "$out" "SMOKE FAILED"
