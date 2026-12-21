@@ -25,6 +25,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
 	"github.com/MelloB1989/karmax/fleet/internal/vault"
 )
@@ -169,6 +170,11 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		soonEvery: 5 * time.Second, holdAfter: 75 * time.Second, sendMus: map[string]*sync.Mutex{},
 		resendFailed: map[string]time.Time{}, resendFails: map[string]int{}, outboxAlerted: map[string]bool{}, asks: map[string]*ask{},
 		vault: vault.New(filepath.Join(cfg.StateDir, vault.KeyFile)), watch: newStream(), hosts: newHostSeries()}
+	safegit.Configure(safegit.Options{
+		Alert:   func(repo, why string) { f.alert(context.Background(), "", "git refused "+repo+": "+why) },
+		Warn:    func(repo, why string) { f.Log("git: %s: %s", repo, why) },
+		Trusted: f.repoTrusted, Protocols: cfg.Git.AllowProtocols,
+	})
 	f.hostExec = f.rshHost
 	f.cleanIn, f.cleanHere, f.lastCleanup = f.rshHost, cleanup.Local, lastCleanupAt(db)
 	for _, name := range append(cfg.WorkerNames(), cfg.Orchestrator.Name, "") {
@@ -924,6 +930,10 @@ func (f *Fleet) Assign(ctx context.Context, name, task, from, brief string, now 
 	}
 	// Only the full scope assigns: its task is admin work (adminWork).
 	if err := f.db.SetTaskAdminWork(task, f.adminWork(name, from)); err != nil {
+		return err
+	}
+	// It gives no skills, so the previous task's go (giveSkills).
+	if err := f.giveSkills(ctx, name, task, nil); err != nil {
 		return err
 	}
 	if strings.TrimSpace(brief) == "" {

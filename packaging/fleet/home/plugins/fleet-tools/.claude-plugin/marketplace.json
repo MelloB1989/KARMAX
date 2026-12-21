@@ -1,0 +1,12 @@
+{
+  "name": "fleet-tools",
+  "description": "Plugins baked into the fleet image",
+  "owner": {"name": "Fleet"},
+  "plugins": [
+    {
+      "name": "fleet-lsp",
+      "source": "./fleet-lsp",
+      "description": "Language servers installed in the fleet image: Go, TypeScript/JavaScript, Python, YAML"
+    }
+  ]
+}

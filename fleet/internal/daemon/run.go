@@ -3,12 +3,15 @@ package daemon
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
@@ -84,6 +87,12 @@ const notLent = "a sandbox, lent to guests: name it with --agent to give it a ta
 // pickAmong is PickFor for a run that may go only to the agents among (a
 // guest's lent ones): a sandbox is eligible only when it is among them.
 func (f *Fleet) pickAmong(repo, from, model string, among []string, now time.Time) PickReply {
+	return f.pickWith(repo, from, model, among, nil, now)
+}
+
+// pickWith is pickAmong for a task given skills: a worker whose sibling slot
+// holds another skill of one of their names is not eligible.
+func (f *Fleet) pickWith(repo, from, model string, among []string, want []taskSkill, now time.Time) PickReply {
 	rows := f.Status(now)
 	type scored struct {
 		c        Candidate
@@ -113,6 +122,13 @@ func (f *Fleet) pickAmong(repo, from, model string, among []string, now time.Tim
 		}
 		if c.Why == "" && from != "" {
 			c.Why = f.otherSide(from, held[r.SlotOf])
+		}
+		if c.Why == "" && len(want) > 0 {
+			if _, clash, err := f.siblingSkills(r.Agent, "", want); err != nil {
+				c.Why = "ledger: " + err.Error()
+			} else {
+				c.Why = clash
+			}
 		}
 		c.Eligible = c.Why == ""
 		s := scored{c: c, busy: busy[r.SlotOf]}
@@ -305,6 +321,7 @@ type RunReply struct {
 	// placed: the task was already open on Agent — this run is a retry of
 	// one whose answer was lost — and nothing was assigned or sent.
 	placed bool
+	token  uint64 // this run's entry in starting
 }
 
 // Run hands a brief to a free agent: pick (or check the named agent), make
@@ -337,33 +354,26 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 	if in.From == "" {
 		in.From = "operator"
 	}
-	want, err := f.taskSkills(in.Project, in.From, in.Skills)
+	// Checked before anything is placed; again once the agent is known, as
+	// the operator's published skills never go to a sandbox.
+	admin := in.AdminWork && f.OperatorAssigner(in.From)
+	want, err := f.taskSkills(in.Project, in.From, in.Skills, admin, admin && (in.Agent == "" || !f.Sandbox(in.Agent)))
 	if err != nil {
 		return RunReply{}, err
 	}
 	start := time.Now()
 	deadline := start.Add(in.Queue)
 	for {
-		rep, err := f.place(in, now.Add(time.Since(start)))
+		rep, err := f.place(in, want, now.Add(time.Since(start)))
 		if err == nil && rep.placed {
-			return rep, nil // a retry of a run that landed: its brief is the agent's already
+			return f.retried(ctx, in, rep, admin, now)
 		}
 		if err == nil {
-			if err := f.giveSkills(ctx, rep.Agent, rep.Task, want); err != nil {
-				if cerr := f.Close(rep.Agent, rep.Task, "undelivered", "", "", now); cerr != nil {
-					f.Log("run: close undelivered %s: %v", rep.Task, cerr)
-				}
-				return RunReply{}, err
-			}
-			if in.Attach {
+			rep, err = f.start(ctx, in, rep, admin, now)
+			if err == nil {
 				return rep, nil
 			}
-			out, err := f.deliver(ctx, in, rep, now)
-			var held *MirrorNotReady
-			if !errors.As(err, &held) || !time.Now().Add(f.waitEvery).Before(deadline) {
-				return out, err
-			}
-			in.Task = rep.Task // held while the host's mirror is made: the same run, placed again
+			in.Task = rep.Task // waited for, it is the same run
 		}
 		if !errors.Is(err, ErrConflict) || !time.Now().Add(f.waitEvery).Before(deadline) {
 			return RunReply{}, err
@@ -376,15 +386,71 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 	}
 }
 
-// place picks and assigns under runMu.
-func (f *Fleet) place(in RunRequest, now time.Time) (RunReply, error) {
+// starting is the tasks a Run of this fleetd is giving their skills and
+// brief, from place on: a retry of one meanwhile is not sent it twice.
+var (
+	starting sync.Map // skillKey{f, task} → the token of the run that holds it
+	startSeq atomic.Uint64
+)
+
+// start gives a placed task its skills, then its brief (unless files come
+// first). A task its skills cannot be given is closed undelivered.
+func (f *Fleet) start(ctx context.Context, in RunRequest, rep RunReply, admin bool, now time.Time) (RunReply, error) {
+	defer starting.CompareAndDelete(skillKey{f, rep.Task}, rep.token)
+	want, err := f.taskSkills(in.Project, in.From, in.Skills, admin, admin && !f.Sandbox(rep.Agent))
+	if err == nil {
+		err = f.giveSkills(ctx, rep.Agent, rep.Task, want)
+	}
+	if err != nil {
+		if cerr := f.Close(rep.Agent, rep.Task, "undelivered", "", "", now); cerr != nil {
+			f.Log("run: close undelivered %s: %v", rep.Task, cerr)
+		}
+		return rep, err
+	}
+	if in.Attach {
+		return rep, nil
+	}
+	return f.deliver(ctx, in, rep, now)
+}
+
+// retried answers a retry of a run whose task is open already. One a fleetd
+// stopped before its brief was begun is given its skills and brief now; a
+// brief begun is the agent's already, or resend's.
+func (f *Fleet) retried(ctx context.Context, in RunRequest, rep RunReply, admin bool, now time.Time) (RunReply, error) {
+	rep.token = startSeq.Add(1)
+	if _, busy := starting.LoadOrStore(skillKey{f, rep.Task}, rep.token); busy {
+		return rep, nil
+	}
+	if id, err := f.db.LastInstruction(rep.Task); err != nil || id > 0 {
+		starting.CompareAndDelete(skillKey{f, rep.Task}, rep.token)
+		return rep, err
+	}
+	got, err := f.start(ctx, in, rep, admin, now)
+	if err != nil {
+		return RunReply{}, err
+	}
+	got.placed = false
+	return got, nil
+}
+
+// place picks and assigns under runMu, passing over a worker want's skills
+// clash on.
+func (f *Fleet) place(in RunRequest, want []taskSkill, now time.Time) (RunReply, error) {
 	f.runMu.Lock()
 	defer f.runMu.Unlock()
 	if in.Task != "" {
 		// The same id again is the same run, retried: never a second agent.
 		// A brief cut short on its way is sent again by the tick (resend).
-		if t, err := f.db.Task(in.Task); err == nil {
+		// Only from whoever ran it, with its scope: another's id is not theirs.
+		t, err := f.db.Task(in.Task)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return RunReply{}, err
+		}
+		if err == nil {
 			switch {
+			case t.Assigner != in.From || t.AdminWork != (in.AdminWork && f.adminWork(t.Agent, in.From)) ||
+				len(in.Among) > 0 && !slices.Contains(in.Among, identity.Base(t.Agent)):
+				return RunReply{}, fmt.Errorf("%w: task id %s is taken: run with another", ErrForbidden, in.Task)
 			case t.Closed.IsZero():
 				return RunReply{Task: t.ID, Agent: t.Agent, Why: "already assigned to " + t.Agent, placed: true}, nil
 			case t.Outcome != "undelivered": // its brief never got there: run it again
@@ -406,7 +472,7 @@ func (f *Fleet) place(in RunRequest, now time.Time) (RunReply, error) {
 				ErrConflict, in.From, len(open), strings.Join(ids, ", "))
 		}
 	}
-	p := f.pickAmong(in.Repo, in.From, in.Model, in.Among, now)
+	p := f.pickWith(in.Repo, in.From, in.Model, in.Among, want, now)
 	if len(in.Among) > 0 {
 		if in.Agent != "" && !slices.Contains(in.Among, identity.Base(in.Agent)) {
 			return RunReply{}, fmt.Errorf("%w: %s is not one of your agents", ErrForbidden, in.Agent)
@@ -440,6 +506,8 @@ func (f *Fleet) place(in RunRequest, now time.Time) (RunReply, error) {
 	if err := f.db.SetTaskModel(rep.Task, in.Model); err != nil {
 		return RunReply{}, err
 	}
+	rep.token = startSeq.Add(1)
+	starting.Store(skillKey{f, rep.Task}, rep.token) // Run's until start is done with it
 	return rep, nil
 }
 

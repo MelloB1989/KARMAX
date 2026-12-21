@@ -5,12 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
 // TaskAgent is a task's ledger row; ErrNoTask when the ledger has never
@@ -65,12 +65,12 @@ func (f *Fleet) commits(repo, branch string) ([]string, string) {
 	if strings.Contains(repo, "..") || filepath.IsAbs(repo) || strings.HasPrefix(repo, "/") {
 		return []string{}, fmt.Sprintf("repo %q is not a path under the code root", repo)
 	}
-	if strings.HasPrefix(branch, "-") || strings.Contains(branch, "..") {
+	if safegit.CheckBranch(branch) != nil {
 		return []string{}, fmt.Sprintf("branch %q is not a branch name", branch)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := f.git(ctx, filepath.Join(f.cfg.Code, repo), "log", "--format=%h %s", "main.."+branch)
+	out, err := f.git(ctx, filepath.Join(f.cfg.Code, repo), "log", "--format=%h %s", "--end-of-options", "main.."+branch)
 	if err != nil {
 		return []string{}, err.Error()
 	}
@@ -84,7 +84,11 @@ func (f *Fleet) commits(repo, branch string) ([]string, string) {
 }
 
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
-	out, err := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+	cmd, err := safegit.Command(ctx, dir, nil, args...)
+	if err != nil {
+		return "", err
+	}
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(string(out)))
 	}
