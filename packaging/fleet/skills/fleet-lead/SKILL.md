@@ -174,13 +174,16 @@ A merge rebases onto the base and fast-forwards it (`merge.strategy`); one per
 repo at a time. A merge lands the task as `merged` and releases what
 `depends_on` it. Only the operator runs `fleetctl merge cancel`.
 
-## Custom TUI views (views engine)
+## Custom TUI views
 
 Each project's TUI tab can show views you write: YAML or JSON files in
 `views.dir/<project>/` (default `state_dir/views/<project>/`) on fleetd's
 machine, one file per tab. `source` is exactly one of `fleet:` (tasks,
 threads, jobs, approvals, milestones, agents, events), `command:` (an argv,
-run by fleetd on its machine) or `file:` (a path in the project dir).
+run by fleetd in the project's repo on its machine) or `file:` (a path in the
+repo, or `@artifacts/<path>` for the project's artifacts). Listing the
+files of `views.dir` in the tab is **(views engine)**: fleetd runs commands
+and reads files for views already, but does not list them yet.
 
 ```yaml
 title: Board
@@ -195,9 +198,8 @@ on_enter: {open: task, field: task}   # task diff thread file url
 
 ```yaml
 title: Specs
-vars: {specs: specs}
 source:
-  command: [sh, -c, "cd {{project.dir}}/{{vars.specs}} && printf 'lines words file\\n' && wc -l -w -- *.md"]
+  command: [sh, -c, "printf 'lines words file\\n' && wc -l -w -- specs/*.md"]
   format: table                   # json jsonl table text markdown; table's first line is its header
   timeout: 15s
 ```
@@ -206,11 +208,12 @@ source:
   `sh -c` script each value is single-quoted for you.
 - `where:` filters rows (`state == "blocked" && messages > 2`); `sort: [-updated]`;
   `group_by:`; column formats text, age, bytes, bar, spark, badge, count, time.
-- Commands run as fleetd on its host: never `git` there (host-side git goes
-  only through fleetd's safegit; an agent can write the repo's config), and
-  keep them read-only, quick (`views.command_timeout`
-  20s) and not too frequent (`views.min_every` 10s). Only the full scope sees
-  their output.
+- **A command runs only once the operator approved it**: each new or changed
+  command (by its hash, with the files it names) files a `view` approval, and
+  the tab shows it waiting until then. Keep commands few and stable.
+- Never `git` in a command: host-side git goes only through fleetd's safegit,
+  since agents can write the repo's config. Keep commands read-only, quick
+  (`views.command_timeout` 20s); results are shared for `views.min_every` (10s).
 - The full schema is `fleet/internal/tui/views/schema.json`; the sample's
   views are in `fleet/examples/sample-project/views/`.
 
