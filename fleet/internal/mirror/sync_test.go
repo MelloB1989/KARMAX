@@ -92,7 +92,7 @@ func fixture(t *testing.T) (s *Syncer, canon, hostCode string) {
 		Remote:   hostlink.Spec{Host: "runner-1", Target: "fleet@runner-1.example.com", Dir: link},
 		Owns:     func(r string) bool { return strings.HasPrefix(r, "refs/heads/fleet/agent-01/") },
 		OwnsTask: func(t string) bool { return t == "T1" || t == "t1" },
-		TaskOf:   func(string) string { return "T1" }}
+		TaskOf:   func(string) string { return "T1" }, TestStickyParents: true}
 	return s, canon, hostCode
 }
 
@@ -122,6 +122,10 @@ func TestSyncOverLink(t *testing.T) {
 		t.Fatalf("mirror core.hooksPath = %q", got)
 	}
 	work := filepath.Join(hostCode, "proj")
+	if _, err := os.Stat(filepath.Join(work, "a")); !os.IsNotExist(err) || res.FastForward != work {
+		t.Fatalf("fleetd checked out files in a new checkout, or did not leave it to the agent: %v %+v", err, res)
+	}
+	inContainer(t, res)
 	if got := gitIn(t, work, "rev-parse", "HEAD"); got != a {
 		t.Fatalf("checkout HEAD = %s, want %s", got, a)
 	}
@@ -129,13 +133,20 @@ func TestSyncOverLink(t *testing.T) {
 		t.Fatalf("checkout origin = %s, want %s", got, m)
 	}
 
-	// Canonical moves on: the mirror and the checkout's clean main fast-forward.
+	// Canonical moves on: the mirror and origin/main follow; the checkout's
+	// clean main is fast-forwarded in the agent's container, not by fleetd.
 	b := commit(t, canon, "b")
 	if res, err = s.Out(ctx, "proj"); err != nil || res.BaseSkipped {
 		t.Fatal(err, res)
 	}
 	if got := gitIn(t, m, "rev-parse", "main"); got != b {
 		t.Fatalf("mirror main = %s, want %s", got, b)
+	}
+	if got := gitIn(t, work, "rev-parse", "main", "origin/main"); got != a+"\n"+b || res.FastForward != work {
+		t.Fatalf("checkout main, origin/main = %q, want %s and %s, left to the container: %+v", got, a, b, res)
+	}
+	if n := inContainer(t, res); n != "" {
+		t.Fatal(n)
 	}
 	if got := gitIn(t, work, "rev-parse", "main"); got != b {
 		t.Fatalf("checkout main = %s, want %s: not fast-forwarded", got, b)
@@ -149,8 +160,11 @@ func TestSyncOverLink(t *testing.T) {
 	if res, err = s.Out(ctx, "proj"); err != nil {
 		t.Fatal(err)
 	}
-	if got := gitIn(t, work, "rev-parse", "main"); got != b || len(res.Notes) != 1 || !strings.Contains(res.Notes[0], "dirty") {
-		t.Fatalf("dirty checkout main = %s, notes %q", got, res.Notes)
+	if n := inContainer(t, res); !strings.Contains(n, "dirty") {
+		t.Fatalf("dirty checkout: %q", n)
+	}
+	if got := gitIn(t, work, "rev-parse", "main"); got != b {
+		t.Fatalf("dirty checkout main = %s", got)
 	}
 	gitIn(t, work, "checkout", "-q", "--", "a")
 
@@ -377,9 +391,11 @@ func TestMirrorClosedToAgents(t *testing.T) {
 func TestPlantedRefsStayOnTheHost(t *testing.T) {
 	s, canon, hostCode := fixture(t)
 	ctx := context.Background()
-	if _, err := s.Out(ctx, "proj"); err != nil {
+	res, err := s.Out(ctx, "proj")
+	if err != nil {
 		t.Fatal(err)
 	}
+	inContainer(t, res)
 	work := filepath.Join(hostCode, "proj")
 	gitIn(t, work, "switch", "-q", "-c", "fleet/agent-01/x")
 	x := commit(t, work, "x")
@@ -393,7 +409,7 @@ func TestPlantedRefsStayOnTheHost(t *testing.T) {
 	}
 	gitIn(t, work, "reset", "-q", "--hard", "main")
 	x2 := commit(t, work, "x2")
-	res, err := s.Back(ctx, "proj")
+	res, err = s.Back(ctx, "proj")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -478,6 +494,20 @@ func TestLockRespectsContext(t *testing.T) {
 	s.unlock()
 }
 
+// inContainer runs what the agent's container runs on a checkout fleetd left
+// behind, here: its note, if any.
+func inContainer(t *testing.T, res Result) string {
+	t.Helper()
+	if res.FastForward == "" {
+		return ""
+	}
+	out, err := exec.Command("sh", "-c", FastForwardScript, "sh", res.FastForward, res.Base).CombinedOutput()
+	if err != nil {
+		t.Fatalf("fast-forward in the container: %v: %s", err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
 // gitStdin is git in dir with stdin.
 func gitStdin(t *testing.T, dir, stdin string, args ...string) string {
 	t.Helper()
@@ -528,9 +558,11 @@ func TestPlantedCheckoutConfigDoesNotRun(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, canon, hostCode := fixture(t)
 			ctx := context.Background()
-			if _, err := s.Out(ctx, "proj"); err != nil {
+			res, err := s.Out(ctx, "proj")
+			if err != nil {
 				t.Fatal(err)
 			}
+			inContainer(t, res)
 			work := filepath.Join(hostCode, "proj")
 			marker := filepath.Join(t.TempDir(), "marker")
 			evil := filepath.Join(t.TempDir(), "evil")
@@ -538,7 +570,8 @@ func TestPlantedCheckoutConfigDoesNotRun(t *testing.T) {
 				t.Fatal(err)
 			}
 			tc.plant(t, canon, work, evil, marker)
-			res, err := s.Out(ctx, "proj")
+			before := gitIn(t, work, "rev-parse", "main")
+			res, err = s.Out(ctx, "proj")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -548,8 +581,9 @@ func TestPlantedCheckoutConfigDoesNotRun(t *testing.T) {
 			if b, err := os.ReadFile(marker); err == nil {
 				t.Fatalf("planted config ran: %s", b)
 			}
-			if want := gitIn(t, canon, "rev-parse", "main"); gitIn(t, work, "rev-parse", "main") != want || len(res.Notes) != 0 {
-				t.Fatalf("checkout's main not fast-forwarded to %s: %+v", want, res)
+			want := gitIn(t, canon, "rev-parse", "main")
+			if gitIn(t, work, "rev-parse", "main", "origin/main") != before+"\n"+want || res.FastForward != work || len(res.Notes) != 0 {
+				t.Fatalf("checkout's main moved on the host, or origin/main is not %s: %+v", want, res)
 			}
 		})
 	}

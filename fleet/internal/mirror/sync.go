@@ -5,14 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/MelloB1989/karmax/fleet/internal/hostlink"
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
 // Remote is a host reached over its link: hostlink.Spec.
@@ -37,20 +36,25 @@ var git = "git " + strings.Join(noHooks, " ")
 // guard refuses the mirror at $1 unless it, its every file and mirror_dir are
 // the running user's, writable by nobody else, with no symlink and no
 // commondir, and every parent of mirror_dir (as named and as resolved) is
-// root's or the running user's and writable by nobody else; a root-owned
-// sticky directory such as /tmp is let through.
-const guard = `m=$1; me=$(id -u); d=$(dirname -- "$m")
+// root's or the running user's and writable by nobody else, sticky or not.
+func (s *Syncer) guard() string {
+	sticky := ""
+	if s.TestStickyParents {
+		sticky = ` ! \( -user 0 -perm -1000 \)`
+	}
+	return `m=$1; me=$(id -u); d=$(dirname -- "$m")
 bad=$({ find "$d" -maxdepth 0 \( -type l -o ! -user "$me" -o -perm -g+w -o -perm -o+w \) -print
   p=$(cd -P -- "$d" && pwd -P) || p=$d
   for s in "$d" "$p"; do
     while [ "$s" != / ] && [ "$s" != . ]; do s=$(dirname -- "$s")
-      find "$s" -maxdepth 0 \( \( ! -user 0 ! -user "$me" \) -o \( ! -type l \( -perm -g+w -o -perm -o+w \) ! \( -user 0 -perm -1000 \) \) \) -print
+      find "$s" -maxdepth 0 \( \( ! -user 0 ! -user "$me" \) -o \( ! -type l \( -perm -g+w -o -perm -o+w \)` + sticky + ` \) \) -print
     done
   done
   find "$m" \( -type l -o ! -user "$me" -o -perm -g+w -o -perm -o+w -o -name commondir \) -print -quit; } 2>&1; true)
 if [ -n "$bad" ]; then echo "fleet: mirror refused: $bad: a symlink, a commondir, not $(id -un)'s (a parent: not root's either), or writable by others" >&2; exit 1; fi
 umask 022
 `
+}
 
 // as is script run on the host as user (the ssh user when ""), its arguments after it.
 func as(user, script string) string {
@@ -63,14 +67,18 @@ func as(user, script string) string {
 
 // receivePack and uploadPack are git's programs on the mirror, as code_user and guarded.
 func (s *Syncer) receivePack() string {
-	return as(s.CodeUser, guard+`exec `+git+` -c receive.fsckObjects=true receive-pack "$m"`)
+	return as(s.CodeUser, s.guard()+`exec `+git+` -c receive.fsckObjects=true receive-pack "$m"`)
 }
 
-func (s *Syncer) uploadPack() string { return as(s.CodeUser, guard+`exec `+git+` upload-pack "$m"`) }
+func (s *Syncer) uploadPack() string {
+	return as(s.CodeUser, s.guard()+`exec `+git+` upload-pack "$m"`)
+}
 
 // checkoutPack is upload-pack in the host's checkout, as the agents' user: its
-// config is theirs, so nothing else ever reads it.
-func (s *Syncer) checkoutPack() string { return as(s.AgentUser, `exec `+git+` upload-pack "$1"`) }
+// config is theirs, so nothing else ever reads it, and no global or system config is read.
+func (s *Syncer) checkoutPack() string {
+	return as(s.AgentUser, `export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1; exec `+git+` upload-pack "$1"`)
+}
 
 // CheckUsers asks the host for the uids of the ssh user, code_user and
 // agent_user, and fails unless they are three distinct uids, none of them root.
@@ -130,6 +138,9 @@ type Syncer struct {
 	OwnsTask func(task string) bool
 	// TaskOf names the task a rescued tip of ref is kept under.
 	TaskOf func(ref string) string
+	// TestStickyParents lets mirror_dir sit under a root-owned sticky dir
+	// such as /tmp: for tests only, never set from config.
+	TestStickyParents bool
 
 	once  sync.Once
 	sem   chan struct{}
@@ -146,6 +157,9 @@ type Result struct {
 	// BaseSkipped: the mirror's base branch could not be brought up to canonical.
 	BaseSkipped bool
 	Notes       []string
+	// FastForward is the host's checkout when its base branch is checked out
+	// there and not at the mirror's: the agent's container moves it, never fleetd.
+	FastForward string
 }
 
 // MirrorPath is a repo's bare mirror on the host.
@@ -181,7 +195,7 @@ func (s *Syncer) Out(ctx context.Context, repo string) (Result, error) {
 	defer s.unlock()
 	m := s.MirrorPath(repo)
 	if !s.ready[repo] {
-		if _, err := s.Remote.Run(ctx, as(s.CodeUser, initScript)+" "+q(m)); err != nil {
+		if _, err := s.Remote.Run(ctx, as(s.CodeUser, s.initScript())+" "+q(m)); err != nil {
 			return Result{}, fmt.Errorf("mirror %s on %s: %w", repo, s.Host, err)
 		}
 		if s.ready == nil {
@@ -234,8 +248,7 @@ func (s *Syncer) Out(ctx context.Context, repo string) (Result, error) {
 		}
 		res.BaseSkipped = res.Mirror != res.Canon
 	}
-	notes, err := s.checkout(ctx, repo, res.Base)
-	res.Notes = notes
+	res.Notes, res.FastForward, err = s.checkout(ctx, repo, res.Base)
 	return res, err
 }
 
@@ -265,11 +278,13 @@ func hasHeads(refs map[string]string) bool {
 }
 
 // initScript makes the mirror at $1, code_user's alone, and keeps hooks off in its own config.
-var initScript = `set -e; [ ! -L "$1" ] || { echo "fleet: mirror refused: $1 is a symlink" >&2; exit 1; }
+func (s *Syncer) initScript() string {
+	return `set -e; [ ! -L "$1" ] || { echo "fleet: mirror refused: $1 is a symlink" >&2; exit 1; }
 [ -e "$1" ] || (umask 022 && ` + git + ` init -q --bare "$1")
-` + guard + git + ` --git-dir="$m" config core.hooksPath /dev/null
+` + s.guard() + git + ` --git-dir="$m" config core.hooksPath /dev/null
 ` + git + ` --git-dir="$m" config receive.denyNonFastForwards false
 `
+}
 
 // bootstrap is a first push in steps along base's first-parent history, each
 // to a scratch ref: a push cut short resumes after the last step that landed.
@@ -310,16 +325,18 @@ func (s *Syncer) base(ctx context.Context, dir string) string {
 }
 
 // checkout points the mirror's HEAD at base, makes the host's checkout (or
-// points an existing one's origin at the mirror) and fast-forwards its base
-// branch when nobody has it checked out dirty.
-func (s *Syncer) checkout(ctx context.Context, repo, base string) ([]string, error) {
+// points an existing one's origin at the mirror) and brings its base branch
+// up to the mirror's where nobody has it checked out. It never touches a
+// working tree: one with base checked out and behind is returned for the
+// agent's container to fast-forward.
+func (s *Syncer) checkout(ctx context.Context, repo, base string) (notes []string, ff string, err error) {
 	if err := s.bad[repo]; err != nil {
-		return []string{err.Error()}, nil
+		return []string{err.Error()}, "", nil
 	}
 	m, w := s.MirrorPath(repo), filepath.Join(s.RemoteCode, repo)
 	if base != "" {
-		if _, err := s.Remote.Run(ctx, as(s.CodeUser, guard+git+` --git-dir="$m" symbolic-ref HEAD "$2"`)+" "+q(m)+" "+q(heads+base)); err != nil {
-			return nil, fmt.Errorf("mirror %s on %s: HEAD: %w", repo, s.Host, err)
+		if _, err := s.Remote.Run(ctx, as(s.CodeUser, s.guard()+git+` --git-dir="$m" symbolic-ref HEAD "$2"`)+" "+q(m)+" "+q(heads+base)); err != nil {
+			return nil, "", fmt.Errorf("mirror %s on %s: HEAD: %w", repo, s.Host, err)
 		}
 	}
 	// The agents' user reads the mirror (code_user's) and owns the checkout,
@@ -327,23 +344,24 @@ func (s *Syncer) checkout(ctx context.Context, repo, base string) ([]string, err
 	script := "set -e; m=" + q(m) + "; w=" + q(w) + "; b=" + q(base) + "\n" + checkoutScript
 	out, err := s.Remote.Run(ctx, as(s.AgentUser, script))
 	if err != nil {
-		return nil, fmt.Errorf("checkout %s on %s: %w", repo, s.Host, err)
+		return nil, "", fmt.Errorf("checkout %s on %s: %w", repo, s.Host, err)
 	}
-	var notes []string
 	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		switch {
 		case l == "not-a-checkout":
-			err := fmt.Errorf("checkout %s on %s: %s is %w and not empty: move it away, and fleetd clones the mirror there", repo, s.Host, w, ErrNotACheckout)
+			err := fmt.Errorf("checkout %s on %s: %s is %w and not empty (or a symlink): move it away, and fleetd makes a checkout of the mirror there", repo, s.Host, w, ErrNotACheckout)
 			if s.bad == nil {
 				s.bad = map[string]error{}
 			}
 			s.bad[repo] = err
-			return nil, err
+			return nil, "", err
+		case l == "behind":
+			ff = w
 		case strings.HasPrefix(l, "note: "):
 			notes = append(notes, strings.TrimPrefix(l, "note: "))
 		}
 	}
-	return notes, nil
+	return notes, ff, nil
 }
 
 // untrusted is every git fleetd runs in a checkout the agents own, whose
@@ -353,33 +371,26 @@ var untrusted = git + " -c merge.verifySignatures=false -c gpg.program=/bin/fals
 	" -c submodule.recurse=false -c fetch.recurseSubmodules=false -c core.pager=cat" +
 	" -c protocol.allow=never -c protocol.file.allow=always -c 'safe.directory=*'"
 
-// checkoutScript makes or repoints the checkout $w of the mirror $m and
-// fast-forwards its base branch $b, as the agents' user. Every filter the
-// checkout's config (or the system's) names is emptied first, the mirror is
-// fetched by its path with the stock upload-pack, and the agents' user's own
-// global config, the checkout's core.worktree and submodules are never read.
-var checkoutScript = `export GIT_CONFIG_GLOBAL=/dev/null GIT_PAGER=cat
+// checkoutScript makes (git init, no checkout) or repoints the checkout $w of
+// the mirror $m as the agents' user, and fetches the mirror's branches into
+// its refs/remotes/origin. Its working tree is never read or written, so no
+// filter its config names ever runs: base $b, when checked out and behind,
+// is printed "behind" for the agent's container to fast-forward, and moved
+// by fetch alone otherwise (which refuses a branch checked out anywhere). A
+// config that defines hooks (hook.<name>.command, newer git) is refused.
+var checkoutScript = `export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_PAGER=cat
 g() { ` + untrusted + ` "$@"; }
-unfilter() {
-  ks=$(g "$@" config --name-only --get-regexp '^filter\.' 2>/dev/null || true); n=0
-  while IFS= read -r k; do
-    [ -n "$k" ] || continue
-    export "GIT_CONFIG_KEY_$n=$k" "GIT_CONFIG_VALUE_$n="; n=$((n+1))
-  done <<FLEET
-$ks
-FLEET
-  export GIT_CONFIG_COUNT=$n
-}
 cd /
-if [ -e "$w/.git" ]; then :
-elif [ -d "$w" ] && [ -n "$(ls -A "$w")" ]; then
-  echo not-a-checkout; exit 0
+if [ -L "$w" ]; then echo not-a-checkout; exit 0
+elif [ -e "$w/.git" ]; then :
+elif [ -d "$w" ] && [ -n "$(ls -A "$w")" ]; then echo not-a-checkout; exit 0
 else
-  unfilter; umask 002; g clone -q --no-recurse-submodules --upload-pack=git-upload-pack "$m" "$w"
+  umask 002; g init -q --template= "$w"; [ -z "$b" ] || g --git-dir="$w/.git" symbolic-ref HEAD "refs/heads/$b"
 fi
-G() { g --git-dir="$w/.git" --work-tree="$w" "$@"; }
-unfilter --git-dir="$w/.git"
-cd "$w"
+G() { g --git-dir="$w/.git" "$@"; }
+if hk=$(G config --name-only --get-regexp '^hook\..*\.command$' 2>/dev/null); then
+  echo "note: $w's config defines hooks ($(echo $hk)): fleetd did not sync it; remove them"; exit 0
+fi
 if [ "$(G config remote.origin.url || true)" != "$m" ]; then
   G remote set-url origin "$m" 2>/dev/null || G remote add origin "$m"
   echo "note: origin of $w pointed elsewhere; it is the mirror now"
@@ -389,8 +400,7 @@ fi
 G fetch -q --no-tags --no-write-fetch-head --no-recurse-submodules --upload-pack=git-upload-pack "$m" '+refs/heads/*:refs/remotes/origin/*'
 cur=$(G symbolic-ref -q --short HEAD || true)
 if [ "$cur" = "$b" ]; then
-  if [ -n "$(G status --porcelain --ignore-submodules=all)" ]; then echo "note: $b is checked out dirty in $w: not fast-forwarded"
-  else G merge -q --ff-only --no-verify-signatures "refs/remotes/origin/$b" 2>/dev/null || echo "note: $b in $w has commits origin lacks: not fast-forwarded"; fi
+  [ "$(G rev-parse -q --verify HEAD || true)" = "$(G rev-parse -q --verify "refs/remotes/origin/$b")" ] || echo behind
 elif G rev-parse -q --verify "refs/heads/$b" >/dev/null; then
   G fetch -q --no-tags --no-write-fetch-head --no-recurse-submodules --upload-pack=git-upload-pack "$m" "refs/heads/$b:refs/heads/$b" 2>/dev/null ||
     echo "note: $b in $w is checked out elsewhere or ahead: not fast-forwarded"
@@ -622,11 +632,15 @@ func (s *Syncer) git(ctx context.Context, dir string, args ...string) (string, e
 	return s.gitIn(ctx, dir, "", args...)
 }
 
-// gitIn is git with stdin.
+// gitIn is git with stdin, through safegit, in canonical.
 func (s *Syncer) gitIn(ctx context.Context, dir, stdin string, args ...string) (string, error) {
 	var out, errb bytes.Buffer
-	cmd := exec.CommandContext(ctx, "git", append(append(append(append([]string{}, noHooks...), overLink...), "-C", dir), args...)...)
-	cmd.Env = append(os.Environ(), "GIT_SSH_COMMAND="+s.Remote.GitSSH(), "GIT_TERMINAL_PROMPT=0")
+	ssh := s.Remote.GitSSH()
+	cmd, err := safegit.Command(ctx, dir, []string{"GIT_SSH_COMMAND=" + ssh, "GIT_ALLOW_PROTOCOL=ssh"},
+		append(append(append(append([]string{}, noHooks...), overLink...), "-c", "core.sshCommand="+ssh), args...)...)
+	if err != nil {
+		return "", err
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(stdin), &out, &errb
 	if err := cmd.Run(); err != nil {
 		sub := args[0]
