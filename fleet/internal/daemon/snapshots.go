@@ -320,11 +320,13 @@ if [ "$u" -gt "$maxu" ]; then printf 'skip\t%s untracked files, more than %s\n' 
     sed -z 's|^\./|:(exclude,literal)|'
 } >"$tmp/add"
 g add -A --pathspec-from-file="$tmp/add" --pathspec-file-nul >/dev/null || exit 1
+g diff --cached -z --name-only --no-renames "$head" >"$tmp/names" || exit 1
+GIT_LITERAL_PATHSPECS=1 xargs -0 -r -a "$tmp/names" git -c core.fsmonitor=false ls-files -s -z -- >"$tmp/staged" || exit 1
+awk 'BEGIN { RS = "\0"; ORS = "\n" } { t = index($0, "\t"); if (t == 0 || index(substr($0, t + 1), "\n")) bad = 1; else { split(substr($0, 1, t - 1), h, " "); if (h[1] != "160000") print h[2] " " substr($0, t + 1) } } END { exit bad }' "$tmp/staged" >"$tmp/shas" || exit 1
+g cat-file --batch-check='%(objectsize) %(rest)' <"$tmp/shas" >"$tmp/sizes" || exit 1
 {
   for p; do printf ':(glob)%s\0' "$p"; done
-  g diff --cached -z --name-only --no-renames "$head" |
-    GIT_LITERAL_PATHSPECS=1 xargs -0 -r git -c core.fsmonitor=false ls-files -z --format='%(objectsize) %(path)' -- |
-    awk -v m="$maxb" 'BEGIN { RS = "\0"; ORS = "\0" } $1 + 0 > m + 0 { sub(/^[^ ]* /, ""); print ":(literal)" $0 }'
+  awk -v m="$maxb" 'BEGIN { ORS = "\0" } $1 + 0 > m + 0 { sub(/^[^ ]* /, ""); print ":(literal)" $0 }' "$tmp/sizes"
 } >"$tmp/out"
 if [ -s "$tmp/out" ]; then g reset -q "$head" --pathspec-from-file="$tmp/out" --pathspec-file-nul >/dev/null || exit 1; fi
 tree=$(g write-tree) || exit 1

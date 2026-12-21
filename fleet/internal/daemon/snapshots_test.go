@@ -344,6 +344,32 @@ func TestSnapshotLeavesOutDeniedAndBigFilesEvenWhenStaged(t *testing.T) {
 	}
 }
 
+// A size probe that errors (an old git rejecting a format, say) skips the snapshot; it is never taken unfiltered.
+func TestSnapshotFailsClosedWhenTheSizeProbeFails(t *testing.T) {
+	r := newSnapRig(t)
+	repo := filepath.Join(r.code, "app")
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	wrapper := "#!/bin/sh\nfor a; do case $a in cat-file | --format=*) echo \"fatal: bad format\" >&2; exit 128 ;; esac; done\nexec " + real + ` "$@"` + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	writeSnapFile(t, filepath.Join(r.wt, "big.bin"), strings.Repeat("x", 500))
+	snapGit(t, r.wt, "add", "big.bin")
+	writeSnapFile(t, filepath.Join(r.wt, "run.go"), "package main\n")
+	r.f.takeSnapshots(context.Background(), t0)
+	if snaps, _ := r.f.db.Snapshots("T1"); len(snaps) != 0 {
+		t.Fatalf("a snapshot was taken with the size probe failing: %+v", snaps)
+	}
+	if refs := snapGit(t, repo, "for-each-ref", "refs/fleet/snap"); refs != "" {
+		t.Fatalf("refs written: %s", refs)
+	}
+}
+
 // The deny-list is gitignore-ish: anywhere unless rooted, a directory with its trailing "/".
 func TestDenySpec(t *testing.T) {
 	for in, want := range map[string]string{".env*": "**/.env*", ".ssh/": "**/.ssh/**", "/secrets.json": "secrets.json",
