@@ -48,11 +48,10 @@ func scrubValue(v reflect.Value, field string) {
 // cleanText is s with every escape sequence and control byte gone, a tab
 // as spaces; multi keeps its newlines, else it is s's first line.
 func cleanText(s string, multi bool) string {
-	s = sanitize(s, false)
 	if !multi {
 		return oneLine(s)
 	}
-	return s
+	return sanitize(s, false)
 }
 
 // cleanLog is a job's log, safe to draw: SGR colour is all it keeps.

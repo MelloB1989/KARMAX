@@ -172,8 +172,8 @@ func (ps *projState) fetchList(c *Ctx) tea.Cmd {
 	})
 }
 
-// refresh asks for the project, its jobs, new thread messages and its
-// approvals; views too when all.
+// refresh asks for the project, its jobs, the newest thread messages (the
+// last threadWindow again, for their marks) and its approvals; views too when all.
 func (ps *projState) refresh(c *Ctx, all bool) tea.Cmd {
 	id, cl, after := ps.id, c.Client, int64(0)
 	if n := len(ps.threads); n > threadWindow {

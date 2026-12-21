@@ -90,7 +90,7 @@ type projOverview struct {
 func (o *projOverview) Title() string   { return "Overview" }
 func (o *projOverview) Capturing() bool { return o.paneCapturing() }
 func (o *projOverview) Help() []key.Binding {
-	return o.help(keyIs("↑↓", "select"), keyIs("⏎", "open the task"), keyIs("P", "fleet view"))
+	return o.help(keyIs("↑↓", "select"), keyIs("⏎", "open the task"), keyIs("p", "projects"), keyIs("P", "fleet view"))
 }
 
 // rows is the overview's list: each milestone, then its tasks.

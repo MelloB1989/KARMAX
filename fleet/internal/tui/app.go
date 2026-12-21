@@ -778,10 +778,10 @@ func spread(left, right string, w int) string {
 	return Fit(left, w-rw-1) + " " + right
 }
 
-// oneLine is s's first line, trimmed.
+// oneLine is s's first line, trimmed, with no escape or control byte.
 func oneLine(s string) string {
-	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
-	return s
+	s, _, _ = strings.Cut(strings.TrimSpace(sanitize(s, false)), "\n")
+	return strings.TrimSpace(s)
 }
 
 // paint is s in color c.
