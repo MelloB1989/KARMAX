@@ -410,6 +410,7 @@ func (f *Fleet) JobBoard(q fleetapi.JobQuery) (*fleetapi.JobBoard, error) {
 		l := fleetapi.BuildHostLoad{Name: name, Disabled: bh.Disabled, CPU: bh.Capacity.CPU, MemGB: bh.Capacity.MemGB,
 			DiskGB: bh.Capacity.DiskGB, MaxJobs: bh.Capacity.MaxJobs, SeenAt: seen[name]}
 		l.Reachable = !l.SeenAt.IsZero() && now.Sub(l.SeenAt) < 3*f.cfg.Compute.Every+time.Minute
+		l.Waking = f.WakeNote(name) != ""
 		for _, j := range open {
 			if j.Host == name && j.State != ledger.JobQueued {
 				l.UsedCPU += j.CPU
@@ -547,7 +548,7 @@ func (f *Fleet) tickJobs(ctx context.Context, now time.Time) {
 	observed := f.observeBuildHosts(ctx, now)
 	f.sweepBuildHosts(ctx, observed)
 	jobs = f.reapJobs(ctx, jobs, observed, now)
-	f.placeJobs(jobs, now)
+	f.placeJobs(ctx, jobs, now)
 	f.capacityAlerts(ctx, jobs, now)
 	f.pruneArtifacts(now)
 }
@@ -758,7 +759,7 @@ func (f *Fleet) jobOpen(id string) bool {
 }
 
 // placeJobs puts each queued job that fits on a host and starts its runner.
-func (f *Fleet) placeJobs(jobs []ledger.Job, now time.Time) {
+func (f *Fleet) placeJobs(ctx context.Context, jobs []ledger.Job, now time.Time) {
 	var active, queue []sched.Job
 	byID := map[string]ledger.Job{}
 	perHost := map[string]int{}
@@ -775,28 +776,72 @@ func (f *Fleet) placeJobs(jobs []ledger.Job, now time.Time) {
 		return
 	}
 	_, sc, _ := f.buildHost(f.cfg.BuildHostNames()[0])
-	plan := sched.Place(sc, f.placeHosts(now), active, queue, now)
+	hosts := f.placeHosts(now)
+	plan := sched.Place(sc, hosts, active, queue, now)
+	placed := map[string]bool{}
 	for _, p := range plan.Placed {
-		// sched has no per-host job cap; a placement past capacity.max_jobs waits.
-		if mj := f.cfg.BuildHosts[p.Host].Capacity.MaxJobs; mj > 0 && perHost[p.Host] >= mj {
-			continue
+		if f.placeJob(byID[p.Job], p.Host, perHost, now) {
+			placed[p.Job] = true
+			j := byID[p.Job]
+			j.Host, j.State = p.Host, ledger.JobStarting
+			active = append(active, toSched(j))
 		}
-		j := byID[p.Job]
-		// Registered first, so a cancel from now on reaches the runner.
-		ctx, cancel := f.registerRunner(j.ID)
-		st, host := ledger.JobStarting, p.Host
-		if err := f.db.UpdateJob(j.ID, ledger.JobUpdate{State: &st, Host: &host, Started: &now, If: []string{ledger.JobQueued}}); err != nil {
-			f.dropRunner(j.ID, cancel)
-			if !errors.Is(err, ledger.ErrJobMoved) {
-				f.Log("ledger: job %s: %v", j.ID, err)
-			}
-			continue
-		}
-		perHost[p.Host]++
-		j.State, j.Host, j.Started = st, host, now
-		f.event(j.Agent, "fleet.job.placed", "", map[string]string{"job": j.ID, "host": host})
-		f.startRunner(ctx, cancel, j, false)
 	}
+	// What no host that answers can take now may go to one that is down and
+	// can be woken: placed there once EnsureHost says it answers, else queued.
+	asleep := map[string]bool{}
+	for i, h := range hosts {
+		if bh := f.cfg.BuildHosts[h.Name]; h.Disabled && !bh.Disabled && len(bh.Wake) > 0 {
+			hosts[i].Disabled, asleep[h.Name] = false, true
+		}
+	}
+	queue = slices.DeleteFunc(queue, func(j sched.Job) bool { return placed[j.ID] })
+	if len(asleep) == 0 || len(queue) == 0 {
+		return
+	}
+	up := map[string]bool{}
+	for _, p := range sched.Place(sc, hosts, active, queue, now).Placed {
+		if !asleep[p.Host] {
+			continue
+		}
+		ok, asked := up[p.Host]
+		if !asked {
+			ok = f.EnsureHost(ctx, p.Host)
+			up[p.Host] = ok
+			if ok {
+				f.sched.mu.Lock()
+				f.sched.seen[p.Host] = now
+				f.sched.mu.Unlock()
+			}
+		}
+		if ok {
+			f.placeJob(byID[p.Job], p.Host, perHost, now)
+		}
+	}
+}
+
+// placeJob starts a queued job on host, unless the host is at capacity.max_jobs
+// or the job has moved on; it reports whether it did.
+func (f *Fleet) placeJob(j ledger.Job, host string, perHost map[string]int, now time.Time) bool {
+	// sched has no per-host job cap; a placement past capacity.max_jobs waits.
+	if mj := f.cfg.BuildHosts[host].Capacity.MaxJobs; mj > 0 && perHost[host] >= mj {
+		return false
+	}
+	// Registered first, so a cancel from now on reaches the runner.
+	ctx, cancel := f.registerRunner(j.ID)
+	st := ledger.JobStarting
+	if err := f.db.UpdateJob(j.ID, ledger.JobUpdate{State: &st, Host: &host, Started: &now, If: []string{ledger.JobQueued}}); err != nil {
+		f.dropRunner(j.ID, cancel)
+		if !errors.Is(err, ledger.ErrJobMoved) {
+			f.Log("ledger: job %s: %v", j.ID, err)
+		}
+		return false
+	}
+	perHost[host]++
+	j.State, j.Host, j.Started = st, host, now
+	f.event(j.Agent, "fleet.job.placed", "", map[string]string{"job": j.ID, "host": host})
+	f.startRunner(ctx, cancel, j, false)
+	return true
 }
 
 // placeHosts is the build hosts as placement sees them: one not reached lately takes no new jobs.

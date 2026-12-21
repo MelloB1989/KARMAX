@@ -325,3 +325,60 @@ func TestFleetdsOwnPackRunsGitThroughSafegitAndLeavesIgnoredFilesOut(t *testing.
 		t.Errorf("packed %v", got)
 	}
 }
+
+func TestAJobWaitsQueuedWhileItsHostWakesThenRunsThere(t *testing.T) {
+	f, hosts, _ := jobFleet(t, func(c *config.Config) {
+		h := c.BuildHosts["build-1"]
+		h.Wake, h.WakeTimeout = []string{"wake-build-1"}, time.Minute
+		c.BuildHosts["build-1"] = h
+	})
+	hosts.down = true // it answers no docker ps: placement sees it as down
+	var mu sync.Mutex
+	up, release := false, make(chan struct{})
+	f.wake.ping = func(context.Context, string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if up {
+			return nil
+		}
+		return errors.New("connection refused")
+	}
+	f.wake.run = func(context.Context, []string) ([]byte, error) { <-release; return nil, nil }
+	f.wake.sleep = func(context.Context, time.Duration) {}
+
+	j := submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0)
+	f.tickJobs(context.Background(), t0.Add(time.Second))
+	if got := jobState(t, f, j.ID); got.State != ledger.JobQueued {
+		t.Fatalf("placed on a host that is down: %+v", got)
+	}
+	board, _ := f.JobBoard(fleetapi.JobQuery{})
+	if len(board.Hosts) != 1 || !board.Hosts[0].Waking {
+		t.Errorf("the board does not show build-1 waking: %+v", board.Hosts)
+	}
+
+	mu.Lock()
+	up = true
+	mu.Unlock()
+	close(release)
+	f.wake.wg.Wait()
+	f.tickJobs(context.Background(), t0.Add(10*time.Second))
+	f.sched.wg.Wait()
+	if got := jobState(t, f, j.ID); got.State == ledger.JobQueued || got.Host != "build-1" {
+		t.Errorf("not placed once build-1 answered: %+v", got)
+	}
+	if board, _ := f.JobBoard(fleetapi.JobQuery{}); board.Hosts[0].Waking {
+		t.Error("still waking after it answered")
+	}
+}
+
+func TestAHostWithNoWakeIsNotWokenAndItsJobWaits(t *testing.T) {
+	f, hosts, _ := jobFleet(t, nil)
+	hosts.down = true
+	pings := 0
+	f.wake.ping = func(context.Context, string) error { pings++; return errors.New("connection refused") }
+	j := submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0)
+	f.tickJobs(context.Background(), t0.Add(time.Second))
+	if got := jobState(t, f, j.ID); got.State != ledger.JobQueued || pings != 0 {
+		t.Errorf("job %s, %d pings", got.State, pings)
+	}
+}
