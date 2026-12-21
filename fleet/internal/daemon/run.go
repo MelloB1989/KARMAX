@@ -369,11 +369,11 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 			return f.retried(ctx, in, rep, admin, now)
 		}
 		if err == nil {
-			rep, err = f.start(ctx, in, rep, admin, now)
-			if err == nil {
+			task := rep.Task
+			if rep, err = f.start(ctx, in, rep, admin, now); err == nil {
 				return rep, nil
 			}
-			in.Task = rep.Task // waited for, it is the same run
+			in.Task = task // waited for, it is the same run
 		}
 		if !errors.Is(err, ErrConflict) || !time.Now().Add(f.waitEvery).Before(deadline) {
 			return RunReply{}, err
