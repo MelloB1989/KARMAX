@@ -14,11 +14,12 @@ import (
 //
 // secret_grants_v2 is secret_grants with a project. The migration after
 // the tables runs once (secrets_migrations has its name after that): it
-// copies an older ledger's grants over, leaving secret_grants as it was,
-// and seeds the release log and the readers from fleet.secret.read events.
+// copies an older ledger's grants over, and seeds the release log and the readers from fleet.secret.read events.
 // An older fleetd let hooks write those, so a reader found only there is
 // not trusted: it waits as not alerted, for one summary alert at boot. Each
 // secret's last reader (secrets.read_agent, fleetd's own) is alerted.
+// secret_grants is emptied in the same transaction, at every open: an
+// older fleetd run on this ledger after must not find grants revoked since.
 const secretsSchema = `
 CREATE TABLE IF NOT EXISTS secrets (
   name TEXT PRIMARY KEY, sealed BLOB NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL,
@@ -44,6 +45,7 @@ BEGIN IMMEDIATE;
 CREATE TEMP TABLE secrets_todo AS SELECT 1 AS x WHERE NOT EXISTS (SELECT 1 FROM secrets_migrations WHERE name='secrets-v2');
 INSERT OR IGNORE INTO secret_grants_v2(secret, task, agent, granted, expires, by)
   SELECT secret, task, agent, granted, expires, by FROM secret_grants WHERE EXISTS (SELECT 1 FROM secrets_todo);
+DELETE FROM secret_grants;
 INSERT INTO secret_releases(at, secret, agent, task, via)
   SELECT at, json_extract(detail, '$.secret'), agent, NULLIF(json_extract(detail, '$.task'), ''), 'log' FROM events
   WHERE kind='fleet.secret.read' AND json_valid(detail) AND json_extract(detail, '$.secret') IS NOT NULL
