@@ -822,14 +822,34 @@ own bare clone, `<state_dir>/merges/<repo>.git`, whose config fleetd writes:
 - The push remote's URL is read from `<code>/<repo>` once, when the clone is
   made, and kept in the clone's config: change it there
   (`git -C <state_dir>/merges/<repo>.git config remote.push.url <url>`).
-- The reviewer's brief names fleetd's base and head commits (the change is
-  `git diff <base>..<head>`); fleetd assigns the review, not the lead, and no
-  agent that wrote a commit of the branch (any slot) reviews it.
+- The reviewer's brief names fleetd's base and head commits and the head's
+  tree, and puts fleetd's own diff in the task's inbox (`review.diff`): the
+  reviewer reviews that file and checks the tree with
+  `GIT_NO_REPLACE_OBJECTS=1 git rev-parse <head>^{tree}`. fleetd assigns the
+  review, not the lead; no agent the ledger has on the branch (any slot)
+  reviews it, and while it reviews only fleetd and the operator can tell it
+  anything.
+
+**Push remote.** `merge.push_remote` (or `merge.push_remotes.<repo>`) in
+fleet.yaml is the URL every base is fetched from and pushed to: `ssh://`,
+`user@host:path` or `https://`, never a path, `file://` or `ext::`, and never
+the shared repo's own remotes, which agents can rewrite. Without one, merges
+are refused.
+
+**Leads.** `leads.user` runs each lead as an OS user of its own
+(`sudo -n -u`, with a NOPASSWD sudoers rule for fleetd's user and
+`Defaults use_pty`); fleetd refuses to start if that user can read its state
+dir, its env file or the operator's token. Unset, a lead runs as fleetd's
+user and can act as the operator: fleetd warns, `fleetctl status` carries the
+warning, and a gate approved with `fleetctl approve` also takes the code
+fleetd then sends to the operator's chat (`--code`).
 
 **Risky paths.** A merge that touches one waits for the operator. Built in
 (`config.RiskyDefault`): views and `.fleet/`, plans and specs, Makefiles and
 justfiles, Dockerfiles and compose files, CI configs (`.github/**` and the
-like), package manifests and lock files, `.gitattributes`, `.gitmodules`.
+like), package manifests and lock files, `.gitattributes`, `.gitmodules`,
+and what steers an agent (`.claude/`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`).
+A submodule (gitlink) added, moved or removed is always risky.
 `merge.risky` in fleet.yaml adds to them; `merge.risky_defaults: false` says
 the list replaces them. A plan's `risky:` adds per project.
 
