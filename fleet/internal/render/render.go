@@ -401,14 +401,18 @@ func Compose(c *config.Config, host, dir string) ([]byte, error) {
 		if a.Model != "" {
 			env["FLEET_MODEL"] = a.Model
 		}
+		vols := append(append([]string{}, shared...), name+"-home:"+c.Home+"/.claude", name+"-work:/work")
+		// A mirror host's checkouts fetch from the bare mirrors, read-only at their own path.
+		if h.Mirror() && h.SSH != nil {
+			vols = append(vols, h.SSH.MirrorDir+":"+h.SSH.MirrorDir+":ro")
+			env["FLEET_MIRROR_DIR"] = h.SSH.MirrorDir
+		}
 		doc.Services[name] = service{
 			Image: c.Image, ContainerName: a.Container, Hostname: name, PID: "service:fleet-anchor",
 			DependsOn: []string{"fleet-anchor"}, Restart: "unless-stopped", StopGrace: "20s",
 			EnvFile:     []string{filepath.Join(dir, "agents", name+".env")},
 			Environment: env, ExtraHosts: []string{"host.docker.internal:host-gateway"},
-			Volumes: append(append([]string{}, shared...),
-				name+"-home:"+c.Home+"/.claude", name+"-work:/work"),
-			Tmpfs: hidden, CPUs: a.CPUs, MemLimit: a.Memory,
+			Volumes: vols, Tmpfs: hidden, CPUs: a.CPUs, MemLimit: a.Memory,
 		}
 		doc.Volumes[name+"-home"] = map[string]any{}
 		doc.Volumes[name+"-work"] = map[string]any{}

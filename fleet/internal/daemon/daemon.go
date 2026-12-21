@@ -6,6 +6,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -156,6 +157,8 @@ type Fleet struct {
 	snaps  snapState
 	merges mergeState
 	bg     bgState // the passes running beside the tick (big.go)
+
+	links linkState // links.go: hosts over fleetd's own ssh, and their code mirrors
 }
 
 // New loads the fleet's remembered state.
@@ -329,6 +332,7 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 	}
 	f.scheduleCleanup(ctx, now)
 	f.tickProjects(ctx, now) // big.go
+	f.tickLinks(ctx, now)    // links.go
 }
 
 func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
@@ -348,6 +352,9 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 		f.tickErr(fmt.Sprintf("observe %s: %v", name, err))
 		f.event(name, "fleet.observe_failed", "", map[string]string{"error": err.Error()})
 		return
+	}
+	if err != nil && f.linkPending(w.Host) {
+		return // links.go: its host's link is still coming up
 	}
 	if err != nil {
 		// Its host did not answer whether the container runs (Observe asks
@@ -975,6 +982,9 @@ func (f *Fleet) Done(name, task, outcome, branch, pr string, now time.Time) erro
 	if err := f.known(name); err != nil {
 		return err
 	}
+	for _, n := range f.syncBack(context.Background(), name, cmp.Or(task, f.State(name).Task)) { // links.go
+		f.Log("done %s: %s", name, n)
+	}
 	f.locks[name].Lock()
 	defer f.locks[name].Unlock()
 	st := f.State(name)
@@ -1100,6 +1110,9 @@ func (f *Fleet) Tell(ctx context.Context, from, to, text string, now time.Time) 
 func (f *Fleet) TellKind(ctx context.Context, from, to, text, kind string, now time.Time) error {
 	if !ledger.ValidKind(kind) {
 		return fmt.Errorf("%w: kind %q: want report, question or progress", ErrBadInput, kind)
+	}
+	if _, ok := f.cfg.Worker(from); ok && kind == "" {
+		text = withSyncNotes(text, f.syncBack(ctx, from, f.reportTask(from, now))) // links.go: the agent's commits reach canonical first
 	}
 	return f.deliverMsg(ctx, from, to, text, "", kind, now, true)
 }

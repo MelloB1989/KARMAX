@@ -200,6 +200,7 @@ type Host struct {
 	At         time.Time   `json:"at,omitzero"`
 	Load1      []Point     `json:"load1"` // last 60 samples
 	Containers []Container `json:"containers"`
+	Link       *HostLink   `json:"link,omitempty"` // links.go: fleetd's ssh link, when the host has one
 }
 
 // Container is one agent container's resources.

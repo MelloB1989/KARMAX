@@ -847,3 +847,29 @@ func TestRenderGivesEachAgentItsSlots(t *testing.T) {
 		t.Errorf("the orchestrator's roster does not show slots:\n%s", orch)
 	}
 }
+
+// A mirror host's agents get its mirror_dir read-only at its own path and
+// FLEET_MIRROR_DIR, for agent-run's safe.directory; other hosts' do not.
+func TestRenderMountsTheMirrorsOnMirrorHosts(t *testing.T) {
+	y := strings.Replace(fleetYAML, `pc2:  {exec: [docker, --context, pc2], fleetd_url: "http://192.168.1.10:7879", otlp_url: "http://192.168.1.10:4318"}`,
+		`pc2:  {link: ssh, code: mirror, ssh: {target: fleet@runner-1.example.com, code_user: fleet-git, agent_user: agent, mirror_dir: /srv/fleet/mirror, trust_first_use: true}}`, 1)
+	c, err := config.Parse([]byte(y))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "render")
+	if err := Render(c, env, dir); err != nil {
+		t.Fatal(err)
+	}
+	a := loadCompose(t, filepath.Join(dir, "compose.pc2.yaml")).Services["agent-04"]
+	if !slices.Contains(a.Volumes, "/srv/fleet/mirror:/srv/fleet/mirror:ro") || a.Environment["FLEET_MIRROR_DIR"] != "/srv/fleet/mirror" {
+		t.Errorf("agent-04 volumes %v, FLEET_MIRROR_DIR %q", a.Volumes, a.Environment["FLEET_MIRROR_DIR"])
+	}
+	k := loadCompose(t, filepath.Join(dir, "compose.kali.yaml"))
+	for _, n := range []string{"agent-01", "karmax-brain"} {
+		s := k.Services[n]
+		if s.Environment["FLEET_MIRROR_DIR"] != "" || slices.ContainsFunc(s.Volumes, func(v string) bool { return strings.Contains(v, "/srv/fleet/mirror") }) {
+			t.Errorf("%s on a shared host got the mirrors: %v", n, s.Volumes)
+		}
+	}
+}
