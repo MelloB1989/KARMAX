@@ -253,17 +253,13 @@ func TestALeadKeepsAProjectsSkillsLibraryThroughFleetd(t *testing.T) {
 		t.Error("an image skill's name went into the library")
 	}
 
-	// Its lead may; another project's lead may not, and learns nothing of it.
-	t.Setenv("FLEET_SESSION", "lead-shop")
-	if out, err := ctlRun("skills", "lib", "shop", "ls"); err != nil || !strings.Contains(out, "go-service") {
-		t.Errorf("its lead: %q, %v", out, err)
-	}
-	t.Setenv("FLEET_SESSION", "lead-web")
-	if out, err := ctlRun("skills", "lib", "shop", "ls"); err == nil || strings.Contains(out+err.Error(), "go-service") {
-		t.Errorf("web's lead: %q, %v", out, err)
-	}
-	if _, err := ctlRun("skills", "lib", "shop", "rm", "go-service"); err == nil {
-		t.Error("web's lead removed shop's skill")
+	// A session's name is not proof of who calls: with the full token, one
+	// that says it leads another project is the operator's side all the same.
+	for _, name := range []string{"lead-shop", "lead-web"} {
+		t.Setenv("FLEET_SESSION", name)
+		if out, err := ctlRun("skills", "lib", "shop", "ls"); err != nil || !strings.Contains(out, "go-service") {
+			t.Errorf("as %s: %q, %v", name, out, err)
+		}
 	}
 	t.Setenv("FLEET_SESSION", "")
 
