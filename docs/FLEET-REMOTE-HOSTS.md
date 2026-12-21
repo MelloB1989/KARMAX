@@ -4,7 +4,7 @@ A host with `link: ssh` needs no inbound port on fleetd's machine and no shared 
 
 - **Docker:** the host's docker socket is forwarded to `<state_dir>/links/<host>/docker.sock`. A host's `exec` defaults to `[docker, -H, unix://…/docker.sock]`.
 - **fleetd's ports:** the relay and OTLP listeners (and, with `forward_api`, the API) are forwarded onto the host at `ssh.bind`. `fleetd_url` and `otlp_url` default to those forwards.
-- **Code:** with `code: mirror`, each repo lives on the host as a bare mirror `<mirror_dir>/<repo>.git` plus a checkout `<code>/<repo>` whose `origin` is the mirror. Agents use `origin` as on any host. The mirrors sit outside `code`, which every container mounts.
+- **Code:** with `code: mirror`, each repo lives on the host as a bare mirror `<mirror_dir>/<repo>.git` plus a checkout `<code>/<repo>` whose `origin` is the mirror. Agents fetch from `origin` as on any host. A push lands in the checkout itself, and fleetd takes it from there. The mirrors sit outside `code`, which every container mounts.
 
 Hosts without `link` keep working as before (`link: lan`, `code: shared`).
 
@@ -30,7 +30,9 @@ hosts:
       docker_socket: /var/run/docker.sock  # default
       forward_api: false                   # default: only the relay and OTLP go over
       mirror_dir: /srv/fleet/mirror        # default; must be outside code
-      code_user: agent                     # required with code: mirror: owns the checkouts; never the ssh user
+      code_user: fleet-git                 # required with code: mirror: owns the mirrors
+      agent_user: agent                    # required with code: mirror: the agents' uid, owns the checkouts
+      host_key: ssh-ed25519 AAAAC3Nza…     # as fleet-gcp up prints it; unset, the first key seen is kept
     # exec, fleetd_url and otlp_url are derived; set them only to override.
 
 sync:
@@ -47,20 +49,35 @@ sync:
   - It is tried three times. A base branch that cannot fast-forward counts as a failed sync, kept per host and repo.
   - When it still fails, the brief goes with a line: `origin/<base> here is <sha>, canonical is <sha>; fetch, and say so if behind`.
   - After the push, the host checkout's base branch is fast-forwarded, unless it is checked out dirty or elsewhere.
-- **Back (mirror → canonical):** this runs before an agent's report or `done` goes on (at most 20s), and every `sync.every`.
-  - A host owns the `fleet/<agent>/*` branches of its own agents. One rebased there replaces canonical's. Canonical's old tip is kept first, under `refs/fleet/rescue/<task>/<n>`.
-  - Any other `fleet/*` branch comes back by fast-forward only. A diverged branch, one another host's mirror has at another commit, or one checked out in a canonical worktree is left alone.
-  - What was left alone is added to the agent's report, and `fleetctl result` shows a branch whose tip on the mirror is not canonical's.
-  - Snapshot and rescue refs that canonical lacks are created. One that both sides made differently comes back as `<ref>-<host>`.
+- **Back (checkout → canonical):** this runs before an agent's report or `done` goes on (at most 20s), and every `sync.every`.
+  - It reads the host's checkout `<code>/<repo>`, where agents' commits and pushes land, never the mirror.
+  - Only `fleet/<agent>/*` branches come back, and only those of an agent on this host whose newest task is open or closed within the last hour. Any other branch there is left alone.
+  - One rebased there replaces canonical's. Canonical's old tip is kept first, under `refs/fleet/rescue/<task>/<n>`, numbered after the highest there.
+  - A branch another host's checkout has at another commit, or one checked out in a canonical worktree, is left alone.
+  - What was left alone of its own branches is added to the agent's report, and `fleetctl result` shows a branch whose tip in the checkout is not canonical's.
+  - Snapshot refs of this host's own tasks that canonical lacks are created. One that both sides made differently comes back as `<ref>-<host>`. Rescue refs never come back: fleetd makes them in canonical only.
   - Questions, progress notes and what fleetd writes itself are never held up by a sync.
-- **Staging:** canonical keeps a copy of each mirror's refs under `refs/fleet/mirrors/<host>/`.
-- **First use:** an empty host gets its mirror (`git init --bare --shared=group`), the push, the mirror's HEAD and a clone, made as `code_user`.
+- **Own refs only:** snapshot and rescue refs go out only to the host whose agent has that task, so one host's never reach another's mirror.
+- **Staging:** canonical keeps a copy of each mirror's refs under `refs/fleet/mirrors/<host>/`, and of each checkout's under `refs/fleet/checkouts/<host>/`.
+- **First use:** an empty host gets its mirror (`git init --bare`, as `code_user`), the push, the mirror's HEAD, and a clone (as `agent_user`).
   - The first push goes in steps along the base branch. A push cut short resumes from the last step that landed.
   - Until it lands, a run for that repo on that host is held: it is placed again with `--queue`, else refused as a conflict.
   - An existing checkout whose `origin` is not the mirror is repointed. A non-empty directory that is no checkout is reported once and then left alone.
 - **Link down:** no sync is tried. It is flagged in `sync_err`, and a report says its branches are not in canonical yet.
 - **Transport:** everything is git over the link. There is no daemon and no rsync. Nothing runs on the host unless the master is up, and every ssh has `ConnectTimeout`.
-- **No hooks:** every git fleetd runs, here and on the host, has `core.hooksPath=/dev/null`, `core.alternateRefsCommand` neutralised and auto-gc off. It pushes with `--receive-pack='git -c core.hooksPath=/dev/null … receive-pack'` and fetches with the matching `--upload-pack`. The mirror's own config keeps `core.hooksPath=/dev/null` too. A hook an agent plants in a mirror never runs as the ssh user.
+- **No hooks:** every git fleetd runs, here and on the host, has `core.hooksPath=/dev/null`, `core.fsmonitor=false`, `core.alternateRefsCommand` neutralised and auto-gc off. Its fetches and pushes skip submodules and allow no transport but ssh (`protocol.allow=never`, `protocol.ssh.allow=always`).
+
+## Permissions
+
+Three users on the host, and agents can write nothing that a git running as fleetd's users reads config from:
+
+1. **`fleet` (the ssh user)** runs no git itself. It only runs `sudo -n -u` as the other two.
+2. **`code_user`** owns `mirror_dir` and every mirror. No group or other write is allowed, and agents only read them. Every git that touches a mirror runs as `code_user`: init, `symbolic-ref`, and the receive-pack and upload-pack ends of fleetd's push and fetch.
+3. **The guard:** before any of these, a guard refuses the mirror if `<repo>.git` is a symlink, holds a `commondir`, or has anything (`mirror_dir` included) not `code_user`'s or writable by others.
+4. **`agent_user`** (the agents' uid) owns the checkouts. fleetd runs git there only as `agent_user`, so an agent's config or hooks there can only reach the agents' own uid.
+5. **Agents push into their own checkout:** `origin`'s `pushurl` is the checkout itself. fleetd fetches from it with upload-pack as `agent_user`, so only objects and refs cross, and it takes only the refs this host owns.
+
+`code_user` must have no other rights on the host: no login, no sudo, no docker group, and owning nothing beyond `mirror_dir`.
 
 ## Link health
 
@@ -73,16 +90,20 @@ sync:
 
 ## A new host
 
-1. **Account:** create a user for fleetd (e.g. `fleet`) in the `docker` group, with its own uid. It must not be the agents' uid. Put fleetd's public key in its `~/.ssh/authorized_keys`.
-2. **Code dir:** create the code dir at the same path as fleetd's `code`, owned by the agents' user (`code_user`, the fleet image's uid). Let the ssh user run git there as that user, and nothing else as root:
+1. **Accounts:** you need three distinct uids, none of them root.
+   - **`fleet`** is fleetd's ssh user, in the `docker` group. Put fleetd's public key in its `~/.ssh/authorized_keys`.
+   - **`agent`** (`agent_user`) is the fleet image's uid.
+   - **`fleet-git`** (`code_user`) is a system user with no shell, no password and no groups beyond its own.
+2. **Code dir:** create the code dir at the same path as fleetd's `code`, owned by `agent`. Let the ssh user act as the other two, and nothing else as root:
 
    ```
    # /etc/sudoers.d/fleet
-   fleet ALL=(agent) NOPASSWD: ALL
+   fleet ALL=(agent,fleet-git) NOPASSWD: ALL
    ```
-3. **Mirrors:** make a dedicated group (e.g. `fleet-mirror`) with `fleet` and `agent` as members. Then create `mirror_dir` owned `fleet:fleet-mirror`, mode `2775`.
-   - Mount it into the agents' containers at the same path, with that group added (`--group-add`), so `origin` works for them.
-   - No hooks run from it: fleetd turns them off on every git it runs there.
+3. **Mirrors:** create `mirror_dir` owned `fleet-git:fleet-git`, mode `0755`. Nobody else may write to it or to its parents.
+   - Mount it into the agents' containers at the same path, read-only (`:ro`), so `origin` works for them.
+   - The mirrors are another uid's, so the fleet image's git needs `safe.directory = <mirror_dir>/*` in its system gitconfig.
+   - **Upgrading from group-shared mirrors:** remove the old `<repo>.git` dirs, which an agent could have written. fleetd refuses them and makes them again on the next sync.
 4. **sshd:** in `/etc/ssh/sshd_config` (or a file in `sshd_config.d`), then reload sshd:
 
    ```
@@ -97,4 +118,6 @@ sync:
    - `GatewayPorts clientspecified` lets the forwards bind to `ssh.bind` (the bridge gateway) rather than only loopback.
    - `AllowStreamLocalForwarding` carries the docker socket.
 5. **Firewall:** the bridge address is reachable from the host's containers only. Keep the host's firewall closed to fleetd's ports on public interfaces.
-6. **First connection:** the host key is accepted on first connect (`StrictHostKeyChecking=accept-new`). To pin it, add it to fleetd's `known_hosts` beforehand.
+6. **Host key:** set `ssh.host_key` to the key `fleet-gcp up` prints, and fleetd checks it strictly (`StrictHostKeyChecking=yes`).
+   - **Unset:** fleetd logs a warning and keeps the first key it sees (`accept-new`).
+   - **ssh options:** fleetd's ssh reads no ssh config (`-F none`) and forwards no agent or X11. It uses its own `<state_dir>/links/<host>.known_hosts`, never `~/.ssh/known_hosts`.
