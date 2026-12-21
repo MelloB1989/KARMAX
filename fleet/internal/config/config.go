@@ -245,7 +245,8 @@ type Tailnet struct {
 	Listen string `yaml:"listen"`
 	// GuestOpen is how many open tasks one guest login may hold; 0 is 2.
 	GuestOpen int `yaml:"guest_open"`
-	// Socket is tailscaled's LocalAPI socket.
+	// Socket is tailscaled's LocalAPI socket; on macOS the open-source
+	// tailscaled's, as the Tailscale app has none.
 	Socket string `yaml:"socket"`
 	// Dist holds the fleetctl builds served at /dl/ (fleet/scripts/dist.sh).
 	Dist string `yaml:"dist"`
@@ -572,7 +573,7 @@ func (c *Config) defaults() {
 			t.GuestOpen = 2
 		}
 		if t.Socket == "" {
-			t.Socket = "/var/run/tailscale/tailscaled.sock"
+			t.Socket = tailscaledSocket
 		}
 		or(&t.Dist, filepath.Join(c.StateDir, "dist"))
 	}
