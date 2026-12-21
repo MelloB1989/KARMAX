@@ -23,7 +23,7 @@ Read alongside: `docs/FLEET-MACOS.md` (installer and launchd), `fleet/scripts/fl
 >
 > The "Unverified" list at the end names every step not checked against code.
 
-Placeholders used throughout: the operator's Mac user `op` (home `/Users/op`), GCP project `my-gcp-project`, the Mac's public egress `198.51.100.7`, VM addresses `192.0.2.40` (runner) and `192.0.2.41` (builder).
+Placeholders used throughout: the operator's Mac user `op` (home `/Users/op`), GCP project `my-gcp-project`, the Mac's public egress `192.0.2.7`, VM addresses `192.0.2.40` (runner) and `192.0.2.41` (builder).
 
 ## 0. Before you start
 
@@ -94,11 +94,11 @@ The project leads run plain `claude` on the Mac under the Mac user's own login. 
 From the KARMAX checkout on the Mac. `--ssh-from` is the Mac's egress; it is required the first time, when the firewall rule is made.
 
     cd ~/code/KARMAX
-    curl -4 ifconfig.me                         # the Mac's egress, e.g. 198.51.100.7
+    curl -4 ifconfig.me                         # the Mac's egress, e.g. 192.0.2.7
 
     fleet/scripts/fleet-gcp up runner runner-1 --project my-gcp-project --zone asia-south1-a \
         --type c2d-standard-8 --disk 200 \
-        --ssh-key ~/.ssh/fleetd_ed25519.pub --ssh-from 198.51.100.7/32
+        --ssh-key ~/.ssh/fleetd_ed25519.pub --ssh-from 192.0.2.7/32
 
     fleet/scripts/fleet-gcp up build build-1 --project my-gcp-project --zone asia-south1-a \
         --type c2d-standard-16 --disk 500 --spot --idle-stop 30m \
@@ -386,7 +386,7 @@ The repo states no prices; check the GCP pricing calculator for your region. Wha
 
 Checked against the code on the branches named at the top, except:
 
-- **The example fleet.yaml** was parsed by `config.Parse` on a merge of t9-remote-hosts, gcp-fix4 and merge-fix2, and on no other tree; a later merge may move keys.
+- **The example fleet.yaml** (and step 1's minimal one) parse cleanly with `config.Parse` on feat (4a2bcc5) merged with t9-remote-hosts and merge-fix2, and were checked on no other tree; a later merge may move keys. `fleetd -check` also checks the tokens in the env file, which was not run.
 - **`DOCKER_CONTEXT=build-1 fleetctl image ship runner-1`:** whether the docker CLI lets the derived `-H unix://…/runner-1/docker.sock` of the load side override the `DOCKER_CONTEXT` of the save side, so that it saves from build-1 and loads into runner-1, was not tried. If it refuses, run `docker --context build-1 save <tag> | docker -H unix://$HOME/.karmax/fleet/links/runner-1/docker.sock load` by hand.
 - **The `mac` host entry:** `hosts.mac.exec: [docker]` has no local engine behind it. It is believed unused while no agent and no gitbox run on the Mac, but that was not run.
 - **fleet-gcp on macOS:** fleet-gcp is bash; running it under the Mac's bash 3.2 was not tested.
