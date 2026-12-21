@@ -1106,6 +1106,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	skillRoutes(route, ops)
 	karmaxNotesRoutes(route, ops)
 	projectRoutes(route, ops) // projects.go
+	jobRoutes(route, ops)     // jobs.go
 	diffRoutes(route, ops)    // diff.go
 
 	return withSandbox(tok, ops.IsWorker, withAgent(tok, ops.IsWorker, mux))
