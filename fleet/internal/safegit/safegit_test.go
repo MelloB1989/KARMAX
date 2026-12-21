@@ -247,10 +247,16 @@ func TestCheckRefMatchesGit(t *testing.T) {
 }
 
 func TestArgsPutsNoExtDiffAfterTheSubcommand(t *testing.T) {
-	for _, args := range [][]string{{"log", "-1"}, {"-c", "core.quotepath=false", "diff", "a"}} {
-		got := strings.Join(Args(args...), " ")
-		if !strings.Contains(got, args[len(args)-2]+" --no-ext-diff --no-textconv "+args[len(args)-1]) {
-			t.Errorf("Args(%v) = %s", args, got)
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"log", "-1"}, "log --no-ext-diff --no-textconv -1"},
+		{[]string{"-c", "core.quotepath=false", "diff", "a"}, "diff --no-ext-diff --no-textconv --ignore-submodules=all a"},
+		{[]string{"status", "--porcelain"}, "status --ignore-submodules=all --porcelain"},
+	} {
+		if got := strings.Join(Args(c.args...), " "); !strings.HasSuffix(got, " "+c.want) {
+			t.Errorf("Args(%v) = %s", c.args, got)
 		}
 	}
 	if got := Args("-c", "x=1", "rev-parse"); got[len(got)-1] != "rev-parse" {
