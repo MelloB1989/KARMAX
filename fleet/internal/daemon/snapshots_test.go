@@ -11,13 +11,14 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 )
 
 // snapRig is a shared repo app under a temp code dir, with agent-03's worktree on
 // fleet/agent-03/x named by its session's transcript, and the snapshot script run here.
 type snapRig struct {
-	f        *Fleet
-	code, wt string
+	f                    *Fleet
+	code, wt, work, hdir string
 }
 
 func newSnapRig(t *testing.T) *snapRig {
@@ -40,6 +41,7 @@ func newSnapRig(t *testing.T) *snapRig {
 	snapGit(t, repo, "worktree", "add", "-q", "-b", "fleet/agent-03/x", r.wt)
 
 	home, work := t.TempDir(), t.TempDir()
+	r.hdir, r.work = home, work
 	writeSnapFile(t, filepath.Join(work, ".fleet", "current"), "s1\n")
 	writeSnapFile(t, filepath.Join(home, ".claude", "projects", "-work", "s1.jsonl"), `{"cmd":"cd `+r.wt+` && go test"}`+"\n")
 	f.snaps.in = func(ctx context.Context, worker, script string, args ...string) ([]byte, error) {
@@ -287,5 +289,181 @@ func TestTheTickSnapshotsOnceEveryInterval(t *testing.T) {
 	r.f.snaps.wg.Wait()
 	if n := count(); n != 2 {
 		t.Fatalf("%d snapshots after the interval, want 2", n)
+	}
+}
+
+// refFiles is every path in a snapshot's tree.
+func refFiles(t *testing.T, repo, ref string) []string {
+	t.Helper()
+	return strings.Fields(snapGit(t, repo, "ls-tree", "-r", "--name-only", ref))
+}
+
+// Secrets never reach a snapshot: a staged .env, an untracked key, a denied
+// directory; a tracked file the deny-list names keeps its committed text, and
+// a big file already staged is left out too.
+func TestSnapshotLeavesOutDeniedAndBigFilesEvenWhenStaged(t *testing.T) {
+	r := newSnapRig(t)
+	repo := filepath.Join(r.code, "app")
+	writeSnapFile(t, filepath.Join(r.wt, ".env.example"), "KEY=\n")
+	snapGit(t, r.wt, "add", ".env.example")
+	snapGit(t, r.wt, "commit", "-q", "-m", "example env")
+	writeSnapFile(t, filepath.Join(r.wt, ".env.example"), "KEY=changed\n")
+	writeSnapFile(t, filepath.Join(r.wt, ".env"), "KEY=secret\n")
+	writeSnapFile(t, filepath.Join(r.wt, "big.bin"), strings.Repeat("x", 500))
+	snapGit(t, r.wt, "add", ".env", ".env.example", "big.bin")
+	writeSnapFile(t, filepath.Join(r.wt, "id_ed25519"), "private\n")
+	writeSnapFile(t, filepath.Join(r.wt, "deploy", ".ssh", "config"), "Host build-1\n")
+	writeSnapFile(t, filepath.Join(r.wt, "sub", "server.pem"), "cert\n")
+	writeSnapFile(t, filepath.Join(r.wt, "run.go"), "package main\n")
+	r.f.takeSnapshots(context.Background(), t0)
+	snaps, _ := r.f.db.Snapshots("T1")
+	if len(snaps) != 1 {
+		t.Fatalf("snapshots %+v", snaps)
+	}
+	files := refFiles(t, repo, snaps[0].Ref)
+	if strings.Join(files, " ") != ".env.example .gitignore main.go run.go" {
+		t.Fatalf("snapshot holds %v", files)
+	}
+	if got := snapGit(t, repo, "show", snaps[0].Ref+":.env.example"); got != "KEY=" {
+		t.Fatalf(".env.example in the snapshot is %q, want the committed text", got)
+	}
+	blob := snapGit(t, r.wt, "hash-object", "id_ed25519")
+	if exec.Command("git", "-C", repo, "cat-file", "-e", blob).Run() == nil {
+		t.Fatal("the untracked key was written to the shared repo")
+	}
+	if got := snapGit(t, r.wt, "diff", "--cached", "--name-only"); got != ".env\n.env.example\nbig.bin" {
+		t.Fatalf("the real index changed: %q", got)
+	}
+}
+
+// The deny-list is gitignore-ish: anywhere unless rooted, a directory with its trailing "/".
+func TestDenySpec(t *testing.T) {
+	for in, want := range map[string]string{".env*": "**/.env*", ".ssh/": "**/.ssh/**", "/secrets.json": "secrets.json",
+		"/conf/": "conf/**", " ": "", ":(top)x": ""} {
+		if got := denySpec(in); got != want {
+			t.Errorf("denySpec(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A worktree with more untracked files than snapshots.max_untracked is skipped.
+func TestSnapshotSkipsTooManyUntrackedFiles(t *testing.T) {
+	r := newSnapRig(t)
+	r.f.cfg.Snapshots.MaxUntracked = 2
+	for _, n := range []string{"a", "b", "c"} {
+		writeSnapFile(t, filepath.Join(r.wt, n+".go"), "package main\n")
+	}
+	r.f.takeSnapshots(context.Background(), t0)
+	if s, _ := r.f.db.Snapshots("T1"); len(s) != 0 {
+		t.Fatalf("snapshotted %+v", s)
+	}
+	r.f.cfg.Snapshots.MaxUntracked = 3
+	r.f.takeSnapshots(context.Background(), t0.Add(time.Minute))
+	if s, _ := r.f.db.Snapshots("T1"); len(s) != 1 {
+		t.Fatalf("at the cap: %+v", s)
+	}
+}
+
+// Neither hooks nor filters run: a reference-transaction hook and a clean filter that fails.
+func TestSnapshotRunsNoHooksOrFilters(t *testing.T) {
+	r := newSnapRig(t)
+	repo := filepath.Join(r.code, "app")
+	mark := filepath.Join(t.TempDir(), "ran")
+	writeSnapFile(t, filepath.Join(repo, ".git", "hooks", "reference-transaction"), "#!/bin/sh\ntouch "+mark+"\n")
+	if err := os.Chmod(filepath.Join(repo, ".git", "hooks", "reference-transaction"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	snapGit(t, repo, "config", "filter.boom.clean", "touch "+mark+"; false")
+	snapGit(t, repo, "config", "filter.boom.required", "true")
+	writeSnapFile(t, filepath.Join(r.wt, ".gitattributes"), "*.txt filter=boom\n")
+	writeSnapFile(t, filepath.Join(r.wt, "a.txt"), "text\n")
+	r.f.takeSnapshots(context.Background(), t0)
+	if s, _ := r.f.db.Snapshots("T1"); len(s) != 1 {
+		t.Fatalf("snapshots %+v", s)
+	}
+	if _, err := os.Stat(mark); err == nil {
+		t.Fatal("a hook or a filter ran")
+	}
+}
+
+// The session's last cwd picks the worktree over one it named later, and a
+// worktree a sibling slot is in is never picked.
+func TestSnapshotPicksTheCwdsWorktreeAndNeverASiblings(t *testing.T) {
+	r := newSnapRig(t)
+	repo := filepath.Join(r.code, "app")
+	y := filepath.Join(r.code, ".worktrees", "agent-03", "y")
+	snapGit(t, repo, "worktree", "add", "-q", "-b", "fleet/agent-03/y", y)
+	writeSnapFile(t, filepath.Join(r.wt, "x.go"), "package main\n")
+	writeSnapFile(t, filepath.Join(y, "y.go"), "package main\n")
+	home := r.hdir
+	tr := filepath.Join(home, ".claude", "projects", "-work", "s1.jsonl")
+	writeSnapFile(t, tr, `{"cwd":"`+y+`/sub","type":"user"}`+"\n"+`{"cmd":"ls `+r.wt+`/"}`+"\n")
+	r.f.takeSnapshots(context.Background(), t0)
+	snaps, _ := r.f.db.Snapshots("T1")
+	if len(snaps) != 1 || snaps[0].Branch != "fleet/agent-03/y" {
+		t.Fatalf("snapshots %+v, want y's", snaps)
+	}
+
+	a := r.f.cfg.Agents["agent-03"]
+	a.Slots = 2
+	r.f.cfg.Agents["agent-03"] = a
+	writeSnapFile(t, filepath.Join(r.work, ".fleet", "slot-2", "current"), "s2\n")
+	writeSnapFile(t, filepath.Join(home, ".claude", "projects", "-work", "s2.jsonl"), `{"cwd":"`+y+`","type":"user"}`+"\n")
+	writeSnapFile(t, filepath.Join(y, "y.go"), "package main\n\n// more\n")
+	r.f.takeSnapshots(context.Background(), t0.Add(time.Minute))
+	snaps, _ = r.f.db.Snapshots("T1")
+	if len(snaps) != 2 || snaps[1].Branch != "fleet/agent-03/x" {
+		t.Fatalf("snapshots %+v, want x's once slot 2 is in y", snaps)
+	}
+}
+
+// A worker whose container is down or out of reach, or a sandbox agent, is not asked.
+func TestSnapshotSkipsDownUnreachableAndSandboxWorkers(t *testing.T) {
+	r := newSnapRig(t)
+	writeSnapFile(t, filepath.Join(r.wt, "run.go"), "package main\n")
+	asked := 0
+	in := r.f.snaps.in
+	r.f.snaps.in = func(ctx context.Context, w, s string, args ...string) ([]byte, error) {
+		asked++
+		return in(ctx, w, s, args...)
+	}
+	for _, st := range []reconcile.State{{Name: "agent-03", Phase: reconcile.Down}, {Name: "agent-03", Phase: reconcile.Working, UnreachableSince: t0}} {
+		r.f.setState(st)
+		r.f.takeSnapshots(context.Background(), t0)
+	}
+	r.f.setState(reconcile.State{Name: "agent-03", Phase: reconcile.Working})
+	a := r.f.cfg.Agents["agent-03"]
+	a.Sandbox = true
+	r.f.cfg.Agents["agent-03"] = a
+	r.f.takeSnapshots(context.Background(), t0)
+	if asked != 0 {
+		t.Fatalf("asked %d times", asked)
+	}
+	a.Sandbox = false
+	r.f.cfg.Agents["agent-03"] = a
+	r.f.takeSnapshots(context.Background(), t0)
+	if asked != 1 {
+		t.Fatalf("asked %d times, want once", asked)
+	}
+}
+
+// A closed task's refs the ledger never knew are deleted with its old snapshots.
+func TestDroppingSnapshotsDeletesRefsTheLedgerMissed(t *testing.T) {
+	r := newSnapRig(t)
+	ctx := context.Background()
+	repo := filepath.Join(r.code, "app")
+	writeSnapFile(t, filepath.Join(r.wt, "run.go"), "package main\n")
+	r.f.takeSnapshots(ctx, t0)
+	snapGit(t, repo, "update-ref", "refs/fleet/snap/T1/9", "HEAD")
+	snapGit(t, repo, "update-ref", "refs/fleet/snap/T10/1", "HEAD")
+	if err := r.f.db.CloseTask("T1", t0.Add(time.Hour), "done", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	r.f.dropSnapshots(ctx, t0.Add(r.f.cfg.Snapshots.Keep+time.Hour))
+	if refs := snapGit(t, repo, "for-each-ref", "--format=%(refname)", "refs/fleet/snap/"); refs != "refs/fleet/snap/T10/1" {
+		t.Fatalf("refs left: %q", refs)
+	}
+	if s, _ := r.f.db.Snapshots("T1"); len(s) != 0 {
+		t.Fatalf("left %+v", s)
 	}
 }
