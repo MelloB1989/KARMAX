@@ -792,6 +792,35 @@ Full isolation (future work) runs each lead as a separate OS user:
    `--preserve-env=FLEET_TOKEN,FLEET_TOKEN_FILE,FLEETD_URL`, and its Claude login under
    `~fleet-lead`.
 
+## Merges — fleetd's own clone
+
+Agents can write the shared code's `.git` (its refs, its config, its hooks), so
+the merge pipeline never trusts it. Every merge-pipeline git runs in fleetd's
+own bare clone, `<state_dir>/merges/<repo>.git`, whose config fleetd writes:
+
+- The base is fetched from the push remote into the clone; the task's branch
+  is fetched from `<code>/<repo>` as data only (no hooks, monitors or
+  submodules, every object checked, `--upload-pack=git-upload-pack`). A fetch
+  that fails fails the step: nothing stale is used.
+- The diff, the risky paths, the rebase, the checks' worktrees and the plan
+  import (`plan.yaml` at the fetched base) all read the clone.
+- The push is `--force-with-lease` on the base commit fleetd checked: a base
+  that moved meanwhile refuses it, and the merge goes back to ready.
+- The canonical repo then gets the result by a hardened fetch from the clone:
+  its `refs/remotes/<remote>/<base>` always, its local base only forward and
+  only where no worktree has it checked out. fleetd never checks out there.
+- The push remote's URL is read from `<code>/<repo>` once, when the clone is
+  made, and kept in the clone's config: change it there
+  (`git -C <state_dir>/merges/<repo>.git config remote.push.url <url>`).
+- The reviewer's brief names fleetd's base and head commits (the change is
+  `git diff <base>..<head>`); fleetd assigns the review, not the lead, and no
+  agent that wrote a commit of the branch (any slot) reviews it.
+
+**Protect the base branch on the remote.** fleetd is the only writer the
+pipeline expects: on GitHub, a branch protection rule (or ruleset) on the base
+that blocks force pushes and deletion, and lets only the fleet's account push,
+keeps an agent with the remote's credentials from moving it under a merge.
+
 ## Files to and from an agent
 
 An agent's `/work` is a private volume, and fleetctl users on other machines have no Docker access, so
