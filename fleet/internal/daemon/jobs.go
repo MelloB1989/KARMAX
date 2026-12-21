@@ -170,6 +170,24 @@ func (f *Fleet) SubmitJob(ctx context.Context, r fleetapi.JobRequest, now time.T
 	if err != nil {
 		return nil, err
 	}
+	return f.queueJob(r, task, project, now)
+}
+
+// fleetdAgent is the agent of a job fleetd runs itself (a merge's checks), shipped from a directory on fleetd's machine.
+const fleetdAgent = "fleetd"
+
+// submitFleetdJob queues a job of fleetd's own for a task and project, with an agent's caps and placement.
+func (f *Fleet) submitFleetdJob(r fleetapi.JobRequest, task, project string, now time.Time) (*fleetapi.Job, error) {
+	if !f.cfg.Compute.On() || len(f.cfg.BuildHosts) == 0 {
+		return nil, fmt.Errorf("%w: compute is off: no build hosts are configured", ErrRefused)
+	}
+	r.From = fleetdAgent
+	return f.queueJob(r, task, project, now)
+}
+
+// queueJob checks a job's ask against the caps and queues it for placement.
+func (f *Fleet) queueJob(r fleetapi.JobRequest, task, project string, now time.Time) (*fleetapi.Job, error) {
+	cp := f.cfg.Compute
 	kind := r.Kind
 	if kind == "" {
 		kind = ledger.JobBuild

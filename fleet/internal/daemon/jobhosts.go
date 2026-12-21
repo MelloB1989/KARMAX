@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/MelloB1989/karmax/fleet/internal/sched"
+	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
 
 // dockerHosts runs jobs for real: sched's argv on fleetd's machine against
@@ -39,7 +40,20 @@ func (d *dockerHosts) Ship(ctx context.Context, agent, dir string, h sched.Host,
 	pr, pw := io.Pipe()
 	unpacked := make(chan error, 1)
 	go func() { unpacked <- untar(pr, stage); pr.CloseWithError(io.EOF) }()
-	res, err := d.f.box(agent).Rsh(ctx, []string{"sh", "-c", packScript, "sh", dir}, nil, pw)
+	var res target.Result
+	var err error
+	if agent == fleetdAgent { // fleetd's own job: the dir is on this machine
+		cmd := exec.CommandContext(ctx, "sh", "-c", packScript, "sh", dir)
+		var stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = pw, &stderr
+		err = cmd.Run()
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			res, err = target.Result{Exit: ee.ExitCode(), Stderr: stderr.String()}, nil
+		}
+	} else {
+		res, err = d.f.box(agent).Rsh(ctx, []string{"sh", "-c", packScript, "sh", dir}, nil, pw)
+	}
 	pw.Close()
 	if uerr := <-unpacked; err == nil && uerr != nil {
 		err = fmt.Errorf("unpack the worktree: %w", uerr)
