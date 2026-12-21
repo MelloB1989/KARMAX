@@ -359,6 +359,8 @@ func TestFollowRetriesUntilDockerKnows(t *testing.T) {
 func TestTheBoardListsTheNewestJobs(t *testing.T) {
 	f, hosts, _ := jobFleet(t, nil)
 	hosts.down = true
+	defer func(n int) { jobBoardLimit = n }(jobBoardLimit)
+	jobBoardLimit = 3
 	for i := range jobBoardLimit + 2 {
 		submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0.Add(time.Duration(i)*time.Second))
 	}

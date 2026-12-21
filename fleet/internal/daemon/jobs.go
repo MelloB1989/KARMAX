@@ -465,7 +465,7 @@ func (f *Fleet) JobBoard(q fleetapi.JobQuery) (*fleetapi.JobBoard, error) {
 }
 
 // jobBoardLimit is how many jobs the board lists, the newest.
-const jobBoardLimit = 500
+var jobBoardLimit = 500
 
 func copyMap[K comparable, V any](m map[K]V) map[K]V {
 	out := make(map[K]V, len(m))
