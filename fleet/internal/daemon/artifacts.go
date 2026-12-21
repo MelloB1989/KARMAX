@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -36,10 +37,11 @@ func (f *Fleet) artifactDir(project, task string) string {
 	return filepath.Join(f.cfg.Compute.ArtifactsDir, or(project), or(task))
 }
 
-// JobLog is a job's log from byte offset after, at most 1 MiB of it, and the
-// offset to ask from next.
-func (f *Fleet) JobLog(id string, after int64) (string, int64, error) {
-	if _, err := f.db.GetJob(id); err != nil {
+// JobLog is a job's log from byte offset after, at most 1 MiB of it,
+// secrets redacted, and the offset to ask from next. viewer is the agent
+// asking, "" for the full scope and the console.
+func (f *Fleet) JobLog(id, viewer string, after int64) (string, int64, error) {
+	if err := f.MayReadJob(id, viewer); err != nil {
 		return "", after, err
 	}
 	lf, err := os.Open(f.jobLogPath(id))
@@ -60,7 +62,25 @@ func (f *Fleet) JobLog(id string, after int64) (string, int64, error) {
 	if err != nil {
 		return "", after, err
 	}
-	return string(b), after + int64(len(b)), nil
+	return f.redactSecrets(string(b)), after + int64(len(b)), nil
+}
+
+// MayReadJob says whether viewer may read a job's log: "" (the full scope
+// and the console), the job's own agent, and the lead of its project may.
+func (f *Fleet) MayReadJob(id, viewer string) error {
+	j, err := f.db.GetJob(id)
+	if err != nil {
+		return err
+	}
+	if viewer == "" || viewer == j.Agent {
+		return nil
+	}
+	if j.Project != "" {
+		if p, err := f.db.Project(j.Project); err == nil && viewer == leadOf(*p) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: job %s is %s's: an agent reads only its own jobs' logs", ErrForbidden, id, cmp.Or(j.Agent, fleetdAgent))
 }
 
 // logTail is the last n bytes of a log, "" when there is none.

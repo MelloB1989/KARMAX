@@ -3,18 +3,48 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
-// JobLogOps serves a job's log as it grows (scheduler wiring).
+// JobLogOps serves a job's log as it grows (scheduler wiring). viewer is
+// the verified agent asking, "" for the full scope and the console.
 type JobLogOps interface {
-	JobLog(id string, after int64) (text string, next int64, err error)
+	JobLog(id, viewer string, after int64) (text string, next int64, err error)
+	MayReadJob(id, viewer string) error
+}
+
+// jobViewer is who reads or acts on a job: "" for the full scope and the
+// console, else the agent the request proved it is; an agent that proves
+// nothing is refused, whatever its body says.
+func jobViewer(r *http.Request) (string, error) {
+	switch scopeOf(r) {
+	case full, console:
+		return "", nil
+	}
+	name, ok := verifiedAgent(r)
+	if !ok {
+		return "", forbidden{fmt.Errorf("an agent proves who it is with its FLEET_AGENT_KEY (%s) to use jobs", identity.Header)}
+	}
+	return name, nil
+}
+
+// noLogTail is a job without its log's tail, for an agent that may not read its log.
+func noLogTail(j *fleetapi.Job) *fleetapi.Job {
+	if i := strings.Index(j.Error, "\n--- log tail ---"); i >= 0 {
+		j.Error = j.Error[:i]
+	} else if strings.HasPrefix(j.Error, "--- log tail ---") {
+		j.Error = ""
+	}
+	return j
 }
 
 // ArtifactPutOps keeps a file an agent uploads by hand (scheduler wiring).
@@ -29,8 +59,12 @@ func jobRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any,
 		if err != nil {
 			return nil, err
 		}
+		viewer, err := jobViewer(r)
+		if err != nil {
+			return nil, err
+		}
 		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
-		text, next, err := j.JobLog(r.PathValue("id"), after)
+		text, next, err := j.JobLog(r.PathValue("id"), viewer, after)
 		if errors.Is(err, ledger.ErrNoJob) {
 			return nil, notFound{err}
 		}
