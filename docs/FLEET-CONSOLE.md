@@ -287,7 +287,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/projects/{id}` | full,console | `fleetctl project show` | one project: milestones, plan tasks, task links |
 | `POST /v1/projects/{id}/import` | full | `fleetctl project import` | read the plan file from the base branch now |
 | `POST /v1/projects/{id}/dispatch` | full | `fleetctl project dispatch` | run a ready or parked plan task now; its tries start over |
-| `GET /v1/projects/{id}/skills` | full | `fleetctl skills lib <id> ls` | the project's skills library (`[]skills.Skill`); `from=` is the caller's session: the project's lead or the operator's side, never another project's lead |
+| `GET /v1/projects/{id}/skills` | full | `fleetctl skills lib <id> ls` | the project's skills library (`[]skills.Skill`); the caller is who its key proves it is, else the operator's side: the project's lead or the operator's side may, never another project's lead |
 | `POST /v1/projects/{id}/skills` | full | `fleetctl skills lib <id> add <dir>` | body: one skill as a gzipped tar under its name; swapped in whole for one of that name; the fleet's and the image's skill names are refused |
 | `DELETE /v1/projects/{id}/skills/{name}` | full | `fleetctl skills lib <id> rm <name>` | take a skill out of the library |
 | `GET /v1/threads` | full,console | `fleetctl threads` | messages between agents with their metadata, by `project`, `task`, `agent`, `kind`, `thread`, `after` |
