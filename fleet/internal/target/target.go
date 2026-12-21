@@ -235,8 +235,8 @@ func (c Container) State(ctx context.Context) (State, error) {
 
 // missing is Docker saying the container does not exist.
 func missing(err error) bool {
-	m := err.Error()
-	return strings.Contains(m, "No such object") || strings.Contains(m, "No such container")
+	m := strings.ToLower(err.Error())
+	return strings.Contains(m, "no such object") || strings.Contains(m, "no such container")
 }
 
 // Start starts the stopped container.

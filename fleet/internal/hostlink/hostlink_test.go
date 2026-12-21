@@ -376,3 +376,17 @@ func TestFingerprint(t *testing.T) {
 		t.Errorf("Fingerprint = %s", got)
 	}
 }
+
+// A failed run always says why: stderr, else stdout, else that there was nothing.
+func TestRunWhy(t *testing.T) {
+	for _, tc := range []struct{ stderr, stdout, want string }{
+		{"fleet: mirror refused: /m\n", "x", "fleet: mirror refused: /m"},
+		{"", "half done\n", "no stderr; stdout: half done"},
+		{" \n", "", "no output from the host"},
+		{strings.Repeat("e", 400), "", strings.Repeat("e", 300)},
+	} {
+		if got := runWhy(tc.stderr, tc.stdout); got != tc.want {
+			t.Errorf("runWhy(%q, %q) = %q, want %q", tc.stderr, tc.stdout, got, tc.want)
+		}
+	}
+}
