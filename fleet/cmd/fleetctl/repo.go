@@ -5,9 +5,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 	"text/tabwriter"
+	"unicode"
 
 	"golang.org/x/term"
 
@@ -30,15 +32,22 @@ func repoCmd(args []string) error {
 		if err := need(pos, 1, "repo trust <repo>   (a repo under the code root)"); err != nil {
 			return err
 		}
-		if err := confirmTrust(pos[0], sessionName(), term.IsTerminal(int(os.Stdin.Fd())), os.Stdin, os.Stderr); err != nil {
+		if err := mayTrust(sessionName(), term.IsTerminal(int(os.Stdin.Fd()))); err != nil {
 			return err
 		}
 		c, err := newClient()
 		if err != nil {
 			return err
 		}
+		var shown fleetapi.RepoConfig
+		if err := c.do("GET", fleetapi.PathRepoConfig+"?repo="+url.QueryEscape(pos[0]), nil, &shown); err != nil {
+			return err
+		}
+		if err := confirmTrust(pos[0], shown, os.Stdin, os.Stderr); err != nil {
+			return err
+		}
 		var st fleetapi.RepoState
-		if err := c.do("POST", fleetapi.PathRepoTrust, fleetapi.RepoTrustRequest{Repo: pos[0], From: "operator"}, &st); err != nil {
+		if err := c.do("POST", fleetapi.PathRepoTrust, fleetapi.RepoTrustRequest{Repo: pos[0], From: "operator", Digest: shown.Digest}, &st); err != nil {
 			return err
 		}
 		fmt.Printf("%s: %s\n", st.Name, st.State)
@@ -78,19 +87,43 @@ func repoCmd(args []string) error {
 	return fmt.Errorf("unknown repo command %q: trust or ls", sub)
 }
 
-// confirmTrust lets only the operator, at a terminal, trust a repo: not an
-// agent or a lead (each has a session name), and only once they type its name.
-func confirmTrust(repo, session string, tty bool, in io.Reader, out io.Writer) error {
+// mayTrust lets only the operator, at a terminal, trust a repo: not an
+// agent or a lead (each has a session name).
+func mayTrust(session string, tty bool) error {
 	if session != "operator" {
 		return fmt.Errorf("repo trust is the operator's own, not %s's: run it yourself, outside any agent or Claude session", session)
 	}
 	if !tty {
 		return fmt.Errorf("repo trust asks at a terminal: run it in one")
 	}
-	fmt.Fprintf(out, "fleetd will run git in %s with its config as it is now, url rewrites and filters included.\nType the repo's name to trust it: ", repo)
+	return nil
+}
+
+// confirmTrust shows every key of the repo's config, and trusts it only once
+// the operator types its name; fleetd refuses it if it changed meanwhile.
+func confirmTrust(repo string, shown fleetapi.RepoConfig, in io.Reader, out io.Writer) error {
+	fmt.Fprintf(out, "fleetd will run git in %s with this config (url and credential values hashed):\n", repo)
+	for _, k := range shown.Keys {
+		fmt.Fprintf(out, "  %s\n", printable(k))
+	}
+	fmt.Fprintf(out, "Url rewrites and git-lfs's filter included. Type the repo's name to trust it: ")
 	line, _ := bufio.NewReader(in).ReadString('\n')
 	if strings.TrimSpace(line) != repo {
 		return fmt.Errorf("not trusted: the name typed was not %s", repo)
 	}
 	return nil
+}
+
+// printable is s with every rune a terminal would act on escaped, so that no
+// key can hide another.
+func printable(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsPrint(r) {
+			b.WriteRune(r)
+		} else {
+			fmt.Fprintf(&b, "\\x{%x}", r)
+		}
+	}
+	return b.String()
 }

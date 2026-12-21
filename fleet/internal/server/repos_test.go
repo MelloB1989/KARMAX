@@ -15,8 +15,12 @@ func (f *fake) Repos() ([]fleetapi.RepoState, error) {
 	return []fleetapi.RepoState{{Name: "app", State: "untrusted", Reason: "config sets url.<sha256:ab>.insteadof"}}, nil
 }
 
-func (f *fake) TrustRepo(name, by string, _ time.Time) (fleetapi.RepoState, error) {
-	f.calls = append(f.calls, "trust "+name+" "+by)
+func (f *fake) RepoConfig(name string) (fleetapi.RepoConfig, error) {
+	return fleetapi.RepoConfig{Name: name, Keys: []string{"config: core.bare=false"}, Digest: "d1"}, nil
+}
+
+func (f *fake) TrustRepo(name, by, digest string, _ time.Time) (fleetapi.RepoState, error) {
+	f.calls = append(f.calls, "trust "+name+" "+by+" "+digest)
 	return fleetapi.RepoState{Name: name, State: "trusted", TrustedBy: by}, nil
 }
 
@@ -28,9 +32,9 @@ func TestRepoTrustIsTheOperatorsOwn(t *testing.T) {
 	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &rs) != nil || len(rs) != 1 || rs[0].State != "untrusted" {
 		t.Fatalf("ls: %d %s", rec.Code, rec.Body)
 	}
-	op := `{"repo":"app","from":"operator"}`
+	op := `{"repo":"app","from":"operator","digest":"d1"}`
 	for _, tok := range []string{"relay", "console"} {
-		for _, c := range []struct{ method, path, body string }{{"GET", fleetapi.PathRepos, ""}, {"POST", fleetapi.PathRepoTrust, op}} {
+		for _, c := range []struct{ method, path, body string }{{"GET", fleetapi.PathRepos, ""}, {"GET", fleetapi.PathRepoConfig + "?repo=app", ""}, {"POST", fleetapi.PathRepoTrust, op}} {
 			if rec := do(t, h, c.method, c.path, tok, c.body); rec.Code != 403 {
 				t.Errorf("%s %s: %d %s", tok, c.path, rec.Code, rec.Body)
 			}
@@ -54,7 +58,7 @@ func TestRepoTrustIsTheOperatorsOwn(t *testing.T) {
 	}
 	rec = do(t, h, "POST", fleetapi.PathRepoTrust, "full", op)
 	var st fleetapi.RepoState
-	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &st) != nil || st.State != "trusted" || strings.Join(f.calls, ";") != "trust app operator" {
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &st) != nil || st.State != "trusted" || strings.Join(f.calls, ";") != "trust app operator d1" {
 		t.Fatalf("operator: %d %s %v", rec.Code, rec.Body, f.calls)
 	}
 }
