@@ -85,7 +85,9 @@ func (f *Fleet) commits(repo, branch string) ([]string, string) {
 // runGit runs git in dir and returns its stdout; stderr goes only into the error.
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	// Agents can write the shared .git dirs: none of their hooks, monitors or signature checks run in fleetd.
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+		"-c", "log.showSignature=false"}, args...)...)
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {

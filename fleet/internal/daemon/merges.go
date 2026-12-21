@@ -945,7 +945,7 @@ func (f *Fleet) combine(ctx context.Context, p *ledger.Project, m *ledger.Merge)
 		}
 	} else {
 		// A rebase would drop the branch's merge commits, and with them what they resolved.
-		if out, err := f.git(ctx, dir, "rev-list", "--merges", base+".."+m.Head); err != nil {
+		if out, err := f.git(ctx, dir, "rev-list", "--merges", "--end-of-options", base+".."+m.Head); err != nil {
 			return "", "", err
 		} else if strings.TrimSpace(out) != "" {
 			return "", "", fmt.Errorf("%w: %s", errMergeConflict, mergesInBranch(m.Branch, m.Base))
@@ -984,7 +984,7 @@ func (f *Fleet) linear(ctx context.Context, dir, remote, baseName, branch, head 
 	if err != nil {
 		return fmt.Errorf("base %s: %w", baseName, err)
 	}
-	out, err := f.git(ctx, dir, "rev-list", "--merges", base+".."+head)
+	out, err := f.git(ctx, dir, "rev-list", "--merges", "--end-of-options", base+".."+head)
 	if err != nil {
 		return err
 	}
@@ -996,7 +996,7 @@ func (f *Fleet) linear(ctx context.Context, dir, remote, baseName, branch, head 
 
 // conflicts names the files a stopped rebase or merge left in conflict, for the agent who resolves them.
 func (f *Fleet) conflicts(ctx context.Context, wt string) string {
-	out, err := f.git(ctx, wt, "-c", "core.quotepath=false", "diff", "--name-only", "-z", "--diff-filter=U")
+	out, err := f.git(ctx, wt, "-c", "core.quotepath=false", "diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--diff-filter=U")
 	if err != nil || len(nulSplit(out)) == 0 {
 		return ""
 	}
@@ -1285,7 +1285,7 @@ func (f *Fleet) riskyBetween(ctx context.Context, p *ledger.Project, dir, from, 
 		rng = from + to
 	}
 	// -z with quotepath off: every path as it is, whatever its bytes, and nothing of stderr mixed in.
-	out, err := f.git(ctx, dir, "-c", "core.quotepath=false", "diff", "--name-only", "-z", "--no-renames", rng)
+	out, err := f.git(ctx, dir, "-c", "core.quotepath=false", "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--end-of-options", rng)
 	if err != nil {
 		return nil, err
 	}
