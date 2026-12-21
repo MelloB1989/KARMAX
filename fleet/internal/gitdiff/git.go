@@ -49,11 +49,11 @@ func run(ctx context.Context, dir string, env []string, args ...string) (string,
 
 // runCapped is git's output up to max bytes; cut is set when there was more
 // (git is then stopped).
-func runCapped(ctx context.Context, dir string, max int, args ...string) (out []byte, cut bool, err error) {
+func runCapped(ctx context.Context, dir string, env []string, max int, args ...string) (out []byte, cut bool, err error) {
 	ctx, cancel := bound(ctx)
 	defer cancel()
 	var errb bytes.Buffer
-	cmd, err := gitCmd(ctx, dir, nil, args...)
+	cmd, err := gitCmd(ctx, dir, env, args...)
 	if err != nil {
 		return nil, false, err
 	}
