@@ -1,0 +1,14 @@
+# The plan as a board, one lane per state; enter opens the task.
+title: Board
+order: 1
+refresh: 10s
+source: {fleet: tasks}
+layout: board
+board:
+  by: state
+  order: [ready, working, blocked, parked, review, queued, merged]
+columns:
+  - {field: id}
+  - {field: agent}
+  - {field: milestone}
+on_enter: {open: task, field: task}
