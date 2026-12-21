@@ -343,15 +343,6 @@ func writeDashboard(d outbound.Dashboard, f *daemon.Fleet, db *ledger.DB, orch *
 	})
 }
 
-// freebind lets a socket bind an address this host does not have yet.
-func freebind(_, _ string, c syscall.RawConn) error {
-	var serr error
-	err := c.Control(func(fd uintptr) {
-		serr = syscall.SetsockoptInt(int(fd), syscall.SOL_IP, syscall.IP_FREEBIND, 1)
-	})
-	return errors.Join(err, serr)
-}
-
 // checkTokens refuses a console token whose value is the full or relay
 // token's: two scopes sharing one secret are one scope (the widest).
 func checkTokens(t server.Tokens, cfg *config.Config) error {
