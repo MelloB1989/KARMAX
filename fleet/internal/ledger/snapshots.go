@@ -80,3 +80,21 @@ func (db *DB) DropSnapshotsBefore(task string, t time.Time) ([]string, error) {
 	_, err = db.sql.Exec(`DELETE FROM snapshots WHERE task=? AND at < ?`, task, t.Unix())
 	return refs, err
 }
+
+// SnapshotTasks lists the tasks that have snapshots.
+func (db *DB) SnapshotTasks() ([]string, error) {
+	rows, err := db.sql.Query(`SELECT DISTINCT task FROM snapshots ORDER BY task`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
