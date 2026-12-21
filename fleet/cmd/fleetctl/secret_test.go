@@ -270,3 +270,23 @@ func TestSecretPutSendsTheFileAsItIsAndStdinWithoutItsLineEnd(t *testing.T) {
 		t.Fatalf("sent %v", got)
 	}
 }
+
+func TestSecretPutAllowShortIsSentAndItsWarningIsNoStdout(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		_, _ = w.Write([]byte(`{"ok":true,"warning":"secret pin is never redacted"}`))
+	}))
+	defer srv.Close()
+	t.Setenv("FLEETD_URL", srv.URL)
+	t.Setenv("FLEET_TOKEN", "full")
+	file := filepath.Join(t.TempDir(), "pin")
+	_ = os.WriteFile(file, []byte("1234"), 0o600)
+	out, err := stdout(t, func() error { return secretCmd([]string{"put", "pin", "--file", file, "--allow-short"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["allow_short"] != true || strings.TrimSpace(out) != "ok" {
+		t.Fatalf("sent %v, printed %q", got, out)
+	}
+}

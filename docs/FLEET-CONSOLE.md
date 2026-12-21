@@ -244,8 +244,9 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/karmax/call` | full, relay | `fleetctl karmax call` | call a KARMAX tool with fleetd's token: a read runs and returns its result; a write files a pending approval, tells the orchestrator, and returns it; a denied tool is a 403. Same rule for agents |
 | `GET /v1/approvals/{id}` | full, relay | `fleetctl karmax call` (its wait) | long poll (`wait`, default 5m) on the caller's own request: an approved one runs once and returns the result; denied or expired is a 403 with why |
 | `GET /v1/approvals` | full | `fleetctl approvals` | approval requests (`state`: pending by default in fleetctl, or all; `n` newest) |
-| `POST /v1/approvals/{id}/approve` | full | `fleetctl approve` | approve a pending request (409 when it is not pending; 403 on one's own) |
-| `POST /v1/approvals/{id}/deny` | full | `fleetctl deny` | deny a pending request; `reason` is required and the agent is told it |
+| `POST /v1/approvals/{id}/approve` | full | `fleetctl approve` | approve a pending request (409 when it is not pending or past its time; 403 on one's own). A project's approval (merge, plan, spec, milestone) only with the operator's token or from an admin device; a `by` in the body is ignored, the caller's verified identity is recorded |
+| `POST /v1/approvals/{id}/deny` | full | `fleetctl deny` | deny a pending request; `reason` is required and the agent is told it; same rule as approve |
+| `POST /v1/approvals/{id}/callback` | callback | KARMAX | KARMAX's answer to an approval's ask, with no fleet token: the approval's own callback token (401 with none, 403 when wrong or the approval is not there). Only on the listener `karmax.asks.callback_listen` names (default `api`), 10 a minute per address |
 | `POST /v1/secrets` | full | `fleetctl secret put` | store a secret (`name`, base64 `value`), sealed with fleetd's key; replaces one of that name |
 | `GET /v1/secrets` | full | `fleetctl secret ls` | each secret's name, grants and last read; never a value |
 | `POST /v1/secrets/{name}/grant` | full | `fleetctl secret grant` | let a `task`'s agent, an `agent`, or the agent of an open task of a `project` read it, for `ttl` if set; a task's grant ends when the task closes |
@@ -304,9 +305,12 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/jobs` | full,relay | `fleetctl job run` | a compute job on a build host |
 | `GET /v1/jobs/{id}` | full,console,relay | `fleetctl job` | one job |
 | `POST /v1/jobs/{id}/cancel` | full,relay | `fleetctl job cancel` | stop a job and clean up after it |
+| `GET /v1/jobs/{id}/log` | full,console,relay | `fleetctl job run` | a job's log from byte `after`; an agent reads only its own jobs' |
 | `GET /v1/artifacts` | full,console | `fleetctl artifacts` | artifacts by `project` and `task` |
+| `POST /v1/artifacts` | full,relay | `fleetctl artifacts add` | a file a verified agent uploads for its task (multipart `file`, `kind`) |
 | `GET /v1/merges` | full,console | `fleetctl merge ls` | the merge queue and its gates (`open=1`: open only) |
 | `POST /v1/merges` | full | `fleetctl merge` | queue a task's branch, or merge it once every gate passed |
+| `POST /v1/merges/cancel` | full | `fleetctl merge cancel` | end an open merge: its checks, its approval, its worktrees and its ref |
 | `GET /v1/views` | full | `fleetctl tui` (project view) | a project's custom views |
 | `GET /v1/views/{project}/{name}/data` | full | `fleetctl tui` (project view) | a view's sources as fleetd last ran or read them; commands run on fleetd's machine |
 | `GET /v1/views/file` | full,console,guest | `fleetctl tui` (project view) | a view's `file:` source (`project=`, `path=`), read from the project's repo or, with an `@artifacts/` prefix, its artifacts dir; no `..`, no symlinks out, regular files only, 1 MiB at most. A guest only for a project its lent agents work on |

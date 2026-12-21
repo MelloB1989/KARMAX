@@ -31,8 +31,8 @@ func TestAskIsTheAgentsAloneAndWaitsForNothingElse(t *testing.T) {
 
 func TestTellTakesAKindAndRefusesAnyOtherAnswerKind(t *testing.T) {
 	f, h := setup(t)
-	if rec := do(t, h, "POST", "/v1/tell", "relay", `{"from":"agent-03","to":"operator","text":"half way","kind":"progress"}`); rec.Code != 200 {
-		t.Fatalf("progress: %d %s", rec.Code, rec.Body)
+	if resp := ado(t, h, "POST", "/v1/tell", "agent-03", `{"from":"agent-03","to":"operator","text":"half way","kind":"progress"}`); resp.StatusCode != 200 {
+		t.Fatalf("progress: %d", resp.StatusCode)
 	}
 	for _, kind := range []string{"answer", "gossip"} {
 		if rec := do(t, h, "POST", "/v1/tell", "relay", `{"from":"agent-03","to":"operator","text":"x","kind":"`+kind+`"}`); rec.Code != 400 {

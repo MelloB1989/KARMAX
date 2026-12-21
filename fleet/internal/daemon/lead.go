@@ -2,9 +2,15 @@ package daemon
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -44,8 +50,16 @@ func (f *Fleet) startLead(ctx context.Context, p ledger.Project) (string, error)
 	if m := f.cfg.Projects.LeadModel; m != "" {
 		cmd += " --model " + m
 	}
+	file, err := f.leadToken(p.ID)
+	if err != nil {
+		return "", fmt.Errorf("the lead's token: %w", err)
+	}
+	// The lead's fleetctl reads its token from the file: its value is on no command line. FLEET_TOKEN and
+	// FLEET_OPERATOR_TOKEN set empty are no fallback: never a token the desk's or a profile's environment holds,
+	// nor the operator's token file.
+	env := []string{"FLEET_TOKEN=", "FLEET_OPERATOR_TOKEN=", "FLEET_TOKEN_FILE=" + file, "FLEETD_URL=http://" + f.cfg.Listen}
 	s, err := d.Create(ctx, fleetapi.DeskCreate{Name: leadName(p.ID), Dir: filepath.Join(f.cfg.Code, p.Repo), Command: cmd,
-		Label: "lead " + p.ID})
+		Label: "lead " + p.ID, Env: env})
 	if err != nil {
 		return "", fmt.Errorf("starting the lead: %w", err)
 	}
@@ -92,4 +106,99 @@ func (f *Fleet) tellLead(ctx context.Context, p ledger.Project, text string, now
 			f.Log("notify: %v", err)
 		}
 	}
+}
+
+func (f *Fleet) leadsDir() string { return filepath.Join(f.cfg.StateDir, "leads") }
+
+// leadToken is the file with a project lead's token, made once: scope lead, which may queue merges, run tasks and
+// read, and never decides an approval.
+func (f *Fleet) leadToken(project string) (string, error) {
+	if project == "" || project != filepath.Base(project) || strings.HasPrefix(project, ".") {
+		return "", fmt.Errorf("project %q is no file name", project)
+	}
+	file := filepath.Join(f.leadsDir(), project+".token")
+	if b, err := os.ReadFile(file); err == nil && len(strings.TrimSpace(string(b))) >= 32 {
+		return file, nil
+	}
+	if err := os.MkdirAll(f.leadsDir(), 0o700); err != nil {
+		return "", err
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	tmp := file + ".new"
+	if err := os.WriteFile(tmp, []byte(hex.EncodeToString(raw)+"\n"), 0o600); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, file); err != nil {
+		return "", err
+	}
+	f.proj.mu.Lock()
+	f.proj.leads = nil // read again
+	f.proj.mu.Unlock()
+	return file, nil
+}
+
+// LeadProject is the project whose lead holds token, from the leads' token files; ok is false for any other token.
+func (f *Fleet) LeadProject(token string) (string, bool) {
+	if token == "" {
+		return "", false
+	}
+	f.proj.mu.Lock()
+	defer f.proj.mu.Unlock()
+	if f.proj.leads == nil {
+		f.proj.leads = map[string]string{}
+		fs, _ := filepath.Glob(filepath.Join(f.leadsDir(), "*.token"))
+		for _, file := range fs {
+			if b, err := os.ReadFile(file); err == nil && len(strings.TrimSpace(string(b))) >= 32 {
+				sum := sha256.Sum256([]byte(strings.TrimSpace(string(b))))
+				f.proj.leads[hex.EncodeToString(sum[:])] = strings.TrimSuffix(filepath.Base(file), ".token")
+			}
+		}
+	}
+	sum := sha256.Sum256([]byte(token))
+	got := hex.EncodeToString(sum[:])
+	for h, p := range f.proj.leads {
+		if subtle.ConstantTimeCompare([]byte(h), []byte(got)) == 1 {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// TaskProject is the project a task is filed under (tasks.project), if any.
+func (f *Fleet) TaskProject(task string) (string, bool) { return f.db.TaskProject(task) }
+
+// leadProject is the project whose lead from is, "" for anyone else. A
+// lead-<name> of no project known is a lead still: it never passes as the operator.
+func (f *Fleet) leadProject(from string) (string, error) {
+	if from == "" || strings.Contains(from, "@") {
+		return "", nil
+	}
+	all, err := f.db.Projects(true)
+	if err != nil {
+		return "", err
+	}
+	for _, q := range all {
+		if leadOf(q) == from {
+			return q.ID, nil
+		}
+	}
+	if p, ok := strings.CutPrefix(from, "lead-"); ok && p != "" {
+		return p, nil
+	}
+	return "", nil
+}
+
+// leadWork is the project of a task its project's lead gave, "" for any other task.
+func (f *Fleet) leadWork(t *ledger.Task) string {
+	p, err := f.leadProject(t.Assigner)
+	if err != nil || p == "" {
+		return ""
+	}
+	if in, ok := f.db.TaskProject(t.ID); ok && in != p {
+		return ""
+	}
+	return p
 }

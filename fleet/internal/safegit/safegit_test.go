@@ -276,3 +276,20 @@ func TestChildEnvCarriesTheOverrides(t *testing.T) {
 		t.Fatal("fsmonitor ran under ChildEnv")
 	}
 }
+
+func TestURLProtocol(t *testing.T) {
+	for url, want := range map[string]string{
+		"/srv/git/shop.git":                   "file",
+		"../shop.git":                         "file",
+		"file:///srv/git/shop.git":            "file",
+		"git@github.com:example/shop.git":     "ssh",
+		"ssh://git@build-1/srv/shop.git":      "ssh",
+		"https://github.com/example/shop.git": "https",
+		"HTTPS://github.com/example/shop.git": "https",
+		"./a:b/shop.git":                      "file",
+	} {
+		if got := URLProtocol(url); got != want {
+			t.Errorf("%s: %s, want %s", url, got, want)
+		}
+	}
+}

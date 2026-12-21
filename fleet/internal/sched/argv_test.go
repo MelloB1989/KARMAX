@@ -170,11 +170,11 @@ func exitCode(err error) int {
 func TestRsync(t *testing.T) {
 	h := host("build-1", 8, 8000, 1000)
 	h.Exec = []string{"docker", "--context", "build 1"}
-	to, err := cfg.RsyncTo(h, "j1", "/work/wt/repo/")
+	to, err := cfg.RsyncTo(h, "j1", "/work/wt/repo/", "/var/lib/fleetd/jobs/j1.filter")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "rsync -rlpt --compress --delete --mkpath --exclude=.git --exclude=node_modules/ --exclude=.venv/ --filter=:- .gitignore" +
+	want := "rsync -rlpt --compress --delete --mkpath --exclude=.git --exclude=node_modules/ --exclude=.venv/ --filter=merge /var/lib/fleetd/jobs/j1.filter" +
 		" --rsh=docker --context 'build 1' run --rm -i --network none --user 1000:1000 --mount type=bind,src=/var/lib/fleet/jobs,dst=/var/lib/fleet/jobs --entrypoint= fleet-agent:1" +
 		" /work/wt/repo/ env:/var/lib/fleet/jobs/j1/src/"
 	if s := strings.Join(to, " "); s != want {
@@ -191,13 +191,16 @@ func TestRsync(t *testing.T) {
 		!slices.Contains(from, "--safe-links") {
 		t.Errorf("from %s", s)
 	}
-	if _, err := cfg.RsyncTo(h, "j1", ""); err == nil {
+	if slices.ContainsFunc(to, func(a string) bool { return strings.Contains(a, ".gitignore") }) {
+		t.Error("rsync reads a rule from the tree")
+	}
+	if _, err := cfg.RsyncTo(h, "j1", "", ""); err == nil {
 		t.Error("no worktree accepted")
 	}
 	if _, err := cfg.RsyncFrom(h, "j1", ""); err == nil {
 		t.Error("no dest accepted")
 	}
-	if _, err := (Config{}).RsyncTo(h, "j1", "/w"); err == nil {
+	if _, err := (Config{}).RsyncTo(h, "j1", "/w", ""); err == nil {
 		t.Error("no helper image accepted")
 	}
 	if _, err := cfg.RsyncFrom(h, "", "/w"); err == nil {
@@ -206,7 +209,7 @@ func TestRsync(t *testing.T) {
 }
 
 // TestRsyncFilters runs RsyncTo's filters, and RsyncFrom's missing-source
-// handling, with a local rsync.
+// handling, with a local rsync: the rules are the filter file's, never the tree's.
 func TestRsyncFilters(t *testing.T) {
 	rsync, err := exec.LookPath("rsync")
 	if err != nil {
@@ -234,7 +237,13 @@ func TestRsyncFilters(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	argv, err := cfg.RsyncTo(host("build-1", 1, 1, 1), "j1", src)
+	outside := filepath.Join(t.TempDir(), "rules")
+	os.WriteFile(outside, []byte("*.go\n"), 0o644)
+	os.Symlink(outside, filepath.Join(src, "sub", ".gitignore"))
+	filter := filepath.Join(t.TempDir(), "j1.filter")
+	os.WriteFile(filter, []byte("- .git\n- .env*\n"), 0o600)
+	os.WriteFile(filepath.Join(src, "sub", ".env.local"), []byte("x"), 0o644)
+	argv, err := cfg.RsyncTo(host("build-1", 1, 1, 1), "j1", src, filter)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,8 +265,8 @@ func TestRsyncFilters(t *testing.T) {
 		return nil
 	})
 	slices.Sort(got)
-	// keep.log is not shipped: rsync does not honour .gitignore negations.
-	if s := strings.Join(got, " "); s != ".gitignore main.go sub/lib/x.go" {
+	// The pack already left out what git ignores; rsync reads no .gitignore, linked or not.
+	if s := strings.Join(got, " "); s != ".gitignore a.log build/out keep.log main.go sub/.gitignore sub/lib/x.go" {
 		t.Errorf("shipped %s", s)
 	}
 
@@ -366,5 +375,81 @@ func TestContainerAlive(t *testing.T) {
 		if got := (Container{State: state}).Alive(); got != want {
 			t.Errorf("%s: alive %v", state, got)
 		}
+	}
+}
+
+// script is the shell part of a helper argv ("sh", "-c", script, "sh", args...), run here.
+func script(t *testing.T, argv []string) *exec.Cmd {
+	t.Helper()
+	i := slices.Index(argv, "-c")
+	if i < 1 || argv[i-1] != "sh" {
+		t.Fatalf("no sh -c in %q", argv)
+	}
+	return exec.Command("sh", argv[i:]...)
+}
+
+func TestHostFileHelpers(t *testing.T) {
+	h := host("build-1", 8, 8000, 1000)
+	root := t.TempDir()
+	c := Config{Image: "fleet-agent:1", JobRoot: filepath.Join(root, "jobs"), SecretDir: filepath.Join(root, "shm", "fleet")}
+	if err := os.MkdirAll(filepath.Join(root, "shm"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(c.JobRoot, "j1", "artifacts", "out"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Cleanup mounts the secret dir's parent, so it works before the dir exists.
+	cl, err := c.CleanupArgs(h, "j1")
+	if err != nil || !strings.Contains(strings.Join(cl[1], " "), "dst="+filepath.Join(root, "shm")+" ") {
+		t.Fatalf("cleanup %q %v", cl, err)
+	}
+
+	sd, err := c.SecretDirArgs(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := script(t, sd).CombinedOutput(); err != nil {
+		t.Fatalf("secret dir: %v %s", err, out)
+	}
+	if fi, err := os.Stat(c.SecretDir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("secret dir: %v %v", fi, err)
+	}
+	if err := os.WriteFile(filepath.Join(c.SecretDir, "j2.env"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ls, err := c.JobFilesArgs(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := script(t, ls).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := ParseJobFiles(string(out) + "dir ../x\n"); !slices.Equal(ids, []string{"j1", "j2"}) {
+		t.Errorf("job files %q from %q", ids, out)
+	}
+
+	fa, err := c.FetchArgs(h, "j1")
+	if err != nil || !strings.Contains(strings.Join(fa, " "), "readonly") {
+		t.Fatalf("fetch %q %v", fa, err)
+	}
+	if out, err := script(t, fa).Output(); err != nil || len(out) == 0 {
+		t.Errorf("fetch tar: %d bytes, %v", len(out), err)
+	}
+	none, _ := c.FetchArgs(h, "j9")
+	if out, err := script(t, none).Output(); err != nil || len(out) == 0 {
+		t.Errorf("fetch of a job with no artifacts: %d bytes, %v", len(out), err)
+	}
+
+	if s := strings.Join(InspectArgs(h, "j1"), " "); !strings.HasSuffix(s, "inspect --type container -f {{.State.Status}} {{.State.ExitCode}} fleet-job-j1") {
+		t.Errorf("inspect %s", s)
+	}
+	if st, code, err := ParseInspect("exited 3\n"); st != "exited" || code != 3 || err != nil {
+		t.Errorf("parse inspect: %s %d %v", st, code, err)
+	}
+	if _, _, err := ParseInspect("garbage"); err == nil {
+		t.Error("bad inspect output taken")
 	}
 }

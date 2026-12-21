@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -32,7 +33,8 @@ func (f *fake) AwaitApproval(context.Context, daemon.Requester, int64) (daemon.C
 	return daemon.CallReply{}, nil
 }
 func (f *fake) Approvals(string, int) ([]ledger.Approval, error) { return []ledger.Approval{}, nil }
-func (f *fake) Decide(id int64, by string, approve bool, reason string, _ time.Time) (ledger.Approval, error) {
+func (f *fake) Decide(id int64, by string, operator, approve bool, reason string, _ time.Time) (ledger.Approval, error) {
+	f.calls = append(f.calls, fmt.Sprintf("decide %d by=%q operator=%v", id, by, operator))
 	return ledger.Approval{ID: id, DecidedBy: by}, nil
 }
 
@@ -400,7 +402,7 @@ func TestAnAgentCannotApprove(t *testing.T) {
 		t.Errorf("approving one's own request: %d %s", rec.Code, rec.Body)
 	}
 	// Another agent cannot collect agent-03's request either.
-	if _, err := g.fleet.Decide(a.ID, "karmax", true, "", time.Now()); err != nil {
+	if _, err := g.fleet.Decide(a.ID, "karmax", false, true, "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if rec := agentDo(t, g.h, "GET", "/v1/approvals/"+itoa(a.ID)+"?wait=1s", "agent-07", ""); rec.Code != 403 {

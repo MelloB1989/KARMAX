@@ -66,6 +66,9 @@ func (r *fakeRepo) git(_ context.Context, dir string, args ...string) (string, e
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, strings.Join(args, " "))
 	last := args[len(args)-1]
+	for len(args) > 1 && args[0] == "-c" {
+		args = args[2:]
+	}
 	switch args[0] {
 	case "check-ref-format":
 		if strings.ContainsAny(last, " ~^:?*[\\") || strings.Contains(last, "..") {
@@ -74,6 +77,13 @@ func (r *fakeRepo) git(_ context.Context, dir string, args ...string) (string, e
 		return "", nil
 	case "rev-parse":
 		return r.commit + "\n", nil
+	case "init", "fetch":
+		return "", nil
+	case "config":
+		if args[1] == "--get" {
+			return "", errors.New("exit status 1") // no push remote
+		}
+		return "", nil
 	case "show":
 		_, path, _ := strings.Cut(last, ":")
 		if body, ok := r.files[path]; ok {

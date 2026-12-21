@@ -256,7 +256,9 @@ func TestAJobsEnvFileCarriesAValueExactlyOrRefusesIt(t *testing.T) {
 	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			secret := "s" + string(rune('a'+i))
-			putSecret(t, f, secret, c.value)
+			if _, err := f.SecretPut(secret, []byte(c.value), true, t0); err != nil { // a few are short: this is about the env file
+				t.Fatal(err)
+			}
 			_ = f.SecretGrant(secret, "T1", "", "operator", 0, t0)
 			env, err := f.JobSecretEnv(context.Background(), JobRef{Task: "T1", Agent: "agent-03", Job: "job-1"}, []string{"V=" + secret})
 			if !c.ok {

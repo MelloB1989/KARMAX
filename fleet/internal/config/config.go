@@ -56,6 +56,9 @@ type Config struct {
 	// RelayTokenEnv the one agents get, good for tell and status only.
 	TokenEnv      string `yaml:"token_env"`
 	RelayTokenEnv string `yaml:"relay_token_env"`
+	// OperatorTokenEnv names the operator's own token: the full scope, and
+	// the only token that decides a project's approvals.
+	OperatorTokenEnv string `yaml:"operator_token_env"`
 	// SockDir is where Claude Code puts its messaging sockets inside the
 	// containers (XDG_RUNTIME_DIR); one volume shares it per host. Spike S1
 	// confirms the path.
@@ -458,6 +461,21 @@ type Karmax struct {
 	// fleetctl, which ships everywhere. Default <state_dir>/karmax-skill.md;
 	// a missing file is no notes.
 	SkillNotes string `yaml:"skill_notes"`
+	// Asks, when set, carries project approvals (merge, plan, spec) to the operator's chats as KARMAX asks.
+	Asks *KarmaxAsks `yaml:"asks"`
+}
+
+// KarmaxAsks is KARMAX's asks API as fleetd uses it: the first answer, in a chat or in fleetd, wins.
+type KarmaxAsks struct {
+	// URL is KARMAX's API; default api_url.
+	URL string `yaml:"url"`
+	// TokenEnv names the env var with KARMAX's full token; default KARMAX_API_TOKEN.
+	TokenEnv string `yaml:"token_env"`
+	// CallbackURL is fleetd's API as KARMAX reaches it; the decision comes back to <callback_url>/v1/approvals/{id}/callback.
+	CallbackURL string `yaml:"callback_url"`
+	// CallbackListen is the listener that takes the callback, the one KARMAX reaches: api (listen, the default), relay
+	// or tailnet; every other refuses it.
+	CallbackListen string `yaml:"callback_listen"`
 }
 
 // Thresholds is everything the reconciler decides on.
@@ -596,6 +614,9 @@ func (c *Config) defaults() {
 	if c.RelayTokenEnv == "" {
 		c.RelayTokenEnv = "FLEET_RELAY_TOKEN"
 	}
+	if c.OperatorTokenEnv == "" {
+		c.OperatorTokenEnv = "FLEET_OPERATOR_TOKEN"
+	}
 	if c.SockDir == "" {
 		c.SockDir = "/run/fleet"
 	}
@@ -604,6 +625,11 @@ func (c *Config) defaults() {
 	}
 	if c.Karmax.APIURL == "" {
 		c.Karmax.APIURL = "http://127.0.0.1:9091"
+	}
+	if a := c.Karmax.Asks; a != nil {
+		or(&a.URL, c.Karmax.APIURL)
+		or(&a.TokenEnv, "KARMAX_API_TOKEN")
+		or(&a.CallbackListen, "api")
 	}
 	if c.Orchestrator.Name == "" {
 		c.Orchestrator.Name = "karmax"
@@ -688,6 +714,9 @@ func (c *Config) defaults() {
 }
 
 func (c *Config) validate() error {
+	if a := c.Karmax.Asks; a != nil && a.CallbackListen != "api" && a.CallbackListen != "relay" && a.CallbackListen != "tailnet" {
+		return fmt.Errorf("karmax: asks: callback_listen %q: want api, relay or tailnet", a.CallbackListen)
+	}
 	if p := c.Git.AllowProtocols; p != "" && !gitProtocols.MatchString(p) {
 		return fmt.Errorf("git.allow_protocols %q: want protocol names joined by colons, e.g. ssh:https", p)
 	}

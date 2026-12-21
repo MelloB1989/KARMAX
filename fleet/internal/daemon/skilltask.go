@@ -84,14 +84,13 @@ func (f *Fleet) mayUseLibrary(project, from string) error {
 	if !f.OperatorAssigner(from) {
 		return fmt.Errorf("%w: project %s's skills library is its lead's and the operator's", ErrForbidden, project)
 	}
-	all, err := f.db.Projects(true)
+	// Another project's lead, or a lead-<name> of no project: not this library's.
+	lp, err := f.leadProject(from)
 	if err != nil {
 		return err
 	}
-	for _, q := range all {
-		if leadOf(q) == from {
-			return fmt.Errorf("%w: %s leads project %s; project %s's skills library is not its to use", ErrForbidden, from, q.ID, project)
-		}
+	if lp != "" {
+		return fmt.Errorf("%w: %s leads project %s; project %s's skills library is not its to use", ErrForbidden, from, lp, project)
 	}
 	return nil
 }

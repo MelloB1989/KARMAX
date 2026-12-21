@@ -729,3 +729,32 @@ func TestAnInterruptedRestoreIsFinishedLater(t *testing.T) {
 		t.Fatalf("after the next start: %+v", ss)
 	}
 }
+
+// A session's own environment reaches what runs in it, and is kept for a restart.
+func TestCreateGivesASessionItsOwnEnvironment(t *testing.T) {
+	d := newTestDesk(t)
+	s := d.create(fleetapi.DeskCreate{Name: "lead-shop", Dir: "~", Command: `echo "file=$FLEET_TOKEN_FILE"`,
+		Env: []string{"FLEET_TOKEN_FILE=/var/lib/fleet/leads/shop.token"}})
+	eventually(t, "its screen", func() bool {
+		return strings.Contains(d.list(10)[0].Text, "file=/var/lib/fleet/leads/shop.token")
+	})
+	if st := d.saved(); len(st.Sessions) != 1 || !slices.Equal(st.Sessions[0].Env, []string{"FLEET_TOKEN_FILE=/var/lib/fleet/leads/shop.token"}) {
+		t.Fatalf("saved %+v for %s", st, s.Name)
+	}
+}
+
+// A login profile that exports the operator's token does not reach a session that sets its own: the lead's
+// fleetctl sees FLEET_TOKEN empty, its token file, and no operator token.
+func TestASessionsOwnEnvironmentWinsOverTheLoginProfile(t *testing.T) {
+	d := newTestDesk(t)
+	profile := "export FLEET_TOKEN=the-full-token FLEET_TOKEN_FILE=/elsewhere FLEET_OPERATOR_TOKEN=the-op-token\n"
+	if err := os.WriteFile(filepath.Join(d.home, ".profile"), []byte(profile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.create(fleetapi.DeskCreate{Name: "lead-shop", Dir: "~",
+		Command: `echo "tok=[$FLEET_TOKEN] file=[$FLEET_TOKEN_FILE] op=[$FLEET_OPERATOR_TOKEN]"`,
+		Env:     []string{"FLEET_TOKEN=", "FLEET_OPERATOR_TOKEN=", "FLEET_TOKEN_FILE=/var/lib/fleet/leads/it's.token"}})
+	eventually(t, "its screen", func() bool {
+		return strings.Contains(d.list(10)[0].Text, "tok=[] file=[/var/lib/fleet/leads/it's.token] op=[]")
+	})
+}

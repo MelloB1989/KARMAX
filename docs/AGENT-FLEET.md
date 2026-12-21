@@ -717,6 +717,127 @@ the tools for them, under the operator's rules:
         github.*: write
         x.post: deny
 
+## Project approvals — the operator's alone
+
+A project's gates (a merge that touches risky paths, a change to the plan or
+the specs, a milestone's sign-off) are decided by the operator only:
+
+- by KARMAX's callback, when the operator answers the ask in a chat. It is
+  taken only on the listener `karmax.asks.callback_listen` names (`api`, the
+  loopback `listen`, by default; or `relay`, or `tailnet`), with the
+  approval's own one-time token, at most 10 a minute per address;
+- by `fleetctl approve` / `deny` or the TUI, from a caller verified as the
+  operator: an admin device on the tailnet, or the operator's own token.
+  fleetd keeps only that token's hex sha256, never the token: put it in the
+  env file as `<operator_token_env>_SHA256` (default
+  `FLEET_OPERATOR_TOKEN_SHA256`), made with
+  `printf %s "$token" | sha256sum | cut -d' ' -f1`, and keep the token itself
+  where only your fleetctl reads it (`FLEET_OPERATOR_TOKEN`, or
+  `~/.karmax/fleet/operator.token`, 0600). fleetd compares the hash in
+  constant time, and refuses one that is another fleet token's. A plain
+  `FLEET_OPERATOR_TOKEN` left in fleetd's env file is no longer read (fleetd
+  warns at start): replace it with its hash.
+
+The full token (the orchestrator's) decides KARMAX writes agents ask for, and
+never a project gate nor a request filed with the full token itself. Who
+decides is who the request proved to be, never a `by` in the body (`--by` is
+ignored): an admin device's tailnet login, else `operator` for the operator's
+token and the full token alike. Only the operator's token and an admin device
+count as the verified operator a project gate (merge, plan, spec, milestone,
+view) needs. A lead's token, an agent, the console and a guest device decide
+nothing. A decision lands only while the approval has not expired.
+
+Each project's lead runs on the desk with a token of its own, scope `lead`,
+made by fleetd per project (`<state_dir>/leads/<project>.token`, 0600). The
+lead's session gets `FLEET_TOKEN_FILE` with its path, never the value on a
+command line, and `FLEETD_URL`. A lead token reads, runs and steers tasks,
+imports and dispatches its plan, posts to threads, runs jobs and queues
+merges, always as `lead-<project>`; it never decides an approval, nor reaches
+secrets, the gateway, the operator's karmax notes, repo trust, model
+overrides, access, view runs, the skills library routes, the desk, host
+files, rotate, restore or cleanup. It names no project but its own: a run's
+`--project` (and so its library's skills; never the operator's published
+ones), a plan's import or dispatch, a merge, a view's file. It reaches only tasks it
+gave (assigned by `lead-<project>`, and filed under no other project): never
+the operator's, another project's, or fleetd's own merge reviews; its task
+list, inbox and threads are its own project's. A lead's runs, and its plan's
+tasks, are never admin work: their agents get no memory and no gateway, and
+of secrets only what is granted to the project or the task
+(`fleetctl secret grant --project`), never a grant to the agent. The lead's
+session gets `FLEET_TOKEN=` and `FLEET_OPERATOR_TOKEN=` set empty, exported
+again after the login shell's profile so a profile's tokens never reach it,
+and fleetctl never swaps a token set in its environment (`FLEET_TOKEN`, even
+empty, or `FLEET_TOKEN_FILE`) for the env file's, nor reads the operator's
+token file while `FLEET_OPERATOR_TOKEN` is set, even empty.
+
+**Residual risk.** A lead runs as the same OS user as fleetd, so a determined
+lead can read fleetd's env file (and with it the full token, and the
+operator's token's hash) or the ledger. The lead token stops a lead that follows the rules from
+approving its own work; it does not contain one that sets out to break them.
+Full isolation (future work) runs each lead as a separate OS user:
+
+1. `sudo useradd --system --create-home --shell /bin/bash fleet-lead` and
+   `sudo groupadd fleet-code; sudo usermod -aG fleet-code fleet-lead`, adding
+   fleetd's user to `fleet-code` as well.
+2. Keep the env file and the state dir fleetd's alone:
+   `chown <fleetd-user>: <env_file> && chmod 0600 <env_file>`;
+   `chmod 0700 <state_dir>`, and the same for the ledger file.
+3. Hand each lead its token file:
+   `install -d -o <fleetd-user> -g fleet-lead -m 0750 <state_dir>/leads` (with the state dir
+   `0711` so the lead can reach it), then `chown fleet-lead: <state_dir>/leads/<project>.token`
+   with `0600`, so only that lead reads it.
+4. Leave fleetd's repository fleetd's: no group write on `<code>/<repo>`
+   (a lead that can write it can plant hooks or `.git/config` that fleetd's
+   merge pipeline runs). Give the group read only,
+   `chgrp -R fleet-code <code>/<repo> && chmod -R g+rX,g-w,o-rwx <code>/<repo>`,
+   and give the lead a clone of its own to work in
+   (`sudo -u fleet-lead git clone <code>/<repo> ~fleet-lead/code/<repo>`),
+   started there by the desk. The lead pushes its branches to the shared
+   remote, and fleetd fetches them like any agent's.
+5. Let fleetd start a lead as that user and nothing else, in
+   `/etc/sudoers.d/fleet-lead` (with `visudo -f`):
+   `<fleetd-user> ALL=(fleet-lead) NOPASSWD: /usr/bin/tmux -L <desk-socket> *`.
+6. Have the desk start a lead's session through `sudo -u fleet-lead`, with
+   its environment (`FLEET_TOKEN` empty, `FLEET_TOKEN_FILE`, `FLEETD_URL`) passed with
+   `--preserve-env=FLEET_TOKEN,FLEET_TOKEN_FILE,FLEETD_URL`, and its Claude login under
+   `~fleet-lead`.
+
+## Merges — fleetd's own clone
+
+Agents can write the shared code's `.git` (its refs, its config, its hooks), so
+the merge pipeline never trusts it. Every merge-pipeline git runs in fleetd's
+own bare clone, `<state_dir>/merges/<repo>.git`, whose config fleetd writes:
+
+- The base is fetched from the push remote into the clone; the task's branch
+  is fetched from `<code>/<repo>` as data only (no hooks, monitors or
+  submodules, every object checked, `--upload-pack=git-upload-pack`). A fetch
+  that fails fails the step: nothing stale is used.
+- The diff, the risky paths, the rebase, the checks' worktrees and the plan
+  import (`plan.yaml` at the fetched base) all read the clone.
+- The push is `--force-with-lease` on the base commit fleetd checked: a base
+  that moved meanwhile refuses it, and the merge goes back to ready.
+- The canonical repo then gets the result by a hardened fetch from the clone:
+  its `refs/remotes/<remote>/<base>` always, its local base only forward and
+  only where no worktree has it checked out. fleetd never checks out there.
+- The push remote's URL is read from `<code>/<repo>` once, when the clone is
+  made, and kept in the clone's config: change it there
+  (`git -C <state_dir>/merges/<repo>.git config remote.push.url <url>`).
+- The reviewer's brief names fleetd's base and head commits (the change is
+  `git diff <base>..<head>`); fleetd assigns the review, not the lead, and no
+  agent that wrote a commit of the branch (any slot) reviews it.
+
+**Risky paths.** A merge that touches one waits for the operator. Built in
+(`config.RiskyDefault`): views and `.fleet/`, plans and specs, Makefiles and
+justfiles, Dockerfiles and compose files, CI configs (`.github/**` and the
+like), package manifests and lock files, `.gitattributes`, `.gitmodules`.
+`merge.risky` in fleet.yaml adds to them; `merge.risky_defaults: false` says
+the list replaces them. A plan's `risky:` adds per project.
+
+**Protect the base branch on the remote.** fleetd is the only writer the
+pipeline expects: on GitHub, a branch protection rule (or ruleset) on the base
+that blocks force pushes and deletion, and lets only the fleet's account push,
+keeps an agent with the remote's credentials from moving it under a merge.
+
 ## Files to and from an agent
 
 An agent's `/work` is a private volume, and fleetctl users on other machines have no Docker access, so

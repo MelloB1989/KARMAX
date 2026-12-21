@@ -359,7 +359,7 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 	// Checked before anything is placed; again once the agent is known, as
 	// the operator's published skills never go to a sandbox.
 	admin := in.AdminWork && f.OperatorAssigner(in.From)
-	want, err := f.taskSkills(in.Project, in.From, in.Skills, admin, admin && (in.Agent == "" || !f.Sandbox(in.Agent)))
+	want, err := f.taskSkills(in.Project, in.From, in.Skills, f.givesSkills(in, admin), admin && (in.Agent == "" || !f.Sandbox(in.Agent)))
 	if err != nil {
 		return RunReply{}, err
 	}
@@ -388,6 +388,16 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 	}
 }
 
+// givesSkills says a run may give skills: the operator's side's, or a project
+// lead's, from its own project's library only (mayUseLibrary).
+func (f *Fleet) givesSkills(in RunRequest, admin bool) bool {
+	if admin {
+		return true
+	}
+	p, err := f.leadProject(in.From)
+	return err == nil && p != ""
+}
+
 // starting is the tasks a Run of this fleetd is giving their skills and
 // brief, from place on: a retry of one meanwhile is not sent it twice.
 var (
@@ -399,7 +409,7 @@ var (
 // first). A task its skills cannot be given is closed undelivered.
 func (f *Fleet) start(ctx context.Context, in RunRequest, rep RunReply, admin bool, now time.Time) (RunReply, error) {
 	defer starting.CompareAndDelete(skillKey{f, rep.Task}, rep.token)
-	want, err := f.taskSkills(in.Project, in.From, in.Skills, admin, admin && !f.Sandbox(rep.Agent))
+	want, err := f.taskSkills(in.Project, in.From, in.Skills, f.givesSkills(in, admin), admin && !f.Sandbox(rep.Agent))
 	if err == nil {
 		err = f.giveSkills(ctx, rep.Agent, rep.Task, want)
 	}
