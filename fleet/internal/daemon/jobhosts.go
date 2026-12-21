@@ -244,9 +244,9 @@ type untarred struct {
 	Skipped []string
 }
 
-// jobDenied reports whether a clean relative path has a .git or a denied name
+// shipDenied reports whether a clean relative path has a .git or a denied name
 // in it, ignoring case; a pattern's trailing / is dropped.
-func jobDenied(name string, pats []string) (git, deny bool) {
+func shipDenied(name string, pats []string) (git, deny bool) {
 	for _, e := range strings.Split(name, "/") {
 		if e == ".git" {
 			return true, false
@@ -301,7 +301,7 @@ func untar(r io.Reader, dir string, lim untarLimits) (untarred, error) {
 		if name == "." {
 			continue
 		}
-		if git, deny := jobDenied(name, lim.Deny); git || deny {
+		if git, deny := shipDenied(name, lim.Deny); git || deny {
 			if deny && hdr.Typeflag != tar.TypeDir {
 				u.Skipped = append(u.Skipped, name)
 			}
@@ -341,7 +341,7 @@ func untar(r io.Reader, dir string, lim untarLimits) (untarred, error) {
 		case tar.TypeLink:
 			var t string
 			if t, err = tarName(hdr.Linkname); err == nil {
-				if git, deny := jobDenied(t, lim.Deny); git || deny { // a denied file's content under another name
+				if git, deny := shipDenied(t, lim.Deny); git || deny { // a denied file's content under another name
 					if deny {
 						u.Skipped = append(u.Skipped, name)
 					}
