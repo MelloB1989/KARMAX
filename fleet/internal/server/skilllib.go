@@ -1,7 +1,6 @@
 package server
 
 import (
-	"cmp"
 	"io"
 	"net/http"
 
@@ -11,7 +10,8 @@ import (
 )
 
 // SkillLibOps is a project's skills library on fleetd's machine. from is the
-// caller's session: the project's lead, or the operator's side.
+// caller as it proved itself (its key), else the operator: never a name it
+// only says.
 type SkillLibOps interface {
 	LibSkills(project, from string) ([]skills.Skill, error)
 	AddLibSkill(project, from string, tgz io.Reader) (skills.Skill, error)
@@ -22,7 +22,12 @@ type SkillLibOps interface {
 // skill as a gzipped tar (skills.Registry.Pack's), DELETE drops one. The full
 // scope only; fleetd checks that the caller may use that project's.
 func skillLibRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any, error), ...scope), ops Ops) {
-	from := func(r *http.Request) string { return cmp.Or(r.URL.Query().Get("from"), ledger.Operator) }
+	from := func(r *http.Request) string {
+		if name, ok := verifiedAgent(r); ok {
+			return name
+		}
+		return ledger.Operator
+	}
 	route("GET "+fleetapi.PathProject+"{id}/skills", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		l, err := opsAs[SkillLibOps](ops)
 		if err != nil {

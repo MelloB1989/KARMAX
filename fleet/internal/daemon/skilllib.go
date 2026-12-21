@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/MelloB1989/karmax/fleet/internal/filexfer"
 	"github.com/MelloB1989/karmax/fleet/internal/skills"
@@ -56,6 +58,14 @@ func (f *Fleet) AddLibSkill(project, from string, tgz io.Reader) (skills.Skill, 
 	}
 	ents, err := os.ReadDir(stage)
 	if err != nil {
+		return skills.Skill{}, err
+	}
+	if err := filepath.WalkDir(stage, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%w: %s is a symlink: a skill holds none", ErrBadInput, strings.TrimPrefix(p, stage+"/"))
+		}
+		return err
+	}); err != nil {
 		return skills.Skill{}, err
 	}
 	if len(ents) != 1 || !ents[0].IsDir() {

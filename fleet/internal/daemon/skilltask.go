@@ -22,8 +22,8 @@ import (
 )
 
 // keptSkills are the fleet's own skills every agent keeps: those `fleetctl
-// skill install` writes. The image's (/opt/fleet/skills) are kept too:
-// imageSkills until a container has said which it has (installed).
+// skill install` writes. imageSkills are the image's (/opt/fleet/skills), as
+// packaging/fleet builds it: fleetd's own list, never what a container says.
 var (
 	keptSkills  = []string{"fleet", "fleet-memory", "karmax"}
 	imageSkills = []string{"fleet-agent", "fleet-memory", "worktrunk"}
@@ -52,15 +52,9 @@ func parseEntry(e string) taskSkill {
 }
 
 // reservedSkills is every name a task may not be given: the fleet's own and
-// the images' (as containers reported them).
+// the image's.
 func (f *Fleet) reservedSkills() []string {
 	out := append(slices.Clone(keptSkills), imageSkills...)
-	ents, _ := os.ReadDir(f.installedDir())
-	for _, e := range ents {
-		if rec, ok := f.installed(strings.TrimSuffix(e.Name(), ".json")); ok {
-			out = append(out, rec.Image...)
-		}
-	}
 	slices.Sort(out)
 	return slices.Compact(out)
 }
@@ -84,7 +78,7 @@ func (f *Fleet) mayUseLibrary(project, from string) error {
 	if err != nil {
 		return err
 	}
-	if p.Lead != "" && p.Lead == from {
+	if leadOf(*p) == from {
 		return nil
 	}
 	if !f.OperatorAssigner(from) {
@@ -95,7 +89,7 @@ func (f *Fleet) mayUseLibrary(project, from string) error {
 		return err
 	}
 	for _, q := range all {
-		if q.Lead == from {
+		if leadOf(q) == from {
 			return fmt.Errorf("%w: %s leads project %s; project %s's skills library is not its to use", ErrForbidden, from, q.ID, project)
 		}
 	}
@@ -167,10 +161,9 @@ func (f *Fleet) taskSkills(project, from string, names []string, admin, operator
 }
 
 // installedRec is what a container's ~/.claude/skills holds, as the install
-// script last reported it: Skills as entries, Image the image's skills.
+// script last reported it on a verified success: Skills as entries.
 type installedRec struct {
 	Skills []string `json:"skills"`
-	Image  []string `json:"image"`
 }
 
 func (f *Fleet) installedDir() string { return filepath.Join(f.cfg.StateDir, "agent-skills") }
@@ -213,22 +206,15 @@ type skillKey struct {
 	agent string
 }
 
-// giveSkills records a task's skills and makes its agent's ~/.claude/skills
-// hold exactly them, the skills of its sibling slots' open tasks, the fleet's
-// own and the image's. A sibling's skill of the same name must be the same
-// skill (errSkillsBusy), and is never replaced under it. The container is
-// left alone only when its record says it holds that already. With none to
-// give, a clear that fails is logged, not fatal: the task runs without.
-func (f *Fleet) giveSkills(ctx context.Context, worker, task string, want []taskSkill) error {
-	agent := identity.Base(worker)
-	mu, _ := skillLocks.LoadOrStore(skillKey{f, agent}, &sync.Mutex{})
-	mu.(*sync.Mutex).Lock()
-	defer mu.(*sync.Mutex).Unlock()
-	held := map[string]taskSkill{}
+// siblingSkills is the skills of the open tasks of worker's sibling slots,
+// but task's, by name; clash is why one of want's names is another skill
+// there, "" when none is.
+func (f *Fleet) siblingSkills(worker, task string, want []taskSkill) (held map[string]taskSkill, clash string, err error) {
+	held = map[string]taskSkill{}
 	for _, w := range f.cfg.Siblings(worker) {
 		open, err := f.db.Tasks(true, w, 0)
 		if err != nil {
-			return err
+			return nil, "", err
 		}
 		for _, t := range open {
 			if t.ID == task {
@@ -236,16 +222,54 @@ func (f *Fleet) giveSkills(ctx context.Context, worker, task string, want []task
 			}
 			es, err := f.db.TaskSkills(t.ID)
 			if err != nil {
-				return err
+				return nil, "", err
 			}
 			for _, e := range es {
 				s := parseEntry(e)
-				if i := slices.IndexFunc(want, func(x taskSkill) bool { return x.name == s.name }); i >= 0 && (want[i].source != s.source || want[i].sum != s.sum) {
-					return fmt.Errorf("%w: %s's open task %s has another skill named %s; this task waits for it to finish", errSkillsBusy, w, t.ID, s.name)
+				if i := slices.IndexFunc(want, func(x taskSkill) bool { return x.name == s.name }); i >= 0 && clash == "" && (want[i].source != s.source || want[i].sum != s.sum) {
+					clash = fmt.Sprintf("%s's open task %s has another skill named %s; this task waits for it to finish", w, t.ID, s.name)
 				}
 				held[s.name] = s
 			}
 		}
+	}
+	return held, clash, nil
+}
+
+// sourceReg is the registry a task's skill came from: operator or
+// project/<id>; nil when that source is no more.
+func (f *Fleet) sourceReg(source string) *skills.Registry {
+	if source == "operator" {
+		if !f.cfg.Skills.On() {
+			return nil
+		}
+		return &skills.Registry{Dirs: f.cfg.Skills.SkillDirs(f.cfg.Home), Except: append(f.cfg.Skills.Unpublished(), f.reservedSkills()...)}
+	}
+	if p, ok := strings.CutPrefix(source, "project/"); ok && skills.Name.MatchString(p) {
+		return &skills.Registry{Dirs: []string{f.libDir(p)}, Except: f.reservedSkills()}
+	}
+	return nil
+}
+
+// giveSkills records a task's skills and makes its agent's ~/.claude/skills
+// hold exactly them, the skills of its sibling slots' open tasks, the fleet's
+// own and the image's. A sibling's skill of the same name must be the same
+// skill (errSkillsBusy), and is never replaced under it; one missing is sent
+// again. The container is left alone only when its record says it holds that
+// already; the record is dropped before the script runs and written again
+// only when the script, the packing and the listing all say it worked. With
+// none to give, a clear that fails is logged, not fatal: the task runs without.
+func (f *Fleet) giveSkills(ctx context.Context, worker, task string, want []taskSkill) error {
+	agent := identity.Base(worker)
+	mu, _ := skillLocks.LoadOrStore(skillKey{f, agent}, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	defer mu.(*sync.Mutex).Unlock()
+	held, clash, err := f.siblingSkills(worker, task, want)
+	if err != nil {
+		return err
+	}
+	if clash != "" {
+		return fmt.Errorf("%w: %s", errSkillsBusy, clash)
 	}
 	entries := make([]string, len(want))
 	for i, s := range want {
@@ -263,29 +287,23 @@ func (f *Fleet) giveSkills(ctx context.Context, worker, task string, want []task
 	if rec, ok := f.installed(agent); ok && slices.Equal(rec.Skills, union) {
 		return nil
 	}
-	var give []taskSkill
-	for _, s := range want {
-		if _, ok := held[s.name]; !ok {
-			give = append(give, s) // a sibling's copy is the same skill: left as it is
+	err = f.setInstalled(agent, nil)
+	var have map[string]bool
+	if err == nil {
+		have, err = f.installSkills(ctx, worker, want, held)
+	}
+	if err == nil {
+		var missing []string
+		for _, s := range want {
+			if !have[s.name] {
+				missing = append(missing, s.name)
+			}
 		}
-	}
-	keep := make([]string, 0, len(held))
-	for n := range held {
-		keep = append(keep, n)
-	}
-	slices.Sort(keep)
-	pr, pw := io.Pipe()
-	go func() { pw.CloseWithError(packSkills(give, pw)) }()
-	var out bytes.Buffer
-	res, err := f.box(worker).Rsh(ctx, append([]string{"sh", "-c", installScript, "sh"}, keep...), pr, &out)
-	pr.Close()
-	if err == nil && res.Exit != 0 {
-		err = fmt.Errorf("exit %d: %s", res.Exit, strings.TrimSpace(res.Stderr))
+		if len(missing) > 0 {
+			err = fmt.Errorf("the container does not list %s after the install", strings.Join(missing, ", "))
+		}
 	}
 	if err != nil {
-		if rerr := f.setInstalled(agent, nil); rerr != nil {
-			f.Log("skills: forgetting %s's skills: %v", agent, rerr)
-		}
 		if len(want) == 0 {
 			f.Log("skills: clearing %s's skills for %s: %v", worker, task, err)
 			return nil
@@ -297,31 +315,76 @@ func (f *Fleet) giveSkills(ctx context.Context, worker, task string, want []task
 		return fmt.Errorf("installing skills %s on %s: %w", strings.Join(names, ", "), worker, err)
 	}
 	rec := installedRec{Skills: []string{}}
-	have := map[string]bool{}
-	sc := bufio.NewScanner(&out)
-	for sc.Scan() {
-		switch k, n, _ := strings.Cut(sc.Text(), " "); k {
-		case "image":
-			rec.Image = append(rec.Image, n)
-		case "have":
-			have[n] = true
-		}
-	}
 	for _, e := range union {
 		if have[parseEntry(e).name] {
 			rec.Skills = append(rec.Skills, e)
 		}
 	}
 	if err := f.setInstalled(agent, &rec); err != nil {
-		f.Log("skills: recording %s's skills: %v", agent, err)
+		f.Log("skills: recording %s's skills: %v", agent, err) // left dropped: the next task runs the script
 	}
 	return nil
 }
 
+// installSkills runs installScript in worker's container with want's skills
+// and held's (kept where the container has them already) and returns the
+// skill names it lists after. An error from the container, the script or the
+// packing is the install's.
+func (f *Fleet) installSkills(ctx context.Context, worker string, want []taskSkill, held map[string]taskSkill) (map[string]bool, error) {
+	var give []taskSkill
+	for _, s := range want {
+		if _, ok := held[s.name]; !ok {
+			give = append(give, s)
+		}
+	}
+	keep := make([]string, 0, len(held))
+	for n, s := range held {
+		keep = append(keep, n)
+		if s.reg = f.sourceReg(s.source); s.reg == nil {
+			continue
+		}
+		if cur, err := s.reg.Get(n); err != nil || cur.Sum != s.sum {
+			f.Log("skills: %s's %s from %s changed since its task began: not sent again", worker, n, s.source)
+			continue
+		}
+		give = append(give, s)
+	}
+	slices.Sort(keep)
+	slices.SortFunc(give, func(a, b taskSkill) int { return strings.Compare(a.name, b.name) })
+	pr, pw := io.Pipe()
+	packed := make(chan error, 1)
+	go func() {
+		err := packSkills(give, pw)
+		pw.CloseWithError(err)
+		packed <- err
+	}()
+	var out bytes.Buffer
+	res, err := f.box(worker).Rsh(ctx, append([]string{"sh", "-c", installScript, "sh"}, keep...), pr, &out)
+	pr.Close()
+	if perr := <-packed; err == nil && perr != nil {
+		err = perr
+	}
+	if err == nil && res.Exit != 0 {
+		err = fmt.Errorf("exit %d: %s", res.Exit, strings.TrimSpace(res.Stderr))
+	}
+	if err != nil {
+		return nil, err
+	}
+	have := map[string]bool{}
+	sc := bufio.NewScanner(&out)
+	for sc.Scan() {
+		if n, ok := strings.CutPrefix(sc.Text(), "have "); ok && skills.Name.MatchString(n) {
+			have[n] = true
+		}
+	}
+	return have, sc.Err()
+}
+
 // installScript makes ~/.claude/skills hold the skills in the tar on stdin,
-// those named in its arguments, the fleet's own and the image's, and nothing
+// those named in its arguments (a copy of one of those in the tar is used
+// only when it is missing), the fleet's own and the image's, and nothing
 // else. It stages first and swaps after, putting everything back should a
-// step fail; on success it lists the image's skills and what is there.
+// step fail; on success it lists, by name, the skill directories there.
 const installScript = `set -e
 d="$HOME/.claude/skills"
 o="${FLEET_OPT:-/opt/fleet}/skills"
@@ -341,22 +404,31 @@ own() {
   case "$1" in fleet|fleet-memory|karmax) return 0 ;; esac
   [ -e "$o/$1" ]
 }
+named() {
+  case "$1" in ''|[!a-z0-9]*|*[!a-z0-9._-]*) return 1 ;; esac
+}
+kept() {
+  for k in "$@"; do [ "$k" = "$n" ] && return 0; done
+  return 1
+}
 mkdir "$t/new" "$t/old"
 tar -xf - -C "$t/new"
-for p in "$t/new"/*; do
-  [ -e "$p" ] || continue
+cat >/dev/null
+for p in "$t/new"/* "$t/new"/.[!.]*; do
+  [ -e "$p" ] || [ -L "$p" ] || continue
   n=${p##*/}
-  if own "$n" || [ ! -d "$p" ]; then
-    echo "$n is one of the fleet's own skills: not replaced" >&2
+  if ! named "$n" || own "$n" || [ -L "$p" ] || [ ! -d "$p" ]; then
+    printf '%s\n' "a skill in the archive is one of the fleet's own, or no skill: not placed" >&2
     exit 3
   fi
+  if kept "$@" && [ -d "$d/$n" ] && [ ! -L "$d/$n" ]; then rm -rf "$p"; fi
 done
 for p in "$d"/*; do
   [ -e "$p" ] || [ -L "$p" ] || continue
   n=${p##*/}
   own "$n" && continue
   keep=
-  for k in "$@"; do [ "$k" = "$n" ] && keep=1; done
+  kept "$@" && keep=1
   [ -e "$t/new/$n" ] && keep=
   [ -n "$keep" ] || mv "$p" "$t/old/$n"
 done
@@ -366,11 +438,10 @@ for p in "$t/new"/*; do
   placed="$placed $n"
   mv "$p" "$d/$n"
 done
-for p in "$o"/*; do
-  if [ -e "$p" ]; then echo "image ${p##*/}"; fi
-done
 for p in "$d"/*; do
-  if [ -e "$p" ] || [ -L "$p" ]; then echo "have ${p##*/}"; fi
+  [ -d "$p" ] && [ ! -L "$p" ] || continue
+  n=${p##*/}
+  if named "$n"; then printf 'have %s\n' "$n"; fi
 done
 `
 

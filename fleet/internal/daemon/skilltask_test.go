@@ -3,6 +3,7 @@ package daemon
 import (
 	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"io"
@@ -15,7 +16,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/skills"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
 
@@ -64,10 +68,23 @@ func writeSkill(t *testing.T, dir, name string, body ...string) {
 // Dockerfile put them in /opt/fleet/skills.
 var image = []string{"fleet-agent", "fleet-memory", "worktrunk"}
 
-// withSkills gives f projects shop (go-service, postgres; led by lead-shop)
-// and web (another go-service; led by lead-web), the operator's published
-// edit-video, and a home per agent holding the fleet's and the image's skills
-// and a stray one.
+// withLibs is withSkills with the rows of projects shop (led by lead-shop)
+// and web (led by lead-web).
+func withLibs(t *testing.T, f *Fleet) map[string]*homeBox {
+	t.Helper()
+	homes := withSkills(t, f)
+	for _, p := range []ledger.Project{{ID: "shop", Lead: "lead-shop"}, {ID: "web", Lead: "lead-web"}} {
+		p.Repo, p.PlanPath, p.Base = p.ID, "plan.yaml", "main"
+		if err := f.db.PutProject(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return homes
+}
+
+// withSkills gives f the libraries of projects shop (go-service, postgres)
+// and web (another go-service), the operator's published edit-video, and a
+// home per agent holding the fleet's and the image's skills and a stray one.
 func withSkills(t *testing.T, f *Fleet) map[string]*homeBox {
 	t.Helper()
 	root := t.TempDir()
@@ -75,12 +92,6 @@ func withSkills(t *testing.T, f *Fleet) map[string]*homeBox {
 	writeSkill(t, filepath.Join(root, "lib", "shop"), "go-service")
 	writeSkill(t, filepath.Join(root, "lib", "shop"), "postgres")
 	writeSkill(t, filepath.Join(root, "lib", "web"), "go-service", " The web one.")
-	for _, p := range []ledger.Project{{ID: "shop", Lead: "lead-shop"}, {ID: "web", Lead: "lead-web"}} {
-		p.Repo, p.PlanPath, p.Base = p.ID, "plan.yaml", "main"
-		if err := f.db.PutProject(p); err != nil {
-			t.Fatal(err)
-		}
-	}
 	f.cfg.Skills.Dirs = []string{filepath.Join(root, "published")}
 	writeSkill(t, filepath.Join(root, "published"), "edit-video")
 	opt := filepath.Join(root, "opt")
@@ -145,7 +156,7 @@ func skillBody(t *testing.T, b *homeBox, name string) string {
 
 func TestATaskGetsItsSkillsBeforeItsBriefAndTheNextTaskClearsThem(t *testing.T) {
 	f, boxes := newPool(t)
-	homes := withSkills(t, f)
+	homes := withLibs(t, f)
 	ctx := context.Background()
 	if _, err := f.Run(ctx, RunRequest{Brief: "build the cart", Agent: "agent-01", Task: "T1", Project: "shop", Skills: []string{"go-service,edit-video", "go-service"}, AdminWork: true}, t0); err != nil {
 		t.Fatal(err)
@@ -188,7 +199,7 @@ func TestATaskGetsItsSkillsBeforeItsBriefAndTheNextTaskClearsThem(t *testing.T) 
 
 func TestASkillsRequestIsRefusedBeforeAnythingIsDelivered(t *testing.T) {
 	f, boxes := newPool(t)
-	withSkills(t, f)
+	withLibs(t, f)
 	for _, c := range []struct {
 		in   RunRequest
 		want error
@@ -230,7 +241,7 @@ func TestASkillsRequestIsRefusedBeforeAnythingIsDelivered(t *testing.T) {
 
 func TestASandboxIsNeverGivenTheOperatorsSkills(t *testing.T) {
 	f, boxes := newPool(t)
-	homes := withSkills(t, f)
+	homes := withLibs(t, f)
 	a := f.cfg.Agents["agent-02"]
 	a.Sandbox = true
 	f.cfg.Agents["agent-02"] = a
@@ -264,7 +275,7 @@ func TestASandboxIsNeverGivenTheOperatorsSkills(t *testing.T) {
 
 func TestASkillThatCannotBeInstalledLeavesTheTaskUndelivered(t *testing.T) {
 	f, boxes := newPool(t)
-	homes := withSkills(t, f)
+	homes := withLibs(t, f)
 	homes["agent-01"].fail = errors.New("container gone")
 	_, err := f.Run(context.Background(), RunRequest{Brief: "x", Agent: "agent-01", Task: "T1", Project: "shop", Skills: []string{"postgres"}, AdminWork: true}, t0)
 	if err == nil || !strings.Contains(err.Error(), "container gone") {
@@ -285,7 +296,7 @@ func TestASkillThatCannotBeInstalledLeavesTheTaskUndelivered(t *testing.T) {
 
 func TestAnInstallThatFailsHalfwayPutsTheHomeBack(t *testing.T) {
 	f, _ := newPool(t)
-	homes := withSkills(t, f)
+	homes := withLibs(t, f)
 	ctx := context.Background()
 	if _, err := f.Run(ctx, RunRequest{Brief: "x", Agent: "agent-01", Task: "T1", Project: "shop", Skills: []string{"go-service"}, AdminWork: true}, t0); err != nil {
 		t.Fatal(err)
@@ -329,7 +340,7 @@ func TestAnInstallThatFailsHalfwayPutsTheHomeBack(t *testing.T) {
 
 func TestTheScriptNeverReplacesAnImageSkill(t *testing.T) {
 	f, _ := newPool(t)
-	withSkills(t, f)
+	withLibs(t, f)
 	h := f.box("agent-01").(*homeBox)
 	before := installed(t, h)
 	for _, name := range []string{"worktrunk", "fleet-agent", "karmax"} {
@@ -356,7 +367,7 @@ func TestTheScriptNeverReplacesAnImageSkill(t *testing.T) {
 
 func TestSlotsOfOneAgentKeepTheSkillsOfEachOthersOpenTasks(t *testing.T) {
 	f, _, _ := newSlots(t)
-	homes := withSkills(t, f)
+	homes := withLibs(t, f)
 	ctx := context.Background()
 	if _, err := f.Run(ctx, RunRequest{Brief: "x", Agent: "agent-01", Task: "T1", Project: "shop", Skills: []string{"go-service"}, AdminWork: true}, t0); err != nil {
 		t.Fatal(err)
@@ -380,7 +391,7 @@ func TestSlotsOfOneAgentKeepTheSkillsOfEachOthersOpenTasks(t *testing.T) {
 
 func TestASiblingsSkillOfTheSameNameMakesTheRunWait(t *testing.T) {
 	f, boxes, _ := newSlots(t)
-	homes := withSkills(t, f)
+	homes := withLibs(t, f)
 	ctx := context.Background()
 	if _, err := f.Run(ctx, RunRequest{Brief: "x", Agent: "agent-01", Task: "T1", Project: "shop", Skills: []string{"go-service"}, AdminWork: true}, t0); err != nil {
 		t.Fatal(err)
@@ -389,14 +400,14 @@ func TestASiblingsSkillOfTheSameNameMakesTheRunWait(t *testing.T) {
 	if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "T1") {
 		t.Fatalf("no queue: %v", err)
 	}
-	if tk, _ := f.db.Task("T2"); tk == nil || tk.Outcome != "undelivered" {
-		t.Errorf("T2 = %+v", tk)
+	if tk, _ := f.db.Task("T2"); tk != nil {
+		t.Errorf("T2 was placed: %+v", tk)
 	}
 	if b := skillBody(t, homes["agent-01"], "go-service"); strings.Contains(b, "The web one.") {
 		t.Error("swapped under T1")
 	}
 
-	// Queued, it goes once slot 1 is done.
+	// Queued, it waits unplaced and goes once slot 1 is done.
 	go func() {
 		time.Sleep(50 * time.Millisecond)
 		f.Close("agent-01", "T1", "done", "", "", t0)
@@ -410,11 +421,42 @@ func TestASiblingsSkillOfTheSameNameMakesTheRunWait(t *testing.T) {
 	if got := boxes["agent-01:2"].snapshotCalls(); len(slices.DeleteFunc(got, func(c string) bool { return !strings.HasPrefix(c, "relay") })) != 1 {
 		t.Errorf("briefs: %q", got)
 	}
+	if evs, _ := f.Events(EventsQuery{Kinds: []string{"fleet.close"}}); slices.ContainsFunc(evs, func(e ledger.Event) bool { return strings.Contains(e.Detail, "undelivered") }) {
+		t.Errorf("the wait assigned and closed: %+v", evs)
+	}
+}
+
+func TestAPickPassesOverAnAgentWhoseSiblingHoldsAnotherSkillOfTheName(t *testing.T) {
+	f, _, _ := newSlots(t)
+	homes := withLibs(t, f)
+	ctx := context.Background()
+	if _, err := f.Run(ctx, RunRequest{Brief: "x", Agent: "agent-01", Task: "T1", Project: "shop", Skills: []string{"go-service"}, AdminWork: true}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Run(ctx, RunRequest{Brief: "z", Agent: "agent-02", Task: "T3"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if p := f.Pick("", t0); p.Agent != "agent-01:2" {
+		t.Fatalf("without skills the pick is %q, want agent-01:2", p.Agent)
+	}
+	rep, err := f.Run(ctx, RunRequest{Brief: "y", Task: "T2", Project: "web", Skills: []string{"go-service"}, AdminWork: true}, t0)
+	if err != nil || rep.Agent != "agent-02:2" {
+		t.Fatalf("picked %+v, %v", rep, err)
+	}
+	if b := skillBody(t, homes["agent-02"], "go-service"); !strings.Contains(b, "The web one.") {
+		t.Errorf("agent-02's go-service: %q", b)
+	}
+	p := f.pickWith("", "operator", "", nil, []taskSkill{{name: "go-service", source: "project/web", sum: "x"}}, t0)
+	for _, c := range p.Candidates {
+		if c.Agent == "agent-01:2" && (c.Eligible || !strings.Contains(c.Why, "T1")) {
+			t.Errorf("agent-01:2: %+v", c)
+		}
+	}
 }
 
 func TestTwoSlotsInstallingAtOnceBothGetTheirSkills(t *testing.T) {
 	f, _, _ := newSlots(t)
-	homes := withSkills(t, f)
+	homes := withLibs(t, f)
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
 	for i, in := range []RunRequest{
@@ -435,14 +477,14 @@ func TestTwoSlotsInstallingAtOnceBothGetTheirSkills(t *testing.T) {
 		t.Errorf("home: %q", got)
 	}
 	rec, ok := f.installed("agent-01")
-	if !ok || len(rec.Skills) != 2 || !slices.Equal(rec.Image, image) {
+	if !ok || len(rec.Skills) != 2 {
 		t.Errorf("record: %+v, %v", rec, ok)
 	}
 }
 
 func TestTheContainerIsClearedUnlessItsRecordSaysItHoldsWhatIsWanted(t *testing.T) {
 	f, boxes := newPool(t)
-	homes := withSkills(t, f)
+	homes := withLibs(t, f)
 	ctx := context.Background()
 	rshs := func() int {
 		return len(slices.DeleteFunc(boxes["agent-01"].snapshotCalls(), func(c string) bool { return c != "rsh" }))
@@ -489,11 +531,11 @@ func TestTheContainerIsClearedUnlessItsRecordSaysItHoldsWhatIsWanted(t *testing.
 
 func TestARetryAfterARestartGivesTheSkillsAndTheBriefOnce(t *testing.T) {
 	f, boxes := newPool(t)
-	homes := withSkills(t, f)
+	homes := withLibs(t, f)
 	ctx := context.Background()
 	in := RunRequest{Brief: "x", Agent: "agent-01", Task: "T1", From: "operator", Project: "shop", Skills: []string{"postgres"}, AdminWork: true}
 	// A fleetd that placed the task and stopped before its skills or brief.
-	if _, err := f.place(in, t0); err != nil {
+	if _, err := f.place(in, nil, t0); err != nil {
 		t.Fatal(err)
 	}
 	starting.Delete(skillKey{f, "T1"})
@@ -510,5 +552,291 @@ func TestARetryAfterARestartGivesTheSkillsAndTheBriefOnce(t *testing.T) {
 	got := boxes["agent-01"].snapshotCalls()
 	if len(got) != 2 || got[0] != "rsh" || !strings.HasPrefix(got[1], "relay operator→agent-01: Task T1") {
 		t.Errorf("calls = %q", got)
+	}
+}
+
+func TestAnotherRunnersTaskIDIsNotTheSameRun(t *testing.T) {
+	f, boxes := newPool(t)
+	homes := withLibs(t, f)
+	ctx := context.Background()
+	if _, err := f.Run(ctx, RunRequest{Brief: "x", Agent: "agent-01", Task: "T1", Project: "shop", Skills: []string{"postgres"}, AdminWork: true}, t0); err != nil {
+		t.Fatal(err)
+	}
+	before, calls := installed(t, homes["agent-01"]), len(boxes["agent-01"].snapshotCalls())
+	for _, in := range []RunRequest{
+		{From: "ram@example.com", Among: []string{"agent-01"}}, // a guest who knows the id
+		{From: "ram@example.com"},
+		{From: "lead-web", AdminWork: true},
+		{From: "operator"}, // the same name without the full scope
+	} {
+		in.Brief, in.Task = "take it over", "T1"
+		if _, err := f.Run(ctx, in, t0); !errors.Is(err, ErrConflict) {
+			t.Errorf("%+v: %v", in, err)
+		}
+	}
+	if got := installed(t, homes["agent-01"]); !slices.Equal(got, before) {
+		t.Errorf("home: %q, before: %q", got, before)
+	}
+	if got := boxes["agent-01"].snapshotCalls(); len(got) != calls {
+		t.Errorf("calls: %q", got[calls:])
+	}
+	if tk, _ := f.db.Task("T1"); tk.Assigner != "operator" || !tk.Closed.IsZero() {
+		t.Errorf("T1 = %+v", tk)
+	}
+	if es, _ := f.db.TaskSkills("T1"); len(es) != 1 || parseEntry(es[0]).name != "postgres" {
+		t.Errorf("T1's skills: %q", es)
+	}
+	// Its own runner's retry is still the same run.
+	if rep, err := f.Run(ctx, RunRequest{Brief: "x", Agent: "agent-01", Task: "T1", Project: "shop", Skills: []string{"postgres"}, AdminWork: true}, t0); err != nil || rep.Agent != "agent-01" {
+		t.Errorf("retry: %+v, %v", rep, err)
+	}
+}
+
+// fakeTar is a tar that reads the archive and places nothing.
+func fakeTar(t *testing.T) string {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "tar"), []byte("#!/bin/sh\ncat >/dev/null\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+func TestARecordIsWrittenOnlyOnAVerifiedInstall(t *testing.T) {
+	f, boxes := newPool(t)
+	homes := withLibs(t, f)
+	ctx := context.Background()
+	rshs := func() int {
+		return len(slices.DeleteFunc(boxes["agent-01"].snapshotCalls(), func(c string) bool { return c != "rsh" }))
+	}
+	run := func(task string, skills ...string) error {
+		_, err := f.Run(ctx, RunRequest{Brief: "x", Agent: "agent-01", Task: task, Project: "shop", Skills: skills, AdminWork: true}, t0)
+		f.Close("agent-01", task, "done", "", "", t0)
+		return err
+	}
+	if err := run("T1", "postgres"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.installed("agent-01"); !ok {
+		t.Fatal("no record after a good install")
+	}
+
+	// The script ran and said nothing of postgres: a failure, and no record.
+	homes["agent-01"].path = fakeTar(t)
+	if err := run("T2", "go-service"); err == nil || !strings.Contains(err.Error(), "does not list go-service") {
+		t.Fatalf("unlisted: %v", err)
+	}
+	if _, ok := f.installed("agent-01"); ok {
+		t.Error("an unlisted skill left a record")
+	}
+	homes["agent-01"].path = ""
+
+	// The packer failed partway: the tar the container got may be whole.
+	reg := &skills.Registry{Dirs: []string{f.libDir("shop")}}
+	pg, _ := reg.Get("postgres")
+	want := []taskSkill{{name: "postgres", source: "project/shop", sum: pg.Sum, reg: reg}, {name: "zz-gone", source: "project/shop", sum: "x", reg: reg}}
+	if err := f.giveSkills(ctx, "agent-01", "T3", want); err == nil || !strings.Contains(err.Error(), "packing zz-gone") {
+		t.Fatalf("packer: %v", err)
+	}
+	if _, ok := f.installed("agent-01"); ok {
+		t.Error("a packing failure left a record")
+	}
+
+	// A record that cannot be written stays dropped: the next task runs the script.
+	if err := os.MkdirAll(filepath.Join(f.installedDir(), "agent-01.json.tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("T4"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.installed("agent-01"); ok {
+		t.Error("a record was kept")
+	}
+	n := rshs()
+	if err := run("T5"); err != nil {
+		t.Fatal(err)
+	}
+	if rshs() != n+1 {
+		t.Errorf("rsh %d times, want %d", rshs(), n+1)
+	}
+	if got := installed(t, homes["agent-01"]); !slices.Equal(got, with()) {
+		t.Errorf("home: %q", got)
+	}
+}
+
+func TestASiblingsSkillTheContainerLostIsSentAgain(t *testing.T) {
+	f, _, _ := newSlots(t)
+	homes := withLibs(t, f)
+	ctx := context.Background()
+	if _, err := f.Run(ctx, RunRequest{Brief: "x", Agent: "agent-01", Task: "T1", Project: "shop", Skills: []string{"postgres"}, AdminWork: true}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(homes["agent-01"].home, ".claude", "skills", "postgres")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Run(ctx, RunRequest{Brief: "y", Agent: "agent-01:2", Task: "T2", Project: "shop", Skills: []string{"go-service", "postgres"}, AdminWork: true}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if got := installed(t, homes["agent-01"]); !slices.Equal(got, with("go-service", "postgres")) {
+		t.Errorf("home: %q", got)
+	}
+	rec, _ := f.installed("agent-01")
+	if len(rec.Skills) != 2 {
+		t.Errorf("record: %+v", rec)
+	}
+}
+
+func TestTheImagesSkillsAreFleetdsOwnNotWhatAContainerSays(t *testing.T) {
+	f, _ := newPool(t)
+	homes := withLibs(t, f)
+	if err := os.MkdirAll(f.installedDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.installedDir(), "agent-02.json"), []byte(`{"skills":[],"image":["postgres"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Run(context.Background(), RunRequest{Brief: "x", Agent: "agent-01", Task: "T1", Project: "shop", Skills: []string{"postgres"}, AdminWork: true}, t0); err != nil {
+		t.Fatalf("a container's say-so reserved a name: %v", err)
+	}
+
+	// A name that is no skill's is never listed: not one with a newline, a
+	// space or a capital, nor a symlink.
+	h := f.box("agent-01").(*homeBox)
+	d := filepath.Join(homes["agent-01"].home, ".claude", "skills")
+	for _, n := range []string{"evil\nhave go-service", "Bad", "a b"} {
+		if err := os.MkdirAll(filepath.Join(d, n), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("/tmp", filepath.Join(d, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	var tb bytes.Buffer
+	tar.NewWriter(&tb).Close()
+	var out bytes.Buffer
+	res, err := h.Rsh(context.Background(), []string{"sh", "-c", installScript, "sh", "evil\nhave go-service", "Bad", "a b", "linked"}, &tb, &out)
+	if err != nil || res.Exit != 0 {
+		t.Fatalf("exit %d, %v: %s", res.Exit, err, res.Stderr)
+	}
+	var got []string
+	for _, l := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		got = append(got, strings.TrimPrefix(l, "have "))
+	}
+	if !slices.Equal(got, with()) {
+		t.Errorf("listed %q", got)
+	}
+}
+
+func TestImageSkillsAreThoseTheImageIsBuiltWith(t *testing.T) {
+	ents, err := os.ReadDir("../../../packaging/fleet/skills")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"worktrunk"} // the Dockerfile copies worktrunk's in
+	for _, e := range ents {
+		want = append(want, e.Name())
+	}
+	df, err := os.ReadFile("../../../packaging/fleet/Dockerfile")
+	if err != nil || !strings.Contains(string(df), "/opt/fleet/skills/worktrunk") {
+		t.Fatalf("the Dockerfile no longer puts worktrunk in /opt/fleet/skills: %v", err)
+	}
+	slices.Sort(want)
+	if got := slices.Sorted(slices.Values(imageSkills)); !slices.Equal(got, want) {
+		t.Errorf("imageSkills = %q, the image has %q", got, want)
+	}
+}
+
+// skillTgz is a skill as a gzipped tar, as fleetctl skills lib add sends it;
+// extra entries go in after its SKILL.md.
+func skillTgz(t *testing.T, name string, extra ...tar.Header) *bytes.Buffer {
+	t.Helper()
+	var b bytes.Buffer
+	gz := gzip.NewWriter(&b)
+	tw := tar.NewWriter(gz)
+	body := []byte("---\nname: " + name + "\ndescription: " + name + "\n---\nUse it.\n")
+	tw.WriteHeader(&tar.Header{Name: name + "/", Mode: 0o755, Typeflag: tar.TypeDir})
+	tw.WriteHeader(&tar.Header{Name: name + "/SKILL.md", Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg})
+	tw.Write(body)
+	for _, h := range extra {
+		if err := tw.WriteHeader(&h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tw.Close()
+	gz.Close()
+	return &b
+}
+
+func TestALibrarySkillWithASymlinkIsRefused(t *testing.T) {
+	f, _ := newPool(t)
+	withLibs(t, f)
+	for _, h := range []tar.Header{
+		{Name: "pg-tools/up", Linkname: "/etc", Typeflag: tar.TypeSymlink},
+		{Name: "pg-tools/docs/", Mode: 0o755, Typeflag: tar.TypeDir},
+	} {
+		extra := []tar.Header{h}
+		if h.Typeflag == tar.TypeDir {
+			extra = append(extra, tar.Header{Name: "pg-tools/docs/x", Linkname: "../SKILL.md", Typeflag: tar.TypeSymlink})
+		}
+		if _, err := f.AddLibSkill("shop", "operator", skillTgz(t, "pg-tools", extra...)); !errors.Is(err, ErrBadInput) {
+			t.Errorf("%s: %v", h.Name, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(f.libDir("shop"), "pg-tools")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("pg-tools is in the library: %v", err)
+	}
+	if _, err := f.AddLibSkill("shop", "operator", skillTgz(t, "pg-tools")); err != nil {
+		t.Errorf("without a symlink: %v", err)
+	}
+}
+
+// End to end on projects core: a project added as fleetd adds one, its
+// library filled through AddLibSkill, its plan task and a --project run
+// given that library's skill.
+func TestALibraryOnARealProjectGivesItsPlanTasksAndRunsTheirSkills(t *testing.T) {
+	plan := "milestones: [{id: m1, tasks: [{id: cart, brief: docs/tasks/cart.md, skills: [pg-tools]}]}]"
+	f, boxes, _, _ := projectFleet(t, plan)
+	homes := withSkills(t, f)
+	ctx := context.Background()
+	if _, err := f.AddProject(ctx, fleetapi.ProjectAdd{ID: "shop", Repo: "shop"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	p, err := f.db.Project("shop")
+	if err != nil || p.Lead != "lead-shop" {
+		t.Fatalf("project: %+v, %v", p, err)
+	}
+	if cart := planTask(t, f, "cart"); cart.State == ledger.PlanWorking {
+		t.Fatalf("cart ran without its skill: %+v", cart)
+	}
+
+	if _, err := f.AddLibSkill("shop", "lead-shop", skillTgz(t, "pg-tools")); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := f.LibSkills("shop", "lead-shop"); err != nil || !slices.ContainsFunc(l, func(s skills.Skill) bool { return s.Name == "pg-tools" }) {
+		t.Fatalf("lead's list: %+v, %v", l, err)
+	}
+	if _, err := f.LibSkills("nope", "operator"); !errors.Is(err, ErrBadInput) {
+		t.Errorf("no such project: %v", err)
+	}
+
+	f.Tick(ctx, t0.Add(time.Minute))
+	cart := planTask(t, f, "cart")
+	ft, err := f.db.Task(cart.Task)
+	if err != nil || cart.State != ledger.PlanWorking {
+		t.Fatalf("cart: %+v, %v", cart, err)
+	}
+	if b := skillBody(t, homes[ft.Agent], "pg-tools"); !strings.Contains(b, "Use it.") {
+		t.Errorf("%s's pg-tools: %q", ft.Agent, b)
+	}
+	if !relayed(boxes[ft.Agent], "Plan task cart of project shop") {
+		t.Errorf("brief: %v", boxes[ft.Agent].snapshotCalls())
+	}
+
+	rep, err := f.Run(ctx, RunRequest{Brief: "x", Task: "T1", Project: "shop", Skills: []string{"pg-tools"}, AdminWork: true}, t0.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := skillBody(t, homes[identity.Base(rep.Agent)], "pg-tools"); !strings.Contains(b, "Use it.") {
+		t.Errorf("%s's pg-tools: %q", rep.Agent, b)
 	}
 }

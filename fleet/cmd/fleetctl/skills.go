@@ -306,17 +306,16 @@ func libCmd(args []string) error {
 		return err
 	}
 	path := fleetapi.PathProject + url.PathEscape(project) + "/skills"
-	from := "?from=" + url.QueryEscape(sessionName())
 	switch {
 	case sub == "ls" && len(pos) == 0:
 		var list []skills.Skill
-		if err := c.do("GET", path+from, nil, &list); err != nil {
+		if err := c.do("GET", path, nil, &list); err != nil {
 			return err
 		}
 		printLib(os.Stdout, project, list)
 		return nil
 	case sub == "add" && len(pos) == 1:
-		s, err := libAdd(c, path+from, pos[0])
+		s, err := libAdd(c, path, pos[0])
 		if err != nil {
 			return err
 		}
@@ -326,7 +325,7 @@ func libCmd(args []string) error {
 		if !skills.Name.MatchString(pos[0]) {
 			return fmt.Errorf("%q is not a skill's name", pos[0])
 		}
-		if err := c.do("DELETE", path+"/"+url.PathEscape(pos[0])+from, nil, nil); err != nil {
+		if err := c.do("DELETE", path+"/"+url.PathEscape(pos[0]), nil, nil); err != nil {
 			return err
 		}
 		fmt.Printf("removed %s from %s's library\n", pos[0], project)

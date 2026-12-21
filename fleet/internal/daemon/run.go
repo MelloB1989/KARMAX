@@ -85,6 +85,12 @@ const notLent = "a sandbox, lent to guests: name it with --agent to give it a ta
 // pickAmong is PickFor for a run that may go only to the agents among (a
 // guest's lent ones): a sandbox is eligible only when it is among them.
 func (f *Fleet) pickAmong(repo, from, model string, among []string, now time.Time) PickReply {
+	return f.pickWith(repo, from, model, among, nil, now)
+}
+
+// pickWith is pickAmong for a task given skills: a worker whose sibling slot
+// holds another skill of one of their names is not eligible.
+func (f *Fleet) pickWith(repo, from, model string, among []string, want []taskSkill, now time.Time) PickReply {
 	rows := f.Status(now)
 	type scored struct {
 		c        Candidate
@@ -114,6 +120,13 @@ func (f *Fleet) pickAmong(repo, from, model string, among []string, now time.Tim
 		}
 		if c.Why == "" && from != "" {
 			c.Why = f.otherSide(from, held[r.SlotOf])
+		}
+		if c.Why == "" && len(want) > 0 {
+			if _, clash, err := f.siblingSkills(r.Agent, "", want); err != nil {
+				c.Why = "ledger: " + err.Error()
+			} else {
+				c.Why = clash
+			}
 		}
 		c.Eligible = c.Why == ""
 		s := scored{c: c, busy: busy[r.SlotOf]}
@@ -338,13 +351,14 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 	// Checked before anything is placed; again once the agent is known, as
 	// the operator's published skills never go to a sandbox.
 	admin := in.AdminWork && f.OperatorAssigner(in.From)
-	if _, err := f.taskSkills(in.Project, in.From, in.Skills, admin, admin && (in.Agent == "" || !f.Sandbox(in.Agent))); err != nil {
+	want, err := f.taskSkills(in.Project, in.From, in.Skills, admin, admin && (in.Agent == "" || !f.Sandbox(in.Agent)))
+	if err != nil {
 		return RunReply{}, err
 	}
 	start := time.Now()
 	deadline := start.Add(in.Queue)
 	for {
-		rep, err := f.place(in, now.Add(time.Since(start)))
+		rep, err := f.place(in, want, now.Add(time.Since(start)))
 		if err == nil && rep.placed {
 			return f.retried(ctx, in, rep, admin, now)
 		}
@@ -409,15 +423,20 @@ func (f *Fleet) retried(ctx context.Context, in RunRequest, rep RunReply, admin 
 	return got, nil
 }
 
-// place picks and assigns under runMu.
-func (f *Fleet) place(in RunRequest, now time.Time) (RunReply, error) {
+// place picks and assigns under runMu, passing over a worker want's skills
+// clash on.
+func (f *Fleet) place(in RunRequest, want []taskSkill, now time.Time) (RunReply, error) {
 	f.runMu.Lock()
 	defer f.runMu.Unlock()
 	if in.Task != "" {
 		// The same id again is the same run, retried: never a second agent.
 		// A brief cut short on its way is sent again by the tick (resend).
+		// Only from whoever ran it, with its scope: another's id is not theirs.
 		if t, err := f.db.Task(in.Task); err == nil {
 			switch {
+			case t.Assigner != in.From || t.AdminWork != (in.AdminWork && f.adminWork(t.Agent, in.From)) ||
+				len(in.Among) > 0 && !slices.Contains(in.Among, identity.Base(t.Agent)):
+				return RunReply{}, fmt.Errorf("%w: task id %s is taken: run with another", ErrConflict, in.Task)
 			case t.Closed.IsZero():
 				return RunReply{Task: t.ID, Agent: t.Agent, Why: "already assigned to " + t.Agent, placed: true}, nil
 			case t.Outcome != "undelivered": // its brief never got there: run it again
@@ -439,7 +458,7 @@ func (f *Fleet) place(in RunRequest, now time.Time) (RunReply, error) {
 				ErrConflict, in.From, len(open), strings.Join(ids, ", "))
 		}
 	}
-	p := f.pickAmong(in.Repo, in.From, in.Model, in.Among, now)
+	p := f.pickWith(in.Repo, in.From, in.Model, in.Among, want, now)
 	if len(in.Among) > 0 {
 		if in.Agent != "" && !slices.Contains(in.Among, identity.Base(in.Agent)) {
 			return RunReply{}, fmt.Errorf("%w: %s is not one of your agents", ErrForbidden, in.Agent)
