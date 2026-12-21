@@ -7,6 +7,7 @@
 │ milestone  m2 Cart and checkout                                                                                                                                                                      │
 │ goal       Buy something end to end                                                                                                                                                                  │
 │ contract   docs/contracts/cart.md                                                                                                                                                                    │
+│ brief      docs/tasks/m2-cart.md                                                                                                                                                                     │
 │ task       20261221-m2-cart-7a8b                                                                                                                                                                     │
 │ branch     fleet/agent-01/m2-cart                                                                                                                                                                    │
 │ skills     go-service, postgres                                                                                                                                                                      │
@@ -14,7 +15,6 @@
 │                                                                                                                                                                                                      │
 │ Brief ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── │
 │ The brief is not available: no task "20261221-m2-cart-7a8b"                                                                                                                                          │
-│                                                                                                                                                                                                      │
 │                                                                                                                                                                                                      │
 │                                                                                                                                                                                                      │
 │                                                                                                                                                                                                      │

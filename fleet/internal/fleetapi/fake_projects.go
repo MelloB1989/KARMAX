@@ -28,11 +28,11 @@ func (f *Fake) shopTasks(now time.Time) []PlanTask {
 		{ID: "m1-schema", Milestone: "m1", Title: "Accounts schema and migrations", State: "merged", Task: "20261221-m1-schema-1a2b", Agent: "agent-02", Branch: "fleet/agent-02/m1-schema", Updated: ago(300)},
 		{ID: "m1-api", Milestone: "m1", Title: "Accounts API", State: "merged", Task: "20261221-m1-api-3c4d", Agent: "agent-03", Branch: "fleet/agent-03/m1-api", Updated: ago(180)},
 		{ID: "m1-web", Milestone: "m1", Title: "Sign-up and login pages", State: "queued", Task: "20261221-m1-web-5e6f", Agent: "agent-05", Branch: "fleet/agent-05/m1-web", Files: 14, Added: 612, Deleted: 40, Updated: ago(12)},
-		{ID: "m2-cart", Milestone: "m2", Title: "Cart service", State: "working", Task: "20261221-m2-cart-7a8b", Agent: "agent-01", Branch: "fleet/agent-01/m2-cart", Files: 9, Added: 388, Deleted: 21, Messages: 4, Skills: []string{"go-service", "postgres"}, Updated: ago(3)},
+		{ID: "m2-cart", Milestone: "m2", Title: "Cart service", Brief: "docs/tasks/m2-cart.md", State: "working", Task: "20261221-m2-cart-7a8b", Agent: "agent-01", Branch: "fleet/agent-01/m2-cart", Files: 9, Added: 388, Deleted: 21, Messages: 4, Skills: []string{"go-service", "postgres"}, Updated: ago(3)},
 		{ID: "m2-pricing", Milestone: "m2", Title: "Pricing rules engine", State: "review", Task: "20261221-m2-pricing-9c0d", Agent: "agent-07", Branch: "fleet/agent-07/m2-pricing", Files: 6, Added: 274, Deleted: 8, Updated: ago(7)},
 		{ID: "m2-checkout", Milestone: "m2", Title: "Checkout flow", State: "blocked", Task: "20261221-m2-checkout-1e2f", Agent: "agent-06", Branch: "fleet/agent-06/m2-checkout", WaitsOn: []string{"m2-cart"}, Note: "needs the cart's reserve call", Files: 3, Added: 96, Messages: 3, Updated: ago(9)},
 		{ID: "m2-email", Milestone: "m2", Title: "Order emails", State: "parked", Task: "20261221-m2-email-3a4b", Agent: "", WaitsOn: []string{"m2-pricing"}, Note: "stubbed totals; parked for the real ones", Updated: ago(25)},
-		{ID: "m2-search", Milestone: "m2", Title: "Product search", State: "ready", Updated: ago(40)},
+		{ID: "m2-search", Milestone: "m2", Title: "Product search", Brief: "Search products by name and tag; results in under 100 ms for 50k products.", State: "ready", Updated: ago(40)},
 		{ID: "m3-admin", Milestone: "m3", Title: "Admin dashboard", State: "planned", WaitsOn: []string{"m2-checkout"}, Updated: ago(600)},
 		{ID: "m3-reports", Milestone: "m3", Title: "Sales reports", State: "planned", WaitsOn: []string{"m3-admin"}, Updated: ago(600)},
 	}

@@ -400,3 +400,12 @@ func TestATimelineItemIsItsDiffQuery(t *testing.T) {
 		}
 	}
 }
+
+func TestThePlansBriefShowsBeforeATaskIsGivenOut(t *testing.T) {
+	a, _ := projApp(t, fleetapi.RoleAdmin, 120, 40)
+	openTask(t, a, "m2-search")
+	shows(t, a, "Search products by name and tag")
+	pressSettle(a, "esc")
+	openTask(t, a, "m2-cart")
+	shows(t, a, "brief      docs/tasks/m2-cart.md")
+}

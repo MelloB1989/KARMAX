@@ -579,6 +579,9 @@ func (p *taskPane) briefLines(c *Ctx, w int) []string {
 			}
 		}
 	}
+	if briefIsPath(pt.Brief) {
+		out = append(out, kv("brief", pt.Brief))
+	}
 	if pt.Task != "" {
 		out = append(out, kv("task", pt.Task))
 	}
@@ -609,19 +612,27 @@ func (p *taskPane) briefLines(c *Ctx, w int) []string {
 		out = append(out, kv("note", pt.Note))
 	}
 	out = append(out, "", section(t, "Brief", w))
+	planText := pt.Brief != "" && !briefIsPath(pt.Brief)
 	switch {
+	case p.brief != nil && len(p.brief.Reports) > 0:
+		out = append(out, wrapped(p.brief.Reports[0].Text, w, txt)...)
+	case planText && (pt.Task == "" || p.brief != nil || p.briefErr != nil):
+		out = append(out, wrapped(pt.Brief, w, txt)...)
 	case pt.Task == "":
 		out = append(out, t.Muted.Render("No fleet task yet: the brief goes out when the task is given to an agent."))
 	case p.brief == nil && p.briefErr != nil:
 		out = append(out, t.Muted.Render("The brief is not available: "+oneLine(p.briefErr.Error())))
 	case p.brief == nil:
 		out = append(out, t.Muted.Render("loading…"))
-	case len(p.brief.Reports) == 0:
-		out = append(out, t.Muted.Render("(no brief on record)"))
 	default:
-		out = append(out, wrapped(p.brief.Reports[0].Text, w, txt)...)
+		out = append(out, t.Muted.Render("(no brief on record)"))
 	}
 	return out
+}
+
+// briefIsPath: the plan's brief names a file in the repo rather than holding the text.
+func briefIsPath(b string) bool {
+	return b != "" && !strings.ContainsAny(b, "\n ") && strings.Contains(b, "/")
 }
 
 // threadItem is one line of a task's conversation: its relay messages and its peers'.
@@ -637,7 +648,7 @@ func (p *taskPane) threadLines(c *Ctx, w int) []string {
 	var items []threadItem
 	if p.brief != nil {
 		for _, m := range p.brief.Reports {
-			items = append(items, threadItem{at: m.At, from: m.From, to: m.To, kind: cmpStr(m.Kind, "message"), text: m.Text, delivered: m.Delivered, read: !m.ReadAt.IsZero()})
+			items = append(items, threadItem{at: m.At, from: m.From, to: m.To, kind: cmpStr(m.Kind, "message"), text: m.Text, delivered: m.Delivered || !m.DeliveredAt.IsZero(), read: !m.ReadAt.IsZero()})
 		}
 	}
 	for _, m := range p.peers {
