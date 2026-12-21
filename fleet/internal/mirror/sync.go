@@ -44,22 +44,24 @@ func (s *Syncer) guard() string {
 		sticky = ` ! \( -user 0 -perm -1000 \)`
 	}
 	return `m=$1; me=$(id -u); d=$(dirname -- "$m")
-bad=$({ find "$d" -maxdepth 0 \( -type l -o ! -user "$me" -o -perm -g+w -o -perm -o+w \) -print
+bad=$(set +e; { find "$d" -maxdepth 0 \( -type l -o ! -user "$me" -o -perm -g+w -o -perm -o+w \) -print
   p=$(cd -P -- "$d" && pwd -P) || p=$d
   for s in "$d" "$p"; do
     while [ "$s" != / ] && [ "$s" != . ]; do s=$(dirname -- "$s")
       find "$s" -maxdepth 0 \( \( ! -user 0 ! -user "$me" \) -o \( ! -type l \( -perm -g+w -o -perm -o+w \)` + sticky + ` \) \) -print
     done
   done
-  find "$m" \( -type l -o ! -user "$me" -o -perm -g+w -o -perm -o+w -o -name commondir \) -print -quit; } 2>&1; true)
+  find "$m" \( -type l -o ! -user "$me" -o -perm -g+w -o -perm -o+w -o -name commondir \) -print -quit; } 2>&1; true) ||
+  { echo "fleet: mirror refused: could not check $m as $(id -un)" >&2; exit 1; }
 if [ -n "$bad" ]; then echo "fleet: mirror refused: $bad: a symlink, a commondir, not $(id -un)'s (a parent: not root's either), or writable by others" >&2; exit 1; fi
 umask 022
 `
 }
 
-// as is script run on the host as user (the ssh user when ""), its arguments after it.
+// as is script run on the host as user (the ssh user when ""), its arguments
+// after it, from /: the ssh user's home may be closed to user.
 func as(user, script string) string {
-	c := "sh -c " + q(script) + " sh"
+	c := "sh -c " + q("cd / || exit 1\n"+script) + " sh"
 	if user != "" {
 		c = "sudo -n -u " + q(user) + " -- " + c
 	}

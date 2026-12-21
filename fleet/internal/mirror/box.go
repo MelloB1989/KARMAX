@@ -136,7 +136,8 @@ func (s *Syncer) boxed(ctx context.Context, name string, b boxSpec, cmd string) 
 		t = max(min(t, time.Until(dl)-10*time.Second), time.Second)
 	}
 	secs := strconv.Itoa(int(t.Seconds()))
-	return `[ -d ` + q(s.RemoteCode) + ` ] || { echo fleet: ` + q(s.RemoteCode) + ` is not a directory >&2; exit 1; }
+	return `cd / || exit 1
+[ -d ` + q(s.RemoteCode) + ` ] || { echo fleet: ` + q(s.RemoteCode) + ` is not a directory >&2; exit 1; }
 exec ` + s.docker() + " " + hostlink.ShellJoin(run) + " --user " + user + " --entrypoint timeout " + q(b.image) + " -s KILL " + secs + " " + cmd
 }
 
@@ -158,5 +159,5 @@ func (s *Syncer) boxDone(ctx context.Context, name string) {
 	}
 	kctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	_, _ = s.Remote.Run(kctx, s.docker()+" kill "+q(name)+" >/dev/null 2>&1; true")
+	_, _ = s.Remote.Run(kctx, "cd /; "+s.docker()+" kill "+q(name)+" >/dev/null 2>&1; true")
 }
