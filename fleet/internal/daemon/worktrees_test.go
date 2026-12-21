@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
+	"github.com/MelloB1989/karmax/fleet/internal/archive"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
@@ -65,8 +66,11 @@ func exists(path string) bool { _, err := os.Stat(path); return err == nil }
 func rescueLocally(f *Fleet) {
 	in := f.cleanIn
 	f.cleanIn = func(ctx context.Context, worker, script string, args ...string) ([]byte, error) {
-		if script == agent.RescueScript {
+		switch script {
+		case agent.RescueScript:
 			return rescueHere(ctx, args...)
+		case agent.SessionUsingScript:
+			return nil, nil
 		}
 		return in(ctx, worker, script, args...)
 	}
@@ -84,8 +88,8 @@ func eventsOf(t *testing.T, f *Fleet, kind string) []ledger.Event {
 // When a task ends, its worktrees go once the session is archived: the one
 // it reported, clean, is removed; one made while it was open with changes
 // not committed is rescued, then removed; one with commits no remote has,
-// under the shared code, is pushed, then removed. A sibling slot's is not
-// touched.
+// under the shared code, is rescued to a ref, its branch not pushed, then
+// removed. A sibling slot's is not touched.
 func TestATasksWorktreesAreRescuedAndRemovedWhenItEnds(t *testing.T) {
 	f, boxes, _ := newSlots(t)
 	f.cfg.Code = t.TempDir()
@@ -103,6 +107,7 @@ func TestATasksWorktreesAreRescuedAndRemovedWhenItEnds(t *testing.T) {
 	sh(t, unpushed, "git", "add", "-A")
 	sh(t, unpushed, "git", "commit", "-qm", "more")
 	head := sh(t, unpushed, "git", "rev-parse", "HEAD")
+	pushed := sh(t, remote, "git", "rev-parse", "fleet/agent-01/unpushed")
 
 	base := time.Now().Truncate(time.Second)
 	made := base.Add(-5 * time.Minute).Unix()
@@ -143,12 +148,15 @@ func TestATasksWorktreesAreRescuedAndRemovedWhenItEnds(t *testing.T) {
 		}
 		refs[r.Path] = r.RescuedRef
 	}
-	if refs[clean] != "" || !strings.HasPrefix(refs[dirty], "refs/fleet/rescue/t1/") || refs[unpushed] != "refs/heads/fleet/agent-01/unpushed" {
+	if refs[clean] != "" || !strings.HasPrefix(refs[dirty], "refs/fleet/rescue/t1/") || !strings.HasPrefix(refs[unpushed], "refs/fleet/rescue/t1/") {
 		t.Errorf("refs: %v", refs)
 	}
 	sh(t, remote, "git", "rev-parse", "--verify", refs[dirty])
-	if got := sh(t, remote, "git", "rev-parse", "fleet/agent-01/unpushed"); got != head {
-		t.Errorf("remote branch at %s, want %s", got, head)
+	if got := sh(t, remote, "git", "rev-parse", refs[unpushed]); got != head {
+		t.Errorf("rescue ref at %s, want %s", got, head)
+	}
+	if got := sh(t, remote, "git", "rev-parse", "fleet/agent-01/unpushed"); got != pushed {
+		t.Errorf("the rescue published the branch: at %s, want %s", got, pushed)
 	}
 	for _, br := range []string{"fleet/agent-01/clean", "fleet/agent-01/dirty", "fleet/agent-01/unpushed"} {
 		sh(t, repo, "git", "rev-parse", "--verify", br) // the branches stay
@@ -218,6 +226,7 @@ func TestTaskOfWorktree(t *testing.T) {
 		name string
 		w    agent.Worktree
 		sib  []ledger.Task
+		open []ledger.Task
 		want string
 	}{
 		{name: "its branch", w: agent.Worktree{Branch: "fleet/agent-01/x"}, want: "t1"},
@@ -227,9 +236,15 @@ func TestTaskOfWorktree(t *testing.T) {
 		{name: "a sibling works in it", w: agent.Worktree{Branch: "fleet/agent-01/x", UsedBySlot: 2}},
 		{name: "a sibling's task was open too", w: agent.Worktree{Created: at(25).Unix()}, sib: []ledger.Task{{ID: "s1", Assigned: at(22)}}},
 		{name: "before the sibling's task", w: agent.Worktree{Created: at(21).Unix()}, sib: []ledger.Task{{ID: "s1", Assigned: at(22)}}, want: "t2"},
+		{name: "its branch, made while a sibling's task was open", w: agent.Worktree{Branch: "fleet/agent-01/x", Created: at(25).Unix()},
+			sib: []ledger.Task{{ID: "s1", Assigned: at(22)}}},
+		{name: "its branch, an open task names it too", w: agent.Worktree{Branch: "fleet/agent-01/x"},
+			open: []ledger.Task{{ID: "o1", Branch: "fleet/agent-01/x", Assigned: at(5)}}},
+		{name: "made while open, an open task names its branch", w: agent.Worktree{Branch: "fleet/agent-01/z", Created: at(25).Unix()},
+			open: []ledger.Task{{ID: "o1", Branch: "fleet/agent-01/z", Assigned: at(5)}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := taskOfWorktree(tc.w, ended, tc.sib, at(40))
+			got, ok := taskOfWorktree(tc.w, ended, tc.sib, tc.open, at(40))
 			if got != tc.want || ok != (tc.want != "") {
 				t.Fatalf("got %q %v, want %q", got, ok, tc.want)
 			}
@@ -237,11 +252,13 @@ func TestTaskOfWorktree(t *testing.T) {
 	}
 }
 
-// The daily pass's backlog: a stale worktree kept for its work is rescued,
-// then removed; a dry run says so and touches nothing.
-func TestTheDailyPassRescuesTheBacklog(t *testing.T) {
+// The backlog: fleetctl cleanup rescues a stale worktree kept for its work,
+// then removes it; a dry run says so and touches nothing; the scheduled
+// pass never does, and keeps it.
+func TestFleetctlCleanupRescuesTheBacklog(t *testing.T) {
 	f, _, _ := newSlots(t)
 	f.cfg.Code = t.TempDir()
+	rescueLocally(f)
 	remote, repo := gitRepos(t)
 	old := filepath.Join(f.cfg.Code, ".worktrees", "agent-01", "old")
 	worktree(t, repo, old, "fleet/agent-01/old")
@@ -251,18 +268,52 @@ func TestTheDailyPassRescuesTheBacklog(t *testing.T) {
 	}
 	later := time.Now().Add(time.Hour)
 
-	dry := f.rescueKept(context.Background(), "", item(), later, true, later)
-	if dry[0].Action != fleetapi.CleanupWould || !strings.Contains(dry[0].Why, "would rescue") || !strings.Contains(dry[0].Why, "refs/fleet/rescue/backlog/old") {
+	sched := f.rescueKept(context.Background(), "", item(), later, false, true, later)
+	if sched[0].Action != fleetapi.CleanupKept || !exists(old) {
+		t.Fatalf("the scheduled pass: %+v", sched)
+	}
+	dry := f.rescueKept(context.Background(), "", item(), later, true, false, later)
+	if dry[0].Action != fleetapi.CleanupWould || !strings.Contains(dry[0].Why, "would rescue") || !strings.Contains(dry[0].Why, "refs/fleet/rescue/backlog/agent-01/old/") {
 		t.Fatalf("dry run: %+v", dry)
 	}
 	if !exists(old) {
 		t.Fatal("the dry run removed it")
 	}
-	got := f.rescueKept(context.Background(), "", item(), later, false, later)
+	got := f.rescueKept(context.Background(), "", item(), later, false, false, later)
 	if got[0].Action != fleetapi.CleanupDeleted || exists(old) {
 		t.Fatalf("pass: %+v", got)
 	}
-	sh(t, remote, "git", "rev-parse", "--verify", "refs/fleet/rescue/backlog/old")
+	refs := sh(t, remote, "git", "for-each-ref", "--format=%(refname)", "refs/fleet/rescue/backlog/agent-01/old/")
+	if strings.Count(refs, "\n") != 0 || refs == "" {
+		t.Fatalf("rescue refs: %q", refs)
+	}
+}
+
+// The scheduled pass, end to end: a stale worktree of a closed task with
+// changes not committed is kept and said, never rescued or removed.
+func TestTheScheduledPassNeverForcesAWorktree(t *testing.T) {
+	f, _, _ := newSlots(t)
+	f.cfg.Code = t.TempDir()
+	rescueLocally(f)
+	remote, repo := gitRepos(t)
+	old := filepath.Join(f.cfg.Code, ".worktrees", "agent-01", "old")
+	worktree(t, repo, old, "fleet/agent-01/old")
+	put(t, old, "a.go", "package a // left behind\n")
+	past := time.Now().Add(-30 * 24 * time.Hour)
+	_ = filepath.Walk(old, func(p string, _ os.FileInfo, _ error) error { return os.Chtimes(p, past, past) })
+	later := time.Now().Add(8 * 24 * time.Hour)
+	f.Started, f.lastCleanup = later.Add(-time.Hour), time.Time{}
+	f.scheduleCleanup(context.Background(), later)
+	f.cleanWG.Wait()
+	if !exists(old) {
+		t.Fatal("the scheduled pass removed a worktree with work in it")
+	}
+	if refs := sh(t, remote, "git", "for-each-ref", "refs/fleet/"); refs != "" {
+		t.Fatalf("the scheduled pass rescued: %q", refs)
+	}
+	if evs := eventsOf(t, f, "fleet.cleanup"); len(evs) != 1 || !strings.Contains(evs[0].Detail, "uncommitted changes in "+old) {
+		t.Fatalf("not said kept: %+v", evs)
+	}
 }
 
 // cleanup: {on_done: false} in fleet.yaml leaves a task's worktrees alone.
@@ -291,5 +342,195 @@ func TestOnDoneOffLeavesATasksWorktrees(t *testing.T) {
 	}
 	if rows, _ := f.db.TaskWorktrees("t1"); len(rows) != 0 {
 		t.Fatalf("recorded with on_done off: %+v", rows)
+	}
+}
+
+// A parked task's worktree, changes and ignored files and all, is there
+// when it resumes: parking is no end, and the cleanup ticks between leave it.
+func TestAParkedTasksWorktreeIsThereWhenItResumes(t *testing.T) {
+	f, boxes, _, _ := projectFleet(t, `milestones: [{id: m1, tasks: [{id: cart}, {id: checkout}]}]`)
+	rescueLocally(f)
+	ctx := context.Background()
+	base := time.Now().Truncate(time.Second).Add(-time.Hour)
+	at := func(m int) time.Time { return base.Add(time.Duration(m) * time.Minute) }
+	if _, err := f.AddProject(ctx, fleetapi.ProjectAdd{ID: "shop", Repo: "shop"}, at(0)); err != nil {
+		t.Fatal(err)
+	}
+	cart, checkout := planTask(t, f, "cart"), planTask(t, f, "checkout")
+	cartT, _ := f.db.Task(cart.Task)
+	coT, _ := f.db.Task(checkout.Task)
+	blocked := coT.Agent
+	if cartT.Agent == blocked {
+		t.Fatalf("both tasks on %s", blocked)
+	}
+
+	_, repo := gitRepos(t)
+	wt := filepath.Join(t.TempDir(), "shop.agent-checkout")
+	worktree(t, repo, wt, "fleet/agent-03/checkout")
+	put(t, wt, ".gitignore", "build/\n")
+	put(t, wt, "a.go", "package a // half done\n")
+	if err := os.MkdirAll(filepath.Join(wt, "build"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	put(t, wt, "build/cache.bin", "warm\n")
+	boxes[blocked].mu.Lock()
+	boxes[blocked].wts = []agent.Worktree{{Path: wt, Branch: "fleet/agent-03/checkout", Dirty: 2, Created: at(1).Unix()}}
+	boxes[blocked].mu.Unlock()
+
+	if _, err := f.Block(ctx, fleetapi.BlockRequest{From: blocked, On: "cart", Reason: "Reserve()"}, at(2)); err != nil {
+		t.Fatal(err)
+	}
+	sid := "s-" + blocked
+	boxes[blocked].transcript[sid] = strings.ReplaceAll(transcript, "s-agent-03", sid)
+	if err := f.Park(ctx, fleetapi.ParkRequest{From: blocked, Handoff: "half written"}, at(3)); err != nil {
+		t.Fatal(err)
+	}
+	f.Tick(ctx, at(4)) // rotates the parked agent
+	boxes[blocked].mu.Lock()
+	boxes[blocked].obs = healthy(blocked)
+	boxes[blocked].obs.Sessions[0].SessionID = "s-fresh"
+	boxes[blocked].mu.Unlock()
+	f.Tick(ctx, at(5))
+	f.cleanWG.Wait()
+	if a, _ := f.db.SessionArchive(sid); a == "" {
+		t.Fatal("the parked session was not archived")
+	}
+	f.retryWorktrees(ctx, at(6))
+	f.cleanWG.Wait()
+
+	merge(t, f, "cart", at(7))
+	f.tickPlans(ctx, at(7))
+	if c := planTask(t, f, "checkout"); c.State != ledger.PlanWorking {
+		t.Fatalf("not resumed: %+v", c)
+	}
+	if b, err := os.ReadFile(filepath.Join(wt, "a.go")); err != nil || string(b) != "package a // half done\n" {
+		t.Fatalf("the parked work: %q %v", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(wt, "build", "cache.bin")); err != nil || string(b) != "warm\n" {
+		t.Fatalf("the ignored files: %q %v", b, err)
+	}
+	if rows, _ := f.db.TaskWorktrees(checkout.Task); len(rows) != 0 {
+		t.Fatalf("recorded for removal: %+v", rows)
+	}
+}
+
+// Only a task's end for good removes its worktrees: a session rotated
+// stale, crashed or otherwise leaves them, alert's word kept.
+func TestOnlyAFinalOutcomeRemovesATasksWorktrees(t *testing.T) {
+	for _, tc := range []struct {
+		outcome string
+		removed bool
+	}{
+		{"done", true}, {"cancelled", true}, {"merged", true},
+		{"parked", false}, {"stale", false}, {"crashed", false}, {"rotated", false}, {"superseded", false}, {"undelivered", false},
+	} {
+		t.Run(tc.outcome, func(t *testing.T) {
+			f, boxes, _ := newSlots(t)
+			rescueLocally(f)
+			_, repo := gitRepos(t)
+			wt := filepath.Join(t.TempDir(), "repo.agent-01-x")
+			worktree(t, repo, wt, "fleet/agent-01/x")
+			put(t, wt, "a.go", "package a // half done\n")
+			now := time.Now().Add(2 * time.Second).Truncate(time.Second)
+			if err := f.db.OpenTask("t1", "agent-01", "operator", now.Add(-10*time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+			_ = f.db.CloseTask("t1", now.Add(-time.Minute), tc.outcome, "fleet/agent-01/x", "")
+			m := &archive.Manifest{Started: now.Add(-10 * time.Minute), Worktrees: []agent.Worktree{{Path: wt, Branch: "fleet/agent-01/x", Dirty: 1}}}
+			f.taskEnded(context.Background(), "agent-01", boxes["agent-01"], "t1", m, now)
+			f.cleanWG.Wait()
+			if exists(wt) == tc.removed {
+				t.Fatalf("there: %v, want removed: %v", exists(wt), tc.removed)
+			}
+		})
+	}
+}
+
+// Between the rescue and the drop the ledger is read again: a task reopened
+// meanwhile, another open task on its branch, or a slot's session in it
+// keeps the worktree, its rescue ref kept too.
+func TestTheDropRechecksTheTask(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		between func(f *Fleet)
+		using   string
+		why     string
+	}{
+		{name: "reopened", why: "task t1 is open", between: func(f *Fleet) { _ = f.db.OpenTask("t1", "agent-01", "operator", time.Now()) }},
+		{name: "another open task on its branch", why: "open task t2 names its branch", between: func(f *Fleet) {
+			_ = f.db.OpenTask("t2", "agent-01:2", "operator", time.Now())
+			_ = f.db.CloseTask("t2", time.Now(), "done", "fleet/agent-01/x", "")
+			_ = f.db.OpenTask("t2", "agent-01:2", "operator", time.Now())
+		}},
+		{name: "a session in it", using: "2", why: "slot 2's session works in it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _, _ := newSlots(t)
+			rescueLocally(f)
+			in := f.cleanIn
+			f.cleanIn = func(ctx context.Context, worker, script string, args ...string) ([]byte, error) {
+				if script == agent.SessionUsingScript {
+					return []byte(tc.using), nil
+				}
+				out, err := in(ctx, worker, script, args...)
+				if script == agent.RescueScript && args[2] == "rescue" && tc.between != nil {
+					tc.between(f)
+				}
+				return out, err
+			}
+			_, repo := gitRepos(t)
+			wt := filepath.Join(t.TempDir(), "repo.agent-01-x")
+			worktree(t, repo, wt, "fleet/agent-01/x")
+			put(t, wt, "a.go", "package a // half done\n")
+			now := time.Now().Add(2 * time.Second).Truncate(time.Second)
+			_ = f.db.OpenTask("t1", "agent-01", "operator", now.Add(-10*time.Minute))
+			_ = f.db.CloseTask("t1", now.Add(-time.Minute), "done", "fleet/agent-01/x", "")
+			_, _ = f.db.AddTaskWorktree(ledger.TaskWorktree{Task: "t1", Agent: "agent-01", Path: wt, Branch: "fleet/agent-01/x", Recorded: now})
+			rows, _ := f.db.PendingWorktrees("")
+			f.removeTaskWorktree(context.Background(), rows[0], now)
+			if !exists(wt) {
+				t.Fatal("removed")
+			}
+			rows, _ = f.db.TaskWorktrees("t1")
+			if rows[0].State != ledger.WorktreeLeft || !rows[0].Removed.IsZero() || !strings.Contains(rows[0].Why, tc.why) {
+				t.Fatalf("row: %+v", rows[0])
+			}
+		})
+	}
+}
+
+// A rescue that leaves files out keeps the worktree for review: you are
+// told what, once, and it is not tried again.
+func TestARescueThatLeavesFilesOutIsKeptForReview(t *testing.T) {
+	f, boxes, out := newSlots(t)
+	rescueLocally(f)
+	_, repo := gitRepos(t)
+	wt := filepath.Join(t.TempDir(), "repo.agent-01-x")
+	worktree(t, repo, wt, "fleet/agent-01/x")
+	put(t, wt, "a.go", "package a // half done\n")
+	put(t, wt, ".env", "TOKEN=not-a-real-one\n")
+	now := time.Now().Add(2 * time.Second).Truncate(time.Second)
+	_ = f.db.OpenTask("t1", "agent-01", "operator", now.Add(-10*time.Minute))
+	_ = f.db.CloseTask("t1", now.Add(-time.Minute), "done", "fleet/agent-01/x", "")
+	m := &archive.Manifest{Started: now.Add(-10 * time.Minute), Worktrees: []agent.Worktree{{Path: wt, Branch: "fleet/agent-01/x", Dirty: 2}}}
+	f.taskEnded(context.Background(), "agent-01", boxes["agent-01"], "t1", m, now)
+	f.cleanWG.Wait()
+	f.retryWorktrees(context.Background(), now.Add(time.Minute))
+	f.cleanWG.Wait()
+	if !exists(wt) || !exists(filepath.Join(wt, ".env")) {
+		t.Fatal("removed with a file left out of its rescue")
+	}
+	rows, _ := f.db.TaskWorktrees("t1")
+	if len(rows) != 1 || rows[0].State != ledger.WorktreePendingReview || !strings.HasPrefix(rows[0].RescuedRef, "refs/fleet/rescue/t1/") {
+		t.Fatalf("rows: %+v", rows)
+	}
+	if n := len(eventsOf(t, f, "fleet.worktree.rescue_review")); n != 1 {
+		t.Fatalf("%d review events, want 1", n)
+	}
+	out.mu.Lock()
+	told := strings.Join(out.alerts, "\n")
+	out.mu.Unlock()
+	if !strings.Contains(told, ".env") || !strings.Contains(told, wt) {
+		t.Fatalf("alerts: %q", told)
 	}
 }

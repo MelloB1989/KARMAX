@@ -103,3 +103,31 @@ func TestTaskWorktreesExistsOnAFreshAndAnExistingLedger(t *testing.T) {
 		t.Fatalf("add: %v %v", ok, err)
 	}
 }
+
+// A removed row is no worktree's: WorktreeAt finds the one still there, or
+// none. A row for review is not tried again.
+func TestWorktreeAtIgnoresRemovedRowsAndReviewIsNotPending(t *testing.T) {
+	db := open(t)
+	p := "/work/wt/r.agent-03-a"
+	_, _ = db.AddTaskWorktree(TaskWorktree{Task: "t1", Agent: "agent-03", Path: p, Recorded: t0})
+	_, _ = db.AddTaskWorktree(TaskWorktree{Task: "t2", Agent: "agent-03", Path: p, Recorded: t0.Add(time.Hour)})
+	if err := db.WorktreeRemoved("t2", p, "", "clean", t0.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if w, err := db.WorktreeAt(p); err != nil || w == nil || w.Task != "t1" {
+		t.Fatalf("at: %+v %v", w, err)
+	}
+	if err := db.WorktreeReview("t1", p, "refs/fleet/rescue/t1/1-abc1234", "kept for review: .env"); err != nil {
+		t.Fatal(err)
+	}
+	if ws, err := db.PendingWorktrees(""); err != nil || len(ws) != 0 {
+		t.Fatalf("pending: %+v %v", ws, err)
+	}
+	if ws, _ := db.TaskWorktrees("t1"); ws[0].State != WorktreePendingReview || ws[0].RescuedRef != "refs/fleet/rescue/t1/1-abc1234" {
+		t.Fatalf("row: %+v", ws[0])
+	}
+	_ = db.WorktreeRemoved("t1", p, "", "gone", t0.Add(3*time.Hour))
+	if w, err := db.WorktreeAt(p); err != nil || w != nil {
+		t.Fatalf("at, all removed: %+v %v", w, err)
+	}
+}

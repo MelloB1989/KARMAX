@@ -286,3 +286,34 @@ func TestAnAgentGivenATaskDuringAPassIsLeftAlone(t *testing.T) {
 		t.Errorf("skipped: %+v", rep.Skipped)
 	}
 }
+
+// A secret file goes only in a pass within an hour of the dry run that
+// listed it, and you are told the list, not only whoever ran the dry run.
+func TestASecretsDryRunListExpiresAndIsToldToYou(t *testing.T) {
+	f, _, out := newSlots(t)
+	f.cfg.Code = t.TempDir()
+	c := fakeCleanups(f)
+	now := t0.Add(30 * 24 * time.Hour)
+	c.out["agent-01"] = "would\t4\t/work/.secrets/deploy_key\ta secret file, unused\n"
+	if _, err := f.Cleanup(context.Background(), true, now); err != nil {
+		t.Fatal(err)
+	}
+	out.mu.Lock()
+	told := strings.Join(out.alerts, "\n")
+	out.mu.Unlock()
+	if !strings.Contains(told, "agent-01 /work/.secrets/deploy_key") {
+		t.Fatalf("alerts: %q", told)
+	}
+	c.out["agent-01"] = ""
+	for _, tc := range []struct {
+		after  time.Duration
+		listed bool
+	}{{30 * time.Minute, true}, {2 * time.Hour, false}} {
+		if _, err := f.Cleanup(context.Background(), false, now.Add(tc.after)); err != nil {
+			t.Fatal(err)
+		}
+		if got := slices.Contains(c.in["agent-01"], "/work/.secrets/deploy_key"); got != tc.listed {
+			t.Errorf("after %s: passed the list %v, want %v (%q)", tc.after, got, tc.listed, c.in["agent-01"])
+		}
+	}
+}
