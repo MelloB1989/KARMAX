@@ -16,13 +16,16 @@ import (
 // mergePoll is how often a running merge is looked at again.
 var mergePoll = 5 * time.Second
 
-const mergeUse = "merge <task> [--project P] [--queue] [--wait D] [--json] | merge ls [--project P] [--all] [--json]"
+const mergeUse = "merge <task> [--project P] [--queue] [--wait D] [--json] | merge ls [--project P] [--all] [--json] | merge cancel <task> [--project P]"
 
 // mergeCmd is `fleetctl merge <task> [--queue]`: queue a task's branch for its gates, or merge it once they are green;
 // and `fleetctl merge ls`, the queue.
 func mergeCmd(args []string) error {
 	if len(args) > 0 && args[0] == "ls" {
 		return mergeList(args[1:])
+	}
+	if len(args) > 0 && args[0] == "cancel" {
+		return mergeCancel(args[1:])
 	}
 	var r fleetapi.MergeRequest
 	var wait time.Duration
@@ -60,6 +63,30 @@ func mergeCmd(args []string) error {
 		return printJSON(m)
 	}
 	return mergeTable(os.Stdout, []fleetapi.Merge{*m}, time.Now())
+}
+
+// mergeCancel is `fleetctl merge cancel <task>`: the operator ends an open merge, its checks, worktrees and ref.
+func mergeCancel(args []string) error {
+	var r fleetapi.MergeRequest
+	_, pos, err := flags("merge cancel", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&r.Project, "project", "", "")
+	})
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, mergeUse); err != nil {
+		return err
+	}
+	r.Task = pos[0]
+	c, err := newClient()
+	if err != nil {
+		return err
+	}
+	var m fleetapi.Merge
+	if err := c.do("POST", fleetapi.PathMerges+"/cancel", r, &m); err != nil {
+		return err
+	}
+	return mergeTable(os.Stdout, []fleetapi.Merge{m}, time.Now())
 }
 
 func mergeByID(c *client, project string, id int64) (*fleetapi.Merge, error) {

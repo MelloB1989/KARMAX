@@ -98,3 +98,19 @@ func TestMergeTableShowsEachGate(t *testing.T) {
 		}
 	}
 }
+
+func TestMergeCancelAsksFleetdToEndTheMerge(t *testing.T) {
+	var path string
+	var in fleetapi.MergeRequest
+	mergeEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.Method + " " + r.URL.Path
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		_ = json.NewEncoder(w).Encode(fleetapi.Merge{ID: 4, Project: "shop", Item: "cart", State: "cancelled"})
+	}))
+	if err := mergeCmd([]string{"cancel", "cart", "--project", "shop"}); err != nil {
+		t.Fatal(err)
+	}
+	if path != "POST "+fleetapi.PathMerges+"/cancel" || in.Task != "cart" || in.Project != "shop" || in.Queue {
+		t.Fatalf("asked %s %+v", path, in)
+	}
+}

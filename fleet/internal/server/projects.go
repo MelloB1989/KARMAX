@@ -40,6 +40,7 @@ type JobOps interface {
 type MergeOps interface {
 	MergeList(project string, open bool) ([]fleetapi.Merge, error)
 	RequestMerge(ctx context.Context, r fleetapi.MergeRequest, now time.Time) (*fleetapi.Merge, error)
+	CancelMerge(ctx context.Context, project, task, by string, now time.Time) (*fleetapi.Merge, error)
 }
 
 // ViewOps is the project view's custom views (views engine): command output only for the full scope.
@@ -271,6 +272,21 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		}
 		asLead(r, &in.From)
 		return m.RequestMerge(r.Context(), in, time.Now())
+	}, fullOnly...)
+	route("POST "+fleetapi.PathMerges+"/cancel", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		m, err := opsAs[MergeOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		var in fleetapi.MergeRequest
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		by := ledger.Operator
+		if c := callerOf(r); c != nil {
+			by = c.Login
+		}
+		return m.CancelMerge(r.Context(), in.Project, in.Task, by, time.Now())
 	}, fullOnly...)
 
 	route("GET "+fleetapi.PathViews, func(w http.ResponseWriter, r *http.Request) (any, error) {
