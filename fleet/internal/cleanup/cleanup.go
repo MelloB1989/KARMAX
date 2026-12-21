@@ -39,6 +39,9 @@ ref=$(mktemp) || exit 1
 trap 'rm -f "$ref"' EXIT
 touch -d "@$cut" "$ref" || exit 1
 say() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4"; }
+# git runs no hooks, fsmonitor or signature checks: agents can write a
+# repository's .git.
+git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c log.showSignature=false "$@"; }
 kib() { du -skx -- "$1" 2>/dev/null | cut -f1; }
 plural() { if [ "$1" = 1 ]; then echo "1 $2"; else echo "$1 $3"; fi; }
 

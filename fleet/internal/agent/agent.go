@@ -843,6 +843,9 @@ exit 1`
 const RescueScript = `d=$1 task=$2 step=$3 remote=${4:-origin} since=${5:-0} max=${6:-0} mark=$7 force=$8
 export GIT_TERMINAL_PROMPT=0
 say() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4"; exit 0; }
+# git runs no hooks, fsmonitor or signature checks: agents can write a
+# repository's .git.
+git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c log.showSignature=false "$@"; }
 case $step in dry | rescue | drop) ;; *) echo "rescue: no step $step" >&2; exit 2 ;; esac
 [ "$max" -gt 0 ] 2>/dev/null || max=5242880
 [ -e "$d/.git" ] || say gone "" "no worktree at $d"
@@ -966,7 +969,7 @@ if [ -n "$s" ]; then
 	c=$(GIT_AUTHOR_NAME=fleetd GIT_AUTHOR_EMAIL=fleetd@localhost GIT_COMMITTER_NAME=fleetd GIT_COMMITTER_EMAIL=fleetd@localhost \
 		git -C "$d" commit-tree "$tr" ${head:+-p "$head"} -m "fleet: rescue of $d, task $task") || say failed "" "could not snapshot $d"
 fi
-ref=refs/fleet/rescue/$task/$(date +%s%N)-$(git -C "$d" rev-parse --short "$c")
+ref=refs/fleet/rescue/$task/$(date +%s%N)-$(git -C "$d" rev-parse --short --end-of-options "$c")
 git check-ref-format "$ref" || say failed "" "$ref is no ref name"
 git -C "$d" update-ref "$ref" "$c" "" || say failed "" "could not write $ref"
 if ! git -C "$d" push -q "$remote" "$ref:$ref" >&2; then

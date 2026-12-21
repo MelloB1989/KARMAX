@@ -370,3 +370,22 @@ func TestRescueScriptPushesToTheReposOrigin(t *testing.T) {
 	}
 	run(t, remote, "git", "rev-parse", "--verify", r.Ref)
 }
+
+// A repository's own hooks never run in a rescue: agents can write its .git.
+func TestRescueScriptRunsNoHooks(t *testing.T) {
+	_, repo, wt := gitRepo(t)
+	ran := filepath.Join(t.TempDir(), "ran")
+	for _, h := range []string{"pre-push", "post-checkout", "reference-transaction"} {
+		hook := filepath.Join(repo, ".git", "hooks", h)
+		if err := os.WriteFile(hook, []byte("#!/bin/sh\ntouch "+ran+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, wt, "a.go", "package a // changed\n")
+	if r := rescueAll(t, wt, "t1", nil); r.Result != RescueRescued {
+		t.Fatalf("got %+v", r)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Fatal("a hook ran")
+	}
+}
