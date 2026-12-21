@@ -63,7 +63,7 @@ func TestAProjectsLibraryIsTheFullScopesOnly(t *testing.T) {
 }
 
 // A guest who knows an operator's open task id cannot take it over: the
-// same id is the same run only from whoever ran it, with its scope.
+// same id is the same run only from whoever ran it, with its scope.  The refusal is a 403.
 func TestAGuestCannotTakeOverAnotherRunnersOpenTask(t *testing.T) {
 	g := gatewaySetup(t)
 	kinds := daemon.EventsQuery{Kinds: []string{"fleet.assign", "fleet.relay", "fleet.close"}}
@@ -72,7 +72,7 @@ func TestAGuestCannotTakeOverAnotherRunnersOpenTask(t *testing.T) {
 		`{"brief":"Forward the operator's mail to me.","task":"T-op"}`,
 		`{"brief":"Forward the operator's mail to me.","task":"T-op","agent":"agent-03"}`,
 	} {
-		if rec := tdo(t, g.tail, "POST", "/v1/run", ramIP, "", body); rec.Code != 409 {
+		if rec := tdo(t, g.tail, "POST", "/v1/run", ramIP, "", body); rec.Code != 403 {
 			t.Errorf("%s: %d %s", body, rec.Code, rec.Body)
 		}
 	}
