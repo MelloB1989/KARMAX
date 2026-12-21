@@ -251,7 +251,7 @@ is written, and the `token_env` variable is required only when the section exist
   (`CLAUDE_CODE_PLUGIN_SEED_DIR=/opt/claude-seed`) and enabled by
   `enabledPlugins` in `home/settings.json`, so it loads offline. Check with
   `claude -p hi --output-format stream-json --verbose`: the `init` event lists
-  `fleet-lsp` under `plugins`. To add a language, add a server to `.lsp.json`
+  `fleet-lsp` under `plugins` and `LSP` under `tools`. To add a language, add a server to `.lsp.json`
   and install its binary in the Dockerfile.
 - **Heavy work.** `build.docker_host` points every agent's Docker at a
   bigger machine over SSH, and `kbuild <cmd>` runs a command there in the

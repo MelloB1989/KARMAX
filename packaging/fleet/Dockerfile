@@ -78,9 +78,9 @@ ARG SHELLCHECK_VERSION=0.12.0
 RUN set -eux; arch=$(dpkg --print-architecture); \
     case "$arch" in amd64) rf=x86_64; sc=x86_64 ;; arm64) rf=aarch64; sc=aarch64 ;; *) exit 1 ;; esac; \
     export PATH=/usr/local/go/bin:$PATH GOBIN=/usr/local/bin GOCACHE=/tmp/gocache GOMODCACHE=/tmp/gomod GOFLAGS=-mod=readonly; \
-    go install "golang.org/x/tools/gopls@${GOPLS_VERSION}" \
-               "honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}" \
-               "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"; \
+    go install "golang.org/x/tools/gopls@${GOPLS_VERSION}"; \
+    go install "honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}"; \
+    go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"; \
     chmod -R u+w /tmp/gomod; rm -rf /tmp/gocache /tmp/gomod; \
     npm install -g "typescript@${TYPESCRIPT_VERSION}" "typescript-language-server@${TSSERVER_LS_VERSION}" \
         "pyright@${PYRIGHT_VERSION}" "yaml-language-server@${YAML_LS_VERSION}"; \
