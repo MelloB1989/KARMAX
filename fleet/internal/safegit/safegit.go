@@ -17,10 +17,11 @@ type Options struct {
 	Alert      func(repo, reason string)       // a refused repo, once per repo per hour
 	Warn       func(repo, reason string)       // a planted hook (it never runs), once per repo per hour
 	Trusted    func(repo string) (Trust, bool) // what the operator trusted of a repo's config
-	// Untrusted is set where agents can write the repos while git reads
-	// them (the local-mount setup): see the package doc's TOCTOU note.
-	// TODO: run read-only commands in a throwaway container then.
-	Untrusted bool
+	// Untrusted are the dirs agents can write while git reads them (the
+	// local-mount setup): git in a repo under one runs in Box, but for
+	// the plumbing in hostWrites. See the package doc.
+	Untrusted []string
+	Box       Box
 }
 
 var opts atomic.Pointer[Options]
@@ -45,6 +46,7 @@ var overrides = []string{
 	"commit.gpgSign=false", "tag.gpgSign=false", "credential.helper=", "protocol.file.allow=never",
 	"protocol.ext.allow=never", "uploadpack.packObjectsHook=", "diff.external=", "submodule.recurse=false",
 	"fetch.recurseSubmodules=false", "maintenance.auto=false", "gc.auto=0", "safe.bareRepository=explicit",
+	"gpg.ssh.program=false", "gpg.x509.program=false", "diff.ignoreSubmodules=all", "status.submoduleSummary=false",
 }
 
 // Env is the environment for git: fleetd's own, without any GIT_* of it, and
@@ -103,7 +105,7 @@ func vars() []string {
 
 // Args is git's argv after "git": the overrides, then args (which may start
 // with -c pairs of the caller's), with --no-ext-diff --no-textconv after a
-// diff, log or show.
+// diff, log or show, and --ignore-submodules=all after a diff or status.
 func Args(args ...string) []string {
 	full := []string{"--no-pager"}
 	for _, kv := range overrides {
@@ -119,33 +121,73 @@ func Args(args ...string) []string {
 	}
 	full = append(full, args[:i+1]...)
 	switch args[i] {
-	case "diff", "log", "show":
+	case "diff":
+		full = append(full, "--no-ext-diff", "--no-textconv", "--ignore-submodules=all")
+	case "log", "show":
 		full = append(full, "--no-ext-diff", "--no-textconv")
+	case "status":
+		full = append(full, "--ignore-submodules=all")
 	}
 	return append(full, args[i+1:]...)
 }
 
 // Command is git args in dir, once dir's repo has passed the gate, on the
-// git dir and work tree the gate read. The caller sets Stdout and Stderr;
-// Env holds Env(extra...).
+// git dir and work tree the gate read: in the box when the repo is
+// untrusted, else on this host. The caller sets Stdout and Stderr.
 func Command(ctx context.Context, dir string, extra []string, args ...string) (*exec.Cmd, error) {
 	r, err := resolve(dir)
 	if err != nil {
 		return nil, err
 	}
-	argv := append(append([]string{"-C", dir}, r.gitFlags()...), Args(args...)...)
-	cmd := exec.CommandContext(ctx, "git", argv...)
+	o := current()
+	if o.untrusted(r) && !hostWrite(args) {
+		argv, err := boxArgv(ctx, o, r, dir, extra, gitArgv(r, dir, args))
+		if err != nil {
+			return nil, err
+		}
+		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		cmd.Env = Env()
+		return cmd, nil
+	}
+	if !o.untrusted(r) && touchesWorkTree(args) {
+		if err := nestedRepos(r); err != nil {
+			return nil, err
+		}
+	}
+	return hostCommand(ctx, r, dir, extra, args), nil
+}
+
+// hostCommand is git args on this host, on r.
+func hostCommand(ctx context.Context, r repo, dir string, extra []string, args []string) *exec.Cmd {
+	argv := gitArgv(r, dir, args)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = Env(append(r.gitEnv(), extra...)...)
-	return cmd, nil
+	return cmd
+}
+
+// gitArgv is git's whole command line on r, from "git".
+func gitArgv(r repo, dir string, args []string) []string {
+	return append(append([]string{"git", "-C", dir}, r.gitFlags()...), Args(args...)...)
 }
 
 // Argv is the whole command line for a runner that takes an argv and no env,
-// once dir's repo has passed the gate: env(1) unsets fleetd's GIT_* and sets
-// Env's.
+// once dir's repo has passed the gate: docker exec into the box for an
+// untrusted repo, else env(1), which unsets fleetd's GIT_* and sets Env's.
 func Argv(dir string, args ...string) ([]string, error) {
 	r, err := resolve(dir)
 	if err != nil {
 		return nil, err
+	}
+	o := current()
+	if o.untrusted(r) && !hostWrite(args) {
+		ctx, cancel := context.WithTimeout(context.Background(), BoxTimeout)
+		defer cancel()
+		return boxArgv(ctx, o, r, dir, nil, gitArgv(r, dir, args))
+	}
+	if !o.untrusted(r) && touchesWorkTree(args) {
+		if err := nestedRepos(r); err != nil {
+			return nil, err
+		}
 	}
 	argv := []string{"env"}
 	for _, kv := range os.Environ() {
@@ -153,6 +195,5 @@ func Argv(dir string, args ...string) ([]string, error) {
 			argv = append(argv, "-u", k)
 		}
 	}
-	argv = append(append(append(argv, vars()...), r.gitEnv()...), "git", "-C", dir)
-	return append(append(argv, r.gitFlags()...), Args(args...)...), nil
+	return append(append(append(argv, vars()...), r.gitEnv()...), gitArgv(r, dir, args)...), nil
 }
