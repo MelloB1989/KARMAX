@@ -2,6 +2,7 @@ package views
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -21,10 +22,12 @@ type OpenMsg struct {
 }
 
 type fetchedMsg struct {
-	id   int64
-	rows Rows
-	err  error
-	at   time.Time
+	id, seq int64
+	rows    Rows
+	err     error
+	at      time.Time
+	md      []string // markdown rendered off the UI goroutine, at mdW
+	mdW     int
 }
 
 type tickMsg struct{ id, gen int64 }
@@ -42,12 +45,17 @@ type Model struct {
 	theme Theme
 	now   func() time.Time
 
+	title    string
 	rows     Rows
-	have     bool // rows holds a fetch's result
-	fetched  time.Time
+	have     bool      // rows holds a fetch's result
+	fetched  time.Time // the last good fetch
 	fetchErr error
 	loading  bool
+	loadAt   time.Time // when the running fetch started
+	seq      int64     // the running fetch; results of others are dropped
 	tickGen  int64
+	gen      int64 // bumped whenever shown changes
+	dataGen  int64 // bumped whenever rows changes
 
 	shown  []Row    // rows after where, filter, sort and grouping
 	groups []string // each shown row's group, with group_by
@@ -63,7 +71,17 @@ type Model struct {
 	lastW      int
 	lastH      int
 	mdCache    []string
-	mdCacheFor string
+	mdCacheFor [2]int64 // width and generation mdCache was drawn for
+	wCache     widthCache
+	logCache   []string
+	logFor     int64
+	renderErr  error // the last View's recovered panic
+}
+
+type widthCache struct {
+	w, gen int64
+	cols   []Column
+	ws     []int
 }
 
 // New is spec's view, fetching from env.
@@ -72,6 +90,11 @@ func New(spec *Spec, env Env, theme Theme) *Model {
 	if env.Now == nil {
 		m.now = time.Now
 	}
+	m.title = spec.Title
+	if t, err := spec.Expand(spec.Title, env.Project); err == nil {
+		m.title = t
+	}
+	m.title = clean(m.title)
 	m.src, m.bad = NewSource(spec, env)
 	return m
 }
@@ -84,9 +107,9 @@ func Broken(path string, err error, theme Theme) *Model {
 // Title is the tab's title.
 func (m *Model) Title() string {
 	if m.spec == nil {
-		return "⚠ " + baseName(m.path)
+		return "⚠ " + clean(baseName(m.path))
 	}
-	return m.spec.Title
+	return m.title
 }
 
 // Spec is the view's spec, nil for a Broken one.
@@ -110,53 +133,95 @@ func (m *Model) tick() tea.Cmd {
 	return tea.Tick(m.spec.Refresh, func(time.Time) tea.Msg { return tickMsg{id: id, gen: gen} })
 }
 
+// fetchGrace is how long past its source's timeout a fetch may run before
+// the view gives up on it.
+const fetchGrace = 5 * time.Second
+
 func (m *Model) fetch() tea.Cmd {
 	if m.loading || m.src == nil {
 		return nil
 	}
-	m.loading = true
-	src, id, now, timeout := m.src, m.id, m.now, m.spec.Source.Timeout
+	m.loading, m.loadAt = true, m.now()
+	m.seq++
+	src, id, seq, now, timeout := m.src, m.id, m.seq, m.now, m.spec.Source.Timeout
+	mdW, dark := 0, m.theme.Dark
+	if m.spec.Layout == "markdown" {
+		mdW = max(m.lastW, 80)
+	}
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout+5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout+fetchGrace)
 		defer cancel()
 		rows, err := safeFetch(ctx, src)
-		return fetchedMsg{id: id, rows: rows, err: err, at: now()}
+		msg := fetchedMsg{id: id, seq: seq, rows: rows, err: err, at: now()}
+		if err == nil && mdW > 0 && rows.Text != "" {
+			msg.md, msg.mdW = renderMarkdown(capMarkdown(rows.Text), mdW, dark), mdW
+		}
+		return msg
 	}
 }
 
-func safeFetch(ctx context.Context, src Source) (r Rows, err error) {
-	defer func() {
-		if p := recover(); p != nil {
-			r, err = Rows{}, fmt.Errorf("source failed: %v", p)
-		}
+// safeFetch is src.Fetch, which returns by ctx's deadline even when the
+// source does not honour ctx, and turns a panic into an error.
+func safeFetch(ctx context.Context, src Source) (Rows, error) {
+	type result struct {
+		r   Rows
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				done <- result{Rows{}, fmt.Errorf("source failed: %v", p)}
+			}
+		}()
+		r, err := src.Fetch(ctx)
+		done <- result{r, err}
 	}()
-	return src.Fetch(ctx)
+	select {
+	case res := <-done:
+		return res.r, res.err
+	case <-ctx.Done():
+		return Rows{}, errors.New("timed out")
+	}
 }
 
 // Update handles the view's own messages and, when it has focus, keys.
 func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case fetchedMsg:
-		if msg.id != m.id {
+		if msg.id != m.id || msg.seq != 0 && msg.seq != m.seq {
 			return m, nil
 		}
 		m.loading = false
-		m.fetched = msg.at
 		m.fetchErr = msg.err
 		if msg.err == nil {
-			m.rows, m.have = msg.rows, true
-			m.mdCache = nil
+			m.rows, m.have, m.fetched = msg.rows, true, msg.at
+			m.dataGen++
 			m.derive()
+			if msg.md != nil {
+				m.mdCache, m.mdCacheFor = msg.md, [2]int64{int64(msg.mdW), m.mdGen()}
+			}
 		}
 	case tickMsg:
 		if msg.id != m.id || msg.gen != m.tickGen {
 			return m, nil
 		}
+		m.watchdog()
 		return m, tea.Batch(m.fetch(), m.tick())
 	case tea.KeyPressMsg:
 		return m, m.key(msg)
 	}
 	return m, nil
+}
+
+// watchdog gives up on a fetch that has run well past its timeout, so
+// loading never sticks; its result, if it ever comes, is dropped.
+func (m *Model) watchdog() {
+	if m.loading && m.now().Sub(m.loadAt) > m.spec.Source.Timeout+2*fetchGrace {
+		m.loading = false
+		m.seq++
+		m.fetchErr = errors.New("the fetch did not finish")
+	}
 }
 
 // SetRows sets the view's data as a fetch would; for tests and callers
@@ -227,6 +292,10 @@ func (m *Model) textual() bool { return m.spec.Layout == "markdown" || m.spec.La
 func (m *Model) move(d int) {
 	switch {
 	case m.textual():
+		if m.follow && m.spec.Layout == "log" {
+			// following, the view sits at the end even before it is drawn
+			m.scroll = max(0, len(m.logLines())-max(1, m.lastH-1))
+		}
 		m.scroll = max(0, m.scroll+d)
 		m.follow = false
 		if d >= 1<<29 {
@@ -337,6 +406,7 @@ func (m *Model) derive() {
 		}
 	}
 	m.sel = max(0, min(m.sel, len(m.shown)-1))
+	m.gen++
 }
 
 func (m *Model) rowHas(r Row, needle string) bool {

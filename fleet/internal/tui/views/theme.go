@@ -151,7 +151,7 @@ func count(n float64) string {
 	case n == math.Trunc(n):
 		return fmt.Sprintf("%d", int64(n))
 	}
-	return fmt.Sprintf("%.2f", n)
+	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.2f", n), "0"), ".")
 }
 
 // fit cuts s (which may hold ANSI styles) to w cells, with … when cut, and
