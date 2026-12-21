@@ -66,7 +66,7 @@ RUN set -eux; arch=$(dpkg --print-architecture); \
 # Code intelligence and linters, pinned. The language servers are what Claude
 # Code's LSP tool talks to (home/plugins/fleet-tools wires them up); the rest
 # are for agents' own checks. Go tools build into /usr/local/bin.
-ARG GOPLS_VERSION=v0.25.0
+ARG GOPLS_VERSION=v0.23.0
 ARG GOLANGCI_LINT_VERSION=v2.16.0
 ARG STATICCHECK_VERSION=v0.8.2
 ARG TYPESCRIPT_VERSION=5.9.3
