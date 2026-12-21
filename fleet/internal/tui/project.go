@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"image/color"
@@ -85,9 +86,11 @@ type (
 		err   error
 	}
 	projTickMsg struct{ gen int }
-	// projPickedMsg says the project changed: tabs drop what they hold.
-	projPickedMsg struct{ id string }
 )
+
+// threadWindow is how many of the newest thread messages each poll asks
+// for again, for their delivered and read marks.
+const threadWindow = 50
 
 func newProjState() *projState {
 	ps := &projState{inflight: map[string]bool{}, now: time.Now}
@@ -97,13 +100,20 @@ func newProjState() *projState {
 	return ps
 }
 
-// start is project mode coming on: the list, the project and a new poll chain.
+// start is project mode coming on: the list, the project and a new poll
+// chain; a fetch the last time left on its way no longer holds the next.
 func (ps *projState) start(c *Ctx) tea.Cmd {
 	ps.shown = true
 	ps.gen++
+	ps.inflight = map[string]bool{}
 	cmds := []tea.Cmd{ps.fetchList(c), ps.tick()}
 	if ps.id != "" {
-		cmds = append(cmds, ps.refresh(c, true))
+		cmds = append(cmds, ps.refresh(c, ps.specs == nil))
+	}
+	for _, t := range ps.tabs[ps.fixed:] {
+		if v, ok := t.(*projView); ok {
+			cmds = append(cmds, v.init()) // its refresh chain stopped with the view
+		}
 	}
 	return tea.Batch(cmds...)
 }
@@ -121,9 +131,24 @@ func (ps *projState) choose(id string, c *Ctx) tea.Cmd {
 		return nil
 	}
 	ps.id, ps.detail, ps.err, ps.board, ps.threads, ps.after, ps.approved, ps.specs = id, nil, nil, nil, nil, 0, nil, nil
+	ps.jobsErr, ps.apprErr = nil, nil
 	ps.tabs = ps.tabs[:ps.fixed]
-	ps.inflight = map[string]bool{}
-	return tea.Batch(ps.refresh(c, true), func() tea.Msg { return projPickedMsg{id: id} })
+	ps.inflight = map[string]bool{"list": ps.inflight["list"]}
+	for _, t := range ps.tabs {
+		if b, ok := t.(interface{ base() *projBase }); ok {
+			b.base().pane = nil
+		}
+	}
+	return ps.refresh(c, true)
+}
+
+// repick is p: back to the project list.
+func (ps *projState) repick(c *Ctx) tea.Cmd {
+	if len(ps.list) < 2 && ps.listed && ps.listErr == nil {
+		return toastCmd("this fleet has one project", false)
+	}
+	ps.choose("", c)
+	return ps.fetchList(c)
 }
 
 // once runs fetch unless one of its kind is on its way.
@@ -150,7 +175,10 @@ func (ps *projState) fetchList(c *Ctx) tea.Cmd {
 // refresh asks for the project, its jobs, new thread messages and its
 // approvals; views too when all.
 func (ps *projState) refresh(c *Ctx, all bool) tea.Cmd {
-	id, cl, after := ps.id, c.Client, ps.after
+	id, cl, after := ps.id, c.Client, int64(0)
+	if n := len(ps.threads); n > threadWindow {
+		after = ps.threads[n-threadWindow-1].ID
+	}
 	if id == "" {
 		return nil
 	}
@@ -184,8 +212,6 @@ func (ps *projState) refresh(c *Ctx, all bool) tea.Cmd {
 // update takes the project view's shared messages, whichever tab is shown.
 func (ps *projState) update(msg tea.Msg, c *Ctx) tea.Cmd {
 	switch m := msg.(type) {
-	case tea.WindowSizeMsg:
-		ps.termSize = [2]int{m.Width, m.Height}
 	case projTickMsg:
 		if m.gen != ps.gen || !ps.shown {
 			return nil
@@ -197,6 +223,7 @@ func (ps *projState) update(msg tea.Msg, c *Ctx) tea.Cmd {
 		return tea.Batch(cmds...)
 	case projListMsg:
 		ps.inflight["list"] = false
+		scrub(m.list)
 		ps.list, ps.listErr, ps.listed = m.list, m.err, true
 		if ps.id == "" && len(m.list) == 1 {
 			return ps.choose(m.list[0].ID, c)
@@ -208,6 +235,7 @@ func (ps *projState) update(msg tea.Msg, c *Ctx) tea.Cmd {
 		ps.inflight["detail"] = false
 		ps.err, ps.at = m.err, c.Now
 		if m.err == nil {
+			scrub(m.d)
 			ps.detail = m.d
 		}
 	case projJobsMsg:
@@ -217,6 +245,7 @@ func (ps *projState) update(msg tea.Msg, c *Ctx) tea.Cmd {
 		ps.inflight["jobs"] = false
 		ps.jobsErr = m.err
 		if m.err == nil {
+			scrub(m.b)
 			ps.board = m.b
 		}
 	case projThreadsMsg:
@@ -224,15 +253,11 @@ func (ps *projState) update(msg tea.Msg, c *Ctx) tea.Cmd {
 			return nil
 		}
 		ps.inflight["threads"] = false
-		if m.err != nil || m.after != ps.after {
+		if m.err != nil {
 			return nil
 		}
-		for _, x := range m.msgs {
-			if x.ID > ps.after {
-				ps.threads = append(ps.threads, x)
-				ps.after = x.ID
-			}
-		}
+		scrub(m.msgs)
+		ps.mergeThreads(m.msgs)
 	case projApprovalsMsg:
 		if m.id != ps.id {
 			return nil
@@ -240,6 +265,7 @@ func (ps *projState) update(msg tea.Msg, c *Ctx) tea.Cmd {
 		ps.inflight["approvals"] = false
 		ps.apprErr = m.err
 		if m.err == nil {
+			scrub(m.a)
 			ps.approved = m.a
 		}
 	case projViewsMsg:
@@ -250,6 +276,7 @@ func (ps *projState) update(msg tea.Msg, c *Ctx) tea.Cmd {
 		if m.err != nil {
 			return nil
 		}
+		scrub(m.specs)
 		ps.specs = m.specs
 		ps.tabs = ps.tabs[:ps.fixed]
 		var cmds []tea.Cmd
@@ -261,6 +288,21 @@ func (ps *projState) update(msg tea.Msg, c *Ctx) tea.Cmd {
 		return tea.Batch(cmds...)
 	}
 	return nil
+}
+
+// mergeThreads takes a poll's messages: newer ones are added in order, ones
+// held already replaced, for their marks.
+func (ps *projState) mergeThreads(msgs []fleetapi.ThreadMessage) {
+	for _, x := range msgs {
+		if x.ID > ps.after {
+			ps.threads = append(ps.threads, x)
+			ps.after = x.ID
+			continue
+		}
+		if i, ok := slices.BinarySearchFunc(ps.threads, x.ID, func(m fleetapi.ThreadMessage, id int64) int { return cmp.Compare(m.ID, id) }); ok {
+			ps.threads[i] = x
+		}
+	}
 }
 
 // summary is the project's summary: the detail's, else the list's.

@@ -20,28 +20,29 @@ type projBase struct {
 
 func (b *projBase) Visible(fleetapi.Me) bool { return true }
 func (b *projBase) Fullscreen() bool         { return b.pane != nil && b.pane.viewing() }
+func (b *projBase) base() *projBase          { return b }
+
+// Background: an open task detail's answers land while another tab is shown.
+func (b *projBase) Background(msg tea.Msg) bool { return b.pane != nil && isPaneMsg(msg) }
 
 // paneCapturing: the artifact viewer or the diff's search takes the keys.
 func (b *projBase) paneCapturing() bool { return b.pane != nil && b.pane.capturing() }
 
-// common takes the shared messages and the detail's keys; done says the key was used.
-func (b *projBase) common(msg tea.Msg, c *Ctx) (cmd tea.Cmd, done bool) {
-	cmd = b.ps.update(msg, c)
-	if _, ok := msg.(projPickedMsg); ok {
-		b.pane = nil
-	}
+// common takes the detail's messages and keys; done says the key was used.
+// The shared messages are the app's to give projState, in either mode.
+func (b *projBase) common(msg tea.Msg, c *Ctx) (tea.Cmd, bool) {
 	k, isKey := msg.(tea.KeyPressMsg)
 	if b.pane != nil {
 		if isKey && k.String() == "esc" && !b.pane.capturing() {
 			b.pane = nil
-			return cmd, true
+			return nil, true
 		}
-		return tea.Batch(cmd, b.pane.update(msg, c)), isKey
+		return b.pane.update(msg, c), isKey
 	}
 	if isKey && b.ps.picking() {
-		return tea.Batch(cmd, b.ps.pickerKey(k.String(), c)), true
+		return b.ps.pickerKey(k.String(), c), true
 	}
-	return cmd, false
+	return nil, false
 }
 
 // open shows plan task id's detail over the tab.
@@ -152,7 +153,7 @@ func (o *projOverview) body(c *Ctx, w, h int) string {
 	listW, listH := w, h-1
 	var side []string
 	if wide {
-		listW, side = w-54, o.panel(c, 52, false)
+		listW, side = w-55, o.panel(c, 52, false) // the list, " │ ", the panel
 	} else {
 		side = o.panel(c, w, h < 30)
 		listH = h - 1 - len(side) - 1

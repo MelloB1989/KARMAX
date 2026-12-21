@@ -183,9 +183,9 @@ func (f *Fake) Jobs(ctx context.Context, q JobQuery) (*JobBoard, error) {
 func (f *Fake) Artifacts(ctx context.Context, project, task string) ([]Artifact, error) {
 	now := f.Now()
 	all := []Artifact{
-		{ID: 33, Task: "20261221-m1-web-5e6f", Project: "shop", Job: "j-0190", Agent: "agent-05", Name: "signup-mobile.png", Kind: "screenshot", Path: "/fleet/artifacts/shop/m1-web/signup-mobile.png", Size: 182_331, Mime: "image/png", At: now.Add(-15 * time.Minute)},
-		{ID: 32, Task: "20261221-m1-web-5e6f", Project: "shop", Job: "j-0190", Agent: "agent-05", Name: "lighthouse.html", Kind: "report", Path: "/fleet/artifacts/shop/m1-web/lighthouse.html", Size: 412_009, Mime: "text/html", At: now.Add(-15 * time.Minute)},
-		{ID: 31, Task: "20261221-m2-cart-7a8b", Project: "shop", Job: "j-0185", Agent: "agent-01", Name: "test-output.txt", Kind: "log", Path: "/fleet/artifacts/shop/m2-cart/j-0185.txt", Size: 8_220, Mime: "text/plain", At: now.Add(-27 * time.Minute)},
+		{ID: 33, Task: "20261221-m1-web-5e6f", Project: "shop", Job: "j-0190", Agent: "agent-05", Name: "signup-mobile.png", Kind: "screenshot", Path: "/fleet/artifacts/shop/20261221-m1-web-5e6f/j-0190/signup-mobile.png", Size: 182_331, Mime: "image/png", At: now.Add(-15 * time.Minute)},
+		{ID: 32, Task: "20261221-m1-web-5e6f", Project: "shop", Job: "j-0190", Agent: "agent-05", Name: "lighthouse.html", Kind: "report", Path: "/fleet/artifacts/shop/20261221-m1-web-5e6f/j-0190/lighthouse.html", Size: 412_009, Mime: "text/html", At: now.Add(-15 * time.Minute)},
+		{ID: 31, Task: "20261221-m2-cart-7a8b", Project: "shop", Job: "j-0185", Agent: "agent-01", Name: "test-output.txt", Kind: "log", Path: "/fleet/artifacts/shop/20261221-m2-cart-7a8b/j-0185/test-output.txt", Size: 8_220, Mime: "text/plain", At: now.Add(-27 * time.Minute)},
 	}
 	var out []Artifact
 	for _, a := range all {
@@ -221,6 +221,9 @@ func (f *Fake) ProjectApprovals(ctx context.Context, project string) ([]Approval
 func (f *Fake) Decide(ctx context.Context, id int64, approve bool, reason string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.Role != RoleAdmin {
+		return fmt.Errorf("403: approvals are for admins")
+	}
 	d := "denied"
 	if approve {
 		d = "approved"

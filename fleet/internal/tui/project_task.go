@@ -180,7 +180,7 @@ type taskPane struct {
 	jobs     []fleetapi.Job
 	jobErr   error
 	jobSel   int
-	logs     map[string]string
+	logs     map[string]*jobLog
 	logNext  map[string]int64
 	logAsked map[string]bool
 	diff     *taskDiff
@@ -219,14 +219,31 @@ type (
 	}
 )
 
+// isPaneMsg: msg is an answer to a task detail's fetch.
+func isPaneMsg(msg tea.Msg) bool {
+	switch msg.(type) {
+	case paneBriefMsg, panePeersMsg, paneArtsMsg, paneJobsMsg, paneLogMsg, paneDiffMsg, paneTimelineMsg, paneWorkTreeMsg, DiffLoadedMsg:
+		return true
+	}
+	return false
+}
+
 func newTaskPane(ps *projState, pt fleetapi.PlanTask, c *Ctx) (*taskPane, tea.Cmd) {
-	p := &taskPane{ps: ps, pt: pt, logs: map[string]string{}, logNext: map[string]int64{}, logAsked: map[string]bool{}}
-	d, dc := newTaskDiff(pt, c)
-	p.diff = d
+	p := &taskPane{ps: ps, pt: pt}
 	if s := ps.termSize; s[0] > 0 {
 		p.w, p.h = s[0], s[1]
 	}
-	return p, tea.Batch(p.fetchBrief(c), p.fetchPeers(c), p.fetchArts(c), p.fetchJobs(c), dc)
+	return p, p.load(c)
+}
+
+// load drops what the detail holds and asks for all of it: when it opens,
+// and when its task, agent or branch changes.
+func (p *taskPane) load(c *Ctx) tea.Cmd {
+	p.brief, p.briefErr, p.peers, p.peerErr, p.arts, p.artErr, p.jobs, p.jobErr = nil, nil, nil, nil, nil, nil, nil, nil
+	p.logs, p.logNext, p.logAsked = map[string]*jobLog{}, map[string]int64{}, map[string]bool{}
+	d, dc := newTaskDiff(p.pt, c)
+	p.diff = d
+	return tea.Batch(p.fetchBrief(c), p.fetchPeers(c), p.fetchArts(c), p.fetchJobs(c), dc)
 }
 
 // fleetTask is the fleet task on the plan task, "" before one is given out.
@@ -332,34 +349,42 @@ func (p *taskPane) update(msg tea.Msg, c *Ctx) tea.Cmd {
 			return p.files.Update(m, c)
 		}
 	case projTickMsg:
+		if pt, ok := p.ps.planTask(p.pt.ID); ok {
+			moved := pt.Task != p.pt.Task || pt.Agent != p.pt.Agent || pt.Branch != p.pt.Branch
+			p.pt = pt
+			if moved {
+				return p.load(c)
+			}
+		}
 		p.logAsked = map[string]bool{}
 		cmds := []tea.Cmd{p.fetchJobs(c), p.fetchPeers(c)}
 		if p.sub == subJobs {
 			cmds = append(cmds, p.fetchLog(c))
 		}
-		if pt, ok := p.ps.planTask(p.pt.ID); ok {
-			p.pt = pt
-		}
 		return tea.Batch(cmds...)
 	case paneBriefMsg:
 		if m.task == p.fleetTask() {
+			scrub(m.d)
 			p.brief, p.briefErr = m.d, m.err
 		}
 	case panePeersMsg:
 		if m.task == p.fleetTask() {
 			p.peerErr = m.err
 			if m.err == nil {
+				scrub(m.msgs)
 				p.peers = m.msgs
 			}
 		}
 	case paneArtsMsg:
 		if m.task == p.fleetTask() {
+			scrub(m.arts)
 			p.arts, p.artErr = m.arts, m.err
 		}
 	case paneJobsMsg:
 		if m.task == p.fleetTask() {
 			p.jobErr = m.err
 			if m.err == nil {
+				scrub(m.jobs)
 				p.jobs = m.jobs
 			}
 			if p.sub == subJobs {
@@ -368,15 +393,24 @@ func (p *taskPane) update(msg tea.Msg, c *Ctx) tea.Cmd {
 		}
 	case paneLogMsg:
 		p.logAsked[m.job] = false
+		l := p.logs[m.job]
 		if m.err != nil {
-			if m.after == 0 {
-				p.logs[m.job] = "(" + oneLine(m.err.Error()) + ")"
+			if l == nil {
+				p.logs[m.job] = &jobLog{err: oneLine(m.err.Error())}
 			}
 			return nil
 		}
-		if m.after == p.logNext[m.job] {
-			p.logs[m.job] += m.text
-			p.logNext[m.job] = m.next
+		if m.after != p.logNext[m.job] {
+			return nil
+		}
+		if l == nil || l.err != "" {
+			l = &jobLog{}
+			p.logs[m.job] = l
+		}
+		l.add(m.text)
+		p.logNext[m.job] = m.next
+		if m.next-m.after >= logChunk {
+			return p.fetchLog(c) // more waits: catch up to the tail
 		}
 	case tea.KeyPressMsg:
 		return p.key(m, c)
@@ -461,6 +495,9 @@ func (p *taskPane) openArtifact(a fleetapi.Artifact, c *Ctx) tea.Cmd {
 	if c.Snap == nil || c.Snap.Me.Role != fleetapi.RoleAdmin {
 		return toastCmd("artifacts open in Files, which is for admins", true)
 	}
+	if !artifactPathOK(a, cmpStr(a.Project, p.ps.id), cmpStr(a.Task, p.pt.Task)) {
+		return toastCmd(a.Name+": fleetd named a path outside its task's artifacts, so it stays closed", true)
+	}
 	ft, _ := newFiles().(*filesTab)
 	ft.loaded = true // not the Files tab: its saved folders stay as they are
 	dir, name := path.Split(a.Path)
@@ -474,6 +511,25 @@ func (p *taskPane) openArtifact(a fleetapi.Artifact, c *Ctx) tea.Cmd {
 	}
 	p.files = ft
 	return ft.openView(pn, e, c)
+}
+
+// artifactPathOK: a.Path is <artifacts dir>/<project>/<task>/[<job>/]<name>,
+// whole and clean, so it opens the file shown and nothing outside.
+func artifactPathOK(a fleetapi.Artifact, project, task string) bool {
+	name := a.Name
+	if project == "" || task == "" || name == "" || path.IsAbs(name) || path.Clean(name) != name || name == ".." || strings.HasPrefix(name, "../") {
+		return false
+	}
+	if !path.IsAbs(a.Path) || path.Clean(a.Path) != a.Path {
+		return false
+	}
+	seg := "/" + project + "/" + task + "/"
+	i := strings.LastIndex(a.Path, seg)
+	if i <= 0 {
+		return false
+	}
+	rest := a.Path[i+len(seg):]
+	return rest == name || a.Job != "" && rest == a.Job+"/"+name
 }
 
 func (p *taskPane) help() []key.Binding {
@@ -753,17 +809,65 @@ func (p *taskPane) jobLines(c *Ctx, w, h int) []string {
 	}
 	room := max(1, h-len(out))
 	log, ok := p.logs[sel.ID]
-	if !ok {
+	switch {
+	case !ok:
 		return append(out, t.Muted.Render("loading…"))
+	case log.err != "":
+		return append(out, t.Muted.Render("("+log.err+")"))
 	}
-	lines := strings.Split(strings.TrimRight(log, "\n"), "\n")
-	if len(lines) > room {
-		lines = lines[len(lines)-room:]
-	}
-	for _, l := range lines {
+	for _, l := range log.tail(room) {
 		out = append(out, rawLine(l, w))
 	}
 	return out
+}
+
+// logChunk is the most of a log fleetd sends at once; logKeep is how much
+// of its end the detail holds.
+const (
+	logChunk = 1 << 20
+	logKeep  = 256 << 10
+)
+
+// jobLog is the end of a job's log, cleaned and split once as it comes.
+type jobLog struct {
+	lines []string // whole lines
+	part  string   // the last line, raw, still growing
+	size  int
+	err   string // why the log could not be read
+}
+
+func (l *jobLog) add(text string) {
+	text = l.part + text
+	i := strings.LastIndexByte(text, '\n')
+	l.part = text[i+1:]
+	if len(l.part) > logKeep {
+		l.part = l.part[len(l.part)-logKeep:]
+	}
+	if i < 0 {
+		return
+	}
+	for _, s := range strings.Split(text[:i], "\n") {
+		s = cleanLog(s)
+		l.lines = append(l.lines, s)
+		l.size += len(s) + 1
+	}
+	drop := 0
+	for l.size > logKeep && drop < len(l.lines) {
+		l.size -= len(l.lines[drop]) + 1
+		drop++
+	}
+	if drop > 0 {
+		l.lines = slices.Delete(l.lines, 0, drop)
+	}
+}
+
+// tail is the last n lines, the growing one too.
+func (l *jobLog) tail(n int) []string {
+	lines := l.lines
+	if l.part != "" {
+		lines = append(slices.Clip(lines), cleanLog(l.part))
+	}
+	return lines[max(0, len(lines)-n):]
 }
 
 // jobRow is a job on one line: state, id, kind, host, how long, the command.

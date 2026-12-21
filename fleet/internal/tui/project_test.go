@@ -252,7 +252,7 @@ func TestAnArtifactOpensInTheFilesViewer(t *testing.T) {
 	if !a.fullscreen() {
 		t.Fatal("the artifact did not open full screen")
 	}
-	shows(t, a, "j-0185.txt", "/fleet/artifacts/shop/m2-cart")
+	shows(t, a, "test-output.txt", "/fleet/artifacts/shop/20261221-m2-cart-7a8b/j-0185")
 	pressSettle(a, "q")
 	if a.fullscreen() || !a.inProj {
 		t.Fatal("q did not close the viewer back to the task")

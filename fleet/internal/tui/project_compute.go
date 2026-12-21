@@ -2,7 +2,9 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -185,10 +187,15 @@ func mergeRows(t *Theme, c *Ctx, m fleetapi.Merge, w int) []string {
 
 // ---- Approvals ----
 
-// projApprovals is the project's pending approvals: a approves, d denies with a reason.
+// projApprovals is the project's pending approvals: a approves, d denies
+// with a reason; only the operator's own token decides.
 type projApprovals struct {
 	projBase
+	selID   int64 // the selected approval, kept across polls
 	sel     int
+	refused bool // fleetd said this token may not decide
+	// canDecide is mayDecide as of the last message, for Help.
+	canDecide bool
 	confirm *confirm
 	input   *lineInput
 }
@@ -209,13 +216,38 @@ func (v *projApprovals) Help() []key.Binding {
 		return []key.Binding{keyIs("y", "yes"), keyIs("n", "no")}
 	case v.input != nil:
 		return []key.Binding{keyIs("⏎", "deny"), keyIs("esc", "drop it")}
+	case !v.canDecide:
+		return v.help(keyIs("↑↓", "select"))
 	}
 	return v.help(keyIs("↑↓", "select"), keyIs("a", "approve"), keyIs("d", "deny"))
 }
 
+// mayDecide: the caller is an admin and fleetd has not refused it.
+func (v *projApprovals) mayDecide(c *Ctx) bool {
+	return c.Snap != nil && c.Snap.Me.Role == fleetapi.RoleAdmin && !v.refused
+}
+
+// pick is the selected approval: the one with selID, else the one at sel.
+func (v *projApprovals) pick() (fleetapi.Approval, bool) {
+	list := v.ps.approved
+	if len(list) == 0 {
+		return fleetapi.Approval{}, false
+	}
+	if i := slices.IndexFunc(list, func(a fleetapi.Approval) bool { return a.ID == v.selID }); i >= 0 {
+		v.sel = i
+	}
+	v.sel = max(0, min(v.sel, len(list)-1))
+	v.selID = list[v.sel].ID
+	return list[v.sel], true
+}
+
 func (v *projApprovals) Update(msg tea.Msg, c *Ctx) tea.Cmd {
+	v.canDecide = v.mayDecide(c)
 	if m, ok := msg.(projDecidedMsg); ok {
 		v.ps.inflight["approvals"] = false
+		if refusal(m.err) {
+			v.refused, v.canDecide = true, false
+		}
 		return tea.Batch(toastCmd(cmpStr(errText(m.err), m.text), m.err != nil), v.ps.refresh(c, false))
 	}
 	if k, ok := msg.(tea.KeyPressMsg); ok {
@@ -236,23 +268,37 @@ func (v *projApprovals) Update(msg tea.Msg, c *Ctx) tea.Cmd {
 	if done {
 		return cmd
 	}
-	list := v.ps.approved
-	if len(list) == 0 {
+	a, ok := v.pick()
+	if !ok {
 		return cmd
 	}
-	v.sel = max(0, min(v.sel, len(list)-1))
-	a := list[v.sel]
+	list := v.ps.approved
 	switch keyOf(msg) {
 	case "up", "k":
 		v.sel = max(0, v.sel-1)
+		v.selID = list[v.sel].ID
 	case "down", "j":
 		v.sel = min(len(list)-1, v.sel+1)
+		v.selID = list[v.sel].ID
 	case "a":
-		v.confirm = &confirm{ask: fmt.Sprintf("Approve #%d, %s %s?", a.ID, a.Kind, cmpStr(a.Ref, a.Tool)), act: decide(c, a.ID, true, "")}
+		if v.canDecide {
+			v.confirm = &confirm{ask: fmt.Sprintf("Approve #%d, %s %s: %s?", a.ID, a.Kind, cmpStr(a.Ref, a.Tool), cmpStr(a.Reason, "no reason given")), act: decide(c, a.ID, true, "")}
+		}
 	case "d":
-		v.input = newLineInput(fmt.Sprintf("deny #%d because", a.ID), func(reason string) tea.Cmd { return decide(c, a.ID, false, reason) })
+		if v.canDecide {
+			v.input = newLineInput(fmt.Sprintf("deny #%d (%s) because", a.ID, cmpStr(a.Ref, a.Tool)), func(reason string) tea.Cmd { return decide(c, a.ID, false, reason) })
+		}
 	}
 	return cmd
+}
+
+// refusal: fleetd answered 403, which no retry changes.
+func refusal(err error) bool {
+	var st interface{ Status() int }
+	if errors.As(err, &st) {
+		return st.Status() == http.StatusForbidden
+	}
+	return err != nil && strings.HasPrefix(err.Error(), "403")
 }
 
 func errText(err error) string {
@@ -285,9 +331,11 @@ func (v *projApprovals) body(c *Ctx, w, h int) string {
 	out := []string{v.ps.header(c, w)}
 	list := v.ps.approved
 	foot := ""
+	var card []string
 	switch {
 	case v.confirm != nil:
-		foot = v.confirm.view(t, w)
+		card = append(wrapped(v.confirm.ask, w-2, lipgloss.NewStyle().Foreground(t.Text)), hint(t, keyIs("y", "yes"))+t.Muted.Render(" · ")+hint(t, keyIs("n", "no")))
+		card = indent(card, lipgloss.NewStyle().Foreground(t.Amber).Bold(true).Render("▌ "))
 	case v.input != nil:
 		foot = v.input.view(t, w)
 	}
@@ -297,7 +345,7 @@ func (v *projApprovals) body(c *Ctx, w, h int) string {
 	case len(list) == 0:
 		out = append(out, "", t.Muted.Render("Nothing waits on you."))
 	}
-	v.sel = max(0, min(v.sel, len(list)-1))
+	v.pick()
 	var lines []string
 	selAt := 0
 	for i, a := range list {
@@ -311,15 +359,17 @@ func (v *projApprovals) body(c *Ctx, w, h int) string {
 		lines = append(lines, indent(wrapped(a.Reason, w-6, lipgloss.NewStyle().Foreground(t.Text)), "    ")...)
 		lines = append(lines, "")
 	}
-	room := h - len(out)
 	if foot != "" {
-		room--
+		card = []string{foot}
 	}
-	top := scrollTo(0, selAt, len(lines), room)
+	if len(card) > h-len(out) {
+		card = card[len(card)-max(0, h-len(out)):]
+	}
+	room := h - len(out) - len(card)
+	top := scrollTo(0, selAt, len(lines), max(1, room))
 	out = append(out, lines[min(top, len(lines)):]...)
-	if foot != "" {
-		body := fillBody(out, w, h-1)
-		return body + "\n" + Fit(foot, w)
+	if len(card) > 0 {
+		return fillBody(append(strings.Split(fillBody(out, w, h-len(card)), "\n"), card...), w, h)
 	}
 	return fillBody(out, w, h)
 }

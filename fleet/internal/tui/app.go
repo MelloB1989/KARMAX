@@ -262,7 +262,17 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m := msg.(type) {
 	case tea.WindowSizeMsg:
 		a.w, a.h = m.Width, m.Height
+		a.proj.termSize = [2]int{m.Width, m.Height}
 		return a, a.current().Update(m, &a.c)
+
+	case projListMsg, projDetailMsg, projJobsMsg, projThreadsMsg, projApprovalsMsg, projViewsMsg:
+		return a, a.proj.update(msg, &a.c) // in either mode: the answer frees the next fetch
+
+	case projTickMsg:
+		if m.gen != a.proj.gen || !a.proj.shown {
+			return a, nil
+		}
+		return a, tea.Batch(a.proj.update(m, &a.c), a.current().Update(m, &a.c))
 
 	case tea.BackgroundColorMsg:
 		a.c.Theme = NewTheme(m.IsDark())
@@ -371,6 +381,10 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 			return a.show(9)
 		case "P":
 			return a.toggleProject()
+		case "p":
+			if a.inProj {
+				return a.proj.repick(&a.c)
+			}
 		}
 	}
 	return tab.Update(m, &a.c)
@@ -661,6 +675,7 @@ func (a *App) helpView(w, h int) string {
 		t.Title.Render("Everywhere"),
 		row(fmt.Sprintf("1–%s, tab", tabNum(len(a.visible())-1)), "switch tabs (shift+tab goes back)"),
 		row("P", "the project view; P again comes back"),
+		row("p", "in the project view, back to the project list"),
 		row("?", "this help; any key closes it"),
 		row("q, ctrl+c", "quit"), "",
 		t.Title.Render(a.current().Title())}

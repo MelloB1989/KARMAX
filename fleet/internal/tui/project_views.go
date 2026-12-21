@@ -59,12 +59,20 @@ func (v *projView) Help() []key.Binding {
 	return v.help(keyIs("↑↓", "select"), keyIs("/", "filter"), keyIs("⏎", "open"))
 }
 
-// Background: the view's own fetches and ticks land while another tab is shown.
-func (v *projView) Background(msg tea.Msg) bool { return isViewsMsg(msg) }
+// Background: the view's own fetches and ticks land while another tab is
+// shown, and an open task detail's answers.
+func (v *projView) Background(msg tea.Msg) bool { return isViewsMsg(msg) || v.projBase.Background(msg) }
 
 func isViewsMsg(msg tea.Msg) bool { return strings.HasPrefix(fmt.Sprintf("%T", msg), "views.") }
 
+// isViewsTick: msg is a view's refresh tick, which runs only while project
+// mode is shown; start begins it again.
+func isViewsTick(msg tea.Msg) bool { return fmt.Sprintf("%T", msg) == "views.tickMsg" }
+
 func (v *projView) Update(msg tea.Msg, c *Ctx) tea.Cmd {
+	if isViewsTick(msg) && !v.ps.shown {
+		return nil
+	}
 	if _, ok := msg.(views.OpenMsg); !ok && isViewsMsg(msg) {
 		_, cmd := v.m.Update(msg)
 		return cmd
