@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -265,5 +266,81 @@ func TestDiffWorkTreeToggle(t *testing.T) {
 	only.SetWorkTree(&fleetapi.Diff{Files: gitdiff.Parse(wtText)})
 	if only.Shown() == nil {
 		t.Error("a viewer with only uncommitted changes shows nothing")
+	}
+}
+
+// A path, a hunk header, a line, a subject and an error, each holding
+// terminal escapes and control bytes.
+const hostileText = "diff --git \"a/a\\nb\" \"b/a\\nb\"\n--- \"a/a\\nb\"\n+++ \"b/a\\nb\"\n" +
+	"@@ -1,2 +1,2 @@ x\x1b]0;owned\x07y\n-old\x1b[2J\r\n+new\u009b31m\n ctx\x7f\x08\n"
+
+var sgrRE = regexp.MustCompile(`\x1b\[[0-9;:]*m`)
+
+// checkSafe fails when s sends the terminal anything but text, newlines
+// and SGR colours.
+func checkSafe(t *testing.T, name, s string) {
+	t.Helper()
+	for i, r := range sgrRE.ReplaceAllString(s, "") {
+		if r != '\n' && (r < 0x20 || r == 0x7f || r >= 0x80 && r < 0xa0) {
+			t.Errorf("%s: control %U at %d", name, r, i)
+			return
+		}
+	}
+}
+
+func TestDiffEscapesWhatItDraws(t *testing.T) {
+	tl := testTimeline()
+	tl.Items[1].Subject = "relay\x1b]0;owned\x07 \x1b[2J\x1b[31mred\r\nnext"
+	tl.Items[2].Short = "c\x1b[2J"
+	for _, sz := range [][2]int{{50, 20}, {80, 24}, {120, 40}, {200, 60}} {
+		for _, keys := range [][]string{nil, {"s"}, {"f"}, {"t"}} {
+			v := NewDiffView()
+			v.SetDiff(&fleetapi.Diff{Base: "main", Head: "-x", Files: gitdiff.Parse(hostileText)})
+			v.SetTimeline(tl)
+			c := &Ctx{Theme: NewTheme(true), Now: testNow}
+			v.View(c, sz[0], sz[1])
+			dpress(v, c, keys...)
+			v.loadErr = "git rev-parse: bad \x1b]52;c;AAAA\x07 ref"
+			name := fmt.Sprintf("%dx%d %v", sz[0], sz[1], keys)
+			got := v.View(c, sz[0], sz[1])
+			checkSize(t, got, sz[0], sz[1])
+			checkSafe(t, name, got)
+			plain := ansi.Strip(got)
+			for _, want := range []string{"a␤b", "␛]0;owned·y"} {
+				if sz[0] >= 120 && keys == nil && !strings.Contains(plain, want) {
+					t.Errorf("%s: no %q in\n%s", name, want, plain)
+				}
+			}
+		}
+	}
+}
+
+func TestDiffShowsLineEndings(t *testing.T) {
+	text := "diff --git a/w.txt b/w.txt\n--- a/w.txt\n+++ b/w.txt\n@@ -1,2 +1,2 @@\n" +
+		" one\n-two\r\n+two\n" +
+		"diff --git a/eol.txt b/eol.txt\n--- a/eol.txt\n+++ b/eol.txt\n@@ -1,2 +1,2 @@\n" +
+		" one\n-two\n\\ No newline at end of file\n+two\n"
+	for _, side := range []bool{false, true} {
+		for _, file := range []int{0, 1} {
+			v := NewDiffView()
+			v.SetDiff(&fleetapi.Diff{Files: gitdiff.Parse(text)})
+			c := &Ctx{Theme: NewTheme(false), Now: testNow}
+			v.View(c, 160, 20)
+			if side {
+				dpress(v, c, "s")
+			}
+			v.file = file
+			got := v.View(c, 160, 20)
+			checkSize(t, got, 160, 20)
+			checkSafe(t, "line endings", got)
+			want := map[int]string{0: "-two␍", 1: `\ No newline at end of file`}[file]
+			plain := ansi.Strip(got)
+			if !strings.Contains(plain, want) {
+				t.Errorf("side %v, file %d: no %q in\n%s", side, file, want, plain)
+			}
+			if file == 1 && side && !strings.Contains(plain, "+two") {
+				t.Errorf("side by side lost the added line:\n%s", plain)
+			}
+		}
 	}
 }
