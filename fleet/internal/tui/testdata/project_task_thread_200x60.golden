@@ -1,5 +1,5 @@
 ╭─ KARMAX ▸ fleetctl ▸ project shop ───────────────────────────────────────────────────────────────────────────────────────────────────────────── admin · operator ── 20 workers · 3 working ── 21:04 ─╮
-│  1 Overview   2 Board   3 Threads   4 Compute   5 Approvals   6 Burndown   7 Builds                                                                                                           ● live │
+│  1 Overview   2 Board   3 Threads   4 Compute   5 Approvals   6 Burndown   7 Builds   8 Status   9 Checks                                                                                     ● live │
 ├──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
 │ ● m2-cart Cart service                                                                                                                                                            working · agent-01 │
 │  Brief  Thread 3  Diff  Artifacts 1  Jobs 2                                                                                                                                                          │

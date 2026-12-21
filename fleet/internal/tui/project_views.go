@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -17,9 +16,9 @@ import (
 )
 
 // The custom views: one tab per spec the project's lead wrote, drawn by the
-// views engine. Commands are fleetd's to run (ViewData); fleet sources read
-// the project through the client; file sources need the project's dir, which
-// the TUI does not have.
+// views engine. Commands and file sources go through fleetd (FleetdRunner,
+// FleetdFiles), a command once the operator approved it; fleet sources read
+// the project through the client.
 
 type projView struct {
 	projBase
@@ -45,8 +44,13 @@ func newProjView(ps *projState, s fleetapi.ViewSpec, c *Ctx) *projView {
 	env := views.Env{
 		Project: map[string]string{"name": ps.id, "repo": sum.Repo, "base": sum.Base},
 		Fleet:   &projFleet{cl: c.Client, project: ps.id},
-		Runner:  &projRunner{cl: c.Client, project: ps.id},
 		Now:     ps.now,
+	}
+	if rc, ok := c.Client.(fleetapi.ViewRunClient); ok {
+		env.Runner = views.FleetdRunner(rc, ps.id)
+	}
+	if fc, ok := c.Client.(fleetapi.ViewFileClient); ok {
+		env.Files = views.FleetdFiles(fc, ps.id)
 	}
 	v.m = views.New(spec, env, theme)
 	return v
@@ -114,13 +118,16 @@ func (f *projFleet) Snapshot(ctx context.Context) (*fleetapi.Snapshot, error) {
 func (f *projFleet) Records(ctx context.Context, kind string) ([]map[string]any, error) {
 	var v any
 	switch kind {
-	case "tasks", "milestones":
+	case "tasks", "milestones", "merges":
 		d, err := f.cl.Project(ctx, f.project)
 		if err != nil {
 			return nil, err
 		}
-		if kind == "milestones" {
+		switch kind {
+		case "milestones":
 			return milestoneRecords(d)
+		case "merges":
+			return records(d.Merges)
 		}
 		recs, err := records(d.Tasks)
 		if err != nil {
@@ -187,42 +194,4 @@ func records(v any) ([]map[string]any, error) {
 		out = []map[string]any{}
 	}
 	return out, nil
-}
-
-// projRunner is a view's command as fleetd last ran it on its machine.
-type projRunner struct {
-	cl      fleetapi.Client
-	project string
-}
-
-func (r *projRunner) Run(ctx context.Context, view string, argv []string, timeout time.Duration) ([]byte, error) {
-	data, err := r.cl.ViewData(ctx, r.project, view)
-	if err != nil {
-		return nil, err
-	}
-	want := "command:" + strings.Join(argv, " ")
-	var hit *fleetapi.ViewData
-	for i := range data {
-		if data[i].Source == want {
-			hit = &data[i]
-			break
-		}
-		if hit == nil && strings.HasPrefix(data[i].Source, "command:") {
-			hit = &data[i]
-		}
-	}
-	return viewBytes(hit, "fleetd has not run this view's command yet")
-}
-
-// viewBytes is a source's output as the engine parses it.
-func viewBytes(d *fleetapi.ViewData, none string) ([]byte, error) {
-	switch {
-	case d == nil:
-		return nil, errors.New(none)
-	case d.Error != "" && len(d.Data) == 0 && d.Text == "":
-		return nil, errors.New(d.Error)
-	case len(d.Data) > 0:
-		return d.Data, nil
-	}
-	return []byte(d.Text), nil
 }

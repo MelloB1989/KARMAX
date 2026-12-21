@@ -28,6 +28,10 @@ type rigged struct {
 	log       func(id string, after int64) (string, int64, error)
 	arts      []fleetapi.Artifact
 	views     []fleetapi.ViewSpec
+	viewRun   func(r fleetapi.ViewRun) (*fleetapi.ViewRunResult, error)
+	viewFile  func(path string) (*fleetapi.ViewFile, error)
+	jobsErr   error
+	artsErr   error
 }
 
 func newRigged(role fleetapi.Role) *rigged {
@@ -93,6 +97,9 @@ func (r *rigged) JobLog(ctx context.Context, id string, after int64) (string, in
 }
 
 func (r *rigged) Artifacts(ctx context.Context, project, task string) ([]fleetapi.Artifact, error) {
+	if r.artsErr != nil {
+		return nil, r.artsErr
+	}
 	if r.arts != nil {
 		return slices.Clone(r.arts), nil
 	}
@@ -109,6 +116,29 @@ func (r *rigged) Views(ctx context.Context, project string) ([]fleetapi.ViewSpec
 func (r *rigged) ViewData(ctx context.Context, project, name string) ([]fleetapi.ViewData, error) {
 	r.called("viewdata")
 	return r.Fake.ViewData(ctx, project, name)
+}
+
+func (r *rigged) ViewRun(ctx context.Context, in fleetapi.ViewRun) (*fleetapi.ViewRunResult, error) {
+	r.called("viewrun")
+	if r.viewRun != nil {
+		return r.viewRun(in)
+	}
+	return r.Fake.ViewRun(ctx, in)
+}
+
+func (r *rigged) ViewFile(ctx context.Context, project, path string) (*fleetapi.ViewFile, error) {
+	r.called("viewfile")
+	if r.viewFile != nil {
+		return r.viewFile(path)
+	}
+	return r.Fake.ViewFile(ctx, project, path)
+}
+
+func (r *rigged) Jobs(ctx context.Context, q fleetapi.JobQuery) (*fleetapi.JobBoard, error) {
+	if r.jobsErr != nil {
+		return nil, r.jobsErr
+	}
+	return r.Fake.Jobs(ctx, q)
 }
 
 // riggedApp is the app in the project view of shop, on r.
@@ -320,14 +350,14 @@ func TestCustomViewsStopPollingInTheFleetView(t *testing.T) {
 	if tick == nil {
 		t.Fatal("the view's refresh tick never came")
 	}
-	n := r.count("viewdata")
+	n := r.count("viewrun")
 	_, cmd := a.Update(tick)
 	settle(a, cmd)
-	if got := r.count("viewdata"); got != n {
+	if got := r.count("viewrun"); got != n {
 		t.Errorf("a view refreshed in the fleet view: %d fetches", got-n)
 	}
 	pressSettle(a, "P")
-	if got := r.count("viewdata"); got == n {
+	if got := r.count("viewrun"); got == n {
 		t.Error("coming back did not start the view's refresh again")
 	}
 }

@@ -99,7 +99,7 @@ func TestGoldenProjectViews(t *testing.T) {
 	for _, sz := range [][2]int{{80, 24}, {120, 40}, {200, 60}} {
 		for _, tab := range []struct{ title, name string }{
 			{"Overview", "overview"}, {"Board", "board"}, {"Threads", "threads"}, {"Compute", "compute"},
-			{"Approvals", "approvals"}, {"Burndown", "view_burndown"}, {"Builds", "view_builds"},
+			{"Approvals", "approvals"}, {"Burndown", "view_burndown"}, {"Builds", "view_builds"}, {"Status", "view_status"}, {"Checks", "view_checks"},
 		} {
 			a, _ := projApp(t, fleetapi.RoleAdmin, sz[0], sz[1])
 			goProjTab(t, a, tab.title)
@@ -192,14 +192,18 @@ func TestTheCustomViewsComeAfterTheBuiltInTabs(t *testing.T) {
 	for _, tb := range a.visible() {
 		titles = append(titles, tb.Title())
 	}
-	want := []string{"Overview", "Board", "Threads", "Compute", "Approvals", "Burndown", "Builds"}
+	want := []string{"Overview", "Board", "Threads", "Compute", "Approvals", "Burndown", "Builds", "Status", "Checks"}
 	if !slices.Equal(titles, want) {
 		t.Errorf("tabs %v, want %v", titles, want)
 	}
 	goProjTab(t, a, "Burndown")
-	shows(t, a, "12-21", "merged")
+	shows(t, a, "Cart and checkout", "Back office")
 	goProjTab(t, a, "Builds")
 	shows(t, a, "j-0192", "j-0194")
+	goProjTab(t, a, "Status")
+	shows(t, a, "read through fleetd")
+	goProjTab(t, a, "Checks")
+	shows(t, a, "ran on fleetd: ./scripts/checks --short")
 }
 
 func TestABrokenViewShowsWhy(t *testing.T) {
