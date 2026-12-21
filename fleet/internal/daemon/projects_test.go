@@ -47,10 +47,30 @@ func (d *fakeDesk) Tell(_ context.Context, name, from, text string) error {
 	return nil
 }
 
+// toldLead is what the leads were told after their first brief.
 func (d *fakeDesk) toldLead() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return append([]string(nil), d.told...)
+	var out []string
+	for _, s := range d.told {
+		if !strings.Contains(s, ": You are lead-") {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// briefs are the leads' first briefs.
+func (d *fakeDesk) briefs() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var out []string
+	for _, s := range d.told {
+		if strings.Contains(s, ": You are lead-") {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // fakeRepo is the project's repo as git shows it: the base's commit and its files.
