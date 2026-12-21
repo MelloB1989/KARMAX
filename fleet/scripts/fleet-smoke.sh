@@ -13,7 +13,7 @@ usage: fleet-smoke.sh --repo REPO [--agent A] [--model M] [--canonical PATH]
   --repo REPO       the repo under fleetd's code root the task works in (required)
   --agent A         run the task on this agent (default: fleetd picks)
   --model M         model for the task (default: haiku if the agent allows it)
-  --canonical PATH  the repo's canonical path or URL: git ls-remote checks the branch there
+  --canonical PATH  the repo's canonical path or URL: after the report, git ls-remote checks the branch arrived there
   --project PLAN    plan file in the repo: also add a project from it and dispatch one item
   --timeout D       how long to wait for the task's report (default 15m)
   --url URL         fleetd's address (else FLEETD_URL, FLEET_TOKEN and the saved connect apply)
@@ -41,7 +41,7 @@ command -v jq >/dev/null || { echo "jq is required" >&2; exit 2; }
 [ "$dry" = 1 ] || command -v fleetctl >/dev/null || { echo "fleetctl is not on PATH" >&2; exit 2; }
 
 ts=$(date -u +%Y%m%d-%H%M%S)
-branch=smoke/$ts
+branch=""
 rows=() fails=0 task="" taskagent=""
 
 row() { # row STEP STATUS DETAIL
@@ -123,7 +123,7 @@ if [ -z "$model" ]; then
     model=haiku
   fi
 fi
-brief="Smoke test, nothing else to do. In the repo $repo, on a new branch $branch (from the default branch), create SMOKE.md holding the one line 'fleet smoke $ts', commit it, push the branch to the repo's origin remote, and report the branch name. Then stop."
+brief="Smoke test, nothing else to do. In the repo $repo, on your own fleet branch fleet/<your agent name>/smoke-$ts (from the default branch), create SMOKE.md holding the one line 'fleet smoke $ts', commit it there, and report the branch name. Then stop."
 runargs=(run --repo "$repo" --json)
 [ -z "$agent" ] || runargs+=(--agent "$agent")
 [ -z "$model" ] || runargs+=(--model "$model")
@@ -141,6 +141,7 @@ else
     row "task run" FAIL "no task started (exit $rc): $(head -c 200 <<<"$run_json" | tr '\n' ' ')"
   else
     taskagent=$(jq -r '.agent' <<<"$run_json")
+    branch=fleet/$taskagent/smoke-$ts
     row "task run" PASS "task $task on $taskagent${model:+ (model $model)}"
     rc=0
     wait_json=$(fc wait --task "$task" --timeout "$timeout" --json 2>/dev/null) || rc=$?
@@ -162,16 +163,20 @@ else
         row "task result" FAIL "fleetctl result failed"
       else
         ahead=$(jq -r '.ahead // 0' <<<"$res_json" 2>/dev/null || echo 0)
-        row "task result" PASS "state $(jq -r '.state' <<<"$res_json"), $ahead commit(s) ahead"
+        if [ "$ahead" -gt 0 ]; then
+          row "task result" PASS "state $(jq -r '.state' <<<"$res_json"), $ahead commit(s) ahead on $branch"
+        else
+          row "task result" FAIL "no commit ahead: $branch did not come back"
+        fi
       fi
       if [ -n "$canonical" ]; then
         if git ls-remote --exit-code --heads "$canonical" "$branch" >/dev/null 2>&1; then
-          row "branch pushed" PASS "$branch exists on the canonical repo"
+          row "branch arrived" PASS "$branch exists on the canonical repo"
         else
-          row "branch pushed" FAIL "$branch not found on the canonical repo"
+          row "branch arrived" FAIL "$branch not found on the canonical repo"
         fi
       else
-        row "branch pushed" SKIP "no --canonical"
+        row "branch arrived" SKIP "no --canonical"
       fi
     fi
   fi
@@ -278,7 +283,7 @@ for r in "${rows[@]}"; do
   printf '%-20s %-5s %s\n' "$s" "$st" "$d"
 done
 echo
-if [ -n "$task" ]; then
+if [ -n "$task" ] && [ -n "$branch" ]; then
   echo "left in place: branch $branch (task $task). Delete it yourself when done:"
   echo "  git -C <canonical repo> push origin --delete $branch"
 fi
