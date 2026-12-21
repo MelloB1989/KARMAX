@@ -46,14 +46,8 @@ var rescueHere = func(ctx context.Context, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-// cleanupPolicy is fleet.yaml's cleanup policy, once Config's Cleanup embeds
-// config.CleanupPolicy; the defaults until then.
-func (f *Fleet) cleanupPolicy() config.CleanupPolicy {
-	if p, ok := any(f.cfg.Cleanup).(interface{ Policy() config.CleanupPolicy }); ok {
-		return p.Policy()
-	}
-	return config.CleanupPolicy{}
-}
+// cleanupPolicy is fleet.yaml's cleanup policy for a task's worktrees.
+func (f *Fleet) cleanupPolicy() config.CleanupPolicy { return f.cfg.Cleanup.CleanupPolicy }
 
 // taskEnded records the worktrees of the tasks a worker's archived session
 // worked on, and removes them in the background. The session's other

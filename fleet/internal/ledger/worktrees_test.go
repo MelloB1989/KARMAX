@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -58,5 +59,47 @@ func TestATaskWorktreeIsRecordedOnceThenPendingThenRemoved(t *testing.T) {
 	ws, _ = db.TaskWorktrees("t1")
 	if ws[0].RescuedRef != "refs/fleet/rescue/t1/1" || ws[0].State != "" || ws[0].Removed.IsZero() {
 		t.Fatalf("removed row: %+v", ws[0])
+	}
+}
+
+func hasTable(t *testing.T, db *DB, name string) bool {
+	t.Helper()
+	var n int
+	if err := db.sql.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, name).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n == 1
+}
+
+// A fresh ledger has task_worktrees, and so does one made before it was.
+func TestTaskWorktreesExistsOnAFreshAndAnExistingLedger(t *testing.T) {
+	if db := open(t); !hasTable(t, db, "task_worktrees") {
+		t.Fatal("a fresh ledger has no task_worktrees")
+	}
+	path := filepath.Join(t.TempDir(), "fleet.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.sql.Exec(`DROP TABLE task_worktrees`); err != nil { // as a ledger from before it
+		t.Fatal(err)
+	}
+	if err := db.OpenTask("t1", "agent-01", "operator", t0); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	db, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if !hasTable(t, db, "task_worktrees") {
+		t.Fatal("an existing ledger has no task_worktrees once opened")
+	}
+	if tk, err := db.Task("t1"); err != nil || tk.Agent != "agent-01" {
+		t.Fatalf("its task: %+v %v", tk, err)
+	}
+	if ok, err := db.AddTaskWorktree(TaskWorktree{Task: "t1", Agent: "agent-01", Path: "/work/wt/x", Recorded: t0}); err != nil || !ok {
+		t.Fatalf("add: %v %v", ok, err)
 	}
 }

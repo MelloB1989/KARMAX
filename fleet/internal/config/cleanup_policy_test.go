@@ -50,7 +50,22 @@ func TestCleanupPolicyReadsInline(t *testing.T) {
 	if c.Every != 2*time.Hour || c.RemoveOnDone() || c.RescueRemote != "backup" || c.FailedRescueFor() != 36*time.Hour {
 		t.Fatalf("read %+v", c)
 	}
-	if c.Policy().RescueRemote != "backup" {
-		t.Fatal("Policy is not promoted")
+}
+
+// fleet.yaml's cleanup block sets the policy beside the pass's own keys, and
+// a bad one is refused.
+func TestFleetYAMLsCleanupBlockSetsThePolicy(t *testing.T) {
+	c, err := Parse([]byte(example))
+	if err != nil || !c.Cleanup.RemoveOnDone() || c.Cleanup.RescueRemote != "" || c.Cleanup.FailedRescueFor() != 24*time.Hour {
+		t.Fatalf("default = %+v, %v", c.Cleanup, err)
+	}
+	c, err = Parse([]byte(example + "cleanup: {every: 12h, on_done: false, rescue_remote: backup, keep_failed_rescue: 36h}\n"))
+	if err != nil || c.Cleanup.Every != 12*time.Hour || c.Cleanup.RemoveOnDone() || c.Cleanup.RescueRemote != "backup" || c.Cleanup.FailedRescueFor() != 36*time.Hour {
+		t.Fatalf("set = %+v, %v", c.Cleanup, err)
+	}
+	for _, bad := range []string{"cleanup: {keep_failed_rescue: 5m}\n", "cleanup: {rescue_remote: --mirror}\n"} {
+		if _, err := Parse([]byte(example + bad)); err == nil {
+			t.Errorf("%q was taken", bad)
+		}
 	}
 }

@@ -2,7 +2,6 @@ package ledger
 
 import (
 	"database/sql"
-	"sync"
 	"time"
 )
 
@@ -46,33 +45,9 @@ type TaskWorktree struct {
 	Told         bool      `json:"told,omitempty"`
 }
 
-// The schema is made the first time a DB uses it.
-var worktreesReady sync.Map // *DB → error
-
-func (db *DB) worktrees() error {
-	if err, ok := worktreesReady.Load(db); ok {
-		return errOrNil(err)
-	}
-	_, err := db.sql.Exec(worktreesSchema)
-	if err == nil {
-		worktreesReady.Store(db, nil)
-	}
-	return err
-}
-
-func errOrNil(v any) error {
-	if v == nil {
-		return nil
-	}
-	return v.(error)
-}
-
 // AddTaskWorktree records a worktree of a task, numbered after the task's
 // others, and reports whether it is new. A row already there is left as it is.
 func (db *DB) AddTaskWorktree(w TaskWorktree) (bool, error) {
-	if err := db.worktrees(); err != nil {
-		return false, err
-	}
 	res, err := db.sql.Exec(`INSERT OR IGNORE INTO task_worktrees(task, agent, path, branch, created, recorded, n)
 		VALUES(?,?,?,?,?,?, (SELECT COUNT(*)+1 FROM task_worktrees WHERE task=?))`,
 		w.Task, w.Agent, w.Path, nullStr(w.Branch), unix(w.Created), w.Recorded.Unix(), w.Task)
@@ -104,9 +79,6 @@ func (db *DB) WorktreeAt(path string) (*TaskWorktree, error) {
 }
 
 func (db *DB) queryWorktrees(where string, args ...any) ([]TaskWorktree, error) {
-	if err := db.worktrees(); err != nil {
-		return nil, err
-	}
 	rows, err := db.sql.Query(`SELECT task, agent, path, COALESCE(branch,''), created, recorded, n, removed,
 		COALESCE(rescued_ref,''), COALESCE(state,''), pending_since, COALESCE(why,''), COALESCE(told,0)
 		FROM task_worktrees `+where, args...)
@@ -132,9 +104,6 @@ func (db *DB) queryWorktrees(where string, args ...any) ([]TaskWorktree, error) 
 // WorktreeRemoved records that a task's worktree is gone; ref is where its
 // work was rescued to, if it had any found nowhere else.
 func (db *DB) WorktreeRemoved(task, path, ref, why string, at time.Time) error {
-	if err := db.worktrees(); err != nil {
-		return err
-	}
 	_, err := db.sql.Exec(`UPDATE task_worktrees SET removed=?, rescued_ref=COALESCE(?, rescued_ref), state=NULL, why=?
 		WHERE task=? AND path=?`, at.Unix(), nullStr(ref), nullStr(why), task, path)
 	return err
@@ -143,9 +112,6 @@ func (db *DB) WorktreeRemoved(task, path, ref, why string, at time.Time) error {
 // WorktreePending records that a worktree's rescue could not be pushed; it
 // stays, and is tried again. The first failure's time is kept.
 func (db *DB) WorktreePending(task, path, why string, at time.Time) error {
-	if err := db.worktrees(); err != nil {
-		return err
-	}
 	_, err := db.sql.Exec(`UPDATE task_worktrees SET state=?, pending_since=COALESCE(pending_since, ?), why=?
 		WHERE task=? AND path=?`, WorktreeRescuePending, at.Unix(), nullStr(why), task, path)
 	return err
@@ -154,9 +120,6 @@ func (db *DB) WorktreePending(task, path, why string, at time.Time) error {
 // WorktreeLeave records that a worktree is in use again: no longer removed
 // when its task ends.
 func (db *DB) WorktreeLeave(task, path, why string) error {
-	if err := db.worktrees(); err != nil {
-		return err
-	}
 	_, err := db.sql.Exec(`UPDATE task_worktrees SET state=?, why=? WHERE task=? AND path=?`, WorktreeLeft, nullStr(why), task, path)
 	return err
 }
@@ -164,9 +127,6 @@ func (db *DB) WorktreeLeave(task, path, why string) error {
 // WorktreeTold records that you were told a worktree's rescue keeps failing,
 // and reports whether this is the first time.
 func (db *DB) WorktreeTold(task, path string) (bool, error) {
-	if err := db.worktrees(); err != nil {
-		return false, err
-	}
 	res, err := db.sql.Exec(`UPDATE task_worktrees SET told=1 WHERE task=? AND path=? AND COALESCE(told,0)=0`, task, path)
 	if err != nil {
 		return false, err

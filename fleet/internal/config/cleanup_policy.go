@@ -13,17 +13,14 @@ type CleanupPolicy struct {
 	// OnDone removes a task's worktrees when its session is archived,
 	// rescuing any work found nowhere else first; on unless set false.
 	OnDone *bool `yaml:"on_done"`
-	// RescueRemote is the remote a rescue pushes to; empty is the branch's
-	// own (its push remote, else its upstream's, else origin).
+	// RescueRemote is the remote a rescue pushes to; empty is origin, as
+	// each worktree's own repository defines it.
 	RescueRemote string `yaml:"rescue_remote"`
 	// KeepFailedRescue is how long a worktree whose rescue cannot be pushed
 	// is retried before you are told; it is never removed unrescued.
 	// Default 24h.
 	KeepFailedRescue time.Duration `yaml:"keep_failed_rescue"`
 }
-
-// Policy is the policy itself, promoted to Cleanup when it embeds it.
-func (p CleanupPolicy) Policy() CleanupPolicy { return p }
 
 // RemoveOnDone reports whether a task's worktrees go when it ends.
 func (p CleanupPolicy) RemoveOnDone() bool { return p.OnDone == nil || *p.OnDone }

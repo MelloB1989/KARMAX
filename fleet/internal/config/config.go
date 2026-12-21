@@ -198,6 +198,8 @@ type Cleanup struct {
 	// goes; default a week (168h), at least a day: less deletes what an
 	// agent between two tasks still uses.
 	Stale time.Duration `yaml:"stale"`
+	// CleanupPolicy is what becomes of a task's worktrees when it ends.
+	CleanupPolicy `yaml:",inline"`
 }
 
 // On reports whether the cleanup runs on its own.
@@ -699,6 +701,9 @@ func (c *Config) validate() error {
 	}
 	if c.Cleanup.Stale < 24*time.Hour {
 		return fmt.Errorf("cleanup: stale %s: want at least 24h, or it deletes what an agent between two tasks still uses", c.Cleanup.Stale)
+	}
+	if err := c.Cleanup.Validate(); err != nil {
+		return err
 	}
 	if c.AWS != nil {
 		if err := c.AWS.validate(); err != nil {

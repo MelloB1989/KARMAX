@@ -264,3 +264,32 @@ func TestTheDailyPassRescuesTheBacklog(t *testing.T) {
 	}
 	sh(t, remote, "git", "rev-parse", "--verify", "refs/fleet/rescue/backlog/old")
 }
+
+// cleanup: {on_done: false} in fleet.yaml leaves a task's worktrees alone.
+func TestOnDoneOffLeavesATasksWorktrees(t *testing.T) {
+	f, boxes, _ := newSlots(t)
+	off := false
+	f.cfg.Cleanup.OnDone = &off
+	rescueLocally(f)
+	_, repo := gitRepos(t)
+	dirty := filepath.Join(t.TempDir(), "repo.agent-01-dirty")
+	worktree(t, repo, dirty, "fleet/agent-01/dirty")
+	put(t, dirty, "a.go", "package a // half done\n")
+
+	base := time.Now().Truncate(time.Second)
+	b := boxes["agent-01"]
+	b.transcript["s-agent-01"] = transcript
+	b.wts = []agent.Worktree{{Path: dirty, Branch: "fleet/agent-01/dirty", Dirty: 1}}
+	f.Tick(context.Background(), base.Add(-20*time.Minute))
+	_ = f.Assign(context.Background(), "agent-01", "t1", "operator", "", base.Add(-10*time.Minute))
+	_ = f.Done("agent-01", "t1", "done", "fleet/agent-01/dirty", "", base.Add(-time.Minute))
+	f.Tick(context.Background(), base.Add(time.Minute))
+	f.cleanWG.Wait()
+
+	if !exists(dirty) {
+		t.Fatal("removed with on_done off")
+	}
+	if rows, _ := f.db.TaskWorktrees("t1"); len(rows) != 0 {
+		t.Fatalf("recorded with on_done off: %+v", rows)
+	}
+}
