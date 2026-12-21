@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
 
@@ -17,7 +18,11 @@ import (
 func readRepo(ctx context.Context, run target.Runner, path string, now time.Time) (Repo, error) {
 	r := Repo{Name: filepath.Base(path), At: now, Branches: []Branch{}}
 	git := func(args ...string) (string, error) {
-		out, err := run.Run(ctx, append([]string{"git", "-C", path}, args...), nil)
+		argv, err := safegit.Argv(path, args...)
+		if err != nil {
+			return "", err
+		}
+		out, err := run.Run(ctx, argv, nil)
 		return strings.TrimSpace(string(out)), err
 	}
 	head, err := git("log", "-1", "--format=%h%x09%cI%x09%s", "main")

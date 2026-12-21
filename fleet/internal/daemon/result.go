@@ -6,12 +6,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
 // TaskAgent is a task's ledger row; ErrNoTask when the ledger has never
@@ -64,12 +64,12 @@ func (f *Fleet) commits(repo, branch string) ([]string, string) {
 	if strings.Contains(repo, "..") || filepath.IsAbs(repo) || strings.HasPrefix(repo, "/") {
 		return []string{}, fmt.Sprintf("repo %q is not a path under the code root", repo)
 	}
-	if strings.HasPrefix(branch, "-") || strings.Contains(branch, "..") {
+	if safegit.CheckBranch(branch) != nil {
 		return []string{}, fmt.Sprintf("branch %q is not a branch name", branch)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := f.git(ctx, filepath.Join(f.cfg.Code, repo), "log", "--format=%h %s", "main.."+branch)
+	out, err := f.git(ctx, filepath.Join(f.cfg.Code, repo), "log", "--format=%h %s", "--end-of-options", "main.."+branch)
 	if err != nil {
 		return []string{}, err.Error()
 	}
@@ -84,16 +84,28 @@ func (f *Fleet) commits(repo, branch string) ([]string, string) {
 
 // runGit runs git in dir and returns its stdout; stderr goes only into the error.
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd, err := safegit.Command(ctx, dir, fileProtocol(args), args...)
+	if err != nil {
+		return "", err
+	}
 	var stderr bytes.Buffer
-	// Agents can write the shared .git dirs: none of their hooks, monitors or signature checks run in fleetd.
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
-		"-c", "log.showSignature=false"}, args...)...)
-	cmd.Stderr = &stderr
+	cmd.Stderr = &stderr // apart: -z output is read as it is
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("git %s: %w: %s", gitVerb(args), err, strings.TrimSpace(stderr.String()))
 	}
 	return string(out), nil
+}
+
+// fileProtocol lets a fetch that asks for it (-c protocol.file.allow=always, the merge pipeline's between fleetd's clone
+// and the shared code) use local paths too.
+func fileProtocol(args []string) []string {
+	for i := 0; i+1 < len(args) && args[i] == "-c"; i += 2 {
+		if args[i+1] == "protocol.file.allow=always" {
+			return []string{"GIT_ALLOW_PROTOCOL=file:" + safegit.Protocols()}
+		}
+	}
+	return nil
 }
 
 // gitVerb is git's subcommand, past any -c settings.

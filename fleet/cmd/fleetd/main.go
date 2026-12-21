@@ -35,6 +35,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/otlp"
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
 	"github.com/MelloB1989/karmax/fleet/internal/quotaprobe"
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 	"github.com/MelloB1989/karmax/fleet/internal/server"
 	"github.com/MelloB1989/karmax/fleet/internal/skills"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
@@ -50,6 +51,7 @@ func defaultConfig() string {
 }
 
 func main() {
+	safegit.ServeHelper() // cleanup's script runs its git through fleetd's gate, which fleetd serves it
 	cfgPath := flag.String("config", defaultConfig(), "fleet.yaml")
 	once := flag.Bool("once", false, "run one tick and exit")
 	check := flag.Bool("check", false, "check the config and its tokens, then exit")
@@ -156,6 +158,7 @@ func run(cfgPath string, once bool) error {
 		return err
 	}
 	f.Log = log.Printf
+	f.LogGitModes()
 	f.SetSecretsPolicy(cfg.Secrets)
 	f.SetTaskProject(db.TaskProject)                  // project grants: the task's project, as the projects core files it
 	f.Version, f.Started = server.Version, time.Now() // the watch snapshot's fleetd

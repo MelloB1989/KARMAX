@@ -19,6 +19,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/plan"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
 // projState is the projects core's state: the lead desk, when each plan was last read, and each project's lock.
@@ -164,7 +165,7 @@ func (f *Fleet) checkBase(ctx context.Context, dir, base string) error {
 	if base == "" || strings.HasPrefix(base, "-") {
 		return fmt.Errorf("%w: base %q: want a branch or ref name", ErrBadInput, base)
 	}
-	if _, err := f.git(ctx, dir, "check-ref-format", "--allow-onelevel", base); err != nil {
+	if safegit.CheckRef(base, true) != nil {
 		return fmt.Errorf("%w: base %q is not a valid ref name", ErrBadInput, base)
 	}
 	return nil

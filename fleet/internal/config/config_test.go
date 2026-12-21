@@ -79,6 +79,7 @@ func TestParseRejectsWhatWouldGoWrongLater(t *testing.T) {
 		"no exec":             "hosts: {kali: {}}\norchestrator: {host: kali, token_env: O}\nagents: {agent-01: {host: kali, token_env: T}}",
 		"low above reserved?": "thresholds: {low_5h: 120}\nagents: {agent-01: {host: kali, token_env: T}}",
 		"bad ssh alias":       "github: {ssh_aliases: ['gh; rm -rf /']}\nagents: {agent-01: {host: kali, token_env: T}}",
+		"git protocols":       "git: {allow_protocols: 'ssh;ext'}\nagents: {agent-01: {host: kali, token_env: T}}",
 		"bad owner":           "github: {owners: {'acme; rm': G}}\nagents: {agent-01: {host: kali, token_env: T}}",
 		"owner twice":         "github: {owners: {acme-org: G, Acme-Org: H}}\nagents: {agent-01: {host: kali, token_env: T}}",
 		"owner token inline":  "github: {owners: {acme-org: gho_abc}}\nagents: {agent-01: {host: kali, token_env: T}}",

@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
 // Every merge-pipeline git runs in fleetd's own bare clone of a repo, under the state dir: agents can write the shared
@@ -129,7 +131,7 @@ func (f *Fleet) fetchBase(ctx context.Context, repo, base string) (string, strin
 	if err != nil {
 		return "", "", err
 	}
-	if err := f.branchName(ctx, base); err != nil {
+	if err := safegit.CheckBranch(base); err != nil {
 		return "", "", err
 	}
 	src := f.repoDir(repo)
@@ -157,7 +159,7 @@ func (f *Fleet) fetchBranch(ctx context.Context, repo, task, branch string) (str
 	if err != nil {
 		return "", "", err
 	}
-	if err := f.branchName(ctx, branch); err != nil {
+	if err := safegit.CheckBranch(branch); err != nil {
 		return "", "", err
 	}
 	spec := "+refs/heads/" + branch + ":" + incomingRef(task)
@@ -176,16 +178,6 @@ func (f *Fleet) fetchBranch(ctx context.Context, repo, task, branch string) (str
 		return "", "", fmt.Errorf("branch %s: %w", branch, err)
 	}
 	return dir, sha, nil
-}
-
-func (f *Fleet) branchName(ctx context.Context, branch string) error {
-	if strings.HasPrefix(branch, "-") {
-		return fmt.Errorf("%q is not a branch name", branch)
-	}
-	if _, err := f.git(ctx, f.mergesDir(), "check-ref-format", "--branch", branch); err != nil {
-		return fmt.Errorf("%q is not a branch name", branch)
-	}
-	return nil
 }
 
 func (f *Fleet) commitOf(ctx context.Context, dir, ref string) (string, error) {
