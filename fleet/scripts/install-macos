@@ -30,6 +30,11 @@ libevent_version=2.1.13-stable
 libevent_sha=f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c
 utf8proc_version=2.12.0
 utf8proc_sha=f564011d38b2888d583d510b08e69ffa15aa117155db1b9b49ef1dfe1fa25111
+# Claude Code's native binary, as its release manifest lists it; it installs
+# itself, and updates itself from then on.
+claude_version=2.1.352
+claude_sha_x86_64=172c1ec0299008064dc4247800cdfa93099a24d820832b159ca30295f8e4bdc0
+claude_sha_aarch64=366bea1a9845844a54b928f99fb746a1c1924c3eaceac684b9f601e7a65d5148
 
 usage() {
 	cat <<EOF
@@ -70,8 +75,8 @@ fi
 
 [ "$(uname -s)" = Darwin ] || die "this is for macOS; on Linux use packaging/fleet/fleetd.service"
 case $(uname -m) in
-x86_64) arch=x86_64 goarch=x86_64 docker_sha=$docker_sha_x86_64 ;;
-arm64) arch=aarch64 goarch=arm64 docker_sha=$docker_sha_aarch64 ;;
+x86_64) arch=x86_64 goarch=x86_64 docker_sha=$docker_sha_x86_64 claude_platform=darwin-x64 claude_sha=$claude_sha_x86_64 ;;
+arm64) arch=aarch64 goarch=arm64 docker_sha=$docker_sha_aarch64 claude_platform=darwin-arm64 claude_sha=$claude_sha_aarch64 ;;
 *) die "unknown architecture $(uname -m)" ;;
 esac
 [ -f "$template" ] || die "no $template: run this from a checkout of the repo"
@@ -92,6 +97,12 @@ fetch() {
 	[ "$got" = "$sha" ] || die "$url: SHA-256 $got, want $sha"
 }
 
+# docker_have is the installed docker CLI's version, or nothing: --version
+# alone: docker version asks the engine too, and waits for it.
+docker_have() {
+	"$bin/docker" --version 2>/dev/null | sed -n 's/^Docker version \([^,]*\),.*/\1/p'
+}
+
 # put installs src as dst, replacing it whole: a running copy keeps its file.
 put() {
 	install -m 755 "$1" "$2.new"
@@ -108,7 +119,7 @@ export PATH="$bin:$PATH"
 
 # --- docker: the static client alone; the engines are remote. ---
 if [ $want_docker = 1 ]; then
-	have=$("$bin/docker" version --format '{{.Client.Version}}' 2>/dev/null || true)
+	have=$(docker_have)
 	if [ "$have" = "$docker_version" ]; then
 		say "docker $have: current"
 	else
@@ -169,15 +180,17 @@ if [ $want_tmux = 1 ]; then
 	fi
 fi
 
-# --- Claude Code, for the lead sessions: its native installer puts it in
-# ~/.local/bin and it updates itself from then on. ---
+# --- Claude Code, for the lead sessions: its pinned native binary, checked,
+# installs itself in ~/.local/bin and updates itself from then on. ---
 if [ $want_claude = 1 ]; then
 	if [ -x "$bin/claude" ]; then
 		say "claude $("$bin/claude" --version 2>/dev/null | head -n 1): present (it updates itself)"
 	else
-		say "Claude Code, native install"
-		curl -fsSL https://claude.ai/install.sh | bash
-		[ -x "$bin/claude" ] || die "Claude Code's installer did not leave $bin/claude"
+		say "Claude Code $claude_version, native install"
+		fetch "https://downloads.claude.ai/claude-code-releases/$claude_version/$claude_platform/claude" "$work/claude" "$claude_sha"
+		chmod 755 "$work/claude"
+		(cd "$work" && ./claude install) || die "Claude Code's install did not finish"
+		[ -x "$bin/claude" ] || die "Claude Code's install did not leave $bin/claude"
 	fi
 fi
 
@@ -186,18 +199,27 @@ user_shell=$(dscl . -read "/Users/$(id -un)" UserShell 2>/dev/null | awk '{print
 [ -n "$user_shell" ] || user_shell=${SHELL:-/bin/zsh}
 sed -e "s|@HOME@|$HOME|g" -e "s|@SHELL@|$user_shell|g" "$template" >"$work/$label.plist"
 plutil -lint -s "$work/$label.plist" || die "the plist does not parse"
+
+# The agent is installed only for a config fleetd takes, checked as launchd
+# will start it: with no environment but the plist's.
+if [ ! -f "$config" ]; then
+	say "no $config yet: fleetd is installed, its launchd agent is not"
+	say "next: cp packaging/fleet/fleet.yaml.example $config, edit it, then run this again"
+	exit 0
+fi
+if ! out=$(env -i HOME="$HOME" PATH="$bin:/usr/bin:/bin:/usr/sbin:/sbin" FLEET_CONFIG="$config" "$bin/fleetd" -check 2>&1); then
+	printf '%s\n' "$out" >&2
+	say "fleetd does not take $config: its launchd agent is not installed"
+	say "next: fix it (fleetd -check -config $config says why), then run this again"
+	exit 1
+fi
+
 changed=1
 if [ -f "$plist" ] && cmp -s "$work/$label.plist" "$plist"; then
 	changed=0
 fi
 if [ $changed = 1 ]; then
 	install -m 644 "$work/$label.plist" "$plist"
-fi
-
-if [ ! -f "$config" ]; then
-	say "no $config yet: fleetd is installed but not started"
-	say "copy packaging/fleet/fleet.yaml.example there, edit it, then run this again"
-	exit 0
 fi
 
 domain=gui/$(id -u)
@@ -219,7 +241,7 @@ fi
 # --- versions and health ---
 printf '\n'
 printf '  %-9s %s\n' fleetd "$bin/fleetd"
-[ ! -x "$bin/docker" ] || printf '  %-9s %s\n' docker "$("$bin/docker" version --format '{{.Client.Version}}' 2>/dev/null)"
+[ ! -x "$bin/docker" ] || printf '  %-9s %s\n' docker "$(docker_have)"
 [ ! -x "$bin/tmux" ] || printf '  %-9s %s\n' tmux "$("$bin/tmux" -V 2>/dev/null)"
 [ ! -x "$bin/claude" ] || printf '  %-9s %s\n' claude "$("$bin/claude" --version 2>/dev/null | head -n 1)"
 printf '\n'

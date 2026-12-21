@@ -6,9 +6,9 @@
   expands neither ~ nor $VARS), then bootstraps it into gui/<uid>.
 
   KeepAlive restarts fleetd when it exits with an error, at most every
-  ThrottleInterval seconds. AbandonProcessGroup keeps launchd from killing
-  what fleetd started when it stops or restarts fleetd: the desk's tmux
-  server, which is its own session's leader, survives, as it does in its own
+  ThrottleInterval seconds. When launchd stops fleetd it ends fleetd's process
+  group, and with it every child fleetd started; the desk's tmux server leads
+  a session and group of its own, so it survives, as it does in its own
   systemd scope on Linux.
 -->
 <plist version="1.0">
@@ -39,8 +39,6 @@
 	</dict>
 	<key>ThrottleInterval</key>
 	<integer>10</integer>
-	<key>AbandonProcessGroup</key>
-	<true/>
 	<key>ProcessType</key>
 	<string>Interactive</string>
 	<key>SoftResourceLimits</key>

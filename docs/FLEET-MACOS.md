@@ -27,10 +27,14 @@ On the Mac, in a checkout of the repo:
 
 It installs the binaries, the static docker CLI (download.docker.com, pinned
 and checksummed), tmux (built from pinned, checksummed sources, with libevent
-and utf8proc linked in statically), and Claude Code through its native
-installer; then it loads the agent and ends with `fleetctl whoami` against the
-local fleetd. Without a `fleet.yaml` it installs everything but does not start
-fleetd. `--no-docker`, `--no-tmux` and `--no-claude` leave those alone.
+and utf8proc linked in statically), and Claude Code's native binary (a pinned
+version, checked against the SHA-256 its release manifest lists, which then
+installs itself and updates itself from then on). Then it checks the config
+with `fleetd -check`, in launchd's environment, and only if fleetd takes it
+installs and loads the agent, ending with `fleetctl whoami` against the local
+fleetd. Without a `fleet.yaml`, or with one fleetd refuses, the agent is not
+installed and the installer says what to do next. `--no-docker`, `--no-tmux`
+and `--no-claude` leave those alone.
 
 Why tmux from source: without Homebrew there is no maintained prebuilt tmux
 for macOS to pin, and the command line tools, which git already needs, build
@@ -45,9 +49,9 @@ prompt for launchd: an unencrypted deploy key, or one in the keychain
 
 Build new binaries and run the installer again. It replaces what changed and
 restarts fleetd (`launchctl kickstart -k`); pinned dependencies that are
-current are skipped. The desk's tmux sessions survive the restart: the tmux
-server leads a session of its own, and the agent has `AbandonProcessGroup`,
-so launchd does not take it down with fleetd. Claude Code updates itself.
+current are skipped. The desk's tmux sessions survive the restart: launchd
+ends fleetd's process group, and the tmux server leads a session and group of
+its own. Claude Code updates itself.
 
 ## Logs and control
 
@@ -69,9 +73,24 @@ turn on automatic login for that user.
 - The desk watches its directories with kqueue rather than inotify, and reads
   processes through sysctl; a process's working directory is the one tmux
   reports for the pane.
-- The tailnet listener cannot bind an address the Mac does not have yet
-  (Linux's `IP_FREEBIND`): it waits until Tailscale brings it up.
-- The boot a desk session belongs to is `kern.bootsessionuuid`.
+- The tailnet is optional: ssh links reach fleetd without it. The tailnet
+  listener needs the open-source `tailscaled`, whose LocalAPI socket is
+  `/var/run/tailscaled.socket` (the default here); the Tailscale app, from the
+  App Store or standalone, has no unix socket. Until the socket and the
+  tailnet address are there, that listener waits (logged once) and the rest
+  of fleetd serves.
+- The boot a desk session belongs to is `kern.bootsessionuuid` and the
+  console login's (its `loginwindow`'s start): a logout ends the tmux server,
+  and the next login brings its sessions back, as a restart does.
+- Claude Code's `procStart` is `ps -o lstart` in UTC; a session file is its
+  process's when that is within a second of the process's start.
+- The desk reads the process table once per look, and an agy session's open
+  files with `lsof`, which runs outside the desk's lock with a 3 s timeout;
+  until it answers, the last answer stands.
+- kqueue does not name a directory's changed entry: the desk compares the
+  entries that count (session `.json` files, notes, never `.key` or dot-named
+  temp files). A session file rewritten in place is no directory event: the
+  list's look every second sees it.
 
 ## Uninstall
 
