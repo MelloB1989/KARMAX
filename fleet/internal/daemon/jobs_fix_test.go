@@ -365,7 +365,7 @@ func TestTheBoardListsTheNewestJobs(t *testing.T) {
 		submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0.Add(time.Duration(i)*time.Second))
 	}
 	board, err := f.JobBoard(fleetapi.JobQuery{})
-	if err != nil || len(board.Jobs) != jobBoardLimit || !board.Jobs[0].Queued.Equal(t0.Add((jobBoardLimit+1)*time.Second)) {
+	if err != nil || len(board.Jobs) != jobBoardLimit || !board.Jobs[0].Queued.Equal(t0.Add(time.Duration(jobBoardLimit+1)*time.Second)) {
 		t.Fatalf("board: %d jobs, first %v, %v", len(board.Jobs), board.Jobs[0].Queued, err)
 	}
 }
