@@ -534,3 +534,30 @@ func TestAddProjectChecksTheBase(t *testing.T) {
 		}
 	}
 }
+
+// A resume whose note does not get through after the restore rolls back: the plan task parked again with a try counted, the restored slot's task closed and its session rotated.
+func TestAResumeThatFailsAfterRestoreRollsBack(t *testing.T) {
+	f, boxes, _, _ := shop(t, twoTasks)
+	ctx := context.Background()
+	parked, sid := parkCheckout(t, f, boxes)
+	boxes[parked].mu.Lock()
+	boxes[parked].relayFails = 3
+	boxes[parked].mu.Unlock()
+	merge(t, f, "cart", t0.Add(3*time.Minute))
+	f.tickPlans(ctx, t0.Add(3*time.Minute))
+	calls := strings.Join(boxes[parked].snapshotCalls(), "\n")
+	if !strings.Contains(calls, "restart "+sid) {
+		t.Fatalf("not restored: %s", calls)
+	}
+	c := planTask(t, f, "checkout")
+	if c.State != ledger.PlanParked || c.Session != sid || c.Tries != 1 {
+		t.Fatalf("not parked again for a retry: %+v", c)
+	}
+	open, _ := f.db.Tasks(true, parked, 0)
+	if len(open) != 0 {
+		t.Fatalf("the reserved task stays open: %+v", open)
+	}
+	if st := f.State(parked); !st.Done {
+		t.Fatalf("the restored session is not rotated out: %+v", st)
+	}
+}
