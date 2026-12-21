@@ -355,11 +355,28 @@ one pass at a time, 409 while one runs).
   file system. Go's build cache goes by entry, by mtime (Go marks a used entry so); Go's module cache by
   module version and download zip; any other cache directory by what sits in it.
 - **Never deleted: work found nowhere else.** An item holding a git checkout with changes not committed
-  (`git status --porcelain`, untracked files included), or commits no remote has (a worktree's HEAD;
-  a repository of its own, every branch), is kept, listed, and you are told once (an alert, one per
+  (`git status --porcelain`, untracked files included, and the tree a temporary index makes with
+  assume-unchanged and skip-worktree cleared: hidden edits are changes), commits no remote has (a
+  worktree's HEAD; a repository or submodule of its own, every branch and tag), or a stash (a
+  repository or submodule of its own) is kept, listed, and you are told once (an alert, one per
   item, until it goes or comes back). A squash-merged branch whose remote branch was deleted and pruned
-  looks unpushed: it is kept and told, for you to delete. Worktrees go through `git worktree remove
-  -f -f`, so their repository forgets them, lock and all.
+  looks unpushed: it is kept and told, for you to delete. Worktrees go through `git worktree remove`,
+  never forced, so their repository forgets them, lock and all. Git runs with no hooks, fsmonitor or
+  untracked cache, and sees every untracked file, whatever the repository's config says.
+- **A done task's worktrees** (`cleanup: {on_done: true}`, the default) go when its session is
+  archived: what they hold found nowhere else is first pushed to a new ref
+  `refs/fleet/rescue/<task>/<nanos>-<sha>` on the repository's origin (never forced; the branch is never
+  pushed). A parked, stale or rotated task's are recorded as its, open, and never removed until it
+  ends for good. A worktree no task's row names is never forced: `fleetctl cleanup` keeps and lists
+  it, and removes it only when it is clean, fully pushed, with no untracked files and no stash.
+- **Ignored files are not rescued.** Build output, `node_modules`, a `.gitignore`d `.env`: they go with
+  the worktree. Untracked secrets (`.env*`, `*.pem`, `*.key`, `id_*`, `.secrets/`, `credentials*`,
+  `*.p12`) and files over `cleanup.rescue_max_file` (5 MiB) are not pushed either; they, an ignored
+  file on that deny-list written since the worktree was made, and a stash made on its branch keep the
+  worktree `pending_review`: you are told, and it stays until you look. `fleetctl cleanup release
+  <task|path>` closes its row and leaves it where it is; `--drop` rescues it a last time (no secrets,
+  no big files) and removes it. A row whose worktree is gone closes at the next pass; `fleetctl
+  cleanup` pushes a review worktree again only when it changed.
 - **Where it runs.** `internal/cleanup`'s one shell script, in each container (`docker exec`, a host's
   agents one after another) and on fleetd's machine for the shared code, so no `find` over NFS. A pass
   is the event `fleet.cleanup`: bytes freed per place, what it kept and why, where it did not look.

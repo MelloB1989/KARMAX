@@ -1028,6 +1028,7 @@ fi
 [ -z "$held" ] || say pending-review "$ref" "$why, pushed to $remote; kept for review: $held" "$at $key"
 say ready "$ref" "$why, pushed to $remote" "$at $key"
 `
+
 // What RescueScript did, or would do. Ready is a rescue's step done: the
 // worktree may go, by its marker.
 const (

@@ -587,3 +587,33 @@ func TestRescueScriptSeesChangesWithoutGNUTouch(t *testing.T) {
 		t.Fatalf("got %+v, %v %v", r, err, perr)
 	}
 }
+
+// A slot's current session that names the worktree's branch works in it;
+// a branch with no slash (main) is in every transcript and is no sign.
+func TestSessionUsingScriptMatchesTheBranch(t *testing.T) {
+	home, work := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(work, ".fleet", "slot-2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(work, ".fleet", "slot-2"), "current", "s2\n")
+	proj := filepath.Join(home, ".claude", "projects", "-work")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, proj, "s2.jsonl", `{"text":"git push origin fleet/agent-01/x on main"}`+"\n")
+	using := func(path, branch string) string {
+		cmd := exec.Command("sh", "-c", SessionUsingScript, "sh", path, branch)
+		cmd.Env = append(os.Environ(), "HOME="+home, "FLEET_WORK="+work)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if got := using("/work/wt/repo.agent-01-x", "fleet/agent-01/x"); got != "2" {
+		t.Fatalf("by branch: %q", got)
+	}
+	if got := using("/work/wt/repo.agent-01-y", "main"); got != "" {
+		t.Fatalf("main: %q", got)
+	}
+}

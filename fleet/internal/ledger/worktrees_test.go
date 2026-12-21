@@ -131,3 +131,32 @@ func TestWorktreeAtIgnoresRemovedRowsAndReviewIsNotPending(t *testing.T) {
 		t.Fatalf("at, all removed: %+v %v", w, err)
 	}
 }
+
+// A parked task's row is open: known, never to remove, until the task ends
+// for good; then it is the task's to remove like any other.
+func TestAnOpenRowIsNotRemovedUntilItsTaskEnds(t *testing.T) {
+	db := open(t)
+	now := time.Now().Truncate(time.Second)
+	p := "/work/wt/repo.agent-01-x"
+	if _, err := db.AddTaskWorktree(TaskWorktree{Task: "t1", Agent: "agent-01", Path: p, Recorded: now, State: WorktreeOpen}); err != nil {
+		t.Fatal(err)
+	}
+	if rows, _ := db.PendingWorktrees(""); len(rows) != 0 {
+		t.Fatalf("pending: %+v", rows)
+	}
+	if rows, _ := db.HeldWorktrees(); len(rows) != 1 {
+		t.Fatalf("held: %+v", rows)
+	}
+	if _, err := db.AddTaskWorktree(TaskWorktree{Task: "t1", Agent: "agent-01", Path: p, Recorded: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if rows, _ := db.PendingWorktrees(""); len(rows) != 1 || rows[0].State != "" {
+		t.Fatalf("after its task ended: %+v", rows)
+	}
+	if err := db.WorktreeReleased("t1", p, "released", now); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := db.WorktreeAt(p); r != nil {
+		t.Fatalf("released, still open: %+v", r)
+	}
+}
