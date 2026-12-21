@@ -823,6 +823,7 @@ func TestALibraryOnARealProjectGivesItsPlanTasksAndRunsTheirSkills(t *testing.T)
 	}
 
 	f.Tick(ctx, t0.Add(time.Minute))
+	f.Settle() // the plans pass runs beside the tick
 	cart := planTask(t, f, "cart")
 	ft, err := f.db.Task(cart.Task)
 	if err != nil || cart.State != ledger.PlanWorking {

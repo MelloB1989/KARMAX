@@ -110,6 +110,7 @@ func projectFleet(t *testing.T, planYAML string) (*Fleet, map[string]*box, *fake
 	d := &fakeDesk{}
 	f.SetLeadDesk(d)
 	f.Tick(context.Background(), t0) // every agent standby with its session
+	f.Settle()                       // the plans pass runs beside the tick
 	return f, boxes, d, repo
 }
 
@@ -245,11 +246,13 @@ func TestBlockParkResolveResume(t *testing.T) {
 		t.Fatalf("the parked task stays open: %+v", ft)
 	}
 	f.Tick(ctx, t0.Add(time.Minute)) // rotates the parked agent: archived, fresh session
+	f.Settle()                       // the plans pass runs beside the tick
 	boxes[blocked].mu.Lock()
 	boxes[blocked].obs = healthy(blocked)
 	boxes[blocked].obs.Sessions[0].SessionID = "s-fresh"
 	boxes[blocked].mu.Unlock()
 	f.Tick(ctx, t0.Add(2*time.Minute))
+	f.Settle() // the plans pass runs beside the tick
 	if a, _ := f.db.SessionArchive(sid); a == "" {
 		t.Fatal("the parked session was not archived")
 	}
@@ -367,6 +370,7 @@ func TestThreadMetadataOnAReplyChain(t *testing.T) {
 	boxes[b].obs.Events = []observe.Event{{T: t0.Add(5 * time.Minute).Unix(), Event: "UserPromptSubmit", Session: "s-" + b}}
 	boxes[b].mu.Unlock()
 	f.Tick(ctx, t0.Add(5*time.Minute))
+	f.Settle() // the plans pass runs beside the tick
 	ms, _ = f.Threads(fleetapi.ThreadQuery{Thread: q})
 	if ms[0].Read.IsZero() || !ms[1].Read.IsZero() {
 		t.Fatalf("reads: %+v", ms)

@@ -390,6 +390,7 @@ build_hosts:
     exec: [docker, --context, $name]
     ssh: $user@$name
     host_key: "$hk"
+    wake: [gcloud, compute, instances, start, $name, --zone, $zone, --project, ${project:-<project>}, --quiet]
     capacity: { cpu: <vCPUs to give jobs>, mem_gb: <GB to give jobs>, disk_gb: <free GB>, max_jobs: 0 }
     job_root: /var/tmp/fleet-jobs
     cache_dir: /var/cache/fleet-deps

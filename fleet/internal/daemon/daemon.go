@@ -152,8 +152,10 @@ type Fleet struct {
 	proj   projState
 	views  viewRuns // view commands run, by hash (viewrun.go)
 	sched  schedState
+	wake   wakeState // wake.go: stopped build hosts
 	snaps  snapState
 	merges mergeState
+	bg     bgState // the passes running beside the tick (big.go)
 }
 
 // New loads the fleet's remembered state.

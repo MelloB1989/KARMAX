@@ -35,7 +35,8 @@ func oldLedger(t *testing.T, qs ...string) string {
 
 // A ledger whose grants predate projects keeps them, moved once to the
 // table that has a project: a grant revoked after is not brought back by
-// opening it again, and the old table is left as it was.
+// opening it again, and the old table is emptied, so an older fleetd run
+// on the ledger does not bring it back either.
 func TestOpenMovesAnOldLedgersGrantsOnceAndKeepsThem(t *testing.T) {
 	p := oldLedger(t,
 		`INSERT INTO secrets VALUES('openai', x'00', 1, 1, NULL, NULL, NULL)`,
@@ -63,7 +64,7 @@ func TestOpenMovesAnOldLedgersGrantsOnceAndKeepsThem(t *testing.T) {
 			t.Fatalf("after reopening: %+v", ss[0].Grants)
 		}
 		var n int
-		if err := db.sql.QueryRow(`SELECT count(*) FROM secret_grants`).Scan(&n); err != nil || n != 2 {
+		if err := db.sql.QueryRow(`SELECT count(*) FROM secret_grants`).Scan(&n); err != nil || n != 0 {
 			t.Fatalf("the old table: %d rows, %v", n, err)
 		}
 		db.Close()
@@ -306,5 +307,35 @@ func TestTaskProjectIsTheTasksProjectColumn(t *testing.T) {
 	}
 	if p, ok := db.TaskProject("T9"); ok {
 		t.Fatalf("an unknown task's project = %q", p)
+	}
+}
+
+// A ledger migrated before the old table was emptied, then run by an older
+// fleetd that wrote it again, has it emptied at the next open; the grants
+// that count stay.
+func TestOpenEmptiesTheOldGrantsTableOfAMigratedLedger(t *testing.T) {
+	p := oldLedger(t, `INSERT INTO secrets VALUES('openai', x'00', 1, 1, NULL, NULL, NULL)`,
+		`INSERT INTO secret_grants VALUES('openai', '', 'agent-03', 1, NULL, NULL)`)
+	db, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := db.Revoke("openai", "", "agent-03", ""); !ok || err != nil {
+		t.Fatalf("revoke: %v %v", ok, err)
+	}
+	if _, err := db.sql.Exec(`INSERT INTO secret_grants VALUES('openai', '', 'agent-03', 1, NULL, NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if db, err = Open(p); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.sql.QueryRow(`SELECT count(*) FROM secret_grants`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("the old table: %d rows, %v", n, err)
+	}
+	if ok, err := db.Granted("openai", "agent-03", "T1", "", t0); err != nil || ok {
+		t.Fatalf("a revoked grant came back: %v %v", ok, err)
 	}
 }

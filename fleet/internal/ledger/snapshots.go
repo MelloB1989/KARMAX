@@ -98,3 +98,21 @@ func (db *DB) SnapshotTasks() ([]string, error) {
 	}
 	return out, rows.Err()
 }
+
+// TaskRepos lists the repos tasks have worked in: where their snapshot refs may be, rows or not.
+func (db *DB) TaskRepos() ([]string, error) {
+	rows, err := db.sql.Query(`SELECT DISTINCT repo FROM tasks WHERE repo IS NOT NULL AND repo != '' ORDER BY repo`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var r string
+		if err := rows.Scan(&r); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
