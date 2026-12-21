@@ -210,3 +210,17 @@ func TestSlotsOfOneAgentKeepTheSkillsOfEachOthersOpenTasks(t *testing.T) {
 		t.Errorf("slot 1 moved on: %q", got)
 	}
 }
+
+func TestARunWithNoSkillsAfterNoneLeavesTheContainerAlone(t *testing.T) {
+	f, boxes := newPool(t)
+	homes := withSkills(t, f)
+	if _, err := f.Run(context.Background(), RunRequest{Brief: "x", Agent: "agent-01", Task: "T1"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if got := boxes["agent-01"].snapshotCalls(); len(got) != 1 || !strings.HasPrefix(got[0], "relay") {
+		t.Errorf("calls = %q", got)
+	}
+	if got := installed(t, homes["agent-01"]); !slices.Contains(got, "stray") {
+		t.Errorf("cleared with nothing to clear: %q", got)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/skills"
 )
 
@@ -71,8 +72,9 @@ type skillKey struct {
 
 // giveSkills records a task's skills and installs them in its agent's
 // ~/.claude/skills, clearing every other skill but the kept ones, the
-// image's and those a sibling slot's open task names. With none to give, a
-// clear that fails is logged, not fatal: the task runs without.
+// image's and those a sibling slot's open task names. The container is left
+// alone when there is nothing to give and no slot's last task had any. With
+// none to give, a clear that fails is logged, not fatal: the task runs without.
 func (f *Fleet) giveSkills(ctx context.Context, worker, task string, want []taskSkill) error {
 	mu, _ := skillLocks.LoadOrStore(skillKey{f, identity.Base(worker)}, &sync.Mutex{})
 	mu.(*sync.Mutex).Lock()
@@ -85,10 +87,18 @@ func (f *Fleet) giveSkills(ctx context.Context, worker, task string, want []task
 		return err
 	}
 	keep := append(slices.Clone(keptSkills), names...)
+	var stale []string
 	for _, w := range append([]string{worker}, f.cfg.Siblings(worker)...) {
 		open, err := f.db.Tasks(true, w, 0)
 		if err != nil {
 			return err
+		}
+		recent, err := f.db.Tasks(false, w, len(open)+2)
+		if err != nil {
+			return err
+		}
+		if i := slices.IndexFunc(recent, func(t ledger.Task) bool { return !t.Closed.IsZero() }); i >= 0 {
+			open = append(open, recent[i]) // the slot's last task: what may still be installed
 		}
 		for _, t := range open {
 			if t.ID == task {
@@ -98,8 +108,15 @@ func (f *Fleet) giveSkills(ctx context.Context, worker, task string, want []task
 			if err != nil {
 				return err
 			}
-			keep = append(keep, s...)
+			if t.Closed.IsZero() {
+				keep = append(keep, s...)
+			} else {
+				stale = append(stale, s...)
+			}
 		}
+	}
+	if len(want) == 0 && !slices.ContainsFunc(stale, func(n string) bool { return !slices.Contains(keep, n) }) {
+		return nil
 	}
 	slices.Sort(keep)
 	keep = slices.Compact(keep)
