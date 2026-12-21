@@ -822,8 +822,18 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 	from, repo := leadOf(p), firstNonEmpty(t.Repo, p.Repo)
 	was := *t
 	id := TaskID(p.ID+" "+t.ID, now)
+	// The pick passes over a slot whose sibling holds another skill of one of these names, as Run's does.
+	admin := f.OperatorAssigner(from)
+	want, err := f.taskSkills(p.ID, from, t.Skills, admin, admin)
+	if err != nil {
+		f.Log("project %s: resume %s: skills: %v", p.ID, t.ID, err)
+		if !f.casPlan(t, ledger.PlanTaskUpdate{Tries: ptr(t.Tries + 1), Note: ptr("resume: skills: " + err.Error())}, now) {
+			f.Log("project %s: resume %s: the plan task moved before its try was counted", p.ID, t.ID)
+		}
+		return true
+	}
 	f.runMu.Lock()
-	agent := f.pickFor(m.Agent, repo, from, now)
+	agent := f.pickFor(m.Agent, repo, from, want, now)
 	if agent == "" {
 		f.runMu.Unlock()
 		return true // nobody is free: try again next tick, session and all
@@ -842,27 +852,27 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 	f.runMu.Unlock()
 	if err != nil {
 		f.Log("project %s: resume %s on %s: %v", p.ID, t.ID, agent, err)
-		f.unreserve(t, was, agent, id, false, now)
+		f.unreserve(t, was, agent, id, false, false, now)
 		return true
 	}
-	admin := f.OperatorAssigner(from)
-	want, err := f.taskSkills(p.ID, from, t.Skills, admin, admin && !f.Sandbox(agent))
+	want, err = f.taskSkills(p.ID, from, t.Skills, admin, admin && !f.Sandbox(agent))
 	if err == nil {
 		err = f.giveSkills(dctx, agent, id, want)
 	}
 	if err != nil {
+		// Counted, so a resume whose skills never go in stops after maxTries instead of trying every tick.
 		f.Log("project %s: resume %s: skills on %s: %v", p.ID, t.ID, agent, err)
-		f.unreserve(t, was, agent, id, false, now)
+		f.unreserve(t, was, agent, id, false, true, now)
 		return true
 	}
 	if identity.Base(agent) != identity.Base(m.Agent) && !f.hasDirs(dctx, agent, m) {
 		f.Log("project %s: resume %s: %s lacks the session's working directories; starting it fresh", p.ID, t.ID, agent)
-		f.unreserve(t, was, agent, id, false, now)
+		f.unreserve(t, was, agent, id, false, false, now)
 		return false
 	}
 	if err := f.restore(dctx, archiveID, agent, id, now); err != nil {
 		f.Log("project %s: restore %s on %s: %v", p.ID, archiveID, agent, err)
-		f.unreserve(t, was, agent, id, false, now)
+		f.unreserve(t, was, agent, id, false, false, now)
 		return false
 	}
 	f.planTaskStarted(p, t, agent, id)
@@ -870,7 +880,7 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 		id, from, t.ID, p.ID)
 	if err := f.tell(dctx, from, agent, text, id, now); err != nil {
 		f.Log("project %s: resume note to %s: %v", p.ID, agent, err)
-		f.unreserve(t, was, agent, id, true, now)
+		f.unreserve(t, was, agent, id, true, true, now)
 		return true
 	}
 	f.event(agent, "fleet.resume", "", map[string]string{"project": p.ID, "item": t.ID, "task": id, "archive": archiveID})
@@ -878,10 +888,10 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 }
 
 // unreserve rolls a resume back: the plan task parked again as it was, and the task it reserved closed. A session already
-// restored there is ended with it (done, so the slot rotates) and the try counted.
-func (f *Fleet) unreserve(t *ledger.PlanTask, was ledger.PlanTask, agent, id string, restored bool, now time.Time) {
+// restored there is ended with it (done, so the slot rotates). counted counts the try.
+func (f *Fleet) unreserve(t *ledger.PlanTask, was ledger.PlanTask, agent, id string, restored, counted bool, now time.Time) {
 	u := ledger.PlanTaskUpdate{State: &was.State, Task: &was.Task, Session: &was.Session}
-	if restored {
+	if counted {
 		u.Tries = ptr(was.Tries + 1)
 	}
 	if !f.casPlan(t, u, now) {
@@ -898,9 +908,10 @@ func (f *Fleet) unreserve(t *ledger.PlanTask, was ledger.PlanTask, agent, id str
 	}
 }
 
-// pickFor picks a slot for a parked session: one of the container it parked in when one is free, else Pick's choice. Called under runMu.
-func (f *Fleet) pickFor(parkedOn, repo, from string, now time.Time) string {
-	pick := f.pickAmong(repo, from, "", nil, now)
+// pickFor picks a slot for a parked session that wants these skills: one of the container it parked in when one is free, else Pick's choice.
+// Called under runMu.
+func (f *Fleet) pickFor(parkedOn, repo, from string, want []taskSkill, now time.Time) string {
+	pick := f.pickWith(repo, from, "", nil, want, now)
 	if pick.Agent == "" {
 		return ""
 	}
