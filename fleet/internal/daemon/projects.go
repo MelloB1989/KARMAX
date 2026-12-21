@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"regexp"
@@ -248,6 +249,14 @@ func (f *Fleet) advance(ctx context.Context, project string, now time.Time) {
 	for i := range v.tasks {
 		t := &v.tasks[i]
 		switch t.State {
+		case ledger.PlanWorking:
+			// A dispatch cut short (fleetd stopped mid-run) left a fleet task that was never recorded: run it again.
+			if t.Task != "" && now.Sub(t.Updated) > lostDispatch {
+				if _, err := f.db.Task(t.Task); errors.Is(err, sql.ErrNoRows) {
+					set(t, ledger.PlanTaskUpdate{State: ptr(ledger.PlanReady), Task: ptr("")})
+					t.Task = ""
+				}
+			}
 		case ledger.PlanPlanned:
 			if len(v.waits(t.ID, ledger.LinkDependsOn)) == 0 {
 				set(t, ledger.PlanTaskUpdate{State: ptr(ledger.PlanReady)})
@@ -297,6 +306,9 @@ func (f *Fleet) advance(ctx context.Context, project string, now time.Time) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// lostDispatch is how long a plan task may name a fleet task the ledger never recorded.
+const lostDispatch = 10 * time.Minute
 
 // fleetSays tells an agent something on fleetd's behalf, as the orchestrator.
 func (f *Fleet) fleetSays(ctx context.Context, agent, text string, now time.Time) {

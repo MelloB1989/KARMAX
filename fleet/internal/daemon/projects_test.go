@@ -386,3 +386,49 @@ func TestThreadMetadataOnAReplyChain(t *testing.T) {
 		t.Fatalf("reads: %+v", ms)
 	}
 }
+
+// A plan task left naming a fleet task that never got recorded goes back to ready and is dispatched again.
+func TestALostDispatchIsRunAgain(t *testing.T) {
+	f, _, _, _ := projectFleet(t, `milestones: [{id: m1, tasks: [{id: cart}]}]`)
+	ctx := context.Background()
+	f.cfg.Projects.AutoDispatch = ptr(false)
+	if _, err := f.AddProject(ctx, fleetapi.ProjectAdd{ID: "shop", Repo: "shop"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.db.UpdatePlanTask("shop", "cart", ledger.PlanTaskUpdate{State: ptr(ledger.PlanWorking), Task: ptr("20261221-gone-0000")}, t0)
+	f.advance(ctx, "shop", t0.Add(time.Minute))
+	if c := planTask(t, f, "cart"); c.State != ledger.PlanWorking {
+		t.Fatalf("given up too soon: %+v", c)
+	}
+	f.cfg.Projects.AutoDispatch = nil
+	f.advance(ctx, "shop", t0.Add(time.Hour))
+	if c := planTask(t, f, "cart"); c.State != ledger.PlanWorking || c.Task == "20261221-gone-0000" || c.Task == "" {
+		t.Fatalf("not run again: %+v", c)
+	}
+}
+
+// An agent blocked in place longer than park_after is parked, its session kept for the resume.
+func TestABlockedTaskParksAfterParkAfter(t *testing.T) {
+	f, _, _, _ := projectFleet(t, `milestones: [{id: m1, tasks: [{id: cart}, {id: checkout}]}]`)
+	ctx := context.Background()
+	if _, err := f.AddProject(ctx, fleetapi.ProjectAdd{ID: "shop", Repo: "shop"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	co := planTask(t, f, "checkout")
+	ft, _ := f.db.Task(co.Task)
+	if _, err := f.Block(ctx, fleetapi.BlockRequest{From: ft.Agent, On: "cart", Reason: "Reserve()"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	f.advance(ctx, "shop", t0.Add(14*time.Minute))
+	if c := planTask(t, f, "checkout"); c.State != ledger.PlanBlocked {
+		t.Fatalf("parked before park_after: %+v", c)
+	}
+	f.advance(ctx, "shop", t0.Add(15*time.Minute))
+	c := planTask(t, f, "checkout")
+	if c.State != ledger.PlanParked || c.Session != "s-"+ft.Agent {
+		t.Fatalf("not parked: %+v", c)
+	}
+	if done, _ := f.db.Task(co.Task); done.Outcome != "parked" {
+		t.Fatalf("its task: %+v", done)
+	}
+}
