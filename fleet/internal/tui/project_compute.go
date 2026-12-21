@@ -196,8 +196,8 @@ type projApprovals struct {
 	refused bool // fleetd said this token may not decide
 	// canDecide is mayDecide as of the last message, for Help.
 	canDecide bool
-	confirm *confirm
-	input   *lineInput
+	confirm   *confirm
+	input     *lineInput
 }
 
 // projDecidedMsg is an approval decided: the list is asked for again.
@@ -355,7 +355,11 @@ func (v *projApprovals) body(c *Ctx, w, h int) string {
 		}
 		head := mark + id + " " + paint(t.Violet, a.Kind) + " " + lipgloss.NewStyle().Foreground(t.Text).Render(cmpStr(a.Ref, a.Tool))
 		right := t.Muted.Render(a.Agent + " · " + Since(c.Now, a.At) + " ago · expires in " + Age(a.Expires.Sub(c.Now)))
-		lines = append(lines, spread(head, right, w))
+		if lipgloss.Width(head)+1+lipgloss.Width(right) > w {
+			lines = append(lines, Fit(head, w), Fit("    "+right, w))
+		} else {
+			lines = append(lines, spread(head, right, w))
+		}
 		lines = append(lines, indent(wrapped(a.Reason, w-6, lipgloss.NewStyle().Foreground(t.Text)), "    ")...)
 		lines = append(lines, "")
 	}

@@ -1,0 +1,10 @@
+╭─ KARMAX ▸ fleetctl ▸ project shop ───╮
+│  1 2 3 4 Compute  5 6 7            ● │
+├──────────────────────────────────────┤
+│ shop · shop@main · p… updated 0s ago │
+│ Build hosts ──────────────────────── │
+│ ● build-1    cpu █░░░ 4/16  mem █░░… │
+│ ● build-2    cpu ████ 8/8  mem ██░░… │
+├──────────────────────────────────────┤
+│ ↑↓ scroll …  made by MelloB · v0.3.0 │
+╰──────────────────────────────────────╯

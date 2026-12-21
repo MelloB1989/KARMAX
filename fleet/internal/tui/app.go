@@ -549,7 +549,7 @@ func (a *App) top(w int) string {
 		case fill >= 1 && len(segs) > 0:
 			return edge.Render("╭─ ") + title + edge.Render(" "+strings.Repeat("─", fill)+" ") + right + edge.Render(" ─╮")
 		case fill >= 1:
-			return edge.Render("╭─ ") + title + edge.Render(" "+strings.Repeat("─", fill-1)+"╮")
+			return edge.Render("╭─ ") + title + edge.Render(" "+strings.Repeat("─", fill)+"╮")
 		}
 	}
 	return edge.Render("╭─ ") + Fit(title, w-5) + edge.Render(" ╮")

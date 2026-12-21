@@ -223,6 +223,9 @@ func (o *projOverview) taskRow(c *Ctx, x fleetapi.PlanTask, sel bool, w int) str
 		waits = Fit(paint(t.Alert, "⇢ "+strings.Join(x.WaitsOn, ",")), 14) + " "
 	}
 	right := t.Muted.Render(Fit(cmpStr(x.Agent, "—"), 9)) + " " + waits + Fit(diffStat(t, x), 15) + " " + t.Muted.Render(fmt.Sprintf("%5s", Since(c.Now, x.Updated)))
+	if w < 70 { // narrow: the title before the agent and the diff
+		right = t.Muted.Render(fmt.Sprintf("%4s", Since(c.Now, x.Updated)))
+	}
 	left := mark + stateMark(t, x.State) + " " + id + " " + lipgloss.NewStyle().Foreground(t.Text).Render(x.Title)
 	return spread(left, right, w)
 }

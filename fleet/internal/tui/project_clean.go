@@ -2,6 +2,7 @@ package tui
 
 import (
 	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -78,7 +79,7 @@ func sanitize(s string, sgr bool) string {
 		case seq == "\t":
 			b.WriteString("    ")
 		case sgr && isSGR(seq):
-			b.WriteString(seq)
+			b.WriteString(colourOnly(seq))
 		}
 	}
 	return b.String()
@@ -89,5 +90,39 @@ func isSGR(seq string) bool {
 	if len(seq) < 3 || !strings.HasPrefix(seq, "\x1b[") || seq[len(seq)-1] != 'm' {
 		return false
 	}
-	return strings.Trim(seq[2:len(seq)-1], "0123456789;:") == ""
+	return strings.Trim(seq[2:len(seq)-1], "0123456789;") == ""
+}
+
+// colourOnly is an SGR with what is not colour, bold, faint, italic or
+// underline taken out (concealed, blinking, reversed text), "" if nothing is left.
+func colourOnly(seq string) string {
+	ps := strings.Split(seq[2:len(seq)-1], ";")
+	var keep []string
+	for i := 0; i < len(ps); i++ {
+		n, err := strconv.Atoi(cmpStr(ps[i], "0"))
+		if err != nil {
+			return ""
+		}
+		switch {
+		case n == 38 || n == 48 || n == 58: // 5;n or 2;r;g;b follow
+			k := 3
+			if i+1 < len(ps) && ps[i+1] == "2" {
+				k = 5
+			}
+			if i+k > len(ps) {
+				i = len(ps)
+				break
+			}
+			if n != 58 {
+				keep = append(keep, ps[i:i+k]...)
+			}
+			i += k - 1
+		case n <= 4, n >= 22 && n <= 24, n >= 30 && n <= 39, n >= 40 && n <= 49, n >= 90 && n <= 97, n >= 100 && n <= 107:
+			keep = append(keep, ps[i])
+		}
+	}
+	if len(keep) == 0 {
+		return ""
+	}
+	return "\x1b[" + strings.Join(keep, ";") + "m"
 }

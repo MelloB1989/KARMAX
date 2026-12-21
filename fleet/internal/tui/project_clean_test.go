@@ -20,6 +20,9 @@ func TestCleanTextDropsEscapesAndControlBytes(t *testing.T) {
 		{"wide", "日本 ✓", false, false, "日本 ✓"},
 		{"log keeps sgr", "\x1b[1;32mok\x1b[0m\x1b[2J\x1b]8;;x\x1b\\", true, true, "\x1b[1;32mok\x1b[0m"},
 		{"log drops cursor moves", "a\x1b[10;10Hb\x1b[?25l", true, true, "ab"},
+		{"log drops conceal", "\x1b[8mpw\x1b[1;8;31mx\x1b[5;7m", true, true, "pw\x1b[1;31mx"},
+		{"log keeps 256 and true colour", "\x1b[38;5;208;48;2;1;2;3mo\x1b[m", true, true, "\x1b[38;5;208;48;2;1;2;3mo\x1b[m"},
+		{"log drops underline colour", "\x1b[58;5;3;4mu", true, true, "\x1b[4mu"},
 	} {
 		got := cleanText(c.in, c.multi)
 		if c.log {

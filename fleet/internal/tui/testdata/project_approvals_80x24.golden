@@ -5,9 +5,9 @@
 │ ▸ #41 merge merge 7                    lead-shop · 2m ago · expires in 2d22h │
 │     m1-web touches migrations/0007_sessions.sql (risky: migrations/**)       │
 │                                                                              │
-│   #42 spec docs/specs/checkout.md @ … lead-shop · 30m ago · expires in 2d12h │
+│   #42 spec docs/specs/checkout.md @ 8d2e1f0                                  │
+│     lead-shop · 30m ago · expires in 2d12h                                   │
 │     Checkout spec: guest checkout added, 3 lines removed on saved cards      │
-│                                                                              │
 │                                                                              │
 │                                                                              │
 │                                                                              │
