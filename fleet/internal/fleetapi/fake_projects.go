@@ -249,15 +249,39 @@ func (f *Fake) Merge(ctx context.Context, r MergeRequest) (*Merge, error) {
 }
 
 func (f *Fake) Views(ctx context.Context, project string) ([]ViewSpec, error) {
-	spec := json.RawMessage(`{"title":"Burndown","panels":[{"type":"chart","source":"command:./scripts/burndown --json","every":"1m","x":"day","y":["open","merged"]},{"type":"table","source":"tasks","where":"state == \"blocked\" || state == \"parked\"","columns":["id","state","waits_on","note"]}]}`)
-	return []ViewSpec{{Project: project, Name: "burndown", Title: "Burndown", File: "views/" + project + "/burndown.yaml", Spec: spec}}, nil
+	burndown := json.RawMessage(`{"title":"Burndown","order":1,"refresh":"1m","source":{"command":["./scripts/burndown","--json"],"format":"json"},"layout":"table","columns":[{"field":"day"},{"field":"open","format":"count","align":"right"},{"field":"merged","format":"count","align":"right"}]}`)
+	builds := json.RawMessage(`{"title":"Builds","order":2,"refresh":"10s","source":{"fleet":"jobs"},"where":"state == \"queued\" || state == \"running\"","layout":"table","columns":[{"field":"id"},{"field":"agent"},{"field":"kind"},{"field":"host"},{"field":"state","format":"badge"}]}`)
+	return []ViewSpec{
+		{Project: project, Name: "burndown", Title: "Burndown", File: "views/" + project + "/burndown.yaml", Spec: burndown},
+		{Project: project, Name: "builds", Title: "Builds", File: "views/" + project + "/builds.yaml", Spec: builds},
+	}, nil
 }
 
 func (f *Fake) ViewData(ctx context.Context, project, name string) ([]ViewData, error) {
 	now := f.Now()
-	return []ViewData{
-		{Source: "command:./scripts/burndown --json", Format: "json", At: now.Add(-30 * time.Second),
-			Data: json.RawMessage(`[{"day":"12-17","open":10,"merged":0},{"day":"12-18","open":9,"merged":1},{"day":"12-19","open":8,"merged":2},{"day":"12-20","open":7,"merged":2},{"day":"12-21","open":8,"merged":2}]`)},
-		{Source: "tasks", Format: "json", At: now},
-	}, nil
+	switch name {
+	case "burndown":
+		return []ViewData{{Source: "command:./scripts/burndown --json", Format: "json", At: now.Add(-30 * time.Second),
+			Data: json.RawMessage(`[{"day":"12-17","open":10,"merged":0},{"day":"12-18","open":9,"merged":1},{"day":"12-19","open":8,"merged":2},{"day":"12-20","open":7,"merged":2},{"day":"12-21","open":8,"merged":2}]`)}}, nil
+	case "builds":
+		return []ViewData{{Source: "jobs", Format: "json", At: now}}, nil
+	}
+	return nil, fmt.Errorf("no view %q in %s", name, project)
+}
+
+func (f *Fake) JobLog(ctx context.Context, id string, after int64) (string, int64, error) {
+	logs := map[string]string{
+		"j-0192": "$ npm test && npm run lint\n> shop-web@0.4.0 test\n> vitest run\n ✓ src/signup.test.ts (6)\n ✓ src/login.test.ts (9)\n Test Files  2 passed (2)\n",
+		"j-0193": "$ go test -race ./cart/...\n=== RUN   TestReserveHoldsStock\n--- PASS: TestReserveHoldsStock (0.02s)\n=== RUN   TestReserveRefusesOversell\n",
+		"j-0188": "$ go test ./... && golangci-lint run\nok  \tshop/pricing\t0.41s\n0 issues.\n",
+		"j-0185": "$ go test ./cart/...\n--- FAIL: TestCartTotals (0.00s)\n    cart_test.go:41: total = 1999, want 2099\nFAIL\nFAIL\tshop/cart\t0.12s\n",
+	}
+	l, ok := logs[id]
+	if !ok {
+		return "", 0, fmt.Errorf("no job %q", id)
+	}
+	if after >= int64(len(l)) {
+		return "", int64(len(l)), nil
+	}
+	return l[max(after, 0):], int64(len(l)), nil
 }

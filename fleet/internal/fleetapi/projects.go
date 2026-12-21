@@ -26,6 +26,8 @@ type ProjectsClient interface {
 	Project(ctx context.Context, id string) (*ProjectDetail, error)
 	Threads(ctx context.Context, q ThreadQuery) ([]ThreadMessage, error)
 	Jobs(ctx context.Context, q JobQuery) (*JobBoard, error)
+	// JobLog is a job's log from byte after on, and the offset to ask from next.
+	JobLog(ctx context.Context, id string, after int64) (text string, next int64, err error)
 	Artifacts(ctx context.Context, project, task string) ([]Artifact, error)
 	// ProjectApprovals are the pending approvals of a project ("" is every one, KARMAX's too).
 	ProjectApprovals(ctx context.Context, project string) ([]Approval, error)

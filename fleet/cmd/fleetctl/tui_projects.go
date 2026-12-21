@@ -58,6 +58,18 @@ func (a *apiClient) Jobs(ctx context.Context, q fleetapi.JobQuery) (*fleetapi.Jo
 	return &out, nil
 }
 
+func (a *apiClient) JobLog(ctx context.Context, id string, after int64) (string, int64, error) {
+	var out struct {
+		Text string `json:"text"`
+		Next int64  `json:"next"`
+	}
+	p := fleetapi.PathJob + url.PathEscape(id) + "/log?after=" + fmt.Sprint(after)
+	if err := a.do(ctx, "GET", p, nil, &out, projectTimeout); err != nil {
+		return "", after, err
+	}
+	return out.Text, out.Next, nil
+}
+
 func (a *apiClient) Artifacts(ctx context.Context, project, task string) ([]fleetapi.Artifact, error) {
 	v := url.Values{"project": {project}, "task": {task}}
 	var out []fleetapi.Artifact
