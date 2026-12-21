@@ -1,11 +1,14 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -36,6 +39,12 @@ type HostSSH struct {
 	// ForwardAPI forwards fleetd's full-scope API too; the relay and OTLP
 	// listeners always are.
 	ForwardAPI bool `yaml:"forward_api"`
+	// MirrorDir holds the bare mirrors on that host, outside the code dir the
+	// containers mount; default /srv/fleet/mirror.
+	MirrorDir string `yaml:"mirror_dir"`
+	// CodeUser owns the checkouts under code (the fleet image's user): fleetd
+	// runs git there as it, through sudo -n -u, never as the ssh user.
+	CodeUser string `yaml:"code_user"`
 }
 
 // Sync is how fleetd keeps the code mirrors on code: mirror hosts current.
@@ -58,8 +67,23 @@ func (h Host) SSHLink() bool { return h.Link == "ssh" }
 // Mirror reports whether the host keeps its code in git mirrors.
 func (h Host) Mirror() bool { return h.Code == "mirror" }
 
-// LinkDir holds a host link's control and docker sockets.
-func (c *Config) LinkDir(host string) string { return filepath.Join(c.StateDir, "links", host) }
+// sunPath is the longest unix socket path every platform takes (macOS's
+// sun_path is 104 bytes), less the suffix ssh adds while it binds one.
+const sunPath = 104 - 1 - 20
+
+// LinkDir holds a host link's control and docker sockets: under the state
+// dir, or a short hashed dir in /tmp when that path is too long for a socket.
+func (c *Config) LinkDir(host string) string {
+	d := filepath.Join(c.StateDir, "links", host)
+	if len(filepath.Join(d, "docker.sock")) <= sunPath {
+		return d
+	}
+	h := sha256.Sum256([]byte(d))
+	return filepath.Join("/tmp", "fleetd-"+hex.EncodeToString(h[:6]))
+}
+
+// LinksFile is where fleetd remembers the repos each mirror host keeps.
+func (c *Config) LinksFile() string { return filepath.Join(c.StateDir, "links", "repos.json") }
 
 // Forwards are the ports a host's link carries: relay, OTLP and, when asked, the API.
 func (c *Config) Forwards(host string) []Forward {
@@ -114,6 +138,9 @@ func (c *Config) linkDefaults() {
 		if s.DockerSocket == "" {
 			s.DockerSocket = "/var/run/docker.sock"
 		}
+		if s.MirrorDir == "" {
+			s.MirrorDir = "/srv/fleet/mirror"
+		}
 		if s.Identity != "" {
 			s.Identity = expand(s.Identity, c.Home)
 		}
@@ -141,6 +168,14 @@ func forwardURL(bind, listen string) string {
 }
 
 var sshTarget = regexp.MustCompile(`^(?:[a-z_][a-z0-9_.-]*@)?[A-Za-z0-9][A-Za-z0-9.-]*$`)
+
+var userName = regexp.MustCompile(`^[a-z_][a-z0-9_-]*$`)
+
+// within reports whether path p is dir or under it.
+func within(p, dir string) bool {
+	rel, err := filepath.Rel(dir, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+}
 
 var repoName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
@@ -191,6 +226,22 @@ func (c *Config) linkValidate() error {
 		}
 		if c.RelayListen == "" {
 			return fmt.Errorf("host %q: link: ssh forwards relay_listen, which is not set", name)
+		}
+		if !h.Mirror() {
+			continue
+		}
+		m := filepath.Clean(s.MirrorDir)
+		if !filepath.IsAbs(m) || m == "/" {
+			return fmt.Errorf("host %q: ssh.mirror_dir %q: want an absolute path", name, s.MirrorDir)
+		}
+		if within(m, c.Code) || within(c.Code, m) {
+			return fmt.Errorf("host %q: ssh.mirror_dir %q: want it outside code (%s), which the containers mount", name, s.MirrorDir, c.Code)
+		}
+		if !userName.MatchString(s.CodeUser) {
+			return fmt.Errorf("host %q: code: mirror needs ssh.code_user, the user that owns the checkouts (not the ssh user)", name)
+		}
+		if u, _, ok := strings.Cut(s.Target, "@"); ok && u == s.CodeUser {
+			return fmt.Errorf("host %q: ssh.code_user %q is the ssh user: give the ssh user its own uid", name, s.CodeUser)
 		}
 	}
 	if c.Sync.Every < 10*time.Second {

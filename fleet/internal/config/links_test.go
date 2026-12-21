@@ -17,7 +17,7 @@ hosts:
   runner-1:
     link: ssh
     code: mirror
-    ssh: {target: fleet@runner-1.example.com, identity: ~/.ssh/fleet_runner}
+    ssh: {target: fleet@runner-1.example.com, identity: ~/.ssh/fleet_runner, code_user: agent}
 orchestrator: {host: orch, token_env: CLAUDE_TOKEN_KARMAX}
 agents:
   agent-01: {host: lan-1, token_env: CLAUDE_TOKEN_AGENT_01}
@@ -38,6 +38,9 @@ func TestLinkDefaults(t *testing.T) {
 	}
 	if want := []string{"docker", "-H", "unix:///home/op/.karmax/fleet/links/runner-1/docker.sock"}; !slices.Equal(h.Exec, want) {
 		t.Errorf("exec = %v, want %v", h.Exec, want)
+	}
+	if h.SSH.MirrorDir != "/srv/fleet/mirror" || h.SSH.CodeUser != "agent" {
+		t.Errorf("mirror_dir %q code_user %q", h.SSH.MirrorDir, h.SSH.CodeUser)
 	}
 	if h.FleetdURL != "http://172.17.0.1:7879" || h.OTLPURL != "http://172.17.0.1:4318" {
 		t.Errorf("urls: fleetd %q otlp %q", h.FleetdURL, h.OTLPURL)
@@ -80,6 +83,10 @@ func TestLinkValidate(t *testing.T) {
 		{"identity: ~/.ssh/fleet_runner", "port: 70000", "ssh.port"},
 		{"relay_listen: 0.0.0.0:7879\n", "", "relay_listen"},
 		{"repos: [KARMAX]", "repos: [../etc]", "sync: repos"},
+		{"code_user: agent", "code_user: agent, mirror_dir: /home/op/code/.mirror", "outside code"},
+		{"code_user: agent", "code_user: agent, mirror_dir: srv", "absolute path"},
+		{", code_user: agent", "", "ssh.code_user"},
+		{"code_user: agent", "code_user: fleet", "own uid"},
 		{"repos: [KARMAX]", "every: 1s", "sync: every"},
 		{"lan-1: {exec: [docker, --context, lan-1],", "lan-1: {exec: [docker, --context, lan-1], ssh: {target: x},", "link is not ssh"},
 	} {
@@ -94,5 +101,65 @@ func TestLinkOrchestratorHost(t *testing.T) {
 	y := strings.Replace(linkExample, "orchestrator: {host: orch", "orchestrator: {host: runner-1", 1)
 	if _, err := Parse([]byte(y)); err == nil || !strings.Contains(err.Error(), "orchestrator") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// A fleet.yaml without link, code or sync parses exactly as it did: the same
+// exec prefixes, URLs and thresholds, and no link anywhere.
+func TestNothingChangesWithoutLinks(t *testing.T) {
+	const plain = `
+home: /home/op
+relay_listen: 0.0.0.0:7879
+otlp_listen: 127.0.0.1:4318
+hosts:
+  orch: {exec: [docker]}
+  lan-1: {exec: [docker, --context, lan-1], fleetd_url: "http://192.0.2.10:7879", otlp_url: "http://192.0.2.10:4318"}
+  lan-2: {exec: [ssh, build-1, docker]}
+orchestrator: {host: orch, token_env: CLAUDE_TOKEN_KARMAX}
+agents:
+  agent-01: {host: lan-1, token_env: CLAUDE_TOKEN_AGENT_01}
+  agent-02: {host: lan-2, token_env: CLAUDE_TOKEN_AGENT_02}
+`
+	c, err := Parse([]byte(plain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]Host{
+		"orch":  {Exec: []string{"docker"}},
+		"lan-1": {Exec: []string{"docker", "--context", "lan-1"}, FleetdURL: "http://192.0.2.10:7879", OTLPURL: "http://192.0.2.10:4318"},
+		"lan-2": {Exec: []string{"ssh", "build-1", "docker"}},
+	}
+	for name, w := range want {
+		h := c.Hosts[name]
+		if !slices.Equal(h.Exec, w.Exec) || h.FleetdURL != w.FleetdURL || h.OTLPURL != w.OTLPURL ||
+			h.HostLink != (HostLink{}) || h.SSHLink() || h.Mirror() || c.Forwards(name) != nil {
+			t.Errorf("%s = %+v, want %+v and no link", name, h, w)
+		}
+	}
+	if len(c.MirrorHosts()) != 0 || len(c.Sync.Repos) != 0 {
+		t.Errorf("mirrors %v, sync %+v", c.MirrorHosts(), c.Sync)
+	}
+	// Timing: the tick and every threshold are what the same file gave before links existed.
+	base, err := Parse([]byte(plain + "sync: {every: 5m}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Thresholds != base.Thresholds {
+		t.Errorf("thresholds moved with sync: %+v vs %+v", c.Thresholds, base.Thresholds)
+	}
+}
+
+func TestLinkDirFitsASocket(t *testing.T) {
+	c := &Config{StateDir: "/home/op/.karmax/fleet"}
+	if d := c.LinkDir("runner-1"); d != "/home/op/.karmax/fleet/links/runner-1" {
+		t.Errorf("short state dir: %s", d)
+	}
+	c.StateDir = "/Users/op/Library/Application Support/a-rather-long-directory-name/karmax/fleet/state"
+	d := c.LinkDir("runner-1")
+	if len(d+"/docker.sock") > sunPath || !strings.HasPrefix(d, "/tmp/fleetd-") {
+		t.Errorf("long state dir: %s (%d bytes)", d, len(d))
+	}
+	if d2 := (&Config{StateDir: c.StateDir}).LinkDir("runner-2"); d2 == d {
+		t.Error("two hosts share a link dir")
 	}
 }
