@@ -212,6 +212,24 @@ func healthy(name string) reconcile.Obs {
 		Sessions: []observe.Agent{{PID: 7, Kind: "interactive", Name: name, SessionID: "s-" + name, Status: "idle"}}}
 }
 
+// An agent's hook cannot write fleetd's own events, such as an old secret read.
+func TestTickRefusesFleetKindsFromHooks(t *testing.T) {
+	f, boxes, _ := newFleet(t)
+	boxes["agent-03"].obs.Events = []observe.Event{
+		{T: t0.Unix(), Event: "fleet.secret.read", Session: "s-agent-03", Raw: []byte(`{"secret":"openai","task":"T1"}`)},
+		{T: t0.Unix(), Event: "Stop", Session: "s-agent-03"},
+	}
+	f.Tick(context.Background(), t0)
+	evs, _ := f.db.Events("agent-03", time.Time{})
+	var kinds []string
+	for _, e := range evs {
+		kinds = append(kinds, e.Kind)
+	}
+	if slices.Contains(kinds, "fleet.secret.read") || !slices.Contains(kinds, "Stop") {
+		t.Errorf("events = %v", kinds)
+	}
+}
+
 const transcript = `{"type":"user","sessionId":"s-agent-03","cwd":"/work","timestamp":"2026-10-08T10:00:00Z","message":{"role":"user","content":"go"}}
 {"type":"assistant","sessionId":"s-agent-03","timestamp":"2026-10-08T10:30:00Z","message":{"id":"m","model":"claude-sonnet","content":[{"type":"text","text":"done"}],"usage":{"output_tokens":42}}}
 `
