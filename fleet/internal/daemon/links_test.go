@@ -18,7 +18,7 @@ func TestLinksOffByDefault(t *testing.T) {
 	f, _ := newPool(t)
 	f.StartLinks(context.Background())
 	if f.links.set != nil || len(f.links.syncers) != 0 || f.linkView("pc2") != nil {
-		t.Errorf("links on a fleet without link: ssh: %+v", f.links)
+		t.Errorf("links on a fleet without link: ssh: set %v, syncers %v", f.links.set, f.links.syncers)
 	}
 	f.tickLinks(context.Background(), t0)
 	f.syncOut(context.Background(), "agent-02", "KARMAX")
