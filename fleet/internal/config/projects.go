@@ -163,11 +163,11 @@ type Views struct {
 	Dir string `yaml:"dir"`
 	// MaxDataBytes caps one view's JSON data file; default 4 MiB.
 	MaxDataBytes int64 `yaml:"max_data_bytes"`
-	// CommandTimeout ends a source command; default 20s.
+	// CommandTimeout ends a source command when its view names none; default 10s, at most 60s.
 	CommandTimeout time.Duration `yaml:"command_timeout"`
 	// MinEvery is the shortest refresh a source may ask for; default 10s.
 	MinEvery time.Duration `yaml:"min_every"`
-	// MaxOutputBytes caps what one command's output keeps; default 1 MiB.
+	// MaxOutputBytes caps what one command's output keeps; default and at most 256 KiB.
 	MaxOutputBytes int64 `yaml:"max_output_bytes"`
 }
 
@@ -276,14 +276,15 @@ func (c *Config) projectDefaults() {
 	if c.Views.MaxDataBytes <= 0 {
 		c.Views.MaxDataBytes = 4 << 20
 	}
-	if c.Views.CommandTimeout == 0 {
-		c.Views.CommandTimeout = 20 * time.Second
+	if c.Views.CommandTimeout <= 0 {
+		c.Views.CommandTimeout = 10 * time.Second
 	}
+	c.Views.CommandTimeout = min(c.Views.CommandTimeout, time.Minute)
 	if c.Views.MinEvery == 0 {
 		c.Views.MinEvery = 10 * time.Second
 	}
-	if c.Views.MaxOutputBytes <= 0 {
-		c.Views.MaxOutputBytes = 1 << 20
+	if c.Views.MaxOutputBytes <= 0 || c.Views.MaxOutputBytes > 256<<10 {
+		c.Views.MaxOutputBytes = 256 << 10
 	}
 	or(&p.SkillsDir, filepath.Join(c.StateDir, "skills"))
 }

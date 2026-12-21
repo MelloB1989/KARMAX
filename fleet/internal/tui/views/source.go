@@ -18,9 +18,8 @@ type Source interface {
 	Fetch(ctx context.Context) (Rows, error)
 }
 
-// CommandRunner runs a view's command where the caller chooses (fleetd, on
-// the orchestrator host) and returns its standard output. view is the
-// spec's name.
+// CommandRunner runs a view's command and returns its standard output. view
+// is the spec's name. The TUI runs commands through fleetd (FleetdRunner).
 type CommandRunner interface {
 	Run(ctx context.Context, view string, argv []string, timeout time.Duration) ([]byte, error)
 }
@@ -40,8 +39,33 @@ type Env struct {
 	Project map[string]string // {{project.*}}: name, repo, dir, …
 	Fleet   FleetData
 	Runner  CommandRunner
-	Dir     string // the project dir, for file sources
+	Files   FileReader // file sources through fleetd; without it, Dir is read here
+	Dir     string     // the project dir, for file sources
 	Now     func() time.Time
+}
+
+// FileReader reads a file source's path, relative to the project.
+type FileReader interface {
+	ReadFile(ctx context.Context, path string) ([]byte, error)
+}
+
+// FleetdFiles reads project's files through fleetd, on its machine, wherever
+// the TUI runs.
+func FleetdFiles(c fleetapi.ViewFileClient, project string) FileReader {
+	return fleetdFiles{c: c, project: project}
+}
+
+type fleetdFiles struct {
+	c       fleetapi.ViewFileClient
+	project string
+}
+
+func (f fleetdFiles) ReadFile(ctx context.Context, path string) ([]byte, error) {
+	v, err := f.c.ViewFile(ctx, f.project, path)
+	if err != nil {
+		return nil, err
+	}
+	return v.Data, nil
 }
 
 func (e Env) now() time.Time {
@@ -69,7 +93,7 @@ func NewSource(s *Spec, env Env) (Source, error) {
 		}
 		return &commandSource{view: s.Name, argv: argv, timeout: s.Source.Timeout, format: s.Source.Format, run: env.Runner}, nil
 	case s.Source.File != "":
-		if env.Dir == "" {
+		if env.Dir == "" && env.Files == nil {
 			return nil, errors.New("project files are not available here")
 		}
 		p, err := s.Expand(s.Source.File, env.Project)
@@ -79,7 +103,7 @@ func NewSource(s *Spec, env Env) (Source, error) {
 		if !fs.ValidPath(p) {
 			return nil, fmt.Errorf("source.file: %q is not a path inside the project", p)
 		}
-		return &fileSource{dir: env.Dir, path: p, format: s.Source.Format}, nil
+		return &fileSource{dir: env.Dir, files: env.Files, path: p, format: s.Source.Format}, nil
 	}
 	return nil, errors.New("the spec has no source")
 }
@@ -97,7 +121,7 @@ func (c *commandSource) Fetch(ctx context.Context) (Rows, error) {
 	defer cancel()
 	out, err := c.run.Run(ctx, c.view, c.argv, c.timeout)
 	if err != nil {
-		return Rows{}, fmt.Errorf("command: %v", err)
+		return Rows{}, fmt.Errorf("command: %w", err)
 	}
 	r, err := ParseFormat(c.format, out)
 	if err != nil {
@@ -108,13 +132,26 @@ func (c *commandSource) Fetch(ctx context.Context) (Rows, error) {
 
 type fileSource struct {
 	dir    string
+	files  FileReader
 	path   string
 	format string
 }
 
-// Fetch reads the file through an os.Root, so neither .. nor a symlink
-// leaves the project dir; only a regular file is read, at most MaxOutput.
+// Fetch reads the file through fleetd when it can, else through an os.Root,
+// so neither .. nor a symlink leaves the project dir; only a regular file is
+// read, at most MaxOutput.
 func (f *fileSource) Fetch(ctx context.Context) (Rows, error) {
+	if f.files != nil {
+		b, err := f.files.ReadFile(ctx, f.path)
+		if err != nil {
+			return Rows{}, fmt.Errorf("%s: %v", f.path, err)
+		}
+		r, err := ParseFormat(f.format, b)
+		if err != nil {
+			return Rows{}, fmt.Errorf("%s: %v", f.path, err)
+		}
+		return r, nil
+	}
 	type result struct {
 		b   []byte
 		err error
