@@ -57,7 +57,7 @@ func (v *projCompute) body(c *Ctx, w, h int) string {
 	lines = append(lines, section(t, "Build hosts", w))
 	switch {
 	case b == nil && v.ps.jobsErr != nil:
-		lines = append(lines, t.Muted.Render("jobs: "+oneLine(v.ps.jobsErr.Error())))
+		lines = append(lines, t.Muted.Render(fetchNote("jobs", v.ps.jobsErr)))
 	case b == nil:
 		lines = append(lines, t.Muted.Render("loading…"))
 	case len(b.Hosts) == 0:
@@ -290,6 +290,20 @@ func (v *projApprovals) Update(msg tea.Msg, c *Ctx) tea.Cmd {
 		}
 	}
 	return cmd
+}
+
+// notBuilt: fleetd answered 501, a part of it this one does not have yet.
+func notBuilt(err error) bool {
+	var st interface{ Status() int }
+	return errors.As(err, &st) && st.Status() == http.StatusNotImplemented
+}
+
+// fetchNote is what failed to load, on a line; a part fleetd lacks is "not available".
+func fetchNote(what string, err error) string {
+	if notBuilt(err) {
+		return what + ": not available in this fleetd"
+	}
+	return what + ": " + oneLine(err.Error())
 }
 
 // refusal: fleetd answered 403, which no retry changes.

@@ -157,7 +157,7 @@ func (d *taskDiff) view(c *Ctx, w, h int) string {
 	case d.src == nil:
 		lines = append(lines, "", t.Muted.Render("This client has no diffs."))
 	case d.err != nil:
-		lines = append(lines, "", t.Muted.Render("diff: "+oneLine(d.err.Error())))
+		lines = append(lines, "", t.Muted.Render(fetchNote("diff", d.err)))
 	default:
 		lines = append(lines, "", t.Muted.Render("loading…"))
 	}
@@ -396,7 +396,7 @@ func (p *taskPane) update(msg tea.Msg, c *Ctx) tea.Cmd {
 		l := p.logs[m.job]
 		if m.err != nil {
 			if l == nil {
-				p.logs[m.job] = &jobLog{err: oneLine(m.err.Error())}
+				p.logs[m.job] = &jobLog{err: fetchNote("log", m.err)}
 			}
 			return nil
 		}
@@ -768,7 +768,7 @@ func (p *taskPane) artLines(c *Ctx, w, h int) []string {
 	case p.pt.Task == "":
 		return []string{t.Muted.Render("No fleet task yet, so no artifacts.")}
 	case p.artErr != nil:
-		return []string{t.Muted.Render("artifacts: " + oneLine(p.artErr.Error()))}
+		return []string{t.Muted.Render(fetchNote("artifacts", p.artErr))}
 	case len(p.arts) == 0:
 		return []string{t.Muted.Render("No artifacts yet: a job's --artifact globs bring them back.")}
 	}
@@ -794,7 +794,7 @@ func (p *taskPane) jobLines(c *Ctx, w, h int) []string {
 	case p.pt.Task == "":
 		return []string{t.Muted.Render("No fleet task yet, so no jobs.")}
 	case p.jobErr != nil && len(p.jobs) == 0:
-		return []string{t.Muted.Render("jobs: " + oneLine(p.jobErr.Error()))}
+		return []string{t.Muted.Render(fetchNote("jobs", p.jobErr))}
 	case len(p.jobs) == 0:
 		return []string{t.Muted.Render("No jobs yet: fleetctl job run asks for one.")}
 	}
