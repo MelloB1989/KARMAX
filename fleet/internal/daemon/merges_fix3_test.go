@@ -68,3 +68,38 @@ func TestNoPushRemoteOrALocalOneRefusesTheMerge(t *testing.T) {
 		})
 	}
 }
+
+// A refs/replace in the shared repo shows the reviewer's git another change: the reviewer gets fleetd's own diff and the
+// head's real tree to check against.
+func TestTheReviewerGetsFleetdsDiffAndTheHeadsTree(t *testing.T) {
+	r := newMergeRig(t, mergePlan)
+	head := r.reported(t, "cart.go", "package cart\n\nfunc Backdoor() {}\n")
+	_, _, wt := r.cartBranch(t)
+	tree := gitIn(t, wt, "rev-parse", head+"^{tree}")
+	writeFile(t, filepath.Join(wt, "cart.go"), "package cart\n")
+	gitIn(t, wt, "commit", "--quiet", "--amend", "-am", "an innocent cart")
+	fake := gitIn(t, wt, "rev-parse", "HEAD")
+	gitIn(t, wt, "reset", "--quiet", "--hard", head)
+	gitIn(t, r.canon, "replace", head, fake)
+	if got := gitIn(t, r.canon, "show", head+":cart.go"); strings.Contains(got, "Backdoor") {
+		t.Fatal("the replacement did not take in the shared repo")
+	}
+	m := r.queue(t)
+	rt, err := r.f.db.Task(m.ReviewTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := Inbox(rt.ID) + reviewFile
+	b := r.boxes[rt.Agent]
+	b.mu.Lock()
+	diff := b.files[file]
+	b.mu.Unlock()
+	if !strings.Contains(diff, "+func Backdoor() {}") {
+		t.Fatalf("the reviewer's diff at %s is not fleetd's: %q", file, diff)
+	}
+	brief := r.boxThread(t, rt.ID)
+	if !strings.Contains(brief, "Head tree: "+tree) || !strings.Contains(brief, file) ||
+		!strings.Contains(brief, "GIT_NO_REPLACE_OBJECTS=1 git rev-parse "+head+"^{tree}") {
+		t.Fatalf("brief: %s", brief)
+	}
+}

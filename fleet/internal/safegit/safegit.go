@@ -49,6 +49,7 @@ var overrides = []string{
 	"protocol.ext.allow=never", "uploadpack.packObjectsHook=", "diff.external=", "submodule.recurse=false",
 	"fetch.recurseSubmodules=false", "maintenance.auto=false", "gc.auto=0", "safe.bareRepository=explicit",
 	"gpg.ssh.program=false", "gpg.x509.program=false", "diff.ignoreSubmodules=all", "status.submoduleSummary=false",
+	"core.commitGraph=false", "fetch.writeCommitGraph=false", "gc.writeCommitGraph=false", "core.multiPackIndex=false",
 }
 
 // Env is the environment for git: fleetd's own, without any GIT_* of it, and
@@ -122,7 +123,7 @@ func vars() []string {
 	v := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
 		"GIT_ASKPASS=true", "SSH_ASKPASS=", "GIT_PAGER=cat", "GIT_EDITOR=true", "GIT_SEQUENCE_EDITOR=true",
 		"GIT_EXTERNAL_DIFF=", "GIT_PROTOCOL_FROM_USER=0", "GIT_ALLOW_PROTOCOL=" + proto, "GIT_NO_REPLACE_OBJECTS=1",
-		"GIT_NO_LAZY_FETCH=1"}
+		"GIT_GRAFT_FILE=/dev/null", "GIT_NO_LAZY_FETCH=1"}
 	if o.SSHCommand != "" {
 		v = append(v, "GIT_SSH_COMMAND="+o.SSHCommand)
 	}
