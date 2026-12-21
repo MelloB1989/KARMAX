@@ -302,7 +302,7 @@ func (f *Fleet) startReview(ctx context.Context, p *ledger.Project, m *ledger.Me
 		f.Log("merge %d: reviewer: %v", m.ID, err)
 		return // the tick tries again
 	}
-	reviewer := f.reviewer(gctx, m, from, now)
+	reviewer := f.reviewer(m, now)
 	if reviewer == "" {
 		return // nobody but the authors is free: the tick tries again
 	}
@@ -352,8 +352,8 @@ func (f *Fleet) startReview(ctx context.Context, p *ledger.Project, m *ledger.Me
 }
 
 // reviewer is the best free agent for a merge's review that wrote none of it, in any slot; "" when there is none.
-func (f *Fleet) reviewer(ctx context.Context, m *ledger.Merge, from string, now time.Time) string {
-	authors, err := f.authors(ctx, m, from)
+func (f *Fleet) reviewer(m *ledger.Merge, now time.Time) string {
+	authors, err := f.authors(m)
 	if err != nil {
 		f.Log("merge %d: reviewer: %v", m.ID, err)
 		return ""
@@ -366,32 +366,39 @@ func (f *Fleet) reviewer(ctx context.Context, m *ledger.Merge, from string, now 
 	return ""
 }
 
-// authorTag is the agent an agent's git identity names: "<name> (agent-01)".
-var authorTag = regexp.MustCompile(`\(([A-Za-z0-9][A-Za-z0-9._:-]*)\)\s*$`)
-
-// authors are the agents (by base name) who wrote a merge's commits from..head, as author or committer, and every
-// agent that had a task on its branch.
-func (f *Fleet) authors(ctx context.Context, m *ledger.Merge, from string) (map[string]bool, error) {
-	out, err := f.git(ctx, f.cloneDir(m.Repo), "log", "--format=%an%x00%cn%x00", "--end-of-options", from+".."+m.Head)
-	if err != nil {
-		return nil, err
-	}
-	who := map[string]bool{}
-	for _, name := range nulSplit(out) {
-		if g := authorTag.FindStringSubmatch(strings.TrimSpace(name)); g != nil {
-			who[identity.Base(g[1])] = true
-		}
-	}
+// authors are the agents (by base name, so every slot of each) the ledger says worked on a merge's branch: the task
+// that reported it and every task on the same branch of the repo. What the commits say of their authors is the
+// committer's own claim, and never counts.
+func (f *Fleet) authors(m *ledger.Merge) (map[string]bool, error) {
 	ts, err := f.db.Tasks(false, "", 0)
 	if err != nil {
 		return nil, err
 	}
+	who := map[string]bool{}
 	for _, t := range ts {
 		if t.ID == m.Task || (t.Branch == m.Branch && t.Repo == m.Repo) {
 			who[identity.Base(t.Agent)] = true
 		}
 	}
 	return who, nil
+}
+
+// reviewing is the open review task agent is on, "" when none: while it reviews, only fleetd and the operator reach it.
+func (f *Fleet) reviewing(agent string) string {
+	t, err := f.db.LatestTask(agent)
+	if err != nil || t == nil || !t.Closed.IsZero() || t.Assigner != fleetdAgent {
+		return ""
+	}
+	ms, err := f.db.Merges("", true)
+	if err != nil {
+		return t.ID
+	}
+	for _, m := range ms {
+		if m.ReviewTask == t.ID {
+			return t.ID
+		}
+	}
+	return ""
 }
 
 // forkPoint is where a merge's head left the base, in fleetd's clone: the review's base commit.
