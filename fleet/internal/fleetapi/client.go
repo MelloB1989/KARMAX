@@ -70,6 +70,7 @@ type TaskDetail struct {
 	Commits      []string  `json:"commits"`
 	Ahead        int       `json:"ahead"`
 	CommitsError string    `json:"commits_error,omitempty"`
+	Stale        string    `json:"stale,omitempty"`
 }
 
 // Message is one message of a task's thread (ledger.Relay).

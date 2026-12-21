@@ -77,9 +77,9 @@ fleet-gcp did not make.
     mirrors.
 - `/etc/sudoers.d/fleet` (root, 0440, checked with `visudo -cf`), `env_reset` kept:
 
-      fleet ALL=(agent,fleet-git) NOPASSWD: ALL
+      fleet ALL=(fleet-git) NOPASSWD: ALL
 
-  The startup script fails unless that is the ssh user's only sudo and the other two have none: a
+  The ssh user stays in the `docker` group (checkout syncs run in a one-shot docker sandbox as the agents' uid), so the agents' image must be on the VM before the first sync. A rerun replaces an older, wider line. The startup script fails unless that is the ssh user's only sudo and the other two have none: a
   `google-sudoers` (or `sudo`, `admin`, `wheel`) membership, or any other grant, fails the boot.
 - `/srv/fleet` (root, 0755) and `--mirror-dir` (default `/srv/fleet/mirror`; `fleet-git`, 0755), which
   must be outside `--code` and `--home`. Mirrors from the earlier group-shared layout are removed only

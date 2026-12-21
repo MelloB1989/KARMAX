@@ -178,7 +178,7 @@ func (f *Fleet) hostsView(now time.Time) []fleetapi.Host {
 		if len(agents) == 0 {
 			continue
 		}
-		v := fleetapi.Host{Name: host, Load1: []fleetapi.Point{}, Containers: []fleetapi.Container{}}
+		v := fleetapi.Host{Name: host, Load1: []fleetapi.Point{}, Containers: []fleetapi.Container{}, Link: f.linkView(host)}
 		for _, name := range agents {
 			st := f.State(name)
 			if st.UnreachableSince.IsZero() {

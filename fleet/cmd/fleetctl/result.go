@@ -72,6 +72,9 @@ func printResult(w *os.File, r daemon.TaskResult) {
 			fmt.Fprintf(w, "  %s\n", c)
 		}
 	}
+	if r.Stale != "" {
+		fmt.Fprintf(w, "\nnot synced: %s\n", r.Stale)
+	}
 	if r.CommitsError != "" {
 		fmt.Fprintf(w, "\ncommits unavailable: %s\n", r.CommitsError)
 	}

@@ -215,7 +215,7 @@ func TestDangerous(t *testing.T) {
 		"url.ext::x.insteadOf": true, "url.a.b.pushInsteadOf": true, "http.proxy": true, "http.https://example.com.proxy": true,
 		"http.sslVerify": false, "uploadpack.packObjectsHook": true, "receive.denyCurrentBranch": true,
 		"remote.origin.uploadpack": true, "remote.origin.proxy": true, "remote.origin.url": false, "alias.lg": true,
-		"user.name": false, "branch.main.remote": false, "worktrunk.default-branch": false,
+		"user.name": false, "branch.main.remote": false, "hook.x.command": true, "hook.x.event": false, "worktrunk.default-branch": false,
 	} {
 		if got := Dangerous(key); got != want {
 			t.Errorf("Dangerous(%q) = %v, want %v", key, got, want)

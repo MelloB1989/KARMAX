@@ -603,7 +603,7 @@ device's tag decides what it may do.
   `~/.karmax/fleet/dist`; rerun it after changing fleetctl.
 - **What the agents can read.** An admin device can brief any agent, and an ordinary agent reads all
   of `~/code` and pushes as the fleet's GitHub account; a guest briefs only its lent sandboxes. Credentials kept under `~/code` are hidden from
-  agents with `hide_from_agents: [secrets]`: each path is covered by an empty read-only tmpfs in the
+  agents with `hide_from_agents: [secrets]`: each name (a single top-level directory of `~/code`, not a path) is covered by an empty read-only tmpfs in the
   agent containers (not in the orchestrator's). Anything else under `~/code` an agent can read, an admin
   can ask for. To give an agent a key for one task, use a secret (next section), not a file under `~/code`.
 
