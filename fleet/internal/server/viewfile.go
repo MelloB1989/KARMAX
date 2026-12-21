@@ -14,7 +14,7 @@ import (
 
 // ViewFileOps reads a view's file: source on fleetd's machine.
 type ViewFileOps interface {
-	ViewFile(project, path string) (*fleetapi.ViewFile, error)
+	ViewFile(project, path string, guest bool) (*fleetapi.ViewFile, error)
 }
 
 // ViewRunOps runs a view's command on fleetd's machine once the operator approved it.
@@ -44,7 +44,7 @@ func viewFileRoutes(route func(string, func(http.ResponseWriter, *http.Request) 
 		if project == "" || path == "" {
 			return nil, badRequest{errors.New("project and path are required")}
 		}
-		f, err := v.ViewFile(project, path)
+		f, err := v.ViewFile(project, path, scopeOf(r) == guest)
 		if errors.Is(err, daemon.ErrTooBig) {
 			return nil, tooLarge{err}
 		}
