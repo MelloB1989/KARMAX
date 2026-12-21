@@ -46,7 +46,7 @@ func (j *jobsFake) JobLog(id, viewer string, after int64) (string, int64, error)
 }
 
 func (j *jobsFake) JobBoard(fleetapi.JobQuery) (*fleetapi.JobBoard, error) {
-	return &fleetapi.JobBoard{}, nil
+	return &fleetapi.JobBoard{Jobs: []fleetapi.Job{{ID: "j1", Agent: "agent-02"}}}, nil
 }
 
 func (j *jobsFake) SubmitJob(_ context.Context, r fleetapi.JobRequest, _ time.Time) (*fleetapi.Job, error) {
@@ -163,15 +163,27 @@ func TestJobRoutesActAsTheVerifiedAgentOnly(t *testing.T) {
 		if tc.agent != "" {
 			req = asAgent(req, tc.agent)
 		}
-		if res := serve(h, req); res.StatusCode != tc.code {
+		res := serve(h, req)
+		if res.StatusCode != tc.code {
 			t.Errorf("the job list as %s %q: %d, want %d", tc.token, tc.agent, res.StatusCode, tc.code)
+		}
+		var board fleetapi.JobBoard
+		if json.NewDecoder(res.Body).Decode(&board) == nil && tc.agent == "agent-05" && len(board.Jobs) != 0 {
+			t.Errorf("agent-05 listed another agent's jobs: %+v", board.Jobs)
+		}
+	}
+	for _, agent := range []string{"agent-02"} {
+		var board fleetapi.JobBoard
+		res := serve(h, asAgent(newReq("GET", "/v1/jobs", "relay", ""), agent))
+		if err := json.NewDecoder(res.Body).Decode(&board); err != nil || len(board.Jobs) != 1 {
+			t.Errorf("%s lost its own job from the list: %+v %v", agent, board.Jobs, err)
 		}
 	}
 
 	var j fleetapi.Job
 	res := serve(h, asAgent(newReq("GET", "/v1/jobs/j1", "relay", ""), "agent-05"))
-	if err := json.NewDecoder(res.Body).Decode(&j); err != nil || res.StatusCode != 200 || strings.Contains(j.Error, "secret build output") {
-		t.Errorf("another agent saw the log tail: %d %q %v", res.StatusCode, j.Error, err)
+	if body, _ := io.ReadAll(res.Body); res.StatusCode != 403 || strings.Contains(string(body), "secret build output") {
+		t.Errorf("another agent read the job: %d %s", res.StatusCode, body)
 	}
 	res = serve(h, asAgent(newReq("GET", "/v1/jobs/j1", "relay", ""), "agent-02"))
 	if err := json.NewDecoder(res.Body).Decode(&j); err != nil || !strings.Contains(j.Error, "secret build output") {

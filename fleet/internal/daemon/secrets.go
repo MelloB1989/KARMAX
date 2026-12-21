@@ -45,23 +45,57 @@ func checkSecretName(name string) error {
 	return nil
 }
 
-// SecretPut stores a value under a name, replacing one before it.
-func (f *Fleet) SecretPut(name string, value []byte, now time.Time) error {
+// minSecret is the shortest value redaction covers: a shorter one is too
+// common a string to cut from every message and log.
+const minSecret = 8
+
+// SecretPut stores a value under a name, replacing one before it. A value
+// shorter than minSecret is refused unless allowShort, and then stored with
+// a warning that it is never redacted.
+func (f *Fleet) SecretPut(name string, value []byte, allowShort bool, now time.Time) (warning string, err error) {
 	if err := checkSecretName(name); err != nil {
-		return err
+		return "", err
 	}
 	if len(value) == 0 || len(value) > maxSecret {
-		return fmt.Errorf("%w: a secret is 1 byte to %d KiB (this one is %d bytes)", ErrBadInput, maxSecret>>10, len(value))
+		return "", fmt.Errorf("%w: a secret is 1 byte to %d KiB (this one is %d bytes)", ErrBadInput, maxSecret>>10, len(value))
+	}
+	short := tooShort(value)
+	if short && !allowShort {
+		return "", fmt.Errorf("%w: secret %s is under %d bytes, too short to redact from messages and logs: put a longer one, or pass --allow-short to keep it unredacted",
+			ErrBadInput, name, minSecret)
 	}
 	sealed, err := f.vault.Seal(name, value)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := f.db.PutSecret(name, sealed, now); err != nil {
-		return err
+		return "", err
 	}
-	f.event("", "fleet.secret.put", "", map[string]any{"secret": name, "size": len(value)})
-	return nil
+	f.event("", "fleet.secret.put", "", map[string]any{"secret": name, "size": len(value), "short": short})
+	if short {
+		return shortWarning(name), nil
+	}
+	return "", nil
+}
+
+func tooShort(value []byte) bool { return len(bytes.TrimSpace(value)) < minSecret }
+
+func shortWarning(name string) string {
+	return fmt.Sprintf("secret %s is under %d bytes: it is never redacted from messages or job logs", name, minSecret)
+}
+
+// SecretWarning is what a grant of a secret should warn of: "" unless its
+// value is too short to redact.
+func (f *Fleet) SecretWarning(name string) string {
+	v, err := f.openSecret(name)
+	if err != nil {
+		return ""
+	}
+	defer clear(v)
+	if tooShort(v) {
+		return shortWarning(name)
+	}
+	return ""
 }
 
 // Secrets is every secret's name, grants and last read: never a value.
@@ -273,10 +307,98 @@ func (f *Fleet) redactSecrets(text string) string {
 }
 
 // redactor replaces secret values, and their base64 and URL-escaped forms,
-// with [secret:<name>]; its needles are the longest first.
-type redactor struct{ ns []needle }
+// with [secret:<name>]: at each point the longest needle that starts there.
+// It is an Aho-Corasick automaton over its needles, so a cut is one pass.
+type redactor struct {
+	ns    []needle
+	nodes []acNode
+}
 
 type needle struct{ value, repl []byte }
+
+// acNode is a trie node: most have one child (c, next), a branch the rest
+// in more; out is the longest needle ending here, -1 for none.
+type acNode struct {
+	c                 byte
+	next, fail, depth int32
+	out               int32
+	more              map[byte]int32
+}
+
+func (r *redactor) child(n int32, c byte) int32 {
+	nd := &r.nodes[n]
+	if nd.next != 0 && nd.c == c {
+		return nd.next
+	}
+	if nd.more != nil {
+		return nd.more[c]
+	}
+	return 0
+}
+
+// build makes the automaton from ns.
+func (r *redactor) build() {
+	r.nodes = []acNode{{out: -1}}
+	for k, n := range r.ns {
+		at := int32(0)
+		for _, c := range n.value {
+			next := r.child(at, c)
+			if next == 0 {
+				next = int32(len(r.nodes))
+				r.nodes = append(r.nodes, acNode{depth: r.nodes[at].depth + 1, out: -1})
+				if nd := &r.nodes[at]; nd.next == 0 {
+					nd.c, nd.next = c, next
+				} else {
+					if nd.more == nil {
+						nd.more = map[byte]int32{}
+					}
+					nd.more[c] = next
+				}
+			}
+			at = next
+		}
+		r.nodes[at].out = int32(k)
+	}
+	queue := []int32{0}
+	for len(queue) > 0 {
+		at := queue[0]
+		queue = queue[1:]
+		r.children(at, func(c byte, ch int32) {
+			f := int32(0)
+			if at != 0 {
+				f = r.step(r.nodes[at].fail, c)
+			}
+			r.nodes[ch].fail = f
+			if r.nodes[ch].out < 0 {
+				r.nodes[ch].out = r.nodes[f].out
+			}
+			queue = append(queue, ch)
+		})
+	}
+}
+
+func (r *redactor) children(n int32, fn func(byte, int32)) {
+	nd := r.nodes[n]
+	if nd.next != 0 {
+		fn(nd.c, nd.next)
+	}
+	for c, ch := range nd.more {
+		fn(c, ch)
+	}
+}
+
+// step is the state after c from at.
+func (r *redactor) step(at int32, c byte) int32 {
+	for {
+		if next := r.child(at, c); next != 0 {
+			return next
+		}
+		if at == 0 {
+			return 0
+		}
+		at = r.nodes[at].fail
+	}
+}
 
 // secretRedactor snapshots every stored secret for redaction. On an error it
 // still covers the secrets it could read; a job does not start on one.
@@ -302,7 +424,7 @@ func (f *Fleet) secretRedactor() (*redactor, error) {
 		}
 		whole := strings.TrimSpace(string(v))
 		var parts []string
-		if len(whole) >= 4 {
+		if len(whole) >= minSecret {
 			parts = append(parts, whole)
 		}
 		if strings.Contains(whole, "\n") {
@@ -321,6 +443,7 @@ func (f *Fleet) secretRedactor() (*redactor, error) {
 		}
 	}
 	slices.SortFunc(r.ns, func(a, b needle) int { return len(b.value) - len(a.value) }) // the whole before its parts
+	r.build()
 	return r, errors.Join(errs...)
 }
 
@@ -330,40 +453,49 @@ func (r *redactor) Redact(text string) string {
 	return string(out)
 }
 
-// hold is how many bytes a stream keeps back so no needle is cut in two.
-func (r *redactor) hold() int {
-	if len(r.ns) == 0 {
-		return 0
+// hold is how many bytes at the end of b could still begin a needle.
+func (r *redactor) hold(b []byte) int {
+	at := int32(0)
+	for _, c := range b {
+		at = r.step(at, c)
 	}
-	return len(r.ns[0].value) - 1
+	return int(r.nodes[at].depth)
 }
 
-// cut redacts b up to all but hold() bytes of it (all of it when final) and
-// says how many bytes of b it took; a needle starting in what it takes ends
-// inside b.
+// cut redacts b and says how many bytes of b it took: all of b when final,
+// else all but the end that could still begin a needle, so a stream never
+// cuts one in two. A match is taken once no needle that began at or before
+// it is still being read, and the scan starts afresh after it.
 func (r *redactor) cut(b []byte, final bool) ([]byte, int) {
-	safe := len(b)
-	if !final {
-		safe -= r.hold()
-	}
-	if safe <= 0 {
-		return nil, 0
+	if len(r.nodes) == 0 {
+		return b, len(b)
 	}
 	var out []byte
+	last, at := 0, int32(0)
+	ms, me, mk := -1, 0, int32(0) // the match held: b[ms:me], needle mk
 	for i := 0; ; {
-		pos, at := -1, needle{}
-		for _, n := range r.ns {
-			if k := bytes.Index(b[i:], n.value); k >= 0 && (pos < 0 || i+k < pos) {
-				pos, at = i+k, n
+		if i < len(b) {
+			at = r.step(at, b[i])
+			i++
+			if k := r.nodes[at].out; k >= 0 { // the longest needle ending here starts first
+				if s := i - len(r.ns[k].value); ms < 0 || s < ms || s == ms && i > me {
+					ms, me, mk = s, i, k
+				}
 			}
+		} else if ms < 0 || !final {
+			break
 		}
-		if pos < 0 || pos >= safe {
-			if i < safe {
-				out = append(out, b[i:safe]...)
-			}
-			return out, max(i, safe)
+		if ms >= 0 && (i-int(r.nodes[at].depth) > ms || i == len(b) && final) {
+			out = append(append(out, b[last:ms]...), r.ns[mk].repl...)
+			last, i, at, ms = me, me, 0, -1
 		}
-		out = append(append(out, b[i:pos]...), at.repl...)
-		i = pos + len(at.value)
 	}
+	safe := len(b)
+	if !final {
+		safe -= int(r.nodes[at].depth)
+	}
+	if last < safe {
+		out = append(out, b[last:safe]...)
+	}
+	return out, max(last, safe)
 }

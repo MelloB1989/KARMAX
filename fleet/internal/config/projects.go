@@ -80,7 +80,8 @@ type Compute struct {
 	// MaxShipBytes and MaxShipFiles cap the worktree a job ships; default 8 GiB and 500000 files.
 	MaxShipBytes int64 `yaml:"max_ship_bytes"`
 	MaxShipFiles int   `yaml:"max_ship_files"`
-	// ShipDeny are file names (globs) never shipped, tracked or not, matched on each path element; default DefaultShipDeny.
+	// ShipDeny are file names (globs) never shipped, tracked or not, matched on each path element and
+	// ignoring case; one ending in / names a directory. Default DefaultShipDeny.
 	ShipDeny []string `yaml:"ship_deny"`
 	// ShipTimeout bounds packing a worktree; copying it to the host gets this plus a second per ShipMBps MB; default 10m and 10.
 	ShipTimeout time.Duration `yaml:"ship_timeout"`
@@ -93,7 +94,23 @@ type Compute struct {
 
 // DefaultShipDeny is what ShipDeny is when unset.
 var DefaultShipDeny = []string{".env*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", "id_ecdsa*", "id_dsa*", ".secrets",
-	".npmrc", ".netrc", ".pypirc", "*.p12", "*.pfx", ".aws", "credentials*.json", ".dev.vars", "*.tfstate*"}
+	".npmrc", ".netrc", ".pypirc", "*.p12", "*.pfx", ".aws", "credentials*.json", ".dev.vars", "*.tfstate*",
+	".ssh/", "*service-account*.json", "*.keystore", "*.jks"}
+
+// checkShipDeny refuses a ship_deny glob that is empty, a path rather than
+// a name, or not a valid pattern.
+func checkShipDeny(pats []string) error {
+	for _, p := range pats {
+		name := strings.TrimSuffix(p, "/")
+		if name == "" || strings.ContainsAny(name, "/\n\r") {
+			return fmt.Errorf("compute: ship_deny %q: want a file or directory name (a glob), not a path", p)
+		}
+		if _, err := path.Match(name, ""); err != nil {
+			return fmt.Errorf("compute: ship_deny %q: %v", p, err)
+		}
+	}
+	return nil
+}
 
 // On reports whether jobs are scheduled.
 func (c Compute) On() bool { return c.Enabled == nil || *c.Enabled }
@@ -414,6 +431,9 @@ func (c *Config) projectValidate() error {
 	}
 	if cp.Every < time.Second {
 		return fmt.Errorf("compute: every %s: want at least 1s", cp.Every)
+	}
+	if err := checkShipDeny(cp.ShipDeny); err != nil {
+		return err
 	}
 	for _, l := range c.Cache.Lockfiles {
 		if l.File == "" || l.Dir == "" || l.Install == "" || strings.Contains(l.File, "/") || filepath.IsAbs(l.Dir) {

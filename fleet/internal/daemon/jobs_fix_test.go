@@ -235,7 +235,7 @@ func TestACancelledQueuedJobNeverStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.observeBuildHosts(context.Background(), t0)
-	f.placeJobs(jobs, t0) // the tick read the job as queued before the cancel
+	f.placeJobs(context.Background(), jobs, t0) // the tick read the job as queued before the cancel
 	f.sched.wg.Wait()
 	if got := jobState(t, f, j.ID); got.State != ledger.JobCancelled || hosts.did("ship") != 0 {
 		t.Fatalf("job %+v, calls %v", got, hosts.calls)

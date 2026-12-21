@@ -164,8 +164,10 @@ Repos (the gate on the git fleetd runs in them):
                                       is now; any change to it refuses the repo again
 
 Secrets (fleetd; a value is never listed, logged or put in an event):
-  secret put <name> [--file <path>]   store one, the value from stdin (one trailing newline dropped)
-                                      or the file as it is; replaces one of that name
+  secret put <name> [--file <path>] [--allow-short]
+                                      store one, the value from stdin (one trailing newline dropped)
+                                      or the file as it is; replaces one of that name. One under 8
+                                      bytes is refused unless --allow-short, and then never redacted
   secret ls [--json]                  names, grants and last read; never values
   secret grant <name> --task T | --agent A | --project P [--ttl 2h]
                                       let that task's agent, that agent, or the agent of any open
@@ -1248,6 +1250,9 @@ func post(path string, body any) error {
 	if json.Unmarshal(raw, &rep) == nil && rep.Queued {
 		fmt.Println(rep.Why)
 		return nil
+	}
+	if rep.Warning != "" {
+		fmt.Fprintln(os.Stderr, "warning: "+rep.Warning)
 	}
 	fmt.Println("ok")
 	return nil

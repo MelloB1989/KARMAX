@@ -96,7 +96,8 @@ type Ops interface {
 	Cleanup(ctx context.Context, dryRun bool, now time.Time) (fleetapi.CleanupReport, error)
 	Render() (string, error)
 
-	SecretPut(name string, value []byte, now time.Time) error
+	SecretPut(name string, value []byte, allowShort bool, now time.Time) (warning string, err error)
+	SecretWarning(name string) string
 	Secrets(now time.Time) ([]ledger.SecretInfo, error)
 	SecretGrant(name, task, agent, by string, ttl time.Duration, now time.Time) error
 	SecretGrantProject(name, project, by string, ttl time.Duration, now time.Time) error
@@ -1109,13 +1110,15 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	// is only ever in a put's body and a read's answer.
 	route("POST /v1/secrets", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var in struct {
-			Name  string
-			Value []byte
+			Name       string
+			Value      []byte
+			AllowShort bool `json:"allow_short"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20)).Decode(&in); err != nil {
 			return nil, badRequest{fmt.Errorf("bad JSON body: want name and a base64 value")} // the decoder's words may quote it
 		}
-		return ok, ops.SecretPut(in.Name, in.Value, time.Now())
+		warn, err := ops.SecretPut(in.Name, in.Value, in.AllowShort, time.Now())
+		return warned(warn), err
 	}, fullOnly...)
 	route("GET /v1/secrets", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		return ops.Secrets(time.Now())
@@ -1140,9 +1143,15 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			if in.Task != "" || in.Agent != "" {
 				return nil, badRequest{fmt.Errorf("grant to a task, an agent or a project, one of them")}
 			}
-			return ok, ops.SecretGrantProject(r.PathValue("name"), in.Project, by, ttl, time.Now())
+			if err := ops.SecretGrantProject(r.PathValue("name"), in.Project, by, ttl, time.Now()); err != nil {
+				return nil, err
+			}
+			return warned(ops.SecretWarning(r.PathValue("name"))), nil
 		}
-		return ok, ops.SecretGrant(r.PathValue("name"), in.Task, in.Agent, by, ttl, time.Now())
+		if err := ops.SecretGrant(r.PathValue("name"), in.Task, in.Agent, by, ttl, time.Now()); err != nil {
+			return nil, err
+		}
+		return warned(ops.SecretWarning(r.PathValue("name"))), nil
 	}, fullOnly...)
 	route("POST /v1/secrets/{name}/revoke", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var in struct{ Task, Agent, Project string }
@@ -1600,6 +1609,14 @@ func intParam(r *http.Request, name string) (int64, error) {
 }
 
 type badRequest struct{ error }
+
+// warned is a done write's answer, with what it warns of when that is not "".
+func warned(warning string) map[string]any {
+	if warning == "" {
+		return map[string]any{"ok": true}
+	}
+	return map[string]any{"ok": true, "warning": warning}
+}
 
 type forbidden struct{ error }
 

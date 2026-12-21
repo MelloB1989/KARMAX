@@ -32,6 +32,7 @@ type fakeHosts struct {
 	say        string            // Follow writes this to the log too
 	jobFiles   []string          // what JobFiles finds
 	fetchMax   int64             // the last Fetch's maxBytes
+	fetchMaxes []int64           // every Fetch's maxBytes
 	fetchErr   error             // Fetch fails with it, after writing its files
 }
 
@@ -113,6 +114,7 @@ func (h *fakeHosts) Fetch(_ context.Context, _ sched.Host, _ sched.Config, id, d
 	h.log("fetch " + id)
 	h.mu.Lock()
 	h.fetchMax = maxBytes
+	h.fetchMaxes = append(h.fetchMaxes, maxBytes)
 	fail := h.fetchErr
 	h.mu.Unlock()
 	for name, body := range h.files {

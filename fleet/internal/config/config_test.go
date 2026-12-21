@@ -548,7 +548,8 @@ func TestComputeCapsAndTheShipDenyListDefault(t *testing.T) {
 	if cp := c.Compute; cp.MaxTaskArtifacts != 10<<30 || cp.MaxJobLog != 50<<20 {
 		t.Errorf("max_task_artifacts %d, max_job_log %d", cp.MaxTaskArtifacts, cp.MaxJobLog)
 	}
-	for _, p := range []string{".npmrc", ".netrc", ".pypirc", "*.p12", "*.pfx", ".aws", "credentials*.json", ".dev.vars", "*.tfstate*", ".env*", "id_rsa*", "id_ed25519*"} {
+	for _, p := range []string{".npmrc", ".netrc", ".pypirc", "*.p12", "*.pfx", ".aws", "credentials*.json", ".dev.vars", "*.tfstate*", ".env*", "id_rsa*", "id_ed25519*",
+		".ssh/", "*service-account*.json", "*.keystore", "*.jks"} {
 		if !slices.Contains(c.Compute.ShipDeny, p) {
 			t.Errorf("ship_deny lacks %s", p)
 		}
@@ -613,6 +614,25 @@ func TestRiskyDefaultsAreExtended(t *testing.T) {
 	} {
 		if got := c.m.RiskyPatterns(); strings.Join(got, ",") != strings.Join(c.want, ",") {
 			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+}
+
+func TestAnInvalidShipDenyGlobFailsTheLoad(t *testing.T) {
+	for _, c := range []struct {
+		deny string
+		ok   bool
+	}{
+		{`["*.pem", ".ssh/", "[Ss]ecret*"]`, true},
+		{`["[unclosed"]`, false},
+		{`["a\\"]`, false},
+		{`["keys/id_rsa"]`, false},
+		{`[""]`, false},
+		{`["/"]`, false},
+	} {
+		_, err := Parse([]byte(example + "compute: {ship_deny: " + c.deny + "}\n"))
+		if (err == nil) != c.ok {
+			t.Errorf("ship_deny %s: err %v, want ok %v", c.deny, err, c.ok)
 		}
 	}
 }
