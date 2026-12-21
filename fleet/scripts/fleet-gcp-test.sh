@@ -80,6 +80,8 @@ out=$(fg ssh-config build-1 --dry-run --role build 2>&1)
 has ssh-config-build "$out" "build_hosts:"
 has ssh-config-build "$out" "    ssh: fleet@build-1"
 has ssh-config-build "$out" '    host_key: "ssh-ed25519 AAAA<HOST_KEY>"'
+has ssh-config-build "$out" "    wake: [gcloud, compute, instances, start, build-1, --zone, asia-south1-a, --project, <project>, --quiet]"
+has ssh-config-build "$(fg ssh-config build-1 --dry-run --role build --project example-proj 2>&1)" "--project, example-proj, --quiet]"
 has ssh-config-build "$out" "Host build-1"
 has ssh-config-build "$out" "<EXTERNAL_IP> ssh-ed25519 AAAA<HOST_KEY>"
 has ssh-config-build "$out" "IdentityFile ~/.ssh/fleetd_ed25519"

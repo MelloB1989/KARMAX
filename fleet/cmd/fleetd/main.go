@@ -225,6 +225,7 @@ func run(cfgPath string, once bool) error {
 	f.StartLinks(ctx) // hosts with link: ssh, before anything serves or ticks
 	if once {
 		tick(ctx)
+		f.Settle() // the passes the tick started end before the ledger closes
 		return nil
 	}
 
@@ -337,6 +338,7 @@ func run(cfgPath string, once bool) error {
 			}
 			cancel()
 			<-alerts
+			f.Shutdown() // the plans and snapshots passes, cancelled and waited for before the ledger closes
 			log.Printf("stopped")
 			return nil
 		case <-t.C:

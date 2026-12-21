@@ -3,11 +3,13 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/identity"
 )
 
 // errNotBuilt is a route whose part of fleetd is not there yet: 501.
@@ -128,9 +130,21 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
-		return p.Threads(fleetapi.ThreadQuery{Project: q(r, "project"), Task: q(r, "task"), Agent: q(r, "agent"),
-			Kind: q(r, "kind"), Thread: num(r, "thread"), After: num(r, "after")})
-	}, readers...)
+		tq := fleetapi.ThreadQuery{Project: q(r, "project"), Task: q(r, "task"), Agent: q(r, "agent"),
+			Kind: q(r, "kind"), Thread: num(r, "thread"), After: num(r, "after")}
+		if scopeOf(r) == relay {
+			// An agent reads only the messages it sent or was sent.
+			name, ok := verifiedAgent(r)
+			if !ok {
+				return nil, forbidden{fmt.Errorf("an agent reads threads with its %s", identity.Header)}
+			}
+			if tq.Agent != "" && tq.Agent != name {
+				return nil, forbidden{fmt.Errorf("%s reads its own threads only", name)}
+			}
+			tq.Agent = name
+		}
+		return p.Threads(tq)
+	}, everyone...)
 	route("POST "+fleetapi.PathThreads, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		p, err := opsAs[ProjectOps](ops)
 		if err != nil {
