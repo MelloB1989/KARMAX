@@ -13,6 +13,7 @@ report() { report_to ready "$1"; }
 log() { echo "fleet-gcp-startup: $*"; }
 die() { log "$*" >&2; trap - ERR; report_to error "$*"; report failed; exit 1; }
 trap 'report failed' ERR
+report_to boot "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)"
 report provisioning
 
 role=$(md fleet-role)
@@ -35,6 +36,7 @@ for p in "$code" "$home"; do [[ $p =~ ^/[A-Za-z0-9._/-]+$ ]] || die "fleet-code 
 case $ssh_key in ssh-* | ecdsa-* | sk-*) ;; *) die "fleet-ssh-key is not an ssh public key" ;; esac
 
 export DEBIAN_FRONTEND=noninteractive
+docker_major=28
 
 # Docker Engine from Docker's own apt repo, plus the tools fleetd's ssh side uses.
 install_packages() {
@@ -52,7 +54,12 @@ install_packages() {
     echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
       >/etc/apt/sources.list.d/docker.list
     apt-get update -qq
-    apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    # Pinned to the fleet image's docker client major (28.x): a newer daemon than the client
+    # is supported, but the pair is what was tested. Held, so unattended upgrades keep it.
+    ver=$(apt-cache madison docker-ce | awk -v m="$docker_major" '$3 ~ "^5:"m"\\." {print $3; exit}')
+    [ -n "$ver" ] || die "no docker-ce $docker_major.x in Docker's apt repo"
+    apt-get install -y -qq "docker-ce=$ver" "docker-ce-cli=$ver" containerd.io docker-buildx-plugin docker-compose-plugin
+    apt-mark hold docker-ce docker-ce-cli >/dev/null
   fi
 }
 
@@ -159,9 +166,12 @@ CONF
   rm -f "$tmp"
 }
 
-# Stops the VM (a guest shutdown leaves it TERMINATED, disks kept) once no container has run
-# for fleet-idle-stop seconds. The timer starts at boot, so a VM fleetd just started gets the
-# whole interval to start its containers.
+# Stops the VM (a guest shutdown leaves it TERMINATED, disks kept) once it has not been busy
+# for fleet-idle-stop seconds. Busy is any of: a running container (a buildx builder is one);
+# a build process (buildctl, docker-buildx, buildkitd); the lock /run/fleet-build.lock held
+# (flock it around a build); a session of the fleet user over ssh (a command, such as docker's
+# dial-stdio for a `docker build` or exec, or a shell; a bare link master or port forward is not
+# one). The timer starts at boot, so a VM fleetd just started gets the whole interval.
 idle_stop_timer() {
   local bin=/usr/local/sbin/fleet-idle-stop unit=/etc/systemd/system/fleet-idle-stop
   if [ "${idle_stop:-0}" -eq 0 ]; then
@@ -175,9 +185,16 @@ idle_stop_timer() {
 stamp=/run/fleet-idle-stop.busy
 now=\$(date +%s)
 [ -e "\$stamp" ] || echo "\$now" >"\$stamp"
-if [ -n "\$(docker ps -q 2>/dev/null)" ]; then echo "\$now" >"\$stamp"; exit 0; fi
+busy() {
+  [ -z "\$(docker ps -q 2>/dev/null)" ] || return 0
+  ! pgrep -x 'buildctl|docker-buildx|buildkitd' >/dev/null || return 0
+  [ ! -e /run/fleet-build.lock ] || flock -n /run/fleet-build.lock true || return 0
+  ! pgrep -f '^sshd: $user@' >/dev/null || return 0
+  return 1
+}
+if busy; then echo "\$now" >"\$stamp"; exit 0; fi
 [ \$((now - \$(cat "\$stamp"))) -ge $idle_stop ] || exit 0
-logger -t fleet-idle-stop "no container for $idle_stop s; stopping"
+logger -t fleet-idle-stop "not busy for $idle_stop s; stopping"
 systemctl poweroff
 SCRIPT
   chmod 0755 "$bin"

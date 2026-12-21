@@ -26,7 +26,7 @@ fails_with() { # fails_with DESC PATTERN ARGS…
   has "$d" "$out" "$p"
 }
 
-out=$(fg up runner runner-1 --dry-run --ssh-key "$t/key.pub" --project example-proj 2>&1)
+out=$(fg up runner runner-1 --dry-run --ssh-key "$t/key.pub" --project example-proj --ssh-from 192.0.2.7/32 2>&1)
 has up "$out" "gcloud compute instances create runner-1 --zone asia-south1-a --project example-proj --machine-type c2d-standard-8"
 has up "$out" "--image-family debian-12"
 has up "$out" "--boot-disk-size 200GB"
@@ -35,8 +35,9 @@ has up "$out" "--no-service-account --no-scopes"
 has up "$out" "fleet-uid=1001,fleet-gid=1002,fleet-user=fleet,fleet-code=/home/op/code,fleet-home=/home/op"
 has up "$out" "startup-script=$here/fleet-gcp-startup.sh,fleet-ssh-key=$t/key.pub"
 has up "$out" "gcloud compute networks create fleet-net"
-has up "$out" "--allow tcp:22 --target-tags fleet-ssh --source-ranges 0.0.0.0/0"
+has up "$out" "--allow tcp:22 --target-tags fleet-ssh --source-ranges 192.0.2.7/32"
 has up "$out" "get-guest-attributes runner-1"
+lacks up "$out" "0.0.0.0/0"
 lacks up "$out" "SPOT"
 lacks up "$out" "fleet-cache-dir"
 lacks up "$out" "PRIVATE KEY"
@@ -106,8 +107,12 @@ cat >"$t/bin2/gcloud" <<'FAKE'
 #!/bin/sh
 echo "$*" >>"$FAKE_LOG"
 case "$*" in
-  *get-guest-attributes*fleet/ready*) echo failed ;;
+  *get-guest-attributes*fleet/boot*) if grep -q "instances start" "$FAKE_LOG"; then echo new; else echo old; fi ;;
+  *get-guest-attributes*fleet/ready*) echo "${FAKE_READY:-failed}" ;;
   *get-guest-attributes*fleet/error*) echo "uid 1000 belongs to another account (example)" ;;
+  *"firewall-rules describe"*"sourceRanges"*) echo "192.0.2.7/32;198.51.100.0/24" ;;
+  *"firewall-rules describe"*) [ "${FAKE_RULE-}" != missing ] || exit 1 ;;
+  *"instances describe"*"value(status)"*) echo "${FAKE_STATUS-}" ;;
   *"instances list"*) [ -z "$FAKE_VMS" ] || echo "$FAKE_VMS" ;;
   *"instances describe"*"labels.fleet-role"*) [ -z "$FAKE_ROLE" ] || echo "$FAKE_ROLE" ;;
 esac
@@ -128,6 +133,47 @@ lacks net-down-vms "$(cat "$t/live.log")" "delete"
 SECONDS=0
 FLEET_GCP_WAIT=600 live_fails up-failed "startup script failed: uid 1000 belongs to another account" up runner runner-1 --ssh-key "$t/key.pub"
 if [ $SECONDS -lt 20 ]; then echo "ok   up-failed: quick"; else echo "FAIL up-failed: slow"; fails=$((fails + 1)); fi
+
+# the shared ssh rule: --ssh-from is required to create it, an existing one is only added to
+out=$(fg up runner runner-1 --dry-run --ssh-key "$t/key.pub" 2>&1)
+lacks ssh-rule-none "$out" "firewall-rules create"
+lacks ssh-rule-none "$out" "0.0.0.0/0"
+has ssh-rule-none "$out" "--ssh-from is required"
+out=$(fg up runner runner-1 --dry-run --ssh-key "$t/key.pub" --ssh-from-add 198.51.100.9/32 2>&1)
+lacks ssh-add "$out" "firewall-rules create"
+has ssh-add "$out" "firewall-rules update fleet-ssh-fleet-net --source-ranges \<EXISTING_RANGES\>\,198.51.100.9/32"
+fails_with ssh-add-bad "IPv4 CIDRs" up runner runner-1 --dry-run --ssh-key "$t/key.pub" --ssh-from-add 198.51.100.9
+FAKE_RULE=missing live_fails ssh-rule-required "--ssh-from CIDR[,CIDR] is required" up runner runner-1 --ssh-key "$t/key.pub"
+lacks ssh-rule-required "$(cat "$t/live.log")" "firewall-rules create"
+: >"$t/live.log"
+out=$(FAKE_RULE=missing live up runner runner-1 --ssh-key "$t/key.pub" --ssh-from 192.0.2.7/32)
+has ssh-rule-create "$(cat "$t/live.log")" "--source-ranges 192.0.2.7/32"
+: >"$t/live.log"
+out=$(live up runner runner-1 --ssh-key "$t/key.pub" --ssh-from 0.0.0.0/0)
+has ssh-rule-kept "$out" "--ssh-from is ignored"
+lacks ssh-rule-kept "$(cat "$t/live.log")" "firewall-rules update"
+lacks ssh-rule-kept "$(cat "$t/live.log")" "firewall-rules create"
+: >"$t/live.log"
+live up runner runner-1 --ssh-key "$t/key.pub" --ssh-from-add 198.51.100.0/24,203.0.113.5/32 >/dev/null
+has ssh-add-live "$(cat "$t/live.log")" "firewall-rules update fleet-ssh-fleet-net --source-ranges 192.0.2.7/32,198.51.100.0/24,203.0.113.5/32"
+
+# up on a VM that exists waits for ready: a running one, a stopped one (not fooled by the last boot's ok), a failed one
+: >"$t/live.log"
+out=$(FAKE_STATUS=RUNNING FAKE_READY=ok live up runner runner-1 --ssh-key "$t/key.pub")
+has up-existing "$out" "runner-1 is ready"
+has up-existing "$(cat "$t/live.log")" "add-metadata runner-1"
+lacks up-existing "$(cat "$t/live.log")" "instances start"
+: >"$t/live.log"
+out=$(FAKE_STATUS=TERMINATED FAKE_READY=ok FLEET_GCP_POLL=0 live up runner runner-1 --ssh-key "$t/key.pub")
+has up-restart "$out" "runner-1 is ready"
+has up-restart "$(cat "$t/live.log")" "instances start runner-1"
+has up-restart "$(cat "$t/live.log")" "get-guest-attributes runner-1"
+FAKE_STATUS=RUNNING live_fails up-existing-failed "startup script failed" up runner runner-1 --ssh-key "$t/key.pub"
+
+# the startup script's idle-stop and docker pin are checked for in its text
+for pat in "pgrep -x 'buildctl|docker-buildx|buildkitd'" "/run/fleet-build.lock" "pgrep -f '^sshd: \$user@'" "docker_major=28" "docker-ce=\$ver" "apt-mark hold"; do
+  has startup-busy "$(cat "$here/fleet-gcp-startup.sh")" "$pat"
+done
 
 fails_with name "NAME is a GCE instance name" up runner Bad_Name --dry-run
 fails_with role "fleet-gcp up runner|build NAME" up gpu x --dry-run

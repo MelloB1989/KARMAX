@@ -36,6 +36,18 @@ func (f *fake) SecretRevoke(name, task, agent string) error {
 	f.calls = append(f.calls, fmt.Sprintf("revoke %s %s %s", name, task, agent))
 	return nil
 }
+func (f *fake) SecretGrantProject(name, project, by string, ttl time.Duration, _ time.Time) error {
+	f.calls = append(f.calls, fmt.Sprintf("grant %s project %s %s %s", name, project, by, ttl))
+	return nil
+}
+func (f *fake) SecretRevokeProject(name, project string) error {
+	f.calls = append(f.calls, fmt.Sprintf("revoke %s project %s", name, project))
+	return nil
+}
+func (f *fake) SecretAudit(name string, since time.Time) ([]ledger.Release, error) {
+	f.calls = append(f.calls, fmt.Sprintf("audit %q %s", name, since.UTC().Format(time.RFC3339)))
+	return []ledger.Release{{ID: 1, At: time.Unix(0, 0), Secret: "openai", Agent: "agent-02", Task: "T1", Via: "exec"}}, nil
+}
 func (f *fake) SecretRemove(name string) error {
 	if name == "gone" {
 		return fmt.Errorf("%w: gone", ledger.ErrNoSecret)
@@ -61,6 +73,9 @@ func TestSecretRoutesAreTheFullScopesAndAnAgentReadsOnlyAsAVerifiedAgent(t *test
 		{"GET", "/v1/secrets", ""},
 		{"POST", "/v1/secrets/openai/grant", `{"task":"T1"}`},
 		{"POST", "/v1/secrets/openai/revoke", `{"task":"T1"}`},
+		{"POST", "/v1/secrets/openai/grant", `{"project":"karmax"}`},
+		{"POST", "/v1/secrets/openai/revoke", `{"project":"karmax"}`},
+		{"GET", "/v1/secrets/audit", ""},
 		{"DELETE", "/v1/secrets/openai", ""},
 	}
 	for _, r := range routes {
@@ -94,6 +109,7 @@ func TestAMemberMayNotEvenListSecrets(t *testing.T) {
 		{"POST", "/v1/secrets", putBody("openai")},
 		{"POST", "/v1/secrets/openai/grant", `{"agent":"agent-03"}`},
 		{"POST", "/v1/secrets/openai/read", ""},
+		{"GET", "/v1/secrets/audit", ""},
 		{"DELETE", "/v1/secrets/openai", ""},
 	} {
 		if rec := tdo(t, h, r.method, r.path, ramIP, "", r.body); rec.Code != 403 {
@@ -178,5 +194,34 @@ func TestAVerifiedAgentReadsAGrantedSecretAsItselfAndNoOneElseDoes(t *testing.T)
 	}
 	if len(f.calls) != 0 {
 		t.Fatalf("a refused read reached the fleet: %v", f.calls)
+	}
+}
+
+func TestProjectGrantsAndTheAuditReachTheFleet(t *testing.T) {
+	f, h := setup(t)
+	for _, c := range []struct {
+		method, path, body string
+		want               int
+	}{
+		{"POST", "/v1/secrets/openai/grant", `{"project":"karmax","ttl":"2h"}`, 200},
+		{"POST", "/v1/secrets/openai/revoke", `{"project":"karmax"}`, 200},
+		{"GET", "/v1/secrets/audit?name=openai&since=2026-10-08T09:00:00Z", "", 200},
+		{"GET", "/v1/secrets/audit", "", 200},
+		{"POST", "/v1/secrets/openai/grant", `{"project":"karmax","task":"T1"}`, 400},
+		{"POST", "/v1/secrets/openai/revoke", `{"project":"karmax","agent":"agent-03"}`, 400},
+		{"GET", "/v1/secrets/audit?since=yesterday", "", 400},
+	} {
+		if rec := do(t, h, c.method, c.path, "full", c.body); rec.Code != c.want {
+			t.Errorf("%s %s %s: %d, want %d: %s", c.method, c.path, c.body, rec.Code, c.want, rec.Body)
+		}
+	}
+	want := `grant openai project karmax operator 2h0m0s|revoke openai project karmax|audit "openai" 2026-10-08T09:00:00Z|audit "" 0001-01-01T00:00:00Z`
+	if got := strings.Join(f.calls, "|"); got != want {
+		t.Fatalf("calls = %s\nwant    %s", got, want)
+	}
+	rec := do(t, h, "GET", "/v1/secrets/audit", "full", "")
+	var rs []ledger.Release
+	if err := json.NewDecoder(rec.Body).Decode(&rs); err != nil || len(rs) != 1 || rs[0].Agent != "agent-02" || rs[0].Via != "exec" {
+		t.Fatalf("audit = %+v, %v", rs, err)
 	}
 }

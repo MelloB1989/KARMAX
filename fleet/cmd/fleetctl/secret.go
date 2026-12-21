@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"text/tabwriter"
@@ -20,12 +19,13 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
-// secretCmd is `fleetctl secret`. put, ls, grant, revoke and rm are the
-// full scope's; exec and get are an agent's, for a secret it is granted.
-// Nothing here prints a value unless get is told --print.
+// secretCmd is `fleetctl secret`. put, ls, grant, revoke, rm and audit are
+// the full scope's; exec is an agent's, for a secret it is granted, and the
+// only way a value leaves fleetd: into a command's environment. Nothing here
+// prints a value or writes one to disk.
 func secretCmd(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: fleetctl secret put|ls|grant|revoke|rm|exec|get … (fleetctl help)")
+		return fmt.Errorf("usage: fleetctl secret put|ls|grant|revoke|rm|audit|exec … (fleetctl help)")
 	}
 	sub, args := args[0], args[1:]
 	switch sub {
@@ -63,10 +63,11 @@ func secretCmd(args []string) error {
 		return secretTable(os.Stdout, out, time.Now())
 
 	case "grant", "revoke":
-		var task, agent, ttl string
+		var task, agent, project, ttl string
 		_, pos, err := flags("secret "+sub, args, func(fs *flag.FlagSet) {
 			fs.StringVar(&task, "task", "", "")
 			fs.StringVar(&agent, "agent", "", "")
+			fs.StringVar(&project, "project", "", "")
 			if sub == "grant" {
 				fs.StringVar(&ttl, "ttl", "", "")
 			}
@@ -74,17 +75,17 @@ func secretCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		use := "secret revoke <name> --task T | --agent A"
+		use := "secret revoke <name> --task T | --agent A | --project P"
 		if sub == "grant" {
-			use = "secret grant <name> --task T | --agent A [--ttl 2h]"
+			use = "secret grant <name> --task T | --agent A | --project P [--ttl 2h]"
 		}
 		if err := need(pos, 1, use); err != nil {
 			return err
 		}
-		if (task == "") == (agent == "") {
+		if n := btoi(task != "") + btoi(agent != "") + btoi(project != ""); n != 1 {
 			return fmt.Errorf("usage: fleetctl %s", use)
 		}
-		body := map[string]string{"task": task, "agent": agent}
+		body := map[string]string{"task": task, "agent": agent, "project": project}
 		if ttl != "" {
 			body["ttl"] = ttl
 		}
@@ -108,6 +109,37 @@ func secretCmd(args []string) error {
 		fmt.Println("ok")
 		return nil
 
+	case "audit":
+		var name, since string
+		var asJSON bool
+		if _, _, err := flags("secret audit", args, func(fs *flag.FlagSet) {
+			fs.StringVar(&name, "name", "", "")
+			fs.StringVar(&since, "since", "24h", "")
+			fs.BoolVar(&asJSON, "json", false, "")
+		}); err != nil {
+			return err
+		}
+		d, err := time.ParseDuration(since)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("--since %q: want a duration like 24h", since)
+		}
+		c, err := newClient()
+		if err != nil {
+			return err
+		}
+		q := url.Values{"since": {time.Now().Add(-d).UTC().Format(time.RFC3339)}}
+		if name != "" {
+			q.Set("name", name)
+		}
+		var out []ledger.Release
+		if err := c.do("GET", "/v1/secrets/audit?"+q.Encode(), nil, &out); err != nil {
+			return err
+		}
+		if asJSON {
+			return printJSON(out)
+		}
+		return auditTable(os.Stdout, out)
+
 	case "exec":
 		pairs, argv, err := execArgs(args)
 		if err != nil {
@@ -124,53 +156,24 @@ func secretCmd(args []string) error {
 				return err
 			}
 			if bytes.IndexByte(v, 0) >= 0 {
-				return fmt.Errorf("secret %s holds a NUL byte, which no environment variable can: use fleetctl secret get --to", p.secret)
+				return fmt.Errorf("secret %s holds a NUL byte, which no environment variable can: ask for it to be stored base64", p.secret)
 			}
 			env = append(env, p.env+"="+string(v))
 		}
 		return runWithEnv(argv, env)
 
 	case "get":
-		var to string
-		var print bool
-		_, pos, err := flags("secret get", args, func(fs *flag.FlagSet) {
-			fs.StringVar(&to, "to", "", "")
-			fs.BoolVar(&print, "print", false, "")
-		})
-		if err != nil {
-			return err
-		}
-		if err := need(pos, 1, "secret get <name> --to <file under "+secretsDir()+"> | --print"); err != nil {
-			return err
-		}
-		if (to == "") == !print {
-			return fmt.Errorf("usage: fleetctl secret get <name> --to <file> | --print (one: --print puts the value in your output, and so in the model's context)")
-		}
-		var path string
-		if to != "" {
-			if path, err = secretPath(secretsDir(), to); err != nil {
-				return err
-			}
-		}
-		c, err := newClient()
-		if err != nil {
-			return err
-		}
-		v, err := readSecret(c, pos[0])
-		if err != nil {
-			return err
-		}
-		if print {
-			_, err := os.Stdout.Write(v)
-			return err
-		}
-		if err := writeSecretFile(secretsDir(), path, v); err != nil {
-			return err
-		}
-		fmt.Println(path)
-		return nil
+		return errors.New("fleetctl secret get is gone (--to and --print with it): a secret reaches a command only in its environment, " +
+			"fleetctl secret exec NAME=<secret> -- <cmd> [args]")
 	}
-	return fmt.Errorf("fleetctl secret %s: no such command (put, ls, grant, revoke, rm, exec, get)", sub)
+	return fmt.Errorf("fleetctl secret %s: no such command (put, ls, grant, revoke, rm, audit, exec)", sub)
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // secretValue is a put's value: the file's bytes as they are, or stdin's
@@ -247,73 +250,6 @@ func runWithEnv(argv, env []string) error {
 	return err
 }
 
-// secretsDir is where get writes: $FLEET_WORK/.secrets, the agent's desk.
-func secretsDir() string {
-	w := os.Getenv("FLEET_WORK")
-	if w == "" {
-		w = "/work"
-	}
-	return filepath.Join(w, ".secrets")
-}
-
-// secretPath is where --to points, refused unless it is inside dir. A bare
-// name is a file in dir.
-func secretPath(dir, to string) (string, error) {
-	p := to
-	if !filepath.IsAbs(p) {
-		if !strings.ContainsRune(p, filepath.Separator) {
-			p = filepath.Join(dir, p)
-		} else if abs, err := filepath.Abs(p); err == nil {
-			p = abs
-		}
-	}
-	p = filepath.Clean(p)
-	if rel, err := filepath.Rel(dir, p); err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("--to %s: a secret is written only under %s", to, dir)
-	}
-	return p, nil
-}
-
-// writeSecretFile writes a value 0600, whole or not at all, in a 0700 dir
-// that no symlink leads out of; a symlink at the path itself is replaced,
-// not followed.
-func writeSecretFile(dir, path string, v []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return err
-	}
-	realDir, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return err
-	}
-	realParent, err := filepath.EvalSymlinks(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	if rel, err := filepath.Rel(realDir, realParent); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("%s leads out of %s", filepath.Dir(path), dir)
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(v); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
-}
-
 // secretTable is `secret ls`: names, grants and last reads.
 func secretTable(out io.Writer, ss []ledger.SecretInfo, now time.Time) error {
 	w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
@@ -322,8 +258,11 @@ func secretTable(out io.Writer, ss []ledger.SecretInfo, now time.Time) error {
 		var gs []string
 		for _, g := range s.Grants {
 			who := "agent " + g.Agent
-			if g.Task != "" {
+			switch {
+			case g.Task != "":
 				who = "task " + g.Task
+			case g.Project != "":
+				who = "project " + g.Project
 			}
 			if !g.Expires.IsZero() {
 				who += " (" + g.Expires.Sub(now).Round(time.Minute).String() + " left)"
@@ -342,6 +281,17 @@ func secretTable(out io.Writer, ss []ledger.SecretInfo, now time.Time) error {
 			}
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", s.Name, clock(s.Updated), grants, read)
+	}
+	return w.Flush()
+}
+
+// auditTable is `secret audit`: who was released which secret, for what.
+func auditTable(out io.Writer, rs []ledger.Release) error {
+	w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(w, "WHEN\tSECRET\tAGENT\tVIA\tTASK\tPROJECT\tJOB")
+	for _, r := range rs {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.At.Local().Format("2006-01-02 15:04:05"), r.Secret, r.Agent, r.Via,
+			dash(r.Task), dash(r.Project), dash(r.Job))
 	}
 	return w.Flush()
 }
