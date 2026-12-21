@@ -2,6 +2,7 @@ package sched
 
 import (
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -27,9 +28,9 @@ type Alert struct {
 type Episodes map[string]time.Time
 
 // Pressure reports capacity alerts. prev is the previous call's Episodes; the
-// returned Episodes replaces it.
+// returned Episodes replaces it. Only jobs Place leaves waiting for room
+// count: a job held by MaxPerTask or MaxPerAgent never raises an alert.
 func Pressure(cfg Config, hosts []Host, active, queue []Job, now time.Time, prev Episodes) ([]Alert, Episodes) {
-	oc := cfg.overcommit()
 	next := Episodes{}
 	var alerts []Alert
 	open := func(id, kind, job, msg string) {
@@ -43,21 +44,21 @@ func Pressure(cfg Config, hosts []Host, active, queue []Job, now time.Time, prev
 		})
 	}
 
-	var waiting []Job
+	byID := make(map[string]Job, len(queue))
 	for _, j := range queue {
-		ever := false
-		for _, h := range hosts {
-			if fitsEver(h, j.Ask, oc) {
-				ever = true
-				break
-			}
+		byID[j.ID] = j
+	}
+	plan := Place(cfg, hosts, active, queue, now)
+	for _, u := range plan.NeverFits {
+		j := byID[u.Job]
+		open(AlertNeverFits+":"+j.ID, AlertNeverFits, j.ID,
+			fmt.Sprintf("job %s (task %s) asks for %s, more than any build host has: add a bigger one", j.ID, j.Task, describe(j.Ask)))
+	}
+	var waiting []Job
+	for _, u := range plan.Waiting {
+		if u.Capacity() {
+			waiting = append(waiting, byID[u.Job])
 		}
-		if !ever {
-			open(AlertNeverFits+":"+j.ID, AlertNeverFits, j.ID,
-				fmt.Sprintf("job %s (task %s) asks for %s, more than any build host has: add a bigger one", j.ID, j.Task, describe(j.Ask)))
-			continue
-		}
-		waiting = append(waiting, j)
 	}
 
 	var oldest *Job
@@ -71,13 +72,19 @@ func Pressure(cfg Config, hosts []Host, active, queue []Job, now time.Time, prev
 			fmt.Sprintf("job %s (task %s) has waited %s for a build host: add a VM", oldest.ID, oldest.Task, now.Sub(oldest.Queued).Round(time.Second)))
 	}
 
-	free, want := freeCapacity(hosts, active, oc), usage{}
-	for _, j := range waiting {
-		want.cpu += j.Ask.CPU
-		want.mem += j.Ask.MemMB
-		want.disk += j.Ask.DiskMB
+	holding := slices.Clone(active)
+	for _, p := range plan.Placed {
+		j := byID[p.Job]
+		j.Host = p.Host
+		holding = append(holding, j)
 	}
-	if len(waiting) > 0 && (want.cpu > free.cpu+1e-9 || want.mem > free.mem || want.disk > free.disk) {
+	free, tracked := freeCapacity(hosts, holding, cfg.overcommit())
+	var want usage
+	for _, j := range waiting {
+		want.add(j.Ask)
+	}
+	over := (tracked[0] && want.cpu > free.cpu+1e-9) || (tracked[1] && want.mem > free.mem) || (tracked[2] && want.disk > free.disk)
+	if len(waiting) > 0 && over {
 		open(AlertOverloaded, AlertOverloaded, "",
 			fmt.Sprintf("%d queued jobs ask for cpu=%g mem=%dMB disk=%dMB, only cpu=%g mem=%dMB disk=%dMB is free: add a VM",
 				len(waiting), want.cpu, want.mem, want.disk, free.cpu, free.mem, free.disk))
@@ -85,25 +92,33 @@ func Pressure(cfg Config, hosts []Host, active, queue []Job, now time.Time, prev
 	return alerts, next
 }
 
-func freeCapacity(hosts []Host, active []Job, oc float64) usage {
-	var u usage
+// freeCapacity is what the enabled hosts have left. A resource some enabled
+// host leaves untracked (0) is unlimited, so tracked reports it false.
+func freeCapacity(hosts []Host, active []Job, oc float64) (u usage, tracked [3]bool) {
 	byName := map[string]bool{}
+	tracked = [3]bool{true, true, true}
+	enabled := false
 	for _, h := range hosts {
 		if h.Disabled {
 			continue
 		}
+		enabled = true
 		byName[h.Name] = true
 		u.cpu += h.CPU * oc
 		u.mem += int64(float64(h.MemMB) * oc)
 		u.disk += h.DiskMB
+		tracked[0] = tracked[0] && h.CPU > 0
+		tracked[1] = tracked[1] && h.MemMB > 0
+		tracked[2] = tracked[2] && h.DiskMB > 0
+	}
+	if !enabled {
+		return u, [3]bool{true, true, true}
 	}
 	for _, j := range active {
 		if byName[j.Host] {
-			u.cpu -= j.Ask.CPU
-			u.mem -= j.Ask.MemMB
-			u.disk -= j.Ask.DiskMB
+			u.add(Ask{CPU: -j.Ask.CPU, MemMB: -j.Ask.MemMB, DiskMB: -j.Ask.DiskMB})
 		}
 	}
 	u.cpu, u.mem, u.disk = max(u.cpu, 0), max(u.mem, 0), max(u.disk, 0)
-	return u
+	return u, tracked
 }
