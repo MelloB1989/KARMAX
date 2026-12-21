@@ -239,6 +239,24 @@ func TestCreateNamesAndChecksTheDirectory(t *testing.T) {
 	}
 }
 
+// Without a UTF-8 locale (launchd, a bare systemd unit) tmux prints a tab
+// as _ unless told -u: the desk still reads its list.
+func TestTheDeskReadsTmuxWithoutAUTF8Locale(t *testing.T) {
+	d := newTestDesk(t)
+	d.Env = []string{"HOME=" + d.home, "PATH=/usr/bin:/bin", "TMUX_TMPDIR=" + os.Getenv("TMUX_TMPDIR"), "SHELL=/bin/sh", "LANG=C", "LC_ALL=C"}
+	d.create(fleetapi.DeskCreate{Dir: "~/code", Name: "c-locale", Command: "shell"})
+	live, err := d.panes(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := live["c-locale"]; !ok || p.pid == 0 || p.cols != cols || p.cwd != filepath.Join(d.home, "code") {
+		t.Fatalf("panes = %+v", live)
+	}
+	if ss := d.list(0); len(ss) != 1 || ss[0].Name != "c-locale" || !ss[0].Running || ss[0].Cols != cols {
+		t.Fatalf("listed %+v", ss)
+	}
+}
+
 func TestTheCommandRunsInTheLoginShellAndTheSessionOutlivesIt(t *testing.T) {
 	d := newTestDesk(t)
 	s := d.create(fleetapi.DeskCreate{Dir: "~/code", Command: "claude --model opus"})
