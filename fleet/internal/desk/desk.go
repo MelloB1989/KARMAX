@@ -3,7 +3,9 @@
 // the desk's own (tmux -L fleet-desk), never the operator's default one.
 //
 // The server is started in a systemd scope of its own, outside fleetd's
-// cgroup, so that restarting fleetd does not end it. After the machine
+// cgroup, so that restarting fleetd does not end it; on macOS it is its own
+// session's leader, and launchd abandons fleetd's process group (the
+// LaunchAgent's AbandonProcessGroup). After the machine
 // restarts, every session is made again, in its order, running what ran in
 // it last where it ran (run.go): Claude Code and agy resumed in their
 // sessions, a shell in its directory. The record is desk.json in fleetd's state
