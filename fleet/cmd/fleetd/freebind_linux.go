@@ -15,3 +15,6 @@ func freebind(_, _ string, c syscall.RawConn) error {
 	})
 	return errors.Join(err, serr)
 }
+
+// tailnetBind is freebind: tailscaled runs before fleetd on a Linux host.
+func tailnetBind(string) func(string, string, syscall.RawConn) error { return freebind }

@@ -1,6 +1,11 @@
 package main
 
-import "net"
+import (
+	"io/fs"
+	"net"
+	"os"
+	"time"
+)
 
 // localAddr says whether a listen address can be bound now: it names no
 // address, or one of this host's.
@@ -23,4 +28,17 @@ func localAddr(address string, addrs func() ([]net.Addr, error)) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// waitSocket returns once path is a unix socket, saying once that it is not yet.
+func waitSocket(path string, every time.Duration, logf func(string, ...any)) {
+	for logged := false; ; logged = true {
+		if fi, err := os.Stat(path); err == nil && fi.Mode().Type() == fs.ModeSocket {
+			return
+		}
+		if !logged {
+			logf("tailnet api: no tailscaled socket at %s (the Tailscale app has none: run the open-source tailscaled); it listens once there is one", path)
+		}
+		time.Sleep(every)
+	}
 }
