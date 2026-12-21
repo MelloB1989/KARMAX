@@ -309,6 +309,8 @@ func TestUpDryRunPrintsThePlanAndRecreatesNothing(t *testing.T) {
 		defer mu.Unlock()
 		calls = append(calls, strings.Join(argv, " "))
 		switch {
+		case argv[len(argv)-2] == "compose" && argv[len(argv)-1] == "version":
+			return []byte("Docker Compose version v5.8.0\n"), nil
 		case strings.Contains(strings.Join(argv, " "), "image inspect"):
 			return []byte("sha-2\n"), nil
 		case argv[1] == "inspect":
@@ -805,6 +807,30 @@ func TestFollowupAndCancelCommands(t *testing.T) {
 	}
 	if _, err := fleetctl(t, f, "cancel"); err == nil {
 		t.Fatal("cancel without a task must fail")
+	}
+}
+
+func TestUpNamesAMissingComposePlugin(t *testing.T) {
+	dir := t.TempDir()
+	state := dir + "/state"
+	if err := os.MkdirAll(state+"/render/agents", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	yml := "home: /home/op\nimage: img:2\nstate_dir: " + state + "\nhosts:\n  h1: {exec: [docker]}\n" +
+		"orchestrator: {host: h1, native: true}\nagents:\n  agent-01: {host: h1, token_env: T1}\n"
+	_ = os.WriteFile(dir+"/fleet.yaml", []byte(yml), 0o600)
+	_ = os.WriteFile(state+"/render/agents/agent-01.env", []byte("T=1\n"), 0o600)
+	_ = os.WriteFile(state+"/render/compose.h1.yaml", []byte("services: {}\n"), 0o600)
+	hostYAML = dir + "/fleet.yaml"
+	t.Cleanup(func() { hostYAML = "" })
+	old := runDocker
+	defer func() { runDocker = old }()
+	runDocker = func(context.Context, []string) ([]byte, error) {
+		return nil, errors.New("docker: unknown command: docker compose")
+	}
+	out, err := fleetctl(t, &fakeFleetd{}, "up")
+	if err == nil || !strings.Contains(err.Error()+out, "docker compose plugin not found: run install-macos or install it") {
+		t.Fatalf("up without compose: err %v\n%s", err, out)
 	}
 }
 

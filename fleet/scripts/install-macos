@@ -1,7 +1,7 @@
 #!/bin/bash
 # Installs fleetd and fleetctl on macOS as a launchd user agent, with what
 # they need and without Homebrew: the static docker CLI (every engine is
-# remote), tmux built from source, and Claude Code's native install.
+# remote) with its compose plugin, tmux built from source, and Claude Code's native install.
 # Safe to re-run: what is installed and current is left alone, and a running
 # fleetd is restarted on its new binary. Docs: docs/FLEET-MACOS.md.
 #
@@ -33,6 +33,10 @@ libevent_version=2.1.13-stable
 libevent_sha=f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c
 jemalloc_version=5.3.0
 jemalloc_sha=2db82d1e7119df3e71b7640219b6dfe84789bc0537983c3b7ac4f7189aecfeaa
+# The compose plugin: a static binary, installed for this user only.
+compose_version=5.8.0
+compose_sha_x86_64=5c41cd573c549dc66abb03c5b29d6d4dfaae206b2e79848d1c32482bb2a3b416
+compose_sha_aarch64=008b8fcf6c6d60340f5796626a0f0d51c042085793a9b1653343011727140b71
 utf8proc_version=2.12.0
 utf8proc_sha=f564011d38b2888d583d510b08e69ffa15aa117155db1b9b49ef1dfe1fa25111
 # Claude Code's native binary, as its release manifest lists it; it installs
@@ -43,13 +47,14 @@ claude_sha_aarch64=366bea1a9845844a54b928f99fb746a1c1924c3eaceac684b9f601e7a65d5
 
 usage() {
 	cat <<EOF
-usage: $0 [--fleetd <path>] [--fleetctl <path>] [--plist <path>] [--no-docker] [--no-tmux] [--no-claude] [--rebuild-tmux]
+usage: $0 [--fleetd <path>] [--fleetctl <path>] [--plist <path>] [--no-docker] [--no-compose] [--no-tmux] [--no-claude] [--rebuild-tmux]
 
   --fleetd, --fleetctl   darwin binaries to install in $bin (built elsewhere);
                          default: the ones beside this script
   --plist                the launchd agent's template; default: packaging/macos/
                          in a checkout, or macos/ beside this script
   --no-docker            leave the docker CLI as it is
+  --no-compose           leave the docker compose plugin as it is
   --no-tmux              leave tmux as it is
   --no-claude            leave Claude Code as it is
   --rebuild-tmux         build tmux again even when $tmux_version is installed
@@ -63,13 +68,14 @@ die() {
 	exit 1
 }
 
-fleetd_src='' fleetctl_src='' template='' want_docker=1 want_tmux=1 want_claude=1 rebuild_tmux=0
+fleetd_src='' fleetctl_src='' template='' want_docker=1 want_compose=1 want_tmux=1 want_claude=1 rebuild_tmux=0
 while [ $# -gt 0 ]; do
 	case $1 in
 	--fleetd) fleetd_src=${2:-}; shift ;;
 	--fleetctl) fleetctl_src=${2:-}; shift ;;
 	--plist) template=${2:-}; shift ;;
 	--no-docker) want_docker=0 ;;
+	--no-compose) want_compose=0 ;;
 	--no-tmux) want_tmux=0 ;;
 	--no-claude) want_claude=0 ;;
 	--rebuild-tmux) rebuild_tmux=1 ;;
@@ -95,11 +101,31 @@ docker_have() {
 	first_line "$bin/docker" --version | sed -n 's/^Docker version \([^,]*\),.*/\1/p'
 }
 
+# compose_have is the version of the docker compose plugin the docker CLI
+# finds (this user's, or one installed system-wide), or nothing.
+compose_have() {
+	if [ -x "$bin/docker" ]; then
+		first_line "$bin/docker" compose version --short | sed -n 's/^v\{0,1\}\([0-9][0-9.]*\).*/\1/p'
+	fi
+}
+
+# version_ge succeeds when dotted version $1 is at least $2.
+version_ge() {
+	local IFS=. a b i
+	read -r -a a <<<"$1"
+	read -r -a b <<<"$2"
+	for i in 0 1 2 3; do
+		[ "${a[i]:-0}" -gt "${b[i]:-0}" ] && return 0
+		[ "${a[i]:-0}" -lt "${b[i]:-0}" ] && return 1
+	done
+	return 0
+}
+
 # --- preflight: everything is checked before anything is changed. ---
 [ "$(uname -s)" = Darwin ] || die "this is for macOS; on Linux use packaging/fleet/fleetd.service"
 case $(uname -m) in
-x86_64) arch=x86_64 goarch=x86_64 docker_sha=$docker_sha_x86_64 claude_platform=darwin-x64 claude_sha=$claude_sha_x86_64 ;;
-arm64) arch=aarch64 goarch=arm64 docker_sha=$docker_sha_aarch64 claude_platform=darwin-arm64 claude_sha=$claude_sha_aarch64 ;;
+x86_64) arch=x86_64 goarch=x86_64 docker_sha=$docker_sha_x86_64 compose_sha=$compose_sha_x86_64 claude_platform=darwin-x64 claude_sha=$claude_sha_x86_64 ;;
+arm64) arch=aarch64 goarch=arm64 docker_sha=$docker_sha_aarch64 compose_sha=$compose_sha_aarch64 claude_platform=darwin-arm64 claude_sha=$claude_sha_aarch64 ;;
 *) die "unknown architecture $(uname -m)" ;;
 esac
 
@@ -124,10 +150,17 @@ for f in "$fleetd_src" "$fleetctl_src"; do
 done
 
 need="install mktemp sed awk cmp plutil launchctl"
-docker_now='' tmux_now='' build_tmux=0 get_claude=0
+docker_now='' compose_now='' get_compose=0 tmux_now='' build_tmux=0 get_claude=0
 if [ $want_docker = 1 ]; then
 	docker_now=$(docker_have)
 	[ "$docker_now" = "$docker_version" ] || need="$need curl shasum tar"
+fi
+if [ $want_compose = 1 ]; then
+	compose_now=$(compose_have)
+	if [ -z "$compose_now" ] || ! version_ge "$compose_now" "$compose_version"; then
+		get_compose=1
+		need="$need curl shasum"
+	fi
 fi
 if [ $want_tmux = 1 ]; then
 	tmux_now=$(first_line "$bin/tmux" -V)
@@ -182,6 +215,19 @@ if [ $want_docker = 1 ]; then
 		fetch "https://download.docker.com/mac/static/stable/$arch/docker-$docker_version.tgz" "$work/docker.tgz" "$docker_sha"
 		tar -xzf "$work/docker.tgz" -C "$work" docker/docker
 		put "$work/docker/docker" "$bin/docker"
+	fi
+fi
+
+# --- docker compose: the plugin `fleetctl up` runs, in this user's plugin
+# directory. A newer one, wherever the docker CLI finds it, is left alone. ---
+if [ $want_compose = 1 ]; then
+	if [ $get_compose = 0 ]; then
+		say "docker compose $compose_now: present"
+	else
+		say "docker compose $compose_version (was ${compose_now:-none})"
+		fetch "https://github.com/docker/compose/releases/download/v$compose_version/docker-compose-darwin-$arch" "$work/docker-compose" "$compose_sha"
+		mkdir -p "$HOME/.docker/cli-plugins"
+		put "$work/docker-compose" "$HOME/.docker/cli-plugins/docker-compose"
 	fi
 fi
 
@@ -309,6 +355,7 @@ fi
 printf '\n'
 printf '  %-9s %s\n' fleetd "$bin/fleetd"
 [ $want_docker = 0 ] || printf '  %-9s %s\n' docker "$(docker_have)"
+[ $want_compose = 0 ] || printf '  %-9s %s\n' compose "$(compose_have)"
 [ $want_tmux = 0 ] || printf '  %-9s %s\n' tmux "$(first_line "$bin/tmux" -V)"
 [ $want_claude = 0 ] || printf '  %-9s %s\n' claude "$(first_line "$bin/claude" --version)"
 printf '\n'
