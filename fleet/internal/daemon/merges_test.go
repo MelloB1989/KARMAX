@@ -195,7 +195,10 @@ func (r *mergeRig) review(t *testing.T, text string) {
 // rotate lets agents whose task is done start fresh sessions, free for the next task.
 func (r *mergeRig) rotate() {
 	r.f.Tick(context.Background(), r.tick()) // the done session is archived
+	r.f.Settle()
 	r.f.Tick(context.Background(), r.tick()) // and its fresh one is up
+	r.f.Settle()
+	r.f.tickMerges(context.Background(), r.tick()) // what a tick skipped while the plans pass held the project
 }
 
 func (r *mergeRig) mergeNow() (*fleetapi.Merge, error) {
