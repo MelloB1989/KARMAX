@@ -13,7 +13,7 @@ export PATH="$t/bin:$PATH" FLEET_CONFIG=$t/fleet.yaml
 fg() { "$here/fleet-gcp" "$@"; }
 fails=0
 has() { # has DESC OUTPUT PATTERN
-  grep -Fq -- "$3" <<<"$2" || { echo "FAIL $1: no '$3' in:"; sed 's/^/    /' <<<"$2"; fails=$((fails + 1)); return; }
+  grep -Fq -- "$3" <<<"$2" || { echo "FAIL $1: no '$3' in:"; printf '    %s\n' "${2//$'\n'/$'\n    '}"; fails=$((fails + 1)); return; }
   echo "ok   $1: $3"
 }
 lacks() {
@@ -78,10 +78,10 @@ fails_with privkey "not an ssh public key" up runner runner-1 --dry-run --ssh-ke
 fails_with idle "at least 5m" up runner runner-1 --dry-run --ssh-key "$t/key.pub" --idle-stop 1m
 FLEET_CONFIG=/nonexistent fails_with noconf "need --uid" up runner runner-1 --dry-run --ssh-key "$t/key.pub"
 
-[ ! -e "$t/ran" ] && echo "ok   gcloud was never run" || { echo "FAIL $(cat "$t/ran")"; fails=$((fails + 1)); }
+if [ -e "$t/ran" ]; then echo "FAIL $(cat "$t/ran")"; fails=$((fails + 1)); else echo "ok   gcloud was never run"; fi
 
 bash -n "$here/fleet-gcp-startup.sh" && echo "ok   startup script parses" || fails=$((fails + 1))
 if command -v shellcheck >/dev/null; then
   shellcheck "$here/fleet-gcp" "$here/fleet-gcp-startup.sh" "$here/fleet-gcp-test.sh" && echo "ok   shellcheck" || fails=$((fails + 1))
 else echo "skip shellcheck (not installed)"; fi
-[ $fails -eq 0 ] && echo "PASS" || { echo "$fails FAILED"; exit 1; }
+if [ $fails -eq 0 ]; then echo PASS; else echo "$fails FAILED"; exit 1; fi

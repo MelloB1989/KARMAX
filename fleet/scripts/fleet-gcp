@@ -30,8 +30,8 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 startup=$here/fleet-gcp-startup.sh
 dry=0 project=${FLEET_GCP_PROJECT:-} zone=${FLEET_GCP_ZONE:-asia-south1-a}
 type=${FLEET_GCP_TYPE:-c2d-standard-8} network=${FLEET_GCP_NETWORK:-fleet-net}
-disk=200 spot=0 idle= yes=0 ssh_from=0.0.0.0/0 ssh_key= user=fleet identity=
-uid= gid= code= home= want_role=
+disk=200 spot=0 idle='' yes=0 ssh_from=0.0.0.0/0 ssh_key='' user=fleet identity=''
+uid='' gid='' code='' home='' want_role=''
 wait_secs=${FLEET_GCP_WAIT:-600}
 
 conf=${FLEET_CONFIG:-$HOME/.karmax/fleet/fleet.yaml}
@@ -56,7 +56,7 @@ gq() {
 note() { [ "$dry" = 1 ] && echo "# $*" || true; }
 
 cmd=${1:-}; [ $# -gt 0 ] && shift || true
-role= name=
+role='' name=''
 case $cmd in
   up) role=${1:-}; [ $# -gt 0 ] && shift || true; name=${1:-}; [ $# -gt 0 ] && shift || true
       case $role in runner | build) ;; *) use ;; esac ;;
@@ -144,7 +144,7 @@ up)
   [ -r "$startup" ] || die "cannot read $startup"
 
   # `up` on a VM that exists brings its metadata in line and starts it if stopped.
-  exists=$(QUIET=1 DRY= gq "${inst[@]}" describe "$name" --zone "$zone" "${proj[@]}" --format 'value(status)' || true)
+  exists=$(QUIET=1 DRY='' gq "${inst[@]}" describe "$name" --zone "$zone" "${proj[@]}" --format 'value(status)' || true)
   meta="fleet-role=$role,fleet-uid=$uid,fleet-gid=$gid,fleet-user=$user,fleet-code=$code,fleet-home=$home,fleet-idle-stop=$idle_s,enable-guest-attributes=TRUE"
   [ "$role" != build ] || meta+=",fleet-cache-dir=/var/cache/fleet-deps,fleet-job-root=/var/tmp/fleet-jobs"
   files="startup-script=$startup,fleet-ssh-key=$ssh_key"
