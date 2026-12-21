@@ -126,6 +126,10 @@ func migrate(db *sql.DB) error {
 		{"approvals", "ref", "TEXT"},
 		{"approvals", "ask_id", "TEXT"},
 		{"approvals", "ask_token", "TEXT"},
+		{"approvals", "head", "TEXT"},
+		{"merges", "head", "TEXT"},
+		{"merges", "checked", "TEXT"},
+		{"merges", "nonce", "TEXT"},
 	}
 	for _, a := range adds {
 		var n int

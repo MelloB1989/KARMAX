@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS merges (
   repo TEXT NOT NULL, branch TEXT NOT NULL, base TEXT NOT NULL, state TEXT NOT NULL,
   review TEXT NOT NULL, review_task TEXT, review_note TEXT, ci TEXT NOT NULL, ci_job TEXT,
   risky TEXT, approval INTEGER, requested_by TEXT, at INTEGER NOT NULL, updated INTEGER NOT NULL,
-  merged INTEGER, merge_commit TEXT, error TEXT, head TEXT, checked TEXT);
+  merged INTEGER, merge_commit TEXT, error TEXT, head TEXT, checked TEXT, nonce TEXT);
 CREATE INDEX IF NOT EXISTS merges_project ON merges(project, state);
 `
 
@@ -64,6 +64,7 @@ type Merge struct {
 	Error       string    `json:"error,omitempty"`
 	Head        string    `json:"head,omitempty"`    // the branch commit the gates are for
 	Checked     string    `json:"checked,omitempty"` // the commit the CI jobs run on: Head, or the rebased one
+	Nonce       string    `json:"-"`                 // the review's verdict carries it; only the reviewer's brief has it
 }
 
 // AddMerge queues a branch and returns its id.
@@ -89,10 +90,10 @@ func (db *DB) AddMerge(m Merge) (int64, error) {
 
 // MergeUpdate changes a queued merge; a nil field is left as it is.
 type MergeUpdate struct {
-	State, Review, ReviewTask, ReviewNote, CI, CIJob, MergeCommit, Error, Task, Branch, Head, Checked *string
-	Risky                                                                                             *[]string
-	Approval                                                                                          *int64
-	Merged                                                                                            *time.Time
+	State, Review, ReviewTask, ReviewNote, CI, CIJob, MergeCommit, Error, Task, Branch, Head, Checked, Nonce *string
+	Risky                                                                                                    *[]string
+	Approval                                                                                                 *int64
+	Merged                                                                                                   *time.Time
 }
 
 // UpdateMerge applies u to a merge.
@@ -113,7 +114,7 @@ func (db *DB) updateMerge(id int64, was string, u MergeUpdate, now time.Time) (b
 		v   *string
 	}{{"state", u.State}, {"review", u.Review}, {"review_task", u.ReviewTask}, {"review_note", u.ReviewNote},
 		{"ci", u.CI}, {"ci_job", u.CIJob}, {"merge_commit", u.MergeCommit}, {"error", u.Error},
-		{"task", u.Task}, {"branch", u.Branch}, {"head", u.Head}, {"checked", u.Checked}} {
+		{"task", u.Task}, {"branch", u.Branch}, {"head", u.Head}, {"checked", u.Checked}, {"nonce", u.Nonce}} {
 		if f.v != nil {
 			sets = append(sets, f.col+"=?")
 			args = append(args, nullStr(*f.v))
@@ -150,7 +151,7 @@ func (db *DB) updateMerge(id int64, was string, u MergeUpdate, now time.Time) (b
 
 const mergeCols = `id, project, COALESCE(item,''), task, repo, branch, base, state, review, COALESCE(review_task,''),
 	COALESCE(review_note,''), ci, COALESCE(ci_job,''), COALESCE(risky,''), COALESCE(approval,0), COALESCE(requested_by,''),
-	at, updated, merged, COALESCE(merge_commit,''), COALESCE(error,''), COALESCE(head,''), COALESCE(checked,'')`
+	at, updated, merged, COALESCE(merge_commit,''), COALESCE(error,''), COALESCE(head,''), COALESCE(checked,''), COALESCE(nonce,'')`
 
 func scanMerge(row interface{ Scan(...any) error }) (Merge, error) {
 	var m Merge
@@ -159,7 +160,7 @@ func scanMerge(row interface{ Scan(...any) error }) (Merge, error) {
 	var merged sql.NullInt64
 	err := row.Scan(&m.ID, &m.Project, &m.Item, &m.Task, &m.Repo, &m.Branch, &m.Base, &m.State, &m.Review, &m.ReviewTask,
 		&m.ReviewNote, &m.CI, &m.CIJob, &risky, &m.Approval, &m.RequestedBy, &at, &up, &merged, &m.MergeCommit, &m.Error,
-		&m.Head, &m.Checked)
+		&m.Head, &m.Checked, &m.Nonce)
 	if risky != "" {
 		m.Risky = strings.Split(risky, "\n")
 	}

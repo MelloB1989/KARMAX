@@ -39,6 +39,8 @@ type Approval struct {
 	Ref     string `json:"ref,omitempty"`
 	// AskID is the KARMAX ask that carries it to the operator's chats, if any.
 	AskID string `json:"ask_id,omitempty"`
+	// Head is the commit a merge's approval is for: a newer head needs its own.
+	Head string `json:"head,omitempty"`
 }
 
 // Approval kinds: a KARMAX tool write, and the gates of a project.
@@ -59,8 +61,8 @@ func (db *DB) AddApproval(a Approval) (int64, error) {
 	if a.Kind == "" {
 		a.Kind = ApprovalKarmax
 	}
-	res, err := db.sql.Exec(`INSERT INTO approvals(agent, task, tool, args, reason, state, at, expires, kind, project, ref) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		a.Agent, nullStr(a.Task), a.Tool, args, a.Reason, Pending, a.At.Unix(), a.Expires.Unix(), a.Kind, nullStr(a.Project), nullStr(a.Ref))
+	res, err := db.sql.Exec(`INSERT INTO approvals(agent, task, tool, args, reason, state, at, expires, kind, project, ref, head) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		a.Agent, nullStr(a.Task), a.Tool, args, a.Reason, Pending, a.At.Unix(), a.Expires.Unix(), a.Kind, nullStr(a.Project), nullStr(a.Ref), nullStr(a.Head))
 	if err != nil {
 		return 0, err
 	}
@@ -68,14 +70,14 @@ func (db *DB) AddApproval(a Approval) (int64, error) {
 }
 
 const approvalCols = `id, agent, COALESCE(task,''), tool, COALESCE(args,'{}'), COALESCE(reason,''), state,
-	COALESCE(decided_by,''), COALESCE(note,''), at, decided, expires, COALESCE(kind,'karmax'), COALESCE(project,''), COALESCE(ref,''), COALESCE(ask_id,'')`
+	COALESCE(decided_by,''), COALESCE(note,''), at, decided, expires, COALESCE(kind,'karmax'), COALESCE(project,''), COALESCE(ref,''), COALESCE(ask_id,''), COALESCE(head,'')`
 
 func scanApproval(row interface{ Scan(...any) error }) (Approval, error) {
 	var a Approval
 	var args string
 	var at, expires int64
 	var decided sql.NullInt64
-	err := row.Scan(&a.ID, &a.Agent, &a.Task, &a.Tool, &args, &a.Reason, &a.State, &a.DecidedBy, &a.Note, &at, &decided, &expires, &a.Kind, &a.Project, &a.Ref, &a.AskID)
+	err := row.Scan(&a.ID, &a.Agent, &a.Task, &a.Tool, &args, &a.Reason, &a.State, &a.DecidedBy, &a.Note, &at, &decided, &expires, &a.Kind, &a.Project, &a.Ref, &a.AskID, &a.Head)
 	a.Args = json.RawMessage(args)
 	a.At, a.Decided, a.Expires = time.Unix(at, 0).UTC(), fromUnix(decided), time.Unix(expires, 0).UTC()
 	return a, err
@@ -117,6 +119,17 @@ func (db *DB) Approvals(state string, limit int) ([]Approval, error) {
 func (db *DB) MoveApproval(id int64, from, to, by, note string, at time.Time) (bool, error) {
 	res, err := db.sql.Exec(`UPDATE approvals SET state=?, decided_by=COALESCE(?, decided_by), note=COALESCE(?, note),
 		decided=COALESCE(decided, ?) WHERE id=? AND state=?`, to, nullStr(by), nullStr(note), at.Unix(), id, from)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// DecideApproval moves a pending request that has not expired by now to to; one of two racing decisions wins.
+func (db *DB) DecideApproval(id int64, to, by, note string, now time.Time) (bool, error) {
+	res, err := db.sql.Exec(`UPDATE approvals SET state=?, decided_by=COALESCE(?, decided_by), note=COALESCE(?, note),
+		decided=COALESCE(decided, ?) WHERE id=? AND state=? AND expires > ?`, to, nullStr(by), nullStr(note), now.Unix(), id, Pending, now.Unix())
 	if err != nil {
 		return false, err
 	}
