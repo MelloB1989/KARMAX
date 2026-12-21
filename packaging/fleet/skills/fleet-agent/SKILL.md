@@ -58,10 +58,14 @@ anything else compute-heavy runs elsewhere, in this order:
    fleetctl ask "I need an EC2 instance for <job>: <instance type, or cores and memory>, about <N> h, because <why>"
    ```
    The answer names the instance (`ubuntu@<ip>`, passwordless sudo) and the
-   secret that holds its ssh key: `fleetctl secret get <secret> --to ec2-key`,
-   then `ssh -i /work/.secrets/ec2-key -o StrictHostKeyChecking=accept-new
-   ubuntu@<ip>`. It is terminated at the time the answer gives: copy results
-   back before then, and say in your report when you are done with it.
+   secret that holds its ssh key, with the command that loads the key into
+   an ssh-agent (never onto disk): `fleetctl secret exec K=<secret> -- sh -c
+   'ssh-agent -a /work/.ssh-<task>.sock -t <N>h >/dev/null && printenv K |
+   SSH_AUTH_SOCK=/work/.ssh-<task>.sock ssh-add -q -'`, then `export
+   SSH_AUTH_SOCK=/work/.ssh-<task>.sock` and `ssh -o
+   StrictHostKeyChecking=accept-new ubuntu@<ip>`. It is terminated at the
+   time the answer gives: copy results back before then, and say in your
+   report when you are done with it.
 
 No kbuild section in your CLAUDE.md means this fleet has no build host, so 1
 and 2 are not open to you, and a sandbox has neither: ask.

@@ -598,15 +598,24 @@ Now the operator, the operator's sessions and the orchestrator (the full scope) 
 and grant it to a task or an agent:
 
     fleetctl secret put openai < key.txt            # stdin (one trailing newline dropped), or --file
-    fleetctl secret grant openai --task T42         # or --agent agent-02 [--ttl 2h]
+    fleetctl secret grant openai --task T42         # or --agent agent-02, or --project karmax [--ttl 2h]
     fleetctl secret ls                              # names, grants, last read: never a value
+    fleetctl secret audit --since 24h               # every release: when, what, to whom, how
     fleetctl secret revoke openai --task T42 ; fleetctl secret rm openai
 
 The brief names the secret, never its value. The agent uses it without seeing it:
-`fleetctl secret exec OPENAI_API_KEY=openai -- <cmd>` runs a command with the value in its environment,
-and `fleetctl secret get deploy-key --to deploy_key` writes it to a 0600 file under `/work/.secrets` (other
-paths are refused). `--print` sends it to stdout; the agent brief says not to use it, because an agent's
-output becomes its model's context.
+`fleetctl secret exec OPENAI_API_KEY=openai -- <cmd>` runs a command with the value in its environment.
+That is the only way to a value: `secret get`, `--to` and `--print` are gone. An ssh key goes into an
+ssh-agent the same way (`fleetctl secret exec K=<key> -- sh -c '… printenv K | ssh-add -'`), never onto
+disk. A scheduled job gets its secrets in a docker `--env-file` on tmpfs (`JobSecretEnv`): one
+`NAME=value` line each, verbatim, so a value with a NUL, CR or LF, that is not UTF-8, or whose line is
+over 64 KiB is refused rather than mangled.
+
+Exec-only is a guarantee of the client and an audit trail, not a sandbox: nothing stops an agent running
+`fleetctl secret exec K=openai -- printenv K`. What it buys is that no value is printed, written to disk
+or put in a message by fleetctl, and that every release is on record. The audit says so plainly: a
+release `via exec` means the value went to the agent's fleetctl for a command's environment, and what
+that command did with it fleetd cannot see.
 
 - **At rest.** Values are sealed with AES-256-GCM, with the secret's name as associated data, in the
   ledger's `secrets` table. The key is `secrets.key` in fleetd's state dir (0600, 32 random bytes),
@@ -618,11 +627,21 @@ output becomes its model's context.
   and admin work: assigned with the full scope (the full token or an admin device) by the operator's
   side (any assigner name without an @), not for a login. A task a guest ran never gets one, even if
   granted. The grant must name that
-  task or that agent. A task's grant ends when the task closes (done, close, cancel or superseded), and
+  task, that agent, or the task's project. A task's grant ends when the task closes (done, close, cancel or superseded), and
   any grant ends at its `--ttl`. Guests (the tailnet `guest` scope) and the console cannot use the
   secret routes at all, not even `ls`.
-- **Audit.** Every read is a `fleet.secret.read` event naming the agent, task and secret. A refusal is
+- **Audit.** Every release of a value is a row of the ledger's `secret_releases` (`fleetctl secret
+  audit`): when, the secret, the agent, its task, project and job, and `via` exec, job, or log (a read
+  by an older fleetd, copied from its event log). The row is written before the value is opened; if it
+  cannot be, the read is refused. Every read is also a `fleet.secret.read` event; a refusal is
   `fleet.secret.denied`. Put, grant, revoke and rm are events too. `secret ls` shows the last read.
+- **Alerts.** fleetd tells you (KARMAX notify) of an agent's first read of a secret, of more reads in
+  `secrets.burst_window` than `secrets.burst_reads` (default 20 in 10m; once per burst), and of a read
+  in `secrets.quiet_hours` (once per night), all in fleet.yaml's `secrets:`. They go out from a
+  sender of their own, never on the read's path; an alert is marked sent only once Notify takes it, and
+  is tried again (30s, doubling to 10m) until it does. When this release log first appears on a
+  ledger, it is seeded from the `fleet.secret.read` events still kept, so no earlier reader is alerted
+  as new; a ledger with secrets but no such events holds first-read alerts for a day instead.
 - **Redaction.** Before fleetd stores or delivers any message (tell, report, brief, follow-up, the outbox),
   it replaces every stored secret's value with `[secret:<name>]`. That covers secrets granted now or
   earlier, and each long line of a multi-line key. This is one hook, `redactSecrets` in
