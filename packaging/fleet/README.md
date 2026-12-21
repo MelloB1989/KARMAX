@@ -241,6 +241,18 @@ is written, and the `token_env` variable is required only when the section exist
   `yarn` and `pnpm` are corepack's.
 - **Git identity.** `git.name` and `git.email`. Each agent commits as
   `<name> (agent-NN)`.
+- **Code intelligence and linters.** The image carries pinned language servers
+  and checkers: gopls, golangci-lint, staticcheck, typescript and
+  typescript-language-server, pyright, ruff, shellcheck and
+  yaml-language-server (versions are the `*_VERSION` ARGs in the Dockerfile).
+  Claude Code's `LSP` tool reaches them through `home/plugins/fleet-tools`, a
+  local marketplace with one plugin, `fleet-lsp`, whose `.lsp.json` maps file
+  extensions to servers. It is built into a read-only plugin seed
+  (`CLAUDE_CODE_PLUGIN_SEED_DIR=/opt/claude-seed`) and enabled by
+  `enabledPlugins` in `home/settings.json`, so it loads offline. Check with
+  `claude -p hi --output-format stream-json --verbose`: the `init` event lists
+  `fleet-lsp` under `plugins`. To add a language, add a server to `.lsp.json`
+  and install its binary in the Dockerfile.
 - **Heavy work.** `build.docker_host` points every agent's Docker at a
   bigger machine over SSH, and `kbuild <cmd>` runs a command there in the
   fleet image, as you, in the same shared-code directory.
