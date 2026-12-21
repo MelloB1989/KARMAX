@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path"
 	"path/filepath"
@@ -20,6 +19,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
 // strList is a flag given more than once.
@@ -237,7 +237,11 @@ func worktreeRoot() (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	out, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
+	cmd, err := safegit.Command(context.Background(), wd, nil, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return wd, ".", nil // outside git, or a repo the gate refuses: the directory itself
+	}
+	out, err := cmd.Output()
 	if err != nil {
 		return wd, ".", nil
 	}
