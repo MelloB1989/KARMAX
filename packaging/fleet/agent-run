@@ -91,6 +91,11 @@ git config --global --unset-all url.https://github.com/.insteadOf 2>/dev/null
 for a in ${FLEET_GITHUB_SSH_ALIASES:-}; do
   git config --global --add url.https://github.com/.insteadOf "git@$a:"
 done
+# A mirror host's bare mirrors (fleet.yaml ssh.mirror_dir, mounted read-only)
+# are code_user's, another uid: git reads them only when they are safe.directory.
+if [ -n "${FLEET_MIRROR_DIR:-}" ]; then
+  git config --global --fixed-value --replace-all safe.directory "$FLEET_MIRROR_DIR/*" "$FLEET_MIRROR_DIR/*"
+fi
 # (The bypass-mode warning is skipped by skipDangerousModePermissionPrompt in
 # settings.json, copied in above on every start: Claude Code moves
 # bypassPermissionsModeAccepted out of this file into the user settings once,
