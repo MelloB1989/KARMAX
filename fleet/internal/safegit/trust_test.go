@@ -94,7 +94,7 @@ func TestTrustNeverCoversHardKeys(t *testing.T) {
 		{"diff.x.textconv", "cat"}, {"diff.x.command", "true"}, {"filter.lfs.smudge", "git-lfs smudge --skip -- %f"},
 		{"filter.x.clean", "cat"}, {"core.worktree", "/tmp"}, {"credential.helper", "store"}, {"core.gitProxy", "x"},
 		{"extensions.partialClone", "origin"}, {"remote.origin.promisor", "true"}, {"http.cookieFile", "/tmp/c"},
-		{"lfs.customtransfer.x.path", "x"},
+		{"lfs.customtransfer.x.path", "x"}, {"hook.x.command", "true"},
 	} {
 		t.Run(kv[0], func(t *testing.T) {
 			dir, _, _ := setup(t)
