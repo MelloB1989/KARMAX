@@ -11,6 +11,9 @@ import (
 
 // Parse reads git's unified diff text (diff --git, with a/ and b/ prefixes)
 // into its files. A hunk cut short (a truncated diff) keeps what it has.
+// Lines keep their \r, and git's "\ No newline at end of file" is a line of
+// Kind '\\' after the line it is about. Paths are git's bytes, unquoted:
+// they may hold control bytes, so a terminal must escape them.
 func Parse(text string) []fleetapi.FileDiff {
 	var files []fleetapi.FileDiff
 	var f *fleetapi.FileDiff
@@ -44,7 +47,11 @@ func Parse(text string) []fleetapi.FileDiff {
 		lines = lines[:n-1]
 	}
 	for _, l := range lines {
-		l = strings.TrimSuffix(l, "\r")
+		if h != nil && len(h.Lines) > 0 && strings.HasPrefix(l, `\`) {
+			// "\ No newline at end of file", after the line it is about.
+			h.Lines = append(h.Lines, fleetapi.DiffLine{Kind: '\\', Text: strings.TrimPrefix(l[1:], " ")})
+			continue
+		}
 		if h != nil && (oldLeft > 0 || newLeft > 0) {
 			kind := byte(' ')
 			if l != "" {
@@ -71,8 +78,6 @@ func Parse(text string) []fleetapi.FileDiff {
 					f.Added++
 				}
 				h.Lines = append(h.Lines, dl)
-				continue
-			case '\\':
 				continue
 			}
 			oldLeft, newLeft = 0, 0 // not a hunk line: the hunk ended early
@@ -130,7 +135,7 @@ func hunkHeader(l string) (fleetapi.Hunk, bool) {
 		return fleetapi.Hunk{}, false
 	}
 	var hk fleetapi.Hunk
-	hk.Header = strings.TrimPrefix(rest[end+3:], " ")
+	hk.Header = strings.TrimSuffix(strings.TrimPrefix(rest[end+3:], " "), "\r")
 	r := strings.Fields(rest[:end])
 	if len(r) != 2 || !strings.HasPrefix(r[0], "-") || !strings.HasPrefix(r[1], "+") {
 		return fleetapi.Hunk{}, false
