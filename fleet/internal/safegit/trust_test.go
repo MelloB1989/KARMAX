@@ -92,7 +92,9 @@ func TestTrustNeverCoversHardKeys(t *testing.T) {
 		{"core.fsmonitor", "/bin/true"}, {"core.hooksPath", "/tmp"}, {"include.path", "/tmp/x"}, {"alias.x", "!true"},
 		{"gpg.program", "true"}, {"sequence.editor", "true"}, {"core.pager", "less"}, {"merge.x.driver", "true"},
 		{"diff.x.textconv", "cat"}, {"diff.x.command", "true"}, {"filter.lfs.smudge", "git-lfs smudge --skip -- %f"},
-		{"filter.x.clean", "cat"},
+		{"filter.x.clean", "cat"}, {"core.worktree", "/tmp"}, {"credential.helper", "store"}, {"core.gitProxy", "x"},
+		{"extensions.partialClone", "origin"}, {"remote.origin.promisor", "true"}, {"http.cookieFile", "/tmp/c"},
+		{"lfs.customtransfer.x.path", "x"},
 	} {
 		t.Run(kv[0], func(t *testing.T) {
 			dir, _, _ := setup(t)
@@ -116,8 +118,14 @@ func TestClassify(t *testing.T) {
 	}{
 		{"user.name", "x", safeKey}, {"filter.lfs.required", "true", safeKey},
 		{"filter.lfs.process", "git-lfs filter-process", softKey}, {"filter.lfs.process", "git-lfs filter-process --x", hardKey},
-		{"url.a.insteadOf", "b", softKey}, {"credential.helper", "store", softKey}, {"remote.o.proxy", "x", softKey},
-		{"core.worktree", "/x", softKey}, {"core.sshCommand", "ssh", hardKey}, {"core.askPass", "x", hardKey},
+		{"url.a.insteadOf", "b", softKey}, {"credential.helper", "store", hardKey}, {"remote.o.proxy", "x", softKey},
+		{"core.worktree", "/x", hardKey}, {"core.sshCommand", "ssh", hardKey}, {"core.askPass", "x", hardKey},
+		{"core.alternateRefsCommand", "x", hardKey}, {"core.alternateRefsPrefixes", "refs/x", hardKey}, {"core.gitProxy", "x", hardKey},
+		{"lfs.customtransfer.x.path", "x", hardKey}, {"lfs.extension.x.clean", "x", hardKey}, {"lfs.url", "https://example.com", safeKey},
+		{"extensions.partialClone", "origin", hardKey}, {"remote.origin.promisor", "true", hardKey},
+		{"remote.origin.partialclonefilter", "blob:none", hardKey}, {"http.cookieFile", "/x", hardKey}, {"http.saveCookies", "true", hardKey},
+		{"http.https://example.com.cookieFile", "/x", hardKey}, {"credential.https://example.com.helper", "store", hardKey},
+		{"credential.https://example.com.username", "u", softKey}, {"extensions.worktreeConfig", "true", safeKey},
 	} {
 		if got := classify(c.key, c.value); got != c.want {
 			t.Errorf("classify(%s=%s) = %d, want %d", c.key, c.value, got, c.want)

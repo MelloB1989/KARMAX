@@ -4,7 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"os"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,44 +20,59 @@ type Trust struct {
 // Snapshot is dir's repo (its common git dir) and its config as Trust records
 // it; an error when the config has a key trust does not cover.
 func Snapshot(dir string) (string, Trust, error) {
-	_, common, err := locate(dir)
+	r, err := locate(dir)
 	if err != nil {
 		return "", Trust{}, err
 	}
-	t, _, hard, err := snapshot(common, configFiles(common))
-	if err == nil && hard != "" {
-		err = &UnsafeRepoError{Repo: common, Reason: hard + ", which trust does not cover"}
+	if why := badAlternates(r.common); why != "" {
+		return r.common, Trust{}, &UnsafeRepoError{Repo: r.common, Reason: why}
 	}
-	return common, t, err
+	files, err := readConfigs(r)
+	if err != nil {
+		return r.common, Trust{}, &UnsafeRepoError{Repo: r.common, Reason: err.Error()}
+	}
+	t, _, hard, err := snapshot(files)
+	if err == nil && hard != "" {
+		err = &UnsafeRepoError{Repo: r.common, Reason: hard + ", which trust does not cover"}
+	}
+	return r.common, t, err
+}
+
+// Digest is the sha256 of what t covers: each file's hash and every key as
+// shown. Trust is given for the digest the operator was shown.
+func (t Trust) Digest() string {
+	h := sha256.New()
+	for _, f := range slices.Sorted(maps.Keys(t.Files)) {
+		fmt.Fprintf(h, "%s %s\n", t.Files[f], f)
+	}
+	for _, k := range t.Keys {
+		fmt.Fprintf(h, "%s\n", k)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // snapshot reads files: their Trust, the first key that trust may let pass
 // (soft) and the first it never does (hard), each as "<file> sets <key>".
-func snapshot(common string, files []string) (t Trust, soft, hard string, err error) {
+func snapshot(files []configFile) (t Trust, soft, hard string, err error) {
 	t.Files, t.Keys = map[string]string{}, []string{}
 	for _, f := range files {
-		data, rerr := os.ReadFile(f)
-		if rerr != nil {
-			continue
-		}
-		rel, _ := filepath.Rel(common, f)
-		sum := sha256.Sum256(data)
-		t.Files[rel] = hex.EncodeToString(sum[:])
-		kvs, cerr := configEntries(f)
+		sum := sha256.Sum256(f.data)
+		t.Files[f.rel] = hex.EncodeToString(sum[:])
+		kvs, cerr := configEntries(f.data)
 		if cerr != nil {
-			return t, "", "", fmt.Errorf("%s: unreadable config", rel)
+			return t, "", "", fmt.Errorf("%s: unreadable config", f.rel)
 		}
 		for _, kv := range kvs {
 			k := maskKey(kv[0])
-			t.Keys = append(t.Keys, rel+": "+k+"="+mask(kv[0], kv[1]))
+			t.Keys = append(t.Keys, f.rel+": "+k+"="+mask(kv[0], kv[1]))
 			switch classify(kv[0], kv[1]) {
 			case hardKey:
 				if hard == "" {
-					hard = rel + " sets " + k
+					hard = f.rel + " sets " + k
 				}
 			case softKey:
 				if soft == "" {
-					soft = rel + " sets " + k
+					soft = f.rel + " sets " + k
 				}
 			}
 		}
@@ -92,7 +107,8 @@ func classify(key, value string) int {
 	switch {
 	case sec == "include" || sec == "includeif" || sec == "gpg" || sec == "alias":
 		return hardKey
-	case sec == "core" && in("fsmonitor", "hookspath", "sshcommand", "pager", "editor", "askpass"):
+	case sec == "core" && in("fsmonitor", "hookspath", "sshcommand", "pager", "editor", "askpass", "gitproxy",
+		"worktree", "alternaterefscommand", "alternaterefsprefixes"):
 		return hardKey
 	case sec == "sequence" && name == "editor":
 		return hardKey
@@ -103,9 +119,17 @@ func classify(key, value string) int {
 			return softKey
 		}
 		return hardKey
+	case sec == "lfs" && (strings.HasPrefix(sub, "customtransfer.") || strings.HasPrefix(sub, "extension.")):
+		return hardKey
+	case sec == "extensions" && name == "partialclone":
+		return hardKey
+	case sec == "remote" && sub != "" && in("promisor", "partialclonefilter"):
+		return hardKey
+	case sec == "http" && in("cookiefile", "savecookies"):
+		return hardKey
+	case sec == "credential" && name == "helper":
+		return hardKey
 	case sec == "credential" || sec == "uploadpack" || sec == "receive":
-		return softKey
-	case sec == "core" && in("gitproxy", "worktree", "alternaterefscommand"):
 		return softKey
 	case sec == "diff" && sub == "" && name == "external":
 		return softKey

@@ -3,13 +3,16 @@ package safegit
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -54,10 +57,16 @@ func Retrusted() {
 
 // Check passes dir when its repo's config names no program and points
 // nowhere outside it, or names only what the operator trusted; it reads the
-// config with git config --file, which runs nothing. A verdict is kept until
-// a file it read, or the trust, changes.
+// config with git config --file -, which runs nothing. A verdict is kept
+// while the sha256 of every config file's bytes, and the trust, stay the same.
 func Check(dir string) error {
-	st := Inspect(dir)
+	_, err := resolve(dir)
+	return err
+}
+
+// resolve is Check, and the repo git is then told to use.
+func resolve(dir string) (repo, error) {
+	r, st := inspectRepo(dir)
 	switch {
 	case st.Err != nil:
 		if ue := (*UnsafeRepoError)(nil); errors.As(st.Err, &ue) {
@@ -66,7 +75,7 @@ func Check(dir string) error {
 	case st.Warn != "":
 		alert(st.Repo, st.Warn, true)
 	}
-	return st.Err
+	return r, st.Err
 }
 
 // Status is the gate's verdict on a repo, for Check and for a listing.
@@ -79,26 +88,40 @@ type Status struct {
 
 // Inspect is the gate's verdict on dir's repo, without alerting.
 func Inspect(dir string) Status {
-	gitDir, common, err := locate(dir)
+	_, st := inspectRepo(dir)
+	return st
+}
+
+func inspectRepo(dir string) (repo, Status) {
+	r, err := locate(dir)
 	if err != nil {
-		return Status{Repo: dir, State: "refused", Err: err}
+		return r, Status{Repo: dir, State: "refused", Err: err}
 	}
-	files := configFiles(common)
+	refuse := func(why string) Status {
+		return Status{Repo: r.common, State: "refused", Err: &UnsafeRepoError{Repo: r.common, Reason: why}}
+	}
+	if why := badAlternates(r.common); why != "" {
+		return r, refuse(why)
+	}
+	files, err := readConfigs(r)
+	if err != nil {
+		return r, refuse(err.Error())
+	}
 	gate.Lock()
-	gen := gate.gen
-	gate.Unlock()
-	stamp := fmt.Sprint(gen, ";", stampOf(append(slices.Clone(files), filepath.Join(gitDir, "commondir"),
-		filepath.Join(common, "hooks"), filepath.Join(common, "objects", "info", "alternates"))))
-	gate.Lock()
-	v, ok := gate.seen[common]
+	stamp := fmt.Sprint(gate.gen, ";", stampOf(files))
+	v, ok := gate.seen[r.common]
 	gate.Unlock()
 	if !ok || v.stamp != stamp {
-		v = verdict{stamp: stamp, Status: inspect(common, files)}
+		v = verdict{stamp: stamp, Status: inspect(r.common, files)}
 		gate.Lock()
-		gate.seen[common] = v
+		gate.seen[r.common] = v
 		gate.Unlock()
 	}
-	return v.Status
+	st := v.Status
+	if st.Err == nil {
+		st.Warn = plantedHooks(r.common)
+	}
+	return r, st
 }
 
 // alert says a reason for a repo once an hour; a new reason is said at once.
@@ -121,64 +144,141 @@ func alert(repo, reason string, warn bool) {
 	}
 }
 
-// locate is dir's git dir and common dir, found the way git finds them
-// (a .git dir or file up the tree, or dir a bare repo), without running git.
-func locate(dir string) (gitDir, common string, err error) {
+// repo is where git is told its repo is: its git dir, common dir, and work
+// tree ("" for a bare repo, or a dir inside a git dir).
+type repo struct {
+	gitDir, common, root string
+}
+
+// gitFlags put git on r, so that it finds no other repo than the gate read.
+func (r repo) gitFlags() []string {
+	f := []string{"--git-dir=" + r.gitDir}
+	if r.root != "" {
+		f = append(f, "--work-tree="+r.root)
+	}
+	return f
+}
+
+// gitEnv is the environment r needs beside Env's.
+func (r repo) gitEnv() []string {
+	top := r.root
+	if top == "" {
+		top = r.common
+	}
+	env := []string{"GIT_CEILING_DIRECTORIES=" + filepath.Dir(top)}
+	if r.gitDir != r.common {
+		env = append(env, "GIT_COMMON_DIR="+r.common)
+	}
+	return env
+}
+
+func unsafeRepo(repo, why string, a ...any) error {
+	return &UnsafeRepoError{Repo: repo, Reason: fmt.Sprintf(why, a...)}
+}
+
+// locate is dir's repo, found the way git finds it (a .git dir or file up
+// the tree, or dir a git dir itself) without running git, and checked to be
+// a repo git takes as it is: a .git that is not one is refused, never passed
+// over for what git would fall back to.
+func locate(dir string) (repo, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
-		return "", "", err
+		return repo{}, err
 	}
+	var r repo
 	for p := abs; ; p = filepath.Dir(p) {
 		dot := filepath.Join(p, ".git")
 		if fi, err := os.Stat(dot); err == nil {
+			r.root = p
 			if fi.IsDir() {
-				gitDir = dot
-			} else if gitDir, err = readGitFile(dot); err != nil {
-				return "", "", err
+				r.gitDir = dot
+			} else if r.gitDir, err = readGitFile(dot); err != nil {
+				return repo{}, err
 			}
 			break
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return repo{}, unsafeRepo(dot, "unreadable: %v", errors.Unwrap(err))
 		}
-		if isGitDir(p) {
-			gitDir = p
+		if looksGitDir(p) {
+			r.gitDir = p
 			break
 		}
 		if filepath.Dir(p) == p {
-			return "", "", fmt.Errorf("git: %s is not in a git repository", dir)
+			return repo{}, fmt.Errorf("git: %s is not in a git repository", dir)
 		}
 	}
-	common = gitDir
-	if b, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
-		common = strings.TrimSpace(string(b))
-		if !filepath.IsAbs(common) {
-			common = filepath.Join(gitDir, common)
+	r.gitDir = filepath.Clean(r.gitDir)
+	r.common = r.gitDir
+	if b, err := readSmall(filepath.Join(r.gitDir, "commondir")); err == nil {
+		if r.common, err = commonOf(r, string(b)); err != nil {
+			return repo{}, err
 		}
-		if !isGitDir(common) {
-			return "", "", &UnsafeRepoError{Repo: gitDir, Reason: "commondir is not a git dir"}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return repo{}, unsafeRepo(r.gitDir, "commondir: %v", err)
+	}
+	if err := valid(r); err != nil {
+		return repo{}, err
+	}
+	return r, nil
+}
+
+// commonOf is a linked worktree's common dir: only <common>/worktrees/<id>
+// may name one, it must be that <common>, and the worktree it names back
+// must be r's.
+func commonOf(r repo, commondir string) (string, error) {
+	c := strings.TrimSpace(commondir)
+	if !filepath.IsAbs(c) {
+		c = filepath.Join(r.gitDir, c)
+	}
+	c = filepath.Clean(c)
+	parent := filepath.Dir(r.gitDir)
+	if filepath.Base(parent) != "worktrees" || !samePath(c, filepath.Dir(parent)) {
+		return "", unsafeRepo(r.gitDir, "commondir names %s, but a worktree's git dir must be <common>/worktrees/<id>", c)
+	}
+	if r.root != "" {
+		b, err := readSmall(filepath.Join(r.gitDir, "gitdir"))
+		if err != nil {
+			return "", unsafeRepo(r.gitDir, "a worktree's git dir with no gitdir: %v", err)
+		}
+		back := strings.TrimSpace(string(b))
+		if !filepath.IsAbs(back) {
+			back = filepath.Join(r.gitDir, back)
+		}
+		if !samePath(back, filepath.Join(r.root, ".git")) {
+			return "", unsafeRepo(r.gitDir, "its gitdir names another worktree than %s", r.root)
 		}
 	}
-	return filepath.Clean(gitDir), filepath.Clean(common), nil
+	return filepath.Dir(parent), nil
+}
+
+func samePath(a, b string) bool {
+	if ra, err := filepath.EvalSymlinks(a); err == nil {
+		a = ra
+	}
+	if rb, err := filepath.EvalSymlinks(b); err == nil {
+		b = rb
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
 }
 
 func readGitFile(path string) (string, error) {
-	b, err := os.ReadFile(path)
+	b, err := readSmall(path)
 	if err != nil {
-		return "", err
+		return "", unsafeRepo(path, "%v", err)
 	}
 	d, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir:")
 	if !ok {
-		return "", fmt.Errorf("git: %s is not a gitdir file", path)
+		return "", unsafeRepo(path, "not a gitdir file")
 	}
 	d = strings.TrimSpace(d)
 	if !filepath.IsAbs(d) {
 		d = filepath.Join(filepath.Dir(path), d)
 	}
-	if !isGitDir(d) {
-		return "", fmt.Errorf("git: %s points at %s, not a git dir", path, d)
-	}
 	return d, nil
 }
 
-func isGitDir(p string) bool {
+// looksGitDir is git's own test of a dir it may take as a git dir.
+func looksGitDir(p string) bool {
 	if fi, err := os.Stat(filepath.Join(p, "HEAD")); err != nil || fi.IsDir() {
 		return false
 	}
@@ -193,52 +293,115 @@ func isGitDir(p string) bool {
 	return true
 }
 
-// configFiles are the config files of a repo and all its worktrees.
-func configFiles(common string) []string {
-	files := []string{filepath.Join(common, "config"), filepath.Join(common, "config.worktree")}
-	wts, _ := filepath.Glob(filepath.Join(common, "worktrees", "*", "config.worktree"))
-	return append(files, wts...)
+var headRe = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// valid is whether r is a repo git takes as it is: HEAD parses, and the
+// common dir has objects and refs, neither a symlink.
+func valid(r repo) error {
+	b, err := readSmall(filepath.Join(r.gitDir, "HEAD"))
+	if err != nil {
+		return unsafeRepo(r.gitDir, "HEAD: %v", err)
+	}
+	head := strings.TrimSpace(string(b))
+	if ref, ok := strings.CutPrefix(head, "ref:"); ok {
+		ref = strings.TrimSpace(ref)
+		if !strings.HasPrefix(ref, "refs/") || CheckRef(ref, false) != nil {
+			return unsafeRepo(r.gitDir, "HEAD names no ref git takes")
+		}
+	} else if !headRe.MatchString(head) {
+		return unsafeRepo(r.gitDir, "HEAD is neither a ref nor an object name")
+	}
+	for _, d := range []string{"objects", "refs"} {
+		fi, err := os.Lstat(filepath.Join(r.common, d))
+		switch {
+		case err != nil:
+			return unsafeRepo(r.common, "no %s/: not a git dir", d)
+		case fi.Mode()&fs.ModeSymlink != 0:
+			return unsafeRepo(r.common, "%s/ is a symlink", d)
+		case !fi.IsDir():
+			return unsafeRepo(r.common, "%s is not a dir", d)
+		}
+	}
+	return nil
 }
 
-// stampOf is the size and mtime of each path (a dir's entries too), so a
-// change to any of them is seen.
-func stampOf(paths []string) string {
-	var b strings.Builder
+// readSmall reads a regular file of a git dir: never a FIFO or a device, and
+// never more than a MiB.
+func readSmall(path string) ([]byte, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
+	}
+	if fi.Size() > 1<<20 {
+		return nil, fmt.Errorf("%s is over a MiB", filepath.Base(path))
+	}
+	return os.ReadFile(path)
+}
+
+// configFile is a config file git may read for a repo: its path under the
+// common dir, and its bytes (nil when there is none).
+type configFile struct {
+	rel  string
+	data []byte
+}
+
+// readConfigs reads the config files of r's repo and of all its worktrees,
+// r's own config.worktree among them. One that is there but cannot be read
+// is a refusal, not a file passed over.
+func readConfigs(r repo) ([]configFile, error) {
+	paths := []string{filepath.Join(r.common, "config"), filepath.Join(r.common, "config.worktree"),
+		filepath.Join(r.gitDir, "config.worktree")}
+	wts, err := filepath.Glob(filepath.Join(r.common, "worktrees", "*", "config.worktree"))
+	if err != nil {
+		return nil, err
+	}
+	paths = append(paths, wts...)
+	var files []configFile
+	seen := map[string]bool{}
 	for _, p := range paths {
-		fi, err := os.Stat(p)
-		if err != nil {
-			fmt.Fprintf(&b, "%s:-;", p)
+		rel, err := filepath.Rel(r.common, p)
+		if err != nil || seen[rel] {
 			continue
 		}
-		fmt.Fprintf(&b, "%s:%d:%d:%o;", p, fi.Size(), fi.ModTime().UnixNano(), fi.Mode())
-		if fi.IsDir() {
-			ents, _ := os.ReadDir(p)
-			for _, e := range ents {
-				if ei, err := e.Info(); err == nil {
-					fmt.Fprintf(&b, "%s:%d:%d:%o;", e.Name(), ei.Size(), ei.ModTime().UnixNano(), ei.Mode())
-				}
-			}
+		seen[rel] = true
+		data, err := readSmall(p)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			continue
+		case err != nil:
+			return nil, fmt.Errorf("%s: unreadable config: %v", rel, err)
 		}
+		files = append(files, configFile{rel: rel, data: data})
+	}
+	return files, nil
+}
+
+// stampOf is the sha256 of each config file's bytes.
+func stampOf(files []configFile) string {
+	var b strings.Builder
+	for _, f := range files {
+		sum := sha256.Sum256(f.data)
+		fmt.Fprintf(&b, "%s:%s;", f.rel, hex.EncodeToString(sum[:]))
 	}
 	return b.String()
 }
 
-// inspect is the gate's verdict on a repo.
-func inspect(common string, files []string) Status {
+// inspect is the gate's verdict on a repo's config.
+func inspect(common string, files []configFile) Status {
 	refuse := func(state, why string) Status {
 		return Status{Repo: common, State: state, Err: &UnsafeRepoError{Repo: common, Reason: why}}
 	}
-	cur, soft, hard, err := snapshot(common, files)
+	cur, soft, hard, err := snapshot(files)
 	if err != nil {
 		return refuse("refused", err.Error())
 	}
 	if hard != "" {
 		return refuse("refused", hard+", which trust does not cover")
 	}
-	if why := badAlternates(common); why != "" {
-		return refuse("refused", why)
-	}
-	st := Status{Repo: common, State: "clean", Warn: plantedHooks(common)}
+	st := Status{Repo: common, State: "clean"}
 	if soft == "" {
 		return st
 	}
@@ -257,13 +420,14 @@ func inspect(common string, files []string) Status {
 	return st
 }
 
-// configEntries lists one config file's key=value lines; includes are not
+// configEntries lists the key=value lines of a config file's bytes, read by
+// git from stdin so that what is parsed is what was hashed; includes are not
 // followed, and git runs from / so that no repo of the caller's is read.
-func configEntries(file string) ([][2]string, error) {
+func configEntries(data []byte) ([][2]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append(Args("config"), "--file", file, "--no-includes", "--list", "-z")...)
-	cmd.Dir, cmd.Env = "/", Env("GIT_CEILING_DIRECTORIES=/")
+	cmd := exec.CommandContext(ctx, "git", append(Args("config"), "--file", "-", "--no-includes", "--list", "-z")...)
+	cmd.Dir, cmd.Env, cmd.Stdin = "/", Env("GIT_CEILING_DIRECTORIES=/"), bytes.NewReader(data)
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, err
@@ -278,34 +442,63 @@ func configEntries(file string) ([][2]string, error) {
 	return kvs, nil
 }
 
-// badAlternates is why objects/info/alternates points outside the repo, or "".
+// maxAlternates is how deep git follows alternates of alternates.
+const maxAlternates = 5
+
+// badAlternates is why the repo's objects dir is not its own: a symlink, or
+// alternates, at any depth, that point outside it; or "".
 func badAlternates(common string) string {
 	objects := filepath.Join(common, "objects")
-	b, err := os.ReadFile(filepath.Join(objects, "info", "alternates"))
+	if fi, err := os.Lstat(objects); err != nil || fi.Mode()&fs.ModeSymlink != 0 {
+		return "objects/ is a symlink"
+	}
+	root, err := filepath.EvalSymlinks(objects)
 	if err != nil {
+		return "objects/ cannot be resolved"
+	}
+	seen := map[string]bool{}
+	var walk func(dir string, depth int) string
+	walk = func(dir string, depth int) string {
+		b, err := readSmall(filepath.Join(dir, "info", "alternates"))
+		if errors.Is(err, fs.ErrNotExist) {
+			return ""
+		}
+		if err != nil {
+			return "objects/info/alternates: " + err.Error()
+		}
+		if depth >= maxAlternates {
+			return "objects/info/alternates nest too deep"
+		}
+		for _, l := range strings.Split(string(b), "\n") {
+			l = strings.TrimSpace(l)
+			if l == "" || strings.HasPrefix(l, "#") {
+				continue
+			}
+			if strings.HasPrefix(l, `"`) {
+				return "objects/info/alternates has a quoted path"
+			}
+			p := l
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(dir, p)
+			}
+			real, err := filepath.EvalSymlinks(p)
+			if err != nil {
+				real = filepath.Clean(p)
+			}
+			if real != root && !strings.HasPrefix(real, root+string(filepath.Separator)) {
+				return "objects/info/alternates points outside the repo's objects"
+			}
+			if seen[real] {
+				continue
+			}
+			seen[real] = true
+			if why := walk(real, depth+1); why != "" {
+				return why
+			}
+		}
 		return ""
 	}
-	root := filepath.Clean(common) + string(filepath.Separator)
-	for _, l := range strings.Split(string(b), "\n") {
-		l = strings.TrimSpace(l)
-		if l == "" || strings.HasPrefix(l, "#") {
-			continue
-		}
-		p := l
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(objects, p)
-		}
-		if real, err := filepath.EvalSymlinks(p); err == nil {
-			p = real
-		}
-		if realRoot, err := filepath.EvalSymlinks(common); err == nil {
-			root = realRoot + string(filepath.Separator)
-		}
-		if !strings.HasPrefix(filepath.Clean(p)+string(filepath.Separator), root) {
-			return "objects/info/alternates points outside the repo"
-		}
-	}
-	return ""
+	return walk(root, 0)
 }
 
 // plantedHooks names an executable hook that is not a sample; hooks never

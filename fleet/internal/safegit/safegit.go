@@ -1,7 +1,3 @@
-// Package safegit is the one way fleetd runs git on its host, in repos whose
-// .git an agent can write: a scrubbed environment, -c overrides that turn off
-// every config-driven program, and a gate that refuses a repo whose own config
-// names one.
 package safegit
 
 import (
@@ -21,6 +17,10 @@ type Options struct {
 	Alert      func(repo, reason string)       // a refused repo, once per repo per hour
 	Warn       func(repo, reason string)       // a planted hook (it never runs), once per repo per hour
 	Trusted    func(repo string) (Trust, bool) // what the operator trusted of a repo's config
+	// Untrusted is set where agents can write the repos while git reads
+	// them (the local-mount setup): see the package doc's TOCTOU note.
+	// TODO: run read-only commands in a throwaway container then.
+	Untrusted bool
 }
 
 var opts atomic.Pointer[Options]
@@ -44,7 +44,7 @@ var overrides = []string{
 	"core.askPass=", "core.gitProxy=", "log.showSignature=false", "gpg.program=false",
 	"commit.gpgSign=false", "tag.gpgSign=false", "credential.helper=", "protocol.file.allow=never",
 	"protocol.ext.allow=never", "uploadpack.packObjectsHook=", "diff.external=", "submodule.recurse=false",
-	"fetch.recurseSubmodules=false", "maintenance.auto=false", "gc.auto=0",
+	"fetch.recurseSubmodules=false", "maintenance.auto=false", "gc.auto=0", "safe.bareRepository=explicit",
 }
 
 // Env is the environment for git: fleetd's own, without any GIT_* of it, and
@@ -93,7 +93,8 @@ func vars() []string {
 	}
 	v := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
 		"GIT_ASKPASS=true", "SSH_ASKPASS=", "GIT_PAGER=cat", "GIT_EDITOR=true", "GIT_SEQUENCE_EDITOR=true",
-		"GIT_EXTERNAL_DIFF=", "GIT_PROTOCOL_FROM_USER=0", "GIT_ALLOW_PROTOCOL=" + proto, "GIT_NO_REPLACE_OBJECTS=1"}
+		"GIT_EXTERNAL_DIFF=", "GIT_PROTOCOL_FROM_USER=0", "GIT_ALLOW_PROTOCOL=" + proto, "GIT_NO_REPLACE_OBJECTS=1",
+		"GIT_NO_LAZY_FETCH=1"}
 	if o.SSHCommand != "" {
 		v = append(v, "GIT_SSH_COMMAND="+o.SSHCommand)
 	}
@@ -124,26 +125,34 @@ func Args(args ...string) []string {
 	return append(full, args[i+1:]...)
 }
 
-// Command is git args in dir, once dir's repo has passed the gate. The caller
-// sets Stdout and Stderr; Env holds Env(extra...).
+// Command is git args in dir, once dir's repo has passed the gate, on the
+// git dir and work tree the gate read. The caller sets Stdout and Stderr;
+// Env holds Env(extra...).
 func Command(ctx context.Context, dir string, extra []string, args ...string) (*exec.Cmd, error) {
-	if err := Check(dir); err != nil {
+	r, err := resolve(dir)
+	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, Args(args...)...)...)
-	cmd.Env = Env(extra...)
+	argv := append(append([]string{"-C", dir}, r.gitFlags()...), Args(args...)...)
+	cmd := exec.CommandContext(ctx, "git", argv...)
+	cmd.Env = Env(append(r.gitEnv(), extra...)...)
 	return cmd, nil
 }
 
-// Argv is the whole command line for a runner that takes an argv and no env:
-// env(1) unsets fleetd's GIT_* and sets Env's. The caller gates dir with Check.
-func Argv(dir string, args ...string) []string {
+// Argv is the whole command line for a runner that takes an argv and no env,
+// once dir's repo has passed the gate: env(1) unsets fleetd's GIT_* and sets
+// Env's.
+func Argv(dir string, args ...string) ([]string, error) {
+	r, err := resolve(dir)
+	if err != nil {
+		return nil, err
+	}
 	argv := []string{"env"}
 	for _, kv := range os.Environ() {
 		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "GIT_") {
 			argv = append(argv, "-u", k)
 		}
 	}
-	argv = append(append(argv, vars()...), "git", "-C", dir)
-	return append(argv, Args(args...)...)
+	argv = append(append(append(argv, vars()...), r.gitEnv()...), "git", "-C", dir)
+	return append(append(argv, r.gitFlags()...), Args(args...)...), nil
 }
