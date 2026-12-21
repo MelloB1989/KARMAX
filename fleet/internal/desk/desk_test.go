@@ -735,3 +735,16 @@ func TestAnInterruptedRestoreIsFinishedLater(t *testing.T) {
 		t.Fatalf("after the next start: %+v", ss)
 	}
 }
+
+// A session's own environment reaches what runs in it, and is kept for a restart.
+func TestCreateGivesASessionItsOwnEnvironment(t *testing.T) {
+	d := newTestDesk(t)
+	s := d.create(fleetapi.DeskCreate{Name: "lead-shop", Dir: "~", Command: `echo "file=$FLEET_TOKEN_FILE"`,
+		Env: []string{"FLEET_TOKEN_FILE=/var/lib/fleet/leads/shop.token"}})
+	eventually(t, "its screen", func() bool {
+		return strings.Contains(d.list(10)[0].Text, "file=/var/lib/fleet/leads/shop.token")
+	})
+	if st := d.saved(); len(st.Sessions) != 1 || !slices.Equal(st.Sessions[0].Env, []string{"FLEET_TOKEN_FILE=/var/lib/fleet/leads/shop.token"}) {
+		t.Fatalf("saved %+v for %s", st, s.Name)
+	}
+}

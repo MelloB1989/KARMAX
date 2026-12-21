@@ -66,10 +66,14 @@ func gone(err error) bool {
 // start makes a session, detached, in dir, running argv. When no server
 // runs, it is started in a systemd scope of its own; sessions made later
 // are the server's children, in its scope.
-func (m *Manager) start(ctx context.Context, name, dir string, argv []string) error {
+func (m *Manager) start(ctx context.Context, name, dir string, env, argv []string) error {
 	// What runs in it knows its session, and where its notes go (notes.go).
-	args := append([]string{"new-session", "-d", "-s", name, "-c", dir, "-x", strconv.Itoa(cols), "-y", strconv.Itoa(rows),
-		"-e", "FLEET_DESK_SESSION=" + name, "-e", "FLEET_DESK_NOTES=" + m.notesDir(), "--"}, argv...)
+	args := []string{"new-session", "-d", "-s", name, "-c", dir, "-x", strconv.Itoa(cols), "-y", strconv.Itoa(rows),
+		"-e", "FLEET_DESK_SESSION=" + name, "-e", "FLEET_DESK_NOTES=" + m.notesDir()}
+	for _, kv := range env {
+		args = append(args, "-e", kv)
+	}
+	args = append(append(args, "--"), argv...)
 	if m.SystemdRun != "" && !m.serverUp(ctx) {
 		unit := m.Socket + "-" + randHex(3)
 		run := []string{m.SystemdRun, "--user", "--scope", "--collect", "--quiet", "--unit=" + unit,
@@ -90,8 +94,8 @@ func (m *Manager) start(ctx context.Context, name, dir string, argv []string) er
 }
 
 // started is start, then the server's options: it may be a new server.
-func (m *Manager) started(ctx context.Context, name, dir string, argv []string) error {
-	if err := m.start(ctx, name, dir, argv); err != nil {
+func (m *Manager) started(ctx context.Context, name, dir string, env, argv []string) error {
+	if err := m.start(ctx, name, dir, env, argv); err != nil {
 		return err
 	}
 	m.optsSet = false
