@@ -286,6 +286,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/projects` | full | `fleetctl project add` | register a project: fleetd starts its lead on the desk and reads its plan |
 | `GET /v1/projects/{id}` | full,console | `fleetctl project show` | one project: milestones, plan tasks, task links |
 | `POST /v1/projects/{id}/import` | full | `fleetctl project import` | read the plan file from the base branch now |
+| `POST /v1/projects/{id}/dispatch` | full | `fleetctl project dispatch` | run a ready or parked plan task now; its tries start over |
 | `GET /v1/threads` | full,console | `fleetctl threads` | messages between agents with their metadata, by `project`, `task`, `agent`, `kind`, `thread`, `after` |
 | `POST /v1/threads` | full,relay | `fleetctl tell` | a message to another agent or plan task; an agent sends as itself |
 | `POST /v1/block` | full,relay | `fleetctl block` | the agent's task waits on another; the other agent is told |

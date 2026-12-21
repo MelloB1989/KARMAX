@@ -2,6 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -123,5 +127,56 @@ func TestProjectAddBlockAndParkSendTheirRequests(t *testing.T) {
 	}
 	if _, err := fleetctl(t, f, "park"); err == nil {
 		t.Fatal("a park with no handoff went out")
+	}
+}
+
+// project dispatch posts the plan task and prints where it went.
+func TestProjectDispatchPostsThePlanTask(t *testing.T) {
+	f := &fakeFleetd{reply: map[string]string{
+		"/v1/projects/shop/dispatch": mustJSON(t, fleetapi.PlanTask{ID: "cart", State: "working", Task: "T1", Agent: "agent-03"}),
+	}}
+	out, err := fleetctl(t, f, "project", "dispatch", "shop", "cart")
+	if err != nil || out != "cart: working, task T1 on agent-03\n" {
+		t.Fatalf("%q %v", out, err)
+	}
+	if f.reqs[0] != `POST /v1/projects/shop/dispatch {"task":"cart"}` {
+		t.Fatalf("request: %s", f.reqs[0])
+	}
+	if _, err := fleetctl(t, f, "project", "dispatch", "shop"); err == nil {
+		t.Fatal("a dispatch with no plan task went out")
+	}
+}
+
+// An agent's tell to a name fleetd knows no agent by goes to the plan task of that name, through threads.
+func TestTellFallsBackToAPlanTaskName(t *testing.T) {
+	var reqs []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		reqs = append(reqs, r.URL.Path+" "+strings.TrimSpace(string(b)))
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/tell" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":"no agent named \"checkout\""}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"ok":true,"id":9}`)
+	}))
+	defer srv.Close()
+	for k, v := range map[string]string{"FLEETD_URL": srv.URL, "FLEET_TOKEN": "tok", "FLEET_NAME": "", "FLEET_SESSION": "", "FLEET_AGENT": "agent-03",
+		"FLEET_AGENT_KEY": "", "CLAUDE_CODE_SESSION_ID": "", "FLEET_CONFIG": t.TempDir() + "/none.yaml", "HOME": t.TempDir()} {
+		t.Setenv(k, v)
+	}
+	r, w, _ := os.Pipe()
+	old := os.Stdout
+	os.Stdout = w
+	err := run("tell", []string{"checkout", "--kind", "question", "is Reserve() idempotent?"})
+	w.Close()
+	os.Stdout = old
+	out, _ := io.ReadAll(r)
+	if err != nil || string(out) != "ok #9\n" {
+		t.Fatalf("%q %v", out, err)
+	}
+	if len(reqs) != 2 || reqs[1] != `/v1/threads {"from":"agent-03","to":"checkout","kind":"question","text":"is Reserve() idempotent?"}` {
+		t.Fatalf("requests: %q", reqs)
 	}
 }
