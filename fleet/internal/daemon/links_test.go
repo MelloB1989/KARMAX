@@ -155,7 +155,7 @@ func newLinkedPool(t *testing.T, up bool) *linked {
 	tmp := t.TempDir()
 	bin := filepath.Join(tmp, "bin")
 	_ = os.MkdirAll(bin, 0o755)
-	for name, sh := range map[string]string{"ssh": sshShim, "docker": dockerShim} {
+	for name, sh := range map[string]string{"ssh": sshShim, "fake-docker": dockerShim} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(sh), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -169,7 +169,7 @@ func newLinkedPool(t *testing.T, up bool) *linked {
 	}
 	code, mirrors := filepath.Join(tmp, "code"), filepath.Join(tmp, "srv", "mirror")
 	canon := filepath.Join(code, "proj")
-	for _, d := range []string{canon, mirrors} {
+	for _, d := range []string{canon, mirrors, filepath.Join(tmp, "runner")} {
 		_ = os.MkdirAll(d, 0o755)
 	}
 	linkGit(t, canon, "init", "-q", "-b", "main")
@@ -179,7 +179,7 @@ func newLinkedPool(t *testing.T, up bool) *linked {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.StateDir, cfg.Code = filepath.Join(tmp, "state"), code
+	cfg.StateDir = filepath.Join(tmp, "state")
 	db, err := ledger.Open(filepath.Join(tmp, "fleet.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -194,6 +194,7 @@ func newLinkedPool(t *testing.T, up bool) *linked {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.Code = code // after New: canonical's git runs here, not in the gitbox, which has its own tests
 	f.waitEvery = 5 * time.Millisecond
 	f.relayBackoff = []time.Duration{time.Millisecond, time.Millisecond}
 	f.soonEvery = 0
@@ -204,7 +205,8 @@ func newLinkedPool(t *testing.T, up bool) *linked {
 	s := f.links.syncers["pc2"]
 	s.CodeUser, s.AgentUser = "", ""            // the shim runs it as us
 	s.RemoteCode = filepath.Join(tmp, "runner") // the host's code dir, at its own path here
-	s.TestStickyParents = true                  // t.TempDir is under /tmp
+	s.Box.Docker = filepath.Join(bin, "fake-docker")
+	s.TestStickyParents = true // t.TempDir is under /tmp
 	l, _ := f.links.set.Link("pc2")
 	l.Command = func(ctx context.Context, argv []string) *exec.Cmd {
 		if !up {
