@@ -1,0 +1,24 @@
+╭─ KARMAX ▸ fleetctl ▸ project shop ─────────────── admin · operator ── 21:04 ─╮
+│  1 Ove 2 Board  3 Thr 4 Com 5 App 6 Bur 7 Bui 8 Sta 9 Che                  ● │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ shop · shop@main · plan 4f1c2a9                   updated 0s ago     ◂ 1/8 ▸ │
+│ ○ planned 2        ◌ ready 1          ● working 1        ⊘ blocked 1         │
+│ ────────────────── ────────────────── ────────────────── ──────────────────  │
+│ ▌m3-admin          │m2-search         │m2-cart           │m2-checkout        │
+│ ▌Admin dashboard   │Product search    │Cart service      │Checkout flow      │
+│ ▌⇢ m2-checkout     │unassigned        │agent-01          │⇢ m2-cart          │
+│                                                                              │
+│ │m3-reports                                                                  │
+│ │Sales reports                                                               │
+│ │⇢ m3-admin                                                                  │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ ←→ column · ↑↓ card · ⏎ open the task · ? help · q…  made by MelloB · v0.3.0 │
+╰──────────────────────────────────────────────────────────────────────────────╯

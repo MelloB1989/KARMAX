@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image/color"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,11 +19,18 @@ import (
 
 // Run starts the TUI in this terminal and returns when the user quits or
 // ctx ends.
-func Run(ctx context.Context, opts Options) error {
+func Run(ctx context.Context, opts Options) error { return run(ctx, opts, nil) }
+
+// run starts the TUI, set up by prep first when it is not nil.
+func run(ctx context.Context, opts Options, prep func(a *App)) error {
 	if opts.Client == nil {
 		return errors.New("tui: no client")
 	}
-	_, err := tea.NewProgram(newApp(ctx, opts), tea.WithContext(ctx)).Run()
+	a := newApp(ctx, opts)
+	if prep != nil {
+		prep(a)
+	}
+	_, err := tea.NewProgram(a, tea.WithContext(ctx)).Run()
 	if ctx.Err() != nil && (errors.Is(err, tea.ErrProgramKilled) || errors.Is(err, context.Canceled)) {
 		return nil
 	}
@@ -56,7 +64,11 @@ type App struct {
 	opts Options
 	ctx  context.Context
 	c    Ctx
-	tabs []Tab
+	tabs []Tab // the fleet view's
+	// proj is the project view (P): its own tabs, and each mode keeps its active tab.
+	proj        *projState
+	inProj      bool
+	otherActive int
 	// active is the shown tab's title, so it survives the visible set
 	// changing (the first snapshot says whether this is a guest).
 	active  int
@@ -79,9 +91,10 @@ func newApp(ctx context.Context, opts Options) *App {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	a := &App{opts: opts, ctx: ctx, tabs: defaultTabs(), booting: !opts.NoAnim}
+	a := &App{opts: opts, ctx: ctx, tabs: defaultTabs(), proj: newProjState(), booting: !opts.NoAnim}
 	a.c = Ctx{Client: opts.Client, Theme: NewTheme(true), Now: opts.Now(), NoAnim: opts.NoAnim, Working: &Samples{},
 		Clipboard: opts.Clipboard, Local: opts.Local, DeskState: opts.DeskState, FilesState: opts.FilesState}
+	a.proj.now = opts.Now
 	a.c.Attach = func(worker string, mode fleetapi.TermMode) tea.Cmd {
 		if a.opts.Attach == nil {
 			return toast("ssh is not available in this build", true)
@@ -103,6 +116,9 @@ func toast(text string, isErr bool) tea.Cmd {
 
 func (a *App) Init() tea.Cmd {
 	cmds := []tea.Cmd{tea.RequestBackgroundColor, a.watch(0)}
+	if a.inProj {
+		cmds = append(cmds, a.proj.start(&a.c))
+	}
 	if a.booting {
 		cmds = append(cmds, tea.Tick(bootTick, func(time.Time) tea.Msg { return bootTickMsg{} }))
 	}
@@ -126,6 +142,36 @@ func (a *App) watch(since uint64) tea.Cmd {
 	}
 }
 
+// shownTabs is the shown mode's tabs.
+func (a *App) shownTabs() []Tab {
+	if a.inProj {
+		return a.proj.tabs
+	}
+	return a.tabs
+}
+
+// allTabs is both modes' tabs, for work that goes on in the background.
+func (a *App) allTabs() []Tab { return append(slices.Clone(a.tabs), a.proj.tabs...) }
+
+// openProject starts in the project view on id ("" picks one).
+func (a *App) openProject(id string) {
+	a.proj.id = id
+	a.inProj, a.active, a.otherActive = true, 0, a.active
+}
+
+// toggleProject switches between the fleet view and the project view.
+func (a *App) toggleProject() tea.Cmd {
+	a.inProj = !a.inProj
+	a.active, a.otherActive = a.otherActive, a.active
+	cmds := []tea.Cmd{a.current().Update(tea.WindowSizeMsg{Width: a.w, Height: a.h}, &a.c)}
+	if a.inProj {
+		cmds = append(cmds, a.proj.start(&a.c))
+	} else {
+		a.proj.stop()
+	}
+	return tea.Batch(cmds...)
+}
+
 // me is the caller as the last snapshot says; zero before the first.
 func (a *App) me() fleetapi.Me {
 	if a.c.Snap == nil {
@@ -137,7 +183,7 @@ func (a *App) me() fleetapi.Me {
 // visible is the tabs this caller has, in order.
 func (a *App) visible() []Tab {
 	var out []Tab
-	for _, t := range a.tabs {
+	for _, t := range a.shownTabs() {
 		if t.Visible(a.me()) {
 			out = append(out, t)
 		}
@@ -148,16 +194,17 @@ func (a *App) visible() []Tab {
 // current is the shown tab: the active one, or the first visible one when
 // the active one is not (a guest's first snapshot).
 func (a *App) current() Tab {
-	if a.active < len(a.tabs) && a.tabs[a.active].Visible(a.me()) {
-		return a.tabs[a.active]
+	tabs := a.shownTabs()
+	if a.active < len(tabs) && tabs[a.active].Visible(a.me()) {
+		return tabs[a.active]
 	}
-	for i, t := range a.tabs {
+	for i, t := range tabs {
 		if t.Visible(a.me()) {
 			a.active = i
 			return t
 		}
 	}
-	return a.tabs[0]
+	return tabs[0]
 }
 
 // show makes the n-th visible tab the active one and tells it so.
@@ -166,7 +213,7 @@ func (a *App) show(n int) tea.Cmd {
 	if n < 0 || n >= len(vis) {
 		return nil
 	}
-	for i, t := range a.tabs {
+	for i, t := range a.shownTabs() {
 		if t == vis[n] {
 			if i == a.active {
 				return nil
@@ -215,7 +262,17 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m := msg.(type) {
 	case tea.WindowSizeMsg:
 		a.w, a.h = m.Width, m.Height
+		a.proj.termSize = [2]int{m.Width, m.Height}
 		return a, a.current().Update(m, &a.c)
+
+	case projListMsg, projDetailMsg, projJobsMsg, projThreadsMsg, projApprovalsMsg, projViewsMsg:
+		return a, a.proj.update(msg, &a.c) // in either mode: the answer frees the next fetch
+
+	case projTickMsg:
+		if m.gen != a.proj.gen || !a.proj.shown {
+			return a, nil
+		}
+		return a, tea.Batch(a.proj.update(m, &a.c), a.current().Update(m, &a.c))
 
 	case tea.BackgroundColorMsg:
 		a.c.Theme = NewTheme(m.IsDark())
@@ -241,7 +298,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.c.Snap, a.since, a.err, a.back = m.Snap, m.Snap.Seq, nil, 0
 		a.c.Working.Add(a.c.Now, float64(working(m.Snap)))
 		cmds := []tea.Cmd{a.watch(a.since), a.current().Update(m, &a.c), a.tick()}
-		for _, t := range a.tabs {
+		for _, t := range a.allTabs() {
 			if w, ok := t.(waker); ok && t != a.current() && t.Visible(a.me()) {
 				cmds = append(cmds, w.Wake(&a.c))
 			}
@@ -276,7 +333,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 	cmds := []tea.Cmd{a.current().Update(msg, &a.c)}
-	for _, t := range a.tabs { // a tab's own work goes on while another is shown
+	for _, t := range a.allTabs() { // a tab's own work goes on while another is shown
 		if b, ok := t.(backgrounder); ok && t != a.current() && b.Background(msg) {
 			cmds = append(cmds, t.Update(msg, &a.c))
 		}
@@ -322,6 +379,12 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 			return a.show(int(k[0] - '1'))
 		case "0":
 			return a.show(9)
+		case "P":
+			return a.toggleProject()
+		case "p":
+			if a.inProj {
+				return a.proj.repick(&a.c)
+			}
 		}
 	}
 	return tab.Update(m, &a.c)
@@ -340,7 +403,7 @@ func (a *App) View() tea.View {
 			v.MouseMode = tea.MouseModeCellMotion
 		}
 	}
-	for _, t := range a.tabs { // a background tab may name the window too: who needs the operator
+	for _, t := range a.allTabs() { // a background tab may name the window too: who needs the operator
 		if tt, ok := t.(titler); ok && t.Visible(a.me()) {
 			if s := tt.WindowTitle(); s != "" {
 				v.WindowTitle = s
@@ -443,6 +506,9 @@ func (a *App) top(w int) string {
 	t := a.c.Theme
 	edge := lipgloss.NewStyle().Foreground(t.Grey)
 	title := t.Gradient("KARMAX", true) + t.Muted.Render(" ▸ ") + t.Strong.Render("fleetctl")
+	if a.inProj {
+		title += t.Muted.Render(" ▸ ") + lipgloss.NewStyle().Foreground(t.Cyan).Bold(true).Render("project "+cmpStr(a.proj.id, "…"))
+	}
 	// Who you are, the counts and the clock; the counts go first when
 	// there is no room, then who you are.
 	var me, counts string
@@ -483,7 +549,7 @@ func (a *App) top(w int) string {
 		case fill >= 1 && len(segs) > 0:
 			return edge.Render("╭─ ") + title + edge.Render(" "+strings.Repeat("─", fill)+" ") + right + edge.Render(" ─╮")
 		case fill >= 1:
-			return edge.Render("╭─ ") + title + edge.Render(" "+strings.Repeat("─", fill-1)+"╮")
+			return edge.Render("╭─ ") + title + edge.Render(" "+strings.Repeat("─", fill)+"╮")
 		}
 	}
 	return edge.Render("╭─ ") + Fit(title, w-5) + edge.Render(" ╮")
@@ -608,6 +674,8 @@ func (a *App) helpView(w, h int) string {
 	lines := []string{t.Gradient("KARMAX", true) + t.Muted.Render(" ▸ ") + t.Strong.Render("fleetctl") + t.Muted.Render("  made by MelloB · "+a.opts.Version), "",
 		t.Title.Render("Everywhere"),
 		row(fmt.Sprintf("1–%s, tab", tabNum(len(a.visible())-1)), "switch tabs (shift+tab goes back)"),
+		row("P", "the project view; P again comes back"),
+		row("p", "in the project view, back to the project list"),
 		row("?", "this help; any key closes it"),
 		row("q, ctrl+c", "quit"), "",
 		t.Title.Render(a.current().Title())}
@@ -710,10 +778,10 @@ func spread(left, right string, w int) string {
 	return Fit(left, w-rw-1) + " " + right
 }
 
-// oneLine is s's first line, trimmed.
+// oneLine is s's first line, trimmed, with no escape or control byte.
 func oneLine(s string) string {
-	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
-	return s
+	s, _, _ = strings.Cut(strings.TrimSpace(sanitize(s, false)), "\n")
+	return strings.TrimSpace(s)
 }
 
 // paint is s in color c.
