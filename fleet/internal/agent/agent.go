@@ -737,7 +737,7 @@ func (w Worktree) Safe() bool { return w.Dirty == 0 && w.Unpushed == 0 && w.Used
 // and unpushed are -1 when git could not say. Every slot of an agent shares
 // both, so a worktree the current session of another slot ($2 is this one's
 // directory) has named in its transcript is reported as that slot's.
-const worktreesScript = cleanup.GitSafe + slotDirs + `B="${FLEET_WORK:-/work}/.fleet"
+const worktreesScript = cleanup.ContainerGit + cleanup.GitHelpers + slotDirs + `B="${FLEET_WORK:-/work}/.fleet"
 others=""
 for f in "$B/current" "$B"/slot-*/current; do
   [ -f "$f" ] && [ "$f" != "$W/current" ] || continue
@@ -757,11 +757,11 @@ for d in "${FLEET_WORK:-/work}"/wt/*/ "${FLEET_CODE:-$HOME/code}/.worktrees/$3"/
   done <<EOF
 $others
 EOF
-  b=$(git -C "$d" rev-parse --abbrev-ref HEAD 2>/dev/null)
-  u=$(git -C "$d" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null)
-  if s=$(git -C "$d" status --porcelain 2>/dev/null); then n=$(printf '%s' "$s" | grep -c .); else n=-1; fi
-  p=$(git -C "$d" rev-list --count HEAD --not --remotes 2>/dev/null) || p=-1
-  st=$(git -C "$d" status --short 2>/dev/null | head -n 8)
+  b=$(sgit -C "$d" rev-parse --abbrev-ref HEAD 2>/dev/null)
+  u=$(sgit -C "$d" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null)
+  if s=$(sgit -C "$d" status --porcelain 2>/dev/null); then n=$(printf '%s' "$s" | grep -c .); else n=-1; fi
+  p=$(sgit -C "$d" rev-list --count HEAD --not --remotes 2>/dev/null) || p=-1
+  st=$(sgit -C "$d" status --short 2>/dev/null | head -n 8)
   if [ "$n" = 0 ]; then
     if ! t=$(snap "$d"); then n=-1
     elif [ "$t" != "$(base "$d")" ]; then n=1 st="changes git status does not show (assume-unchanged, skip-worktree)"; fi
@@ -815,14 +815,14 @@ func (a *Agent) RemoveWorktree(ctx context.Context, w Worktree) error {
 	return err
 }
 
-const removeWorktreeScript = cleanup.GitSafe + `repo=$(dirname "$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)")
-git -C "$repo" worktree unlock "$1" 2>/dev/null
+const removeWorktreeScript = cleanup.ContainerGit + `repo=$(dirname "$(sgit -C "$1" rev-parse --path-format=absolute --git-common-dir)")
+sgit -C "$repo" worktree unlock "$1" 2>/dev/null
 if command -v wt >/dev/null 2>&1; then
   wt -C "$repo" remove --foreground --no-hooks "$1" >&2 && exit 0
 else
-  git -C "$repo" worktree remove "$1" && exit 0
+  sgit -C "$repo" worktree remove "$1" && exit 0
 fi
-git -C "$repo" worktree lock --reason fleet "$1" 2>/dev/null
+sgit -C "$repo" worktree lock --reason fleet "$1" 2>/dev/null
 exit 1`
 
 // RescueScript rescues a worktree's work found nowhere else, then removes
@@ -853,7 +853,13 @@ exit 1`
 // <result> TAB <ref> TAB <why> TAB <marker>; result is one of the Rescue*
 // constants, and a marker's second word is the worktree's key. A check
 // that cannot run keeps the worktree.
-const RescueScript = cleanup.GitSafe + `d=$1 task=$2 step=$3 remote=${4:-origin} since=${5:-0} max=${6:-0} mark=$7 force=$8 last=$9
+const RescueScript = cleanup.ContainerGit + cleanup.GitHelpers + rescueScript
+
+// RescueHostScript is RescueScript for a worktree under the shared code, on
+// fleetd's machine: its git through safegit's gate (cleanup.RunHost).
+const RescueHostScript = cleanup.HostGit + cleanup.GitHelpers + rescueScript
+
+const rescueScript = `d=$1 task=$2 step=$3 remote=${4:-origin} since=${5:-0} max=${6:-0} mark=$7 force=$8 last=$9
 say() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4"; exit 0; }
 case $step in dry | rescue | release | drop) ;; *) echo "rescue: no step $step" >&2; exit 2 ;; esac
 [ "$max" -gt 0 ] 2>/dev/null || max=5242880
@@ -895,15 +901,15 @@ busy() {
 nested() {
 	find "$d" -xdev -mindepth 2 -name .git -prune -print 2>/dev/null | while IFS= read -r g; do
 		n=${g%/.git}
-		if ! s=$(git -C "$n" --no-optional-locks status --porcelain 2>/dev/null); then echo "git cannot read $n"; break; fi
+		if ! s=$(sgit -C "$n" --no-optional-locks status --porcelain 2>/dev/null); then echo "git cannot read $n"; break; fi
 		if [ -n "$s" ]; then echo "uncommitted changes in $n"; break; fi
 		if ! t=$(snap "$n"); then echo "git cannot read $n"; break; fi
 		if [ "$t" != "$(base "$n")" ]; then echo "uncommitted changes in $n"; break; fi
 		refs="--branches --tags"
-		if git -C "$n" rev-parse -q --verify HEAD >/dev/null 2>&1; then refs="HEAD $refs"; fi
-		if ! c=$(git -C "$n" rev-list --count $refs --not --remotes 2>/dev/null); then echo "git cannot count the commits in $n"; break; fi
+		if sgit -C "$n" rev-parse -q --verify HEAD >/dev/null 2>&1; then refs="HEAD $refs"; fi
+		if ! c=$(sgit -C "$n" rev-list --count $refs --not --remotes 2>/dev/null); then echo "git cannot count the commits in $n"; break; fi
 		if [ "$c" != 0 ]; then echo "$c unpushed in $n"; break; fi
-		if ! st=$(git -C "$n" stash list 2>/dev/null); then echo "git cannot read the stash in $n"; break; fi
+		if ! st=$(sgit -C "$n" stash list 2>/dev/null); then echo "git cannot read the stash in $n"; break; fi
 		if [ -n "$st" ]; then echo "a stash in $n"; break; fi
 	done
 }
@@ -912,24 +918,24 @@ if [ "$since" != 0 ]; then
 	u=$(newer "$since")
 	[ -z "$u" ] || say used "" "$u since its task ended"
 fi
-common=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || say failed "" "git cannot read $d"
+common=$(sgit -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || say failed "" "git cannot read $d"
 case $common in */.git) repo=${common%/.git} ;; *) repo=$common ;; esac
 
 # drop removes the worktree, keeping its branch; locked again if it stays.
 drop() {
-	git -C "$repo" worktree unlock "$d" 2>/dev/null
-	if command -v wt >/dev/null 2>&1; then
+	sgit -C "$repo" worktree unlock "$d" 2>/dev/null
+	if [ -z "$FLEET_NO_WT" ] && command -v wt >/dev/null 2>&1; then
 		wt -C "$repo" remove --foreground --no-hooks --no-delete-branch $1 "$d" >&2 && return 0
 	else
-		git -C "$repo" worktree remove $1 "$d" >&2 && return 0
+		sgit -C "$repo" worktree remove $1 "$d" >&2 && return 0
 	fi
-	git -C "$repo" worktree lock --reason fleet "$d" 2>/dev/null
+	sgit -C "$repo" worktree lock --reason fleet "$d" 2>/dev/null
 	return 1
 }
 
 # key is what it holds: HEAD and the tree snap reads.
 key() {
-	_h=$(git -C "$d" rev-parse -q --verify HEAD) || _h=none
+	_h=$(sgit -C "$d" rev-parse -q --verify HEAD) || _h=none
 	_a=$(snap "$d") || return 1
 	echo "$_h:$_a"
 }
@@ -955,10 +961,10 @@ fi
 at=$(date +%s.%N)
 w=$(nested)
 [ -z "$w" ] || say failed "" "$w: not rescued, kept"
-head=$(git -C "$d" rev-parse -q --verify HEAD)
+head=$(sgit -C "$d" rev-parse -q --verify HEAD)
 unp=0
 if [ -n "$head" ]; then
-	unp=$(git -C "$d" rev-list --count HEAD --not --remotes 2>/dev/null) || say failed "" "git cannot count the commits in $d"
+	unp=$(sgit -C "$d" rev-list --count HEAD --not --remotes 2>/dev/null) || say failed "" "git cannot count the commits in $d"
 fi
 skip=
 while IFS= read -r p; do
@@ -971,21 +977,21 @@ while IFS= read -r p; do
 " ;;
 	esac
 done <<EOF
-$(git -C "$d" ls-files -z --others --exclude-standard 2>/dev/null | tr '\0' '\n')
+$(sgit -C "$d" ls-files -z --others --exclude-standard 2>/dev/null | tr '\0' '\n')
 EOF
 list() { _l=$(printf '%s' "$1" | head -n 10 | paste -sd, - | sed 's/,/, /g'); [ "$(printf '%s' "$1" | grep -c .)" -le 10 ] || _l="$_l, …"; echo "$_l"; }
 # Ignored files on the deny-list written since it was made (.env and the
 # like): not rescued, so it stays for review.
 ign=$(find "$d" -xdev -name .git -prune -o -type f \( -name '.env*' -o -name '*.pem' -o -name '*.key' -o -name 'id_*' -o -name '*.p12' -o -name 'credentials*' -o -path '*/.secrets/*' \) -newer "$d/.git" -print 2>/dev/null |
-	while IFS= read -r f; do f=${f#"$d"/}; git -C "$d" check-ignore -q -- "$f" 2>/dev/null && printf '%s\n' "$f"; done)
-b=$(git -C "$d" symbolic-ref --short -q HEAD) || b="(no branch)"
-st=$(git -C "$d" stash list --format=%gs 2>/dev/null) || say failed "" "git cannot read the stash of $d"
+	while IFS= read -r f; do f=${f#"$d"/}; sgit -C "$d" check-ignore -q -- "$f" 2>/dev/null && printf '%s\n' "$f"; done)
+b=$(sgit -C "$d" symbolic-ref --short -q HEAD) || b="(no branch)"
+st=$(sgit -C "$d" stash list --format=%gs 2>/dev/null) || say failed "" "git cannot read the stash of $d"
 stashed=$(printf '%s\n' "$st" | grep -ciF -- "on $b:")
 all=$(snap "$d") || say failed "" "could not snapshot $d"
 bt=$(base "$d")
 ch=0
 if [ "$all" != "$bt" ]; then
-	ch=$(git -C "$d" diff-tree -r --name-only "$bt" "$all" 2>/dev/null | grep -c .)
+	ch=$(sgit -C "$d" diff-tree -r --name-only "$bt" "$all" 2>/dev/null | grep -c .)
 	[ "$ch" -gt 0 ] || ch=1
 fi
 key=${head:-none}:$all
@@ -1018,13 +1024,17 @@ c=$head
 if [ "$ch" != 0 ]; then
 	tr=$(snap "$d" "$skip") || say failed "" "could not snapshot $d"
 	c=$(GIT_AUTHOR_NAME=fleetd GIT_AUTHOR_EMAIL=fleetd@localhost GIT_COMMITTER_NAME=fleetd GIT_COMMITTER_EMAIL=fleetd@localhost \
-		git -C "$d" commit-tree "$tr" ${head:+-p "$head"} -m "fleet: rescue of $d, task $task") || say failed "" "could not snapshot $d"
+		sgit -C "$d" commit-tree "$tr" ${head:+-p "$head"} -m "fleet: rescue of $d, task $task") || say failed "" "could not snapshot $d"
 fi
-ref=refs/fleet/rescue/$task/$(date +%s%N)-$(git -C "$d" rev-parse --short --end-of-options "$c")
-git check-ref-format "$ref" || say failed "" "$ref is no ref name"
-git -C "$d" update-ref "$ref" "$c" "" || say failed "" "could not write $ref"
-if ! git -C "$d" push -q "$remote" "$ref:$ref" >&2; then
-	git -C "$d" update-ref -d "$ref" "$c" 2>/dev/null
+ref=refs/fleet/rescue/$task/$(date +%s%N)-$(sgit -C "$d" rev-parse --short --end-of-options "$c")
+# git check-ref-format's rules for what a task id may add (the gate's git
+# takes no check-ref-format).
+case /$task/ in
+*[!A-Za-z0-9._/-]* | *//* | */.* | *..* | *.lock/*) say failed "" "$ref is no ref name" ;;
+esac
+sgit -C "$d" update-ref "$ref" "$c" "" || say failed "" "could not write $ref"
+if ! sgit -C "$d" push -q "$remote" "$ref:$ref" >&2; then
+	sgit -C "$d" update-ref -d "$ref" "$c" 2>/dev/null
 	say pending "$ref" "$why: could not push $ref to $remote"
 fi
 [ -z "$held" ] || say pending-review "$ref" "$why, pushed to $remote; kept for review: $held" "$at $key"

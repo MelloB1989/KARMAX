@@ -1,0 +1,6 @@
+{
+  "name": "fleet-lsp",
+  "version": "1.0.0",
+  "description": "Language servers installed in the fleet image: Go, TypeScript/JavaScript, Python, YAML",
+  "author": {"name": "Fleet"}
+}

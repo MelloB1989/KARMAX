@@ -118,6 +118,7 @@ type Ops interface {
 	TermOps   // term.go: terminals and screen previews
 	AccessOps // access.go
 	AWSOps    // aws.go
+	RepoOps   // repos.go
 }
 
 // Tokens are the bearer tokens, one per scope. Sandboxes are the sandbox
@@ -491,6 +492,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			if in.Agent != "" && !mayUseAgent(r, in.Agent) {
 				return nil, forbidden{fmt.Errorf("%s is not lent to this device: yours are %s", in.Agent, strings.Join(among, ", "))}
 			}
+		}
+		if scopeOf(r) != full && (in.Project != "" || len(in.Skills) > 0) {
+			return nil, forbidden{fmt.Errorf("a task's skills and a project's library are the operator's side's to give")}
 		}
 		// A queued run holds the request open for the queue time.
 		ctx, cancel := context.WithTimeout(r.Context(), queue+3*time.Minute)
@@ -1139,10 +1143,12 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	// Terminals and screen previews (term.go, screens.go).
 	termRoutes(route, long, ops)
 	screensRoutes(route, ops)
-	awsRoutes(route, ops) // aws.go
+	awsRoutes(route, ops)
+	repoRoutes(route, ops) // aws.go
 	deskRoutes(route, long, ops)
 	fileRoutes(route, ops)
 	skillRoutes(route, ops)
+	skillLibRoutes(route, ops) // skilllib.go
 	karmaxNotesRoutes(route, ops)
 	projectRoutes(route, ops) // projects.go
 	diffRoutes(route, ops)    // diff.go

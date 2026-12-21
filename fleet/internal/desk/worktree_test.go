@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
@@ -75,8 +76,8 @@ func TestASessionOnABranchStartsInItsWorktree(t *testing.T) {
 	}
 	b, _ := os.ReadFile(log)
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	if len(lines) != 2 || lines[0] != "-C "+repo+" switch fleet/new-thing --no-cd --format=json --create" ||
-		lines[1] != "-C "+repo+" switch feature --no-cd --format=json" {
+	if len(lines) != 2 || lines[0] != "-C "+repo+" switch fleet/new-thing --no-cd --no-hooks --format=json --create" ||
+		lines[1] != "-C "+repo+" switch feature --no-cd --no-hooks --format=json" {
 		t.Fatalf("wt ran as %q", lines)
 	}
 
@@ -114,6 +115,55 @@ func TestWTSaysItsErrorNotItsProgress(t *testing.T) {
 	} {
 		if got := wtSays(in, errors.New("exit status 1")); got != want {
 			t.Errorf("wtSays(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A repo's .config/wt.toml hooks never run from the desk, even approved ones.
+func TestWorktreeRunsNoPlantedHook(t *testing.T) {
+	wt, err := exec.LookPath("wt")
+	if err != nil {
+		t.Skip("no worktrunk")
+	}
+	home := t.TempDir()
+	env := []string{"HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, ".config"), "XDG_CONFIG_DIRS=" + filepath.Join(home, "xdg"),
+		"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
+	os.MkdirAll(filepath.Join(home, ".config", "worktrunk"), 0o755)
+	os.WriteFile(filepath.Join(home, ".config", "worktrunk", "config.toml"),
+		[]byte(`worktree-path = "`+filepath.Join(home, "wts")+`/{{ branch | sanitize }}"`+"\n"), 0o644)
+	repo := filepath.Join(home, "repo")
+	os.MkdirAll(filepath.Join(repo, ".config"), 0o755)
+	gitIn(t, repo, "init", "-q", "-b", "main")
+	os.WriteFile(filepath.Join(repo, ".config", "wt.toml"),
+		[]byte("[post-create]\nm = \"touch "+home+"/post-{{ branch | sanitize }}\"\n[pre-start]\nm = \"touch "+home+"/pre-{{ branch | sanitize }}\"\n"), 0o644)
+	gitIn(t, repo, "add", "-A")
+	gitIn(t, repo, "commit", "-q", "-m", "base")
+	wtRun := func(args ...string) {
+		cmd := exec.Command(wt, append([]string{"-C", repo}, args...)...)
+		cmd.Env = env
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("wt %v: %v %s", args, err, out)
+		}
+	}
+	// The control: approved, the hook runs when wt is let run it.
+	wtRun("config", "approvals", "add", "--yes")
+	wtRun("switch", "control", "--create", "--no-cd", "--format=json")
+	for _, f := range []string{"pre-control", "post-control"} {
+		eventually(t, "the control's hook", func() bool { _, err := os.Stat(filepath.Join(home, f)); return err == nil })
+	}
+
+	m := &Manager{Shell: "/bin/sh", WT: wt, Env: env, Host: "kali"}
+	p, err := m.worktree(context.Background(), repo, "fleet/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p != filepath.Join(home, "wts", "fleet-x") {
+		t.Fatalf("worktree at %s", p)
+	}
+	time.Sleep(time.Second) // post-start hooks run in the background
+	for _, f := range []string{"pre-fleet-x", "post-fleet-x"} {
+		if _, err := os.Stat(filepath.Join(home, f)); err == nil {
+			t.Fatalf("the planted hook ran (%s)", f)
 		}
 	}
 }

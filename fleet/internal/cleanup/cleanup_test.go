@@ -272,7 +272,10 @@ func TestTheSharedCodesWorktreesAreCleanedOnlyWhereAsked(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	items := tr.run(false, Dirs(tr.cut, false, mine))
+	items, err := Parse(tr.local(Dirs(tr.cut, false, mine)))
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	for _, p := range []string{mine + "/merged", mine + "/jdk", mine + "/link"} {
 		if exists(p) {

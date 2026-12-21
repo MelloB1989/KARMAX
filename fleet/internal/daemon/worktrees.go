@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -17,9 +16,11 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/archive"
+	"github.com/MelloB1989/karmax/fleet/internal/cleanup"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
 // A task's worktrees go when it ends for good (finalOutcomes), once its
@@ -39,14 +40,12 @@ func (f *Fleet) wtLock(agentName string) *sync.Mutex {
 	return m.(*sync.Mutex)
 }
 
-// rescueHere runs agent.RescueScript on fleetd's machine.
+// rescueHere runs agent.RescueHostScript on fleetd's machine, its git
+// through safegit's gate.
 var rescueHere = func(ctx context.Context, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "sh", append([]string{"-c", agent.RescueScript, "sh"}, args...)...)
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, err := cleanup.RunHost(ctx, agent.RescueHostScript, args...)
 	if err != nil {
-		return out, fmt.Errorf("%w: %s", err, clip(strings.TrimSpace(stderr.String()), 200))
+		return out, errors.New(clip(err.Error(), 300))
 	}
 	return out, nil
 }
@@ -476,6 +475,9 @@ func (f *Fleet) rescue(ctx context.Context, worker, path, task, step string, sin
 	fo := "0"
 	if force {
 		fo = "1"
+	}
+	if err := safegit.CheckRef("refs/fleet/rescue/"+task+"/0-0", false); err != nil {
+		return agent.Rescue{}, fmt.Errorf("task %q makes no rescue ref: %w", task, err)
 	}
 	p := f.cleanupPolicy()
 	args := []string{path, task, step, p.RescueRemote, s, strconv.FormatInt(p.MaxRescueFile(), 10), mark, fo, last}
