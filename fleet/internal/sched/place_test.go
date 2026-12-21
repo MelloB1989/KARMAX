@@ -50,8 +50,15 @@ func TestPlace(t *testing.T) {
 			want:  "old@build-2", waiting: []string{"hi"}},
 		{name: "never fits", hosts: []Host{big, small},
 			queue: []Job{job("huge", 64, 1000, 0)}, never: []string{"huge"}},
-		{name: "disabled host is skipped", hosts: []Host{func() Host { h := big; h.Disabled = true; return h }(), small},
-			queue: []Job{job("a", 8, 1000, 0)}, never: []string{"a"}},
+		{name: "disabled host is skipped but could fit", hosts: []Host{func() Host { h := big; h.Disabled = true; return h }(), small},
+			queue: []Job{job("a", 8, 1000, 0), job("b", 1, 100, 0)}, want: "b@build-2", waiting: []string{"a"}},
+		{name: "too big even for a disabled host", hosts: []Host{func() Host { h := big; h.Disabled = true; return h }()},
+			queue: []Job{job("a", 64, 1000, 0)}, never: []string{"a"}},
+		{name: "zero capacity is untracked", hosts: []Host{host("build-u", 0, 0, 0)},
+			queue: []Job{job("a", 64, 1<<20, time.Minute), job("b", 64, 1<<20, 0)}, want: "a@build-u b@build-u"},
+		{name: "zero disk is untracked, cpu still counts", hosts: []Host{host("build-d", 4, 8000, 0)},
+			queue: []Job{func() Job { j := job("a", 4, 100, time.Minute); j.Ask.DiskMB = 1 << 30; return j }(), job("b", 1, 100, 0)},
+			want:  "a@build-d", waiting: []string{"b"}},
 		{name: "labels must match", hosts: []Host{big, func() Host { h := small; h.Labels = map[string]string{"arch": "arm64"}; return h }()},
 			queue: []Job{func() Job { j := job("a", 1, 100, 0); j.Ask.Labels = map[string]string{"arch": "arm64"}; return j }()},
 			want:  "a@build-2"},
@@ -104,6 +111,77 @@ func TestPlace(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPlaceCauses(t *testing.T) {
+	dis := host("build-9", 64, 64000, 100000)
+	dis.Disabled = true
+	hosts := []Host{host("build-1", 4, 8000, 100000), dis}
+	cfg := Config{MaxPerTask: 1, MaxPerAgent: 1}
+	act := []Job{{ID: "r", Task: "t-r", Agent: "agent-01", Host: "build-1", State: Running, Ask: Ask{CPU: 3}}}
+	q := []Job{job("room", 2, 100, 4*time.Minute), job("dis", 32, 100, 3*time.Minute), job("huge", 128, 100, 2*time.Minute)}
+	q[0].Agent, q[1].Agent, q[2].Agent = "agent-02", "agent-03", "agent-04"
+	capped := job("cap", 1, 100, time.Minute)
+	capped.Task = "t-r"
+	capped.Agent = "agent-05"
+	agentCapped := job("acap", 1, 100, 0)
+	p := Place(cfg, hosts, act, append(q, capped, agentCapped), t0)
+	got := map[string]string{}
+	for _, u := range append(p.Waiting, p.NeverFits...) {
+		got[u.Job] = u.Cause
+	}
+	want := map[string]string{"room": CauseRoom, "dis": CauseDisabled, "huge": CauseTooBig, "cap": CauseTaskCap, "acap": CauseAgentCap}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("causes %v, want %v", got, want)
+	}
+	for _, u := range p.Waiting {
+		if u.Capacity() != (u.Cause == CauseRoom || u.Cause == CauseDisabled) {
+			t.Errorf("%s: capacity %v", u.Job, u.Capacity())
+		}
+	}
+}
+
+// TestPlaceStarvingHoldsOneHost: a starving job keeps only its best candidate
+// from the small jobs; the other 19 hosts take them.
+func TestPlaceStarvingHoldsOneHost(t *testing.T) {
+	var hosts []Host
+	var active []Job
+	for i := range 20 {
+		h := host(fmt.Sprintf("build-%02d", i), 8, 16000, 100000)
+		hosts = append(hosts, h)
+		busy := 4.0
+		if i == 7 {
+			busy = 3 // nearest to fitting the big job
+		}
+		active = append(active, Job{ID: fmt.Sprintf("r%02d", i), Task: "t-r", Host: h.Name, State: Running, Ask: Ask{CPU: busy}})
+	}
+	queue := []Job{job("big", 8, 1000, time.Hour)}
+	for i := range 80 {
+		queue = append(queue, job(fmt.Sprintf("s%02d", i), 1, 100, 0))
+	}
+	// 19 hosts with 4 free cpus each take 76 of the 80; build-07 takes none.
+	p := Place(Config{}, hosts, active, queue, t0)
+	used := map[string]int{}
+	for _, x := range p.Placed {
+		used[x.Host]++
+	}
+	if len(p.Placed) != 76 || len(used) != 19 || used["build-07"] != 0 {
+		t.Fatalf("placed %d on %d hosts: %v", len(p.Placed), len(used), used)
+	}
+	if p.Waiting[0].Job != "big" || p.Waiting[0].Cause != CauseRoom || len(p.Waiting) != 5 {
+		t.Errorf("waiting %v", p.Waiting)
+	}
+
+	// Two starving jobs hold two hosts, never more.
+	queue = append(queue, job("big2", 8, 1000, 50*time.Minute))
+	p = Place(Config{}, hosts, active, queue, t0)
+	clear(used)
+	for _, x := range p.Placed {
+		used[x.Host]++
+	}
+	if len(p.Placed) != 72 || len(used) != 18 || used["build-07"] != 0 || used["build-00"] != 0 {
+		t.Errorf("placed %d on %d hosts: %v", len(p.Placed), len(used), used)
 	}
 }
 

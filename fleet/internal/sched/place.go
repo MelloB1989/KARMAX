@@ -19,18 +19,40 @@ type Placement struct {
 type Unplaced struct {
 	Job    string
 	Reason string
+	Cause  string // one of the Cause constants
+}
+
+// Why a job was left unplaced.
+const (
+	CauseRoom     = "room"      // no enabled host has room for it now
+	CauseHeld     = "held"      // its hosts are held for a job that has waited longer
+	CauseDisabled = "disabled"  // only disabled hosts could ever fit it
+	CauseTaskCap  = "task_cap"  // its task is at MaxPerTask
+	CauseAgentCap = "agent_cap" // its agent is at MaxPerAgent
+	CauseTooBig   = "too_big"   // no host, enabled or not, could ever fit it
+)
+
+// Capacity reports whether the job waits for lack of room, as opposed to a cap.
+func (u Unplaced) Capacity() bool {
+	return u.Cause == CauseRoom || u.Cause == CauseHeld || u.Cause == CauseDisabled
 }
 
 // Plan is the result of one placement round.
 type Plan struct {
 	Placed    []Placement
 	Waiting   []Unplaced // fit somewhere, but not now
-	NeverFits []Unplaced // ask exceeds every enabled host
+	NeverFits []Unplaced // ask exceeds every host, disabled ones included
 }
 
 type usage struct {
 	cpu       float64
 	mem, disk int64
+}
+
+func (u *usage) add(a Ask) {
+	u.cpu += a.CPU
+	u.mem += a.MemMB
+	u.disk += a.DiskMB
 }
 
 // Place chooses a host for each queued job that fits now. active are the
@@ -46,9 +68,7 @@ func Place(cfg Config, hosts []Host, active, queue []Job, now time.Time) Plan {
 	perTask, perAgent := map[string]int{}, map[string]int{}
 	for _, j := range active {
 		if i, ok := idx[j.Host]; ok {
-			used[i].cpu += j.Ask.CPU
-			used[i].mem += j.Ask.MemMB
-			used[i].disk += j.Ask.DiskMB
+			used[i].add(j.Ask)
 		}
 		perTask[j.Task]++
 		perAgent[j.Agent]++
@@ -58,33 +78,46 @@ func Place(cfg Config, hosts []Host, active, queue []Job, now time.Time) Plan {
 	blocked := make([]bool, len(hosts))
 	var plan Plan
 	ever := make([]int, 0, len(hosts))
+	wait := func(j Job, cause, reason string) {
+		plan.Waiting = append(plan.Waiting, Unplaced{j.ID, reason, cause})
+	}
 	for _, j := range order {
 		ever = ever[:0]
+		anyEver := false
 		for i, h := range hosts {
 			if fitsEver(h, j.Ask, oc) {
-				ever = append(ever, i)
+				anyEver = true
+				if !h.Disabled {
+					ever = append(ever, i)
+				}
 			}
 		}
-		if len(ever) == 0 {
-			plan.NeverFits = append(plan.NeverFits, Unplaced{j.ID, "no host can ever fit " + describe(j.Ask)})
+		switch {
+		case !anyEver:
+			plan.NeverFits = append(plan.NeverFits, Unplaced{j.ID, "no host can ever fit " + describe(j.Ask), CauseTooBig})
 			continue
-		}
-		if cfg.MaxPerTask > 0 && perTask[j.Task] >= cfg.MaxPerTask {
-			plan.Waiting = append(plan.Waiting, Unplaced{j.ID, fmt.Sprintf("task %s is at its limit of %d jobs", j.Task, cfg.MaxPerTask)})
+		case cfg.MaxPerTask > 0 && perTask[j.Task] >= cfg.MaxPerTask:
+			wait(j, CauseTaskCap, fmt.Sprintf("task %s is at its limit of %d jobs", j.Task, cfg.MaxPerTask))
 			continue
-		}
-		if cfg.MaxPerAgent > 0 && perAgent[j.Agent] >= cfg.MaxPerAgent {
-			plan.Waiting = append(plan.Waiting, Unplaced{j.ID, fmt.Sprintf("agent %s is at its limit of %d jobs", j.Agent, cfg.MaxPerAgent)})
+		case cfg.MaxPerAgent > 0 && perAgent[j.Agent] >= cfg.MaxPerAgent:
+			wait(j, CauseAgentCap, fmt.Sprintf("agent %s is at its limit of %d jobs", j.Agent, cfg.MaxPerAgent))
+			continue
+		case len(ever) == 0:
+			wait(j, CauseDisabled, "only a disabled host can fit "+describe(j.Ask))
 			continue
 		}
 		best, bestScore, held := -1, 0.0, false
+		cand, candScore := -1, 0.0
 		for _, i := range ever {
+			s, ok := score(hosts[i], used[i], j.Ask, oc)
 			if blocked[i] {
-				held = true
+				held = held || ok
 				continue
 			}
-			s, ok := score(hosts[i], used[i], j.Ask, oc)
 			if !ok {
+				if cand < 0 || s > candScore || (s == candScore && hosts[i].Name < hosts[cand].Name) {
+					cand, candScore = i, s
+				}
 				continue
 			}
 			if best < 0 || s < bestScore || (s == bestScore && hosts[i].Name < hosts[best].Name) {
@@ -92,22 +125,18 @@ func Place(cfg Config, hosts []Host, active, queue []Job, now time.Time) Plan {
 			}
 		}
 		if best < 0 {
-			reason := "no host has room for " + describe(j.Ask)
 			if held {
-				reason = "held for a job that has waited longer"
+				wait(j, CauseHeld, "held for a job that has waited longer")
+			} else {
+				wait(j, CauseRoom, "no host has room for "+describe(j.Ask))
 			}
-			plan.Waiting = append(plan.Waiting, Unplaced{j.ID, reason})
-			// A starving job keeps its hosts from smaller jobs until it fits.
-			if !j.Queued.IsZero() && now.Sub(j.Queued) >= cfg.starveAfter() {
-				for _, i := range ever {
-					blocked[i] = true
-				}
+			// A starving job keeps the host nearest to fitting it from smaller jobs.
+			if cand >= 0 && !j.Queued.IsZero() && now.Sub(j.Queued) >= cfg.starveAfter() {
+				blocked[cand] = true
 			}
 			continue
 		}
-		used[best].cpu += j.Ask.CPU
-		used[best].mem += j.Ask.MemMB
-		used[best].disk += j.Ask.DiskMB
+		used[best].add(j.Ask)
 		perTask[j.Task]++
 		perAgent[j.Agent]++
 		plan.Placed = append(plan.Placed, Placement{j.ID, hosts[best].Name})
@@ -147,31 +176,37 @@ func Order(cfg Config, queue []Job, now time.Time) []Job {
 	return out
 }
 
+// fitsEver reports whether the job fits an empty h; it ignores Disabled.
 func fitsEver(h Host, a Ask, oc float64) bool {
-	if h.Disabled || !labelsMatch(h.Labels, a.Labels) {
+	if !labelsMatch(h.Labels, a.Labels) {
 		return false
 	}
-	return a.CPU <= h.CPU*oc && float64(a.MemMB) <= float64(h.MemMB)*oc && a.DiskMB <= h.DiskMB
+	_, ok := score(h, usage{}, a, oc)
+	return ok
 }
 
-// score is the share left of the host's scarcest resource once the job is
-// placed; the lowest score is the tightest fit.
-func score(h Host, u usage, a Ask, oc float64) (float64, bool) {
-	cpuCap, memCap, diskCap := h.CPU*oc, float64(h.MemMB)*oc, float64(h.DiskMB)
-	cpuLeft := cpuCap - u.cpu - a.CPU
-	memLeft := memCap - float64(u.mem+a.MemMB)
-	diskLeft := diskCap - float64(u.disk+a.DiskMB)
+// score is the share left of the host's scarcest tracked resource once the
+// job is placed; the lowest score is the tightest fit. When the job does not
+// fit, ok is false and the score is negative, nearest zero for the host
+// closest to fitting it. A capacity of 0 is untracked.
+func score(h Host, u usage, a Ask, oc float64) (s float64, ok bool) {
 	const eps = 1e-9
-	if cpuLeft < -eps || memLeft < -eps || diskLeft < -eps {
-		return 0, false
-	}
-	s := 1.0
-	for _, r := range [][2]float64{{cpuLeft, cpuCap}, {memLeft, memCap}, {diskLeft, diskCap}} {
-		if r[1] > 0 {
-			s = min(s, r[0]/r[1])
+	s, ok = 1.0, true
+	for _, r := range [][3]float64{
+		{h.CPU * oc, u.cpu, a.CPU},
+		{float64(h.MemMB) * oc, float64(u.mem), float64(a.MemMB)},
+		{float64(h.DiskMB), float64(u.disk), float64(a.DiskMB)},
+	} {
+		if r[0] <= 0 {
+			continue
 		}
+		left := r[0] - r[1] - r[2]
+		if left < -eps {
+			ok = false
+		}
+		s = min(s, left/r[0])
 	}
-	return s, true
+	return s, ok
 }
 
 func labelsMatch(have, want map[string]string) bool {

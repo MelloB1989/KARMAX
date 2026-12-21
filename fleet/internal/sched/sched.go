@@ -15,7 +15,7 @@ import (
 type Host struct {
 	Name     string
 	Exec     []string // docker CLI prefix, e.g. [docker --context build-1]
-	CPU      float64
+	CPU      float64  // 0 is untracked, as are MemMB and DiskMB
 	MemMB    int64
 	DiskMB   int64
 	Labels   map[string]string
@@ -39,7 +39,7 @@ type Job struct {
 	Kind     string // build|test|lint|ci|custom
 	Ask      Ask
 	Cmd      []string
-	Env      []string // names only, passed through from fleetd's environment
+	Env      []string // names only, passed through from fleetd's environment; each must be in Config.EnvAllow
 	Secrets  []string // secret names, written to the env file by the caller
 	Priority int      // higher runs first
 	Queued   time.Time
@@ -88,14 +88,16 @@ type Config struct {
 	StarveAfter time.Duration // a job waiting this long holds back the jobs behind it; 0 means 30m
 	StuckAfter  time.Duration // queue wait that raises a capacity alert; 0 means 10m
 	PlaceGrace  time.Duration // a placing job with no container after this is lost; 0 means 10m
+	OrphanAfter int           // consecutive reconcile ticks without a live container before a job is orphaned; 0 means 2
 
-	Image         string // helper image for rsync, cache copies and cleanup on the host
-	Network       string // docker --network for jobs; empty leaves docker's default
-	User          string // uid[:gid] jobs and helpers run as
-	JobRoot       string // job dirs on the host; empty means /var/lib/fleet/jobs
-	CacheRoot     string // dependency cache on the host; empty means /var/lib/fleet/cache
-	SecretDir     string // tmpfs dir on the host for env files; empty means /dev/shm/fleet
-	CacheHardlink bool   // copy cache entries with hardlinks instead of reflinks
+	Image         string   // helper image for rsync, cache copies and cleanup on the host
+	Network       string   // docker --network for jobs; empty leaves docker's default
+	User          string   // uid[:gid] jobs and helpers run as
+	JobRoot       string   // job dirs on the host; empty means /var/lib/fleet/jobs
+	CacheRoot     string   // dependency cache on the host; empty means /var/lib/fleet/cache
+	SecretDir     string   // tmpfs dir on the host for env files; empty means /dev/shm/fleet
+	CacheHardlink bool     // save cache entries with hardlinks instead of reflinks; jobs always get their own copy
+	EnvAllow      []string // env names a job may pass through from fleetd's environment
 }
 
 func (c Config) overcommit() float64 { return orF(c.Overcommit, 1.0) }
@@ -140,4 +142,11 @@ func ValidID(id string) bool { return idRe.MatchString(id) }
 
 func (c Config) placeGrace() time.Duration {
 	return orD(c.PlaceGrace, 10*time.Minute)
+}
+
+func (c Config) orphanAfter() int {
+	if c.OrphanAfter <= 0 {
+		return 2
+	}
+	return c.OrphanAfter
 }
