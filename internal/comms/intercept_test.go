@@ -82,3 +82,42 @@ func TestPostThreadFallbackRecordsTheProducerAsked(t *testing.T) {
 		t.Error("a loop post repeating a notice in other words was sent")
 	}
 }
+
+// replyingChannel reports each send's id the way wacli answers.
+type replyingChannel struct {
+	*fakeChannel
+	n int
+}
+
+func (c *replyingChannel) SendReplying(ctx context.Context, target, content, _ string) ([]byte, error) {
+	c.n++
+	if err := c.Send(ctx, target, content); err != nil {
+		return nil, err
+	}
+	return []byte(`{"ok":true,"message":{"id":"WAMSG` + string(rune('0'+c.n)) + `"}}`), nil
+}
+
+func TestPostThreadIDReturnsTheSentMessageID(t *testing.T) {
+	s, err := store.New(filepath.Join(t.TempDir(), "karmax.db"), zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	mgr := NewManager(bus.NewLog(s, store.DefaultWorkspace, zap.NewNop()), s, zap.NewNop())
+	if err := mgr.Register(&replyingChannel{fakeChannel: newFakeChannel("wa", "whatsapp")}, "agent-main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Register(newFakeChannel("plain", "webhook"), "agent-main"); err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithProducer(context.Background(), ProducerNotice)
+	if thread, id, err := mgr.PostThreadID(ctx, "wa", "chat-1", "", "KARMAX needs your decision A7K2"); err != nil || thread != "" || id != "WAMSG1" {
+		t.Fatalf("wa: thread %q id %q err %v", thread, id, err)
+	}
+	if _, id, err := mgr.PostThreadID(ctx, "plain", "chat-2", "", "KARMAX needs your decision A7K2"); err != nil || id != "" {
+		t.Fatalf("plain: id %q err %v", id, err)
+	}
+	if msgs, _ := s.ListChannelMessages("chat-1", 10); len(msgs) != 1 {
+		t.Errorf("stored %d messages, want the send recorded", len(msgs))
+	}
+}
