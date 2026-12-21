@@ -3,10 +3,11 @@
 # boot (and on `fleet-gcp reconfigure`) and is idempotent. Its parameters are instance metadata
 # (fleet-role, fleet-uid, fleet-gid, fleet-ssh-user, fleet-agent-user, fleet-code-user,
 # fleet-mirror-dir, fleet-code, fleet-home, fleet-cache-dir, fleet-job-root, fleet-idle-stop,
-# fleet-ssh-key, fleet-config-id); it reads no secrets and writes none. It reports
+# fleet-ssh-key, fleet-config-id; the user and mirror keys default, fleet-user being the old name of
+# fleet-ssh-user); it reads no secrets and writes none. It reports
 # fleet/config=<fleet-config-id>, then fleet/ready=ok|failed, as guest attributes, which `fleet-gcp up`
 # waits for; on failure fleet/error holds the reason, and fleet/note anything left for a person.
-set -euo pipefail
+set -eEuo pipefail
 
 md_url=http://metadata.google.internal/computeMetadata/v1
 md() { curl -fsS -H 'Metadata-Flavor: Google' "$md_url/instance/attributes/$1" 2>/dev/null || true; }
@@ -24,10 +25,11 @@ note() { log "note: $*"; notes+="$*; "; }
 role=$(md fleet-role)
 uid=$(md fleet-uid)
 gid=$(md fleet-gid)
-user=$(md fleet-ssh-user)
-agent=$(md fleet-agent-user)
-git_user=$(md fleet-code-user)
-mirror_dir=$(md fleet-mirror-dir)
+# A VM made before the three users has fleet-user (the ssh login) and none of the rest.
+user=$(md fleet-ssh-user); [ -n "$user" ] || user=$(md fleet-user); : "${user:=fleet}"
+agent=$(md fleet-agent-user); : "${agent:=agent}"
+git_user=$(md fleet-code-user); : "${git_user:=fleet-git}"
+mirror_dir=$(md fleet-mirror-dir); : "${mirror_dir:=/srv/fleet/mirror}"
 code=$(md fleet-code)
 home=$(md fleet-home)
 cache_dir=$(md fleet-cache-dir)
@@ -56,7 +58,7 @@ docker_major=28
 
 # Docker Engine from Docker's own apt repo, plus the tools fleetd's ssh side uses.
 install_packages() {
-  local missing=()
+  local missing=() have
   for p in ca-certificates curl gnupg git rsync sudo tmux; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
   if [ ${#missing[@]} -gt 0 ]; then
     apt-get update -qq
@@ -72,11 +74,14 @@ install_packages() {
     apt-get update -qq
     # Pinned to the fleet image's docker client major (28.x): a newer daemon than the client
     # is supported, but the pair is what was tested. Held, so unattended upgrades keep it.
+    # Only a fresh install is pinned: a docker already there is left as it is.
     ver=$(apt-cache madison docker-ce | awk -v m="$docker_major" '$3 ~ "^5:"m"\\." {print $3; exit}')
     [ -n "$ver" ] || die "no docker-ce $docker_major.x in Docker's apt repo"
     apt-get install -y -qq "docker-ce=$ver" "docker-ce-cli=$ver" containerd.io docker-buildx-plugin docker-compose-plugin
     apt-mark hold docker-ce docker-ce-cli >/dev/null
   fi
+  have=$(dpkg-query -W -f '${Version}' docker-ce 2>/dev/null || true)
+  [ -z "$have" ] || [[ $have == 5:$docker_major.* ]] || note "docker-ce is ${have#5:}, not $docker_major.x: it was installed before the pin and is left as it is"
 }
 
 # The daemon: rotated logs, and containers that outlive a daemon restart.
