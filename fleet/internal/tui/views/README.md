@@ -10,7 +10,7 @@ says how to lay its rows out, and refreshes every `refresh`.
 |---|---|---|
 | `fleet: <kind>` | fleetd | Tasks, agents, events and fleetd's records, over the API. |
 | `file: <path>` | fleetd's machine | Always read through fleetd (`GET /v1/views/file`), so a TUI on a laptop sees the file on fleetd's host. |
-| `command: [...]` | **the machine running the TUI** | Run by `LocalRunner`, as the operator on that machine, never by fleetd. |
+| `command: [...]` | fleetd's machine, in the project's repo dir | Run by fleetd (`POST /v1/views/run`) once the operator approved it; the TUI only shows its output. |
 
 ### `file:` sources
 
@@ -28,19 +28,35 @@ says how to lay its rows out, and refreshes every `refresh`.
 
 ### `command:` sources
 
-- Commands run on the machine running the TUI, as whoever runs it. The command
-  starts in that machine's checkout of the project if the TUI has one, and in
-  the current dir otherwise. That is deliberate: leads maintain views with
-  shell commands, and the operator runs them.
-- A view's commands are untrusted until the operator has seen them. This
-  matters most for a view from a project's repo, which any agent with a branch
-  merged can change. Before a new or changed command runs, the tab shows the
-  command and waits:
-  - `y` runs it, now and on every refresh;
-  - any other key leaves it off.
-- The trust is keyed by `CommandHash`: the project, the view's name and the
-  command's argv after template expansion. Changing the command, its `vars`, or
-  a project field it uses asks again. Allowed hashes are kept one per line in
-  the TUI's trust file (`Env.Trust`).
-- Output is capped at `MaxOutput`, and the command is killed at
-  `source.timeout`.
+- fleetd runs a view's commands on its own machine, in the project's repo
+  dir. The lead that maintains the views lives there, and a TUI on a laptop
+  has no repo. The TUI expands the spec's templates and sends the argv
+  (`views.FleetdRunner`). `LocalRunner` runs commands on the TUI's machine,
+  for the demo and tests only.
+- **Approval:** fleetd runs a command only once the operator has approved its
+  hash: `fleetapi.ViewCommandHash`, which covers the project, the view's name
+  and the argv. A new or changed command files an approval of kind `view`.
+  - The operator is alerted, and the approval shows in the TUI's approvals
+    with the command's text.
+  - Until it is decided, the tab shows "waiting for approval" and the
+    command. Once denied, it shows the reason; changing the command asks
+    again.
+  - Only the operator decides it. fleetd refuses a decision by the
+    orchestrator, an agent or a lead.
+- **How it runs:**
+  - The environment is scrubbed: no `FLEET_*`, tokens or secrets. It keeps
+    only `PATH`, `HOME`, `USER`, `TZ` and the locale, plus safegit's
+    variables, so any git the command runs is hardened.
+  - The repo must pass safegit's config gate.
+  - The timeout is `source.timeout`, else `views.command_timeout` (10s),
+    and never more than 60s. It kills the whole process group.
+  - Output is capped at 256 KiB, and the result is marked truncated past
+    that.
+  - Never as root: a root fleetd runs commands as `nobody`.
+  - One run per `views.min_every` is shared by every viewer.
+- **Who may call it:** the operator and the console run commands and may ask
+  for approvals. A guest may read the output of a command the operator
+  already approved, on a project one of its lent agents works on, and never
+  files an approval. Agents may do neither.
+- **Not done:** `views/**` and the views dir are not yet among the merge
+  pipeline's risky paths, because no default risky list exists yet.

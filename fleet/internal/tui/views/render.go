@@ -1,6 +1,7 @@
 package views
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -28,8 +29,9 @@ func (m *Model) View(w, h int) (out string) {
 	if m.bad != nil {
 		return m.errorPanel(m.bad, w, h)
 	}
-	if m.untrusted != "" {
-		return m.trustPanel(w, h)
+	var ae *ApprovalError
+	if errors.As(m.fetchErr, &ae) {
+		return m.approvalPanel(ae, w, h)
 	}
 	if !m.have {
 		if m.fetchErr != nil {
@@ -94,17 +96,23 @@ func (m *Model) errorPanel(err error, w, h int) string {
 	return fillBody(lines, w, h)
 }
 
-// trustPanel asks before a new or changed command runs on this machine.
-func (m *Model) trustPanel(w, h int) string {
+// approvalPanel is a command fleetd runs only once the operator approves
+// it: the command, and where its approval is.
+func (m *Model) approvalPanel(e *ApprovalError, w, h int) string {
 	t := m.theme
-	lines := []string{"", " " + t.fg(t.Amber).Bold(true).Render("⚠ "+m.Title()+": new or changed command"), "",
-		"  " + t.fg(t.Text).Render("This view runs a command on this machine:"), ""}
-	cmd := clean(strings.Join(m.argv, " "))
-	for l := range strings.SplitSeq(ansi.Wrap(cmd, max(10, w-6), " /,"), "\n") {
+	head, hint := t.fg(t.Amber).Bold(true).Render("⏳ "+m.Title()+": waiting for approval"),
+		fmt.Sprintf("the operator decides it: fleetctl approve %d; the view refreshes on its own", e.Approval)
+	if e.Denied {
+		head, hint = t.danger().Render("⚠ "+m.Title()+": command denied"), "change the command to ask again"
+		if e.Note != "" {
+			hint = clean(e.Note) + "; " + hint
+		}
+	}
+	lines := []string{"", " " + head, "", "  " + t.fg(t.Text).Render("This view runs a command on fleetd's host, in the project's repo:"), ""}
+	for l := range strings.SplitSeq(ansi.Wrap(clean(e.Command), max(10, w-6), " /,"), "\n") {
 		lines = append(lines, "    "+t.strong().Render(l))
 	}
-	lines = append(lines, "", "  "+t.muted().Render("spec  ")+t.fg(t.Text).Render(clean(m.path)),
-		"  "+t.muted().Render("y runs it, now and whenever it is unchanged; any other key leaves it off"))
+	lines = append(lines, "", "  "+t.muted().Render("spec  ")+t.fg(t.Text).Render(clean(m.path)), "  "+t.muted().Render(hint))
 	return fillBody(lines, w, h)
 }
 

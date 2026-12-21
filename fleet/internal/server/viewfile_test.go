@@ -1,9 +1,12 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
@@ -74,5 +77,42 @@ func TestAViewFileIsReadThroughFleetd(t *testing.T) {
 		if c.want == 403 && len(f.calls) > 0 {
 			t.Errorf("%s as a guest reached the fleet: %v", c.path, f.calls)
 		}
+	}
+}
+
+func (f viewFileFake) ViewRun(_ context.Context, in fleetapi.ViewRun, by string, ask bool, _ time.Time) (*fleetapi.ViewRunResult, error) {
+	f.calls = append(f.calls, fmt.Sprintf("viewrun %s %s %s ask=%v", in.Project, in.View, by, ask))
+	return &fleetapi.ViewRunResult{State: fleetapi.ViewRunOK, Output: []byte("ok")}, nil
+}
+
+// The operator and the console run a view's command (fleetd asks the
+// operator first); a guest only reads a lent project's approved ones, and
+// never files an approval; an agent runs none.
+func TestAViewCommandRunsThroughFleetd(t *testing.T) {
+	f, _ := setup(t)
+	h := Handler(viewFileFake{fake: f}, Tokens{Full: "full", Relay: "relay", Console: "console"}, nil)
+	body := `{"project":"shop","view":"status","argv":["make","status"]}`
+	for _, c := range []struct {
+		token, want string
+		code        int
+	}{
+		{"full", "viewrun shop status operator ask=true", 200},
+		{"console", "viewrun shop status console ask=true", 200},
+		{"relay", "", 403},
+	} {
+		f.calls = nil
+		rec := do(t, h, "POST", "/v1/views/run", c.token, body)
+		if rec.Code != c.code || c.want != "" && (len(f.calls) != 1 || f.calls[0] != c.want) {
+			t.Errorf("as %s: %d %s %v", c.token, rec.Code, rec.Body, f.calls)
+		}
+	}
+	tn := Tailnet(h, tailnetWho, tagDevices(t), &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: t.TempDir()})
+	f.calls = nil
+	if rec := tdo(t, tn, "POST", "/v1/views/run", friendIP, "", body); rec.Code != 200 || len(f.calls) != 1 || !strings.HasSuffix(f.calls[0], "ask=false") {
+		t.Errorf("a guest on a lent project: %d %s %v", rec.Code, rec.Body, f.calls)
+	}
+	f.calls = nil
+	if rec := tdo(t, tn, "POST", "/v1/views/run", friendIP, "", strings.Replace(body, "shop", "ops", 1)); rec.Code != 403 || len(f.calls) > 0 {
+		t.Errorf("a guest on another project: %d %s %v", rec.Code, rec.Body, f.calls)
 	}
 }

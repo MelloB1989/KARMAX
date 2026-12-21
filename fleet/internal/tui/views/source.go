@@ -19,7 +19,7 @@ type Source interface {
 }
 
 // CommandRunner runs a view's command and returns its standard output. view
-// is the spec's name. The TUI runs commands on its own machine (LocalRunner).
+// is the spec's name. The TUI runs commands through fleetd (FleetdRunner).
 type CommandRunner interface {
 	Run(ctx context.Context, view string, argv []string, timeout time.Duration) ([]byte, error)
 }
@@ -39,7 +39,6 @@ type Env struct {
 	Project map[string]string // {{project.*}}: name, repo, dir, …
 	Fleet   FleetData
 	Runner  CommandRunner
-	Trust   *Trust     // when set, a command runs only once the operator allowed its CommandHash
 	Files   FileReader // file sources through fleetd; without it, Dir is read here
 	Dir     string     // the project dir, for file sources
 	Now     func() time.Time
@@ -122,7 +121,7 @@ func (c *commandSource) Fetch(ctx context.Context) (Rows, error) {
 	defer cancel()
 	out, err := c.run.Run(ctx, c.view, c.argv, c.timeout)
 	if err != nil {
-		return Rows{}, fmt.Errorf("command: %v", err)
+		return Rows{}, fmt.Errorf("command: %w", err)
 	}
 	r, err := ParseFormat(c.format, out)
 	if err != nil {
