@@ -63,6 +63,34 @@ RUN set -eux; arch=$(dpkg --print-architecture); \
     unzip -q /tmp/bun.zip -d /tmp && mv /tmp/bun-linux-*/bun /usr/local/bin/bun && rm -rf /tmp/bun*; \
     npm install -g "@anthropic-ai/claude-code@${CLAUDE_VERSION}"; \
     npm cache clean --force
+# Code intelligence and linters, pinned. The language servers are what Claude
+# Code's LSP tool talks to (home/plugins/fleet-tools wires them up); the rest
+# are for agents' own checks. Go tools build into /usr/local/bin.
+ARG GOPLS_VERSION=v0.25.0
+ARG GOLANGCI_LINT_VERSION=v2.16.0
+ARG STATICCHECK_VERSION=v0.8.2
+ARG TYPESCRIPT_VERSION=5.9.3
+ARG TSSERVER_LS_VERSION=6.1.0
+ARG PYRIGHT_VERSION=1.1.414
+ARG YAML_LS_VERSION=2.0.0
+ARG RUFF_VERSION=0.17.8
+ARG SHELLCHECK_VERSION=0.12.0
+RUN set -eux; arch=$(dpkg --print-architecture); \
+    case "$arch" in amd64) rf=x86_64; sc=x86_64 ;; arm64) rf=aarch64; sc=aarch64 ;; *) exit 1 ;; esac; \
+    export PATH=/usr/local/go/bin:$PATH GOBIN=/usr/local/bin GOCACHE=/tmp/gocache GOMODCACHE=/tmp/gomod GOFLAGS=-mod=readonly; \
+    go install "golang.org/x/tools/gopls@${GOPLS_VERSION}" \
+               "honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}" \
+               "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"; \
+    chmod -R u+w /tmp/gomod; rm -rf /tmp/gocache /tmp/gomod; \
+    npm install -g "typescript@${TYPESCRIPT_VERSION}" "typescript-language-server@${TSSERVER_LS_VERSION}" \
+        "pyright@${PYRIGHT_VERSION}" "yaml-language-server@${YAML_LS_VERSION}"; \
+    npm cache clean --force; \
+    curl -fsSL "https://github.com/astral-sh/ruff/releases/download/${RUFF_VERSION}/ruff-${rf}-unknown-linux-gnu.tar.gz" \
+      | tar -xz -C /usr/local/bin --strip-components=1 "ruff-${rf}-unknown-linux-gnu/ruff"; \
+    curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.${sc}.tar.xz" \
+      | tar -xJ -C /usr/local/bin --strip-components=1 "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"; \
+    gopls version; golangci-lint version; staticcheck -version; ruff --version; shellcheck --version
+
 # worktrunk (wt) makes every worktree an agent works in; the fleet's system
 # config (home/worktrunk.toml) says where, locks them, and refuses merges.
 # Its own skill comes from the same release's source. Pinned by checksum.
@@ -104,15 +132,23 @@ COPY packaging/fleet/home/gitconfig /etc/gitconfig
 COPY packaging/fleet/home/worktrunk.toml /etc/xdg/worktrunk/config.toml
 COPY packaging/fleet/tmux.conf /etc/tmux.conf
 COPY packaging/fleet/skills /opt/fleet/skills
+COPY packaging/fleet/home/plugins /opt/fleet/plugins
 COPY --from=build /out/karmax /out/fleetctl /usr/local/bin/
 # worktrunk's own skill beside the fleet's: agent-run copies them all in.
 RUN cp -R /opt/worktrunk /opt/fleet/skills/worktrunk
+# The LSP plugin, from the local marketplace above, into a read-only plugin
+# seed: Claude Code loads it at start without the network (settings.json
+# enables it; CLAUDE_CODE_PLUGIN_SEED_DIR points at the seed).
+RUN CLAUDE_CODE_PLUGIN_CACHE_DIR=/opt/claude-seed claude plugin marketplace add /opt/fleet/plugins/fleet-tools \
+ && CLAUDE_CODE_PLUGIN_CACHE_DIR=/opt/claude-seed claude plugin install fleet-lsp@fleet-tools \
+ && rm -rf /root/.claude /root/.claude.json
 RUN chmod 755 /opt/fleet/agent-run /opt/fleet/*.sh /usr/local/bin/kbuild \
       /usr/local/bin/gh /usr/local/bin/git-credential-fleet /usr/local/bin/fleet-gh-token \
  && cp /opt/fleet/settings.json "$HOME_DIR/.claude/settings.json" && chown "$UID:$GID" "$HOME_DIR/.claude/settings.json"
 
 ENV HOME=${HOME_DIR} \
     DISABLE_AUTOUPDATER=1 \
+    CLAUDE_CODE_PLUGIN_SEED_DIR=/opt/claude-seed \
     COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
     TERM=xterm-256color \
     LANG=C.UTF-8 \
