@@ -231,7 +231,15 @@ func TestDiffOfBranchSnapshotAndCommit(t *testing.T) {
 			t.Fatalf("%+v: %v, want bad input", q, err)
 		}
 	}
-	for _, q := range []fleetapi.DiffQuery{{Task: "T9"}, {Task: "T1", Snapshot: 7}, {Task: "T1", Commit: "deadbeef"}} {
+	repo := filepath.Join(r.code, "app")
+	snapSha := snapGit(t, repo, "rev-parse", "refs/fleet/snap/T1/1")
+	if d, err = r.f.Diff(ctx, fleetapi.DiffQuery{Task: "T1", Commit: snapSha}); err != nil || len(d.Files) != 1 || d.Files[0].Path != "main.go" {
+		t.Fatalf("a snapshot's commit: %+v, %v", d, err)
+	}
+	baseSha := snapGit(t, repo, "rev-parse", "main")
+	otherSha := snapGit(t, repo, "commit-tree", "-p", "main", "-m", "elsewhere", "main^{tree}")
+	for _, q := range []fleetapi.DiffQuery{{Task: "T9"}, {Task: "T1", Snapshot: 7}, {Task: "T1", Commit: "deadbeef"},
+		{Task: "T1", Commit: baseSha}, {Task: "T1", Commit: otherSha}} {
 		if _, err := r.f.Diff(ctx, q); !errors.Is(err, ErrNoTask) {
 			t.Fatalf("%+v: %v, want no task", q, err)
 		}

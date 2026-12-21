@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
@@ -54,6 +55,13 @@ func TestADiffIsReadByTheOperatorAndTheConsoleOnly(t *testing.T) {
 	} {
 		if rec := do(t, h, "GET", c.path, c.token, ""); rec.Code != c.want {
 			t.Fatalf("%s as %s: %d, want %d: %s", c.path, c.token, rec.Code, c.want, rec.Body)
+		}
+	}
+	// A guest is refused both, its own task too: a diff is the shared repo's code.
+	tn := Tailnet(h, tailnetWho, tagDevices(t), &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: t.TempDir()})
+	for _, p := range []string{"/v1/diff?task=T1", "/v1/diff/timeline?task=T1", "/v1/diff?task=T-ram"} {
+		if rec := tdo(t, tn, "GET", p, ramIP, "", ""); rec.Code != 403 {
+			t.Errorf("%s as a guest: %d %s", p, rec.Code, rec.Body)
 		}
 	}
 }

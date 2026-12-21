@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -63,8 +64,9 @@ func (f *Fleet) Diff(ctx context.Context, q fleetapi.DiffQuery) (*fleetapi.TaskD
 		}
 		d, err = gitdiff.Diff(ctx, dt.dir, ref+"^", ref, opts)
 	case q.Commit != "":
-		if _, err := gitOut(ctx, dt.dir, "rev-parse", "--verify", "-q", q.Commit+"^{commit}"); err != nil {
-			return nil, fmt.Errorf("%w: no commit %s in %s", ErrNoTask, q.Commit, filepath.Base(dt.dir))
+		sha, err := gitOut(ctx, dt.dir, "rev-parse", "--verify", "-q", q.Commit+"^{commit}")
+		if err != nil || !dt.holds(ctx, q.Task, strings.TrimSpace(sha)) {
+			return nil, fmt.Errorf("%w: no commit %s in task %s", ErrNoTask, q.Commit, q.Task)
 		}
 		d, err = gitdiff.Diff(ctx, dt.dir, q.Commit+"^", q.Commit, opts)
 	case dt.head != "":
@@ -141,6 +143,22 @@ func (f *Fleet) diffTask(ctx context.Context, id string) (*diffTask, error) {
 		dt.head = firstRef(ctx, dt.dir, branch, "origin/"+branch)
 	}
 	return dt, nil
+}
+
+// holds reports whether commit is the task's: on its branch past its base, or one of its snapshots.
+func (dt *diffTask) holds(ctx context.Context, task, commit string) bool {
+	if out, err := gitOut(ctx, dt.dir, "for-each-ref", "--format=%(objectname)", snapRefPrefix+task+"/"); err == nil &&
+		slices.Contains(strings.Fields(out), commit) {
+		return true
+	}
+	if dt.head == "" {
+		return false
+	}
+	if _, err := gitOut(ctx, dt.dir, "merge-base", "--is-ancestor", commit, dt.head); err != nil {
+		return false
+	}
+	out, err := gitOut(ctx, dt.dir, "rev-list", "-n", "1", commit, "^"+dt.base, "--")
+	return err == nil && strings.TrimSpace(out) == commit
 }
 
 // firstRef is the first of refs that names a commit in dir, "" when none does.
