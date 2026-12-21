@@ -80,8 +80,13 @@ Three users on the host, and agents can write nothing that a git running as flee
 3. **The guard:** before any of these, a guard refuses the mirror if `<repo>.git` is a symlink, holds a `commondir`, or has anything (`mirror_dir` included) not `code_user`'s or writable by others.
    - It also walks every parent of `mirror_dir` up to `/`, both as named and as resolved. Each must be root's or `code_user`'s, and writable by neither group nor others, sticky or not: a `mirror_dir` under `/tmp` is refused (tests alone may allow it).
 4. **`agent_user`** (the agents' uid) owns the checkouts. Agents can rewrite a checkout's config at any moment, and git reads it: a repo's `protocol.ext.allow=always` beats a command line's `protocol.allow=never`, so an `ext::` `insteadOf` rewrite of the mirror's path would run a command. So no git ever runs on the host against a checkout. Every one (init, the fetch from the mirror, the fast-forward, and the upload-pack end of fleetd's fetch back) runs in **the git sandbox**, a throwaway container:
-   - `docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --pids-limit 256 --memory 1g`, in the agents' image (`--pull never`), as `agent_user`'s uid and gid, ended after 10 minutes.
+   - `docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --pids-limit 256 --memory 1g`, in the agents' image (`--pull never`), as `agent_user`'s uid and gid.
+   - The image is resolved to its ID once per sync (`docker image inspect`), and every run of that sync uses the ID, never the tag.
+   - Each run has its own name, `fleet-sync-<repo>-<token>-<n>`. It is ended 10 seconds before the sync's own deadline (10 minutes at most). If the sync is cancelled or times out first, fleetd stops it with `docker kill <name>` over the link.
    - It mounts only the code dir read-write and `mirror_dir` read-only, each at its own path, with `hide_from_agents` hidden as in the agents' containers. It gets no environment from fleetd.
+   - `hide_from_agents` takes single names at the top of the code dir (`secrets`), and fleet.yaml refuses nested ones: an agent who renamed the parent would move the hidden child out from under its cover. If a hidden name is a file or a symlink on the host, that sync leaves it unhidden and logs a warning, rather than failing every sandbox.
+   - **Its output is not trusted.** A filter the agent plants can write to the sandbox's stdout. The checkout script prints only `fleet-sync: <code> <sha or ->` lines, with codes from a closed set, and fleetd writes every word of a brief or note itself. Output with any other line fails that sync as a sandbox error (logged, never put in a brief) and the next sync runs as usual. Errors from a sandbox run carry none of its output, which goes to fleetd's log alone.
+   - `not-a-checkout` is checked again by a second run with no git in it before fleetd believes it, and it is checked on every sync: once the directory is moved away, the checkout is made.
    - So whatever an agent plants (a filter, a hook, `ext::`) runs only there, with no network, touching only what the agent's own container could touch. The host itself only checks that the code dir exists.
    - Defence in depth: `protocol.allow=never` with only `protocol.file.allow=always`, every other transport (`ext`, `fd`, `http`, `https`, `ftp`, `ftps`, `ssh`, `git`) set to `never` by name, and `GIT_ALLOW_PROTOCOL=file`. The mirror is fetched by its path with `--upload-pack=git-upload-pack`. `gpg.program` (and its variants) is `/bin/false`; hooks path, fsmonitor, auto-gc, maintenance, submodules and the pager are off; `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`.
    - A checkout that is a symlink, or a non-empty directory with no `.git`, is no checkout.
@@ -112,6 +117,8 @@ Three users on the host, and agents can write nothing that a git running as flee
    # /etc/sudoers.d/fleet
    fleet ALL=(fleet-git) NOPASSWD: ALL
    ```
+
+   The ssh user must be in the `docker` group (or otherwise able to use `docker_socket`): the git sandbox and its `docker image inspect` and `docker kill` run as it. The docker group is root on the host, so this account is for fleetd and nothing else.
 3. **Mirrors:** create `mirror_dir` owned `fleet-git:fleet-git`, mode `0755`. Nobody else may write to it or to its parents.
    - `fleetctl render` mounts it into that host's agent containers at the same path, read-only (`:ro`), so `origin` works for them, and sets `FLEET_MIRROR_DIR`.
    - The mirrors are another uid's. At container start, agent-run adds `safe.directory = $FLEET_MIRROR_DIR/*` to the agent's global gitconfig. This is not in the image's `/etc/gitconfig`, because `mirror_dir` can differ per host.
@@ -134,3 +141,16 @@ Three users on the host, and agents can write nothing that a git running as flee
    - **Where to get it:** `fleet-gcp up` will print `host_key:` lines read from the VM's GCE guest attributes (`hostkeys/`). That change is separate and not in yet. Until it is, read the key from the host's console, or run `ssh-keyscan` over a path you trust.
    - **Unset:** fleet.yaml is refused unless `ssh.trust_first_use: true` is set. With it, fleetd logs a warning at every start and keeps the first key it sees (`accept-new`).
    - **ssh options:** fleetd's ssh reads no ssh config (`-F none`) and forwards no agent or X11. It uses its own `<state_dir>/links/<host>.known_hosts`, never `~/.ssh/known_hosts`.
+
+## Required of fleet-gcp
+
+`fleet/scripts/fleet-gcp-startup.sh` still grants the ssh user sudo to the agents' account. fleetd no longer uses that grant: every git in a checkout runs in the git sandbox. The script needs these changes:
+
+1. **`sudoers()`:** write `"$user ALL=($git_user) NOPASSWD: ALL"`, dropping `$agent`:
+
+   ```
+   printf '%s ALL=(%s) NOPASSWD: ALL\n' "$user" "$git_user" >"$tmp"
+   ```
+2. **`sudo_final_check()`:** expect the same line: `want="$user ALL=($git_user) NOPASSWD: ALL"`.
+3. **Keep `ssh_user()` putting the ssh user in `docker`** (`-G docker`), and keep `sudo_final_check()` failing when `$agent` or `$git_user` is in `docker`.
+4. **The agents' image must be on the VM before the first sync.** The sandbox runs with `--pull never`, and fleetd fails the sync if `docker image inspect` finds no image.

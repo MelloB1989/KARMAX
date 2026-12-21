@@ -84,8 +84,8 @@ type Config struct {
 	// Tailnet opens the API to people on the Tailscale network; nil means
 	// it is not.
 	Tailnet *Tailnet `yaml:"tailnet"`
-	// HideFromAgents are paths under Code the agents do not see: each is
-	// covered by an empty read-only tmpfs in their containers.
+	// HideFromAgents are names at the top of Code the agents do not see: each
+	// is covered by an empty read-only tmpfs in their containers.
 	HideFromAgents []string `yaml:"hide_from_agents"`
 	// Memory is the operator's long-term memory that fleetd reads for its
 	// callers; nil means none.
@@ -846,8 +846,9 @@ func (c *Config) validate() error {
 		}
 	}
 	for _, p := range c.HideFromAgents {
-		if p == "" || filepath.IsAbs(p) || filepath.Clean(p) == "." || strings.HasPrefix(filepath.Clean(p), "..") {
-			return fmt.Errorf("hide_from_agents: %q: want a path under code, like secrets", p)
+		// One name at the top of code: a nested one moves with its parent when an agent renames it.
+		if p == "" || p == "." || p == ".." || strings.ContainsAny(p, `/\`) {
+			return fmt.Errorf("hide_from_agents: %q: want one name at the top of code, like secrets", p)
 		}
 	}
 	if err := c.Karmax.validateTools(); err != nil {
