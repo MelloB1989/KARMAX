@@ -9,7 +9,7 @@ import (
 // Routes for big projects (docs/superpowers/specs/2026-12-21-fleet-projects-design.md).
 const (
 	PathProjects  = "/v1/projects"  // GET: []ProjectSummary; POST ProjectAdd: ProjectSummary
-	PathProject   = "/v1/projects/" // GET /v1/projects/{id}: ProjectDetail; POST /v1/projects/{id}/import: re-read plan.yaml
+	PathProject   = "/v1/projects/" // GET /v1/projects/{id}: ProjectDetail; POST /v1/projects/{id}/import: re-read plan.yaml; POST /v1/projects/{id}/dispatch ProjectDispatch: PlanTask
 	PathThreads   = "/v1/threads"   // GET ?project=&task=&agent=&kind=&thread=&after=: []ThreadMessage; POST ThreadSend
 	PathJobs      = "/v1/jobs"      // GET ?project=&task=&state=: JobBoard; POST JobRequest: Job
 	PathJob       = "/v1/jobs/"     // GET /v1/jobs/{id}: Job; GET /v1/jobs/{id}/log?after=; POST /v1/jobs/{id}/cancel
@@ -64,6 +64,11 @@ type ProjectAdd struct {
 	Repo string `json:"repo"`           // under the code directory
 	Plan string `json:"plan,omitempty"` // the plan's path in the repo; default projects.plan_path
 	Base string `json:"base,omitempty"` // default projects.base
+}
+
+// ProjectDispatch runs a ready or parked plan task now (POST /v1/projects/{id}/dispatch), its tries started over.
+type ProjectDispatch struct {
+	Task string `json:"task"` // the plan task's id
 }
 
 // MilestoneSummary is a milestone's progress.

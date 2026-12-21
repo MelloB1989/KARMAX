@@ -108,6 +108,23 @@ func TestRunSendsTheBriefAndPrintsWhereItWent(t *testing.T) {
 	}
 }
 
+func TestRunSendsItsSkillsToFleetdAndLeavesTheBriefAlone(t *testing.T) {
+	s := &serve{out: map[string]string{"/v1/run": runReply}}
+	if _, err := ctl(t, s, "", "run", "--project", "shop", "--skill", "go-service,postgres", "--skill", "postgres", "add", "the", "cart"); err != nil {
+		t.Fatal(err)
+	}
+	var in struct {
+		Brief, Project string
+		Skills         []string
+	}
+	if err := json.Unmarshal([]byte(s.body[0]), &in); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.reqs) != 1 || in.Brief != "add the cart" || in.Project != "shop" || strings.Join(in.Skills, ",") != "go-service,postgres" {
+		t.Errorf("requests %q, body %+v", s.reqs, in)
+	}
+}
+
 func TestRunBriefFromStdinArrivesByteForByte(t *testing.T) {
 	brief := "line one\n  $(rm -rf /) `id` 'q' \"d\" ; & | > <\n\ttabbed\\n\n\n"
 	s := &serve{out: map[string]string{"/v1/run": runReply}}

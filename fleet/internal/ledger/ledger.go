@@ -120,6 +120,7 @@ func migrate(db *sql.DB) error {
 		{"relays", "thread", "INTEGER"},
 		{"relays", "read_at", "INTEGER"},
 		{"relays", "from_task", "TEXT"},
+		{"plan_tasks", "tries", "INTEGER"},
 		{"approvals", "kind", "TEXT"},
 		{"approvals", "project", "TEXT"},
 		{"approvals", "ref", "TEXT"},
@@ -1195,8 +1196,11 @@ func (db *DB) Retain(now time.Time, r Retention) error {
 		now.Add(-r.QuotaRaw).Unix(), now.Add(-r.QuotaRaw).Unix()); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM relays WHERE at < ? AND id NOT IN (SELECT r.id FROM relays r WHERE `+pendingWhere+`)`,
-		now.Add(-r.Relays).Unix(), Interrupted, Held); err != nil {
+	// A message held for a plan task waits as long as the task is open.
+	if _, err := tx.Exec(`DELETE FROM relays WHERE at < ? AND id NOT IN (SELECT r.id FROM relays r WHERE `+pendingWhere+`)
+		AND NOT (COALESCE(error,'')=? AND NOT COALESCE(delivered,0) AND EXISTS (SELECT 1 FROM plan_tasks p
+			WHERE relays.recipient='plan:'||p.project||'/'||p.id AND p.state NOT IN (?,?)))`,
+		now.Add(-r.Relays).Unix(), Interrupted, Held, HeldForTask, PlanMerged, PlanCancelled); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM host WHERE at < ?`, now.Add(-r.HostSamples).Unix()); err != nil {

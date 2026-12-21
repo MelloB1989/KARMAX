@@ -15,7 +15,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
 
-const projectUsage = `project add <id> --repo R [--plan P] [--base B] | project ls [--all] | project show <id> | project import <id>`
+const projectUsage = `project add <id> --repo R [--plan P] [--base B] | project ls [--all] | project show <id> | project import <id> | project dispatch <id> <plan-task>`
 
 // projectCmd is project, threads, block and park: big projects, their links and their agents' threads.
 func projectCmd(cmd string, args []string) error {
@@ -109,8 +109,26 @@ func projectCmd(cmd string, args []string) error {
 			return err
 		}
 		return post(fleetapi.PathProject+url.PathEscape(pos[0])+"/import", nil)
+	case "dispatch":
+		_, pos, err := flags("project dispatch", args, func(*flag.FlagSet) {})
+		if err != nil {
+			return err
+		}
+		if err := need(pos, 2, "project dispatch <id> <plan-task>"); err != nil {
+			return err
+		}
+		c, err := newClient()
+		if err != nil {
+			return err
+		}
+		var pt fleetapi.PlanTask
+		if err := c.do("POST", fleetapi.PathProject+url.PathEscape(pos[0])+"/dispatch", fleetapi.ProjectDispatch{Task: pos[1]}, &pt); err != nil {
+			return err
+		}
+		fmt.Printf("%s: %s, task %s on %s\n", pt.ID, pt.State, dash(pt.Task), dash(pt.Agent))
+		return nil
 	}
-	return fmt.Errorf("unknown project command %q (want add, ls, show or import)", sub)
+	return fmt.Errorf("unknown project command %q (want add, ls, show, import or dispatch)", sub)
 }
 
 func total(counts map[string]int) (n int) {

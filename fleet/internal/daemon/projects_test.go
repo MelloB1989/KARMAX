@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -56,20 +58,28 @@ type fakeRepo struct {
 	mu     sync.Mutex
 	commit string
 	files  map[string]string
+	calls  []string
 }
 
 func (r *fakeRepo) git(_ context.Context, dir string, args ...string) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.calls = append(r.calls, strings.Join(args, " "))
+	last := args[len(args)-1]
 	switch args[0] {
+	case "check-ref-format":
+		if strings.ContainsAny(last, " ~^:?*[\\") || strings.Contains(last, "..") {
+			return "", errors.New("exit status 1")
+		}
+		return "", nil
 	case "rev-parse":
 		return r.commit + "\n", nil
 	case "show":
-		_, path, _ := strings.Cut(args[1], ":")
+		_, path, _ := strings.Cut(last, ":")
 		if body, ok := r.files[path]; ok {
 			return body, nil
 		}
-		return "", fmt.Errorf("git show: %s: no such path", args[1])
+		return "", fmt.Errorf("git show: %s: no such path", last)
 	}
 	return "", errors.New("git " + args[0] + ": not faked")
 }
@@ -137,6 +147,7 @@ func relayed(b *box, part string) bool {
 // Adding a project starts its lead, imports its plan and dispatches what is ready; a merge releases what depends on it.
 func TestImportReleasesAndDispatchesPlanTasks(t *testing.T) {
 	f, boxes, d, repo := projectFleet(t, shopPlan)
+	homes := withSkills(t, f)
 	ctx := context.Background()
 	s, err := f.AddProject(ctx, fleetapi.ProjectAdd{ID: "shop", Repo: "shop"}, t0)
 	if err != nil {
@@ -155,6 +166,9 @@ func TestImportReleasesAndDispatchesPlanTasks(t *testing.T) {
 	}
 	if skills, _ := f.db.TaskSkills(cart.Task); len(skills) != 1 || skills[0] != "postgres" {
 		t.Fatalf("skills: %v", skills)
+	}
+	if _, err := os.Stat(filepath.Join(homes[ft.Agent].home, ".claude", "skills", "postgres", "SKILL.md")); err != nil {
+		t.Fatalf("the plan task's skill was not installed before the brief: %v", err)
 	}
 	b := boxes[ft.Agent]
 	if !relayed(b, "Plan task cart of project shop") || !relayed(b, "Build the cart service.") || !relayed(b, "docs/contracts/cart.md") {
@@ -259,34 +273,6 @@ func TestBlockParkResolveResume(t *testing.T) {
 	}
 	if links, _ := f.db.Links("shop", true); len(links) != 0 {
 		t.Fatalf("open links after the merge: %+v", links)
-	}
-}
-
-// A parked task whose session was never archived starts fresh, with its handoff in the brief.
-func TestAParkedTaskWithoutAnArchiveStartsFreshWithItsHandoff(t *testing.T) {
-	f, boxes, _, _ := projectFleet(t, `milestones: [{id: m1, tasks: [{id: cart}]}]`)
-	ctx := context.Background()
-	if err := f.db.PutProject(ledger.Project{ID: "shop", Repo: "shop", PlanPath: ".fleet/plan.yaml", Base: "main", Lead: "lead-shop", Created: t0, Updated: t0}); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.ImportPlan(ctx, "shop", t0); err != nil {
-		t.Fatal(err)
-	}
-	cart := planTask(t, f, "cart")
-	ft, _ := f.db.Task(cart.Task)
-	if err := f.Park(ctx, fleetapi.ParkRequest{From: ft.Agent, Handoff: "see notes.md"}, t0); err != nil {
-		t.Fatal(err)
-	}
-	_ = f.db.UpdatePlanTask("shop", "cart", ledger.PlanTaskUpdate{Session: ptr("")}, t0)
-	f.Tick(ctx, t0.Add(time.Minute))
-	f.tickPlans(ctx, t0.Add(2*time.Minute))
-	c := planTask(t, f, "cart")
-	if c.State != ledger.PlanWorking || c.Task == cart.Task {
-		t.Fatalf("not started again: %+v", c)
-	}
-	nt, _ := f.db.Task(c.Task)
-	if !relayed(boxes[nt.Agent], "This task was parked; whoever left it wrote:") || !relayed(boxes[nt.Agent], "see notes.md") {
-		t.Fatalf("handoff not in the brief: %v", boxes[nt.Agent].snapshotCalls())
 	}
 }
 

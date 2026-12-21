@@ -5,28 +5,53 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/archive"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/plan"
+	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 )
 
-// projState is the projects core's state: the lead desk, when each plan was last read, and the loops leads were told of.
+// projState is the projects core's state: the lead desk, when each plan was last read, and each project's lock.
 type projState struct {
 	mu        sync.Mutex
 	desk      LeadDesk
 	importAt  map[string]time.Time
 	importErr map[string]string
 	loopAt    time.Time
-	told      map[string]bool
+	locks     map[string]*sync.Mutex
 }
 
 var projectID = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,39}$`)
+
+// Retries and deadlines of plan tasks.
+const (
+	maxTries        = 3                // runs that end without a report before fleetd stops dispatching a plan task
+	lostDispatch    = 10 * time.Minute // how long a plan task may name a fleet task the ledger never recorded, or one its agent left
+	briefGrace      = 2 * time.Minute  // how long an undelivered brief has to show it landed after all
+	dispatchTimeout = 2 * time.Minute  // one dispatch or resume, whatever the tick has left
+)
+
+// projLock is a project's lock: one import, advance, block or park of it at a time. Taken before any worker's lock.
+func (f *Fleet) projLock(id string) *sync.Mutex {
+	f.proj.mu.Lock()
+	defer f.proj.mu.Unlock()
+	if f.proj.locks == nil {
+		f.proj.locks = map[string]*sync.Mutex{}
+	}
+	if f.proj.locks[id] == nil {
+		f.proj.locks[id] = &sync.Mutex{}
+	}
+	return f.proj.locks[id]
+}
 
 // tickPlans reads plans that changed, releases and dispatches ready tasks, parks and resumes, and looks for loops.
 func (f *Fleet) tickPlans(ctx context.Context, now time.Time) {
@@ -98,10 +123,14 @@ func (f *Fleet) AddProject(ctx context.Context, in fleetapi.ProjectAdd, now time
 	if strings.HasPrefix(planPath, "/") || strings.Contains(planPath, "..") {
 		return nil, fmt.Errorf("%w: plan %q: want a path inside the repo", ErrBadInput, planPath)
 	}
+	base := firstNonEmpty(in.Base, f.cfg.Projects.Base)
+	if err := f.checkBase(ctx, f.cfg.Code+"/"+in.Repo, base); err != nil {
+		return nil, err
+	}
 	if _, err := f.db.Project(in.ID); err == nil {
 		return nil, fmt.Errorf("%w: project %s exists", ErrConflict, in.ID)
 	}
-	p := ledger.Project{ID: in.ID, Repo: in.Repo, PlanPath: planPath, Base: firstNonEmpty(in.Base, f.cfg.Projects.Base),
+	p := ledger.Project{ID: in.ID, Repo: in.Repo, PlanPath: planPath, Base: base,
 		State: ledger.ProjectActive, Created: now, Updated: now}
 	if err := f.db.PutProject(p); err != nil {
 		return nil, err
@@ -128,6 +157,17 @@ func (f *Fleet) AddProject(ctx context.Context, in fleetapi.ProjectAdd, now time
 	return s, nil
 }
 
+// checkBase refuses a base git would not take as a ref name, or would read as an option.
+func (f *Fleet) checkBase(ctx context.Context, dir, base string) error {
+	if base == "" || strings.HasPrefix(base, "-") {
+		return fmt.Errorf("%w: base %q: want a branch or ref name", ErrBadInput, base)
+	}
+	if _, err := f.git(ctx, dir, "check-ref-format", "--allow-onelevel", base); err != nil {
+		return fmt.Errorf("%w: base %q is not a valid ref name", ErrBadInput, base)
+	}
+	return nil
+}
+
 // ImportPlan reads a project's plan from its base now, whether or not the base moved.
 func (f *Fleet) ImportPlan(ctx context.Context, id string, now time.Time) error {
 	p, err := f.db.Project(id)
@@ -149,9 +189,16 @@ func notFoundProject(err error) error {
 }
 
 // importPlan runs git show <base>:<plan_path> in the project's repo and imports it when the base commit changed (or force).
+// A task with an agent on it that the plan dropped is cancelled, so its agent stops.
 func (f *Fleet) importPlan(ctx context.Context, p ledger.Project, force bool, now time.Time) error {
+	mu := f.projLock(p.ID)
+	mu.Lock()
+	defer mu.Unlock()
+	if cur, err := f.db.Project(p.ID); err == nil {
+		p.PlanCommit = cur.PlanCommit
+	}
 	dir := f.cfg.Code + "/" + p.Repo
-	out, err := f.git(ctx, dir, "rev-parse", "--verify", p.Base+"^{commit}")
+	out, err := f.git(ctx, dir, "rev-parse", "--verify", "--end-of-options", p.Base+"^{commit}")
 	if err != nil {
 		return err
 	}
@@ -159,7 +206,7 @@ func (f *Fleet) importPlan(ctx context.Context, p ledger.Project, force bool, no
 	if commit == p.PlanCommit && !force {
 		return nil
 	}
-	data, err := f.git(ctx, dir, "show", commit+":"+p.PlanPath)
+	data, err := f.git(ctx, dir, "show", "--end-of-options", commit+":"+p.PlanPath)
 	if err != nil {
 		return err
 	}
@@ -170,6 +217,10 @@ func (f *Fleet) importPlan(ctx context.Context, p ledger.Project, force bool, no
 	if s.Project != "" && s.Project != p.ID {
 		return fmt.Errorf("plan: project %q, but this is project %s", s.Project, p.ID)
 	}
+	before, err := f.db.PlanTasks(p.ID, "")
+	if err != nil {
+		return err
+	}
 	if err := f.db.ImportPlan(p.ID, pl, now); err != nil {
 		return err
 	}
@@ -177,14 +228,37 @@ func (f *Fleet) importPlan(ctx context.Context, p ledger.Project, force bool, no
 	delete(f.proj.importErr, p.ID)
 	f.proj.mu.Unlock()
 	f.event("", "fleet.plan_import", "", map[string]any{"project": p.ID, "commit": commit, "tasks": len(pl.Tasks)})
+	kept := map[string]bool{}
+	for _, t := range pl.Tasks {
+		kept[t.ID] = true
+	}
+	for _, t := range before {
+		if kept[t.ID] || t.Task == "" {
+			continue
+		}
+		switch t.State {
+		case ledger.PlanWorking, ledger.PlanBlocked:
+		default:
+			continue
+		}
+		if ft, err := f.db.Task(t.Task); err != nil || !ft.Closed.IsZero() {
+			continue
+		}
+		err := f.Cancel(ctx, t.Task, leadOf(p), fmt.Sprintf("Plan task %s was dropped from the plan of project %s.", t.ID, p.ID), now)
+		var held *Held
+		if err != nil && !errors.As(err, &held) {
+			f.Log("project %s: cancel dropped %s (%s): %v", p.ID, t.ID, t.Task, err)
+		}
+	}
 	return nil
 }
 
-// planView is a project's plan tasks with the open links each still waits on.
+// planView is a project's plan tasks with the open links each still waits on, and the links whose target is gone.
 type planView struct {
 	tasks []ledger.PlanTask
 	byID  map[string]*ledger.PlanTask
 	links []ledger.TaskLink
+	dead  []ledger.TaskLink // open, but their target was cancelled or removed from the plan
 }
 
 func (f *Fleet) planView(project string, now time.Time) (*planView, error) {
@@ -202,16 +276,20 @@ func (f *Fleet) planView(project string, now time.Time) (*planView, error) {
 	}
 	resolved := map[string]bool{}
 	for _, l := range links {
-		if d := v.byID[l.Dst]; d != nil && d.State == ledger.PlanMerged {
+		d := v.byID[l.Dst]
+		switch {
+		case d != nil && d.State == ledger.PlanMerged:
 			if !resolved[l.Dst] {
 				if _, err := f.db.ResolveLinks(project, l.Dst, now); err != nil {
 					return nil, err
 				}
 				resolved[l.Dst] = true
 			}
-			continue
+		case d == nil || d.State == ledger.PlanCancelled:
+			v.dead = append(v.dead, l)
+		default:
+			v.links = append(v.links, l)
 		}
-		v.links = append(v.links, l)
 	}
 	return v, nil
 }
@@ -227,8 +305,36 @@ func (v *planView) waits(id, kind string) []ledger.TaskLink {
 	return out
 }
 
+// casPlan moves a plan task only if it is still in the state, and names the fleet task, that t says; false when it moved meanwhile.
+func (f *Fleet) casPlan(t *ledger.PlanTask, u ledger.PlanTaskUpdate, now time.Time) bool {
+	ok, err := f.db.UpdatePlanTaskIf(t.Project, t.ID, ledger.PlanTaskWas{State: t.State, Task: t.Task}, u, now)
+	if err != nil {
+		f.Log("ledger: plan task %s/%s: %v", t.Project, t.ID, err)
+		return false
+	}
+	if !ok {
+		return false
+	}
+	if u.State != nil {
+		t.State = *u.State
+	}
+	if u.Task != nil {
+		t.Task = *u.Task
+	}
+	if u.Session != nil {
+		t.Session = *u.Session
+	}
+	if u.Tries != nil {
+		t.Tries = *u.Tries
+	}
+	return true
+}
+
 // advance moves a project's plan tasks: release, unblock, park after waiting, resume, dispatch.
 func (f *Fleet) advance(ctx context.Context, project string, now time.Time) {
+	mu := f.projLock(project)
+	mu.Lock()
+	defer mu.Unlock()
 	p, err := f.db.Project(project)
 	if err != nil {
 		return
@@ -238,35 +344,36 @@ func (f *Fleet) advance(ctx context.Context, project string, now time.Time) {
 		f.Log("project %s: %v", project, err)
 		return
 	}
-	set := func(t *ledger.PlanTask, u ledger.PlanTaskUpdate) {
-		if err := f.db.UpdatePlanTask(project, t.ID, u, now); err != nil {
-			f.Log("ledger: plan task %s/%s: %v", project, t.ID, err)
-		}
-		if u.State != nil {
-			t.State = *u.State
-		}
-	}
+	freed := f.deadLinks(ctx, *p, v, now)
+	var errs []error
 	for i := range v.tasks {
 		t := &v.tasks[i]
 		switch t.State {
-		case ledger.PlanWorking:
-			// A dispatch cut short (fleetd stopped mid-run) left a fleet task that was never recorded: run it again.
-			if t.Task != "" && now.Sub(t.Updated) > lostDispatch {
-				if _, err := f.db.Task(t.Task); errors.Is(err, sql.ErrNoRows) {
-					set(t, ledger.PlanTaskUpdate{State: ptr(ledger.PlanReady), Task: ptr("")})
-					t.Task = ""
-				}
+		case ledger.PlanWorking, ledger.PlanBlocked:
+			if f.runEnded(t, now) {
+				continue
 			}
+		case ledger.PlanReady:
+			if t.Task != "" {
+				f.undelivered(ctx, *p, t, now)
+			}
+		}
+		switch t.State {
 		case ledger.PlanPlanned:
 			if len(v.waits(t.ID, ledger.LinkDependsOn)) == 0 {
-				set(t, ledger.PlanTaskUpdate{State: ptr(ledger.PlanReady)})
+				f.casPlan(t, ledger.PlanTaskUpdate{State: ptr(ledger.PlanReady)}, now)
 			}
 		case ledger.PlanBlocked:
 			ws := v.waits(t.ID, ledger.LinkBlockedOn)
+			agent := f.agentOn(t)
 			if len(ws) == 0 {
-				set(t, ledger.PlanTaskUpdate{State: ptr(ledger.PlanWorking), Note: ptr("")})
-				if agent := f.agentOn(t); agent != "" {
-					f.fleetSays(ctx, agent, fmt.Sprintf("What plan task %s was blocked on has landed: carry on.", t.ID), now)
+				// Nobody on it (its run ended or its agent left): runEnded moves it, never to working with nobody there.
+				if agent != "" && f.casPlan(t, ledger.PlanTaskUpdate{State: ptr(ledger.PlanWorking), Note: ptr("")}, now) {
+					msg := fmt.Sprintf("What plan task %s was blocked on has landed: carry on.", t.ID)
+					if dst, ok := freed[t.ID]; ok {
+						msg = fmt.Sprintf("Plan task %s, which %s was blocked on, was dropped from the plan; the lead was told. Carry on with what you can, and ask the lead how to go on.", dst, t.ID)
+					}
+					f.fleetSays(ctx, agent, msg, now)
 				}
 				continue
 			}
@@ -276,39 +383,163 @@ func (f *Fleet) advance(ctx context.Context, project string, now time.Time) {
 					since = l.At
 				}
 			}
-			if now.Sub(since) >= f.cfg.Projects.ParkAfter {
-				if agent := f.agentOn(t); agent != "" {
-					if err := f.park(ctx, t, agent, "", now); err != nil {
-						f.Log("project %s: park %s: %v", project, t.ID, err)
-					}
+			if now.Sub(since) >= f.cfg.Projects.ParkAfter && agent != "" && f.idle(agent) {
+				f.fleetSays(ctx, agent, fmt.Sprintf("Plan task %s has waited %s on %s: fleetd parks it now. Stop work on it; your session is kept and resumed when what it waits on lands.",
+					t.ID, Dur(now.Sub(since)), ws[0].Dst), now)
+				if err := f.park(ctx, t, agent, "", now); err != nil {
+					f.Log("project %s: park %s: %v", project, t.ID, err)
 				}
 			}
 		case ledger.PlanParked:
-			if len(v.waits(t.ID, "")) == 0 {
-				f.resume(ctx, *p, t, now)
-			}
-		}
-	}
-	if !f.cfg.Projects.Dispatch() {
-		return
-	}
-	for i := range v.tasks {
-		if t := &v.tasks[i]; t.State == ledger.PlanReady && t.Task == "" {
-			if err := f.dispatch(ctx, *p, t, "", now); err != nil {
-				var nf *NoFreeAgent
-				if !errors.As(err, &nf) {
-					f.Log("project %s: dispatch %s: %v", project, t.ID, err)
+			if len(v.waits(t.ID, "")) == 0 && t.Tries < maxTries {
+				if err := f.resume(ctx, *p, t, now); err != nil {
+					var nf *NoFreeAgent
+					if !errors.As(err, &nf) {
+						errs = append(errs, fmt.Errorf("resume %s: %w", t.ID, err))
+					}
 				}
-				return // the rest wait for a free slot too
 			}
 		}
+		if t.Tries >= maxTries && (t.State == ledger.PlanReady || t.State == ledger.PlanParked) {
+			f.tellLeadOnce(ctx, *p, fmt.Sprintf("failed:%s:%d", t.ID, t.Tries), fmt.Sprintf("plan task %s ended without a report %d times (%s); fleetd stopped running it. "+
+				"Run it again with fleetctl project dispatch %s %s, or re-plan it.", t.ID, t.Tries, firstNonEmpty(t.Note, "no note"), p.ID, t.ID), now)
+		}
+	}
+	if f.cfg.Projects.Dispatch() {
+		for i := range v.tasks {
+			t := &v.tasks[i]
+			if t.State != ledger.PlanReady || t.Task != "" || t.Tries >= maxTries {
+				continue
+			}
+			err := f.dispatch(ctx, *p, t, "", now)
+			var nf *NoFreeAgent
+			if errors.As(err, &nf) {
+				break // the rest wait for a free slot too
+			}
+			if err != nil {
+				errs = append(errs, fmt.Errorf("dispatch %s: %w", t.ID, err))
+			}
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		f.Log("project %s: %v", project, err)
 	}
 }
 
 func ptr[T any](v T) *T { return &v }
 
-// lostDispatch is how long a plan task may name a fleet task the ledger never recorded.
-const lostDispatch = 10 * time.Minute
+// idle says an agent has no turn running: it may be parked without cutting it short.
+func (f *Fleet) idle(agent string) bool {
+	st := f.State(agent)
+	return st.Phase != reconcile.Working && !st.TurnOpen
+}
+
+// runEnded catches a working or blocked plan task whose fleet task is gone, closed, or left by its agent; true when it moved.
+func (f *Fleet) runEnded(t *ledger.PlanTask, now time.Time) bool {
+	if t.Task == "" {
+		return false
+	}
+	ft, err := f.db.Task(t.Task)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		// A dispatch cut short (fleetd stopped mid-run) left a fleet task that was never recorded: run it again.
+		if now.Sub(t.Updated) <= lostDispatch {
+			return false
+		}
+		return f.casPlan(t, ledger.PlanTaskUpdate{State: ptr(ledger.PlanReady), Task: ptr(""), Note: ptr("task " + t.Task + " was never recorded")}, now)
+	case err != nil:
+		return false
+	case !ft.Closed.IsZero():
+		f.planTaskClosed(t.Task, ft.Outcome, now) // a close that did not reach it (rotate, a fleetd stopped between)
+		return true
+	case f.State(ft.Agent).Task != t.Task && now.Sub(t.Updated) > lostDispatch:
+		if err := f.Close(ft.Agent, t.Task, "lost", "", "", now); err != nil {
+			f.Log("project %s: close lost %s: %v", t.Project, t.Task, err)
+		}
+		return true
+	}
+	return false
+}
+
+// undelivered settles a ready plan task whose brief did not get through: an agent that took it after all keeps it; else it is run again.
+func (f *Fleet) undelivered(ctx context.Context, p ledger.Project, t *ledger.PlanTask, now time.Time) {
+	ft, err := f.db.Task(t.Task)
+	if err == nil && ft.Outcome == "undelivered" && f.briefLanded(ft) {
+		if f.reopen(p, t, ft, now) {
+			return
+		}
+	} else if err == nil && ft.Outcome == "undelivered" && now.Sub(ft.Closed) < briefGrace {
+		return // the agent's first turn on it shows on the next tick or two
+	}
+	f.casPlan(t, ledger.PlanTaskUpdate{Task: ptr("")}, now)
+}
+
+// briefLanded says a brief reported undelivered reached its agent anyway: it began a turn since, or wrote under the task.
+func (f *Fleet) briefLanded(ft *ledger.Task) bool {
+	if rs, err := f.db.TaskReports(ft.ID, 0); err == nil && len(rs) > 0 {
+		return true
+	}
+	evs, err := f.db.EventsWhere(ledger.EventQuery{Agent: ft.Agent, Since: ft.Assigned, Kinds: []string{"UserPromptSubmit"}, Limit: 1})
+	return err == nil && len(evs) > 0
+}
+
+// reopen gives a plan task's undelivered fleet task back to the agent that took it after all; false if that agent has other work.
+func (f *Fleet) reopen(p ledger.Project, t *ledger.PlanTask, ft *ledger.Task, now time.Time) bool {
+	f.runMu.Lock()
+	defer f.runMu.Unlock()
+	if f.State(ft.Agent).Task != "" {
+		return false
+	}
+	if open, err := f.db.Tasks(true, ft.Agent, 1); err != nil || len(open) > 0 {
+		return false
+	}
+	if !f.casPlan(t, ledger.PlanTaskUpdate{State: ptr(ledger.PlanWorking), Note: ptr("")}, now) {
+		return true
+	}
+	if err := f.assign(ft.Agent, ft.ID, ft.Assigner, now); err != nil {
+		f.Log("project %s: reopen %s on %s: %v", p.ID, ft.ID, ft.Agent, err)
+		return true // runEnded finds it closed and runs it again
+	}
+	if err := f.db.SetTaskAdminWork(ft.ID, f.adminWork(ft.Agent, ft.Assigner)); err != nil {
+		f.Log("ledger: task admin work %s: %v", ft.ID, err)
+	}
+	f.planTaskStarted(p, t, ft.Agent, ft.ID)
+	return true
+}
+
+// deadLinks lets go of blocks whose target was cancelled or removed, and tells the lead once of each, and of each blocker that keeps failing.
+// It returns the blocked tasks it freed and what they had waited on.
+func (f *Fleet) deadLinks(ctx context.Context, p ledger.Project, v *planView, now time.Time) map[string]string {
+	freed := map[string]string{}
+	for _, l := range v.dead {
+		if err := f.db.ResolveLink(l.ID, now); err != nil {
+			f.Log("ledger: resolve link %d: %v", l.ID, err)
+			continue
+		}
+		freed[l.Src] = l.Dst
+		f.tellLeadOnce(ctx, p, fmt.Sprintf("dead:%d", l.ID), fmt.Sprintf("plan task %s waited on %s, which was cancelled or dropped from the plan; fleetd let it go on. Decide how %s goes on without it.",
+			l.Src, l.Dst, l.Src), now)
+	}
+	for _, l := range v.links {
+		if d := v.byID[l.Dst]; d != nil && d.Tries >= maxTries && (d.State == ledger.PlanReady || d.State == ledger.PlanParked) {
+			f.tellLeadOnce(ctx, p, fmt.Sprintf("failing:%d:%d", l.ID, d.Tries), fmt.Sprintf("plan task %s waits on %s, which failed %d times; decide: fleetctl project dispatch %s %s, or re-plan.",
+				l.Src, l.Dst, d.Tries, p.ID, l.Dst), now)
+		}
+	}
+	return freed
+}
+
+// tellLeadOnce tells the lead something once per key, across restarts.
+func (f *Fleet) tellLeadOnce(ctx context.Context, p ledger.Project, key, text string, now time.Time) {
+	first, err := f.db.Told(p.ID, key, now)
+	if err != nil {
+		f.Log("ledger: told %s/%s: %v", p.ID, key, err)
+		return
+	}
+	if first {
+		f.tellLead(ctx, p, text, now)
+	}
+}
 
 // fleetSays tells an agent something on fleetd's behalf, as the orchestrator.
 func (f *Fleet) fleetSays(ctx context.Context, agent, text string, now time.Time) {
@@ -323,35 +554,37 @@ func (f *Fleet) fleetSays(ctx context.Context, agent, text string, now time.Time
 // leadOf is who a project's tasks report to: its lead's session.
 func leadOf(p ledger.Project) string { return firstNonEmpty(p.Lead, leadName(p.ID)) }
 
-// dispatch runs a plan task through the normal run path, with its brief, repo and skills.
+// dispatch runs a plan task through the normal run path, with its brief, repo and skills, on a deadline of its own.
+// A plan task that moved since t was read is left alone.
 func (f *Fleet) dispatch(ctx context.Context, p ledger.Project, t *ledger.PlanTask, handoff string, now time.Time) error {
 	id := TaskID(p.ID+" "+t.ID, now)
+	was := *t
 	// The plan task names its fleet task before the brief goes out: the agent may block or park at once.
-	if err := f.db.UpdatePlanTask(p.ID, t.ID, ledger.PlanTaskUpdate{State: ptr(ledger.PlanWorking), Task: &id, Session: ptr("")}, now); err != nil {
-		return err
+	if !f.casPlan(t, ledger.PlanTaskUpdate{State: ptr(ledger.PlanWorking), Task: &id, Session: ptr("")}, now) {
+		return nil
 	}
-	rep, err := f.Run(ctx, RunRequest{Brief: f.planBrief(ctx, p, t, handoff), Repo: firstNonEmpty(t.Repo, p.Repo), From: leadOf(p),
-		Task: id, AdminWork: true}, now)
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchTimeout)
+	defer cancel()
+	rep, err := f.Run(dctx, RunRequest{Brief: f.planBrief(dctx, p, &was, firstNonEmpty(handoff, was.Handoff)), Repo: firstNonEmpty(t.Repo, p.Repo), From: leadOf(p),
+		Task: id, AdminWork: true, Project: p.ID, Skills: was.Skills}, now)
 	if err != nil {
-		back := ledger.PlanReady
-		if t.State == ledger.PlanParked {
-			back = ledger.PlanParked
+		// A brief that went out and did not get through closed its task as undelivered; planTaskClosed keeps it named
+		// until undelivered knows whether it landed. Anything else never reached an agent: back as it was.
+		if !f.casPlan(t, ledger.PlanTaskUpdate{State: &was.State, Task: &was.Task, Session: &was.Session}, now) {
+			if cur, e := f.db.PlanTaskOf(id); e == nil && cur != nil {
+				*t = *cur
+			}
 		}
-		_ = f.db.UpdatePlanTask(p.ID, t.ID, ledger.PlanTaskUpdate{State: &back, Task: ptr(t.Task), Session: ptr(t.Session)}, now)
 		return err
 	}
 	f.planTaskStarted(p, t, rep.Agent, rep.Task)
-	t.State, t.Task = ledger.PlanWorking, rep.Task
 	return nil
 }
 
-// planTaskStarted files a fleet task under its plan task and hands it what was held for it.
+// planTaskStarted files a fleet task under its plan task and hands it what was held for it; its skills went with the run (giveSkills).
 func (f *Fleet) planTaskStarted(p ledger.Project, t *ledger.PlanTask, agent, task string) {
 	if err := f.db.SetTaskPlan(task, p.ID, t.Milestone, t.ID); err != nil {
 		f.Log("ledger: task plan %s: %v", task, err)
-	}
-	if err := f.db.SetTaskSkills(task, t.Skills); err != nil {
-		f.Log("ledger: task skills %s: %v", task, err)
 	}
 	f.handHeld(p.ID, t.ID, agent, task) // threads.go
 	f.event(agent, "fleet.plan_dispatch", "", map[string]string{"project": p.ID, "item": t.ID, "task": task})
@@ -376,7 +609,7 @@ func (f *Fleet) planBrief(ctx context.Context, p ledger.Project, t *ledger.PlanT
 	switch brief := strings.TrimSpace(t.Brief); {
 	case brief == "":
 	case briefPath.MatchString(brief):
-		if text, err := f.git(ctx, f.cfg.Code+"/"+p.Repo, "show", p.Base+":"+brief); err == nil {
+		if text, err := f.git(ctx, f.cfg.Code+"/"+p.Repo, "show", "--end-of-options", p.Base+":"+brief); err == nil {
 			fmt.Fprintf(&b, "%s (from %s):\n\n%s\n\n", brief, p.Base, strings.TrimSpace(text))
 		} else {
 			fmt.Fprintf(&b, "Your brief is %s in the repo, on %s.\n\n", brief, p.Base)
@@ -392,31 +625,41 @@ func (f *Fleet) planBrief(ctx context.Context, p ledger.Project, t *ledger.PlanT
 	return b.String()
 }
 
-// planTaskClosed moves a plan task whose fleet task closed: done goes to review, a lost run back to ready.
+// planTaskClosed moves a plan task whose fleet task closed: done goes to review, even after a park; a run that ended without a report
+// goes back to ready, counted; an undelivered brief stays named until undelivered knows whether it landed.
+// It runs under the agent's lock, so it takes no project lock: every move is conditional on the plan task being as it was read.
 func (f *Fleet) planTaskClosed(task, outcome string, now time.Time) {
 	pt, err := f.db.PlanTaskOf(task)
 	if err != nil || pt == nil || pt.Task != task {
 		return
 	}
-	if pt.State != ledger.PlanWorking && pt.State != ledger.PlanBlocked {
-		return // parked, reviewed or merged: whoever moved it there owns it
-	}
-	u := ledger.PlanTaskUpdate{}
-	switch outcome {
-	case "done":
-		u.State = ptr(ledger.PlanReview)
-	case "undelivered", "superseded":
-		u.State, u.Task = ptr(ledger.PlanReady), ptr("")
+	var u ledger.PlanTaskUpdate
+	switch {
+	case outcome == "parked":
+		return
+	case outcome == "done" && slices.Contains([]string{ledger.PlanWorking, ledger.PlanBlocked, ledger.PlanParked}, pt.State):
+		u = ledger.PlanTaskUpdate{State: ptr(ledger.PlanReview), Session: ptr(""), Tries: ptr(0)}
+		if pt.State == ledger.PlanParked {
+			u.Note = ptr("reported done after it was parked")
+		}
+	case pt.State != ledger.PlanWorking && pt.State != ledger.PlanBlocked:
+		return // reviewed, merged or cancelled: whoever moved it there owns it
+	case outcome == "undelivered":
+		u = ledger.PlanTaskUpdate{State: ptr(ledger.PlanReady), Note: ptr("the brief of task " + task + " did not get through")}
 	default:
-		// Ready again, but kept off auto-dispatch until the lead looks: Task still names the run that ended.
-		u.State, u.Note = ptr(ledger.PlanReady), ptr("task "+task+" closed: "+outcome)
+		u = ledger.PlanTaskUpdate{State: ptr(ledger.PlanReady), Task: ptr(""), Tries: ptr(pt.Tries + 1), Note: ptr("task " + task + " closed: " + outcome)}
 	}
-	if err := f.db.UpdatePlanTask(pt.Project, pt.ID, u, now); err != nil {
-		f.Log("ledger: plan task %s/%s: %v", pt.Project, pt.ID, err)
+	if !f.casPlan(pt, u, now) {
+		return
+	}
+	if outcome == "done" {
+		if err := f.db.ResolveLinksFrom(pt.Project, pt.ID, ledger.LinkBlockedOn, now); err != nil {
+			f.Log("ledger: links from %s/%s: %v", pt.Project, pt.ID, err)
+		}
 	}
 }
 
-// myPlanTask is the plan task an agent works now.
+// myPlanTask is the open plan task an agent works now: its fleet task open, the plan task working or blocked.
 func (f *Fleet) myPlanTask(agent string) (*ledger.PlanTask, error) {
 	if err := f.known(agent); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrBadInput, err)
@@ -432,7 +675,28 @@ func (f *Fleet) myPlanTask(agent string) (*ledger.PlanTask, error) {
 	if pt == nil {
 		return nil, fmt.Errorf("%w: task %s is not a project's plan task", ErrBadInput, task)
 	}
+	if _, err := f.openTask(task); err != nil {
+		return nil, err
+	}
+	if pt.State != ledger.PlanWorking && pt.State != ledger.PlanBlocked {
+		return nil, fmt.Errorf("%w: plan task %s is %s, not working", ErrConflict, pt.ID, pt.State)
+	}
 	return pt, nil
+}
+
+// lockMyPlanTask is myPlanTask with its project's lock held; the caller unlocks.
+func (f *Fleet) lockMyPlanTask(agent string) (*ledger.PlanTask, *sync.Mutex, error) {
+	pt, err := f.myPlanTask(agent)
+	if err != nil {
+		return nil, nil, err
+	}
+	mu := f.projLock(pt.Project)
+	mu.Lock()
+	if pt, err = f.myPlanTask(agent); err != nil {
+		mu.Unlock()
+		return nil, nil, err
+	}
+	return pt, mu, nil
 }
 
 // Block records that the asking agent's plan task waits on another, and tells the agent on that one.
@@ -440,10 +704,11 @@ func (f *Fleet) Block(ctx context.Context, b fleetapi.BlockRequest, now time.Tim
 	if strings.TrimSpace(b.Reason) == "" || b.On == "" {
 		return nil, fmt.Errorf("%w: block needs --on and what you need", ErrBadInput)
 	}
-	me, err := f.myPlanTask(b.From)
+	me, mu, err := f.lockMyPlanTask(b.From)
 	if err != nil {
 		return nil, err
 	}
+	defer mu.Unlock()
 	ref := b.On
 	if !strings.Contains(ref, "/") {
 		if pt, err := f.db.PlanTaskOf(ref); err == nil && pt != nil {
@@ -462,12 +727,18 @@ func (f *Fleet) Block(ctx context.Context, b fleetapi.BlockRequest, now time.Tim
 	if dst.ID == me.ID {
 		return nil, fmt.Errorf("%w: a task cannot block on itself", ErrBadInput)
 	}
+	switch dst.State {
+	case ledger.PlanCancelled:
+		return nil, fmt.Errorf("%w: plan task %s was cancelled; ask the lead how to go on without it", ErrConflict, dst.ID)
+	case ledger.PlanMerged:
+		return nil, fmt.Errorf("%w: plan task %s has merged: pull %s and carry on", ErrBadInput, dst.ID, firstNonEmpty(f.projectBase(me.Project), "the base"))
+	}
 	l := ledger.TaskLink{Project: me.Project, Src: me.ID, Dst: dst.ID, Kind: ledger.LinkBlockedOn, Reason: b.Reason, By: b.From, At: now}
 	if l.ID, err = f.db.AddLink(l); err != nil {
 		return nil, err
 	}
-	if err := f.db.UpdatePlanTask(me.Project, me.ID, ledger.PlanTaskUpdate{State: ptr(ledger.PlanBlocked), Note: ptr("blocked on " + dst.ID + ": " + b.Reason)}, now); err != nil {
-		return nil, err
+	if me.State != ledger.PlanBlocked && !f.casPlan(me, ledger.PlanTaskUpdate{State: ptr(ledger.PlanBlocked), Note: ptr("blocked on " + dst.ID + ": " + b.Reason)}, now) {
+		return nil, fmt.Errorf("%w: plan task %s moved; try again", ErrConflict, me.ID)
 	}
 	f.event(b.From, "fleet.block", "", map[string]string{"project": me.Project, "item": me.ID, "on": dst.ID})
 	if _, err := f.SendThread(ctx, fleetapi.ThreadSend{From: b.From, To: me.Project + "/" + dst.ID, Kind: ledger.KindBlocker,
@@ -475,7 +746,6 @@ func (f *Fleet) Block(ctx context.Context, b fleetapi.BlockRequest, now time.Tim
 		f.Log("block %s: blocker message: %v", me.ID, err)
 	}
 	if b.Park {
-		me.State = ledger.PlanBlocked
 		if err := f.park(ctx, me, b.From, b.Handoff, now); err != nil {
 			return nil, err
 		}
@@ -483,11 +753,26 @@ func (f *Fleet) Block(ctx context.Context, b fleetapi.BlockRequest, now time.Tim
 	return &fleetapi.TaskLink{ID: l.ID, Src: l.Src, Dst: l.Dst, Kind: l.Kind, Reason: l.Reason, By: l.By, At: l.At}, nil
 }
 
-// Park frees the asking agent's slot; fleetd resumes its session when its links resolve.
+func (f *Fleet) projectBase(id string) string {
+	if p, err := f.db.Project(id); err == nil {
+		return p.Base
+	}
+	return ""
+}
+
+// Park frees the asking agent's slot; fleetd resumes its session when its links resolve. It needs an open block.
 func (f *Fleet) Park(ctx context.Context, in fleetapi.ParkRequest, now time.Time) error {
-	me, err := f.myPlanTask(in.From)
+	me, mu, err := f.lockMyPlanTask(in.From)
 	if err != nil {
 		return err
+	}
+	defer mu.Unlock()
+	v, err := f.planView(me.Project, now)
+	if err != nil {
+		return err
+	}
+	if len(v.waits(me.ID, ledger.LinkBlockedOn)) == 0 {
+		return fmt.Errorf("%w: plan task %s waits on nothing, so nothing would resume it: block first (fleetctl block --on <plan-task> \"...\" --park)", ErrBadInput, me.ID)
 	}
 	return f.park(ctx, me, in.From, in.Handoff, now)
 }
@@ -499,71 +784,199 @@ func (f *Fleet) park(ctx context.Context, t *ledger.PlanTask, agent, handoff str
 	if handoff != "" {
 		u.Handoff = &handoff
 	}
-	if err := f.db.UpdatePlanTask(t.Project, t.ID, u, now); err != nil {
-		return err
+	if !f.casPlan(t, u, now) {
+		return fmt.Errorf("%w: plan task %s moved before it could park", ErrConflict, t.ID)
 	}
-	t.State = ledger.PlanParked
 	f.event(agent, "fleet.park", sid, map[string]string{"project": t.Project, "item": t.ID, "task": t.Task})
 	return f.Done(agent, t.Task, "parked", "", "", now)
 }
 
 // resume gives a parked task to an idle slot: its archived session restored there, or a fresh one with the handoff.
-func (f *Fleet) resume(ctx context.Context, p ledger.Project, t *ledger.PlanTask, now time.Time) {
+func (f *Fleet) resume(ctx context.Context, p ledger.Project, t *ledger.PlanTask, now time.Time) error {
 	if t.Session != "" {
 		for _, w := range f.cfg.WorkerNames() {
 			if f.State(w).SessionID == t.Session {
-				return // not archived yet: its agent is still finishing the turn it parked in
+				return nil // not archived yet: its agent is still finishing the turn it parked in
 			}
 		}
 		if archiveID, err := f.db.SessionArchive(t.Session); err == nil && archiveID != "" {
 			if ok := f.resumeSession(ctx, p, t, archiveID, now); ok {
-				return
+				return nil
 			}
 		}
 	}
-	if err := f.dispatch(ctx, p, t, firstNonEmpty(t.Handoff, "(no handoff was left)"), now); err != nil {
-		var nf *NoFreeAgent
-		if !errors.As(err, &nf) {
-			f.Log("project %s: resume %s fresh: %v", p.ID, t.ID, err)
-		}
-	}
+	return f.dispatch(ctx, p, t, firstNonEmpty(t.Handoff, "(no handoff was left)"), now)
 }
 
-// resumeSession restores a parked session on an idle slot and gives it a new task for the plan task; false if no slot took it.
+// resumeSession restores a parked session on an idle slot and gives it a new task for the plan task; false when the session
+// cannot be resumed and the task should start fresh. The slot is reserved under runMu, the session restored outside it.
 func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.PlanTask, archiveID string, now time.Time) bool {
+	m, err := archive.Load(f.archiveRoot(), archiveID)
+	if err != nil {
+		f.Log("project %s: resume %s: archive %s: %v", p.ID, t.ID, archiveID, err)
+		return false
+	}
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchTimeout)
+	defer cancel()
 	from, repo := leadOf(p), firstNonEmpty(t.Repo, p.Repo)
+	was := *t
+	id := TaskID(p.ID+" "+t.ID, now)
 	f.runMu.Lock()
-	pick := f.pickAmong(repo, from, "", nil, now)
-	if pick.Agent == "" {
+	agent := f.pickFor(m.Agent, repo, from, now)
+	if agent == "" {
 		f.runMu.Unlock()
 		return true // nobody is free: try again next tick, session and all
 	}
-	if err := f.Restore(ctx, archiveID, pick.Agent, now); err != nil {
+	if !f.casPlan(t, ledger.PlanTaskUpdate{State: ptr(ledger.PlanWorking), Task: &id, Session: ptr("")}, now) {
 		f.runMu.Unlock()
-		f.Log("project %s: restore %s on %s: %v", p.ID, archiveID, pick.Agent, err)
-		return false
+		return true
 	}
-	id := TaskID(p.ID+" "+t.ID, now)
-	err := f.db.UpdatePlanTask(p.ID, t.ID, ledger.PlanTaskUpdate{State: ptr(ledger.PlanWorking), Task: &id, Session: ptr("")}, now)
+	err = f.assign(agent, id, from, now)
 	if err == nil {
-		err = f.assign(pick.Agent, id, from, now)
+		err = f.db.SetTaskAdminWork(id, f.adminWork(agent, from))
 	}
 	if err == nil {
 		err = f.db.SetTaskRepo(id, repo)
 	}
 	f.runMu.Unlock()
 	if err != nil {
-		f.Log("project %s: resume %s: %v", p.ID, t.ID, err)
+		f.Log("project %s: resume %s on %s: %v", p.ID, t.ID, agent, err)
+		f.unreserve(t, was, agent, id, false, now)
 		return true
 	}
-	f.planTaskStarted(p, t, pick.Agent, id)
+	want, err := f.taskSkills(p.ID, from, t.Skills)
+	if err == nil {
+		err = f.giveSkills(dctx, agent, id, want)
+	}
+	if err != nil {
+		f.Log("project %s: resume %s: skills on %s: %v", p.ID, t.ID, agent, err)
+		f.unreserve(t, was, agent, id, false, now)
+		return true
+	}
+	if identity.Base(agent) != identity.Base(m.Agent) && !f.hasDirs(dctx, agent, m) {
+		f.Log("project %s: resume %s: %s lacks the session's working directories; starting it fresh", p.ID, t.ID, agent)
+		f.unreserve(t, was, agent, id, false, now)
+		return false
+	}
+	if err := f.restore(dctx, archiveID, agent, id, now); err != nil {
+		f.Log("project %s: restore %s on %s: %v", p.ID, archiveID, agent, err)
+		f.unreserve(t, was, agent, id, false, now)
+		return false
+	}
+	f.planTaskStarted(p, t, agent, id)
 	text := fmt.Sprintf("Task %s from %s. You are resumed on plan task %s of project %s: what you parked for has landed. Carry on where you left off; report on this task id.",
 		id, from, t.ID, p.ID)
-	if err := f.tell(ctx, from, pick.Agent, text, id, now); err != nil {
-		f.Log("project %s: resume note to %s: %v", p.ID, pick.Agent, err)
+	if err := f.tell(dctx, from, agent, text, id, now); err != nil {
+		f.Log("project %s: resume note to %s: %v", p.ID, agent, err)
+		f.unreserve(t, was, agent, id, true, now)
+		return true
 	}
-	f.event(pick.Agent, "fleet.resume", "", map[string]string{"project": p.ID, "item": t.ID, "task": id, "archive": archiveID})
+	f.event(agent, "fleet.resume", "", map[string]string{"project": p.ID, "item": t.ID, "task": id, "archive": archiveID})
 	return true
+}
+
+// unreserve rolls a resume back: the plan task parked again as it was, and the task it reserved closed. A session already
+// restored there is ended with it (done, so the slot rotates) and the try counted.
+func (f *Fleet) unreserve(t *ledger.PlanTask, was ledger.PlanTask, agent, id string, restored bool, now time.Time) {
+	u := ledger.PlanTaskUpdate{State: &was.State, Task: &was.Task, Session: &was.Session}
+	if restored {
+		u.Tries = ptr(was.Tries + 1)
+	}
+	if !f.casPlan(t, u, now) {
+		f.Log("project %s: resume %s: the plan task moved before it could be rolled back", t.Project, t.ID)
+	}
+	var err error
+	if restored {
+		err = f.Done(agent, id, "undelivered", "", "", now)
+	} else {
+		err = f.Close(agent, id, "undelivered", "", "", now)
+	}
+	if err != nil {
+		f.Log("project %s: release %s on %s: %v", t.Project, id, agent, err)
+	}
+}
+
+// pickFor picks a slot for a parked session: one of the container it parked in when one is free, else Pick's choice. Called under runMu.
+func (f *Fleet) pickFor(parkedOn, repo, from string, now time.Time) string {
+	pick := f.pickAmong(repo, from, "", nil, now)
+	if pick.Agent == "" {
+		return ""
+	}
+	for _, c := range pick.Candidates {
+		if c.Eligible && identity.Base(c.Agent) == identity.Base(parkedOn) {
+			return c.Agent
+		}
+	}
+	return pick.Agent
+}
+
+// hasDirs says a slot of another container has the session's working directory and the worktrees it left work in.
+func (f *Fleet) hasDirs(ctx context.Context, agent string, m *archive.Manifest) bool {
+	var dirs []string
+	if m.Cwd != "" {
+		dirs = append(dirs, m.Cwd)
+	}
+	for _, w := range m.KeptWorktrees() {
+		dirs = append(dirs, w.Path)
+	}
+	if len(dirs) == 0 {
+		return true
+	}
+	res, err := f.box(agent).Rsh(ctx, append([]string{"sh", "-c", `for d; do [ -d "$d" ] || exit 1; done`, "sh"}, dirs...), strings.NewReader(""), io.Discard)
+	return err == nil && res.Exit == 0
+}
+
+// DispatchPlanTask runs a ready or parked plan task now, by the lead's hand, whatever auto_dispatch says; its tries start over.
+func (f *Fleet) DispatchPlanTask(ctx context.Context, project, id string, now time.Time) (*fleetapi.PlanTask, error) {
+	p, err := f.db.Project(project)
+	if err != nil {
+		return nil, notFoundProject(err)
+	}
+	mu := f.projLock(project)
+	mu.Lock()
+	defer mu.Unlock()
+	ts, err := f.db.PlanTasks(project, "")
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(ts, func(t ledger.PlanTask) bool { return t.ID == id })
+	if i < 0 {
+		return nil, fmt.Errorf("%w: no plan task %s in project %s", ErrNoTask, id, project)
+	}
+	t := &ts[i]
+	switch t.State {
+	case ledger.PlanReady:
+		if !f.casPlan(t, ledger.PlanTaskUpdate{Task: ptr(""), Tries: ptr(0)}, now) {
+			return nil, fmt.Errorf("%w: plan task %s moved; try again", ErrConflict, id)
+		}
+		err = f.dispatch(ctx, *p, t, "", now)
+	case ledger.PlanParked:
+		if !f.casPlan(t, ledger.PlanTaskUpdate{Tries: ptr(0)}, now) {
+			return nil, fmt.Errorf("%w: plan task %s moved; try again", ErrConflict, id)
+		}
+		err = f.resume(ctx, *p, t, now)
+	default:
+		return nil, fmt.Errorf("%w: plan task %s is %s; only a ready or parked one is dispatched", ErrConflict, id, t.State)
+	}
+	var nf *NoFreeAgent
+	if errors.As(err, &nf) {
+		return nil, fmt.Errorf("%w: %v", ErrConflict, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	pt := fleetapi.PlanTask{ID: t.ID, Milestone: t.Milestone, Title: t.Title, State: t.State, Repo: firstNonEmpty(t.Repo, p.Repo), Task: t.Task}
+	if cur, err := f.db.PlanTasks(project, ""); err == nil {
+		for _, c := range cur {
+			if c.ID == id {
+				pt.State, pt.Task = c.State, c.Task
+			}
+		}
+	}
+	if ft, err := f.db.Task(pt.Task); err == nil && ft != nil {
+		pt.Agent = ft.Agent
+	}
+	return &pt, nil
 }
 
 // loops are the rings of open links in a project: tasks waiting on each other.
@@ -575,38 +988,32 @@ func loops(v *planView) [][]string {
 	return plan.Cycles(edges)
 }
 
-// checkLoops tells each project's lead once about every new ring of blocked tasks.
+// checkLoops tells each project's lead once about every new ring of blocked tasks; the ledger keeps what was told across restarts.
 func (f *Fleet) checkLoops(ctx context.Context, ps []ledger.Project, now time.Time) {
-	live := map[string]bool{}
 	for _, p := range ps {
 		v, err := f.planView(p.ID, now)
 		if err != nil {
 			continue
 		}
+		var live []string
 		for _, ring := range loops(v) {
-			key := p.ID + ":" + strings.Join(ring, ",")
-			live[key] = true
-			f.proj.mu.Lock()
-			if f.proj.told == nil {
-				f.proj.told = map[string]bool{}
+			key := "loop:" + strings.Join(ring, ",")
+			live = append(live, key)
+			first, err := f.db.Told(p.ID, key, now)
+			if err != nil {
+				f.Log("ledger: told %s/%s: %v", p.ID, key, err)
+				continue
 			}
-			told := f.proj.told[key]
-			f.proj.told[key] = true
-			f.proj.mu.Unlock()
-			if !told {
+			if first {
 				f.event("", "fleet.loop", "", map[string]any{"project": p.ID, "tasks": ring})
 				f.tellLead(ctx, p, fmt.Sprintf("plan tasks wait on each other in a loop: %s -> %s. Break it: unblock one (a stub against the contract) or re-plan.",
 					strings.Join(ring, " -> "), ring[0]), now)
 			}
 		}
-	}
-	f.proj.mu.Lock()
-	for k := range f.proj.told {
-		if !live[k] {
-			delete(f.proj.told, k) // a loop that comes back is told again
+		if err := f.db.ForgetTold(p.ID, "loop:", live); err != nil { // a loop that comes back is told again
+			f.Log("ledger: forget loops of %s: %v", p.ID, err)
 		}
 	}
-	f.proj.mu.Unlock()
 }
 
 // ProjectList summarises every project; archived ones only with all.
