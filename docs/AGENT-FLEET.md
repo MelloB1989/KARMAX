@@ -686,6 +686,61 @@ the tools for them, under the operator's rules:
         github.*: write
         x.post: deny
 
+## Project approvals — the operator's alone
+
+A project's gates (a merge that touches risky paths, a change to the plan or
+the specs, a milestone's sign-off) are decided by the operator only:
+
+- by KARMAX's callback, when the operator answers the ask in a chat. It is
+  taken only on the listener `karmax.asks.callback_listen` names (`api`, the
+  loopback `listen`, by default; or `relay`, or `tailnet`), with the
+  approval's own one-time token, at most 10 a minute per address;
+- by `fleetctl approve` / `deny` or the TUI, from a caller verified as the
+  operator: an admin device on the tailnet, or the operator's own token
+  (`operator_token_env`, default `FLEET_OPERATOR_TOKEN`, in the env file).
+
+The full token (the orchestrator's) decides KARMAX writes agents ask for, and
+never a project gate nor a request filed with the full token itself. A `--by`
+is ignored: the ledger records who the request proved to be. A decision lands
+only while the approval has not expired.
+
+Each project's lead runs on the desk with a token of its own, scope `lead`,
+made by fleetd per project (`<state_dir>/leads/<project>.token`, 0600). The
+lead's session gets `FLEET_TOKEN_FILE` with its path, never the value on a
+command line, and `FLEETD_URL`. A lead token reads, runs and steers tasks,
+imports and dispatches its plan, posts to threads, runs jobs and queues
+merges, always as `lead-<project>`; it never decides an approval, nor reaches
+secrets, the gateway, rotate, restore or cleanup. fleetctl never swaps a token
+set in its environment (`FLEET_TOKEN` or `FLEET_TOKEN_FILE`) for the env
+file's.
+
+**Residual risk.** A lead runs as the same OS user as fleetd, so a determined
+lead can read fleetd's env file (and with it the full and operator tokens) or
+the ledger. The lead token stops a lead that follows the rules from
+approving its own work; it does not contain one that sets out to break them.
+Full isolation (future work) runs each lead as a separate OS user:
+
+1. `sudo useradd --system --create-home --shell /bin/bash fleet-lead` and
+   `sudo groupadd fleet-code; sudo usermod -aG fleet-code fleet-lead`, adding
+   fleetd's user to `fleet-code` as well.
+2. Keep the env file and the state dir fleetd's alone:
+   `chown <fleetd-user>: <env_file> && chmod 0600 <env_file>`;
+   `chmod 0700 <state_dir>`, and the same for the ledger file.
+3. Hand each lead its token file:
+   `install -d -o <fleetd-user> -g fleet-lead -m 0750 <state_dir>/leads` (with the state dir
+   `0711` so the lead can reach it), then `chown fleet-lead: <state_dir>/leads/<project>.token`
+   with `0600`, so only that lead reads it.
+4. Give the lead its repository: `chgrp -R fleet-code <code>/<repo>`,
+   `chmod -R g+rwX <code>/<repo>`, and `git config core.sharedRepository group`
+   in it, so both users can commit.
+5. Let fleetd start a lead as that user and nothing else, in
+   `/etc/sudoers.d/fleet-lead` (with `visudo -f`):
+   `<fleetd-user> ALL=(fleet-lead) NOPASSWD: /usr/bin/tmux -L <desk-socket> *`.
+6. Have the desk start a lead's session through `sudo -u fleet-lead`, with
+   its environment (`FLEET_TOKEN_FILE`, `FLEETD_URL`) passed with
+   `--preserve-env=FLEET_TOKEN_FILE,FLEETD_URL`, and its Claude login under
+   `~fleet-lead`.
+
 ## Files to and from an agent
 
 An agent's `/work` is a private volume, and fleetctl users on other machines have no Docker access, so
