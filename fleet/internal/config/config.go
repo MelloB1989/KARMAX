@@ -87,8 +87,8 @@ type Config struct {
 	// Tailnet opens the API to people on the Tailscale network; nil means
 	// it is not.
 	Tailnet *Tailnet `yaml:"tailnet"`
-	// HideFromAgents are paths under Code the agents do not see: each is
-	// covered by an empty read-only tmpfs in their containers.
+	// HideFromAgents are names at the top of Code the agents do not see: each
+	// is covered by an empty read-only tmpfs in their containers.
 	HideFromAgents []string `yaml:"hide_from_agents"`
 	// Memory is the operator's long-term memory that fleetd reads for its
 	// callers; nil means none.
@@ -115,6 +115,7 @@ type Config struct {
 	Leads      Leads                `yaml:"leads"`
 	Snapshots  Snapshots            `yaml:"snapshots"`
 	Views      Views                `yaml:"views"`
+	Sync       Sync                 `yaml:"sync"` // links.go
 }
 
 // Desk is the desk: the operator's tmux sessions on fleetd's own machine,
@@ -293,6 +294,8 @@ type Host struct {
 	OTLPURL string `yaml:"otlp_url"`
 	// KarmaxURL is how this host's containers reach the KARMAX API.
 	KarmaxURL string `yaml:"karmax_url"`
+
+	HostLink `yaml:",inline"` // links.go
 }
 
 // Orchestrator is KARMAX's own harness session, run inside karmax-brain —
@@ -712,6 +715,7 @@ func (c *Config) defaults() {
 		th.Reserved7d = 90
 	}
 	c.projectDefaults()
+	c.linkDefaults()
 }
 
 func (c *Config) validate() error {
@@ -872,8 +876,9 @@ func (c *Config) validate() error {
 		}
 	}
 	for _, p := range c.HideFromAgents {
-		if p == "" || filepath.IsAbs(p) || filepath.Clean(p) == "." || strings.HasPrefix(filepath.Clean(p), "..") {
-			return fmt.Errorf("hide_from_agents: %q: want a path under code, like secrets", p)
+		// One name at the top of code: a nested one moves with its parent when an agent renames it.
+		if p == "" || p == "." || p == ".." || strings.ContainsAny(p, `/\`) {
+			return fmt.Errorf("hide_from_agents: %q: want one name at the top of code, like secrets", p)
 		}
 	}
 	if err := c.Karmax.validateTools(); err != nil {
@@ -886,6 +891,9 @@ func (c *Config) validate() error {
 	th := c.Thresholds
 	if th.Low5h < 0 || th.Low5h > 100 || th.Reserved7d < 0 || th.Reserved7d > 100 {
 		return fmt.Errorf("thresholds: low_5h and reserved_7d are percentages")
+	}
+	if err := c.linkValidate(); err != nil {
+		return err
 	}
 	return c.projectValidate()
 }

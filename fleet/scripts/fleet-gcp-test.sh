@@ -246,7 +246,7 @@ has users-alias "$(fg up runner runner-1 --dry-run --ssh-key "$t/key.pub" --user
 
 # the startup script: the users, sudoers, mirror dir and sshd, checked for in its text
 # shellcheck disable=SC2016
-for pat in 'printf '"'"'%s ALL=(%s,%s) NOPASSWD: ALL\n'"'"'' "visudo -cqf" 'install -o root -g root -m 0440' 'PermitUserRC no' 'AllowUsers $user' \
+for pat in 'printf '"'"'%s ALL=(%s) NOPASSWD: ALL\n'"'"'' "visudo -cqf" 'install -o root -g root -m 0440' 'PermitUserRC no' 'AllowUsers $user' \
   'AuthorizedKeysFile $keys/%u' 'keys=/etc/ssh/authorized_keys ' 'GatewayPorts clientspecified' 'install -d -o root -g root -m 0755 /srv/fleet' \
   'install -d -o "$git_user" -g "$git_user" -m 0755 "$mirror_dir"' 'useradd --system --user-group -M -d /nonexistent -s /usr/sbin/nologin' \
   'useradd -u "$uid" -g "$gid" -d "$home" -M -s /usr/sbin/nologin "$agent"' 'usermod -l "$agent" "$user"' '*env_reset*' 'report_to config'; do
@@ -285,6 +285,17 @@ has startup-bad-user "$(cat "$t/puts")" "'bad name' is not a valid account name"
 rm "$t/md/fleet-ssh-user"
 has startup-set-E "$(cat "$here/fleet-gcp-startup.sh")" "set -eEuo pipefail"
 has startup-defaults "$(cat "$here/fleet-gcp-startup.sh")" ": \"\${agent:=agent}\""
+
+# the sudoers line grants the code user only: written, expected exactly (so the old wider line fails the check), and replaced on rerun
+# shellcheck disable=SC2016
+for pat in 'want="$user ALL=($git_user) NOPASSWD: ALL"' '[ "$got" = "($git_user) NOPASSWD: ALL" ]' 'cmp -s "$tmp" "$f" || install -o root -g root -m 0440 "$tmp" "$f"'; do
+  has startup-sudoers "$(cat "$here/fleet-gcp-startup.sh")" "$pat"
+done
+# shellcheck disable=SC2016
+lacks startup-sudoers-narrow "$(cat "$here/fleet-gcp-startup.sh")" 'ALL=($agent,$git_user)'
+lacks startup-sudoers-narrow2 "$(cat "$here/fleet-gcp-startup.sh")" '(%s,%s) NOPASSWD'
+# shellcheck disable=SC2016
+has startup-docker-group "$(cat "$here/fleet-gcp-startup.sh")" 'usermod -g "$user" -G docker'
 
 # the startup script's idle-stop and docker pin are checked for in its text
 for pat in "pgrep -x 'buildctl|docker-buildx|buildkitd'" "/run/fleet-build.lock" "pgrep -f '^sshd: \$user@'" "docker_major=28" "docker-ce=\$ver" "apt-mark hold"; do

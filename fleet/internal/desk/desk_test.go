@@ -52,7 +52,7 @@ func newTestDesk(t *testing.T) *testDesk {
 	fake := filepath.Join(t.TempDir(), "claude")
 	cdir := filepath.Join(home, ".claude")
 	script := `#!/bin/sh
-echo "$*" >> '` + d.claude + `'
+args="$*"
 id=
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -62,6 +62,7 @@ while [ $# -gt 0 ]; do
 done
 mkdir -p '` + cdir + `/sessions'
 printf '{"pid":%d,"sessionId":"%s","cwd":"%s","status":"idle","kind":"interactive","name":"%s"}\n' $$ "$id" "$PWD" "$(basename "$PWD")-7c" > '` + cdir + `/sessions/'$$.json
+echo "$args" >> '` + d.claude + `' # logged once the session file is there: a start is seen with its status
 echo "fake claude $id in $PWD"
 exec sleep 600
 `

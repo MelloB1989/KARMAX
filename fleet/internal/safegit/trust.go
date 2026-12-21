@@ -112,6 +112,8 @@ func classify(key, value string) int {
 		return hardKey
 	case sec == "sequence" && name == "editor":
 		return hardKey
+	case sec == "hook" && sub != "" && name == "command": // config-defined hooks, newer git
+		return hardKey
 	case sub != "" && (name == "driver" || name == "textconv" || sec == "diff" && name == "command"):
 		return hardKey
 	case sec == "filter" && sub != "" && in("clean", "smudge", "process"):

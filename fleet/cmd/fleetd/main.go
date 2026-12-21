@@ -238,6 +238,7 @@ func run(cfgPath string, once bool) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	f.StartLinks(ctx) // hosts with link: ssh, before anything serves or ticks
 	if once {
 		tick(ctx)
 		f.Settle() // the passes the tick started end before the ledger closes

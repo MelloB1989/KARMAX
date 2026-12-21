@@ -978,6 +978,12 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 		f.unreserve(t, was, agent, id, false, false, now)
 		return false
 	}
+	note, err := f.syncOut(dctx, agent, repo) // links.go: its host's mirror is current before it carries on
+	if err != nil {
+		f.Log("project %s: resume %s on %s: %v", p.ID, t.ID, agent, err)
+		f.unreserve(t, was, agent, id, false, false, now)
+		return true
+	}
 	if err := f.restore(dctx, archiveID, agent, id, now); err != nil {
 		f.Log("project %s: restore %s on %s: %v", p.ID, archiveID, agent, err)
 		f.unreserve(t, was, agent, id, false, false, now)
@@ -986,6 +992,9 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 	f.planTaskStarted(p, t, agent, id)
 	text := fmt.Sprintf("Task %s from %s. You are resumed on plan task %s of project %s: what you parked for has landed. Carry on where you left off; report on this task id.",
 		id, from, t.ID, p.ID)
+	if note != "" {
+		text += "\n\n[fleetd] " + note
+	}
 	if err := f.tell(dctx, from, agent, text, id, now); err != nil {
 		f.Log("project %s: resume note to %s: %v", p.ID, agent, err)
 		f.unreserve(t, was, agent, id, true, true, now)

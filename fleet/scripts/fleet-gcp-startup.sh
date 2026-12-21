@@ -188,11 +188,11 @@ code_user() {
   [[ ! $(id -u "$git_user") =~ ^(0|$uid)$ ]] || die "$git_user must have a uid of its own"
 }
 
-# The ssh user may act as the other two, and nothing else as root.
+# The ssh user may act as the code user only (the agents' uid runs in docker sandboxes), nothing as root.
 sudoers() {
   local f=/etc/sudoers.d/fleet tmp
   tmp=$(mktemp)
-  printf '%s ALL=(%s,%s) NOPASSWD: ALL\n' "$user" "$agent" "$git_user" >"$tmp"
+  printf '%s ALL=(%s) NOPASSWD: ALL\n' "$user" "$git_user" >"$tmp"
   visudo -cqf "$tmp" || { rm -f "$tmp"; die "visudo rejected $f"; }
   cmp -s "$tmp" "$f" || install -o root -g root -m 0440 "$tmp" "$f"
   chmod 0440 "$f"
@@ -314,14 +314,14 @@ sudo_final_check() {
     [[ " $(id -nG "$u") " != *" docker "* ]] || die "$u is in group docker"
     [[ $(sudo -n -l -U "$u" 2>&1 || true) != *"may run the following"* ]] || die "$u has sudo"
   done
-  want="$user ALL=($agent,$git_user) NOPASSWD: ALL"
+  want="$user ALL=($git_user) NOPASSWD: ALL"
   [ "$(cat /etc/sudoers.d/fleet)" = "$want" ] || die "/etc/sudoers.d/fleet is not: $want"
   [ "$(stat -c '%U:%G %a' /etc/sudoers.d/fleet)" = "root:root 440" ] || die "/etc/sudoers.d/fleet is not root:root 0440"
   visudo -cq >/dev/null || die "visudo -c fails"
   got=$(sudo -n -l -U "$user" 2>&1 || true)
   [[ $got == *env_reset* && $got != *'!env_reset'* ]] || die "sudo for $user lacks env_reset"
   got=$(sed -n '/may run the following/,$p' <<<"$got" | sed '1d; /^[[:space:]]*$/d; s/^[[:space:]]*//')
-  [ "$got" = "($agent, $git_user) NOPASSWD: ALL" ] || die "$user has sudo beyond ($agent, $git_user): ${got//$'\n'/; }"
+  [ "$got" = "($git_user) NOPASSWD: ALL" ] || die "$user has sudo beyond ($git_user): ${got//$'\n'/; }"
 }
 
 install_packages
