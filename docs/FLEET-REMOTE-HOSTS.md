@@ -49,7 +49,8 @@ sync:
   - `refs/heads/fleet/*` never goes out.
   - It is tried three times. A base branch that cannot fast-forward counts as a failed sync, kept per host and repo.
   - When it still fails, the brief goes with a line: `origin/<base> here is <sha>, canonical is <sha>; fetch, and say so if behind`.
-  - After the push, the host checkout's base branch is fast-forwarded, unless it is checked out dirty or elsewhere.
+  - After the push, the mirror's branches are fetched into the host checkout's `refs/remotes/origin/*`. Its base branch, when nobody has it checked out, moves by fetch alone (git refuses one checked out anywhere).
+  - fleetd never touches a working tree on the host. A checked-out base that is behind is fast-forwarded inside the briefed agent's container, as the agent (`git merge --ff-only`, or a first checkout), where it can only hurt itself. If the container cannot be reached, the brief says: `your base moved: run git merge --ff-only origin/<base> in <checkout>`.
 - **Back (checkout → canonical):** this runs before an agent's report or `done` goes on (at most 20s), and every `sync.every`.
   - It reads the host's checkout `<code>/<repo>`, where agents' commits and pushes land, never the mirror.
   - fleetd lists the checkout's refs first. Only valid ref names (git's `check-ref-format` rules, checked in fleetd) of the form `refs/heads/fleet/<agent>/…`, or `refs/fleet/snap/<task>/…` of the host's own tasks, are fetched, each by name. Nothing else is written anywhere.
@@ -61,7 +62,7 @@ sync:
   - Questions, progress notes and what fleetd writes itself are never held up by a sync.
 - **Own refs only:** snapshot and rescue refs go out only to the host whose agent has that task, so one host's never reach another's mirror.
 - **Staging:** canonical keeps a copy of each mirror's refs under `refs/fleet/mirrors/<host>/`, and of each checkout's under `refs/fleet/checkouts/<host>/`.
-- **First use:** an empty host gets its mirror (`git init --bare`, as `code_user`), the push, the mirror's HEAD, and a clone (as `agent_user`).
+- **First use:** an empty host gets its mirror (`git init --bare`, as `code_user`), the push, the mirror's HEAD, and an empty checkout (`git init` as `agent_user`, its HEAD on the base branch, no files written), which the agent's container checks out.
   - The first push goes in steps along the base branch. A push cut short resumes from the last step that landed.
   - Until it lands, a run for that repo on that host is held: it is placed again with `--queue`, else refused as a conflict.
   - An existing checkout whose `origin` is not the mirror is repointed. A non-empty directory that is no checkout is reported once and then left alone.
@@ -77,11 +78,12 @@ Three users on the host, and agents can write nothing that a git running as flee
 1. **`fleet` (the ssh user)** runs no git itself. It only runs `sudo -n -u` as the other two.
 2. **`code_user`** owns `mirror_dir` and every mirror. No group or other write is allowed, and agents only read them. Every git that touches a mirror runs as `code_user`: init, `symbolic-ref`, and the receive-pack and upload-pack ends of fleetd's push and fetch.
 3. **The guard:** before any of these, a guard refuses the mirror if `<repo>.git` is a symlink, holds a `commondir`, or has anything (`mirror_dir` included) not `code_user`'s or writable by others.
-   - It also walks every parent of `mirror_dir` up to `/`, both as named and as resolved. Each must be root's or `code_user`'s, and writable by neither group nor others. A root-owned sticky directory (like `/tmp`) is the one exception.
-4. **`agent_user`** (the agents' uid) owns the checkouts. fleetd runs git there only as `agent_user`, but on the host, outside any container, so the checkout's config (the agents') must name nothing that runs:
+   - It also walks every parent of `mirror_dir` up to `/`, both as named and as resolved. Each must be root's or `code_user`'s, and writable by neither group nor others, sticky or not: a `mirror_dir` under `/tmp` is refused (tests alone may allow it).
+4. **`agent_user`** (the agents' uid) owns the checkouts. fleetd runs git there only as `agent_user`, but on the host, outside any container, and agents can rewrite the checkout's config (or swap the checkout for a symlink) at any moment, so:
+   - Nothing touches a working tree: only `init`, `fetch` into refs, `ls-remote`, `update-ref`/`symbolic-ref` and `config` run, all with `--git-dir` and no work tree. No `status`, `merge`, `checkout`, `reset` or `clone` with checkout, so no filter, `smudge`, `clean` or `process` can run, whenever it is planted.
    - The mirror is fetched by its path with `--upload-pack=git-upload-pack`, never via `origin`, so `remote.origin.uploadpack` is never read. Only local paths are allowed (`protocol.allow=never`, `protocol.file.allow=always`).
-   - Every `filter.*` key the checkout's config (or the system's) names is set empty for the run, so no `smudge`, `clean` or `process` runs.
-   - `merge.verifySignatures=false`, and `gpg.program` (and its openpgp, x509 and ssh variants) is `/bin/false`. Hooks, fsmonitor, auto-gc and maintenance, submodules and the pager are off. `GIT_CONFIG_GLOBAL=/dev/null` keeps out the agents' user's own global config, and an explicit `--work-tree` keeps out `core.worktree`.
+   - A checkout whose config defines hooks (`hook.<name>.command`, which newer git runs) is not synced, with a note. A checkout that is a symlink is no checkout.
+   - `gpg.program` (and its openpgp, x509 and ssh variants) is `/bin/false`. Hooks, fsmonitor, auto-gc and maintenance, submodules and the pager are off. `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1` keep out global and system config, the upload-pack fleetd's fetches start in the checkout included.
 5. **Agents push into their own checkout:** `origin`'s `pushurl` is the checkout itself. fleetd fetches from it with upload-pack as `agent_user`, so only objects and refs cross, and it takes only the refs this host owns.
 
 `code_user` must have no other rights on the host: no login, no sudo, no docker group, and owning nothing beyond `mirror_dir`.
