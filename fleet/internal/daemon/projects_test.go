@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -145,6 +147,7 @@ func relayed(b *box, part string) bool {
 // Adding a project starts its lead, imports its plan and dispatches what is ready; a merge releases what depends on it.
 func TestImportReleasesAndDispatchesPlanTasks(t *testing.T) {
 	f, boxes, d, repo := projectFleet(t, shopPlan)
+	homes := withSkills(t, f)
 	ctx := context.Background()
 	s, err := f.AddProject(ctx, fleetapi.ProjectAdd{ID: "shop", Repo: "shop"}, t0)
 	if err != nil {
@@ -163,6 +166,9 @@ func TestImportReleasesAndDispatchesPlanTasks(t *testing.T) {
 	}
 	if skills, _ := f.db.TaskSkills(cart.Task); len(skills) != 1 || skills[0] != "postgres" {
 		t.Fatalf("skills: %v", skills)
+	}
+	if _, err := os.Stat(filepath.Join(homes[ft.Agent].home, ".claude", "skills", "postgres", "SKILL.md")); err != nil {
+		t.Fatalf("the plan task's skill was not installed before the brief: %v", err)
 	}
 	b := boxes[ft.Agent]
 	if !relayed(b, "Plan task cart of project shop") || !relayed(b, "Build the cart service.") || !relayed(b, "docs/contracts/cart.md") {

@@ -566,7 +566,7 @@ func (f *Fleet) dispatch(ctx context.Context, p ledger.Project, t *ledger.PlanTa
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchTimeout)
 	defer cancel()
 	rep, err := f.Run(dctx, RunRequest{Brief: f.planBrief(dctx, p, &was, firstNonEmpty(handoff, was.Handoff)), Repo: firstNonEmpty(t.Repo, p.Repo), From: leadOf(p),
-		Task: id, AdminWork: true}, now)
+		Task: id, AdminWork: true, Project: p.ID, Skills: was.Skills}, now)
 	if err != nil {
 		// A brief that went out and did not get through closed its task as undelivered; planTaskClosed keeps it named
 		// until undelivered knows whether it landed. Anything else never reached an agent: back as it was.
@@ -581,13 +581,10 @@ func (f *Fleet) dispatch(ctx context.Context, p ledger.Project, t *ledger.PlanTa
 	return nil
 }
 
-// planTaskStarted files a fleet task under its plan task and hands it what was held for it.
+// planTaskStarted files a fleet task under its plan task and hands it what was held for it; its skills went with the run (giveSkills).
 func (f *Fleet) planTaskStarted(p ledger.Project, t *ledger.PlanTask, agent, task string) {
 	if err := f.db.SetTaskPlan(task, p.ID, t.Milestone, t.ID); err != nil {
 		f.Log("ledger: task plan %s: %v", task, err)
-	}
-	if err := f.db.SetTaskSkills(task, t.Skills); err != nil {
-		f.Log("ledger: task skills %s: %v", task, err)
 	}
 	f.handHeld(p.ID, t.ID, agent, task) // threads.go
 	f.event(agent, "fleet.plan_dispatch", "", map[string]string{"project": p.ID, "item": t.ID, "task": task})
@@ -844,6 +841,15 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 	f.runMu.Unlock()
 	if err != nil {
 		f.Log("project %s: resume %s on %s: %v", p.ID, t.ID, agent, err)
+		f.unreserve(t, was, agent, id, false, now)
+		return true
+	}
+	want, err := f.taskSkills(p.ID, from, t.Skills)
+	if err == nil {
+		err = f.giveSkills(dctx, agent, id, want)
+	}
+	if err != nil {
+		f.Log("project %s: resume %s: skills on %s: %v", p.ID, t.ID, agent, err)
 		f.unreserve(t, was, agent, id, false, now)
 		return true
 	}
