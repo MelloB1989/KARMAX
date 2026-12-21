@@ -164,11 +164,11 @@ func (f *Fleet) PutArtifact(ctx context.Context, agent, name, kind string, r io.
 		kind = ledger.ArtifactOther
 	}
 	if !slices.Contains(artifactKinds, kind) {
-		return nil, fmt.Errorf("kind %q: want one of %s", kind, strings.Join(artifactKinds, ", "))
+		return nil, fmt.Errorf("%w: kind %q: want one of %s", ErrBadInput, kind, strings.Join(artifactKinds, ", "))
 	}
 	name = filepath.Base(filepath.Clean("/" + name))
 	if name == "/" || name == "." {
-		return nil, errors.New("an artifact needs a file name")
+		return nil, fmt.Errorf("%w: an artifact needs a file name", ErrBadInput)
 	}
 	dir := filepath.Join(f.artifactDir(project, task), "added")
 	if err := os.MkdirAll(dir, 0o755); err != nil {

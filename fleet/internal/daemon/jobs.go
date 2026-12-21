@@ -151,17 +151,17 @@ func newJobID(now time.Time) string {
 func (f *Fleet) SubmitJob(ctx context.Context, r fleetapi.JobRequest, now time.Time) (*fleetapi.Job, error) {
 	cp := f.cfg.Compute
 	if !cp.On() || len(f.cfg.BuildHosts) == 0 {
-		return nil, errors.New("compute is off: no build hosts are configured")
+		return nil, fmt.Errorf("%w: compute is off: no build hosts are configured", ErrRefused)
 	}
 	if err := f.known(r.From); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrForbidden, err)
 	}
 	task := f.State(r.From).Task
 	if task == "" {
-		return nil, fmt.Errorf("%s has no task: a job runs for a task", r.From)
+		return nil, fmt.Errorf("%w: %s has no task: a job runs for a task", ErrBadInput, r.From)
 	}
 	if t, err := f.db.Task(task); err != nil || t.Agent != r.From || !t.Closed.IsZero() {
-		return nil, fmt.Errorf("%s has no open task", r.From)
+		return nil, fmt.Errorf("%w: %s has no open task", ErrBadInput, r.From)
 	}
 	project, err := f.db.TaskProject(task)
 	if err != nil {
@@ -172,17 +172,17 @@ func (f *Fleet) SubmitJob(ctx context.Context, r fleetapi.JobRequest, now time.T
 		kind = ledger.JobBuild
 	}
 	if !slices.Contains([]string{ledger.JobBuild, ledger.JobTest, ledger.JobCheck, ledger.JobCustom}, kind) {
-		return nil, fmt.Errorf("kind %q: want build, test, check or custom", kind)
+		return nil, fmt.Errorf("%w: kind %q: want build, test, check or custom", ErrBadInput, kind)
 	}
 	if strings.TrimSpace(r.Cmd) == "" {
-		return nil, errors.New("a job needs a command")
+		return nil, fmt.Errorf("%w: a job needs a command", ErrBadInput)
 	}
 	if !path.IsAbs(r.Dir) {
-		return nil, fmt.Errorf("dir %q: want the worktree's absolute path", r.Dir)
+		return nil, fmt.Errorf("%w: dir %q: want the worktree's absolute path", ErrBadInput, r.Dir)
 	}
 	for _, g := range r.Artifacts {
 		if g == "" || path.IsAbs(g) || slices.Contains(strings.Split(g, "/"), "..") || strings.ContainsAny(g, "\n") {
-			return nil, fmt.Errorf("artifact %q: want a glob inside the worktree", g)
+			return nil, fmt.Errorf("%w: artifact %q: want a glob inside the worktree", ErrBadInput, g)
 		}
 	}
 	ask := config.Capacity{CPU: r.CPU, MemGB: r.MemGB, DiskGB: r.DiskGB}
@@ -197,15 +197,15 @@ func (f *Fleet) SubmitJob(ctx context.Context, r fleetapi.JobRequest, now time.T
 	}
 	if (cp.MaxJob.CPU > 0 && ask.CPU > cp.MaxJob.CPU) || (cp.MaxJob.MemGB > 0 && ask.MemGB > cp.MaxJob.MemGB) ||
 		(cp.MaxJob.DiskGB > 0 && ask.DiskGB > cp.MaxJob.DiskGB) {
-		return nil, fmt.Errorf("the job asks for cpu=%g mem=%gGB disk=%gGB; one job may have at most cpu=%g mem=%gGB disk=%gGB",
-			ask.CPU, ask.MemGB, ask.DiskGB, cp.MaxJob.CPU, cp.MaxJob.MemGB, cp.MaxJob.DiskGB)
+		return nil, fmt.Errorf("%w: the job asks for cpu=%g mem=%gGB disk=%gGB; one job may have at most cpu=%g mem=%gGB disk=%gGB",
+			ErrBadInput, ask.CPU, ask.MemGB, ask.DiskGB, cp.MaxJob.CPU, cp.MaxJob.MemGB, cp.MaxJob.DiskGB)
 	}
 	timeout := time.Duration(r.TimeoutS) * time.Second
 	if timeout <= 0 {
 		timeout = cp.Timeout
 	}
 	if timeout > cp.MaxTimeout {
-		return nil, fmt.Errorf("timeout %s is above max_timeout %s", timeout, cp.MaxTimeout)
+		return nil, fmt.Errorf("%w: timeout %s is above max_timeout %s", ErrBadInput, timeout, cp.MaxTimeout)
 	}
 	if len(r.Secrets) > 0 {
 		if err := f.checkJobSecrets(r.From, r.Secrets, now); err != nil {
@@ -233,7 +233,7 @@ func (f *Fleet) checkJobSecrets(agent string, pairs []string, now time.Time) err
 	for _, p := range pairs {
 		name, secret, ok := strings.Cut(p, "=")
 		if !ok || !envName(name) || secret == "" || seen[name] {
-			return fmt.Errorf("secret %q: want NAME=secret, each NAME once", p)
+			return fmt.Errorf("%w: secret %q: want NAME=secret, each NAME once", ErrBadInput, p)
 		}
 		seen[name] = true
 		granted, err := f.db.Granted(secret, agent, task, now)
