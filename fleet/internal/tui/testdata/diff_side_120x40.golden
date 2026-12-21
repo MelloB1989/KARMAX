@@ -1,0 +1,40 @@
+╭─ Timeline ───────────────────────╮┏━ M internal/relay/relay.go ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+│  ◆ aaaaaaa Merge the relay     5h│┃@@ -10,7 +10,8 @@ import (                                                        ┃
+│  ● bbbbbbb relay: a timeout 1h30m│┃10  // Relay carries a message to a pee…│10  // Relay carries a message to a peer…┃
+│  ◌ ccccccc snapshot: 2 files… 40m│┃11  type Relay struct {                 │11  type Relay struct {                  ┃
+│▸ ● ddddddd relay: test Send    5m│┃12 -    Addr string                     │12 +    Addr    string                   ┃
+╰──────────────────────────────────╯┃                                        │13 +    Timeout time.Duration            ┃
+╭─ Files 5 +8 −4 ──────────────────╮┃13      /* the peers it knows,          │14      /* the peers it knows,           ┃
+│▸ M internal/relay/relay.go  +3 −2│┃14         by name */                   │15         by name */                    ┃
+│  R docs/notes.md            +0 −0│┃15      peers map[string]string         │16      peers map[string]string          ┃
+│  A …nal/relay/relay_test.go +5 −0│┃@@ -40,6 +41,6 @@ func (r *Relay) Send(to, text string) error {                   ┃
+│  D build-1.sh               +0 −2│┃40      if _, ok := r.peers[to]; !ok {  │41      if _, ok := r.peers[to]; !ok {   ┃
+│  B logo.png                   bin│┃41          return fmt.Errorf("no peer …│42          return fmt.Errorf("no peer %…┃
+│                                  │┃42      }                               │43      }                                ┃
+│                                  │┃43 -    return r.post(to, text)         │44 +    return r.post(to, text, "a rathe…┃
+│                                  │┃44  }                                   │45  }                                    ┃
+│                                  │┃                                                                                  ┃
+│                                  │┃                                                                                  ┃
+│                                  │┃                                                                                  ┃
+│                                  │┃                                                                                  ┃
+│                                  │┃                                                                                  ┃
+│                                  │┃                                                                                  ┃
+│                                  │┃                                                                                  ┃
+│                                  │┃                                                                                  ┃
+│                                  │┃                                                                                  ┃
+│                                  │┃                                                                                  ┃
+│                                  │┃                                                                                  ┃
+│                                  │┃                                                                                  ┃
+│                                  │┃                                                                                  ┃
+│                                  │┃                                                                                  ┃
+│                                  │┃                                                                                  ┃
+│                                  │┃                                                                                  ┃
+│                                  │┃                                                                                  ┃
+│                                  │┃                                                                                  ┃
+│                                  │┃                                                                                  ┃
+│                                  │┃                                                                                  ┃
+│                                  │┃                                                                                  ┃
+│                                  │┃                                                                                  ┃
+│                                  │┃                                                                                  ┃
+│                                  │┃at ddddddd · side by side                                                     1/14┃
+╰──────────────────────────────────╯┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛

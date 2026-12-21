@@ -64,6 +64,7 @@ type Manager struct {
 	lastIncomingTargets map[string]map[string]string // agentID -> KARMAX channel ID -> target
 	operatorTargets     map[string]bool              // normalized targets that are the operator (never "proactive")
 	proactiveNotify     func(target, content string) // fired when a message is sent to a NON-operator target
+	intercept           func(channelID string, msg Message) bool
 	bus                 *bus.Log
 	store               *store.Store
 	log                 *zap.Logger
@@ -90,6 +91,15 @@ func NewManager(b *bus.Log, s *store.Store, log *zap.Logger) *Manager {
 func (m *Manager) SetProactiveNotifier(fn func(target, content string)) {
 	m.mu.Lock()
 	m.proactiveNotify = fn
+	m.mu.Unlock()
+}
+
+// SetInterceptor registers a hook that sees each inbound message before it is
+// published; returning true consumes it (an answer to an operator ask), so no
+// agent turn runs on it. The message is still stored.
+func (m *Manager) SetInterceptor(fn func(channelID string, msg Message) bool) {
+	m.mu.Lock()
+	m.intercept = fn
 	m.mu.Unlock()
 }
 
@@ -291,7 +301,11 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 				m.lastIncomingTargets[agentID] = make(map[string]string)
 			}
 			m.lastIncomingTargets[agentID][ch.ID()] = msg.ChannelID
+			intercept := m.intercept
 			m.mu.Unlock()
+			if intercept != nil && intercept(ch.ID(), msg) {
+				continue
+			}
 
 			// Surface metadata fields the proactive proxy uses for routing: group
 			// vs 1:1, chat display name, and whether the bot is being directly
@@ -485,16 +499,66 @@ type Threader interface {
 // A channel that does not thread falls back to an ordinary send and returns an
 // empty id — the caller then simply has no thread to bind, rather than failing.
 func (m *Manager) PostThread(ctx context.Context, channelID, target, thread, content string) (string, error) {
+	threadID, _, err := m.PostThreadID(ctx, channelID, target, thread, content)
+	return threadID, err
+}
+
+// PostThreadID is PostThread that also returns the platform's id for the sent
+// message where a channel that does not thread reports one (WhatsApp), so a
+// later quoted reply can be matched to exactly this message.
+func (m *Manager) PostThreadID(ctx context.Context, channelID, target, thread, content string) (threadID, messageID string, err error) {
 	m.mu.RLock()
 	entry, ok := m.channels[channelID]
 	m.mu.RUnlock()
 	if !ok {
-		return "", fmt.Errorf("no channel %q", channelID)
+		return "", "", fmt.Errorf("no channel %q", channelID)
 	}
 	if t, canThread := entry.channel.(Threader); canThread {
-		return t.PostThread(ctx, target, thread, content)
+		threadID, err = t.PostThread(ctx, target, thread, content)
+		return threadID, "", err
 	}
-	return "", m.SendFrom(ProducerLoop, channelID, target, content)
+	producer := ProducerLoop
+	if p, _ := ctx.Value(producerKey{}).(string); p != "" {
+		producer = p
+	}
+	sent := new(string)
+	err = m.sendFrom(context.WithValue(context.WithoutCancel(ctx), sentIDKey{}, sent), producer, channelID, target, content)
+	return "", *sent, err
+}
+
+type producerKey struct{}
+
+// sentIDKey carries a *string that send fills with the sent message's id.
+type sentIDKey struct{}
+
+// idSender is a channel whose send reports what it sent; WhatsApp's answer is
+// wacli's JSON record of the message.
+type idSender interface {
+	SendReplying(ctx context.Context, target, content, replyTo string) ([]byte, error)
+}
+
+// sentMessageID reads the message id from a send's JSON answer; "" when it
+// names none.
+func sentMessageID(answer []byte) string {
+	var a struct {
+		ID      string `json:"id"`
+		Message struct {
+			ID string `json:"id"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(answer, &a) != nil {
+		return ""
+	}
+	if id := strings.TrimSpace(a.Message.ID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(a.ID)
+}
+
+// WithProducer names the producer a PostThread records when the channel does
+// not thread and the post falls back to a plain send (ProducerLoop otherwise).
+func WithProducer(ctx context.Context, producer string) context.Context {
+	return context.WithValue(ctx, producerKey{}, producer)
 }
 
 // HasChannel reports whether id names a registered channel, so callers can
@@ -674,7 +738,19 @@ func (m *Manager) send(ctx context.Context, producer, channelID, target, content
 	if !IsAnswerProducer(producer) && ctx.Value(conversationalKey{}) == nil {
 		ctx = WithoutPacing(ctx)
 	}
-	if err := entry.channel.Send(ctx, target, content); err != nil {
+	var err error
+	if sent, _ := ctx.Value(sentIDKey{}).(*string); sent != nil {
+		if ids, ok := entry.channel.(idSender); ok {
+			var answer []byte
+			answer, err = ids.SendReplying(ctx, target, content, "")
+			*sent = sentMessageID(answer)
+		} else {
+			err = entry.channel.Send(ctx, target, content)
+		}
+	} else {
+		err = entry.channel.Send(ctx, target, content)
+	}
+	if err != nil {
 		// A bad address is the caller's mistake and is returned to them to fix.
 		// Alerting on it woke the operator over a tool argument, and — because
 		// the alert is itself a message — invited the same failure on the way
