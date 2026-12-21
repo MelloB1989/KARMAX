@@ -84,22 +84,46 @@ func TestAnApprovalCallbackIsOnItsListenerOnly(t *testing.T) {
 	}
 }
 
-// Ten callbacks a minute from one address; the eleventh is refused before its token is looked at.
-func TestAnApprovalCallbackIsRateLimited(t *testing.T) {
+// Ten tries a minute at one approval from an address; the eleventh is refused before its token is looked at, while
+// the same address still answers another approval (KARMAX answers many from one).
+func TestAnApprovalCallbackIsRateLimitedPerApproval(t *testing.T) {
 	f, h := setup(t)
 	for i := range 10 {
 		if got := callbackOn(h, "api", "192.0.2.5:4000", "/v1/approvals/9/callback", "guess"); got != 403 {
 			t.Fatalf("guess %d: %d", i, got)
 		}
 	}
-	if got := callbackOn(h, "api", "192.0.2.5:4001", "/v1/approvals/7/callback", "cb-token"); got != 429 {
-		t.Fatalf("the eleventh from one address: %d, want 429", got)
-	}
-	if got := callbackOn(h, "api", "192.0.2.6:4000", "/v1/approvals/7/callback", "cb-token"); got != 200 {
-		t.Fatalf("another address: %d", got)
+	for _, c := range []struct {
+		addr, path string
+		want       int
+	}{
+		{"192.0.2.5:4001", "/v1/approvals/9/callback", 429},
+		{"192.0.2.6:4000", "/v1/approvals/9/callback", 403}, // another address: its own count
+		{"192.0.2.5:4000", "/v1/approvals/7/callback", 200}, // another approval from the same address
+	} {
+		if got := callbackOn(h, "api", c.addr, c.path, "cb-token"); got != c.want {
+			t.Errorf("%s from %s: %d, want %d", c.path, c.addr, got, c.want)
+		}
 	}
 	if len(f.calls) != 1 {
 		t.Fatalf("calls: %v", f.calls)
+	}
+}
+
+// An address spreading guesses over many approvals is held to 120 a minute in all.
+func TestAnApprovalCallbackIsRateLimitedPerAddressToo(t *testing.T) {
+	l := newCallbackLimit()
+	now := time.Now()
+	for i := range 120 {
+		if !l.allow(int64(i), "192.0.2.5", now) {
+			t.Fatalf("try %d refused", i)
+		}
+	}
+	if l.allow(1000, "192.0.2.5", now) {
+		t.Fatal("the 121st try from one address was let through")
+	}
+	if !l.allow(1000, "192.0.2.6", now) || !l.allow(1000, "192.0.2.5", now.Add(time.Minute)) {
+		t.Fatal("another address, or the next minute, was refused")
 	}
 }
 

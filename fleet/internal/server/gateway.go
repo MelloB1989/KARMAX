@@ -114,7 +114,7 @@ func gatewayRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 	}
 	route("POST /v1/approvals/{id}/approve", decide(true), fullOnly...)
 	route("POST /v1/approvals/{id}/deny", decide(false), fullOnly...)
-	route("POST /v1/approvals/{id}/callback", approvalCallback(ops, newRateLimit(10, time.Minute)), callback)
+	route("POST /v1/approvals/{id}/callback", approvalCallback(ops, newCallbackLimit()), callback)
 }
 
 // requester is who calls the gateway, after operatorWork lets them: an agent
@@ -168,9 +168,9 @@ func listenerOf(r *http.Request) string {
 }
 
 // approvalCallback is POST /v1/approvals/{id}/callback: KARMAX's callback, outside the fleet's tokens, on its listener
-// only, and rate-limited per address. A missing header is 401; a wrong token, or an approval that is not there, 403.
+// only, and rate-limited per approval and address. A missing header is 401; a wrong token, or an approval that is not there, 403.
 // Nothing of the token is logged or echoed.
-func approvalCallback(ops Ops, limit *rateLimit) func(http.ResponseWriter, *http.Request) (any, error) {
+func approvalCallback(ops Ops, limit *callbackLimit) func(http.ResponseWriter, *http.Request) (any, error) {
 	return func(w http.ResponseWriter, r *http.Request) (any, error) {
 		cb, err := opsAs[ApprovalCallbacks](ops)
 		if err != nil {
@@ -179,18 +179,18 @@ func approvalCallback(ops Ops, limit *rateLimit) func(http.ResponseWriter, *http
 		if l := listenerOf(r); l == "" || l != cb.CallbackListen() {
 			return nil, notFound{errors.New("no approval callback on this listener")}
 		}
-		if !limit.allow(clientIP(r), time.Now()) {
-			return nil, tooMany{errors.New("too many callbacks from this address; try again in a minute")}
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			return nil, badRequest{fmt.Errorf("approval %q: want its number", r.PathValue("id"))}
+		}
+		if !limit.allow(id, clientIP(r), time.Now()) {
+			return nil, tooMany{fmt.Errorf("too many callbacks for approval %d; try again in a minute", id)}
 		}
 		auth := r.Header.Get("Authorization")
 		if auth == "" {
 			return nil, unauthorized{errors.New("the approval's callback token is required")}
 		}
 		bearer, _ := strings.CutPrefix(auth, "Bearer ")
-		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-		if err != nil {
-			return nil, badRequest{fmt.Errorf("approval %q: want its number", r.PathValue("id"))}
-		}
 		b, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
 		if err != nil {
 			return nil, badRequest{err}
@@ -211,7 +211,19 @@ func clientIP(r *http.Request) string {
 	return r.RemoteAddr
 }
 
-// rateLimit lets each address n requests in every window.
+// callbackLimit keys the callback's limit by the approval a token is presented for, so one KARMAX address answers
+// many approvals: 10 tries a minute at one approval from an address, and 120 a minute from an address in all.
+type callbackLimit struct{ approval, addr *rateLimit }
+
+func newCallbackLimit() *callbackLimit {
+	return &callbackLimit{approval: newRateLimit(10, time.Minute), addr: newRateLimit(120, time.Minute)}
+}
+
+func (l *callbackLimit) allow(id int64, addr string, now time.Time) bool {
+	return l.addr.allow(addr, now) && l.approval.allow(fmt.Sprintf("%d@%s", id, addr), now)
+}
+
+// rateLimit lets each key (an address) n requests in every window.
 type rateLimit struct {
 	mu     sync.Mutex
 	n      int
