@@ -26,7 +26,7 @@ type Remote interface {
 
 // noHooks is every git fleetd runs, here or on a host: hooks and commands a
 // repo's config could name never run.
-var noHooks = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.alternateRefsCommand=true", "-c", "receive.autogc=false", "-c", "core.fsmonitor=false"}
+var noHooks = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.alternateRefsCommand=true", "-c", "receive.autogc=false", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false"}
 
 // overLink keeps fleetd's own git to ssh, never another transport a remote could name.
 var overLink = []string{"-c", "protocol.allow=never", "-c", "protocol.ssh.allow=always"}
