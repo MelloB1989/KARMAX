@@ -1,8 +1,11 @@
 package views
 
 import (
+	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -149,17 +152,53 @@ vars: {repo: "{{project.repo}}", since: 1d}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.Expand(s.Source.Command[2], map[string]string{"repo": "/srv/app"})
-	if err != nil || got != "git -C /srv/app log --since=1d" {
-		t.Errorf("expand = %q, %v", got, err)
+	// values in an sh -c script are quoted
+	argv, err := s.ExpandArgv(map[string]string{"repo": "/srv/my app; rm -rf ~ 'x'"})
+	if want := `git -C '/srv/my app; rm -rf ~ '\''x'\''' log --since='1d'`; err != nil || argv[2] != want {
+		t.Errorf("argv = %q, %v; want %q", argv, err, want)
 	}
-	if _, err := s.Expand(s.Source.Command[2], nil); err == nil || !strings.Contains(err.Error(), `the project has no "repo"`) {
+	if _, err := s.ExpandArgv(nil); err == nil || !strings.Contains(err.Error(), `the project has no "repo"`) {
 		t.Errorf("missing project value: %v", err)
 	}
 	// a project value is never itself expanded
-	got, _ = s.Expand("{{project.x}}", map[string]string{"x": "{{project.y}}"})
+	got, _ := s.Expand("{{project.x}}", map[string]string{"x": "{{project.y}}"})
 	if got != "{{project.y}}" {
 		t.Errorf("expanded twice: %q", got)
+	}
+	got, err = s.Expand(`{{"{{"}}json .}} {{"{{"}} {{ project.x }}`, map[string]string{"x": "v"})
+	if err != nil || got != "{{json .}} {{ v" {
+		t.Errorf("literal {{: %q, %v", got, err)
+	}
+
+	for _, tc := range []struct {
+		cmd    string
+		quoted []bool
+	}{
+		{`[sh, -c, "echo {{project.x}}"]`, []bool{false, false, true}},
+		{`[/bin/bash, -lc, "{{project.x}}", "{{project.x}}"]`, []bool{false, false, true, false}},
+		{`[sh, -e, -c, "{{project.x}}"]`, []bool{false, false, false, true}},
+		{`[git, -c, "{{project.x}}"]`, []bool{false, false, false}},
+		{`[sh, script.sh, -c, "{{project.x}}"]`, []bool{false, false, false, false}},
+		{`[docker, ps, --format, '{{"{{"}}json .}}']`, []bool{false, false, false, false}},
+	} {
+		s, err := Parse("v/x.yaml", []byte("source: {command: "+tc.cmd+"}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		argv, err := s.ExpandArgv(map[string]string{"x": "a b"})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.cmd, err)
+		}
+		for i, q := range tc.quoted {
+			if strings.Contains(argv[i], "'a b'") != q {
+				t.Errorf("%s: argv[%d] = %q, quoted %v", tc.cmd, i, argv[i], q)
+			}
+		}
+	}
+
+	s, _ = Parse("v/x.yaml", []byte("source: {command: ['{{project.x}}', a]}"))
+	if _, err := s.ExpandArgv(map[string]string{"x": " "}); err == nil || !strings.Contains(err.Error(), "the program is empty") {
+		t.Errorf("empty argv[0]: %v", err)
 	}
 }
 
@@ -193,4 +232,44 @@ func TestLoad(t *testing.T) {
 	if specs, errs := Load(filepath.Join(dir, "missing")); specs != nil || errs != nil {
 		t.Errorf("missing dir: %v %v", specs, errs)
 	}
+}
+
+func TestSchemaMatches(t *testing.T) {
+	b, err := os.ReadFile("schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type obj struct {
+		Properties map[string]struct {
+			Enum       []string `json:"enum"`
+			Properties map[string]struct {
+				Enum []string `json:"enum"`
+			} `json:"properties"`
+			Items struct {
+				Properties map[string]struct {
+					Enum []string `json:"enum"`
+				} `json:"properties"`
+			} `json:"items"`
+		} `json:"properties"`
+	}
+	var s obj
+	if err := json.Unmarshal(b, &s); err != nil {
+		t.Fatal(err)
+	}
+	same := func(what string, got []string, want []string) {
+		t.Helper()
+		if !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want))) {
+			t.Errorf("schema %s = %v, want %v", what, got, want)
+		}
+	}
+	same("keys", slices.Collect(maps.Keys(s.Properties)), keys[""])
+	same("source keys", slices.Collect(maps.Keys(s.Properties["source"].Properties)), keys["source"])
+	same("column keys", slices.Collect(maps.Keys(s.Properties["columns"].Items.Properties)), keys["columns[]"])
+	same("board keys", slices.Collect(maps.Keys(s.Properties["board"].Properties)), keys["board"])
+	same("on_enter keys", slices.Collect(maps.Keys(s.Properties["on_enter"].Properties)), keys["on_enter"])
+	same("layouts", s.Properties["layout"].Enum, Layouts)
+	same("fleet kinds", s.Properties["source"].Properties["fleet"].Enum, FleetKinds)
+	same("formats", s.Properties["source"].Properties["format"].Enum, Formats)
+	same("cell formats", s.Properties["columns"].Items.Properties["format"].Enum, CellFmts)
+	same("opens", s.Properties["on_enter"].Properties["open"].Enum, Opens)
 }

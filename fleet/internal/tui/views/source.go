@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"os"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -38,7 +40,7 @@ type Env struct {
 	Project map[string]string // {{project.*}}: name, repo, dir, …
 	Fleet   FleetData
 	Runner  CommandRunner
-	Files   fs.FS // the project dir, for file sources
+	Dir     string // the project dir, for file sources
 	Now     func() time.Time
 }
 
@@ -61,17 +63,13 @@ func NewSource(s *Spec, env Env) (Source, error) {
 		if env.Runner == nil {
 			return nil, errors.New("commands cannot run here")
 		}
-		argv := make([]string, len(s.Source.Command))
-		for i, a := range s.Source.Command {
-			v, err := s.Expand(a, env.Project)
-			if err != nil {
-				return nil, fmt.Errorf("source.command[%d]: %v", i, err)
-			}
-			argv[i] = v
+		argv, err := s.ExpandArgv(env.Project)
+		if err != nil {
+			return nil, err
 		}
 		return &commandSource{view: s.Name, argv: argv, timeout: s.Source.Timeout, format: s.Source.Format, run: env.Runner}, nil
 	case s.Source.File != "":
-		if env.Files == nil {
+		if env.Dir == "" {
 			return nil, errors.New("project files are not available here")
 		}
 		p, err := s.Expand(s.Source.File, env.Project)
@@ -81,7 +79,7 @@ func NewSource(s *Spec, env Env) (Source, error) {
 		if !fs.ValidPath(p) {
 			return nil, fmt.Errorf("source.file: %q is not a path inside the project", p)
 		}
-		return &fileSource{fsys: env.Files, path: p, format: s.Source.Format}, nil
+		return &fileSource{dir: env.Dir, path: p, format: s.Source.Format}, nil
 	}
 	return nil, errors.New("the spec has no source")
 }
@@ -109,24 +107,77 @@ func (c *commandSource) Fetch(ctx context.Context) (Rows, error) {
 }
 
 type fileSource struct {
-	fsys   fs.FS
+	dir    string
 	path   string
 	format string
 }
 
+// Fetch reads the file through an os.Root, so neither .. nor a symlink
+// leaves the project dir; only a regular file is read, at most MaxOutput.
 func (f *fileSource) Fetch(ctx context.Context) (Rows, error) {
-	if st, err := fs.Stat(f.fsys, f.path); err == nil && st.Size() > MaxOutput {
-		return Rows{}, fmt.Errorf("%s: larger than %d MiB", f.path, MaxOutput>>20)
+	type result struct {
+		b   []byte
+		err error
 	}
-	b, err := fs.ReadFile(f.fsys, f.path)
-	if err != nil {
-		return Rows{}, err
+	done := make(chan result, 1)
+	go func() {
+		b, err := f.read()
+		done <- result{b, err}
+	}()
+	var res result
+	select {
+	case <-ctx.Done():
+		return Rows{}, fmt.Errorf("%s: %v", f.path, ctx.Err())
+	case res = <-done:
 	}
-	r, err := ParseFormat(f.format, b)
+	if res.err != nil {
+		return Rows{}, res.err
+	}
+	r, err := ParseFormat(f.format, res.b)
 	if err != nil {
 		return Rows{}, fmt.Errorf("%s: %v", f.path, err)
 	}
 	return r, nil
+}
+
+func (f *fileSource) read() ([]byte, error) {
+	root, err := os.OpenRoot(f.dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	st, err := root.Stat(f.path)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %v", f.path, unwrapPath(err))
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: not a regular file", f.path)
+	}
+	if st.Size() > MaxOutput {
+		return nil, fmt.Errorf("%s: larger than %d MiB", f.path, MaxOutput>>20)
+	}
+	fh, err := root.Open(f.path)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %v", f.path, unwrapPath(err))
+	}
+	defer fh.Close()
+	b, err := io.ReadAll(io.LimitReader(fh, MaxOutput+1))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %v", f.path, unwrapPath(err))
+	}
+	if len(b) > MaxOutput {
+		return nil, fmt.Errorf("%s: larger than %d MiB", f.path, MaxOutput>>20)
+	}
+	return b, nil
+}
+
+// unwrapPath drops a PathError's op and path, which name the project dir.
+func unwrapPath(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err
+	}
+	return err
 }
 
 type fleetSource struct {

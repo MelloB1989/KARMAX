@@ -18,9 +18,11 @@ func (m *Model) View(w, h int) (out string) {
 		return ""
 	}
 	m.lastW, m.lastH = w, h
+	m.renderErr = nil
 	defer func() {
 		if p := recover(); p != nil {
-			out = m.errorPanel(fmt.Errorf("render failed: %v", p), w, h)
+			m.renderErr = fmt.Errorf("render failed: %v", p)
+			out = m.errorPanel(m.renderErr, w, h)
 		}
 	}()
 	if m.bad != nil {
@@ -30,7 +32,7 @@ func (m *Model) View(w, h int) (out string) {
 		if m.fetchErr != nil {
 			return m.errorPanel(m.fetchErr, w, h)
 		}
-		return fillBody(append(make([]string, h/2), center(m.theme.muted().Render("loading "+m.spec.Title+"…"), w)), w, h)
+		return fillBody(append(make([]string, h/2), center(m.theme.muted().Render("loading "+m.Title()+"…"), w)), w, h)
 	}
 	body := h - 1
 	var lines []string
@@ -71,9 +73,9 @@ func (m *Model) errorPanel(err error, w, h int) string {
 	t := m.theme
 	title := "view error"
 	if m.spec != nil {
-		title = clean(m.spec.Title) + ": " + title
+		title = m.Title() + ": " + title
 		if m.bad == nil {
-			title = clean(m.spec.Title) + ": fetch failed"
+			title = m.Title() + ": fetch failed"
 		}
 	}
 	lines := []string{"", " " + t.danger().Render("⚠ "+title), ""}
@@ -114,7 +116,7 @@ func (m *Model) status(w int) string {
 	case m.loading:
 		right = t.muted().Render("refreshing…")
 	default:
-		right = t.muted().Render("updated " + agoOrNever(m.now(), m.fetched) + " ago")
+		right = t.muted().Render("updated " + agoOrNever(m.now(), m.fetched))
 	}
 	right += " "
 	room := w - lipgloss.Width(left) - 1
@@ -135,7 +137,7 @@ func agoOrNever(now, at time.Time) string {
 	if at.IsZero() {
 		return "never"
 	}
-	return age(now.Sub(at))
+	return age(now.Sub(at)) + " ago"
 }
 
 func firstLine(s string) string {
@@ -271,6 +273,15 @@ func numbers(v any) []float64 {
 // the others to their content, shrunk widest first; columns that still do
 // not fit are dropped.
 func (m *Model) widths(cols []Column, w int) ([]Column, []int) {
+	c := &m.wCache
+	if c.w != int64(w) || c.gen != m.gen || c.ws == nil {
+		c.cols, c.ws = m.measure(cols, w)
+		c.w, c.gen = int64(w), m.gen
+	}
+	return c.cols, c.ws
+}
+
+func (m *Model) measure(cols []Column, w int) ([]Column, []int) {
 	ws := make([]int, len(cols))
 	for i, c := range cols {
 		switch {
@@ -334,10 +345,12 @@ func (m *Model) row(cols []Column, ws []int, r Row) string {
 	return strings.Join(parts, " ")
 }
 
-// line is a drawn line and the shown row it belongs to (-1: none).
+// line is a drawn line and the shown row it belongs to (-1: none). draw,
+// when set, draws s only if the line is in view.
 type line struct {
-	s   string
-	row int
+	s    string
+	row  int
+	draw func() string
 }
 
 // window is lines cut to h, scrolled to keep the selected row's first line
@@ -364,6 +377,9 @@ func (m *Model) window(ls []line, h int) []string {
 		mark := "  "
 		if l.row == m.sel && l.row >= 0 {
 			mark = m.theme.selected().Render("▌ ")
+		}
+		if l.draw != nil {
+			l.s = l.draw()
 		}
 		out = append(out, mark+l.s)
 	}
@@ -414,7 +430,7 @@ func (m *Model) table(w, h int) []string {
 		if g, ok := m.groupHead(i); ok {
 			ls = append(ls, line{s: g, row: -1})
 		}
-		ls = append(ls, line{s: m.row(cols, ws, r), row: i})
+		ls = append(ls, line{row: i, draw: func() string { return m.row(cols, ws, r) }})
 	}
 	return append(out, m.window(ls, h-1)...)
 }
@@ -429,22 +445,24 @@ func (m *Model) listLines(w int) []line {
 		if g, ok := m.groupHead(i); ok {
 			ls = append(ls, line{s: g, row: -1})
 		}
-		var s string
-		for j, c := range m.cols {
-			v := m.cell(c, Lookup(r, c.Field), 16)
-			if ansi.Strip(v) == "" || ansi.Strip(v) == "—" {
-				continue
+		ls = append(ls, line{row: i, draw: func() string {
+			var s string
+			for j, c := range m.cols {
+				v := m.cell(c, Lookup(r, c.Field), 16)
+				if ansi.Strip(v) == "" || ansi.Strip(v) == "—" {
+					continue
+				}
+				switch {
+				case j == 0:
+					s = t.strong().Render(ansi.Strip(v))
+				case s == "":
+					s = v
+				default:
+					s += t.muted().Render(" · ") + v
+				}
 			}
-			switch {
-			case j == 0:
-				s = t.strong().Render(ansi.Strip(v))
-			case s == "":
-				s = v
-			default:
-				s += t.muted().Render(" · ") + v
-			}
-		}
-		ls = append(ls, line{s: s, row: i})
+			return s
+		}})
 	}
 	return ls
 }
@@ -467,8 +485,10 @@ func (m *Model) kvLines(w int) []line {
 			ls = append(ls, line{row: -1})
 		}
 		for _, c := range m.cols {
-			k := m.theme.muted().Render(fit(clean(c.Title), kw))
-			ls = append(ls, line{s: k + "  " + m.cell(c, Lookup(r, c.Field), max(4, w-kw-4)), row: i})
+			ls = append(ls, line{row: i, draw: func() string {
+				k := m.theme.muted().Render(fit(clean(c.Title), kw))
+				return k + "  " + m.cell(c, Lookup(r, c.Field), max(4, w-kw-4))
+			}})
 		}
 	}
 	return ls
@@ -501,6 +521,9 @@ func (m *Model) lanes() []lane {
 func (m *Model) board(w, h int) []string {
 	t := m.theme
 	lanes := m.lanes()
+	if h <= 0 {
+		return nil
+	}
 	if len(lanes) == 0 {
 		return m.empty(w)
 	}
@@ -592,23 +615,45 @@ func (m *Model) textLines() int {
 }
 
 func (m *Model) markdown(w, h int) []string {
-	src := m.rows.Text
-	if src == "" && len(m.rows.Items) > 0 {
-		var b strings.Builder
-		for _, r := range m.shown {
-			for _, c := range m.cols {
-				fmt.Fprintf(&b, "- **%s**: %s\n", clean(c.Title), clean(Text(Lookup(r, c.Field))))
-			}
-			b.WriteString("\n")
-		}
-		src = b.String()
-	}
-	key := fmt.Sprintf("%d\x00%s", w, src)
+	// a fetch renders markdown text ahead at the last width; this draws
+	// only after a resize, or for rows shown as markdown
+	key := [2]int64{int64(w), m.mdGen()}
 	if m.mdCache == nil || m.mdCacheFor != key {
-		m.mdCache, m.mdCacheFor = renderMarkdown(stripControls(src), w, m.theme.Dark), key
+		src := m.rows.Text
+		if src == "" && len(m.rows.Items) > 0 {
+			var b strings.Builder
+			for _, r := range m.shown {
+				for _, c := range m.cols {
+					fmt.Fprintf(&b, "- **%s**: %s\n", clean(c.Title), clean(Text(Lookup(r, c.Field))))
+				}
+				b.WriteString("\n")
+				if b.Len() > MaxMarkdown {
+					break
+				}
+			}
+			src = b.String()
+		}
+		m.mdCache, m.mdCacheFor = renderMarkdown(capMarkdown(src), w, m.theme.Dark), key
 	}
 	m.scroll = max(0, min(m.scroll, len(m.mdCache)-h))
 	return m.mdCache[m.scroll:min(len(m.mdCache), m.scroll+h)]
+}
+
+// MaxMarkdown is how much markdown a view renders; the rest is cut.
+const MaxMarkdown = 256 << 10
+
+func capMarkdown(s string) string {
+	if len(s) > MaxMarkdown {
+		s = strings.ToValidUTF8(s[:MaxMarkdown], "") + "\n\n… (cut at 256 KiB)\n"
+	}
+	return stripControls(s)
+}
+
+func (m *Model) mdGen() int64 {
+	if m.rows.Text != "" {
+		return m.dataGen
+	}
+	return m.gen
 }
 
 func renderMarkdown(md string, w int, dark bool) []string {
@@ -645,10 +690,13 @@ func stripControls(s string) string {
 }
 
 func (m *Model) logLines() []string {
+	if m.logCache != nil && m.logFor == m.gen {
+		return m.logCache
+	}
 	if len(m.shown) == 0 && m.rows.Text == "" {
 		return nil
 	}
-	var out []string
+	out := []string{}
 	for _, r := range m.shown {
 		if l, ok := r["line"]; ok && len(r) == 1 {
 			out = append(out, clean(Text(l)))
@@ -662,6 +710,7 @@ func (m *Model) logLines() []string {
 		}
 		out = append(out, strings.Join(parts, "  "))
 	}
+	m.logCache, m.logFor = out, m.gen
 	return out
 }
 
@@ -732,7 +781,7 @@ func (m *Model) split(w, h int) []string {
 	rw := w - lw - 1
 	left := m.table(lw, h)
 	var right []string
-	if r := m.selected(); r != nil {
+	if r := m.selected(); r != nil && len(m.cols) > 0 {
 		fields := m.rows.Columns
 		kw := 0
 		for _, f := range fields {

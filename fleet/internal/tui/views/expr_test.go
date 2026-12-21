@@ -17,6 +17,8 @@ func TestExprMatch(t *testing.T) {
 		"meta":       map[string]any{"owner": "agent-01", "n": float64(2)},
 		"title":      "Fix the TUI bar",
 		"dur":        90 * time.Second,
+		"ver":        "v1.20",
+		"quote":      `a"b'c\`,
 	}
 	for _, tc := range []struct {
 		src  string
@@ -29,7 +31,24 @@ func TestExprMatch(t *testing.T) {
 		{`missing == ""`, true},
 		{`missing == null`, true},
 		{`missing != ""`, false},
-		{`blocked_on == null`, false},
+		{`blocked_on == null`, true},
+		{`blocked_on != null`, false},
+		{`state == null`, false},
+		{`state != null`, true},
+		{`missing <= ""`, false},
+		{`missing >= 0`, false},
+		{`blocked_on < "a"`, false},
+		{`pct < 50`, true},
+		{`nopct < 50`, false},
+		{`nopct > 50`, false},
+		{`"9%" > 80`, false},
+		{`"9%" < 80`, false},
+		{`state > 1`, false},
+		{`ver matches "^v\d+\.\d+$"`, true},
+		{`ver matches "^v\d+\.\d+\.x$"`, false},
+		{`ver == "v1\.20"`, false},
+		{`quote == "a\"b'c\\"`, true},
+		{`quote == 'a"b\'c\\'`, true},
 		{`state == "parked" || blocked_on != ""`, true},
 		{`state == "working" || blocked_on != ""`, false},
 		{`age > 60 && age <= 3600`, true},
@@ -66,7 +85,7 @@ func TestExprMatch(t *testing.T) {
 		{`state == "parked" && age > 1 || false && true`, true},
 		{`false && true || true`, true},
 		{`state < "q"`, true},
-		{`missing < 0`, true},
+		{`missing < 0`, false},
 		{"title contains \"the\\\"\"", false},
 	} {
 		e, err := Compile(tc.src)

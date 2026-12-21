@@ -151,7 +151,7 @@ func newModel(t *testing.T, name, src string, rows Rows) *Model {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := New(s, Env{Now: func() time.Time { return t0 }, Fleet: &fakeFleet{}, Runner: &fakeRunner{}, Files: os.DirFS(".")}, DefaultTheme(true))
+	m := New(s, Env{Now: func() time.Time { return t0 }, Fleet: &fakeFleet{}, Runner: &fakeRunner{}, Dir: "."}, DefaultTheme(true))
 	m.SetRows(rows, nil, t0.Add(-12*time.Second))
 	return m
 }
@@ -205,14 +205,111 @@ func TestGoldenErrors(t *testing.T) {
 func TestTinySizes(t *testing.T) {
 	for name, l := range layoutSpecs {
 		m := newModel(t, name, l.spec, l.rows())
-		for _, sz := range [][2]int{{1, 1}, {5, 2}, {20, 3}, {33, 7}} {
+		for _, sz := range [][2]int{{1, 1}, {5, 2}, {20, 3}, {33, 7}, {80, 1}, {80, 2}, {1, 24}} {
 			checkSize(t, m.View(sz[0], sz[1]), sz[0], sz[1])
+			if m.renderErr != nil {
+				t.Errorf("%s at %dx%d: %v", name, sz[0], sz[1], m.renderErr)
+			}
 		}
 		if m.View(0, 5) != "" {
 			t.Errorf("%s: drew at width 0", name)
 		}
 		m = newModel(t, name, l.spec, Rows{})
 		checkSize(t, m.View(80, 24), 80, 24)
+		if m.renderErr != nil {
+			t.Errorf("%s with no rows: %v", name, m.renderErr)
+		}
+	}
+}
+
+func TestTinySizesDrawForReal(t *testing.T) {
+	// a board one line high, a split with no columns
+	m := newModel(t, "board", layoutSpecs["board"].spec, taskRows())
+	m.View(80, 2)
+	if m.renderErr != nil {
+		t.Errorf("board h=2: %v", m.renderErr)
+	}
+	m = newModel(t, "split", "source: {fleet: tasks}\nlayout: split\n", Rows{Items: []map[string]any{{}}})
+	m.View(80, 10)
+	if m.renderErr != nil {
+		t.Errorf("split without columns: %v", m.renderErr)
+	}
+}
+
+func TestStaleness(t *testing.T) {
+	m := newModel(t, "tasks", tableSpec, taskRows())
+	if m.fetched != t0.Add(-12*time.Second) {
+		t.Fatalf("fetched = %v", m.fetched)
+	}
+	m.SetRows(Rows{}, errors.New("away"), t0)
+	m.SetRows(Rows{}, errors.New("away"), t0.Add(time.Minute))
+	if m.fetched != t0.Add(-12*time.Second) {
+		t.Errorf("a failed fetch moved fetched to %v", m.fetched)
+	}
+}
+
+type hungSource struct{ release chan struct{} }
+
+func (h hungSource) Fetch(context.Context) (Rows, error) {
+	<-h.release
+	return Rows{Columns: []string{"n"}, Items: []map[string]any{{"n": 1}}}, nil
+}
+
+func TestHungFetch(t *testing.T) {
+	h := hungSource{make(chan struct{})}
+	defer close(h.release)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := safeFetch(ctx, h); err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Errorf("safeFetch on a hung source: %v", err)
+	}
+
+	now := t0
+	s, _ := Parse("views/n.yaml", []byte("source: {fleet: jobs}\nrefresh: 2s"))
+	m := New(s, Env{Fleet: &fakeFleet{}, Now: func() time.Time { return now }}, DefaultTheme(false))
+	m.src = h
+	stuck := m.fetch()
+	if !m.loading || stuck == nil {
+		t.Fatal("no fetch")
+	}
+	m.Update(tickMsg{id: m.id, gen: m.tickGen})
+	if !m.loading {
+		t.Error("gave up on a fetch at once")
+	}
+	now = now.Add(s.Source.Timeout + 3*fetchGrace)
+	_, cmd := m.Update(tickMsg{id: m.id, gen: m.tickGen})
+	if m.fetchErr == nil || !strings.Contains(m.fetchErr.Error(), "did not finish") {
+		t.Errorf("watchdog: loading %v, err %v", m.loading, m.fetchErr)
+	}
+	if cmd == nil || !m.loading {
+		t.Error("the watchdog did not let the next fetch start")
+	}
+	// the stuck fetch's late result is dropped
+	m.Update(fetchedMsg{id: m.id, seq: m.seq - 1, rows: Rows{Items: []map[string]any{{"n": 9}}}, at: now})
+	if m.have {
+		t.Error("took a superseded fetch's rows")
+	}
+}
+
+func TestTitleTemplateAndControls(t *testing.T) {
+	s, err := Parse("views/t.yaml", []byte("title: \"{{project.name}} log\"\nsource: {fleet: tasks}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(s, Env{Fleet: &fakeFleet{}, Project: map[string]string{"name": "app\x1b]0;pwned\x07\nx"}}, DefaultTheme(true))
+	if got := m.Title(); got != "app x log" {
+		t.Errorf("title = %q", got)
+	}
+	m.SetRows(Rows{Columns: []string{"a"}, Items: []map[string]any{{"a": "ok\x1b[2J\x1b]8;;http://example.com\x07link\x1b]8;;\x07\rz"}}}, nil, t0)
+	m.SetRows(Rows{}, errors.New("bad\x1b[31m\nthing\x1b]0;t\x07"), t0)
+	v := m.View(80, 6)
+	if strings.ContainsAny(ansi.Strip(v), "\x1b\x07\r") || !strings.Contains(ansi.Strip(v), "oklink z") || !strings.Contains(ansi.Strip(v), "bad") {
+		t.Errorf("view:\n%q", ansi.Strip(v))
+	}
+	for _, l := range strings.Split(v, "\n") {
+		if strings.Contains(l, "]0;") || strings.Contains(l, "]8;") {
+			t.Errorf("an OSC survived: %q", l)
+		}
 	}
 }
 

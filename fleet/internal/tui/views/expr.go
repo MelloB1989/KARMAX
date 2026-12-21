@@ -14,6 +14,11 @@ import (
 // The where language: field names, string/number/bool/null literals, lists,
 // ==, !=, <, <=, >, >=, in, contains, matches "re", !, && and ||, with
 // parentheses. It reads a row and calls nothing.
+//
+// Null: a missing field, an explicit null and "" are one empty value. They
+// equal each other, so x == null and x == "" both mean x is empty. <, <=, >
+// and >= are false when either side is empty, or when one side is a number
+// and the other is not. Sorting puts empty values first.
 
 // Limits on an expression.
 const (
@@ -92,14 +97,19 @@ func (n compare) eval(r Row) any {
 		return equal(a, b)
 	case "!=":
 		return !equal(a, b)
-	case "<":
-		return Compare(a, b) < 0
-	case "<=":
-		return Compare(a, b) <= 0
-	case ">":
-		return Compare(a, b) > 0
-	case ">=":
-		return Compare(a, b) >= 0
+	case "<", "<=", ">", ">=":
+		c, ok := order(a, b)
+		switch {
+		case !ok:
+			return false
+		case n.op == "<":
+			return c < 0
+		case n.op == "<=":
+			return c <= 0
+		case n.op == ">":
+			return c > 0
+		}
+		return c >= 0
 	case "in":
 		return contains(b, a)
 	case "contains":
@@ -189,13 +199,8 @@ func Text(v any) string {
 }
 
 func equal(a, b any) bool {
-	if a == nil || b == nil {
-		// a missing field equals null and ""
-		s, ok := a.(string)
-		if a == nil {
-			s, ok = b.(string)
-		}
-		return a == b || ok && s == ""
+	if empty(a) || empty(b) {
+		return empty(a) && empty(b)
 	}
 	if x, ok := a.(bool); ok {
 		y, ok := b.(bool)
@@ -212,26 +217,61 @@ func equal(a, b any) bool {
 	return Text(a) == Text(b)
 }
 
-// Compare orders two values: numerically when both are numbers, else as
-// text. nil sorts first.
-func Compare(a, b any) int {
+// empty is whether v is null, missing or "".
+func empty(v any) bool {
+	s, ok := v.(string)
+	return v == nil || ok && s == ""
+}
+
+// order compares a and b for <, <=, > and >=: as numbers, times or text
+// when both are; not at all (false) otherwise.
+func order(a, b any) (int, bool) {
+	if empty(a) || empty(b) {
+		return 0, false
+	}
+	x, xn := number(a)
+	y, yn := number(b)
 	switch {
-	case a == nil && b == nil:
-		return 0
-	case a == nil:
+	case xn && yn:
+		return cmpFloat(x, y), true
+	case xn || yn:
+		return 0, false
+	}
+	ta, at := a.(time.Time)
+	tb, bt := b.(time.Time)
+	switch {
+	case at && bt:
+		return ta.Compare(tb), true
+	case at || bt:
+		return 0, false
+	}
+	return strings.Compare(Text(a), Text(b)), true
+}
+
+func cmpFloat(x, y float64) int {
+	switch {
+	case x < y:
 		return -1
-	case b == nil:
+	case x > y:
+		return 1
+	}
+	return 0
+}
+
+// Compare orders two values: numerically when both are numbers, else as
+// text. Empty values sort first.
+func Compare(a, b any) int {
+	switch ea, eb := empty(a), empty(b); {
+	case ea && eb:
+		return 0
+	case ea:
+		return -1
+	case eb:
 		return 1
 	}
 	if x, ok := number(a); ok {
 		if y, ok := number(b); ok {
-			switch {
-			case x < y:
-				return -1
-			case x > y:
-				return 1
-			}
-			return 0
+			return cmpFloat(x, y)
 		}
 	}
 	if x, ok := a.(time.Time); ok {
@@ -326,7 +366,11 @@ func lex(s string) ([]token, error) {
 						b.WriteByte('\n')
 					case 't':
 						b.WriteByte('\t')
+					case '"', '\'', '\\':
+						b.WriteByte(s[j])
 					default:
+						// \d, \. and the like stay for matches
+						b.WriteByte('\\')
 						b.WriteByte(s[j])
 					}
 					continue

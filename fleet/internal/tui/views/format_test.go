@@ -2,11 +2,14 @@ package views
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -20,18 +23,21 @@ func TestParseFormat(t *testing.T) {
 		text             string
 	}{
 		{"json array", "json", `[{"b":1,"a":"x"},{"c":true,"a":"y"}]`, []string{"b", "a", "c"},
-			[]map[string]any{{"b": float64(1), "a": "x"}, {"c": true, "a": "y"}}, ""},
+			[]map[string]any{{"b": json.Number("1"), "a": "x"}, {"c": true, "a": "y"}}, ""},
 		{"json items", "json", `{"total":2,"items":[{"k":"v"}]}`, []string{"k"}, []map[string]any{{"k": "v"}}, ""},
-		{"json object", "json", `{"z":1,"y":[1,2]}`, []string{"z", "y"}, []map[string]any{{"z": float64(1), "y": []any{float64(1), float64(2)}}}, ""},
-		{"json scalars", "json", `["a", 2]`, []string{"value"}, []map[string]any{{"value": "a"}, {"value": float64(2)}}, ""},
+		{"json object", "json", `{"z":1,"y":[1,2]}`, []string{"z", "y"}, []map[string]any{{"z": json.Number("1"), "y": []any{json.Number("1"), json.Number("2")}}}, ""},
+		{"json scalars", "json", `["a", 2]`, []string{"value"}, []map[string]any{{"value": "a"}, {"value": json.Number("2")}}, ""},
 		{"json empty", "json", `[]`, nil, nil, ""},
 		{"jsonl", "jsonl", "{\"a\":1}\n\n{\"b\":\"x\",\"a\":2}\n", []string{"a", "b"},
-			[]map[string]any{{"a": float64(1)}, {"b": "x", "a": float64(2)}}, ""},
+			[]map[string]any{{"a": json.Number("1")}, {"b": "x", "a": json.Number("2")}}, ""},
 		{"table tabs", "table", "hash\tauthor\tsubject\nabc1\tagent-01\tfix the bar\n", []string{"hash", "author", "subject"},
 			[]map[string]any{{"hash": "abc1", "author": "agent-01", "subject": "fix the bar"}}, ""},
 		{"table spaces", "table", "NAME   STATE   NOTE\nweb    up      all good here\ndb     down\n", []string{"NAME", "STATE", "NOTE"},
 			[]map[string]any{{"NAME": "web", "STATE": "up", "NOTE": "all good here"}, {"NAME": "db", "STATE": "down", "NOTE": ""}}, ""},
-		{"table dup header", "table", "a a\n1 2\n", []string{"a", "col2"}, []map[string]any{{"a": "1", "col2": "2"}}, ""},
+		{"table dup header", "table", "a a a_2 a\n1 2 3 4\n", []string{"a", "a_2", "a_2_2", "a_3"}, []map[string]any{{"a": "1", "a_2": "2", "a_2_2": "3", "a_3": "4"}}, ""},
+		{"table blank header", "table", "a\t\n1\t2\n", []string{"a", "col2"}, []map[string]any{{"a": "1", "col2": "2"}}, ""},
+		{"json big id", "json", `[{"id":12345678901234567891}]`, []string{"id"}, []map[string]any{{"id": json.Number("12345678901234567891")}}, ""},
+		{"jsonl big id", "jsonl", `{"id":9007199254740993}`, []string{"id"}, []map[string]any{{"id": json.Number("9007199254740993")}}, ""},
 		{"text", "text", "one\r\ntwo\n", []string{"line"}, []map[string]any{{"line": "one"}, {"line": "two"}}, "one\ntwo\n"},
 		{"markdown", "markdown", "# Hi\n", nil, nil, "# Hi\n"},
 	} {
@@ -175,7 +181,7 @@ func TestSources(t *testing.T) {
 		t.Errorf("events = %v", r.Items)
 	}
 	r = get("source: {fleet: milestones}")
-	if r.Items[0]["pct"] != float64(40) {
+	if r.Items[0]["pct"] != json.Number("40") {
 		t.Errorf("milestones = %v", r.Items)
 	}
 	r = get("source: {fleet: jobs}")
@@ -184,7 +190,10 @@ func TestSources(t *testing.T) {
 	}
 
 	run := &fakeRunner{out: "a\tb\n1\t2\n"}
-	env = Env{Runner: run, Project: map[string]string{"repo": "/srv/app"}, Files: fstest.MapFS{"reports/c.json": {Data: []byte(`[{"pkg":"x","pct":81}]`)}}}
+	dir := t.TempDir()
+	os.Mkdir(filepath.Join(dir, "reports"), 0o755)
+	os.WriteFile(filepath.Join(dir, "reports/c.json"), []byte(`[{"pkg":"x","pct":81}]`), 0o644)
+	env = Env{Runner: run, Project: map[string]string{"repo": "/srv/app"}, Dir: dir}
 	r = get("source: {command: [git, -C, '{{vars.r}}', log], format: table}\nvars: {r: '{{project.repo}}'}")
 	if !reflect.DeepEqual(run.argv, []string{"git", "-C", "/srv/app", "log"}) || run.view != "x" || r.Items[0]["b"] != "2" {
 		t.Errorf("command: %v %q %v", run.argv, run.view, r.Items)
@@ -213,7 +222,7 @@ func TestSourceErrors(t *testing.T) {
 		{"source: {command: [ls]}", Env{}, "commands cannot run"},
 		{"source: {file: a.json}", Env{}, "project files are not available"},
 		{"source: {command: ['{{project.x}}']}", Env{Runner: &fakeRunner{}}, `the project has no "x"`},
-		{"source: {file: '{{project.x}}'}", Env{Files: fstest.MapFS{}, Project: map[string]string{"x": "../up"}}, "not a path inside"},
+		{"source: {file: '{{project.x}}'}", Env{Dir: t.TempDir(), Project: map[string]string{"x": "../up"}}, "not a path inside"},
 	} {
 		if _, err := mk(tc.src, tc.env); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v, want %q", tc.src, err, tc.want)
@@ -226,7 +235,7 @@ func TestSourceErrors(t *testing.T) {
 	}{
 		{"source: {command: [ls]}", Env{Runner: &fakeRunner{err: errors.New("exit status 2")}}, "command: exit status 2"},
 		{"source: {command: [ls], format: json}", Env{Runner: &fakeRunner{out: "oops"}}, "command output: bad JSON"},
-		{"source: {file: a.json}", Env{Files: fstest.MapFS{}}, "a.json"},
+		{"source: {file: a.json}", Env{Dir: t.TempDir()}, "a.json: no such file"},
 		{"source: {fleet: tasks}", Env{Fleet: &fakeFleet{err: errors.New("fleetd is away")}}, "fleet tasks: fleetd is away"},
 	} {
 		so, err := mk(tc.src, tc.env)
@@ -235,6 +244,45 @@ func TestSourceErrors(t *testing.T) {
 		}
 		if _, err := so.Fetch(ctx); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v, want %q", tc.src, err, tc.want)
+		}
+	}
+}
+
+func TestFileSourceStaysInside(t *testing.T) {
+	outside := t.TempDir()
+	os.WriteFile(filepath.Join(outside, "secret.json"), []byte(`[{"a":1}]`), 0o644)
+	dir := t.TempDir()
+	os.Symlink(filepath.Join(outside, "secret.json"), filepath.Join(dir, "link.json"))
+	os.Symlink("../", filepath.Join(dir, "up"))
+	os.Mkdir(filepath.Join(dir, "sub.json"), 0o755)
+	if err := syscall.Mkfifo(filepath.Join(dir, "fifo.json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "big.json"), make([]byte, MaxOutput+1), 0o644)
+	os.WriteFile(filepath.Join(dir, "ok.json"), []byte(`[{"a":1}]`), 0o644)
+	os.Symlink("ok.json", filepath.Join(dir, "inside.json"))
+	for _, tc := range []struct{ file, want string }{
+		{"link.json", "escapes"},
+		{"up/" + filepath.Base(outside) + "/secret.json", "escapes"},
+		{"sub.json", "not a regular file"},
+		{"fifo.json", "not a regular file"},
+		{"big.json", "larger than"},
+		{"inside.json", ""},
+	} {
+		s, err := Parse("v/x.yaml", []byte("source: {file: "+tc.file+"}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		so, err := NewSource(s, Env{Dir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = so.Fetch(context.Background())
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: %v, want %q", tc.file, err, tc.want)
+		}
+		if err != nil && strings.Contains(err.Error(), dir) {
+			t.Errorf("%s: error names the project dir: %v", tc.file, err)
 		}
 	}
 }

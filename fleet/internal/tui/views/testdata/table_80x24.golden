@@ -1,0 +1,24 @@
+  task                         agent  state  waits…   age pct    trend    updat…
+  ▾ m1 tui (3)                                                                  
+  20261219-merge-train-aa01    agent… merged         2d7h 100%         ▁█ Dec 2…
+▌ 20261221-views-engine-9ba5   agent… review        2h30m  95%       ▁▁▅█ 17:58 
+  20261221-ui-tabs-1a2b        agent… worki…        1h30m  60%      ▁▃▂▅█ 17:50 
+  ▾ m2 api (2)                                                                  
+  20261220-fleetd-route-77c1   agent… parked 20261…  1d1h  20%        █▆▁ Dec 2…
+  20261221-docs-pass-0f0f      agent… queued           5m   0%   —        17:59 
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+ 5 rows                                                         updated 12s ago 
