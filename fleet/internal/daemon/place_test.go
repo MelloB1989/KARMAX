@@ -5,8 +5,11 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 )
 
 // A run's project is filed before its brief goes in, so the task's first
@@ -69,5 +72,77 @@ func TestAProjectGrantNeedsTheProject(t *testing.T) {
 	putProject(t, f, "shop")
 	if err := f.SecretGrantProject("openai", "shop", "operator", 0, t0); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// undeliveredPlan is cart's fleet task placed on an agent and never briefed:
+// fleetd stopped between place and deliver.
+func undeliveredPlan(t *testing.T) (*Fleet, map[string]*box, string, string) {
+	t.Helper()
+	f, boxes, _, _ := projectFleet(t, `milestones: [{id: m1, tasks: [{id: cart}]}]`)
+	ctx := context.Background()
+	f.cfg.Projects.AutoDispatch = ptr(false)
+	if _, err := f.AddProject(ctx, fleetapi.ProjectAdd{ID: "shop", Repo: "shop"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := f.db.Project("shop")
+	id := "20261221-shop-cart-0000"
+	if err := f.db.UpdatePlanTask("shop", "cart", ledger.PlanTaskUpdate{State: ptr(ledger.PlanWorking), Task: ptr(id)}, t0); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := f.place(RunRequest{Brief: "x", Repo: "shop", From: leadOf(*p), Task: id, AdminWork: true, Project: "shop", Milestone: "m1", Item: "cart"}, nil, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	starting.Delete(skillKey{f, id}) // the restart forgot the run
+	return f, boxes, rep.Agent, id
+}
+
+// An undelivered plan run on an idle agent is given its brief after briefGrace, once.
+func TestAnUndeliveredPlanRunIsBriefedAgain(t *testing.T) {
+	f, boxes, agent, id := undeliveredPlan(t)
+	ctx := context.Background()
+	f.advance(ctx, "shop", t0.Add(time.Minute))
+	if relayed(boxes[agent], "Task "+id) {
+		t.Fatal("briefed again before briefGrace")
+	}
+	f.advance(ctx, "shop", t0.Add(5*time.Minute))
+	if !relayed(boxes[agent], "Task "+id) {
+		t.Fatalf("not briefed: %q", boxes[agent].snapshotCalls())
+	}
+	if c := planTask(t, f, "cart"); c.State != ledger.PlanWorking || c.Task != id {
+		t.Fatalf("cart: %+v", c)
+	}
+	f.advance(ctx, "shop", t0.Add(10*time.Minute))
+	n := 0
+	for _, c := range boxes[agent].snapshotCalls() {
+		if strings.HasPrefix(c, "relay ") && strings.Contains(c, "Task "+id) {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("briefed %d times", n)
+	}
+}
+
+// An undelivered plan run on a busy agent is closed undelivered and run again.
+func TestAnUndeliveredPlanRunOnABusyAgentIsRequeued(t *testing.T) {
+	f, boxes, agent, id := undeliveredPlan(t)
+	ctx := context.Background()
+	set(f, agent, func(s *reconcile.State) { s.TurnOpen = true })
+	f.advance(ctx, "shop", t0.Add(5*time.Minute))
+	if relayed(boxes[agent], "Task "+id) {
+		t.Fatal("a busy agent was briefed")
+	}
+	ft, _ := f.db.Task(id)
+	if ft == nil || ft.Closed.IsZero() || ft.Outcome != "undelivered" {
+		t.Fatalf("task: %+v", ft)
+	}
+	if c := planTask(t, f, "cart"); c.State != ledger.PlanReady {
+		t.Fatalf("cart: %+v", c)
+	}
+	f.advance(ctx, "shop", t0.Add(10*time.Minute))
+	if c := planTask(t, f, "cart"); c.State != ledger.PlanReady || c.Task != "" {
+		t.Fatalf("not requeued: %+v", c)
 	}
 }
