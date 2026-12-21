@@ -444,7 +444,9 @@ func TestTheContainerIsClearedUnlessItsRecordSaysItHoldsWhatIsWanted(t *testing.
 	f, boxes := newPool(t)
 	homes := withSkills(t, f)
 	ctx := context.Background()
-	rshs := func() int { return len(slices.DeleteFunc(boxes["agent-01"].snapshotCalls(), func(c string) bool { return c != "rsh" })) }
+	rshs := func() int {
+		return len(slices.DeleteFunc(boxes["agent-01"].snapshotCalls(), func(c string) bool { return c != "rsh" }))
+	}
 
 	// Nothing recorded: a stray skill goes, even with none to give.
 	if _, err := f.Run(ctx, RunRequest{Brief: "x", Agent: "agent-01", Task: "T1"}, t0); err != nil {
