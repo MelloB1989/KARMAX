@@ -51,14 +51,39 @@ type jobLog struct {
 
 // openJobLog starts a job's log afresh; max 0 is no cap.
 func openJobLog(path string, max int64) (*jobLog, error) {
+	l := &jobLog{path: path, max: max}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	liveLogs.Store(path, l)
 	if err := os.Remove(path + ".base"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		liveLogs.CompareAndDelete(path, l)
 		return nil, err
 	}
 	lf, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
+		liveLogs.CompareAndDelete(path, l)
 		return nil, err
 	}
-	return &jobLog{path: path, f: lf, max: max}, nil
+	l.f = lf
+	return l, nil
+}
+
+// liveLogs are the job logs being written, by path: a reader holds one's
+// lock while it opens the file and reads its .base, so a trim between the
+// two never pairs a base with the other file.
+var liveLogs sync.Map
+
+// openLog opens a job's log and reads its base, the pair consistent.
+func openLog(path string) (*os.File, int64, error) {
+	if l, ok := liveLogs.Load(path); ok {
+		l.(*jobLog).mu.Lock()
+		defer l.(*jobLog).mu.Unlock()
+	}
+	lf, err := os.Open(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	return lf, logBase(path), nil // read after the open: the file is never older than its base
 }
 
 func (l *jobLog) Write(p []byte) (int, error) {
@@ -107,6 +132,7 @@ func (l *jobLog) trim() error {
 func (l *jobLog) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	liveLogs.CompareAndDelete(l.path, l)
 	return l.f.Close()
 }
 
@@ -137,7 +163,7 @@ func (f *Fleet) JobLog(id, viewer string, after int64) (string, int64, error) {
 		return "", after, err
 	}
 	lp := f.jobLogPath(id)
-	lf, err := os.Open(lp)
+	lf, base, err := openLog(lp)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", after, nil
 	}
@@ -148,7 +174,7 @@ func (f *Fleet) JobLog(id, viewer string, after int64) (string, int64, error) {
 	if after < 0 {
 		after = 0
 	}
-	base, note := logBase(lp), ""
+	note := ""
 	if after < base {
 		note = fmt.Sprintf("[fleet: %d bytes of this log were dropped: it keeps its last %d]\n", base-after, f.cfg.Compute.MaxJobLog/2)
 		after = base
@@ -211,6 +237,7 @@ func (f *Fleet) collectArtifacts(ctx context.Context, j ledger.Job, h sched.Host
 	if len(j.Artifacts) == 0 {
 		return
 	}
+	defer f.lockTaskQuota(j.Project, j.Task)()
 	left := f.taskArtifactsLeft(j.Project, j.Task)
 	if left <= 0 {
 		f.Log("job %s: artifacts not fetched: task %s has max_task_artifacts %d bytes already", j.ID, j.Task, f.cfg.Compute.MaxTaskArtifacts)
@@ -234,6 +261,17 @@ func (f *Fleet) collectArtifacts(ctx context.Context, j ledger.Job, h sched.Host
 		}
 		return nil
 	})
+}
+
+// quotaLocks is a mutex for each task's artifacts dir: who reads what is
+// left of max_task_artifacts holds it until what it takes is on disk, so
+// two fetches or uploads never both spend the same bytes.
+var quotaLocks sync.Map
+
+func (f *Fleet) lockTaskQuota(project, task string) (unlock func()) {
+	mu, _ := quotaLocks.LoadOrStore(f.artifactDir(project, task), &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	return mu.(*sync.Mutex).Unlock
 }
 
 // taskArtifactsLeft is how many bytes a task may still keep under compute.max_task_artifacts; MaxInt64 with no cap.
@@ -311,6 +349,7 @@ func (f *Fleet) PutArtifact(ctx context.Context, agent, name, kind string, r io.
 		return nil, fmt.Errorf("%w: an artifact needs a file name", ErrBadInput)
 	}
 	limit := f.cfg.Compute.MaxArtifactBytes
+	defer f.lockTaskQuota(project, task)()
 	if left := f.taskArtifactsLeft(project, task); left < limit {
 		if left <= 0 {
 			return nil, fmt.Errorf("%w: task %s keeps max_task_artifacts %d bytes already", ErrRefused, task, f.cfg.Compute.MaxTaskArtifacts)

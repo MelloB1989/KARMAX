@@ -168,16 +168,63 @@ func (d *dockerHosts) Ship(ctx context.Context, agent, dir string, h sched.Host,
 	return out, nil
 }
 
-// rsyncFilter is the rsync rules a ship goes by: no .git and nothing the deny-list names, at any depth.
+// rsyncFilter is the rsync rules a ship goes by: no .git and nothing the deny-list names, at any depth, in any case.
 func rsyncFilter(deny []string) string {
 	var b strings.Builder
 	b.WriteString("- .git\n")
 	for _, p := range deny {
 		if p != "" && !strings.ContainsAny(p, "\n\r") {
-			b.WriteString("- " + p + "\n")
+			b.WriteString("- " + foldCase(p) + "\n")
 		}
 	}
 	return b.String()
+}
+
+// foldCase makes a glob match either case: each letter outside a [class] becomes [xX].
+func foldCase(p string) string {
+	var b strings.Builder
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		switch {
+		case c == '\\' && i+1 < len(p):
+			i++
+			if l, u := lowerUpper(p[i]); l != u {
+				b.WriteString("[" + string(l) + string(u) + "]")
+			} else {
+				b.WriteString(p[i-1 : i+1])
+			}
+		case c == '[':
+			end := strings.IndexByte(p[i+1:], ']')
+			if end < 0 {
+				b.WriteString(p[i:])
+				return b.String()
+			}
+			if end == 0 { // []] holds a ]
+				if e := strings.IndexByte(p[i+2:], ']'); e >= 0 {
+					end = e + 1
+				}
+			}
+			b.WriteString(p[i : i+end+2])
+			i += end + 1
+		default:
+			if l, u := lowerUpper(c); l != u {
+				b.WriteString("[" + string(l) + string(u) + "]")
+			} else {
+				b.WriteByte(c)
+			}
+		}
+	}
+	return b.String()
+}
+
+func lowerUpper(c byte) (byte, byte) {
+	switch {
+	case 'a' <= c && c <= 'z':
+		return c, c - 'a' + 'A'
+	case 'A' <= c && c <= 'Z':
+		return c - 'A' + 'a', c
+	}
+	return c, c
 }
 
 // untarLimits cap what one tar may unpack; zero is no cap. Deny are names
@@ -194,14 +241,16 @@ type untarred struct {
 	Skipped []string
 }
 
-// denied reports whether a clean relative path has a .git or a denied name in it.
+// denied reports whether a clean relative path has a .git or a denied name
+// in it, ignoring case; a pattern's trailing / is dropped.
 func denied(name string, pats []string) (git, deny bool) {
 	for _, e := range strings.Split(name, "/") {
 		if e == ".git" {
 			return true, false
 		}
+		e = strings.ToLower(e)
 		for _, p := range pats {
-			if ok, _ := path.Match(p, e); ok {
+			if ok, _ := path.Match(strings.ToLower(strings.TrimSuffix(p, "/")), e); ok {
 				deny = true
 			}
 		}

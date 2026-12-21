@@ -297,47 +297,97 @@ func (f *Fleet) redactSecrets(text string) string {
 }
 
 // redactor replaces secret values, and their base64 and URL-escaped forms,
-// with [secret:<name>]; its needles are the longest first.
-type redactor struct{ ns []needle }
-
-// needle is one value; fail is its KMP failure function, for hold.
-type needle struct {
-	value, repl []byte
-	fail        []int32
+// with [secret:<name>]: at each point the longest needle that starts there.
+// It is an Aho-Corasick automaton over its needles, so a cut is one pass.
+type redactor struct {
+	ns    []needle
+	nodes []acNode
 }
 
-func newNeedle(value, repl []byte) needle {
-	fail := make([]int32, len(value))
-	for i, k := 1, int32(0); i < len(value); i++ {
-		for k > 0 && value[i] != value[k] {
-			k = fail[k-1]
-		}
-		if value[i] == value[k] {
-			k++
-		}
-		fail[i] = k
-	}
-	return needle{value: value, repl: repl, fail: fail}
+type needle struct{ value, repl []byte }
+
+// acNode is a trie node: most have one child (c, next), a branch the rest
+// in more; out is the longest needle ending here, -1 for none.
+type acNode struct {
+	c                 byte
+	next, fail, depth int32
+	out               int32
+	more              map[byte]int32
 }
 
-// tail is the length of the longest suffix of b that is a proper prefix of n.
-func (n needle) tail(b []byte) int {
-	if len(b) >= len(n.value) {
-		b = b[len(b)-len(n.value)+1:]
+func (r *redactor) child(n int32, c byte) int32 {
+	nd := &r.nodes[n]
+	if nd.next != 0 && nd.c == c {
+		return nd.next
 	}
-	k := int32(0)
-	for _, c := range b {
-		for k > 0 && c != n.value[k] {
-			k = n.fail[k-1]
-		}
-		if c == n.value[k] {
-			k++
-		}
-		if int(k) == len(n.value) {
-			k = n.fail[k-1]
-		}
+	if nd.more != nil {
+		return nd.more[c]
 	}
-	return int(k)
+	return 0
+}
+
+// build makes the automaton from ns.
+func (r *redactor) build() {
+	r.nodes = []acNode{{out: -1}}
+	for k, n := range r.ns {
+		at := int32(0)
+		for _, c := range n.value {
+			next := r.child(at, c)
+			if next == 0 {
+				next = int32(len(r.nodes))
+				r.nodes = append(r.nodes, acNode{depth: r.nodes[at].depth + 1, out: -1})
+				if nd := &r.nodes[at]; nd.next == 0 {
+					nd.c, nd.next = c, next
+				} else {
+					if nd.more == nil {
+						nd.more = map[byte]int32{}
+					}
+					nd.more[c] = next
+				}
+			}
+			at = next
+		}
+		r.nodes[at].out = int32(k)
+	}
+	queue := []int32{0}
+	for len(queue) > 0 {
+		at := queue[0]
+		queue = queue[1:]
+		r.children(at, func(c byte, ch int32) {
+			f := int32(0)
+			if at != 0 {
+				f = r.step(r.nodes[at].fail, c)
+			}
+			r.nodes[ch].fail = f
+			if r.nodes[ch].out < 0 {
+				r.nodes[ch].out = r.nodes[f].out
+			}
+			queue = append(queue, ch)
+		})
+	}
+}
+
+func (r *redactor) children(n int32, fn func(byte, int32)) {
+	nd := r.nodes[n]
+	if nd.next != 0 {
+		fn(nd.c, nd.next)
+	}
+	for c, ch := range nd.more {
+		fn(c, ch)
+	}
+}
+
+// step is the state after c from at.
+func (r *redactor) step(at int32, c byte) int32 {
+	for {
+		if next := r.child(at, c); next != 0 {
+			return next
+		}
+		if at == 0 {
+			return 0
+		}
+		at = r.nodes[at].fail
+	}
 }
 
 // secretRedactor snapshots every stored secret for redaction. On an error it
@@ -352,7 +402,7 @@ func (f *Fleet) secretRedactor() (*redactor, error) {
 	add := func(v, name string) {
 		if !seen[v] {
 			seen[v] = true
-			r.ns = append(r.ns, newNeedle([]byte(v), []byte("[secret:"+name+"]")))
+			r.ns = append(r.ns, needle{[]byte(v), []byte("[secret:" + name + "]")})
 		}
 	}
 	var errs []error
@@ -383,6 +433,7 @@ func (f *Fleet) secretRedactor() (*redactor, error) {
 		}
 	}
 	slices.SortFunc(r.ns, func(a, b needle) int { return len(b.value) - len(a.value) }) // the whole before its parts
+	r.build()
 	return r, errors.Join(errs...)
 }
 
@@ -392,58 +443,49 @@ func (r *redactor) Redact(text string) string {
 	return string(out)
 }
 
-// hold is how many bytes at the end of b a stream keeps back: the longest
-// that could still begin a needle, so none is cut in two.
+// hold is how many bytes at the end of b could still begin a needle.
 func (r *redactor) hold(b []byte) int {
-	h := 0
-	for _, n := range r.ns {
-		h = max(h, n.tail(b))
+	at := int32(0)
+	for _, c := range b {
+		at = r.step(at, c)
 	}
-	return h
+	return int(r.nodes[at].depth)
 }
 
-// cut redacts b up to all but hold(b) bytes of it (all of it when final)
-// and says how many bytes of b it took; a needle starting in what it takes
-// ends inside b. At each point the longest needle there wins. It is one pass:
-// each needle's next place is found once and looked for again only after
-// the cut passes it.
+// cut redacts b and says how many bytes of b it took: all of b when final,
+// else all but the end that could still begin a needle, so a stream never
+// cuts one in two. A match is taken once no needle that began at or before
+// it is still being read, and the scan starts afresh after it.
 func (r *redactor) cut(b []byte, final bool) ([]byte, int) {
-	safe := len(b)
-	if !final {
-		safe -= r.hold(b)
-	}
-	if safe <= 0 {
-		return nil, 0
-	}
-	next := make([]int, len(r.ns)) // -1: none from here on
-	find := func(k, from int) {
-		if x := bytes.Index(b[from:], r.ns[k].value); x >= 0 {
-			next[k] = from + x
-		} else {
-			next[k] = -1
-		}
-	}
-	for k := range r.ns {
-		find(k, 0)
+	if len(r.nodes) == 0 {
+		return b, len(b)
 	}
 	var out []byte
+	last, at := 0, int32(0)
+	ms, me, mk := -1, 0, int32(0) // the match held: b[ms:me], needle mk
 	for i := 0; ; {
-		pos, at := -1, -1
-		for k := range r.ns {
-			if next[k] >= 0 && next[k] < i {
-				find(k, i)
+		if i < len(b) {
+			at = r.step(at, b[i])
+			i++
+			if k := r.nodes[at].out; k >= 0 { // the longest needle ending here starts first
+				if s := i - len(r.ns[k].value); ms < 0 || s < ms || s == ms && i > me {
+					ms, me, mk = s, i, k
+				}
 			}
-			if next[k] >= 0 && (pos < 0 || next[k] < pos) { // the longest first, so a tie keeps it
-				pos, at = next[k], k
-			}
+		} else if ms < 0 || !final {
+			break
 		}
-		if pos < 0 || pos >= safe {
-			if i < safe {
-				out = append(out, b[i:safe]...)
-			}
-			return out, max(i, safe)
+		if ms >= 0 && (i-int(r.nodes[at].depth) > ms || i == len(b) && final) {
+			out = append(append(out, b[last:ms]...), r.ns[mk].repl...)
+			last, i, at, ms = me, me, 0, -1
 		}
-		out = append(append(out, b[i:pos]...), r.ns[at].repl...)
-		i = pos + len(r.ns[at].value)
 	}
+	safe := len(b)
+	if !final {
+		safe -= int(r.nodes[at].depth)
+	}
+	if last < safe {
+		out = append(out, b[last:safe]...)
+	}
+	return out, max(last, safe)
 }
