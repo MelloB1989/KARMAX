@@ -44,6 +44,8 @@ type Client interface {
 	DeskTerm(ctx context.Context, name string, cols, rows int, force bool) (TermConn, error)
 	// Files is fleetd's machine's files (files.go); admins.
 	Files
+	// ProjectsClient is big projects (projects.go): the project view's data.
+	ProjectsClient
 }
 
 // TermConn is a terminal session on fleetd (GET /v1/term/{worker}).

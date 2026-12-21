@@ -290,7 +290,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 				if errors.Is(err, daemon.ErrRefused) {
 					code = http.StatusForbidden
 				}
-				if errors.Is(err, daemon.ErrMemoryOff) {
+				if errors.Is(err, daemon.ErrMemoryOff) || errors.Is(err, errNotBuilt) {
 					code = http.StatusNotImplemented
 				}
 				if errors.Is(err, errDraining) {
@@ -1104,6 +1104,8 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	fileRoutes(route, ops)
 	skillRoutes(route, ops)
 	karmaxNotesRoutes(route, ops)
+	projectRoutes(route, ops) // projects.go
+	diffRoutes(route, ops)    // diff.go
 
 	return withSandbox(tok, ops.IsWorker, withAgent(tok, ops.IsWorker, mux))
 }

@@ -1164,6 +1164,15 @@ func run(cmd string, args []string) error {
 
 	case "image":
 		return imageCmd(args)
+
+	case "project", "projects", "threads", "block", "park":
+		return projectCmd(cmd, args) // project.go
+	case "job", "jobs", "artifacts":
+		return jobCmd(cmd, args) // job.go
+	case "diff":
+		return diffCmd(args) // diff.go
+	case "merge":
+		return mergeCmd(args) // merge.go
 	}
 	return fmt.Errorf("unknown command %q (fleetctl help)", cmd)
 }

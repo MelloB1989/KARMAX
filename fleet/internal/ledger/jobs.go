@@ -1,0 +1,329 @@
+package ledger
+
+import (
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+)
+
+// jobsSchema: compute jobs fleetd runs on build hosts, what they made, and the dependency cache.
+const jobsSchema = `
+CREATE TABLE IF NOT EXISTS jobs (
+  id TEXT PRIMARY KEY, task TEXT, project TEXT, agent TEXT NOT NULL, kind TEXT NOT NULL, cmd TEXT NOT NULL,
+  repo TEXT, cpu REAL NOT NULL, mem_gb REAL NOT NULL, disk_gb REAL NOT NULL, timeout INTEGER NOT NULL,
+  secrets TEXT, host TEXT, container TEXT, state TEXT NOT NULL, exit_code INTEGER,
+  queued INTEGER NOT NULL, started INTEGER, ended INTEGER, cache_key TEXT, cache_hit INTEGER,
+  log_path TEXT, error TEXT);
+CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, queued);
+CREATE INDEX IF NOT EXISTS jobs_task ON jobs(task);
+CREATE TABLE IF NOT EXISTS artifacts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, task TEXT, project TEXT, job TEXT, agent TEXT,
+  name TEXT NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, mime TEXT,
+  sha256 TEXT, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS artifacts_task ON artifacts(task);
+CREATE TABLE IF NOT EXISTS dep_cache (
+  host TEXT NOT NULL, key TEXT NOT NULL, lockfile TEXT NOT NULL, image TEXT NOT NULL,
+  size INTEGER NOT NULL, made INTEGER NOT NULL, used INTEGER NOT NULL, hits INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (host, key));
+`
+
+// Job states. A queued job waits for capacity; lost is one whose container vanished.
+const (
+	JobQueued    = "queued"
+	JobStarting  = "starting"
+	JobRunning   = "running"
+	JobDone      = "done"
+	JobFailed    = "failed"
+	JobCancelled = "cancelled"
+	JobTimeout   = "timeout"
+	JobLost      = "lost"
+)
+
+// Job kinds.
+const (
+	JobBuild  = "build"
+	JobTest   = "test"
+	JobCheck  = "check" // a merge gate's check (merge pipeline)
+	JobCustom = "custom"
+)
+
+// ErrNoJob is a job the ledger does not have.
+var ErrNoJob = errors.New("no such job")
+
+// Job is one run of a command in a container on a build host.
+type Job struct {
+	ID        string        `json:"id"`
+	Task      string        `json:"task,omitempty"`
+	Project   string        `json:"project,omitempty"`
+	Agent     string        `json:"agent"`
+	Kind      string        `json:"kind"`
+	Cmd       string        `json:"cmd"`
+	Repo      string        `json:"repo,omitempty"`
+	CPU       float64       `json:"cpu"`
+	MemGB     float64       `json:"mem_gb"`
+	DiskGB    float64       `json:"disk_gb"`
+	Timeout   time.Duration `json:"timeout"`
+	Secrets   []string      `json:"secrets,omitempty"` // names only
+	Host      string        `json:"host,omitempty"`
+	Container string        `json:"container,omitempty"`
+	State     string        `json:"state"`
+	ExitCode  *int          `json:"exit_code,omitempty"`
+	Queued    time.Time     `json:"queued"`
+	Started   time.Time     `json:"started,omitzero"`
+	Ended     time.Time     `json:"ended,omitzero"`
+	CacheKey  string        `json:"cache_key,omitempty"`
+	CacheHit  bool          `json:"cache_hit,omitempty"`
+	LogPath   string        `json:"log_path,omitempty"`
+	Error     string        `json:"error,omitempty"`
+}
+
+// Done reports whether a job has ended, however.
+func (j Job) Done() bool {
+	switch j.State {
+	case JobDone, JobFailed, JobCancelled, JobTimeout, JobLost:
+		return true
+	}
+	return false
+}
+
+// AddJob records a new job, queued.
+func (db *DB) AddJob(j Job) error {
+	if j.State == "" {
+		j.State = JobQueued
+	}
+	_, err := db.sql.Exec(`INSERT INTO jobs(id, task, project, agent, kind, cmd, repo, cpu, mem_gb, disk_gb, timeout, secrets, state, queued, cache_key)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		j.ID, nullStr(j.Task), nullStr(j.Project), j.Agent, j.Kind, j.Cmd, nullStr(j.Repo), j.CPU, j.MemGB, j.DiskGB,
+		int64(j.Timeout/time.Second), nullStr(strings.Join(j.Secrets, ",")), j.State, j.Queued.Unix(), nullStr(j.CacheKey))
+	return err
+}
+
+// JobUpdate changes a job as it moves; a nil field is left as it is.
+type JobUpdate struct {
+	State, Host, Container, LogPath, Error *string
+	ExitCode                               *int
+	CacheHit                               *bool
+	Started, Ended                         *time.Time
+}
+
+// UpdateJob applies u to a job.
+func (db *DB) UpdateJob(id string, u JobUpdate) error {
+	var sets []string
+	var args []any
+	add := func(col string, v any) { sets = append(sets, col+"=?"); args = append(args, v) }
+	for _, f := range []struct {
+		col string
+		v   *string
+	}{{"state", u.State}, {"host", u.Host}, {"container", u.Container}, {"log_path", u.LogPath}, {"error", u.Error}} {
+		if f.v != nil {
+			add(f.col, nullStr(*f.v))
+		}
+	}
+	if u.ExitCode != nil {
+		add("exit_code", *u.ExitCode)
+	}
+	if u.CacheHit != nil {
+		add("cache_hit", *u.CacheHit)
+	}
+	if u.Started != nil {
+		add("started", unix(*u.Started))
+	}
+	if u.Ended != nil {
+		add("ended", unix(*u.Ended))
+	}
+	if len(sets) == 0 {
+		return nil
+	}
+	res, err := db.sql.Exec(`UPDATE jobs SET `+strings.Join(sets, ", ")+` WHERE id=?`, append(args, id)...)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNoJob
+	}
+	return nil
+}
+
+const jobCols = `id, COALESCE(task,''), COALESCE(project,''), agent, kind, cmd, COALESCE(repo,''), cpu, mem_gb, disk_gb, timeout,
+	COALESCE(secrets,''), COALESCE(host,''), COALESCE(container,''), state, exit_code, queued, started, ended,
+	COALESCE(cache_key,''), COALESCE(cache_hit,0), COALESCE(log_path,''), COALESCE(error,'')`
+
+func scanJob(row interface{ Scan(...any) error }) (Job, error) {
+	var j Job
+	var timeout, queued int64
+	var secrets string
+	var exit, started, ended sql.NullInt64
+	err := row.Scan(&j.ID, &j.Task, &j.Project, &j.Agent, &j.Kind, &j.Cmd, &j.Repo, &j.CPU, &j.MemGB, &j.DiskGB, &timeout,
+		&secrets, &j.Host, &j.Container, &j.State, &exit, &queued, &started, &ended, &j.CacheKey, &j.CacheHit, &j.LogPath, &j.Error)
+	j.Timeout = time.Duration(timeout) * time.Second
+	if secrets != "" {
+		j.Secrets = strings.Split(secrets, ",")
+	}
+	if exit.Valid {
+		c := int(exit.Int64)
+		j.ExitCode = &c
+	}
+	j.Queued, j.Started, j.Ended = time.Unix(queued, 0).UTC(), fromUnix(started), fromUnix(ended)
+	return j, err
+}
+
+// GetJob reads one job.
+func (db *DB) GetJob(id string) (*Job, error) {
+	j, err := scanJob(db.sql.QueryRow(`SELECT `+jobCols+` FROM jobs WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNoJob
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &j, nil
+}
+
+// JobQuery picks jobs; an empty field matches all.
+type JobQuery struct {
+	Task, Project, Agent, Host string
+	States                     []string
+	Limit                      int // <= 0 is 200
+}
+
+// Jobs lists jobs, oldest queued first.
+func (db *DB) Jobs(q JobQuery) ([]Job, error) {
+	if q.Limit <= 0 {
+		q.Limit = 200
+	}
+	where := `(?='' OR task=?) AND (?='' OR project=?) AND (?='' OR agent=?) AND (?='' OR host=?)`
+	args := []any{q.Task, q.Task, q.Project, q.Project, q.Agent, q.Agent, q.Host, q.Host}
+	if len(q.States) > 0 {
+		where += ` AND state IN (` + placeholders(len(q.States)) + `)`
+		for _, s := range q.States {
+			args = append(args, s)
+		}
+	}
+	rows, err := db.sql.Query(`SELECT `+jobCols+` FROM jobs WHERE `+where+` ORDER BY queued, id LIMIT ?`, append(args, q.Limit)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Job
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+// Artifact kinds.
+const (
+	ArtifactScreenshot = "screenshot"
+	ArtifactReport     = "report"
+	ArtifactBuild      = "build"
+	ArtifactLog        = "log"
+	ArtifactOther      = "other"
+)
+
+// Artifact is a file a task or job produced, kept on fleetd's machine.
+type Artifact struct {
+	ID      int64     `json:"id"`
+	Task    string    `json:"task,omitempty"`
+	Project string    `json:"project,omitempty"`
+	Job     string    `json:"job,omitempty"`
+	Agent   string    `json:"agent,omitempty"`
+	Name    string    `json:"name"`
+	Kind    string    `json:"kind"`
+	Path    string    `json:"path"`
+	Size    int64     `json:"size"`
+	Mime    string    `json:"mime,omitempty"`
+	SHA256  string    `json:"sha256,omitempty"`
+	At      time.Time `json:"at"`
+}
+
+// AddArtifact records an artifact and returns its id.
+func (db *DB) AddArtifact(a Artifact) (int64, error) {
+	if a.Kind == "" {
+		a.Kind = ArtifactOther
+	}
+	res, err := db.sql.Exec(`INSERT INTO artifacts(task, project, job, agent, name, kind, path, size, mime, sha256, at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		nullStr(a.Task), nullStr(a.Project), nullStr(a.Job), nullStr(a.Agent), a.Name, a.Kind, a.Path, a.Size,
+		nullStr(a.Mime), nullStr(a.SHA256), a.At.Unix())
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// Artifacts lists a task's artifacts (a project's when task is empty), newest first.
+func (db *DB) Artifacts(project, task string) ([]Artifact, error) {
+	rows, err := db.sql.Query(`SELECT id, COALESCE(task,''), COALESCE(project,''), COALESCE(job,''), COALESCE(agent,''),
+		name, kind, path, size, COALESCE(mime,''), COALESCE(sha256,''), at FROM artifacts
+		WHERE (?='' OR project=?) AND (?='' OR task=?) ORDER BY at DESC, id DESC`, project, project, task, task)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Artifact
+	for rows.Next() {
+		var a Artifact
+		var at int64
+		if err := rows.Scan(&a.ID, &a.Task, &a.Project, &a.Job, &a.Agent, &a.Name, &a.Kind, &a.Path, &a.Size, &a.Mime, &a.SHA256, &at); err != nil {
+			return nil, err
+		}
+		a.At = time.Unix(at, 0).UTC()
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// CacheEntry is one dependency install kept on a build host, keyed by lockfile hash and image.
+type CacheEntry struct {
+	Host     string    `json:"host"`
+	Key      string    `json:"key"`
+	Lockfile string    `json:"lockfile"`
+	Image    string    `json:"image"`
+	Size     int64     `json:"size"`
+	Made     time.Time `json:"made"`
+	Used     time.Time `json:"used"`
+	Hits     int       `json:"hits"`
+}
+
+// PutCache records a cache entry made, or used again (a hit).
+func (db *DB) PutCache(e CacheEntry, hit bool) error {
+	h := 0
+	if hit {
+		h = 1
+	}
+	_, err := db.sql.Exec(`INSERT INTO dep_cache(host, key, lockfile, image, size, made, used, hits) VALUES(?,?,?,?,?,?,?,?)
+		ON CONFLICT(host, key) DO UPDATE SET size=excluded.size, used=excluded.used, hits=dep_cache.hits+?`,
+		e.Host, e.Key, e.Lockfile, e.Image, e.Size, e.Made.Unix(), e.Used.Unix(), h, h)
+	return err
+}
+
+// CacheEntries lists a host's entries (every host's when empty), least recently used first.
+func (db *DB) CacheEntries(host string) ([]CacheEntry, error) {
+	rows, err := db.sql.Query(`SELECT host, key, lockfile, image, size, made, used, hits FROM dep_cache
+		WHERE (?='' OR host=?) ORDER BY used, key`, host, host)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CacheEntry
+	for rows.Next() {
+		var e CacheEntry
+		var made, used int64
+		if err := rows.Scan(&e.Host, &e.Key, &e.Lockfile, &e.Image, &e.Size, &made, &used, &e.Hits); err != nil {
+			return nil, err
+		}
+		e.Made, e.Used = time.Unix(made, 0).UTC(), time.Unix(used, 0).UTC()
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// DropCache forgets a cache entry, after its files are gone.
+func (db *DB) DropCache(host, key string) error {
+	_, err := db.sql.Exec(`DELETE FROM dep_cache WHERE host=? AND key=?`, host, key)
+	return err
+}

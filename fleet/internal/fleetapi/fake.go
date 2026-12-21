@@ -39,6 +39,7 @@ type Fake struct {
 	// HostFiles is what the Files calls reach (hostfiles.Direct over a
 	// test's directory); nil: the fake has no files.
 	HostFiles Files
+	proj      *fakeProjects // fake_projects.go
 }
 
 // NewFake is a fleet of twelve agents as an admin (or a guest lent agent-09)

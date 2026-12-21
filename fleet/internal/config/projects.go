@@ -1,0 +1,334 @@
+package config
+
+import (
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// BuildHost is a machine fleetd runs compute jobs on, in containers of the fleet image.
+type BuildHost struct {
+	// Exec is the docker CLI prefix that reaches it, e.g. [docker, --context, build-1].
+	Exec []string `yaml:"exec"`
+	// SSH is the rsync target that ships code and artifacts, e.g. fleetbuild@build-1.
+	SSH      string   `yaml:"ssh"`
+	Capacity Capacity `yaml:"capacity"`
+	// JobRoot holds each job's code and output on the host; default /var/tmp/fleet-jobs.
+	JobRoot string `yaml:"job_root"`
+	// CacheDir holds the dependency cache on the host; default /var/cache/fleet-deps.
+	CacheDir string `yaml:"cache_dir"`
+	// Disabled takes no new jobs; running ones finish.
+	Disabled bool `yaml:"disabled"`
+}
+
+// Capacity is what a build host may give jobs at once.
+type Capacity struct {
+	CPU     float64 `yaml:"cpu"`
+	MemGB   float64 `yaml:"mem_gb"`
+	DiskGB  float64 `yaml:"disk_gb"`
+	MaxJobs int     `yaml:"max_jobs"` // 0 is no cap beyond CPU and memory
+}
+
+// Compute is the job scheduler: agents ask for compute, fleetd places jobs on build hosts.
+type Compute struct {
+	// Enabled schedules jobs; on unless set false.
+	Enabled *bool `yaml:"enabled"`
+	// Image runs jobs; default the agents' image, so installs carry over.
+	Image string `yaml:"image"`
+	// Default is what a job asks for when it names nothing.
+	Default Capacity `yaml:"default"`
+	// MaxJob caps one job's ask; default the largest build host's capacity.
+	MaxJob Capacity `yaml:"max_job"`
+	// Timeout ends a running job; default 1h. MaxTimeout caps what a job may ask; default 6h.
+	Timeout    time.Duration `yaml:"timeout"`
+	MaxTimeout time.Duration `yaml:"max_timeout"`
+	// QueueTimeout fails a job that found no room; default 2h.
+	QueueTimeout time.Duration `yaml:"queue_timeout"`
+	// AlertAfter tells the operator to add capacity when a job has waited this long; default 10m.
+	AlertAfter time.Duration `yaml:"alert_after"`
+	// PerAgent caps one agent's running jobs; default 2.
+	PerAgent int `yaml:"per_agent"`
+	// Every is how often the scheduler places and reaps; default 5s.
+	Every time.Duration `yaml:"every"`
+	// ArtifactsDir keeps artifacts on fleetd's machine; default state_dir/artifacts.
+	ArtifactsDir string `yaml:"artifacts_dir"`
+	// KeepArtifacts deletes artifacts older than this; default 14 days.
+	KeepArtifacts time.Duration `yaml:"keep_artifacts"`
+	// KeepLogs deletes job logs older than this; default 7 days.
+	KeepLogs time.Duration `yaml:"keep_logs"`
+	// MaxArtifactBytes caps one artifact; default 1 GiB.
+	MaxArtifactBytes int64 `yaml:"max_artifact_bytes"`
+}
+
+// On reports whether jobs are scheduled.
+func (c Compute) On() bool { return c.Enabled == nil || *c.Enabled }
+
+// Cache is the dependency cache on build hosts, keyed by lockfile hash and image.
+type Cache struct {
+	Enabled *bool `yaml:"enabled"`
+	// MaxGB evicts least recently used entries past it, per host; default 50.
+	MaxGB float64 `yaml:"max_gb"`
+	// Lockfiles name what a cache entry is keyed by, and the directory it installs.
+	Lockfiles []Lockfile `yaml:"lockfiles"`
+}
+
+// On reports whether the cache is used.
+func (c Cache) On() bool { return c.Enabled == nil || *c.Enabled }
+
+// Lockfile is one kind of dependency install: its lockfile, the directory it fills, and the command that fills it.
+type Lockfile struct {
+	File    string `yaml:"file"`
+	Dir     string `yaml:"dir"`
+	Install string `yaml:"install"`
+}
+
+// Projects is fleet-wide defaults for big projects; each project's own settings are in its plan.yaml.
+type Projects struct {
+	Enabled *bool `yaml:"enabled"`
+	// PlanPath is where a project's plan is in its repo; default .fleet/plan.yaml.
+	PlanPath string `yaml:"plan_path"`
+	// SpecsDir is where its specs are; default docs/specs.
+	SpecsDir string `yaml:"specs_dir"`
+	// Base is the branch work merges into; default main.
+	Base string `yaml:"base"`
+	// AutoDispatch runs a plan task once its dependencies merged; on unless set false.
+	AutoDispatch *bool `yaml:"auto_dispatch"`
+	// LeadModel runs the lead sessions; default opus.
+	LeadModel string `yaml:"lead_model"`
+	// ImportEvery is how often a project's plan is read again from its base; default 1m.
+	ImportEvery time.Duration `yaml:"import_every"`
+	// ParkAfter parks a blocked agent that has waited this long in place; default 15m.
+	ParkAfter time.Duration `yaml:"park_after"`
+	// LoopCheck is how often blocked links are checked for loops; default 1m.
+	LoopCheck time.Duration `yaml:"loop_check"`
+	// SkillsDir is the leads' skills libraries, a folder per project; default state_dir/skills.
+	SkillsDir string `yaml:"skills_dir"`
+}
+
+// On reports whether projects are served.
+func (p Projects) On() bool { return p.Enabled == nil || *p.Enabled }
+
+// Dispatch reports whether ready plan tasks are run without the lead asking.
+func (p Projects) Dispatch() bool { return p.AutoDispatch == nil || *p.AutoDispatch }
+
+// Merge is the merge pipeline's defaults; a plan.yaml may set checks and risky paths per project.
+type Merge struct {
+	// Review asks an agent reviewer before a merge; on unless set false.
+	Review *bool `yaml:"review"`
+	// ReviewModel runs reviewers; default opus.
+	ReviewModel string `yaml:"review_model"`
+	// ApprovalTTL expires an approval nobody decided; default 72h.
+	ApprovalTTL time.Duration `yaml:"approval_ttl"`
+	// Risky are paths whose merges wait for the operator, in every project (glob, ** for any depth).
+	Risky []string `yaml:"risky"`
+	// Strategy is ff (rebase, then fast-forward) or merge (a merge commit); default ff.
+	Strategy string `yaml:"strategy"`
+}
+
+// Reviews reports whether merges wait for an agent review.
+func (m Merge) Reviews() bool { return m.Review == nil || *m.Review }
+
+// Snapshots take each working task's uncommitted changes as a git ref, for the diff view.
+type Snapshots struct {
+	Enabled *bool `yaml:"enabled"`
+	// Every is how often; default 5m, at least 1m.
+	Every time.Duration `yaml:"every"`
+	// Keep forgets snapshots older than this once their task closed; default 7 days.
+	Keep time.Duration `yaml:"keep"`
+	// MaxFileBytes leaves bigger files out of a snapshot; default 1 MiB.
+	MaxFileBytes int64 `yaml:"max_file_bytes"`
+}
+
+// On reports whether snapshots are taken.
+func (s Snapshots) On() bool { return s.Enabled == nil || *s.Enabled }
+
+// Views are the project view's custom tabs, YAML files a lead writes; a source may be a command fleetd runs on its machine.
+type Views struct {
+	// Dir holds them, a folder per project; default state_dir/views.
+	Dir string `yaml:"dir"`
+	// MaxDataBytes caps one view's JSON data file; default 4 MiB.
+	MaxDataBytes int64 `yaml:"max_data_bytes"`
+	// CommandTimeout ends a source command; default 20s.
+	CommandTimeout time.Duration `yaml:"command_timeout"`
+	// MinEvery is the shortest refresh a source may ask for; default 10s.
+	MinEvery time.Duration `yaml:"min_every"`
+	// MaxOutputBytes caps what one command's output keeps; default 1 MiB.
+	MaxOutputBytes int64 `yaml:"max_output_bytes"`
+}
+
+// DefaultLockfiles are the installs the cache knows without being told.
+var DefaultLockfiles = []Lockfile{
+	{File: "package-lock.json", Dir: "node_modules", Install: "npm ci"},
+	{File: "pnpm-lock.yaml", Dir: "node_modules", Install: "pnpm install --frozen-lockfile"},
+	{File: "yarn.lock", Dir: "node_modules", Install: "yarn install --frozen-lockfile"},
+	{File: "bun.lock", Dir: "node_modules", Install: "bun install --frozen-lockfile"},
+	{File: "go.sum", Dir: ".gomodcache", Install: "GOMODCACHE=$PWD/.gomodcache go mod download"},
+	{File: "uv.lock", Dir: ".venv", Install: "uv sync --frozen"},
+	{File: "requirements.txt", Dir: ".venv", Install: "python3 -m venv .venv && .venv/bin/pip install -r requirements.txt"},
+}
+
+func (c *Config) projectDefaults() {
+	or := func(p *string, v string) {
+		if *p == "" {
+			*p = v
+		}
+	}
+	dur := func(p *time.Duration, v time.Duration) {
+		if *p == 0 {
+			*p = v
+		}
+	}
+	var largest Capacity
+	for name, h := range c.BuildHosts {
+		or(&h.JobRoot, "/var/tmp/fleet-jobs")
+		or(&h.CacheDir, "/var/cache/fleet-deps")
+		if h.Capacity.CPU > largest.CPU {
+			largest.CPU = h.Capacity.CPU
+		}
+		if h.Capacity.MemGB > largest.MemGB {
+			largest.MemGB = h.Capacity.MemGB
+		}
+		if h.Capacity.DiskGB > largest.DiskGB {
+			largest.DiskGB = h.Capacity.DiskGB
+		}
+		c.BuildHosts[name] = h
+	}
+	cp := &c.Compute
+	or(&cp.Image, c.Image)
+	if cp.Default.CPU == 0 {
+		cp.Default.CPU = 2
+	}
+	if cp.Default.MemGB == 0 {
+		cp.Default.MemGB = 4
+	}
+	if cp.Default.DiskGB == 0 {
+		cp.Default.DiskGB = 10
+	}
+	if cp.MaxJob.CPU == 0 {
+		cp.MaxJob.CPU = largest.CPU
+	}
+	if cp.MaxJob.MemGB == 0 {
+		cp.MaxJob.MemGB = largest.MemGB
+	}
+	if cp.MaxJob.DiskGB == 0 {
+		cp.MaxJob.DiskGB = largest.DiskGB
+	}
+	dur(&cp.Timeout, time.Hour)
+	dur(&cp.MaxTimeout, 6*time.Hour)
+	dur(&cp.QueueTimeout, 2*time.Hour)
+	dur(&cp.AlertAfter, 10*time.Minute)
+	dur(&cp.Every, 5*time.Second)
+	dur(&cp.KeepArtifacts, 14*24*time.Hour)
+	dur(&cp.KeepLogs, 7*24*time.Hour)
+	if cp.PerAgent <= 0 {
+		cp.PerAgent = 2
+	}
+	or(&cp.ArtifactsDir, filepath.Join(c.StateDir, "artifacts"))
+	if cp.MaxArtifactBytes <= 0 {
+		cp.MaxArtifactBytes = 1 << 30
+	}
+	if c.Cache.MaxGB <= 0 {
+		c.Cache.MaxGB = 50
+	}
+	if len(c.Cache.Lockfiles) == 0 {
+		c.Cache.Lockfiles = DefaultLockfiles
+	}
+	p := &c.Projects
+	or(&p.PlanPath, ".fleet/plan.yaml")
+	or(&p.SpecsDir, "docs/specs")
+	or(&p.Base, "main")
+	or(&p.LeadModel, "opus")
+	dur(&p.ImportEvery, time.Minute)
+	dur(&p.ParkAfter, 15*time.Minute)
+	dur(&p.LoopCheck, time.Minute)
+	m := &c.Merge
+	or(&m.ReviewModel, "opus")
+	or(&m.Strategy, "ff")
+	dur(&m.ApprovalTTL, 72*time.Hour)
+	s := &c.Snapshots
+	dur(&s.Every, 5*time.Minute)
+	dur(&s.Keep, 7*24*time.Hour)
+	if s.MaxFileBytes <= 0 {
+		s.MaxFileBytes = 1 << 20
+	}
+	or(&c.Views.Dir, filepath.Join(c.StateDir, "views"))
+	if c.Views.MaxDataBytes <= 0 {
+		c.Views.MaxDataBytes = 4 << 20
+	}
+	if c.Views.CommandTimeout == 0 {
+		c.Views.CommandTimeout = 20 * time.Second
+	}
+	if c.Views.MinEvery == 0 {
+		c.Views.MinEvery = 10 * time.Second
+	}
+	if c.Views.MaxOutputBytes <= 0 {
+		c.Views.MaxOutputBytes = 1 << 20
+	}
+	or(&p.SkillsDir, filepath.Join(c.StateDir, "skills"))
+}
+
+func (c *Config) projectValidate() error {
+	for name, h := range c.BuildHosts {
+		if !hostAlias.MatchString(name) {
+			return fmt.Errorf("build_hosts: %q: want letters, digits, . _ -", name)
+		}
+		if _, clash := c.Hosts[name]; clash {
+			return fmt.Errorf("build_hosts: %q is also an agent host: give the build role its own name", name)
+		}
+		if len(h.Exec) == 0 {
+			return fmt.Errorf("build_hosts: %s: exec is empty (want e.g. [docker, --context, %s])", name, name)
+		}
+		if h.SSH == "" {
+			return fmt.Errorf("build_hosts: %s: ssh is empty (the rsync target, e.g. fleetbuild@%s)", name, name)
+		}
+		if h.Capacity.CPU <= 0 || h.Capacity.MemGB <= 0 {
+			return fmt.Errorf("build_hosts: %s: capacity needs cpu and mem_gb", name)
+		}
+		if !filepath.IsAbs(h.JobRoot) || !filepath.IsAbs(h.CacheDir) {
+			return fmt.Errorf("build_hosts: %s: job_root and cache_dir must be absolute", name)
+		}
+	}
+	cp := c.Compute
+	if cp.Default.CPU <= 0 || cp.Default.MemGB <= 0 || cp.Default.DiskGB <= 0 {
+		return fmt.Errorf("compute: default needs cpu, mem_gb and disk_gb above 0")
+	}
+	if len(c.BuildHosts) > 0 && (cp.Default.CPU > cp.MaxJob.CPU || cp.Default.MemGB > cp.MaxJob.MemGB) {
+		return fmt.Errorf("compute: default asks for more than max_job gives")
+	}
+	if cp.Timeout > cp.MaxTimeout {
+		return fmt.Errorf("compute: timeout %s is above max_timeout %s", cp.Timeout, cp.MaxTimeout)
+	}
+	if cp.Every < time.Second {
+		return fmt.Errorf("compute: every %s: want at least 1s", cp.Every)
+	}
+	for _, l := range c.Cache.Lockfiles {
+		if l.File == "" || l.Dir == "" || l.Install == "" || strings.Contains(l.File, "/") || filepath.IsAbs(l.Dir) {
+			return fmt.Errorf("cache: lockfiles: %q: want a file name, a relative dir and an install command", l.File)
+		}
+	}
+	if c.Snapshots.Every < time.Minute {
+		return fmt.Errorf("snapshots: every %s: want at least 1m", c.Snapshots.Every)
+	}
+	if c.Merge.Strategy != "ff" && c.Merge.Strategy != "merge" {
+		return fmt.Errorf("merge: strategy %q: want ff or merge", c.Merge.Strategy)
+	}
+	if filepath.IsAbs(c.Projects.PlanPath) || strings.HasPrefix(filepath.Clean(c.Projects.PlanPath), "..") {
+		return fmt.Errorf("projects: plan_path %q: want a path inside the repo", c.Projects.PlanPath)
+	}
+	if c.Views.CommandTimeout < time.Second || c.Views.MinEvery < time.Second {
+		return fmt.Errorf("views: command_timeout and min_every want at least 1s")
+	}
+	return nil
+}
+
+// BuildHostNames is every build host, sorted.
+func (c *Config) BuildHostNames() []string {
+	out := make([]string, 0, len(c.BuildHosts))
+	for n := range c.BuildHosts {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}

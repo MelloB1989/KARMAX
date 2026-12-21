@@ -146,6 +146,12 @@ type Fleet struct {
 	hostExec func(ctx context.Context, worker, script string, args ...string) ([]byte, error)
 	Version  string
 	Started  time.Time
+
+	// Big projects (big.go): each part keeps its state in its own type, in its own file.
+	proj   projState
+	sched  schedState
+	snaps  snapState
+	merges mergeState
 }
 
 // New loads the fleet's remembered state.
@@ -311,6 +317,7 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 		f.lastRetain = now
 	}
 	f.scheduleCleanup(ctx, now)
+	f.tickProjects(ctx, now) // big.go
 }
 
 func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {

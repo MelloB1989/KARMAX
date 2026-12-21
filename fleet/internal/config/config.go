@@ -97,6 +97,15 @@ type Config struct {
 	Skills Skills `yaml:"skills"`
 	// AWS is the account fleetctl's AWS tab shows (aws.go); nil means none.
 	AWS *AWS `yaml:"aws"`
+
+	// Big projects (projects.go): build hosts and their jobs, plans, merges, snapshots, views.
+	BuildHosts map[string]BuildHost `yaml:"build_hosts"`
+	Compute    Compute              `yaml:"compute"`
+	Cache      Cache                `yaml:"cache"`
+	Projects   Projects             `yaml:"projects"`
+	Merge      Merge                `yaml:"merge"`
+	Snapshots  Snapshots            `yaml:"snapshots"`
+	Views      Views                `yaml:"views"`
 }
 
 // Desk is the desk: the operator's tmux sessions on fleetd's own machine,
@@ -662,6 +671,7 @@ func (c *Config) defaults() {
 	if th.Reserved7d == 0 {
 		th.Reserved7d = 90
 	}
+	c.projectDefaults()
 }
 
 func (c *Config) validate() error {
@@ -827,7 +837,7 @@ func (c *Config) validate() error {
 	if th.Low5h < 0 || th.Low5h > 100 || th.Reserved7d < 0 || th.Reserved7d > 100 {
 		return fmt.Errorf("thresholds: low_5h and reserved_7d are percentages")
 	}
-	return nil
+	return c.projectValidate()
 }
 
 var envName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
