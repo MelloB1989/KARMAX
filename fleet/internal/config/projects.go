@@ -60,7 +60,24 @@ type Compute struct {
 	KeepLogs time.Duration `yaml:"keep_logs"`
 	// MaxArtifactBytes caps one artifact; default 1 GiB.
 	MaxArtifactBytes int64 `yaml:"max_artifact_bytes"`
+	// MaxFetchBytes caps all a job brings back; default 4 GiB.
+	MaxFetchBytes int64 `yaml:"max_fetch_bytes"`
+	// MaxShipBytes and MaxShipFiles cap the worktree a job ships; default 8 GiB and 500000 files.
+	MaxShipBytes int64 `yaml:"max_ship_bytes"`
+	MaxShipFiles int   `yaml:"max_ship_files"`
+	// ShipDeny are file names (globs) never shipped, matched on each path element; default .env*, *.pem, *.key, id_*, .secrets.
+	ShipDeny []string `yaml:"ship_deny"`
+	// ShipTimeout bounds packing a worktree; copying it to the host gets this plus a second per ShipMBps MB; default 10m and 10.
+	ShipTimeout time.Duration `yaml:"ship_timeout"`
+	ShipMBps    float64       `yaml:"ship_mbps"`
+	// StartTimeout bounds writing a job's env file and starting its container; default 15m.
+	StartTimeout time.Duration `yaml:"start_timeout"`
+	// OrphanGrace is how long a running job's container may be missing while fleetd still follows it; default 2m.
+	OrphanGrace time.Duration `yaml:"orphan_grace"`
 }
+
+// DefaultShipDeny is what ShipDeny is when unset.
+var DefaultShipDeny = []string{".env*", "*.pem", "*.key", "id_*", ".secrets"}
 
 // On reports whether jobs are scheduled.
 func (c Compute) On() bool { return c.Enabled == nil || *c.Enabled }
@@ -228,6 +245,24 @@ func (c *Config) projectDefaults() {
 		cp.PerAgent = 2
 	}
 	or(&cp.ArtifactsDir, filepath.Join(c.StateDir, "artifacts"))
+	if cp.MaxFetchBytes <= 0 {
+		cp.MaxFetchBytes = 4 << 30
+	}
+	if cp.MaxShipBytes <= 0 {
+		cp.MaxShipBytes = 8 << 30
+	}
+	if cp.MaxShipFiles <= 0 {
+		cp.MaxShipFiles = 500000
+	}
+	if cp.ShipDeny == nil {
+		cp.ShipDeny = DefaultShipDeny
+	}
+	if cp.ShipMBps <= 0 {
+		cp.ShipMBps = 10
+	}
+	dur(&cp.ShipTimeout, 10*time.Minute)
+	dur(&cp.StartTimeout, 15*time.Minute)
+	dur(&cp.OrphanGrace, 2*time.Minute)
 	if cp.MaxArtifactBytes <= 0 {
 		cp.MaxArtifactBytes = 1 << 30
 	}

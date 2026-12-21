@@ -200,9 +200,76 @@ func (c Config) CleanupArgs(h Host, jobID string) ([][]string, error) {
 		return nil, err
 	}
 	rm := append(slices.Clone(h.Exec), "rm", "-f", ContainerName(jobID))
-	del := c.helper(h, false, bind(c.jobRoot(), c.jobRoot(), false), bind(c.secretDir(), c.secretDir(), false))
+	// The secret dir's parent is mounted, so a host whose tmpfs dir is gone (a reboot) still cleans up.
+	sp := path.Dir(c.secretDir())
+	del := c.helper(h, false, bind(c.jobRoot(), c.jobRoot(), false), bind(sp, sp, false))
 	del = append(del, "rm", "-rf", "--", c.JobDir(jobID), c.EnvFile(jobID))
 	return [][]string{rm, del}, nil
+}
+
+// SecretDirArgs is the argv that makes the env files' tmpfs dir, mode 0700,
+// owned by the owner of the job root (the user fleetd reaches the host as).
+func (c Config) SecretDirArgs(h Host) ([]string, error) {
+	if err := c.checkHelper(h, "setup"); err != nil {
+		return nil, err
+	}
+	sp := path.Dir(c.secretDir())
+	a := c.helper(h, false, bind(sp, sp, false), bind(c.jobRoot(), c.jobRoot(), true))
+	return append(a, "sh", "-c", `mkdir -p "$1" && chown "$(stat -c %u:%g "$2")" "$1" && chmod 0700 "$1"`,
+		"sh", c.secretDir(), c.jobRoot()), nil
+}
+
+// FetchArgs is the argv that writes a tar of the job's artifacts/ on stdout;
+// a job that made none gives an empty tar.
+func (c Config) FetchArgs(h Host, jobID string) ([]string, error) {
+	if err := c.checkHelper(h, jobID); err != nil {
+		return nil, err
+	}
+	dir := c.JobDir(jobID)
+	art := path.Join(dir, "artifacts")
+	return append(c.helper(h, false, bind(dir, dir, true)), "sh", "-c",
+		`if [ -d "$1" ]; then cd "$1" && exec tar -cf - .; else exec tar -cf - -T /dev/null; fi`, "sh", art), nil
+}
+
+// InspectArgs is the argv that prints a job container's state and exit code,
+// as ParseInspect reads them; it fails with "No such" when the container is gone.
+func InspectArgs(h Host, jobID string) []string {
+	return append(slices.Clone(h.Exec), "inspect", "--type", "container", "-f", "{{.State.Status}} {{.State.ExitCode}}", ContainerName(jobID))
+}
+
+// ParseInspect reads InspectArgs' output.
+func ParseInspect(out string) (state string, exit int, err error) {
+	f := strings.Fields(out)
+	if len(f) != 2 {
+		return "", 0, fmt.Errorf("sched: inspect said %q", out)
+	}
+	exit, err = strconv.Atoi(f[1])
+	return f[0], exit, err
+}
+
+// JobFilesArgs is the argv that lists the job dirs and env files on a host,
+// one "dir <id>" or "env <id>" line each, as ParseJobFiles reads them.
+func (c Config) JobFilesArgs(h Host) ([]string, error) {
+	if err := c.checkHelper(h, "sweep"); err != nil {
+		return nil, err
+	}
+	sp := path.Dir(c.secretDir())
+	a := c.helper(h, false, bind(c.jobRoot(), c.jobRoot(), true), bind(sp, sp, true))
+	return append(a, "sh", "-c", `for d in "$1"/*/; do [ -d "$d" ] && echo "dir $(basename "$d")"; done
+for e in "$2"/*.env; do [ -f "$e" ] && echo "env $(basename "$e" .env)"; done; exit 0`,
+		"sh", c.jobRoot(), c.secretDir()), nil
+}
+
+// ParseJobFiles reads JobFilesArgs' output: the job IDs that have a dir or an env file.
+func ParseJobFiles(out string) []string {
+	var ids []string
+	for _, line := range strings.Split(out, "\n") {
+		kind, id, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if ok && (kind == "dir" || kind == "env") && ValidID(id) && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // WaitArgs is the argv that blocks until the job's container exits and

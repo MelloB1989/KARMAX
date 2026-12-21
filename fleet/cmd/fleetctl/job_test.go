@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -48,7 +49,7 @@ func TestJobRunStreamsTheLogAndExitsWithTheJobsCode(t *testing.T) {
 	srv := jobFleetd(t, true)
 	defer srv.Close()
 	var out, errOut bytes.Buffer
-	err := followJob(&client{base: srv.URL}, "j1", &out, &errOut)
+	err := followJob(context.Background(), &client{base: srv.URL}, "j1", &out, &errOut)
 	var ec exitCode
 	if !errors.As(err, &ec) || ec.code != 2 {
 		t.Fatalf("err = %v", err)
@@ -65,7 +66,7 @@ func TestJobRunOnAFleetdWithoutLogsPrintsTheTailAtTheEnd(t *testing.T) {
 	srv := jobFleetd(t, false)
 	defer srv.Close()
 	var out, errOut bytes.Buffer
-	err := followJob(&client{base: srv.URL}, "j1", &out, &errOut)
+	err := followJob(context.Background(), &client{base: srv.URL}, "j1", &out, &errOut)
 	var ec exitCode
 	if !errors.As(err, &ec) || ec.code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), "--- log tail ---\nFAIL") {
 		t.Fatalf("err = %v, out = %q, stderr = %q", err, out.String(), errOut.String())
@@ -84,5 +85,33 @@ func TestAJobsCommandIsQuotedOnlyWhenItIsSeveralWords(t *testing.T) {
 		if got := shellJoin(c.argv); got != c.want {
 			t.Errorf("shellJoin(%q) = %s, want %s", c.argv, got, c.want)
 		}
+	}
+}
+
+func TestInterruptCancelsTheJobWhileItsLogStreams(t *testing.T) {
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	reads, cancelled := 0, false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/jobs/j1/log": // a log that never stops growing
+			if reads++; reads == 3 {
+				stop()
+			}
+			after, _ := strconv.Atoi(r.URL.Query().Get("after"))
+			json.NewEncoder(w).Encode(map[string]any{"text": "line\n", "next": after + 5})
+		case "/v1/jobs/j1/cancel":
+			cancelled = true
+			json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+		default:
+			json.NewEncoder(w).Encode(fleetapi.Job{ID: "j1", State: "running"})
+		}
+	}))
+	defer srv.Close()
+	var out, errOut bytes.Buffer
+	err := followJob(ctx, &client{base: srv.URL}, "j1", &out, &errOut)
+	var ec exitCode
+	if !errors.As(err, &ec) || ec.code != 130 || !cancelled || reads > 4 {
+		t.Fatalf("err = %v, cancelled = %v, reads = %d", err, cancelled, reads)
 	}
 }

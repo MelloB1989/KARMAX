@@ -130,16 +130,27 @@ func jobRun(args []string) error {
 		return nil
 	}
 	fmt.Fprintf(os.Stderr, "job %s queued (cpu=%g mem=%gGB disk=%gGB)\n", j.ID, j.CPU, j.MemGB, j.DiskGB)
-	return followJob(c, j.ID, os.Stdout, os.Stderr)
-}
-
-// followJob prints a job's log as it grows until the job ends; ^C cancels it.
-func followJob(c *client, id string, stdout, stderr io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	return followJob(ctx, c, j.ID, os.Stdout, os.Stderr)
+}
+
+// followJob prints a job's log as it grows until the job ends; ctx ending
+// (^C) cancels the job, checked on every turn, a busy log's too.
+func followJob(ctx context.Context, c *client, id string, stdout, stderr io.Writer) error {
+	cancel := func() error {
+		fmt.Fprintf(stderr, "cancelling job %s\n", id)
+		if err := c.do("POST", fleetapi.PathJob+url.PathEscape(id)+"/cancel", map[string]string{}, nil); err != nil {
+			return err
+		}
+		return exitCode{130}
+	}
 	var off int64
 	logs, state := true, ""
 	for {
+		if ctx.Err() != nil {
+			return cancel()
+		}
 		if logs {
 			var chunk struct {
 				Text string `json:"text"`
@@ -182,12 +193,7 @@ func followJob(c *client, id string, stdout, stderr io.Writer) error {
 		}
 		select {
 		case <-ctx.Done():
-			stop()
-			fmt.Fprintf(stderr, "cancelling job %s\n", id)
-			if err := c.do("POST", fleetapi.PathJob+url.PathEscape(id)+"/cancel", map[string]string{}, nil); err != nil {
-				return err
-			}
-			return exitCode{130}
+			return cancel()
 		case <-time.After(time.Second):
 		}
 	}

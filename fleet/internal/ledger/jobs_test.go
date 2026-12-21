@@ -65,3 +65,36 @@ func TestOldArtifactsAreDroppedAndAJobsAreListed(t *testing.T) {
 		t.Fatalf("left: %+v", as)
 	}
 }
+
+func TestAJobMovesOnlyFromTheStateItWasIn(t *testing.T) {
+	db := open(t)
+	if err := db.AddJob(Job{ID: "j1", Agent: "agent-01", Kind: JobBuild, Cmd: "make", State: JobQueued, Queued: t0}); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, starting := JobCancelled, JobStarting
+	if err := db.UpdateJob("j1", JobUpdate{State: &cancelled, If: []string{JobQueued}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdateJob("j1", JobUpdate{State: &starting, If: []string{JobQueued}}); err != ErrJobMoved {
+		t.Fatalf("placing a cancelled job: %v", err)
+	}
+	if j, _ := db.GetJob("j1"); j.State != JobCancelled {
+		t.Errorf("state %s", j.State)
+	}
+	if err := db.UpdateJob("nope", JobUpdate{State: &starting, If: []string{JobQueued}}); err != ErrNoJob {
+		t.Errorf("unknown job: %v", err)
+	}
+}
+
+func TestNewestJobsComeFirstWithinTheLimit(t *testing.T) {
+	db := open(t)
+	for i, id := range []string{"j1", "j2", "j3"} {
+		if err := db.AddJob(Job{ID: id, Agent: "agent-01", Kind: JobBuild, Cmd: "make", State: JobDone, Queued: t0.Add(time.Duration(i) * time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	js, err := db.Jobs(JobQuery{Newest: true, Limit: 2})
+	if err != nil || len(js) != 2 || js[0].ID != "j3" || js[1].ID != "j2" {
+		t.Fatalf("jobs: %+v %v", js, err)
+	}
+}

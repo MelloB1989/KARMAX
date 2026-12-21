@@ -368,3 +368,79 @@ func TestContainerAlive(t *testing.T) {
 		}
 	}
 }
+
+// script is the shell part of a helper argv ("sh", "-c", script, "sh", args...), run here.
+func script(t *testing.T, argv []string) *exec.Cmd {
+	t.Helper()
+	i := slices.Index(argv, "-c")
+	if i < 1 || argv[i-1] != "sh" {
+		t.Fatalf("no sh -c in %q", argv)
+	}
+	return exec.Command("sh", argv[i:]...)
+}
+
+func TestHostFileHelpers(t *testing.T) {
+	h := host("build-1", 8, 8000, 1000)
+	root := t.TempDir()
+	c := Config{Image: "fleet-agent:1", JobRoot: filepath.Join(root, "jobs"), SecretDir: filepath.Join(root, "shm", "fleet")}
+	if err := os.MkdirAll(filepath.Join(root, "shm"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(c.JobRoot, "j1", "artifacts", "out"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Cleanup mounts the secret dir's parent, so it works before the dir exists.
+	cl, err := c.CleanupArgs(h, "j1")
+	if err != nil || !strings.Contains(strings.Join(cl[1], " "), "dst="+filepath.Join(root, "shm")+" ") {
+		t.Fatalf("cleanup %q %v", cl, err)
+	}
+
+	sd, err := c.SecretDirArgs(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := script(t, sd).CombinedOutput(); err != nil {
+		t.Fatalf("secret dir: %v %s", err, out)
+	}
+	if fi, err := os.Stat(c.SecretDir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("secret dir: %v %v", fi, err)
+	}
+	if err := os.WriteFile(filepath.Join(c.SecretDir, "j2.env"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ls, err := c.JobFilesArgs(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := script(t, ls).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := ParseJobFiles(string(out) + "dir ../x\n"); !slices.Equal(ids, []string{"j1", "j2"}) {
+		t.Errorf("job files %q from %q", ids, out)
+	}
+
+	fa, err := c.FetchArgs(h, "j1")
+	if err != nil || !strings.Contains(strings.Join(fa, " "), "readonly") {
+		t.Fatalf("fetch %q %v", fa, err)
+	}
+	if out, err := script(t, fa).Output(); err != nil || len(out) == 0 {
+		t.Errorf("fetch tar: %d bytes, %v", len(out), err)
+	}
+	none, _ := c.FetchArgs(h, "j9")
+	if out, err := script(t, none).Output(); err != nil || len(out) == 0 {
+		t.Errorf("fetch of a job with no artifacts: %d bytes, %v", len(out), err)
+	}
+
+	if s := strings.Join(InspectArgs(h, "j1"), " "); !strings.HasSuffix(s, "inspect --type container -f {{.State.Status}} {{.State.ExitCode}} fleet-job-j1") {
+		t.Errorf("inspect %s", s)
+	}
+	if st, code, err := ParseInspect("exited 3\n"); st != "exited" || code != 3 || err != nil {
+		t.Errorf("parse inspect: %s %d %v", st, code, err)
+	}
+	if _, _, err := ParseInspect("garbage"); err == nil {
+		t.Error("bad inspect output taken")
+	}
+}

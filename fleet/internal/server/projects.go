@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
 // errNotBuilt is a route whose part of fleetd is not there yet: 501.
@@ -191,7 +192,11 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err := body(r, &in); err != nil {
 			return nil, err
 		}
-		if name, ok := verifiedAgent(r); ok {
+		if scopeOf(r) != full { // an agent's job is its verified self's, never the body's
+			name, err := jobViewer(r)
+			if err != nil {
+				return nil, err
+			}
 			in.From = name
 		}
 		return j.SubmitJob(r.Context(), in, time.Now())
@@ -201,18 +206,39 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
-		return j.JobInfo(r.PathValue("id"))
+		viewer, err := jobViewer(r)
+		if err != nil {
+			return nil, err
+		}
+		info, err := j.JobInfo(r.PathValue("id"))
+		if errors.Is(err, ledger.ErrNoJob) {
+			return nil, notFound{err}
+		}
+		if err != nil || viewer == "" {
+			return info, err
+		}
+		if lo, lerr := opsAs[JobLogOps](ops); lerr != nil || lo.MayReadJob(info.ID, viewer) != nil {
+			return noLogTail(info), nil
+		}
+		return info, nil
 	}, append(readers, relay)...)
 	route("POST "+fleetapi.PathJob+"{id}/cancel", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		j, err := opsAs[JobOps](ops)
 		if err != nil {
 			return nil, err
 		}
-		by := "operator"
-		if name, ok := verifiedAgent(r); ok {
-			by = name
+		by, err := jobViewer(r)
+		if err != nil {
+			return nil, err
 		}
-		return map[string]bool{"ok": true}, j.CancelJob(r.Context(), r.PathValue("id"), by, time.Now())
+		if by == "" {
+			by = "operator"
+		}
+		err = j.CancelJob(r.Context(), r.PathValue("id"), by, time.Now())
+		if errors.Is(err, ledger.ErrNoJob) {
+			return nil, notFound{err}
+		}
+		return map[string]bool{"ok": true}, err
 	}, agents...)
 	route("GET "+fleetapi.PathArtifacts, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		j, err := opsAs[JobOps](ops)
