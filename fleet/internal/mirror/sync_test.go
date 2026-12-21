@@ -89,8 +89,8 @@ func fixture(t *testing.T) (s *Syncer, canon, hostCode string) {
 	gitIn(t, canon, "init", "-q", "-b", "main")
 	commit(t, canon, "a")
 	s = &Syncer{Host: "runner-1", Code: code, RemoteCode: hostCode, MirrorDir: filepath.Join(tmp, "runner-1", "mirror"),
-		Remote: hostlink.Spec{Host: "runner-1", Target: "fleet@runner-1.example.com", Dir: link},
-		Owns:   func(r string) bool { return strings.HasPrefix(r, "refs/heads/fleet/agent-01/") },
+		Remote:   hostlink.Spec{Host: "runner-1", Target: "fleet@runner-1.example.com", Dir: link},
+		Owns:     func(r string) bool { return strings.HasPrefix(r, "refs/heads/fleet/agent-01/") },
 		OwnsTask: func(t string) bool { return t == "T1" || t == "t1" },
 		TaskOf:   func(string) string { return "T1" }}
 	return s, canon, hostCode

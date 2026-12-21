@@ -46,7 +46,9 @@ func fleetTask(r string) string {
 	return ""
 }
 
-func isFleetRef(r string) bool { return strings.HasPrefix(r, snapPfx) || strings.HasPrefix(r, rescuePfx) }
+func isFleetRef(r string) bool {
+	return strings.HasPrefix(r, snapPfx) || strings.HasPrefix(r, rescuePfx)
+}
 
 // Outgoing is what canonical sends a mirror: each branch (the fresher of the
 // local branch and origin's), tags, and fleetd's own refs of the tasks
