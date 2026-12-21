@@ -76,6 +76,7 @@ func (b *rowsBuilder) add(v any, keys []string) {
 
 func parseJSON(data []byte) (Rows, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
 	var b rowsBuilder
 	t, err := dec.Token()
 	if err == io.EOF {
@@ -223,6 +224,7 @@ func parseJSONL(data []byte) (Rows, error) {
 			continue
 		}
 		dec := json.NewDecoder(strings.NewReader(line))
+		dec.UseNumber()
 		v, keys, err := decodeValue(dec, 1)
 		if err == nil {
 			if _, e := dec.Token(); e != io.EOF {
@@ -270,8 +272,12 @@ func parseTable(s string) Rows {
 	seen := map[string]bool{}
 	for i, h := range split(lines[0], 0) {
 		h = strings.TrimSpace(h)
-		if h == "" || seen[h] {
+		if h == "" {
 			h = fmt.Sprintf("col%d", i+1)
+		}
+		base := h
+		for n := 2; seen[h]; n++ {
+			h = fmt.Sprintf("%s_%d", base, n)
 		}
 		seen[h] = true
 		cols = append(cols, h)

@@ -152,17 +152,53 @@ vars: {repo: "{{project.repo}}", since: 1d}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.Expand(s.Source.Command[2], map[string]string{"repo": "/srv/app"})
-	if err != nil || got != "git -C /srv/app log --since=1d" {
-		t.Errorf("expand = %q, %v", got, err)
+	// values in an sh -c script are quoted
+	argv, err := s.ExpandArgv(map[string]string{"repo": "/srv/my app; rm -rf ~ 'x'"})
+	if want := `git -C '/srv/my app; rm -rf ~ '\''x'\''' log --since='1d'`; err != nil || argv[2] != want {
+		t.Errorf("argv = %q, %v; want %q", argv, err, want)
 	}
-	if _, err := s.Expand(s.Source.Command[2], nil); err == nil || !strings.Contains(err.Error(), `the project has no "repo"`) {
+	if _, err := s.ExpandArgv(nil); err == nil || !strings.Contains(err.Error(), `the project has no "repo"`) {
 		t.Errorf("missing project value: %v", err)
 	}
 	// a project value is never itself expanded
-	got, _ = s.Expand("{{project.x}}", map[string]string{"x": "{{project.y}}"})
+	got, _ := s.Expand("{{project.x}}", map[string]string{"x": "{{project.y}}"})
 	if got != "{{project.y}}" {
 		t.Errorf("expanded twice: %q", got)
+	}
+	got, err = s.Expand(`{{"{{"}}json .}} {{"{{"}} {{ project.x }}`, map[string]string{"x": "v"})
+	if err != nil || got != "{{json .}} {{ v" {
+		t.Errorf("literal {{: %q, %v", got, err)
+	}
+
+	for _, tc := range []struct {
+		cmd    string
+		quoted []bool
+	}{
+		{`[sh, -c, "echo {{project.x}}"]`, []bool{false, false, true}},
+		{`[/bin/bash, -lc, "{{project.x}}", "{{project.x}}"]`, []bool{false, false, true, false}},
+		{`[sh, -e, -c, "{{project.x}}"]`, []bool{false, false, false, true}},
+		{`[git, -c, "{{project.x}}"]`, []bool{false, false, false}},
+		{`[sh, script.sh, -c, "{{project.x}}"]`, []bool{false, false, false, false}},
+		{`[docker, ps, --format, '{{"{{"}}json .}}']`, []bool{false, false, false, false}},
+	} {
+		s, err := Parse("v/x.yaml", []byte("source: {command: "+tc.cmd+"}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		argv, err := s.ExpandArgv(map[string]string{"x": "a b"})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.cmd, err)
+		}
+		for i, q := range tc.quoted {
+			if strings.Contains(argv[i], "'a b'") != q {
+				t.Errorf("%s: argv[%d] = %q, quoted %v", tc.cmd, i, argv[i], q)
+			}
+		}
+	}
+
+	s, _ = Parse("v/x.yaml", []byte("source: {command: ['{{project.x}}', a]}"))
+	if _, err := s.ExpandArgv(map[string]string{"x": " "}); err == nil || !strings.Contains(err.Error(), "the program is empty") {
+		t.Errorf("empty argv[0]: %v", err)
 	}
 }
 

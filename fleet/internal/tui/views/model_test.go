@@ -151,7 +151,7 @@ func newModel(t *testing.T, name, src string, rows Rows) *Model {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := New(s, Env{Now: func() time.Time { return t0 }, Fleet: &fakeFleet{}, Runner: &fakeRunner{}, Files: os.DirFS(".")}, DefaultTheme(true))
+	m := New(s, Env{Now: func() time.Time { return t0 }, Fleet: &fakeFleet{}, Runner: &fakeRunner{}, Dir: "."}, DefaultTheme(true))
 	m.SetRows(rows, nil, t0.Add(-12*time.Second))
 	return m
 }
