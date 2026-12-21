@@ -90,6 +90,9 @@ func configure(cfgPath string, once bool) (*config.Config, map[string]string, se
 	if err != nil {
 		return nil, nil, server.Tokens{}, err
 	}
+	for _, w := range cfg.Warnings {
+		log.Printf("%s: warning: %s", cfgPath, w)
+	}
 	env := loadEnv(cfg.EnvFile)
 	tokens := server.Tokens{Full: env[cfg.TokenEnv], Relay: env[cfg.RelayTokenEnv]}
 	if cfg.Console != nil {
