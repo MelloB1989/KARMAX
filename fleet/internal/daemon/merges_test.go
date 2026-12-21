@@ -172,13 +172,14 @@ func (r *mergeRig) runChecks() {
 	r.f.sched.wg.Wait()
 }
 
-// review files the reviewer's report with a verdict.
+// review files the reviewer's final report with a verdict, which carries the merge's nonce, and closes its task.
 func (r *mergeRig) review(t *testing.T, text string) {
 	t.Helper()
 	m := r.merge(t)
 	if m.ReviewTask == "" {
 		t.Fatalf("no reviewer started: %+v", m)
 	}
+	text = strings.NewReplacer("VERDICT: pass", "VERDICT: pass "+m.Nonce, "VERDICT: changes ", "VERDICT: changes "+m.Nonce+" ").Replace(text)
 	rt, err := r.f.db.Task(m.ReviewTask)
 	if err != nil {
 		t.Fatal(err)
@@ -340,10 +341,13 @@ func TestARiskyPathWaitsOnTheOperatorsApproval(t *testing.T) {
 	if _, err := r.mergeNow(); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "approval") {
 		t.Fatalf("a merge waiting on its approval: %v", err)
 	}
-	if _, err := r.f.Decide(m.Approval, "lead-shop", true, "", r.tick()); !errors.Is(err, ErrRefused) {
+	if _, err := r.f.Decide(m.Approval, "lead-shop", false, true, "", r.tick()); !errors.Is(err, ErrRefused) {
 		t.Fatalf("the lead approved its own merge: %v", err)
 	}
-	if _, err := r.f.Decide(m.Approval, "operator", true, "", r.tick()); err != nil {
+	if _, err := r.f.Decide(m.Approval, "karmax", false, true, "", r.tick()); !errors.Is(err, ErrRefused) {
+		t.Fatalf("a caller not verified as the operator approved a merge: %v", err)
+	}
+	if _, err := r.f.Decide(m.Approval, "operator", true, true, "", r.tick()); err != nil {
 		t.Fatal(err)
 	}
 	if m = r.merge(t); m.State != ledger.MergeReady {
@@ -552,7 +556,7 @@ func TestAMergeApprovalIsAKarmaxAskAndTheFirstAnswerWins(t *testing.T) {
 	if err := r.f.ApprovalCallback(m.Approval, token, decided, r.tick()); !errors.Is(err, ErrConflict) {
 		t.Fatalf("a second answer: %v", err)
 	}
-	if _, err := r.f.Decide(m.Approval, "operator", false, "no", r.tick()); !errors.Is(err, ErrConflict) {
+	if _, err := r.f.Decide(m.Approval, "operator", true, false, "no", r.tick()); !errors.Is(err, ErrConflict) {
 		t.Fatalf("a decision after the chat's: %v", err)
 	}
 	if len(k.decided) != 0 {
@@ -565,7 +569,7 @@ func TestAMergeApprovalIsAKarmaxAskAndTheFirstAnswerWins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.f.Decide(id.ID, "operator", false, "not yet", r.tick()); err != nil {
+	if _, err := r.f.Decide(id.ID, "operator", true, false, "not yet", r.tick()); err != nil {
 		t.Fatal(err)
 	}
 	if len(k.decided) != 1 || !strings.HasSuffix(k.decided[0], "/api/asks/ask-1/decide deny") {
