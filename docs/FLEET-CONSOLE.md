@@ -301,6 +301,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/artifacts` | full,relay | `fleetctl artifacts add` | a file a verified agent uploads for its task (multipart `file`, `kind`) |
 | `GET /v1/merges` | full,console | `fleetctl merge ls` | the merge queue and its gates (`open=1`: open only) |
 | `POST /v1/merges` | full | `fleetctl merge` | queue a task's branch, or merge it once every gate passed |
+| `POST /v1/merges/cancel` | full | `fleetctl merge cancel` | end an open merge: its checks, its approval, its worktrees and its ref |
 | `GET /v1/views` | full | `fleetctl tui` (project view) | a project's custom views |
 | `GET /v1/views/{project}/{name}/data` | full | `fleetctl tui` (project view) | a view's sources as fleetd last ran or read them; commands run on fleetd's machine |
 <!-- routes:end -->
