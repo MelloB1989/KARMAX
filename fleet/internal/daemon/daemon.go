@@ -775,7 +775,9 @@ func (f *Fleet) rotate(ctx context.Context, name string, b Box, st reconcile.Sta
 	f.event(name, "fleet.rotate", a.Session, map[string]string{"reason": a.Reason, "task": a.Task})
 	f.reap(ctx, name, b, a.Session)
 	if a.Task != "" && a.Reason != reconcile.ReasonTaskDone {
-		_ = f.db.CloseTask(a.Task, now, a.Reason, "", "")
+		if err := f.db.CloseTask(a.Task, now, a.Reason, "", ""); err == nil {
+			f.planTaskClosed(a.Task, a.Reason, now) // projects.go
+		}
 	}
 	if m == nil {
 		return nil
@@ -1396,6 +1398,11 @@ func (f *Fleet) wait(ctx context.Context, agent, task string, after int64, reade
 // Restore puts an archived session back on an agent (its own by default):
 // the current session is archived first, then the restored one resumed.
 func (f *Fleet) Restore(ctx context.Context, id, onto string, now time.Time) error {
+	return f.restore(ctx, id, onto, "", now)
+}
+
+// restore is Restore leaving the agent on task, which a resume reserved it for ("" for none).
+func (f *Fleet) restore(ctx context.Context, id, onto, task string, now time.Time) error {
 	m, err := archive.Load(f.archiveRoot(), id)
 	if err != nil {
 		return err
@@ -1422,7 +1429,11 @@ func (f *Fleet) Restore(ctx context.Context, id, onto string, now time.Time) err
 	}
 	var curM *archive.Manifest
 	if cur != "" {
-		if curM, err = f.archiveSession(ctx, name, b, st, cur, st.Task, reconcile.ReasonRestored, now); err != nil {
+		curTask := st.Task
+		if curTask == task {
+			curTask = "" // reserved for the restored session, not the one it replaces
+		}
+		if curM, err = f.archiveSession(ctx, name, b, st, cur, curTask, reconcile.ReasonRestored, now); err != nil {
 			return fmt.Errorf("archiving the current session first: %w", err)
 		}
 	}
@@ -1435,7 +1446,7 @@ func (f *Fleet) Restore(ctx context.Context, id, onto string, now time.Time) err
 	if curM != nil {
 		_ = b.DeleteTranscript(ctx, cur)
 	}
-	st.SessionID, st.Task, st.Done, st.Phase = m.SessionID, "", false, reconcile.Standby
+	st.SessionID, st.Task, st.Done, st.Phase = m.SessionID, task, false, reconcile.Standby
 	st.LastBusy, st.NudgedAt, st.CompactedAt = now, time.Time{}, 0
 	st.TurnOpen = false // that turn was the replaced session's
 	f.setState(st)
