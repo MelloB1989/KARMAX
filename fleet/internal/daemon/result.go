@@ -32,7 +32,7 @@ type TaskResult struct {
 	Commits      []string       `json:"commits"`
 	Ahead        int            `json:"ahead"`
 	CommitsError string         `json:"commits_error,omitempty"`
-	Stale        string         `json:"stale,omitempty"` // links.go: the branch on its host's mirror is not canonical's
+	Stale        string         `json:"stale,omitempty"` // links.go: the branch in its host's checkout is not canonical's
 }
 
 // Result reads a task back. Commits come from git on fleetd's host, when the

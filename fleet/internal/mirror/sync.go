@@ -177,6 +177,9 @@ func (s *Syncer) Out(ctx context.Context, repo string) (Result, error) {
 		if err := s.push(ctx, dir, m, specs...); err != nil {
 			return Result{Skipped: skips, Base: res.Base}, err
 		}
+		if err := s.staged(ctx, dir, ups, mirror); err != nil {
+			return res, err
+		}
 	}
 	if res.Base != "" {
 		res.Canon, res.Mirror = Outgoing(canon, anc, nil)[heads+res.Base], mirror[heads+res.Base]
@@ -190,6 +193,22 @@ func (s *Syncer) Out(ctx context.Context, repo string) (Result, error) {
 	notes, err := s.checkout(ctx, repo, res.Base)
 	res.Notes = notes
 	return res, err
+}
+
+// staged records in the stage what a push did to the mirror: its updates
+// made, its scratch refs gone.
+func (s *Syncer) staged(ctx context.Context, dir string, ups []Update, mirror map[string]string) error {
+	var b strings.Builder
+	for _, u := range ups {
+		fmt.Fprintf(&b, "update %s %s\n", s.stage()+strings.TrimPrefix(u.Ref, "refs/"), u.New)
+	}
+	for r := range mirror {
+		if strings.HasPrefix(r, "refs/fleet/bootstrap/") {
+			fmt.Fprintf(&b, "delete %s\n", s.stage()+strings.TrimPrefix(r, "refs/"))
+		}
+	}
+	_, err := s.gitIn(ctx, dir, b.String(), "update-ref", "--stdin")
+	return err
 }
 
 func hasHeads(refs map[string]string) bool {
@@ -490,10 +509,15 @@ func (s *Syncer) ancestor(ctx context.Context, dir string) Ancestor {
 }
 
 func (s *Syncer) git(ctx context.Context, dir string, args ...string) (string, error) {
+	return s.gitIn(ctx, dir, "", args...)
+}
+
+// gitIn is git with stdin.
+func (s *Syncer) gitIn(ctx context.Context, dir, stdin string, args ...string) (string, error) {
 	var out, errb bytes.Buffer
 	cmd := exec.CommandContext(ctx, "git", append(append(append(append([]string{}, noHooks...), overLink...), "-C", dir), args...)...)
 	cmd.Env = append(os.Environ(), "GIT_SSH_COMMAND="+s.Remote.GitSSH(), "GIT_TERMINAL_PROMPT=0")
-	cmd.Stdout, cmd.Stderr = &out, &errb
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(stdin), &out, &errb
 	if err := cmd.Run(); err != nil {
 		return out.String(), fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(errb.String()+out.String()))
 	}

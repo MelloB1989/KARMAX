@@ -24,6 +24,7 @@ const (
 	backTimeout      = 20 * time.Second // before a report or done goes on
 	bootstrapTimeout = 2 * time.Hour    // a repo's first push to a host
 	syncTries        = 3
+	ownGrace         = time.Hour // after its last task closes, an agent's branches still come back
 )
 
 // MirrorNotReady is a run held because its repo was never pushed to the
@@ -80,6 +81,11 @@ func (f *Fleet) initLinks(ctx context.Context) {
 	l.syncers = map[string]*mirror.Syncer{}
 	l.seen, l.synced, l.syncErr = map[string]map[string]bool{}, map[string]time.Time{}, map[string]map[string]string{}
 	l.skipped, l.booting = map[string]string{}, map[string]bool{}
+	for _, h := range f.cfg.HostNames() {
+		if sp, ok := hostlink.SpecFor(f.cfg, h); ok && !sp.Pinned() {
+			f.Log("link to %s: ssh.host_key is not set: the first key it shows is kept in %s (accept-new); set host_key to pin it", h, sp.KnownHosts)
+		}
+	}
 	for _, h := range f.cfg.MirrorHosts() {
 		sp, ok := hostlink.SpecFor(f.cfg, h)
 		if !ok {
@@ -87,7 +93,8 @@ func (f *Fleet) initLinks(ctx context.Context) {
 		}
 		ssh := f.cfg.Hosts[h].SSH
 		l.syncers[h] = &mirror.Syncer{Host: h, Code: f.cfg.Code, RemoteCode: f.cfg.Code, MirrorDir: ssh.MirrorDir,
-			CodeUser: ssh.CodeUser, Remote: sp, Owns: f.ownsBranch(h), TaskOf: f.branchTask(h)}
+			CodeUser: ssh.CodeUser, AgentUser: ssh.AgentUser, Remote: sp,
+			Owns: f.ownsBranch(h), OwnsTask: f.ownsTask(h), TaskOf: f.branchTask(h)}
 	}
 	if len(l.syncers) > 0 {
 		f.loadRepos()
@@ -100,15 +107,31 @@ func branchAgent(ref string) string {
 	return a
 }
 
-// ownsBranch reports whether a fleet/<agent>/ branch is one of host's agents'.
+// ownsBranch reports whether a fleet/<agent>/ branch is one of host's agents'
+// with a task open, or closed within ownGrace.
 func (f *Fleet) ownsBranch(host string) func(string) bool {
 	return func(ref string) bool {
 		for _, w := range f.cfg.WorkerNames() {
-			if identity.Base(w) == branchAgent(ref) && f.worker(w).Host == host {
+			if identity.Base(w) != branchAgent(ref) || f.worker(w).Host != host {
+				continue
+			}
+			if ts, err := f.db.Tasks(false, w, 1); err == nil && len(ts) > 0 && (ts[0].Closed.IsZero() || time.Since(ts[0].Closed) < ownGrace) {
 				return true
 			}
 		}
 		return false
+	}
+}
+
+// ownsTask reports whether a task's agent works on host.
+func (f *Fleet) ownsTask(host string) func(string) bool {
+	return func(task string) bool {
+		t, err := f.db.Task(task)
+		if err != nil || t.Agent == "" {
+			return false
+		}
+		w, ok := f.cfg.Worker(t.Agent)
+		return ok && w.Host == host
 	}
 }
 
@@ -295,7 +318,7 @@ func (f *Fleet) syncBack(ctx context.Context, worker, task string) []string {
 		}
 		for _, sk := range res.Skipped {
 			f.links.skipped[s.Host+" "+r+" "+sk.Ref] = sk.Why
-			if strings.HasPrefix(sk.Ref, "refs/heads/fleet/") {
+			if strings.HasPrefix(sk.Ref, "refs/heads/fleet/") && branchAgent(sk.Ref) == identity.Base(worker) {
 				notes = append(notes, fmt.Sprintf("%s on %s is not in canonical: %s", strings.TrimPrefix(sk.Ref, "refs/heads/"), s.Host, sk.Why))
 			}
 		}
@@ -312,7 +335,7 @@ func withSyncNotes(text string, notes []string) string {
 	return text + "\n\n[fleetd] " + strings.Join(notes, "\n[fleetd] ")
 }
 
-// staleTip says when a task's branch on its host's mirror is not canonical's,
+// staleTip says when a task's branch in its host's checkout is not canonical's,
 // so a result never shows a stale tip silently; "" when they agree.
 func (f *Fleet) staleTip(repo, branch, agent string) string {
 	s := f.mirrorOf(agent)
@@ -335,7 +358,7 @@ func (f *Fleet) staleTip(repo, branch, agent string) string {
 	if why == "" {
 		why = "not synced yet"
 	}
-	return fmt.Sprintf("%s on %s's mirror is at %s, canonical's at %s: %s", branch, s.Host, short(mt), short(ct), why)
+	return fmt.Sprintf("%s in %s's checkout is at %s, canonical's at %s: %s", branch, s.Host, short(mt), short(ct), why)
 }
 
 // repos are the repos kept in sync with a host: sync.repos, else those its tasks named.

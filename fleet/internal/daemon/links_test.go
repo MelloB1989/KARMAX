@@ -113,7 +113,7 @@ hosts:
     exec: [docker, --context, pc2]
     link: ssh
     code: mirror
-    ssh: {target: fleet@runner-1.example.com, code_user: agent, mirror_dir: MIRROR}
+    ssh: {target: fleet@runner-1.example.com, code_user: git, agent_user: agent, mirror_dir: MIRROR}
 orchestrator: {host: kali, token_env: O}
 slots: 1
 agents:
@@ -187,7 +187,7 @@ func newLinkedPool(t *testing.T, up bool) *linked {
 	t.Cleanup(cancel)
 	f.initLinks(ctx)
 	s := f.links.syncers["pc2"]
-	s.CodeUser = ""                             // the shim runs it as us
+	s.CodeUser, s.AgentUser = "", ""            // the shim runs it as us
 	s.RemoteCode = filepath.Join(tmp, "runner") // the host's code dir, at its own path here
 	l, _ := f.links.set.Link("pc2")
 	l.Command = func(ctx context.Context, argv []string) *exec.Cmd {
@@ -263,30 +263,34 @@ func TestLinksSyncAroundBriefAndReport(t *testing.T) {
 	linkGit(t, work, "reset", "-q", "--hard", a)
 	x2 := linkCommit(t, work, "x2")
 	linkGit(t, work, "push", "-q", "-f", "origin", "fleet/agent-02/x")
-	// Someone else's branch, diverged: not taken, and the report says so.
+	// Another host's agent's branch: never taken, and not this agent's to hear of.
 	linkGit(t, canon, "branch", "-q", "fleet/agent-01/y", x)
-	linkGit(t, work, "push", "-q", "origin", a+":refs/heads/fleet/agent-01/y")
-	linkGit(t, work, "push", "-q", "-f", "origin", x2+":refs/heads/fleet/agent-01/y")
+	linkGit(t, work, "branch", "-q", "fleet/agent-01/y", x2)
+	// Its own branch checked out in a canonical worktree: not taken, and the report says so.
+	linkGit(t, canon, "branch", "-q", "fleet/agent-02/z", a)
+	linkGit(t, canon, "worktree", "add", "-q", filepath.Join(lp.tmp, "wt"), "fleet/agent-02/z")
+	linkGit(t, work, "branch", "-q", "fleet/agent-02/z", x2)
 	if err := f.Tell(context.Background(), "agent-02", "karmax", "rebased", t0); err != nil {
 		t.Fatal(err)
 	}
-	if got := linkGit(t, canon, "rev-parse", "fleet/agent-02/x", "refs/fleet/rescue/T1/1", "fleet/agent-01/y"); got != x2+"\n"+x+"\n"+x {
+	if got := linkGit(t, canon, "rev-parse", "fleet/agent-02/x", "refs/fleet/rescue/T1/1", "fleet/agent-01/y", "fleet/agent-02/z"); got != x2+"\n"+x+"\n"+x+"\n"+a {
 		t.Errorf("canonical after the rebase = %q", got)
 	}
 	rep := relays(lp.boxes["karmax"])
-	if last := rep[len(rep)-1]; !strings.Contains(last, "refs/fleet/rescue/T1/1") || !strings.Contains(last, "fleet/agent-01/y on pc2 is not in canonical") {
+	if last := rep[len(rep)-1]; !strings.Contains(last, "refs/fleet/rescue/T1/1") || !strings.Contains(last, "fleet/agent-02/z on pc2 is not in canonical") ||
+		strings.Contains(last, "agent-01/y") {
 		t.Errorf("report = %q", last)
 	}
 
-	// The result names a branch whose mirror tip canonical does not have.
+	// The result names a branch whose tip on the host canonical does not have.
 	if err := f.db.SetTaskRepo("T1", "proj"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Done("agent-02", "T1", "done", "fleet/agent-01/y", "", t0); err != nil {
+	if err := f.Done("agent-02", "T1", "done", "fleet/agent-02/z", "", t0); err != nil {
 		t.Fatal(err)
 	}
 	r, err := f.Result("T1")
-	if err != nil || !strings.Contains(r.Stale, "fleet/agent-01/y on pc2's mirror is at "+x2[:12]) || !strings.Contains(r.Stale, "diverged") {
+	if err != nil || !strings.Contains(r.Stale, "fleet/agent-02/z in pc2's checkout is at "+x2[:12]) || !strings.Contains(r.Stale, "checked out") {
 		t.Errorf("result stale = %q, %v", r.Stale, err)
 	}
 	if v := f.linkView("pc2"); v == nil || !v.Up || v.Synced.IsZero() || v.SyncErr != "" {
@@ -305,7 +309,7 @@ func TestStuckBaseNotesBrief(t *testing.T) {
 	}
 	linkGit(t, lp.work, "switch", "-q", "-c", "side")
 	side := linkCommit(t, lp.work, "side")
-	linkGit(t, lp.work, "push", "-q", "origin", "side:main")
+	linkGit(t, lp.work, "push", "-q", f.links.syncers["pc2"].MirrorPath("proj"), "side:main")
 	c := linkCommit(t, lp.canon, "c")
 	if _, err := f.Run(context.Background(), RunRequest{Brief: "go", Repo: "proj", Agent: "agent-02", From: "karmax", Task: "T1"}, t0); err != nil {
 		t.Fatal(err)
@@ -405,5 +409,36 @@ func TestFailedSync(t *testing.T) {
 	got := relays(lp.boxes["agent-02"])
 	if last := got[len(got)-1]; !strings.Contains(last, "fleetd could not sync it") || !strings.Contains(last, "master is not up") {
 		t.Errorf("brief = %q", last)
+	}
+}
+
+// A host owns its own agents' branches while their task is open or just
+// closed, and its own agents' tasks; nothing of another host's.
+func TestLinkOwnership(t *testing.T) {
+	lp := newLinkedPool(t, true)
+	f, now := lp.f, time.Now()
+	owns, ownsTask := f.ownsBranch("pc2"), f.ownsTask("pc2")
+	_ = f.db.OpenTask("T2", "agent-02", "karmax", now)
+	_ = f.db.OpenTask("T1", "agent-01", "karmax", now)
+	_ = f.db.OpenTask("T3", "agent-03", "karmax", now.Add(-3*time.Hour))
+	_ = f.db.CloseTask("T3", now.Add(-2*time.Hour), "done", "", "")
+	for ref, want := range map[string]bool{
+		"refs/heads/fleet/agent-02/x": true,  // open task
+		"refs/heads/fleet/agent-01/x": false, // another host's agent
+		"refs/heads/fleet/agent-03/x": false, // its task closed long ago
+		"refs/heads/fleet/agent-09/x": false, // no such agent
+	} {
+		if got := owns(ref); got != want {
+			t.Errorf("owns(%s) = %v", ref, got)
+		}
+	}
+	_ = f.db.CloseTask("T2", now.Add(-time.Minute), "done", "", "")
+	if !owns("refs/heads/fleet/agent-02/x") {
+		t.Error("a task just closed: its branch no longer comes back")
+	}
+	for task, want := range map[string]bool{"T2": true, "T3": true, "T1": false, "T9": false} {
+		if got := ownsTask(task); got != want {
+			t.Errorf("ownsTask(%s) = %v", task, got)
+		}
 	}
 }
