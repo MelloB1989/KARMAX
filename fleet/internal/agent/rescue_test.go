@@ -4,8 +4,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // gitRepo is a clone of a bare remote, with a worktree on its own branch,
@@ -61,74 +63,108 @@ func rescue(t *testing.T, args ...string) Rescue {
 	return r
 }
 
+// rescueAll runs both steps, as fleetd does: the rescue, between (the
+// caller's look), then the drop by the marker.
+func rescueAll(t *testing.T, wt, task string, between func()) Rescue {
+	t.Helper()
+	r := rescue(t, wt, task, "rescue", "", "0", "", "", "")
+	if r.Result != RescueReady {
+		return r
+	}
+	if between != nil {
+		between()
+	}
+	force := "0"
+	if r.Ref != "" {
+		force = "1"
+	}
+	d := rescue(t, wt, task, "drop", "", "0", "", r.Mark, force)
+	switch {
+	case d.Result != RescueRemoved:
+		d.Ref = r.Ref
+		return d
+	case r.Ref != "":
+		return Rescue{Result: RescueRescued, Ref: r.Ref, Why: r.Why}
+	}
+	return Rescue{Result: RescueRemoved, Why: r.Why}
+}
+
 func gone(t *testing.T, wt string) bool {
 	t.Helper()
 	_, err := os.Stat(wt)
 	return os.IsNotExist(err)
 }
 
+var rescueRef = regexp.MustCompile(`^refs/fleet/rescue/t1/[0-9]{19}-[0-9a-f]{7,}$`)
+
 func TestRescueScript(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		mess   func(t *testing.T, wt string)
 		result string
-		ref    string
+		ref    bool
 	}{
 		{name: "clean is removed", mess: func(*testing.T, string) {}, result: RescueRemoved},
 		{name: "dirty is rescued, then removed", mess: func(t *testing.T, wt string) {
 			write(t, wt, "a.go", "package a // changed\n")
 			write(t, wt, "new.go", "package a\n")
-		}, result: RescueRescued, ref: "refs/fleet/rescue/t1/1"},
-		{name: "unpushed is pushed, then removed", mess: func(t *testing.T, wt string) {
+		}, result: RescueRescued, ref: true},
+		{name: "unpushed is rescued, then removed", mess: func(t *testing.T, wt string) {
 			write(t, wt, "b.go", "package a\n")
 			run(t, wt, "git", "add", "-A")
 			run(t, wt, "git", "commit", "-qm", "more")
-		}, result: RescueRescued, ref: "refs/heads/fleet/agent-01/x"},
+		}, result: RescueRescued, ref: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			remote, repo, wt := gitRepo(t)
+			pushed := run(t, remote, "git", "rev-parse", "fleet/agent-01/x")
 			tc.mess(t, wt)
 			head := run(t, wt, "git", "rev-parse", "HEAD")
-			if r := rescue(t, wt, "t1", "1", "", "1", "0"); !strings.HasPrefix(r.Result, "would-") {
+			if r := rescue(t, wt, "t1", "dry", "", "0", "", "", ""); !strings.HasPrefix(r.Result, "would-") {
 				t.Fatalf("dry run: %+v", r)
 			}
 			if gone(t, wt) {
 				t.Fatal("the dry run removed it")
 			}
-			r := rescue(t, wt, "t1", "1", "", "0", "0")
-			if r.Result != tc.result || r.Ref != tc.ref {
-				t.Fatalf("got %+v, want %s %q", r, tc.result, tc.ref)
+			r := rescueAll(t, wt, "t1", nil)
+			if r.Result != tc.result || rescueRef.MatchString(r.Ref) != tc.ref {
+				t.Fatalf("got %+v, want %s", r, tc.result)
 			}
 			if !gone(t, wt) {
 				t.Fatal("still there")
 			}
-			// The branch stays, and the remote has every commit.
+			// The branch stays; the rescue never publishes it.
 			if got := run(t, repo, "git", "rev-parse", "fleet/agent-01/x"); got != head {
 				t.Fatalf("branch at %s, want %s", got, head)
 			}
-			if got := run(t, remote, "git", "rev-parse", "fleet/agent-01/x"); got != head {
-				t.Fatalf("remote branch at %s, want %s", got, head)
+			if got := run(t, remote, "git", "rev-parse", "fleet/agent-01/x"); got != pushed {
+				t.Fatalf("remote branch at %s, want it left at %s", got, pushed)
 			}
-			if tc.ref == "refs/fleet/rescue/t1/1" {
-				snap := run(t, remote, "git", "rev-parse", tc.ref)
-				if p := run(t, remote, "git", "rev-parse", snap+"^"); p != head {
-					t.Fatalf("snapshot's parent %s, want %s", p, head)
-				}
-				if body := run(t, remote, "git", "show", snap+":new.go"); body != "package a" {
-					t.Fatalf("new.go in the snapshot: %q", body)
-				}
+			if !tc.ref {
+				return
+			}
+			snap := run(t, remote, "git", "rev-parse", r.Ref)
+			if snap == head {
+				return
+			}
+			if p := run(t, remote, "git", "rev-parse", snap+"^"); p != head {
+				t.Fatalf("snapshot's parent %s, want %s", p, head)
+			}
+			if body := run(t, remote, "git", "show", snap+":new.go"); body != "package a" {
+				t.Fatalf("new.go in the snapshot: %q", body)
 			}
 		})
 	}
 }
 
-// A push that fails keeps the worktree, as it was; the next try rescues it.
+// A push that fails keeps the worktree, as it was; the next try rescues it
+// to a ref of its own.
 func TestRescueScriptKeepsWhatCannotBePushed(t *testing.T) {
 	remote, repo, wt := gitRepo(t)
 	write(t, wt, "a.go", "package a // changed\n")
 	run(t, repo, "git", "remote", "set-url", "origin", filepath.Join(t.TempDir(), "nowhere.git"))
-	r := rescue(t, wt, "t1", "1", "", "0", "0")
-	if r.Result != RescuePending || r.Ref != "refs/fleet/rescue/t1/1" {
+	r := rescueAll(t, wt, "t1", nil)
+	if r.Result != RescuePending || !rescueRef.MatchString(r.Ref) {
 		t.Fatalf("got %+v", r)
 	}
 	if gone(t, wt) {
@@ -138,27 +174,185 @@ func TestRescueScriptKeepsWhatCannotBePushed(t *testing.T) {
 		t.Fatalf("the worktree changed: %q", st)
 	}
 	run(t, repo, "git", "remote", "set-url", "origin", remote)
-	if r := rescue(t, wt, "t1", "1", "", "0", "0"); r.Result != RescueRescued {
-		t.Fatalf("retry: %+v", r)
+	r2 := rescueAll(t, wt, "t1", nil)
+	if r2.Result != RescueRescued || r2.Ref == r.Ref {
+		t.Fatalf("retry: %+v after %+v", r2, r)
 	}
 	if !gone(t, wt) {
 		t.Fatal("still there after the retry")
 	}
-	run(t, remote, "git", "rev-parse", "--verify", "refs/fleet/rescue/t1/1")
+	run(t, remote, "git", "rev-parse", "--verify", r2.Ref)
+}
+
+// Two rescues of one task never share a ref, and neither is forced over
+// what the remote has.
+func TestRescueRefsAreUnique(t *testing.T) {
+	remote, repo, wt := gitRepo(t)
+	other := filepath.Join(filepath.Dir(wt), "repo.agent-01-y")
+	run(t, repo, "git", "worktree", "add", "-q", "-b", "fleet/agent-01/y", other)
+	write(t, wt, "a.go", "package a // one\n")
+	write(t, other, "a.go", "package a // two\n")
+	r1, r2 := rescueAll(t, wt, "t1", nil), rescueAll(t, other, "t1", nil)
+	if r1.Result != RescueRescued || r2.Result != RescueRescued || r1.Ref == r2.Ref {
+		t.Fatalf("got %+v and %+v", r1, r2)
+	}
+	if run(t, remote, "git", "show", r1.Ref+":a.go") != "package a // one" || run(t, remote, "git", "show", r2.Ref+":a.go") != "package a // two" {
+		t.Fatal("a rescue was written over")
+	}
+	if strings.Contains(RescueScript, `"+$`) || strings.Contains(RescueScript, "push -f") || strings.Contains(RescueScript, "--force-with") {
+		t.Fatal("the script force-pushes")
+	}
 }
 
 // A worktree changed after its task ended is in use again: left alone.
 func TestRescueScriptLeavesAWorktreeInUse(t *testing.T) {
 	_, _, wt := gitRepo(t)
 	write(t, wt, "a.go", "package a // changed\n")
-	if r := rescue(t, wt, "t1", "1", "", "0", "1000"); r.Result != RescueUsed {
+	if r := rescue(t, wt, "t1", "rescue", "", "1000", "", "", ""); r.Result != RescueUsed {
 		t.Fatalf("got %+v", r)
 	}
 	if gone(t, wt) {
 		t.Fatal("removed")
 	}
-	if r := rescue(t, filepath.Join(wt, "nope"), "t1", "1", "", "0", "0"); r.Result != RescueGone {
+	if r := rescue(t, filepath.Join(wt, "nope"), "t1", "rescue", "", "0", "", "", ""); r.Result != RescueGone {
 		t.Fatalf("missing: %+v", r)
+	}
+}
+
+// Anything that changes between the rescue and the drop keeps the
+// worktree: a file written, one put back with its old mtime (the tree
+// differs), one only ignored files hold, a process working in it.
+func TestRescueScriptDropsNothingChangedSinceItsMarker(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		between func(t *testing.T, wt string) func()
+	}{
+		{name: "written", between: func(t *testing.T, wt string) func() {
+			write(t, wt, "late.go", "package a // written after the snapshot\n")
+			return nil
+		}},
+		{name: "old mtime", between: func(t *testing.T, wt string) func() {
+			write(t, wt, "a.go", "package a // other\n")
+			old := time.Now().Add(-time.Hour)
+			if err := os.Chtimes(filepath.Join(wt, "a.go"), old, old); err != nil {
+				t.Fatal(err)
+			}
+			return nil
+		}},
+		{name: "ignored", between: func(t *testing.T, wt string) func() {
+			write(t, wt, "build.log", "still building\n")
+			return nil
+		}},
+		{name: "a process in it", between: func(t *testing.T, wt string) func() {
+			cmd := exec.Command("sleep", "30")
+			cmd.Dir = wt
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			return func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, wt := gitRepo(t)
+			write(t, wt, ".gitignore", "*.log\n")
+			write(t, wt, "a.go", "package a // changed\n")
+			var stop func()
+			r := rescueAll(t, wt, "t1", func() {
+				time.Sleep(20 * time.Millisecond)
+				stop = tc.between(t, wt)
+			})
+			if stop != nil {
+				stop()
+			}
+			if r.Result != RescueUsed || !rescueRef.MatchString(r.Ref) {
+				t.Fatalf("got %+v", r)
+			}
+			if gone(t, wt) {
+				t.Fatal("removed though it changed after the snapshot")
+			}
+		})
+	}
+}
+
+// A repository or submodule inside the worktree with work of its own is
+// never forced over: the rescue fails and keeps it.
+func TestRescueScriptKeepsNestedWork(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mess func(t *testing.T, wt string)
+	}{
+		{name: "nested repository, uncommitted", mess: func(t *testing.T, wt string) {
+			n := filepath.Join(wt, "vendor", "lib")
+			run(t, wt, "git", "init", "-q", n)
+			write(t, n, "x.go", "package x\n")
+		}},
+		{name: "nested repository, unpushed", mess: func(t *testing.T, wt string) {
+			n := filepath.Join(wt, "lib")
+			run(t, wt, "git", "init", "-q", n)
+			write(t, n, "x.go", "package x\n")
+			run(t, n, "git", "add", "-A")
+			run(t, n, "git", "commit", "-qm", "local only")
+		}},
+		{name: "submodule, unpushed", mess: func(t *testing.T, wt string) {
+			sub := filepath.Join(t.TempDir(), "sub.git")
+			seed := filepath.Join(t.TempDir(), "seed")
+			run(t, wt, "git", "init", "-q", "--bare", "-b", "main", sub)
+			run(t, wt, "git", "clone", "-q", sub, seed)
+			write(t, seed, "s.go", "package s\n")
+			run(t, seed, "git", "add", "-A")
+			run(t, seed, "git", "commit", "-qm", "s")
+			run(t, seed, "git", "push", "-q", "origin", "HEAD:main")
+			run(t, wt, "git", "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "sub")
+			run(t, wt, "git", "commit", "-qm", "sub")
+			run(t, wt, "git", "push", "-q", "origin", "fleet/agent-01/x")
+			write(t, filepath.Join(wt, "sub"), "s.go", "package s // local\n")
+			run(t, filepath.Join(wt, "sub"), "git", "commit", "-qam", "local only")
+			run(t, wt, "git", "add", "-A")
+			run(t, wt, "git", "commit", "-qm", "bump")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, wt := gitRepo(t)
+			tc.mess(t, wt)
+			r := rescueAll(t, wt, "t1", nil)
+			if r.Result != RescueFailed || !strings.Contains(r.Why, wt+"/") {
+				t.Fatalf("got %+v", r)
+			}
+			if gone(t, wt) {
+				t.Fatal("removed over nested work")
+			}
+		})
+	}
+}
+
+// Untracked files on the deny-list or over the size cap are not rescued:
+// the rest is, and the worktree stays for review, the skipped named.
+func TestRescueScriptSkipsSecretsAndBigFiles(t *testing.T) {
+	remote, _, wt := gitRepo(t)
+	write(t, wt, "a.go", "package a // changed\n")
+	for _, n := range []string{".env.local", "server.pem", "tls.key", "id_ed25519", "creds.p12", "credentials.json"} {
+		write(t, wt, n, "not for a remote\n")
+	}
+	if err := os.MkdirAll(filepath.Join(wt, ".secrets"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, wt, ".secrets/token", "not for a remote\n")
+	write(t, wt, "big.bin", strings.Repeat("x", 2048))
+	r := rescue(t, wt, "t1", "rescue", "", "0", "1024", "", "")
+	if r.Result != RescuePendingReview || !rescueRef.MatchString(r.Ref) {
+		t.Fatalf("got %+v", r)
+	}
+	for _, n := range []string{".env.local", "big.bin", "credentials.json"} {
+		if !strings.Contains(r.Why, n) {
+			t.Errorf("%s is not named in %q", n, r.Why)
+		}
+	}
+	if gone(t, wt) {
+		t.Fatal("removed with files left out of its rescue")
+	}
+	files := run(t, remote, "git", "ls-tree", "-r", "--name-only", r.Ref)
+	if files != "README\na.go" {
+		t.Fatalf("the rescue holds %q", files)
 	}
 }
 
@@ -170,8 +364,9 @@ func TestRescueScriptPushesToTheReposOrigin(t *testing.T) {
 	run(t, repo, "git", "config", "branch.fleet/agent-01/x.remote", "other")
 	run(t, repo, "git", "config", "branch.fleet/agent-01/x.pushRemote", "other")
 	write(t, wt, "a.go", "package a // changed\n")
-	if r := rescue(t, wt, "t1", "1", "", "0", "0"); r.Result != RescueRescued || !strings.Contains(r.Why, "pushed to origin") {
+	r := rescueAll(t, wt, "t1", nil)
+	if r.Result != RescueRescued || !strings.Contains(r.Why, "pushed to origin") {
 		t.Fatalf("got %+v", r)
 	}
-	run(t, remote, "git", "rev-parse", "--verify", "refs/fleet/rescue/t1/1")
+	run(t, remote, "git", "rev-parse", "--verify", r.Ref)
 }

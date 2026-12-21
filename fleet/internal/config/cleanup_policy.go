@@ -20,6 +20,9 @@ type CleanupPolicy struct {
 	// is retried before you are told; it is never removed unrescued.
 	// Default 24h.
 	KeepFailedRescue time.Duration `yaml:"keep_failed_rescue"`
+	// RescueMaxFile is the biggest untracked file a rescue takes, in bytes;
+	// a bigger one keeps the worktree for review. Default 5 MiB.
+	RescueMaxFile int64 `yaml:"rescue_max_file"`
 }
 
 // RemoveOnDone reports whether a task's worktrees go when it ends.
@@ -33,6 +36,14 @@ func (p CleanupPolicy) FailedRescueFor() time.Duration {
 	return p.KeepFailedRescue
 }
 
+// MaxRescueFile is RescueMaxFile, defaulted.
+func (p CleanupPolicy) MaxRescueFile() int64 {
+	if p.RescueMaxFile <= 0 {
+		return 5 << 20
+	}
+	return p.RescueMaxFile
+}
+
 // remoteName is a git remote's name or a URL: nothing git would read as an
 // option, no whitespace.
 var remoteName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.:/@+~-]*$`)
@@ -44,6 +55,9 @@ func (p CleanupPolicy) Validate() error {
 	}
 	if p.KeepFailedRescue < 0 || p.KeepFailedRescue > 0 && p.KeepFailedRescue < time.Hour {
 		return fmt.Errorf("cleanup: keep_failed_rescue %s: want at least 1h", p.KeepFailedRescue)
+	}
+	if p.RescueMaxFile < 0 {
+		return fmt.Errorf("cleanup: rescue_max_file %d: want a size in bytes", p.RescueMaxFile)
 	}
 	return nil
 }

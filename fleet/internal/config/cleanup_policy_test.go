@@ -22,6 +22,7 @@ func TestCleanupPolicy(t *testing.T) {
 		{name: "url", p: CleanupPolicy{RescueRemote: "git@example.com:op/repo.git"}, onDone: true, keep: 24 * time.Hour},
 		{name: "an option", p: CleanupPolicy{RescueRemote: "--upload-pack=x"}, onDone: true, keep: 24 * time.Hour, bad: true},
 		{name: "spaces", p: CleanupPolicy{RescueRemote: "a b"}, onDone: true, keep: 24 * time.Hour, bad: true},
+		{name: "negative cap", p: CleanupPolicy{RescueMaxFile: -1}, onDone: true, keep: 24 * time.Hour, bad: true},
 		{name: "keep too short", p: CleanupPolicy{KeepFailedRescue: time.Minute}, onDone: true, keep: time.Minute, bad: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -30,6 +31,9 @@ func TestCleanupPolicy(t *testing.T) {
 			}
 			if got := tc.p.FailedRescueFor(); got != tc.keep {
 				t.Errorf("FailedRescueFor %v, want %v", got, tc.keep)
+			}
+			if c := tc.p.MaxRescueFile(); c != 5<<20 && tc.p.RescueMaxFile <= 0 {
+				t.Errorf("MaxRescueFile %d", c)
 			}
 			if err := tc.p.Validate(); (err != nil) != tc.bad {
 				t.Errorf("Validate: %v", err)
@@ -44,10 +48,10 @@ func TestCleanupPolicyReadsInline(t *testing.T) {
 		Every         time.Duration `yaml:"every"`
 		CleanupPolicy `yaml:",inline"`
 	}
-	if err := yaml.Unmarshal([]byte("every: 2h\non_done: false\nrescue_remote: backup\nkeep_failed_rescue: 36h\n"), &c); err != nil {
+	if err := yaml.Unmarshal([]byte("every: 2h\non_done: false\nrescue_remote: backup\nkeep_failed_rescue: 36h\nrescue_max_file: 1024\n"), &c); err != nil {
 		t.Fatal(err)
 	}
-	if c.Every != 2*time.Hour || c.RemoveOnDone() || c.RescueRemote != "backup" || c.FailedRescueFor() != 36*time.Hour {
+	if c.Every != 2*time.Hour || c.RemoveOnDone() || c.RescueRemote != "backup" || c.FailedRescueFor() != 36*time.Hour || c.MaxRescueFile() != 1024 {
 		t.Fatalf("read %+v", c)
 	}
 }

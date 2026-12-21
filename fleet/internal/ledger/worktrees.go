@@ -19,10 +19,12 @@ CREATE INDEX IF NOT EXISTS task_worktrees_open ON task_worktrees(agent, removed)
 `
 
 // A row's state: rescue_pending while its rescue cannot be pushed; left once
-// its worktree is in use again, for the daily pass to find when stale.
+// its worktree is in use again, for the daily pass to find when stale;
+// pending_review when a rescue left something out, for you to look at.
 const (
 	WorktreeRescuePending = "rescue_pending"
 	WorktreeLeft          = "left"
+	WorktreePendingReview = "pending_review"
 )
 
 // TaskWorktree is one worktree of a task.
@@ -64,14 +66,15 @@ func (db *DB) TaskWorktrees(task string) ([]TaskWorktree, error) {
 }
 
 // PendingWorktrees lists the worktrees still to remove, of one worker's tasks
-// ("" is every worker's), oldest first: not removed, not left.
+// ("" is every worker's), oldest first: not removed, not left, not for review.
 func (db *DB) PendingWorktrees(agent string) ([]TaskWorktree, error) {
-	return db.queryWorktrees(`WHERE removed IS NULL AND COALESCE(state,'')<>'left' AND (?='' OR agent=?) ORDER BY recorded, task, n`, agent, agent)
+	return db.queryWorktrees(`WHERE removed IS NULL AND COALESCE(state,'') NOT IN ('left','pending_review') AND (?='' OR agent=?)
+		ORDER BY recorded, task, n`, agent, agent)
 }
 
-// WorktreeAt is the newest row for a worktree's path, if any.
+// WorktreeAt is the newest row for a worktree's path still there, if any.
 func (db *DB) WorktreeAt(path string) (*TaskWorktree, error) {
-	ws, err := db.queryWorktrees(`WHERE path=? ORDER BY recorded DESC LIMIT 1`, path)
+	ws, err := db.queryWorktrees(`WHERE path=? AND removed IS NULL ORDER BY recorded DESC LIMIT 1`, path)
 	if err != nil || len(ws) == 0 {
 		return nil, err
 	}
@@ -121,6 +124,14 @@ func (db *DB) WorktreePending(task, path, why string, at time.Time) error {
 // when its task ends.
 func (db *DB) WorktreeLeave(task, path, why string) error {
 	_, err := db.sql.Exec(`UPDATE task_worktrees SET state=?, why=? WHERE task=? AND path=?`, WorktreeLeft, nullStr(why), task, path)
+	return err
+}
+
+// WorktreeReview records that a worktree's rescue left something out: it
+// stays for you to look at, and is not tried again; ref is what was rescued.
+func (db *DB) WorktreeReview(task, path, ref, why string) error {
+	_, err := db.sql.Exec(`UPDATE task_worktrees SET state=?, rescued_ref=COALESCE(?, rescued_ref), why=? WHERE task=? AND path=?`,
+		WorktreePendingReview, nullStr(ref), nullStr(why), task, path)
 	return err
 }
 

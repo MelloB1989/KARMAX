@@ -74,24 +74,25 @@ unsafe() {
 }
 
 # drop P deletes it, and says whether it is gone. A git worktree in it goes
-# through git first, so its repository forgets it, lock and all.
+# through git first, so its repository forgets it, lock and all; never
+# forced: one git will not remove as it is now (changed since unsafe looked)
+# stays, locked again, and so does P.
 drop() {
 	if [ -L "$1" ]; then rm -f -- "$1"; return; fi
-	repos=$(find "$1" -xdev -name .git -type f -prune -print 2>/dev/null | while IFS= read -r g; do
+	left=$(find "$1" -xdev -name .git -type f -prune -print 2>/dev/null | while IFS= read -r g; do
 		d=${g%/.git}
 		gd=$(git -C "$d" rev-parse --path-format=absolute --git-dir 2>/dev/null) || continue
 		common=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
 		case $gd in "$common"/worktrees/*) ;; *) continue ;; esac # a submodule's .git file: not a worktree
-		if ! git --git-dir="$common" worktree remove -f -f "$d" >/dev/null 2>&1; then
-			git --git-dir="$common" worktree unlock "$d" >/dev/null 2>&1
-			printf '%s\n' "$common"
+		git --git-dir="$common" worktree unlock "$d" >/dev/null 2>&1
+		if ! git --git-dir="$common" worktree remove "$d" >/dev/null 2>&1; then
+			git --git-dir="$common" worktree lock --reason fleet "$d" >/dev/null 2>&1
+			printf '%s\n' "$d"
 		fi
 	done)
+	[ -z "$left" ] || return 1
 	chmod -R u+w -- "$1" 2>/dev/null # Go's module cache is read-only
 	rm -rf --one-file-system -- "$1" 2>/dev/null
-	printf '%s\n' "$repos" | while IFS= read -r r; do
-		[ -z "$r" ] || git --git-dir="$r" worktree prune >/dev/null 2>&1
-	done
 	[ ! -e "$1" ]
 }
 

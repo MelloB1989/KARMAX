@@ -719,7 +719,7 @@ type Worktree struct {
 	// UsedBySlot is a sibling slot whose current session's transcript names
 	// the worktree: it is that slot's work in progress, whatever git says.
 	UsedBySlot int `json:"used_by_slot,omitempty"`
-	// Created is when it was made (unix seconds; its .git file's mtime), 0
+	// Created is when it was made (unix seconds; its .git file's ctime), 0
 	// when unknown: which task's lifetime it falls in.
 	Created int64 `json:"created,omitempty"`
 }
@@ -761,7 +761,7 @@ EOF
   if s=$(git -C "$d" status --porcelain 2>/dev/null); then n=$(printf '%s' "$s" | grep -c .); else n=-1; fi
   p=$(git -C "$d" rev-list --count HEAD --not --remotes 2>/dev/null) || p=-1
   st=$(git -C "$d" status --short 2>/dev/null | head -n 8)
-  c=$(stat -c %Y "$d/.git" 2>/dev/null) || c=0
+  c=$(stat -c %Z "$d/.git" 2>/dev/null) || c=0
   jq -nc --arg path "$d" --arg branch "$b" --arg up "$u" --arg st "$st" --argjson dirty "${n:--1}" --argjson unpushed "${p:--1}" \
     --argjson used "$used" --argjson created "${c:-0}" '{path:$path,branch:$branch,upstream:$up,dirty:$dirty,unpushed:$unpushed}
       + (if $st != "" then {status:$st} else {} end) + (if $used > 0 then {used_by_slot:$used} else {} end)
@@ -821,43 +821,78 @@ git -C "$repo" worktree lock --reason fleet "$1" 2>/dev/null
 exit 1`
 
 // RescueScript rescues a worktree's work found nowhere else, then removes
-// it, keeping its branch: changes not committed go in a snapshot commit on
-// top of HEAD (a temporary index; the branch and the worktree's own index
-// are not touched) pushed to refs/fleet/rescue/<task>/<n>, and commits no
-// remote has go with the branch's push, or to that ref when the branch's
-// push is refused. Ignored files are not work and are not rescued.
+// it, keeping its branch, in two steps so the caller can look again in
+// between. Changes not committed go in a snapshot commit on top of HEAD (a
+// temporary index; the branch and the worktree's own index are not touched);
+// it, or HEAD when only commits no remote has, is pushed to a new ref
+// refs/fleet/rescue/<task>/<unix-nanos>-<shortsha>, never forced and never
+// written over. The branch itself is never pushed. Ignored files are not
+// work and are not rescued; an untracked one over the size cap or on the
+// deny-list is not either, and keeps the worktree. A repository or
+// submodule inside it with work found nowhere else keeps it too.
 //
-// $1 is the worktree, $2 the task, $3 n, $4 the remote ("" is origin, as
-// the worktree's own repository defines it: a mirror where the checkout's
-// origin is one), $5 1 for a dry run, $6 a
-// time (unix seconds; 0 for none) after which nothing in it may have
-// changed, or it is in use again and left alone. It prints one line:
-// <result> TAB <ref> TAB <why>; result is one of the Rescue* constants.
-const RescueScript = `d=$1 task=$2 n=$3 remote=$4 dry=$5 since=$6
+// $1 is the worktree, $2 the task, $3 the step: dry (say what rescue would
+// do), rescue (snapshot and push, then print a marker) or drop (remove it,
+// unless anything changed since the marker), $4 the remote ("" is origin, as
+// the worktree's own repository defines it), $5 a time (unix seconds; 0 for
+// none) after which nothing in it may have changed, or it is in use again
+// and left alone, $6 the size cap in bytes, $7 drop's marker, $8 1 when drop
+// may force (its work was rescued). It prints one line:
+// <result> TAB <ref> TAB <why> TAB <marker>; result is one of the Rescue*
+// constants.
+const RescueScript = `d=$1 task=$2 step=$3 remote=${4:-origin} since=${5:-0} max=${6:-0} mark=$7 force=$8
 export GIT_TERMINAL_PROMPT=0
-say() { printf '%s\t%s\t%s\n' "$1" "$2" "$3"; exit 0; }
+say() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4"; exit 0; }
+case $step in dry | rescue | drop) ;; *) echo "rescue: no step $step" >&2; exit 2 ;; esac
+[ "$max" -gt 0 ] 2>/dev/null || max=5242880
 [ -e "$d/.git" ] || say gone "" "no worktree at $d"
-if [ "${since:-0}" != 0 ]; then
+
+# newer T: a file in it, not git's own, written or moved after T (unix
+# seconds, with a fraction).
+newer() {
 	t=$(mktemp) || exit 1
-	touch -d "@$since" "$t"
-	u=$(find "$d" -xdev -newer "$t" ! -name .git ! -path '*/.git/*' -print -quit 2>/dev/null)
+	touch -d "@$1" "$t"
+	find "$d" -xdev \( -newer "$t" -o -cnewer "$t" \) ! -name .git ! -path '*/.git/*' -print -quit 2>/dev/null
 	rm -f "$t"
+}
+
+# nested says why a repository or submodule inside it holds work found
+# nowhere else: changes not committed, or commits no remote has.
+nested() {
+	find "$d" -xdev -mindepth 2 -name .git -prune -print 2>/dev/null | while IFS= read -r g; do
+		n=${g%/.git}
+		if ! s=$(git -C "$n" --no-optional-locks status --porcelain 2>/dev/null); then echo "git cannot read $n"; break; fi
+		if [ -n "$s" ]; then echo "uncommitted changes in $n"; break; fi
+		refs=
+		if git -C "$n" rev-parse -q --verify HEAD >/dev/null 2>&1; then refs=HEAD; fi
+		if [ -d "$g" ]; then refs="$refs --branches"; fi
+		[ -n "$refs" ] || continue
+		if ! c=$(git -C "$n" rev-list --count $refs --not --remotes 2>/dev/null); then echo "git cannot count the commits in $n"; break; fi
+		if [ "$c" != 0 ]; then echo "$c unpushed in $n"; break; fi
+	done
+}
+
+# tree prints the tree of everything in it git would commit, but the paths
+# in $1 (one a line), from a temporary index.
+tree() {
+	idx=$(mktemp) || return 1
+	cp "$(git -C "$d" rev-parse --path-format=absolute --git-path index)" "$idx" 2>/dev/null || rm -f "$idx"
+	if GIT_INDEX_FILE=$idx git -C "$d" add -A >/dev/null 2>&1; then :; else rm -f "$idx"; return 1; fi
+	printf '%s\n' "$1" | while IFS= read -r p; do
+		[ -z "$p" ] || GIT_INDEX_FILE=$idx git -C "$d" update-index --force-remove -- "$p" >/dev/null 2>&1
+	done
+	GIT_INDEX_FILE=$idx git -C "$d" write-tree
+	rc=$?
+	rm -f "$idx"
+	return $rc
+}
+
+if [ "$since" != 0 ]; then
+	u=$(newer "$since")
 	[ -z "$u" ] || say used "" "$u changed since its task ended"
 fi
 common=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || say failed "" "git cannot read $d"
 case $common in */.git) repo=${common%/.git} ;; *) repo=$common ;; esac
-s=$(git -C "$d" status --porcelain 2>/dev/null) || say failed "" "git cannot read $d"
-b=$(git -C "$d" symbolic-ref -q --short HEAD)
-head=$(git -C "$d" rev-parse -q --verify HEAD)
-unp=0
-if [ -n "$head" ]; then
-	unp=$(git -C "$d" rev-list --count HEAD --not --remotes 2>/dev/null) || say failed "" "git cannot count the commits in $d"
-fi
-remote=${remote:-origin}
-rref=refs/fleet/rescue/$task/$n
-why=
-[ -z "$s" ] || why="$(printf '%s\n' "$s" | grep -c .) uncommitted"
-[ "$unp" = 0 ] || why="${why:+$why, }$unp unpushed"
 
 # drop removes the worktree, keeping its branch; locked again if it stays.
 drop() {
@@ -871,55 +906,96 @@ drop() {
 	return 1
 }
 
+if [ "$step" = drop ]; then
+	at=${mark%% *} was=${mark#* }
+	[ -n "$at" ] && [ -n "$was" ] && [ "$at" != "$mark" ] || say failed "" "no marker to remove $d by"
+	u=$(newer "$at")
+	[ -z "$u" ] || say used "" "$u changed during the rescue"
+	for p in /proc/[0-9]*; do
+		c=$(readlink "$p/cwd" 2>/dev/null) || continue
+		case $c/ in "$d"/*) say used "" "process ${p#/proc/} works in $d" ;; esac
+	done
+	w=$(nested)
+	[ -z "$w" ] || say failed "" "$w: kept"
+	now=$(tree "") || say failed "" "could not read $d"
+	[ "$now" = "$was" ] || say used "" "$d changed during the rescue"
+	if [ "$force" = 1 ]; then f=--force; else f=; fi
+	drop $f || say failed "" "could not remove $d"
+	say removed "" "removed"
+fi
+
+at=$(date +%s.%N)
+w=$(nested)
+[ -z "$w" ] || say failed "" "$w: not rescued, kept"
+s=$(git -C "$d" status --porcelain 2>/dev/null) || say failed "" "git cannot read $d"
+head=$(git -C "$d" rev-parse -q --verify HEAD)
+unp=0
+if [ -n "$head" ]; then
+	unp=$(git -C "$d" rev-list --count HEAD --not --remotes 2>/dev/null) || say failed "" "git cannot count the commits in $d"
+fi
+skip=
+while IFS= read -r p; do
+	[ -n "$p" ] || continue
+	case /$p in
+	*/.env* | *.pem | *.key | */id_* | */.secrets/* | *.p12 | */credentials*) skip="$skip$p
+" ;;
+	*) sz=$(stat -c %s -- "$d/$p" 2>/dev/null) || sz=0
+		[ "$sz" -le "$max" ] || skip="$skip$p
+" ;;
+	esac
+done <<EOF
+$(git -C "$d" ls-files -z --others --exclude-standard 2>/dev/null | tr '\0' '\n')
+EOF
+skipped=$(printf '%s' "$skip" | head -n 10 | paste -sd, - | sed 's/,/, /g')
+[ "$(printf '%s' "$skip" | grep -c .)" -le 10 ] || skipped="$skipped, …"
+why=
+[ -z "$s" ] || why="$(printf '%s\n' "$s" | grep -c .) uncommitted"
+[ "$unp" = 0 ] || why="${why:+$why, }$unp unpushed"
+all=$(tree "") || say failed "" "could not snapshot $d"
 if [ -z "$why" ]; then
-	[ "$dry" != 1 ] || say would-remove "" "clean, every commit on a remote"
-	drop || say failed "" "could not remove $d"
-	say removed "" "clean, every commit on a remote"
+	[ "$step" != dry ] || say would-remove "" "clean, every commit on a remote"
+	say ready "" "clean, every commit on a remote" "$at $all"
 fi
-[ "$dry" != 1 ] || say would-rescue "$rref" "$why: rescue to $remote, then remove"
-ref=
+if [ "$step" = dry ]; then
+	[ -z "$skip" ] || say would-rescue "refs/fleet/rescue/$task/…" "$why: rescue to $remote, then keep it for what is not rescued: $skipped"
+	say would-rescue "refs/fleet/rescue/$task/…" "$why: rescue to $remote, then remove"
+fi
+c=$head
 if [ -n "$s" ]; then
-	idx=$(mktemp) || exit 1
-	cp "$(git -C "$d" rev-parse --path-format=absolute --git-path index)" "$idx" 2>/dev/null || rm -f "$idx"
-	if GIT_INDEX_FILE=$idx git -C "$d" add -A >/dev/null 2>&1 && tree=$(GIT_INDEX_FILE=$idx git -C "$d" write-tree); then :; else
-		rm -f "$idx"
-		say failed "" "could not snapshot $d"
-	fi
-	rm -f "$idx"
+	tr=$(tree "$skip") || say failed "" "could not snapshot $d"
 	c=$(GIT_AUTHOR_NAME=fleetd GIT_AUTHOR_EMAIL=fleetd@localhost GIT_COMMITTER_NAME=fleetd GIT_COMMITTER_EMAIL=fleetd@localhost \
-		git -C "$d" commit-tree "$tree" ${head:+-p "$head"} -m "fleet: rescue of $d, task $task") || say failed "" "could not snapshot $d"
-	git -C "$d" update-ref "$rref" "$c" || say failed "" "could not write $rref"
-	git -C "$d" push -q "$remote" "+$rref:$rref" >&2 || say pending "$rref" "$why: could not push $rref to $remote"
-	ref=$rref
+		git -C "$d" commit-tree "$tr" ${head:+-p "$head"} -m "fleet: rescue of $d, task $task") || say failed "" "could not snapshot $d"
 fi
-if [ "$unp" != 0 ]; then
-	if [ -n "$b" ] && git -C "$d" push -q "$remote" "refs/heads/$b:refs/heads/$b" >&2; then
-		ref=${ref:-refs/heads/$b}
-	elif [ -z "$ref" ]; then
-		git -C "$d" update-ref "$rref" "$head" || say failed "" "could not write $rref"
-		git -C "$d" push -q "$remote" "+$rref:$rref" >&2 || say pending "$rref" "$why: could not push to $remote"
-		ref=$rref
-	fi
+ref=refs/fleet/rescue/$task/$(date +%s%N)-$(git -C "$d" rev-parse --short "$c")
+git check-ref-format "$ref" || say failed "" "$ref is no ref name"
+git -C "$d" update-ref "$ref" "$c" "" || say failed "" "could not write $ref"
+if ! git -C "$d" push -q "$remote" "$ref:$ref" >&2; then
+	git -C "$d" update-ref -d "$ref" "$c" 2>/dev/null
+	say pending "$ref" "$why: could not push $ref to $remote"
 fi
-drop --force || say failed "$ref" "rescued to $remote, but could not remove $d"
-say rescued "$ref" "$why, pushed to $remote"
+[ -z "$skip" ] || say pending-review "$ref" "$why, pushed to $remote; kept for what is not rescued: $skipped"
+say ready "$ref" "$why, pushed to $remote" "$at $all"
 `
 
-// What RescueScript did, or would do.
+// What RescueScript did, or would do. Ready is a rescue's step done: the
+// worktree may go, by its marker.
 const (
-	RescueGone        = "gone"
-	RescueUsed        = "used"
-	RescueRemoved     = "removed"
-	RescueRescued     = "rescued"
-	RescuePending     = "pending"
-	RescueFailed      = "failed"
-	RescueWouldRemove = "would-remove"
-	RescueWouldRescue = "would-rescue"
+	RescueGone          = "gone"
+	RescueUsed          = "used"
+	RescueReady         = "ready"
+	RescueRemoved       = "removed"
+	RescueRescued       = "rescued"
+	RescuePending       = "pending"
+	RescuePendingReview = "pending-review"
+	RescueFailed        = "failed"
+	RescueWouldRemove   = "would-remove"
+	RescueWouldRescue   = "would-rescue"
 )
 
-// Rescue is RescueScript's line.
+// Rescue is RescueScript's line. Mark is a ready rescue's marker, for the
+// drop step.
 type Rescue struct {
-	Result, Ref, Why string
+	Result, Ref, Why, Mark string
 }
 
 // ParseRescue reads RescueScript's line.
@@ -928,14 +1004,27 @@ func ParseRescue(out []byte) (Rescue, error) {
 	if i := strings.LastIndexByte(l, '\n'); i >= 0 {
 		l = l[i+1:]
 	}
-	f := strings.SplitN(l, "\t", 3)
-	if len(f) != 3 {
+	f := strings.SplitN(l, "\t", 4)
+	if len(f) != 4 {
 		return Rescue{}, fmt.Errorf("rescue line %q", l)
 	}
 	switch f[0] {
-	case RescueGone, RescueUsed, RescueRemoved, RescueRescued, RescuePending, RescueFailed, RescueWouldRemove, RescueWouldRescue:
+	case RescueGone, RescueUsed, RescueReady, RescueRemoved, RescueRescued, RescuePending, RescuePendingReview, RescueFailed, RescueWouldRemove, RescueWouldRescue:
 	default:
 		return Rescue{}, fmt.Errorf("rescue line %q: no result %q", l, f[0])
 	}
-	return Rescue{Result: f[0], Ref: f[1], Why: f[2]}, nil
+	return Rescue{Result: f[0], Ref: f[1], Why: f[2], Mark: f[3]}, nil
 }
+
+// SessionUsingScript prints the slot whose current session's transcript
+// names $1 ("1" for the first), or nothing.
+const SessionUsingScript = `B="${FLEET_WORK:-/work}/.fleet"
+for f in "$B/current" "$B"/slot-*/current; do
+  [ -f "$f" ] || continue
+  sid=$(cat "$f" 2>/dev/null); [ -n "$sid" ] || continue
+  case "$f" in "$B/current") k=1 ;; *) k=${f%/current}; k=${k##*/slot-} ;; esac
+  for t in "$HOME"/.claude/projects/*/"$sid".jsonl; do
+    [ -f "$t" ] && grep -qF -- "$1" "$t" 2>/dev/null && { echo "$k"; exit 0; }
+  done
+done
+true`
