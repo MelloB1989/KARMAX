@@ -28,6 +28,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -227,7 +228,7 @@ func (s *Service) Create(ctx context.Context, in Ask) (Ask, error) {
 	text := askText(in, now)
 	for _, t := range s.cfg.Targets {
 		d := Delivery{Channel: t.Channel, To: t.To}
-		thread, err := s.send.PostThread(ctx, t.Channel, t.To, "", text)
+		thread, err := s.post(ctx, t.Channel, t.To, "", text)
 		if err != nil {
 			d.Error = err.Error()
 			s.log.Warn("ask not delivered", zap.String("ask", in.Code), zap.String("channel", t.Channel), zap.Error(err))
@@ -369,10 +370,16 @@ func (s *Service) broadcast(a Ask, line string) {
 		if d.Error != "" {
 			continue
 		}
-		if _, err := s.send.PostThread(context.Background(), d.Channel, d.To, d.Thread, line); err != nil {
+		if _, err := s.post(context.Background(), d.Channel, d.To, d.Thread, line); err != nil {
 			s.log.Warn("ask follow-up not delivered", zap.String("ask", a.Code), zap.String("channel", d.Channel), zap.Error(err))
 		}
 	}
+}
+
+// post sends as a notice: an ask is a fixed-frame report, so the near-duplicate
+// guard must not take a similar title or the follow-up for a repeat.
+func (s *Service) post(ctx context.Context, channelID, target, thread, text string) (string, error) {
+	return s.send.PostThread(comms.WithProducer(ctx, comms.ProducerNotice), channelID, target, thread, text)
 }
 
 func (s *Service) callback(a Ask) {

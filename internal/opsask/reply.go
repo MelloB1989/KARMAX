@@ -271,7 +271,7 @@ func (s *Service) answer(channelID string, msg comms.Message, text string) {
 	if k, _ := msg.Metadata["thread_key"].(string); k != "" {
 		thread = k
 	}
-	if _, err := s.send.PostThread(context.Background(), channelID, msg.ChannelID, thread, text); err != nil {
+	if _, err := s.post(context.Background(), channelID, msg.ChannelID, thread, text); err != nil {
 		s.log.Warn("ask answer not delivered", zap.String("channel", channelID), zap.Error(err))
 	}
 }

@@ -508,7 +508,19 @@ func (m *Manager) PostThread(ctx context.Context, channelID, target, thread, con
 	if t, canThread := entry.channel.(Threader); canThread {
 		return t.PostThread(ctx, target, thread, content)
 	}
-	return "", m.SendFrom(ProducerLoop, channelID, target, content)
+	producer := ProducerLoop
+	if p, _ := ctx.Value(producerKey{}).(string); p != "" {
+		producer = p
+	}
+	return "", m.SendFrom(producer, channelID, target, content)
+}
+
+type producerKey struct{}
+
+// WithProducer names the producer a PostThread records when the channel does
+// not thread and the post falls back to a plain send (ProducerLoop otherwise).
+func WithProducer(ctx context.Context, producer string) context.Context {
+	return context.WithValue(ctx, producerKey{}, producer)
 }
 
 // HasChannel reports whether id names a registered channel, so callers can
