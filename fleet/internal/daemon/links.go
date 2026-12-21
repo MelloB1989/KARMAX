@@ -54,8 +54,6 @@ type linkState struct {
 	syncErr map[string]map[string]string // host → repo → why its last sync failed
 	skipped map[string]string            // host, repo, ref → why the last sync back left it
 	booting map[string]bool              // host/repo first pushes under way
-	// in runs a script in a worker's container (rshHost when nil).
-	in func(ctx context.Context, worker, script string, args ...string) ([]byte, error)
 }
 
 // StartLinks starts the ssh link to every host with link: ssh. fleetd calls
@@ -102,7 +100,7 @@ func (f *Fleet) initLinks(ctx context.Context) {
 		}
 		ssh := f.cfg.Hosts[h].SSH
 		l.syncers[h] = &mirror.Syncer{Host: h, Code: f.cfg.Code, RemoteCode: f.cfg.Code, MirrorDir: ssh.MirrorDir,
-			CodeUser: ssh.CodeUser, AgentUser: ssh.AgentUser, Remote: sp,
+			CodeUser: ssh.CodeUser, AgentUser: ssh.AgentUser, Remote: sp, Box: f.gitBoxOn(h),
 			Owns: f.ownsBranch(h), OwnsTask: f.ownsTask(h), TaskOf: f.branchTask(h)}
 		if lk, ok := l.set.Link(h); ok {
 			lk.Verify = f.checkUsers(l.syncers[h])
@@ -111,6 +109,16 @@ func (f *Fleet) initLinks(ctx context.Context) {
 	if len(l.syncers) > 0 {
 		f.loadRepos()
 	}
+}
+
+// gitBoxOn is the sandbox a mirror host runs git in its checkouts in:
+// the agents' image, through the host's docker socket, hiding what they never see.
+func (f *Fleet) gitBoxOn(host string) mirror.Sandbox {
+	b := mirror.Sandbox{Docker: "docker -H " + hostlink.Quote("unix://"+f.cfg.Hosts[host].SSH.DockerSocket), Image: f.cfg.Image}
+	for _, p := range f.cfg.HideFromAgents {
+		b.Hide = append(b.Hide, filepath.Join(f.cfg.Code, p))
+	}
+	return b
 }
 
 // checkUsers is a mirror host's link-up check: its ssh user, code_user and
@@ -233,7 +241,7 @@ func (f *Fleet) syncOut(ctx context.Context, worker, repo string) (string, error
 		}
 		f.synced(s.Host, repo, "out", res, err)
 		if err == nil {
-			return f.fastForward(ctx, worker, res), nil
+			return strings.Join(res.Brief, " "), nil
 		}
 		if res.BaseSkipped || ctx.Err() != nil || !retryable(err) {
 			break
@@ -255,36 +263,6 @@ func (f *Fleet) syncOut(ctx context.Context, worker, repo string) (string, error
 	return fmt.Sprintf("origin/%s here is %s, canonical is %s; fetch, and say so if behind (fleetd could not sync it: %s).",
 		base, shortSHA(mt), shortSHA(ct), clip(err.Error(), 200)), nil
 }
-
-// fastForward has the worker's container, as the agent, bring the host's
-// checkout's base up to the mirror's: fleetd never touches its working tree.
-// A container it cannot reach is told to do it itself.
-func (f *Fleet) fastForward(ctx context.Context, worker string, res mirror.Result) string {
-	if res.FastForward == "" {
-		return ""
-	}
-	in := f.links.in
-	if in == nil {
-		in = f.rshHost
-	}
-	ctx, cancel := context.WithTimeout(ctx, ffTimeout)
-	defer cancel()
-	out, err := in(ctx, worker, mirror.FastForwardScript, res.FastForward, res.Base)
-	if err != nil {
-		f.Log("sync out: fast-forward %s in %s's container: %v", res.FastForward, worker, err)
-		return fmt.Sprintf("your base moved: run git merge --ff-only origin/%s in %s (in a new checkout: git checkout -B %s --track origin/%s).",
-			res.Base, res.FastForward, res.Base, res.Base)
-	}
-	var notes []string
-	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if n, ok := strings.CutPrefix(l, "note: "); ok {
-			notes = append(notes, n)
-		}
-	}
-	return strings.Join(notes, " ")
-}
-
-const ffTimeout = time.Minute
 
 var errLinkDown = errors.New("its link is down")
 

@@ -122,6 +122,19 @@ agents:
   agent-03: {host: pc2, token_env: T3}
 `
 
+// dockerShim is docker run as the git sandbox's stand-in: the command, here,
+// with its -e environment; the mirror's tests run the real one.
+const dockerShim = `#!/bin/sh
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -e) export "$2"; shift 2 ;;
+    --entrypoint) e=$2; shift 3; break ;;
+    *) shift ;;
+  esac
+done
+exec "$e" "$@"
+`
+
 type linked struct {
 	f            *Fleet
 	boxes        map[string]*box
@@ -142,8 +155,10 @@ func newLinkedPool(t *testing.T, up bool) *linked {
 	tmp := t.TempDir()
 	bin := filepath.Join(tmp, "bin")
 	_ = os.MkdirAll(bin, 0o755)
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(sshShim), 0o755); err != nil {
-		t.Fatal(err)
+	for name, sh := range map[string]string{"ssh": sshShim, "docker": dockerShim} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(sh), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(tmp, "gitconfig"))
@@ -187,12 +202,9 @@ func newLinkedPool(t *testing.T, up bool) *linked {
 	t.Cleanup(cancel)
 	f.initLinks(ctx)
 	s := f.links.syncers["pc2"]
-	s.CodeUser, s.AgentUser = "", ""                                                           // the shim runs it as us
-	s.RemoteCode = filepath.Join(tmp, "runner")                                                // the host's code dir, at its own path here
-	s.TestStickyParents = true                                                                 // t.TempDir is under /tmp
-	f.links.in = func(ctx context.Context, _, script string, args ...string) ([]byte, error) { // the agent's container
-		return exec.CommandContext(ctx, "sh", append([]string{"-c", script, "sh"}, args...)...).Output()
-	}
+	s.CodeUser, s.AgentUser = "", ""            // the shim runs it as us
+	s.RemoteCode = filepath.Join(tmp, "runner") // the host's code dir, at its own path here
+	s.TestStickyParents = true                  // t.TempDir is under /tmp
 	l, _ := f.links.set.Link("pc2")
 	l.Command = func(ctx context.Context, argv []string) *exec.Cmd {
 		if !up {

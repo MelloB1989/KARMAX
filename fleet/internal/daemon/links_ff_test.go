@@ -10,9 +10,10 @@ import (
 	"time"
 )
 
-// fleetd never moves the host's checked-out base itself: the agent's
-// container does, and one it cannot reach is told in its brief to do it.
-func TestBaseFastForwardedInTheContainer(t *testing.T) {
+// The host's checked-out base is brought up to canonical's in the git
+// sandbox, the first checkout included; one checked out dirty is left, and
+// the brief says so.
+func TestBaseFastForwardedInTheSandbox(t *testing.T) {
 	lp := newLinkedPool(t, true)
 	lp.start(t, true)
 	f, canon, work := lp.f, lp.canon, lp.work
@@ -22,24 +23,37 @@ func TestBaseFastForwardedInTheContainer(t *testing.T) {
 	}
 	a := linkGit(t, canon, "rev-parse", "main")
 	if got := linkGit(t, work, "rev-parse", "main"); got != a {
-		t.Fatalf("new checkout's main = %s, want %s, checked out in the container", got, a)
+		t.Fatalf("new checkout's main = %s, want %s", got, a)
 	}
 
 	b := linkCommit(t, canon, "b")
-	var ran []string
-	f.links.in = func(_ context.Context, worker, _ string, _ ...string) ([]byte, error) {
-		ran = append(ran, worker)
-		return nil, errors.New("container agent-02 is not running")
+	if note, err := f.syncOut(ctx, "agent-02", "proj"); note != "" || err != nil {
+		t.Fatal(note, err)
 	}
+	if got := linkGit(t, work, "rev-parse", "main"); got != b {
+		t.Fatalf("checkout main = %s, want %s", got, b)
+	}
+
+	if err := os.WriteFile(filepath.Join(work, "dirt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linkCommit(t, canon, "c")
 	note, err := f.syncOut(ctx, "agent-02", "proj")
-	if err != nil || !strings.Contains(note, "your base moved: run git merge --ff-only origin/main in "+work) {
+	if err != nil || !strings.Contains(note, "checked out dirty in "+work) {
 		t.Fatalf("note = %q, %v", note, err)
 	}
-	if got := linkGit(t, work, "rev-parse", "main", "origin/main"); got != a+"\n"+b || len(ran) != 1 || ran[0] != "agent-02" {
-		t.Fatalf("checkout main, origin/main = %q (want %s, %s); container asked: %q", got, a, b, ran)
+	if got := linkGit(t, work, "rev-parse", "main"); got != b {
+		t.Fatalf("dirty checkout's main moved to %s", got)
 	}
-	if _, err := os.Stat(filepath.Join(work, "b")); !os.IsNotExist(err) {
-		t.Fatal("fleetd wrote the checkout's working tree")
+}
+
+// The git sandbox is the agents' image through the host's docker socket, hiding what they never see.
+func TestGitBoxOnHost(t *testing.T) {
+	lp := newLinkedPool(t, true)
+	lp.f.cfg.HideFromAgents = []string{"secrets"}
+	b := lp.f.gitBoxOn("pc2")
+	if b.Docker != "docker -H unix:///var/run/docker.sock" || b.Image != lp.f.cfg.Image || len(b.Hide) != 1 || b.Hide[0] != filepath.Join(lp.f.cfg.Code, "secrets") {
+		t.Fatalf("box = %+v", b)
 	}
 }
 
