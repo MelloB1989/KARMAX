@@ -30,6 +30,18 @@ shift
 exec sh -c "$*"
 `
 
+// fakeDocker is docker run as the sandbox's stand-in: the command, here, with its -e environment.
+const fakeDocker = `#!/bin/sh
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -e) export "$2"; shift 2 ;;
+    --entrypoint) e=$2; shift 3; break ;;
+    *) shift ;;
+  esac
+done
+exec "$e" "$@"
+`
+
 func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
@@ -53,16 +65,23 @@ func commit(t *testing.T, dir, file string) string {
 // a directory here, reached through the ssh shim.
 func fixture(t *testing.T) (s *Syncer, canon, hostCode string) {
 	t.Helper()
+	return fixtureIn(t, t.TempDir())
+}
+
+// fixtureIn is fixture with everything under tmp.
+func fixtureIn(t *testing.T, tmp string) (s *Syncer, canon, hostCode string) {
+	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git")
 	}
-	tmp := t.TempDir()
 	bin := filepath.Join(tmp, "bin")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(shim), 0o755); err != nil {
-		t.Fatal(err)
+	for name, sh := range map[string]string{"ssh": shim, "docker": fakeDocker} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(sh), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(tmp, "gitconfig"))
@@ -92,7 +111,7 @@ func fixture(t *testing.T) (s *Syncer, canon, hostCode string) {
 		Remote:   hostlink.Spec{Host: "runner-1", Target: "fleet@runner-1.example.com", Dir: link},
 		Owns:     func(r string) bool { return strings.HasPrefix(r, "refs/heads/fleet/agent-01/") },
 		OwnsTask: func(t string) bool { return t == "T1" || t == "t1" },
-		TaskOf:   func(string) string { return "T1" }, TestStickyParents: true}
+		TaskOf:   func(string) string { return "T1" }, TestStickyParents: true, Box: Sandbox{Image: "fleet-test-image"}}
 	return s, canon, hostCode
 }
 
@@ -122,10 +141,9 @@ func TestSyncOverLink(t *testing.T) {
 		t.Fatalf("mirror core.hooksPath = %q", got)
 	}
 	work := filepath.Join(hostCode, "proj")
-	if _, err := os.Stat(filepath.Join(work, "a")); !os.IsNotExist(err) || res.FastForward != work {
-		t.Fatalf("fleetd checked out files in a new checkout, or did not leave it to the agent: %v %+v", err, res)
+	if _, err := os.Stat(filepath.Join(work, "a")); err != nil || len(res.Brief) != 0 {
+		t.Fatalf("new checkout not checked out: %v %+v", err, res)
 	}
-	inContainer(t, res)
 	if got := gitIn(t, work, "rev-parse", "HEAD"); got != a {
 		t.Fatalf("checkout HEAD = %s, want %s", got, a)
 	}
@@ -133,8 +151,7 @@ func TestSyncOverLink(t *testing.T) {
 		t.Fatalf("checkout origin = %s, want %s", got, m)
 	}
 
-	// Canonical moves on: the mirror and origin/main follow; the checkout's
-	// clean main is fast-forwarded in the agent's container, not by fleetd.
+	// Canonical moves on: the mirror, origin/main and the checkout's clean main follow.
 	b := commit(t, canon, "b")
 	if res, err = s.Out(ctx, "proj"); err != nil || res.BaseSkipped {
 		t.Fatal(err, res)
@@ -142,14 +159,8 @@ func TestSyncOverLink(t *testing.T) {
 	if got := gitIn(t, m, "rev-parse", "main"); got != b {
 		t.Fatalf("mirror main = %s, want %s", got, b)
 	}
-	if got := gitIn(t, work, "rev-parse", "main", "origin/main"); got != a+"\n"+b || res.FastForward != work {
-		t.Fatalf("checkout main, origin/main = %q, want %s and %s, left to the container: %+v", got, a, b, res)
-	}
-	if n := inContainer(t, res); n != "" {
-		t.Fatal(n)
-	}
-	if got := gitIn(t, work, "rev-parse", "main"); got != b {
-		t.Fatalf("checkout main = %s, want %s: not fast-forwarded", got, b)
+	if got := gitIn(t, work, "rev-parse", "main", "origin/main"); got != b+"\n"+b || len(res.Brief) != 0 {
+		t.Fatalf("checkout main, origin/main = %q, want %s: %+v", got, b, res)
 	}
 
 	// Checked out dirty, it is left as it is, and the sync says so.
@@ -160,8 +171,8 @@ func TestSyncOverLink(t *testing.T) {
 	if res, err = s.Out(ctx, "proj"); err != nil {
 		t.Fatal(err)
 	}
-	if n := inContainer(t, res); !strings.Contains(n, "dirty") {
-		t.Fatalf("dirty checkout: %q", n)
+	if len(res.Brief) != 1 || !strings.Contains(res.Brief[0], "dirty") {
+		t.Fatalf("dirty checkout: %q", res.Brief)
 	}
 	if got := gitIn(t, work, "rev-parse", "main"); got != b {
 		t.Fatalf("dirty checkout main = %s", got)
@@ -391,11 +402,9 @@ func TestMirrorClosedToAgents(t *testing.T) {
 func TestPlantedRefsStayOnTheHost(t *testing.T) {
 	s, canon, hostCode := fixture(t)
 	ctx := context.Background()
-	res, err := s.Out(ctx, "proj")
-	if err != nil {
+	if _, err := s.Out(ctx, "proj"); err != nil {
 		t.Fatal(err)
 	}
-	inContainer(t, res)
 	work := filepath.Join(hostCode, "proj")
 	gitIn(t, work, "switch", "-q", "-c", "fleet/agent-01/x")
 	x := commit(t, work, "x")
@@ -409,7 +418,7 @@ func TestPlantedRefsStayOnTheHost(t *testing.T) {
 	}
 	gitIn(t, work, "reset", "-q", "--hard", "main")
 	x2 := commit(t, work, "x2")
-	res, err = s.Back(ctx, "proj")
+	res, err := s.Back(ctx, "proj")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -494,20 +503,6 @@ func TestLockRespectsContext(t *testing.T) {
 	s.unlock()
 }
 
-// inContainer runs what the agent's container runs on a checkout fleetd left
-// behind, here: its note, if any.
-func inContainer(t *testing.T, res Result) string {
-	t.Helper()
-	if res.FastForward == "" {
-		return ""
-	}
-	out, err := exec.Command("sh", "-c", FastForwardScript, "sh", res.FastForward, res.Base).CombinedOutput()
-	if err != nil {
-		t.Fatalf("fast-forward in the container: %v: %s", err, out)
-	}
-	return strings.TrimSpace(string(out))
-}
-
 // gitStdin is git in dir with stdin.
 func gitStdin(t *testing.T, dir, stdin string, args ...string) string {
 	t.Helper()
@@ -520,8 +515,8 @@ func gitStdin(t *testing.T, dir, stdin string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// Config an agent plants in its checkout to run a command as the agents'
-// user on the host, outside its container: none runs when fleetd syncs.
+// Config an agent plants in its checkout to run a command: none that the
+// sandbox's git is told to ignore runs, even outside the sandbox.
 func TestPlantedCheckoutConfigDoesNotRun(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -529,17 +524,6 @@ func TestPlantedCheckoutConfigDoesNotRun(t *testing.T) {
 	}{
 		{"remote.origin.uploadpack on fetch", func(t *testing.T, canon, work, evil, marker string) {
 			gitIn(t, work, "config", "remote.origin.uploadpack", "echo uploadpack >> "+marker+"; git-upload-pack")
-			commit(t, canon, "b")
-		}},
-		{"filter smudge on merge --ff-only", func(t *testing.T, canon, work, evil, marker string) {
-			for _, k := range []string{"smudge", "clean", "process"} {
-				gitIn(t, work, "config", "filter.evil."+k, evil)
-			}
-			gitIn(t, work, "config", "filter.evil.required", "true")
-			if err := os.WriteFile(filepath.Join(canon, ".gitattributes"), []byte("* filter=evil\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			gitIn(t, canon, "add", ".gitattributes")
 			commit(t, canon, "b")
 		}},
 		{"merge.verifySignatures with gpg.program", func(t *testing.T, canon, work, evil, marker string) {
@@ -558,11 +542,9 @@ func TestPlantedCheckoutConfigDoesNotRun(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, canon, hostCode := fixture(t)
 			ctx := context.Background()
-			res, err := s.Out(ctx, "proj")
-			if err != nil {
+			if _, err := s.Out(ctx, "proj"); err != nil {
 				t.Fatal(err)
 			}
-			inContainer(t, res)
 			work := filepath.Join(hostCode, "proj")
 			marker := filepath.Join(t.TempDir(), "marker")
 			evil := filepath.Join(t.TempDir(), "evil")
@@ -570,8 +552,7 @@ func TestPlantedCheckoutConfigDoesNotRun(t *testing.T) {
 				t.Fatal(err)
 			}
 			tc.plant(t, canon, work, evil, marker)
-			before := gitIn(t, work, "rev-parse", "main")
-			res, err = s.Out(ctx, "proj")
+			res, err := s.Out(ctx, "proj")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -582,8 +563,8 @@ func TestPlantedCheckoutConfigDoesNotRun(t *testing.T) {
 				t.Fatalf("planted config ran: %s", b)
 			}
 			want := gitIn(t, canon, "rev-parse", "main")
-			if gitIn(t, work, "rev-parse", "main", "origin/main") != before+"\n"+want || res.FastForward != work || len(res.Notes) != 0 {
-				t.Fatalf("checkout's main moved on the host, or origin/main is not %s: %+v", want, res)
+			if gitIn(t, work, "rev-parse", "main", "origin/main") != want+"\n"+want || len(res.Brief)+len(res.Notes) != 0 {
+				t.Fatalf("checkout's main or origin/main is not %s: %+v", want, res)
 			}
 		})
 	}
