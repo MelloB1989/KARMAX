@@ -42,7 +42,7 @@ var cacheTools = [][]cacheTool{
 		{tool: "yarn", locks: []string{"yarn.lock"}, target: JobWorkdir + "/node_modules"},
 		{tool: "npm", locks: []string{"package-lock.json"}, target: JobWorkdir + "/node_modules"},
 	},
-	{{tool: "go", locks: []string{"go.sum"}, target: "/cache/gomod", env: []string{"GOMODCACHE=/cache/gomod"}}},
+	{{tool: "go", locks: []string{"go.sum"}, target: "/cache/gomod", env: []string{"GOMODCACHE=/cache/gomod", "GOFLAGS=-modcacherw"}}},
 	{
 		{tool: "uv", locks: []string{"uv.lock"}, target: JobWorkdir + "/.venv", env: []string{"VIRTUAL_ENV=" + JobWorkdir + "/.venv", "UV_PROJECT_ENVIRONMENT=" + JobWorkdir + "/.venv"}},
 		{tool: "poetry", locks: []string{"poetry.lock"}, target: JobWorkdir + "/.venv", env: []string{"VIRTUAL_ENV=" + JobWorkdir + "/.venv"}},
@@ -120,25 +120,29 @@ func findLocks(fsys fs.FS, t cacheTool) ([]string, error) {
 }
 
 // CacheInArgs is the argv that gives the job its own copy of a cache entry,
-// or an empty dir on a miss.
+// or an empty dir on a miss. The copy is a reflink or a real copy, never a
+// hardlink, so nothing the job writes reaches the entry.
 func (c Config) CacheInArgs(h Host, jobID string, m CacheMount) ([]string, error) {
 	if err := c.checkHelper(h, jobID); err != nil {
 		return nil, err
 	}
 	a := c.helper(h, false, bind(c.cacheRoot(), c.cacheRoot(), true), bind(c.jobRoot(), c.jobRoot(), false))
-	return append(a, "sh", "-c", `mkdir -p "$2" && if [ -d "$1" ]; then cp -a `+c.copyFlag()+` "$1/." "$2/"; fi`, "sh", m.Entry, m.Work), nil
+	return append(a, "sh", "-c", `mkdir -p "$2" && if [ -d "$1" ]; then cp -a --reflink=auto "$1/." "$2/"; fi`, "sh", m.Entry, m.Work), nil
 }
 
 // CacheOutArgs is the argv that saves the job's copy as the cache entry after
-// a miss, atomically, and prints its size in MB for CacheIndex.Touch.
+// a miss, atomically, and prints its size in MB for CacheIndex.Touch. Run it
+// once the container has exited: it saves only if the job succeeded or
+// touched JobCacheOK, and otherwise exits 3 and saves nothing.
 func (c Config) CacheOutArgs(h Host, jobID string, m CacheMount) ([]string, error) {
 	if err := c.checkHelper(h, jobID); err != nil {
 		return nil, err
 	}
 	a := c.helper(h, false, bind(c.cacheRoot(), c.cacheRoot(), false), bind(c.jobRoot(), c.jobRoot(), true))
 	return append(a, "sh", "-c",
-		`set -e; if [ ! -d "$2" ]; then rm -rf -- "$2.tmp.$3"; mkdir -p "$2.tmp.$3"; cp -a `+c.copyFlag()+` "$1/." "$2.tmp.$3/"; mv -T "$2.tmp.$3" "$2" || rm -rf -- "$2.tmp.$3"; fi; du -sm "$2" | cut -f1`,
-		"sh", m.Work, m.Entry, jobID), nil
+		`set -e; if [ ! -f "$4/exit" ] || { [ "$(cat "$4/exit")" != 0 ] && [ ! -e "$4/cache-ok" ]; }; then echo "install did not succeed: cache not saved" >&2; exit 3; fi; `+
+			`if [ ! -d "$2" ]; then rm -rf -- "$2.tmp.$3"; mkdir -p "$2.tmp.$3"; cp -a `+c.copyFlag()+` "$1/." "$2.tmp.$3/"; mv -T "$2.tmp.$3" "$2" || rm -rf -- "$2.tmp.$3"; fi; du -sm "$2" | cut -f1`,
+		"sh", m.Work, m.Entry, jobID, c.JobDir(jobID)), nil
 }
 
 // EvictArgs is the argv that removes evicted cache entries from the host.

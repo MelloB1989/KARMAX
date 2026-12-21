@@ -2,6 +2,11 @@ package sched
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -34,7 +39,7 @@ func TestCacheKey(t *testing.T) {
 	if got := strings.Join(ms[2].Lockfiles, " "); got != "requirements-dev.txt requirements.txt" {
 		t.Errorf("pip lockfiles %q", got)
 	}
-	if ms[0].Target != "/job/src/node_modules" || ms[1].Mount().Env[0] != "GOMODCACHE=/cache/gomod" {
+	if ms[0].Target != "/job/src/node_modules" || strings.Join(ms[1].Mount().Env, " ") != "GOMODCACHE=/cache/gomod GOFLAGS=-modcacherw" {
 		t.Errorf("targets %+v", ms)
 	}
 
@@ -74,11 +79,14 @@ func TestCacheArgs(t *testing.T) {
 	}
 	hl := cfg
 	hl.CacheHardlink = true
+	if in, _ := hl.CacheInArgs(h, "j1", m); strings.Contains(strings.Join(in, " "), "cp -a -l") {
+		t.Errorf("a job's copy shares inodes with the entry: %s", in)
+	}
 	out, err := hl.CacheOutArgs(h, "j1", m)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := strings.Join(out, " "); !strings.Contains(s, "cp -a -l") || !strings.Contains(s, "mv -T") || !strings.HasSuffix(s, "sh "+m.Work+" "+m.Entry+" j1") {
+	if s := strings.Join(out, " "); !strings.Contains(s, "cp -a -l") || !strings.Contains(s, "mv -T") || !strings.HasSuffix(s, "sh "+m.Work+" "+m.Entry+" j1 /var/lib/fleet/jobs/j1") {
 		t.Errorf("out %s", s)
 	}
 	ev, err := cfg.EvictArgs(h, []CacheEntry{{Tool: "go", Key: "k1"}, {Tool: "npm", Key: "k2"}})
@@ -115,12 +123,16 @@ func TestCacheIndex(t *testing.T) {
 	if ev := x.Evict(1000); ev != nil {
 		t.Errorf("evicted under budget: %v", ev)
 	}
+	// b is kept, so c then a, least recently used first, go until 300 fits.
 	ev := x.Evict(300, "b")
-	if len(ev) != 1 || ev[0].Key != "c" || x.TotalMB() != 400 {
+	if len(ev) != 2 || ev[0].Key != "c" || ev[1].Key != "a" || x.TotalMB() != 300 {
 		t.Errorf("evicted %v, total %d", ev, x.TotalMB())
 	}
+	if ev := x.Evict(200, "b"); ev != nil || x.TotalMB() != 300 {
+		t.Errorf("evicted a kept entry: %v", ev)
+	}
 	ev = x.Evict(0)
-	if len(ev) != 2 || ev[0].Key != "b" || ev[1].Key != "a" || len(x.Entries) != 0 {
+	if len(ev) != 1 || ev[0].Key != "b" || len(x.Entries) != 0 {
 		t.Errorf("evicted %v", ev)
 	}
 
@@ -136,5 +148,68 @@ func TestCacheIndex(t *testing.T) {
 	var back CacheIndex
 	if err := json.Unmarshal(b, &back); err != nil || back.Entries["go/z"].SizeMB != 1 {
 		t.Errorf("round trip %s %v", b, err)
+	}
+}
+
+// TestCacheScripts runs the cache copy scripts for real, with the helper
+// container's prefix dropped.
+func TestCacheScripts(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	for _, hardlink := range []bool{false, true} {
+		t.Run(fmt.Sprint("hardlink=", hardlink), func(t *testing.T) { testCacheScripts(t, hardlink) })
+	}
+}
+
+func testCacheScripts(t *testing.T, hardlink bool) {
+	root := t.TempDir()
+	c := Config{Image: "img", JobRoot: filepath.Join(root, "jobs"), CacheRoot: filepath.Join(root, "cache"), CacheHardlink: hardlink}
+	h := host("build-1", 1, 1, 1)
+	ms, err := c.CacheKey(fstest.MapFS{"go.sum": {Data: []byte("x")}}, "d", "j1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := ms[0]
+	run := func(argv []string) (string, int) {
+		i := slices.Index(argv, "sh")
+		out, err := exec.Command(argv[i], argv[i+1:]...).Output()
+		return strings.TrimSpace(string(out)), exitCode(err)
+	}
+	in, _ := c.CacheInArgs(h, "j1", m)
+	if _, code := run(in); code != 0 {
+		t.Fatalf("cache in on a miss: exit %d", code)
+	}
+	jobDir := c.JobDir("j1")
+	if err := os.WriteFile(filepath.Join(m.Work, "mod.txt"), []byte("v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := c.CacheOutArgs(h, "j1", m)
+	if _, code := run(out); code != 3 {
+		t.Errorf("saved with no exit file: exit %d", code)
+	}
+	os.WriteFile(filepath.Join(jobDir, "exit"), []byte("1\n"), 0o644)
+	if _, code := run(out); code != 3 {
+		t.Errorf("saved after a failed job: exit %d", code)
+	}
+	if _, err := os.Stat(m.Entry); !os.IsNotExist(err) {
+		t.Fatalf("entry written after a failure: %v", err)
+	}
+	os.WriteFile(filepath.Join(jobDir, "cache-ok"), nil, 0o644)
+	if mb, code := run(out); code != 0 || mb != "1" {
+		t.Fatalf("save after cache-ok: exit %d, %q", code, mb)
+	}
+
+	// A second job writing its copy must not change the entry.
+	ms2, _ := c.CacheKey(fstest.MapFS{"go.sum": {Data: []byte("x")}}, "d", "j2")
+	in2, _ := c.CacheInArgs(h, "j2", ms2[0])
+	if _, code := run(in2); code != 0 {
+		t.Fatal("cache in on a hit")
+	}
+	if err := os.WriteFile(filepath.Join(ms2[0].Work, "mod.txt"), []byte("poison"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(m.Entry, "mod.txt")); string(b) != "v1" {
+		t.Errorf("entry now holds %q", b)
 	}
 }
