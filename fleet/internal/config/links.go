@@ -2,9 +2,12 @@ package config
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"net"
+	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -42,9 +45,15 @@ type HostSSH struct {
 	// MirrorDir holds the bare mirrors on that host, outside the code dir the
 	// containers mount; default /srv/fleet/mirror.
 	MirrorDir string `yaml:"mirror_dir"`
-	// CodeUser owns the checkouts under code (the fleet image's user): fleetd
-	// runs git there as it, through sudo -n -u, never as the ssh user.
+	// CodeUser owns the mirrors and runs every git that touches them (sudo -n
+	// -u); never the ssh user, the agents' user or root.
 	CodeUser string `yaml:"code_user"`
+	// AgentUser is the agents' user (the fleet image's uid), which owns the
+	// checkouts under code: fleetd runs git there only as it.
+	AgentUser string `yaml:"agent_user"`
+	// HostKey pins the host's ssh key ("ssh-ed25519 AAAA…", as fleet-gcp up
+	// prints it); unset, the first key seen is kept.
+	HostKey string `yaml:"host_key"`
 }
 
 // Sync is how fleetd keeps the code mirrors on code: mirror hosts current.
@@ -171,6 +180,35 @@ var sshTarget = regexp.MustCompile(`^(?:[a-z_][a-z0-9_.-]*@)?[A-Za-z0-9][A-Za-z0
 
 var userName = regexp.MustCompile(`^[a-z_][a-z0-9_-]*$`)
 
+// sshUser is the user ssh logs in as for target: its user@, else fleetd's own.
+func sshUser(target string) string {
+	if u, _, ok := strings.Cut(target, "@"); ok {
+		return u
+	}
+	if u, err := user.Current(); err == nil {
+		return u.Username
+	}
+	return os.Getenv("USER")
+}
+
+// ParseHostKey is a host key as "type base64", from a line that may carry a
+// host name before it and a comment after.
+func ParseHostKey(line string) (string, error) {
+	f := strings.Fields(line)
+	for i := 0; i+1 < len(f); i++ {
+		if !hostKeyType.MatchString(f[i]) {
+			continue
+		}
+		if _, err := base64.StdEncoding.DecodeString(f[i+1]); err != nil {
+			break
+		}
+		return f[i] + " " + f[i+1], nil
+	}
+	return "", fmt.Errorf("want \"ssh-ed25519 AAAA…\" (a key type and its base64)")
+}
+
+var hostKeyType = regexp.MustCompile(`^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-[a-z0-9@.-]+)$`)
+
 // within reports whether path p is dir or under it.
 func within(p, dir string) bool {
 	rel, err := filepath.Rel(dir, p)
@@ -211,6 +249,11 @@ func (c *Config) linkValidate() error {
 		if !sshTarget.MatchString(s.Target) {
 			return fmt.Errorf("host %q: ssh.target %q: want user@host", name, s.Target)
 		}
+		if s.HostKey != "" {
+			if _, err := ParseHostKey(s.HostKey); err != nil {
+				return fmt.Errorf("host %q: ssh.host_key: %w", name, err)
+			}
+		}
 		if s.Port < 1 || s.Port > 65535 {
 			return fmt.Errorf("host %q: ssh.port %d: want 1 to 65535", name, s.Port)
 		}
@@ -240,8 +283,20 @@ func (c *Config) linkValidate() error {
 		if !userName.MatchString(s.CodeUser) {
 			return fmt.Errorf("host %q: code: mirror needs ssh.code_user, the user that owns the checkouts (not the ssh user)", name)
 		}
-		if u, _, ok := strings.Cut(s.Target, "@"); ok && u == s.CodeUser {
-			return fmt.Errorf("host %q: ssh.code_user %q is the ssh user: give the ssh user its own uid", name, s.CodeUser)
+		if !userName.MatchString(s.AgentUser) {
+			return fmt.Errorf("host %q: code: mirror needs ssh.agent_user, the agents' user that owns the checkouts", name)
+		}
+		su := sshUser(s.Target)
+		for _, u := range []struct{ key, name string }{{"code_user", s.CodeUser}, {"agent_user", s.AgentUser}} {
+			switch u.name {
+			case "root":
+				return fmt.Errorf("host %q: ssh.%s is root: give it a user of its own", name, u.key)
+			case su:
+				return fmt.Errorf("host %q: ssh.%s %q is the ssh user: give the ssh user its own uid", name, u.key, u.name)
+			}
+		}
+		if s.CodeUser == s.AgentUser {
+			return fmt.Errorf("host %q: ssh.code_user %q is the agents' user: the mirrors need a user agents cannot act as", name, s.CodeUser)
 		}
 	}
 	if c.Sync.Every < 10*time.Second {

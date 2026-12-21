@@ -17,7 +17,7 @@ hosts:
   runner-1:
     link: ssh
     code: mirror
-    ssh: {target: fleet@runner-1.example.com, identity: ~/.ssh/fleet_runner, code_user: agent}
+    ssh: {target: fleet@runner-1.example.com, identity: ~/.ssh/fleet_runner, code_user: git, agent_user: agent}
 orchestrator: {host: orch, token_env: CLAUDE_TOKEN_KARMAX}
 agents:
   agent-01: {host: lan-1, token_env: CLAUDE_TOKEN_AGENT_01}
@@ -39,7 +39,7 @@ func TestLinkDefaults(t *testing.T) {
 	if want := []string{"docker", "-H", "unix:///home/op/.karmax/fleet/links/runner-1/docker.sock"}; !slices.Equal(h.Exec, want) {
 		t.Errorf("exec = %v, want %v", h.Exec, want)
 	}
-	if h.SSH.MirrorDir != "/srv/fleet/mirror" || h.SSH.CodeUser != "agent" {
+	if h.SSH.MirrorDir != "/srv/fleet/mirror" || h.SSH.CodeUser != "git" || h.SSH.AgentUser != "agent" {
 		t.Errorf("mirror_dir %q code_user %q", h.SSH.MirrorDir, h.SSH.CodeUser)
 	}
 	if h.FleetdURL != "http://172.17.0.1:7879" || h.OTLPURL != "http://172.17.0.1:4318" {
@@ -83,16 +83,52 @@ func TestLinkValidate(t *testing.T) {
 		{"identity: ~/.ssh/fleet_runner", "port: 70000", "ssh.port"},
 		{"relay_listen: 0.0.0.0:7879\n", "", "relay_listen"},
 		{"repos: [KARMAX]", "repos: [../etc]", "sync: repos"},
-		{"code_user: agent", "code_user: agent, mirror_dir: /home/op/code/.mirror", "outside code"},
-		{"code_user: agent", "code_user: agent, mirror_dir: srv", "absolute path"},
-		{", code_user: agent", "", "ssh.code_user"},
-		{"code_user: agent", "code_user: fleet", "own uid"},
+		{"code_user: git", "code_user: git, mirror_dir: /home/op/code/.mirror", "outside code"},
+		{"code_user: git", "code_user: git, mirror_dir: srv", "absolute path"},
+		{", code_user: git", "", "ssh.code_user"},
+		{", agent_user: agent", "", "ssh.agent_user"},
+		{"code_user: git", "code_user: fleet", "own uid"},
+		{"agent_user: agent", "agent_user: fleet", "own uid"},
+		{"code_user: git", "code_user: root", "root"},
+		{"agent_user: agent", "agent_user: root", "root"},
+		{"code_user: git", "code_user: agent", "agents cannot act as"},
+		{"code_user: git", "code_user: git, host_key: 'ssh-ed25519 not*base64'", "ssh.host_key"},
 		{"repos: [KARMAX]", "every: 1s", "sync: every"},
 		{"lan-1: {exec: [docker, --context, lan-1],", "lan-1: {exec: [docker, --context, lan-1], ssh: {target: x},", "link is not ssh"},
 	} {
 		_, err := Parse([]byte(strings.Replace(linkExample, tc.from, tc.to, 1)))
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s → %s: err %v, want %q", tc.from, tc.to, err, tc.want)
+		}
+	}
+}
+
+// Without user@, ssh logs in as fleetd's own user: code_user may not be it.
+func TestLinkDefaultSSHUser(t *testing.T) {
+	me := sshUser("runner-1.example.com")
+	if me == "" || me == "root" || me == "agent" {
+		t.Skip("no usable user of our own")
+	}
+	y := strings.Replace(linkExample, "target: fleet@runner-1.example.com", "target: runner-1.example.com", 1)
+	y = strings.Replace(y, "code_user: git", "code_user: "+me, 1)
+	if _, err := Parse([]byte(y)); err == nil || !strings.Contains(err.Error(), "ssh user") {
+		t.Errorf("code_user %q, ssh's default user: err = %v", me, err)
+	}
+}
+
+func TestParseHostKey(t *testing.T) {
+	const k = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+	for _, tc := range []struct{ in, want string }{
+		{k, k},
+		{"runner-1.example.com " + k + " root@runner-1", k},
+		{"[192.0.2.7]:2222 " + k, k},
+		{"ssh-ed25519", ""},
+		{"ssh-ed25519 ***", ""},
+		{"AAAA ssh-ed25519", ""},
+	} {
+		got, err := ParseHostKey(tc.in)
+		if got != tc.want || (err == nil) != (tc.want != "") {
+			t.Errorf("ParseHostKey(%q) = %q, %v; want %q", tc.in, got, err, tc.want)
 		}
 	}
 }
