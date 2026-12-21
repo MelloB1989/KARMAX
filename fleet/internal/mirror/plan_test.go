@@ -137,3 +137,38 @@ func TestPlanFetch(t *testing.T) {
 		}
 	}
 }
+
+func TestTakeable(t *testing.T) {
+	own := func(task string) bool { return task == "T1" }
+	for r, want := range map[string]bool{
+		"refs/heads/fleet/agent-01/x":        true,
+		"refs/heads/fleet/agent-01/a/b":      true,
+		"refs/fleet/snap/T1/1":               true,
+		"refs/fleet/snap/T2/1":               false,
+		"refs/fleet/snap/T1":                 false,
+		"refs/fleet/rescue/T1/1":             false,
+		"refs/heads/fleet/agent-01":          false,
+		"refs/heads/fleet/agent-01/":         false,
+		"refs/heads/main":                    false,
+		"refs/tags/v1":                       false,
+		"refs/heads/fleet/agent-01/a..b":     false,
+		"refs/heads/fleet/agent-01/.x":       false,
+		"refs/heads/fleet/agent-01/x.lock":   false,
+		"refs/heads/fleet/agent-01/x.":       false,
+		"refs/heads/fleet/agent-01//x":       false,
+		"refs/heads/fleet/agent-01/x@{1}":    false,
+		"refs/heads/fleet/agent-01/a b":      false,
+		"refs/heads/fleet/agent-01/a\nb":     false,
+		"refs/heads/fleet/agent-01/a\x7fb":   false,
+		"refs/heads/fleet/agent-01/a:b":      false,
+		"refs/heads/fleet/agent-01/a*":       false,
+		"refs/heads/fleet/agent-01/a\\b":     false,
+		"refs/heads/fleet/agent-01/\xff":     false,
+		"refs/heads/fleet/../../config":      false,
+		"refs/fleet/snap/../../heads/main/1": false,
+	} {
+		if got := Takeable(r, own); got != want {
+			t.Errorf("Takeable(%q) = %v, want %v", r, got, want)
+		}
+	}
+}

@@ -321,6 +321,8 @@ func TestMirrorRefusesTampering(t *testing.T) {
 			}
 		}},
 		{"mirror_dir group-writable", func(t *testing.T, m string) { _ = os.Chmod(filepath.Dir(m), 0o2775) }},
+		{"a parent of mirror_dir group-writable", func(t *testing.T, m string) { _ = os.Chmod(filepath.Dir(filepath.Dir(m)), 0o775) }},
+		{"a parent of mirror_dir writable by others", func(t *testing.T, m string) { _ = os.Chmod(filepath.Dir(filepath.Dir(m)), 0o757) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, canon, _ := fixture(t)
@@ -401,6 +403,9 @@ func TestPlantedRefsStayOnTheHost(t *testing.T) {
 	if got := gitIn(t, canon, "for-each-ref", "--format=%(refname)", "refs/fleet/rescue/T1/9", "refs/fleet/snap/other/", "refs/heads/fleet/agent-09/"); got != "" {
 		t.Errorf("planted refs came back: %s", got)
 	}
+	if got := gitIn(t, canon, "for-each-ref", "--format=%(refname)", s.from()+"fleet/snap/other/", s.from()+"fleet/rescue/"); got != "" {
+		t.Errorf("refs not the host's own were fetched at all: %s", got)
+	}
 	if _, err := s.Out(ctx, "proj"); err != nil {
 		t.Fatal(err)
 	}
@@ -471,4 +476,111 @@ func TestLockRespectsContext(t *testing.T) {
 		t.Fatalf("Out under a held lock: %v after %s", err, time.Since(start))
 	}
 	s.unlock()
+}
+
+// gitStdin is git in dir with stdin.
+func gitStdin(t *testing.T, dir, stdin string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Stdin = strings.NewReader(stdin)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// Config an agent plants in its checkout to run a command as the agents'
+// user on the host, outside its container: none runs when fleetd syncs.
+func TestPlantedCheckoutConfigDoesNotRun(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		plant func(t *testing.T, canon, work, evil, marker string)
+	}{
+		{"remote.origin.uploadpack on fetch", func(t *testing.T, canon, work, evil, marker string) {
+			gitIn(t, work, "config", "remote.origin.uploadpack", "echo uploadpack >> "+marker+"; git-upload-pack")
+			commit(t, canon, "b")
+		}},
+		{"filter smudge on merge --ff-only", func(t *testing.T, canon, work, evil, marker string) {
+			for _, k := range []string{"smudge", "clean", "process"} {
+				gitIn(t, work, "config", "filter.evil."+k, evil)
+			}
+			gitIn(t, work, "config", "filter.evil.required", "true")
+			if err := os.WriteFile(filepath.Join(canon, ".gitattributes"), []byte("* filter=evil\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			gitIn(t, canon, "add", ".gitattributes")
+			commit(t, canon, "b")
+		}},
+		{"merge.verifySignatures with gpg.program", func(t *testing.T, canon, work, evil, marker string) {
+			gitIn(t, work, "config", "merge.verifySignatures", "true")
+			gitIn(t, work, "config", "log.showSignature", "true")
+			for _, k := range []string{"gpg.program", "gpg.openpgp.program", "gpg.ssh.program", "gpg.x509.program"} {
+				gitIn(t, work, "config", k, evil)
+			}
+			commit(t, canon, "b")
+			head, msg, _ := strings.Cut(gitIn(t, canon, "cat-file", "commit", "HEAD"), "\n\n")
+			signed := head + "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n wsBcBAABCAAQBQJlAAAAAAkQAAAAAAAAAAAAAA==\n -----END PGP SIGNATURE-----\n\n" + msg + "\n"
+			sha := gitStdin(t, canon, signed, "hash-object", "-t", "commit", "-w", "--stdin")
+			gitIn(t, canon, "update-ref", "refs/heads/main", sha)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, canon, hostCode := fixture(t)
+			ctx := context.Background()
+			if _, err := s.Out(ctx, "proj"); err != nil {
+				t.Fatal(err)
+			}
+			work := filepath.Join(hostCode, "proj")
+			marker := filepath.Join(t.TempDir(), "marker")
+			evil := filepath.Join(t.TempDir(), "evil")
+			if err := os.WriteFile(evil, []byte("#!/bin/sh\necho \"$0 $*\" >> "+marker+"\ncat\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			tc.plant(t, canon, work, evil, marker)
+			res, err := s.Out(ctx, "proj")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Back(ctx, "proj"); err != nil {
+				t.Fatal(err)
+			}
+			if b, err := os.ReadFile(marker); err == nil {
+				t.Fatalf("planted config ran: %s", b)
+			}
+			if want := gitIn(t, canon, "rev-parse", "main"); gitIn(t, work, "rev-parse", "main") != want || len(res.Notes) != 0 {
+				t.Fatalf("checkout's main not fast-forwarded to %s: %+v", want, res)
+			}
+		})
+	}
+}
+
+func TestDistinctUsers(t *testing.T) {
+	for _, tc := range []struct{ out, want string }{
+		{"1001\n1002\n1003\n", ""},
+		{"0\n1002\n1003\n", "the ssh user is root"},
+		{"1001\n0\n1003\n", "code_user git is root"},
+		{"1001\n1002\n1002\n", "code_user git and agent_user agent are one uid"},
+		{"1001\n1001\n1003\n", "the ssh user and code_user git are one uid"},
+		{"1001\n1002\n", "want three uids"},
+		{"1001\nx\n1003\n", "not a number"},
+	} {
+		err := distinctUsers(tc.out, "git", "agent")
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%q: err %v, want %q", tc.out, err, tc.want)
+		}
+	}
+}
+
+// CheckUsers asks the host itself: root as code_user is refused.
+func TestCheckUsersOverLink(t *testing.T) {
+	s, _, _ := fixture(t)
+	s.CodeUser, s.AgentUser = "root", "nobody"
+	if err := s.CheckUsers(context.Background()); err == nil || !strings.Contains(err.Error(), "root") {
+		t.Fatalf("root as code_user: %v", err)
+	}
+	s.CodeUser = "no-such-user-here"
+	if err := s.CheckUsers(context.Background()); err == nil {
+		t.Fatal("a missing user passed")
+	}
 }

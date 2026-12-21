@@ -6,6 +6,7 @@ package mirror
 import (
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // Update sets Ref from Old ("" when it is new) to New. Rescue keeps Old
@@ -178,4 +179,42 @@ func sorted(m map[string]string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// ValidRef reports whether r is a ref name git's check-ref-format takes,
+// under refs/, in valid UTF-8 and without @{.
+func ValidRef(r string) bool {
+	if !strings.HasPrefix(r, "refs/") || !utf8.ValidString(r) || strings.HasSuffix(r, ".") ||
+		strings.Contains(r, "..") || strings.Contains(r, "@{") {
+		return false
+	}
+	for _, c := range r {
+		if c < 0x20 || c == 0x7f || strings.ContainsRune(" ~^:?*[\\", c) {
+			return false
+		}
+	}
+	for _, p := range strings.Split(r, "/") {
+		if p == "" || p[0] == '.' || strings.HasSuffix(p, ".lock") {
+			return false
+		}
+	}
+	return true
+}
+
+// Takeable reports whether a ref in a host's checkout may be fetched at
+// all: a valid refs/heads/fleet/<agent>/… branch, or a snapshot
+// refs/fleet/snap/<task>/… of a task ownsTask names.
+func Takeable(r string, ownsTask func(string) bool) bool {
+	if !ValidRef(r) {
+		return false
+	}
+	if rest, ok := strings.CutPrefix(r, agentPfx); ok {
+		_, b, ok := strings.Cut(rest, "/")
+		return ok && b != ""
+	}
+	if rest, ok := strings.CutPrefix(r, snapPfx); ok {
+		t, n, ok := strings.Cut(rest, "/")
+		return ok && n != "" && ownsTask != nil && ownsTask(t)
+	}
+	return false
 }
