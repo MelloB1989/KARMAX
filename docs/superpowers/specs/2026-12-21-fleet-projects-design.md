@@ -1,6 +1,6 @@
 # Fleet projects: large agent-built projects on one fleetd
 
-Status: design, 2026-12-21; updated 2026-12-22 with what was built. Wave 0 (contracts), safegit and Wave 1 are on `feat/fleet-projects`. View commands (`fleet/agent-01/integ1`), remote hosts (`fleet/agent-02/t9-remote-hosts`), cleanup on done (`fleet/agent-07/cleanup-on-done`) and the merge pipeline (`fleet/agent-09/merge-pipeline`, `fleet/agent-03/wiring-fix3`, `fleet/agent-03/merge-fix2`) are on their branches, and the sections below describe them as built there.
+Status: design, 2026-12-21; updated 2026-12-22 with what was built. Wave 0 (contracts), safegit, Wave 1, view commands and build-host keys are on `feat/fleet-projects`. Remote hosts (`fleet/agent-02/t9-remote-hosts`), cleanup on done (`fleet/agent-07/cleanup-on-done`) and the merge pipeline (`fleet/agent-09/merge-pipeline`, `fleet/agent-03/wiring-fix3`, `fleet/agent-03/merge-fix2`) are on their branches, and the sections below describe them as built there.
 
 ## Intent
 
@@ -204,7 +204,7 @@ On `fleet/agent-02/t9-remote-hosts`, documented in `docs/FLEET-REMOTE-HOSTS.md` 
   - **Planned, not built:** moving fleetd's remaining host-side checkout git (the fetch from an agent's checkout) into a sandbox container on the runner. Today it runs on the host as `agent_user`, behind the guards above.
 - **Build hosts:**
   - fleetd reaches them with the docker CLI (`exec`, a docker context) and rsync over ssh (`ssh`).
-  - `build_hosts.<h>.host_key` (or `trust_first_use`) is required at config load (`fleet/agent-07/gcp-fix4`). The key is pinned in the `~/.ssh/known_hosts` that fleet-gcp prints, but fleetd does not enforce it at runtime yet (see Known limits).
+  - `build_hosts.<h>.host_key` (or `trust_first_use`) is required at config load. The key is pinned in the `~/.ssh/known_hosts` that fleet-gcp prints, but fleetd does not enforce it at runtime yet (see Known limits).
 
 ## Cleanup on done (updated 2026-12-22)
 

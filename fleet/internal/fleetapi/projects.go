@@ -326,7 +326,7 @@ type ViewSpec struct {
 	Error   string          `json:"error,omitempty"` // why it did not load
 }
 
-// ViewData is one source's output: a command's (run by fleetd on its machine, full scope only), a file's, or fleetd's own data.
+// ViewData is one source's output: a command's (run by fleetd on its machine, in the repo, once the operator approved it), a file's, or fleetd's own data.
 type ViewData struct {
 	Source string          `json:"source"`
 	Format string          `json:"format"` // json table text markdown

@@ -16,9 +16,8 @@ This runbook sets up the target topology end to end.
 
 Read alongside: `docs/FLEET-MACOS.md` (installer and launchd), `fleet/scripts/fleet-gcp.md` (the VMs), `docs/FLEET-REMOTE-HOSTS.md` (links and mirrors) and `docs/superpowers/specs/2026-12-21-fleet-projects-design.md` (projects, jobs, merges).
 
-> **Where each part lives (2026-12-22).** Some of this runbook needs branches not yet on `feat/fleet-projects`. Build fleetd from a tree that has all of them:
+> **Where each part lives (2026-12-22).** Some of this runbook needs branches not yet on `feat/fleet-projects` (which already has safegit, view commands and build hosts' `host_key`). Build fleetd from a tree that has all of them:
 > - `link: ssh`/`code: mirror`: `fleet/agent-02/t9-remote-hosts`;
-> - `build_hosts.*.host_key`: `fleet/agent-07/gcp-fix4`;
 > - `fleetctl merge`, `job run` and the operator token: `fleet/agent-03/wiring-fix3` and `fleet/agent-03/merge-fix2`;
 > - the sample project: `fleet/agent-13/lead-skill`.
 >

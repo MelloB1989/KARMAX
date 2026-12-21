@@ -34,7 +34,8 @@ hosts:
 ```
 
 For a build host, paste the Host block and known_hosts line into the ssh config of the user fleetd
-runs as, run the `docker context create` it prints, add the stanza, and check with
+runs as, run the `docker context create` it prints, add the stanza (its `host_key` pins the VM; a
+build host with neither `host_key` nor `trust_first_use: true` is refused at config load), and check with
 `docker --context build-1 ps`.
 
 `--ssh-from` takes IPv4 CIDRs only; find yours with `curl -4 ifconfig.me`. Each VM gets a reserved
@@ -63,7 +64,7 @@ fleet-gcp did not make.
 
 ## What the VM is
 
-- Debian 12; Docker Engine 28.x (pinned and held, matching the fleet image's docker client major) from Docker's apt repo (daemon: json-file logs 50m x 3, live-restore);
+- Debian 12; Docker Engine 28.x (a fresh install is pinned and held, matching the fleet image's docker client major; a docker already on the VM is left as it is, with a note if it is not 28.x) from Docker's apt repo (daemon: json-file logs 50m x 3, live-restore);
   git, rsync, tmux.
 - Three users, three distinct non-root uids:
   - `fleet` (`--ssh-user`): fleetd's ssh login, in the `docker` group (that is root on the VM: only
