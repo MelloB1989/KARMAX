@@ -16,6 +16,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/hostlink"
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/mirror"
 )
 
@@ -39,6 +40,23 @@ func (e *MirrorNotReady) Error() string {
 }
 
 func (e *MirrorNotReady) Unwrap() error { return ErrConflict }
+
+// CheckoutNotReady is a run held because the host's checkout lacks its base:
+// empty, missing, or never synced. Code is the sandbox's (mirror.Result.NotReady).
+type CheckoutNotReady struct {
+	Host, Repo, Code string
+	Cause            error
+}
+
+func (e *CheckoutNotReady) Error() string {
+	s := fmt.Sprintf("checkout not ready: %s: %s on %s lacks its base, so the run is held", e.Code, e.Repo, e.Host)
+	if e.Cause != nil {
+		s += " (" + oneLine(clip(e.Cause.Error(), 200)) + ")"
+	}
+	return s
+}
+
+func (e *CheckoutNotReady) Unwrap() error { return ErrConflict }
 
 // linkState is the hosts fleetd reaches over its own ssh (hostlink) and
 // their code mirrors (mirror); empty when no host has link: ssh.
@@ -101,7 +119,7 @@ func (f *Fleet) initLinks(ctx context.Context) {
 		ssh := f.cfg.Hosts[h].SSH
 		l.syncers[h] = &mirror.Syncer{Host: h, Code: f.cfg.Code, RemoteCode: f.cfg.Code, MirrorDir: ssh.MirrorDir,
 			CodeUser: ssh.CodeUser, AgentUser: ssh.AgentUser, Remote: sp, Box: f.gitBoxOn(h),
-			Owns: f.ownsBranch(h), OwnsTask: f.ownsTask(h), TaskOf: f.branchTask(h)}
+			Owns: f.ownsBranch(h), OwnsTask: f.ownsTask(h), TaskOf: f.branchTask(h), BaseOf: f.repoBase}
 		if lk, ok := l.set.Link(h); ok {
 			lk.Verify = f.checkUsers(l.syncers[h])
 		}
@@ -236,12 +254,18 @@ func (f *Fleet) syncOut(ctx context.Context, worker, repo string) (string, error
 		var res mirror.Result
 		res, err = s.Out(sctx, repo)
 		cancel()
-		if err == nil && res.BaseSkipped {
+		switch {
+		case err == nil && res.NotReady != "":
+			err = &CheckoutNotReady{Host: s.Host, Repo: repo, Code: res.NotReady}
+		case err == nil && res.BaseSkipped:
 			err = stuckBase(res)
 		}
 		f.synced(s.Host, repo, "out", res, err)
 		if err == nil {
 			return strings.Join(res.Brief, " "), nil
+		}
+		if errors.Is(err, mirror.ErrNoBase) {
+			return "", &CheckoutNotReady{Host: s.Host, Repo: repo, Code: "no-base", Cause: err}
 		}
 		if res.BaseSkipped || ctx.Err() != nil || !retryable(err) {
 			break
@@ -250,15 +274,23 @@ func (f *Fleet) syncOut(ctx context.Context, worker, repo string) (string, error
 			break
 		}
 	}
+	var nr *CheckoutNotReady
+	if errors.As(err, &nr) {
+		return "", nr
+	}
 	base, mt, ct := s.Tips(ctx, repo)
 	switch {
-	case base == "" || mt == ct:
-		return "", nil
+	case base == "":
+		return "", &CheckoutNotReady{Host: s.Host, Repo: repo, Code: "no-base", Cause: err}
 	case mt == "":
 		if err != errLinkDown {
 			f.bootstrap(s, repo)
 		}
 		return "", &MirrorNotReady{Host: s.Host, Repo: repo, Cause: err}
+	case err != errLinkDown && s.Ready(repo) == "":
+		return "", &CheckoutNotReady{Host: s.Host, Repo: repo, Code: "unsynced", Cause: err}
+	case mt == ct:
+		return "", nil
 	}
 	return fmt.Sprintf("origin/%s here is %s, canonical is %s; fetch, and say so if behind (fleetd could not sync it: %s).",
 		base, shortSHA(mt), shortSHA(ct), oneLine(clip(err.Error(), 200))), nil
@@ -271,7 +303,22 @@ func stuckBase(res mirror.Result) error {
 }
 
 func retryable(err error) bool {
-	return !errors.Is(err, errLinkDown) && !errors.Is(err, hostlink.ErrNoMaster) && !errors.Is(err, mirror.ErrNotACheckout)
+	var nr *CheckoutNotReady
+	return !errors.Is(err, errLinkDown) && !errors.Is(err, hostlink.ErrNoMaster) && !errors.Is(err, mirror.ErrNotACheckout) && !errors.As(err, &nr)
+}
+
+// repoBase is the base branch config gives repo: an active project's on it, "" when none.
+func (f *Fleet) repoBase(repo string) string {
+	ps, err := f.db.Projects(false)
+	if err != nil {
+		return ""
+	}
+	for _, p := range ps {
+		if p.State == ledger.ProjectActive && p.Repo == repo && p.Base != "" {
+			return p.Base
+		}
+	}
+	return ""
 }
 
 func shortSHA(sha string) string {
