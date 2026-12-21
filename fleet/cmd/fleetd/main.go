@@ -211,6 +211,7 @@ func run(cfgPath string, once bool) error {
 		// orchestrator does: a relay on this machine, under its own login.
 		dk.Relay = (&agent.Agent{Name: "desk", C: target.Container{}, RelayDir: filepath.Join(cfg.StateDir, "relay")}).Relay
 		ops = server.WithDesk(f, dk)
+		f.SetLeadDesk(dk) // project leads run on the desk
 	}
 	if cfg.Skills.On() {
 		ops = server.WithSkills(ops, &skills.Registry{Dirs: cfg.Skills.SkillDirs(cfg.Home), Except: cfg.Skills.Unpublished()})
