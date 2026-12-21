@@ -311,9 +311,18 @@ func TestAReviewWaitsForAFreeAgent(t *testing.T) {
 	if m := r.merge(t); m.ReviewTask != "" {
 		t.Fatalf("a review started on a busy fleet: %+v", m)
 	}
-	r.rotate() // the cart's agent starts fresh, free
-	if m := r.merge(t); m.ReviewTask == "" {
-		t.Fatalf("the review did not start once an agent was free: %+v", m)
+	r.rotate() // the cart's agent starts fresh, free: but it wrote the branch
+	if m := r.merge(t); m.ReviewTask != "" {
+		t.Fatalf("the author's agent reviews its own branch: %+v", m)
+	}
+	if err := r.f.Done(other, "T9", "done", "", "", r.tick()); err != nil {
+		t.Fatal(err)
+	}
+	r.rotate()
+	m := r.merge(t)
+	rt, err := r.f.db.Task(m.ReviewTask)
+	if err != nil || rt.Agent != other {
+		t.Fatalf("the review did not start once another agent was free: %+v %v", m, err)
 	}
 }
 
