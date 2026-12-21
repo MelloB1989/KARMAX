@@ -871,7 +871,8 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 		f.unreserve(t, was, agent, id, false, now)
 		return true
 	}
-	want, err := f.taskSkills(p.ID, from, t.Skills)
+	admin := f.OperatorAssigner(from)
+	want, err := f.taskSkills(p.ID, from, t.Skills, admin, admin && !f.Sandbox(agent))
 	if err == nil {
 		err = f.giveSkills(dctx, agent, id, want)
 	}

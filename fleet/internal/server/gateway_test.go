@@ -17,6 +17,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
+	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
 
 // The fake Ops's gateway: the scope tests reach it; the gateway's own tests
@@ -94,6 +95,11 @@ func (b *orchBox) Relay(_ context.Context, to, from, text string) error {
 	defer b.mu.Unlock()
 	b.sent = append(b.sent, from+"→"+to+": "+text)
 	return nil
+}
+
+// Rsh is the clear of a task's skills fleetd runs before a brief: none here.
+func (b *orchBox) Rsh(context.Context, []string, io.Reader, io.Writer) (target.Result, error) {
+	return target.Result{}, nil
 }
 
 func (b *orchBox) messages() []string {
