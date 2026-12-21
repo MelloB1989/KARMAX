@@ -57,8 +57,9 @@ func Place(cfg Config, hosts []Host, active, queue []Job, now time.Time) Plan {
 	order := Order(cfg, queue, now)
 	blocked := make([]bool, len(hosts))
 	var plan Plan
+	ever := make([]int, 0, len(hosts))
 	for _, j := range order {
-		ever := make([]int, 0, len(hosts))
+		ever = ever[:0]
 		for i, h := range hosts {
 			if fitsEver(h, j.Ask, oc) {
 				ever = append(ever, i)
