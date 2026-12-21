@@ -2,27 +2,78 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/hostlink"
-	"github.com/MelloB1989/karmax/fleet/internal/mirror"
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 )
 
-// Without a host on link: ssh, nothing changes.
+// Without a host on link: ssh, nothing changes: no link, no sync, the same
+// exec prefixes and URLs, a brief and a report word for word, and no time spent.
 func TestLinksOffByDefault(t *testing.T) {
-	f, _ := newPool(t)
+	f, boxes := newPool(t)
+	execs := map[string][]string{}
+	for n, h := range f.cfg.Hosts {
+		execs[n] = slices.Clone(h.Exec)
+	}
 	f.StartLinks(context.Background())
-	if f.links.set != nil || len(f.links.syncers) != 0 || f.linkView("pc2") != nil {
+	if f.links.set != nil || len(f.links.syncers) != 0 || f.linkView("pc2") != nil || f.linkPending("pc2") || !f.linkUp("pc2") {
 		t.Errorf("links on a fleet without link: ssh: set %v, syncers %v", f.links.set, f.links.syncers)
 	}
+	for n, h := range f.cfg.Hosts {
+		if !slices.Equal(h.Exec, execs[n]) || h.FleetdURL != "" || h.HostLink != (config.HostLink{}) {
+			t.Errorf("host %s changed: %+v", n, h)
+		}
+	}
+	start := time.Now()
 	f.tickLinks(context.Background(), t0)
-	f.syncOut(context.Background(), "agent-02", "KARMAX")
-	f.syncBack(context.Background(), "agent-02", "")
+	if note, err := f.syncOut(context.Background(), "agent-02", "KARMAX"); note != "" || err != nil {
+		t.Errorf("syncOut = %q, %v", note, err)
+	}
+	if notes := f.syncBack(context.Background(), "agent-02", ""); notes != nil {
+		t.Errorf("syncBack = %q", notes)
+	}
+	if d := time.Since(start); d > 50*time.Millisecond {
+		t.Errorf("links took %s on a fleet without them", d)
+	}
+	if _, err := os.Stat(f.cfg.LinksFile()); !os.IsNotExist(err) {
+		t.Errorf("links file written: %v", err)
+	}
+	if _, err := f.Run(context.Background(), RunRequest{Brief: "go", Repo: "KARMAX", Agent: "agent-02", From: "karmax", Task: "T1"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Tell(context.Background(), "agent-02", "karmax", "done: fleet/agent-02/x", t0); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"relay karmax→agent-02: Task T1 from karmax. Repo: KARMAX. go"}
+	if got := relays(boxes["agent-02"]); !slices.Equal(got, want) {
+		t.Errorf("brief = %q, want %q", got, want)
+	}
+	if got := relays(boxes["karmax"]); len(got) != 1 || !strings.HasSuffix(got[0], ": done: fleet/agent-02/x") {
+		t.Errorf("report = %q", got)
+	}
+	if r, err := f.Result("T1"); err != nil || r.Stale != "" {
+		t.Errorf("result: %v %q", err, r.Stale)
+	}
+}
+
+func relays(b *box) []string {
+	var out []string
+	for _, c := range b.snapshotCalls() {
+		if strings.HasPrefix(c, "relay ") {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // sshShim runs the remote command here, as if the host's code were local.
@@ -48,9 +99,43 @@ func linkGit(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// A brief reaches a mirror host after its mirror is current; the agent's
-// report reaches the orchestrator after its branch is in canonical.
-func TestLinksSyncAroundBriefAndReport(t *testing.T) {
+func linkCommit(t *testing.T, dir, msg string) string {
+	t.Helper()
+	linkGit(t, dir, "commit", "-q", "--allow-empty", "-m", msg)
+	return linkGit(t, dir, "rev-parse", "HEAD")
+}
+
+const linkedYAML = `home: /h
+relay_listen: 127.0.0.1:7879
+hosts:
+  kali: {exec: [docker]}
+  pc2:
+    exec: [docker, --context, pc2]
+    link: ssh
+    code: mirror
+    ssh: {target: fleet@runner-1.example.com, code_user: agent, mirror_dir: MIRROR}
+orchestrator: {host: kali, token_env: O}
+slots: 1
+agents:
+  agent-01: {host: kali, token_env: T1}
+  agent-02: {host: pc2, token_env: T2}
+  agent-03: {host: pc2, token_env: T3}
+`
+
+type linked struct {
+	f            *Fleet
+	boxes        map[string]*box
+	canon, work  string
+	link         *hostlink.Link
+	cancel       func()
+	tmp, ctlPath string
+}
+
+// newLinkedPool is newPool with pc2 on a link and a mirror, its ssh the shim:
+// the host's code and mirrors are directories here. up says whether the link
+// comes up.
+func newLinkedPool(t *testing.T, up bool) *linked {
+	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git")
 	}
@@ -67,46 +152,258 @@ func TestLinksSyncAroundBriefAndReport(t *testing.T) {
 		t.Setenv(k+"_NAME", "agent-02")
 		t.Setenv(k+"_EMAIL", "agent-02@example.com")
 	}
-	code, hostCode := filepath.Join(tmp, "code"), filepath.Join(tmp, "runner")
+	code, mirrors := filepath.Join(tmp, "code"), filepath.Join(tmp, "srv", "mirror")
 	canon := filepath.Join(code, "proj")
-	_ = os.MkdirAll(canon, 0o755)
+	for _, d := range []string{canon, mirrors} {
+		_ = os.MkdirAll(d, 0o755)
+	}
 	linkGit(t, canon, "init", "-q", "-b", "main")
-	linkGit(t, canon, "commit", "-q", "--allow-empty", "-m", "a")
+	linkCommit(t, canon, "a")
+
+	cfg, err := config.Parse([]byte(strings.Replace(linkedYAML, "MIRROR", mirrors, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.StateDir, cfg.Code = filepath.Join(tmp, "state"), code
+	db, err := ledger.Open(filepath.Join(tmp, "fleet.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	boxes := map[string]*box{}
+	for _, n := range []string{"agent-01", "agent-02", "agent-03", "karmax"} {
+		boxes[n] = &box{transcript: map[string]string{}, obs: healthy(n)}
+	}
+	out := &outbox{}
+	f, err := New(cfg, db, func(name string) Box { return boxes[name] }, out, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.waitEvery = 5 * time.Millisecond
+	f.relayBackoff = []time.Duration{time.Millisecond, time.Millisecond}
+	f.soonEvery = 0
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	f.initLinks(ctx)
+	s := f.links.syncers["pc2"]
+	s.CodeUser = ""                             // the shim runs it as us
+	s.RemoteCode = filepath.Join(tmp, "runner") // the host's code dir, at its own path here
+	l, _ := f.links.set.Link("pc2")
+	l.Command = func(ctx context.Context, argv []string) *exec.Cmd {
+		if !up {
+			return exec.CommandContext(ctx, "sh", "-c", "echo 'Connection timed out' >&2; exit 255")
+		}
+		return exec.CommandContext(ctx, "sh", "-c", "echo 'debug1: remote forward success for: listen 172.17.0.1:7879, connect x' >&2; sleep 60")
+	}
+	l.Check = func(context.Context) error { return nil }
+	l.MinBackoff = time.Hour
+	return &linked{f: f, boxes: boxes, canon: canon, work: filepath.Join(tmp, "runner", "proj"), link: l, cancel: cancel, tmp: tmp,
+		ctlPath: l.Spec.ControlPath()}
+}
+
+// start runs the link and waits until it is up (or down), then stands in a
+// control socket for the shim.
+func (lp *linked) start(t *testing.T, up bool) {
+	t.Helper()
+	lp.f.links.set.Start(lp.f.links.ctx)
+	deadline := time.Now().Add(10 * time.Second)
+	for st := lp.link.Status(); st.Up != up || st.Since.IsZero(); st = lp.link.Status() {
+		if time.Now().After(deadline) {
+			t.Fatalf("link never %v: %+v", up, st)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if up {
+		if err := os.WriteFile(lp.ctlPath, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A brief reaches a mirror host after its mirror is current; the agent's
+// report reaches the orchestrator after its branch is in canonical, a rebased
+// one included, and says what was not taken.
+func TestLinksSyncAroundBriefAndReport(t *testing.T) {
+	lp := newLinkedPool(t, true)
+	lp.start(t, true)
+	f, canon := lp.f, lp.canon
 	a := linkGit(t, canon, "rev-parse", "HEAD")
-
-	f, boxes := newPool(t)
-	s := &mirror.Syncer{Host: "pc2", Code: code, RemoteCode: hostCode,
-		Remote: hostlink.Spec{Host: "pc2", Target: "fleet@runner-1.example.com", Dir: filepath.Join(tmp, "link")}}
-	f.links.syncers = map[string]*mirror.Syncer{"pc2": s}
-	f.links.seen, f.links.synced, f.links.syncErr = map[string]map[string]bool{}, map[string]time.Time{}, map[string]string{}
-
+	s := f.links.syncers["pc2"]
 	var atBrief string
-	boxes["agent-02"].onRelay = func() { atBrief = linkGit(t, s.MirrorPath("proj"), "rev-parse", "main") }
+	lp.boxes["agent-02"].onRelay = func() { atBrief = linkGit(t, s.MirrorPath("proj"), "rev-parse", "main") }
 	if _, err := f.Run(context.Background(), RunRequest{Brief: "go", Repo: "proj", Agent: "agent-02", From: "karmax", Task: "T1"}, t0); err != nil {
 		t.Fatal(err)
 	}
 	if atBrief != a {
 		t.Fatalf("mirror main at the brief = %q, want %s", atBrief, a)
 	}
+	if got := relays(lp.boxes["agent-02"]); len(got) != 1 || strings.Contains(got[0], "[fleetd]") {
+		t.Errorf("brief = %q", got)
+	}
+	b, err := os.ReadFile(f.cfg.LinksFile())
+	if err != nil || !strings.Contains(string(b), `"pc2":["proj"]`) {
+		t.Errorf("repos kept: %s %v", b, err)
+	}
 
-	work := filepath.Join(hostCode, "proj")
+	work := lp.work
 	linkGit(t, work, "switch", "-q", "-c", "fleet/agent-02/x")
-	linkGit(t, work, "commit", "-q", "--allow-empty", "-m", "x")
-	x := linkGit(t, work, "rev-parse", "HEAD")
+	x := linkCommit(t, work, "x")
 	linkGit(t, work, "push", "-q", "origin", "fleet/agent-02/x")
-
 	var atReport string
-	boxes["karmax"].onRelay = func() { atReport = linkGit(t, canon, "rev-parse", "-q", "--verify", "fleet/agent-02/x") }
+	lp.boxes["karmax"].onRelay = func() { atReport = linkGit(t, canon, "rev-parse", "-q", "--verify", "fleet/agent-02/x") }
 	if err := f.Tell(context.Background(), "agent-02", "karmax", "done: fleet/agent-02/x", t0); err != nil {
 		t.Fatal(err)
 	}
 	if atReport != x {
 		t.Fatalf("canonical fleet/agent-02/x at the report = %q, want %s", atReport, x)
 	}
-	if v := f.linkView("pc2"); v != nil {
-		t.Errorf("no link set, yet a view: %+v", v)
+
+	// Rebased and force-pushed: taken, the old tip rescued under the task, and the report says so.
+	linkGit(t, work, "reset", "-q", "--hard", a)
+	x2 := linkCommit(t, work, "x2")
+	linkGit(t, work, "push", "-q", "-f", "origin", "fleet/agent-02/x")
+	// Someone else's branch, diverged: not taken, and the report says so.
+	linkGit(t, canon, "branch", "-q", "fleet/agent-01/y", x)
+	linkGit(t, work, "push", "-q", "origin", a+":refs/heads/fleet/agent-01/y")
+	linkGit(t, work, "push", "-q", "-f", "origin", x2+":refs/heads/fleet/agent-01/y")
+	if err := f.Tell(context.Background(), "agent-02", "karmax", "rebased", t0); err != nil {
+		t.Fatal(err)
 	}
-	if f.links.synced["pc2"].IsZero() || f.links.syncErr["pc2"] != "" {
-		t.Errorf("sync record: %v %q", f.links.synced, f.links.syncErr["pc2"])
+	if got := linkGit(t, canon, "rev-parse", "fleet/agent-02/x", "refs/fleet/rescue/T1/1", "fleet/agent-01/y"); got != x2+"\n"+x+"\n"+x {
+		t.Errorf("canonical after the rebase = %q", got)
+	}
+	rep := relays(lp.boxes["karmax"])
+	if last := rep[len(rep)-1]; !strings.Contains(last, "refs/fleet/rescue/T1/1") || !strings.Contains(last, "fleet/agent-01/y on pc2 is not in canonical") {
+		t.Errorf("report = %q", last)
+	}
+
+	// The result names a branch whose mirror tip canonical does not have.
+	if err := f.db.SetTaskRepo("T1", "proj"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Done("agent-02", "T1", "done", "fleet/agent-01/y", "", t0); err != nil {
+		t.Fatal(err)
+	}
+	r, err := f.Result("T1")
+	if err != nil || !strings.Contains(r.Stale, "fleet/agent-01/y on pc2's mirror is at "+x2[:12]) || !strings.Contains(r.Stale, "diverged") {
+		t.Errorf("result stale = %q, %v", r.Stale, err)
+	}
+	if v := f.linkView("pc2"); v == nil || !v.Up || v.Synced.IsZero() || v.SyncErr != "" {
+		t.Errorf("link view = %+v", v)
+	}
+}
+
+// The mirror's main moved where canonical's cannot follow: the sync is an
+// error for that repo, and the brief says where origin/main stands.
+func TestStuckBaseNotesBrief(t *testing.T) {
+	lp := newLinkedPool(t, true)
+	lp.start(t, true)
+	f := lp.f
+	if note, err := f.syncOut(context.Background(), "agent-02", "proj"); note != "" || err != nil {
+		t.Fatal(note, err)
+	}
+	linkGit(t, lp.work, "switch", "-q", "-c", "side")
+	side := linkCommit(t, lp.work, "side")
+	linkGit(t, lp.work, "push", "-q", "origin", "side:main")
+	c := linkCommit(t, lp.canon, "c")
+	if _, err := f.Run(context.Background(), RunRequest{Brief: "go", Repo: "proj", Agent: "agent-02", From: "karmax", Task: "T1"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	got := relays(lp.boxes["agent-02"])
+	want := "[fleetd] origin/main here is " + side[:12] + ", canonical is " + c[:12] + "; fetch, and say so if behind"
+	if len(got) != 1 || !strings.Contains(got[0], want) {
+		t.Errorf("brief = %q, want it to hold %q", got, want)
+	}
+	if v := f.linkView("pc2"); v == nil || !strings.Contains(v.SyncErr, "proj: out: origin/main") {
+		t.Errorf("sync error = %+v", v)
+	}
+}
+
+// A down link: no sync is tried, it is flagged, a report says so at once,
+// and a repo the host never had holds the run.
+func TestLinkDown(t *testing.T) {
+	lp := newLinkedPool(t, false)
+	f := lp.f
+	// Before the link has tried, its agents are not unreachable.
+	lp.boxes["agent-02"].observeErr = errors.New("dial unix docker.sock: no such file")
+	f.tickOne(context.Background(), "agent-02", t0)
+	if st := f.State("agent-02"); !st.UnreachableSince.IsZero() {
+		t.Errorf("unreachable before the link came up: %+v", st)
+	}
+	lp.start(t, false)
+	start := time.Now()
+	f.tickLinks(context.Background(), t0)
+	notes := f.syncBack(context.Background(), "agent-02", "")
+	f.remember("pc2", "proj")
+	notes = f.syncBack(context.Background(), "agent-02", "")
+	if len(notes) != 1 || !strings.Contains(notes[0], "link to pc2 is down") {
+		t.Errorf("notes = %q", notes)
+	}
+	_, err := f.Run(context.Background(), RunRequest{Brief: "go", Repo: "proj", Agent: "agent-02", From: "karmax", Task: "T1"}, t0)
+	var held *MirrorNotReady
+	if !errors.As(err, &held) || !errors.Is(err, ErrConflict) {
+		t.Errorf("run on a host that never had the repo: %v", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("a down link took %s", d)
+	}
+	if got := relays(lp.boxes["agent-02"]); len(got) != 0 {
+		t.Errorf("a brief went: %q", got)
+	}
+	if v := f.linkView("pc2"); v == nil || v.Up || !strings.Contains(v.SyncErr, "link is down") {
+		t.Errorf("link view = %+v", v)
+	}
+	if tk, err := f.db.Task("T1"); err != nil || tk.Outcome != "undelivered" {
+		t.Errorf("task = %+v %v", tk, err)
+	}
+}
+
+// A sync that fails on a host that has the repo is retried, then the brief
+// goes with a note; one that never had it is held until its first push lands.
+func TestFailedSync(t *testing.T) {
+	lp := newLinkedPool(t, true)
+	lp.start(t, true)
+	f := lp.f
+	s := f.links.syncers["pc2"]
+	good := s.MirrorDir
+	s.MirrorDir = filepath.Join(lp.tmp, "nowhere", "file")
+	_ = os.MkdirAll(filepath.Dir(s.MirrorDir), 0o755)
+	_ = os.WriteFile(s.MirrorDir, nil, 0o644)
+	_, err := f.Run(context.Background(), RunRequest{Brief: "go", Repo: "proj", Agent: "agent-02", From: "karmax", Task: "T1"}, t0)
+	var held *MirrorNotReady
+	if !errors.As(err, &held) {
+		t.Fatalf("run = %v, want held", err)
+	}
+	for booting := true; booting; {
+		time.Sleep(10 * time.Millisecond)
+		f.links.mu.Lock()
+		booting = f.links.booting["pc2/proj"]
+		f.links.mu.Unlock()
+	}
+
+	s.MirrorDir = good
+	set(f, "agent-02", func(st *reconcile.State) { st.Done = false })
+	if _, err := f.Run(context.Background(), RunRequest{Brief: "go", Repo: "proj", Agent: "agent-02", From: "karmax", Task: "T1"}, t0); err != nil {
+		t.Fatalf("run again once the mirror can be made: %v", err)
+	}
+	if err := f.Done("agent-02", "T1", "done", "", "", t0); err != nil {
+		t.Fatal(err)
+	}
+
+	// The mirror exists, then its link breaks for a sync: the brief goes, saying so.
+	linkCommit(t, lp.canon, "b")
+	_ = os.Remove(lp.ctlPath)
+	set(f, "agent-02", func(st *reconcile.State) { st.Done, st.Task = false, "" }) // rotated
+	start := time.Now()
+	if _, err := f.Run(context.Background(), RunRequest{Brief: "go", Repo: "proj", Agent: "agent-02", From: "karmax", Task: "T2"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("tries took %s", d)
+	}
+	got := relays(lp.boxes["agent-02"])
+	if last := got[len(got)-1]; !strings.Contains(last, "fleetd could not sync it") || !strings.Contains(last, "master is not up") {
+		t.Errorf("brief = %q", last)
 	}
 }

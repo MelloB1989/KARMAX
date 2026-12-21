@@ -32,6 +32,7 @@ type TaskResult struct {
 	Commits      []string       `json:"commits"`
 	Ahead        int            `json:"ahead"`
 	CommitsError string         `json:"commits_error,omitempty"`
+	Stale        string         `json:"stale,omitempty"` // links.go: the branch on its host's mirror is not canonical's
 }
 
 // Result reads a task back. Commits come from git on fleetd's host, when the
@@ -55,6 +56,7 @@ func (f *Fleet) Result(task string) (TaskResult, error) {
 	if t.Repo != "" && t.Branch != "" {
 		r.Commits, r.CommitsError = f.commits(t.Repo, t.Branch)
 		r.Ahead = len(r.Commits)
+		r.Stale = f.staleTip(t.Repo, t.Branch, t.Agent)
 	}
 	return r, nil
 }

@@ -355,7 +355,12 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 			if in.Attach {
 				return rep, nil
 			}
-			return f.deliver(ctx, in, rep, now)
+			out, err := f.deliver(ctx, in, rep, now)
+			var held *MirrorNotReady
+			if !errors.As(err, &held) || !time.Now().Add(f.waitEvery).Before(deadline) {
+				return out, err
+			}
+			in.Task = rep.Task // held while the host's mirror is made: the same run, placed again
 		}
 		if !errors.Is(err, ErrConflict) || !time.Now().Add(f.waitEvery).Before(deadline) {
 			return RunReply{}, err
@@ -447,8 +452,14 @@ func (f *Fleet) deliver(ctx context.Context, in RunRequest, rep RunReply, now ti
 		text += " Files sent with it are in " + Inbox(rep.Task) + "."
 	}
 	text += " " + in.Brief
-	f.syncOut(ctx, rep.Agent, in.Repo) // links.go: the host's mirror is current before the brief
-	if err := f.tell(ctx, in.From, rep.Agent, text, rep.Task, now); err != nil {
+	note, err := f.syncOut(ctx, rep.Agent, in.Repo) // links.go: the host's mirror is current before the brief
+	if err == nil && note != "" {
+		text += "\n\n[fleetd] " + note
+	}
+	if err == nil {
+		err = f.tell(ctx, in.From, rep.Agent, text, rep.Task, now)
+	}
+	if err != nil {
 		if cerr := f.Close(rep.Agent, rep.Task, "undelivered", "", "", now); cerr != nil {
 			f.Log("run: close undelivered %s: %v", rep.Task, cerr)
 		}

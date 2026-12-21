@@ -196,6 +196,7 @@ func run(cfgPath string, once bool) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	f.StartLinks(ctx) // hosts with link: ssh, before anything serves or ticks
 	if once {
 		tick(ctx)
 		return nil
@@ -292,7 +293,6 @@ func run(cfgPath string, once bool) error {
 		// then it follows their Claude Code sessions.
 		go dk.Run(ctx)
 	}
-	f.StartLinks(ctx) // hosts with link: ssh, before the first tick uses their docker
 	tick(ctx)
 	t := time.NewTicker(cfg.Thresholds.Tick)
 	defer t.Stop()
