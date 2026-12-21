@@ -23,6 +23,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/loopregistry"
 	"github.com/MelloB1989/karmax/internal/memory"
+	"github.com/MelloB1989/karmax/internal/opsask"
 	"github.com/MelloB1989/karmax/internal/scheduler"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
@@ -73,6 +74,8 @@ type Server struct {
 	// captured before a restart cannot be replayed after it (the nonce
 	// cache is memory only).
 	startedAt time.Time
+	// asks is the operator ask service — see asks.go.
+	asks *opsask.Service
 }
 
 // ChatTurnOptions is one turn's own request to override the chat kind's
@@ -274,6 +277,7 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 	mux.HandleFunc("POST /api/tools/{name}", srv.auth(srv.handleCallTool))
 	mux.HandleFunc("GET /api/tasks/{taskId}/transcript", srv.auth(srv.handleTaskTranscript))
 	srv.registerDeviceRoutes(mux)
+	srv.registerAskRoutes(mux)
 
 	srv.httpSrv = &http.Server{
 		Addr:              addr,
