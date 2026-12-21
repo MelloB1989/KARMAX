@@ -154,6 +154,7 @@ type Fleet struct {
 	sched  schedState
 	snaps  snapState
 	merges mergeState
+	bg     bgState // the passes running beside the tick (big.go)
 }
 
 // New loads the fleet's remembered state.

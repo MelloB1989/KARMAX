@@ -29,6 +29,8 @@ type projState struct {
 	importErr map[string]string
 	loopAt    time.Time
 	locks     map[string]*sync.Mutex
+	pass      sync.Mutex // held by a plans pass; a tick that finds it held skips
+	wg        sync.WaitGroup
 }
 
 var projectID = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,39}$`)
@@ -39,6 +41,8 @@ const (
 	lostDispatch    = 10 * time.Minute // how long a plan task may name a fleet task the ledger never recorded, or one its agent left
 	briefGrace      = 2 * time.Minute  // how long an undelivered brief has to show it landed after all
 	dispatchTimeout = 2 * time.Minute  // one dispatch or resume, whatever the tick has left
+	maxDispatches   = 4                // dispatches and resumes of one plans pass; the rest wait for the next
+	planPassTimeout = 10 * time.Minute // one plans pass
 )
 
 // projLock is a project's lock: one import, advance, block or park of it at a time. Taken before any worker's lock.
@@ -54,6 +58,22 @@ func (f *Fleet) projLock(id string) *sync.Mutex {
 	return f.proj.locks[id]
 }
 
+// startPlans starts a plans pass beside the tick, unless one is still running, so a slow dispatch stalls neither the tick nor shutdown.
+func (f *Fleet) startPlans(now time.Time) {
+	if !f.proj.pass.TryLock() {
+		return
+	}
+	started := f.goPass(&f.proj.wg, func(ctx context.Context) {
+		defer f.proj.pass.Unlock()
+		pctx, cancel := context.WithTimeout(ctx, planPassTimeout)
+		defer cancel()
+		f.tickPlans(pctx, now)
+	})
+	if !started {
+		f.proj.pass.Unlock()
+	}
+}
+
 // tickPlans reads plans that changed, releases and dispatches ready tasks, parks and resumes, and looks for loops.
 func (f *Fleet) tickPlans(ctx context.Context, now time.Time) {
 	f.markRead() // threads.go
@@ -62,16 +82,20 @@ func (f *Fleet) tickPlans(ctx context.Context, now time.Time) {
 		f.Log("ledger: projects: %v", err)
 		return
 	}
+	room := maxDispatches
 	for _, p := range ps {
 		if p.State != ledger.ProjectActive {
 			continue
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		if f.importDue(p.ID, now) {
 			if err := f.importPlan(ctx, p, false, now); err != nil {
 				f.importFailed(ctx, p, err, now)
 			}
 		}
-		f.advance(ctx, p.ID, now)
+		f.advanceWith(ctx, p.ID, now, &room)
 	}
 	f.proj.mu.Lock()
 	due := now.Sub(f.proj.loopAt) >= f.cfg.Projects.LoopCheck
@@ -333,6 +357,11 @@ func (f *Fleet) casPlan(t *ledger.PlanTask, u ledger.PlanTaskUpdate, now time.Ti
 
 // advance moves a project's plan tasks: release, unblock, park after waiting, resume, dispatch.
 func (f *Fleet) advance(ctx context.Context, project string, now time.Time) {
+	f.advanceWith(ctx, project, now, nil)
+}
+
+// advanceWith is advance spending room's dispatches and resumes; nil is no cap.
+func (f *Fleet) advanceWith(ctx context.Context, project string, now time.Time, room *int) {
 	mu := f.projLock(project)
 	mu.Lock()
 	defer mu.Unlock()
@@ -392,7 +421,7 @@ func (f *Fleet) advance(ctx context.Context, project string, now time.Time) {
 				}
 			}
 		case ledger.PlanParked:
-			if len(v.waits(t.ID, "")) == 0 && t.Tries < maxTries {
+			if len(v.waits(t.ID, "")) == 0 && t.Tries < maxTries && f.take(room) {
 				if err := f.resume(ctx, *p, t, now); err != nil {
 					var nf *NoFreeAgent
 					if !errors.As(err, &nf) {
@@ -412,6 +441,9 @@ func (f *Fleet) advance(ctx context.Context, project string, now time.Time) {
 			if t.State != ledger.PlanReady || t.Task != "" || t.Tries >= maxTries {
 				continue
 			}
+			if !f.take(room) {
+				break
+			}
 			err := f.dispatch(ctx, *p, t, "", now)
 			var nf *NoFreeAgent
 			if errors.As(err, &nf) {
@@ -428,6 +460,18 @@ func (f *Fleet) advance(ctx context.Context, project string, now time.Time) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// take spends one of a pass's dispatches; nil room is no cap. None are left once shutdown begins.
+func (f *Fleet) take(room *int) bool {
+	if room == nil {
+		return true
+	}
+	if *room <= 0 || f.stopping() {
+		return false
+	}
+	*room--
+	return true
+}
 
 // idle says an agent has no turn running: it may be parked without cutting it short.
 func (f *Fleet) idle(agent string) bool {

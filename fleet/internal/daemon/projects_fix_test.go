@@ -62,8 +62,10 @@ func parkCheckout(t *testing.T, f *Fleet, boxes map[string]*box) (agent, sid str
 		t.Fatal(err)
 	}
 	f.Tick(ctx, t0.Add(time.Minute))
+	f.Settle() // the plans pass runs beside the tick
 	freshSession(boxes, agent)
 	f.Tick(ctx, t0.Add(2*time.Minute))
+	f.Settle() // the plans pass runs beside the tick
 	if a, _ := f.db.SessionArchive(sid); a == "" {
 		t.Fatal("the parked session was not archived")
 	}
@@ -369,8 +371,10 @@ func TestResumeOnADifferentSlot(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.Tick(ctx, t0.Add(3*time.Minute))
+			f.Settle() // the plans pass runs beside the tick
 			freshSession(boxes, cartAgent)
 			f.Tick(ctx, t0.Add(4*time.Minute))
+			f.Settle() // the plans pass runs beside the tick
 			if err := f.Assign(ctx, parked, "T-other", "operator", "", t0.Add(4*time.Minute)); err != nil {
 				t.Fatal(err)
 			}

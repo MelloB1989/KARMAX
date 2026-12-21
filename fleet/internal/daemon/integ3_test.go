@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -56,5 +58,168 @@ func TestAResumeWhoseSkillsFailCountsATry(t *testing.T) {
 	}
 	if open, _ := f.db.Tasks(true, parked, 0); len(open) != 0 {
 		t.Fatalf("a reservation stays open: %+v", open)
+	}
+}
+
+// A plans pass stuck in git holds up neither the tick nor the next tick, which starts no second pass; Shutdown cancels it and waits.
+func TestAStuckPlansPassStallsNeitherTheTickNorShutdown(t *testing.T) {
+	f, _, _, repo := shop(t, twoTasks)
+	entered := make(chan struct{}, 8)
+	var cut atomic.Bool
+	f.git = func(ctx context.Context, dir string, args ...string) (string, error) {
+		if args[0] != "rev-parse" {
+			return repo.git(ctx, dir, args...)
+		}
+		entered <- struct{}{}
+		<-ctx.Done()
+		cut.Store(true)
+		return "", ctx.Err()
+	}
+	ctx := context.Background()
+	later := t0.Add(time.Hour)
+	ticked := make(chan struct{})
+	go func() {
+		f.Tick(ctx, later)
+		f.Tick(ctx, later.Add(time.Minute))
+		close(ticked)
+	}()
+	select {
+	case <-ticked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the tick waited on the plans pass")
+	}
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no plans pass started")
+	}
+	if len(entered) != 0 {
+		t.Fatal("a second plans pass started while the first ran")
+	}
+	done := make(chan struct{})
+	go func() { f.Shutdown(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Shutdown did not end the plans pass")
+	}
+	if !cut.Load() {
+		t.Fatal("the pass's git was not cancelled")
+	}
+	f.tickProjects(ctx, later.Add(2*time.Minute))
+	f.Settle()
+	if len(entered) != 0 {
+		t.Fatal("a plans pass started after Shutdown")
+	}
+}
+
+// A pass dispatches no more than its room; none once shutdown has begun.
+func TestAPlansPassDispatchesAtMostItsRoom(t *testing.T) {
+	f, _, _, _ := projectFleet(t, twoTasks)
+	f.cfg.Projects.AutoDispatch = ptr(false)
+	ctx := context.Background()
+	if _, err := f.AddProject(ctx, fleetapi.ProjectAdd{ID: "shop", Repo: "shop"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.Projects.AutoDispatch = nil
+	working := func() int {
+		n := 0
+		for _, id := range []string{"cart", "checkout"} {
+			if planTask(t, f, id).State == ledger.PlanWorking {
+				n++
+			}
+		}
+		return n
+	}
+	room := 1
+	f.advanceWith(ctx, "shop", t0, &room)
+	if n := working(); n != 1 || room != 0 {
+		t.Fatalf("%d dispatched with room for 1 (room left %d)", n, room)
+	}
+	f.advanceWith(ctx, "shop", t0, &room)
+	if n := working(); n != 1 {
+		t.Fatalf("%d dispatched with no room left", n)
+	}
+	f.Shutdown()
+	room = 5
+	f.advanceWith(ctx, "shop", t0, &room)
+	if n := working(); n != 1 {
+		t.Fatalf("%d dispatched after Shutdown", n)
+	}
+}
+
+// Snapshots and their diffs serve every task: they run with projects off.
+func TestSnapshotsRunWithProjectsOff(t *testing.T) {
+	r := newSnapRig(t)
+	off := false
+	r.f.cfg.Projects.Enabled = &off
+	writeSnapFile(t, filepath.Join(r.wt, "a.go"), "package main\n")
+	r.f.tickProjects(context.Background(), t0)
+	r.f.Settle()
+	if s, _ := r.f.db.Snapshots("T1"); len(s) != 1 {
+		t.Fatalf("%d snapshots with projects off, want 1", len(s))
+	}
+}
+
+// Shutdown cancels a snapshot pass and waits for it; no pass starts after.
+func TestShutdownCancelsTheSnapshotPass(t *testing.T) {
+	r := newSnapRig(t)
+	entered := make(chan struct{}, 4)
+	var cut atomic.Bool
+	r.f.snaps.in = func(ctx context.Context, worker, script string, args ...string) ([]byte, error) {
+		entered <- struct{}{}
+		<-ctx.Done()
+		cut.Store(true)
+		return nil, ctx.Err()
+	}
+	r.f.tickSnapshots(context.Background(), t0)
+	<-entered
+	done := make(chan struct{})
+	go func() { r.f.Shutdown(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Shutdown did not end the snapshot pass")
+	}
+	if !cut.Load() {
+		t.Fatal("the pass was not cancelled")
+	}
+	r.f.tickSnapshots(context.Background(), t0.Add(time.Hour))
+	r.f.Settle()
+	if len(entered) != 0 {
+		t.Fatal("a snapshot pass started after Shutdown")
+	}
+	if !r.f.snaps.mu.TryLock() {
+		t.Fatal("the pass lock is still held")
+	}
+}
+
+// The refs of a task closed past snapshots.keep with no ledger rows are deleted; an open task's, a recently closed one's and an unknown one's stay.
+func TestTheSnapshotSweepDeletesRefsOfClosedTasksWithNoRows(t *testing.T) {
+	r := newSnapRig(t)
+	ctx := context.Background()
+	repo := filepath.Join(r.code, "app")
+	now := t0.Add(r.f.cfg.Snapshots.Keep + 2*time.Hour)
+	for _, id := range []string{"T2", "T3"} {
+		if err := r.f.db.OpenTask(id, "agent-05", "karmax", t0); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.f.db.SetTaskRepo(id, "app"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.f.db.CloseTask("T1", t0.Add(time.Minute), "done", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.f.db.CloseTask("T3", now.Add(-time.Minute), "done", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{"T1/1", "T1/2", "T2/1", "T3/1", "T9/1"} {
+		snapGit(t, repo, "update-ref", "refs/fleet/snap/"+ref, "HEAD")
+	}
+	r.f.dropSnapshots(ctx, now)
+	refs := snapGit(t, repo, "for-each-ref", "--format=%(refname)", "refs/fleet/snap/")
+	if want := "refs/fleet/snap/T2/1\nrefs/fleet/snap/T3/1\nrefs/fleet/snap/T9/1"; refs != want {
+		t.Fatalf("refs left:\n%s\nwant:\n%s", refs, want)
 	}
 }
