@@ -224,6 +224,7 @@ func run(cfgPath string, once bool) error {
 	defer stop()
 	if once {
 		tick(ctx)
+		f.Settle() // the passes the tick started end before the ledger closes
 		return nil
 	}
 
@@ -336,6 +337,7 @@ func run(cfgPath string, once bool) error {
 			}
 			cancel()
 			<-alerts
+			f.Shutdown() // the plans and snapshots passes, cancelled and waited for before the ledger closes
 			log.Printf("stopped")
 			return nil
 		case <-t.C:
