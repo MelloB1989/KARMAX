@@ -304,7 +304,10 @@ func jobsTable(w io.Writer, b *fleetapi.JobBoard, now time.Time) error {
 	fmt.Fprintln(tw, "HOST\tUP\tJOBS\tCPU\tMEM\tDISK\tCACHE")
 	for _, h := range b.Hosts {
 		up := "yes"
-		if !h.Reachable {
+		switch {
+		case h.Waking:
+			up = "waking " + h.Name
+		case !h.Reachable:
 			up = "no"
 		}
 		if h.Disabled {

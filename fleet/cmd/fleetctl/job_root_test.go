@@ -4,7 +4,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
 
 func TestWorktreeRootFindsTheCheckoutThroughSafegit(t *testing.T) {
@@ -22,5 +26,18 @@ func TestWorktreeRootFindsTheCheckoutThroughSafegit(t *testing.T) {
 	t.Chdir(plain)
 	if root, rel, err := worktreeRoot(); err != nil || root != plain || rel != "." {
 		t.Errorf("outside git: %q %q %v", root, rel, err)
+	}
+}
+
+func TestTheJobsTableSaysWhichHostIsWaking(t *testing.T) {
+	var out strings.Builder
+	b := &fleetapi.JobBoard{Hosts: []fleetapi.BuildHostLoad{{Name: "build-1", Waking: true}, {Name: "build-2", Reachable: true}, {Name: "build-3"}}}
+	if err := jobsTable(&out, b, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"build-1  waking build-1", "build-2  yes", "build-3  no"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in\n%s", want, out.String())
+		}
 	}
 }
