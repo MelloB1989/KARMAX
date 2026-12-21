@@ -8,9 +8,8 @@ import (
 )
 
 // The test binary serves safegit's helper, as fleetd does: host-side
-// scripts' git goes through it, to the tests' remotes on disk too.
+// scripts' git goes through it.
 func TestMain(m *testing.M) {
-	safegit.Configure(safegit.Options{Protocols: "file:ssh:https"})
 	safegit.ServeHelper()
 	os.Exit(m.Run())
 }

@@ -242,8 +242,8 @@ func args(cut time.Time, dry bool, mode string) []string {
 }
 
 // Local runs the script on this machine, its git through safegit's gate:
-// the program's own helper (safegit.ServeHelper), else no git at all, and
-// every checkout is then kept.
+// the program's own helper (safegit.ServeHelper), which asks this process
+// for each command, else no git at all, and every checkout is then kept.
 func Local(ctx context.Context, args ...string) ([]byte, error) {
 	return RunHost(ctx, HostGit+GitHelpers+script, args...)
 }

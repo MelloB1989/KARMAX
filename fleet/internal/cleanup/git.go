@@ -19,16 +19,23 @@ sgit() { "$FLEET_SAFEGIT" ` + safegit.HelperArg + ` "$@"; }
 
 // RunHost runs a script that starts with HostGit on this machine, in a
 // temporary directory of its own: its mktemp files, and the only place the
-// gate takes a GIT_INDEX_FILE from (safegit.TempEnv). wt is not run there:
-// its git would not go through the gate.
+// helper takes a GIT_INDEX_FILE from (safegit.TempEnv). Its git asks this
+// process for each command (safegit.HelperEnv). wt is not run there: its git
+// would not go through the gate. Where the gate runs git in its sandbox, the
+// box cannot see that index and a snapshot fails: the worktree is kept.
 func RunHost(ctx context.Context, script string, args ...string) ([]byte, error) {
 	tmp, err := os.MkdirTemp("", "fleet-git-")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(tmp)
+	senv, stop, err := safegit.HelperEnv(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer stop()
 	cmd := exec.CommandContext(ctx, "sh", append([]string{"-c", script, "sh"}, args...)...)
-	cmd.Env = append(os.Environ(), "FLEET_SAFEGIT="+safegit.HelperArgv()[0], "FLEET_NO_WT=1", "TMPDIR="+tmp, safegit.TempEnv+"="+tmp)
+	cmd.Env = append(append(os.Environ(), "FLEET_SAFEGIT="+safegit.HelperArgv()[0], "FLEET_NO_WT=1", "TMPDIR="+tmp, safegit.TempEnv+"="+tmp), senv...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

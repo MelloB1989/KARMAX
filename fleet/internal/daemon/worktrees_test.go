@@ -14,6 +14,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/archive"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
 // gitRepos is a bare remote and a clone of it with main pushed.
@@ -63,8 +64,10 @@ func put(t *testing.T, dir, name, body string) {
 
 func exists(path string) bool { _, err := os.Stat(path); return err == nil }
 
-// rescueLocally runs the rescue script here, for a container's worktrees too.
+// rescueLocally runs the rescue script here, for a container's worktrees
+// too; fleetd's git may push to the tests' remotes on disk.
 func rescueLocally(f *Fleet) {
+	safegit.Configure(safegit.Options{Trusted: f.repoTrusted, Protocols: "file:ssh:https"})
 	in := f.cleanIn
 	f.cleanIn = func(ctx context.Context, worker, script string, args ...string) ([]byte, error) {
 		switch script {
