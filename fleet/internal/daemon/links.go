@@ -227,20 +227,20 @@ func (f *Fleet) syncOut(ctx context.Context, worker, repo string) (string, error
 		return "", &MirrorNotReady{Host: s.Host, Repo: repo, Cause: err}
 	}
 	return fmt.Sprintf("origin/%s here is %s, canonical is %s; fetch, and say so if behind (fleetd could not sync it: %s).",
-		base, short(mt), short(ct), clip(err.Error(), 200)), nil
+		base, shortSHA(mt), shortSHA(ct), clip(err.Error(), 200)), nil
 }
 
 var errLinkDown = errors.New("its link is down")
 
 func stuckBase(res mirror.Result) error {
-	return fmt.Errorf("origin/%s here is %s and canonical's is %s: not a fast-forward", res.Base, short(res.Mirror), short(res.Canon))
+	return fmt.Errorf("origin/%s here is %s and canonical's is %s: not a fast-forward", res.Base, shortSHA(res.Mirror), shortSHA(res.Canon))
 }
 
 func retryable(err error) bool {
 	return !errors.Is(err, errLinkDown) && !errors.Is(err, hostlink.ErrNoMaster) && !errors.Is(err, mirror.ErrNotACheckout)
 }
 
-func short(sha string) string {
+func shortSHA(sha string) string {
 	if sha == "" {
 		return "nothing"
 	}
@@ -358,7 +358,7 @@ func (f *Fleet) staleTip(repo, branch, agent string) string {
 	if why == "" {
 		why = "not synced yet"
 	}
-	return fmt.Sprintf("%s in %s's checkout is at %s, canonical's at %s: %s", branch, s.Host, short(mt), short(ct), why)
+	return fmt.Sprintf("%s in %s's checkout is at %s, canonical's at %s: %s", branch, s.Host, shortSHA(mt), shortSHA(ct), why)
 }
 
 // repos are the repos kept in sync with a host: sync.repos, else those its tasks named.
