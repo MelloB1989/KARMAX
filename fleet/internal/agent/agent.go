@@ -719,6 +719,9 @@ type Worktree struct {
 	// UsedBySlot is a sibling slot whose current session's transcript names
 	// the worktree: it is that slot's work in progress, whatever git says.
 	UsedBySlot int `json:"used_by_slot,omitempty"`
+	// Created is when it was made (unix seconds; its .git file's mtime), 0
+	// when unknown: which task's lifetime it falls in.
+	Created int64 `json:"created,omitempty"`
 }
 
 // Safe reports whether removing the worktree loses nothing: clean, every
@@ -758,9 +761,11 @@ EOF
   if s=$(git -C "$d" status --porcelain 2>/dev/null); then n=$(printf '%s' "$s" | grep -c .); else n=-1; fi
   p=$(git -C "$d" rev-list --count HEAD --not --remotes 2>/dev/null) || p=-1
   st=$(git -C "$d" status --short 2>/dev/null | head -n 8)
+  c=$(stat -c %Y "$d/.git" 2>/dev/null) || c=0
   jq -nc --arg path "$d" --arg branch "$b" --arg up "$u" --arg st "$st" --argjson dirty "${n:--1}" --argjson unpushed "${p:--1}" \
-    --argjson used "$used" '{path:$path,branch:$branch,upstream:$up,dirty:$dirty,unpushed:$unpushed}
-      + (if $st != "" then {status:$st} else {} end) + (if $used > 0 then {used_by_slot:$used} else {} end)'
+    --argjson used "$used" --argjson created "${c:-0}" '{path:$path,branch:$branch,upstream:$up,dirty:$dirty,unpushed:$unpushed}
+      + (if $st != "" then {status:$st} else {} end) + (if $used > 0 then {used_by_slot:$used} else {} end)
+      + (if $created > 0 then {created:$created} else {} end)'
 done
 true
 `
@@ -814,3 +819,125 @@ else
 fi
 git -C "$repo" worktree lock --reason fleet "$1" 2>/dev/null
 exit 1`
+
+// RescueScript rescues a worktree's work found nowhere else, then removes
+// it, keeping its branch: changes not committed go in a snapshot commit on
+// top of HEAD (a temporary index; the branch and the worktree's own index
+// are not touched) pushed to refs/fleet/rescue/<task>/<n>, and commits no
+// remote has go with the branch's push, or to that ref when the branch's
+// push is refused. Ignored files are not work and are not rescued.
+//
+// $1 is the worktree, $2 the task, $3 n, $4 the remote ("" is the branch's
+// push remote, else its upstream's, else origin), $5 1 for a dry run, $6 a
+// time (unix seconds; 0 for none) after which nothing in it may have
+// changed, or it is in use again and left alone. It prints one line:
+// <result> TAB <ref> TAB <why>; result is one of the Rescue* constants.
+const RescueScript = `d=$1 task=$2 n=$3 remote=$4 dry=$5 since=$6
+export GIT_TERMINAL_PROMPT=0
+say() { printf '%s\t%s\t%s\n' "$1" "$2" "$3"; exit 0; }
+[ -e "$d/.git" ] || say gone "" "no worktree at $d"
+if [ "${since:-0}" != 0 ]; then
+	t=$(mktemp) || exit 1
+	touch -d "@$since" "$t"
+	u=$(find "$d" -xdev -newer "$t" ! -name .git ! -path '*/.git/*' -print -quit 2>/dev/null)
+	rm -f "$t"
+	[ -z "$u" ] || say used "" "$u changed since its task ended"
+fi
+common=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || say failed "" "git cannot read $d"
+case $common in */.git) repo=${common%/.git} ;; *) repo=$common ;; esac
+s=$(git -C "$d" status --porcelain 2>/dev/null) || say failed "" "git cannot read $d"
+b=$(git -C "$d" symbolic-ref -q --short HEAD)
+head=$(git -C "$d" rev-parse -q --verify HEAD)
+unp=0
+if [ -n "$head" ]; then
+	unp=$(git -C "$d" rev-list --count HEAD --not --remotes 2>/dev/null) || say failed "" "git cannot count the commits in $d"
+fi
+if [ -z "$remote" ] && [ -n "$b" ]; then
+	remote=$(git -C "$d" config "branch.$b.pushRemote" || git -C "$d" config remote.pushDefault || git -C "$d" config "branch.$b.remote")
+fi
+remote=${remote:-origin}
+rref=refs/fleet/rescue/$task/$n
+why=
+[ -z "$s" ] || why="$(printf '%s\n' "$s" | grep -c .) uncommitted"
+[ "$unp" = 0 ] || why="${why:+$why, }$unp unpushed"
+
+# drop removes the worktree, keeping its branch; locked again if it stays.
+drop() {
+	git -C "$repo" worktree unlock "$d" 2>/dev/null
+	if command -v wt >/dev/null 2>&1; then
+		wt -C "$repo" remove --foreground --no-hooks --no-delete-branch $1 "$d" >&2 && return 0
+	else
+		git -C "$repo" worktree remove $1 "$d" >&2 && return 0
+	fi
+	git -C "$repo" worktree lock --reason fleet "$d" 2>/dev/null
+	return 1
+}
+
+if [ -z "$why" ]; then
+	[ "$dry" != 1 ] || say would-remove "" "clean, every commit on a remote"
+	drop || say failed "" "could not remove $d"
+	say removed "" "clean, every commit on a remote"
+fi
+[ "$dry" != 1 ] || say would-rescue "$rref" "$why: rescue to $remote, then remove"
+ref=
+if [ -n "$s" ]; then
+	idx=$(mktemp) || exit 1
+	cp "$(git -C "$d" rev-parse --path-format=absolute --git-path index)" "$idx" 2>/dev/null || rm -f "$idx"
+	if GIT_INDEX_FILE=$idx git -C "$d" add -A >/dev/null 2>&1 && tree=$(GIT_INDEX_FILE=$idx git -C "$d" write-tree); then :; else
+		rm -f "$idx"
+		say failed "" "could not snapshot $d"
+	fi
+	rm -f "$idx"
+	c=$(GIT_AUTHOR_NAME=fleetd GIT_AUTHOR_EMAIL=fleetd@localhost GIT_COMMITTER_NAME=fleetd GIT_COMMITTER_EMAIL=fleetd@localhost \
+		git -C "$d" commit-tree "$tree" ${head:+-p "$head"} -m "fleet: rescue of $d, task $task") || say failed "" "could not snapshot $d"
+	git -C "$d" update-ref "$rref" "$c" || say failed "" "could not write $rref"
+	git -C "$d" push -q "$remote" "+$rref:$rref" >&2 || say pending "$rref" "$why: could not push $rref to $remote"
+	ref=$rref
+fi
+if [ "$unp" != 0 ]; then
+	if [ -n "$b" ] && git -C "$d" push -q "$remote" "refs/heads/$b:refs/heads/$b" >&2; then
+		ref=${ref:-refs/heads/$b}
+	elif [ -z "$ref" ]; then
+		git -C "$d" update-ref "$rref" "$head" || say failed "" "could not write $rref"
+		git -C "$d" push -q "$remote" "+$rref:$rref" >&2 || say pending "$rref" "$why: could not push to $remote"
+		ref=$rref
+	fi
+fi
+drop --force || say failed "$ref" "rescued to $remote, but could not remove $d"
+say rescued "$ref" "$why, pushed to $remote"
+`
+
+// What RescueScript did, or would do.
+const (
+	RescueGone        = "gone"
+	RescueUsed        = "used"
+	RescueRemoved     = "removed"
+	RescueRescued     = "rescued"
+	RescuePending     = "pending"
+	RescueFailed      = "failed"
+	RescueWouldRemove = "would-remove"
+	RescueWouldRescue = "would-rescue"
+)
+
+// Rescue is RescueScript's line.
+type Rescue struct {
+	Result, Ref, Why string
+}
+
+// ParseRescue reads RescueScript's line.
+func ParseRescue(out []byte) (Rescue, error) {
+	l := strings.TrimRight(string(out), "\n")
+	if i := strings.LastIndexByte(l, '\n'); i >= 0 {
+		l = l[i+1:]
+	}
+	f := strings.SplitN(l, "\t", 3)
+	if len(f) != 3 {
+		return Rescue{}, fmt.Errorf("rescue line %q", l)
+	}
+	switch f[0] {
+	case RescueGone, RescueUsed, RescueRemoved, RescueRescued, RescuePending, RescueFailed, RescueWouldRemove, RescueWouldRescue:
+	default:
+		return Rescue{}, fmt.Errorf("rescue line %q: no result %q", l, f[0])
+	}
+	return Rescue{Result: f[0], Ref: f[1], Why: f[2]}, nil
+}

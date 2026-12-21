@@ -1,0 +1,53 @@
+package ledger
+
+import (
+	"testing"
+	"time"
+)
+
+func TestATaskWorktreeIsRecordedOnceThenPendingThenRemoved(t *testing.T) {
+	db := open(t)
+	for _, w := range []TaskWorktree{
+		{Task: "t1", Agent: "agent-03", Path: "/work/wt/r.agent-03-a", Branch: "fleet/agent-03/a", Created: t0, Recorded: t0},
+		{Task: "t1", Agent: "agent-03", Path: "/work/wt/r.agent-03-b", Recorded: t0},
+		{Task: "t2", Agent: "agent-03:2", Path: "/work/wt/r.agent-03-c", Recorded: t0},
+	} {
+		if ok, err := db.AddTaskWorktree(w); err != nil || !ok {
+			t.Fatalf("add %s: %v %v", w.Path, ok, err)
+		}
+	}
+	if ok, err := db.AddTaskWorktree(TaskWorktree{Task: "t1", Agent: "agent-03", Path: "/work/wt/r.agent-03-a", Recorded: t0}); err != nil || ok {
+		t.Fatalf("again: %v %v", ok, err)
+	}
+	ws, err := db.TaskWorktrees("t1")
+	if err != nil || len(ws) != 2 || ws[0].N != 1 || ws[1].N != 2 || ws[0].Branch != "fleet/agent-03/a" || !ws[0].Created.Equal(t0) {
+		t.Fatalf("t1: %+v %v", ws, err)
+	}
+	if err := db.WorktreePending("t1", ws[0].Path, "push: no route", t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.WorktreePending("t1", ws[0].Path, "push: no route", t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if first, err := db.WorktreeTold("t1", ws[0].Path); err != nil || !first {
+		t.Fatalf("told: %v %v", first, err)
+	}
+	if first, err := db.WorktreeTold("t1", ws[0].Path); err != nil || first {
+		t.Fatalf("told again: %v %v", first, err)
+	}
+	p, err := db.PendingWorktrees("agent-03")
+	if err != nil || len(p) != 2 || p[0].State != WorktreeRescuePending || !p[0].PendingSince.Equal(t0.Add(time.Minute)) {
+		t.Fatalf("pending: %+v %v", p, err)
+	}
+	if err := db.WorktreeRemoved("t1", ws[0].Path, "refs/fleet/rescue/t1/1", "rescued", t0.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	p, err = db.PendingWorktrees("")
+	if err != nil || len(p) != 2 || p[0].Path != "/work/wt/r.agent-03-b" {
+		t.Fatalf("after removal: %+v %v", p, err)
+	}
+	ws, _ = db.TaskWorktrees("t1")
+	if ws[0].RescuedRef != "refs/fleet/rescue/t1/1" || ws[0].State != "" || ws[0].Removed.IsZero() {
+		t.Fatalf("removed row: %+v", ws[0])
+	}
+}
