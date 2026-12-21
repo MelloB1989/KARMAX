@@ -138,7 +138,7 @@ func (m *Manager) sessionOf(pid int) (claudeSession, bool) {
 		return claudeSession{}, false
 	}
 	if s.ProcStart != "" {
-		if st, ok := procStart(pid); !ok || st != s.ProcStart {
+		if st, ok := procStart(pid); !ok || !sameStart(s.ProcStart, st) {
 			return claudeSession{}, false
 		}
 	}

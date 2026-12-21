@@ -253,7 +253,7 @@ func (m *Manager) heldID(cli string, root int) string {
 		return ""
 	}
 	dir := filepath.Join(m.AgyDir, "presence") + "/"
-	return openUnder(root, func(path string) string {
+	match := func(path string) string {
 		rest, ok := strings.CutPrefix(path, dir)
 		if !ok {
 			return ""
@@ -263,24 +263,11 @@ func (m *Manager) heldID(cli string, root int) string {
 			return ""
 		}
 		return id
-	})
-}
-
-// openUnder is the first answer match gives for a file open in root's tree.
-func openUnder(root int, match func(path string) string) string {
-	queue, tree := []int{root}, []int(nil)
-	for len(queue) > 0 && len(tree) < 64 {
-		p := queue[0]
-		queue = queue[1:]
-		tree = append(tree, p)
-		queue = append(queue, children(p)...)
 	}
-	for _, target := range openFiles(tree) {
-		if v := match(target); v != "" {
-			return v
-		}
+	if slowOpen { // lsof: run off m.mu, its last answer stands meanwhile
+		return m.held.of(root, m.Now, func() string { return openUnder(root, match) }, m.touch)
 	}
-	return ""
+	return openUnder(root, match)
 }
 
 // follow sets p's line at once and keeps it in r once it has held for Settle; true when r changed (m.mu held).

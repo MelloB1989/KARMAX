@@ -82,18 +82,30 @@ func cmdline(pid int) []string {
 	return strings.Split(strings.TrimRight(string(b), "\x00"), "\x00")
 }
 
-// openFiles is the paths of the files each of pids has open, in their order.
-func openFiles(pids []int) []string {
-	var out []string
-	for _, pid := range pids {
-		fds, _ := os.ReadDir("/proc/" + strconv.Itoa(pid) + "/fd")
+// slowOpen: reading a tree's open files is cheap here, and done under m.mu.
+const slowOpen = false
+
+// scanProcs is linux's no-op: /proc is read per process.
+func scanProcs() {}
+
+// openUnder is the first answer match gives for a file open in root's tree.
+func openUnder(root int, match func(path string) string) string {
+	queue, seen := []int{root}, 0
+	for len(queue) > 0 && seen < 64 {
+		p := queue[0]
+		queue = queue[1:]
+		seen++
+		fds, _ := os.ReadDir("/proc/" + strconv.Itoa(p) + "/fd")
 		for _, fd := range fds {
-			if target, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/fd/" + fd.Name()); err == nil {
-				out = append(out, target)
+			if target, err := os.Readlink("/proc/" + strconv.Itoa(p) + "/fd/" + fd.Name()); err == nil {
+				if v := match(target); v != "" {
+					return v
+				}
 			}
 		}
+		queue = append(queue, children(p)...)
 	}
-	return out
+	return ""
 }
 
 // procCwd is pid's working directory.
