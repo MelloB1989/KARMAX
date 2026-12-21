@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/tui/views"
@@ -325,4 +326,19 @@ func wcTask(t *testing.T, f *Fleet, id string) ledger.PlanTask {
 	}
 	t.Fatalf("no plan task %s in %+v", id, ts)
 	return ledger.PlanTask{}
+}
+
+// fleet-lead in the operator's skills, as a lead's desk writes it there, is never given to an agent's task, even
+// with skills.except set to names of the operator's own.
+func TestLeadSkillIsNeverAnAgentsSkill(t *testing.T) {
+	for _, except := range [][]string{nil, {"synced"}} {
+		f, _ := newPool(t)
+		withLibs(t, f)
+		f.cfg.Skills.Except = except
+		writeSkill(t, f.cfg.Skills.Dirs[0], config.LeadSkill)
+		_, err := f.Run(context.Background(), RunRequest{Brief: "x", Agent: "agent-01", Task: "T1", Skills: []string{config.LeadSkill}, AdminWork: true}, t0)
+		if !errors.Is(err, ErrBadInput) {
+			t.Errorf("except %q: a task given fleet-lead: %v", except, err)
+		}
+	}
 }

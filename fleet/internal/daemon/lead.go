@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
@@ -26,7 +27,7 @@ import (
 var leadSkill []byte
 
 // leadSkillName is the skill every lead is given, in its desk's ~/.claude/skills.
-const leadSkillName = "fleet-lead"
+const leadSkillName = config.LeadSkill
 
 // claudeHome is a desk that says where its sessions' Claude Code keeps its own files (*desk.Manager).
 type claudeHome interface{ ClaudeHome() string }

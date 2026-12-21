@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -105,7 +106,12 @@ func viewSpec(v *fleetapi.ViewSpec, b []byte) int {
 	return head.Order
 }
 
-// ViewOutput is not served: a view's TUI reads its data through view run and view file, as the viewer it is.
+// ErrGone is a route served no more: 410.
+var ErrGone = errors.New("gone")
+
+// ViewOutput is served no more: a view's TUI reads its data as the viewer it is, a command's through PathViewRun
+// and a file's through PathViewFile.
 func (f *Fleet) ViewOutput(ctx context.Context, project, name string, now time.Time) ([]fleetapi.ViewData, error) {
-	return nil, fmt.Errorf("%w: a view's data comes through fleetctl's view run and view file routes", ErrBadInput)
+	return nil, fmt.Errorf("%w: a view's data comes from POST %s (its command) or GET %s (its file)", ErrGone,
+		fleetapi.PathViewRun, fleetapi.PathViewFile)
 }

@@ -350,6 +350,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 				if errors.Is(err, daemon.ErrMemoryOff) || errors.Is(err, errNotBuilt) {
 					code = http.StatusNotImplemented
 				}
+				if errors.Is(err, daemon.ErrGone) {
+					code = http.StatusGone
+				}
 				if errors.Is(err, errDraining) {
 					code = http.StatusServiceUnavailable
 				}

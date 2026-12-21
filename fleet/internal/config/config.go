@@ -13,6 +13,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -163,12 +164,20 @@ func (s Skills) SkillDirs(home string) []string {
 	return out
 }
 
-// Unpublished are the names never published.
+// LeadSkill is the skill fleetd installs for project leads alone: never published nor given to an agent, whatever
+// Except says.
+const LeadSkill = "fleet-lead"
+
+// Unpublished are the names never published: Except (or its default) and LeadSkill.
 func (s Skills) Unpublished() []string {
+	out := []string{"fleet", "fleet-memory", "karmax", "synced"}
 	if s.Except != nil {
-		return s.Except
+		out = slices.Clone(s.Except)
 	}
-	return []string{"fleet", "fleet-memory", "karmax", "synced"}
+	if !slices.Contains(out, LeadSkill) {
+		out = append(out, LeadSkill)
+	}
+	return out
 }
 
 // HostFiles is fleetd's own machine's files, browsed and moved from
