@@ -320,7 +320,12 @@ func run(cfgPath string, once bool) error {
 	if t := cfg.Tailnet; t != nil {
 		// Who calls is who tailscaled says. The address is tailscale0's,
 		// which a boot may not have given it yet: bound regardless.
-		serve(t.Listen, server.Tailnet(api, &tailnet.Local{Socket: t.Socket}, f, t), "tailnet api", net.ListenConfig{Control: tailnetBind(t.Socket)})
+		lapi := &tailnet.Local{Socket: t.Socket}
+		if t.Socket == config.TailscaleApp {
+			lapi = tailnet.MacApp()
+		}
+		log.Print(localAPILine(t.Socket, lapi.Where()))
+		serve(t.Listen, server.Tailnet(api, lapi, f, t), "tailnet api", net.ListenConfig{Control: tailnetBind(t.Socket)})
 	}
 
 	if lan != nil {

@@ -5,6 +5,8 @@ import (
 	"net"
 	"os"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/config"
 )
 
 // localAddr says whether a listen address can be bound now: it names no
@@ -37,8 +39,27 @@ func waitSocket(path string, every time.Duration, logf func(string, ...any)) {
 			return
 		}
 		if !logged {
-			logf("tailnet api: no tailscaled socket at %s (the Tailscale app has none: run the open-source tailscaled); it listens once there is one", path)
+			logf("tailnet api: no tailscaled socket at %s (for the Tailscale app, set tailnet.socket: app); it listens once there is one", path)
 		}
 		time.Sleep(every)
 	}
+}
+
+// waitTailscaled waits for tailscaled's socket; the Tailscale app has none, its LocalAPI is found per request.
+func waitTailscaled(socket string, every time.Duration, logf func(string, ...any)) {
+	if socket == config.TailscaleApp {
+		return
+	}
+	waitSocket(socket, every, logf)
+}
+
+// localAPILine names the LocalAPI the tailnet api asks (where: its socket or the app's address), never its token.
+func localAPILine(socket, where string) string {
+	switch {
+	case socket != config.TailscaleApp:
+		return "tailnet api: tailscaled's LocalAPI socket " + socket
+	case where == "":
+		return "tailnet api: the Tailscale app's LocalAPI, not found yet: looked for on each request"
+	}
+	return "tailnet api: the Tailscale app's LocalAPI on " + where
 }

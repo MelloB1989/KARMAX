@@ -101,11 +101,14 @@ turn on automatic login for that user.
   processes through sysctl; a process's working directory is the one tmux
   reports for the pane.
 - The tailnet is optional: ssh links reach fleetd without it. The tailnet
-  listener needs the open-source `tailscaled`, whose LocalAPI socket is
-  `/var/run/tailscaled.socket` (the default here); the Tailscale app, from the
-  App Store or standalone, has no unix socket. Until the socket and the
-  tailnet address are there, that listener waits (logged once) and the rest
-  of fleetd serves.
+  listener asks the open-source `tailscaled` over its LocalAPI socket,
+  `/var/run/tailscaled.socket` (the default here). The Tailscale app, from the
+  App Store or standalone, has no unix socket: set `tailnet.socket: app` and
+  fleetd uses the app's LocalAPI on its loopback port, reading the port and
+  token from `/Library/Tailscale` (or the App Store app's group container)
+  and again whenever the app restarts. Until the socket (none for the app)
+  and the tailnet address are there, that listener waits (logged once) and
+  the rest of fleetd serves.
 - The boot a desk session belongs to is `kern.bootsessionuuid` and the
   console login's (its `loginwindow`'s start): a logout ends the tmux server,
   and the next login brings its sessions back, as a restart does.
