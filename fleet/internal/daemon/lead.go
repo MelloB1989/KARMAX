@@ -77,10 +77,15 @@ func (f *Fleet) startLead(ctx context.Context, p ledger.Project) (string, error)
 	// caveman engine: ANTHROPIC_BASE_URL (a bare name is unset) is never passed on from fleetd's own environment.
 	env := []string{"FLEET_TOKEN=", "FLEET_OPERATOR_TOKEN=", "FLEET_TOKEN_FILE=" + file, "FLEETD_URL=http://" + f.cfg.Listen,
 		"CAVEMAN_DEFAULT_MODE=off", "ANTHROPIC_BASE_URL"}
+	env = append(env, f.cfg.Leads.Env...)
 	if f.cfg.Leads.User == "" {
 		f.Log("WARNING: lead %s: %s", leadName(p.ID), LeadUserWarning)
 	}
-	s, err := d.Create(ctx, fleetapi.DeskCreate{Name: leadName(p.ID), Dir: filepath.Join(f.cfg.Code, p.Repo), Command: cmd,
+	dir := filepath.Join(f.cfg.Code, p.Repo)
+	if err := f.trustLeadDir(ctx, d, dir); err != nil {
+		f.Log("WARNING: lead %s may stop at Claude Code's trust dialog: %v", p.ID, err)
+	}
+	s, err := d.Create(ctx, fleetapi.DeskCreate{Name: leadName(p.ID), Dir: dir, Command: cmd,
 		Label: "lead " + p.ID, Env: env, User: f.cfg.Leads.User})
 	if err != nil {
 		return "", fmt.Errorf("starting the lead: %w", err)
