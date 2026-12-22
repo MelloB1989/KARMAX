@@ -513,13 +513,17 @@ func TestFreeForwards(t *testing.T) {
 		if script == listScript {
 			return []byte(ssOut), nil
 		}
-		defer close(ended)
 		return []byte("3001\n3002\n3003\n"), nil
 	}
+	var once sync.Once
 	l.Log = func(format string, args ...any) {
+		msg := fmt.Sprintf(format, args...)
 		mu.Lock()
-		logs = append(logs, fmt.Sprintf(format, args...))
+		logs = append(logs, msg)
 		mu.Unlock()
+		if strings.Contains(msg, "ended stale") { // logged after the end script returns
+			once.Do(func() { close(ended) })
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
