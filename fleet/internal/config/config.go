@@ -265,9 +265,8 @@ type Tailnet struct {
 	// GuestOpen is how many open tasks one guest login may hold; 0 is 2.
 	GuestOpen int `yaml:"guest_open"`
 	// Socket is tailscaled's LocalAPI socket; on macOS the open-source
-	// tailscaled's, as the Tailscale app has none. "app" is the macOS
-	// Tailscale app's LocalAPI instead: its loopback port and token, found
-	// again when the app restarts.
+	// tailscaled's, as the Tailscale app has none.
+	// "app" is the macOS Tailscale app's LocalAPI: its port and token, read again when it restarts.
 	Socket string `yaml:"socket"`
 	// Dist holds the fleetctl builds served at /dl/ (fleet/scripts/dist.sh).
 	Dist string `yaml:"dist"`

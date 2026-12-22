@@ -27,9 +27,8 @@ func freebind(_, address string, _ syscall.RawConn) error {
 	}
 }
 
-// tailnetBind waits for tailscaled's socket (the app has none), then for the
-// address. On a Mac the tailnet is optional (ssh links reach fleetd): the rest
-// serves meanwhile.
+// tailnetBind waits for tailscaled's socket, then for the address. On a Mac
+// the tailnet is optional (ssh links reach fleetd): the rest serves meanwhile.
 func tailnetBind(socket string) func(string, string, syscall.RawConn) error {
 	return func(network, address string, c syscall.RawConn) error {
 		waitTailscaled(socket, addrEvery, log.Printf)
