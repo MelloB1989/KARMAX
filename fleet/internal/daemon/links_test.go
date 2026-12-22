@@ -511,3 +511,36 @@ func TestOneLineNotes(t *testing.T) {
 		t.Errorf("withSyncNotes = %q", got)
 	}
 }
+
+// A checkout that cannot get its base holds the brief, with the sandbox's
+// code; once it can, the empty checkout gets its base and the brief goes.
+// A detached canonical still has one.
+func TestCheckoutNotReadyHoldsBrief(t *testing.T) {
+	lp := newLinkedPool(t, true)
+	lp.start(t, true)
+	f := lp.f
+	linkGit(t, lp.canon, "checkout", "-q", "--detach")
+	linkGit(t, filepath.Dir(lp.work), "init", "-q", "-b", "master", lp.work)
+	lock := filepath.Join(lp.work, ".git", "index.lock")
+	_ = os.WriteFile(lock, nil, 0o644)
+	_, err := f.Run(context.Background(), RunRequest{Brief: "go", Repo: "proj", Agent: "agent-02", From: "karmax", Task: "T1"}, t0)
+	var held *CheckoutNotReady
+	if !errors.As(err, &held) || !errors.Is(err, ErrConflict) || held.Code != "no-checkout" || !strings.Contains(err.Error(), "checkout not ready: no-checkout") {
+		t.Fatalf("run on an empty checkout = %v", err)
+	}
+	if got := relays(lp.boxes["agent-02"]); len(got) != 0 {
+		t.Errorf("a brief went: %q", got)
+	}
+
+	_ = os.Remove(lock)
+	set(f, "agent-02", func(st *reconcile.State) { st.Done = false })
+	if _, err := f.Run(context.Background(), RunRequest{Brief: "go", Repo: "proj", Agent: "agent-02", From: "karmax", Task: "T2"}, t0); err != nil {
+		t.Fatalf("run once the checkout can be made: %v", err)
+	}
+	if got, want := linkGit(t, lp.work, "rev-parse", "HEAD"), linkGit(t, lp.canon, "rev-parse", "HEAD"); got != want {
+		t.Errorf("checkout at %s, want %s", got, want)
+	}
+	if got := relays(lp.boxes["agent-02"]); len(got) != 1 {
+		t.Errorf("briefs = %q", got)
+	}
+}
