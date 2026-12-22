@@ -204,7 +204,8 @@ question; a token you see by accident stays out of everything you write.
 
     fleetctl secret exec OPENAI_API_KEY=openai -- <cmd> [args]   # in cmd's environment, nothing printed
 
-`secret exec` is the only way to a value; what you print enters your context. Every read is logged and may
+`secret exec` is the only way to a value: never write one to a file or print
+it, for what you print enters your context. Every read is logged and may
 alert the operator. A brief names a granted secret, never its value. fleetd blanks a stored
 value in any message as `[secret:<name>]`, but do not lean on that. A secret
 you were not granted is refused: say so in your report rather than looking
