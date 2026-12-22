@@ -129,8 +129,11 @@ func TestAgentRunStartsSessionsWithoutAnUnhealthyEngine(t *testing.T) {
 
 func TestAgentRunEngineKillSwitch(t *testing.T) {
 	for name, setup := range map[string]func(work string) []string{
-		"env":  func(string) []string { return []string{"FLEET_ENGINE=off"} },
-		"file": func(work string) []string { _ = os.WriteFile(filepath.Join(work, ".engine-off"), nil, 0o644); return nil },
+		"env": func(string) []string { return []string{"FLEET_ENGINE=off"} },
+		"file": func(work string) []string {
+			_ = os.WriteFile(filepath.Join(work, ".engine-off"), nil, 0o644)
+			return nil
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			// The file must exist before agent-run starts: newLocal makes the
