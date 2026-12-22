@@ -385,6 +385,39 @@ for pat in 'printf '"'"'%s ALL=(%s) NOPASSWD: ALL\n'"'"'' "visudo -cqf" 'install
   has startup-users "$(cat "$here/fleet-gcp-startup.sh")" "$pat"
 done
 
+# sshd: the drop-ins' Include goes before any setting of the main config (sshd keeps the first value),
+# once, with the old one commented out; the drop-in sorts first and its ClientAlive is checked with sshd -T
+# shellcheck disable=SC1090
+source <(sed -n '/^sshd_include_first() {/,/^}/p' "$here/fleet-gcp-startup.sh")
+inc='Include /etc/ssh/sshd_config.d/*.conf'
+printf '# image config\nClientAliveInterval 420\n%s\nPort 22\n' "$inc" >"$t/sshd_config"
+sshd_include_first "$t/sshd_config"
+has sshd-include "$(head -1 "$t/sshd_config")" "$inc"
+has sshd-include-old "$(cat "$t/sshd_config")" "# moved to the top by fleet-gcp-startup.sh: $inc"
+if [ "$(grep -cx "$(printf '%s' "$inc" | sed 's/[.*/]/\\&/g')" "$t/sshd_config")" = 1 ]; then echo "ok   sshd-include: once"; else echo "FAIL sshd-include: not once"; fails=$((fails + 1)); fi
+cp "$t/sshd_config" "$t/sshd_config.1"
+sshd_include_first "$t/sshd_config"
+if cmp -s "$t/sshd_config" "$t/sshd_config.1"; then echo "ok   sshd-include: idempotent"; else echo "FAIL sshd-include: changed on rerun"; fails=$((fails + 1)); fi
+printf '#c\n\n%s\nClientAliveInterval 420\n' "$inc" >"$t/sshd_config.2"
+cp "$t/sshd_config.2" "$t/sshd_config.3"
+sshd_include_first "$t/sshd_config.2"
+if cmp -s "$t/sshd_config.2" "$t/sshd_config.3"; then echo "ok   sshd-include: first already"; else echo "FAIL sshd-include: rewrote a config whose Include is first"; fails=$((fails + 1)); fi
+# shellcheck disable=SC2016
+for pat in 'drop=/etc/ssh/sshd_config.d/00-fleet.conf' 'rm -f /etc/ssh/sshd_config.d/10-fleet.conf' 'ClientAliveInterval 15' 'ClientAliveCountMax 4' \
+  'sshd_include_first /etc/ssh/sshd_config' '[ "$got" = "clientalivecountmax 4 clientaliveinterval 15 " ]'; do
+  has startup-sshd "$(cat "$here/fleet-gcp-startup.sh")" "$pat"
+done
+if command -v sshd >/dev/null && ssh-keygen -q -t ed25519 -N '' -f "$t/hostkey" </dev/null >/dev/null; then
+  mkdir "$t/sshd.d"
+  printf 'ClientAliveInterval 15\nClientAliveCountMax 4\n' >"$t/sshd.d/00-fleet.conf"
+  printf 'ClientAliveInterval 420\nInclude %s/sshd.d/*.conf\n' "$t" >"$t/sshd_main"
+  has sshd-T-before "$(sshd -T -f "$t/sshd_main" -h "$t/hostkey" 2>&1)" "clientaliveinterval 420"
+  sed -i "s|^Include .*|Include /etc/ssh/sshd_config.d/*.conf|" "$t/sshd_main"
+  sshd_include_first "$t/sshd_main"
+  sed -i "s|/etc/ssh/sshd_config.d/|$t/sshd.d/|" "$t/sshd_main"
+  has sshd-T-after "$(sshd -T -f "$t/sshd_main" -h "$t/hostkey" 2>&1)" "clientaliveinterval 15"
+else echo "skip sshd -T (no sshd)"; fi
+
 # the startup script itself, with stubs for every command that touches the machine: old metadata
 # (fleet-user only) is migrated to defaults, and a failure inside a function is reported at once
 # (set -E: the ERR trap fires in functions)

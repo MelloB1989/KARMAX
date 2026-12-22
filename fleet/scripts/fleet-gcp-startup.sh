@@ -219,10 +219,23 @@ mirror_dirs() {
   chmod g-s "$mirror_dir"
 }
 
+# sshd keeps the first value it reads of a setting: the main config's Include of the drop-ins goes
+# before any setting, or the image's own (ClientAliveInterval 420 on GCE) beat fleet's.
+sshd_include_first() {
+  local main=$1 inc='Include /etc/ssh/sshd_config.d/*.conf' first tmp
+  first=$(grep -m1 -Ev '^[[:space:]]*(#|$)' "$main" || true)
+  [ "$first" != "$inc" ] || return 0
+  tmp=$(mktemp)
+  { printf '%s\n' "$inc"; awk -v inc="$inc" '$0 == inc { $0 = "# moved to the top by fleet-gcp-startup.sh: " $0 } 1' "$main"; } >"$tmp"
+  cat "$tmp" >"$main"
+  rm -f "$tmp"
+}
+
 # Key-only ssh, for the ssh user only. The key lives in a root-owned file, not in a home: no
-# account may add a key that reaches the docker group.
+# account may add a key that reaches the docker group. A client gone without closing (fleetd's
+# link master) is dropped within a minute, freeing the ports it forwarded.
 sshd_config() {
-  local keys=/etc/ssh/authorized_keys drop=/etc/ssh/sshd_config.d/10-fleet.conf tmp
+  local keys=/etc/ssh/authorized_keys drop=/etc/ssh/sshd_config.d/00-fleet.conf tmp got
   install -d -o root -g root -m 0755 "$keys"
   printf '%s\n' "$ssh_key" >"$keys/$user"
   chown root:root "$keys/$user"
@@ -238,16 +251,25 @@ PermitUserRC no
 AllowUsers $user
 AuthorizedKeysFile $keys/%u
 GatewayPorts clientspecified
-ClientAliveInterval 30
+ClientAliveInterval 15
 ClientAliveCountMax 4
 CONF
-  if ! cmp -s "$tmp" "$drop"; then
+  rm -f /etc/ssh/sshd_config.d/10-fleet.conf # its old name, which sorted after the image's drop-ins
+  cp /etc/ssh/sshd_config "$tmp.main"
+  sshd_include_first /etc/ssh/sshd_config
+  if ! cmp -s "$tmp" "$drop" || ! cmp -s "$tmp.main" /etc/ssh/sshd_config; then
     install -d -m 0755 /etc/ssh/sshd_config.d
     install -m 0644 "$tmp" "$drop"
-    if ! sshd -t; then rm -f "$drop"; rm -f "$tmp"; die "sshd rejected its config; removed $drop"; fi
+    if ! sshd -t; then
+      cat "$tmp.main" >/etc/ssh/sshd_config
+      rm -f "$drop" "$tmp" "$tmp.main"
+      die "sshd rejected its config; removed $drop"
+    fi
     systemctl reload ssh
   fi
-  rm -f "$tmp"
+  rm -f "$tmp" "$tmp.main"
+  got=$(sshd -T 2>&1 | grep -E '^clientalive(interval|countmax) ' | sort | tr '\n' ' ' || true)
+  [ "$got" = "clientalivecountmax 4 clientaliveinterval 15 " ] || die "sshd does not use fleet's ClientAlive settings: ${got:-none}"
 }
 
 # Stops the VM (a guest shutdown leaves it TERMINATED, disks kept) once it has not been busy
