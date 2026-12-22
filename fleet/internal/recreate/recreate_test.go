@@ -401,9 +401,10 @@ func TestPlanWithRealShapedHashPairs(t *testing.T) {
 	}
 }
 
-// composeHasher is a docker CLI that hashes like compose 5.8: `up` labels each
-// container with the hash of its service after resolving pid: service:X to
-// container:<X's id>; `config --hash` hashes the file as written.
+// composeHasher is a docker CLI that hashes like compose 2.40 and 5.8: `up`
+// labels each container with the hash of its service after resolving pid:
+// service:X to container:<X's id> and env_file into environment;
+// `config --hash` hashes the file as written.
 type composeHasher struct {
 	running map[string]map[string]any // container -> Id, Image, Config
 }
@@ -425,7 +426,47 @@ func readServices(t *testing.T, file string) map[string]map[string]any {
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		t.Fatal(err)
 	}
+	for _, s := range doc.Services {
+		env, _ := s["environment"].(map[string]any)
+		for k, v := range env {
+			env[k] = strings.ReplaceAll(fmt.Sprint(v), "$$", "$")
+		}
+	}
 	return doc.Services
+}
+
+// resolveEnvFiles is what `up` does to a service before hashing it.
+func resolveEnvFiles(t *testing.T, dir string, s map[string]any) {
+	t.Helper()
+	files, _ := s["env_file"].([]any)
+	if len(files) == 0 {
+		return
+	}
+	env := map[string]any{}
+	for _, f := range files {
+		kv, err := readEnv(filepath.Join(dir, fmt.Sprint(f)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range kv {
+			env[k] = v
+		}
+	}
+	own, _ := s["environment"].(map[string]any)
+	for k, v := range own {
+		env[k] = v
+	}
+	s["environment"] = env
+	delete(s, "env_file")
+}
+
+func envList(s map[string]any) []string {
+	l := []string{}
+	env, _ := s["environment"].(map[string]any)
+	for k, v := range env {
+		l = append(l, k+"="+fmt.Sprint(v))
+	}
+	return l
 }
 
 func (c *composeHasher) run(t *testing.T) Runner {
@@ -438,14 +479,16 @@ func (c *composeHasher) run(t *testing.T) Runner {
 			}
 			return []byte(b.String()), nil
 		case contains(argv, "up"):
-			svcs := readServices(t, argv[index(argv, "-f")+1])
+			file := argv[index(argv, "-f")+1]
+			svcs := readServices(t, file)
 			for _, n := range []string{"fleet-anchor", "agent-01"} {
 				s := svcs[n]
+				resolveEnvFiles(t, filepath.Dir(file), s)
 				if dep, ok := strings.CutPrefix(fmt.Sprint(s["pid"]), "service:"); ok {
 					s["pid"] = "container:" + c.running[dep]["Id"].(string)
 				}
 				c.running[n] = map[string]any{"Id": "id-" + n, "Image": "sha-2",
-					"Config": map[string]any{"Hostname": s["hostname"], "Labels": map[string]string{"com.docker.compose.config-hash": hashService(s)}}}
+					"Config": map[string]any{"Env": envList(s), "Hostname": s["hostname"], "Labels": map[string]string{"com.docker.compose.config-hash": hashService(s)}}}
 			}
 			return nil, nil
 		case contains(argv, "image") && contains(argv, "inspect"):
@@ -494,5 +537,45 @@ services:
 	}
 	if left, _ := filepath.Glob(filepath.Join(dir, ".hash-*")); len(left) != 0 {
 		t.Errorf("left %v behind", left)
+	}
+}
+
+// Right after `up`, the plan recreates nothing: env_file is hashed as the
+// environment it adds, a key set in both keeping its environment value.
+func TestPlanAfterUpRecreatesNothingWithEnvFile(t *testing.T) {
+	for name, environment := range map[string]string{
+		"with environment":    "\n    environment: {FLEET_NAME: agent-01, BOTH: from-environment}",
+		"without environment": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			f := filepath.Join(dir, "compose.pc2.yaml")
+			_ = os.WriteFile(filepath.Join(dir, "agent-01.env"), []byte("# x\nTOKEN=a$\nNUMBER=1\nBOTH=from-file\n"), 0o600)
+			_ = os.WriteFile(f, []byte(`name: fleet
+services:
+  fleet-anchor:
+    image: img:2
+    container_name: fleet-anchor
+  agent-01:
+    image: img:2
+    container_name: agent-01
+    pid: service:fleet-anchor
+    env_file: [agent-01.env]`+environment+"\n"), 0o600)
+			d := &composeHasher{running: map[string]map[string]any{}}
+			p := Planner{Prefix: []string{"docker"}, File: f, Run: d.run(t)}
+			if _, err := p.Run(context.Background(), p.compose("up", "-d")); err != nil {
+				t.Fatal(err)
+			}
+			cs, err := p.Plan(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(cs) != 0 {
+				t.Fatalf("plan right after up = %+v, want nothing", cs)
+			}
+			if left, _ := filepath.Glob(filepath.Join(dir, ".hash-*")); len(left) != 0 {
+				t.Errorf("left %v behind", left)
+			}
+		})
 	}
 }

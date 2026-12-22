@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -146,5 +147,40 @@ func TestExecPiperBothCommandsMayWriteStderrAtOnce(t *testing.T) {
 	}
 	if got := strings.Count(out.String(), "err\n"); got != 400 || !strings.Contains(out.String(), "data\n") {
 		t.Errorf("err lines %d, out has data: %v", got, strings.Contains(out.String(), "data"))
+	}
+}
+
+// up and the plan's config hash must call compose alike, or their hashes differ.
+func TestUpAndPlanCallComposeAlike(t *testing.T) {
+	cfg := cfgFor(t, "state_dir: "+t.TempDir()+"\n")
+	file := composeFile(cfg, "pc2")
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("name: fleet\nservices:\n  agent-01: {image: img, container_name: agent-01}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var hash, up []string
+	o := Options{
+		Docker: func(_ context.Context, argv []string) ([]byte, error) {
+			if slices.Contains(argv, "--hash") {
+				hash = argv
+			}
+			if slices.Contains(argv, "inspect") {
+				return []byte(`[{"Id": "c1", "Config": {}, "HostConfig": {}}]`), nil
+			}
+			return nil, nil
+		},
+		Run: func(_ context.Context, argv []string, _ io.Writer) error {
+			up = argv
+			return nil
+		},
+	}
+	if err := Update(context.Background(), cfg, true, []string{"pc2"}, o, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	u, h := slices.Index(up, "up"), slices.Index(hash, "config")
+	if u < 0 || h < 0 || !slices.Equal(up[:u], hash[:h]) {
+		t.Errorf("up calls %q, the plan %q", up, hash)
 	}
 }
