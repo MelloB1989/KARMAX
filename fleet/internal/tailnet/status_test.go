@@ -2,10 +2,15 @@ package tailnet
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -110,5 +115,107 @@ func TestStatusOverTheAppPortSendsItsToken(t *testing.T) {
 	}
 	if _, err := (&Local{Addr: ln.Addr().String()}).Status(context.Background(), true); err == nil {
 		t.Fatal("no token, and an answer")
+	}
+}
+
+// appLocalAPI is the app's LocalAPI on a loopback port, answering only token.
+func appLocalAPI(t *testing.T, token string, calls *atomic.Int32) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if _, pw, ok := r.BasicAuth(); !ok || pw != token || r.Host != "local-tailscaled.sock" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(statusJSON))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// resolver is the app's files as a test sets them; it counts its reads.
+type resolver struct {
+	mu          sync.Mutex
+	addr, token string
+	ok          bool
+	n           int
+}
+
+func (r *resolver) set(addr, token string, ok bool) {
+	r.mu.Lock()
+	r.addr, r.token, r.ok = addr, token, ok
+	r.mu.Unlock()
+}
+
+func (r *resolver) resolve() (string, string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.n++
+	return r.addr, r.token, r.ok
+}
+
+func (r *resolver) reads() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.n
+}
+
+// The app restarted on another port: the closed one fails, and the new one is found.
+func TestTheAppIsFoundAgainOnANewPort(t *testing.T) {
+	var c1, c2 atomic.Int32
+	old, cur := appLocalAPI(t, "tok-1", &c1), appLocalAPI(t, "tok-2", &c2)
+	r := &resolver{}
+	r.set(old.Listener.Addr().String(), "tok-1", true)
+	l := &Local{Resolve: r.resolve}
+	if s, err := l.Status(context.Background(), false); err != nil || s.Tailnet != "example.com" || r.reads() != 1 {
+		t.Fatalf("first: %+v %v, %d reads", s, err, r.reads())
+	}
+	if _, err := l.Status(context.Background(), false); err != nil || r.reads() != 1 {
+		t.Fatalf("again: %v, %d reads, want the first one kept", err, r.reads())
+	}
+	old.Close()
+	r.set(cur.Listener.Addr().String(), "tok-2", true)
+	if s, err := l.Status(context.Background(), false); err != nil || s.Tailnet != "example.com" {
+		t.Fatalf("after the restart: %+v %v", s, err)
+	}
+	if r.reads() != 2 || c2.Load() != 1 || l.Where() != cur.Listener.Addr().String() {
+		t.Fatalf("%d reads, %d calls to the new port, where %q", r.reads(), c2.Load(), l.Where())
+	}
+}
+
+// A token the app no longer takes is a 401: the new one is read, and the request tried again.
+func TestAStaleTokenIsReadAgain(t *testing.T) {
+	var calls atomic.Int32
+	srv := appLocalAPI(t, "fresh", &calls)
+	r := &resolver{}
+	r.set(srv.Listener.Addr().String(), "stale", true)
+	l := &Local{Resolve: r.resolve}
+	if _, err := l.Status(context.Background(), false); err == nil || strings.Contains(err.Error(), "stale") {
+		t.Fatalf("a token that stays wrong: %v", err)
+	}
+	if r.reads() != 2 || calls.Load() != 1 {
+		t.Fatalf("%d reads, %d calls: the same token is not tried twice", r.reads(), calls.Load())
+	}
+	r.set(srv.Listener.Addr().String(), "fresh", true)
+	if s, err := l.Status(context.Background(), false); err != nil || s.Tailnet != "example.com" {
+		t.Fatalf("%+v %v", s, err)
+	}
+	if r.reads() != 3 || calls.Load() != 3 {
+		t.Fatalf("%d reads, %d calls", r.reads(), calls.Load())
+	}
+}
+
+// No app yet is an error, and it is looked for again on the next request.
+func TestNoAppYetIsLookedForAgain(t *testing.T) {
+	var calls atomic.Int32
+	srv := appLocalAPI(t, "tok", &calls)
+	r := &resolver{}
+	l := &Local{Resolve: r.resolve}
+	if _, err := l.Status(context.Background(), false); !errors.Is(err, errNoApp) || l.Where() != "" {
+		t.Fatalf("err %v, where %q", err, l.Where())
+	}
+	r.set(srv.Listener.Addr().String(), "tok", true)
+	if s, err := l.Status(context.Background(), false); err != nil || s.Tailnet != "example.com" {
+		t.Fatalf("%+v %v", s, err)
 	}
 }

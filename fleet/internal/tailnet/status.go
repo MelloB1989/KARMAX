@@ -125,7 +125,7 @@ type Statuser interface {
 
 // Status asks tailscaled's LocalAPI; without peers it is a cheap call.
 func (l *Local) Status(ctx context.Context, peers bool) (*Status, error) {
-	u := "http://local-tailscaled.sock/localapi/v0/status"
+	u := "http://" + localAPIHost + "/localapi/v0/status"
 	if !peers {
 		u += "?peers=false"
 	}
@@ -273,10 +273,10 @@ func fileExists(p string) bool {
 	return err == nil
 }
 
-// dialer reaches the LocalAPI: its unix socket, or the macOS app's port.
-func (l *Local) dial(ctx context.Context, _, _ string) (net.Conn, error) {
-	if l.Addr != "" {
-		return (&net.Dialer{}).DialContext(ctx, "tcp", l.Addr)
+// dial reaches the LocalAPI: the app's port (the request's host), else the unix socket.
+func (l *Local) dial(ctx context.Context, _, address string) (net.Conn, error) {
+	if address != localAPIHost+":80" {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", address)
 	}
 	return (&net.Dialer{}).DialContext(ctx, "unix", l.Socket)
 }

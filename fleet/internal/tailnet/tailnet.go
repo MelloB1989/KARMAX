@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -36,10 +37,29 @@ type Local struct {
 	// Addr and Token are the macOS app's LocalAPI, on a loopback port
 	// instead of a socket.
 	Addr, Token string
-	hc          *http.Client
-	mu          sync.Mutex
-	seen        map[string]seen
+	// Resolve finds Addr and Token: before the first request, and again after a failed connection or a 401/403.
+	Resolve  func() (addr, token string, ok bool)
+	resolved bool
+	hc       *http.Client
+	mu       sync.Mutex
+	seen     map[string]seen
 }
+
+// MacApp is the macOS Tailscale app's LocalAPI, found again when the app restarts on a new port or token.
+func MacApp() *Local {
+	return &Local{Resolve: func() (string, string, bool) {
+		port, tok, ok := macAppLocalAPI()
+		if !ok {
+			return "", "", false
+		}
+		return "127.0.0.1:" + strconv.Itoa(port), tok, true
+	}}
+}
+
+// errNoApp is a resolver that found no LocalAPI: the app is not running, or its files are unreadable.
+var errNoApp = errors.New("the Tailscale app's LocalAPI was not found")
+
+const localAPIHost = "local-tailscaled.sock"
 
 type seen struct {
 	who Who
@@ -62,7 +82,7 @@ func (l *Local) WhoIs(ctx context.Context, addr string) (Who, error) {
 	l.mu.Unlock()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		"http://local-tailscaled.sock/localapi/v0/whois?addr="+url.QueryEscape(addr), nil)
+		"http://"+localAPIHost+"/localapi/v0/whois?addr="+url.QueryEscape(addr), nil)
 	if err != nil {
 		return Who{}, err
 	}
@@ -104,17 +124,64 @@ func (l *Local) WhoIs(ctx context.Context, addr string) (Who, error) {
 	return w, nil
 }
 
-// do sends req to the LocalAPI.
+// do sends req to the LocalAPI; after a failed connection or a 401/403 a resolver's is found again and tried once.
 func (l *Local) do(req *http.Request) (*http.Response, error) {
+	hc, addr, tok, err := l.endpoint(false)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := send(hc, req, addr, tok)
+	if l.Resolve == nil || err == nil && resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden {
+		return resp, err
+	}
+	hc, addr2, tok2, rerr := l.endpoint(true)
+	if rerr != nil || addr2 == addr && tok2 == tok {
+		return resp, err
+	}
+	if resp != nil {
+		resp.Body.Close()
+	}
+	return send(hc, req, addr2, tok2)
+}
+
+// Where is the LocalAPI in use: the app's address, else the socket; "" when the app's is not found.
+func (l *Local) Where() string {
+	_, addr, _, err := l.endpoint(false)
+	if err != nil {
+		return ""
+	}
+	if addr != "" {
+		return addr
+	}
+	return l.Socket
+}
+
+// endpoint is the client and the LocalAPI's address ("" for the socket) and token; again resolves anew.
+func (l *Local) endpoint(again bool) (*http.Client, string, string, error) {
 	l.mu.Lock()
+	defer l.mu.Unlock()
 	if l.hc == nil {
 		l.hc = &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DialContext: l.dial}}
 	}
-	hc := l.hc
-	l.mu.Unlock()
-	if l.Token != "" {
-		req.SetBasicAuth("", l.Token)
+	if l.Resolve != nil && (again || !l.resolved) {
+		addr, tok, ok := l.Resolve()
+		if l.resolved = ok; !ok {
+			return nil, "", "", errNoApp
+		}
+		l.Addr, l.Token = addr, tok
 	}
-	req.Header.Set("Sec-Tailscale", "localapi")
-	return hc.Do(req)
+	return l.hc, l.Addr, l.Token, nil
+}
+
+// send is req to the app's address, or to the socket when addr is "".
+func send(hc *http.Client, req *http.Request, addr, tok string) (*http.Response, error) {
+	r := req.Clone(req.Context())
+	if addr != "" {
+		r.URL.Host, r.Host = addr, localAPIHost
+	}
+	if tok != "" {
+		r.SetBasicAuth("", tok)
+	}
+	r.Header.Set("Sec-Tailscale", "localapi")
+	return hc.Do(r)
 }
