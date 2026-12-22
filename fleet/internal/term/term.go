@@ -7,14 +7,18 @@
 package term
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/coder/websocket"
@@ -83,20 +87,66 @@ func localArgv(t Target, mode fleetapi.TermMode, id string) []string {
 }
 
 // cleanupScript ends every process in the container that carries the
-// session's marker ($1): the tmux client, or the shell and its children.
-const cleanupScript = `for d in /proc/[0-9]*; do
-	p=${d#/proc/}
-	[ "$p" = "$$" ] && continue
-	tr '\0' '\n' < "$d/environ" 2>/dev/null | grep -qx "` + Marker + `=$1" && kill -HUP "$p" 2>/dev/null
+// session's marker ($1): the tmux client, or the shell and its children. One
+// grep over every environ, not a fork per process.
+const cleanupScript = `grep -l -z -x -s -F -e "` + Marker + `=$1" /proc/[0-9]*/environ 2>/dev/null | while IFS= read -r f; do
+	p=${f#/proc/}; p=${p%/environ}
+	[ "$p" = "$$" ] || kill -HUP "$p" 2>/dev/null
 done
 exit 0`
 
-// Cleanup ends what a session killed on fleetd's side left in the container.
-// Best effort: a container that is gone took them with it.
+// procRoot is where Cleanup reads a desk session's processes; a test points it
+// at a fake tree.
+var procRoot = "/proc"
+
+// cleanupDeadline bounds a scan of this machine's processes.
+const cleanupDeadline = 5 * time.Second
+
+// Cleanup ends what a session killed on fleetd's side left behind: in the
+// container, or on this machine for a desk session. Best effort: a container
+// that is gone took them with it.
 func Cleanup(t Target, id string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if t.Socket != "" {
+		scanAndHup(procRoot, Marker+"="+id, os.Getpid(), time.Now().Add(cleanupDeadline))
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), cleanupDeadline)
 	defer cancel()
 	t.Container.Sh(ctx, cleanupScript, id)
+}
+
+// scanAndHup sends SIGHUP to every process under root whose environment has
+// the line want, except self. Unreadable and vanished entries are skipped; the
+// scan stops at deadline. It returns how many it signalled.
+func scanAndHup(root, want string, self int, deadline time.Time) int {
+	ents, err := os.ReadDir(root)
+	if err != nil {
+		return 0
+	}
+	needle := []byte(want)
+	n := 0
+	for _, e := range ents {
+		if time.Now().After(deadline) {
+			break
+		}
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid <= 0 || pid == self {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(root, e.Name(), "environ"))
+		if err != nil {
+			continue
+		}
+		for _, line := range bytes.Split(b, []byte{0}) {
+			if bytes.Equal(line, needle) {
+				if syscall.Kill(pid, syscall.SIGHUP) == nil {
+					n++
+				}
+				break
+			}
+		}
+	}
+	return n
 }
 
 // StartFunc starts argv under a pty of the given size and returns the

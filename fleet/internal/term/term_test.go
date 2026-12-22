@@ -396,3 +396,38 @@ func TestCleanupEndsADeskSessionsLeftovers(t *testing.T) {
 		t.Fatal("the process with the marker still runs")
 	}
 }
+
+// The scan reads environ itself: the exact marker line only, unreadable and
+// non-pid entries skipped, and 500 unrelated processes do not hide it.
+func TestScanFindsTheMarkerAmongManyProcesses(t *testing.T) {
+	root := t.TempDir()
+	mk := func(name, env string) {
+		if err := os.MkdirAll(filepath.Join(root, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name, "environ"), []byte(env), 0o444); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 500; i++ {
+		mk(strconv.Itoa(4000000+i), "PATH=/bin\x00HOME=/home/op\x00")
+	}
+	mk(strconv.Itoa(4000600), "FLEET_TERM=id10\x00") // a longer id: not the marker
+	mk("self", "FLEET_TERM=id1\x00")
+	_ = os.MkdirAll(filepath.Join(root, "4000700"), 0o755) // no environ: vanished
+	// A real child carries the marker; its pid is a dir in the fake root.
+	cmd := exec.Command("sleep", "30")
+	cmd.Env = []string{"HOME=/x", Marker + "=id1"}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	mk(strconv.Itoa(cmd.Process.Pid), "A=b\x00"+Marker+"=id1\x00")
+	if n := scanAndHup(root, Marker+"=id1", os.Getpid(), time.Now().Add(5*time.Second)); n != 1 {
+		t.Fatalf("signalled %d, want 1", n)
+	}
+	if n := scanAndHup(root, Marker+"=id1", os.Getpid(), time.Now().Add(-time.Second)); n != 0 {
+		t.Fatalf("a passed deadline still signalled %d", n)
+	}
+	_ = cmd.Wait()
+}
