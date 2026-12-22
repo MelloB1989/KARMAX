@@ -115,3 +115,23 @@ func TestInterruptCancelsTheJobWhileItsLogStreams(t *testing.T) {
 		t.Fatalf("err = %v, cancelled = %v, reads = %d", err, cancelled, reads)
 	}
 }
+
+func TestJobLogPrintsTheLogAndFollowsItToTheEndWithoutCancelling(t *testing.T) {
+	for _, c := range []struct {
+		follow bool
+		want   string
+	}{
+		{false, ""}, // the job has written nothing yet
+		{true, "compiling\ntesting\nFAIL\n"},
+	} {
+		srv := jobFleetd(t, true)
+		var out bytes.Buffer
+		if err := jobLog(context.Background(), &client{base: srv.URL}, "j1", c.follow, &out); err != nil {
+			t.Fatalf("follow=%v: %v", c.follow, err)
+		}
+		srv.Close()
+		if out.String() != c.want {
+			t.Errorf("follow=%v: log = %q, want %q", c.follow, out.String(), c.want)
+		}
+	}
+}

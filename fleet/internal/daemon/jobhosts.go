@@ -46,11 +46,17 @@ func packLocal(ctx context.Context, argv []string) packer {
 // packGitLocal tars a dir on fleetd's machine as packScript would in a
 // container, its git run through safegit: a checkout's tracked and
 // untracked files, ignored ones left out; otherwise all but .git and deps.
+// The tar is written in Go, so no tar's flags (GNU's or bsdtar's) matter.
 func packGitLocal(ctx context.Context, dir string) packer {
 	return func(w io.Writer) (target.Result, error) {
-		tarArgs := []string{"tar", "-C", dir, "--exclude=.git", "--exclude=./node_modules", "--exclude=./.venv", "-cf", "-", "."}
-		var list bytes.Buffer
-		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			return target.Result{}, err
+		}
+		defer root.Close()
+		var names []string
+		if _, err := root.Lstat(".git"); err == nil {
+			var list bytes.Buffer
 			for _, args := range [][]string{{"ls-files", "-z", "-c", "--"}, {"ls-files", "-z", "-o", "--exclude-standard", "--"}} {
 				cmd, err := safegit.Command(ctx, dir, nil, args...)
 				if err != nil {
@@ -62,17 +68,96 @@ func packGitLocal(ctx context.Context, dir string) packer {
 					return target.Result{}, fmt.Errorf("git %s: %w: %s", args[0], err, clip(strings.TrimSpace(stderr.String()), 300))
 				}
 			}
-			tarArgs = []string{"tar", "-C", dir, "--null", "--ignore-failed-read", "--no-recursion", "-T", "-", "-cf", "-"}
+			for n := range strings.SplitSeq(list.String(), "\x00") {
+				if n != "" {
+					names = append(names, n)
+				}
+			}
+		} else {
+			err := fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+				switch {
+				case err != nil:
+					return err
+				case p == ".":
+					return nil
+				case d.Name() == ".git" || p == "node_modules" || p == ".venv":
+					if d.IsDir() {
+						return fs.SkipDir
+					}
+					return nil
+				}
+				names = append(names, p)
+				return nil
+			})
+			if err != nil {
+				return target.Result{}, err
+			}
 		}
-		cmd := exec.CommandContext(ctx, tarArgs[0], tarArgs[1:]...)
-		var stderr bytes.Buffer
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = &list, w, &stderr
-		err := cmd.Run()
-		if ee := (*exec.ExitError)(nil); errors.As(err, &ee) {
-			return target.Result{Exit: ee.ExitCode(), Stderr: stderr.String()}, nil
+		tw := tar.NewWriter(w)
+		for _, n := range names {
+			if err := ctx.Err(); err != nil {
+				return target.Result{}, err
+			}
+			if err := tarEntry(tw, root, n); err != nil {
+				return target.Result{}, err
+			}
 		}
-		return target.Result{Stderr: stderr.String()}, err
+		return target.Result{}, tw.Close()
 	}
+}
+
+// tarEntry writes one file, dir or symlink of root to tw; one gone meanwhile
+// is left out, as is anything else (a socket, a fifo).
+func tarEntry(tw *tar.Writer, root *os.Root, name string) error {
+	fi, err := root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	switch {
+	case fi.Mode()&fs.ModeSymlink != 0:
+		link, err := root.Readlink(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		return writeHeader(tw, fi, link, name)
+	case fi.IsDir():
+		return writeHeader(tw, fi, "", name+"/")
+	case !fi.Mode().IsRegular():
+		return nil
+	}
+	f, err := root.Open(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	defer f.Close()
+	if fi, err = f.Stat(); err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() { // swapped for something else since the Lstat
+		return nil
+	}
+	if err := writeHeader(tw, fi, "", name); err != nil {
+		return err
+	}
+	if _, err := io.CopyN(tw, f, fi.Size()); err != nil {
+		return fmt.Errorf("%s changed while it was read: %w", name, err)
+	}
+	return nil
+}
+
+func writeHeader(tw *tar.Writer, fi fs.FileInfo, link, name string) error {
+	hdr, err := tar.FileInfoHeader(fi, link)
+	if err != nil {
+		return err
+	}
+	hdr.Name = name
+	return tw.WriteHeader(hdr)
 }
 
 // maxTarTrail is how much may follow a tar's end marker: GNU tar pads to a record.

@@ -53,6 +53,11 @@ type box struct {
 	observeErr error
 	// files are what PutFiles put, by path.
 	files map[string]string
+	// The pane: model is what its status line shows; with dialog, /model asks "Switch model?" (open) first;
+	// starting is how many looks it takes for the input box to show.
+	model, open string
+	dialog      bool
+	starting    int
 }
 
 func (b *box) log(s string) { b.mu.Lock(); b.calls = append(b.calls, s); b.mu.Unlock() }
@@ -84,10 +89,40 @@ func (b *box) Fresh(context.Context) error {
 	}
 	return nil
 }
-func (b *box) Prompt(_ context.Context, t string) error { b.log("prompt " + t); return nil }
+func (b *box) Prompt(_ context.Context, t string) error {
+	b.log("prompt " + t)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if m, ok := strings.CutPrefix(t, "/model "); ok {
+		if b.dialog {
+			b.open = m
+		} else {
+			b.model = m
+		}
+	}
+	return nil
+}
 func (b *box) Peek(_ context.Context, n int) (string, error) {
 	b.log("peek " + itoa(n))
-	return "screen", nil
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch {
+	case b.open != "":
+		return "screen\n Switch model?\n ❯ 1. Yes, switch to " + b.open + "\n   2. No, keep the current model\n", nil
+	case b.starting > 0:
+		b.starting--
+		return "screen", nil
+	}
+	return "screen\n──────\n> \n──────\n  " + b.model + "\n", nil
+}
+func (b *box) Keys(_ context.Context, keys ...string) error {
+	b.log("keys " + strings.Join(keys, " "))
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.open != "" && (keys[0] == "1" || keys[0] == "Enter") {
+		b.model, b.open = b.open, ""
+	}
+	return nil
 }
 func (b *box) StopPID(_ context.Context, pid int) error { b.log("stop " + itoa(pid)); return nil }
 func (b *box) DeleteTranscript(_ context.Context, sid string) error {

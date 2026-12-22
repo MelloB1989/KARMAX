@@ -24,6 +24,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -53,6 +54,9 @@ type Agent struct {
 	C    target.Container
 	// RelayDir is where a relay's claude runs on this machine; a container's relays keep its own.
 	RelayDir string
+	// User, on this machine, runs a relay as that OS user (sudo -n -u, in their home): their sessions are reachable
+	// only from their own login. Sudo is the sudo command; "" is sudo.
+	User, Sudo string
 }
 
 // PaneOf is the tmux session a slot's claude runs in.
@@ -438,6 +442,12 @@ func (a *Agent) Interrupt(ctx context.Context) error {
 	return err
 }
 
+// Keys presses keys in the pane, as tmux names them (Enter, 1): a dialog's answer, never text for the model.
+func (a *Agent) Keys(ctx context.Context, keys ...string) error {
+	_, err := a.C.Run(ctx, append([]string{"tmux", "send-keys", "-t", a.target(), "--"}, keys...)...)
+	return err
+}
+
 // relayPrompt is all a relay session is asked to do. The message is quoted,
 // not obeyed: it came from another host.
 const relayPrompt = `You are a message relay for an agent fleet. Do exactly one thing: use the
@@ -475,14 +485,20 @@ func (a *Agent) Relay(ctx context.Context, to, from, text string) error {
 		"--permission-mode", "bypassPermissions", "--tools", "SendMessage,ListAgents",
 		"--allowedTools", "SendMessage,ListAgents", "--strict-mcp-config", "--max-turns", "4",
 		"--settings", relaySettings, "--output-format", "stream-json", "--verbose"}
-	if a.RelayDir != "" {
+	env := []string{"FLEET_ROLE=relay"}
+	switch {
+	case a.User != "":
+		// sudo drops the environment: the role goes on the command line, and the relay runs in the user's home.
+		argv = append([]string{cmp.Or(a.Sudo, "sudo"), "-n", "-u", a.User, "-H", "--", "env", "FLEET_ROLE=relay", "sh", "-c", `cd && exec "$@"`, "sh"}, argv...)
+		env = nil
+	case a.RelayDir != "":
 		// Not fleetd's own cwd, which is the operator's home under systemd.
 		if err := os.MkdirAll(a.RelayDir, 0o755); err != nil {
 			return fmt.Errorf("relay to %s: %w", to, err)
 		}
 		argv = append([]string{"sh", "-c", `cd "$0" && exec "$@"`, a.RelayDir}, argv...)
 	}
-	out, err := a.C.RunInEnv(ctx, []string{"FLEET_ROLE=relay"}, strings.NewReader(prompt), argv...)
+	out, err := a.C.RunInEnv(ctx, env, strings.NewReader(prompt), argv...)
 	if err != nil {
 		return fmt.Errorf("relay to %s: %w (%s)", to, err, clip(strings.TrimSpace(string(out)), 400))
 	}

@@ -843,15 +843,24 @@ own bare clone, `<state_dir>/merges/<repo>.git`, whose config fleetd writes:
   tree, and puts fleetd's own diff in the task's inbox (`review.diff`): the
   reviewer reviews that file and checks the tree with
   `GIT_NO_REPLACE_OBJECTS=1 git rev-parse <head>^{tree}`. fleetd assigns the
-  review, not the lead; no agent the ledger has on the branch (any slot)
-  reviews it, and while it reviews only fleetd and the operator can tell it
-  anything.
+  review, not the lead; no agent the ledger has on the branch (any slot) reviews
+  it: a task on it, or a sync back or a checkout of it when it reported. From
+  its pick, before its task is placed, only fleetd and the operator can tell
+  the reviewer anything (a word held for it before is refused), and its session
+  is archived and started fresh before the brief. Its model is switched first,
+  and the brief waits until the screen shows it. fleetd reads the verdict
+  from the reviewer's report and closes the task itself; a report without
+  one is asked for it once, and the review fails 20 minutes later.
 
 **Push remote.** `merge.push_remote` (or `merge.push_remotes.<repo>`) in
 fleet.yaml is the URL every base is fetched from and pushed to: `ssh://`,
 `user@host:path` or `https://`, never a path, `file://` or `ext::`, and never
 the shared repo's own remotes, which agents can rewrite. Without one, merges
-are refused.
+are refused. A URL with credentials in it is refused at load (every `ps`
+shows git's argv): for an https remote, `merge.push_token_env` names the
+environment variable that holds the token (`push_token_user`, default
+`x-access-token`), and fleetd hands it to git in its environment only, as an
+`Authorization` header for that URL.
 
 **Leads.** `leads.user` runs each lead as an OS user of its own
 (`sudo -n -u`, with a NOPASSWD sudoers rule for fleetd's user and
@@ -859,13 +868,17 @@ are refused.
 dir, its env file or the operator's token. Unset, a lead runs as fleetd's
 user and can act as the operator: fleetd warns, `fleetctl status` carries the
 warning, and a gate approved with `fleetctl approve` also takes the code
-fleetd then sends to the operator's chat (`--code`).
+fleetd then sends to the operator's chat (`--code -`, read from stdin). With
+it, everything fleetd does for a lead (its pane, finding its session, a
+message to it, its skill) runs as that user, in their home. The macOS setup is
+`fleet/docs/FLEET-MACOS.md`.
 
 **Risky paths.** A merge that touches one waits for the operator. Built in
 (`config.RiskyDefault`): views and `.fleet/`, plans and specs, Makefiles and
 justfiles, Dockerfiles and compose files, CI configs (`.github/**` and the
 like), package manifests and lock files, `.gitattributes`, `.gitmodules`,
-and what steers an agent (`.claude/`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`).
+and what steers an agent (`.claude/`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
+`AGENTS.override.md`, `.mcp.json`, `.codex/`, `.cursor/`).
 A submodule (gitlink) added, moved or removed is always risky.
 `merge.risky` in fleet.yaml adds to them; `merge.risky_defaults: false` says
 the list replaces them. A plan's `risky:` adds per project.

@@ -287,7 +287,7 @@ func (f *Fleet) buildSnapshot(now time.Time, seq uint64) *fullSnapshot {
 	w := f.watch
 	w.mu.Lock()
 	s.Fleetd = fleetapi.Fleetd{Version: f.Version, Started: f.Started, TickAt: w.tickAt, TickMS: w.tickMS,
-		TickErrors: append([]string(nil), w.tickErrs...)}
+		TickErrors: append([]string(nil), w.tickErrs...), Warnings: f.Warnings()}
 	w.mu.Unlock()
 	return full
 }

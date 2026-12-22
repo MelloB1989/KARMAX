@@ -29,7 +29,7 @@ Placeholders used throughout: the operator's Mac user `op` (home `/Users/op`), G
 
 On the Mac:
 
-- **Tools:** the Xcode command line tools (`xcode-select --install`), which bring git and are needed to build tmux. rsync and ssh ship with macOS.
+- **Tools:** the Xcode command line tools (`xcode-select --install`), which bring git and are needed to build tmux. rsync and ssh ship with macOS. Everything fleetd runs on its own machine takes macOS's tools (bsdtar, BSD rm, touch and date, rsync 2.6.9) as well as GNU's; the job tree is packed in Go, not with tar. If a ship still fails on an rsync option (macOS 15's `openrsync`), `brew install rsync` and put Homebrew's `bin` first on the launchd agent's `PATH`.
 - **gcloud:** the Google Cloud SDK, logged in, with the Compute API on:
 
       gcloud auth login
@@ -67,12 +67,15 @@ fleet-gcp (step 2) reads `uid`, `gid`, `code` and `home` from fleet.yaml, so sta
     orchestrator: {native: true}
     EOF
 
-Then the env file with fleetd's own tokens (values never go in fleet.yaml):
+Then the env file with fleetd's own tokens (values never go in fleet.yaml). The operator token is the exception: fleetd keeps only its sha256, as `FLEET_OPERATOR_TOKEN_SHA256`, and the token itself goes in `~/.karmax/fleet/operator.token` (0600), where only your `fleetctl` reads it:
 
-    umask 077
+    umask 077; mkdir -p ~/.karmax/fleet
     { echo "FLEET_TOKEN=$(openssl rand -hex 32)"
-      echo "FLEET_RELAY_TOKEN=$(openssl rand -hex 32)"
-      echo "FLEET_OPERATOR_TOKEN=$(openssl rand -hex 32)"; } >> ~/.karmax/.env
+      echo "FLEET_RELAY_TOKEN=$(openssl rand -hex 32)"; } >> ~/.karmax/.env
+    openssl rand -hex 32 > ~/.karmax/fleet/operator.token
+    echo "FLEET_OPERATOR_TOKEN_SHA256=$(tr -d '\n' < ~/.karmax/fleet/operator.token | shasum -a 256 | cut -d' ' -f1)" >> ~/.karmax/.env
+
+Never put the raw `FLEET_OPERATOR_TOKEN` in the env file. fleetd no longer reads it there and warns at start until you remove it.
 
 Install:
 
@@ -155,6 +158,7 @@ relay_listen: 127.0.0.1:7879    # forwarded to each runner over its ssh link
 otlp_listen: 127.0.0.1:4318     # forwarded too
 token_env: FLEET_TOKEN          # the defaults, shown
 relay_token_env: FLEET_RELAY_TOKEN
+operator_token_env: FLEET_OPERATOR_TOKEN   # top level, not under karmax:; fleetd reads FLEET_OPERATOR_TOKEN_SHA256
 
 hide_from_agents: [secrets]
 
@@ -193,9 +197,6 @@ git:
   name: "Example coding agent"
   email: agents@example.com
 
-karmax:
-  operator_token_env: FLEET_OPERATOR_TOKEN  # the only token that decides project gates
-
 build_hosts:
   build-1:
     exec: [docker, --context, build-1]
@@ -222,6 +223,7 @@ merge:
   risky: ["internal/auth/**"]   # on top of the built-in list (risky_defaults: true)
   push_remote: git@github.com:example/all.git      # required: ssh://, user@host:path or https://; never the repo's own remote
   push_remotes: {wordcount: git@github.com:example/wordcount.git}   # per repo (its directory under code)
+  # push_token_env: FLEET_PUSH_TOKEN   # an https remote's token, from fleetd's env; never in the URL
 
 leads:
   user: fleetlead               # each lead runs as this OS user (sudo -n -u); unset, a lead can act as the operator
@@ -241,7 +243,7 @@ cleanup:
 1. `agents.<name>.token_env` names an environment variable. Each agent needs a variable of its own, one subscription per agent.
 2. Put the value in `env_file` (`~/.karmax/.env`, mode 0600). Make it with `claude setup-token`, run once while logged into that agent's subscription.
 3. `fleetctl render` writes each agent's own 0600 env file with `CLAUDE_CODE_OAUTH_TOKEN=<value>`.
-4. `fleetctl up` ships that file with the compose file over the runner's link. The container gets it through compose's `env_file:`.
+4. `fleetctl up` ships that file with the compose file over the runner's link. The container gets it through compose's `env_file:`. `up` ships what the last `render` wrote, so run `fleetctl render` before every `up`.
 
 fleet-gcp and the VM's startup script never see it. `fleetctl secret put|grant|exec` is for task, project and job secrets (API keys and the like), exec-only.
 
@@ -252,9 +254,25 @@ fleet-gcp and the VM's startup script never see it. `fleetctl secret put|grant|e
     GH_TOKEN_FLEET=<gh auth token --user the-fleet-account>
     EOF
 
-The operator token is set on both sides. fleetd reads it from the env file. `fleetctl approve|deny` reads it from `FLEET_OPERATOR_TOKEN` in the environment, else from `~/.karmax/fleet/operator.token`, which must be mode 0600:
+The operator token is the only one that decides project gates. fleetd holds only its hash (`FLEET_OPERATOR_TOKEN_SHA256` in the env file, from step 1). `fleetctl approve|deny` reads the token itself from `FLEET_OPERATOR_TOKEN` in the environment, else from `~/.karmax/fleet/operator.token`, which must be mode 0600. An env file from an older runbook that still holds `FLEET_OPERATOR_TOKEN=` moves over like this:
 
-    umask 077; grep '^FLEET_OPERATOR_TOKEN=' ~/.karmax/.env | cut -d= -f2- > ~/.karmax/fleet/operator.token
+    umask 077; grep '^FLEET_OPERATOR_TOKEN=' ~/.karmax/.env | cut -d= -f2- | tr -d '\n' > ~/.karmax/fleet/operator.token
+    echo "FLEET_OPERATOR_TOKEN_SHA256=$(shasum -a 256 < ~/.karmax/fleet/operator.token | cut -d' ' -f1)" >> ~/.karmax/.env
+    sed -i '' '/^FLEET_OPERATOR_TOKEN=/d' ~/.karmax/.env        # macOS sed: -i takes a suffix, here none
+
+**The merge push remote over ssh.** fleetd's git fetches the base from `merge.push_remote` (and `push_remotes`) and pushes merges to it with plain `ssh`, not fleetd's link. It reads `~/.ssh/config` only, so give the push host a `Host` entry with fleetd's key and a pinned host key:
+
+    cat >> ~/.ssh/config <<'EOF'
+    Host github.com
+      User git
+      IdentityFile ~/.ssh/fleetd_ed25519      # a key with push access to the repos (a deploy key, or the fleet account's)
+      IdentitiesOnly yes
+      StrictHostKeyChecking yes
+    EOF
+    ssh-keyscan github.com >> ~/.ssh/known_hosts   # then check the fingerprints against the host's published ones
+    ssh -T git@github.com                          # must answer without a prompt
+
+With `StrictHostKeyChecking yes` and no known key, a merge fails at the fetch with `Host key verification failed` rather than trusting a new key.
 
 Check the config and restart fleetd:
 
@@ -313,7 +331,7 @@ The sample project is `fleet/examples/sample-project` on `fleet/agent-13/lead-sk
     fleetctl project add wordcount --repo wordcount --plan plan.yaml    # imports the plan, starts the lead
     fleetctl project show wordcount
 
-`project add` starts the lead as the desk session `lead-wordcount` on the Mac, with its own lead token (`~/.karmax/fleet/leads/wordcount.token`). There is no separate "start the lead" command. `auto_dispatch` is on by default, so `count-chars` and `stopwords` go to idle slots at once; `fleetctl project dispatch wordcount count-chars` sends one by hand.
+When the desk is on (`desk.enabled`, on unless set false), `project add` starts the lead at once as the desk session `lead-wordcount` on the Mac, with its own lead token (`~/.karmax/fleet/leads/wordcount.token`). There is no separate "start the lead" command; with the desk off, no lead runs. `auto_dispatch` is on by default, so `count-chars` and `stopwords` go to idle slots at once; `fleetctl project dispatch wordcount count-chars` sends one by hand. With `projects.auto_dispatch: false`, nothing starts on its own, a task the merge gate sends back included: it waits as ready with the failure as its handoff, the lead is told, and `project dispatch` runs it.
 
 To follow it end to end:
 
@@ -366,7 +384,7 @@ There is no built-in rollback, so keep the last good set before every upgrade.
 
    If the new fleetd changed the ledger's schema, stop fleetd and put the backed-up `fleet.db*` back first.
 4. **Roll back the image:** set `image:` back to the previous tag (still on build-1 and runner-1 unless pruned), then `fleetctl render && fleetctl up runner-1`.
-5. **Roll back a host:** set it `disabled` (build hosts) or remove its agents, then `fleetctl up`. `fleet-gcp down <name>` deletes a VM and releases its IP.
+5. **Roll back a host:** set it `disabled` (build hosts) or remove its agents, then `fleetctl render && fleetctl up`. `fleet-gcp down <name>` deletes a VM and releases its IP.
 
 ### Costs
 

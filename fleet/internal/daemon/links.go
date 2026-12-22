@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -159,12 +160,24 @@ func branchAgent(ref string) string {
 	return a
 }
 
+// branchOf reports whether a fleet/ branch is worker's: named for its
+// container (fleet/agent-03/…) or its slot (fleet/agent-03-2/…, as a branch name has no colon).
+func branchOf(ref, worker string) bool {
+	a := branchAgent(ref)
+	return a == identity.Base(worker) || a == strings.ReplaceAll(worker, ":", "-")
+}
+
+// branchRule is what a remote agent's brief says its branches are named, so they come back.
+func branchRule(worker string) string {
+	return fmt.Sprintf("Push your work on branches named fleet/%s/<topic>: only those come back to canonical.", identity.Base(worker))
+}
+
 // ownsBranch reports whether a fleet/<agent>/ branch is one of host's agents'
 // with a task open, or closed within ownGrace.
 func (f *Fleet) ownsBranch(host string) func(string) bool {
 	return func(ref string) bool {
 		for _, w := range f.cfg.WorkerNames() {
-			if identity.Base(w) != branchAgent(ref) || f.worker(w).Host != host {
+			if !branchOf(ref, w) || f.worker(w).Host != host {
 				continue
 			}
 			if ts, err := f.db.Tasks(false, w, 1); err == nil && len(ts) > 0 && (ts[0].Closed.IsZero() || time.Since(ts[0].Closed) < ownGrace) {
@@ -191,7 +204,7 @@ func (f *Fleet) ownsTask(host string) func(string) bool {
 func (f *Fleet) branchTask(host string) func(string) string {
 	return func(ref string) string {
 		for _, w := range f.cfg.WorkerNames() {
-			if identity.Base(w) == branchAgent(ref) && f.worker(w).Host == host {
+			if branchOf(ref, w) && f.worker(w).Host == host {
 				if t := f.State(w).Task; t != "" {
 					return t
 				}
@@ -232,6 +245,14 @@ func syncable(repo string) bool {
 // run (*MirrorNotReady) while its first push runs in the background; any
 // other failure, a stuck base branch included, is a note for the brief.
 func (f *Fleet) syncOut(ctx context.Context, worker, repo string) (string, error) {
+	note, err := f.syncOutNote(ctx, worker, repo)
+	if err != nil || f.mirrorOf(worker) == nil || !syncable(repo) {
+		return note, err
+	}
+	return strings.TrimSpace(note + " " + branchRule(worker)), nil
+}
+
+func (f *Fleet) syncOutNote(ctx context.Context, worker, repo string) (string, error) {
 	s := f.mirrorOf(worker)
 	if s == nil || !syncable(repo) {
 		return "", nil
@@ -365,6 +386,7 @@ func cmpCtx(ctx context.Context) context.Context {
 func (f *Fleet) syncBack(ctx context.Context, worker, task string) []string {
 	s := f.mirrorOf(worker)
 	if s == nil {
+		f.noteCheckouts(ctx, worker) // merges.go
 		return nil
 	}
 	repos := f.repos(s.Host)
@@ -391,6 +413,8 @@ func (f *Fleet) syncBack(ctx context.Context, worker, task string) []string {
 			continue
 		}
 		notes = append(notes, res.Notes...)
+		f.recordBranches(ctx, s.Host, r, worker, res.Updated)
+		f.noteSynced(worker, r, res.Updated) // merges.go
 		f.links.mu.Lock()
 		for k := range f.links.skipped {
 			if strings.HasPrefix(k, s.Host+" "+r+" ") {
@@ -399,13 +423,71 @@ func (f *Fleet) syncBack(ctx context.Context, worker, task string) []string {
 		}
 		for _, sk := range res.Skipped {
 			f.links.skipped[s.Host+" "+r+" "+sk.Ref] = sk.Why
-			if strings.HasPrefix(sk.Ref, "refs/heads/fleet/") && branchAgent(sk.Ref) == identity.Base(worker) {
+			if !strings.HasPrefix(sk.Ref, "refs/heads/fleet/") {
+				continue
+			}
+			if branchOf(sk.Ref, worker) {
 				notes = append(notes, fmt.Sprintf("%s on %s is not in canonical: %s", strings.TrimPrefix(sk.Ref, "refs/heads/"), s.Host, sk.Why))
+			} else if strings.HasPrefix(branchAgent(sk.Ref), identity.Base(worker)) {
+				notes = append(notes, fmt.Sprintf("%s on %s was ignored: %s", strings.TrimPrefix(sk.Ref, "refs/heads/"), s.Host, branchRule(worker)))
 			}
 		}
 		f.links.mu.Unlock()
 	}
 	return notes
+}
+
+// recordBranches records a fleet/ branch sync back took into canonical as the
+// task's branch of the slot it is named for, when that open task has none on
+// record: the most recently committed, if several. A branch named for a
+// container with several such slots goes to the syncing worker's task alone.
+func (f *Fleet) recordBranches(ctx context.Context, host, repo, worker string, ups []mirror.Update) {
+	type pick struct {
+		branch string
+		at     int64
+	}
+	best := map[string]pick{}
+	for _, u := range ups {
+		if !strings.HasPrefix(u.Ref, "refs/heads/fleet/") {
+			continue
+		}
+		var tasks []string
+		mine := ""
+		for _, w := range f.cfg.WorkerNames() {
+			if !branchOf(u.Ref, w) || f.worker(w).Host != host {
+				continue
+			}
+			ts, err := f.db.Tasks(false, w, 1)
+			if err != nil || len(ts) == 0 || !ts[0].Closed.IsZero() || ts[0].Branch != "" || ts[0].Repo != repo {
+				continue
+			}
+			tasks = append(tasks, ts[0].ID)
+			if w == worker {
+				mine = ts[0].ID
+			}
+		}
+		if len(tasks) > 1 && branchAgent(u.Ref) == identity.Base(worker) {
+			tasks = nil
+			if mine != "" {
+				tasks = []string{mine}
+			}
+		}
+		if len(tasks) != 1 {
+			continue
+		}
+		out, _ := f.git(ctx, filepath.Join(f.cfg.Code, repo), "show", "-s", "--format=%ct", u.New)
+		at, _ := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+		if p, ok := best[tasks[0]]; !ok || at > p.at || at == p.at && u.Ref > "refs/heads/"+p.branch {
+			best[tasks[0]] = pick{strings.TrimPrefix(u.Ref, "refs/heads/"), at}
+		}
+	}
+	for task, p := range best {
+		if ok, err := f.db.SetTaskBranch(task, p.branch); err != nil {
+			f.Log("sync back: record %s for %s: %v", p.branch, task, err)
+		} else if ok {
+			f.Log("sync back: %s recorded as %s's branch", p.branch, task)
+		}
+	}
 }
 
 // withSyncNotes adds what syncBack could not do to an agent's report.

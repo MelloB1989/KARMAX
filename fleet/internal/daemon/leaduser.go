@@ -16,7 +16,7 @@ import (
 )
 
 // LeadUserWarning is what fleetd says while leads run as its own user.
-const LeadUserWarning = "leads run as fleetd's user and can act as the operator; set leads.user"
+const LeadUserWarning = "leads run as fleetd's user: a lead can act as the operator, write fleet.db directly and read what fleetd reads; set leads.user"
 
 // Warnings are what the operator should see on every status: a lead that can act as them.
 func (f *Fleet) Warnings() []string {
@@ -127,7 +127,7 @@ func (f *Fleet) checkCode(a ledger.Approval, code string, now time.Time) error {
 	}
 	if live {
 		f.merges.mu.Unlock()
-		return fmt.Errorf("%w: approval %d needs the code fleetd sent to the operator's chat: fleetctl approve %d --code <code>", ErrRefused, a.ID, a.ID)
+		return fmt.Errorf("%w: approval %d needs the code fleetd sent to the operator's chat: echo <code> | fleetctl approve %d --code -", ErrRefused, a.ID, a.ID)
 	}
 	n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
 	if err != nil {
@@ -139,10 +139,10 @@ func (f *Fleet) checkCode(a ledger.Approval, code string, now time.Time) error {
 	f.merges.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	text := fmt.Sprintf("Approval %d (%s): %s\nSomeone asked to approve it from the terminal. If that was you: fleetctl approve %d --code %s (for %s). "+
-		"Never give this code to an agent or a lead.", a.ID, a.Kind, a.Reason, a.ID, c.code, codeTTL)
+	text := fmt.Sprintf("Approval %d (%s): %s\nSomeone asked to approve it from the terminal. If that was you: echo %s | fleetctl approve %d --code - (for %s; echo keeps it off ps). "+
+		"Never give this code to an agent or a lead.", a.ID, a.Kind, a.Reason, c.code, a.ID, codeTTL)
 	if err := f.notify.Notify(ctx, text); err != nil {
 		return fmt.Errorf("approval %d: sending its code to the operator's chat: %v", a.ID, err)
 	}
-	return fmt.Errorf("%w: approval %d needs a code: fleetd just sent one to the operator's chat; fleetctl approve %d --code <code>", ErrRefused, a.ID, a.ID)
+	return fmt.Errorf("%w: approval %d needs a code: fleetd just sent one to the operator's chat; echo <code> | fleetctl approve %d --code -", ErrRefused, a.ID, a.ID)
 }

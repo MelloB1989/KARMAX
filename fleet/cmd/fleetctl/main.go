@@ -156,7 +156,7 @@ The operator's integrations (KARMAX gateway; fleetd holds KARMAX's token, never 
                                       approval, then runs and prints the result (refused or expired:
                                       exit 1, with why). k=v is a string; k:=5 or k:=true is JSON
   approvals [--all] [-n 50] [--json]  requests waiting for a decision (full scope)
-  approve <id> [--code <code>] | deny <id> --reason "<why>" [--by <name>]
+  approve <id> [--code <code> | --code - (read from stdin)] | deny <id> --reason "<why>" [--by <name>]
                                       decide on one (full scope; never on your own request)
 
 Repos (the gate on the git fleetd runs in them):
@@ -648,12 +648,16 @@ func run(cmd string, args []string) error {
 		var out struct {
 			Agents       []daemon.Row    `json:"agents"`
 			Orchestrator *outbound.Quota `json:"orchestrator"`
+			Warnings     []string        `json:"warnings,omitempty"`
 		}
 		if err := c.do("GET", "/v1/status", nil, &out); err != nil {
 			return err
 		}
 		if asJSON || cmd == "status" && !isTerminal() {
 			return printJSON(out)
+		}
+		for _, w := range out.Warnings {
+			fmt.Fprintln(os.Stderr, "warning: "+w)
 		}
 		return table(out.Agents, out.Orchestrator)
 

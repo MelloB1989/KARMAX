@@ -264,7 +264,7 @@ func TestLinksSyncAroundBriefAndReport(t *testing.T) {
 	if atBrief != a {
 		t.Fatalf("mirror main at the brief = %q, want %s", atBrief, a)
 	}
-	if got := relays(lp.boxes["agent-02"]); len(got) != 1 || strings.Contains(got[0], "[fleetd]") {
+	if got := relays(lp.boxes["agent-02"]); len(got) != 1 || !strings.HasSuffix(got[0], "\n\n[fleetd] "+branchRule("agent-02")) {
 		t.Errorf("brief = %q", got)
 	}
 	b, err := os.ReadFile(f.cfg.LinksFile())
@@ -330,7 +330,7 @@ func TestStuckBaseNotesBrief(t *testing.T) {
 	lp := newLinkedPool(t, true)
 	lp.start(t, true)
 	f := lp.f
-	if note, err := f.syncOut(context.Background(), "agent-02", "proj"); note != "" || err != nil {
+	if note, err := f.syncOut(context.Background(), "agent-02", "proj"); note != branchRule("agent-02") || err != nil {
 		t.Fatal(note, err)
 	}
 	linkGit(t, lp.work, "switch", "-q", "-c", "side")
@@ -498,7 +498,7 @@ func TestForgedSandboxLineNotInBrief(t *testing.T) {
 		t.Errorf("sync error = %+v", v)
 	}
 	s.Box.Docker = real
-	if note, err := f.syncOut(context.Background(), "agent-02", "proj"); note != "" || err != nil {
+	if note, err := f.syncOut(context.Background(), "agent-02", "proj"); note != branchRule("agent-02") || err != nil {
 		t.Fatal(note, err)
 	}
 	if v := f.linkView("pc2"); v == nil || v.SyncErr != "" {

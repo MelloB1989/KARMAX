@@ -168,15 +168,17 @@ func (c Config) RsyncTo(h Host, jobID, worktree, filter string) ([]string, error
 	if worktree == "" {
 		return nil, errors.New("sched: rsync needs a worktree")
 	}
-	a := []string{"rsync", "-rlpt", "--compress", "--delete", "--mkpath", "--exclude=.git"}
+	// No --mkpath: macOS's rsync lacks it, so the remote shell makes the dir.
+	src := path.Join(c.JobDir(jobID), "src")
+	a := []string{"rsync", "-rlpt", "--compress", "--delete", "--exclude=.git"}
 	for _, d := range depDirs {
 		a = append(a, "--exclude="+d)
 	}
 	if filter != "" {
 		a = append(a, "--filter=merge "+filter)
 	}
-	a = append(a, "--rsh="+c.rsh(h, nil, bind(c.jobRoot(), c.jobRoot(), false)),
-		strings.TrimSuffix(worktree, "/")+"/", "env:"+path.Join(c.JobDir(jobID), "src")+"/")
+	a = append(a, "--rsh="+c.rsh(h, []string{"sh", "-c", `mkdir -p "$0" && exec "$@"`, src}, bind(c.jobRoot(), c.jobRoot(), false)),
+		strings.TrimSuffix(worktree, "/")+"/", "env:"+src+"/")
 	return a, nil
 }
 
@@ -191,7 +193,7 @@ func (c Config) RsyncFrom(h Host, jobID, dest string) ([]string, error) {
 	}
 	dir := c.JobDir(jobID)
 	art := path.Join(dir, "artifacts")
-	return []string{"rsync", "-rlpt", "--compress", "--mkpath", "--safe-links",
+	return []string{"rsync", "-rlpt", "--compress", "--safe-links",
 		"--rsh=" + c.rsh(h, []string{"sh", "-c", `mkdir -p "$0" && exec "$@"`, art}, bind(dir, dir, false)),
 		"env:" + art + "/", strings.TrimSuffix(dest, "/") + "/"}, nil
 }

@@ -106,7 +106,7 @@ drop() {
 	done)
 	[ -z "$left" ] || return 1
 	chmod -R u+w -- "$1" 2>/dev/null # Go's module cache is read-only
-	rm -rf --one-file-system -- "$1" 2>/dev/null
+	rm -rf --one-file-system -- "$1" 2>/dev/null || rm -rfx -- "$1" 2>/dev/null # GNU rm, else BSD rm
 	[ ! -e "$1" ]
 }
 

@@ -2,6 +2,7 @@ package safegit
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"net/url"
 	"os"
@@ -96,22 +97,39 @@ var scpURL = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9][A-Za-z0-9.-]*:[^:]
 // URLProtocol is the transport of a push remote's URL: ssh for ssh:// or user@host:path, https for https://. Any other
 // (a path, file://, ext::, fd::, a host that reads as an option) is refused.
 func URLProtocol(raw string) (string, error) {
+	shown := raw
+	if u, err := url.Parse(raw); err == nil {
+		u.User = nil // a token may be the user name
+		shown = u.String()
+	} else if strings.Contains(raw, "://") && strings.Contains(raw, "@") {
+		shown = "(a URL with credentials)"
+	}
 	if raw == "" || strings.ContainsFunc(raw, func(r rune) bool { return r <= ' ' || r == 0x7f }) || strings.Contains(raw, "::") {
-		return "", fmt.Errorf("remote URL %q: want ssh://, https:// or user@host:path", raw)
+		return "", fmt.Errorf("remote URL %q: want ssh://, https:// or user@host:path", shown)
 	}
 	if scheme, _, ok := strings.Cut(raw, "://"); ok {
 		u, err := url.Parse(raw)
 		proto := strings.ToLower(scheme)
 		if err != nil || (proto != "ssh" && proto != "https") || u.Hostname() == "" || strings.HasPrefix(u.Hostname(), "-") ||
 			strings.HasPrefix(u.User.Username(), "-") {
-			return "", fmt.Errorf("remote URL %q: want ssh://, https:// or user@host:path", raw)
+			return "", fmt.Errorf("remote URL %q: want ssh://, https:// or user@host:path", shown)
+		}
+		if _, pw := u.User.Password(); pw || (proto == "https" && u.User != nil) {
+			return "", fmt.Errorf("remote URL of host %s carries credentials, which every ps shows: give an https token by push_token_env", u.Hostname())
 		}
 		return proto, nil
 	}
 	if scpURL.MatchString(raw) && !strings.HasPrefix(raw, "-") {
 		return "ssh", nil
 	}
-	return "", fmt.Errorf("remote URL %q: want ssh://, https:// or user@host:path", raw)
+	return "", fmt.Errorf("remote URL %q: want ssh://, https:// or user@host:path", shown)
+}
+
+// TokenEnv is git's environment for an https remote with a token: a Basic Authorization header for that URL alone, as
+// GIT_CONFIG_COUNT config, never on argv.
+func TokenEnv(rawURL, user, token string) []string {
+	auth := base64.StdEncoding.EncodeToString([]byte(user + ":" + token))
+	return []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http." + rawURL + ".extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Basic " + auth}
 }
 
 func vars() []string {

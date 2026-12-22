@@ -174,8 +174,8 @@ func TestRsync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "rsync -rlpt --compress --delete --mkpath --exclude=.git --exclude=node_modules/ --exclude=.venv/ --filter=merge /var/lib/fleetd/jobs/j1.filter" +
-		" --rsh=docker --context 'build 1' run --rm -i --network none --user 1000:1000 --mount type=bind,src=/var/lib/fleet/jobs,dst=/var/lib/fleet/jobs --entrypoint= fleet-agent:1" +
+	want := "rsync -rlpt --compress --delete --exclude=.git --exclude=node_modules/ --exclude=.venv/ --filter=merge /var/lib/fleetd/jobs/j1.filter" +
+		" --rsh=docker --context 'build 1' run --rm -i --network none --user 1000:1000 --mount type=bind,src=/var/lib/fleet/jobs,dst=/var/lib/fleet/jobs --entrypoint= fleet-agent:1 sh -c 'mkdir -p \"$0\" && exec \"$@\"' /var/lib/fleet/jobs/j1/src" +
 		" /work/wt/repo/ env:/var/lib/fleet/jobs/j1/src/"
 	if s := strings.Join(to, " "); s != want {
 		t.Errorf("got  %s\nwant %s", s, want)
@@ -283,8 +283,28 @@ func TestRsyncFilters(t *testing.T) {
 			from[i] = "--rsh=" + pre
 		}
 	}
+	if slices.Contains(from, "--mkpath") {
+		t.Error("--mkpath: macOS's rsync has none")
+	}
 	if out, err := exec.Command(rsync, from[1:]...).CombinedOutput(); err != nil {
 		t.Errorf("a missing artifacts dir failed: %v %s", err, out)
+	}
+	// RsyncTo's remote shell makes the job's src dir, as --mkpath did.
+	to, err := c.RsyncTo(host("build-1", 1, 1, 1), "j2", src, filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, a := range to {
+		if rsh, ok := strings.CutPrefix(a, "--rsh="); ok {
+			_, pre, _ := strings.Cut(rsh, cfg.Image+" ")
+			to[i] = "--rsh=" + pre
+		}
+	}
+	if out, err := exec.Command(rsync, to[1:]...).CombinedOutput(); err != nil {
+		t.Errorf("ship to a new job dir: %v %s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(c.JobDir("j2"), "src", "main.go")); err != nil {
+		t.Errorf("shipped: %v", err)
 	}
 	art := filepath.Join(c.JobDir("j1"), "artifacts")
 	os.WriteFile(filepath.Join(art, "report.xml"), []byte("ok"), 0o644)

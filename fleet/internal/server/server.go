@@ -429,7 +429,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			return out, nil
 		}
 		out := map[string]any{"agents": rows}
-		if w, ok := ops.(interface{ Warnings() []string }); ok && len(w.Warnings()) > 0 {
+		if w, ok := innerOps(ops).(interface{ Warnings() []string }); ok && len(w.Warnings()) > 0 {
 			out["warnings"] = w.Warnings() // a lead that can act as the operator: the TUI's banner
 		}
 		if orch != nil {

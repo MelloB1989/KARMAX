@@ -697,3 +697,32 @@ func TestSessionsAreInboxesAndTheirNamesBelongToTheirPerson(t *testing.T) {
 		t.Fatalf("cursor went back: %d", c)
 	}
 }
+
+func TestSetTaskBranch(t *testing.T) {
+	db := open(t)
+	_ = db.OpenTask("T1", "agent-03", "operator", t0)
+	_ = db.OpenTask("T2", "agent-04", "operator", t0)
+	_ = db.CloseTask("T2", t0.Add(time.Hour), "done", "", "")
+	for _, c := range []struct {
+		id, branch string
+		want       bool
+	}{
+		{"T1", "fleet/agent-03/a", true},
+		{"T1", "fleet/agent-03/b", false}, // one on record is kept
+		{"T2", "fleet/agent-04/a", false}, // closed
+		{"T9", "fleet/agent-09/a", false}, // no such task
+	} {
+		if got, err := db.SetTaskBranch(c.id, c.branch); err != nil || got != c.want {
+			t.Errorf("SetTaskBranch(%s, %s) = %v, %v", c.id, c.branch, got, err)
+		}
+	}
+	if task, err := db.Task("T1"); err != nil || task.Branch != "fleet/agent-03/a" {
+		t.Errorf("T1 = %+v, %v", task, err)
+	}
+	if err := db.CloseTask("T1", t0.Add(time.Hour), "done", "fleet/agent-03/c", ""); err != nil {
+		t.Fatal(err)
+	}
+	if task, _ := db.Task("T1"); task.Branch != "fleet/agent-03/c" {
+		t.Errorf("done --branch did not win: %q", task.Branch)
+	}
+}
