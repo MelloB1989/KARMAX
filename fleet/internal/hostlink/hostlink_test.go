@@ -3,6 +3,7 @@ package hostlink
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -388,5 +389,166 @@ func TestRunWhy(t *testing.T) {
 		if got := runWhy(tc.stderr, tc.stdout); got != tc.want {
 			t.Errorf("runWhy(%q, %q) = %q, want %q", tc.stderr, tc.stdout, got, tc.want)
 		}
+	}
+}
+
+// When fleetd stops, every master is asked to exit (-O exit) and closes by
+// itself, so the host ends its session and frees the forwards at once.
+func TestSetStopExitsMasters(t *testing.T) {
+	dir := t.TempDir()
+	gone := filepath.Join(dir, "gone")
+	var exits atomic.Int32
+	ups := make(chan struct{}, 4)
+	l := New(Spec{Host: "runner-1", Target: "x", Dir: filepath.Join(dir, "link")}, func(s Status) {
+		if s.Up {
+			ups <- struct{}{}
+		}
+	})
+	l.Command = func(ctx context.Context, argv []string) *exec.Cmd {
+		return exec.CommandContext(ctx, "sh", "-c", `while [ ! -e "$0" ]; do sleep 0.02; done; echo clean > "$0.clean"`, gone)
+	}
+	l.Check = func(context.Context) error { return nil }
+	l.Exit = func(context.Context) error {
+		exits.Add(1)
+		return os.WriteFile(gone, nil, 0o600)
+	}
+	s := &Set{links: map[string]*Link{"runner-1": l}}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.Start(ctx)
+	select {
+	case <-ups:
+	case <-time.After(5 * time.Second):
+		t.Fatal("never up")
+	}
+	exits.Store(0) // the leftover check before the master started
+	cancel()
+	began := time.Now()
+	if !s.Wait(5 * time.Second) {
+		t.Fatal("the link did not stop")
+	}
+	if exits.Load() != 1 {
+		t.Errorf("%d -O exit on stop, want 1", exits.Load())
+	}
+	if b, err := os.ReadFile(gone + ".clean"); err != nil || string(b) != "clean\n" {
+		t.Errorf("the master did not close by itself (%v): it was killed", err)
+	}
+	if d := time.Since(began); d >= l.StopTimeout {
+		t.Errorf("stop took %s", d)
+	}
+}
+
+// A master that does not answer -O exit is killed within StopTimeout.
+func TestSetStopKillsLingering(t *testing.T) {
+	l := New(Spec{Host: "runner-1", Target: "x", Dir: t.TempDir()}, nil)
+	l.Command = func(ctx context.Context, argv []string) *exec.Cmd { return exec.CommandContext(ctx, "sleep", "30") }
+	l.Check = func(context.Context) error { return nil }
+	l.Exit = func(context.Context) error { return errors.New("no control socket") }
+	l.StopTimeout = 200 * time.Millisecond
+	s := &Set{links: map[string]*Link{"runner-1": l}}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.Start(ctx)
+	for !l.Up() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if !s.Wait(5 * time.Second) {
+		t.Fatal("a lingering master held the stop")
+	}
+}
+
+const ssOut = `self 4100
+LISTEN 0      128        172.17.0.1:7879      0.0.0.0:*    users:(("sshd",pid=3001,fd=10))
+LISTEN 0      128        172.17.0.1:4318      0.0.0.0:*    users:(("sshd",pid=3001,fd=11))
+LISTEN 0      128             [::1]:4318         [::]:*    users:(("sshd-session",pid=3002,fd=9),("sshd-session",pid=3003,fd=9))
+LISTEN 0      4096        127.0.0.1:8080      0.0.0.0:*    users:(("sshd",pid=3004,fd=7))
+LISTEN 0      4096          0.0.0.0:7879      0.0.0.0:*    users:(("node",pid=3005,fd=20))
+LISTEN 0      128           0.0.0.0:7879      0.0.0.0:*    users:(("sshd",pid=4100,fd=3))
+LISTEN 0      128           0.0.0.0:22        0.0.0.0:*
+`
+
+// Only the sshd sessions on the forwards' ports are stale: not another
+// port's, not another program's, and never the listing's own session.
+func TestStaleSessions(t *testing.T) {
+	ports := map[string]bool{"7879": true, "4318": true}
+	for _, tc := range []struct {
+		name, out string
+		want      []Stale
+	}{
+		{"stale", ssOut, []Stale{{3001, "sshd", []string{"7879", "4318"}}, {3002, "sshd-session", []string{"4318"}}, {3003, "sshd-session", []string{"4318"}}}},
+		{"none", "self 4100\nLISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n", nil},
+		{"no self line", strings.SplitN(ssOut, "\n", 2)[1], nil},
+		{"empty", "", nil},
+	} {
+		got := StaleSessions(tc.out, ports)
+		if len(got) != len(tc.want) {
+			t.Errorf("%s: got %+v, want %+v", tc.name, got, tc.want)
+			continue
+		}
+		for i := range got {
+			if got[i].Pid != tc.want[i].Pid || got[i].Command != tc.want[i].Command || !slices.Equal(got[i].Ports, tc.want[i].Ports) {
+				t.Errorf("%s: got %+v, want %+v", tc.name, got, tc.want)
+			}
+		}
+	}
+}
+
+// A master the host refuses a forward ("remote port forwarding failed")
+// lists the host's listeners without the master and ends only the stale
+// sessions, logging what it ended.
+func TestFreeForwards(t *testing.T) {
+	l := New(Spec{Host: "runner-1", Target: "x", Dir: t.TempDir(), Forwards: fwds}, nil)
+	l.Command = func(ctx context.Context, argv []string) *exec.Cmd {
+		return exec.CommandContext(ctx, "sh", "-c", "echo 'Error: remote port forwarding failed for listen port 7879' >&2; exit 255")
+	}
+	l.Check = func(context.Context) error { return errors.New("no") }
+	l.Exit = func(context.Context) error { return nil }
+	l.MinBackoff = time.Hour
+	var mu sync.Mutex
+	var scripts, logs []string
+	ended := make(chan struct{})
+	l.Direct = func(_ context.Context, script string) ([]byte, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		scripts = append(scripts, script)
+		if script == listScript {
+			return []byte(ssOut), nil
+		}
+		defer close(ended)
+		return []byte("3001\n3002\n3003\n"), nil
+	}
+	l.Log = func(format string, args ...any) {
+		mu.Lock()
+		logs = append(logs, fmt.Sprintf(format, args...))
+		mu.Unlock()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go l.Run(ctx)
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no stale session ended")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(scripts) != 2 || !strings.Contains(scripts[1], "for p in 3001 3002 3003;") {
+		t.Fatalf("scripts = %q", scripts)
+	}
+	if len(logs) != 1 || !strings.Contains(logs[0], "sshd pid 3001 on 7879, 4318") || strings.Contains(logs[0], "4100") {
+		t.Errorf("logs = %q", logs)
+	}
+	if st := l.Status(); st.Up || !strings.Contains(st.Err, forwardFailed) {
+		t.Errorf("status = %+v", st)
+	}
+}
+
+// A direct connection never uses the master's control socket.
+func TestDirectArgv(t *testing.T) {
+	g := strings.Join(spec.DirectArgv("ss -Htlpn"), " ")
+	if !strings.HasPrefix(g, "ssh -o ControlMaster=no -o ControlPath=none -F none ") || !strings.HasSuffix(g, " -T fleet@runner-1.example.com -- ss -Htlpn") {
+		t.Errorf("direct = %s", g)
+	}
+	if strings.Contains(g, "-R ") {
+		t.Errorf("direct carries forwards: %s", g)
 	}
 }

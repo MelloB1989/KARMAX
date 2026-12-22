@@ -82,6 +82,14 @@ func (f *Fleet) StartLinks(ctx context.Context) {
 	f.links.set.Start(ctx)
 }
 
+// StopLinks waits, at most d, for every link's master to close once
+// StartLinks' ctx has ended, so the hosts free its forwards at once.
+func (f *Fleet) StopLinks(d time.Duration) {
+	if !f.links.set.Wait(d) {
+		f.Log("links: not every master closed within %s", d)
+	}
+}
+
 func (f *Fleet) initLinks(ctx context.Context) {
 	l := &f.links
 	l.ctx = ctx
@@ -94,6 +102,8 @@ func (f *Fleet) initLinks(ctx context.Context) {
 		if !s.Up {
 			d["err"] = s.Err
 			f.Log("link to %s is down: %s", s.Host, s.Err)
+		} else {
+			f.Log("link to %s is up", s.Host)
 		}
 		f.event(s.Host, kind, "", d)
 	})
@@ -101,6 +111,9 @@ func (f *Fleet) initLinks(ctx context.Context) {
 	l.seen, l.synced, l.syncErr = map[string]map[string]bool{}, map[string]time.Time{}, map[string]map[string]string{}
 	l.skipped, l.booting = map[string]string{}, map[string]bool{}
 	for _, h := range f.cfg.HostNames() {
+		if lk, ok := l.set.Link(h); ok {
+			lk.Log = f.Log
+		}
 		sp, ok := hostlink.SpecFor(f.cfg, h)
 		switch {
 		case !ok:

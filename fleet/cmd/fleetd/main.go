@@ -242,6 +242,8 @@ func run(cfgPath string, once bool) error {
 	if once {
 		tick(ctx)
 		f.Settle() // the passes the tick started end before the ledger closes
+		stop()
+		f.StopLinks(5 * time.Second) // each master closes its ssh session cleanly
 		return nil
 	}
 
@@ -362,7 +364,8 @@ func run(cfgPath string, once bool) error {
 			}
 			cancel()
 			<-alerts
-			f.Shutdown() // the plans and snapshots passes, cancelled and waited for before the ledger closes
+			f.Shutdown()                 // the plans and snapshots passes, cancelled and waited for before the ledger closes
+			f.StopLinks(5 * time.Second) // the masters began closing with ctx; a host frees the forwards at once
 			log.Printf("stopped")
 			return nil
 		case <-t.C:
