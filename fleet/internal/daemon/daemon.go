@@ -189,13 +189,7 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		modelPoll: modelPoll, modelWait: modelWait, sessionWait: sessionWait, orchestratorAskPoll: orchestratorAskPoll,
 		leadBriefTries: leadBriefTries, leadBriefEvery: leadBriefEvery, jobBoardLimit: jobBoardLimit,
 		sudoCheck: sudoCheck, rescueHere: rescueHere, hostRun: HostRun, hostDocker: HostDocker}
-	untrusted, gitbox, _ := gitSandbox(cfg)
-	safegit.Configure(safegit.Options{
-		Alert:   func(repo, why string) { f.alert(context.Background(), "", "git refused "+repo+": "+why) },
-		Warn:    func(repo, why string) { f.Log("git: %s: %s", repo, why) },
-		Trusted: f.repoTrusted, Protocols: cfg.Git.AllowProtocols,
-		Untrusted: untrusted, Box: gitbox,
-	})
+	configureGit(f.gitOptions())
 	f.hostExec = f.rshHost
 	f.cleanIn, f.cleanHere, f.lastCleanup = f.rshHost, cleanup.Local, lastCleanupAt(db)
 	for _, name := range append(cfg.WorkerNames(), cfg.Orchestrator.Name, "") {
@@ -611,6 +605,20 @@ func (f *Fleet) deliverOutbox(ctx context.Context, name string, b Box, msgs []re
 		if err := b.AckOutbox(ctx, gone); err != nil {
 			f.Log("ack outbox %s: %v", name, err)
 		}
+	}
+}
+
+// configureGit sets the git options of the whole process; the tests, which build many Fleets, turn it off.
+var configureGit = safegit.Configure
+
+// gitOptions are safegit's options for this Fleet.
+func (f *Fleet) gitOptions() safegit.Options {
+	untrusted, gitbox, _ := gitSandbox(f.cfg)
+	return safegit.Options{
+		Alert:   func(repo, why string) { f.alert(context.Background(), "", "git refused "+repo+": "+why) },
+		Warn:    func(repo, why string) { f.Log("git: %s: %s", repo, why) },
+		Trusted: f.repoTrusted, Protocols: f.cfg.Git.AllowProtocols,
+		Untrusted: untrusted, Box: gitbox,
 	}
 }
 

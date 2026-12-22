@@ -68,8 +68,9 @@ func exists(path string) bool { _, err := os.Stat(path); return err == nil }
 
 // rescueLocally runs the rescue script here, for a container's worktrees
 // too; fleetd's git may push to the tests' remotes on disk.
-func rescueLocally(f *Fleet) {
-	safegit.Configure(safegit.Options{Trusted: f.repoTrusted, Protocols: "file:ssh:https"})
+func rescueLocally(t *testing.T, f *Fleet) {
+	t.Helper()
+	useGitOptions(t, safegit.Options{Trusted: f.repoTrusted, Protocols: "file:ssh:https"})
 	in := f.cleanIn
 	f.cleanIn = func(ctx context.Context, worker, script string, args ...string) ([]byte, error) {
 		switch script {
@@ -100,7 +101,7 @@ func TestATasksWorktreesAreRescuedAndRemovedWhenItEnds(t *testing.T) {
 	// Not parallel: rescueLocally sets safegit.Configure, which is process-wide.
 	f, boxes, _ := newSlots(t)
 	f.cfg.Code = t.TempDir()
-	rescueLocally(f)
+	rescueLocally(t, f)
 	remote, repo := gitRepos(t)
 	wt := t.TempDir()
 	clean, dirty := filepath.Join(wt, "repo.agent-01-clean"), filepath.Join(wt, "repo.agent-01-dirty")
@@ -181,7 +182,7 @@ func TestATasksWorktreesAreRescuedAndRemovedWhenItEnds(t *testing.T) {
 func TestAWorktreeWhoseRescueCannotBePushedIsKeptAndTriedAgain(t *testing.T) {
 	// Not parallel: rescueLocally sets safegit.Configure, which is process-wide.
 	f, boxes, _ := newSlots(t)
-	rescueLocally(f)
+	rescueLocally(t, f)
 	remote, repo := gitRepos(t)
 	dirty := filepath.Join(t.TempDir(), "repo.agent-01-dirty")
 	worktree(t, repo, dirty, "fleet/agent-01/dirty")
@@ -371,7 +372,7 @@ func TestTheScheduledPassNeverForcesAWorktree(t *testing.T) {
 	// Not parallel: rescueLocally sets safegit.Configure, which is process-wide.
 	f, _, _ := newSlots(t)
 	f.cfg.Code = t.TempDir()
-	rescueLocally(f)
+	rescueLocally(t, f)
 	remote, repo := gitRepos(t)
 	old := filepath.Join(f.cfg.Code, ".worktrees", "agent-01", "old")
 	worktree(t, repo, old, "fleet/agent-01/old")
@@ -399,7 +400,7 @@ func TestOnDoneOffLeavesATasksWorktrees(t *testing.T) {
 	f, boxes, _ := newSlots(t)
 	off := false
 	f.cfg.Cleanup.OnDone = &off
-	rescueLocally(f)
+	rescueLocally(t, f)
 	_, repo := gitRepos(t)
 	dirty := filepath.Join(t.TempDir(), "repo.agent-01-dirty")
 	worktree(t, repo, dirty, "fleet/agent-01/dirty")
@@ -428,7 +429,7 @@ func TestOnDoneOffLeavesATasksWorktrees(t *testing.T) {
 func TestAParkedTasksWorktreeIsThereWhenItResumes(t *testing.T) {
 	// Not parallel: rescueLocally sets safegit.Configure, which is process-wide.
 	f, boxes, _, _ := projectFleet(t, `milestones: [{id: m1, tasks: [{id: cart}, {id: checkout}]}]`)
-	rescueLocally(f)
+	rescueLocally(t, f)
 	ctx := context.Background()
 	base := time.Now().Truncate(time.Second).Add(-time.Hour)
 	at := func(m int) time.Time { return base.Add(time.Duration(m) * time.Minute) }
@@ -510,7 +511,7 @@ func TestOnlyAFinalOutcomeRemovesATasksWorktrees(t *testing.T) {
 	} {
 		t.Run(tc.outcome, func(t *testing.T) {
 			f, _, _ := newSlots(t)
-			rescueLocally(f)
+			rescueLocally(t, f)
 			_, repo := gitRepos(t)
 			wt := filepath.Join(t.TempDir(), "repo.agent-01-x")
 			worktree(t, repo, wt, "fleet/agent-01/x")
@@ -555,7 +556,7 @@ func TestTheDropRechecksTheTask(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, _, _ := newSlots(t)
-			rescueLocally(f)
+			rescueLocally(t, f)
 			in := f.cleanIn
 			f.cleanIn = func(ctx context.Context, worker, script string, args ...string) ([]byte, error) {
 				if script == agent.SessionUsingScript {
@@ -593,7 +594,7 @@ func TestTheDropRechecksTheTask(t *testing.T) {
 func TestARescueThatLeavesFilesOutIsKeptForReview(t *testing.T) {
 	// Not parallel: rescueLocally sets safegit.Configure, which is process-wide.
 	f, _, out := newSlots(t)
-	rescueLocally(f)
+	rescueLocally(t, f)
 	_, repo := gitRepos(t)
 	wt := filepath.Join(t.TempDir(), "repo.agent-01-x")
 	worktree(t, repo, wt, "fleet/agent-01/x")
@@ -633,7 +634,7 @@ func TestAWorktreeKeptForReviewGoesOnlyWhenReleased(t *testing.T) {
 	// Not parallel: rescueLocally sets safegit.Configure, which is process-wide.
 	f, _, _ := newSlots(t)
 	f.cfg.Code = t.TempDir()
-	rescueLocally(f)
+	rescueLocally(t, f)
 	remote, repo := gitRepos(t)
 	dir := filepath.Join(f.cfg.Code, ".worktrees", "agent-01")
 	wt, other := filepath.Join(dir, "x"), filepath.Join(dir, "y")
@@ -725,7 +726,7 @@ func TestReleaseLeavesTheWorktree(t *testing.T) {
 func TestARotationRemovesNoWorktreeATaskMayWant(t *testing.T) {
 	// Not parallel: rescueLocally sets safegit.Configure, which is process-wide.
 	f, _, _ := newSlots(t)
-	rescueLocally(f)
+	rescueLocally(t, f)
 	_, repo := gitRepos(t)
 	dir := t.TempDir()
 	free, nested, row, parked := filepath.Join(dir, "repo.agent-01-free"), filepath.Join(dir, "repo.agent-01-nested"),
