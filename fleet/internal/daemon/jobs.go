@@ -60,21 +60,22 @@ type shipped struct {
 
 // schedState is the scheduler wiring's state (jobs.go, jobhosts.go, artifacts.go).
 type schedState struct {
-	mu     sync.Mutex
-	hosts  jobHosts
-	clock  func() time.Time
-	last   time.Time            // the last tick that placed and reaped
-	pruned time.Time            // the last prune of old artifacts and logs
-	seen   map[string]time.Time // when each build host last answered
-	down   map[string]bool      // build hosts whose last probe failed
-	live   map[string]context.CancelCauseFunc
-	follow map[string]bool      // live runners following their container
-	orphan map[string]time.Time // when a followed job's container was first found gone
-	swept  map[string]bool      // build hosts swept of leftovers since fleetd started
-	prev   sched.Episodes
-	misses sched.Misses
-	sent   map[string]bool // alert keys already sent
-	wg     sync.WaitGroup
+	mu      sync.Mutex
+	hosts   jobHosts
+	clock   func() time.Time
+	last    time.Time            // the last tick that placed and reaped
+	pruned  time.Time            // the last prune of old artifacts and logs
+	seen    map[string]time.Time // when each build host last answered
+	down    map[string]bool      // build hosts whose last probe failed
+	stopped map[string]bool      // build hosts whose last two probes failed
+	live    map[string]context.CancelCauseFunc
+	follow  map[string]bool      // live runners following their container
+	orphan  map[string]time.Time // when a followed job's container was first found gone
+	swept   map[string]bool      // build hosts swept of leftovers since fleetd started
+	prev    sched.Episodes
+	misses  sched.Misses
+	sent    map[string]bool // alert keys already sent
+	wg      sync.WaitGroup
 }
 
 var (
@@ -102,7 +103,7 @@ func (f *Fleet) schedInit() *schedState {
 		s.follow, s.orphan, s.swept = map[string]bool{}, map[string]time.Time{}, map[string]bool{}
 	}
 	if s.down == nil {
-		s.down = map[string]bool{}
+		s.down, s.stopped = map[string]bool{}, map[string]bool{}
 	}
 	return s
 }
@@ -543,14 +544,15 @@ func (f *Fleet) tickJobs(ctx context.Context, now time.Time) {
 	s.last = now
 	s.mu.Unlock()
 
+	observed := f.observeBuildHosts(ctx, now)
+	f.sweepBuildHosts(ctx, observed)
+	// Read after the probes, so a job queued while they ran is placed this tick.
 	jobs, err := f.db.Jobs(ledger.JobQuery{States: openJobStates, Limit: 1000})
 	if err != nil {
 		f.Log("ledger: jobs: %v", err)
 		return
 	}
 	jobs = f.expireQueued(jobs, now)
-	observed := f.observeBuildHosts(ctx, now)
-	f.sweepBuildHosts(ctx, observed)
 	jobs = f.reapJobs(ctx, jobs, observed, now)
 	f.placeJobs(ctx, jobs, now)
 	f.capacityAlerts(ctx, jobs, now)
@@ -579,34 +581,58 @@ func (f *Fleet) expireQueued(jobs []ledger.Job, now time.Time) []ledger.Job {
 	return keep
 }
 
-// observeBuildHosts lists each reachable host's job containers; a host that
-// does not answer is left out.
+// Probe timeouts: a host that answered last time may be slow; one that did not
+// and can be woken is most likely stopped, and a stopped VM never answers.
+const (
+	probeTimeout     = 30 * time.Second
+	downProbeTimeout = 5 * time.Second
+)
+
+// observeBuildHosts lists each reachable host's job containers, probing the
+// hosts in parallel; a host that does not answer is left out.
 func (f *Fleet) observeBuildHosts(ctx context.Context, now time.Time) map[string][]sched.Container {
 	s := &f.sched
 	out := map[string][]sched.Container{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
 	for _, name := range f.cfg.BuildHostNames() {
 		h, _, _ := f.buildHost(name)
-		c, cancel := context.WithTimeout(ctx, 30*time.Second)
-		cs, err := s.hosts.Containers(c, h)
-		cancel()
 		s.mu.Lock()
 		was := s.down[name]
-		s.down[name] = err != nil
-		if err == nil {
-			s.seen[name] = now
-		}
 		s.mu.Unlock()
-		if err != nil {
-			if !was {
-				f.Log("build host %s does not answer: %v", name, err)
+		timeout := probeTimeout
+		if was && len(f.cfg.BuildHosts[name].Wake) > 0 {
+			timeout = downProbeTimeout
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c, cancel := context.WithTimeout(ctx, timeout)
+			cs, err := s.hosts.Containers(c, h)
+			cancel()
+			s.mu.Lock()
+			s.down[name] = err != nil
+			// Down at two probes in a row: EnsureHost wakes it without a ping.
+			s.stopped[name] = err != nil && was
+			if err == nil {
+				s.seen[name] = now
 			}
-			continue
-		}
-		if was {
-			f.Log("build host %s answers again", name)
-		}
-		out[name] = cs
+			s.mu.Unlock()
+			if err != nil {
+				if !was {
+					f.Log("build host %s does not answer: %v", name, err)
+				}
+				return
+			}
+			if was {
+				f.Log("build host %s answers again", name)
+			}
+			mu.Lock()
+			out[name] = cs
+			mu.Unlock()
+		}()
 	}
+	wg.Wait()
 	return out
 }
 
@@ -840,7 +866,7 @@ func (f *Fleet) placeJobs(ctx context.Context, jobs []ledger.Job, now time.Time)
 			up[p.Host] = ok
 			if ok {
 				f.sched.mu.Lock()
-				f.sched.seen[p.Host], f.sched.down[p.Host] = now, false
+				f.sched.seen[p.Host], f.sched.down[p.Host], f.sched.stopped[p.Host] = now, false, false
 				f.sched.mu.Unlock()
 			}
 		}
@@ -875,7 +901,7 @@ func (f *Fleet) placeJob(j ledger.Job, host string, perHost map[string]int, now 
 }
 
 // placeHosts is the build hosts as placement sees them: one not reached lately takes no new jobs, nor
-// one that can be woken and failed its last probe (EnsureHost pings it before it wakes it).
+// one that can be woken and failed its last probe (EnsureHost decides whether to wake it).
 func (f *Fleet) placeHosts(now time.Time) []sched.Host {
 	s := &f.sched
 	s.mu.Lock()
