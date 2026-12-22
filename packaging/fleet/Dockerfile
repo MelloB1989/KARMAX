@@ -14,6 +14,9 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY fleet/go.mod fleet/go.sum ./fleet/
+# fleetctl's engine is the caveman submodule (a replace in fleet/go.mod).
+COPY fleet/third_party/ ./fleet/third_party/
+RUN test -f fleet/third_party/caveman/go.mod || { echo "fleet/third_party/caveman is empty: run 'git submodule update --init --depth 1 fleet/third_party/caveman' in the source tree, then build again" >&2; exit 1; }
 RUN cd fleet && go mod download
 COPY . .
 # The karmax CLI talks to the daemon on the host over its API; a pure-Go
