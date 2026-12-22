@@ -24,6 +24,7 @@ func TestMain(m *testing.M) {
 		os.Setenv(k, v)
 	}
 	safegit.ServeHelper()
+	configureGit = func(safegit.Options) {} // process-wide: a test that needs a Fleet's calls useGitOptions
 	code := m.Run()
 	if tmpl.dir != "" {
 		os.RemoveAll(tmpl.dir)

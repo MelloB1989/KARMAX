@@ -12,6 +12,7 @@ import (
 func TestARepoTrustedPassesTheGateUntilItsConfigChanges(t *testing.T) {
 	// Not parallel: safegit's Trusted callback is process-wide.
 	f, _, _ := newFleet(t)
+	useGitOptions(t, f.gitOptions())
 	f.cfg.Code = t.TempDir()
 	repo := filepath.Join(f.cfg.Code, "app")
 	for _, args := range [][]string{{"init", "-q", "-b", "main", repo}, {"-C", repo, "config", "url.https://example.com/.insteadOf", "git@example.com:"}} {
