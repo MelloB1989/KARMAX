@@ -4,6 +4,7 @@
 # containers), provisioned for fleetd to drive over ssh. Run by whoever holds gcloud auth.
 #
 #   fleet-gcp up runner|build NAME [--type c2d-standard-8] [--zone asia-south1-a] [--disk 200]
+#                              [--types T1,T2,…] [--ondemand-fallback]
 #                              [--spot] [--idle-stop 30m] [--project P] [--network fleet-net]
 #                              [--ssh-from CIDR[,CIDR]] [--ssh-from-add CIDR[,CIDR]] [--ssh-key FILE] [--uid N] [--gid N]
 #                              [--ssh-user fleet] [--agent-user agent] [--code-user fleet-git]
@@ -14,7 +15,8 @@
 #   fleet-gcp down NAME [--yes]
 #   fleet-gcp ls
 #   fleet-gcp net-down [--network fleet-net] [--yes]
-#   fleet-gcp stop NAME | start NAME
+#   fleet-gcp stop NAME
+#   fleet-gcp start NAME [--types T1,T2,…] [--ondemand-fallback]
 #   fleet-gcp ssh-config NAME [--identity FILE] [--role runner|build, for --dry-run]
 #
 # --ssh-from is IPv4 CIDRs only (find yours with `curl -4 ifconfig.me`) and is REQUIRED when `up`
@@ -23,6 +25,7 @@
 # Each VM gets a reserved
 # static external IPv4 (fleet-ip-NAME, released by `down`) so its address survives stop/start;
 # --ephemeral-ip opts out. net-down deletes the ssh rule and the network once no fleet VM is left.
+# start and up try machine types in turn when a type has no spot capacity: see fleet-gcp.md.
 # The VM named fleet-build-1 (the CI box) is refused by every command.
 #
 # Each VM has three users: --ssh-user (fleetd's ssh login, docker group, a uid of its own), whose
@@ -45,12 +48,12 @@
 set -euo pipefail
 
 die() { echo "fleet-gcp: $*" >&2; exit 2; }
-use() { sed -n '4,19p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+use() { sed -n '4,21p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 startup=$here/fleet-gcp-startup.sh
 dry=0 project=${FLEET_GCP_PROJECT:-} zone=${FLEET_GCP_ZONE:-asia-south1-a}
-type=${FLEET_GCP_TYPE:-c2d-standard-8} network=${FLEET_GCP_NETWORK:-fleet-net}
+type=${FLEET_GCP_TYPE:-c2d-standard-8} type_given=${FLEET_GCP_TYPE:+1} types='' ondemand=0 network=${FLEET_GCP_NETWORK:-fleet-net}
 disk=200 spot=0 idle='' yes=0 ssh_from='' ssh_add='' ssh_key='' user=fleet identity=''
 agent_user=agent code_user=fleet-git mirror_dir=/srv/fleet/mirror restart=0
 uid='' gid='' code='' home='' want_role='' ephemeral=0
@@ -93,7 +96,9 @@ while [ $# -gt 0 ]; do
     --dry-run) dry=1; shift ;;
     --project) project=${2:?}; shift 2 ;;
     --zone) zone=${2:?}; shift 2 ;;
-    --type) type=${2:?}; shift 2 ;;
+    --type) type=${2:?}; type_given=1; shift 2 ;;
+    --types) types=${2:?}; shift 2 ;;
+    --ondemand-fallback) ondemand=1; shift ;;
     --disk) disk=${2:?}; shift 2 ;;
     --network) network=${2:?}; shift 2 ;;
     --spot) spot=1; shift ;;
@@ -196,6 +201,125 @@ meta_of() {
   QUIET=1 DRY='' gq "${inst[@]}" describe "$name" --zone "$zone" "${proj[@]}" --format "value(metadata.items.extract($1).flatten())" || true
 }
 
+default_types=c2d-standard-8,n2d-standard-8,n2-standard-8,e2-standard-8,t2d-standard-8
+min_mem_mb=${FLEET_GCP_MIN_MEM_MB:-32768}
+
+# label_enc / label_dec: a type list as a GCE label value (no commas; c2d-standard-8 is kept as c2d-8
+# so five types fit in 63 characters), and back.
+label_enc() {
+  local a t o=()
+  IFS=, read -ra a <<<"$1"
+  for t in "${a[@]}"; do
+    if [[ $t =~ ^([a-z0-9]+)-standard-([0-9]+)$ ]]; then t=${BASH_REMATCH[1]}-${BASH_REMATCH[2]}; fi
+    o+=("$t")
+  done
+  (IFS=_; echo "${o[*]}")
+}
+label_dec() {
+  local a t o=()
+  IFS=_ read -ra a <<<"$1"
+  for t in "${a[@]}"; do
+    if [[ $t =~ ^([a-z0-9]+)-([0-9]+)$ ]]; then t=${BASH_REMATCH[1]}-standard-${BASH_REMATCH[2]}; fi
+    o+=("$t")
+  done
+  (IFS=,; echo "${o[*]}")
+}
+
+# order_types LIST PREFERRED: the types space-separated, the preferred first, no repeats.
+order_types() {
+  local a t
+  IFS=, read -ra a <<<"$2,$1"
+  for t in "${a[@]}"; do [ -z "$t" ] || printf '%s\n' "$t"; done | awk '!seen[$0]++' | paste -sd' ' -
+}
+
+check_types() { # each a GCE machine type name
+  local a t
+  IFS=, read -ra a <<<"$1"
+  [ "${#a[@]}" -gt 0 ] || die "--types is a comma list of machine types"
+  for t in "${a[@]}"; do [[ $t =~ ^[a-z][-a-z0-9]*[a-z0-9]$ ]] || die "'$t' is not a machine type name"; done
+}
+
+# offered TYPE: the zone has it, with memory enough for a build host; a note says why when not.
+offered() {
+  local row mem
+  row=$(DRY="$1"$'\t'"$min_mem_mb" gq compute machine-types list --zones "$zone" "${proj[@]}" --filter "name=$1" --format 'value(name,memoryMb)') ||
+    die "could not list the machine types of $zone"
+  if [ -z "$row" ]; then echo "fleet-gcp: $1 is not offered in $zone; skipping it" >&2; return 1; fi
+  mem=${row##*$'\t'}
+  if [[ $mem =~ ^[0-9]+$ ]] && [ "$mem" -lt "$min_mem_mb" ]; then
+    echo "fleet-gcp: $1 has ${mem} MB, under ${min_mem_mb} MB (FLEET_GCP_MIN_MEM_MB); skipping it" >&2
+    return 1
+  fi
+}
+
+# capacity_err OUTPUT: gcloud's words for a type with no spot capacity right now.
+capacity_err() { grep -Eqi 'ZONE_RESOURCE_POOL_EXHAUSTED|STOCKOUT|does not have enough resources available|currently unavailable' <<<"$1"; }
+
+# try_types ORDER: for each type that is offered, set it on the stopped VM ($cur is its type) and
+# start it. 0 once started, 1 when every type was out of capacity; any other error ends the run.
+try_types() {
+  local t out
+  for t in $1; do
+    offered "$t" || continue
+    if [ "$t" != "$cur" ]; then
+      g "${inst[@]}" set-machine-type "$name" --zone "$zone" "${proj[@]}" --machine-type "$t" || die "could not set $name to $t"
+      cur=$t
+    fi
+    if [ "$dry" = 1 ]; then g "${inst[@]}" start "$name" --zone "$zone" "${proj[@]}" --quiet; return 0; fi
+    if out=$(gcloud "${inst[@]}" start "$name" --zone "$zone" "${proj[@]}" --quiet 2>&1); then
+      echo "fleet-gcp: $name started on $t"
+      return 0
+    fi
+    if capacity_err "$out"; then echo "fleet-gcp: no capacity for $t in $zone" >&2; continue; fi
+    printf '%s\n' "$out" >&2
+    die "starting $name on $t failed, and not for want of capacity; stopping"
+  done
+  return 1
+}
+
+# start_vm ROLE [stopped]: start NAME with the machine-type fallback. The preferred type is tried
+# first every time, then the others in order. "stopped" says the VM just was.
+start_vm() {
+  local role=$1 info st cur labt labp prov od list pref order
+  info=$(DRY="TERMINATED|||$type||" gq "${inst[@]}" describe "$name" --zone "$zone" "${proj[@]}" \
+    --format 'csv[no-heading,separator="|"](status,labels.fleet-types,labels.fleet-preferred,machineType.basename(),scheduling.provisioningModel,labels.fleet-ondemand)')
+  IFS='|' read -r st labt labp cur prov od <<<"$info"
+  [ "${2-}" != stopped ] || st=TERMINATED
+  case $st in
+    TERMINATED) ;;
+    RUNNING) echo "fleet-gcp: $name is already running${cur:+ on $cur}"; return 0 ;;
+    *) die "$name is $st: wait until it is TERMINATED, then start it" ;;
+  esac
+  if [ -n "$types" ]; then list=$types
+  elif [ -n "$labt" ]; then list=$(label_dec "$labt")
+  elif [ "$role" = build ]; then list=$default_types
+  else list=$cur; fi
+  if [ -n "$types" ]; then pref=${types%%,*}
+  elif [ -n "$labp" ]; then pref=$(label_dec "$labp")
+  elif [ -z "$labt" ] && [ -n "$cur" ] && ! [[ ",$list," == *",$cur,"* ]]; then pref=$cur
+  else pref=${list%%,*}; fi
+  [ -n "$list" ] || die "$name has no machine type to start with: give --types"
+  check_types "$list"
+  order=$(order_types "$list" "$pref")
+  if [ "$od" = true ]; then
+    echo "fleet-gcp: $name was switched to on-demand last time; putting it back to SPOT first" >&2
+    g "${inst[@]}" set-scheduling "$name" --zone "$zone" "${proj[@]}" --provisioning-model SPOT --instance-termination-action STOP
+    g "${inst[@]}" update "$name" --zone "$zone" "${proj[@]}" --remove-labels fleet-ondemand
+    prov=SPOT
+  fi
+  if try_types "$order"; then return 0; fi
+  if [ "$ondemand" = 1 ] && [ "$prov" != STANDARD ]; then
+    {
+      echo "fleet-gcp: !!! EVERY SPOT TYPE IS OUT IN $zone: switching $name to ON-DEMAND (STANDARD) provisioning."
+      echo "fleet-gcp: !!! It is billed at the full price until it is stopped; the next start puts it back to SPOT."
+    } >&2
+    g "${inst[@]}" set-scheduling "$name" --zone "$zone" "${proj[@]}" --provisioning-model STANDARD
+    g "${inst[@]}" update "$name" --zone "$zone" "${proj[@]}" --update-labels fleet-ondemand=true
+    if try_types "$order"; then return 0; fi
+  fi
+  die "no capacity in $zone for any of: ${order}. Retry later, pass --ondemand-fallback (spot VMs only), or edit the fleet-types label"
+}
+
 # hostkey_out ROLE: the fleet.yaml line, and for a build host where it goes.
 hostkey_out() {
   echo "host_key: \"$(hostkey)\""
@@ -217,7 +341,7 @@ hostkey() {
 rerun() {
   if [ "$restart" = 1 ]; then
     g "${inst[@]}" stop "$name" --zone "$zone" "${proj[@]}"
-    g "${inst[@]}" start "$name" --zone "$zone" "${proj[@]}"
+    start_vm "${vm_role:-$role}" stopped
     return 0
   fi
   [ -n "$identity" ] || die "$name is running: give --identity FILE (fleetd's ssh private key) to rerun its startup script over ssh, or --restart"
@@ -226,13 +350,13 @@ rerun() {
   ip=$(DRY='<EXTERNAL_IP>' gq "${inst[@]}" describe "$name" --zone "$zone" "${proj[@]}" --format 'value(networkInterfaces[0].accessConfigs[0].natIP)')
   [ -n "$ip" ] || die "$name has no external address"
   hk=$(hostkey)
-  kh=$(mktemp); printf '%s %s\n' "$ip" "$hk" >"$kh"
+  kh=${XDG_CACHE_HOME:-$HOME/.cache}/fleet-gcp/known_hosts-$name
+  if [ "$dry" = 0 ]; then (umask 077; mkdir -p "${kh%/*}"; printf '%s %s\n' "$ip" "$hk" >"$kh"); fi
   local run=(ssh -F none -i "$identity" -o IdentitiesOnly=yes -o BatchMode=yes -o "UserKnownHostsFile=$kh"
     -o StrictHostKeyChecking=yes -o ConnectTimeout=20 "$user@$ip" docker run --rm --privileged --pid=host debian:12
     nsenter -t 1 -m -u -i -n -p -- systemd-run --collect --on-active=5 --unit "fleet-reconfigure-$1" google_metadata_script_runner startup)
-  if [ "$dry" = 1 ]; then echo "${run[*]}"; rm -f "$kh"; return 0; fi
-  if ! "${run[@]}"; then rm -f "$kh"; die "could not rerun the startup script over ssh as $user@$ip (try --restart)"; fi
-  rm -f "$kh"
+  if [ "$dry" = 1 ]; then echo "${run[*]}"; return 0; fi
+  "${run[@]}" || die "could not rerun the startup script over ssh as $user@$ip (try --restart)"
 }
 
 case $cmd in
@@ -280,7 +404,7 @@ up)
       die "$name exists and is $exists: give --identity FILE (fleetd's ssh private key) to rerun its startup script over ssh, or --restart"
     echo "fleet-gcp: $name exists ($exists); updating its metadata and rerunning its startup script"
     g "${inst[@]}" add-metadata "$name" --zone "$zone" "${proj[@]}" --metadata "$meta" --metadata-from-file "$files"
-    if [ "$exists" = TERMINATED ]; then g "${inst[@]}" start "$name" --zone "$zone" "${proj[@]}"; else rerun "$config_id"; fi
+    if [ "$exists" = TERMINATED ]; then start_vm "$role" stopped; else rerun "$config_id"; fi
     wait_ready "$config_id"
     echo "fleet-gcp: $name is ready. Its host key, for fleet.yaml:"
     hostkey_out "$role"
@@ -293,15 +417,42 @@ up)
       g compute addresses create "$addr" --region "$region" "${proj[@]}"
     fi
   fi
-  create=("${inst[@]}" create "$name" --zone "$zone" "${proj[@]}" --machine-type "$type"
-    --image-family debian-12 --image-project debian-cloud
-    --boot-disk-size "${disk}GB" --boot-disk-type pd-balanced
-    --network "$network" --tags fleet-ssh --labels "fleet-managed=true,fleet-role=$role"
-    --no-service-account --no-scopes
-    --metadata "$meta" --metadata-from-file "$files")
-  [ "$ephemeral" = 1 ] || create+=(--address "$addr")
-  [ "$spot" = 0 ] || create+=(--provisioning-model SPOT --instance-termination-action STOP)
-  g "${create[@]}"
+  if [ -z "$types" ]; then
+    if [ -z "$type_given" ] && [ "$role" = build ]; then types=$default_types; else types=$type; fi
+  fi
+  check_types "$types"
+  order=$(order_types "$types" "${types%%,*}")
+  labels="fleet-managed=true,fleet-role=$role,fleet-types=$(label_enc "$types"),fleet-preferred=$(label_enc "${types%%,*}")"
+  # mk_create TYPE MODE: the create command; MODE ondemand drops SPOT and labels the VM as switched.
+  mk_create() {
+    create=("${inst[@]}" create "$name" --zone "$zone" "${proj[@]}" --machine-type "$1"
+      --image-family debian-12 --image-project debian-cloud
+      --boot-disk-size "${disk}GB" --boot-disk-type pd-balanced
+      --network "$network" --tags fleet-ssh --labels "$labels${2:+,fleet-ondemand=true}"
+      --no-service-account --no-scopes
+      --metadata "$meta" --metadata-from-file "$files")
+    [ "$ephemeral" = 1 ] || create+=(--address "$addr")
+    [ "$spot" = 0 ] || [ -n "$2" ] || create+=(--provisioning-model SPOT --instance-termination-action STOP)
+  }
+  # create_with MODE: the first type that has capacity; 1 when every type is out.
+  create_with() {
+    local t out
+    for t in $order; do
+      offered "$t" || continue
+      mk_create "$t" "$1"
+      if [ "$dry" = 1 ]; then g "${create[@]}"; return 0; fi
+      if out=$(gcloud "${create[@]}" 2>&1); then echo "fleet-gcp: $name created on $t"; return 0; fi
+      if capacity_err "$out"; then echo "fleet-gcp: no capacity for $t in $zone" >&2; continue; fi
+      printf '%s\n' "$out" >&2
+      die "creating $name on $t failed, and not for want of capacity; stopping"
+    done
+    return 1
+  }
+  if ! create_with ''; then
+    [ "$ondemand" = 1 ] && [ "$spot" = 1 ] || die "no capacity in $zone for any of: $order. Retry later, or pass --ondemand-fallback with --spot"
+    echo "fleet-gcp: !!! EVERY SPOT TYPE IS OUT IN $zone: creating $name ON-DEMAND (STANDARD), billed at the full price; the next start puts it back to SPOT." >&2
+    create_with ondemand || die "no capacity in $zone for any of: $order, even on-demand"
+  fi
   note "waits for the startup script: fleet/ready is ok (failed ends the wait), at most ${wait_secs}s"
   if [ "$dry" = 0 ]; then wait_ready "$config_id"; else
     g "${inst[@]}" get-guest-attributes "$name" --zone "$zone" "${proj[@]}" --query-path fleet/ready --format 'value(value)'
@@ -329,7 +480,7 @@ reconfigure)
   [ -n "$(meta_of fleet-mirror-dir)" ] || meta+=",fleet-mirror-dir=$mirror_dir"
   note "the newest startup script and a new config id, and the user and mirror keys the VM lacks"
   g "${inst[@]}" add-metadata "$name" --zone "$zone" "${proj[@]}" --metadata "$meta" --metadata-from-file "startup-script=$startup"
-  if [ "$st" = TERMINATED ]; then g "${inst[@]}" start "$name" --zone "$zone" "${proj[@]}"; else rerun "$config_id"; fi
+  if [ "$st" = TERMINATED ]; then start_vm "$vm_role" stopped; else rerun "$config_id"; fi
   if [ "$dry" = 0 ]; then wait_ready "$config_id"; fi
   echo "fleet-gcp: $name is reconfigured. Its host key, for fleet.yaml:"
   hostkey_out "$vm_role"
@@ -356,7 +507,7 @@ net-down)
   fi
   ;;
 stop) managed; g "${inst[@]}" stop "$name" --zone "$zone" "${proj[@]}" ;;
-start) managed; g "${inst[@]}" start "$name" --zone "$zone" "${proj[@]}" ;;
+start) managed; start_vm "$vm_role" ;;
 ls)
   g "${inst[@]}" list "${proj[@]}" --filter 'labels.fleet-managed=true' \
     --format 'table(name,labels.fleet-role:label=ROLE,zone.basename(),machineType.basename(),status,networkInterfaces[0].accessConfigs[0].natIP:label=EXTERNAL_IP)'
@@ -390,7 +541,7 @@ build_hosts:
     exec: [docker, --context, $name]
     ssh: $user@$name
     host_key: "$hk"
-    wake: [gcloud, compute, instances, start, $name, --zone, $zone, --project, ${project:-<project>}, --quiet]
+    wake: [fleet-gcp, start, $name, --zone, $zone, --project, ${project:-<project>}]
     capacity: { cpu: <vCPUs to give jobs>, mem_gb: <GB to give jobs>, disk_gb: <free GB>, max_jobs: 0 }
     job_root: /var/tmp/fleet-jobs
     cache_dir: /var/cache/fleet-deps

@@ -62,6 +62,41 @@ script renames that account (and its group) to `agent`, so running containers an
 own; fleetd's ssh reconnects as it. `down` asks before deleting unless `--yes`; it refuses a VM
 fleet-gcp did not make.
 
+## Spot stockouts: machine-type fallback
+
+A spot type can be out of capacity in a zone for hours (`ZONE_RESOURCE_POOL_EXHAUSTED`). Build hosts
+therefore carry a list of types, and `start` walks it:
+
+    fleet-gcp start build-1 [--types T1,T2,…] [--ondemand-fallback]
+    fleet-gcp up build build-1 --spot --types c2d-standard-8,n2d-standard-8 …
+
+- **Order:** the preferred type first, every time (so a host that fell back goes home once capacity
+  returns), then the rest in list order. The VM is stopped, so each switch is `set-machine-type`
+  then `start`. It prints the type it landed on.
+- **Default list** for a build host (8 vCPU, all x86-64, 32 GB): `c2d-standard-8`, `n2d-standard-8`,
+  `n2-standard-8`, `e2-standard-8`, `t2d-standard-8`. `up build` without `--type` or `--types` uses it;
+  `--type T` alone means just that type, and a runner has one type. A type the zone does not offer, or
+  with under 32 GB (`FLEET_GCP_MIN_MEM_MB`, in MB), is skipped with a note.
+- **What counts as out of capacity:** `ZONE_RESOURCE_POOL_EXHAUSTED` (also `_WITH_DETAILS`),
+  `STOCKOUT`, "does not have enough resources available", "currently unavailable". Any other error
+  stops at once and is printed; nothing else is tried.
+- **Labels** on the instance, set by `up`: `fleet-types` (the list, `_`-separated, and
+  `c2d-standard-8` written `c2d-8` so five fit in a label) and `fleet-preferred`. `start` with no flag
+  reads them; `--types` overrides them for that start (its first type is preferred). Edit them with
+  `gcloud compute instances update NAME --zone Z --update-labels fleet-types=c2d-8_e2-8,fleet-preferred=c2d-8`.
+  A build host made before this has no labels: it gets the default list, and its current type is
+  preferred only if that is not in the list.
+- **`--ondemand-fallback`** (off unless passed; spot VMs only): when every type is out, the stopped VM
+  is switched to STANDARD provisioning (billed at the full price), the list is walked again, and a
+  loud notice says so. It is labelled `fleet-ondemand=true`, and the next `start` puts it back to SPOT
+  first. Stop it yourself when the rush is over; `--idle-stop` does so after 30 idle minutes.
+- fleetd's `build_hosts.<name>.wake` is `[fleet-gcp, start, NAME, --zone, Z, --project, P]` (what
+  `ssh-config` prints), so a wake gets the fallback too; `fleet-gcp` must be on fleetd's PATH, with gcloud auth.
+
+**If all types are out:** `start` exits non-zero naming the types tried. Retry later (the next
+`start` begins at the preferred type again), add types (`--types`, or the label; keep 8 vCPUs and 32 GB),
+pass `--ondemand-fallback` for a spot host you need now, or `up` a host in another `--zone`.
+
 ## What the VM is
 
 - Debian 12; Docker Engine 28.x (a fresh install is pinned and held, matching the fleet image's docker client major; a docker already on the VM is left as it is, with a note if it is not 28.x) from Docker's apt repo (daemon: json-file logs 50m x 3, live-restore);
@@ -97,7 +132,7 @@ fleet-gcp did not make.
 - `--idle-stop 30m`: a systemd timer powers the VM off (state TERMINATED, disks kept) once it has not
   been busy that long; it counts from boot. fleetd does not start it again: jobs wait in the queue
   (the operator is alerted after `compute.alert_after`, and a job fails after `compute.queue_timeout`)
-  until someone runs `fleet-gcp start NAME`. Coming (`fleet/agent-01/builder-wake`): a
+  until someone runs `fleet-gcp start NAME` (or the wake command below does). Coming (`fleet/agent-01/builder-wake`): a
   `build_hosts.<name>.wake` command fleetd runs to start a stopped build host when a job needs it. Busy is
   any of: a running container (a buildx builder is one); a `buildctl`, `docker-buildx` or `buildkitd`
   process; `/run/fleet-build.lock` held (`flock /run/fleet-build.lock <build>` on the VM); a session

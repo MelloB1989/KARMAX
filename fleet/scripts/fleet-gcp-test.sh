@@ -2,13 +2,15 @@
 # Tests fleet-gcp --dry-run: a fake gcloud that fails if it is ever run stands in for the real one.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+# Temp dirs are left behind: set FLEET_TEST_TMP (or TMPDIR) to where that is fine.
+t=$(mktemp -d "${FLEET_TEST_TMP:-${TMPDIR:-/tmp}}/fleet-gcp-test.XXXXXX")
 mkdir "$t/bin"
 printf '#!/bin/sh\necho "gcloud was run: $*" >>%q\nexit 99\n' "$t/ran" >"$t/bin/gcloud"
 chmod +x "$t/bin/gcloud"
 echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample fleetd@example.com' >"$t/key.pub"
 echo '-----BEGIN OPENSSH PRIVATE KEY-----' >"$t/key"
 printf 'home: /home/op\ncode: /home/op/code   # shared\nuid: 1001\ngid: 1002\n' >"$t/fleet.yaml"
+export XDG_CACHE_HOME=$t/cache
 export PATH="$t/bin:$PATH" FLEET_CONFIG=$t/fleet.yaml FLEET_GCP_CONFIG_ID=cfg-1
 fg() { "$here/fleet-gcp" "$@"; }
 fails=0
@@ -80,8 +82,8 @@ out=$(fg ssh-config build-1 --dry-run --role build 2>&1)
 has ssh-config-build "$out" "build_hosts:"
 has ssh-config-build "$out" "    ssh: fleet@build-1"
 has ssh-config-build "$out" '    host_key: "ssh-ed25519 AAAA<HOST_KEY>"'
-has ssh-config-build "$out" "    wake: [gcloud, compute, instances, start, build-1, --zone, asia-south1-a, --project, <project>, --quiet]"
-has ssh-config-build "$(fg ssh-config build-1 --dry-run --role build --project example-proj 2>&1)" "--project, example-proj, --quiet]"
+has ssh-config-build "$out" "    wake: [fleet-gcp, start, build-1, --zone, asia-south1-a, --project, <project>]"
+has ssh-config-build "$(fg ssh-config build-1 --dry-run --role build --project example-proj 2>&1)" "--project, example-proj]"
 has ssh-config-build "$out" "Host build-1"
 has ssh-config-build "$out" "<EXTERNAL_IP> ssh-ed25519 AAAA<HOST_KEY>"
 has ssh-config-build "$out" "IdentityFile ~/.ssh/fleetd_ed25519"
@@ -130,6 +132,36 @@ case "$*" in
   *get-guest-attributes*fleet/error*) echo "uid 1000 belongs to another account (example)" ;;
   *"firewall-rules describe"*"sourceRanges"*) echo "192.0.2.7/32;198.51.100.0/24" ;;
   *"firewall-rules describe"*) [ "${FAKE_RULE-}" != missing ] || exit 1 ;;
+  *"machine-types list"*) t=$(echo "$*" | sed 's/.*--filter name=\([^ ]*\).*/\1/')
+    case ",${FAKE_ABSENT-}," in *",$t,"*) ;; *) printf '%s\t%s\n' "$t" "${FAKE_MEM_MB:-32768}" ;; esac ;;
+  *"instances describe"*"labels.fleet-types"*)
+    st=$(cat "$FAKE_STATE/status" 2>/dev/null || echo "${FAKE_STATUS-}")
+    cur=$(cat "$FAKE_STATE/type" 2>/dev/null || echo "${FAKE_TYPE:-c2d-standard-8}")
+    printf '%s|%s|%s|%s|%s|%s\n' "$st" "${FAKE_LABEL_TYPES-}" "${FAKE_LABEL_PREFERRED-}" "$cur" \
+      "$(cat "$FAKE_STATE/prov" 2>/dev/null || echo SPOT)" "$(cat "$FAKE_STATE/ondemand" 2>/dev/null)" ;;
+  *"instances set-machine-type"*) echo "$*" | sed 's/.*--machine-type \([^ ]*\).*/\1/' >"$FAKE_STATE/type" ;;
+  *"instances set-scheduling"*) echo "$*" | sed 's/.*--provisioning-model \([A-Z]*\).*/\1/' >"$FAKE_STATE/prov" ;;
+  *"instances update"*"--update-labels fleet-ondemand=true"*) echo true >"$FAKE_STATE/ondemand" ;;
+  *"instances update"*"--remove-labels fleet-ondemand"*) : >"$FAKE_STATE/ondemand" ;;
+  *"instances create"*)
+    t=$(echo "$*" | sed 's/.*--machine-type \([^ ]*\).*/\1/')
+    case ",${FAKE_FAIL_CREATE-}," in *",$t,"*)
+      if [ -z "${FAKE_FAIL_SPOT_ONLY-}" ] || case "$*" in *"provisioning-model SPOT"*) true ;; *) false ;; esac; then
+        echo "ERROR: (gcloud.compute.instances.create) [ZONE_RESOURCE_POOL_EXHAUSTED] A $t VM instance is currently unavailable" >&2
+        exit 1
+      fi ;;
+    esac ;;
+  *"instances stop"*) echo TERMINATED >"$FAKE_STATE/status" ;;
+  *"instances start"*)
+    t=$(cat "$FAKE_STATE/type" 2>/dev/null || echo "${FAKE_TYPE:-c2d-standard-8}")
+    if [ -n "${FAKE_FAIL_OTHER-}" ]; then echo "ERROR: (gcloud.compute.instances.start) $FAKE_FAIL_OTHER" >&2; exit 1; fi
+    case ",${FAKE_GCLOUD_FAIL_TYPES-}," in *",$t,"*)
+      if [ "$(cat "$FAKE_STATE/prov" 2>/dev/null || echo SPOT)" = SPOT ] || [ -z "${FAKE_FAIL_SPOT_ONLY-}" ]; then
+        echo "ERROR: (gcloud.compute.instances.start) Could not fetch resource: - The zone 'projects/example-proj/zones/asia-south1-a' does not have enough resources available to fulfill the request. A $t VM instance is currently unavailable in the asia-south1-a zone. [${FAKE_FAIL_WORD:-ZONE_RESOURCE_POOL_EXHAUSTED}]" >&2
+        exit 1
+      fi ;;
+    esac
+    echo RUNNING >"$FAKE_STATE/status" ;;
   *"instances describe"*"value(status)"*) echo "${FAKE_STATUS-}" ;;
   *"instances list"*) [ -z "$FAKE_VMS" ] || echo "$FAKE_VMS" ;;
   *"instances describe"*"labels.fleet-role"*) [ -z "${FAKE_ROLE-runner}" ] || echo "${FAKE_ROLE-runner}" ;;
@@ -139,7 +171,7 @@ FAKE
 # shellcheck disable=SC2016
 printf '#!/bin/sh\necho "ssh $*" >>"$FAKE_LOG"\nexit "${FAKE_SSH_RC:-0}"\n' >"$t/bin2/ssh"
 chmod +x "$t/bin2/gcloud" "$t/bin2/ssh"
-live() { FAKE_LOG=$t/live.log PATH="$t/bin2:$PATH" "$here/fleet-gcp" "$@" 2>&1; }
+live() { FAKE_STATE=${FAKE_STATE:-$t/state0} FAKE_LOG=$t/live.log PATH="$t/bin2:$PATH" "$here/fleet-gcp" "$@" 2>&1; }
 : >"$t/live.log"
 live_fails() { # live_fails DESC PATTERN ARGS…
   local d=$1 p=$2 out; shift 2
@@ -238,6 +270,106 @@ has hostkey-build "$(FAKE_ROLE=build live hostkey build-1)" "under build_hosts.b
 has up-build-snippet "$(fg up build build-1 --dry-run --ssh-key "$t/key.pub" 2>&1)" "under build_hosts.build-1 in fleet.yaml"
 has hostkey-dry "$(fg hostkey runner-1 --dry-run 2>&1)" "gcloud compute instances get-guest-attributes runner-1 --zone asia-south1-a --query-path=hostkeys/"
 
+# start: machine-type fallback on a fake gcloud with state (type, status, provisioning, labels)
+sn=0
+vm() { # vm TYPE: a fresh stopped VM state dir, in $state
+  sn=$((sn + 1)); state=$t/state$sn; mkdir "$state"
+  echo TERMINATED >"$state/status"; echo "$1" >"$state/type"; : >"$t/live.log"
+  export FAKE_ROLE=build
+}
+starts() { grep -c "instances start" "$t/live.log" || true; }
+vm c2d-standard-8
+out=$(FAKE_STATE=$state live start build-1 --project example-proj)
+has start-first "$out" "build-1 started on c2d-standard-8"
+lacks start-first "$(cat "$t/live.log")" "set-machine-type"
+
+vm c2d-standard-8
+out=$(FAKE_GCLOUD_FAIL_TYPES=c2d-standard-8,n2d-standard-8 FAKE_STATE=$state live start build-1)
+has fallthrough "$out" "no capacity for c2d-standard-8"
+has fallthrough "$out" "no capacity for n2d-standard-8"
+has fallthrough "$out" "build-1 started on n2-standard-8"
+has fallthrough "$(cat "$t/live.log")" "set-machine-type build-1 --zone asia-south1-a --machine-type n2d-standard-8"
+has fallthrough "$(cat "$t/live.log")" "set-machine-type build-1 --zone asia-south1-a --machine-type n2-standard-8"
+lacks fallthrough "$(cat "$t/live.log")" "e2-standard-8"
+# the other capacity wordings
+for w in STOCKOUT ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS "does not have enough resources available" "is currently unavailable"; do
+  vm c2d-standard-8
+  has wording "$(FAKE_FAIL_WORD=$w FAKE_GCLOUD_FAIL_TYPES=c2d-standard-8 FAKE_STATE=$state live start build-1)" "build-1 started on n2d-standard-8"
+done
+# a non-capacity error stops at once, printed, with no further type tried
+vm c2d-standard-8
+out=$(FAKE_FAIL_OTHER="PERMISSION_DENIED: example denied" FAKE_STATE=$state live_fails start-other "PERMISSION_DENIED: example denied" start build-1)
+lacks start-other "$(cat "$t/live.log")" "set-machine-type"
+if [ "$(starts)" = 1 ]; then echo "ok   start-other: one attempt"; else echo "FAIL start-other: $(starts) attempts"; fails=$((fails + 1)); fi
+# a type the zone lacks, or with too little memory, is skipped with a note
+vm c2d-standard-8
+out=$(FAKE_ABSENT=c2d-standard-8 FAKE_MEM_MB=32768 FAKE_STATE=$state live start build-1)
+has skip-absent "$out" "c2d-standard-8 is not offered in asia-south1-a; skipping it"
+has skip-absent "$out" "build-1 started on n2d-standard-8"
+vm c2d-standard-8
+out=$(FAKE_MEM_MB=16384 FAKE_STATE=$state live start build-1) && echo "FAIL skip-small: started" && fails=$((fails + 1))
+has skip-small "$out" "under 32768 MB"
+# the preferred type is tried first again on the next start, and --types / the label set the list
+vm n2-standard-8
+out=$(FAKE_LABEL_TYPES=c2d-8_n2d-8_n2-8 FAKE_LABEL_PREFERRED=c2d-8 FAKE_STATE=$state live start build-1)
+has preferred-first "$out" "build-1 started on c2d-standard-8"
+has preferred-first "$(cat "$t/live.log")" "set-machine-type build-1 --zone asia-south1-a --machine-type c2d-standard-8"
+vm c2d-standard-8
+out=$(FAKE_LABEL_TYPES=c2d-8_n2d-8 FAKE_LABEL_PREFERRED=c2d-8 FAKE_GCLOUD_FAIL_TYPES=c2d-standard-8,n2d-standard-8 FAKE_STATE=$state live_fails label-list "no capacity in asia-south1-a for any of: c2d-standard-8 n2d-standard-8" start build-1)
+lacks label-list "$(cat "$t/live.log")" "n2-standard-8"
+vm c2d-standard-8
+out=$(FAKE_STATE=$state live start build-1 --types t2d-standard-8,e2-standard-8)
+has types-flag "$out" "build-1 started on t2d-standard-8"
+fails_with types-bad "is not a machine type name" start build-1 --dry-run --types 'Bad_Type'
+# every type out: spot only unless --ondemand-fallback
+vm c2d-standard-8
+all=c2d-standard-8,n2d-standard-8,n2-standard-8,e2-standard-8,t2d-standard-8
+out=$(FAKE_GCLOUD_FAIL_TYPES=$all FAKE_FAIL_SPOT_ONLY=1 FAKE_STATE=$state live_fails all-out "no capacity in asia-south1-a for any of" start build-1)
+lacks all-out "$(cat "$t/live.log")" "set-scheduling"
+vm c2d-standard-8
+out=$(FAKE_GCLOUD_FAIL_TYPES=$all FAKE_FAIL_SPOT_ONLY=1 FAKE_STATE=$state live start build-1 --ondemand-fallback)
+has ondemand "$out" "ON-DEMAND (STANDARD)"
+has ondemand "$out" "build-1 started on c2d-standard-8"
+has ondemand "$(cat "$t/live.log")" "set-scheduling build-1 --zone asia-south1-a --provisioning-model STANDARD"
+has ondemand "$(cat "$t/live.log")" "--update-labels fleet-ondemand=true"
+# the next start puts it back to SPOT before trying
+echo STANDARD >"$state/prov"; echo true >"$state/ondemand"; echo TERMINATED >"$state/status"; : >"$t/live.log"
+out=$(FAKE_STATE=$state live start build-1)
+has back-to-spot "$(cat "$t/live.log")" "set-scheduling build-1 --zone asia-south1-a --provisioning-model SPOT --instance-termination-action STOP"
+has back-to-spot "$(cat "$t/live.log")" "--remove-labels fleet-ondemand"
+if [ "$(cat "$state/prov")" = SPOT ]; then echo "ok   back-to-spot: SPOT"; else echo "FAIL back-to-spot: $(cat "$state/prov")"; fails=$((fails + 1)); fi
+# a running VM is left alone, a runner is not resized
+vm c2d-standard-8; echo RUNNING >"$state/status"
+has start-running "$(FAKE_STATE=$state live start build-1)" "already running on c2d-standard-8"
+lacks start-running "$(cat "$t/live.log")" "instances start"
+vm c2d-standard-8
+FAKE_ROLE=runner FAKE_GCLOUD_FAIL_TYPES=c2d-standard-8 FAKE_STATE=$state live_fails start-runner "no capacity in asia-south1-a for any of: c2d-standard-8" start runner-1
+lacks start-runner "$(cat "$t/live.log")" "set-machine-type"
+# --dry-run runs nothing, and shows the commands
+unset FAKE_ROLE
+out=$(fg start build-1 --dry-run --role build --project example-proj 2>&1)
+has start-dry "$out" "gcloud compute machine-types list --zones asia-south1-a --project example-proj --filter name=c2d-standard-8"
+has start-dry "$out" "gcloud compute instances start build-1 --zone asia-south1-a --project example-proj --quiet"
+# up: the types, the labels, the fallback on create
+out=$(fg up build build-1 --dry-run --ssh-key "$t/key.pub" --spot --types n2-standard-8,e2-standard-8 2>&1)
+has up-types "$out" "--machine-type n2-standard-8"
+has up-types "$out" "fleet-types=n2-8_e2-8,fleet-preferred=n2-8"
+out=$(fg up build build-1 --dry-run --ssh-key "$t/key.pub" 2>&1)
+has up-default "$out" "--machine-type c2d-standard-8"
+has up-default "$out" "fleet-types=c2d-8_n2d-8_n2-8_e2-8_t2d-8,fleet-preferred=c2d-8"
+vm c2d-standard-8
+: >"$t/live.log"
+out=$(FAKE_FAIL_CREATE=c2d-standard-8,n2d-standard-8 FAKE_READY=ok FAKE_STATUS='' FAKE_ROLE=build live up build build-1 --ssh-key "$t/key.pub" --spot)
+has up-fallback "$out" "build-1 created on n2-standard-8"
+has up-fallback "$(cat "$t/live.log")" "instances create build-1 --zone asia-south1-a --machine-type n2d-standard-8"
+has up-fallback "$(cat "$t/live.log")" "instances create build-1 --zone asia-south1-a --machine-type n2-standard-8"
+vm c2d-standard-8
+out=$(FAKE_FAIL_CREATE=$all FAKE_FAIL_SPOT_ONLY=1 FAKE_READY=ok FAKE_STATUS='' live_fails up-all-out "no capacity in asia-south1-a for any of" up build build-1 --ssh-key "$t/key.pub" --spot)
+out=$(FAKE_FAIL_CREATE=$all FAKE_FAIL_SPOT_ONLY=1 FAKE_READY=ok FAKE_STATUS='' FAKE_ROLE=build live up build build-1 --ssh-key "$t/key.pub" --spot --ondemand-fallback)
+has up-ondemand "$out" "ON-DEMAND"
+lacks up-ondemand "$(tail -1 "$t/live.log" | grep 'instances create')" "--provisioning-model SPOT"
+unset FAKE_ROLE
+
 # user flags
 fails_with users-same "must differ" up runner runner-1 --dry-run --ssh-key "$t/key.pub" --agent-user fleet
 fails_with users-bad "not a valid user name" up runner runner-1 --dry-run --ssh-key "$t/key.pub" --code-user Bad
@@ -282,7 +414,7 @@ lacks startup-migrate "$out" "is not a valid account name"
 printf 'bad name' >"$t/md/fleet-ssh-user"
 out=$(stub_run)
 has startup-bad-user "$(cat "$t/puts")" "'bad name' is not a valid account name"
-rm "$t/md/fleet-ssh-user"
+printf fleet >"$t/md/fleet-ssh-user"
 has startup-set-E "$(cat "$here/fleet-gcp-startup.sh")" "set -eEuo pipefail"
 has startup-defaults "$(cat "$here/fleet-gcp-startup.sh")" ": \"\${agent:=agent}\""
 

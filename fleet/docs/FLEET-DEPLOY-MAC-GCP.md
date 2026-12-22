@@ -112,6 +112,7 @@ Each VM is Debian 12 with Docker Engine 28.x. It has three users, `fleet` (ssh, 
 - **Defaults:** `--zone asia-south1-a`, `--type c2d-standard-8`, `--disk 200`, `--ssh-user fleet --agent-user agent --code-user fleet-git --mirror-dir /srv/fleet/mirror`.
 - **Dry runs:** every command takes `--dry-run`.
 - **The builder:** `--spot` makes it SPOT with termination action STOP. `--idle-stop 30m` powers it off after 30 minutes with no container, build or ssh session.
+- **Spot stockouts:** a build host keeps a list of machine types (default `c2d-standard-8`, `n2d-standard-8`, `n2-standard-8`, `e2-standard-8`, `t2d-standard-8`, in labels). `fleet-gcp start NAME` tries the preferred one, then the others, and prints where it landed; `--ondemand-fallback` is the opt-in last resort. See `fleet/scripts/fleet-gcp.md`.
 
 `up` ends with `fleet-gcp: <name> is ready. Its host key, for fleet.yaml:` and a `host_key: "ssh-ed25519 AAAA…"` line. `fleet-gcp ls` lists the VMs with their addresses.
 
