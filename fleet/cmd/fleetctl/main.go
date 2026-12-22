@@ -56,7 +56,8 @@ Roster and records (fleetd):
                                       --all: until all of them are free (exit 0; 4 timeout). fleetd also
                                       tells the orchestrator (fleet.agent.quota_held, .quota_reset)
   sessions [--json]                   the operator's own Claude Code sessions on fleetd's machine (the desk):
-                                      where each is, what it is working on, what it waits for (full scope)
+                                      where each is, what it is working on, what it waits for, and
+                                      which project a lead leads (full scope)
   sessions peek <name> [--lines 40]   a session's screen now
   sessions tell <name> "<text>" [--from NAME]
                                       a message to a session's Claude Code, over Claude Code's own channel

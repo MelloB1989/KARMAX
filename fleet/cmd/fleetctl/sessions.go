@@ -19,7 +19,7 @@ import (
 // sessionsCmd is `fleetctl sessions`: the operator's own Claude Code sessions
 // on fleetd's machine (the desk), what each is working on, and a word to one.
 //
-//	fleetctl sessions [--json]                       the sessions and their work
+//	fleetctl sessions [--json]                       the sessions and their work; a lead's, its project
 //	fleetctl sessions peek <name> [--lines N]        a session's screen now
 //	fleetctl sessions tell <name> "<text>" [--from]  a message to its Claude Code
 func sessionsCmd(args []string) error {
@@ -41,10 +41,11 @@ func sessionsCmd(args []string) error {
 		if err := c.do("GET", fleetapi.PathDesk, nil, &l); err != nil {
 			return err
 		}
+		leads := deskLeads(c)
 		if asJSON {
-			return json.NewEncoder(os.Stdout).Encode(l)
+			return json.NewEncoder(os.Stdout).Encode(withProjects(l, leads))
 		}
-		printSessions(os.Stdout, l, time.Now())
+		printSessions(os.Stdout, l, leads, time.Now())
 		return nil
 	case "peek":
 		lines := 40
@@ -117,9 +118,50 @@ func pickSession(l fleetapi.DeskList, name string) (fleetapi.DeskSession, error)
 	return fleetapi.DeskSession{}, fmt.Errorf("%d sessions are labelled %s: name one of them", len(labelled), name)
 }
 
+// deskLeads is each project lead's session → its project; nil from a fleetd
+// without projects (or a caller not let see them).
+func deskLeads(c *client) map[string]string {
+	var ps []fleetapi.ProjectSummary
+	pc := *c
+	pc.timeout = 20 * time.Second // the list is the desk's; the projects only mark it
+	if pc.do("GET", fleetapi.PathProjects, nil, &ps) != nil {
+		return nil
+	}
+	out := map[string]string{}
+	for _, p := range ps {
+		if _, ok := out[p.Lead]; p.Lead != "" && p.ID != "" && !ok {
+			out[p.Lead] = p.ID
+		}
+	}
+	return out
+}
+
+// deskJSON is the desk as --json prints it: fleetd's list, a lead's session
+// with its project.
+type deskJSON struct {
+	fleetapi.DeskList
+	Sessions []sessionJSON `json:"sessions"`
+}
+
+type sessionJSON struct {
+	fleetapi.DeskSession
+	Project string `json:"project,omitempty"` // the project it leads
+}
+
+func withProjects(l fleetapi.DeskList, leads map[string]string) deskJSON {
+	out := deskJSON{DeskList: l}
+	if l.Sessions != nil {
+		out.Sessions = make([]sessionJSON, 0, len(l.Sessions))
+	}
+	for _, s := range l.Sessions {
+		out.Sessions = append(out.Sessions, sessionJSON{DeskSession: s, Project: leads[s.Name]})
+	}
+	return out
+}
+
 // printSessions is the desk as a table: one line a session, what it is on
-// and whether it waits for someone.
-func printSessions(w io.Writer, l fleetapi.DeskList, now time.Time) {
+// and whether it waits for someone; a lead's with its project.
+func printSessions(w io.Writer, l fleetapi.DeskList, leads map[string]string, now time.Time) {
 	if len(l.Sessions) == 0 {
 		fmt.Fprintf(w, "no sessions are open on %s\n", l.Host)
 		return
@@ -134,6 +176,9 @@ func printSessions(w io.Writer, l fleetapi.DeskList, now time.Time) {
 		name := s.Name
 		if s.Label != "" {
 			name += " (" + s.Label + ")"
+		}
+		if p := leads[s.Name]; p != "" {
+			name += " [lead of " + p + "]"
 		}
 		state := fleetapi.StatusLabel(s.Status)
 		switch {

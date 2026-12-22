@@ -1,6 +1,9 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +25,7 @@ func TestSessionsTableSaysWhatEachIsOnAndWhatItWaitsFor(t *testing.T) {
 			{Name: "old", Command: "claude", Dir: "/home/op/code/old"},
 		}}
 	var b strings.Builder
-	printSessions(&b, l, now)
+	printSessions(&b, l, nil, now)
 	out := b.String()
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) != 6 || !strings.HasPrefix(lines[0], "SESSION") {
@@ -52,7 +55,7 @@ func TestSessionsTableSaysWhatEachIsOnAndWhatItWaitsFor(t *testing.T) {
 	}
 
 	b.Reset()
-	printSessions(&b, fleetapi.DeskList{Host: "kali"}, now)
+	printSessions(&b, fleetapi.DeskList{Host: "kali"}, nil, now)
 	if !strings.Contains(b.String(), "no sessions are open on kali") {
 		t.Errorf("empty desk: %q", b.String())
 	}
@@ -67,7 +70,7 @@ func TestSessionsTableSaysABackgroundTurnIsIdle(t *testing.T) {
 	printSessions(&b, fleetapi.DeskList{Host: "kali", Sessions: []fleetapi.DeskSession{
 		{Name: "api", Running: true, Status: "background", Command: "claude", Cwd: "/home/op/code/api",
 			Note: &fleetapi.DeskNote{Kind: fleetapi.NoteDone, Text: "finished its turn", At: now.Add(-time.Minute)}},
-	}}, now)
+	}}, nil, now)
 	lines := strings.Split(strings.TrimSpace(b.String()), "\n")
 	if len(lines) != 3 || !strings.Contains(lines[1], "idle · background") || strings.Contains(lines[1], "finished") {
 		t.Fatalf("table:\n%s", b.String())
@@ -82,11 +85,97 @@ func TestSessionsTableSaysWhatRunsNow(t *testing.T) {
 		{Name: "a", Running: true, Command: "claude", Run: "agy", Cwd: "/home/op/code/api"},
 		{Name: "b", Running: true, Command: "claude", Run: fleetapi.RunShell, Cwd: "/home/op/code/web"},
 		{Name: "c", Running: true, Command: "claude", Run: "claude", Cwd: "/home/op/code/web"},
-	}}, now)
+	}}, nil, now)
 	lines := strings.Split(strings.TrimSpace(b.String()), "\n")
 	for i, want := range []string{"running agy", "shell", "starting"} {
 		if !strings.Contains(lines[i+1], want) {
 			t.Errorf("row %d lacks %q:\n%s", i+1, want, b.String())
 		}
+	}
+}
+
+// A lead's session says its project: in the table, and in --json as
+// project; a fleetd without projects lists the desk as ever.
+func TestSessionsSayWhichProjectALeadLeads(t *testing.T) {
+	desk := fleetapi.DeskList{Host: "devbox", Version: "7", Workspaces: []fleetapi.DeskWorkspace{{ID: "w1", Name: "Main"}},
+		Sessions: []fleetapi.DeskSession{
+			{Name: "lead-shop", Workspace: "w1", Running: true, Status: fleetapi.StatusIdle, Command: "claude", Cwd: "/home/op/code/shop"},
+			{Name: "lead-ghost", Workspace: "w1", Running: true, Status: fleetapi.StatusIdle, Command: "claude", Cwd: "/home/op/code/api"},
+			{Name: "boss", Workspace: "w1", Running: true, Command: "claude", Cwd: "/home/op/code/docs"},
+		}}
+	projects := []fleetapi.ProjectSummary{{ID: "shop", Lead: "lead-shop"}, {ID: "docs", Lead: "boss"}, {ID: "ghost"}}
+	for _, c := range []struct {
+		name     string
+		projects bool
+		want     map[string]string // session → its project in --json
+	}{
+		{"projects", true, map[string]string{"lead-shop": "shop", "boss": "docs"}},
+		{"a fleetd without projects", false, map[string]string{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Header.Get("Authorization") != "Bearer tok":
+					http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+				case r.URL.Path == fleetapi.PathDesk:
+					json.NewEncoder(w).Encode(desk)
+				case r.URL.Path == fleetapi.PathProjects && c.projects:
+					json.NewEncoder(w).Encode(projects)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			t.Setenv("FLEETD_URL", srv.URL)
+			t.Setenv("FLEET_TOKEN", "tok")
+			for _, k := range []string{"FLEET_NAME", "FLEET_AGENT", "FLEET_AGENT_KEY", "FLEET_SANDBOX_KEY", "FLEET_SESSION", "CLAUDE_CODE_SESSION_ID"} {
+				t.Setenv(k, "")
+			}
+			t.Setenv("FLEET_CONFIG", t.TempDir()+"/none.yaml")
+
+			js, err := capture(t, "sessions", "--json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var raw struct {
+				Host     string                       `json:"host"`
+				Version  string                       `json:"version"`
+				Sessions []map[string]json.RawMessage `json:"sessions"`
+			}
+			if err := json.Unmarshal([]byte(js), &raw); err != nil || raw.Host != "devbox" || raw.Version != "7" || len(raw.Sessions) != 3 {
+				t.Fatalf("--json: %v\n%s", err, js)
+			}
+			for _, s := range raw.Sessions {
+				var name, project string
+				json.Unmarshal(s["name"], &name)
+				p, has := s["project"]
+				json.Unmarshal(p, &project)
+				if want := c.want[name]; project != want || has != (want != "") {
+					t.Errorf("%s: project %q (there %v), want %q", name, project, has, want)
+				}
+				if _, ok := s["workspace"]; !ok {
+					t.Errorf("%s lost its fields: %s", name, js)
+				}
+			}
+			var back fleetapi.DeskList
+			if json.Unmarshal([]byte(js), &back) != nil || back.Sessions[0].Cwd != "/home/op/code/shop" {
+				t.Errorf("--json no longer reads as a desk list:\n%s", js)
+			}
+
+			out, err := capture(t, "sessions")
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.Split(strings.TrimSpace(out), "\n")
+			for i, name := range []string{"lead-shop", "lead-ghost", "boss"} {
+				want := ""
+				if p := c.want[name]; p != "" {
+					want = name + " [lead of " + p + "]"
+				}
+				if got := strings.Contains(lines[i+1], "[lead of"); got != (want != "") || want != "" && !strings.Contains(lines[i+1], want) {
+					t.Errorf("row %s, want %q:\n%s", name, want, out)
+				}
+			}
+		})
 	}
 }
