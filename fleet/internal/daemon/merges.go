@@ -870,7 +870,7 @@ func (f *Fleet) verdict(task, nonce string) (verdict, note string, ended bool) {
 }
 
 // reportVerdict is the verdict in a reviewer's last report, with this merge's nonce: the report's last line. Progress
-// notes and questions are no report; reported says it sent one at all.
+// notes and questions are no report, nor is a word without a verdict to anyone but fleetd; reported says it sent one.
 func (f *Fleet) reportVerdict(task, nonce string) (verdict, note string, reported bool) {
 	rs, err := f.db.TaskReports(task, 0)
 	if err != nil {
@@ -888,6 +888,9 @@ func (f *Fleet) reportVerdict(task, nonce string) (verdict, note string, reporte
 			return "pass", "", true
 		case m[1] == "changes" && strings.TrimSpace(m[3]) != "":
 			return "changes", strings.TrimSpace(m[3]), true
+		}
+		if rs[i].To != fleetdAgent {
+			continue // an interim word to the operator or a peer starts no verdict clock
 		}
 		return "", "", true // only the final report counts
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
 // A Run whose model switch never shows closes its task undelivered and frees the agent for the next run.
@@ -178,5 +179,75 @@ func TestRelayInFlightNeverReachesTheReviewersFreshSession(t *testing.T) {
 	}
 	if fresh < 0 {
 		t.Fatal("the reviewer got no fresh session")
+	}
+}
+
+// A word to the operator or a progress note under the review task starts no verdict clock: a verdict long after it counts.
+func TestVerdictClockStartsOnlyOnAReportWithoutOne(t *testing.T) {
+	for _, c := range []struct {
+		name, to, kind string
+	}{
+		{"a word to the operator", ledger.Operator, ""},
+		{"a progress note", fleetdAgent, ledger.KindProgress},
+		{"a question", fleetdAgent, ledger.KindQuestion},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newMergeRig(t, mergePlan)
+			r.reported(t, "cart.go", "package cart\n")
+			m := r.queue(t)
+			rt, err := r.f.db.Task(m.ReviewTask)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			if err := r.f.db.AddRelay(ledger.Relay{From: rt.Agent, To: c.to, Task: rt.ID, Kind: c.kind, Text: "Starting the review; the diff is large.", At: r.tick(), Delivered: true}); err != nil {
+				t.Fatal(err)
+			}
+			r.f.tickMerges(ctx, r.tick())
+			if n := strings.Count(r.boxThread(t, rt.ID), noVerdict); n != 0 {
+				t.Fatalf("asked %d times for a verdict", n)
+			}
+			r.now = r.now.Add(reviewAnswerWait + time.Minute)
+			r.f.tickMerges(ctx, r.tick())
+			if got, _ := r.f.db.Task(rt.ID); !got.Closed.IsZero() {
+				t.Fatalf("the review task closed: %q", got.Outcome)
+			}
+			if err := r.f.TellKind(ctx, rt.Agent, fleetdAgent, "Done.\nVERDICT: pass "+m.Nonce, "", r.tick()); err != nil {
+				t.Fatal(err)
+			}
+			r.f.tickMerges(ctx, r.tick())
+			r.f.tickMerges(ctx, r.tick())
+			if got := r.merge(t); got.Review != ledger.GatePassed {
+				t.Fatalf("review %s (%s), want passed", got.Review, got.ReviewNote)
+			}
+		})
+	}
+}
+
+// A verdict given after fleetd asked for it, before the deadline, counts.
+func TestVerdictAfterTheNudgeBeforeTheDeadlineCounts(t *testing.T) {
+	r := newMergeRig(t, mergePlan)
+	r.reported(t, "cart.go", "package cart\n")
+	m := r.queue(t)
+	rt, err := r.f.db.Task(m.ReviewTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := r.f.TellKind(ctx, rt.Agent, fleetdAgent, "All good, I think.", "", r.tick()); err != nil {
+		t.Fatal(err)
+	}
+	r.f.tickMerges(ctx, r.tick())
+	if n := strings.Count(r.boxThread(t, rt.ID), noVerdict); n != 1 {
+		t.Fatalf("asked %d times for a verdict", n)
+	}
+	r.now = r.now.Add(reviewAnswerWait - time.Minute)
+	if err := r.f.TellKind(ctx, rt.Agent, fleetdAgent, "Sorry.\nVERDICT: pass "+m.Nonce, "", r.tick()); err != nil {
+		t.Fatal(err)
+	}
+	r.f.tickMerges(ctx, r.tick())
+	r.f.tickMerges(ctx, r.tick())
+	if got := r.merge(t); got.Review != ledger.GatePassed {
+		t.Fatalf("review %s (%s), want passed", got.Review, got.ReviewNote)
 	}
 }
