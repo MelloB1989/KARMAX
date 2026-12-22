@@ -1,0 +1,12 @@
+# The specs' sizes; fleetd runs it in the project's repo once the operator approved the command. No git: never in a view.
+title: Specs
+order: 2
+refresh: 1m
+source:
+  command: [sh, -c, "printf 'lines words file\\n' && wc -l -w -- specs/*.md"]
+  format: table
+  timeout: 15s
+columns:
+  - {field: file}
+  - {field: lines, format: count}
+  - {field: words, format: count}

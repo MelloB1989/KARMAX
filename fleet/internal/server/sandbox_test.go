@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +75,9 @@ func TestASandboxKeyIsOnlyItsOwnScope(t *testing.T) {
 	seen := 0
 	for _, r := range index {
 		method, pattern, _ := strings.Cut(r.Route, " ")
+		if slices.Equal(r.Scopes, []string{"callback"}) {
+			continue // no fleet token at all: its own (approvals_callback_test.go)
+		}
 		if a, ok := allowed[r.Route]; ok {
 			seen++
 			if rec := asSandbox(t, h, method, a.path, key, "", a.body); rec.Code != 200 {

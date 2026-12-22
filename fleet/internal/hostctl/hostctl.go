@@ -123,6 +123,11 @@ func Update(ctx context.Context, cfg *config.Config, up bool, hosts []string, o 
 			}
 			continue
 		}
+		if o.Docker != nil {
+			if _, err := o.Docker(ctx, append(append([]string{}, hc.Exec...), "compose", "version")); err != nil {
+				return fmt.Errorf("%s: docker compose plugin not found: run install-macos or install it (%w)", h, err)
+			}
+		}
 		file := filepath.Join(RenderDir(cfg), "compose."+h+".yaml")
 		pl := recreate.Planner{Prefix: hc.Exec, File: file, Run: o.Docker}
 		var changes []recreate.Change

@@ -2,10 +2,14 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
@@ -91,24 +95,25 @@ func gatewayRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			if err != nil {
 				return nil, badRequest{fmt.Errorf("approval %q: want its number", r.PathValue("id"))}
 			}
-			var in struct{ By, Reason string }
+			var in struct{ Reason, Code string } // a by in the body is ignored: who decides is who the request proves
 			if err := body(r, &in); err != nil {
 				return nil, err
 			}
 			if !approve && strings.TrimSpace(in.Reason) == "" {
 				return nil, badRequest{fmt.Errorf("a deny needs --reason: the agent is told it")}
 			}
-			if in.By == "" {
-				in.By = ledger.Operator
-			}
+			// Who decides is who the request proved: a tailnet login, else the operator's side (the operator's token or
+			// the full token). Only a verified operator (operator=true) decides a project gate.
+			by := ledger.Operator
 			if c := callerOf(r); c != nil {
-				in.By = c.Login // on the tailnet, who Tailscale says
+				by = c.Login // on the tailnet, who Tailscale says
 			}
-			return ops.Decide(id, in.By, approve, in.Reason, time.Now())
+			return ops.DecideCode(id, by, isOperator(r), approve, in.Reason, strings.TrimSpace(in.Code), time.Now())
 		}
 	}
 	route("POST /v1/approvals/{id}/approve", decide(true), fullOnly...)
 	route("POST /v1/approvals/{id}/deny", decide(false), fullOnly...)
+	route("POST /v1/approvals/{id}/callback", approvalCallback(ops, newCallbackLimit()), callback)
 }
 
 // requester is who calls the gateway, after operatorWork lets them: an agent
@@ -140,4 +145,113 @@ func agentTask(ops Ops, name string) string {
 		}
 	}
 	return ""
+}
+
+// ApprovalCallbacks takes KARMAX's answer to an approval's ask; the approval's own token authenticates it.
+// CallbackListen is the one listener that takes it.
+type ApprovalCallbacks interface {
+	ApprovalCallback(id int64, bearer string, body []byte, now time.Time) error
+	CallbackListen() string
+}
+
+type listenerKey struct{}
+
+// OnListener marks a listener's requests with its name (api, relay, tailnet): KARMAX's callback is taken on one only.
+func OnListener(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, listenerKey{}, name)
+}
+
+func listenerOf(r *http.Request) string {
+	s, _ := r.Context().Value(listenerKey{}).(string)
+	return s
+}
+
+// approvalCallback is POST /v1/approvals/{id}/callback: KARMAX's callback, outside the fleet's tokens, on its listener
+// only, and rate-limited per approval and address. A missing header is 401; a wrong token, or an approval that is not there, 403.
+// Nothing of the token is logged or echoed.
+func approvalCallback(ops Ops, limit *callbackLimit) func(http.ResponseWriter, *http.Request) (any, error) {
+	return func(w http.ResponseWriter, r *http.Request) (any, error) {
+		cb, err := opsAs[ApprovalCallbacks](ops)
+		if err != nil {
+			return nil, err
+		}
+		if l := listenerOf(r); l == "" || l != cb.CallbackListen() {
+			return nil, notFound{errors.New("no approval callback on this listener")}
+		}
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			return nil, badRequest{fmt.Errorf("approval %q: want its number", r.PathValue("id"))}
+		}
+		if !limit.allow(id, clientIP(r), time.Now()) {
+			return nil, tooMany{fmt.Errorf("too many callbacks for approval %d; try again in a minute", id)}
+		}
+		auth := r.Header.Get("Authorization")
+		if auth == "" {
+			return nil, unauthorized{errors.New("the approval's callback token is required")}
+		}
+		bearer, _ := strings.CutPrefix(auth, "Bearer ")
+		b, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+		if err != nil {
+			return nil, badRequest{err}
+		}
+		err = cb.ApprovalCallback(id, bearer, b, time.Now())
+		if errors.Is(err, daemon.ErrNoTask) {
+			err = forbidden{err} // never say which ids exist
+		}
+		return map[string]bool{"ok": err == nil}, err
+	}
+}
+
+// clientIP is the address a request came from, without its port.
+func clientIP(r *http.Request) string {
+	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return h
+	}
+	return r.RemoteAddr
+}
+
+// callbackLimit keys the callback's limit by the approval a token is presented for, so one KARMAX address answers
+// many approvals: 10 tries a minute at one approval from an address, and 120 a minute from an address in all.
+type callbackLimit struct{ approval, addr *rateLimit }
+
+func newCallbackLimit() *callbackLimit {
+	return &callbackLimit{approval: newRateLimit(10, time.Minute), addr: newRateLimit(120, time.Minute)}
+}
+
+func (l *callbackLimit) allow(id int64, addr string, now time.Time) bool {
+	return l.addr.allow(addr, now) && l.approval.allow(fmt.Sprintf("%d@%s", id, addr), now)
+}
+
+// rateLimit lets each key (an address) n requests in every window.
+type rateLimit struct {
+	mu     sync.Mutex
+	n      int
+	window time.Duration
+	seen   map[string][]time.Time
+}
+
+func newRateLimit(n int, window time.Duration) *rateLimit {
+	return &rateLimit{n: n, window: window, seen: map[string][]time.Time{}}
+}
+
+func (l *rateLimit) allow(addr string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.seen) > 4096 { // forget the quiet ones
+		for a, ts := range l.seen {
+			if len(ts) == 0 || now.Sub(ts[len(ts)-1]) >= l.window {
+				delete(l.seen, a)
+			}
+		}
+	}
+	ts := l.seen[addr]
+	for len(ts) > 0 && now.Sub(ts[0]) >= l.window {
+		ts = ts[1:]
+	}
+	if len(ts) >= l.n {
+		l.seen[addr] = ts
+		return false
+	}
+	l.seen[addr] = append(ts, now)
+	return true
 }

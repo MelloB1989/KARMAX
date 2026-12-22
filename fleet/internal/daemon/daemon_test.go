@@ -1,12 +1,14 @@
 package daemon
 
 import (
+	"archive/tar"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -49,6 +51,8 @@ type box struct {
 	// observeErr is what Observe returns with a blank observation: the
 	// host did not answer.
 	observeErr error
+	// files are what PutFiles put, by path.
+	files map[string]string
 }
 
 func (b *box) log(s string) { b.mu.Lock(); b.calls = append(b.calls, s); b.mu.Unlock() }
@@ -1204,7 +1208,29 @@ func TestARowWithATaskIsNotStandby(t *testing.T) {
 	}
 }
 
-func (b *box) PutFiles(context.Context, string, io.Reader) error { return errors.New("not faked") }
+// PutFiles keeps each file of the tar under its path, in files.
+func (b *box) PutFiles(_ context.Context, dir string, r io.Reader) error {
+	tr := tar.NewReader(r)
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		body, err := io.ReadAll(tr)
+		if err != nil {
+			return err
+		}
+		b.mu.Lock()
+		if b.files == nil {
+			b.files = map[string]string{}
+		}
+		b.files[path.Join(dir, h.Name)] = string(body)
+		b.mu.Unlock()
+	}
+}
 func (b *box) GetFiles(context.Context, string, io.Writer) error { return errors.New("not faked") }
 func (b *box) Rsh(context.Context, []string, io.Reader, io.Writer) (target.Result, error) {
 	return target.Result{}, errors.New("not faked")

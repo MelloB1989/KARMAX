@@ -152,6 +152,10 @@ type record struct {
 	Run   string `json:"run,omitempty"`
 	RunID string `json:"run_session,omitempty"`
 	Cwd   string `json:"cwd,omitempty"`
+	// Env is its own environment, on top of the desk's: names and paths, never a secret's value.
+	Env []string `json:"env,omitempty"`
+	// User is the OS user its command runs as, through sudo; "" is the desk's own.
+	User string `json:"user,omitempty"`
 }
 
 // hookSettingsFile is new with each change of hooks: a running session keeps the file it was started with.
@@ -318,7 +322,7 @@ func (m *Manager) restore(ctx context.Context, r *record) error {
 	if !ok {
 		return fmt.Errorf("%s is gone", r.Dir)
 	}
-	return m.started(ctx, r.Name, dir, m.paneArgv(*r, true))
+	return m.started(ctx, r.Name, dir, r.Env, m.paneArgv(*r, true))
 }
 
 func (m *Manager) renumber() {
@@ -359,11 +363,11 @@ func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.D
 	} else if m.workspace(ws) < 0 {
 		return fleetapi.DeskSession{}, invalidf("no workspace %q", ws)
 	}
-	r := record{Name: name, Dir: dir, Command: cmd, Order: len(m.st.Sessions), Created: m.Now(), Workspace: ws, Label: cleanLabel(c.Label), Cwd: dir}
+	r := record{Name: name, Dir: dir, Command: cmd, Order: len(m.st.Sessions), Created: m.Now(), Workspace: ws, Label: cleanLabel(c.Label), Cwd: dir, Env: slices.Clone(c.Env), User: c.User}
 	if isClaude(cmd) && !choosesSession(cmd) {
 		r.Claude = newUUID()
 	}
-	if err := m.started(ctx, r.Name, r.Dir, m.paneArgv(r, false)); err != nil {
+	if err := m.started(ctx, r.Name, r.Dir, r.Env, m.paneArgv(r, false)); err != nil {
 		return fleetapi.DeskSession{}, err
 	}
 	m.st.Sessions = slices.Insert(m.st.Sessions, m.endOf(ws), r)

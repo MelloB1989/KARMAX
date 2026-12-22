@@ -28,11 +28,11 @@ func (f *Fake) shopTasks(now time.Time) []PlanTask {
 		{ID: "m1-schema", Milestone: "m1", Title: "Accounts schema and migrations", State: "merged", Task: "20261221-m1-schema-1a2b", Agent: "agent-02", Branch: "fleet/agent-02/m1-schema", Updated: ago(300)},
 		{ID: "m1-api", Milestone: "m1", Title: "Accounts API", State: "merged", Task: "20261221-m1-api-3c4d", Agent: "agent-03", Branch: "fleet/agent-03/m1-api", Updated: ago(180)},
 		{ID: "m1-web", Milestone: "m1", Title: "Sign-up and login pages", State: "queued", Task: "20261221-m1-web-5e6f", Agent: "agent-05", Branch: "fleet/agent-05/m1-web", Files: 14, Added: 612, Deleted: 40, Updated: ago(12)},
-		{ID: "m2-cart", Milestone: "m2", Title: "Cart service", State: "working", Task: "20261221-m2-cart-7a8b", Agent: "agent-01", Branch: "fleet/agent-01/m2-cart", Files: 9, Added: 388, Deleted: 21, Messages: 4, Skills: []string{"go-service", "postgres"}, Updated: ago(3)},
+		{ID: "m2-cart", Milestone: "m2", Title: "Cart service", Brief: "docs/tasks/m2-cart.md", State: "working", Task: "20261221-m2-cart-7a8b", Agent: "agent-01", Branch: "fleet/agent-01/m2-cart", Files: 9, Added: 388, Deleted: 21, Messages: 4, Skills: []string{"go-service", "postgres"}, Updated: ago(3)},
 		{ID: "m2-pricing", Milestone: "m2", Title: "Pricing rules engine", State: "review", Task: "20261221-m2-pricing-9c0d", Agent: "agent-07", Branch: "fleet/agent-07/m2-pricing", Files: 6, Added: 274, Deleted: 8, Updated: ago(7)},
 		{ID: "m2-checkout", Milestone: "m2", Title: "Checkout flow", State: "blocked", Task: "20261221-m2-checkout-1e2f", Agent: "agent-06", Branch: "fleet/agent-06/m2-checkout", WaitsOn: []string{"m2-cart"}, Note: "needs the cart's reserve call", Files: 3, Added: 96, Messages: 3, Updated: ago(9)},
 		{ID: "m2-email", Milestone: "m2", Title: "Order emails", State: "parked", Task: "20261221-m2-email-3a4b", Agent: "", WaitsOn: []string{"m2-pricing"}, Note: "stubbed totals; parked for the real ones", Updated: ago(25)},
-		{ID: "m2-search", Milestone: "m2", Title: "Product search", State: "ready", Updated: ago(40)},
+		{ID: "m2-search", Milestone: "m2", Title: "Product search", Brief: "Search products by name and tag; results in under 100 ms for 50k products.", State: "ready", Updated: ago(40)},
 		{ID: "m3-admin", Milestone: "m3", Title: "Admin dashboard", State: "planned", WaitsOn: []string{"m2-checkout"}, Updated: ago(600)},
 		{ID: "m3-reports", Milestone: "m3", Title: "Sales reports", State: "planned", WaitsOn: []string{"m3-admin"}, Updated: ago(600)},
 	}
@@ -183,9 +183,9 @@ func (f *Fake) Jobs(ctx context.Context, q JobQuery) (*JobBoard, error) {
 func (f *Fake) Artifacts(ctx context.Context, project, task string) ([]Artifact, error) {
 	now := f.Now()
 	all := []Artifact{
-		{ID: 33, Task: "20261221-m1-web-5e6f", Project: "shop", Job: "j-0190", Agent: "agent-05", Name: "signup-mobile.png", Kind: "screenshot", Path: "/fleet/artifacts/shop/m1-web/signup-mobile.png", Size: 182_331, Mime: "image/png", At: now.Add(-15 * time.Minute)},
-		{ID: 32, Task: "20261221-m1-web-5e6f", Project: "shop", Job: "j-0190", Agent: "agent-05", Name: "lighthouse.html", Kind: "report", Path: "/fleet/artifacts/shop/m1-web/lighthouse.html", Size: 412_009, Mime: "text/html", At: now.Add(-15 * time.Minute)},
-		{ID: 31, Task: "20261221-m2-cart-7a8b", Project: "shop", Job: "j-0185", Agent: "agent-01", Name: "test-output.txt", Kind: "log", Path: "/fleet/artifacts/shop/m2-cart/j-0185.txt", Size: 8_220, Mime: "text/plain", At: now.Add(-27 * time.Minute)},
+		{ID: 33, Task: "20261221-m1-web-5e6f", Project: "shop", Job: "j-0190", Agent: "agent-05", Name: "signup-mobile.png", Kind: "screenshot", Path: "/fleet/artifacts/shop/20261221-m1-web-5e6f/j-0190/signup-mobile.png", Size: 182_331, Mime: "image/png", At: now.Add(-15 * time.Minute)},
+		{ID: 32, Task: "20261221-m1-web-5e6f", Project: "shop", Job: "j-0190", Agent: "agent-05", Name: "lighthouse.html", Kind: "report", Path: "/fleet/artifacts/shop/20261221-m1-web-5e6f/j-0190/lighthouse.html", Size: 412_009, Mime: "text/html", At: now.Add(-15 * time.Minute)},
+		{ID: 31, Task: "20261221-m2-cart-7a8b", Project: "shop", Job: "j-0185", Agent: "agent-01", Name: "test-output.txt", Kind: "log", Path: "/fleet/artifacts/shop/20261221-m2-cart-7a8b/j-0185/test-output.txt", Size: 8_220, Mime: "text/plain", At: now.Add(-27 * time.Minute)},
 	}
 	var out []Artifact
 	for _, a := range all {
@@ -221,6 +221,9 @@ func (f *Fake) ProjectApprovals(ctx context.Context, project string) ([]Approval
 func (f *Fake) Decide(ctx context.Context, id int64, approve bool, reason string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.Role != RoleAdmin {
+		return fmt.Errorf("403: approvals are for admins")
+	}
 	d := "denied"
 	if approve {
 		d = "approved"
@@ -249,15 +252,125 @@ func (f *Fake) Merge(ctx context.Context, r MergeRequest) (*Merge, error) {
 }
 
 func (f *Fake) Views(ctx context.Context, project string) ([]ViewSpec, error) {
-	spec := json.RawMessage(`{"title":"Burndown","panels":[{"type":"chart","source":"command:./scripts/burndown --json","every":"1m","x":"day","y":["open","merged"]},{"type":"table","source":"tasks","where":"state == \"blocked\" || state == \"parked\"","columns":["id","state","waits_on","note"]}]}`)
-	return []ViewSpec{{Project: project, Name: "burndown", Title: "Burndown", File: "views/" + project + "/burndown.yaml", Spec: spec}}, nil
+	burndown := json.RawMessage(`{"title":"Burndown","order":1,"refresh":"1m","source":{"command":["./scripts/burndown","--json"],"format":"json"},"layout":"table","columns":[{"field":"day"},{"field":"open","format":"count","align":"right"},{"field":"merged","format":"count","align":"right"}]}`)
+	builds := json.RawMessage(`{"title":"Builds","order":2,"refresh":"10s","source":{"fleet":"jobs"},"where":"state == \"queued\" || state == \"running\"","layout":"table","columns":[{"field":"id"},{"field":"agent"},{"field":"kind"},{"field":"host"},{"field":"state","format":"badge"}]}`)
+	status := json.RawMessage(`{"title":"Status","order":3,"refresh":"1m","source":{"file":"docs/status.md"},"layout":"markdown"}`)
+	checks := json.RawMessage(`{"title":"Checks","order":4,"refresh":"1m","source":{"command":["./scripts/checks","--short"],"format":"text"},"layout":"log"}`)
+	return []ViewSpec{
+		{Project: project, Name: "burndown", Title: "Burndown", File: "views/" + project + "/burndown.yaml", Spec: burndown},
+		{Project: project, Name: "builds", Title: "Builds", File: "views/" + project + "/builds.yaml", Spec: builds},
+		{Project: project, Name: "status", Title: "Status", File: "views/" + project + "/status.yaml", Spec: status},
+		{Project: project, Name: "checks", Title: "Checks", File: "views/" + project + "/checks.yaml", Spec: checks},
+	}, nil
 }
 
 func (f *Fake) ViewData(ctx context.Context, project, name string) ([]ViewData, error) {
 	now := f.Now()
-	return []ViewData{
-		{Source: "command:./scripts/burndown --json", Format: "json", At: now.Add(-30 * time.Second),
-			Data: json.RawMessage(`[{"day":"12-17","open":10,"merged":0},{"day":"12-18","open":9,"merged":1},{"day":"12-19","open":8,"merged":2},{"day":"12-20","open":7,"merged":2},{"day":"12-21","open":8,"merged":2}]`)},
-		{Source: "tasks", Format: "json", At: now},
-	}, nil
+	switch name {
+	case "burndown":
+		return []ViewData{{Source: "command:./scripts/burndown --json", Format: "json", At: now.Add(-30 * time.Second),
+			Data: json.RawMessage(`[{"day":"12-17","open":10,"merged":0},{"day":"12-18","open":9,"merged":1},{"day":"12-19","open":8,"merged":2},{"day":"12-20","open":7,"merged":2},{"day":"12-21","open":8,"merged":2}]`)}}, nil
+	case "builds":
+		return []ViewData{{Source: "jobs", Format: "json", At: now}}, nil
+	case "status":
+		return []ViewData{{Source: "file:docs/status.md", Format: "markdown", At: now, Text: "# " + project + "\n"}}, nil
+	case "checks":
+		return []ViewData{{Source: "command:./scripts/checks --short", Format: "text", At: now, Text: "ran on fleetd: ./scripts/checks --short\n"}}, nil
+	}
+	return nil, fmt.Errorf("no view %q in %s", name, project)
 }
+
+func (f *Fake) JobLog(ctx context.Context, id string, after int64) (string, int64, error) {
+	logs := map[string]string{
+		"j-0192": "$ npm test && npm run lint\n> shop-web@0.4.0 test\n> vitest run\n ✓ src/signup.test.ts (6)\n ✓ src/login.test.ts (9)\n Test Files  2 passed (2)\n",
+		"j-0193": "$ go test -race ./cart/...\n=== RUN   TestReserveHoldsStock\n--- PASS: TestReserveHoldsStock (0.02s)\n=== RUN   TestReserveRefusesOversell\n",
+		"j-0188": "$ go test ./... && golangci-lint run\nok  \tshop/pricing\t0.41s\n0 issues.\n",
+		"j-0185": "$ go test ./cart/...\n--- FAIL: TestCartTotals (0.00s)\n    cart_test.go:41: total = 1999, want 2099\nFAIL\nFAIL\tshop/cart\t0.12s\n",
+	}
+	l, ok := logs[id]
+	if !ok {
+		return "", 0, fmt.Errorf("no job %q", id)
+	}
+	if after >= int64(len(l)) {
+		return "", int64(len(l)), nil
+	}
+	return l[max(after, 0):], int64(len(l)), nil
+}
+
+// The shop's diffs (DiffClient): the cart branch has two commits and a snapshot of work in progress.
+
+const (
+	fakeCartTask    = "20261221-m2-cart-7a8b"
+	fakeCartCommit1 = "3e1f0a7c9b2d4e6f8a0b1c2d3e4f5a6b7c8d9e0f"
+	fakeCartCommit2 = "8c4d2b6e0f1a3c5e7a9b0c1d2e3f4a5b6c7d8e9f"
+)
+
+func (f *Fake) Timeline(ctx context.Context, task string) (*Timeline, error) {
+	if task != fakeCartTask {
+		return nil, fmt.Errorf("no diff for task %q", task)
+	}
+	now := f.Now()
+	return &Timeline{Items: []TimelineItem{
+		{Kind: TimelineBase, Ref: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", Short: "a1b2c3d", Subject: "main", At: now.Add(-50 * time.Minute)},
+		{Kind: TimelineCommit, Ref: fakeCartCommit1, Short: fakeCartCommit1[:7], Subject: "cart: the Cart service and its store", At: now.Add(-35 * time.Minute)},
+		{Kind: TimelineCommit, Ref: fakeCartCommit2, Short: fakeCartCommit2[:7], Subject: "cart: Reserve holds stock for a checkout", At: now.Add(-12 * time.Minute)},
+		{Kind: TimelineSnapshot, Ref: "refs/fleet/snap/" + fakeCartTask + "/4", Short: "snap 4", Subject: "work in progress", At: now.Add(-3 * time.Minute)},
+	}}, nil
+}
+
+func (f *Fake) Diff(ctx context.Context, q DiffQuery) (*Diff, error) {
+	if q.Task != fakeCartTask {
+		return nil, fmt.Errorf("no diff for task %q", q.Task)
+	}
+	if q.Snapshot != 0 && q.Commit != "" {
+		return nil, fmt.Errorf("a snapshot or a commit, not both")
+	}
+	store := FileDiff{Path: "cart/store.go", Status: DiffAdded, Added: 6, Hunks: []Hunk{{OldStart: 0, OldLines: 0, NewStart: 1, NewLines: 6, Lines: []DiffLine{
+		{Kind: '+', New: 1, Text: "package cart"}, {Kind: '+', New: 2, Text: ""},
+		{Kind: '+', New: 3, Text: "// Store keeps carts and the stock held for them."},
+		{Kind: '+', New: 4, Text: "type Store interface {"}, {Kind: '+', New: 5, Text: "\tHold(ctx context.Context, sku string, qty int) (HoldID, error)"},
+		{Kind: '+', New: 6, Text: "}"}}}}}
+	reserve := FileDiff{Path: "cart/cart.go", Status: DiffModified, Added: 7, Deleted: 2, Hunks: []Hunk{{OldStart: 18, OldLines: 6, NewStart: 18, NewLines: 11, Header: "func (c *Cart) Add(sku string, qty int) error {", Lines: []DiffLine{
+		{Kind: ' ', Old: 18, New: 18, Text: "\treturn nil"}, {Kind: ' ', Old: 19, New: 19, Text: "}"}, {Kind: ' ', Old: 20, New: 20, Text: ""},
+		{Kind: '-', Old: 21, Text: "// Reserve is not there yet."}, {Kind: '-', Old: 22, Text: "func (c *Cart) Reserve() {}"},
+		{Kind: '+', New: 21, Text: "// Reserve holds qty of sku for a checkout, so it cannot be sold twice."},
+		{Kind: '+', New: 22, Text: "func (c *Cart) Reserve(ctx context.Context, sku string, qty int) (HoldID, error) {"},
+		{Kind: '+', New: 23, Text: "\tif qty <= 0 {"}, {Kind: '+', New: 24, Text: "\t\treturn \"\", ErrBadQty"}, {Kind: '+', New: 25, Text: "\t}"},
+		{Kind: '+', New: 26, Text: "\treturn c.store.Hold(ctx, sku, qty)"}, {Kind: '+', New: 27, Text: "}"},
+		{Kind: ' ', Old: 23, New: 28, Text: ""}}}}}
+	test := FileDiff{Path: "cart/cart_test.go", Status: DiffModified, Added: 6, Hunks: []Hunk{{OldStart: 40, OldLines: 2, NewStart: 40, NewLines: 8, Lines: []DiffLine{
+		{Kind: ' ', Old: 40, New: 40, Text: "}"}, {Kind: ' ', Old: 41, New: 41, Text: ""},
+		{Kind: '+', New: 42, Text: "func TestReserveRefusesOversell(t *testing.T) {"}, {Kind: '+', New: 43, Text: "\tc := newCart(t, 1)"},
+		{Kind: '+', New: 44, Text: "\tif _, err := c.Reserve(ctx, \"sku-1\", 2); err == nil {"}, {Kind: '+', New: 45, Text: "\t\tt.Fatal(\"oversold\")"},
+		{Kind: '+', New: 46, Text: "\t}"}, {Kind: '+', New: 47, Text: "}"}}}}}
+	d := &Diff{Base: "main", Head: "fleet/agent-01/m2-cart", MergeBase: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"}
+	switch {
+	case q.Snapshot != 0:
+		d.Head, d.Files = fmt.Sprintf("refs/fleet/snap/%s/%d", q.Task, q.Snapshot), []FileDiff{test}
+	case q.Commit == fakeCartCommit1:
+		d.Head, d.Files = q.Commit, []FileDiff{store}
+	case q.Commit == fakeCartCommit2:
+		d.Head, d.Files = q.Commit, []FileDiff{reserve}
+	case q.Commit != "":
+		return nil, fmt.Errorf("no commit %s on %s", q.Commit, q.Task)
+	default:
+		d.Files = []FileDiff{reserve, store}
+	}
+	if q.Path != "" {
+		var keep []FileDiff
+		for _, x := range d.Files {
+			if x.Path == q.Path {
+				keep = append(keep, x)
+			}
+		}
+		d.Files = keep
+	}
+	if q.Stat {
+		for i := range d.Files {
+			d.Files[i].Hunks = nil
+		}
+	}
+	return d, nil
+}
+
+var _ DiffClient = (*Fake)(nil)

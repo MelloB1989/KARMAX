@@ -47,10 +47,30 @@ func (d *fakeDesk) Tell(_ context.Context, name, from, text string) error {
 	return nil
 }
 
+// toldLead is what the leads were told after their first brief.
 func (d *fakeDesk) toldLead() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return append([]string(nil), d.told...)
+	var out []string
+	for _, s := range d.told {
+		if !strings.Contains(s, ": You are lead-") {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// briefs are the leads' first briefs.
+func (d *fakeDesk) briefs() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var out []string
+	for _, s := range d.told {
+		if strings.Contains(s, ": You are lead-") {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // fakeRepo is the project's repo as git shows it: the base's commit and its files.
@@ -66,6 +86,9 @@ func (r *fakeRepo) git(_ context.Context, dir string, args ...string) (string, e
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, strings.Join(args, " "))
 	last := args[len(args)-1]
+	for len(args) > 1 && args[0] == "-c" {
+		args = args[2:]
+	}
 	switch args[0] {
 	case "check-ref-format":
 		if strings.ContainsAny(last, " ~^:?*[\\") || strings.Contains(last, "..") {
@@ -74,6 +97,13 @@ func (r *fakeRepo) git(_ context.Context, dir string, args ...string) (string, e
 		return "", nil
 	case "rev-parse":
 		return r.commit + "\n", nil
+	case "init", "fetch":
+		return "", nil
+	case "config":
+		if args[1] == "--get" {
+			return "", errors.New("exit status 1") // no push remote
+		}
+		return "", nil
 	case "show":
 		_, path, _ := strings.Cut(last, ":")
 		if body, ok := r.files[path]; ok {
@@ -105,6 +135,7 @@ func projectFleet(t *testing.T, planYAML string) (*Fleet, map[string]*box, *fake
 	t.Helper()
 	f, boxes, _ := newFleet(t)
 	f.cfg.Code = "/code"
+	f.cfg.Merge.PushRemote = ptr("git@example.com:shop.git")
 	repo := &fakeRepo{commit: "c1", files: map[string]string{".fleet/plan.yaml": planYAML, "docs/tasks/cart.md": "Build the cart service."}}
 	f.git = repo.git
 	d := &fakeDesk{}

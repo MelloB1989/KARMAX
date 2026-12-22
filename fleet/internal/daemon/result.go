@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -83,14 +84,42 @@ func (f *Fleet) commits(repo, branch string) ([]string, string) {
 	return commits, ""
 }
 
+// runGit runs git in dir and returns its stdout; stderr goes only into the error.
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd, err := safegit.Command(ctx, dir, nil, args...)
+	cmd, err := safegit.Command(ctx, dir, onlyProtocol(args), args...)
 	if err != nil {
 		return "", err
 	}
-	out, err := cmd.CombinedOutput()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr // apart: -z output is read as it is
+	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("git %s: %w: %s", gitVerb(args), err, strings.TrimSpace(stderr.String()))
 	}
 	return string(out), nil
+}
+
+// onlyProtocol is the transport a command that names one (-c protocol.<name>.allow=always: the merge pipeline's push
+// and fetches) may use, and no other.
+func onlyProtocol(args []string) []string {
+	for i := 0; i+1 < len(args) && args[i] == "-c"; i += 2 {
+		if p, ok := strings.CutPrefix(args[i+1], "protocol."); ok {
+			if name, ok := strings.CutSuffix(p, ".allow=always"); ok && name != "" && !strings.ContainsAny(name, ":=.") {
+				return []string{"GIT_ALLOW_PROTOCOL=" + name}
+			}
+		}
+	}
+	return nil
+}
+
+// gitVerb is git's subcommand, past any -c settings.
+func gitVerb(args []string) string {
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-c" {
+			i++
+			continue
+		}
+		return args[i]
+	}
+	return ""
 }

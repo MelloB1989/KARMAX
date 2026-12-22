@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
 
 // Bounds and defaults.
@@ -410,6 +412,9 @@ func build(r *rawSpec) (*Spec, error) {
 		if err := checkTemplate(v, nil, true); err != nil {
 			return nil, fmt.Errorf("vars.%s: %v", k, err)
 		}
+	}
+	if i := fleetapi.ShellTemplated(s.Source.Command); i >= 0 {
+		return nil, shellTemplateErr(i)
 	}
 	for i, a := range s.Source.Command {
 		if err := checkTemplate(a, s.Vars, false); err != nil {

@@ -3,8 +3,10 @@ package safegit
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -47,6 +49,7 @@ var overrides = []string{
 	"protocol.ext.allow=never", "uploadpack.packObjectsHook=", "diff.external=", "submodule.recurse=false",
 	"fetch.recurseSubmodules=false", "maintenance.auto=false", "gc.auto=0", "safe.bareRepository=explicit",
 	"gpg.ssh.program=false", "gpg.x509.program=false", "diff.ignoreSubmodules=all", "status.submoduleSummary=false",
+	"core.commitGraph=false", "fetch.writeCommitGraph=false", "gc.writeCommitGraph=false", "core.multiPackIndex=false",
 }
 
 // Env is the environment for git: fleetd's own, without any GIT_* of it, and
@@ -87,6 +90,30 @@ func sshCommand() string {
 	return "ssh" // not the repo's
 }
 
+// scpURL is a push remote in scp form, user@host:path.
+var scpURL = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9][A-Za-z0-9.-]*:[^:]`)
+
+// URLProtocol is the transport of a push remote's URL: ssh for ssh:// or user@host:path, https for https://. Any other
+// (a path, file://, ext::, fd::, a host that reads as an option) is refused.
+func URLProtocol(raw string) (string, error) {
+	if raw == "" || strings.ContainsFunc(raw, func(r rune) bool { return r <= ' ' || r == 0x7f }) || strings.Contains(raw, "::") {
+		return "", fmt.Errorf("remote URL %q: want ssh://, https:// or user@host:path", raw)
+	}
+	if scheme, _, ok := strings.Cut(raw, "://"); ok {
+		u, err := url.Parse(raw)
+		proto := strings.ToLower(scheme)
+		if err != nil || (proto != "ssh" && proto != "https") || u.Hostname() == "" || strings.HasPrefix(u.Hostname(), "-") ||
+			strings.HasPrefix(u.User.Username(), "-") {
+			return "", fmt.Errorf("remote URL %q: want ssh://, https:// or user@host:path", raw)
+		}
+		return proto, nil
+	}
+	if scpURL.MatchString(raw) && !strings.HasPrefix(raw, "-") {
+		return "ssh", nil
+	}
+	return "", fmt.Errorf("remote URL %q: want ssh://, https:// or user@host:path", raw)
+}
+
 func vars() []string {
 	o := current()
 	proto := o.Protocols
@@ -96,7 +123,7 @@ func vars() []string {
 	v := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
 		"GIT_ASKPASS=true", "SSH_ASKPASS=", "GIT_PAGER=cat", "GIT_EDITOR=true", "GIT_SEQUENCE_EDITOR=true",
 		"GIT_EXTERNAL_DIFF=", "GIT_PROTOCOL_FROM_USER=0", "GIT_ALLOW_PROTOCOL=" + proto, "GIT_NO_REPLACE_OBJECTS=1",
-		"GIT_NO_LAZY_FETCH=1"}
+		"GIT_GRAFT_FILE=/dev/null", "GIT_NO_LAZY_FETCH=1"}
 	if o.SSHCommand != "" {
 		v = append(v, "GIT_SSH_COMMAND="+o.SSHCommand)
 	}

@@ -31,18 +31,22 @@ func secretCmd(args []string) error {
 	switch sub {
 	case "put":
 		var file string
-		_, pos, err := flags("secret put", args, func(fs *flag.FlagSet) { fs.StringVar(&file, "file", "", "") })
+		var allowShort bool
+		_, pos, err := flags("secret put", args, func(fs *flag.FlagSet) {
+			fs.StringVar(&file, "file", "", "")
+			fs.BoolVar(&allowShort, "allow-short", false, "")
+		})
 		if err != nil {
 			return err
 		}
-		if err := need(pos, 1, "secret put <name> [--file <path>]   (the value from stdin, or the file)"); err != nil {
+		if err := need(pos, 1, "secret put <name> [--file <path>] [--allow-short]   (the value from stdin, or the file)"); err != nil {
 			return err
 		}
 		value, err := secretValue(file, os.Stdin)
 		if err != nil {
 			return err
 		}
-		return post("/v1/secrets", map[string]any{"name": pos[0], "value": value})
+		return post("/v1/secrets", map[string]any{"name": pos[0], "value": value, "allow_short": allowShort})
 
 	case "ls":
 		var asJSON bool

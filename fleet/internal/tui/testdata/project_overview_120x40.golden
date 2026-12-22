@@ -1,0 +1,40 @@
+╭─ KARMAX ▸ fleetctl ▸ project shop ───────────────────────────── admin · operator ── 20 workers · 3 working ── 21:04 ─╮
+│  1 Overview   2 Board   3 Threads   4 Compute   5 Approvals   6 Burndown   7 Builds   8 Status   9 Checks     ● live │
+├──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ shop · shop@main · plan 4f1c2a9                                                                       updated 0s ago │
+│ m1 Accounts                                                                         █████████████░░░░░░░ 2/3 active  │
+│ ▸ ✓ m1-schema     Accounts schema and migrations                                     agent-02                     5h │
+│   ✓ m1-api        Accounts API                                                       agent-03                     3h │
+│   ⇡ m1-web        Sign-up and login pages                                            agent-05  +612 −40 14f      12m │
+│ m2 Cart and checkout                                                                ░░░░░░░░░░░░░░░░░░░░ 0/5 active  │
+│   ● m2-cart       Cart service                                                       agent-01  +388 −21 9f        3m │
+│   ◐ m2-pricing    Pricing rules engine                                               agent-07  +274 −8 6f         7m │
+│   ⊘ m2-checkout   Checkout flow                                       agent-06  ⇢ m2-cart      +96 −0 3f          9m │
+│   ‖ m2-email      Order emails                                        —         ⇢ m2-pricing                     25m │
+│   ◌ m2-search     Product search                                                     —                           40m │
+│ m3 Back office                                                                      ░░░░░░░░░░░░░░░░░░░░ 0/2 planned │
+│   ○ m3-admin      Admin dashboard                                     —         ⇢ m2-checkout                    10h │
+│   ○ m3-reports    Sales reports                                       —         ⇢ m3-admin                       10h │
+│                                                                                                                      │
+│ Blocked and parked ───────────────────────────────────────────────────────────────────────────────────────────────── │
+│ ⊘ m2-checkout blocked on m2-cart                                                                                     │
+│   needs the cart's reserve call                                                                                      │
+│ ‖ m2-email parked on m2-pricing                                                                                      │
+│   stubbed totals; parked for the real ones                                                                           │
+│ Lead ─────────────────────────────────────────────────────────────────────────────────────────────────────────────── │
+│ lead-shop idle                                                                                                       │
+│ 1 in the merge queue · 2 approvals                                                                                   │
+│ 2 jobs running · 1 queued                                                                                            │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+├──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ ↑↓ select · ⏎ open the task · p projects · P fleet view · ? help · q quit                    made by MelloB · v0.3.0 │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯

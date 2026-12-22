@@ -41,7 +41,7 @@ func TestAViewCommandRunsOnlyOnceTheOperatorApprovedIt(t *testing.T) {
 	}
 	approve := func(id int64) {
 		t.Helper()
-		if _, err := f.Decide(id, ledger.Operator, true, "", now); err != nil {
+		if _, err := f.Decide(id, ledger.Operator, true, true, "", now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -62,7 +62,7 @@ func TestAViewCommandRunsOnlyOnceTheOperatorApprovedIt(t *testing.T) {
 		t.Fatalf("approvals: %+v", as)
 	}
 	for _, by := range []string{f.cfg.Orchestrator.Name, "agent-03", "lead-shop", "lead-other"} {
-		if _, err := f.Decide(id, by, true, "", now); !errors.Is(err, ErrRefused) {
+		if _, err := f.Decide(id, by, false, true, "", now); !errors.Is(err, ErrRefused) {
 			t.Errorf("%s decided a view's command: %v", by, err)
 		}
 	}
@@ -101,7 +101,7 @@ func TestAViewCommandRunsOnlyOnceTheOperatorApprovedIt(t *testing.T) {
 		t.Errorf("cap: truncated %v, %d bytes", res.Truncated, len(res.Output))
 	}
 	denied := []string{"sh", "-c", "curl example.com"}
-	if _, err := f.Decide(run(denied, true, 0).Approval, ledger.Operator, false, "no network", now); err != nil {
+	if _, err := f.Decide(run(denied, true, 0).Approval, ledger.Operator, true, false, "no network", now); err != nil {
 		t.Fatal(err)
 	}
 	if res := run(denied, true, 0); res.State != fleetapi.ViewRunDenied || res.Note != "no network" {
@@ -178,7 +178,7 @@ func TestAViewCommandAsksAgainWhenTheFilesItRunsChange(t *testing.T) {
 		if res.State != fleetapi.ViewRunWaiting {
 			t.Fatalf("%v: %+v", c.argv, res)
 		}
-		if _, err := f.Decide(res.Approval, ledger.Operator, true, "", now); err != nil {
+		if _, err := f.Decide(res.Approval, ledger.Operator, true, true, "", now); err != nil {
 			t.Fatal(err)
 		}
 		if res := run(c.argv...); res.State != fleetapi.ViewRunOK || !strings.Contains(string(res.Output), c.want) {
