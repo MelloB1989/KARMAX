@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -13,9 +14,11 @@ import (
 
 // The header names the fleet; a switch's notice shows once, in the footer.
 func TestTheHeaderNamesTheFleet(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	f := fleetapi.NewFake(fleetapi.RoleAdmin, clock)
 	notice := "now on tailnet office.example.com: fleetd runner-1"
-	a := newApp(context.Background(), Options{Client: f, Version: "v0.3.0", NoAnim: true, Now: clock,
+	a := newApp(ctx, Options{Client: f, Version: "v0.3.0", NoAnim: true, Now: clock,
 		Fleet: func() string { return "office.example.com · runner-1 · direct, LAN" },
 		FleetNotice: func() string {
 			n := notice
@@ -43,12 +46,21 @@ func TestTheHeaderNamesTheFleet(t *testing.T) {
 	}
 }
 
-// drain runs cmd and the batches it returns, keeping the toasts.
+// drain runs cmd and the batches it returns, keeping the toasts; a command
+// that waits (a long poll, a tick) is left behind.
 func drain(cmd tea.Cmd) []tea.Msg {
 	if cmd == nil {
 		return nil
 	}
-	switch m := cmd().(type) {
+	done := make(chan tea.Msg, 1)
+	go func() { done <- cmd() }()
+	var msg tea.Msg
+	select {
+	case msg = <-done:
+	case <-time.After(200 * time.Millisecond):
+		return nil
+	}
+	switch m := msg.(type) {
 	case tea.BatchMsg:
 		var out []tea.Msg
 		for _, c := range m {
