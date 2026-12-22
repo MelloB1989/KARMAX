@@ -288,24 +288,66 @@ func TestWakeE2EOneJobWakesOneHost(t *testing.T) {
 	}
 }
 
-// One job, two stopped hosts, the picked one never wakes: the job should go to
-// the other once the first is in backoff.
+// One job, two stopped hosts, the picked one never wakes: the next tick wakes
+// the other, the job runs there, and the failed host is not tried again meanwhile.
 func TestWakeE2EFailedHostFallsBackToAnother(t *testing.T) {
-	t.Skip("not implemented: placeJobs (jobs.go) plans the job onto build-1 every pass, so a build-1 that never wakes is retried forever and build-2 is never woken")
+	for _, mark := range []string{"stuck", "fail"} {
+		t.Run(mark, func(t *testing.T) {
+			r := newWakeE2E(t, 30*time.Second, "build-1", "build-2")
+			f := r.f
+			r.mark(t, mark, "build-1")
+			j := submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0)
+			now := t0
+			for i := 0; i < 4; i++ {
+				now = now.Add(10 * time.Second)
+				f.tickJobs(context.Background(), now)
+				f.wake.wg.Wait()
+				r.advance(wakeBackoff)
+			}
+			f.sched.wg.Wait()
+			if got := jobState(t, f, j.ID); got.Host != "build-2" || got.State != ledger.JobDone {
+				t.Fatalf("job %+v, wake runs %q", got, r.calls())
+			}
+			if r.wakesOf("build-1") != 1 || r.wakesOf("build-2") != 1 {
+				t.Errorf("wake runs %q: want build-1 once, then build-2 once", r.calls())
+			}
+			if a := r.wakeAlerts(); len(a) != 0 {
+				t.Errorf("alerts %q", a)
+			}
+		})
+	}
+}
+
+// Both hosts' wakes fail: the job stays queued, each host is retried at most
+// once per backoff window, and each is alerted on once.
+func TestWakeE2EBothHostsFailOneAlertEachNoLoop(t *testing.T) {
 	r := newWakeE2E(t, 30*time.Second, "build-1", "build-2")
 	f := r.f
 	r.mark(t, "stuck", "build-1")
+	r.mark(t, "fail", "build-2")
 	j := submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0)
 	now := t0
-	for i := 0; i < 4; i++ {
-		now = now.Add(10 * time.Second)
-		f.tickJobs(context.Background(), now)
-		f.wake.wg.Wait()
+	const windows = 8
+	for w := 0; w < windows; w++ {
+		// Many ticks inside one backoff window.
+		for k := 0; k < 5; k++ {
+			now = now.Add(10 * time.Second)
+			f.tickJobs(context.Background(), now)
+			f.wake.wg.Wait()
+		}
 		r.advance(wakeBackoff)
 	}
-	f.sched.wg.Wait()
-	if got := jobState(t, f, j.ID); got.Host != "build-2" {
-		t.Fatalf("job %+v, wake runs %q", got, r.calls())
+	if got := jobState(t, f, j.ID); got.State != ledger.JobQueued {
+		t.Fatalf("job left the queue: %+v", got)
+	}
+	for _, h := range []string{"build-1", "build-2"} {
+		if n := r.wakesOf(h); n < wakeFails || n > windows {
+			t.Errorf("%s woken %d times in %d backoff windows: %q", h, n, windows, r.calls())
+		}
+	}
+	a := r.wakeAlerts()
+	if len(a) != 2 || !strings.Contains(strings.Join(a, "\n"), "build-1") || !strings.Contains(strings.Join(a, "\n"), "build-2") {
+		t.Errorf("alerts %q, want one for each host", a)
 	}
 }
 

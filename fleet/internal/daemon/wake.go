@@ -116,6 +116,18 @@ func (f *Fleet) WakeNote(name string) string {
 	return ""
 }
 
+// wakeFailed reports whether build host name's last wake failed, and whether it is still in the backoff after it.
+func (f *Fleet) wakeFailed(name string) (failed, backoff bool) {
+	w := &f.wake
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	s := w.hosts[name]
+	if s == nil || s.fails == 0 {
+		return false, false
+	}
+	return true, !s.waking && w.clock().Sub(s.last) < wakeBackoff
+}
+
 // wakeHost runs one attempt: the argv, then polls until the host answers or timeout.
 func (f *Fleet) wakeHost(ctx context.Context, name string, argv, dockerExec []string, timeout time.Duration, s *wakeHost) {
 	w := &f.wake

@@ -795,6 +795,23 @@ func (f *Fleet) placeJobs(ctx context.Context, jobs []ledger.Job, now time.Time)
 			hosts[i].Disabled, asleep[h.Name] = false, true
 		}
 	}
+	// A host whose wake failed is passed over while another has not failed (a
+	// stockout in one zone must not hold the queue), and while in its backoff.
+	fresh := false
+	for n := range asleep {
+		if failed, _ := f.wakeFailed(n); !failed {
+			fresh = true
+		}
+	}
+	for i, h := range hosts {
+		if !asleep[h.Name] {
+			continue
+		}
+		if failed, backoff := f.wakeFailed(h.Name); failed && fresh || backoff {
+			hosts[i].Disabled = true
+			delete(asleep, h.Name)
+		}
+	}
 	queue = slices.DeleteFunc(queue, func(j sched.Job) bool { return placed[j.ID] })
 	if len(asleep) == 0 || len(queue) == 0 {
 		return
