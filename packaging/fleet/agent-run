@@ -114,13 +114,15 @@ jq --arg code "${FLEET_CODE:-$HOME/code}" '. * {
     projects: {"/work": {hasTrustDialogAccepted: true}, ($code): {hasTrustDialogAccepted: true}}
   }' "$HOME/.claude.json" > "$HOME/.claude.json.tmp" && mv "$HOME/.claude.json.tmp" "$HOME/.claude.json"
 
-# The LSP plugin, from the image's local marketplace (no network). Idempotent:
+# The LSP and caveman plugins, from the image's local marketplace (no network). Idempotent:
 # each step runs only when ~/.claude does not already have it.
 PLUGINS=${FLEET_PLUGINS_DIR:-/opt/fleet/plugins}/fleet-tools
 if [ -d "$PLUGINS" ]; then
   claude plugin marketplace list 2>/dev/null | grep -q fleet-tools || claude plugin marketplace add "$PLUGINS" >/dev/null 2>&1
   claude plugin list 2>/dev/null | grep -q 'fleet-lsp@fleet-tools' || claude plugin install fleet-lsp@fleet-tools >/dev/null 2>&1 \
     || echo "agent-run: fleet-lsp plugin install failed" >&2
+  claude plugin list 2>/dev/null | grep -q 'caveman@fleet-tools' || claude plugin install caveman@fleet-tools >/dev/null 2>&1 \
+    || echo "agent-run: caveman plugin install failed" >&2
 fi
 
 # The caveman engine (fleetctl engine serve): a loopback proxy in front of the
