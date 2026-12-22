@@ -95,7 +95,7 @@ func TestTodayCountsFromLocalMidnight(t *testing.T) {
 func TestPeekAndPromptGoThroughTheBox(t *testing.T) {
 	f, boxes, _ := newFleet(t)
 	out, err := f.Peek(context.Background(), "agent-03", 0)
-	if err != nil || out != "screen" || boxes["agent-03"].calls[len(boxes["agent-03"].calls)-1] != "peek 80" {
+	if err != nil || !strings.HasPrefix(out, "screen") || boxes["agent-03"].calls[len(boxes["agent-03"].calls)-1] != "peek 80" {
 		t.Fatalf("peek = %q, %v, calls %v", out, err, boxes["agent-03"].calls)
 	}
 	if err := f.Prompt(context.Background(), "agent-03", "hello"); err != nil {

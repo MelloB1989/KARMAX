@@ -49,6 +49,8 @@ type Box interface {
 	Relay(ctx context.Context, to, from, text string) error
 	// Interrupt presses Escape in the agent's pane, stopping what it is doing.
 	Interrupt(ctx context.Context) error
+	// Keys presses keys in the agent's pane: a dialog's answer.
+	Keys(ctx context.Context, keys ...string) error
 	// AckOutbox removes queued messages from the container's outbox.
 	AckOutbox(ctx context.Context, files []string) error
 	// KillSessionProcs ends what a session left running, once it is gone.

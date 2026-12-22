@@ -437,6 +437,12 @@ func (a *Agent) Interrupt(ctx context.Context) error {
 	return err
 }
 
+// Keys presses keys in the pane, as tmux names them (Enter, 1): a dialog's answer, never text for the model.
+func (a *Agent) Keys(ctx context.Context, keys ...string) error {
+	_, err := a.C.Run(ctx, append([]string{"tmux", "send-keys", "-t", a.target(), "--"}, keys...)...)
+	return err
+}
+
 // relayPrompt is all a relay session is asked to do. The message is quoted,
 // not obeyed: it came from another host.
 const relayPrompt = `You are a message relay for an agent fleet. Do exactly one thing: use the

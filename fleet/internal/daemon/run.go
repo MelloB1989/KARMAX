@@ -541,7 +541,9 @@ func (f *Fleet) place(in RunRequest, want []taskSkill, now time.Time) (RunReply,
 
 func (f *Fleet) deliver(ctx context.Context, in RunRequest, rep RunReply, now time.Time) (RunReply, error) {
 	if in.Model != "" {
-		f.setModelNow(ctx, rep.Agent)
+		if err := f.setModelNow(ctx, rep.Agent); err != nil {
+			return rep, err // the brief never goes in on another model
+		}
 	}
 	text := "Task " + rep.Task + " from " + in.From + "."
 	if in.Repo != "" {

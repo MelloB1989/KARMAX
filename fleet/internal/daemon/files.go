@@ -163,6 +163,6 @@ func (f *Fleet) Brief(ctx context.Context, task, from, repo, brief string, now t
 	if from == "" {
 		from = t.Assigner
 	}
-	_, err = f.deliver(ctx, RunRequest{Brief: brief, Repo: repo, From: from, Attach: true}, RunReply{Task: t.ID, Agent: t.Agent}, now)
+	_, err = f.deliver(ctx, RunRequest{Brief: brief, Repo: repo, From: from, Attach: true, Model: t.Model}, RunReply{Task: t.ID, Agent: t.Agent}, now)
 	return err
 }
