@@ -16,6 +16,8 @@
   },
   "env": {
     "DISABLE_AUTOUPDATER": "1",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-6",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-5-6",
     "DO_NOT_TRACK": "1",
     "CAVEMAN_DEFAULT_MODE": "megacave",
     "CAVEMAN_REINFORCE": "1"

@@ -45,7 +45,8 @@ func TestShippedSettingsInvariants(t *testing.T) {
 			t.Errorf("permissions.deny lacks %s: agents have no one to answer a prompt", tool)
 		}
 	}
-	for k, want := range map[string]string{"CAVEMAN_DEFAULT_MODE": "megacave", "CAVEMAN_REINFORCE": "1", "DO_NOT_TRACK": "1"} {
+	for k, want := range map[string]string{"CAVEMAN_DEFAULT_MODE": "megacave", "CAVEMAN_REINFORCE": "1", "DO_NOT_TRACK": "1",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-6", "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-5-6"} {
 		if got := s.Env[k]; got != want {
 			t.Errorf("env %s = %q, want %q", k, got, want)
 		}
@@ -57,6 +58,17 @@ func TestShippedSettingsInvariants(t *testing.T) {
 		if strings.Contains(k, "ANTHROPIC_BASE_URL") {
 			t.Errorf("settings env sets %s: only agent-run may, and only while the engine is healthy", k)
 		}
+	}
+}
+
+// The default claude_version; agent-run recopies settings.json, so existing homes get the model pins too.
+func TestShippedClaudeVersionPin(t *testing.T) {
+	t.Parallel()
+	if !strings.Contains(string(readPkg(t, "Dockerfile")), "\nARG CLAUDE_VERSION=2.1.356\n") {
+		t.Error("Dockerfile does not default CLAUDE_VERSION to 2.1.356")
+	}
+	if !strings.Contains(string(readPkg(t, "agent-run")), `cp /opt/fleet/settings.json "$C/settings.json"`) {
+		t.Error("agent-run no longer copies settings.json into the agent home")
 	}
 }
 
