@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,5 +85,48 @@ func TestAParkedTasksBranchIsNotOwned(t *testing.T) {
 	_ = f.db.CloseTask("T2", now, "done", "", "")
 	if !owns("refs/heads/fleet/agent-02/x") {
 		t.Fatal("a just-done task's branch is not owned")
+	}
+}
+
+// A message that arrives between a park and the session's rotation never reaches the parked session: it waits for the resumed one.
+func TestAMessageAfterAParkWaitsForTheResume(t *testing.T) {
+	f, boxes, _, _ := shop(t, twoTasks)
+	ctx := context.Background()
+	cartAgent, _ := onPlanTask(t, f, "cart")
+	parked, _ := onPlanTask(t, f, "checkout")
+	sid := "s-" + parked
+	boxes[parked].transcript[sid] = strings.ReplaceAll(transcript, "s-agent-03", sid)
+	if _, err := f.Block(ctx, fleetapi.BlockRequest{From: parked, On: "cart", Reason: "Reserve()", Park: true, Handoff: "h"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.SendThread(ctx, fleetapi.ThreadSend{From: cartAgent, To: parked, Kind: "fyi", Text: "merge my branch into yours"}, t0.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Tell(ctx, cartAgent, parked, "or cherry-pick it", t0.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []string{"merge my branch", "cherry-pick"} {
+		if relayed(boxes[parked], m) {
+			t.Fatalf("%q reached the parked session: %v", m, boxes[parked].snapshotCalls())
+		}
+	}
+	f.Tick(ctx, t0.Add(time.Minute))
+	f.Settle()
+	freshSession(boxes, parked)
+	f.Tick(ctx, t0.Add(2*time.Minute))
+	f.Settle()
+	merge(t, f, "cart", t0.Add(3*time.Minute))
+	f.tickPlans(ctx, t0.Add(3*time.Minute))
+	c := planTask(t, f, "checkout")
+	ft, _ := f.db.Task(c.Task)
+	if c.State != ledger.PlanWorking || ft == nil {
+		t.Fatalf("not resumed: %+v", c)
+	}
+	f.Tick(ctx, t0.Add(4*time.Minute))
+	f.Settle()
+	for _, m := range []string{"merge my branch", "cherry-pick"} {
+		if !relayed(boxes[ft.Agent], m) {
+			t.Errorf("%q did not reach the resumed session on %s: %v", m, ft.Agent, boxes[ft.Agent].snapshotCalls())
+		}
 	}
 }

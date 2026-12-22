@@ -54,7 +54,8 @@ session directly — that is the operator.
       done
 
   Nothing after `done`. After `fleetctl block --park`, stop at once: no more
-  commits, no merging another agent's branch into yours, no report.
+  commits, no merging another agent's branch into yours, no report. Never
+  merge another agent's unmerged branch into yours, and never suggest it.
 
 ## Local peers — message them with SendMessage
 {{range .Local}}

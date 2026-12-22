@@ -900,19 +900,28 @@ func (f *Fleet) park(ctx context.Context, t *ledger.PlanTask, agent, handoff str
 	return f.Done(agent, t.Task, "parked", "", "", now)
 }
 
-// parkedErr refuses what an agent sends or reports on a task it parked, until its session rotates; "" when it has not parked.
-func (f *Fleet) parkedErr(agent, task string) error {
+// parkedTask is the task an agent parked while its session has not rotated yet, else "".
+func (f *Fleet) parkedTask(agent string) string {
+	if _, ok := f.cfg.Worker(agent); !ok {
+		return ""
+	}
 	st := f.State(agent)
-	if task == "" {
-		task = st.Task
+	if st.Task == "" {
+		return ""
 	}
-	if task == "" || st.Task != task {
+	if t, err := f.db.Task(st.Task); err != nil || t.Closed.IsZero() || t.Outcome != "parked" {
+		return ""
+	}
+	return st.Task
+}
+
+// parkedErr refuses what an agent sends or reports on a task it parked, until its session rotates.
+func (f *Fleet) parkedErr(agent, task string) error {
+	p := f.parkedTask(agent)
+	if p == "" || task != "" && task != p {
 		return nil
 	}
-	if t, err := f.db.Task(task); err != nil || t.Closed.IsZero() || t.Outcome != "parked" {
-		return nil
-	}
-	return fmt.Errorf("%w: task %s is parked: stop now, with no more commits, merges or reports; fleetd resumes it when what it waits on lands", ErrRefused, task)
+	return fmt.Errorf("%w: task %s is parked: stop now, with no more commits, merges or reports; fleetd resumes it when what it waits on lands", ErrRefused, p)
 }
 
 // inheritBranch gives the task a parked plan task resumed as the branch the parked task had on record.

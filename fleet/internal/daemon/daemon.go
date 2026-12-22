@@ -1230,6 +1230,12 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 	if task == noTask {
 		task = ""
 	}
+	// A parked session starts no new turn: what comes for it waits for whoever resumes its plan task.
+	if p := f.parkedTask(to); p != "" && (task == "" || task == p) {
+		if pt, err := f.db.PlanTaskOf(p); err == nil && pt != nil {
+			return f.holdForTask(from, pt.Project, pt.ID, cmp.Or(kind, ledger.KindFYI), text, replyTo, now) // threads.go
+		}
+	}
 	// A person's or a session's inbox: stored, read with Inbox and Wait.
 	if f.inbox(to) {
 		if f.inbox(from) && ledger.IsPerson(from) && ledger.IsPerson(to) {

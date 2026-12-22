@@ -53,7 +53,8 @@ fleetctl block --on cart-api "need the cart API" --park --handoff notes.md
   (`--park`, with `--handoff FILE` saying where you got to) and fleetd frees
   your slot and resumes this session when the blocker lands. After
   `--park`, stop at once: no more commits, no merging another agent's branch
-  into yours, no report. fleetd refuses them.
+  into yours, no report. fleetd refuses them. Never merge another agent's
+  unmerged branch into yours, and never suggest it.
 - **No answer in time** (`ask` exits 4): go on with the default you stated if
   it is reversible and inside scope. Otherwise report `blocked.`
 - Never ask the operator directly unless the brief came from the operator.
