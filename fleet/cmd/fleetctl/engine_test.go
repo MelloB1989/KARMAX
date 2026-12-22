@@ -321,3 +321,27 @@ func TestEngineLogIsBounded(t *testing.T) {
 		}
 	}
 }
+
+func TestEngineMCPServesOnlyTheRecoveryTool(t *testing.T) {
+	in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}` + "\n" +
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}` + "\n")
+	var out bytes.Buffer
+	oldIn, oldOut := mcpIn, mcpOut
+	mcpIn, mcpOut = in, &out
+	defer func() { mcpIn, mcpOut = oldIn, oldOut }()
+	if err := engineCmd([]string{"mcp", "--home", t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("want 2 responses, got %q", out.String())
+	}
+	var list struct {
+		Result struct {
+			Tools []struct{ Name string } `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &list); err != nil || len(list.Result.Tools) != 1 || list.Result.Tools[0].Name != "caveman_retrieve" {
+		t.Errorf("tools/list = %s", lines[1])
+	}
+}
