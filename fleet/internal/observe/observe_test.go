@@ -160,3 +160,20 @@ func TestProjectKey(t *testing.T) {
 		t.Errorf("ProjectKey = %q", got)
 	}
 }
+
+// agent-run's events carry a plain detail (engine.down: the engine's last
+// error), which fleetd records as the event's raw payload.
+func TestAnAgentRunDetailIsKept(t *testing.T) {
+	evs, err := ParseEvents(strings.NewReader(`{"t":1,"event":"engine.down","session":"","detail":"listen tcp 127.0.0.1:8787: bind: address already in use"}
+{"t":2,"event":"StopFailure","raw":{"error_type":"rate_limit"},"detail":"ignored"}
+`))
+	if err != nil || len(evs) != 2 {
+		t.Fatalf("events %+v, %v", evs, err)
+	}
+	if got := string(evs[0].Raw); got != `{"detail":"listen tcp 127.0.0.1:8787: bind: address already in use"}` {
+		t.Errorf("engine.down raw = %s", got)
+	}
+	if got := string(evs[1].Raw); got != `{"error_type":"rate_limit"}` {
+		t.Errorf("a raw payload is kept as it is: %s", got)
+	}
+}
