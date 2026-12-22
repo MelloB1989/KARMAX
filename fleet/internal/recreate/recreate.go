@@ -60,7 +60,14 @@ func (p Planner) argv(args ...string) []string {
 }
 
 func (p Planner) compose(args ...string) []string {
-	return p.argv(append([]string{"compose", "-p", "fleet", "-f", p.File}, args...)...)
+	return ComposeArgv(p.Prefix, p.File, args...)
+}
+
+// ComposeArgv is the one compose invocation of the fleet's project: up, down
+// and the plan's config hash all use it.
+func ComposeArgv(prefix []string, file string, args ...string) []string {
+	argv := append(append([]string{}, prefix...), "compose", "-p", "fleet", "-f", file)
+	return append(argv, args...)
 }
 
 // Plan lists what `up` would recreate, sorted by service. Services with
@@ -268,13 +275,14 @@ func hasReason(c *Change, r string) bool {
 
 // hashes is compose's own config hash per service; empty if this compose
 // cannot say. Compose labels a container with the hash of its service after
-// resolving service: refs (pid: service:fleet-anchor) to container:<id>, while
-// `config --hash` hashes them as written: so it hashes a copy resolved alike.
+// resolving service: refs (pid: service:fleet-anchor) to container:<id> and
+// env_file into environment, while `config --hash` hashes them as written: so
+// it hashes a copy resolved alike.
 func (p Planner) hashes(ctx context.Context, raw []byte, services map[string]spec) map[string]string {
 	m := map[string]string{}
 	argv := p.compose("config", "--hash", "*")
-	if b, ok := p.resolveRefs(ctx, raw, services); ok {
-		// Beside the original, so relative paths resolve the same.
+	if b, ok := p.resolve(ctx, raw, services); ok {
+		// Beside the original, so relative paths resolve the same; 0600, as it holds the env files' secrets.
 		f, err := os.CreateTemp(filepath.Dir(p.File), ".hash-*.yaml")
 		if err != nil {
 			return m
@@ -298,10 +306,10 @@ func (p Planner) hashes(ctx context.Context, raw []byte, services map[string]spe
 	return m
 }
 
-// resolveRefs is the compose file with each service's pid, network_mode and
-// ipc of service:X set to container:<X's container id>, as compose does at
-// create; false when nothing was resolved.
-func (p Planner) resolveRefs(ctx context.Context, raw []byte, services map[string]spec) ([]byte, bool) {
+// resolve is the compose file with each service's pid, network_mode and ipc of
+// service:X set to container:<X's container id> and its env_file merged into
+// environment, as compose does at create; false when nothing was resolved.
+func (p Planner) resolve(ctx context.Context, raw []byte, services map[string]spec) ([]byte, bool) {
 	var doc yaml.Node
 	if yaml.Unmarshal(raw, &doc) != nil || len(doc.Content) == 0 {
 		return nil, false
@@ -313,6 +321,9 @@ func (p Planner) resolveRefs(ctx context.Context, raw []byte, services map[strin
 	ids := map[string]string{}
 	changed := false
 	for i := 1; i < len(svcs.Content); i += 2 {
+		if p.resolveEnvFiles(svcs.Content[i], services[svcs.Content[i-1].Value]) {
+			changed = true
+		}
 		for _, key := range []string{"pid", "network_mode", "ipc"} {
 			v := mapValue(svcs.Content[i], key)
 			if v == nil || !strings.HasPrefix(v.Value, "service:") {
@@ -334,6 +345,40 @@ func (p Planner) resolveRefs(ctx context.Context, raw []byte, services map[strin
 	}
 	b, err := yaml.Marshal(&doc)
 	return b, err == nil
+}
+
+// resolveEnvFiles moves the env files of s into svc's environment, whose own
+// keys win; false, leaving svc alone, when there are none or one is unreadable.
+func (p Planner) resolveEnvFiles(svc *yaml.Node, s spec) bool {
+	if len(s.EnvFile) == 0 {
+		return false
+	}
+	fromFiles, err := spec{EnvFile: s.EnvFile}.env(filepath.Dir(p.File))
+	if err != nil {
+		return false
+	}
+	env := mapValue(svc, "environment")
+	if env == nil {
+		env = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		svc.Content = append(svc.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "environment"}, env)
+	}
+	if env.Kind != yaml.MappingNode {
+		return false
+	}
+	for k, v := range fromFiles {
+		if mapValue(env, k) == nil {
+			// $$ is compose's literal $.
+			env.Content = append(env.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: k},
+				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: strings.ReplaceAll(v, "$", "$$")})
+		}
+	}
+	for i := 0; i+1 < len(svc.Content); i += 2 {
+		if svc.Content[i].Value == "env_file" {
+			svc.Content = append(svc.Content[:i], svc.Content[i+2:]...)
+			break
+		}
+	}
+	return true
 }
 
 func (p Planner) containerID(ctx context.Context, service, name string) string {

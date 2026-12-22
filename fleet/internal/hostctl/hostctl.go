@@ -81,12 +81,15 @@ func Argv(cfg *config.Config, host string, up bool) ([]string, error) {
 	if !ok {
 		return nil, fmt.Errorf("no host %q", host)
 	}
-	file := filepath.Join(RenderDir(cfg), "compose."+host+".yaml")
-	argv := append(append([]string{}, hc.Exec...), "compose", "-p", "fleet", "-f", file)
+	args := []string{"down"}
 	if up {
-		return append(argv, "up", "-d", "--remove-orphans"), nil
+		args = []string{"up", "-d", "--remove-orphans"}
 	}
-	return append(argv, "down"), nil
+	return recreate.ComposeArgv(hc.Exec, composeFile(cfg, host), args...), nil
+}
+
+func composeFile(cfg *config.Config, host string) string {
+	return filepath.Join(RenderDir(cfg), "compose."+host+".yaml")
 }
 
 // Options are what `up` and `down` may be asked beyond the plain command.
@@ -138,8 +141,7 @@ func Update(ctx context.Context, cfg *config.Config, up bool, hosts []string, o 
 				return fmt.Errorf("%s: docker compose plugin not found: run install-macos or install it (%w)", h, err)
 			}
 		}
-		file := filepath.Join(RenderDir(cfg), "compose."+h+".yaml")
-		pl := recreate.Planner{Prefix: hc.Exec, File: file, Run: o.Docker}
+		pl := recreate.Planner{Prefix: hc.Exec, File: composeFile(cfg, h), Run: o.Docker}
 		var changes []recreate.Change
 		if up {
 			var err error
