@@ -826,9 +826,14 @@ own bare clone, `<state_dir>/merges/<repo>.git`, whose config fleetd writes:
   tree, and puts fleetd's own diff in the task's inbox (`review.diff`): the
   reviewer reviews that file and checks the tree with
   `GIT_NO_REPLACE_OBJECTS=1 git rev-parse <head>^{tree}`. fleetd assigns the
-  review, not the lead; no agent the ledger has on the branch (any slot)
-  reviews it, and while it reviews only fleetd and the operator can tell it
-  anything.
+  review, not the lead; no agent the ledger has on the branch (any slot) reviews
+  it: a task on it, or a sync back or a checkout of it when it reported. From
+  its pick, before its task is placed, only fleetd and the operator can tell
+  the reviewer anything (a word held for it before is refused), and its session
+  is archived and started fresh before the brief. Its model is switched first,
+  and the brief waits until the screen shows it. fleetd reads the verdict
+  from the reviewer's report and closes the task itself; a report without
+  one is asked for it once, and the review fails 20 minutes later.
 
 **Push remote.** `merge.push_remote` (or `merge.push_remotes.<repo>`) in
 fleet.yaml is the URL every base is fetched from and pushed to: `ssh://`,
