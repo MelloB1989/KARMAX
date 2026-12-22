@@ -18,7 +18,7 @@ func TestBaseFastForwardedInTheSandbox(t *testing.T) {
 	lp.start(t, true)
 	f, canon, work := lp.f, lp.canon, lp.work
 	ctx := context.Background()
-	if note, err := f.syncOut(ctx, "agent-02", "proj"); note != "" || err != nil {
+	if note, err := f.syncOut(ctx, "agent-02", "proj"); note != branchRule("agent-02") || err != nil {
 		t.Fatal(note, err)
 	}
 	a := linkGit(t, canon, "rev-parse", "main")
@@ -27,7 +27,7 @@ func TestBaseFastForwardedInTheSandbox(t *testing.T) {
 	}
 
 	b := linkCommit(t, canon, "b")
-	if note, err := f.syncOut(ctx, "agent-02", "proj"); note != "" || err != nil {
+	if note, err := f.syncOut(ctx, "agent-02", "proj"); note != branchRule("agent-02") || err != nil {
 		t.Fatal(note, err)
 	}
 	if got := linkGit(t, work, "rev-parse", "main"); got != b {
