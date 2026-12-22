@@ -12,7 +12,7 @@ func TestASessionOfAnotherUserRunsThroughSudo(t *testing.T) {
 		Env: []string{"FLEET_TOKEN=", "FLEET_TOKEN_FILE=/srv/leads/shop.token", "bad name=x"}}
 	argv := m.paneArgv(r, false)
 	line := argv[len(argv)-1]
-	for _, want := range []string{"sudo -n -u 'fleetlead' -- /bin/sh -lc ", "cd '\\''/code/shop'\\'' && exec env", "FLEET_TOKEN_FILE=/srv/leads/shop.token",
+	for _, want := range []string{"'sudo' -n -u 'fleetlead' -H -- /bin/sh -lc ", "env -u TMUX -u TMUX_PANE", "cd '\\''/code/shop'\\'' && exec env", "FLEET_TOKEN_FILE=/srv/leads/shop.token",
 		"--session-id 0b4bd8c4-8a8e-4c3b-9f0e-1d2a3b4c5d6e", "; exec '/bin/zsh' -l"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("no %q in %s", want, line)

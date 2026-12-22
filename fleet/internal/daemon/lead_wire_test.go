@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/config"
+	"github.com/MelloB1989/karmax/fleet/internal/desk"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/tui/views"
@@ -28,7 +29,9 @@ type homeDesk struct {
 	refuse  int
 }
 
-func (d *homeDesk) ClaudeHome() string { return d.claude }
+func (d *homeDesk) InstallSkill(ctx context.Context, user, name string, body []byte) error {
+	return (&desk.Manager{ClaudeDir: d.claude}).InstallSkill(ctx, user, name, body)
+}
 
 func (d *homeDesk) List(ctx context.Context, n int) (fleetapi.DeskList, error) {
 	l, err := d.fakeDesk.List(ctx, n)
@@ -139,10 +142,10 @@ func TestLeadSkillAndBriefOncePerSession(t *testing.T) {
 	}
 }
 
-// A desk that does not say where its Claude Code lives gets no skill written anywhere.
+// A desk that installs no skills gets none written anywhere.
 func TestLeadSkillNeedsTheDesksHome(t *testing.T) {
 	f, _, _, _ := projectFleet(t, "")
-	if err := f.installLeadSkill(&fakeDesk{}); err != nil {
+	if err := f.installLeadSkill(context.Background(), &fakeDesk{}); err != nil {
 		t.Fatal(err)
 	}
 }

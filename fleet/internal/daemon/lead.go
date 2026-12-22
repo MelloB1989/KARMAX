@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -29,8 +28,10 @@ var leadSkill []byte
 // leadSkillName is the skill every lead is given, in its desk's ~/.claude/skills.
 const leadSkillName = config.LeadSkill
 
-// claudeHome is a desk that says where its sessions' Claude Code keeps its own files (*desk.Manager).
-type claudeHome interface{ ClaudeHome() string }
+// skillDesk is a desk that installs a Claude Code skill for its sessions, as user when one is given (*desk.Manager).
+type skillDesk interface {
+	InstallSkill(ctx context.Context, user, name string, body []byte) error
+}
 
 // LeadDesk is the desk on fleetd's machine, where each project's lead runs; *desk.Manager is the real one.
 type LeadDesk interface {
@@ -81,7 +82,7 @@ func (f *Fleet) startLead(ctx context.Context, p ledger.Project) (string, error)
 	if err != nil {
 		return "", fmt.Errorf("starting the lead: %w", err)
 	}
-	if err := f.installLeadSkill(d); err != nil {
+	if err := f.installLeadSkill(ctx, d); err != nil {
 		f.Log("lead %s: the %s skill: %v", p.ID, leadSkillName, err)
 	}
 	p.Lead = s.Name
@@ -89,26 +90,14 @@ func (f *Fleet) startLead(ctx context.Context, p ledger.Project) (string, error)
 	return s.Name, nil
 }
 
-// installLeadSkill writes the fleet-lead skill into the desk's ~/.claude/skills, beside the skills there, when it
-// differs; a desk that does not say where its Claude Code lives gets none.
-func (f *Fleet) installLeadSkill(d LeadDesk) error {
-	h, ok := d.(claudeHome)
-	if !ok || h.ClaudeHome() == "" {
+// installLeadSkill writes the fleet-lead skill into the lead's ~/.claude/skills, beside the skills there: the desk's
+// own, or with leads.user that user's, written as them. A desk that installs no skills gets none.
+func (f *Fleet) installLeadSkill(ctx context.Context, d LeadDesk) error {
+	s, ok := d.(skillDesk)
+	if !ok {
 		return nil
 	}
-	dir := filepath.Join(h.ClaudeHome(), "skills", leadSkillName)
-	file := filepath.Join(dir, "SKILL.md")
-	if b, err := os.ReadFile(file); err == nil && bytes.Equal(b, leadSkill) {
-		return nil
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmp := file + ".new"
-	if err := os.WriteFile(tmp, leadSkill, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, file)
+	return s.InstallSkill(ctx, f.cfg.Leads.User, leadSkillName, leadSkill)
 }
 
 // leadBrief is the lead's first message: its project, where its plan and specs are, and its skill.

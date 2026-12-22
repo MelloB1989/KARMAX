@@ -253,7 +253,7 @@ func (m *Manager) paneArgv(r record, restart bool) []string {
 	line := cmd
 	switch {
 	case r.User != "":
-		return []string{m.Shell, "-lc", asUser(r, restart && m.resumable(r.Claude)) + "; exec " + shq(m.Shell) + " -l"}
+		return []string{m.Shell, "-lc", m.asUser(r, restart && m.resumableAs(r.User, r.Claude)) + "; exec " + shq(m.Shell) + " -l"}
 	case isClaude(cmd):
 		line = claudeLine(m.Claude, cmd, r.Claude, restart && m.resumable(r.Claude))
 		if m.hooks() {
@@ -269,9 +269,10 @@ func (m *Manager) paneArgv(r record, restart bool) []string {
 	return []string{m.Shell, "-lc", line + "; exec " + shq(m.Shell) + " -l"}
 }
 
-// asUser is a session's command as its own OS user: a login shell of that user's in the session's dir, with only the
-// session's own environment (sudo drops the desk's), and no desk hooks, whose file that user cannot read.
-func asUser(r record, resume bool) string {
+// asUser is a session's command as its own OS user: a login shell of that user's, with their HOME (so their own
+// ~/.claude), in the session's dir, with only the session's own environment (sudo drops the desk's, and no TMUX
+// names the desk's server), and no desk hooks, whose file that user cannot read.
+func (m *Manager) asUser(r record, resume bool) string {
 	cmd := r.Command
 	if isClaude(cmd) {
 		cmd = claudeLine("claude", cmd, r.Claude, resume)
@@ -282,8 +283,8 @@ func asUser(r record, resume bool) string {
 			env = append(env, shq(k+"="+v))
 		}
 	}
-	inner := "cd " + shq(r.Dir) + " && exec env " + strings.Join(env, " ") + " " + cmd
-	return "sudo -n -u " + shq(r.User) + " -- /bin/sh -lc " + shq(inner)
+	inner := "cd " + shq(r.Dir) + " && exec env -u TMUX -u TMUX_PANE " + strings.Join(env, " ") + " " + cmd
+	return shq(m.sudo()) + " -n -u " + shq(r.User) + " -H -- /bin/sh -lc " + shq(inner)
 }
 
 // exports is a shell's export of env, past whatever a profile set; names that are no variable's are left out.
