@@ -97,7 +97,7 @@ func (a *apiClient) Decide(ctx context.Context, id int64, approve bool, reason s
 	if approve {
 		verb = "approve"
 	}
-	c, err := a.c.asOperator() // a project gate takes the operator's own token
+	c, err := a.cur().asOperator() // a project gate takes the operator's own token
 	if err != nil {
 		return err
 	}

@@ -82,18 +82,18 @@ func (a *apiClient) DeskPaste(ctx context.Context, session, file string, body io
 	if tar {
 		q.Set("kind", "tar")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.c.base+fleetapi.PathDeskPaste+"?"+q.Encode(), body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.cur().base+fleetapi.PathDeskPaste+"?"+q.Encode(), body)
 	if err != nil {
 		return nil, err
 	}
 	req.ContentLength = size
 	req.Header.Set("Content-Type", "application/octet-stream")
-	if a.c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+a.c.token)
+	if a.cur().token != "" {
+		req.Header.Set("Authorization", "Bearer "+a.cur().token)
 	}
 	resp, err := deskHTTP().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fleetd unreachable at %s: %w", a.c.base, err)
+		return nil, fmt.Errorf("fleetd unreachable at %s: %w", a.cur().base, err)
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -115,17 +115,17 @@ func (a *apiClient) DeskTerm(ctx context.Context, name string, cols, rows int, f
 	if force {
 		q.Set("force", "1")
 	}
-	u := "ws" + strings.TrimPrefix(a.c.base, "http") + fleetapi.PathTerm + url.PathEscape(fleetapi.DeskWorker(name)) + "?" + q.Encode()
+	u := "ws" + strings.TrimPrefix(a.cur().base, "http") + fleetapi.PathTerm + url.PathEscape(fleetapi.DeskWorker(name)) + "?" + q.Encode()
 	h := http.Header{}
-	if a.c.token != "" {
-		h.Set("Authorization", "Bearer "+a.c.token)
+	if a.cur().token != "" {
+		h.Set("Authorization", "Bearer "+a.cur().token)
 	}
 	dctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	ws, resp, err := websocket.Dial(dctx, u, &websocket.DialOptions{HTTPHeader: h, HTTPClient: deskHTTP(),
 		CompressionMode: websocket.CompressionContextTakeover})
 	if err != nil {
-		return nil, termDialError(a.c.base, resp, err)
+		return nil, termDialError(a.cur().base, resp, err)
 	}
 	ws.SetReadLimit(16 << 20)
 	return &wsTerm{ws: ws}, nil

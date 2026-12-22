@@ -65,8 +65,8 @@ type bulkTarget struct {
 // bulk is where bytes go now: on fleetd's own machine, its API; else the
 // LAN when it answers, else the tailnet.
 func (a *apiClient) bulk(ctx context.Context) bulkTarget {
-	api := bulkTarget{base: a.c.base, token: a.c.token, route: fleetapi.RouteTailnet, hc: deskHTTP()}
-	if sameMachine(a.c.base) {
+	api := bulkTarget{base: a.cur().base, token: a.cur().token, route: fleetapi.RouteTailnet, hc: deskHTTP()}
+	if sameMachine(a.cur().base) {
 		api.route = fleetapi.RouteLocal
 		return api
 	}
@@ -199,20 +199,20 @@ func (a *apiClient) filesDo(ctx context.Context, method, path string, in, out an
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, method, a.c.base+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, a.cur().base+path, body)
 	if err != nil {
 		return err
 	}
-	if a.c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+a.c.token)
+	if a.cur().token != "" {
+		req.Header.Set("Authorization", "Bearer "+a.cur().token)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := deskHTTP().Do(req)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("fleetd at %s did not answer in time", a.c.base)
+			return fmt.Errorf("fleetd at %s did not answer in time", a.cur().base)
 		}
-		return fmt.Errorf("fleetd unreachable at %s: %w", a.c.base, err)
+		return fmt.Errorf("fleetd unreachable at %s: %w", a.cur().base, err)
 	}
 	defer resp.Body.Close()
 	if err := statusOf(resp); err != nil {
@@ -272,12 +272,12 @@ func (a *apiClient) send(ctx context.Context, method, path string, body io.Reade
 		if body != nil {
 			return nil, t.route, fmt.Errorf("the local network: %w", err)
 		}
-		t = bulkTarget{base: a.c.base, token: a.c.token, route: fleetapi.RouteTailnet, hc: deskHTTP()}
+		t = bulkTarget{base: a.cur().base, token: a.cur().token, route: fleetapi.RouteTailnet, hc: deskHTTP()}
 	}
 }
 
 func (a *apiClient) FilesRoute() string {
-	if sameMachine(a.c.base) {
+	if sameMachine(a.cur().base) {
 		return fleetapi.RouteLocal
 	}
 	return a.bulkKnown(bulkTarget{route: fleetapi.RouteTailnet}).route

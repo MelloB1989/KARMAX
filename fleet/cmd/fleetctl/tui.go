@@ -70,7 +70,15 @@ func tuiCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		opts.Client = &apiClient{c: c, from: sessionName()}
+		ac := &apiClient{c: c, from: sessionName()}
+		if c.tailnet != "" {
+			if ts, err := tailscaled(); err == nil {
+				sf, _ := fleetOn(c.tailnet)
+				ac.f = newFollower(ts, c, sf.Host)
+				go ac.f.run(ctx)
+			}
+		}
+		opts.Client = ac
 		opts.Clipboard = clipboard.Bridge()
 		opts.Local = onFleetdsMachine(c.base) && os.Getenv("FLEET_DESK_UPLOAD") != "1"
 	}
@@ -159,6 +167,15 @@ func (demoSSH) SetStderr(io.Writer) {}
 type apiClient struct {
 	c    *client
 	from string
+	f    *follower // the tailnet's fleet, when it follows one
+}
+
+// cur is the client to call now: the followed fleet's, else c.
+func (a *apiClient) cur() *client {
+	if a.f != nil {
+		return a.f.client()
+	}
+	return a.c
 }
 
 // watchTimeout outlasts fleetd's 25-second long poll.
@@ -177,15 +194,15 @@ func (a *apiClient) do(ctx context.Context, method, path string, in, out any, ti
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, method, a.c.base+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, a.cur().base+path, body)
 	if err != nil {
 		return err
 	}
-	if a.c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+a.c.token)
+	if a.cur().token != "" {
+		req.Header.Set("Authorization", "Bearer "+a.cur().token)
 	}
-	if a.c.agent != "" {
-		req.Header.Set(identity.Header, a.c.agent)
+	if a.cur().agent != "" {
+		req.Header.Set(identity.Header, a.cur().agent)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext}
@@ -197,9 +214,9 @@ func (a *apiClient) do(ctx context.Context, method, path string, in, out any, ti
 		// The call's own time ran out (not a dial that failed): fleetd is
 		// there, and busy.
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("fleetd at %s did not answer in time: %w", a.c.base, context.DeadlineExceeded)
+			return fmt.Errorf("fleetd at %s did not answer in time: %w", a.cur().base, context.DeadlineExceeded)
 		}
-		return fmt.Errorf("fleetd unreachable at %s: %w", a.c.base, err)
+		return fmt.Errorf("fleetd unreachable at %s: %w", a.cur().base, err)
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(resp.Body)
@@ -220,6 +237,13 @@ func (a *apiClient) do(ctx context.Context, method, path string, in, out any, ti
 }
 
 func (a *apiClient) Watch(ctx context.Context, since uint64) (*fleetapi.Snapshot, error) {
+	if a.f != nil {
+		return a.f.watch(ctx, since, a.watch)
+	}
+	return a.watch(ctx, since)
+}
+
+func (a *apiClient) watch(ctx context.Context, since uint64) (*fleetapi.Snapshot, error) {
 	var s fleetapi.Snapshot
 	err := a.do(ctx, "GET", fleetapi.PathWatch+"?since="+fmt.Sprint(since), nil, &s, watchTimeout)
 	var se *statusError

@@ -36,7 +36,8 @@ func savedServer() string {
 }
 
 // connectCmd: connect <url>. Asks that fleetd who you are — on its tailnet
-// listener, Tailscale says, no token — and saves it as this machine's fleetd.
+// listener, Tailscale says, no token — and saves it as the fleetd of the
+// tailnet this machine is on (and as the one to use without Tailscale up).
 func connectCmd(args []string) error {
 	const use = "usage: fleetctl connect http://<fleetd host>:7878"
 	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
@@ -60,6 +61,11 @@ func connectCmd(args []string) error {
 	}
 	if err := os.WriteFile(p, []byte(u+"\n"), 0o644); err != nil {
 		return err
+	}
+	if st, err := currentTailnet(true); err == nil {
+		if err := saveFleet(savedFleet{Tailnet: st.Tailnet, URL: u, Host: hostOf(st, u), Reached: time.Now()}); err != nil {
+			return err
+		}
 	}
 	switch who.Scope {
 	case "guest":

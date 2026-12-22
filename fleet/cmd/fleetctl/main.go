@@ -2,8 +2,8 @@
 //
 // Every command is an HTTP client of fleetd: on a fleet host it finds fleetd
 // through fleet.yaml; anywhere else through FLEETD_URL and FLEET_TOKEN, or
-// the fleetd `fleetctl connect` saved, reached over the tailnet with no token
-// (Tailscale says who you are). ssh and attach are a websocket to fleetd's
+// the fleetd saved for the tailnet it is on now (connect, or found on it),
+// reached over the tailnet with no token (Tailscale says who you are). ssh and attach are a websocket to fleetd's
 // /v1/term — your keyboard, and no model-callable tool ever wraps them.
 // render, up and down run on a fleet host directly, and through fleetd from
 // anywhere else (or with --remote).
@@ -223,8 +223,11 @@ Devices (admins: fleetd's own machine with the full token, or a device tagged ad
                                       <device>: its tailnet name, a short name that is one device's, or its id
 
 About fleetd:
-  connect http://<host>:7878          from a machine on the tailnet: save that fleetd as yours, and
-                                      say who it knows you as (no token: Tailscale says)
+  connect http://<host>:7878          from a machine on the tailnet: save that fleetd as this tailnet's,
+                                      and say who it knows you as (no token: Tailscale says)
+  fleets [--json] | fleets forget <tailnet>
+                                      the fleetd saved for each tailnet, how traffic flows to the
+                                      current one (direct, LAN | direct | relay <region>), when reached
   whoami                              which scope this token has
   api                                 every route and the scopes it allows
   guide | skill install [--dir D] [--print] [--force]
@@ -300,12 +303,17 @@ func warnConfig(w io.Writer, c *config.Config) {
 
 // client finds fleetd: FLEETD_URL and FLEET_TOKEN (or FLEET_TOKEN_FILE) from the environment, else
 // fleet.yaml's listen address and the env file's token, else (no fleet.yaml:
-// not a fleet host) the fleetd connect saved, on the tailnet, with no token.
+// not a fleet host) the fleetd saved for the current tailnet, with no token.
 type client struct {
 	base, token string
 	timeout     time.Duration // 0: six minutes
 	// agent, in an agent's container, proves which agent calls (identity).
 	agent string
+	// tailnet is the one base was saved for; reached when it last answered,
+	// and looked once discovery ran again because it did not.
+	tailnet string
+	reached time.Time
+	looked  bool
 }
 
 func newClient() (*client, error) {
@@ -344,10 +352,9 @@ func newClient() (*client, error) {
 	if _, err := os.Stat(configPath()); errors.Is(err, os.ErrNotExist) && c.token == "" {
 		// Not a fleet host: the tailnet says who this is.
 		if c.base == "" {
-			c.base = savedServer()
-		}
-		if c.base == "" {
-			return nil, fmt.Errorf("no fleetd to talk to: run fleetctl connect http://<fleetd host>:7878 (it is on your tailnet), or set FLEETD_URL")
+			if err := c.tailnetFleet(); err != nil {
+				return nil, err
+			}
 		}
 		c.base = strings.TrimRight(c.base, "/")
 		return c, nil
@@ -370,6 +377,17 @@ func newClient() (*client, error) {
 }
 
 func (c *client) do(method, path string, in, out any) error {
+	err := c.send(method, path, in, out)
+	if c.moved(err) {
+		err = c.send(method, path, in, out)
+	}
+	if err == nil {
+		c.reachedNow()
+	}
+	return err
+}
+
+func (c *client) send(method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {
 		b, _ := json.Marshal(in)
@@ -929,6 +947,8 @@ func run(cmd string, args []string) error {
 
 	case "connect":
 		return connectCmd(args)
+	case "fleets":
+		return fleetsCmd(args)
 
 	case "whoami":
 		return getAndPrint(args, "/v1/whoami", func(raw json.RawMessage) error {
