@@ -33,6 +33,7 @@ func ghEnv(t *testing.T, owners string) []string {
 }
 
 func TestGitCredentialFleetPicksTheOwnersToken(t *testing.T) {
+	t.Parallel()
 	env := ghEnv(t, "acme-org beta")
 	cases := map[string]string{
 		"path=acme-org/web.git\n":   "tok-acme",
@@ -64,6 +65,7 @@ func TestGitCredentialFleetPicksTheOwnersToken(t *testing.T) {
 // git itself asks the helper with the path, so a push to an owner's
 // repository authenticates as that owner's account.
 func TestGitSendsThePathToTheHelper(t *testing.T) {
+	t.Parallel()
 	env := ghEnv(t, "acme-org")
 	cfg := filepath.Join(t.TempDir(), "gitconfig")
 	b, err := os.ReadFile("../../../packaging/fleet/home/gitconfig")
@@ -86,6 +88,7 @@ func TestGitSendsThePathToTheHelper(t *testing.T) {
 }
 
 func TestGhWrapperActsAsTheRepositorysOwner(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fake := filepath.Join(dir, "realgh")
 	if err := os.WriteFile(fake, []byte("#!/bin/sh\nprintf '%s' \"$GH_TOKEN\"\n"), 0o755); err != nil {

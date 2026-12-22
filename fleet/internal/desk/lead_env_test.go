@@ -50,6 +50,7 @@ func runPane(t *testing.T, user string) map[string]string {
 // The caveman engine's URL in fleetd's own environment never reaches a lead, whether it runs as the desk's user
 // (the pane inherits the tmux server's environment) or through sudo.
 func TestLeadPaneDoesNotInheritTheEngineURL(t *testing.T) {
+	t.Parallel()
 	for name, user := range map[string]string{"desk user": "", "leads.user": "fleetlead"} {
 		t.Run(name, func(t *testing.T) {
 			got := runPane(t, user)
@@ -64,6 +65,7 @@ func TestLeadPaneDoesNotInheritTheEngineURL(t *testing.T) {
 }
 
 func TestExportsUnsetsABareName(t *testing.T) {
+	t.Parallel()
 	if got, want := exports([]string{"A=1", "B", "bad name", "C=x y"}), "export A='1' C='x y'; unset B"; got != want {
 		t.Errorf("exports = %q, want %q", got, want)
 	}

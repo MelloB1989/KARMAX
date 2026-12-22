@@ -13,6 +13,7 @@ func procArgs2(argc uint32, rest string) []byte {
 }
 
 func TestParseProcArgs2(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		in   []byte
@@ -33,6 +34,7 @@ func TestParseProcArgs2(t *testing.T) {
 }
 
 func TestLstart(t *testing.T) {
+	t.Parallel()
 	for sec, want := range map[int64]string{
 		1798459200: "Mon Dec 28 12:00:00 2026",
 		1796112005: "Tue Dec  1 08:00:05 2026",
@@ -44,6 +46,7 @@ func TestLstart(t *testing.T) {
 }
 
 func TestParseLsof(t *testing.T) {
+	t.Parallel()
 	out := []byte("p20\nfcwd\nn/home/op\nf3\nn/home/op/.gemini/presence/b.lock\np10\nfcwd\nn/\nf4\nn/home/op/.gemini/presence/a.lock\npx\nn/ignored\n")
 	got := parseLsof(out, []int{10, 20, 30})
 	want := []string{"/", "/home/op/.gemini/presence/a.lock", "/home/op", "/home/op/.gemini/presence/b.lock"}
@@ -58,6 +61,7 @@ func TestParseLsof(t *testing.T) {
 // Claude Code on macOS writes procStart as ps's lstart, in UTC, from a
 // clock ps reads apart from sysctl's: a second either way is the same start.
 func TestSameStart(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		file, proc string
 		want       bool
@@ -81,6 +85,7 @@ func TestSameStart(t *testing.T) {
 
 // The session file as Claude Code 2.x writes it on macOS 15.
 func TestDarwinSessionFile(t *testing.T) {
+	t.Parallel()
 	b, err := os.ReadFile("testdata/session-darwin.json")
 	if err != nil {
 		t.Fatal(err)
@@ -103,6 +108,7 @@ func TestDarwinSessionFile(t *testing.T) {
 }
 
 func TestProcTable(t *testing.T) {
+	t.Parallel()
 	table := []proc{
 		{pid: 1, ppid: 0, uid: 0, start: 100, comm: "launchd"},
 		{pid: 90, ppid: 1, uid: 0, start: 110, comm: "loginwindow"}, // the login screen's, before anyone logs in

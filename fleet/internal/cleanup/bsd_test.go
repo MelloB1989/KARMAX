@@ -44,6 +44,7 @@ exec ` + real["rm"] + ` "$@"`,
 }
 
 func TestOnAMacFleetdsMachineStaleItemsAreStillDeleted(t *testing.T) {
+	// Not parallel: bsdTools puts its tar on PATH with t.Setenv.
 	tr := newTree(t)
 	bsdTools(t)
 	dir := tr.code + "/.worktrees/agent-05"

@@ -11,6 +11,7 @@ import (
 )
 
 func TestFleetdsWarningShowsAsABanner(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	s, err := f.Watch(context.Background(), 0)
 	if err != nil {

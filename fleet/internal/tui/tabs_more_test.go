@@ -120,6 +120,7 @@ func tabSize(t *testing.T, what, view string, w, h int) {
 }
 
 func TestScreensFetchOnlyVisibleTiles(t *testing.T) {
+	t.Parallel()
 	c, f := tabCtx(t, fleetapi.RoleAdmin)
 	tab := newScreens()
 	tab.View(c, 120, 20) // 2 columns × 2 rows
@@ -152,6 +153,7 @@ func TestScreensFetchOnlyVisibleTiles(t *testing.T) {
 // errors over screens that were fine says the fleet is down when it is not.
 // The screen stays, marked with its age; a tile with nothing yet shows why.
 func TestAFailedPollKeepsTheScreensItHad(t *testing.T) {
+	t.Parallel()
 	c, _ := tabCtx(t, fleetapi.RoleAdmin)
 	tab := newScreens()
 	tabSettle(tab, c, 120, 20) // agent-01, agent-01:2, agent-02, agent-02:2
@@ -197,6 +199,7 @@ func TestAFailedPollKeepsTheScreensItHad(t *testing.T) {
 }
 
 func TestZoomFillsTheBody(t *testing.T) {
+	t.Parallel()
 	c, f := tabCtx(t, fleetapi.RoleAdmin)
 	tab := newScreens()
 	tabSettle(tab, c, 120, 30)
@@ -221,6 +224,7 @@ func TestZoomFillsTheBody(t *testing.T) {
 }
 
 func TestScreensSshIntoTheSelectedTile(t *testing.T) {
+	t.Parallel()
 	c, _ := tabCtx(t, fleetapi.RoleAdmin)
 	var got []string
 	c.Attach = func(w string, m fleetapi.TermMode) tea.Cmd {
@@ -238,6 +242,7 @@ func TestScreensSshIntoTheSelectedTile(t *testing.T) {
 }
 
 func TestScreensFollowTheWorkerSelectedElsewhere(t *testing.T) {
+	t.Parallel()
 	c, f := tabCtx(t, fleetapi.RoleAdmin)
 	tab := newScreens()
 	tabSettle(tab, c, 120, 20)
@@ -249,6 +254,7 @@ func TestScreensFollowTheWorkerSelectedElsewhere(t *testing.T) {
 }
 
 func TestQuotaShowsRunOutOnlyBeforeReset(t *testing.T) {
+	t.Parallel()
 	c, _ := tabCtx(t, fleetapi.RoleAdmin)
 	at := func(h, m int) time.Time { return time.Date(2026, 10, 25, h, m, 0, 0, time.UTC) }
 	c.Snap.Quota = []fleetapi.Account{
@@ -285,6 +291,7 @@ func TestQuotaShowsRunOutOnlyBeforeReset(t *testing.T) {
 }
 
 func TestHostsMarkStaleWorkers(t *testing.T) {
+	t.Parallel()
 	c, _ := tabCtx(t, fleetapi.RoleAdmin)
 	for i := range c.Snap.Workers {
 		switch c.Snap.Workers[i].Agent {
@@ -335,6 +342,7 @@ func tabOpenAccess(t *testing.T) (*Ctx, *fleetapi.Fake, Tab) {
 }
 
 func TestLendOffersOnlySandboxes(t *testing.T) {
+	t.Parallel()
 	c, f, tab := tabOpenAccess(t)
 	if cmd := tab.Update(tabKey("l"), c); tab.Capturing() || cmd == nil {
 		t.Errorf("lend on an admin device opened a picker")
@@ -372,6 +380,7 @@ func TestLendOffersOnlySandboxes(t *testing.T) {
 }
 
 func TestRevokeAsksFirst(t *testing.T) {
+	t.Parallel()
 	c, f, tab := tabOpenAccess(t)
 	tab.Update(tabKey("down"), c)
 	if cmd := tab.Update(tabKey("x"), c); cmd != nil && len(f.Calls) > 0 {
@@ -395,6 +404,7 @@ func TestRevokeAsksFirst(t *testing.T) {
 }
 
 func TestAdminAsksFirstToo(t *testing.T) {
+	t.Parallel()
 	c, f, tab := tabOpenAccess(t)
 	tab.Update(tabKey("down"), c)
 	tab.Update(tabKey("down"), c) // the knock
@@ -426,6 +436,7 @@ func (w wideScreens) Screens(ctx context.Context, workers []string, lines int) (
 }
 
 func TestTilesKeepTheirWidthWithWideRunes(t *testing.T) {
+	t.Parallel()
 	c, f := tabCtx(t, fleetapi.RoleAdmin)
 	c.Client = wideScreens{f}
 	c.Snap.Workers[0].Task = "修复登录🚀-bug-with-a-long-name"
@@ -440,6 +451,7 @@ func TestTilesKeepTheirWidthWithWideRunes(t *testing.T) {
 }
 
 func TestTheTabsKeepTheirSizeOnAnyTerminal(t *testing.T) {
+	t.Parallel()
 	sizes := [][2]int{{0, 0}, {1, 1}, {20, 5}, {40, 12}, {80, 24}}
 	for _, role := range []fleetapi.Role{fleetapi.RoleAdmin, fleetapi.RoleGuest} {
 		c, _ := tabCtx(t, role)
@@ -462,6 +474,7 @@ func TestTheTabsKeepTheirSizeOnAnyTerminal(t *testing.T) {
 }
 
 func TestGoldenTabViews(t *testing.T) {
+	t.Parallel()
 	for _, role := range []fleetapi.Role{fleetapi.RoleAdmin, fleetapi.RoleGuest} {
 		for _, mk := range []func() Tab{newScreens, newQuota, newHosts, newAccess} {
 			for _, sz := range [][2]int{{80, 24}, {120, 40}, {200, 60}} {
@@ -502,6 +515,7 @@ func tabGolden(t *testing.T, name, got string) {
 }
 
 func TestQuotaRefreshAsksFleetdToReadEveryAccount(t *testing.T) {
+	t.Parallel()
 	c, f := tabCtx(t, fleetapi.RoleAdmin)
 	q := newQuota().(*quota)
 	cmd := q.Update(tabKey("r"), c)

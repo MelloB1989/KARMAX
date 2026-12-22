@@ -43,6 +43,7 @@ func pressDo(a *App, k string) []tea.Msg {
 func calls(f *fleetapi.Fake) []string { return slices.Clone(f.Calls) }
 
 func TestRunFormSendsTheRequest(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	snap(t, a, f)
 	goTab(t, a, "Tasks")
@@ -73,6 +74,7 @@ func TestRunFormSendsTheRequest(t *testing.T) {
 }
 
 func TestAnEmptyBriefIsNotSent(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	snap(t, a, f)
 	goTab(t, a, "Tasks")
@@ -90,6 +92,7 @@ func TestAnEmptyBriefIsNotSent(t *testing.T) {
 }
 
 func TestAGuestRunsOnlyOnItsLentAgents(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleGuest, 120, 40, false)
 	snap(t, a, f)
 	goTab(t, a, "Tasks")
@@ -115,6 +118,7 @@ func selectTask(t *testing.T, a *App, id string) {
 }
 
 func TestAnswerOnlyOnAQuestion(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	snap(t, a, f)
 	selectTask(t, a, "20261025-tui-frame-1a2b") // its last message is progress
@@ -135,6 +139,7 @@ func TestAnswerOnlyOnAQuestion(t *testing.T) {
 }
 
 func TestFollowUpSendsTheText(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	snap(t, a, f)
 	selectTask(t, a, "20261025-term-5e6f")
@@ -147,6 +152,7 @@ func TestFollowUpSendsTheText(t *testing.T) {
 }
 
 func TestDoneAsksFirst(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	snap(t, a, f)
 	selectTask(t, a, "20261025-term-5e6f")
@@ -169,6 +175,7 @@ func TestDoneAsksFirst(t *testing.T) {
 }
 
 func TestCancelFromTheFleetTabAsksFirst(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	snap(t, a, f)
 	press(a, "1")
@@ -186,6 +193,7 @@ func TestCancelFromTheFleetTabAsksFirst(t *testing.T) {
 }
 
 func TestModelIsForAdmins(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	snap(t, a, f)
 	press(a, "m", "left")
@@ -203,6 +211,7 @@ func TestModelIsForAdmins(t *testing.T) {
 // On the Fleet tab s is a shell in the agent's container; t types into its
 // Claude Code session (watching a session is the Screens tab's s).
 func TestSSHKeysAttachTheSelectedWorker(t *testing.T) {
+	t.Parallel()
 	f := fleetapi.NewFake(fleetapi.RoleAdmin, clock)
 	var got []string
 	a := newApp(t.Context(), Options{Client: f, NoAnim: true, Now: clock, Attach: func(w string, m fleetapi.TermMode) tea.ExecCommand {
@@ -220,6 +229,7 @@ func TestSSHKeysAttachTheSelectedWorker(t *testing.T) {
 }
 
 func TestTheTaskDetailShowsTheThread(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	snap(t, a, f)
 	selectTask(t, a, "20261025-access-3c4d")
@@ -237,6 +247,7 @@ func TestTheTaskDetailShowsTheThread(t *testing.T) {
 }
 
 func TestEventsFilterByAgent(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	snap(t, a, f)
 	goTab(t, a, "Events")
@@ -264,6 +275,7 @@ func TestEventsFilterByAgent(t *testing.T) {
 }
 
 func TestSpacePausesTheEvents(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	snap(t, a, f)
 	goTab(t, a, "Events")
@@ -285,6 +297,7 @@ func TestSpacePausesTheEvents(t *testing.T) {
 }
 
 func TestDenseModeWhenAgentsDoNotFit(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 200, 60, false)
 	snap(t, a, f)
 	if v := ansi.Strip(view(a)); !strings.Contains(v, "5h ███") {
@@ -311,6 +324,7 @@ func TestDenseModeWhenAgentsDoNotFit(t *testing.T) {
 }
 
 func TestTheDetailPaneShowsTheWorker(t *testing.T) {
+	t.Parallel()
 	for _, w := range []int{80, 120, 200} {
 		a, f := testApp(t, fleetapi.RoleAdmin, w, 40, false)
 		snap(t, a, f)
@@ -328,6 +342,7 @@ func TestTheDetailPaneShowsTheWorker(t *testing.T) {
 // fleetd's times come over the wire in UTC; the TUI shows them in the
 // viewer's own zone, as its clock does.
 func TestTimesShowInTheViewersZone(t *testing.T) {
+	t.Parallel()
 	old := time.Local
 	time.Local = time.FixedZone("IST", 5*3600+1800)
 	t.Cleanup(func() { time.Local = old })

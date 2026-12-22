@@ -32,6 +32,7 @@ func (tr *tree) local(args []string) []byte {
 // A checkout planted under .worktrees whose config names a program: plain
 // git runs it, fleetd's runs none, and keeps the checkout.
 func TestOnFleetdsMachineAPlantedRepoRunsNothing(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name  string
 		plant func(tr *tree, x, evil string)

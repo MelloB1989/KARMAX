@@ -95,6 +95,7 @@ func typeText(a *App, s string) {
 func view(a *App) string { return a.View().Content }
 
 func TestBootSkipsOnAKey(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, true)
 	if !a.booting {
 		t.Fatal("the app did not boot")
@@ -116,6 +117,7 @@ func TestBootSkipsOnAKey(t *testing.T) {
 }
 
 func TestTheBootEndsByItself(t *testing.T) {
+	t.Parallel()
 	a, _ := testApp(t, fleetapi.RoleAdmin, 120, 40, true)
 	for i := 0; i < bootFrames+1; i++ {
 		a.Update(bootTickMsg{})
@@ -126,6 +128,7 @@ func TestTheBootEndsByItself(t *testing.T) {
 }
 
 func TestNoAnimHasNoBoot(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	if a.booting {
 		t.Fatal("NoAnim booted")
@@ -138,6 +141,7 @@ func TestNoAnimHasNoBoot(t *testing.T) {
 }
 
 func TestTabsSwitchByNumberAndTab(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	snap(t, a, f)
 	title := func() string { return a.current().Title() }
@@ -174,6 +178,7 @@ func TestTabsSwitchByNumberAndTab(t *testing.T) {
 }
 
 func TestATabIsToldWhenItIsShown(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	snap(t, a, f)
 	spy := &spyTab{}
@@ -199,6 +204,7 @@ func (s *spyTab) Help() []key.Binding              { return nil }
 func (s *spyTab) Capturing() bool                  { return false }
 
 func TestQuitKeys(t *testing.T) {
+	t.Parallel()
 	for _, k := range []string{"q", "ctrl+c"} {
 		a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 		snap(t, a, f)
@@ -213,6 +219,7 @@ func TestQuitKeys(t *testing.T) {
 }
 
 func TestHelpOpensAndCloses(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	snap(t, a, f)
 	press(a, "?")
@@ -226,6 +233,7 @@ func TestHelpOpensAndCloses(t *testing.T) {
 }
 
 func TestAGuestHasNoHostsOrAccessTab(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleGuest, 120, 40, false)
 	snap(t, a, f)
 	var titles []string
@@ -246,6 +254,7 @@ func TestAGuestHasNoHostsOrAccessTab(t *testing.T) {
 }
 
 func TestAWatchErrorKeepsTheLastSnapshotAndShowsABanner(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	snap(t, a, f)
 	_, cmd := a.Update(WatchErrMsg{Err: errors.New("dial tcp 100.64.0.7:7878: connection refused")})
@@ -278,6 +287,7 @@ func TestAWatchErrorKeepsTheLastSnapshotAndShowsABanner(t *testing.T) {
 }
 
 func TestANilSnapshotKeepsTheLastOne(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	a.Update(SnapshotMsg{})
 	_ = view(a)
@@ -289,6 +299,7 @@ func TestANilSnapshotKeepsTheLastOne(t *testing.T) {
 }
 
 func TestTheWatchLoopFetchesSinceTheLastSeq(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	msg := a.watch(0)()
 	s, ok := msg.(SnapshotMsg)
@@ -316,6 +327,7 @@ func TestTheWatchLoopFetchesSinceTheLastSeq(t *testing.T) {
 var eachSize = [][2]int{{0, 0}, {1, 1}, {20, 5}, {40, 12}, {79, 23}, {80, 24}, {120, 40}, {200, 60}}
 
 func TestTinyTerminalsDoNotPanic(t *testing.T) {
+	t.Parallel()
 	for _, role := range []fleetapi.Role{fleetapi.RoleAdmin, fleetapi.RoleGuest} {
 		for _, sz := range eachSize {
 			for _, anim := range []bool{false, true} {
@@ -336,6 +348,7 @@ func TestTinyTerminalsDoNotPanic(t *testing.T) {
 }
 
 func TestAnEmptyFleetDraws(t *testing.T) {
+	t.Parallel()
 	a, _ := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	a.Update(SnapshotMsg{Snap: &fleetapi.Snapshot{Seq: 1, At: testNow, Me: fleetapi.Me{Name: "operator", Role: fleetapi.RoleAdmin}}})
 	for range a.visible() {
@@ -345,6 +358,7 @@ func TestAnEmptyFleetDraws(t *testing.T) {
 }
 
 func TestWideRunesInATaskNameKeepTheFrame(t *testing.T) {
+	t.Parallel()
 	for _, sz := range [][2]int{{80, 24}, {120, 40}, {200, 60}} {
 		a, f := testApp(t, fleetapi.RoleAdmin, sz[0], sz[1], false)
 		s, _ := f.Watch(context.Background(), 0)
@@ -415,6 +429,7 @@ func golden(t *testing.T, name, v string) {
 }
 
 func TestGoldenViews(t *testing.T) {
+	t.Parallel()
 	for _, role := range []fleetapi.Role{fleetapi.RoleAdmin, fleetapi.RoleGuest} {
 		for _, sz := range [][2]int{{80, 24}, {120, 40}, {200, 60}} {
 			for _, tab := range []struct{ title, name string }{{"Fleet", "fleet"}, {"Tasks", "tasks"}, {"Events", "events"}} {

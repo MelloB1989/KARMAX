@@ -3,6 +3,7 @@ package tui
 import "testing"
 
 func TestCleanTextDropsEscapesAndControlBytes(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, in   string
 		multi, log bool

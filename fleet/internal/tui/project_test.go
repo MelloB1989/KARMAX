@@ -96,6 +96,7 @@ func shows(t *testing.T, a *App, want ...string) {
 }
 
 func TestGoldenProjectViews(t *testing.T) {
+	t.Parallel()
 	for _, sz := range [][2]int{{80, 24}, {120, 40}, {200, 60}} {
 		for _, tab := range []struct{ title, name string }{
 			{"Overview", "overview"}, {"Board", "board"}, {"Threads", "threads"}, {"Compute", "compute"},
@@ -145,6 +146,7 @@ func openTask(t *testing.T, a *App, id string) {
 }
 
 func TestPOpensThePickerAndPComesBack(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	snap(t, a, f)
 	pressSettle(a, "P")
@@ -170,6 +172,7 @@ func TestPOpensThePickerAndPComesBack(t *testing.T) {
 }
 
 func TestDigitsSwitchTabsWithinEachView(t *testing.T) {
+	t.Parallel()
 	a, f := projApp(t, fleetapi.RoleAdmin, 120, 40)
 	pressSettle(a, "3")
 	if a.current().Title() != "Threads" {
@@ -187,6 +190,7 @@ func TestDigitsSwitchTabsWithinEachView(t *testing.T) {
 }
 
 func TestTheCustomViewsComeAfterTheBuiltInTabs(t *testing.T) {
+	t.Parallel()
 	a, _ := projApp(t, fleetapi.RoleAdmin, 120, 40)
 	var titles []string
 	for _, tb := range a.visible() {
@@ -207,6 +211,7 @@ func TestTheCustomViewsComeAfterTheBuiltInTabs(t *testing.T) {
 }
 
 func TestABrokenViewShowsWhy(t *testing.T) {
+	t.Parallel()
 	a, _ := projApp(t, fleetapi.RoleAdmin, 120, 40)
 	ps := a.proj
 	settle(a, ps.update(projViewsMsg{id: "shop", specs: []fleetapi.ViewSpec{{Project: "shop", Name: "bad", File: "views/shop/bad.yaml", Spec: []byte(`{"panels":[]}`)}}}, &a.c))
@@ -215,6 +220,7 @@ func TestABrokenViewShowsWhy(t *testing.T) {
 }
 
 func TestEnterOpensATaskAndEscGoesBack(t *testing.T) {
+	t.Parallel()
 	a, _ := projApp(t, fleetapi.RoleAdmin, 120, 40)
 	openTask(t, a, "m2-checkout")
 	shows(t, a, "Checkout flow", "Brief", "waits on", "m2-cart (blocked on: needs the cart's reserve call)")
@@ -228,6 +234,7 @@ func TestEnterOpensATaskAndEscGoesBack(t *testing.T) {
 }
 
 func TestTheBoardOpensTheSelectedCard(t *testing.T) {
+	t.Parallel()
 	a, _ := projApp(t, fleetapi.RoleAdmin, 200, 60)
 	goProjTab(t, a, "Board")
 	shows(t, a, "working 1", "blocked 1", "merged 2")
@@ -239,6 +246,7 @@ func TestTheBoardOpensTheSelectedCard(t *testing.T) {
 }
 
 func TestAJobsLogTailIsShown(t *testing.T) {
+	t.Parallel()
 	a, _ := projApp(t, fleetapi.RoleAdmin, 120, 40)
 	openTask(t, a, "m2-cart")
 	pressSettle(a, "right", "right", "right", "right")
@@ -248,6 +256,7 @@ func TestAJobsLogTailIsShown(t *testing.T) {
 }
 
 func TestAnArtifactOpensInTheFilesViewer(t *testing.T) {
+	t.Parallel()
 	a, _ := projApp(t, fleetapi.RoleAdmin, 120, 40)
 	openTask(t, a, "m2-cart")
 	pressSettle(a, "left", "left") // brief → jobs → artifacts
@@ -265,6 +274,7 @@ func TestAnArtifactOpensInTheFilesViewer(t *testing.T) {
 }
 
 func TestGuestsDoNotOpenArtifacts(t *testing.T) {
+	t.Parallel()
 	a, _ := projApp(t, fleetapi.RoleGuest, 120, 40)
 	openTask(t, a, "m2-cart")
 	pressSettle(a, "left", "left", "enter")
@@ -274,6 +284,7 @@ func TestGuestsDoNotOpenArtifacts(t *testing.T) {
 }
 
 func TestApproveAndDenyWithAReason(t *testing.T) {
+	t.Parallel()
 	a, f := projApp(t, fleetapi.RoleAdmin, 120, 40)
 	goProjTab(t, a, "Approvals")
 	shows(t, a, "#41", "migrations/0007_sessions.sql", "#42")
@@ -296,6 +307,7 @@ func TestApproveAndDenyWithAReason(t *testing.T) {
 }
 
 func TestThreadsFilterByAgentTaskAndKind(t *testing.T) {
+	t.Parallel()
 	a, _ := projApp(t, fleetapi.RoleAdmin, 160, 50)
 	goProjTab(t, a, "Threads")
 	shows(t, a, "#501", "#498", "#490", "3 threads · 6 messages")
@@ -328,6 +340,7 @@ func TestThreadsFilterByAgentTaskAndKind(t *testing.T) {
 }
 
 func TestThePollAsksForNewerThreadMessagesOnly(t *testing.T) {
+	t.Parallel()
 	a, _ := projApp(t, fleetapi.RoleAdmin, 120, 40)
 	ps := a.proj
 	if ps.after != 503 || len(ps.threads) != 6 {
@@ -340,6 +353,7 @@ func TestThePollAsksForNewerThreadMessagesOnly(t *testing.T) {
 }
 
 func TestThePollStopsInTheFleetView(t *testing.T) {
+	t.Parallel()
 	a, _ := projApp(t, fleetapi.RoleAdmin, 120, 40)
 	gen := a.proj.gen
 	pressSettle(a, "P")
@@ -349,12 +363,14 @@ func TestThePollStopsInTheFleetView(t *testing.T) {
 }
 
 func TestComputeShowsHostsJobsAndTheMergeQueue(t *testing.T) {
+	t.Parallel()
 	a, _ := projApp(t, fleetapi.RoleAdmin, 120, 40)
 	goProjTab(t, a, "Compute")
 	shows(t, a, "build-1", "build-2", "1 queued", "j-0194", "#7", "risky", "approval #41", "review ✓ passed", "ci … pending")
 }
 
 func TestOneProjectNeedsNoPicker(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	snap(t, a, f)
 	pressSettle(a, "P")
@@ -365,6 +381,7 @@ func TestOneProjectNeedsNoPicker(t *testing.T) {
 }
 
 func TestTheDiffTabStepsThroughCommitsAndSnapshots(t *testing.T) {
+	t.Parallel()
 	a, _ := projApp(t, fleetapi.RoleAdmin, 160, 50)
 	openTask(t, a, "m2-cart")
 	pressSettle(a, "right", "right")
@@ -391,6 +408,7 @@ func fakeCommit(n int) string {
 }
 
 func TestATimelineItemIsItsDiffQuery(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		it   fleetapi.TimelineItem
 		want fleetapi.DiffQuery
@@ -406,6 +424,7 @@ func TestATimelineItemIsItsDiffQuery(t *testing.T) {
 }
 
 func TestThePlansBriefShowsBeforeATaskIsGivenOut(t *testing.T) {
+	t.Parallel()
 	a, _ := projApp(t, fleetapi.RoleAdmin, 120, 40)
 	openTask(t, a, "m2-search")
 	shows(t, a, "Search products by name and tag")

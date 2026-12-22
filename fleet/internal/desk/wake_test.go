@@ -79,6 +79,7 @@ func answered(t *testing.T, ch <-chan fleetapi.DeskList, start time.Time, within
 
 // A status Claude Code writes answers a waiting window at once, not at its next look.
 func TestAStatusChangeAnswersALongPollAtOnce(t *testing.T) {
+	// Not parallel: newTestDesk sets env with t.Setenv; sets SnapEvery, rewatchEvery.
 	slowLooks(t)
 	d := newTestDesk(t)
 	d.create(fleetapi.DeskCreate{Dir: "~", Name: "a"})
@@ -98,6 +99,7 @@ func TestAStatusChangeAnswersALongPollAtOnce(t *testing.T) {
 
 // A hook's note answers a waiting window at once, though its directory was made after fleetd started.
 func TestAHookNoteAnswersALongPollAtOnce(t *testing.T) {
+	// Not parallel: newTestDesk sets env with t.Setenv; sets SnapEvery, rewatchEvery.
 	slowLooks(t)
 	d := newTestDesk(t)
 	state := filepath.Dir(d.State)
@@ -125,6 +127,7 @@ func TestAHookNoteAnswersALongPollAtOnce(t *testing.T) {
 
 // Claude Code's .key files and dot-named temporary files are not a change.
 func TestOtherFilesDoNotAnswerALongPoll(t *testing.T) {
+	// Not parallel: newTestDesk sets env with t.Setenv; sets SnapEvery, rewatchEvery.
 	slowLooks(t)
 	d := newTestDesk(t)
 	d.create(fleetapi.DeskCreate{Dir: "~", Name: "a"})
@@ -150,6 +153,7 @@ func TestOtherFilesDoNotAnswerALongPoll(t *testing.T) {
 
 // Without the files, a window that took a fresh list still looks when the list is due, not a SnapEvery later.
 func TestALateWindowLooksWhenTheListIsDue(t *testing.T) {
+	// Not parallel: newTestDesk sets env with t.Setenv.
 	d := newTestDesk(t)
 	d.create(fleetapi.DeskCreate{Dir: "~", Name: "a"})
 	eventually(t, "claude's state", func() bool { return d.all().Sessions[0].Status == fleetapi.StatusIdle })

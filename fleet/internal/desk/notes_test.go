@@ -13,6 +13,7 @@ import (
 )
 
 func TestParseNote(t *testing.T) {
+	t.Parallel()
 	done := parseNote([]byte("stop 1767225600\n"), nil)
 	if done == nil || done.Kind != fleetapi.NoteDone || !done.At.Equal(time.Unix(1767225600, 0)) {
 		t.Fatalf("stop: %+v", done)
@@ -38,6 +39,7 @@ func TestParseNote(t *testing.T) {
 // fleetd writes Claude Code's hooks; a hook run as Claude Code runs it
 // leaves the session's note, and a prompt clears it, keeping nothing of it.
 func TestClaudeCodesHooksLeaveTheSessionsNote(t *testing.T) {
+	// Not parallel: newTestDesk sets env with t.Setenv.
 	d := newTestDesk(t)
 	state := filepath.Dir(d.State)
 	d.HookScript, d.HookSettings = filepath.Join(state, "desk-hook.sh"), filepath.Join(state, "desk-hooks.json")
@@ -160,6 +162,7 @@ func (s sessionFile) write(status string, at time.Time, rename bool) {
 
 // A need Claude Code has moved past (it went back to work, or idle) is no longer listed; one it still waits on is.
 func TestAnAnsweredNeedIsNotListed(t *testing.T) {
+	// Not parallel: newTestDesk sets env with t.Setenv.
 	d := newTestDesk(t)
 	state := filepath.Dir(d.State)
 	d.HookScript, d.HookSettings = filepath.Join(state, "desk-hook.sh"), filepath.Join(state, "desk-hooks.json")
@@ -198,6 +201,7 @@ func TestAnAnsweredNeedIsNotListed(t *testing.T) {
 }
 
 func TestClaudeStatus(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{"busy": fleetapi.StatusWorking, "waiting": fleetapi.StatusWaiting, "idle": fleetapi.StatusIdle,
 		"shell": fleetapi.StatusIdle, "": fleetapi.StatusIdle, "new-one": fleetapi.StatusIdle} {
 		if got := claudeStatus(in); got != want {

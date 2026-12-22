@@ -51,6 +51,7 @@ func gitIn(t *testing.T, dir string, args ...string) {
 }
 
 func TestASessionOnABranchStartsInItsWorktree(t *testing.T) {
+	// Not parallel: newTestDesk sets env with t.Setenv.
 	d := newTestDesk(t)
 	repo := filepath.Join(d.home, "code", "api")
 	gitIn(t, repo, "init", "-q", "-b", "main")
@@ -107,6 +108,7 @@ func TestASessionOnABranchStartsInItsWorktree(t *testing.T) {
 }
 
 func TestWTSaysItsErrorNotItsProgress(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"◎ Running pre-start\n  npm ci\n✗ pre-start user:x failed (exit code 1)\n↳ To skip, re-run with --no-hooks\n": "pre-start user:x failed (exit code 1); To skip, re-run with --no-hooks",
 		"\x1b[31m✗ No branch named x\x1b[0m\n": "No branch named x",
@@ -121,6 +123,7 @@ func TestWTSaysItsErrorNotItsProgress(t *testing.T) {
 
 // A repo's .config/wt.toml hooks never run from the desk, even approved ones.
 func TestWorktreeRunsNoPlantedHook(t *testing.T) {
+	t.Parallel()
 	wt, err := exec.LookPath("wt")
 	if err != nil {
 		t.Skip("no worktrunk")

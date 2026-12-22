@@ -9,6 +9,7 @@ import (
 
 // A session whose turn ended while work it started runs on reads idle · background: not working, not asking, one "finished".
 func TestABackgroundSessionIsIdleNotWorking(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, 160, 40)
 	r.f.SetDeskStatus("notes", fleetapi.StatusWorking)
 	r.send(FrameMsg{})

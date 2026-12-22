@@ -94,6 +94,7 @@ func logLines(path string) []string {
 
 // Claude Code quit for agy in another directory: a reboot brings agy back there, in its conversation.
 func TestWhatRunsNowIsWhatComesBack(t *testing.T) {
+	// Not parallel: newTestDesk sets env with t.Setenv.
 	d := newTestDesk(t)
 	d.Settle = 100 * time.Millisecond
 	agyLog := fakeAgy(t, d)
@@ -142,6 +143,7 @@ func TestWhatRunsNowIsWhatComesBack(t *testing.T) {
 
 // A shell comes back as a shell, in the directory it was last in.
 func TestAShellComesBackWhereItWas(t *testing.T) {
+	// Not parallel: newTestDesk sets env with t.Setenv.
 	d := newTestDesk(t)
 	d.Settle = 100 * time.Millisecond
 	d.create(fleetapi.DeskCreate{Name: "sh", Dir: "~", Command: "shell"})
@@ -170,6 +172,7 @@ func TestAShellComesBackWhereItWas(t *testing.T) {
 
 // A job (a build) is not kept, nor a program before Settle, though the list says it at once.
 func TestOnlyAProgramThatHeldIsKept(t *testing.T) {
+	// Not parallel: newTestDesk sets env with t.Setenv.
 	d := newTestDesk(t)
 	d.Settle = 100 * time.Millisecond
 	fakeAgy(t, d)
@@ -197,6 +200,7 @@ func TestOnlyAProgramThatHeldIsKept(t *testing.T) {
 
 // A note Claude Code left is not the session's once Claude Code has gone.
 func TestClaudeCodesNoteGoesWithIt(t *testing.T) {
+	// Not parallel: newTestDesk sets env with t.Setenv.
 	d := newTestDesk(t)
 	d.Settle = 100 * time.Millisecond
 	fakeAgy(t, d)
@@ -219,6 +223,7 @@ func TestClaudeCodesNoteGoesWithIt(t *testing.T) {
 }
 
 func TestResumeLine(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ line, id, want string }{
 		{"agy", convID, "agy --conversation " + convID},
 		{"agy --model m1 -c", convID, "agy --model m1 --conversation " + convID},
@@ -240,6 +245,7 @@ func TestResumeLine(t *testing.T) {
 
 // A claude typed in a shell comes back with its flags, never its prompt or its session's.
 func TestATypedClaudeKeepsItsFlagsNotItsPrompt(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ args, want []string }{
 		{[]string{"--model", "opus"}, []string{"claude", "--model", "opus"}},
 		{[]string{"--model", "opus", "fix the build"}, []string{"claude", "--model", "opus"}},
@@ -259,6 +265,7 @@ func TestATypedClaudeKeepsItsFlagsNotItsPrompt(t *testing.T) {
 }
 
 func TestProgramIsWhatWasTyped(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ argv, want []string }{
 		{[]string{"agy", "--model", "m1"}, []string{"agy", "--model", "m1"}},
 		{[]string{"/bin/sh", "/home/op/bin/agy", "-c"}, []string{"agy", "-c"}},
@@ -274,6 +281,7 @@ func TestProgramIsWhatWasTyped(t *testing.T) {
 }
 
 func TestALineKeepsItsWords(t *testing.T) {
+	t.Parallel()
 	for _, argv := range [][]string{
 		{"agy"},
 		{"agy", "--model", "m 1", "it's"},

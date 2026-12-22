@@ -12,6 +12,7 @@ import (
 
 // s starts a shell where the focused session is, at once, and types in it.
 func TestSStartsAShellHereAtOnce(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, 120, 40)
 	focused, _ := r.d.session(r.d.focused())
 	r.press("s")
@@ -30,6 +31,7 @@ func TestSStartsAShellHereAtOnce(t *testing.T) {
 
 // ⌘S while typing starts the shell where the focused session is, after a step to another.
 func TestSuperSWhileTypingFollowsTheFocus(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, 120, 40)
 	r.press("enter", "super+]")
 	focused, _ := r.d.session(r.d.focused())
@@ -45,6 +47,7 @@ func TestSuperSWhileTypingFollowsTheFocus(t *testing.T) {
 
 // A filled-in directory is taken as is: tab, two arrows to Shell, ⏎.
 func TestTheFormsShellIsTabAndTwoArrows(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, 120, 40)
 	focused, _ := r.d.session(r.d.focused())
 	r.press("n")
@@ -75,6 +78,7 @@ func TestTheFormsShellIsTabAndTwoArrows(t *testing.T) {
 
 // Tab still completes a directory once the operator types or chooses one.
 func TestTabCompletesWhatIsTyped(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, 120, 40)
 	r.press("n")
 	f := r.d.form
@@ -90,6 +94,7 @@ func TestTabCompletesWhatIsTyped(t *testing.T) {
 
 // Any command is typed straight in on the chips, and offered again next time.
 func TestAnyCommandIsTypedInAndOfferedAgain(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, 140, 40)
 	r.d.state = filepath.Join(t.TempDir(), "desk-ui.json")
 	r.press("n", "tab")
@@ -118,6 +123,7 @@ func TestAnyCommandIsTypedInAndOfferedAgain(t *testing.T) {
 }
 
 func TestChipsOfferRecentCommandsOnce(t *testing.T) {
+	t.Parallel()
 	cs := chipsFor([]string{"htop", "agy", "claude --model haiku", "shell", "lazygit", "k9s", "btop"})
 	var cmds []string
 	for _, c := range cs {
@@ -134,6 +140,7 @@ func TestChipsOfferRecentCommandsOnce(t *testing.T) {
 
 // A program other than Claude Code shows as itself, not as a Claude turn.
 func TestARunningProgramIsNotAClaudeTurn(t *testing.T) {
+	t.Parallel()
 	s := fleetapi.DeskSession{Running: true, Command: "claude", Run: "agy"}
 	if g := statusGlyph(s, 0); g != "»" || runNote(s) != "agy" {
 		t.Fatalf("agy: glyph %q, note %q", g, runNote(s))

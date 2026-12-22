@@ -20,6 +20,7 @@ var allActivities = []fleetapi.ActivityKind{
 var eastAsian = displaywidth.Options{EastAsianWidth: true}
 
 func TestEverySpriteFrameIsThreeCells(t *testing.T) {
+	t.Parallel()
 	th := NewTheme(true)
 	for _, k := range append(allActivities, "", "something-new") {
 		for f := -1; f < 2*len(spriteFrames(k)); f++ {
@@ -42,6 +43,7 @@ func TestEverySpriteFrameIsThreeCells(t *testing.T) {
 }
 
 func TestSpritesMoveOnlyWithFrames(t *testing.T) {
+	t.Parallel()
 	th := NewTheme(true)
 	for _, k := range allActivities {
 		if a, b := Sprite(th, k, 0), Sprite(th, k, 0); a != b {
@@ -61,6 +63,7 @@ func TestSpritesMoveOnlyWithFrames(t *testing.T) {
 }
 
 func TestEveryActivityHasASprite(t *testing.T) {
+	t.Parallel()
 	seen := map[string]fleetapi.ActivityKind{}
 	for _, k := range allActivities {
 		fr := spriteFrames(k)

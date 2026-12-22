@@ -13,6 +13,7 @@ import (
 // The checkout's fetch names the mirror safe to the upload-pack it spawns:
 // git passes neither -c nor GIT_CONFIG_* to a local one.
 func TestMirrorPackNamesTheMirrorSafe(t *testing.T) {
+	t.Parallel()
 	m := "/srv/fleet/mirror/proj.git"
 	if got := mirrorPack(m); !strings.Contains(got, " -c safe.directory="+q(m)+" upload-pack") || strings.Contains(got, "safe.directory=*") {
 		t.Errorf("mirrorPack = %q", got)
@@ -35,6 +36,7 @@ func otherOwner(t *testing.T, s *Syncer) {
 }
 
 func TestCheckoutOfAMirrorNotOurs(t *testing.T) {
+	// Not parallel: fixture sets env with t.Setenv.
 	s, canon, hostCode := fixture(t)
 	otherOwner(t, s)
 	a := gitIn(t, canon, "rev-parse", "HEAD")
@@ -59,6 +61,7 @@ func TestCheckoutOfAMirrorNotOurs(t *testing.T) {
 
 // As root: the mirror is root's and the sandbox runs as another uid.
 func TestCheckoutOfAMirrorOwnedByAnotherUid(t *testing.T) {
+	// Not parallel: fixtureIn sets env with t.Setenv.
 	if os.Geteuid() != 0 {
 		t.Skip("needs root")
 	}
@@ -92,6 +95,7 @@ func TestCheckoutOfAMirrorOwnedByAnotherUid(t *testing.T) {
 // A detached canonical still has a base: config's, else main, else master;
 // with none of them the sync fails loudly and makes no checkout.
 func TestDetachedCanonical(t *testing.T) {
+	// Not parallel: fixture sets env with t.Setenv.
 	s, canon, hostCode := fixture(t)
 	a := gitIn(t, canon, "rev-parse", "HEAD")
 	gitIn(t, canon, "checkout", "-q", "--detach")
@@ -125,6 +129,7 @@ func TestDetachedCanonical(t *testing.T) {
 // An empty checkout (one an earlier sync made with no base) gets its base;
 // until it can, the sync says it is not ready.
 func TestEmptyCheckoutHeals(t *testing.T) {
+	// Not parallel: fixture sets env with t.Setenv.
 	s, canon, hostCode := fixture(t)
 	a := gitIn(t, canon, "rev-parse", "HEAD")
 	w := filepath.Join(hostCode, "proj")

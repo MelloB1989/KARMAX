@@ -7,6 +7,7 @@ import (
 )
 
 func TestARelayKeepsNoTranscript(t *testing.T) {
+	t.Parallel()
 	r := &fakeRunner{answer: func([]string) (string, error) { return relayStream("agent-03", true, "sent"), nil }}
 	if err := newAgent(r).Relay(context.Background(), "agent-03", "agent-05", "hi"); err != nil {
 		t.Fatal(err)

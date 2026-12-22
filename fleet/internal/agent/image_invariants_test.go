@@ -25,6 +25,7 @@ func readPkg(t *testing.T, rel string) []byte {
 }
 
 func TestShippedSettingsInvariants(t *testing.T) {
+	t.Parallel()
 	var s struct {
 		Permissions struct {
 			Deny []string `json:"deny"`
@@ -110,6 +111,7 @@ func dockerCopies(t *testing.T) (srcs []string, placed map[string]bool) {
 }
 
 func TestDockerfileCopiesReviewedCavemanSubset(t *testing.T) {
+	t.Parallel()
 	srcs, _ := dockerCopies(t)
 	sort.Strings(srcs)
 	if got, want := strings.Join(srcs, "\n"), strings.Join(cavemanReviewed, "\n"); got != want {
@@ -118,6 +120,7 @@ func TestDockerfileCopiesReviewedCavemanSubset(t *testing.T) {
 }
 
 func TestCavemanPluginFilesShipped(t *testing.T) {
+	t.Parallel()
 	_, placed := dockerCopies(t)
 	const plugin = "/opt/fleet/plugins/fleet-tools/caveman"
 	onImage := func(rel string) bool {
@@ -197,6 +200,7 @@ func TestCavemanPluginFilesShipped(t *testing.T) {
 // The engine refuses a group-writable store dir, so agent-run tightens it
 // before `engine serve` runs.
 func TestAgentRunEngineStoreIs0700(t *testing.T) {
+	// Not parallel: newLocal sets env with t.Setenv.
 	l := newLocal(t)
 	store := filepath.Join(l.work, ".caveman")
 	if err := os.Mkdir(store, 0o755); err != nil {

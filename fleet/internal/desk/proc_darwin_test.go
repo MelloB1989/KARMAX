@@ -13,6 +13,7 @@ import (
 // A session file is its process's when its procStart, as Claude Code writes
 // it on macOS, is within a second of the process's start.
 func TestSessionOfDarwin(t *testing.T) {
+	t.Parallel()
 	pid := os.Getpid()
 	k, ok := kinfo(pid)
 	if !ok {
@@ -45,6 +46,7 @@ func TestSessionOfDarwin(t *testing.T) {
 }
 
 func TestProcTableDarwin(t *testing.T) {
+	t.Parallel()
 	scanProcs()
 	tb := procTable()
 	if len(tb.list) == 0 || len(tb.kids[1]) == 0 {
