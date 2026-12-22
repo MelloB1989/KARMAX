@@ -856,6 +856,13 @@ func (f *Fleet) sendBack(ctx context.Context, p *ledger.Project, m *ledger.Merge
 	if err != nil || (pt.State != ledger.PlanQueued && pt.State != ledger.PlanReview) {
 		return
 	}
+	if !f.cfg.Projects.Dispatch() {
+		// auto_dispatch is off: it waits as ready for the lead to run it.
+		if f.casPlan(pt, ledger.PlanTaskUpdate{State: ptr(ledger.PlanReady), Task: ptr(""), Handoff: &text, Note: ptr("sent back by merge " + strconv.FormatInt(m.ID, 10))}, now) {
+			f.tellLead(ctx, *p, fmt.Sprintf("plan task %s is ready again with the failure as its handoff; auto_dispatch is off, so run it with fleetctl project dispatch %s %s.", pt.ID, p.ID, pt.ID), now)
+		}
+		return
+	}
 	err = f.dispatch(ctx, *p, pt, text, now)
 	if err == nil {
 		return
