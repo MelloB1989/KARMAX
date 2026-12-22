@@ -891,3 +891,22 @@ func TestRenderMountsTheMirrorsOnMirrorHosts(t *testing.T) {
 		}
 	}
 }
+
+// Render stamps its directory with the fleetctl that rendered it, which the
+// stamp of a build with another brief template differs from.
+func TestRenderStampsTheFleetctlThatRendered(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "render")
+	if err := Render(cfg(t), env, dir); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, StampFile))
+	if err != nil || strings.TrimSpace(string(b)) != Stamp() {
+		t.Fatalf("stamp = %q, %v; want %q", b, err, Stamp())
+	}
+	old := briefTmpl
+	t.Cleanup(func() { briefTmpl = old })
+	briefTmpl += "\nA new rule.\n"
+	if Stamp() == strings.TrimSpace(string(b)) {
+		t.Error("a changed brief template keeps the stamp")
+	}
+}

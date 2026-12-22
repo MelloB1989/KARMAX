@@ -7,11 +7,13 @@
 package render
 
 import (
+	"crypto/sha256"
 	_ "embed"
 	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -241,7 +243,29 @@ func Render(c *config.Config, env map[string]string, dir string) error {
 			return err
 		}
 	}
-	return nil
+	return os.WriteFile(filepath.Join(dir, StampFile), []byte(Stamp()+"\n"), 0o600)
+}
+
+// StampFile, in a render dir, holds the Stamp of the fleetctl that rendered it.
+const StampFile = "fleetctl.stamp"
+
+// Stamp names this build and its templates, so a render made by another
+// fleetctl is told apart.
+func Stamp() string {
+	build := "unknown"
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		build = bi.Main.Version
+		for _, s := range bi.Settings {
+			if s.Key == "vcs.revision" || s.Key == "vcs.modified" {
+				build += " " + s.Key + "=" + s.Value
+			}
+		}
+	}
+	h := sha256.New()
+	for _, t := range []string{briefTmpl, orchTmpl, sandboxTmpl, sandboxNetTmpl, sandboxUnitTmpl} {
+		fmt.Fprintf(h, "%d:%s", len(t), t)
+	}
+	return fmt.Sprintf("%s templates=%x", build, h.Sum(nil)[:8])
 }
 
 // privateDir makes dir 0700, refusing one that others can already read.
