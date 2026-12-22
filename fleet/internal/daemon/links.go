@@ -498,7 +498,27 @@ func withSyncNotes(text string, notes []string) string {
 	for i, n := range notes {
 		notes[i] = oneLine(n)
 	}
-	return text + "\n\n[fleetd] " + strings.Join(notes, "\n[fleetd] ")
+	return text + syncNoteMark + strings.Join(notes, "\n"+syncNotePrefix)
+}
+
+// syncNotePrefix starts each note withSyncNotes adds; syncNoteMark starts the first, under the agent's text.
+const (
+	syncNotePrefix = "[fleetd] "
+	syncNoteMark   = "\n\n" + syncNotePrefix
+)
+
+// agentText is a report without the notes withSyncNotes added under it: what the agent wrote.
+func agentText(text string) string {
+	i := strings.LastIndex(text, syncNoteMark)
+	if i < 0 {
+		return text
+	}
+	for _, l := range strings.Split(strings.TrimRight(text[i+2:], " \t\n"), "\n") {
+		if !strings.HasPrefix(l, syncNotePrefix) {
+			return text // the agent's own text goes on after it
+		}
+	}
+	return text[:i]
 }
 
 // oneLine keeps a note to its own line: nothing in it starts another.

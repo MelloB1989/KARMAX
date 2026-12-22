@@ -188,8 +188,8 @@ func (f *Fleet) setModelNow(ctx context.Context, name string) error {
 		return nil
 	}
 	if err := f.switchModel(ctx, f.box(name), want); err != nil {
-		if errors.Is(err, errUnknownDialog) {
-			f.alert(ctx, name, name+"'s pane shows a model switch dialog fleetd does not know; it pressed nothing, and its task was not briefed")
+		if text := name + "'s pane shows a model switch dialog fleetd does not know; it pressed nothing, and its task was not briefed"; errors.Is(err, errUnknownDialog) && f.firstAlert(text, time.Now()) {
+			f.alert(ctx, name, text)
 		}
 		return fmt.Errorf("model %s for %s: %w", want, name, err)
 	}
@@ -199,31 +199,66 @@ func (f *Fleet) setModelNow(ctx context.Context, name string) error {
 	return nil
 }
 
-// modelPoll and modelWait pace switchModel: how often it looks at the screen, and for how long.
+// modelPoll and modelWait pace switchModel: how often it looks at the screen, and for how long. sessionWait is how
+// long it waits for a session that is not there yet (just rotated).
 var (
-	modelPoll = 500 * time.Millisecond
-	modelWait = time.Minute
+	modelPoll   = 500 * time.Millisecond
+	modelWait   = time.Minute
+	sessionWait = 30 * time.Second
 )
 
-// switchDialog is Claude Code's question when /model would change the model of a conversation under way.
+// The switch dialog Claude Code shows when /model would change the model of a conversation under way: its title line,
+// its options, and the key hint a version may put under them.
 var (
-	switchDialog = regexp.MustCompile(`(?i)switch model\?`)
 	dialogOption = regexp.MustCompile(`^\s*(❯\s*)?([1-9])\.\s+(.*?)\s*$`)
 	yesLabel     = regexp.MustCompile(`^Yes, switch to \S.*$`)
+	dialogHint   = regexp.MustCompile(`^(Enter|↵)\b[^·]*·\s*Esc to \w+( · .*)?$`)
 )
+
+// dialogFoot is how many lines of note a dialog may have under its title: more, and the title is in the transcript.
+const dialogFoot = 10
 
 var errUnknownDialog = errors.New("the screen shows a switch dialog fleetd does not know; it pressed nothing")
 
-// switchYes is the key that answers yes to the switch dialog at the foot of screen: "1", only when the last "Switch
-// model?" is followed by exactly the options 1 (selected, "Yes, switch to …") and 2 ("No…") and nothing else of note.
-func switchYes(screen string) (string, bool) {
-	lines := strings.Split(screen, "\n")
+// switchTitle is the line of the screen that is the switch dialog's title, or -1: the last "Switch model?" line, at
+// the foot of the screen with no input box under it. The same words in the transcript (a diff, a peer's message) are
+// no dialog: the input box and the status line follow them.
+func switchTitle(lines []string) int {
 	title := -1
 	for i, l := range lines {
 		if strings.TrimSpace(l) == "Switch model?" {
 			title = i
 		}
 	}
+	if title < 0 {
+		return -1
+	}
+	n := 0
+	for _, l := range lines[title+1:] {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "──") || strings.HasPrefix(t, "❯") && dialogOption.FindStringSubmatch(t) == nil {
+			return -1 // an input box under it: the session takes a prompt, no dialog is up
+		}
+		if t != "" {
+			n++
+		}
+	}
+	if n > dialogFoot {
+		return -1
+	}
+	return title
+}
+
+// showsSwitch says the screen shows the switch dialog (switchTitle), known or not.
+func showsSwitch(screen string) bool {
+	return switchTitle(strings.Split(screen, "\n")) >= 0
+}
+
+// switchYes is the key that answers yes to the switch dialog at the foot of screen: "1", only when its notes are
+// followed by exactly the options 1 (selected, "Yes, switch to …") and 2 ("No…"), and after them nothing but a key hint.
+func switchYes(screen string) (string, bool) {
+	lines := strings.Split(screen, "\n")
+	title := switchTitle(lines)
 	if title < 0 {
 		return "", false
 	}
@@ -233,8 +268,9 @@ func switchYes(screen string) (string, bool) {
 		case m != nil:
 			opts = append(opts, m)
 		case strings.TrimSpace(l) == "":
-		case len(opts) > 0 || strings.HasPrefix(strings.TrimSpace(l), "──"):
-			return "", false // the options end the dialog, and no input box follows it
+		case len(opts) == 2 && dialogHint.MatchString(strings.TrimSpace(l)):
+		case len(opts) > 0:
+			return "", false // the options end the dialog
 		}
 	}
 	if len(opts) != 2 || opts[0][2] != "1" || opts[0][1] == "" || !yesLabel.MatchString(opts[0][3]) ||
@@ -244,19 +280,30 @@ func switchYes(screen string) (string, bool) {
 	return "1", true
 }
 
+// noSession is tmux saying the session (or its server) is not there: a session that was just rotated is not up yet.
+func noSession(err error) bool {
+	m := err.Error()
+	return strings.Contains(m, "can't find session") || strings.Contains(m, "no server running")
+}
+
 // switchModel types /model want once the pane has its input box, answers yes to the switch dialog, and returns once
 // a line other than the command itself shows the model's family.
 func (f *Fleet) switchModel(ctx context.Context, b Box, want string) error {
 	fam := cmp.Or(family(strings.ToLower(want)), strings.ToLower(want))
-	deadline := time.Now().Add(modelWait)
+	start := time.Now()
+	deadline := start.Add(modelWait)
 	typed, answered := false, 0
 	for {
 		screen, err := b.Peek(ctx, 40)
-		if err != nil {
+		switch {
+		case err != nil && noSession(err) && time.Since(start) < sessionWait:
+			screen = "" // not up yet after a rotate: look again
+		case err != nil:
 			return err
 		}
 		switch {
-		case switchDialog.MatchString(screen):
+		case screen == "":
+		case showsSwitch(screen):
 			key, ok := switchYes(screen)
 			if !ok {
 				return errUnknownDialog
@@ -289,7 +336,7 @@ func (f *Fleet) switchModel(ctx context.Context, b Box, want string) error {
 // answerSwitch answers yes when the pane shows the switch dialog a /model of the tick's opened.
 func (f *Fleet) answerSwitch(ctx context.Context, name string, b Box) {
 	screen, err := b.Peek(ctx, 40)
-	if err != nil || !switchDialog.MatchString(screen) {
+	if err != nil || !showsSwitch(screen) {
 		return
 	}
 	key, ok := switchYes(screen)
