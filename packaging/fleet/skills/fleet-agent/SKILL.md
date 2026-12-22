@@ -51,7 +51,9 @@ fleetctl block --on cart-api "need the cart API" --park --handoff notes.md
   "<what you need>"`. It records the link and tells that agent. Then build
   against a stub of the milestone's contract if one exists; else park
   (`--park`, with `--handoff FILE` saying where you got to) and fleetd frees
-  your slot and resumes this session when the blocker lands.
+  your slot and resumes this session when the blocker lands. After
+  `--park`, stop at once: no more commits, no merging another agent's branch
+  into yours, no report. fleetd refuses them.
 - **No answer in time** (`ask` exits 4): go on with the default you stated if
   it is reversible and inside scope. Otherwise report `blocked.`
 - Never ask the operator directly unless the brief came from the operator.
@@ -113,7 +115,7 @@ needs: <change in a file you don't own> | none
 done
 ```
 
-A brief's own report instructions win over this format.
+Nothing after `done`. A brief's own report instructions win over this format.
 
 ### Review findings format
 

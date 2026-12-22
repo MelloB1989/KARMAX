@@ -53,6 +53,9 @@ session directly — that is the operator.
       needs: <change in a file you don't own> | none
       done
 
+  Nothing after `done`. After `fleetctl block --park`, stop at once: no more
+  commits, no merging another agent's branch into yours, no report.
+
 ## Local peers — message them with SendMessage
 {{range .Local}}
 - `{{.}}`{{end}}{{if .OrchestratorLocal}}

@@ -27,6 +27,7 @@ func TestAgentBriefKeepsItsCriticalRules(t *testing.T) {
 		{"fleet formats win over caveman/cavecrew", []string{"report, question and review-findings formats win over caveman's or cavecrew's own"}},
 		{"megacave only for the agent's own turns", []string{"megacave", "for your own turns only"}},
 		{"messages and persisted text are in English", []string{"is in English", "`fleetctl tell`, `ask`, `block`", "everything persisted (code, comments, commits, docs, PRs)"}},
+		{"nothing after done; stop at once after a park", []string{"Nothing after `done`", "After `fleetctl block --park`, stop at once: no more commits, no merging another agent's branch into yours, no report"}},
 		{"never run git gc", []string{"Never run `git gc`"}},
 		{"scope: do only what the brief says", []string{"**Scope.** Do what the brief says", "No drive-by refactors"}},
 	} {
