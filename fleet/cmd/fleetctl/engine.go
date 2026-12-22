@@ -5,9 +5,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/JuliusBrussee/caveman/proxy/fleetengine"
@@ -18,6 +20,7 @@ import (
 const (
 	engineHome     = "/work/.caveman"
 	engineStoreCap = "268435456" // 256 MiB
+	engineLogMax   = 4 << 20
 )
 
 // engineCmd is `fleetctl engine`: the caveman "Read less" engine, a loopback
@@ -29,10 +32,11 @@ func engineCmd(args []string) error {
 		return errors.New(use)
 	}
 	engineEnv()
-	var listen, home, trim string
+	var listen, home, trim, logPath string
 	_, pos, err := flags("engine "+args[0], args[1:], func(fs *flag.FlagSet) {
 		fs.StringVar(&listen, "listen", envOr("FLEET_ENGINE_LISTEN", fleetengine.DefaultListen), "loopback host:port")
 		fs.StringVar(&home, "home", envOr("CAVEMAN_HOME", engineHome), "engine state directory")
+		fs.StringVar(&logPath, "log", "", "append the log to this file (bounded; one .1 kept) instead of stderr")
 		fs.StringVar(&trim, "trim", os.Getenv("FLEET_ENGINE_TRIM"), "trim level (off, conservative, balanced, smart_max, aggressive, max)")
 	})
 	if err != nil {
@@ -45,7 +49,11 @@ func engineCmd(args []string) error {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+		var out io.Writer = os.Stderr
+		if logPath != "" {
+			out = &boundedLog{path: logPath, max: engineLogMax}
+		}
+		logger := slog.New(slog.NewTextHandler(out, nil))
 		return fleetengine.Serve(ctx, fleetengine.Options{Listen: listen, Home: home, TrimLevel: trim, Logger: logger})
 	case "status":
 		return engineStatus(listen, home)
@@ -103,4 +111,38 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// boundedLog appends to path and, past max bytes, moves it to path.1 and
+// starts again, so the log never holds more than about 2*max.
+type boundedLog struct {
+	mu   sync.Mutex
+	path string
+	max  int64
+	f    *os.File
+	size int64
+}
+
+func (l *boundedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.f != nil && l.size+int64(len(p)) > l.max {
+		l.f.Close()
+		l.f = nil
+		_ = os.Rename(l.path, l.path+".1")
+	}
+	if l.f == nil {
+		f, err := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return 0, err
+		}
+		st, _ := f.Stat()
+		l.f, l.size = f, 0
+		if st != nil {
+			l.size = st.Size()
+		}
+	}
+	n, err := l.f.Write(p)
+	l.size += int64(n)
+	return n, err
 }

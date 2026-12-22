@@ -123,6 +123,44 @@ if [ -d "$PLUGINS" ]; then
     || echo "agent-run: fleet-lsp plugin install failed" >&2
 fi
 
+# The caveman engine (fleetctl engine serve): a loopback proxy in front of the
+# Anthropic API that trims tool output before Claude reads it. This script owns
+# it and restarts it with backoff; it fails open: a pane starts without
+# ANTHROPIC_BASE_URL whenever the engine is not healthy. Off with FLEET_ENGINE=off
+# or a file $FLEET_WORK/.engine-off. (Remote Control is not used by agents:
+# Claude Code refuses it with a custom base URL.)
+EH="${FLEET_WORK:-/work}/.caveman"
+EL="${FLEET_ENGINE_LISTEN:-127.0.0.1:8787}"
+engine_on() {
+  [ "${FLEET_ENGINE:-on}" != off ] && [ ! -e "${FLEET_WORK:-/work}/.engine-off" ] && command -v fleetctl >/dev/null 2>&1
+}
+engine_up() { engine_on && fleetctl engine status --home "$EH" --listen "$EL" >/dev/null 2>&1; }
+engine_loop() { # each exit is a line in engine.exits; the last one's stderr is engine.err
+  delay=1
+  while engine_on; do
+    t0=$(date +%s)
+    DO_NOT_TRACK=1 fleetctl engine serve --home "$EH" --listen "$EL" --log "$EH/engine.log" 2>"$EH/engine.err"
+    echo "$? $(date +%s)" >> "$EH/engine.exits"
+    [ $(( $(date +%s) - t0 )) -ge 60 ] && delay=1
+    sleep "$delay"; delay=$((delay * 2)); [ "$delay" -gt 60 ] && delay=60
+  done
+}
+if engine_on; then
+  mkdir -p "$EH" && : > "$EH/engine.exits"
+  engine_loop &
+  # Healthy within ~10s, or two failed starts sooner, else the panes start without it.
+  i=0
+  while ! engine_up && [ "$i" -lt 40 ] && [ "$(wc -l < "$EH/engine.exits")" -lt 2 ]; do
+    sleep 0.25; i=$((i + 1))
+  done
+  engine_up || event "engine.down" "" "$(tail -n 1 "$EH/engine.err" 2>/dev/null)"
+  # The recovery tool (mcp__caveman__caveman_retrieve), so Claude can read back trimmed text.
+  jq --arg h "$EH" '. * {mcpServers: {caveman: {command: "fleetctl", args: ["engine", "mcp", "--home", $h]}}}' \
+    "$HOME/.claude.json" > "$HOME/.claude.json.tmp" && mv "$HOME/.claude.json.tmp" "$HOME/.claude.json"
+else
+  jq 'del(.mcpServers.caveman)' "$HOME/.claude.json" > "$HOME/.claude.json.tmp" && mv "$HOME/.claude.json.tmp" "$HOME/.claude.json"
+fi
+
 # supervise k keeps slot k's pane alive. It runs in a subshell of its own,
 # so its variables are its own.
 supervise() {
@@ -175,12 +213,14 @@ supervise() {
       printf '%s\n' "$sid" > "$sw/current"
       model=""
       [ -n "${FLEET_MODEL:-}" ] && model="--model $FLEET_MODEL"
+      base=""
+      engine_up && base="http://$EL"
       started=$(date +%s)
       # -e: a session's environment is the tmux server's, which the first
       # slot to start made; each slot's own names go in explicitly.
       tmux new-session -d -s "$pane" -x 220 -y 50 -c /work \
         -e "FLEET_AGENT=$name" -e "FLEET_NAME=$name" -e "FLEET_SLOT=$k" -e "FLEET_STATE=$sw" \
-        ${otel:+-e "OTEL_RESOURCE_ATTRIBUTES=$otel"} \
+        ${otel:+-e "OTEL_RESOURCE_ATTRIBUTES=$otel"} ${base:+-e "ANTHROPIC_BASE_URL=$base"} \
         "exec claude --name '$name' --dangerously-skip-permissions $flag $model"
     fi
     sleep 2

@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -300,5 +302,22 @@ func TestEngineTrimsLargeToolOutputAndRetrieves(t *testing.T) {
 	}
 	if !strings.Contains(string(original), "processed job 2999") {
 		t.Errorf("retrieved text lacks the trimmed lines")
+	}
+}
+
+func TestEngineLogIsBounded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "engine.log")
+	l := &boundedLog{path: path, max: 1000}
+	line := []byte(strings.Repeat("x", 99) + "\n")
+	for range 50 {
+		if _, err := l.Write(line); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{path, path + ".1"} {
+		st, err := os.Stat(p)
+		if err != nil || st.Size() > 1000 {
+			t.Errorf("%s: %v, size over the bound", p, err)
+		}
 	}
 }
