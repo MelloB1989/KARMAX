@@ -66,6 +66,7 @@ type schedState struct {
 	last   time.Time            // the last tick that placed and reaped
 	pruned time.Time            // the last prune of old artifacts and logs
 	seen   map[string]time.Time // when each build host last answered
+	down   map[string]bool      // build hosts whose last probe failed
 	live   map[string]context.CancelCauseFunc
 	follow map[string]bool      // live runners following their container
 	orphan map[string]time.Time // when a followed job's container was first found gone
@@ -99,6 +100,9 @@ func (f *Fleet) schedInit() *schedState {
 	if s.seen == nil {
 		s.seen, s.live, s.sent = map[string]time.Time{}, map[string]context.CancelCauseFunc{}, map[string]bool{}
 		s.follow, s.orphan, s.swept = map[string]bool{}, map[string]time.Time{}, map[string]bool{}
+	}
+	if s.down == nil {
+		s.down = map[string]bool{}
 	}
 	return s
 }
@@ -585,14 +589,23 @@ func (f *Fleet) observeBuildHosts(ctx context.Context, now time.Time) map[string
 		c, cancel := context.WithTimeout(ctx, 30*time.Second)
 		cs, err := s.hosts.Containers(c, h)
 		cancel()
+		s.mu.Lock()
+		was := s.down[name]
+		s.down[name] = err != nil
+		if err == nil {
+			s.seen[name] = now
+		}
+		s.mu.Unlock()
 		if err != nil {
-			f.Log("build host %s: %v", name, err)
+			if !was {
+				f.Log("build host %s does not answer: %v", name, err)
+			}
 			continue
 		}
+		if was {
+			f.Log("build host %s answers again", name)
+		}
 		out[name] = cs
-		s.mu.Lock()
-		s.seen[name] = now
-		s.mu.Unlock()
 	}
 	return out
 }
@@ -827,7 +840,7 @@ func (f *Fleet) placeJobs(ctx context.Context, jobs []ledger.Job, now time.Time)
 			up[p.Host] = ok
 			if ok {
 				f.sched.mu.Lock()
-				f.sched.seen[p.Host] = now
+				f.sched.seen[p.Host], f.sched.down[p.Host] = now, false
 				f.sched.mu.Unlock()
 			}
 		}
@@ -861,16 +874,17 @@ func (f *Fleet) placeJob(j ledger.Job, host string, perHost map[string]int, now 
 	return true
 }
 
-// placeHosts is the build hosts as placement sees them: one not reached lately takes no new jobs.
+// placeHosts is the build hosts as placement sees them: one not reached lately takes no new jobs, nor
+// one that can be woken and failed its last probe (EnsureHost pings it before it wakes it).
 func (f *Fleet) placeHosts(now time.Time) []sched.Host {
 	s := &f.sched
 	s.mu.Lock()
-	seen := copyMap(s.seen)
+	seen, down := copyMap(s.seen), copyMap(s.down)
 	s.mu.Unlock()
 	var hosts []sched.Host
 	for _, name := range f.cfg.BuildHostNames() {
 		h, _, _ := f.buildHost(name)
-		if at, ok := seen[name]; !ok || now.Sub(at) > f.cfg.Compute.Every*3+time.Minute {
+		if at, ok := seen[name]; !ok || down[name] && len(f.cfg.BuildHosts[name].Wake) > 0 || now.Sub(at) > f.cfg.Compute.Every*3+time.Minute {
 			h.Disabled = true
 		}
 		hosts = append(hosts, h)
