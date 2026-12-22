@@ -365,6 +365,7 @@ func cmpCtx(ctx context.Context) context.Context {
 func (f *Fleet) syncBack(ctx context.Context, worker, task string) []string {
 	s := f.mirrorOf(worker)
 	if s == nil {
+		f.noteCheckouts(ctx, worker) // merges.go
 		return nil
 	}
 	repos := f.repos(s.Host)
@@ -391,6 +392,7 @@ func (f *Fleet) syncBack(ctx context.Context, worker, task string) []string {
 			continue
 		}
 		notes = append(notes, res.Notes...)
+		f.noteSynced(worker, r, res.Updated) // merges.go
 		f.links.mu.Lock()
 		for k := range f.links.skipped {
 			if strings.HasPrefix(k, s.Host+" "+r+" ") {

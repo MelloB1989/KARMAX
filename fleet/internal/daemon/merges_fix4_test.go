@@ -7,7 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MelloB1989/karmax/fleet/internal/agent"
+	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/mirror"
 )
 
 // A reviewer is marked from its pick, before Run, and reads its brief in a fresh session: what the author wrote to it
@@ -126,5 +129,103 @@ func TestMoreAgentConfigIsRiskyByDefault(t *testing.T) {
 	slices.Sort(files)
 	if got := slices.Sorted(slices.Values(m.Risky)); !slices.Equal(got, files) || m.Approval == 0 {
 		t.Fatalf("risky %v, want %v", got, files)
+	}
+}
+
+// An agent that committed on the branch with no task on it — its checkout of the branch when it reported, or its sync
+// back that brought the branch commits — never reviews it, in any slot.
+func TestACoAuthorDoesNotReviewTheBranch(t *testing.T) {
+	r := newMergeRig(t, mergePlan)
+	r.reported(t, "cart.go", "package cart\n")
+	_, branch, _ := r.cartBranch(t)
+	author := r.cartAgent(t)
+	var co []string
+	for name, b := range r.boxes {
+		if identity.Base(name) == identity.Base(author) {
+			continue
+		}
+		if len(co)%2 == 0 {
+			b.mu.Lock()
+			b.wts = append(b.wts, agent.Worktree{Path: "/work/wt/shop-" + name, Branch: "refs/heads/" + branch})
+			b.mu.Unlock()
+			if err := r.f.TellKind(context.Background(), name, ledger.Operator, "helped on the cart", "", r.tick()); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			r.f.noteSynced(name, "shop", []mirror.Update{{Ref: "refs/heads/" + branch, Old: "", New: "c1"}})
+		}
+		co = append(co, name)
+	}
+	m := r.queue(t)
+	if m.ReviewTask != "" {
+		rt, _ := r.f.db.Task(m.ReviewTask)
+		t.Fatalf("a co-author reviews the branch: %+v", rt)
+	}
+	who, err := r.f.authors(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range co {
+		if !who[identity.Base(name)] {
+			t.Errorf("%s is not an author: %v", name, who)
+		}
+	}
+}
+
+// The reviewer's report to fleetd with its verdict closes the review task: fleetd does it, nobody by hand.
+func TestAVerdictReportedToFleetdClosesTheReview(t *testing.T) {
+	r := newMergeRig(t, mergePlan)
+	r.reported(t, "cart.go", "package cart\n")
+	m := r.queue(t)
+	rt, err := r.f.db.Task(m.ReviewTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := r.f.TellKind(ctx, rt.Agent, fleetdAgent, "Looks right.\nVERDICT: pass "+m.Nonce, "", r.tick()); err != nil {
+		t.Fatal(err)
+	}
+	r.f.tickMerges(ctx, r.tick())
+	if got, _ := r.f.db.Task(rt.ID); got.Closed.IsZero() || got.Outcome != "done" {
+		t.Fatalf("the review task is still open: %+v", got)
+	}
+	if got := r.merge(t); got.Review != ledger.GatePassed {
+		t.Fatalf("review %s, want passed", got.Review)
+	}
+	if !r.f.State(rt.Agent).Done {
+		t.Fatal("the reviewer's session does not rotate")
+	}
+}
+
+// A report with no verdict is asked for one once; with none by reviewAnswerWait, the review fails.
+func TestAReportWithoutAVerdictIsAskedOnceThenFails(t *testing.T) {
+	r := newMergeRig(t, mergePlan)
+	r.reported(t, "cart.go", "package cart\n")
+	m := r.queue(t)
+	rt, err := r.f.db.Task(m.ReviewTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := r.f.TellKind(ctx, rt.Agent, fleetdAgent, "All good, I think.", "", r.tick()); err != nil {
+		t.Fatal(err)
+	}
+	r.f.tickMerges(ctx, r.tick())
+	r.f.tickMerges(ctx, r.tick())
+	asks := strings.Count(r.boxThread(t, rt.ID), noVerdict)
+	if asks != 1 {
+		t.Fatalf("asked %d times for the verdict:\n%s", asks, r.boxThread(t, rt.ID))
+	}
+	if got, _ := r.f.db.Task(rt.ID); !got.Closed.IsZero() {
+		t.Fatalf("closed before its time: %+v", got)
+	}
+	r.now = r.now.Add(reviewAnswerWait)
+	r.f.tickMerges(ctx, r.tick())
+	if got, _ := r.f.db.Task(rt.ID); got.Closed.IsZero() || got.Outcome != "no verdict" {
+		t.Fatalf("the review task: %+v", got)
+	}
+	r.f.tickMerges(ctx, r.tick())
+	if got := r.merge(t); got.Review != ledger.GateFailed || !strings.Contains(got.ReviewNote, "without a VERDICT") {
+		t.Fatalf("review %s (%s), want failed", got.Review, got.ReviewNote)
 	}
 }

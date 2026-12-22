@@ -24,6 +24,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/mirror"
 	"github.com/MelloB1989/karmax/fleet/internal/plan"
 )
 
@@ -429,20 +430,56 @@ func (f *Fleet) unpick(agent string, merge int64) {
 }
 
 // authors are the agents (by base name, so every slot of each) the ledger says worked on a merge's branch: the task
-// that reported it and every task on the same branch of the repo. What the commits say of their authors is the
-// committer's own claim, and never counts.
+// that reported it, every task on the same branch of the repo, and every agent whose sync or checkout brought it
+// commits. What the commits say of their authors is the committer's own claim, and never counts.
 func (f *Fleet) authors(m *ledger.Merge) (map[string]bool, error) {
 	ts, err := f.db.Tasks(false, "", 0)
 	if err != nil {
 		return nil, err
 	}
+	co, err := f.db.BranchAuthors(m.Repo, m.Branch)
+	if err != nil {
+		return nil, err
+	}
 	who := map[string]bool{}
+	for _, a := range co {
+		who[identity.Base(a)] = true
+	}
 	for _, t := range ts {
 		if t.ID == m.Task || (t.Branch == m.Branch && t.Repo == m.Repo) {
 			who[identity.Base(t.Agent)] = true
 		}
 	}
 	return who, nil
+}
+
+// noteSynced records worker as an author of each branch its sync back of repo brought commits to.
+func (f *Fleet) noteSynced(worker, repo string, ups []mirror.Update) {
+	for _, u := range ups {
+		if b, ok := strings.CutPrefix(u.Ref, "refs/heads/"); ok && u.New != "" {
+			if err := f.db.AddBranchAuthor(repo, b, identity.Base(worker), time.Now()); err != nil {
+				f.Log("ledger: branch author %s %s: %v", repo, b, err)
+			}
+		}
+	}
+}
+
+// noteCheckouts records worker as an author of every branch it has a worktree of, when it reports: an agent on the
+// shared code commits there with no sync to see it by.
+func (f *Fleet) noteCheckouts(ctx context.Context, worker string) {
+	wts, err := f.box(worker).Worktrees(ctx)
+	if err != nil {
+		f.Log("%s: worktrees: %v", worker, err)
+		return
+	}
+	for _, w := range wts {
+		if w.Branch == "" {
+			continue
+		}
+		if err := f.db.AddBranchAuthor("", strings.TrimPrefix(w.Branch, "refs/heads/"), identity.Base(worker), time.Now()); err != nil {
+			f.Log("ledger: branch author %s: %v", w.Branch, err)
+		}
+	}
 }
 
 // reviewing is the open review task agent is on, "" when none: while it reviews, only fleetd and the operator reach it.
@@ -669,6 +706,7 @@ func (f *Fleet) advanceMerges(ctx context.Context, project string, wait bool, no
 		if m.Review == ledger.GatePending && m.ReviewTask == "" && f.cfg.Merge.Reviews() {
 			f.startReview(ctx, p, m, now) // nobody was free when it was queued
 		}
+		f.collectReview(ctx, m, now)
 		f.settleMerge(ctx, p, m.ID, now)
 	}
 }
@@ -818,13 +856,19 @@ func (f *Fleet) readGates(m *ledger.Merge, now time.Time) gates {
 	return g
 }
 
-// verdict reads a reviewer's verdict once its task is closed: the last line of its final report, with this merge's
-// nonce. Progress notes and questions are no report; ended says the task closed without a verdict.
+// verdict reads a reviewer's verdict once its task is closed; ended says the task closed, with or without one.
 func (f *Fleet) verdict(task, nonce string) (verdict, note string, ended bool) {
 	t, err := f.db.Task(task)
 	if err != nil || t.Closed.IsZero() {
 		return "", "", false
 	}
+	verdict, note, _ = f.reportVerdict(task, nonce)
+	return verdict, note, true
+}
+
+// reportVerdict is the verdict in a reviewer's last report, with this merge's nonce: the report's last line. Progress
+// notes and questions are no report; reported says it sent one at all.
+func (f *Fleet) reportVerdict(task, nonce string) (verdict, note string, reported bool) {
 	rs, err := f.db.TaskReports(task, 0)
 	if err != nil {
 		return "", "", false
@@ -842,9 +886,65 @@ func (f *Fleet) verdict(task, nonce string) (verdict, note string, ended bool) {
 		case m[1] == "changes" && strings.TrimSpace(m[3]) != "":
 			return "changes", strings.TrimSpace(m[3]), true
 		}
-		break // only the final report counts
+		return "", "", true // only the final report counts
 	}
-	return "", "", true
+	return "", "", false
+}
+
+// reviewAnswerWait is how long a reviewer asked for its missing verdict has to give it.
+const reviewAnswerWait = 20 * time.Minute
+
+// noVerdict marks fleetd's follow-up asking a reviewer for its verdict.
+const noVerdict = "Your report has no VERDICT line for this review."
+
+// collectReview ends the open review task fleetd gave: a verdict in the reviewer's report closes it (its session
+// rotates); a report without one is asked for it once, and closed without one reviewAnswerWait later.
+func (f *Fleet) collectReview(ctx context.Context, m *ledger.Merge, now time.Time) {
+	if m.Review != ledger.GatePending || m.ReviewTask == "" {
+		return
+	}
+	t, err := f.db.Task(m.ReviewTask)
+	if err != nil || !t.Closed.IsZero() {
+		return
+	}
+	verdict, _, reported := f.reportVerdict(t.ID, m.Nonce)
+	if !reported {
+		return
+	}
+	outcome := "done"
+	if verdict == "" {
+		asked := f.askedVerdict(t.ID)
+		if asked.IsZero() {
+			text := fmt.Sprintf("%s Report again, its last line exactly one of:\nVERDICT: pass %s\nVERDICT: changes %s <what must change, in one line>",
+				noVerdict, m.Nonce, m.Nonce)
+			var held *Held
+			if err := f.Followup(ctx, t.ID, fleetdAgent, text, now); err != nil && !errors.As(err, &held) {
+				f.Log("merge %d: ask %s for its verdict: %v", m.ID, t.Agent, err)
+			}
+			return
+		}
+		if now.Sub(asked) < reviewAnswerWait {
+			return
+		}
+		outcome = "no verdict"
+	}
+	if err := f.Done(t.Agent, t.ID, outcome, "", "", now); err != nil {
+		f.Log("merge %d: close review %s: %v", m.ID, t.ID, err)
+	}
+}
+
+// askedVerdict is when fleetd asked a review task's agent for its missing verdict; zero if it has not.
+func (f *Fleet) askedVerdict(task string) time.Time {
+	th, err := f.db.TaskThread(task)
+	if err != nil {
+		return time.Time{}
+	}
+	for _, r := range th {
+		if r.From == fleetdAgent && strings.HasPrefix(r.Text, "Task "+task+" follow-up from "+fleetdAgent+". "+noVerdict) {
+			return r.At
+		}
+	}
+	return time.Time{}
 }
 
 // checksState is the CI gate from its jobs: passed when every one exited 0, failed at the first that did not.
