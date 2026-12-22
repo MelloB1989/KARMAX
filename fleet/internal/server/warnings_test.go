@@ -10,13 +10,13 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
-	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/skills"
 )
 
 // The real daemon wrapped as fleetd's main wraps it: the warning that leads
 // can act as the operator reaches the status and the TUI's snapshot.
 func TestTheLeadUserWarningShowsThroughFleetdsWrappers(t *testing.T) {
+	t.Parallel()
 	for _, user := range []string{"", "fleet-lead"} {
 		cfg, err := config.Parse([]byte(gatewayYAML))
 		if err != nil {
@@ -24,11 +24,7 @@ func TestTheLeadUserWarningShowsThroughFleetdsWrappers(t *testing.T) {
 		}
 		cfg.StateDir = t.TempDir()
 		cfg.Leads.User = user
-		db, err := ledger.Open(filepath.Join(cfg.StateDir, "fleet.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { db.Close() })
+		db := openLedger(t, filepath.Join(cfg.StateDir, "fleet.db"))
 		f, err := daemon.New(cfg, db, func(string) daemon.Box { return &homeBox{home: t.TempDir()} }, nil, nil)
 		if err != nil {
 			t.Fatal(err)

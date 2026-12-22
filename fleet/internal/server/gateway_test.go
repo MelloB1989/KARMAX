@@ -140,11 +140,7 @@ func gatewaySetup(t *testing.T) *gatewayFleet {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := ledger.Open(filepath.Join(t.TempDir(), "fleet.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
+	db := openLedger(t, filepath.Join(t.TempDir(), "fleet.db"))
 	g := &gatewayFleet{karmax: &karmaxAPI{}, orch: &orchBox{}}
 	agents := &orchBox{}
 	g.fleet, err = daemon.New(cfg, db, func(name string) daemon.Box {
@@ -195,6 +191,7 @@ func decode[T any](t *testing.T, rec *httptest.ResponseRecorder) T {
 }
 
 func TestAReadPassesThroughWithKARMAXsTokenWhichNeverReachesTheAgent(t *testing.T) {
+	t.Parallel()
 	g := gatewaySetup(t)
 	rec := agentDo(t, g.h, "POST", "/v1/karmax/call", "agent-03",
 		`{"tool":"google.mail.search","args":{"query":"invoice"},"reason":"find the invoice"}`)
@@ -232,6 +229,7 @@ func TestAReadPassesThroughWithKARMAXsTokenWhichNeverReachesTheAgent(t *testing.
 }
 
 func TestToolsListsWhatAnAgentMayCallWithItsClass(t *testing.T) {
+	t.Parallel()
 	g := gatewaySetup(t)
 	rec := agentDo(t, g.h, "GET", "/v1/karmax/tools", "agent-03", "")
 	if rec.Code != 200 {
@@ -268,6 +266,7 @@ func file(t *testing.T, g *gatewayFleet, timeout string) ledger.Approval {
 }
 
 func TestAWriteWaitsForTheOrchestratorsApprovalThenRuns(t *testing.T) {
+	t.Parallel()
 	g := gatewaySetup(t)
 	a := file(t, g, "")
 	if len(g.karmax.called()) != 0 {
@@ -331,6 +330,7 @@ func TestAWriteWaitsForTheOrchestratorsApprovalThenRuns(t *testing.T) {
 }
 
 func TestADeniedWriteIsRefusedWithTheReason(t *testing.T) {
+	t.Parallel()
 	g := gatewaySetup(t)
 	a := file(t, g, "")
 	if rec := do(t, g.h, "POST", "/v1/approvals/"+itoa(a.ID)+"/deny", "full", `{"by":"karmax"}`); rec.Code != 400 {
@@ -352,6 +352,7 @@ func TestADeniedWriteIsRefusedWithTheReason(t *testing.T) {
 }
 
 func TestAWriteNobodyDecidesExpires(t *testing.T) {
+	t.Parallel()
 	g := gatewaySetup(t)
 	a := file(t, g, "1s")
 	rec := agentDo(t, g.h, "GET", "/v1/approvals/"+itoa(a.ID)+"?wait=1m", "agent-03", "")
@@ -367,6 +368,7 @@ func TestAWriteNobodyDecidesExpires(t *testing.T) {
 }
 
 func TestADeniedClassToolIsRefusedWithoutAnApproval(t *testing.T) {
+	t.Parallel()
 	g := gatewaySetup(t)
 	for _, tool := range []string{"shell.exec", "memory.ingest", "file.write", "harness.send", "fleet.tell", "vault.secret_get",
 		"claude_code.call", "subagent.spawn", "orchestrator.send", "saw.run"} {
@@ -388,6 +390,7 @@ func TestADeniedClassToolIsRefusedWithoutAnApproval(t *testing.T) {
 }
 
 func TestAnAgentCannotApprove(t *testing.T) {
+	t.Parallel()
 	g := gatewaySetup(t)
 	a := file(t, g, "")
 	for _, path := range []string{"/approve", "/deny"} {
@@ -417,6 +420,7 @@ func TestAnAgentCannotApprove(t *testing.T) {
 }
 
 func TestTheOperatorsSideMayUseTheGateway(t *testing.T) {
+	t.Parallel()
 	g := gatewaySetup(t)
 	if rec := do(t, g.h, "POST", "/v1/karmax/call", "full", `{"tool":"whatsapp.read","args":{}}`); rec.Code != 200 {
 		t.Errorf("full token: %d %s", rec.Code, rec.Body)
@@ -427,6 +431,7 @@ func TestTheOperatorsSideMayUseTheGateway(t *testing.T) {
 }
 
 func TestAGuestMayNeverUseTheGatewayNotEvenToRead(t *testing.T) {
+	t.Parallel()
 	g := gatewaySetup(t)
 	for _, c := range []struct{ method, path, body string }{
 		{"GET", "/v1/karmax/tools", ""},
@@ -444,6 +449,7 @@ func TestAGuestMayNeverUseTheGatewayNotEvenToRead(t *testing.T) {
 }
 
 func TestAnAgentMayUseTheGatewayOnlyOnTheOperatorsWork(t *testing.T) {
+	t.Parallel()
 	g := gatewaySetup(t)
 	read := `{"tool":"whatsapp.read","args":{}}`
 	if rec := agentDo(t, g.h, "POST", "/v1/karmax/call", "agent-03", read); rec.Code != 200 {
@@ -492,6 +498,7 @@ func (slotRows) Status(time.Time) []daemon.Row {
 // A slot's calls are filed under its own task: its verified name is the
 // worker's, agent-03:2, not its container's agent.
 func TestASlotsGatewayCallsAreFiledUnderItsOwnTask(t *testing.T) {
+	t.Parallel()
 	ops := slotRows{&fake{}}
 	if got := agentTask(ops, "agent-03:2"); got != "T-two" {
 		t.Errorf("agent-03:2's task = %q, want T-two", got)

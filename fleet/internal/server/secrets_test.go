@@ -76,6 +76,7 @@ func putBody(name string) string {
 // The full scope keeps and grants secrets; nobody else touches them, and an
 // agent reads one only as the agent its identity proves.
 func TestSecretRoutesAreTheFullScopesAndAnAgentReadsOnlyAsAVerifiedAgent(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	routes := []struct{ method, path, body string }{
 		{"POST", "/v1/secrets", putBody("openai")},
@@ -112,6 +113,7 @@ func TestSecretRoutesAreTheFullScopesAndAnAgentReadsOnlyAsAVerifiedAgent(t *test
 }
 
 func TestAMemberMayNotEvenListSecrets(t *testing.T) {
+	t.Parallel()
 	f, h, _ := tailnetSetup(t)
 	for _, r := range []struct{ method, path, body string }{
 		{"GET", "/v1/secrets", ""},
@@ -138,6 +140,7 @@ func TestAMemberMayNotEvenListSecrets(t *testing.T) {
 }
 
 func TestSecretRoutesPassWhatTheyAreGivenAndNeverAValueBack(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	do(t, h, "POST", "/v1/secrets", "full", putBody("openai"))
 	do(t, h, "POST", "/v1/secrets/openai/grant", "full", `{"task":"T1","ttl":"90m"}`)
@@ -175,6 +178,7 @@ func TestSecretRoutesPassWhatTheyAreGivenAndNeverAValueBack(t *testing.T) {
 // In the fake roster agent-02 works T1, which the operator gave, and agent-03
 // works T-ram, a member's.
 func TestAVerifiedAgentReadsAGrantedSecretAsItselfAndNoOneElseDoes(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	res := ado(t, h, "POST", "/v1/secrets/openai/read", "agent-02", `{"agent":"agent-03"}`)
 	var got struct{ Value []byte }
@@ -207,6 +211,7 @@ func TestAVerifiedAgentReadsAGrantedSecretAsItselfAndNoOneElseDoes(t *testing.T)
 }
 
 func TestProjectGrantsAndTheAuditReachTheFleet(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	for _, c := range []struct {
 		method, path, body string
@@ -236,6 +241,7 @@ func TestProjectGrantsAndTheAuditReachTheFleet(t *testing.T) {
 }
 
 func TestAShortSecretIsPutOnlyWhenAllowedAndEveryGrantOfItWarns(t *testing.T) {
+	t.Parallel()
 	_, h := setup(t)
 	for _, c := range []struct {
 		path, body, warn string

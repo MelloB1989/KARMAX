@@ -6,6 +6,7 @@ import (
 )
 
 func TestRepoTrustIsKeptAndReplaced(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	if _, ok, err := db.RepoTrusted("/code/app/.git"); ok || err != nil {
 		t.Fatalf("before: %v %v", ok, err)

@@ -11,6 +11,7 @@ import (
 
 // A relay tell proves its sender with the agent's key: without one it is refused, and with one it is that agent's.
 func TestARelayTellNeedsTheAgentsKey(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	for _, c := range []struct {
 		name, agent, body string
@@ -64,6 +65,7 @@ func leadHandler() (*fake, Tokens) {
 // A lead's token reaches only tasks its lead gave in its project: not the operator's, another project's, nor fleetd's
 // merge reviews. The full token reaches them all.
 func TestALeadReachesOnlyItsOwnTasks(t *testing.T) {
+	t.Parallel()
 	f, tok := leadHandler()
 	h := Handler(leadFake{f}, tok, nil)
 	routes := []struct{ method, path, body string }{
@@ -102,6 +104,7 @@ func TestALeadReachesOnlyItsOwnTasks(t *testing.T) {
 
 // A lead's lists are its own: its tasks, its inbox.
 func TestALeadsListsAreItsOwn(t *testing.T) {
+	t.Parallel()
 	f, tok := leadHandler()
 	h := Handler(f, tok, nil)
 	for _, path := range []string{"/v1/tasks", "/v1/inbox", "/v1/inbox?to=operator"} {
@@ -116,6 +119,7 @@ func TestALeadsListsAreItsOwn(t *testing.T) {
 
 // A lead's runs are never admin work: only the operator's side's are.
 func TestALeadsRunIsNotAdminWork(t *testing.T) {
+	t.Parallel()
 	f, tok := leadHandler()
 	h := Handler(f, tok, nil)
 	for _, c := range []struct {
@@ -134,6 +138,7 @@ func TestALeadsRunIsNotAdminWork(t *testing.T) {
 
 // fleetd keeps the operator's token as its sha256 only; the token itself still proves the operator.
 func TestTheOperatorTokenIsCheckedByItsHash(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, hash, token, scope string
 		code                     int
@@ -155,6 +160,7 @@ func TestTheOperatorTokenIsCheckedByItsHash(t *testing.T) {
 // Every operator-only route refuses a lead's token, whatever the body: approvals of any kind, secrets, projects, repo
 // trust, model overrides, access, views, the skills library (its own project's too), desk, files and the fleet itself.
 func TestALeadIsRefusedEveryOperatorRoute(t *testing.T) {
+	t.Parallel()
 	f, tok := leadHandler()
 	h := Handler(f, tok, nil)
 	for _, c := range []struct{ method, path, body string }{
@@ -223,6 +229,7 @@ func TestALeadIsRefusedEveryOperatorRoute(t *testing.T) {
 
 // What a lead's token may reach at all, from the API's index: a new route is the operator's until it is listed here.
 func TestALeadsRoutesAreThese(t *testing.T) {
+	t.Parallel()
 	_, h := setup(t)
 	var idx []Route
 	if err := json.Unmarshal(do(t, h, "GET", "/v1", "full", "").Body.Bytes(), &idx); err != nil {
@@ -259,6 +266,7 @@ func TestALeadsRoutesAreThese(t *testing.T) {
 
 // A lead names no project but its own: a run's library, a plan's import or dispatch, a merge, a view's file.
 func TestALeadReachesItsOwnProjectOnly(t *testing.T) {
+	t.Parallel()
 	f, tok := leadHandler()
 	h := Handler(f, tok, nil)
 	for _, c := range []struct{ method, path, body string }{
@@ -288,6 +296,7 @@ func TestALeadReachesItsOwnProjectOnly(t *testing.T) {
 // decide as the operator (operator=true, which a project gate needs); the full token is recorded as the operator but is
 // no verified operator; a lead, an agent, the console and a guest decide nothing.
 func TestADecisionIsMadeAsTheProvenIdentity(t *testing.T) {
+	t.Parallel()
 	f := &fake{}
 	h := Handler(f, Tokens{Full: "full", Relay: "relay", Console: "console", OperatorSHA256: TokenSHA256("op-token"),
 		Leads: func(tok string) (string, bool) { return "shop", tok == "lead-token" }}, nil)

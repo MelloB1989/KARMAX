@@ -25,6 +25,7 @@ func open(t *testing.T) *DB {
 }
 
 func TestStateRoundTrips(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	st := reconcile.State{Name: "agent-03", Phase: reconcile.Waiting, Task: "T1", SessionID: "s1",
 		Quota: reconcile.Quota{FiveHour: 82, At: t0}, Restarts: []time.Time{t0}}
@@ -44,6 +45,7 @@ func TestStateRoundTrips(t *testing.T) {
 // Reopening the same file keeps everything: the ledger is the fleet's system
 // of record, and fleetd restarts.
 func TestReopenKeepsData(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "fleet.db")
 	db, err := Open(path)
 	if err != nil {
@@ -62,6 +64,7 @@ func TestReopenKeepsData(t *testing.T) {
 }
 
 func TestUsageSumsPerAgentModelHour(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	for _, u := range []Usage{
 		{Agent: "agent-01", Model: "sonnet", At: t0.Add(5 * time.Minute), Input: 10, Output: 5, CostUSD: 0.1},
@@ -87,6 +90,7 @@ func TestUsageSumsPerAgentModelHour(t *testing.T) {
 }
 
 func TestEventsQuery(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	_ = db.AddEvent(Event{Agent: "agent-03", At: t0.Add(-3 * time.Hour), Kind: "Stop"})
 	_ = db.AddEvent(Event{Agent: "agent-03", At: t0.Add(-time.Hour), Kind: "fleet.rotate", Detail: `{"reason":"task_done"}`})
@@ -98,6 +102,7 @@ func TestEventsQuery(t *testing.T) {
 }
 
 func TestQuotaKeepsTheLatestPerAccount(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	_ = db.AddQuota(Quota{Account: "acct-1", At: t0, FiveHour: 10, Source: "statusline"})
 	_ = db.AddQuota(Quota{Account: "acct-1", At: t0.Add(time.Minute), FiveHour: 12, Source: "statusline"})
@@ -109,6 +114,7 @@ func TestQuotaKeepsTheLatestPerAccount(t *testing.T) {
 }
 
 func TestSessionsAndTasks(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	if err := db.OpenTask("T1", "agent-03", "operator", t0); err != nil {
 		t.Fatal(err)
@@ -131,6 +137,7 @@ func TestSessionsAndTasks(t *testing.T) {
 }
 
 func TestRetention(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	now := t0
 	_ = db.AddEvent(Event{Agent: "a", At: now.Add(-100 * 24 * time.Hour), Kind: "Stop"})
@@ -175,6 +182,7 @@ func (db *DB) count(t *testing.T, q string) int {
 }
 
 func TestTasksKeepTheirAssigner(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	if err := db.OpenTask("T9", "agent-03", "mira", t0); err != nil {
 		t.Fatal(err)
@@ -187,6 +195,7 @@ func TestTasksKeepTheirAssigner(t *testing.T) {
 
 // A ledger made before tasks had an assigner gains the column on open.
 func TestOpenAddsTheAssignerColumnToAnOldLedger(t *testing.T) {
+	t.Parallel()
 	p := filepath.Join(t.TempDir(), "old.db")
 	raw, err := sql.Open("sqlite", p)
 	if err != nil {
@@ -207,6 +216,7 @@ func TestOpenAddsTheAssignerColumnToAnOldLedger(t *testing.T) {
 }
 
 func TestInboxIsTheOperatorsMessagesAfterAnID(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	for _, r := range []Relay{{From: "agent-03", To: "operator", Text: "a"}, {From: "operator", To: "agent-03", Text: "b"}, {From: "agent-05", To: "operator", Text: "c"}} {
 		r.At, r.Delivered = t0, true
@@ -224,6 +234,7 @@ func TestInboxIsTheOperatorsMessagesAfterAnID(t *testing.T) {
 }
 
 func TestEventsAfterIsACursorAndFiltersKinds(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	// two events in the same second, then one later: the cursor must not skip or repeat
 	for _, k := range []string{"Stop", "fleet.done", "fleet.rotate", "PreToolUse"} {
@@ -258,6 +269,7 @@ func TestEventsAfterIsACursorAndFiltersKinds(t *testing.T) {
 }
 
 func TestEventJSONCarriesIDAndRawDetail(t *testing.T) {
+	t.Parallel()
 	b, _ := json.Marshal(Event{ID: 5, Agent: "a", Kind: "Stop", Detail: `{"tool":"Bash"}`})
 	if !strings.Contains(string(b), `"id":5`) || !strings.Contains(string(b), `"detail":{"tool":"Bash"}`) {
 		t.Fatalf("event JSON = %s", b)
@@ -273,6 +285,7 @@ func TestEventJSONCarriesIDAndRawDetail(t *testing.T) {
 }
 
 func TestActivityCountsBuckets(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	for _, d := range []time.Duration{0, time.Minute, 16 * time.Minute, 31 * time.Minute, 32 * time.Minute, 33 * time.Minute} {
 		_ = db.AddEvent(Event{Agent: "agent-01", At: t0.Add(d), Kind: "Stop"})
@@ -292,6 +305,7 @@ func TestActivityCountsBuckets(t *testing.T) {
 }
 
 func TestTasksOpenAndNewest(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	_ = db.OpenTask("T1", "agent-01", "operator", t0)
 	_ = db.OpenTask("T2", "agent-01", "mira", t0.Add(time.Hour))
@@ -319,6 +333,7 @@ func TestTasksOpenAndNewest(t *testing.T) {
 }
 
 func TestSessionJSONIsSnakeCase(t *testing.T) {
+	t.Parallel()
 	b, _ := json.Marshal(Session{ID: "s", Agent: "a", Task: "T", CostUSD: 1.5, CacheRead: 3})
 	for _, want := range []string{`"task":"T"`, `"cost_usd":1.5`, `"cache_read":3`} {
 		if !strings.Contains(string(b), want) {
@@ -329,6 +344,7 @@ func TestSessionJSONIsSnakeCase(t *testing.T) {
 
 // A ledger made before reports belonged to tasks gains relays.task on open.
 func TestOpenAddsTheRelayTaskColumnToAnOldLedger(t *testing.T) {
+	t.Parallel()
 	p := filepath.Join(t.TempDir(), "old.db")
 	raw, err := sql.Open("sqlite", p)
 	if err != nil {
@@ -349,6 +365,7 @@ func TestOpenAddsTheRelayTaskColumnToAnOldLedger(t *testing.T) {
 }
 
 func TestTaskReportsAreThoseOfOneTaskAfterAnIDOldestFirst(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	_ = db.OpenTask("T1", "agent-01", "operator", t0)
 	_ = db.OpenTask("T2", "agent-02", "operator", t0)
@@ -384,6 +401,7 @@ func TestTaskReportsAreThoseOfOneTaskAfterAnIDOldestFirst(t *testing.T) {
 }
 
 func TestInboxCarriesTheTask(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	_ = db.AddRelay(Relay{From: "agent-01", To: "operator", Task: "T1", Text: "a", At: t0})
 	got, _ := db.Inbox(0)
@@ -393,6 +411,7 @@ func TestInboxCarriesTheTask(t *testing.T) {
 }
 
 func TestTaskKeepsItsRepo(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	_ = db.OpenTask("T1", "agent-01", "operator", t0)
 	if err := db.SetTaskRepo("T1", "app"); err != nil {
@@ -407,6 +426,7 @@ func TestTaskKeepsItsRepo(t *testing.T) {
 }
 
 func TestTaskRepoAndLastRepo(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	if r, err := db.LastRepo("agent-01"); err != nil || r != "" {
 		t.Fatalf("LastRepo with no tasks = %q, %v", r, err)
@@ -439,6 +459,7 @@ func TestTaskRepoAndLastRepo(t *testing.T) {
 }
 
 func TestMigrationAddsTasksRepo(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
 	raw, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
@@ -465,6 +486,7 @@ func TestMigrationAddsTasksRepo(t *testing.T) {
 // A task's reports are what its agent wrote; the instructions filed under the
 // same task are the other side of the conversation.
 func TestTaskReportsAreOnlyTheAgentsAndTheThreadIsBoth(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	_ = db.OpenTask("T1", "agent-01", "karmax", t0)
 	for _, r := range []Relay{
@@ -498,6 +520,7 @@ func TestTaskReportsAreOnlyTheAgentsAndTheThreadIsBoth(t *testing.T) {
 // An agent owes its task the next word from the brief or a follow-up until
 // it writes back; one it never received does not count.
 func TestAnAgentOwesItsTaskUntilItWritesBack(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	_ = db.OpenTask("T1", "agent-01", "karmax", t0)
 	owes := func() bool {
@@ -543,6 +566,7 @@ func TestAnAgentOwesItsTaskUntilItWritesBack(t *testing.T) {
 // of is found when it starts again, and handed back for resending until it is
 // sent, its task closes, or a later message on the task got through.
 func TestARelayCutShortIsKeptForResending(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	_ = db.OpenTask("T1", "agent-01", "karmax", t0)
 	sent, err := db.BeginRelay(Relay{From: "karmax", To: "agent-01", Task: "T1", Text: "brief 1", At: t0})
@@ -605,6 +629,7 @@ func TestARelayCutShortIsKeptForResending(t *testing.T) {
 // short. A closed task's are dropped, but for the word written as it closed:
 // the cancel notice.
 func TestAHeldRelayIsPendingUntilItsTaskCloses(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	_ = db.OpenTask("T1", "agent-01", "karmax", t0)
 	f1, _ := db.BeginRelay(Relay{From: "karmax", To: "agent-01", Task: "T1", Text: "f1", At: t0})
@@ -633,6 +658,7 @@ func TestAHeldRelayIsPendingUntilItsTaskCloses(t *testing.T) {
 }
 
 func TestLatestTaskOfAnAgent(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	if got, err := db.LatestTask("agent-01"); err != nil || got != nil {
 		t.Fatalf("none = %+v, %v", got, err)
@@ -646,6 +672,7 @@ func TestLatestTaskOfAnAgent(t *testing.T) {
 }
 
 func TestAskingSaysWhetherAQuestionIsOutAndWhenItWasAnswered(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	if err := db.OpenTask("T1", "agent-01", "operator", t0); err != nil {
 		t.Fatal(err)
@@ -677,6 +704,7 @@ func TestAskingSaysWhetherAQuestionIsOutAndWhenItWasAnswered(t *testing.T) {
 }
 
 func TestSessionsAreInboxesAndTheirNamesBelongToTheirPerson(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	_ = db.OpenTask("T1", "agent-01", "review-1", time.Now())
 	_ = db.OpenTask("T2", "agent-01", "ram@example.com/a", time.Now())
@@ -699,6 +727,7 @@ func TestSessionsAreInboxesAndTheirNamesBelongToTheirPerson(t *testing.T) {
 }
 
 func TestSetTaskBranch(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	_ = db.OpenTask("T1", "agent-03", "operator", t0)
 	_ = db.OpenTask("T2", "agent-04", "operator", t0)

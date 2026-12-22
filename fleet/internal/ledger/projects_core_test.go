@@ -36,6 +36,7 @@ func sp(s string) *string { return &s }
 
 // A conditional update applies only while the plan task is as it was read.
 func TestUpdatePlanTaskIfIsACompareAndSwap(t *testing.T) {
+	t.Parallel()
 	db := shopDB(t, PlanTask{ID: "api", Milestone: "m1", Title: "API", State: PlanReady})
 	ok, err := db.UpdatePlanTaskIf("shop", "api", PlanTaskWas{State: PlanReady}, PlanTaskUpdate{State: sp(PlanWorking), Task: sp("T1"), Tries: new(2)}, t0)
 	if err != nil || !ok {
@@ -55,6 +56,7 @@ func TestUpdatePlanTaskIfIsACompareAndSwap(t *testing.T) {
 
 // A task dropped and added back starts clean; a ready task that gains a dependency is planned again.
 func TestImportPlanReaddedTaskStartsCleanAndNewDependsReplan(t *testing.T) {
+	t.Parallel()
 	api := PlanTask{ID: "api", Milestone: "m1", Title: "API"}
 	web := PlanTask{ID: "web", Milestone: "m1", Title: "Web"}
 	db := shopDB(t, api, web)
@@ -82,6 +84,7 @@ func TestImportPlanReaddedTaskStartsCleanAndNewDependsReplan(t *testing.T) {
 
 // What was told is kept; a prefix's keys not kept are forgotten, so they are told again.
 func TestToldAndForgetTold(t *testing.T) {
+	t.Parallel()
 	db := shopDB(t)
 	for i, want := range []bool{true, false} {
 		if first, err := db.Told("shop", "loop:a,b", t0); err != nil || first != want {
@@ -108,6 +111,7 @@ func TestToldAndForgetTold(t *testing.T) {
 
 // Retain keeps a message held for a plan task while the task is open.
 func TestRetainKeepsMessagesHeldForAnOpenPlanTask(t *testing.T) {
+	t.Parallel()
 	db := shopDB(t, PlanTask{ID: "api", Milestone: "m1", Title: "API"})
 	id, err := db.BeginRelay(Relay{From: "agent-03", To: PlanTaskAddr("shop", "api"), Text: "use v2", At: t0, Project: "shop"})
 	if err != nil {

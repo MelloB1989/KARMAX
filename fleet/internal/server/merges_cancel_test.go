@@ -4,6 +4,7 @@ import "testing"
 
 // Cancelling a merge is the full scope's: a lead's token, an agent's and the console's are refused.
 func TestOnlyTheFullScopeCancelsAMerge(t *testing.T) {
+	t.Parallel()
 	h := Handler(&fake{}, Tokens{Full: "full", Relay: "relay", Console: "console",
 		Leads: func(tok string) (string, bool) { return "shop", tok == "lead-token" }}, nil)
 	for _, tok := range []string{"lead-token", "relay", "console"} {

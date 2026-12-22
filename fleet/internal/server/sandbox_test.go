@@ -59,6 +59,7 @@ func asSandbox(t *testing.T, h http.Handler, method, path, key, worker, body str
 // The sandbox key reaches exactly its allowed routes: every other route in
 // the index refuses it, so a route added later is closed to it by default.
 func TestASandboxKeyIsOnlyItsOwnScope(t *testing.T) {
+	t.Parallel()
 	_, h := sandboxSetup(t)
 	var index []Route
 	if err := json.Unmarshal(do(t, h, "GET", "/v1", "full", "").Body.Bytes(), &index); err != nil || len(index) < 20 {
@@ -103,6 +104,7 @@ func TestASandboxKeyIsOnlyItsOwnScope(t *testing.T) {
 }
 
 func TestASandboxIsItsAgentToWhoami(t *testing.T) {
+	t.Parallel()
 	_, h := sandboxSetup(t)
 	key := identity.SandboxKey("full", "agent-09")
 	for worker, want := range map[string]string{"": "agent-09", "agent-09:2": "agent-09:2"} {
@@ -118,6 +120,7 @@ func TestASandboxIsItsAgentToWhoami(t *testing.T) {
 // A sandbox speaks as itself, to the guest whose task it holds, and to no one
 // else: not the operator, the orchestrator, another agent or another guest.
 func TestASandboxTellsOnlyItsAssigner(t *testing.T) {
+	t.Parallel()
 	f, h := sandboxSetup(t)
 	key := identity.SandboxKey("full", "agent-09")
 	cases := []struct {
@@ -155,6 +158,7 @@ func TestASandboxTellsOnlyItsAssigner(t *testing.T) {
 // A key only fleetd's full token makes, for a sandbox fleet.yaml has: not an
 // ordinary agent's, not another token's, and never another sandbox's slot.
 func TestASandboxKeyOfAnotherAgentIsRefused(t *testing.T) {
+	t.Parallel()
 	f, h := sandboxSetup(t)
 	nine := identity.SandboxKey("full", "agent-09")
 	cases := []struct {
@@ -192,6 +196,7 @@ func TestASandboxKeyOfAnotherAgentIsRefused(t *testing.T) {
 
 // What a sandbox reads and waits on is its own task, as itself.
 func TestASandboxWaitsOnItsOwnTaskAsItself(t *testing.T) {
+	t.Parallel()
 	f, h := sandboxSetup(t)
 	key := identity.SandboxKey("full", "agent-09")
 	for _, p := range []string{"/v1/wait?task=T-guest&agent=agent-03&timeout=1s", "/v1/wait?task=T-guest&new=friend@example.com&timeout=1s"} {

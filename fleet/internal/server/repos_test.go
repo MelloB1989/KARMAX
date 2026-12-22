@@ -25,6 +25,7 @@ func (f *fake) TrustRepo(name, by, digest string, _ time.Time) (fleetapi.RepoSta
 }
 
 func TestRepoTrustIsTheOperatorsOwn(t *testing.T) {
+	t.Parallel()
 	f := &fake{}
 	h := Handler(f, Tokens{Full: "full", Relay: "relay", Console: "console"}, nil)
 	rec := do(t, h, "GET", fleetapi.PathRepos, "full", "")

@@ -7,6 +7,7 @@ import (
 )
 
 func TestATaskWorktreeIsRecordedOnceThenPendingThenRemoved(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	for _, w := range []TaskWorktree{
 		{Task: "t1", Agent: "agent-03", Path: "/work/wt/r.agent-03-a", Branch: "fleet/agent-03/a", Created: t0, Recorded: t0},
@@ -73,6 +74,7 @@ func hasTable(t *testing.T, db *DB, name string) bool {
 
 // A fresh ledger has task_worktrees, and so does one made before it was.
 func TestTaskWorktreesExistsOnAFreshAndAnExistingLedger(t *testing.T) {
+	t.Parallel()
 	if db := open(t); !hasTable(t, db, "task_worktrees") {
 		t.Fatal("a fresh ledger has no task_worktrees")
 	}
@@ -107,6 +109,7 @@ func TestTaskWorktreesExistsOnAFreshAndAnExistingLedger(t *testing.T) {
 // A removed row is no worktree's: WorktreeAt finds the one still there, or
 // none. A row for review is not tried again.
 func TestWorktreeAtIgnoresRemovedRowsAndReviewIsNotPending(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	p := "/work/wt/r.agent-03-a"
 	_, _ = db.AddTaskWorktree(TaskWorktree{Task: "t1", Agent: "agent-03", Path: p, Recorded: t0})
@@ -135,6 +138,7 @@ func TestWorktreeAtIgnoresRemovedRowsAndReviewIsNotPending(t *testing.T) {
 // A parked task's row is open: known, never to remove, until the task ends
 // for good; then it is the task's to remove like any other.
 func TestAnOpenRowIsNotRemovedUntilItsTaskEnds(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	now := time.Now().Truncate(time.Second)
 	p := "/work/wt/repo.agent-01-x"

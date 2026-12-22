@@ -38,6 +38,7 @@ func oldLedger(t *testing.T, qs ...string) string {
 // opening it again, and the old table is emptied, so an older fleetd run
 // on the ledger does not bring it back either.
 func TestOpenMovesAnOldLedgersGrantsOnceAndKeepsThem(t *testing.T) {
+	t.Parallel()
 	p := oldLedger(t,
 		`INSERT INTO secrets VALUES('openai', x'00', 1, 1, NULL, NULL, NULL)`,
 		`INSERT INTO secret_grants VALUES('openai', 'T1', '', 1, NULL, 'operator'), ('openai', '', 'agent-03', 1, NULL, NULL)`)
@@ -75,6 +76,7 @@ func TestOpenMovesAnOldLedgersGrantsOnceAndKeepsThem(t *testing.T) {
 // readers: none of them is a first read, and those known only from the log
 // wait to be alerted.
 func TestOpenSeedsTheReleaseLogFromTheReadEvents(t *testing.T) {
+	t.Parallel()
 	p := oldLedger(t,
 		`INSERT INTO secrets VALUES('openai', x'00', 1, 1, 300, 'agent-07', 'T7')`,
 		`INSERT INTO events(agent, at, kind, detail) VALUES
@@ -112,6 +114,7 @@ func TestOpenSeedsTheReleaseLogFromTheReadEvents(t *testing.T) {
 // With secrets but no read log, nothing waits: the last reader is known,
 // and any other agent's first read is new from the start.
 func TestOpenWithNoReadLogKnowsTheLastReaderOnly(t *testing.T) {
+	t.Parallel()
 	db, err := Open(oldLedger(t, `INSERT INTO secrets VALUES('openai', x'00', 1, 1, 5, 'agent-03', 'T1')`))
 	if err != nil {
 		t.Fatal(err)
@@ -134,6 +137,7 @@ func TestOpenWithNoReadLogKnowsTheLastReaderOnly(t *testing.T) {
 // Removing a secret forgets its readers, so the same name put again has
 // its first reads alerted; its releases stay in the log.
 func TestRemoveSecretForgetsItsReaders(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	for _, n := range []string{"openai", "npm"} {
 		if err := db.PutSecret(n, []byte{0}, t0); err != nil {
@@ -184,6 +188,7 @@ func TestRemoveSecretForgetsItsReaders(t *testing.T) {
 }
 
 func TestAGrantIsToATaskAnAgentOrAProjectEachItsOwn(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	if err := db.PutSecret("openai", []byte{0}, t0); err != nil {
 		t.Fatal(err)
@@ -224,6 +229,7 @@ func TestAGrantIsToATaskAnAgentOrAProjectEachItsOwn(t *testing.T) {
 }
 
 func TestReleasesAreLoggedAndRead(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	var rs []Release
 	for i, r := range []Release{
@@ -260,6 +266,7 @@ func TestReleasesAreLoggedAndRead(t *testing.T) {
 
 // Of reads at once by one agent of one secret, exactly one is its first.
 func TestConcurrentReadsHaveOneFirst(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	var wg sync.WaitGroup
 	var firsts atomic.Int32
@@ -283,6 +290,7 @@ func TestConcurrentReadsHaveOneFirst(t *testing.T) {
 // A task's project is the projects core's tasks.project; a ledger without
 // that column has none.
 func TestTaskProjectIsTheTasksProjectColumn(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	if err := db.OpenTask("T1", "agent-03", "operator", t0); err != nil {
 		t.Fatal(err)
@@ -314,6 +322,7 @@ func TestTaskProjectIsTheTasksProjectColumn(t *testing.T) {
 // fleetd that wrote it again, has it emptied at the next open; the grants
 // that count stay.
 func TestOpenEmptiesTheOldGrantsTableOfAMigratedLedger(t *testing.T) {
+	t.Parallel()
 	p := oldLedger(t, `INSERT INTO secrets VALUES('openai', x'00', 1, 1, NULL, NULL, NULL)`,
 		`INSERT INTO secret_grants VALUES('openai', '', 'agent-03', 1, NULL, NULL)`)
 	db, err := Open(p)

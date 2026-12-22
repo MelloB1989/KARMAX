@@ -31,6 +31,7 @@ func (f *fake) Suggest(_ context.Context, from, text, why string, _ time.Time) (
 }
 
 func TestTheOperatorAndTheOrchestratorRecallAndSuggest(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	rec := do(t, h, "GET", "/v1/memory/recall?q=who+is+ram&limit=3", "full", "")
 	var res memory.Result
@@ -51,6 +52,7 @@ func TestTheOperatorAndTheOrchestratorRecallAndSuggest(t *testing.T) {
 // An agent may read the operator's memory only while it works on a task the
 // operator's side gave it, and fleetd decides that from the ledger.
 func TestAnAgentUsesMemoryOnlyOnTheOperatorsTask(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	cases := []struct {
 		agent string // "" sends no key
@@ -89,6 +91,7 @@ func TestAnAgentUsesMemoryOnlyOnTheOperatorsTask(t *testing.T) {
 // A colleague on the tailnet never reads the operator's memory, not even
 // about their own task; the console has no business with it either.
 func TestAMemberAndTheConsoleNeverUseMemory(t *testing.T) {
+	t.Parallel()
 	f, h, _ := tailnetSetup(t)
 	for _, r := range []struct{ method, path, body string }{
 		{"GET", "/v1/memory/recall?q=ram", ""},
@@ -110,6 +113,7 @@ func TestAMemberAndTheConsoleNeverUseMemory(t *testing.T) {
 }
 
 func TestRecallNeedsAQueryAndMemoryOffSaysSo(t *testing.T) {
+	t.Parallel()
 	_, h := setup(t)
 	if rec := do(t, h, "GET", "/v1/memory/recall", "full", ""); rec.Code != 400 {
 		t.Errorf("no query: %d", rec.Code)
@@ -125,6 +129,7 @@ func TestRecallNeedsAQueryAndMemoryOffSaysSo(t *testing.T) {
 // Through the whole API: gitloom gets the key on its read route, and no
 // answer or failure brings it back, even one that quotes it.
 func TestTheGitloomKeyNeverLeavesFleetd(t *testing.T) {
+	t.Parallel()
 	const key = "gl_secret_key_42"
 	var seen []string
 	reply := `{"memories":[{"path":"a.md","content":"echo $AUTH"}]}`

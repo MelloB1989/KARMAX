@@ -10,6 +10,7 @@ import (
 )
 
 func TestADeviceTagReplacesItsRoleAndAgents(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	d := fleetapi.Device{StableID: "nF1", Name: "friend-laptop.tail1234.ts.net", Login: "friend@example.com",
 		Role: fleetapi.RoleGuest, Agents: []string{"agent-10", "agent-09"}, TaggedAt: t0, TaggedBy: "operator"}
@@ -40,6 +41,7 @@ func TestADeviceTagReplacesItsRoleAndAgents(t *testing.T) {
 }
 
 func TestADeviceIsSeenAtMostOnceAMinute(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	if err := db.Tag(fleetapi.Device{StableID: "nF1", Name: "f", Login: "friend@example.com", Role: fleetapi.RoleGuest, TaggedAt: t0, TaggedBy: "operator"}); err != nil {
 		t.Fatal(err)
@@ -59,6 +61,7 @@ func TestADeviceIsSeenAtMostOnceAMinute(t *testing.T) {
 }
 
 func TestKnocksCountAndListNewestFirst(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	a := tailnet.Who{StableID: "nA", Login: "a@example.com", Node: "a.tail1234.ts.net"}
 	b := tailnet.Who{StableID: "nB", Login: "b@example.com", Node: "b.tail1234.ts.net"}
@@ -84,6 +87,7 @@ func TestKnocksCountAndListNewestFirst(t *testing.T) {
 }
 
 func TestATaskReopenedIsNotAdminWorkUntilSaid(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	if err := db.OpenTask("T1", "agent-03", "operator", t0); err != nil {
 		t.Fatal(err)

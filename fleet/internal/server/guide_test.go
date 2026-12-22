@@ -12,6 +12,7 @@ import (
 // this fails when a route or its scopes change and the guide does not.
 // FLEET_PRINT_ROUTES=1 prints the index's rows, to paste into the guide.
 func TestGuideRoutesMatchIndex(t *testing.T) {
+	t.Parallel()
 	_, h := setup(t)
 	rec := do(t, h, "GET", "/v1", "full", "")
 	var idx []Route

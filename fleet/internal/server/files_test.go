@@ -52,6 +52,7 @@ func (f *fake) Rsh(ctx context.Context, agent string, argv []string, stdin io.Re
 }
 
 func TestFileRoutesAreForFullAndGuestsOnly(t *testing.T) {
+	t.Parallel()
 	_, h, _ := tailnetSetup(t)
 	_, api := setup(t)
 	for _, c := range []struct {
@@ -90,6 +91,7 @@ func TestFileRoutesAreForFullAndGuestsOnly(t *testing.T) {
 }
 
 func TestAMemberRefusedAnAgentNeverReachesTheFleet(t *testing.T) {
+	t.Parallel()
 	f, h, _ := tailnetSetup(t)
 	tdo(t, h, "PUT", "/v1/agents/agent-02/files?path=/work/x", ramIP, "", "tar")
 	tdo(t, h, "GET", "/v1/agents/agent-02/files?path=/work/x", ramIP, "", "")
@@ -99,6 +101,7 @@ func TestAMemberRefusedAnAgentNeverReachesTheFleet(t *testing.T) {
 }
 
 func TestAnUploadStreamsTheBodyToTheFleetWithItsPath(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	rec := do(t, h, "PUT", "/v1/agents/agent-03/files?path=/work/inbox/T9", "full", "TARBYTES")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"bytes":8`) {
@@ -110,6 +113,7 @@ func TestAnUploadStreamsTheBodyToTheFleetWithItsPath(t *testing.T) {
 }
 
 func TestAnUploadOverTheCapIs413AndARefusedPathIs400(t *testing.T) {
+	t.Parallel()
 	_, h := setup(t)
 	if rec := do(t, h, "PUT", "/v1/agents/agent-big/files", "full", "x"); rec.Code != 413 || !strings.Contains(rec.Body.String(), "size limit") {
 		t.Errorf("over the cap: %d %s", rec.Code, rec.Body)
@@ -120,6 +124,7 @@ func TestAnUploadOverTheCapIs413AndARefusedPathIs400(t *testing.T) {
 }
 
 func TestADownloadIsTheTarAndAStreamThatBreaksSaysWhyInATrailer(t *testing.T) {
+	t.Parallel()
 	_, h := setup(t)
 	rec := do(t, h, "GET", "/v1/agents/agent-03/files?path=/work/x", "full", "")
 	if rec.Code != 200 || rec.Body.String() != "TARDATA" || rec.Header().Get("Content-Type") != "application/x-tar" {
@@ -137,6 +142,7 @@ func TestADownloadIsTheTarAndAStreamThatBreaksSaysWhyInATrailer(t *testing.T) {
 // rsh reads the request while it writes the response, and ends with the
 // command's exit status in a trailer.
 func TestRshStreamsBothWaysAndReportsTheExit(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	srv := httptest.NewServer(h)
 	defer srv.Close()
@@ -173,6 +179,7 @@ func TestRshStreamsBothWaysAndReportsTheExit(t *testing.T) {
 }
 
 func TestABriefIsAMemberOwnTaskOnly(t *testing.T) {
+	t.Parallel()
 	f, h, _ := tailnetSetup(t)
 	if rec := tdo(t, h, "POST", "/v1/tasks/T-ram/brief", ramIP, "", `{"brief":"go"}`); rec.Code != 200 {
 		t.Fatalf("own task: %d %s", rec.Code, rec.Body)
@@ -189,6 +196,7 @@ func TestABriefIsAMemberOwnTaskOnly(t *testing.T) {
 }
 
 func TestAWorkerNameWithItsSlotReachesTheFilesRoute(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	if rec := do(t, h, "PUT", "/v1/agents/agent-03:2/files?path=/work/inbox/T9", "full", "X"); rec.Code != 200 {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
@@ -201,6 +209,7 @@ func TestAWorkerNameWithItsSlotReachesTheFilesRoute(t *testing.T) {
 // The command ends while the caller's request is still open: the response ends
 // with its exit status, and nothing waits for the caller to close its side.
 func TestRshEndsWithTheCommandWhileTheRequestBodyIsStillOpen(t *testing.T) {
+	t.Parallel()
 	_, h := setup(t)
 	srv := httptest.NewServer(h)
 	defer srv.Close()

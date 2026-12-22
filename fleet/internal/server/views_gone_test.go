@@ -21,6 +21,7 @@ func (goneViews) ViewOutput(context.Context, string, string, time.Time) ([]fleet
 
 // A view's data route is gone: 410, naming where the data comes from now.
 func TestViewDataIsGone(t *testing.T) {
+	t.Parallel()
 	h := Handler(goneViews{&fake{}}, Tokens{Full: "full", Relay: "relay", Console: "console"}, nil)
 	rec := do(t, h, "GET", fleetapi.PathViews+"/shop/board/data", "full", "")
 	if rec.Code != http.StatusGone || !strings.Contains(rec.Body.String(), fleetapi.PathViewRun) {

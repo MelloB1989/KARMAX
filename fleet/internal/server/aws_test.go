@@ -40,6 +40,7 @@ func (a *awsFake) AWS(ctx context.Context, refresh bool) (*fleetapi.AWSReport, e
 }
 
 func TestAWSIsForTheOperatorOnly(t *testing.T) {
+	t.Parallel()
 	a := &awsFake{fake: &fake{}}
 	h := Handler(a, Tokens{Full: "full", Relay: "relay", Console: "console"}, nil)
 	rec := do(t, h, "GET", fleetapi.PathAWS, "full", "")
@@ -66,6 +67,7 @@ func TestAWSIsForTheOperatorOnly(t *testing.T) {
 }
 
 func TestAWSRefreshIsPassedOn(t *testing.T) {
+	t.Parallel()
 	a := &awsFake{fake: &fake{}}
 	h := Handler(a, Tokens{Full: "full"}, nil)
 	do(t, h, "GET", fleetapi.PathAWS, "full", "")
@@ -77,6 +79,7 @@ func TestAWSRefreshIsPassedOn(t *testing.T) {
 
 // Without aws: in fleet.yaml the route says so.
 func TestAWSNotSetUp(t *testing.T) {
+	t.Parallel()
 	_, h := setup(t)
 	rec := do(t, h, "GET", fleetapi.PathAWS, "full", "")
 	if rec.Code != 404 || !strings.Contains(rec.Body.String(), "aws is not set up in fleet.yaml") {
@@ -86,6 +89,7 @@ func TestAWSNotSetUp(t *testing.T) {
 
 // Callers who ask while a read is on its way share it.
 func TestAWSCallersShareOneRead(t *testing.T) {
+	t.Parallel()
 	a := &awsFake{fake: &fake{}, started: make(chan struct{}), release: make(chan struct{})}
 	h := Handler(a, Tokens{Full: "full"}, nil)
 	var wg sync.WaitGroup
@@ -113,6 +117,7 @@ func TestAWSCallersShareOneRead(t *testing.T) {
 
 // A caller who gives up does not end the read for the others.
 func TestAWSACallerWhoLeavesDoesNotStopTheRead(t *testing.T) {
+	t.Parallel()
 	a := &awsFake{fake: &fake{}, started: make(chan struct{}), release: make(chan struct{})}
 	h := Handler(a, Tokens{Full: "full"}, nil)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -146,6 +151,7 @@ func (f *fake) RefreshQuota(context.Context) error { return nil }
 func (r *refreshFake) RefreshQuota(context.Context) error { r.n++; return nil }
 
 func TestQuotaRefreshReachesTheFleetForReaders(t *testing.T) {
+	t.Parallel()
 	r := &refreshFake{fake: &fake{}}
 	h := Handler(r, Tokens{Full: "full", Relay: "relay", Console: "console"}, nil)
 	for _, tok := range []string{"full", "console"} {

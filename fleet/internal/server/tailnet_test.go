@@ -76,11 +76,7 @@ var tailnetWho = fakeWho{
 // (as if a sandbox), friend's a guest lent agent-09.
 func tagDevices(t *testing.T) *devices {
 	t.Helper()
-	db, err := ledger.Open(filepath.Join(t.TempDir(), "fleet.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
+	db := openLedger(t, filepath.Join(t.TempDir(), "fleet.db"))
 	for ip, d := range map[string]fleetapi.Device{
 		opIP:     {Role: fleetapi.RoleAdmin},
 		ramIP:    {Role: fleetapi.RoleGuest, Agents: []string{"agent-03"}},
@@ -123,6 +119,7 @@ func tdo(t *testing.T, h http.Handler, method, path, ip, token, body string) *ht
 }
 
 func TestTheTailnetKnowsWhoIsCalling(t *testing.T) {
+	t.Parallel()
 	_, h, _ := tailnetSetup(t)
 	for _, c := range []struct {
 		ip, scope, name string
@@ -161,6 +158,7 @@ func TestTheTailnetKnowsWhoIsCalling(t *testing.T) {
 // A guest runs as themselves, however the request names its sender, within
 // their limit and among their lent agents; an admin device is the operator.
 func TestAGuestRunsAsThemselves(t *testing.T) {
+	t.Parallel()
 	f, h, _ := tailnetSetup(t)
 	if rec := tdo(t, h, "POST", "/v1/run", ramIP, "", `{"brief":"fix it","from":"operator"}`); rec.Code != 200 {
 		t.Fatalf("run: %d %s", rec.Code, rec.Body)
@@ -176,6 +174,7 @@ func TestAGuestRunsAsThemselves(t *testing.T) {
 }
 
 func TestAGuestSeesAndActsOnTheirOwnTasksOnly(t *testing.T) {
+	t.Parallel()
 	f, h, _ := tailnetSetup(t)
 	for _, c := range []struct {
 		method, path, body string
@@ -250,6 +249,7 @@ func TestAGuestSeesAndActsOnTheirOwnTasksOnly(t *testing.T) {
 // People on the list get fleetctl from fleetd itself: an install script
 // that points at the address they used, and the builds.
 func TestTheTailnetServesFleetctl(t *testing.T) {
+	t.Parallel()
 	_, h, cfg := tailnetSetup(t)
 	rec := tdo(t, h, "GET", "/install.sh", ramIP, "", "")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "url='http://kali.tailnet-example.ts.net:7878'") {
@@ -298,6 +298,7 @@ func TestTheTailnetServesFleetctl(t *testing.T) {
 // Inside the API, a tailnet caller's role is the scope, whatever token the
 // request also carries.
 func TestACallerOutranksAToken(t *testing.T) {
+	t.Parallel()
 	f, api := setup(t)
 	req := httptest.NewRequest("POST", "/v1/assign", strings.NewReader(`{"agent":"agent-03","task":"T2"}`))
 	req.Header.Set("Authorization", "Bearer full")
@@ -338,6 +339,7 @@ esac
 `
 
 func TestTheInstallScriptRegistersTheMCPServerOnceAndReplacesAStalePath(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh")
 	}
@@ -416,6 +418,7 @@ func TestTheInstallScriptRegistersTheMCPServerOnceAndReplacesAStalePath(t *testi
 // place. A first run before ~/.local/bin was on PATH used /usr/local/bin, and
 // Claude Code's installer puts ~/.local/bin on PATH.
 func TestTheInstallScriptKeepsOneFleetctl(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh")
 	}
@@ -516,6 +519,7 @@ func TestTheInstallScriptKeepsOneFleetctl(t *testing.T) {
 // script keeps its settings to itself: irm | iex runs it in the caller's
 // session.
 func TestTheWindowsInstallScriptKeepsOneFleetctl(t *testing.T) {
+	t.Parallel()
 	pwsh, err := exec.LookPath("pwsh")
 	if err != nil {
 		t.Skip("no pwsh")
@@ -598,6 +602,7 @@ Get-Content -Raw $env:SCRIPT | Invoke-Expression
 // The Windows script does the same in PowerShell, and quotes the -- so a
 // script shim for claude still gets it.
 func TestTheWindowsInstallScriptRegistersTheMCPServer(t *testing.T) {
+	t.Parallel()
 	_, h, _ := tailnetSetup(t)
 	ps := tdo(t, h, "GET", "/install.ps1", ramIP, "", "").Body.String()
 	for _, want := range []string{

@@ -23,11 +23,7 @@ var (
 
 func store(t *testing.T) *ledger.DB {
 	t.Helper()
-	db, err := ledger.Open(filepath.Join(t.TempDir(), "fleet.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
+	db := openLedger(t, filepath.Join(t.TempDir(), "fleet.db"))
 	return db
 }
 
@@ -47,6 +43,7 @@ func knock(t *testing.T, s access.Store, w tailnet.Who, at time.Time) {
 }
 
 func TestAnUntaggedDeviceIsRefusedAndKnocks(t *testing.T) {
+	t.Parallel()
 	s := store(t)
 	d, err := access.Resolve(s, friend)
 	if err != nil || d.Role != "" {
@@ -77,6 +74,7 @@ func TestAnUntaggedDeviceIsRefusedAndKnocks(t *testing.T) {
 }
 
 func TestATagFollowsTheStableIDNotTheName(t *testing.T) {
+	t.Parallel()
 	s := store(t)
 	knock(t, s, op, t0)
 	if _, err := change(t, s, fleetapi.AccessAdmin, "op-mac"); err != nil {
@@ -105,6 +103,7 @@ func TestATagFollowsTheStableIDNotTheName(t *testing.T) {
 }
 
 func TestOnlySandboxAgentsCanBeLent(t *testing.T) {
+	t.Parallel()
 	s := store(t)
 	knock(t, s, friend, t0)
 	if _, err := change(t, s, fleetapi.AccessLend, "friend-laptop", "agent-09", "agent-03"); !errors.Is(err, access.ErrBadChange) || !strings.Contains(err.Error(), "agent-03 is not a sandbox") {
@@ -125,6 +124,7 @@ func TestOnlySandboxAgentsCanBeLent(t *testing.T) {
 }
 
 func TestAdminOnAGuestDropsItsLends(t *testing.T) {
+	t.Parallel()
 	s := store(t)
 	knock(t, s, friend, t0)
 	if _, err := change(t, s, fleetapi.AccessLend, "friend-laptop", "agent-09"); err != nil {
@@ -146,6 +146,7 @@ func TestAdminOnAGuestDropsItsLends(t *testing.T) {
 }
 
 func TestLendOnAnAdminIsRefused(t *testing.T) {
+	t.Parallel()
 	s := store(t)
 	knock(t, s, op, t0)
 	if _, err := change(t, s, fleetapi.AccessAdmin, "op-mac.tail1234.ts.net"); err != nil {
@@ -166,6 +167,7 @@ func TestLendOnAnAdminIsRefused(t *testing.T) {
 }
 
 func TestAShortNameMustMatchOneDevice(t *testing.T) {
+	t.Parallel()
 	s := store(t)
 	other := tailnet.Who{StableID: "nFRIEND2", Login: "pal@example.com", Node: "friend-laptop.tail9abc.ts.net"}
 	knock(t, s, friend, t0)
@@ -191,6 +193,7 @@ func TestAShortNameMustMatchOneDevice(t *testing.T) {
 }
 
 func TestTheFirstKnockInADayIsTheOnlyOneTold(t *testing.T) {
+	t.Parallel()
 	s := store(t)
 	var told []string
 	tell := func(text string) { told = append(told, text) }

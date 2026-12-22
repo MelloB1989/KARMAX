@@ -78,6 +78,7 @@ func (j *jobsFake) PutArtifact(_ context.Context, agent, name, kind string, r io
 }
 
 func TestAJobsLogIsServedFromAnOffset(t *testing.T) {
+	t.Parallel()
 	h := Handler(&jobsFake{fake: &fake{}}, Tokens{Full: "full", Relay: "relay", Console: "console"}, nil)
 	res := serve(h, asAgent(newReq("GET", "/v1/jobs/j1/log?after=2", "relay", ""), "agent-02"))
 	var got struct {
@@ -106,6 +107,7 @@ func TestAJobsLogIsServedFromAnOffset(t *testing.T) {
 }
 
 func TestAnArtifactIsUploadedOnlyByAVerifiedAgentAsItself(t *testing.T) {
+	t.Parallel()
 	jf := &jobsFake{fake: &fake{}}
 	h := Handler(jf, Tokens{Full: "full", Relay: "relay", Console: "console"}, nil)
 	var buf bytes.Buffer
@@ -129,6 +131,7 @@ func TestAnArtifactIsUploadedOnlyByAVerifiedAgentAsItself(t *testing.T) {
 }
 
 func TestJobRoutesActAsTheVerifiedAgentOnly(t *testing.T) {
+	t.Parallel()
 	jf := &jobsFake{fake: &fake{}}
 	h := Handler(jf, Tokens{Full: "full", Relay: "relay", Console: "console"}, nil)
 	sub := `{"from":"agent-02","cmd":"make","dir":"/work/wt/shop"}`

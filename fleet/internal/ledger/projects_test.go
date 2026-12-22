@@ -8,6 +8,7 @@ import (
 
 // An import keeps a task's live state, cancels one dropped from the plan and replaces depends_on links.
 func TestImportPlanKeepsLiveStateAndCancelsDropped(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	if err := db.PutProject(Project{ID: "shop", Repo: "shop", PlanPath: ".fleet/plan.yaml", Base: "main", Created: t0, Updated: t0}); err != nil {
 		t.Fatal(err)
@@ -55,6 +56,7 @@ func TestImportPlanKeepsLiveStateAndCancelsDropped(t *testing.T) {
 
 // A blocked_on link resolves when its target merges.
 func TestBlockedLinkResolves(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	id, err := db.AddLink(TaskLink{Project: "shop", Src: "checkout", Dst: "cart", Kind: LinkBlockedOn, Reason: "Reserve()", By: "agent-06", At: t0})
 	if err != nil || id == 0 {
@@ -74,6 +76,7 @@ func TestBlockedLinkResolves(t *testing.T) {
 
 // Jobs, artifacts, snapshots, merges and peer messages round-trip.
 func TestBigProjectRowsRoundTrip(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	if err := db.AddJob(Job{ID: "j1", Task: "t1", Project: "shop", Agent: "agent-01", Kind: JobTest, Cmd: "go test ./...",
 		CPU: 4, MemGB: 8, DiskGB: 10, Timeout: time.Hour, Secrets: []string{"npm"}, Queued: t0}); err != nil {
