@@ -276,13 +276,31 @@ done
 [ "$nb" -gt 0 ] || [ -n "$only" ] || row SKIP "build hosts" "none configured"
 
 # --- h. leads: caveman off, no engine base URL ---
+claude_pid() { # claude_pid PANE_PID prints the nearest claude process at or under it
+  ps -A -o pid= -o ppid= -o comm= 2>/dev/null | awk -v root="$1" '
+    { p = $1; par[p] = $2; $1 = $2 = ""; sub(/^ +/, ""); sub(/.*\//, ""); if ($0 == "claude") c[p] = 1 }
+    END { for (p in c) { q = p; for (d = 0; q != root && (q in par) && d < 64; d++) q = par[q]
+            if (q == root && (best == "" || d < bd)) { best = p; bd = d } }
+          if (best != "") print best }'
+}
+ps_env() { # ps_env PS_E_LINE ARGV prints the environment ps -E appended to the argv, one variable a line
+  case $1 in "$2 "*) ;; *) return 1 ;; esac
+  awk '{ for (i = 1; i <= NF; i++)
+           if ($i ~ /^[A-Za-z_][A-Za-z0-9_]*=/) { if (e != "") print e; e = $i } else if (e != "") e = e " " $i }
+       END { if (e != "") print e }' <<<"${1#"$2"}"
+}
+as_lead() { # as_lead CMD... runs as leads.user, whose environment only they may read
+  if [ -n "$luser" ]; then sudo -n -u "$luser" -H -- /bin/sh -c "$*" 2>/dev/null; else /bin/sh -c "$*" 2>/dev/null; fi
+}
 proc_env() { # proc_env PID prints the process's environment, one variable a line
-  if [ -r "$proc/$1/environ" ]; then
-    tr '\0' '\n' <"$proc/$1/environ"
+  local f=$proc/$1/environ line argv
+  if [ -e "$f" ]; then
+    if [ -r "$f" ]; then tr '\0' '\n' <"$f"; else as_lead "cat '$f'" | tr '\0' '\n'; fi
   else
-    ps -E -ww -o command= -p "$1" 2>/dev/null | tr ' ' '\n' | grep -E '^[A-Za-z_][A-Za-z0-9_]*='
+    argv=$(as_lead "ps -ww -o command= -p $1") && line=$(as_lead "ps -E -ww -o command= -p $1") && ps_env "$line" "$argv"
   fi
 }
+luser=$(yfield user "$(yblock leads)")
 db=$(yblock desk)
 sock=$(yfield socket "$db"); [ -n "$sock" ] || sock=fleet-desk
 if [ "$(yfield enabled "$db")" = false ]; then
@@ -304,7 +322,15 @@ else
       row SKIP "lead $l" "no pane (not running)"
       continue
     fi
-    envs=$(proc_env "$pid")
+    cpid=$(claude_pid "$pid")
+    if [ -z "$cpid" ]; then
+      row WARN "lead $l" "no claude process under its pane"
+      continue
+    fi
+    if ! envs=$(proc_env "$cpid") || [ -z "$envs" ]; then
+      row FAIL "lead $l" "could not read the environment of claude (pid $cpid)"
+      continue
+    fi
     cm=$(grep -m1 '^CAVEMAN_DEFAULT_MODE=' <<<"$envs")
     bu=$(grep -m1 '^ANTHROPIC_BASE_URL=' <<<"$envs")
     if [ "$cm" = CAVEMAN_DEFAULT_MODE=off ] && [ -z "$bu" ]; then

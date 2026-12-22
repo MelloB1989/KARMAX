@@ -119,10 +119,26 @@ case "$*" in *http://127.0.0.1:7878/healthz*) echo '{"version":"1.4.0","uptime_s
 FAKE
 chmod +x "$t/bin/"*
 
-# a fake /proc for the lead's pane, caveman off or on
-mkdir -p "$t/proc-ok/4242" "$t/proc-on/4242"
-printf 'HOME=/home/op\0CAVEMAN_DEFAULT_MODE=off\0FLEET_TOKEN=\0' >"$t/proc-ok/4242/environ"
-printf 'HOME=/home/op\0CAVEMAN_DEFAULT_MODE=megacave\0ANTHROPIC_BASE_URL=http://127.0.0.1:8787\0' >"$t/proc-on/4242/environ"
+cat >"$t/bin/ps" <<'FAKE'
+#!/usr/bin/env bash
+# the pane's shell 4242 runs the lead's claude 4243; 5000 is someone else's claude
+argv="claude --model opus"
+case "$*" in
+  "-A -o pid= -o ppid= -o comm=")
+    printf ' 4242     1 -zsh\n 5000     1 claude\n'
+    [ "${FAKE_NO_CLAUDE:-}" = 1 ] || printf ' 4243  4242 /home/op/.local/bin/claude\n' ;;
+  "-ww -o command= -p 4243") echo "$argv" ;;
+  "-E -ww -o command= -p 4243") echo "$argv ${FAKE_PS_ENV-HOME=/home/op TERM_PROGRAM=a b CAVEMAN_DEFAULT_MODE=off FLEET_TOKEN=}" ;;
+  *) echo "unexpected ps: $*" >&2; exit 9 ;;
+esac
+FAKE
+chmod +x "$t/bin/"*
+
+# a fake /proc for the lead's claude, caveman off or on; the pane's shell has the wrong values
+mkdir -p "$t/proc-ok/4242" "$t/proc-ok/4243" "$t/proc-on/4243" "$t/proc-mac"
+printf 'ANTHROPIC_BASE_URL=http://192.0.2.1\0' >"$t/proc-ok/4242/environ"
+printf 'HOME=/home/op\0CAVEMAN_DEFAULT_MODE=off\0FLEET_TOKEN=\0NOTE=export ANTHROPIC_BASE_URL=x\0' >"$t/proc-ok/4243/environ"
+printf 'HOME=/home/op\0CAVEMAN_DEFAULT_MODE=megacave\0ANTHROPIC_BASE_URL=http://127.0.0.1:8787\0' >"$t/proc-on/4243/environ"
 
 export PATH="$t/bin:$PATH" FAKE_LOG="$t/log" FLEET_CONFIG="$t/fleet.yaml" FLEET_LIVE_PROC="$t/proc-ok"
 unset FLEETD_URL
@@ -179,6 +195,23 @@ has stopped-nowake "$out" "FAIL  build host build-2           does not answer an
 out=$(FLEET_LIVE_PROC="$t/proc-on" lc); rc=$?
 rc_is lead-caveman "$rc" 1
 has lead-caveman "$out" "FAIL  lead lead-p1                 CAVEMAN_DEFAULT_MODE=megacave, ANTHROPIC_BASE_URL=http://127.0.0.1:8787; want"
+
+# macOS: no /proc, so ps -E, whose argv is not the environment
+out=$(FLEET_LIVE_PROC="$t/proc-mac" lc); rc=$?
+rc_is mac "$rc" 0
+has mac "$out" "PASS  lead lead-p1                 CAVEMAN_DEFAULT_MODE=off, no ANTHROPIC_BASE_URL"
+
+out=$(FLEET_LIVE_PROC="$t/proc-mac" FAKE_PS_ENV="CAVEMAN_DEFAULT_MODE=off ANTHROPIC_BASE_URL=" lc); rc=$?
+rc_is mac-base-url "$rc" 1
+has mac-base-url "$out" "FAIL  lead lead-p1                 CAVEMAN_DEFAULT_MODE=off, ANTHROPIC_BASE_URL=; want"
+
+out=$(FLEET_LIVE_PROC="$t/proc-mac" FAKE_PS_ENV="CAVEMAN_DEFAULT_MODE=offline" lc); rc=$?
+rc_is mac-exact "$rc" 1
+has mac-exact "$out" "FAIL  lead lead-p1                 CAVEMAN_DEFAULT_MODE=offline; want"
+
+out=$(FAKE_NO_CLAUDE=1 lc); rc=$?
+rc_is no-claude "$rc" 0
+has no-claude "$out" "WARN  lead lead-p1                 no claude process under its pane"
 
 out=$(FAKE_RECREATE=1 lc); rc=$?
 rc_is recreate "$rc" 1
