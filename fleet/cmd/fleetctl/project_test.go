@@ -24,7 +24,7 @@ func mustJSON(t *testing.T, v any) string {
 
 // project show prints the summary, each milestone's tasks with what they wait on, open blocks and loops.
 func TestProjectShowPrintsTasksBlocksAndLoops(t *testing.T) {
-	at := time.Date(2026, 12, 21, 9, 0, 0, 0, time.Local)
+	at := time.Now().Add(-time.Hour).Truncate(time.Minute)
 	d := fleetapi.ProjectDetail{
 		Summary: fleetapi.ProjectSummary{ID: "shop", Repo: "shop", Base: "main", Lead: "lead-shop", LeadState: "idle", State: "active",
 			PlanCommit: "0123456789abcdef", Counts: map[string]int{"merged": 1, "blocked": 1, "working": 1}, Blocked: 1,
@@ -47,7 +47,7 @@ func TestProjectShowPrintsTasksBlocksAndLoops(t *testing.T) {
 		"1/3 merged, 1 blocked, 0 parked",
 		"m1  Cart  active  1/3 merged",
 		"checkout  blocked  agent-05  20261221-shop-checkout-ab12  tax",
-		"checkout waits on tax since 09:00 (agent-05): rates API",
+		"checkout waits on tax since " + at.Format("15:04") + " (agent-05): rates API",
 		"loop: checkout -> tax -> checkout",
 	} {
 		if !strings.Contains(out, want) {
@@ -58,7 +58,7 @@ func TestProjectShowPrintsTasksBlocksAndLoops(t *testing.T) {
 
 // threads prints each message with both ends' tasks, its kind, thread and where it got to.
 func TestThreadsPrintsEachMessageWithItsMetadata(t *testing.T) {
-	at := time.Date(2026, 12, 21, 9, 0, 0, 0, time.Local)
+	at := time.Now().Add(-time.Hour).Truncate(time.Minute)
 	ms := []fleetapi.ThreadMessage{
 		{ID: 7, Project: "shop", From: "agent-05", To: "agent-03", FromTask: "t-co", ToTask: "t-tax", Kind: "question", Text: "rates?", Thread: 7, Sent: at, Delivered: at, Read: at.Add(time.Minute)},
 		{ID: 8, Project: "shop", From: "agent-03", To: "agent-05", FromTask: "t-tax", ToTask: "t-co", Kind: "answer", Text: "tomorrow", Thread: 7, ReplyTo: 7, Sent: at, Delivered: at},
@@ -69,9 +69,10 @@ func TestThreadsPrintsEachMessageWithItsMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "#7 09:00 agent-05 (t-co) -> agent-03 (t-tax) question (read 09:01): rates?\n" +
-		"#8 09:00 agent-03 (t-tax) -> agent-05 (t-co) answer [thread #7, re #7] (delivered): tomorrow\n" +
-		"#9 09:00 agent-03 -> receipts fyi (held): v2 table\n"
+	hm, read := at.Format("15:04"), at.Add(time.Minute).Format("15:04")
+	want := "#7 " + hm + " agent-05 (t-co) -> agent-03 (t-tax) question (read " + read + "): rates?\n" +
+		"#8 " + hm + " agent-03 (t-tax) -> agent-05 (t-co) answer [thread #7, re #7] (delivered): tomorrow\n" +
+		"#9 " + hm + " agent-03 -> receipts fyi (held): v2 table\n"
 	if out != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
 	}
@@ -178,5 +179,23 @@ func TestTellFallsBackToAPlanTaskName(t *testing.T) {
 	}
 	if len(reqs) != 2 || reqs[1] != `/v1/threads {"from":"agent-03","to":"checkout","kind":"question","text":"is Reserve() idempotent?"}` {
 		t.Fatalf("requests: %q", reqs)
+	}
+}
+
+func TestClockFormatsRecentAndOldTimes(t *testing.T) {
+	recent := time.Now().Add(-time.Hour)
+	old := time.Now().Add(-48 * time.Hour)
+	for _, c := range []struct {
+		name string
+		in   time.Time
+		want string
+	}{
+		{"zero", time.Time{}, "-"},
+		{"recent", recent, recent.Local().Format("15:04")},
+		{"two days ago", old, old.Local().Format("Mon 15:04")},
+	} {
+		if got := clock(c.in); got != c.want {
+			t.Errorf("%s: clock = %q, want %q", c.name, got, c.want)
+		}
 	}
 }
