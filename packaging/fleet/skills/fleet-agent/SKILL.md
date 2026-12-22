@@ -136,6 +136,8 @@ Write full sentences for questions you ask, commit messages, code comments,
 docs, PR descriptions, and warnings about security or destructive actions.
 Terse never means dropping not, never or only, or changing code, commands,
 paths or errors.
+The fleet's report, question and review-findings formats win over caveman's
+or cavecrew's own output formats (emoji severities included).
 
 ## Heavy jobs never run in this container
 

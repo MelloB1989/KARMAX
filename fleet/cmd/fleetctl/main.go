@@ -1580,8 +1580,8 @@ func upDown(cmd string, args []string) error {
 }
 
 // renderCurrent fails when fleet.yaml or its env file changed after the last
-// render: up would roll out the old compose files, and its plan would compare
-// against them too.
+// render, or another fleetctl made it (its briefs may be old): up would roll
+// out the old compose files, and its plan would compare against them too.
 func renderCurrent(cfg *config.Config, yamlPath string) error {
 	files, _ := filepath.Glob(filepath.Join(hostctl.RenderDir(cfg), "compose.*.yaml"))
 	var rendered time.Time
@@ -1598,7 +1598,7 @@ func renderCurrent(cfg *config.Config, yamlPath string) error {
 			return fmt.Errorf("%s changed after the last render: run fleetctl render, then fleetctl up", src)
 		}
 	}
-	return nil
+	return hostctl.SameFleetctl(cfg)
 }
 
 // runDocker runs the docker CLI for the plan; tests replace it.

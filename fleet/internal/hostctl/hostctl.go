@@ -65,6 +65,16 @@ func Render(cfg *config.Config, out string, w io.Writer) error {
 	return nil
 }
 
+// SameFleetctl fails when the last render was made by another fleetctl, or
+// one too old to stamp it: its briefs and compose files may be out of date.
+func SameFleetctl(cfg *config.Config) error {
+	b, _ := os.ReadFile(filepath.Join(RenderDir(cfg), render.StampFile))
+	if strings.TrimSpace(string(b)) != render.Stamp() {
+		return errors.New("the last render was made by another fleetctl: run fleetctl render, then fleetctl up")
+	}
+	return nil
+}
+
 // Argv is the command that brings one host's compose project up or down.
 func Argv(cfg *config.Config, host string, up bool) ([]string, error) {
 	hc, ok := cfg.Hosts[host]

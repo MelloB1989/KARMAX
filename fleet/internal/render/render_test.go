@@ -662,6 +662,24 @@ func TestAgentBriefSaysReportsFileUnderTheTask(t *testing.T) {
 	}
 }
 
+// The report format lives in CLAUDE.md itself, since an agent may never load
+// the skill; no older list of report fields competes with it.
+func TestAgentBriefCarriesTheReportFormat(t *testing.T) {
+	b, err := Brief(cfg(t), "agent-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"\n      branch: ", "\n      did: ", "\n      tests: ", "\n      undone: ",
+		"\n      seen, not touched: ", "\n      needs: ", "\n      done\n", "caveman's or cavecrew's own"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("agent brief lacks %q", want)
+		}
+	}
+	if strings.Contains(b, "report: what changed") {
+		t.Error("agent brief still lists the old report fields")
+	}
+}
+
 // github.owners: each owner's token goes to the env file under its own name,
 // the list of owners (no secret) to the compose file; packages_token_env is
 // GITHUB_TOKEN. Every named token must be in the env file.
@@ -871,5 +889,24 @@ func TestRenderMountsTheMirrorsOnMirrorHosts(t *testing.T) {
 		if s.Environment["FLEET_MIRROR_DIR"] != "" || slices.ContainsFunc(s.Volumes, func(v string) bool { return strings.Contains(v, "/srv/fleet/mirror") }) {
 			t.Errorf("%s on a shared host got the mirrors: %v", n, s.Volumes)
 		}
+	}
+}
+
+// Render stamps its directory with the fleetctl that rendered it, which the
+// stamp of a build with another brief template differs from.
+func TestRenderStampsTheFleetctlThatRendered(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "render")
+	if err := Render(cfg(t), env, dir); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, StampFile))
+	if err != nil || strings.TrimSpace(string(b)) != Stamp() {
+		t.Fatalf("stamp = %q, %v; want %q", b, err, Stamp())
+	}
+	old := briefTmpl
+	t.Cleanup(func() { briefTmpl = old })
+	briefTmpl += "\nA new rule.\n"
+	if Stamp() == strings.TrimSpace(string(b)) {
+		t.Error("a changed brief template keeps the stamp")
 	}
 }

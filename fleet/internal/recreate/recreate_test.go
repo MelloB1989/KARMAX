@@ -3,6 +3,7 @@ package recreate
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 const composeFile = `name: fleet
@@ -395,5 +398,101 @@ func TestPlanWithRealShapedHashPairs(t *testing.T) {
 	r := cs[0].Reasons[0]
 	if !strings.HasPrefix(r, "compose config hash differs") || !strings.Contains(r, "match the container") {
 		t.Errorf("reason = %q: it must say the hash differs while everything compared matches, not just 'changed'", r)
+	}
+}
+
+// composeHasher is a docker CLI that hashes like compose 5.8: `up` labels each
+// container with the hash of its service after resolving pid: service:X to
+// container:<X's id>; `config --hash` hashes the file as written.
+type composeHasher struct {
+	running map[string]map[string]any // container -> Id, Image, Config
+}
+
+func hashService(svc any) string {
+	b, _ := json.Marshal(svc)
+	return fmt.Sprintf("%x", sha256.Sum256(b))
+}
+
+func readServices(t *testing.T, file string) map[string]map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Services map[string]map[string]any `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc.Services
+}
+
+func (c *composeHasher) run(t *testing.T) Runner {
+	return func(_ context.Context, argv []string) ([]byte, error) {
+		switch {
+		case contains(argv, "config") && contains(argv, "--hash"):
+			var b strings.Builder
+			for n, s := range readServices(t, argv[index(argv, "-f")+1]) {
+				fmt.Fprintf(&b, "%s %s\n", n, hashService(s))
+			}
+			return []byte(b.String()), nil
+		case contains(argv, "up"):
+			svcs := readServices(t, argv[index(argv, "-f")+1])
+			for _, n := range []string{"fleet-anchor", "agent-01"} {
+				s := svcs[n]
+				if dep, ok := strings.CutPrefix(fmt.Sprint(s["pid"]), "service:"); ok {
+					s["pid"] = "container:" + c.running[dep]["Id"].(string)
+				}
+				c.running[n] = map[string]any{"Id": "id-" + n, "Image": "sha-2",
+					"Config": map[string]any{"Hostname": s["hostname"], "Labels": map[string]string{"com.docker.compose.config-hash": hashService(s)}}}
+			}
+			return nil, nil
+		case contains(argv, "image") && contains(argv, "inspect"):
+			return []byte("sha-2\n"), nil
+		case contains(argv, "inspect"):
+			if ct, ok := c.running[argv[len(argv)-1]]; ok {
+				return json.Marshal([]any{ct})
+			}
+			return nil, errors.New("no such container")
+		}
+		return nil, fmt.Errorf("unexpected %v", argv)
+	}
+}
+
+// Right after `up`, the plan recreates nothing: an agent sharing the anchor's
+// PID namespace is hashed the way compose labelled it.
+func TestPlanAfterUpRecreatesNothingWithServiceRefs(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "compose.pc2.yaml")
+	_ = os.WriteFile(f, []byte(`name: fleet
+services:
+  fleet-anchor:
+    image: img:2
+    container_name: fleet-anchor
+  agent-01:
+    image: img:2
+    container_name: agent-01
+    hostname: agent-01
+    pid: service:fleet-anchor
+    depends_on: [fleet-anchor]
+`), 0o600)
+	d := &composeHasher{running: map[string]map[string]any{}}
+	p := Planner{Prefix: []string{"docker"}, File: f, Run: d.run(t)}
+	if _, err := p.Run(context.Background(), p.compose("up", "-d")); err != nil {
+		t.Fatal(err)
+	}
+	if raw := readServices(t, f)["agent-01"]; hashService(raw) == d.running["agent-01"]["Config"].(map[string]any)["Labels"].(map[string]string)["com.docker.compose.config-hash"] {
+		t.Fatal("the fake does not resolve pid: the test proves nothing")
+	}
+	cs, err := p.Plan(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cs) != 0 {
+		t.Fatalf("plan right after up = %+v, want nothing", cs)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ".hash-*")); len(left) != 0 {
+		t.Errorf("left %v behind", left)
 	}
 }

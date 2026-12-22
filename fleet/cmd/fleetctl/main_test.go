@@ -296,6 +296,7 @@ func TestUpDryRunPrintsThePlanAndRecreatesNothing(t *testing.T) {
 		"orchestrator: {host: h1, native: true}\nagents:\n  agent-01: {host: h1, token_env: T1}\n"
 	_ = os.WriteFile(dir+"/fleet.yaml", []byte(yml), 0o600)
 	_ = os.WriteFile(state+"/render/agents/agent-01.env", []byte("T=1\n"), 0o600)
+	stampRender(t, state)
 	_ = os.WriteFile(state+"/render/compose.h1.yaml", []byte("services:\n  agent-01:\n    image: img:2\n    container_name: agent-01\n    env_file: [agents/agent-01.env]\n    environment: {FLEET_CLAUDE_MD: NEW}\n"), 0o600)
 	hostYAML = dir + "/fleet.yaml"
 	t.Cleanup(func() { hostYAML = "" })
@@ -820,6 +821,7 @@ func TestUpNamesAMissingComposePlugin(t *testing.T) {
 		"orchestrator: {host: h1, native: true}\nagents:\n  agent-01: {host: h1, token_env: T1}\n"
 	_ = os.WriteFile(dir+"/fleet.yaml", []byte(yml), 0o600)
 	_ = os.WriteFile(state+"/render/agents/agent-01.env", []byte("T=1\n"), 0o600)
+	stampRender(t, state)
 	_ = os.WriteFile(state+"/render/compose.h1.yaml", []byte("services: {}\n"), 0o600)
 	hostYAML = dir + "/fleet.yaml"
 	t.Cleanup(func() { hostYAML = "" })

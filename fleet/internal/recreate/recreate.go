@@ -76,7 +76,7 @@ func (p Planner) Plan(ctx context.Context) ([]Change, error) {
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("%s: %w", p.File, err)
 	}
-	hashes := p.hashes(ctx)
+	hashes := p.hashes(ctx, raw, doc.Services)
 	names := make([]string, 0, len(doc.Services))
 	for n := range doc.Services {
 		names = append(names, n)
@@ -267,10 +267,26 @@ func hasReason(c *Change, r string) bool {
 }
 
 // hashes is compose's own config hash per service; empty if this compose
-// cannot say.
-func (p Planner) hashes(ctx context.Context) map[string]string {
-	out, err := p.Run(ctx, p.compose("config", "--hash", "*"))
+// cannot say. Compose labels a container with the hash of its service after
+// resolving service: refs (pid: service:fleet-anchor) to container:<id>, while
+// `config --hash` hashes them as written: so it hashes a copy resolved alike.
+func (p Planner) hashes(ctx context.Context, raw []byte, services map[string]spec) map[string]string {
 	m := map[string]string{}
+	argv := p.compose("config", "--hash", "*")
+	if b, ok := p.resolveRefs(ctx, raw, services); ok {
+		// Beside the original, so relative paths resolve the same.
+		f, err := os.CreateTemp(filepath.Dir(p.File), ".hash-*.yaml")
+		if err != nil {
+			return m
+		}
+		defer os.Remove(f.Name())
+		_, err = f.Write(b)
+		if cerr := f.Close(); err != nil || cerr != nil {
+			return m
+		}
+		argv = (Planner{Prefix: p.Prefix, File: f.Name()}).compose("config", "--hash", "*")
+	}
+	out, err := p.Run(ctx, argv)
 	if err != nil {
 		return m
 	}
@@ -280,6 +296,68 @@ func (p Planner) hashes(ctx context.Context) map[string]string {
 		}
 	}
 	return m
+}
+
+// resolveRefs is the compose file with each service's pid, network_mode and
+// ipc of service:X set to container:<X's container id>, as compose does at
+// create; false when nothing was resolved.
+func (p Planner) resolveRefs(ctx context.Context, raw []byte, services map[string]spec) ([]byte, bool) {
+	var doc yaml.Node
+	if yaml.Unmarshal(raw, &doc) != nil || len(doc.Content) == 0 {
+		return nil, false
+	}
+	svcs := mapValue(doc.Content[0], "services")
+	if svcs == nil {
+		return nil, false
+	}
+	ids := map[string]string{}
+	changed := false
+	for i := 1; i < len(svcs.Content); i += 2 {
+		for _, key := range []string{"pid", "network_mode", "ipc"} {
+			v := mapValue(svcs.Content[i], key)
+			if v == nil || !strings.HasPrefix(v.Value, "service:") {
+				continue
+			}
+			dep := strings.TrimPrefix(v.Value, "service:")
+			id, ok := ids[dep]
+			if !ok {
+				id = p.containerID(ctx, dep, services[dep].ContainerName)
+				ids[dep] = id
+			}
+			if id != "" {
+				v.Value, changed = "container:"+id, true
+			}
+		}
+	}
+	if !changed {
+		return nil, false
+	}
+	b, err := yaml.Marshal(&doc)
+	return b, err == nil
+}
+
+func (p Planner) containerID(ctx context.Context, service, name string) string {
+	if name == "" {
+		name = "fleet-" + service + "-1"
+	}
+	out, err := p.Run(ctx, p.argv("inspect", name))
+	var got []struct{ Id string }
+	if err != nil || json.Unmarshal(out, &got) != nil || len(got) != 1 {
+		return ""
+	}
+	return got[0].Id
+}
+
+func mapValue(n *yaml.Node, key string) *yaml.Node {
+	if n == nil || n.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == key {
+			return n.Content[i+1]
+		}
+	}
+	return nil
 }
 
 // env is what the container's environment must hold: env_file, then
