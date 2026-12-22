@@ -2,8 +2,10 @@ package ledger
 
 import (
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -184,5 +186,33 @@ func TestRiskyPathsAreAJSONArrayAndTheOldFormStillReads(t *testing.T) {
 		if m, err := db.GetMerge(id); err != nil || !slices.Equal(m.Risky, c.want) {
 			t.Fatalf("legacy %q read as %q, %v", c.legacy, m.Risky, err)
 		}
+	}
+}
+
+// Commit authors are kept per repo and SHA, once per agent, and found for any of a set of SHAs.
+func TestCommitAuthorsAreFoundBySHA(t *testing.T) {
+	db := open(t)
+	shas := make([]string, 1200)
+	for i := range shas {
+		shas[i] = strings.Repeat("0", 36) + fmt.Sprintf("%04d", i)
+	}
+	if err := db.AddCommitAuthors("shop", "agent-03", shas[:2], time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AddCommitAuthors("shop", "agent-03", shas[:1], time.Unix(2, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AddCommitAuthors("shop", "agent-05", shas[1100:1101], time.Unix(2, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AddCommitAuthors("other", "agent-07", shas[5:6], time.Unix(2, 0)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.CommitAuthors("shop", shas)
+	if err != nil || strings.Join(got, ",") != "agent-03,agent-05" {
+		t.Fatalf("authors = %v, %v", got, err)
+	}
+	if got, _ := db.CommitAuthors("shop", shas[2:1000]); len(got) != 0 {
+		t.Fatalf("authors of others = %v", got)
 	}
 }

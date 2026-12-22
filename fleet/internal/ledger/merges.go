@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -19,6 +20,8 @@ CREATE TABLE IF NOT EXISTS merges (
 CREATE INDEX IF NOT EXISTS merges_project ON merges(project, state);
 CREATE TABLE IF NOT EXISTS branch_authors (
   repo TEXT NOT NULL, branch TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (repo, branch, agent));
+CREATE TABLE IF NOT EXISTS commit_authors (
+  repo TEXT NOT NULL, sha TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (repo, sha, agent));
 `
 
 // Merge states.
@@ -232,6 +235,63 @@ func (db *DB) AddBranchAuthor(repo, branch, agent string, at time.Time) error {
 	_, err := db.sql.Exec(`INSERT INTO branch_authors (repo, branch, agent, at) VALUES (?,?,?,?)
 		ON CONFLICT(repo, branch, agent) DO UPDATE SET at=excluded.at`, repo, branch, agent, at.Unix())
 	return err
+}
+
+// AddCommitAuthors records that agent's report or sync back carried commits shas of repo.
+func (db *DB) AddCommitAuthors(repo, agent string, shas []string, at time.Time) error {
+	if len(shas) == 0 {
+		return nil
+	}
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	st, err := tx.Prepare(`INSERT OR IGNORE INTO commit_authors (repo, sha, agent, at) VALUES (?,?,?,?)`)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	for _, sha := range shas {
+		if _, err := st.Exec(repo, sha, agent, at.Unix()); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// CommitAuthors are the agents recorded as carrying any of shas of repo.
+func (db *DB) CommitAuthors(repo string, shas []string) ([]string, error) {
+	seen := map[string]bool{}
+	for len(shas) > 0 {
+		n := min(len(shas), 500)
+		args := []any{repo}
+		for _, s := range shas[:n] {
+			args = append(args, s)
+		}
+		rows, err := db.sql.Query(`SELECT DISTINCT agent FROM commit_authors WHERE repo=? AND sha IN (?`+strings.Repeat(",?", n-1)+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var a string
+			if err := rows.Scan(&a); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			seen[a] = true
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		shas = shas[n:]
+	}
+	out := make([]string, 0, len(seen))
+	for a := range seen {
+		out = append(out, a)
+	}
+	slices.Sort(out)
+	return out, nil
 }
 
 // BranchAuthors are the agents recorded on a branch of repo, or of any repo.
