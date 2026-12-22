@@ -361,21 +361,24 @@ func TestLinkDown(t *testing.T) {
 		t.Errorf("unreachable before the link came up: %+v", st)
 	}
 	lp.start(t, false)
-	start := time.Now()
-	f.tickLinks(context.Background(), t0)
-	notes := f.syncBack(context.Background(), "agent-02", "")
+	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout) // ends a hang; no sync tried is checked by cause
+	defer cancel()
+	f.tickLinks(ctx, t0)
+	notes := f.syncBack(ctx, "agent-02", "")
 	f.remember("pc2", "proj")
-	notes = f.syncBack(context.Background(), "agent-02", "")
+	notes = f.syncBack(ctx, "agent-02", "")
 	if len(notes) != 1 || !strings.Contains(notes[0], "link to pc2 is down") {
 		t.Errorf("notes = %q", notes)
 	}
-	_, err := f.Run(context.Background(), RunRequest{Brief: "go", Repo: "proj", Agent: "agent-02", From: "karmax", Task: "T1"}, t0)
+	_, err := f.Run(ctx, RunRequest{Brief: "go", Repo: "proj", Agent: "agent-02", From: "karmax", Task: "T1"}, t0)
 	var held *MirrorNotReady
 	if !errors.As(err, &held) || !errors.Is(err, ErrConflict) {
 		t.Errorf("run on a host that never had the repo: %v", err)
+	} else if held.Cause != errLinkDown {
+		t.Errorf("a sync was tried over a down link: %v", held.Cause)
 	}
-	if d := time.Since(start); d > 5*time.Second {
-		t.Errorf("a down link took %s", d)
+	if ctx.Err() != nil {
+		t.Errorf("a down link hung: %v", ctx.Err())
 	}
 	if got := relays(lp.boxes["agent-02"]); len(got) != 0 {
 		t.Errorf("a brief went: %q", got)
