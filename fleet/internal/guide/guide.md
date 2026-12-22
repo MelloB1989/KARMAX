@@ -23,6 +23,10 @@ The agent starts with nothing but your text. Give it:
 4. constraints: what not to touch, the branch base, style rules;
 5. what to report: the branch, the PR if any, anything left undone.
 
+Name the files the agent owns and what it must not touch: agents do only what the brief says.
+Agents run unattended and never ask at a screen: their questions reach you through fleetctl (`fleetctl answer <task> "<text>"`), so answer quickly.
+Reports come back in a fixed format: `branch:`, `did:`, `tests:`, `undone:`, `seen, not touched:`, `needs:`, `done`.
+
 One task per agent. Do not hand an agent work that needs secrets, or put a token or env value in a brief.
 
 **Important: agents are not compute boxes.** An agent's container has a CPU or two: it writes code and runs small tests and builds.

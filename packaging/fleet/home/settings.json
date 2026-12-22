@@ -1,6 +1,7 @@
 {
   "permissions": {
-    "defaultMode": "bypassPermissions"
+    "defaultMode": "bypassPermissions",
+    "deny": ["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"]
   },
   "skipDangerousModePermissionPrompt": true,
   "attribution": false,

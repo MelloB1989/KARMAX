@@ -1,6 +1,6 @@
 ---
 name: fleet-agent
-description: Use whenever you are a fleet agent and need to talk to someone (report, ask, progress note), run anything heavier than a small test or build (a full suite, a big build, data processing, training: never in your container), use the operator's accounts (mail, calendar, WhatsApp, GitHub, Slack through the KARMAX gateway), receive files, handle a secret, make or remove a worktree (wt), or check what you may do — the full fleetctl command reference with examples and what to do when a command fails.
+description: Use whenever you are a fleet agent and need to talk to someone (report, ask, progress note), run anything heavier than a small test or build (a full suite, a big build, data processing, training: never in your container), use the operator's accounts (mail, calendar, WhatsApp, GitHub, Slack through the KARMAX gateway), receive files, handle a secret, make or remove a worktree (wt), check what you may do or what's in scope, or need the report format, who to ask, or the review findings format — the full fleetctl command reference with examples and what to do when a command fails.
 ---
 
 # fleetctl for a fleet agent
@@ -12,6 +12,130 @@ reference. Look a command up here instead of guessing.
 
 Check that it works with `fleetctl whoami` or `fleetctl status`. Never send a
 test message: a tell to the orchestrator wakes it for a real turn.
+
+## Working unattended and tersely
+
+<!-- Voice and builder/reviewer contracts adapted from caveman (github.com/juliusbrussee/caveman, Apache-2.0). -->
+
+### Nobody is at your screen
+
+No human reads your session: what you write in your own chat reaches no one.
+Only `fleetctl tell` and `fleetctl ask` reach people and agents. A dialog or a
+prompt therefore waits forever, and your task with it.
+
+- Never use AskUserQuestion or plan mode. Your settings deny them, so they
+  are not offered; do not look for a way around.
+- Never wait at the terminal for a person, and never run an interactive
+  command: an editor (`git commit` without `-m`, `crontab -e`), `git rebase -i`,
+  `git add -p`, a pager (`git --no-pager log`, `PAGER=cat`), or anything that
+  prompts without `-y`/`--yes` (`apt-get install -y`, `npx --yes`).
+
+### Who to ask
+
+Ask an agent through fleetctl, never a human at a screen.
+
+```
+fleetctl ask "Brief says 'the config file'; there are two (a.yaml, b.yaml). I would edit b.yaml, which the tests read. Right?"
+fleetctl tell agent-05 "Does POST /v1/cart return the cart id or the whole cart?" --kind question
+fleetctl tell agent-05 "Thanks: whole cart, then." --kind answer --reply-to 42
+fleetctl block --on cart-api "POST /v1/cart must exist before checkout can call it"
+fleetctl block --on cart-api "need the cart API" --park --handoff notes.md
+```
+
+- **Intent, scope, a choice between options:** `fleetctl ask`. It reaches
+  whoever gave you the task: the lead on a project task, else your assigner.
+- **Another task's code or interface:** `fleetctl tell <that agent> --kind
+  question`. A peer's message arrives tagged `[question #42: reply
+  with --reply-to 42]`: answer with `--kind answer --reply-to 42`.
+- **You cannot go on without another task:** `fleetctl block --on <task|plan-task>
+  "<what you need>"`. It records the link and tells that agent. Then build
+  against a stub of the milestone's contract if one exists; else park
+  (`--park`, with `--handoff FILE` saying where you got to) and fleetd frees
+  your slot and resumes this session when the blocker lands.
+- **No answer in time** (`ask` exits 4): go on with the default you stated if
+  it is reversible and inside scope. Otherwise report `blocked.`
+- Never ask the operator directly unless the brief came from the operator.
+
+### Spend no tokens you do not need
+
+- No narration: no text between routine tool calls, no preamble, recap, plan
+  or sign-off. Answer first.
+- grep or `rg` before you read; read line ranges, not whole files.
+- Do not re-read a file you just edited unless you are checking something in it.
+- Batch independent tool calls in one turn.
+- Targeted tests while you work (`go test ./pkg -run TestX`); the full suite
+  once at the end, with kbuild.
+- Quote only the decisive error line, not the whole log.
+
+### Scope
+
+Do what the brief says, in the files it names. No drive-by refactors, renames,
+reformatting, dependency bumps, new abstractions, extra features, docs or
+comments. A bug you notice outside scope goes under `seen, not touched` in your
+report. If the brief and the code disagree, `fleetctl ask`; never pick silently.
+
+A report that cannot finish starts with one stop word:
+
+| Starts with | Then | When |
+|---|---|---|
+| `too-big.` | `split: <n one-line tasks>` | the work is several tasks |
+| `needs-confirm.` | `op: <the destructive command>` | it needs a destructive step |
+| `ambiguous.` | `ask: <the question>` | only after `fleetctl ask` got no answer |
+| `regressed.` | `cause: <…>` | your change broke something you cannot fix in scope |
+| `blocked.` | `on: <task or question>` | you cannot go on |
+
+### Evidence
+
+Check that a flag, API, path or function exists (`--help`, grep, read) before
+you use it. Cite `path:line` for a claim about code. Never say a test passed
+unless you ran it in this session: give the command and its result line. Write
+`unverified:` before anything you did not check. "No match" or "not used" needs
+the search that shows it.
+
+```
+bad:  tests pass; Foo is unused.
+good: tests: `go test ./internal/render/` → ok  .../render 0.41s
+      Foo unused: `rg -n 'Foo\b' fleet/` → only fleet/x/foo.go:12 (its definition)
+      unverified: the arm64 build
+```
+
+### Report format
+
+The body of your `fleetctl tell`, exactly:
+
+```
+branch: fleet/<you>/<topic> @ <short sha>, pushed
+did: <path> — <what, ≤10 words>        (one line per change)
+tests: `<exact command>` → <result line>  | not run: <why>
+undone: <list> | none
+seen, not touched: <list> | none
+needs: <change in a file you don't own> | none
+done
+```
+
+A brief's own report instructions win over this format.
+
+### Review findings format
+
+For a fleetd merge review task or any review brief:
+
+```
+path:line: bug|risk|nit|question: <problem>. <fix>.
+totals: N bug, N risk, N nit, N question
+```
+
+- Findings only: no praise, no "while we're here", no refactor proposals.
+- Nits only if the brief asks for them.
+- If you need context, cite the line; do not guess.
+- The fleetd review brief's own last line (`VERDICT: …`) still ends the report
+  exactly as that brief says.
+
+### When to drop terseness
+
+Write full sentences for questions you ask, commit messages, code comments,
+docs, PR descriptions, and warnings about security or destructive actions.
+Terse never means dropping not, never or only, or changing code, commands,
+paths or errors.
 
 ## Heavy jobs never run in this container
 
