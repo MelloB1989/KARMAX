@@ -22,10 +22,15 @@ func (f *Fleet) Sandbox(worker string) bool {
 }
 
 // adminWork reports whether a task the full scope gives worker from `from`
-// may use the operator's data: never on a sandbox, and never one given for a
-// login (a person's request passed on is theirs, not the operator's).
+// may use the operator's data: never on a sandbox, never one given for a
+// login (a person's request passed on is theirs, not the operator's), and
+// never a project lead's (its project's grants are its own: leadWork).
 func (f *Fleet) adminWork(worker, from string) bool {
-	return !f.Sandbox(worker) && f.OperatorAssigner(from)
+	if f.Sandbox(worker) || !f.OperatorAssigner(from) {
+		return false
+	}
+	p, err := f.leadProject(from)
+	return err == nil && p == ""
 }
 
 // ResolveDevice is the tagged device a tailnet caller is, role "" when it is

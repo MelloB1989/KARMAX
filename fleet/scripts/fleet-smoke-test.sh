@@ -12,11 +12,13 @@ case $1 in
     st=standby; [ "${FAKE_MODE:-}" = down ] && st=down
     printf '{"agents":[{"agent":"agent-01","host":"runner-1","state":"standby","models":["sonnet","haiku"]},{"agent":"agent-02","host":"runner-1","state":"%s","models":["sonnet"]}]}\n' "$st" ;;
   jobs) echo '{"hosts":[{"name":"build-1","reachable":true,"jobs":0}],"jobs":[]}' ;;
-  run) echo '{"task":"T1","agent":"agent-01","why":"free"}' ;;
+  run) echo "{\"task\":\"T1\",\"agent\":\"${FAKE_AGENT:-agent-01}\",\"why\":\"free\"}" ;;
   wait)
     if [ "${FAKE_MODE:-}" = timeout ]; then echo '{"reason":"timeout"}'; exit 4; fi
     echo '{"reason":"message","message":{"kind":"report","text":"pushed smoke"}}' ;;
-  result) echo '{"state":"open","ahead":1,"commits":["abc"]}' ;;
+  result)
+    # like fleetd: commits are listed only once done --branch has recorded the branch
+    if grep -q '^done .*--branch fleet/' "$FAKE_LOG"; then echo '{"state":"closed","ahead":1,"commits":["abc"]}'; else echo '{"state":"open","ahead":0}'; fi ;;
   diff) printf ' SMOKE.md  +1 -0  added\n 1 files, +1 -0\n\nsnapshots:\n  1  Jan 01 10:00  1 files  +1 -0\n' ;;
   done) echo ok ;;
   *) echo "unexpected: $*" >&2; exit 9 ;;
@@ -53,7 +55,14 @@ lacks pass "$out" "FAIL"
 lacks pass "$out" "secret-token-value"
 has pass-args "$(cat "$t/log")" "run --repo example-repo --json --model haiku"
 has pass-args "$(cat "$t/log")" "wait --task T1 --timeout 15m --json"
-has pass-args "$(cat "$t/log")" "done --task T1"
+has pass-args "$(cat "$t/log")" "done --task T1 --branch fleet/agent-01/smoke-"
+
+out=$(FAKE_MODE=pass FAKE_AGENT=agent-03:2 "$here/fleet-smoke.sh" --repo example-repo --canonical "$t/canon" 2>&1); rc=$?
+rc_is slot "$rc" 0
+has slot "$out" "ahead on fleet/agent-03/smoke-"
+lacks slot "$out" "agent-03:2/"
+has slot "$(cat "$t/log")" "fleet/agent-03/smoke-"
+has slot "$(cat "$t/log")" "the agent name without any :slot suffix"
 
 out=$(FAKE_MODE=down "$here/fleet-smoke.sh" --repo example-repo 2>&1); rc=$?
 rc_is down "$rc" 1

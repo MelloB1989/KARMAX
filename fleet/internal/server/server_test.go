@@ -242,7 +242,8 @@ func TestScopes(t *testing.T) {
 		{"GET", "/v1/status", "", "", 401},
 		{"GET", "/v1/status", "wrong", "", 401},
 		{"GET", "/v1/status", "relay", "", 200},
-		{"POST", "/v1/tell", "relay", `{"from":"agent-05","to":"agent-03","text":"hi"}`, 200},
+		// Without its key an agent proves no name: refused (TestARelayTellNeedsTheAgentsKey).
+		{"POST", "/v1/tell", "relay", `{"from":"agent-05","to":"agent-03","text":"hi"}`, 403},
 		// The operator's authority is not an agent's to claim.
 		{"POST", "/v1/tell", "relay", `{"from":"operator","to":"agent-03","text":"hi"}`, 403},
 		{"POST", "/v1/tell", "relay", `{"from":"ram@example.com","to":"agent-03","text":"hi"}`, 403},
@@ -257,8 +258,6 @@ func TestScopes(t *testing.T) {
 		{"GET", "/v1/events?agent=agent-03&since=2h", "console", "", 200},
 		{"GET", "/v1/inbox", "console", "", 200},
 		{"GET", "/v1/inbox", "relay", "", 403},
-		// Agents report to the operator; they still cannot speak as one.
-		{"POST", "/v1/tell", "relay", `{"from":"agent-03","to":"operator","text":"ready"}`, 200},
 		{"GET", "/v1/events?agent=agent-03&since=2h", "full", "", 200},
 		{"GET", "/v1/events?agent=agent-03&since=2h", "relay", "", 403},
 	}

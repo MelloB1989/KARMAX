@@ -1,6 +1,7 @@
 package safegit
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -256,5 +257,46 @@ func TestTrustDigestCoversWhatWasShown(t *testing.T) {
 	f.Close()
 	if _, c, _ := Snapshot(dir); c.Digest() == a.Digest() {
 		t.Fatal("a change to the bytes, no key's, kept the digest")
+	}
+}
+
+// refs/replace in a shared repo never swaps what git reads through safegit: the tree and the file are the commit's own.
+func TestReplaceRefsAndCommitGraphsAreNotRead(t *testing.T) {
+	dir, _, _ := setup(t)
+	real := strings.TrimSpace(git(t, dir, "rev-parse", "HEAD"))
+	tree := strings.TrimSpace(git(t, dir, "rev-parse", "HEAD^{tree}"))
+	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("forged\n"), 0o644)
+	git(t, dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-am", "fake")
+	git(t, dir, "replace", real, "HEAD")
+	git(t, dir, "reset", "-q", "--hard", real)
+	if got := strings.TrimSpace(git(t, dir, "show", real+":a.txt")); got != "forged" {
+		t.Fatalf("plain git did not take the replacement: %q", got)
+	}
+	run := func(args ...string) string {
+		cmd, err := Command(context.Background(), dir, nil, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if got := run("show", real+":a.txt"); got != "hello" {
+		t.Errorf("show read the replacement: %q", got)
+	}
+	if got := run("rev-parse", real+"^{tree}"); got != tree {
+		t.Errorf("the tree is %s, not %s", got, tree)
+	}
+	for _, kv := range []string{"core.commitGraph=false", "fetch.writeCommitGraph=false", "core.multiPackIndex=false"} {
+		if !slices.Contains(Args("log"), kv) {
+			t.Errorf("no %s", kv)
+		}
+	}
+	for _, kv := range []string{"GIT_NO_REPLACE_OBJECTS=1", "GIT_GRAFT_FILE=/dev/null"} {
+		if !slices.Contains(Env(), kv) || !slices.Contains(ChildEnv(nil), kv) {
+			t.Errorf("no %s", kv)
+		}
 	}
 }

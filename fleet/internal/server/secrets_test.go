@@ -15,12 +15,21 @@ import (
 
 const fakeKey = "sk-test-0123456789abcdef"
 
-func (f *fake) SecretPut(name string, value []byte, _ time.Time) error {
+func (f *fake) SecretPut(name string, value []byte, allowShort bool, _ time.Time) (string, error) {
 	if name == "bad name" {
-		return fmt.Errorf("%w: secret name %q", daemon.ErrBadInput, name)
+		return "", fmt.Errorf("%w: secret name %q", daemon.ErrBadInput, name)
 	}
 	f.calls = append(f.calls, fmt.Sprintf("put %s %d", name, len(value)))
-	return nil
+	if allowShort {
+		return "secret " + name + " is never redacted", nil
+	}
+	return "", nil
+}
+func (f *fake) SecretWarning(name string) string {
+	if name == "pin" {
+		return "secret pin is never redacted"
+	}
+	return ""
 }
 func (f *fake) Secrets(time.Time) ([]ledger.SecretInfo, error) {
 	return []ledger.SecretInfo{{Name: "openai", Grants: []ledger.Grant{{Task: "T1"}}}}, nil
@@ -223,5 +232,27 @@ func TestProjectGrantsAndTheAuditReachTheFleet(t *testing.T) {
 	var rs []ledger.Release
 	if err := json.NewDecoder(rec.Body).Decode(&rs); err != nil || len(rs) != 1 || rs[0].Agent != "agent-02" || rs[0].Via != "exec" {
 		t.Fatalf("audit = %+v, %v", rs, err)
+	}
+}
+
+func TestAShortSecretIsPutOnlyWhenAllowedAndEveryGrantOfItWarns(t *testing.T) {
+	_, h := setup(t)
+	for _, c := range []struct {
+		path, body, warn string
+	}{
+		{"/v1/secrets", `{"name":"pin","value":"MTIzNA==","allow_short":true}`, "secret pin is never redacted"},
+		{"/v1/secrets", putBody("openai"), ""},
+		{"/v1/secrets/pin/grant", `{"task":"T1"}`, "secret pin is never redacted"},
+		{"/v1/secrets/pin/grant", `{"project":"karmax"}`, "secret pin is never redacted"},
+		{"/v1/secrets/openai/grant", `{"task":"T1"}`, ""},
+	} {
+		rec := do(t, h, "POST", c.path, "full", c.body)
+		var out struct {
+			OK      bool
+			Warning string
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != 200 || !out.OK || out.Warning != c.warn {
+			t.Errorf("%s %s: %d %s, want warning %q", c.path, c.body, rec.Code, rec.Body, c.warn)
+		}
 	}
 }

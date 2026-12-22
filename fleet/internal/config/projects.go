@@ -3,10 +3,13 @@ package config
 import (
 	"encoding/base64"
 	"fmt"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
 // BuildHost is a machine fleetd runs compute jobs on, in containers of the fleet image.
@@ -70,6 +73,45 @@ type Compute struct {
 	KeepLogs time.Duration `yaml:"keep_logs"`
 	// MaxArtifactBytes caps one artifact; default 1 GiB.
 	MaxArtifactBytes int64 `yaml:"max_artifact_bytes"`
+	// MaxFetchBytes caps all a job brings back; default 4 GiB.
+	MaxFetchBytes int64 `yaml:"max_fetch_bytes"`
+	// MaxTaskArtifacts caps all a task's artifacts on fleetd's machine; default 10 GiB.
+	MaxTaskArtifacts int64 `yaml:"max_task_artifacts"`
+	// MaxJobLog caps a stored job log, which keeps its tail; default 50 MiB.
+	MaxJobLog int64 `yaml:"max_job_log"`
+	// MaxShipBytes and MaxShipFiles cap the worktree a job ships; default 8 GiB and 500000 files.
+	MaxShipBytes int64 `yaml:"max_ship_bytes"`
+	MaxShipFiles int   `yaml:"max_ship_files"`
+	// ShipDeny are file names (globs) never shipped, tracked or not, matched on each path element and
+	// ignoring case; one ending in / names a directory. Default DefaultShipDeny.
+	ShipDeny []string `yaml:"ship_deny"`
+	// ShipTimeout bounds packing a worktree; copying it to the host gets this plus a second per ShipMBps MB; default 10m and 10.
+	ShipTimeout time.Duration `yaml:"ship_timeout"`
+	ShipMBps    float64       `yaml:"ship_mbps"`
+	// StartTimeout bounds writing a job's env file and starting its container; default 15m.
+	StartTimeout time.Duration `yaml:"start_timeout"`
+	// OrphanGrace is how long a running job's container may be missing while fleetd still follows it; default 2m.
+	OrphanGrace time.Duration `yaml:"orphan_grace"`
+}
+
+// DefaultShipDeny is what ShipDeny is when unset.
+var DefaultShipDeny = []string{".env*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", "id_ecdsa*", "id_dsa*", ".secrets",
+	".npmrc", ".netrc", ".pypirc", "*.p12", "*.pfx", ".aws", "credentials*.json", ".dev.vars", "*.tfstate*",
+	".ssh/", "*service-account*.json", "*.keystore", "*.jks"}
+
+// checkShipDeny refuses a ship_deny glob that is empty, a path rather than
+// a name, or not a valid pattern.
+func checkShipDeny(pats []string) error {
+	for _, p := range pats {
+		name := strings.TrimSuffix(p, "/")
+		if name == "" || strings.ContainsAny(name, "/\n\r") {
+			return fmt.Errorf("compute: ship_deny %q: want a file or directory name (a glob), not a path", p)
+		}
+		if _, err := path.Match(name, ""); err != nil {
+			return fmt.Errorf("compute: ship_deny %q: %v", p, err)
+		}
+	}
+	return nil
 }
 
 // On reports whether jobs are scheduled.
@@ -131,14 +173,65 @@ type Merge struct {
 	ReviewModel string `yaml:"review_model"`
 	// ApprovalTTL expires an approval nobody decided; default 72h.
 	ApprovalTTL time.Duration `yaml:"approval_ttl"`
-	// Risky are paths whose merges wait for the operator, in every project (glob, ** for any depth).
+	// Risky are paths whose merges wait for the operator, in every project (glob, ** for any depth), beside RiskyDefault.
 	Risky []string `yaml:"risky"`
+	// RiskyDefaults keeps RiskyDefault in force; on unless set false, which says the list replaces them.
+	RiskyDefaults *bool `yaml:"risky_defaults"`
 	// Strategy is ff (rebase, then fast-forward) or merge (a merge commit); default ff.
 	Strategy string `yaml:"strategy"`
+	// PushRemote is the URL (ssh://, user@host:path or https://) every base is fetched from and merged into; never a
+	// shared repo's own remote. With none, merges are refused.
+	PushRemote *string `yaml:"push_remote"`
+	// PushRemotes are per-repo URLs, keyed by the repo's directory name under code, over PushRemote.
+	PushRemotes map[string]string `yaml:"push_remotes"`
+}
+
+// PushURL is repo's push remote, "" for none.
+func (m Merge) PushURL(repo string) string {
+	if u, ok := m.PushRemotes[repo]; ok {
+		return u
+	}
+	if m.PushRemote != nil {
+		return *m.PushRemote
+	}
+	return ""
+}
+
+// RiskyDefault are the paths every merge waits on the operator for: what runs on fleetd's host or in CI, builds and
+// installs, and what leads maintain (views, plans, specs).
+var RiskyDefault = []string{
+	"views/**", ".fleet/**", "**/plan.yaml", "specs/**", "docs/specs/**",
+	"**/Makefile", "**/GNUmakefile", "**/*.mk", "**/justfile", "**/Justfile", "**/Taskfile.yml", "**/Taskfile.yaml",
+	"**/Dockerfile", "**/Dockerfile.*", "**/*.Dockerfile", "**/Containerfile", "**/docker-compose*.yml", "**/docker-compose*.yaml",
+	"**/compose.yml", "**/compose.yaml", ".dockerignore",
+	".github/**", ".gitlab-ci.yml", ".gitlab/**", ".circleci/**", ".buildkite/**", "Jenkinsfile", ".travis.yml",
+	"azure-pipelines.yml", "bitbucket-pipelines.yml", ".drone.yml", ".woodpecker/**", ".woodpecker.yml",
+	"**/package.json", "**/*.lock", "**/package-lock.json", "**/pnpm-lock.yaml", "**/.npmrc", "**/.yarnrc.yml",
+	"**/go.mod", "**/go.sum", "**/pyproject.toml", "**/setup.py", "**/Cargo.toml", "**/build.rs",
+	".gitattributes", "**/.gitattributes", ".gitmodules", ".envrc", ".pre-commit-config.yaml", ".husky/**", ".config/wt.toml",
+	".claude/**", "**/.claude/**", "**/CLAUDE.md", "**/AGENTS.md", ".mcp.json", "**/.mcp.json",
+}
+
+// RiskyPatterns are the risky paths in force: RiskyDefault (unless risky_defaults is false) and Risky.
+func (m Merge) RiskyPatterns() []string {
+	if m.RiskyDefaults != nil && !*m.RiskyDefaults {
+		return m.Risky
+	}
+	return append(append([]string{}, RiskyDefault...), m.Risky...)
 }
 
 // Reviews reports whether merges wait for an agent review.
 func (m Merge) Reviews() bool { return m.Review == nil || *m.Review }
+
+// Leads is how project leads run on fleetd's machine.
+type Leads struct {
+	// User runs each lead as this OS user (sudo -n -u), one who can read neither fleetd's state dir nor the operator's
+	// token. Unset, a lead runs as fleetd's own user and can act as the operator: fleetd warns, and a gate approved
+	// from the terminal also needs a code sent to the operator's chat.
+	User string `yaml:"user"`
+	// TokenDir holds the leads' token files when User is set: a directory fleetd writes and User reads.
+	TokenDir string `yaml:"token_dir"`
+}
 
 // Snapshots take each working task's uncommitted changes as a git ref, for the diff view.
 type Snapshots struct {
@@ -166,6 +259,8 @@ func (s Snapshots) On() bool { return s.Enabled == nil || *s.Enabled }
 type Views struct {
 	// Dir holds them, a folder per project; default state_dir/views.
 	Dir string `yaml:"dir"`
+	// RepoDir is a folder in each project's repo with more of them (views, say); "" reads none. Dir's win a name.
+	RepoDir string `yaml:"repo_dir"`
 	// MaxDataBytes caps one view's JSON data file; default 4 MiB.
 	MaxDataBytes int64 `yaml:"max_data_bytes"`
 	// CommandTimeout ends a source command when its view names none; default 10s, at most 60s.
@@ -245,6 +340,30 @@ func (c *Config) projectDefaults() {
 		cp.PerAgent = 2
 	}
 	or(&cp.ArtifactsDir, filepath.Join(c.StateDir, "artifacts"))
+	if cp.MaxFetchBytes <= 0 {
+		cp.MaxFetchBytes = 4 << 30
+	}
+	if cp.MaxTaskArtifacts <= 0 {
+		cp.MaxTaskArtifacts = 10 << 30
+	}
+	if cp.MaxJobLog <= 0 {
+		cp.MaxJobLog = 50 << 20
+	}
+	if cp.MaxShipBytes <= 0 {
+		cp.MaxShipBytes = 8 << 30
+	}
+	if cp.MaxShipFiles <= 0 {
+		cp.MaxShipFiles = 500000
+	}
+	if cp.ShipDeny == nil {
+		cp.ShipDeny = DefaultShipDeny
+	}
+	if cp.ShipMBps <= 0 {
+		cp.ShipMBps = 10
+	}
+	dur(&cp.ShipTimeout, 10*time.Minute)
+	dur(&cp.StartTimeout, 15*time.Minute)
+	dur(&cp.OrphanGrace, 2*time.Minute)
 	if cp.MaxArtifactBytes <= 0 {
 		cp.MaxArtifactBytes = 1 << 30
 	}
@@ -342,6 +461,9 @@ func (c *Config) projectValidate() error {
 	if cp.Every < time.Second {
 		return fmt.Errorf("compute: every %s: want at least 1s", cp.Every)
 	}
+	if err := checkShipDeny(cp.ShipDeny); err != nil {
+		return err
+	}
 	for _, l := range c.Cache.Lockfiles {
 		if l.File == "" || l.Dir == "" || l.Install == "" || strings.Contains(l.File, "/") || filepath.IsAbs(l.Dir) {
 			return fmt.Errorf("cache: lockfiles: %q: want a file name, a relative dir and an install command", l.File)
@@ -353,11 +475,59 @@ func (c *Config) projectValidate() error {
 	if c.Merge.Strategy != "ff" && c.Merge.Strategy != "merge" {
 		return fmt.Errorf("merge: strategy %q: want ff or merge", c.Merge.Strategy)
 	}
+	for repo, u := range c.Merge.PushRemotes {
+		if _, err := safegit.URLProtocol(u); err != nil {
+			return fmt.Errorf("merge: push_remotes: %s: %w", repo, err)
+		}
+	}
+	if u := c.Merge.PushURL(""); u != "" {
+		if _, err := safegit.URLProtocol(u); err != nil {
+			return fmt.Errorf("merge: push_remote: %w", err)
+		}
+	}
+	for _, pat := range c.Merge.Risky {
+		if err := CheckRiskyPattern(pat); err != nil {
+			return fmt.Errorf("merge: %w", err)
+		}
+	}
+	if u := c.Leads.User; u != "" && (!hostAlias.MatchString(u) || strings.HasPrefix(u, "-")) {
+		return fmt.Errorf("leads: user %q: want a user name", u)
+	}
+	if c.Leads.User != "" && !filepath.IsAbs(c.Leads.TokenDir) {
+		return fmt.Errorf("leads: user %s needs token_dir, an absolute directory fleetd writes and %s reads", c.Leads.User, c.Leads.User)
+	}
 	if filepath.IsAbs(c.Projects.PlanPath) || strings.HasPrefix(filepath.Clean(c.Projects.PlanPath), "..") {
 		return fmt.Errorf("projects: plan_path %q: want a path inside the repo", c.Projects.PlanPath)
 	}
 	if c.Views.CommandTimeout < time.Second || c.Views.MinEvery < time.Second {
 		return fmt.Errorf("views: command_timeout and min_every want at least 1s")
+	}
+	return nil
+}
+
+// CheckRiskyPattern says why a risky pattern is no glob, nil when it is one: the rules of the merge pipeline's own
+// check (daemon.CheckPattern), which config cannot import. Leading slashes and spaces go; a trailing slash is dir/**.
+func CheckRiskyPattern(pat string) error {
+	n := strings.TrimLeft(strings.TrimSpace(pat), "/")
+	if strings.HasSuffix(n, "/") {
+		n = strings.TrimRight(n, "/") + "/**"
+	}
+	if n == "" {
+		return fmt.Errorf("risky pattern %q is empty", pat)
+	}
+	for _, part := range strings.Split(n, "/") {
+		if part == "" || part == "." || part == ".." {
+			return fmt.Errorf("risky pattern %q: empty, . or .. segment", pat)
+		}
+		if part == "**" {
+			continue
+		}
+		if strings.Contains(part, "**") {
+			return fmt.Errorf("risky pattern %q: ** must be a whole segment", pat)
+		}
+		if _, err := path.Match(part, ""); err != nil {
+			return fmt.Errorf("risky pattern %q: %v", pat, err)
+		}
 	}
 	return nil
 }
