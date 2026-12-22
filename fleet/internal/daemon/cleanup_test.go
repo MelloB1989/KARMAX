@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/archive"
+	"github.com/MelloB1989/karmax/fleet/internal/cleanup"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
@@ -34,6 +35,9 @@ type cleanups struct {
 func fakeCleanups(f *Fleet) *cleanups {
 	c := &cleanups{in: map[string][]string{}, runs: map[string]int{}, out: map[string]string{}, err: map[string]error{}}
 	f.cleanIn = func(ctx context.Context, worker, script string, args ...string) ([]byte, error) {
+		if script != cleanup.Script {
+			return nil, errors.New("not faked") // a rescue (worktrees.go) has tests of its own
+		}
 		c.mu.Lock()
 		blk := c.block
 		c.in[worker], c.runs[worker] = args, c.runs[worker]+1
@@ -280,5 +284,36 @@ func TestAnAgentGivenATaskDuringAPassIsLeftAlone(t *testing.T) {
 		return s.Where == "agent-03" && strings.Contains(s.Why, "has task T-new")
 	}) {
 		t.Errorf("skipped: %+v", rep.Skipped)
+	}
+}
+
+// A secret file goes only in a pass within an hour of the dry run that
+// listed it, and you are told the list, not only whoever ran the dry run.
+func TestASecretsDryRunListExpiresAndIsToldToYou(t *testing.T) {
+	f, _, out := newSlots(t)
+	f.cfg.Code = t.TempDir()
+	c := fakeCleanups(f)
+	now := t0.Add(30 * 24 * time.Hour)
+	c.out["agent-01"] = "would\t4\t/work/.secrets/deploy_key\ta secret file, unused\n"
+	if _, err := f.Cleanup(context.Background(), true, now); err != nil {
+		t.Fatal(err)
+	}
+	out.mu.Lock()
+	told := strings.Join(out.alerts, "\n")
+	out.mu.Unlock()
+	if !strings.Contains(told, "agent-01 /work/.secrets/deploy_key") {
+		t.Fatalf("alerts: %q", told)
+	}
+	c.out["agent-01"] = ""
+	for _, tc := range []struct {
+		after  time.Duration
+		listed bool
+	}{{30 * time.Minute, true}, {2 * time.Hour, false}} {
+		if _, err := f.Cleanup(context.Background(), false, now.Add(tc.after)); err != nil {
+			t.Fatal(err)
+		}
+		if got := slices.Contains(c.in["agent-01"], "/work/.secrets/deploy_key"); got != tc.listed {
+			t.Errorf("after %s: passed the list %v, want %v (%q)", tc.after, got, tc.listed, c.in["agent-01"])
+		}
 	}
 }

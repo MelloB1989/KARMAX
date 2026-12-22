@@ -37,6 +37,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/cleanup"
 	"github.com/MelloB1989/karmax/fleet/internal/observe"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
@@ -735,6 +736,9 @@ type Worktree struct {
 	// UsedBySlot is a sibling slot whose current session's transcript names
 	// the worktree: it is that slot's work in progress, whatever git says.
 	UsedBySlot int `json:"used_by_slot,omitempty"`
+	// Created is when it was made (unix seconds; its .git file's ctime), 0
+	// when unknown: which task's lifetime it falls in.
+	Created int64 `json:"created,omitempty"`
 }
 
 // Safe reports whether removing the worktree loses nothing: clean, every
@@ -749,7 +753,7 @@ func (w Worktree) Safe() bool { return w.Dirty == 0 && w.Unpushed == 0 && w.Used
 // and unpushed are -1 when git could not say. Every slot of an agent shares
 // both, so a worktree the current session of another slot ($2 is this one's
 // directory) has named in its transcript is reported as that slot's.
-const worktreesScript = slotDirs + `B="${FLEET_WORK:-/work}/.fleet"
+const worktreesScript = cleanup.ContainerGit + cleanup.GitHelpers + slotDirs + `B="${FLEET_WORK:-/work}/.fleet"
 others=""
 for f in "$B/current" "$B"/slot-*/current; do
   [ -f "$f" ] && [ "$f" != "$W/current" ] || continue
@@ -769,14 +773,20 @@ for d in "${FLEET_WORK:-/work}"/wt/*/ "${FLEET_CODE:-$HOME/code}/.worktrees/$3"/
   done <<EOF
 $others
 EOF
-  b=$(git -C "$d" rev-parse --abbrev-ref HEAD 2>/dev/null)
-  u=$(git -C "$d" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null)
-  if s=$(git -C "$d" status --porcelain 2>/dev/null); then n=$(printf '%s' "$s" | grep -c .); else n=-1; fi
-  p=$(git -C "$d" rev-list --count HEAD --not --remotes 2>/dev/null) || p=-1
-  st=$(git -C "$d" status --short 2>/dev/null | head -n 8)
+  b=$(sgit -C "$d" rev-parse --abbrev-ref HEAD 2>/dev/null)
+  u=$(sgit -C "$d" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null)
+  if s=$(sgit -C "$d" status --porcelain 2>/dev/null); then n=$(printf '%s' "$s" | grep -c .); else n=-1; fi
+  p=$(sgit -C "$d" rev-list --count HEAD --not --remotes 2>/dev/null) || p=-1
+  st=$(sgit -C "$d" status --short 2>/dev/null | head -n 8)
+  if [ "$n" = 0 ]; then
+    if ! t=$(snap "$d"); then n=-1
+    elif [ "$t" != "$(base "$d")" ]; then n=1 st="changes git status does not show (assume-unchanged, skip-worktree)"; fi
+  fi
+  c=$(stat -c %Z "$d/.git" 2>/dev/null) || c=0
   jq -nc --arg path "$d" --arg branch "$b" --arg up "$u" --arg st "$st" --argjson dirty "${n:--1}" --argjson unpushed "${p:--1}" \
-    --argjson used "$used" '{path:$path,branch:$branch,upstream:$up,dirty:$dirty,unpushed:$unpushed}
-      + (if $st != "" then {status:$st} else {} end) + (if $used > 0 then {used_by_slot:$used} else {} end)'
+    --argjson used "$used" --argjson created "${c:-0}" '{path:$path,branch:$branch,upstream:$up,dirty:$dirty,unpushed:$unpushed}
+      + (if $st != "" then {status:$st} else {} end) + (if $used > 0 then {used_by_slot:$used} else {} end)
+      + (if $created > 0 then {created:$created} else {} end)'
 done
 true
 `
@@ -806,27 +816,378 @@ func parseWorktrees(b []byte) ([]Worktree, error) {
 	return out, nil
 }
 
-// RemoveWorktree removes a worktree that Safe said loses nothing. Agents'
-// worktrees are worktrunk's (wt), and wt removes them when the container has
-// it: the branch goes too once it is merged, and stays when it is not. It
-// runs no hooks: a repository's own need an approval nobody is there to
-// give, and the fleet's guard is for agents, not fleetd. Every worktree an
-// agent makes is locked, which wt and git both respect, so it is unlocked
-// first, and locked again if it is not removed after all.
-func (a *Agent) RemoveWorktree(ctx context.Context, w Worktree) error {
-	if !w.Safe() {
-		return fmt.Errorf("worktree %s has unpushed or uncommitted work, or a sibling slot works in it; it is never removed by the fleet", w.Path)
-	}
-	_, err := a.C.Sh(ctx, removeWorktreeScript, w.Path)
-	return err
+// RescueScript rescues a worktree's work found nowhere else, then removes
+// it, keeping its branch, in two steps so the caller can look again in
+// between. Changes not committed (hidden ones too: assume-unchanged,
+// skip-worktree, untracked files status would not show) go in a snapshot
+// commit on top of HEAD (a temporary index; the branch and the worktree's
+// own index are not touched); it, or HEAD when only commits no remote has,
+// is pushed to a new ref refs/fleet/rescue/<task>/<unix-nanos>-<shortsha>,
+// never forced and never written over. The branch itself is never pushed.
+// Commits only the worktree's own git dir holds (its HEAD reflog, ORIG_HEAD,
+// a merge, pick or revert's heads, a rebase's autostash) or a stash made on
+// its branch, that no branch, tag or remote has, are parents of that
+// commit: rescued too.
+//
+// Ignored files are not work and are not rescued. An untracked file over
+// the size cap or on the deny-list is not either, nor any path with a
+// control character, and each keeps the worktree for review; so does an
+// ignored file on the deny-list written since the worktree was made (by
+// .gitignore, .git/info/exclude or a global ignore file alike), a stash made
+// on its branch, a rebase, merge, pick, revert or bisect in progress, and a
+// lock not fleet's own (git worktree lock: leave it alone). A repository or
+// submodule inside it with work found nowhere else (a stash, any branch or
+// tag no remote has) keeps it, always.
+//
+// $1 is the worktree, $2 the task, $3 the step: dry (say what rescue would
+// do), rescue (snapshot and push, then print a marker), release (rescue,
+// but what is kept for review goes too), safe (rescue nothing: a marker
+// only when there is nothing to rescue or review) or drop (remove it,
+// unless anything changed since the marker), $4 the remote ("" is origin, as
+// the worktree's own repository defines it), $5 a time (unix seconds; 0 for
+// none) after which nothing in it may have changed, or it is in use again
+// and left alone, $6 the size cap in bytes, $7 drop's marker, $8 1 when drop
+// may force (its work was rescued), $9 the key of its last rescue and ${10}
+// that rescue's ref: unchanged since, and the ref still on the remote, it is
+// not pushed again. It prints one line:
+// <result> TAB <ref> TAB <why> TAB <marker>; result is one of the Rescue*
+// constants, and a marker's second word is the worktree's key. A check
+// that cannot run keeps the worktree.
+const RescueScript = cleanup.ContainerGit + cleanup.GitHelpers + rescueScript
+
+// RescueHostScript is RescueScript for a worktree under the shared code, on
+// fleetd's machine: its git through safegit's gate (cleanup.RunHost).
+const RescueHostScript = cleanup.HostGit + cleanup.GitHelpers + rescueScript
+
+const rescueScript = `d=$1 task=$2 step=$3 remote=${4:-origin} since=${5:-0} max=${6:-0} mark=$7 force=$8 last=$9 lastref=${10}
+# Names are the agent's: no control character reaches the line.
+say() { printf '%s\t%s\t%s\t%s\n' "$1" "$(printf '%s' "$2" | tr '[:cntrl:]' '?')" "$(printf '%s' "$3" | tr '[:cntrl:]' '?')" "$(printf '%s' "$4" | tr '[:cntrl:]' '?')"; exit 0; }
+case $step in dry | rescue | release | safe | drop) ;; *) echo "rescue: no step $step" >&2; exit 2 ;; esac
+[ "$max" -gt 0 ] 2>/dev/null || max=5242880
+[ -e "$d/.git" ] || say gone "" "no worktree at $d"
+tmpd=$(mktemp -d) || say failed "" "no temporary directory"
+trap 'rm -rf "$tmpd"' EXIT
+
+# newer T says what in it, not git's own, was written or moved after T
+# (unix seconds, with a fraction), or that it cannot tell.
+newer() {
+	_t=$(mktemp) || { echo "cannot tell what in $d changed"; return; }
+	if ! reftime "$_t" "$1"; then rm -f "$_t"; echo "cannot tell what in $d changed"; return; fi
+	_u=$(find "$d" -xdev \( -newer "$_t" -o -cnewer "$_t" \) ! -name .git ! -path '*/.git/*' -print -quit 2>/dev/null)
+	_rc=$?
+	rm -f "$_t"
+	if [ -n "$_u" ]; then echo "$_u changed"; elif [ "$_rc" != 0 ]; then echo "cannot read all of $d"; fi
 }
 
-const removeWorktreeScript = `repo=$(dirname "$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)")
-git -C "$repo" worktree unlock "$1" 2>/dev/null
-if command -v wt >/dev/null 2>&1; then
-  wt -C "$repo" remove --foreground --no-hooks "$1" >&2 && exit 0
-else
-  git -C "$repo" worktree remove "$1" && exit 0
+# busy says which process works in it, or that it cannot tell. It runs in
+# the agent's container (its pid namespace: every process it sees is that
+# agent's) or, for the shared code, on fleetd's machine. A process whose cwd
+# it cannot read is skipped (ssh-agent and gpg-agent make themselves
+# non-dumpable, setsid and chdir to /), unless it is in a claude process's
+# session: what a session runs that hides its cwd keeps the worktree.
+busy() {
+	_P=${FLEET_TEST_PROC:-/proc}
+	if readlink "$_P/self/cwd" >/dev/null 2>&1; then
+		_hid= _ses=
+		for _p in "$_P"/[0-9]*; do
+			if _c=$(readlink "$_p/cwd" 2>/dev/null); then
+				case $_c/ in "$d"/*) echo "process ${_p##*/} works in $d"; return ;; esac
+				[ "$(cat "$_p/comm" 2>/dev/null)" != claude ] || _ses="$_ses $(sid "$_p") "
+			elif [ -O "$_p" ] && [ -e "$_p/status" ] && ! grep -q '^State:[[:space:]]*Z' "$_p/status" 2>/dev/null; then
+				_s=$(sid "$_p")
+				[ -n "$_s" ] || { echo "cannot tell where process ${_p##*/} works"; return; }
+				_hid="$_hid ${_p##*/}:$_s"
+			fi
+		done
+		for _h in $_hid; do
+			case $_ses in *" ${_h#*:} "*) echo "cannot tell where process ${_h%%:*} works, in a claude session"; return ;; esac
+		done
+	elif command -v lsof >/dev/null 2>&1; then
+		lsof -a -d cwd -Fn 2>/dev/null | while IFS= read -r _l; do
+			case $_l/ in n"$d"/*) echo "a process works in $d"; break ;; esac
+		done
+	else
+		echo "cannot tell which processes work in $d"
+	fi
+}
+# sid is a process's session (/proc/<pid>/stat, readable whatever its cwd).
+sid() { sed 's/.*) //' "$1/stat" 2>/dev/null | cut -d' ' -f4; }
+
+# nested says why a repository or submodule inside it holds work found
+# nowhere else: changes not committed, commits no remote has on any branch,
+# tag or HEAD, or a stash.
+nested() {
+	find "$d" -xdev -mindepth 2 -name .git -prune -print 2>/dev/null | while IFS= read -r g; do
+		n=${g%/.git}
+		if ! s=$(sgit -C "$n" --no-optional-locks status --porcelain 2>/dev/null); then echo "git cannot read $n"; break; fi
+		if [ -n "$s" ]; then echo "uncommitted changes in $n"; break; fi
+		if ! t=$(snap "$n"); then echo "git cannot read $n"; break; fi
+		if [ "$t" != "$(base "$n")" ]; then echo "uncommitted changes in $n"; break; fi
+		refs="--branches --tags"
+		if sgit -C "$n" rev-parse -q --verify HEAD >/dev/null 2>&1; then refs="HEAD $refs"; fi
+		if ! c=$(sgit -C "$n" rev-list --count $refs --not --remotes 2>/dev/null); then echo "git cannot count the commits in $n"; break; fi
+		if [ "$c" != 0 ]; then echo "$c unpushed in $n"; break; fi
+		if ! st=$(sgit -C "$n" stash list 2>/dev/null); then echo "git cannot read the stash in $n"; break; fi
+		if [ -n "$st" ]; then echo "a stash in $n"; break; fi
+	done
+}
+
+if [ "$since" != 0 ]; then
+	u=$(newer "$since")
+	[ -z "$u" ] || say used "" "$u since its task ended"
 fi
-git -C "$repo" worktree lock --reason fleet "$1" 2>/dev/null
-exit 1`
+common=$(sgit -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || say failed "" "git cannot read $d"
+gd=$(sgit -C "$d" rev-parse --path-format=absolute --git-dir 2>/dev/null) || say failed "" "git cannot read $d"
+case $common in */.git) repo=${common%/.git} ;; *) repo=$common ;; esac
+b=$(sgit -C "$d" symbolic-ref --short -q HEAD) || b="(no branch)"
+
+# ops is what git has in progress in it.
+ops() {
+	for _o in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG sequencer; do
+		[ ! -e "$gd/$_o" ] || printf '%s ' "$_o"
+	done
+}
+
+# lock is its lock's reason, "-" when it is not locked.
+lock() { if [ -f "$gd/locked" ]; then cat "$gd/locked"; else echo -; fi; }
+foreign() { case $1 in - | fleet | "fleet "*) return 1 ;; esac; }
+
+# lost writes to $tmpd/tips the commits only its git dir or a stash on its
+# branch holds, that no branch, tag, remote nor HEAD has, fewest that reach
+# them all, and prints how many commits that is.
+lost() {
+	{
+		sgit -C "$d" reflog show --format=%H HEAD 2>/dev/null
+		for _f in ORIG_HEAD MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD MERGE_AUTOSTASH rebase-merge/autostash rebase-apply/autostash rebase-merge/orig-head rebase-apply/orig-head; do
+			[ ! -f "$gd/$_f" ] || cat "$gd/$_f"
+		done
+		sgit -C "$d" stash list --format='%H %gs' 2>/dev/null | grep -iF -- " on $b:" | cut -d' ' -f1
+	} | grep -E '^[0-9a-f]{40}([0-9a-f]{24})?$' | sort -u >"$tmpd/cands"
+	: >"$tmpd/tips"
+	[ -s "$tmpd/cands" ] || { echo 0; return 0; }
+	sgit -C "$d" cat-file --batch-check='%(objectname) %(objecttype)' <"$tmpd/cands" 2>/dev/null | sed -n 's/ commit$//p' >"$tmpd/live"
+	[ -s "$tmpd/live" ] || { echo 0; return 0; }
+	_h=$(sgit -C "$d" rev-parse -q --verify HEAD)
+	sgit -C "$d" rev-list $(cat "$tmpd/live") --not $_h --branches --tags --remotes >"$tmpd/lost" 2>/dev/null || return 1
+	[ -s "$tmpd/lost" ] || { echo 0; return 0; }
+	grep -Fxf "$tmpd/lost" "$tmpd/live" >"$tmpd/t" || :
+	sgit -C "$d" merge-base --independent $(cat "$tmpd/t") >"$tmpd/tips" 2>/dev/null || return 1
+	wc -l <"$tmpd/lost" | tr -d ' '
+}
+
+# skey hashes what else it holds that removing it loses: its lock ($1),
+# what is in progress ($2), how many commits lost found ($3) and their tips.
+skey() { printf 'lock %s\nops %s\nlost %s\n%s\n' "$1" "$2" "$3" "$4" | sgit -C "$d" hash-object --stdin; }
+
+# drop removes the worktree, keeping its branch; locked again, as it was,
+# if it stays.
+drop() {
+	_lr=$(lock)
+	sgit -C "$repo" worktree unlock "$d" 2>/dev/null
+	if [ -z "$FLEET_NO_WT" ] && command -v wt >/dev/null 2>&1; then
+		wt -C "$repo" remove --foreground --no-hooks --no-delete-branch $1 "$d" >&2 && return 0
+	else
+		sgit -C "$repo" worktree remove $1 "$d" >&2 && return 0
+	fi
+	case $_lr in
+	-) ;;
+	"") sgit -C "$repo" worktree lock "$d" 2>/dev/null ;;
+	*) sgit -C "$repo" worktree lock --reason "$_lr" "$d" 2>/dev/null ;;
+	esac
+	return 1
+}
+
+# key is what it holds: HEAD, the tree snap reads and skey's hash.
+key() {
+	_h=$(sgit -C "$d" rev-parse -q --verify HEAD) || _h=none
+	_a=$(snap "$d") || return 1
+	_n=$(lost) || return 1
+	_s=$(skey "$(lock)" "$(ops)" "$_n" "$(cat "$tmpd/tips")") || return 1
+	echo "$_h:$_a:$_s"
+}
+
+if [ "$step" = drop ]; then
+	at=${mark%% *} was=${mark#* }
+	[ -n "$at" ] && [ -n "$was" ] && [ "$at" != "$mark" ] || say failed "" "no marker to remove $d by"
+	u=$(newer "$at")
+	[ -z "$u" ] || say used "" "$u during the rescue"
+	w=$(nested)
+	[ -z "$w" ] || say failed "" "$w: kept"
+	now=$(key) || say failed "" "could not read $d"
+	[ "$now" = "$was" ] || say used "" "$d changed during the rescue"
+	u=$(busy)
+	[ -z "$u" ] || say used "" "$u"
+	u=$(newer "$at")
+	[ -z "$u" ] || say used "" "$u during the rescue"
+	if [ "$force" = 1 ]; then f=--force; else f=; fi
+	drop $f || say failed "" "could not remove $d"
+	say removed "" "removed"
+fi
+
+at=$(date +%s.%N)
+w=$(nested)
+[ -z "$w" ] || say failed "" "$w: not rescued, kept"
+head=$(sgit -C "$d" rev-parse -q --verify HEAD)
+unp=0
+if [ -n "$head" ]; then
+	unp=$(sgit -C "$d" rev-list --count HEAD --not --remotes 2>/dev/null) || say failed "" "git cannot count the commits in $d"
+fi
+lr=$(lock)
+op=$(ops)
+nl=$(lost) || say failed "" "git cannot read the reflog of $d"
+tips=$(cat "$tmpd/tips")
+
+# skip takes paths NUL-separated (K: untracked or tracked) and adds those
+# never pushed to $S, NUL-separated, and to stdout, one a line, readable:
+# any with a control character; untracked, on the deny-list or over $M.
+skip='for p; do
+	w=
+	case $p in *[[:cntrl:]]*) w=1 ;; esac
+	if [ -z "$w" ] && [ "$K" = untracked ]; then
+		case /$p in
+		*/.env* | *.pem | *.key | */id_* | */.secrets/* | *.p12 | */credentials*) w=1 ;;
+		*) if [ -L "$D/$p" ]; then sz=0; else sz=$(wc -c <"$D/$p" 2>/dev/null | tr -d " ") || sz=; fi
+			[ -n "$sz" ] && [ "$sz" -le "$M" ] || w=1 ;;
+		esac
+	fi
+	[ -z "$w" ] || { printf "%s\0" "$p" >>"$S"; printf "%s" "$p" | tr "[:cntrl:]" "?"; echo; }
+done'
+: >"$tmpd/skip"
+sgit -C "$d" ls-files -z --others --exclude-standard >"$tmpd/untracked" 2>/dev/null || say failed "" "git cannot list the files of $d"
+skipped=$(K=untracked D=$d M=$max S=$tmpd/skip xargs -0 sh -c "$skip" sh <"$tmpd/untracked") || say failed "" "could not read the files of $d"
+all=$(snap "$d") || say failed "" "could not snapshot $d"
+bt=$(base "$d")
+ch=0
+if [ "$all" != "$bt" ]; then
+	sgit -C "$d" diff-tree -r -z --name-only "$bt" "$all" >"$tmpd/changed" 2>/dev/null || say failed "" "git cannot diff $d"
+	ch=$(tr -cd '\0' <"$tmpd/changed" | wc -c | tr -d ' ')
+	[ "$ch" -gt 0 ] || ch=1
+	more=$(K=tracked S=$tmpd/skip xargs -0 sh -c "$skip" sh <"$tmpd/changed") || say failed "" "could not read the files of $d"
+	skipped=$(printf '%s\n%s\n' "$skipped" "$more" | grep . | sort -u)
+fi
+list() { _l=$(printf '%s\n' "$1" | grep . | head -n 10 | paste -sd, - | sed 's/,/, /g'); [ "$(printf '%s\n' "$1" | grep -c .)" -le 10 ] || _l="$_l, …"; echo "$_l"; }
+# Ignored files on the deny-list written since it was made (.env and the
+# like): not rescued, so it stays for review. check-ignore reads every
+# ignore file: .gitignore, .git/info/exclude, core.excludesFile.
+ign=$(cd "$d" && find . -xdev -name .git -prune -o -type f \( -name '.env*' -o -name '*.pem' -o -name '*.key' -o -name 'id_*' -o -name '*.p12' -o -name 'credentials*' -o -path '*/.secrets/*' \) -newer .git -print0 2>/dev/null |
+	sgit -C "$d" check-ignore -z --stdin 2>/dev/null | tr '\n' '?' | tr '\0' '\n' | tr '\001-\011\013-\037\177' '?' | sed 's|^\./||')
+st=$(sgit -C "$d" stash list --format=%gs 2>/dev/null) || say failed "" "git cannot read the stash of $d"
+stashed=$(printf '%s\n' "$st" | grep -ciF -- "on $b:")
+sk=$(skey "$lr" "$op" "$nl" "$tips") || say failed "" "could not read $d"
+key=${head:-none}:$all:$sk
+held=
+[ -z "$skipped" ] || held="not rescued: $(list "$skipped")"
+[ -z "$ign" ] || held="${held:+$held; }ignored, on the deny-list and written since it was made: $(list "$ign")"
+[ "$stashed" = 0 ] || held="${held:+$held; }$stashed stashed on $b"
+[ -z "$op" ] || held="${held:+$held; }in progress: ${op% }"
+! foreign "$lr" || held="${held:+$held; }locked: ${lr:-no reason}"
+[ "$step" != release ] || held=
+why=
+[ "$ch" = 0 ] || why="$ch uncommitted"
+[ "$unp" = 0 ] || why="${why:+$why, }$unp unpushed"
+[ "$nl" = 0 ] || why="${why:+$why, }$nl only in its reflog, git dir or a stash"
+if [ "$step" = safe ] && [ -n "$why$held" ]; then
+	say used "" "${why:-nothing to rescue}${held:+; $held}: kept"
+fi
+if [ -z "$why" ]; then
+	clean="clean, every commit on a remote"
+	if [ -n "$held" ]; then
+		[ "$step" != dry ] || say would-keep "" "$clean; kept for review: $held"
+		say pending-review "" "$clean; kept for review: $held" "$at $key"
+	fi
+	[ "$step" != dry ] || say would-remove "" "$clean"
+	say ready "" "$clean" "$at $key"
+fi
+if [ "$step" = dry ]; then
+	[ -z "$held" ] || say would-rescue "refs/fleet/rescue/$task/…" "$why: rescue to $remote, then keep it for review: $held"
+	say would-rescue "refs/fleet/rescue/$task/…" "$why: rescue to $remote, then remove"
+fi
+if [ -n "$last" ] && [ "$key" = "$last" ] && [ -n "$lastref" ] && sgit -C "$d" ls-remote --exit-code "$remote" "$lastref" >/dev/null 2>&1; then
+	[ -z "$held" ] || say pending-review "" "$why, unchanged since its last rescue; kept for review: $held" "$at $key"
+	say ready "" "$why, unchanged since its last rescue" "$at $key"
+fi
+c=$head
+if [ "$ch" != 0 ] || [ -n "$tips" ]; then
+	tr=$(snap "$d" "$tmpd/skip") || say failed "" "could not snapshot $d"
+	ps=${head:+-p $head}
+	for p in $tips; do ps="$ps -p $p"; done
+	c=$(GIT_AUTHOR_NAME=fleetd GIT_AUTHOR_EMAIL=fleetd@localhost GIT_COMMITTER_NAME=fleetd GIT_COMMITTER_EMAIL=fleetd@localhost \
+		sgit -C "$d" commit-tree "$tr" $ps -m "fleet: rescue of $d, task $task") || say failed "" "could not snapshot $d"
+fi
+ref=refs/fleet/rescue/$task/$(date +%s%N)-$(sgit -C "$d" rev-parse --short --end-of-options "$c")
+# git check-ref-format's rules for what a task id may add (the gate's git
+# takes no check-ref-format).
+case /$task/ in
+*[!A-Za-z0-9._/-]* | *//* | */.* | *..* | *.lock/*) say failed "" "$ref is no ref name" ;;
+esac
+sgit -C "$d" update-ref "$ref" "$c" "" || say failed "" "could not write $ref"
+if ! sgit -C "$d" push -q "$remote" "$ref:$ref" >&2; then
+	sgit -C "$d" update-ref -d "$ref" "$c" 2>/dev/null
+	say pending "$ref" "$why: could not push $ref to $remote"
+fi
+[ -z "$held" ] || say pending-review "$ref" "$why, pushed to $remote; kept for review: $held" "$at $key"
+say ready "$ref" "$why, pushed to $remote" "$at $key"
+`
+
+// What RescueScript did, or would do. Ready is a rescue's step done: the
+// worktree may go, by its marker.
+const (
+	RescueGone          = "gone"
+	RescueUsed          = "used"
+	RescueReady         = "ready"
+	RescueRemoved       = "removed"
+	RescueRescued       = "rescued"
+	RescuePending       = "pending"
+	RescuePendingReview = "pending-review"
+	RescueFailed        = "failed"
+	RescueWouldRemove   = "would-remove"
+	RescueWouldRescue   = "would-rescue"
+	RescueWouldKeep     = "would-keep"
+)
+
+// Rescue is RescueScript's line. Mark is a ready rescue's marker, for the
+// drop step; a ready or pending-review one's second word is its Key.
+type Rescue struct {
+	Result, Ref, Why, Mark string
+}
+
+// Key is what the worktree held at the rescue, "" when not said: the next
+// rescue's $9.
+func (r Rescue) Key() string {
+	_, k, _ := strings.Cut(r.Mark, " ")
+	return k
+}
+
+// ParseRescue reads RescueScript's line.
+func ParseRescue(out []byte) (Rescue, error) {
+	l := strings.TrimRight(string(out), "\n")
+	if i := strings.LastIndexByte(l, '\n'); i >= 0 {
+		l = l[i+1:]
+	}
+	f := strings.SplitN(l, "\t", 4)
+	if len(f) != 4 {
+		return Rescue{}, fmt.Errorf("rescue line %q", l)
+	}
+	switch f[0] {
+	case RescueGone, RescueUsed, RescueReady, RescueRemoved, RescueRescued, RescuePending, RescuePendingReview, RescueFailed, RescueWouldRemove, RescueWouldRescue, RescueWouldKeep:
+	default:
+		return Rescue{}, fmt.Errorf("rescue line %q: no result %q", l, f[0])
+	}
+	return Rescue{Result: f[0], Ref: f[1], Why: f[2], Mark: f[3]}, nil
+}
+
+// SessionUsingScript prints the slot whose current session's transcript
+// names $1 ("1" for the first), or its branch $2 when that has a slash
+// (fleet/agent-01/x; main is in every transcript), or nothing.
+const SessionUsingScript = `B="${FLEET_WORK:-/work}/.fleet"
+for f in "$B/current" "$B"/slot-*/current; do
+  [ -f "$f" ] || continue
+  sid=$(cat "$f" 2>/dev/null); [ -n "$sid" ] || continue
+  case "$f" in "$B/current") k=1 ;; *) k=${f%/current}; k=${k##*/slot-} ;; esac
+  for t in "$HOME"/.claude/projects/*/"$sid".jsonl; do
+    [ -f "$t" ] || continue
+    grep -qF -- "$1" "$t" 2>/dev/null && { echo "$k"; exit 0; }
+    case $2 in */*) grep -qF -- "$2" "$t" 2>/dev/null && { echo "$k"; exit 0; } ;; esac
+  done
+done
+true`

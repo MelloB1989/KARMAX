@@ -235,6 +235,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/archives/{id...}` | full | `fleetctl archive show` | one archive |
 | `DELETE /v1/archives` | full | `fleetctl archive prune` | delete archives older than a cutoff |
 | `POST /v1/cleanup` | full | `fleetctl cleanup` | a cleanup pass now (`dry_run`: delete nothing): what finished work left unused for `cleanup.stale`, deleted or kept, per place; 409 while a pass runs |
+| `POST /v1/cleanup/release` | full | `fleetctl cleanup release` | a task's recorded worktrees (or one by `target` path) become no task's; `drop` rescues each a last time, then removes it; 404 when none is recorded |
 | `POST /v1/up` | full | `fleetctl up` | docker compose up for hosts (the plan and `--when-idle` are host-side) |
 | `POST /v1/down` | full | `fleetctl down` | docker compose down for hosts |
 | `POST /v1/render` | full | `fleetctl render` | regenerate env files, compose files and briefs |

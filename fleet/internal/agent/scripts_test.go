@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -19,6 +20,23 @@ import (
 // The container-side scripts, run for real: a fake `docker` runs the command
 // locally, HOME and FLEET_WORK point at a temp dir, and tmux runs on a
 // private socket. What this cannot reach is the image itself (spike, phase 2).
+
+// killGroup ends cmd and everything it started: agent-run's sleeps and loops
+// would otherwise outlive the test as orphans.
+func killGroup(cmd *exec.Cmd) {
+	if cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	_ = cmd.Wait()
+}
+
+// agentRun is agent-run in its own process group, ended whole when the test does.
+func agentRun(t *testing.T) *exec.Cmd {
+	cmd := exec.Command("sh", "../../../packaging/fleet/agent-run")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	t.Cleanup(func() { killGroup(cmd) })
+	return cmd
+}
 
 type local struct {
 	t    *testing.T
@@ -328,53 +346,6 @@ func TestWorktreesScriptForReal(t *testing.T) {
 	if w := byPath[broken]; w.Safe() || w.Dirty != -1 || w.Unpushed != -1 {
 		t.Fatalf("unreadable: %+v", w)
 	}
-	if err := l.a.RemoveWorktree(ctx, byPath[dirty]); err == nil {
-		t.Fatal("removed a worktree with unpushed work")
-	}
-	// worktrunk (a stand-in) removes it when the container has wt: unlocked
-	// first, from the repository, no hooks.
-	log := filepath.Join(t.TempDir(), "wt.log")
-	t.Setenv("WT_LOG", log)
-	fakeWT := `#!/bin/bash
-echo "$@" >> "$WT_LOG"
-[ -z "$WT_FAIL" ] || { echo "wt: no" >&2; exit 1; }
-exec git -C "$2" worktree remove "${@: -1}"
-`
-	if err := os.WriteFile(filepath.Join(l.bin, "wt"), []byte(fakeWT), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := l.a.RemoveWorktree(ctx, byPath[clean]); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(clean); !os.IsNotExist(err) {
-		t.Fatal("the clean, pushed worktree is still there")
-	}
-	if b, _ := os.ReadFile(log); strings.TrimSpace(string(b)) != "-C "+repo+" remove --foreground --no-hooks "+clean {
-		t.Fatalf("wt ran as %q", b)
-	}
-	// wt failing leaves it there, locked again.
-	t.Setenv("WT_FAIL", "1")
-	if err := l.a.RemoveWorktree(ctx, byPath[noU]); err == nil {
-		t.Fatal("wt failed, yet the removal did not")
-	}
-	if out, _ := exec.Command("git", "-C", repo, "worktree", "list", "--porcelain").Output(); !strings.Contains(string(out), "worktree "+noU+"\n") ||
-		!strings.Contains(strings.SplitN(string(out), "worktree "+noU+"\n", 2)[1], "locked") {
-		t.Fatalf("not kept locked:\n%s", out)
-	}
-	// Without wt (an image before it), git removes it.
-	if err := os.Remove(filepath.Join(l.bin, "wt")); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", l.bin+":/usr/local/bin:/usr/bin:/bin")
-	if _, err := exec.LookPath("wt"); err == nil {
-		t.Skip("wt is installed system-wide here: the git fallback cannot be tried")
-	}
-	if err := l.a.RemoveWorktree(ctx, byPath[noU]); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(noU); !os.IsNotExist(err) {
-		t.Fatal("without wt, the worktree is still there")
-	}
 }
 
 func TestEventScriptRecordsPreToolUse(t *testing.T) {
@@ -590,7 +561,7 @@ func TestAgentRunHoldsOffWhileHomeIsUnwritable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Chmod(l.home, 0o755)
-	cmd := exec.Command("sh", "../../../packaging/fleet/agent-run")
+	cmd := agentRun(t)
 	code := t.TempDir() // a code dir with something in it, so that check passes
 	if err := os.Mkdir(filepath.Join(code, "repo"), 0o755); err != nil {
 		t.Fatal(err)
@@ -599,7 +570,6 @@ func TestAgentRunHoldsOffWhileHomeIsUnwritable(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
 	log := filepath.Join(l.work, ".fleet", "events.jsonl")
 	var lines []string
 	for i := 0; i < 100 && len(lines) < 2; i++ { // two lines: it retries
@@ -632,7 +602,7 @@ func TestAgentRunExitsWhenTheCodeDirIsEmpty(t *testing.T) {
 	if err := os.MkdirAll(code, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("sh", "../../../packaging/fleet/agent-run")
+	cmd := agentRun(t)
 	cmd.Env = append(os.Environ(), "FLEET_AGENT=agent-03", "FLEET_CODE="+code, "FLEET_CODE_RETRY=0")
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
@@ -701,12 +671,11 @@ func TestAgentRunInstallsTheSkillsAndTheFleetMCPServerOnEveryStart(t *testing.T)
 	l.file(".claude.json", `{"mcpServers": {"other": {"command": "x"}}, "userID": "keep"}`)
 	l.file(".claude/skills/fleet-agent/SKILL.md", "stale")
 	l.file(".claude/skills/mine/SKILL.md", "mine")
-	cmd := exec.Command("sh", "../../../packaging/fleet/agent-run")
+	cmd := agentRun(t)
 	cmd.Env = append(os.Environ(), "FLEET_AGENT=agent-03", "FLEET_CODE="+code, "FLEET_OPT="+opt)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
 	var cj struct {
 		UserID     string `json:"userID"`
 		MCPServers map[string]struct {

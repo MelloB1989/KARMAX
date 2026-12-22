@@ -10,32 +10,29 @@
 package cleanup
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
-	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
 // Script is the script for an agent's container, where its git is the
 // agent's own.
-const Script = containerGit + script
+const Script = ContainerGit + GitHelpers + script
 
-// script cleans up, with sgit for git, which its runner defines. $1 is the
-// cutoff (unix seconds), $2 is 1 for a dry run, $3 is the mode: work (an
-// agent's container: its /work and its caches) or dirs (every entry of the
-// directories that follow). It prints one line per item it did not leave alone: <deleted|would|kept> TAB <KiB> TAB <path> TAB
+// script cleans up, with sgit for git, which its runner defines. $1 is the cutoff (unix seconds), $2 is 1 for a dry run,
+// $3 is the mode: work (an agent's container: its /work and its caches) or
+// dirs (every entry of the directories that follow). It prints one line per
+// item it did not leave alone: <deleted|would|kept> TAB <KiB> TAB <path> TAB
 // <why>. An item in use is not one yet, and is not said.
 //
 // In /work, .fleet (fleetd's and agent-run's own files), .claude (Claude
 // Code's, for sessions in /work) and code (a sandbox's code volume) are never
-// items, nor is any mount; wt, inbox and .secrets are directories of items. Caches are not anyone's work, so no git check: Go's
+// items, nor is any mount; wt, inbox and .secrets are directories of items,
+// and an item of .secrets goes only once a dry run has listed it. Caches are not anyone's work, so no git check: Go's
 // build cache goes by entry (Go marks an entry used by its mtime), Go's
 // module cache by module version and download zip, and every other cache
 // directory by what sits in it.
@@ -43,8 +40,7 @@ const script = `cut=$1 dry=$2 mode=$3
 shift 3
 ref=$(mktemp) || exit 1
 trap 'rm -f "$ref"' EXIT
-# GNU's touch and date, else BSD's (macOS)
-touch -d "@$cut" "$ref" 2>/dev/null || TZ=UTC0 touch -t "$(date -u -r "$cut" +%Y%m%d%H%M.%S)" "$ref" || exit 1
+reftime "$ref" "$cut" || exit 1
 say() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4"; }
 kib() { du -skx -- "$1" 2>/dev/null | cut -f1; }
 plural() { if [ "$1" = 1 ]; then echo "1 $2"; else echo "$1 $3"; fi; }
@@ -60,8 +56,9 @@ used() {
 }
 
 # unsafe P says why deleting P would lose work found nowhere else: a git
-# checkout in it with changes not committed, or with commits no remote has
-# (a worktree's own HEAD; a repository of its own, every branch too).
+# checkout in it with changes not committed (hidden ones too), commits no
+# remote has, or a stash. A linked worktree of a repository outside P loses
+# only its HEAD; any other repository, every branch, tag and stash too.
 unsafe() {
 	find "$1" -xdev -name .git -prune -print 2>/dev/null | while IFS= read -r g; do
 		d=${g%/.git}
@@ -69,36 +66,47 @@ unsafe() {
 			echo "git cannot read $d"; break
 		fi
 		if [ -n "$s" ]; then echo "uncommitted changes in $d"; break; fi
+		if ! t=$(snap "$d"); then echo "git cannot read $d"; break; fi
+		if [ "$t" != "$(base "$d")" ]; then echo "uncommitted changes in $d"; break; fi
+		own=1
+		gd=$(sgit -C "$d" rev-parse --path-format=absolute --git-dir 2>/dev/null)
+		common=$(sgit -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+		if [ "$gd" != "$common" ]; then case $common/ in "$1"/*) ;; *) own=0 ;; esac; fi
 		refs=
-		if sgit -C "$d" rev-parse -q --verify HEAD >/dev/null 2>&1; then refs=HEAD; fi
-		if [ -d "$g" ]; then refs="$refs --branches"; fi
-		[ -n "$refs" ] || continue
-		if ! n=$(sgit -C "$d" rev-list --count $refs --not --remotes 2>/dev/null); then
-			echo "git cannot count the commits in $d"; break
+		if [ "$own" = 1 ]; then refs="--branches --tags"; fi
+		if sgit -C "$d" rev-parse -q --verify HEAD >/dev/null 2>&1; then refs="HEAD $refs"; fi
+		if [ -n "$refs" ]; then
+			if ! n=$(sgit -C "$d" rev-list --count $refs --not --remotes 2>/dev/null); then
+				echo "git cannot count the commits in $d"; break
+			fi
+			if [ "$n" != 0 ]; then echo "$(plural "$n" commit commits) no remote has in $d"; break; fi
 		fi
-		if [ "$n" != 0 ]; then echo "$(plural "$n" commit commits) no remote has in $d"; break; fi
+		[ "$own" = 1 ] || continue
+		if ! st=$(sgit -C "$d" stash list 2>/dev/null); then echo "git cannot read the stash in $d"; break; fi
+		if [ -n "$st" ]; then echo "a stash in $d"; break; fi
 	done
 }
 
 # drop P deletes it, and says whether it is gone. A git worktree in it goes
-# through git first, so its repository forgets it, lock and all.
+# through git first, so its repository forgets it, lock and all; never
+# forced: one git will not remove as it is now (changed since unsafe looked)
+# stays, locked again, and so does P.
 drop() {
 	if [ -L "$1" ]; then rm -f -- "$1"; return; fi
-	repos=$(find "$1" -xdev -name .git -type f -prune -print 2>/dev/null | while IFS= read -r g; do
+	left=$(find "$1" -xdev -name .git -type f -prune -print 2>/dev/null | while IFS= read -r g; do
 		d=${g%/.git}
 		gd=$(sgit -C "$d" rev-parse --path-format=absolute --git-dir 2>/dev/null) || continue
 		common=$(sgit -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
 		case $gd in "$common"/worktrees/*) ;; *) continue ;; esac # a submodule's .git file: not a worktree
-		if ! sgit --git-dir="$common" worktree remove -f -f "$d" >/dev/null 2>&1; then
-			sgit --git-dir="$common" worktree unlock "$d" >/dev/null 2>&1
-			printf '%s\n' "$common"
+		sgit --git-dir="$common" worktree unlock "$d" >/dev/null 2>&1
+		if ! sgit --git-dir="$common" worktree remove "$d" >/dev/null 2>&1; then
+			sgit --git-dir="$common" worktree lock --reason fleet "$d" >/dev/null 2>&1
+			printf '%s\n' "$d"
 		fi
 	done)
+	[ -z "$left" ] || return 1
 	chmod -R u+w -- "$1" 2>/dev/null # Go's module cache is read-only
 	rm -rf --one-file-system -- "$1" 2>/dev/null || rm -rfx -- "$1" 2>/dev/null # GNU rm, else BSD rm
-	printf '%s\n' "$repos" | while IFS= read -r r; do
-		[ -z "$r" ] || sgit --git-dir="$r" worktree prune >/dev/null 2>&1
-	done
 	[ ! -e "$1" ]
 }
 
@@ -112,6 +120,22 @@ item() {
 	elif drop "$1"; then say deleted "$k" "$1" unused
 	else say kept "$k" "$1" "could not delete all of it"
 	fi
+}
+
+# secret P LISTED...: a secret file. It goes only once a dry run has listed
+# it: LISTED are the paths the last one did.
+secret() {
+	used "$1" && return 0
+	p=$1
+	shift
+	k=$(kib "$p")
+	if [ "$dry" = 1 ]; then say would "$k" "$p" "a secret file, unused"; return 0; fi
+	for l; do
+		[ "$l" = "$p" ] || continue
+		if drop "$p"; then say deleted "$k" "$p" "a secret file, unused"; else say kept "$k" "$p" "could not delete all of it"; fi
+		return 0
+	done
+	say kept "$k" "$p" "a secret file no dry run has listed yet: fleetctl cleanup --dry-run lists it, the next pass deletes it"
 }
 
 # cached P: a cache's entry.
@@ -149,9 +173,10 @@ work)
 		[ -L "$e" ] || [ "$(stat -c %d "$e")" = "$dev" ] || continue # a mount
 		item "$e"
 	done
-	for d in wt inbox .secrets; do
+	for d in wt inbox; do
 		entries "$W/$d" | while IFS= read -r e; do item "$e"; done
 	done
+	entries "$W/.secrets" | while IFS= read -r e; do secret "$e" "$@"; done
 	H=$HOME
 	gc=${GOCACHE:-$H/.cache/go-build}
 	gp=${GOPATH:-$H/go}
@@ -193,8 +218,14 @@ exit 0
 // in it would not go (a mount, a file it may not remove).
 const NotDeleted = "could not delete all of it"
 
-// Work is the script's arguments for an agent's container.
-func Work(cut time.Time, dry bool) []string { return args(cut, dry, "work") }
+// SecretUnlisted is why a secret file is kept: no dry run listed it.
+const SecretUnlisted = "a secret file no dry run has listed yet: fleetctl cleanup --dry-run lists it, the next pass deletes it"
+
+// Work is the script's arguments for an agent's container; listed are the
+// secret files the last dry run listed there, which may go.
+func Work(cut time.Time, dry bool, listed ...string) []string {
+	return append(args(cut, dry, "work"), listed...)
+}
 
 // Dirs is the script's arguments for the entries of dirs, on fleetd's own
 // machine.
@@ -214,25 +245,8 @@ func args(cut time.Time, dry bool, mode string) []string {
 // the program's own helper (safegit.ServeHelper), which asks this process
 // for each command, else no git at all, and every checkout is then kept.
 func Local(ctx context.Context, args ...string) ([]byte, error) {
-	senv, stop, err := safegit.HelperEnv(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer stop()
-	cmd := exec.CommandContext(ctx, "sh", append([]string{"-c", hostGit + script, "sh"}, args...)...)
-	cmd.Env = append(append(os.Environ(), "FLEET_SAFEGIT="+safegit.HelperArgv()[0]), senv...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return out, fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
-	}
-	return out, nil
+	return RunHost(ctx, HostGit+GitHelpers+script, args...)
 }
-
-// hostGit is git through the helper.
-const hostGit = `sgit() { "$FLEET_SAFEGIT" ` + safegit.HelperArg + ` "$@"; }
-`
 
 // Parse reads the script's lines. Where is left for the caller to say.
 func Parse(out []byte) ([]fleetapi.CleanupItem, error) {

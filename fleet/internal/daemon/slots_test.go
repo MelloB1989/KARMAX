@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -104,6 +105,7 @@ func TestARestartOfSlot2LeavesSlot1Alone(t *testing.T) {
 // in stays, though git says it is clean and pushed.
 func TestRotatingASlotKeepsTheWorktreeItsSiblingWorksIn(t *testing.T) {
 	f, boxes, _ := newSlots(t)
+	steps := fakeRescues(f)
 	f.Tick(context.Background(), t0)
 	b := boxes["agent-01"]
 	b.transcript["s-agent-01"] = transcript
@@ -115,14 +117,35 @@ func TestRotatingASlotKeepsTheWorktreeItsSiblingWorksIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Tick(context.Background(), t0.Add(time.Minute))
+	f.cleanWG.Wait()
 
-	c := b.snapshotCalls()
-	if !slices.Contains(c, "fresh") || !slices.Contains(c, "rmwt /work/wt/mine") || slices.Contains(c, "rmwt /work/wt/theirs") {
-		t.Errorf("slot 1's rotation: %v (want its own worktree removed, its sibling's kept)", c)
+	c, rm := b.snapshotCalls(), steps()
+	if !slices.Contains(c, "fresh") || !slices.Equal(rm, []string{"safe /work/wt/mine", "drop /work/wt/mine"}) {
+		t.Errorf("slot 1's rotation: %v, %v (want its own worktree removed, its sibling's kept)", c, rm)
 	}
 	if c := boxes["agent-01:2"].snapshotCalls(); len(c) != 0 {
 		t.Errorf("rotating slot 1 touched slot 2: %v", c)
 	}
+}
+
+// fakeRescues answers the rescue script as for a clean worktree, and
+// returns what it was asked: "<step> <path>".
+func fakeRescues(f *Fleet) func() []string {
+	var mu sync.Mutex
+	var steps []string
+	f.cleanIn = func(ctx context.Context, worker, script string, args ...string) ([]byte, error) {
+		if script != agent.RescueScript {
+			return nil, nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		steps = append(steps, args[2]+" "+args[0])
+		if args[2] == "drop" {
+			return []byte("removed\t\tremoved\t\n"), nil
+		}
+		return []byte("ready\t\tclean\t1 k\n"), nil
+	}
+	return func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(steps) }
 }
 
 // The container is slot 1's: only it starts one Docker left stopped, and
@@ -486,17 +509,36 @@ func TestAGrantToAnAgentIsItsSlot1sAndASlotReadsItsOwnAndItsTasks(t *testing.T) 
 	}
 }
 
-// An agent with a backlog of old, safe worktrees (its kbuild ones under the
-// shared code, all clean and pushed) has a few removed per rotation, each
-// with a deadline of its own: a tick whose time is already spent does not
-// fail them, and the rest wait for the next rotation.
+// An agent with a backlog of old, safe worktrees (all clean and pushed) has
+// a few removed per rotation, each through the rescue script's safe step and
+// drop, each with a deadline of its own: a tick whose time is already spent
+// does not fail them, and the rest wait for the next rotation.
 func TestARotationRemovesAFewWorktreesOnItsOwnDeadline(t *testing.T) {
 	f, boxes, _ := newSlots(t)
+	var mu sync.Mutex
+	steps := map[string]int{}
+	dead := 0
+	f.cleanIn = func(ctx context.Context, worker, script string, args ...string) ([]byte, error) {
+		if script != agent.RescueScript {
+			return nil, nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if ctx.Err() != nil {
+			dead++
+			return nil, ctx.Err()
+		}
+		steps[args[2]]++
+		if args[2] == "drop" {
+			return []byte("removed\t\tremoved\t\n"), nil
+		}
+		return []byte("ready\t\tclean\t1 k\n"), nil
+	}
 	f.Tick(context.Background(), t0)
 	b := boxes["agent-01"]
 	b.transcript["s-agent-01"] = transcript
 	for i := range 10 {
-		b.wts = append(b.wts, agent.Worktree{Path: fmt.Sprintf("/home/op/code/.worktrees/agent-01/old-%d", i)})
+		b.wts = append(b.wts, agent.Worktree{Path: fmt.Sprintf("/work/wt/old-%d", i)})
 	}
 	if err := f.Assign(context.Background(), "agent-01", "t1", "operator", "", t0); err != nil {
 		t.Fatal(err)
@@ -507,17 +549,11 @@ func TestARotationRemovesAFewWorktreesOnItsOwnDeadline(t *testing.T) {
 	spent, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 	f.Tick(spent, t0.Add(time.Minute))
+	f.cleanWG.Wait()
 
-	removed, dead := 0, 0
-	for _, c := range b.snapshotCalls() {
-		switch {
-		case strings.HasPrefix(c, "rmwt-dead "):
-			dead++
-		case strings.HasPrefix(c, "rmwt "):
-			removed++
-		}
-	}
-	if dead != 0 || removed != removePerRotate {
-		t.Fatalf("removed %d, under a spent context %d; want %d and 0: %v", removed, dead, removePerRotate, b.snapshotCalls())
+	mu.Lock()
+	defer mu.Unlock()
+	if dead != 0 || steps["safe"] != removePerRotate || steps["drop"] != removePerRotate || len(steps) != 2 {
+		t.Fatalf("steps %v, under a spent context %d; want %d safe and drop each, and 0", steps, dead, removePerRotate)
 	}
 }

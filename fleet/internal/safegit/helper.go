@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,6 +27,58 @@ const HelperArg = "__safegit"
 
 // helperSock is the environment variable that names the parent's socket.
 const helperSock = "FLEET_SAFEGIT_SOCK"
+
+// TempEnv names the temporary directory fleetd made for a script's run: the
+// only place the helper takes a GIT_INDEX_FILE from.
+const TempEnv = "FLEET_SAFEGIT_TMP"
+
+// passed are the variables of the script's the helper gives git: a temporary
+// index (rescues snapshot with one), and who a rescue commit is by.
+var passed = []string{"GIT_INDEX_FILE", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"}
+
+// passEnv is the script's passed variables, or why one is refused: an index
+// not directly in TempEnv's directory, a name or email with a control
+// character. A refused one is never dropped: git would use the repo's own
+// index.
+func passEnv() ([]string, error) {
+	var out []string
+	for _, k := range passed {
+		v, ok := os.LookupEnv(k)
+		if !ok {
+			continue
+		}
+		if k == "GIT_INDEX_FILE" {
+			if err := tempIndex(v); err != nil {
+				return nil, err
+			}
+		} else if strings.ContainsFunc(v, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+			return nil, fmt.Errorf("safegit: %s holds a control character", k)
+		}
+		out = append(out, k+"="+v)
+	}
+	return out, nil
+}
+
+// tempIndex checks an index path is a file directly in TempEnv's directory,
+// itself in no git dir.
+func tempIndex(p string) error {
+	tmp := os.Getenv(TempEnv)
+	if tmp == "" || !filepath.IsAbs(tmp) || !filepath.IsAbs(p) {
+		return fmt.Errorf("safegit: GIT_INDEX_FILE %q is not in fleetd's temporary directory", p)
+	}
+	rt, err := filepath.EvalSymlinks(tmp)
+	if err != nil {
+		return fmt.Errorf("safegit: %s: %w", TempEnv, err)
+	}
+	rd, err := filepath.EvalSymlinks(filepath.Dir(p))
+	if err != nil || rd != rt || slices.Contains(strings.Split(rt, string(filepath.Separator)), ".git") {
+		return fmt.Errorf("safegit: GIT_INDEX_FILE %q is not in fleetd's temporary directory", p)
+	}
+	if fi, err := os.Lstat(p); err == nil && !fi.Mode().IsRegular() {
+		return fmt.Errorf("safegit: GIT_INDEX_FILE %q is no file", p)
+	}
+	return nil
+}
 
 var serving atomic.Bool
 
@@ -70,6 +123,12 @@ func helper(args []string) int {
 		fmt.Fprintln(os.Stderr, "safegit: want -C <dir> or --git-dir=<dir>, then a git command")
 		return 2
 	}
+	env, err := passEnv()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	extra = append(extra, env...)
 	return run(dir, extra, args)
 }
 

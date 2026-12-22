@@ -1073,6 +1073,20 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			return nil, context.Cause(r.Context())
 		}
 	}), fullOnly...)
+	route("POST "+fleetapi.PathCleanupRelease, long(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var in fleetapi.CleanupRelease
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(in.Target) == "" {
+			return nil, badRequest{fmt.Errorf("release needs a task or a worktree's path")}
+		}
+		wo, err := opsAs[WorktreeOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		return wo.ReleaseWorktrees(r.Context(), in.Target, in.Drop, time.Now())
+	}), fullOnly...)
 	route("GET /v1/memory/recall", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		if err := operatorWork(r, ops); err != nil {
 			return nil, err

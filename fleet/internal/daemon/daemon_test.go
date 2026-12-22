@@ -129,14 +129,6 @@ func (b *box) DeleteTranscript(_ context.Context, sid string) error {
 	b.log("delete " + sid)
 	return nil
 }
-func (b *box) RemoveWorktree(ctx context.Context, w agent.Worktree) error {
-	if ctx.Err() != nil {
-		b.log("rmwt-dead " + w.Path) // removed under a context already spent
-		return ctx.Err()
-	}
-	b.log("rmwt " + w.Path)
-	return nil
-}
 func (b *box) PullTranscript(_ context.Context, sid string) (*agent.Transcript, error) {
 	body, ok := b.transcript[sid]
 	if !ok {
@@ -308,8 +300,18 @@ func TestDoneArchivesThenStartsFresh(t *testing.T) {
 	b := boxes["agent-03"]
 	b.transcript["s-agent-03"] = transcript
 	b.wts = []agent.Worktree{
-		{Path: "/work/wt/fix", Upstream: "origin/x"},
+		{Path: "/work/wt/fix", Branch: "fleet/agent-03/fix", Upstream: "origin/fleet/agent-03/fix"},
 		{Path: "/work/wt/wip", Dirty: 1},
+	}
+	f.cleanIn = func(ctx context.Context, worker, script string, args ...string) ([]byte, error) {
+		if script != agent.RescueScript {
+			return nil, nil
+		}
+		b.log(args[2] + " " + args[0])
+		if args[2] == "drop" {
+			return []byte("removed\t\tremoved\t\n"), nil
+		}
+		return []byte("ready\t\tclean\t1 k\n"), nil
 	}
 	if err := f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0); err != nil {
 		t.Fatal(err)
@@ -318,11 +320,16 @@ func TestDoneArchivesThenStartsFresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Tick(context.Background(), t0)
+	f.cleanWG.Wait()
 
-	// Verified, then stopped (fresh), then cleaned up — never the reverse.
-	want := []string{"fresh", "reap s-agent-03", "delete s-agent-03", "rmwt /work/wt/fix"}
-	if !slices.Equal(b.calls, want) {
-		t.Fatalf("calls = %q, want %q", b.calls, want)
+	// Verified, then stopped (fresh), then the task's worktree rescued and
+	// removed — never the reverse. The dirty one of no task stays.
+	want := []string{"fresh", "reap s-agent-03", "delete s-agent-03", "rescue /work/wt/fix", "drop /work/wt/fix"}
+	if c := b.snapshotCalls(); !slices.Equal(c, want) {
+		t.Fatalf("calls = %q, want %q", c, want)
+	}
+	if rows, _ := f.db.TaskWorktrees("T1"); len(rows) != 1 || rows[0].Path != "/work/wt/fix" || rows[0].Removed.IsZero() {
+		t.Errorf("ledger rows = %+v", rows)
 	}
 	hist, _ := f.db.History("agent-03", 5)
 	if len(hist) != 1 || hist[0].Reason != reconcile.ReasonTaskDone || hist[0].Task != "T1" || hist[0].ArchiveID == "" || hist[0].Output != 42 {
