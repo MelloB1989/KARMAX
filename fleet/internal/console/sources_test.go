@@ -3,7 +3,6 @@ package console
 import (
 	"context"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -121,32 +120,41 @@ func TestEveryBoundsEachPoll(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	var calls atomic.Int32
-	cut := make(chan time.Duration, 4)
-	go every(ctx, 20*time.Millisecond, func(c context.Context) {
-		dl, ok := c.Deadline()
-		if !ok {
-			t.Error("poll context has no deadline")
+	const period, bound = 20 * time.Millisecond, 40 * time.Millisecond
+	type poll struct {
+		after, entered, deadline, left time.Time // after: when the poll before it returned
+		bounded                        bool
+	}
+	polls := make(chan poll, 3)
+	n, last := 0, time.Now()
+	go every(ctx, period, func(c context.Context) {
+		if n++; n > 3 {
 			return
 		}
-		if calls.Add(1) <= 2 {
-			start := time.Now()
+		p := poll{after: last, entered: time.Now()}
+		p.deadline, p.bounded = c.Deadline()
+		if p.bounded && n <= 2 {
 			<-c.Done() // a hung command
-			cut <- time.Since(start)
-		} else if time.Until(dl) <= 0 {
-			t.Error("deadline already passed")
 		}
-		_ = dl
+		p.left = time.Now()
+		last = p.left
+		polls <- p
 	})
-	for range 2 {
+	for i := range 3 {
 		select {
-		case d := <-cut:
-			if d < 30*time.Millisecond || d > time.Second {
-				t.Fatalf("hung poll cut after %v, want about 40ms", d)
+		case p := <-polls:
+			if !p.bounded {
+				t.Fatal("poll context has no deadline")
+			}
+			// The deadline was set between after and entered, however late this goroutine ran.
+			if p.deadline.Before(p.after.Add(bound)) || p.deadline.After(p.entered.Add(bound)) {
+				t.Fatalf("poll %d: deadline %v after it was entered, want %v from its start", i+1, p.deadline.Sub(p.entered), bound)
+			}
+			if late := p.left.Sub(p.deadline); i < 2 && (late < 0 || late > time.Second) {
+				t.Fatalf("hung poll %d cut %v after its deadline", i+1, late)
 			}
 		case <-time.After(5 * time.Second):
-			t.Fatal("a hung poll was never cut off")
+			t.Fatalf("poll %d never ended: a hung poll was not cut off, or none followed it", i+1)
 		}
 	}
-	waitFor(t, 2*time.Second, "a poll after the hung ones", func() bool { return calls.Load() >= 3 })
 }
