@@ -116,6 +116,7 @@ type deskTab struct {
 	loaded bool
 	toast  ToastMsg
 	toastT time.Time
+	leads  map[string]string // the Ctx's: each lead's session → its project
 }
 
 func newSessions() Tab {
@@ -188,9 +189,16 @@ var deskKeys = struct{ Type, Nav, Move, New, Shell, Workspace, Layout, Rename, M
 
 func (d *deskTab) Help() []key.Binding {
 	k := deskKeys
-	return []key.Binding{k.Type, k.Nav, k.Move, k.New, k.Shell, k.Workspace, k.Layout, k.Rename, k.MoveTo, k.End, k.Zoom, k.Sidebar, k.Order,
+	out := []key.Binding{k.Type, k.Nav, k.Move, k.New, k.Shell, k.Workspace, k.Layout, k.Rename, k.MoveTo, k.End, k.Zoom, k.Sidebar, k.Order,
 		keyIs("[ ]", "sessions"), keyIs("{ }", "workspaces"), keyIs("alt+1–9", "workspace N"), keyIs("ctrl+v", "paste a file or image (typing)")}
+	if p := d.leadHere(); p != "" {
+		out = append(out, keyIs("P", "project "+p+": this lead's"))
+	}
+	return out
 }
+
+// leadHere is the project whose lead the cursor is on, "" for none.
+func (d *deskTab) leadHere() string { return d.leads[d.cursorSession()] }
 
 // ---- the desk as known ----
 
@@ -372,6 +380,7 @@ func (d *deskTab) saveUI() {
 
 func (d *deskTab) Update(msg tea.Msg, c *Ctx) tea.Cmd {
 	d.loadUI(c)
+	d.leads = c.Leads
 	if d.mgr == nil && c.Client != nil {
 		d.mgr = newTermMgr(context.Background(), c.Client)
 	}

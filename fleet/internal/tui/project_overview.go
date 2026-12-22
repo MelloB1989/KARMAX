@@ -75,6 +75,9 @@ func (b *projBase) help(own ...key.Binding) []key.Binding {
 	case b.ps.picking():
 		return pickerHelp
 	}
+	if s, ok := b.ps.summary(); ok && s.Lead != "" {
+		return append(own, keyIs("L", "lead's session"))
+	}
 	return own
 }
 

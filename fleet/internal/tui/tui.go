@@ -74,6 +74,8 @@ type Ctx struct {
 	Local      bool
 	DeskState  string
 	FilesState string
+	// Leads is each project lead's desk session → its project; nil while fleetd has told none.
+	Leads map[string]string
 }
 
 // What a tab may be besides a Tab.
