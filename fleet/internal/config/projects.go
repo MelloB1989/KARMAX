@@ -30,7 +30,8 @@ type BuildHost struct {
 	// Disabled takes no new jobs; running ones finish.
 	Disabled bool `yaml:"disabled"`
 	// Wake is an exec argv (no shell) that starts the host when it is stopped, e.g.
-	// [gcloud, compute, instances, start, build-1, --zone, Z, --project, P, --quiet].
+	// [fleet-gcp, start, build-1, --zone, Z, --project, P]
+	// (fleet-gcp tries other machine types when spot capacity is out).
 	Wake []string `yaml:"wake"`
 	// WakeTimeout is how long fleetd waits for a woken host to answer; default 5m.
 	WakeTimeout time.Duration `yaml:"wake_timeout"`
