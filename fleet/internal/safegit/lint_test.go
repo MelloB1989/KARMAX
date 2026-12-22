@@ -33,6 +33,10 @@ func TestNoGitOutsideSafegit(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		// Pinned upstream code (the caveman engine), run only in agent containers.
+		if err == nil && d.IsDir() && p == filepath.Join(root, "third_party") {
+			return filepath.SkipDir
+		}
 		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
 			return err
 		}
