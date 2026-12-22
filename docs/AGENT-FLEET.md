@@ -834,7 +834,11 @@ own bare clone, `<state_dir>/merges/<repo>.git`, whose config fleetd writes:
 fleet.yaml is the URL every base is fetched from and pushed to: `ssh://`,
 `user@host:path` or `https://`, never a path, `file://` or `ext::`, and never
 the shared repo's own remotes, which agents can rewrite. Without one, merges
-are refused.
+are refused. A URL with credentials in it is refused at load (every `ps`
+shows git's argv): for an https remote, `merge.push_token_env` names the
+environment variable that holds the token (`push_token_user`, default
+`x-access-token`), and fleetd hands it to git in its environment only, as an
+`Authorization` header for that URL.
 
 **Leads.** `leads.user` runs each lead as an OS user of its own
 (`sudo -n -u`, with a NOPASSWD sudoers rule for fleetd's user and
