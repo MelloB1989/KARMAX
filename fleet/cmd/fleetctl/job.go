@@ -31,9 +31,10 @@ func (s *strList) Set(v string) error { *s = append(*s, v); return nil }
 const (
 	jobRunUse = "job run [--cpu N --mem G --disk G --timeout D] [--secret NAME=s]… [--artifact GLOB]… [--kind build|test|check] [--detach] -- <cmd>"
 	jobsUse   = "jobs [--project P] [--task T] [--state S] [--json]"
+	jobLogUse = "job log <id> [--follow]"
 )
 
-// jobCmd is `fleetctl job run|cancel|info`, `fleetctl jobs` and `fleetctl artifacts [add]`.
+// jobCmd is `fleetctl job run|cancel|info|log`, `fleetctl jobs` and `fleetctl artifacts [add]`.
 func jobCmd(cmd string, args []string) error {
 	switch cmd {
 	case "jobs":
@@ -45,7 +46,7 @@ func jobCmd(cmd string, args []string) error {
 		return artifactsList(args)
 	}
 	if len(args) == 0 {
-		return fmt.Errorf("usage: fleetctl %s | job cancel <id> | job info <id>", jobRunUse)
+		return fmt.Errorf("usage: fleetctl %s | job cancel <id> | job info <id> | %s", jobRunUse, jobLogUse)
 	}
 	switch sub, args := args[0], args[1:]; sub {
 	case "run":
@@ -76,6 +77,22 @@ func jobCmd(cmd string, args []string) error {
 			return err
 		}
 		return printJSON(j)
+	case "log":
+		var follow bool
+		_, pos, err := flags("job log", args, func(fs *flag.FlagSet) { fs.BoolVar(&follow, "follow", false, "") })
+		if err != nil {
+			return err
+		}
+		if err := need(pos, 1, jobLogUse); err != nil {
+			return err
+		}
+		c, err := newClient()
+		if err != nil {
+			return err
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		return jobLog(ctx, c, pos[0], follow, os.Stdout)
 	default:
 		return fmt.Errorf("unknown job command %q (fleetctl help)", sub)
 	}
@@ -194,6 +211,45 @@ func followJob(ctx context.Context, c *client, id string, stdout, stderr io.Writ
 		select {
 		case <-ctx.Done():
 			return cancel()
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// jobLog prints a job's log so far; with follow, it keeps printing until the
+// job ends or ctx does, and never cancels the job.
+func jobLog(ctx context.Context, c *client, id string, follow bool, stdout io.Writer) error {
+	var off int64
+	for {
+		var chunk struct {
+			Text string `json:"text"`
+			Next int64  `json:"next"`
+		}
+		if err := c.do("GET", fmt.Sprintf("%s%s/log?after=%d", fleetapi.PathJob, url.PathEscape(id), off), nil, &chunk); err != nil {
+			return err
+		}
+		io.WriteString(stdout, chunk.Text)
+		off = chunk.Next
+		if chunk.Text != "" {
+			continue
+		}
+		if !follow {
+			return nil
+		}
+		var j fleetapi.Job
+		if err := c.do("GET", fleetapi.PathJob+url.PathEscape(id), nil, &j); err != nil {
+			return err
+		}
+		if jobEnded(j.State) {
+			// What was written between the last read and the end.
+			if c.do("GET", fmt.Sprintf("%s%s/log?after=%d", fleetapi.PathJob, url.PathEscape(id), off), nil, &chunk) == nil {
+				io.WriteString(stdout, chunk.Text)
+			}
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil
 		case <-time.After(time.Second):
 		}
 	}
