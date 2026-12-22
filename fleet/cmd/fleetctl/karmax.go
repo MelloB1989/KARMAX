@@ -278,6 +278,9 @@ func decideCmd(cmd string, args []string) error {
 	if err != nil {
 		return err
 	}
+	if c, err = c.asOperator(); err != nil { // a project gate takes the operator's own token
+		return err
+	}
 	var a ledger.Approval
 	if err := c.do("POST", fmt.Sprintf("/v1/approvals/%d/%s", id, cmd), map[string]string{"by": by, "reason": reason}, &a); err != nil {
 		return err

@@ -1,0 +1,40 @@
+╭─ KARMAX ▸ fleetctl ▸ project shop ───────────────────────────── admin · operator ── 20 workers · 3 working ── 21:04 ─╮
+│  1 Overview   2 Board   3 Threads   4 Compute   5 Approvals   6 Burndown   7 Builds   8 Status   9 Checks     ● live │
+├──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ shop · shop@main · plan 4f1c2a9                                                                       updated 0s ago │
+│ 3 threads · 6 messages · / filters                                                                                   │
+│ #501 agent-06 ⇄ agent-01 · m2-checkout ⇄ m2-cart                                                          3 · 7m ago │
+│   20:55  agent-06 → agent-01  blocker ✓✓                                   sent 20:55 · delivered 20:55 · read 20:56 │
+│       Checkout needs Cart.Reserve(sku, qty) returning a hold id. Is it in your branch yet?                           │
+│   20:56  agent-01 → agent-06  answer ✓✓                                    sent 20:56 · delivered 20:56 · read 20:56 │
+│       Not yet. Signature per docs/contracts/cart.md §3: Reserve(ctx, sku, qty) (HoldID, error). Landing in ~20 min.  │
+│   20:57  agent-06 → agent-01  fyi ✓                                                     sent 20:57 · delivered 20:57 │
+│       Building against a stub of that signature meanwhile.                                                           │
+│                                                                                                                      │
+│ #498 agent-04 ⇄ agent-07 · m2-email ⇄ m2-pricing                                                         1 · 25m ago │
+│   20:39  agent-04 → agent-07  handoff ✓✓                                   sent 20:39 · delivered 20:39 · read 20:44 │
+│       Parking order emails: totals are stubbed in email/totals.go. Ping when Price() is merged.                      │
+│                                                                                                                      │
+│ #490 agent-05 ⇄ agent-03 · m1-web ⇄ m1-api                                                             2 · 3h18m ago │
+│   17:44  agent-05 → agent-03  question ✓✓                                  sent 17:44 · delivered 17:44 · read 17:45 │
+│       Does /v1/session return the user's display name?                                                               │
+│   17:46  agent-03 → agent-05  answer ✓✓                                    sent 17:46 · delivered 17:46 · read 17:47 │
+│       Yes, as display_name.                                                                                          │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+├──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ ↑↓ scroll · / filter agent: task: kind: · ? help · q quit                                    made by MelloB · v0.3.0 │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯

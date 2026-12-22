@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   log_path TEXT, error TEXT);
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, queued);
 CREATE INDEX IF NOT EXISTS jobs_task ON jobs(task);
+CREATE TABLE IF NOT EXISTS job_specs (id TEXT PRIMARY KEY, dir TEXT, artifacts TEXT);
 CREATE TABLE IF NOT EXISTS artifacts (
   id INTEGER PRIMARY KEY AUTOINCREMENT, task TEXT, project TEXT, job TEXT, agent TEXT,
   name TEXT NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, mime TEXT,
@@ -76,6 +77,8 @@ type Job struct {
 	CacheHit  bool          `json:"cache_hit,omitempty"`
 	LogPath   string        `json:"log_path,omitempty"`
 	Error     string        `json:"error,omitempty"`
+	Dir       string        `json:"dir,omitempty"`       // the worktree shipped, in the agent's container
+	Artifacts []string      `json:"artifacts,omitempty"` // globs under Dir brought back
 }
 
 // Done reports whether a job has ended, however.
@@ -96,6 +99,10 @@ func (db *DB) AddJob(j Job) error {
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		j.ID, nullStr(j.Task), nullStr(j.Project), j.Agent, j.Kind, j.Cmd, nullStr(j.Repo), j.CPU, j.MemGB, j.DiskGB,
 		int64(j.Timeout/time.Second), nullStr(strings.Join(j.Secrets, ",")), j.State, j.Queued.Unix(), nullStr(j.CacheKey))
+	if err != nil || (j.Dir == "" && len(j.Artifacts) == 0) {
+		return err
+	}
+	_, err = db.sql.Exec(`INSERT INTO job_specs(id, dir, artifacts) VALUES(?,?,?)`, j.ID, nullStr(j.Dir), nullStr(strings.Join(j.Artifacts, "\n")))
 	return err
 }
 
@@ -105,7 +112,13 @@ type JobUpdate struct {
 	ExitCode                               *int
 	CacheHit                               *bool
 	Started, Ended                         *time.Time
+	// If, when set, applies u only while the job is in one of these states;
+	// otherwise UpdateJob changes nothing and returns ErrJobMoved.
+	If []string
 }
+
+// ErrJobMoved is an UpdateJob whose If no longer holds: someone else moved the job first.
+var ErrJobMoved = errors.New("the job moved on meanwhile")
 
 // UpdateJob applies u to a job.
 func (db *DB) UpdateJob(id string, u JobUpdate) error {
@@ -135,30 +148,47 @@ func (db *DB) UpdateJob(id string, u JobUpdate) error {
 	if len(sets) == 0 {
 		return nil
 	}
-	res, err := db.sql.Exec(`UPDATE jobs SET `+strings.Join(sets, ", ")+` WHERE id=?`, append(args, id)...)
+	where := ` WHERE id=?`
+	args = append(args, id)
+	if len(u.If) > 0 {
+		where += ` AND state IN (` + placeholders(len(u.If)) + `)`
+		for _, st := range u.If {
+			args = append(args, st)
+		}
+	}
+	res, err := db.sql.Exec(`UPDATE jobs SET `+strings.Join(sets, ", ")+where, args...)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNoJob
+		if _, err := db.GetJob(id); err != nil {
+			return err
+		}
+		return ErrJobMoved
 	}
 	return nil
 }
 
 const jobCols = `id, COALESCE(task,''), COALESCE(project,''), agent, kind, cmd, COALESCE(repo,''), cpu, mem_gb, disk_gb, timeout,
 	COALESCE(secrets,''), COALESCE(host,''), COALESCE(container,''), state, exit_code, queued, started, ended,
-	COALESCE(cache_key,''), COALESCE(cache_hit,0), COALESCE(log_path,''), COALESCE(error,'')`
+	COALESCE(cache_key,''), COALESCE(cache_hit,0), COALESCE(log_path,''), COALESCE(error,''),
+	COALESCE(dir,''), COALESCE(artifacts,'')`
+
+const jobFrom = ` FROM jobs LEFT JOIN job_specs USING(id)`
 
 func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 	var j Job
 	var timeout, queued int64
-	var secrets string
+	var secrets, globs string
 	var exit, started, ended sql.NullInt64
 	err := row.Scan(&j.ID, &j.Task, &j.Project, &j.Agent, &j.Kind, &j.Cmd, &j.Repo, &j.CPU, &j.MemGB, &j.DiskGB, &timeout,
-		&secrets, &j.Host, &j.Container, &j.State, &exit, &queued, &started, &ended, &j.CacheKey, &j.CacheHit, &j.LogPath, &j.Error)
+		&secrets, &j.Host, &j.Container, &j.State, &exit, &queued, &started, &ended, &j.CacheKey, &j.CacheHit, &j.LogPath, &j.Error, &j.Dir, &globs)
 	j.Timeout = time.Duration(timeout) * time.Second
 	if secrets != "" {
 		j.Secrets = strings.Split(secrets, ",")
+	}
+	if globs != "" {
+		j.Artifacts = strings.Split(globs, "\n")
 	}
 	if exit.Valid {
 		c := int(exit.Int64)
@@ -170,7 +200,7 @@ func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 
 // GetJob reads one job.
 func (db *DB) GetJob(id string) (*Job, error) {
-	j, err := scanJob(db.sql.QueryRow(`SELECT `+jobCols+` FROM jobs WHERE id=?`, id))
+	j, err := scanJob(db.sql.QueryRow(`SELECT `+jobCols+jobFrom+` WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNoJob
 	}
@@ -184,10 +214,11 @@ func (db *DB) GetJob(id string) (*Job, error) {
 type JobQuery struct {
 	Task, Project, Agent, Host string
 	States                     []string
-	Limit                      int // <= 0 is 200
+	Limit                      int  // <= 0 is 200
+	Newest                     bool // newest queued first, and the limit keeps the newest
 }
 
-// Jobs lists jobs, oldest queued first.
+// Jobs lists jobs, oldest queued first (newest first with Newest).
 func (db *DB) Jobs(q JobQuery) ([]Job, error) {
 	if q.Limit <= 0 {
 		q.Limit = 200
@@ -200,7 +231,11 @@ func (db *DB) Jobs(q JobQuery) ([]Job, error) {
 			args = append(args, s)
 		}
 	}
-	rows, err := db.sql.Query(`SELECT `+jobCols+` FROM jobs WHERE `+where+` ORDER BY queued, id LIMIT ?`, append(args, q.Limit)...)
+	order := ` ORDER BY queued, id`
+	if q.Newest {
+		order = ` ORDER BY queued DESC, id DESC`
+	}
+	rows, err := db.sql.Query(`SELECT `+jobCols+jobFrom+` WHERE `+where+order+` LIMIT ?`, append(args, q.Limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -255,11 +290,31 @@ func (db *DB) AddArtifact(a Artifact) (int64, error) {
 	return res.LastInsertId()
 }
 
+const artifactCols = `id, COALESCE(task,''), COALESCE(project,''), COALESCE(job,''), COALESCE(agent,''),
+	name, kind, path, size, COALESCE(mime,''), COALESCE(sha256,''), at`
+
 // Artifacts lists a task's artifacts (a project's when task is empty), newest first.
 func (db *DB) Artifacts(project, task string) ([]Artifact, error) {
-	rows, err := db.sql.Query(`SELECT id, COALESCE(task,''), COALESCE(project,''), COALESCE(job,''), COALESCE(agent,''),
-		name, kind, path, size, COALESCE(mime,''), COALESCE(sha256,''), at FROM artifacts
-		WHERE (?='' OR project=?) AND (?='' OR task=?) ORDER BY at DESC, id DESC`, project, project, task, task)
+	return db.artifacts(`(?='' OR project=?) AND (?='' OR task=?)`, project, project, task, task)
+}
+
+// JobArtifacts lists what one job brought back, newest first.
+func (db *DB) JobArtifacts(job string) ([]Artifact, error) {
+	return db.artifacts(`job=?`, job)
+}
+
+// DropArtifactsBefore forgets artifacts recorded before t and returns them, so their files can go.
+func (db *DB) DropArtifactsBefore(t time.Time) ([]Artifact, error) {
+	old, err := db.artifacts(`at < ?`, t.Unix())
+	if err != nil || len(old) == 0 {
+		return old, err
+	}
+	_, err = db.sql.Exec(`DELETE FROM artifacts WHERE at < ?`, t.Unix())
+	return old, err
+}
+
+func (db *DB) artifacts(where string, args ...any) ([]Artifact, error) {
+	rows, err := db.sql.Query(`SELECT `+artifactCols+` FROM artifacts WHERE `+where+` ORDER BY at DESC, id DESC`, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -182,6 +182,8 @@ type DeskCreate struct {
 	Workspace string `json:"workspace,omitempty"`
 	Label     string `json:"label,omitempty"`
 	Branch    string `json:"branch,omitempty"`
+	// Env is the session's own environment (K=V), set by fleetd for a project's lead; never a secret's value.
+	Env []string `json:"env,omitempty"`
 }
 
 // DeskWorktreeWait is how long fleetd waits on worktrunk for a Branch's

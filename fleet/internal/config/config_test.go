@@ -524,3 +524,117 @@ func TestASandboxDefaultsToOneSlotAndASmallContainer(t *testing.T) {
 		t.Errorf("a subnet that is no CIDR: %v", err)
 	}
 }
+
+func TestKarmaxAsksAreOffUntilSetAndDefaultToTheAPI(t *testing.T) {
+	c, err := Parse([]byte(example))
+	if err != nil || c.Karmax.Asks != nil || c.Merge.PushRemote != nil {
+		t.Fatalf("default = %+v %v, %v", c.Karmax.Asks, c.Merge.PushRemote, err)
+	}
+	c, err = Parse([]byte(example + "karmax: {api_url: \"http://192.0.2.7:9091\", asks: {callback_url: \"http://192.0.2.8:7070\"}}\nmerge: {push_remote: \"\"}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := c.Karmax.Asks; a == nil || a.URL != "http://192.0.2.7:9091" || a.TokenEnv != "KARMAX_API_TOKEN" || a.CallbackURL != "http://192.0.2.8:7070" {
+		t.Fatalf("asks = %+v", a)
+	}
+	if c.Merge.PushRemote == nil || *c.Merge.PushRemote != "" {
+		t.Fatalf("push_remote = %v", c.Merge.PushRemote)
+	}
+}
+
+func TestComputeCapsAndTheShipDenyListDefault(t *testing.T) {
+	c, err := Parse([]byte(example))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cp := c.Compute; cp.MaxTaskArtifacts != 10<<30 || cp.MaxJobLog != 50<<20 {
+		t.Errorf("max_task_artifacts %d, max_job_log %d", cp.MaxTaskArtifacts, cp.MaxJobLog)
+	}
+	for _, p := range []string{".npmrc", ".netrc", ".pypirc", "*.p12", "*.pfx", ".aws", "credentials*.json", ".dev.vars", "*.tfstate*", ".env*", "id_rsa*", "id_ed25519*",
+		".ssh/", "*service-account*.json", "*.keystore", "*.jks"} {
+		if !slices.Contains(c.Compute.ShipDeny, p) {
+			t.Errorf("ship_deny lacks %s", p)
+		}
+	}
+	if slices.Contains(c.Compute.ShipDeny, "id_*") {
+		t.Error("ship_deny keeps id_*, which denies id_list.go")
+	}
+	c, err = Parse([]byte(example + "compute: {max_task_artifacts: 1048576, max_job_log: 4096}\n"))
+	if err != nil || c.Compute.MaxTaskArtifacts != 1<<20 || c.Compute.MaxJobLog != 4096 {
+		t.Fatalf("set: %+v %v", c.Compute, err)
+	}
+}
+
+// merge.risky is checked at load, by the merge pipeline's glob rules: a bad pattern fails fleet.yaml, not a merge.
+func TestRiskyPatternsAreCheckedAtLoad(t *testing.T) {
+	for _, c := range []struct {
+		pat, err string
+	}{
+		{"infra/**", ""},
+		{"/migrations/", ""},
+		{" *.tf ", ""},
+		{"**/secrets/*.yaml", ""},
+		{"deploy", ""},
+		{"", "is empty"},
+		{" / ", "is empty"},
+		{"a//b", "empty, . or .. segment"},
+		{"a/./b", "empty, . or .. segment"},
+		{"../x", "empty, . or .. segment"},
+		{"a/**b", "whole segment"},
+		{"x**", "whole segment"},
+		{"[a-", "syntax error"},
+	} {
+		t.Run(c.pat, func(t *testing.T) {
+			err := CheckRiskyPattern(c.pat)
+			if (c.err == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), c.err)) {
+				t.Fatalf("CheckRiskyPattern(%q) = %v, want %q", c.pat, err, c.err)
+			}
+			_, err = Parse([]byte(example + "merge: {risky: [\"" + c.pat + "\"]}\n"))
+			if (c.err == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), "merge: risky pattern")) {
+				t.Fatalf("parse with risky %q: %v", c.pat, err)
+			}
+		})
+	}
+}
+
+// The built-in risky paths are in force beside merge.risky, and go only when risky_defaults says so.
+func TestRiskyDefaultsAreExtended(t *testing.T) {
+	for _, pat := range RiskyDefault {
+		if err := CheckRiskyPattern(pat); err != nil {
+			t.Errorf("default %q: %v", pat, err)
+		}
+	}
+	off := false
+	for _, c := range []struct {
+		name string
+		m    Merge
+		want []string
+	}{
+		{"defaults and the list", Merge{Risky: []string{"db/**"}}, append(append([]string{}, RiskyDefault...), "db/**")},
+		{"defaults alone", Merge{}, RiskyDefault},
+		{"the list replaces them", Merge{Risky: []string{"db/**"}, RiskyDefaults: &off}, []string{"db/**"}},
+	} {
+		if got := c.m.RiskyPatterns(); strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+}
+
+func TestAnInvalidShipDenyGlobFailsTheLoad(t *testing.T) {
+	for _, c := range []struct {
+		deny string
+		ok   bool
+	}{
+		{`["*.pem", ".ssh/", "[Ss]ecret*"]`, true},
+		{`["[unclosed"]`, false},
+		{`["a\\"]`, false},
+		{`["keys/id_rsa"]`, false},
+		{`[""]`, false},
+		{`["/"]`, false},
+	} {
+		_, err := Parse([]byte(example + "compute: {ship_deny: " + c.deny + "}\n"))
+		if (err == nil) != c.ok {
+			t.Errorf("ship_deny %s: err %v, want ok %v", c.deny, err, c.ok)
+		}
+	}
+}

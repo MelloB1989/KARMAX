@@ -31,3 +31,27 @@ func TestAConsoleTokenValueMayNotBeTheFullOrRelayOne(t *testing.T) {
 		t.Errorf("unset tokens refused: %v", err)
 	}
 }
+
+// fleetd keeps only the operator's token's sha256: a hash that is not one, or is another token's, is refused.
+func TestTheOperatorTokenIsKeptAsItsHash(t *testing.T) {
+	cfg, err := config.Parse([]byte("home: /h\nhosts: {k: {exec: [docker]}}\norchestrator: {host: k, token_env: O}\nagents: {agent-01: {host: k, token_env: T}}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		tk   server.Tokens
+		ok   bool
+	}{
+		{"its own", server.Tokens{Full: "f", Relay: "r", OperatorSHA256: server.TokenSHA256("op")}, true},
+		{"unset", server.Tokens{Full: "f"}, true},
+		{"the full token's", server.Tokens{Full: "f", OperatorSHA256: server.TokenSHA256("f")}, false},
+		{"the relay token's", server.Tokens{Full: "f", Relay: "r", OperatorSHA256: server.TokenSHA256("r")}, false},
+		{"the token itself", server.Tokens{Full: "f", OperatorSHA256: "op"}, false},
+		{"short", server.Tokens{Full: "f", OperatorSHA256: server.TokenSHA256("op")[:40]}, false},
+	} {
+		if err := checkTokens(c.tk, cfg); (err == nil) != c.ok {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}

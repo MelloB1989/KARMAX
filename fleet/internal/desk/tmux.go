@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -82,10 +83,14 @@ func gone(err error) bool {
 // start makes a session, detached, in dir, running argv. When no server
 // runs, it is started in a systemd scope of its own; sessions made later
 // are the server's children, in its scope.
-func (m *Manager) start(ctx context.Context, name, dir string, argv []string) error {
+func (m *Manager) start(ctx context.Context, name, dir string, env, argv []string) error {
 	// What runs in it knows its session, and where its notes go (notes.go).
-	args := append([]string{"new-session", "-d", "-s", name, "-c", dir, "-x", strconv.Itoa(cols), "-y", strconv.Itoa(rows),
-		"-e", "FLEET_DESK_SESSION=" + name, "-e", "FLEET_DESK_NOTES=" + m.notesDir(), "--"}, argv...)
+	args := []string{"new-session", "-d", "-s", name, "-c", dir, "-x", strconv.Itoa(cols), "-y", strconv.Itoa(rows),
+		"-e", "FLEET_DESK_SESSION=" + name, "-e", "FLEET_DESK_NOTES=" + m.notesDir()}
+	for _, kv := range env {
+		args = append(args, "-e", kv)
+	}
+	args = append(append(args, "--"), argv...)
 	if m.SystemdRun != "" && !m.serverUp(ctx) {
 		unit := m.Socket + "-" + randHex(3)
 		run := []string{m.SystemdRun, "--user", "--scope", "--collect", "--quiet", "--unit=" + unit,
@@ -106,8 +111,8 @@ func (m *Manager) start(ctx context.Context, name, dir string, argv []string) er
 }
 
 // started is start, then the server's options: it may be a new server.
-func (m *Manager) started(ctx context.Context, name, dir string, argv []string) error {
-	if err := m.start(ctx, name, dir, argv); err != nil {
+func (m *Manager) started(ctx context.Context, name, dir string, env, argv []string) error {
+	if err := m.start(ctx, name, dir, env, argv); err != nil {
 		return err
 	}
 	m.optsSet = false
@@ -255,8 +260,29 @@ func (m *Manager) paneArgv(r record, restart bool) []string {
 	case restart:
 		line = resumeLine(cmd, r.RunID)
 	}
+	// The login shell's profile may set what the session's own environment sets (a FLEET_TOKEN): its own wins.
+	if ex := exports(r.Env); ex != "" {
+		line = ex + "; " + line
+	}
 	return []string{m.Shell, "-lc", line + "; exec " + shq(m.Shell) + " -l"}
 }
+
+// exports is a shell's export of env, past whatever a profile set; names that are no variable's are left out.
+func exports(env []string) string {
+	var out []string
+	for _, kv := range env {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok && envName.MatchString(k) {
+			out = append(out, k+"="+shq(v))
+		}
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	return "export " + strings.Join(out, " ")
+}
+
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // shq quotes s for a POSIX shell.
 func shq(s string) string {

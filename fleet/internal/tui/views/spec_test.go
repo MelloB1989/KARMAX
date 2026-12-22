@@ -147,14 +147,14 @@ func TestParseTooBig(t *testing.T) {
 }
 
 func TestExpand(t *testing.T) {
-	s, err := Parse("v/log.yaml", []byte(`source: {command: ["sh", "-c", "git -C {{ vars.repo }} log --since={{vars.since}}"]}
+	s, err := Parse("v/log.yaml", []byte(`source: {command: ["sh", "-c", 'ls -- "$1"', "sh", "{{ vars.repo }}/specs", "--since={{vars.since}}"]}
 vars: {repo: "{{project.repo}}", since: 1d}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// values in an sh -c script are quoted
+	// a value fills its own element, never more
 	argv, err := s.ExpandArgv(map[string]string{"repo": "/srv/my app; rm -rf ~ 'x'"})
-	if want := `git -C '/srv/my app; rm -rf ~ '\''x'\''' log --since='1d'`; err != nil || argv[2] != want {
+	if want := []string{"sh", "-c", `ls -- "$1"`, "sh", "/srv/my app; rm -rf ~ 'x'/specs", "--since=1d"}; err != nil || !slices.Equal(argv, want) {
 		t.Errorf("argv = %q, %v; want %q", argv, err, want)
 	}
 	if _, err := s.ExpandArgv(nil); err == nil || !strings.Contains(err.Error(), `the project has no "repo"`) {
@@ -170,29 +170,33 @@ vars: {repo: "{{project.repo}}", since: 1d}`))
 		t.Errorf("literal {{: %q, %v", got, err)
 	}
 
+	// a {{ in a shell's script or options is refused
 	for _, tc := range []struct {
-		cmd    string
-		quoted []bool
+		cmd     string
+		refused bool
 	}{
-		{`[sh, -c, "echo {{project.x}}"]`, []bool{false, false, true}},
-		{`[/bin/bash, -lc, "{{project.x}}", "{{project.x}}"]`, []bool{false, false, true, false}},
-		{`[sh, -e, -c, "{{project.x}}"]`, []bool{false, false, false, true}},
-		{`[git, -c, "{{project.x}}"]`, []bool{false, false, false}},
-		{`[sh, script.sh, -c, "{{project.x}}"]`, []bool{false, false, false, false}},
-		{`[docker, ps, --format, '{{"{{"}}json .}}']`, []bool{false, false, false, false}},
+		{`[sh, -c, "echo {{project.x}}"]`, true},
+		{`[/bin/bash, -lc, "{{project.x}}", "{{project.x}}"]`, true},
+		{`[sh, -e, -c, "{{project.x}}"]`, true},
+		{`[bash, -o, pipefail, -c, 'echo {{"{{"}}x']`, true},
+		{`[env, sh, -c, "{{vars.v}}"]`, true},
+		{`[sh, -c, 'echo "$1"', sh, "{{project.x}}"]`, false},
+		{`[git, -c, "{{project.x}}"]`, false},
+		{`[sh, script.sh, -c, "{{project.x}}"]`, true}, // conservative: any -c after a shell
+		{`[sh, script.sh, "{{project.x}}"]`, false},
+		{`[docker, ps, --format, '{{"{{"}}json .}}']`, false},
 	} {
-		s, err := Parse("v/x.yaml", []byte("source: {command: "+tc.cmd+"}"))
-		if err != nil {
-			t.Fatal(err)
+		s, err := Parse("v/x.yaml", []byte("source: {command: "+tc.cmd+"}\nvars: {v: a}"))
+		if refused := err != nil && strings.Contains(err.Error(), "no {{ in a shell"); refused != tc.refused {
+			t.Errorf("%s: refused %v, want %v (%v)", tc.cmd, refused, tc.refused, err)
+			continue
+		}
+		if tc.refused {
+			continue
 		}
 		argv, err := s.ExpandArgv(map[string]string{"x": "a b"})
-		if err != nil {
-			t.Fatalf("%s: %v", tc.cmd, err)
-		}
-		for i, q := range tc.quoted {
-			if strings.Contains(argv[i], "'a b'") != q {
-				t.Errorf("%s: argv[%d] = %q, quoted %v", tc.cmd, i, argv[i], q)
-			}
+		if err != nil || !slices.Contains(argv, "a b") && !strings.Contains(tc.cmd, "docker") {
+			t.Errorf("%s: %q, %v", tc.cmd, argv, err)
 		}
 	}
 

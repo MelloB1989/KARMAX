@@ -17,7 +17,7 @@ import (
 // inContainer are the files whose shell scripts run in an agent's container,
 // where git is the agent's own.
 var inContainer = []string{"internal/agent/agent.go", "internal/daemon/snapshots.go", "internal/cleanup/container.go",
-	"internal/mirror/container.go"}
+	"internal/mirror/container.go", "internal/daemon/packscript.go"}
 
 // gitNames are the identifiers taken to hold git's path.
 var gitNames = regexp.MustCompile(`(?i)^git(path|bin)?$`)

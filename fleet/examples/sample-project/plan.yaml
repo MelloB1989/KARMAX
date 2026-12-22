@@ -1,0 +1,38 @@
+# The sample project's plan: fleetd reads it from the base branch (fleetctl project add wordcount --repo <repo> --plan plan.yaml).
+project: wordcount
+base: main
+specs: specs
+checks:
+  - {name: vet, run: go vet ./..., cpu: 1, mem_gb: 1, timeout: 5m}
+  - {name: test, run: go test -race ./..., cpu: 2, mem_gb: 2, timeout: 10m}
+risky:
+  - go.mod
+  - go.sum
+  - .github/**
+milestones:
+  - id: m1
+    title: Counting
+    goal: wc counts characters as well as lines, words and bytes, and picks its columns like POSIX wc.
+    contract: specs/count.md
+    tasks:
+      - id: count-chars
+        title: Count characters
+        brief: specs/count.md
+      - id: wc-flags
+        title: wc -l -w -c -m
+        brief: Add -l, -w, -c and -m to cmd/wc, as specs/count.md says, with a table-driven test of run().
+        depends_on: [count-chars]
+        skills: [go-cli]
+  - id: m2
+    title: Top words
+    goal: The most frequent words, without stop words, and as JSON.
+    contract: specs/top-words.md
+    tasks:
+      - id: stopwords
+        title: Stop words in Top
+        brief: specs/top-words.md
+      - id: wc-json
+        title: wc -json
+        brief: Add -json to cmd/wc, printing the counts and -top words as specs/top-words.md says.
+        depends_on: [wc-flags, stopwords]
+        compute: {cpu: 1, mem_gb: 1, timeout: 10m}

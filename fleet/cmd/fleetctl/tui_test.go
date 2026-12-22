@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -185,5 +186,32 @@ func TestTUIFlags(t *testing.T) {
 	}
 	if err := tuiCmd([]string{"--demo"}); err == nil || !strings.Contains(err.Error(), "terminal") {
 		t.Errorf("no terminal: %v", err)
+	}
+}
+
+func TestProjectFlagTakesAnIDOrNone(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		set  bool
+		id   string
+		pos  int
+	}{
+		{nil, false, "", 0},
+		{[]string{"--project"}, true, "", 0},
+		{[]string{"--project=shop"}, true, "shop", 0},
+		{[]string{"--demo", "--project", "shop"}, true, "", 1}, // the id is a word after it: tuiCmd takes it
+	} {
+		var demo bool
+		var p projectFlag
+		_, pos, err := flags("tui", c.args, func(fs *flag.FlagSet) {
+			fs.BoolVar(&demo, "demo", false, "")
+			fs.Var(&p, "project", "")
+		})
+		if err != nil {
+			t.Fatalf("%v: %v", c.args, err)
+		}
+		if p.set != c.set || p.id != c.id || len(pos) != c.pos {
+			t.Errorf("%v: set %v id %q pos %v", c.args, p.set, p.id, pos)
+		}
 	}
 }

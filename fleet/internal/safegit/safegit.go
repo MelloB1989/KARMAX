@@ -87,6 +87,19 @@ func sshCommand() string {
 	return "ssh" // not the repo's
 }
 
+// URLProtocol is the transport git takes for url: file for a path or file://, ssh for user@host:path or ssh://,
+// else url's scheme.
+func URLProtocol(url string) string {
+	if scheme, _, ok := strings.Cut(url, "://"); ok && scheme != "" && !strings.ContainsAny(scheme, "/:@") {
+		return strings.ToLower(scheme)
+	}
+	colon := strings.IndexByte(url, ':')
+	if colon > 0 && !strings.Contains(url[:colon], "/") {
+		return "ssh"
+	}
+	return "file"
+}
+
 func vars() []string {
 	o := current()
 	proto := o.Protocols

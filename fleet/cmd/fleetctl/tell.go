@@ -105,8 +105,9 @@ const queuedLocally = "queued: fleetd is not answering; it delivers this from yo
 // sendReply is fleetd's answer to a message: queued when it took the message
 // but its receiver cannot have it yet (why says so).
 type sendReply struct {
-	Queued bool   `json:"queued"`
-	Why    string `json:"why"`
+	Queued  bool   `json:"queued"`
+	Why     string `json:"why"`
+	Warning string `json:"warning"`
 }
 
 // tell sends a message through fleetd and says how it went: "ok", fleetd's

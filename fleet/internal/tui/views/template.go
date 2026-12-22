@@ -3,16 +3,17 @@ package views
 import (
 	"errors"
 	"fmt"
-	"path"
-	"slices"
 	"strings"
+
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
 
 // Templates are plain substitution: {{project.<name>}} from the caller's
 // project values and {{vars.<name>}} from the spec's vars, nothing else.
 // {{"{{"}} is a literal {{, for commands that take Go templates themselves.
-// In the script argument of sh -c (or bash, zsh, …) each substituted value
-// is single-quoted, so a value is never read as shell syntax.
+// A value fills a whole argv element or part of one, never more, and never
+// a shell's -c script or options: a spec with {{ there is refused
+// (fleetapi.ShellTemplated). Pass a value to a script as its $1 instead.
 
 const literalOpen = `"{{"`
 
@@ -74,16 +75,15 @@ func (s *Spec) Expand(tmpl string, project map[string]string) (string, error) {
 	return expand(tmpl, project, s.Vars, true, nil)
 }
 
-// ExpandArgv is the spec's command with its templates filled, values
-// shell-quoted in an sh -c script.
+// ExpandArgv is the spec's command with its templates filled, each element
+// on its own.
 func (s *Spec) ExpandArgv(project map[string]string) ([]string, error) {
+	if i := fleetapi.ShellTemplated(s.Source.Command); i >= 0 {
+		return nil, shellTemplateErr(i)
+	}
 	argv := make([]string, len(s.Source.Command))
 	for i, a := range s.Source.Command {
-		var q func(string) string
-		if shellScript(s.Source.Command, i) {
-			q = shellQuote
-		}
-		v, err := expand(a, project, s.Vars, true, q)
+		v, err := expand(a, project, s.Vars, true, nil)
 		if err != nil {
 			return nil, fmt.Errorf("source.command[%d]: %v", i, err)
 		}
@@ -95,24 +95,8 @@ func (s *Spec) ExpandArgv(project map[string]string) ([]string, error) {
 	return argv, nil
 }
 
-var shells = []string{"sh", "bash", "dash", "zsh", "ksh", "ash", "fish"}
-
-// shellScript reports whether argv[i] is the script of a shell's -c.
-func shellScript(argv []string, i int) bool {
-	if i < 2 || !slices.Contains(shells, path.Base(argv[0])) {
-		return false
-	}
-	for _, a := range argv[1:i] {
-		if !strings.HasPrefix(a, "-") || a == "--" {
-			return false
-		}
-	}
-	f := argv[i-1]
-	return strings.HasPrefix(f, "-") && !strings.HasPrefix(f, "--") && strings.Contains(f, "c")
-}
-
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+func shellTemplateErr(i int) error {
+	return fmt.Errorf("source.command[%d]: no {{ in a shell's script or options: pass the value as an argument after the script ($1)", i)
 }
 
 func expand(tmpl string, project, vars map[string]string, withVars bool, quote func(string) string) (string, error) {

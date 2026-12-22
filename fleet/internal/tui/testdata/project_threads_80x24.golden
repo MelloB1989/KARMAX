@@ -1,0 +1,24 @@
+╭─ KARMAX ▸ fleetctl ▸ project shop ─────────────── admin · operator ── 21:04 ─╮
+│  1 Ove 2 Boa 3 Threads  4 Com 5 App 6 Bur 7 Bui 8 Sta 9 Che                ● │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ shop · shop@main · plan 4f1c2a9                               updated 0s ago │
+│ 3 threads · 6 messages · / filters                                           │
+│ #501 agent-06 ⇄ agent-01 · m2-checkout ⇄ m2-cart                  3 · 7m ago │
+│   20:55  agent-06 → agent-01  blocker ✓✓                                     │
+│       Checkout needs Cart.Reserve(sku, qty) returning a hold id. Is it in    │
+│       your branch yet?                                                       │
+│   20:56  agent-01 → agent-06  answer ✓✓                                      │
+│       Not yet. Signature per docs/contracts/cart.md §3: Reserve(ctx, sku,    │
+│       qty) (HoldID, error). Landing in ~20 min.                              │
+│   20:57  agent-06 → agent-01  fyi ✓                                          │
+│       Building against a stub of that signature meanwhile.                   │
+│                                                                              │
+│ #498 agent-04 ⇄ agent-07 · m2-email ⇄ m2-pricing                 1 · 25m ago │
+│   20:39  agent-04 → agent-07  handoff ✓✓                                     │
+│       Parking order emails: totals are stubbed in email/totals.go. Ping when │
+│       Price() is merged.                                                     │
+│                                                                              │
+│ #490 agent-05 ⇄ agent-03 · m1-web ⇄ m1-api                     2 · 3h18m ago │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ ↑↓ scroll · / filter agent: task: kind: · ? help ·…  made by MelloB · v0.3.0 │
+╰──────────────────────────────────────────────────────────────────────────────╯

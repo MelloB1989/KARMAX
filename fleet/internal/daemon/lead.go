@@ -1,15 +1,36 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	_ "embed"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
+
+// leadSkill is the lead's manual, the fleet-lead skill: fleetd installs it on its own machine, never in an agent's image.
+//
+//go:embed skills/fleet-lead/SKILL.md
+var leadSkill []byte
+
+// leadSkillName is the skill every lead is given, in its desk's ~/.claude/skills.
+const leadSkillName = config.LeadSkill
+
+// claudeHome is a desk that says where its sessions' Claude Code keeps its own files (*desk.Manager).
+type claudeHome interface{ ClaudeHome() string }
 
 // LeadDesk is the desk on fleetd's machine, where each project's lead runs; *desk.Manager is the real one.
 type LeadDesk interface {
@@ -44,12 +65,116 @@ func (f *Fleet) startLead(ctx context.Context, p ledger.Project) (string, error)
 	if m := f.cfg.Projects.LeadModel; m != "" {
 		cmd += " --model " + m
 	}
+	file, err := f.leadToken(p.ID)
+	if err != nil {
+		return "", fmt.Errorf("the lead's token: %w", err)
+	}
+	// The lead's fleetctl reads its token from the file: its value is on no command line. FLEET_TOKEN and
+	// FLEET_OPERATOR_TOKEN set empty are no fallback: never a token the desk's or a profile's environment holds,
+	// nor the operator's token file.
+	env := []string{"FLEET_TOKEN=", "FLEET_OPERATOR_TOKEN=", "FLEET_TOKEN_FILE=" + file, "FLEETD_URL=http://" + f.cfg.Listen}
 	s, err := d.Create(ctx, fleetapi.DeskCreate{Name: leadName(p.ID), Dir: filepath.Join(f.cfg.Code, p.Repo), Command: cmd,
-		Label: "lead " + p.ID})
+		Label: "lead " + p.ID, Env: env})
 	if err != nil {
 		return "", fmt.Errorf("starting the lead: %w", err)
 	}
+	if err := f.installLeadSkill(d); err != nil {
+		f.Log("lead %s: the %s skill: %v", p.ID, leadSkillName, err)
+	}
+	p.Lead = s.Name
+	f.goPass(&f.proj.wg, func(ctx context.Context) { f.briefLeadSoon(ctx, p) })
 	return s.Name, nil
+}
+
+// installLeadSkill writes the fleet-lead skill into the desk's ~/.claude/skills, beside the skills there, when it
+// differs; a desk that does not say where its Claude Code lives gets none.
+func (f *Fleet) installLeadSkill(d LeadDesk) error {
+	h, ok := d.(claudeHome)
+	if !ok || h.ClaudeHome() == "" {
+		return nil
+	}
+	dir := filepath.Join(h.ClaudeHome(), "skills", leadSkillName)
+	file := filepath.Join(dir, "SKILL.md")
+	if b, err := os.ReadFile(file); err == nil && bytes.Equal(b, leadSkill) {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp := file + ".new"
+	if err := os.WriteFile(tmp, leadSkill, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, file)
+}
+
+// leadBrief is the lead's first message: its project, where its plan and specs are, and its skill.
+func (f *Fleet) leadBrief(p ledger.Project) string {
+	plan := firstNonEmpty(p.PlanPath, f.cfg.Projects.PlanPath)
+	return fmt.Sprintf("You are %s, the lead of project %s: repo %s, base %s. Its plan is %s in the repo, read from %s; "+
+		"its specs are under the plan's specs: dir (default %s). Use the %s skill: it is your manual, with every fleetctl "+
+		"command you need. The operator approves the breakdown and every spec change. Start with: fleetctl project show %s",
+		leadOf(p), p.ID, p.Repo, p.Base, plan, p.Base, f.cfg.Projects.SpecsDir, leadSkillName, p.ID)
+}
+
+// leadBriefTries and leadBriefEvery pace the first brief while the lead's Claude Code starts and cannot take it yet.
+var (
+	leadBriefTries = 36
+	leadBriefEvery = 5 * time.Second
+)
+
+// briefLeadSoon gives a just-started lead its brief, trying again while its session starts.
+func (f *Fleet) briefLeadSoon(ctx context.Context, p ledger.Project) {
+	for i := 0; i < leadBriefTries; i++ {
+		if f.briefLead(ctx, p) == nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(leadBriefEvery):
+		}
+	}
+	f.Log("lead %s: no brief: its session took no message", p.ID)
+}
+
+// leadBriefMu keeps two calls from both sending a lead its brief.
+var leadBriefMu sync.Mutex
+
+// briefLead tells the lead its brief once per desk session (by name and start): a restart, or another call, sends
+// none again.
+func (f *Fleet) briefLead(ctx context.Context, p ledger.Project) error {
+	d := f.leadDesk()
+	if d == nil || p.Lead == "" {
+		return errors.New("no lead")
+	}
+	l, err := d.List(ctx, 0)
+	if err != nil {
+		return err
+	}
+	key := ""
+	for _, s := range l.Sessions {
+		if s.Name == p.Lead {
+			key = fmt.Sprintf("%s %d\n", s.Name, s.Created.UnixNano())
+		}
+	}
+	if key == "" {
+		return fmt.Errorf("no desk session %s", p.Lead)
+	}
+	if _, err := f.leadToken(p.ID); err != nil { // also checks the id is a file name
+		return err
+	}
+	leadBriefMu.Lock()
+	defer leadBriefMu.Unlock()
+	file := filepath.Join(f.leadsDir(), p.ID+".briefed")
+	if b, err := os.ReadFile(file); err == nil && string(b) == key {
+		return nil
+	}
+	if err := d.Tell(ctx, p.Lead, "fleetd", f.leadBrief(p)); err != nil {
+		return err
+	}
+	f.event(p.Lead, "fleet.lead_briefed", "", map[string]string{"project": p.ID})
+	return os.WriteFile(file, []byte(key), 0o600)
 }
 
 // leadState is the lead's desk session's status: busy, idle, stopped, or gone.
@@ -80,6 +205,7 @@ func (f *Fleet) leadState(ctx context.Context, lead string) string {
 // tellLead tells a project's lead something; with no lead to reach, the operator is told.
 func (f *Fleet) tellLead(ctx context.Context, p ledger.Project, text string, now time.Time) {
 	if d := f.leadDesk(); d != nil && p.Lead != "" {
+		_ = f.briefLead(ctx, p) // the brief comes first, as a restart may have cut it off
 		err := d.Tell(ctx, p.Lead, "fleetd", text)
 		if err == nil {
 			f.event(p.Lead, "fleet.lead_told", "", map[string]string{"project": p.ID, "text": clip(text, 200)})
@@ -92,4 +218,99 @@ func (f *Fleet) tellLead(ctx context.Context, p ledger.Project, text string, now
 			f.Log("notify: %v", err)
 		}
 	}
+}
+
+func (f *Fleet) leadsDir() string { return filepath.Join(f.cfg.StateDir, "leads") }
+
+// leadToken is the file with a project lead's token, made once: scope lead, which may queue merges, run tasks and
+// read, and never decides an approval.
+func (f *Fleet) leadToken(project string) (string, error) {
+	if project == "" || project != filepath.Base(project) || strings.HasPrefix(project, ".") {
+		return "", fmt.Errorf("project %q is no file name", project)
+	}
+	file := filepath.Join(f.leadsDir(), project+".token")
+	if b, err := os.ReadFile(file); err == nil && len(strings.TrimSpace(string(b))) >= 32 {
+		return file, nil
+	}
+	if err := os.MkdirAll(f.leadsDir(), 0o700); err != nil {
+		return "", err
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	tmp := file + ".new"
+	if err := os.WriteFile(tmp, []byte(hex.EncodeToString(raw)+"\n"), 0o600); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, file); err != nil {
+		return "", err
+	}
+	f.proj.mu.Lock()
+	f.proj.leads = nil // read again
+	f.proj.mu.Unlock()
+	return file, nil
+}
+
+// LeadProject is the project whose lead holds token, from the leads' token files; ok is false for any other token.
+func (f *Fleet) LeadProject(token string) (string, bool) {
+	if token == "" {
+		return "", false
+	}
+	f.proj.mu.Lock()
+	defer f.proj.mu.Unlock()
+	if f.proj.leads == nil {
+		f.proj.leads = map[string]string{}
+		fs, _ := filepath.Glob(filepath.Join(f.leadsDir(), "*.token"))
+		for _, file := range fs {
+			if b, err := os.ReadFile(file); err == nil && len(strings.TrimSpace(string(b))) >= 32 {
+				sum := sha256.Sum256([]byte(strings.TrimSpace(string(b))))
+				f.proj.leads[hex.EncodeToString(sum[:])] = strings.TrimSuffix(filepath.Base(file), ".token")
+			}
+		}
+	}
+	sum := sha256.Sum256([]byte(token))
+	got := hex.EncodeToString(sum[:])
+	for h, p := range f.proj.leads {
+		if subtle.ConstantTimeCompare([]byte(h), []byte(got)) == 1 {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// TaskProject is the project a task is filed under (tasks.project), if any.
+func (f *Fleet) TaskProject(task string) (string, bool) { return f.db.TaskProject(task) }
+
+// leadProject is the project whose lead from is, "" for anyone else. A
+// lead-<name> of no project known is a lead still: it never passes as the operator.
+func (f *Fleet) leadProject(from string) (string, error) {
+	if from == "" || strings.Contains(from, "@") {
+		return "", nil
+	}
+	all, err := f.db.Projects(true)
+	if err != nil {
+		return "", err
+	}
+	for _, q := range all {
+		if leadOf(q) == from {
+			return q.ID, nil
+		}
+	}
+	if p, ok := strings.CutPrefix(from, "lead-"); ok && p != "" {
+		return p, nil
+	}
+	return "", nil
+}
+
+// leadWork is the project of a task its project's lead gave, "" for any other task.
+func (f *Fleet) leadWork(t *ledger.Task) string {
+	p, err := f.leadProject(t.Assigner)
+	if err != nil || p == "" {
+		return ""
+	}
+	if in, ok := f.db.TaskProject(t.ID); ok && in != p {
+		return ""
+	}
+	return p
 }
