@@ -39,6 +39,8 @@ type mergeState struct {
 	// codes are the approval codes sent to the operator's chat (leaduser.go), and the wrong ones tried per approval.
 	codes     map[int64]approvalCode
 	codeFails map[int64]int
+	// picked are the reviewers chosen, by worker, until their review task is on the merge: reviewing() refuses relays from the pick on.
+	picked map[string]int64
 	// syncBack, when set, brings a task's branch from its agent's host into fleetd's canonical repo first.
 	syncBack func(ctx context.Context, t *ledger.Task) error
 }
@@ -309,6 +311,7 @@ func (f *Fleet) startReview(ctx context.Context, p *ledger.Project, m *ledger.Me
 	if reviewer == "" {
 		return // nobody but the authors is free: the tick tries again
 	}
+	defer f.unpick(reviewer, m.ID)
 	diff, tree, err := f.reviewDiff(gctx, m, from)
 	if err != nil {
 		f.Log("merge %d: reviewer: %v", m.ID, err)
@@ -326,6 +329,7 @@ func (f *Fleet) startReview(ctx context.Context, p *ledger.Project, m *ledger.Me
 		}
 		return
 	}
+	f.setMerge(m, ledger.MergeUpdate{ReviewTask: &rep.Task}, now)
 	file := Inbox(rep.Task) + reviewFile
 	brief := fmt.Sprintf("Review for the merge queue of project %s: branch %s of repo %s, against %s.\n"+
 		"Base commit: %s\nHead commit: %s\nHead tree: %s\n"+
@@ -339,19 +343,52 @@ func (f *Fleet) startReview(ctx context.Context, p *ledger.Project, m *ledger.Me
 	if m.Item != "" {
 		brief = fmt.Sprintf("Plan task %s. ", m.Item) + brief
 	}
-	_, err = f.PutFiles(rctx, rep.Agent, strings.TrimSuffix(Inbox(rep.Task), "/"), tarFile(reviewFile, diff))
+	// A fresh session: nothing written to the reviewer before its pick is in the one that reads the brief.
+	err = f.freshSession(rctx, rep.Agent, rep.Task, reasonReview, now)
+	if err == nil {
+		_, err = f.PutFiles(rctx, rep.Agent, strings.TrimSuffix(Inbox(rep.Task), "/"), tarFile(reviewFile, diff))
+	}
 	if err == nil {
 		err = f.Brief(rctx, rep.Task, fleetdAgent, m.Repo, brief, now)
 	}
 	if err != nil {
 		f.Log("merge %d: reviewer %s: %v", m.ID, rep.Agent, err)
+		f.setMerge(m, ledger.MergeUpdate{ReviewTask: ptr("")}, now)
 		if cerr := f.Close(rep.Agent, rep.Task, "undelivered", "", "", now); cerr != nil {
 			f.Log("merge %d: close %s: %v", m.ID, rep.Task, cerr)
 		}
 		return
 	}
-	f.setMerge(m, ledger.MergeUpdate{ReviewTask: &rep.Task}, now)
 	f.event(rep.Agent, "fleet.merge.review", "", map[string]any{"merge": m.ID, "task": rep.Task})
+}
+
+// reasonReview is why a reviewer's session was archived before its review.
+const reasonReview = "review"
+
+// freshSession archives a worker's session and starts it on a new one, as a rotation does, keeping its task.
+func (f *Fleet) freshSession(ctx context.Context, name, task, reason string, now time.Time) error {
+	f.locks[name].Lock()
+	defer f.locks[name].Unlock()
+	b := f.box(name)
+	st := f.State(name)
+	sid := st.SessionID
+	m, err := f.archiveSession(ctx, name, b, st, sid, "", reason, now)
+	if err != nil {
+		return err
+	}
+	if err := b.Fresh(ctx); err != nil {
+		return err
+	}
+	st.SessionID = "" // the next one is learned when seen
+	f.setState(st)
+	f.event(name, "fleet.rotate", sid, map[string]string{"reason": reason, "task": task})
+	f.reap(ctx, name, b, sid)
+	if m != nil && f.settle(ctx, name, b, st, sid, "", reason, m, now) {
+		if err := b.DeleteTranscript(ctx, sid); err != nil {
+			f.Log("delete transcript %s/%s: %v", name, sid, err)
+		}
+	}
+	return nil
 }
 
 // reviewer is the best free agent for a merge's review that wrote none of it, in any slot; "" when there is none.
@@ -362,11 +399,33 @@ func (f *Fleet) reviewer(m *ledger.Merge, now time.Time) string {
 		return ""
 	}
 	for _, c := range f.pickAmong(m.Repo, fleetdAgent, f.cfg.Merge.ReviewModel, nil, now).Candidates {
-		if c.Eligible && !authors[identity.Base(c.Agent)] {
+		if c.Eligible && !authors[identity.Base(c.Agent)] && f.pick(c.Agent, m.ID) {
 			return c.Agent
 		}
 	}
 	return ""
+}
+
+// pick marks a worker as a merge's reviewer; false when another merge's review has it.
+func (f *Fleet) pick(agent string, merge int64) bool {
+	f.merges.mu.Lock()
+	defer f.merges.mu.Unlock()
+	if _, ok := f.merges.picked[agent]; ok {
+		return false
+	}
+	if f.merges.picked == nil {
+		f.merges.picked = map[string]int64{}
+	}
+	f.merges.picked[agent] = merge
+	return true
+}
+
+func (f *Fleet) unpick(agent string, merge int64) {
+	f.merges.mu.Lock()
+	defer f.merges.mu.Unlock()
+	if f.merges.picked[agent] == merge {
+		delete(f.merges.picked, agent)
+	}
 }
 
 // authors are the agents (by base name, so every slot of each) the ledger says worked on a merge's branch: the task
@@ -388,6 +447,12 @@ func (f *Fleet) authors(m *ledger.Merge) (map[string]bool, error) {
 
 // reviewing is the open review task agent is on, "" when none: while it reviews, only fleetd and the operator reach it.
 func (f *Fleet) reviewing(agent string) string {
+	f.merges.mu.Lock()
+	id, ok := f.merges.picked[agent]
+	f.merges.mu.Unlock()
+	if ok {
+		return fmt.Sprintf("for merge %d", id)
+	}
 	t, err := f.db.LatestTask(agent)
 	if err != nil || t == nil || !t.Closed.IsZero() || t.Assigner != fleetdAgent {
 		return ""
