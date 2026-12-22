@@ -749,6 +749,16 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		_ = http.NewResponseController(w).EnableFullDuplex()
 		w.Header().Set("Trailer", "X-Fleet-Exit, X-Fleet-Stderr, X-Fleet-Error")
 		sw := &startWriter{w: w, contentType: "application/octet-stream", flush: true}
+		if r.Header.Get("Expect") != "" {
+			// Go (1.26.11 on) takes the body's lock to write the header of
+			// a 100-continue request, and a blocked read below holds it: an
+			// older fleetctl's rsync would wait for ever. An empty read sends
+			// the 100 Continue and returns at the body's first chunk; the
+			// header then goes while no read holds the lock.
+			_, _ = r.Body.Read(nil)
+			sw.start()
+			_ = http.NewResponseController(w).Flush()
+		}
 		res, err := ops.Rsh(r.Context(), r.PathValue("agent"), r.URL.Query()["arg"], r.Body, sw)
 		if err != nil && !sw.started {
 			return nil, err
