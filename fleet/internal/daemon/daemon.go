@@ -972,6 +972,9 @@ func (f *Fleet) Done(name, task, outcome, branch, pr string, now time.Time) erro
 	if err := f.known(name); err != nil {
 		return err
 	}
+	if err := f.parkedErr(name, task); err != nil { // projects.go
+		return err
+	}
 	for _, n := range f.syncBack(context.Background(), name, cmp.Or(task, f.State(name).Task)) { // links.go
 		f.Log("done %s: %s", name, n)
 	}
@@ -1101,6 +1104,11 @@ func (f *Fleet) TellKind(ctx context.Context, from, to, text, kind string, now t
 	if !ledger.ValidKind(kind) {
 		return fmt.Errorf("%w: kind %q: want report, question or progress", ErrBadInput, kind)
 	}
+	if _, ok := f.cfg.Worker(from); ok {
+		if err := f.parkedErr(from, ""); err != nil { // projects.go
+			return err
+		}
+	}
 	if _, ok := f.cfg.Worker(from); ok && kind == "" {
 		text = withSyncNotes(text, f.syncBack(ctx, from, f.reportTask(from, now))) // links.go: the agent's commits reach canonical first
 	}
@@ -1221,6 +1229,12 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 	}
 	if task == noTask {
 		task = ""
+	}
+	// A parked session starts no new turn: what comes for it waits for whoever resumes its plan task.
+	if p := f.parkedTask(to); p != "" && (task == "" || task == p) {
+		if pt, err := f.db.PlanTaskOf(p); err == nil && pt != nil {
+			return f.holdForTask(from, pt.Project, pt.ID, cmp.Or(kind, ledger.KindFYI), text, replyTo, now) // threads.go
+		}
 	}
 	// A person's or a session's inbox: stored, read with Inbox and Wait.
 	if f.inbox(to) {
