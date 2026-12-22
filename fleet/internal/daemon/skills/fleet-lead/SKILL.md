@@ -220,6 +220,21 @@ source:
 - The full schema is `fleet/internal/tui/views/schema.json`; the sample's
   views are in `fleet/examples/sample-project/views/`.
 
+## Briefs, questions and reports
+
+- **Fence each brief's scope:** the files the agent owns, the done-when
+  command, and what it must not touch. Agents do only what the brief says and
+  list anything else under `seen, not touched`.
+- **Agents run unattended:** nobody is at their screen, so their questions
+  come to you (`fleetctl ask` files one under the task and blocks). Answer
+  fast with `fleetctl answer <task> "<text>"`; on a timeout the agent goes on
+  with the default it stated, or reports `blocked.`
+- **Reports use a fixed format:** `branch:`, `did:`, `tests:`, `undone:`,
+  `seen, not touched:`, `needs:`, then `done`. A report that cannot finish
+  starts with a stop word: `too-big.`, `needs-confirm.`, `ambiguous.`,
+  `regressed.` or `blocked.` Review findings come as
+  `path:line: bug|risk|nit|question: <problem>. <fix>.`
+
 ## What you never do
 
 - **No deploys unless the operator decides.** Not a release, a push to a
