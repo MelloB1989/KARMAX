@@ -296,6 +296,17 @@ tailnet:
 	}
 }
 
+// socket: app is the macOS Tailscale app's LocalAPI, kept as it is on every OS.
+func TestTailnetSocketApp(t *testing.T) {
+	c, err := Parse([]byte(example + "\ntailnet:\n  listen: 100.64.0.1:7878\n  socket: app\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Tailnet.Socket != TailscaleApp {
+		t.Errorf("socket %q, want %q", c.Tailnet.Socket, TailscaleApp)
+	}
+}
+
 // Who may use the fleet is a device's tag now: a fleet.yaml that still
 // lists logins fails to load, and says what replaced them.
 func TestTheOldTailnetKeysFailToLoad(t *testing.T) {
