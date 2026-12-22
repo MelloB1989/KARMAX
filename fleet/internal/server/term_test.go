@@ -251,7 +251,7 @@ func waitEvents(t *testing.T, n int) []term.Event {
 }
 
 func TestTermRefusesAWorkerTheCallerMayNotUse(t *testing.T) {
-	t.Parallel()
+	// Not parallel: sets termFake, which every fake fleet shares.
 	log := fakeDocker(t)
 	f, h, _ := tailnetSetup(t)
 	// A guest lent another agent (agent-09) is refused before any upgrade.
@@ -280,7 +280,7 @@ func TestTermRefusesAWorkerTheCallerMayNotUse(t *testing.T) {
 }
 
 func TestTermBuildsTheRightCommandPerMode(t *testing.T) {
-	t.Parallel()
+	// Not parallel: sets termFake, which every fake fleet shares.
 	for _, c := range []struct {
 		path, want string
 	}{
@@ -310,7 +310,7 @@ func TestTermBuildsTheRightCommandPerMode(t *testing.T) {
 }
 
 func TestATypistSizesTheWindowAndLeavesItAsConfigured(t *testing.T) {
-	t.Parallel()
+	// Not parallel: sets termFake, which every fake fleet shares.
 	log := fakeDocker(t)
 	srv := termServer(t)
 	s, _, err := dialTerm(t, srv, "/v1/term/agent-03:2?mode=type&cols=100&rows=30", "full")
@@ -339,7 +339,7 @@ func TestATypistSizesTheWindowAndLeavesItAsConfigured(t *testing.T) {
 }
 
 func TestAWatcherNeverResizesTheWindow(t *testing.T) {
-	t.Parallel()
+	// Not parallel: sets termFake, which every fake fleet shares.
 	log := fakeDocker(t)
 	srv := termServer(t)
 	s, _, err := dialTerm(t, srv, "/v1/term/agent-03?mode=watch&cols=100&rows=30", "full")
@@ -359,7 +359,7 @@ func TestAWatcherNeverResizesTheWindow(t *testing.T) {
 }
 
 func TestASecondTypistIsHeldAndAnAdminMayForce(t *testing.T) {
-	t.Parallel()
+	// Not parallel: sets termFake, which every fake fleet shares.
 	fakeDocker(t)
 	srv := termServer(t)
 	first, _, err := dialTerm(t, srv, "/v1/term/agent-03?mode=type&cols=80&rows=24", "full")
@@ -407,7 +407,7 @@ func TestOnlyAnAdminMayForce(t *testing.T) {
 }
 
 func TestTermEndsWhenTheContainerIsGone(t *testing.T) {
-	t.Parallel()
+	// Not parallel: sets termFake, which every fake fleet shares.
 	dir := t.TempDir()
 	script := filepath.Join(dir, "docker")
 	os.WriteFile(script, []byte("#!/bin/sh\necho 'Error response from daemon: container fleet-agent-03 is not running'\nexit 1\n"), 0o755)
@@ -495,7 +495,7 @@ func screensOf(t *testing.T, h http.Handler, path, token string) fleetapi.Screen
 }
 
 func TestScreensTakeOneExecPerContainer(t *testing.T) {
-	t.Parallel()
+	// Not parallel: sets termFake, which every fake fleet shares.
 	c := useCaptures(t)
 	_, h := setup(t)
 	got := screensOf(t, h, "/v1/screens?workers=agent-03,agent-03:2,agent-02,agent-02:2&lines=1", "full")
@@ -519,7 +519,7 @@ func TestScreensTakeOneExecPerContainer(t *testing.T) {
 }
 
 func TestScreensAreSharedForTwoSeconds(t *testing.T) {
-	t.Parallel()
+	// Not parallel: sets termFake, which every fake fleet shares.
 	c := useCaptures(t)
 	now := time.Date(2026, 10, 25, 21, 0, 0, 0, time.UTC)
 	sc := newScreens()
@@ -572,7 +572,7 @@ func TestScreensAreSharedForTwoSeconds(t *testing.T) {
 // take longer than a viewer waits, and killing it then would leave every
 // later viewer to start from nothing again, and time out again.
 func TestACaptureLandsAfterItsViewerHasGone(t *testing.T) {
-	t.Parallel()
+	// Not parallel: sets termFake, which every fake fleet shares.
 	c := useCaptures(t)
 	c.gate = make(chan struct{})
 	sc := newScreens()
@@ -593,7 +593,7 @@ func TestACaptureLandsAfterItsViewerHasGone(t *testing.T) {
 }
 
 func TestScreensRunAtMostTwoCapturesPerHost(t *testing.T) {
-	t.Parallel()
+	// Not parallel: sets termFake, which every fake fleet shares.
 	c := useCaptures(t)
 	c.gate = make(chan struct{})
 	sc := newScreens()
@@ -619,7 +619,7 @@ func TestScreensRunAtMostTwoCapturesPerHost(t *testing.T) {
 }
 
 func TestScreensFilterWhatTheCallerMayUse(t *testing.T) {
-	t.Parallel()
+	// Not parallel: sets termFake, which every fake fleet shares.
 	useCaptures(t)
 	_, h, _ := tailnetSetup(t)
 	rec := tdo(t, h, "GET", "/v1/screens?workers=agent-03,agent-02", friendIP, "", "") // lent agent-09 only
@@ -645,7 +645,7 @@ func TestScreensFilterWhatTheCallerMayUse(t *testing.T) {
 }
 
 func TestScreensWithoutWorkersAreEveryoneTheCallerMaySee(t *testing.T) {
-	t.Parallel()
+	// Not parallel: sets termFake, which every fake fleet shares.
 	c := useCaptures(t)
 	_, h := setup(t)
 	got := screensOf(t, h, "/v1/screens", "full")

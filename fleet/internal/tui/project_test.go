@@ -96,7 +96,7 @@ func shows(t *testing.T, a *App, want ...string) {
 }
 
 func TestGoldenProjectViews(t *testing.T) {
-	t.Parallel()
+	// Not parallel: settle gives a round 150ms: under parallel load a fetch misses it and the view differs.
 	for _, sz := range [][2]int{{80, 24}, {120, 40}, {200, 60}} {
 		for _, tab := range []struct{ title, name string }{
 			{"Overview", "overview"}, {"Board", "board"}, {"Threads", "threads"}, {"Compute", "compute"},

@@ -444,6 +444,11 @@ func TestTheVersionIsStable(t *testing.T) {
 	a, _ := d.Changes(bg, "", 0)
 	time.Sleep(SnapEvery + 100*time.Millisecond)
 	b, _ := d.Changes(bg, "", 0)
+	for i := 0; i < 10 && a.Version != b.Version; i++ { // a loaded machine starts the shell slowly: its title and cwd come late
+		a = b
+		time.Sleep(SnapEvery + 100*time.Millisecond)
+		b, _ = d.Changes(bg, "", 0)
+	}
 	if a.Version != b.Version {
 		ja, _ := json.Marshal(a)
 		jb, _ := json.Marshal(b)

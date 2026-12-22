@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -343,9 +345,14 @@ func TestTheDetailPaneShowsTheWorker(t *testing.T) {
 // viewer's own zone, as its clock does.
 func TestTimesShowInTheViewersZone(t *testing.T) {
 	t.Parallel()
-	old := time.Local
-	time.Local = time.FixedZone("IST", 5*3600+1800)
-	t.Cleanup(func() { time.Local = old })
+	if os.Getenv(zoneEnv) != "IST" { // time.Local is set only before the tests start: the test runs again, in IST
+		cmd := exec.Command(os.Args[0], "-test.run=^TestTimesShowInTheViewersZone$", "-test.count=1")
+		cmd.Env = append(os.Environ(), zoneEnv+"=IST")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	s, err := f.Watch(context.Background(), 0)
 	if err != nil {
