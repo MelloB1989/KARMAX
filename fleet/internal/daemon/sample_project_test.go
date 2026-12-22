@@ -14,6 +14,7 @@ import (
 
 // The sample project's plan, as fleetd imports it from the base: its milestones, tasks, skills, depends_on and settings.
 func TestSampleProjectPlanImports(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join("..", "..", "examples", "sample-project")
 	data, err := os.ReadFile(filepath.Join(dir, "plan.yaml"))
 	if err != nil {

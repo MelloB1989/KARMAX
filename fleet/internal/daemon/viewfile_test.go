@@ -16,6 +16,7 @@ import (
 // A view's file is read inside the project's repo or its artifacts only:
 // .., absolute paths, symlinks out, dirs and big files are refused.
 func TestViewFileStaysInsideTheProject(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.cfg.Code, f.cfg.Compute.ArtifactsDir = t.TempDir(), t.TempDir()
 	repo, arts, outside := filepath.Join(f.cfg.Code, "shop"), filepath.Join(f.cfg.Compute.ArtifactsDir, "shop"), t.TempDir()
@@ -77,6 +78,7 @@ func TestViewFileStaysInsideTheProject(t *testing.T) {
 // Nobody reads .git/ or a snapshots.deny match; a guest reads artifacts and
 // the files a view of the project declares only.
 func TestViewFileGuestsAndDenied(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.cfg.Code, f.cfg.Compute.ArtifactsDir, f.cfg.Views.Dir = t.TempDir(), t.TempDir(), t.TempDir()
 	write := func(p, s string) {
@@ -131,6 +133,7 @@ func TestViewFileGuestsAndDenied(t *testing.T) {
 }
 
 func TestDenied(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		path string
 		want bool

@@ -15,6 +15,7 @@ import (
 
 // A parked plan task resumed as a new task carries the branch the parked task had on record, restored or started fresh.
 func TestAResumedTaskInheritsTheParkedTasksBranch(t *testing.T) {
+	t.Parallel()
 	for _, fresh := range []bool{false, true} {
 		t.Run(map[bool]string{false: "restored", true: "fresh"}[fresh], func(t *testing.T) {
 			f, boxes, _, _ := shop(t, twoTasks)
@@ -46,6 +47,7 @@ func TestAResumedTaskInheritsTheParkedTasksBranch(t *testing.T) {
 
 // After a park the parked session's reports, messages and done are refused: the parked task stays parked.
 func TestNothingCountsAfterAPark(t *testing.T) {
+	t.Parallel()
 	f, _, _, _ := shop(t, twoTasks)
 	ctx := context.Background()
 	agent, task := onPlanTask(t, f, "checkout")
@@ -74,6 +76,7 @@ func TestNothingCountsAfterAPark(t *testing.T) {
 
 // A branch of an agent whose task was just parked is not its host's to bring back: its later pushes do not count.
 func TestAParkedTasksBranchIsNotOwned(t *testing.T) {
+	// Not parallel: newLinkedPool sets PATH and git env with t.Setenv.
 	lp := newLinkedPool(t, true)
 	f, now := lp.f, time.Now()
 	owns := f.ownsBranch("pc2")
@@ -90,6 +93,7 @@ func TestAParkedTasksBranchIsNotOwned(t *testing.T) {
 
 // A message that arrives between a park and the session's rotation never reaches the parked session: it waits for the resumed one.
 func TestAMessageAfterAParkWaitsForTheResume(t *testing.T) {
+	t.Parallel()
 	f, boxes, _, _ := shop(t, twoTasks)
 	ctx := context.Background()
 	cartAgent, _ := onPlanTask(t, f, "cart")

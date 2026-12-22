@@ -13,8 +13,9 @@ import (
 // A session that has never run a task asks the orchestrator, is given an
 // inbox for the answer, and gets the first thing the orchestrator tells it.
 func TestASessionAsksTheOrchestratorAndIsAnswered(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
-	orchestratorAskPoll = 2 * time.Millisecond
+	f.orchestratorAskPoll = 2 * time.Millisecond
 	ctx := context.Background()
 
 	// Before it asks, nobody can write to it: it is not a name fleetd knows.
@@ -67,8 +68,9 @@ func TestASessionAsksTheOrchestratorAndIsAnswered(t *testing.T) {
 // The operator asks under their own name; an agent and the orchestrator do
 // not ask this way, and a question says who asks and what.
 func TestWhoMayAskTheOrchestrator(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
-	orchestratorAskPoll = 2 * time.Millisecond
+	f.orchestratorAskPoll = 2 * time.Millisecond
 	ctx := context.Background()
 	for _, c := range []struct{ from, text string }{{"agent-03", "hello"}, {"karmax", "hello"}, {"", "hello"}, {"cc-1", "  "}} {
 		if _, err := f.AskOrchestrator(ctx, c.from, c.text, time.Second, t0); !errors.Is(err, ErrBadInput) {

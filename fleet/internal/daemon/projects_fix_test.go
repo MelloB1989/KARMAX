@@ -81,6 +81,7 @@ func freshSession(boxes map[string]*box, agent string) {
 
 // Imports and ticks at once never give one plan task two agents, nor one agent two plan tasks.
 func TestConcurrentImportsAndTicksDispatchEachTaskOnce(t *testing.T) {
+	t.Parallel()
 	f, _, _, _ := projectFleet(t, `milestones: [{id: m1, tasks: [{id: a}, {id: b}, {id: c}]}]`)
 	if err := f.db.PutProject(ledger.Project{ID: "shop", Repo: "shop", PlanPath: ".fleet/plan.yaml", Base: "main", Lead: "lead-shop", Created: t0, Updated: t0}); err != nil {
 		t.Fatal(err)
@@ -134,6 +135,7 @@ func TestConcurrentImportsAndTicksDispatchEachTaskOnce(t *testing.T) {
 
 // A run closed where planTaskClosed was not called (rotate; a close the watchdog finds) goes back to ready, its try counted.
 func TestAClosedRunIsCaughtAndCounted(t *testing.T) {
+	t.Parallel()
 	for _, how := range []string{"rotate", "watchdog"} {
 		t.Run(how, func(t *testing.T) {
 			f, boxes, _, _ := shop(t, `milestones: [{id: m1, tasks: [{id: cart}]}]`)
@@ -162,6 +164,7 @@ func TestAClosedRunIsCaughtAndCounted(t *testing.T) {
 
 // A blocked task whose run ended does not go back to working when its blocker lands: nobody is on it.
 func TestABlockedTaskWithNobodyOnItIsNotUnblockedToWorking(t *testing.T) {
+	t.Parallel()
 	f, boxes, _, _ := shop(t, twoTasks)
 	f.cfg.Projects.AutoDispatch = ptr(false)
 	ctx := context.Background()
@@ -182,6 +185,7 @@ func TestABlockedTaskWithNobodyOnItIsNotUnblockedToWorking(t *testing.T) {
 
 // Auto-park waits for the agent's turn to end, tells it, and only then parks.
 func TestAutoParkWaitsForAnIdleAgentAndTellsIt(t *testing.T) {
+	t.Parallel()
 	f, boxes, _, _ := shop(t, twoTasks)
 	ctx := context.Background()
 	agent, _ := onPlanTask(t, f, "checkout")
@@ -208,6 +212,7 @@ func TestAutoParkWaitsForAnIdleAgentAndTellsIt(t *testing.T) {
 
 // Block and park are refused on a closed task, park with nothing to wait on, and a block on a cancelled task.
 func TestBlockAndParkRefusals(t *testing.T) {
+	t.Parallel()
 	f, _, _, repo := shop(t, twoTasks)
 	ctx := context.Background()
 	agent, task := onPlanTask(t, f, "checkout")
@@ -232,6 +237,7 @@ func TestBlockAndParkRefusals(t *testing.T) {
 
 // A parked task closed as done by hand goes to review, not to a resume; its agent's own done is refused (TestNothingCountsAfterAPark).
 func TestAParkedTaskClosedAsDoneGoesToReview(t *testing.T) {
+	t.Parallel()
 	f, _, _, _ := shop(t, twoTasks)
 	ctx := context.Background()
 	agent, task := onPlanTask(t, f, "checkout")
@@ -257,6 +263,7 @@ func TestAParkedTaskClosedAsDoneGoesToReview(t *testing.T) {
 
 // A task that keeps ending without a report stops at maxTries; the lead is told once and dispatches it by hand.
 func TestRetryCapAndDispatchByHand(t *testing.T) {
+	t.Parallel()
 	f, _, d, _ := shop(t, `milestones: [{id: m1, tasks: [{id: cart}]}]`)
 	ctx := context.Background()
 	for i := 1; i <= maxTries; i++ {
@@ -288,6 +295,7 @@ func TestRetryCapAndDispatchByHand(t *testing.T) {
 
 // A plan import that drops working tasks cancels their runs; a block on a dropped task lets go, and the lead is told once.
 func TestReimportCancelsDroppedRunsAndFreesTheirBlocked(t *testing.T) {
+	t.Parallel()
 	f, boxes, d, repo := shop(t, twoTasks)
 	ctx := context.Background()
 	coAgent, _ := onPlanTask(t, f, "checkout")
@@ -319,6 +327,7 @@ func TestReimportCancelsDroppedRunsAndFreesTheirBlocked(t *testing.T) {
 
 // A loop is told once, forgotten when it breaks, told again when it re-forms, and not told again after a restart.
 func TestALoopThatReformsIsToldAgain(t *testing.T) {
+	t.Parallel()
 	f, _, d, _ := shop(t, twoTasks)
 	ctx := context.Background()
 	link := func(src, dst string) {
@@ -361,6 +370,7 @@ func (d dirBox) Rsh(_ context.Context, argv []string, _ io.Reader, _ io.Writer) 
 
 // A parked session resumes on an idle slot of another container when that one has its working directories; else it starts fresh there.
 func TestResumeOnADifferentSlot(t *testing.T) {
+	t.Parallel()
 	for _, has := range []bool{true, false} {
 		t.Run(fmt.Sprintf("dirs=%v", has), func(t *testing.T) {
 			f, boxes, _, _ := shop(t, twoTasks)
@@ -414,6 +424,7 @@ func TestResumeOnADifferentSlot(t *testing.T) {
 
 // A parked session whose archive is gone (manifest or transcript) fails to restore and starts fresh with its handoff; the slot is not left reserved.
 func TestAMissingArchiveFailsRestoreAndStartsFresh(t *testing.T) {
+	t.Parallel()
 	for _, gone := range []string{"manifest.json", "transcript.jsonl.zst"} {
 		t.Run(gone, func(t *testing.T) {
 			f, boxes, _, _ := shop(t, twoTasks)
@@ -448,6 +459,7 @@ func TestAMissingArchiveFailsRestoreAndStartsFresh(t *testing.T) {
 
 // A dispatch runs on its own deadline, not the tick's, and one that fails does not stop the next.
 func TestDispatchHasItsOwnDeadlineAndGoesOnPastAFailure(t *testing.T) {
+	t.Parallel()
 	f, boxes, _, _ := projectFleet(t, twoTasks)
 	f.cfg.Projects.AutoDispatch = ptr(false)
 	if _, err := f.AddProject(context.Background(), fleetapi.ProjectAdd{ID: "shop", Repo: "shop"}, t0); err != nil {
@@ -480,6 +492,7 @@ func TestDispatchHasItsOwnDeadlineAndGoesOnPastAFailure(t *testing.T) {
 
 // An undelivered brief that landed after all stays with its agent; one that did not is run again after briefGrace.
 func TestAnUndeliveredBriefIsCheckedBeforeItRunsAgain(t *testing.T) {
+	t.Parallel()
 	for _, landed := range []bool{true, false} {
 		t.Run(fmt.Sprintf("landed=%v", landed), func(t *testing.T) {
 			f, boxes, _, _ := projectFleet(t, `milestones: [{id: m1, tasks: [{id: cart}]}]`)
@@ -520,6 +533,7 @@ func TestAnUndeliveredBriefIsCheckedBeforeItRunsAgain(t *testing.T) {
 
 // A base git would read as an option or not take as a ref is refused; git is told where its options end.
 func TestAddProjectChecksTheBase(t *testing.T) {
+	t.Parallel()
 	f, _, _, repo := projectFleet(t, twoTasks)
 	ctx := context.Background()
 	for _, base := range []string{"-main", "a..b", "main branch"} {
@@ -541,6 +555,7 @@ func TestAddProjectChecksTheBase(t *testing.T) {
 
 // A resume whose note does not get through after the restore rolls back: the plan task parked again with a try counted, the restored slot's task closed and its session rotated.
 func TestAResumeThatFailsAfterRestoreRollsBack(t *testing.T) {
+	t.Parallel()
 	f, boxes, _, _ := shop(t, twoTasks)
 	ctx := context.Background()
 	parked, sid := parkCheckout(t, f, boxes)

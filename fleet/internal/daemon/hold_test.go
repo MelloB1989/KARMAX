@@ -38,6 +38,7 @@ func windows(t *testing.T, session string, five float64, fiveResets time.Time, s
 // lifts; the roster's rows say the same. When the window resets it hears,
 // once, that the agent is free again.
 func TestTheOrchestratorHearsWhenAQuotaHoldBeginsAndWhenItLifts(t *testing.T) {
+	t.Parallel()
 	f, boxes, out := newSlots(t)
 	resets := t0.Add(time.Hour)
 	for _, n := range []string{"agent-01", "agent-01:2"} {
@@ -77,6 +78,7 @@ func TestTheOrchestratorHearsWhenAQuotaHoldBeginsAndWhenItLifts(t *testing.T) {
 // A rate limit alone is told as cooling, with its end; its lifting is told
 // as quota_reset, as a quota hold's is.
 func TestARateLimitIsToldOnceAndItsEndAsAReset(t *testing.T) {
+	t.Parallel()
 	f, boxes, out := newSlots(t)
 	resets := t0.Add(time.Hour)
 	boxes["agent-01"].obs.Status = windows(t, "s-agent-01", 40, resets, 20, t0.Add(48*time.Hour))
@@ -103,6 +105,7 @@ func TestARateLimitIsToldOnceAndItsEndAsAReset(t *testing.T) {
 
 // A hold's end that comes while the agent is down is told when it is back.
 func TestAHoldThatLiftsWhileTheAgentIsDownIsToldWhenItIsBack(t *testing.T) {
+	t.Parallel()
 	f, boxes, out := newSlots(t)
 	resets := t0.Add(time.Hour)
 	boxes["agent-01"].obs.Status = windows(t, "s-agent-01", 95, resets, 20, t0.Add(48*time.Hour))
@@ -122,6 +125,7 @@ func TestAHoldThatLiftsWhileTheAgentIsDownIsToldWhenItIsBack(t *testing.T) {
 }
 
 func TestAHoldLiftsWhenTheLastOfItsReasonsDoes(t *testing.T) {
+	t.Parallel()
 	five, seven, cool := t0.Add(time.Hour), t0.Add(72*time.Hour), t0.Add(30*time.Minute)
 	h := hold(reconcile.Cooling, cool, true, true, 92, 95, five, seven)
 	if strings.Join(h.Why, ",") != "rate-limited,5h 92%,7d 95%" || !h.Until.Equal(seven) {

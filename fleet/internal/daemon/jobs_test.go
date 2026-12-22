@@ -232,6 +232,7 @@ func jobState(t *testing.T, f *Fleet, id string) *fleetapi.Job {
 }
 
 func TestAJobIsQueuedPlacedRunAndDone(t *testing.T) {
+	t.Parallel()
 	f, hosts, _ := jobFleet(t, nil)
 	if err := f.db.SetTaskPlan("T1", "shop", "m1", "api"); err != nil {
 		t.Fatal(err)
@@ -267,6 +268,7 @@ func TestAJobIsQueuedPlacedRunAndDone(t *testing.T) {
 }
 
 func TestAFailedJobCarriesItsExitCodeAndLogTail(t *testing.T) {
+	t.Parallel()
 	f, _, _ := jobFleet(t, nil)
 	j := submit(t, f, fleetapi.JobRequest{Cmd: "make fail"}, t0)
 	f.tickJobs(context.Background(), t0.Add(time.Second))
@@ -278,6 +280,7 @@ func TestAFailedJobCarriesItsExitCodeAndLogTail(t *testing.T) {
 }
 
 func TestAJobThatFindsNoRoomFailsAfterTheQueueTimeout(t *testing.T) {
+	t.Parallel()
 	f, hosts, _ := jobFleet(t, nil)
 	hosts.down = true
 	j := submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0)
@@ -296,6 +299,7 @@ func TestAJobThatFindsNoRoomFailsAfterTheQueueTimeout(t *testing.T) {
 }
 
 func TestTheOperatorIsToldOnceWhenAJobWaitsForCapacity(t *testing.T) {
+	t.Parallel()
 	f, hosts, out := jobFleet(t, nil)
 	hosts.down = true
 	j := submit(t, f, fleetapi.JobRequest{Cmd: "make", CPU: 6}, t0)
@@ -315,6 +319,7 @@ func TestTheOperatorIsToldOnceWhenAJobWaitsForCapacity(t *testing.T) {
 }
 
 func TestContainersOfJobsFleetdDoesNotKnowAreReaped(t *testing.T) {
+	t.Parallel()
 	f, hosts, _ := jobFleet(t, nil)
 	hosts.containers["build-1"] = []sched.Container{{ID: "c-ghost", Job: "j-ghost", State: "running"}}
 	f.tickJobs(context.Background(), t0)
@@ -327,6 +332,7 @@ func TestContainersOfJobsFleetdDoesNotKnowAreReaped(t *testing.T) {
 }
 
 func TestAnAgentRunsNoMoreJobsAtOnceThanPerAgent(t *testing.T) {
+	t.Parallel()
 	f, hosts, _ := jobFleet(t, func(c *config.Config) { c.Compute.PerAgent = 1 })
 	hosts.hold = make(chan struct{})
 	a := submit(t, f, fleetapi.JobRequest{Cmd: "make a", CPU: 1}, t0)
@@ -349,6 +355,7 @@ func TestAnAgentRunsNoMoreJobsAtOnceThanPerAgent(t *testing.T) {
 }
 
 func TestAJobsArtifactsAreBroughtBackAndRecorded(t *testing.T) {
+	t.Parallel()
 	f, hosts, _ := jobFleet(t, func(c *config.Config) { c.Compute.MaxArtifactBytes = 16 })
 	hosts.files = map[string]string{"out/app.bin": "binary", "out/huge.bin": strings.Repeat("x", 64)}
 	j := submit(t, f, fleetapi.JobRequest{Cmd: "make", Artifacts: []string{"out/**"}}, t0)
@@ -374,6 +381,7 @@ func TestAJobsArtifactsAreBroughtBackAndRecorded(t *testing.T) {
 }
 
 func TestAnAgentAddsAnArtifactByHand(t *testing.T) {
+	t.Parallel()
 	f, _, _ := jobFleet(t, nil)
 	a, err := f.PutArtifact(context.Background(), "agent-03", "../shot.png", ledger.ArtifactScreenshot, strings.NewReader("png"), t0)
 	if err != nil || a.Name != "shot.png" || a.Task != "T1" || a.Kind != ledger.ArtifactScreenshot || a.Mime != "image/png" {
@@ -391,6 +399,7 @@ func TestAnAgentAddsAnArtifactByHand(t *testing.T) {
 }
 
 func TestACancelledJobStopsAndIsCleanedUp(t *testing.T) {
+	t.Parallel()
 	f, hosts, _ := jobFleet(t, nil)
 	hosts.hold = make(chan struct{})
 	j := submit(t, f, fleetapi.JobRequest{Cmd: "sleep 100"}, t0)
@@ -420,6 +429,7 @@ func TestACancelledJobStopsAndIsCleanedUp(t *testing.T) {
 }
 
 func TestAJobPastItsTimeoutIsStopped(t *testing.T) {
+	t.Parallel()
 	f, hosts, _ := jobFleet(t, nil)
 	hosts.hold = make(chan struct{})
 	j := submit(t, f, fleetapi.JobRequest{Cmd: "sleep 100", TimeoutS: 1}, t0)
@@ -432,6 +442,7 @@ func TestAJobPastItsTimeoutIsStopped(t *testing.T) {
 }
 
 func TestASubmitIsRefusedPastItsLimits(t *testing.T) {
+	t.Parallel()
 	f, _, _ := jobFleet(t, nil)
 	for name, r := range map[string]fleetapi.JobRequest{
 		"no task":           {From: "agent-05", Cmd: "make", Dir: "/w"},
@@ -458,6 +469,7 @@ func TestASubmitIsRefusedPastItsLimits(t *testing.T) {
 }
 
 func TestAJobLeftRunningByAnEarlierFleetdIsFollowedOrLost(t *testing.T) {
+	t.Parallel()
 	f, hosts, _ := jobFleet(t, nil)
 	running, starting, host := ledger.JobRunning, ledger.JobStarting, "build-1"
 	for id, st := range map[string]*string{"j-run": &running, "j-start": &starting} {

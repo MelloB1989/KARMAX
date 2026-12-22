@@ -120,14 +120,14 @@ var (
 
 // briefLeadSoon gives a just-started lead its brief, trying again while its session starts.
 func (f *Fleet) briefLeadSoon(ctx context.Context, p ledger.Project) {
-	for i := 0; i < leadBriefTries; i++ {
+	for i := 0; i < f.leadBriefTries; i++ {
 		if f.briefLead(ctx, p) == nil {
 			return
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(leadBriefEvery):
+		case <-time.After(f.leadBriefEvery):
 		}
 	}
 	f.Log("lead %s: no brief: its session took no message", p.ID)

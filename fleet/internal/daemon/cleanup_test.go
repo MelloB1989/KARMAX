@@ -75,6 +75,7 @@ func oldArchive(t *testing.T, f *Fleet, id, task string, at time.Time) string {
 }
 
 func TestACleanupPassLeavesAgentsAtWorkAloneAndTellsWhatItKept(t *testing.T) {
+	t.Parallel()
 	f, _, out := newSlots(t)
 	f.cfg.Code = t.TempDir()
 	for _, d := range []string{"agent-01", "agent-01-2", "agent-02", "someone"} {
@@ -152,6 +153,7 @@ func TestACleanupPassLeavesAgentsAtWorkAloneAndTellsWhatItKept(t *testing.T) {
 }
 
 func TestACleanupDryRunDeletesAndRecordsNothing(t *testing.T) {
+	t.Parallel()
 	f, _, out := newSlots(t)
 	c := fakeCleanups(f)
 	c.out["agent-01"] = "would\t2048\t/work/scratch\tunused\nkept\t10\t/work/wt/x\tuncommitted changes in /work/wt/x\n"
@@ -183,6 +185,7 @@ func TestACleanupDryRunDeletesAndRecordsNothing(t *testing.T) {
 // fleetd runs it on its own: not in its first minutes (a restart brings every
 // agent back at once), then every cleanup.every, one pass at a time.
 func TestTheCleanupRunsOnItsScheduleOnePassAtATime(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newSlots(t)
 	c := fakeCleanups(f)
 	f.Started = t0
@@ -241,6 +244,7 @@ func TestTheCleanupRunsOnItsScheduleOnePassAtATime(t *testing.T) {
 // An agent fleetd cannot reach is not waited on; one whose container fails
 // the script is said, and the others are cleaned all the same.
 func TestACleanupPassGoesOnWithoutAnAgentItCannotReach(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newSlots(t)
 	c := fakeCleanups(f)
 	set(f, "agent-02", func(s *reconcile.State) { s.UnreachableSince = t0 })
@@ -262,6 +266,7 @@ func TestACleanupPassGoesOnWithoutAnAgentItCannotReach(t *testing.T) {
 // A host's agents are cleaned one after another, and a pass can take a while:
 // an agent given a task meanwhile is left alone when its turn comes.
 func TestAnAgentGivenATaskDuringAPassIsLeftAlone(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	f.cfg.Code = t.TempDir()
 	c := fakeCleanups(f)
@@ -290,6 +295,7 @@ func TestAnAgentGivenATaskDuringAPassIsLeftAlone(t *testing.T) {
 // A secret file goes only in a pass within an hour of the dry run that
 // listed it, and you are told the list, not only whoever ran the dry run.
 func TestASecretsDryRunListExpiresAndIsToldToYou(t *testing.T) {
+	t.Parallel()
 	f, _, out := newSlots(t)
 	f.cfg.Code = t.TempDir()
 	c := fakeCleanups(f)

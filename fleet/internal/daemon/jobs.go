@@ -385,7 +385,7 @@ func apiJob(j ledger.Job, red *redactor) fleetapi.Job {
 // JobBoard is the build hosts' load and the jobs a query picks.
 func (f *Fleet) JobBoard(q fleetapi.JobQuery) (*fleetapi.JobBoard, error) {
 	s := f.schedInit()
-	jq := ledger.JobQuery{Project: q.Project, Task: q.Task, Limit: jobBoardLimit, Newest: true}
+	jq := ledger.JobQuery{Project: q.Project, Task: q.Task, Limit: f.jobBoardLimit, Newest: true}
 	switch q.State {
 	case "":
 	case "open":

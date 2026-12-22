@@ -178,6 +178,7 @@ func relayed(b *box, part string) bool {
 
 // Adding a project starts its lead, imports its plan and dispatches what is ready; a merge releases what depends on it.
 func TestImportReleasesAndDispatchesPlanTasks(t *testing.T) {
+	t.Parallel()
 	f, boxes, d, repo := projectFleet(t, shopPlan)
 	homes := withSkills(t, f)
 	ctx := context.Background()
@@ -237,6 +238,7 @@ func TestImportReleasesAndDispatchesPlanTasks(t *testing.T) {
 
 // A blocked agent's task parks, its session is archived, and when the blocker merges the same session resumes on an idle slot.
 func TestBlockParkResolveResume(t *testing.T) {
+	t.Parallel()
 	f, boxes, _, _ := projectFleet(t, `milestones: [{id: m1, tasks: [{id: cart}, {id: checkout}]}]`)
 	ctx := context.Background()
 	if _, err := f.AddProject(ctx, fleetapi.ProjectAdd{ID: "shop", Repo: "shop"}, t0); err != nil {
@@ -312,6 +314,7 @@ func TestBlockParkResolveResume(t *testing.T) {
 
 // Tasks blocked on each other in a ring are a loop: the lead is told once, and again only if it comes back.
 func TestALoopOfBlockedTasksIsToldToTheLeadOnce(t *testing.T) {
+	t.Parallel()
 	f, _, d, _ := projectFleet(t, `milestones: [{id: m1, tasks: [{id: cart}, {id: checkout}]}]`)
 	ctx := context.Background()
 	if _, err := f.AddProject(ctx, fleetapi.ProjectAdd{ID: "shop", Repo: "shop"}, t0); err != nil {
@@ -339,6 +342,7 @@ func TestALoopOfBlockedTasksIsToldToTheLeadOnce(t *testing.T) {
 
 // A reply chain between two agents on plan tasks keeps its project, both tasks, kinds and one thread; reads come from turns.
 func TestThreadMetadataOnAReplyChain(t *testing.T) {
+	t.Parallel()
 	f, boxes, _, _ := projectFleet(t, `milestones: [{id: m1, tasks: [{id: cart}, {id: checkout}, {id: receipts, depends_on: [checkout]}]}]`)
 	ctx := context.Background()
 	if _, err := f.AddProject(ctx, fleetapi.ProjectAdd{ID: "shop", Repo: "shop"}, t0); err != nil {
@@ -410,6 +414,7 @@ func TestThreadMetadataOnAReplyChain(t *testing.T) {
 
 // A plan task left naming a fleet task that never got recorded goes back to ready and is dispatched again.
 func TestALostDispatchIsRunAgain(t *testing.T) {
+	t.Parallel()
 	f, _, _, _ := projectFleet(t, `milestones: [{id: m1, tasks: [{id: cart}]}]`)
 	ctx := context.Background()
 	f.cfg.Projects.AutoDispatch = ptr(false)
@@ -430,6 +435,7 @@ func TestALostDispatchIsRunAgain(t *testing.T) {
 
 // An agent blocked in place longer than park_after is parked, its session kept for the resume.
 func TestABlockedTaskParksAfterParkAfter(t *testing.T) {
+	t.Parallel()
 	f, _, _, _ := projectFleet(t, `milestones: [{id: m1, tasks: [{id: cart}, {id: checkout}]}]`)
 	ctx := context.Background()
 	if _, err := f.AddProject(ctx, fleetapi.ProjectAdd{ID: "shop", Repo: "shop"}, t0); err != nil {

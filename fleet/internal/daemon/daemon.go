@@ -23,8 +23,10 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/archive"
 	"github.com/MelloB1989/karmax/fleet/internal/cleanup"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
+	"github.com/MelloB1989/karmax/fleet/internal/hostctl"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
+	"github.com/MelloB1989/karmax/fleet/internal/recreate"
 	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
 	"github.com/MelloB1989/karmax/fleet/internal/vault"
@@ -126,6 +128,16 @@ type Fleet struct {
 	asks  map[string]*ask
 	// git runs git in a directory; tests replace it.
 	git func(ctx context.Context, dir string, args ...string) (string, error)
+	// The pacing and outside calls below are their package defaults; tests replace them per fleet.
+	modelPoll, modelWait, sessionWait time.Duration
+	orchestratorAskPoll               time.Duration
+	leadBriefTries                    int
+	leadBriefEvery                    time.Duration
+	jobBoardLimit                     int
+	sudoCheck                         func(ctx context.Context, user string, argv ...string) (bool, error)
+	rescueHere                        func(ctx context.Context, args ...string) ([]byte, error)
+	hostRun                           hostctl.Runner
+	hostDocker                        recreate.Runner
 	// Memory, when set, is the operator's long-term memory, read for callers
 	// (Recall); nil is memory off.
 	Memory Recaller
@@ -173,7 +185,10 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		waitEvery: 500 * time.Millisecond, git: runGit, relayBackoff: []time.Duration{5 * time.Second, 15 * time.Second},
 		soonEvery: 5 * time.Second, holdAfter: 75 * time.Second, sendMus: map[string]*sync.Mutex{},
 		resendFailed: map[string]time.Time{}, resendFails: map[string]int{}, outboxAlerted: map[string]bool{}, asks: map[string]*ask{},
-		vault: vault.New(filepath.Join(cfg.StateDir, vault.KeyFile)), watch: newStream(), hosts: newHostSeries()}
+		vault: vault.New(filepath.Join(cfg.StateDir, vault.KeyFile)), watch: newStream(), hosts: newHostSeries(),
+		modelPoll: modelPoll, modelWait: modelWait, sessionWait: sessionWait, orchestratorAskPoll: orchestratorAskPoll,
+		leadBriefTries: leadBriefTries, leadBriefEvery: leadBriefEvery, jobBoardLimit: jobBoardLimit,
+		sudoCheck: sudoCheck, rescueHere: rescueHere, hostRun: HostRun, hostDocker: HostDocker}
 	untrusted, gitbox, _ := gitSandbox(cfg)
 	safegit.Configure(safegit.Options{
 		Alert:   func(repo, why string) { f.alert(context.Background(), "", "git refused "+repo+": "+why) },

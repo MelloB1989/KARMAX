@@ -23,6 +23,7 @@ import (
 )
 
 func TestAShortSecretIsRefusedUnlessAllowedAndThenWarnsAtEveryGrant(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	if _, err := f.SecretPut("pin", []byte("1234567"), false, t0); !errors.Is(err, ErrBadInput) ||
 		!strings.Contains(err.Error(), "--allow-short") || strings.Contains(err.Error(), "1234567") {
@@ -78,6 +79,7 @@ func testRedactor(values ...string) *redactor {
 }
 
 func TestTheOnePassCutAgreesWithRescanning(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewPCG(1, 2))
 	r := testRedactor("abab", "aba", "bab", "abcab", "ca", "aaaaaaaa", "bc")
 	for range 2000 {
@@ -103,6 +105,7 @@ func TestTheOnePassCutAgreesWithRescanning(t *testing.T) {
 }
 
 func TestAStreamHoldsBackOnlyWhatCouldBeginASecret(t *testing.T) {
+	t.Parallel()
 	big := strings.Repeat("Q", 190<<10)
 	r := testRedactor(apiKey, big)
 	if h := r.hold([]byte("plain text\n")); h != 0 {
@@ -130,6 +133,7 @@ func TestAStreamHoldsBackOnlyWhatCouldBeginASecret(t *testing.T) {
 }
 
 func TestStdoutAndStderrInterleaveByWholeLines(t *testing.T) {
+	t.Parallel()
 	r := testRedactor(apiKey)
 	var log bytes.Buffer
 	stdout, stderr := &redactWriter{w: &log, r: r}, &redactWriter{w: &log, r: r}
@@ -171,6 +175,7 @@ func BenchmarkRedact1MiB10kMatches20Secrets(b *testing.B) {
 }
 
 func TestRedactingAMiBWithTenThousandMatchesIsFast(t *testing.T) {
+	t.Parallel()
 	if raceOn || testing.Short() {
 		t.Skip("timed: not under -race or -short")
 	}
@@ -191,6 +196,7 @@ func TestRedactingAMiBWithTenThousandMatchesIsFast(t *testing.T) {
 }
 
 func TestAJobsErrorIsRedactedWhenShown(t *testing.T) {
+	t.Parallel()
 	f, _, _ := jobFleet(t, nil)
 	j := submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0)
 	msg := "exit 1: auth " + apiKey + " refused"
@@ -207,6 +213,7 @@ func TestAJobsErrorIsRedactedWhenShown(t *testing.T) {
 }
 
 func TestTheDenyListIgnoresCaseAndKeepsBackKeystoresAndSSH(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	u, err := untar(bytes.NewReader(tarOf(t, entry{name: "main.go", typ: tar.TypeReg, body: "package main"},
 		entry{name: "home/.SSH/config", typ: tar.TypeReg, body: "Host x"}, entry{name: "Prod.PEM", typ: tar.TypeReg, body: "k"},
@@ -239,6 +246,7 @@ func TestTheDenyListIgnoresCaseAndKeepsBackKeystoresAndSSH(t *testing.T) {
 }
 
 func TestConcurrentFetchesShareATasksQuota(t *testing.T) {
+	t.Parallel()
 	f, hosts, _ := jobFleet(t, func(c *config.Config) { c.Compute.MaxTaskArtifacts = 100 })
 	hosts.files = map[string]string{"out/part.bin": strings.Repeat("x", 60)}
 	var wg sync.WaitGroup
@@ -256,6 +264,7 @@ func TestConcurrentFetchesShareATasksQuota(t *testing.T) {
 }
 
 func TestAJobLogReadWhileItTrimsPairsItsBaseWithItsFile(t *testing.T) {
+	t.Parallel()
 	f, _, _ := jobFleet(t, func(c *config.Config) { c.Compute.MaxJobLog = 600 })
 	j := submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0)
 	os.MkdirAll(filepath.Dir(f.jobLogPath(j.ID)), 0o755)
@@ -295,6 +304,7 @@ func TestAJobLogReadWhileItTrimsPairsItsBaseWithItsFile(t *testing.T) {
 }
 
 func TestFleetdsOwnPackRunsGitThroughSafegitAndLeavesIgnoredFilesOut(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for _, args := range [][]string{{"init", "-q"}, {"config", "user.email", "ram@example.com"}, {"config", "user.name", "ram"}} {
 		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
@@ -327,6 +337,7 @@ func TestFleetdsOwnPackRunsGitThroughSafegitAndLeavesIgnoredFilesOut(t *testing.
 }
 
 func TestAJobWaitsQueuedWhileItsHostWakesThenRunsThere(t *testing.T) {
+	t.Parallel()
 	f, hosts, _ := jobFleet(t, func(c *config.Config) {
 		h := c.BuildHosts["build-1"]
 		h.Wake, h.WakeTimeout = []string{"wake-build-1"}, time.Minute
@@ -372,6 +383,7 @@ func TestAJobWaitsQueuedWhileItsHostWakesThenRunsThere(t *testing.T) {
 }
 
 func TestAHostWithNoWakeIsNotWokenAndItsJobWaits(t *testing.T) {
+	t.Parallel()
 	f, hosts, _ := jobFleet(t, nil)
 	hosts.down = true
 	pings := 0

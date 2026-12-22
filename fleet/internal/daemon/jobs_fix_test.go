@@ -46,6 +46,7 @@ func tarOf(t *testing.T, es ...entry) []byte {
 }
 
 func TestUntarRefusesWhatWouldLeaveItsRoot(t *testing.T) {
+	t.Parallel()
 	outside := t.TempDir()
 	for name, tc := range map[string]struct {
 		es  []entry
@@ -83,6 +84,7 @@ func TestUntarRefusesWhatWouldLeaveItsRoot(t *testing.T) {
 }
 
 func TestRealGNUTarOutputUnpacksPaddingAndAll(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("tar"); err != nil {
 		t.Skip("no tar here")
 	}
@@ -108,6 +110,7 @@ func TestRealGNUTarOutputUnpacksPaddingAndAll(t *testing.T) {
 }
 
 func TestTheShipKeepsBackSecretsTrackedOrNotAndStaysInItsWorktrees(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git here")
 	}
@@ -163,6 +166,7 @@ func TestTheShipKeepsBackSecretsTrackedOrNotAndStaysInItsWorktrees(t *testing.T)
 }
 
 func TestAJobShipsItsWorktreeAndUsesItsTasksGrantedSecret(t *testing.T) {
+	t.Parallel()
 	f, hosts, _ := jobFleet(t, nil)
 	putSecret(t, f, "npm", apiKey)
 	if err := f.SecretGrant("npm", "T1", "", "operator", 0, t0); err != nil {
@@ -190,6 +194,7 @@ func TestAJobShipsItsWorktreeAndUsesItsTasksGrantedSecret(t *testing.T) {
 }
 
 func TestAJobsSecretsAreItsOwnTasksNotItsAgentsNext(t *testing.T) {
+	t.Parallel()
 	f, hosts, _ := jobFleet(t, nil)
 	putSecret(t, f, "npm", apiKey)
 	if err := f.SecretGrant("npm", "T1", "", "operator", 0, t0); err != nil {
@@ -212,6 +217,7 @@ func TestAJobsSecretsAreItsOwnTasksNotItsAgentsNext(t *testing.T) {
 }
 
 func TestOnlyAJobsAgentOrItsLeadReadsItsLog(t *testing.T) {
+	t.Parallel()
 	f, _, _ := jobFleet(t, nil)
 	if err := f.db.SetTaskPlan("T1", "shop", "m1", "api"); err != nil {
 		t.Fatal(err)
@@ -228,6 +234,7 @@ func TestOnlyAJobsAgentOrItsLeadReadsItsLog(t *testing.T) {
 }
 
 func TestACancelledQueuedJobNeverStarts(t *testing.T) {
+	t.Parallel()
 	f, hosts, _ := jobFleet(t, nil)
 	j := submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0)
 	jobs, _ := f.db.Jobs(ledger.JobQuery{States: openJobStates})
@@ -246,6 +253,7 @@ func TestACancelledQueuedJobNeverStarts(t *testing.T) {
 }
 
 func TestACancelKillsTheContainerAndFetchesNothing(t *testing.T) {
+	t.Parallel()
 	f, hosts, _ := jobFleet(t, nil)
 	hosts.hold = make(chan struct{})
 	j := submit(t, f, fleetapi.JobRequest{Cmd: "sleep 100", Artifacts: []string{"out/**"}}, t0)
@@ -261,6 +269,7 @@ func TestACancelKillsTheContainerAndFetchesNothing(t *testing.T) {
 }
 
 func TestAReconcileTimeoutKillsBeforeItFetches(t *testing.T) {
+	t.Parallel()
 	f, hosts, _ := jobFleet(t, nil)
 	hosts.hold = make(chan struct{})
 	j := submit(t, f, fleetapi.JobRequest{Cmd: "sleep 100", Artifacts: []string{"out/**"}}, t0)
@@ -278,6 +287,7 @@ func TestAReconcileTimeoutKillsBeforeItFetches(t *testing.T) {
 }
 
 func TestAFollowedJobWhoseContainerVanishedIsLostAfterTheGrace(t *testing.T) {
+	t.Parallel()
 	f, hosts, _ := jobFleet(t, func(c *config.Config) { c.Compute.OrphanGrace = time.Minute })
 	hosts.hold = make(chan struct{})
 	j := submit(t, f, fleetapi.JobRequest{Cmd: "sleep 100"}, t0)
@@ -302,6 +312,7 @@ func TestAFollowedJobWhoseContainerVanishedIsLostAfterTheGrace(t *testing.T) {
 }
 
 func TestReapingAndTheStartSweepCleanUpEverything(t *testing.T) {
+	t.Parallel()
 	f, hosts, _ := jobFleet(t, nil)
 	hosts.hold = make(chan struct{})
 	live := submit(t, f, fleetapi.JobRequest{Cmd: "sleep 100"}, t0)
@@ -325,6 +336,7 @@ func TestReapingAndTheStartSweepCleanUpEverything(t *testing.T) {
 }
 
 func TestFollowRetriesUntilDockerKnows(t *testing.T) {
+	t.Parallel()
 	gone := errors.New("docker: Error: No such container: fleet-job-j1")
 	flaky := errors.New("ssh: connection reset")
 	back := [2]time.Duration{time.Millisecond, time.Millisecond}
@@ -364,15 +376,15 @@ func TestFollowRetriesUntilDockerKnows(t *testing.T) {
 }
 
 func TestTheBoardListsTheNewestJobs(t *testing.T) {
+	t.Parallel()
 	f, hosts, _ := jobFleet(t, nil)
 	hosts.down = true
-	defer func(n int) { jobBoardLimit = n }(jobBoardLimit)
-	jobBoardLimit = 3
-	for i := range jobBoardLimit + 2 {
+	f.jobBoardLimit = 3
+	for i := range f.jobBoardLimit + 2 {
 		submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0.Add(time.Duration(i)*time.Second))
 	}
 	board, err := f.JobBoard(fleetapi.JobQuery{})
-	if err != nil || len(board.Jobs) != jobBoardLimit || !board.Jobs[0].Queued.Equal(t0.Add(time.Duration(jobBoardLimit+1)*time.Second)) {
+	if err != nil || len(board.Jobs) != f.jobBoardLimit || !board.Jobs[0].Queued.Equal(t0.Add(time.Duration(f.jobBoardLimit+1)*time.Second)) {
 		t.Fatalf("board: %d jobs, first %v, %v", len(board.Jobs), board.Jobs[0].Queued, err)
 	}
 }

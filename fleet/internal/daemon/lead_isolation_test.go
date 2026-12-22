@@ -12,6 +12,7 @@ import (
 // Leads never run with the agents' caveman setup: no voice, no engine URL from fleetd's own environment, and
 // nothing in the lead's command that would add the engine's MCP server or the plugin.
 func TestLeadSessionNeverGetsTheCavemanSetup(t *testing.T) {
+	// Not parallel: t.Setenv.
 	t.Setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:8787")
 	for _, user := range []string{"", "fleetlead"} {
 		t.Run("leads.user="+user, func(t *testing.T) {

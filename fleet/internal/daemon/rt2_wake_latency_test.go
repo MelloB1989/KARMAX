@@ -114,6 +114,7 @@ func latencyFleet(t *testing.T, names ...string) (*Fleet, *latencyHosts, *latenc
 
 // Both hosts stopped, a job queued while a tick probes them: the wake starts within 30s of the enqueue.
 func TestWakeLatencyAJobQueuedMidTickWakesAStoppedHostWithin30s(t *testing.T) {
+	t.Parallel()
 	f, hosts, clock, wakes := latencyFleet(t, "build-1", "build-2")
 	f.tickJobs(context.Background(), clock.Now()) // fleetd's first look: both down
 	clock.block(clock.Now(), time.Minute)
@@ -151,6 +152,7 @@ func TestWakeLatencyAJobQueuedMidTickWakesAStoppedHostWithin30s(t *testing.T) {
 
 // One host stopped, one answering in 20s: the slow one takes the job and neither is woken.
 func TestWakeLatencyASlowHostTakesTheJobAndIsNotWoken(t *testing.T) {
+	t.Parallel()
 	f, hosts, clock, wakes := latencyFleet(t, "build-1", "build-2")
 	hosts.up["build-2"] = true
 	f.tickJobs(context.Background(), clock.Now())

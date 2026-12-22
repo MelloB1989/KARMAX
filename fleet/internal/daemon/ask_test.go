@@ -83,6 +83,7 @@ func runT1(t *testing.T, f *Fleet, from string) {
 }
 
 func TestAnAnswerReachesTheBlockedAskAsItsOutputAndNotAsAMessage(t *testing.T) {
+	t.Parallel()
 	f, boxes := newPool(t)
 	ctx := context.Background()
 	runT1(t, f, "operator")
@@ -113,6 +114,7 @@ func TestAnAnswerReachesTheBlockedAskAsItsOutputAndNotAsAMessage(t *testing.T) {
 }
 
 func TestAnAskThatGetsNoAnswerTimesOutAndLeavesTheQuestionFiled(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	runT1(t, f, "operator")
 	rep, err := f.Ask(context.Background(), "agent-01", "anyone?", 30*time.Millisecond, t0)
@@ -131,6 +133,7 @@ func TestAnAskThatGetsNoAnswerTimesOutAndLeavesTheQuestionFiled(t *testing.T) {
 }
 
 func TestAnAnswerWithNothingBlockedIsDeliveredAsAFollowup(t *testing.T) {
+	t.Parallel()
 	f, boxes := newPool(t)
 	runT1(t, f, "operator")
 	blocked, err := f.Answer(context.Background(), "T1", "operator", "use main", t0.Add(time.Minute))
@@ -144,6 +147,7 @@ func TestAnAnswerWithNothingBlockedIsDeliveredAsAFollowup(t *testing.T) {
 }
 
 func TestAFollowupOnATaskWithAPendingQuestionAnswersIt(t *testing.T) {
+	t.Parallel()
 	f, boxes := newPool(t)
 	ctx := context.Background()
 	runT1(t, f, "operator")
@@ -164,6 +168,7 @@ func TestAFollowupOnATaskWithAPendingQuestionAnswersIt(t *testing.T) {
 }
 
 func TestAnAskNeedsATaskAndAnAgent(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	ctx := context.Background()
 	if _, err := f.Ask(ctx, "agent-01", "q", time.Second, t0); err == nil || !strings.Contains(err.Error(), "no task") {
@@ -175,6 +180,7 @@ func TestAnAskNeedsATaskAndAnAgent(t *testing.T) {
 }
 
 func TestAQuestionToTheOrchestratorIsRelayedWithHowToAnswerIt(t *testing.T) {
+	t.Parallel()
 	f, boxes := newPool(t)
 	ctx := context.Background()
 	runT1(t, f, "karmax")
@@ -193,6 +199,7 @@ func TestAQuestionToTheOrchestratorIsRelayedWithHowToAnswerIt(t *testing.T) {
 }
 
 func TestAnUnansweredQuestionGoesToTheOrchestratorAfterTheWindowThenOneAlert(t *testing.T) {
+	t.Parallel()
 	f, boxes := newPool(t)
 	o := &outbox{}
 	f.notify = o
@@ -241,6 +248,7 @@ func TestAnUnansweredQuestionGoesToTheOrchestratorAfterTheWindowThenOneAlert(t *
 }
 
 func TestTheOrchestratorsAnswerStopsTheEscalation(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	o := &outbox{}
 	f.notify = o
@@ -263,6 +271,7 @@ func TestTheOrchestratorsAnswerStopsTheEscalation(t *testing.T) {
 }
 
 func TestQuestionsToAPeerOrAPersonAreNotEscalated(t *testing.T) {
+	t.Parallel()
 	f, boxes := newPool(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -280,6 +289,7 @@ func TestQuestionsToAPeerOrAPersonAreNotEscalated(t *testing.T) {
 }
 
 func TestMessageKindsAreFiledAndShownByWaitAndResult(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	ctx := context.Background()
 	runT1(t, f, "operator")
@@ -307,6 +317,7 @@ func TestMessageKindsAreFiledAndShownByWaitAndResult(t *testing.T) {
 }
 
 func TestATellToAnotherAgentIsNotAReportOnTheSendersTask(t *testing.T) {
+	t.Parallel()
 	f, boxes := newPool(t)
 	ctx := context.Background()
 	runT1(t, f, "operator")
@@ -340,6 +351,7 @@ func TestATellToAnotherAgentIsNotAReportOnTheSendersTask(t *testing.T) {
 }
 
 func TestASessionIsAnInboxLikeAPerson(t *testing.T) {
+	t.Parallel()
 	f, boxes := newPool(t)
 	ctx := context.Background()
 	runT1(t, f, "review-1")
@@ -371,6 +383,7 @@ func TestASessionIsAnInboxLikeAPerson(t *testing.T) {
 }
 
 func TestWaitNewHandsOverEachMessageOnceAndKeepsACursorPerReader(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	ctx := context.Background()
 	runT1(t, f, "review-1")
@@ -403,6 +416,7 @@ func TestWaitNewHandsOverEachMessageOnceAndKeepsACursorPerReader(t *testing.T) {
 }
 
 func TestSessionSubnamesBelongToTheirPersonAndCountAgainstTheirLimit(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	ctx := context.Background()
 	for i, id := range []string{"T1", "T2"} {

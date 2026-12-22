@@ -9,6 +9,7 @@ import (
 )
 
 func TestReportAttachesToTask(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	ctx := context.Background()
 	_ = f.Assign(ctx, "agent-03", "T1", "operator", "", t0)
@@ -25,6 +26,7 @@ func TestReportAttachesToTask(t *testing.T) {
 }
 
 func TestRelayAttachesToTask(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	ctx := context.Background()
 	_ = f.Assign(ctx, "agent-03", "T1", "karmax", "", t0)
@@ -42,6 +44,7 @@ func TestRelayAttachesToTask(t *testing.T) {
 
 // The orchestrator's messages to an agent are not the agent's reports.
 func TestOnlyAnAgentsOwnMessagesAttach(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	ctx := context.Background()
 	_ = f.Assign(ctx, "agent-03", "T1", "karmax", "", t0)
@@ -52,6 +55,7 @@ func TestOnlyAnAgentsOwnMessagesAttach(t *testing.T) {
 }
 
 func TestReportAfterDoneAttaches(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	ctx := context.Background()
 	_ = f.Assign(ctx, "agent-03", "T1", "operator", "", t0)
@@ -64,6 +68,7 @@ func TestReportAfterDoneAttaches(t *testing.T) {
 }
 
 func TestWaitByTaskSeesReportToOrchestrator(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.waitEvery = 10 * time.Millisecond
 	ctx := context.Background()
@@ -78,6 +83,7 @@ func TestWaitByTaskSeesReportToOrchestrator(t *testing.T) {
 }
 
 func TestWaitByTaskIgnoresOtherTasksReports(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.waitEvery = 10 * time.Millisecond
 	ctx := context.Background()
@@ -93,6 +99,7 @@ func TestWaitByTaskIgnoresOtherTasksReports(t *testing.T) {
 }
 
 func TestWaitByTaskNoAgent(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.waitEvery = 10 * time.Millisecond
 	ctx := context.Background()
@@ -112,6 +119,7 @@ func TestWaitByTaskNoAgent(t *testing.T) {
 }
 
 func TestTaskAgent(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	_ = f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0)
 	tk, err := f.TaskAgent("T1")
@@ -136,6 +144,7 @@ func fakeGit(calls *[]gitCall, out string, err error) func(context.Context, stri
 }
 
 func TestResultCommits(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.cfg.Code = "/code"
 	ctx := context.Background()
@@ -163,6 +172,7 @@ func TestResultCommits(t *testing.T) {
 }
 
 func TestResultOpenTaskHasState(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	_ = f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0)
 	r, err := f.Result("T1")
@@ -175,6 +185,7 @@ func TestResultOpenTaskHasState(t *testing.T) {
 }
 
 func TestResultNoBranch(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.cfg.Code = "/code"
 	_ = f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0)
@@ -188,6 +199,7 @@ func TestResultNoBranch(t *testing.T) {
 }
 
 func TestResultGitFailureIsReportedNotFatal(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.cfg.Code = "/code"
 	_ = f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0)
@@ -202,6 +214,7 @@ func TestResultGitFailureIsReportedNotFatal(t *testing.T) {
 }
 
 func TestResultRejectsABranchThatLooksLikeAnOption(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.cfg.Code = "/code"
 	_ = f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0)
@@ -215,6 +228,7 @@ func TestResultRejectsABranchThatLooksLikeAnOption(t *testing.T) {
 }
 
 func TestResultRejectsRepoTraversal(t *testing.T) {
+	t.Parallel()
 	for _, repo := range []string{"../etc", "a/../b", "/abs", ".."} {
 		f, _, _ := newFleet(t)
 		f.cfg.Code = "/code"
@@ -233,6 +247,7 @@ func TestResultRejectsRepoTraversal(t *testing.T) {
 // The answer to "my latest instruction": a report that came before the wait
 // began is still returned.
 func TestReportBeforeWaitStillReturned(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.waitEvery = 10 * time.Millisecond
 	ctx := context.Background()
@@ -245,6 +260,7 @@ func TestReportBeforeWaitStillReturned(t *testing.T) {
 }
 
 func TestSecondWaitAfterAFollowupBlocksUntilTheNewReport(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.waitEvery = 10 * time.Millisecond
 	bg := context.Background()
@@ -267,6 +283,7 @@ func TestSecondWaitAfterAFollowupBlocksUntilTheNewReport(t *testing.T) {
 }
 
 func TestResultIsTheWholeConversationOldestFirst(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	bg := context.Background()
 	_ = f.Assign(bg, "agent-03", "T1", "karmax", "do the thing", t0)
@@ -290,6 +307,7 @@ func TestResultIsTheWholeConversationOldestFirst(t *testing.T) {
 }
 
 func TestCancelNoticeIsFiledUnderTheTask(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	bg := context.Background()
 	_ = f.Assign(bg, "agent-03", "T1", "karmax", "", t0)
@@ -301,6 +319,7 @@ func TestCancelNoticeIsFiledUnderTheTask(t *testing.T) {
 }
 
 func TestLateReportAttachesOnlyWithin30MinutesOfTheClose(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		after time.Duration
 		want  int
@@ -317,6 +336,7 @@ func TestLateReportAttachesOnlyWithin30MinutesOfTheClose(t *testing.T) {
 }
 
 func TestLateReportGoesToTheMostRecentTaskOnly(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	bg := context.Background()
 	_ = f.Assign(bg, "agent-03", "T1", "karmax", "", t0)

@@ -70,6 +70,7 @@ func grantedFleet(t *testing.T, secrets ...string) *Fleet {
 }
 
 func TestASlowNotifierNeverHoldsUpARead(t *testing.T) {
+	t.Parallel()
 	f := grantedFleet(t, "openai")
 	n := &notifier{hold: make(chan struct{})}
 	f.notify = n
@@ -104,6 +105,7 @@ func TestASlowNotifierNeverHoldsUpARead(t *testing.T) {
 
 // A failed Notify leaves its episode untold: the next pass sends it, once.
 func TestAFailedAlertIsSentAgainAndThenOnlyOnce(t *testing.T) {
+	t.Parallel()
 	f := grantedFleet(t, "openai")
 	n := &notifier{fail: true}
 	f.notify = n
@@ -135,6 +137,7 @@ func TestAFailedAlertIsSentAgainAndThenOnlyOnce(t *testing.T) {
 // A job's batch of releases, the first reads after a lull, is a burst of its
 // own though the last burst was never seen to end.
 func TestTheFirstBurstAfterALullAlerts(t *testing.T) {
+	t.Parallel()
 	names := []string{"S1", "S2", "S3", "S4", "S5"}
 	f := grantedFleet(t, names...)
 	n := &notifier{}
@@ -161,6 +164,7 @@ func TestTheFirstBurstAfterALullAlerts(t *testing.T) {
 }
 
 func TestReadsAtOnceAlertAFirstReadOnce(t *testing.T) {
+	t.Parallel()
 	f := grantedFleet(t, "openai")
 	n := &notifier{}
 	f.notify = n
@@ -183,6 +187,7 @@ func TestReadsAtOnceAlertAFirstReadOnce(t *testing.T) {
 
 // No log, no value: a read the audit cannot record is refused.
 func TestAReadTheAuditCannotRecordIsRefused(t *testing.T) {
+	t.Parallel()
 	f := grantedFleet(t, "openai")
 	raw, err := sql.Open("sqlite", filepath.Join(f.cfg.StateDir, "fleet.db"))
 	if err != nil {
@@ -236,6 +241,7 @@ func dockerEnvFile(b []byte) (map[string]string, error) {
 }
 
 func TestAJobsEnvFileCarriesAValueExactlyOrRefusesIt(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	assignAs(t, f, "agent-03", "T1", "operator")
 	cases := []struct {
@@ -298,6 +304,7 @@ func runDocker(t *testing.T, env []byte, want string) {
 // alert a read. The burst ends only after a full window at or under the
 // limit; then the next is a burst of its own.
 func TestReadsThatHoverAtTheLimitAreOneBurst(t *testing.T) {
+	t.Parallel()
 	f := grantedFleet(t, "openai")
 	n := &notifier{}
 	f.notify = n
@@ -335,6 +342,7 @@ func TestReadsThatHoverAtTheLimitAreOneBurst(t *testing.T) {
 // The sender runs from fleetd's start: what was left untold goes out at once,
 // a read wakes it, and it stops when its context ends.
 func TestTheAlertSenderStartsAtBootAndStopsOnShutdown(t *testing.T) {
+	t.Parallel()
 	f := grantedFleet(t, "openai", "npm")
 	n := &notifier{}
 	f.notify = n
@@ -373,6 +381,7 @@ func waitFor(t *testing.T, ok func() bool) {
 // A project grant on the real ledger: the projects core files a task under
 // its project (SetTaskPlan), and only that project's task reads.
 func TestAProjectGrantFollowsTheLedgersTaskPlan(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.SetTaskProject(f.db.TaskProject)
 	putSecret(t, f, "openai", apiKey)
@@ -403,6 +412,7 @@ func TestAProjectGrantFollowsTheLedgersTaskPlan(t *testing.T) {
 // A ledger that files no task under a project refuses a project grant,
 // which would match nothing.
 func TestAProjectGrantNeedsTasksProject(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	putSecret(t, f, "openai", apiKey)
 	raw, err := sql.Open("sqlite", filepath.Join(f.cfg.StateDir, "fleet.db"))
@@ -424,6 +434,7 @@ func TestAProjectGrantNeedsTasksProject(t *testing.T) {
 
 // A first read not yet told when its secret is removed is still told.
 func TestRmKeepsAPendingFirstReadAlert(t *testing.T) {
+	t.Parallel()
 	f := grantedFleet(t, "openai")
 	n := &notifier{}
 	f.notify = n
@@ -450,6 +461,7 @@ func TestRmKeepsAPendingFirstReadAlert(t *testing.T) {
 // Readers known only from an older fleetd's event log are one alert at
 // boot, not one each, and not trusted as already told.
 func TestReadersFromTheOldLogAreOneSummaryAlert(t *testing.T) {
+	t.Parallel()
 	f := grantedFleet(t, "openai", "npm")
 	n := &notifier{}
 	f.notify = n

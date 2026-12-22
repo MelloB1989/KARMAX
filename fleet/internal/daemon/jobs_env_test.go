@@ -14,6 +14,7 @@ import (
 // A job's secrets come through JobSecretEnv, and the file the job's wrapper sources gives back each value exactly:
 // a value that looks like shell runs nothing.
 func TestAJobsEnvFileIsSourcedAsItsSecretsExactly(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	assignAs(t, f, "agent-03", "T1", "operator")
 	value := `p@$(touch pwned)$HOME${X}"it's"\ ` + "`id`  #x"

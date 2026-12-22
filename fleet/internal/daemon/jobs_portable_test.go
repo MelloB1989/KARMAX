@@ -38,6 +38,7 @@ func packedFiles(t *testing.T, stage string) []string {
 }
 
 func TestFleetdsOwnJobPackNeedsNoGNUTar(t *testing.T) {
+	// Not parallel: bsdTools puts its tar on PATH with t.Setenv.
 	git := func(t *testing.T, dir string, args ...string) {
 		t.Helper()
 		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {

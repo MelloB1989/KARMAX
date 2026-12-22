@@ -23,6 +23,7 @@ func addApproval(t *testing.T, f *Fleet, a ledger.Approval) int64 {
 
 // A project's gate is the operator's alone: the full token (the orchestrator, or a lead holding it) and a lead never decide it.
 func TestOnlyTheOperatorDecidesAProjectApproval(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	now := time.Now()
 	gate := addApproval(t, f, ledger.Approval{Agent: "lead-shop", Tool: "merge", Kind: ledger.ApprovalMerge, Project: "shop", Ref: "1",
@@ -54,6 +55,7 @@ func TestOnlyTheOperatorDecidesAProjectApproval(t *testing.T) {
 
 // A decision past the request's time does not land, even when the expiry has not been swept yet.
 func TestAnExpiredApprovalIsNotDecided(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	now := time.Now()
 	token := strings.Repeat("ab", 32)
@@ -78,6 +80,7 @@ func TestAnExpiredApprovalIsNotDecided(t *testing.T) {
 
 // A wrong token is refused the same whether the approval exists or not.
 func TestACallbackSaysNothingOfWhichApprovalsExist(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	for _, id := range []int64{1, 9999} {
 		if err := f.ApprovalCallback(id, "a-guess", []byte(`{}`), time.Now()); !errors.Is(err, ErrForbidden) {
@@ -88,6 +91,7 @@ func TestACallbackSaysNothingOfWhichApprovalsExist(t *testing.T) {
 
 // A lead's token is a file of its own, 0600, that names its project; nothing else does.
 func TestALeadTokenNamesItsProject(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	file, err := f.leadToken("shop")
 	if err != nil {

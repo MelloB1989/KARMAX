@@ -13,6 +13,7 @@ import (
 )
 
 func TestFollowupRelaysToTaskAgent(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	_ = f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0)
 	if err := f.Followup(context.Background(), "T1", "karmax", "also cover the empty case", t0); err != nil {
@@ -25,6 +26,7 @@ func TestFollowupRelaysToTaskAgent(t *testing.T) {
 }
 
 func TestFollowupClosedTask409(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	_ = f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0)
 	_ = f.Close("agent-03", "T1", "done", "", "", t0)
@@ -38,6 +40,7 @@ func TestFollowupClosedTask409(t *testing.T) {
 }
 
 func TestFollowupUnknownTask404(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	if err := f.Followup(context.Background(), "nope", "karmax", "x", t0); !errors.Is(err, ErrNoTask) {
 		t.Fatalf("err = %v", err)
@@ -48,6 +51,7 @@ func TestFollowupUnknownTask404(t *testing.T) {
 }
 
 func TestCancelInterruptsTellsCloses(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	_ = f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0)
 	boxes["agent-03"].calls = nil
@@ -71,6 +75,7 @@ func TestCancelInterruptsTellsCloses(t *testing.T) {
 }
 
 func TestCancelInterruptFailureStillClosesAndReports(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	_ = f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0)
 	boxes["agent-03"].interruptErr = errors.New("no pane")
@@ -84,6 +89,7 @@ func TestCancelInterruptFailureStillClosesAndReports(t *testing.T) {
 }
 
 func TestCancelClosedTaskDoesNothing(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	_ = f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0)
 	_ = f.Close("agent-03", "T1", "done", "", "", t0)
@@ -101,6 +107,7 @@ func TestCancelClosedTaskDoesNothing(t *testing.T) {
 }
 
 func TestDoneByTaskResolvesAgent(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	_ = f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0)
 	if err := f.Done("", "T1", "", "", "", t0.Add(time.Minute)); err != nil {
@@ -138,6 +145,7 @@ func relaysTo(b *box) []string {
 // caller is not kept waiting on it: it is held at once, and the agent gets
 // it — and what was held after it, in order — when its host is back.
 func TestAFollowupToAnAgentOutOfReachIsHeldUntilItIsBack(t *testing.T) {
+	t.Parallel()
 	f, boxes, out := newFleet(t)
 	b := boxes["agent-03"]
 	_ = f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0)
@@ -182,6 +190,7 @@ func TestAFollowupToAnAgentOutOfReachIsHeldUntilItIsBack(t *testing.T) {
 // "queued" after holdAfter, not an error minutes later, and the message goes
 // out once the relay works again.
 func TestAFollowupWhoseRelayHangsIsHeld(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	b := boxes["agent-03"]
 	f.holdAfter = 50 * time.Millisecond
@@ -208,6 +217,7 @@ func TestAFollowupWhoseRelayHangsIsHeld(t *testing.T) {
 // A message to a receiver with one still held waits behind it: they arrive in
 // the order they were sent.
 func TestAMessageWaitsBehindOneHeldForTheSameReceiver(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	b := boxes["agent-03"]
 	_ = f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0)
@@ -229,6 +239,7 @@ func TestAMessageWaitsBehindOneHeldForTheSameReceiver(t *testing.T) {
 // Cancelling the task of an agent out of reach closes it at once; the agent
 // is not pressed (it cannot be), and its notice reaches it when it is back.
 func TestACancelToAnAgentOutOfReachIsHeld(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	b := boxes["agent-03"]
 	_ = f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0)

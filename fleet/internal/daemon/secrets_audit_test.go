@@ -33,6 +33,7 @@ func alertsWith(f *Fleet, o *outbox, s string) []string {
 }
 
 func TestAProjectGrantIsReadOnAnOpenTaskOfThatProjectOnly(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.SetTaskProject(projects(map[string]string{"T1": "karmax", "T2": "other"}))
 	putSecret(t, f, "openai", apiKey)
@@ -78,6 +79,7 @@ func TestAProjectGrantIsReadOnAnOpenTaskOfThatProjectOnly(t *testing.T) {
 }
 
 func TestAProjectGrantWithATTLEndsWhenItPasses(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.SetTaskProject(projects(map[string]string{"T1": "karmax"}))
 	putSecret(t, f, "openai", apiKey)
@@ -93,6 +95,7 @@ func TestAProjectGrantWithATTLEndsWhenItPasses(t *testing.T) {
 }
 
 func TestAJobGetsAnEnvFileOfItsGrantedSecretsAndEachIsRecorded(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.SetTaskProject(projects(map[string]string{"T1": "karmax"}))
 	putSecret(t, f, "openai", apiKey)
@@ -159,6 +162,7 @@ func TestAJobGetsAnEnvFileOfItsGrantedSecretsAndEachIsRecorded(t *testing.T) {
 }
 
 func TestEveryReleaseIsInTheAuditLogWithNoValue(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	putSecret(t, f, "openai", apiKey)
 	putSecret(t, f, "npm", "npm-0123456789")
@@ -193,6 +197,7 @@ func TestEveryReleaseIsInTheAuditLogWithNoValue(t *testing.T) {
 }
 
 func TestAFirstReadByAnAgentAlertsOnce(t *testing.T) {
+	t.Parallel()
 	f, _, out := newFleet(t)
 	putSecret(t, f, "openai", apiKey)
 	putSecret(t, f, "npm", "npm-0123456789")
@@ -223,6 +228,7 @@ func TestAFirstReadByAnAgentAlertsOnce(t *testing.T) {
 }
 
 func TestMoreReadsThanTheWindowAllowsAlertOncePerBurst(t *testing.T) {
+	t.Parallel()
 	f, _, out := newFleet(t)
 	f.SetSecretsPolicy(config.SecretsPolicy{BurstReads: 3, BurstWindow: 10 * time.Minute})
 	putSecret(t, f, "openai", apiKey)
@@ -263,6 +269,7 @@ func TestMoreReadsThanTheWindowAllowsAlertOncePerBurst(t *testing.T) {
 // Each agent has its own window: one reading at its limit hides no other's
 // burst.
 func TestAnAgentsBurstIsAlertedWhileAnotherReadsAtTheLimit(t *testing.T) {
+	t.Parallel()
 	f, _, out := newFleet(t)
 	f.SetSecretsPolicy(config.SecretsPolicy{BurstReads: 20, BurstWindow: time.Minute})
 	putSecret(t, f, "openai", apiKey)
@@ -302,6 +309,7 @@ func TestAnAgentsBurstIsAlertedWhileAnotherReadsAtTheLimit(t *testing.T) {
 }
 
 func TestAReadInQuietHoursAlertsOncePerQuietSpell(t *testing.T) {
+	t.Parallel()
 	f, _, out := newFleet(t)
 	f.SetSecretsPolicy(config.SecretsPolicy{QuietHours: "22:00-07:00", TZ: "UTC"})
 	putSecret(t, f, "openai", apiKey)
@@ -329,6 +337,7 @@ func TestAReadInQuietHoursAlertsOncePerQuietSpell(t *testing.T) {
 }
 
 func TestNoQuietHoursNoQuietAlert(t *testing.T) {
+	t.Parallel()
 	f, _, out := newFleet(t)
 	putSecret(t, f, "openai", apiKey)
 	assignAs(t, f, "agent-03", "T1", "operator")

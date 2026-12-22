@@ -23,6 +23,7 @@ import (
 )
 
 func TestUntarRefusesALinkThatResolvesOutThroughAnother(t *testing.T) {
+	t.Parallel()
 	for name, es := range map[string][]entry{
 		"through an earlier link": {{name: "a/b/c", typ: tar.TypeDir}, {name: "a/b/c/up", link: "../../..", typ: tar.TypeSymlink},
 			{name: "x", link: "a/b/c/up/../../../../.ssh/id_rsa", typ: tar.TypeSymlink}},
@@ -40,6 +41,7 @@ func TestUntarRefusesALinkThatResolvesOutThroughAnother(t *testing.T) {
 }
 
 func TestUntarKeepsBackDeniedNamesAndGitDirs(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	u, err := untar(bytes.NewReader(tarOf(t, entry{name: "main.go", typ: tar.TypeReg, body: "package main"},
 		entry{name: "sub/.git/config", typ: tar.TypeReg, body: "[core]"}, entry{name: ".aws/credentials", typ: tar.TypeReg, body: "k"},
@@ -59,6 +61,7 @@ func TestUntarKeepsBackDeniedNamesAndGitDirs(t *testing.T) {
 }
 
 func TestUnpackBoundsWhatFollowsTheTarsEnd(t *testing.T) {
+	t.Parallel()
 	body := append(tarOf(t, entry{name: "a", typ: tar.TypeReg, body: "x"}), make([]byte, 2*maxTarTrail)...)
 	pack := func(w io.Writer) (target.Result, error) { _, err := w.Write(body); return target.Result{}, err }
 	if _, err := unpack(t.TempDir(), untarLimits{}, pack); err == nil || !strings.Contains(err.Error(), "follow the tar's end") {
@@ -67,6 +70,7 @@ func TestUnpackBoundsWhatFollowsTheTarsEnd(t *testing.T) {
 }
 
 func TestAFailedFetchKeepsNothingAndATaskKeepsItsQuota(t *testing.T) {
+	t.Parallel()
 	f, hosts, _ := jobFleet(t, func(c *config.Config) { c.Compute.MaxTaskArtifacts = 100 })
 	hosts.files = map[string]string{"out/part.bin": "half"}
 	hosts.fetchErr = errors.New("past 100 bytes")
@@ -106,6 +110,7 @@ func TestAFailedFetchKeepsNothingAndATaskKeepsItsQuota(t *testing.T) {
 }
 
 func TestAJobLogPastItsCapKeepsItsTailAndItsOffsets(t *testing.T) {
+	t.Parallel()
 	f, _, _ := jobFleet(t, func(c *config.Config) { c.Compute.MaxJobLog = 100 })
 	j := submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0)
 	os.MkdirAll(filepath.Dir(f.jobLogPath(j.ID)), 0o755)
@@ -140,6 +145,7 @@ func TestAJobLogPastItsCapKeepsItsTailAndItsOffsets(t *testing.T) {
 }
 
 func TestTheRedactWriterCatchesASecretHoweverItIsWritten(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	const pass = "p@ss/w0rd+x?y"
 	putSecret(t, f, "npm", apiKey)
@@ -188,6 +194,7 @@ func TestTheRedactWriterCatchesASecretHoweverItIsWritten(t *testing.T) {
 }
 
 func TestAJobWhoseSecretsCannotBeReadDoesNotStart(t *testing.T) {
+	t.Parallel()
 	f, hosts, _ := jobFleet(t, nil)
 	if err := f.db.PutSecret("broken", []byte("not sealed"), t0); err != nil {
 		t.Fatal(err)
@@ -202,6 +209,7 @@ func TestAJobWhoseSecretsCannotBeReadDoesNotStart(t *testing.T) {
 }
 
 func TestAJobsCommandIsRedactedWhereverItIsShown(t *testing.T) {
+	t.Parallel()
 	f, _, _ := jobFleet(t, nil)
 	putSecret(t, f, "npm", apiKey)
 	j := submit(t, f, fleetapi.JobRequest{Cmd: "NPM_TOKEN=" + apiKey + " npm publish"}, t0)
@@ -220,6 +228,7 @@ func TestAJobsCommandIsRedactedWhereverItIsShown(t *testing.T) {
 }
 
 func TestAJobsLogListsWhatTheDenyListKeptBack(t *testing.T) {
+	t.Parallel()
 	f, hosts, _ := jobFleet(t, func(c *config.Config) { c.Compute.ShipDeny = config.DefaultShipDeny })
 	os.WriteFile(filepath.Join(hosts.src, ".npmrc"), []byte("//registry/:_authToken=secret-value"), 0o600)
 	j := submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0)
@@ -232,6 +241,7 @@ func TestAJobsLogListsWhatTheDenyListKeptBack(t *testing.T) {
 }
 
 func TestThePackResolvesItsRootsAndHonoursFLEET_WORK(t *testing.T) {
+	// Not parallel: t.Setenv.
 	if _, err := exec.LookPath("tar"); err != nil {
 		t.Skip("no tar here")
 	}

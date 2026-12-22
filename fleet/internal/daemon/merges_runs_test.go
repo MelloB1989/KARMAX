@@ -27,6 +27,7 @@ func (r *mergeRig) secondRun(t *testing.T) *ledger.Task {
 }
 
 func TestASendBackGoesToTheOpenRunNotANewOne(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, strings.Replace(mergePlan, `"go test ./..."`, `"make test-fail"`, 1))
 	r.reported(t, "cart.go", "package cart\n")
 	r.f.cfg.Merge.Review = ptr(false) // the other agent is free for the second run
@@ -51,6 +52,7 @@ func TestASendBackGoesToTheOpenRunNotANewOne(t *testing.T) {
 }
 
 func TestAMergedPlanTaskSupersedesItsOtherOpenRuns(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	r.reported(t, "cart.go", "package cart\n")
 	r.rotate()

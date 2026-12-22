@@ -74,7 +74,7 @@ func rescueLocally(f *Fleet) {
 	f.cleanIn = func(ctx context.Context, worker, script string, args ...string) ([]byte, error) {
 		switch script {
 		case agent.RescueScript:
-			return rescueHere(ctx, args...)
+			return f.rescueHere(ctx, args...)
 		case agent.SessionUsingScript:
 			return nil, nil
 		}
@@ -97,6 +97,7 @@ func eventsOf(t *testing.T, f *Fleet, kind string) []ledger.Event {
 // under the shared code, is rescued to a ref, its branch not pushed, then
 // removed. A sibling slot's is not touched.
 func TestATasksWorktreesAreRescuedAndRemovedWhenItEnds(t *testing.T) {
+	// Not parallel: rescueLocally sets safegit.Configure, which is process-wide.
 	f, boxes, _ := newSlots(t)
 	f.cfg.Code = t.TempDir()
 	rescueLocally(f)
@@ -178,6 +179,7 @@ func TestATasksWorktreesAreRescuedAndRemovedWhenItEnds(t *testing.T) {
 // A rescue that cannot be pushed keeps the worktree, says so once, and is
 // tried again every tick until it goes.
 func TestAWorktreeWhoseRescueCannotBePushedIsKeptAndTriedAgain(t *testing.T) {
+	// Not parallel: rescueLocally sets safegit.Configure, which is process-wide.
 	f, boxes, _ := newSlots(t)
 	rescueLocally(f)
 	remote, repo := gitRepos(t)
@@ -223,6 +225,7 @@ func TestAWorktreeWhoseRescueCannotBePushedIsKeptAndTriedAgain(t *testing.T) {
 }
 
 func TestTaskOfWorktree(t *testing.T) {
+	t.Parallel()
 	at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
 	ended := []ledger.Task{
 		{ID: "t1", Branch: "fleet/agent-01/x", Assigned: at(0), Closed: at(10)},
@@ -264,6 +267,7 @@ func TestTaskOfWorktree(t *testing.T) {
 // or a parked task's, is never forced: it is kept and said, and only
 // fleetctl cleanup release --drop rescues and removes the former.
 func TestFleetctlCleanupRescuesTheBacklog(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newSlots(t)
 	f.cfg.Code = t.TempDir()
 	steps := fakeRescueHere(t, f)
@@ -332,9 +336,7 @@ func fakeRescueHere(t *testing.T, f *Fleet) func() []string {
 	t.Helper()
 	var mu sync.Mutex
 	var steps []string
-	was := rescueHere
-	t.Cleanup(func() { rescueHere = was })
-	rescueHere = func(ctx context.Context, args ...string) ([]byte, error) {
+	f.rescueHere = func(ctx context.Context, args ...string) ([]byte, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		path, task, step := args[0], args[1], args[2]
@@ -366,6 +368,7 @@ func mkdir(t *testing.T, p string) string {
 // The scheduled pass, end to end: a stale worktree of a closed task with
 // changes not committed is kept and said, never rescued or removed.
 func TestTheScheduledPassNeverForcesAWorktree(t *testing.T) {
+	// Not parallel: rescueLocally sets safegit.Configure, which is process-wide.
 	f, _, _ := newSlots(t)
 	f.cfg.Code = t.TempDir()
 	rescueLocally(f)
@@ -392,6 +395,7 @@ func TestTheScheduledPassNeverForcesAWorktree(t *testing.T) {
 
 // cleanup: {on_done: false} in fleet.yaml leaves a task's worktrees alone.
 func TestOnDoneOffLeavesATasksWorktrees(t *testing.T) {
+	// Not parallel: rescueLocally sets safegit.Configure, which is process-wide.
 	f, boxes, _ := newSlots(t)
 	off := false
 	f.cfg.Cleanup.OnDone = &off
@@ -422,6 +426,7 @@ func TestOnDoneOffLeavesATasksWorktrees(t *testing.T) {
 // A parked task's worktree, changes and ignored files and all, is there
 // when it resumes: parking is no end, and the cleanup ticks between leave it.
 func TestAParkedTasksWorktreeIsThereWhenItResumes(t *testing.T) {
+	// Not parallel: rescueLocally sets safegit.Configure, which is process-wide.
 	f, boxes, _, _ := projectFleet(t, `milestones: [{id: m1, tasks: [{id: cart}, {id: checkout}]}]`)
 	rescueLocally(f)
 	ctx := context.Background()
@@ -495,6 +500,7 @@ func TestAParkedTasksWorktreeIsThereWhenItResumes(t *testing.T) {
 // Only a task's end for good removes its worktrees: a session rotated
 // stale, crashed or otherwise leaves them, alert's word kept.
 func TestOnlyAFinalOutcomeRemovesATasksWorktrees(t *testing.T) {
+	// Not parallel: rescueLocally sets safegit.Configure, which is process-wide.
 	for _, tc := range []struct {
 		outcome string
 		removed bool
@@ -528,6 +534,7 @@ func TestOnlyAFinalOutcomeRemovesATasksWorktrees(t *testing.T) {
 // meanwhile, another open task on its branch, or a slot's session in it
 // keeps the worktree, its rescue ref kept too.
 func TestTheDropRechecksTheTask(t *testing.T) {
+	// Not parallel: rescueLocally sets safegit.Configure, which is process-wide.
 	for _, tc := range []struct {
 		name    string
 		between func(f *Fleet)
@@ -584,6 +591,7 @@ func TestTheDropRechecksTheTask(t *testing.T) {
 // A rescue that leaves files out keeps the worktree for review: you are
 // told what, once, and it is not tried again.
 func TestARescueThatLeavesFilesOutIsKeptForReview(t *testing.T) {
+	// Not parallel: rescueLocally sets safegit.Configure, which is process-wide.
 	f, _, out := newSlots(t)
 	rescueLocally(f)
 	_, repo := gitRepos(t)
@@ -622,6 +630,7 @@ func TestARescueThatLeavesFilesOutIsKeptForReview(t *testing.T) {
 // with --drop, rescues it a last time and removes it. A row whose worktree
 // is gone closes on the next pass.
 func TestAWorktreeKeptForReviewGoesOnlyWhenReleased(t *testing.T) {
+	// Not parallel: rescueLocally sets safegit.Configure, which is process-wide.
 	f, _, _ := newSlots(t)
 	f.cfg.Code = t.TempDir()
 	rescueLocally(f)
@@ -691,6 +700,7 @@ func TestAWorktreeKeptForReviewGoesOnlyWhenReleased(t *testing.T) {
 
 // Released without --drop, a worktree stays where it is, its row closed.
 func TestReleaseLeavesTheWorktree(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newSlots(t)
 	_, repo := gitRepos(t)
 	wt := filepath.Join(t.TempDir(), "repo.agent-01-x")
@@ -713,6 +723,7 @@ func TestReleaseLeavesTheWorktree(t *testing.T) {
 // ignored directory holding commits of its own, one a parked task's row
 // names, and one on a parked task's branch stay.
 func TestARotationRemovesNoWorktreeATaskMayWant(t *testing.T) {
+	// Not parallel: rescueLocally sets safegit.Configure, which is process-wide.
 	f, _, _ := newSlots(t)
 	rescueLocally(f)
 	_, repo := gitRepos(t)

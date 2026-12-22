@@ -15,6 +15,7 @@ import (
 // A run's project is filed before its brief goes in, so the task's first
 // secret exec already sees it.
 func TestARunFilesItsProjectBeforeTheBrief(t *testing.T) {
+	t.Parallel()
 	f, boxes := newPool(t)
 	if err := f.db.PutProject(ledger.Project{ID: "shop", Repo: "shop", PlanPath: "plan.yaml", Base: "main", Created: t0, Updated: t0}); err != nil {
 		t.Fatal(err)
@@ -38,6 +39,7 @@ func TestARunFilesItsProjectBeforeTheBrief(t *testing.T) {
 // place claims a task's skills under runMu: a run to a sibling slot before
 // the first one's install sees them and passes over the slot.
 func TestPlaceClaimsTheSkillsBeforeTheInstall(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newSlots(t)
 	want := []taskSkill{{name: "go-service", source: "project/shop", sum: "a"}}
 	if _, err := f.place(RunRequest{Brief: "x", Agent: "agent-01", Task: "T1", From: "operator", Project: "shop"}, want, t0); err != nil {
@@ -64,6 +66,7 @@ func putProject(t *testing.T, f *Fleet, id string) {
 
 // A project grant names a project that exists.
 func TestAProjectGrantNeedsTheProject(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	putSecret(t, f, "openai", apiKey)
 	if err := f.SecretGrantProject("openai", "nope", "operator", 0, t0); !errors.Is(err, ErrNoTask) {
@@ -100,6 +103,7 @@ func undeliveredPlan(t *testing.T) (*Fleet, map[string]*box, string, string) {
 
 // An undelivered plan run on an idle agent is given its brief after briefGrace, once.
 func TestAnUndeliveredPlanRunIsBriefedAgain(t *testing.T) {
+	t.Parallel()
 	f, boxes, agent, id := undeliveredPlan(t)
 	ctx := context.Background()
 	f.advance(ctx, "shop", t0.Add(time.Minute))
@@ -127,6 +131,7 @@ func TestAnUndeliveredPlanRunIsBriefedAgain(t *testing.T) {
 
 // An undelivered plan run on a busy agent is closed undelivered and run again.
 func TestAnUndeliveredPlanRunOnABusyAgentIsRequeued(t *testing.T) {
+	t.Parallel()
 	f, boxes, agent, id := undeliveredPlan(t)
 	ctx := context.Background()
 	set(f, agent, func(s *reconcile.State) { s.TurnOpen = true })

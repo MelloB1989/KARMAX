@@ -12,6 +12,7 @@ import (
 // A project lead's work is never admin work, however it is given: its run, its assignment, or its plan's dispatch
 // (the full scope's run for the lead).
 func TestALeadsWorkIsNeverAdminWork(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.Tick(context.Background(), t0)
 	ctx := context.Background()
@@ -41,6 +42,7 @@ func TestALeadsWorkIsNeverAdminWork(t *testing.T) {
 
 // A lead's task reads a secret granted to its project or to it, never one granted to its agent for the operator's work.
 func TestALeadsTaskReadsOnlyItsProjectsGrants(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	putSecret(t, f, "openai", apiKey)
 	putSecret(t, f, "github", apiKey+"-gh")
@@ -79,6 +81,7 @@ func TestALeadsTaskReadsOnlyItsProjectsGrants(t *testing.T) {
 // A lead's run (never admin work) gives skills from its own project's library only: not another project's, not the
 // operator's published ones, and a lead-<name> of no project gives none.
 func TestALeadGivesOnlyItsOwnLibrarysSkills(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	withLibs(t, f)
 	for _, c := range []struct {
@@ -105,6 +108,7 @@ func TestALeadGivesOnlyItsOwnLibrarysSkills(t *testing.T) {
 // operator's name, operator false), a lead's and an agent's are refused. A KARMAX write is the full token's to decide,
 // and is recorded as decided by the operator.
 func TestEveryProjectGateNeedsAVerifiedOperator(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	now := time.Now()
 	for _, kind := range []string{ledger.ApprovalMerge, ledger.ApprovalPlan, ledger.ApprovalSpec, ledger.ApprovalMilestone, ledger.ApprovalView} {

@@ -27,6 +27,7 @@ func relayCount(b *box) (n int) {
 // told once it has waited long — once, across fleetd restarts — and it is
 // delivered when the receiver is back.
 func TestAHeldMessageOutlivesTheOldWindowsAndIsDeliveredWhenTheReceiverReturns(t *testing.T) {
+	t.Parallel()
 	f, boxes, out := newFleet(t)
 	b := boxes["agent-03"]
 	b.relayErr = errors.New("no session named agent-03")
@@ -74,6 +75,7 @@ func TestAHeldMessageOutlivesTheOldWindowsAndIsDeliveredWhenTheReceiverReturns(t
 
 // Tries are not burned on a receiver that is known to be down.
 func TestAMessageForADownReceiverIsNotTriedAndNotDropped(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	b := boxes["agent-03"]
 	_ = f.db.OpenTask("T1", "agent-03", "karmax", t0)
@@ -95,6 +97,7 @@ func TestAMessageForADownReceiverIsNotTriedAndNotDropped(t *testing.T) {
 // What an agent queued while fleetd was away is delivered whenever it is
 // found, however old, and what cannot go yet is held, not dropped.
 func TestAnOutboxItemOlderThanTheOldWindowsIsDeliveredWhenTheReceiverReturns(t *testing.T) {
+	t.Parallel()
 	f, boxes, out := newFleet(t)
 	b := boxes["agent-03"]
 	boxes["karmax"].relayErr = errors.New("relay to karmax: not delivered: no session")
@@ -120,6 +123,7 @@ func TestAnOutboxItemOlderThanTheOldWindowsIsDeliveredWhenTheReceiverReturns(t *
 // A held message goes when its task closes, not before: closing the task
 // ends the wait.
 func TestAHeldMessageEndsWhenItsTaskCloses(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	_ = f.db.OpenTask("T1", "agent-03", "karmax", t0)
 	id, _ := f.db.BeginRelay(ledger.Relay{From: "agent-03", To: "karmax", Task: "T1", Text: "report", At: t0})
@@ -137,6 +141,7 @@ func TestAHeldMessageEndsWhenItsTaskCloses(t *testing.T) {
 // reaches it next, what its worktrees look like, and that its background
 // commands died.
 func TestTheResumePromptCarriesTheTaskItsMessagesAndItsWorktrees(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	b := boxes["agent-03"]
 	_ = f.db.OpenTask("T1", "agent-03", "karmax", t0)
@@ -166,6 +171,7 @@ func TestTheResumePromptCarriesTheTaskItsMessagesAndItsWorktrees(t *testing.T) {
 // A question held because its assigner could not take it has not been asked:
 // its escalation timer starts when it is delivered, not when it was written.
 func TestAHeldQuestionDoesNotEscalateUntilItIsDelivered(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	ctx := context.Background()
 	window := f.cfg.Thresholds.QuestionEscalate

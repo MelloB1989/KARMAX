@@ -11,6 +11,7 @@ import (
 )
 
 func TestWeekRoomIsTheWeekLeftADay(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name   string
 		seven  float64
@@ -33,6 +34,7 @@ func TestWeekRoomIsTheWeekLeftADay(t *testing.T) {
 }
 
 func TestPickWeighsTheWeekFirst(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	week := func(name string, five, seven float64, resets time.Duration) {
 		set(f, name, func(s *reconcile.State) {
@@ -75,6 +77,7 @@ func TestPickWeighsTheWeekFirst(t *testing.T) {
 }
 
 func TestAccountsCarryTheirWeekRoom(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	now := time.Now()
 	if err := f.db.AddQuota(ledger.Quota{Account: "agent-02", At: now, SevenDay: 30, SevenResets: now.Add(70 * time.Hour), Source: "statusline"}); err != nil {

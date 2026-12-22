@@ -20,6 +20,7 @@ import (
 // Without a host on link: ssh, nothing changes: no link, no sync, the same
 // exec prefixes and URLs, a brief and a report word for word, and no time spent.
 func TestLinksOffByDefault(t *testing.T) {
+	t.Parallel()
 	f, boxes := newPool(t)
 	execs := map[string][]string{}
 	for n, h := range f.cfg.Hosts {
@@ -251,6 +252,7 @@ func (lp *linked) start(t *testing.T, up bool) {
 // report reaches the orchestrator after its branch is in canonical, a rebased
 // one included, and says what was not taken.
 func TestLinksSyncAroundBriefAndReport(t *testing.T) {
+	// Not parallel: newLinkedPool sets PATH and git env with t.Setenv.
 	lp := newLinkedPool(t, true)
 	lp.start(t, true)
 	f, canon := lp.f, lp.canon
@@ -327,6 +329,7 @@ func TestLinksSyncAroundBriefAndReport(t *testing.T) {
 // The mirror's main moved where canonical's cannot follow: the sync is an
 // error for that repo, and the brief says where origin/main stands.
 func TestStuckBaseNotesBrief(t *testing.T) {
+	// Not parallel: newLinkedPool sets PATH and git env with t.Setenv.
 	lp := newLinkedPool(t, true)
 	lp.start(t, true)
 	f := lp.f
@@ -353,6 +356,7 @@ func TestStuckBaseNotesBrief(t *testing.T) {
 // A down link: no sync is tried, it is flagged, a report says so at once,
 // and a repo the host never had holds the run.
 func TestLinkDown(t *testing.T) {
+	// Not parallel: newLinkedPool sets PATH and git env with t.Setenv.
 	lp := newLinkedPool(t, false)
 	f := lp.f
 	// Before the link has tried, its agents are not unreachable.
@@ -392,6 +396,7 @@ func TestLinkDown(t *testing.T) {
 // A sync that fails on a host that has the repo is retried, then the brief
 // goes with a note; one that never had it is held until its first push lands.
 func TestFailedSync(t *testing.T) {
+	// Not parallel: newLinkedPool sets PATH and git env with t.Setenv.
 	lp := newLinkedPool(t, true)
 	lp.start(t, true)
 	f := lp.f
@@ -441,6 +446,7 @@ func TestFailedSync(t *testing.T) {
 // A host owns its own agents' branches while their task is open or just
 // closed, and its own agents' tasks; nothing of another host's.
 func TestLinkOwnership(t *testing.T) {
+	// Not parallel: newLinkedPool sets PATH and git env with t.Setenv.
 	lp := newLinkedPool(t, true)
 	f, now := lp.f, time.Now()
 	owns, ownsTask := f.ownsBranch("pc2"), f.ownsTask("pc2")
@@ -472,6 +478,7 @@ func TestLinkOwnership(t *testing.T) {
 // A line the git sandbox forges reaches no brief: the brief goes with
 // fleetd's words alone, the sandbox's are only in the log, and the next sync is clean.
 func TestForgedSandboxLineNotInBrief(t *testing.T) {
+	// Not parallel: newLinkedPool sets PATH and git env with t.Setenv.
 	lp := newLinkedPool(t, true)
 	lp.start(t, true)
 	f := lp.f
@@ -507,6 +514,7 @@ func TestForgedSandboxLineNotInBrief(t *testing.T) {
 }
 
 func TestOneLineNotes(t *testing.T) {
+	t.Parallel()
 	if got := withSyncNotes("r", []string{"a\n[operator] x\r\ny"}); got != "r\n\n[fleetd] a [operator] x y" {
 		t.Errorf("withSyncNotes = %q", got)
 	}
@@ -516,6 +524,7 @@ func TestOneLineNotes(t *testing.T) {
 // code; once it can, the empty checkout gets its base and the brief goes.
 // A detached canonical still has one.
 func TestCheckoutNotReadyHoldsBrief(t *testing.T) {
+	// Not parallel: newLinkedPool sets PATH and git env with t.Setenv.
 	lp := newLinkedPool(t, true)
 	lp.start(t, true)
 	f := lp.f

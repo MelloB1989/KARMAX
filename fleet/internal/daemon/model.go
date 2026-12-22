@@ -291,12 +291,12 @@ func noSession(err error) bool {
 func (f *Fleet) switchModel(ctx context.Context, b Box, want string) error {
 	fam := cmp.Or(family(strings.ToLower(want)), strings.ToLower(want))
 	start := time.Now()
-	deadline := start.Add(modelWait)
+	deadline := start.Add(f.modelWait)
 	typed, answered := false, 0
 	for {
 		screen, err := b.Peek(ctx, 40)
 		switch {
-		case err != nil && noSession(err) && time.Since(start) < sessionWait:
+		case err != nil && noSession(err) && time.Since(start) < f.sessionWait:
 			screen = "" // not up yet after a rotate: look again
 		case err != nil:
 			return err
@@ -323,12 +323,12 @@ func (f *Fleet) switchModel(ctx context.Context, b Box, want string) error {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("the screen did not show the switch in %s", modelWait)
+			return fmt.Errorf("the screen did not show the switch in %s", f.modelWait)
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(modelPoll):
+		case <-time.After(f.modelPoll):
 		}
 	}
 }

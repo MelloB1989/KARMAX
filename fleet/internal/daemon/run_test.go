@@ -62,6 +62,7 @@ func set(f *Fleet, name string, edit func(*reconcile.State)) {
 }
 
 func TestPickPrefersRepoAffinity(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	// agent-03 has the most quota used, but its last task was in the repo.
 	set(f, "agent-03", func(s *reconcile.State) { s.Quota.FiveHour = 80 })
@@ -87,6 +88,7 @@ func TestPickPrefersRepoAffinity(t *testing.T) {
 }
 
 func TestPickQuotaThenIdle(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	set(f, "agent-01", func(s *reconcile.State) { s.Quota.FiveHour, s.Quota.SevenDay = 40, 10; s.LastBusy = t0.Add(-time.Hour) })
 	set(f, "agent-02", func(s *reconcile.State) { s.Quota.FiveHour, s.Quota.SevenDay = 10, 50; s.LastBusy = t0.Add(-time.Hour) })
@@ -115,6 +117,7 @@ func TestPickQuotaThenIdle(t *testing.T) {
 }
 
 func TestPickExcludes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		edit func(*reconcile.State)
@@ -158,6 +161,7 @@ func TestPickExcludes(t *testing.T) {
 }
 
 func TestPickWaitingWithClosedTaskIsEligible(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	for _, n := range []string{"agent-02", "agent-03"} {
 		set(f, n, func(s *reconcile.State) { s.Phase = reconcile.Down })
@@ -177,6 +181,7 @@ func TestPickWaitingWithClosedTaskIsEligible(t *testing.T) {
 }
 
 func TestPickIgnoresAnOpenTaskTheStateForgot(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	for _, n := range []string{"agent-02", "agent-03"} {
 		set(f, n, func(s *reconcile.State) { s.Phase = reconcile.Down })
@@ -190,6 +195,7 @@ func TestPickIgnoresAnOpenTaskTheStateForgot(t *testing.T) {
 }
 
 func TestRunConcurrentPicksDiffer(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	set(f, "agent-03", func(s *reconcile.State) { s.Phase = reconcile.Down })
 	var wg sync.WaitGroup
@@ -237,6 +243,7 @@ func TestRunConcurrentPicksDiffer(t *testing.T) {
 }
 
 func TestRunNamedBusyAgent409(t *testing.T) {
+	t.Parallel()
 	f, boxes := newPool(t)
 	set(f, "agent-02", func(s *reconcile.State) { s.Phase, s.Task = reconcile.Working, "T1" })
 	_, err := f.Run(context.Background(), RunRequest{Brief: "x", Agent: "agent-02"}, t0)
@@ -259,6 +266,7 @@ func TestRunNamedBusyAgent409(t *testing.T) {
 }
 
 func TestRunComposesBrief(t *testing.T) {
+	t.Parallel()
 	f, boxes := newPool(t)
 	rep, err := f.Run(context.Background(), RunRequest{Brief: "fix the bug\nthen test", Repo: "KARMAX", Agent: "agent-01", From: "karmax", Task: "T7"}, t0)
 	if err != nil || rep.Task != "T7" {
@@ -286,6 +294,7 @@ func TestRunComposesBrief(t *testing.T) {
 }
 
 func TestRunRejectsBadInput(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	for _, in := range []RunRequest{{Brief: "  "}, {Brief: "x", Repo: "../etc"}, {Brief: "x", Repo: "a/../b"},
 		{Brief: "x", Task: "a/b"}, {Brief: "x", Task: "-x"}, {Brief: "x", Task: "a b"}} {
@@ -300,6 +309,7 @@ type failRelay struct{ *box }
 func (failRelay) Relay(context.Context, string, string, string) error { return errors.New("pane gone") }
 
 func TestRunUndeliveredClosesTask(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	inner := f.box
 	f.box = func(name string) Box {
@@ -322,6 +332,7 @@ func TestRunUndeliveredClosesTask(t *testing.T) {
 }
 
 func TestTaskIDShape(t *testing.T) {
+	t.Parallel()
 	re := regexp.MustCompile(`^20261012-[a-z0-9-]{1,32}-[0-9a-f]{4}$`)
 	now := time.Date(2026, 10, 12, 9, 0, 0, 0, time.UTC)
 	for brief, slug := range map[string]string{
@@ -345,6 +356,7 @@ func TestTaskIDShape(t *testing.T) {
 }
 
 func TestRunQueueWaitsForFree(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	for _, n := range []string{"agent-01", "agent-02", "agent-03"} {
 		set(f, n, func(s *reconcile.State) { s.Phase = reconcile.Working })
@@ -375,6 +387,7 @@ func TestRunQueueWaitsForFree(t *testing.T) {
 // The brief run delivers is the first message of the task's conversation, so
 // result shows it and wait --task waits for the answer to it.
 func TestRunFilesTheBriefUnderTheTask(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	if _, err := f.Run(context.Background(), RunRequest{Brief: "do it", Agent: "agent-01", Task: "T9"}, t0); err != nil {
 		t.Fatal(err)
@@ -389,6 +402,7 @@ func TestRunFilesTheBriefUnderTheTask(t *testing.T) {
 // tried again by a careful caller with the same task id. It must not hand the
 // task to a second agent: it answers with the first.
 func TestARunRetriedWithItsTaskIDIsNotAssignedTwice(t *testing.T) {
+	t.Parallel()
 	f, boxes := newPool(t)
 	in := RunRequest{Brief: "fix it", Task: "T1"}
 	first, err := f.Run(context.Background(), in, t0)
@@ -443,6 +457,7 @@ func TestARunRetriedWithItsTaskIDIsNotAssignedTwice(t *testing.T) {
 // Done is followed by the rotation within seconds, not at the next tick: the
 // agent is out of the pool until it has its fresh session.
 func TestDoneRotatesSoonAfterTheTurnEnds(t *testing.T) {
+	t.Parallel()
 	f, boxes := newPool(t)
 	f.soonEvery = 5 * time.Millisecond
 	f.Tick(context.Background(), t0)

@@ -8,6 +8,7 @@ import (
 )
 
 func TestActivityActsOutWhatTheWorkerIsDoing(t *testing.T) {
+	t.Parallel()
 	now := t0
 	fresh := now.Add(-5 * time.Second)
 	working := Row{Agent: "agent-03", State: "working"}
@@ -61,6 +62,7 @@ func TestActivityActsOutWhatTheWorkerIsDoing(t *testing.T) {
 }
 
 func TestActivityNamesTheToolAndWhenItBegan(t *testing.T) {
+	t.Parallel()
 	at := t0.Add(-3 * time.Second)
 	got := Activity(Row{State: "working"}, ToolEvent{Tool: "Edit", At: at}, t0)
 	if got.Tool != "Edit" || !got.Since.Equal(at) {

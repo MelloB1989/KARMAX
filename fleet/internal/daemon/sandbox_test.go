@@ -17,6 +17,7 @@ import (
 // to them once more, never to the orchestrator, and it never pages the
 // operator.
 func TestAGuestsQuestionDoesNotEscalateToTheOrchestrator(t *testing.T) {
+	t.Parallel()
 	for _, from := range []string{ram, ram + "/laptop"} {
 		t.Run(from, func(t *testing.T) {
 			f, boxes := newPool(t)
@@ -80,6 +81,7 @@ func newSandboxPool(t *testing.T) *Fleet {
 // A sandbox is lent to guests: a pick for anyone else passes it over, and it
 // takes an admin's task only when the admin names it.
 func TestAPickSkipsSandboxesForAdminsUnlessNamed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newSandboxPool(t)
 	for _, n := range []string{"agent-01", "agent-02"} {
@@ -166,6 +168,7 @@ func newProbed(t *testing.T) (*Fleet, *probeBox, *outbox) {
 }
 
 func TestAnUnguardedSandboxIsDisabledAndToldOnce(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f, p, o := newProbed(t)
 	p.set(true)
@@ -204,6 +207,7 @@ func TestAnUnguardedSandboxIsDisabledAndToldOnce(t *testing.T) {
 }
 
 func TestAGuardedSandboxComesBack(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f, p, _ := newProbed(t)
 	p.set(true)
@@ -223,6 +227,7 @@ func TestAGuardedSandboxComesBack(t *testing.T) {
 
 // A probe that cannot run (the container is down) is no verdict.
 func TestAProbeThatCannotRunChangesNothing(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newSandboxPool(t)
 	o := &outbox{}

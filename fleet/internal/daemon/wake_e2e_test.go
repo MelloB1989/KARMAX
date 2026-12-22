@@ -173,6 +173,7 @@ func (r *wakeE2E) settle(t *testing.T, host string) {
 
 // One stopped host, one queued job: the wake runs once, the host answers, the job runs there.
 func TestWakeE2EStoppedHostIsWokenAndTakesTheJob(t *testing.T) {
+	t.Parallel()
 	r := newWakeE2E(t, time.Minute, "build-1")
 	f := r.f
 	j := submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0)
@@ -208,6 +209,7 @@ func TestWakeE2EStoppedHostIsWokenAndTakesTheJob(t *testing.T) {
 // Two stopped hosts: each is woken at most once at a time, and a job goes to
 // the host that answers first.
 func TestWakeE2ETwoHostsOneWakeEachFirstUpTakesTheJob(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		first string // the host released (answers) first
@@ -272,6 +274,7 @@ func TestWakeE2ETwoHostsOneWakeEachFirstUpTakesTheJob(t *testing.T) {
 
 // One job, two stopped hosts: only the host the plan picks is woken, not both.
 func TestWakeE2EOneJobWakesOneHost(t *testing.T) {
+	t.Parallel()
 	r := newWakeE2E(t, time.Minute, "build-1", "build-2")
 	f := r.f
 	j := submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0)
@@ -291,6 +294,7 @@ func TestWakeE2EOneJobWakesOneHost(t *testing.T) {
 // One job, two stopped hosts, the picked one never wakes: the next tick wakes
 // the other, the job runs there, and the failed host is not tried again meanwhile.
 func TestWakeE2EFailedHostFallsBackToAnother(t *testing.T) {
+	t.Parallel()
 	for _, mark := range []string{"stuck", "fail"} {
 		t.Run(mark, func(t *testing.T) {
 			r := newWakeE2E(t, 30*time.Second, "build-1", "build-2")
@@ -321,6 +325,7 @@ func TestWakeE2EFailedHostFallsBackToAnother(t *testing.T) {
 // Both hosts' wakes fail: the job stays queued, each host is retried at most
 // once per backoff window, and each is alerted on once.
 func TestWakeE2EBothHostsFailOneAlertEachNoLoop(t *testing.T) {
+	t.Parallel()
 	r := newWakeE2E(t, 30*time.Second, "build-1", "build-2")
 	f := r.f
 	r.mark(t, "stuck", "build-1")
@@ -354,6 +359,7 @@ func TestWakeE2EBothHostsFailOneAlertEachNoLoop(t *testing.T) {
 // A wake that does not bring the host up: no answer within wake_timeout, then
 // backoff, and after wakeFails failures in a row one alert, not one per failure.
 func TestWakeE2EFailingWakeBacksOffAndAlertsOnce(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, mark, why string
 	}{
@@ -415,6 +421,7 @@ func TestWakeE2EFailingWakeBacksOffAndAlertsOnce(t *testing.T) {
 
 // The wake runs with PATH, HOME and CLOUDSDK_* only: none of fleetd's tokens.
 func TestWakeE2EEnvCarriesOnlyPathHomeAndCloudsdk(t *testing.T) {
+	// Not parallel: t.Setenv.
 	secrets := map[string]string{
 		"FLEET_TOKEN":           "fleet-tok-0000000000",
 		"FLEET_OPERATOR_TOKEN":  "op-tok-1111111111",

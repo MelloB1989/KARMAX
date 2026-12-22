@@ -32,6 +32,7 @@ func modelPrompts(b *box) []string {
 }
 
 func TestTheModelPromptIsSentOnlyWhenIdleAndDifferentAndOncePerChange(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	ctx := context.Background()
 	b := boxes["agent-03"]
@@ -78,6 +79,7 @@ func TestTheModelPromptIsSentOnlyWhenIdleAndDifferentAndOncePerChange(t *testing
 }
 
 func TestAnAskThatDoesNotTakeAlertsOnce(t *testing.T) {
+	t.Parallel()
 	f, boxes, out := newFleet(t)
 	ctx := context.Background()
 	b := boxes["agent-03"]
@@ -92,6 +94,7 @@ func TestAnAskThatDoesNotTakeAlertsOnce(t *testing.T) {
 }
 
 func TestAModelOverrideSurvivesAFleetdRestart(t *testing.T) {
+	t.Parallel()
 	f, boxes, out := newFleet(t)
 	ctx := context.Background()
 	if err := f.SetModel("agent-03", "claude-opus-5-5", t0); err != nil {
@@ -123,6 +126,7 @@ func TestAModelOverrideSurvivesAFleetdRestart(t *testing.T) {
 }
 
 func TestRunWithAModelOnlyConsidersAgentsThatListIt(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	ctx := context.Background()
 	f.Tick(ctx, t0) // learns each agent's session
@@ -163,6 +167,7 @@ func TestRunWithAModelOnlyConsidersAgentsThatListIt(t *testing.T) {
 }
 
 func TestTheAgentGoesBackToItsOverrideWhenTheTaskSessionRotates(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	ctx := context.Background()
 	b := boxes["agent-03"]
@@ -203,6 +208,7 @@ func TestTheAgentGoesBackToItsOverrideWhenTheTaskSessionRotates(t *testing.T) {
 }
 
 func TestModelAllowedMatchesAliasesAndIds(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		list  []string
 		model string
@@ -223,6 +229,7 @@ func TestModelAllowedMatchesAliasesAndIds(t *testing.T) {
 }
 
 func TestTheModelLedgerKeepsAnOverrideAndATaskModel(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	if err := f.db.OpenTask("T1", "agent-03", "operator", t0); err != nil {
 		t.Fatal(err)
@@ -238,9 +245,9 @@ func TestTheModelLedgerKeepsAnOverrideAndATaskModel(t *testing.T) {
 // On a session still starting, /model waits for the input box; Claude Code's "Switch model?" dialog is answered yes,
 // and the brief goes in only once the screen shows the new model.
 func TestTheBriefWaitsForTheModelSwitchAndItsDialog(t *testing.T) {
-	defer func(p, w time.Duration) { modelPoll, modelWait = p, w }(modelPoll, modelWait)
-	modelPoll, modelWait = time.Millisecond, time.Second
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
+	f.modelPoll, f.modelWait = time.Millisecond, time.Second
 	ctx := context.Background()
 	f.Tick(ctx, t0)
 	b := boxes["agent-03"]
@@ -258,9 +265,9 @@ func TestTheBriefWaitsForTheModelSwitchAndItsDialog(t *testing.T) {
 
 // A switch the screen never shows sends no brief: the task does not run on another model.
 func TestNoBriefWhileTheModelSwitchIsNotShown(t *testing.T) {
-	defer func(p, w time.Duration) { modelPoll, modelWait = p, w }(modelPoll, modelWait)
-	modelPoll, modelWait = time.Millisecond, 50*time.Millisecond
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
+	f.modelPoll, f.modelWait = time.Millisecond, 50*time.Millisecond
 	ctx := context.Background()
 	f.Tick(ctx, t0)
 	b := boxes["agent-03"]
@@ -277,9 +284,9 @@ func TestNoBriefWhileTheModelSwitchIsNotShown(t *testing.T) {
 
 // A brief sent after its files (run --attach, then Brief: a merge's review) switches the model first too.
 func TestABriefAfterItsFilesSwitchesTheModelFirst(t *testing.T) {
-	defer func(p, w time.Duration) { modelPoll, modelWait = p, w }(modelPoll, modelWait)
-	modelPoll, modelWait = time.Millisecond, time.Second
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
+	f.modelPoll, f.modelWait = time.Millisecond, time.Second
 	ctx := context.Background()
 	f.Tick(ctx, t0)
 	b := boxes["agent-03"]
@@ -301,6 +308,7 @@ func TestABriefAfterItsFilesSwitchesTheModelFirst(t *testing.T) {
 
 // A /model the tick typed that opened the switch dialog is answered yes at the next tick.
 func TestTheTickAnswersTheSwitchDialog(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	ctx := context.Background()
 	if err := f.SetModel("agent-03", "claude-opus-5-5", t0); err != nil {

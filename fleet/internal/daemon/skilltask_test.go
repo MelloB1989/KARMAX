@@ -156,6 +156,7 @@ func skillBody(t *testing.T, b *homeBox, name string) string {
 }
 
 func TestATaskGetsItsSkillsBeforeItsBriefAndTheNextTaskClearsThem(t *testing.T) {
+	t.Parallel()
 	f, boxes := newPool(t)
 	homes := withLibs(t, f)
 	ctx := context.Background()
@@ -199,6 +200,7 @@ func TestATaskGetsItsSkillsBeforeItsBriefAndTheNextTaskClearsThem(t *testing.T) 
 }
 
 func TestASkillsRequestIsRefusedBeforeAnythingIsDelivered(t *testing.T) {
+	t.Parallel()
 	f, boxes := newPool(t)
 	withLibs(t, f)
 	for _, c := range []struct {
@@ -241,6 +243,7 @@ func TestASkillsRequestIsRefusedBeforeAnythingIsDelivered(t *testing.T) {
 }
 
 func TestASandboxIsNeverGivenTheOperatorsSkills(t *testing.T) {
+	t.Parallel()
 	f, boxes := newPool(t)
 	homes := withLibs(t, f)
 	a := f.cfg.Agents["agent-02"]
@@ -275,6 +278,7 @@ func TestASandboxIsNeverGivenTheOperatorsSkills(t *testing.T) {
 }
 
 func TestASkillThatCannotBeInstalledLeavesTheTaskUndelivered(t *testing.T) {
+	t.Parallel()
 	f, boxes := newPool(t)
 	homes := withLibs(t, f)
 	homes["agent-01"].fail = errors.New("container gone")
@@ -296,6 +300,7 @@ func TestASkillThatCannotBeInstalledLeavesTheTaskUndelivered(t *testing.T) {
 }
 
 func TestAnInstallThatFailsHalfwayPutsTheHomeBack(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	homes := withLibs(t, f)
 	ctx := context.Background()
@@ -340,6 +345,7 @@ func TestAnInstallThatFailsHalfwayPutsTheHomeBack(t *testing.T) {
 }
 
 func TestTheScriptNeverReplacesAnImageSkill(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	withLibs(t, f)
 	h := f.box("agent-01").(*homeBox)
@@ -367,6 +373,7 @@ func TestTheScriptNeverReplacesAnImageSkill(t *testing.T) {
 }
 
 func TestSlotsOfOneAgentKeepTheSkillsOfEachOthersOpenTasks(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newSlots(t)
 	homes := withLibs(t, f)
 	ctx := context.Background()
@@ -391,6 +398,7 @@ func TestSlotsOfOneAgentKeepTheSkillsOfEachOthersOpenTasks(t *testing.T) {
 }
 
 func TestASiblingsSkillOfTheSameNameMakesTheRunWait(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newSlots(t)
 	homes := withLibs(t, f)
 	ctx := context.Background()
@@ -428,6 +436,7 @@ func TestASiblingsSkillOfTheSameNameMakesTheRunWait(t *testing.T) {
 }
 
 func TestAPickPassesOverAnAgentWhoseSiblingHoldsAnotherSkillOfTheName(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newSlots(t)
 	homes := withLibs(t, f)
 	ctx := context.Background()
@@ -456,6 +465,7 @@ func TestAPickPassesOverAnAgentWhoseSiblingHoldsAnotherSkillOfTheName(t *testing
 }
 
 func TestTwoSlotsInstallingAtOnceBothGetTheirSkills(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newSlots(t)
 	homes := withLibs(t, f)
 	var wg sync.WaitGroup
@@ -484,6 +494,7 @@ func TestTwoSlotsInstallingAtOnceBothGetTheirSkills(t *testing.T) {
 }
 
 func TestTheContainerIsClearedUnlessItsRecordSaysItHoldsWhatIsWanted(t *testing.T) {
+	t.Parallel()
 	f, boxes := newPool(t)
 	homes := withLibs(t, f)
 	ctx := context.Background()
@@ -531,6 +542,7 @@ func TestTheContainerIsClearedUnlessItsRecordSaysItHoldsWhatIsWanted(t *testing.
 }
 
 func TestARetryAfterARestartGivesTheSkillsAndTheBriefOnce(t *testing.T) {
+	t.Parallel()
 	f, boxes := newPool(t)
 	homes := withLibs(t, f)
 	ctx := context.Background()
@@ -557,6 +569,7 @@ func TestARetryAfterARestartGivesTheSkillsAndTheBriefOnce(t *testing.T) {
 }
 
 func TestAnotherRunnersTaskIDIsNotTheSameRun(t *testing.T) {
+	t.Parallel()
 	f, boxes := newPool(t)
 	homes := withLibs(t, f)
 	ctx := context.Background()
@@ -605,6 +618,7 @@ func fakeTar(t *testing.T) string {
 }
 
 func TestARecordIsWrittenOnlyOnAVerifiedInstall(t *testing.T) {
+	t.Parallel()
 	f, boxes := newPool(t)
 	homes := withLibs(t, f)
 	ctx := context.Background()
@@ -667,6 +681,7 @@ func TestARecordIsWrittenOnlyOnAVerifiedInstall(t *testing.T) {
 }
 
 func TestASiblingsSkillTheContainerLostIsSentAgain(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newSlots(t)
 	homes := withLibs(t, f)
 	ctx := context.Background()
@@ -689,6 +704,7 @@ func TestASiblingsSkillTheContainerLostIsSentAgain(t *testing.T) {
 }
 
 func TestTheImagesSkillsAreFleetdsOwnNotWhatAContainerSays(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	homes := withLibs(t, f)
 	if err := os.MkdirAll(f.installedDir(), 0o700); err != nil {
@@ -731,6 +747,7 @@ func TestTheImagesSkillsAreFleetdsOwnNotWhatAContainerSays(t *testing.T) {
 }
 
 func TestImageSkillsAreThoseTheImageIsBuiltWith(t *testing.T) {
+	t.Parallel()
 	ents, err := os.ReadDir("../../../packaging/fleet/skills")
 	if err != nil {
 		t.Fatal(err)
@@ -771,6 +788,7 @@ func skillTgz(t *testing.T, name string, extra ...tar.Header) *bytes.Buffer {
 }
 
 func TestALibrarySkillWithASymlinkIsRefused(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	withLibs(t, f)
 	for _, h := range []tar.Header{
@@ -797,6 +815,7 @@ func TestALibrarySkillWithASymlinkIsRefused(t *testing.T) {
 // library filled through AddLibSkill, its plan task and a --project run
 // given that library's skill.
 func TestALibraryOnARealProjectGivesItsPlanTasksAndRunsTheirSkills(t *testing.T) {
+	t.Parallel()
 	plan := "milestones: [{id: m1, tasks: [{id: cart, brief: docs/tasks/cart.md, skills: [pg-tools]}]}]"
 	f, boxes, _, _ := projectFleet(t, plan)
 	homes := withSkills(t, f)
@@ -846,6 +865,7 @@ func TestALibraryOnARealProjectGivesItsPlanTasksAndRunsTheirSkills(t *testing.T)
 }
 
 func TestATaskIDIsNotTakenOverWhenTheLedgerFails(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	ctx := context.Background()
 	if _, err := f.Run(ctx, RunRequest{Brief: "x", Agent: "agent-01", Task: "T1"}, t0); err != nil {
@@ -871,6 +891,7 @@ func TestATaskIDIsNotTakenOverWhenTheLedgerFails(t *testing.T) {
 }
 
 func TestAFailedInstallLeavesTheTaskNoSkills(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	homes := withLibs(t, f)
 	homes["agent-01"].fail = errors.New("container gone")
@@ -884,6 +905,7 @@ func TestAFailedInstallLeavesTheTaskNoSkills(t *testing.T) {
 }
 
 func TestASiblingsSkillIsKeptOnlyWhereTheContainerHoldsTheSameSum(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newSlots(t)
 	homes := withLibs(t, f)
 	ctx := context.Background()
@@ -920,6 +942,7 @@ func TestASiblingsSkillIsKeptOnlyWhereTheContainerHoldsTheSameSum(t *testing.T) 
 }
 
 func TestAFailedStartLeavesAnotherRunsStartingEntry(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	homes := withLibs(t, f)
 	in := RunRequest{Brief: "x", Agent: "agent-01", Task: "T1", From: "operator", Project: "shop", Skills: []string{"postgres"}, AdminWork: true}

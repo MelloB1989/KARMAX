@@ -556,7 +556,7 @@ func (f *Fleet) rescue(ctx context.Context, worker, path, task, step string, sin
 	var out []byte
 	var err error
 	if f.underCode(path) {
-		out, err = rescueHere(ctx, args...)
+		out, err = f.rescueHere(ctx, args...)
 	} else {
 		out, err = f.cleanIn(ctx, worker, agent.RescueScript, args...)
 	}

@@ -18,6 +18,7 @@ import (
 var guest = fleetapi.Me{Name: "friend@example.com", Role: fleetapi.RoleGuest, Device: "friend-laptop.tail1234.ts.net", Lent: []string{"agent-03"}}
 
 func TestASnapshotForAGuestHoldsOnlyItsAgentsAndTasks(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	ctx := context.Background()
 	// Another guest's task on the same agent, closed when the friend's came.
@@ -87,6 +88,7 @@ func TestASnapshotForAGuestHoldsOnlyItsAgentsAndTasks(t *testing.T) {
 }
 
 func TestAGuestDoesNotSeeAnotherGuestsTaskOnItsLentAgent(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	if err := f.Assign(context.Background(), "agent-03", "T-pal", "pal@example.com", "", t0); err != nil {
 		t.Fatal(err)
@@ -103,6 +105,7 @@ func TestAGuestDoesNotSeeAnotherGuestsTaskOnItsLentAgent(t *testing.T) {
 }
 
 func TestAGuestWithNoLendsSeesNothing(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	if err := f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0); err != nil {
 		t.Fatal(err)
@@ -118,6 +121,7 @@ func TestAGuestWithNoLendsSeesNothing(t *testing.T) {
 }
 
 func TestBurnAndRunOut(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	now := t0
 	resets := now.Add(2 * time.Hour)
@@ -156,6 +160,7 @@ func TestBurnAndRunOut(t *testing.T) {
 }
 
 func TestTheTaskListHasItsLastMessage(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	if err := f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0); err != nil {
 		t.Fatal(err)
@@ -184,6 +189,7 @@ func TestTheTaskListHasItsLastMessage(t *testing.T) {
 }
 
 func TestATaskClosedADayAgoLeavesTheList(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	for _, id := range []string{"T-old", "T-new"} {
 		if err := f.db.OpenTask(id, "agent-03", "operator", t0.Add(-30*time.Hour)); err != nil {
@@ -206,6 +212,7 @@ MemAvailable:    6000000 kB
 `
 
 func TestHostSamplesKeepSixty(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	var mu sync.Mutex
 	var calls []string
@@ -242,6 +249,7 @@ func TestHostSamplesKeepSixty(t *testing.T) {
 }
 
 func TestHostsAreAskedOnceAMinuteWithOneExecEach(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	var mu sync.Mutex
 	execs := map[string]int{}
@@ -262,6 +270,7 @@ func TestHostsAreAskedOnceAMinuteWithOneExecEach(t *testing.T) {
 }
 
 func TestAHostWhoseAgentsAreDownIsNotAsked(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.setState(reconcile.State{Name: "agent-05", Phase: reconcile.Down})
 	asked := 0
@@ -273,6 +282,7 @@ func TestAHostWhoseAgentsAreDownIsNotAsked(t *testing.T) {
 }
 
 func TestATickRecordsItsDurationAndErrors(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	boxes["agent-05"].observeErr = context.DeadlineExceeded
 	f.hostExec = func(context.Context, string, string, ...string) ([]byte, error) { return []byte("nonsense"), nil }
@@ -290,6 +300,7 @@ func TestATickRecordsItsDurationAndErrors(t *testing.T) {
 }
 
 func TestATelemetryToolEventBecomesTheWorkersActivity(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.setState(reconcile.State{Name: "agent-03", Phase: reconcile.Working, SessionID: "s-agent-03"})
 	now := time.Now()
@@ -322,6 +333,7 @@ func TestATelemetryToolEventBecomesTheWorkersActivity(t *testing.T) {
 }
 
 func TestTheStreamMovesAtMostOnceASecond(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	first := f.Changed()
 	f.touch() // whatever New and the setup did is behind us
@@ -343,6 +355,7 @@ func TestTheStreamMovesAtMostOnceASecond(t *testing.T) {
 // A sandbox is a guest's container: the host's numbers are never read
 // from inside one, so a host with only a sandbox running is not asked.
 func TestAHostIsNeverAskedThroughASandbox(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	a := f.cfg.Agents["agent-03"]
 	a.Sandbox = true
@@ -358,6 +371,7 @@ func TestAHostIsNeverAskedThroughASandbox(t *testing.T) {
 // The snapshot's events are the ones a person reads: tool, hook and metric
 // events (thousands a day) never crowd the fleet's own out of the list.
 func TestASnapshotsEventsAreTheOnesAPersonReads(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.event("agent-03", "fleet.report", "", map[string]string{"text": "done"})
 	for i := range 30 {
