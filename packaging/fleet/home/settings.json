@@ -17,7 +17,7 @@
   "env": {
     "DISABLE_AUTOUPDATER": "1",
     "DO_NOT_TRACK": "1",
-    "CAVEMAN_DEFAULT_MODE": "caveman",
+    "CAVEMAN_DEFAULT_MODE": "megacave",
     "CAVEMAN_REINFORCE": "1"
   },
   "statusLine": {

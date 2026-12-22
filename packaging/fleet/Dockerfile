@@ -139,6 +139,7 @@ COPY packaging/fleet/home/plugins /opt/fleet/plugins
 # caveman plugin: the pinned upstream submodule's reviewed subset, over our plugin.json.
 COPY fleet/third_party/caveman/src/hooks/caveman-activate.js fleet/third_party/caveman/src/hooks/caveman-config.js fleet/third_party/caveman/src/hooks/caveman-mode-tracker.js fleet/third_party/caveman/src/hooks/caveman-parse.js fleet/third_party/caveman/src/hooks/caveman-stats.js fleet/third_party/caveman/src/hooks/package.json /opt/fleet/plugins/fleet-tools/caveman/src/hooks/
 COPY fleet/third_party/caveman/skills/caveman /opt/fleet/plugins/fleet-tools/caveman/skills/caveman
+COPY fleet/third_party/caveman/skills/megacave /opt/fleet/plugins/fleet-tools/caveman/skills/megacave
 COPY fleet/third_party/caveman/skills/cavecrew /opt/fleet/plugins/fleet-tools/caveman/skills/cavecrew
 COPY fleet/third_party/caveman/agents/cavecrew-investigator.md fleet/third_party/caveman/agents/cavecrew-builder.md fleet/third_party/caveman/agents/cavecrew-reviewer.md /opt/fleet/plugins/fleet-tools/caveman/agents/
 COPY fleet/third_party/caveman/LICENSE fleet/third_party/caveman/NOTICE /opt/fleet/plugins/fleet-tools/caveman/
