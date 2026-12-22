@@ -113,6 +113,7 @@ type Config struct {
 	Cache      Cache                `yaml:"cache"`
 	Projects   Projects             `yaml:"projects"`
 	Merge      Merge                `yaml:"merge"`
+	Leads      Leads                `yaml:"leads"`
 	Snapshots  Snapshots            `yaml:"snapshots"`
 	Views      Views                `yaml:"views"`
 	Sync       Sync                 `yaml:"sync"` // links.go

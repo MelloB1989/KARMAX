@@ -135,6 +135,7 @@ func projectFleet(t *testing.T, planYAML string) (*Fleet, map[string]*box, *fake
 	t.Helper()
 	f, boxes, _ := newFleet(t)
 	f.cfg.Code = "/code"
+	f.cfg.Merge.PushRemote = ptr("git@example.com:shop.git")
 	repo := &fakeRepo{commit: "c1", files: map[string]string{".fleet/plan.yaml": planYAML, "docs/tasks/cart.md": "Build the cart service."}}
 	f.git = repo.git
 	d := &fakeDesk{}

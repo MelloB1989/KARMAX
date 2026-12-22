@@ -418,7 +418,8 @@ func (f *Fleet) fileProjectApproval(ctx context.Context, a ledger.Approval, titl
 	}
 	f.event(a.Agent, "fleet.approval", "", map[string]any{"approval": a.ID, "kind": a.Kind, "project": a.Project, "ref": a.Ref})
 	how := fmt.Sprintf("Decide in the KARMAX chat: approve or deny approval %d there. "+
-		"Or, on the fleet host with the operator's token: fleetctl approve %d — or fleetctl deny %d --reason \"<why>\".", a.ID, a.ID, a.ID)
+		"Or, on the fleet host with the operator's token: fleetctl approve %d (while leads run as fleetd's user, it then sends a code here "+
+		"for fleetctl approve %d --code <code>) — or fleetctl deny %d --reason \"<why>\".", a.ID, a.ID, a.ID, a.ID)
 	if asks := f.operatorAsks(); asks != nil {
 		err := f.putAsk(ctx, asks, &a, title, body)
 		if err == nil {

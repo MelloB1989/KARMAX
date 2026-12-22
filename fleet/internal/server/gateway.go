@@ -95,7 +95,7 @@ func gatewayRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			if err != nil {
 				return nil, badRequest{fmt.Errorf("approval %q: want its number", r.PathValue("id"))}
 			}
-			var in struct{ Reason string } // a by in the body is ignored: who decides is who the request proves
+			var in struct{ Reason, Code string } // a by in the body is ignored: who decides is who the request proves
 			if err := body(r, &in); err != nil {
 				return nil, err
 			}
@@ -108,7 +108,7 @@ func gatewayRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			if c := callerOf(r); c != nil {
 				by = c.Login // on the tailnet, who Tailscale says
 			}
-			return ops.Decide(id, by, isOperator(r), approve, in.Reason, time.Now())
+			return ops.DecideCode(id, by, isOperator(r), approve, in.Reason, strings.TrimSpace(in.Code), time.Now())
 		}
 	}
 	route("POST /v1/approvals/{id}/approve", decide(true), fullOnly...)

@@ -220,6 +220,12 @@ merge:
   review_model: opus
   strategy: ff
   risky: ["internal/auth/**"]   # on top of the built-in list (risky_defaults: true)
+  push_remote: git@github.com:example/all.git      # required: ssh://, user@host:path or https://; never the repo's own remote
+  push_remotes: {wordcount: git@github.com:example/wordcount.git}   # per repo (its directory under code)
+
+leads:
+  user: fleetlead               # each lead runs as this OS user (sudo -n -u); unset, a lead can act as the operator
+  token_dir: /Users/Shared/fleet-leads   # fleetd writes the leads' tokens here, fleetlead reads them
 
 views:
   command_timeout: 10s
@@ -299,7 +305,7 @@ The sample project is `fleet/examples/sample-project` on `fleet/agent-13/lead-sk
 
     cp -R ~/code/KARMAX/fleet/examples/sample-project ~/code/wordcount
     cd ~/code/wordcount && git init -b main && git add -A && git commit -m "wordcount: sample project"
-    git remote add origin git@github.com:example/wordcount.git && git push -u origin main   # optional: merge.push_remote
+    git remote add origin git@github.com:example/wordcount.git && git push -u origin main   # and set merge.push_remotes.wordcount to it: no merge without
 
     fleetctl repo ls                                        # wordcount: clean
     fleetctl skills lib wordcount add skills/go-cli

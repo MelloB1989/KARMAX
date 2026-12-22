@@ -638,3 +638,16 @@ func TestAnInvalidShipDenyGlobFailsTheLoad(t *testing.T) {
 		}
 	}
 }
+
+func TestAPushRemoteIsAnSSHOrHTTPSURLOnly(t *testing.T) {
+	c, err := Parse([]byte(example + "merge: {push_remote: \"git@example.com:shop/all.git\", push_remotes: {shop: \"https://example.com/shop.git\"}}\n"))
+	if err != nil || c.Merge.PushURL("shop") != "https://example.com/shop.git" || c.Merge.PushURL("other") != "git@example.com:shop/all.git" {
+		t.Fatalf("push remotes: %+v %v", c.Merge, err)
+	}
+	for _, bad := range []string{"merge: {push_remote: /srv/shop.git}\n", "merge: {push_remote: origin}\n",
+		"merge: {push_remotes: {shop: \"file:///srv/shop.git\"}}\n", "merge: {push_remotes: {shop: \"ext::sh -c true\"}}\n"} {
+		if _, err := Parse([]byte(example + bad)); err == nil || !strings.Contains(err.Error(), "push_remote") {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+}

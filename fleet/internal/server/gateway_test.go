@@ -33,8 +33,11 @@ func (f *fake) AwaitApproval(context.Context, daemon.Requester, int64) (daemon.C
 	return daemon.CallReply{}, nil
 }
 func (f *fake) Approvals(string, int) ([]ledger.Approval, error) { return []ledger.Approval{}, nil }
-func (f *fake) Decide(id int64, by string, operator, approve bool, reason string, _ time.Time) (ledger.Approval, error) {
+func (f *fake) DecideCode(id int64, by string, operator, approve bool, reason, code string, _ time.Time) (ledger.Approval, error) {
 	f.calls = append(f.calls, fmt.Sprintf("decide %d by=%q operator=%v", id, by, operator))
+	if code != "" {
+		f.calls = append(f.calls, "code "+code)
+	}
 	return ledger.Approval{ID: id, DecidedBy: by}, nil
 }
 

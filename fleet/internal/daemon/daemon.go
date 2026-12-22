@@ -1205,6 +1205,11 @@ func (f *Fleet) deliverMsg(ctx context.Context, from, to, text, task, kind strin
 // deliverRelay is deliverMsg with what the message replies to, returning its id on the ledger (0 if it is not there).
 func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind string, replyTo int64, now time.Time, hold bool) (int64, error) {
 	text = f.redactSecrets(text)
+	if from != fleetdAgent && from != ledger.Operator {
+		if rt := f.reviewing(to); rt != "" {
+			return 0, fmt.Errorf("%w: %s is reviewing a merge (task %s): only fleetd and the operator reach it until it reports", ErrRefused, to, rt)
+		}
+	}
 	// The receiver is told who sent it and replies there, so the sender must
 	// be someone a reply can reach (or a person, who reads the ledger).
 	if from != f.cfg.Orchestrator.Name && !f.inbox(from) {

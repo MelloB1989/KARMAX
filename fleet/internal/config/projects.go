@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
 // BuildHost is a machine fleetd runs compute jobs on, in containers of the fleet image.
@@ -177,8 +179,22 @@ type Merge struct {
 	RiskyDefaults *bool `yaml:"risky_defaults"`
 	// Strategy is ff (rebase, then fast-forward) or merge (a merge commit); default ff.
 	Strategy string `yaml:"strategy"`
-	// PushRemote is where a merged base is pushed; unset is origin when the repo has one, "" is the local repo only.
+	// PushRemote is the URL (ssh://, user@host:path or https://) every base is fetched from and merged into; never a
+	// shared repo's own remote. With none, merges are refused.
 	PushRemote *string `yaml:"push_remote"`
+	// PushRemotes are per-repo URLs, keyed by the repo's directory name under code, over PushRemote.
+	PushRemotes map[string]string `yaml:"push_remotes"`
+}
+
+// PushURL is repo's push remote, "" for none.
+func (m Merge) PushURL(repo string) string {
+	if u, ok := m.PushRemotes[repo]; ok {
+		return u
+	}
+	if m.PushRemote != nil {
+		return *m.PushRemote
+	}
+	return ""
 }
 
 // RiskyDefault are the paths every merge waits on the operator for: what runs on fleetd's host or in CI, builds and
@@ -193,6 +209,7 @@ var RiskyDefault = []string{
 	"**/package.json", "**/*.lock", "**/package-lock.json", "**/pnpm-lock.yaml", "**/.npmrc", "**/.yarnrc.yml",
 	"**/go.mod", "**/go.sum", "**/pyproject.toml", "**/setup.py", "**/Cargo.toml", "**/build.rs",
 	".gitattributes", "**/.gitattributes", ".gitmodules", ".envrc", ".pre-commit-config.yaml", ".husky/**", ".config/wt.toml",
+	".claude/**", "**/.claude/**", "**/CLAUDE.md", "**/AGENTS.md", ".mcp.json", "**/.mcp.json",
 }
 
 // RiskyPatterns are the risky paths in force: RiskyDefault (unless risky_defaults is false) and Risky.
@@ -205,6 +222,16 @@ func (m Merge) RiskyPatterns() []string {
 
 // Reviews reports whether merges wait for an agent review.
 func (m Merge) Reviews() bool { return m.Review == nil || *m.Review }
+
+// Leads is how project leads run on fleetd's machine.
+type Leads struct {
+	// User runs each lead as this OS user (sudo -n -u), one who can read neither fleetd's state dir nor the operator's
+	// token. Unset, a lead runs as fleetd's own user and can act as the operator: fleetd warns, and a gate approved
+	// from the terminal also needs a code sent to the operator's chat.
+	User string `yaml:"user"`
+	// TokenDir holds the leads' token files when User is set: a directory fleetd writes and User reads.
+	TokenDir string `yaml:"token_dir"`
+}
 
 // Snapshots take each working task's uncommitted changes as a git ref, for the diff view.
 type Snapshots struct {
@@ -448,10 +475,26 @@ func (c *Config) projectValidate() error {
 	if c.Merge.Strategy != "ff" && c.Merge.Strategy != "merge" {
 		return fmt.Errorf("merge: strategy %q: want ff or merge", c.Merge.Strategy)
 	}
+	for repo, u := range c.Merge.PushRemotes {
+		if _, err := safegit.URLProtocol(u); err != nil {
+			return fmt.Errorf("merge: push_remotes: %s: %w", repo, err)
+		}
+	}
+	if u := c.Merge.PushURL(""); u != "" {
+		if _, err := safegit.URLProtocol(u); err != nil {
+			return fmt.Errorf("merge: push_remote: %w", err)
+		}
+	}
 	for _, pat := range c.Merge.Risky {
 		if err := CheckRiskyPattern(pat); err != nil {
 			return fmt.Errorf("merge: %w", err)
 		}
+	}
+	if u := c.Leads.User; u != "" && (!hostAlias.MatchString(u) || strings.HasPrefix(u, "-")) {
+		return fmt.Errorf("leads: user %q: want a user name", u)
+	}
+	if c.Leads.User != "" && !filepath.IsAbs(c.Leads.TokenDir) {
+		return fmt.Errorf("leads: user %s needs token_dir, an absolute directory fleetd writes and %s reads", c.Leads.User, c.Leads.User)
 	}
 	if filepath.IsAbs(c.Projects.PlanPath) || strings.HasPrefix(filepath.Clean(c.Projects.PlanPath), "..") {
 		return fmt.Errorf("projects: plan_path %q: want a path inside the repo", c.Projects.PlanPath)

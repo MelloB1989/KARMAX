@@ -154,6 +154,8 @@ type record struct {
 	Cwd   string `json:"cwd,omitempty"`
 	// Env is its own environment, on top of the desk's: names and paths, never a secret's value.
 	Env []string `json:"env,omitempty"`
+	// User is the OS user its command runs as, through sudo; "" is the desk's own.
+	User string `json:"user,omitempty"`
 }
 
 // hookSettingsFile is new with each change of hooks: a running session keeps the file it was started with.
@@ -361,7 +363,7 @@ func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.D
 	} else if m.workspace(ws) < 0 {
 		return fleetapi.DeskSession{}, invalidf("no workspace %q", ws)
 	}
-	r := record{Name: name, Dir: dir, Command: cmd, Order: len(m.st.Sessions), Created: m.Now(), Workspace: ws, Label: cleanLabel(c.Label), Cwd: dir, Env: slices.Clone(c.Env)}
+	r := record{Name: name, Dir: dir, Command: cmd, Order: len(m.st.Sessions), Created: m.Now(), Workspace: ws, Label: cleanLabel(c.Label), Cwd: dir, Env: slices.Clone(c.Env), User: c.User}
 	if isClaude(cmd) && !choosesSession(cmd) {
 		r.Claude = newUUID()
 	}

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
@@ -77,7 +78,7 @@ func TestThePushLeasesTheCheckedBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := r.landElsewhere(t, "docs.md", "docs\n")
-	if err := r.f.pushBase(ctx, dir, r.origin, "main", base, head); err == nil {
+	if err := r.f.pushBase(ctx, dir, remote{r.origin, "file"}, "main", base, head); err == nil {
 		t.Fatal("a push over a base that moved went through")
 	}
 	if o := gitIn(t, r.origin, "rev-parse", "main"); o != other {
@@ -120,25 +121,28 @@ func TestTheReviewIsFleetdsOnExactCommits(t *testing.T) {
 	}
 }
 
-func TestEveryAuthorOfTheBranchIsExcludedFromItsReview(t *testing.T) {
+// Authorship is the ledger's: a commit that names another agent in its author or committer neither excludes that agent
+// nor lets the branch's own agent, in any slot, review it.
+func TestCommitTagsDoNotChooseTheReviewer(t *testing.T) {
 	r := newMergeRig(t, mergePlan)
 	author := r.cartAgent(t)
-	other := "agent-05"
-	if author == other {
-		other = "agent-03"
-	}
 	r.reported(t, "cart.go", "package cart\n")
 	_, _, wt := r.cartBranch(t)
-	writeFile(t, filepath.Join(wt, "pay.go"), "package pay\n")
-	gitIn(t, wt, "add", "-A")
-	gitIn(t, wt, "-c", "user.name=Ram ("+other+":2)", "commit", "--quiet", "--author=Ram ("+other+":2) <ram@example.com>", "-m", "pay")
+	for _, other := range []string{"agent-01", "agent-02", "agent-03", "agent-04", "agent-05"} {
+		writeFile(t, filepath.Join(wt, other+".go"), "package pay\n")
+		gitIn(t, wt, "add", "-A")
+		gitIn(t, wt, "-c", "user.name=Ram ("+other+":2)", "commit", "--quiet", "--author=Ram ("+other+") <ram@example.com>", "-m", "pay")
+	}
 	if err := r.f.Done(author, planTask(t, r.f, "cart").Task, "done", "fleet/"+author+"/cart", "", r.tick()); err != nil {
 		t.Fatal(err)
 	}
 	r.rotate()
-	if m := r.queue(t); m.ReviewTask != "" {
-		rt, _ := r.f.db.Task(m.ReviewTask)
-		t.Fatalf("%s reviews a branch it wrote a commit of", rt.Agent)
+	m := r.queue(t)
+	if m.ReviewTask == "" {
+		t.Fatal("tags in the commits kept every reviewer out")
+	}
+	if rt, _ := r.f.db.Task(m.ReviewTask); identity.Base(rt.Agent) == identity.Base(author) {
+		t.Fatalf("%s reviews its own branch", rt.Agent)
 	}
 }
 
@@ -167,9 +171,9 @@ func TestOnlyTheURLsProtocolIsAllowed(t *testing.T) {
 		args []string
 		want string
 	}{
-		{only("/srv/git/shop.git"), "GIT_ALLOW_PROTOCOL=file"},
-		{only("git@github.com:example/shop.git"), "GIT_ALLOW_PROTOCOL=ssh"},
-		{only("https://github.com/example/shop.git"), "GIT_ALLOW_PROTOCOL=https"},
+		{only("file"), "GIT_ALLOW_PROTOCOL=file"},
+		{only("ssh"), "GIT_ALLOW_PROTOCOL=ssh"},
+		{only("https"), "GIT_ALLOW_PROTOCOL=https"},
 		{[]string{"-c", "protocol.ext:file.allow=always"}, ""},
 		{[]string{"push", "-c", "protocol.file.allow=always"}, ""},
 	} {

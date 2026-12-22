@@ -255,10 +255,11 @@ func approvalsCmd(args []string) error {
 
 // decideCmd is `approve <id>` and `deny <id> --reason …`.
 func decideCmd(cmd string, args []string) error {
-	by, reason := myName(), ""
+	by, reason, code := myName(), "", ""
 	_, pos, err := flags(cmd, args, func(fs *flag.FlagSet) {
 		fs.StringVar(&by, "by", by, "")
 		fs.StringVar(&reason, "reason", "", "")
+		fs.StringVar(&code, "code", "", "")
 	})
 	if err != nil {
 		return err
@@ -282,7 +283,7 @@ func decideCmd(cmd string, args []string) error {
 		return err
 	}
 	var a ledger.Approval
-	if err := c.do("POST", fmt.Sprintf("/v1/approvals/%d/%s", id, cmd), map[string]string{"by": by, "reason": reason}, &a); err != nil {
+	if err := c.do("POST", fmt.Sprintf("/v1/approvals/%d/%s", id, cmd), map[string]string{"by": by, "reason": reason, "code": code}, &a); err != nil {
 		return err
 	}
 	fmt.Printf("%s %d: %s for %s (%s)\n", a.State, a.ID, a.Tool, a.Agent, dash(a.Task))
