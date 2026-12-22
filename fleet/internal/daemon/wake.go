@@ -68,13 +68,14 @@ func (w *wakeState) pause(ctx context.Context, d time.Duration) {
 // the host has a wake argv, it starts a wake in the background (at most one at
 // a time, and one per backoff window) and reports false: the caller keeps its
 // job queued and asks again next tick. A host with no wake is just reported.
+// One the probes found down twice in a row is woken without a ping first.
 func (f *Fleet) EnsureHost(ctx context.Context, name string) bool {
 	h, ok := f.cfg.BuildHosts[name]
 	if !ok {
 		return false
 	}
 	w := &f.wake
-	if err := w.pingHost(ctx, h.Exec); err == nil {
+	if !(len(h.Wake) > 0 && f.sched.isStopped(name) && w.canWake(name)) && w.pingHost(ctx, h.Exec) == nil {
 		w.mu.Lock()
 		delete(w.hosts, name)
 		w.mu.Unlock()
@@ -94,7 +95,7 @@ func (f *Fleet) EnsureHost(ctx context.Context, name string) bool {
 		w.hosts[name] = s
 	}
 	now := w.clock()
-	if s.waking || (!s.last.IsZero() && now.Sub(s.last) < wakeBackoff) {
+	if !s.canWake(now) {
 		return false
 	}
 	s.waking, s.since = true, now
@@ -104,6 +105,24 @@ func (f *Fleet) EnsureHost(ctx context.Context, name string) bool {
 		f.wakeHost(context.WithoutCancel(ctx), name, h.Wake, h.Exec, h.WakeTimeout, s)
 	}()
 	return false
+}
+
+func (s *wakeHost) canWake(now time.Time) bool {
+	return !s.waking && (s.last.IsZero() || now.Sub(s.last) >= wakeBackoff)
+}
+
+// canWake reports whether a wake of build host name may start now.
+func (w *wakeState) canWake(name string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	s := w.hosts[name]
+	return s == nil || s.canWake(w.clock())
+}
+
+func (s *schedState) isStopped(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stopped[name]
 }
 
 // WakeNote is "waking build-1" while a wake of that host is under way, else "".
