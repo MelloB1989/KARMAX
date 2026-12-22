@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
@@ -44,9 +45,9 @@ type DeskOps interface {
 // reaches its sessions as desk:<name>.
 func WithDesk(ops Ops, d DeskOps) Ops { return withDesk{Ops: ops, desk: d} }
 
-// knownSenders is fleetd's check that a sender can be answered (*daemon.Fleet).
-type knownSenders interface {
-	KnownSender(name string) error
+// answerable is fleetd's check that a reply can reach a sender (*daemon.Fleet).
+type answerable interface {
+	CanAnswer(name string) bool
 }
 
 type withDesk struct {
@@ -144,15 +145,16 @@ func deskRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			// It is told who to answer, so it must be someone.
 			return nil, badRequest{errors.New("from is required: the name the session answers with `fleetctl tell`")}
 		}
-		if s, err := opsAs[knownSenders](ops); err == nil {
-			if err := s.KnownSender(in.From); err != nil {
-				return nil, err
-			}
+		var out fleetapi.DeskTold
+		if a, err := opsAs[answerable](ops); err == nil && !a.CanAnswer(in.From) && strings.TrimSpace(in.Text) != "" {
+			in.Text = fmt.Sprintf("(from %s: no reply path)\n%s", in.From, in.Text)
+			out.Warning = fmt.Sprintf("replies will not reach %s: fleetd knows no such agent or session. To get them, send with --from operator (they wait in the operator's inbox), or as a session that has given a task (fleetctl run)", in.From)
 		}
 		if err := d.Tell(r.Context(), r.PathValue("name"), in.From, in.Text); err != nil {
 			return nil, err
 		}
-		return map[string]bool{"ok": true}, nil
+		out.OK = true
+		return out, nil
 	})
 	handle("GET "+fleetapi.PathDeskDirs, func(r *http.Request) (any, error) {
 		dirs := d.Dirs(r.URL.Query().Get("prefix"))

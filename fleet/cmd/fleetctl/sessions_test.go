@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -175,6 +177,40 @@ func TestSessionsSayWhichProjectALeadLeads(t *testing.T) {
 				if got := strings.Contains(lines[i+1], "[lead of"); got != (want != "") || want != "" && !strings.Contains(lines[i+1], want) {
 					t.Errorf("row %s, want %q:\n%s", name, want, out)
 				}
+			}
+		})
+	}
+}
+
+// A sender no reply can reach is warned on stderr, and is not told how it will be answered.
+func TestSessionsTellWarnsWhenNoReplyCanReachTheSender(t *testing.T) {
+	for _, c := range []struct{ name, warning, out, stderr string }{
+		{"answerable", "", "told api; it answers review-1 with `fleetctl tell review-1 \"<text>\"`\n", ""},
+		{"no reply path", "replies will not reach review-1", "told api\n", "warning: replies will not reach review-1\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				json.NewEncoder(w).Encode(fleetapi.DeskTold{OK: true, Warning: c.warning})
+			}))
+			defer srv.Close()
+			t.Setenv("FLEETD_URL", srv.URL)
+			t.Setenv("FLEET_TOKEN", "tok")
+			t.Setenv("FLEET_CONFIG", t.TempDir()+"/none.yaml")
+			e, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.Close()
+			old := os.Stderr
+			os.Stderr = e
+			defer func() { os.Stderr = old }()
+			out, err := capture(t, "sessions", "tell", "api", "hi", "--from", "review-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, _ := os.ReadFile(e.Name())
+			if out != c.out || string(got) != c.stderr {
+				t.Errorf("stdout %q, stderr %q; want %q, %q", out, got, c.out, c.stderr)
 			}
 		})
 	}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
@@ -110,26 +112,31 @@ func TestDoneByScope(t *testing.T) {
 // senderFake knows who can be answered.
 type senderFake struct{ *fake }
 
-func (senderFake) KnownSender(name string) error {
-	if name == "review-1" {
-		return nil
-	}
-	return fmt.Errorf("%w: unknown sender %q", daemon.ErrBadInput, name)
-}
+func (senderFake) CanAnswer(name string) bool { return name == "review-1" }
 
-// A desk session is not told to answer a name no reply can reach.
-func TestADeskTellNeedsAKnownSender(t *testing.T) {
+// A desk message from a name no reply can reach is delivered marked, and its sender warned.
+func TestADeskTellSaysWhenNoReplyCanReachItsSender(t *testing.T) {
 	t.Parallel()
-	d := &fakeDesk{}
-	h := Handler(WithDesk(senderFake{&fake{}}, d), Tokens{Full: "full"}, nil)
 	for _, c := range []struct {
-		from  string
-		want  int
-		calls int
-	}{{"fleet-setup", 400, 0}, {"review-1", 200, 1}} {
+		from, told string
+		warned     bool
+	}{
+		{"fleet-setup", "tell api from fleet-setup: (from fleet-setup: no reply path)\nhi", true},
+		{"cc-0a1b2c3d", "tell api from cc-0a1b2c3d: (from cc-0a1b2c3d: no reply path)\nhi", true},
+		{"review-1", "tell api from review-1: hi", false},
+	} {
+		d := &fakeDesk{}
+		h := Handler(WithDesk(senderFake{&fake{}}, d), Tokens{Full: "full"}, nil)
 		rec := do(t, h, "POST", "/v1/desk/api/tell", "full", `{"from":"`+c.from+`","text":"hi"}`)
-		if rec.Code != c.want || len(d.asked()) != c.calls {
-			t.Errorf("from %s: %d (%s), desk asked %v", c.from, rec.Code, strings.TrimSpace(rec.Body.String()), d.asked())
+		var out fleetapi.DeskTold
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != 200 || !out.OK {
+			t.Fatalf("from %s: %d (%s) %v", c.from, rec.Code, rec.Body, err)
+		}
+		if strings.Contains(out.Warning, c.from) != c.warned || !c.warned && out.Warning != "" {
+			t.Errorf("from %s: warning %q", c.from, out.Warning)
+		}
+		if got := d.asked(); !slices.Equal(got, []string{c.told}) {
+			t.Errorf("from %s: the desk was asked %q, want %q", c.from, got, c.told)
 		}
 	}
 }

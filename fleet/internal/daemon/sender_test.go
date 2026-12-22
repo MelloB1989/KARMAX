@@ -2,12 +2,11 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"testing"
 )
 
-// A sender is refused up front unless a reply can reach it.
-func TestKnownSender(t *testing.T) {
+// Who a reply can reach; tell refuses anyone else.
+func TestCanAnswer(t *testing.T) {
 	t.Parallel()
 	f, _, _ := newFleet(t)
 	if err := f.Assign(context.Background(), "agent-03", "T1", "review-1", "", t0); err != nil {
@@ -21,8 +20,11 @@ func TestKnownSender(t *testing.T) {
 		{"review-1", true}, // it gave a task, so it has an inbox
 		{"fleet-setup", false}, {"", false},
 	} {
-		if err := f.KnownSender(c.name); (err == nil) != c.ok || !c.ok && !errors.Is(err, ErrBadInput) {
-			t.Errorf("%q: %v, want ok %v", c.name, err, c.ok)
+		if got := f.CanAnswer(c.name); got != c.ok {
+			t.Errorf("%q: can answer %v, want %v", c.name, got, c.ok)
+		}
+		if err := f.Tell(context.Background(), c.name, "agent-03", "x", t0); (err == nil) != c.ok {
+			t.Errorf("tell from %q: %v, want ok %v", c.name, err, c.ok)
 		}
 	}
 }
