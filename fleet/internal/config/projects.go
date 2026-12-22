@@ -2,9 +2,12 @@ package config
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"path"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -237,6 +240,31 @@ type Leads struct {
 	User string `yaml:"user"`
 	// TokenDir holds the leads' token files when User is set: a directory fleetd writes and User reads.
 	TokenDir string `yaml:"token_dir"`
+	// Env is KEY=VALUE entries added to each lead's environment, after fleetd's own. Not for secrets: a value is on
+	// the lead's command line.
+	Env []string `yaml:"env"`
+}
+
+// leadEnvName is an environment variable's name; lower case too, for http_proxy.
+var leadEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// leadEnvRefused are the names fleetd sets or unsets for a lead itself, and those that move the ~/.claude it uses.
+var leadEnvRefused = []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CAVEMAN_DEFAULT_MODE",
+	"HOME", "CLAUDE_CONFIG_DIR"}
+
+// CheckLeadEnv says why a leads.env entry cannot be used; the error never carries its value.
+func CheckLeadEnv(kv string) error {
+	k, v, ok := strings.Cut(kv, "=")
+	if !ok || !leadEnvName.MatchString(k) {
+		return errors.New("want KEY=VALUE")
+	}
+	if up := strings.ToUpper(k); strings.HasPrefix(up, "FLEET_") || strings.HasPrefix(up, "FLEETD_") || slices.Contains(leadEnvRefused, up) {
+		return fmt.Errorf("%s is fleetd's to set", k)
+	}
+	if strings.ContainsAny(v, "\x00\r\n") {
+		return fmt.Errorf("%s: want one line", k)
+	}
+	return nil
 }
 
 // Snapshots take each working task's uncommitted changes as a git ref, for the diff view.
@@ -507,6 +535,11 @@ func (c *Config) projectValidate() error {
 	}
 	if c.Leads.User != "" && !filepath.IsAbs(c.Leads.TokenDir) {
 		return fmt.Errorf("leads: user %s needs token_dir, an absolute directory fleetd writes and %s reads", c.Leads.User, c.Leads.User)
+	}
+	for i, kv := range c.Leads.Env {
+		if err := CheckLeadEnv(kv); err != nil {
+			return fmt.Errorf("leads: env entry %d: %w", i+1, err)
+		}
 	}
 	if filepath.IsAbs(c.Projects.PlanPath) || strings.HasPrefix(filepath.Clean(c.Projects.PlanPath), "..") {
 		return fmt.Errorf("projects: plan_path %q: want a path inside the repo", c.Projects.PlanPath)

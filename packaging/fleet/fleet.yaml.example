@@ -104,6 +104,16 @@ agents:
 #   name: "Your coding agent"
 #   email: agents@example.com
 
+# leads:                     # each project's lead, a Claude Code session on fleetd's machine
+#   user: fleetlead          # run leads as this OS user, who cannot read fleetd's state
+#   token_dir: /var/lib/fleet-leads   # with user: absolute, fleetd writes it and user reads it
+#   env:                     # added to each lead's environment, after fleetd's own; never a secret (it shows in ps)
+#     - ANTHROPIC_DEFAULT_OPUS_MODEL=claude-opus-5-6
+#     - ANTHROPIC_DEFAULT_SONNET_MODEL=claude-sonnet-5-6
+#     - PATH=/opt/node/bin:/usr/local/bin:/usr/bin:/bin   # taken as it is: $PATH is not expanded
+#   # Refused: FLEET_*, FLEETD_*, ANTHROPIC_BASE_URL, ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN,
+#   # CAVEMAN_DEFAULT_MODE, HOME and CLAUDE_CONFIG_DIR.
+
 karmax:
   webhook_url: http://127.0.0.1:9090/fleet   # KARMAX webhooks port (default 9090) + the route in the README
   webhook_secret_env: FLEET_WEBHOOK_SECRET

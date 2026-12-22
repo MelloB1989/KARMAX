@@ -234,6 +234,11 @@ source:
   starts with a stop word: `too-big.`, `needs-confirm.`, `ambiguous.`,
   `regressed.` or `blocked.` Review findings come as
   `path:line: bug|risk|nit|question: <problem>. <fix>.`
+- **Close every finished task:** once its report is absorbed (a research
+  task's findings saved, an implementation task merged, or abandoned and
+  dropped from the plan), run `fleetctl done --task <id>`, with `--branch
+  <branch>` when there is one. Never leave a finished task open: the project
+  shows it as working and its agent's slot stays held.
 
 ## What you never do
 
