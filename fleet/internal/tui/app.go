@@ -456,6 +456,12 @@ func (a *App) render() string {
 		body = append(body, a.banner(bw))
 		bh--
 	}
+	if s := a.c.Snap; s != nil {
+		for _, w := range s.Fleetd.Warnings[:min(len(s.Fleetd.Warnings), max(bh-1, 0))] {
+			body = append(body, paint(t.Amber, "▲ "+oneLine(w))) // fleetd's word for the operator, as a lead that can act as them
+			bh--
+		}
+	}
 	body = append(body, strings.Split(a.body(bw, bh), "\n")...)
 
 	out := make([]string, 0, h)

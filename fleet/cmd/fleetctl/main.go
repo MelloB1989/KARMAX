@@ -645,12 +645,16 @@ func run(cmd string, args []string) error {
 		var out struct {
 			Agents       []daemon.Row    `json:"agents"`
 			Orchestrator *outbound.Quota `json:"orchestrator"`
+			Warnings     []string        `json:"warnings,omitempty"`
 		}
 		if err := c.do("GET", "/v1/status", nil, &out); err != nil {
 			return err
 		}
 		if asJSON || cmd == "status" && !isTerminal() {
 			return printJSON(out)
+		}
+		for _, w := range out.Warnings {
+			fmt.Fprintln(os.Stderr, "warning: "+w)
 		}
 		return table(out.Agents, out.Orchestrator)
 

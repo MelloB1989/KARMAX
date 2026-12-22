@@ -43,7 +43,8 @@ const script = `cut=$1 dry=$2 mode=$3
 shift 3
 ref=$(mktemp) || exit 1
 trap 'rm -f "$ref"' EXIT
-touch -d "@$cut" "$ref" || exit 1
+# GNU's touch and date, else BSD's (macOS)
+touch -d "@$cut" "$ref" 2>/dev/null || TZ=UTC0 touch -t "$(date -u -r "$cut" +%Y%m%d%H%M.%S)" "$ref" || exit 1
 say() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4"; }
 kib() { du -skx -- "$1" 2>/dev/null | cut -f1; }
 plural() { if [ "$1" = 1 ]; then echo "1 $2"; else echo "$1 $3"; fi; }
@@ -94,7 +95,7 @@ drop() {
 		fi
 	done)
 	chmod -R u+w -- "$1" 2>/dev/null # Go's module cache is read-only
-	rm -rf --one-file-system -- "$1" 2>/dev/null
+	rm -rf --one-file-system -- "$1" 2>/dev/null || rm -rfx -- "$1" 2>/dev/null # GNU rm, else BSD rm
 	printf '%s\n' "$repos" | while IFS= read -r r; do
 		[ -z "$r" ] || sgit --git-dir="$r" worktree prune >/dev/null 2>&1
 	done
