@@ -13,14 +13,29 @@ func TestASessionOfAnotherUserRunsThroughSudo(t *testing.T) {
 	argv := m.paneArgv(r, false)
 	line := argv[len(argv)-1]
 	for _, want := range []string{"'sudo' -n -u 'fleetlead' -H -- /bin/sh -lc ", "env -u TMUX -u TMUX_PANE", "cd '\\''/code/shop'\\'' && exec env", "FLEET_TOKEN_FILE=/srv/leads/shop.token",
-		"--session-id 0b4bd8c4-8a8e-4c3b-9f0e-1d2a3b4c5d6e", "; exec '/bin/zsh' -l"} {
+		"--session-id 0b4bd8c4-8a8e-4c3b-9f0e-1d2a3b4c5d6e", "; exec 'sudo' -n -u 'fleetlead' -H -- /bin/sh -lc "} {
 		if !strings.Contains(line, want) {
 			t.Errorf("no %q in %s", want, line)
 		}
 	}
-	for _, not := range []string{"/opt/op/claude", "desk-hooks", "bad name"} {
+	for _, not := range []string{"/opt/op/claude", "desk-hooks", "bad name", "/bin/zsh"} {
 		if strings.Contains(line, not) {
 			t.Errorf("%q in %s", not, line)
+		}
+	}
+}
+
+// With its command gone, or restarted at a shell, a session of another user falls back to a shell of that user, never the desk's.
+func TestASessionOfAnotherUserNeverFallsBackToTheDesksShell(t *testing.T) {
+	m := &Manager{Shell: "/bin/zsh", Claude: "/opt/op/claude"}
+	for _, r := range []record{
+		{Name: "lead-shop", Dir: "/code/shop", Command: "claude", User: "fleetlead"},
+		{Name: "lead-shop", Dir: "/code/shop", Command: runShell, User: "fleetlead"},
+	} {
+		argv := m.paneArgv(r, false)
+		line := argv[len(argv)-1]
+		if len(argv) != 3 || strings.Contains(line, "/bin/zsh") || !strings.HasSuffix(line, "exec 'sudo' -n -u 'fleetlead' -H -- /bin/sh -lc 'cd '\\''/code/shop'\\''; exec env -u TMUX -u TMUX_PANE /bin/sh -l'") {
+			t.Errorf("%s: pane runs %q", r.Command, argv)
 		}
 	}
 }

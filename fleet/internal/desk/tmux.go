@@ -247,13 +247,17 @@ func (m *Manager) paneArgv(r record, restart bool) []string {
 	if restart {
 		cmd = r.current()
 	}
-	if cmd == runShell {
+	switch {
+	case r.User != "" && cmd == runShell:
+		return []string{m.Shell, "-lc", "exec " + m.userShell(r)}
+	case r.User != "":
+		// Never a shell of the desk's own user after it: that would undo the isolation.
+		return []string{m.Shell, "-lc", m.asUser(r, restart && m.resumableAs(r.User, r.Claude)) + "; exec " + m.userShell(r)}
+	case cmd == runShell:
 		return []string{m.Shell, "-l"}
 	}
 	line := cmd
 	switch {
-	case r.User != "":
-		return []string{m.Shell, "-lc", m.asUser(r, restart && m.resumableAs(r.User, r.Claude)) + "; exec " + shq(m.Shell) + " -l"}
 	case isClaude(cmd):
 		line = claudeLine(m.Claude, cmd, r.Claude, restart && m.resumable(r.Claude))
 		if m.hooks() {
@@ -285,6 +289,11 @@ func (m *Manager) asUser(r record, resume bool) string {
 	}
 	inner := "cd " + shq(r.Dir) + " && exec env -u TMUX -u TMUX_PANE " + strings.Join(env, " ") + " " + cmd
 	return shq(m.sudo()) + " -n -u " + shq(r.User) + " -H -- /bin/sh -lc " + shq(inner)
+}
+
+// userShell is a login shell of the session's own user, in its dir: what its pane falls back to.
+func (m *Manager) userShell(r record) string {
+	return shq(m.sudo()) + " -n -u " + shq(r.User) + " -H -- /bin/sh -lc " + shq("cd "+shq(r.Dir)+"; exec env -u TMUX -u TMUX_PANE /bin/sh -l")
 }
 
 // exports is a shell's export of env, past whatever a profile set; names that are no variable's are left out.

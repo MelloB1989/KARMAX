@@ -126,10 +126,11 @@ func URLProtocol(raw string) (string, error) {
 }
 
 // TokenEnv is git's environment for an https remote with a token: a Basic Authorization header for that URL alone, as
-// GIT_CONFIG_COUNT config, never on argv.
+// GIT_CONFIG_COUNT config, never on argv. Redirects are not followed, so the header never goes to another host.
 func TokenEnv(rawURL, user, token string) []string {
 	auth := base64.StdEncoding.EncodeToString([]byte(user + ":" + token))
-	return []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http." + rawURL + ".extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Basic " + auth}
+	return []string{"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=http." + rawURL + ".extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Basic " + auth,
+		"GIT_CONFIG_KEY_1=http.followRedirects", "GIT_CONFIG_VALUE_1=false"}
 }
 
 func vars() []string {

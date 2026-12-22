@@ -333,3 +333,16 @@ func TestTokenEnvGivesGitTheHeaderForTheURLAlone(t *testing.T) {
 		t.Fatalf("header for another host: %q", got)
 	}
 }
+
+// The token's header is never carried across a redirect: git follows none with it.
+func TestTokenEnvFollowsNoRedirect(t *testing.T) {
+	env := Env(TokenEnv("https://example.com/shop.git", "x-access-token", "s3cret")...)
+	for _, u := range []string{"https://example.com/shop.git/info/refs", "https://example.org/shop.git/info/refs"} {
+		cmd := exec.Command("git", "config", "--get-urlmatch", "http.followRedirects", u)
+		cmd.Env = env
+		out, _ := cmd.Output()
+		if got := strings.TrimSpace(string(out)); got != "false" {
+			t.Fatalf("http.followRedirects for %s: %q, want false", u, got)
+		}
+	}
+}
