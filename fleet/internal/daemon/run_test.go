@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/config"
-	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 )
 
@@ -34,11 +33,7 @@ func newPool(t *testing.T) (*Fleet, map[string]*box) {
 		t.Fatal(err)
 	}
 	cfg.StateDir = t.TempDir()
-	db, err := ledger.Open(filepath.Join(cfg.StateDir, "fleet.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
+	db := openLedger(t, filepath.Join(cfg.StateDir, "fleet.db"))
 	boxes := map[string]*box{}
 	for _, n := range []string{"agent-01", "agent-02", "agent-03", "karmax"} {
 		boxes[n] = &box{transcript: map[string]string{}, obs: healthy(n)}
