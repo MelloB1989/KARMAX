@@ -94,7 +94,7 @@ func logLines(path string) []string {
 
 // Claude Code quit for agy in another directory: a reboot brings agy back there, in its conversation.
 func TestWhatRunsNowIsWhatComesBack(t *testing.T) {
-	// Not parallel: newTestDesk sets env with t.Setenv.
+	t.Parallel()
 	d := newTestDesk(t)
 	d.Settle = 100 * time.Millisecond
 	agyLog := fakeAgy(t, d)
@@ -143,7 +143,7 @@ func TestWhatRunsNowIsWhatComesBack(t *testing.T) {
 
 // A shell comes back as a shell, in the directory it was last in.
 func TestAShellComesBackWhereItWas(t *testing.T) {
-	// Not parallel: newTestDesk sets env with t.Setenv.
+	t.Parallel()
 	d := newTestDesk(t)
 	d.Settle = 100 * time.Millisecond
 	d.create(fleetapi.DeskCreate{Name: "sh", Dir: "~", Command: "shell"})
@@ -172,7 +172,7 @@ func TestAShellComesBackWhereItWas(t *testing.T) {
 
 // A job (a build) is not kept, nor a program before Settle, though the list says it at once.
 func TestOnlyAProgramThatHeldIsKept(t *testing.T) {
-	// Not parallel: newTestDesk sets env with t.Setenv.
+	t.Parallel()
 	d := newTestDesk(t)
 	d.Settle = 100 * time.Millisecond
 	fakeAgy(t, d)
@@ -200,7 +200,7 @@ func TestOnlyAProgramThatHeldIsKept(t *testing.T) {
 
 // A note Claude Code left is not the session's once Claude Code has gone.
 func TestClaudeCodesNoteGoesWithIt(t *testing.T) {
-	// Not parallel: newTestDesk sets env with t.Setenv.
+	t.Parallel()
 	d := newTestDesk(t)
 	d.Settle = 100 * time.Millisecond
 	fakeAgy(t, d)

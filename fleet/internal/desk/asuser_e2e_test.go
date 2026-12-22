@@ -65,7 +65,7 @@ exec sleep 600
 // With a session of another OS user, every desk operation for it goes through sudo as that user, in their home: the
 // pane's command, finding its Claude Code session, messaging it, and installing a skill for it.
 func TestALeadOfItsOwnUserIsReachedOnlyAsThatUser(t *testing.T) {
-	// Not parallel: newTestDesk sets env with t.Setenv.
+	t.Parallel()
 	d := newTestDesk(t)
 	home, bin := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(leadClaude), 0o755); err != nil {

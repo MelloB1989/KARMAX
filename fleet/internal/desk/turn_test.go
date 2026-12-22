@@ -45,7 +45,7 @@ func wantStatus(t *testing.T, d *testDesk, what, status string) fleetapi.DeskSes
 
 // After a Stop, a session file still busy from before it is work the turn left running, not a turn.
 func TestATurnOverWithWorkRunningOnIsBackground(t *testing.T) {
-	// Not parallel: hookedDesk sets env with t.Setenv.
+	t.Parallel()
 	d := hookedDesk(t)
 	d.create(fleetapi.DeskCreate{Dir: "~", Name: "a"})
 	eventually(t, "claude's state", func() bool { return d.all().Sessions[0].Status == fleetapi.StatusIdle })
@@ -102,7 +102,7 @@ func TestATurnOverWithWorkRunningOnIsBackground(t *testing.T) {
 
 // A busy file reads background only once the turn's end has stood a moment: the turn's own idle stamp may land just after its Stop.
 func TestABusyFileReadsBackgroundOnceTheTurnsEndSettles(t *testing.T) {
-	// Not parallel: hookedDesk sets env with t.Setenv.
+	t.Parallel()
 	d := hookedDesk(t)
 	d.create(fleetapi.DeskCreate{Dir: "~", Name: "a"})
 	eventually(t, "claude's state", func() bool { return d.all().Sessions[0].Status == fleetapi.StatusIdle })
@@ -161,7 +161,7 @@ func runHook(t *testing.T, d *testDesk, cmd, session, payload string) {
 
 // A tool the session's own turn runs says a turn is on, writing its note once; a subagent's tool says nothing.
 func TestTheToolHookMarksATurnOnceAndNotASubagents(t *testing.T) {
-	// Not parallel: hookedDesk sets env with t.Setenv.
+	t.Parallel()
 	d := hookedDesk(t)
 	if !d.hooks() {
 		t.Fatal("no hooks")
@@ -217,7 +217,7 @@ func TestTheToolHookMarksATurnOnceAndNotASubagents(t *testing.T) {
 
 // A session started with the old hooks (three events, desk-hooks.json) keeps that file and runs the new script for them as before.
 func TestSessionsStartedWithTheOldHooksKeepThem(t *testing.T) {
-	// Not parallel: hookedDesk sets env with t.Setenv.
+	t.Parallel()
 	d := hookedDesk(t)
 	state := filepath.Dir(d.State)
 	oldSettings := filepath.Join(state, "desk-hooks.json")

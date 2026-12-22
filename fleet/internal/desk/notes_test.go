@@ -39,7 +39,7 @@ func TestParseNote(t *testing.T) {
 // fleetd writes Claude Code's hooks; a hook run as Claude Code runs it
 // leaves the session's note, and a prompt clears it, keeping nothing of it.
 func TestClaudeCodesHooksLeaveTheSessionsNote(t *testing.T) {
-	// Not parallel: newTestDesk sets env with t.Setenv.
+	t.Parallel()
 	d := newTestDesk(t)
 	state := filepath.Dir(d.State)
 	d.HookScript, d.HookSettings = filepath.Join(state, "desk-hook.sh"), filepath.Join(state, "desk-hooks.json")
@@ -162,7 +162,7 @@ func (s sessionFile) write(status string, at time.Time, rename bool) {
 
 // A need Claude Code has moved past (it went back to work, or idle) is no longer listed; one it still waits on is.
 func TestAnAnsweredNeedIsNotListed(t *testing.T) {
-	// Not parallel: newTestDesk sets env with t.Setenv.
+	t.Parallel()
 	d := newTestDesk(t)
 	state := filepath.Dir(d.State)
 	d.HookScript, d.HookSettings = filepath.Join(state, "desk-hook.sh"), filepath.Join(state, "desk-hooks.json")

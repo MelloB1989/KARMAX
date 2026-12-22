@@ -51,7 +51,7 @@ func gitIn(t *testing.T, dir string, args ...string) {
 }
 
 func TestASessionOnABranchStartsInItsWorktree(t *testing.T) {
-	// Not parallel: newTestDesk sets env with t.Setenv.
+	t.Parallel()
 	d := newTestDesk(t)
 	repo := filepath.Join(d.home, "code", "api")
 	gitIn(t, repo, "init", "-q", "-b", "main")
