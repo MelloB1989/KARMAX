@@ -257,6 +257,70 @@ is written, and the `token_env` variable is required only when the section exist
   bigger machine over SSH, and `kbuild <cmd>` runs a command there in the
   fleet image, as you, in the same shared-code directory.
 
+## The caveman engine ("Read less")
+
+Every agent's Claude traffic goes through the caveman engine, a loopback
+proxy built into `fleetctl` (`fleetctl engine serve`). It trims large tool
+output (logs, listings, JSON) before the model reads it. Each trimmed block
+carries a recovery handle (`ccr_…`), and Claude reads the original back with
+the `mcp__caveman__caveman_retrieve` tool. Requests it cannot transform go
+upstream byte for byte, and responses come back unchanged, rate-limit headers
+and SSE streams included.
+
+- **How it starts.** `agent-run` starts `fleetctl engine serve` before the
+  sessions, under a restart loop with backoff, and waits up to ~10 s for its
+  health. A pane gets `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` only while
+  the engine is healthy (checked at every pane start). Otherwise the pane
+  starts without it (fail open) and `engine.down` is recorded with the
+  engine's last error. `agent-run` also registers the recovery MCP server
+  (`fleetctl engine mcp`) as `caveman` in `~/.claude.json`.
+- **Kill switch.** Set `FLEET_ENGINE=off` in the container env, or create
+  `/work/.engine-off`, then restart the agent's panes. The engine is not
+  started and the MCP server is unregistered.
+- **Version pin.** Caveman is the git submodule `fleet/third_party/caveman`,
+  pinned to v5.1.0 (`35c0b3066f039a5e49f07faec2585270da15e37f`) and never
+  edited. The fleet's code is the shim module
+  `fleet/third_party/caveman-fleetengine`: its module path sits under
+  caveman's `proxy/` so it may import `proxy/internal`. To update, run
+  `fleet/third_party/caveman-fleetengine/update.sh <tag>`, then fix the shim
+  and test (`go test ./cmd/fleetctl/` from `fleet/`).
+- **The submodule must be checked out** wherever fleet is built:
+  `git submodule update --init --depth 1 fleet/third_party/caveman`. That
+  includes a fresh clone, a new worktree, CI and the tree `fleetctl image
+  build` uses. Without it, building fleetctl fails with `reading
+  …/third_party/caveman/go.mod: no such file or directory`, and the image
+  build stops with the command above. `git archive` leaves submodules out. To
+  export the tree for a deploy:
+
+      git archive --prefix=karmax/ -o karmax.tar HEAD
+      git -C fleet/third_party/caveman archive --prefix=karmax/fleet/third_party/caveman/ -o "$PWD/caveman.tar" HEAD
+      tar --concatenate -f karmax.tar caveman.tar
+
+- **Store and cap.** State lives in `/work/.caveman`, on the agent's volume
+  and private to it: `ccr.db` is the recovery store and `caveman.db` the
+  local request log. The recovery store is capped at 256 MiB per container
+  (`CAVEMAN_CCR_MAX_BYTES`). When full it expires old objects, and while it
+  refuses writes, compression passes requests through.
+- **Trim level.** Caveman's default (`smart_max` under compress mode).
+  Override it with `FLEET_ENGINE_TRIM` (`off`, `conservative`, `balanced`,
+  `smart_max`, `aggressive`, `max`).
+- **No telemetry, no other hosts.** `DO_NOT_TRACK=1`. The shim leaves out
+  caveman's Cloud link, routing, usage upload, learn, cache warming, provider
+  logins, framework middleware and native runtime socket. It serves only the
+  Anthropic routes (`/v1/messages`, `/v1/models`, `/v1/oauth/token`, health),
+  and its upstream client refuses every host but `api.anthropic.com`.
+- **OAuth.** The engine forwards each agent's own `Authorization: Bearer`
+  (its Claude Pro/Max login) unchanged. That works only because the engine is
+  local to the agent and takes no token of its own. Never run it as a shared
+  proxy. Agents do not use Remote Control: Claude Code refuses it with a
+  custom base URL.
+- **Looking at it.** `fleetctl engine status` reports health, version and
+  the recovery store's size. `/work/.caveman/engine.log` is the engine's log
+  (text, one line per event). It is moved to `engine.log.1` past 4 MiB, so
+  two files at most. `engine.err` is the last run's stderr, and
+  `engine.exits` has one line per exit: status, then time.
+  `fleetctl engine retrieve <ccr_handle>` prints a trimmed original.
+
 ## Security
 
 - **Tokens.** Each one lives only in `~/.karmax/.env` and in its container's

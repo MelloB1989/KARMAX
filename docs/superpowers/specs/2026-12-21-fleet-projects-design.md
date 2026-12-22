@@ -293,6 +293,7 @@ Each route is served by an optional `Ops` interface in `internal/server/projects
 - **Unknown git config keys:** they pass the gate, and trust is checked against file hashes only.
 - **`fleetctl repo trust`:** its client-side "operator" check reads the environment. The real guard is server-side: full scope, no agent identity header, and the shown digest.
 - **Leads without `leads.user`:** a lead then runs as fleetd's own user, so it can write `fleet.db` directly and read anything fleetd can, the operator's token included: no check inside fleetd binds it. fleetd says so at every start and in `fleetctl status`. A gate approved from the terminal also takes a code fleetd sends to the operator's chat; that code goes to `karmax notify` on stdin, and the operator gives it to `fleetctl approve --code -` on stdin, so neither command line shows it in `ps`. Set `leads.user` (`fleet/docs/FLEET-MACOS.md`) to close this.
+- **caveman engine:** each agent's engine is local and forwards its own OAuth login, so it must never become a shared proxy. A pane already running when the engine dies keeps its base URL until the restart loop brings the engine back (seconds). Only a pane started later falls back to direct.
 - **Idle-stopped build VMs:** an idle-stopped spot build VM is not started again by fleetd. Jobs queue (and alert after `compute.alert_after`) until someone runs `fleet-gcp start`. A `build_hosts.<name>.wake` command is coming (`fleet/agent-01/builder-wake`).
 
 ## Waves
