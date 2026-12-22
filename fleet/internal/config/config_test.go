@@ -670,3 +670,25 @@ func TestAPushRemoteCarriesNoCredentials(t *testing.T) {
 		t.Error("a push_token_env that is no variable's name loaded")
 	}
 }
+
+func TestAnAgentWithTooLittleMemoryForItsSlotsIsAWarning(t *testing.T) {
+	for _, tc := range []struct {
+		agent string
+		warn  bool
+	}{
+		{"memory: 2g}", true},     // 2 slots need 2.5 GiB
+		{"memory: 2560m}", false}, // exactly 2 × 1.25 GiB
+		{"memory: 3g, slots: 3}", true},
+		{"memory: 2g, slots: 1}", false},
+		{"slots: 4}", false}, // no limit
+	} {
+		c, err := Parse([]byte(strings.Replace(example, "token_env: CLAUDE_TOKEN_AGENT_04}", "token_env: CLAUDE_TOKEN_AGENT_04, "+tc.agent, 1)))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.agent, err)
+		}
+		got := strings.Join(c.Warnings, "\n")
+		if tc.warn != strings.Contains(got, `agent "agent-04": memory`) {
+			t.Errorf("%s: warnings %q, want a memory warning %v", tc.agent, c.Warnings, tc.warn)
+		}
+	}
+}
