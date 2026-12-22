@@ -103,6 +103,10 @@ type Manager struct {
 	// Relay sends a message to the Claude Code session named to on this
 	// machine, from another session (Tell); nil and nobody can.
 	Relay func(ctx context.Context, to, from, text string) error
+	// RelayAs is Relay for a session of another OS user, sent as that user: their sessions are theirs to reach.
+	RelayAs func(ctx context.Context, user, to, from, text string) error
+	// Sudo runs a session's work as its own user (record.User); "" is sudo.
+	Sudo string
 
 	mu     sync.Mutex
 	st     state
@@ -285,13 +289,23 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 		m.st.Sessions = keep
 		m.renumber()
 	}
+	users := map[string]map[int]claudeSession{} // each user's session files, read once
 	for i := range m.st.Sessions {
 		r := &m.st.Sessions[i]
 		p, up := live[r.Name]
 		if !up {
 			continue
 		}
-		if c, ok := m.claudeUnder(p.pid); ok {
+		look := m.sessionOf
+		if r.User != "" {
+			files, ok := users[r.User]
+			if !ok {
+				files = m.userSessions(ctx, r.User)
+				users[r.User] = files
+			}
+			look = func(pid int) (claudeSession, bool) { return sessionIn(files, pid) }
+		}
+		if c, ok := claudeUnderBy(p.pid, look); ok {
 			if c.ID != r.Claude {
 				r.Claude, changed = c.ID, true
 			}
@@ -581,6 +595,12 @@ func (m *Manager) Tell(ctx context.Context, name, from, text string) error {
 		return invalidf("%s is not running", r.Name)
 	case p.peer == "":
 		return invalidf("no Claude Code in %s is taking messages (it is a shell, or still starting)", r.Name)
+	}
+	if r.User != "" {
+		if m.RelayAs == nil {
+			return invalidf("this fleetd cannot message sessions of %s", r.User)
+		}
+		return m.RelayAs(ctx, r.User, p.peer, from, text)
 	}
 	return m.Relay(ctx, p.peer, from, text)
 }

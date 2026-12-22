@@ -851,7 +851,10 @@ environment variable that holds the token (`push_token_user`, default
 dir, its env file or the operator's token. Unset, a lead runs as fleetd's
 user and can act as the operator: fleetd warns, `fleetctl status` carries the
 warning, and a gate approved with `fleetctl approve` also takes the code
-fleetd then sends to the operator's chat (`--code`).
+fleetd then sends to the operator's chat (`--code -`, read from stdin). With
+it, everything fleetd does for a lead (its pane, finding its session, a
+message to it, its skill) runs as that user, in their home. The macOS setup is
+`fleet/docs/FLEET-MACOS.md`.
 
 **Risky paths.** A merge that touches one waits for the operator. Built in
 (`config.RiskyDefault`): views and `.fleet/`, plans and specs, Makefiles and
