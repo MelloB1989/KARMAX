@@ -368,15 +368,18 @@ func TestCtrlVWhileTheLinkIsDownStillPastes(t *testing.T) {
 	ft.Close()
 	tm := r.d.term("api")
 	eventually(t, "the terminal down", func() bool { st, _, _ := tm.status(); return st == termDown })
-	r.press("ctrl+v")
-	eventually(t, "the upload", func() bool { return len(deskCalls(r.f, "desk paste api clipboard-")) == 1 })
+	// ctrl+v is the upload and a toast, no timer: its result is waited for however slow a loaded machine makes it.
+	r.sendAll(runCmdFor(r.d.Update(deskKey("ctrl+v"), r.c), 10*time.Second))
+	if n := len(deskCalls(r.f, "desk paste api clipboard-")); n != 1 {
+		t.Fatalf("%d uploads", n)
+	}
 	if !strings.Contains(r.d.toast.Text, "typed into api once its link is back") {
 		t.Errorf("toast %q", r.d.toast.Text)
 	}
 	r.f.TermDown(false)
 	r.d.mgr.retryNow(tm)
 	ft2 := newTerm(r, "api", ft)
-	if !waitTyped(ft2, "/home/op/.karmax/fleet/desk-paste/clipboard-", 3*time.Second) {
+	if !waitTyped(ft2, "/home/op/.karmax/fleet/desk-paste/clipboard-", 10*time.Second) {
 		t.Fatalf("the image's path never arrived: %q", ft2.TypedText())
 	}
 }

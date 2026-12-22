@@ -37,7 +37,10 @@ func goTab(t *testing.T, a *App, title string) tea.Cmd {
 
 // runCmd runs cmd and every command it batches, each for a moment: one
 // that waits (for output, a tick) is dropped.
-func runCmd(cmd tea.Cmd) []tea.Msg {
+func runCmd(cmd tea.Cmd) []tea.Msg { return runCmdFor(cmd, 300*time.Millisecond) }
+
+// runCmdFor is runCmd giving each command d: for commands known to hold no timer, as long as their work takes.
+func runCmdFor(cmd tea.Cmd, d time.Duration) []tea.Msg {
 	if cmd == nil {
 		return nil
 	}
@@ -46,13 +49,13 @@ func runCmd(cmd tea.Cmd) []tea.Msg {
 	var msg tea.Msg
 	select {
 	case msg = <-ch:
-	case <-time.After(300 * time.Millisecond):
+	case <-time.After(d):
 		return nil
 	}
 	if b, ok := msg.(tea.BatchMsg); ok {
 		var out []tea.Msg
 		for _, c := range b {
-			out = append(out, runCmd(c)...)
+			out = append(out, runCmdFor(c, d)...)
 		}
 		return out
 	}
@@ -84,8 +87,10 @@ func newRig(t *testing.T, w, h int) *deskRig {
 }
 
 // send gives the tab msg and the messages its commands make, in turn.
-func (r *deskRig) send(msg tea.Msg) {
-	q := []tea.Msg{msg}
+func (r *deskRig) send(msg tea.Msg) { r.sendAll([]tea.Msg{msg}) }
+
+// sendAll is send of several messages, in one queue.
+func (r *deskRig) sendAll(q []tea.Msg) {
 	for i := 0; i < len(q) && i < 50; i++ {
 		if _, paint := q[i].(deskPaintMsg); paint && i > 0 {
 			continue
