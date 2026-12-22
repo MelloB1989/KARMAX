@@ -123,7 +123,7 @@ func pickSession(l fleetapi.DeskList, name string) (fleetapi.DeskSession, error)
 func deskLeads(c *client) map[string]string {
 	var ps []fleetapi.ProjectSummary
 	pc := *c
-	pc.timeout = 20 * time.Second // the list is the desk's; the projects only mark it
+	pc.timeout = 5 * time.Second // the list is the desk's; the projects only mark it
 	if pc.do("GET", fleetapi.PathProjects, nil, &ps) != nil {
 		return nil
 	}

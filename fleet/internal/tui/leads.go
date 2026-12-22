@@ -33,8 +33,8 @@ func leadsOf(list []fleetapi.ProjectSummary) map[string]string {
 	return out
 }
 
-// askLeads asks for the projects list as snapshots come, for an admin:
-// one at a time, no more often than the project view polls.
+// askLeads asks for the projects list as snapshots and desk changes come,
+// for an admin: one at a time, no more often than the project view polls.
 func (a *App) askLeads() tea.Cmd {
 	if a.leadsOut || a.me().Role != fleetapi.RoleAdmin || a.c.Now.Before(a.leadsAt) {
 		return nil

@@ -151,13 +151,23 @@ func TestPOnALeadsSessionOpensItsProject(t *testing.T) {
 			if helped := hasKey(d.Help(), "P"); helped != (c.project != "") {
 				t.Errorf("? lists P %v", helped)
 			}
-			press(a, "P")
+			_, cmd := a.Update(keyMsg("P"))
 			if !a.inProj || a.proj.id != c.project {
 				t.Fatalf("P: project view %v on %q, want %q", a.inProj, a.proj.id, c.project)
 			}
-			if c.project != "" && a.current().Title() != "Overview" {
+			if c.project == "" {
+				return
+			}
+			if a.current().Title() != "Overview" {
 				t.Errorf("P opened %s, not the project's Overview", a.current().Title())
 			}
+			for _, m := range runCmdFor(cmd, time.Second) {
+				a.Update(m)
+			}
+			if a.proj.detail == nil || a.proj.detail.Summary.ID != "shop" {
+				t.Fatalf("P did not load shop: %+v", a.proj.detail)
+			}
+			shows(t, a, "project shop", "lead-shop idle")
 		})
 	}
 }
@@ -273,3 +283,25 @@ func TestLeadsAreAskedForAsSnapshotsCome(t *testing.T) {
 		})
 	}
 }
+
+// A lead that comes on the desk while the fleet is quiet is marked with the
+// desk's next change, under the same limit.
+func TestADeskChangeAsksForTheLeads(t *testing.T) {
+	t.Parallel()
+	a, f := leadApp(t, true)
+	l, err := f.Desk(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := testNow
+	a.opts.Now = func() time.Time { return now }
+	if _, cmd := a.Update(deskListMsg{list: l}); slices.ContainsFunc(runCmd(cmd), isLeads) {
+		t.Fatal("a desk change asked again within the project view's poll")
+	}
+	now = now.Add(projectEvery)
+	if _, cmd := a.Update(deskListMsg{list: l}); !slices.ContainsFunc(runCmd(cmd), isLeads) {
+		t.Fatal("a desk change a poll later did not ask")
+	}
+}
+
+func isLeads(m tea.Msg) bool { _, ok := m.(leadsMsg); return ok }

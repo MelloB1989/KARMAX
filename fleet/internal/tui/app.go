@@ -345,6 +345,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 	cmds := []tea.Cmd{a.current().Update(msg, &a.c)}
+	if _, ok := msg.(deskListMsg); ok {
+		cmds = append(cmds, a.askLeads()) // a lead may have just come on the desk
+	}
 	for _, t := range a.allTabs() { // a tab's own work goes on while another is shown
 		if b, ok := t.(backgrounder); ok && t != a.current() && b.Background(msg) {
 			cmds = append(cmds, t.Update(msg, &a.c))
