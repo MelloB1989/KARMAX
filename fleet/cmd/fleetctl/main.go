@@ -184,6 +184,15 @@ Secrets (fleetd; a value is never listed, logged or put in an event):
   secret exec NAME=<secret>… -- <cmd> [args…]  run cmd with each secret in its environment, the only
                                       way to a value (there is no get); a release is logged before it
 
+The engine (caveman "Read less", in an agent container; agent-run starts it):
+  engine serve [--listen 127.0.0.1:8787] [--home /work/.caveman] [--trim LEVEL]
+                                      the loopback proxy that trims tool output before Claude reads it;
+                                      foreground, logs to stderr; refuses a non-loopback --listen.
+                                      FLEET_ENGINE_TRIM sets the trim level
+  engine status                       health, version and the recovery store's size
+  engine retrieve <ccr_handle>        the original text the engine trimmed
+  engine mcp                          a stdio MCP server with caveman_retrieve, for Claude
+
 The TUI (plain fleetctl on a terminal opens it):
   tui [--demo [--guest]] [--no-anim]  the fleet full-screen and live: agents, tasks, events, quota;
                                       --demo runs on a made-up fleet (--guest: as a guest sees it);
@@ -906,6 +915,8 @@ func run(cmd string, args []string) error {
 		return cleanupCmd(args)
 	case "mcp":
 		return mcpCmd(args)
+	case "engine":
+		return engineCmd(args)
 	case "skill":
 		return skillCmd(args)
 
