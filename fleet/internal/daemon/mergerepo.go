@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -51,9 +52,12 @@ func (f *Fleet) cloneLock(repo string) *sync.Mutex {
 // cloneDir is fleetd's own clone of repo.
 func (f *Fleet) cloneDir(repo string) string { return filepath.Join(f.mergesDir(), repo+".git") }
 
-// remote is where repo's base is fetched from and pushed to: fleet.yaml's push remote, by URL, and its transport. A
-// shared repo's own remotes are never read; with none set, merges are refused.
-type remote struct{ url, proto string }
+// remote is where repo's base is fetched from and pushed to: fleet.yaml's push remote, by URL, its transport and the
+// environment that carries its token. A shared repo's own remotes are never read; with none set, merges are refused.
+type remote struct {
+	url, proto string
+	env        []string
+}
 
 var errNoPushRemote = errors.New("no push remote: set merge.push_remote (or merge.push_remotes.<repo>) in fleet.yaml to an ssh://, user@host:path or https:// URL")
 
@@ -63,13 +67,29 @@ func (f *Fleet) pushRemote(repo string) (remote, error) {
 		return remote{}, fmt.Errorf("%w: repo %s: %w", ErrConflict, repo, errNoPushRemote)
 	}
 	if f.merges.fileRemotes && filepath.IsAbs(u) {
-		return remote{u, "file"}, nil // tests only
+		return remote{url: u, proto: "file"}, nil // tests only
 	}
 	proto, err := safegit.URLProtocol(u)
 	if err != nil {
 		return remote{}, fmt.Errorf("%w: repo %s: push remote: %v", ErrConflict, repo, err)
 	}
-	return remote{u, proto}, nil
+	rem := remote{url: u, proto: proto}
+	if name := f.cfg.Merge.PushTokenEnv; name != "" && proto == "https" {
+		tok := os.Getenv(name)
+		if tok == "" {
+			return remote{}, fmt.Errorf("%w: repo %s: push remote: %s, its token's variable, is empty", ErrConflict, repo, name)
+		}
+		rem.env = safegit.TokenEnv(u, cmp.Or(f.cfg.Merge.PushTokenUser, "x-access-token"), tok)
+	}
+	return rem, nil
+}
+
+// remoteGit is git with args, a fetch from or push to rem, with rem's token in its environment.
+func (f *Fleet) remoteGit(ctx context.Context, dir string, rem remote, args ...string) (string, error) {
+	if len(rem.env) == 0 {
+		return f.git(ctx, dir, args...)
+	}
+	return runGitEnv(ctx, dir, rem.env, args...)
 }
 
 // clone is fleetd's clone of repo, made on first use, and repo's push remote.
@@ -133,7 +153,7 @@ func (f *Fleet) fetchBase(ctx context.Context, repo, base string) (string, strin
 	}
 	mu := f.cloneLock(repo)
 	mu.Lock()
-	_, err = f.git(ctx, dir, fetchArgs(rem.proto, rem.url, "+refs/heads/"+base+":"+baseRef(base))...)
+	_, err = f.remoteGit(ctx, dir, rem, fetchArgs(rem.proto, rem.url, "+refs/heads/"+base+":"+baseRef(base))...)
 	mu.Unlock()
 	if err != nil {
 		return "", "", fmt.Errorf("fetch base %s: %w", base, err)
@@ -160,7 +180,7 @@ func (f *Fleet) fetchBranch(ctx context.Context, repo, task, branch string) (str
 	mu.Lock()
 	_, err = f.git(ctx, dir, fetchArgs("file", f.repoDir(repo), spec)...)
 	if err != nil {
-		_, err = f.git(ctx, dir, fetchArgs(rem.proto, rem.url, spec)...)
+		_, err = f.remoteGit(ctx, dir, rem, fetchArgs(rem.proto, rem.url, spec)...)
 	}
 	mu.Unlock()
 	if err != nil {
@@ -184,7 +204,7 @@ func (f *Fleet) commitOf(ctx context.Context, dir, ref string) (string, error) {
 // pushBase pushes result to the base at the push remote, over its transport alone, only while that base is still the
 // commit fleetd checked.
 func (f *Fleet) pushBase(ctx context.Context, dir string, rem remote, base, checked, result string) error {
-	_, err := f.git(ctx, dir, append(only(rem.proto), "push", "--porcelain", "--no-verify", "--force-with-lease=refs/heads/"+base+":"+checked,
+	_, err := f.remoteGit(ctx, dir, rem, append(only(rem.proto), "push", "--porcelain", "--no-verify", "--force-with-lease=refs/heads/"+base+":"+checked,
 		"--end-of-options", rem.url, result+":refs/heads/"+base)...)
 	return err
 }

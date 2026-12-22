@@ -78,7 +78,7 @@ func TestThePushLeasesTheCheckedBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := r.landElsewhere(t, "docs.md", "docs\n")
-	if err := r.f.pushBase(ctx, dir, remote{r.origin, "file"}, "main", base, head); err == nil {
+	if err := r.f.pushBase(ctx, dir, remote{url: r.origin, proto: "file"}, "main", base, head); err == nil {
 		t.Fatal("a push over a base that moved went through")
 	}
 	if o := gitIn(t, r.origin, "rev-parse", "main"); o != other {

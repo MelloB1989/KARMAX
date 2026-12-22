@@ -3,6 +3,7 @@ package safegit
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"os"
 	"os/exec"
@@ -279,32 +280,56 @@ func TestChildEnvCarriesTheOverrides(t *testing.T) {
 
 func TestURLProtocol(t *testing.T) {
 	for url, want := range map[string]string{
-		"git@github.com:example/shop.git":     "ssh",
-		"ssh://git@build-1/srv/shop.git":      "ssh",
-		"ssh://build-1:2222/srv/shop.git":     "ssh",
-		"https://github.com/example/shop.git": "https",
-		"HTTPS://github.com/example/shop.git": "https",
-		"/srv/git/shop.git":                   "",
-		"../shop.git":                         "",
-		"./a:b/shop.git":                      "",
-		"shop.git":                            "",
-		"file:///srv/git/shop.git":            "",
-		"ext::sh -c touch% /tmp/x":            "",
-		"ext::true":                           "",
-		"fd::3":                               "",
-		"http://github.com/example/shop.git":  "",
-		"git://github.com/example/shop.git":   "",
-		"ssh://-oProxyCommand=x/shop.git":     "",
-		"ssh://-u@build-1/shop.git":           "",
-		"build-1:shop.git":                    "",
-		"-x@build-1:shop.git":                 "",
-		"git@build-1:shop git":                "",
-		"git@build-1:shop.git\n":              "",
-		"":                                    "",
+		"git@github.com:example/shop.git":              "ssh",
+		"ssh://git@build-1/srv/shop.git":               "ssh",
+		"ssh://build-1:2222/srv/shop.git":              "ssh",
+		"https://github.com/example/shop.git":          "https",
+		"HTTPS://github.com/example/shop.git":          "https",
+		"/srv/git/shop.git":                            "",
+		"../shop.git":                                  "",
+		"./a:b/shop.git":                               "",
+		"shop.git":                                     "",
+		"file:///srv/git/shop.git":                     "",
+		"ext::sh -c touch% /tmp/x":                     "",
+		"ext::true":                                    "",
+		"fd::3":                                        "",
+		"http://github.com/example/shop.git":           "",
+		"git://github.com/example/shop.git":            "",
+		"ssh://-oProxyCommand=x/shop.git":              "",
+		"ssh://-u@build-1/shop.git":                    "",
+		"build-1:shop.git":                             "",
+		"-x@build-1:shop.git":                          "",
+		"git@build-1:shop git":                         "",
+		"git@build-1:shop.git\n":                       "",
+		"":                                             "",
+		"https://x:s3cret@github.com/example/shop.git": "",
+		"https://s3cret@github.com/example/shop.git":   "",
+		"ssh://git:s3cret@build-1/srv/shop.git":        "",
 	} {
 		got, err := URLProtocol(url)
 		if got != want || (err == nil) != (want != "") {
 			t.Errorf("%q: %q %v, want %q", url, got, err, want)
 		}
+		if err != nil && strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("%q: the error shows the credentials: %v", url, err)
+		}
+	}
+}
+
+// git reads the token's header from the environment, for the remote's URL and no other.
+func TestTokenEnvGivesGitTheHeaderForTheURLAlone(t *testing.T) {
+	env := Env(TokenEnv("https://example.com/shop.git", "x-access-token", "s3cret")...)
+	get := func(u string) string {
+		cmd := exec.Command("git", "config", "--get-urlmatch", "http.extraHeader", u)
+		cmd.Env = env
+		out, _ := cmd.Output()
+		return strings.TrimSpace(string(out))
+	}
+	want := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:s3cret"))
+	if got := get("https://example.com/shop.git/info/refs"); got != want {
+		t.Fatalf("header for the remote: %q, want %q", got, want)
+	}
+	if got := get("https://example.org/shop.git/info/refs"); got != "" {
+		t.Fatalf("header for another host: %q", got)
 	}
 }

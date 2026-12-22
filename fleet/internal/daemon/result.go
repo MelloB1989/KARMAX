@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -86,7 +87,12 @@ func (f *Fleet) commits(repo, branch string) ([]string, string) {
 
 // runGit runs git in dir and returns its stdout; stderr goes only into the error.
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd, err := safegit.Command(ctx, dir, onlyProtocol(args), args...)
+	return runGitEnv(ctx, dir, nil, args...)
+}
+
+// runGitEnv is runGit with env over safegit's.
+func runGitEnv(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+	cmd, err := gitCommand(ctx, dir, env, args...)
 	if err != nil {
 		return "", err
 	}
@@ -97,6 +103,11 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 		return "", fmt.Errorf("git %s: %w: %s", gitVerb(args), err, strings.TrimSpace(stderr.String()))
 	}
 	return string(out), nil
+}
+
+// gitCommand is the git runGitEnv runs.
+func gitCommand(ctx context.Context, dir string, env []string, args ...string) (*exec.Cmd, error) {
+	return safegit.Command(ctx, dir, append(onlyProtocol(args), env...), args...)
 }
 
 // onlyProtocol is the transport a command that names one (-c protocol.<name>.allow=always: the merge pipeline's push

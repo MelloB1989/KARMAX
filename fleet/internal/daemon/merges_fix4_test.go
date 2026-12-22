@@ -80,3 +80,34 @@ func TestAHeldWordDoesNotReachAReviewer(t *testing.T) {
 		t.Fatalf("the held word still waits for the reviewer: %+v", pend)
 	}
 }
+
+// An https push remote's token reaches git in its environment, as a header for that URL, never on its argv.
+func TestThePushTokenIsNeverOnGitsArgv(t *testing.T) {
+	r := newMergeRig(t, mergePlan)
+	u := "https://example.com/shop.git"
+	r.f.cfg.Merge.PushRemote, r.f.merges.fileRemotes = &u, false
+	r.f.cfg.Merge.PushTokenEnv = "FLEET_TEST_PUSH_TOKEN"
+	t.Setenv("FLEET_TEST_PUSH_TOKEN", "")
+	if _, _, err := r.f.clone(context.Background(), "shop"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("an empty token's variable: %v", err)
+	}
+	t.Setenv("FLEET_TEST_PUSH_TOKEN", "s3cret")
+	dir, rem, err := r.f.clone(context.Background(), "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{fetchArgs(rem.proto, rem.url, "+refs/heads/main:"+baseRef("main")),
+		append(only(rem.proto), "push", "--porcelain", "--end-of-options", rem.url, "HEAD:refs/heads/main")} {
+		cmd, err := gitCommand(context.Background(), dir, rem.env, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if argv := strings.Join(cmd.Args, " "); strings.Contains(argv, "s3cret") || strings.Contains(argv, "Authorization") {
+			t.Fatalf("the token is on argv: %s", argv)
+		}
+		if !slices.Contains(cmd.Env, "GIT_CONFIG_KEY_0=http."+u+".extraHeader") ||
+			!slices.ContainsFunc(cmd.Env, func(kv string) bool { return strings.HasPrefix(kv, "GIT_CONFIG_VALUE_0=Authorization: Basic ") }) {
+			t.Fatalf("no header in git's environment: %q", cmd.Env)
+		}
+	}
+}
