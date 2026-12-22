@@ -213,7 +213,8 @@ var RiskyDefault = []string{
 	"**/package.json", "**/*.lock", "**/package-lock.json", "**/pnpm-lock.yaml", "**/.npmrc", "**/.yarnrc.yml",
 	"**/go.mod", "**/go.sum", "**/pyproject.toml", "**/setup.py", "**/Cargo.toml", "**/build.rs",
 	".gitattributes", "**/.gitattributes", ".gitmodules", ".envrc", ".pre-commit-config.yaml", ".husky/**", ".config/wt.toml",
-	".claude/**", "**/.claude/**", "**/CLAUDE.md", "**/AGENTS.md", ".mcp.json", "**/.mcp.json",
+	".claude/**", "**/.claude/**", "**/CLAUDE.md", "**/CLAUDE.local.md", "**/AGENTS.md", "**/AGENTS.override.md",
+	".mcp.json", "**/.mcp.json", ".codex/**", "**/.cursor/**",
 }
 
 // RiskyPatterns are the risky paths in force: RiskyDefault (unless risky_defaults is false) and Risky.

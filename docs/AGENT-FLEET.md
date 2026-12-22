@@ -852,7 +852,8 @@ fleetd then sends to the operator's chat (`--code`).
 (`config.RiskyDefault`): views and `.fleet/`, plans and specs, Makefiles and
 justfiles, Dockerfiles and compose files, CI configs (`.github/**` and the
 like), package manifests and lock files, `.gitattributes`, `.gitmodules`,
-and what steers an agent (`.claude/`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`).
+and what steers an agent (`.claude/`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
+`AGENTS.override.md`, `.mcp.json`, `.codex/`, `.cursor/`).
 A submodule (gitlink) added, moved or removed is always risky.
 `merge.risky` in fleet.yaml adds to them; `merge.risky_defaults: false` says
 the list replaces them. A plan's `risky:` adds per project.

@@ -111,3 +111,20 @@ func TestThePushTokenIsNeverOnGitsArgv(t *testing.T) {
 		}
 	}
 }
+
+// Claude's local memory, Codex's and Cursor's config and AGENTS.override.md steer agents too: risky by default.
+func TestMoreAgentConfigIsRiskyByDefault(t *testing.T) {
+	files := []string{"CLAUDE.local.md", "web/CLAUDE.local.md", "AGENTS.override.md", "svc/AGENTS.override.md",
+		".codex/config.toml", ".cursor/rules/x.mdc", "web/.cursor/mcp.json"}
+	r := newMergeRig(t, strings.Replace(mergePlan, `risky: ["migrations/**"]`, `risky: []`, 1))
+	_, branch, _ := r.cartBranch(t)
+	for _, file := range files[1:] {
+		r.work(t, branch, file, "x\n")
+	}
+	r.reported(t, files[0], "x\n")
+	m := r.queue(t)
+	slices.Sort(files)
+	if got := slices.Sorted(slices.Values(m.Risky)); !slices.Equal(got, files) || m.Approval == 0 {
+		t.Fatalf("risky %v, want %v", got, files)
+	}
+}
