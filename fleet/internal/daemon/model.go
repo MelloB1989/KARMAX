@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -187,6 +188,9 @@ func (f *Fleet) setModelNow(ctx context.Context, name string) error {
 		return nil
 	}
 	if err := f.switchModel(ctx, f.box(name), want); err != nil {
+		if errors.Is(err, errUnknownDialog) {
+			f.alert(ctx, name, name+"'s pane shows a model switch dialog fleetd does not know; it pressed nothing, and its task was not briefed")
+		}
 		return fmt.Errorf("model %s for %s: %w", want, name, err)
 	}
 	f.event(name, "fleet.model", st.SessionID, map[string]string{"model": want, "was": st.Model})
@@ -204,8 +208,41 @@ var (
 // switchDialog is Claude Code's question when /model would change the model of a conversation under way.
 var (
 	switchDialog = regexp.MustCompile(`(?i)switch model\?`)
-	yesOption    = regexp.MustCompile(`(?i)\b([1-9])\.\s+yes\b`)
+	dialogOption = regexp.MustCompile(`^\s*(❯\s*)?([1-9])\.\s+(.*?)\s*$`)
+	yesLabel     = regexp.MustCompile(`^Yes, switch to \S.*$`)
 )
+
+var errUnknownDialog = errors.New("the screen shows a switch dialog fleetd does not know; it pressed nothing")
+
+// switchYes is the key that answers yes to the switch dialog at the foot of screen: "1", only when the last "Switch
+// model?" is followed by exactly the options 1 (selected, "Yes, switch to …") and 2 ("No…") and nothing else of note.
+func switchYes(screen string) (string, bool) {
+	lines := strings.Split(screen, "\n")
+	title := -1
+	for i, l := range lines {
+		if strings.TrimSpace(l) == "Switch model?" {
+			title = i
+		}
+	}
+	if title < 0 {
+		return "", false
+	}
+	var opts [][]string
+	for _, l := range lines[title+1:] {
+		switch m := dialogOption.FindStringSubmatch(l); {
+		case m != nil:
+			opts = append(opts, m)
+		case strings.TrimSpace(l) == "":
+		case len(opts) > 0 || strings.HasPrefix(strings.TrimSpace(l), "──"):
+			return "", false // the options end the dialog, and no input box follows it
+		}
+	}
+	if len(opts) != 2 || opts[0][2] != "1" || opts[0][1] == "" || !yesLabel.MatchString(opts[0][3]) ||
+		opts[1][2] != "2" || !strings.HasPrefix(opts[1][3], "No") {
+		return "", false
+	}
+	return "1", true
+}
 
 // switchModel types /model want once the pane has its input box, answers yes to the switch dialog, and returns once
 // a line other than the command itself shows the model's family.
@@ -220,14 +257,16 @@ func (f *Fleet) switchModel(ctx context.Context, b Box, want string) error {
 		}
 		switch {
 		case switchDialog.MatchString(screen):
-			key := "Enter"
-			if m := yesOption.FindStringSubmatch(screen); m != nil && answered == 0 {
-				key = m[1]
+			key, ok := switchYes(screen)
+			if !ok {
+				return errUnknownDialog
 			}
-			if err := b.Keys(ctx, key); err != nil {
-				return err
+			if answered < 2 {
+				if err := b.Keys(ctx, key); err != nil {
+					return err
+				}
+				answered++
 			}
-			answered++
 		case !typed && inputBox(screen):
 			if err := b.Prompt(ctx, "/model "+want); err != nil {
 				return err
@@ -253,9 +292,12 @@ func (f *Fleet) answerSwitch(ctx context.Context, name string, b Box) {
 	if err != nil || !switchDialog.MatchString(screen) {
 		return
 	}
-	key := "Enter"
-	if m := yesOption.FindStringSubmatch(screen); m != nil {
-		key = m[1]
+	key, ok := switchYes(screen)
+	if !ok {
+		if text := name + "'s pane shows a model switch dialog fleetd does not know; it pressed nothing: answer it in the pane"; f.firstAlert(text, time.Now()) {
+			f.alert(ctx, name, text)
+		}
+		return
 	}
 	if err := b.Keys(ctx, key); err != nil {
 		f.Log("model %s: answer the switch: %v", name, err)

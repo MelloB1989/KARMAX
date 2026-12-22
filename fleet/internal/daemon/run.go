@@ -540,10 +540,9 @@ func (f *Fleet) place(in RunRequest, want []taskSkill, now time.Time) (RunReply,
 }
 
 func (f *Fleet) deliver(ctx context.Context, in RunRequest, rep RunReply, now time.Time) (RunReply, error) {
+	var err error
 	if in.Model != "" {
-		if err := f.setModelNow(ctx, rep.Agent); err != nil {
-			return rep, err // the brief never goes in on another model
-		}
+		err = f.setModelNow(ctx, rep.Agent) // the brief never goes in on another model
 	}
 	text := "Task " + rep.Task + " from " + in.From + "."
 	if in.Repo != "" {
@@ -553,9 +552,12 @@ func (f *Fleet) deliver(ctx context.Context, in RunRequest, rep RunReply, now ti
 		text += " Files sent with it are in " + Inbox(rep.Task) + "."
 	}
 	text += " " + in.Brief
-	note, err := f.syncOut(ctx, rep.Agent, in.Repo) // links.go: the host's mirror is current before the brief
-	if err == nil && note != "" {
-		text += "\n\n[fleetd] " + note
+	if err == nil {
+		var note string
+		note, err = f.syncOut(ctx, rep.Agent, in.Repo) // links.go: the host's mirror is current before the brief
+		if err == nil && note != "" {
+			text += "\n\n[fleetd] " + note
+		}
 	}
 	if err == nil {
 		err = f.tell(ctx, in.From, rep.Agent, text, rep.Task, now)
