@@ -895,7 +895,11 @@ busy() {
 				[ "$(cat "$_p/comm" 2>/dev/null)" != claude ] || _ses="$_ses $(sid "$_p") "
 			elif [ -O "$_p" ] && [ -e "$_p/status" ] && ! grep -q '^State:[[:space:]]*Z' "$_p/status" 2>/dev/null; then
 				_s=$(sid "$_p")
-				[ -n "$_s" ] || { echo "cannot tell where process ${_p##*/} works"; return; }
+				if [ -z "$_s" ]; then
+					[ -e "$_p" ] || continue # it ended while we looked
+					echo "cannot tell where process ${_p##*/} works"
+					return
+				fi
 				_hid="$_hid ${_p##*/}:$_s"
 			fi
 		done
