@@ -33,9 +33,12 @@ var ErrNotPeer = errors.New("not a tailnet peer")
 // for a minute: a node's owner does not change between two requests.
 type Local struct {
 	Socket string
-	hc     *http.Client
-	mu     sync.Mutex
-	seen   map[string]seen
+	// Addr and Token are the macOS app's LocalAPI, on a loopback port
+	// instead of a socket.
+	Addr, Token string
+	hc          *http.Client
+	mu          sync.Mutex
+	seen        map[string]seen
 }
 
 type seen struct {
@@ -56,15 +59,6 @@ func (l *Local) WhoIs(ctx context.Context, addr string) (Who, error) {
 		l.mu.Unlock()
 		return s.who, nil
 	}
-	if l.hc == nil {
-		sock := l.Socket
-		l.hc = &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, "unix", sock)
-			},
-		}}
-	}
-	hc := l.hc
 	l.mu.Unlock()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
@@ -72,7 +66,7 @@ func (l *Local) WhoIs(ctx context.Context, addr string) (Who, error) {
 	if err != nil {
 		return Who{}, err
 	}
-	resp, err := hc.Do(req)
+	resp, err := l.do(req)
 	if err != nil {
 		return Who{}, fmt.Errorf("tailscaled: %w", err)
 	}
@@ -108,4 +102,19 @@ func (l *Local) WhoIs(ctx context.Context, addr string) (Who, error) {
 	l.seen[ip] = seen{w, time.Now()}
 	l.mu.Unlock()
 	return w, nil
+}
+
+// do sends req to the LocalAPI.
+func (l *Local) do(req *http.Request) (*http.Response, error) {
+	l.mu.Lock()
+	if l.hc == nil {
+		l.hc = &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DialContext: l.dial}}
+	}
+	hc := l.hc
+	l.mu.Unlock()
+	if l.Token != "" {
+		req.SetBasicAuth("", l.Token)
+	}
+	req.Header.Set("Sec-Tailscale", "localapi")
+	return hc.Do(req)
 }
