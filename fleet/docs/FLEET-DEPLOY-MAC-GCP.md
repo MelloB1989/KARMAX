@@ -354,6 +354,8 @@ The sample project's views include a `command:` source. It runs on the Mac only 
 
 ### Verify
 
+Run `fleet/scripts/fleet-live-check.sh` first: it runs most of these checks, and more, in one go (see `packaging/fleet/README.md`, "Live check").
+
 | Check | Command | Want |
 |---|---|---|
 | fleetd runs | `launchctl print gui/$(id -u)/dev.fleet.fleetd` | `state = running` |

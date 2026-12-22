@@ -148,6 +148,8 @@ type Event struct {
 	Tool    string          `json:"tool,omitempty"`
 	OK      *bool           `json:"ok,omitempty"`
 	Raw     json.RawMessage `json:"raw,omitempty"`
+	// Detail is agent-run's own note (engine.down's last error); ParseEvents moves it into Raw.
+	Detail string `json:"detail,omitempty"`
 }
 
 // Time is when the hook fired.
@@ -214,6 +216,9 @@ func ParseEvents(r io.Reader) ([]Event, error) {
 		var e Event
 		if json.Unmarshal(sc.Bytes(), &e) != nil || e.Event == "" {
 			continue
+		}
+		if len(e.Raw) == 0 && e.Detail != "" {
+			e.Raw, _ = json.Marshal(map[string]string{"detail": e.Detail})
 		}
 		out = append(out, e)
 	}

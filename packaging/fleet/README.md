@@ -321,6 +321,36 @@ and SSE streams included.
   `engine.exits` has one line per exit: status, then time.
   `fleetctl engine retrieve <ccr_handle>` prints a trimmed original.
 
+## Live check: `fleet-live-check.sh`
+
+`fleet/scripts/fleet-live-check.sh` checks a running fleet. Run it on
+fleetd's host, as the operator, after every deploy, every `fleetctl up` and
+whenever something looks off. It reads fleet.yaml (`FLEET_CONFIG`), `fleetctl`
+and each host's docker the way fleetd reaches it: the host's `exec`, or an
+ssh-linked host's link socket. It is read-only: it changes nothing and starts
+nothing.
+
+It prints one line per check (PASS, FAIL, WARN or SKIP), then a summary, and
+exits 1 on any FAIL. `--host H` checks one runner host (or one build host),
+`--since 6h` widens the event window (default 2h), and `--json` prints one
+JSON object.
+
+| Check | Means |
+|---|---|
+| `fleetd` | `fleetctl status --json` answers; the version is from `/healthz`; each status warning is a WARN line |
+| `engine <agent>` | `fleetctl engine status` in the container is up, and `/work/.caveman` is mode 0700. SKIP when turned off (`FLEET_ENGINE=off` or `/work/.engine-off`) |
+| `pane <agent>/main-k` | each slot's claude has `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` while the engine is up, and none while it is down or off. Only that variable is printed. A FAIL with the engine down means the pane started before it went down: restart the pane |
+| `caveman <agent>` | the `caveman@fleet-tools` plugin is installed, the megacave skill is in `/opt/fleet/plugins`, and the settings env has `CAVEMAN_DEFAULT_MODE=megacave` |
+| `slots <agent>` | `fleetctl ls` shows as many workers as the configured slots |
+| `memory <agent>` | the container's memory limit. WARN under slots × 1.25 GiB (`fleetctl render` and `up` warn of it too) |
+| `plan <host>` | `fleetctl up --plan` would recreate or create nothing |
+| `build host <name>` | answers `docker version`. SKIP when it is stopped with a `wake` (fleetd starts it for the next job); FAIL when it is stopped without one |
+| `lead <session>` | each project lead's claude runs with `CAVEMAN_DEFAULT_MODE=off` and no `ANTHROPIC_BASE_URL`. SKIP when the desk is off or there are no leads |
+| `engine.down events` | no `engine.down` in `fleetctl events` over `--since` |
+
+Its test is `fleet/scripts/fleet-live-check-test.sh` (fake `fleetctl`,
+`docker`, `claude`, `tmux` and `curl` on PATH).
+
 ## Security
 
 - **Tokens.** Each one lives only in `~/.karmax/.env` and in its container's

@@ -351,6 +351,29 @@ type Agent struct {
 // maxSlots bounds an agent's slots: past it one container is a host.
 const maxSlots = 8
 
+// slotMemory is what one slot needs of its container's memory: 1.25 GiB.
+const slotMemory = 5 << 28
+
+// memoryBytes reads compose's 4g / 1536m / 512k / plain bytes; false when empty or not one.
+func memoryBytes(v string) (int64, bool) {
+	v = strings.ToLower(strings.TrimSpace(v))
+	mult := 1.0
+	for _, u := range []struct {
+		suf string
+		m   float64
+	}{{"gb", 1 << 30}, {"g", 1 << 30}, {"mb", 1 << 20}, {"m", 1 << 20}, {"kb", 1 << 10}, {"k", 1 << 10}, {"b", 1}} {
+		if strings.HasSuffix(v, u.suf) {
+			v, mult = strings.TrimSuffix(v, u.suf), u.m
+			break
+		}
+	}
+	n, err := strconv.ParseFloat(v, 64)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return int64(n * mult), true
+}
+
 // Worker is one session slot of an agent: what fleetd observes, decides on
 // and hands tasks to. Slot 1 is the agent itself and keeps its name, so its
 // state, ledger rows and archives from before slots stay its own; slot k ≥ 2
@@ -812,6 +835,9 @@ func (c *Config) validate() error {
 		}
 		if a.Slots < 1 || a.Slots > maxSlots {
 			return fmt.Errorf("agent %q: slots: %d: want 1 to %d", name, a.Slots, maxSlots)
+		}
+		if b, ok := memoryBytes(a.Memory); ok && b < int64(a.Slots)*slotMemory {
+			c.Warnings = append(c.Warnings, fmt.Sprintf("agent %q: memory %s is under %d slots × 1.25 GiB: its sessions may be OOM-killed", name, a.Memory, a.Slots))
 		}
 		if err := checkTokenEnv("agent "+name, a.TokenEnv); err != nil {
 			return err

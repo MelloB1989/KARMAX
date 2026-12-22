@@ -291,6 +291,13 @@ func loadConfig() (*config.Config, error) {
 	return c, err
 }
 
+// warnConfig prints what fleet.yaml let through but should be fixed, e.g. too little memory for an agent's slots.
+func warnConfig(w io.Writer, c *config.Config) {
+	for _, s := range c.Warnings {
+		fmt.Fprintln(w, "warning: "+s)
+	}
+}
+
 // client finds fleetd: FLEETD_URL and FLEET_TOKEN (or FLEET_TOKEN_FILE) from the environment, else
 // fleet.yaml's listen address and the env file's token, else (no fleet.yaml:
 // not a fleet host) the fleetd connect saved, on the tailnet, with no token.
@@ -1393,6 +1400,7 @@ func hostCmd(cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
+		warnConfig(os.Stderr, cfg)
 		return hostctl.Render(cfg, out, os.Stdout)
 	}
 	if out != "" {
@@ -1574,6 +1582,7 @@ func upDown(cmd string, args []string) error {
 		return err
 	}
 	if cmd == "up" {
+		warnConfig(os.Stderr, cfg)
 		if err := renderCurrent(cfg, configPath()); err != nil {
 			return err
 		}
