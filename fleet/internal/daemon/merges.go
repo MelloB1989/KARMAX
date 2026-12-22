@@ -370,6 +370,9 @@ const reasonReview = "review"
 func (f *Fleet) freshSession(ctx context.Context, name, task, reason string, now time.Time) error {
 	f.locks[name].Lock()
 	defer f.locks[name].Unlock()
+	mu := f.sendLock(name) // a send under way ends first; one after it rechecks reviewing
+	mu.Lock()
+	defer mu.Unlock()
 	b := f.box(name)
 	st := f.State(name)
 	sid := st.SessionID

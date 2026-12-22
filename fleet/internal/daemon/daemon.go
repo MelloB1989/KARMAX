@@ -1283,7 +1283,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 			err = f.relay(rctx, b, to, from, text)
 			cancel()
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrRefused) {
 			if e := f.db.HoldRelay(id); e != nil {
 				f.Log("ledger: hold relay %d: %v", id, e)
 				return id, err
@@ -1292,6 +1292,11 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 			return id, &Held{To: to, Cause: err}
 		}
 	} else {
+		if from != fleetdAgent && from != ledger.Operator {
+			mu := f.sendLock(to) // never across a review's fresh session
+			mu.Lock()
+			defer mu.Unlock()
+		}
 		err = f.relay(ctx, f.box(to), to, from, text)
 	}
 	if berr == nil {
@@ -1308,10 +1313,21 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 
 // relay sends a message, and tries again (relayBackoff) when it did not get
 // through: a session that is restarting or rotating has nobody to take it for
-// a few seconds.
+// a few seconds. Each try of a peer's is refused once the receiver reviews.
 func (f *Fleet) relay(ctx context.Context, b Box, to, from, text string) error {
-	err := b.Relay(ctx, to, from, text)
+	try := func() error {
+		if from != fleetdAgent && from != ledger.Operator {
+			if rt := f.reviewing(to); rt != "" {
+				return fmt.Errorf("%w: %s is reviewing a merge (task %s): only fleetd and the operator reach it until it reports", ErrRefused, to, rt)
+			}
+		}
+		return b.Relay(ctx, to, from, text)
+	}
+	err := try()
 	for _, d := range f.relayBackoff {
+		if errors.Is(err, ErrRefused) {
+			break
+		}
 		if err == nil || ctx.Err() != nil {
 			break
 		}
@@ -1321,7 +1337,7 @@ func (f *Fleet) relay(ctx context.Context, b Box, to, from, text string) error {
 			return err
 		case <-time.After(d):
 		}
-		err = b.Relay(ctx, to, from, text)
+		err = try()
 	}
 	return err
 }
