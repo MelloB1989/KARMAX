@@ -29,12 +29,12 @@ func (r *mergeRig) secondRun(t *testing.T) *ledger.Task {
 func TestASendBackGoesToTheOpenRunNotANewOne(t *testing.T) {
 	r := newMergeRig(t, strings.Replace(mergePlan, `"go test ./..."`, `"make test-fail"`, 1))
 	r.reported(t, "cart.go", "package cart\n")
+	r.f.cfg.Merge.Review = ptr(false) // the other agent is free for the second run
 	r.rotate()
-	run := r.secondRun(t)
 	m := r.queue(t)
+	run := r.secondRun(t)
 	tasks, _ := r.f.db.Tasks(false, "", 0)
 	r.runChecks()
-	r.review(t, "VERDICT: pass")
 	r.f.tickMerges(context.Background(), r.tick())
 	if m = r.merge(t); m.CI != ledger.GateFailed {
 		t.Fatalf("a failed check: %+v", m)
@@ -42,7 +42,7 @@ func TestASendBackGoesToTheOpenRunNotANewOne(t *testing.T) {
 	if !relayed(r.boxes[run.Agent], "sent branch "+m.Branch+" back") {
 		t.Fatalf("the open run was not told: %v", r.boxes[run.Agent].snapshotCalls())
 	}
-	if after, _ := r.f.db.Tasks(false, "", 0); len(after) != len(tasks)+1 { // +1: the reviewer's
+	if after, _ := r.f.db.Tasks(false, "", 0); len(after) != len(tasks) {
 		t.Fatalf("%d tasks, was %d: a send-back started a new run", len(after), len(tasks))
 	}
 	if pt := planTask(t, r.f, "cart"); pt.Task != run.ID {
@@ -54,10 +54,11 @@ func TestAMergedPlanTaskSupersedesItsOtherOpenRuns(t *testing.T) {
 	r := newMergeRig(t, mergePlan)
 	r.reported(t, "cart.go", "package cart\n")
 	r.rotate()
-	run := r.secondRun(t)
 	m := r.queue(t)
-	r.runChecks()
 	r.review(t, "VERDICT: pass")
+	r.rotate()
+	run := r.secondRun(t)
+	r.runChecks()
 	r.f.tickMerges(context.Background(), r.tick())
 	if _, err := r.mergeNow(); err != nil {
 		t.Fatal(err)
