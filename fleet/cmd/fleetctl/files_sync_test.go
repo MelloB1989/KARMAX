@@ -16,16 +16,6 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
 
-// TestMain lets the test binary stand in for fleetctl, so that a real rsync
-// can run it as its -e.
-func TestMain(m *testing.M) {
-	if os.Getenv("FLEETCTL_TEST_AS_MAIN") == "1" {
-		main()
-		os.Exit(0)
-	}
-	os.Exit(m.Run())
-}
-
 // lazyFlush starts the response at the first write and sends each write at
 // once, like fleetd's rsh stream.
 type lazyFlush struct {

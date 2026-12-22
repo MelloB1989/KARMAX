@@ -20,12 +20,6 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 )
 
-// No test asks the real tailscaled: a test that wants one starts a fake.
-func TestMain(m *testing.M) {
-	os.Setenv("FLEETCTL_TAILSCALED", "off")
-	os.Exit(m.Run())
-}
-
 // tailnetFleetdFake is a fleetd on the tailnet: it knows this device with scope
 // ("" refuses it, as fleetd does an untagged device), and its watch answers
 // since 0 at once and otherwise waits, as a long poll.
