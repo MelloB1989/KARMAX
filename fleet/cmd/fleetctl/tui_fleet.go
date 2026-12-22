@@ -12,12 +12,11 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 )
 
-// Following the tailnet: how often tailscaled is asked, how long a switch's
-// notice shows, how often a tailnet with no fleetd is searched again, and how
-// long a watch waits for one before it says so again.
+// Following the tailnet: how often tailscaled is asked, how often a tailnet
+// with no fleetd is searched again, and how long a watch waits for one
+// before it says so again.
 var (
 	followEvery  = 2 * time.Second
-	noticeFor    = 10 * time.Second
 	researchNone = 15 * time.Second
 	noneWait     = 20 * time.Second
 )
@@ -29,17 +28,16 @@ type follower struct {
 	ts  tailnet.Statuser
 	say io.Writer // where discovery speaks; nil in the TUI
 
-	mu       sync.Mutex
-	c        *client
-	host     string        // fleetd's peer
-	path     string        // how traffic flows to fleetd
-	none     error         // the tailnet has no fleetd
-	looked   time.Time     // when discovery last ran for none
-	gen      chan struct{} // closed when the fleet changes
-	watched  chan struct{} // the gen the last watch answered from
-	told     chan struct{} // the gen whose none a watch has said
-	notice   string
-	noticeAt time.Time
+	mu      sync.Mutex
+	c       *client
+	host    string        // fleetd's peer
+	path    string        // how traffic flows to fleetd
+	none    error         // the tailnet has no fleetd
+	looked  time.Time     // when discovery last ran for none
+	gen     chan struct{} // closed when the fleet changes
+	watched chan struct{} // the gen the last watch answered from
+	told    chan struct{} // the gen whose none a watch has said
+	notice  string        // a switch, until the TUI takes it
 }
 
 func newFollower(ts tailnet.Statuser, c *client, host string) *follower {
@@ -79,7 +77,7 @@ func (f *follower) poll(ctx context.Context) {
 		f.mu.Unlock()
 		return
 	}
-	nf, err := fleetFor(st, f.say)
+	nf, err := fleetFor(st, f.say, false)
 	next := *cur
 	next.tailnet, next.looked = st.Tailnet, false
 	f.mu.Lock()
@@ -87,15 +85,15 @@ func (f *follower) poll(ctx context.Context) {
 	f.looked = time.Now()
 	if err != nil {
 		if f.none == nil || f.c.tailnet != st.Tailnet {
-			f.notice, f.noticeAt = fmt.Sprintf("now on tailnet %s, which has no fleetd that knows this device", st.Tailnet), time.Now()
+			f.notice = fmt.Sprintf("now on tailnet %s, which has no fleetd for this device", st.Tailnet)
 			f.c, f.none = &next, err
 			f.changed()
 		}
 		return
 	}
-	next.base, next.reached = nf.URL, nf.Reached
+	next.base, next.host, next.reached = nf.URL, nf.Host, nf.Reached
 	f.c, f.none, f.host, f.path = &next, nil, nf.Host, pathTo(st, nf.URL, nf.Host)
-	f.notice, f.noticeAt = fmt.Sprintf("now on tailnet %s: fleetd %s", st.Tailnet, nf.Host), time.Now()
+	f.notice = fmt.Sprintf("now on tailnet %s: fleetd %s", st.Tailnet, nf.Host)
 	f.changed()
 }
 
@@ -118,19 +116,28 @@ func pathTo(st *tailnet.Status, base, host string) string {
 	return ""
 }
 
+// takeNotice is the last switch's notice, once.
+func (f *follower) takeNotice() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := f.notice
+	f.notice = ""
+	return n
+}
+
 func (f *follower) client() *client {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.c
 }
 
-// header is the fleet line over the TUI: its tailnet, host and path.
+// header is the fleet in the TUI's header: its tailnet, host and path.
 func (f *follower) header() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	s := "fleet on " + f.c.tailnet
+	s := f.c.tailnet
 	if f.none != nil {
-		return s + ": no fleetd"
+		return s + " · no fleetd"
 	}
 	s += " · " + f.host
 	if f.path != "" {
@@ -184,16 +191,7 @@ func (f *follower) watch(ctx context.Context, since uint64, w func(context.Conte
 		}
 		f.mu.Lock()
 		f.watched = gen
-		notice := ""
-		if time.Since(f.noticeAt) < noticeFor {
-			notice = f.notice
-		}
 		f.mu.Unlock()
-		lines := []string{f.header()}
-		if notice != "" {
-			lines = append(lines, notice)
-		}
-		s.Fleetd.Warnings = append(lines, s.Fleetd.Warnings...)
 		return s, nil
 	}
 }

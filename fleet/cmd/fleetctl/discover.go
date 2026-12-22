@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/term"
 
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 )
@@ -59,14 +62,14 @@ func upStatus(ctx context.Context, ts tailnet.Statuser, peers bool) (*tailnet.St
 // fleetFor is the fleetd for the tailnet st is on: the one saved for it;
 // else the one an older fleetctl saved, when it answers here; else one found
 // on the tailnet, saved, and said on say.
-func fleetFor(st *tailnet.Status, say io.Writer) (savedFleet, error) {
+func fleetFor(st *tailnet.Status, say io.Writer, ask bool) (savedFleet, error) {
 	if f, ok := fleetOn(st.Tailnet); ok {
 		return f, nil
 	}
 	if f, ok := migrateServer(st); ok {
 		return f, nil
 	}
-	return discoverFleet(st, say, "")
+	return discoverFleet(st, say, savedFleet{}, ask)
 }
 
 // migrateServer takes the single fleetd an older fleetctl saved as the
@@ -181,9 +184,12 @@ func discover(ctx context.Context, st *tailnet.Status) []found {
 	return out
 }
 
-// discoverFleet finds the tailnet's fleetd, other than not, and saves it: the
-// one that knows this device, and of several, the one where it is an admin.
-func discoverFleet(st *tailnet.Status, say io.Writer, not string) (savedFleet, error) {
+// discoverFleet finds the tailnet's fleetd and saves it: of those that know
+// this device, one on a peer it trusts (its owner's or a tagged one, or
+// prev's host at a new address), and of several, the one where it is an
+// admin. A fleetd on someone else's device is asked about when ask is set
+// and there is a terminal, else refused.
+func discoverFleet(st *tailnet.Status, say io.Writer, prev savedFleet, ask bool) (savedFleet, error) {
 	if len(st.Peers) == 0 {
 		full, err := currentTailnet(true)
 		if err != nil {
@@ -191,11 +197,19 @@ func discoverFleet(st *tailnet.Status, say io.Writer, not string) (savedFleet, e
 		}
 		st = full
 	}
-	var fs []found
+	var trusted, other []found
 	for _, f := range discover(context.Background(), st) {
-		if f.url != not {
-			fs = append(fs, f)
+		switch {
+		case f.url == prev.URL:
+		case st.Trusted(f.peer) || prev.Host != "" && f.peer.Name() == prev.Host:
+			trusted = append(trusted, f)
+		default:
+			other = append(other, f)
 		}
+	}
+	fs := trusted
+	if len(fs) == 0 {
+		fs = other
 	}
 	if len(fs) > 1 {
 		var admin []found
@@ -219,6 +233,24 @@ func discoverFleet(st *tailnet.Status, say io.Writer, not string) (savedFleet, e
 		}
 		return savedFleet{}, fmt.Errorf("several fleetds on tailnet %s know this device (%s): run fleetctl connect <url> with the one you want", st.Tailnet, strings.Join(l, ", "))
 	}
+	if len(trusted) == 0 {
+		p, who := fs[0].peer, fs[0].who
+		owner, as := p.Login, who.Scope
+		if owner == "" {
+			owner = "someone else"
+		}
+		if as == "full" {
+			as = "admin"
+		}
+		refuse := fmt.Errorf("fleetd on %s is on a device owned by %s, not you or the tailnet's admins: to use it, fleetctl connect %s", p.Name(), owner, fs[0].url)
+		if !ask {
+			return savedFleet{}, refuse
+		}
+		yes, asked := confirm(fmt.Sprintf("fleetd on %s (owned by %s) knows you as %s. Use it for tailnet %s?", p.Name(), owner, as, st.Tailnet))
+		if !asked || !yes {
+			return savedFleet{}, refuse
+		}
+	}
 	f := savedFleet{Tailnet: st.Tailnet, URL: fs[0].url, Host: fs[0].peer.Name(), Reached: time.Now()}
 	if err := saveFleet(f); err != nil {
 		return savedFleet{}, err
@@ -227,6 +259,17 @@ func discoverFleet(st *tailnet.Status, say io.Writer, not string) (savedFleet, e
 		fmt.Fprintf(say, "fleetd on %s: %s\n", f.Tailnet, f.Host)
 	}
 	return f, nil
+}
+
+// confirm asks q on the terminal; asked is false off one (tests replace it).
+var confirm = func(q string) (yes, asked bool) {
+	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stderr.Fd())) {
+		return false, false
+	}
+	fmt.Fprint(os.Stderr, q+" [y/N] ")
+	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	a := strings.ToLower(strings.TrimSpace(line))
+	return a == "y" || a == "yes", true
 }
 
 // tailnetFleet sets c to the fleetd of the tailnet this machine is on; with
@@ -240,11 +283,11 @@ func (c *client) tailnetFleet() error {
 		}
 		return nil
 	}
-	f, err := fleetFor(st, os.Stderr)
+	f, err := fleetFor(st, os.Stderr, true)
 	if err != nil {
 		return err
 	}
-	c.base, c.tailnet, c.reached = f.URL, f.Tailnet, f.Reached
+	c.base, c.tailnet, c.host, c.reached = f.URL, f.Tailnet, f.Host, f.Reached
 	return nil
 }
 
@@ -260,11 +303,11 @@ func (c *client) moved(err error) bool {
 	if serr != nil || st.Tailnet != c.tailnet {
 		return false
 	}
-	f, derr := discoverFleet(st, os.Stderr, c.base)
+	f, derr := discoverFleet(st, os.Stderr, savedFleet{URL: c.base, Host: c.host}, true)
 	if derr != nil {
 		return false
 	}
-	c.base, c.reached = f.URL, f.Reached
+	c.base, c.host, c.reached = f.URL, f.Host, f.Reached
 	return true
 }
 

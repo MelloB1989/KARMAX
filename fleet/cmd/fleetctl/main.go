@@ -311,9 +311,9 @@ type client struct {
 	agent string
 	// tailnet is the one base was saved for; reached when it last answered,
 	// and looked once discovery ran again because it did not.
-	tailnet string
-	reached time.Time
-	looked  bool
+	tailnet, host string
+	reached       time.Time
+	looked        bool
 }
 
 func newClient() (*client, error) {

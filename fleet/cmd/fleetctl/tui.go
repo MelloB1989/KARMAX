@@ -75,6 +75,7 @@ func tuiCmd(args []string) error {
 			if ts, err := tailscaled(); err == nil {
 				sf, _ := fleetOn(c.tailnet)
 				ac.f = newFollower(ts, c, sf.Host)
+				opts.Fleet, opts.FleetNotice = ac.f.header, ac.f.takeNotice
 				go ac.f.run(ctx)
 			}
 		}

@@ -11,10 +11,12 @@ import (
 
 const statusJSON = `{"BackendState":"Running",
 	"CurrentTailnet":{"Name":"example.com","MagicDNSSuffix":"tail1234.ts.net","MagicDNSEnabled":true},
-	"Self":{"HostName":"laptop","DNSName":"laptop.tail1234.ts.net.","TailscaleIPs":["100.64.0.2","fd7a:115c:a1e0::2"],"Online":true},
+	"Self":{"HostName":"laptop","DNSName":"laptop.tail1234.ts.net.","TailscaleIPs":["100.64.0.2","fd7a:115c:a1e0::2"],"Online":true,"UserID":11},
+	"User":{"11":{"ID":11,"LoginName":"ram@example.com"},"12":{"ID":12,"LoginName":"sam@example.com"}},
 	"Peer":{
-		"nodekey:b":{"HostName":"runner-1","DNSName":"runner-1.tail1234.ts.net.","TailscaleIPs":["fd7a:115c:a1e0::4","100.64.0.4"],"Online":false,"Relay":"fra"},
-		"nodekey:a":{"HostName":"build-1","DNSName":"build-1.tail1234.ts.net.","TailscaleIPs":["100.64.0.3"],"Online":true,"CurAddr":"192.168.1.20:41641","Relay":"fra"}}}`
+		"nodekey:b":{"HostName":"runner-1","DNSName":"runner-1.tail1234.ts.net.","TailscaleIPs":["fd7a:115c:a1e0::4","100.64.0.4"],"Online":false,"Relay":"fra","UserID":12},
+		"nodekey:a":{"HostName":"build-1","DNSName":"build-1.tail1234.ts.net.","TailscaleIPs":["100.64.0.3"],"Online":true,"CurAddr":"192.168.1.20:41641","Relay":"fra","UserID":11},
+		"nodekey:c":{"HostName":"ci-1","DNSName":"ci-1.tail1234.ts.net.","TailscaleIPs":["100.64.0.5"],"Online":true,"UserID":12,"Tags":["tag:server"]}}}`
 
 func TestStatusReadsTheTailnetAndItsPeers(t *testing.T) {
 	sock := filepath.Join(t.TempDir(), "tailscaled.sock")
@@ -44,10 +46,17 @@ func TestStatusReadsTheTailnetAndItsPeers(t *testing.T) {
 	if !s.Running || s.Tailnet != "example.com" || s.Suffix != "tail1234.ts.net" || s.Self.Name() != "laptop" {
 		t.Fatalf("status %+v", s)
 	}
-	if len(s.Peers) != 2 || s.Peers[0].Name() != "build-1" || s.Peers[1].Name() != "runner-1" {
+	if len(s.Peers) != 3 || s.Peers[0].Name() != "build-1" || s.Peers[1].Name() != "ci-1" || s.Peers[2].Name() != "runner-1" {
 		t.Fatalf("peers %+v", s.Peers)
 	}
-	if ip, _ := s.Peers[1].IPv4(); ip != netip.MustParseAddr("100.64.0.4") {
+	// Yours, and tagged, are trusted; another person's is not.
+	if s.Self.Login != "ram@example.com" || s.Peers[0].Login != "ram@example.com" || s.Peers[1].Login != "" || s.Peers[2].Login != "sam@example.com" {
+		t.Fatalf("logins %q %q %q %q", s.Self.Login, s.Peers[0].Login, s.Peers[1].Login, s.Peers[2].Login)
+	}
+	if !s.Trusted(s.Peers[0]) || !s.Trusted(s.Peers[1]) || s.Trusted(s.Peers[2]) {
+		t.Fatal("trust: want build-1 and ci-1, not runner-1")
+	}
+	if ip, _ := s.Peers[2].IPv4(); ip != netip.MustParseAddr("100.64.0.4") {
 		t.Fatalf("runner-1's IPv4 %v", ip)
 	}
 	for _, host := range []string{"100.64.0.3", "build-1", "build-1.tail1234.ts.net", "BUILD-1.tail1234.ts.net."} {

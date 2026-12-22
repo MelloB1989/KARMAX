@@ -39,6 +39,14 @@ type Peer struct {
 	CurAddr   string // the direct address in use (ip:port), "" when relayed
 	Relay     string // the DERP region it relays through
 	PeerRelay string
+	Login     string   // who owns it, e.g. you@example.com; "" when tagged
+	Tags      []string // set by the tailnet's admins; a tagged device is no person's
+}
+
+// Trusted: the peer is this device's owner's, or the tailnet's admins'
+// (tagged), so a fleetd on it is not someone else's.
+func (s *Status) Trusted(p Peer) bool {
+	return len(p.Tags) > 0 || (p.Login != "" && strings.EqualFold(p.Login, s.Self.Login))
 }
 
 // Name is the peer's short name: its MagicDNS name's first label.
@@ -158,19 +166,27 @@ func parseStatus(r io.Reader) (*Status, error) {
 		TailscaleIPs              []netip.Addr
 		Online                    bool
 		CurAddr, Relay, PeerRelay string
+		UserID                    json.Number
+		Tags                      []string
 	}
 	var raw struct {
 		BackendState   string
 		Self           *peer
 		CurrentTailnet *struct{ Name, MagicDNSSuffix string }
 		Peer           map[string]*peer
+		User           map[string]struct{ LoginName string }
 	}
 	if err := json.NewDecoder(r).Decode(&raw); err != nil {
 		return nil, fmt.Errorf("tailscaled status: %w", err)
 	}
 	conv := func(p *peer) Peer {
 		return Peer{HostName: p.HostName, DNSName: strings.TrimSuffix(p.DNSName, "."), OS: p.OS, IPs: p.TailscaleIPs,
-			Online: p.Online, CurAddr: p.CurAddr, Relay: p.Relay, PeerRelay: p.PeerRelay}
+			Online: p.Online, CurAddr: p.CurAddr, Relay: p.Relay, PeerRelay: p.PeerRelay, Tags: p.Tags}
+	}
+	login := func(p *peer, q *Peer) {
+		if len(p.Tags) == 0 && p.UserID != "" {
+			q.Login = raw.User[p.UserID.String()].LoginName
+		}
 	}
 	s := &Status{Running: raw.BackendState == "Running"}
 	if t := raw.CurrentTailnet; t != nil {
@@ -181,10 +197,13 @@ func parseStatus(r io.Reader) (*Status, error) {
 	}
 	if raw.Self != nil {
 		s.Self = conv(raw.Self)
+		login(raw.Self, &s.Self)
 	}
 	for _, p := range raw.Peer {
 		if p != nil {
-			s.Peers = append(s.Peers, conv(p))
+			q := conv(p)
+			login(p, &q)
+			s.Peers = append(s.Peers, q)
 		}
 	}
 	sort.Slice(s.Peers, func(i, j int) bool { return s.Peers[i].DNSName < s.Peers[j].DNSName })

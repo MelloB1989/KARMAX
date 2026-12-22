@@ -47,6 +47,10 @@ type Options struct {
 	// FilesState is where the Files tab keeps its own (the folders shown,
 	// where downloads go); "" keeps none.
 	FilesState string
+	// Fleet is the fleet in the header ("<tailnet> · <host> · <path>"), ""
+	// for none; FleetNotice a line to show once, "" when there is none.
+	Fleet       func() string
+	FleetNotice func() string
 }
 
 // Ctx is what every tab draws from and acts through. The app owns it; a

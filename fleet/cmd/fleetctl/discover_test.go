@@ -79,10 +79,14 @@ func (f *tailnetFleetdFake) count(path string) int {
 	return n
 }
 
+// fakePeer is a device on a tailnet: this device's owner's, unless owner
+// names someone else or it is tagged.
 type fakePeer struct {
 	name, ip       string
 	offline        bool
 	curAddr, relay string
+	owner          string
+	tagged         bool
 }
 
 // switchingTailscaled is a LocalAPI whose tailnet the test switches.
@@ -110,15 +114,27 @@ func newSwitchingTailscaled(t *testing.T, nets map[string][]fakePeer, on string)
 			TailscaleIPs      []string
 			Online            bool
 			CurAddr, Relay    string
+			UserID            int
+			Tags              []string
 		}
+		users := map[string]map[string]string{"1": {"LoginName": "ram@example.com"}, "2": {"LoginName": "sam@example.com"},
+			"3": {"LoginName": "tagged-devices"}}
 		st := map[string]any{"BackendState": "Running",
 			"CurrentTailnet": map[string]string{"Name": on, "MagicDNSSuffix": "ts.example.net"},
-			"Self":           peer{HostName: "laptop", DNSName: "laptop.ts.example.net.", TailscaleIPs: []string{"100.64.9.9"}, Online: true}}
+			"Self":           peer{HostName: "laptop", DNSName: "laptop.ts.example.net.", TailscaleIPs: []string{"100.64.9.9"}, Online: true, UserID: 1},
+			"User":           users}
 		if r.URL.Query().Get("peers") != "false" {
 			m := map[string]peer{}
 			for _, p := range peers {
-				m["nodekey:"+p.name] = peer{HostName: p.name, DNSName: p.name + ".ts.example.net.", TailscaleIPs: []string{p.ip},
-					Online: !p.offline, CurAddr: p.curAddr, Relay: p.relay}
+				q := peer{HostName: p.name, DNSName: p.name + ".ts.example.net.", TailscaleIPs: []string{p.ip},
+					Online: !p.offline, CurAddr: p.curAddr, Relay: p.relay, UserID: 1}
+				switch {
+				case p.tagged:
+					q.UserID, q.Tags = 3, []string{"tag:server"}
+				case p.owner != "":
+					q.UserID = 2
+				}
+				m["nodekey:"+p.name] = q
 			}
 			st["Peer"] = m
 		}
@@ -391,8 +407,8 @@ func TestTheTUIFollowsTheTailnet(t *testing.T) {
 	go ac.f.run(ctx)
 
 	s, err := ac.Watch(ctx, 0)
-	if err != nil || s.Me.Name != "home" || s.Fleetd.Warnings[0] != "fleet on home.example.com · build-1 · direct, LAN" {
-		t.Fatalf("first watch %+v %v", s, err)
+	if err != nil || s.Me.Name != "home" || ac.f.header() != "home.example.com · build-1 · direct, LAN" || len(s.Fleetd.Warnings) != 0 {
+		t.Fatalf("first watch %+v %v, header %q", s, err, ac.f.header())
 	}
 	watch := func(since uint64) (*fleetapi.Snapshot, error, time.Duration) {
 		start := time.Now()
@@ -412,8 +428,11 @@ func TestTheTUIFollowsTheTailnet(t *testing.T) {
 	if r.err != nil || r.s.Me.Name != "office" || r.d > 3*time.Second {
 		t.Fatalf("after the switch %+v %v in %v", r.s, r.err, r.d)
 	}
-	if w := r.s.Fleetd.Warnings; len(w) < 2 || w[0] != "fleet on office.example.com · runner-1 · relay fra" || w[1] != "now on tailnet office.example.com: fleetd runner-1" {
-		t.Fatalf("warnings %q", r.s.Fleetd.Warnings)
+	if h, n := ac.f.header(), ac.f.takeNotice(); h != "office.example.com · runner-1 · relay fra" || n != "now on tailnet office.example.com: fleetd runner-1" {
+		t.Fatalf("header %q notice %q", h, n)
+	}
+	if n := ac.f.takeNotice(); n != "" {
+		t.Fatalf("the notice again: %q", n)
 	}
 
 	// A tailnet with no fleetd: said at once, then the watch waits for one.
@@ -431,5 +450,118 @@ func TestTheTUIFollowsTheTailnet(t *testing.T) {
 	r = <-inflight
 	if r.err != nil || r.s.Me.Name != "home" || r.d > 3*time.Second {
 		t.Fatalf("home again %+v %v in %v", r.s, r.err, r.d)
+	}
+}
+
+// answer stands in for the terminal: confirm answers yes, or asked false off one; it returns the questions.
+func answer(t *testing.T, yes, asked bool) *[]string {
+	var qs []string
+	old := confirm
+	confirm = func(q string) (bool, bool) {
+		qs = append(qs, q)
+		return yes, asked
+	}
+	t.Cleanup(func() { confirm = old })
+	return &qs
+}
+
+// A fleetd is taken without asking only on a device of yours or a tagged
+// one; on someone else's, a terminal asks once, and otherwise it is refused.
+func TestDiscoveryTrustsOnlyYourOrTaggedDevices(t *testing.T) {
+	mine, theirs, tagged := newTailnetFleetd(t, "mine", "guest"), newTailnetFleetd(t, "theirs", "full"), newTailnetFleetd(t, "tagged", "guest")
+	urls := map[string]string{"100.64.0.3": mine.srv.URL, "100.64.0.4": theirs.srv.URL, "100.64.0.5": tagged.srv.URL}
+	other := fakePeer{name: "desk-9", ip: "100.64.0.4", owner: "sam@example.com"}
+	for _, c := range []struct {
+		name       string
+		peers      []fakePeer
+		yes, asked bool
+		want       string // the host saved, or the error's words
+		wantAsked  int
+	}{
+		{"yours, over someone else's admin one", []fakePeer{{name: "build-1", ip: "100.64.0.3"}, other}, false, false, "build-1", 0},
+		{"tagged", []fakePeer{{name: "ci-1", ip: "100.64.0.5", tagged: true}, other}, false, false, "ci-1", 0},
+		{"someone else's, off a terminal", []fakePeer{other}, false, false, "fleetd on desk-9 is on a device owned by sam@example.com, not you or the tailnet's admins: to use it, fleetctl connect " + theirs.srv.URL, 1},
+		{"someone else's, refused on the terminal", []fakePeer{other}, false, true, "to use it, fleetctl connect", 1},
+		{"someone else's, accepted on the terminal", []fakePeer{other}, true, true, "desk-9", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			laptopEnv(t)
+			newSwitchingTailscaled(t, map[string][]fakePeer{office: c.peers}, office)
+			probes(t, urls)
+			qs := answer(t, c.yes, c.asked)
+			_, err := newClient()
+			if len(*qs) != c.wantAsked {
+				t.Fatalf("asked %q", *qs)
+			}
+			if c.wantAsked > 0 && (*qs)[0] != "fleetd on desk-9 (owned by sam@example.com) knows you as admin. Use it for tailnet office.example.com?" {
+				t.Fatalf("asked %q", (*qs)[0])
+			}
+			f, saved := fleetOn(office)
+			if strings.Contains(c.want, " ") {
+				if err == nil || !strings.Contains(err.Error(), c.want) || saved {
+					t.Fatalf("err %v, want %q; saved %+v", err, c.want, f)
+				}
+				return
+			}
+			if err != nil || f.Host != c.want {
+				t.Fatalf("err %v, saved %+v", err, f)
+			}
+		})
+	}
+}
+
+// When the saved fleetd stops answering, its host at a new address is taken;
+// another host only on the same trust.
+func TestRediscoveryDoesNotSwitchToAStrangersFleetd(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		peer fakePeer
+		ok   bool
+	}{
+		{"the same host, another address, someone else's", fakePeer{name: "build-1", ip: "100.64.0.7", owner: "sam@example.com"}, true},
+		{"another host of yours", fakePeer{name: "build-2", ip: "100.64.0.7"}, true},
+		{"another host, someone else's", fakePeer{name: "desk-9", ip: "100.64.0.7", owner: "sam@example.com"}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			laptopEnv(t)
+			a := newTailnetFleetd(t, "moved", "full")
+			newSwitchingTailscaled(t, map[string][]fakePeer{home: {c.peer}}, home)
+			probes(t, map[string]string{"100.64.0.7": a.srv.URL})
+			answer(t, false, false)
+			if err := saveFleet(savedFleet{Tailnet: home, URL: "http://127.0.0.1:1", Host: "build-1"}); err != nil {
+				t.Fatal(err)
+			}
+			c2, err := newClient()
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = c2.do("GET", "/v1/tasks", nil, nil)
+			f, _ := fleetOn(home)
+			if c.ok != (err == nil) || c.ok != (f.URL == a.srv.URL) || c.ok != (a.count("/v1/tasks") == 1) {
+				t.Fatalf("err %v, saved %+v, fleetd saw %v", err, f, a.paths)
+			}
+		})
+	}
+}
+
+// The TUI never asks: a stranger's fleetd on the new tailnet is no fleetd.
+func TestTheTUIDoesNotFollowToAStrangersFleetd(t *testing.T) {
+	laptopEnv(t)
+	a, b := newTailnetFleetd(t, "home", "full"), newTailnetFleetd(t, "office", "full")
+	ts := newSwitchingTailscaled(t, map[string][]fakePeer{
+		home:   {{name: "build-1", ip: "100.64.0.3"}},
+		office: {{name: "desk-9", ip: "100.64.1.3", owner: "sam@example.com"}},
+	}, home)
+	probes(t, map[string]string{"100.64.0.3": a.srv.URL, "100.64.1.3": b.srv.URL})
+	qs := answer(t, true, true)
+	c, err := newClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFollower(&tailnet.Local{Socket: ts.sock}, c, "build-1")
+	ts.switchTo(office)
+	f.poll(context.Background())
+	if h := f.header(); h != "office.example.com · no fleetd" || len(*qs) != 0 || len(b.paths) != 1 {
+		t.Fatalf("header %q, asked %q, office fleetd saw %v", h, *qs, b.paths)
 	}
 }
