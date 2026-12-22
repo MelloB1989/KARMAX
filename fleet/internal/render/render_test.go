@@ -662,6 +662,24 @@ func TestAgentBriefSaysReportsFileUnderTheTask(t *testing.T) {
 	}
 }
 
+// The report format lives in CLAUDE.md itself, since an agent may never load
+// the skill; no older list of report fields competes with it.
+func TestAgentBriefCarriesTheReportFormat(t *testing.T) {
+	b, err := Brief(cfg(t), "agent-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"\n      branch: ", "\n      did: ", "\n      tests: ", "\n      undone: ",
+		"\n      seen, not touched: ", "\n      needs: ", "\n      done\n", "caveman's or cavecrew's own"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("agent brief lacks %q", want)
+		}
+	}
+	if strings.Contains(b, "report: what changed") {
+		t.Error("agent brief still lists the old report fields")
+	}
+}
+
 // github.owners: each owner's token goes to the env file under its own name,
 // the list of owners (no secret) to the compose file; packages_token_env is
 // GITHUB_TOKEN. Every named token must be in the env file.
