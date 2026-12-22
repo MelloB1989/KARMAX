@@ -123,7 +123,7 @@ pass `--ondemand-fallback` for a spot host you need now, or `up` a host in anoth
   anyone to `google-sudoers`. A `google-sudoers` group sitting on the wanted gid is moved to a free
   gid; any other holder of the uid or gid fails the boot, and `up` prints the reason (`fleet/error`).
 - sshd: key-only, `AllowUsers fleet`, `PermitUserRC no`, `PermitRootLogin no`,
-  `GatewayPorts clientspecified`, `ClientAliveInterval 30`. fleetd's public key is in
+  `GatewayPorts clientspecified`, `ClientAliveInterval 15`, `ClientAliveCountMax 4` (a drop-in read before the main file, so a dead client frees its forwards in about a minute). fleetd's public key is in
   `/etc/ssh/authorized_keys/fleet` (`AuthorizedKeysFile /etc/ssh/authorized_keys/%u`), root:root 0644,
   in no one's home. `gcloud compute ssh` does not get in; use `reconfigure`.
 - Network `fleet-net` (created if missing) with one inbound rule, tcp:22 on tag `fleet-ssh` from
