@@ -7,6 +7,11 @@
       "name": "fleet-lsp",
       "source": "./fleet-lsp",
       "description": "Language servers installed in the fleet image: Go, TypeScript/JavaScript, Python, YAML"
+    },
+    {
+      "name": "caveman",
+      "source": "./caveman",
+      "description": "Caveman voice: terse output from the first turn, for subagents too, with the cavecrew presets (vendored from upstream v5.1.0, network and telemetry disabled)"
     }
   ]
 }
