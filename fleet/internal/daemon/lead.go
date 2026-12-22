@@ -73,9 +73,10 @@ func (f *Fleet) startLead(ctx context.Context, p ledger.Project) (string, error)
 	// The lead's fleetctl reads its token from the file: its value is on no command line. FLEET_TOKEN and
 	// FLEET_OPERATOR_TOKEN set empty are no fallback: never a token the desk's or a profile's environment holds,
 	// nor the operator's token file.
-	// Leads never take the agents' caveman voice: off even if a caveman plugin is installed for this user.
+	// Leads never take the agents' caveman voice: off even if a caveman plugin is installed for this user. Nor the
+	// caveman engine: ANTHROPIC_BASE_URL (a bare name is unset) is never passed on from fleetd's own environment.
 	env := []string{"FLEET_TOKEN=", "FLEET_OPERATOR_TOKEN=", "FLEET_TOKEN_FILE=" + file, "FLEETD_URL=http://" + f.cfg.Listen,
-		"CAVEMAN_DEFAULT_MODE=off"}
+		"CAVEMAN_DEFAULT_MODE=off", "ANTHROPIC_BASE_URL"}
 	if f.cfg.Leads.User == "" {
 		f.Log("WARNING: lead %s: %s", leadName(p.ID), LeadUserWarning)
 	}

@@ -88,7 +88,9 @@ func (m *Manager) start(ctx context.Context, name, dir string, env, argv []strin
 	args := []string{"new-session", "-d", "-s", name, "-c", dir, "-x", strconv.Itoa(cols), "-y", strconv.Itoa(rows),
 		"-e", "FLEET_DESK_SESSION=" + name, "-e", "FLEET_DESK_NOTES=" + m.notesDir()}
 	for _, kv := range env {
-		args = append(args, "-e", kv)
+		if strings.Contains(kv, "=") { // a bare name is unset in the pane, by exports
+			args = append(args, "-e", kv)
+		}
 	}
 	args = append(append(args, "--"), argv...)
 	if m.SystemdRun != "" && !m.serverUp(ctx) {
@@ -281,13 +283,15 @@ func (m *Manager) asUser(r record, resume bool) string {
 	if isClaude(cmd) {
 		cmd = claudeLine("claude", cmd, r.Claude, resume)
 	}
-	var env []string
+	var env, unset []string
 	for _, kv := range r.Env {
 		if k, v, ok := strings.Cut(kv, "="); ok && envName.MatchString(k) {
 			env = append(env, shq(k+"="+v))
+		} else if !ok && envName.MatchString(k) {
+			unset = append(unset, "-u "+shq(k)) // a bare name is unset, even past sudo's env_keep
 		}
 	}
-	inner := "cd " + shq(r.Dir) + " && exec env -u TMUX -u TMUX_PANE " + strings.Join(env, " ") + " " + cmd
+	inner := "cd " + shq(r.Dir) + " && exec env -u TMUX -u TMUX_PANE " + strings.Join(append(unset, env...), " ") + " " + cmd
 	return shq(m.sudo()) + " -n -u " + shq(r.User) + " -H -- /bin/sh -lc " + shq(inner)
 }
 
@@ -296,19 +300,27 @@ func (m *Manager) userShell(r record) string {
 	return shq(m.sudo()) + " -n -u " + shq(r.User) + " -H -- /bin/sh -lc " + shq("cd "+shq(r.Dir)+"; exec env -u TMUX -u TMUX_PANE /bin/sh -l")
 }
 
-// exports is a shell's export of env, past whatever a profile set; names that are no variable's are left out.
+// exports is a shell's export of env, past whatever a profile set; names that are no variable's are left out, and a
+// bare name (no =) is unset.
 func exports(env []string) string {
-	var out []string
+	var out, unset []string
 	for _, kv := range env {
 		k, v, ok := strings.Cut(kv, "=")
-		if ok && envName.MatchString(k) {
+		switch {
+		case ok && envName.MatchString(k):
 			out = append(out, k+"="+shq(v))
+		case !ok && envName.MatchString(k):
+			unset = append(unset, k)
 		}
 	}
-	if len(out) == 0 {
-		return ""
+	var parts []string
+	if len(out) > 0 {
+		parts = append(parts, "export "+strings.Join(out, " "))
 	}
-	return "export " + strings.Join(out, " ")
+	if len(unset) > 0 {
+		parts = append(parts, "unset "+strings.Join(unset, " "))
+	}
+	return strings.Join(parts, "; ")
 }
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
