@@ -298,6 +298,11 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.c.Snap, a.since, a.err, a.back = m.Snap, m.Snap.Seq, nil, 0
 		a.c.Working.Add(a.c.Now, float64(working(m.Snap)))
 		cmds := []tea.Cmd{a.watch(a.since), a.current().Update(m, &a.c), a.tick()}
+		if a.opts.FleetNotice != nil {
+			if n := a.opts.FleetNotice(); n != "" {
+				cmds = append(cmds, toast(n, false))
+			}
+		}
 		for _, t := range a.allTabs() {
 			if w, ok := t.(waker); ok && t != a.current() && t.Visible(a.me()) {
 				cmds = append(cmds, w.Wake(&a.c))
@@ -515,9 +520,14 @@ func (a *App) top(w int) string {
 	if a.inProj {
 		title += t.Muted.Render(" ▸ ") + lipgloss.NewStyle().Foreground(t.Cyan).Bold(true).Render("project "+cmpStr(a.proj.id, "…"))
 	}
-	// Who you are, the counts and the clock; the counts go first when
-	// there is no room, then who you are.
-	var me, counts string
+	// Who you are, the fleet, the counts and the clock; the counts go
+	// first when there is no room, then the fleet, then who you are.
+	var me, counts, fleet string
+	if a.opts.Fleet != nil {
+		if f := a.opts.Fleet(); f != "" {
+			fleet = lipgloss.NewStyle().Foreground(t.Cyan).Render(f)
+		}
+	}
 	if s := a.c.Snap; s != nil {
 		noun := "workers"
 		if len(s.Workers) == 1 {
@@ -536,7 +546,7 @@ func (a *App) top(w int) string {
 	}
 	clock := t.Strong.Render(a.c.Now.Format("15:04"))
 	var tries [][]string
-	for _, segs := range [][]string{{me, counts, clock}, {me, clock}, {clock}, {}} {
+	for _, segs := range [][]string{{me, fleet, counts, clock}, {me, fleet, clock}, {me, clock}, {clock}, {}} {
 		var keep []string
 		for _, s := range segs {
 			if s != "" {
