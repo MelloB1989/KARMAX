@@ -59,8 +59,8 @@ func startEngineAt(t *testing.T, upstream *httptest.Server, home string) string 
 		return addr
 	case err := <-done:
 		t.Fatalf("engine did not start: %v", err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("engine did not start in 10s")
+	case <-time.After(time.Minute): // a hang, not a slow start: under -race on a loaded machine the start takes many seconds
+		t.Fatal("engine did not start in a minute")
 	}
 	return ""
 }
