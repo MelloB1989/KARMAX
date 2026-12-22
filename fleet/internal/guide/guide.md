@@ -180,7 +180,7 @@ fleetd also listens on the Tailscale network, where it knows your device without
 
 It installs fleetctl (run again, it upgrades the one you have, in place, and leaves no other copy), runs `fleetctl connect http://<fleetd host>:7878` (which prints who fleetd knows you
 as), installs this guide as your Claude Code skill, and registers fleetctl's MCP server with Claude Code
-(`claude mcp add --scope user fleet -- <fleetctl> mcp`), offering only what your role may use.
+(`claude mcp add --scope user fleet -- <fleetctl> mcp`), offering only what your role may use. One fleetctl serves a fleet per tailnet: each command goes to the fleetd of the tailnet you are on now (Tailscale's account switcher picks it), and with none saved for it, fleetctl finds the one on the tailnet that knows your device, saves it and says `fleetd on <tailnet>: <host>`; `fleetctl tui` follows a switch. `fleetctl fleets` lists them with how traffic flows (`direct, LAN`, `direct`, `relay <region>`); `fleets forget <tailnet>` drops one. FLEETD_URL still overrides.
 Untagged, every command says how to ask. As a guest you use only the agents lent to your device: `run`, `wait --task`, `result`, `followup`,
 `cancel` and `done --task` your own tasks, and `ls`, `pick`, `quota`, `tasks`, `events`, `peek`, `cp` and `sync` on a lent agent. Tasks run as you: the agent reports to your login (or a session of yours), and `--from` names a session of yours
 (`ram@example.com/review`), never someone else. You may hold a few open tasks at once (fleetd says how many when you reach it); close one with `done --task`
