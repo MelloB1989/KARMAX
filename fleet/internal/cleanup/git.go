@@ -75,7 +75,7 @@ const GitHelpers = `snap() {
 base() { sgit -C "$1" rev-parse -q --verify 'HEAD^{tree}' 2>/dev/null || sgit -C "$1" hash-object -t tree /dev/null; }
 reftime() {
 	touch -d "@$2" "$1" 2>/dev/null && return 0
-	_s=$(TZ=UTC0 date -d "@${2%%.*}" +%Y%m%d%H%M.%S 2>/dev/null || TZ=UTC0 date -r "${2%%.*}" +%Y%m%d%H%M.%S 2>/dev/null) || return 1
+	_s=$(date -u -d "@${2%%.*}" +%Y%m%d%H%M.%S 2>/dev/null || date -u -r "${2%%.*}" +%Y%m%d%H%M.%S 2>/dev/null) || return 1
 	TZ=UTC0 touch -t "$_s" "$1" 2>/dev/null
 }
 `
