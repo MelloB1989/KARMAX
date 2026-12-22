@@ -1142,6 +1142,14 @@ func (f *Fleet) inbox(name string) bool {
 	return f.db.IsSession(name)
 }
 
+// KnownSender refuses a sender no reply can reach: not an agent, the orchestrator, a person or a session with an inbox.
+func (f *Fleet) KnownSender(name string) error {
+	if name == f.cfg.Orchestrator.Name || f.inbox(name) || f.known(name) == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: unknown sender %q: a reply could not reach it; send as an agent, the operator or a session that has given a task", ErrBadInput, name)
+}
+
 // noTask files a message under no task, whoever sent it: what fleetd says on
 // an agent's behalf (an escalated question) is not the agent's report.
 const noTask = "-"
@@ -1225,10 +1233,8 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 	}
 	// The receiver is told who sent it and replies there, so the sender must
 	// be someone a reply can reach (or a person, who reads the ledger).
-	if from != f.cfg.Orchestrator.Name && !f.inbox(from) {
-		if err := f.known(from); err != nil {
-			return 0, fmt.Errorf("unknown sender: %w", err)
-		}
+	if err := f.KnownSender(from); err != nil {
+		return 0, err
 	}
 	// What an agent writes while it has a task is filed under that task (done
 	// does not clear it: a late report still belongs). Nobody else's does,

@@ -44,6 +44,11 @@ type DeskOps interface {
 // reaches its sessions as desk:<name>.
 func WithDesk(ops Ops, d DeskOps) Ops { return withDesk{Ops: ops, desk: d} }
 
+// knownSenders is fleetd's check that a sender can be answered (*daemon.Fleet).
+type knownSenders interface {
+	KnownSender(name string) error
+}
+
 type withDesk struct {
 	Ops
 	desk DeskOps
@@ -138,6 +143,11 @@ func deskRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if in.From == "" {
 			// It is told who to answer, so it must be someone.
 			return nil, badRequest{errors.New("from is required: the name the session answers with `fleetctl tell`")}
+		}
+		if s, err := opsAs[knownSenders](ops); err == nil {
+			if err := s.KnownSender(in.From); err != nil {
+				return nil, err
+			}
 		}
 		if err := d.Tell(r.Context(), r.PathValue("name"), in.From, in.Text); err != nil {
 			return nil, err
