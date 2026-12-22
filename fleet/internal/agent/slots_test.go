@@ -253,8 +253,8 @@ exec sleep 300
 		}
 		if !strings.Contains(got["args"], "--name "+want.name+" ") || got["FLEET_AGENT"] != want.name || got["FLEET_NAME"] != want.name ||
 			got["FLEET_SLOT"] != k || got["FLEET_STATE"] != want.dir {
-			t.Errorf("slot %s started as %v; want --name %s, FLEET_AGENT/FLEET_NAME %s, FLEET_SLOT %s, FLEET_STATE %s",
-				k, got, want.name, want.name, k, want.dir)
+			t.Errorf("slot %s started with args %q, FLEET_AGENT %q, FLEET_NAME %q, FLEET_SLOT %q, FLEET_STATE %q; want --name %s, %s, %s, %s, %s",
+				k, got["args"], got["FLEET_AGENT"], got["FLEET_NAME"], got["FLEET_SLOT"], got["FLEET_STATE"], want.name, want.name, want.name, k, want.dir)
 		}
 		if err := exec.Command("tmux", "has-session", "-t", "="+want.pane).Run(); err != nil {
 			t.Errorf("slot %s: no pane %s", k, want.pane)
