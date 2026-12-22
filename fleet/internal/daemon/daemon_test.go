@@ -58,6 +58,9 @@ type box struct {
 	model, open string
 	dialog      bool
 	starting    int
+	// screen, when set, is all the pane shows; the first gone looks find no session, as just after a rotate.
+	screen string
+	gone   int
 }
 
 func (b *box) log(s string) { b.mu.Lock(); b.calls = append(b.calls, s); b.mu.Unlock() }
@@ -107,6 +110,11 @@ func (b *box) Peek(_ context.Context, n int) (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch {
+	case b.gone > 0:
+		b.gone--
+		return "", errors.New("docker --context runner-1 exec agent-03 tmux: exit status 1: can't find session: main")
+	case b.screen != "":
+		return b.screen, nil
 	case b.open != "":
 		return "screen\n Switch model?\n ❯ 1. Yes, switch to " + b.open + "\n   2. No, keep the current model\n", nil
 	case b.starting > 0:

@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -149,8 +148,13 @@ func TestRelayInFlightNeverReachesTheReviewersFreshSession(t *testing.T) {
 					t.Errorf("queue: %v", err)
 				}
 			}()
-			for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline) && !slices.Contains(b.snapshotCalls(), "fresh"); {
-				time.Sleep(10 * time.Millisecond)
+			// The send holds the reviewer's send lock, so its fresh session waits: hold the send until the pick is made.
+			for r.f.reviewing(target) == "" {
+				select {
+				case <-done:
+					return // the queue ended with no pick: the checks below say so
+				case <-time.After(5 * time.Millisecond):
+				}
 			}
 		})
 	}
