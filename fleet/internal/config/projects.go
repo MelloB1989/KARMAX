@@ -184,6 +184,10 @@ type Merge struct {
 	PushRemote *string `yaml:"push_remote"`
 	// PushRemotes are per-repo URLs, keyed by the repo's directory name under code, over PushRemote.
 	PushRemotes map[string]string `yaml:"push_remotes"`
+	// PushTokenEnv names the environment variable holding the token for an https push remote; it reaches git in its
+	// environment, never on argv. PushTokenUser goes with it; default x-access-token.
+	PushTokenEnv  string `yaml:"push_token_env"`
+	PushTokenUser string `yaml:"push_token_user"`
 }
 
 // PushURL is repo's push remote, "" for none.
@@ -209,7 +213,8 @@ var RiskyDefault = []string{
 	"**/package.json", "**/*.lock", "**/package-lock.json", "**/pnpm-lock.yaml", "**/.npmrc", "**/.yarnrc.yml",
 	"**/go.mod", "**/go.sum", "**/pyproject.toml", "**/setup.py", "**/Cargo.toml", "**/build.rs",
 	".gitattributes", "**/.gitattributes", ".gitmodules", ".envrc", ".pre-commit-config.yaml", ".husky/**", ".config/wt.toml",
-	".claude/**", "**/.claude/**", "**/CLAUDE.md", "**/AGENTS.md", ".mcp.json", "**/.mcp.json",
+	".claude/**", "**/.claude/**", "**/CLAUDE.md", "**/CLAUDE.local.md", "**/AGENTS.md", "**/AGENTS.override.md",
+	".mcp.json", "**/.mcp.json", ".codex/**", "**/.cursor/**",
 }
 
 // RiskyPatterns are the risky paths in force: RiskyDefault (unless risky_defaults is false) and Risky.
@@ -484,6 +489,12 @@ func (c *Config) projectValidate() error {
 		if _, err := safegit.URLProtocol(u); err != nil {
 			return fmt.Errorf("merge: push_remote: %w", err)
 		}
+	}
+	if e := c.Merge.PushTokenEnv; e != "" && !envName.MatchString(e) {
+		return fmt.Errorf("merge: push_token_env %q: want an environment variable's name", e)
+	}
+	if u := c.Merge.PushTokenUser; strings.ContainsAny(u, ":\n\r") {
+		return fmt.Errorf("merge: push_token_user: want a user name")
 	}
 	for _, pat := range c.Merge.Risky {
 		if err := CheckRiskyPattern(pat); err != nil {

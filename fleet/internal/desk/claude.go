@@ -108,10 +108,13 @@ type claudeSession struct {
 var peerName = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N} ._:/@+-]{0,99}$`)
 
 // claudeUnder is the session of the first claude in pid's tree: the
-// process whose session file (ClaudeDir/sessions/<pid>.json) is its own.
+// process whose session file (sessionOf: ClaudeDir/sessions/<pid>.json) is its own.
 // A file is its process's when its start time is the process's: a pid is
 // used again.
-func (m *Manager) claudeUnder(pid int) (claudeSession, bool) {
+func (m *Manager) claudeUnder(pid int) (claudeSession, bool) { return claudeUnderBy(pid, m.sessionOf) }
+
+// claudeUnderBy is claudeUnder with the session files sessionOf reads.
+func claudeUnderBy(pid int, sessionOf func(int) (claudeSession, bool)) (claudeSession, bool) {
 	if pid <= 0 {
 		return claudeSession{}, false
 	}
@@ -120,7 +123,7 @@ func (m *Manager) claudeUnder(pid int) (claudeSession, bool) {
 		p := queue[0]
 		queue = queue[1:]
 		seen++
-		if s, ok := m.sessionOf(p); ok {
+		if s, ok := sessionOf(p); ok {
 			return s, true
 		}
 		queue = append(queue, children(p)...)

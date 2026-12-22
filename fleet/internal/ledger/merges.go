@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS merges (
   risky TEXT, approval INTEGER, requested_by TEXT, at INTEGER NOT NULL, updated INTEGER NOT NULL,
   merged INTEGER, merge_commit TEXT, error TEXT, head TEXT, checked TEXT, nonce TEXT);
 CREATE INDEX IF NOT EXISTS merges_project ON merges(project, state);
+CREATE TABLE IF NOT EXISTS branch_authors (
+  repo TEXT NOT NULL, branch TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (repo, branch, agent));
 `
 
 // Merge states.
@@ -220,6 +222,32 @@ func (db *DB) Merges(project string, open bool) ([]Merge, error) {
 			return nil, err
 		}
 		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// AddBranchAuthor records that agent's sync or checkout brought commits to a branch of repo; repo "" is a checkout's,
+// of any repo.
+func (db *DB) AddBranchAuthor(repo, branch, agent string, at time.Time) error {
+	_, err := db.sql.Exec(`INSERT INTO branch_authors (repo, branch, agent, at) VALUES (?,?,?,?)
+		ON CONFLICT(repo, branch, agent) DO UPDATE SET at=excluded.at`, repo, branch, agent, at.Unix())
+	return err
+}
+
+// BranchAuthors are the agents recorded on a branch of repo, or of any repo.
+func (db *DB) BranchAuthors(repo, branch string) ([]string, error) {
+	rows, err := db.sql.Query(`SELECT DISTINCT agent FROM branch_authors WHERE branch=? AND (repo=? OR repo='') ORDER BY agent`, branch, repo)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var a string
+		if err := rows.Scan(&a); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
 	}
 	return out, rows.Err()
 }

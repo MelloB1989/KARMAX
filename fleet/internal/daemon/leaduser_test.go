@@ -14,7 +14,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
-var sentCode = regexp.MustCompile(`--code (\d{6})`)
+var sentCode = regexp.MustCompile(`echo (\d{6}) \| fleetctl approve \d+ --code -`)
 
 func lastCode(t *testing.T, f *Fleet) string {
 	t.Helper()

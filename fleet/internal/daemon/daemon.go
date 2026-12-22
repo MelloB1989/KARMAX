@@ -49,6 +49,8 @@ type Box interface {
 	Relay(ctx context.Context, to, from, text string) error
 	// Interrupt presses Escape in the agent's pane, stopping what it is doing.
 	Interrupt(ctx context.Context) error
+	// Keys presses keys in the agent's pane: a dialog's answer.
+	Keys(ctx context.Context, keys ...string) error
 	// AckOutbox removes queued messages from the container's outbox.
 	AckOutbox(ctx context.Context, files []string) error
 	// KillSessionProcs ends what a session left running, once it is gone.
@@ -676,6 +678,14 @@ func (f *Fleet) flush(ctx context.Context, name string, b Box, now time.Time) er
 		return nil
 	}
 	for _, r := range pend {
+		if r.From != fleetdAgent && r.From != ledger.Operator {
+			if rt := f.reviewing(name); rt != "" { // held before the pick, it would reach the reviewer's fresh session
+				if e := f.db.EndRelay(r.ID, fmt.Errorf("%w: %s is reviewing a merge (task %s)", ErrRefused, name, rt)); e != nil {
+					f.Log("ledger: end relay %d: %v", r.ID, e)
+				}
+				continue
+			}
+		}
 		note := resendNote
 		if r.Error == ledger.Held {
 			note = fmt.Sprintf(heldNote, r.At.UTC().Format("15:04 UTC"))

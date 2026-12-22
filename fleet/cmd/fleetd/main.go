@@ -254,6 +254,10 @@ func run(cfgPath string, once bool) error {
 		// A word to a session's Claude Code goes the way a word to the
 		// orchestrator does: a relay on this machine, under its own login.
 		dk.Relay = (&agent.Agent{Name: "desk", C: target.Container{}, RelayDir: filepath.Join(cfg.StateDir, "relay")}).Relay
+		// A lead of its own OS user (leads.user) is reached from that user's login.
+		dk.RelayAs = func(ctx context.Context, user, to, from, text string) error {
+			return (&agent.Agent{Name: "desk", C: target.Container{}, User: user}).Relay(ctx, to, from, text)
+		}
 		ops = server.WithDesk(f, dk)
 		f.SetLeadDesk(dk) // project leads run on the desk
 	}

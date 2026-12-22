@@ -223,6 +223,7 @@ merge:
   risky: ["internal/auth/**"]   # on top of the built-in list (risky_defaults: true)
   push_remote: git@github.com:example/all.git      # required: ssh://, user@host:path or https://; never the repo's own remote
   push_remotes: {wordcount: git@github.com:example/wordcount.git}   # per repo (its directory under code)
+  # push_token_env: FLEET_PUSH_TOKEN   # an https remote's token, from fleetd's env; never in the URL
 
 leads:
   user: fleetlead               # each lead runs as this OS user (sudo -n -u); unset, a lead can act as the operator

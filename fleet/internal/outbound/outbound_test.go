@@ -52,14 +52,36 @@ func TestWebhookFailureIsAnError(t *testing.T) {
 	}
 }
 
+// The text, which may carry an approval's code, goes on stdin: never on a command line ps shows.
 func TestNotifyArgv(t *testing.T) {
 	var got []string
-	n := Karmax{Bin: "karmax", run: func(_ context.Context, argv []string) error { got = argv; return nil }}
-	if err := n.Notify(context.Background(), "agent-03 disabled"); err != nil {
+	var in string
+	n := Karmax{Bin: "karmax", run: func(_ context.Context, argv []string, stdin string) error { got, in = argv, stdin; return nil }}
+	if err := n.Notify(context.Background(), "approval 7: fleetctl approve 7 --code 123456"); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(got, []string{"karmax", "notify", "--kind", "alert", "Agent fleet", "agent-03 disabled"}) {
+	if !slices.Equal(got, []string{"karmax", "notify", "--kind", "alert", "Agent fleet", "-"}) {
 		t.Fatalf("argv = %q", got)
+	}
+	if in != "approval 7: fleetctl approve 7 --code 123456" {
+		t.Fatalf("stdin = %q", in)
+	}
+}
+
+// A real karmax is given the text on stdin.
+func TestNotifyGivesTheTextOnStdin(t *testing.T) {
+	dir := t.TempDir()
+	bin, log := filepath.Join(dir, "karmax"), filepath.Join(dir, "log")
+	script := "#!/bin/sh\necho \"argv: $*\" > '" + log + "'\necho \"stdin: $(cat)\" >> '" + log + "'\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := (Karmax{Bin: bin}).Notify(context.Background(), "code 654321"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(log)
+	if string(b) != "argv: notify --kind alert Agent fleet -\nstdin: code 654321\n" {
+		t.Fatalf("karmax got %q", b)
 	}
 }
 

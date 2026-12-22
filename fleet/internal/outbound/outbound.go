@@ -78,16 +78,19 @@ type Karmax struct {
 	APIURL   string
 	APIToken string
 	Client   *http.Client
-	run      func(ctx context.Context, argv []string) error
+	run      func(ctx context.Context, argv []string, stdin string) error
 }
 
-// Notify pushes an alert to your phone.
+// Notify pushes an alert to your phone. The text goes on stdin, never the command line, which any user's ps shows:
+// it may carry an approval's code.
 func (k Karmax) Notify(ctx context.Context, text string) error {
-	argv := []string{k.Bin, "notify", "--kind", "alert", "Agent fleet", text}
+	argv := []string{k.Bin, "notify", "--kind", "alert", "Agent fleet", "-"}
 	if k.run != nil {
-		return k.run(ctx, argv)
+		return k.run(ctx, argv, text)
 	}
-	out, err := target.HardenCtx(exec.CommandContext(ctx, argv[0], argv[1:]...)).CombinedOutput()
+	cmd := target.HardenCtx(exec.CommandContext(ctx, argv[0], argv[1:]...))
+	cmd.Stdin = strings.NewReader(text)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("karmax notify: %w: %s", err, strings.TrimSpace(string(out)))
 	}

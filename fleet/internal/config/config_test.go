@@ -651,3 +651,22 @@ func TestAPushRemoteIsAnSSHOrHTTPSURLOnly(t *testing.T) {
 		}
 	}
 }
+
+// A push URL with credentials is refused at load, without showing them: an https token comes by push_token_env.
+func TestAPushRemoteCarriesNoCredentials(t *testing.T) {
+	for _, bad := range []string{"merge: {push_remote: \"https://x:s3cret@example.com/shop.git\"}\n",
+		"merge: {push_remotes: {shop: \"https://s3cret@example.com/shop.git\"}}\n",
+		"merge: {push_remote: \"ssh://git:s3cret@example.com/shop.git\"}\n"} {
+		_, err := Parse([]byte(example + bad))
+		if err == nil || !strings.Contains(err.Error(), "credentials") || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+	c, err := Parse([]byte(example + "merge: {push_remote: \"https://example.com/shop.git\", push_token_env: FLEET_PUSH_TOKEN}\n"))
+	if err != nil || c.Merge.PushTokenEnv != "FLEET_PUSH_TOKEN" {
+		t.Fatalf("push_token_env: %+v %v", c.Merge, err)
+	}
+	if _, err := Parse([]byte(example + "merge: {push_token_env: \"$(id)\"}\n")); err == nil {
+		t.Error("a push_token_env that is no variable's name loaded")
+	}
+}

@@ -133,8 +133,8 @@ func TestRunWithAModelOnlyConsidersAgentsThatListIt(t *testing.T) {
 	if got := modelPrompts(boxes["agent-03"]); !slices.Equal(got, []string{"/model opus"}) {
 		t.Errorf("the session was not asked for the model before the brief: %q", got)
 	}
-	// The brief goes in after /model.
-	calls := boxes["agent-03"].snapshotCalls()
+	// The brief goes in after /model, once the screen shows it.
+	calls := slices.DeleteFunc(boxes["agent-03"].snapshotCalls(), func(c string) bool { return strings.HasPrefix(c, "peek ") })
 	if len(calls) < 2 || calls[0] != "prompt /model opus" || !strings.HasPrefix(calls[1], "relay") {
 		t.Errorf("calls = %q", calls)
 	}
@@ -233,4 +233,85 @@ func TestTheModelLedgerKeepsAnOverrideAndATaskModel(t *testing.T) {
 		t.Errorf("tasks = %+v", tasks)
 	}
 	var _ ledger.Task = tasks[0]
+}
+
+// On a session still starting, /model waits for the input box; Claude Code's "Switch model?" dialog is answered yes,
+// and the brief goes in only once the screen shows the new model.
+func TestTheBriefWaitsForTheModelSwitchAndItsDialog(t *testing.T) {
+	defer func(p, w time.Duration) { modelPoll, modelWait = p, w }(modelPoll, modelWait)
+	modelPoll, modelWait = time.Millisecond, time.Second
+	f, boxes, _ := newFleet(t)
+	ctx := context.Background()
+	f.Tick(ctx, t0)
+	b := boxes["agent-03"]
+	b.mu.Lock()
+	b.model, b.dialog, b.starting, b.calls = "sonnet", true, 3, nil
+	b.mu.Unlock()
+	if _, err := f.Run(ctx, RunRequest{Brief: "do a thing", Model: "opus"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	calls := slices.DeleteFunc(b.snapshotCalls(), func(c string) bool { return strings.HasPrefix(c, "peek ") })
+	if len(calls) < 3 || calls[0] != "prompt /model opus" || calls[1] != "keys 1" || !strings.HasPrefix(calls[2], "relay") {
+		t.Fatalf("calls = %q", calls)
+	}
+}
+
+// A switch the screen never shows sends no brief: the task does not run on another model.
+func TestNoBriefWhileTheModelSwitchIsNotShown(t *testing.T) {
+	defer func(p, w time.Duration) { modelPoll, modelWait = p, w }(modelPoll, modelWait)
+	modelPoll, modelWait = time.Millisecond, 50*time.Millisecond
+	f, boxes, _ := newFleet(t)
+	ctx := context.Background()
+	f.Tick(ctx, t0)
+	b := boxes["agent-03"]
+	b.mu.Lock()
+	b.model, b.starting, b.calls = "sonnet", 1<<30, nil // never up
+	b.mu.Unlock()
+	if _, err := f.Run(ctx, RunRequest{Brief: "do a thing", Model: "opus"}, t0); err == nil {
+		t.Fatal("the run went on with no switch shown")
+	}
+	if slices.ContainsFunc(b.snapshotCalls(), func(c string) bool { return strings.HasPrefix(c, "relay") }) {
+		t.Fatalf("a brief went in: %q", b.snapshotCalls())
+	}
+}
+
+// A brief sent after its files (run --attach, then Brief: a merge's review) switches the model first too.
+func TestABriefAfterItsFilesSwitchesTheModelFirst(t *testing.T) {
+	defer func(p, w time.Duration) { modelPoll, modelWait = p, w }(modelPoll, modelWait)
+	modelPoll, modelWait = time.Millisecond, time.Second
+	f, boxes, _ := newFleet(t)
+	ctx := context.Background()
+	f.Tick(ctx, t0)
+	b := boxes["agent-03"]
+	b.mu.Lock()
+	b.model, b.dialog, b.calls = "sonnet", true, nil
+	b.mu.Unlock()
+	rep, err := f.Run(ctx, RunRequest{Brief: "review", Model: "opus", Attach: true, Task: "T1"}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Brief(ctx, rep.Task, "", "", "the brief", t0); err != nil {
+		t.Fatal(err)
+	}
+	calls := slices.DeleteFunc(b.snapshotCalls(), func(c string) bool { return strings.HasPrefix(c, "peek ") })
+	if len(calls) < 3 || calls[0] != "prompt /model opus" || calls[1] != "keys 1" || !strings.HasPrefix(calls[2], "relay") {
+		t.Fatalf("calls = %q", calls)
+	}
+}
+
+// A /model the tick typed that opened the switch dialog is answered yes at the next tick.
+func TestTheTickAnswersTheSwitchDialog(t *testing.T) {
+	f, boxes, _ := newFleet(t)
+	ctx := context.Background()
+	if err := f.SetModel("agent-03", "claude-opus-5-5", t0); err != nil {
+		t.Fatal(err)
+	}
+	b := boxes["agent-03"]
+	b.dialog = true
+	live(b, "agent-03", "claude-sonnet-5-5", "Sonnet 5.5")
+	f.Tick(ctx, t0)
+	f.Tick(ctx, t0.Add(30*time.Second))
+	if !slices.Contains(b.snapshotCalls(), "keys 1") {
+		t.Fatalf("the dialog was not answered: %q", b.snapshotCalls())
+	}
 }

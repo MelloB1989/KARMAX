@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"regexp"
@@ -147,6 +148,7 @@ func (f *Fleet) applyModel(ctx context.Context, name string, b Box, st reconcile
 		return st // the live model is not known yet: no status line from this session
 	}
 	if st.ModelAsked == want && st.ModelAskedKey == key {
+		f.answerSwitch(ctx, name, b)
 		if now.Sub(st.ModelAskedAt) >= modelAskGrace && !st.Alerted["model"] && f.notify != nil {
 			if st.Alerted == nil {
 				st.Alerted = map[string]bool{}
@@ -174,13 +176,109 @@ func (f *Fleet) applyModel(ctx context.Context, name string, b Box, st reconcile
 	return st
 }
 
-// setModelNow asks a session for its task's model before the brief goes in,
-// so the task starts on it: the agent was picked idle, and what the last
-// tick saw of its model is the live one, if it saw one.
-func (f *Fleet) setModelNow(ctx context.Context, name string) {
+// setModelNow switches a session to its task's model before the brief goes in, so the task starts on it, and waits
+// until the screen shows the switch (switchModel). A fresh session's model is never taken as known.
+func (f *Fleet) setModelNow(ctx context.Context, name string) error {
 	f.locks[name].Lock()
 	defer f.locks[name].Unlock()
 	st := f.State(name)
-	st = f.applyModel(ctx, name, f.box(name), st, true, true, time.Now())
+	want := f.wantedModel(name, st).Wanted
+	if want == "" || (st.SessionID != "" && modelIs(want, st.ModelID, st.Model)) {
+		return nil
+	}
+	if err := f.switchModel(ctx, f.box(name), want); err != nil {
+		return fmt.Errorf("model %s for %s: %w", want, name, err)
+	}
+	f.event(name, "fleet.model", st.SessionID, map[string]string{"model": want, "was": st.Model})
+	st.ModelAsked, st.ModelAskedKey, st.ModelAskedAt = want, st.SessionID+"/"+st.Proc, time.Now()
 	f.setState(st)
+	return nil
+}
+
+// modelPoll and modelWait pace switchModel: how often it looks at the screen, and for how long.
+var (
+	modelPoll = 500 * time.Millisecond
+	modelWait = time.Minute
+)
+
+// switchDialog is Claude Code's question when /model would change the model of a conversation under way.
+var (
+	switchDialog = regexp.MustCompile(`(?i)switch model\?`)
+	yesOption    = regexp.MustCompile(`(?i)\b([1-9])\.\s+yes\b`)
+)
+
+// switchModel types /model want once the pane has its input box, answers yes to the switch dialog, and returns once
+// a line other than the command itself shows the model's family.
+func (f *Fleet) switchModel(ctx context.Context, b Box, want string) error {
+	fam := cmp.Or(family(strings.ToLower(want)), strings.ToLower(want))
+	deadline := time.Now().Add(modelWait)
+	typed, answered := false, 0
+	for {
+		screen, err := b.Peek(ctx, 40)
+		if err != nil {
+			return err
+		}
+		switch {
+		case switchDialog.MatchString(screen):
+			key := "Enter"
+			if m := yesOption.FindStringSubmatch(screen); m != nil && answered == 0 {
+				key = m[1]
+			}
+			if err := b.Keys(ctx, key); err != nil {
+				return err
+			}
+			answered++
+		case !typed && inputBox(screen):
+			if err := b.Prompt(ctx, "/model "+want); err != nil {
+				return err
+			}
+			typed = true
+		case typed && showsModel(screen, fam):
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the screen did not show the switch in %s", modelWait)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(modelPoll):
+		}
+	}
+}
+
+// answerSwitch answers yes when the pane shows the switch dialog a /model of the tick's opened.
+func (f *Fleet) answerSwitch(ctx context.Context, name string, b Box) {
+	screen, err := b.Peek(ctx, 40)
+	if err != nil || !switchDialog.MatchString(screen) {
+		return
+	}
+	key := "Enter"
+	if m := yesOption.FindStringSubmatch(screen); m != nil {
+		key = m[1]
+	}
+	if err := b.Keys(ctx, key); err != nil {
+		f.Log("model %s: answer the switch: %v", name, err)
+	}
+}
+
+// inputBox says the pane shows Claude Code's input box (between two rules): the session is up and takes a prompt.
+func inputBox(screen string) bool {
+	n := 0
+	for _, l := range strings.Split(screen, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(l), "──") {
+			n++
+		}
+	}
+	return n >= 2
+}
+
+// showsModel says a line of the screen other than the /model command names the model's family.
+func showsModel(screen, fam string) bool {
+	for _, l := range strings.Split(strings.ToLower(screen), "\n") {
+		if strings.Contains(l, fam) && !strings.Contains(l, "/model") {
+			return true
+		}
+	}
+	return false
 }
