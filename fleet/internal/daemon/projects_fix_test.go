@@ -230,15 +230,15 @@ func TestBlockAndParkRefusals(t *testing.T) {
 	}
 }
 
-// An agent's done after it was parked is its report: the task goes to review, not to a resume.
-func TestDoneAfterParkGoesToReview(t *testing.T) {
+// A parked task closed as done by hand goes to review, not to a resume; its agent's own done is refused (TestNothingCountsAfterAPark).
+func TestAParkedTaskClosedAsDoneGoesToReview(t *testing.T) {
 	f, _, _, _ := shop(t, twoTasks)
 	ctx := context.Background()
 	agent, task := onPlanTask(t, f, "checkout")
 	if _, err := f.Block(ctx, fleetapi.BlockRequest{From: agent, On: "cart", Reason: "Reserve()", Park: true, Handoff: "h"}, t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Done(agent, task, "done", "fleet/x/checkout", "", t0.Add(time.Second)); err != nil {
+	if err := f.Close("", task, "done", "fleet/x/checkout", "", t0.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	c := planTask(t, f, "checkout")

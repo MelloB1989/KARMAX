@@ -682,6 +682,9 @@ func (f *Fleet) dispatch(ctx context.Context, p ledger.Project, t *ledger.PlanTa
 		}
 		return err
 	}
+	if was.State == ledger.PlanParked {
+		f.inheritBranch(was.Task, rep.Task)
+	}
 	f.planTaskStarted(p, t, rep.Agent, rep.Task)
 	return nil
 }
@@ -897,6 +900,33 @@ func (f *Fleet) park(ctx context.Context, t *ledger.PlanTask, agent, handoff str
 	return f.Done(agent, t.Task, "parked", "", "", now)
 }
 
+// parkedErr refuses what an agent sends or reports on a task it parked, until its session rotates; "" when it has not parked.
+func (f *Fleet) parkedErr(agent, task string) error {
+	st := f.State(agent)
+	if task == "" {
+		task = st.Task
+	}
+	if task == "" || st.Task != task {
+		return nil
+	}
+	if t, err := f.db.Task(task); err != nil || t.Closed.IsZero() || t.Outcome != "parked" {
+		return nil
+	}
+	return fmt.Errorf("%w: task %s is parked: stop now, with no more commits, merges or reports; fleetd resumes it when what it waits on lands", ErrRefused, task)
+}
+
+// inheritBranch gives the task a parked plan task resumed as the branch the parked task had on record.
+func (f *Fleet) inheritBranch(parked, task string) {
+	if parked == "" {
+		return
+	}
+	if t, err := f.db.Task(parked); err == nil && t.Branch != "" {
+		if _, err := f.db.SetTaskBranch(task, t.Branch); err != nil {
+			f.Log("ledger: task branch %s from %s: %v", task, parked, err)
+		}
+	}
+}
+
 // resume gives a parked task to an idle slot: its archived session restored there, or a fresh one with the handoff.
 func (f *Fleet) resume(ctx context.Context, p ledger.Project, t *ledger.PlanTask, now time.Time) error {
 	if t.Session != "" {
@@ -956,6 +986,9 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 	}
 	if err == nil {
 		err = f.db.SetTaskPlan(id, p.ID, t.Milestone, t.ID)
+	}
+	if err == nil {
+		f.inheritBranch(was.Task, id)
 	}
 	f.runMu.Unlock()
 	if err != nil {

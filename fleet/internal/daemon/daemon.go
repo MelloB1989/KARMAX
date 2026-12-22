@@ -972,6 +972,9 @@ func (f *Fleet) Done(name, task, outcome, branch, pr string, now time.Time) erro
 	if err := f.known(name); err != nil {
 		return err
 	}
+	if err := f.parkedErr(name, task); err != nil { // projects.go
+		return err
+	}
 	for _, n := range f.syncBack(context.Background(), name, cmp.Or(task, f.State(name).Task)) { // links.go
 		f.Log("done %s: %s", name, n)
 	}
@@ -1100,6 +1103,11 @@ func (f *Fleet) Tell(ctx context.Context, from, to, text string, now time.Time) 
 func (f *Fleet) TellKind(ctx context.Context, from, to, text, kind string, now time.Time) error {
 	if !ledger.ValidKind(kind) {
 		return fmt.Errorf("%w: kind %q: want report, question or progress", ErrBadInput, kind)
+	}
+	if _, ok := f.cfg.Worker(from); ok {
+		if err := f.parkedErr(from, ""); err != nil { // projects.go
+			return err
+		}
 	}
 	if _, ok := f.cfg.Worker(from); ok && kind == "" {
 		text = withSyncNotes(text, f.syncBack(ctx, from, f.reportTask(from, now))) // links.go: the agent's commits reach canonical first

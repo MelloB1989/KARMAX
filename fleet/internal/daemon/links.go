@@ -173,14 +173,14 @@ func branchRule(worker string) string {
 }
 
 // ownsBranch reports whether a fleet/<agent>/ branch is one of host's agents'
-// with a task open, or closed within ownGrace.
+// with a task open, or closed within ownGrace and not parked.
 func (f *Fleet) ownsBranch(host string) func(string) bool {
 	return func(ref string) bool {
 		for _, w := range f.cfg.WorkerNames() {
 			if !branchOf(ref, w) || f.worker(w).Host != host {
 				continue
 			}
-			if ts, err := f.db.Tasks(false, w, 1); err == nil && len(ts) > 0 && (ts[0].Closed.IsZero() || time.Since(ts[0].Closed) < ownGrace) {
+			if ts, err := f.db.Tasks(false, w, 1); err == nil && len(ts) > 0 && (ts[0].Closed.IsZero() || time.Since(ts[0].Closed) < ownGrace && ts[0].Outcome != "parked") {
 				return true
 			}
 		}
