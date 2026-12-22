@@ -100,6 +100,9 @@ func TestLeadSkillAndBriefOncePerSession(t *testing.T) {
 	if !bytes.HasPrefix(leadSkill, []byte("---\nname: fleet-lead\n")) {
 		t.Fatalf("the embedded skill has no front matter")
 	}
+	if !bytes.Contains(leadSkill, []byte("`fleetctl done --task <id>`")) {
+		t.Error("the skill does not tell the lead to close finished tasks")
+	}
 
 	briefs := d.briefs()
 	if len(briefs) != 1 {
