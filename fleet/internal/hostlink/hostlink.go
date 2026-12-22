@@ -500,8 +500,8 @@ const listScript = `echo "self $PPID"; command -v ss >/dev/null 2>&1 || { echo "
 
 // endScript ends the given sshd sessions, only those of this user and never
 // its own, and prints each it ended.
-const endScript = `me=$(id -un); for p in %s; do [ "$p" != "$PPID" ] || continue; ` +
-	`[ "$(ps -o user= -p "$p" | tr -d ' ')" = "$me" ] || continue; ps -o comm= -p "$p" | grep -q '^sshd' || continue; ` +
+const endScript = `me=$(id -u); for p in %s; do [ "$p" != "$PPID" ] || continue; ` +
+	`[ "$(ps -o uid= -p "$p" | tr -d ' ')" = "$me" ] || continue; ps -o comm= -p "$p" | grep -q '^sshd' || continue; ` +
 	`kill -TERM "$p" && echo "$p"; done`
 
 // freeForwards ends the stale sshd sessions of the link's user that hold
