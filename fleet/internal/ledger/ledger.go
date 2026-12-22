@@ -1209,3 +1209,14 @@ func (db *DB) Retain(now time.Time, r Retention) error {
 	}
 	return tx.Commit()
 }
+
+// SetTaskBranch records an open task's branch unless one is on record, and
+// reports whether it did.
+func (db *DB) SetTaskBranch(id, branch string) (bool, error) {
+	res, err := db.sql.Exec(`UPDATE tasks SET branch=? WHERE id=? AND closed IS NULL AND COALESCE(branch,'')=''`, branch, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
