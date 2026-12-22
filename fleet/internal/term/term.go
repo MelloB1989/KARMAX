@@ -18,7 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/coder/websocket"
@@ -139,7 +138,7 @@ func scanAndHup(root, want string, self int, deadline time.Time) int {
 		}
 		for _, line := range bytes.Split(b, []byte{0}) {
 			if bytes.Equal(line, needle) {
-				if syscall.Kill(pid, syscall.SIGHUP) == nil {
+				if hup(pid) == nil {
 					n++
 				}
 				break

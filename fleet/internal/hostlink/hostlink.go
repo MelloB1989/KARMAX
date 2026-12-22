@@ -20,7 +20,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/config"
@@ -349,7 +348,7 @@ func privateDir(dir string) error {
 	if err != nil {
 		return err
 	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); !fi.IsDir() || ok && int(st.Uid) != os.Getuid() {
+	if !fi.IsDir() || !ownedByUs(fi) {
 		return fmt.Errorf("%s: not a directory of fleetd's own", dir)
 	}
 	return os.Chmod(dir, 0o700)
@@ -357,7 +356,7 @@ func privateDir(dir string) error {
 
 // sshAlive reports whether pid runs and is an ssh.
 func sshAlive(pid int) bool {
-	if syscall.Kill(pid, 0) != nil {
+	if !running(pid) {
 		return false
 	}
 	out, err := exec.Command("ps", "-o", "comm=", "-p", strconv.Itoa(pid)).Output()
@@ -373,7 +372,7 @@ func (l *Link) clearStale(ctx context.Context) {
 	}
 	if b, err := os.ReadFile(l.Spec.PidFile()); err == nil {
 		if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid > 1 && l.Alive != nil && l.Alive(pid) {
-			_ = syscall.Kill(pid, syscall.SIGTERM)
+			terminate(pid)
 		}
 	}
 	_ = os.Remove(l.Spec.PidFile())
