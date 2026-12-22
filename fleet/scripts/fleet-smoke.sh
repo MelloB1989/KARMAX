@@ -42,7 +42,7 @@ command -v jq >/dev/null || { echo "jq is required" >&2; exit 2; }
 
 ts=$(date -u +%Y%m%d-%H%M%S)
 branch=""
-rows=() fails=0 task="" taskagent=""
+rows=() fails=0 task="" taskagent="" closed=""
 
 row() { # row STEP STATUS DETAIL
   rows+=("$1|$2|$3")
@@ -123,7 +123,7 @@ if [ -z "$model" ]; then
     model=haiku
   fi
 fi
-brief="Smoke test, nothing else to do. In the repo $repo, on your own fleet branch fleet/<your agent name>/smoke-$ts (from the default branch), create SMOKE.md holding the one line 'fleet smoke $ts', commit it there, and report the branch name. Then stop."
+brief="Smoke test, nothing else to do. In the repo $repo, on your own fleet branch fleet/<base agent>/smoke-$ts (the agent name without any :slot suffix; from the default branch), create SMOKE.md holding the one line 'fleet smoke $ts', commit it there, and report the branch name. Then stop."
 runargs=(run --repo "$repo" --json)
 [ -z "$agent" ] || runargs+=(--agent "$agent")
 [ -z "$model" ] || runargs+=(--model "$model")
@@ -132,6 +132,7 @@ runargs+=("$brief")
 if step_skip_dry "task"; then
   fc "${runargs[@]}"
   fc wait --task "<task>" --timeout "$timeout" --json
+  fc "done" --task "<task>" --branch "<branch>"
   fc result "<task>" --json
 else
   rc=0
@@ -141,7 +142,7 @@ else
     row "task run" FAIL "no task started (exit $rc): $(head -c 200 <<<"$run_json" | tr '\n' ' ')"
   else
     taskagent=$(jq -r '.agent' <<<"$run_json")
-    branch=fleet/$taskagent/smoke-$ts
+    branch=fleet/${taskagent%%:*}/smoke-$ts
     row "task run" PASS "task $task on $taskagent${model:+ (model $model)}"
     rc=0
     wait_json=$(fc wait --task "$task" --timeout "$timeout" --json 2>/dev/null) || rc=$?
@@ -157,6 +158,21 @@ else
       row "task report" FAIL "the agent asked a question instead of reporting"
     else
       row "task report" PASS "reported ($reason)"
+      if [ -n "$canonical" ]; then
+        if git ls-remote --exit-code --heads "$canonical" "$branch" >/dev/null 2>&1; then
+          row "branch arrived" PASS "$branch exists on the canonical repo"
+        else
+          row "branch arrived" FAIL "$branch not found on the canonical repo"
+        fi
+      else
+        row "branch arrived" SKIP "no --canonical"
+      fi
+      # done --branch records the branch, which result needs to list commits
+      if fc "done" --task "$task" --branch "$branch" >/dev/null 2>&1; then
+        closed=ok
+      else
+        closed=fail
+      fi
       rc=0
       res_json=$(fc result "$task" --json 2>&1) || rc=$?
       if [ "$rc" -ne 0 ]; then
@@ -168,15 +184,6 @@ else
         else
           row "task result" FAIL "no commit ahead: $branch did not come back"
         fi
-      fi
-      if [ -n "$canonical" ]; then
-        if git ls-remote --exit-code --heads "$canonical" "$branch" >/dev/null 2>&1; then
-          row "branch arrived" PASS "$branch exists on the canonical repo"
-        else
-          row "branch arrived" FAIL "$branch not found on the canonical repo"
-        fi
-      else
-        row "branch arrived" SKIP "no --canonical"
       fi
     fi
   fi
@@ -207,10 +214,10 @@ fi
 
 # 5. Close, and look for the cleanup field
 if step_skip_dry "close"; then
-  fc "done" --task "<task>"
+  [ -n "$task" ] || fc "done" --task "<task>"
 elif [ -z "$task" ]; then
   row "close" SKIP "no task"
-elif fc "done" --task "$task" >/dev/null 2>&1; then
+elif [ "$closed" = ok ] || { [ -z "$closed" ] && fc "done" --task "$task" >/dev/null 2>&1; }; then
   row "close" PASS "task $task closed"
   after=$(fc result "$task" --json 2>/dev/null || true)
   if jq -e '.worktrees | type == "array"' <<<"$after" >/dev/null 2>&1; then
