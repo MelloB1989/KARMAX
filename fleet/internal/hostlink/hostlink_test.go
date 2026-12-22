@@ -513,13 +513,15 @@ func TestFreeForwards(t *testing.T) {
 		if script == listScript {
 			return []byte(ssOut), nil
 		}
-		defer close(ended)
 		return []byte("3001\n3002\n3003\n"), nil
 	}
 	l.Log = func(format string, args ...any) {
 		mu.Lock()
+		defer mu.Unlock()
 		logs = append(logs, fmt.Sprintf(format, args...))
-		mu.Unlock()
+		if len(logs) == 1 {
+			close(ended) // the log comes after the end script returns: wait for it, not for the script
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
