@@ -14,6 +14,7 @@ import (
 // sandbox, the first checkout included; one checked out dirty is left, and
 // the brief says so.
 func TestBaseFastForwardedInTheSandbox(t *testing.T) {
+	// Not parallel: newLinkedPool sets PATH and git env with t.Setenv.
 	lp := newLinkedPool(t, true)
 	lp.start(t, true)
 	f, canon, work := lp.f, lp.canon, lp.work
@@ -49,6 +50,7 @@ func TestBaseFastForwardedInTheSandbox(t *testing.T) {
 
 // The git sandbox is the agents' image through the host's docker socket, hiding what they never see.
 func TestGitBoxOnHost(t *testing.T) {
+	// Not parallel: newLinkedPool sets PATH and git env with t.Setenv.
 	lp := newLinkedPool(t, true)
 	lp.f.cfg.HideFromAgents = []string{"secrets"}
 	b := lp.f.gitBoxOn("pc2")
@@ -61,6 +63,7 @@ func TestGitBoxOnHost(t *testing.T) {
 // id, by its own assigner through place's ownership check; no one else may
 // take the id meanwhile.
 func TestHeldRunPlacedAgainByItsAssigner(t *testing.T) {
+	// Not parallel: t.Setenv, here and in newLinkedPool.
 	lp := newLinkedPool(t, true)
 	lp.start(t, true)
 	f := lp.f

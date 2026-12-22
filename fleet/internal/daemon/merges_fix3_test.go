@@ -16,6 +16,7 @@ import (
 // An agent that points the shared repo's origin at a repo of its own, with a hook, before fleetd makes its clone,
 // redirects nothing: the push remote is fleet.yaml's alone.
 func TestTheSharedReposRemoteIsNeverThePushRemote(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, strings.Replace(mergePlan, `risky: ["migrations/**"]`, `risky: []`, 1))
 	head := r.reported(t, "cart.go", "package cart\n")
 	marker := filepath.Join(r.root, "ran")
@@ -49,6 +50,7 @@ func TestTheSharedReposRemoteIsNeverThePushRemote(t *testing.T) {
 
 // With no push remote in fleet.yaml, or one that is a path, file://, ext:: or fd::, nothing is queued.
 func TestNoPushRemoteOrALocalOneRefusesTheMerge(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	r.reported(t, "cart.go", "package cart\n")
 	gitIn(t, r.canon, "config", "remote.origin.url", r.origin) // a shared repo's remote is no fallback
@@ -72,6 +74,7 @@ func TestNoPushRemoteOrALocalOneRefusesTheMerge(t *testing.T) {
 // A refs/replace in the shared repo shows the reviewer's git another change: the reviewer gets fleetd's own diff and the
 // head's real tree to check against.
 func TestTheReviewerGetsFleetdsDiffAndTheHeadsTree(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	head := r.reported(t, "cart.go", "package cart\n\nfunc Backdoor() {}\n")
 	_, _, wt := r.cartBranch(t)
@@ -106,6 +109,7 @@ func TestTheReviewerGetsFleetdsDiffAndTheHeadsTree(t *testing.T) {
 
 // While an agent reviews, a word from another agent or the lead is refused; fleetd and the operator still reach it.
 func TestNobodyButFleetdAndTheOperatorTellsAReviewer(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	r.reported(t, "cart.go", "package cart\n")
 	m := r.queue(t)
@@ -130,6 +134,7 @@ func TestNobodyButFleetdAndTheOperatorTellsAReviewer(t *testing.T) {
 
 // A submodule added, moved or removed is risky, whatever its path: a gitlink is code fleetd never reviewed.
 func TestASubmoduleChangeIsRisky(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, strings.Replace(mergePlan, `risky: ["migrations/**"]`, `risky: []`, 1))
 	r.reported(t, "cart.go", "package cart\n")
 	_, _, wt := r.cartBranch(t)
@@ -144,6 +149,7 @@ func TestASubmoduleChangeIsRisky(t *testing.T) {
 
 // What steers an agent (its settings, CLAUDE.md, AGENTS.md, MCP servers) is risky by default.
 func TestAgentConfigIsRiskyByDefault(t *testing.T) {
+	t.Parallel()
 	files := []string{".claude/settings.json", "svc/.claude/commands/x.md", "CLAUDE.md", "web/CLAUDE.md", "AGENTS.md",
 		".mcp.json", "web/.mcp.json", ".fleet/views/x.yaml"}
 	r := newMergeRig(t, strings.Replace(mergePlan, `risky: ["migrations/**"]`, `risky: []`, 1))

@@ -14,6 +14,7 @@ const ram = "ram@example.com"
 // Someone on the tailnet runs a task as themselves: the agent is told who
 // asked, reports to them, and the report is filed for them to read.
 func TestAPersonOnTheTailnetRunsATaskAndReadsItsReport(t *testing.T) {
+	t.Parallel()
 	f, boxes := newPool(t)
 	ctx := context.Background()
 	if _, err := f.Run(ctx, RunRequest{Brief: "fix it", Agent: "agent-01", From: ram, Task: "T1", Limit: 2}, t0); err != nil {
@@ -47,6 +48,7 @@ func TestAPersonOnTheTailnetRunsATaskAndReadsItsReport(t *testing.T) {
 // One person cannot take the whole fleet: past their limit a run is
 // refused, whoever else is free, until one of theirs closes.
 func TestAPersonHoldsAtMostTheirLimitOfOpenTasks(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	ctx := context.Background()
 	for _, id := range []string{"T1", "T2"} {
@@ -77,6 +79,7 @@ func TestAPersonHoldsAtMostTheirLimitOfOpenTasks(t *testing.T) {
 
 // People read the ledger; the fleet does not carry messages between them.
 func TestPeopleDoNotMessageEachOtherThroughTheFleet(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	for _, c := range [][2]string{{ram, "operator"}, {"operator", ram}, {ram, "x@example.com"}} {
 		if err := f.Tell(context.Background(), c[0], c[1], "hi", t0); err == nil {

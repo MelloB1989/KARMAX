@@ -19,6 +19,7 @@ func (f threadsFake) Threads(q fleetapi.ThreadQuery) ([]fleetapi.ThreadMessage, 
 
 // An agent reads the threads it sent or was sent, the operator any.
 func TestAnAgentReadsItsOwnThreads(t *testing.T) {
+	t.Parallel()
 	f, _ := setup(t)
 	h := Handler(threadsFake{fake: f}, Tokens{Full: "full", Relay: "relay", Console: "console"}, nil)
 	for _, c := range []struct {

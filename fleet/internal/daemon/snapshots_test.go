@@ -27,10 +27,6 @@ func newSnapRig(t *testing.T) *snapRig {
 	r := &snapRig{f: f, code: t.TempDir()}
 	f.cfg.Code = r.code
 	f.cfg.Snapshots.MaxFileBytes = 100
-	for k, v := range map[string]string{"GIT_AUTHOR_NAME": "dev", "GIT_AUTHOR_EMAIL": "dev@example.com",
-		"GIT_COMMITTER_NAME": "dev", "GIT_COMMITTER_EMAIL": "dev@example.com", "GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1"} {
-		t.Setenv(k, v)
-	}
 	repo := filepath.Join(r.code, "app")
 	r.wt = filepath.Join(r.code, ".worktrees", "agent-03", "x")
 	writeSnapFile(t, filepath.Join(repo, "main.go"), "package main\n\nfunc main() {}\n")
@@ -80,6 +76,7 @@ func snapGit(t *testing.T, dir string, args ...string) string {
 
 // A snapshot records a worktree's uncommitted changes, untracked files too but not big ones, as a ref in the shared repo, touching neither the index nor the worktree.
 func TestSnapshotRecordsUncommittedChangesAsARef(t *testing.T) {
+	t.Parallel()
 	r := newSnapRig(t)
 	ctx := context.Background()
 	r.f.takeSnapshots(ctx, t0)
@@ -132,6 +129,7 @@ func TestSnapshotRecordsUncommittedChangesAsARef(t *testing.T) {
 
 // A worktree the session never named is not snapshotted.
 func TestSnapshotSkipsAWorktreeTheSessionNeverNamed(t *testing.T) {
+	t.Parallel()
 	r := newSnapRig(t)
 	other := filepath.Join(r.code, ".worktrees", "agent-03", "y")
 	snapGit(t, filepath.Join(r.code, "app"), "worktree", "add", "-q", "-b", "fleet/agent-03/y", other)
@@ -144,6 +142,7 @@ func TestSnapshotSkipsAWorktreeTheSessionNeverNamed(t *testing.T) {
 
 // Once a task closes, its snapshots older than keep are forgotten and their refs deleted.
 func TestClosedTasksOldSnapshotsAndRefsAreDropped(t *testing.T) {
+	t.Parallel()
 	r := newSnapRig(t)
 	ctx := context.Background()
 	writeSnapFile(t, filepath.Join(r.wt, "run.go"), "package main\n")
@@ -175,6 +174,7 @@ func TestClosedTasksOldSnapshotsAndRefsAreDropped(t *testing.T) {
 
 // A branch, a snapshot and a commit each diff and parse, with the branch's commits and the task's snapshots.
 func TestDiffOfBranchSnapshotAndCommit(t *testing.T) {
+	t.Parallel()
 	r := newSnapRig(t)
 	ctx := context.Background()
 	writeSnapFile(t, filepath.Join(r.wt, "run.go"), "package main\n\nfunc run() {}\n")
@@ -248,6 +248,7 @@ func TestDiffOfBranchSnapshotAndCommit(t *testing.T) {
 
 // A diff past its cap is cut on a file boundary and marked truncated.
 func TestDiffIsTruncatedAtItsCap(t *testing.T) {
+	t.Parallel()
 	r := newSnapRig(t)
 	for _, n := range []string{"a", "b", "c"} {
 		writeSnapFile(t, filepath.Join(r.wt, n+".txt"), strings.Repeat(n+" line\n", 40))
@@ -273,6 +274,7 @@ func TestDiffIsTruncatedAtItsCap(t *testing.T) {
 
 // The tick takes a pass once every snapshots.every, and none when snapshots are off.
 func TestTheTickSnapshotsOnceEveryInterval(t *testing.T) {
+	t.Parallel()
 	r := newSnapRig(t)
 	ctx := context.Background()
 	count := func() int { s, _ := r.f.db.Snapshots("T1"); return len(s) }
@@ -310,6 +312,7 @@ func refFiles(t *testing.T, repo, ref string) []string {
 // directory; a tracked file the deny-list names keeps its committed text, and
 // a big file already staged is left out too.
 func TestSnapshotLeavesOutDeniedAndBigFilesEvenWhenStaged(t *testing.T) {
+	t.Parallel()
 	r := newSnapRig(t)
 	repo := filepath.Join(r.code, "app")
 	writeSnapFile(t, filepath.Join(r.wt, ".env.example"), "KEY=\n")
@@ -346,6 +349,7 @@ func TestSnapshotLeavesOutDeniedAndBigFilesEvenWhenStaged(t *testing.T) {
 
 // A size probe that errors (an old git rejecting a format, say) skips the snapshot; it is never taken unfiltered.
 func TestSnapshotFailsClosedWhenTheSizeProbeFails(t *testing.T) {
+	// Not parallel: t.Setenv.
 	r := newSnapRig(t)
 	repo := filepath.Join(r.code, "app")
 	real, err := exec.LookPath("git")
@@ -372,6 +376,7 @@ func TestSnapshotFailsClosedWhenTheSizeProbeFails(t *testing.T) {
 
 // The deny-list is gitignore-ish: anywhere unless rooted, and everything under a match.
 func TestDenySpecs(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{".env*": "**/.env* **/.env*/**", ".ssh/": "**/.ssh **/.ssh/**", "/secrets.json": "secrets.json secrets.json/**",
 		"/conf/": "conf conf/**", " ": "", ":(top)x": ""} {
 		if got := strings.Join(denySpecs(in), " "); got != want {
@@ -381,6 +386,7 @@ func TestDenySpecs(t *testing.T) {
 }
 
 func TestRefNames(t *testing.T) {
+	t.Parallel()
 	for id, want := range map[string]bool{"T1": true, "a.b-c_d": true, "a..b": false, "x.lock": false, "a.": false, "a@{b": false, ".hidden": false, "a b": false} {
 		if got := validTaskRef(id); got != want {
 			t.Errorf("validTaskRef(%q) = %v, want %v", id, got, want)
@@ -395,6 +401,7 @@ func TestRefNames(t *testing.T) {
 
 // Deny matching ignores case and reaches into a denied directory.
 func TestSnapshotDenyIsCaseInsensitiveAndDeep(t *testing.T) {
+	t.Parallel()
 	r := newSnapRig(t)
 	repo := filepath.Join(r.code, "app")
 	for _, p := range []string{".ENV", "ID_RSA", ".SSH/config", ".env.d/prod", ".envs/x", "id_dir/secret", "run.go"} {
@@ -413,6 +420,7 @@ func TestSnapshotDenyIsCaseInsensitiveAndDeep(t *testing.T) {
 
 // A nested repo with no commit, or a path with a newline, skips the snapshot rather than failing the script.
 func TestSnapshotSkipsWhatItCannotTake(t *testing.T) {
+	t.Parallel()
 	r := newSnapRig(t)
 	writeSnapFile(t, filepath.Join(r.wt, "run.go"), "package main\n")
 	snapGit(t, r.wt, "init", "-q", "nested")
@@ -433,6 +441,7 @@ func TestSnapshotSkipsWhatItCannotTake(t *testing.T) {
 
 // A worktree with more untracked files than snapshots.max_untracked is skipped.
 func TestSnapshotSkipsTooManyUntrackedFiles(t *testing.T) {
+	t.Parallel()
 	r := newSnapRig(t)
 	r.f.cfg.Snapshots.MaxUntracked = 2
 	for _, n := range []string{"a", "b", "c"} {
@@ -451,6 +460,7 @@ func TestSnapshotSkipsTooManyUntrackedFiles(t *testing.T) {
 
 // Neither hooks nor filters run: a reference-transaction hook and a clean filter that fails.
 func TestSnapshotRunsNoHooksOrFilters(t *testing.T) {
+	t.Parallel()
 	r := newSnapRig(t)
 	repo := filepath.Join(r.code, "app")
 	mark := filepath.Join(t.TempDir(), "ran")
@@ -474,6 +484,7 @@ func TestSnapshotRunsNoHooksOrFilters(t *testing.T) {
 // The session's last cwd picks the worktree over one it named later, and a
 // worktree a sibling slot is in is never picked.
 func TestSnapshotPicksTheCwdsWorktreeAndNeverASiblings(t *testing.T) {
+	t.Parallel()
 	r := newSnapRig(t)
 	repo := filepath.Join(r.code, "app")
 	y := filepath.Join(r.code, ".worktrees", "agent-03", "y")
@@ -504,6 +515,7 @@ func TestSnapshotPicksTheCwdsWorktreeAndNeverASiblings(t *testing.T) {
 
 // A worker whose container is down or out of reach, or a sandbox agent, is not asked.
 func TestSnapshotSkipsDownUnreachableAndSandboxWorkers(t *testing.T) {
+	t.Parallel()
 	r := newSnapRig(t)
 	writeSnapFile(t, filepath.Join(r.wt, "run.go"), "package main\n")
 	asked := 0
@@ -534,6 +546,7 @@ func TestSnapshotSkipsDownUnreachableAndSandboxWorkers(t *testing.T) {
 
 // A closed task's refs the ledger never knew are deleted with its old snapshots.
 func TestDroppingSnapshotsDeletesRefsTheLedgerMissed(t *testing.T) {
+	t.Parallel()
 	r := newSnapRig(t)
 	ctx := context.Background()
 	repo := filepath.Join(r.code, "app")

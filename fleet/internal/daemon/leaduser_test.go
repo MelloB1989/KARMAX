@@ -33,6 +33,7 @@ func lastCode(t *testing.T, f *Fleet) string {
 // While leads run as fleetd's user, the operator's token alone approves no gate: it takes the code fleetd sent to the
 // operator's chat, once, and too many wrong ones leave it to the chat. A deny and a KARMAX write take none.
 func TestAGateApprovedFromTheTerminalTakesTheChatsCode(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	now := time.Now()
 	add := func(kind string) int64 {
@@ -79,6 +80,7 @@ func TestAGateApprovedFromTheTerminalTakesTheChatsCode(t *testing.T) {
 
 // With leads.user set, a lead runs as that user, its token in token_dir, and the operator's token approves alone.
 func TestALeadRunsAsLeadsUser(t *testing.T) {
+	t.Parallel()
 	f, _, d, _ := projectFleet(t, shopPlan)
 	if !slices.Contains(f.Warnings(), LeadUserWarning) {
 		t.Fatalf("warnings: %v", f.Warnings())
@@ -103,11 +105,11 @@ func TestALeadRunsAsLeadsUser(t *testing.T) {
 
 // fleetd refuses to start with a leads.user that can read its state, its env file or the operator's token.
 func TestALeadUserThatReadsFleetdsStateIsRefused(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.cfg.Leads.User, f.cfg.Leads.TokenDir = "fleetlead", t.TempDir()
-	readable, orig := "", sudoCheck
-	t.Cleanup(func() { sudoCheck = orig })
-	sudoCheck = func(_ context.Context, user string, argv ...string) (bool, error) {
+	readable := ""
+	f.sudoCheck = func(_ context.Context, user string, argv ...string) (bool, error) {
 		if argv[0] == "test" && argv[1] == "-r" {
 			return argv[2] == readable, nil
 		}

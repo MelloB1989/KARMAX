@@ -4,6 +4,7 @@ import "testing"
 
 // A kept item is told once, whatever the reason later passes keep it for.
 func TestAKeptItemIsToldOnce(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	first, err := db.KeptTold("agent-03", "/work/wt/x", t0)
 	if err != nil || !first {

@@ -25,6 +25,7 @@ func ado(t *testing.T, h http.Handler, method, path, agent, body string) *http.R
 }
 
 func TestAnAgentKeyThatDoesNotVerifyIsRefused(t *testing.T) {
+	t.Parallel()
 	_, h := setup(t)
 	for _, v := range []string{
 		identity.Value("agent-03", identity.Key("relay", "agent-03")), // made without the full token
@@ -43,6 +44,7 @@ func TestAnAgentKeyThatDoesNotVerifyIsRefused(t *testing.T) {
 }
 
 func TestVerifiedAgentNamesTheWorkerWhoseContainerKeyItHolds(t *testing.T) {
+	t.Parallel()
 	var got []string
 	tok := Tokens{Full: "full", Relay: "relay"}
 	h := withAgent(tok, (&fake{}).IsWorker, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -58,6 +60,7 @@ func TestVerifiedAgentNamesTheWorkerWhoseContainerKeyItHolds(t *testing.T) {
 
 // With its key, an agent speaks as itself and as nobody else.
 func TestAVerifiedAgentTellsAsItself(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	if resp := ado(t, h, "POST", "/v1/tell", "agent-05", `{"to":"agent-03","text":"hi"}`); resp.StatusCode != 200 {
 		t.Fatalf("tell without from: %d", resp.StatusCode)
@@ -90,6 +93,7 @@ func serve(h http.Handler, req *http.Request) *http.Response {
 // A container's key verifies any name of its agent's; only a worker the
 // config has is accepted, wherever the verified name is used.
 func TestAVerifiedNameMustBeAWorkerTheConfigHas(t *testing.T) {
+	t.Parallel()
 	_, h := setup(t)
 	if resp := ado(t, h, "GET", "/v1/status", "agent-03:2", ""); resp.StatusCode != 200 {
 		t.Fatalf("slot 2 of a two-slot agent: %d", resp.StatusCode)
@@ -104,6 +108,7 @@ func TestAVerifiedNameMustBeAWorkerTheConfigHas(t *testing.T) {
 // whoami tells a verified agent the worker fleetd knows it as; without a key
 // it is just an agent.
 func TestWhoamiNamesAVerifiedAgentsWorker(t *testing.T) {
+	t.Parallel()
 	_, h := setup(t)
 	resp := ado(t, h, "GET", "/v1/whoami", "agent-03", "")
 	b := new(strings.Builder)

@@ -60,9 +60,7 @@ func leadFleet(t *testing.T, refuse int) (*Fleet, map[string]*box, *homeDesk, *f
 	f.cfg.Projects.AutoDispatch = ptr(false)
 	hd := &homeDesk{fakeDesk: d, claude: filepath.Join(t.TempDir(), ".claude"), created: t0, refuse: refuse}
 	f.SetLeadDesk(hd)
-	old, oldEvery := leadBriefTries, leadBriefEvery
-	leadBriefTries, leadBriefEvery = 5, time.Millisecond
-	t.Cleanup(func() { leadBriefTries, leadBriefEvery = old, oldEvery })
+	f.leadBriefTries, f.leadBriefEvery = 5, time.Millisecond
 	return f, boxes, hd, repo
 }
 
@@ -77,6 +75,7 @@ func sampleFile(t *testing.T, rel string) string {
 
 // A lead gets the fleet-lead skill beside the others in its desk's ~/.claude/skills, and its brief once per session.
 func TestLeadSkillAndBriefOncePerSession(t *testing.T) {
+	t.Parallel()
 	f, _, d, repo := leadFleet(t, 2)
 	other := filepath.Join(d.claude, "skills", "fleet-agent", "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(other), 0o755); err != nil {
@@ -144,6 +143,7 @@ func TestLeadSkillAndBriefOncePerSession(t *testing.T) {
 
 // A desk that installs no skills gets none written anywhere.
 func TestLeadSkillNeedsTheDesksHome(t *testing.T) {
+	t.Parallel()
 	f, _, _, _ := projectFleet(t, "")
 	if err := f.installLeadSkill(context.Background(), &fakeDesk{}); err != nil {
 		t.Fatal(err)
@@ -153,6 +153,7 @@ func TestLeadSkillNeedsTheDesksHome(t *testing.T) {
 // Views come from views.dir/<project>, then the repo's views.repo_dir; a name is the first's, a {{ in a shell's
 // script is refused, and the sample's views parse and fill {{project.*}}.
 func TestViewListReadsBothDirs(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.cfg.Code, f.cfg.Views.Dir = filepath.Join("..", "..", "examples"), t.TempDir()
 	f.cfg.Views.RepoDir = "views"
@@ -235,6 +236,7 @@ func TestViewListReadsBothDirs(t *testing.T) {
 // The sample project end to end: imported from its plan, its first ready task dispatched to an agent, and a task
 // that depends on it planned until it merges, then ready, then working with its skill.
 func TestSampleProjectRunsToWorking(t *testing.T) {
+	t.Parallel()
 	f, boxes, d, repo := leadFleet(t, 0)
 	homes := withSkills(t, f)
 	lib := filepath.Join(f.cfg.Projects.SkillsDir, "wordcount", "go-cli")
@@ -334,6 +336,7 @@ func wcTask(t *testing.T, f *Fleet, id string) ledger.PlanTask {
 // fleet-lead in the operator's skills, as a lead's desk writes it there, is never given to an agent's task, even
 // with skills.except set to names of the operator's own.
 func TestLeadSkillIsNeverAnAgentsSkill(t *testing.T) {
+	t.Parallel()
 	for _, except := range [][]string{nil, {"synced"}} {
 		f, _ := newPool(t)
 		withLibs(t, f)

@@ -17,6 +17,7 @@ import (
 // its hash: in the project's repo, with a scrubbed environment, a timeout
 // and an output cap. Nobody else decides, and a guest never asks.
 func TestAViewCommandRunsOnlyOnceTheOperatorApprovedIt(t *testing.T) {
+	// Not parallel: t.Setenv.
 	f, _, _ := newFleet(t)
 	f.cfg.Code = t.TempDir()
 	repo := filepath.Join(f.cfg.Code, "shop")
@@ -127,6 +128,7 @@ func TestAViewCommandRunsOnlyOnceTheOperatorApprovedIt(t *testing.T) {
 // changes: a script it names, one an sh -c script names, or a build tool's
 // recipes. A symlink out of the repo is not followed.
 func TestAViewCommandAsksAgainWhenTheFilesItRunsChange(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.cfg.Code = t.TempDir()
 	repo := filepath.Join(f.cfg.Code, "shop")

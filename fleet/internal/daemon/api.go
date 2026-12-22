@@ -200,10 +200,10 @@ func (f *Fleet) PruneArchives(before time.Time) (int, error) {
 	return archive.Prune(f.archiveRoot(), before)
 }
 
-// HostRun runs commands for Up and Down; tests replace it.
+// HostRun runs commands for Up and Down; tests replace Fleet.hostRun.
 var HostRun hostctl.Runner = hostctl.ExecRunner
 
-// HostDocker runs the plan's read-only docker calls; tests replace it.
+// HostDocker runs the plan's read-only docker calls; tests replace Fleet.hostDocker.
 var HostDocker recreate.Runner = hostctl.RealDocker
 
 // Render writes the compose files and agent env files, and says what it wrote.
@@ -224,6 +224,6 @@ func (f *Fleet) Down(ctx context.Context, hosts []string) (string, error) {
 
 func (f *Fleet) compose(ctx context.Context, up bool, hosts []string) (string, error) {
 	var out bytes.Buffer
-	err := hostctl.Update(ctx, f.cfg, up, hosts, hostctl.Options{Run: HostRun, Docker: HostDocker}, &out)
+	err := hostctl.Update(ctx, f.cfg, up, hosts, hostctl.Options{Run: f.hostRun, Docker: f.hostDocker}, &out)
 	return out.String(), err
 }

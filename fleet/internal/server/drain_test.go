@@ -32,6 +32,7 @@ func (p *pollOps) Wait(ctx context.Context, _, _ string, _ int64) (daemon.WaitRe
 }
 
 func TestDrainEndsAWaitInFlightWithA503BeforeTheLedgerCloses(t *testing.T) {
+	t.Parallel()
 	ops := &pollOps{started: make(chan struct{}, 2), closed: make(chan struct{})}
 	h, drain := DrainingHandler(ops, Tokens{Full: "full"}, nil)
 	rec := make(chan *httptest.ResponseRecorder, 1)
@@ -61,6 +62,7 @@ func TestDrainEndsAWaitInFlightWithA503BeforeTheLedgerCloses(t *testing.T) {
 }
 
 func TestAWaitThatRunsOutOfTimeWithoutADrainIsStillATimeout(t *testing.T) {
+	t.Parallel()
 	ops := &pollOps{started: make(chan struct{}, 1), closed: make(chan struct{})}
 	h, _ := DrainingHandler(ops, Tokens{Full: "full"}, nil)
 	got := do(t, h, "GET", "/v1/wait?task=T1&timeout=20ms", "full", "")

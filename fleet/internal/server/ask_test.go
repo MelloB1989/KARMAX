@@ -6,6 +6,7 @@ import (
 )
 
 func TestAskIsTheAgentsAloneAndWaitsForNothingElse(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	for _, c := range []struct {
 		token string
@@ -30,6 +31,7 @@ func TestAskIsTheAgentsAloneAndWaitsForNothingElse(t *testing.T) {
 }
 
 func TestTellTakesAKindAndRefusesAnyOtherAnswerKind(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	if resp := ado(t, h, "POST", "/v1/tell", "agent-03", `{"from":"agent-03","to":"operator","text":"half way","kind":"progress"}`); resp.StatusCode != 200 {
 		t.Fatalf("progress: %d", resp.StatusCode)
@@ -45,6 +47,7 @@ func TestTellTakesAKindAndRefusesAnyOtherAnswerKind(t *testing.T) {
 }
 
 func TestAnswerIsForTheAssignerAnAgentMayOnlyAnswerItsOwnAssignments(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	if rec := do(t, h, "POST", "/v1/tasks/T1/answer", "full", `{"from":"operator","text":"main"}`); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"answered":true`) {
 		t.Fatalf("full: %d %s", rec.Code, rec.Body)
@@ -75,6 +78,7 @@ func TestAnswerIsForTheAssignerAnAgentMayOnlyAnswerItsOwnAssignments(t *testing.
 }
 
 func TestInboxAndWaitNewTakeASessionsName(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	do(t, h, "GET", "/v1/inbox?to=review-1", "full", "")
 	do(t, h, "GET", "/v1/inbox", "full", "")
@@ -87,6 +91,7 @@ func TestInboxAndWaitNewTakeASessionsName(t *testing.T) {
 }
 
 func TestAMemberNamesTheirOwnSessionsAndNeverSomeoneElses(t *testing.T) {
+	t.Parallel()
 	f, h, _ := tailnetSetup(t)
 	for _, from := range []string{"review", "operator", "", "ram@example.com/mine", "eve@example.com", "eve@example.com/theirs"} {
 		if rec := tdo(t, h, "POST", "/v1/run", ramIP, "", `{"brief":"fix it","from":"`+from+`"}`); rec.Code != 200 {
@@ -116,6 +121,7 @@ func TestAMemberNamesTheirOwnSessionsAndNeverSomeoneElses(t *testing.T) {
 }
 
 func TestAnAgentWithAVerifiedKeyAsksAndAnswersAsItselfOnly(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	if resp := ado(t, h, "POST", "/v1/ask", "agent-05", `{"text":"which?"}`); resp.StatusCode != 200 {
 		t.Fatalf("ask without from: %d", resp.StatusCode)

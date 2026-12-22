@@ -7,6 +7,7 @@ import (
 )
 
 func TestBranchOf(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		ref, worker string
 		want        bool
@@ -29,6 +30,7 @@ func TestBranchOf(t *testing.T) {
 // branch comes back, the newest becomes its open task's branch, and a recorded
 // branch is never replaced. A fleet/ branch named for nobody is a note.
 func TestSyncBackRecordsSlotBranch(t *testing.T) {
+	// Not parallel: t.Setenv, here and in newLinkedPool.
 	lp := newLinkedPool(t, true)
 	lp.start(t, true)
 	f, canon, work := lp.f, lp.canon, lp.work
@@ -86,6 +88,7 @@ func TestSyncBackRecordsSlotBranch(t *testing.T) {
 
 // Named for the container with two slots open and branchless: the syncing worker's task takes it.
 func TestSyncBackContainerBranchAmbiguous(t *testing.T) {
+	// Not parallel: newLinkedPool sets PATH and git env with t.Setenv.
 	lp := newLinkedPool(t, true)
 	lp.start(t, true)
 	f, work := lp.f, lp.work

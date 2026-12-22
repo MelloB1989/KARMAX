@@ -10,6 +10,7 @@ import (
 )
 
 func TestWidgetsKeepTheirWidth(t *testing.T) {
+	t.Parallel()
 	th := NewTheme(true)
 	for _, w := range []int{1, 5, 12} {
 		for _, pct := range []float64{-5, 0, 42, 100, 140} {
@@ -33,6 +34,7 @@ func TestWidgetsKeepTheirWidth(t *testing.T) {
 }
 
 func TestAgeIsShort(t *testing.T) {
+	t.Parallel()
 	for d, want := range map[time.Duration]string{40 * time.Second: "40s", 6*time.Minute + 5*time.Second: "6m",
 		6*time.Hour + 11*time.Minute: "6h11m", 3 * time.Hour: "3h", 51 * time.Hour: "2d3h", -time.Second: "0s"} {
 		if got := Age(d); got != want {
@@ -42,6 +44,7 @@ func TestAgeIsShort(t *testing.T) {
 }
 
 func TestPhaseFollowsTheConsole(t *testing.T) {
+	t.Parallel()
 	th := NewTheme(true)
 	if c, l := th.Phase("working", []string{"stuck-tool"}); l != "stuck" || c != th.Alert {
 		t.Errorf("stuck: %v %s", c, l)

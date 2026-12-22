@@ -8,6 +8,7 @@ import (
 
 // Snapshots list oldest first, and dropping the old ones returns their refs and keeps the rest.
 func TestSnapshotsListAndDropTheOldOnes(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	for i, task := range []string{"T1", "T1", "T2"} {
 		s := Snapshot{Task: task, Agent: "agent-03", Repo: "app", Branch: "fleet/agent-03/x", Base: "main", Head: "abc",

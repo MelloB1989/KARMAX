@@ -37,11 +37,7 @@ func newSlots(t *testing.T) (*Fleet, map[string]*box, *outbox) {
 		t.Fatal(err)
 	}
 	cfg.StateDir = t.TempDir()
-	db, err := ledger.Open(filepath.Join(cfg.StateDir, "fleet.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
+	db := openLedger(t, filepath.Join(cfg.StateDir, "fleet.db"))
 	boxes := map[string]*box{}
 	for _, n := range append(cfg.WorkerNames(), "karmax") {
 		boxes[n] = &box{transcript: map[string]string{}, obs: healthy(n)}
@@ -59,6 +55,7 @@ func newSlots(t *testing.T) (*Fleet, map[string]*box, *outbox) {
 }
 
 func TestEveryWorkerIsTickedAndListedUnderItsAgent(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newSlots(t)
 	boxes["agent-01:2"].obs.Events = []observe.Event{{T: t0.Unix(), Event: "UserPromptSubmit", Session: "s-agent-01:2"}}
 	f.Tick(context.Background(), t0)
@@ -84,6 +81,7 @@ func TestEveryWorkerIsTickedAndListedUnderItsAgent(t *testing.T) {
 }
 
 func TestARestartOfSlot2LeavesSlot1Alone(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newSlots(t)
 	f.Tick(context.Background(), t0)
 	boxes["agent-01:2"].obs.PaneAlive = false
@@ -104,6 +102,7 @@ func TestARestartOfSlot2LeavesSlot1Alone(t *testing.T) {
 // Rotating one slot archives its own session; the worktree a sibling works
 // in stays, though git says it is clean and pushed.
 func TestRotatingASlotKeepsTheWorktreeItsSiblingWorksIn(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newSlots(t)
 	steps := fakeRescues(f)
 	f.Tick(context.Background(), t0)
@@ -151,6 +150,7 @@ func fakeRescues(f *Fleet) func() []string {
 // The container is slot 1's: only it starts one Docker left stopped, and
 // says it is down. Its siblings show what it shows, and wait as long.
 func TestASiblingFollowsSlot1sContainerAndNeverStartsIt(t *testing.T) {
+	t.Parallel()
 	f, boxes, out := newSlots(t)
 	f.Tick(context.Background(), t0)
 	for _, n := range []string{"agent-01", "agent-01:2"} {
@@ -188,6 +188,7 @@ func TestASiblingFollowsSlot1sContainerAndNeverStartsIt(t *testing.T) {
 }
 
 func TestCoolingAndQuotaAreTheAccountsSharedBySiblings(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newSlots(t)
 	resets := t0.Add(3 * time.Hour)
 	busy, _ := observe.ParseStatus([]byte(`{"rate_limits":{"five_hour":{"used_percentage":85,"resets_at":` + itoa(int(resets.Unix())) + `}}}`))
@@ -228,6 +229,7 @@ func TestCoolingAndQuotaAreTheAccountsSharedBySiblings(t *testing.T) {
 // ticked last. A window whose reset has passed with no turn since is shown
 // reset, not with the use it had.
 func TestTheLedgersQuotaIsTheAccountsNotOneSlots(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newSlots(t)
 	resets := t0.Add(3 * time.Hour)
 	busy, _ := observe.ParseStatus([]byte(`{"rate_limits":{"five_hour":{"used_percentage":85,"resets_at":` + itoa(int(resets.Unix())) + `}}}`))
@@ -271,6 +273,7 @@ func TestTheLedgersQuotaIsTheAccountsNotOneSlots(t *testing.T) {
 // the old use back and forth between them for as long as no turn reports
 // the new window.
 func TestAWindowThatHasResetIsNotTakenBackFromASibling(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newSlots(t)
 	resets := t0.Add(time.Hour)
 	for _, n := range []string{"agent-01", "agent-01:2"} {
@@ -312,6 +315,7 @@ func TestAWindowThatHasResetIsNotTakenBackFromASibling(t *testing.T) {
 // Tasks spread over containers first: a slot of an agent that is already at
 // work ranks after a slot of an idle agent, whatever its quota or idle time.
 func TestPickSpreadsTasksOverAgentsBeforeSharingAContainer(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newSlots(t)
 	f.Tick(context.Background(), t0)
 	set(f, "agent-01:2", func(s *reconcile.State) { s.LastBusy = t0.Add(-10 * time.Hour) }) // the longest idle
@@ -337,6 +341,7 @@ func TestPickSpreadsTasksOverAgentsBeforeSharingAContainer(t *testing.T) {
 // One container has one key and one /work for all its slots: a member's
 // task and an operator-side task never share it.
 func TestAMembersTaskNeverSharesAContainerWithAnOperatorsTask(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newSlots(t)
 	f.Tick(context.Background(), t0)
 	ctx := context.Background()
@@ -372,6 +377,7 @@ func TestAMembersTaskNeverSharesAContainerWithAnOperatorsTask(t *testing.T) {
 // A slot's messages are its own: it may send, and what it writes is filed
 // under its task.
 func TestASlotsMessagesAreFiledUnderItsOwnTask(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newSlots(t)
 	f.Tick(context.Background(), t0)
 	if err := f.Assign(context.Background(), "agent-01:2", "t2", "operator", "", t0); err != nil {
@@ -392,6 +398,7 @@ func TestASlotsMessagesAreFiledUnderItsOwnTask(t *testing.T) {
 // A slot asks, is answered and has a model of its own: none of it is its
 // sibling's.
 func TestASlotsAskAnswerAndModelAreItsOwn(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newSlots(t)
 	f.Tick(context.Background(), t0)
 	ctx := context.Background()
@@ -428,6 +435,7 @@ func TestASlotsAskAnswerAndModelAreItsOwn(t *testing.T) {
 // clock and is back on its own, and a pane that will not start right after
 // is no crash for any of them.
 func TestEachSlotTracksItsHostsDowntimeAndComesBackOnItsOwn(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newSlots(t)
 	f.Tick(context.Background(), t0)
 	for _, n := range []string{"agent-01", "agent-01:2"} {
@@ -465,6 +473,7 @@ func TestEachSlotTracksItsHostsDowntimeAndComesBackOnItsOwn(t *testing.T) {
 
 // A slot told to carry on hears of its own worktrees, not its sibling's.
 func TestASlotsResumeNoteLeavesOutItsSiblingsWorktrees(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newSlots(t)
 	b := boxes["agent-01:2"]
 	b.wts = []agent.Worktree{{Path: "/work/wt/mine", Branch: "fleet/agent-01/mine"}, {Path: "/work/wt/theirs", Branch: "fleet/agent-01/theirs", UsedBySlot: 1}}
@@ -477,6 +486,7 @@ func TestASlotsResumeNoteLeavesOutItsSiblingsWorktrees(t *testing.T) {
 // A grant to an agent is to that worker: its slot 1. A slot reads what is
 // granted to it, or to its task.
 func TestAGrantToAnAgentIsItsSlot1sAndASlotReadsItsOwnAndItsTasks(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newSlots(t)
 	f.Tick(context.Background(), t0)
 	putSecret(t, f, "API_KEY", apiKey)
@@ -514,6 +524,7 @@ func TestAGrantToAnAgentIsItsSlot1sAndASlotReadsItsOwnAndItsTasks(t *testing.T) 
 // drop, each with a deadline of its own: a tick whose time is already spent
 // does not fail them, and the rest wait for the next rotation.
 func TestARotationRemovesAFewWorktreesOnItsOwnDeadline(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newSlots(t)
 	var mu sync.Mutex
 	steps := map[string]int{}

@@ -37,6 +37,7 @@ func awsRows(c *Ctx, tab *awsTab) []string {
 }
 
 func TestAWSGoldenViews(t *testing.T) {
+	t.Parallel()
 	for _, sz := range [][2]int{{80, 24}, {120, 40}, {200, 60}} {
 		c, _ := tabCtx(t, fleetapi.RoleAdmin)
 		tab := newAWS()
@@ -49,6 +50,7 @@ func TestAWSGoldenViews(t *testing.T) {
 
 // The errors fold out with e.
 func TestAWSErrorsFoldOut(t *testing.T) {
+	t.Parallel()
 	c, _, tab := awsOpen(t)
 	v := ansi.Strip(tab.View(c, 120, 40))
 	if !strings.Contains(v, "2 parts could not be read") || strings.Contains(v, "eks ap-south-1: AccessDenied") {
@@ -62,6 +64,7 @@ func TestAWSErrorsFoldOut(t *testing.T) {
 }
 
 func TestAWSFilterByText(t *testing.T) {
+	t.Parallel()
 	c, _, tab := awsOpen(t)
 	all := len(tab.rows())
 	tab.Update(tabKey("/"), c)
@@ -99,6 +102,7 @@ func TestAWSFilterByText(t *testing.T) {
 }
 
 func TestAWSServiceFilterCycles(t *testing.T) {
+	t.Parallel()
 	c, _, tab := awsOpen(t)
 	var seen []string
 	for range 3 {
@@ -129,6 +133,7 @@ func TestAWSServiceFilterCycles(t *testing.T) {
 // r reads again at once, past fleetd's cache; while a read is on its way the
 // tab says so.
 func TestAWSRefresh(t *testing.T) {
+	t.Parallel()
 	c, f, tab := awsOpen(t)
 	cmd := tab.Update(tabKey("r"), c)
 	if !tab.flying {
@@ -149,6 +154,7 @@ func TestAWSRefresh(t *testing.T) {
 // The tab reads when first shown, then every 5 minutes while shown; not on
 // every message.
 func TestAWSReadsWhenShownAndEveryFiveMinutes(t *testing.T) {
+	t.Parallel()
 	c, f := tabCtx(t, fleetapi.RoleAdmin)
 	tab := newAWS()
 	tabSettle(tab, c, 120, 40)
@@ -168,6 +174,7 @@ func TestAWSReadsWhenShownAndEveryFiveMinutes(t *testing.T) {
 // An answer that comes while another tab is shown is not lost: the AWS tab
 // has it when it is shown again.
 func TestAWSKeepsAnAnswerThatCameWhileHidden(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	snap(t, a, f)
 	cmd := showTab(t, a, "AWS")
@@ -187,6 +194,7 @@ func (noAWS) AWS(context.Context, bool) (*fleetapi.AWSReport, error) {
 }
 
 func TestAWSNotSetUpIsShown(t *testing.T) {
+	t.Parallel()
 	c, f := tabCtx(t, fleetapi.RoleAdmin)
 	c.Client = noAWS{f}
 	tab := newAWS()
@@ -197,6 +205,7 @@ func TestAWSNotSetUpIsShown(t *testing.T) {
 }
 
 func TestAWSIsForAdmins(t *testing.T) {
+	t.Parallel()
 	for _, role := range []fleetapi.Role{fleetapi.RoleAdmin, fleetapi.RoleGuest} {
 		a, f := testApp(t, role, 120, 40, false)
 		snap(t, a, f)
@@ -226,6 +235,7 @@ func TestAWSIsForAdmins(t *testing.T) {
 }
 
 func TestAWSKeepsItsSize(t *testing.T) {
+	t.Parallel()
 	sizes := [][2]int{{0, 0}, {1, 1}, {20, 5}, {40, 12}, {61, 9}, {80, 24}, {100, 30}, {120, 40}, {200, 60}}
 	for _, sz := range sizes {
 		w, h := sz[0], sz[1]

@@ -178,6 +178,7 @@ func (r *filesRig) toasted(part string) {
 }
 
 func TestFilesListsFleetdsHomeFoldersFirstAndPreviewsTheFile(t *testing.T) {
+	// Not parallel: sets restFor, xferTick.
 	r := newFilesRig(t)
 	r.shows("kali", "~", "code/", "notes.md", "pic.png")
 	r.hides(".hidden")
@@ -204,6 +205,7 @@ func TestFilesListsFleetdsHomeFoldersFirstAndPreviewsTheFile(t *testing.T) {
 }
 
 func TestFilesGoesIntoAFolderAndBackToWhereItWas(t *testing.T) {
+	// Not parallel: sets restFor, xferTick.
 	r := newFilesRig(t)
 	r.to("code")
 	r.press("enter")
@@ -222,6 +224,7 @@ func TestFilesGoesIntoAFolderAndBackToWhereItWas(t *testing.T) {
 }
 
 func TestTheViewerShowsCodeAPageAndAPicture(t *testing.T) {
+	// Not parallel: sets restFor, xferTick.
 	r := newFilesRig(t)
 	r.to("code")
 	r.press("enter", "enter") // into app
@@ -253,6 +256,7 @@ func TestTheViewerShowsCodeAPageAndAPicture(t *testing.T) {
 }
 
 func TestFindInTheViewer(t *testing.T) {
+	// Not parallel: sets restFor, xferTick.
 	r := newFilesRig(t)
 	r.to("code")
 	r.press("enter", "enter")
@@ -267,6 +271,7 @@ func TestFindInTheViewer(t *testing.T) {
 }
 
 func TestADownloadLandsHereAndAnUploadThere(t *testing.T) {
+	// Not parallel: sets restFor, xferTick.
 	r := newFilesRig(t)
 	r.to("notes.md")
 	r.press("d")
@@ -301,6 +306,7 @@ func TestADownloadLandsHereAndAnUploadThere(t *testing.T) {
 }
 
 func TestBothSidesCopyAcross(t *testing.T) {
+	// Not parallel: sets restFor, xferTick.
 	r := newFilesRig(t)
 	r.press("L")
 	if !r.tab.dual || r.tab.side != sideHere {
@@ -335,6 +341,7 @@ func TestBothSidesCopyAcross(t *testing.T) {
 }
 
 func TestANewFolderARenameAndTheTrash(t *testing.T) {
+	// Not parallel: sets restFor, xferTick.
 	r := newFilesRig(t)
 	r.press("n")
 	r.typeText("made")
@@ -362,6 +369,7 @@ func TestANewFolderARenameAndTheTrash(t *testing.T) {
 }
 
 func TestTheFilterNarrowsTheFolder(t *testing.T) {
+	// Not parallel: sets restFor, xferTick.
 	r := newFilesRig(t)
 	r.press("/")
 	if !r.tab.Capturing() {
@@ -381,6 +389,7 @@ func TestTheFilterNarrowsTheFolder(t *testing.T) {
 // A kitty terminal is sent the picture once, and shown it where its
 // placeholders are.
 func TestAKittyTerminalGetsThePictureAndItsPlaceholders(t *testing.T) {
+	// Not parallel: sets restFor, xferTick.
 	r := newFilesRig(t)
 	r.tab.gfx = gfxKitty
 	r.to("pic.png")
@@ -400,6 +409,7 @@ func TestAKittyTerminalGetsThePictureAndItsPlaceholders(t *testing.T) {
 }
 
 func TestATerminalThatAnswersKittysQueryGetsPictures(t *testing.T) {
+	// Not parallel: t.Setenv; sets restFor, xferTick.
 	r := newFilesRig(t)
 	t.Setenv("TERM_PROGRAM", "")
 	t.Setenv("KONSOLE_VERSION", "")
@@ -411,6 +421,7 @@ func TestATerminalThatAnswersKittysQueryGetsPictures(t *testing.T) {
 }
 
 func TestAgesTakeOneUnit(t *testing.T) {
+	t.Parallel()
 	for d, want := range map[time.Duration]string{30 * time.Second: "30s", 5 * time.Minute: "5m", 30 * time.Hour: "30h",
 		(28*24 + 15) * time.Hour: "28d", 800 * 24 * time.Hour: "2y"} {
 		if got := ageShort(d); got != want {
@@ -420,6 +431,7 @@ func TestAgesTakeOneUnit(t *testing.T) {
 }
 
 func TestNaturalOrder(t *testing.T) {
+	t.Parallel()
 	for _, c := range [][2]string{{"file2", "file10"}, {"a", "B"}, {"img9.png", "img10.png"}, {"x01", "x2"}} {
 		if natural(c[0], c[1]) >= 0 {
 			t.Errorf("%s does not come before %s", c[0], c[1])

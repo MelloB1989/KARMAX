@@ -90,6 +90,7 @@ func watchIn(t *testing.T, terms *Terms) (*syncBuf, context.CancelFunc, chan err
 }
 
 func TestWatchStreamsWhatTheSessionPrints(t *testing.T) {
+	// Not parallel: tmuxEnv points TMUX_TMPDIR at its own server with t.Setenv.
 	terms, tm := tmuxEnv(t)
 	b, _, _ := watchIn(t, terms)
 	tm("send-keys", "-t", "main", "hello", "Enter")
@@ -99,6 +100,7 @@ func TestWatchStreamsWhatTheSessionPrints(t *testing.T) {
 // A slot's terminal is its own pane: watching agent a1's slot 2 shows
 // main-2, never slot 1's main.
 func TestWatchingASlotShowsItsOwnPane(t *testing.T) {
+	// Not parallel: tmuxEnv points TMUX_TMPDIR at its own server with t.Setenv.
 	terms, tm := tmuxEnv(t)
 	if out, err := exec.Command("tmux", "new-session", "-d", "-s", "main-2", "-x", "220", "-y", "50", "cat").CombinedOutput(); err != nil {
 		t.Fatalf("tmux new-session: %v %s", err, out)
@@ -118,6 +120,7 @@ func TestWatchingASlotShowsItsOwnPane(t *testing.T) {
 }
 
 func TestWatchSecondSubscriberGetsFullRedraw(t *testing.T) {
+	// Not parallel: tmuxEnv points TMUX_TMPDIR at its own server with t.Setenv.
 	terms, tm := tmuxEnv(t)
 	first, _, _ := watchIn(t, terms)
 	tm("send-keys", "-t", "main", "MARK", "Enter")
@@ -128,6 +131,7 @@ func TestWatchSecondSubscriberGetsFullRedraw(t *testing.T) {
 }
 
 func TestWatchClientClosesWhenLastViewerLeaves(t *testing.T) {
+	// Not parallel: tmuxEnv points TMUX_TMPDIR at its own server with t.Setenv.
 	terms, tm := tmuxEnv(t)
 	_, cancel, done := watchIn(t, terms)
 	waitFor(t, 2*time.Second, "a read-only client", func() bool { return strings.Contains(tm("list-clients", "-F", "#{client_readonly}"), "1") })
@@ -154,6 +158,7 @@ func controlIn(t *testing.T, terms *Terms, who string) (*syncBuf, chan []byte, c
 }
 
 func TestControlTypesIntoTheSession(t *testing.T) {
+	// Not parallel: tmuxEnv points TMUX_TMPDIR at its own server with t.Setenv.
 	terms, tm := tmuxEnv(t)
 	_, in, _, _ := controlIn(t, terms, "alice")
 	in <- []byte("echo hi\r")
@@ -163,6 +168,7 @@ func TestControlTypesIntoTheSession(t *testing.T) {
 }
 
 func TestOnlyOneController(t *testing.T) {
+	// Not parallel: tmuxEnv points TMUX_TMPDIR at its own server with t.Setenv.
 	terms, _ := tmuxEnv(t)
 	controlIn(t, terms, "alice")
 	waitFor(t, 2*time.Second, "alice to hold it", func() bool { return terms.Holder("a1") == "alice" })
@@ -184,6 +190,7 @@ func rwClients(tm func(...string) string) int {
 }
 
 func TestControlReleasedWhenSocketDrops(t *testing.T) {
+	// Not parallel: tmuxEnv points TMUX_TMPDIR at its own server with t.Setenv.
 	terms, tm := tmuxEnv(t)
 	_, _, cancel, done := controlIn(t, terms, "alice")
 	waitFor(t, 2*time.Second, "a read-write client", func() bool { return rwClients(tm) == 1 })
@@ -204,6 +211,7 @@ func TestControlReleasedWhenSocketDrops(t *testing.T) {
 }
 
 func TestCtrlBracketDetachesNotTmuxPrefix(t *testing.T) {
+	// Not parallel: tmuxEnv points TMUX_TMPDIR at its own server with t.Setenv.
 	terms, tm := tmuxEnv(t)
 	b, in, _, done := controlIn(t, terms, "alice")
 	waitFor(t, 2*time.Second, "a read-write client", func() bool { return rwClients(tm) == 1 })
@@ -224,6 +232,7 @@ func TestCtrlBracketDetachesNotTmuxPrefix(t *testing.T) {
 }
 
 func TestWindowStays220x50AfterASmallClient(t *testing.T) {
+	// Not parallel: tmuxEnv points TMUX_TMPDIR at its own server with t.Setenv.
 	_, tm := tmuxEnv(t)
 	cmd := exec.Command("tmux", "attach", "-t", "main")
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color")

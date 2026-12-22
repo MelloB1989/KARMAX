@@ -6,6 +6,7 @@ import (
 )
 
 func TestAJobKeepsItsWorktreeAndArtifactGlobs(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	if err := db.AddJob(Job{ID: "j1", Agent: "agent-01", Kind: JobBuild, Cmd: "make", Queued: t0,
 		Dir: "/work/wt/shop", Artifacts: []string{"out/**", "report.html"}}); err != nil {
@@ -25,6 +26,7 @@ func TestAJobKeepsItsWorktreeAndArtifactGlobs(t *testing.T) {
 }
 
 func TestATasksProjectIsReadFromTheLedger(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	if err := db.OpenTask("t1", "agent-01", "operator", t0); err != nil {
 		t.Fatal(err)
@@ -44,6 +46,7 @@ func TestATasksProjectIsReadFromTheLedger(t *testing.T) {
 }
 
 func TestOldArtifactsAreDroppedAndAJobsAreListed(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	for i, a := range []Artifact{
 		{Task: "t1", Job: "j1", Name: "old.log", Path: "/a/old.log", At: t0},
@@ -67,6 +70,7 @@ func TestOldArtifactsAreDroppedAndAJobsAreListed(t *testing.T) {
 }
 
 func TestAJobMovesOnlyFromTheStateItWasIn(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	if err := db.AddJob(Job{ID: "j1", Agent: "agent-01", Kind: JobBuild, Cmd: "make", State: JobQueued, Queued: t0}); err != nil {
 		t.Fatal(err)
@@ -87,6 +91,7 @@ func TestAJobMovesOnlyFromTheStateItWasIn(t *testing.T) {
 }
 
 func TestNewestJobsComeFirstWithinTheLimit(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	for i, id := range []string{"j1", "j2", "j3"} {
 		if err := db.AddJob(Job{ID: id, Agent: "agent-01", Kind: JobBuild, Cmd: "make", State: JobDone, Queued: t0.Add(time.Duration(i) * time.Minute)}); err != nil {

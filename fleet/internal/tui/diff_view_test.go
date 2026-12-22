@@ -101,6 +101,7 @@ func dpress(v *DiffView, c *Ctx, keys ...string) tea.Cmd {
 }
 
 func TestDiffGoldens(t *testing.T) {
+	t.Parallel()
 	for _, sz := range [][2]int{{80, 24}, {120, 40}, {200, 60}} {
 		for _, side := range []bool{false, true} {
 			v, c := testDiffView()
@@ -117,6 +118,7 @@ func TestDiffGoldens(t *testing.T) {
 }
 
 func TestDiffExactSizes(t *testing.T) {
+	t.Parallel()
 	for _, sz := range [][2]int{{0, 0}, {10, 3}, {30, 6}, {59, 20}, {60, 20}, {100, 12}, {300, 80}} {
 		for _, keys := range [][]string{nil, {"s"}, {"f"}, {"w"}, {"n", "n", "n"}} {
 			v, c := testDiffView()
@@ -134,6 +136,7 @@ func TestDiffExactSizes(t *testing.T) {
 }
 
 func TestDiffNarrowIsUnified(t *testing.T) {
+	t.Parallel()
 	v, c := testDiffView()
 	v.View(c, 80, 24)
 	dpress(v, c, "s")
@@ -147,6 +150,7 @@ func TestDiffNarrowIsUnified(t *testing.T) {
 }
 
 func TestDiffTintsChanges(t *testing.T) {
+	t.Parallel()
 	v, c := testDiffView()
 	add, del := diffTints(c.Theme)
 	got := v.View(c, 120, 40)
@@ -159,6 +163,7 @@ func TestDiffTintsChanges(t *testing.T) {
 }
 
 func TestDiffHunksAndFiles(t *testing.T) {
+	t.Parallel()
 	v, c := testDiffView()
 	v.View(c, 120, 40)
 	dpress(v, c, "n")
@@ -187,6 +192,7 @@ func TestDiffHunksAndFiles(t *testing.T) {
 }
 
 func TestDiffSearch(t *testing.T) {
+	t.Parallel()
 	v, c := testDiffView()
 	v.View(c, 120, 40)
 	dpress(v, c, "/")
@@ -217,6 +223,7 @@ func typeKeys(v *DiffView, c *Ctx, s string) {
 }
 
 func TestDiffTimelineLoads(t *testing.T) {
+	t.Parallel()
 	v, c := testDiffView()
 	var asked []string
 	v.Load = func(it fleetapi.TimelineItem) tea.Cmd {
@@ -250,6 +257,7 @@ func TestDiffTimelineLoads(t *testing.T) {
 }
 
 func TestDiffWorkTreeToggle(t *testing.T) {
+	t.Parallel()
 	v, c := testDiffView()
 	v.SetWorkTree(&fleetapi.Diff{Files: gitdiff.Parse(wtText)})
 	if v.Shown() != v.committed {
@@ -289,6 +297,7 @@ func checkSafe(t *testing.T, name, s string) {
 }
 
 func TestDiffEscapesWhatItDraws(t *testing.T) {
+	t.Parallel()
 	tl := testTimeline()
 	tl.Items[1].Subject = "relay\x1b]0;owned\x07 \x1b[2J\x1b[31mred\r\nnext"
 	tl.Items[2].Short = "c\x1b[2J"
@@ -316,6 +325,7 @@ func TestDiffEscapesWhatItDraws(t *testing.T) {
 }
 
 func TestDiffShowsLineEndings(t *testing.T) {
+	t.Parallel()
 	text := "diff --git a/w.txt b/w.txt\n--- a/w.txt\n+++ b/w.txt\n@@ -1,2 +1,2 @@\n" +
 		" one\n-two\r\n+two\n" +
 		"diff --git a/eol.txt b/eol.txt\n--- a/eol.txt\n+++ b/eol.txt\n@@ -1,2 +1,2 @@\n" +

@@ -25,6 +25,7 @@ import (
 // state dir), their bulk routes on the local network at FLEET_FILES_DEV_LAN
 // (none when unset).
 func TestDeskDevServer(t *testing.T) {
+	t.Parallel()
 	addr := os.Getenv("FLEET_DESK_DEV_ADDR")
 	if addr == "" {
 		t.Skip("FLEET_DESK_DEV_ADDR is not set")

@@ -18,6 +18,7 @@ func ev(t int64, event, tool string) []byte {
 }
 
 func TestPreThenPostSetsAndClearsCurrentTool(t *testing.T) {
+	t.Parallel()
 	e := newEventsSrc([]string{"agent-01"})
 	now := time.Unix(2000, 0)
 	e.handle("agent-01", ev(1990, "PreToolUse", "Bash"), now)
@@ -41,6 +42,7 @@ func TestPreThenPostSetsAndClearsCurrentTool(t *testing.T) {
 }
 
 func TestToolEventsStayOutOfTheStream(t *testing.T) {
+	t.Parallel()
 	e := newEventsSrc([]string{"agent-01"})
 	now := time.Unix(2000, 0)
 	for _, k := range []string{"PreToolUse", "PostToolUse", "tool_result"} {
@@ -66,6 +68,7 @@ func TestToolEventsStayOutOfTheStream(t *testing.T) {
 }
 
 func TestActivityBucketsAre15MinutesAndWindowed(t *testing.T) {
+	t.Parallel()
 	e := newEventsSrc([]string{"agent-01"})
 	now := time.Unix(100*86400, 0)
 	e.handle("agent-01", ev(now.Unix()-10, "Stop", ""), now)
@@ -89,6 +92,7 @@ func fakeDocker(t *testing.T) string {
 }
 
 func TestTailSurvivesTheFileBeingMoved(t *testing.T) {
+	// Not parallel: t.Setenv.
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	dir := filepath.Join(home, ".claude", "fleet")

@@ -9,6 +9,7 @@ import (
 // A slow look answers with the last answer at once, and looks again in the
 // background only once that is stale.
 func TestHeldCache(t *testing.T) {
+	t.Parallel()
 	var c heldCache
 	var mu sync.Mutex
 	now := time.Unix(1000, 0)

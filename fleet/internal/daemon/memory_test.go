@@ -17,6 +17,7 @@ func (r *recaller) Recall(_ context.Context, q string, limit int) (*memory.Resul
 }
 
 func TestRecallAsksTheMemoryAndIsOffWithoutOne(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	if _, err := f.Recall(context.Background(), "ram", 5); !errors.Is(err, ErrMemoryOff) {
 		t.Fatalf("no memory configured: err = %v", err)
@@ -32,6 +33,7 @@ func TestRecallAsksTheMemoryAndIsOffWithoutOne(t *testing.T) {
 // A suggestion goes to the orchestrator, which saves it or not with its own
 // tools: fleetd never writes memory.
 func TestASuggestionReachesTheOrchestratorWithWhoAndTheTask(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	f.Memory = &recaller{}
 	_ = f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0)
@@ -61,6 +63,7 @@ func TestASuggestionReachesTheOrchestratorWithWhoAndTheTask(t *testing.T) {
 // and the orchestrator. A login is a person's, never the operator's side,
 // whoever passes it on.
 func TestOperatorSideAssignersAreTheOperatorAndTheirSessions(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	for assigner, want := range map[string]bool{
 		"operator": true, "karmax": true, "relay-from-operator": true, "op@example.com": false,

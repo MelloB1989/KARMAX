@@ -26,6 +26,7 @@ func (r *mergeRig) cartBranch(t *testing.T) (*ledger.Task, string, string) {
 
 // A path with a non-ASCII letter, a space and a quote is still found risky: git quotes such names unless told not to.
 func TestARiskyPathWithAnyCharactersIsFound(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	name := `migrations/таблица "cart" 1.sql`
 	r.reported(t, name, "CREATE TABLE cart (id int);\n")
@@ -37,6 +38,7 @@ func TestARiskyPathWithAnyCharactersIsFound(t *testing.T) {
 
 // Under the ff strategy a branch with a merge commit is refused, at the queue and as a new commit: a rebase would drop it.
 func TestTheFFStrategyRefusesABranchWithMergeCommits(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	head := r.reported(t, "cart.go", "package cart\n")
 	_, branch, wt := r.cartBranch(t)
@@ -63,6 +65,7 @@ func TestTheFFStrategyRefusesABranchWithMergeCommits(t *testing.T) {
 
 // The risky paths are what the merge really changes on the current base: what they add after the approval gates again.
 func TestRiskyPathsAreRecomputedOnTheMergedResult(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	r.reported(t, "cart.go", "package cart\n")
 	m := r.queue(t)
@@ -91,6 +94,7 @@ func TestRiskyPathsAreRecomputedOnTheMergedResult(t *testing.T) {
 
 // The verdict is the last line of the closed reviewer task's final report, with this merge's nonce; nothing else counts.
 func TestTheReviewersVerdictCannotBeForged(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name     string
 		progress string // a progress note before the final report
@@ -169,6 +173,7 @@ func (r *mergeRig) boxThread(t *testing.T, task string) string {
 
 // Patterns are normalised and matched without regard to case; a bare name or a trailing / is a directory.
 func TestRiskyPatternsAreNormalisedAndMatchAnyCase(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		pat, name string
 		want      bool
@@ -195,6 +200,7 @@ func TestRiskyPatternsAreNormalisedAndMatchAnyCase(t *testing.T) {
 
 // A plan with an invalid risky pattern is refused at import: a pattern that matches nothing would let everything through.
 func TestAPlanWithABadRiskyPatternIsRefused(t *testing.T) {
+	t.Parallel()
 	f, _, _, repo := projectFleet(t, shopPlan)
 	if _, err := f.AddProject(context.Background(), fleetapi.ProjectAdd{ID: "shop", Repo: "shop"}, t0); err != nil {
 		t.Fatal(err)
@@ -215,6 +221,7 @@ func TestAPlanWithABadRiskyPatternIsRefused(t *testing.T) {
 
 // Settings that do not read hold the merge: no checks is not "no checks to pass".
 func TestUnreadableSettingsHoldTheMerge(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	r.reported(t, "cart.go", "package cart\n")
 	m := r.queue(t)
@@ -234,6 +241,7 @@ func TestUnreadableSettingsHoldTheMerge(t *testing.T) {
 
 // An approval holds for the head it was filed for: a new commit, or an approval of another head, leaves the gate pending.
 func TestAnApprovalHoldsOnlyForItsHead(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	r.reported(t, "migrations/001_cart.sql", "CREATE TABLE cart (id int);\n")
 	m := r.queue(t)
@@ -267,6 +275,7 @@ func TestAnApprovalHoldsOnlyForItsHead(t *testing.T) {
 
 // A new head's checks run in a worktree of their own, and the superseded one's goes at once.
 func TestASupersededHeadsWorktreeGoesAtOnce(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	first := r.reported(t, "cart.go", "package cart\n")
 	m := r.queue(t)
@@ -284,6 +293,7 @@ func TestASupersededHeadsWorktreeGoesAtOnce(t *testing.T) {
 
 // fleetctl merge cancel ends an open merge: its checks, its approval, its worktrees and its ref.
 func TestCancellingAMergeCleansUp(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	r.reported(t, "migrations/001_cart.sql", "CREATE TABLE cart (id int);\n")
 	m := r.queue(t)
@@ -311,6 +321,7 @@ func TestCancellingAMergeCleansUp(t *testing.T) {
 
 // The plan comes from the push remote's base after a fetch, never from the canonical working copy's branch.
 func TestThePlanImportsFromThePushRemotesBase(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	evil := strings.Replace(mergePlan, `risky: ["migrations/**"]`, `risky: []`, 1)
 	writeFile(t, filepath.Join(r.canon, ".fleet", "plan.yaml"), evil)

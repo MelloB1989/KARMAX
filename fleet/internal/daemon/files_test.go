@@ -122,6 +122,7 @@ func packTar(t *testing.T, paths ...string) *bytes.Buffer {
 }
 
 func TestADirectoryWithModesRoundTripsThroughTheContainer(t *testing.T) {
+	t.Parallel()
 	f, _, x := filesPool(t)
 	src := tree(t, t.TempDir())
 	n, err := f.PutFiles(context.Background(), "agent-03", "/work/inbox", packTar(t, src))
@@ -162,6 +163,7 @@ func TestADirectoryWithModesRoundTripsThroughTheContainer(t *testing.T) {
 }
 
 func TestADestinationOutsideWorkAndTmpIsRefused(t *testing.T) {
+	t.Parallel()
 	f, _, x := filesPool(t)
 	outside := t.TempDir()
 	if err := os.Symlink(outside, filepath.Join(x.root, "work/escape")); err != nil {
@@ -187,6 +189,7 @@ func TestADestinationOutsideWorkAndTmpIsRefused(t *testing.T) {
 }
 
 func TestSymlinkEscapesAreRefusedBothWays(t *testing.T) {
+	t.Parallel()
 	f, _, x := filesPool(t)
 	// Up: an archive carrying a link out, or a file through a link.
 	for name, mk := range map[string]func(root string) string{
@@ -223,6 +226,7 @@ func TestSymlinkEscapesAreRefusedBothWays(t *testing.T) {
 }
 
 func TestATransferOverTheCapIsCutWithAClearError(t *testing.T) {
+	t.Parallel()
 	f, _, x := filesPool(t)
 	f.cfg.Files.MaxBytes = 4096
 	big := filepath.Join(t.TempDir(), "big.bin")
@@ -253,6 +257,7 @@ func TestATransferOverTheCapIsCutWithAClearError(t *testing.T) {
 }
 
 func TestAttachedFilesAreInTheInboxBeforeTheBriefIsDelivered(t *testing.T) {
+	t.Parallel()
 	f, fb, x := filesPool(t)
 	inbox := filepath.Join(x.root, "work/inbox/T-att")
 	var sawFiles bool
@@ -297,6 +302,7 @@ func TestAttachedFilesAreInTheInboxBeforeTheBriefIsDelivered(t *testing.T) {
 }
 
 func TestRshRunsTheCommandInTheContainerAndReturnsItsExit(t *testing.T) {
+	t.Parallel()
 	f, _, x := filesPool(t)
 	var out bytes.Buffer
 	res, err := f.Rsh(context.Background(), "agent-03", []string{"sh", "-c", "cat; echo bad >&2; exit 7"}, strings.NewReader("hello"), &out)
@@ -325,6 +331,7 @@ func rawTar(t *testing.T, name, link string) []byte {
 }
 
 func TestAWorkerCopiesIntoItsAgentsContainer(t *testing.T) {
+	t.Parallel()
 	f, fb, x := filesPool(t)
 	a := f.cfg.Agents["agent-03"]
 	a.Slots = 2

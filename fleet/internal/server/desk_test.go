@@ -146,6 +146,7 @@ func deskSetup(t *testing.T) (*fakeDesk, http.Handler, http.Handler) {
 }
 
 func TestTheDeskIsTheOperatorsAlone(t *testing.T) {
+	t.Parallel()
 	d, api, tn := deskSetup(t)
 	routes := []struct{ method, path, body string }{
 		{"GET", "/v1/desk?lines=5", ""},
@@ -188,6 +189,7 @@ func TestTheDeskIsTheOperatorsAlone(t *testing.T) {
 // A word to a session's Claude Code names who it is from, since that is who
 // the session answers; a session that is not there is a 404.
 func TestASessionIsToldWhoIsAsking(t *testing.T) {
+	t.Parallel()
 	d, api, _ := deskSetup(t)
 	if rec := do(t, api, "POST", "/v1/desk/api/tell", "full", `{"from":"mira","text":"which branch are you on?"}`); rec.Code != 200 {
 		t.Fatalf("tell: %d %s", rec.Code, rec.Body)
@@ -204,6 +206,7 @@ func TestASessionIsToldWhoIsAsking(t *testing.T) {
 }
 
 func TestTheDesksRoutes(t *testing.T) {
+	t.Parallel()
 	d, api, _ := deskSetup(t)
 	rec := do(t, api, "GET", "/v1/desk?lines=9999", "full", "")
 	var l fleetapi.DeskList
@@ -241,6 +244,7 @@ func TestTheDesksRoutes(t *testing.T) {
 // The window's routes: the long poll, workspaces, moves, pastes and
 // downloads, each answering the desk's errors as the API does.
 func TestTheDesksWorkspaceAndPasteRoutes(t *testing.T) {
+	t.Parallel()
 	d, api, _ := deskSetup(t)
 	rec := do(t, api, "GET", "/v1/desk?since=abc&wait=999", "full", "")
 	var l fleetapi.DeskList
@@ -282,6 +286,7 @@ func TestTheDesksWorkspaceAndPasteRoutes(t *testing.T) {
 // names the device, not the program): any request a browser marks as a
 // page's is refused before it reaches anything.
 func TestAWebPageCannotActAsTheOperator(t *testing.T) {
+	t.Parallel()
 	d, _, tn := deskSetup(t)
 	for _, h := range []map[string]string{
 		{"Origin": "https://evil.example"},
@@ -308,6 +313,7 @@ func TestAWebPageCannotActAsTheOperator(t *testing.T) {
 }
 
 func TestNoDeskIsNotFound(t *testing.T) {
+	t.Parallel()
 	_, api := setup(t)
 	rec := do(t, api, "GET", "/v1/desk", "full", "")
 	if rec.Code != 404 || !strings.Contains(rec.Body.String(), "desk is off") {
@@ -321,6 +327,7 @@ func TestNoDeskIsNotFound(t *testing.T) {
 // A desk terminal is the operator's alone; anyone else is told no more
 // than about an agent not theirs.
 func TestADeskTerminalIsTheOperatorsAlone(t *testing.T) {
+	t.Parallel()
 	d, api, tn := deskSetup(t)
 	agent := tdo(t, tn, "GET", "/v1/term/agent-02?mode=watch", ramIP, "", "") // not lent to ram
 	rec := tdo(t, tn, "GET", "/v1/term/desk:api?mode=watch", ramIP, "", "")
@@ -349,6 +356,7 @@ func TestADeskTerminalIsTheOperatorsAlone(t *testing.T) {
 // same route; nothing resizes its window but the typist's own terminal,
 // and the client is gone when the viewer leaves.
 func TestATerminalOnADeskSession(t *testing.T) {
+	// Not parallel: t.Setenv; sets termFake.
 	real, err := exec.LookPath("tmux")
 	if err != nil {
 		t.Skip("no tmux")
@@ -436,6 +444,7 @@ func TestATerminalOnADeskSession(t *testing.T) {
 // The operator's skills are for the operator's side: the operator, the
 // console and agents read and download them; a guest and a sandbox do not.
 func TestSkillsAreForTheOperatorsSide(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	os.MkdirAll(filepath.Join(dir, "edit-video"), 0o755)
 	os.WriteFile(filepath.Join(dir, "edit-video", "SKILL.md"), []byte("---\ndescription: Cut a video\n---\n"), 0o644)
@@ -479,6 +488,7 @@ func TestSkillsAreForTheOperatorsSide(t *testing.T) {
 // The operator's notes for the karmax skill name their machines, accounts
 // and rules: their side reads them; an agent's relay and a guest never do.
 func TestTheKarmaxSkillNotesAreForTheOperatorAlone(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	notes := filepath.Join(dir, "karmax-skill.md")
 	os.WriteFile(notes, []byte("# Machines\n- build-box: builds\n"), 0o600)
@@ -518,6 +528,7 @@ func TestTheKarmaxSkillNotesAreForTheOperatorAlone(t *testing.T) {
 // given its answer; an agent, a guest and a sandbox are not the operator's
 // sessions.
 func TestTheOperatorsSessionsAskTheOrchestrator(t *testing.T) {
+	t.Parallel()
 	f := &fake{}
 	api := Handler(f, Tokens{Full: "full", Relay: "relay", Console: "console"}, nil)
 	tn := Tailnet(api, tailnetWho, tagDevices(t), &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: t.TempDir()})

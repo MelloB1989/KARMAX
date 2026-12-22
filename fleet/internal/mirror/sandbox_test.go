@@ -25,6 +25,7 @@ func plantExt(t *testing.T, work, m, marker string) bool {
 // The ext::/insteadOf rewrite runs nothing: git in the checkout allows no
 // transport but a local path, whatever the checkout's config allows.
 func TestExtInsteadOfNeverRuns(t *testing.T) {
+	// Not parallel: fixture sets env with t.Setenv.
 	s, canon, hostCode := fixture(t)
 	ctx := context.Background()
 	if _, err := s.Out(ctx, "proj"); err != nil {
@@ -87,6 +88,7 @@ func dockerFixture(t *testing.T) (s *Syncer, canon, hostCode, base string) {
 // what the checkout's config runs runs there, with no network, and never
 // writes outside the code dir; the ext:: rewrite runs nowhere.
 func TestSandboxContainsPlantedConfig(t *testing.T) {
+	// Not parallel: dockerFixture sets env with t.Setenv.
 	s, canon, hostCode, base := dockerFixture(t)
 	t.Log("docker tests ran")
 	ctx := context.Background()
@@ -142,6 +144,7 @@ func TestSandboxContainsPlantedConfig(t *testing.T) {
 
 // The sync back runs upload-pack in the sandbox: the agents' branches come back.
 func TestSandboxSyncBack(t *testing.T) {
+	// Not parallel: dockerFixture sets env with t.Setenv.
 	s, canon, hostCode, _ := dockerFixture(t)
 	t.Log("docker tests ran")
 	ctx := context.Background()

@@ -20,6 +20,7 @@ import (
 )
 
 func TestAGuestRunGivesNoSkillsAndNoProjectsLibrary(t *testing.T) {
+	t.Parallel()
 	f, h, _ := tailnetSetup(t)
 	for _, body := range []string{
 		`{"brief":"x","project":"shop"}`,
@@ -48,6 +49,7 @@ func TestAGuestRunGivesNoSkillsAndNoProjectsLibrary(t *testing.T) {
 }
 
 func TestAProjectsLibraryIsTheFullScopesOnly(t *testing.T) {
+	t.Parallel()
 	_, api := setup(t)
 	for _, c := range []struct{ method, path string }{
 		{"GET", "/v1/projects/shop/skills"},
@@ -65,6 +67,7 @@ func TestAProjectsLibraryIsTheFullScopesOnly(t *testing.T) {
 // A guest who knows an operator's open task id cannot take it over: the
 // same id is the same run only from whoever ran it, with its scope.  The refusal is a 403.
 func TestAGuestCannotTakeOverAnotherRunnersOpenTask(t *testing.T) {
+	t.Parallel()
 	g := gatewaySetup(t)
 	kinds := daemon.EventsQuery{Kinds: []string{"fleet.assign", "fleet.relay", "fleet.close"}}
 	before, _ := g.fleet.Events(kinds)
@@ -108,17 +111,14 @@ func (b *homeBox) Rsh(ctx context.Context, argv []string, stdin io.Reader, stdou
 // End to end through the API on projects core's rows: a project's library is
 // filled and listed, and a --project run gets its skill before its brief.
 func TestAProjectsLibraryThroughTheAPIOnRealProjectRows(t *testing.T) {
+	t.Parallel()
 	cfg, err := config.Parse([]byte(gatewayYAML))
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg.StateDir = t.TempDir()
 	cfg.Projects.SkillsDir = filepath.Join(cfg.StateDir, "skills")
-	db, err := ledger.Open(filepath.Join(cfg.StateDir, "fleet.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
+	db := openLedger(t, filepath.Join(cfg.StateDir, "fleet.db"))
 	for _, p := range []ledger.Project{{ID: "shop", Lead: "lead-shop"}, {ID: "web", Lead: "lead-web"}} {
 		p.Repo, p.PlanPath, p.Base, p.State = p.ID, ".fleet/plan.yaml", "main", ledger.ProjectActive
 		if err := db.PutProject(p); err != nil {

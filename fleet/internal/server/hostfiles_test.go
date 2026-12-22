@@ -42,6 +42,7 @@ func hostSetup(t *testing.T) (home string, api, tn http.Handler, lan *LAN, ops O
 }
 
 func TestFleetdsFilesAreTheOperatorsAlone(t *testing.T) {
+	t.Parallel()
 	_, api, tn, _, _ := hostSetup(t)
 	routes := []struct{ method, path, body string }{
 		{"GET", "/v1/files?path=~", ""},
@@ -70,6 +71,7 @@ func TestFleetdsFilesAreTheOperatorsAlone(t *testing.T) {
 }
 
 func TestFleetdsFilesRoutes(t *testing.T) {
+	t.Parallel()
 	home, api, _, _, _ := hostSetup(t)
 	// A big folder is gzipped on the way.
 	for i := range 300 {
@@ -140,6 +142,7 @@ func TestFleetdsFilesRoutes(t *testing.T) {
 // The local network takes the bytes, with the token the API gave, over
 // TLS whose certificate is the one the API named; nothing else.
 func TestTheLANCarriesFilesForTheTokensHolderAlone(t *testing.T) {
+	t.Parallel()
 	_, api, _, lan, ops := hostSetup(t)
 	rec := do(t, api, "GET", "/v1/files/lan", "full", "")
 	var l fleetapi.FileLAN
@@ -196,6 +199,7 @@ func TestTheLANCarriesFilesForTheTokensHolderAlone(t *testing.T) {
 }
 
 func TestLANAddrsLeaveOutTheTailnetAndContainers(t *testing.T) {
+	t.Parallel()
 	for name, want := range map[string]bool{"docker0": true, "br-61adf5efd455": true, "tailscale0": true, "veth12": true,
 		"fleet-sandbox": true, "eth0": false, "wlan0": false, "en0": false} {
 		if got := virtualIf(name); got != want {

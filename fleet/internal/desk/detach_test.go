@@ -14,6 +14,7 @@ import (
 // session and process group, so neither launchd's end of fleetd's job nor
 // a signal to its group reaches it.
 func TestTheServerLeavesFleetdsProcessGroup(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	d.create(fleetapi.DeskCreate{Name: "a", Dir: "~", Command: "shell"})
 	pid, err := strconv.Atoi(d.tmux("display-message", "-p", "#{pid}"))

@@ -20,6 +20,7 @@ func anc(a, b string) bool {
 }
 
 func TestOutgoing(t *testing.T) {
+	t.Parallel()
 	canon := map[string]string{
 		"refs/heads/main":                 "b",
 		"refs/remotes/origin/main":        "c", // origin ahead: origin's goes out
@@ -56,6 +57,7 @@ func TestOutgoing(t *testing.T) {
 }
 
 func TestPlanPush(t *testing.T) {
+	t.Parallel()
 	canon := map[string]string{
 		"refs/heads/main": "c", "refs/heads/same": "b", "refs/heads/new": "a", "refs/heads/moved": "c",
 		"refs/heads/fleet/agent-01": "c", "refs/tags/v1": "b", "refs/tags/v2": "a", "refs/fleet/snap/t/1": "c",
@@ -92,6 +94,7 @@ func TestPlanPush(t *testing.T) {
 }
 
 func TestPlanFetch(t *testing.T) {
+	t.Parallel()
 	canon := map[string]string{
 		"refs/heads/main": "a", "refs/heads/fleet/agent-01/same": "b", "refs/heads/fleet/agent-01/behind": "a",
 		"refs/heads/fleet/agent-01/ahead": "c", "refs/heads/fleet/agent-01/rebased": "c", "refs/heads/fleet/agent-01/busy": "a",
@@ -139,6 +142,7 @@ func TestPlanFetch(t *testing.T) {
 }
 
 func TestTakeable(t *testing.T) {
+	t.Parallel()
 	own := func(task string) bool { return task == "T1" }
 	for r, want := range map[string]bool{
 		"refs/heads/fleet/agent-01/x":        true,

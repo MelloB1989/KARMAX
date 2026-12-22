@@ -13,6 +13,7 @@ import (
 // fleetd's own cwd under systemd is the operator's home: a native relay's
 // claude ran there and left a transcript in it every five minutes.
 func TestANativeRelayRunsInItsOwnDirNotFleetdsCwd(t *testing.T) {
+	// Not parallel: t.Setenv.
 	bin := t.TempDir()
 	logFile := filepath.Join(t.TempDir(), "cwd")
 	stream := filepath.Join(t.TempDir(), "stream")

@@ -80,6 +80,7 @@ var pathValue = regexp.MustCompile(`\{[a-z]+(\.\.\.)?\}`)
 // added later: the walk is over the router's own index, so a new route with
 // no rule for guests fails here.
 func TestEveryRouteHasARuleForAGuest(t *testing.T) {
+	t.Parallel()
 	f, api := setup(t)
 	d := tagDevices(t)
 	nobody := tailnetWho[outIP]
@@ -179,6 +180,7 @@ func guestSetup(t *testing.T) (*fake, http.Handler) {
 }
 
 func TestAGuestSeesOnlyItsLentAgentsAndOwnTasks(t *testing.T) {
+	t.Parallel()
 	f, h := guestSetup(t)
 	get := func(path string, v any) {
 		t.Helper()
@@ -245,6 +247,7 @@ func TestAGuestSeesOnlyItsLentAgentsAndOwnTasks(t *testing.T) {
 // A guest's own task on an agent no longer lent to it may be read and
 // closed, but nothing more is sent to that agent.
 func TestAGuestSendsNothingToAnAgentNoLongerLent(t *testing.T) {
+	t.Parallel()
 	f, h := guestSetup(t)
 	for _, c := range []struct {
 		path, body string
@@ -270,6 +273,7 @@ func TestAGuestSendsNothingToAnAgentNoLongerLent(t *testing.T) {
 // An agent lent to two devices serves one guest at a time: the other may not
 // copy files with it, type into it, or read its screen meanwhile.
 func TestAGuestMayNotTouchALentAgentAtWorkForAnotherGuest(t *testing.T) {
+	t.Parallel()
 	f := &fake{}
 	api := Handler(guestOps{f}, Tokens{Full: "full"}, nil)
 	d := tagDevices(t)
@@ -296,6 +300,7 @@ func TestAGuestMayNotTouchALentAgentAtWorkForAnotherGuest(t *testing.T) {
 }
 
 func TestAGuestRunsOnlyOnItsLentAgents(t *testing.T) {
+	t.Parallel()
 	f, h, _ := tailnetSetup(t)
 	if rec := tdo(t, h, "POST", "/v1/run", friendIP, "", `{"brief":"x","agent":"agent-03"}`); rec.Code != 403 || !strings.Contains(rec.Body.String(), "agent-03 is not lent to this device") {
 		t.Fatalf("an agent outside its lends: %d %s", rec.Code, rec.Body)
@@ -336,6 +341,7 @@ func TestAGuestRunsOnlyOnItsLentAgents(t *testing.T) {
 }
 
 func TestAGuestWithNothingLentRunsNothing(t *testing.T) {
+	t.Parallel()
 	f, api := setup(t)
 	d := tagDevices(t)
 	w := tailnetWho[outIP]
@@ -352,6 +358,7 @@ func TestAGuestWithNothingLentRunsNothing(t *testing.T) {
 }
 
 func TestAnAdminDeviceIsTheFullScope(t *testing.T) {
+	t.Parallel()
 	f, h, _ := tailnetSetup(t)
 	var who map[string]string
 	rec := tdo(t, h, "GET", "/v1/whoami", opIP, "", "")
@@ -379,6 +386,7 @@ func TestAnAdminDeviceIsTheFullScope(t *testing.T) {
 // A login is not admin by itself: the admin's login, and even the admin
 // device's name, on another device gets nothing, and knocks.
 func TestALoginAloneIsNotAdmin(t *testing.T) {
+	t.Parallel()
 	f, h, _, d := tailnetDevices(t)
 	for _, path := range []string{"/v1/whoami", "/v1/status", "/v1/access", "/v1/memory/recall?q=x"} {
 		if rec := tdo(t, h, "GET", path, evilIP, "", ""); rec.Code != 403 || !strings.Contains(rec.Body.String(), "may not use this fleet yet") {
@@ -395,6 +403,7 @@ func TestALoginAloneIsNotAdmin(t *testing.T) {
 }
 
 func TestAnUntaggedDeviceIsToldHowToAsk(t *testing.T) {
+	t.Parallel()
 	_, h, _ := tailnetSetup(t)
 	rec := tdo(t, h, "GET", "/v1/status", outIP, "", "")
 	if rec.Code != 403 || !strings.Contains(rec.Body.String(), "fleetctl access admin stranger-laptop.tail9abc.ts.net") {
@@ -405,6 +414,7 @@ func TestAnUntaggedDeviceIsToldHowToAsk(t *testing.T) {
 // With the access store unreadable the tailnet is shut; loopback with the
 // full token still works, so the operator can repair it.
 func TestAnUnreadableAccessStoreDeniesTheTailnet(t *testing.T) {
+	t.Parallel()
 	_, api := setup(t)
 	d := tagDevices(t)
 	d.broken = true
@@ -420,6 +430,7 @@ func TestAnUnreadableAccessStoreDeniesTheTailnet(t *testing.T) {
 }
 
 func TestAccessIsForAdminsOnly(t *testing.T) {
+	t.Parallel()
 	f, h, _ := tailnetSetup(t)
 	_, api := setup(t)
 	for _, c := range []struct {
@@ -456,6 +467,7 @@ func TestAccessIsForAdminsOnly(t *testing.T) {
 // scope's, on an ordinary agent) is let in; a guest's task, and any task on
 // a sandbox, are not.
 func TestOperatorWorkNeedsAnAdminAssignedTaskOnAnOrdinaryAgent(t *testing.T) {
+	t.Parallel()
 	f := &fake{}
 	h := Handler(sandboxOps{f}, Tokens{Full: "full", Relay: "relay"}, nil)
 	for _, c := range []struct {

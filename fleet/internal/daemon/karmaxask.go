@@ -71,7 +71,7 @@ func (f *Fleet) AskOrchestrator(ctx context.Context, from, text string, timeout 
 	}
 	wctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	tick := time.NewTicker(orchestratorAskPoll)
+	tick := time.NewTicker(f.orchestratorAskPoll)
 	defer tick.Stop()
 	for {
 		msgs, err := f.db.InboxOf(from, after)

@@ -48,6 +48,7 @@ func callbackOn(h http.Handler, listener, addr, path, auth string) int {
 // KARMAX's callback needs no fleet token, only the approval's own; a missing one is 401, a wrong one 403 whether or
 // not the approval is there.
 func TestAnApprovalCallbackIsCheckedByItsOwnToken(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	for i, c := range []struct {
 		path, auth string
@@ -73,6 +74,7 @@ func TestAnApprovalCallbackIsCheckedByItsOwnToken(t *testing.T) {
 
 // The callback is taken on the listener KARMAX reaches only: not on another, nor on a request that came on none.
 func TestAnApprovalCallbackIsOnItsListenerOnly(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	for _, l := range []string{"", "relay", "tailnet"} {
 		if got := callbackOn(h, l, "192.0.2.1:4000", "/v1/approvals/7/callback", "cb-token"); got != 404 {
@@ -87,6 +89,7 @@ func TestAnApprovalCallbackIsOnItsListenerOnly(t *testing.T) {
 // Ten tries a minute at one approval from an address; the eleventh is refused before its token is looked at, while
 // the same address still answers another approval (KARMAX answers many from one).
 func TestAnApprovalCallbackIsRateLimitedPerApproval(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	for i := range 10 {
 		if got := callbackOn(h, "api", "192.0.2.5:4000", "/v1/approvals/9/callback", "guess"); got != 403 {
@@ -112,6 +115,7 @@ func TestAnApprovalCallbackIsRateLimitedPerApproval(t *testing.T) {
 
 // An address spreading guesses over many approvals is held to 120 a minute in all.
 func TestAnApprovalCallbackIsRateLimitedPerAddressToo(t *testing.T) {
+	t.Parallel()
 	l := newCallbackLimit()
 	now := time.Now()
 	for i := range 120 {
@@ -130,6 +134,7 @@ func TestAnApprovalCallbackIsRateLimitedPerAddressToo(t *testing.T) {
 // A project's gates are decided only by a caller verified as the operator; any by in the body is ignored, and a
 // lead's token decides nothing.
 func TestOnlyTheOperatorsIdentityReachesADecision(t *testing.T) {
+	t.Parallel()
 	f := &fake{}
 	h := Handler(f, Tokens{Full: "full", Relay: "relay", Operator: "op-token",
 		Leads: func(tok string) (string, bool) { return "shop", tok == "lead-token" }}, nil)
@@ -156,6 +161,7 @@ func TestOnlyTheOperatorsIdentityReachesADecision(t *testing.T) {
 
 // An approval's code goes through to fleetd, which checks it.
 func TestTheApprovalCodeReachesFleetd(t *testing.T) {
+	t.Parallel()
 	f := &fake{}
 	h := Handler(f, Tokens{Full: "full", Relay: "relay", Operator: "op-token"}, nil)
 	if rec := do(t, h, "POST", "/v1/approvals/1/approve", "op-token", `{"code":" 123456 "}`); rec.Code != 200 {
@@ -168,6 +174,7 @@ func TestTheApprovalCodeReachesFleetd(t *testing.T) {
 
 // A lead's token reads, runs tasks and queues merges as its lead; it never decides, nor reaches secrets or the gateway.
 func TestALeadTokenIsScopedToItsLead(t *testing.T) {
+	t.Parallel()
 	f := &fake{}
 	h := Handler(f, Tokens{Full: "full", Relay: "relay", Operator: "op-token",
 		Leads: func(tok string) (string, bool) { return "shop", tok == "lead-token" }}, nil)

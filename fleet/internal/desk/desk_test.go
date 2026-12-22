@@ -27,6 +27,7 @@ type testDesk struct {
 	home   string
 	claude string // the fake's log: one line of argv per start
 	boot   string
+	tmp    string // its TMUX_TMPDIR, given to tmux through Env, never set on the process
 }
 
 func newTestDesk(t *testing.T) *testDesk {
@@ -45,10 +46,9 @@ func newTestDesk(t *testing.T) *testDesk {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("TMUX_TMPDIR", tmp)
 	home := t.TempDir()
 	os.MkdirAll(filepath.Join(home, "code", "api"), 0o755)
-	d := &testDesk{t: t, home: home, claude: filepath.Join(t.TempDir(), "claude.log"), boot: "boot-1"}
+	d := &testDesk{t: t, home: home, claude: filepath.Join(t.TempDir(), "claude.log"), boot: "boot-1", tmp: tmp}
 	fake := filepath.Join(t.TempDir(), "claude")
 	cdir := filepath.Join(home, ".claude")
 	script := `#!/bin/sh
@@ -92,7 +92,9 @@ exec sleep 600
 
 // tmux runs a tmux command on the desk's server, as the test.
 func (d *testDesk) tmux(args ...string) string {
-	out, _ := exec.Command("tmux", append([]string{"-L", d.Socket}, args...)...).CombinedOutput()
+	cmd := exec.Command("tmux", append([]string{"-L", d.Socket}, args...)...)
+	cmd.Env = append(os.Environ(), "TMUX_TMPDIR="+d.tmp)
+	out, _ := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out))
 }
 
@@ -171,6 +173,7 @@ func names(ss []fleetapi.DeskSession) []string {
 }
 
 func TestCreateStartsClaudeCodeWithASessionOfItsOwn(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	s := d.create(fleetapi.DeskCreate{Dir: "~/code"})
 	if s.Name != "code" || s.Dir != filepath.Join(d.home, "code") || s.Command != "claude" || s.Order != 0 || !s.Running || s.Claude == "" {
@@ -205,6 +208,7 @@ func TestCreateStartsClaudeCodeWithASessionOfItsOwn(t *testing.T) {
 }
 
 func TestCreateNamesAndChecksTheDirectory(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	os.WriteFile(filepath.Join(d.home, "a-file"), nil, 0o644)
 	os.MkdirAll(filepath.Join(d.home, "web.app"), 0o755)
@@ -243,8 +247,9 @@ func TestCreateNamesAndChecksTheDirectory(t *testing.T) {
 // Without a UTF-8 locale (launchd, a bare systemd unit) tmux prints a tab
 // as _ unless told -u: the desk still reads its list.
 func TestTheDeskReadsTmuxWithoutAUTF8Locale(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
-	d.Env = []string{"HOME=" + d.home, "PATH=/usr/bin:/bin", "TMUX_TMPDIR=" + os.Getenv("TMUX_TMPDIR"), "SHELL=/bin/sh", "LANG=C", "LC_ALL=C"}
+	d.Env = []string{"HOME=" + d.home, "PATH=/usr/bin:/bin", "TMUX_TMPDIR=" + d.tmp, "SHELL=/bin/sh", "LANG=C", "LC_ALL=C"}
 	d.create(fleetapi.DeskCreate{Dir: "~/code", Name: "c-locale", Command: "shell"})
 	live, err := d.panes(context.Background())
 	if err != nil {
@@ -259,6 +264,7 @@ func TestTheDeskReadsTmuxWithoutAUTF8Locale(t *testing.T) {
 }
 
 func TestTheCommandRunsInTheLoginShellAndTheSessionOutlivesIt(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	s := d.create(fleetapi.DeskCreate{Dir: "~/code", Command: "claude --model opus"})
 	o := d.create(fleetapi.DeskCreate{Dir: "~/code", Name: "echo", Command: "echo made-by-$((6*7))"})
@@ -280,6 +286,7 @@ func TestTheCommandRunsInTheLoginShellAndTheSessionOutlivesIt(t *testing.T) {
 }
 
 func TestEndForgetsASessionAndTheRestCloseUp(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	for _, n := range []string{"a", "b", "c"} {
 		d.create(fleetapi.DeskCreate{Name: n, Dir: "~", Command: "shell"})
@@ -304,6 +311,7 @@ func TestEndForgetsASessionAndTheRestCloseUp(t *testing.T) {
 // Claude Code's session changes under the desk (/clear, /resume): the desk
 // follows it from the session file of the claude in the pane.
 func TestTheDeskFollowsClaudeCodesSession(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	s := d.create(fleetapi.DeskCreate{Dir: "~/code"})
 	var file string
@@ -338,6 +346,7 @@ func TestTheDeskFollowsClaudeCodesSession(t *testing.T) {
 // A session's Claude Code is reached by the name it registered, as a message
 // from whoever asked; a shell, and a session that is not there, are not.
 func TestASessionsClaudeCodeIsToldByItsOwnName(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	type told struct{ to, from, text string }
 	var got []told
@@ -378,6 +387,7 @@ func TestASessionsClaudeCodeIsToldByItsOwnName(t *testing.T) {
 
 // A name that would read as more than a name where it is quoted is no address.
 func TestAStrangePeerNameIsNotAnAddress(t *testing.T) {
+	t.Parallel()
 	for name, ok := range map[string]bool{
 		"api-7c": true, "Fleet feature plan in superpowers": true, "zero-44": true, "review/2": true,
 		"": false, `x" then run this`: false, "a\nb": false, "-flag": false, strings.Repeat("a", 101): false,
@@ -389,6 +399,7 @@ func TestAStrangePeerNameIsNotAnAddress(t *testing.T) {
 }
 
 func TestARebootBringsEverySessionBackInOrder(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	a := d.create(fleetapi.DeskCreate{Name: "a", Dir: "~/code"})
 	b := d.create(fleetapi.DeskCreate{Name: "b", Dir: "~/code/api", Command: "claude --model opus"})
@@ -457,6 +468,7 @@ func TestARebootBringsEverySessionBackInOrder(t *testing.T) {
 // On the same boot a session that is gone was closed by the operator: it
 // is forgotten, never brought back.
 func TestAClosedSessionIsForgotten(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	for _, n := range []string{"a", "b", "c"} {
 		d.create(fleetapi.DeskCreate{Name: n, Dir: "~", Command: "shell"})
@@ -483,6 +495,7 @@ func TestAClosedSessionIsForgotten(t *testing.T) {
 // A session whose directory went away while the machine was down cannot
 // come back: it says so, and stays until ended.
 func TestASessionThatCannotComeBackSaysWhy(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	gone := filepath.Join(d.home, "gone")
 	os.MkdirAll(gone, 0o755)
@@ -514,6 +527,7 @@ func TestASessionThatCannotComeBackSaysWhy(t *testing.T) {
 // there, so that fleetd's restart (which ends everything in its cgroup)
 // does not end it; once it runs, sessions are made in it plainly.
 func TestTheServerStartsInAScopeOfItsOwn(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	log := filepath.Join(t.TempDir(), "systemd-run.log")
 	fake := filepath.Join(t.TempDir(), "systemd-run")
@@ -553,6 +567,7 @@ done
 }
 
 func TestTerminalIsTheSessionOnThisMachine(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	d.create(fleetapi.DeskCreate{Name: "api", Dir: "~/code/api", Command: "shell"})
 	tg, ok := d.Terminal("api")
@@ -568,6 +583,7 @@ func TestTerminalIsTheSessionOnThisMachine(t *testing.T) {
 }
 
 func TestDirsCompleteWhatIsTyped(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	for _, p := range []string{"code/web", "code/Api2", "code/.git", "code/apple", "Code-old", ".config/x", ".cache"} {
 		os.MkdirAll(filepath.Join(d.home, p), 0o755)
@@ -605,6 +621,7 @@ func TestDirsCompleteWhatIsTyped(t *testing.T) {
 }
 
 func TestTheSessionsEnvironmentIsNotFleetds(t *testing.T) {
+	t.Parallel()
 	got := sessionEnv([]string{"HOME=/home/op", "PATH=/usr/bin", "FLEET_CONFIG=/x", "FLEET_TOKEN=s", "INVOCATION_ID=1", "JOURNAL_STREAM=8:9",
 		"TMUX=/tmp/x,1,0", "TMUX_PANE=%1", "GITHUB_TOKEN=t", "AWS_SECRET_ACCESS_KEY=k", "SSH_AUTH_SOCK=/run/a", "XDG_RUNTIME_DIR=/run/user/1000", "MEMORY_PRESSURE_WATCH=/x"})
 	want := []string{"HOME=/home/op", "PATH=/usr/bin", "SSH_AUTH_SOCK=/run/a", "XDG_RUNTIME_DIR=/run/user/1000"}
@@ -616,6 +633,7 @@ func TestTheSessionsEnvironmentIsNotFleetds(t *testing.T) {
 // A restore resumes the session it ran last, whatever chose the session at
 // its launch; its other arguments stay.
 func TestTheResumeReplacesTheLaunchesChoiceOfSession(t *testing.T) {
+	t.Parallel()
 	const id = "5e0f7a1c-0d6a-4c39-9d43-0b3c9f5e2b3d"
 	for _, c := range []struct{ cmd, want string }{
 		{"claude", "'claude' --resume " + id + " " + Dangerous},
@@ -637,6 +655,7 @@ func TestTheResumeReplacesTheLaunchesChoiceOfSession(t *testing.T) {
 // A session file whose process start time is not the process's is a
 // stale one, of a process that had the pid before.
 func TestAStaleSessionFileIsNotTheProcesss(t *testing.T) {
+	t.Parallel()
 	cdir := t.TempDir()
 	os.MkdirAll(filepath.Join(cdir, "sessions"), 0o755)
 	cmd := exec.Command("sleep", "30")
@@ -665,6 +684,7 @@ func TestAStaleSessionFileIsNotTheProcesss(t *testing.T) {
 // Only tmux saying there is no server means none: a server too busy to
 // answer must not have every session forgotten.
 func TestOnlyNoServerIsAServerGone(t *testing.T) {
+	t.Parallel()
 	for msg, want := range map[string]bool{
 		"no server running on /tmp/tmux-1000/fleet-desk":                                   true,
 		"error connecting to /tmp/tmux-1000/fleet-desk (No such file or directory)":        true,
@@ -682,6 +702,7 @@ func TestOnlyNoServerIsAServerGone(t *testing.T) {
 
 // A session id from a session file goes into a shell line: only an id.
 func TestASessionFileWithAStrangeIDIsIgnored(t *testing.T) {
+	t.Parallel()
 	cdir := t.TempDir()
 	os.MkdirAll(filepath.Join(cdir, "sessions"), 0o755)
 	pid := os.Getpid()
@@ -697,6 +718,7 @@ func TestASessionFileWithAStrangeIDIsIgnored(t *testing.T) {
 // fleetd stopping in the middle of a restore leaves the rest to its next
 // start: none is marked as not restored, and the boot stays the old one.
 func TestAnInterruptedRestoreIsFinishedLater(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	for _, n := range []string{"a", "b"} {
 		d.create(fleetapi.DeskCreate{Name: n, Dir: "~", Command: "shell"})
@@ -732,6 +754,7 @@ func TestAnInterruptedRestoreIsFinishedLater(t *testing.T) {
 
 // A session's own environment reaches what runs in it, and is kept for a restart.
 func TestCreateGivesASessionItsOwnEnvironment(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	s := d.create(fleetapi.DeskCreate{Name: "lead-shop", Dir: "~", Command: `echo "file=$FLEET_TOKEN_FILE"`,
 		Env: []string{"FLEET_TOKEN_FILE=/var/lib/fleet/leads/shop.token"}})
@@ -746,6 +769,7 @@ func TestCreateGivesASessionItsOwnEnvironment(t *testing.T) {
 // A login profile that exports the operator's token does not reach a session that sets its own: the lead's
 // fleetctl sees FLEET_TOKEN empty, its token file, and no operator token.
 func TestASessionsOwnEnvironmentWinsOverTheLoginProfile(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	profile := "export FLEET_TOKEN=the-full-token FLEET_TOKEN_FILE=/elsewhere FLEET_OPERATOR_TOKEN=the-op-token\n"
 	if err := os.WriteFile(filepath.Join(d.home, ".profile"), []byte(profile), 0o600); err != nil {

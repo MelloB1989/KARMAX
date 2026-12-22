@@ -70,6 +70,7 @@ s1
 `
 
 func TestParseSnapshot(t *testing.T) {
+	t.Parallel()
 	o, err := parseSnapshot("agent-03", []byte(snapshot), time.Unix(1791427800, 0))
 	if err != nil {
 		t.Fatal(err)
@@ -92,6 +93,7 @@ func TestParseSnapshot(t *testing.T) {
 }
 
 func TestParseSnapshotWithADeadPane(t *testing.T) {
+	t.Parallel()
 	o, err := parseSnapshot("agent-03", []byte("==pane==\n==current==\n==agents==\n[]\n==owners==\n==status==\n==transcripts==\n==events==\n"), time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -104,6 +106,7 @@ func TestParseSnapshotWithADeadPane(t *testing.T) {
 // A container Docker could not start is observed as down, with Docker's
 // error, and nothing is exec'd into it.
 func TestObserveReportsAContainerDockerFailedToStart(t *testing.T) {
+	t.Parallel()
 	r := &fakeRunner{answer: func([]string) (string, error) {
 		return "false\texited\terror mounting \"/home/op/code\": no such device", nil
 	}}
@@ -114,6 +117,7 @@ func TestObserveReportsAContainerDockerFailedToStart(t *testing.T) {
 }
 
 func TestObserveRunsOneExecAndSetsContainerUp(t *testing.T) {
+	t.Parallel()
 	r := &fakeRunner{answer: func(argv []string) (string, error) {
 		if slices.Contains(argv, "inspect") {
 			return "true", nil
@@ -130,6 +134,7 @@ func TestObserveRunsOneExecAndSetsContainerUp(t *testing.T) {
 }
 
 func TestObserveOfAStoppedContainerExecsNothing(t *testing.T) {
+	t.Parallel()
 	r := &fakeRunner{answer: func(argv []string) (string, error) { return "false", nil }}
 	o, err := newAgent(r).Observe(context.Background(), time.Now())
 	if err != nil || o.ContainerUp || len(r.calls) != 1 {
@@ -146,6 +151,7 @@ func lastScript(r *fakeRunner) (string, []string) {
 // Rotation and restarts never type into the pane: they write the session to
 // start from and kill the pane, and agent-run starts the next one.
 func TestRestartWritesNextAndKillsThePane(t *testing.T) {
+	t.Parallel()
 	r := &fakeRunner{}
 	a := newAgent(r)
 	if err := a.Restart(context.Background(), "s1"); err != nil {
@@ -170,6 +176,7 @@ func TestRestartWritesNextAndKillsThePane(t *testing.T) {
 }
 
 func TestPromptTypesLiterallyThenEnter(t *testing.T) {
+	t.Parallel()
 	r := &fakeRunner{}
 	if err := newAgent(r).Prompt(context.Background(), "fix it; rm -rf $HOME"); err != nil {
 		t.Fatal(err)
@@ -184,6 +191,7 @@ func TestPromptTypesLiterallyThenEnter(t *testing.T) {
 
 // A slot's actions reach its own pane and directory, never slot 1's.
 func TestASlotsActionsGoToItsOwnPaneAndDirectory(t *testing.T) {
+	t.Parallel()
 	r := &fakeRunner{}
 	a := newAgent(r)
 	a.Name, a.Slot = "agent-03:2", 2
@@ -214,6 +222,7 @@ func TestASlotsActionsGoToItsOwnPaneAndDirectory(t *testing.T) {
 }
 
 func TestInterruptSendsEscapeToThePane(t *testing.T) {
+	t.Parallel()
 	r := &fakeRunner{}
 	if err := newAgent(r).Interrupt(context.Background()); err != nil {
 		t.Fatal(err)
@@ -239,6 +248,7 @@ func tarOf(files map[string]string) string {
 }
 
 func TestPullTranscriptSplitsMainAndSubagents(t *testing.T) {
+	t.Parallel()
 	r := &fakeRunner{answer: func(argv []string) (string, error) {
 		return tarOf(map[string]string{"-work/s1.jsonl": "{\"a\":1}\n", "-work/s1/subagents/agent-a.jsonl": "{\"b\":2}\n"}), nil
 	}}
@@ -252,6 +262,7 @@ func TestPullTranscriptSplitsMainAndSubagents(t *testing.T) {
 }
 
 func TestPullTranscriptOfAnUnknownSessionFails(t *testing.T) {
+	t.Parallel()
 	r := &fakeRunner{answer: func(argv []string) (string, error) { return tarOf(nil), nil }}
 	if _, err := newAgent(r).PullTranscript(context.Background(), "nope"); err == nil {
 		t.Fatal("want an error for a session with no transcript")
@@ -259,6 +270,7 @@ func TestPullTranscriptOfAnUnknownSessionFails(t *testing.T) {
 }
 
 func TestParseWorktrees(t *testing.T) {
+	t.Parallel()
 	out := `{"path":"/work/wt/fix","branch":"fleet/agent-03/fix","upstream":"origin/fleet/agent-03/fix","dirty":0,"unpushed":0}
 {"path":"/work/wt/wip","branch":"fleet/agent-03/wip","upstream":"","dirty":3,"unpushed":2}
 {"path":"/work/wt/pushed","branch":"fleet/agent-03/pushed","upstream":"","dirty":0,"unpushed":0}
@@ -288,6 +300,7 @@ func relayStream(to string, success bool, msg string) string {
 }
 
 func TestRelayArgv(t *testing.T) {
+	t.Parallel()
 	r := &fakeRunner{answer: func([]string) (string, error) { return relayStream("agent-03", true, "sent"), nil }}
 	a := newAgent(r)
 	if err := a.Relay(context.Background(), "agent-03", "agent-05", "please rebase onto main"); err != nil {
@@ -322,6 +335,7 @@ func TestRelayArgv(t *testing.T) {
 // A failed `claude agents` must read as "could not observe", never as "no
 // sessions" — which would restart every healthy agent on the host.
 func TestAFailedSessionListIsAnObservationFailure(t *testing.T) {
+	t.Parallel()
 	bad := strings.Replace(snapshot, "==agents==\n[", "==agents==\n!!FAILED\n[", 1)
 	if _, err := parseSnapshot("agent-03", []byte(bad), time.Now()); err == nil {
 		t.Fatal("a failed session list parsed as an observation")
@@ -332,6 +346,7 @@ func TestAFailedSessionListIsAnObservationFailure(t *testing.T) {
 }
 
 func TestSnapshotCarriesTheCurrentSession(t *testing.T) {
+	t.Parallel()
 	o, err := parseSnapshot("agent-03", []byte(snapshot), time.Now())
 	if err != nil || o.CurrentSession != "s1" {
 		t.Fatalf("current = %q, %v", o.CurrentSession, err)
@@ -341,6 +356,7 @@ func TestSnapshotCarriesTheCurrentSession(t *testing.T) {
 // The operator's inbox is on the ledger: a relay from them says how to reply
 // there, and how to ask and wait.
 func TestRelayFromTheOperatorSaysHowToReply(t *testing.T) {
+	t.Parallel()
 	r := &fakeRunner{answer: func([]string) (string, error) { return relayStream("agent-03", true, "sent"), nil }}
 	if err := newAgent(r).Relay(context.Background(), "agent-03", "operator", "stop and push"); err != nil {
 		t.Fatal(err)
@@ -373,6 +389,7 @@ const sentPane = `❯ [Pasted text #1 +11 lines]
 // lands while it is still taking it in: Prompt presses Enter again while the
 // input box still holds the paste, and stops once it is sent.
 func TestPromptPressesEnterAgainWhileThePasteWaits(t *testing.T) {
+	// Not parallel: sets promptSettle.
 	defer func(d time.Duration) { promptSettle = d }(promptSettle)
 	promptSettle = time.Millisecond
 	captures := 0
@@ -401,6 +418,7 @@ func TestPromptPressesEnterAgainWhileThePasteWaits(t *testing.T) {
 }
 
 func TestUnsentReadsOnlyTheInputBox(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		pane, text string
 		want       bool
@@ -418,6 +436,7 @@ func TestUnsentReadsOnlyTheInputBox(t *testing.T) {
 }
 
 func TestPromptStartingWithDashIsText(t *testing.T) {
+	t.Parallel()
 	r := &fakeRunner{}
 	if err := newAgent(r).Prompt(context.Background(), "-1 is not a flag"); err != nil {
 		t.Fatal(err)
@@ -431,6 +450,7 @@ func TestPromptStartingWithDashIsText(t *testing.T) {
 // session by that name: the agent's session is restarting, or rotating). A
 // relay is delivered only when the tool itself says so, for the receiver.
 func TestARelayIsDeliveredOnlyWhenSendMessageSaysSo(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, out string
 		ok        bool
@@ -458,6 +478,7 @@ func TestARelayIsDeliveredOnlyWhenSendMessageSaysSo(t *testing.T) {
 // Messages fleetctl tell queued while fleetd was away come with the
 // snapshot, oldest first; a line that is not a whole message is skipped.
 func TestTheSnapshotCarriesTheOutbox(t *testing.T) {
+	t.Parallel()
 	snap := "==pane==\n==current==\n==agents==\n[]\n==outbox==\n" +
 		`1700000002-9.json {"from":"agent-03","to":"karmax","text":"DONE T2","at":"2026-10-16T01:00:02Z"}` + "\n" +
 		`1700000001-9.json {"from":"agent-03","to":"operator","text":"DONE T1\nbranch x","at":"2026-10-16T01:00:01Z"}` + "\n" +
@@ -477,6 +498,7 @@ func TestTheSnapshotCarriesTheOutbox(t *testing.T) {
 }
 
 func TestAckOutboxRemovesOnlyTheNamedFiles(t *testing.T) {
+	t.Parallel()
 	r := &fakeRunner{}
 	if err := newAgent(r).AckOutbox(context.Background(), []string{"1-2.json", "3-4.json"}); err != nil {
 		t.Fatal(err)
@@ -491,6 +513,7 @@ func TestAckOutboxRemovesOnlyTheNamedFiles(t *testing.T) {
 // setsid and nohup, a dev server — is ended: it carries the session's id in
 // its environment, and nothing else does (claude itself does not).
 func TestKillSessionProcsEndsWhatTheSessionLeftRunning(t *testing.T) {
+	t.Parallel()
 	r := &fakeRunner{answer: func([]string) (string, error) { return "9147\n9150\n", nil }}
 	n, err := newAgent(r).KillSessionProcs(context.Background(), "961a95d2")
 	if err != nil || n != 2 {
@@ -509,6 +532,7 @@ func TestKillSessionProcsEndsWhatTheSessionLeftRunning(t *testing.T) {
 // The script itself, on this machine's /proc: the session's detached job dies;
 // the same session id under another agent, and another session, live on.
 func TestKillSessionProcsOnRealProcesses(t *testing.T) {
+	t.Parallel()
 	if _, err := os.Stat("/proc/self/environ"); err != nil {
 		t.Skip("no /proc")
 	}
@@ -556,6 +580,7 @@ func TestKillSessionProcsOnRealProcesses(t *testing.T) {
 // crowd the real error out of a failed look. (The shell opens a redirect, so
 // stderr must be sent away before the file is named.)
 func TestTheScriptsAreQuietAboutProcessesThatAreGone(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	if err := os.MkdirAll(home+"/.claude/sessions", 0o700); err != nil {
 		t.Fatal(err)
@@ -582,6 +607,7 @@ func TestTheScriptsAreQuietAboutProcessesThatAreGone(t *testing.T) {
 // no owner for it: reading one costs a handful of processes, and hundreds
 // of them, times every worker, kept a 4-core host's CPU at 100%.
 func TestTheSnapshotLooksOnlyAtLiveSessionsOwners(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	if err := os.MkdirAll(home+"/.claude/sessions", 0o700); err != nil {
 		t.Fatal(err)

@@ -115,6 +115,7 @@ func waitTyped(ft *fleetapi.FakeTerm, want string, d time.Duration) bool {
 
 // A link cut 50 KB into a 200 KB paste: whole on one connection, half on none (half is the hang).
 func TestALongPasteSurvivesASlowLinkThatDrops(t *testing.T) {
+	// Not parallel: sets minBackTerm, maxBackTerm.
 	fastRetry(t)
 	r := pasteRig(t)
 	r.press("enter")
@@ -143,6 +144,7 @@ func TestALongPasteSurvivesASlowLinkThatDrops(t *testing.T) {
 
 // A path typed while the link is down (an upload ending mid-reconnect) is typed once it is back.
 func TestWhatIsTypedWhileTheLinkIsDownGoesOnceItIsBack(t *testing.T) {
+	// Not parallel: sets minBackTerm, maxBackTerm.
 	fastRetry(t)
 	r := pasteRig(t)
 	r.press("enter")
@@ -163,6 +165,7 @@ func TestWhatIsTypedWhileTheLinkIsDownGoesOnceItIsBack(t *testing.T) {
 
 // A paste is one message, and keys typed while it is on its way go in one more.
 func TestAPasteIsOneMessageAndKeysQueuedBehindItAnother(t *testing.T) {
+	// Not parallel: sets minBackTerm, maxBackTerm.
 	fastRetry(t)
 	r := pasteRig(t)
 	r.press("enter")
@@ -186,6 +189,7 @@ func TestAPasteIsOneMessageAndKeysQueuedBehindItAnother(t *testing.T) {
 
 // A 2 MB paste is a few messages under 1 MiB; in 32 KB pieces it overran fleetd's 64 pending writes.
 func TestABigPasteIsAFewMessagesUnderFleetdsLimit(t *testing.T) {
+	t.Parallel()
 	r := pasteRig(t)
 	r.press("enter")
 	ft := r.term("api")
@@ -209,6 +213,7 @@ func TestABigPasteIsAFewMessagesUnderFleetdsLimit(t *testing.T) {
 
 // A paste that waited goes after the answers to tmux's attach queries, or tmux drops its bracket.
 func TestAPasteThatWaitedGoesAfterTmuxsQueriesAreAnswered(t *testing.T) {
+	// Not parallel: sets minBackTerm, maxBackTerm.
 	fastRetry(t)
 	r := pasteRig(t)
 	r.press("enter")
@@ -238,6 +243,7 @@ func TestAPasteThatWaitedGoesAfterTmuxsQueriesAreAnswered(t *testing.T) {
 
 // A multi-part paste cut after its first part goes on, on the next connection, where it stopped.
 func TestABigPasteCutBetweenPartsGoesOnWhereItStopped(t *testing.T) {
+	// Not parallel: sets partMax, minBackTerm, maxBackTerm.
 	fastRetry(t)
 	old := partMax
 	partMax = 64 << 10
@@ -268,6 +274,7 @@ func TestABigPasteCutBetweenPartsGoesOnWhereItStopped(t *testing.T) {
 
 // A paste the link keeps failing is given up after three tries, its bracket closed, and said.
 func TestAPasteTheLinkKeepsFailingIsClosedAndSaid(t *testing.T) {
+	// Not parallel: sets partMax, minBackTerm, maxBackTerm.
 	fastRetry(t)
 	old := partMax
 	partMax = 64 << 10
@@ -306,6 +313,7 @@ func TestAPasteTheLinkKeepsFailingIsClosedAndSaid(t *testing.T) {
 
 // A paste into a session another terminal holds, or too long, says so at once.
 func TestAPasteThatCannotBeTypedSaysWhy(t *testing.T) {
+	// Not parallel: sets maxPaste.
 	r := pasteRig(t)
 	r.press("enter")
 	ft := r.term("api")
@@ -329,6 +337,7 @@ func TestAPasteThatCannotBeTypedSaysWhy(t *testing.T) {
 
 // A paste the link never takes is dropped after a while, and said.
 func TestAPasteThatWaitsTooLongIsDroppedAndSaid(t *testing.T) {
+	// Not parallel: sets pasteKeep, minBackTerm, maxBackTerm.
 	old := pasteKeep
 	pasteKeep = 50 * time.Millisecond
 	t.Cleanup(func() { pasteKeep = old })
@@ -349,6 +358,7 @@ func TestAPasteThatWaitsTooLongIsDroppedAndSaid(t *testing.T) {
 
 // Ctrl+V while the link is down still sends the image; its path is typed once the link is back.
 func TestCtrlVWhileTheLinkIsDownStillPastes(t *testing.T) {
+	// Not parallel: sets minBackTerm, maxBackTerm.
 	fastRetry(t)
 	r := pasteRig(t)
 	r.c.Clipboard = &fakeClip{got: clipboard.Got{Image: "x"}, png: []byte("PNGDATA")}
@@ -358,21 +368,25 @@ func TestCtrlVWhileTheLinkIsDownStillPastes(t *testing.T) {
 	ft.Close()
 	tm := r.d.term("api")
 	eventually(t, "the terminal down", func() bool { st, _, _ := tm.status(); return st == termDown })
-	r.press("ctrl+v")
-	eventually(t, "the upload", func() bool { return len(deskCalls(r.f, "desk paste api clipboard-")) == 1 })
+	// ctrl+v is the upload and a toast, no timer: its result is waited for however slow a loaded machine makes it.
+	r.sendAll(runCmdFor(r.d.Update(deskKey("ctrl+v"), r.c), 10*time.Second))
+	if n := len(deskCalls(r.f, "desk paste api clipboard-")); n != 1 {
+		t.Fatalf("%d uploads", n)
+	}
 	if !strings.Contains(r.d.toast.Text, "typed into api once its link is back") {
 		t.Errorf("toast %q", r.d.toast.Text)
 	}
 	r.f.TermDown(false)
 	r.d.mgr.retryNow(tm)
 	ft2 := newTerm(r, "api", ft)
-	if !waitTyped(ft2, "/home/op/.karmax/fleet/desk-paste/clipboard-", 3*time.Second) {
+	if !waitTyped(ft2, "/home/op/.karmax/fleet/desk-paste/clipboard-", 10*time.Second) {
 		t.Fatalf("the image's path never arrived: %q", ft2.TypedText())
 	}
 }
 
 // A paste that would overflow what a terminal holds is dropped whole, and said.
 func TestAPasteOverTheQueueIsDroppedWhole(t *testing.T) {
+	// Not parallel: sets queueMax.
 	old := queueMax
 	queueMax = 1 << 10
 	t.Cleanup(func() { queueMax = old })
@@ -392,6 +406,7 @@ func TestAPasteOverTheQueueIsDroppedWhole(t *testing.T) {
 
 // A link lost just after fleetd read a paste is said once: fleetd may have lost it on the way to tmux.
 func TestALinkLostJustAsAPasteLandedIsSaid(t *testing.T) {
+	t.Parallel()
 	var said []string
 	b := newOutbox(func(s string) { said = append(said, s) })
 	b.begin(time.Now())
@@ -415,6 +430,7 @@ func TestALinkLostJustAsAPasteLandedIsSaid(t *testing.T) {
 
 // A paste on a terminal tmux has not drawn yet is bracketed all the same: tmux strips them for a program that did not ask.
 func TestAPasteBeforeTheFirstDrawIsBracketed(t *testing.T) {
+	t.Parallel()
 	m := newTermMgr(context.Background(), &stubClient{conns: make(chan *stubConn)})
 	tm := m.get("api", 80, 24)
 	if err := tm.paste("one\ntwo\n"); err != nil {

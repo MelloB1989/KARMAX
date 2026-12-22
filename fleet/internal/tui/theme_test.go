@@ -24,6 +24,7 @@ func contrast(a, b color.Color) float64 {
 }
 
 func TestEveryColorStaysVisibleOnALightBackground(t *testing.T) {
+	t.Parallel()
 	th := NewTheme(false)
 	white := color.RGBA{0xff, 0xff, 0xff, 0xff}
 	// Text is read; the frame, bars' empty cells and rules only need to be

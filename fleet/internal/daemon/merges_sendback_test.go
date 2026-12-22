@@ -11,6 +11,7 @@ import (
 // With auto_dispatch off, a failed check leaves the plan task ready with the
 // failure as its handoff, tells the lead, and starts nothing.
 func TestASendBackRespectsAutoDispatchOff(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, strings.Replace(mergePlan, `"go test ./..."`, `"make test-fail"`, 1))
 	r.reported(t, "cart.go", "package cart\n")
 	m := r.queue(t)

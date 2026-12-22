@@ -9,6 +9,7 @@ import (
 )
 
 func TestAMergeKeepsItsGatesAndCommits(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	id, err := db.AddMerge(Merge{Project: "shop", Item: "cart", Task: "t1", Repo: "shop", Branch: "fleet/a/cart", Base: "main",
 		Risky: []string{"migrations/001.sql"}, Head: "abc", Checked: "abc", At: t0})
@@ -32,6 +33,7 @@ func TestAMergeKeepsItsGatesAndCommits(t *testing.T) {
 }
 
 func TestOnlyOneOfTwoRacingMovesOfAMergeWins(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	id, _ := db.AddMerge(Merge{Project: "shop", Task: "t1", Repo: "shop", Branch: "b", Base: "main", State: MergeReady, At: t0})
 	won, err := db.UpdateMergeIf(id, MergeReady, MergeUpdate{State: ptrTo(MergeRunning)}, t0)
@@ -51,6 +53,7 @@ func TestOnlyOneOfTwoRacingMovesOfAMergeWins(t *testing.T) {
 }
 
 func TestAnApprovalKeepsItsAskAndTokenHash(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	id, err := db.AddApproval(Approval{Agent: "lead-shop", Tool: "merge", Reason: "risky", Kind: ApprovalMerge, Project: "shop", Ref: "1",
 		At: t0, Expires: t0.Add(time.Hour)})
@@ -76,6 +79,7 @@ func ptrTo[T any](v T) *T { return &v }
 
 // A ledger made by a fleetd before the merge pipeline's columns gets them added, and keeps its merges.
 func TestAnOlderLedgersMergesGetHeadCheckedAndNonce(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "ledger.db")
 	old, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
@@ -122,6 +126,7 @@ INSERT INTO merges(project, task, repo, branch, base, state, review, ci, at, upd
 
 // A decision moves only a pending request whose time has not run out, checked in the same statement.
 func TestADecisionNeverMovesAnExpiredRequest(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	id, err := db.AddApproval(Approval{Agent: "lead-shop", Tool: "merge", Kind: ApprovalMerge, At: t0, Expires: t0.Add(time.Minute)})
 	if err != nil {
@@ -137,6 +142,7 @@ func TestADecisionNeverMovesAnExpiredRequest(t *testing.T) {
 
 // Risky paths are kept as a JSON array, so a path may hold a newline; an older fleetd's newline-joined rows still read.
 func TestRiskyPathsAreAJSONArrayAndTheOldFormStillReads(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	for _, c := range []struct {
 		name   string

@@ -8,6 +8,7 @@ import (
 )
 
 func TestAJobLogIsReadByItsAgentTheProjectsLeadAndTheOperatorOnly(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	if err := f.db.PutProject(ledger.Project{ID: "shop", Repo: "shop", Lead: "agent-09"}); err != nil {
 		t.Fatal(err)

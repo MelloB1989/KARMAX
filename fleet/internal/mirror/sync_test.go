@@ -125,6 +125,7 @@ func fixtureIn(t *testing.T, tmp string) (s *Syncer, canon, hostCode string) {
 }
 
 func TestSyncOverLink(t *testing.T) {
+	// Not parallel: fixture sets env with t.Setenv.
 	s, canon, hostCode := fixture(t)
 	a := gitIn(t, canon, "rev-parse", "HEAD")
 	gitIn(t, canon, "tag", "v1")
@@ -266,6 +267,7 @@ func TestSyncOverLink(t *testing.T) {
 // Hooks and commands planted in the checkout (the agents') or in the mirror's
 // config never run: not from hooks/, not through core.hooksPath or core.fsmonitor.
 func TestPlantedHookDoesNotRun(t *testing.T) {
+	// Not parallel: fixture sets env with t.Setenv.
 	s, canon, hostCode := fixture(t)
 	ctx := context.Background()
 	if _, err := s.Out(ctx, "proj"); err != nil {
@@ -329,6 +331,7 @@ func notOurs(t *testing.T, m string) {
 // What an agent in the mirrors' group could once do to take over fleetd's
 // git: each is refused by the guard every git on the mirror passes first.
 func TestMirrorRefusesTampering(t *testing.T) {
+	// Not parallel: fixture sets env with t.Setenv.
 	for _, tc := range []struct {
 		name   string
 		tamper func(t *testing.T, m string)
@@ -380,6 +383,7 @@ func TestMirrorRefusesTampering(t *testing.T) {
 // Another user (an agent) gets EACCES on every write that once took over the
 // mirror. It needs root to act as another uid.
 func TestMirrorClosedToAgents(t *testing.T) {
+	// Not parallel: fixture sets env with t.Setenv.
 	if os.Getuid() != 0 {
 		t.Skip("needs root to run as another uid")
 	}
@@ -409,6 +413,7 @@ func TestMirrorClosedToAgents(t *testing.T) {
 // Rescue and snapshot refs planted in the checkout never come back, and a
 // rescue takes the next number after canonical's own.
 func TestPlantedRefsStayOnTheHost(t *testing.T) {
+	// Not parallel: fixture sets env with t.Setenv.
 	s, canon, hostCode := fixture(t)
 	ctx := context.Background()
 	if _, err := s.Out(ctx, "proj"); err != nil {
@@ -450,6 +455,7 @@ func TestPlantedRefsStayOnTheHost(t *testing.T) {
 
 // A first push goes in steps to a scratch ref, which is gone once it lands.
 func TestBootstrapInSteps(t *testing.T) {
+	// Not parallel: fixture sets env with t.Setenv; sets BootstrapChunk.
 	s, canon, _ := fixture(t)
 	for i := range 6 {
 		commit(t, canon, fmt.Sprint("f", i))
@@ -471,6 +477,7 @@ func TestBootstrapInSteps(t *testing.T) {
 // An existing checkout gets the mirror as origin; a directory that is no
 // checkout is one clear error, then left alone until it is moved away.
 func TestCheckoutBootstrap(t *testing.T) {
+	// Not parallel: fixture sets env with t.Setenv.
 	s, canon, hostCode := fixture(t)
 	ctx := context.Background()
 	w := filepath.Join(hostCode, "proj")
@@ -505,6 +512,7 @@ func TestCheckoutBootstrap(t *testing.T) {
 
 // A sync waiting for another gives up when its context does.
 func TestLockRespectsContext(t *testing.T) {
+	t.Parallel()
 	s := &Syncer{Host: "runner-1"}
 	if err := s.lock(context.Background()); err != nil {
 		t.Fatal(err)
@@ -533,6 +541,7 @@ func gitStdin(t *testing.T, dir, stdin string, args ...string) string {
 // Config an agent plants in its checkout to run a command: none that the
 // sandbox's git is told to ignore runs, even outside the sandbox.
 func TestPlantedCheckoutConfigDoesNotRun(t *testing.T) {
+	// Not parallel: fixture sets env with t.Setenv.
 	for _, tc := range []struct {
 		name  string
 		plant func(t *testing.T, canon, work, evil, marker string)
@@ -586,6 +595,7 @@ func TestPlantedCheckoutConfigDoesNotRun(t *testing.T) {
 }
 
 func TestDistinctUsers(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ out, want string }{
 		{"1001\n1002\n1003\n", ""},
 		{"0\n1002\n1003\n", "the ssh user is root"},
@@ -604,6 +614,7 @@ func TestDistinctUsers(t *testing.T) {
 
 // CheckUsers asks the host itself: root as code_user is refused.
 func TestCheckUsersOverLink(t *testing.T) {
+	// Not parallel: fixture sets env with t.Setenv.
 	s, _, _ := fixture(t)
 	s.CodeUser, s.AgentUser = "root", "nobody"
 	if err := s.CheckUsers(context.Background()); err == nil || !strings.Contains(err.Error(), "root") {
@@ -637,6 +648,7 @@ func startsInRoot(script string) bool {
 // Every script fleetd runs on the host starts from /: the ssh user's home
 // (cwd on arrival) may be closed to code_user and agent_user.
 func TestScriptsStartInRoot(t *testing.T) {
+	// Not parallel: fixture sets env with t.Setenv.
 	s, canon, _ := fixture(t)
 	var scripts []string
 	s.Remote = recording{s.Remote, &scripts}
@@ -665,6 +677,7 @@ func TestScriptsStartInRoot(t *testing.T) {
 // A sync works when fleetd's scripts arrive in a cwd they cannot read, as
 // sudo to code_user from the ssh user's 0700 home leaves them.
 func TestSyncFromAClosedCwd(t *testing.T) {
+	// Not parallel: t.Setenv, here and in fixture.
 	s, canon, _ := fixture(t)
 	t.Setenv("FLEET_TEST_CLOSED_CWD", t.TempDir())
 	ctx := context.Background()
@@ -680,6 +693,7 @@ func TestSyncFromAClosedCwd(t *testing.T) {
 
 // A guard that cannot check the mirror refuses it out loud, never with an empty error.
 func TestGuardFailsLoudly(t *testing.T) {
+	// Not parallel: fixture sets env with t.Setenv.
 	s, _, _ := fixture(t)
 	ctx := context.Background()
 	if _, err := s.Out(ctx, "proj"); err != nil {
@@ -717,6 +731,7 @@ func (r forging) Run(ctx context.Context, script string) ([]byte, error) {
 // sync with fleetd's words alone, a forged not-a-checkout is checked again,
 // and neither stops the next sync.
 func TestForgedSandboxOutput(t *testing.T) {
+	// Not parallel: fixture sets env with t.Setenv.
 	s, canon, _ := fixture(t)
 	ctx := context.Background()
 	if _, err := s.Out(ctx, "proj"); err != nil {
@@ -739,6 +754,7 @@ func TestForgedSandboxOutput(t *testing.T) {
 }
 
 func TestParseCodes(t *testing.T) {
+	t.Parallel()
 	sha := strings.Repeat("a", 40)
 	for out, ok := range map[string]bool{
 		"": true, "fleet-sync: held -\n": true, "fleet-sync: dirty " + sha + "\n": true,
@@ -754,6 +770,7 @@ func TestParseCodes(t *testing.T) {
 // A sandbox its context ends is killed by its own name; the run uses the
 // image by ID, and a hidden path that is not a directory is left unhidden, with a warning.
 func TestSandboxNamedKilledAndByID(t *testing.T) {
+	// Not parallel: fixture sets env with t.Setenv.
 	s, _, hostCode := fixture(t)
 	bin := t.TempDir()
 	log := filepath.Join(bin, "log")

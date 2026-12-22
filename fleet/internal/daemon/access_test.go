@@ -20,6 +20,7 @@ func sandboxed(f *Fleet) {
 // A task is admin work only when the full scope gives it, for the operator's
 // side, to an ordinary agent; and only admin work reads the operator's data.
 func TestAdminWorkIsTheFullScopesTaskOnAnOrdinaryAgent(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	sandboxed(f)
 	f.Tick(context.Background(), t0)
@@ -61,6 +62,7 @@ func TestAdminWorkIsTheFullScopesTaskOnAnOrdinaryAgent(t *testing.T) {
 // A guest's run goes only to its lent agents: picked among them, and a named
 // agent outside them is refused.
 func TestAGuestsRunGoesOnlyToItsLentAgents(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.Tick(context.Background(), t0)
 	ctx := context.Background()
@@ -87,6 +89,7 @@ func TestAGuestsRunGoesOnlyToItsLentAgents(t *testing.T) {
 }
 
 func TestAKnockIsRecordedAndToldOnce(t *testing.T) {
+	t.Parallel()
 	f, _, out := newFleet(t)
 	who := tailnet.Who{StableID: "nF1", Login: "friend@example.com", Node: "friend-laptop.tail1234.ts.net"}
 	for range 3 {
@@ -125,6 +128,7 @@ func TestAKnockIsRecordedAndToldOnce(t *testing.T) {
 // A task that was admin work stops being so when its agent becomes a
 // sandbox (fleet.yaml changed under it): the agent reads no secret.
 func TestAnAgentMadeASandboxLosesItsAdminWork(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.Tick(context.Background(), t0)
 	assignAs(t, f, "agent-05", "T1", "operator")

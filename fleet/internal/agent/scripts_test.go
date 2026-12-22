@@ -152,6 +152,7 @@ func (l *local) file(rel, body string) {
 }
 
 func TestSnapshotScriptForReal(t *testing.T) {
+	// Not parallel: newLocal sets env with t.Setenv.
 	l := newLocal(t)
 	pid := l.startPane("agent-03", "FLEET_AGENT=agent-03")
 	// Another agent's session in the shared registry: a process of ours with
@@ -199,6 +200,7 @@ func TestSnapshotScriptForReal(t *testing.T) {
 }
 
 func TestNextScriptForReal(t *testing.T) {
+	// Not parallel: newLocal sets env with t.Setenv.
 	l := newLocal(t)
 	l.startPane("agent-03")
 	ctx := context.Background()
@@ -230,6 +232,7 @@ func TestNextScriptForReal(t *testing.T) {
 }
 
 func TestTranscriptScriptsForReal(t *testing.T) {
+	// Not parallel: newLocal sets env with t.Setenv.
 	l := newLocal(t)
 	ctx := context.Background()
 	l.file(".claude/projects/-work/s1.jsonl", "{\"a\":1}\n")
@@ -266,6 +269,7 @@ func TestTranscriptScriptsForReal(t *testing.T) {
 }
 
 func TestWorktreesScriptForReal(t *testing.T) {
+	// Not parallel: t.Setenv, here and in newLocal.
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skip("jq not installed (it is in the image)")
 	}
@@ -349,6 +353,7 @@ func TestWorktreesScriptForReal(t *testing.T) {
 }
 
 func TestEventScriptRecordsPreToolUse(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skip("jq not installed")
 	}
@@ -390,6 +395,7 @@ func TestEventScriptRecordsPreToolUse(t *testing.T) {
 }
 
 func TestTmuxConfPinsSizeAndHasNoPrefix(t *testing.T) {
+	t.Parallel()
 	for _, bin := range []string{"tmux", "script"} {
 		if _, err := exec.LookPath(bin); err != nil {
 			t.Skip(bin + " not installed")
@@ -504,6 +510,7 @@ func isMouseKey(k string) bool {
 // The snapshot carries the pane's text, so a dialog that blocks claude
 // before it registers a session can be seen.
 func TestSnapshotCarriesThePanesScreen(t *testing.T) {
+	// Not parallel: newLocal sets env with t.Setenv.
 	l := newLocal(t)
 	text := "By proceeding, you accept all responsibility for actions taken while running in Bypass Permissions mode."
 	if out, err := exec.Command("tmux", "new-session", "-d", "-s", "main", "-x", "200", "-y", "50",
@@ -524,6 +531,7 @@ func TestSnapshotCarriesThePanesScreen(t *testing.T) {
 // the user settings and out of ~/.claude.json, and agent-run puts the shipped
 // settings.json back on every start, so that file has to carry the consent.
 func TestShippedSettingsSkipTheBypassDialogAndAgentRunReinstallsThem(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile("../../../packaging/fleet/home/settings.json")
 	if err != nil {
 		t.Fatal(err)
@@ -549,6 +557,7 @@ func TestShippedSettingsSkipTheBypassDialogAndAgentRunReinstallsThem(t *testing.
 // With HOME unwritable agent-run must not start claude (into the first-run
 // wizard): it logs agent-run.home_unwritable where fleetd reads it, and retries.
 func TestAgentRunHoldsOffWhileHomeIsUnwritable(t *testing.T) {
+	// Not parallel: newLocal sets env with t.Setenv.
 	if os.Getuid() == 0 {
 		t.Skip("root writes anywhere")
 	}
@@ -597,6 +606,7 @@ func TestAgentRunHoldsOffWhileHomeIsUnwritable(t *testing.T) {
 // bind is fixed at container start — but log agent-run.code_missing and exit
 // non-zero, so Docker's restart policy re-binds the mount.
 func TestAgentRunExitsWhenTheCodeDirIsEmpty(t *testing.T) {
+	// Not parallel: newLocal sets env with t.Setenv.
 	l := newLocal(t)
 	code := filepath.Join(t.TempDir(), "code")
 	if err := os.MkdirAll(code, 0o755); err != nil {
@@ -640,6 +650,7 @@ func TestAgentRunExitsWhenTheCodeDirIsEmpty(t *testing.T) {
 // Agents' commits carry the operator's trailer only: Claude Code's own
 // co-author line and PR footer are off.
 func TestShippedSettingsTurnClaudeAttributionOff(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile("../../../packaging/fleet/home/settings.json")
 	if err != nil {
 		t.Fatal(err)
@@ -656,6 +667,7 @@ func TestShippedSettingsTurnClaudeAttributionOff(t *testing.T) {
 // agent-run puts the image's skills under ~/.claude/skills and the fleet MCP
 // server into ~/.claude.json on every start, keeping what is already there.
 func TestAgentRunInstallsTheSkillsAndTheFleetMCPServerOnEveryStart(t *testing.T) {
+	// Not parallel: newLocal sets env with t.Setenv.
 	l := newLocal(t)
 	opt := t.TempDir()
 	for _, f := range []string{"skills/fleet-agent/SKILL.md", "skills/fleet-memory/SKILL.md"} {
@@ -712,6 +724,7 @@ func TestAgentRunInstallsTheSkillsAndTheFleetMCPServerOnEveryStart(t *testing.T)
 // wt's pre-remove hook runs, and Claude Code's WorktreeCreate and
 // WorktreeRemove hooks, which go through wt (a stand-in here).
 func TestWorktreeHookScript(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skip("jq not installed")
 	}

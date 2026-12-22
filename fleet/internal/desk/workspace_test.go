@@ -54,6 +54,7 @@ func inWorkspace(l fleetapi.DeskList, ws string) []string {
 // A desk.json from before workspaces: every session lands in Main, and
 // the first workspace is where a session asked for none goes.
 func TestEverySessionIsInAWorkspace(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	os.MkdirAll(filepath.Dir(d.State), 0o700)
 	old := `{"boot_id":"boot-1","sessions":[{"name":"old","dir":"` + d.home + `","command":"shell","order":0}]}`
@@ -89,6 +90,7 @@ func TestEverySessionIsInAWorkspace(t *testing.T) {
 }
 
 func TestSessionsMoveBetweenWorkspacesAndWithin(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	w, _ := d.CreateWorkspace(bg, fleetapi.DeskWorkspaceCreate{Name: "Two"})
 	for _, n := range []string{"a", "b", "c"} {
@@ -139,6 +141,7 @@ func TestSessionsMoveBetweenWorkspacesAndWithin(t *testing.T) {
 }
 
 func TestWorkspacesAreRenamedMovedAndRemoved(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	a, _ := d.CreateWorkspace(bg, fleetapi.DeskWorkspaceCreate{})
 	b, _ := d.CreateWorkspace(bg, fleetapi.DeskWorkspaceCreate{Name: "B", Layout: "main"})
@@ -186,6 +189,7 @@ func TestWorkspacesAreRenamedMovedAndRemoved(t *testing.T) {
 // What the sidebar shows of a session: Claude Code's state, the title it
 // gave the terminal without its spinner, where the pane is and its branch.
 func TestTheListSaysWhatEachSessionIsDoing(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	repo := filepath.Join(d.home, "code", "api")
 	os.MkdirAll(filepath.Join(repo, ".git"), 0o755)
@@ -209,6 +213,7 @@ func TestTheListSaysWhatEachSessionIsDoing(t *testing.T) {
 }
 
 func TestCleanTitle(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"✳ Fix the build":   "Fix the build",
 		"⠂ Scanning for x":  "Scanning for x",
@@ -227,6 +232,7 @@ func TestCleanTitle(t *testing.T) {
 // The long poll answers a change at once, and nothing until then; however
 // many windows wait, tmux is asked once a SnapEvery.
 func TestALongPollWaitsForAChange(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	calls := filepath.Join(t.TempDir(), "calls")
 	real, _ := exec.LookPath("tmux")
@@ -274,6 +280,7 @@ func TestALongPollWaitsForAChange(t *testing.T) {
 }
 
 func TestServerOptionsAreSet(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	d.create(fleetapi.DeskCreate{Dir: "~", Name: "a", Command: "shell"})
 	for _, c := range [][]string{{"-gv", "mouse", "on"}, {"-gv", "status", "off"}, {"-sv", "escape-time", "10"}, {"-sv", "set-clipboard", "on"}} {
@@ -284,6 +291,7 @@ func TestServerOptionsAreSet(t *testing.T) {
 }
 
 func TestAPasteKeepsItsName(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	d.PasteDir = t.TempDir()
 	d.create(fleetapi.DeskCreate{Dir: "~", Name: "a", Command: "shell"})
@@ -344,6 +352,7 @@ func tarOf(t *testing.T, gz bool, entries ...*tar.Header) []byte {
 // A folder pasted is its directories and files; links, and anything that
 // would land outside it, are not written.
 func TestAPastedFolderIsUnpackedInsideItself(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	d.PasteDir = t.TempDir()
 	d.create(fleetapi.DeskCreate{Dir: "~", Name: "a", Command: "shell"})
@@ -390,6 +399,7 @@ func TestAPastedFolderIsUnpackedInsideItself(t *testing.T) {
 }
 
 func TestOldPastesAreSwept(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	d.PasteDir = t.TempDir()
 	now := time.Date(2026, 5, 20, 12, 0, 0, 0, time.Local)
@@ -409,6 +419,7 @@ func TestOldPastesAreSwept(t *testing.T) {
 }
 
 func TestAFileIsARegularOneAtAnAbsolutePath(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	f := filepath.Join(d.home, "report.txt")
 	os.WriteFile(f, []byte("hi"), 0o600)
@@ -427,11 +438,17 @@ func TestAFileIsARegularOneAtAnAbsolutePath(t *testing.T) {
 // The list a window is sent says nothing of screens, and stays the same
 // version while nothing changes.
 func TestTheVersionIsStable(t *testing.T) {
+	t.Parallel()
 	d := newTestDesk(t)
 	d.create(fleetapi.DeskCreate{Dir: "~", Name: "a", Command: "shell"})
 	a, _ := d.Changes(bg, "", 0)
 	time.Sleep(SnapEvery + 100*time.Millisecond)
 	b, _ := d.Changes(bg, "", 0)
+	for i := 0; i < 10 && a.Version != b.Version; i++ { // a loaded machine starts the shell slowly: its title and cwd come late
+		a = b
+		time.Sleep(SnapEvery + 100*time.Millisecond)
+		b, _ = d.Changes(bg, "", 0)
+	}
 	if a.Version != b.Version {
 		ja, _ := json.Marshal(a)
 		jb, _ := json.Marshal(b)

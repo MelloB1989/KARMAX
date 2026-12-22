@@ -38,6 +38,7 @@ func (f viewFileFake) ViewFile(project, path string, guest bool) (*fleetapi.View
 // The operator and the console read any project's view file, a guest only
 // a project its lent agents work on, an agent none.
 func TestAViewFileIsReadThroughFleetd(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	if rec := do(t, h, "GET", "/v1/views/file?project=shop&path=a.json", "full", ""); rec.Code != 501 {
 		t.Fatalf("unbuilt: %d %s", rec.Code, rec.Body)
@@ -92,6 +93,7 @@ func (f viewFileFake) ViewRun(_ context.Context, in fleetapi.ViewRun, by string,
 // operator first); a guest only reads a lent project's approved ones, and
 // never files an approval; an agent runs none.
 func TestAViewCommandRunsThroughFleetd(t *testing.T) {
+	t.Parallel()
 	f, _ := setup(t)
 	h := Handler(viewFileFake{fake: f}, Tokens{Full: "full", Relay: "relay", Console: "console"}, nil)
 	body := `{"project":"shop","view":"status","argv":["make","status"]}`

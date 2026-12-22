@@ -26,7 +26,7 @@ func (f *Fleet) Warnings() []string {
 	return nil
 }
 
-// sudoCheck runs argv as user through sudo and says whether it exited 0; a test sets it.
+// sudoCheck runs argv as user through sudo and says whether it exited 0; a test replaces Fleet.sudoCheck.
 var sudoCheck = func(ctx context.Context, user string, argv ...string) (bool, error) {
 	err := exec.CommandContext(ctx, "sudo", append([]string{"-n", "-u", user, "--"}, argv...)...).Run()
 	var exit *exec.ExitError
@@ -49,7 +49,7 @@ func (f *Fleet) CheckLeadUser(ctx context.Context) error {
 		}
 		return nil
 	}
-	if ok, err := sudoCheck(ctx, u, "true"); err != nil || !ok {
+	if ok, err := f.sudoCheck(ctx, u, "true"); err != nil || !ok {
 		return fmt.Errorf("leads.user %s: sudo -n -u %s does not run (a sudoers rule for fleetd's user, NOPASSWD): %v", u, u, err)
 	}
 	home, _ := os.UserHomeDir()
@@ -58,11 +58,11 @@ func (f *Fleet) CheckLeadUser(ctx context.Context) error {
 		secret = append(secret, f.cfg.EnvFile)
 	}
 	for _, p := range secret {
-		if ok, err := sudoCheck(ctx, u, "test", "-r", p); err != nil || ok {
+		if ok, err := f.sudoCheck(ctx, u, "test", "-r", p); err != nil || ok {
 			return fmt.Errorf("leads.user %s can read %s: make it fleetd's own (chmod go-rwx), or the lead acts as the operator (%v)", u, p, err)
 		}
 	}
-	if ok, err := sudoCheck(ctx, u, "test", "-d", f.cfg.Leads.TokenDir); err != nil || !ok {
+	if ok, err := f.sudoCheck(ctx, u, "test", "-d", f.cfg.Leads.TokenDir); err != nil || !ok {
 		return fmt.Errorf("leads.token_dir %s: not a directory %s reaches", f.cfg.Leads.TokenDir, u)
 	}
 	return nil

@@ -78,6 +78,7 @@ func snapshotOf(t *testing.T, rec *httptest.ResponseRecorder) fleetapi.Snapshot 
 }
 
 func TestWatchAnswersAtOnceWhenBehind(t *testing.T) {
+	t.Parallel()
 	ops := newStreamOps(5)
 	h := Handler(ops, Tokens{Full: "full"}, nil)
 	for _, since := range []string{"", "0", "3", "9"} { // 9: a sequence from before fleetd restarted
@@ -98,6 +99,7 @@ func TestWatchAnswersAtOnceWhenBehind(t *testing.T) {
 }
 
 func TestWatchWaitsForAChange(t *testing.T) {
+	t.Parallel()
 	ops := newStreamOps(5)
 	h := Handler(ops, Tokens{Full: "full"}, nil)
 	done := make(chan *httptest.ResponseRecorder, 1)
@@ -120,6 +122,7 @@ func TestWatchWaitsForAChange(t *testing.T) {
 }
 
 func TestWatchAnswersWithTheSameSnapshotAfterItsTime(t *testing.T) {
+	// Not parallel: sets watchWait.
 	old := watchWait
 	watchWait = 20 * time.Millisecond
 	t.Cleanup(func() { watchWait = old })
@@ -131,6 +134,7 @@ func TestWatchAnswersWithTheSameSnapshotAfterItsTime(t *testing.T) {
 }
 
 func TestWatchEndsOnDrain(t *testing.T) {
+	t.Parallel()
 	ops := newStreamOps(5)
 	h, drain := DrainingHandler(ops, Tokens{Full: "full"}, nil)
 	done := make(chan *httptest.ResponseRecorder, 1)
@@ -148,6 +152,7 @@ func TestWatchEndsOnDrain(t *testing.T) {
 }
 
 func TestWatchIsScopedToTheCaller(t *testing.T) {
+	t.Parallel()
 	ops := newStreamOps(5)
 	ops.knocks = 3
 	h := Handler(ops, Tokens{Full: "full", Relay: "relay", Console: "console"}, nil)

@@ -32,6 +32,7 @@ func startMarked(t *testing.T, marker string, argv ...string) *exec.Cmd {
 
 // The sweep ends what carries the marker and nothing else.
 func TestSweepEndsMarkedProcessesOnly(t *testing.T) {
+	t.Parallel()
 	marked := startMarked(t, streamEnv+"=old", "sleep", "60")
 	unmarked := startMarked(t, "SOMETHING_ELSE=1", "sleep", "61")
 	if err := sweepLeftovers(context.Background(), target.Container{}); err != nil {
@@ -52,6 +53,7 @@ func TestSweepEndsMarkedProcessesOnly(t *testing.T) {
 // The tail wrapper ends tail when its stdin closes, though nothing kills it:
 // what a killed host-side `docker exec` leaves behind.
 func TestEventsScriptEndsWhenStdinCloses(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	os.MkdirAll(filepath.Join(home, ".claude", "fleet"), 0o755)
 	os.WriteFile(filepath.Join(home, ".claude", "fleet", "events.jsonl"), nil, 0o644)
@@ -114,6 +116,7 @@ func startSurviving(t *testing.T) StartFunc {
 // Closing a control session must detach its client even though killing the
 // docker exec does not (Docker 29), and must leave a person's own client.
 func TestControlEndDetachesItsClientAndOnlyThat(t *testing.T) {
+	// Not parallel: tmuxEnv points TMUX_TMPDIR at its own server with t.Setenv.
 	terms, tm := tmuxEnv(t)
 	terms.start = startSurviving(t)
 
@@ -147,6 +150,7 @@ func TestControlEndDetachesItsClientAndOnlyThat(t *testing.T) {
 
 // The shared watch client is detached when the last viewer leaves.
 func TestWatchEndDetachesItsClient(t *testing.T) {
+	// Not parallel: tmuxEnv points TMUX_TMPDIR at its own server with t.Setenv.
 	terms, tm := tmuxEnv(t)
 	terms.start = startSurviving(t)
 	_, cancel, done := watchIn(t, terms)

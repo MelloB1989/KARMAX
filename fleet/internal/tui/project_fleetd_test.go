@@ -24,6 +24,7 @@ func (e *httpErr) Status() int   { return e.code }
 var errNotBuilt = &httpErr{code: http.StatusNotImplemented, msg: "not built yet in this fleetd"}
 
 func TestACustomViewRunsItsCommandThroughFleetd(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		res  fleetapi.ViewRunResult
@@ -60,6 +61,7 @@ func TestACustomViewRunsItsCommandThroughFleetd(t *testing.T) {
 }
 
 func TestACustomViewReadsItsFileThroughFleetd(t *testing.T) {
+	t.Parallel()
 	r := newRigged(fleetapi.RoleAdmin)
 	r.views = []fleetapi.ViewSpec{{Project: "shop", Name: "status", Title: "Status", File: "views/shop/status.yaml",
 		Spec: []byte(`{"title":"Status","refresh":"1h","source":{"file":"docs/status.md"},"layout":"markdown"}`)}}
@@ -77,6 +79,7 @@ func TestACustomViewReadsItsFileThroughFleetd(t *testing.T) {
 }
 
 func TestPartsFleetdLacksShowNotAvailable(t *testing.T) {
+	t.Parallel()
 	r := newRigged(fleetapi.RoleAdmin)
 	r.jobsErr, r.artsErr = errNotBuilt, errNotBuilt
 	a := riggedApp(t, r, 120, 40)
@@ -90,6 +93,7 @@ func TestPartsFleetdLacksShowNotAvailable(t *testing.T) {
 }
 
 func TestFetchNote(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		err  error
 		want string
@@ -105,6 +109,7 @@ func TestFetchNote(t *testing.T) {
 }
 
 func TestAViewReadsTheMergeQueue(t *testing.T) {
+	t.Parallel()
 	f := fleetapi.NewFake(fleetapi.RoleAdmin, clock)
 	d, err := f.Project(t.Context(), "shop")
 	if err != nil || len(d.Merges) == 0 {
@@ -120,6 +125,7 @@ func TestAViewReadsTheMergeQueue(t *testing.T) {
 }
 
 func TestAWakingBuildHostSaysSo(t *testing.T) {
+	t.Parallel()
 	th := NewTheme(true)
 	got := ansi.Strip(hostLoad(th, fleetapi.BuildHostLoad{Name: "build-1", Waking: true, MaxJobs: 4}, 120))
 	if !strings.Contains(got, "waking build-1") || strings.Contains(got, "cpu") {

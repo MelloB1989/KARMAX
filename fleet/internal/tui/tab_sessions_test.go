@@ -37,7 +37,10 @@ func goTab(t *testing.T, a *App, title string) tea.Cmd {
 
 // runCmd runs cmd and every command it batches, each for a moment: one
 // that waits (for output, a tick) is dropped.
-func runCmd(cmd tea.Cmd) []tea.Msg {
+func runCmd(cmd tea.Cmd) []tea.Msg { return runCmdFor(cmd, 300*time.Millisecond) }
+
+// runCmdFor is runCmd giving each command d: for commands known to hold no timer, as long as their work takes.
+func runCmdFor(cmd tea.Cmd, d time.Duration) []tea.Msg {
 	if cmd == nil {
 		return nil
 	}
@@ -46,13 +49,13 @@ func runCmd(cmd tea.Cmd) []tea.Msg {
 	var msg tea.Msg
 	select {
 	case msg = <-ch:
-	case <-time.After(300 * time.Millisecond):
+	case <-time.After(d):
 		return nil
 	}
 	if b, ok := msg.(tea.BatchMsg); ok {
 		var out []tea.Msg
 		for _, c := range b {
-			out = append(out, runCmd(c)...)
+			out = append(out, runCmdFor(c, d)...)
 		}
 		return out
 	}
@@ -84,8 +87,10 @@ func newRig(t *testing.T, w, h int) *deskRig {
 }
 
 // send gives the tab msg and the messages its commands make, in turn.
-func (r *deskRig) send(msg tea.Msg) {
-	q := []tea.Msg{msg}
+func (r *deskRig) send(msg tea.Msg) { r.sendAll([]tea.Msg{msg}) }
+
+// sendAll is send of several messages, in one queue.
+func (r *deskRig) sendAll(q []tea.Msg) {
 	for i := 0; i < len(q) && i < 50; i++ {
 		if _, paint := q[i].(deskPaintMsg); paint && i > 0 {
 			continue
@@ -172,6 +177,7 @@ func deskCalls(f *fleetapi.Fake, prefix string) []string {
 }
 
 func TestTheDeskShowsItsWorkspacesAndTheShownOnesSessions(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, 140, 40)
 	v := r.view()
 	for _, want := range []string{"Main", "Ops", "Fix the cache eviction", "Landing page copy needs", "~/code/api · main", "tabs", "NAV", "devbox"} {
@@ -192,6 +198,7 @@ func TestTheDeskShowsItsWorkspacesAndTheShownOnesSessions(t *testing.T) {
 }
 
 func TestTypingGoesToTheFocusedSession(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, 120, 30)
 	if r.d.Raw() {
 		t.Fatal("the desk opens typing")
@@ -220,6 +227,7 @@ func TestTypingGoesToTheFocusedSession(t *testing.T) {
 // While typing, Ctrl-C and the digits are the session's; stepped out,
 // they are the app's again.
 func TestTheAppGivesEveryKeyToATypingSession(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, false)
 	feed := func(cmd tea.Cmd) {
 		for _, m := range runCmd(cmd) {
@@ -259,6 +267,7 @@ func TestTheAppGivesEveryKeyToATypingSession(t *testing.T) {
 }
 
 func TestMovingAroundTheDesk(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, 140, 40)
 	r.press("down", "down", "down") // Main's two sessions, then Ops
 	if r.d.active != "wops" {
@@ -297,6 +306,7 @@ func TestMovingAroundTheDesk(t *testing.T) {
 }
 
 func TestTheLayoutChangesAtOnceAndOnFleetd(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, 160, 40)
 	r.press("l")
 	if w, _ := r.d.ws("main"); w.Layout != fleetapi.LayoutColumns {
@@ -316,6 +326,7 @@ func TestTheLayoutChangesAtOnceAndOnFleetd(t *testing.T) {
 }
 
 func TestPaneBoxes(t *testing.T) {
+	t.Parallel()
 	area := box{10, 1, 101, 40}
 	for _, c := range []struct {
 		layout string
@@ -364,6 +375,7 @@ func (c *fakeClip) PutFile(context.Context, string) error { return nil }
 // as its path here: it goes to the session's machine, and its path there
 // is typed. Other text is typed as it is.
 func TestAPastedFileGoesToTheSessionsMachine(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, 120, 30)
 	r.press("enter")
 	ft := r.term("api")
@@ -394,6 +406,7 @@ func TestAPastedFileGoesToTheSessionsMachine(t *testing.T) {
 // Ctrl+V is Claude Code's paste-an-image key: this machine's clipboard,
 // files or an image, goes across; with neither the key is typed.
 func TestCtrlVSendsTheClipboard(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, 120, 30)
 	clip := &fakeClip{got: clipboard.Got{Image: "x"}, png: []byte("PNGDATA")}
 	r.c.Clipboard = clip
@@ -419,6 +432,7 @@ func TestCtrlVSendsTheClipboard(t *testing.T) {
 }
 
 func TestLocalPaths(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	a := filepath.Join(dir, "a b.png")
 	b := filepath.Join(dir, "c'd.txt")
@@ -448,6 +462,7 @@ func TestLocalPaths(t *testing.T) {
 // What a program in a session copies (OSC 52, as tmux does from its copy
 // mode) lands on this machine's clipboard.
 func TestACopyInASessionReachesThisMachine(t *testing.T) {
+	t.Parallel()
 	m := newTermMgr(context.Background(), &stubClient{conns: make(chan *stubConn)})
 	tm := m.get("api", 80, 24)
 	tm.emu.Write([]byte("\x1b]52;c;aGVsbG8gZGVzaw==\x07"))
@@ -475,6 +490,7 @@ func TestACopyInASessionReachesThisMachine(t *testing.T) {
 // A session that finishes, or asks, while not on screen is marked, said
 // in a toast, and sent to the desktop.
 func TestNewsFromASessionNotOnScreen(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, 140, 40)
 	r.f.SetDeskStatus("notes", fleetapi.StatusWorking)
 	r.send(FrameMsg{})
@@ -499,6 +515,7 @@ func TestNewsFromASessionNotOnScreen(t *testing.T) {
 }
 
 func TestWorkspacesAreMadeAndSessionsMoved(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, 140, 40)
 	r.press("W")
 	for _, ch := range "Web" {
@@ -528,6 +545,7 @@ func TestWorkspacesAreMadeAndSessionsMoved(t *testing.T) {
 }
 
 func TestTheMouseChoosesAndScrolls(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, 140, 40)
 	ft := r.term("api")
 	var ops hit
@@ -605,6 +623,7 @@ func (c *stubConn) Close() error                           { return nil }
 // A lost connection comes back by itself, taking the keyboard it had; one
 // another terminal types in waits until the operator takes it over.
 func TestATerminalReconnectsAndTakesOver(t *testing.T) {
+	// Not parallel: sets minBackTerm.
 	minBackTerm = 10 * time.Millisecond
 	defer func() { minBackTerm = 500 * time.Millisecond }()
 	cl := &stubClient{conns: make(chan *stubConn, 4)}
@@ -645,6 +664,7 @@ func TestATerminalReconnectsAndTakesOver(t *testing.T) {
 // Hidden terminals stay connected a while, the most recent first; the
 // rest let go, their screens kept.
 func TestColdTerminalsLetGo(t *testing.T) {
+	// Not parallel: sets warmKeep.
 	keep := warmKeep
 	warmKeep = 1
 	defer func() { warmKeep = keep }()
@@ -677,6 +697,7 @@ func TestColdTerminalsLetGo(t *testing.T) {
 // (or on screen in a window not looked at) is marked, listed, said, and
 // sent to the desktop; u goes to it, ! lists them all.
 func TestClaudeCodesNotesAreNews(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, 160, 40)
 	at := tabsNow.Add(time.Minute)
 	r.f.SetDeskNote("notes", fleetapi.NoteNeeds, "needs your permission to use Bash", at)
@@ -728,6 +749,7 @@ func TestClaudeCodesNotesAreNews(t *testing.T) {
 // Too many tabs for the bar: a window of them around the focused one, and
 // how many more each side; never a cut tab.
 func TestTheTabBarKeepsTheFocusedTabInView(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, 100, 30)
 	for i := range 9 {
 		s, err := r.f.DeskCreate(context.Background(), fleetapi.DeskCreate{Dir: "~/code/api", Name: fmt.Sprintf("long-session-name-%d", i), Workspace: "main"})
@@ -750,6 +772,7 @@ func ptr[T any](v T) *T { return &v }
 // A question is shown whole, wrapped; hints that do not fit are left out
 // whole.
 func TestQuestionsWrapAndHintsDropWhole(t *testing.T) {
+	t.Parallel()
 	th := NewTheme(true)
 	cf := &confirm{ask: "End A rather long session title that goes on and on? Its Claude Code session stays on disk."}
 	card := ansi.Strip(strings.Join(confirmCard(th, cf, 40), "\n"))
@@ -773,6 +796,7 @@ func TestQuestionsWrapAndHintsDropWhole(t *testing.T) {
 // Each other workspace's focused session is connected before it is shown:
 // the first visit to a workspace is as quick as the next.
 func TestOtherWorkspacesAreReadyBeforeShown(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, 140, 40)
 	eventually(t, "Ops's focused session connected unseen", func() bool {
 		if r.f.DeskTermOf("infra") == nil {
@@ -789,6 +813,7 @@ func TestOtherWorkspacesAreReadyBeforeShown(t *testing.T) {
 // A branch in the launch form starts the session in a worktree of the
 // directory's repository on it (worktrunk, on fleetd's machine).
 func TestALaunchOnABranchGoesToItsWorktree(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, 120, 40)
 	r.press("n")
 	f := r.d.form

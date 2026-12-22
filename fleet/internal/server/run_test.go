@@ -48,6 +48,7 @@ func (f *fake) Run(_ context.Context, in daemon.RunRequest, _ time.Time) (daemon
 }
 
 func TestRunAndPickScopes(t *testing.T) {
+	t.Parallel()
 	_, h := setup(t)
 	for _, c := range []struct {
 		method, path, token, body string
@@ -68,6 +69,7 @@ func TestRunAndPickScopes(t *testing.T) {
 }
 
 func TestModelRouteScopes(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	for _, c := range []struct {
 		method, path, token, body string
@@ -98,6 +100,7 @@ func TestModelRouteScopes(t *testing.T) {
 }
 
 func TestRunPassesTheRequestAndReturnsTheReply(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	rec := do(t, h, "POST", "/v1/run", "full", `{"brief":"do it","repo":"KARMAX","agent":"agent-02","from":"karmax","task":"T9","queue":"30m"}`)
 	var out daemon.RunReply
@@ -115,6 +118,7 @@ func TestRunPassesTheRequestAndReturnsTheReply(t *testing.T) {
 }
 
 func TestRunNoFreeAgentIs409WithTheCandidates(t *testing.T) {
+	t.Parallel()
 	_, h := setup(t)
 	rec := do(t, h, "POST", "/v1/run", "full", `{"brief":"nobody free"}`)
 	var out struct {
@@ -132,6 +136,7 @@ func TestRunNoFreeAgentIs409WithTheCandidates(t *testing.T) {
 }
 
 func TestRunBadInputIs400(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	for _, body := range []string{`{}`, `{"brief":"  "}`, `not json`, `{"brief":"x","queue":"soon"}`, `{"brief":"x","queue":"-5m"}`, `{"brief":"x","repo":"bad"}`} {
 		if rec := do(t, h, "POST", "/v1/run", "full", body); rec.Code != 400 {
@@ -149,6 +154,7 @@ func TestRunBadInputIs400(t *testing.T) {
 }
 
 func TestPickRouteTakesTheRepo(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	rec := do(t, h, "GET", "/v1/pick?repo=KARMAX", "full", "")
 	var out daemon.PickReply

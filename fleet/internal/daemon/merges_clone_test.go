@@ -15,6 +15,7 @@ import (
 // The shared repo's refs are no base: an agent that moves main and origin/main there to its own branch hides nothing
 // from the risky gate, and the merge still lands on the push remote's real main.
 func TestTheBaseCannotBeForgedThroughTheSharedRepo(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	head := r.reported(t, "migrations/1.sql", "CREATE TABLE cart (id int);\n")
 	gitIn(t, r.canon, "update-ref", "refs/remotes/origin/main", head)
@@ -30,6 +31,7 @@ func TestTheBaseCannotBeForgedThroughTheSharedRepo(t *testing.T) {
 // No hook, filter or monitor the shared repo configures runs in fleetd, and the push remote is the one fleetd recorded
 // when it made its clone, whatever the shared repo's config says later.
 func TestTheSharedReposConfigRunsNothingAndRedirectsNothing(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, strings.Replace(mergePlan, `risky: ["migrations/**"]`, `risky: []`, 1))
 	head := r.reported(t, "cart.go", "package cart\n")
 	marker := filepath.Join(r.root, "ran")
@@ -67,6 +69,7 @@ func TestTheSharedReposConfigRunsNothingAndRedirectsNothing(t *testing.T) {
 
 // The push only replaces the base fleetd checked: one that moved meanwhile refuses it.
 func TestThePushLeasesTheCheckedBase(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	head := r.reported(t, "cart.go", "package cart\n")
 	ctx := context.Background()
@@ -88,6 +91,7 @@ func TestThePushLeasesTheCheckedBase(t *testing.T) {
 
 // A base that cannot be fetched fails the queue: nothing stale is used.
 func TestAFailedFetchFailsClosed(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	r.reported(t, "cart.go", "package cart\n")
 	if _, _, err := r.f.fetchBase(context.Background(), "shop", "main"); err != nil {
@@ -106,6 +110,7 @@ func TestAFailedFetchFailsClosed(t *testing.T) {
 
 // The reviewer is told fleetd's base and head commits, is assigned by fleetd, and is none of the branch's authors.
 func TestTheReviewIsFleetdsOnExactCommits(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	head := r.reported(t, "cart.go", "package cart\n")
 	base := gitIn(t, r.origin, "rev-parse", "main")
@@ -124,6 +129,7 @@ func TestTheReviewIsFleetdsOnExactCommits(t *testing.T) {
 // Authorship is the ledger's: a commit that names another agent in its author or committer neither excludes that agent
 // nor lets the branch's own agent, in any slot, review it.
 func TestCommitTagsDoNotChooseTheReviewer(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	author := r.cartAgent(t)
 	r.reported(t, "cart.go", "package cart\n")
@@ -154,6 +160,7 @@ func (r *mergeRig) cartAgent(t *testing.T) string {
 
 // What builds, installs or runs in CI or on fleetd's host is risky with no risky list of the plan's.
 func TestTheBuiltInRiskyPathsHoldAMerge(t *testing.T) {
+	t.Parallel()
 	for _, file := range []string{"Makefile", "web/package.json", ".github/workflows/ci.yml", "svc/Dockerfile", "views/board.yaml", "yarn.lock"} {
 		t.Run(file, func(t *testing.T) {
 			r := newMergeRig(t, strings.Replace(mergePlan, `risky: ["migrations/**"]`, `risky: []`, 1))
@@ -167,6 +174,7 @@ func TestTheBuiltInRiskyPathsHoldAMerge(t *testing.T) {
 
 // A merge-pipeline command may use its own URL's transport and no other; any other command gets safegit's default.
 func TestOnlyTheURLsProtocolIsAllowed(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		args []string
 		want string

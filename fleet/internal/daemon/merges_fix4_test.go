@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 // A reviewer is marked from its pick, before Run, and reads its brief in a fresh session: what the author wrote to it
 // before is archived with the old one, and a word while it starts is refused.
 func TestAReviewerStartsInAFreshSessionAndIsMarkedFromItsPick(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	r.reported(t, "cart.go", "package cart\n")
 	author := r.cartAgent(t)
@@ -51,6 +53,7 @@ func TestAReviewerStartsInAFreshSessionAndIsMarkedFromItsPick(t *testing.T) {
 
 // A word held for an agent before it was picked to review is refused, not delivered into the review's session.
 func TestAHeldWordDoesNotReachAReviewer(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	r.reported(t, "cart.go", "package cart\n")
 	author := r.cartAgent(t)
@@ -86,6 +89,7 @@ func TestAHeldWordDoesNotReachAReviewer(t *testing.T) {
 
 // An https push remote's token reaches git in its environment, as a header for that URL, never on its argv.
 func TestThePushTokenIsNeverOnGitsArgv(t *testing.T) {
+	// Not parallel: t.Setenv.
 	r := newMergeRig(t, mergePlan)
 	u := "https://example.com/shop.git"
 	r.f.cfg.Merge.PushRemote, r.f.merges.fileRemotes = &u, false
@@ -117,6 +121,7 @@ func TestThePushTokenIsNeverOnGitsArgv(t *testing.T) {
 
 // Claude's local memory, Codex's and Cursor's config and AGENTS.override.md steer agents too: risky by default.
 func TestMoreAgentConfigIsRiskyByDefault(t *testing.T) {
+	t.Parallel()
 	files := []string{"CLAUDE.local.md", "web/CLAUDE.local.md", "AGENTS.override.md", "svc/AGENTS.override.md",
 		".codex/config.toml", ".cursor/rules/x.mdc", "web/.cursor/mcp.json"}
 	r := newMergeRig(t, strings.Replace(mergePlan, `risky: ["migrations/**"]`, `risky: []`, 1))
@@ -135,12 +140,14 @@ func TestMoreAgentConfigIsRiskyByDefault(t *testing.T) {
 // An agent that committed on the branch with no task on it — its checkout of the branch when it reported, or its sync
 // back that brought the branch commits — never reviews it, in any slot.
 func TestACoAuthorDoesNotReviewTheBranch(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	r.reported(t, "cart.go", "package cart\n")
 	_, branch, _ := r.cartBranch(t)
 	author := r.cartAgent(t)
 	var co []string
-	for name, b := range r.boxes {
+	for _, name := range slices.Sorted(maps.Keys(r.boxes)) { // in order: the orchestrator, with no task to sync back, is the second
+		b := r.boxes[name]
 		if identity.Base(name) == identity.Base(author) {
 			continue
 		}
@@ -174,6 +181,7 @@ func TestACoAuthorDoesNotReviewTheBranch(t *testing.T) {
 
 // The reviewer's report to fleetd with its verdict closes the review task: fleetd does it, nobody by hand.
 func TestAVerdictReportedToFleetdClosesTheReview(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	r.reported(t, "cart.go", "package cart\n")
 	m := r.queue(t)
@@ -199,6 +207,7 @@ func TestAVerdictReportedToFleetdClosesTheReview(t *testing.T) {
 
 // A report with no verdict is asked for one once; with none by reviewAnswerWait, the review fails.
 func TestAReportWithoutAVerdictIsAskedOnceThenFails(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	r.reported(t, "cart.go", "package cart\n")
 	m := r.queue(t)

@@ -194,6 +194,7 @@ func runFor(cmd tea.Cmd, wait time.Duration) []tea.Msg {
 }
 
 func TestRapidPToggleNeverFreezesThePoll(t *testing.T) {
+	t.Parallel()
 	r := newRigged(fleetapi.RoleAdmin)
 	a := riggedApp(t, r, 120, 40)
 	// Off, on, off: the on's fetches are on their way when the view goes off again.
@@ -221,6 +222,7 @@ func TestRapidPToggleNeverFreezesThePoll(t *testing.T) {
 }
 
 func TestATickFromLeavingMidPollIsDroppedAndItsRepliesStillFreeTheNext(t *testing.T) {
+	t.Parallel()
 	r := newRigged(fleetapi.RoleAdmin)
 	a := riggedApp(t, r, 120, 40)
 	_, poll := a.Update(projTickMsg{gen: a.proj.gen}) // the poll leaves...
@@ -291,6 +293,7 @@ func noAgentEscapes(t *testing.T, where, v string) {
 }
 
 func TestAgentTextIsCleanedAtEverySize(t *testing.T) {
+	t.Parallel()
 	for _, sz := range [][2]int{{40, 10}, {80, 24}, {200, 60}} {
 		w, h := sz[0], sz[1]
 		for _, tab := range []string{"Overview", "Board", "Threads", "Compute", "Approvals"} {
@@ -325,6 +328,7 @@ func TestAgentTextIsCleanedAtEverySize(t *testing.T) {
 }
 
 func TestCustomViewsStopPollingInTheFleetView(t *testing.T) {
+	t.Parallel()
 	r := newRigged(fleetapi.RoleAdmin)
 	r.views = []fleetapi.ViewSpec{{Project: "shop", Name: "fast", Title: "Fast", File: "views/shop/fast.yaml",
 		Spec: []byte(`{"title":"Fast","refresh":"2s","source":{"command":["./fast"],"format":"json"},"layout":"table","columns":[{"field":"day"}]}`)}}
@@ -363,6 +367,7 @@ func TestCustomViewsStopPollingInTheFleetView(t *testing.T) {
 }
 
 func TestApprovalsKeepTheSelectionByIDAcrossPolls(t *testing.T) {
+	t.Parallel()
 	r := newRigged(fleetapi.RoleAdmin)
 	a41 := fleetapi.Approval{ID: 41, Kind: "merge", Ref: "merge 7", Agent: "lead-shop", Tool: "merge", Reason: "touches migrations", At: testNow, Expires: testNow.Add(time.Hour)}
 	a42 := fleetapi.Approval{ID: 42, Kind: "spec", Ref: "docs/specs/checkout.md", Agent: "lead-shop", Tool: "spec", Reason: "guest checkout added", At: testNow, Expires: testNow.Add(time.Hour)}
@@ -389,6 +394,7 @@ func TestApprovalsKeepTheSelectionByIDAcrossPolls(t *testing.T) {
 }
 
 func TestGuestsCannotDecideApprovals(t *testing.T) {
+	t.Parallel()
 	r := newRigged(fleetapi.RoleGuest)
 	r.approvals = []fleetapi.Approval{{ID: 41, Kind: "merge", Ref: "merge 7", Tool: "merge", Reason: "r", At: testNow, Expires: testNow.Add(time.Hour)}}
 	a := riggedApp(t, r, 120, 40)
@@ -409,6 +415,7 @@ func TestGuestsCannotDecideApprovals(t *testing.T) {
 }
 
 func TestARefusedDecisionHidesTheKeys(t *testing.T) {
+	t.Parallel()
 	r := newRigged(fleetapi.RoleAdmin)
 	r.decideErr = errors.New("403: console may: reads, prompt, rotate")
 	a := riggedApp(t, r, 120, 40)
@@ -426,6 +433,7 @@ func TestARefusedDecisionHidesTheKeys(t *testing.T) {
 }
 
 func TestAJobLogIsTailedAndCapped(t *testing.T) {
+	t.Parallel()
 	r := newRigged(fleetapi.RoleAdmin)
 	var b strings.Builder
 	for i := 0; b.Len() < 3*logChunk; i++ {
@@ -452,6 +460,7 @@ func TestAJobLogIsTailedAndCapped(t *testing.T) {
 }
 
 func TestTheOverviewFitsAt130AndWider(t *testing.T) {
+	t.Parallel()
 	for _, w := range []int{130, 131, 160} {
 		a, _ := projApp(t, fleetapi.RoleAdmin, w, 40)
 		v := view(a)
@@ -463,6 +472,7 @@ func TestTheOverviewFitsAt130AndWider(t *testing.T) {
 }
 
 func TestGoldenProjectViewsAt40x10(t *testing.T) {
+	t.Parallel()
 	for _, tab := range []struct{ title, name string }{
 		{"Overview", "overview"}, {"Board", "board"}, {"Threads", "threads"}, {"Compute", "compute"}, {"Approvals", "approvals"},
 	} {
@@ -480,6 +490,7 @@ func TestGoldenProjectViewsAt40x10(t *testing.T) {
 }
 
 func TestThreadsRefreshTheirMarks(t *testing.T) {
+	t.Parallel()
 	r := newRigged(fleetapi.RoleAdmin)
 	a := riggedApp(t, r, 120, 40)
 	ps := a.proj
@@ -506,6 +517,7 @@ func TestThreadsRefreshTheirMarks(t *testing.T) {
 }
 
 func TestThePollAsksAgainForTheNewestWindowOnly(t *testing.T) {
+	t.Parallel()
 	ps := newProjState()
 	for i := range threadWindow + 10 {
 		ps.threads = append(ps.threads, fleetapi.ThreadMessage{ID: int64(100 + i)})
@@ -518,6 +530,7 @@ func TestThePollAsksAgainForTheNewestWindowOnly(t *testing.T) {
 }
 
 func TestPGoesBackToTheProjectList(t *testing.T) {
+	t.Parallel()
 	a, _ := projApp(t, fleetapi.RoleAdmin, 120, 40)
 	openTask(t, a, "m2-cart")
 	pressSettle(a, "p")
@@ -535,6 +548,7 @@ func TestPGoesBackToTheProjectList(t *testing.T) {
 }
 
 func TestATaskDetailsFetchesSurviveATabSwitch(t *testing.T) {
+	t.Parallel()
 	r := newRigged(fleetapi.RoleAdmin)
 	a := riggedApp(t, r, 120, 40)
 	goProjTab(t, a, "Overview")
@@ -561,6 +575,7 @@ func TestATaskDetailsFetchesSurviveATabSwitch(t *testing.T) {
 }
 
 func TestATaskDetailRefetchesWhenItsAgentChanges(t *testing.T) {
+	t.Parallel()
 	r := newRigged(fleetapi.RoleAdmin)
 	a := riggedApp(t, r, 120, 40)
 	openTask(t, a, "m2-cart")
@@ -583,6 +598,7 @@ func TestATaskDetailRefetchesWhenItsAgentChanges(t *testing.T) {
 }
 
 func TestArtifactPaths(t *testing.T) {
+	t.Parallel()
 	ok := fleetapi.Artifact{Task: "t1", Project: "shop", Job: "j-1", Name: "out/report.html", Path: "/state/artifacts/shop/t1/j-1/out/report.html"}
 	for _, c := range []struct {
 		name string
@@ -607,6 +623,7 @@ func TestArtifactPaths(t *testing.T) {
 }
 
 func TestAnArtifactOutsideItsDirStaysClosed(t *testing.T) {
+	t.Parallel()
 	r := newRigged(fleetapi.RoleAdmin)
 	r.arts = []fleetapi.Artifact{{ID: 9, Task: "20261221-m2-cart-7a8b", Project: "shop", Name: "test-output.txt", Kind: "log", Path: "/etc/passwd", At: testNow}}
 	a := riggedApp(t, r, 120, 40)
@@ -618,6 +635,7 @@ func TestAnArtifactOutsideItsDirStaysClosed(t *testing.T) {
 }
 
 func TestOddProjectsDrawAtEverySize(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("very-long-name-", 12)
 	for _, c := range []struct {
 		name string

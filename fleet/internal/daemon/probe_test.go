@@ -20,6 +20,7 @@ func (r fakeReader) Read(_ context.Context, tok string) (quotaprobe.Reading, err
 }
 
 func TestTheLiveReadingBeatsAnIdleStatusLine(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	acct := func(n string) string { w, _ := f.cfg.Worker(n); return w.Account }
 	resets := t0.Add(2 * time.Hour)
@@ -53,6 +54,7 @@ func TestTheLiveReadingBeatsAnIdleStatusLine(t *testing.T) {
 }
 
 func TestTheProbeRunsOnTheTickOnItsInterval(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	w, _ := f.cfg.Worker("agent-01")
 	f.ProbeQuota(fakeReader{"tok-1": {FiveHour: 5, SevenDay: 6}}, map[string]func() string{w.Account: func() string { return "tok-1" }}, time.Minute)
@@ -79,6 +81,7 @@ func TestTheProbeRunsOnTheTickOnItsInterval(t *testing.T) {
 func (f *Fleet) probeWait() { f.qprobe.wg.Wait() }
 
 func TestRefreshReadsEveryAccountNow(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	w, _ := f.cfg.Worker("agent-01")
 	f.ProbeQuota(fakeReader{"tok-1": {FiveHour: 5, SevenDay: 6}}, map[string]func() string{w.Account: func() string { return "tok-1" }}, time.Hour)

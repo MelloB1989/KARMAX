@@ -7,6 +7,7 @@ import (
 
 // A reply joins its parent's thread and keeps the sender's task apart from the assigner's thread.
 func TestAReplyJoinsItsParentsThread(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	root, err := db.BeginRelay(Relay{From: "agent-01", To: "agent-02", Text: "is Reserve() in?", Kind: KindQuestion, At: t0,
 		Project: "shop", FromTask: "t-checkout", ToTask: "t-cart"})
@@ -44,6 +45,7 @@ func TestAReplyJoinsItsParentsThread(t *testing.T) {
 
 // A message held for a plan task goes to the agent that takes it, and is read when that agent's next turn starts.
 func TestAHeldMessageFindsItsAgentAndIsReadOnItsNextTurn(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	id, err := db.addRelay(Relay{From: "agent-01", To: PlanTaskAddr("shop", "cart"), Text: "need Reserve()", Kind: KindBlocker,
 		At: t0, Error: HeldForTask, Project: "shop", Thread: 0})

@@ -68,14 +68,6 @@ milestones:
 
 func newMergeRig(t *testing.T, planYAML string) *mergeRig {
 	t.Helper()
-	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
-		t.Setenv(k, "Ram")
-	}
-	for _, k := range []string{"GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"} {
-		t.Setenv(k, "ram@example.com")
-	}
 	root := t.TempDir()
 	origin := filepath.Join(root, "origin.git")
 	gitIn(t, root, "init", "--quiet", "--bare", "-b", "main", origin)
@@ -225,6 +217,7 @@ func (r *mergeRig) told(part string) bool {
 // A queued branch waits on its review and checks, is refused while they are pending, and merges once they pass:
 // the base moves on origin and in the canonical checkout, the plan task is merged and what depended on it runs.
 func TestAQueuedMergeWaitsForItsGatesThenMergesAndReleasesWhatWaitedOnIt(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	head := r.reported(t, "cart.go", "package cart\n")
 	m := r.queue(t)
@@ -301,6 +294,7 @@ func TestAQueuedMergeWaitsForItsGatesThenMergesAndReleasesWhatWaitedOnIt(t *test
 
 // With no agent free, the review waits and starts on the first tick that finds one.
 func TestAReviewWaitsForAFreeAgent(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	r.reported(t, "cart.go", "package cart\n")
 	other := "agent-05"
@@ -336,6 +330,7 @@ func TestAReviewWaitsForAFreeAgent(t *testing.T) {
 
 // A branch that touches a risky path waits for the operator's approval; the lead cannot give it, the operator can.
 func TestARiskyPathWaitsOnTheOperatorsApproval(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	r.reported(t, "migrations/001_cart.sql", "CREATE TABLE cart (id int);\n")
 	m := r.queue(t)
@@ -377,6 +372,7 @@ func TestARiskyPathWaitsOnTheOperatorsApproval(t *testing.T) {
 
 // A check that fails holds the merge and goes back to the agent; its next commit runs the gates again.
 func TestAFailedCheckGoesBackToTheAgentAndANewCommitRunsTheGatesAgain(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, strings.Replace(mergePlan, `"go test ./..."`, `"make test-fail"`, 1))
 	r.reported(t, "cart.go", "package cart\n")
 	m := r.queue(t)
@@ -425,6 +421,7 @@ func TestAFailedCheckGoesBackToTheAgentAndANewCommitRunsTheGatesAgain(t *testing
 
 // When the base moved since the checks ran, the merge rebases, runs the checks again on the result, and then merges.
 func TestAMovedBaseRunsTheChecksAgainBeforeTheMerge(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	head := r.reported(t, "cart.go", "package cart\n")
 	r.queue(t)
@@ -466,6 +463,7 @@ func TestAMovedBaseRunsTheChecksAgainBeforeTheMerge(t *testing.T) {
 
 // A branch that no longer rebases onto the base fails cleanly: nothing moves, no worktree is left, and the agent is told.
 func TestAConflictFailsTheMergeCleanly(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	r.reported(t, "README.md", "shop, by the cart\n")
 	r.queue(t)
@@ -536,6 +534,7 @@ func (k *fakeAsks) serve(w http.ResponseWriter, r *http.Request) {
 
 // With KARMAX's asks configured, a merge's approval goes out as an ask with a callback; the first answer wins.
 func TestAMergeApprovalIsAKarmaxAskAndTheFirstAnswerWins(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	k := &fakeAsks{}
 	srv := httptest.NewServer(http.HandlerFunc(k.serve))
@@ -595,6 +594,7 @@ func TestAMergeApprovalIsAKarmaxAskAndTheFirstAnswerWins(t *testing.T) {
 }
 
 func TestRiskyGlobsMatchAnyDepth(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		pat, name string
 		want      bool

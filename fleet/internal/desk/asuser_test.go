@@ -7,6 +7,7 @@ import (
 
 // A session of another OS user runs through sudo in its dir, with its own environment and no desk hooks.
 func TestASessionOfAnotherUserRunsThroughSudo(t *testing.T) {
+	t.Parallel()
 	m := &Manager{Shell: "/bin/zsh", Claude: "/opt/op/claude", HookSettings: "/state/desk-hooks.json"}
 	r := record{Name: "lead-shop", Dir: "/code/shop", Command: "claude --model opus", User: "fleetlead", Claude: "0b4bd8c4-8a8e-4c3b-9f0e-1d2a3b4c5d6e",
 		Env: []string{"FLEET_TOKEN=", "FLEET_TOKEN_FILE=/srv/leads/shop.token", "bad name=x"}}
@@ -27,6 +28,7 @@ func TestASessionOfAnotherUserRunsThroughSudo(t *testing.T) {
 
 // With its command gone, or restarted at a shell, a session of another user falls back to a shell of that user, never the desk's.
 func TestASessionOfAnotherUserNeverFallsBackToTheDesksShell(t *testing.T) {
+	t.Parallel()
 	m := &Manager{Shell: "/bin/zsh", Claude: "/opt/op/claude"}
 	for _, r := range []record{
 		{Name: "lead-shop", Dir: "/code/shop", Command: "claude", User: "fleetlead"},

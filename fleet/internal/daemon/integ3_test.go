@@ -14,6 +14,7 @@ import (
 
 // A parked session's pick passes over the container it parked in when a sibling slot there holds another skill of the name.
 func TestPickForPassesOverASlotWhoseSiblingHoldsTheSkillsName(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newSlots(t)
 	withLibs(t, f)
 	ctx := context.Background()
@@ -31,6 +32,7 @@ func TestPickForPassesOverASlotWhoseSiblingHoldsTheSkillsName(t *testing.T) {
 
 // A resume whose skills cannot go in parks the task again with the try counted, so it stops after maxTries.
 func TestAResumeWhoseSkillsFailCountsATry(t *testing.T) {
+	t.Parallel()
 	f, boxes, _, _ := projectFleet(t, `milestones: [{id: m1, tasks: [{id: cart}, {id: checkout, skills: [postgres]}]}]`)
 	homes := withSkills(t, f)
 	ctx := context.Background()
@@ -63,6 +65,7 @@ func TestAResumeWhoseSkillsFailCountsATry(t *testing.T) {
 
 // A plans pass stuck in git holds up neither the tick nor the next tick, which starts no second pass; Shutdown cancels it and waits.
 func TestAStuckPlansPassStallsNeitherTheTickNorShutdown(t *testing.T) {
+	t.Parallel()
 	f, _, _, repo := shop(t, twoTasks)
 	entered := make(chan struct{}, 8)
 	var cut atomic.Bool
@@ -115,6 +118,7 @@ func TestAStuckPlansPassStallsNeitherTheTickNorShutdown(t *testing.T) {
 
 // A pass dispatches no more than its room; none once shutdown has begun.
 func TestAPlansPassDispatchesAtMostItsRoom(t *testing.T) {
+	t.Parallel()
 	f, _, _, _ := projectFleet(t, twoTasks)
 	f.cfg.Projects.AutoDispatch = ptr(false)
 	ctx := context.Background()
@@ -150,6 +154,7 @@ func TestAPlansPassDispatchesAtMostItsRoom(t *testing.T) {
 
 // Snapshots and their diffs serve every task: they run with projects off.
 func TestSnapshotsRunWithProjectsOff(t *testing.T) {
+	t.Parallel()
 	r := newSnapRig(t)
 	off := false
 	r.f.cfg.Projects.Enabled = &off
@@ -163,6 +168,7 @@ func TestSnapshotsRunWithProjectsOff(t *testing.T) {
 
 // Shutdown cancels a snapshot pass and waits for it; no pass starts after.
 func TestShutdownCancelsTheSnapshotPass(t *testing.T) {
+	t.Parallel()
 	r := newSnapRig(t)
 	entered := make(chan struct{}, 4)
 	var cut atomic.Bool
@@ -196,6 +202,7 @@ func TestShutdownCancelsTheSnapshotPass(t *testing.T) {
 
 // The refs of a task closed past snapshots.keep with no ledger rows are deleted; an open task's, a recently closed one's and an unknown one's stay.
 func TestTheSnapshotSweepDeletesRefsOfClosedTasksWithNoRows(t *testing.T) {
+	t.Parallel()
 	r := newSnapRig(t)
 	ctx := context.Background()
 	repo := filepath.Join(r.code, "app")

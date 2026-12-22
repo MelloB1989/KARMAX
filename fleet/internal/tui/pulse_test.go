@@ -13,6 +13,7 @@ import (
 )
 
 func TestSamplesKeepOneEveryTenSecondsForHalfAnHour(t *testing.T) {
+	t.Parallel()
 	var s Samples
 	s.Add(testNow, 2)
 	s.Add(testNow.Add(4*time.Second), 5) // within 10 s: raises the last
@@ -57,6 +58,7 @@ func pulseApp(t *testing.T, w, h int, counts []int) *App {
 var pulseCounts = []int{1, 1, 2, 2, 2, 3, 4, 4, 5, 5, 4, 3, 3, 2, 2, 3, 4, 6, 6, 5, 4, 3, 3, 3, 2, 2, 3, 3, 3}
 
 func TestThePulseFillsTheRoomUnderTheCards(t *testing.T) {
+	t.Parallel()
 	a := pulseApp(t, 140, 42, pulseCounts)
 	v := view(a)
 	checkSize(t, v, 140, 42)
@@ -71,6 +73,7 @@ func TestThePulseFillsTheRoomUnderTheCards(t *testing.T) {
 }
 
 func TestThePulseGoesWhenTheBodyIsShort(t *testing.T) {
+	t.Parallel()
 	// The cards take 23 rows: at 140x34 the body (28) leaves 5 spare, at
 	// 140x35 it leaves 6.
 	for _, c := range []struct {
@@ -90,6 +93,7 @@ func TestThePulseGoesWhenTheBodyIsShort(t *testing.T) {
 }
 
 func TestThePulseStartsEmpty(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 140, 42, false)
 	if !strings.Contains(ansi.Strip(view(a)), "connecting") {
 		t.Fatal("no wait for the first snapshot")
@@ -102,6 +106,7 @@ func TestThePulseStartsEmpty(t *testing.T) {
 }
 
 func TestThePulseKeepsCountingOnOtherTabs(t *testing.T) {
+	t.Parallel()
 	a, f := testApp(t, fleetapi.RoleAdmin, 140, 42, false)
 	press(a, "4")
 	snap(t, a, f)

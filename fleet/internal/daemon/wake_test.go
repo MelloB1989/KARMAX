@@ -78,6 +78,7 @@ func (r *wakeRig) count() (wakes, pings int) {
 var gcloudStart = []string{"gcloud", "compute", "instances", "start", "build-1", "--quiet"}
 
 func TestWakeBringsHostUp(t *testing.T) {
+	t.Parallel()
 	r := newWakeRig(t, gcloudStart, 0)
 	r.flipOn = 1
 	if r.f.EnsureHost(context.Background(), "build-1") {
@@ -96,6 +97,7 @@ func TestWakeBringsHostUp(t *testing.T) {
 }
 
 func TestWakeNoteWhileWaking(t *testing.T) {
+	t.Parallel()
 	r := newWakeRig(t, gcloudStart, 0)
 	hold := make(chan struct{})
 	r.f.wake.run = func(ctx context.Context, _ []string) ([]byte, error) { <-hold; return nil, nil }
@@ -111,6 +113,7 @@ func TestWakeNoteWhileWaking(t *testing.T) {
 }
 
 func TestWakeRunsRealArgv(t *testing.T) {
+	t.Parallel()
 	flag := filepath.Join(t.TempDir(), "up")
 	r := newWakeRig(t, []string{"touch", flag}, 0)
 	r.f.wake.run = nil
@@ -124,6 +127,7 @@ func TestWakeRunsRealArgv(t *testing.T) {
 }
 
 func TestWakeBackoff(t *testing.T) {
+	t.Parallel()
 	r := newWakeRig(t, gcloudStart, time.Minute)
 	r.fail = true
 	r.ensure()
@@ -144,6 +148,7 @@ func TestWakeBackoff(t *testing.T) {
 }
 
 func TestWakeTimeout(t *testing.T) {
+	t.Parallel()
 	r := newWakeRig(t, gcloudStart, 55*time.Second)
 	start := r.t
 	if r.ensure() {
@@ -164,6 +169,7 @@ func TestWakeTimeout(t *testing.T) {
 }
 
 func TestWakeAlertsOnceAfterThreeFailures(t *testing.T) {
+	t.Parallel()
 	r := newWakeRig(t, gcloudStart, time.Minute)
 	r.fail = true
 	for i := 1; i <= 5; i++ {
@@ -201,6 +207,7 @@ func TestWakeAlertsOnceAfterThreeFailures(t *testing.T) {
 }
 
 func TestNoWakeKeepsToday(t *testing.T) {
+	t.Parallel()
 	r := newWakeRig(t, nil, 0)
 	if r.ensure() {
 		t.Fatal("up")
@@ -223,6 +230,7 @@ func TestNoWakeKeepsToday(t *testing.T) {
 }
 
 func TestWakeEnvIsScrubbed(t *testing.T) {
+	// Not parallel: t.Setenv.
 	t.Setenv("CLOUDSDK_CORE_PROJECT", "example-proj")
 	t.Setenv("FLEET_TOKEN", "x")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "x")

@@ -9,6 +9,7 @@ import (
 )
 
 func TestDirStamp(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name     string
 		sessions bool

@@ -29,6 +29,7 @@ func (l *local) workFile(rel, body string) {
 }
 
 func TestEachSlotSeesOnlyItsOwnPaneSessionStatusEventsAndOutbox(t *testing.T) {
+	// Not parallel: newLocal sets env with t.Setenv.
 	l := newLocal(t)
 	p1 := l.startPaneOn("main", "agent-03", "s1", "FLEET_AGENT=agent-03")
 	p2 := l.startPaneOn("main-2", "agent-03:2", "s2", "FLEET_AGENT=agent-03:2", "FLEET_SLOT=2")
@@ -90,6 +91,7 @@ func TestEachSlotSeesOnlyItsOwnPaneSessionStatusEventsAndOutbox(t *testing.T) {
 }
 
 func TestRestartingSlot2LeavesSlot1Alone(t *testing.T) {
+	// Not parallel: newLocal sets env with t.Setenv.
 	l := newLocal(t)
 	l.startPaneOn("main", "agent-03", "s1")
 	l.startPaneOn("main-2", "agent-03:2", "s2")
@@ -125,6 +127,7 @@ func TestRestartingSlot2LeavesSlot1Alone(t *testing.T) {
 }
 
 func TestASiblingSlotsWorktreeIsNeverSafeToRemove(t *testing.T) {
+	// Not parallel: t.Setenv, here and in newLocal.
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skip("jq not installed (it is in the image)")
 	}
@@ -194,6 +197,7 @@ func TestASiblingSlotsWorktreeIsNeverSafeToRemove(t *testing.T) {
 // agent-run starts FLEET_SLOTS supervising loops: each slot's claude in its
 // own pane, named for its worker, with its own state directory in its env.
 func TestAgentRunStartsOnePaneAndStateDirPerSlot(t *testing.T) {
+	// Not parallel: newLocal sets env with t.Setenv.
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skip("jq not installed (it is in the image)")
 	}
@@ -288,6 +292,7 @@ exec sleep 300
 // The hooks and the status line of a slot write where fleetd reads that
 // slot: under ~/.claude/fleet/slot-k; slot 1 keeps today's files.
 func TestHooksAndStatusLineWriteToTheirSlotsFiles(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skip("jq not installed (it is in the image)")
 	}
@@ -332,6 +337,7 @@ func TestHooksAndStatusLineWriteToTheirSlotsFiles(t *testing.T) {
 // workers' snapshots run it once. Without a host-shared runtime dir, each
 // runs its own.
 func TestTheWorkersOnAHostShareOneClaudeAgents(t *testing.T) {
+	// Not parallel: t.Setenv, here and in newLocal.
 	l := newLocal(t)
 	l.startPaneOn("main", "agent-03", "s1", "FLEET_AGENT=agent-03")
 	l.startPaneOn("main-2", "agent-03:2", "s2", "FLEET_AGENT=agent-03:2", "FLEET_SLOT=2")

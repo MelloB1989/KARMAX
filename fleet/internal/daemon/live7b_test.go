@@ -16,6 +16,7 @@ var runnerNote = []string{"fleet/agent-03-2/smoke on runner-1 was ignored: Push 
 // A verdict on the reviewer's last line counts though fleetd's sync note follows it, in the report and in the answer
 // to the nudge.
 func TestAVerdictAboveFleetdsSyncNoteCounts(t *testing.T) {
+	t.Parallel()
 	for _, nudged := range []bool{false, true} {
 		r := newMergeRig(t, mergePlan)
 		r.reported(t, "cart.go", "package cart\n")
@@ -51,6 +52,7 @@ func TestAVerdictAboveFleetdsSyncNoteCounts(t *testing.T) {
 }
 
 func TestAgentTextDropsOnlyFleetdsNotes(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ name, in, want string }{
 		{"none", "ok\nVERDICT: pass x", "ok\nVERDICT: pass x"},
 		{"one", withSyncNotes("VERDICT: pass x", []string{"a"}), "VERDICT: pass x"},
@@ -66,6 +68,7 @@ func TestAgentTextDropsOnlyFleetdsNotes(t *testing.T) {
 
 // A final report without a verdict to the project's lead, not fleetd, is chased like one to fleetd.
 func TestAReportToTheLeadWithoutAVerdictIsChased(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	r.reported(t, "cart.go", "package cart\n")
 	m := r.queue(t)
@@ -92,6 +95,7 @@ func TestAReportToTheLeadWithoutAVerdictIsChased(t *testing.T) {
 
 // The reviewer's brief asks for findings in the fleet's review format, totals, then the verdict last.
 func TestTheReviewBriefAsksForTheFindingsFormat(t *testing.T) {
+	t.Parallel()
 	r := newMergeRig(t, mergePlan)
 	r.reported(t, "cart.go", "package cart\n")
 	m := r.queue(t)
@@ -104,9 +108,9 @@ func TestTheReviewBriefAsksForTheFindingsFormat(t *testing.T) {
 
 // A model switch right after a rotate, before the new tmux session is up, waits for it: the task is delivered.
 func TestModelSwitchWaitsForTheRotatedSession(t *testing.T) {
-	defer func(p time.Duration) { modelPoll = p }(modelPoll)
-	modelPoll = time.Millisecond
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
+	f.modelPoll = time.Millisecond
 	ctx := context.Background()
 	f.Tick(ctx, t0)
 	for _, b := range boxes {
@@ -131,9 +135,9 @@ func TestModelSwitchWaitsForTheRotatedSession(t *testing.T) {
 
 // A session that never comes up is an error once sessionWait is over, not a wait for ever.
 func TestModelSwitchGivesUpOnASessionThatNeverComes(t *testing.T) {
-	defer func(p, w time.Duration) { modelPoll, sessionWait = p, w }(modelPoll, sessionWait)
-	modelPoll, sessionWait = time.Millisecond, 20*time.Millisecond
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
+	f.modelPoll, f.sessionWait = time.Millisecond, 20*time.Millisecond
 	b := boxes["agent-03"]
 	b.gone = 1 << 30
 	if err := f.switchModel(context.Background(), b, "opus"); err == nil || !strings.Contains(err.Error(), "can't find session") {
@@ -143,6 +147,7 @@ func TestModelSwitchGivesUpOnASessionThatNeverComes(t *testing.T) {
 
 // Only a dialog at the foot of the screen is one: the same words in the transcript, above the input box, are not.
 func TestSwitchDialogOnlyAtTheFootOfTheScreen(t *testing.T) {
+	t.Parallel()
 	real, err := os.ReadFile("testdata/switch_model_dialog.txt")
 	if err != nil {
 		t.Fatal(err)
@@ -173,9 +178,9 @@ func TestSwitchDialogOnlyAtTheFootOfTheScreen(t *testing.T) {
 
 // A peer's message showing "Switch model?" in the transcript no longer fails the switch: fleetd types /model.
 func TestModelSwitchIgnoresTheWordsInTheTranscript(t *testing.T) {
-	defer func(p, w time.Duration) { modelPoll, modelWait = p, w }(modelPoll, modelWait)
-	modelPoll, modelWait = time.Millisecond, 200*time.Millisecond
+	t.Parallel()
 	f, boxes, out := newFleet(t)
+	f.modelPoll, f.modelWait = time.Millisecond, 200*time.Millisecond
 	sb := &screenBox{Box: boxes["agent-03"], screen: "● relayed from agent-05:\n  Switch model?\n  9. Yes\n──────\n❯ \n──────\n  agent-03 · opus\n"}
 	if err := f.switchModel(context.Background(), sb, "opus"); err != nil {
 		t.Fatalf("switchModel: %v", err)
@@ -192,6 +197,7 @@ func TestModelSwitchIgnoresTheWordsInTheTranscript(t *testing.T) {
 
 // An unknown dialog that outlives a rotation alerts once, however many runs it fails.
 func TestSetModelNowAlertsOnceForAnUnknownDialog(t *testing.T) {
+	t.Parallel()
 	f, boxes, out := newFleet(t)
 	ctx := context.Background()
 	f.Tick(ctx, t0)

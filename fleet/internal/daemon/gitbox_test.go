@@ -8,6 +8,7 @@ import (
 )
 
 func TestGitSandboxIsForCodeLocalAgentsWrite(t *testing.T) {
+	t.Parallel()
 	hosts := map[string]config.Host{"home": {Exec: []string{"docker"}}, "pc2": {Exec: []string{"docker", "--context", "pc2"}, FleetdURL: "http://192.0.2.10:7879"}}
 	for _, c := range []struct {
 		name    string

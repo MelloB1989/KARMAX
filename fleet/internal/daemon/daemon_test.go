@@ -227,11 +227,7 @@ func newFleet(t *testing.T) (*Fleet, map[string]*box, *outbox) {
 		t.Fatal(err)
 	}
 	cfg.StateDir = t.TempDir()
-	db, err := ledger.Open(filepath.Join(cfg.StateDir, "fleet.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
+	db := openLedger(t, filepath.Join(cfg.StateDir, "fleet.db"))
 	boxes := map[string]*box{}
 	for _, n := range []string{"agent-03", "agent-05", "karmax"} {
 		boxes[n] = &box{transcript: map[string]string{}, obs: healthy(n)}
@@ -254,6 +250,7 @@ func healthy(name string) reconcile.Obs {
 
 // An agent's hook cannot write fleetd's own events, such as an old secret read.
 func TestTickRefusesFleetKindsFromHooks(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	boxes["agent-03"].obs.Events = []observe.Event{
 		{T: t0.Unix(), Event: "fleet.secret.read", Session: "s-agent-03", Raw: []byte(`{"secret":"openai","task":"T1"}`)},
@@ -278,6 +275,7 @@ const transcript = `{"type":"user","sessionId":"s-agent-03","cwd":"/work","times
 `
 
 func TestTickRecordsEventsQuotaAndState(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	resets := itoa(int(t0.Add(3 * time.Hour).Unix())) // a window still open at t0
 	st, _ := observe.ParseStatus([]byte(`{"session_id":"s-agent-03","rate_limits":{"five_hour":{"used_percentage":30,"resets_at":` + resets + `}}}`))
@@ -304,6 +302,7 @@ func TestTickRecordsEventsQuotaAndState(t *testing.T) {
 }
 
 func TestDoneArchivesThenStartsFresh(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	b := boxes["agent-03"]
 	b.transcript["s-agent-03"] = transcript
@@ -355,6 +354,7 @@ func TestDoneArchivesThenStartsFresh(t *testing.T) {
 // An archive that cannot be verified stops nothing, and the decision is
 // retried next tick rather than forgotten.
 func TestAFailedArchiveLeavesTheSessionAlone(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	b := boxes["agent-03"]
 	b.transcript["s-agent-03"] = transcript
@@ -383,6 +383,7 @@ func TestAFailedArchiveLeavesTheSessionAlone(t *testing.T) {
 
 // A session that never had a turn has nothing to archive; it is simply replaced.
 func TestRotatingASessionWithNoTranscript(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	_ = f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0)
 	_ = f.Done("agent-03", "T1", "done", "", "", t0)
@@ -393,6 +394,7 @@ func TestRotatingASessionWithNoTranscript(t *testing.T) {
 }
 
 func TestStraysAreArchivedThenStopped(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	b := boxes["agent-03"]
 	b.obs.Sessions = append(b.obs.Sessions, observe.Agent{PID: 99, Kind: "interactive", Name: "helper", SessionID: "stray", Status: "idle"})
@@ -404,6 +406,7 @@ func TestStraysAreArchivedThenStopped(t *testing.T) {
 }
 
 func TestPushesAndAlertsGoOut(t *testing.T) {
+	t.Parallel()
 	f, boxes, out := newFleet(t)
 	boxes["agent-03"].obs.Events = []observe.Event{{T: t0.Unix(), Event: "StopFailure",
 		Raw: json.RawMessage(`{"error_type":"authentication_failed"}`)}}
@@ -420,6 +423,7 @@ func TestPushesAndAlertsGoOut(t *testing.T) {
 }
 
 func TestAssignRefusesAnUnknownOrDisabledAgent(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	if err := f.Assign(context.Background(), "agent-99", "T", "operator", "", t0); err == nil {
 		t.Error("assigned to an unknown agent")
@@ -427,6 +431,7 @@ func TestAssignRefusesAnUnknownOrDisabledAgent(t *testing.T) {
 }
 
 func TestStatusRows(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	st, _ := observe.ParseStatus([]byte(`{"context_window":{"used_percentage":33},"rate_limits":{"five_hour":{"used_percentage":85,"resets_at":1891430000},"seven_day":{"used_percentage":20}}}`))
 	boxes["agent-03"].obs.Status = st
@@ -447,6 +452,7 @@ func TestStatusRows(t *testing.T) {
 }
 
 func TestTellRelaysInTheReceiversContainer(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	if err := f.Tell(context.Background(), "agent-03", "agent-05", "please rebase", t0); err != nil {
 		t.Fatal(err)
@@ -466,6 +472,7 @@ func TestTellRelaysInTheReceiversContainer(t *testing.T) {
 }
 
 func TestRestoreArchivesTheCurrentSessionFirst(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	b := boxes["agent-03"]
 	b.transcript["s-agent-03"] = transcript
@@ -496,6 +503,7 @@ var _ = errors.New
 // was stopped. It is archived too — never deleted unarchived — and the first
 // archive, now a strict prefix of the second, is not kept beside it.
 func TestAMessageAfterTheArchiveIsArchivedBeforeDeletion(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	b := boxes["agent-03"]
 	b.transcript["s-agent-03"] = transcript
@@ -527,6 +535,7 @@ func TestAMessageAfterTheArchiveIsArchivedBeforeDeletion(t *testing.T) {
 }
 
 func TestALateMessageThatCannotBeArchivedKeepsTheTranscript(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	b := boxes["agent-03"]
 	b.transcript["s-agent-03"] = transcript
@@ -542,6 +551,7 @@ func TestALateMessageThatCannotBeArchivedKeepsTheTranscript(t *testing.T) {
 // A relayed message says who sent it, and the receiver replies there: the
 // sender has to be someone the fleet can deliver a reply to.
 func TestTellNeedsAKnownSender(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	if err := f.Tell(context.Background(), "mallory", "agent-03", "x", t0); err == nil {
 		t.Error("relayed from an unknown sender")
@@ -557,6 +567,7 @@ func TestTellNeedsAKnownSender(t *testing.T) {
 // with an older copy and silently drop every turn since; restoring onto an
 // agent mid-turn would kill that turn. Both are refused.
 func TestRestoreRefusesTheLiveSessionAndABusyAgent(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	b := boxes["agent-03"]
 	b.transcript["s-agent-03"] = transcript
@@ -586,6 +597,7 @@ func TestRestoreRefusesTheLiveSessionAndABusyAgent(t *testing.T) {
 }
 
 func TestTellToOperatorIsStoredNotRelayed(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	if err := f.Tell(context.Background(), "agent-03", "operator", "ready on fleet/agent-03/x", t0); err != nil {
 		t.Fatal(err)
@@ -605,6 +617,7 @@ func TestTellToOperatorIsStoredNotRelayed(t *testing.T) {
 }
 
 func TestAnUnknownSenderCannotWriteToTheInbox(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	if err := f.Tell(context.Background(), "agent-99", "operator", "hi", t0); err == nil {
 		t.Fatal("want an error")
@@ -612,6 +625,7 @@ func TestAnUnknownSenderCannotWriteToTheInbox(t *testing.T) {
 }
 
 func TestAssignWithBriefRecordsAssignerAndDeliversTheBrief(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	if err := f.Assign(context.Background(), "agent-05", "T7", "operator", "build the thing", t0); err != nil {
 		t.Fatal(err)
@@ -626,6 +640,7 @@ func TestAssignWithBriefRecordsAssignerAndDeliversTheBrief(t *testing.T) {
 }
 
 func TestAssignWithoutBriefDeliversNothing(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	_ = f.Assign(context.Background(), "agent-05", "T8", "karmax", "", t0)
 	if len(boxes["agent-05"].calls) != 0 {
@@ -657,6 +672,7 @@ func await(t *testing.T, done chan WaitResult) WaitResult {
 }
 
 func TestWaitReturnsOnTheAgentsMessageToTheOperator(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.waitEvery = 10 * time.Millisecond
 	_ = f.Tell(context.Background(), "agent-05", "operator", "old news", t0)
@@ -672,6 +688,7 @@ func TestWaitReturnsOnTheAgentsMessageToTheOperator(t *testing.T) {
 }
 
 func TestWaitReturnsWhenTheTaskCloses(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.waitEvery = 10 * time.Millisecond
 	_ = f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0)
@@ -684,6 +701,7 @@ func TestWaitReturnsWhenTheTaskCloses(t *testing.T) {
 }
 
 func TestWaitOnATaskThatDoesNotExistFailsAtOnce(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.waitEvery = 10 * time.Millisecond
 	_, err := f.Wait(context.Background(), "agent-03", "T404", 0)
@@ -693,6 +711,7 @@ func TestWaitOnATaskThatDoesNotExistFailsAtOnce(t *testing.T) {
 }
 
 func TestWaitReturnsOnDownCoolingOrDisabled(t *testing.T) {
+	t.Parallel()
 	for _, p := range []reconcile.Phase{reconcile.Down, reconcile.Cooling, reconcile.Disabled} {
 		f, _, _ := newFleet(t)
 		f.waitEvery = 10 * time.Millisecond
@@ -708,6 +727,7 @@ func TestWaitReturnsOnDownCoolingOrDisabled(t *testing.T) {
 }
 
 func TestWaitTimesOutWithoutAnError(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	f.waitEvery = 10 * time.Millisecond
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
@@ -718,6 +738,7 @@ func TestWaitTimesOutWithoutAnError(t *testing.T) {
 }
 
 func TestWaitOnAnUnknownAgentFails(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	if _, err := f.Wait(context.Background(), "agent-99", "", 0); err == nil {
 		t.Fatal("want an error")
@@ -725,6 +746,7 @@ func TestWaitOnAnUnknownAgentFails(t *testing.T) {
 }
 
 func TestAssignSupersedesTheAgentsOpenTasksWithoutRotating(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	b := boxes["agent-03"]
 	ctx := context.Background()
@@ -781,6 +803,7 @@ func TestAssignSupersedesTheAgentsOpenTasksWithoutRotating(t *testing.T) {
 }
 
 func TestCloseKeepsTheSessionAndTheCurrentTaskGoesAway(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	b := boxes["agent-03"]
 	ctx := context.Background()
@@ -825,6 +848,7 @@ func TestCloseKeepsTheSessionAndTheCurrentTaskGoesAway(t *testing.T) {
 
 // Friction #4: `fleetctl done` showed in status only at the next tick.
 func TestDoneShowsInStatusAtOnce(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	boxes["agent-03"].transcript["s-agent-03"] = transcript
 	_ = f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0)
@@ -872,6 +896,7 @@ func TestDoneShowsInStatusAtOnce(t *testing.T) {
 // with only what its ledger kept, finds the container Docker failed to start,
 // starts it, and once the session is back in the new boot tells it to carry on.
 func TestAfterAPowerCutTheContainerIsStartedAndTheTurnCarriedOn(t *testing.T) {
+	t.Parallel()
 	f, boxes, out := newFleet(t)
 	b := boxes["agent-03"]
 	b.obs.Proc = "boot1/7"
@@ -917,6 +942,7 @@ func TestAfterAPowerCutTheContainerIsStartedAndTheTurnCarriedOn(t *testing.T) {
 // the ledger says it still owes its task a word, so once its session is back
 // in the new boot it is told to carry on.
 func TestAfterAPowerCutAnAgentThatOwesItsTaskIsToldToCarryOn(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	b := boxes["agent-03"]
 	b.obs.Proc = "boot1/7"
@@ -952,6 +978,7 @@ func TestAfterAPowerCutAnAgentThatOwesItsTaskIsToldToCarryOn(t *testing.T) {
 // fleetd sends it again, once, when the agent's session is up — the task is
 // not left with an agent that never heard of it.
 func TestABriefCutShortByARestartIsSentAgain(t *testing.T) {
+	t.Parallel()
 	f, boxes, out := newFleet(t)
 	b := boxes["agent-03"]
 	_ = f.db.OpenTask("T1", "agent-03", "karmax", t0)
@@ -998,6 +1025,7 @@ func TestABriefCutShortByARestartIsSentAgain(t *testing.T) {
 
 // A relay is on the ledger before it is sent.
 func TestTellRecordsTheRelayBeforeSendingIt(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	b := boxes["agent-03"]
 	_ = f.db.OpenTask("T1", "agent-03", "karmax", t0)
@@ -1018,6 +1046,7 @@ func TestTellRecordsTheRelayBeforeSendingIt(t *testing.T) {
 
 // An agent's report to the orchestrator, cut short, is sent again too.
 func TestAReportToTheOrchestratorCutShortIsSentAgain(t *testing.T) {
+	t.Parallel()
 	f, boxes, out := newFleet(t)
 	_, _ = f.db.BeginRelay(ledger.Relay{From: "agent-03", To: "karmax", Text: "PR is up", At: t0})
 	f, err := New(f.cfg, f.db, func(name string) Box { return boxes[name] }, out, out)
@@ -1036,6 +1065,7 @@ func TestAReportToTheOrchestratorCutShortIsSentAgain(t *testing.T) {
 // are not taken for down — no push, no restart, no "down" to wait on — and
 // after a while they show as unreachable, take no work, and you are told.
 func TestAnAgentWhoseHostDoesNotAnswerIsNotDown(t *testing.T) {
+	t.Parallel()
 	f, boxes, out := newFleet(t)
 	b := boxes["agent-05"]
 	_ = f.db.OpenTask("T1", "agent-05", "karmax", t0)
@@ -1098,6 +1128,7 @@ func TestAnAgentWhoseHostDoesNotAnswerIsNotDown(t *testing.T) {
 // agent's docker error names its own container, so the alert must not carry
 // it. (A router power cut sent eight.)
 func TestAHostOutOfReachIsOneAlertWhateverEachAgentsErrorSays(t *testing.T) {
+	t.Parallel()
 	f, boxes, out := newFleet(t)
 	a := f.cfg.Agents["agent-03"]
 	a.Host = "pc2"
@@ -1120,6 +1151,7 @@ func TestAHostOutOfReachIsOneAlertWhateverEachAgentsErrorSays(t *testing.T) {
 // One alert text goes out once in a while, however many agents raise it: a
 // host's agents all alert that it is out of reach.
 func TestTheSameAlertFromManyAgentsGoesOutOnce(t *testing.T) {
+	t.Parallel()
 	f, boxes, out := newFleet(t)
 	a := []reconcile.Action{{Kind: reconcile.Alert, Text: "fleetd cannot reach pc2"}}
 	f.execute(context.Background(), "agent-03", boxes["agent-03"], reconcile.State{}, reconcile.State{}, a, t0)
@@ -1136,6 +1168,7 @@ func TestTheSameAlertFromManyAgentsGoesOutOnce(t *testing.T) {
 // A session restarting or rotating has no one to take a message for a few
 // seconds: a relay that did not get through is tried again before it fails.
 func TestARelayThatDidNotGetThroughIsTriedAgain(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	b := boxes["agent-03"]
 	b.relayFails = 2
@@ -1164,6 +1197,7 @@ func TestARelayThatDidNotGetThroughIsTriedAgain(t *testing.T) {
 // it is. One whose receiver cannot take it now is held by fleetd, which sends
 // it later; one to nobody is dropped.
 func TestTheOutboxIsDeliveredAsTheAgentsAndThenRemoved(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	b := boxes["agent-03"]
 	_ = f.db.OpenTask("T1", "agent-03", "karmax", t0)
@@ -1206,6 +1240,7 @@ func TestTheOutboxIsDeliveredAsTheAgentsAndThenRemoved(t *testing.T) {
 // in a minute; wait rides through them rather than report an agent fleetd is
 // already bringing back. A recovery that keeps failing still ends the wait.
 func TestWaitRidesThroughARecoveryFleetdIsMaking(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		edit func(*reconcile.State, time.Time)
@@ -1240,6 +1275,7 @@ func TestWaitRidesThroughARecoveryFleetdIsMaking(t *testing.T) {
 // Just assigned, before the next tick: the roster does not say standby next
 // to a task.
 func TestARowWithATaskIsNotStandby(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	if err := f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0); err != nil {
 		t.Fatal(err)
@@ -1282,6 +1318,7 @@ func (b *box) Rsh(context.Context, []string, io.Reader, io.Writer) (target.Resul
 // A tick cut short by fleetd stopping records nothing: no failed look, no
 // host out of reach, for a fleet that was fine.
 func TestATickCutByShutdownRecordsNoFailure(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	boxes["agent-03"].observeErr = errors.New("docker exec agent-03 sh: signal: killed")
 	ctx, cancel := context.WithCancel(context.Background())

@@ -29,6 +29,7 @@ func (f diffFake) Timeline(_ context.Context, task string) (*fleetapi.Timeline, 
 
 // The operator and the console read a task's diff and timeline; an agent does not, and a fleetd without the part answers 501.
 func TestADiffIsReadByTheOperatorAndTheConsoleOnly(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	if rec := do(t, h, "GET", "/v1/diff?task=T1", "full", ""); rec.Code != 501 {
 		t.Fatalf("unbuilt: %d %s", rec.Code, rec.Body)

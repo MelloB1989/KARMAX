@@ -28,6 +28,7 @@ func (h slowHosts) Containers(ctx context.Context, host sched.Host) ([]sched.Con
 
 // A host that answered a minute ago and has since stopped is woken at the first tick after a job queues, not after the grace window.
 func TestWakeE2EAStoppedHostIsWokenWithinOneProbe(t *testing.T) {
+	t.Parallel()
 	r := newWakeE2E(t, time.Minute, "build-1")
 	f := r.f
 	f.cfg.Compute.Every = 30 * time.Second
@@ -52,6 +53,7 @@ func TestWakeE2EAStoppedHostIsWokenWithinOneProbe(t *testing.T) {
 
 // A host that misses a probe but answers the wake's ping is slow, not stopped: it takes the job and is not woken.
 func TestWakeE2EASlowHostIsNotWoken(t *testing.T) {
+	t.Parallel()
 	r := newWakeE2E(t, time.Minute, "build-1")
 	f := r.f
 	f.cfg.Compute.Every = 30 * time.Second
@@ -74,6 +76,7 @@ func TestWakeE2EASlowHostIsNotWoken(t *testing.T) {
 
 // A stopped host is logged once when it stops answering and once when it answers again, not at every probe.
 func TestADownBuildHostIsLoggedOnceEachWay(t *testing.T) {
+	t.Parallel()
 	r := newWakeE2E(t, time.Minute, "build-1")
 	f := r.f
 	f.cfg.Compute.Every = 30 * time.Second

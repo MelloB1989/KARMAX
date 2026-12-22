@@ -15,6 +15,7 @@ import (
 )
 
 func TestRowCarriesIdleSecondsModelAlertsAndRecordedAt(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	st, _ := observe.ParseStatus([]byte(`{"session_id":"s-agent-03","model":{"id":"claude-sonnet","display_name":"Sonnet 5.5"}}`))
 	boxes["agent-03"].obs.Status = st
@@ -44,6 +45,7 @@ func TestRowCarriesIdleSecondsModelAlertsAndRecordedAt(t *testing.T) {
 }
 
 func TestRotateDryRunSaysWhatItWouldDoAndDoesNothing(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	if err := f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0); err != nil {
 		t.Fatal(err)
@@ -70,6 +72,7 @@ func TestRotateDryRunSaysWhatItWouldDoAndDoesNothing(t *testing.T) {
 }
 
 func TestTodayCountsFromLocalMidnight(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	ist := time.FixedZone("IST", 5*3600+1800)
 	now := time.Date(2026, 10, 11, 15, 0, 0, 0, ist)
@@ -93,6 +96,7 @@ func TestTodayCountsFromLocalMidnight(t *testing.T) {
 }
 
 func TestPeekAndPromptGoThroughTheBox(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	out, err := f.Peek(context.Background(), "agent-03", 0)
 	if err != nil || !strings.HasPrefix(out, "screen") || boxes["agent-03"].calls[len(boxes["agent-03"].calls)-1] != "peek 80" {
@@ -114,6 +118,7 @@ func TestPeekAndPromptGoThroughTheBox(t *testing.T) {
 
 // Two events in the same second are both returned exactly once across two pages.
 func TestEventsPagesByIDWithoutLossOrRepeat(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	for _, k := range []string{"a", "b", "c"} {
 		_ = f.db.AddEvent(ledger.Event{Agent: "agent-03", At: t0, Kind: k})
@@ -133,18 +138,17 @@ func TestEventsPagesByIDWithoutLossOrRepeat(t *testing.T) {
 }
 
 func TestUpRefusesWhenTheComposePluginIsMissing(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	dir := filepath.Join(f.cfg.StateDir, "render")
 	_ = os.MkdirAll(dir, 0o755)
 	_ = os.WriteFile(filepath.Join(dir, "compose.pc2.yaml"), []byte("services:\n  agent-05:\n    image: img:2\n    container_name: agent-05\n"), 0o600)
 	var ran []string
-	old, oldDocker := HostRun, HostDocker
-	defer func() { HostRun, HostDocker = old, oldDocker }()
-	HostRun = func(_ context.Context, argv []string, w io.Writer) error {
+	f.hostRun = func(_ context.Context, argv []string, w io.Writer) error {
 		ran = append(ran, strings.Join(argv, " "))
 		return nil
 	}
-	HostDocker = func(_ context.Context, argv []string) ([]byte, error) {
+	f.hostDocker = func(_ context.Context, argv []string) ([]byte, error) {
 		if strings.HasSuffix(strings.Join(argv, " "), "compose version") {
 			return nil, errors.New("docker: 'compose' is not a docker command")
 		}
@@ -157,18 +161,17 @@ func TestUpRefusesWhenTheComposePluginIsMissing(t *testing.T) {
 }
 
 func TestUpAndDownRunComposeOnEachHostThatRunsSomething(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	dir := filepath.Join(f.cfg.StateDir, "render")
 	_ = os.MkdirAll(dir, 0o755)
 	_ = os.WriteFile(filepath.Join(dir, "compose.pc2.yaml"), []byte("services:\n  agent-05:\n    image: img:2\n    container_name: agent-05\n    environment: {FLEET_CLAUDE_MD: NEW}\n"), 0o600)
 	var ran []string
-	old, oldDocker := HostRun, HostDocker
-	defer func() { HostRun, HostDocker = old, oldDocker }()
-	HostRun = func(_ context.Context, argv []string, w io.Writer) error {
+	f.hostRun = func(_ context.Context, argv []string, w io.Writer) error {
 		ran = append(ran, strings.Join(argv, " "))
 		return nil
 	}
-	HostDocker = func(_ context.Context, argv []string) ([]byte, error) {
+	f.hostDocker = func(_ context.Context, argv []string) ([]byte, error) {
 		switch {
 		case strings.HasSuffix(strings.Join(argv, " "), "compose version"):
 			return []byte("Docker Compose version v2.29.0\n"), nil

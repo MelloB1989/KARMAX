@@ -80,6 +80,7 @@ esac
 }
 
 func TestAgentRunPointsClaudeAtAHealthyEngine(t *testing.T) {
+	// Not parallel: engineRun sets env with t.Setenv.
 	started, calls, mcp, _ := engineRun(t, true)
 	if got := started["ANTHROPIC_BASE_URL"]; got != "http://127.0.0.1:8787" {
 		t.Errorf("ANTHROPIC_BASE_URL = %q, want the engine", got)
@@ -103,6 +104,7 @@ func TestAgentRunPointsClaudeAtAHealthyEngine(t *testing.T) {
 // An engine that will not start must not stop the sessions: they start
 // without ANTHROPIC_BASE_URL, and engine.down says why.
 func TestAgentRunStartsSessionsWithoutAnUnhealthyEngine(t *testing.T) {
+	// Not parallel: engineRun sets env with t.Setenv.
 	t0 := time.Now()
 	started, _, _, l := engineRun(t, false)
 	if got, ok := started["ANTHROPIC_BASE_URL"]; ok && got != "" {
@@ -128,6 +130,7 @@ func TestAgentRunStartsSessionsWithoutAnUnhealthyEngine(t *testing.T) {
 }
 
 func TestAgentRunEngineKillSwitch(t *testing.T) {
+	// Not parallel: engineRun sets env with t.Setenv.
 	for name, setup := range map[string]func(work string) []string{
 		"env": func(string) []string { return []string{"FLEET_ENGINE=off"} },
 		"file": func(work string) []string {

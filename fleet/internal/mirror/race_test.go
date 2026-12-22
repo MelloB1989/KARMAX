@@ -13,6 +13,7 @@ import (
 // In production a mirror_dir under a sticky, world-writable dir such as /tmp
 // is refused: only tests let it through.
 func TestStickyParentRefused(t *testing.T) {
+	// Not parallel: fixture sets env with t.Setenv.
 	st, err := os.Stat(os.TempDir())
 	if err != nil || st.Mode()&os.ModeSticky == 0 || st.Mode().Perm()&0o002 == 0 || st.Sys().(*syscall.Stat_t).Uid != 0 {
 		t.Skip("the temp dir is not a root-owned sticky world-writable dir")
@@ -27,6 +28,7 @@ func TestStickyParentRefused(t *testing.T) {
 // upload-pack in the checkout reads neither a global config nor the
 // system's, where uploadpack.packObjectsHook would run.
 func TestCheckoutPackIgnoresGlobalConfig(t *testing.T) {
+	// Not parallel: fixture sets env with t.Setenv.
 	s, canon, hostCode := fixture(t)
 	if _, err := s.Out(context.Background(), "proj"); err != nil {
 		t.Fatal(err)

@@ -126,6 +126,7 @@ func find(items []fleetapi.CleanupItem, path string) (fleetapi.CleanupItem, bool
 func exists(p string) bool { _, err := os.Lstat(p); return err == nil }
 
 func TestAnAgentsWorkIsDeletedOnceUnusedUnlessItHoldsWorkFoundNowhereElse(t *testing.T) {
+	t.Parallel()
 	tr := newTree(t)
 	w := tr.work
 	tr.worktree(w+"/wt/merged", "fleet/agent-01/merged", true)
@@ -215,6 +216,7 @@ func TestAnAgentsWorkIsDeletedOnceUnusedUnlessItHoldsWorkFoundNowhereElse(t *tes
 }
 
 func TestADryRunDeletesNothing(t *testing.T) {
+	t.Parallel()
 	tr := newTree(t)
 	tr.worktree(tr.work+"/wt/merged", "fleet/agent-01/merged", true)
 	tr.file(tr.work+"/scratch/out.log", "old")
@@ -239,6 +241,7 @@ func TestADryRunDeletesNothing(t *testing.T) {
 // files: that is not using the item, or a dry run would keep the next pass
 // from deleting anything with a checkout in it.
 func TestGitReadingItsOwnFilesIsNotUse(t *testing.T) {
+	t.Parallel()
 	tr := newTree(t)
 	tr.worktree(tr.work+"/wt/merged", "fleet/agent-01/merged", true)
 	tr.git(tr.work, "clone", "-q", filepath.Join(tr.root, "remote.git"), "repo")
@@ -262,6 +265,7 @@ func TestGitReadingItsOwnFilesIsNotUse(t *testing.T) {
 // On fleetd's machine the script looks only in the directories it is given:
 // each agent's under the shared code's .worktrees.
 func TestTheSharedCodesWorktreesAreCleanedOnlyWhereAsked(t *testing.T) {
+	t.Parallel()
 	tr := newTree(t)
 	mine, other := tr.code+"/.worktrees/agent-05", tr.code+"/.worktrees/someone"
 	tr.worktree(mine+"/merged", "fleet/agent-05/merged", true)
@@ -293,6 +297,7 @@ func TestTheSharedCodesWorktreesAreCleanedOnlyWhereAsked(t *testing.T) {
 }
 
 func TestParse(t *testing.T) {
+	t.Parallel()
 	items, err := Parse([]byte("deleted\t12\t/work/scratch\tunused\nwould\t3\t/work/x\tunused\nkept\t\t/work/y\tuncommitted changes in /work/y\n\n"))
 	want := []fleetapi.CleanupItem{{Action: "deleted", Bytes: 12 << 10, Path: "/work/scratch", Why: "unused"},
 		{Action: "would_delete", Bytes: 3 << 10, Path: "/work/x", Why: "unused"},
@@ -306,6 +311,7 @@ func TestParse(t *testing.T) {
 }
 
 func TestNotDeletedIsTheScriptsWords(t *testing.T) {
+	t.Parallel()
 	if strings.Count(Script, `"`+NotDeleted+`"`) != 4 {
 		t.Errorf("the script says %q other than as NotDeleted", NotDeleted)
 	}
@@ -314,6 +320,7 @@ func TestNotDeletedIsTheScriptsWords(t *testing.T) {
 // A secret file goes only once a dry run has listed it: the dry run lists
 // it, a pass deletes only what was listed and keeps the rest, and says why.
 func TestASecretFileGoesOnlyOnceADryRunListedIt(t *testing.T) {
+	t.Parallel()
 	tr := newTree(t)
 	w := tr.work
 	tr.file(w+"/.secrets/listed", "x")
@@ -334,6 +341,7 @@ func TestASecretFileGoesOnlyOnceADryRunListedIt(t *testing.T) {
 }
 
 func TestSecretUnlistedIsTheScriptsWords(t *testing.T) {
+	t.Parallel()
 	if strings.Count(Script, `"`+SecretUnlisted+`"`) != 1 {
 		t.Errorf("the script does not say SecretUnlisted")
 	}
@@ -343,6 +351,7 @@ func TestSecretUnlistedIsTheScriptsWords(t *testing.T) {
 // or skip-worktree, an untracked file under status.showUntrackedFiles=no, a
 // stash, a tag or a submodule's branch no remote has. Each keeps its item.
 func TestWorkGitStatusDoesNotShowIsKept(t *testing.T) {
+	t.Parallel()
 	tr := newTree(t)
 	w := tr.work
 	tr.file(tr.repo+"/a.go", "package a\n")

@@ -100,6 +100,7 @@ func gone(t *testing.T, wt string) bool {
 var rescueRef = regexp.MustCompile(`^refs/fleet/rescue/t1/[0-9]{19}-[0-9a-f]{7,}$`)
 
 func TestRescueScript(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		mess   func(t *testing.T, wt string)
@@ -162,6 +163,7 @@ func TestRescueScript(t *testing.T) {
 // A push that fails keeps the worktree, as it was; the next try rescues it
 // to a ref of its own.
 func TestRescueScriptKeepsWhatCannotBePushed(t *testing.T) {
+	t.Parallel()
 	remote, repo, wt := gitRepo(t)
 	write(t, wt, "a.go", "package a // changed\n")
 	run(t, repo, "git", "remote", "set-url", "origin", filepath.Join(t.TempDir(), "nowhere.git"))
@@ -189,6 +191,7 @@ func TestRescueScriptKeepsWhatCannotBePushed(t *testing.T) {
 // Two rescues of one task never share a ref, and neither is forced over
 // what the remote has.
 func TestRescueRefsAreUnique(t *testing.T) {
+	t.Parallel()
 	remote, repo, wt := gitRepo(t)
 	other := filepath.Join(filepath.Dir(wt), "repo.agent-01-y")
 	run(t, repo, "git", "worktree", "add", "-q", "-b", "fleet/agent-01/y", other)
@@ -208,6 +211,7 @@ func TestRescueRefsAreUnique(t *testing.T) {
 
 // A worktree changed after its task ended is in use again: left alone.
 func TestRescueScriptLeavesAWorktreeInUse(t *testing.T) {
+	t.Parallel()
 	_, _, wt := gitRepo(t)
 	write(t, wt, "a.go", "package a // changed\n")
 	if r := rescue(t, wt, "t1", "rescue", "", "1000", "", "", ""); r.Result != RescueUsed {
@@ -225,6 +229,7 @@ func TestRescueScriptLeavesAWorktreeInUse(t *testing.T) {
 // worktree: a file written, one put back with its old mtime (the tree
 // differs), one only ignored files hold, a process working in it.
 func TestRescueScriptDropsNothingChangedSinceItsMarker(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		between func(t *testing.T, wt string) func()
@@ -279,6 +284,7 @@ func TestRescueScriptDropsNothingChangedSinceItsMarker(t *testing.T) {
 // A repository or submodule inside the worktree with work of its own is
 // never forced over: the rescue fails and keeps it.
 func TestRescueScriptKeepsNestedWork(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		mess func(t *testing.T, wt string)
@@ -365,6 +371,7 @@ func TestRescueScriptKeepsNestedWork(t *testing.T) {
 // Untracked files on the deny-list or over the size cap are not rescued:
 // the rest is, and the worktree stays for review, the skipped named.
 func TestRescueScriptSkipsSecretsAndBigFiles(t *testing.T) {
+	t.Parallel()
 	remote, _, wt := gitRepo(t)
 	write(t, wt, "a.go", "package a // changed\n")
 	for _, n := range []string{".env.local", "server.pem", "tls.key", "id_ed25519", "creds.p12", "credentials.json"} {
@@ -396,6 +403,7 @@ func TestRescueScriptSkipsSecretsAndBigFiles(t *testing.T) {
 // The rescue goes to the worktree's repository's origin, whatever the
 // branch's own remote is.
 func TestRescueScriptPushesToTheReposOrigin(t *testing.T) {
+	t.Parallel()
 	remote, repo, wt := gitRepo(t)
 	run(t, repo, "git", "remote", "add", "other", filepath.Join(t.TempDir(), "nowhere.git"))
 	run(t, repo, "git", "config", "branch.fleet/agent-01/x.remote", "other")
@@ -410,6 +418,7 @@ func TestRescueScriptPushesToTheReposOrigin(t *testing.T) {
 
 // A repository's own hooks never run in a rescue: agents can write its .git.
 func TestRescueScriptRunsNoHooks(t *testing.T) {
+	t.Parallel()
 	_, repo, wt := gitRepo(t)
 	ran := filepath.Join(t.TempDir(), "ran")
 	for _, h := range []string{"pre-push", "post-checkout", "reference-transaction"} {
@@ -450,6 +459,7 @@ func submodule(t *testing.T, wt string) string {
 // assume-unchanged or skip-worktree, an untracked file under
 // status.showUntrackedFiles=no. Each is rescued before the worktree goes.
 func TestRescueScriptSeesHiddenChanges(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, file, body string
 		mess             func(t *testing.T, repo, wt string)
@@ -490,6 +500,7 @@ func TestRescueScriptSeesHiddenChanges(t *testing.T) {
 // What a rescue does not take keeps the worktree for review: an ignored
 // .env written since it was made, a stash made on its branch.
 func TestRescueScriptKeepsWhatItDoesNotTakeForReview(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, why, dry string
 		mess           func(t *testing.T, wt string)
@@ -531,6 +542,7 @@ func TestRescueScriptKeepsWhatItDoesNotTakeForReview(t *testing.T) {
 
 // A rescue of a worktree unchanged since its last pushes nothing new.
 func TestRescueScriptPushesAnUnchangedWorktreeOnce(t *testing.T) {
+	t.Parallel()
 	remote, _, wt := gitRepo(t)
 	write(t, wt, "a.go", "package a // changed\n")
 	write(t, wt, ".env", "TOKEN=x\n")
@@ -561,6 +573,7 @@ func TestRescueScriptPushesAnUnchangedWorktreeOnce(t *testing.T) {
 // A time check that cannot use GNU touch -d still sees what changed: one
 // that cannot run at all keeps the worktree.
 func TestRescueScriptSeesChangesWithoutGNUTouch(t *testing.T) {
+	t.Parallel()
 	_, _, wt := gitRepo(t)
 	bin := t.TempDir()
 	real, err := exec.LookPath("touch")
@@ -600,6 +613,7 @@ func TestRescueScriptSeesChangesWithoutGNUTouch(t *testing.T) {
 // A slot's current session that names the worktree's branch works in it;
 // a branch with no slash (main) is in every transcript and is no sign.
 func TestSessionUsingScriptMatchesTheBranch(t *testing.T) {
+	t.Parallel()
 	home, work := t.TempDir(), t.TempDir()
 	if err := os.MkdirAll(filepath.Join(work, ".fleet", "slot-2"), 0o755); err != nil {
 		t.Fatal(err)
@@ -631,6 +645,7 @@ func TestSessionUsingScriptMatchesTheBranch(t *testing.T) {
 // for review, and what only its git dir holds (a rebase's autostash) is
 // rescued: released, it goes with the autostash on the rescue ref.
 func TestRescueScriptKeepsWorkInProgress(t *testing.T) {
+	t.Parallel()
 	conflict := func(t *testing.T, repo, wt string) string {
 		t.Helper()
 		write(t, repo, "a.go", "package a // main's\n")
@@ -720,6 +735,7 @@ func fails(t *testing.T, dir string, argv ...string) {
 // Commits only the worktree's HEAD reflog has (made detached, then left by a
 // checkout) are rescued before it goes.
 func TestRescueScriptRescuesCommitsOnlyItsReflogHas(t *testing.T) {
+	t.Parallel()
 	remote, _, wt := gitRepo(t)
 	run(t, wt, "git", "checkout", "-q", "--detach")
 	write(t, wt, "lost.go", "package a // detached\n")
@@ -744,6 +760,7 @@ func TestRescueScriptRescuesCommitsOnlyItsReflogHas(t *testing.T) {
 // repository in an ignored directory with commits of its own too; a clean
 // one goes by its marker.
 func TestRescueScriptSafeStepRemovesOnlyWhatHasNothingToLose(t *testing.T) {
+	t.Parallel()
 	_, _, wt := gitRepo(t)
 	write(t, wt, ".gitignore", "vendor/\n")
 	run(t, wt, "git", "add", "-A")
@@ -780,6 +797,7 @@ func TestRescueScriptSafeStepRemovesOnlyWhatHasNothingToLose(t *testing.T) {
 // A lock not fleet's own keeps the worktree, its reason as it was; fleet's
 // does not.
 func TestRescueScriptKeepsAWorktreeLockedByOthers(t *testing.T) {
+	t.Parallel()
 	_, repo, wt := gitRepo(t)
 	run(t, repo, "git", "worktree", "unlock", wt)
 	run(t, repo, "git", "worktree", "lock", "--reason", "do not touch", wt)
@@ -800,6 +818,7 @@ func TestRescueScriptKeepsAWorktreeLockedByOthers(t *testing.T) {
 // A path with a control character is never pushed, whatever its name says
 // once split: foo⏎.env stays out, and keeps the worktree for review.
 func TestRescueScriptNeverPushesAPathWithAControlCharacter(t *testing.T) {
+	t.Parallel()
 	remote, _, wt := gitRepo(t)
 	write(t, wt, "foo\n.env", "TOKEN=not-for-a-remote\n")
 	write(t, wt, "big\nx", strings.Repeat("x", 2048))
@@ -820,6 +839,7 @@ func TestRescueScriptNeverPushesAPathWithAControlCharacter(t *testing.T) {
 // keeps it for review whichever ignore file hides it: .git/info/exclude,
 // or the global one.
 func TestRescueScriptReviewsDenyListedFilesHiddenByAnyIgnoreFile(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		hide func(t *testing.T, repo string) []string
@@ -865,6 +885,7 @@ func TestRescueScriptReviewsDenyListedFilesHiddenByAnyIgnoreFile(t *testing.T) {
 // non-dumpable, its own session) is no use of the worktree; one in a claude
 // process's session is.
 func TestRescueScriptBusyFailsClosedOnlyInAClaudeSession(t *testing.T) {
+	t.Parallel()
 	proc := func(t *testing.T, root, pid, comm, cwd, session string) {
 		t.Helper()
 		d := filepath.Join(root, pid)
@@ -925,6 +946,7 @@ func TestRescueScriptBusyFailsClosedOnlyInAClaudeSession(t *testing.T) {
 // A real non-dumpable process in a session of its own, as ssh-agent is,
 // whose cwd nobody but root can read, does not keep the worktree.
 func TestRescueScriptIgnoresANonDumpableAgent(t *testing.T) {
+	t.Parallel()
 	py, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("no python3")

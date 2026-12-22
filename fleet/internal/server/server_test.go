@@ -234,6 +234,7 @@ func do(t *testing.T, h http.Handler, method, path, token, body string) *httptes
 }
 
 func TestScopes(t *testing.T) {
+	t.Parallel()
 	_, h := setup(t)
 	cases := []struct {
 		method, path, token, body string
@@ -269,6 +270,7 @@ func TestScopes(t *testing.T) {
 }
 
 func TestCallsReachTheFleet(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	do(t, h, "POST", "/v1/done", "full", `{"agent":"agent-03","task":"T1","outcome":"done","branch":"fleet/agent-03/x"}`)
 	do(t, h, "POST", "/v1/rotate", "full", `{"agent":"agent-03"}`)
@@ -281,6 +283,7 @@ func TestCallsReachTheFleet(t *testing.T) {
 }
 
 func TestBadRequests(t *testing.T) {
+	t.Parallel()
 	_, h := setup(t)
 	for _, body := range []string{`{"to":"agent-03"}`, `not json`, `{"from":"a","to":"b","text":""}`} {
 		if rec := do(t, h, "POST", "/v1/tell", "full", body); rec.Code != 400 {
@@ -290,6 +293,7 @@ func TestBadRequests(t *testing.T) {
 }
 
 func TestStatusShape(t *testing.T) {
+	t.Parallel()
 	_, h := setup(t)
 	rec := do(t, h, "GET", "/v1/status", "full", "")
 	var out struct {
@@ -301,6 +305,7 @@ func TestStatusShape(t *testing.T) {
 }
 
 func TestParseSince(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
 	for in, want := range map[string]time.Time{
 		"2h": now.Add(-2 * time.Hour), "7d": now.Add(-7 * 24 * time.Hour), "30m": now.Add(-30 * time.Minute),
@@ -317,6 +322,7 @@ func TestParseSince(t *testing.T) {
 }
 
 func TestForbiddenNamesWhatTheTokenMay(t *testing.T) {
+	t.Parallel()
 	_, h := setup(t)
 	rec := do(t, h, "POST", "/v1/assign", "console", `{"agent":"agent-03","task":"T1"}`)
 	if rec.Code != 403 || !strings.Contains(rec.Body.String(), "console") || !strings.Contains(rec.Body.String(), "POST /v1/rotate") {
@@ -325,6 +331,7 @@ func TestForbiddenNamesWhatTheTokenMay(t *testing.T) {
 }
 
 func TestAConsoleTellSpeaksAsTheOperator(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	do(t, h, "POST", "/v1/tell", "console", `{"from":"agent-05","to":"agent-03","text":"hi"}`)
 	if got := f.calls[len(f.calls)-1]; got != "tell operator agent-03 hi" {
@@ -333,6 +340,7 @@ func TestAConsoleTellSpeaksAsTheOperator(t *testing.T) {
 }
 
 func TestIndexListsEveryRouteWithItsScopes(t *testing.T) {
+	t.Parallel()
 	_, h := setup(t)
 	rec := do(t, h, "GET", "/v1", "relay", "")
 	var idx []struct {
@@ -350,6 +358,7 @@ func TestIndexListsEveryRouteWithItsScopes(t *testing.T) {
 }
 
 func TestAssignPassesFromAndBriefAndDefaultsFromToOperator(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	do(t, h, "POST", "/v1/assign", "full", `{"agent":"agent-03","task":"T1","brief":"build it"}`)
 	do(t, h, "POST", "/v1/assign", "full", `{"agent":"agent-03","task":"T2","from":"mira"}`)
@@ -360,6 +369,7 @@ func TestAssignPassesFromAndBriefAndDefaultsFromToOperator(t *testing.T) {
 }
 
 func TestInboxRouteReturnsOperatorMessagesAfterAnID(t *testing.T) {
+	t.Parallel()
 	_, h := setup(t)
 	rec := do(t, h, "GET", "/v1/inbox?after=41", "full", "")
 	var msgs []ledger.Relay
@@ -369,6 +379,7 @@ func TestInboxRouteReturnsOperatorMessagesAfterAnID(t *testing.T) {
 }
 
 func TestWaitRouteGivesTheWaitADeadline(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	rec := do(t, h, "GET", "/v1/wait?agent=agent-03&task=T1&after=7&timeout=2m", "console", "")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"reason":"message"`) {
@@ -383,6 +394,7 @@ func TestWaitRouteGivesTheWaitADeadline(t *testing.T) {
 }
 
 func TestWaitRouteTakesATaskWithoutAnAgent(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	if rec := do(t, h, "GET", "/v1/wait?task=T1&timeout=2m", "full", ""); rec.Code != 200 {
 		t.Fatalf("wait by task = %d %s", rec.Code, rec.Body)
@@ -399,6 +411,7 @@ func TestWaitRouteTakesATaskWithoutAnAgent(t *testing.T) {
 }
 
 func TestTaskResultRoute(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	rec := do(t, h, "GET", "/v1/tasks/T1", "full", "")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"state":"open"`) || !strings.Contains(rec.Body.String(), `"reports":[]`) {
@@ -418,6 +431,7 @@ func TestTaskResultRoute(t *testing.T) {
 }
 
 func TestWhoamiNamesTheScope(t *testing.T) {
+	t.Parallel()
 	_, h := setup(t)
 	for tok, want := range map[string]string{"full": `"scope":"full"`, "relay": `"scope":"relay"`, "console": `"scope":"console"`} {
 		if rec := do(t, h, "GET", "/v1/whoami", tok, ""); !strings.Contains(rec.Body.String(), want) {
@@ -427,6 +441,7 @@ func TestWhoamiNamesTheScope(t *testing.T) {
 }
 
 func TestHealthzNeedsNoToken(t *testing.T) {
+	t.Parallel()
 	_, h := setup(t)
 	rec := do(t, h, "GET", "/healthz", "", "")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"version"`) {
@@ -435,6 +450,7 @@ func TestHealthzNeedsNoToken(t *testing.T) {
 }
 
 func TestDoneKeepSessionCallsCloseNotDone(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	if w := do(t, h, "POST", "/v1/done", "full", `{"agent":"agent-03","task":"T1","outcome":"superseded","keep_session":true}`); w.Code != 200 {
 		t.Fatalf("done keep_session = %d %s", w.Code, w.Body)
@@ -449,6 +465,7 @@ func TestDoneKeepSessionCallsCloseNotDone(t *testing.T) {
 }
 
 func TestEventsRouteTakesACursorKindsAndNewest(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	rec := do(t, h, "GET", "/v1/events?after=41&kinds=Stop,fleet.&limit=5", "console", "")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"id":7`) || !strings.Contains(rec.Body.String(), `"detail":{"a":1}`) {
@@ -468,6 +485,7 @@ func TestEventsRouteTakesACursorKindsAndNewest(t *testing.T) {
 }
 
 func TestReadRoutesHaveTheShapesTheConsolePolls(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	for path, want := range map[string]string{
 		"/v1/tasks?open=1":                  `"assigner":"operator"`,
@@ -495,6 +513,7 @@ func TestReadRoutesHaveTheShapesTheConsolePolls(t *testing.T) {
 }
 
 func TestPromptRouteIsForTheConsoleAndFull(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	if rec := do(t, h, "POST", "/v1/prompt", "console", `{"agent":"agent-03","text":"hi"}`); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"ok":true`) {
 		t.Fatalf("prompt = %d %s", rec.Code, rec.Body)
@@ -511,6 +530,7 @@ func TestPromptRouteIsForTheConsoleAndFull(t *testing.T) {
 }
 
 func TestRotateDryRunReplyNamesWhatItCloses(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	rec := do(t, h, "POST", "/v1/rotate", "console", `{"agent":"agent-03","dry_run":true}`)
 	var got map[string]any
@@ -525,6 +545,7 @@ func TestRotateDryRunReplyNamesWhatItCloses(t *testing.T) {
 }
 
 func TestArchiveRoutesAreFullOnly(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	rec := do(t, h, "GET", "/v1/archives/agent-03/2026-10-08-abcd", "full", "")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"transcript_lines":12`) || !strings.Contains(rec.Body.String(), `"id":"agent-03/2026-10-08-abcd"`) {
@@ -549,6 +570,7 @@ func TestArchiveRoutesAreFullOnly(t *testing.T) {
 // fleetctl cleanup: a pass now, for the full scope only; one already
 // running is a conflict.
 func TestTheCleanupRouteRunsAPassForTheFullScopeOnly(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	rec := do(t, h, "POST", fleetapi.PathCleanup, "full", `{"dry_run":true}`)
 	var rep fleetapi.CleanupReport
@@ -570,6 +592,7 @@ func TestTheCleanupRouteRunsAPassForTheFullScopeOnly(t *testing.T) {
 }
 
 func TestHostRoutesAreFullOnlyAndReportOutputAndFailure(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	rec := do(t, h, "POST", "/v1/up", "full", `{"hosts":["pc2"]}`)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"output":"$ up"`) || !strings.Contains(rec.Body.String(), `"ok":true`) {
@@ -594,6 +617,7 @@ func TestHostRoutesAreFullOnlyAndReportOutputAndFailure(t *testing.T) {
 }
 
 func TestWaitOnAnUnknownTaskIs404WithTheTaskNamed(t *testing.T) {
+	t.Parallel()
 	h := Handler(&fake{}, Tokens{Full: "full"}, nil)
 	rec := do(t, h, "GET", "/v1/wait?agent=agent-03&task=T-missing&timeout=1m", "full", "")
 	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "no task T-missing") {
@@ -602,6 +626,7 @@ func TestWaitOnAnUnknownTaskIs404WithTheTaskNamed(t *testing.T) {
 }
 
 func TestGuideRouteScopes(t *testing.T) {
+	t.Parallel()
 	_, h := setup(t)
 	for tok, want := range map[string]int{"": 401, "relay": 403, "console": 200, "full": 200} {
 		if rec := do(t, h, "GET", "/v1/guide", tok, ""); rec.Code != want {
@@ -615,6 +640,7 @@ func TestGuideRouteScopes(t *testing.T) {
 }
 
 func TestFollowupAndCancelRoutes(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	for _, tok := range []string{"relay", "console"} {
 		if w := do(t, h, "POST", "/v1/tasks/T1/followup", tok, `{"text":"x"}`); w.Code != 403 {
@@ -664,6 +690,7 @@ func TestFollowupAndCancelRoutes(t *testing.T) {
 }
 
 func TestDoneByTaskNeedsAgentOrTask(t *testing.T) {
+	t.Parallel()
 	f, h := setup(t)
 	if w := do(t, h, "POST", "/v1/done", "full", `{"task":"T1"}`); w.Code != 200 {
 		t.Fatalf("done by task = %d %s", w.Code, w.Body)

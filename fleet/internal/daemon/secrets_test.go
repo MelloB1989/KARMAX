@@ -68,6 +68,7 @@ func leaks(t *testing.T, f *Fleet, value string) {
 }
 
 func TestASecretGrantedToATaskIsReadByItsAgentAndNowhereElse(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	putSecret(t, f, "openai", apiKey)
 	assignAs(t, f, "agent-03", "T1", "operator")
@@ -101,6 +102,7 @@ func TestASecretGrantedToATaskIsReadByItsAgentAndNowhereElse(t *testing.T) {
 }
 
 func TestTheKeyFileIsMadeOnFirstUseAndOnlyYoursToRead(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	putSecret(t, f, "openai", apiKey)
 	st, err := os.Stat(filepath.Join(f.cfg.StateDir, "secrets.key"))
@@ -110,6 +112,7 @@ func TestTheKeyFileIsMadeOnFirstUseAndOnlyYoursToRead(t *testing.T) {
 }
 
 func TestATaskGrantEndsWhenTheTaskClosesHoweverItCloses(t *testing.T) {
+	t.Parallel()
 	for _, how := range []string{"done", "close", "superseded", "cancel"} {
 		t.Run(how, func(t *testing.T) {
 			f, _, _ := newFleet(t)
@@ -148,6 +151,7 @@ func TestATaskGrantEndsWhenTheTaskClosesHoweverItCloses(t *testing.T) {
 }
 
 func TestAGrantWithATTLEndsWhenItPasses(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	putSecret(t, f, "openai", apiKey)
 	assignAs(t, f, "agent-03", "T1", "operator")
@@ -168,6 +172,7 @@ func TestAGrantWithATTLEndsWhenItPasses(t *testing.T) {
 // Who may use a secret is the ledger's word: the agent's own open task and
 // who assigned it, never anything the agent says.
 func TestOnlyAnAgentOnTheOperatorsWorkReadsAGrantedSecret(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		assigner string
 		may      bool
@@ -200,6 +205,7 @@ func TestOnlyAnAgentOnTheOperatorsWorkReadsAGrantedSecret(t *testing.T) {
 }
 
 func TestAGrantToOneAgentIsNotAnothersAndNoTaskIsNoRead(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	putSecret(t, f, "openai", apiKey)
 	if err := f.SecretGrant("openai", "", "agent-05", "operator", 0, t0); err != nil {
@@ -223,6 +229,7 @@ func TestAGrantToOneAgentIsNotAnothersAndNoTaskIsNoRead(t *testing.T) {
 }
 
 func TestRevokeAndRemoveEndReads(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	putSecret(t, f, "openai", apiKey)
 	assignAs(t, f, "agent-03", "T1", "operator")
@@ -252,6 +259,7 @@ func TestRevokeAndRemoveEndReads(t *testing.T) {
 }
 
 func TestNoErrorQuotesAValue(t *testing.T) {
+	t.Parallel()
 	f, _, _ := newFleet(t)
 	put := func(name string, v []byte) error { _, err := f.SecretPut(name, v, false, t0); return err }
 	errs := []error{put("bad name", []byte(apiKey)), put("big", bytes.Repeat([]byte(apiKey), 5000))}
@@ -269,6 +277,7 @@ func TestNoErrorQuotesAValue(t *testing.T) {
 }
 
 func TestAGrantedValueInAMessageIsRedactedBeforeItIsStoredOrDelivered(t *testing.T) {
+	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	putSecret(t, f, "openai", apiKey)
 	putSecret(t, f, "deploy-key", "-----BEGIN KEY-----\nAAAAB3NzaC1yc2EAAAADAQABAAABgQC0\nBBBBB3NzaC1yc2EAAAADAQABAAABgQC1\n-----END KEY-----\n")
@@ -304,6 +313,7 @@ func jsonOf(v any) (string, error) {
 }
 
 func TestASecretInAQuestionOrItsAnswerIsRedacted(t *testing.T) {
+	t.Parallel()
 	f, _ := newPool(t)
 	ctx := context.Background()
 	putSecret(t, f, "openai", apiKey)
