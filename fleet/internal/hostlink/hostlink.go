@@ -14,6 +14,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -151,6 +153,13 @@ func (s Spec) ExitArgv() []string {
 	return append(append([]string{"ssh", "-O", "exit"}, s.common()...), s.Target)
 }
 
+// DirectArgv runs a shell command on the host over a connection of its own,
+// without the master or its forwards: only to free the forwards a stale session holds.
+func (s Spec) DirectArgv(script string) []string {
+	a := append([]string{"ssh", "-o", "ControlMaster=no", "-o", "ControlPath=none"}, s.common()...) // ssh keeps the first ControlPath
+	return append(a, "-T", s.Target, "--", script)
+}
+
 // SSHArgv is ssh through the master, without the destination: git's GIT_SSH_COMMAND.
 func (s Spec) SSHArgv() []string {
 	return append([]string{"ssh", "-o", "ControlMaster=no"}, s.common()...)
@@ -261,6 +270,12 @@ type Link struct {
 	// pid is still one of ours; tests replace them.
 	Exit  func(ctx context.Context) error
 	Alive func(pid int) bool
+	// StopTimeout bounds a clean stop when the link's context ends: -O exit, then a kill.
+	StopTimeout time.Duration
+	// Direct runs a script on the host without the master, to free stale forwards; tests replace it.
+	Direct func(ctx context.Context, script string) ([]byte, error)
+	// Log hears what the link did on the host by itself.
+	Log func(format string, args ...any)
 
 	mu sync.Mutex
 	st Status
@@ -269,7 +284,7 @@ type Link struct {
 // New is a link with fleetd's defaults.
 func New(s Spec, onChange func(Status)) *Link {
 	l := &Link{Spec: s, OnChange: onChange, MinBackoff: time.Second, MaxBackoff: 2 * time.Minute,
-		StableAfter: time.Minute, UpTimeout: 30 * time.Second}
+		StableAfter: time.Minute, UpTimeout: 30 * time.Second, StopTimeout: 4 * time.Second}
 	l.Command = func(ctx context.Context, argv []string) *exec.Cmd {
 		return target.HardenCtx(exec.CommandContext(ctx, argv[0], argv[1:]...))
 	}
@@ -282,6 +297,16 @@ func New(s Spec, onChange func(Status)) *Link {
 		return exec.CommandContext(ctx, argv[0], argv[1:]...).Run()
 	}
 	l.Alive = sshAlive
+	l.Direct = func(ctx context.Context, script string) ([]byte, error) {
+		argv := s.DirectArgv(script)
+		var out, errb bytes.Buffer
+		cmd := target.HardenCtx(exec.CommandContext(ctx, argv[0], argv[1:]...))
+		cmd.Stdout, cmd.Stderr = &out, &errb
+		if err := cmd.Run(); err != nil {
+			return out.Bytes(), fmt.Errorf("ssh %s: %w: %s", s.Host, err, runWhy(errb.String(), out.String()))
+		}
+		return out.Bytes(), nil
+	}
 	l.st = Status{Host: s.Host}
 	return l
 }
@@ -374,7 +399,7 @@ func (l *Link) Run(ctx context.Context) {
 			return
 		}
 		l.set(false, why, time.Now())
-		if time.Since(began) >= l.StableAfter {
+		if time.Since(began) >= l.StableAfter || strings.Contains(why, forwardFailed) && l.freeForwards(ctx) {
 			wait = l.MinBackoff
 		}
 		select {
@@ -393,7 +418,10 @@ func (l *Link) once(ctx context.Context) string {
 	for _, f := range l.Spec.Forwards {
 		errb.want[f.Bind] = false
 	}
-	cmd := l.Command(ctx, l.Spec.MasterArgv())
+	// The master outlives ctx so that stop can end it cleanly.
+	mctx, kill := context.WithCancel(context.WithoutCancel(ctx))
+	defer kill()
+	cmd := l.Command(mctx, l.Spec.MasterArgv())
 	cmd.Stderr = errb
 	if err := cmd.Start(); err != nil {
 		return err.Error()
@@ -410,8 +438,11 @@ func (l *Link) once(ctx context.Context) string {
 		select {
 		case err := <-done:
 			return exitWhy(err, errb.String())
+		case <-ctx.Done():
+			l.stop(kill, done)
+			return "stopped"
 		case <-deadline:
-			_ = cmd.Process.Kill()
+			kill()
 			<-done
 			if miss := errb.missing(); len(miss) > 0 {
 				return "forwards not confirmed within " + l.UpTimeout.String() + ": " + strings.Join(miss, ", ")
@@ -428,13 +459,156 @@ func (l *Link) once(ctx context.Context) string {
 	}
 	if l.Verify != nil {
 		if err := l.Verify(ctx); err != nil {
-			_ = cmd.Process.Kill()
+			kill()
 			<-done
 			return "refused: " + err.Error()
 		}
 	}
 	l.set(true, "", time.Now())
-	return exitWhy(<-done, errb.String())
+	select {
+	case err := <-done:
+		return exitWhy(err, errb.String())
+	case <-ctx.Done():
+		l.stop(kill, done)
+		return "stopped"
+	}
+}
+
+// stop ends a master cleanly with -O exit, so the host closes its session
+// and frees the forwards at once; one that lingers past StopTimeout is killed.
+func (l *Link) stop(kill func(), done <-chan error) {
+	ctx, cancel := context.WithTimeout(context.Background(), l.StopTimeout)
+	defer cancel()
+	if l.Exit != nil {
+		_ = l.Exit(ctx)
+	}
+	select {
+	case <-done:
+		return
+	case <-ctx.Done():
+	}
+	kill()
+	<-done
+}
+
+// forwardFailed is ssh's word for a remote port the host would not bind.
+const forwardFailed = "remote port forwarding failed"
+
+// listScript lists the host's listening sockets, after the pid of its own
+// sshd session, which is never one to end.
+const listScript = `echo "self $PPID"; command -v ss >/dev/null 2>&1 || { echo "ss is not installed" >&2; exit 127; }; ss -Htlpn`
+
+// endScript ends the given sshd sessions, only those of this user and never
+// its own, and prints each it ended.
+const endScript = `me=$(id -un); for p in %s; do [ "$p" != "$PPID" ] || continue; ` +
+	`[ "$(ps -o user= -p "$p" | tr -d ' ')" = "$me" ] || continue; ps -o comm= -p "$p" | grep -q '^sshd' || continue; ` +
+	`kill -TERM "$p" && echo "$p"; done`
+
+// freeForwards ends the stale sshd sessions of the link's user that hold
+// its forwards' ports, as a fleetd that went away without closing its master
+// leaves until the host's ClientAlive drops it; it reports whether it ended any.
+func (l *Link) freeForwards(ctx context.Context) bool {
+	if l.Direct == nil || len(l.Spec.Forwards) == 0 {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*ConnectTimeout*time.Second)
+	defer cancel()
+	out, err := l.Direct(ctx, listScript)
+	if err != nil {
+		l.logf("link to %s: cannot list what holds its forwards: %v", l.Spec.Host, err)
+		return false
+	}
+	ports := map[string]bool{}
+	for _, f := range l.Spec.Forwards {
+		ports[port(f.Bind)] = true
+	}
+	stale := StaleSessions(string(out), ports)
+	if len(stale) == 0 {
+		return false
+	}
+	pids := make([]string, len(stale))
+	for i, s := range stale {
+		pids[i] = strconv.Itoa(s.Pid)
+	}
+	out, err = l.Direct(ctx, fmt.Sprintf(endScript, strings.Join(pids, " ")))
+	ended := strings.Fields(string(out))
+	if len(ended) > 0 {
+		var what []string
+		for _, s := range stale {
+			if slices.Contains(ended, strconv.Itoa(s.Pid)) {
+				what = append(what, fmt.Sprintf("%s pid %d on %s", s.Command, s.Pid, strings.Join(s.Ports, ", ")))
+			}
+		}
+		l.logf("link to %s: ended stale ssh sessions holding its forwards: %s", l.Spec.Host, strings.Join(what, "; "))
+	}
+	if err != nil {
+		l.logf("link to %s: ending stale ssh sessions: %v", l.Spec.Host, err)
+	}
+	return len(ended) > 0
+}
+
+func (l *Link) logf(format string, args ...any) {
+	if l.Log != nil {
+		l.Log(format, args...)
+	}
+}
+
+// port is the port of an address:port.
+func port(addr string) string {
+	if i := strings.LastIndexByte(addr, ':'); i >= 0 {
+		return addr[i+1:]
+	}
+	return addr
+}
+
+// Stale is an sshd session that listens on a link's forwarded port.
+type Stale struct {
+	Pid     int
+	Command string
+	Ports   []string
+}
+
+var ssUser = regexp.MustCompile(`\("([^"]+)",pid=(\d+),fd=\d+\)`)
+
+// StaleSessions reads listScript's output (ss -Htlpn) for the sshd
+// processes listening on ports, leaving out the listing's own session.
+func StaleSessions(out string, ports map[string]bool) []Stale {
+	self := -1
+	byPid := map[int]*Stale{}
+	var order []int
+	for _, line := range strings.Split(out, "\n") {
+		if p, ok := strings.CutPrefix(line, "self "); ok {
+			self, _ = strconv.Atoi(strings.TrimSpace(p))
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) < 6 || f[0] != "LISTEN" || !ports[port(f[3])] {
+			continue
+		}
+		for _, m := range ssUser.FindAllStringSubmatch(strings.Join(f[5:], " "), -1) {
+			pid, err := strconv.Atoi(m[2])
+			if err != nil || pid <= 1 || pid == self || !strings.HasPrefix(m[1], "sshd") {
+				continue
+			}
+			s := byPid[pid]
+			if s == nil {
+				s = &Stale{Pid: pid, Command: m[1]}
+				byPid[pid] = s
+				order = append(order, pid)
+			}
+			if p := port(f[3]); !slices.Contains(s.Ports, p) {
+				s.Ports = append(s.Ports, p)
+			}
+		}
+	}
+	if self < 0 {
+		return nil // not listScript's output: nothing is known to be stale
+	}
+	res := make([]Stale, len(order))
+	for i, pid := range order {
+		res[i] = *byPid[pid]
+	}
+	return res
 }
 
 // stderr is the master's: the forwards it confirmed (ssh's debug1 "remote
@@ -512,6 +686,7 @@ func exitWhy(err error, stderr string) string {
 // Set is every link fleetd keeps.
 type Set struct {
 	links map[string]*Link
+	wg    sync.WaitGroup
 }
 
 // NewSet makes a link for every host with link: ssh; nil when there is none.
@@ -534,7 +709,23 @@ func (s *Set) Start(ctx context.Context) {
 		return
 	}
 	for _, l := range s.links {
-		go l.Run(ctx)
+		s.wg.Go(func() { l.Run(ctx) })
+	}
+}
+
+// Wait waits, at most d, for every link to stop once Start's ctx has ended;
+// each master is asked to exit cleanly first.
+func (s *Set) Wait(d time.Duration) bool {
+	if s == nil {
+		return true
+	}
+	done := make(chan struct{})
+	go func() { s.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		return false
 	}
 }
 
