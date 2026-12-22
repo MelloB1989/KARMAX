@@ -275,6 +275,13 @@ func decideCmd(cmd string, args []string) error {
 	if err != nil {
 		return fmt.Errorf("approval %q: want its number", pos[0])
 	}
+	if code == "-" { // off the command line, which any user's ps shows
+		b, err := io.ReadAll(io.LimitReader(os.Stdin, 256))
+		if err != nil {
+			return err
+		}
+		code = strings.TrimSpace(string(b))
+	}
 	c, err := newClient()
 	if err != nil {
 		return err

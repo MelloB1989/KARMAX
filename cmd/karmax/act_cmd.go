@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"strings"
 	"time"
@@ -51,13 +52,21 @@ func newAskCmd() *cobra.Command {
 func newNotifyCmd() *cobra.Command {
 	var kind string
 	cmd := &cobra.Command{
-		Use:   "notify <title> <body...>",
-		Short: "Notify the operator via the phone app (feed + push)",
+		Use:   "notify <title> <body...|->",
+		Short: "Notify the operator via the phone app (feed + push); a body of - is read from stdin",
 		Args:  cobra.MinimumNArgs(2),
-		RunE: func(_ *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
+			body := strings.Join(args[1:], " ")
+			if len(args) == 2 && args[1] == "-" { // off the command line, which any user's ps shows
+				b, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 64<<10))
+				if err != nil {
+					return err
+				}
+				body = strings.TrimRight(string(b), "\n")
+			}
 			return callTool("app.push", map[string]any{
 				"title": args[0],
-				"body":  strings.Join(args[1:], " "),
+				"body":  body,
 				"kind":  kind,
 			}, 30*time.Second)
 		},
