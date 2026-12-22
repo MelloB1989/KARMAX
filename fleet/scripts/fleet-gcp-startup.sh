@@ -75,7 +75,8 @@ install_packages() {
     # Pinned to the fleet image's docker client major (28.x): a newer daemon than the client
     # is supported, but the pair is what was tested. Held, so unattended upgrades keep it.
     # Only a fresh install is pinned: a docker already there is left as it is.
-    ver=$(apt-cache madison docker-ce | awk -v m="$docker_major" '$3 ~ "^5:"m"\\." {print $3; exit}')
+    # awk reads to the end (no exit): an early exit would SIGPIPE apt-cache and fail the pipeline under pipefail.
+    ver=$(apt-cache madison docker-ce | awk -v m="$docker_major" '!v && $3 ~ "^5:"m"\\." {v = $3} END {if (v) print v}')
     [ -n "$ver" ] || die "no docker-ce $docker_major.x in Docker's apt repo"
     apt-get install -y -qq "docker-ce=$ver" "docker-ce-cli=$ver" containerd.io docker-buildx-plugin docker-compose-plugin
     apt-mark hold docker-ce docker-ce-cli >/dev/null
