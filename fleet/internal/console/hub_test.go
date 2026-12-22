@@ -29,6 +29,7 @@ func recv(t *testing.T, ch <-chan Message) Message {
 }
 
 func TestSubscriberGetsSnapshotThenPatches(t *testing.T) {
+	t.Parallel()
 	var n atomic.Int64
 	h := newHub(countingFill(&n), 10*time.Millisecond, nil)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -52,6 +53,7 @@ func TestSubscriberGetsSnapshotThenPatches(t *testing.T) {
 }
 
 func TestSlowSubscriberIsDroppedNotBlocking(t *testing.T) {
+	t.Parallel()
 	var n atomic.Int64
 	h := newHub(countingFill(&n), 0, nil)
 	h.Snapshot()
@@ -84,6 +86,7 @@ func TestSlowSubscriberIsDroppedNotBlocking(t *testing.T) {
 }
 
 func TestRebuildsAreBatchedToTenPerSecond(t *testing.T) {
+	t.Parallel()
 	var n atomic.Int64
 	h := newHub(countingFill(&n), hubInterval, nil)
 	ctx, cancel := context.WithCancel(context.Background())

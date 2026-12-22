@@ -3,6 +3,7 @@ package console
 import "testing"
 
 func TestHostParsesProcFixtures(t *testing.T) {
+	t.Parallel()
 	h, err := readHost("testdata/proc")
 	if err != nil {
 		t.Fatal(err)
@@ -19,6 +20,7 @@ func TestHostParsesProcFixtures(t *testing.T) {
 }
 
 func TestHostFailsOnMissingProc(t *testing.T) {
+	t.Parallel()
 	if _, err := readHost("testdata/nope"); err == nil {
 		t.Fatal("want an error")
 	}

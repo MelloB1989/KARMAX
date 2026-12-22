@@ -9,6 +9,7 @@ import (
 )
 
 func TestFillMarksRemoteAgentsNotLive(t *testing.T) {
+	t.Parallel()
 	srv := fleetdServer(t, nil)
 	defer srv.Close()
 	cfg := &Config{Host: "pc2", FleetdURL: srv.URL, FleetdTokenFile: writeToken(t), Orchestrator: "karmax",
@@ -72,6 +73,7 @@ func evSession(t int64, event, tool, session string) []byte {
 }
 
 func TestEventsFromAnotherSessionStayOutOfTheStream(t *testing.T) {
+	t.Parallel()
 	cfg := &Config{Host: "pc2", FleetdURL: "http://unused.invalid", FleetdTokenFile: "/nonexistent", Term: TermSize{Cols: 220, Rows: 50},
 		Agents: []AgentConf{{Name: "agent-01", Host: "pc2", Container: "agent-01", Exec: []string{"docker"}, Live: true}}}
 	now := time.Date(2026, 10, 11, 14, 0, 5, 0, time.UTC)
@@ -116,6 +118,7 @@ func TestEventsFromAnotherSessionStayOutOfTheStream(t *testing.T) {
 // A poll that never returns must be cut off after twice the cadence, and the
 // next poll must still run.
 func TestEveryBoundsEachPoll(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var calls atomic.Int32

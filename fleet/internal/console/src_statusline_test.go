@@ -12,6 +12,7 @@ import (
 )
 
 func TestStatuslineUsesTheFilesMtime(t *testing.T) {
+	t.Parallel()
 	fixture, err := os.ReadFile("testdata/status.json")
 	if err != nil {
 		t.Fatal(err)
@@ -44,6 +45,7 @@ func TestStatuslineUsesTheFilesMtime(t *testing.T) {
 }
 
 func TestStatuslineFailureMarksOnlyThatAgent(t *testing.T) {
+	t.Parallel()
 	r := &fakeRunner{fn: func(argv []string) ([]byte, error) {
 		if argv[2] == "agent-02" {
 			return nil, os.ErrNotExist

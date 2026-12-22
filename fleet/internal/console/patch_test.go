@@ -80,6 +80,7 @@ func fixtureSnapshot() Snapshot {
 }
 
 func TestDiffThenApplyEqualsNext(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewSource(7))
 	prev := fixtureSnapshot()
 	for i := range 200 {
@@ -132,6 +133,7 @@ func TestDiffThenApplyEqualsNext(t *testing.T) {
 }
 
 func TestDiffOfEqualDocumentsIsEmpty(t *testing.T) {
+	t.Parallel()
 	b, _ := json.Marshal(fixtureSnapshot())
 	ops, err := Diff(b, b)
 	if err != nil || ops == nil || len(ops) != 0 {

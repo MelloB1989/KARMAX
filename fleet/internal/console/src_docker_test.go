@@ -10,6 +10,7 @@ import (
 )
 
 func TestDockerStreamUpdatesOnEachLine(t *testing.T) {
+	t.Parallel()
 	pr, pw := io.Pipe()
 	sp := func(ctx context.Context, argv []string) (io.ReadCloser, error) {
 		if strings.Join(argv, " ") != "docker stats --format {{json .}}" {
@@ -49,6 +50,7 @@ func TestDockerStreamUpdatesOnEachLine(t *testing.T) {
 }
 
 func TestDockerStatsLinesWithANSIParse(t *testing.T) {
+	t.Parallel()
 	// Docker 29.9.0, exactly as streamed, and a Docker 28 plain line.
 	d29 := "\x1b[H" + `{"BlockIO":"24.8MB / 1.18GB","CPUPerc":"0.30%","Container":"abc","ID":"abc","MemPerc":"1.2%","MemUsage":"128.3MiB / 1.5GiB","Name":"agent-01","NetIO":"2.38MB / 1.78MB","PIDs":"31"}` + "\x1b[K"
 	d28 := `{"Name":"agent-02","CPUPerc":"1.31%","MemUsage":"64MiB / 1.5GiB","NetIO":"1MB / 2MB"}`
@@ -79,6 +81,7 @@ func TestDockerStatsLinesWithANSIParse(t *testing.T) {
 }
 
 func TestDockerStreamThatParsesNothingIsStale(t *testing.T) {
+	t.Parallel()
 	pr, pw := io.Pipe()
 	sp := func(context.Context, []string) (io.ReadCloser, error) { return pr, nil }
 	clock := time.Unix(1000, 0)

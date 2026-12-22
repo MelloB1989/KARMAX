@@ -16,6 +16,7 @@ import (
 )
 
 func TestParse(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		text string
@@ -199,6 +200,7 @@ func byPath(d *fleetapi.Diff) map[string]fleetapi.FileDiff {
 }
 
 func TestDiffAgainstMergeBase(t *testing.T) {
+	t.Parallel()
 	dir := repo(t)
 	keep := strings.Repeat("// enough alike to be a rename\n", 8)
 	write(t, dir, "a.go", "package a\n\nfunc A() {}\n"+keep)
@@ -232,6 +234,7 @@ func TestDiffAgainstMergeBase(t *testing.T) {
 }
 
 func TestDiffTruncates(t *testing.T) {
+	t.Parallel()
 	dir := repo(t)
 	git(t, dir, "checkout", "-q", "-b", "work")
 	for _, n := range []string{"x1", "x2", "x3"} {
@@ -251,6 +254,7 @@ func TestDiffTruncates(t *testing.T) {
 }
 
 func TestWorkTreeLeavesTheIndexAlone(t *testing.T) {
+	t.Parallel()
 	dir := repo(t)
 	write(t, dir, "a.go", "package a\n\nfunc A() { /* staged */ }\n")
 	git(t, dir, "add", "a.go")
@@ -279,6 +283,7 @@ func TestWorkTreeLeavesTheIndexAlone(t *testing.T) {
 }
 
 func TestSnapshotAndTimeline(t *testing.T) {
+	t.Parallel()
 	dir := repo(t)
 	ctx := context.Background()
 	git(t, dir, "checkout", "-q", "-b", "work")
@@ -326,6 +331,7 @@ func TestSnapshotAndTimeline(t *testing.T) {
 }
 
 func TestErrorsNameTheCommand(t *testing.T) {
+	t.Parallel()
 	dir := repo(t)
 	_, err := Diff(context.Background(), dir, "main", "no-such-branch", Options{})
 	if err == nil || !strings.HasPrefix(err.Error(), "git rev-parse") {
@@ -334,6 +340,7 @@ func TestErrorsNameTheCommand(t *testing.T) {
 }
 
 func TestSnapshotRefusesOtherRefs(t *testing.T) {
+	t.Parallel()
 	dir := repo(t)
 	write(t, dir, "wip.go", "package a\n")
 	main := git(t, dir, "rev-parse", "refs/heads/main")
@@ -349,6 +356,7 @@ func TestSnapshotRefusesOtherRefs(t *testing.T) {
 }
 
 func TestSnapshotNeverMovesARef(t *testing.T) {
+	t.Parallel()
 	dir := repo(t)
 	ctx := context.Background()
 	first := git(t, dir, "rev-parse", "HEAD")
@@ -367,6 +375,7 @@ func TestSnapshotNeverMovesARef(t *testing.T) {
 }
 
 func TestConcurrentSnapshots(t *testing.T) {
+	t.Parallel()
 	dir := repo(t)
 	ctx := context.Background()
 	const n = 4
@@ -402,6 +411,7 @@ func TestConcurrentSnapshots(t *testing.T) {
 }
 
 func TestRevsAreNeverOptions(t *testing.T) {
+	t.Parallel()
 	dir := repo(t)
 	ctx := context.Background()
 	git(t, dir, "checkout", "-q", "-b", "work")
@@ -434,6 +444,7 @@ func TestRevsAreNeverOptions(t *testing.T) {
 }
 
 func TestLineEndingChangesShow(t *testing.T) {
+	t.Parallel()
 	dir := repo(t)
 	ctx := context.Background()
 	write(t, dir, "crlf.txt", "one\r\ntwo\r\n")

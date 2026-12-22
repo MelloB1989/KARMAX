@@ -77,6 +77,7 @@ func fleetdServer(t *testing.T, fail *atomic.Int32) *httptest.Server {
 }
 
 func TestFleetdFillsRecordedFields(t *testing.T) {
+	t.Parallel()
 	srv := fleetdServer(t, nil)
 	defer srv.Close()
 	now := time.Date(2026, 10, 11, 14, 0, 5, 0, time.UTC)
@@ -125,6 +126,7 @@ func TestFleetdFillsRecordedFields(t *testing.T) {
 }
 
 func TestFleetdOutageMarksStaleThenRecovers(t *testing.T) {
+	t.Parallel()
 	var fail atomic.Int32
 	srv := fleetdServer(t, &fail)
 	defer srv.Close()
@@ -169,6 +171,7 @@ func TestFleetdOutageMarksStaleThenRecovers(t *testing.T) {
 }
 
 func TestFleetdMissingRouteDoesNotBlankTheRoster(t *testing.T) {
+	t.Parallel()
 	// a fleetd that predates /v1/tasks, /v1/today and /v1/activity
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -214,6 +217,7 @@ func TestFleetdMissingRouteDoesNotBlankTheRoster(t *testing.T) {
 // The first read is one newest=N request, not a walk from the start of the
 // ledger; every later read follows the cursor.
 func TestFleetdEventsBackfillNewestThenCursor(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var queries []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -252,6 +256,7 @@ func TestFleetdEventsBackfillNewestThenCursor(t *testing.T) {
 // A quiet fleet (empty backfill) must not make the next read walk the whole
 // ledger from id 0.
 func TestFleetdEventsEmptyBackfillStaysInWindow(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var queries []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -54,6 +54,7 @@ func source() *fakeSource {
 var at = time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
 
 func TestArchiveWritesAVerifiedRecord(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	m, err := Archive(context.Background(), source(), root, Info{
 		Agent: "agent-03", Host: "kali", Account: "acct-3", SessionID: "0123456789ab",
@@ -91,6 +92,7 @@ func TestArchiveWritesAVerifiedRecord(t *testing.T) {
 // What was received must be what the container has: a mismatch leaves no
 // archive behind, so nothing downstream ever stops the session.
 func TestArchiveRefusesAHashMismatch(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	src := source()
 	src.hash = sum("something else")
@@ -105,6 +107,7 @@ func TestArchiveRefusesAHashMismatch(t *testing.T) {
 }
 
 func TestArchivingTheSameSessionTwiceKeepsBoth(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	m1, err := Archive(context.Background(), source(), root, Info{Agent: "agent-03", SessionID: "0123456789ab", At: at})
 	if err != nil {
@@ -120,6 +123,7 @@ func TestArchivingTheSameSessionTwiceKeepsBoth(t *testing.T) {
 }
 
 func TestRestorePushesTheArchivedTranscript(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	m, err := Archive(context.Background(), source(), root, Info{Agent: "agent-03", SessionID: "0123456789ab", At: at})
 	if err != nil {
@@ -136,6 +140,7 @@ func TestRestorePushesTheArchivedTranscript(t *testing.T) {
 }
 
 func TestListAndPrune(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	old := Info{Agent: "agent-03", SessionID: "aaaaaaaaaaaa", At: at.Add(-200 * 24 * time.Hour)}
 	recent := Info{Agent: "agent-04", SessionID: "bbbbbbbbbbbb", At: at.Add(-time.Hour)}
@@ -167,6 +172,7 @@ func TestListAndPrune(t *testing.T) {
 // Supersede drops an archive only when the newer one holds all of it; a
 // transcript that is not its prefix (rewritten, not appended to) keeps both.
 func TestSupersedeOnlyDropsAPrefix(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	archiveOf := func(main string) *Manifest {
 		src := source()

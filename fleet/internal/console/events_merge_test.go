@@ -6,6 +6,7 @@ import (
 )
 
 func TestEventMergeDedupesLiveAndRecorded(t *testing.T) {
+	t.Parallel()
 	at := time.Unix(1000, 0)
 	live := []Event{{At: at, Agent: "agent-01", Session: "s", Kind: "Stop"}}
 	rec := []Event{{ID: 42, At: at.Add(300 * time.Millisecond), Agent: "agent-01", Session: "s", Kind: "Stop"}}
@@ -25,6 +26,7 @@ func TestEventMergeDedupesLiveAndRecorded(t *testing.T) {
 }
 
 func TestEventMergeOrdersCapsAndFilters(t *testing.T) {
+	t.Parallel()
 	var live, rec []Event
 	for i := range 250 {
 		rec = append(rec, Event{ID: int64(i + 1), At: time.Unix(int64(1000+i), 0), Agent: "a", Kind: "fleet.relay"})

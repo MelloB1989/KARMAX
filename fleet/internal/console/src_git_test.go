@@ -20,6 +20,7 @@ func gitIn(t *testing.T, dir string, args ...string) {
 }
 
 func TestGitReportsMainBranchesAndCommits(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "demo")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -45,6 +46,7 @@ func TestGitReportsMainBranchesAndCommits(t *testing.T) {
 }
 
 func TestGitErrorOnMissingRepo(t *testing.T) {
+	t.Parallel()
 	if _, err := readRepo(context.Background(), target.Exec{}, t.TempDir(), time.Now()); err == nil {
 		t.Fatal("want an error for a directory that is not a repo")
 	}

@@ -43,6 +43,7 @@ func noRedirect() *http.Client {
 }
 
 func TestLoginSetsCookieAndRedirectsWithoutTheToken(t *testing.T) {
+	t.Parallel()
 	srv, _ := testServer(t, nil, nil)
 	resp, err := noRedirect().Get(srv.URL + "/login?k=" + testToken)
 	if err != nil {
@@ -75,6 +76,7 @@ func TestLoginSetsCookieAndRedirectsWithoutTheToken(t *testing.T) {
 }
 
 func TestAPIRefusesWithoutToken(t *testing.T) {
+	t.Parallel()
 	srv, _ := testServer(t, nil, nil)
 	for _, p := range []string{"/v1/snapshot", "/v1/watch", "/v1/term/agent-01", "/v1/nothing"} {
 		if r, _ := http.Get(srv.URL + p); r.StatusCode != 401 {
@@ -100,6 +102,7 @@ func TestAPIRefusesWithoutToken(t *testing.T) {
 }
 
 func TestStaticNeedsNoTokenButAPIDoes(t *testing.T) {
+	t.Parallel()
 	srv, _ := testServer(t, map[string]string{"index.html": "<p>panel</p>", "assets/app.js": "console.log(1)"}, nil)
 	get := func(p string) (int, string) {
 		r, err := http.Get(srv.URL + p)
@@ -127,6 +130,7 @@ func TestStaticNeedsNoTokenButAPIDoes(t *testing.T) {
 }
 
 func TestPanelNotBuiltSaysSo(t *testing.T) {
+	t.Parallel()
 	srv, _ := testServer(t, nil, nil) // no index.html
 	r, _ := http.Get(srv.URL + "/")
 	b, _ := io.ReadAll(r.Body)
@@ -162,6 +166,7 @@ func downServer(t *testing.T) *httptest.Server {
 }
 
 func TestHealthzWithTokenHasSourcesAndVersion(t *testing.T) {
+	t.Parallel()
 	srv := downServer(t)
 	req, _ := http.NewRequest("GET", srv.URL+"/healthz", nil)
 	req.Header.Set("Authorization", "Bearer "+testToken)
@@ -183,6 +188,7 @@ func TestHealthzWithTokenHasSourcesAndVersion(t *testing.T) {
 }
 
 func TestHealthzWithoutTokenHasNoErrorStrings(t *testing.T) {
+	t.Parallel()
 	srv := downServer(t)
 	r, _ := http.Get(srv.URL + "/healthz")
 	b, _ := io.ReadAll(r.Body)
@@ -199,6 +205,7 @@ func TestHealthzWithoutTokenHasNoErrorStrings(t *testing.T) {
 }
 
 func TestWatchOverWebSocket(t *testing.T) {
+	t.Parallel()
 	srv, h := testServer(t, nil, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -234,6 +241,7 @@ func TestWatchOverWebSocket(t *testing.T) {
 }
 
 func TestPromptIsProxiedAsIs(t *testing.T) {
+	t.Parallel()
 	var gotBody, gotAuth, gotPath string
 	fleetd := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -262,6 +270,7 @@ func TestPromptIsProxiedAsIs(t *testing.T) {
 }
 
 func TestRefusesAWorldReadableTokenFile(t *testing.T) {
+	t.Parallel()
 	p := filepath.Join(t.TempDir(), "client.token")
 	os.WriteFile(p, []byte("abc\n"), 0o644)
 	if _, err := ReadTokenFile(p); err == nil || !strings.Contains(err.Error(), "0600") {
@@ -278,6 +287,7 @@ func TestRefusesAWorldReadableTokenFile(t *testing.T) {
 }
 
 func TestUnknownAPIPathIs404NotThePanel(t *testing.T) {
+	t.Parallel()
 	srv, _ := testServer(t, map[string]string{"index.html": "<p>panel</p>"}, nil)
 	for _, p := range []string{"/v1/nothing", "/v1/term", "/healthz/x"} {
 		req, _ := http.NewRequest("GET", srv.URL+p, nil)
@@ -301,6 +311,7 @@ func TestUnknownAPIPathIs404NotThePanel(t *testing.T) {
 }
 
 func TestTermRouteControlHolderAndBytes(t *testing.T) {
+	t.Parallel()
 	cfg := &Config{Term: TermSize{Cols: 80, Rows: 24}, Agents: []AgentConf{{Name: "a1", Live: true}}}
 	terms := NewTerms(cfg, func([]string) (*os.File, *exec.Cmd, error) {
 		cmd := exec.Command("cat")
@@ -411,6 +422,7 @@ func termFixture(t *testing.T, ping, pingWait time.Duration) (ws string, hdr htt
 }
 
 func TestTermWatchRedrawFrameRefreshesTheSharedClient(t *testing.T) {
+	t.Parallel()
 	ws, hdr, _, refreshes := termFixture(t, 0, 0)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -442,6 +454,7 @@ func TestTermWatchRedrawFrameRefreshesTheSharedClient(t *testing.T) {
 
 // A controller whose socket stops answering pings loses the keyboard.
 func TestTermControlDroppedWhenPingsGoUnanswered(t *testing.T) {
+	t.Parallel()
 	ws, hdr, terms, _ := termFixture(t, 50*time.Millisecond, 100*time.Millisecond)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -457,6 +470,7 @@ func TestTermControlDroppedWhenPingsGoUnanswered(t *testing.T) {
 
 // An answering client is kept.
 func TestTermControlKeptWhileItAnswersPings(t *testing.T) {
+	t.Parallel()
 	ws, hdr, terms, _ := termFixture(t, 50*time.Millisecond, 500*time.Millisecond)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -479,6 +493,7 @@ func TestTermControlKeptWhileItAnswersPings(t *testing.T) {
 }
 
 func TestBuildIDFollowsTheVersionAndThePanel(t *testing.T) {
+	t.Parallel()
 	a := fstest.MapFS{"index.html": {Data: []byte("a")}, ".keep": {Data: nil}}
 	b := fstest.MapFS{"index.html": {Data: []byte("b")}}
 	if x, y := buildIDOf("v1", a), buildIDOf("v1", b); x == y {

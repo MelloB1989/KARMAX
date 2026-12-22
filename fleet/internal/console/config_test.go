@@ -29,6 +29,7 @@ func load(t *testing.T, body string) (*Config, error) {
 }
 
 func TestLoadConfigFillsDefaultsAndExpandsHome(t *testing.T) {
+	t.Parallel()
 	c, err := load(t, goodConfig)
 	if err != nil {
 		t.Fatal(err)
@@ -46,6 +47,7 @@ func TestLoadConfigFillsDefaultsAndExpandsHome(t *testing.T) {
 }
 
 func TestLoadConfigNamesTheBadKey(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct{ from, to, key string }{
 		"not loopback":  {"host: pc2\n", "host: pc2\nlisten: 0.0.0.0:7880\n", "listen"},
 		"bad url":       {"http://fleetd.lan:7879", "fleetd.lan:7879", "fleetd_url"},
