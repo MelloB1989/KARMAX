@@ -224,6 +224,7 @@ type Fleetd struct {
 	TickAt     time.Time `json:"tick_at,omitzero"`
 	TickMS     int64     `json:"tick_ms"`
 	TickErrors []string  `json:"tick_errors,omitempty"`
+	Warnings   []string  `json:"warnings,omitempty"` // for the operator's banner; a guest's snapshot has none
 }
 
 // ScreensReply answers GET /v1/screens.
