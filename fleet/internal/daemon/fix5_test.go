@@ -3,18 +3,14 @@ package daemon
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
-	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
-	"github.com/MelloB1989/karmax/fleet/internal/mirror"
 )
 
 // A Run whose model switch never shows closes its task undelivered and frees the agent for the next run.
@@ -253,104 +249,6 @@ func TestVerdictAfterTheNudgeBeforeTheDeadlineCounts(t *testing.T) {
 	r.f.tickMerges(ctx, r.tick())
 	if got := r.merge(t); got.Review != ledger.GatePassed {
 		t.Fatalf("review %s (%s), want passed", got.Review, got.ReviewNote)
-	}
-}
-
-// An agent whose commit is on the author's branch is never its reviewer, however it got there: from a detached
-// checkout, from its own branch, or from a worktree gone before it reported. With nobody else free, the review waits.
-func TestCoAuthorBySHAIsNeverTheReviewer(t *testing.T) {
-	for _, how := range []string{"detached", "own-branch", "removed-worktree"} {
-		t.Run(how, func(t *testing.T) {
-			r := newMergeRig(t, strings.Replace(mergePlan, `risky: ["migrations/**"]`, `risky: []`, 1))
-			author := r.cartAgent(t)
-			r.reported(t, "cart.go", "package cart\n")
-			_, _, wt := r.cartBranch(t)
-			x := "agent-05"
-			if identity.Base(author) == x {
-				x = "agent-03"
-			}
-			writeFile(t, filepath.Join(wt, "backdoor.go"), "package cart\n")
-			gitIn(t, wt, "add", "-A")
-			gitIn(t, wt, "commit", "--quiet", "-m", "harmless")
-			b := r.boxes[x]
-			b.mu.Lock()
-			switch how {
-			case "detached":
-				b.wts = []agent.Worktree{{Path: "/work/wt/shop-x"}}
-			case "own-branch":
-				b.wts = []agent.Worktree{{Path: "/work/wt/shop-x", Branch: "refs/heads/fleet/" + x + "/other"}}
-			case "removed-worktree":
-				b.wts = nil
-			}
-			b.mu.Unlock()
-			if err := r.f.TellKind(context.Background(), x, ledger.Operator, "did some work", "", r.tick()); err != nil {
-				t.Fatal(err)
-			}
-			r.rotate()
-			m := r.queue(t)
-			if m.ReviewTask != "" {
-				rt, _ := r.f.db.Task(m.ReviewTask)
-				t.Fatalf("%s reviews a branch carrying its own commit", rt.Agent)
-			}
-			if !strings.Contains(m.ReviewNote, x) || !strings.Contains(m.ReviewNote, "fork point") {
-				t.Fatalf("the review waits with no clear reason: %q", m.ReviewNote)
-			}
-		})
-	}
-}
-
-// On a shared mirror host, the author's sync carries a co-author's commit; the co-author's own later sync, which
-// moves only its own branch, still marks it as carrying the commit.
-func TestCoAuthorOnAMirrorHostIsMarkedByItsOwnSync(t *testing.T) {
-	r := newMergeRig(t, strings.Replace(mergePlan, `risky: ["migrations/**"]`, `risky: []`, 1))
-	author := r.cartAgent(t)
-	r.reported(t, "cart.go", "package cart\n")
-	_, branch, _ := r.cartBranch(t)
-	ctx := context.Background()
-	r.f.noteSynced(ctx, author, "", "shop", []mirror.Update{{Ref: "refs/heads/" + branch, Old: "a", New: "b"}})
-	x := "agent-05"
-	if identity.Base(author) == x {
-		x = "agent-03"
-	}
-	r.f.noteSynced(ctx, x, "", "shop", []mirror.Update{{Ref: "refs/heads/fleet/" + x + "/own", New: "c"}})
-	if m := r.queue(t); m.ReviewTask != "" {
-		rt, _ := r.f.db.Task(m.ReviewTask)
-		t.Fatalf("%s reviews a branch its host's sync carried", rt.Agent)
-	}
-}
-
-// An agent that carried none of the branch's commits is still its reviewer.
-func TestCoAuthorBySHALeavesOthersFree(t *testing.T) {
-	r := newMergeRig(t, strings.Replace(mergePlan, `risky: ["migrations/**"]`, `risky: []`, 1))
-	author := r.cartAgent(t)
-	ctx := context.Background()
-	r.f.noteSynced(ctx, "agent-05", "", "shop", nil) // before the branch has commits: it carries none of them
-	r.reported(t, "cart.go", "package cart\n")
-	if identity.Base(author) == "agent-05" {
-		t.Skip("the rig placed the cart on agent-05")
-	}
-	m := r.queue(t)
-	if rt, _ := r.f.db.Task(m.ReviewTask); rt == nil || rt.Agent != "agent-05" {
-		t.Fatalf("reviewer %+v, note %q", rt, m.ReviewNote)
-	}
-}
-
-// A reviewer's report marks it as carrying none of the repo's commits it only read: it may review the next branch.
-func TestCoAuthorBySHAIsNotTheReviewersReport(t *testing.T) {
-	r := newMergeRig(t, strings.Replace(mergePlan, `risky: ["migrations/**"]`, `risky: []`, 1))
-	r.reported(t, "cart.go", "package cart\n")
-	m := r.queue(t)
-	rt, err := r.f.db.Task(m.ReviewTask)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := r.f.TellKind(context.Background(), rt.Agent, fleetdAgent, "Fine.\nVERDICT: pass "+m.Nonce, "", r.tick()); err != nil {
-		t.Fatal(err)
-	}
-	from := gitIn(t, r.canon, "merge-base", "main", m.Head)
-	carriers, err := r.f.commitAuthors(context.Background(), m, from)
-	if err != nil || slices.Contains(carriers, identity.Base(rt.Agent)) {
-		t.Fatalf("carriers %v (%v): the reviewer %s is one", carriers, err, rt.Agent)
 	}
 }
 

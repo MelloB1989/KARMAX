@@ -21,7 +21,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -309,13 +308,8 @@ func (f *Fleet) startReview(ctx context.Context, p *ledger.Project, m *ledger.Me
 		f.Log("merge %d: reviewer: %v", m.ID, err)
 		return // the tick tries again
 	}
-	reviewer, why := f.reviewer(gctx, m, from, now)
+	reviewer := f.reviewer(m, now)
 	if reviewer == "" {
-		if why != "" && why != m.ReviewNote {
-			f.setMerge(m, ledger.MergeUpdate{ReviewNote: &why}, now)
-			f.tellLeadOnce(ctx, *p, fmt.Sprintf("merge:%d:noreviewer:%s", m.ID, m.Head), fmt.Sprintf("merge %d (%s, branch %s) waits for a reviewer: %s",
-				m.ID, firstNonEmpty(m.Item, m.Task), m.Branch, why), now)
-		}
 		return // nobody but the authors is free: the tick tries again
 	}
 	defer f.unpick(reviewer, m.ID)
@@ -401,39 +395,19 @@ func (f *Fleet) freshSession(ctx context.Context, name, task, reason string, now
 	return nil
 }
 
-// reviewer is the best free agent for a merge's review that wrote none of it, in any slot, nor carried any commit in
-// from..head; "" when there is none, with why when only those agents are free.
-func (f *Fleet) reviewer(ctx context.Context, m *ledger.Merge, from string, now time.Time) (string, string) {
+// reviewer is the best free agent for a merge's review that wrote none of it, in any slot; "" when there is none.
+func (f *Fleet) reviewer(m *ledger.Merge, now time.Time) string {
 	authors, err := f.authors(m)
 	if err != nil {
 		f.Log("merge %d: reviewer: %v", m.ID, err)
-		return "", ""
+		return ""
 	}
-	carriers, err := f.commitAuthors(ctx, m, from)
-	if err != nil {
-		f.Log("merge %d: reviewer: %v", m.ID, err)
-		return "", "" // never a reviewer whose commits are not known
-	}
-	for _, a := range carriers {
-		authors[identity.Base(a)] = true
-	}
-	var kept []string
 	for _, c := range f.pickAmong(m.Repo, fleetdAgent, f.cfg.Merge.ReviewModel, nil, now).Candidates {
-		if !c.Eligible {
-			continue
-		}
-		if authors[identity.Base(c.Agent)] {
-			kept = append(kept, c.Agent)
-			continue
-		}
-		if f.pick(c.Agent, m.ID) {
-			return c.Agent, ""
+		if c.Eligible && !authors[identity.Base(c.Agent)] && f.pick(c.Agent, m.ID) {
+			return c.Agent
 		}
 	}
-	if len(kept) == 0 {
-		return "", ""
-	}
-	return "", fmt.Sprintf("every free agent (%s) wrote to the branch or carried a commit of it since its fork point; it waits for another", strings.Join(kept, ", "))
+	return ""
 }
 
 // pick marks a worker as a merge's reviewer; false when another merge's review has it.
@@ -482,10 +456,8 @@ func (f *Fleet) authors(m *ledger.Merge) (map[string]bool, error) {
 	return who, nil
 }
 
-// noteSynced records worker as an author of each branch its sync back of repo brought commits to, and as carrying the
-// repo's commits (noteCommits) when the sync brought any, or repo is its task's, or it has no task: on a host
-// shared with others, what they wrote reaches canonical by whoever syncs first.
-func (f *Fleet) noteSynced(ctx context.Context, worker, task, repo string, ups []mirror.Update) {
+// noteSynced records worker as an author of each branch its sync back of repo brought commits to.
+func (f *Fleet) noteSynced(worker, repo string, ups []mirror.Update) {
 	for _, u := range ups {
 		if b, ok := strings.CutPrefix(u.Ref, "refs/heads/"); ok && u.New != "" {
 			if err := f.db.AddBranchAuthor(repo, b, identity.Base(worker), time.Now()); err != nil {
@@ -493,18 +465,15 @@ func (f *Fleet) noteSynced(ctx context.Context, worker, task, repo string, ups [
 			}
 		}
 	}
-	if task == "" || f.taskRepo(task) == repo || len(ups) > 0 {
-		f.noteCommits(ctx, worker, repo)
-	}
 }
 
 // noteCheckouts records worker as an author of every branch it has a worktree of, when it reports: an agent on the
-// shared code commits there with no sync to see it by. It also records the commits its report carries (noteCommits)
-// in each project repo it touched: its task's, any it has a worktree of, or every one when it has no task.
-func (f *Fleet) noteCheckouts(ctx context.Context, worker, task string) {
+// shared code commits there with no sync to see it by.
+func (f *Fleet) noteCheckouts(ctx context.Context, worker string) {
 	wts, err := f.box(worker).Worktrees(ctx)
 	if err != nil {
 		f.Log("%s: worktrees: %v", worker, err)
+		return
 	}
 	for _, w := range wts {
 		if w.Branch == "" {
@@ -514,116 +483,6 @@ func (f *Fleet) noteCheckouts(ctx context.Context, worker, task string) {
 			f.Log("ledger: branch author %s: %v", w.Branch, err)
 		}
 	}
-	own := f.taskRepo(task)
-	for _, repo := range f.projectRepos() {
-		if task == "" || own == repo || f.hasWorktree(ctx, repo, wts) {
-			f.noteCommits(ctx, worker, repo)
-		}
-	}
-}
-
-// taskRepo is the repo a task works on, "" when it has none: a review fleetd gave reads its repo and works on none.
-func (f *Fleet) taskRepo(task string) string {
-	if task == "" {
-		return ""
-	}
-	t, err := f.db.Task(task)
-	if err != nil || t.Assigner == fleetdAgent {
-		return ""
-	}
-	return t.Repo
-}
-
-// projectRepos are the repos of every project not archived, each once.
-func (f *Fleet) projectRepos() []string {
-	ps, err := f.db.Projects(false)
-	if err != nil {
-		f.Log("ledger: projects: %v", err)
-		return nil
-	}
-	var out []string
-	for _, p := range ps {
-		if p.Repo != "" && !slices.Contains(out, p.Repo) {
-			out = append(out, p.Repo)
-		}
-	}
-	return out
-}
-
-// hasWorktree says one of wts is a worktree of repo's canonical checkout, by its path or its branch.
-func (f *Fleet) hasWorktree(ctx context.Context, repo string, wts []agent.Worktree) bool {
-	if len(wts) == 0 {
-		return false
-	}
-	out, err := f.git(ctx, filepath.Join(f.cfg.Code, repo), "worktree", "list", "--porcelain")
-	if err != nil {
-		return false
-	}
-	for _, l := range strings.Split(out, "\n") {
-		for _, w := range wts {
-			if (w.Path != "" && l == "worktree "+w.Path) || (w.Branch != "" && l == "branch "+w.Branch) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// carriedMax bounds the commits one report records in a repo.
-const carriedMax = 20000
-
-// noteCommits records worker as carrying every commit of repo's canonical checkout that a fleet/ branch or a worktree's
-// HEAD reaches and its projects' bases do not: what it may have written there, matched later by SHA (commitAuthors).
-func (f *Fleet) noteCommits(ctx context.Context, worker, repo string) {
-	shas, err := f.carried(ctx, repo)
-	if err != nil {
-		f.Log("%s: commits of %s: %v", worker, repo, err)
-		return
-	}
-	if err := f.db.AddCommitAuthors(repo, identity.Base(worker), shas, time.Now()); err != nil {
-		f.Log("ledger: commit authors %s: %v", repo, err)
-	}
-}
-
-func (f *Fleet) carried(ctx context.Context, repo string) ([]string, error) {
-	dir := filepath.Join(f.cfg.Code, repo)
-	args := []string{"rev-list", "--max-count=" + strconv.Itoa(carriedMax), "--glob=refs/heads/fleet/"}
-	if out, err := f.git(ctx, dir, "worktree", "list", "--porcelain"); err == nil {
-		for _, l := range strings.Split(out, "\n") {
-			if sha, ok := strings.CutPrefix(l, "HEAD "); ok && shaRe.MatchString(sha) {
-				args = append(args, sha)
-			}
-		}
-	}
-	ps, err := f.db.Projects(false)
-	if err != nil {
-		return nil, err
-	}
-	args = append(args, "--not")
-	for _, p := range ps {
-		if p.Repo != repo || p.Base == "" {
-			continue
-		}
-		for _, ref := range []string{"refs/heads/" + p.Base, "refs/remotes/origin/" + p.Base} {
-			if _, err := f.git(ctx, dir, "rev-parse", "-q", "--verify", "--end-of-options", ref+"^{commit}"); err == nil && !slices.Contains(args, ref) {
-				args = append(args, ref)
-			}
-		}
-	}
-	out, err := f.git(ctx, dir, append(args, "--")...)
-	if err != nil {
-		return nil, err
-	}
-	return strings.Fields(out), nil
-}
-
-// commitAuthors are the agents (by base name) recorded as carrying any commit in from..head of a merge, in fleetd's clone.
-func (f *Fleet) commitAuthors(ctx context.Context, m *ledger.Merge, from string) ([]string, error) {
-	out, err := f.git(ctx, f.cloneDir(m.Repo), "rev-list", "--end-of-options", from+".."+m.Head, "--")
-	if err != nil {
-		return nil, err
-	}
-	return f.db.CommitAuthors(m.Repo, strings.Fields(out))
 }
 
 // reviewing is the open review task agent is on, "" when none: while it reviews, only fleetd and the operator reach it.

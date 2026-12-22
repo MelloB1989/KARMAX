@@ -152,7 +152,7 @@ func TestACoAuthorDoesNotReviewTheBranch(t *testing.T) {
 				t.Fatal(err)
 			}
 		} else {
-			r.f.noteSynced(context.Background(), name, "", "shop", []mirror.Update{{Ref: "refs/heads/" + branch, Old: "", New: "c1"}})
+			r.f.noteSynced(name, "shop", []mirror.Update{{Ref: "refs/heads/" + branch, Old: "", New: "c1"}})
 		}
 		co = append(co, name)
 	}
