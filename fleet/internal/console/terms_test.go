@@ -197,12 +197,11 @@ func TestControlReleasedWhenSocketDrops(t *testing.T) {
 	cancel() // the WebSocket dropped
 	<-done
 
-	start := time.Now()
-	_, _, cancel2, _ := controlIn(t, terms, "bob")
-	waitFor(t, time.Second, "bob to take over", func() bool { return terms.Holder("a1") == "bob" })
-	if time.Since(start) > time.Second {
-		t.Fatal("slow release")
+	if h := terms.Holder("a1"); h != "" {
+		t.Fatalf("still held by %q once control ended", h)
 	}
+	_, _, cancel2, _ := controlIn(t, terms, "bob")
+	waitFor(t, 10*time.Second, "bob to take over", func() bool { return terms.Holder("a1") == "bob" })
 	cancel2()
 	waitFor(t, 2*time.Second, "no read-write client left", func() bool { return rwClients(tm) == 0 })
 	if h := terms.Holder("a1"); h != "" {

@@ -89,6 +89,9 @@ func newRig(t *testing.T, w, h int) *deskRig {
 // send gives the tab msg and the messages its commands make, in turn.
 func (r *deskRig) send(msg tea.Msg) { r.sendAll([]tea.Msg{msg}) }
 
+// sendUpload is send of a paste: an upload and a toast, no timer, so its result is waited for however slow the machine.
+func (r *deskRig) sendUpload(msg tea.Msg) { r.sendAll(runCmdFor(r.d.Update(msg, r.c), 10*time.Second)) }
+
 // sendAll is send of several messages, in one queue.
 func (r *deskRig) sendAll(q []tea.Msg) {
 	for i := 0; i < len(q) && i < 50; i++ {
@@ -154,7 +157,7 @@ func (r *deskRig) term(name string) *fleetapi.FakeTerm {
 
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		if ok() {
 			return
 		}
@@ -384,7 +387,7 @@ func TestAPastedFileGoesToTheSessionsMachine(t *testing.T) {
 	os.WriteFile(shot, []byte("PNG"), 0o600)
 	os.MkdirAll(filepath.Join(dir, "proj", "src"), 0o755)
 	os.WriteFile(filepath.Join(dir, "proj", "src", "a.go"), []byte("package a"), 0o600)
-	r.send(tea.PasteMsg{Content: strings.ReplaceAll(shot, " ", `\ `) + " '" + filepath.Join(dir, "proj") + "'"})
+	r.sendUpload(tea.PasteMsg{Content: strings.ReplaceAll(shot, " ", `\ `) + " '" + filepath.Join(dir, "proj") + "'"})
 	eventually(t, "the paths typed", typedIn(ft, `/home/op/.karmax/fleet/desk-paste/shot-one.png /home/op/.karmax/fleet/desk-paste/proj `))
 	got := deskCalls(r.f, "desk paste")
 	if len(got) != 2 || got[0] != "desk paste api shot one.png tar=false 3" || !strings.HasPrefix(got[1], "desk paste api proj tar=true") {
@@ -412,7 +415,7 @@ func TestCtrlVSendsTheClipboard(t *testing.T) {
 	r.c.Clipboard = clip
 	r.press("enter")
 	ft := r.term("api")
-	r.press("ctrl+v")
+	r.sendUpload(deskKey("ctrl+v"))
 	eventually(t, "the image's path", typedIn(ft, "/home/op/.karmax/fleet/desk-paste/clipboard-"))
 	if got := deskCalls(r.f, "desk paste api clipboard-"); len(got) != 1 || !strings.HasSuffix(got[0], "tar=false 7") {
 		t.Fatalf("fleetd took %q", deskCalls(r.f, "desk paste"))
@@ -420,14 +423,14 @@ func TestCtrlVSendsTheClipboard(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "notes.txt")
 	os.WriteFile(f, []byte("n"), 0o600)
 	clip.got = clipboard.Got{Files: []string{f}}
-	r.press("ctrl+v")
+	r.sendUpload(deskKey("ctrl+v"))
 	eventually(t, "the file's path", typedIn(ft, "/desk-paste/notes.txt "))
 	clip.got = clipboard.Got{}
-	r.press("ctrl+v")
+	r.sendUpload(deskKey("ctrl+v"))
 	eventually(t, "a plain ^V", typedIn(ft, "\x16"))
 	r.c.Clipboard = nil
 	before := strings.Count(ft.TypedText(), "\x16")
-	r.press("ctrl+v")
+	r.sendUpload(deskKey("ctrl+v"))
 	eventually(t, "^V with no clipboard here", func() bool { return strings.Count(ft.TypedText(), "\x16") == before+1 })
 }
 

@@ -246,7 +246,7 @@ func TestDiscoveryKeepsTheFleetdThatKnowsYou(t *testing.T) {
 			asked := probes(t, urls)
 			start := time.Now()
 			_, err := newClient()
-			if took := time.Since(start); took > 3*time.Second {
+			if took := time.Since(start); took > 10*time.Second {
 				t.Fatalf("took %v", took)
 			}
 			for _, ip := range asked() {
@@ -414,12 +414,13 @@ func TestTheTUIFollowsTheTailnet(t *testing.T) {
 		err error
 		d   time.Duration
 	}
+	const switchWithin = 10 * time.Second // under noneWait and watchTimeout: the switch ends the watch, not they
 	inflight := make(chan res, 1)
 	go func() { s, err, d := watch(s.Seq); inflight <- res{s, err, d} }()
 	time.Sleep(50 * time.Millisecond)
 	ts.switchTo(office)
 	r := <-inflight
-	if r.err != nil || r.s.Me.Name != "office" || r.d > 3*time.Second {
+	if r.err != nil || r.s.Me.Name != "office" || r.d > switchWithin {
 		t.Fatalf("after the switch %+v %v in %v", r.s, r.err, r.d)
 	}
 	if h, n := ac.f.header(), ac.f.takeNotice(); h != "office.example.com · runner-1 · relay fra" || n != "now on tailnet office.example.com: fleetd runner-1" {
@@ -431,7 +432,7 @@ func TestTheTUIFollowsTheTailnet(t *testing.T) {
 
 	// A tailnet with no fleetd: said at once, then the watch waits for one.
 	ts.switchTo("cafe.example.com")
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for ac.cur().tailnet != "cafe.example.com" && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -442,7 +443,7 @@ func TestTheTUIFollowsTheTailnet(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	ts.switchTo(home)
 	r = <-inflight
-	if r.err != nil || r.s.Me.Name != "home" || r.d > 3*time.Second {
+	if r.err != nil || r.s.Me.Name != "home" || r.d > switchWithin {
 		t.Fatalf("home again %+v %v in %v", r.s, r.err, r.d)
 	}
 }

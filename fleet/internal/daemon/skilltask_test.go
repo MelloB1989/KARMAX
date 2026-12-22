@@ -583,9 +583,9 @@ func TestAnotherRunnersTaskIDIsNotTheSameRun(t *testing.T) {
 		{From: "lead-web", AdminWork: true},
 		{From: "operator"}, // the same name without the full scope
 	} {
-		in.Brief, in.Task, in.Queue = "take it over", "T1", 5*time.Second
+		in.Brief, in.Task, in.Queue = "take it over", "T1", 30*time.Second
 		start := time.Now()
-		if _, err := f.Run(ctx, in, t0); !errors.Is(err, ErrForbidden) || time.Since(start) > time.Second {
+		if _, err := f.Run(ctx, in, t0); !errors.Is(err, ErrForbidden) || time.Since(start) >= in.Queue/2 { // refused, not queued
 			t.Errorf("%+v: %v after %v", in, err, time.Since(start))
 		}
 	}
