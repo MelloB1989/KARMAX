@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/filexfer"
@@ -194,19 +195,33 @@ func rshCmd(args []string) error {
 	if len(args) < 2 {
 		return fmt.Errorf("usage: fleetctl rsh <agent> <cmd…>")
 	}
+	idle, err := rshIdle()
+	if err != nil {
+		return err
+	}
 	c, err := newClient()
 	if err != nil {
 		return err
 	}
-	q := url.Values{"arg": args[1:]}.Encode()
-	resp, err := c.open(context.Background(), "POST", "/v1/agents/"+url.PathEscape(rshWorker(args[0]))+"/rsh?"+q, os.Stdin,
-		map[string]string{"Expect": "100-continue"}) // a refusal comes back without waiting on stdin
-	if err != nil {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	path := "/v1/agents/" + url.PathEscape(rshWorker(args[0])) + "/rsh"
+	if err := rshCheck(ctx, c, path); err != nil {
 		return err
 	}
+	w := newIdleWatch(idle, cancel)
+	defer w.stop()
+	// No Expect: 100-continue. Go's server (1.26.11 on) then holds the
+	// request body's lock across a blocked read while it writes the response
+	// header, so the command's first output waits on input that rsync sends
+	// only after it: a deadlock. rshCheck has had any refusal already.
+	resp, err := c.open(ctx, "POST", path+"?"+url.Values{"arg": args[1:]}.Encode(), w.reader(cancelable(ctx, os.Stdin)), nil)
+	if err != nil {
+		return w.why(err)
+	}
 	defer resp.Body.Close()
-	if _, err := io.Copy(os.Stdout, resp.Body); err != nil {
-		return err
+	if _, err := io.Copy(os.Stdout, w.reader(resp.Body)); err != nil {
+		return w.why(err)
 	}
 	if msg, _ := url.QueryUnescape(resp.Trailer.Get("X-Fleet-Stderr")); msg != "" {
 		fmt.Fprintln(os.Stderr, msg)
@@ -224,6 +239,111 @@ func rshCmd(args []string) error {
 	return nil
 }
 
+// rshCheck asks fleetd for rsh with no command and no body: past the checks
+// of who may use the agent, it refuses the empty command (400) and runs
+// nothing. A refusal before those checks is the one fleetd sends only once
+// the request body ends, which rsync's never does, so it is asked here.
+func rshCheck(ctx context.Context, c *client, path string) error {
+	resp, err := c.open(ctx, "POST", path, http.NoBody, nil)
+	var se *statusError
+	switch {
+	case errors.As(err, &se) && se.Code == http.StatusBadRequest:
+		return nil // the empty command, or an unknown agent the stream reports itself
+	case err != nil:
+		return err
+	}
+	resp.Body.Close()
+	return nil
+}
+
+// cancelable reads r until ctx ends. A request stops only once its body's
+// Read returns, and stdin's may never.
+func cancelable(ctx context.Context, r io.Reader) io.Reader {
+	pr, pw := io.Pipe()
+	go func() {
+		_, err := io.Copy(pw, r)
+		pw.CloseWithError(err)
+	}()
+	context.AfterFunc(ctx, func() { pr.CloseWithError(ctx.Err()) })
+	return pr
+}
+
+// rshIdleEnv carries sync's --idle-timeout to the rsh that rsync starts.
+const rshIdleEnv = "FLEET_RSH_IDLE_TIMEOUT"
+
+const rshIdleDefault = 5 * time.Minute
+
+func rshIdle() (time.Duration, error) {
+	v := os.Getenv(rshIdleEnv)
+	if v == "" {
+		return rshIdleDefault, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("%s=%q: want a duration like 5m, or 0 for none", rshIdleEnv, v)
+	}
+	return d, nil
+}
+
+// idleWatch cancels a stream when nothing has moved either way for its
+// limit; a limit of 0 watches nothing.
+type idleWatch struct {
+	limit   time.Duration
+	last    atomic.Int64
+	stalled atomic.Bool
+	done    chan struct{}
+}
+
+func newIdleWatch(limit time.Duration, cancel func()) *idleWatch {
+	w := &idleWatch{limit: limit, done: make(chan struct{})}
+	w.last.Store(time.Now().UnixNano())
+	if limit <= 0 {
+		return w
+	}
+	go func() {
+		t := time.NewTicker(min(limit/4, time.Second))
+		defer t.Stop()
+		for {
+			select {
+			case <-w.done:
+				return
+			case now := <-t.C:
+				if now.Sub(time.Unix(0, w.last.Load())) >= limit {
+					w.stalled.Store(true)
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	return w
+}
+
+func (w *idleWatch) stop() { close(w.done) }
+
+func (w *idleWatch) reader(r io.Reader) io.Reader { return idleReader{r, w} }
+
+// why is the error a stream ended with: a stall says so, whatever broke.
+func (w *idleWatch) why(err error) error {
+	if w.stalled.Load() {
+		return fmt.Errorf("rsh: nothing moved either way for %s, so the stream is stalled and was stopped (set %s, or sync --idle-timeout, to wait longer)", w.limit, rshIdleEnv)
+	}
+	return err
+}
+
+type idleReader struct {
+	r io.Reader
+	w *idleWatch
+}
+
+func (r idleReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	if n > 0 {
+		r.w.last.Store(time.Now().UnixNano())
+	}
+	return n, err
+}
+
 // rshWorker turns the host name sync gave rsync (agent-03+2) back into the
 // worker's (agent-03:2).
 func rshWorker(host string) string {
@@ -238,16 +358,18 @@ func rshWorker(host string) string {
 func syncCmd(args []string) error {
 	var del, dry bool
 	var exclude repeated
+	idle := rshIdleDefault
 	_, pos, err := flags("sync", args, func(fs *flag.FlagSet) {
 		fs.BoolVar(&del, "delete", false, "")
 		fs.BoolVar(&dry, "dry-run", false, "")
 		fs.Var(&exclude, "exclude", "")
+		fs.DurationVar(&idle, "idle-timeout", idle, "")
 	})
 	if err != nil {
 		return err
 	}
 	if len(pos) != 2 {
-		return fmt.Errorf("usage: fleetctl sync [--delete] [--dry-run] [--exclude P] <localdir> <agent>:<dir>   |   <agent>:<dir> <localdir>")
+		return fmt.Errorf("usage: fleetctl sync [--delete] [--dry-run] [--exclude P] [--idle-timeout 5m] <localdir> <agent>:<dir>   |   <agent>:<dir> <localdir>")
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -260,7 +382,11 @@ func syncCmd(args []string) error {
 	if _, err := exec.LookPath("rsync"); err != nil {
 		return fmt.Errorf("rsync is not installed on this machine")
 	}
+	if idle < 0 {
+		return fmt.Errorf("--idle-timeout is a duration like 5m, or 0 for none")
+	}
 	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = append(os.Environ(), rshIdleEnv+"="+idle.String())
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
 }

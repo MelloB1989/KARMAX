@@ -117,7 +117,8 @@ Work (fleetd):
   cp <agent>:<path> [<localdir>]      or out of it. Under /work or /tmp only; symlinks are copied as links and
                                       never out of the tree; a guest: only its lent agents, not at work for others
   sync [--delete] [--dry-run] [--exclude P] <localdir> <agent>:<dir>   (or the reverse) rsync through fleetd
-                                      (full scope; needs rsync here and in the image)
+                                      (full scope; needs rsync here and in the image); --idle-timeout D (5m; 0 for none)
+                                      stops a sync when nothing has moved either way for D
   rsh <agent> <cmd…>                  run a command in the container, stdin and stdout streamed (rsync -e; full scope)
 
 Projects (fleetd):
