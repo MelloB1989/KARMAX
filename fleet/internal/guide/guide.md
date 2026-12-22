@@ -20,14 +20,10 @@ The agent starts with nothing but your text. Give it:
 1. the goal, in a sentence;
 2. the repo (under the shared code directory) and the files or area that matter;
 3. the acceptance test: the command that must pass, or the behavior to demonstrate;
-4. constraints: what not to touch, the branch base, style rules;
-5. what to report: the branch, the PR if any, anything left undone.
+4. constraints: the files the agent owns and what not to touch (agents do only what the brief says), the branch base, style rules;
+5. what to report: the branch, the PR if any, anything left undone (reports come back as `branch:`, `did:`, `tests:`, `undone:`, `seen, not touched:`, `needs:`, `done`).
 
-Name the files the agent owns and what it must not touch: agents do only what the brief says.
-Agents run unattended and never ask at a screen: their questions reach you through fleetctl (`fleetctl answer <task> "<text>"`), so answer quickly.
-Reports come back in a fixed format: `branch:`, `did:`, `tests:`, `undone:`, `seen, not touched:`, `needs:`, `done`.
-
-One task per agent. Do not hand an agent work that needs secrets, or put a token or env value in a brief.
+One task per agent. Agents run unattended and never ask at a screen: their questions reach you through fleetctl (`fleetctl answer <task> "<text>"`), so answer quickly. Do not hand an agent work that needs secrets, or put a token or env value in a brief.
 
 **Important: agents are not compute boxes.** An agent's container has a CPU or two: it writes code and runs small tests and builds.
 Its heavy jobs (full suites, big builds, data processing, training) run on the fleet host, with `kbuild` or over ssh to the host's
