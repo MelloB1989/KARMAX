@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,7 +29,9 @@ import (
 // does the deleting, in each agent's container and, for the shared code's
 // worktrees, here on fleetd's machine; session archives are fleetd's own.
 // Work found nowhere else (changes not committed, commits no remote has) is
-// never deleted: it is kept, and you are told once.
+// never deleted: the scheduled pass keeps it and tells you once; fleetctl
+// cleanup rescues a closed task's worktree to a rescue ref first
+// (rescueKept), and keeps what it cannot rescue whole.
 
 const (
 	// cleanupSettle is how long after fleetd starts its first pass waits: a
@@ -54,12 +58,13 @@ func (f *Fleet) Cleanup(ctx context.Context, dry bool, now time.Time) (fleetapi.
 	// The pass is the fleet's, not the caller's: it runs to the end.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
-	return f.cleanup(ctx, dry, now), nil
+	return f.cleanup(ctx, dry, false, now), nil
 }
 
 // scheduleCleanup starts a pass when one is due (Tick). Only fleetd runs
 // them on its own (Started is fleetd's).
 func (f *Fleet) scheduleCleanup(ctx context.Context, now time.Time) {
+	f.retryWorktrees(ctx, now)
 	c := f.cfg.Cleanup
 	if !c.On() || f.Started.IsZero() || now.Sub(f.Started) < cleanupSettle || now.Sub(f.lastCleanup) < c.Every {
 		return
@@ -74,7 +79,7 @@ func (f *Fleet) scheduleCleanup(ctx context.Context, now time.Time) {
 		defer f.cleanMu.Unlock()
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 		defer cancel()
-		f.cleanup(cctx, false, now)
+		f.cleanup(cctx, false, true, now)
 	}()
 }
 
@@ -87,7 +92,9 @@ func lastCleanupAt(db *ledger.DB) time.Time {
 	return evs[0].At
 }
 
-func (f *Fleet) cleanup(ctx context.Context, dry bool, now time.Time) fleetapi.CleanupReport {
+// cleanup runs a pass; scheduled is fleetd's own, which removes only what
+// has nothing to lose.
+func (f *Fleet) cleanup(ctx context.Context, dry, scheduled bool, now time.Time) fleetapi.CleanupReport {
 	stale := f.cfg.Cleanup.Stale
 	cut := now.Add(-stale)
 	rep := fleetapi.CleanupReport{At: now, DryRun: dry, Stale: Dur(stale), Items: []fleetapi.CleanupItem{}, Skipped: []fleetapi.CleanupSkip{}}
@@ -109,6 +116,7 @@ func (f *Fleet) cleanup(ctx context.Context, dry bool, now time.Time) fleetapi.C
 
 	// The containers: hosts at once, a host's agents one after another (a
 	// pass walks gigabytes, and a host is someone's machine too).
+	listed := f.listedSecrets(now)
 	var free []string
 	byHost := map[string][]string{}
 	for _, a := range f.cfg.AgentNames() {
@@ -133,7 +141,11 @@ func (f *Fleet) cleanup(ctx context.Context, dry bool, now time.Time) fleetapi.C
 					mu.Unlock()
 					continue
 				}
-				items, err := f.cleanContainer(ctx, a, cut, dry)
+				mu := f.wtLock(a) // not while its tasks' worktrees are being rescued
+				mu.Lock()
+				items, err := f.cleanContainer(ctx, a, cut, dry, listed[a])
+				items = f.rescueKept(ctx, a, items, cut, dry, scheduled, now)
+				mu.Unlock()
 				add(a, items, err)
 			}
 		}()
@@ -142,7 +154,7 @@ func (f *Fleet) cleanup(ctx context.Context, dry bool, now time.Time) fleetapi.C
 	go func() {
 		defer wg.Done()
 		if items, err, ran := f.cleanSharedCode(ctx, free, cut, dry); ran {
-			add(cleanCode, items, err)
+			add(cleanCode, f.rescueKept(ctx, "", items, cut, dry, scheduled, now), err)
 		}
 	}()
 	wg.Wait()
@@ -160,9 +172,52 @@ func (f *Fleet) cleanup(ctx context.Context, dry bool, now time.Time) fleetapi.C
 		}
 	}
 	if !dry {
+		f.closeGone(ctx, now)
 		f.recordCleanup(ctx, rep, looked, now)
+	} else {
+		f.recordListed(ctx, rep, now)
 	}
 	return rep
+}
+
+// listedFor is how long a dry run's list of secret files lets a pass
+// delete them.
+const listedFor = time.Hour
+
+// recordListed is a dry run's secret files, by agent: a pass within
+// listedFor may delete them, and no others. You are told which.
+func (f *Fleet) recordListed(ctx context.Context, rep fleetapi.CleanupReport, now time.Time) {
+	listed := map[string][]string{}
+	for _, it := range rep.Items {
+		if it.Action == fleetapi.CleanupWould && strings.Contains(it.Path, "/.secrets/") {
+			listed[it.Where] = append(listed[it.Where], it.Path)
+		}
+	}
+	b, _ := json.Marshal(listed)
+	if err := f.db.AddEvent(ledger.Event{At: now, Kind: "fleet.cleanup.listed", Detail: string(b)}); err != nil {
+		f.Log("ledger: event fleet.cleanup.listed: %v", err)
+	}
+	var all []string
+	for _, a := range slices.Sorted(maps.Keys(listed)) {
+		for _, p := range listed[a] {
+			all = append(all, a+" "+p)
+		}
+	}
+	if len(all) > 0 {
+		f.alert(ctx, "", fmt.Sprintf("A cleanup dry run listed %d unused secret %s; a cleanup pass in the next %s deletes %s: %s",
+			len(all), plural(len(all), "file", "files"), Dur(listedFor), plural(len(all), "it", "them"), strings.Join(all, "; ")))
+	}
+}
+
+// listedSecrets is what the last dry run listed under .secrets, by agent,
+// if it ran within listedFor.
+func (f *Fleet) listedSecrets(now time.Time) map[string][]string {
+	listed := map[string][]string{}
+	evs, err := f.db.EventsWhere(ledger.EventQuery{Kinds: []string{"fleet.cleanup.listed"}, Limit: 1, Newest: true})
+	if err == nil && len(evs) > 0 && now.Sub(evs[0].At) <= listedFor && !evs[0].At.After(now) {
+		_ = json.Unmarshal([]byte(evs[0].Detail), &listed)
+	}
+	return listed
 }
 
 // cleanupBusy says why an agent's container is left alone this pass: a
@@ -193,10 +248,10 @@ func (f *Fleet) cleanupBusy(agent string) string {
 	return ""
 }
 
-func (f *Fleet) cleanContainer(ctx context.Context, agent string, cut time.Time, dry bool) ([]fleetapi.CleanupItem, error) {
+func (f *Fleet) cleanContainer(ctx context.Context, agent string, cut time.Time, dry bool, listed []string) ([]fleetapi.CleanupItem, error) {
 	ctx, cancel := context.WithTimeout(ctx, cleanupOne)
 	defer cancel()
-	out, err := f.cleanIn(ctx, agent, cleanup.Script, cleanup.Work(cut, dry)...)
+	out, err := f.cleanIn(ctx, agent, cleanup.Script, cleanup.Work(cut, dry, listed...)...)
 	items, perr := cleanup.Parse(out) // what it did before it failed is still said
 	return items, errors.Join(err, perr)
 }
@@ -310,7 +365,7 @@ func (f *Fleet) recordCleanup(ctx context.Context, rep fleetapi.CleanupReport, l
 	}
 	var tell []string
 	for _, it := range kept {
-		if strings.HasPrefix(it.Why, cleanup.NotDeleted) {
+		if strings.HasPrefix(it.Why, cleanup.NotDeleted) || it.Why == cleanup.SecretUnlisted {
 			continue
 		}
 		if first, err := f.db.KeptTold(it.Where, it.Path, now); err != nil {

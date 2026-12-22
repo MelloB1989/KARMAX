@@ -46,6 +46,11 @@ type MergeOps interface {
 	CancelMerge(ctx context.Context, project, task, by string, now time.Time) (*fleetapi.Merge, error)
 }
 
+// WorktreeOps is fleetctl cleanup release: tasks' worktrees fleetd keeps.
+type WorktreeOps interface {
+	ReleaseWorktrees(ctx context.Context, target string, drop bool, now time.Time) ([]fleetapi.WorktreeRelease, error)
+}
+
 // ViewOps is the project view's custom views (views engine): command output only for the full scope.
 type ViewOps interface {
 	ViewList(project string) ([]fleetapi.ViewSpec, error)

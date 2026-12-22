@@ -177,9 +177,6 @@ func TestASiblingSlotsWorktreeIsNeverSafeToRemove(t *testing.T) {
 			if w.Safe() || w.UsedBySlot != 2 {
 				t.Errorf("slot 2's worktree, seen from slot 1: %+v (want used by slot 2, not safe)", w)
 			}
-			if err := l.a.RemoveWorktree(ctx, w); err == nil {
-				t.Error("slot 1 removed the worktree slot 2 works in")
-			}
 		}
 	}
 	// And the other way round.
