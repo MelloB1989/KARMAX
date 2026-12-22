@@ -25,7 +25,7 @@ RUN CGO_ENABLED=0 go build -tags modernc -o /out/karmax ./cmd/karmax \
  && cd fleet && CGO_ENABLED=0 go build -o /out/fleetctl ./cmd/fleetctl
 
 FROM debian:trixie-slim
-ARG CLAUDE_VERSION=2.1.294
+ARG CLAUDE_VERSION=2.1.356
 ARG NODE_VERSION=22.12.0
 ARG GO_VERSION=1.26.3
 ARG BUN_VERSION=1.2.2
