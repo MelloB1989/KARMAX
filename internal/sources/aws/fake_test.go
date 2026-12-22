@@ -36,6 +36,17 @@ type fakeAPI struct {
 	points   []Datapoint
 	metricQ  []MetricQuery
 
+	guardduty   []Finding
+	gdErr       error
+	securityhub []Finding
+	shErr       error
+	analyzer    []Finding
+	aaErr       error
+	trail       []TrailEvent
+	trailErr    error
+	trailAsk    [][2]time.Time
+	instances   []Instance
+
 	calls map[string]int
 }
 
@@ -116,6 +127,64 @@ func (f *fakeAPI) Budgets(context.Context, string) ([]Budget, error) {
 	return f.budgets, f.budgetErr
 }
 
+func (f *fakeAPI) GuardDutyFindings(_ context.Context, since time.Time, minSeverity float64) ([]Finding, error) {
+	f.hit("GuardDuty")
+	if f.gdErr != nil {
+		return nil, f.gdErr
+	}
+	var out []Finding
+	for _, x := range f.guardduty {
+		if !x.UpdatedAt.Before(since) && x.Severity >= minSeverity {
+			out = append(out, x)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeAPI) SecurityHubFindings(_ context.Context, since time.Time, _ string, limit int) ([]Finding, error) {
+	f.hit("SecurityHub")
+	if f.shErr != nil {
+		return nil, f.shErr
+	}
+	var out []Finding
+	for _, x := range f.securityhub {
+		if !x.UpdatedAt.Before(since) && len(out) < limit {
+			out = append(out, x)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeAPI) AnalyzerFindings(context.Context) ([]Finding, error) {
+	f.hit("AccessAnalyzer")
+	return f.analyzer, f.aaErr
+}
+
+func (f *fakeAPI) TrailWrites(_ context.Context, from, to time.Time, limit int) ([]TrailEvent, bool, error) {
+	f.hit("Trail")
+	f.mu.Lock()
+	f.trailAsk = append(f.trailAsk, [2]time.Time{from, to})
+	f.mu.Unlock()
+	if f.trailErr != nil {
+		return nil, false, f.trailErr
+	}
+	var out []TrailEvent
+	for _, e := range f.trail {
+		if !e.At.Before(from) && e.At.Before(to) {
+			out = append(out, e)
+		}
+	}
+	if len(out) > limit {
+		return out[len(out)-limit:], true, nil
+	}
+	return out, false, nil
+}
+
+func (f *fakeAPI) Instances(context.Context) ([]Instance, error) {
+	f.hit("Instances")
+	return f.instances, nil
+}
+
 // harness is a Source over fake accounts, a map for the KV store, and a
 // clock the test moves.
 type harness struct {
@@ -169,7 +238,10 @@ func newHarness(t *testing.T, cfg Config, apis map[string]*fakeAPI) *harness {
 		Config: cfg.withDefaults(),
 		Dial: func(_ context.Context, p Profile, region string) (API, error) {
 			h.dialed = append(h.dialed, p.Name+"@"+region)
-			a, ok := h.apis[p.Name]
+			a, ok := h.apis[p.Name+"@"+region] // a region of its own, when a test needs one
+			if !ok {
+				a, ok = h.apis[p.Name]
+			}
 			if !ok {
 				return nil, &AuthError{Err: errors.New("no fake for " + p.Name)}
 			}
