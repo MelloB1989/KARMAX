@@ -9,7 +9,7 @@ build_hosts:
     exec: [docker, --context, build-1]
     ssh: fleet@build-1
     host_key: "ssh-ed25519 AAAA…"
-    wake: [gcloud, compute, instances, start, build-1, --zone, <zone>, --project, <project>, --quiet]
+    wake: [fleet-gcp, start, <vm>, --zone, <zone>, --project, <project>]   # falls back across spot machine types
     wake_timeout: 5m          # optional, default 5m
 ```
 
@@ -34,7 +34,10 @@ read this one VM, through a custom role. Placeholders: `<project>`, `<zone>`, `<
 ```sh
 gcloud iam roles create fleetWakeBuild --project <project> \
   --title "Fleet build host wake" \
-  --permissions compute.instances.start,compute.instances.get
+  --permissions compute.instances.start,compute.instances.get,compute.instances.setMachineType,compute.machineTypes.list,compute.machineTypes.get,compute.zoneOperations.get
+# fleet-gcp start's type fallback needs setMachineType (on the VM) and the machine-type and
+# operation reads (project scope: grant a second role with just those reads to the project);
+# --ondemand-fallback also needs compute.instances.setScheduling.
 
 gcloud iam service-accounts create fleet-wake --project <project> \
   --display-name "fleetd build host wake"
@@ -52,4 +55,4 @@ rm ~/fleet-wake-key.json
 ```
 
 Check it with `gcloud compute instances start <vm> --zone <zone> --project <project> --quiet`. The
-account has no other permission: it cannot stop, delete, create or ssh into any VM.
+account has no other permission: it cannot stop, delete, create or ssh into any VM, and changes only the type of the VMs it is bound to.
