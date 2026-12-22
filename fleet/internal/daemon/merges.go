@@ -839,15 +839,27 @@ func (f *Fleet) settleMerge(ctx context.Context, p *ledger.Project, id int64, no
 	}
 }
 
-// sendBack hands a failed gate to the task's agent: a follow-up while its task is open, else the plan task runs again with it.
+// sendBack hands a failed gate to the task's agent: a follow-up while its task (or another run of its plan task) is open,
+// else the plan task runs again with it.
 func (f *Fleet) sendBack(ctx context.Context, p *ledger.Project, m *ledger.Merge, why string, now time.Time) {
 	text := fmt.Sprintf("The merge gate sent branch %s back (merge %d, commit %s): %s\nFix it with new commits on the same branch, then report again; the gates run again on the new commit.",
 		m.Branch, m.ID, shortSHA(m.Head), why)
-	if t, err := f.openTask(m.Task); err == nil {
-		if err := f.Followup(ctx, t.ID, leadOf(*p), text, now); err != nil {
-			f.Log("merge %d: follow-up to %s: %v", m.ID, t.ID, err)
+	open := []string{m.Task}
+	if m.Item != "" {
+		more, err := f.db.OpenTasksOfPlan(p.ID, m.Item)
+		if err != nil {
+			f.Log("merge %d: open runs of %s: %v", m.ID, m.Item, err)
+			return // never a second run beside one we could not see
 		}
-		return
+		open = append(open, more...)
+	}
+	for _, id := range open {
+		if t, err := f.openTask(id); err == nil {
+			if err := f.Followup(ctx, t.ID, leadOf(*p), text, now); err != nil {
+				f.Log("merge %d: follow-up to %s: %v", m.ID, t.ID, err)
+			}
+			return
+		}
 	}
 	if m.Item == "" {
 		return // a plain task: the lead was told and decides
@@ -1176,9 +1188,10 @@ func (f *Fleet) merged(ctx context.Context, p *ledger.Project, m *ledger.Merge, 
 	}
 	released := ""
 	if m.Item != "" {
-		if err := f.db.UpdatePlanTask(p.ID, m.Item, ledger.PlanTaskUpdate{State: ptr(ledger.PlanMerged), Note: ptr("")}, now); err != nil {
+		if err := f.db.UpdatePlanTask(p.ID, m.Item, ledger.PlanTaskUpdate{State: ptr(ledger.PlanMerged), Task: &m.Task, Note: ptr("")}, now); err != nil {
 			f.Log("ledger: plan task %s/%s merged: %v", p.ID, m.Item, err)
 		}
+		f.supersedeRuns(ctx, p, m, now)
 		ls, err := f.db.ResolveLinks(p.ID, m.Item, now)
 		if err != nil {
 			f.Log("ledger: links to %s/%s: %v", p.ID, m.Item, err)
@@ -1193,6 +1206,33 @@ func (f *Fleet) merged(ctx context.Context, p *ledger.Project, m *ledger.Merge, 
 		f.milestoneDone(p.ID, m.Item, now)
 	}
 	f.tellLead(ctx, *p, fmt.Sprintf("merge %d (%s, branch %s) merged into %s at %s%s.", m.ID, firstNonEmpty(m.Item, m.Task), m.Branch, m.Base, shortSHA(m.MergeCommit), released), now)
+}
+
+// supersedeRuns closes every other open run of a merged plan task as superseded, and tells its agent to stop.
+func (f *Fleet) supersedeRuns(ctx context.Context, p *ledger.Project, m *ledger.Merge, now time.Time) {
+	ids, err := f.db.OpenTasksOfPlan(p.ID, m.Item)
+	if err != nil {
+		f.Log("ledger: open runs of %s/%s: %v", p.ID, m.Item, err)
+		return
+	}
+	for _, id := range ids {
+		if id == m.Task {
+			continue
+		}
+		t, err := f.db.Task(id)
+		if err != nil {
+			continue
+		}
+		notice := fmt.Sprintf("Task %s is closed as superseded: plan task %s merged from task %s (merge %d, branch %s). Stop work on it, leave the branch as it is, and report nothing further.",
+			id, m.Item, m.Task, m.ID, m.Branch)
+		var held *Held
+		if err := f.send(ctx, leadOf(*p), t.Agent, notice, id, now); err != nil && !errors.As(err, &held) {
+			f.Log("merge %d: tell %s: %v", m.ID, t.Agent, err)
+		}
+		if err := f.Close(t.Agent, id, "superseded", "", "", now); err != nil {
+			f.Log("merge %d: close %s superseded: %v", m.ID, id, err)
+		}
+	}
 }
 
 // milestoneDone completes a plan task's milestone once every task of it merged (cancelled ones aside).

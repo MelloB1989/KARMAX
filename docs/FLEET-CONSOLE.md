@@ -305,7 +305,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/jobs` | full,relay | `fleetctl job run` | a compute job on a build host |
 | `GET /v1/jobs/{id}` | full,console,relay | `fleetctl job` | one job |
 | `POST /v1/jobs/{id}/cancel` | full,relay | `fleetctl job cancel` | stop a job and clean up after it |
-| `GET /v1/jobs/{id}/log` | full,console,relay | `fleetctl job run` | a job's log from byte `after`; an agent reads only its own jobs' |
+| `GET /v1/jobs/{id}/log` | full,console,relay | `fleetctl job log`, `fleetctl job run` | a job's log from byte `after`; an agent reads only its own jobs' and, as a project's lead, its project's |
 | `GET /v1/artifacts` | full,console | `fleetctl artifacts` | artifacts by `project` and `task` |
 | `POST /v1/artifacts` | full,relay | `fleetctl artifacts add` | a file a verified agent uploads for its task (multipart `file`, `kind`) |
 | `GET /v1/merges` | full,console | `fleetctl merge ls` | the merge queue and its gates (`open=1`: open only) |

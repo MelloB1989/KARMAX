@@ -508,6 +508,24 @@ func (db *DB) SetTaskPlan(task, project, milestone, item string) error {
 	return err
 }
 
+// OpenTasksOfPlan is the ids of a plan task's fleet tasks still open, oldest first.
+func (db *DB) OpenTasksOfPlan(project, item string) ([]string, error) {
+	rows, err := db.sql.Query(`SELECT id FROM tasks WHERE project=? AND item=? AND closed IS NULL ORDER BY assigned, id`, project, item)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // SetTaskSkills records the skills a fleet task's agent was given, besides fleet, which every agent keeps.
 func (db *DB) SetTaskSkills(task string, skills []string) error {
 	_, err := db.sql.Exec(`UPDATE tasks SET skills=? WHERE id=?`, nullStr(strings.Join(skills, ",")), task)
