@@ -603,7 +603,12 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if in.Agent == "" && in.Task == "" {
 			return nil, badRequest{fmt.Errorf("done needs agent or task")}
 		}
-		if err := own(r, ops, in.Task); err != nil {
+		if _, lead := leadOf(r); lead {
+			if err := leadCloses(r, ops, in.Task); err != nil {
+				return nil, err
+			}
+			in.Agent = "" // the task's own agent, not one a lead names
+		} else if err := own(r, ops, in.Task); err != nil {
 			return nil, err
 		}
 		if scopeOf(r) == guest {
@@ -1582,6 +1587,34 @@ func leadOwns(r *http.Request, ops Ops, task string) error {
 	return nil
 }
 
+// leadCloses refuses a project lead's token the end of a task outside its project. A task filed under the project is
+// its own whoever gave it, except fleetd's; one filed under none is its own only if the lead gave it (leadWork).
+func leadCloses(r *http.Request, ops Ops, task string) error {
+	p, _ := leadOf(r)
+	if task == "" {
+		return forbidden{fmt.Errorf("a project lead names the task (--task): it closes only its project's")}
+	}
+	t, err := ops.TaskAgent(task)
+	if err != nil {
+		return err
+	}
+	in := ""
+	if tp, err := opsAs[taskProjects](ops); err == nil {
+		in, _ = tp.TaskProject(task)
+	}
+	if in == "" && t.Assigner == "lead-"+p {
+		in = p
+	}
+	if in != p || t.Assigner == "fleetd" {
+		return forbidden{fmt.Errorf("task %s is not project %s's: a lead closes its own project's tasks only", task, p)}
+	}
+	// Done rotates the agent's session, which by now may be on someone else's task.
+	if !t.Closed.IsZero() {
+		return fmt.Errorf("%w: task %s is already closed", daemon.ErrConflict, task)
+	}
+	return nil
+}
+
 // leadProject refuses a project lead's token a project that is not its own; "" is no project.
 func leadProject(r *http.Request, project string) error {
 	if p, ok := leadOf(r); ok && project != "" && project != p {
@@ -1593,7 +1626,7 @@ func leadProject(r *http.Request, project string) error {
 // leadWrites are the writes a project lead's token may make: run and steer
 // tasks, its project's plan and threads, jobs and the merge queue.
 var leadWrites = map[string]bool{
-	"POST /v1/run": true, "POST /v1/assign": true, "POST /v1/tell": true,
+	"POST /v1/run": true, "POST /v1/assign": true, "POST /v1/tell": true, "POST /v1/done": true,
 	"POST /v1/tasks/{id}/followup": true, "POST /v1/tasks/{id}/cancel": true, "POST /v1/tasks/{id}/brief": true,
 	"POST /v1/tasks/{id}/answer":  true,
 	"POST " + fleetapi.PathMerges: true, "POST " + fleetapi.PathProject + "{id}/import": true,

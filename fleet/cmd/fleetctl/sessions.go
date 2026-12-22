@@ -87,9 +87,15 @@ func sessionsCmd(args []string) error {
 			return err
 		}
 		c.timeout = 3 * time.Minute // a relay starts a small session of its own, and retries a session that is restarting
+		var told fleetapi.DeskTold
 		body := fleetapi.DeskTell{From: from, Text: strings.Join(pos[1:], " ")}
-		if err := c.do("POST", fleetapi.PathDesk+"/"+url.PathEscape(pos[0])+fleetapi.PathDeskTell, body, nil); err != nil {
+		if err := c.do("POST", fleetapi.PathDesk+"/"+url.PathEscape(pos[0])+fleetapi.PathDeskTell, body, &told); err != nil {
 			return err
+		}
+		if told.Warning != "" {
+			fmt.Fprintln(os.Stderr, "warning: "+told.Warning)
+			fmt.Printf("told %s\n", pos[0])
+			return nil
 		}
 		fmt.Printf("told %s; it answers %s with `fleetctl tell %s \"<text>\"`\n", pos[0], from, from)
 		return nil

@@ -131,6 +131,12 @@ type DeskSession struct {
 	Error string    `json:"error,omitempty"`
 }
 
+// DeskTold answers a DeskTell; Warning says replies will not reach the sender.
+type DeskTold struct {
+	OK      bool   `json:"ok"`
+	Warning string `json:"warning,omitempty"`
+}
+
 // DeskTell is a message for a session's Claude Code: who it is from (the
 // name it answers with `fleetctl tell <from>`) and what it says.
 type DeskTell struct {

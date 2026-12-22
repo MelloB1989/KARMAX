@@ -195,7 +195,6 @@ func TestALeadIsRefusedEveryOperatorRoute(t *testing.T) {
 		{"POST", "/v1/karmax/ask", `{"text":"x"}`},
 		{"GET", "/v1/memory/recall?q=x", ""},
 		{"POST", "/v1/memory/suggest", `{"text":"x"}`},
-		{"POST", "/v1/done", `{"task":"T-own"}`},
 		{"POST", "/v1/rotate", `{"agent":"agent-03"}`},
 		{"POST", "/v1/enable", `{"agent":"agent-03"}`},
 		{"POST", "/v1/restore", `{"archive":"a/b"}`},
@@ -247,7 +246,7 @@ func TestALeadsRoutesAreThese(t *testing.T) {
 		}
 	}
 	want := []string{
-		"GET /v1", "GET /v1/whoami", "GET /v1/status", "POST /v1/tell", "POST /v1/assign", "POST /v1/run", "GET /v1/pick",
+		"GET /v1", "GET /v1/whoami", "GET /v1/status", "POST /v1/tell", "POST /v1/assign", "POST /v1/run", "GET /v1/pick", "POST /v1/done",
 		"POST /v1/tasks/{id}/followup", "POST /v1/tasks/{id}/cancel", "POST /v1/tasks/{id}/answer", "POST /v1/tasks/{id}/brief",
 		"GET /v1/agents/{agent}/model", "GET /v1/inbox", "GET /v1/wait", "GET /v1/tasks/{id}", "GET /v1/guide", "GET /v1/events",
 		"GET /v1/usage", "GET /v1/history", "GET /v1/quota", "GET /v1/tasks", "GET /v1/activity", "GET /v1/today", "GET /v1/peek",

@@ -1150,6 +1150,11 @@ func (f *Fleet) inbox(name string) bool {
 	return f.db.IsSession(name)
 }
 
+// CanAnswer says a reply can reach a name: an agent, the orchestrator, a person or a session with an inbox.
+func (f *Fleet) CanAnswer(name string) bool {
+	return name == f.cfg.Orchestrator.Name || f.inbox(name) || f.known(name) == nil
+}
+
 // noTask files a message under no task, whoever sent it: what fleetd says on
 // an agent's behalf (an escalated question) is not the agent's report.
 const noTask = "-"
