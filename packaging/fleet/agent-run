@@ -148,7 +148,7 @@ engine_loop() { # each exit is a line in engine.exits; the last one's stderr is 
   done
 }
 if engine_on; then
-  mkdir -p "$EH" && : > "$EH/engine.exits"
+  mkdir -p "$EH" && chmod 700 "$EH" && : > "$EH/engine.exits"  # the engine refuses a group-writable store dir
   engine_loop &
   # Healthy within ~10s, or two failed starts sooner, else the panes start without it.
   i=0
