@@ -265,16 +265,15 @@ func (s *Syncer) Out(ctx context.Context, repo string) (Result, error) {
 	}
 	res.BaseSkipped = res.Mirror != res.Canon
 	err = s.checkout(ctx, repo, &res)
-	if res.Ready == "" && res.NotReady == "" && err != nil {
-		res.NotReady = "failed"
-	}
+	// A sandbox that failed says nothing of the checkout: its last answer stands.
 	s.okMu.Lock()
 	if s.ok == nil {
 		s.ok = map[string]string{}
 	}
-	if res.Ready != "" {
+	switch {
+	case res.Ready != "":
 		s.ok[repo] = res.Ready
-	} else {
+	case res.NotReady != "":
 		delete(s.ok, repo)
 	}
 	s.okMu.Unlock()
