@@ -85,6 +85,9 @@ type App struct {
 
 	toast  ToastMsg
 	toastN int
+
+	leadsOut bool      // a projects list is on its way, for the leads
+	leadsAt  time.Time // when the next may go
 }
 
 func newApp(ctx context.Context, opts Options) *App {
@@ -297,7 +300,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		a.c.Snap, a.since, a.err, a.back = m.Snap, m.Snap.Seq, nil, 0
 		a.c.Working.Add(a.c.Now, float64(working(m.Snap)))
-		cmds := []tea.Cmd{a.watch(a.since), a.current().Update(m, &a.c), a.tick()}
+		cmds := []tea.Cmd{a.watch(a.since), a.current().Update(m, &a.c), a.tick(), a.askLeads()}
 		if a.opts.FleetNotice != nil {
 			if n := a.opts.FleetNotice(); n != "" {
 				cmds = append(cmds, toast(n, false))
@@ -319,6 +322,10 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case retryMsg:
 		return a, a.watch(a.since)
 
+	case leadsMsg:
+		a.takeLeads(m)
+		return a, nil
+
 	case FrameMsg:
 		a.ticking = false
 		if !a.opts.NoAnim {
@@ -338,6 +345,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 	cmds := []tea.Cmd{a.current().Update(msg, &a.c)}
+	if _, ok := msg.(deskListMsg); ok {
+		cmds = append(cmds, a.askLeads()) // a lead may have just come on the desk
+	}
 	for _, t := range a.allTabs() { // a tab's own work goes on while another is shown
 		if b, ok := t.(backgrounder); ok && t != a.current() && b.Background(msg) {
 			cmds = append(cmds, t.Update(msg, &a.c))
@@ -385,10 +395,17 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 		case "0":
 			return a.show(9)
 		case "P":
+			if p := a.leadHere(); p != "" {
+				return a.openLeadProject(p)
+			}
 			return a.toggleProject()
 		case "p":
 			if a.inProj {
 				return a.proj.repick(&a.c)
+			}
+		case "L":
+			if a.inProj {
+				return a.toLead()
 			}
 		}
 	}
@@ -690,8 +707,9 @@ func (a *App) helpView(w, h int) string {
 	lines := []string{t.Gradient("KARMAX", true) + t.Muted.Render(" ▸ ") + t.Strong.Render("fleetctl") + t.Muted.Render("  made by MelloB · "+a.opts.Version), "",
 		t.Title.Render("Everywhere"),
 		row(fmt.Sprintf("1–%s, tab", tabNum(len(a.visible())-1)), "switch tabs (shift+tab goes back)"),
-		row("P", "the project view; P again comes back"),
+		row("P", "the project view (on a lead's session, its project); P again comes back"),
 		row("p", "in the project view, back to the project list"),
+		row("L", "in the project view, its lead's session on the desk"),
 		row("?", "this help; any key closes it"),
 		row("q, ctrl+c", "quit"), "",
 		t.Title.Render(a.current().Title())}

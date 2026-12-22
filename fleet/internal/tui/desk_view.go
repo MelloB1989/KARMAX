@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"image/color"
+	"slices"
 	"strings"
 	"time"
 
@@ -172,7 +173,7 @@ func needs(s fleetapi.DeskSession) string {
 }
 
 func (d *deskTab) View(c *Ctx, w, h int) string {
-	d.w, d.h, d.viewedAt = w, h, c.Now
+	d.w, d.h, d.viewedAt, d.leads = w, h, c.Now, c.Leads
 	if w <= 0 || h <= 0 {
 		return ""
 	}
@@ -327,6 +328,9 @@ func (d *deskTab) drawSidebar(c *Ctx, put func(x, y, w int, s string), side box)
 				}
 				if u := d.unread[s.Name]; u != "" {
 					segs = append(segs, seg{s: " " + dotOf(u), fg: accent, bold: true})
+				}
+				if p := d.leads[s.Name]; p != "" {
+					segs = append(segs, seg{s: " " + projBadge + p, fg: accent})
 				}
 				row(rbg, segs...)
 				bodyHits = append(bodyHits, hit{b: box{x + 1, 0, cw, 1}, session: s.Name}) // y set below
@@ -518,7 +522,11 @@ func (d *deskTab) drawHead(c *Ctx, put func(x, y, w int, s string), b box) {
 			where += " · " + s.Branch
 		}
 	}
-	left := line(max(0, b.w-rw-1), nil, seg{s: " ▰ ", fg: th.Amber}, seg{s: ws.Name, fg: th.Text, bold: true}, seg{s: "   " + where, fg: th.Dim})
+	segs := []seg{{s: " ▰ ", fg: th.Amber}, {s: ws.Name, fg: th.Text, bold: true}}
+	if p := d.leads[d.focused()]; p != "" {
+		segs = append(segs, seg{s: "   " + projBadge + "lead of " + p, fg: th.Cyan, bold: true})
+	}
+	left := line(max(0, b.w-rw-1), nil, append(segs, seg{s: "   " + where, fg: th.Dim})...)
 	put(b.x, b.y, b.w, left+" "+right)
 	d.hits = append(d.hits, hit{b: box{b.x + b.w - rw, b.y, lipgloss.Width(layout), 1}, layout: true})
 }
@@ -638,6 +646,13 @@ func (d *deskTab) drawPaneHead(c *Ctx, put func(x, y, w int, s string), s fleeta
 		}
 	}
 	segs := []seg{{s: " " + statusGlyph(s, c.Frame) + " ", fg: glyphColor(th, pal, s, onSand)}, {s: shownName(s), fg: fg, bold: s.Name == d.focused()}}
+	if p := d.leads[s.Name]; p != "" {
+		acc := th.Cyan
+		if onSand {
+			acc = pal.sandAccent
+		}
+		segs = append(segs, seg{s: "  " + projBadge + p, fg: acc})
+	}
 	if n := needs(s); n != "" {
 		acc := th.Amber
 		if onSand {
@@ -733,9 +748,16 @@ func (d *deskTab) footer(c *Ctx, w int) string {
 		return " " + hintsFit(th, w-1, "typing in "+shownNameOf(d, d.focused()), "Ctrl-] step out", "Ctrl+V paste a file or image",
 			"⌘B sidebar", "⌘1–9 workspace", "⌘U what needs you")
 	}
-	return " " + hintsFit(th, w-1, "↑↓ choose", "⏎ type", "u what needs you", "! notices", "n new", "s shell here", "W workspace", "l layout",
-		"z zoom", "r rename", "m move", "x end", "b sidebar", "1–9 fleetctl's tabs", "? keys")
+	hints := []string{"↑↓ choose", "⏎ type", "u what needs you", "! notices", "n new", "s shell here", "W workspace", "l layout",
+		"z zoom", "r rename", "m move", "x end", "b sidebar", "1–9 fleetctl's tabs", "? keys"}
+	if p := d.leadHere(); p != "" {
+		hints = slices.Insert(hints, 2, "P project "+p)
+	}
+	return " " + hintsFit(th, w-1, hints...)
 }
+
+// projBadge marks a lead's session, before its project.
+const projBadge = "▣ "
 
 func shownNameOf(d *deskTab, name string) string {
 	if s, ok := d.session(name); ok {
