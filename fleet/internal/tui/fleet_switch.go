@@ -67,6 +67,10 @@ func (a *App) fleetChanged() tea.Cmd {
 	a.c.Leads, a.leadsOut, a.leadsAt = nil, false, time.Time{}
 	a.c.Selected, a.c.Working = "", &Samples{}
 
+	if a.picker != nil {
+		a.openPicker(a.picker.err)
+	}
+
 	cmds := []tea.Cmd{wait, a.watch(0), a.current().Update(tea.WindowSizeMsg{Width: a.w, Height: a.h}, &a.c)}
 	if a.inProj {
 		cmds = append(cmds, a.proj.start(&a.c))

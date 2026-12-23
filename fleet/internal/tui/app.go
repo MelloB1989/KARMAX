@@ -105,6 +105,8 @@ type App struct {
 	leadsAt  time.Time // when the next may go
 
 	fleetStop context.CancelFunc // ends c.FleetCtx
+	picker    *fleetPicker       // F's, while open
+	switching string             // the tailnet a switch is pending for
 }
 
 func newApp(ctx context.Context, opts Options) *App {
@@ -329,6 +331,9 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case FleetChangedMsg:
 		return a, a.fleetChanged()
 
+	case fleetSwitchedMsg:
+		return a, a.switched(m)
+
 	case tea.WindowSizeMsg:
 		a.w, a.h = m.Width, m.Height
 		a.proj.termSize = [2]int{m.Width, m.Height}
@@ -435,6 +440,9 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // focused, then the tab's.
 func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 	k := m.String()
+	if a.picker != nil {
+		return a.pickerKey(k)
+	}
 	if r, ok := a.current().(rawer); ok && r.Raw() && !a.booting && !a.help {
 		return a.current().Update(m, &a.c) // typing into a session: every key is its
 	}
@@ -482,6 +490,11 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 			if a.inProj {
 				return a.toLead()
 			}
+		case "F":
+			if a.canSwitch() {
+				a.openPicker("")
+				return nil
+			}
 		}
 	}
 	return tab.Update(m, &a.c)
@@ -500,7 +513,7 @@ func (a *App) View() tea.View {
 	v.WindowTitle = "KARMAX ▸ fleetctl"
 	if a.fullscreen() {
 		tab := a.current()
-		if t, ok := tab.(cursorer); ok && !a.help {
+		if t, ok := tab.(cursorer); ok && !a.help && a.picker == nil {
 			v.Cursor = t.Cursor()
 		}
 		if t, ok := tab.(mouser); ok && t.Mouse() {
@@ -544,6 +557,9 @@ func (a *App) render() string {
 		return a.tinyView(w, h)
 	}
 	if a.fullscreen() {
+		if a.picker != nil {
+			return a.picker.view(a.c.Theme, a.c.Now, a.switching, w, h)
+		}
 		if a.help {
 			return block(a.helpView(w, h), w, h)
 		}
@@ -583,6 +599,8 @@ func (a *App) render() string {
 func (a *App) body(w, h int) string {
 	t := a.c.Theme
 	switch {
+	case a.picker != nil:
+		return a.picker.view(t, a.c.Now, a.switching, w, h)
 	case a.help:
 		return a.helpView(w, h)
 	case a.c.Snap == nil && a.err != nil:
@@ -627,6 +645,9 @@ func (a *App) top(w int) string {
 		if f := a.opts.Fleet(); f != "" {
 			fleet = lipgloss.NewStyle().Foreground(t.Cyan).Render(f)
 		}
+	}
+	if a.switching != "" {
+		fleet = paint(t.Amber, "switching to "+oneLine(a.switching)+"…")
 	}
 	if s := a.c.Snap; s != nil {
 		noun := "workers"
@@ -813,8 +834,11 @@ func (a *App) helpView(w, h int) string {
 		row("p", "in the project view, back to the project list"),
 		row("L", "in the project view, its lead's session on the desk"),
 		row("?", "this help; any key closes it"),
-		row("q, ctrl+c", "quit"), "",
-		t.Title.Render(a.current().Title())}
+		row("q, ctrl+c", "quit")}
+	if a.canSwitch() {
+		lines = append(lines, row("F", "switch fleets: another tailnet's (Tailscale switches)"))
+	}
+	lines = append(lines, "", t.Title.Render(a.current().Title()))
 	for _, b := range a.current().Help() {
 		lines = append(lines, row(b.Help().Key, b.Help().Desc))
 	}
