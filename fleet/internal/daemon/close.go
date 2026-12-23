@@ -247,7 +247,9 @@ func (f *Fleet) closeCheck(ctx context.Context, id string, now time.Time) {
 		f.proj.closeSeen = map[string]bool{}
 	}
 	first := !f.proj.closeSeen[id]
-	f.proj.closeSeen[id] = true
+	if !stale {
+		f.proj.closeSeen[id] = true // a look at a stale plan is no look: the fresh grace waits for a good one
+	}
 	f.proj.mu.Unlock()
 	if stale {
 		return // plan.yaml failed to import: the plan in the ledger may be out of date
