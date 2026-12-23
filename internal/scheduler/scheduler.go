@@ -170,6 +170,7 @@ func (s *Scheduler) Start(ctx context.Context) error {
 
 	s.cron.Start()
 	s.log.Info("scheduler started", zap.Int("jobs", len(s.jobs)))
+	s.reportFinishedOneShots()
 
 	go func() {
 		<-ctx.Done()
