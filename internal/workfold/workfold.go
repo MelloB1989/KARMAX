@@ -352,12 +352,13 @@ func (m ManagerMemory) Update(ctx context.Context, handle, content string) error
 }
 
 func (m ManagerMemory) Tagged(ctx context.Context, tag string) ([]Held, error) {
-	found, err := m.M.SearchWith(tag, 10, memory.SearchOpts{TagsAll: []string{tag}})
+	got, err := m.M.Recall(ctx, memory.Query{Text: tag, TopK: 10, SearchOpts: memory.SearchOpts{TagsAll: []string{tag}}},
+		memory.Asker{Operator: true})
 	if err != nil {
 		return nil, err
 	}
 	var out []Held
-	for _, r := range found {
+	for _, r := range got.Results {
 		h := Held{Handle: r.Entry.ID, Tags: r.Entry.Tags}
 		if m.Shown != nil {
 			if h.Shown, err = m.Shown(ctx, h.Handle); err != nil {

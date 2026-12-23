@@ -21,6 +21,9 @@ type SessionSource struct {
 	Config sessionconsult.Config
 	// Idle is how long a live session must sit idle before it is read (15m).
 	Idle time.Duration
+	// Files, when set, are the transcripts read instead of the listed
+	// sessions, paused or not: a dry run over a directory.
+	Files []string
 
 	files map[string]string // chat ID → transcript, from the last Chats
 	read  map[string]Transcript
@@ -65,12 +68,12 @@ func (s *SessionSource) Chats(ctx context.Context) ([]Chat, error) {
 	now := c.Now()
 	s.files, s.read = map[string]string{}, map[string]Transcript{}
 	var out []Chat
-	for _, ss := range sessionconsult.List(c) {
+	for _, ss := range s.listed(c) {
 		if ctx.Err() != nil {
 			return out, ctx.Err()
 		}
 		path := ss.Transcript()
-		if path == "" || !paused(ss, now, idle) {
+		if path == "" || s.Files == nil && !paused(ss, now, idle) {
 			continue
 		}
 		tr, err := ReadTranscript(path)
@@ -93,6 +96,18 @@ func (s *SessionSource) Chats(ctx context.Context) ([]Chat, error) {
 		s.files[id], s.read[id] = path, tr
 	}
 	return out, nil
+}
+
+// listed are the sessions to read: Files as ended sessions, or List's.
+func (s *SessionSource) listed(c sessionconsult.Config) []sessionconsult.Session {
+	if s.Files == nil {
+		return sessionconsult.List(c)
+	}
+	out := make([]sessionconsult.Session, 0, len(s.Files))
+	for _, f := range s.Files {
+		out = append(out, sessionconsult.Ended(f))
+	}
+	return out
 }
 
 // programmaticEntry is a session a program started, which is not the

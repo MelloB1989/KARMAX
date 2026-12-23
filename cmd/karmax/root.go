@@ -40,6 +40,7 @@ func newRootCmd() *cobra.Command {
 		newWebhookCmd(),
 		newMemoryCmd(),
 		newContextbenchCmd(),
+		newCaptureCmd(),
 		capsCmd(),
 		costCmd(),
 		reflexCmd(),

@@ -370,3 +370,8 @@ func clip(s string, n int) string {
 
 // Transcript is the session's file, or "" when none was found.
 func (s Session) Transcript() string { return s.transcript }
+
+// Ended is a session known only by its transcript file, as if it had ended.
+func Ended(transcript string) Session {
+	return Session{ID: strings.TrimSuffix(filepath.Base(transcript), ".jsonl"), Status: StatusEnded, transcript: transcript}
+}
