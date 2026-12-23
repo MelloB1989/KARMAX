@@ -110,17 +110,17 @@ type liveModel struct {
 // maxTurn is how much of one turn is shown.
 const maxTurn = 3000
 
-const proposeInstructions = `Below is part of a conversation between a person and a coding assistant, in the directory %s. An assistant that helps this person every day keeps a small memory. Name what it should still know in three months because it would then act differently.
+const proposeInstructions = `Below is part of a conversation between a person and a coding assistant, in the directory %s. An assistant that helps this person every day keeps a small memory. Name what it should still know in three months because it would then act differently, and any day still ahead that it must not miss.
 
 Worth keeping:
 - a decision the person made and what it rules out, a rule or preference they stated for more than this one task;
 - who someone is, what they own or decide, what access an account has;
 - how a system is set up or behaves in a way that surprises, and that nobody could read in its code or documents;
-- a dated event or deadline.
+- a deadline, expiry, exam, meeting or other event still ahead, with its day in ends. It is worth keeping although it passes.
 
 Rules:
 - Usually the answer is {"facts":[]}. A second fact needs a good reason; never more than 3. When in doubt, leave it out.
-- Never the state of work: what is open, merged, deployed, reviewed, blocked, waiting, tested, sent or still to decide, nor a bug, incident, measurement or cost found on the way. Pull requests, tickets, commits and documents hold those.
+- Never the state of work (a day still ahead is not that): what is open, merged, deployed, reviewed, blocked, waiting, tested, sent or still to decide, nor a bug, incident, measurement or cost found on the way. Pull requests, tickets, commits and documents hold those.
 - Never what the assistant suggested, planned, promised or guessed, unless the person agreed to it.
 - A request for this one task ("use X for this") is not a preference.
 - Each fact makes sense to someone who has not read this: say which project, repository, system and person. Absolute dates (2026-10-29, never "tomorrow"). One or two short sentences, at most 250 characters. Restate it; never copy what the person typed.
