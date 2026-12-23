@@ -18,14 +18,14 @@ import (
 )
 
 // wakeE2EScript is a fake fleet-gcp start: it records its args and env, waits
-// while hold-<host> exists, then brings the host up (up-<host>) unless
+// while hold-<host> exists (30 s or so at most), then brings the host up (up-<host>) unless
 // stuck-<host> (exits 0, never answers) or fail-<host> (exits 1) exists.
 const wakeE2EScript = `#!/bin/sh
 d=%q
 h=$2
 env >"$d/env-$h"
 printf '%%s\n' "$*" >>"$d/calls"
-while [ -e "$d/hold-$h" ]; do sleep 0.01; done
+n=0; while [ -e "$d/hold-$h" ] && [ $n -lt 3000 ]; do sleep 0.01; n=$((n+1)); done
 echo "fleet-gcp: no capacity for e2-standard-8 in us-central1-a" >&2
 if [ -e "$d/fail-$h" ]; then echo "ERROR: (gcloud.compute.instances.start) PERMISSION_DENIED" >&2; exit 1; fi
 [ -e "$d/stuck-$h" ] || touch "$d/up-$h"

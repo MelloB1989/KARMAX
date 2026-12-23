@@ -160,7 +160,7 @@ anything else compute-heavy runs elsewhere, in this order:
    ```
    h=${DOCKER_HOST#ssh://}                                  # the build account on the fleet host
    ssh "$h" mkdir -p jobs/<task> && rsync -a ./job/ "$h":jobs/<task>/
-   ssh "$h" 'cd jobs/<task> && nohup flock ~/heavy.lock nice ./run.sh > run.log 2>&1 < /dev/null &'
+   ssh "$h" 'cd jobs/<task> && nohup flock -o ~/heavy.lock nice ./run.sh > run.log 2>&1 < /dev/null &'
    ssh "$h" 'tail -5 jobs/<task>/run.log'                    # check back; do not sit in a loop
    rsync -a "$h":jobs/<task>/out/ ./out/ && ssh "$h" 'rm -rf jobs/<task>'   # always clean up
    ```
@@ -174,8 +174,10 @@ anything else compute-heavy runs elsewhere, in this order:
    once filled its memory and swap and stalled the whole fleet. A heavy job
    (a render or encode, data processing, training, a long benchmark: several
    cores or GBs for more than about 10 minutes) always starts under
-   `flock ~/heavy.lock`, as above, so it waits behind the one running. A
-   queued job's `run.log` stays empty until its turn; `ssh "$h" 'flock -n
+   `flock -o ~/heavy.lock`, as above, so it waits behind the one running.
+   Never leave out `-o`: without it every process the job starts inherits the
+   lock, and one left behind holds it after the job has ended. A
+   queued job's `run.log` stays empty until its turn; `ssh "$h" 'flock -n -o
    ~/heavy.lock true && echo free || echo busy'` says whether one is running.
    Inside a job, run its steps one after another, never several in parallel.
    Never kill, restart or duplicate a job that is waiting or paused (state

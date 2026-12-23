@@ -1368,7 +1368,7 @@ tests and builds. Anything heavier runs elsewhere (the `fleet-agent` skill and t
    outlive a turn or need files outside the shared code; it cannot read the shared code, so the agent copies
    work to `jobs/<task>/`, runs it detached under `nice`, fetches results and deletes the directory.
    **One heavy job at a time on the build host, fleet-wide**: a heavy job (render or encode, data processing,
-   training, a long benchmark) goes this way, never through `kbuild`, and starts under `flock ~/heavy.lock` in
+   training, a long benchmark) goes this way, never through `kbuild`, and starts under `flock -o ~/heavy.lock` in
    that account, so it queues behind the one running; its steps run one after another. (2026-11-01: seven 4K
    renders at once filled the host's 16 GB and its swap and stalled every agent.) Many heavy jobs at once go to EC2.
 3. A temporary EC2 instance, which the agent asks its assigner for (`fleetctl ask`). On the fleet host,

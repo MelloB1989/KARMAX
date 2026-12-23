@@ -1,6 +1,7 @@
 package hostlink
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/config"
+	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
 
 var spec = Spec{Host: "runner-1", Target: "fleet@runner-1.example.com", Port: 2222, Identity: "/home/op/.ssh/fleet_runner",
@@ -227,7 +229,7 @@ func TestLinkNoAnswer(t *testing.T) {
 
 // fakeSSH is an ssh for the link: -O exit and -O check answer from the
 // control socket (a plain file), and a master makes it, confirms the
-// forwards named in $FWD and runs until killed.
+// forwards named in $FWD and runs until killed, its parent is gone or 30 s passed.
 const fakeSSH = `#!/bin/sh
 echo "$*" >> "$SSHLOG"
 case " $* " in
@@ -237,7 +239,8 @@ esac
 : > "$CTL"
 for b in $FWD; do echo "debug1: remote forward success for: listen $b, connect 127.0.0.1:1" >&2; done
 echo "debug1: some chatter" >&2
-while :; do sleep 0.05; done
+end=$(($(date +%s) + 30))
+while kill -0 "$PPID" 2>/dev/null && [ "$(date +%s)" -lt "$end" ]; do sleep 0.05; done
 `
 
 func withFakeSSH(t *testing.T, sp Spec, fwd string) (log string) {
@@ -246,12 +249,144 @@ func withFakeSSH(t *testing.T, sp Spec, fwd string) (log string) {
 	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(fakeSSH), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { noFixtures(t, bin) })
 	log = filepath.Join(bin, "log")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("SSHLOG", log)
 	t.Setenv("CTL", sp.ControlPath())
 	t.Setenv("FWD", fwd)
 	return log
+}
+
+// fixtures are the live processes run from dir.
+func fixtures(dir string) (pids []string) {
+	files, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+	for _, f := range files {
+		if b, _ := os.ReadFile(f); strings.Contains(string(b), dir+"/ssh") {
+			pids = append(pids, filepath.Base(filepath.Dir(f)))
+		}
+	}
+	return pids
+}
+
+// noFixtures fails the test if a process run from dir outlives it.
+func noFixtures(t *testing.T, dir string) {
+	t.Helper()
+	left := fixtures(dir)
+	for end := time.Now().Add(5 * time.Second); len(left) > 0 && time.Now().Before(end); left = fixtures(dir) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(left) > 0 {
+		t.Errorf("fixture processes still alive: %v", left)
+	}
+}
+
+// startLeftover starts a fake master in a process group of its own, stopped with the test.
+func startLeftover(t *testing.T) (*exec.Cmd, <-chan struct{}) {
+	t.Helper()
+	cmd := target.Harden(exec.Command("ssh", "-N", "leftover"))
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	t.Cleanup(func() {
+		select {
+		case <-done:
+		default:
+			_ = target.KillGroup(cmd)
+			<-done
+		}
+	})
+	return cmd, done
+}
+
+// runLink runs l until the test ends, and waits for its master to stop.
+func runLink(t *testing.T, l *Link) {
+	t.Helper()
+	l.StopTimeout = 200 * time.Millisecond // the fake master ignores -O exit
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { l.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+}
+
+// TestFixtureHelper is the child of TestFixturesEndWithTest: it stops half-way with two fake masters running.
+func TestFixtureHelper(t *testing.T) {
+	ready := os.Getenv("HOSTLINK_FIXTURE_READY")
+	if ready == "" {
+		t.Skip("run by TestFixturesEndWithTest")
+	}
+	sp := Spec{Host: "runner-1", Target: "fleet@runner-1.example.com", Dir: t.TempDir(), Forwards: fwds}
+	bin := filepath.Dir(withFakeSSH(t, sp, "172.17.0.1:7879 172.17.0.1:4318"))
+	ups := make(chan Status, 4)
+	l := New(sp, func(s Status) { ups <- s })
+	runLink(t, l)
+	select {
+	case s := <-ups:
+		if !s.Up {
+			t.Fatalf("down: %s", s.Err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("never up")
+	}
+	startLeftover(t)
+	for end := time.Now().Add(5 * time.Second); len(fixtures(bin)) < 2; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("fixtures = %v, want 2", fixtures(bin))
+		}
+	}
+	if err := os.WriteFile(ready+".new", []byte(bin), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(ready+".new", ready); err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv("HOSTLINK_FIXTURE_END") == "kill" {
+		time.Sleep(20 * time.Second)
+	}
+	t.Fatal("failed mid-way")
+}
+
+// No fake ssh outlives its test, whether the test fails half-way or its process is killed.
+func TestFixturesEndWithTest(t *testing.T) {
+	if _, err := os.Stat("/proc/self/cmdline"); err != nil {
+		t.Skip("needs /proc")
+	}
+	for _, end := range []string{"fail", "kill"} {
+		t.Run(end, func(t *testing.T) {
+			ready := filepath.Join(t.TempDir(), "ready")
+			var out bytes.Buffer
+			cmd := target.Harden(exec.Command(os.Args[0], "-test.run=^TestFixtureHelper$"))
+			cmd.Env = append(os.Environ(), "HOSTLINK_FIXTURE_READY="+ready, "HOSTLINK_FIXTURE_END="+end)
+			cmd.Stdout, cmd.Stderr = &out, &out
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			if end == "kill" {
+				for stop := time.Now().Add(15 * time.Second); time.Now().Before(stop); time.Sleep(10 * time.Millisecond) {
+					if _, err := os.Stat(ready); err == nil {
+						break
+					}
+				}
+				_ = cmd.Process.Kill()
+			}
+			err := <-done
+			bin, rerr := os.ReadFile(ready)
+			if rerr != nil {
+				t.Fatalf("the helper never got its fixtures up: %s", out.String())
+			}
+			if err == nil || end == "fail" && !strings.Contains(out.String(), "failed mid-way") {
+				t.Errorf("helper: %v: %s", err, out.String())
+			}
+			if strings.Contains(out.String(), "still alive") {
+				t.Errorf("helper: %s", out.String())
+			}
+			noFixtures(t, string(bin))
+		})
+	}
 }
 
 var fwds = []config.Forward{{Bind: "172.17.0.1:7879", To: "127.0.0.1:7879"}, {Bind: "172.17.0.1:4318", To: "127.0.0.1:4318"}}
@@ -262,12 +397,7 @@ var fwds = []config.Forward{{Bind: "172.17.0.1:7879", To: "127.0.0.1:7879"}, {Bi
 func TestLeftoverMaster(t *testing.T) {
 	sp := Spec{Host: "runner-1", Target: "fleet@runner-1.example.com", Dir: t.TempDir(), Forwards: fwds}
 	log := withFakeSSH(t, sp, "172.17.0.1:7879 172.17.0.1:4318")
-	old := exec.Command("ssh", "-N", "leftover")
-	if err := old.Start(); err != nil {
-		t.Fatal(err)
-	}
-	oldDone := make(chan error, 1)
-	go func() { oldDone <- old.Wait() }()
+	old, oldDone := startLeftover(t)
 	if err := os.WriteFile(sp.PidFile(), []byte(strconv.Itoa(old.Process.Pid)), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -279,9 +409,7 @@ func TestLeftoverMaster(t *testing.T) {
 	}
 	ups := make(chan Status, 4)
 	l := New(sp, func(s Status) { ups <- s })
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go l.Run(ctx)
+	runLink(t, l)
 	select {
 	case s := <-ups:
 		if !s.Up {
@@ -314,9 +442,7 @@ func TestForwardsUnconfirmed(t *testing.T) {
 	got := make(chan Status, 4)
 	l := New(sp, func(s Status) { got <- s })
 	l.UpTimeout, l.MinBackoff = 500*time.Millisecond, time.Hour
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go l.Run(ctx)
+	runLink(t, l)
 	select {
 	case s := <-got:
 		if s.Up || !strings.Contains(s.Err, "forwards not confirmed") || !strings.Contains(s.Err, "172.17.0.1:4318") {
@@ -405,7 +531,7 @@ func TestSetStopExitsMasters(t *testing.T) {
 		}
 	})
 	l.Command = func(ctx context.Context, argv []string) *exec.Cmd {
-		return exec.CommandContext(ctx, "sh", "-c", `while [ ! -e "$0" ]; do sleep 0.02; done; echo clean > "$0.clean"`, gone)
+		return exec.CommandContext(ctx, "sh", "-c", `while [ ! -e "$0" ]; do kill -0 "$PPID" 2>/dev/null && [ $((n+=1)) -lt 1500 ] || exit 1; sleep 0.02; done; echo clean > "$0.clean"`, gone)
 	}
 	l.Check = func(context.Context) error { return nil }
 	l.Exit = func(context.Context) error {
