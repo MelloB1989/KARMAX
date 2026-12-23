@@ -38,6 +38,18 @@ ON CONFLICT(kind, id) DO UPDATE SET at = excluded.at, doc = excluded.doc`, r.Kin
 	return tx.Commit()
 }
 
+// DeleteSelfcare removes rows of one kind.
+func (s *Store) DeleteSelfcare(kind string, ids ...string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range ids {
+		if _, err := s.exec(`DELETE FROM selfcare_rows WHERE kind = ? AND id = ?`, kind, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // SelfcareRows returns every row of one kind, oldest first.
 func (s *Store) SelfcareRows(kind string) ([]SelfcareRow, error) {
 	s.mu.RLock()
@@ -162,12 +174,13 @@ func CopySQLite(dsn, dst string) error {
 }
 
 // FirstRuns are the first runs of a loop that started after since and ended,
-// well or badly, in the order they started.
-func (s *Store) FirstRuns(loop string, since time.Time, limit int) ([]PathOutcome, error) {
+// well or badly, in the order they started. Those whose error contains except
+// are left out.
+func (s *Store) FirstRuns(loop string, since time.Time, except string, limit int) ([]PathOutcome, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	rows, err := s.query(`SELECT loop, COALESCE(error,''), status, finished_at, started_at FROM loop_runs
 WHERE loop = ? AND started_at > ? AND status IN ('ok', 'failed', 'dead') AND finished_at IS NOT NULL
-ORDER BY started_at LIMIT ?`, loop, since, limit)
+AND COALESCE(error,'') NOT LIKE ? ORDER BY started_at LIMIT ?`, loop, since, "%"+except+"%", limit)
 	return scanOutcomes(rows, err)
 }

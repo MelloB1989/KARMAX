@@ -67,12 +67,17 @@ func (s *shelf) read() string {
 
 func (s *shelf) run(loop, status string) {
 	s.t.Helper()
+	s.runWith(loop, status, "why "+status)
+}
+
+func (s *shelf) runWith(loop, status, msg string) {
+	s.t.Helper()
 	s.runs++
 	id := fmt.Sprint("run", s.runs)
 	if err := s.st.StartLoopRun(store.LoopRun{ID: id, Loop: loop, StartedAt: time.Now()}); err != nil {
 		s.t.Fatal(err)
 	}
-	if err := s.st.FinishLoopRun(id, loop, status, "why "+status, 1, nil); err != nil {
+	if err := s.st.FinishLoopRun(id, loop, status, msg, 1, nil); err != nil {
 		s.t.Fatal(err)
 	}
 }
@@ -255,4 +260,24 @@ func TestAConfigKeepsItsLastVersion(t *testing.T) {
 	if err := s.k.File(filepath.Join(s.dir, "not there")); err == nil {
 		t.Error("a config that cannot be read was taken as unchanged")
 	}
+}
+
+func TestOldVersionsAreThrownAway(t *testing.T) {
+	s := newShelf(t)
+	for i := 0; i < 10; i++ {
+		s.write(recipe(fmt.Sprint("version ", i)))
+		for j := 0; j < 3; j++ {
+			s.run("recipe:brief", "ok")
+		}
+		s.trials()
+	}
+	files, err := os.ReadDir(s.k.dir)
+	if err != nil || len(files) != 2 {
+		t.Errorf("%d versions kept, %v; the one in use and the one before it are enough", len(files), err)
+	}
+	s.run("recipe:brief", "failed")
+	if err := s.k.Restore(filepath.Join(s.dir, "brief.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	s.want(recipe("version 8"), "the last one before it")
 }

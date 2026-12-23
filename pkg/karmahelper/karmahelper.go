@@ -127,6 +127,30 @@ func OnUsage(fn func(Usage)) {
 	usageMeter.Store(&fn)
 }
 
+// callMeter hears how every call to a provider's API ended, after its retries.
+var callMeter atomic.Pointer[func(provider string, err error)]
+
+// OnCall installs what hears of calls. Without it an outage shows only as each
+// caller's own failure, or not at all where a fallback answers.
+func OnCall(fn func(provider string, err error)) {
+	if fn == nil {
+		callMeter.Store(nil)
+		return
+	}
+	callMeter.Store(&fn)
+}
+
+func reportCall(ctx context.Context, provider string, err error) {
+	fn := callMeter.Load()
+	if fn == nil || ctx.Err() != nil {
+		return // given up by the caller, which says nothing of the provider
+	}
+	if isToolPassExhaustion(err) || errors.Is(err, ErrCutOff) {
+		err = nil // it answered
+	}
+	(*fn)(provider, err)
+}
+
 func reportUsage(cfg SessionConfig, provider, model string, t TokenInfo) {
 	fn := usageMeter.Load()
 	if (fn == nil && cfg.OnUsage == nil) || (t.InputTokens == 0 && t.OutputTokens == 0) {
@@ -366,6 +390,7 @@ func (s *Session) chat(ctx context.Context, userMessage string, kai engine, turn
 		retries = 3
 	}
 	resp, err := chatWithRetry(ctx, kai, &s.history, retries, s.rec.acted, gate)
+	reportCall(ctx, s.cfg.Provider, err)
 	if err == nil {
 		// A gateway that pre-prompts the model with its OWN identity sometimes
 		// answers as that identity instead of as this agent. It arrives as a
@@ -446,6 +471,7 @@ func (s *Session) chat(ctx context.Context, userMessage string, kai engine, turn
 		sanitizeHistory(&s.history)
 
 		resp, err = chatWithRetry(ctx, fbKai, &s.history, 2, s.rec.acted, gate)
+		reportCall(ctx, fb.Provider, err)
 		if err == nil {
 			log.Printf("[karmahelper] fallback model %s/%s succeeded", fb.Provider, fb.Model)
 			return s.processResponseAs(resp, fb.Provider, fb.Model)

@@ -74,7 +74,7 @@ func TestTheModelSeesNoSecret(t *testing.T) {
 	}
 	steps := []*step{
 		// Long enough that cutting first would leave half of it.
-		say("wa:acme/ops", "Asha "+secret, strings.Repeat("x", 265)+" key is "+secret, 0),
+		say("wa:acme/ops", "Asha "+secret, strings.Repeat("x", 240)+" key is "+secret, 0),
 		say("mail:acme/"+"t1", "Jonas", "the key "+secret, minute),
 		say("gh:acme/web#7", "one", "rotate "+secret, minute),
 		say("wa:acme/sales", "Asha", "hello "+secret, minute),

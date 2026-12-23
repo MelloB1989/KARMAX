@@ -36,17 +36,21 @@ func (rt *KarmaxRuntime) startJev(ctx context.Context) {
 }
 
 // tellOutage says once that the decision model refuses the account or has been
-// silent for an hour, and once that it answers again. With the self-check on, a
-// bill to pay is told by that: it hears of every call (selfcare.Called) and
-// would say it a second time.
+// silent for an hour, and once that it answers again. It waits for the end of
+// the operator's quiet hours. With the self-check on, a bill to pay is that
+// one's to tell, and that it is paid: it hears of every call (selfcare.Called)
+// and would say it a second time.
 func (rt *KarmaxRuntime) tellOutage(_ context.Context, o jevgate.Outage) error {
+	if o.Reason == jevgate.NoCredits && rt.selfcare != nil && rt.selfcare.checker != nil {
+		return nil
+	}
+	if rt.policy.InQuiet(time.Now()) {
+		return selfcare.ErrLater
+	}
 	at := func(t time.Time) string { return t.Local().Format("2 Jan 15:04") }
-	switch {
-	case !o.Until.IsZero():
+	if !o.Until.IsZero() {
 		return rt.tellOperator("The decision model answers again, since "+at(o.Until),
 			"It had stopped on "+at(o.Since)+": "+o.Reason+". What was missed is looked at again.")
-	case o.Reason == jevgate.NoCredits && rt.selfcare != nil && rt.selfcare.checker != nil:
-		return nil
 	}
 	return rt.tellOperator("KARMAX needs you: the decision model has not worked since "+at(o.Since),
 		"The reason: "+o.Reason+". Until that is put right, events are sorted by plain facts only and messages are handled without its judgement.")
