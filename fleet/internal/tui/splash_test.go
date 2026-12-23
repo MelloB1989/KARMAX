@@ -132,3 +132,16 @@ func TestASmallTerminalSplashIsBrief(t *testing.T) {
 		t.Error("a small terminal held the full splash")
 	}
 }
+
+func TestASlowTerminalDropsSplashFrames(t *testing.T) {
+	t.Parallel()
+	a, _ := testApp(t, fleetapi.RoleAdmin, 120, 40, true)
+	ticks := 0
+	for at := clock(); a.booting && ticks < bootFrames; at = at.Add(5 * bootTick) {
+		a.Update(bootTickMsg{at})
+		ticks++
+	}
+	if want := bootFrames/5 + 1; a.booting || ticks > want {
+		t.Errorf("at a fifth of the speed the splash took %d ticks, want at most %d", ticks, want)
+	}
+}

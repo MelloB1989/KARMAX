@@ -56,7 +56,7 @@ const (
 
 // Messages only the app sends itself.
 type (
-	bootTickMsg  struct{}
+	bootTickMsg  struct{ at time.Time }
 	retryMsg     struct{}
 	toastDoneMsg struct{ n int }
 )
@@ -78,8 +78,9 @@ type App struct {
 	w, h    int
 	booting bool
 	bootN   int
-	splash  int    // which of splashes this launch shows
-	seed    uint64 // and its randomness
+	bootAt  time.Time // the first boot tick
+	splash  int       // which of splashes this launch shows
+	seed    uint64    // and its randomness
 	help    bool
 	ticking bool // a FrameMsg is on its way
 
@@ -134,7 +135,7 @@ func (a *App) Init() tea.Cmd {
 		cmds = append(cmds, a.proj.start(&a.c))
 	}
 	if a.booting {
-		cmds = append(cmds, tea.Tick(bootTick, func(time.Time) tea.Msg { return bootTickMsg{} }))
+		cmds = append(cmds, tea.Tick(bootTick, func(at time.Time) tea.Msg { return bootTickMsg{at} }))
 	}
 	return tea.Batch(cmds...)
 }
@@ -296,11 +297,16 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !a.booting {
 			return a, nil
 		}
-		if a.bootN++; a.bootN >= bootFrames || a.bootN >= bootSmall && a.w > 0 && !splashFits(a.w, a.h) {
+		if a.bootAt.IsZero() {
+			a.bootAt = m.at
+		}
+		// By the clock, so a slow terminal drops frames and never drags it out.
+		a.bootN = max(a.bootN+1, int(m.at.Sub(a.bootAt)/bootTick)+1)
+		if a.bootN >= bootFrames || a.bootN >= bootSmall && a.w > 0 && !splashFits(a.w, a.h) {
 			a.booting = false
 			return a, a.tick()
 		}
-		return a, tea.Tick(bootTick, func(time.Time) tea.Msg { return bootTickMsg{} })
+		return a, tea.Tick(bootTick, func(at time.Time) tea.Msg { return bootTickMsg{at} })
 
 	case tea.KeyPressMsg:
 		return a, a.key(m)
