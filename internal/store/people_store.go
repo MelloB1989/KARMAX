@@ -270,6 +270,12 @@ func (s *Store) HandleHistory(channel, account, id string) ([]PersonHandle, erro
 WHERE channel = ? AND account = ? AND handle = ? ORDER BY since`, channel, account, id)
 }
 
+// PersonHandleHistory returns every handle a person has or had, oldest first.
+func (s *Store) PersonHandleHistory(person string) ([]PersonHandle, error) {
+	return s.handleRows(`SELECT channel, account, handle, person_id, verified, since, ended_at FROM person_handle_history
+WHERE person_id = ? ORDER BY since`, person)
+}
+
 func (s *Store) handleRows(q string, args ...any) ([]PersonHandle, error) {
 	if err := s.ensurePeople(); err != nil {
 		return nil, err

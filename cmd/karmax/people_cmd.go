@@ -1,0 +1,306 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/MelloB1989/karmax/internal/identity"
+	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/spf13/cobra"
+)
+
+// peopleCmd manages who KARMAX knows, and which handles on which channels are
+// theirs. The daemon reads it on every message, so a change needs no restart.
+func peopleCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "people",
+		Short: "Who KARMAX knows on each channel, and which of them is the operator",
+		Long: "People and their handles. With KARMAX_PEOPLE=on, whoever sent a message decides whether it\n" +
+			"is the operator's; with KARMAX_PEOPLE=shadow KARMAX only logs when that would change the answer.",
+		SilenceUsage: true,
+	}
+	cmd.AddCommand(peopleListCmd(), peopleShowCmd(), peopleSetOperatorCmd(), peopleLinkCmd(),
+		peopleUnlinkCmd(), peopleProposalsCmd(), peopleConfirmCmd())
+	return cmd
+}
+
+// withStore runs a command's work with the store open.
+func withStore(fn func(cmd *cobra.Command, s *store.Store, args []string) error) func(*cobra.Command, []string) error {
+	return func(cmd *cobra.Command, args []string) error {
+		s, err := openStore()
+		if err != nil {
+			return err
+		}
+		defer s.Close()
+		return fn(cmd, s, args)
+	}
+}
+
+func peopleListCmd() *cobra.Command {
+	return &cobra.Command{
+		Use: "list", Short: "List people", Args: cobra.NoArgs,
+		RunE: withStore(func(cmd *cobra.Command, s *store.Store, _ []string) error {
+			people, err := s.ListPeople()
+			if err != nil {
+				return err
+			}
+			if len(people) == 0 {
+				fmt.Fprintln(cmd.OutOrStdout(), "Nobody yet. Start with yourself: karmax people set-operator <channel> <your id there>")
+				return nil
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			fmt.Fprintln(w, "ID\tNAME\tROLE\tCOMPANIES\tHANDLES")
+			for _, p := range people {
+				hs, err := s.PersonHandles(p.ID)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\n", p.ID, orDash(p.Name, "-"), p.Role,
+					orDash(strings.Join(p.Companies, ", "), "-"), len(hs))
+			}
+			return w.Flush()
+		}),
+	}
+}
+
+func peopleShowCmd() *cobra.Command {
+	return &cobra.Command{
+		Use: "show <person>", Short: "Show one person and every handle they have or had", Args: cobra.ExactArgs(1),
+		RunE: withStore(func(cmd *cobra.Command, s *store.Store, args []string) error {
+			p, ok, err := s.GetPerson(args[0])
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return store.ErrNoPerson
+			}
+			w := cmd.OutOrStdout()
+			fmt.Fprintf(w, "%s  %s, %s\ncompanies: %s\nmember: %s\n", p.ID, orDash(p.Name, "-"), p.Role,
+				orDash(strings.Join(p.Companies, ", "), "-"), orDash(p.Member, "-"))
+			hs, err := s.PersonHandleHistory(p.ID)
+			if err != nil {
+				return err
+			}
+			for _, h := range hs {
+				line := fmt.Sprintf("  %s  (verified by %s, since %s", handleName(h), orDash(h.Verified, "nobody"), h.Since.Format(time.DateOnly))
+				if h.Until != nil {
+					line += ", until " + h.Until.Format(time.DateOnly)
+				}
+				fmt.Fprintln(w, line+")")
+			}
+			return nil
+		}),
+	}
+}
+
+func peopleSetOperatorCmd() *cobra.Command {
+	var name, account, person string
+	cmd := &cobra.Command{
+		Use:   "set-operator <channel> <id>",
+		Short: "Say that an id on a channel is you, the operator",
+		Example: "  karmax people set-operator whatsapp 15550001111\n" +
+			"  karmax people set-operator slack U0123456789 --name 'Ram'",
+		Args: cobra.ExactArgs(2),
+		RunE: withStore(func(cmd *cobra.Command, s *store.Store, args []string) error {
+			h, err := identity.NewHandle(args[0], account, args[1])
+			if err != nil {
+				return err
+			}
+			owner, taken, err := s.HandleOwner(h.Channel, h.Account, h.ID)
+			if err != nil {
+				return err
+			}
+			if person == "" {
+				people, err := s.ListPeople()
+				if err != nil {
+					return err
+				}
+				for _, p := range people {
+					if p.Role != string(identity.RoleOperator) {
+						continue
+					}
+					if person != "" {
+						return errors.New("there is more than one operator: say which with --person")
+					}
+					person = p.ID
+				}
+			}
+			if taken && owner.PersonID != person {
+				return takenBy(owner)
+			}
+			if person == "" {
+				p, err := s.CreatePerson(store.Person{Name: name, Role: string(identity.RoleOperator)})
+				if err != nil {
+					return err
+				}
+				person = p.ID
+			}
+			h.PersonID, h.Verified = person, "operator"
+			if err := s.LinkHandle(h); err != nil {
+				return err
+			}
+			if err := s.SetPersonRole(person, string(identity.RoleOperator)); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s is the operator (%s).\n", handleName(h), person)
+			if h.Channel == "email" {
+				fmt.Fprintln(cmd.OutOrStdout(), "Note: an email's From can be forged and proves nothing, so an email never counts as your command. Add a chat id too.")
+			}
+			return nil
+		}),
+	}
+	cmd.Flags().StringVar(&name, "name", "", "your name, when you are new here")
+	cmd.Flags().StringVar(&account, "account", "", "only on this account of the channel (default: all of them)")
+	cmd.Flags().StringVar(&person, "person", "", "the person to make the operator")
+	return cmd
+}
+
+func peopleLinkCmd() *cobra.Command {
+	var name, role, member, account, person string
+	var companies []string
+	cmd := &cobra.Command{
+		Use:   "link <channel> <id>",
+		Short: "Give a handle to a person: one KARMAX knows (--person), or a new one (--name)",
+		Long: "A handle on the channel 'phone' or 'email' is an address the providers can vouch for: a chat\n" +
+			"account they say has it then joins the same person by itself.",
+		Example: "  karmax people link slack U0123456789 --name 'Asha' --role colleague --company acme\n" +
+			"  karmax people link phone +15550002222 --person p-0123456789ab",
+		Args: cobra.ExactArgs(2),
+		RunE: withStore(func(cmd *cobra.Command, s *store.Store, args []string) error {
+			h, err := identity.NewHandle(args[0], account, args[1])
+			if err != nil {
+				return err
+			}
+			r, err := identity.ParseRole(role)
+			if err != nil {
+				return err
+			}
+			if (person == "") == (name == "") {
+				return errors.New("say whose it is: --person <id> for somebody known, or --name for somebody new")
+			}
+			if owner, taken, err := s.HandleOwner(h.Channel, h.Account, h.ID); err != nil {
+				return err
+			} else if taken && owner.PersonID != person {
+				return takenBy(owner)
+			}
+			if person == "" {
+				p, err := s.CreatePerson(store.Person{Name: name, Role: string(r), Member: member, Companies: companies})
+				if err != nil {
+					return err
+				}
+				person = p.ID
+			} else if cmd.Flags().Changed("role") || cmd.Flags().Changed("member") || len(companies) > 0 {
+				return errors.New("--role, --member and --company describe somebody new: they go with --name")
+			}
+			h.PersonID, h.Verified = person, "operator"
+			if err := s.LinkHandle(h); err != nil {
+				return err
+			}
+			p, _, err := s.GetPerson(person)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s is %s (%s, %s).\n", handleName(h), orDash(p.Name, "-"), p.Role, p.ID)
+			return nil
+		}),
+	}
+	cmd.Flags().StringVar(&person, "person", "", "the id of somebody known")
+	cmd.Flags().StringVar(&name, "name", "", "the name of somebody new")
+	cmd.Flags().StringVar(&role, "role", string(identity.RoleOutsider), "operator, colleague, outsider or bot")
+	cmd.Flags().StringArrayVar(&companies, "company", nil, "a company they belong to (repeatable)")
+	cmd.Flags().StringVar(&member, "member", "", "their member key in the org")
+	cmd.Flags().StringVar(&account, "account", "", "only on this account of the channel (default: all of them)")
+	return cmd
+}
+
+func peopleUnlinkCmd() *cobra.Command {
+	var account string
+	cmd := &cobra.Command{
+		Use: "unlink <channel> <id>", Short: "Take a handle away from whoever has it; what they said with it stays theirs",
+		Args: cobra.ExactArgs(2),
+		RunE: withStore(func(cmd *cobra.Command, s *store.Store, args []string) error {
+			h, err := identity.NewHandle(args[0], account, args[1])
+			if err != nil {
+				return err
+			}
+			had, err := s.UnlinkHandle(h.Channel, h.Account, h.ID, time.Now())
+			if err != nil {
+				return err
+			}
+			if !had {
+				return fmt.Errorf("nobody has %s", handleName(h))
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s no longer belongs to anyone.\n", handleName(h))
+			return nil
+		}),
+	}
+	cmd.Flags().StringVar(&account, "account", "", "the account it was linked on")
+	return cmd
+}
+
+func peopleProposalsCmd() *cobra.Command {
+	return &cobra.Command{
+		Use: "proposals", Short: "Handles that may belong to somebody you know", Args: cobra.NoArgs,
+		RunE: withStore(func(cmd *cobra.Command, s *store.Store, _ []string) error {
+			open, err := s.ListPeopleProposals()
+			if err != nil {
+				return err
+			}
+			if len(open) == 0 {
+				fmt.Fprintln(cmd.OutOrStdout(), "Nothing to confirm.")
+				return nil
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			fmt.Fprintln(w, "KEY\tHANDLE\tSHOWN AS\tMAY BE\tWHY")
+			for _, p := range open {
+				who, _, err := s.GetPerson(p.PersonID)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s (%s)\t%s\n", p.Key,
+					handleName(store.PersonHandle{Channel: p.Channel, Account: p.Account, ID: p.ID}),
+					orDash(p.Name, "-"), orDash(who.Name, "-"), p.PersonID, p.Reason)
+			}
+			return w.Flush()
+		}),
+	}
+}
+
+func peopleConfirmCmd() *cobra.Command {
+	var reject bool
+	cmd := &cobra.Command{
+		Use: "confirm <key>", Short: "Say a proposed handle is theirs, or with --reject that it is not", Args: cobra.ExactArgs(1),
+		RunE: withStore(func(cmd *cobra.Command, s *store.Store, args []string) error {
+			if reject {
+				if err := s.RejectPeopleProposal(args[0]); err != nil {
+					return err
+				}
+				fmt.Fprintln(cmd.OutOrStdout(), "It is not theirs, and you will not be asked again.")
+				return nil
+			}
+			p, err := s.ConfirmPeopleProposal(args[0], "operator")
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s now belongs to %s.\n",
+				handleName(store.PersonHandle{Channel: p.Channel, Account: p.Account, ID: p.ID}), p.PersonID)
+			return nil
+		}),
+	}
+	cmd.Flags().BoolVar(&reject, "reject", false, "it is not theirs")
+	return cmd
+}
+
+func handleName(h store.PersonHandle) string {
+	if h.Account != "" {
+		return h.Channel + "/" + h.Account + " " + h.ID
+	}
+	return h.Channel + " " + h.ID
+}
+
+func takenBy(h store.PersonHandle) error {
+	return fmt.Errorf("%w (%s): run `karmax people unlink` first", store.ErrHandleTaken, h.PersonID)
+}

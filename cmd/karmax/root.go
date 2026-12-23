@@ -50,6 +50,7 @@ func newRootCmd() *cobra.Command {
 		connectorsCmd(),
 		recipeCmd(),
 		directoryCmd(),
+		peopleCmd(),
 		wloopCmd(),
 		migrateCmd(),
 		accessCmd(),

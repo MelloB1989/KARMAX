@@ -1,0 +1,99 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/MelloB1989/karmax/internal/store"
+)
+
+func TestPeopleCommands(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("KARMAX_DATA_DIR", dir)
+	t.Setenv("KARMAX_DB_URL", filepath.Join(dir, "t.db"))
+	oldCfg := cfgPath
+	cfgPath = filepath.Join(dir, "karmax.yaml")
+	t.Cleanup(func() { cfgPath = oldCfg })
+	mustWriteConfig(t, cfgPath)
+
+	run := func(args ...string) (string, error) {
+		cmd := peopleCmd()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs(args)
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	ok := func(want string, args ...string) string {
+		t.Helper()
+		out, err := run(args...)
+		if err != nil || !strings.Contains(out, want) {
+			t.Fatalf("%v: %v\n%s\nwant %q", args, err, out, want)
+		}
+		return out
+	}
+	fails := func(want string, args ...string) {
+		t.Helper()
+		if out, err := run(args...); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%v: %v\n%s\nwant an error with %q", args, err, out, want)
+		}
+	}
+	id := regexp.MustCompile(`p-[0-9a-f]{12}`)
+
+	ok("set-operator", "list")
+	op := id.FindString(ok("operator", "set-operator", "slack", "U0RAM", "--name", "Ram"))
+	if got := id.FindString(ok("operator", "set-operator", "whatsapp", "+15550001111")); got != op {
+		t.Errorf("a second handle made a second operator: %s and %s", op, got)
+	}
+	ok("proves nothing", "set-operator", "email", "ram@example.com")
+	fails("conversation", "set-operator", "whatsapp", "120363000000000001@g.us")
+
+	asha := id.FindString(ok("Asha", "link", "slack", "U0ASHA", "--name", "Asha", "--role", "colleague", "--company", "acme"))
+	fails("somebody else", "set-operator", "slack", "U0ASHA")
+	fails("somebody else", "link", "slack", "U0RAM", "--person", asha)
+	fails("--person", "link", "slack", "U0NEW")
+	fails("role", "link", "slack", "U0NEW", "--name", "X", "--role", "boss")
+	ok("acme", "show", asha)
+	fails("no such person", "show", "p-000000000000")
+	if out := ok("Asha", "list"); !strings.Contains(out, "Ram") {
+		t.Errorf("list: %s", out)
+	}
+
+	ok("no longer", "unlink", "slack", "U0ASHA")
+	fails("nobody", "unlink", "slack", "U0ASHA")
+	ok("until", "show", asha)
+
+	s, err := openStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []string{"15550002222", "15550003333"} {
+		if err := s.ProposeHandle(store.PersonProposal{Channel: "whatsapp", ID: h, PersonID: asha, Name: "Asha", Reason: "the same name"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open, err := s.ListPeopleProposals()
+	s.Close()
+	if err != nil || len(open) != 2 {
+		t.Fatalf("%+v %v", open, err)
+	}
+	ok("the same name", "proposals")
+	ok("15550002222", "confirm", open[0].Key)
+	ok("not", "confirm", open[1].Key, "--reject")
+	fails("no such open proposal", "confirm", open[0].Key)
+	if out := ok("15550002222", "show", asha); strings.Contains(out, "15550003333") {
+		t.Errorf("a refused handle was linked: %s", out)
+	}
+}
+
+func mustWriteConfig(t *testing.T, path string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte("karmax:\n  data_dir: "+filepath.Dir(path)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
