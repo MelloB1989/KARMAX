@@ -199,6 +199,7 @@ func TestFramesComeOnlyWhileSomethingMoves(t *testing.T) {
 	if m.a.ticking {
 		t.Error("an idle project view still asks for frames")
 	}
+	m.a.cost = 0
 	m.send(keyMsg("1"))
 	if !m.a.ticking || m.a.tickDue.Sub(m.now) != motion.FrameEvery {
 		t.Errorf("a transition's next frame is in %v", m.a.tickDue.Sub(m.now))

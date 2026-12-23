@@ -299,7 +299,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m, cmd := a.update(msg)
 	a.enter(was)
 	if _, frame := msg.(FrameMsg); !frame && a.inProj && !a.booting && a.c.Motion.On() {
-		return m, tea.Batch(cmd, a.tickIn(motion.FrameEvery)) // drawing may set something off
+		return m, tea.Batch(cmd, a.tickIn(max(motion.FrameEvery, 2*a.cost))) // drawing may set something off
 	}
 	return m, tea.Batch(cmd, a.tick())
 }
