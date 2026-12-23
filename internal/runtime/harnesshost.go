@@ -115,6 +115,7 @@ func (rt *KarmaxRuntime) startHarness() *harness.Supervisor {
 		MaxLive:       hc.MaxLive,
 		Policies:      policies,
 		Env:           harnessEnviron(),
+		SessionEnv:    func(key, kind string) []string { return []string{WorkActorEnv + "=" + workActorOf(key, kind)} },
 		CheapModel:    cheap,
 		FallbackModel: strings.TrimSpace(hc.FallbackModel),
 		OnlyMCPConfig: rt.harnessMCPConfig(),
@@ -216,6 +217,21 @@ func (rt *KarmaxRuntime) auditHarnessTool(sessionKey string, tc harness.ToolCall
 		"session": sessionKey,
 		"command": tc.Command,
 	}))
+}
+
+// WorkActorEnv tells `karmax work` which session runs it, as "kind:session".
+// The command does not act for the operator where it is set.
+const WorkActorEnv = "KARMAX_WORK_ACTOR"
+
+// workActorOf names a session by its harness key, a task by its own id.
+func workActorOf(key, kind string) string {
+	switch {
+	case kind == "task":
+		return "task:" + strings.TrimPrefix(key, "task:")
+	case kind == "gateway" || strings.HasPrefix(kind, "loop"):
+		return "loop:" + key
+	}
+	return "orchestrator:" + key
 }
 
 // harnessEnviron strips KARMAX's own model credentials from a session.
