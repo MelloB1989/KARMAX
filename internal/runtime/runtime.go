@@ -585,6 +585,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// not exist yet here. See the assignment further down.
 	recipeTool := &builtin.RecipeTool{}
 	toolReg.Register(recipeTool)
+	toolReg.Register(&proposalListTool{store: s})
 	// Registered through the Google Workspace connector rather than here — see
 	// the registration above. GogTool remains as the thing that actually runs
 	// gog, because it owns the flag defaults and the exit-code reasons, and
@@ -698,7 +699,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// lists — registering scheduler.add afterwards silently dropped it from
 	// every agent's toolset.
 	sched := scheduler.New(s, b, log)
-	toolReg.Register(&builtin.SchedulerTool{Scheduler: sched, AgentID: ""})
+	toolReg.Register(&builtin.SchedulerTool{Scheduler: sched, Clock: clk, AgentID: ""})
 	// What the operator has been building. KARMAX has recorded every delegated
 	// engineering task since the first one; nothing could read them back.
 	toolReg.Register(&builtin.ActivityTool{Store: s, AgentID: ""})
@@ -1177,15 +1178,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	if googleSrc != nil {
 		googleSrc.listens = rt.loopListens
 	}
-	recipeTool.Run = func(ctx context.Context, name string) (bool, error) {
-		rt.recipeMu.RLock()
-		_, known := rt.recipeLoops[name]
-		rt.recipeMu.RUnlock()
-		if !known {
-			return false, nil
-		}
-		return true, rt.RunRecipe(ctx, name, loopkit.Trigger{Kind: loopkit.TriggerManual})
-	}
+	recipeTool.Run, recipeTool.Test = rt.startRecipe, rt.testRecipe
 
 	// Every model call in the process reports here, so the tracker measures
 	// the bill rather than the parts of it somebody remembered to record.
@@ -1449,6 +1442,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 		rt.api.SetRunLoop(rt.RunLoopByName)
 		rt.api.SetChatTurn(rt.chatTurn)
 		rt.api.SetLoopHealth(func() (any, error) { return rt.LoopHealthReport() })
+		rt.api.SetSystemHealth(func() (any, error) { return rt.SystemHealthReport() })
 		// listLoopInfos (loopinfo.go) covers every tier, including disabled
 		// ones — this used to only walk rt.loopkitLoops, which misses the
 		// recipe and prompt tiers entirely and drops anything disabled.
