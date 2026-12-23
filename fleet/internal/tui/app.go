@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/tui/motion"
 )
 
 // Run starts the TUI in this terminal and returns when the user quits or
@@ -71,12 +72,20 @@ type App struct {
 	otherActive int
 	// active is the shown tab's title, so it survives the visible set
 	// changing (the first snapshot says whether this is a guest).
-	active  int
-	w, h    int
-	booting bool
-	bootN   int
-	help    bool
-	ticking bool // a FrameMsg is on its way
+	active   int
+	w, h     int
+	booting  bool
+	bootN    int
+	help     bool
+	ticking  bool // a FrameMsg is on its way
+	tickN    int  // … this one: an older one is dropped
+	tickDue  time.Time
+	spriteAt time.Time // when Frame last moved
+
+	last    string        // the frame last drawn, for the next transition
+	pass    pass          // the transition under way
+	bodyTop int           // the body's first row
+	cost    time.Duration // what the last frame took to draw
 
 	since uint64        // the last snapshot's seq
 	err   error         // the watch's last failure; nil once a snapshot lands
@@ -95,7 +104,7 @@ func newApp(ctx context.Context, opts Options) *App {
 		opts.Now = time.Now
 	}
 	a := &App{opts: opts, ctx: ctx, tabs: defaultTabs(), proj: newProjState(), booting: !opts.NoAnim}
-	a.c = Ctx{Client: opts.Client, Theme: NewTheme(true), Now: opts.Now(), NoAnim: opts.NoAnim, Working: &Samples{},
+	a.c = Ctx{Client: opts.Client, Theme: NewTheme(true), Now: opts.Now(), NoAnim: opts.NoAnim, Motion: motion.New(!opts.NoAnim), Working: &Samples{},
 		Clipboard: opts.Clipboard, Local: opts.Local, DeskState: opts.DeskState, FilesState: opts.FilesState}
 	a.proj.now = opts.Now
 	a.c.Attach = func(worker string, mode fleetapi.TermMode) tea.Cmd {
@@ -238,9 +247,10 @@ func (a *App) shownIndex() int {
 	return 0
 }
 
-// animating: sprites move while there is a fleet to draw and animation is on.
+// animating: sprites move while there is a fleet to draw and animation is on;
+// the project view has none.
 func (a *App) animating() bool {
-	if a.opts.NoAnim || a.booting || a.c.Snap == nil {
+	if a.opts.NoAnim || a.booting || a.c.Snap == nil || a.inProj {
 		return false
 	}
 	for _, w := range a.c.Snap.Workers {
@@ -253,15 +263,48 @@ func (a *App) animating() bool {
 
 // tick starts the frame ticker unless one is already on its way.
 func (a *App) tick() tea.Cmd {
-	if a.ticking || !a.animating() {
+	var wait time.Duration
+	if a.animating() {
+		wait = frameTick
+	}
+	if w := a.c.Motion.Wait(); w > 0 && !a.booting {
+		w = max(w, 2*a.cost) // a slow frame: fewer of them, never a queue
+		if wait == 0 || w < wait {
+			wait = w
+		}
+	}
+	return a.tickIn(wait)
+}
+
+// tickIn sends a FrameMsg after wait, unless one comes sooner or wait is 0.
+func (a *App) tickIn(wait time.Duration) tea.Cmd {
+	due := a.c.Now.Add(wait)
+	if wait == 0 || a.ticking && !due.Before(a.tickDue) {
 		return nil
 	}
-	a.ticking = true
-	return tea.Tick(frameTick, func(time.Time) tea.Msg { return FrameMsg{} })
+	a.ticking, a.tickDue = true, due
+	a.tickN++
+	n := a.tickN
+	return tea.Tick(wait, func(time.Time) tea.Msg { return FrameMsg{n} })
 }
 
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	a.c.Now = a.opts.Now()
+	a.c.Motion.At(a.c.Now)
+	switch msg.(type) {
+	case tea.KeyPressMsg, tea.WindowSizeMsg:
+		a.c.Motion.Stop(passKey) // a key in a transition goes to its end
+	}
+	was := a.place()
+	m, cmd := a.update(msg)
+	a.enter(was)
+	if _, frame := msg.(FrameMsg); !frame && a.inProj && !a.booting && a.c.Motion.On() {
+		return m, tea.Batch(cmd, a.tickIn(motion.FrameEvery)) // drawing may set something off
+	}
+	return m, tea.Batch(cmd, a.tick())
+}
+
+func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m := msg.(type) {
 	case tea.WindowSizeMsg:
 		a.w, a.h = m.Width, m.Height
@@ -327,11 +370,15 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 
 	case FrameMsg:
-		a.ticking = false
-		if !a.opts.NoAnim {
-			a.c.Frame++
+		if m.n != 0 && m.n != a.tickN {
+			return a, nil // a sooner one took its place
 		}
-		return a, tea.Batch(a.current().Update(m, &a.c), a.tick())
+		a.ticking = false
+		if !a.opts.NoAnim && (m.n == 0 || a.c.Now.Sub(a.spriteAt) >= frameTick*9/10) {
+			a.c.Frame++
+			a.spriteAt = a.c.Now
+		}
+		return a, a.current().Update(m, &a.c)
 
 	case ToastMsg:
 		a.toast, a.toastN = m, a.toastN+1
@@ -413,7 +460,14 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 }
 
 func (a *App) View() tea.View {
-	v := tea.NewView(a.render())
+	began := time.Now()
+	a.c.Motion.Draw()
+	frame := a.render()
+	if a.c.Motion.On() {
+		frame = a.passing(frame)
+		a.last, a.cost = frame, time.Since(began)
+	}
+	v := tea.NewView(frame)
 	v.AltScreen = true
 	v.WindowTitle = "KARMAX ▸ fleetctl"
 	if a.fullscreen() {
@@ -484,6 +538,7 @@ func (a *App) render() string {
 			bh--
 		}
 	}
+	a.bodyTop = 3 + len(body)
 	body = append(body, strings.Split(a.body(bw, bh), "\n")...)
 
 	out := make([]string, 0, h)
