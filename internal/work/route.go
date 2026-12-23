@@ -271,19 +271,22 @@ func (e *Engine) arrive(ctx context.Context, ev Event, unmatched func(*tx, *arri
 
 // byFact joins the most recent item a known ref points to, and links the rest.
 func (t *tx) byFact(a *arrival, ms, facts []match) (Placed, error) {
-	best := facts[0]
-	for _, m := range facts[1:] {
-		if m.item.LastEvent.At > best.item.LastEvent.At ||
+	var best match
+	for _, m := range facts {
+		other, err := t.differs(a, m.item)
+		if err != nil {
+			return Placed{}, err
+		}
+		if other {
+			continue // linked below, never joined
+		}
+		if best.item == nil || m.item.LastEvent.At > best.item.LastEvent.At ||
 			m.item.LastEvent.At == best.item.LastEvent.At && m.item.ID > best.item.ID {
 			best = m
 		}
 	}
 	it := best.item
-	other, err := t.differs(a, it)
-	if err != nil {
-		return Placed{}, err
-	}
-	if other || t.lapsed(it) && a.Outcome == "" {
+	if it == nil || t.lapsed(it) && a.Outcome == "" {
 		return t.create(a, ms, nil)
 	}
 	for _, m := range ms {
@@ -338,6 +341,20 @@ func (t *tx) relate(it, other *Item, p float64, event string) {
 	t.touch(it)
 }
 
+func (t *tx) relateAll(it *Item, related []Related, event string) error {
+	for _, r := range related {
+		other, err := t.current(r.Item)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		t.relate(it, other, r.P, event)
+	}
+	return nil
+}
+
 func (t *tx) create(a *arrival, ms []match, related []Related) (Placed, error) {
 	it := &Item{ID: newID("w_", t.now), Boundary: a.boundary, Audience: a.Audience, Kind: a.Kind,
 		Title: a.Title, Status: Open, GoneWhen: a.GoneWhen}
@@ -345,15 +362,8 @@ func (t *tx) create(a *arrival, ms []match, related []Related) (Placed, error) {
 		it.GoneWhen.QuietS = int64(defaultClear / time.Second)
 	}
 	t.add(it)
-	for _, r := range related {
-		other, err := t.current(r.Item)
-		if errors.Is(err, ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return Placed{}, err
-		}
-		t.relate(it, other, r.P, a.ID)
+	if err := t.relateAll(it, related, a.ID); err != nil {
+		return Placed{}, err
 	}
 	own := a.refs
 	if len(a.mentions) == 1 && !known(ms, a.mentions[0]) {
@@ -400,6 +410,9 @@ func (t *tx) record(a *arrival, it *Item, how How, via Ref, p float64, created b
 	if err := t.AddEvent(row); err != nil {
 		return out, err
 	}
+	if err := t.relateAll(it, a.Related, a.ID); err != nil {
+		return out, err
+	}
 	it.Count++
 	if row.At >= it.LastEvent.At {
 		it.LastEvent = LastEvent{Ref: a.ID, At: row.At, What: a.What}
@@ -415,7 +428,8 @@ func (t *tx) record(a *arrival, it *Item, how How, via Ref, p float64, created b
 	case a.Outcome != "":
 		// Proof that the work is finished. An alarm still has to be gone for
 		// long enough, which its own closing event never is.
-		if it.Status.Live() && t.gone(it, Finish{}) == nil {
+		// A judgement that the event belongs here is not proof either.
+		if how != Judged && it.Status.Live() && t.gone(it, Finish{}) == nil {
 			if err := t.move(it, Done); err != nil {
 				return out, err
 			}
@@ -530,10 +544,13 @@ func (e *Engine) Join(ctx context.Context, from, into string, by Actor) (out Ite
 			}
 			src.NotSame, dst.NotSame = without(src.NotSame, dst.ID), without(dst.NotSame, src.ID)
 		}
-		for _, it := range []*Item{src, dst} {
-			if err := t.authorise(it, by); err != nil {
-				return err
-			}
+		if err := t.authorise(src, by); err != nil {
+			return err
+		}
+		into := by
+		into.Epoch = 0 // the epoch is that of from
+		if err := t.authorise(dst, into); err != nil {
+			return err
 		}
 		if src.Status.Live() && !dst.Status.Live() {
 			if err := t.reopen(dst); err != nil {
@@ -654,12 +671,17 @@ func (e *Engine) Split(ctx context.Context, item, eventID string, by Actor) (out
 		if err := t.moveNotes(it.ID, apart.ID, func(ev string) bool { return gone[ev] }); err != nil {
 			return err
 		}
-		if it.ClosedBy != "" && gone[it.ClosedBy] {
-			apart.Outcome, apart.ClosedBy = it.Outcome, it.ClosedBy
+		// Each side is finished if its own newest event says so.
+		if last := moved[0]; last.Outcome != "" && t.gone(apart, Finish{}) == nil {
+			apart.Outcome, apart.ClosedBy = last.Outcome, last.EventID
 			if err := t.move(apart, Done); err != nil {
 				return err
 			}
-			if err := t.reopen(it); err != nil {
+		}
+		if it.ClosedBy != "" && gone[it.ClosedBy] {
+			if last := kept[0]; last.Outcome != "" && How(last.How) != Judged {
+				it.Outcome, it.ClosedBy = last.Outcome, last.EventID
+			} else if err := t.reopen(it); err != nil {
 				return err
 			}
 		}

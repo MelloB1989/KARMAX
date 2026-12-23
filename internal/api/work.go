@@ -20,7 +20,7 @@ import (
 //	POST /api/work/items/{id}       {"by","status","waiting_for","next_step","summary","severity","watch","help"}
 //	POST /api/work/claim            {"item","by","taken","lease_seconds"}; losing is 200 with "won": false
 //	POST /api/work/release          {"item","by","to"}; without "to", to nobody
-//	POST /api/work/done             {"item","by","outcome","drop","fact","check_passed","successes"}
+//	POST /api/work/done             {"item","by","outcome","drop","check_passed","successes"}
 //	POST /api/work/note             {"item"|"boundary","text","ttl_seconds","audience","event","by"}
 //	POST /api/work/join             {"from","into","by"}
 //	POST /api/work/split            {"item","event","by"}
@@ -223,7 +223,6 @@ func (s *Server) workDone(w http.ResponseWriter, r *http.Request) {
 		By          work.Actor `json:"by"`
 		Outcome     string     `json:"outcome"`
 		Drop        bool       `json:"drop"`
-		Fact        bool       `json:"fact"`
 		CheckPassed bool       `json:"check_passed"`
 		Successes   int        `json:"successes"`
 	}
@@ -235,7 +234,7 @@ func (s *Server) workDone(w http.ResponseWriter, r *http.Request) {
 	if in.Drop {
 		it, err = s.work.svc.Drop(r.Context(), in.Item, in.By, in.Outcome)
 	} else {
-		it, err = s.work.svc.Finish(r.Context(), work.Finish{Item: in.Item, By: in.By, Outcome: in.Outcome, Fact: in.Fact,
+		it, err = s.work.svc.Finish(r.Context(), work.Finish{Item: in.Item, By: in.By, Outcome: in.Outcome,
 			CheckPassed: in.CheckPassed, Successes: in.Successes})
 	}
 	workAnswer(w, map[string]any{"item": it}, err)

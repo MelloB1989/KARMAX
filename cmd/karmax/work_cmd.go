@@ -138,6 +138,9 @@ func workCmd() *cobra.Command {
 		if st.CopyWaits {
 			fmt.Fprintln(w, "this GitLoom has no state table yet; asked again hourly")
 		}
+		if st.ComparePending {
+			fmt.Fprintln(w, "comparison with GitLoom pending; changes are sent meanwhile")
+		}
 		if st.StuckSince != 0 {
 			fmt.Fprintln(w, "failing since", workWhen(st.StuckSince))
 		}
