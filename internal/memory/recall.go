@@ -97,7 +97,7 @@ const overfetch = 3
 // Recall reads memory for an asker.
 func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, error) {
 	m.mu.Lock()
-	scopes := m.scopes
+	scopes, remote := m.scopes, m.remote
 	m.mu.Unlock()
 	find := m.SearchSemanticWith
 	if q.Exact {
@@ -113,8 +113,10 @@ func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, err
 	var found []SearchResult
 	var since time.Time
 	var err error
-	if scopes == ScopesOn && m.HasRemote() {
+	if scopes == ScopesOn && remote != nil {
+		m.mu.Lock()
 		found, since = m.askStore(ctx, q.Text, k, q.SearchOpts)
+		m.mu.Unlock()
 	} else {
 		found, err = find(q.Text, k, q.SearchOpts)
 	}
@@ -136,9 +138,8 @@ func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, err
 	if q.TopK > 0 && len(allowed) > q.TopK {
 		allowed = allowed[:q.TopK]
 	}
-	for i := range allowed {
-		// After the rule, which knows a fact by its text.
-		allowed[i] = m.aged(allowed[i])
+	if !since.IsZero() {
+		aged(allowed, remote.clock()) // after the rule, which knows a fact by its text
 	}
 	return Recalled{Results: allowed, Withheld: withheld, DegradedSince: since}, nil
 }

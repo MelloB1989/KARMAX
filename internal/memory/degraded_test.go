@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -150,5 +151,22 @@ func TestWithTheDoorOffFrozenRowsCarryTheirDate(t *testing.T) {
 	}
 	if res, _ := local.SearchSemantic("Kestrel release", 5); len(res) != 1 || res[0].Entry.Content != kestrel {
 		t.Errorf("without GitLoom the local rows are the memory, and need no label: %+v", res)
+	}
+}
+
+// Readers that do not go through Recall yet must not get them either.
+func TestWithTheDoorOnADirectSearchHasNoFrozenRows(t *testing.T) {
+	r := newOutRig(t)
+	r.m.scopes = ScopesOn
+	r.freeze()
+	r.down(true)
+	res, err := r.m.SearchSemantic("Kestrel release", 5)
+	if len(res) != 0 || !errors.Is(err, ErrDegraded) || !strings.Contains(err.Error(), "degraded since") {
+		t.Fatalf("%+v, %v; want nothing, and why", res, err)
+	}
+	r.save("kestrel", kestrel)
+	res, err = r.m.SearchSemantic("Kestrel release", 5)
+	if err != nil || len(res) != 1 || !strings.Contains(res[0].Entry.Content, "Friday") {
+		t.Errorf("%+v, %v; want what is queued", res, err)
 	}
 }

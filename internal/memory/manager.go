@@ -832,6 +832,16 @@ func (m *Manager) searchSemantic(query string, topK int, opts SearchOpts) ([]Sea
 	// A failure falls through rather than propagating: degraded recall beats a
 	// daemon that has forgotten who it works for.
 	query = safety.Mask(query)
+	if m.remote != nil && m.scopes == ScopesOn {
+		found, since := m.askStore(context.Background(), query, topK, opts)
+		if !since.IsZero() {
+			aged(found, m.remote.clock())
+			if len(found) == 0 {
+				return nil, fmt.Errorf("%w: %s", ErrDegraded, strings.TrimPrefix(degradedText(since), "memory is "))
+			}
+		}
+		return found, nil
+	}
 	if m.remote != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), m.remote.cfg.Timeout)
 		results, err := m.searchRemote(ctx, query, topK, opts)

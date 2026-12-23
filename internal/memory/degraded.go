@@ -2,7 +2,9 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -77,18 +79,17 @@ func (a *answers) get(question string) answer {
 }
 
 // askStore is a search of the remote store. since is zero when it answered,
-// else when it stopped, and then the results are what is known without it.
+// else when it stopped, and then the results are what is known without it. Called
+// with mu held.
 func (m *Manager) askStore(ctx context.Context, query string, topK int, opts SearchOpts) (found []SearchResult, since time.Time) {
 	query = safety.Mask(query)
 	question := fmt.Sprintf("%s|%d|%+v", strings.ToLower(strings.Join(strings.Fields(query), " ")), topK, opts)
 	epoch := m.answers.now()
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	cctx, cancel := context.WithTimeout(ctx, m.remote.cfg.Timeout)
 	defer cancel()
 	res, err := m.remote.search(cctx, query, topK, opts)
 	if err == nil {
-		m.answers.keep(question, epoch, answer{at: m.remote.clock(), results: res})
+		m.answers.keep(question, epoch, answer{at: m.remote.clock(), results: slices.Clone(res)})
 		return m.withNotes(ctx, query, topK, m.withQueued(query, topK, res, opts), opts), time.Time{}
 	}
 	m.log.Warn("memory: degraded: GitLoom did not answer a search", zap.Error(err))
@@ -118,14 +119,26 @@ func (g *gitloomBackend) failingSince() time.Time {
 	return g.downSince
 }
 
-// aged says on an old answer how old it is.
-func (m *Manager) aged(r SearchResult) SearchResult {
+// ErrDegraded is a search the store did not answer and KARMAX knows nothing
+// about by itself.
+var ErrDegraded = errors.New("memory is degraded")
+
+func degradedText(since time.Time) string {
+	return "memory is degraded since " + since.In(OperatorLocation()).Format("2006-01-02 15:04 MST")
+}
+
+// aged says on old answers how old they are.
+func aged(rs []SearchResult, now time.Time) {
+	for i := range rs {
+		rs[i] = agedOne(rs[i], now)
+	}
+}
+
+func agedOne(r SearchResult, now time.Time) SearchResult {
 	if r.AsOf.IsZero() {
 		return r
 	}
-	m.mu.Lock()
-	age := m.remote.clock().Sub(r.AsOf).Round(time.Minute)
-	m.mu.Unlock()
+	age := now.Sub(r.AsOf).Round(time.Minute)
 	said := "less than a minute"
 	if age > 0 {
 		said = strings.TrimSuffix(age.String(), "0s")
@@ -154,7 +167,7 @@ func (r Recalled) Notice() string {
 	if r.DegradedSince.IsZero() {
 		return ""
 	}
-	return "Memory is degraded since " + r.DegradedSince.In(OperatorLocation()).Format("2006-01-02 15:04 MST") +
+	return "M" + degradedText(r.DegradedSince)[1:] +
 		": the store does not answer. What is shown is only what KARMAX has not sent it yet and earlier answers to the same question. " +
 		"Anything else is unknown, not absent."
 }
