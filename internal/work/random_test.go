@@ -31,7 +31,8 @@ import (
 //
 // KARMAX_WORK_RANDOM=10m runs it that long; KARMAX_WORK_SEED=<n> plays one
 // world again. The seed fixes what is asked for, not how the goroutines and
-// the two processes interleave.
+// the two processes interleave. KARMAX_WORK_RANDOM_DB=<url> plays one world in
+// that empty Postgres or MySQL database instead of SQLite.
 
 const (
 	randomWorlds = 9
@@ -48,6 +49,10 @@ func TestRandomWork(t *testing.T) {
 		return
 	}
 	first := uint64(time.Now().UnixNano())
+	if os.Getenv("KARMAX_WORK_RANDOM_DB") != "" {
+		playWorld(t, first)
+		return
+	}
 	if s := os.Getenv("KARMAX_WORK_RANDOM"); s != "" {
 		d, err := time.ParseDuration(s)
 		if err != nil {
@@ -331,7 +336,10 @@ func (w *world) fail(format string, a ...any) {
 func pick[T any](r *rand.Rand, of []T) T { return of[r.IntN(len(of))] }
 
 func playWorld(t *testing.T, seed uint64) {
-	path := filepath.Join(t.TempDir(), "k.db")
+	path := os.Getenv("KARMAX_WORK_RANDOM_DB")
+	if path == "" {
+		path = filepath.Join(t.TempDir(), "k.db")
+	}
 	w := &world{t: t, seed: seed, r: rand.New(rand.NewPCG(seed, 1)), events: map[string]*given{}, kinds: map[string]work.OwnerKind{},
 		held: map[string]map[string]int64{}, won: map[holding]string{}}
 	w.e, w.st, w.clock = openRandom(t, path)
