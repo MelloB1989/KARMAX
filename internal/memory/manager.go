@@ -225,12 +225,12 @@ func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 	return m.add(entry)
 }
 
-// masked is a text without the credentials in it. A long random string that is
-// not known to be one stays, as ids look the same, and is only told of.
+// masked is a text without the credentials in it. What may be one and may as
+// well be ordinary stays, and is only told of.
 func (m *Manager) masked(text string) string {
 	text = safety.Mask(text)
-	if safety.MaybeSecret(text) {
-		m.log.Info("memory: a fact holds a long random string that may be a credential; it is kept as it is")
+	if found := safety.Suspected(text); len(found) > 0 {
+		m.log.Info("memory: a fact holds what may be a credential; it is kept as it is", zap.Strings("rules", found))
 	}
 	return text
 }
