@@ -1,0 +1,24 @@
+╭─ KARMAX ▸ fleetctl ▸ project shop ─────────────── admin · operator ── 21:04 ─╮
+│  1 Overview   2 Board   3 Threads   4 Compute   5 Approvals           ● live │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ shop · shop@main · plan 4f1c2a9                               updated 2s ago │
+│  Brief  Thread  Diff  Artifacts  Jobs                                        │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ milestone  m1 Accounts                                                       │
+│ goal       Sign up, log in, reset a password                                 │
+│ contract   docs/contracts/accounts.md                                        │
+│ task       20261221-m1-schema-1a2b                                           │
+│ branch     fleet/agent-02/m1-schema                                          │
+│                                                                              │
+│ Brief ────────────────────────────────────────────────────────────────────── │
+│ loading…                                                                     │
+│ m3 Back office                                        ░░░░░░░░░░ 0/2 planned │
+│   ○ m3-admin      Admin dashboard            —                           10h │
+│                                                                              │
+│ Blocked and parked ───────────────────────────────────────────────────────── │
+│ ⊘ m2-checkout blocked on m2-cart                                             │
+│ ‖ m2-email parked on m2-pricing                                              │
+│ lead lead-shop idle · 1 queued to merge · 2 approvals · 2 jobs + 1 waiting   │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ ←→ brief · thread · diff · artifacts · jobs · ↑↓ scroll · e…  made by MelloB │
+╰──────────────────────────────────────────────────────────────────────────────╯

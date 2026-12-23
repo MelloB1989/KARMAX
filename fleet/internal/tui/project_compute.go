@@ -64,6 +64,10 @@ func (v *projCompute) body(c *Ctx, w, h int) string {
 		lines = append(lines, t.Muted.Render("No build hosts: build_hosts in fleet.yaml adds them."))
 	default:
 		for _, hl := range b.Hosts {
+			key := "host/" + hl.Name + "/"
+			hl.UsedCPU = gliding(c, key+"cpu", hl.UsedCPU)
+			hl.UsedMemGB = gliding(c, key+"mem", hl.UsedMemGB)
+			hl.UsedDiskGB = gliding(c, key+"disk", hl.UsedDiskGB)
 			lines = append(lines, hostLoad(t, hl, w))
 		}
 	}
@@ -108,7 +112,7 @@ func (v *projCompute) body(c *Ctx, w, h int) string {
 		lines = append(lines, mergeRows(t, c, m, w)...)
 	}
 	out := []string{v.ps.header(c, w)}
-	return fillBody(append(out, scrolled(lines, &v.top, h-1)...), w, h)
+	return fillBody(append(out, scrolledTo(c, "compute", lines, &v.top, h-1)...), w, h)
 }
 
 func jobRank(s string) string {
@@ -393,7 +397,8 @@ func (v *projApprovals) body(c *Ctx, w, h int) string {
 		card = card[len(card)-max(0, h-len(out)):]
 	}
 	room := h - len(out) - len(card)
-	top := scrollTo(0, selAt, len(lines), max(1, room))
+	glide(c, "approvals", lines, selAt, "  ", "▸ ")
+	top := easedTop(c, "approvals", scrollTo(0, selAt, len(lines), max(1, room)), len(lines), room)
 	out = append(out, lines[min(top, len(lines)):]...)
 	if len(card) > 0 {
 		return fillBody(append(strings.Split(fillBody(out, w, h-len(card)), "\n"), card...), w, h)

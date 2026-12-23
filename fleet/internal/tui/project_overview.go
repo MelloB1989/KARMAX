@@ -179,7 +179,10 @@ func (o *projOverview) body(c *Ctx, w, h int) string {
 	}
 	listH = max(1, listH)
 	o.off = scrollTo(o.off, selRow, len(lines), listH)
-	shown := lines[min(o.off, len(lines)):]
+	glide(c, "overview", lines, selRow, "  ", "▸ ")
+	top := easedTop(c, "overview", o.off, len(lines), listH)
+	o.ps.openRow = 1 + selRow - top
+	shown := lines[top:]
 	out := []string{o.ps.header(c, w)}
 	if wide {
 		for i := 0; i < h-1; i++ {
@@ -215,8 +218,11 @@ func (o *projOverview) milestoneRow(c *Ctx, m fleetapi.Milestone, s fleetapi.Pro
 	if w < 90 {
 		bw = 10
 	}
-	right := barIn(t, progressColor(t, m.State, tasks), pct(done, total), bw) + " " + t.Strong.Render(fmt.Sprintf("%d/%d", done, total)) + " " + paint(stateColor(t, m.State), Fit(m.State, 7))
-	return spread(t.Title.Render(m.ID+" "+m.Title), right, w)
+	key := "milestone/" + m.ID
+	n := t.Strong.Render(fmt.Sprintf("%d/%d", rolling(c, key+"/done", done), rolling(c, key+"/total", total)))
+	state := paint(stateColor(t, m.State), Fit(m.State, 7))
+	right := slidingBar(c, key, progressColor(t, m.State, tasks), pct(done, total), bw) + " " + pulsed(c, key, m.State, n+" "+state)
+	return spread(pulsed(c, key, m.State, t.Title.Render(m.ID+" "+m.Title)), right, w)
 }
 
 func (o *projOverview) taskRow(c *Ctx, x fleetapi.PlanTask, sel bool, w int) string {
@@ -233,8 +239,8 @@ func (o *projOverview) taskRow(c *Ctx, x fleetapi.PlanTask, sel bool, w int) str
 	if w < 70 { // narrow: the title before the agent and the diff
 		right = t.Muted.Render(fmt.Sprintf("%4s", Since(c.Now, x.Updated)))
 	}
-	left := mark + stateMark(t, x.State) + " " + id + " " + lipgloss.NewStyle().Foreground(t.Text).Render(x.Title)
-	return spread(left, right, w)
+	left := mark + liveMark(c, x.State) + " " + id + " " + lipgloss.NewStyle().Foreground(t.Text).Render(x.Title)
+	return pulsed(c, "task/"+x.ID, x.State, spread(left, right, w))
 }
 
 // panel is what needs an eye: blocked and parked tasks, loops, the lead and
@@ -267,16 +273,18 @@ func (o *projOverview) panel(c *Ctx, w int, short bool) []string {
 	if stuck == 0 {
 		out = append(out, t.Muted.Render("nothing waits"))
 	}
-	lead := paint(stateColor(t, s.LeadState), cmpStr(s.LeadState, "—"))
+	lead := liveWord(c, s.LeadState, cmpStr(s.LeadState, "—"), stateColor(t, s.LeadState))
+	queue, appr := rolling(c, "count/queue", s.Queue), rolling(c, "count/approvals", s.Approvals)
+	jobs, waiting := rolling(c, "count/jobs", s.Jobs), rolling(c, "count/waiting", s.JobsQueued)
 	if short {
 		return append(out, Fit(t.Muted.Render("lead ")+lipgloss.NewStyle().Foreground(t.Text).Render(cmpStr(s.Lead, "none"))+" "+lead+t.Muted.Render(" · ")+
-			count(t, s.Queue, "queued to merge")+t.Muted.Render(" · ")+count(t, s.Approvals, "approvals")+t.Muted.Render(" · ")+
-			count(t, s.Jobs, "jobs")+t.Muted.Render(" + ")+count(t, s.JobsQueued, "waiting"), w))
+			count(t, queue, "queued to merge")+t.Muted.Render(" · ")+count(t, appr, "approvals")+t.Muted.Render(" · ")+
+			count(t, jobs, "jobs")+t.Muted.Render(" + ")+count(t, waiting, "waiting"), w))
 	}
 	out = append(out, section(t, "Lead", w),
 		Fit(lipgloss.NewStyle().Foreground(t.Text).Render(cmpStr(s.Lead, "no lead"))+" "+lead, w),
-		Fit(count(t, s.Queue, "in the merge queue")+t.Muted.Render(" · ")+count(t, s.Approvals, "approvals"), w),
-		Fit(count(t, s.Jobs, "jobs running")+t.Muted.Render(" · ")+count(t, s.JobsQueued, "queued"), w))
+		Fit(count(t, queue, "in the merge queue")+t.Muted.Render(" · ")+count(t, appr, "approvals"), w),
+		Fit(count(t, jobs, "jobs running")+t.Muted.Render(" · ")+count(t, waiting, "queued"), w))
 	return out
 }
 
@@ -376,10 +384,12 @@ func (b *projBoard) body(c *Ctx, w, h int) string {
 	for i := range fit {
 		li := first + i
 		on := li == b.lane
-		head := stateMark(t, names[li]) + " " + t.Strong.Render(names[li]) + t.Muted.Render(fmt.Sprintf(" %d", len(cards[li])))
+		n := rolling(c, "lane/"+names[li], len(cards[li]))
+		head := stateMark(t, names[li]) + " " + t.Strong.Render(names[li]) + t.Muted.Render(fmt.Sprintf(" %d", n))
 		if on {
-			head = stateMark(t, names[li]) + " " + t.Selected.Render(names[li]) + t.Muted.Render(fmt.Sprintf(" %d", len(cards[li])))
+			head = stateMark(t, names[li]) + " " + t.Selected.Render(names[li]) + t.Muted.Render(fmt.Sprintf(" %d", n))
 		}
+		selAt := 0
 		col := []string{Fit(head, lw), t.Border.Render(strings.Repeat("─", lw))}
 		for j, x := range cards[li] {
 			sel := on && j == b.card[li]
@@ -392,7 +402,17 @@ func (b *projBoard) body(c *Ctx, w, h int) string {
 			if len(x.WaitsOn) > 0 {
 				sub = "⇢ " + strings.Join(x.WaitsOn, ",")
 			}
-			col = append(col, Fit(edge+id, lw), Fit(edge+t.Muted.Render(x.Title), lw), Fit(edge+t.Muted.Render(sub), lw), "")
+			if sel {
+				selAt = len(col)
+				b.ps.openRow = 1 + selAt
+			}
+			for _, l := range []string{edge + id, edge + t.Muted.Render(x.Title), edge + t.Muted.Render(sub)} {
+				col = append(col, pulsed(c, "task/"+x.ID, x.State, Fit(l, lw)))
+			}
+			col = append(col, "")
+		}
+		if on {
+			glide(c, "lane/"+names[li], col, selAt, t.Border.Render("│"), "▌")
 		}
 		cols[i] = col
 	}

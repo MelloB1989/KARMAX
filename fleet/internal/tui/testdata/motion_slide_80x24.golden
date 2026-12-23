@@ -1,0 +1,24 @@
+╭─ KARMAX ▸ fleetctl ▸ project shop ─────────────── admin · operator ── 21:04 ─╮
+│  1 Overview   2 Board   3 Threads   4 Compute   5 Approvals           ● live │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ shop · shop@main · plan 4f1c2a9                               updated 2s ago │
+│ m1 Accounts                         3 threads · 6 messages · / filters       │
+│ ▸ ✓ m1-schema     Accounts schema an#501 agent-06 ⇄ agent-01 · m2-checkout ⇄ │
+│   ✓ m1-api        Accounts API        20:55  agent-06 → agent-01  blocker ✓✓ │
+│   ⇡ m1-web        Sign-up and login       Checkout needs Cart.Reserve(sku, q │
+│ m2 Cart and checkout                      your branch yet?                   │
+│   ● m2-cart       Cart service        20:56  agent-01 → agent-06  answer ✓✓  │
+│   ◐ m2-pricing    Pricing rules engi      Not yet. Signature per docs/contra │
+│   ⊘ m2-checkout   Checkout flow           qty) (HoldID, error). Landing in ~ │
+│   ‖ m2-email      Order emails        20:57  agent-06 → agent-01  fyi ✓      │
+│   ◌ m2-search     Product search          Building against a stub of that si │
+│ m3 Back office                                                               │
+│   ○ m3-admin      Admin dashboard   #498 agent-04 ⇄ agent-07 · m2-email ⇄ m2 │
+│                                       20:39  agent-04 → agent-07  handoff ✓✓ │
+│ Blocked and parked ─────────────────      Parking order emails: totals are s │
+│ ⊘ m2-checkout blocked on m2-cart          Price() is merged.                 │
+│ ‖ m2-email parked on m2-pricing                                              │
+│ lead lead-shop idle · 1 queued to me#490 agent-05 ⇄ agent-03 · m1-web ⇄ m1-a │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ ↑↓ scroll · / filter agent: task: kind: · L lead's session …  made by MelloB │
+╰──────────────────────────────────────────────────────────────────────────────╯

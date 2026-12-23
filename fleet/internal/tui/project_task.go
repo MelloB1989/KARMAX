@@ -173,6 +173,7 @@ type taskPane struct {
 	brief    *fleetapi.TaskDetail
 	briefErr error
 	peers    []fleetapi.ThreadMessage
+	peersIn  bool // they answered once: a message after that is new
 	peerErr  error
 	arts     []fleetapi.Artifact
 	artErr   error
@@ -239,6 +240,7 @@ func newTaskPane(ps *projState, pt fleetapi.PlanTask, c *Ctx) (*taskPane, tea.Cm
 // load drops what the detail holds and asks for all of it: when it opens,
 // and when its task, agent or branch changes.
 func (p *taskPane) load(c *Ctx) tea.Cmd {
+	p.peersIn = false
 	p.brief, p.briefErr, p.peers, p.peerErr, p.arts, p.artErr, p.jobs, p.jobErr = nil, nil, nil, nil, nil, nil, nil, nil
 	p.logs, p.logNext, p.logAsked = map[string]*jobLog{}, map[string]int64{}, map[string]bool{}
 	d, dc := newTaskDiff(p.pt, c)
@@ -372,6 +374,16 @@ func (p *taskPane) update(msg tea.Msg, c *Ctx) tea.Cmd {
 			p.peerErr = m.err
 			if m.err == nil {
 				scrub(m.msgs)
+				newest := int64(0)
+				for _, x := range p.peers {
+					newest = max(newest, x.ID)
+				}
+				for _, x := range m.msgs {
+					if p.peersIn && x.ID > newest {
+						c.Motion.Start(fmt.Sprintf("msg/%d", x.ID), arriveFor)
+					}
+				}
+				p.peersIn = true
 				p.peers = m.msgs
 			}
 		}
@@ -553,14 +565,17 @@ func (p *taskPane) help() []key.Binding {
 	return append(b, keyIs("esc", "back"))
 }
 
+// paneHead is the rows over a sub-tab: the task, the sub-tabs, a rule.
+const paneHead = 3
+
 func (p *taskPane) view(c *Ctx, w, h int) string {
 	if p.viewing() {
 		return p.files.View(c, w, h)
 	}
 	t := c.Theme
 	pt := p.pt
-	head := stateMark(t, pt.State) + " " + t.Strong.Render(pt.ID) + " " + lipgloss.NewStyle().Foreground(t.Text).Render(pt.Title)
-	right := paint(stateColor(t, pt.State), pt.State)
+	head := liveMark(c, pt.State) + " " + t.Strong.Render(pt.ID) + " " + lipgloss.NewStyle().Foreground(t.Text).Render(pt.Title)
+	right := liveWord(c, pt.State, pt.State, stateColor(t, pt.State))
 	if pt.Agent != "" {
 		right += t.Muted.Render(" · ") + lipgloss.NewStyle().Foreground(t.Text).Render(pt.Agent)
 	}
@@ -596,9 +611,9 @@ func (p *taskPane) view(c *Ctx, w, h int) string {
 	var body []string
 	switch p.sub {
 	case subBrief:
-		body = scrolled(p.briefLines(c, w), &p.top, bh)
+		body = scrolledTo(c, "pane/brief/"+pt.ID, p.briefLines(c, w), &p.top, bh)
 	case subThread:
-		body = scrolled(p.threadLines(c, w), &p.top, bh)
+		body = scrolledTo(c, "pane/thread/"+pt.ID, p.threadLines(c, w), &p.top, bh)
 	case subDiff:
 		body = strings.Split(p.diff.view(c, w, bh), "\n")
 	case subArtifacts:
@@ -697,6 +712,7 @@ type threadItem struct {
 	from, to, kind  string
 	text            string
 	delivered, read bool
+	id              int64 // a thread message's, 0 for a relay one
 }
 
 func (p *taskPane) threadLines(c *Ctx, w int) []string {
@@ -708,7 +724,7 @@ func (p *taskPane) threadLines(c *Ctx, w int) []string {
 		}
 	}
 	for _, m := range p.peers {
-		items = append(items, threadItem{at: m.Sent, from: m.From, to: m.To, kind: m.Kind, text: m.Text, delivered: !m.Delivered.IsZero(), read: !m.Read.IsZero()})
+		items = append(items, threadItem{at: m.Sent, from: m.From, to: m.To, kind: m.Kind, text: m.Text, delivered: !m.Delivered.IsZero(), read: !m.Read.IsZero(), id: m.ID})
 	}
 	slices.SortStableFunc(items, func(a, b threadItem) int { return a.at.Compare(b.at) })
 	if len(items) == 0 {
@@ -720,8 +736,12 @@ func (p *taskPane) threadLines(c *Ctx, w int) []string {
 	}
 	var out []string
 	for _, it := range items {
+		from := len(out)
 		out = append(out, threadHead(t, it.at, it.from, it.to, it.kind, it.delivered, it.read))
 		out = append(out, indent(wrapped(it.text, w-4, lipgloss.NewStyle().Foreground(t.Text)), "    ")...)
+		for i := from; it.id != 0 && i < len(out); i++ {
+			out[i] = arriving(c, fmt.Sprintf("msg/%d", it.id), out[i], w)
+		}
 	}
 	return out
 }
@@ -782,6 +802,7 @@ func (p *taskPane) artLines(c *Ctx, w, h int) []string {
 		meta := t.Muted.Render(fmt.Sprintf("%-10s %6s  %s  %s ago", a.Kind, Bytes(a.Size), cmpStr(a.Job, "—"), Since(c.Now, a.At)))
 		out = append(out, spread(mark+name, meta, w))
 	}
+	glide(c, "arts/"+p.pt.ID, out, p.artSel, "  ", "▸ ")
 	if a := p.arts[p.artSel]; w >= 40 {
 		out = append(out, "", t.Muted.Render(Fit(a.Path, w)))
 	}
@@ -799,10 +820,15 @@ func (p *taskPane) jobLines(c *Ctx, w, h int) []string {
 		return []string{t.Muted.Render("No jobs yet: fleetctl job run asks for one.")}
 	}
 	sel, _ := p.job()
+	selAt := 0
 	var out []string
 	for _, j := range p.jobs {
+		if j.ID == sel.ID {
+			selAt = len(out)
+		}
 		out = append(out, jobRow(t, c.Now, j, j.ID == sel.ID, w))
 	}
+	glide(c, "jobs/"+p.pt.ID, out, selAt, "  ", "▸ ")
 	out = append(out, "", section(t, "Log "+sel.ID, w))
 	if sel.Error != "" {
 		out = append(out, t.Danger.Render(Fit(sel.Error, w)))

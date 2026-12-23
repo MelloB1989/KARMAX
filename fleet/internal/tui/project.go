@@ -51,6 +51,8 @@ type projState struct {
 	inflight map[string]bool
 	termSize [2]int // the terminal's, for the artifact viewer
 	now      func() time.Time
+	threaded bool // the threads answered once: a message after that is new
+	openRow  int  // the selected row on the screen's body, where its detail opens
 }
 
 // Messages of the project view.
@@ -131,7 +133,8 @@ func (ps *projState) choose(id string, c *Ctx) tea.Cmd {
 		return nil
 	}
 	ps.id, ps.detail, ps.err, ps.board, ps.threads, ps.after, ps.approved, ps.specs = id, nil, nil, nil, nil, 0, nil, nil
-	ps.jobsErr, ps.apprErr = nil, nil
+	ps.jobsErr, ps.apprErr, ps.threaded = nil, nil, false
+	c.Motion.Reset()
 	ps.tabs = ps.tabs[:ps.fixed]
 	ps.inflight = map[string]bool{"list": ps.inflight["list"]}
 	for _, t := range ps.tabs {
@@ -236,6 +239,7 @@ func (ps *projState) update(msg tea.Msg, c *Ctx) tea.Cmd {
 		ps.err, ps.at = m.err, c.Now
 		if m.err == nil {
 			scrub(m.d)
+			ps.noteDetail(m.d, c)
 			ps.detail = m.d
 		}
 	case projJobsMsg:
@@ -257,6 +261,12 @@ func (ps *projState) update(msg tea.Msg, c *Ctx) tea.Cmd {
 			return nil
 		}
 		scrub(m.msgs)
+		for _, x := range m.msgs {
+			if ps.threaded && x.ID > ps.after {
+				c.Motion.Start(fmt.Sprintf("msg/%d", x.ID), arriveFor)
+			}
+		}
+		ps.threaded = true
 		ps.mergeThreads(m.msgs)
 	case projApprovalsMsg:
 		if m.id != ps.id {
@@ -336,6 +346,8 @@ func (ps *projState) planTask(id string) (fleetapi.PlanTask, bool) {
 func (ps *projState) waiting(c *Ctx, w, h int) string {
 	t := c.Theme
 	switch {
+	case ps.id == "" && !ps.listed && c.Motion.On():
+		return skeleton(c, "asking fleetd for its projects…", w, h)
 	case ps.id == "" && !ps.listed:
 		return centerNote(t, "asking fleetd for its projects…", w, h)
 	case ps.id == "" && ps.listErr != nil:
@@ -346,6 +358,8 @@ func (ps *projState) waiting(c *Ctx, w, h int) string {
 		return ps.pickerView(c, w, h)
 	case ps.detail == nil && ps.err != nil:
 		return centerNote(t, ps.id+": "+oneLine(ps.err.Error()), w, h)
+	case ps.detail == nil && c.Motion.On():
+		return skeleton(c, "loading "+ps.id+"…", w, h)
 	case ps.detail == nil:
 		return centerNote(t, "loading "+ps.id+"…", w, h)
 	}
@@ -368,7 +382,7 @@ func (ps *projState) pickerView(c *Ctx, w, h int) string {
 		}
 		bar := ""
 		if w >= 60 {
-			bar = barIn(t, progressColor(t, p.State, p.Counts), pct(done, total), 12) + " "
+			bar = slidingBar(c, "project/"+p.ID, progressColor(t, p.State, p.Counts), pct(done, total), 12) + " "
 		}
 		info := fmt.Sprintf("%d/%d merged · %d agents · lead %s", done, total, len(p.Agents), cmpStr(p.LeadState, "—"))
 		if p.Blocked > 0 {
@@ -376,6 +390,7 @@ func (ps *projState) pickerView(c *Ctx, w, h int) string {
 		}
 		lines = append(lines, mark+Fit(name, 16)+" "+bar+t.Muted.Render(info))
 	}
+	glide(c, "picker", lines[2:], ps.pick, "  ", "▸ ")
 	return fillBody(lines, w, h)
 }
 

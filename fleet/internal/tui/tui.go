@@ -23,6 +23,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/clipboard"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/tui/motion"
 )
 
 // Options start the TUI.
@@ -62,6 +63,7 @@ type Ctx struct {
 	Now    time.Time
 	Frame  int // the animation frame: +1 about six times a second; fixed under NoAnim
 	NoAnim bool
+	Motion *motion.Set // the project view's; nil or off: everything is drawn at rest
 	Attach func(worker string, mode fleetapi.TermMode) tea.Cmd
 	// Working is the working count of every snapshot the TUI has seen,
 	// for the Fleet tab's pulse.
@@ -125,7 +127,7 @@ type (
 	// retries, keeping the last snapshot.
 	WatchErrMsg struct{ Err error }
 	// FrameMsg advances the animation.
-	FrameMsg struct{}
+	FrameMsg struct{ n int } // n: which tick, 0 for a caller's own
 	// ToastMsg is a short notice in the footer (an action's result).
 	ToastMsg struct {
 		Text string

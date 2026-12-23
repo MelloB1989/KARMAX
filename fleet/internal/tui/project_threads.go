@@ -153,6 +153,7 @@ func (v *projThreads) body(c *Ctx, w, h int) string {
 		meta := t.Muted.Render(fmt.Sprintf("%d · %s ago", len(g), Since(c.Now, end.Sent)))
 		lines = append(lines, spread(head, meta, w))
 		for _, m := range g {
+			from := len(lines)
 			h := threadHead(t, m.Sent, m.From, m.To, m.Kind, !m.Delivered.IsZero(), !m.Read.IsZero())
 			times := "sent " + m.Sent.Local().Format("15:04")
 			if !m.Delivered.IsZero() {
@@ -172,6 +173,9 @@ func (v *projThreads) body(c *Ctx, w, h int) string {
 			lines = append(lines, indent(wrapped(m.Text, w-6, lipgloss.NewStyle().Foreground(t.Text)), "      ")...)
 			if m.Error != "" {
 				lines = append(lines, "      "+t.Danger.Render(m.Error))
+			}
+			for i := from; i < len(lines); i++ {
+				lines[i] = arriving(c, fmt.Sprintf("msg/%d", m.ID), lines[i], w)
 			}
 		}
 		lines = append(lines, "")
@@ -194,5 +198,5 @@ func (v *projThreads) body(c *Ctx, w, h int) string {
 		}
 		return fillBody(append(out, "", t.Muted.Render(msg)), w, h)
 	}
-	return fillBody(append(out, scrolled(lines, &v.top, h-len(out))...), w, h)
+	return fillBody(append(out, scrolledTo(c, "threads", lines, &v.top, h-len(out))...), w, h)
 }
