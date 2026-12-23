@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,6 +11,11 @@ import (
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/sources"
+	"github.com/MelloB1989/karmax/internal/sources/gcal"
+	"github.com/MelloB1989/karmax/internal/sources/gchat"
+	"github.com/MelloB1989/karmax/internal/sources/github"
+	"github.com/MelloB1989/karmax/internal/sources/gmail"
+	"github.com/MelloB1989/karmax/internal/sources/slack"
 	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
 )
@@ -17,11 +23,12 @@ import (
 // oneChannel is a chat channel that receives what the test gives it.
 type oneChannel struct {
 	id    string
+	kind  string
 	inbox chan comms.Message
 }
 
 func (c *oneChannel) ID() string                                             { return c.id }
-func (c *oneChannel) Type() string                                           { return "whatsapp" }
+func (c *oneChannel) Type() string                                           { return c.kind }
 func (c *oneChannel) Start(context.Context) error                            { return nil }
 func (c *oneChannel) Stop() error                                            { return nil }
 func (c *oneChannel) Send(context.Context, string, string) error             { return nil }
@@ -29,8 +36,8 @@ func (c *oneChannel) SendEmbed(context.Context, string, comms.Embed) error   { r
 func (c *oneChannel) SendFile(context.Context, string, string, []byte) error { return nil }
 func (c *oneChannel) IncomingMessages() <-chan comms.Message                 { return c.inbox }
 
-// published is a WhatsApp message as the comms manager really publishes it.
-func published(t *testing.T, account, chat string) bus.Event {
+// published is a chat message as the comms manager really publishes it.
+func published(t *testing.T, kind, account, chat string) bus.Event {
 	t.Helper()
 	s, err := store.New(filepath.Join(t.TempDir(), "k.db"), zap.NewNop())
 	if err != nil {
@@ -43,14 +50,14 @@ func published(t *testing.T, account, chat string) bus.Event {
 	got := make(chan bus.Event, 1)
 	b.Consume(ctx, "test", []bus.EventKind{bus.EventCommsMessage}, func(_ context.Context, e bus.Event) error { got <- e; return nil })
 	m := comms.NewManager(b, s, zap.NewNop())
-	ch := &oneChannel{id: account, inbox: make(chan comms.Message, 1)}
+	ch := &oneChannel{id: account, kind: kind, inbox: make(chan comms.Message, 1)}
 	if err := m.Register(ch, "a"); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.StartAll(ctx); err != nil {
 		t.Fatal(err)
 	}
-	ch.inbox <- comms.Message{ID: "m1", ChannelID: chat, ChannelType: "whatsapp", SenderID: "p", Content: "hi", Direction: comms.Inbound, Timestamp: time.Now()}
+	ch.inbox <- comms.Message{ID: "m1", ChannelID: chat, ChannelType: kind, SenderID: "p", Content: "hi", Direction: comms.Inbound, Timestamp: time.Now()}
 	select {
 	case e := <-got:
 		return e
@@ -60,16 +67,46 @@ func published(t *testing.T, account, chat string) bus.Event {
 	return bus.Event{}
 }
 
-// A WhatsApp message keeps its lane as the manager publishes it: one per
-// chat, and one per account that sees the chat.
-func TestAWhatsAppMessageHasItsChatsLane(t *testing.T) {
-	a1, a2 := laneKey(published(t, "wa-a", "chat-1")), laneKey(published(t, "wa-b", "chat-1"))
-	same, other := laneKey(published(t, "wa-a", "chat-1")), laneKey(published(t, "wa-a", "chat-2"))
-	if !strings.HasPrefix(a1, "conv:whatsapp:") {
-		t.Fatalf("lane %q is not its conversation's", a1)
+// Every channel family: two messages in one chat share a lane, two chats do
+// not, and neither does one chat seen from two accounts.
+func TestEachChannelsChatIsALane(t *testing.T) {
+	source := func(name string, conv func(account, chat string) bus.Conversation) func(*testing.T, string, string) bus.Event {
+		n := 0
+		return func(_ *testing.T, account, chat string) bus.Event {
+			n++
+			return sources.Event{Source: name, Account: account, Key: fmt.Sprint(n), Title: "news", Conversation: conv(account, chat), At: time.Now()}.BusEvent("a")
+		}
 	}
-	if a1 != same || a1 == a2 || a1 == other {
-		t.Fatalf("lanes %q %q %q %q", a1, same, a2, other)
+	chat := func(kind string) func(*testing.T, string, string) bus.Event {
+		return func(t *testing.T, account, id string) bus.Event { return published(t, kind, account, id) }
+	}
+	for name, make := range map[string]func(t *testing.T, account, chat string) bus.Event{
+		"whatsapp":     chat("whatsapp"),
+		"slack app":    chat("slack"),
+		"webhook chat": chat("webhook"),
+		"gmail":        source("gmail", func(account, id string) bus.Conversation { return gmail.Conversation(account, id, "", "p") }),
+		"gchat": source("gchat", func(account, id string) bus.Conversation {
+			return gchat.Conversation(account, gchat.Space{Name: "spaces/" + id}, gchat.Message{}, "p")
+		}),
+		"slack":  source("slack", func(account, id string) bus.Conversation { return slack.Conversation(account, id, "", "p") }),
+		"gcal":   source("gcal", func(account, id string) bus.Conversation { return gcal.Conversation(account, id, "p") }),
+		"github": source("github", func(_, id string) bus.Conversation { return github.Conversation("org/repo", 0, id, "p") }),
+	} {
+		t.Run(name, func(t *testing.T) {
+			one, two := make(t, "me", "chat-1"), make(t, "me", "chat-1")
+			if !strings.HasPrefix(laneKey(one), "conv:") {
+				t.Fatalf("lane %q is not its conversation's", laneKey(one))
+			}
+			if laneKey(one) != laneKey(two) {
+				t.Errorf("one chat, two lanes: %q %q", laneKey(one), laneKey(two))
+			}
+			if other := laneKey(make(t, "me", "chat-2")); other == laneKey(one) {
+				t.Errorf("two chats, one lane: %q", other)
+			}
+			if other := laneKey(make(t, "them", "chat-1")); other == laneKey(one) {
+				t.Errorf("two accounts, one lane: %q", other)
+			}
+		})
 	}
 }
 
