@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -220,5 +221,73 @@ func TestAProjectWhosePlanFailsToImportNeitherArmsNorCloses(t *testing.T) {
 	f.closeCheck(context.Background(), "shop", t1.Add(time.Minute))
 	if p, _ := f.db.Project("shop"); p.State != ledger.ProjectActive {
 		t.Fatalf("closed on a stale plan: %+v", p)
+	}
+}
+
+// Review 10a: with projects.auto_close false fleetd arms and closes nothing; project close --now still works.
+func TestAutoCloseOffLeavesClosingToTheOperator(t *testing.T) {
+	t.Parallel()
+	f, _, _ := doneShop(t)
+	off := false
+	f.cfg.Projects.AutoClose = &off
+	f.closeCheck(context.Background(), "shop", t1)
+	if p, _ := f.db.Project("shop"); !p.CloseAt.IsZero() {
+		t.Fatalf("armed with auto_close off: %+v", p)
+	}
+	if _, err := f.CloseProject(context.Background(), "shop", fleetapi.ProjectClose{}, t1); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "auto_close is off") {
+		t.Fatal(err)
+	}
+	if s, err := f.CloseProject(context.Background(), "shop", fleetapi.ProjectClose{Now: true}, t1); err != nil || s.State != "closed" {
+		t.Fatalf("%+v %v", s, err)
+	}
+}
+
+// Review 10b: a close long past when this fleetd first looks (an outage, a redeploy) gets a fresh grace.
+func TestACloseLongOverdueAtStartGetsAFreshGrace(t *testing.T) {
+	t.Parallel()
+	f, d, _ := doneShop(t)
+	if ok, err := f.db.ScheduleClose("shop", t0); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	t2 := t1.Add(2 * time.Hour)
+	f.closeCheck(context.Background(), "shop", t2)
+	p, _ := f.db.Project("shop")
+	told := d.toldLead()
+	if p.State != ledger.ProjectActive || !p.CloseAt.Equal(t2.Add(30*time.Minute)) || !strings.Contains(told[len(told)-1], "while fleetd was away") {
+		t.Fatalf("%+v %q", p, told)
+	}
+	f.closeCheck(context.Background(), "shop", t2.Add(30*time.Minute))
+	if p, _ := f.db.Project("shop"); p.State != ledger.ProjectClosed {
+		t.Fatalf("the fresh grace did not close it: %+v", p)
+	}
+}
+
+// Review 10c: an old unanswered lead question tells the operator once, and close --now closes over it.
+func TestAnOldQuestionAloneTellsTheOperatorOnce(t *testing.T) {
+	t.Parallel()
+	f, _, _ := doneShop(t)
+	if err := f.db.AddRelay(ledger.Relay{From: "lead-shop", To: "operator", Kind: ledger.KindQuestion, Text: "ship it?", At: t1}); err != nil {
+		t.Fatal(err)
+	}
+	f.closeCheck(context.Background(), "shop", t1.Add(10*time.Minute))
+	o := f.notify.(*outbox)
+	alerts := func() []string {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		return slices.Clone(o.alerts)
+	}
+	if len(alerts()) != 0 {
+		t.Fatalf("told within the grace: %q", alerts())
+	}
+	f.closeCheck(context.Background(), "shop", t1.Add(31*time.Minute))
+	f.closeCheck(context.Background(), "shop", t1.Add(40*time.Minute))
+	if a := alerts(); len(a) != 1 || !strings.Contains(a[0], "done except for its lead's unanswered question") {
+		t.Fatalf("%q", a)
+	}
+	if _, err := f.CloseProject(context.Background(), "shop", fleetapi.ProjectClose{}, t1.Add(41*time.Minute)); !errors.Is(err, ErrConflict) {
+		t.Fatal(err)
+	}
+	if s, err := f.CloseProject(context.Background(), "shop", fleetapi.ProjectClose{Now: true}, t1.Add(41*time.Minute)); err != nil || s.State != "closed" {
+		t.Fatalf("%+v %v", s, err)
 	}
 }

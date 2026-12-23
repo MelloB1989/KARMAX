@@ -24,16 +24,18 @@ import (
 
 // projState is the projects core's state: the lead desk, when each plan was last read, and each project's lock.
 type projState struct {
-	mu        sync.Mutex
-	desk      LeadDesk
-	leads     map[string]string // a lead token's hash to its project (lead.go)
-	importAt  map[string]time.Time
-	importErr map[string]string
-	loopAt    time.Time
-	locks     map[string]*sync.Mutex
-	pass      sync.Mutex // held by a plans pass; a tick that finds it held skips
-	tokens    sync.Mutex // a lead token is minted or revoked under it, so none is minted for a closed project
-	wg        sync.WaitGroup
+	mu         sync.Mutex
+	desk       LeadDesk
+	leads      map[string]string // a lead token's hash to its project (lead.go)
+	importAt   map[string]time.Time
+	importErr  map[string]string
+	loopAt     time.Time
+	locks      map[string]*sync.Mutex
+	pass       sync.Mutex      // held by a plans pass; a tick that finds it held skips
+	tokens     sync.Mutex      // a lead token is minted or revoked under it, so none is minted for a closed project
+	closeSeen  map[string]bool // projects this fleetd's close check has looked at (close.go)
+	closeAsked map[string]bool // project@question the operator was told holds a done project open
+	wg         sync.WaitGroup
 }
 
 var projectID = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,39}$`)

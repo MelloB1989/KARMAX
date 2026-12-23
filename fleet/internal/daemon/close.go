@@ -234,20 +234,32 @@ func (f *Fleet) closeCheck(ctx context.Context, id string, now time.Time) {
 	mu := f.projLock(id)
 	mu.Lock()
 	defer mu.Unlock()
+	if !f.cfg.Projects.AutoCloses() {
+		return
+	}
 	p, err := f.db.Project(id)
 	if err != nil || p.State != ledger.ProjectActive {
 		return
 	}
 	f.proj.mu.Lock()
 	stale := f.proj.importErr[id] != ""
+	if f.proj.closeSeen == nil {
+		f.proj.closeSeen = map[string]bool{}
+	}
+	first := !f.proj.closeSeen[id]
+	f.proj.closeSeen[id] = true
 	f.proj.mu.Unlock()
 	if stale {
 		return // plan.yaml failed to import: the plan in the ledger may be out of date
 	}
 	f.settleMilestones(id, now)
-	done, why := f.projectDone(*p, now)
+	done, why, w := f.doneWork(*p)
+	grace := f.cfg.Projects.CloseGrace
 	switch {
 	case !done:
+		if w.OnlyQuestions() && now.Sub(w.QuestionAt) >= grace {
+			f.questionHoldsOpen(ctx, *p, w, now)
+		}
 		if p.CloseAt.IsZero() {
 			return
 		}
@@ -258,6 +270,15 @@ func (f *Fleet) closeCheck(ctx context.Context, id string, now time.Time) {
 		f.event(p.Lead, "fleet.project_close_cancelled", "", map[string]string{"project": id, "why": why})
 	case p.CloseAt.IsZero():
 		f.scheduleClose(ctx, *p, now)
+	case first && now.Sub(p.CloseAt) > grace:
+		// Long past when this fleetd first looks (an outage, a redeploy): a fresh grace, not a close on the spot.
+		at := now.Add(grace)
+		if ok, err := f.db.RearmClose(id, at); err != nil || !ok {
+			return
+		}
+		f.tellLead(ctx, *p, fmt.Sprintf("project %s is done, and its close was due at %s while fleetd was away: fleetd now closes it at %s (in %s) unless more work is added.",
+			id, closeAt(p.CloseAt), closeAt(at), Dur(grace)), now)
+		f.event(p.Lead, "fleet.project_close_scheduled", "", map[string]string{"project": id, "at": at.UTC().Format(time.RFC3339), "rearmed": "true"})
 	case !now.Before(p.CloseAt):
 		if f.leadState(ctx, p.Lead) == "busy" && now.Before(p.CloseAt.Add(closeBusyWait)) {
 			return
@@ -282,35 +303,59 @@ func (f *Fleet) scheduleClose(ctx context.Context, p ledger.Project, now time.Ti
 
 // projectDone says whether a project is done: milestones, all done; plan tasks, all merged or cancelled; nothing open.
 func (f *Fleet) projectDone(p ledger.Project, now time.Time) (bool, string) {
+	done, why, _ := f.doneWork(p)
+	return done, why
+}
+
+// doneWork is projectDone with the open work it counted; w is zero when the plan already says not done.
+func (f *Fleet) doneWork(p ledger.Project) (bool, string, ledger.OpenWork) {
 	ms, err := f.db.Milestones(p.ID)
 	if err != nil {
-		return false, err.Error()
+		return false, err.Error(), ledger.OpenWork{}
 	}
 	if len(ms) == 0 {
-		return false, "no milestones yet"
+		return false, "no milestones yet", ledger.OpenWork{}
 	}
 	for _, m := range ms {
 		if m.State != ledger.MilestoneDone {
-			return false, fmt.Sprintf("milestone %s is %s", m.ID, m.State)
+			return false, fmt.Sprintf("milestone %s is %s", m.ID, m.State), ledger.OpenWork{}
 		}
 	}
 	ts, err := f.db.PlanTasks(p.ID, "")
 	if err != nil {
-		return false, err.Error()
+		return false, err.Error(), ledger.OpenWork{}
 	}
 	for _, t := range ts {
 		if t.State != ledger.PlanMerged && t.State != ledger.PlanCancelled {
-			return false, fmt.Sprintf("plan task %s is %s", t.ID, t.State)
+			return false, fmt.Sprintf("plan task %s is %s", t.ID, t.State), ledger.OpenWork{}
 		}
 	}
 	w, err := f.db.ProjectOpenWork(p.ID, leadNames(p))
 	if err != nil {
-		return false, err.Error()
+		return false, err.Error(), ledger.OpenWork{}
 	}
 	if !w.None() {
-		return false, w.String()
+		return false, w.String(), w
 	}
-	return true, ""
+	return true, "", w
+}
+
+// questionHoldsOpen tells the operator, once per question, that only the lead's old unanswered question keeps a
+// done project open.
+func (f *Fleet) questionHoldsOpen(ctx context.Context, p ledger.Project, w ledger.OpenWork, now time.Time) {
+	key := p.ID + "@" + w.QuestionAt.UTC().Format(time.RFC3339)
+	f.proj.mu.Lock()
+	if f.proj.closeAsked == nil {
+		f.proj.closeAsked = map[string]bool{}
+	}
+	told := f.proj.closeAsked[key]
+	f.proj.closeAsked[key] = true
+	f.proj.mu.Unlock()
+	if told {
+		return
+	}
+	f.alert(ctx, p.Lead, fmt.Sprintf("project %s is done except for its lead's unanswered question, asked %s ago: answer it, or fleetctl project close %s --now closes it anyway.",
+		p.ID, Dur(now.Sub(w.QuestionAt)), p.ID))
 }
 
 // settleMilestones marks done a milestone with a merged task and every task merged or cancelled: one whose last open
@@ -370,11 +415,14 @@ func (f *Fleet) closeByHand(ctx context.Context, id string, in fleetapi.ProjectC
 		return fmt.Errorf("%w: project %s is %s", ErrConflict, id, p.State)
 	}
 	f.settleMilestones(id, now)
-	if done, why := f.projectDone(*p, now); !done {
+	if done, why, w := f.doneWork(*p); !done && !(in.Now && w.OnlyQuestions()) {
 		return fmt.Errorf("%w: project %s is not done: %s", ErrConflict, id, why)
 	}
 	if in.Now {
 		return f.closeNow(ctx, *p, now)
+	}
+	if !f.cfg.Projects.AutoCloses() {
+		return fmt.Errorf("%w: projects.auto_close is off, so fleetd closes nothing by itself: fleetctl project close %s --now closes it", ErrConflict, id)
 	}
 	if p.CloseAt.IsZero() {
 		f.scheduleClose(ctx, *p, now)

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/safegit"
+
+	"gopkg.in/yaml.v3"
 )
 
 // BuildHost is a machine fleetd runs compute jobs on, in containers of the fleet image.
@@ -163,10 +165,33 @@ type Projects struct {
 	SkillsDir string `yaml:"skills_dir"`
 	// CloseGrace is how long a done project waits before fleetd closes it; default 30m.
 	CloseGrace time.Duration `yaml:"close_grace"`
+	// AutoClose lets fleetd close done projects by itself; on unless set false (fleetctl project close still works).
+	AutoClose *bool `yaml:"auto_close"`
+
+	graceSet bool // close_grace was in fleet.yaml, so 0 is an error rather than the default
 }
 
 // On reports whether projects are served.
 func (p Projects) On() bool { return p.Enabled == nil || *p.Enabled }
+
+// AutoCloses reports whether fleetd closes done projects by itself.
+func (p Projects) AutoCloses() bool { return p.AutoClose == nil || *p.AutoClose }
+
+// UnmarshalYAML notes whether close_grace was given, so an explicit 0 is refused.
+func (p *Projects) UnmarshalYAML(n *yaml.Node) error {
+	type plain Projects
+	if err := n.Decode((*plain)(p)); err != nil {
+		return err
+	}
+	var set struct {
+		CloseGrace any `yaml:"close_grace"`
+	}
+	if err := n.Decode(&set); err != nil {
+		return err
+	}
+	p.graceSet = set.CloseGrace != nil
+	return nil
+}
 
 // Dispatch reports whether ready plan tasks are run without the lead asking.
 func (p Projects) Dispatch() bool { return p.AutoDispatch == nil || *p.AutoDispatch }
@@ -422,7 +447,9 @@ func (c *Config) projectDefaults() {
 	dur(&p.ImportEvery, time.Minute)
 	dur(&p.ParkAfter, 15*time.Minute)
 	dur(&p.LoopCheck, time.Minute)
-	dur(&p.CloseGrace, 30*time.Minute)
+	if !p.graceSet {
+		dur(&p.CloseGrace, 30*time.Minute)
+	}
 	m := &c.Merge
 	or(&m.ReviewModel, "opus")
 	or(&m.Strategy, "ff")
@@ -558,7 +585,7 @@ func (c *Config) projectValidate() error {
 	if filepath.IsAbs(c.Projects.PlanPath) || strings.HasPrefix(filepath.Clean(c.Projects.PlanPath), "..") {
 		return fmt.Errorf("projects: plan_path %q: want a path inside the repo", c.Projects.PlanPath)
 	}
-	if c.Projects.CloseGrace < 0 {
+	if c.Projects.CloseGrace <= 0 {
 		return fmt.Errorf("projects: close_grace %s: want a duration above 0", c.Projects.CloseGrace)
 	}
 	if c.Views.CommandTimeout < time.Second || c.Views.MinEvery < time.Second {

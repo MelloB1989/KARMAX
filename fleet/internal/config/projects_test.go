@@ -19,3 +19,17 @@ func TestCloseGraceDefaultsTo30m(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAutoCloseAndAnExplicitZeroGrace(t *testing.T) {
+	c, err := Parse([]byte(example))
+	if err != nil || !c.Projects.AutoCloses() {
+		t.Fatal(err)
+	}
+	c, err = Parse([]byte(example + "projects: {auto_close: false}\n"))
+	if err != nil || c.Projects.AutoCloses() || c.Projects.CloseGrace != 30*time.Minute {
+		t.Fatal(err)
+	}
+	if _, err := Parse([]byte(example + "projects: {close_grace: 0s}\n")); err == nil || !strings.Contains(err.Error(), "close_grace") {
+		t.Fatalf("close_grace 0 was taken: %v", err)
+	}
+}
