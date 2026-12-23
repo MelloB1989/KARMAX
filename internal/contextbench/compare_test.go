@@ -29,3 +29,11 @@ func TestCompareFindsWorseAndBetter(t *testing.T) {
 		t.Error("a run is not worse than itself")
 	}
 }
+
+func TestCompareIgnoresKnownUnstableCases(t *testing.T) {
+	before := &Result{Surfaces: []SurfaceResult{{Name: "s", Unstable: []string{"c"}}}}
+	after := &Result{Surfaces: []SurfaceResult{{Name: "s", Failing: map[string][]string{MetricAbstain: {"c"}}}}}
+	if d := Compare(before, after); len(d.NewFailures["s"]) != 0 {
+		t.Fatalf("new failures %v", d.NewFailures)
+	}
+}

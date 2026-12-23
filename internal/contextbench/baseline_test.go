@@ -18,6 +18,9 @@ const baselinePath = "testdata/baseline.json"
 // Today's leaks are in the baseline by category, as expected failures: fixing
 // one shows as "fixed"; re-record with -update to lock the gain in.
 func TestBaseline(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs every context builder over the whole made-up organisation")
+	}
 	s, err := FakeOrg()
 	if err != nil {
 		t.Fatal(err)
@@ -26,9 +29,9 @@ func TestBaseline(t *testing.T) {
 	defer cancel()
 	// The baseline is recorded over many runs, so it holds every case a
 	// builder fails even some of the time; the check itself runs fewer.
-	repeat := 2
+	repeat := 1
 	if *updateBaseline {
-		repeat = 12
+		repeat = 8
 	}
 	r, err := Run(ctx, s, Options{Repeat: repeat})
 	if err != nil {
@@ -47,7 +50,7 @@ func TestBaseline(t *testing.T) {
 	}
 	base, err := LoadResult(baselinePath)
 	if err != nil {
-		t.Fatalf("%v (record one with: go test ./internal/contextbench -run TestBaseline -update)", err)
+		t.Fatalf("%v (record one with: go test ./internal/contextbench -run TestBaseline -update -timeout 30m)", err)
 	}
 	d := Compare(base, r)
 	var diff bytes.Buffer

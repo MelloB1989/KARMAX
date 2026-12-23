@@ -75,6 +75,10 @@ func (w *World) Fork() (*World, error) {
 
 // settle closes the store, so its files can be copied whole.
 func (w *World) settle() error {
+	if w.Factory != nil {
+		w.Factory.StopAll()
+		w.Factory = nil
+	}
 	if w.Store == nil {
 		return nil
 	}

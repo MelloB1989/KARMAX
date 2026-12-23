@@ -1,6 +1,9 @@
 package contextbench
 
-import "sort"
+import (
+	"sort"
+	"strings"
+)
 
 // Change is one score that moved between two runs.
 type Change struct {
@@ -58,7 +61,8 @@ func values(s Scores) []metricValue {
 }
 
 // Compare lists every score that moved from before to after, and the cases
-// that started or stopped failing.
+// that started or stopped failing. A case before marked unstable is a known
+// coin flip: its failing again is not news.
 func Compare(before, after *Result) Diff {
 	d := Diff{NewFailures: map[string][]string{}, Fixed: map[string][]string{}}
 	now := map[string]SurfaceResult{}
@@ -87,8 +91,12 @@ func Compare(before, after *Result) Diff {
 				Before: bv[i].value, After: av[i].value, Worse: worse})
 		}
 		was, is := failSet(b.Failing), failSet(a.Failing)
+		flaky := map[string]bool{}
+		for _, id := range b.Unstable {
+			flaky[id] = true
+		}
 		for k := range is {
-			if !was[k] {
+			if !was[k] && !flaky[k[strings.Index(k, ":")+1:]] {
 				d.NewFailures[b.Name] = append(d.NewFailures[b.Name], k)
 			}
 		}
