@@ -30,6 +30,10 @@ type outStore struct {
 	bodies []string
 }
 
+// storedAt is one moment: a clock that ticks between two reads would order
+// documents by when they were asked for.
+var storedAt = time.Now().Add(-time.Hour).Unix()
+
 func (s *outStore) set(f func()) { s.mu.Lock(); defer s.mu.Unlock(); f() }
 
 func (s *outStore) apply() {
@@ -115,7 +119,7 @@ func (s *outStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusNotFound, "not_found")
 			return
 		}
-		writeJSON(w, map[string]any{"path": q.Get("path"), "title": title, "content": c, "updated_at": time.Now().Add(-time.Hour).Unix()})
+		writeJSON(w, map[string]any{"path": q.Get("path"), "title": title, "content": c, "updated_at": storedAt})
 	case strings.HasPrefix(r.URL.Path, "/v1/tree"):
 		var leaves []any
 		for p := range s.files {

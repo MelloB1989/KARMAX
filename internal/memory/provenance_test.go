@@ -257,6 +257,22 @@ func TestMaintenanceDropsTheSourcesOfDocumentsThatAreGone(t *testing.T) {
 	}
 }
 
+func TestMaintenanceKeepsTheSourcesOfWhatIsStillQueued(t *testing.T) {
+	r := newOutRig(t)
+	r.hold("facts/context/heron.md", "Heron is the search service.", Internal("test"))
+	e := fact("kestrel", kestrel)
+	e.Source = chatSource("A")
+	if _, err := r.m.Save(context.Background(), e); err != nil {
+		t.Fatal(err)
+	}
+	r.clock.advance(72 * time.Hour)
+	r.m.Maintain()
+	r.settle()
+	if got := r.m.SourceOfFacts([]string{kpath}); got.Conversation != e.Source.Conversation {
+		t.Errorf("the fact lost its source: %+v", got)
+	}
+}
+
 func TestTheLocalStoreDropsTheSourcesOfWhatItForgets(t *testing.T) {
 	r := newOutRig(t)
 	m := NewManager("a", "local", t.TempDir(), r.db, zap.NewNop())

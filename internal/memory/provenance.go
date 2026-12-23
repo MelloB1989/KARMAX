@@ -286,6 +286,15 @@ func (m *Manager) sweepSources(ctx context.Context, remote *gitloomBackend) erro
 		for _, e := range all {
 			live[docKey(m.namespace, e.ID)] = true
 		}
+		if out := remote.outboxed(); out != nil { // on its way, or refused and kept
+			held, err := out.unsaved(m.namespace)
+			if err != nil {
+				return err
+			}
+			for _, r := range held {
+				live[docKey(m.namespace, r.Path)] = true
+			}
+		}
 	} else {
 		all, err := m.db.ListMemoryEntries(m.namespace, 1<<30)
 		if err != nil {

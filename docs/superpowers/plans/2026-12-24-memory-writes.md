@@ -59,6 +59,13 @@ and 11.3. Built in the order below, so that what ships first is what the other t
 - `Source.Operator` marks the operator's own chat. An agent sets it for the chats it was told are the operator's
   (`SetOperatorChats`), a loop for the ones named in the environment. The sender being the operator is not enough: they
   also write in chats others read.
+- With `on`, a turn whose origin is not known is told nothing: a scheduled job, an account's event without a
+  conversation, a webhook, a loop's timer or retry, and the API's `as` another member. A schedule's or a manual run of a
+  loop is the loop's own, so the operator's. To let one of these read, give its turn a source.
+- A fact replaced in place is protected for ten minutes from one forget of its old handle, because callers correct by
+  writing first and forgetting after.
+- A Google Chat fact filed under a space and a turn in one of its threads have different keys, so with `on` the thread is
+  not told it.
 - The thresholds for acting on a reconcile decision are cautious guesses (0.9) until they are measured.
 
 ## What differs with no switch set
@@ -72,7 +79,7 @@ Writing:
 - A document that holds facts of a chat gets one `aud:` tag, which says who may be told all of it.
 - A write that does not say where it came from is stored and logged as a warning, once per write.
 - Inside a turn, the turn's own actor and source win over what the caller put in. A loop's ask, the app's chat, an
-  approved action and what a call hands over are turns with a source too.
+  approved action and a phone call are turns with a source too, on every engine: what they save says where it came from.
 - `person:` and `chat:` tags no longer choose the document a fact goes to, nor become its cues.
 - A fact that a chat said and that a longer fact of somebody else already contains is kept as a fact of its own.
 - What chat extraction makes of a private fact is stored as private.
@@ -86,10 +93,12 @@ Reading:
 - Rows of the local store that stand in while GitLoom does not answer carry their date.
 - Hits with the same score come in one fixed order.
 - A chat's recall for extraction no longer starts with a space when the chat has no name.
-- A call without a memory manager has no memory; it used to read the local table, which nothing writes.
+- `memory-merge` without a memory manager is an error; it used to read the local rows.
+- A phone call without a memory manager has no memory; it used to read the local table, which nothing writes.
 
 Status and doctor print a line on memory writes only when there is one to tell of.
 
 New tables are only added. The release before this one opens the database, writes, and leaves them as they are; what it
-queued before is sent when this one comes back (`TestAnOlderReleaseOpensTheDatabaseAndLeavesTheOutboxAlone`,
+queued before is sent when this one comes back. That is tested with the older release's list of migrations and a
+document written as it writes one, not with its binary (`TestAnOlderReleaseOpensTheDatabaseAndLeavesTheOutboxAlone`,
 `TestWritesQueuedBeforeARollbackAreSentAfterIt`). What the older release writes has no source, so it is the operator's.
