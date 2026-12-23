@@ -2,7 +2,9 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,12 +16,14 @@ import (
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/config"
+	"github.com/MelloB1989/karmax/internal/policy"
 	"github.com/MelloB1989/karmax/internal/recipes"
 	"github.com/MelloB1989/karmax/internal/reflex"
 	"github.com/MelloB1989/karmax/internal/selfcare"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/internal/work"
+	"github.com/MelloB1989/karmax/pkg/karmahelper"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
@@ -155,7 +159,7 @@ func TestAnUnpaidDecisionServiceReachesTheOperator(t *testing.T) {
 	}
 	// And telling it asked nobody.
 	before := calls
-	if err := h.tell(context.Background(), "another", "text"); err != nil || calls != before {
+	if err := h.tell(context.Background(), selfcare.Notice{Title: "another", Text: "text"}); err != nil || calls != before {
 		t.Errorf("telling the operator made %d calls, %v", calls-before, err)
 	}
 	// What the check itself logged about the outage is no fault of its own.
@@ -219,7 +223,7 @@ func TestTwoFaultsAreToldTwice(t *testing.T) {
 	rt := selfcareRuntime(t)
 	h := rt.newSelfcare()
 	for _, title := range []string{"one", "two"} {
-		if err := h.tell(context.Background(), title, "text"); err != nil {
+		if err := h.tell(context.Background(), selfcare.Notice{Title: title, Text: "text"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -227,7 +231,7 @@ func TestTwoFaultsAreToldTwice(t *testing.T) {
 		t.Errorf("%d alerts", len(notes))
 	}
 	rt.store.Close()
-	if err := h.tell(context.Background(), "three", "text"); err == nil {
+	if err := h.tell(context.Background(), selfcare.Notice{Title: "three", Text: "text"}); err == nil {
 		t.Error("told, with no database to keep it in")
 	}
 }
@@ -265,5 +269,138 @@ func TestAppliedRecipesAreKept(t *testing.T) {
 	rt.applyRecipes(context.Background(), []recipes.Loaded{{Path: path, Recipe: &recipes.Recipe{Name: "x", Path: path}}})
 	if kept, err := rt.store.SelfcareRows("version"); err != nil || len(kept) != 1 {
 		t.Errorf("kept %+v, %v", kept, err)
+	}
+}
+
+// Neither the phone nor a chat makes a sound at night, unless work is being
+// lost; the fault is told when the quiet hours end.
+func TestAFaultWaitsForTheEndOfQuietHours(t *testing.T) {
+	t.Setenv("KARMAX_SELFCHECK", "1")
+	t.Setenv("KARMAX_WORK", "on")
+	var mirrored []builtin.MirrorEvent
+	builtin.SetMirrorHook(func(ev builtin.MirrorEvent) { mirrored = append(mirrored, ev) })
+	defer builtin.SetMirrorHook(nil)
+	rt := selfcareRuntime(t)
+	rt.policy = policy.New(policy.Config{Timezone: "UTC", Quiet: &policy.QuietHours{From: "00:30", To: "08:30"}})
+	h := rt.newSelfcare()
+	now := time.Date(2026, 1, 5, 2, 56, 0, 0, time.UTC)
+	h.now = func() time.Time { return now }
+	fault := selfcare.Notice{Title: "KARMAX needs you: a", Text: "pay"}
+	if err := h.tell(context.Background(), fault); !errors.Is(err, selfcare.ErrLater) {
+		t.Errorf("at night: %v", err)
+	}
+	if notes, _ := rt.store.ListNotifications(10); len(notes) != 0 || len(mirrored) != 0 {
+		t.Fatalf("it made a sound at night: %+v %+v", notes, mirrored)
+	}
+	if err := h.tell(context.Background(), selfcare.Notice{Title: "KARMAX needs you: b", Text: "losing work", Critical: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(mirrored) != 1 || !mirrored[0].Critical {
+		t.Errorf("a critical one: %+v", mirrored)
+	}
+	now = now.Add(6 * time.Hour)
+	if err := h.tell(context.Background(), fault); err != nil || len(mirrored) != 2 || !mirrored[1].Urgent || mirrored[1].Critical {
+		t.Errorf("in the morning: %v, %+v", err, mirrored)
+	}
+}
+
+func TestWhichLoopsStillRun(t *testing.T) {
+	t.Setenv("KARMAX_SELFCHECK", "1")
+	t.Setenv("KARMAX_DATA_DIR", t.TempDir())
+	dir := t.TempDir()
+	t.Setenv("KARMAX_RECIPES_DIR", dir)
+	rt := runtimeWithScheduler(t)
+	rt.cfg = &config.KarmaxConfig{Loops: []config.LoopConfig{{Name: "prompted"}}}
+	h := rt.newSelfcare()
+	put := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const steps = "on:\n  manual: true\nsteps:\n  - notify:\n      title: t\n      body: b\n"
+	put("here.yaml", "name: here\n"+steps)
+	put("off.yaml", "name: off\nenabled: false\n"+steps)
+	for path, want := range map[string]bool{"recipe:here": true, "recipe:off": false, "recipe:gone": false, "prompted": true, "turn:main": true} {
+		if got := h.runs(path); got != want {
+			t.Errorf("runs(%s) = %v", path, got)
+		}
+	}
+	// A file that does not parse may be any of them.
+	put("broken.yaml", "name: [")
+	if !h.runs("recipe:gone") {
+		t.Error("taken as removed while a recipe is half edited")
+	}
+}
+
+func TestOnlyTheOperatorIsLentTheDismissTool(t *testing.T) {
+	t.Setenv("KARMAX_SELFCHECK", "1")
+	t.Setenv("KARMAX_WORK", "on")
+	rt := selfcareRuntime(t)
+	rt.agents = agent.NewRegistry(rt.bus, rt.store, zap.NewNop())
+	said := bus.NewEvent("api.chat", "main", map[string]any{"content": "stop telling me about that"})
+	if len(rt.selfcareTools(said)) != 0 {
+		t.Error("lent while switched off")
+	}
+	rt.selfcare = rt.newSelfcare()
+	if len(rt.selfcareTools(bus.NewEvent(bus.EventScheduledJob, "main", nil))) != 0 {
+		t.Error("lent to a loop")
+	}
+	got := rt.selfcareTools(said)
+	if len(got) != 1 {
+		t.Fatalf("lent %v", got)
+	}
+	if res, err := got[0].Execute(context.Background(), map[string]any{"item": "w_none"}); err != nil || res.Error == "" {
+		t.Errorf("dismissed nothing: %+v, %v", res, err)
+	}
+}
+
+func TestTheProbesOfAWorkingDaemonPass(t *testing.T) {
+	t.Setenv("KARMAX_SELFCHECK", "1")
+	rt := selfcareRuntime(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	defer srv.Close()
+	rt.cfg.API.Enabled, rt.cfg.API.Port = true, srv.Listener.Addr().(*net.TCPAddr).Port
+	probes := rt.newSelfcare().probes()
+	for path, p := range probes {
+		if err := p(context.Background()); err != nil {
+			t.Errorf("%s: %v", path, err)
+		}
+		if _, err := os.Stat("../../" + path); err != nil {
+			t.Errorf("%s is not in the repository", path)
+		}
+	}
+	srv.Close()
+	rt.store.Close()
+	for path, p := range probes {
+		if p(context.Background()) == nil {
+			t.Errorf("%s passes with nothing behind it", path)
+		}
+	}
+}
+
+// Every model reports its calls, not only the one that screens.
+func TestAModelProviderThatIsUnpaidIsHeardOf(t *testing.T) {
+	t.Setenv("KARMAX_SELFCHECK", "1")
+	t.Setenv("KARMAX_WORK", "on")
+	defer karmahelper.OnCall(nil)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the API"}}`))
+	}))
+	defer srv.Close()
+	rt := selfcareRuntime(t)
+	h := rt.newSelfcare()
+	_, err := karmahelper.AskDirect(context.Background(), karmahelper.SessionConfig{Provider: "anthropic", Model: "claude-test", MaxTokens: 10,
+		AnthropicAPIKey: "k-test", AnthropicBaseURL: srv.URL}, "hi")
+	if err == nil {
+		t.Fatal("it answered")
+	}
+	time.Sleep(5100 * time.Millisecond)
+	if err := h.checker.Step(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if notes, _ := rt.store.ListNotifications(10); len(notes) != 1 || !strings.Contains(notes[0].Title, "anthropic models") {
+		t.Errorf("notifications %+v", notes)
 	}
 }

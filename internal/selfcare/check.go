@@ -39,8 +39,18 @@ const (
 	judgePerCheck = 5
 	judgeTimeout  = 30 * time.Second
 	probeTimeout  = time.Minute
-	wakeAtOnce    = 5
+	// unreadQuiet is how long a fault has to stay away when a new build runs
+	// and its source is not at hand to say whether the message still exists.
+	unreadQuiet = 14 * 24 * time.Hour
+	// A fault nobody took is given to a session again, after a day and then
+	// ever later. Another with the same message waits for the first.
+	wakeAgain, wakeAtMost, wakeCause = 24 * time.Hour, 7 * 24 * time.Hour, 6 * time.Hour
+	forget                           = 90 * 24 * time.Hour
 )
+
+// deferral is in the error of a run or a turn that waits for the model's
+// quota or for it to come back. It runs again by itself.
+const deferral = "harness unavailable"
 
 // checkName is the fault's gone_when check, and what the checker is called in
 // the record.
@@ -61,7 +71,8 @@ var (
 )
 
 // RegisterProbe gives a path a test of its own, for faults silence cannot
-// prove gone. path is a source file in the repository, or a loop's name.
+// prove gone. path is a source file in the repository, a directory of them
+// ending in "/", or a loop's name.
 func RegisterProbe(path string, p Probe) {
 	probesMu.Lock()
 	defer probesMu.Unlock()
@@ -77,10 +88,15 @@ type Options struct {
 	// Decide says how serious a fault is. Nil, or an error, leaves it unjudged.
 	Decide func(context.Context, any, loopkit.Questions) (*loopkit.Decision, error)
 	// Tell reaches the operator. It must not depend on Decide, which may be
-	// the thing that is broken.
-	Tell func(ctx context.Context, title, text string) error
-	// Wake asks a session to look at faults nobody has.
+	// the thing that is broken. An error, ErrLater among them, leaves it to
+	// the next check.
+	Tell func(ctx context.Context, n Notice) error
+	// Wake asks a session to look at the first of these, which nobody has.
+	// The others show the same message.
 	Wake func(ctx context.Context, items []work.Item) error
+	// Runs says whether a loop, or the agent of a turn, is still set up to
+	// run. Nil takes it that all are.
+	Runs func(path string) bool
 	// Build identifies the running binary, and Code reads a source file as it
 	// was built. Without Code a new build has to be proven by a probe.
 	Build string
@@ -92,6 +108,18 @@ type Options struct {
 	Now     func() time.Time
 	Log     *zap.Logger
 }
+
+// Notice is one message to the operator: something needs them, or is over.
+type Notice struct {
+	Title, Text string
+	Over        bool
+	// Critical: work is being lost now. Anything else waits for the end of
+	// their quiet hours.
+	Critical bool
+}
+
+// ErrLater is Tell's answer when this is not the time.
+var ErrLater = errors.New("selfcare: held until the operator's quiet hours end")
 
 // Checker finds faults and is the only thing that closes them.
 type Checker struct {
@@ -139,11 +167,13 @@ type fault struct {
 	Verdict  *verdict `json:"verdict,omitempty"`
 	Shown    string   `json:"shown,omitempty"` // what the item was last given
 
-	Told    int64 `json:"told,omitempty"`
-	Given   int64 `json:"given,omitempty"` // to the operator
-	Woken   int64 `json:"woken,omitempty"`
-	Closing int64 `json:"closing,omitempty"`
-	Closed  int64 `json:"closed,omitempty"`
+	Alert     string `json:"alert,omitempty"`     // that told the operator of it
+	Given     int64  `json:"given,omitempty"`     // to the operator
+	Dismissed int64  `json:"dismissed,omitempty"` // by the operator
+	Woken     int64  `json:"woken,omitempty"`
+	Wakes     int    `json:"wakes,omitempty"`
+	Closing   int64  `json:"closing,omitempty"`
+	Closed    int64  `json:"closed,omitempty"`
 
 	related []work.Related
 }
@@ -249,17 +279,16 @@ func loadRows[T any](st *store.Store, kind string) ([]*T, error) {
 	return out, nil
 }
 
-func (c *Checker) save(faults ...*fault) error {
-	rows := make([]store.SelfcareRow, 0, len(faults))
+func faultRows(faults []*fault) []store.SelfcareRow {
+	rows := make([]store.SelfcareRow, 0, len(faults)+1)
 	for _, f := range faults {
-		r, err := rowOf("fault", f.ID, f.Last, f)
-		if err != nil {
-			return err
-		}
+		r, _ := rowOf("fault", f.ID, f.Last, f) // numbers and strings only
 		rows = append(rows, r)
 	}
-	return c.o.Store.SaveSelfcare(rows...)
+	return rows
 }
+
+func (c *Checker) save(faults ...*fault) error { return c.o.Store.SaveSelfcare(faultRows(faults)...) }
 
 var errCrash = errors.New("selfcare: stopped by a test")
 
@@ -272,6 +301,7 @@ type round struct {
 	faults  []*fault
 	byID    map[string]*fault
 	changes []*Change
+	alerts  []*alert
 	place   work.Arrival
 	where   string
 }
@@ -284,10 +314,38 @@ func (c *Checker) Step(ctx context.Context) error {
 	if err := r.load(ctx); err != nil {
 		return err
 	}
+	if err := r.dropped(ctx); err != nil {
+		return err
+	}
 	if err := r.record(ctx); err != nil {
 		return err
 	}
 	return r.act(ctx)
+}
+
+// dropped takes an item the operator had and dropped as dismissed: nobody else
+// drops what is theirs. Before record, which would open it again.
+func (r *round) dropped(ctx context.Context) error {
+	for _, f := range r.faults {
+		if f.Closed != 0 || f.Given == 0 || f.Closing != 0 {
+			continue
+		}
+		it, _, err := r.c.o.Work.Lookup(ctx, r.where, f.ref())
+		if errors.Is(err, work.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if it.Status == work.Dropped && it.Owner.Kind == work.Operator {
+			f.Dismissed = r.now.UnixMilli()
+			f.Closed = f.Dismissed
+			if err := r.c.save(f); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (r *round) load(ctx context.Context) (err error) {
@@ -355,6 +413,9 @@ func (r *round) record(ctx context.Context) error {
 
 	touched, failed := map[*fault]bool{}, map[*fault]bool{}
 	for _, o := range seen {
+		if !o.OK && strings.Contains(o.Message, deferral) {
+			continue // neither worked nor failed
+		}
 		if o.OK {
 			for _, f := range r.on(o.Kind, o.Path) {
 				r.worked(f, o)
@@ -373,6 +434,9 @@ func (r *round) record(ctx context.Context) error {
 		}
 	}
 	for f := range failed {
+		if f.Dismissed != 0 {
+			continue
+		}
 		if f.Item != "" || r.worthAnItem(f) {
 			if err := r.place1(ctx, f); err != nil {
 				return err
@@ -447,18 +511,23 @@ func (r *round) failed(o Outcome) *fault {
 			r.inherit(f)
 		}
 	}
+	if f.Dismissed != 0 && at-f.Last <= reopenWithin.Milliseconds() {
+		f.Count++
+		f.Last = max(f.Last, at)
+		return f
+	}
 	if f.Closed != 0 {
 		if at-f.Closed > reopenWithin.Milliseconds() {
 			// Too long ago to be the same work: the record starts a new item.
 			f.First, f.Attempts, f.Tried, f.Verdict = at, 0, nil, nil
 		}
-		f.Closed, f.Told, f.Given, f.Woken, f.Unproven, f.Paying = 0, 0, 0, 0, false, false
+		f.Closed, f.Dismissed, f.Given, f.Woken, f.Wakes, f.Unproven, f.Paying = 0, 0, 0, 0, 0, false, false
 	}
 	if f.Item == "" && f.Count == 0 {
 		f.First, f.Appeared = at, nil
 	}
 	for _, ch := range r.changes {
-		if !ch.Restored && ch.At > f.First && ch.At < o.Began.UnixMilli() && touches(ch, f) && !has(f.Tried, ch.ID) {
+		if !ch.Restored && ch.At > f.First && ch.At < o.Began.UnixMilli() && ch.For(f) && !has(f.Tried, ch.ID) {
 			f.Attempts++
 			f.Tried = append(f.Tried, ch.ID)
 		}
@@ -478,7 +547,7 @@ func (r *round) failed(o Outcome) *fault {
 	return f
 }
 
-// inherit links a new fault to those a recent change to its path was meant to
+// inherit links a new fault to those a recent change to its path was made to
 // fix. Their failed attempts are its own: moving a fault is not fixing it.
 func (r *round) inherit(f *fault) {
 	for _, ch := range r.changes {
@@ -486,7 +555,7 @@ func (r *round) inherit(f *fault) {
 			continue
 		}
 		for _, was := range r.faults {
-			if was == f || was.Item == "" || was.First >= ch.At || was.Closed != 0 && was.Closed < ch.At || !touches(ch, was) {
+			if was == f || was.Item == "" || was.First >= ch.At || was.Closed != 0 && was.Closed < ch.At || !ch.For(was) {
 				continue
 			}
 			f.Attempts = max(f.Attempts, was.Attempts)
@@ -501,9 +570,9 @@ func (r *round) inherit(f *fault) {
 	}
 }
 
-func touches(ch *Change, f *fault) bool {
-	return ch.Item != "" && ch.Item == f.Item || changedPath(ch, f.Path)
-}
+// For reports whether the change says it was made for this fault. That it
+// touches the same file says nothing: other work does so every day.
+func (ch *Change) For(f *fault) bool { return ch.Item != "" && ch.Item == f.Item }
 
 func changedPath(ch *Change, path string) bool {
 	for _, file := range ch.Files {
@@ -594,27 +663,36 @@ func (r *round) act(ctx context.Context) error {
 	}
 	c.judge(ctx, open, items)
 
-	var wake []*fault
+	var wake, tell []*fault
 	for _, f := range open {
 		it := items[f]
 		if err := r.show(ctx, f, it); err != nil {
 			c.o.Log.Error("a fault's item could not be updated", zap.String("item", f.Item), zap.Error(err))
 			continue
 		}
-		stop, why := f.forOperator()
-		if stop {
-			if err := r.handOver(ctx, f, it, why); err != nil {
-				c.o.Log.Warn("the operator could not be told of a fault; trying again at the next check",
+		if stop, why := f.forOperator(); stop {
+			if err := r.give(ctx, f, it, why); err != nil {
+				c.o.Log.Warn("a fault could not be given to the operator; trying again at the next check",
 					zap.String("item", f.Item), zap.Error(err))
 			}
-		} else if f.Woken == 0 && it.Owner.Kind == "" && !f.noise() {
+			tell = append(tell, f)
+		} else if it.Owner.Kind == "" && !f.noise() {
 			wake = append(wake, f)
 		}
+	}
+	if err := r.alert(ctx, tell); err != nil {
+		return err
 	}
 	if err := r.wake(ctx, wake, items); err != nil {
 		c.o.Log.Warn("no session could be woken for a fault; trying again at the next check", zap.Error(err))
 	}
-	return r.close(ctx, open, items)
+	if err := r.close(ctx, open, items); err != nil {
+		return err
+	}
+	if err := r.allClear(ctx); err != nil {
+		return err
+	}
+	return r.forget()
 }
 
 // stillOpen puts back an item somebody else closed, and remembers one this
@@ -670,63 +748,72 @@ func (f *fault) forOperator() (bool, string) {
 	return false, ""
 }
 
-// handOver gives the item to the operator, whose items every session leaves
-// alone, and tells them, each once. A session that has the item keeps it until
-// it lets go; the operator is told meanwhile.
-func (r *round) handOver(ctx context.Context, f *fault, it work.Item, why string) error {
-	if f.Given == 0 {
-		var err error
-		if it.Owner.Kind != work.Operator {
-			_, err = r.c.o.Work.Release(ctx, it.ID, r.me(why), work.Actor{Kind: work.Operator})
-		}
-		if err == nil {
-			f.Given = r.now.UnixMilli()
-			err = r.c.save(f)
-		} else if errors.Is(err, work.ErrOwned) {
-			err = nil
+// give makes the item the operator's, whose items every session leaves alone.
+// A session that has it keeps it until it lets go. Once: given back by the
+// operator, it stays given back.
+func (r *round) give(ctx context.Context, f *fault, it work.Item, why string) error {
+	if f.Given != 0 {
+		return nil
+	}
+	if it.Owner.Kind != work.Operator {
+		_, err := r.c.o.Work.Release(ctx, it.ID, r.me(why), work.Actor{Kind: work.Operator})
+		if errors.Is(err, work.ErrOwned) {
+			return nil
 		}
 		if err != nil {
 			return err
 		}
 	}
-	if f.Told != 0 {
-		return nil
-	}
-	if r.c.o.Tell == nil {
-		return errors.New("there is no way to reach the operator")
-	}
-	// The title names the fault: the app shows one alert per title for hours.
-	text := fmt.Sprintf("%s\nSince %s, seen %d times. Item %s.", why, time.UnixMilli(f.First).Format("2 Jan 15:04"), f.Count, it.ID)
-	if err := r.c.o.Tell(ctx, "KARMAX needs you: "+f.title(), text); err != nil {
-		return err
-	}
-	f.Told = r.now.UnixMilli()
+	f.Given = r.now.UnixMilli()
 	return r.c.save(f)
 }
 
 func (r *round) wake(ctx context.Context, faults []*fault, items map[*fault]work.Item) error {
-	if len(faults) == 0 || r.c.o.Wake == nil {
+	if r.c.o.Wake == nil {
 		return nil
 	}
-	sort.SliceStable(faults, func(i, j int) bool { return rank(faults[i].severity()) > rank(faults[j].severity()) })
-	if len(faults) > wakeAtOnce {
-		faults = faults[:wakeAtOnce]
+	now := r.now.UnixMilli()
+	asked := map[string]int64{} // by message, when a session was last asked
+	for _, f := range r.faults {
+		asked[f.Template] = max(asked[f.Template], f.Woken)
 	}
-	its := make([]work.Item, 0, len(faults))
+	var due []*fault
 	for _, f := range faults {
-		it, err := r.c.o.Work.Get(ctx, items[f].ID)
+		again := min(wakeAgain<<max(f.Wakes-1, 0), wakeAtMost).Milliseconds()
+		if (f.Woken == 0 || f.Last > f.Woken && now-f.Woken >= again) && now-asked[f.Template] >= wakeCause.Milliseconds() {
+			due = append(due, f)
+		}
+	}
+	if len(due) == 0 {
+		return nil
+	}
+	sort.SliceStable(due, func(i, j int) bool {
+		if a, b := rank(due[i].severity()), rank(due[j].severity()); a != b {
+			return a > b
+		}
+		return due[i].Woken < due[j].Woken
+	})
+	f := due[0]
+	its := []work.Item{items[f]}
+	for _, other := range faults {
+		if other != f && other.Template == f.Template {
+			its = append(its, items[other])
+		}
+	}
+	for i := range its {
+		// As it is now, with the severity show gave it.
+		it, err := r.c.o.Work.Get(ctx, its[i].ID)
 		if err != nil {
 			return err
 		}
-		its = append(its, it)
+		its[i] = it
 	}
 	if err := r.c.o.Wake(ctx, its); err != nil {
 		return err
 	}
-	for _, f := range faults {
-		f.Woken = r.now.UnixMilli()
-	}
-	return r.c.save(faults...)
+	f.Woken = now
+	f.Wakes = min(f.Wakes+1, 8)
+	return r.c.save(f)
 }
 
 // quiet is how long the fault has to stay away.
@@ -748,19 +835,22 @@ func (r *round) gone(ctx context.Context, f *fault) (bool, string) {
 	if silent < f.quiet() {
 		return false, ""
 	}
-	heard := f.Kind != KindLog || f.Build == r.c.o.Build || stillLogged(r.c.o.Code, f.Path, f.Template)
-	if heard && f.Successes >= needSuccesses {
+	heard, known := true, true
+	if f.Kind == KindLog && f.Build != r.c.o.Build {
+		heard, known = stillLogged(r.c.o.Code, f.Path, f.Template)
+	}
+	if (heard || !known && silent >= unreadQuiet) && f.Successes >= needSuccesses {
 		return true, fmt.Sprintf("quiet for %s, and it worked %d times since", silent.Round(time.Hour), f.Successes)
 	}
 	p := r.c.probe(f.Path)
 	if p == nil {
-		if !heard && !f.Unproven {
+		if known && !heard && !f.Unproven {
 			// Said once, so whoever works on it knows what is missing.
 			f.Unproven = true
 			if err := r.c.save(f); err == nil {
 				_, _ = r.c.o.Work.AddNote(ctx, work.Note{Item: f.Item, By: checkName, ExpiresAt: r.now.Add(linkWithin).Unix(),
 					Text: "The message of this fault is no longer logged as an error in " + f.Path +
-						", or that cannot be checked, so silence does not show it is gone. A probe for this path has to pass; none is registered."})
+						", so silence does not show it is gone. A probe for this path has to pass, and none is registered (selfcare.RegisterProbe); or the operator dismisses it."})
 			}
 		}
 		return false, ""
@@ -780,20 +870,37 @@ func (r *round) gone(ctx context.Context, f *fault) (bool, string) {
 }
 
 func (c *Checker) probe(path string) Probe {
-	if p := c.o.Probes[path]; p != nil {
-		return p
-	}
 	probesMu.Lock()
 	defer probesMu.Unlock()
-	return probes[path]
+	for {
+		if p := c.o.Probes[path]; p != nil {
+			return p
+		}
+		if p := probes[path]; p != nil {
+			return p
+		}
+		i := strings.LastIndex(strings.TrimSuffix(path, "/"), "/")
+		if i < 0 {
+			return nil
+		}
+		path = path[:i+1]
+	}
+}
+
+// removed: what failed no longer exists or was switched off, so it will never
+// work three times either.
+func (r *round) removed(f *fault) bool {
+	return r.c.o.Runs != nil && (f.Kind == KindRun || f.Kind == KindTurn) &&
+		r.now.UnixMilli()-f.Last >= minQuiet.Milliseconds() && !r.c.o.Runs(f.Path)
 }
 
 // close finishes the items whose every fault is gone.
 func (r *round) close(ctx context.Context, open []*fault, items map[*fault]work.Item) error {
 	type group struct {
-		faults []*fault
-		gone   bool
-		why    string
+		faults  []*fault
+		gone    bool
+		removed bool
+		why     string
 	}
 	groups, order := map[string]*group{}, []string{}
 	for _, f := range open {
@@ -804,6 +911,10 @@ func (r *round) close(ctx context.Context, open []*fault, items map[*fault]work.
 			groups[id], order = g, append(order, id)
 		}
 		g.faults = append(g.faults, f)
+		if r.removed(f) {
+			g.removed = true
+			continue
+		}
 		ok, why := r.gone(ctx, f)
 		g.gone, g.why = g.gone && ok, why
 	}
@@ -820,7 +931,12 @@ func (r *round) close(ctx context.Context, open []*fault, items map[*fault]work.
 		if err := r.c.save(g.faults...); err != nil {
 			return err
 		}
-		_, err := r.c.o.Work.Finish(ctx, work.Finish{Item: id, Fact: true, CheckPassed: true, Successes: least, Outcome: "Gone: " + g.why + "."})
+		var err error
+		if g.removed {
+			_, err = r.c.o.Work.Drop(ctx, id, r.me("it no longer runs"), "What failed was removed or switched off.")
+		} else {
+			_, err = r.c.o.Work.Finish(ctx, work.Finish{Item: id, By: r.me("its check passed"), Fact: true, CheckPassed: true, Successes: least, Outcome: "Gone: " + g.why + "."})
+		}
 		if errors.Is(err, work.ErrNotGone) {
 			// Something else about it was put on the item lately.
 			for _, f := range g.faults {

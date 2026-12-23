@@ -399,6 +399,7 @@ func AskDirect(ctx context.Context, cfg SessionConfig, prompt string) (string, e
 		history := &models.AIChatHistory{Messages: []models.AIMessage{{Role: models.User, Message: prompt}}}
 		resp, err := e.complete(ctx, history, nil)
 		if err == nil {
+			reportCall(ctx, cfg.Provider, nil)
 			// Paid for whatever comes of the reply.
 			reportUsage(cfg, cfg.Provider, cfg.Model, TokenInfo{InputTokens: resp.InputTokens, OutputTokens: resp.OutputTokens,
 				CacheReadTokens: resp.CacheReadTokens, CacheWriteTokens: resp.CacheWriteTokens})
@@ -409,5 +410,6 @@ func AskDirect(ctx context.Context, cfg SessionConfig, prompt string) (string, e
 			break
 		}
 	}
+	reportCall(ctx, cfg.Provider, last)
 	return "", last
 }
