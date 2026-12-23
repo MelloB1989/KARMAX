@@ -45,36 +45,56 @@ func (r *Router) Reask(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	ev, known := r.o.Words(ctx, row.BusID)
-	if !ok || !known {
-		return true, r.revise(row, d)
+	late := d
+	if d.Reason == ReasonNoAnswer { // else it was answered, and stopped before it was carried out
+		ev, known := r.o.Words(ctx, row.BusID)
+		if !ok || !known {
+			return true, r.revise(row, d)
+		}
+		if late, err = r.decide(ctx, own.Boundary, ev, nil, own.ID); err != nil {
+			return false, err
+		}
+		if late.Reason == ReasonNoAnswer || late.Reason == ReasonLimit {
+			return false, nil // still waiting
+		}
+		if err := r.keep(row, late); err != nil {
+			return false, err
+		}
 	}
-	late, err := r.decide(ctx, own.Boundary, ev, nil, own.ID)
-	if err != nil {
-		return false, err
-	}
-	if late.Reason == ReasonNoAnswer || late.Reason == ReasonLimit {
-		return false, nil // still waiting
-	}
-	if late.Chosen != "" {
-		_, err := r.svc.Join(ctx, own.ID, late.Chosen, router)
-		switch {
-		case err == nil:
-		case errors.Is(err, work.ErrBoundary), errors.Is(err, work.ErrNotSame), errors.Is(err, work.ErrState), errors.Is(err, work.ErrNotFound):
+	switch {
+	case !ok && own.ID == late.Chosen: // joined before the stop
+	case !ok:
+		return true, r.revise(row, Decision{How: work.Started, Reason: ReasonNoAnswer})
+	case late.Chosen != "":
+		if _, err := r.svc.Join(ctx, own.ID, late.Chosen, router); err != nil {
+			if ctx.Err() != nil {
+				return false, err
+			}
+			// Whatever the reason, the wait ends here: each new try would be
+			// paid for, and would hold up the events behind it.
+			r.log.Info("work: a late join was refused", zap.String("event", row.EventID), zap.String("item", late.Chosen), zap.Error(err))
 			late.Links = append([]work.Related{{Item: late.Chosen, P: late.P}}, late.Links...)
 			late.Chosen, late.How, late.Reason = "", work.Started, ReasonRefused
-		default:
-			return false, err
 		}
 	}
 	if l, ok := r.svc.(Linker); ok && len(late.Links) > 0 {
 		if err := l.Relate(ctx, first(late.Chosen, own.ID), late.Links, row.EventID); err != nil {
-			return false, err
+			r.log.Warn("work: could not add the links of a late decision", zap.String("event", row.EventID), zap.Error(err))
 		}
 	}
 	r.log.Info("work: routed late", zap.String("event", row.EventID), zap.String("item", first(late.Chosen, own.ID)),
 		zap.String("how", string(late.How)), zap.Float64("p", late.P), zap.Int("links", len(late.Links)))
 	return true, r.revise(row, late)
+}
+
+// keep stores the late answer before it is carried out, so that a crash does
+// not pay for it twice.
+func (r *Router) keep(row store.WorkDecisionRow, d Decision) error {
+	doc, err := json.Marshal(d)
+	if err != nil {
+		return err
+	}
+	return r.st.WorkTx(func(t *store.WorkTx) error { return t.KeepDecision(row.EventID, string(doc)) })
 }
 
 func (r *Router) revise(row store.WorkDecisionRow, d Decision) error {
@@ -88,7 +108,7 @@ func (r *Router) revise(row store.WorkDecisionRow, d Decision) error {
 	})
 }
 
-// untouched is the event's item when the event is still all there is to it:
+// untouched is the event's item, and whether the event is still all there is to it:
 // nobody claimed it, wrote on it or judged it, and nothing else joined.
 func (r *Router) untouched(ctx context.Context, eventID string) (work.Item, bool, error) {
 	var row store.WorkEventRow
@@ -100,14 +120,14 @@ func (r *Router) untouched(ctx context.Context, eventID string) (work.Item, bool
 		}
 		return err
 	})
-	if err != nil || !found || len(notes) > 0 {
+	if err != nil || !found {
 		return work.Item{}, false, err
 	}
 	it, err := r.svc.Get(ctx, row.ItemID)
 	if errors.Is(err, work.ErrNotFound) {
 		return it, false, nil
 	}
-	ok := it.Status == work.Open && it.Epoch == 0 && it.Owner.Kind == "" && it.Count == 1 && it.JoinedInto == "" &&
+	ok := len(notes) == 0 && it.Status == work.Open && it.Epoch == 0 && it.Owner.Kind == "" && it.Count == 1 && it.JoinedInto == "" &&
 		it.NextStep+it.WaitingFor+it.Summary+it.Outcome == "" && len(it.Helpers)+len(it.Watching)+len(it.NotSame) == 0
 	return it, ok, err
 }

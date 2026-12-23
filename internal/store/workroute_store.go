@@ -30,6 +30,12 @@ func (t *WorkTx) WaitingDecision(since int64) (WorkDecisionRow, bool, error) {
 WHERE waiting = 1 AND applied = 1 AND at >= ? ORDER BY at, placed, event_id LIMIT 1`, since), scanWorkDecision)
 }
 
+// KeepDecision stores a late answer that is still to be carried out.
+func (t *WorkTx) KeepDecision(eventID, doc string) error {
+	_, err := t.q.Exec(`UPDATE work_decisions SET doc = ? WHERE event_id = ? AND waiting = 1`, doc, eventID)
+	return err
+}
+
 // ReviseDecision ends a decision's wait: with the model's late answer in r.Doc
 // and in the route log, or as it was. A line a person has marked stays.
 func (t *WorkTx) ReviseDecision(r WorkDecisionRow, line WorkRouteRow) error {

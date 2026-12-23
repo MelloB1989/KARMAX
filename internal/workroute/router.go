@@ -195,7 +195,7 @@ func (r *Router) save(row store.WorkDecisionRow, d Decision, applied bool) (firs
 	row.Doc = string(doc)
 	if applied {
 		row.Applied = 1
-		if d.Reason == ReasonNoAnswer {
+		if d.Reason == ReasonNoAnswer && r.o.Decide != nil {
 			row.Waiting = 1
 		}
 	}

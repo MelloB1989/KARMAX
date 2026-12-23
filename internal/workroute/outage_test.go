@@ -65,6 +65,102 @@ func TestAnHourWithoutCredits(t *testing.T) {
 	}
 }
 
+// An hour of timeouts: no fault, few calls, and the events are asked about once
+// it is back.
+func TestAnHourWithoutAnAnswer(t *testing.T) {
+	g := newRig(t)
+	steps := outage(25)
+	g.route(steps, 0)
+	g.fail = context.DeadlineExceeded
+	for i := 1; i < len(steps); i++ {
+		if res := g.route(steps, i); !res.Placed.Created {
+			t.Fatalf("step %d: %+v", i, res.Decision)
+		}
+	}
+	if g.asked > 60 || len(g.faults()) != 0 {
+		t.Fatalf("%d calls, faults %+v", g.asked, g.faults())
+	}
+	g.fail = nil
+	g.clock.Add(2 * minute)
+	for i := 1; i < len(steps); i++ {
+		g.cur = steps[i]
+		if again, err := g.r.Reask(context.Background()); !again || err != nil {
+			t.Fatalf("event %d: %v %v", i, again, err)
+		}
+		if g.itemOf(g.id(i)) != g.itemOf(g.id(0)) {
+			t.Errorf("event %d did not join", i)
+		}
+	}
+}
+
+// brokenJoin fails a late join before or after the record made it.
+type brokenJoin struct {
+	*work.Engine
+	after bool
+	err   error
+	stop  func()
+}
+
+func (b brokenJoin) Join(ctx context.Context, from, into string, by work.Actor) (work.Item, error) {
+	if b.after {
+		if it, err := b.Engine.Join(ctx, from, into, by); err != nil {
+			return it, err
+		}
+	}
+	if b.stop != nil {
+		b.stop()
+	}
+	return work.Item{}, b.err
+}
+
+func missedOne(t *testing.T) (*rig, []*step) {
+	g := newRig(t)
+	steps := outage(2)
+	g.route(steps, 0)
+	g.fail = noCredits
+	g.route(steps, 1)
+	g.clock.Add(6 * minute)
+	g.fail, g.cur = nil, steps[1]
+	return g, steps
+}
+
+// A late join that keeps failing must not be paid for again and again.
+func TestALateJoinThatFailsEndsTheWait(t *testing.T) {
+	g, _ := missedOne(t)
+	g.r = New(brokenJoin{Engine: g.svc, err: errors.New("no")}, g.st, g.options(Tuned))
+	if again, err := g.r.Reask(context.Background()); !again || err != nil {
+		t.Fatalf("%v %v", again, err)
+	}
+	asked := g.asked
+	if again, _ := g.r.Reask(context.Background()); again || g.asked != asked {
+		t.Fatal("asked again")
+	}
+}
+
+func TestACrashAroundALateJoin(t *testing.T) {
+	for _, after := range []bool{false, true} {
+		g, _ := missedOne(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		g.r = New(brokenJoin{Engine: g.svc, after: after, err: context.Canceled, stop: cancel}, g.st, g.options(Tuned))
+		if _, err := g.r.Reask(ctx); err == nil {
+			t.Fatal("no crash")
+		}
+		g.restart(Tuned)
+		asked := g.asked
+		if again, err := g.r.Reask(context.Background()); !again || err != nil || g.asked != asked {
+			t.Fatalf("after %v: %v %v, %d more calls", after, again, err, g.asked-asked)
+		}
+		if g.itemOf(g.id(1)) != g.itemOf(g.id(0)) {
+			t.Errorf("after %v: not joined", after)
+		}
+		for _, r := range g.routes() {
+			if r.EventID == g.id(1) && (r.How != work.Judged || r.P != .95) {
+				t.Errorf("after %v: the log says %+v", after, r)
+			}
+		}
+	}
+}
+
 func TestOtherFailuresPauseToo(t *testing.T) {
 	g := newRig(t)
 	g.fail = context.DeadlineExceeded
