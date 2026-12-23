@@ -61,8 +61,9 @@ func (t *proposalDecideTool) Execute(_ context.Context, in map[string]any) (tool
 	return tools.SuccessResult(map[string]any{"id": id, "decision": decision, "title": p.Title}), nil
 }
 
-// proposalListTool reads the approvals KARMAX has asked for. Unlike deciding
-// one, reading them is open to every turn.
+// proposalListTool reads the approvals KARMAX has asked for. Their titles and
+// summaries are the operator's business, so it is lent like proposal.decide, and
+// also to turns no person's message started (see operatorTurnTools).
 type proposalListTool struct{ store *store.Store }
 
 func (t *proposalListTool) Manifest() tools.ToolManifest {
@@ -167,10 +168,31 @@ func isOperatorTurn(evt bus.Event, isOperatorChat func(agentID, chatID string) b
 	return false
 }
 
-// operatorTurnTools are the tools only the operator's own turns may hold.
+// startedByNobody reports a turn that no message from a person began: a timer, a
+// job, an alarm. A workflow's turn may be answering someone, so it is not one.
+func startedByNobody(evt bus.Event) bool {
+	if evt.Kind == bus.EventCommsMessage {
+		return false
+	}
+	if loop, _ := evt.Payload["loopkit"].(string); loop != "" {
+		return false
+	}
+	_, talking := bus.ConversationOf(evt)
+	return !talking
+}
+
+// operatorTurnTools are the tools held only by the operator's own turns and,
+// for reading approvals, by turns nobody's message started.
 func (rt *KarmaxRuntime) operatorTurnTools(evt bus.Event) []tools.Tool {
-	if rt.api == nil || rt.store == nil || !isOperatorTurn(evt, rt.isOperatorChat) {
+	if rt.api == nil || rt.store == nil {
 		return nil
 	}
-	return []tools.Tool{&proposalDecideTool{store: rt.store, decide: rt.api.DecideProposal}}
+	list := &proposalListTool{store: rt.store}
+	if isOperatorTurn(evt, rt.isOperatorChat) {
+		return []tools.Tool{&proposalDecideTool{store: rt.store, decide: rt.api.DecideProposal}, list}
+	}
+	if startedByNobody(evt) {
+		return []tools.Tool{list}
+	}
+	return nil
 }

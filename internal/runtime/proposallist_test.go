@@ -4,8 +4,29 @@ import (
 	"context"
 	"testing"
 
+	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/store"
 )
+
+func TestOnlyTurnsNoOutsiderStartedMayReadApprovals(t *testing.T) {
+	inConversation := func(kind bus.EventKind) bus.Event {
+		return bus.WithConversation(bus.NewEvent(kind, "a", map[string]any{}), bus.Conversation{Channel: "gchat", ID: "spaces/x", Person: "someone"})
+	}
+	for name, c := range map[string]struct {
+		evt  bus.Event
+		want bool
+	}{
+		"a timer":                     {bus.NewEvent("timer.fired", "a", map[string]any{}), true},
+		"an alarm":                    {bus.NewEvent("webhook.fired", "a", map[string]any{"source": "alarms"}), true},
+		"a chat with no known sender": {bus.NewEvent(bus.EventCommsMessage, "a", map[string]any{}), false},
+		"a message on an account":     {inConversation("webhook.fired"), false},
+		"a workflow's turn":           {bus.NewEvent("timer.fired", "a", map[string]any{"loopkit": "chat-loop"}), false},
+	} {
+		if got := startedByNobody(c.evt); got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+}
 
 func TestProposalListShowsPendingByDefaultAndChangesNothing(t *testing.T) {
 	db := testStore(t)
