@@ -57,7 +57,7 @@ func inboundEvents(t *testing.T, s *store.Store) int {
 func TestAStoredButUnpublishedMessageIsPublishedAgain(t *testing.T) {
 	ch, s := startRepublishing(t, true, true)
 	for i := 0; i < 2; i++ {
-		ch.inbox <- Message{ID: "m1", ChannelID: "chat-1", Direction: Inbound, Content: "hello", Timestamp: time.Now()}
+		ch.inbox <- Message{ID: "m1", ChannelID: "chat-1", Direction: Inbound, Content: "hello", Timestamp: time.Now().Add(-time.Minute)}
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for inboundEvents(t, s) == 0 && time.Now().Before(deadline) {
@@ -75,8 +75,8 @@ func TestAStoredButUnpublishedMessageIsPublishedAgain(t *testing.T) {
 
 // With the switch off, a redelivery is ignored as before.
 func TestWithoutDurableAckARedeliveryIsIgnored(t *testing.T) {
-	ch, s := startRepublishing(t, false, true)
-	ch.inbox <- Message{ID: "m1", ChannelID: "chat-1", Direction: Inbound, Content: "hello", Timestamp: time.Now()}
+	ch, s := startRepublishing(t, false, false)
+	ch.inbox <- Message{ID: "m1", ChannelID: "chat-1", Direction: Inbound, Content: "hello", Timestamp: time.Now().Add(-time.Minute)}
 	time.Sleep(300 * time.Millisecond)
 	if n := inboundEvents(t, s); n != 0 {
 		t.Fatalf("%d events, want none", n)
@@ -88,7 +88,7 @@ func TestWithoutDurableAckARedeliveryIsIgnored(t *testing.T) {
 func TestAMessageFromBeforeTheSwitchDoesNotRunTwice(t *testing.T) {
 	ch, s := startRepublishing(t, true, false)
 	acked := make(chan error, 1)
-	ch.inbox <- Message{ID: "m1", ChannelID: "chat-1", Direction: Inbound, Content: "hello", Timestamp: time.Now(),
+	ch.inbox <- Message{ID: "m1", ChannelID: "chat-1", Direction: Inbound, Content: "hello", Timestamp: time.Now().Add(-time.Minute),
 		Done: func(err error) { acked <- err }}
 	select {
 	case err := <-acked:

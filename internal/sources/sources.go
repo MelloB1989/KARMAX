@@ -65,6 +65,9 @@ type Event struct {
 	// Thread is the provider's id of the thread the item replies in; empty
 	// when it is in none.
 	Thread string
+	// Recurs marks a key that comes again once its seen mark lapses (a spike
+	// of the same issue): each time, at At, is an item of its own.
+	Recurs bool
 	Data   map[string]any
 }
 
@@ -114,11 +117,9 @@ func (e Event) BusEvent(agentID string) bus.Event {
 		ev.Payload[comms.PayloadThread] = e.Thread
 	}
 	ev = bus.WithConversation(ev, e.Conversation)
-	if comms.DurableAck() {
-		// The same item always has the same id, so publishing it again
-		// after a crash between publishing and marking it seen is a no-op.
-		ev.ID = EventID(e)
-	}
+	// The same item always has the same id, so publishing it again after
+	// its seen mark failed, or a crash between the two, is a no-op.
+	ev.ID = EventID(e)
 	ev.Meta = map[string]string{"source": e.Source, "account": e.Account}
 	return ev
 }
@@ -133,7 +134,11 @@ const ReadOnly = "a source only reads: sends on its account go through acting to
 
 // EventID is an item's bus id: its source, account and key.
 func EventID(e Event) string {
-	return "src:" + e.Source + ":" + strings.ToLower(e.Account) + ":" + e.Key
+	id := "src:" + e.Source + ":" + strings.ToLower(e.Account) + ":" + e.Key
+	if e.Recurs {
+		id += "@" + e.At.UTC().Format(time.RFC3339)
+	}
+	return id
 }
 
 // WatchedSince is the event as seen by KARMAX watching its account since

@@ -246,6 +246,9 @@ func TestAnErrorIsToldOncePerCooldown(t *testing.T) {
 	if len(h.ofType("error.spike")) != 2 || len(h.ofType("error.new")) != 1 {
 		t.Errorf("after the cool-down: %d spikes, %d new; want 2 and 1", len(h.ofType("error.spike")), len(h.ofType("error.new")))
 	}
+	if s := h.ofType("error.spike"); len(s) == 2 && sources.EventID(s[0]) == sources.EventID(s[1]) {
+		t.Errorf("the second spike has the first's bus id %s, so the bus would drop it", sources.EventID(s[0]))
+	}
 }
 
 // An insight alert going off is urgent, once per time it goes off.
