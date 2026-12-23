@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,11 +10,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"text/tabwriter"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 )
 
 // savedFleet is a fleetd this machine reached on a tailnet: the one every
@@ -23,6 +27,8 @@ type savedFleet struct {
 	URL     string    `json:"url"`
 	Host    string    `json:"host"`
 	Reached time.Time `json:"reached,omitzero"`
+	Label   string    `json:"label,omitempty"`   // fleets name's
+	Profile string    `json:"profile,omitempty"` // the Tailscale account it was last seen on
 }
 
 // fleetsFile keeps the saved fleets, one per tailnet, beside serverFile.
@@ -90,11 +96,23 @@ func saveFleets(fleets []savedFleet) error {
 	return os.Rename(tmp.Name(), p)
 }
 
-// saveFleet saves f as its tailnet's fleet, in place of any other.
+// savingFleets is held from a read of the saved fleets to the write of what it became.
+var savingFleets sync.Mutex
+
+// saveFleet saves f as its tailnet's fleet, in place of any other, whose
+// label and account it keeps when it has none.
 func saveFleet(f savedFleet) error {
+	savingFleets.Lock()
+	defer savingFleets.Unlock()
 	all := loadFleets()
 	for i := range all {
 		if all[i].Tailnet == f.Tailnet {
+			if f.Label == "" {
+				f.Label = all[i].Label
+			}
+			if f.Profile == "" {
+				f.Profile = all[i].Profile
+			}
 			all[i] = f
 			return saveFleets(all)
 		}
@@ -104,14 +122,21 @@ func saveFleet(f savedFleet) error {
 
 // touchFleet records that tailnet's fleet answered at t.
 func touchFleet(tailnet string, t time.Time) {
+	_ = editFleet(tailnet, func(f *savedFleet) { f.Reached = t })
+}
+
+// editFleet changes tailnet's saved fleet, when there is one.
+func editFleet(tailnet string, edit func(f *savedFleet)) error {
+	savingFleets.Lock()
+	defer savingFleets.Unlock()
 	all := loadFleets()
 	for i := range all {
 		if all[i].Tailnet == tailnet {
-			all[i].Reached = t
-			_ = saveFleets(all)
-			return
+			edit(&all[i])
+			return saveFleets(all)
 		}
 	}
+	return nil
 }
 
 // A fleet's own files, under fleetDir; the first two are also the single ones' names.
@@ -330,10 +355,284 @@ func fleetWithURL(u string) (savedFleet, bool) {
 	return got[0], true
 }
 
-// fleetsCmd: fleets [--json] | fleets forget <tailnet>. Lists the fleet
-// saved for each tailnet, how traffic to the current one flows, and marks it.
+// switchRefusal is why this machine may not switch fleets; nil when it may.
+func switchRefusal(all []savedFleet) error {
+	if why := fleetHost(); why != "" {
+		return fmt.Errorf("this machine is a fleet host (%s): switching its Tailscale account would cut fleetd off from its agents and users; switch on the machine you work from", why)
+	}
+	switch len(all) {
+	case 0:
+		return errors.New("no fleets saved: fleetctl connect http://<fleetd host>:7878 saves one")
+	case 1:
+		return fmt.Errorf("only one fleet is saved (%s): nothing to switch to; on the other tailnet, fleetctl connect http://<fleetd host>:7878 saves it", all[0].Tailnet)
+	}
+	return nil
+}
+
+// findFleet is the fleet q names: by tailnet, else label, else host.
+func findFleet(all []savedFleet, q string) (savedFleet, error) {
+	for _, name := range []func(savedFleet) string{
+		func(f savedFleet) string { return f.Tailnet },
+		func(f savedFleet) string { return f.Label },
+		func(f savedFleet) string { return f.Host },
+	} {
+		var got []savedFleet
+		var tns []string
+		for _, f := range all {
+			if n := name(f); n != "" && strings.EqualFold(n, q) {
+				got, tns = append(got, f), append(tns, f.Tailnet)
+			}
+		}
+		switch {
+		case len(got) == 1:
+			return got[0], nil
+		case len(got) > 1:
+			return savedFleet{}, fmt.Errorf("%q is several fleets (%s): name its tailnet", q, strings.Join(tns, ", "))
+		}
+	}
+	return savedFleet{}, fmt.Errorf("no saved fleet is %q: fleetctl fleets lists them", q)
+}
+
+// tailscaleCLI is the tailscale command: FLEETCTL_TAILSCALE_CLI names it
+// ("off" none); unset, tailnet.FindCLI looks.
+func tailscaleCLI() (string, error) {
+	switch v := os.Getenv("FLEETCTL_TAILSCALE_CLI"); v {
+	case "off":
+		return "", tailnet.ErrNoCLI
+	case "":
+		return tailnet.FindCLI()
+	default:
+		return v, nil
+	}
+}
+
+// cliName is cli as a person would type it.
+func cliName(cli string) string {
+	if p, err := exec.LookPath("tailscale"); err == nil && p == cli {
+		return "tailscale"
+	}
+	return cli
+}
+
+// matchProfile is the Tailscale account to switch to for f: the one it was
+// last seen on (byID), else the one that shows its tailnet.
+func matchProfile(ps []tailnet.Profile, f savedFleet, cmd string) (p tailnet.Profile, byID bool, err error) {
+	var on []tailnet.Profile
+	var here, lists []string
+	for _, p := range ps {
+		if f.Profile != "" && p.ID == f.Profile {
+			return p, true, nil
+		}
+		if strings.EqualFold(p.Tailnet, f.Tailnet) {
+			on, here = append(on, p), append(here, p.ID+" "+p.Account)
+		}
+		lists = append(lists, p.ID+" "+p.Tailnet)
+	}
+	switch {
+	case len(on) == 1:
+		return on[0], false, nil
+	case len(on) > 1:
+		return tailnet.Profile{}, false, fmt.Errorf("several Tailscale accounts here are on tailnet %s (%s): run %s switch <ID> with the one you want", f.Tailnet, strings.Join(here, ", "), cmd)
+	case len(lists) == 0:
+		lists = []string{"none"}
+	}
+	return tailnet.Profile{}, false, fmt.Errorf("no Tailscale account here shows tailnet %s (it lists %s): run %s switch <ID> of its account, or %s login to add it; fleetctl remembers the account once you are on it",
+		f.Tailnet, strings.Join(lists, ", "), cmd, cmd)
+}
+
+// How long a switch waits for the new fleet, how often it looks, and how long one tailscale run may take.
+var (
+	switchWait = 30 * time.Second
+	switchPoll = 250 * time.Millisecond
+	cliWait    = 15 * time.Second
+)
+
+// fleetAt is where fleetctl is now: a tailnet and its fleetd, "" for what is not known.
+type fleetAt func(ctx context.Context) (tailnet, base string)
+
+// tailscaledAt is the tailnet tailscaled says, and the fleet saved for it.
+func tailscaledAt(ts tailnet.Statuser) fleetAt {
+	return func(ctx context.Context) (string, string) {
+		st, err := upStatus(ctx, ts, false)
+		if err != nil {
+			return "", ""
+		}
+		f, _ := fleetOn(st.Tailnet)
+		return st.Tailnet, f.URL
+	}
+}
+
+// Where a switch ended up instead.
+var (
+	errNotMoved  = errors.New("Tailscale did not move")
+	errElsewhere = errors.New("Tailscale moved elsewhere")
+)
+
+type switchError struct {
+	kind error
+	msg  string
+}
+
+func (e *switchError) Error() string { return e.msg }
+func (e *switchError) Unwrap() error { return e.kind }
+
+// awaitFleet waits until fleetctl is on to, from from, and its fleetd says who this is.
+func awaitFleet(ctx context.Context, to savedFleet, from string, at fleetAt) (whoAnswer, error) {
+	wctx, cancel := context.WithTimeout(ctx, switchWait)
+	defer cancel()
+	on, last := "", errors.New("no answer")
+	for {
+		tn, base := at(wctx)
+		if wctx.Err() == nil {
+			on = tn
+		}
+		switch {
+		case tn == to.Tailnet && base != "":
+			pctx, stop := context.WithTimeout(wctx, 3*time.Second)
+			who, err := probeWhoami(pctx, base)
+			stop()
+			if err == nil {
+				return who, nil
+			}
+			if wctx.Err() == nil {
+				last = err
+			}
+		case tn == "" || tn == to.Tailnet || tn == from:
+		default:
+			return whoAnswer{}, &switchError{errElsewhere, fmt.Sprintf("Tailscale moved to tailnet %s, not %s: something else switched it; fleetctl follows where it is", tn, to.Tailnet)}
+		}
+		select {
+		case <-time.After(switchPoll):
+			continue
+		case <-wctx.Done():
+		}
+		switch {
+		case ctx.Err() != nil:
+			return whoAnswer{}, ctx.Err()
+		case on == to.Tailnet:
+			return whoAnswer{}, fmt.Errorf("on tailnet %s, but its fleetd (%s) did not answer in %s: %w", to.Tailnet, to.URL, switchWait, last)
+		}
+		where := "it is not up"
+		if on != "" {
+			where = "it is on " + on
+		}
+		return whoAnswer{}, &switchError{errNotMoved, fmt.Sprintf("Tailscale did not move to tailnet %s in %s (%s)", to.Tailnet, switchWait, where)}
+	}
+}
+
+// switchFleet asks Tailscale to move from from to to's account, and waits
+// until at is there and its fleetd answers. Its error says what to run.
+func switchFleet(ctx context.Context, to savedFleet, from string, at fleetAt) (whoAnswer, error) {
+	cli, err := tailscaleCLI()
+	if err != nil {
+		return whoAnswer{}, fmt.Errorf("no tailscale command here: pick tailnet %s in the Tailscale app's account menu (fleetctl follows), or install the CLI and run tailscale switch --list", to.Tailnet)
+	}
+	cmd := cliName(cli)
+	cctx, cancel := context.WithTimeout(ctx, cliWait)
+	ps, err := tailnet.Profiles(cctx, cli)
+	cancel()
+	if err != nil {
+		return whoAnswer{}, fmt.Errorf("could not list Tailscale's accounts (%w): run %s switch --list, then %s switch <ID> of tailnet %s's row", err, cmd, cmd, to.Tailnet)
+	}
+	for _, p := range ps {
+		if f, ok := fleetOn(from); ok && p.Current && p.ID != f.Profile {
+			_ = editFleet(from, func(f *savedFleet) { f.Profile = p.ID })
+		}
+	}
+	p, byID, err := matchProfile(ps, to, cmd)
+	if err != nil {
+		return whoAnswer{}, err
+	}
+	cctx, cancel = context.WithTimeout(ctx, cliWait)
+	err = tailnet.Switch(cctx, cli, p.ID)
+	cancel()
+	if err != nil {
+		return whoAnswer{}, fmt.Errorf("tailscale switch failed (%w): run %s switch %s", err, cmd, p.ID)
+	}
+	who, err := awaitFleet(ctx, to, from, at)
+	if errors.Is(err, errNotMoved) {
+		return who, fmt.Errorf("%w: run %s switch %s, or pick it in the Tailscale app", err, cmd, p.ID)
+	}
+	if errors.Is(err, errElsewhere) && byID {
+		_ = editFleet(to.Tailnet, func(f *savedFleet) { f.Profile = "" })
+	}
+	if err != nil {
+		return who, err
+	}
+	saveLast(to.Tailnet)
+	return who, editFleet(to.Tailnet, func(f *savedFleet) { f.Profile, f.Reached = p.ID, time.Now() })
+}
+
+// useFleet is fleets use <fleet>.
+func useFleet(q string) error {
+	all := loadFleets()
+	if err := switchRefusal(all); err != nil {
+		return err
+	}
+	to, err := findFleet(all, q)
+	if err != nil {
+		return err
+	}
+	ts, err := tailscaled()
+	if err != nil {
+		return fmt.Errorf("fleetctl cannot see Tailscale here (%w): pick tailnet %s in the Tailscale app's account menu", err, to.Tailnet)
+	}
+	from := ""
+	if st, err := currentTailnet(false); err == nil {
+		from = st.Tailnet
+	}
+	if from == to.Tailnet {
+		fmt.Printf("already on tailnet %s: fleetd %s\n", to.Tailnet, to.Host)
+		return nil
+	}
+	fmt.Fprintf(os.Stderr, "switching Tailscale to tailnet %s…\n", to.Tailnet)
+	who, err := switchFleet(context.Background(), to, from, tailscaledAt(ts))
+	if err != nil {
+		return err
+	}
+	as := who.Scope
+	if as == "full" {
+		as = "admin"
+	}
+	fmt.Printf("now on tailnet %s: fleetd %s, as %s\n", to.Tailnet, to.Host, as)
+	return nil
+}
+
+// nameFleet is fleets name <fleet> <label>.
+func nameFleet(q, label string) error {
+	f, err := findFleet(loadFleets(), q)
+	if err != nil {
+		return err
+	}
+	label = strings.Join(strings.Fields(label), " ")
+	if err := editFleet(f.Tailnet, func(f *savedFleet) { f.Label = label }); err != nil {
+		return err
+	}
+	if label == "" {
+		fmt.Printf("tailnet %s has no name now\n", f.Tailnet)
+		return nil
+	}
+	fmt.Printf("tailnet %s is now called %s\n", f.Tailnet, label)
+	return nil
+}
+
+// fleetsCmd: fleets [--json] | fleets forget <tailnet> | fleets use <fleet> |
+// fleets name <fleet> <label>. Lists the fleet saved for each tailnet, how
+// traffic to the current one flows, and marks it.
 func fleetsCmd(args []string) error {
-	const use = "usage: fleetctl fleets [--json] | fleetctl fleets forget <tailnet>"
+	const use = "usage: fleetctl fleets [--json] | fleetctl fleets forget <tailnet> | fleetctl fleets use <fleet> | fleetctl fleets name <fleet> <label>"
+	if len(args) > 0 && args[0] == "use" {
+		if len(args) != 2 {
+			return errors.New(use)
+		}
+		return useFleet(args[1])
+	}
+	if len(args) > 0 && args[0] == "name" {
+		if len(args) != 3 {
+			return errors.New(use)
+		}
+		return nameFleet(args[1], args[2])
+	}
 	if len(args) > 0 && args[0] == "forget" {
 		if len(args) != 2 {
 			return errors.New(use)
@@ -362,6 +661,7 @@ func fleetsCmd(args []string) error {
 	st, _ := currentTailnet(true)
 	for _, f := range loadFleets() {
 		r := fleetRow{savedFleet: f}
+		r.Dir, _ = fleetDir(f.Tailnet)
 		if st != nil && st.Tailnet == f.Tailnet {
 			r.Current, r.Path = true, pathTo(st, f.URL, f.Host)
 		}
@@ -386,20 +686,24 @@ type fleetRow struct {
 	savedFleet
 	Path    string `json:"path,omitempty"`
 	Current bool   `json:"current"`
+	Dir     string `json:"dir"` // its own files: operator.token, the TUI's choices
 }
 
 func printFleets(w io.Writer, rows []fleetRow, now time.Time) {
 	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "  TAILNET\tHOST\tURL\tPATH\tREACHED")
+	fmt.Fprintln(tw, "  TAILNET\tNAME\tHOST\tURL\tPATH\tREACHED")
 	for _, r := range rows {
-		mark, path := " ", r.Path
+		mark, path, name := " ", r.Path, r.Label
+		if name == "" {
+			name = "-"
+		}
 		if r.Current {
 			mark = "*"
 		}
 		if path == "" {
 			path = "-"
 		}
-		fmt.Fprintf(tw, "%s %s\t%s\t%s\t%s\t%s\n", mark, r.Tailnet, r.Host, r.URL, path, seenAgo(r.Reached, now))
+		fmt.Fprintf(tw, "%s %s\t%s\t%s\t%s\t%s\t%s\n", mark, r.Tailnet, name, r.Host, r.URL, path, seenAgo(r.Reached, now))
 	}
 	_ = tw.Flush()
 }
