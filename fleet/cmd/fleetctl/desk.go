@@ -17,25 +17,33 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/claudehooks"
 )
 
-const deskUsage = `usage: fleetctl desk hooks --print | --install`
+const deskUsage = `usage: fleetctl desk hooks --print | --install | --uninstall`
 
 // deskCmd is `fleetctl desk`:
 //
 //	fleetctl desk hooks --print      the desk's hooks that keep Claude Code from waiting, as a settings fragment
 //	fleetctl desk hooks --install    merge them into this machine's ~/.claude/settings.json
+//	fleetctl desk hooks --uninstall  take out what --install added, and nothing else
 func deskCmd(args []string) error {
 	if len(args) == 0 || args[0] != "hooks" {
 		return errors.New(deskUsage)
 	}
-	var show, install bool
+	var show, install, uninstall bool
 	_, pos, err := flags("desk hooks", args[1:], func(fs *flag.FlagSet) {
 		fs.BoolVar(&show, "print", false, "print the hooks as a settings fragment")
 		fs.BoolVar(&install, "install", false, "merge them into ~/.claude/settings.json, keeping a backup")
+		fs.BoolVar(&uninstall, "uninstall", false, "take what --install added out of ~/.claude/settings.json, keeping a backup")
 	})
 	if err != nil {
 		return err
 	}
-	if len(pos) > 0 || show == install {
+	asked := 0
+	for _, f := range []bool{show, install, uninstall} {
+		if f {
+			asked++
+		}
+	}
+	if len(pos) > 0 || asked != 1 {
 		return errors.New(deskUsage)
 	}
 	if runtime.GOOS == "windows" {
@@ -53,12 +61,15 @@ func deskCmd(args []string) error {
 		return err
 	}
 	if show {
-		b, _, err := mergeHooks(nil, continuePath(dir))
+		b, _, _, err := mergeHooks(nil, continuePath(dir))
 		if err != nil {
 			return err
 		}
 		_, err = os.Stdout.Write(b)
 		return err
+	}
+	if uninstall {
+		return uninstallHooks(os.Stdout, dir, time.Now())
 	}
 	return installHooks(os.Stdout, dir, time.Now())
 }
@@ -66,28 +77,69 @@ func deskCmd(args []string) error {
 // continuePath is the StopFailure hook's script in a Claude Code config directory.
 func continuePath(dir string) string { return filepath.Join(dir, "fleet", "desk-continue.sh") }
 
-// installHooks merges the hooks into dir's settings.json and says on w what changed.
-func installHooks(w io.Writer, dir string, now time.Time) error {
-	file := filepath.Join(dir, "settings.json")
+// recordPath is where --install notes what of the settings is its own beside its hooks, for --uninstall.
+func recordPath(dir string) string { return filepath.Join(dir, "fleet", "desk-hooks.json") }
+
+// record is what --install added: the EnterPlanMode rule, and the objects and lists it had to make, by dotted path.
+type record struct {
+	PlanRule bool     `json:"plan_rule"`
+	Made     []string `json:"made"`
+}
+
+// readSettings is dir's settings.json, past a link: nil for none.
+func readSettings(dir string) (file string, old []byte, mode os.FileMode, err error) {
+	file, mode = filepath.Join(dir, "settings.json"), 0o600
 	if p, err := filepath.EvalSymlinks(file); err == nil {
 		file = p // a dotfiles link stays one
 	} else if _, lerr := os.Lstat(file); lerr == nil {
-		return fmt.Errorf("%s: %w", file, err)
+		return "", nil, 0, fmt.Errorf("%s: %w", file, err)
 	}
-	mode := os.FileMode(0o600)
-	old, err := os.ReadFile(file)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-	case err != nil:
-		return err
-	default:
-		fi, err := os.Stat(file)
+	old, err = os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return file, nil, mode, nil
+	}
+	if err != nil {
+		return "", nil, 0, err
+	}
+	fi, err := os.Stat(file)
+	if err != nil {
+		return "", nil, 0, err
+	}
+	return file, old, fi.Mode().Perm(), nil
+}
+
+// writeSettings puts merged in place of old, which it keeps as a backup.
+func writeSettings(w io.Writer, file string, old, merged []byte, mode os.FileMode, now time.Time) error {
+	if old != nil {
+		first := file + ".bak-" + now.Format("20060102-150405")
+		backup := first
+		f, err := os.OpenFile(backup, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+		for n := 2; errors.Is(err, os.ErrExist) && n < 100; n++ {
+			backup = fmt.Sprintf("%s-%d", first, n)
+			f, err = os.OpenFile(backup, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+		}
 		if err != nil {
 			return err
 		}
-		mode = fi.Mode().Perm()
+		_, err = f.Write(old)
+		if err = errors.Join(err, f.Close()); err != nil {
+			return err
+		}
+		fmt.Fprintf(w, "backup: %s\n", backup)
 	}
-	merged, added, err := mergeHooks(old, continuePath(dir))
+	if b, err := os.ReadFile(file); (err != nil && !errors.Is(err, os.ErrNotExist)) || !bytes.Equal(b, old) {
+		return fmt.Errorf("%s changed meanwhile; nothing was changed: run it again", file)
+	}
+	return replaceFile(file, merged, mode)
+}
+
+// installHooks merges the hooks into dir's settings.json and says on w what changed.
+func installHooks(w io.Writer, dir string, now time.Time) error {
+	file, old, mode, err := readSettings(dir)
+	if err != nil {
+		return err
+	}
+	merged, added, rec, err := mergeHooks(old, continuePath(dir))
 	if err != nil {
 		return fmt.Errorf("%s: %w; nothing was changed", file, err)
 	}
@@ -105,29 +157,61 @@ func installHooks(w io.Writer, dir string, now time.Time) error {
 		fmt.Fprintf(w, "%s has the hooks already\n", file)
 		return nil
 	}
-	if old != nil {
-		backup := file + ".bak-" + now.Format("20060102-150405")
-		f, err := os.OpenFile(backup, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
-		if err != nil {
-			return err
-		}
-		_, err = f.Write(old)
-		if err = errors.Join(err, f.Close()); err != nil {
-			return err
-		}
-		fmt.Fprintf(w, "backup: %s\n", backup)
-	}
-	if b, err := os.ReadFile(file); (err != nil && !errors.Is(err, os.ErrNotExist)) || !bytes.Equal(b, old) {
-		return fmt.Errorf("%s changed meanwhile; nothing was changed: run it again", file)
-	}
-	if err := replaceFile(file, merged, mode); err != nil {
+	if err := writeSettings(w, file, old, merged, mode, now); err != nil {
 		return err
 	}
 	fmt.Fprintf(w, "added to %s:\n", file)
 	for _, a := range added {
 		fmt.Fprintf(w, "+ %s\n", a)
 	}
-	fmt.Fprintln(w, "sessions started from now on have them")
+	was, _ := readRecord(dir)
+	rec.PlanRule = rec.PlanRule || was.PlanRule
+	rec.Made = append(was.Made, rec.Made...)
+	if err := replaceFile(recordPath(dir), rawJSON(rec), 0o600); err != nil {
+		return fmt.Errorf("the hooks are in, but --uninstall will leave the EnterPlanMode rule: %w", err)
+	}
+	fmt.Fprintln(w, "running sessions pick them up within seconds, new ones start with them")
+	return nil
+}
+
+// readRecord is what --install noted in dir, and whether it did.
+func readRecord(dir string) (rec record, ok bool) {
+	b, err := os.ReadFile(recordPath(dir))
+	return rec, err == nil && json.Unmarshal(b, &rec) == nil
+}
+
+// uninstallHooks takes out of dir's settings.json what installHooks added, and says on w what changed.
+func uninstallHooks(w io.Writer, dir string, now time.Time) error {
+	file, old, mode, err := readSettings(dir)
+	if err != nil {
+		return err
+	}
+	rec, noted := readRecord(dir)
+	left, removed, err := unmergeHooks(old, continuePath(dir), rec)
+	if err != nil {
+		return fmt.Errorf("%s: %w; nothing was changed", file, err)
+	}
+	if len(removed) == 0 {
+		fmt.Fprintf(w, "%s has none of the hooks\n", file)
+	} else {
+		if err := writeSettings(w, file, old, left, mode, now); err != nil {
+			return err
+		}
+		fmt.Fprintf(w, "removed from %s:\n", file)
+		for _, r := range removed {
+			fmt.Fprintf(w, "- %s\n", r)
+		}
+		if !noted {
+			fmt.Fprintln(w, "a permissions.deny rule EnterPlanMode, if there, was left: nothing says --install added it")
+		}
+		fmt.Fprintln(w, "running sessions drop them within seconds")
+	}
+	if _, err := os.Stat(continuePath(dir)); err == nil {
+		fmt.Fprintf(w, "%s was left: a lead's session may run it\n", continuePath(dir))
+	}
+	if err := os.Remove(recordPath(dir)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	return nil
 }
 
@@ -147,89 +231,168 @@ func replaceFile(path string, b []byte, mode os.FileMode) error {
 	return err
 }
 
-// mergeHooks is a settings.json (nil for none) with the hooks in it, everything else and its order kept, and a line
-// for each change; the same bytes and no line when it has them already.
-func mergeHooks(old []byte, script string) (merged []byte, added []string, err error) {
-	top := object{}
+// ourHook is one hook of ours: its event, and marks of which one is in every version of its command.
+type ourHook struct {
+	event string
+	marks []string
+	entry claudehooks.Entry
+}
+
+func ourHooks(script string) []ourHook {
+	return []ourHook{
+		{"StopFailure", []string{filepath.Base(script)}, claudehooks.StopFailure(script)},
+		{"PermissionRequest", claudehooks.DenyMarks, claudehooks.PermissionRequest()},
+	}
+}
+
+// settings is a settings.json taken apart where the hooks go.
+type settings struct {
+	top, perms, hooks object
+	deny              []json.RawMessage
+}
+
+func parseSettings(old []byte) (s settings, err error) {
 	if len(bytes.TrimSpace(old)) > 0 {
-		if top, err = parseObject(old); err != nil {
-			return nil, nil, err
+		if s.top, err = parseObject(old); err != nil {
+			return s, err
 		}
 	}
+	if s.perms, err = parseObject(s.top.get("permissions")); err != nil {
+		return s, fmt.Errorf("permissions: %w", err)
+	}
+	if s.deny, err = parseArray(s.perms.get("deny")); err != nil {
+		return s, fmt.Errorf("permissions.deny: %w", err)
+	}
+	if s.hooks, err = parseObject(s.top.get("hooks")); err != nil {
+		return s, fmt.Errorf("hooks: %w", err)
+	}
+	return s, nil
+}
 
-	perms, err := parseObject(top.get("permissions"))
+func isPlanRule(r json.RawMessage) bool { return asString(r) == "EnterPlanMode" }
+
+// mergeHooks is a settings.json (nil for none) with the hooks in it, everything else and its order kept, a line for
+// each change, and the record of them; the same bytes and no line when it has them already.
+func mergeHooks(old []byte, script string) (merged []byte, added []string, rec record, err error) {
+	s, err := parseSettings(old)
 	if err != nil {
-		return nil, nil, fmt.Errorf("permissions: %w", err)
+		return nil, nil, rec, err
 	}
-	deny, err := parseArray(perms.get("deny"))
-	if err != nil {
-		return nil, nil, fmt.Errorf("permissions.deny: %w", err)
+	made := func(o object, key, path string) {
+		if o.get(key) == nil {
+			rec.Made = append(rec.Made, path)
+		}
 	}
-	if !slices.ContainsFunc(deny, func(r json.RawMessage) bool { return asString(r) == "EnterPlanMode" }) {
-		perms.set("deny", rawJSON(append(deny, rawJSON("EnterPlanMode"))))
-		top.set("permissions", rawJSON(perms))
+	if !slices.ContainsFunc(s.deny, isPlanRule) {
+		made(s.top, "permissions", "permissions")
+		made(s.perms, "deny", "permissions.deny")
+		s.perms.set("deny", rawJSON(append(s.deny, rawJSON("EnterPlanMode"))))
+		s.top.set("permissions", rawJSON(s.perms))
 		added = append(added, `permissions.deny: "EnterPlanMode"`)
+		rec.PlanRule = true
 	}
-
-	hooks, err := parseObject(top.get("hooks"))
-	if err != nil {
-		return nil, nil, fmt.Errorf("hooks: %w", err)
-	}
-	for _, h := range []struct {
-		event, mark string // mark is in every version of the hook's command
-		entry       claudehooks.Entry
-	}{
-		{"StopFailure", filepath.Base(script), claudehooks.StopFailure(script)},
-		{"PermissionRequest", claudehooks.DenyMark, claudehooks.PermissionRequest()},
-	} {
-		entries, err := parseArray(hooks.get(h.event))
+	for _, h := range ourHooks(script) {
+		entries, err := parseArray(s.hooks.get(h.event))
 		if err != nil {
-			return nil, nil, fmt.Errorf("hooks.%s: %w", h.event, err)
+			return nil, nil, rec, fmt.Errorf("hooks.%s: %w", h.event, err)
 		}
-		entries, has, err := withoutStale(entries, h.mark, h.entry.Hooks[0].Command)
+		others, ours, err := withoutOurs(entries, h.marks)
 		if err != nil {
-			return nil, nil, fmt.Errorf("hooks.%s: %w", h.event, err)
+			return nil, nil, rec, fmt.Errorf("hooks.%s: %w", h.event, err)
 		}
-		if has {
+		if slices.Contains(ours, h.entry.Hooks[0].Command) {
 			continue
 		}
-		hooks.set(h.event, rawJSON(append(entries, rawJSON(h.entry))))
-		top.set("hooks", rawJSON(hooks))
+		made(s.top, "hooks", "hooks")
+		made(s.hooks, h.event, "hooks."+h.event)
+		s.hooks.set(h.event, rawJSON(append(others, rawJSON(h.entry))))
+		s.top.set("hooks", rawJSON(s.hooks))
 		added = append(added, "hooks."+h.event+": "+string(rawJSON(h.entry)))
 	}
 	if len(added) == 0 {
-		return old, nil, nil
+		return old, nil, rec, nil
 	}
-	var b bytes.Buffer
-	if err := json.Indent(&b, rawJSON(top), "", "  "); err != nil {
-		return nil, nil, err
-	}
-	b.WriteByte('\n')
-	return b.Bytes(), added, nil
+	merged, err = indented(s.top)
+	return merged, added, rec, err
 }
 
-// withoutStale is an event's entries without an earlier version of our hook, or as they are when they hold command
-// itself.
-func withoutStale(entries []json.RawMessage, mark, command string) (kept []json.RawMessage, has bool, err error) {
+// unmergeHooks is a settings.json without the hooks, and without the rule and the emptied objects and lists that rec
+// says are ours, and a line for each change.
+func unmergeHooks(old []byte, script string, rec record) (left []byte, removed []string, err error) {
+	s, err := parseSettings(old)
+	if err != nil {
+		return nil, nil, err
+	}
+	// put sets key to v, or takes it out when v is empty and ours.
+	put := func(o *object, key, path string, v json.RawMessage, n int) {
+		if n == 0 && slices.Contains(rec.Made, path) {
+			*o = slices.DeleteFunc(*o, func(m member) bool { return m.key == key })
+			return
+		}
+		o.set(key, v)
+	}
+	if i := slices.IndexFunc(s.deny, isPlanRule); i >= 0 && rec.PlanRule {
+		s.deny = slices.Delete(s.deny, i, i+1)
+		put(&s.perms, "deny", "permissions.deny", rawJSON(s.deny), len(s.deny))
+		put(&s.top, "permissions", "permissions", rawJSON(s.perms), len(s.perms))
+		removed = append(removed, `permissions.deny: "EnterPlanMode"`)
+	}
+	for _, h := range ourHooks(script) {
+		entries, err := parseArray(s.hooks.get(h.event))
+		if err != nil {
+			return nil, nil, fmt.Errorf("hooks.%s: %w", h.event, err)
+		}
+		others, ours, err := withoutOurs(entries, h.marks)
+		if err != nil {
+			return nil, nil, fmt.Errorf("hooks.%s: %w", h.event, err)
+		}
+		if len(ours) == 0 {
+			continue
+		}
+		put(&s.hooks, h.event, "hooks."+h.event, rawJSON(others), len(others))
+		put(&s.top, "hooks", "hooks", rawJSON(s.hooks), len(s.hooks))
+		for _, c := range ours {
+			removed = append(removed, "hooks."+h.event+": "+c)
+		}
+	}
+	if len(removed) == 0 {
+		return old, nil, nil
+	}
+	left, err = indented(s.top)
+	return left, removed, err
+}
+
+func indented(o object) ([]byte, error) {
+	var b bytes.Buffer
+	if err := json.Indent(&b, rawJSON(o), "", "  "); err != nil {
+		return nil, err
+	}
+	b.WriteByte('\n')
+	return b.Bytes(), nil
+}
+
+// withoutOurs is an event's entries without any version of our hook, and the commands of those taken out.
+func withoutOurs(entries []json.RawMessage, marks []string) (kept []json.RawMessage, ours []string, err error) {
+	kept = []json.RawMessage{}
 	for _, e := range entries {
 		entry, err := parseObject(e)
 		if err != nil {
-			return nil, false, err
+			return nil, nil, err
 		}
 		hooks, err := parseArray(entry.get("hooks"))
 		if err != nil {
-			return nil, false, err
+			return nil, nil, err
 		}
 		var others []json.RawMessage
 		for _, h := range hooks {
 			hook, err := parseObject(h)
 			if err != nil {
-				return nil, false, err
+				return nil, nil, err
 			}
-			switch c := asString(hook.get("command")); {
-			case c == command:
-				return entries, true, nil
-			case !strings.Contains(c, mark):
+			c := asString(hook.get("command"))
+			if slices.ContainsFunc(marks, func(m string) bool { return strings.Contains(c, m) }) {
+				ours = append(ours, c)
+			} else {
 				others = append(others, h)
 			}
 		}
@@ -240,7 +403,7 @@ func withoutStale(entries []json.RawMessage, mark, command string) (kept []json.
 			kept = append(kept, rawJSON(entry))
 		}
 	}
-	return kept, false, nil
+	return kept, ours, nil
 }
 
 // object is a JSON object with its keys in the order they were written.

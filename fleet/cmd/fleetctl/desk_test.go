@@ -134,7 +134,7 @@ func TestInstallHooksReplacesItsEarlierVersion(t *testing.T) {
 	}
 	got := read(t, filepath.Join(dir, "settings.json"))
 	if strings.Contains(got, "/old/") || strings.Contains(got, "sure of it") || !strings.Contains(got, `"mine"`) ||
-		strings.Count(got, "desk-continue.sh") != 1 || strings.Count(got, claudehooks.DenyMark) != 1 {
+		strings.Count(got, "desk-continue.sh") != 1 || strings.Count(got, "approval, so it was not run.") != 1 {
 		t.Error(got)
 	}
 }
@@ -158,10 +158,52 @@ func TestInstallHooksWritesThroughALink(t *testing.T) {
 	}
 }
 
+func TestUninstallTakesOnlyWhatInstallAdded(t *testing.T) {
+	for name, c := range map[string]struct{ mine, want string }{
+		"beside others":               {`{"b": 1, "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}], "StopFailure": [{"hooks": [{"type": "command", "command": "mine too"}]}]}, "permissions": {"allow": ["Read"], "deny": ["WebFetch"]}, "a": 2.50}`, ""},
+		"their own deny of plan mode": {`{"permissions": {"deny": ["EnterPlanMode"]}}`, ""},
+		"no hooks before":             {`{"model": "opus"}`, ""},
+		"an empty list of theirs":     {`{"hooks": {"Stop": []}, "permissions": {"deny": []}}`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("CLAUDE_CONFIG_DIR", dir)
+			t.Setenv("HOME", t.TempDir())
+			file := filepath.Join(dir, "settings.json")
+			if err := os.WriteFile(file, []byte(c.mine), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, flag := range []string{"--install", "--uninstall"} {
+				if err := deskCmd([]string{"hooks", flag}); err != nil {
+					t.Fatal(flag, err)
+				}
+			}
+			var got, want bytes.Buffer
+			json.Compact(&got, []byte(read(t, file)))
+			json.Compact(&want, []byte(c.mine))
+			if got.String() != want.String() {
+				t.Errorf("left\n%s, want\n%s", got.String(), want.String())
+			}
+			before := read(t, file)
+			if err := deskCmd([]string{"hooks", "--uninstall"}); err != nil || read(t, file) != before {
+				t.Errorf("a second run changed something: %v", err)
+			}
+		})
+	}
+}
+
+func TestInstallSaysRunningSessionsHaveThemToo(t *testing.T) {
+	t.Parallel()
+	_, run := install(t, "")
+	if out, err := run(); err != nil || strings.Contains(out, "from now on") || !strings.Contains(out, "running sessions") {
+		t.Errorf("%q, %v", out, err)
+	}
+}
+
 func TestDeskHooksWantsOneOfItsFlags(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
-	for _, args := range [][]string{nil, {"x"}, {"hooks"}, {"hooks", "--print", "--install"}, {"hooks", "--print", "x"}} {
+	for _, args := range [][]string{nil, {"x"}, {"hooks"}, {"hooks", "--print", "--install"}, {"hooks", "--install", "--uninstall"}, {"hooks", "--print", "x"}} {
 		if deskCmd(args) == nil {
 			t.Errorf("%q is taken", args)
 		}
