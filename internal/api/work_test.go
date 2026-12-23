@@ -1,0 +1,132 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"testing"
+
+	"github.com/MelloB1989/karmax/internal/config"
+	"github.com/MelloB1989/karmax/internal/work"
+	"github.com/MelloB1989/karmax/internal/work/worktest"
+	"go.uber.org/zap"
+)
+
+func workServer(t *testing.T, mode work.Mode) (http.Handler, *work.Engine, *Server) {
+	t.Helper()
+	st := worktest.Store(t, filepath.Join(t.TempDir(), "k.db"))
+	e := work.New(st, work.Options{Mode: mode, Claims: true})
+	srv := New("127.0.0.1:0", 0, "op-token", "browser-token", nil, st, nil, nil, &config.KarmaxConfig{}, zap.NewNop())
+	if mode != "" {
+		srv.SetWork(e)
+	}
+	return srv.httpSrv.Handler, e, srv
+}
+
+var workPaths = map[string][]string{
+	"GET":  {"status", "items", "items/w_1", "map"},
+	"POST": {"items/w_1", "claim", "release", "done", "note", "join", "split", "heartbeat", "map", "pack", "recall"},
+}
+
+func TestEveryWorkRouteSaysOffUntilSwitchedOn(t *testing.T) {
+	for _, mode := range []work.Mode{"", work.Off} { // not wired, and wired but off
+		h, _, _ := workServer(t, mode)
+		for method, paths := range workPaths {
+			for _, p := range paths {
+				code, out := askCall(t, h, "op-token", method, "/api/work/"+p, `{}`)
+				if code != http.StatusOK || out["mode"] != "off" || len(out) != 1 {
+					t.Errorf("%s %s: %d %v", method, p, code, out)
+				}
+			}
+		}
+	}
+}
+
+func TestWorkRoutesNeedTheOperatorsToken(t *testing.T) {
+	h, _, _ := workServer(t, work.On)
+	for method, paths := range workPaths {
+		for _, p := range paths {
+			if code, _ := askCall(t, h, "browser-token", method, "/api/work/"+p, `{}`); code != http.StatusForbidden {
+				t.Errorf("browser token: %s %s: %d", method, p, code)
+			}
+			if code, _ := askCall(t, h, "", method, "/api/work/"+p, `{}`); code != http.StatusUnauthorized {
+				t.Errorf("no token: %s %s: %d", method, p, code)
+			}
+		}
+	}
+}
+
+func TestWorkRoutes(t *testing.T) {
+	h, e, srv := workServer(t, work.On)
+	event := func(id string) work.Event {
+		return work.Event{ID: id, Title: id, What: "message", Arrival: work.Arrival{Chats: []string{work.ChatKey("conv:gchat:x")}}}
+	}
+	p, err := e.Create(t.Context(), event("e1"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.AttachTo(t.Context(), event("e2"), p.Item.ID, 0.9); err != nil {
+		t.Fatal(err)
+	}
+	id := p.Item.ID
+	field := func(out map[string]any, path ...string) any {
+		var v any = out
+		for _, k := range path {
+			m, _ := v.(map[string]any)
+			v = m[k]
+		}
+		return v
+	}
+	var split string
+	for i, tc := range []struct {
+		method, path, body string
+		code               int
+		want               string
+		at                 []string
+	}{
+		{"GET", "status", ``, 200, "on", []string{"mode"}},
+		{"POST", "claim", `{"item":"` + id + `","by":{"kind":"task","session":"t1"}}`, 200, "true", []string{"won"}},
+		{"POST", "claim", `{"item":"` + id + `","by":{"kind":"task","session":"t2"}}`, 200, "false", []string{"won"}},
+		{"POST", "items/" + id, `{"by":{"kind":"task","session":"t2"},"next_step":"x"}`, 409, "owned", []string{"code"}},
+		{"POST", "items/" + id, `{"by":{"kind":"task","session":"t1","epoch":9},"next_step":"x"}`, 409, "stale_epoch", []string{"code"}},
+		{"POST", "items/" + id, `{"by":{"kind":"task","session":"t1"},"next_step":"ship"}`, 200, "ship", []string{"item", "next_step"}},
+		{"POST", "note", `{"item":"` + id + `","text":"half done","by":{"kind":"task","session":"t1"}}`, 200, "task:t1", []string{"note", "by"}},
+		{"POST", "heartbeat", `{"session":"t1","kind":"task","directory":"/home/op/x"}`, 200, "t1", []string{"session", "session"}},
+		{"POST", "split", `{"item":"` + id + `","event":"e2","by":{"kind":"operator"}}`, 200, "e2", []string{"item", "title"}},
+		{"POST", "join", `{"from":"SPLIT","into":"` + id + `","by":{"kind":"operator"}}`, 200, id, []string{"item", "id"}},
+		{"POST", "release", `{"item":"` + id + `","by":{"kind":"operator"},"to":{"kind":"orchestrator"}}`, 200, "orchestrator", []string{"item", "owner", "kind"}},
+		{"POST", "map", `{"ref":"chat:conv:gchat:x","boundary":"alpha","by":{"kind":"task","session":"t1"}}`, 403, "operator_only", []string{"code"}},
+		{"POST", "map", `{"ref":"chat:conv:gchat:y","boundary":"alpha","by":{"kind":"operator"}}`, 200, "alpha", []string{"mapping", "boundary"}},
+		{"POST", "done", `{"item":"` + id + `","outcome":"shipped","by":{"kind":"operator"}}`, 200, "done", []string{"item", "status"}},
+		{"POST", "claim", `{"item":"` + id + `","by":{"kind":"operator"}}`, 409, "state", []string{"code"}},
+		{"POST", "claim", `{"item":"` + id + `","who":"me"}`, 400, "invalid", []string{"code"}},
+		{"GET", "items/w_nope", ``, 404, "not_found", []string{"code"}},
+		{"POST", "pack", `{}`, 501, "unavailable", []string{"code"}},
+	} {
+		body := tc.body
+		if tc.path == "join" {
+			body = `{"from":"` + split + `","into":"` + id + `","by":{"kind":"operator"}}`
+		}
+		code, out := askCall(t, h, "op-token", tc.method, "/api/work/"+tc.path, body)
+		if got := fmt.Sprint(field(out, tc.at...)); code != tc.code || got != tc.want {
+			t.Fatalf("%d: %s %s: %d %v, want %d %s", i, tc.method, tc.path, code, out, tc.code, tc.want)
+		}
+		if tc.path == "split" {
+			split = fmt.Sprint(field(out, "item", "id"))
+		}
+	}
+	_, out := askCall(t, h, "op-token", "GET", "/api/work/items/"+id, "")
+	if len(out["events"].([]any)) != 2 || len(out["notes"].([]any)) != 1 {
+		t.Fatalf("%v", out)
+	}
+	for state, want := range map[string]int{"": 0, "all": 2, "done": 1} {
+		_, out := askCall(t, h, "op-token", "GET", "/api/work/items?state="+state, "")
+		if items, _ := out["items"].([]any); len(items) != want {
+			t.Errorf("state %q: %d items, want %d", state, len(items), want)
+		}
+	}
+	srv.SetWorkPack(func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, map[string]any{"pack": "yes"}) })
+	if _, out := askCall(t, h, "op-token", "POST", "/api/work/pack", `{}`); out["pack"] != "yes" {
+		t.Fatalf("%v", out)
+	}
+}
