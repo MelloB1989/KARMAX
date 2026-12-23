@@ -113,12 +113,17 @@ func (g *gitloomBackend) remember(m gitloom.NewMemory, occurred, sentAt time.Tim
 			}
 		}
 	}
-	g.record(m.Path, pendingWrite{at: sentAt, cut: cut, handles: handles, stored: gitloom.StoredMemory{
+	g.record(m.Path, pendingWrite{at: sentAt, cut: cut, handles: handles, stored: asStored(m, occurred, sentAt)})
+}
+
+// asStored is a write as the store will give it back.
+func asStored(m gitloom.NewMemory, occurred, at time.Time) gitloom.StoredMemory {
+	return gitloom.StoredMemory{
 		Path: m.Path, Content: m.Content, UserTags: m.Tags, Cues: m.Cues, Related: m.Related,
-		Confidence: m.Confidence, OccurredAt: occurred, UpdatedAt: sentAt,
+		Confidence: m.Confidence, OccurredAt: occurred, UpdatedAt: at,
 		// The expiry it was written with, so a fold onto this copy keeps it.
-		ExpiresAt: ttlExpiry(m.TTL, sentAt),
-	}})
+		ExpiresAt: ttlExpiry(m.TTL, at),
+	}
 }
 
 // sectionHeaders are a document's "## " headers, trimmed.
@@ -247,6 +252,15 @@ func (g *gitloomBackend) alreadyForgotten(handle string) bool {
 // forgotten document someone has written since is no longer forgotten.
 func (g *gitloomBackend) asKnown(path, content string, updated time.Time) (string, bool) {
 	file, _, _ := strings.Cut(path, "#")
+	if out := g.outboxed(); out != nil {
+		if was := out.removed(g.local, file); len(was) > 0 {
+			left, cut := removeFacts(content, was)
+			if cut && strings.TrimSpace(left) == "" {
+				return "", false
+			}
+			content = left
+		}
+	}
 	w, ok := g.pendingFor(file)
 	if !ok {
 		return content, true
@@ -282,8 +296,18 @@ func (g *gitloomBackend) sawHeld(path string, w pendingWrite) {
 	g.pending[path] = cur
 }
 
-// current is Get, reconciled with what KARMAX last did there. See reconcile.
+// current is a document as KARMAX means it to be: what the store holds, what
+// KARMAX last did there (see reconcile), and what is still queued for it.
 func (g *gitloomBackend) current(ctx context.Context, path string) (*gitloom.StoredMemory, error) {
+	existing, err := g.known(ctx, path)
+	if out := g.outboxed(); out != nil && (err == nil || isAbsent(err)) {
+		return out.over(g, path, existing, err)
+	}
+	return existing, err
+}
+
+// known is Get, reconciled with what KARMAX last did there. See reconcile.
+func (g *gitloomBackend) known(ctx context.Context, path string) (*gitloom.StoredMemory, error) {
 	existing, err := g.client.Get(ctx, path, &gitloom.RecallOptions{Namespace: g.cfg.Namespace})
 	w, ok := g.pendingFor(path)
 	if !ok {

@@ -25,12 +25,18 @@ type MemoryEntry struct {
 	// OccurredAt is when what the memory is about happened, when that differs
 	// from when it was recorded. Zero means CreatedAt.
 	OccurredAt time.Time `json:"occurred_at,omitempty"`
+	// Source is where the memory came from. Every writer sets it: see SourceOf,
+	// SourceFrom and Internal. Without one it is the operator's only.
+	Source Source `json:"source,omitzero"`
 }
 
 type SearchResult struct {
 	Entry   MemoryEntry `json:"entry"`
 	Score   float64     `json:"score"`
 	Excerpt string      `json:"excerpt"`
+	// AsOf is set on a copy handed out because the store could not be asked:
+	// when it was last known to be so. The content says it too.
+	AsOf time.Time `json:"as_of,omitzero"`
 }
 
 type TreeNode struct {

@@ -3,6 +3,7 @@ package memory
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -221,7 +222,7 @@ const CategoryLog = "log"
 
 // LoopLog is the entry a loop files about one of its runs.
 func LoopLog(loop, line string) MemoryEntry {
-	return MemoryEntry{Role: "assistant", Content: line, Tags: []string{"loop", loop}, Category: CategoryLog}
+	return MemoryEntry{Role: "assistant", Content: line, Tags: []string{"loop", loop}, Category: CategoryLog, Source: Internal("loop:" + loop)}
 }
 
 // IsLoopLog reports an entry filed as a loop's record.
@@ -375,14 +376,20 @@ func AppendSection(existing string, incoming gitloom.NewMemory, at time.Time, lo
 		return out
 	}
 
-	var b strings.Builder
-	b.WriteString(existing)
-	b.WriteString("\n\n## ")
+	out := incoming
+	out.Content = existing + "\n\n## " + sectionHeader(body, at, loc) + "\n\n" + body
+	return out
+}
+
+// sectionHeader is the header a fact gets in a document of several: its date
+// (none when zero) in loc (nil is UTC), and its first sentence.
+func sectionHeader(body string, at time.Time, loc *time.Location) string {
+	date := ""
 	if !at.IsZero() {
 		if loc == nil {
 			loc = time.UTC
 		}
-		b.WriteString(at.In(loc).Format("2006-01-02") + " — ")
+		date = at.In(loc).Format("2006-01-02") + " — "
 	}
 	title := body
 	if i := strings.IndexAny(title, ".\n"); i > 0 {
@@ -391,13 +398,7 @@ func AppendSection(existing string, incoming gitloom.NewMemory, at time.Time, lo
 	if len(title) > 90 {
 		title = strings.TrimSpace(title[:90]) + "…"
 	}
-	b.WriteString(strings.TrimLeft(strings.ReplaceAll(title, "\n", " "), "#> "))
-	b.WriteString("\n\n")
-	b.WriteString(body)
-
-	out := incoming
-	out.Content = b.String()
-	return out
+	return date + strings.TrimLeft(strings.ReplaceAll(title, "\n", " "), "#> ")
 }
 
 func unionStrings(a, b []string, max int) []string {
@@ -419,7 +420,7 @@ func unionStrings(a, b []string, max int) []string {
 func ToGitLoom(e MemoryEntry, path string, related []string) gitloom.NewMemory {
 	body := strings.TrimSpace(prefixRe.ReplaceAllString(e.Content, ""))
 
-	tags := unionTags(nil, append(append([]string{}, e.Tags...), e.Category))
+	tags := unionTags(nil, slices.Concat(e.Tags, []string{e.Category}, e.Source.tags()))
 
 	m := gitloom.NewMemory{
 		Path:       path,
