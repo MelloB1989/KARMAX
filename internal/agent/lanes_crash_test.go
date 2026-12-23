@@ -204,6 +204,27 @@ func TestAProcessKilledAtAnyStepLosesNothingAndAnswersOnce(t *testing.T) {
 	}
 }
 
+// The same second, across a crash: the answer to the message before is not
+// this one's.
+func TestAfterACrashTheLastTurnsAnswerIsNotTakenForThisOnes(t *testing.T) {
+	r, proc := mortalAgent(t, "0s")
+	startOfASecond()
+	r.send(says(operatorChat, "the first question"))
+	eventually(t, "the first answer", func() bool { return len(r.chats.all()) == 1 })
+	m := proc()
+	r.session.mu.Lock()
+	r.session.during = func(string) { m.dead.Store(true); m.park() }
+	r.session.mu.Unlock()
+	r.send(says(operatorChat, "the second question"))
+	eventually(t, "it died", m.dead.Load)
+	r.reboot()
+	r.waitIdle()
+	if got := r.chats.all(); len(got) != 2 {
+		notes, _ := r.st.ListNotifications(5)
+		t.Fatalf("answers: %q, told in the app: %+v", got, notes)
+	}
+}
+
 // Delivered, and the process died before anything recorded it: not even the
 // outbound record knows.
 func TestASendNobodyRecordedIsNotRepeated(t *testing.T) {

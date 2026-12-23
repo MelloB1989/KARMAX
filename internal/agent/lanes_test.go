@@ -535,6 +535,32 @@ func TestABurstFromTheOperatorIsAnsweredOnce(t *testing.T) {
 	}
 }
 
+// startOfASecond waits for one, so what follows fits inside it.
+func startOfASecond() {
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
+}
+
+// The outbound record is kept to the second. A turn that starts in the second
+// the last answer went must not take that answer for its own and stay silent.
+func TestATurnDoesNotTakeTheLastTurnsAnswerForItsOwn(t *testing.T) {
+	r := laneAgent(t, "0s", nil)
+	r.session.reply = func(p string) string {
+		if strings.Contains(p, "the second question") {
+			return "the second answer"
+		}
+		return "the first answer"
+	}
+	startOfASecond()
+	r.send(says(operatorChat, "the first question"))
+	eventually(t, "the first answer", func() bool { return len(r.chats.all()) == 1 })
+	r.send(says(operatorChat, "the second question"))
+	r.waitTurns(2)
+	r.waitIdle()
+	if got := r.chats.all(); len(got) != 2 || !strings.Contains(got[1], "the second answer") {
+		t.Fatalf("answers: %q", got)
+	}
+}
+
 func TestWhatWasDeletedOrEditedWhileWaiting(t *testing.T) {
 	revise := func(e bus.Event, kind, text string) bus.Event {
 		c := says(operatorChat, text)

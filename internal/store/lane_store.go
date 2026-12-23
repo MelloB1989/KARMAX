@@ -330,6 +330,27 @@ func (s *Store) EndTurnSend(id string, sent bool) error {
 	return err
 }
 
+// OtherSends is what turns other than this one sent since a time.
+func (s *Store) OtherSends(batchID string, since time.Time) ([]TurnSend, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.query(`SELECT batch_id, chat, content FROM turn_sends WHERE batch_id <> ? AND status = ? AND created_at >= ?`,
+		batchID, SendSent, laneMillis(since))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TurnSend
+	for rows.Next() {
+		t := TurnSend{Status: SendSent}
+		if err := rows.Scan(&t.BatchID, &t.Chat, &t.Content); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
 // TurnSends is what a turn sent, in order.
 func (s *Store) TurnSends(batchID string) ([]TurnSend, error) {
 	s.mu.RLock()

@@ -83,6 +83,7 @@ type laneStore interface {
 	BeginTurnSend(store.TurnSend) error
 	EndTurnSend(id string, sent bool) error
 	TurnSends(batchID string) ([]store.TurnSend, error)
+	OtherSends(batchID string, since time.Time) ([]store.TurnSend, error)
 	PruneLanes(before time.Time) (int64, error)
 }
 
@@ -143,6 +144,17 @@ type turnBatch struct {
 	// acks stop the "on it" its lanes promised while it waited.
 	acks []func()
 	ctx  context.Context
+	// before is what had gone to its chat when it started. The record is kept
+	// to the second, and one lane turn starts as another's answer goes out:
+	// without this the second would take that answer for its own.
+	before map[string]bool
+}
+
+func (b *turnBatch) sentBefore() map[string]bool {
+	if b == nil {
+		return nil
+	}
+	return b.before
 }
 
 // startable reports that every lane a repeated turn needs is free, and has
@@ -1029,13 +1041,29 @@ func (l *lanes) alreadyOver(b *turnBatch) string {
 	if err != nil {
 		return ""
 	}
+	// That record is kept to the second, so it can show the answer of the turn
+	// before, which went out as this one began. What other turns are on record
+	// as sending is theirs. A turn records a send just before it makes it,
+	// hence the second of grace.
+	theirs := map[string]int{}
+	others, err := l.st.OtherSends(b.id, b.started.Truncate(time.Second).Add(-time.Second))
+	if err != nil {
+		l.log.Warn("could not read what other turns sent", zap.Error(err))
+	}
+	for _, s := range others {
+		theirs[s.Chat+"\x00"+s.Content]++
+	}
 	for _, r := range rows {
+		if k := r.ChannelID + "\x00" + truncateStr(r.Content, laneSendLength); r.CreatedAt.Unix() <= b.started.Unix() && theirs[k] > 0 {
+			theirs[k]--
+			continue
+		}
 		if !comms.IsAnswerProducer(r.SenderID) || strings.TrimSpace(r.Content) == ackMessage {
 			continue
 		}
 		if confirmed := b.confirm(r); chats[r.ChannelID] {
-			// Kept to the second: one from the second the turn began in may
-			// be the turn before's.
+			// From the second it began in, and nobody's on record: it cannot
+			// be told whose it is.
 			if confirmed || r.CreatedAt.Unix() > b.started.Unix() {
 				return "its chat was answered"
 			}

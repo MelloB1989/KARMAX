@@ -1341,7 +1341,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			// command, a delegated session. Reading the turn's tool names alone
 			// missed the shell ones and sent the model's narration of a reply as
 			// a second message right behind the reply itself.
-			alreadyAnswered := a.repliedDuringTurn(target, turnStart)
+			alreadyAnswered := a.repliedSince(target, turnStart, in.batch.sentBefore())
 			if alreadyAnswered {
 				a.log.Info("chat already answered this turn; withholding the final text",
 					zap.String("target", target), zap.Int("len", len(response)))
@@ -1458,6 +1458,11 @@ const ackMessage = "👀 on it…"
 // every outbound passes through, whichever engine, loop or delegated session
 // produced it.
 func (a *Agent) repliedDuringTurn(target string, since time.Time) bool {
+	return a.repliedSince(target, since, nil)
+}
+
+// repliedSince is repliedDuringTurn, leaving out messages known to be older.
+func (a *Agent) repliedSince(target string, since time.Time, older map[string]bool) bool {
 	if a.store == nil || target == "" {
 		return false
 	}
@@ -1472,7 +1477,7 @@ func (a *Agent) repliedDuringTurn(target string, since time.Time) bool {
 		if !strings.EqualFold(r.Direction, "outbound") {
 			continue
 		}
-		if r.CreatedAt.Before(since) {
+		if r.CreatedAt.Before(since) || older[r.ID] {
 			continue
 		}
 		if strings.TrimSpace(r.Content) == ackMessage {
