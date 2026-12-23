@@ -390,7 +390,13 @@ func TestRealLostAnswer(t *testing.T) {
 	seen := map[string]bool{}
 	var mu sync.Mutex
 	r.px.set(func() {
-		r.px.lose = func(key string) bool { mu.Lock(); defer mu.Unlock(); first := !seen[key]; seen[key] = true; return first }
+		r.px.lose = func(key string) bool {
+			mu.Lock()
+			defer mu.Unlock()
+			first := !seen[key]
+			seen[key] = true
+			return first
+		}
 	})
 	r.busy("1")
 	r.drain()
