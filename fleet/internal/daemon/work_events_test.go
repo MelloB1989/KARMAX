@@ -9,6 +9,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
+	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 )
 
 func startItem(t *testing.T) (*Fleet, map[string]*box, *karmaxFake) {
@@ -284,5 +285,35 @@ func TestPackCount(t *testing.T) {
 	c, err := f.PackCount(t0.Add(-time.Hour))
 	if err != nil || c.Tasks != 2 || c.Packs != 1 || c.Items != 1 || c.Others != 1 || len(c.Why) != 1 || c.Why[0].Why != "this KARMAX does not have it yet" {
 		t.Errorf("%+v, %v", c, err)
+	}
+}
+
+// The agent's container is gone for a while and comes back: its claim runs
+// out meanwhile, as nobody is at work, and is taken again without a second
+// start or a word to the agent.
+func TestAgentWhoseContainerIsRecreated(t *testing.T) {
+	t.Parallel()
+	f, boxes, k := startItem(t)
+	st := f.State("agent-03")
+	was := st.Phase
+	st.Phase = reconcile.Down
+	f.setState(st)
+	before := k.beats
+	pass(f, t0.Add(20*time.Minute))
+	if k.beats != before {
+		t.Error("a claim was renewed for an agent that is not there")
+	}
+	k.do(func() { k.items["w_a"].Owner = outbound.WorkOwner{} })
+	st.Phase, st.SessionID = was, "another-session"
+	f.setState(st)
+	pass(f, t0.Add(40*time.Minute))
+	if !ownedBy(k.items["w_a"].Owner, "T1") {
+		t.Errorf("owner %+v", k.items["w_a"].Owner)
+	}
+	if n := k.noted("w_a"); len(n) != 1 {
+		t.Errorf("notes %q", n)
+	}
+	if n := workRelays(boxes["agent-03"]); n != 1 {
+		t.Errorf("%d messages", n)
 	}
 }

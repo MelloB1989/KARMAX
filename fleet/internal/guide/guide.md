@@ -239,7 +239,7 @@ to assign; console tokens may read.
 | `fleetctl followup`, `answer`, `cancel` | `POST /v1/tasks/{id}/followup`, `/answer` `{from, text}`; `POST /v1/tasks/{id}/cancel` `{from, reason}` |
 | `fleetctl done --task` | `POST /v1/done` `{task, outcome, branch, pr}` |
 | `fleetctl guide` | `GET /v1/guide` → `{text}` |
-| `fleetctl memory recall`, `suggest` | `GET /v1/memory/recall?q=&limit=` → `{query, memories: [{path, title, content, score}]}`; `POST /v1/memory/suggest` `{text, why}` → `{to}` |
+| `fleetctl memory recall`, `suggest` | `GET /v1/memory/recall?q=&limit=` → `{query, memories: [{path, title, content, score}]}`; `POST /v1/memory/suggest` `{text, why}` → `{to}`; `GET /v1/memory/packs?since=` → `{tasks, packs, without}`; `fleetctl work note`: `POST /v1/work/note` `{task, text}` |
 | `fleetctl karmax tools`, `call` | `GET /v1/karmax/tools` → `[{name, description, class}]`; `POST /v1/karmax/call` `{tool, args, reason, timeout}` → `{result}` or `{approval}`, then `GET /v1/approvals/{id}?wait=5m` |
 | `fleetctl approvals`, `approve`, `deny` | `GET /v1/approvals?state=pending`; `POST /v1/approvals/{id}/approve`, `/deny` `{by, reason}` |
 | `fleetctl secret …` | `POST`/`GET /v1/secrets`, `POST /v1/secrets/{name}/grant` \| `revoke` `{task \| agent \| project, ttl}`, `DELETE /v1/secrets/{name}`, `GET /v1/secrets/audit?name=&since=` |

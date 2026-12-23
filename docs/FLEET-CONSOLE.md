@@ -241,6 +241,8 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/render` | full | `fleetctl render` | regenerate env files, compose files and briefs |
 | `GET /v1/memory/recall` | full, relay | `fleetctl memory recall` | search the operator's long-term memory (read-only); an agent only on a task the operator's side gave it |
 | `POST /v1/memory/suggest` | full, relay | `fleetctl memory suggest` | send a fact worth keeping to the orchestrator, which alone saves it; same rule for agents |
+| `GET /v1/memory/packs` | full | `fleetctl memory packs` | `since`: how many of the operator's tasks started with a memory pack, and why the others did not |
+| `POST /v1/work/note` | full, relay | `fleetctl work note` | `{task, text}`: progress on the work item a task is on; an agent only for its own task |
 | `GET /v1/karmax/tools` | full, relay | `fleetctl karmax tools` | the KARMAX tools the gateway lets through, each with its class (read, write); denied tools are left out. An agent only on a task the operator's side gave it |
 | `POST /v1/karmax/call` | full, relay | `fleetctl karmax call` | call a KARMAX tool with fleetd's token: a read runs and returns its result; a write files a pending approval, tells the orchestrator, and returns it; a denied tool is a 403. Same rule for agents |
 | `GET /v1/approvals/{id}` | full, relay | `fleetctl karmax call` (its wait) | long poll (`wait`, default 5m) on the caller's own request: an approved one runs once and returns the result; denied or expired is a 403 with why |
