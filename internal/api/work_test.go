@@ -1,9 +1,11 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/MelloB1989/karmax/internal/config"
@@ -25,7 +27,7 @@ func workServer(t *testing.T, mode work.Mode) (http.Handler, *work.Engine, *Serv
 
 var workPaths = map[string][]string{
 	"GET":  {"status", "items", "items/w_1", "map"},
-	"POST": {"items/w_1", "claim", "release", "done", "note", "join", "split", "heartbeat", "map", "pack", "recall"},
+	"POST": {"items/w_1", "claim", "release", "done", "note", "join", "split", "heartbeat", "map", "pack", "recall", "install/take"},
 }
 
 func TestEveryWorkRouteSaysOffUntilSwitchedOn(t *testing.T) {
@@ -58,6 +60,11 @@ func TestWorkRoutesNeedTheOperatorsToken(t *testing.T) {
 
 func TestWorkRoutes(t *testing.T) {
 	h, e, srv := workServer(t, work.On)
+	var asked []WorkAsk
+	srv.SetWorkAsk(func(_ context.Context, a WorkAsk) (WorkAsked, error) {
+		asked = append(asked, a)
+		return WorkAsked{Proposal: "p-1"}, nil
+	})
 	event := func(id string) work.Event {
 		return work.Event{ID: id, Title: id, What: "message", Arrival: work.Arrival{Chats: []string{work.ChatKey("conv:gchat:x")}}}
 	}
@@ -92,20 +99,21 @@ func TestWorkRoutes(t *testing.T) {
 		{"POST", "items/" + id, `{"by":{"kind":"task","session":"t1"},"next_step":"ship"}`, 200, "ship", []string{"item", "next_step"}},
 		{"POST", "note", `{"item":"` + id + `","text":"half done","by":{"kind":"task","session":"t1"}}`, 200, "task:t1", []string{"note", "by"}},
 		{"POST", "heartbeat", `{"session":"t1","kind":"task","directory":"/home/op/x"}`, 200, "t1", []string{"session", "session"}},
-		{"POST", "split", `{"item":"` + id + `","event":"e2","by":{"kind":"operator"}}`, 200, "e2", []string{"item", "title"}},
-		{"POST", "join", `{"from":"SPLIT","into":"` + id + `","by":{"kind":"operator"}}`, 200, id, []string{"item", "id"}},
-		{"POST", "release", `{"item":"` + id + `","by":{"kind":"operator"},"to":{"kind":"orchestrator"}}`, 200, "orchestrator", []string{"item", "owner", "kind"}},
-		{"POST", "map", `{"ref":"chat:conv:gchat:x","boundary":"alpha","by":{"kind":"task","session":"t1"}}`, 403, "operator_only", []string{"code"}},
-		{"POST", "map", `{"ref":"chat:conv:gchat:y","boundary":"alpha","by":{"kind":"operator"}}`, 200, "alpha", []string{"mapping", "boundary"}},
-		{"POST", "done", `{"item":"` + id + `","outcome":"shipped","by":{"kind":"operator"}}`, 200, "done", []string{"item", "status"}},
-		{"POST", "claim", `{"item":"` + id + `","by":{"kind":"operator"}}`, 409, "state", []string{"code"}},
+		{"POST", "split", `{"item":"` + id + `","event":"e2","by":{"kind":"task","session":"t1"}}`, 200, "e2", []string{"item", "title"}},
+		{"POST", "join", `{"from":"SPLIT","into":"` + id + `","by":{"kind":"task","session":"t1"}}`, 409, "not_same", []string{"code"}},
+		{"POST", "release", `{"item":"` + id + `","by":{"kind":"task","session":"t1"},"to":{"kind":"orchestrator"}}`, 200, "orchestrator", []string{"item", "owner", "kind"}},
+		{"POST", "map", `{"ref":"chat:conv:gchat:x","boundary":"alpha","by":{"kind":"task","session":"t1"}}`, 202, "p-1", []string{"asked", "proposal"}},
+		{"POST", "map", `{"ref":"chat:conv:gchat:y","boundary":"alpha","by":{"kind":"operator"}}`, 202, "p-1", []string{"asked", "proposal"}},
+		{"POST", "claim", `{"item":"` + id + `","by":{"kind":"operator"}}`, 202, "p-1", []string{"asked", "proposal"}},
+		{"POST", "done", `{"item":"` + id + `","outcome":"shipped","by":{"kind":"orchestrator","session":"o1"}}`, 200, "done", []string{"item", "status"}},
+		{"POST", "claim", `{"item":"` + id + `","by":{"kind":"task","session":"t1"}}`, 409, "state", []string{"code"}},
 		{"POST", "claim", `{"item":"` + id + `","who":"me"}`, 400, "invalid", []string{"code"}},
 		{"GET", "items/w_nope", ``, 404, "not_found", []string{"code"}},
 		{"POST", "pack", `{}`, 501, "unavailable", []string{"code"}},
 	} {
 		body := tc.body
 		if tc.path == "join" {
-			body = `{"from":"` + split + `","into":"` + id + `","by":{"kind":"operator"}}`
+			body = `{"from":"` + split + `","into":"` + id + `","by":{"kind":"task","session":"t1"}}`
 		}
 		code, out := askCall(t, h, "op-token", tc.method, "/api/work/"+tc.path, body)
 		if got := fmt.Sprint(field(out, tc.at...)); code != tc.code || got != tc.want {
@@ -115,11 +123,17 @@ func TestWorkRoutes(t *testing.T) {
 			split = fmt.Sprint(field(out, "item", "id"))
 		}
 	}
+	if len(asked) != 3 || asked[1].Ref != "chat:conv:gchat:y" || asked[1].Boundary != "alpha" || asked[2].Item != id {
+		t.Errorf("asked %+v", asked)
+	}
+	if m, _ := e.Mappings(t.Context()); len(m) != 0 {
+		t.Errorf("mapped without the operator: %+v", m)
+	}
 	_, out := askCall(t, h, "op-token", "GET", "/api/work/items/"+id, "")
-	if len(out["events"].([]any)) != 2 || len(out["notes"].([]any)) != 1 {
+	if len(out["events"].([]any)) != 1 || len(out["notes"].([]any)) != 1 {
 		t.Fatalf("%v", out)
 	}
-	for state, want := range map[string]int{"": 0, "all": 2, "done": 1} {
+	for state, want := range map[string]int{"": 1, "all": 2, "done": 1} {
 		_, out := askCall(t, h, "op-token", "GET", "/api/work/items?state="+state, "")
 		if items, _ := out["items"].([]any); len(items) != want {
 			t.Errorf("state %q: %d items, want %d", state, len(items), want)
@@ -128,5 +142,35 @@ func TestWorkRoutes(t *testing.T) {
 	srv.SetWorkPack(func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, map[string]any{"pack": "yes"}) })
 	if _, out := askCall(t, h, "op-token", "POST", "/api/work/pack", `{}`); out["pack"] != "yes" {
 		t.Fatalf("%v", out)
+	}
+}
+
+// Anyone with the full token can write "operator" in a request, and an
+// operator may do everything. The API cannot tell who is calling, so nobody is
+// the operator there.
+func TestNobodyIsTheOperatorBySayingSo(t *testing.T) {
+	h, e, _ := workServer(t, work.On)
+	p, err := e.Create(t.Context(), work.Event{ID: "e1", Title: "e1", What: "message",
+		Arrival: work.Arrival{Chats: []string{work.ChatKey("conv:gchat:x")}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := p.Item.ID
+	for path, body := range map[string]string{
+		"claim": `{"item":"` + id + `",BY}`, "release": `{"item":"` + id + `",BY}`, "done": `{"item":"` + id + `","outcome":"x",BY}`,
+		"items/" + id: `{"summary":"x",BY}`, "join": `{"from":"` + id + `","into":"` + id + `",BY}`,
+		"split": `{"item":"` + id + `","event":"e1",BY}`, "note": `{"item":"` + id + `","text":"x",BY}`,
+		"map": `{"ref":"chat:conv:gchat:x","boundary":"alpha",BY}`,
+	} {
+		code, out := askCall(t, h, "op-token", "POST", "/api/work/"+path, strings.Replace(body, "BY", `"by":{"kind":"operator"}`, 1))
+		if code != http.StatusForbidden || out["code"] != "operator_unproven" && out["code"] != "operator_only" {
+			t.Errorf("%s: %d %v", path, code, out)
+		}
+	}
+	if it, err := e.Get(t.Context(), id); err != nil || it.Rev != p.Item.Rev || it.Owner.Kind != "" {
+		t.Errorf("something changed: %+v %v", it, err)
+	}
+	if m, _ := e.Mappings(t.Context()); len(m) != 0 {
+		t.Errorf("mapped: %+v", m)
 	}
 }
