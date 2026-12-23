@@ -34,7 +34,8 @@ func runWork(t *testing.T, answer map[string]any, args ...string) (out, path str
 
 func TestWorkCommandsSayOff(t *testing.T) {
 	for _, args := range [][]string{{"status"}, {"list"}, {"show", "w"}, {"take", "w"}, {"claim", "w"}, {"give", "w"}, {"release", "w"},
-		{"note", "w", "x"}, {"done", "w", "x"}, {"join", "a", "b"}, {"split", "w", "e"}, {"map", "list"}, {"map", "unmapped"}, {"map", "set", "dir:/x", "alpha"}} {
+		{"note", "w", "x"}, {"done", "w", "x"}, {"join", "a", "b"}, {"split", "w", "e"}, {"map", "list"}, {"map", "unmapped"}, {"map", "set", "dir:/x", "alpha"},
+		{"routes"}, {"mark", "rt_1", "right"}} {
 		out, _, _, err := runWork(t, map[string]any{"mode": "off"}, args...)
 		if err != nil || !strings.Contains(out, "off") {
 			t.Errorf("%v: %q %v", args, out, err)

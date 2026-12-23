@@ -66,6 +66,7 @@ func (s *Server) registerWorkRoutes(mux *http.ServeMux) {
 	} {
 		mux.HandleFunc(route, s.auth(s.workAuth(h)))
 	}
+	s.registerWorkReview(mux) // work_routes.go
 }
 
 func (s *Server) workAuth(next http.HandlerFunc) http.HandlerFunc {

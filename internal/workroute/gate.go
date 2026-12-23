@@ -125,7 +125,11 @@ func (r *Router) consult(ctx context.Context, st askState, qs loopkit.Questions,
 	return answer{}, ReasonNoAnswer
 }
 
-const callsGroup = "workroute.calls"
+const (
+	callsGroup   = "workroute.calls"
+	refusedGroup = "workroute"
+	refusedKey   = "refused" // set while the account is refused
+)
 
 // spend counts one call against the day's limit. The count outlives a restart.
 // If it cannot be kept, no call is made: the limit protects a shared account.
@@ -152,6 +156,15 @@ var SelfAccount = work.AccountKey("karmax", "self")
 // for however long it does. outcome says that it is over.
 func (r *Router) fault(ctx context.Context, outcome string) {
 	now := r.o.Now()
+	var err error
+	if outcome == "" {
+		err = r.st.KVSet(refusedGroup, refusedKey, "1", 0)
+	} else {
+		err = r.st.KVDelete(refusedGroup, refusedKey)
+	}
+	if err != nil {
+		r.log.Warn("work: could not note the state of the decision model", zap.Error(err))
+	}
 	ev := work.Event{ID: "fault:decision-model:" + strconv.FormatInt(now.UnixMilli(), 10), At: now, Kind: work.KindFault,
 		Title: "The decision model refuses the account: no credits, or the key is not accepted", What: "decision model refused",
 		Severity: "urgent", Outcome: outcome, Arrival: work.Arrival{Accounts: []string{SelfAccount}},

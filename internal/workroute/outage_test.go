@@ -53,8 +53,15 @@ func TestAnHourWithoutCredits(t *testing.T) {
 	}
 	g.restart(Tuned) // the same outage, seen by a new process
 	g.send(steps[1], g.event(append(steps, say("wa:acme/ops", "Asha", "still broken", 0)), 27))
-	if f := g.faults(); len(f) != 1 {
+	if f := g.faults(); len(f) != 1 || f[0].Count != 1 {
 		t.Fatalf("a second fault: %+v", f)
+	}
+	g.restart(Tuned) // mended while it was stopped
+	g.fail = nil
+	g.clock.Add(minute)
+	g.send(steps[1], g.event(append(steps, nil, say("wa:acme/ops", "Asha", "and now?", 0)), 28))
+	if f := g.faults(); len(f) != 1 || f[0].Count != 2 {
+		t.Fatalf("the fault does not say it is over: %+v", f)
 	}
 }
 

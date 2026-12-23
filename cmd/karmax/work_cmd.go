@@ -313,6 +313,7 @@ func workCmd() *cobra.Command {
 	})
 
 	cmd.AddCommand(workMapCmd(who, &asJSON))
+	cmd.AddCommand(workRoutesCmd(&asJSON), workMarkCmd()) // work_routes_cmd.go
 	return cmd
 }
 

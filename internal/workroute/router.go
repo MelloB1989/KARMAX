@@ -74,7 +74,9 @@ func New(svc Service, st *store.Store, o Options) *Router {
 	if o.Log == nil {
 		o.Log = zap.NewNop()
 	}
-	return &Router{gate: gate{now: o.Now}, svc: svc, st: st, o: o, log: o.Log, locks: map[string]*sync.Mutex{}, read: map[string]said{}, warned: map[string]bool{}}
+	// An outage told about before a restart is not told again, and its end is.
+	_, refused, _ := st.KVGet(refusedGroup, refusedKey)
+	return &Router{gate: gate{now: o.Now, denied: refused}, svc: svc, st: st, o: o, log: o.Log, locks: map[string]*sync.Mutex{}, read: map[string]said{}, warned: map[string]bool{}}
 }
 
 // Decision is what was decided about one event, as it is stored: ids and

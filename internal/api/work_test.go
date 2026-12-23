@@ -24,8 +24,8 @@ func workServer(t *testing.T, mode work.Mode) (http.Handler, *work.Engine, *Serv
 }
 
 var workPaths = map[string][]string{
-	"GET":  {"status", "items", "items/w_1", "map"},
-	"POST": {"items/w_1", "claim", "release", "done", "note", "join", "split", "heartbeat", "map", "pack", "recall"},
+	"GET":  {"status", "items", "items/w_1", "map", "routes"},
+	"POST": {"items/w_1", "claim", "release", "done", "note", "join", "split", "heartbeat", "map", "pack", "recall", "routes/mark"},
 }
 
 func TestEveryWorkRouteSaysOffUntilSwitchedOn(t *testing.T) {
