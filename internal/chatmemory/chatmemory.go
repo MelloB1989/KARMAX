@@ -81,7 +81,9 @@ type Source interface {
 
 // Memory is the part of the memory manager the syncer uses.
 type Memory interface {
-	SearchWith(query string, topK int, opts memory.SearchOpts) ([]memory.SearchResult, error)
+	Recall(ctx context.Context, q memory.Query, who memory.Asker) (memory.Recalled, error)
+	// SourceOfFacts is who may be told what these memories say.
+	SourceOfFacts(handles []string) memory.Source
 	Write(entry memory.MemoryEntry) error
 	// ForgetFact removes one fact, and refuses (false, nil) a handle naming a
 	// document of several.

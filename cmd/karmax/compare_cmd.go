@@ -147,7 +147,7 @@ func runCompare(ctx context.Context, namespace string, limit int, verbose bool, 
 
 	for _, p := range probes {
 		t0 := time.Now()
-		lr, lerr := local.SearchSemantic(p.question, limit)
+		lr, lerr := local.As(memory.TheOperator).Search(ctx, memory.Query{Text: p.question, TopK: limit})
 		ld := time.Since(t0)
 		localTime += ld
 

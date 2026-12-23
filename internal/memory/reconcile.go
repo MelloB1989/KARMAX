@@ -1,0 +1,343 @@
+package memory
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/google/uuid"
+	"go.uber.org/zap"
+)
+
+// One fact, one memory.
+//
+// A fact learned twice used to be two memories, and a fact that changed was
+// two that disagreed. Before a write, an optional decider is shown the facts
+// already held near it and says what the new one means for them. What it says
+// is applied here: a fact that takes another's place does so in one write of
+// the document, so there are never two live copies, and what the old one said
+// is kept in memory_history.
+
+// Verdict is what a new fact means for the ones already held.
+type Verdict string
+
+const (
+	VerdictNew         Verdict = "new"
+	VerdictSame        Verdict = "same"        // Of already says it
+	VerdictUpdates     Verdict = "updates"     // Of was true, and this is how it is now
+	VerdictContradicts Verdict = "contradicts" // Of was wrong
+)
+
+// Candidate is a fact already held near the new one.
+type Candidate struct {
+	ID         string
+	Text       string
+	OccurredAt time.Time
+}
+
+// Decision is the decider's answer: the verdict, the candidate it is about
+// and how sure it is, 0 to 1.
+type Decision struct {
+	Verdict Verdict
+	Of      string
+	P       float64
+}
+
+// Reconciler decides what a new fact means for the ones held. It is asked
+// once per write and may use a model. An error means it does not know, and the
+// fact is written as new.
+type Reconciler interface {
+	Reconcile(ctx context.Context, fact MemoryEntry, held []Candidate) (Decision, error)
+}
+
+// ReconcileConfig says when a decision is acted on. Zero fields take the
+// defaults, which are cautious guesses until they are measured.
+type ReconcileConfig struct {
+	// Same and Replace are the least P for dropping the new fact, and for
+	// putting it in an old one's place.
+	Same, Replace float64
+	// Candidates is the most facts shown to the decider.
+	Candidates int
+	// Timeout bounds one decision; other writes wait for it.
+	Timeout time.Duration
+}
+
+func (c ReconcileConfig) withDefaults() ReconcileConfig {
+	if c.Same == 0 {
+		c.Same = 0.9
+	}
+	if c.Replace == 0 {
+		c.Replace = 0.9
+	}
+	if c.Candidates == 0 {
+		c.Candidates = 8
+	}
+	if c.Timeout == 0 {
+		c.Timeout = 20 * time.Second
+	}
+	return c
+}
+
+// Why a fact was replaced.
+const (
+	WhyUpdated      = string(VerdictUpdates)
+	WhyContradicted = string(VerdictContradicts)
+	WhyCorrected    = "corrected"
+)
+
+type held struct {
+	path   string
+	fact   docFact
+	at     time.Time
+	queued bool
+}
+
+// reconciled applies the decider's answer. done is false when the fact is new
+// and is still to be written.
+func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileConfig, entry MemoryEntry) (saved Saved, done bool, err error) {
+	near := m.near(ctx, entry, cfg.Candidates)
+	if len(near) == 0 {
+		return Saved{}, false, nil
+	}
+	shown := make([]Candidate, len(near))
+	for i, h := range near {
+		shown[i] = Candidate{ID: strconv.Itoa(i + 1), Text: h.fact.text(), OccurredAt: h.at}
+	}
+	dctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	d, err := r.Reconcile(dctx, entry, shown)
+	cancel()
+	if err != nil {
+		m.log.Warn("memory: could not compare a fact with what is held; keeping it as new", zap.Error(err))
+		return Saved{}, false, nil
+	}
+	i := slices.IndexFunc(shown, func(c Candidate) bool { return c.ID == d.Of })
+	if i < 0 {
+		return Saved{}, false, nil
+	}
+	of := near[i]
+	switch {
+	case d.Verdict == VerdictSame && d.P >= cfg.Same:
+		m.nowSays(of.path, of.fact.text())
+		return Saved{State: SaveSame, Of: of.path, Was: of.fact.text()}, true, nil
+	case (d.Verdict == VerdictUpdates || d.Verdict == VerdictContradicts) && d.P >= cfg.Replace:
+		id, err := m.replace(ctx, of, entry, string(d.Verdict))
+		return Saved{State: SaveReplaced, ID: id, Of: of.path, Was: of.fact.text()}, true, err
+	}
+	return Saved{}, false, nil
+}
+
+// near are the facts held closest to a new one that it may take the place of:
+// those for the same audience in the same boundary, so that nobody can rewrite
+// what was said somewhere else.
+func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int) []held {
+	text := strings.TrimSpace(prefixRe.ReplaceAllString(entry.Content, ""))
+	found, err := m.semantic(text, limit, SearchOpts{})
+	if err != nil {
+		m.log.Warn("memory: could not look for what is already held", zap.Error(err))
+		return nil
+	}
+	ends := endsAsAWhole(PathFor(entry, nil))
+	var docs []string
+	add := func(path string) {
+		file, _, _ := strings.Cut(path, "#")
+		if file != "" && !isNote(file) && !IsLoopLogPath(file) && endsAsAWhole(file) == ends && !slices.Contains(docs, file) {
+			docs = append(docs, file)
+		}
+	}
+	// What is queued first, and by hand: the store does not know it yet, and a
+	// search finds it only by the words it shares. Most duplicates are written
+	// close together.
+	queued := map[string]bool{} // by document and fact
+	for _, r := range m.queuedNear(text, limit) {
+		add(r.Path)
+		for h := range hashesOf(r.added()) {
+			queued[r.Path+h] = true
+		}
+	}
+	for _, r := range found {
+		if r.AsOf.IsZero() && r.Entry.Role != "memory" && !strings.HasPrefix(r.Entry.ID, outboxID) {
+			add(r.Entry.ID)
+		}
+	}
+	known, err := m.factSources(docs)
+	if err != nil {
+		m.log.Warn("memory: could not read where facts came from", zap.Error(err))
+		return nil
+	}
+	var out []held
+	for _, d := range docs {
+		e, err := m.load(ctx, d)
+		if err != nil || e == nil {
+			continue
+		}
+		for _, f := range splitFacts(e.Content) {
+			if sameReach(known[docKey(m.namespace, d)][factHash(f.text())], entry.Source) {
+				out = append(out, held{path: d, fact: f, at: EventTime(*e), queued: queued[d+factHash(f.text())]})
+			}
+		}
+	}
+	score := func(h held) float64 { return matchScore(text, h.fact.header+" "+h.fact.body) }
+	slices.SortStableFunc(out, func(a, b held) int {
+		return cmp.Or(cmp.Compare(score(b), score(a)), newestFirst(a.at, b.at, a.path, b.path))
+	})
+	if len(out) <= limit {
+		return out
+	}
+	// Up to half the places are for what is queued, or a long document that
+	// shares more words would crowd out a twin that shares few.
+	keep, room := make([]held, 0, limit), max(1, limit/2)
+	for _, h := range out {
+		if h.queued && len(keep) < room {
+			keep = append(keep, h)
+		}
+	}
+	taken := len(keep)
+	for _, h := range out {
+		if len(keep) == limit {
+			break
+		}
+		if !slices.Contains(keep[:taken], h) {
+			keep = append(keep, h)
+		}
+	}
+	return keep
+}
+
+// queuedNear are the queued facts closest to a text, nearest first, however
+// little they share with it.
+func (m *Manager) queuedNear(text string, limit int) []row {
+	m.mu.Lock()
+	out := m.remote.outboxed()
+	m.mu.Unlock()
+	if out == nil {
+		return nil
+	}
+	rows, err := out.unsaved(m.namespace)
+	if err != nil {
+		m.log.Warn("memory: could not read what is queued", zap.Error(err))
+	}
+	rows = slices.DeleteFunc(rows, func(r row) bool { return !r.adds() })
+	score := func(r row) float64 { return matchScore(text, r.body()) }
+	slices.SortFunc(rows, func(a, b row) int { return cmp.Or(cmp.Compare(score(b), score(a)), cmp.Compare(b.Seq, a.Seq)) })
+	return rows[:min(limit, len(rows))]
+}
+
+// sameReach reports that a fact from these sources and one from s are for the
+// same people, and that s may speak for them. What came from nowhere known is
+// kept for the operator, and is no more the operator's word than a web form
+// is, so neither takes the place of the other.
+func sameReach(of []Source, s Source) bool {
+	return len(of) > 0 && !slices.ContainsFunc(of, func(o Source) bool {
+		if o.Boundary != s.Boundary || !sameAudience(o, s) {
+			return true
+		}
+		return s.audience() == AudienceOperator && !(o.Operator && s.Operator)
+	})
+}
+
+// queuedRow is the outbox row a handle names, if it names one.
+func (m *Manager) queuedRow(id string) (row, bool, error) {
+	m.mu.Lock()
+	out := m.remote.outboxed()
+	m.mu.Unlock()
+	if out == nil {
+		return row{}, false, nil
+	}
+	return out.byID(id)
+}
+
+// replace puts entry in the place of a held fact, in one write.
+func (m *Manager) replace(ctx context.Context, of held, entry MemoryEntry, why string) (id string, err error) {
+	defer m.answers.drop()
+	m.mu.Lock()
+	remote := m.remote
+	m.mu.Unlock()
+	text := strings.TrimSpace(prefixRe.ReplaceAllString(entry.Content, ""))
+	past := m.historyRow(of.path, of.fact.text(), text, why, entry.Source)
+	defer func() {
+		if err == nil {
+			m.nowSays(of.path, text)
+		}
+	}()
+	if out := remote.queueing(); out != nil {
+		id, err := out.queue(m, rowFact, of.path, entry, []string{of.fact.text()}, past)
+		if err == nil {
+			return id, nil
+		}
+		m.log.Warn("memory: could not queue a write; sending it now", zap.Error(err))
+	}
+	// First, so that the old text is never lost; taken back if nothing changed.
+	if err := m.db.AddMemoryHistory(*past); err != nil {
+		return "", err
+	}
+	if remote != nil {
+		err = remote.replace(ctx, entry, of.path, of.fact.text())
+	} else {
+		err = m.db.UpdateMemoryEntry(of.path, entry.Content)
+	}
+	if err != nil {
+		return "", errors.Join(err, m.db.DropMemoryHistory(past.ID))
+	}
+	m.recordSource(of.path, entry.Content, entry.Source)
+	m.factsLeft(of.path)
+	return "", nil
+}
+
+// replace writes a document once with one fact in another's place.
+func (g *gitloomBackend) replace(ctx context.Context, e MemoryEntry, path, was string) error {
+	cctx, cancel := context.WithTimeout(ctx, g.cfg.Timeout)
+	defer cancel()
+	defer g.lockPath(path)()
+	existing, err := g.current(cctx, path)
+	if err != nil {
+		g.setHealth(false, err)
+		return err
+	}
+	if strings.TrimSpace(existing.Content) == "" {
+		return errors.New("gitloom: " + path + " read back empty; refusing to overwrite what is there")
+	}
+	merged, occurred, changed := foldOnto(existing, ToGitLoom(e, path, nil), EventTime(e), g.loc, []string{was}, e.Source)
+	if !changed {
+		return nil
+	}
+	return g.put(cctx, merged, occurred)
+}
+
+func (m *Manager) historyRow(handle, was, now, why string, s Source) *store.MemoryHistoryRow {
+	s.Audience = s.audience()
+	raw, _ := json.Marshal(s)
+	return &store.MemoryHistoryRow{ID: uuid.New().String(), Doc: docKey(m.namespace, handle), Old: was, New: now, Why: why,
+		Source: string(raw), At: time.Now().UnixMilli()}
+}
+
+// Past is what a fact said before it was replaced.
+type Past struct {
+	Was, Became string
+	// Why is WhyUpdated, WhyContradicted or WhyCorrected.
+	Why    string
+	Source Source
+	At     time.Time
+}
+
+// history is what the facts of a memory used to say, newest first.
+func (m *Manager) history(handle string) ([]Past, error) {
+	if r, ok, err := m.queuedRow(handle); err != nil {
+		return nil, err
+	} else if ok {
+		handle = r.Path
+	}
+	rows, err := m.db.MemoryHistory(docKey(m.namespace, handle), 100)
+	out := make([]Past, 0, len(rows))
+	for _, r := range rows {
+		p := Past{Was: r.Old, Became: r.New, Why: r.Why, At: time.UnixMilli(r.At)}
+		_ = json.Unmarshal([]byte(r.Source), &p.Source)
+		out = append(out, p)
+	}
+	return out, err
+}
