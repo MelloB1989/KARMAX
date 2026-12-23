@@ -182,6 +182,11 @@ func (s *Set) Validate() error {
 			if !facts[id] {
 				return fmt.Errorf("case %s: fact %q unknown", c.ID, id)
 			}
+			// A needle the question holds is matched by any prompt that
+			// repeats the question.
+			if f, _ := s.fact(id); present(c.Question, f.needle()) {
+				return fmt.Errorf("case %s: the question holds the needle of fact %s", c.ID, id)
+			}
 		}
 	}
 	return nil

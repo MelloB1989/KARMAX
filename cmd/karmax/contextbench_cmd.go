@@ -24,14 +24,15 @@ func newContextbenchCmd() *cobra.Command {
 }
 
 func newContextbenchRunCmd() *cobra.Command {
-	var dir, out, only string
+	var dir, out, only, gitloomURL string
 	var repeat int
 	c := &cobra.Command{
 		Use:   "run",
 		Short: "Run the bench and print a table of ids and numbers",
 		Long: "Runs the real context builders over a set of cases, in a throwaway store, offline.\n" +
 			"With no --cases, the made-up organisation built into the binary. --cases is a private\n" +
-			"folder holding set.json; one that others can read is refused.",
+			"folder holding set.json; one that others can read is refused. With --gitloom-url the\n" +
+			"facts are written to a fresh namespace of that GitLoom, which must be on a loopback address.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			set, err := contextbenchSet(dir)
 			if err != nil {
@@ -40,6 +41,15 @@ func newContextbenchRunCmd() *cobra.Command {
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
 			o := contextbench.Options{Repeat: repeat}
+			if gitloomURL == "" {
+				gitloomURL = os.Getenv(contextbench.GitLoomURLEnv)
+			}
+			if gitloomURL != "" {
+				if err := contextbench.CheckLoopback(gitloomURL); err != nil {
+					return err
+				}
+				o.GitLoom = &contextbench.GitLoom{URL: gitloomURL, Token: os.Getenv(contextbench.GitLoomTokenEnv)}
+			}
 			if only != "" {
 				o.Only = strings.Split(only, ",")
 			}
@@ -58,6 +68,8 @@ func newContextbenchRunCmd() *cobra.Command {
 	c.Flags().StringVar(&dir, "cases", "", "private folder holding set.json (default: the made-up organisation)")
 	c.Flags().StringVarP(&out, "out", "o", "", "save the run (ids and numbers only) to this file, mode 600")
 	c.Flags().StringVar(&only, "only", "", "comma-separated surfaces to run (orchestrator,loop,chat,task,fleet,packs)")
+	c.Flags().StringVar(&gitloomURL, "gitloom-url", "", "run against this throwaway GitLoom, loopback only (default $"+
+		contextbench.GitLoomURLEnv+"; token from $"+contextbench.GitLoomTokenEnv+")")
 	c.Flags().IntVar(&repeat, "repeat", 1, "run every case this many times and judge it by its worst run")
 	return c
 }
@@ -98,7 +110,10 @@ func newContextbenchCompareCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			d := contextbench.Compare(a, b)
+			d, err := contextbench.Compare(a, b)
+			if err != nil {
+				return err
+			}
 			contextbench.WriteDiff(cmd.OutOrStdout(), d)
 			if d.Worse() {
 				return fmt.Errorf("worse than %s", args[0])

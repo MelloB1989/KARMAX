@@ -53,3 +53,15 @@ Owned files: `internal/contextbench/`, `cmd/karmax/contextbench_cmd.go`. Nothing
   is recorded over 8 runs, the CI check runs 1, and a known-unstable case failing again is not counted as new.
 - `Propose(dbPath, outDir string) (ProposeCounts, error)`; questions are placeholders marked `Draft`.
 - The command is `newContextbenchCmd()`; registering it needs one line in `cmd/karmax/root.go` (not owned).
+
+## Follow-up (2026-12-24)
+
+- `Result.Backend` (`local` | `gitloom`), printed first in the report; `Compare` returns an error across backends.
+- `Options.GitLoom *GitLoom{URL, Token, Wait}`; `CheckLoopback(url) error`; flag `--gitloom-url`, env
+  `KARMAX_CONTEXTBENCH_GITLOOM`, token `KARMAX_CONTEXTBENCH_GITLOOM_TOKEN`. A fresh random namespace per run
+  (members' namespaces derived from it); one that exists or holds memories is refused. Facts go in through
+  `memory.Manager.Write`; the run waits until every needle is searchable on the server.
+- Misses: KARMAX reaches GitLoom through a recording loopback proxy, so each missing needed fact is
+  `not_found`, `cut` or `not_searched`; on the local store searches are in-process and a miss is `untraced`.
+  `SurfaceResult.Required` and `.Misses` are by category.
+- The question is removed from a prompt before judging; `Validate` refuses a needle its question holds.
