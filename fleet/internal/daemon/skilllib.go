@@ -36,6 +36,9 @@ func (f *Fleet) LibSkills(project, from string) ([]skills.Skill, error) {
 // replacing one of its name whole: the old one is put back should the swap
 // fail. A fleet or image skill's name is refused.
 func (f *Fleet) AddLibSkill(project, from string, tgz io.Reader) (skills.Skill, error) {
+	if err := f.ProjectWritable(project); err != nil {
+		return skills.Skill{}, err
+	}
 	if err := f.mayUseLibrary(project, from); err != nil {
 		return skills.Skill{}, err
 	}
@@ -101,6 +104,9 @@ func (f *Fleet) AddLibSkill(project, from string, tgz io.Reader) (skills.Skill, 
 
 // RemoveLibSkill takes a skill out of a project's library.
 func (f *Fleet) RemoveLibSkill(project, from, name string) error {
+	if err := f.ProjectWritable(project); err != nil {
+		return err
+	}
 	if err := f.mayUseLibrary(project, from); err != nil {
 		return err
 	}

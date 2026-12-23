@@ -945,6 +945,11 @@ func (f *Fleet) Assign(ctx context.Context, name, task, from, brief string, now 
 	if err := f.known(name); err != nil {
 		return err
 	}
+	if project, ok := f.db.TaskProject(task); ok && project != "" {
+		if err := f.ProjectWritable(project); err != nil {
+			return err
+		}
+	}
 	if err := f.assign(name, task, from, now); err != nil {
 		return err
 	}

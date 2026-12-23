@@ -126,3 +126,19 @@ func TestAQueuedRunIsRefusedWhenItsProjectClosesMeanwhile(t *testing.T) {
 		t.Fatalf("%+v %v", rep, err)
 	}
 }
+
+// Review: the skills library and /v1/assign on a closed project's task are refused too.
+func TestAClosedProjectsLibraryAndTasksRefuseWrites(t *testing.T) {
+	t.Parallel()
+	f, _, cart := closedShop(t)
+	ctx := context.Background()
+	for name, call := range map[string]func() error{
+		"lib add":    func() error { _, err := f.AddLibSkill("shop", "operator", strings.NewReader("")); return err },
+		"lib remove": func() error { return f.RemoveLibSkill("shop", "operator", "postgres") },
+		"assign":     func() error { return f.Assign(ctx, "agent-03", cart.Task, "operator", "go on", t1) },
+	} {
+		if err := call(); !errors.Is(err, ErrProjectClosed) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
