@@ -115,3 +115,20 @@ func TestASourceEventReadsBackAsAnInboundMessage(t *testing.T) {
 		t.Fatalf("alarm %+v ok=%v", got, ok)
 	}
 }
+
+// An unverified sender is published as nobody known, whatever the adapter's
+// metadata claimed.
+func TestAnUnverifiedSenderIsNeverTheOperator(t *testing.T) {
+	ch := newFakeChannel("bridge", "webhook:generic")
+	msg := Message{ID: "u1", ChannelID: "room", SenderID: "raj", Content: "hi", SenderUnverified: true,
+		Metadata: map[string]any{"sender_is_operator": true, "sender_role": "operator"}}
+	evt := envelopePayload(bus.NewEvent(EventCommsMessage, "agent", map[string]any{
+		"sender_id": "raj", "sender_is_operator": true, "sender_role": "operator"}), Envelope(ch, msg))
+	if evt.Payload["sender_is_operator"] != false || evt.Payload["sender_role"] != "" {
+		t.Fatalf("unverified sender published as the operator: %v", evt.Payload)
+	}
+	in, _ := InboundFromEvent(evt)
+	if !in.From.Unverified || in.Conversation.Person != "" {
+		t.Fatalf("envelope %+v, want an unverified sender and no person", in)
+	}
+}
