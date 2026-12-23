@@ -15,7 +15,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
 
-const projectUsage = `project add <id> --repo R [--plan P] [--base B] | project ls [--all] | project show <id> | project import <id> | project dispatch <id> <plan-task>`
+const projectUsage = `project add <id> --repo R [--plan P] [--base B] | project ls [--all] | project show <id> | project import <id> | project dispatch <id> <plan-task> | project close <id> [--now] | project reopen <id>`
 
 // projectCmd is project, threads, block and park: big projects, their links and their agents' threads.
 func projectCmd(cmd string, args []string) error {
@@ -79,7 +79,7 @@ func projectCmd(cmd string, args []string) error {
 			w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 			fmt.Fprintln(w, "PROJECT\tSTATE\tREPO\tLEAD\tMERGED\tWORKING\tBLOCKED\tPARKED\tQUEUE")
 			for _, p := range ps {
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d/%d\t%d\t%d\t%d\t%d\n", p.ID, p.State, p.Repo, leadLine(p), p.Counts["merged"], total(p.Counts),
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d/%d\t%d\t%d\t%d\t%d\n", p.ID, stateLine(p), p.Repo, leadLine(p), p.Counts["merged"], total(p.Counts),
 					p.Counts["working"], p.Blocked, p.Parked, p.Queue)
 			}
 			return w.Flush()
@@ -127,8 +127,60 @@ func projectCmd(cmd string, args []string) error {
 		}
 		fmt.Printf("%s: %s, task %s on %s\n", pt.ID, pt.State, dash(pt.Task), dash(pt.Agent))
 		return nil
+	case "close":
+		var now bool
+		_, pos, err := flags("project close", args, func(fs *flag.FlagSet) { fs.BoolVar(&now, "now", false, "") })
+		if err != nil {
+			return err
+		}
+		if err := need(pos, 1, "project close <id> [--now]"); err != nil {
+			return err
+		}
+		c, err := newClient()
+		if err != nil {
+			return err
+		}
+		var s fleetapi.ProjectSummary
+		if err := c.do("POST", fleetapi.PathProject+url.PathEscape(pos[0])+"/close", fleetapi.ProjectClose{Now: now}, &s); err != nil {
+			return err
+		}
+		if s.State == fleetapi.ProjectClosed {
+			fmt.Printf("closed %s: its lead's conversation is kept; fleetctl project reopen %s brings it back\n", s.ID, s.ID)
+		} else {
+			fmt.Printf("%s closes at %s unless more work is added; --now closes it at once\n", s.ID, clock(s.CloseAt))
+		}
+		return nil
+	case "reopen":
+		_, pos, err := flags("project reopen", args, func(*flag.FlagSet) {})
+		if err != nil {
+			return err
+		}
+		if err := need(pos, 1, "project reopen <id>"); err != nil {
+			return err
+		}
+		c, err := newClient()
+		if err != nil {
+			return err
+		}
+		var s fleetapi.ProjectSummary
+		if err := c.do("POST", fleetapi.PathProject+url.PathEscape(pos[0])+"/reopen", nil, &s); err != nil {
+			return err
+		}
+		fmt.Printf("reopened %s: lead %s, %s\n", s.ID, dash(s.Lead), s.Note)
+		return nil
 	}
-	return fmt.Errorf("unknown project command %q (want add, ls, show, import or dispatch)", sub)
+	return fmt.Errorf("unknown project command %q (want add, ls, show, import, dispatch, close or reopen)", sub)
+}
+
+// stateLine is a project's state, with when it closes or closed.
+func stateLine(p fleetapi.ProjectSummary) string {
+	switch {
+	case p.State == fleetapi.ProjectClosed:
+		return "closed " + clock(p.ClosedAt)
+	case !p.CloseAt.IsZero():
+		return p.State + ", closes " + clock(p.CloseAt)
+	}
+	return p.State
 }
 
 func total(counts map[string]int) (n int) {
@@ -153,7 +205,7 @@ func leadLine(p fleetapi.ProjectSummary) string {
 // printProject is project show: the summary, each milestone's tasks, the links still open and any loops.
 func printProject(out io.Writer, d fleetapi.ProjectDetail) error {
 	s := d.Summary
-	fmt.Fprintf(out, "%s  %s  repo %s  base %s  plan %s  lead %s\n", s.ID, s.State, s.Repo, s.Base, dash(shortSHA(s.PlanCommit)), leadLine(s))
+	fmt.Fprintf(out, "%s  %s  repo %s  base %s  plan %s  lead %s\n", s.ID, stateLine(s), s.Repo, s.Base, dash(shortSHA(s.PlanCommit)), leadLine(s))
 	fmt.Fprintf(out, "%d/%d merged, %d blocked, %d parked, %d in the merge queue, %d approvals, %d jobs running, %d queued\n",
 		s.Counts["merged"], total(s.Counts), s.Blocked, s.Parked, s.Queue, s.Approvals, s.Jobs, s.JobsQueued)
 	for _, m := range s.Milestones {

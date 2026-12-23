@@ -122,3 +122,30 @@ func (a *apiClient) ViewData(ctx context.Context, project, name string) ([]fleet
 	var out []fleetapi.ViewData
 	return out, a.do(ctx, "GET", fleetapi.PathViews+"/"+url.PathEscape(project)+"/"+url.PathEscape(name)+"/data", nil, &out, projectTimeout)
 }
+
+// ReopenProject and LeadConversation are the Archive tab's (fleetapi.LeadArchiveClient), on the operator's token.
+func (a *apiClient) ReopenProject(ctx context.Context, id string) (*fleetapi.ProjectSummary, error) {
+	c, err := a.cur().asOperator()
+	if err != nil {
+		return nil, err
+	}
+	var out fleetapi.ProjectSummary
+	if err := (&apiClient{c: c, from: a.from}).do(ctx, "POST", fleetapi.PathProject+url.PathEscape(id)+"/reopen", nil, &out, projectTimeout); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (a *apiClient) LeadConversation(ctx context.Context, id string) (*fleetapi.LeadConversation, error) {
+	c, err := a.cur().asOperator()
+	if err != nil {
+		return nil, err
+	}
+	var out fleetapi.LeadConversation
+	if err := (&apiClient{c: c, from: a.from}).do(ctx, "GET", fleetapi.PathProject+url.PathEscape(id)+"/conversation", nil, &out, projectTimeout); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+var _ fleetapi.LeadArchiveClient = (*apiClient)(nil)

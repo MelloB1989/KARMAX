@@ -129,6 +129,8 @@ Projects (fleetd):
                                       projects and their milestones, tasks, open links and loops
   project import <id>                 read the plan from its base now
   project dispatch <id> <plan-task>   start a plan task now
+  project close <id> [--now]          close a done project after its grace (--now: at once); its lead's conversation is kept
+  project reopen <id>                 reopen a closed project: a new lead token, its conversation resumed
   threads [--project P] [--task T] [--agent A] [--kind K] [--thread N] [--follow] [--json]
                                       messages between agents; --follow keeps printing new ones
   block --on <task|plan-task> "<what you need>" [--park --handoff FILE]
