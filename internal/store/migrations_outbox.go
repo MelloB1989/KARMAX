@@ -31,15 +31,17 @@ var outboxMigrations = []string{
 	`CREATE INDEX IF NOT EXISTS idx_memory_outbox_ns ON memory_outbox(namespace, status)`,
 
 	// Where a fact came from. doc is a hash of namespace and path, and fact a
-	// hash of the text: one document holds facts from many places.
+	// hash of the text: one document holds facts from many places. A row goes
+	// when its fact does.
 	`CREATE TABLE IF NOT EXISTS memory_sources (
-		id       TEXT PRIMARY KEY,
-		doc      TEXT NOT NULL,
-		fact     TEXT NOT NULL,
-		audience TEXT NOT NULL,
-		boundary TEXT NOT NULL DEFAULT '',
-		source   TEXT NOT NULL,
-		at       INT8 NOT NULL
+		id        TEXT PRIMARY KEY,
+		namespace TEXT NOT NULL,
+		doc       TEXT NOT NULL,
+		fact      TEXT NOT NULL,
+		audience  TEXT NOT NULL,
+		boundary  TEXT NOT NULL DEFAULT '',
+		source    TEXT NOT NULL,
+		at        INT8 NOT NULL
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_memory_sources_doc ON memory_sources(doc)`,
 

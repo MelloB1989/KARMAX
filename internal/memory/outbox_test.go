@@ -116,6 +116,12 @@ func (s *outStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, map[string]any{"path": q.Get("path"), "title": title, "content": c, "updated_at": time.Now().Add(-time.Hour).Unix()})
+	case strings.HasPrefix(r.URL.Path, "/v1/tree"):
+		var leaves []any
+		for p := range s.files {
+			leaves = append(leaves, map[string]any{"path": p, "summary": "a document"})
+		}
+		writeJSON(w, map[string]any{"tree": map[string]any{"path": "", "children": leaves}})
 	case strings.HasPrefix(r.URL.Path, "/v1/retrieve"):
 		var hits []any
 		for p, doc := range s.files {

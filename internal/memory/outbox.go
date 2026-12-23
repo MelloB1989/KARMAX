@@ -186,9 +186,9 @@ func (o *outbox) queue(m *Manager, kind, path string, e MemoryEntry, was []strin
 	r := store.MemoryOutboxRow{ID: outboxID + uuid.New().String(), Namespace: m.namespace, AgentID: m.agentID, Path: path, Kind: kind,
 		Seq: seq, Priority: priorityOf(e, now), Entry: string(entry), Old: string(old), Status: store.OutboxPending,
 		NextAt: now.UnixMilli(), CreatedAt: now.UnixMilli()}
-	var src *store.MemorySourceRow
+	var src []store.MemorySourceRow
 	if later.adds() {
-		src = m.sourceRow(path, later.body(), e.Source, now)
+		src = m.sourceRows(path, later.body(), e.Source, now)
 	}
 	// Before the row exists: a reader that looks between the two asks for nothing.
 	o.some.Store(true)
@@ -569,6 +569,11 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, due store.Memo
 	}
 	if err := o.save(done); err != nil {
 		return err
+	}
+	if len(left) == 0 {
+		if rows, err := o.unsaved(due.Namespace); err == nil && len(forPath(rows, due.Path)) == 0 {
+			pruneSources(o.db, o.log, due.Namespace, due.Path, text, time.UnixMilli(now))
+		}
 	}
 	if !post || !all && o.wait(o.now()) > 0 {
 		return nil

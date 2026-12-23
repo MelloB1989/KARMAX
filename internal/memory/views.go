@@ -204,6 +204,7 @@ func (m *Manager) Update(ctx context.Context, handle, content string) error {
 		return err
 	}
 	m.recordSource(handle, content, src)
+	m.factsLeft(handle)
 	return nil
 }
 
@@ -240,7 +241,7 @@ func (m *Manager) ForgetFact(ctx context.Context, handle string) (bool, error) {
 	m.mu.Unlock()
 	if remote == nil {
 		// A local row is one fact, so there is nothing to be coarse about.
-		return true, m.db.DeleteMemoryEntry(handle)
+		return true, m.forget(ctx, handle)
 	}
 
 	stored, err := m.Load(ctx, handle)
@@ -276,7 +277,12 @@ func (m *Manager) Correct(ctx context.Context, handle, content string) (replaced
 	remote := m.remote
 	m.mu.Unlock()
 	if remote == nil {
-		return true, m.db.UpdateMemoryEntry(handle, content)
+		if err := m.db.UpdateMemoryEntry(handle, content); err != nil {
+			return true, err
+		}
+		m.recordSource(handle, content, src)
+		m.factsLeft(handle)
+		return true, nil
 	}
 	if out := remote.queueing(); out != nil {
 		path, was, err := m.queuedTarget(ctx, remote, out, handle)
@@ -297,6 +303,7 @@ func (m *Manager) Correct(ctx context.Context, handle, content string) (replaced
 	defer func() {
 		if err == nil {
 			m.recordSource(handle, content, src)
+			m.factsLeft(handle)
 		}
 	}()
 

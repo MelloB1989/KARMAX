@@ -47,6 +47,9 @@ type Manager struct {
 	deciding     sync.Mutex
 	scopes       Scoping
 
+	// swept is when the records of sources were last compared with what is held.
+	swept time.Time
+
 	// answers are what the store last said to each question. See degraded.go.
 	answers answers
 }
@@ -289,7 +292,9 @@ func (m *Manager) add(entry MemoryEntry) (Saved, error) {
 	}); err != nil {
 		return Saved{}, fmt.Errorf("insert memory entry: %w", err)
 	}
-	m.recordSource(entry.ID, entry.Content, entry.Source)
+	if !IsLoopLog(entry) {
+		m.recordSource(entry.ID, entry.Content, entry.Source)
+	}
 	m.dirty = true
 	return Saved{State: SaveStored}, nil
 }
@@ -399,6 +404,15 @@ func (m *Manager) search(query string, topK int, opts SearchOpts) ([]SearchResul
 func (m *Manager) Forget(handle string) error { return m.forget(context.Background(), handle) }
 
 func (m *Manager) forget(ctx context.Context, handle string) error {
+	err := m.forgetFrom(ctx, handle)
+	if err == nil && !isNote(handle) {
+		m.factsLeft(handle)
+	}
+	return err
+}
+
+// forgetFrom removes a memory from whatever holds it.
+func (m *Manager) forgetFrom(ctx context.Context, handle string) error {
 	defer m.answers.drop()
 	m.mu.Lock()
 	remote := m.remote
@@ -588,7 +602,16 @@ func (m *Manager) reindexWorker() {
 func (m *Manager) Maintain() int {
 	m.mu.Lock()
 	remote := m.remote
+	due := remote.clock().Sub(m.swept) >= sweepEvery
+	if due {
+		m.swept = remote.clock()
+	}
 	m.mu.Unlock()
+	if due {
+		if err := m.sweepSources(context.Background(), remote); err != nil {
+			m.log.Warn("memory: could not drop the sources of documents that are gone", zap.Error(err))
+		}
+	}
 	if remote != nil {
 		return 0
 	}
@@ -624,6 +647,9 @@ func (m *Manager) Maintain() int {
 	}
 
 	if removed > 0 {
+		if err := m.sweepSources(context.Background(), nil); err != nil {
+			m.log.Warn("memory: could not drop the sources of forgotten memories", zap.Error(err))
+		}
 		m.mu.Lock()
 		m.dirty = true // trigger a tree rebuild
 		m.mu.Unlock()

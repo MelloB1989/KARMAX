@@ -223,13 +223,18 @@ func ParseWhen(s string, loc *time.Location, endOfDay bool) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+const (
+	personPrefix = "person:"
+	chatPrefix   = "chat:"
+)
+
 // PersonTag and ChatTag are the tags a write carries so a later question can
 // be scoped to one person or one conversation.
 func PersonTag(id string) string {
 	if strings.TrimSpace(id) == "" {
 		return ""
 	}
-	return "person:" + sanitiseMember(id)
+	return personPrefix + sanitiseMember(id)
 }
 
 func ChatTag(id string) string {
@@ -240,7 +245,7 @@ func ChatTag(id string) string {
 	if id == "" {
 		return ""
 	}
-	return "chat:" + sanitiseMember(id)
+	return chatPrefix + sanitiseMember(id)
 }
 
 // The server's tag rules: letters, digits, spaces and - _ . : / # @, at most

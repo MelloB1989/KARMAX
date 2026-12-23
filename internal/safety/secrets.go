@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode"
 )
 
 // The one filter for credentials in text KARMAX keeps or sends on: memory,
@@ -14,9 +15,11 @@ import (
 // still says that a portal password exists.
 //
 // It knows two things: values it was told (the daemon's own credentials), and
-// shapes. A shape is a well-known key format, a value given right after its
-// name ("password: …"), a credential in a URL, or a long random string. Commit
-// hashes, ids and URLs are exempt from the last of these only.
+// shapes. A shape is a well-known key format, a credential in a URL, or a value
+// given right after its name ("password: …"). Memory has to stay true, so a
+// number or a name that may be ordinary is left alone: a masked postal code is
+// a fact lost, and nobody would know. What only looks random is never masked;
+// see MaybeSecret.
 
 // Masked stands where a credential was.
 const Masked = "[masked]"
@@ -24,15 +27,20 @@ const Masked = "[masked]"
 // Filter masks credentials. Its methods are safe for concurrent use.
 type Filter struct{ known *strings.Replacer }
 
-// minKnown is the shortest value worth masking wherever it appears; a shorter
-// one would match ordinary words.
-const minKnown = 8
+// minKnown is the shortest value worth masking wherever it appears.
+const minKnown = 12
+
+// distinct reports a value no ordinary text would hold by chance: long, and
+// not a word.
+func distinct(v string) bool {
+	return len(v) >= minKnown && strings.IndexFunc(v, func(r rune) bool { return !unicode.IsLetter(r) }) >= 0
+}
 
 // NewFilter is a filter that also masks these exact values.
 func NewFilter(known ...string) *Filter {
 	var values []string
 	for _, v := range known {
-		if len(v) >= minKnown {
+		if distinct(v) {
 			values = append(values, v)
 		}
 	}
@@ -82,14 +90,16 @@ func (f *Filter) apply(text string) (string, []string) {
 	return text, found
 }
 
-var envSecretName = regexp.MustCompile(`(?i)(TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIALS?)$`)
+var envSecretName = regexp.MustCompile(`(?i)(?:TOKEN|SECRET|PASSWORD|PASSWD|(KEY|CREDENTIALS?))$`)
 
-// knownFromEnv are the values of variables named like credentials.
+// knownFromEnv are the values of variables named like credentials. A "key" is
+// as often the name of something, so its value has to look like one.
 func knownFromEnv(env []string) []string {
 	var out []string
 	for _, kv := range env {
 		name, v, _ := strings.Cut(kv, "=")
-		if envSecretName.MatchString(name) && len(v) >= minKnown && !strings.ContainsAny(v, " \n") && !reference(v) {
+		as := envSecretName.FindStringSubmatch(name)
+		if as != nil && distinct(v) && !strings.ContainsAny(v, " \n") && !reference(v) && (as[1] == "" || random(v)) {
 			out = append(out, v)
 		}
 	}
@@ -130,11 +140,17 @@ func (r secretRule) mask(text string) string {
 
 const (
 	passwordName = `(?:password|passwd|passphrase|passcode|pwd)`
-	keyName      = `(?:api[ _-]?key|access[ _-]?key|secret[ _-]?key|private[ _-]?key|signing[ _-]?key|encryption[ _-]?key|_key|secret|token|credentials?)`
-	codeName     = `(?:otp|one[- ]time (?:code|password|pin|passcode)|(?:verification|security|login|2fa|auth|authentication) code|passcode)`
-	quote        = "[\"'`]"
-	value        = "([^\\s\"'`<>]+)"
-	digits       = `(\d{3,8}(?:[ -]\d{2,4})?)\b`
+	// keyName names a credential and nothing else; looseName may also name an
+	// id, a coin or a plan.
+	keyName   = `(?:api[ _-]?key|(?:secret[ _-]?)?access[ _-]?key|secret[ _-]?key|private[ _-]?key|signing[ _-]?key|encryption[ _-]?key|client[ _-]?secret|(?:auth|access|refresh|bearer|bot|session|api)[ _-]?token)`
+	looseName = `(?:secret|token|credentials?|(?-i:[A-Z0-9]_KEY))`
+	given     = quote + `?\s*(?:=>|=|:|\bis\b|\bwas\b)\s*` + quote + `?`
+	// codeName is a code that lets somebody in once.
+	codeName = `(?:otp|one[- ]time (?:code|password|pin|passcode)|(?:verification|login|2fa|two-factor|authentication) code)`
+	quote    = "[\"'`]"
+	value    = "([^\\s\"'`<>]+)"
+	code     = `(\d{3}[ -]\d{3}|\d{4} \d{2,4}|\d{4,8})\b`
+	verb     = `\s*(?:is|was|:|=)\s*`
 )
 
 func secretRe(s string) *regexp.Regexp { return regexp.MustCompile(s) }
@@ -143,40 +159,119 @@ var secretRules = []secretRule{
 	{"private key", secretRe(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\z)`), nil},
 	{"access token", secretRe(`\b(?:` + strings.Join([]string{
 		`gh[pousr]_[A-Za-z0-9]{20,}`, `github_pat_\w{20,}`, `glpat-[\w-]{16,}`,
-		`sk-[\w-]{16,}`, `[srp]k_(?:live|test)_[A-Za-z0-9]{16,}`, `whsec_[\w+/=-]{16,}`,
-		`glk?_[A-Za-z0-9_]{12,}`, `xox[abeoprs]-[\w-]{10,}`, `xapp-[\w-]{10,}`,
+		`[srp]k_(?:live|test)_[A-Za-z0-9]{16,}`, `whsec_[\w+/=-]{16,}`,
+		`xox[abeoprs]-[\w-]{10,}`, `xapp-[\w-]{10,}`,
 		`AIza[\w-]{30,}`, `ya29\.[\w-]{16,}`, `1//0[\w-]{20,}`, `GOCSPX-[\w-]{16,}`,
-		`npm_[A-Za-z0-9]{20,}`, `hf_[A-Za-z0-9]{20,}`, `rpa_[A-Za-z0-9]{12,}`, `ntn_[A-Za-z0-9]{20,}`,
-		`secret_[A-Za-z0-9]{20,}`, `do[opr]_v1_[a-f0-9]{32,}`, `SG\.[\w-]{16,}\.[\w-]{16,}`, `tskey-[\w-]{12,}`,
+		`do[opr]_v1_[a-f0-9]{32,}`, `SG\.[\w-]{16,}\.[\w-]{16,}`,
 		`\d{8,10}:AA[\w-]{30,}`, `eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]*`,
 	}, "|") + `)`), nil},
+	// Prefixes that also start ordinary names.
+	{"access token", secretRe(`\b(?:` + strings.Join([]string{
+		`sk-[\w-]{16,}`, `glk?_[A-Za-z0-9_]{12,}`, `npm_[A-Za-z0-9]{20,}`, `hf_[A-Za-z0-9]{20,}`, `rpa_[A-Za-z0-9]{12,}`,
+		`ntn_[A-Za-z0-9]{20,}`, `secret_[A-Za-z0-9]{20,}`, `tskey-[\w-]{12,}`,
+	}, "|") + `)`), func(t string, from, to int) bool { return random(t[from:to]) }},
 	{"AWS key id", secretRe(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`), nil},
-	{"URL credential", secretRe(`\b[a-z][a-z0-9+.-]*://[^\s/:@]*:([^\s/@]+)@`), nil},
-	{"URL credential", secretRe(`(?i)[?&][\w.-]*(?:token|secret|password|passwd|signature|sig|api[_-]?key|credential|[?&]key)=([^&\s#"'<>]{8,})`), nil},
+	{"URL credential", secretRe(`\b[a-z][a-z0-9+.-]*://[^\s/:@]*:([^\s/@]+)@`), func(t string, from, to int) bool { return !reference(t[from:to]) }},
+	{"URL credential", secretRe(`(?i)[?&][\w.-]*(?:secret|password|passwd|signature|sig)=([^&\s#"'<>]{8,})`), nil},
+	{"URL credential", secretRe(`(?i)[?&](?:[\w.-]*(?:token|api[_-]?key|credential)|key)=([^&\s#"'<>]{12,})`), func(t string, from, to int) bool { return random(t[from:to]) }},
 	{"webhook URL", secretRe(`(?i)\bhttps://(?:hooks\.slack\.com/services/|(?:canary\.|ptb\.)?discord(?:app)?\.com/api/webhooks/)([\w/-]+)`), nil},
-	{"authorization header", secretRe(`(?i)\b(?:bearer|basic)\s+([\w.~+/=-]{16,})`), func(t string, from, to int) bool {
-		return strings.ContainsAny(t[from:to], "0123456789=")
-	}},
+	{"authorization header", secretRe(`(?i)\b(?:bearer|basic)\s+([\w.~+/=-]{16,})`), func(t string, from, to int) bool { return random(t[from:to]) }},
 	{"password", secretRe(`(?i)` + passwordName + quote + `?\s*(?:=>|=|:)\s*` + quote + `?` + value), func(t string, from, to int) bool {
-		return to-from >= 4 && !reference(t[from:to]) && !saysNothing[strings.ToLower(t[from:to])]
+		v := t[from:to]
+		if to-from < 4 || reference(v) || saysNothing[strings.ToLower(v)] {
+			return false
+		}
+		// A plain word with another after it is a sentence about the password.
+		return valueLike(v) || !wordFollows(t[to:])
 	}},
 	{"password", secretRe(`(?i)\b` + passwordName + `\s+(?:is|was|are)\s+` + value), func(t string, from, to int) bool {
-		return to-from >= 5 && !reference(t[from:to]) && valueLike(t[from:to])
+		return to-from >= 4 && !reference(t[from:to]) && valueLike(t[from:to])
 	}},
 	{"password", secretRe(`(?i)\b(?:` + passwordName + `|secret)\s+(?:is|was)\s+` + quote + "([^\"'`\\n]{4,})" + quote), nil},
-	{"named key", secretRe(`(?i)` + keyName + quote + `?\s*(?:=>|=|:|\bis\b|\bwas\b)\s*` + quote + `?` + value), func(t string, from, to int) bool {
-		v := t[from:to]
-		return len(v) >= 8 && !reference(v) && hasDigit(v) && hasLetter(v)
+	{"named key", secretRe(`(?i)` + keyName + given + value), func(t string, from, to int) bool {
+		return !reference(t[from:to]) && random(t[from:to])
 	}},
-	{"one-time code", secretRe(`(?i)\b` + codeName + `\b\s*(?:is|was|:|=|-)?\s*` + quote + `?` + digits), nil},
-	{"one-time code", secretRe(`(?i)\b(\d{4,8})\s+is\s+(?:your|the)\s+(?:[\w-]+\s+){0,3}(?:otp|code|pin|passcode)\b`), nil},
-	{"PIN", secretRe(`(?i)\b(?:pin|cvv|cvc)\s*(?:number)?\s*(?:is|was|:|=)\s*` + quote + `?` + digits), nil},
-	{"long random string", secretRe(`[\w+-]{32,}={0,2}`), func(t string, from, to int) bool { return randomAt(t, from, to) }},
+	{"named key", secretRe(`(?i)` + looseName + given + value), func(t string, from, to int) bool {
+		v := t[from:to]
+		return !reference(v) && random(v) && !publicID.MatchString(v)
+	}},
+	{"one-time code", secretRe(`(?i)\b` + codeName + verb + quote + `?` + code), notADate},
+	{"one-time code", secretRe(`(?i)\b(\d{4,8})\s+is\s+(?:your|the)\s+(?:[\w-]+\s+){0,2}` + codeName + `\b`), nil},
+	// Six digits after "PIN" are a postal code as often, unless it says whose.
+	{"PIN", secretRe(`(?i)\b(?:(?:upi|atm|card|debit|credit|sim|bank|banking|login)\s+pin|mpin)` + verb + quote + `?(\d{4,6})\b`), notADate},
+	{"PIN", secretRe(`(?i)\bpin` + verb + quote + `?(\d{4})\b`), notADate},
+	{"PIN", secretRe(`(?i)\b(?:cvv|cvc)` + verb + quote + `?(\d{3,4})\b`), notADate},
+}
+
+// notADate reports digits that stand alone, not the start of a date or a
+// longer number.
+func notADate(t string, _, to int) bool {
+	return to+1 >= len(t) || !strings.ContainsRune("-/.,:", rune(t[to])) || t[to+1] < '0' || t[to+1] > '9'
+}
+
+// publicID is a UUID or a contract address: ids that people quote.
+var publicID = regexp.MustCompile(`(?i)^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|0x[0-9a-f]{40})$`)
+
+func wordFollows(rest string) bool {
+	return len(rest) > 1 && rest[0] == ' ' && hasLetter(rest[1:2])
+}
+
+// randomRules are long strings no one would write by hand. An id made by a
+// machine is one too.
+var randomRules = []secretRule{
+	{"long random string", secretRe(`[\w+-]{32,}={0,2}`), randomAt},
 	{"long random string", secretRe(`[\w+/-]{40,}={0,2}`), func(t string, from, to int) bool {
 		// Forty base64 characters exactly: an AWS secret key. Longer or shorter
 		// text with slashes is a path.
 		return to-from == 40 && strings.ContainsAny(t[from:to], "/+") && randomAt(t, from, to)
 	}},
+}
+
+// MaybeSecret reports text that still holds a long random string once masked.
+// It may be a credential and is as likely an id, so it is for a log line.
+func MaybeSecret(text string) bool {
+	text = Mask(text)
+	for _, r := range randomRules {
+		if r.mask(text) != text {
+			return true
+		}
+	}
+	return false
+}
+
+// random reports a value that is made up rather than written: letters and
+// digits, changing between small letters, capitals and digits all along. A
+// name changes only where a word or a number starts.
+func random(v string) bool {
+	if len(v) < 12 || !hasDigit(v) || !hasLetter(v) {
+		return false
+	}
+	changes, n := 0, 0
+	var was byte
+	for i := range len(v) {
+		is := classOf(v[i])
+		if is == 0 {
+			continue
+		}
+		if n > 0 && is != was {
+			changes++
+		}
+		was, n = is, n+1
+	}
+	return changes*100 >= n*28
+}
+
+// classOf is 'a', 'A' or '0' for a small letter, a capital or a digit, else 0.
+func classOf(c byte) byte {
+	switch {
+	case c >= 'a' && c <= 'z':
+		return 'a'
+	case c >= 'A' && c <= 'Z':
+		return 'A'
+	case c >= '0' && c <= '9':
+		return '0'
+	}
+	return 0
 }
 
 // saysNothing are words that follow "password:" in ordinary writing.
@@ -237,14 +332,14 @@ func randomAt(t string, from, to int) bool {
 	var lower, upper, digit, changes, run, longest int
 	var was byte
 	for i := from; i < to; i++ {
-		var is byte
-		switch c := t[i]; {
-		case c >= 'a' && c <= 'z':
-			is, lower = 'a', lower+1
-		case c >= 'A' && c <= 'Z':
-			is, upper = 'A', upper+1
-		case c >= '0' && c <= '9':
-			is, digit = '0', digit+1
+		is := classOf(t[i])
+		switch is {
+		case 'a':
+			lower++
+		case 'A':
+			upper++
+		case '0':
+			digit++
 		default:
 			run = 0
 			continue

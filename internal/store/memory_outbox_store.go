@@ -28,8 +28,8 @@ type MemoryOutboxRow struct {
 
 // MemorySourceRow is where one fact of one document came from.
 type MemorySourceRow struct {
-	ID, Doc, Fact, Audience, Boundary, Source string
-	At                                        int64
+	ID, Namespace, Doc, Fact, Audience, Boundary, Source string
+	At                                                   int64
 }
 
 // MemoryHistoryRow is what a fact said before it was replaced.
@@ -57,7 +57,7 @@ func (s *Store) inTx(fn func(q workQuerier) error) error {
 
 // AddMemoryOutbox queues a change, settles the unsaved rows it makes moot and
 // records where the fact came from and what it replaced, all or nothing.
-func (s *Store) AddMemoryOutbox(r MemoryOutboxRow, settle []string, src *MemorySourceRow, was *MemoryHistoryRow) error {
+func (s *Store) AddMemoryOutbox(r MemoryOutboxRow, settle []string, src []MemorySourceRow, was *MemoryHistoryRow) error {
 	return s.inTx(func(q workQuerier) error {
 		if err := settleOutbox(q, settle, r.CreatedAt); err != nil {
 			return err
@@ -67,7 +67,7 @@ func (s *Store) AddMemoryOutbox(r MemoryOutboxRow, settle []string, src *MemoryS
 			r.Attempts, r.Alone, r.NextAt, r.Failing, r.CreatedAt, r.DoneAt, r.Reason); err != nil {
 			return err
 		}
-		if err := addMemorySource(q, src); err != nil {
+		if err := addMemorySources(q, src); err != nil {
 			return err
 		}
 		return addMemoryHistory(q, was)
@@ -171,18 +171,51 @@ func (s *Store) PruneMemoryOutbox(before int64) error {
 	return err
 }
 
-// AddMemorySource records where a fact came from. Repeating it is no change.
-func (s *Store) AddMemorySource(r MemorySourceRow) error {
-	return s.inTx(func(q workQuerier) error { return addMemorySource(q, &r) })
-}
-
-func addMemorySource(q workQuerier, r *MemorySourceRow) error {
-	if r == nil {
+// AddMemorySources records where facts came from. Repeating it is no change.
+func (s *Store) AddMemorySources(rows []MemorySourceRow) error {
+	if len(rows) == 0 {
 		return nil
 	}
-	_, err := q.Exec(`INSERT OR IGNORE INTO memory_sources (id, doc, fact, audience, boundary, source, at) VALUES (`+marks(7)+`)`,
-		r.ID, r.Doc, r.Fact, r.Audience, r.Boundary, r.Source, r.At)
-	return err
+	return s.inTx(func(q workQuerier) error { return addMemorySources(q, rows) })
+}
+
+func addMemorySources(q workQuerier, rows []MemorySourceRow) error {
+	for _, r := range rows {
+		if _, err := q.Exec(`INSERT OR IGNORE INTO memory_sources (id, namespace, doc, fact, audience, boundary, source, at) VALUES (`+marks(8)+`)`,
+			r.ID, r.Namespace, r.Doc, r.Fact, r.Audience, r.Boundary, r.Source, r.At); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DropMemorySources removes the records of facts that are gone.
+func (s *Store) DropMemorySources(ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return s.inTx(func(q workQuerier) error {
+		for _, id := range ids {
+			if _, err := q.Exec(`DELETE FROM memory_sources WHERE id = ?`, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// MemorySourcesBefore are a namespace's records from before a time.
+func (s *Store) MemorySourcesBefore(namespace string, before int64) ([]MemorySourceRow, error) {
+	return s.sourceRows(`namespace = ? AND at < ?`, namespace, before)
+}
+
+func (s *Store) sourceRows(where string, args ...any) ([]MemorySourceRow, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.query(`SELECT id, namespace, doc, fact, audience, boundary, source, at FROM memory_sources WHERE `+where+` ORDER BY at, id`, args...)
+	return workRows(rows, err, func(r *MemorySourceRow) []any {
+		return []any{&r.ID, &r.Namespace, &r.Doc, &r.Fact, &r.Audience, &r.Boundary, &r.Source, &r.At}
+	})
 }
 
 // MemorySources are the recorded sources of these documents' facts.
@@ -194,12 +227,7 @@ func (s *Store) MemorySources(docs []string) ([]MemorySourceRow, error) {
 	for i, d := range docs {
 		args[i] = d
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	rows, err := s.query(`SELECT id, doc, fact, audience, boundary, source, at FROM memory_sources WHERE doc IN (`+marks(len(docs))+`) ORDER BY at`, args...)
-	return workRows(rows, err, func(r *MemorySourceRow) []any {
-		return []any{&r.ID, &r.Doc, &r.Fact, &r.Audience, &r.Boundary, &r.Source, &r.At}
-	})
+	return s.sourceRows(`doc IN (`+marks(len(docs))+`)`, args...)
 }
 
 // AddMemoryHistory keeps what a fact said before it was replaced.

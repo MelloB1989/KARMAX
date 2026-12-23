@@ -141,3 +141,28 @@ func TestAFrozenRowIsNoDuplicate(t *testing.T) {
 		}
 	}
 }
+
+// Who said it and where are not what a fact is about: they must not decide its
+// document, nor crowd its opening words out of what it is found by.
+func TestATurnsSourceDoesNotMoveAFact(t *testing.T) {
+	from := memory.ChatSource("slack", "work", "C1", "U1", "m1", time.Unix(1700000000, 0))
+	filed := map[bool]string{}
+	for _, sourced := range []bool{false, true} {
+		ctx := context.Background()
+		if sourced {
+			ctx = memory.WithSource(ctx, from)
+		}
+		r := writesOn(t, false)
+		r.save(t, ctx, map[string]any{"content": "Kestrel ships on Friday.", "category": "context"})
+		all, err := r.m.Recent(5)
+		if err != nil || len(all) != 1 {
+			t.Fatal(all, err)
+		}
+		e := all[0]
+		e.Category = "context"
+		filed[sourced] = memory.PathFor(e, nil) + fmt.Sprint(memory.ToGitLoom(e, "p.md", nil).Cues)
+	}
+	if filed[true] != filed[false] {
+		t.Errorf("filed as %q, and with a source as %q", filed[false], filed[true])
+	}
+}

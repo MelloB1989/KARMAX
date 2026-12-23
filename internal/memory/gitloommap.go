@@ -111,6 +111,13 @@ var genericTags = map[string]bool{
 	"loop": true, "auto": true, "ingest": true, "summary": true, "digest": true,
 }
 
+// saysWhoOrWhere reports a tag that says who a memory came from or in which
+// chat: a filter for later questions, never what the memory is about.
+func saysWhoOrWhere(tag string) bool {
+	tag = strings.ToLower(strings.TrimSpace(tag))
+	return strings.HasPrefix(tag, personPrefix) || strings.HasPrefix(tag, chatPrefix)
+}
+
 // subjectOf picks what a memory is ABOUT, which becomes its filename.
 //
 // The first non-generic tag is the best signal KARMAX carries: its extractor
@@ -120,7 +127,7 @@ var genericTags = map[string]bool{
 func subjectOf(e MemoryEntry) string {
 	for _, t := range e.Tags {
 		t = strings.TrimSpace(t)
-		if t == "" || genericTags[strings.ToLower(t)] {
+		if t == "" || genericTags[strings.ToLower(t)] || saysWhoOrWhere(t) {
 			continue
 		}
 		if s := slugify(t); s != "" {
@@ -177,7 +184,7 @@ func cuesFor(e MemoryEntry) []string {
 		cues = append(cues, s)
 	}
 	for _, t := range e.Tags {
-		if !genericTags[strings.ToLower(strings.TrimSpace(t))] {
+		if !genericTags[strings.ToLower(strings.TrimSpace(t))] && !saysWhoOrWhere(t) {
 			add(t)
 		}
 	}
