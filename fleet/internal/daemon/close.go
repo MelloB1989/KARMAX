@@ -236,6 +236,12 @@ func (f *Fleet) closeCheck(ctx context.Context, id string, now time.Time) {
 	if err != nil || p.State != ledger.ProjectActive {
 		return
 	}
+	f.proj.mu.Lock()
+	stale := f.proj.importErr[id] != ""
+	f.proj.mu.Unlock()
+	if stale {
+		return // plan.yaml failed to import: the plan in the ledger may be out of date
+	}
 	f.settleMilestones(id, now)
 	done, why := f.projectDone(*p, now)
 	switch {

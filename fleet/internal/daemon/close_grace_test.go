@@ -202,3 +202,23 @@ func TestALeadsTasksCountUnderEitherName(t *testing.T) {
 		t.Fatalf("armed under the lead's open task: %+v", p)
 	}
 }
+
+// Review: while plan.yaml fails to import, the ledger's plan may be stale: no arming, no closing.
+func TestAProjectWhosePlanFailsToImportNeitherArmsNorCloses(t *testing.T) {
+	t.Parallel()
+	f, _, _ := doneShop(t)
+	f.proj.mu.Lock()
+	f.proj.importErr = map[string]string{"shop": "plan.yaml: line 3: bad indent"}
+	f.proj.mu.Unlock()
+	f.closeCheck(context.Background(), "shop", t1)
+	if p, _ := f.db.Project("shop"); !p.CloseAt.IsZero() {
+		t.Fatalf("armed on a stale plan: %+v", p)
+	}
+	if ok, err := f.db.ScheduleClose("shop", t1); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	f.closeCheck(context.Background(), "shop", t1.Add(time.Minute))
+	if p, _ := f.db.Project("shop"); p.State != ledger.ProjectActive {
+		t.Fatalf("closed on a stale plan: %+v", p)
+	}
+}
