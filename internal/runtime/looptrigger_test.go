@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -246,5 +247,154 @@ func TestAStaleEventIsNotReplayed(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if len(rec.got()) != 0 {
 		t.Error("a three-hour-old message was answered after a restart")
+	}
+}
+
+// Two spaces write while the loop is busy: both are answered.
+func TestTwoSpacesWritingToABusyLoopBothRun(t *testing.T) {
+	rt := loopRuntime(t)
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	var mu sync.Mutex
+	ran := map[string]bool{}
+	l := loopkit.Loop{Name: "chat", Run: func(_ context.Context, k loopkit.Kit) error {
+		id, _ := k.Trigger().Payload["event_id"].(string)
+		if id == "first" {
+			started <- struct{}{}
+			<-release
+		}
+		mu.Lock()
+		ran[id] = true
+		mu.Unlock()
+		return nil
+	}}
+	rt.loopkitLoops = map[string]loopkit.Loop{l.Name: l}
+	deliver := func(id, space string) {
+		t.Helper()
+		if err := rt.deliverToLoops(context.Background(), []string{l.Name}, sourceEvent(id, "gchat", "me@example.com/"+space, nil)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deliver("first", "spaces/C")
+	<-started
+	deliver("a", "spaces/A")
+	waitUntil(t, "a is queued", func() bool { return triggerStatus(t, rt, l.Name, "a").Status == store.LoopTriggerQueued })
+	deliver("b", "spaces/B")
+	waitUntil(t, "b is queued", func() bool { return triggerStatus(t, rt, l.Name, "b").Status == store.LoopTriggerQueued })
+	close(release)
+	waitUntil(t, "both spaces' messages run", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return ran["a"] && ran["b"]
+	})
+	waitUntil(t, "both rows close", func() bool {
+		return triggerStatus(t, rt, l.Name, "a").Status == store.LoopTriggerDone && triggerStatus(t, rt, l.Name, "b").Status == store.LoopTriggerDone
+	})
+}
+
+func TestFinishingATriggerClosesOnlyItsOwnConversation(t *testing.T) {
+	const a, b = "me@example.com/spaces/A", "me@example.com/spaces/B"
+	for name, tc := range map[string]struct {
+		waiting, finished loopkit.Trigger
+		want              string
+	}{
+		"another space":    {sourceEvent("1", "gchat", a, nil), sourceEvent("2", "gchat", b, nil), store.LoopTriggerPending},
+		"the same space":   {sourceEvent("1", "gchat", a, nil), sourceEvent("2", "gchat", a, nil), store.LoopTriggerDone},
+		"no conversation":  {sourceEvent("1", "host", "", nil), sourceEvent("2", "host", "", nil), store.LoopTriggerPending},
+		"a WhatsApp group": {groupMessage("1"), groupMessage("2"), store.LoopTriggerDone},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rt := loopRuntime(t)
+			for _, trig := range []loopkit.Trigger{tc.waiting, tc.finished} {
+				if err := rt.ownLoopTrigger("chat", trig); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rt.finishTrigger("chat", tc.finished)
+			if got := triggerStatus(t, rt, "chat", "1").Status; got != tc.want {
+				t.Errorf("the waiting trigger is %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// Rows from before events carried a conversation share the key "kind:event".
+func TestRowsWithTheOldSharedKeyDoNotSupersedeEachOther(t *testing.T) {
+	rt := loopRuntime(t)
+	p := newPendingTriggers()
+	for _, id := range []string{"1", "2"} {
+		if _, err := rt.store.RecordLoopTrigger(store.LoopTrigger{Loop: "chat", EventID: id, Conversation: "kind:event",
+			Kind: loopkit.TriggerEvent, Payload: `{"source":"gchat","account":"me@example.com","data":{"space":"spaces/` + id + `"}}`}); err != nil {
+			t.Fatal(err)
+		}
+		trig, err := triggerFromRow(triggerStatus(t, rt, "chat", id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.add("chat", trig)
+	}
+	if got := queuedIDs(p.take("chat")); got != "1,2" {
+		t.Errorf("replayed rows queued as %q, want both", got)
+	}
+	last, _ := triggerFromRow(triggerStatus(t, rt, "chat", "2"))
+	rt.finishTrigger("chat", last)
+	if got := triggerStatus(t, rt, "chat", "1").Status; got != store.LoopTriggerPending {
+		t.Errorf("an old row was closed by another's run: %s", got)
+	}
+}
+
+func TestUnansweredLoopTriggers(t *testing.T) {
+	chat := func(space, extra string) string {
+		return `{"source":"gchat","account":"me@example.com","data":{"space":"spaces/` + space + `","space_type":"DIRECT_MESSAGE"` + extra + `}}`
+	}
+	const mention = `,"mentions_me":true,"sender":"users/7"`
+	type row struct {
+		id, conversation, payload string
+		ran                       bool
+	}
+	for name, tc := range map[string]struct {
+		rows []row
+		want string
+	}{
+		"closed by another space's run":    {[]row{{"1", "kind:event", chat("A", ""), false}, {"2", "kind:event", chat("B", ""), true}}, "1"},
+		"answered by its own space's run":  {[]row{{"1", "kind:event", chat("A", ""), false}, {"2", "kind:event", chat("A", ""), true}}, ""},
+		"an earlier run did not see it":    {[]row{{"1", "kind:event", chat("A", ""), true}, {"2", "kind:event", chat("A", ""), false}}, "2"},
+		"a mention lost to chatter":        {[]row{{"1", "kind:event", chat("A", mention), false}, {"2", "kind:event", chat("A", ""), true}}, "1"},
+		"chatter before a mention's run":   {[]row{{"1", "kind:event", chat("A", ""), false}, {"2", "kind:event", chat("A", mention), true}}, ""},
+		"no conversation is only itself":   {[]row{{"1", "kind:event", `{"source":"host"}`, false}, {"2", "kind:event", `{"source":"host"}`, true}}, "1"},
+		"new rows go by their own key":     {[]row{{"1", "conv:x:a|x:me", "{}", false}, {"2", "conv:x:a|x:me", "{}", true}, {"3", "conv:x:b|x:me", "{}", false}}, "3"},
+		"an unreadable row does not break": {[]row{{"1", "kind:event", "not json", false}}, "1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rt := loopRuntime(t)
+			since := time.Now().Add(-time.Minute)
+			for _, r := range tc.rows {
+				if _, err := rt.store.RecordLoopTrigger(store.LoopTrigger{Loop: "chat", EventID: r.id, Conversation: r.conversation,
+					Kind: loopkit.TriggerEvent, Payload: r.payload}); err != nil {
+					t.Fatal(err)
+				}
+				if err := rt.store.SetLoopTriggerStatus(store.LoopTriggerKey("chat", r.id), store.LoopTriggerDone, r.ran); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(2 * time.Millisecond) // distinct created_at
+			}
+			if _, err := rt.store.RecordLoopTrigger(store.LoopTrigger{Loop: "chat", EventID: "open", Conversation: "event:open", Payload: "{}"}); err != nil {
+				t.Fatal(err)
+			}
+			found, err := UnansweredLoopTriggers(rt.store, since)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ids []string
+			for _, f := range found {
+				ids = append(ids, f.EventID)
+			}
+			if got := strings.Join(ids, ","); got != tc.want {
+				t.Errorf("found %q, want %q", got, tc.want)
+			}
+			if later, _ := UnansweredLoopTriggers(rt.store, time.Now().Add(time.Minute)); len(later) != 0 {
+				t.Errorf("%d triggers from before the given time", len(later))
+			}
+		})
 	}
 }
