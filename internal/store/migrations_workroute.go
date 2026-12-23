@@ -5,7 +5,8 @@ package store
 // applies the same one. bus_id is the event log's id, by which the words can
 // be read back while the log keeps them. waiting is 1 while the model never
 // answered about the event and should be asked again. at is Unix seconds, placed
-// milliseconds. Additive, and empty until KARMAX_WORK is set.
+// milliseconds. An event that names no piece of work has a row too, with why.
+// Additive, and empty until KARMAX_WORK is set.
 var workRouteMigrations = []string{
 	`CREATE TABLE IF NOT EXISTS work_decisions (
 		event_id TEXT PRIMARY KEY,
@@ -17,6 +18,8 @@ var workRouteMigrations = []string{
 		placed   INT8 NOT NULL,
 		applied  INTEGER NOT NULL DEFAULT 0,
 		waiting  INTEGER NOT NULL DEFAULT 0,
+		how      TEXT NOT NULL DEFAULT '',
+		reason   TEXT NOT NULL DEFAULT '',
 		doc      TEXT NOT NULL
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_work_decisions_chat ON work_decisions(chat, at)`,

@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/work"
 	"github.com/MelloB1989/karmax/internal/workroute"
@@ -32,6 +33,13 @@ func TestReviewingRoutes(t *testing.T) {
 	line := all[0].(map[string]any)
 	if line["event_title"] != "the lift is broken" || line["item_title"] != "the lift is broken" || line["how"] != "new" {
 		t.Fatalf("%v", line)
+	}
+	if err := r.Skipped(t.Context(), "b2", time.Now(), workroute.SkipNoSubject); err != nil {
+		t.Fatal(err)
+	}
+	_, got := askCall(t, h, "op-token", "GET", "/api/work/routes?days=1", "")
+	if c, _ := got["counts"].([]any); len(c) != 1 || c[0].(map[string]any)["how"] != "not routed" || c[0].(map[string]any)["reason"] == "" {
+		t.Errorf("the gap is not counted: %v", got["counts"])
 	}
 	id := line["id"].(string)
 	for _, bad := range []string{`{"id":"` + id + `","verdict":"maybe"}`, `{"id":"rt_none","verdict":"right"}`} {

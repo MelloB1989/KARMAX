@@ -2,6 +2,7 @@ package workroute
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -9,7 +10,6 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karma/ai/jev"
-	"github.com/MelloB1989/karmax/internal/work"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"go.uber.org/zap"
 )
@@ -90,6 +90,15 @@ func refusal(err error) bool {
 	return errors.Is(err, jev.ErrUnauthorized)
 }
 
+// whyRefused is said to a person, so it is not the provider's raw answer.
+func whyRefused(err error) string {
+	var api *jev.APIError
+	if errors.As(err, &api) && api.StatusCode == http.StatusPaymentRequired {
+		return "the account has no credits left"
+	}
+	return "the key is not accepted"
+}
+
 // consult asks once if the gate and the day's limit allow it. A non-empty
 // reason is why there is no answer.
 func (r *Router) consult(ctx context.Context, st askState, qs loopkit.Questions, n, limit int) (answer, string) {
@@ -106,7 +115,7 @@ func (r *Router) consult(ctx context.Context, st askState, qs loopkit.Questions,
 	switch {
 	case err == nil:
 		if r.gate.answered() {
-			r.fault(ctx, "answering again")
+			r.changed(ctx, "")
 		}
 		return a, ""
 	case ctx.Err() != nil:
@@ -118,7 +127,7 @@ func (r *Router) consult(ctx context.Context, st askState, qs loopkit.Questions,
 	denied := refusal(err)
 	if r.gate.failed(denied) {
 		r.log.Error("work: the decision model refuses the account; routing goes by facts until it is mended", zap.Error(err))
-		r.fault(ctx, "")
+		r.changed(ctx, whyRefused(err))
 	} else {
 		r.log.Debug("work: no answer from the decision model", zap.Error(err))
 	}
@@ -149,34 +158,84 @@ func (r *Router) spend(limit int) bool {
 	return false
 }
 
-// SelfAccount is the arrival of KARMAX's own faults, for the boundary map.
-var SelfAccount = work.AccountKey("karmax", "self")
+// Outage is the model refusing the account: no credits, or a key it does not
+// accept. Only a person can mend that. Until is zero while it lasts.
+type Outage struct {
+	Since, Until time.Time
+	Reason       string
+}
 
-// fault keeps one item for the model refusing the account, however often and
-// for however long it does. outcome says that it is over.
-func (r *Router) fault(ctx context.Context, outcome string) {
-	now := r.o.Now()
-	var err error
-	if outcome == "" {
-		err = r.st.KVSet(refusedGroup, refusedKey, "1", 0)
-	} else {
-		err = r.st.KVDelete(refusedGroup, refusedKey)
+// refused is an outage as stored, with whether its start was told.
+type refused struct {
+	Outage
+	Told bool
+}
+
+// changed notes that an outage began (reason) or ended (""), and tells.
+func (r *Router) changed(ctx context.Context, reason string) {
+	r.outage.Lock()
+	defer r.outage.Unlock()
+	o, err := r.refused()
+	if err == nil {
+		switch now := r.o.Now(); {
+		case reason == "" && (o.Since.IsZero() || !o.Told):
+			// Nobody heard of it, so nobody waits to hear that it is over.
+			err = r.st.KVDelete(refusedGroup, refusedKey)
+		case reason == "":
+			o.Until = now
+			err = r.keepRefused(o)
+		case o.Since.IsZero():
+			err = r.keepRefused(refused{Outage: Outage{Since: now, Reason: reason}})
+		default:
+			o.Until, o.Reason = time.Time{}, reason // back before its end was told
+			err = r.keepRefused(o)
+		}
+	}
+	if err == nil {
+		err = r.tell(ctx)
 	}
 	if err != nil {
-		r.log.Warn("work: could not note the state of the decision model", zap.Error(err))
+		r.log.Warn("work: the outage of the decision model could not be told yet", zap.Error(err))
 	}
-	ev := work.Event{ID: "fault:decision-model:" + strconv.FormatInt(now.UnixMilli(), 10), At: now, Kind: work.KindFault,
-		Title: "The decision model refuses the account: no credits, or the key is not accepted", What: "decision model refused",
-		Severity: "urgent", Outcome: outcome, Arrival: work.Arrival{Accounts: []string{SelfAccount}},
-		Refs: []work.Ref{{Kind: work.RefAlarm, Key: "karmax/decision-model/refused"}}}
-	if outcome != "" {
-		ev.ID, ev.What = ev.ID+":over", "decision model "+outcome
+}
+
+// Notify tells of an outage what could not be told before. Cheap when there is
+// nothing to tell.
+func (r *Router) Notify(ctx context.Context) error {
+	r.outage.Lock()
+	defer r.outage.Unlock()
+	return r.tell(ctx)
+}
+
+func (r *Router) tell(ctx context.Context) error {
+	o, err := r.refused()
+	if err != nil || o.Since.IsZero() || o.Told && o.Until.IsZero() {
+		return err
 	}
-	p, err := r.svc.Attach(ctx, ev)
-	if err == nil && p.How == work.Unmatched && outcome == "" {
-		_, err = r.svc.Create(ctx, ev, nil)
+	if r.o.Tell != nil {
+		if err := r.o.Tell(ctx, o.Outage); err != nil {
+			return err
+		}
 	}
+	if !o.Until.IsZero() {
+		return r.st.KVDelete(refusedGroup, refusedKey)
+	}
+	o.Told = true
+	return r.keepRefused(o)
+}
+
+func (r *Router) refused() (o refused, err error) {
+	v, found, err := r.st.KVGet(refusedGroup, refusedKey)
+	if err == nil && found {
+		err = json.Unmarshal([]byte(v), &o)
+	}
+	return o, err
+}
+
+func (r *Router) keepRefused(o refused) error {
+	b, err := json.Marshal(o)
 	if err != nil {
-		r.log.Warn("work: could not record the fault", zap.Error(err))
+		return err
 	}
+	return r.st.KVSet(refusedGroup, refusedKey, string(b), 0)
 }

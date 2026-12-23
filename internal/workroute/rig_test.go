@@ -71,17 +71,19 @@ func (s *step) with(k string, v any) *step {
 func (s *step) knownWrong(right string) *step { s.known = right; return s }
 
 type rig struct {
-	ids    map[int]string // event ids of the steps
-	prefix string         // of the ids of events that are no step
-	t      testing.TB
-	st     *store.Store
-	svc    *work.Engine
-	clock  *worktest.Clock
-	r      *Router
-	log    map[string]bus.Event
-	asked  int
-	fail   error
-	model  string
+	told    []Outage
+	tellErr error
+	ids     map[int]string // event ids of the steps
+	prefix  string         // of the ids of events that are no step
+	t       testing.TB
+	st      *store.Store
+	svc     *work.Engine
+	clock   *worktest.Clock
+	r       *Router
+	log     map[string]bus.Event
+	asked   int
+	fail    error
+	model   string
 	// recorded answers for the event being routed
 	cur     *step
 	keys    map[string][]int // where|text -> steps
@@ -101,7 +103,12 @@ func newRig(t testing.TB) *rig {
 }
 
 func (g *rig) options(p Policy) Options {
-	return Options{Decide: g.decide, Words: g.words, Policy: p, Now: g.clock.Now, Model: "jev-1.14.0"}
+	return Options{Decide: g.decide, Words: g.words, Policy: p, Now: g.clock.Now, Model: "jev-1.14.0", Tell: func(_ context.Context, o Outage) error {
+		if g.tellErr == nil {
+			g.told = append(g.told, o)
+		}
+		return g.tellErr
+	}}
 }
 
 // restart is a new process on the same database.
@@ -112,7 +119,8 @@ func (g *rig) words(_ context.Context, id string) (Event, bool) {
 	if !ok {
 		return Event{}, false
 	}
-	return FromBus(e)
+	ev, skip := FromBus(e)
+	return ev, skip == ""
 }
 
 func (g *rig) decide(ctx context.Context, state any, qs loopkit.Questions) (*loopkit.Decision, error) {
@@ -231,8 +239,8 @@ func (g *rig) event(steps []*step, i int) Event {
 	}
 	e = logged(g.t, e)
 	g.log[e.ID] = e
-	ev, ok := FromBus(e)
-	if !ok {
+	ev, skip := FromBus(e)
+	if skip != "" {
 		g.t.Fatalf("step %d was not placed: %+v", i, e)
 	}
 	if g.prefix == "" {
@@ -287,7 +295,7 @@ func (g *rig) groups() string {
 	var out []string
 	for _, it := range items {
 		evs, err := g.svc.Events(context.Background(), it.ID, "", 1000)
-		if err != nil || it.JoinedInto != "" || it.Kind == work.KindFault {
+		if err != nil || it.JoinedInto != "" {
 			continue
 		}
 		var ids []string

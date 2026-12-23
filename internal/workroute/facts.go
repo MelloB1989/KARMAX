@@ -42,34 +42,42 @@ func (e Event) Chat() string {
 	return e.Arrival.Chats[0]
 }
 
-// Kinds are the bus kinds FromBus can place.
-var Kinds = []bus.EventKind{bus.EventCommsMessage, bus.EventWebhookFired, tracker.EventKind}
-
-// FromBus reads a bus event as something to route. False means it is about no
-// piece of work: the daemon talking to itself, a webhook that identifies
-// nothing, or a source's backlog, which happened before KARMAX was watching.
+// FromBus reads a bus event as something to route, or says why it is not.
 //
 // Refs are facts: they join without a model being asked. So only a system's
 // own identifier for one piece of work becomes one. Not a chat, which holds
 // many; not a series of meetings; not a sender repeating a text; and not
 // "name#12" in a sentence, which may be a seat.
-func FromBus(evt bus.Event) (Event, bool) {
+func FromBus(evt bus.Event) (Event, Skip) {
 	var ev Event
-	var ok bool
-	switch evt.Kind {
-	case bus.EventCommsMessage:
-		ev, ok = fromChat(evt)
-	case tracker.EventKind:
-		ev, ok = fromTracker(evt)
-	case bus.EventWebhookFired:
-		if src, is := sources.FromBusEvent(evt); is {
-			ev, ok = fromAccount(evt, src)
-		} else {
-			ev, ok = fromHook(evt)
+	skip := Own
+	switch _, custom := evt.Payload["_webhook"].(string); {
+	case evt.Kind == bus.EventCommsMessage && !custom:
+		ev, skip = fromChat(evt)
+	case evt.Kind == tracker.EventKind && !custom:
+		ev, skip = fromTracker(evt)
+	case custom:
+		if _, copied := evt.Payload["event_kind"].(string); !copied || evt.Kind != bus.EventUserDefined {
+			slug, _ := evt.Payload["_webhook"].(string)
+			ev, skip = fromHook(evt, slug, evt.Payload)
+		}
+	default:
+		if src, is := sources.FromBusEvent(evt); is && evt.Kind == bus.EventWebhookFired {
+			ev, skip = fromAccount(evt, src)
+			break
+		}
+		// A configured route may publish under any kind, so its shape tells.
+		route, isRoute := evt.Payload["route"].(string)
+		if raw, isBody := evt.Payload["body"].(string); isRoute && isBody && evt.Payload["webhook_id"] != nil || evt.Kind == bus.EventWebhookFired {
+			var body map[string]any
+			if json.Unmarshal([]byte(raw), &body) != nil {
+				return Event{}, SkipNotJSON
+			}
+			ev, skip = fromHook(evt, route, body)
 		}
 	}
-	if !ok {
-		return Event{}, false
+	if skip != "" {
+		return Event{}, skip
 	}
 	ev.BusID = evt.ID
 	if ev.ID == "" {
@@ -83,13 +91,13 @@ func FromBus(evt bus.Event) (Event, bool) {
 	if !ev.Object {
 		ev.Mentions = mentioned(ev.Text)
 	}
-	return ev, true
+	return ev, ""
 }
 
-func fromChat(evt bus.Event) (Event, bool) {
+func fromChat(evt bus.Event) (Event, Skip) {
 	in, ok := comms.InboundFromEvent(evt)
 	if !ok || !in.Conversation.Valid() {
-		return Event{}, false
+		return Event{}, SkipNoChat
 	}
 	str := func(k string) string { s, _ := evt.Payload[k].(string); return strings.TrimSpace(s) }
 	from := first(in.From.Handle, in.From.ID)
@@ -111,12 +119,12 @@ func fromChat(evt bus.Event) (Event, bool) {
 			ev.ReplyTo = append(ev.ReplyTo, strings.TrimSuffix(in.ID, bare)+to)
 		}
 	}
-	return ev, true
+	return ev, ""
 }
 
-func fromAccount(evt bus.Event, src sources.Event) (Event, bool) {
+func fromAccount(evt bus.Event, src sources.Event) (Event, Skip) {
 	if src.Backlog {
-		return Event{}, false
+		return Event{}, SkipBacklog
 	}
 	str := func(names ...string) string {
 		for _, n := range names {
@@ -205,14 +213,14 @@ func fromAccount(evt bus.Event, src sources.Event) (Event, bool) {
 			ev.Title = "Mail: " + s
 		}
 	}
-	return ev, true
+	return ev, ""
 }
 
-func fromTracker(evt bus.Event) (Event, bool) {
+func fromTracker(evt bus.Event) (Event, Skip) {
 	str := func(k string) string { s, _ := evt.Payload[k].(string); return strings.TrimSpace(s) }
 	source, ref, project := str("source"), str("ref"), str("project")
 	if source == "" || ref == "" {
-		return Event{}, false
+		return Event{}, SkipNoRef
 	}
 	ev := Event{Object: true, From: str("actor"), Where: source + " " + project,
 		Text: strings.TrimSpace(str("title") + "\n" + first(str("body"), str("summary")))}
@@ -226,23 +234,90 @@ func fromTracker(evt bus.Event) (Event, bool) {
 		ev.Refs = []work.Ref{{Kind: work.RefTask, Key: strings.ToLower(source) + "/" + ref}}
 		ev.Arrival.Owners = keys(work.OwnerKey(source, first(project, source)))
 	}
-	return ev, true
+	return ev, ""
 }
 
-// fromHook is a webhook of no known source. One whose body names a task is
-// news of that task; anything else identifies nothing.
-func fromHook(evt bus.Event) (Event, bool) {
-	route, _ := evt.Payload["route"].(string)
-	raw, _ := evt.Payload["body"].(string)
-	var body struct{ Event, Task, Text string }
-	if route == "" || json.Unmarshal([]byte(raw), &body) != nil || strings.TrimSpace(body.Task) == "" {
-		return Event{}, false
+// subjects are what systems call one piece of work. A body that has an id
+// under one of these names is news of that piece; "id" alone is not enough,
+// because it may be the delivery's, a person's or an account's.
+var subjects = []string{"task", "ticket", "issue", "incident", "pull_request", "merge_request"}
+
+// subjectOf finds the piece of work a webhook's body is about: by its name
+// ("task": "t1", "ticket_id": 7, "incident": {"id": "x"}), at the top or under
+// "data". A project the body names is part of the id, since two projects both
+// have a number 7. A sentence is not an id.
+func subjectOf(body map[string]any) (noun, id, address string) {
+	inner, _ := body["data"].(map[string]any)
+	for _, m := range []map[string]any{body, inner} {
+		for _, noun := range subjects {
+			for _, v := range []any{m[noun], m[noun+"_id"], m[noun+"Id"], m[noun+"_key"]} {
+				address := ""
+				if o, ok := v.(map[string]any); ok {
+					address = first(scalar(o["html_url"]), scalar(o["url"]))
+					v = first(scalar(o["key"]), scalar(o["number"]), scalar(o["id"]))
+				}
+				id := scalar(v)
+				if id == "" || len(id) > 200 || strings.ContainsAny(id, " \t\r\n") {
+					continue
+				}
+				for _, p := range []any{m["repository"], m["repo"], m["project"]} {
+					if o, ok := p.(map[string]any); ok {
+						p = first(scalar(o["full_name"]), scalar(o["key"]), scalar(o["name"]), scalar(o["id"]))
+					}
+					if in := scalar(p); in != "" {
+						return noun, in + "#" + id, address
+					}
+				}
+				return noun, id, address
+			}
+		}
 	}
-	ev := Event{Object: true, Text: body.Text, Where: "task runner " + route}
-	ev.Event = work.Event{At: evt.Timestamp, What: strings.TrimSpace("task " + body.Event), Title: "Task " + body.Task,
-		Audience: work.AudienceOperator, Refs: []work.Ref{{Kind: work.RefTask, Key: route + "/" + body.Task}},
-		Arrival: work.Arrival{Accounts: keys(work.AccountKey("webhook", route))}}
-	return ev, true
+	return "", "", ""
+}
+
+func scalar(v any) string {
+	switch v := v.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	}
+	return ""
+}
+
+// fromHook is a webhook of no known source: news of the pull request whose
+// address it gives, or of the piece of work it names. One that names none is
+// not routed; a guess would put strangers' deliveries on one item.
+func fromHook(evt bus.Event, route string, body map[string]any) (Event, Skip) {
+	str := func(names ...string) string {
+		for _, n := range names {
+			if s, _ := body[n].(string); strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+		}
+		return ""
+	}
+	if route == "" {
+		return Event{}, SkipNoSubject
+	}
+	noun, id, address := subjectOf(body)
+	ev := Event{Object: true, Text: str("text", "message", "summary", "description", "title"), Where: "webhook " + route}
+	ev.Event = work.Event{At: evt.Timestamp, Audience: work.AudienceOperator, Arrival: work.Arrival{Accounts: keys(work.AccountKey("webhook", route))}}
+	if m := reObjectURL.FindStringSubmatch(first(address, str("html_url", "url", "link"))); m != nil {
+		n, _ := strconv.Atoi(m[4])
+		repo := m[2] + "/" + m[3]
+		ev.Refs = []work.Ref{work.PRRef(repo, n)}
+		ev.Arrival.Owners = keys(repoOwner(m[0], repo))
+		noun, id = "pull request", fmt.Sprintf("%s#%d", repo, n)
+	} else if noun == "" {
+		return Event{}, SkipNoSubject
+	} else {
+		ev.Refs = []work.Ref{{Kind: work.RefTask, Key: route + "/" + noun + "/" + id}}
+	}
+	noun = strings.ReplaceAll(noun, "_", " ")
+	ev.What = strings.TrimSpace(noun + " " + str("event", "action", "type", "status"))
+	ev.Title = strings.ToUpper(noun[:1]) + noun[1:] + " " + id
+	return ev, ""
 }
 
 // reObjectURL is the address of a pull request or issue: a system's own

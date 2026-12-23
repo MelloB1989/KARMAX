@@ -39,7 +39,7 @@ func (r *Router) Reask(ctx context.Context) (bool, error) {
 
 	var d Decision
 	if err := json.Unmarshal([]byte(row.Doc), &d); err != nil {
-		return true, r.revise(row, Decision{How: work.Started, Reason: ReasonNoAnswer})
+		return true, r.revise(row, Decision{How: Undecided, Reason: ReasonNoAnswer})
 	}
 	own, ok, err := r.untouched(ctx, row.EventID)
 	if err != nil {
@@ -64,7 +64,7 @@ func (r *Router) Reask(ctx context.Context) (bool, error) {
 	switch {
 	case !ok && own.ID == late.Chosen: // joined before the stop
 	case !ok:
-		return true, r.revise(row, Decision{How: work.Started, Reason: ReasonNoAnswer})
+		return true, r.revise(row, Decision{How: Undecided, Reason: ReasonNoAnswer})
 	case late.Chosen != "":
 		if _, err := r.svc.Join(ctx, own.ID, late.Chosen, router); err != nil {
 			if ctx.Err() != nil {
@@ -102,7 +102,7 @@ func (r *Router) revise(row store.WorkDecisionRow, d Decision) error {
 	if err != nil {
 		return err
 	}
-	row.Doc = string(doc)
+	row.How, row.Reason, row.Doc = string(d.How), d.Reason, string(doc)
 	return r.st.WorkTx(func(t *store.WorkTx) error {
 		return t.ReviseDecision(row, store.WorkRouteRow{Chosen: d.Chosen, P: d.P, How: string(d.How), Model: d.Model})
 	})
@@ -141,6 +141,9 @@ func (r *Router) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			if err := r.Notify(ctx); err != nil && ctx.Err() == nil {
+				r.log.Debug("work: an outage is still to be told", zap.Error(err))
+			}
 			if _, err := r.Reask(ctx); err != nil && ctx.Err() == nil {
 				r.log.Warn("work: could not ask again about a missed event", zap.Error(err))
 			}

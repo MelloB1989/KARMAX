@@ -59,7 +59,7 @@ func (rt *KarmaxRuntime) startWork(ctx context.Context) {
 	log.Info("placing events on work items", zap.String("mode", string(mode)), zap.Int("calls_per_day", workroute.CallsPerDay))
 	go router.Run(ctx)
 	go (&workSweeper{svc: svc, alive: rt.workAlive, log: log}).run(ctx, workSweep)
-	go (&workReader{st: rt.store, route: router.Route, log: log}).run(ctx)
+	go (&workReader{st: rt.store, route: router.Route, skipped: router.Skipped, log: log}).run(ctx)
 }
 
 // workFilter masks secrets in what the record keeps. The full filter comes to
@@ -98,7 +98,8 @@ func workWords(st *store.Store) func(context.Context, string) (workroute.Event, 
 		if err != nil || !ok {
 			return workroute.Event{}, false
 		}
-		return workroute.FromBus(loggedEvent(rec))
+		ev, skip := workroute.FromBus(loggedEvent(rec))
+		return ev, skip == ""
 	}
 }
 
@@ -113,7 +114,9 @@ func loggedEvent(rec store.LogEvent) bus.Event {
 type workReader struct {
 	st    *store.Store
 	route func(context.Context, workroute.Event) (workroute.Result, error)
-	log   *zap.Logger
+	// skipped keeps why an event has no item.
+	skipped func(ctx context.Context, id string, at time.Time, why workroute.Skip) error
+	log     *zap.Logger
 }
 
 func (w *workReader) run(ctx context.Context) {
@@ -145,21 +148,21 @@ func (w *workReader) catchUp(ctx context.Context) error {
 		}
 		return w.st.KVSet(workGroup, workPlace, strconv.FormatInt(at, 10), 0)
 	}
-	kinds := make([]string, len(workroute.Kinds))
-	for i, k := range workroute.Kinds {
-		kinds[i] = string(k)
-	}
 	for ctx.Err() == nil {
-		recs, err := w.st.LogEventsAfter(store.DefaultWorkspace, at, kinds, workBatch)
+		recs, err := w.st.LogEventsAfter(store.DefaultWorkspace, at, nil, workBatch) // a webhook may come under any kind
 		if err != nil || len(recs) == 0 {
 			return err
 		}
 		for _, rec := range recs {
-			w.place(ctx, rec)
+			at = rec.Seq
+			ev, skip := workroute.FromBus(loggedEvent(rec))
+			if skip == workroute.Own && rec.Seq != recs[len(recs)-1].Seq {
+				continue
+			}
+			w.place(ctx, rec, ev, skip)
 			if ctx.Err() != nil {
 				return nil // stopped halfway: the event is read again next time
 			}
-			at = rec.Seq
 			if err := w.st.KVSet(workGroup, workPlace, strconv.FormatInt(at, 10), 0); err != nil {
 				return err
 			}
@@ -168,13 +171,13 @@ func (w *workReader) catchUp(ctx context.Context) error {
 	return nil
 }
 
-func (w *workReader) place(ctx context.Context, rec store.LogEvent) {
-	if time.Since(rec.CreatedAt) > workTooOld {
+func (w *workReader) place(ctx context.Context, rec store.LogEvent, ev workroute.Event, skip workroute.Skip) {
+	if skip == workroute.Own || time.Since(rec.CreatedAt) > workTooOld {
 		return
 	}
 	var err error
 	for try := range workTries {
-		if err = w.try(ctx, rec); err == nil || ctx.Err() != nil {
+		if err = w.try(ctx, rec, ev, skip); err == nil || ctx.Err() != nil {
 			return
 		}
 		select {
@@ -186,15 +189,14 @@ func (w *workReader) place(ctx context.Context, rec store.LogEvent) {
 	w.log.Warn("an event has no work item", zap.String("event", rec.ID), zap.String("kind", rec.Kind), zap.Error(err))
 }
 
-func (w *workReader) try(ctx context.Context, rec store.LogEvent) (err error) {
+func (w *workReader) try(ctx context.Context, rec store.LogEvent, ev workroute.Event, skip workroute.Skip) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			err = fmt.Errorf("panic: %v", p)
 		}
 	}()
-	ev, ok := workroute.FromBus(loggedEvent(rec))
-	if !ok {
-		return nil
+	if skip != "" {
+		return w.skipped(ctx, rec.ID, rec.CreatedAt, skip)
 	}
 	_, err = w.route(ctx, ev)
 	return err

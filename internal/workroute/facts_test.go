@@ -31,8 +31,8 @@ func logged(t testing.TB, e bus.Event) bus.Event {
 
 func fromSource(t testing.TB, e sources.Event) Event {
 	t.Helper()
-	ev, ok := FromBus(logged(t, e.BusEvent("agent")))
-	if !ok {
+	ev, skip := FromBus(logged(t, e.BusEvent("agent")))
+	if skip != "" {
 		t.Fatalf("not placed: %+v", e)
 	}
 	return ev
@@ -59,8 +59,8 @@ func refsOf(e Event) string {
 }
 
 func TestAChatIsNotAFact(t *testing.T) {
-	ev, ok := FromBus(logged(t, chatEvent("m1", "g1", "Asha", "the totals are off again", noon, nil)))
-	if !ok || len(ev.Refs) != 0 || ev.Object {
+	ev, skip := FromBus(logged(t, chatEvent("m1", "g1", "Asha", "the totals are off again", noon, nil)))
+	if skip != "" || len(ev.Refs) != 0 || ev.Object {
 		t.Fatalf("a chat message brought facts: %+v", ev)
 	}
 	if ev.Arrival.Chats[0] != "chat:conv:whatsapp:wa/g1" || ev.Arrival.Accounts[0] != "account:whatsapp:wa" {
@@ -116,12 +116,12 @@ func TestOnePRHoweverItIsSeen(t *testing.T) {
 			Data: map[string]any{"repo": "Acme/Web", "owner": "Acme", "number": 7, "state": state, "subject_title": "Fix totals"}})
 	}
 	a, b := pr("one", "open"), pr("two", "merged")
-	hook, ok := FromBus(logged(t, bus.NewEvent(tracker.EventKind, "agent", map[string]any{"source": "github", "kind": "pull_request",
+	webhook, skip := FromBus(logged(t, bus.NewEvent(tracker.EventKind, "agent", map[string]any{"source": "github", "kind": "pull_request",
 		"action": "opened", "title": "Fix totals", "ref": "#7", "project": "Acme/Web", "url": "https://github.com/Acme/Web/pull/7"})))
-	if !ok {
+	if skip != "" {
 		t.Fatal("the webhook's PR was not placed")
 	}
-	for _, e := range []Event{a, b, hook} {
+	for _, e := range []Event{a, b, webhook} {
 		if refsOf(e) != "pr:acme/web#7" || !e.Object || !e.Arrival.ObjectIsEvent || e.Arrival.Owners[0] != "owner:github.com:acme" {
 			t.Fatalf("%s %+v", refsOf(e), e.Arrival)
 		}
@@ -184,20 +184,51 @@ func TestWordsAreNotFacts(t *testing.T) {
 	}
 }
 
+func hook(route, body string) bus.Event {
+	return bus.NewEvent(bus.EventWebhookFired, "agent", map[string]any{"webhook_id": "h", "route": route, "body": body})
+}
+
 func TestWhatIsNotRouted(t *testing.T) {
-	for name, e := range map[string]bus.Event{
-		"a timer":            bus.NewEvent(bus.EventTimerFired, "agent", map[string]any{"message": "stand up"}),
-		"a bare webhook":     bus.NewEvent(bus.EventWebhookFired, "agent", map[string]any{"route": "/x", "body": `{"a":1}`}),
-		"a source's backlog": sources.Event{Source: "github", Account: "one", Key: "k", Title: "t", At: noon, Backlog: true}.BusEvent("agent"),
+	custom := map[string]any{"_webhook": "shop", "event_kind": "order.paid", "task_id": "7"}
+	for name, tc := range map[string]struct {
+		e    bus.Event
+		want Skip
+	}{
+		"a timer":            {bus.NewEvent(bus.EventTimerFired, "agent", map[string]any{"message": "stand up", "task": "t1"}), Own},
+		"a tool call":        {bus.NewEvent(bus.EventToolCalled, "agent", map[string]any{"task": "t1"}), Own},
+		"names nothing":      {hook("/x", `{"a":1,"id":"d1","user_id":4}`), SkipNoSubject},
+		"says it in words":   {hook("/x", `{"issue":"the door is broken"}`), SkipNoSubject},
+		"is not JSON":        {hook("/x", `a=1&b=2`), SkipNotJSON},
+		"a copy for agents":  {bus.NewEvent(bus.EventUserDefined, "agent", custom), Own},
+		"no conversation":    {bus.NewEvent(bus.EventCommsMessage, "agent", map[string]any{"content": "hello"}), SkipNoChat},
+		"a source's backlog": {sources.Event{Source: "github", Account: "one", Key: "k", Title: "t", At: noon, Backlog: true}.BusEvent("agent"), SkipBacklog},
 	} {
-		if ev, ok := FromBus(logged(t, e)); ok {
-			t.Errorf("%s was placed: %+v", name, ev)
+		if ev, skip := FromBus(logged(t, tc.e)); skip != tc.want {
+			t.Errorf("%s: %q, want %q: %+v", name, skip, tc.want, ev)
 		}
 	}
-	task, ok := FromBus(logged(t, bus.NewEvent(bus.EventWebhookFired, "agent", map[string]any{"route": "/fleet",
-		"body": `{"event":"done","task":"t_1","text":"finished"}`})))
-	if !ok || refsOf(task) != "task:/fleet/t_1" || !task.Object {
-		t.Fatalf("task: %v %s", ok, refsOf(task))
+}
+
+func TestAWebhookIsRoutedByWhatItNames(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"event":"done","task":"t_1","text":"finished"}`:                                      "task:/r/task/t_1",
+		`{"ticket_id":7,"status":"open"}`:                                                      "task:/r/ticket/7",
+		`{"data":{"incident":{"id":"inc-3"}}}`:                                                 "task:/r/incident/inc-3",
+		`{"issue":{"number":7},"repository":{"full_name":"acme/web"}}`:                         "task:/r/issue/acme/web#7",
+		`{"issue":{"number":7},"repository":{"full_name":"acme/app"}}`:                         "task:/r/issue/acme/app#7",
+		`{"pull_request":{"number":7,"html_url":"https://github.com/acme/web/pull/7"}}`:        "pr:acme/web#7",
+		`{"text":"build is green","url":"https://github.com/acme/web/pull/7","user":{"id":1}}`: "pr:acme/web#7",
+	} {
+		ev, skip := FromBus(logged(t, hook("/r", body)))
+		if skip != "" || refsOf(ev) != want || !ev.Object || ev.Title == "" {
+			t.Errorf("%s: %q %s, want %s", body, skip, refsOf(ev), want)
+		}
+	}
+	// An endpoint made in the console publishes the body itself, under a kind
+	// its owner chose.
+	ev, skip := FromBus(logged(t, bus.NewEvent("order.paid", "", map[string]any{"_webhook": "shop", "task_id": "7"})))
+	if skip != "" || refsOf(ev) != "task:shop/task/7" {
+		t.Errorf("a custom endpoint: %q %s", skip, refsOf(ev))
 	}
 }
 

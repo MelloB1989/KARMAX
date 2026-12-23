@@ -3,6 +3,7 @@ package workroute
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,13 +13,17 @@ import (
 
 var noCredits = &jev.APIError{StatusCode: 402, Message: "insufficient credits"}
 
-func (g *rig) faults() []work.Item {
-	g.t.Helper()
-	items, err := g.svc.List(context.Background(), work.Query{Kind: work.KindFault})
-	if err != nil {
-		g.t.Fatal(err)
+// notices is what a person was told of outages, S for a start and E for an end.
+func (g *rig) notices() string {
+	var b strings.Builder
+	for _, o := range g.told {
+		if o.Until.IsZero() {
+			b.WriteByte('S')
+		} else {
+			b.WriteByte('E')
+		}
 	}
-	return items
+	return b.String()
 }
 
 // outage is a chat that goes on while the model is away, one message every two
@@ -37,7 +42,7 @@ func TestAnHourWithoutCredits(t *testing.T) {
 	steps := append(outage(25), say("gh:acme/web#7", "one", "Fix it", minute), say("gh:acme/web#7", "two", "Fix it", minute).fact(25))
 	for i := range steps {
 		res := g.route(steps, i)
-		if i > 0 && i < 25 && (!res.Placed.Created || res.Decision.Reason != ReasonNoAnswer) {
+		if i > 0 && i < 25 && (!res.Placed.Created || res.Decision.Reason != ReasonNoAnswer || res.Decision.How != Undecided) {
 			t.Fatalf("step %d: %+v", i, res.Decision)
 		}
 	}
@@ -48,20 +53,20 @@ func TestAnHourWithoutCredits(t *testing.T) {
 	if g.asked < 2 || g.asked > 14 {
 		t.Errorf("%d calls to an account without credits", g.asked)
 	}
-	if f := g.faults(); len(f) != 1 || f[0].Count != 1 {
-		t.Fatalf("faults: %+v", f)
+	if f := g.notices(); f != "S" {
+		t.Fatalf("faults: %s", f)
 	}
 	g.restart(Tuned) // the same outage, seen by a new process
 	g.send(steps[1], g.event(append(steps, say("wa:acme/ops", "Asha", "still broken", 0)), 27))
-	if f := g.faults(); len(f) != 1 || f[0].Count != 1 {
-		t.Fatalf("a second fault: %+v", f)
+	if f := g.notices(); f != "S" {
+		t.Fatalf("a second fault: %s", f)
 	}
 	g.restart(Tuned) // mended while it was stopped
 	g.fail = nil
 	g.clock.Add(minute)
 	g.send(steps[1], g.event(append(steps, nil, say("wa:acme/ops", "Asha", "and now?", 0)), 28))
-	if f := g.faults(); len(f) != 1 || f[0].Count != 2 {
-		t.Fatalf("the fault does not say it is over: %+v", f)
+	if f := g.notices(); f != "SE" {
+		t.Fatalf("the fault does not say it is over: %s", f)
 	}
 }
 
@@ -77,8 +82,8 @@ func TestAnHourWithoutAnAnswer(t *testing.T) {
 			t.Fatalf("step %d: %+v", i, res.Decision)
 		}
 	}
-	if g.asked > 60 || len(g.faults()) != 0 {
-		t.Fatalf("%d calls, faults %+v", g.asked, g.faults())
+	if g.asked > 60 || g.notices() != "" {
+		t.Fatalf("%d calls, faults %+v", g.asked, g.notices())
 	}
 	g.fail = nil
 	g.clock.Add(2 * minute)
@@ -173,7 +178,7 @@ func TestOtherFailuresPauseToo(t *testing.T) {
 	if g.asked < 4 || g.asked > 8 {
 		t.Errorf("%d calls to a model that is down", g.asked)
 	}
-	if len(g.faults()) != 0 {
+	if g.notices() != "" {
 		t.Error("a timeout is not a refused account")
 	}
 }
@@ -230,8 +235,8 @@ func TestMissedEventsAreAskedAgain(t *testing.T) {
 	if res := g.send(steps[1], g.event(steps, 1)); !res.Repeat || res.Decision.P != .95 || res.Placed.Item.ID != home {
 		t.Errorf("%+v", res)
 	}
-	if f := g.faults(); len(f) != 1 || f[0].Count != 2 {
-		t.Errorf("the fault does not say it is over: %+v", f)
+	if f := g.notices(); f != "SE" {
+		t.Errorf("the fault does not say it is over: %s", f)
 	}
 }
 
@@ -318,5 +323,87 @@ func TestAnUnusableAnswer(t *testing.T) {
 	}
 	if again, _ := g.r.Reask(context.Background()); again {
 		t.Fatal("asked again")
+	}
+}
+
+// A notice that could not be sent is sent later, once, and an outage nobody
+// heard of needs no "it is over".
+func TestAnOutageIsToldOnce(t *testing.T) {
+	ctx := context.Background()
+	g := newRig(t)
+	steps := outage(6)
+	g.route(steps, 0)
+	g.fail, g.tellErr = noCredits, errors.New("disk full")
+	g.route(steps, 1)
+	if err := g.r.Notify(ctx); err == nil {
+		t.Fatal("a notice that failed counts as sent")
+	}
+	g.tellErr = nil
+	for range 3 {
+		if err := g.r.Notify(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if g.notices() != "S" || g.told[0].Reason == "" || g.told[0].Since.IsZero() {
+		t.Fatalf("%+v", g.told)
+	}
+	g.fail, g.tellErr = nil, errors.New("disk full")
+	g.clock.Add(6 * minute)
+	g.route(steps, 2)
+	g.restart(Tuned)
+	g.tellErr = nil
+	for range 3 {
+		if err := g.r.Notify(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if g.notices() != "SE" {
+		t.Fatalf("%+v", g.told)
+	}
+
+	g.fail, g.tellErr = noCredits, errors.New("disk full")
+	g.route(steps, 3)
+	g.fail, g.tellErr = nil, nil
+	g.clock.Add(6 * minute)
+	g.route(steps, 4)
+	if err := g.r.Notify(ctx); err != nil || g.notices() != "SE" {
+		t.Fatalf("%v %+v", err, g.told)
+	}
+}
+
+// Without the model only facts join; the rest is counted as undecided, and
+// what names no work as not routed, with why.
+func TestWhatTheModelMissedIsCounted(t *testing.T) {
+	ctx := context.Background()
+	g := newRig(t)
+	g.fail = noCredits
+	steps := append(outage(4), say("gh:acme/web#7", "one", "Fix it", minute), say("gh:acme/web#7", "two", "Fix it", minute).fact(4))
+	for i := range steps {
+		g.route(steps, i)
+	}
+	for range 2 { // delivered twice, counted once
+		if err := g.r.Skipped(ctx, "bus-1", g.clock.Now(), SkipNoSubject); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := g.r.Skipped(ctx, "bus-2", g.clock.Now(), Own); err != nil {
+		t.Fatal(err)
+	}
+	counts, err := Counts(g.st, g.clock.Now().Add(-24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, c := range counts {
+		got[c.How+"/"+c.Reason] += c.N
+	}
+	want := map[string]int{string(Undecided) + "/" + ReasonNoAnswer: 4, string(NotRouted) + "/" + string(SkipNoSubject): 1, string(work.Fact) + "/": 1}
+	for k, n := range want {
+		if got[k] != n {
+			t.Errorf("%s: %d, want %d (all: %v)", k, got[k], n, got)
+		}
+	}
+	if len(g.routes()) != 6 {
+		t.Errorf("%d lines in the route log; one that is not routed has none", len(g.routes()))
 	}
 }

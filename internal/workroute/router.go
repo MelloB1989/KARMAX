@@ -41,7 +41,11 @@ type Options struct {
 	Embed Embedder
 	// Model is the version the policy was tuned for; another one answering is
 	// reported once.
-	Model  string
+	Model string
+	// Tell is told once when the model starts refusing the account and once
+	// when it answers again. An error makes it be told again later. It must
+	// not need the model.
+	Tell   func(ctx context.Context, o Outage) error
 	Policy Policy // default Tuned
 	Now    func() time.Time
 	Log    *zap.Logger
@@ -54,7 +58,8 @@ type Router struct {
 	o   Options
 	log *zap.Logger
 
-	gate gate
+	gate   gate
+	outage sync.Mutex // guards what is stored of an outage
 	// spending guards the day's count of calls.
 	spending sync.Mutex
 
@@ -75,8 +80,10 @@ func New(svc Service, st *store.Store, o Options) *Router {
 		o.Log = zap.NewNop()
 	}
 	// An outage told about before a restart is not told again, and its end is.
-	_, refused, _ := st.KVGet(refusedGroup, refusedKey)
-	return &Router{gate: gate{now: o.Now, denied: refused}, svc: svc, st: st, o: o, log: o.Log, locks: map[string]*sync.Mutex{}, read: map[string]said{}, warned: map[string]bool{}}
+	v, _, _ := st.KVGet(refusedGroup, refusedKey)
+	var was refused
+	_ = json.Unmarshal([]byte(v), &was)
+	return &Router{gate: gate{now: o.Now, denied: !was.Since.IsZero() && was.Until.IsZero()}, svc: svc, st: st, o: o, log: o.Log, locks: map[string]*sync.Mutex{}, read: map[string]said{}, warned: map[string]bool{}}
 }
 
 // Decision is what was decided about one event, as it is stored: ids and
@@ -93,6 +100,14 @@ type Decision struct {
 	Asked  int            `json:"asked,omitempty"`
 	Reason string         `json:"reason,omitempty"`
 }
+
+const (
+	// Undecided: facts did not place the event and the model did not answer.
+	// It has an item of its own for now.
+	Undecided work.How = "undecided"
+	// NotRouted: the event has no item, because it names no piece of work.
+	NotRouted work.How = "not routed"
+)
 
 // Reasons a decision was not the model's plain answer.
 const (
@@ -193,6 +208,7 @@ func (r *Router) save(row store.WorkDecisionRow, d Decision, applied bool) (firs
 		return false, err
 	}
 	row.Doc = string(doc)
+	row.How, row.Reason = string(d.How), d.Reason
 	if applied {
 		row.Applied = 1
 		if d.Reason == ReasonNoAnswer && r.o.Decide != nil {
@@ -284,7 +300,7 @@ func (r *Router) decide(ctx context.Context, boundary string, ev Event, suggeste
 		return Decision{}, ctx.Err() // stopping, which is not an answer to keep
 	}
 	if reason != "" {
-		d.Reason = reason
+		d.How, d.Reason = Undecided, reason
 		return d, nil
 	}
 	d.Asked = 1

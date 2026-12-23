@@ -3,13 +3,16 @@ package api
 import (
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/workroute"
 )
 
 // Checking which piece of work events were put on:
 //
-//	GET  /api/work/routes        ?unmarked=1 &joins=1 &limit=   newest first
+//	GET  /api/work/routes        ?unmarked=1 &joins=1 &limit= &days=
+//	     newest first, and how the events of the last days (7) were decided,
+//	     with those that were not routed and why
 //	POST /api/work/routes/mark   {"id","verdict"}; right or wrong
 func (s *Server) registerWorkReview(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/work/routes", s.auth(s.workAuth(s.workReview)))
@@ -23,7 +26,16 @@ func (s *Server) workReview(w http.ResponseWriter, r *http.Request) {
 		limit = 50
 	}
 	routes, err := workroute.Review(r.Context(), s.work.svc, s.store, q.Get("unmarked") == "1", q.Get("joins") == "1", limit)
-	workAnswer(w, map[string]any{"routes": routes}, err)
+	if err != nil {
+		workAnswer(w, nil, err)
+		return
+	}
+	days, _ := strconv.Atoi(q.Get("days"))
+	if days <= 0 || days > 90 {
+		days = 7
+	}
+	counts, err := workroute.Counts(s.store, time.Now().AddDate(0, 0, -days))
+	workAnswer(w, map[string]any{"routes": routes, "counts": counts, "days": days}, err)
 }
 
 func (s *Server) workMark(w http.ResponseWriter, r *http.Request) {

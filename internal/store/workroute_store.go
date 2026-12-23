@@ -13,10 +13,11 @@ type WorkDecisionRow struct {
 	EventID, BusID, Boundary, Chat, MsgID string
 	At, Placed                            int64
 	Applied, Waiting                      int
+	How, Reason                           string
 	Doc                                   string
 }
 
-const workDecisionCols = `event_id, bus_id, boundary, chat, msg_id, at, placed, applied, waiting, doc`
+const workDecisionCols = `event_id, bus_id, boundary, chat, msg_id, at, placed, applied, waiting, how, reason, doc`
 
 // Decision is what was decided about an event, if anything was.
 func (t *WorkTx) Decision(eventID string) (WorkDecisionRow, bool, error) {
@@ -24,7 +25,7 @@ func (t *WorkTx) Decision(eventID string) (WorkDecisionRow, bool, error) {
 }
 
 func scanWorkDecision(r *WorkDecisionRow) []any {
-	return []any{&r.EventID, &r.BusID, &r.Boundary, &r.Chat, &r.MsgID, &r.At, &r.Placed, &r.Applied, &r.Waiting, &r.Doc}
+	return []any{&r.EventID, &r.BusID, &r.Boundary, &r.Chat, &r.MsgID, &r.At, &r.Placed, &r.Applied, &r.Waiting, &r.How, &r.Reason, &r.Doc}
 }
 
 // WaitingDecision is the oldest applied decision since a moment that the model
@@ -43,7 +44,8 @@ func (t *WorkTx) KeepDecision(eventID, doc string) error {
 // ReviseDecision ends a decision's wait: with the model's late answer in r.Doc
 // and in the route log, or as it was. A line a person has marked stays.
 func (t *WorkTx) ReviseDecision(r WorkDecisionRow, line WorkRouteRow) error {
-	if _, err := t.q.Exec(`UPDATE work_decisions SET waiting = 0, doc = ? WHERE event_id = ? AND waiting = 1`, r.Doc, r.EventID); err != nil {
+	if _, err := t.q.Exec(`UPDATE work_decisions SET waiting = 0, how = ?, reason = ?, doc = ? WHERE event_id = ? AND waiting = 1`,
+		r.How, r.Reason, r.Doc, r.EventID); err != nil {
 		return err
 	}
 	_, err := t.q.Exec(`UPDATE work_routes SET chosen = ?, p = ?, how = ?, model = ? WHERE event_id = ? AND verdict = ''`,
@@ -59,13 +61,26 @@ func (t *WorkTx) PutDecision(r WorkDecisionRow) (bool, error) {
 		return false, err
 	}
 	if !ok {
-		_, err = t.q.Exec(`INSERT INTO work_decisions (`+workDecisionCols+`) VALUES (`+marks(10)+`)`,
-			r.EventID, r.BusID, r.Boundary, r.Chat, r.MsgID, r.At, r.Placed, r.Applied, r.Waiting, r.Doc)
+		_, err = t.q.Exec(`INSERT INTO work_decisions (`+workDecisionCols+`) VALUES (`+marks(12)+`)`,
+			r.EventID, r.BusID, r.Boundary, r.Chat, r.MsgID, r.At, r.Placed, r.Applied, r.Waiting, r.How, r.Reason, r.Doc)
 	} else {
-		_, err = t.q.Exec(`UPDATE work_decisions SET boundary = ?, applied = ?, waiting = ?, doc = ? WHERE event_id = ?`,
-			r.Boundary, r.Applied, r.Waiting, r.Doc, r.EventID)
+		_, err = t.q.Exec(`UPDATE work_decisions SET boundary = ?, applied = ?, waiting = ?, how = ?, reason = ?, doc = ? WHERE event_id = ?`,
+			r.Boundary, r.Applied, r.Waiting, r.How, r.Reason, r.Doc, r.EventID)
 	}
 	return err == nil, err
+}
+
+// WorkDecisionCount is how many events were decided one way for one reason.
+type WorkDecisionCount struct {
+	How, Reason string
+	N           int
+}
+
+// DecisionCounts are the decisions about events since a moment, by outcome.
+func (t *WorkTx) DecisionCounts(since int64) ([]WorkDecisionCount, error) {
+	rows, err := t.q.Query(`SELECT how, reason, COUNT(*) FROM work_decisions WHERE applied = 1 AND at >= ?
+GROUP BY how, reason ORDER BY how, reason`, since)
+	return workRows(rows, err, func(c *WorkDecisionCount) []any { return []any{&c.How, &c.Reason, &c.N} })
 }
 
 // RoutedEvent is a routed event and the item it is on now.
