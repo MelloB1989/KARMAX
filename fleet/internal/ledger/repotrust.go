@@ -8,10 +8,13 @@ import (
 )
 
 // repoTrustSchema is the repos whose git config the operator trusted: each
-// config file's sha256 and its keys (secrets hashed), as safegit records them.
+// config file's sha256 and its keys (secrets hashed), as safegit records them; and the
+// refusals the operator was told of.
 const repoTrustSchema = `
 CREATE TABLE IF NOT EXISTS repo_trust (
   repo TEXT PRIMARY KEY, files TEXT NOT NULL, keys TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS repo_refusals (
+  repo TEXT NOT NULL, reason TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(repo, reason));
 `
 
 // RepoTrust is one repo's trusted config.
@@ -40,6 +43,19 @@ func (db *DB) RepoTrusted(repo string) (RepoTrust, bool, error) {
 		return RepoTrust{}, false, err
 	}
 	return ts[0], true, nil
+}
+
+// RefusalTold records that the operator was told a repo was refused for a reason.
+func (db *DB) RefusalTold(repo, reason string, at time.Time) error {
+	_, err := db.sql.Exec(`INSERT OR IGNORE INTO repo_refusals(repo, reason, at) VALUES(?,?,?)`, repo, reason, at.Unix())
+	return err
+}
+
+// WasRefusalTold is whether the operator was ever told of it.
+func (db *DB) WasRefusalTold(repo, reason string) (bool, error) {
+	var n int
+	err := db.sql.QueryRow(`SELECT COUNT(*) FROM repo_refusals WHERE repo=? AND reason=?`, repo, reason).Scan(&n)
+	return n > 0, err
 }
 
 // RepoTrusts is every trusted repo, by repo.
