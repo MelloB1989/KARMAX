@@ -24,15 +24,18 @@ import (
 
 // projState is the projects core's state: the lead desk, when each plan was last read, and each project's lock.
 type projState struct {
-	mu        sync.Mutex
-	desk      LeadDesk
-	leads     map[string]string // a lead token's hash to its project (lead.go)
-	importAt  map[string]time.Time
-	importErr map[string]string
-	loopAt    time.Time
-	locks     map[string]*sync.Mutex
-	pass      sync.Mutex // held by a plans pass; a tick that finds it held skips
-	wg        sync.WaitGroup
+	mu         sync.Mutex
+	desk       LeadDesk
+	leads      map[string]string // a lead token's hash to its project (lead.go)
+	importAt   map[string]time.Time
+	importErr  map[string]string
+	loopAt     time.Time
+	locks      map[string]*sync.Mutex
+	pass       sync.Mutex      // held by a plans pass; a tick that finds it held skips
+	tokens     sync.Mutex      // a lead token is minted or revoked under it, so none is minted for a closed project
+	closeSeen  map[string]bool // projects this fleetd's close check has looked at (close.go)
+	closeAsked map[string]bool // project@question the operator was told holds a done project open
+	wg         sync.WaitGroup
 }
 
 var projectID = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,39}$`)
@@ -86,6 +89,9 @@ func (f *Fleet) tickPlans(ctx context.Context, now time.Time) {
 	}
 	room := maxDispatches
 	for _, p := range ps {
+		if p.State == ledger.ProjectClosed {
+			f.finishClose(ctx, p, now)
+		}
 		if p.State != ledger.ProjectActive {
 			continue
 		}
@@ -98,6 +104,7 @@ func (f *Fleet) tickPlans(ctx context.Context, now time.Time) {
 			}
 		}
 		f.advanceWith(ctx, p.ID, now, &room)
+		f.closeCheck(ctx, p.ID, now)
 	}
 	f.proj.mu.Lock()
 	due := now.Sub(f.proj.loopAt) >= f.cfg.Projects.LoopCheck
@@ -106,7 +113,7 @@ func (f *Fleet) tickPlans(ctx context.Context, now time.Time) {
 	}
 	f.proj.mu.Unlock()
 	if due {
-		f.checkLoops(ctx, ps, now)
+		f.checkLoops(ctx, slices.DeleteFunc(ps, func(p ledger.Project) bool { return p.State == ledger.ProjectClosed }), now)
 	}
 }
 
@@ -243,6 +250,9 @@ func (f *Fleet) importPlan(ctx context.Context, p ledger.Project, force bool, no
 	mu := f.projLock(p.ID)
 	mu.Lock()
 	defer mu.Unlock()
+	if err := f.ProjectWritable(p.ID); err != nil {
+		return err
+	}
 	if cur, err := f.db.Project(p.ID); err == nil {
 		p.PlanCommit = cur.PlanCommit
 	}
@@ -392,7 +402,7 @@ func (f *Fleet) advanceWith(ctx context.Context, project string, now time.Time, 
 	mu.Lock()
 	defer mu.Unlock()
 	p, err := f.db.Project(project)
-	if err != nil {
+	if err != nil || p.State == ledger.ProjectClosed {
 		return
 	}
 	v, err := f.planView(project, now)
@@ -805,6 +815,10 @@ func (f *Fleet) lockMyPlanTask(agent string) (*ledger.PlanTask, *sync.Mutex, err
 		mu.Unlock()
 		return nil, nil, err
 	}
+	if err := f.ProjectWritable(pt.Project); err != nil {
+		mu.Unlock()
+		return nil, nil, err
+	}
 	return pt, mu, nil
 }
 
@@ -1107,6 +1121,9 @@ func (f *Fleet) DispatchPlanTask(ctx context.Context, project, id string, now ti
 	mu := f.projLock(project)
 	mu.Lock()
 	defer mu.Unlock()
+	if err := f.ProjectWritable(project); err != nil {
+		return nil, err
+	}
 	ts, err := f.db.PlanTasks(project, "")
 	if err != nil {
 		return nil, err
@@ -1241,7 +1258,14 @@ func (f *Fleet) projectDetail(ctx context.Context, id string) (*fleetapi.Project
 	}
 	counts, _ := f.db.PeerCounts(id)
 	s := fleetapi.ProjectSummary{ID: p.ID, Repo: p.Repo, Base: p.Base, Lead: p.Lead, LeadState: f.leadState(ctx, p.Lead), State: p.State,
-		PlanCommit: p.PlanCommit, Milestones: []fleetapi.MilestoneSummary{}, Counts: map[string]int{}, Agents: []string{}, Updated: p.Updated}
+		PlanCommit: p.PlanCommit, Milestones: []fleetapi.MilestoneSummary{}, Counts: map[string]int{}, Agents: []string{}, Updated: p.Updated,
+		CloseAt: p.CloseAt, ClosedAt: p.ClosedAt}
+	if p.State == ledger.ProjectClosed {
+		s.LeadState = fleetapi.LeadArchived
+		if a, err := f.db.LeadArchiveOf(id); err == nil && a != nil {
+			s.LastLine = a.LastLine
+		}
+	}
 	d := &fleetapi.ProjectDetail{Milestones: []fleetapi.Milestone{}, Tasks: []fleetapi.PlanTask{}, Links: []fleetapi.TaskLink{}, Merges: []fleetapi.Merge{}}
 	mi := map[string]int{}
 	for _, m := range ms {

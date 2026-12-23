@@ -26,7 +26,7 @@ type leadsMsg struct {
 func leadsOf(list []fleetapi.ProjectSummary) map[string]string {
 	out := map[string]string{}
 	for _, p := range list {
-		if _, ok := out[p.Lead]; p.Lead != "" && p.ID != "" && !ok {
+		if _, ok := out[p.Lead]; p.Lead != "" && p.ID != "" && p.State != fleetapi.ProjectClosed && !ok {
 			out[p.Lead] = p.ID
 		}
 	}
@@ -98,6 +98,8 @@ func (a *App) toLead() tea.Cmd {
 	switch {
 	case !ok:
 		return toast(a.proj.id+" is still loading", false)
+	case s.State == fleetapi.ProjectClosed:
+		return toast(s.ID+" is closed: its lead's conversation is on the Archive tab", false)
 	case s.Lead == "":
 		return toast(s.ID+" has no lead", true)
 	}

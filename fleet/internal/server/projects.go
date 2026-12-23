@@ -1,12 +1,16 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -28,6 +32,14 @@ type ProjectOps interface {
 	SendThread(ctx context.Context, m fleetapi.ThreadSend, now time.Time) (int64, error)
 	Block(ctx context.Context, b fleetapi.BlockRequest, now time.Time) (*fleetapi.TaskLink, error)
 	Park(ctx context.Context, p fleetapi.ParkRequest, now time.Time) error
+}
+
+// ProjectCloseOps is closing and reopening projects, and their leads' kept conversations (project close).
+type ProjectCloseOps interface {
+	CloseProject(ctx context.Context, id string, in fleetapi.ProjectClose, now time.Time) (*fleetapi.ProjectSummary, error)
+	ReopenProject(ctx context.Context, id string, now time.Time) (*fleetapi.ProjectSummary, error)
+	LeadConversation(id string) (*fleetapi.LeadConversation, error)
+	ProjectWritable(id string) error
 }
 
 // JobOps is compute jobs and their artifacts (scheduler wiring).
@@ -139,6 +151,37 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		}
 		return p.DispatchPlanTask(r.Context(), r.PathValue("id"), in.Task, time.Now())
 	}, fullOnly...)
+	route("POST "+fleetapi.PathProject+"{id}/close", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		p, err := opsAs[ProjectCloseOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		var in fleetapi.ProjectClose
+		b, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, 1<<20))
+		if err != nil {
+			return nil, badRequest{err}
+		}
+		if len(bytes.TrimSpace(b)) > 0 {
+			if err := json.Unmarshal(b, &in); err != nil {
+				return nil, badRequest{fmt.Errorf("bad JSON body: %w", err)}
+			}
+		}
+		return p.CloseProject(r.Context(), r.PathValue("id"), in, time.Now())
+	}, fullOnly...)
+	route("POST "+fleetapi.PathProject+"{id}/reopen", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		p, err := opsAs[ProjectCloseOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		return p.ReopenProject(r.Context(), r.PathValue("id"), time.Now())
+	}, fullOnly...)
+	route("GET "+fleetapi.PathProject+"{id}/conversation", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		p, err := opsAs[ProjectCloseOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		return p.LeadConversation(r.PathValue("id"))
+	}, fullOnly...)
 	route("GET "+fleetapi.PathThreads, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		p, err := opsAs[ProjectOps](ops)
 		if err != nil {
@@ -180,6 +223,13 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			m.From = name // an agent sends as itself, never as a name it gives
 		}
 		asLead(r, &m.From)
+		if project, _, ok := strings.Cut(m.To, "/"); ok {
+			if g, err := opsAs[ProjectCloseOps](ops); err == nil {
+				if err := g.ProjectWritable(project); err != nil {
+					return nil, err
+				}
+			}
+		}
 		id, err := p.SendThread(r.Context(), m, time.Now())
 		return map[string]any{"ok": err == nil, "id": id}, err
 	}, agents...)

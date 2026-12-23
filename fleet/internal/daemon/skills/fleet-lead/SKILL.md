@@ -173,6 +173,18 @@ A merge rebases onto the base and fast-forwards it (`merge.strategy`); one per
 repo at a time. A merge lands the task as `merged` and releases what
 `depends_on` it. Only the operator runs `fleetctl merge cancel`.
 
+## When the project is done
+
+Your project closes 30 minutes after its last milestone is done
+(the default `projects.close_grace`), once nothing else is open: every plan
+task merged or cancelled, and no task, merge, approval, job or question of
+yours still waiting. fleetd tells you the time it will close.
+Adding a milestone keeps it open, and so does dispatching a task or queueing
+a merge; fleetd tells you when the close is cancelled. Report to the operator
+before the last merge lands. When the project closes, your token stops working
+and this session ends. Your conversation is kept, and the operator's
+`fleetctl project reopen <project>` brings you back in it.
+
 ## Custom TUI views
 
 Each project's TUI tab can show views you write: YAML or JSON files in

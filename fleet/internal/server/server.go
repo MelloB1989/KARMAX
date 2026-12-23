@@ -583,6 +583,11 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if err := leadProject(r, in.Project); err != nil {
 			return nil, err
 		}
+		if g, err := opsAs[ProjectCloseOps](ops); err == nil && in.Project != "" {
+			if err := g.ProjectWritable(in.Project); err != nil {
+				return nil, err
+			}
+		}
 		// A queued run holds the request open for the queue time.
 		ctx, cancel := context.WithTimeout(r.Context(), queue+3*time.Minute)
 		defer cancel()

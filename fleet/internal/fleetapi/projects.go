@@ -9,7 +9,7 @@ import (
 // Routes for big projects (docs/superpowers/specs/2026-12-21-fleet-projects-design.md).
 const (
 	PathProjects  = "/v1/projects"  // GET: []ProjectSummary; POST ProjectAdd: ProjectSummary
-	PathProject   = "/v1/projects/" // GET /v1/projects/{id}: ProjectDetail; POST /v1/projects/{id}/import: re-read plan.yaml; POST /v1/projects/{id}/dispatch ProjectDispatch: PlanTask
+	PathProject   = "/v1/projects/" // GET /v1/projects/{id}: ProjectDetail; POST /v1/projects/{id}/import: re-read plan.yaml; POST /v1/projects/{id}/dispatch ProjectDispatch: PlanTask; POST {id}/close ProjectClose, POST {id}/reopen, GET {id}/conversation: LeadConversation
 	PathThreads   = "/v1/threads"   // GET ?project=&task=&agent=&kind=&thread=&after=: []ThreadMessage; POST ThreadSend
 	PathJobs      = "/v1/jobs"      // GET ?project=&task=&state=: JobBoard; POST JobRequest: Job
 	PathJob       = "/v1/jobs/"     // GET /v1/jobs/{id}: Job; GET /v1/jobs/{id}/log?after=; POST /v1/jobs/{id}/cancel
@@ -57,7 +57,21 @@ type ProjectSummary struct {
 	JobsQueued int                `json:"jobs_queued"`
 	Agents     []string           `json:"agents"` // workers on its tasks now
 	Updated    time.Time          `json:"updated"`
-	Note       string             `json:"note,omitempty"` // what went wrong adding it: no lead, no plan yet
+	Note       string             `json:"note,omitempty"`      // what went wrong adding it: no lead, no plan yet
+	CloseAt    time.Time          `json:"close_at,omitzero"`   // when fleetd closes this done project
+	ClosedAt   time.Time          `json:"closed_at,omitzero"`  // when it was closed
+	LastLine   string             `json:"last_line,omitempty"` // a closed project's lead's last words
+}
+
+// A closed project's state, and its lead's.
+const (
+	ProjectClosed = "closed"
+	LeadArchived  = "archived"
+)
+
+// ProjectClose closes a done project (POST /v1/projects/{id}/close): after the grace, or with Now at once.
+type ProjectClose struct {
+	Now bool `json:"now,omitempty"`
 }
 
 // ProjectAdd registers a project (POST /v1/projects); fleetd starts its lead and reads its plan.
@@ -340,4 +354,37 @@ type ViewData struct {
 	At     time.Time       `json:"at"`
 	Error  string          `json:"error,omitempty"`
 	Stale  bool            `json:"stale,omitempty"` // the cached output; the refresh is running or failed
+}
+
+// Turn roles of a kept lead conversation.
+const (
+	TurnUser      = "user"
+	TurnAssistant = "assistant"
+	TurnTool      = "tool"   // a tool call; its Text is the tool's name
+	TurnScreen    = "screen" // the lead's last screen, ANSI stripped
+)
+
+// ConversationTurn is one turn of a closed project's kept lead conversation.
+type ConversationTurn struct {
+	Role string    `json:"role"`
+	Text string    `json:"text"`
+	At   time.Time `json:"at,omitzero"`
+}
+
+// LeadConversation is a closed project's lead as fleetd kept it: its turns, oldest first, then its last screen.
+type LeadConversation struct {
+	Project   string             `json:"project"`
+	Lead      string             `json:"lead"`
+	Session   string             `json:"session,omitempty"`
+	Kept      string             `json:"kept,omitempty"`
+	Error     string             `json:"error,omitempty"` // what could not be kept
+	ClosedAt  time.Time          `json:"closed_at"`
+	Turns     []ConversationTurn `json:"turns"`
+	Truncated bool               `json:"truncated,omitempty"` // older turns were left out
+}
+
+// LeadArchiveClient is the Archive tab's calls: fleetctl's apiClient has them, the demo Fake does not.
+type LeadArchiveClient interface {
+	ReopenProject(ctx context.Context, id string) (*ProjectSummary, error)
+	LeadConversation(ctx context.Context, id string) (*LeadConversation, error)
 }

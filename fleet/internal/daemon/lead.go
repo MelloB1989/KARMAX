@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -56,8 +57,19 @@ func (f *Fleet) leadDesk() LeadDesk {
 // leadName is the desk session a project's lead runs in.
 func leadName(project string) string { return "lead-" + project }
 
+// leadStart is how a lead starts: Resume is a Claude Code session to resume, Note a message sent after the brief.
+type leadStart struct{ Resume, Note string }
+
+// resumeID is a Claude Code session id a lead may be resumed in.
+var resumeID = regexp.MustCompile(`^[A-Za-z0-9-]{8,64}$`)
+
 // startLead starts a project's lead as a desk session in its repo and returns the session's name.
 func (f *Fleet) startLead(ctx context.Context, p ledger.Project) (string, error) {
+	return f.startLeadWith(ctx, p, leadStart{})
+}
+
+// startLeadWith is startLead, resuming a conversation and sending a note when how says so.
+func (f *Fleet) startLeadWith(ctx context.Context, p ledger.Project, how leadStart) (string, error) {
 	d := f.leadDesk()
 	if d == nil {
 		return "", errors.New("this fleetd has no desk to run the lead on (desk: is off)")
@@ -65,6 +77,12 @@ func (f *Fleet) startLead(ctx context.Context, p ledger.Project) (string, error)
 	cmd := "claude"
 	if m := f.cfg.Projects.LeadModel; m != "" {
 		cmd += " --model " + m
+	}
+	if how.Resume != "" {
+		if !resumeID.MatchString(how.Resume) {
+			return "", fmt.Errorf("resume %q: no Claude Code session id", how.Resume)
+		}
+		cmd += " --resume " + how.Resume
 	}
 	file, err := f.leadToken(p.ID)
 	if err != nil {
@@ -94,7 +112,7 @@ func (f *Fleet) startLead(ctx context.Context, p ledger.Project) (string, error)
 		f.Log("lead %s: the %s skill: %v", p.ID, leadSkillName, err)
 	}
 	p.Lead = s.Name
-	f.goPass(&f.proj.wg, func(ctx context.Context) { f.briefLeadSoon(ctx, p) })
+	f.goPass(&f.proj.wg, func(ctx context.Context) { f.briefLeadSoon(ctx, p, how.Note) })
 	return s.Name, nil
 }
 
@@ -123,10 +141,14 @@ var (
 	leadBriefEvery = 5 * time.Second
 )
 
-// briefLeadSoon gives a just-started lead its brief, trying again while its session starts.
-func (f *Fleet) briefLeadSoon(ctx context.Context, p ledger.Project) {
+// briefLeadSoon gives a just-started lead its brief, then note when set, trying again while its session starts.
+func (f *Fleet) briefLeadSoon(ctx context.Context, p ledger.Project, note string) {
+	briefed := false
 	for i := 0; i < f.leadBriefTries; i++ {
-		if f.briefLead(ctx, p) == nil {
+		if !briefed && f.briefLead(ctx, p) == nil {
+			briefed = true
+		}
+		if briefed && (note == "" || f.leadDesk().Tell(ctx, p.Lead, "fleetd", note) == nil) {
 			return
 		}
 		select {
@@ -204,6 +226,9 @@ func (f *Fleet) leadState(ctx context.Context, lead string) string {
 
 // tellLead tells a project's lead something; with no lead to reach, the operator is told.
 func (f *Fleet) tellLead(ctx context.Context, p ledger.Project, text string, now time.Time) {
+	if cur, err := f.db.Project(p.ID); err == nil && cur.State == ledger.ProjectClosed {
+		return
+	}
 	if d := f.leadDesk(); d != nil && p.Lead != "" {
 		_ = f.briefLead(ctx, p) // the brief comes first, as a restart may have cut it off
 		err := d.Tell(ctx, p.Lead, "fleetd", text)
@@ -233,6 +258,11 @@ func (f *Fleet) leadsDir() string {
 func (f *Fleet) leadToken(project string) (string, error) {
 	if project == "" || project != filepath.Base(project) || strings.HasPrefix(project, ".") {
 		return "", fmt.Errorf("project %q is no file name", project)
+	}
+	f.proj.tokens.Lock()
+	defer f.proj.tokens.Unlock()
+	if p, err := f.db.Project(project); err == nil && p.State == ledger.ProjectClosed {
+		return "", fmt.Errorf("project %s is closed: its lead has no token", project)
 	}
 	file := filepath.Join(f.leadsDir(), project+".token")
 	if b, err := os.ReadFile(file); err == nil && len(strings.TrimSpace(string(b))) >= 32 {
@@ -265,8 +295,8 @@ func (f *Fleet) leadToken(project string) (string, error) {
 	return file, nil
 }
 
-// LeadProject is the project whose lead holds token, from the leads' token files; ok is false for any other token.
-func (f *Fleet) LeadProject(token string) (string, bool) {
+// leadOfToken is the project whose lead holds token, from the leads' token files; ok is false for any other token.
+func (f *Fleet) leadOfToken(token string) (string, bool) {
 	if token == "" {
 		return "", false
 	}
@@ -290,6 +320,18 @@ func (f *Fleet) LeadProject(token string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// LeadProject is the project a lead's token is for; a closed project's token is refused, whatever file holds it.
+func (f *Fleet) LeadProject(token string) (string, bool) {
+	p, ok := f.leadOfToken(token)
+	if !ok {
+		return "", false
+	}
+	if cur, err := f.db.Project(p); err == nil && cur.State == ledger.ProjectClosed {
+		return "", false
+	}
+	return p, true
 }
 
 // TaskProject is the project a task is filed under (tasks.project), if any.

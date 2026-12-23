@@ -12,7 +12,7 @@ const projectsSchema = `
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY, repo TEXT NOT NULL, plan_path TEXT NOT NULL, base TEXT NOT NULL,
   lead TEXT, state TEXT NOT NULL, plan_commit TEXT, settings TEXT,
-  created INTEGER NOT NULL, updated INTEGER NOT NULL);
+  created INTEGER NOT NULL, updated INTEGER NOT NULL, close_at INTEGER, closed_at INTEGER);
 CREATE TABLE IF NOT EXISTS milestones (
   project TEXT NOT NULL, id TEXT NOT NULL, ord INTEGER NOT NULL, title TEXT NOT NULL,
   goal TEXT, contract TEXT, state TEXT NOT NULL, updated INTEGER NOT NULL,
@@ -36,6 +36,7 @@ const (
 	ProjectActive   = "active"
 	ProjectPaused   = "paused"
 	ProjectArchived = "archived"
+	ProjectClosed   = "closed" // done and closed; listed, read-only, its lead's conversation kept
 )
 
 // Milestone states.
@@ -83,6 +84,8 @@ type Project struct {
 	Settings   string    `json:"settings,omitempty"`    // plan.yaml's project settings, as JSON
 	Created    time.Time `json:"created"`
 	Updated    time.Time `json:"updated"`
+	CloseAt    time.Time `json:"close_at,omitzero"`  // when fleetd closes this done project; PutProject never writes it
+	ClosedAt   time.Time `json:"closed_at,omitzero"` // when it was closed; PutProject never writes it
 }
 
 // Milestone groups tasks that share one goal and ship together.
@@ -145,13 +148,15 @@ func (db *DB) PutProject(p Project) error {
 	return err
 }
 
-const projectCols = `id, repo, plan_path, base, COALESCE(lead,''), state, COALESCE(plan_commit,''), COALESCE(settings,''), created, updated`
+const projectCols = `id, repo, plan_path, base, COALESCE(lead,''), state, COALESCE(plan_commit,''), COALESCE(settings,''), created, updated, close_at, closed_at`
 
 func scanProject(row interface{ Scan(...any) error }) (Project, error) {
 	var p Project
 	var created, updated int64
-	err := row.Scan(&p.ID, &p.Repo, &p.PlanPath, &p.Base, &p.Lead, &p.State, &p.PlanCommit, &p.Settings, &created, &updated)
+	var closeAt, closedAt sql.NullInt64
+	err := row.Scan(&p.ID, &p.Repo, &p.PlanPath, &p.Base, &p.Lead, &p.State, &p.PlanCommit, &p.Settings, &created, &updated, &closeAt, &closedAt)
 	p.Created, p.Updated = time.Unix(created, 0), time.Unix(updated, 0)
+	p.CloseAt, p.ClosedAt = fromUnix(closeAt), fromUnix(closedAt)
 	return p, err
 }
 
