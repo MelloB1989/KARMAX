@@ -34,6 +34,11 @@ type skillDesk interface {
 	InstallSkill(ctx context.Context, user, name string, body []byte) error
 }
 
+// trustDesk is a desk whose Claude Code asks whether a folder is trusted (*desk.Manager).
+type trustDesk interface {
+	Trust(ctx context.Context, user, dir string) error
+}
+
 // LeadDesk is the desk on fleetd's machine, where each project's lead runs; *desk.Manager is the real one.
 type LeadDesk interface {
 	Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.DeskSession, error)
@@ -100,8 +105,10 @@ func (f *Fleet) startLeadWith(ctx context.Context, p ledger.Project, how leadSta
 		f.Log("WARNING: lead %s: %s", leadName(p.ID), LeadUserWarning)
 	}
 	dir := filepath.Join(f.cfg.Code, p.Repo)
-	if err := f.trustLeadDir(ctx, d, dir); err != nil {
-		f.Log("WARNING: lead %s may stop at Claude Code's trust dialog: %v", p.ID, err)
+	if td, ok := d.(trustDesk); ok {
+		if err := td.Trust(ctx, f.cfg.Leads.User, dir); err != nil {
+			f.Log("WARNING: lead %s may stop at Claude Code's trust dialog: %v", p.ID, err)
+		}
 	}
 	s, err := d.Create(ctx, fleetapi.DeskCreate{Name: leadName(p.ID), Dir: dir, Command: cmd,
 		Label: "lead " + p.ID, Env: env, User: f.cfg.Leads.User})

@@ -1,4 +1,4 @@
-package daemon
+package desk
 
 import (
 	"bytes"
@@ -8,12 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/MelloB1989/karmax/fleet/internal/desk"
 )
 
 const (
@@ -46,23 +45,70 @@ t="$f.fleetd.new"
 if [ -e "$f" ]; then cp -p "$f" "$t" || exit 1; fi
 cat > "$t" && mv -f "$t" "$f"`
 
-// trustLeadDir marks dir, and only dir, as trusted in the ~/.claude.json of the user the lead runs as, so Claude Code
-// does not stop at its trust dialog. A desk that is no *desk.Manager runs no Claude Code to ask.
-func (f *Fleet) trustLeadDir(ctx context.Context, d LeadDesk, dir string) error {
-	m, ok := d.(*desk.Manager)
-	if !ok || m.ClaudeDir == "" {
+// Trust marks dir, and only dir, as trusted in the ~/.claude.json of user ("" is the desk's own), so Claude Code does
+// not stop at its trust dialog there.
+func (m *Manager) Trust(ctx context.Context, user, dir string) error {
+	if m.ClaudeDir == "" {
 		return nil
 	}
-	// Claude Code looks a folder up by its real path.
 	dir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return err
 	}
 	argv, file := []string{"/bin/sh", "-c"}, m.ClaudeDir+".json"
-	if u := f.cfg.Leads.User; u != "" {
-		argv, file = append([]string{cmp.Or(m.Sudo, "sudo"), "-n", "-u", u, "-H", "--"}, argv...), ""
+	if user != "" {
+		argv, file = []string{m.sudo(), "-n", "-u", user, "-H", "--", "/bin/sh", "-c"}, ""
 	}
 	return trustDir(ctx, argv, file, dir)
+}
+
+// trustRoot is the folder Claude Code asks about when it starts in dir: dir's git root, a linked worktree's main
+// repository, or dir itself outside any repository.
+func trustRoot(dir string) string {
+	if p, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = p
+	}
+	for d := dir; ; d = filepath.Dir(d) {
+		if fi, err := os.Stat(filepath.Join(d, ".git")); err == nil {
+			if !fi.IsDir() {
+				return cmp.Or(mainRepo(d), d)
+			}
+			return d
+		}
+		if d == filepath.Dir(d) {
+			return dir
+		}
+	}
+}
+
+// mainRepo is the repository wt is a linked worktree of; "" when that repository does not name wt as one of its own
+// (a submodule, a bare repository, or a .git file that only claims it).
+func mainRepo(wt string) string {
+	read := func(path, under string) string {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return ""
+		}
+		p := strings.TrimSpace(strings.TrimPrefix(string(b), "gitdir:"))
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(under, p)
+		}
+		if p, err = filepath.EvalSymlinks(p); err != nil {
+			return ""
+		}
+		return p
+	}
+	link := filepath.Join(wt, ".git")
+	own := read(link, wt)
+	if own == "" {
+		return ""
+	}
+	common := read(filepath.Join(own, "commondir"), own)
+	if common == "" || filepath.Base(common) != ".git" || filepath.Dir(own) != filepath.Join(common, "worktrees") ||
+		read(filepath.Join(own, "gitdir"), own) != link {
+		return ""
+	}
+	return filepath.Dir(common)
 }
 
 // trustDir records dir as trusted in file through the shell argv; an empty file is that shell's user's own.
@@ -120,7 +166,7 @@ func withTrust(old []byte, dir string) ([]byte, error) {
 	}
 	if raw, ok := projects[dir]; ok {
 		if err := json.Unmarshal(raw, &entry); err != nil {
-			return nil, errors.New(".claude.json: the lead's project is not an object; left as it is")
+			return nil, errors.New(".claude.json: the folder's project is not an object; left as it is")
 		}
 	}
 	if string(entry["hasTrustDialogAccepted"]) == "true" {

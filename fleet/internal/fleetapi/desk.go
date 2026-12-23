@@ -112,6 +112,8 @@ type DeskSession struct {
 	Title string `json:"title,omitempty"`
 	// Status is Claude Code's (Status*); "" when no Claude Code runs in it.
 	Status string `json:"status,omitempty"`
+	// AskedAt is when its Claude Code asked what it now waits on an answer to (a question, a plan's approval).
+	AskedAt time.Time `json:"asked_at,omitzero"`
 	// Cwd is the directory its pane is in now, and Branch that directory's
 	// git branch.
 	Cwd    string `json:"cwd,omitempty"`

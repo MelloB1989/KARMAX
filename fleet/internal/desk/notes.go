@@ -2,6 +2,7 @@ package desk
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/claudehooks"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
 
@@ -48,20 +50,53 @@ mv -f "$t" "$d/$s" 2>/dev/null
 exit 0
 `
 
-// hookSettings is HookSettings for the script at path.
-func hookSettings(script string) []byte {
+// hookSettings is HookSettings for the note script and the continue script at their paths; without a note script (a
+// session of another OS user, who cannot write the desk's notes) it has only the hooks that keep a session going.
+func hookSettings(script, cont string) []byte {
 	cmd := func(ev string) []map[string]any {
 		return []map[string]any{{"hooks": []map[string]any{{"type": "command", "command": shq(script) + " " + ev, "timeout": 10}}}}
 	}
 	tool := cmd("tool") // a turn begun without a prompt; sessions started before it never get it
 	tool[0]["matcher"] = "*"
-	b, _ := json.MarshalIndent(map[string]any{"hooks": map[string]any{
-		"Notification":     cmd("notification"),
-		"Stop":             cmd("stop"),
-		"UserPromptSubmit": cmd("prompt"),
-		"PreToolUse":       tool,
-	}}, "", "  ")
-	return append(b, '\n')
+	hooks := map[string]any{
+		"StopFailure":       []claudehooks.Entry{claudehooks.StopFailure(cont)},
+		"PermissionRequest": []claudehooks.Entry{claudehooks.PermissionRequest()},
+	}
+	if script != "" {
+		hooks["Notification"], hooks["Stop"], hooks["UserPromptSubmit"] = cmd("notification"), cmd("stop"), cmd("prompt")
+		hooks["PreToolUse"] = tool
+	}
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	// The model opens no plan mode by itself; ExitPlanMode stays for a person who turned it on.
+	enc.Encode(map[string]any{"permissions": map[string]any{"deny": []string{"EnterPlanMode"}}, "hooks": hooks})
+	return b.Bytes()
+}
+
+// continueScript is where the StopFailure hook's script is written, beside the note script.
+func (m *Manager) continueScript() string {
+	return filepath.Join(filepath.Dir(m.HookScript), "desk-continue.sh")
+}
+
+// putHookScript writes stdin to $HOME/.claude/fleet/$1, whole, and prints its path.
+const putHookScript = `d="$HOME/.claude/fleet" && mkdir -p "$d" && cat >"$d/$1.new" && chmod 700 "$d/$1.new" && mv -f "$d/$1.new" "$d/$1" && printf %s "$d/$1"`
+
+// userHooks writes the hooks into user's own ~/.claude, as them, and returns the settings file; "" without.
+func (m *Manager) userHooks(user string) string {
+	if m.HookSettings == "" || m.HookScript == "" {
+		return ""
+	}
+	cont, err := m.runAs(context.Background(), user, bytes.NewReader(claudehooks.Continue), putHookScript, "desk-continue.sh")
+	if err == nil {
+		var file []byte
+		if file, err = m.runAs(context.Background(), user, bytes.NewReader(hookSettings("", string(cont))), putHookScript, hookSettingsFile); err == nil {
+			return string(file)
+		}
+	}
+	m.logf("hooks of %s: %v", user, err)
+	return ""
 }
 
 // hooks writes HookScript and HookSettings when they are not as they
@@ -89,7 +124,8 @@ func (m *Manager) hooks() bool {
 		}
 		return true
 	}
-	return ok(m.HookScript, []byte(hookScript), 0o700) && ok(m.HookSettings, hookSettings(m.HookScript), 0o600)
+	return ok(m.HookScript, []byte(hookScript), 0o700) && ok(m.continueScript(), claudehooks.Continue, 0o700) &&
+		ok(m.HookSettings, hookSettings(m.HookScript, m.continueScript()), 0o600)
 }
 
 func (m *Manager) notesDir() string {
