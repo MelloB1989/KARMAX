@@ -297,7 +297,7 @@ func (c *Channel) routeEvent(ctx context.Context, api slackevents.EventsAPIEvent
 		// channel it is not a member of.
 		if mention, ok := api.InnerEvent.Data.(*slackevents.AppMentionEvent); ok {
 			return c.deliver(ctx, mention.User, mention.Channel, mention.Text, mention.TimeStamp, mention.ThreadTimeStamp,
-				comms.AudienceUnknown, true, done)
+				comms.AudienceUnknown, true, comms.Revision{}, done)
 		}
 		return routeDropped
 	}
@@ -306,6 +306,14 @@ func (c *Channel) routeEvent(ctx context.Context, api slackevents.EventsAPIEvent
 	c.mu.RLock()
 	self := c.botID
 	c.mu.RUnlock()
+	if r, ok := revision(inner); ok {
+		if !comms.Revisions() || r.msg == nil || r.msg.BotID != "" || r.msg.User == "" || r.msg.User == self {
+			return routeDropped
+		}
+		audience := slackAudience(inner.ChannelType)
+		addressed := audience == comms.AudienceDM || (self != "" && strings.Contains(r.text, "<@"+self+">"))
+		return c.deliver(ctx, r.msg.User, inner.Channel, r.text, r.id, r.msg.ThreadTimestamp, audience, addressed, r.rev, done)
+	}
 	if inner.BotID != "" || inner.User == "" || inner.User == self {
 		return routeDropped
 	}
@@ -315,7 +323,35 @@ func (c *Channel) routeEvent(ctx context.Context, api slackevents.EventsAPIEvent
 	}
 	audience := slackAudience(inner.ChannelType)
 	addressed := audience == comms.AudienceDM || (self != "" && strings.Contains(inner.Text, "<@"+self+">"))
-	return c.deliver(ctx, inner.User, inner.Channel, inner.Text, inner.TimeStamp, inner.ThreadTimeStamp, audience, addressed, done)
+	return c.deliver(ctx, inner.User, inner.Channel, inner.Text, inner.TimeStamp, inner.ThreadTimeStamp, audience, addressed, comms.Revision{}, done)
+}
+
+// slackRevision is an edit or a deletion as a message of its own.
+type slackRevision struct {
+	msg  *slack.Msg // the message as it now is (an edit) or was (a deletion)
+	text string
+	id   string // the revision's own id, distinct from the original's
+	rev  comms.Revision
+}
+
+// revision reads an edit or a deletion; ok is false for anything else.
+func revision(inner *slackevents.MessageEvent) (slackRevision, bool) {
+	switch inner.SubType {
+	case "message_changed":
+		if inner.Message == nil {
+			return slackRevision{}, true
+		}
+		return slackRevision{msg: inner.Message, text: inner.Message.Text, id: inner.Message.Timestamp + "/edit/" + inner.TimeStamp,
+			rev: comms.Revision{Kind: comms.RevisionEdited, Of: inner.Message.Timestamp}}, true
+	case "message_deleted":
+		if inner.PreviousMessage == nil {
+			return slackRevision{}, true
+		}
+		return slackRevision{msg: inner.PreviousMessage, text: "[deleted] " + inner.PreviousMessage.Text,
+			id:  inner.DeletedTimeStamp + "/delete/" + inner.TimeStamp,
+			rev: comms.Revision{Kind: comms.RevisionDeleted, Of: inner.DeletedTimeStamp}}, true
+	}
+	return slackRevision{}, false
 }
 
 // slackAudience is who can read a Slack conversation, from the channel type
@@ -332,7 +368,7 @@ func slackAudience(channelType string) comms.Audience {
 	return comms.AudienceUnknown
 }
 
-func (c *Channel) deliver(ctx context.Context, user, channel, text, ts, threadTS string, audience comms.Audience, addressed bool, done func(error)) routed {
+func (c *Channel) deliver(ctx context.Context, user, channel, text, ts, threadTS string, audience comms.Audience, addressed bool, rev comms.Revision, done func(error)) routed {
 	if strings.TrimSpace(text) == "" {
 		return routeDropped
 	}
@@ -356,6 +392,7 @@ func (c *Channel) deliver(ctx context.Context, user, channel, text, ts, threadTS
 		// A mention or a direct message speaks to KARMAX.
 		AddressedToUs: addressed,
 		Done:          done,
+		Revision:      rev,
 	}
 	select {
 	case c.inbox <- msg:
