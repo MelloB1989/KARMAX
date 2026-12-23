@@ -261,8 +261,15 @@ func (c *Channel) SendEmbed(ctx context.Context, target string, e comms.Embed) e
 	return c.Send(ctx, target, strings.TrimSpace(b.String()))
 }
 
+// SendFile tells the chat a file could not be sent, and reports the file
+// as not sent: an incoming webhook takes text only, so a file sent here must
+// never be recorded as delivered.
 func (c *Channel) SendFile(ctx context.Context, target, filename string, data []byte) error {
-	return c.Send(ctx, target, fmt.Sprintf("📎 %s (%d bytes) — files are not supported on this channel", filename, len(data)))
+	notice := fmt.Sprintf("📎 %s (%d bytes) — files are not supported on this channel", filename, len(data))
+	if err := c.Send(ctx, target, notice); err != nil {
+		return err
+	}
+	return fmt.Errorf("%s: %s not sent: files are not supported on this channel: %w", c.id, filename, comms.ErrRejected)
 }
 
 // HandleInbound is the HTTP handler for messages arriving from the platform.

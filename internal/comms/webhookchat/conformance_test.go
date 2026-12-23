@@ -60,6 +60,7 @@ func TestWebhookChatConforms(t *testing.T) {
 		comms.CapNoSelfTurn:      comms.Supported(),
 		comms.CapFullInbox:       comms.Supported(),
 		comms.CapTypedSend:       comms.Supported(),
+		comms.CapSendRecorded:    comms.Supported(),
 	}, commstest.NotChecked))
 }
 
@@ -125,4 +126,14 @@ func (*fakeChatApp) Send(t *testing.T, result commstest.SendResult) error {
 	ch := New("acct-a", map[string]string{"preset": "googlechat", "url": srv.URL}, zap.NewNop())
 	ch.http.Timeout = 100 * time.Millisecond
 	return ch.Send(context.Background(), "", "hello")
+}
+
+// SendChannel is a channel over a fake platform that accepts every post.
+func (*fakeChatApp) SendChannel(t *testing.T) (comms.Channel, func() int) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"name":"spaces/A/messages/1"}`))
+	}))
+	t.Cleanup(srv.Close)
+	// An incoming webhook takes text only: no file ever reaches it.
+	return New("acct-a", map[string]string{"preset": "googlechat", "url": srv.URL}, zap.NewNop()), func() int { return 0 }
 }
