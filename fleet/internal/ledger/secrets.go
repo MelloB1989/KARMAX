@@ -57,7 +57,7 @@ INSERT INTO secret_readers(secret, agent, first_at, alerted)
   WHERE COALESCE(read_agent, '')<>'' AND read_at IS NOT NULL AND EXISTS (SELECT 1 FROM secrets_todo)
   ON CONFLICT(secret, agent) DO UPDATE SET alerted=1;
 INSERT OR REPLACE INTO secret_alert_state(key, value)
-  SELECT 'cursor', COALESCE(MAX(id), 0) FROM secret_releases WHERE EXISTS (SELECT 1 FROM secrets_todo);
+  SELECT 'cursor', (SELECT COALESCE(MAX(id), 0) FROM secret_releases) FROM secrets_todo; -- MAX in the outer SELECT makes a row even with none to do
 INSERT OR IGNORE INTO secrets_migrations(name, at)
   SELECT 'secrets-v2', CAST(strftime('%s','now') AS INTEGER) WHERE EXISTS (SELECT 1 FROM secrets_todo);
 DROP TABLE secrets_todo;

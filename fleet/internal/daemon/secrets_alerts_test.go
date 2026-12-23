@@ -543,6 +543,37 @@ func TestABacklogOfOldSecretBurstsIsOneSummary(t *testing.T) {
 	}
 }
 
+// A restart opens the ledger afresh, which must leave the cursor where it was.
+func TestTheSkippedSecretsSummaryIsNotToldAgainAfterARestart(t *testing.T) {
+	t.Parallel()
+	f, n := skipFleet(t)
+	for i := range 40 {
+		burstAt(t, f, "agent-03", t0.Add(time.Duration(i-100)*time.Hour), 25)
+	}
+	passes(t, f, 1)
+	if len(n.alerts) != 1 || n.with("skipped alerts for 1000 secret reads") != 1 {
+		t.Fatalf("the first start: %q", n.alerts)
+	}
+	want, _ := f.db.SecretAlertState("cursor")
+	for i := range 2 {
+		db := openLedger(t, filepath.Join(f.cfg.StateDir, "fleet.db"))
+		g, err := New(f.cfg, db, f.box, f.push, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(g.Shutdown)
+		g.SetSecretsPolicy(f.secretsState().policy)
+		secretsClock(g, t0.Add(time.Duration(i+1)*time.Hour))
+		if c, err := db.SecretAlertState("cursor"); err != nil || c != want {
+			t.Errorf("restart %d: cursor = %d, %v, want %d", i+1, c, err, want)
+		}
+		passes(t, g, 1)
+		if len(n.alerts) != 1 {
+			t.Fatalf("restart %d told again: %q", i+1, n.alerts)
+		}
+	}
+}
+
 func TestASecretBurstNowAlertsBesideTheBacklogsSummary(t *testing.T) {
 	t.Parallel()
 	f, n := skipFleet(t)
