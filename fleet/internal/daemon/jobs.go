@@ -68,6 +68,8 @@ type schedState struct {
 	seen    map[string]time.Time // when each build host last answered
 	down    map[string]bool      // build hosts whose last probe failed
 	stopped map[string]bool      // build hosts whose last two probes failed
+	probe   map[string]hostNote  // what each build host's last probe found wrong (hostnote.go)
+	sweep   map[string]hostNote  // and its last sweep
 	live    map[string]context.CancelCauseFunc
 	follow  map[string]bool      // live runners following their container
 	orphan  map[string]time.Time // when a followed job's container was first found gone
@@ -104,6 +106,9 @@ func (f *Fleet) schedInit() *schedState {
 	}
 	if s.down == nil {
 		s.down, s.stopped = map[string]bool{}, map[string]bool{}
+	}
+	if s.probe == nil {
+		s.probe, s.sweep = map[string]hostNote{}, map[string]hostNote{}
 	}
 	return s
 }
@@ -407,15 +412,12 @@ func (f *Fleet) JobBoard(q fleetapi.JobQuery) (*fleetapi.JobBoard, error) {
 	}
 	board := &fleetapi.JobBoard{Jobs: []fleetapi.Job{}}
 	now := s.clock()
-	s.mu.Lock()
-	seen := copyMap(s.seen)
-	s.mu.Unlock()
 	for _, name := range f.cfg.BuildHostNames() {
 		bh := f.cfg.BuildHosts[name]
 		l := fleetapi.BuildHostLoad{Name: name, Disabled: bh.Disabled, CPU: bh.Capacity.CPU, MemGB: bh.Capacity.MemGB,
-			DiskGB: bh.Capacity.DiskGB, MaxJobs: bh.Capacity.MaxJobs, SeenAt: seen[name]}
-		l.Reachable = !l.SeenAt.IsZero() && now.Sub(l.SeenAt) < 3*f.cfg.Compute.Every+time.Minute
-		l.Waking = f.WakeNote(name) != ""
+			DiskGB: bh.Capacity.DiskGB, MaxJobs: bh.Capacity.MaxJobs}
+		st := f.buildHostState(name, now)
+		l.Reachable, l.Waking, l.Asleep, l.Error, l.SeenAt = st.Reachable, st.Waking, st.Asleep, st.Error, st.SeenAt
 		for _, j := range open {
 			if j.Host == name && j.State != ledger.JobQueued {
 				l.UsedCPU += j.CPU
@@ -546,6 +548,7 @@ func (f *Fleet) tickJobs(ctx context.Context, now time.Time) {
 
 	observed := f.observeBuildHosts(ctx, now)
 	f.sweepBuildHosts(ctx, observed)
+	f.tickHostErrs(now)
 	// Read after the probes, so a job queued while they ran is placed this tick.
 	jobs, err := f.db.Jobs(ledger.JobQuery{States: openJobStates, Limit: 1000})
 	if err != nil {
@@ -595,6 +598,7 @@ func (f *Fleet) observeBuildHosts(ctx context.Context, now time.Time) map[string
 	out := map[string][]sched.Container{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	busy := f.busyHosts()
 	for _, name := range f.cfg.BuildHostNames() {
 		h, _, _ := f.buildHost(name)
 		s.mu.Lock()
@@ -609,6 +613,9 @@ func (f *Fleet) observeBuildHosts(ctx context.Context, now time.Time) map[string
 			defer wg.Done()
 			c, cancel := context.WithTimeout(ctx, timeout)
 			cs, err := s.hosts.Containers(c, h)
+			if err != nil && errors.Is(c.Err(), context.DeadlineExceeded) {
+				err = noAnswer{timeout}
+			}
 			cancel()
 			s.mu.Lock()
 			s.down[name] = err != nil
@@ -619,11 +626,22 @@ func (f *Fleet) observeBuildHosts(ctx context.Context, now time.Time) map[string
 			}
 			s.mu.Unlock()
 			if err != nil {
-				if !was {
-					f.Log("build host %s does not answer: %v", name, err)
+				if ctx.Err() != nil {
+					return // the tick ended first: this says nothing about the host
+				}
+				n := f.probeNote(name, err, busy[name])
+				switch changed := s.noteHost(s.probe, name, n); {
+				case !changed:
+				case n.asleep:
+					f.Log("build host %s is asleep: it wakes on demand", name)
+				case n.kind == "other":
+					f.Log("build host %s does not answer: %s", name, n.text)
+				default:
+					f.Log("build host %s: %s", name, n.text)
 				}
 				return
 			}
+			s.noteHost(s.probe, name, hostNote{})
 			if was {
 				f.Log("build host %s answers again", name)
 			}
@@ -652,9 +670,15 @@ func (f *Fleet) sweepBuildHosts(ctx context.Context, observed map[string][]sched
 		ids, err := s.hosts.JobFiles(c, h, sc)
 		if err != nil {
 			cancel()
-			f.Log("build host %s: list job files: %v", name, err)
+			if ctx.Err() != nil {
+				continue
+			}
+			if n := f.hostError(name, err); s.noteHost(s.sweep, name, n) {
+				f.Log("build host %s: list job files: %s", name, n.text)
+			}
 			continue
 		}
+		s.noteHost(s.sweep, name, hostNote{})
 		for _, id := range ids {
 			if f.jobOpen(id) {
 				continue
@@ -867,6 +891,7 @@ func (f *Fleet) placeJobs(ctx context.Context, jobs []ledger.Job, now time.Time)
 			if ok {
 				f.sched.mu.Lock()
 				f.sched.seen[p.Host], f.sched.down[p.Host], f.sched.stopped[p.Host] = now, false, false
+				f.sched.probe[p.Host] = hostNote{}
 				f.sched.mu.Unlock()
 			}
 		}

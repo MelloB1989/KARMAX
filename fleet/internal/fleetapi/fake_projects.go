@@ -175,6 +175,7 @@ func (f *Fake) Jobs(ctx context.Context, q JobQuery) (*JobBoard, error) {
 		Hosts: []BuildHostLoad{
 			{Name: "build-1", Reachable: true, CPU: 16, MemGB: 64, DiskGB: 400, UsedCPU: 4, UsedMemGB: 8, UsedDiskGB: 10, Jobs: 1, CacheGB: 18.4, CacheEntries: 9, SeenAt: now},
 			{Name: "build-2", Reachable: true, CPU: 8, MemGB: 32, DiskGB: 200, UsedCPU: 8, UsedMemGB: 16, UsedDiskGB: 10, Jobs: 1, CacheGB: 6.1, CacheEntries: 4, SeenAt: now},
+			{Name: "build-3", Asleep: true, CPU: 8, MemGB: 32, DiskGB: 200, SeenAt: now.Add(-3 * time.Hour)},
 		},
 		Jobs: out, Waiting: time.Minute,
 	}, nil

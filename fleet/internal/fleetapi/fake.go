@@ -201,6 +201,10 @@ func (f *Fake) snapshot() *Snapshot {
 		h.At, h.Load1 = now, series(now, 60, 10*time.Second, float64(len(name)), h.Load[0], 1)
 		s.Hosts = append(s.Hosts, *h)
 	}
+	if f.Role != RoleGuest {
+		s.BuildHosts = []BuildHostState{{Name: "build-1", Reachable: true, SeenAt: now}, {Name: "build-2", Reachable: true, SeenAt: now},
+			{Name: "build-3", Asleep: true, SeenAt: now.Add(-3 * time.Hour)}}
+	}
 	for _, t := range f.tasks {
 		if f.Role == RoleGuest && t.Assigner != s.Me.Name {
 			continue

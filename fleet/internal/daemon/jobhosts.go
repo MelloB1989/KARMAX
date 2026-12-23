@@ -684,8 +684,15 @@ func run(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
 	var out, stderr bytes.Buffer
 	c := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	c.Stdin, c.Stdout, c.Stderr = stdin, &out, &stderr
+	start := time.Now()
 	if err := c.Run(); err != nil {
-		return out.Bytes(), fmt.Errorf("%s: %w: %s", argv[0], err, clip(strings.TrimSpace(stderr.String()), 300))
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			err = noAnswer{time.Since(start)}
+		}
+		if why := clip(strings.TrimSpace(stderr.String()), 300); why != "" {
+			return out.Bytes(), fmt.Errorf("%s: %w: %s", argv[0], err, why)
+		}
+		return out.Bytes(), fmt.Errorf("%s: %w", argv[0], err)
 	}
 	return out.Bytes(), nil
 }
