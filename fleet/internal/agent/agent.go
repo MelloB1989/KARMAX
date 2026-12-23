@@ -372,15 +372,43 @@ var promptSettle = 700 * time.Millisecond
 // promptTries is how often Prompt presses Enter while the text still waits.
 const promptTries = 4
 
+// ErrDialog is a pane that waits on a person's answer: no key was pressed in it, try again later.
+var ErrDialog = errors.New("nothing was typed")
+
+// clear reads the pane's screen, and is ErrDialog when a dialog but the one named allowed would take the keys.
+func (a *Agent) clear(ctx context.Context, allowed string) (string, error) {
+	out, err := a.C.Run(ctx, "tmux", "capture-pane", "-p", "-t", a.target())
+	if err != nil {
+		return "", err
+	}
+	if d := reconcile.Blocking(string(out)); d != "" && d != allowed {
+		return "", fmt.Errorf("%s's pane shows %s: %w", a.Name, d, ErrDialog)
+	}
+	return string(out), nil
+}
+
 // Prompt types text into the pane and presses Enter: your keyboard, with your
 // authority. It is never a model-callable tool. It gives the text a moment to
-// land first, and presses Enter again while the input box still holds it.
+// land first, and presses Enter again while the input box still holds it. It
+// looks at the screen before every key: a dialog gets none (ErrDialog).
 func (a *Agent) Prompt(ctx context.Context, text string) error {
-	if _, err := a.C.Run(ctx, "tmux", "send-keys", "-t", a.target(), "-l", "--", text); err != nil {
+	screen, err := a.clear(ctx, "")
+	if err != nil {
 		return err
+	}
+	if !typed(screen, text) { // else a dialog came up last time, between the text and its Enter
+		if _, err := a.C.Run(ctx, "tmux", "send-keys", "-t", a.target(), "-l", "--", text); err != nil {
+			return err
+		}
 	}
 	for try := 1; ; try++ {
 		if err := sleepCtx(ctx, promptSettle); err != nil {
+			return err
+		}
+		if _, err := a.clear(ctx, ""); err != nil {
+			if try > 1 && errors.Is(err, ErrDialog) {
+				return nil // the first Enter sent it, and its turn asks something already
+			}
 			return err
 		}
 		if _, err := a.C.Run(ctx, "tmux", "send-keys", "-t", a.target(), "Enter"); err != nil {
@@ -393,7 +421,7 @@ func (a *Agent) Prompt(ctx context.Context, text string) error {
 			return err
 		}
 		pane, err := a.C.Run(ctx, "tmux", "capture-pane", "-p", "-t", a.target(), "-S", "-12")
-		if err != nil || !unsent(string(pane), text) {
+		if err != nil || reconcile.Blocking(string(pane)) != "" || !unsent(string(pane), text) {
 			return nil // sent, or the pane cannot tell: the Enter stands
 		}
 	}
@@ -403,6 +431,27 @@ func (a *Agent) Prompt(ctx context.Context, text string) error {
 // lines between its last two rules) still holds text: as a paste
 // placeholder, or as the start of the text itself.
 func unsent(pane, text string) bool {
+	box, first := inputBox(pane), firstLine(text)
+	return strings.Contains(box, "[Pasted text") || (first != "" && strings.Contains(box, first))
+}
+
+// typed says the input box already holds text, from its start: an earlier Prompt's.
+func typed(pane, text string) bool {
+	first := firstLine(text)
+	return first != "" && strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(inputBox(pane)), "❯")), first)
+}
+
+// firstLine is the start of text's first line, short enough not to wrap.
+func firstLine(text string) string {
+	first, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
+	if len(first) > 30 {
+		first = first[:30]
+	}
+	return first
+}
+
+// inputBox is what stands between a pane's last two rules.
+func inputBox(pane string) string {
 	lines := strings.Split(strings.TrimRight(pane, "\n"), "\n")
 	var rules []int
 	for i, l := range lines {
@@ -411,14 +460,9 @@ func unsent(pane, text string) bool {
 		}
 	}
 	if len(rules) < 2 {
-		return false
+		return ""
 	}
-	box := strings.Join(lines[rules[len(rules)-2]+1:rules[len(rules)-1]], "\n")
-	first, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
-	if len(first) > 30 {
-		first = first[:30]
-	}
-	return strings.Contains(box, "[Pasted text") || (first != "" && strings.Contains(box, first))
+	return strings.Join(lines[rules[len(rules)-2]+1:rules[len(rules)-1]], "\n")
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
@@ -436,14 +480,21 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 }
 
 // Interrupt presses Escape in the pane, as a person would to stop the agent's
-// current turn. It types nothing.
+// current turn. It types nothing, and leaves a dialog unanswered (ErrDialog).
 func (a *Agent) Interrupt(ctx context.Context) error {
+	if _, err := a.clear(ctx, ""); err != nil {
+		return err
+	}
 	_, err := a.C.Run(ctx, "tmux", "send-keys", "-t", a.target(), "Escape")
 	return err
 }
 
-// Keys presses keys in the pane, as tmux names them (Enter, 1): a dialog's answer, never text for the model.
+// Keys presses keys in the pane, as tmux names them (Enter, 1): the model switch dialog's answer, never text for the
+// model, and never another dialog's answer (ErrDialog).
 func (a *Agent) Keys(ctx context.Context, keys ...string) error {
+	if _, err := a.clear(ctx, reconcile.SwitchDialog); err != nil {
+		return err
+	}
 	_, err := a.C.Run(ctx, append([]string{"tmux", "send-keys", "-t", a.target(), "--"}, keys...)...)
 	return err
 }

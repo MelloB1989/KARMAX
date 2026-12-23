@@ -431,7 +431,12 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 	if !old.UnreachableSince.IsZero() && next.UnreachableSince.IsZero() {
 		f.event(name, "fleet.reachable", "", map[string]string{"host": w.Host, "after": Dur(now.Sub(old.UnreachableSince))})
 	}
-	if !f.execute(ctx, name, b, old, next, acts, now) {
+	next, acts = retype(next, acts)
+	done, untyped := f.execute(ctx, name, b, old, next, acts, now)
+	if len(untyped) > 0 {
+		next.Untyped, next.UntypedFor = untyped, next.SessionID
+	}
+	if !done {
 		// Keep what was observed, forget what was decided: the next tick
 		// decides again from the same place.
 		old.Quota, old.Low, old.Reserved = next.Quota, next.Low, next.Reserved
@@ -760,8 +765,15 @@ func (f *Fleet) sendLock(name string) *sync.Mutex {
 }
 
 // execute runs one tick's actions. It reports false when an action that
-// changes sessions failed, so the decision is retried rather than recorded.
-func (f *Fleet) execute(ctx context.Context, name string, b Box, old, next reconcile.State, acts []reconcile.Action, now time.Time) bool {
+// changes sessions failed, so the decision is retried rather than recorded. untyped is the prompts a dialog in the
+// pane kept out.
+func (f *Fleet) execute(ctx context.Context, name string, b Box, old, next reconcile.State, acts []reconcile.Action, now time.Time) (ok bool, untyped []string) {
+	keep := func(text string, err error) error {
+		if errors.Is(err, agent.ErrDialog) {
+			untyped = append(untyped, text)
+		}
+		return err
+	}
 	for _, a := range acts {
 		var err error
 		switch a.Kind {
@@ -775,7 +787,7 @@ func (f *Fleet) execute(ctx context.Context, name string, b Box, old, next recon
 			if err = f.rotate(ctx, name, b, old, a, now); err != nil {
 				f.event(name, "fleet.archive_failed", a.Session, map[string]string{"error": err.Error(), "reason": a.Reason})
 				f.Log("rotate %s: %v", name, err)
-				return false
+				return false, nil
 			}
 		case reconcile.ArchiveStray:
 			m, aerr := f.archiveSession(ctx, name, b, old, a.Session, "", reconcile.ReasonStray, now)
@@ -789,13 +801,13 @@ func (f *Fleet) execute(ctx context.Context, name string, b Box, old, next recon
 			f.reap(ctx, name, b, a.Session)
 			f.event(name, "fleet.stray_archived", a.Session, map[string]any{"pid": a.PID})
 		case reconcile.Compact:
-			err = b.Prompt(ctx, "/compact")
+			err = keep("/compact", b.Prompt(ctx, "/compact"))
 			f.event(name, "fleet.compact", a.Session, nil)
 		case reconcile.Prompt:
 			if a.Reason == reconcile.PromptResume {
 				a.Text += f.resumeNote(ctx, name, b, a.Task)
 			}
-			err = b.Prompt(ctx, a.Text)
+			err = keep(a.Text, b.Prompt(ctx, a.Text))
 			f.event(name, "fleet.prompt", "", map[string]string{"text": a.Text})
 		case reconcile.Push:
 			if f.push != nil {
@@ -817,7 +829,24 @@ func (f *Fleet) execute(ctx context.Context, name string, b Box, old, next recon
 		_ = f.db.UpsertAgent(ledger.Agent{Name: name, Host: w.Host, Account: w.Account, Models: w.Models,
 			Container: w.Container, Enabled: false, Reason: next.DisabledReason})
 	}
-	return true
+	return true, untyped
+}
+
+// retype puts the prompts a dialog kept out of this same session before the tick's own.
+func retype(next reconcile.State, acts []reconcile.Action) (reconcile.State, []reconcile.Action) {
+	texts := next.Untyped
+	same := next.UntypedFor == next.SessionID
+	next.Untyped, next.UntypedFor = nil, ""
+	if !same {
+		return next, acts
+	}
+	var again []reconcile.Action
+	for _, t := range texts {
+		if !slices.ContainsFunc(acts, func(a reconcile.Action) bool { return a.Kind == reconcile.Prompt && a.Text == t }) {
+			again = append(again, reconcile.Action{Kind: reconcile.Prompt, Text: t})
+		}
+	}
+	return next, append(again, acts...)
 }
 
 // rotate ends the agent's session — archived and verified first — and starts

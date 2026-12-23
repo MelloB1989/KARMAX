@@ -8,6 +8,8 @@ package reconcile
 
 import (
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -63,6 +65,13 @@ type State struct {
 	// registered for it: starting, or wedged.
 	PaneOrphanSince time.Time `json:"pane_orphan_since,omitzero"`
 	DisabledReason  string    `json:"disabled_reason,omitempty"`
+	// APIError is the temporary API error that ended the session's last turn, and APIErrorAt when: its StopFailure
+	// hook wakes it. Alerted shows it ("api_error") until a turn gets somewhere.
+	APIError   string    `json:"api_error,omitempty"`
+	APIErrorAt time.Time `json:"api_error_at,omitzero"`
+	// Untyped are prompts a dialog in the pane kept from being typed into session UntypedFor, oldest first.
+	Untyped    []string `json:"untyped,omitempty"`
+	UntypedFor string   `json:"untyped_for,omitempty"`
 
 	// Proc is the claude process last seen running the agent's session
 	// (Obs.Proc). TurnOpen: that session began a turn (UserPromptSubmit, or
@@ -263,6 +272,55 @@ func Dialog(screen string) string {
 	return ""
 }
 
+// SwitchDialog is Blocking's name for the dialog a /model opens, the one fleetd answers itself.
+const SwitchDialog = "the model switch dialog"
+
+// pickedOption is a dialog's selected numbered option.
+var pickedOption = regexp.MustCompile(`^❯ \d+\. `)
+
+// Blocking names what waits for a person's key at the foot of a pane's screen (a permission prompt, a question, any
+// dialog), or "". Text typed there answers it: a "continue" and Enter approves a removal.
+func Blocking(screen string) string {
+	var lines []string
+	for _, l := range strings.Split(screen, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	rule := func(i int) bool { return i < len(lines) && strings.HasPrefix(lines[i], "──") }
+	picked, box := -1, -1
+	for i, l := range lines {
+		if pickedOption.MatchString(l) {
+			picked = i
+		}
+		if rule(i) && i+1 < len(lines) && strings.HasPrefix(lines[i+1], "❯") {
+			for j := i + 2; j < len(lines); j++ {
+				if rule(j) {
+					box = j // the input box ends here: the session takes a prompt
+					break
+				}
+			}
+		}
+	}
+	foot := strings.ToLower(strings.Join(strings.Fields(strings.Join(lines[max(0, len(lines)-3):], " ")), " "))
+	known := Dialog(screen)
+	if !strings.Contains(foot, "esc to cancel") && (box > picked || picked < 0 && (box >= 0 || known == "")) {
+		return ""
+	}
+	flat := strings.Join(strings.Fields(strings.Join(lines[box+1:], " ")), " ")
+	switch {
+	case strings.Contains(flat, "Do you want to "), strings.Contains(flat, "Would you like to proceed?"):
+		return "a permission prompt"
+	case slices.Contains(lines, "Switch model?"):
+		return SwitchDialog
+	case known != "":
+		return known
+	case strings.Contains(foot, "enter to select"):
+		return "a question"
+	}
+	return "a dialog"
+}
+
 // stuckAfter is how long a session may wait on a dialog before you are told.
 const stuckAfter = 5 * time.Minute
 
@@ -417,6 +475,13 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 		return st, nil
 	}
 	for _, e := range o.Events {
+		switch {
+		case st.SessionID != "" && e.Session != "" && e.Session != st.SessionID:
+		case e.Event == "Stop", e.Event == "PostToolUse":
+			st = apiBack(st)
+		case e.Event == "ContinueGaveUp":
+			alertOnce("gave_up", fmt.Sprintf("%s stopped on API errors 100 times and is no longer woken — fleetctl attach %s", st.Name, st.Name))
+		}
 		if e.Event != "StopFailure" {
 			continue
 		}
@@ -440,6 +505,13 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 				push("cooling", fmt.Sprintf("%s rate-limited until %s", st.Name, until.Format(time.Kitchen)))
 			}
 			st.Phase, st.CoolingUntil = Cooling, until
+			st = apiBack(st)
+		case "server_error", "overloaded", "unknown":
+			if st.SessionID != "" && e.Session != "" && e.Session != st.SessionID {
+				continue
+			}
+			st.APIError, st.APIErrorAt = kind, o.Now
+			st.Alerted["api_error"] = true
 		}
 	}
 
@@ -577,6 +649,9 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 	// A new process: the old one died (a power cut, a crash, a container
 	// restart) and the session was resumed in this one.
 	moved := st.Proc != "" && o.Proc != "" && st.Proc != o.Proc
+	if moved {
+		st = apiBack(st)
+	}
 	st.Proc = o.Proc
 	if st.Phase == Down || st.Phase == CodeMissing {
 		st.Phase = Standby
@@ -698,6 +773,9 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 		push("idle_on_task", fmt.Sprintf("%s idle %s on %s", st.Name, round(idle), st.Task))
 	}
 
+	if st.APIError != "" && o.Now.Sub(st.APIErrorAt) < wakeWait {
+		return st, acts // its own hook is about to wake it: typing now would continue it twice
+	}
 	if o.Owes && !o.Asking && st.Task != "" && !st.ReportNudged && idle >= reportNudge {
 		st.ReportNudged = true
 		acts = append(acts, Action{Kind: Prompt, Text: reportText(st.Task)})
@@ -709,6 +787,17 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 		acts = append(acts, Action{Kind: Compact, Session: st.SessionID})
 	}
 	return st, acts
+}
+
+// wakeWait is past the StopFailure hook's longest wait (claudehooks/continue.sh).
+const wakeWait = 6 * time.Minute
+
+// apiBack is st once a turn got somewhere, or its hook's process went: no API error stands.
+func apiBack(st State) State {
+	st.APIError, st.APIErrorAt = "", time.Time{}
+	delete(st.Alerted, "api_error")
+	delete(st.Alerted, "gave_up")
+	return st
 }
 
 // restart handles "no live session": resume the last one, or after repeated

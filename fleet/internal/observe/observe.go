@@ -181,7 +181,7 @@ func (e Event) ErrorType() string {
 }
 
 // KnownErrors are the StopFailure types the reconciler acts on.
-var KnownErrors = []string{"rate_limit", "authentication_failed", "billing_error", "account_on_hold"}
+var KnownErrors = []string{"rate_limit", "authentication_failed", "billing_error", "account_on_hold", "server_error", "overloaded"}
 
 func findKnown(v any) string {
 	switch x := v.(type) {

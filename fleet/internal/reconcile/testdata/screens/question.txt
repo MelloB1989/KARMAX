@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.356
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   /home/op/code/shop
+
+
+❯ go @@q
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Colour
+
+  Which colour do you want?
+  ❯ 1. Red
+       the red one
+    2. Blue
+       the blue one
+    3. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel

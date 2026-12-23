@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 )
 
@@ -309,16 +310,20 @@ func (f *Fleet) switchModel(ctx context.Context, b Box, want string) error {
 				return errUnknownDialog
 			}
 			if answered < 2 {
-				if err := b.Keys(ctx, key); err != nil {
+				err := b.Keys(ctx, key)
+				if err != nil && !errors.Is(err, agent.ErrDialog) {
 					return err
 				}
-				answered++
+				if err == nil {
+					answered++
+				}
 			}
 		case !typed && inputBox(screen):
-			if err := b.Prompt(ctx, "/model "+want); err != nil {
+			err := b.Prompt(ctx, "/model "+want)
+			if err != nil && !errors.Is(err, agent.ErrDialog) {
 				return err
 			}
-			typed = true
+			typed = err == nil
 		case typed && showsModel(screen, fam):
 			return nil
 		}
