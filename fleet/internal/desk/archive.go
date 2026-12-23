@@ -67,3 +67,9 @@ func (m *Manager) Resumable(user, id string) bool {
 	}
 	return m.resumableAs(user, id)
 }
+
+// Running says tmux runs a session by this name, whether or not desk.json still has its record.
+func (m *Manager) Running(ctx context.Context, name string) bool {
+	_, err := m.tmux(ctx, "has-session", "-t", "="+name)
+	return err == nil
+}

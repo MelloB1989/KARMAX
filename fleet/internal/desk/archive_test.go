@@ -68,3 +68,17 @@ func TestAnEndedLeadIsNotBroughtBackAfterAReboot(t *testing.T) {
 		t.Fatalf("after the reboot: %v", got)
 	}
 }
+
+func TestRunningAsksTmuxNotTheRecords(t *testing.T) {
+	d := newTestDesk(t)
+	d.create(fleetapi.DeskCreate{Name: "lead-shop", Dir: "~", Command: "shell"})
+	if !d.Running(context.Background(), "lead-shop") || d.Running(context.Background(), "lead-web") {
+		t.Fatal("Running")
+	}
+	if err := d.End(context.Background(), "lead-shop"); err != nil {
+		t.Fatal(err)
+	}
+	if d.Running(context.Background(), "lead-shop") {
+		t.Fatal("an ended session still runs")
+	}
+}
