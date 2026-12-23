@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/sources"
 )
 
@@ -305,15 +306,12 @@ func (t *Tracker) Tick(ctx context.Context, account string, publish func(sources
 
 	res := Result{First: first, Listed: len(page.Events), Known: len(st.Events)}
 	for _, e := range out {
-		isNew, err := t.seen.First(e.Key)
+		isNew, err := t.seen.Offer(e.Key, func() error { return publish(e) })
 		if err != nil {
-			return res, fmt.Errorf("gcal %s: seen: %w", account, err)
+			return res, fmt.Errorf("gcal %s: publish: %w", account, err)
 		}
 		if !isNew {
 			continue
-		}
-		if err := publish(e); err != nil {
-			return res, fmt.Errorf("gcal %s: publish: %w", account, err)
 		}
 		res.Published++
 	}
@@ -466,8 +464,14 @@ func (t *Tracker) base(account, typ string, e Event, at time.Time) sources.Event
 		}
 		data["attendees"] = emails
 	}
+	audience := comms.AudienceUnknown
+	if len(e.Attendees) > 1 {
+		audience = comms.AudienceGroup
+	}
+	// An invitation the account was sent asks something of it.
 	return sources.Event{Source: "gcal", Account: account, Type: typ, URL: e.Link, At: at, Data: data,
-		Conversation: Conversation(account, e.ID, e.Organizer)}
+		Conversation: Conversation(account, e.ID, e.Organizer), Audience: audience,
+		AddressedToUs: e.MyResponse != "" && !e.OrganizerSelf}
 }
 
 func orPrimary(id string) string {

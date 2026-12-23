@@ -32,17 +32,51 @@ import (
 // question is "does it do the thing", and the only honest answer to that comes
 // from running it. Without a run, an agent asked to automate something writes
 // a file, reports success, and finds out days later — through the operator —
-// that the automation has never once worked. Run closes that loop while the
+// that the automation has never once worked. Test closes that loop while the
 // agent is still holding the task.
 type RecipeTool struct {
-	// Run executes an installed recipe once, now, and reports whether it
-	// succeeded. Nil disables the "run" action rather than faking it.
-	//
-	// Synchronous, and it returns the run's OWN error: the agent needs to know
-	// what went wrong, not merely that something was started. A fire-and-forget
-	// trigger would let it report "working" for an automation that failed a
-	// second later, which is the exact failure this action exists to prevent.
-	Run func(ctx context.Context, name string) (found bool, runErr error)
+	// Run starts an installed recipe and returns at once. Its error is only
+	// that the recipe could not be started, never how the run went. Nil
+	// disables the "run" action rather than faking it.
+	Run func(ctx context.Context, name string) (found bool, startErr error)
+	// Test executes an installed recipe once, waits for it up to timeout, and
+	// returns what happened. The agent needs to know what went wrong, not
+	// merely that something was started. Nil disables the "test" action.
+	Test func(ctx context.Context, name string, timeout time.Duration) (run RecipeRun, found bool, err error)
+}
+
+// How a tested recipe ended.
+const (
+	RecipeOK       = "ok"
+	RecipeFailed   = "failed"
+	RecipeTimedOut = "timed out"
+	// RecipeWaiting is a run parked on an event: it has not finished.
+	RecipeWaiting = "waiting for an event"
+	// RecipeBusy is a recipe that was already running, so the test did not run.
+	RecipeBusy = "not run: this recipe is already running"
+)
+
+const (
+	defaultRecipeTest = 5 * time.Minute
+	// maxRecipeTest is as long as any loop run may take.
+	maxRecipeTest = 14 * time.Minute
+)
+
+// RecipeRun is what one tested run did.
+type RecipeRun struct {
+	Status string
+	// Output is what the last step that returned anything returned.
+	Output string
+	Error  string
+	Steps  []RecipeStep
+	Took   time.Duration
+}
+
+// RecipeStep is one step that ran.
+type RecipeStep struct {
+	Name   string
+	Output string
+	Error  string
 }
 
 func (t *RecipeTool) Manifest() tools.ToolManifest {
@@ -51,16 +85,17 @@ func (t *RecipeTool) Manifest() tools.ToolManifest {
 		Description: "Create, inspect or validate your own recurring workflows (recipes). " +
 			"A recipe is YAML with a trigger (schedule/event/manual) and numbered steps, and it starts running within seconds of being written. " +
 			"Use action 'check' to validate BEFORE 'write' — it returns the exact line and a suggested fix. " +
-			"After writing, use 'run' to actually execute it once and see whether it does the job: a recipe that " +
+			"After writing, use 'test' to actually execute it once and wait for its real result, error and output: a recipe that " +
 			"parses is not a recipe that works, and reporting an untested automation as done is how a task quietly fails. " +
 			"Use 'list' to see what already exists and 'read' to see how one is written. " +
 			"Write a recipe when the operator asks for something recurring; use scheduler.add for a one-off.",
 		Parameters: json.RawMessage(`{
 			"type": "object",
 			"properties": {
-				"action": {"type": "string", "enum": ["list", "read", "check", "write", "run", "delete"], "description": "'check' validates without saving; 'write' validates AND saves; 'run' executes an installed recipe once, now, and reports what happened."},
+				"action": {"type": "string", "enum": ["list", "read", "check", "write", "run", "test", "delete"], "description": "'check' validates without saving; 'write' validates AND saves; 'test' executes an installed recipe once, for real (it sends what it sends), waits, and reports what happened; 'run' only starts it."},
 				"name": {"type": "string", "description": "Recipe name, e.g. 'morning-brief'. Becomes <name>.yaml."},
-				"content": {"type": "string", "description": "For 'check' and 'write': the full recipe YAML."}
+				"content": {"type": "string", "description": "For 'check' and 'write': the full recipe YAML."},
+				"timeout_seconds": {"type": "integer", "description": "For 'test': stop the run after this long. Default 300, at most 840."}
 			},
 			"required": ["action"]
 		}`),
@@ -136,57 +171,36 @@ func (t *RecipeTool) Execute(ctx context.Context, input map[string]any) (tools.T
 		}), nil
 
 	case "run":
-		name := strings.TrimSpace(fmt.Sprintf("%v", input["name"]))
-		if name == "" {
-			return tools.ErrorResult(errors.New("name is required: which recipe to run")), nil
-		}
 		if t.Run == nil {
 			return tools.ErrorResult(errors.New("running recipes is not available on this instance")), nil
 		}
-		// The watcher picks a new file up within about three seconds, so a
-		// recipe written a moment ago is not registered yet. Waiting here is
-		// the difference between "run it" and "run it, once it exists".
-		// Recipes register under a "recipe:" prefix, which is an implementation
-		// detail the agent should not have to know: it wrote a file with
-		// name: X and asks to run X.
-		candidates := []string{name, "recipe:" + name}
-		if strings.HasPrefix(name, "recipe:") {
-			candidates = []string{name, strings.TrimPrefix(name, "recipe:")}
-		}
-		var found bool
-		var err error
-		for attempt := 0; attempt < 6 && !found; attempt++ {
-			for _, candidate := range candidates {
-				if found, err = t.Run(ctx, candidate); found {
-					break
-				}
-			}
-			if !found {
-				select {
-				case <-ctx.Done():
-					return tools.ErrorResult(ctx.Err()), nil
-				case <-time.After(1200 * time.Millisecond):
-				}
-			}
-		}
-		if !found {
-			return tools.ErrorResult(fmt.Errorf(
-				"no recipe named %q is registered — check the name matches the 'name:' field in the file, "+
-					"and that it was written successfully", name)), nil
-		}
+		err := onceRegistered(ctx, input["name"], func(candidate string) (bool, error) { return t.Run(ctx, candidate) })
 		if err != nil {
-			// Returned as a result, not an error: what the run did wrong is the
-			// most useful thing the agent can be told, and it needs to reach
-			// the model rather than becoming a failed tool call.
-			return tools.SuccessResult(map[string]any{
-				"ran": true, "ok": false, "error": err.Error(),
-				"note": "the recipe ran and failed — fix the cause and run it again before reporting it as working",
-			}), nil
+			return tools.ErrorResult(err), nil
 		}
 		return tools.SuccessResult(map[string]any{
-			"ran": true, "ok": true,
-			"note": "the recipe ran without error; it is installed and will now run on its own schedule",
+			"started": true,
+			"note": "the recipe was started; whether it worked is not known yet. " +
+				"Use action 'test' to run it and wait for its real result before reporting it as working",
 		}), nil
+
+	case "test":
+		if t.Test == nil {
+			return tools.ErrorResult(errors.New("testing recipes is not available on this instance")), nil
+		}
+		timeout := defaultRecipeTest
+		if secs, _ := input["timeout_seconds"].(float64); secs > 0 {
+			timeout = time.Duration(min(secs, maxRecipeTest.Seconds()) * float64(time.Second))
+		}
+		var run RecipeRun
+		err := onceRegistered(ctx, input["name"], func(candidate string) (found bool, err error) {
+			run, found, err = t.Test(ctx, candidate, timeout)
+			return found, err
+		})
+		if err != nil {
+			return tools.ErrorResult(err), nil
+		}
+		return recipeRunResult(run), nil
 
 	case "delete":
 		if name == "" {
@@ -197,7 +211,81 @@ func (t *RecipeTool) Execute(ctx context.Context, input map[string]any) (tools.T
 		}
 		return tools.SuccessResult(map[string]any{"status": "deleted", "name": name}), nil
 	}
-	return tools.ErrorResult(fmt.Errorf("unknown action %q (use list, read, check, write or delete)", action)), nil
+	return tools.ErrorResult(fmt.Errorf("unknown action %q (use list, read, check, write, run, test or delete)", action)), nil
+}
+
+// onceRegistered calls start with the recipe's name until it is found, for
+// about seven seconds: the watcher picks a new file up within about three, so
+// a recipe written a moment ago is not registered yet.
+//
+// Recipes register under a "recipe:" prefix, which is an implementation detail
+// the agent should not have to know: it wrote a file with name: X and asks to
+// run X.
+func onceRegistered(ctx context.Context, rawName any, start func(candidate string) (bool, error)) error {
+	name, _ := rawName.(string)
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("name is required: which recipe to run")
+	}
+	bare := strings.TrimPrefix(name, "recipe:")
+	for attempt := 0; attempt < 6; attempt++ {
+		for _, candidate := range []string{bare, "recipe:" + bare} {
+			if found, err := start(candidate); found || err != nil {
+				return err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(1200 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("no recipe named %q is registered — check the name matches the 'name:' field in the file, "+
+		"and that it was written successfully", name)
+}
+
+// recipeRunResult reports a test. Anything but a finished, clean run is a
+// failed call, and carries all it knows in the error text because that is all
+// the tool API passes on for a failed call.
+func recipeRunResult(run RecipeRun) tools.ToolResult {
+	steps := make([]map[string]any, 0, len(run.Steps))
+	for _, s := range run.Steps {
+		row := map[string]any{"step": s.Name}
+		if s.Output != "" {
+			row["output"] = s.Output
+		}
+		if s.Error != "" {
+			row["error"] = s.Error
+		}
+		steps = append(steps, row)
+	}
+	out := map[string]any{
+		"ok": run.Status == RecipeOK, "status": run.Status, "output": run.Output,
+		"steps": steps, "took": run.Took.Round(time.Millisecond).String(),
+	}
+	if run.Status == RecipeOK {
+		if len(run.Steps) == 0 {
+			out["note"] = "the recipe finished but no step did anything; check its 'when:' conditions"
+		}
+		return tools.SuccessResult(out)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "the recipe did not succeed: %s", run.Status)
+	if run.Error != "" {
+		b.WriteString(": " + run.Error)
+	}
+	for _, s := range run.Steps {
+		fmt.Fprintf(&b, "\n- step %s: ", s.Name)
+		if s.Error != "" {
+			b.WriteString("failed: " + s.Error)
+		} else {
+			b.WriteString("ok")
+			if s.Output != "" {
+				b.WriteString(": " + s.Output)
+			}
+		}
+	}
+	return tools.ToolResult{Output: out, Error: b.String(), IsError: true}
 }
 
 // recipeNameOf names a loaded recipe, falling back to its filename when the

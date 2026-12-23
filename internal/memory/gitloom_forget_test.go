@@ -265,7 +265,7 @@ func TestTheOpeningParagraphIsAFact(t *testing.T) {
 		"Basil is watered on Sundays.": 1,
 		"Basil is watered on Sundays.\n\n## 2026-10-30 — Basil is watered on Wednesdays\n\nWednesdays.": 2,
 		"## a\n\none\n\n## b\n\ntwo": 2,
-		"\n\n## a\n\none": 1,
+		"\n\n## a\n\none":            1,
 	} {
 		if got := CountFacts(doc); got != want {
 			t.Errorf("CountFacts(%q) = %d, want %d", doc, got, want)

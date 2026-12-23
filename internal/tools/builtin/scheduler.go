@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/clock"
 	"github.com/MelloB1989/karmax/internal/scheduler"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/google/uuid"
@@ -13,7 +14,9 @@ import (
 
 type SchedulerTool struct {
 	Scheduler *scheduler.Scheduler
-	AgentID   string
+	// Clock runs the one-shot delays; the scheduler only knows recurring jobs.
+	Clock   *clock.Clock
+	AgentID string
 }
 
 func (t *SchedulerTool) Manifest() tools.ToolManifest {
@@ -58,6 +61,24 @@ func (t *SchedulerTool) Execute(ctx context.Context, input map[string]any) (tool
 		return tools.ToolResult{IsError: true, Error: "scheduler tool is not bound to an agent"}, nil
 	}
 
+	if cronExpr == "" && delayMin > 0 {
+		if t.Clock == nil {
+			return tools.ToolResult{IsError: true, Error: "timers are not available on this instance"}, nil
+		}
+		fireAt := time.Now().Add(time.Duration(delayMin * float64(time.Minute)))
+		timer := scheduler.OneShot(agentID, name, payload, fireAt)
+		if err := t.Clock.Arm(timer); err != nil {
+			return tools.ToolResult{IsError: true, Error: fmt.Sprintf("failed to schedule: %v", err)}, nil
+		}
+		return tools.ToolResult{Output: map[string]any{
+			"job_id":  timer.ID,
+			"name":    name,
+			"status":  "scheduled",
+			"runs_at": fireAt.Format(time.RFC3339),
+			"message": fmt.Sprintf("Task '%s' scheduled to run once", name),
+		}}, nil
+	}
+
 	job := scheduler.ScheduledJob{
 		ID:      uuid.New().String(),
 		Name:    name,
@@ -68,9 +89,6 @@ func (t *SchedulerTool) Execute(ctx context.Context, input map[string]any) (tool
 
 	if cronExpr != "" {
 		job.Cron = cronExpr
-	} else if delayMin > 0 {
-		fireAt := time.Now().Add(time.Duration(delayMin) * time.Minute)
-		job.Cron = fmt.Sprintf("%d %d %d %d *", fireAt.Minute(), fireAt.Hour(), fireAt.Day(), int(fireAt.Month()))
 	} else {
 		return tools.ToolResult{IsError: true, Error: "either delay_minutes or cron is required"}, nil
 	}
@@ -79,12 +97,16 @@ func (t *SchedulerTool) Execute(ctx context.Context, input map[string]any) (tool
 		return tools.ToolResult{IsError: true, Error: fmt.Sprintf("failed to schedule: %v", err)}, nil
 	}
 
+	message := fmt.Sprintf("Task '%s' scheduled successfully", name)
+	if scheduler.PinnedToOneDate(job.Cron) {
+		message += "; this cron names one date, so it runs every year on it. For a single run use delay_minutes or self.remind"
+	}
 	result := map[string]any{
 		"job_id":  job.ID,
 		"name":    job.Name,
 		"cron":    job.Cron,
 		"status":  "scheduled",
-		"message": fmt.Sprintf("Task '%s' scheduled successfully", name),
+		"message": message,
 	}
 
 	return tools.ToolResult{Output: result}, nil

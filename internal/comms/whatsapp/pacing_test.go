@@ -381,6 +381,7 @@ func managerWith(t *testing.T, w *WhatsAppChannel) (*comms.Manager, *altChannel)
 	if err := mgr.Register(alt, "agent"); err != nil {
 		t.Fatal(err)
 	}
+	mgr.SetOperatorChats("alt", []string{"operator-chat"})
 	return mgr, alt
 }
 

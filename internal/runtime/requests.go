@@ -99,15 +99,6 @@ func handoffAck(req *agent.Request) string {
 		"I'll send the result here when it's done."
 }
 
-// requestTitle names a request in task lists: the requester's own words.
-func requestTitle(req *agent.Request) string {
-	words := strings.TrimSpace(req.Asked)
-	if words == "" {
-		words = strings.TrimSpace(req.Text)
-	}
-	return clip(firstLineOf(words), 120)
-}
-
 // requestGoal is the task's goal: the request as it was put to the turn, and
 // where it came from.
 func requestGoal(req *agent.Request) string {

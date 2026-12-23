@@ -160,7 +160,6 @@ type Runner struct {
 	grants    *broker.Handle
 	log       *zap.Logger
 
-
 	// emptyOperatorsOnce rate-limits the empty-operator-chats warning to one
 	// per runner.
 	emptyOperatorsOnce sync.Once

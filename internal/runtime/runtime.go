@@ -511,6 +511,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// don't need approval, but the operator is shown every one via an app push.
 	// Replies to the operator's own chats are skipped (they see those directly).
 	commsMgr.RegisterOperatorTarget(waTarget)
+	setAlertChats(commsMgr, operatorChats, waTarget)
 	commsMgr.SetProactiveNotifier(func(target, content string) {
 		body := content
 		if len(body) > 240 {
@@ -697,7 +698,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// lists — registering scheduler.add afterwards silently dropped it from
 	// every agent's toolset.
 	sched := scheduler.New(s, b, log)
-	toolReg.Register(&builtin.SchedulerTool{Scheduler: sched, AgentID: ""})
+	toolReg.Register(&builtin.SchedulerTool{Scheduler: sched, Clock: clk, AgentID: ""})
 	// What the operator has been building. KARMAX has recorded every delegated
 	// engineering task since the first one; nothing could read them back.
 	toolReg.Register(&builtin.ActivityTool{Store: s, AgentID: ""})
@@ -1176,15 +1177,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	if googleSrc != nil {
 		googleSrc.listens = rt.loopListens
 	}
-	recipeTool.Run = func(ctx context.Context, name string) (bool, error) {
-		rt.recipeMu.RLock()
-		_, known := rt.recipeLoops[name]
-		rt.recipeMu.RUnlock()
-		if !known {
-			return false, nil
-		}
-		return true, rt.RunRecipe(ctx, name, loopkit.Trigger{Kind: loopkit.TriggerManual})
-	}
+	recipeTool.Run, recipeTool.Test = rt.startRecipe, rt.testRecipe
 
 	// Every model call in the process reports here, so the tracker measures
 	// the bill rather than the parts of it somebody remembered to record.
@@ -1448,6 +1441,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 		rt.api.SetRunLoop(rt.RunLoopByName)
 		rt.api.SetChatTurn(rt.chatTurn)
 		rt.api.SetLoopHealth(func() (any, error) { return rt.LoopHealthReport() })
+		rt.api.SetSystemHealth(func() (any, error) { return rt.SystemHealthReport() })
 		// listLoopInfos (loopinfo.go) covers every tier, including disabled
 		// ones — this used to only walk rt.loopkitLoops, which misses the
 		// recipe and prompt tiers entirely and drops anything disabled.
@@ -1719,6 +1713,23 @@ func (rt *KarmaxRuntime) startCriticalAlertLoop(ctx context.Context) {
 			}
 			return rt.raiseCritical(evt)
 		})
+}
+
+// setAlertChats tells comms where alerts may go: the operator's chats, starting
+// with the channel's target_chat when that is one of them.
+func setAlertChats(mgr *comms.Manager, operatorChats []string, targetChat string) {
+	chats := append([]string(nil), operatorChats...)
+	for i, c := range chats {
+		if n := normalizeChat(c); n != "" && n == normalizeChat(targetChat) {
+			chats[0], chats[i] = chats[i], chats[0]
+			break
+		}
+	}
+	for _, ch := range mgr.List() {
+		if ch.Type() == "whatsapp" {
+			mgr.SetOperatorChats(ch.ID(), chats)
+		}
+	}
 }
 
 // raiseCritical tells the operator about a critical system event: always on

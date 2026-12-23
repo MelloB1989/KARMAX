@@ -643,9 +643,35 @@ func (t *Turn) absorb(ev event) {
 			t.Text = ev.Result
 		}
 		if ev.IsError {
-			t.Err = fmt.Errorf("harness error: %s", firstNonEmpty(ev.APIErrorState, ev.Subtype))
+			t.Err = resultError(ev)
 		}
 	}
+}
+
+// maxResultError bounds the message kept from a failed result, in characters.
+const maxResultError = 500
+
+// resultError says why a turn failed, in the CLI's own words. The subtype of a
+// failed turn is often still "success", so it is used only when nothing else
+// was said and it says something else.
+func resultError(ev event) error {
+	var parts []string
+	if state := strings.TrimSpace(ev.APIErrorState); state != "" {
+		parts = append(parts, state)
+	}
+	if msg := strings.TrimSpace(ev.Result); msg != "" {
+		if r := []rune(msg); len(r) > maxResultError {
+			msg = string(r[:maxResultError]) + "…"
+		}
+		parts = append(parts, msg)
+	}
+	if len(parts) == 0 && ev.Subtype != "" && ev.Subtype != "success" {
+		parts = append(parts, ev.Subtype)
+	}
+	if len(parts) == 0 {
+		parts = append(parts, "the turn failed and gave no reason")
+	}
+	return fmt.Errorf("harness error: %s", strings.Join(parts, ": "))
 }
 
 // Send asks one question and reads until the turn completes.

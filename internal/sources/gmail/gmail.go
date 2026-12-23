@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/sources"
 )
 
@@ -477,15 +478,12 @@ func (w *Watcher) consider(ctx context.Context, account string, st State, own ma
 		e.Urgent = false // context, never a page
 	}
 
-	isNew, err := w.seen.First(key)
+	isNew, err := w.seen.Offer(key, func() error { return publish(e) })
 	if err != nil {
-		return fmt.Errorf("gmail %s: seen: %w", account, err)
+		return fmt.Errorf("gmail %s: publish: %w", account, err)
 	}
 	if !isNew {
 		return nil
-	}
-	if err := publish(e); err != nil {
-		return fmt.Errorf("gmail %s: publish: %w", account, err)
 	}
 	res.Published++
 	if e.Urgent {
@@ -646,6 +644,20 @@ func addressed(own map[string]bool, lists ...[]string) bool {
 	return false
 }
 
+// mailAudience is who can read a mail: only the account, when it is the one
+// recipient, else everyone it was sent to; a mail with no recipients listed
+// (Bcc) is unknown.
+func mailAudience(own map[string]bool, to, cc []string) comms.Audience {
+	all := append(append([]string{}, to...), cc...)
+	switch {
+	case len(all) == 0:
+		return comms.AudienceUnknown
+	case len(all) == 1 && own[address(all[0])]:
+		return comms.AudienceDM
+	}
+	return comms.AudienceGroup
+}
+
 // URL opens a thread in Gmail as the account.
 func URL(account, threadID string) string {
 	return "https://mail.google.com/mail/?authuser=" + url.QueryEscape(strings.ToLower(account)) + "#all/" + threadID
@@ -682,6 +694,10 @@ func (w *Watcher) event(account string, own map[string]bool, m Message, inThread
 	}
 
 	e.Conversation = Conversation(account, m.ThreadID, m.ID, addr)
+	e.Audience, e.AddressedToUs = mailAudience(own, to, cc), direct
+	if inThread {
+		e.Thread = m.ThreadID
+	}
 	e.Data = map[string]any{
 		"thread":             m.ThreadID,
 		"message":            m.ID,

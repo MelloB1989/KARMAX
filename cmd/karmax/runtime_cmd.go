@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/config"
+	"github.com/MelloB1989/karmax/internal/logtally"
 	"github.com/MelloB1989/karmax/internal/loopinstall"
 	"github.com/MelloB1989/karmax/internal/runtime"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -65,6 +66,7 @@ func newStartCmd() *cobra.Command {
 			} else {
 				log, _ = zap.NewProduction()
 			}
+			log = logtally.Attach(log)
 			defer log.Sync()
 
 			rt, err := runtime.New(cfg, log)
@@ -102,48 +104,7 @@ func newStatusCmd() *cobra.Command {
 				return fmt.Errorf("could not reach the daemon: %w\n"+
 					"is it running? `systemctl --user status karmax`", err)
 			}
-			loops := asList(res["loops"])
-			if len(loops) == 0 {
-				fmt.Println("no loops registered")
-				return nil
-			}
-
-			// Worst first — the server already sorts dark and failing to the
-			// top, and a status page whose first line is fine is a status page
-			// nobody finishes reading.
-			fmt.Printf("%-20s %-9s %-16s %-8s %s\n", "LOOP", "STATE", "LAST SUCCESS", "FAILS", "NOTE")
-			fmt.Println(strings.Repeat("─", 88))
-			problems := 0
-			for _, l := range loops {
-				name := asStr(l["name"])
-				state := "ok"
-				switch {
-				case boolOf(l["dark"]):
-					state = "DARK"
-					problems++
-				case numOf(l["consecutive_failures"]) > 0:
-					state = "failing"
-					problems++
-				case boolOf(l["running"]):
-					state = "running"
-				}
-				note := ""
-				if r := asStr(l["retry_at"]); r != "" {
-					note = "retry " + humanTime(r)
-				}
-				if e := asStr(l["last_error"]); e != "" && note == "" {
-					note = truncQ(oneLineStr(e), 40)
-				}
-				fmt.Printf("%-20s %-9s %-16s %-8d %s\n",
-					truncQ(name, 20), state, humanTime(asStr(l["last_success"])),
-					numOf(l["consecutive_failures"]), note)
-			}
-			fmt.Println()
-			if problems == 0 {
-				fmt.Printf("%d loops, all healthy\n", len(loops))
-			} else {
-				fmt.Printf("%d of %d loops need attention\n", problems, len(loops))
-			}
+			fmt.Print(renderStatus(res))
 			return nil
 		},
 	}

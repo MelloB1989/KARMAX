@@ -502,9 +502,11 @@ type LoopHealth struct {
 	// no way to express while memory-merge quietly stopped for three days.
 	Dark      bool   `json:"dark"`
 	LastError string `json:"last_error,omitempty"`
+	// Broken is a recipe file that does not load, so it never runs.
+	Broken bool `json:"broken,omitempty"`
 }
 
-// LoopHealthReport returns the standing of every registered loop.
+// LoopHealthReport returns the standing of every registered loop and recipe.
 //
 // Registered rather than only-those-with-history on purpose: a loop that has
 // never run at all is exactly the case worth surfacing, and joining from the
@@ -522,19 +524,9 @@ func (rt *KarmaxRuntime) LoopHealthReport() ([]LoopHealth, error) {
 	now := time.Now()
 	out := make([]LoopHealth, 0, len(rt.loopkitLoops))
 	for name, l := range rt.loopkitLoops {
-		h := LoopHealth{Name: name, Schedule: renderSchedule(l.Schedule)}
-		st, seen := byName[name]
-		if seen {
-			h.LastSuccess = st.LastSuccessAt
-			h.LastFailure = st.LastFailureAt
-			h.ConsecFails = st.ConsecFails
-			h.RetryAt = st.NextRetryAt
-			h.LastError = st.LastError
-			h.Running = st.LeaseUntil != nil && st.LeaseUntil.After(now)
-		}
-		h.Dark = isDark(l.Schedule, h.LastSuccess, seen, now, rt.startedAt)
-		out = append(out, h)
+		out = append(out, loopStanding(name, l.Schedule, byName, now, rt.startedAt))
 	}
+	out = append(out, rt.recipeHealth(byName, now)...)
 	sortLoopHealth(out)
 	return out, nil
 }
@@ -594,7 +586,7 @@ func sortLoopHealth(hs []LoopHealth) {
 	// wants the problems at the top, not alphabetical order.
 	rank := func(h LoopHealth) int {
 		switch {
-		case h.Dark:
+		case h.Dark, h.Broken:
 			return 0
 		case h.ConsecFails > 0:
 			return 1

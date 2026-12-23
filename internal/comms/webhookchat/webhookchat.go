@@ -309,6 +309,11 @@ func (c *Channel) parse(raw []byte, contentType string) (msg comms.Message, ok b
 		msg.SenderName, msg.SenderID = s(sender, "displayName"), s(sender, "name")
 		msg.ChannelID = s(space, "name")
 		msg.Metadata["is_group"] = !isDirectMessage(space)
+		msg.Audience = spaceAudience(space)
+		// A direct message, or an app event naming KARMAX (argumentText is
+		// the text after the mention), speaks to KARMAX.
+		_, mentioned := gm["argumentText"].(string)
+		msg.AddressedToUs = msg.Audience == comms.AudienceDM || mentioned
 		msg.ReplyToID = s(thread, "name")
 		if k := s(thread, "threadKey"); k != "" {
 			msg.Metadata["thread_key"] = k
@@ -357,6 +362,19 @@ func isDirectMessage(space map[string]any) bool {
 		return true
 	}
 	return s(space, "spaceType") == "DIRECT_MESSAGE" || s(space, "type") == "DM"
+}
+
+// spaceAudience is who can read a Google Chat space, from what the space says
+// about itself; a space that says nothing is unknown, never a DM.
+func spaceAudience(space map[string]any) comms.Audience {
+	if isDirectMessage(space) {
+		return comms.AudienceDM
+	}
+	switch first(s(space, "spaceType"), s(space, "type")) {
+	case "SPACE", "GROUP_CHAT", "ROOM":
+		return comms.AudienceGroup
+	}
+	return comms.AudienceUnknown
 }
 
 func s(m map[string]any, k string) string {

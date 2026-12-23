@@ -474,14 +474,17 @@ func (w *WhatsAppChannel) routeEvent(env wacliWebhookEnvelope) {
 
 	who := w.speakerOf(chatJID, isGroup, msg.SenderJID, env.Payload.SenderContact, env.Payload.Chat.Name)
 
+	audience := chatAudience(chatJID, isGroup)
 	cm := comms.Message{
-		ID:          messageKey(chatJID, msg.ID),
-		ChannelID:   chatJID, // reply goes back to the originating chat
-		ChannelType: "whatsapp",
-		SenderID:    normalizeJID(who.jid),
-		SenderName:  who.name,
-		Content:     body,
-		Direction:   comms.Inbound,
+		Audience:      audience,
+		AddressedToUs: audience == comms.AudienceDM || msg.MentionsMe || msg.QuotedIsFromMe,
+		ID:            messageKey(chatJID, msg.ID),
+		ChannelID:     chatJID, // reply goes back to the originating chat
+		ChannelType:   "whatsapp",
+		SenderID:      normalizeJID(who.jid),
+		SenderName:    who.name,
+		Content:       body,
+		Direction:     comms.Inbound,
 		Metadata: map[string]any{
 			"wacli_message_id":  msg.ID,
 			"chat_jid":          chatJID,
@@ -516,6 +519,19 @@ func verifyWacliSignature(body []byte, secret, signature string) bool {
 	mac.Write(body)
 	expected := hex.EncodeToString(mac.Sum(nil))
 	return hmac.Equal([]byte(expected), []byte(signature))
+}
+
+// chatAudience is who can read a chat: a group, one person, or, for any
+// other kind of chat (a channel, a broadcast list), unknown.
+func chatAudience(chatJID string, isGroup bool) comms.Audience {
+	if isGroup {
+		return comms.AudienceGroup
+	}
+	j := strings.ToLower(strings.TrimSpace(chatJID))
+	if strings.HasSuffix(j, "@s.whatsapp.net") || strings.HasSuffix(j, "@lid") {
+		return comms.AudienceDM
+	}
+	return comms.AudienceUnknown
 }
 
 // IsGroupJID reports whether a chat address is a group's: WhatsApp keeps every

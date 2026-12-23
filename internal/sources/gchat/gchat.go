@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/sources"
 )
 
@@ -296,15 +297,12 @@ func (w *Watcher) Tick(ctx context.Context, account string, publish func(sources
 	}
 
 	for _, e := range out {
-		isNew, err := w.seen.First(e.Key)
+		isNew, err := w.seen.Offer(e.Key, func() error { return publish(e) })
 		if err != nil {
-			return res, fmt.Errorf("gchat %s: seen: %w", account, err)
+			return res, fmt.Errorf("gchat %s: publish: %w", account, err)
 		}
 		if !isNew {
 			continue
-		}
-		if err := publish(e); err != nil {
-			return res, fmt.Errorf("gchat %s: publish: %w", account, err)
 		}
 		res.Published++
 	}
@@ -395,6 +393,18 @@ func snippet(s string, n int) string {
 	return s
 }
 
+// spaceAudience is who can read a Chat space, from its type; a type Chat did
+// not send is unknown.
+func spaceAudience(typ string) comms.Audience {
+	switch typ {
+	case "DIRECT_MESSAGE":
+		return comms.AudienceDM
+	case "SPACE", "GROUP_CHAT":
+		return comms.AudienceGroup
+	}
+	return comms.AudienceUnknown
+}
+
 func (w *Watcher) event(account string, me Me, sp Space, m Message, p Person) sources.Event {
 	from := p.Name
 	if from == "" {
@@ -419,7 +429,7 @@ func (w *Watcher) event(account string, me Me, sp Space, m Message, p Person) so
 	mention := mentionsMe(me, m)
 
 	e := sources.Event{Source: SourceName, Account: account, Key: SourceName + "|" + strings.ToLower(account) + "|" + m.Name,
-		URL: spaceURL(sp), At: m.Created}
+		URL: spaceURL(sp), At: m.Created, Audience: spaceAudience(sp.Type), AddressedToUs: dm || mention, Thread: m.Thread}
 	switch {
 	case dm:
 		e.Type = "dm"

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
 )
 
 // Event is one thing that happened on a source account.
@@ -54,7 +55,16 @@ type Event struct {
 	MemorySynced bool
 	// Conversation is who the item belongs to; zero when it is in none.
 	Conversation bus.Conversation
-	Data         map[string]any
+	// Audience is who can read the conversation, as the source knows it;
+	// empty when the item is in none.
+	Audience comms.Audience
+	// AddressedToUs marks an item that speaks to the account: a direct
+	// message, a mention, a request made of it.
+	AddressedToUs bool
+	// Thread is the provider's id of the thread the item replies in; empty
+	// when it is in none.
+	Thread string
+	Data   map[string]any
 }
 
 // BusEvent is the event as the agent router delivers it.
@@ -92,6 +102,15 @@ func (e Event) BusEvent(agentID string) bus.Event {
 	}
 	if !e.At.IsZero() {
 		ev.Timestamp = e.At
+	}
+	if e.Conversation.Valid() || e.Audience != "" {
+		ev.Payload[comms.PayloadAudience] = string(comms.ParseAudience(string(e.Audience)))
+	}
+	if e.AddressedToUs {
+		ev.Payload[comms.PayloadAddressedToUs] = true
+	}
+	if e.Thread != "" {
+		ev.Payload[comms.PayloadThread] = e.Thread
 	}
 	ev = bus.WithConversation(ev, e.Conversation)
 	ev.Meta = map[string]string{"source": e.Source, "account": e.Account}
@@ -142,6 +161,19 @@ type Seen struct {
 	TTL   time.Duration // how long a key is remembered; 0 keeps it
 	Get   func(group, key string) (string, bool, error)
 	Set   func(group, key, value string, ttl time.Duration) error
+}
+
+// Offer publishes the item under key if it is new, and marks it seen only once
+// publish succeeds, so an item whose publish fails is offered again on the
+// next poll. A crash between the two publishes it twice, never zero times.
+func (s Seen) Offer(key string, publish func() error) (bool, error) {
+	if _, ok, err := s.Get(s.Group, key); err != nil || ok {
+		return false, err
+	}
+	if err := publish(); err != nil {
+		return false, err
+	}
+	return true, s.Set(s.Group, key, "1", s.TTL)
 }
 
 // First reports whether key is new, and marks it seen.

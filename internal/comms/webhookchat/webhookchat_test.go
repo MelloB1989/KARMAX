@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MelloB1989/karmax/internal/comms"
 	"go.uber.org/zap"
 )
 
@@ -214,5 +215,31 @@ func TestInboundWithoutMessageIsRejected(t *testing.T) {
 	ch.HandleInbound(w, req)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "abc") {
 		t.Fatalf("challenge: %d %s", w.Code, w.Body)
+	}
+}
+
+// A Google Chat message says who can read its space, unknown when the space
+// does not say, and whether it speaks to KARMAX.
+func TestGoogleChatSaysItsAudienceAndWhetherItSpeaksToUs(t *testing.T) {
+	ch := New("gchat", map[string]string{"preset": "googlechat"}, zap.NewNop())
+	tests := []struct {
+		name, space, extra string
+		audience           comms.Audience
+		addressed          bool
+	}{
+		{"space", `{"name":"spaces/AAA","spaceType":"SPACE"}`, ``, comms.AudienceGroup, false},
+		{"space mention", `{"name":"spaces/AAA","spaceType":"SPACE"}`, `,"argumentText":" hi"`, comms.AudienceGroup, true},
+		{"unsaid", `{"name":"spaces/AAA"}`, ``, comms.AudienceUnknown, false},
+		{"direct message", `{"name":"spaces/DDD","spaceType":"DIRECT_MESSAGE"}`, ``, comms.AudienceDM, true},
+	}
+	for _, tt := range tests {
+		raw := `{"type":"MESSAGE","message":{"name":"m1","text":"hi","sender":{"name":"users/1","type":"HUMAN"}` + tt.extra + `,"space":` + tt.space + `}}`
+		msg, ok, _ := ch.parse([]byte(raw), "application/json")
+		if !ok {
+			t.Fatalf("%s: not a message", tt.name)
+		}
+		if msg.Audience != tt.audience || msg.AddressedToUs != tt.addressed {
+			t.Errorf("%s: audience %q addressed %v, want %q %v", tt.name, msg.Audience, msg.AddressedToUs, tt.audience, tt.addressed)
+		}
 	}
 }
