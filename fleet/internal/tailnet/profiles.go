@@ -2,10 +2,14 @@ package tailnet
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os/exec"
 	"regexp"
 	"runtime"
@@ -20,6 +24,83 @@ type Profile struct {
 	Tailnet string // as the CLI shows it: the tailnet's display name, else its domain
 	Account string // the login, without the current marker
 	Current bool   // the account in use
+	// Domain and MagicDNS are the tailnet's own names; the LocalAPI alone tells them.
+	Domain, MagicDNS string
+}
+
+// On: the account shows tailnet by one of its names. The CLI prints a display
+// name for some, so there a login that is the tailnet's name will do.
+func (p Profile) On(tailnet string) bool {
+	for _, n := range []string{p.Domain, p.MagicDNS, p.Tailnet} {
+		if n != "" && strings.EqualFold(n, tailnet) {
+			return true
+		}
+	}
+	return p.Domain == "" && p.MagicDNS == "" && p.Account != "" && strings.EqualFold(p.Account, tailnet)
+}
+
+// Profiles is every account tailscaled can switch to. It answers those who may
+// change its settings (root, or the operator it was set up with).
+func (l *Local) Profiles(ctx context.Context) ([]Profile, error) {
+	list, err := l.profiles(ctx, http.MethodGet, "", http.StatusOK)
+	if err != nil {
+		return nil, err
+	}
+	cur, err := l.profiles(ctx, http.MethodGet, "current", http.StatusOK)
+	if err != nil {
+		return nil, err
+	}
+	return ParseLocalProfiles(list, cur)
+}
+
+// SwitchProfile moves this machine to the account id.
+func (l *Local) SwitchProfile(ctx context.Context, id string) error {
+	_, err := l.profiles(ctx, http.MethodPost, url.PathEscape(id), http.StatusNoContent)
+	return err
+}
+
+func (l *Local) profiles(ctx context.Context, method, path string, want int) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, "http://"+localAPIHost+"/localapi/v0/profiles/"+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := l.do(req)
+	if err != nil {
+		return nil, fmt.Errorf("tailscaled: %w", err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, fmt.Errorf("tailscaled profiles: %w", err)
+	}
+	if resp.StatusCode != want {
+		return nil, fmt.Errorf("tailscaled profiles: %s: %s", resp.Status, strings.TrimSpace(string(b)))
+	}
+	return b, nil
+}
+
+// ParseLocalProfiles reads the LocalAPI's profiles, and which one is current.
+func ParseLocalProfiles(list, current []byte) ([]Profile, error) {
+	type profile struct {
+		ID, Name       string
+		NetworkProfile struct{ MagicDNSName, DomainName, DisplayName string }
+		UserProfile    struct{ LoginName string }
+	}
+	var rows []profile
+	var cur profile
+	if err := json.Unmarshal(list, &rows); err != nil {
+		return nil, fmt.Errorf("tailscaled profiles: %w", err)
+	}
+	if err := json.Unmarshal(current, &cur); err != nil {
+		return nil, fmt.Errorf("tailscaled's current profile: %w", err)
+	}
+	ps := make([]Profile, 0, len(rows))
+	for _, r := range rows {
+		n := r.NetworkProfile
+		ps = append(ps, Profile{ID: r.ID, Tailnet: cmp.Or(n.DisplayName, n.DomainName, n.MagicDNSName), Account: cmp.Or(r.UserProfile.LoginName, r.Name),
+			Current: r.ID != "" && r.ID == cur.ID, Domain: n.DomainName, MagicDNS: strings.TrimSuffix(n.MagicDNSName, ".")})
+	}
+	return ps, nil
 }
 
 // ErrNoCLI is a machine with no tailscale command.
