@@ -265,9 +265,9 @@ Code runs carries the session's id in `CLAUDE_CODE_SESSION_ID`, and claude itsel
 | waiting idle > 24 h | archive (worktree kept), rotate, tell the orchestrator and you |
 | transcript past a size threshold while idle | type `/compact` into the pane — a fleet action you configured, not a peer's |
 | 5-hour window ≥ 80 % (status line) | `low` — still works, but the orchestrator's roster marks it so new tasks prefer other agents |
-| `StopFailure: rate_limit` | `cooling` until the window's `resets_at` (from the last status-line snapshot; else 1 h). Not stale, never archived for this. Resume in place when it clears. |
+| `StopFailure: rate_limit` | `cooling` until the window's `resets_at` (from the last status-line snapshot; else 1 h). Not stale, never archived for this. Resume in place when it clears; nothing is typed if Claude Code has already carried on by itself, and while its "Continuing automatically" banner stands it gets 5 min to. |
 | 7-day window ≥ 90 % | `reserved` — small tasks only until the weekly reset; you get one alert |
-| `StopFailure: server_error / overloaded / unknown` | `api_error` in the agent's alerts until a turn gets somewhere. The session's own hook (`/opt/fleet/continue.sh`) continues it, as on the desk; fleetd types nothing for 6 min. After 100 wakes it stops, and you are alerted once |
+| `StopFailure: server_error / overloaded / unknown` | `api_error` in the agent's alerts until a turn gets somewhere. The session's own hook (`/opt/fleet/continue.sh`) continues it, as on the desk; fleetd types nothing for 6 min. After 100 wakes it stops, and you are alerted once. A changed hook reaches an agent with the new image, or by patching both its `~/.claude/settings.json` and `/opt/fleet/continue.sh` |
 | a dialog in the pane (a permission prompt, a question, any known one) | fleetd presses no key in it: what it had to type waits until the dialog is gone. `fleetctl prompt` says so (409) |
 | `StopFailure: authentication_failed / billing_error / account_on_hold` | `disabled`, alert you once |
 
@@ -1117,18 +1117,25 @@ desk:
   - A turn that ends on a temporary API error (`server_error`, `overloaded`, `rate_limit`, `unknown`) is continued
     after 30 s, then 60, 120, 240 and 300 s. It is not if you wrote in the session meanwhile, cleared it or closed
     it. 20 quiet minutes start the count again; after 100 wakes it stops. Sign-in, billing and bad-request errors
-    are left alone.
-  - A removal Claude Code's guard would ask about is denied at once, and the model is told to name the exact path or
-    to ask you. A session you put in the `default` or `acceptEdits` permission mode still asks you.
+    are left alone, and so is a usage limit that names its reset (`· resets …`): Claude Code continues by itself then,
+    unless you press Esc. Esc does not stop a wake after any other of these errors; a new message, `/clear` or closing
+    the session does.
+  - A Bash command that would wait for your approval is denied at once, and the model is told to do it another way or
+    to ask you. That is a removal Claude Code's guard is not sure of, and also what your own `ask` rules name: in the
+    `bypassPermissions` and `auto` modes nobody may be there to answer. A session in the `default`, `acceptEdits` or
+    `plan` permission mode still asks you.
   - The model does not open plan mode by itself; your own plan mode works as before.
   - Its questions wait for you. One still open after `desk.question_alert` is one notification, with the session's
-    label and none of the question's text.
+    label and none of the question's text; questions due at the same look share one. One that could not be sent is
+    tried again after 1, 5 and 30 minutes, then no more, and never when it may have arrived (a timeout).
   - The folder you open is marked trusted in `~/.claude.json`: its git root, or for a linked worktree its main
-    repository, as Claude Code asks.
+    repository, as Claude Code asks. Your home, anything above it and `/` never are: Claude Code asks you there.
 - **Sessions you start by hand** get the same hooks from `fleetctl desk hooks --install`, which merges them into this
   machine's `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR` when set). It prints what it added, keeps a backup
   (`settings.json.bak-<time>`) and everything already there, and a second run changes nothing. A file it cannot parse
-  is refused and left as it is. `--print` only shows them. A desk session that has them twice is woken once.
+  is refused and left as it is. Running sessions pick the hooks up within seconds. `--uninstall` takes out what
+  `--install` added and nothing else, with a backup too; it leaves the script (`fleet/desk-continue.sh`), which a
+  lead's session may run. `--print` only shows them. A desk session that has them twice is woken once.
 - **Claude Code's notes.**
   - Every Claude Code the desk starts or resumes also runs with `--settings desk-hooks-v3.json` (fleetd
     writes it, and `desk-hook.sh`, in its state directory). Sessions started before it keep
