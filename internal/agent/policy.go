@@ -191,10 +191,8 @@ const urgentHeader = "⚠️ Urgent — "
 // the page itself, or a follow-up to one already sent.
 func (a *Agent) reportFor(evt bus.Event, since time.Time, response, header string) string {
 	// The operator's own conversation reports itself: they are in it.
-	if evt.Kind == bus.EventCommsMessage {
-		if chat, _ := evt.Payload["channel_id"].(string); a.isFromOperator(chat) {
-			return ""
-		}
+	if evt.Kind == bus.EventCommsMessage && a.FromOperator(evt) {
+		return ""
 	}
 	p := a.operatingPolicy()
 	var sent []string

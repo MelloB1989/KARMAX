@@ -89,6 +89,7 @@ func TestIsOperatorOnEveryChannel(t *testing.T) {
 		{"github", Sender{Channel: "github", ID: "Ram-Dev"}, true},
 		{"webhook with an id", Sender{Channel: "webhook:generic", ID: "u-7", Name: "Ram"}, true},
 		{"webhook with only a name", Sender{Channel: "webhook:generic", ID: "Ram", Name: "Ram"}, false},
+		{"a linked id nothing vouches for", Sender{Channel: "webhook:generic", ID: "u-7", Unverified: true}, false},
 		{"another channel, the same id", Sender{Channel: "jira", ID: "U0RAM"}, false},
 	} {
 		if got := p.IsOperator(c.from); got != c.want {

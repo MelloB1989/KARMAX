@@ -1,18 +1,17 @@
 package agent
 
-import "github.com/MelloB1989/karmax/internal/bus"
+import (
+	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/identity"
+)
 
-// SetOperatorJudge installs what decides whether a message is the operator's
-// from who sent it. It is given the event and the answer the chat gives, and
-// returns the answer to act on. Nil leaves it to the chat.
-func (a *Agent) SetOperatorJudge(fn func(evt bus.Event, today bool) bool) { a.operatorJudge = fn }
+// SetPeople installs the directory that decides who a message is from by its
+// sender. Nil, or a directory that is not on, leaves that to the chat.
+func (a *Agent) SetPeople(p *identity.People) { a.people = p }
 
-// FromOperator reports whether an event's message is the operator's.
+// FromOperator reports whether the operator sent an event. Anything that
+// follows from who is speaking asks this, never the chat.
 func (a *Agent) FromOperator(evt bus.Event) bool {
 	chat, _ := evt.Payload["channel_id"].(string)
-	today := a.isFromOperator(chat)
-	if a.operatorJudge == nil {
-		return today
-	}
-	return a.operatorJudge(evt, today)
+	return identity.FromOperator(evt, a.isFromOperator(chat), a.people)
 }

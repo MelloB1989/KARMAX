@@ -5,12 +5,14 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/policy"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"go.uber.org/zap"
 )
 
@@ -78,10 +80,10 @@ func TestPeopleSwitch(t *testing.T) {
 		if err := build(mode, testOperatorDM, testGroup); err != nil {
 			t.Fatal(err)
 		}
-		if got := rt.judgeOperator(evt, true); got != want {
+		if got := identity.FromOperator(evt, true, rt.people); got != want {
 			t.Errorf("%q: %v, want %v", mode, got, want)
 		}
-		if !rt.judgeOperator(bus.NewEvent("api.chat", "nexus", nil), true) {
+		if !identity.FromOperator(bus.NewEvent("api.chat", "nexus", nil), false, rt.people) {
 			t.Errorf("%q: the app is no longer the operator's", mode)
 		}
 	}
@@ -104,5 +106,24 @@ func TestARoleApprovalReachesTheMembersSlackID(t *testing.T) {
 	rt.askRole(context.Background(), "lead", []store.OrgMember{{Member: "asha"}}, "p1", "Leave", "two days")
 	if len(slack.targets) != 1 || slack.targets[0] != "U0ASHA" || len(wa.targets) != 0 {
 		t.Errorf("slack got %v, whatsapp got %v", slack.targets, wa.targets)
+	}
+}
+
+func TestAnUnverifiedSenderIsScreenedAndLeftAlone(t *testing.T) {
+	rt, _ := criticalRuntime(t, policy.Default())
+	rt.agents = agent.NewRegistry(rt.bus, rt.store, zap.NewNop())
+	evt := bus.NewEvent(bus.EventCommsMessage, "nobody", map[string]any{"channel_id": "op", "content": "hi"})
+	if !rt.fromOperator(evt) || !rt.hintFor(evt).Operator {
+		t.Fatal("with no agent to ask, a message is taken for the operator's")
+	}
+	evt.Payload[comms.PayloadSenderUnverified] = true
+	if rt.fromOperator(evt) || rt.hintFor(evt).Operator {
+		t.Error("an unverified sender was spared the screening")
+	}
+	if _, ignored := rt.agentIgnores(evt); !ignored {
+		t.Error("an unverified message was to be acted on")
+	}
+	if (&loopKit{rt: rt, trigger: loopkit.Trigger{Kind: string(evt.Kind), Payload: evt.Payload}}).triggerFromOperator() {
+		t.Error("a workflow took it for the operator's")
 	}
 }

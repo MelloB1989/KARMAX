@@ -1167,7 +1167,7 @@ func pickVoiceModel(a *agent.Agent) voiceModel {
 
 func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Factory {
 	return func(call voice.Call) voice.Brain {
-		operator := callIsOperators(call, a.IsOperatorChat)
+		operator := callIsOperators(call, a.FromOperator)
 		// One name on every call, whoever is calling: the configured one, else the integration's name for its voice.
 		voiceName := strings.TrimSpace(rt.voiceManner().Name)
 		if voiceName == "" {

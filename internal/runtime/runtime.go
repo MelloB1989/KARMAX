@@ -1212,7 +1212,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// closes over the runtime and the runtime does not exist until now.
 	for _, a := range agentReg.List() {
 		a.SetLentTools(rt.lentToolsForEvent)
-		a.SetOperatorJudge(rt.judgeOperator)
+		a.SetPeople(people)
 		a.SetScreener(rt.screenEvent)
 		a.SetDecider(rt.decide)
 		rt.applyOperatingPolicy(a)

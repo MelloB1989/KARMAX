@@ -22,14 +22,14 @@ func newPeople(getenv func(string) string, who *identity.Directory, s *store.Sto
 	return identity.NewPeople(mode, who, s, log)
 }
 
-// judgeOperator says whether a chat message is the operator's, given the
-// answer its chat gives (agent.SetOperatorJudge).
-func (rt *KarmaxRuntime) judgeOperator(evt bus.Event, today bool) bool {
-	if evt.Kind != bus.EventCommsMessage {
-		return today
+// fromOperator reports whether the operator sent an event. The agent answers,
+// being what knows the operator's chats. With no agent an unrecognised chat is
+// taken for theirs, so that nothing is silently screened away.
+func (rt *KarmaxRuntime) fromOperator(evt bus.Event) bool {
+	if a, ok := rt.agents.Get(evt.AgentID); ok && a != nil {
+		return a.FromOperator(evt)
 	}
-	from, _ := identity.SenderFromEvent(evt)
-	return rt.people.FromOperator(from, today)
+	return identity.FromOperator(evt, true, rt.people)
 }
 
 // notePerson learns from who sent an event and, in shadow, logs when judging a
@@ -46,8 +46,7 @@ func (rt *KarmaxRuntime) notePerson(a *agent.Agent, evt bus.Event) {
 		rt.log.Warn("people: could not learn from a sender", zap.String("event", evt.ID), zap.Error(err))
 	}
 	if evt.Kind == bus.EventCommsMessage {
-		chat, _ := evt.Payload["channel_id"].(string)
-		rt.people.NoteDifference(from, a.IsOperatorChat(chat))
+		rt.people.NoteDifference(from, a.FromOperator(evt))
 	}
 }
 

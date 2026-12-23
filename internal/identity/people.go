@@ -80,6 +80,7 @@ type Sender struct {
 	Name             string // what the provider shows; decides nothing
 	Audience         comms.Audience
 	IsBot            bool
+	Unverified       bool // nothing vouches for ID: it is what the caller wrote
 	Vouched          []Vouch
 	Event            string // the event it arrived in, for the log
 }
@@ -92,7 +93,7 @@ func SenderFromEvent(evt bus.Event) (Sender, bool) {
 		return Sender{}, false
 	}
 	s := Sender{Channel: in.Channel, Account: in.Account, ID: in.From.ID, Name: in.From.Handle,
-		Audience: in.Audience, IsBot: in.From.IsBot, Event: evt.ID}
+		Audience: in.Audience, IsBot: in.From.IsBot, Unverified: in.From.Unverified, Event: evt.ID}
 	// WhatsApp's sender id has lost its server, which is what tells a phone
 	// number from an internal id.
 	if jid, _ := evt.Payload["sender_jid"].(string); jid != "" {
@@ -189,10 +190,26 @@ func address(s string) string {
 	return strings.ToLower(strings.TrimSpace(s))
 }
 
+// FromOperator is the one answer to "is this the operator?" for an event: from
+// who sent it and how that was verified. byChat is the answer the chat gives,
+// which counts only while KARMAX_PEOPLE leaves it to the chat. A sender nothing
+// vouches for is never the operator, whatever the switch says; the app is
+// theirs by definition; and any other event is nobody's message.
+func FromOperator(evt bus.Event, byChat bool, p *People) bool {
+	switch evt.Kind {
+	case "api.chat":
+		return true
+	case bus.EventCommsMessage:
+		from, _ := SenderFromEvent(evt)
+		return !from.Unverified && p.FromOperator(from, byChat)
+	}
+	return false
+}
+
 // handle is the sender's own handle. A relay that was sent no user id reports
 // the display name in its place, which anybody can choose: that is no handle.
 func (s Sender) handle() (store.PersonHandle, bool) {
-	if strings.HasPrefix(strings.ToLower(s.Channel), "webhook:") && s.ID == s.Name {
+	if s.Unverified || strings.HasPrefix(strings.ToLower(s.Channel), "webhook:") && s.ID == s.Name {
 		return store.PersonHandle{}, false
 	}
 	h, err := NewHandle(s.Channel, s.Account, s.ID)

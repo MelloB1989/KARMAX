@@ -6,31 +6,52 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/identity"
+	"go.uber.org/zap"
 )
 
-func TestTheJudgeGetsTodaysAnswerAndDecides(t *testing.T) {
-	a := replyTestAgent(t)
-	a.SetOperatorChats([]string{"op-chat"})
-	if !a.FromOperator(failedTurnEvent("op-chat")) || a.FromOperator(failedTurnEvent("other")) {
-		t.Error("without a judge the chat decides")
-	}
-	var today []bool
-	a.SetOperatorJudge(func(_ bus.Event, t bool) bool { today = append(today, t); return false })
-	if a.FromOperator(failedTurnEvent("op-chat")) || a.FromOperator(failedTurnEvent("other")) {
-		t.Error("the judge was not obeyed")
-	}
-	if len(today) != 2 || !today[0] || today[1] {
-		t.Errorf("the judge was given %v", today)
+// unverified is a message whose chat and sender are whatever a caller wrote.
+func unverified(evt bus.Event) bus.Event {
+	evt.Payload["sender_unverified"] = true
+	return evt
+}
+
+func TestAnUnverifiedSenderGetsNothingOfTheOperators(t *testing.T) {
+	for name, chats := range map[string][]string{"configured": {"op-chat"}, "nothing configured": nil} {
+		a := replyTestAgent(t)
+		a.SetOperatorChats(chats)
+		sent := recordSends(a)
+		evt := failedTurnEvent("op-chat")
+		if !a.FromOperator(evt) {
+			t.Fatalf("%s: a verified message in the operator's chat is theirs", name)
+		}
+		if _, _, ok := a.conversationThread(evt); !ok {
+			t.Errorf("%s: the operator's own thread is kept", name)
+		}
+		evt = unverified(evt)
+		if a.FromOperator(evt) {
+			t.Errorf("%s: an unverified sender is the operator", name)
+		}
+		if _, _, ok := a.conversationThread(evt); ok {
+			t.Errorf("%s: stored in the operator's conversation", name)
+		}
+		a.tellOperatorTurnFailed(evt, time.Now().Add(-time.Second), errors.New("harness error"))
+		if len(*sent) != 0 {
+			t.Errorf("%s: sent %v", name, *sent)
+		}
 	}
 }
 
 func TestAFailureNoticeGoesOnlyToTheOperatorsChat(t *testing.T) {
-	never := func(bus.Event, bool) bool { return false }
+	never, err := identity.NewPeople(identity.ModeOn, identity.New("", []string{"15550009999"}), replyTestAgent(t).store, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, c := range map[string]struct {
-		chats []string
-		chat  string
-		judge func(bus.Event, bool) bool
-		want  int
+		chats  []string
+		chat   string
+		people *identity.People
+		want   int
 	}{
 		"the operator's chat":                 {[]string{"op-chat"}, "op-chat", nil, 1},
 		"no chat on the event":                {[]string{"op-chat"}, "", nil, 0},
@@ -42,7 +63,7 @@ func TestAFailureNoticeGoesOnlyToTheOperatorsChat(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			a := replyTestAgent(t)
 			a.SetOperatorChats(c.chats)
-			a.SetOperatorJudge(c.judge)
+			a.SetPeople(c.people)
 			sent := recordSends(a)
 			a.tellOperatorTurnFailed(failedTurnEvent(c.chat), time.Now().Add(-time.Second), errors.New("harness error"))
 			if len(*sent) != c.want {

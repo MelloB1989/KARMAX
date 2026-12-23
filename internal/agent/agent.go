@@ -91,8 +91,8 @@ type Agent struct {
 	// messages from any other monitored chat are third parties the agent acts
 	// for (proactive proxy mode).
 	operatorChats map[string]bool
-	// operatorJudge decides by the sender instead; see people.go.
-	operatorJudge func(evt bus.Event, today bool) bool
+	// people decides by the sender instead, when it is on; see people.go.
+	people *identity.People
 
 	// who says who the operator is and which accounts are theirs; see
 	// identity.go. Nil means nothing is configured.
@@ -206,12 +206,8 @@ func (a *Agent) isFromOperator(chatID string) bool {
 	return a.operatorChats[n]
 }
 
-// IsOperatorChat reports whether a chat belongs to the operator.
-//
-// Exported because the screener needs exactly this answer and must not compute
-// its own: the operator floor is a safety property, and two derivations of
-// "is this the operator" is one too many. The agent's set carries the
-// WHATSAPP_TARGET fallback that a bare environment lookup does not.
+// IsOperatorChat reports whether a chat belongs to the operator: where a
+// message went. Who wrote one is FromOperator.
 func (a *Agent) IsOperatorChat(chatID string) bool { return a.isFromOperator(chatID) }
 
 // SetCommsChannels injects available channel info so the agent can build
@@ -1113,7 +1109,12 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 		}
 		isGroup, _ := evt.Payload["is_group"].(bool)
 
-		if !a.isFromOperator(chatID) {
+		if !a.FromOperator(evt) {
+			if unverified, _ := evt.Payload[comms.PayloadSenderUnverified].(bool); unverified {
+				a.log.Warn("left a message unanswered: its channel checks no token, so anybody could have sent it; set one on the channel",
+					zap.String("channel", fmt.Sprint(evt.Payload["karmax_channel_id"])))
+				return nil
+			}
 			// MONITORED (non-operator) chat: the agent core does NOT handle it.
 			// The event-triggered wa-monitor marketplace loop subscribes to
 			// comms.message and runs the proactive proxy — event-driven, no

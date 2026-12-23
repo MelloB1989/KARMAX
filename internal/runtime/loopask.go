@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/agent"
+	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
@@ -108,23 +110,20 @@ func (k *loopKit) askRequest(prompt string) *agent.Request {
 	return req
 }
 
-// triggerFromOperator reports whether the run's message was the operator's:
-// the channel's word for it (from the account it came from), or the chat
-// being one of the operator's own.
+// triggerFromOperator reports whether the run's message was the operator's.
+// While the chat decides, that is the channel's word for it (from the account
+// it came from), or the chat being one of the operator's own.
 func (k *loopKit) triggerFromOperator() bool {
-	if fromOp, _ := k.trigger.Payload["sender_is_operator"].(bool); fromOp {
-		return true
-	}
-	chat := normalizeChat(triggerChat(k.trigger))
-	if chat == "" {
-		return false
-	}
-	for _, c := range builtin.OperatorChats() {
-		if normalizeChat(c) == chat {
-			return true
+	byChat, _ := k.trigger.Payload["sender_is_operator"].(bool)
+	if chat := normalizeChat(triggerChat(k.trigger)); chat != "" {
+		for _, c := range builtin.OperatorChats() {
+			byChat = byChat || normalizeChat(c) == chat
 		}
 	}
-	return false
+	if k.trigger.Kind != string(bus.EventCommsMessage) {
+		return byChat
+	}
+	return identity.FromOperator(bus.Event{Kind: bus.EventCommsMessage, Payload: k.trigger.Payload}, byChat, k.rt.people)
 }
 
 // noteOwner records, after an ask, whether a task now owns its request —

@@ -1,0 +1,135 @@
+package identity
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// chatChecks are the names that answer "is this the operator's chat?", which
+// says nothing of who wrote. Only the functions below may use them; "is this
+// the operator?" is FromOperator, which reads the sender from the event.
+var chatChecks = map[string]bool{
+	"isFromOperator": true, "IsOperatorChat": true, "isOperatorChat": true, "isKnownOperatorChat": true,
+	"operatorChats": true, "OperatorChats": true, "sender_is_operator": true,
+}
+
+var chatChecksAllowed = map[string]string{
+	"cmd/karmax/call_cmd.go resolveCallTarget":                     "whom a call goes to",
+	"internal/comms/manager.go alertTargetFor":                     "where an alert goes",
+	"internal/comms/manager.go sendAlert":                          "where an alert goes",
+	"internal/comms/manager.go publishInbound":                     "passes on what the channel says of the sender",
+	"internal/comms/whatsapp/whatsapp.go metadata":                 "what the channel says of the sender",
+	"internal/contextbench/surface_agent.go Build":                 "a made-up message",
+	"internal/runtime/wasmhost.go OperatorChats":                   "the configured chats",
+	"internal/tools/builtin/whatsapp_integration.go Execute":       "which chats are watched",
+	"internal/tools/builtin/whatsapp_integration.go OperatorChats": "the configured chats",
+	"internal/wasmloop/host.go Kit":                                "the configured chats",
+	"internal/wasmloop/host.go dispatch":                           "the configured chats",
+	"pkg/loopwasm/kit.go OperatorChats":                            "the configured chats",
+	"internal/agent/agent.go Agent":                                "the configured chats",
+	"internal/agent/agent.go SetOperatorChats":                     "sets them",
+	"internal/agent/agent.go isFromOperator":                       "the chat's answer, for FromOperator",
+	"internal/agent/agent.go IsOperatorChat":                       "where a message went, not who wrote one",
+	"internal/agent/people.go FromOperator":                        "hands the chat's answer to identity.FromOperator",
+	"internal/agent/policy.go isKnownOperatorChat":                 "the strict form of isFromOperator",
+	"internal/agent/policy.go sentSince":                           "where a message went",
+	"internal/agent/turnfailed.go tellOperatorTurnFailed":          "where the notice goes, after FromOperator",
+	"internal/comms/envelope.go envelopePayload":                   "takes an unverified sender's role away",
+	"internal/comms/manager.go Manager":                            "the configured chats",
+	"internal/comms/manager.go NewManager":                         "makes the map",
+	"internal/comms/manager.go SetOperatorChats":                   "sets them",
+	"internal/comms/manager.go isOperatorTarget":                   "where a message goes",
+	"internal/runtime/loopask.go triggerFromOperator":              "hands the chat's answer to identity.FromOperator",
+	"internal/runtime/reflexhost.go sentToOperator":                "where a message went",
+	"internal/runtime/identityhost.go newIdentity":                 "the configured accounts",
+	"internal/runtime/peoplehost.go operatorChatOf":                "where a message goes",
+	"internal/runtime/voicehost.go operatorDM":                     "where a message goes",
+	"internal/runtime/runtime.go KarmaxRuntime":                    "the configured chats",
+	"internal/runtime/runtime.go New":                              "reads the configuration",
+	"internal/runtime/runtime.go setAlertChats":                    "where an alert goes",
+	"internal/opsask/reply.go fromOperator":                        "an ask's own senders and direct chats, never an unverified one",
+	"internal/comms/whatsapp/whatsapp.go shouldPace":               "where a message goes",
+	"internal/comms/whatsapp/whatsapp.go isOperatorChat":           "where a message goes",
+}
+
+// TestNobodyDecidesTheOperatorByChatAlone fails when code outside the list
+// asks about the chat. A new caller wants FromOperator.
+func TestNobodyDecidesTheOperatorByChatAlone(t *testing.T) {
+	const root = "../.."
+	seen := map[string]bool{}
+	fset := token.NewFileSet()
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if rel != "." && (!strings.HasPrefix(rel, "cmd") && !strings.HasPrefix(rel, "internal") && !strings.HasPrefix(rel, "pkg") || d.Name() == "testdata" || d.Name() == "node_modules") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		for _, decl := range f.Decls {
+			ast.Inspect(decl, func(n ast.Node) bool {
+				var name string
+				switch n := n.(type) {
+				case *ast.Ident:
+					name = n.Name
+				case *ast.BasicLit:
+					if n.Kind == token.STRING {
+						name, _ = strconv.Unquote(n.Value)
+					}
+				}
+				if chatChecks[name] {
+					key := rel + " " + declName(decl)
+					seen[key] = true
+					if chatChecksAllowed[key] == "" {
+						t.Errorf("%s: %s uses %s, which goes by the chat: use FromOperator, or say in chatChecksAllowed why not",
+							fset.Position(n.Pos()), declName(decl), name)
+					}
+				}
+				return true
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key := range chatChecksAllowed {
+		if !seen[key] {
+			t.Errorf("chatChecksAllowed lists %q, which no longer asks: remove it", key)
+		}
+	}
+}
+
+func declName(d ast.Decl) string {
+	switch d := d.(type) {
+	case *ast.FuncDecl:
+		return d.Name.Name
+	case *ast.GenDecl:
+		if len(d.Specs) > 0 {
+			switch s := d.Specs[0].(type) {
+			case *ast.TypeSpec:
+				return s.Name.Name
+			case *ast.ValueSpec:
+				return s.Names[0].Name
+			}
+		}
+	}
+	return "?"
+}
