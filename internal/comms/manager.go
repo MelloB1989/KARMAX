@@ -89,7 +89,7 @@ func NewManager(b *bus.Log, s *store.Store, log *zap.Logger) *Manager {
 		bus:                 b,
 		store:               s,
 		log:                 log,
-		durableAck:          os.Getenv("KARMAX_COMMS_DURABLE_ACK") == "1",
+		durableAck:          DurableAck(),
 	}
 }
 
@@ -298,6 +298,28 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 			if msg.ID == "" {
 				msg.ID = uuid.New().String()
 			}
+			done := func(err error) {
+				if msg.Done != nil {
+					msg.Done(err)
+				}
+			}
+			pending := InboundEventID(ch.ID(), msg.ID)
+			wasPending := false
+			if m.durableAck {
+				// Marked pending before it is stored and cleared once it is
+				// published, so a message stored but never published is told
+				// apart from one published before the switch was on.
+				var err error
+				if _, wasPending, err = m.store.KVGet(pendingGroup, pending); err == nil && !wasPending {
+					err = m.store.KVSet(pendingGroup, pending, "1", pendingTTL)
+				}
+				if err != nil {
+					m.log.Error("could not mark an inbound message pending; the provider must deliver it again",
+						zap.String("channel_id", ch.ID()), zap.String("message_id", msg.ID), zap.Error(err))
+					done(err)
+					continue
+				}
+			}
 
 			// Persist to store.
 			metaJSON, _ := json.Marshal(msg.Metadata)
@@ -335,14 +357,24 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 					// died between the two) is published now. Its event id
 					// is the message's own, so the bus keeps the first one
 					// when it was published after all: no second turn.
-					if m.durableAck {
-						m.mu.Lock()
-						intercept := m.intercept
-						m.mu.Unlock()
-						if intercept == nil || !intercept(ch.ID(), msg) {
-							m.publishInbound(agentID, ch, msg)
-						}
+					if !m.durableAck {
+						done(nil)
+						continue
 					}
+					if !wasPending {
+						// Published before: only the mark just made goes.
+						_ = m.store.KVDelete(pendingGroup, pending)
+						done(nil)
+						continue
+					}
+					m.mu.Lock()
+					intercept := m.intercept
+					m.mu.Unlock()
+					if intercept != nil && intercept(ch.ID(), msg) {
+						done(m.store.KVDelete(pendingGroup, pending))
+						continue
+					}
+					done(m.published(agentID, ch, msg, pending))
 					continue
 				}
 				m.log.Error("failed to persist channel message",
@@ -350,6 +382,10 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 					zap.String("message_id", msg.ID),
 					zap.Error(err),
 				)
+				if m.durableAck {
+					done(err) // not stored: the provider delivers it again
+					continue
+				}
 			}
 
 			// Record the last incoming Discord channel ID for this agent.
@@ -362,12 +398,41 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 			intercept := m.intercept
 			m.mu.Unlock()
 			if intercept != nil && intercept(ch.ID(), msg) {
+				if m.durableAck {
+					_ = m.store.KVDelete(pendingGroup, pending)
+				}
+				done(nil)
 				continue
 			}
 
-			m.publishInbound(agentID, ch, msg)
+			if !m.durableAck {
+				_ = m.publishInbound(agentID, ch, msg)
+				done(nil)
+				continue
+			}
+			done(m.published(agentID, ch, msg, pending))
 		}
 	}
+}
+
+// pendingGroup holds inbound messages stored but not yet published, under
+// their event id; pendingTTL is longer than any provider keeps redelivering.
+const (
+	pendingGroup = "comms.inbound.pending"
+	pendingTTL   = 7 * 24 * time.Hour
+)
+
+// published publishes an inbound message and clears its pending mark. An
+// error means the provider must deliver it again.
+func (m *Manager) published(agentID string, ch Channel, msg Message, pending string) error {
+	if err := m.publishInbound(agentID, ch, msg); err != nil {
+		return err
+	}
+	if err := m.store.KVDelete(pendingGroup, pending); err != nil {
+		m.log.Warn("published an inbound message but could not clear its pending mark",
+			zap.String("message_id", msg.ID), zap.Error(err))
+	}
+	return nil
 }
 
 // InboundEventID is the bus id of an inbound message's event: the same message
@@ -378,7 +443,7 @@ func InboundEventID(channelID, messageID string) string {
 }
 
 // publishInbound publishes an inbound message's event.
-func (m *Manager) publishInbound(agentID string, ch Channel, msg Message) {
+func (m *Manager) publishInbound(agentID string, ch Channel, msg Message) error {
 	// Surface metadata fields the proactive proxy uses for routing: group
 	// vs 1:1, chat display name, and whether the bot is being directly
 	// addressed (@-mentioned or replied-to) — the latter computed
@@ -427,7 +492,9 @@ func (m *Manager) publishInbound(agentID string, ch Channel, msg Message) {
 	if err := m.bus.Publish(evt); err != nil {
 		m.log.Error("an inbound message was stored but not published",
 			zap.String("channel_id", ch.ID()), zap.String("message_id", msg.ID), zap.Error(err))
+		return err
 	}
+	return nil
 }
 
 // decisionLoop drains interactive decisions from a channel (Slack's Approve/

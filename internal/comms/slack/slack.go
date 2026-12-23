@@ -47,6 +47,9 @@ type Channel struct {
 
 	api    *slack.Client
 	socket *socketmode.Client
+	// ackHook, when set, acknowledges a socket request instead of the
+	// socket; a test sets it.
+	ackHook func(socketmode.Request)
 
 	mu            sync.RWMutex
 	botID         string // our bot user id, for self/mention detection
@@ -190,6 +193,10 @@ func (c *Channel) pump(ctx context.Context) {
 				if !ok {
 					continue
 				}
+				if comms.DurableAck() {
+					c.handleDurably(ctx, api, evt.Request)
+					continue
+				}
 				// Acked immediately, before any work: Slack redelivers anything
 				// unacknowledged within three seconds, and a slow turn would
 				// otherwise become the same message handled twice.
@@ -237,18 +244,62 @@ func (c *Channel) envelopeSeen(req *socketmode.Request) bool {
 
 // handleEvent forwards a user message and ignores everything else.
 func (c *Channel) handleEvent(ctx context.Context, api slackevents.EventsAPIEvent) {
+	c.routeEvent(ctx, api, nil)
+}
+
+// handleDurably acknowledges an event only once its message is stored and
+// published, or at once when it carries no message. A full inbox or a failure
+// leaves it unacknowledged, so Slack delivers it again; the stored message id
+// catches a redelivery of one already handled, which is why the envelope id
+// is not used here.
+func (c *Channel) handleDurably(ctx context.Context, api slackevents.EventsAPIEvent, req *socketmode.Request) {
+	ack := func() {
+		if req == nil {
+			return
+		}
+		if c.ackHook != nil {
+			c.ackHook(*req)
+			return
+		}
+		c.socket.Ack(*req)
+	}
+	switch c.routeEvent(ctx, api, func(err error) {
+		if err == nil {
+			ack()
+		}
+	}) {
+	case routeQueued:
+	case routeFull:
+		c.log.Warn("slack inbox is full; left unacknowledged so Slack delivers it again", zap.String("channel", c.id))
+	default:
+		ack()
+	}
+}
+
+// routed is what became of a socket event.
+type routed int
+
+const (
+	routeDropped routed = iota // carries no message for the agent
+	routeQueued                // in the inbox; done is called once it is handled
+	routeFull                  // the inbox had no room
+)
+
+// routeEvent forwards a user message, with done set on it, and ignores
+// everything else.
+func (c *Channel) routeEvent(ctx context.Context, api slackevents.EventsAPIEvent, done func(error)) routed {
 	if api.Type != slackevents.CallbackEvent {
-		return
+		return routeDropped
 	}
 	inner, ok := api.InnerEvent.Data.(*slackevents.MessageEvent)
 	if !ok {
 		// Also accept an app mention, which is how a bot is addressed in a
 		// channel it is not a member of.
 		if mention, ok := api.InnerEvent.Data.(*slackevents.AppMentionEvent); ok {
-			c.deliver(ctx, mention.User, mention.Channel, mention.Text, mention.TimeStamp, mention.ThreadTimeStamp,
-				comms.AudienceUnknown, true)
+			return c.deliver(ctx, mention.User, mention.Channel, mention.Text, mention.TimeStamp, mention.ThreadTimeStamp,
+				comms.AudienceUnknown, true, done)
 		}
-		return
+		return routeDropped
 	}
 	// A bot's own messages come back on the socket; forwarding them would have
 	// KARMAX answering itself.
@@ -256,15 +307,15 @@ func (c *Channel) handleEvent(ctx context.Context, api slackevents.EventsAPIEven
 	self := c.botID
 	c.mu.RUnlock()
 	if inner.BotID != "" || inner.User == "" || inner.User == self {
-		return
+		return routeDropped
 	}
 	// Edits, deletions and joins arrive as messages with a subtype.
 	if inner.SubType != "" {
-		return
+		return routeDropped
 	}
 	audience := slackAudience(inner.ChannelType)
 	addressed := audience == comms.AudienceDM || (self != "" && strings.Contains(inner.Text, "<@"+self+">"))
-	c.deliver(ctx, inner.User, inner.Channel, inner.Text, inner.TimeStamp, inner.ThreadTimeStamp, audience, addressed)
+	return c.deliver(ctx, inner.User, inner.Channel, inner.Text, inner.TimeStamp, inner.ThreadTimeStamp, audience, addressed, done)
 }
 
 // slackAudience is who can read a Slack conversation, from the channel type
@@ -281,9 +332,9 @@ func slackAudience(channelType string) comms.Audience {
 	return comms.AudienceUnknown
 }
 
-func (c *Channel) deliver(ctx context.Context, user, channel, text, ts, threadTS string, audience comms.Audience, addressed bool) {
+func (c *Channel) deliver(ctx context.Context, user, channel, text, ts, threadTS string, audience comms.Audience, addressed bool, done func(error)) routed {
 	if strings.TrimSpace(text) == "" {
-		return
+		return routeDropped
 	}
 	msg := comms.Message{
 		ID: ts,
@@ -304,13 +355,16 @@ func (c *Channel) deliver(ctx context.Context, user, channel, text, ts, threadTS
 		Audience:    audience,
 		// A mention or a direct message speaks to KARMAX.
 		AddressedToUs: addressed,
+		Done:          done,
 	}
 	select {
 	case c.inbox <- msg:
+		return routeQueued
 	default:
 		// Dropped rather than blocking the socket: a full inbox means the agent
 		// is behind, and stalling the event pump would stop the acks too.
 		c.log.Warn("slack inbox is full; dropped a message", zap.String("channel", channel))
+		return routeFull
 	}
 }
 
