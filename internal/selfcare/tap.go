@@ -27,6 +27,7 @@ const (
 	KindRun      = "run"      // Path: a loop's name, "recipe:<name>" for a recipe
 	KindTurn     = "turn"     // Path: "turn:<agent>"
 	KindDelivery = "delivery" // Path: "delivery:<subscriber>/<event kind>"
+	KindCall     = "call"     // Path: the name of a service KARMAX depends on; see Called
 )
 
 // Outcome is one thing that failed or worked.
@@ -54,7 +55,7 @@ type logTap struct {
 	module string
 	mu     sync.Mutex
 	bad    []Outcome
-	good   map[string][]Outcome
+	good   map[string][]Outcome // by kind and path
 }
 
 func newLogTap(module string) *logTap {
@@ -110,23 +111,44 @@ func (t *logTap) record(e zapcore.Entry) {
 	if strings.HasPrefix(o.Path, ownPackage) {
 		return
 	}
+	o.Message = e.Message
+	t.keep(o)
+}
+
+func (t *logTap) keep(o Outcome) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if o.OK {
-		g := append(t.good[o.Path], o)
+		o.Message = ""
+		g := append(t.good[o.Kind+o.Path], o)
 		if len(g) > maxGood {
 			g = g[1:]
 		}
-		t.good[o.Path] = g
+		t.good[o.Kind+o.Path] = g
 		return
 	}
-	if o.Message = e.Message; len(o.Message) > maxMessage {
+	if len(o.Message) > maxMessage {
 		o.Message = o.Message[:maxMessage]
 	}
 	if len(t.bad) == maxLines {
 		t.bad = append(t.bad[:0], t.bad[1:]...)
 	}
 	t.bad = append(t.bad, o)
+}
+
+// Called records one call to a service KARMAX depends on, by the service's
+// name. The calls are what tells of a service that is down for everyone while
+// each caller quietly manages without it.
+func Called(service string, err error) {
+	if !Enabled() {
+		return
+	}
+	now := time.Now()
+	o := Outcome{Kind: KindCall, Path: service, OK: err == nil, At: now, Began: now}
+	if err != nil {
+		o.Message = err.Error()
+	}
+	processTap.keep(o)
 }
 
 // read returns what was logged before until, and keeps it: only drop forgets,

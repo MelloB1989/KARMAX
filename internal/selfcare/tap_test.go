@@ -1,6 +1,7 @@
 package selfcare
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -99,5 +100,23 @@ func TestTheTapIsOffUnlessSwitchedOn(t *testing.T) {
 	t.Setenv("KARMAX_SELFCHECK", "1")
 	if Tap(log) == log {
 		t.Error("switched on, the logger is not watched")
+	}
+}
+
+func TestCallsAreKeptOnlyWhenSwitchedOn(t *testing.T) {
+	was := processTap
+	t.Cleanup(func() { processTap = was })
+	processTap = newLogTap("m")
+	t.Setenv("KARMAX_SELFCHECK", "")
+	Called("a service", errors.New("402"))
+	if got := processTap.read(time.Now().Add(time.Hour)); len(got) != 0 {
+		t.Errorf("off, it kept %+v", got)
+	}
+	t.Setenv("KARMAX_SELFCHECK", "1")
+	Called("a service", errors.New("402"))
+	Called("a service", nil)
+	got := processTap.read(time.Now().Add(time.Hour))
+	if len(got) != 2 || got[0].Kind != KindCall || got[0].Message != "402" || got[0].OK || !got[1].OK {
+		t.Errorf("kept %+v", got)
 	}
 }
