@@ -382,7 +382,7 @@ func (ps *projState) pickerView(c *Ctx, w, h int) string {
 		}
 		bar := ""
 		if w >= 60 {
-			bar = barIn(t, progressColor(t, p.State, p.Counts), pct(done, total), 12) + " "
+			bar = slidingBar(c, "project/"+p.ID, progressColor(t, p.State, p.Counts), pct(done, total), 12) + " "
 		}
 		info := fmt.Sprintf("%d/%d merged · %d agents · lead %s", done, total, len(p.Agents), cmpStr(p.LeadState, "—"))
 		if p.Blocked > 0 {

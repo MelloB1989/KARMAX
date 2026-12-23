@@ -51,11 +51,26 @@ func (ps *projState) noteDetail(d *fleetapi.ProjectDetail, c *Ctx) {
 	for _, m := range d.Milestones {
 		if s, ok := was[m.ID]; ok && s != m.State {
 			c.Motion.Start("pulse/milestone/"+m.ID, pulseFor)
-			if m.State == "done" {
-				c.Motion.Start("sparkle/"+m.ID, sparkleFor)
-			}
 		}
 	}
+	full := completed(ps.detail)
+	for id, ok := range completed(d) {
+		if was, known := full[id]; ok && known && !was {
+			c.Motion.Start("sparkle/milestone/"+id, sparkleFor)
+		}
+	}
+}
+
+// completed says of each milestone whether all of it is done.
+func completed(d *fleetapi.ProjectDetail) map[string]bool {
+	out := map[string]bool{}
+	for _, m := range d.Milestones {
+		out[m.ID] = m.State == "done"
+	}
+	for _, m := range d.Summary.Milestones {
+		out[m.ID] = out[m.ID] || m.Total > 0 && m.Done >= m.Total
+	}
+	return out
 }
 
 // pulseColor is the highlight of a row that came to state s.
@@ -102,6 +117,35 @@ func gliding(c *Ctx, key string, x float64) float64 {
 		return math.Round(v*10) / 10
 	}
 	return x
+}
+
+// slidingBar is barIn on its way to pct; a sparkle runs along it when what it
+// measures was just completed. Light only ever brightens col: the hue is the state's.
+func slidingBar(c *Ctx, key string, col color.Color, pct float64, w int) string {
+	x := c.Motion.Spring("bar/"+key, pct)
+	p, sparkle := c.Motion.Run("sparkle/" + key)
+	if w <= 0 || x == pct && !sparkle {
+		return barIn(c.Theme, col, pct, w)
+	}
+	eighths := int(math.Round(math.Max(0, math.Min(x, 100)) / 100 * float64(w*8)))
+	full := eighths / 8
+	at := p*float64(w+4) - 2
+	var b strings.Builder
+	for i := range full {
+		cell, fg := "█", col
+		if sparkle {
+			fg = motion.Fade(col, color.White, 0.8*lightAt(float64(i), at, 3))
+			if i == int(math.Round(at)) {
+				cell = "✦"
+			}
+		}
+		b.WriteString(paint(fg, cell))
+	}
+	if part := eighths % 8; part > 0 {
+		b.WriteString(paint(col, string([]rune("▏▎▍▌▋▊▉")[part-1])))
+		full++
+	}
+	return b.String() + paint(c.Theme.Line, strings.Repeat("░", w-full))
 }
 
 // scrolledTo is scrolled, easing to *top.

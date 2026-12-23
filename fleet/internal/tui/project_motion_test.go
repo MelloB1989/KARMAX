@@ -265,3 +265,123 @@ func TestPassKeepsEveryLinesWidth(t *testing.T) {
 		}
 	}
 }
+
+// finish merges every task of m1 and blocks m2-cart, as the next poll tells it.
+func (m *movie) finish() {
+	d := m.detail()
+	for i := range d.Tasks {
+		switch {
+		case d.Tasks[i].Milestone == "m1":
+			d.Tasks[i].State = "merged"
+		case d.Tasks[i].ID == "m2-cart":
+			d.Tasks[i].State = "blocked"
+		}
+	}
+	for i := range d.Milestones {
+		if d.Milestones[i].ID == "m1" {
+			d.Milestones[i].State = "done"
+		}
+	}
+	for i := range d.Summary.Milestones {
+		if x := &d.Summary.Milestones[i]; x.ID == "m1" {
+			x.Done, x.State = x.Total, "done"
+		}
+	}
+	d.Summary.Queue = 9
+	m.send(projDetailMsg{id: "shop", d: d})
+}
+
+func lineWith(t *testing.T, v, s string) string {
+	t.Helper()
+	for _, l := range strings.Split(v, "\n") {
+		if strings.Contains(ansi.Strip(l), s) {
+			return l
+		}
+	}
+	t.Fatalf("no line with %q:\n%s", s, ansi.Strip(v))
+	return ""
+}
+
+func TestAMilestoneCompletingSlidesPulsesAndSparkles(t *testing.T) {
+	t.Parallel()
+	m := newMovie(t, 80, 24).load()
+	m.finish()
+	filled := func(v string) int { l := lineWith(t, v, "m1 Accounts"); return 10 - strings.Count(l, "░") }
+	last := 0
+	for i := range 6 {
+		v := m.at(ms(60))
+		if n := filled(v); n < last {
+			t.Errorf("the bar shrank from %d to %d", last, n)
+		} else {
+			last = n
+		}
+		if i == 2 { // 180 ms in
+			golden(t, "motion_milestone_80x24", v)
+		}
+	}
+	if v := m.at(ms(100)); !strings.Contains(lineWith(t, v, "m1 Accounts"), "✦") {
+		t.Errorf("no sparkle on the bar:\n%s", v)
+	}
+	if got := m.at(time.Second); got != m.still() {
+		t.Errorf("the overview is not at rest:\n%s", got)
+	}
+}
+
+func TestARowPulsesInItsNewStatesColor(t *testing.T) {
+	t.Parallel()
+	m := newMovie(t, 80, 24).load()
+	m.finish()
+	th := m.a.c.Theme
+	first := lineWith(t, view(m.a), "Cart service")
+	if want := paint(th.Alert, "Cart service"); !strings.Contains(first, want) {
+		t.Errorf("a blocked row does not start red: %q", first)
+	}
+	m.at(ms(400))
+	mid := lineWith(t, view(m.a), "Cart service")
+	m.at(ms(300))
+	end := lineWith(t, view(m.a), "Cart service")
+	if mid == first || mid == end || !strings.Contains(end, paint(th.Text, "Cart service")) {
+		t.Errorf("the pulse does not fade back:\n%q\n%q\n%q", first, mid, end)
+	}
+}
+
+func TestTaskDetailOpensFromItsRow(t *testing.T) {
+	t.Parallel()
+	m := newMovie(t, 80, 24).load()
+	was := strings.Split(m.still(), "\n")
+	row := slices.IndexFunc(was, func(l string) bool { return strings.Contains(l, "▸ ") && strings.Contains(l, "m1-schema") })
+	m.send(keyMsg("enter"))
+	if m.a.pass.kind != grow || m.a.pass.row != row {
+		t.Fatalf("opens from row %d, the task is on %d", m.a.pass.row, row)
+	}
+	golden(t, "motion_open_80x24", m.at(ms(40)))
+	if got := m.at(ms(150)); got != m.still() {
+		t.Error("the detail did not finish opening")
+	}
+	m.send(keyMsg("esc"))
+	if m.a.pass.kind != shrink {
+		t.Error("esc does not close it to its row")
+	}
+	m.at(ms(200))
+	if v := m.still(); v != strings.Join(was, "\n") {
+		t.Errorf("not back on the overview:\n%s", v)
+	}
+}
+
+func TestWorkingTasksBreatheAndIdleOnesDoNot(t *testing.T) {
+	t.Parallel()
+	m := newMovie(t, 80, 24).load()
+	frame := func() (string, string) {
+		v := view(m.a)
+		return lineWith(t, v, "Cart service"), lineWith(t, v, "Pricing rules")
+	}
+	w1, i1 := frame()
+	m.at(ms(500))
+	w2, i2 := frame()
+	if w1 == w2 || i1 != i2 {
+		t.Errorf("working moved: %v, in review moved: %v", w1 != w2, i1 != i2)
+	}
+	if d := m.a.tickDue.Sub(m.now); d < motion.AmbientEvery {
+		t.Errorf("a pulse alone asks for a frame every %v", d)
+	}
+}
