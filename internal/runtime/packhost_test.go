@@ -146,13 +146,17 @@ func TestATurnGetsThePackOfWhoItAnswers(t *testing.T) {
 	}
 
 	// What the operator asks outside any chat, as in the app, is theirs too. An
-	// event nobody asked about is kept to its company.
+	// event nobody asked about is nobody's: it is not taken for the operator's.
 	if got := turn(memory.WithSource(context.Background(), memory.Internal("app"))); !strings.Contains(got, "Work of chat-b") {
 		t.Errorf("the operator, in the app: %s", got)
 	}
 	alarm := memory.SourceOf(bus.NewEvent(bus.EventWebhookFired, packAgent, map[string]any{"source": "alarms"}))
-	if got := turn(memory.WithSource(context.Background(), alarm)); !strings.Contains(got, "# KARMAX memory") || strings.Contains(got, "Work of") {
-		t.Errorf("an event of no known company: %s", got)
+	placed := alarm
+	placed.Boundary = "acme"
+	for name, src := range map[string]memory.Source{"no known company": alarm, "a known company": placed} {
+		if got := turn(memory.WithSource(context.Background(), src)); got != turnText+"\n"+userText {
+			t.Errorf("an event of %s: %s", name, got)
+		}
 	}
 
 	// The operator's chat is not the operator when nothing vouches for the
@@ -206,10 +210,25 @@ func TestATaskRoundGetsAPack(t *testing.T) {
 	if _, err := rec.AddNote(context.Background(), work.Note{Boundary: "acme", Text: "The office is shut.", ExpiresAt: time.Now().Add(time.Hour).Unix()}); err != nil {
 		t.Fatal(err)
 	}
-	mine := store.Task{ID: "t1", AgentID: packAgent, SessionKey: "task:t1", Workdir: dir}
+	// What the operator asked in the app is a request of its own kind.
+	if _, err := st.StartAgentTurn(store.AgentTurn{ID: "turn-1", AgentID: packAgent, EventID: "chat-1", EventKind: agent.RequestChat, EventJSON: "{}", Attempt: 1, StartedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.StartAgentTurn(store.AgentTurn{ID: "turn-2", AgentID: packAgent, EventID: "ask-1", EventKind: agent.RequestAsk, EventJSON: "{}", Attempt: 1, StartedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	mine := store.Task{ID: "t1", AgentID: packAgent, SessionKey: "task:t1", Workdir: dir, RequestID: "chat-1"}
 	got := rt.taskWithPack(context.Background(), mine, "Continue this task.")
 	if !strings.Contains(got, "The office is shut.") || !strings.HasSuffix(got, "Continue this task.") {
 		t.Errorf("%s", got)
+	}
+	// With nowhere to report and nobody known to have asked, it is nobody's.
+	for _, req := range []string{"", "ask-1", "gone"} {
+		orphan := mine
+		orphan.RequestID = req
+		if got := rt.taskWithPack(context.Background(), orphan, "Continue."); got != "Continue." {
+			t.Errorf("a task of request %q: %s", req, got)
+		}
 	}
 	theirs := mine
 	theirs.ChannelID, theirs.Target = "me", "chat-b"

@@ -178,7 +178,7 @@ func (rt *KarmaxRuntime) packArrived(session string) {
 // as it is: a pack might tell somebody what is not theirs.
 func (rt *KarmaxRuntime) turnWithPack(ctx context.Context, key, text string) string {
 	src := memory.SourceFrom(ctx)
-	if rt.packHandler() == nil || src.Audience == "" {
+	if rt.packHandler() == nil || src.Conversation == "" && !src.Operator {
 		return text
 	}
 	s := pack.Session{ID: key, Kind: work.Orchestrator, Boundary: src.Boundary, Item: src.Item, HasRules: true, HasAbout: true,
@@ -216,6 +216,11 @@ func (rt *KarmaxRuntime) taskWithPack(ctx context.Context, t store.Task, prompt 
 	}
 	switch {
 	case t.Target == "":
+		// It reports to the app. That does not say the operator asked for it:
+		// a turn that somebody else's message started makes tasks too.
+		if !rt.askedInTheApp(t.RequestID) {
+			return prompt
+		}
 		s.Asker.Operator = true
 	case t.RequestID != "" && rt.packs.isOwn(ownRequest(t.RequestID)):
 		s.Asker = memory.Asker{Operator: true, Conversation: conversation}
@@ -223,6 +228,15 @@ func (rt *KarmaxRuntime) taskWithPack(ctx context.Context, t store.Task, prompt 
 		s.Asker.Conversation = conversation
 	}
 	return rt.packFor(ctx, s) + prompt
+}
+
+// askedInTheApp reports a request the operator made in the app.
+func (rt *KarmaxRuntime) askedInTheApp(request string) bool {
+	if request == "" {
+		return false
+	}
+	turn, ok, err := rt.store.AgentTurnByEvent(request)
+	return err == nil && ok && turn.EventKind == agent.RequestChat
 }
 
 // channelType is the kind of channel a configured channel is.
