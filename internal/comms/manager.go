@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -701,6 +702,21 @@ func sentMessageID(answer []byte) string {
 // not thread and the post falls back to a plain send (ProducerLoop otherwise).
 func WithProducer(ctx context.Context, producer string) context.Context {
 	return context.WithValue(ctx, producerKey{}, producer)
+}
+
+// ChannelWarnings is every registered channel's standing set-up problem,
+// each naming its channel, sorted.
+func (m *Manager) ChannelWarnings() []string {
+	var out []string
+	for id, e := range m.snapshotEntries() {
+		if w, ok := e.channel.(Warner); ok {
+			for _, s := range w.Warnings() {
+				out = append(out, id+": "+s)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // HasChannel reports whether id names a registered channel, so callers can

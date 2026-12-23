@@ -1,0 +1,50 @@
+package whatsapp
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/comms/commstest"
+	"go.uber.org/zap"
+)
+
+// scriptedWacli is a wacli whose `send` answers as told and records each file
+// it is given in files.
+func scriptedWacli(t *testing.T, result commstest.SendResult) (bin, files string) {
+	t.Helper()
+	dir := t.TempDir()
+	bin, files = filepath.Join(dir, "wacli"), filepath.Join(dir, "files")
+	answer := map[commstest.SendResult]string{
+		commstest.SendOK:          `echo '{"ok": true, "message": {"id": "3EB0AAA"}}'`,
+		commstest.SendRateLimited: `echo 'client is not connected'; exit 1`,
+		commstest.SendRejected:    `echo 'recipient is not on WhatsApp'; exit 1`,
+		commstest.SendTimeout:     `sleep 2; echo '{"ok": true}'`,
+	}[result]
+	script := "#!/bin/bash\nfor a in \"$@\"; do if [ \"$prev\" = --media ]; then echo \"$a\" >> " + files + "; fi; prev=$a; done\n" + answer + "\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin, files
+}
+
+func (*wacliProvider) Send(t *testing.T, result commstest.SendResult) error {
+	quickRetries(t)
+	bin, _ := scriptedWacli(t, result)
+	w := New("acct-a", bin, "", "", zap.NewNop())
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	return w.Send(ctx, "15550009999@s.whatsapp.net", "hello")
+}
+
+func (*wacliProvider) SendChannel(t *testing.T) (comms.Channel, func() int) {
+	bin, files := scriptedWacli(t, commstest.SendOK)
+	return New("acct-a", bin, "", "", zap.NewNop()), func() int {
+		b, _ := os.ReadFile(files)
+		return strings.Count(string(b), "\n")
+	}
+}

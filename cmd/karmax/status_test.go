@@ -75,3 +75,14 @@ func TestStatusTellsOfMemoryWritesOnlyWhenThereIsSomethingToTell(t *testing.T) {
 		t.Errorf("status:\n%s", out)
 	}
 }
+
+// A webhook channel without a token is named in status and stops "all healthy".
+func TestAChannelSetUpUnsafelyNeedsAttention(t *testing.T) {
+	loops := `"loops":[{"name":"watch"}]`
+	sys := strings.Replace(cleanSystem, `"finished_one_shots":[]`,
+		`"finished_one_shots":[],"channel_warnings":["bridge: no inbound_token: anyone who finds its address can post as anyone; set one"]`, 1)
+	out := statusText(t, `{`+loops+`,`+sys+`}`)
+	if strings.Contains(out, "all healthy") || !strings.Contains(out, "bridge: no inbound_token") {
+		t.Errorf("status:\n%s", out)
+	}
+}
