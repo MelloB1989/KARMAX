@@ -375,9 +375,10 @@ func redeliveredNote(b *turnBatch) string {
 	sent := list("Already sent since it began. Do not send these again:", store.SendSent)
 	unknown := list("May or may not have been sent. Look at the conversation first, and send one only if it is not there:", store.SendUnknown)
 	if !sent && !unknown {
-		s.WriteString(" Nothing is on record as sent, but something else may have been done: check before you repeat an action.")
+		s.WriteString(" Nothing is on record as sent.")
 	}
-	s.WriteString("\n")
+	// A shell command, or a tool that records only what succeeded, leaves no mark.
+	s.WriteString("\nSomething else may have been done without a record: check before you repeat an action.\n")
 	return s.String()
 }
 

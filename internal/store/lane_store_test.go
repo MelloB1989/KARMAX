@@ -264,3 +264,37 @@ func TestAFullDatabaseRefusesWhole(t *testing.T) {
 		t.Fatalf("with room again: %v %v", st, err)
 	}
 }
+
+// Switched off and on again, with the event still not finished: the recovery
+// sends it back, and it must be taken.
+func TestAReleasedEventCanBeTakenAgain(t *testing.T) {
+	s := laneStore(t)
+	add := func(status string) string {
+		got, err := s.AddLaneEvent(LaneEvent{EventID: "e1", AgentID: "a", Lane: "l", Pos: 1, EventJSON: "{}", Status: status})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	add("")
+	if n, err := s.ReleaseLanes("a"); err != nil || n != 1 {
+		t.Fatalf("released %d %v", n, err)
+	}
+	if got := add(""); got != LaneAdded {
+		t.Fatalf("taken again: %s", got)
+	}
+	if evs, _, err := s.OpenLanes("a"); err != nil || len(evs) != 1 || evs[0].EventJSON != "{}" {
+		t.Fatalf("open: %+v %v", evs, err)
+	}
+}
+
+// Its turn ended before the disk would take it, so it is stored over.
+func TestAnEventCanBeStoredClosed(t *testing.T) {
+	s := laneStore(t)
+	if got, err := s.AddLaneEvent(LaneEvent{EventID: "e1", AgentID: "a", Lane: "l", Status: LaneDone}); err != nil || got != LaneAdded {
+		t.Fatal(got, err)
+	}
+	if got, _ := s.AddLaneEvent(LaneEvent{EventID: "e1", AgentID: "a", Lane: "l"}); got != LaneClosed {
+		t.Fatalf("a repeat of it is %s", got)
+	}
+}

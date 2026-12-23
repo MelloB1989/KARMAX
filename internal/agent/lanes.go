@@ -168,6 +168,7 @@ func (b *turnBatch) evts() []bus.Event {
 type sessionAsk struct {
 	rank  int
 	pos   int64
+	at    time.Time
 	grant chan struct{}
 }
 
@@ -193,6 +194,7 @@ type lanes struct {
 	lastPos int64
 	closed  bool
 	loading bool
+	early   []*waiting // see leaveToLoad
 	wake    func()
 	// owed are writes the disk refused, oldest first.
 	owed     []func() error
@@ -224,8 +226,17 @@ func (l *lanes) accept(e bus.Event) error {
 	w := l.newWaiting(e, l.clock.Now())
 	l.mu.Lock()
 	if l.closed {
+		w.pos = l.nextPos()
 		l.mu.Unlock()
-		return fmt.Errorf("agent %s is stopping", l.a.def.ID)
+		// The agent is stopped, perhaps for longer than the bus keeps trying.
+		// On disk the event waits for the next start.
+		if _, err := l.st.AddLaneEvent(w.row(l.a.def.ID)); err != nil {
+			return fmt.Errorf("agent %s is stopped: %w", l.a.def.ID, err)
+		}
+		if next := l.a.laneSet(); next != nil && next != l {
+			return next.accept(e) // it started meanwhile, and may have read the disk already
+		}
+		return nil
 	}
 	if l.known[e.ID] != nil {
 		l.mu.Unlock()
@@ -251,11 +262,12 @@ func (l *lanes) accept(e bus.Event) error {
 			}
 			return l.saveWaiting(w)
 		})
-	case state == store.LaneClosed || (state == store.LaneOpen && l.isLoading()):
-		// Finished already, or left from the last run: load has it.
+	case state == store.LaneClosed:
 		l.mu.Lock()
 		delete(l.known, e.ID)
 		l.mu.Unlock()
+		return nil
+	case state == store.LaneOpen && l.leaveToLoad(w):
 		return nil
 	default:
 		w.saved = true
@@ -526,7 +538,11 @@ func (l *lanes) startNext(now time.Time, paused bool) bool {
 	}
 	if !l.busy {
 		for _, s := range l.asks {
-			better(&candidate{ask: s, rank: s.rank, pos: s.pos, session: true})
+			c := &candidate{ask: s, rank: s.rank, pos: s.pos, session: true}
+			if c.rank == rankOther && now.Sub(s.at) >= laneUrgentAge {
+				c.rank = rankUrgent
+			}
+			better(c)
 		}
 	}
 	if best == nil {
@@ -842,13 +858,19 @@ func (l *lanes) prune() {
 // in other lanes does not.
 func (l *lanes) load(hold bool) {
 	id := l.a.def.ID
+	seen := map[string]bool{}
 	defer func() {
 		l.mu.Lock()
 		l.loading = false
-		l.mu.Unlock()
-		if !hold {
-			l.pump()
+		for _, w := range l.early {
+			if !seen[w.evt.ID] && l.known[w.evt.ID] == nil {
+				l.known[w.evt.ID] = w
+				l.enqueue(w)
+			}
 		}
+		l.early = nil
+		l.mu.Unlock()
+		l.pump()
 	}()
 	// First, so the older start-up recovery finds none of these running.
 	if err := l.st.OwnLaneTurns(id); err != nil {
@@ -867,6 +889,7 @@ func (l *lanes) load(hold bool) {
 	inBatch := map[string]string{}
 	var last int64
 	for _, r := range rows {
+		seen[r.EventID] = true
 		var e bus.Event
 		if err := json.Unmarshal([]byte(r.EventJSON), &e); err != nil || e.ID != r.EventID {
 			l.log.Error("a stored event is unreadable", zap.String("event", r.EventID), zap.Error(err))
@@ -1095,7 +1118,7 @@ func (l *lanes) enter(ctx context.Context, rank int, limit time.Duration) (leave
 		l.mu.Unlock()
 		return func() {}
 	}
-	s := &sessionAsk{rank: rank, pos: l.nextPos(), grant: make(chan struct{})}
+	s := &sessionAsk{rank: rank, pos: l.nextPos(), at: l.clock.Now(), grant: make(chan struct{})}
 	l.asks = append(l.asks, s)
 	l.mu.Unlock()
 	l.pump()
@@ -1176,10 +1199,18 @@ func (l *lanes) recordSend(b *turnBatch, channelID, chat, thread, content string
 	}
 }
 
-func (l *lanes) isLoading() bool {
+// leaveToLoad gives up an event that was on disk already while load is still
+// reading it: load knows what turn it was in. It reports false once load is over.
+func (l *lanes) leaveToLoad(w *waiting) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.loading
+	w.saved = true
+	if !l.loading {
+		return false
+	}
+	delete(l.known, w.evt.ID)
+	l.early = append(l.early, w)
+	return true
 }
 
 // setCurrent makes to the turn holding the session, if from is.

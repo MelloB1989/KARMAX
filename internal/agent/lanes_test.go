@@ -158,7 +158,9 @@ type laneRig struct {
 	session *session
 	chats   *chats
 	prepare func(*Agent)
-	stop    context.CancelFunc
+	// noEngine leaves the agent as the runtime has it just after the start.
+	noEngine bool
+	stop     context.CancelFunc
 }
 
 const operatorChat = "op"
@@ -205,7 +207,9 @@ func (r *laneRig) boot() {
 	}
 	a.memoryModel, a.summaryModel = nil, nil
 	r.a, r.st, r.stop = a, s, stop
-	a.SetHarnessBrain(NewHarnessBrain(r.session, "k", "agent", nil))
+	if !r.noEngine {
+		a.SetHarnessBrain(NewHarnessBrain(r.session, "k", "agent", nil))
+	}
 }
 
 func (r *laneRig) send(evs ...bus.Event) {

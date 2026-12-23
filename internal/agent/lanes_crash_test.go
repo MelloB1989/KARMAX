@@ -79,18 +79,18 @@ func (m *mortal) EndTurnSend(id string, sent bool) error {
 
 // mortalAgent is laneAgent whose process can be killed, and booted again.
 func mortalAgent(t *testing.T, coalesce string) (*laneRig, func() *mortal) {
-	var m *mortal
+	var m atomic.Pointer[mortal]
 	r := laneAgent(t, coalesce, func(a *Agent) {
-		m = &mortal{laneStore: a.store}
-		mine := m
-		a.laneDeps.store, a.laneDeps.step = m, m.at
+		mine := &mortal{laneStore: a.store}
+		m.Store(mine)
+		a.laneDeps.store, a.laneDeps.step = mine, mine.at
 		send := a.commsSend
 		a.SetCommsSend(func(channel, target, content string) error {
 			mine.park()
 			return send(channel, target, content)
 		})
 	})
-	return r, func() *mortal { return m }
+	return r, m.Load
 }
 
 // killSession lets the dead process's turn go nowhere, and gives the next one
@@ -274,33 +274,44 @@ func TestAnEventThatKeepsKillingTheProcessIsGivenUpAlone(t *testing.T) {
 	r.waitScreened(2)
 	deadly()
 	release()
-	served := 0
+	var served atomic.Int32
 	for range 4 {
 		if !waitFor(5*time.Second, func() bool { return proc().dead.Load() }) {
 			break
 		}
-		old := r.session
-		r.session = &session{}
-		next := r.session
-		next.during = func(p string) {
+		r.session = &session{during: func(p string) {
+			m := proc()
 			if strings.Contains(p, "POISON") {
-				proc().dead.Store(true)
+				m.dead.Store(true)
 			}
-			proc().park()
+			m.park()
 			if strings.Contains(p, "a fair question") {
-				served++
+				served.Add(1)
 			}
-		}
-		_ = old
+		}}
 		r.boot()
 	}
 	r.waitIdle()
-	if served != 1 {
-		t.Fatalf("the good one was served %d times", served)
+	if n := served.Load(); n != 1 {
+		t.Fatalf("the good one was served %d times", n)
 	}
 	row, _, _ := r.st.AgentTurnByEvent(bad.ID)
 	if row.Status != store.TurnDead {
 		t.Fatalf("the bad one is %q", row.Status)
+	}
+}
+
+// restart starts a stopped agent, as it does itself after errors.
+func (r *laneRig) restart() {
+	r.t.Helper()
+	// Its models are off before its first turn reads them.
+	r.a.laneDeps.step = func(step string) {
+		if step == "claimed" {
+			r.a.memoryModel, r.a.summaryModel = nil, nil
+		}
+	}
+	if err := r.a.Start(context.Background()); err != nil {
+		r.t.Fatal(err)
 	}
 }
 
@@ -326,10 +337,7 @@ func TestARestartMidTurnRunsItOnceMore(t *testing.T) {
 	r.session.mu.Lock()
 	r.session.gate = nil
 	r.session.mu.Unlock()
-	if err := r.a.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	r.a.memoryModel, r.a.summaryModel = nil, nil
+	r.restart()
 	r.waitTurns(2)
 	r.waitIdle()
 	if got := r.chats.all(); len(got) != 1 || len(r.session.turns()) != 2 {
@@ -458,4 +466,45 @@ func TestAFullDiskLosesNothingAndRepeatsNothing(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The agent restarts itself after errors, minutes later when they keep coming.
+// The bus gives up on an event within seconds.
+func TestWhatArrivesWhileTheAgentIsStoppedRunsWhenItStarts(t *testing.T) {
+	r := laneAgent(t, "0s", nil)
+	if err := r.a.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	r.send(says(operatorChat, "while you were out"))
+	r.restart()
+	r.waitTurns(1)
+	r.waitIdle()
+	if got := r.chats.all(); len(got) != 1 {
+		t.Fatalf("answers %q", got)
+	}
+}
+
+// After a crash, what was left waits for the agent's own engine rather than
+// being answered by the fallback, but not for ever.
+func TestWhatIsLeftWaitsForTheEngine(t *testing.T) {
+	r, proc := mortalAgent(t, "0s")
+	r.session.hold()
+	r.send(says(operatorChat, "before the crash"))
+	r.waitTurns(1)
+	proc().dead.Store(true)
+
+	r.session = &session{}
+	r.noEngine = true
+	r.boot()
+	l := r.a.laneSet()
+	time.Sleep(30 * time.Millisecond)
+	l.mu.Lock()
+	busy := l.busy
+	l.mu.Unlock()
+	if busy {
+		t.Fatal("it ran before the engine was there")
+	}
+	r.a.SetHarnessBrain(NewHarnessBrain(r.session, "k", "agent", nil))
+	r.waitTurns(1)
+	r.waitIdle()
 }
