@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/sources"
 )
@@ -134,7 +135,9 @@ func Event(account string, n Notification, d Detail) sources.Event {
 	}
 
 	return sources.Event{
-		Conversation: Conversation(repo, number, n.ID, firstNonEmptyString(d.CommentAuthor, d.Author)),
+		Conversation:  Conversation(repo, number, n.ID, firstNonEmptyString(d.CommentAuthor, d.Author)),
+		Audience:      repoAudience(n.Repository.Private),
+		AddressedToUs: askedOfUs(n.Reason),
 
 		Source:   "github",
 		Account:  account,
@@ -336,4 +339,22 @@ func firstNonEmptyString(vs ...string) string {
 		}
 	}
 	return ""
+}
+
+// repoAudience is who can read a repository's threads.
+func repoAudience(private bool) comms.Audience {
+	if private {
+		return comms.AudienceGroup
+	}
+	return comms.AudiencePublic
+}
+
+// askedOfUs reports whether GitHub notified the account because something
+// was asked of it, rather than because it watches the thread.
+func askedOfUs(reason string) bool {
+	switch reason {
+	case "mention", "team_mention", "review_requested", "assign", "approval_requested":
+		return true
+	}
+	return false
 }

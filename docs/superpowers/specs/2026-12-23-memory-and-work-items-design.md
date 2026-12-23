@@ -107,19 +107,29 @@ that both the agent router and a loop get is resolved once; the second waits up 
 
 1. **Boundary gate.** Merge only within one chat, or when both boundaries are known and equal.
 2. **Facts.** A known ref joins its item. If several match, join the most recent and link the rest. Never fuse items.
+   Not facts: a calendar series (its occurrence is one), the same sender repeating a long text, `name#12` without a
+   repository. A quoted message is a fact for 6 hours, then a hint. In the edge cases, loose facts in code made five of
+   the six wrong joins, the model one.
 3. **System objects with different ids** are different items; the model isn't asked.
-4. **Shortlist** 12 open items in the boundary by words and recency in the chat. On 70 labelled pairs that held the
-   right one 64 times; with embeddings, 60.
+4. **Shortlist** 12 open items in the boundary by words, recency in the chat and embeddings when available, in a fixed
+   order: another order changed 12% of decisions. With the cuts below, 12 finds more than 6; without embeddings recall
+   fell from 83% to 80%.
 5. **One `rt.decide` call per event**, 6 s limit: a choice, "which item, or new", plus a yes/no question per item. Only
    the chosen item's own `Answer.Noul` counts:
 
 |Value|Result|
 |---|---|
-|≥ 0.86|join|
-|0.50 to 0.86|new item with a visible "possibly related" link|
+|≥ 0.84|join|
+|≥ 0.70, and the item holds the message just before this one in the same chat, at most 2 min earlier|join|
+|within 0.04 of the cut that applies|ask twice more, take the median|
+|0.50 to the cut|new item with a visible "possibly related" link|
 |< 0.50|new item|
 |error, timeout|new item, asked again when the model returns if nothing was done on it|
 
+- **Every other item at 0.86 or more is linked**, so a message about two things reaches both.
+- **A decision is stored with its event** and reused for every retry, crash and replay: 5 to 6% of identical requests
+  cross a cut within five runs. Old events are never routed again in bulk; `join` and `split` change the past.
+- **An alarm, a renamed repository or a PR that replaces another** opens its own item and asks for a link, not a join.
 - **New items** are created one at a time per boundary, after asking about any that appeared since the shortlist.
 - **A judged ref is not a fact** until a person, the owner or a second independent fact confirms it.
 - **Version pin.** `KARMAX_WORK_MODEL` holds the tuned version, `jev-1.14.0`. If `Decision.Model` differs, routing
@@ -133,6 +143,11 @@ that both the agent router and a loop get is resolved once; the second waits up 
 clear minutes; a critical alarm still firing gets one every 6 h. Repeats are still screened, so an OK clears its page.
 
 **Fleet status.** Only questions, failures and completion start a turn.
+
+**Evidence.** Tuned on one week of real messages, tested on a later one it had not seen: 239 of 249 joins right, 1
+clearly wrong, 70% of follow-ups found (55% before tuning). A model was the judge. Joining across channels is not
+proven: 14 of 577 follow-ups needed it. Long chat items drift from topic to topic, so a chat item is a conversation, not
+one piece of work; closing it after a quiet gap or 12 messages is to be measured in shadow.
 
 **Shadow** only logs. `karmax work shadow review` lets a person mark the joins.
 
@@ -385,7 +400,7 @@ hook from its owner.
 |9. Self-check, then self-shipping|K|drill passes|
 |10. Session per boundary|D, G|compared with the fork's|
 
-**Routing gate:** track E's measure. Recall (43% in replay) is reported only.
+**Routing gate:** track E's measure. Recall (70% on an unseen week) is reported only.
 
 |Also measured|Today|Target|
 |---|---|---|

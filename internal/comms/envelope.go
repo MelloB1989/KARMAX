@@ -109,6 +109,9 @@ func InboundFromEvent(evt bus.Event) (InboundMessage, bool) {
 		in.Channel = str("source")
 		in.From = Sender{ID: conv.Person}
 		in.Text = str("summary")
+		if in.Account == "" {
+			in.Account = evt.Meta["account"]
+		}
 	default:
 		return InboundMessage{}, false
 	}
