@@ -13,5 +13,5 @@ func TestGithubSourceConforms(t *testing.T) {
 		comms.CapAccounts:        comms.Unsupported("a notification names the repository thread, not the account that saw it, so two accounts share a conversation"),
 		comms.CapAudience:        comms.Unsupported("a repository is never a DM, so a DM cannot be reported"),
 		comms.CapUnknownAudience: comms.Unsupported("a repository is always public or private, never unknown"),
-	}, commstest.NotChecked))
+	}, "no fake provider for this source yet"))
 }

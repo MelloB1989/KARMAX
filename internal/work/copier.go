@@ -46,6 +46,9 @@ type Copier struct {
 	// kept: this install's row is in GitLoom, as last seen at checked.
 	kept, blocked bool
 	checked       time.Time
+	// marking is the install row this process is writing. It is the same one
+	// on every try: an answer can be lost though the write was stored.
+	marking marker
 }
 
 func NewCopier(e *Engine, c StateClient) *Copier { return &Copier{e: e, c: c} }

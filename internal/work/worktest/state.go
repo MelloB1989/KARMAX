@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -108,31 +109,46 @@ func (s *StateServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		answer(status, m)
 	}
+	// The gateway's own answers carry no error envelope, only a message.
+	gateway := func(status int, msg string) { answer(status, map[string]string{"message": msg}) }
 	q, now := r.URL.Query(), s.now().UTC()
+	route := r.URL.Path == "/v1/state" && r.Method == http.MethodGet ||
+		strings.HasPrefix(r.URL.Path, "/v1/state/") && (r.Method == http.MethodGet || r.Method == http.MethodPut)
 	switch {
 	case s.down:
 		fail(http.StatusServiceUnavailable, "unavailable")
 		return
-	case r.Header.Get("Authorization") != "Bearer "+StateKey:
-		fail(http.StatusUnauthorized, "unauthorized")
+	case r.Header.Get("Authorization") == "":
+		gateway(http.StatusUnauthorized, "Unauthorized")
 		return
-	case s.old || !strings.HasPrefix(r.URL.Path, "/v1/state"):
-		fail(http.StatusNotFound, "not_found")
+	case r.Header.Get("Authorization") != "Bearer "+StateKey:
+		gateway(http.StatusForbidden, "Forbidden")
+		return
+	case s.old || !route:
+		gateway(http.StatusNotFound, "Not Found")
 		return
 	case q.Get("namespace") != StateNamespace:
 		fail(http.StatusBadRequest, "invalid_namespace")
 		return
 	}
-	live := func(row StateRow) bool { return row.ExpiresAt == nil || row.ExpiresAt.After(now) }
+	// A row is hidden from its expiry on, and gone from its purge time on.
+	live := func(row StateRow) bool {
+		return (row.ExpiresAt == nil || row.ExpiresAt.After(now)) && (row.PurgeAfter == nil || row.PurgeAfter.After(now))
+	}
 
 	if r.URL.Path == "/v1/state" {
 		if s.noList {
 			fail(http.StatusInternalServerError, "internal")
 			return
 		}
-		limit, _ := strconv.Atoi(q.Get("limit"))
-		if limit <= 0 {
-			limit = 100
+		limit := 100
+		if l := q.Get("limit"); l != "" {
+			n, err := strconv.Atoi(l)
+			if err != nil || n <= 0 {
+				fail(http.StatusBadRequest, "invalid_limit")
+				return
+			}
+			limit = n
 		}
 		var keys []string
 		for k, row := range s.rows {
@@ -141,8 +157,9 @@ func (s *StateServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		sort.Strings(keys)
+		// A full page has a cursor even when nothing follows it.
 		next := ""
-		if limit = min(limit, 1000); len(keys) > limit {
+		if limit = min(limit, 1000); len(keys) >= limit {
 			keys, next = keys[:limit], keys[limit-1]
 		}
 		items := []StateRow{}
@@ -154,7 +171,7 @@ func (s *StateServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	key, err := url.PathUnescape(strings.TrimPrefix(r.URL.EscapedPath(), "/v1/state/"))
-	if err != nil || key == "" || len(key) > 256 {
+	if err != nil || len(key) > 256 || !stateKey.MatchString(key) {
 		fail(http.StatusBadRequest, "invalid_key")
 		return
 	}
@@ -167,9 +184,13 @@ func (s *StateServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(http.StatusOK, cur)
 		return
 	}
-	version, err := strconv.ParseInt(q.Get("if_version"), 10, 64)
-	if err != nil {
+	if !q.Has("if_version") {
 		fail(http.StatusPreconditionRequired, "version_required")
+		return
+	}
+	version, err := strconv.ParseInt(q.Get("if_version"), 10, 64)
+	if err != nil || version < 0 {
+		fail(http.StatusBadRequest, "invalid_version")
 		return
 	}
 	var body map[string]json.RawMessage
@@ -189,12 +210,10 @@ func (s *StateServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusRequestEntityTooLarge, "value_too_large")
 		return
 	}
-	var v struct {
-		Boundary *string `json:"boundary"`
-	}
-	_ = json.Unmarshal(in.Value, &v)
+	// GitLoom compares the key's first segment, the body's boundary and the
+	// stored row's; it never reads the value.
 	first, _, _ := strings.Cut(key, "/")
-	if first != in.Boundary || ok && cur.Boundary != in.Boundary || v.Boundary != nil && first != "shared" && *v.Boundary != first {
+	if first != in.Boundary || ok && cur.Boundary != in.Boundary {
 		fail(http.StatusConflict, "boundary_mismatch")
 		return
 	}
@@ -222,3 +241,7 @@ func (s *StateServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	answer(http.StatusOK, in)
 }
+
+// stateKey is GitLoom's key shape: <boundary>/<kind>/<id>, the id itself
+// possibly holding further slashes.
+var stateKey = regexp.MustCompile(`^[A-Za-z0-9._:@#+=-]+(/[A-Za-z0-9._:@#+=-]+){2,}$`)

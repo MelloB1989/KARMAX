@@ -14,7 +14,13 @@ import (
 // adds the account, and a mail with no recipients says nothing.
 type fakeMailbox struct{}
 
-func (fakeMailbox) Deliver(t *testing.T, it commstest.Item) (comms.InboundMessage, bool) {
+func (p fakeMailbox) Deliver(t *testing.T, it commstest.Item) (comms.InboundMessage, bool) {
+	t.Helper()
+	e, _ := p.Event(t, it)
+	return comms.InboundFromEvent(e.BusEvent("agent"))
+}
+
+func (fakeMailbox) Event(t *testing.T, it commstest.Item) (sources.Event, bool) {
 	t.Helper()
 	me := it.Account + "@example.com"
 	w := New(Config{}, nil, nil, sources.Seen{})
@@ -31,9 +37,8 @@ func (fakeMailbox) Deliver(t *testing.T, it commstest.Item) (comms.InboundMessag
 	if it.Thread != "" {
 		thread = it.Thread
 	}
-	e := w.event(me, map[string]bool{me: true}, Message{ID: it.ID, ThreadID: thread, Snippet: it.Text,
-		At: time.Unix(1, 0), Headers: h}, it.Thread != "")
-	return comms.InboundFromEvent(e.BusEvent("agent"))
+	return w.event(me, map[string]bool{me: true}, Message{ID: it.ID, ThreadID: thread, Snippet: it.Text,
+		At: time.Unix(1, 0), Headers: h}, it.Thread != ""), true
 }
 
 func TestGmailSourceConforms(t *testing.T) {
@@ -41,6 +46,11 @@ func TestGmailSourceConforms(t *testing.T) {
 		comms.CapAccounts:        comms.Supported(),
 		comms.CapAudience:        comms.Supported(),
 		comms.CapUnknownAudience: comms.Supported(),
+		comms.CapRedelivery:      comms.Supported(),
+		comms.CapDurableAck:      comms.Supported(),
+		comms.CapOrdering:        comms.Supported(),
+		comms.CapNoSelfTurn:      comms.Unsupported("the own-mail filter is in the poll, which the suite cannot drive yet"),
+		comms.CapFullInbox:       comms.Unsupported(sources.NoInbox),
 		comms.CapRevisions:       comms.Unsupported("the cursor is by creation time, so an edit or withdrawal is never seen"),
 	}, commstest.NotChecked))
 }

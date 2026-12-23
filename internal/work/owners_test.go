@@ -276,3 +276,23 @@ func TestAWrongNamespaceWaitsForItsSetting(t *testing.T) {
 	r.step()
 	r.same()
 }
+
+// A write can be stored and its answer lost. The install's row, too, is then
+// found again and not written twice, and is not taken for another install's.
+func TestALostAnswerWritesNothingTwice(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	seen := map[string]bool{}
+	r.srv.Lose(func(key string) bool { was := seen[key]; seen[key] = true; return !was })
+	r.busy()
+	for range 10 {
+		_, _ = r.cp.Step(ctx)
+		r.c.Add(6 * time.Minute)
+	}
+	r.same()
+	for k, row := range r.srv.Rows() {
+		if row.Version != 1 {
+			t.Errorf("%s was written %d times", k, row.Version)
+		}
+	}
+}

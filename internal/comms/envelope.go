@@ -15,6 +15,8 @@ const (
 	PayloadAudience      = "audience"
 	PayloadAddressedToUs = "addressed_to_us"
 	PayloadThread        = "thread"
+	// PayloadSenderUnverified is set when nothing vouches for the sender.
+	PayloadSenderUnverified = "sender_unverified"
 )
 
 // Envelope is a channel's message in the shared shape. The conversation is
@@ -35,7 +37,7 @@ func Envelope(ch Channel, msg Message) InboundMessage {
 		Account:       ch.ID(),
 		Conversation:  conv,
 		Thread:        msg.ReplyToID,
-		From:          Sender{ID: msg.SenderID, Handle: msg.SenderName},
+		From:          Sender{ID: msg.SenderID, Handle: msg.SenderName, Unverified: msg.SenderUnverified},
 		Audience:      audienceOf(msg),
 		AddressedToUs: msg.AddressedToUs,
 		Text:          msg.Content,
@@ -67,6 +69,14 @@ func envelopePayload(evt bus.Event, in InboundMessage) bus.Event {
 	evt.Payload[PayloadAudience] = string(in.Audience)
 	evt.Payload[PayloadAddressedToUs] = in.AddressedToUs
 	evt.Payload[PayloadThread] = in.Thread
+	if in.From.Unverified {
+		// Whatever the adapter's metadata claimed, an unverified sender is
+		// nobody known: not the operator, no role, no person.
+		evt.Payload[PayloadSenderUnverified] = true
+		evt.Payload["sender_is_operator"] = false
+		evt.Payload["sender_role"] = ""
+		in.Conversation.Person = ""
+	}
 	return bus.WithConversation(evt, in.Conversation)
 }
 
@@ -94,7 +104,8 @@ func InboundFromEvent(evt bus.Event) (InboundMessage, bool) {
 		if in.Account == "" {
 			in.Account = str("karmax_channel_id")
 		}
-		in.From = Sender{ID: str("sender_id"), Handle: str("sender_name")}
+		unverified, _ := p[PayloadSenderUnverified].(bool)
+		in.From = Sender{ID: str("sender_id"), Handle: str("sender_name"), Unverified: unverified}
 		in.Text = str("content")
 		switch ts := p["timestamp"].(type) {
 		case time.Time:

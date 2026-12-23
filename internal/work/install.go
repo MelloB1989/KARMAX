@@ -145,10 +145,14 @@ func (c *Copier) mark(ctx context.Context, me store.WorkInstallRow) error {
 		return err
 	}
 	now := c.e.o.Now().UTC()
-	m := marker{V: 1, Rev: ours.Rev + 1, Install: me.Install, Since: now.Unix(), WriteID: newID("", now)}
-	var last marker
-	if json.Unmarshal([]byte(ours.Value), &last) == nil && last.Install == m.Install {
-		m.Since = last.Since
+	m := c.marking
+	if m.WriteID == "" || m.Install != me.Install {
+		m = marker{V: 1, Rev: ours.Rev + 1, Install: me.Install, Since: now.Unix(), WriteID: newID("", now)}
+		var last marker
+		if json.Unmarshal([]byte(ours.Value), &last) == nil && last.Install == m.Install {
+			m.Since = last.Since
+		}
+		c.marking = m
 	}
 	version := ours.Version
 	for range 5 {
@@ -158,9 +162,14 @@ func (c *Copier) mark(ctx context.Context, me store.WorkInstallRow) error {
 		}
 		at, err := c.c.Put(ctx, markerKey, version, StatePut{Boundary: mapBoundary, Value: b})
 		var conflict *StateConflict
+		if errors.As(err, &conflict) && conflict.Current != nil && stampOf(string(conflict.Current.Value)).writeID == m.WriteID {
+			// It arrived, and the answer did not.
+			at, b, err = conflict.Current.Version, conflict.Current.Value, nil
+			m.Rev = stampOf(string(b)).rev
+		}
 		switch {
 		case err == nil:
-			c.kept, c.checked, c.blocked = true, now, false
+			c.kept, c.checked, c.blocked, c.marking = true, now, false, marker{}
 			err = c.e.st.WorkTx(func(t *store.WorkTx) error {
 				if err := t.PutState(store.StateRow{Key: markerKey, Boundary: mapBoundary, Rev: m.Rev, Value: string(b), WriteID: m.WriteID,
 					WrittenAt: now.UnixMilli(), Version: at, Status: store.StateSent}); err != nil {
