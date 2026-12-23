@@ -1017,8 +1017,9 @@ as workspaces, cmux's way, and it takes the whole terminal:
   - Each other workspace's focused session is connected before you first go there, at its pane's size.
   - The desk's state comes by one long poll (`GET /v1/desk?since&wait`), answered when something changes.
   - The terminals' bytes are deflated on the wire.
-- **What it remembers.** The workspace shown, each one's focused session and the sidebar are kept in the
-  user config directory (`fleetctl/desk-ui.json`).
+- **What it remembers.** The workspace shown, each one's focused session and the sidebar are kept per fleet in
+  the user config directory (`fleetctl/fleets/<tailnet>/desk-ui.json`; on a
+  fleet host, `fleetctl/desk-ui.json`).
 
 **Files tab** (admins). The TUI's fourth tab browses fleetd's machine's files and moves them to and from
 this one, over the local network when it can: [Fleetd's machine's files](#fleetds-machines-files--fleetctl-tuis-files-tab).

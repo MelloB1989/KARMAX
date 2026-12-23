@@ -78,22 +78,39 @@ func (a *apiClient) DeskWorkspaceDelete(ctx context.Context, id string, end bool
 // DeskPaste streams body to fleetd: no time limit but ctx's, as a big file
 // on a slow link takes what it takes.
 func (a *apiClient) DeskPaste(ctx context.Context, session, file string, body io.Reader, size int64, tar bool) (*fleetapi.DeskPasted, error) {
+	a = a.bound()
+	if a.gone() {
+		return nil, changed(http.MethodPost, fleetapi.PathDeskPaste)
+	}
+	ctx, end := a.onFleet(ctx)
+	defer end()
+	p, err := a.paste(ctx, session, file, body, size, tar)
+	if a.gone() {
+		return nil, changed(http.MethodPost, fleetapi.PathDeskPaste)
+	}
+	return p, err
+}
+
+func (a *apiClient) paste(ctx context.Context, session, file string, body io.Reader, size int64, tar bool) (*fleetapi.DeskPasted, error) {
+	if a.c.base == "" {
+		return nil, fmt.Errorf("no fleetd for this device on tailnet %s", a.c.tailnet)
+	}
 	q := url.Values{"session": {session}, "file": {file}}
 	if tar {
 		q.Set("kind", "tar")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.cur().base+fleetapi.PathDeskPaste+"?"+q.Encode(), body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.c.base+fleetapi.PathDeskPaste+"?"+q.Encode(), body)
 	if err != nil {
 		return nil, err
 	}
 	req.ContentLength = size
 	req.Header.Set("Content-Type", "application/octet-stream")
-	if a.cur().token != "" {
-		req.Header.Set("Authorization", "Bearer "+a.cur().token)
+	if a.c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+a.c.token)
 	}
 	resp, err := deskHTTP().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fleetd unreachable at %s: %w", a.cur().base, err)
+		return nil, fmt.Errorf("fleetd unreachable at %s: %w", a.c.base, err)
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -111,21 +128,36 @@ func (a *apiClient) DeskPaste(ctx context.Context, session, file string, body io
 // DeskTerm types in a desk session over GET /v1/term/desk:<name>, its
 // bytes deflated both ways when fleetd agrees (a slow link).
 func (a *apiClient) DeskTerm(ctx context.Context, name string, cols, rows int, force bool) (fleetapi.TermConn, error) {
+	a = a.bound()
+	if a.gone() {
+		return nil, changed(http.MethodGet, fleetapi.PathTerm)
+	}
+	if a.c.base == "" {
+		return nil, fmt.Errorf("no fleetd for this device on tailnet %s", a.c.tailnet)
+	}
+	ctx, end := a.onFleet(ctx) // ends the dial alone: the session is its caller's
+	defer end()
 	q := url.Values{"mode": {string(fleetapi.TermType)}, "cols": {strconv.Itoa(cols)}, "rows": {strconv.Itoa(rows)}}
 	if force {
 		q.Set("force", "1")
 	}
-	u := "ws" + strings.TrimPrefix(a.cur().base, "http") + fleetapi.PathTerm + url.PathEscape(fleetapi.DeskWorker(name)) + "?" + q.Encode()
+	u := "ws" + strings.TrimPrefix(a.c.base, "http") + fleetapi.PathTerm + url.PathEscape(fleetapi.DeskWorker(name)) + "?" + q.Encode()
 	h := http.Header{}
-	if a.cur().token != "" {
-		h.Set("Authorization", "Bearer "+a.cur().token)
+	if a.c.token != "" {
+		h.Set("Authorization", "Bearer "+a.c.token)
 	}
 	dctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	ws, resp, err := websocket.Dial(dctx, u, &websocket.DialOptions{HTTPHeader: h, HTTPClient: deskHTTP(),
 		CompressionMode: websocket.CompressionContextTakeover})
+	if a.gone() {
+		if err == nil {
+			ws.CloseNow()
+		}
+		return nil, changed(http.MethodGet, fleetapi.PathTerm)
+	}
 	if err != nil {
-		return nil, termDialError(a.cur().base, resp, err)
+		return nil, termDialError(a.c.base, resp, err)
 	}
 	ws.SetReadLimit(16 << 20)
 	return &wsTerm{ws: ws}, nil

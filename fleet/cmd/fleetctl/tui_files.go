@@ -41,6 +41,7 @@ const (
 // lanRoute is the LAN as last found.
 type lanRoute struct {
 	mu      sync.Mutex
+	of      string // the tailnet whose fleet's it is
 	base    string // https://addr, "" for none
 	token   string
 	expires time.Time
@@ -62,11 +63,18 @@ type bulkTarget struct {
 	hc                 *http.Client
 }
 
+// on makes l the LAN of tailnet's fleet, forgetting another's; the caller holds mu.
+func (l *lanRoute) on(tailnet string) {
+	if l.of != tailnet {
+		l.of, l.base, l.token, l.hc, l.looked, l.looking = tailnet, "", "", nil, time.Time{}, nil
+	}
+}
+
 // bulk is where bytes go now: on fleetd's own machine, its API; else the
 // LAN when it answers, else the tailnet.
 func (a *apiClient) bulk(ctx context.Context) bulkTarget {
-	api := bulkTarget{base: a.cur().base, token: a.cur().token, route: fleetapi.RouteTailnet, hc: deskHTTP()}
-	if sameMachine(a.cur().base) {
+	api := bulkTarget{base: a.c.base, token: a.c.token, route: fleetapi.RouteTailnet, hc: deskHTTP()}
+	if sameMachine(a.c.base) {
 		api.route = fleetapi.RouteLocal
 		return api
 	}
@@ -75,6 +83,7 @@ func (a *apiClient) bulk(ctx context.Context) bulkTarget {
 	}
 	l := &lanState
 	l.mu.Lock()
+	l.on(a.c.tailnet)
 	if l.base != "" && time.Now().Before(l.expires.Add(-time.Minute)) {
 		t := bulkTarget{base: l.base, token: l.token, route: fleetapi.RouteLAN, hc: l.hc}
 		l.mu.Unlock()
@@ -98,7 +107,9 @@ func (a *apiClient) bulk(ctx context.Context) bulkTarget {
 	l.mu.Unlock()
 	base, tok, exp, hc := a.lookLAN(ctx)
 	l.mu.Lock()
-	l.base, l.token, l.expires, l.hc, l.looked, l.looking = base, tok, exp, hc, time.Now(), nil
+	if l.looking == done { // else another fleet's took its place
+		l.base, l.token, l.expires, l.hc, l.looked, l.looking = base, tok, exp, hc, time.Now(), nil
+	}
 	l.mu.Unlock()
 	close(done)
 	return a.bulkKnown(api)
@@ -108,7 +119,7 @@ func (a *apiClient) bulkKnown(api bulkTarget) bulkTarget {
 	l := &lanState
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.base != "" {
+	if l.of == a.c.tailnet && l.base != "" {
 		return bulkTarget{base: l.base, token: l.token, route: fleetapi.RouteLAN, hc: l.hc}
 	}
 	return api
@@ -189,6 +200,23 @@ func (a *apiClient) lookLAN(ctx context.Context) (base, token string, exp time.T
 
 // filesDo is a JSON call to the API on the kept transport.
 func (a *apiClient) filesDo(ctx context.Context, method, path string, in, out any, timeout time.Duration) error {
+	a = a.bound()
+	if a.gone() {
+		return changed(method, path)
+	}
+	ctx, end := a.onFleet(ctx)
+	defer end()
+	err := a.filesCall(ctx, method, path, in, out, timeout)
+	if a.gone() {
+		return changed(method, path)
+	}
+	return err
+}
+
+func (a *apiClient) filesCall(ctx context.Context, method, path string, in, out any, timeout time.Duration) error {
+	if a.c.base == "" {
+		return fmt.Errorf("no fleetd for this device on tailnet %s", a.c.tailnet)
+	}
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -199,20 +227,20 @@ func (a *apiClient) filesDo(ctx context.Context, method, path string, in, out an
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, method, a.cur().base+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, a.c.base+path, body)
 	if err != nil {
 		return err
 	}
-	if a.cur().token != "" {
-		req.Header.Set("Authorization", "Bearer "+a.cur().token)
+	if a.c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+a.c.token)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := deskHTTP().Do(req)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("fleetd at %s did not answer in time", a.cur().base)
+			return fmt.Errorf("fleetd at %s did not answer in time", a.c.base)
 		}
-		return fmt.Errorf("fleetd unreachable at %s: %w", a.cur().base, err)
+		return fmt.Errorf("fleetd unreachable at %s: %w", a.c.base, err)
 	}
 	defer resp.Body.Close()
 	if err := statusOf(resp); err != nil {
@@ -239,8 +267,54 @@ func statusOf(resp *http.Response) error {
 
 // send is a bulk request: on the LAN when it is there, and a failure on
 // the way there marks it down. A body that can be sent again (none) is
-// retried on the tailnet at once.
+// retried on the tailnet at once. It is all on the fleet followed as it
+// starts: a change of fleet cuts it off, its answer's body too.
 func (a *apiClient) send(ctx context.Context, method, path string, body io.Reader, size int64, hdr http.Header) (*http.Response, string, error) {
+	a = a.bound()
+	if a.gone() {
+		return nil, "", changed(method, path)
+	}
+	ctx, end := a.onFleet(ctx)
+	resp, route, err := a.sendBulk(ctx, method, path, body, size, hdr)
+	if a.gone() {
+		if err == nil {
+			resp.Body.Close()
+		}
+		err = changed(method, path)
+	}
+	if err != nil {
+		end()
+		return nil, route, err
+	}
+	resp.Body = &fleetBody{resp.Body, a, end, method, path}
+	return resp, route, nil
+}
+
+// fleetBody is an answer's body, for as long as its fleet is followed.
+type fleetBody struct {
+	io.ReadCloser
+	a            *apiClient
+	end          context.CancelFunc
+	method, path string
+}
+
+func (b *fleetBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF && b.a.gone() {
+		err = changed(b.method, b.path)
+	}
+	return n, err
+}
+
+func (b *fleetBody) Close() error {
+	defer b.end()
+	return b.ReadCloser.Close()
+}
+
+func (a *apiClient) sendBulk(ctx context.Context, method, path string, body io.Reader, size int64, hdr http.Header) (*http.Response, string, error) {
+	if a.c.base == "" {
+		return nil, "", fmt.Errorf("no fleetd for this device on tailnet %s", a.c.tailnet)
+	}
 	t := a.bulk(ctx)
 	for {
 		req, err := http.NewRequestWithContext(ctx, method, t.base+path, body)
@@ -272,12 +346,13 @@ func (a *apiClient) send(ctx context.Context, method, path string, body io.Reade
 		if body != nil {
 			return nil, t.route, fmt.Errorf("the local network: %w", err)
 		}
-		t = bulkTarget{base: a.cur().base, token: a.cur().token, route: fleetapi.RouteTailnet, hc: deskHTTP()}
+		t = bulkTarget{base: a.c.base, token: a.c.token, route: fleetapi.RouteTailnet, hc: deskHTTP()}
 	}
 }
 
 func (a *apiClient) FilesRoute() string {
-	if sameMachine(a.cur().base) {
+	a = a.bound()
+	if sameMachine(a.c.base) {
 		return fleetapi.RouteLocal
 	}
 	return a.bulkKnown(bulkTarget{route: fleetapi.RouteTailnet}).route
@@ -340,6 +415,7 @@ func (a *apiClient) FilesPreview(ctx context.Context, path string, w, h int) ([]
 }
 
 func (a *apiClient) FilesTar(ctx context.Context, path string) (*fleetapi.FileRead, error) {
+	a = a.bound()
 	q := url.Values{"path": {path}}
 	if t := a.bulk(ctx); t.route == fleetapi.RouteTailnet {
 		q.Set("gz", "1") // a slow link: gzip is cheaper than the bytes
@@ -389,11 +465,13 @@ func (a *apiClient) FilesHave(ctx context.Context, id string) (int64, error) {
 }
 
 func (a *apiClient) FilesUntar(ctx context.Context, dir string, body io.Reader) (*fleetapi.FilePut, error) {
+	a = a.bound()
 	if t := a.bulk(ctx); t.route == fleetapi.RouteTailnet { // gzip it on the way: a slow link
 		pr, pw := io.Pipe()
+		plain := body // body becomes the pipe below
 		go func() {
 			z, _ := gzip.NewWriterLevel(pw, gzip.BestSpeed)
-			_, err := io.Copy(z, body)
+			_, err := io.Copy(z, plain)
 			if err == nil {
 				err = z.Close()
 			}

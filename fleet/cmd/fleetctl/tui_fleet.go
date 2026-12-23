@@ -10,6 +10,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
+	"github.com/MelloB1989/karmax/fleet/internal/tui"
 )
 
 // Following the tailnet: how often tailscaled is asked, how often a tailnet
@@ -80,6 +81,9 @@ func (f *follower) poll(ctx context.Context) {
 	nf, err := fleetFor(st, f.say, false)
 	next := *cur
 	next.tailnet, next.looked = st.Tailnet, false
+	if err == nil {
+		saveLast(st.Tailnet)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.looked = time.Now()
@@ -127,9 +131,53 @@ func (f *follower) takeNotice() string {
 }
 
 func (f *follower) client() *client {
+	c, _ := f.current()
+	return c
+}
+
+// current is the client and the gen it belongs to.
+func (f *follower) current() (*client, <-chan struct{}) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.c
+	return f.c, f.gen
+}
+
+// tuiFleets is tui.Fleets over the follower: it asks Tailscale to switch, and only the follower moves.
+type tuiFleets struct{ f *follower }
+
+func (t tuiFleets) Changed() <-chan struct{} {
+	_, gen := t.f.current()
+	return gen
+}
+
+func (t tuiFleets) State() (desk, files string) { return statePaths(t.f.client().tailnet) }
+
+func (t tuiFleets) List() []tui.FleetChoice {
+	if fleetHost() != "" {
+		return nil
+	}
+	on := t.f.client().tailnet
+	var out []tui.FleetChoice
+	for _, f := range loadFleets() {
+		out = append(out, tui.FleetChoice{Tailnet: f.Tailnet, Label: f.Label, Host: f.Host, Reached: f.Reached, Current: f.Tailnet == on})
+	}
+	return out
+}
+
+func (t tuiFleets) Switch(ctx context.Context, tailnet string) error {
+	all := loadFleets()
+	if err := switchRefusal(all); err != nil {
+		return err
+	}
+	to, err := findFleet(all, tailnet)
+	if err != nil {
+		return err
+	}
+	_, err = switchFleet(ctx, to, t.f.client().tailnet, func(context.Context) (string, string) {
+		c := t.f.client()
+		return c.tailnet, c.base
+	})
+	return err
 }
 
 // header is the fleet in the TUI's header: its tailnet, host and path.
