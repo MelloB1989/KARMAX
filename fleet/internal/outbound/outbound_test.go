@@ -85,6 +85,56 @@ func TestNotifyGivesTheTextOnStdin(t *testing.T) {
 	}
 }
 
+// With a token the push goes to KARMAX's API, and what KARMAX refuses is an error; the CLI is not run.
+func TestNotifyPushesThroughTheAPI(t *testing.T) {
+	for _, c := range []struct {
+		name, reply, want string
+		status            int
+	}{
+		{"pushed", `{"tool":"app.push","ok":true,"output":{"saved":true}}`, "", 200},
+		{"the tool fails", `{"tool":"app.push","ok":false,"error":"save notification: disk full"}`, "disk full", 200},
+		{"a refused token", `{"error":"unauthorized"}`, "unauthorized", 401},
+		{"a server error", `oops`, "500", 500},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var path, auth string
+			var body map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				path, auth = r.Method+" "+r.URL.Path, r.Header.Get("Authorization")
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				w.WriteHeader(c.status)
+				_, _ = w.Write([]byte(c.reply))
+			}))
+			defer srv.Close()
+			k := Karmax{APIURL: srv.URL + "/", APIToken: "tok", Client: srv.Client(),
+				run: func(context.Context, []string, string) error { t.Error("the CLI ran"); return nil }}
+			err := k.Notify(context.Background(), "agent-01 is down")
+			if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+				t.Fatalf("err = %v, want %q", err, c.want)
+			}
+			if path != "POST /api/tools/app.push" || auth != "Bearer tok" {
+				t.Fatalf("got %s with authorization %q", path, auth)
+			}
+			if len(body) != 3 || body["title"] != "Agent fleet" || body["body"] != "agent-01 is down" || body["kind"] != "alert" {
+				t.Fatalf("body = %v", body)
+			}
+		})
+	}
+}
+
+func TestNotifyNeverSendsAnEmptyText(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("the API was called") }))
+	defer srv.Close()
+	run := func(context.Context, []string, string) error { t.Error("the CLI ran"); return nil }
+	for _, tok := range []string{"", "tok"} {
+		for _, text := range []string{"", " \n\t"} {
+			if err := (Karmax{APIURL: srv.URL, APIToken: tok, run: run}).Notify(context.Background(), text); err == nil {
+				t.Errorf("Notify(%q) said it was sent", text)
+			}
+		}
+	}
+}
+
 // harness.list reports the orchestrator's own windows as "42%" strings.
 func TestOrchestratorQuotaFromHarnessList(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

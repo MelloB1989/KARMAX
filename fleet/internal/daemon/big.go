@@ -65,6 +65,7 @@ func (f *Fleet) Shutdown() {
 	f.bg.stopped = true
 	f.bg.cancel()
 	f.bg.mu.Unlock()
+	f.refusals.wg.Wait()
 	f.Settle()
 }
 

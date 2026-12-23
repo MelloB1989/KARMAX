@@ -171,6 +171,8 @@ type Fleet struct {
 	merges mergeState
 	bg     bgState // the passes running beside the tick (big.go)
 
+	refusals refusalState // gitrefusals.go: refused repos not told yet
+
 	links linkState // links.go: hosts over fleetd's own ssh, and their code mirrors
 }
 
@@ -615,7 +617,7 @@ var configureGit = safegit.Configure
 func (f *Fleet) gitOptions() safegit.Options {
 	untrusted, gitbox, _ := gitSandbox(f.cfg)
 	return safegit.Options{
-		Alert:   func(repo, why string) { f.alert(context.Background(), "", "git refused "+repo+": "+why) },
+		Alert:   f.gitRefused,
 		Warn:    func(repo, why string) { f.Log("git: %s: %s", repo, why) },
 		Trusted: f.repoTrusted, Protocols: f.cfg.Git.AllowProtocols,
 		Untrusted: untrusted, Box: gitbox,

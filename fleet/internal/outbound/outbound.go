@@ -1,5 +1,5 @@
 // Package outbound is everything fleetd says to the world outside the fleet:
-// a signed webhook to KARMAX, a phone notification through `karmax notify`,
+// a signed webhook to KARMAX, a phone notification through KARMAX's API,
 // the Fleet dashboard's data files, and the orchestrator's own quota read
 // back from KARMAX. It also reads the env file the fleet's secrets live in.
 package outbound
@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -81,9 +82,24 @@ type Karmax struct {
 	run      func(ctx context.Context, argv []string, stdin string) error
 }
 
-// Notify pushes an alert to your phone. The text goes on stdin, never the command line, which any user's ps shows:
-// it may carry an approval's code.
+// Notify pushes an alert to your phone, through KARMAX's API; the CLI is only for when there is no token. The text
+// never goes on a command line, which any user's ps shows: it may carry an approval's code.
 func (k Karmax) Notify(ctx context.Context, text string) error {
+	if strings.TrimSpace(text) == "" {
+		return errors.New("bug: an alert with no text was not sent")
+	}
+	if k.APIToken != "" {
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		res, err := k.Call(ctx, "app.push", map[string]any{"title": "Agent fleet", "body": text, "kind": "alert"})
+		if err != nil {
+			return fmt.Errorf("app.push: %w", err)
+		}
+		if !res.OK {
+			return fmt.Errorf("app.push: KARMAX refused it: %s", res.Error)
+		}
+		return nil
+	}
 	argv := []string{k.Bin, "notify", "--kind", "alert", "Agent fleet", "-"}
 	if k.run != nil {
 		return k.run(ctx, argv, text)
