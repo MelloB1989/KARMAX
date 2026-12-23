@@ -1247,7 +1247,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// If the session finishes this turn after the call gives up on it,
 		// the rest comes back to this conversation (latereply.go).
 		var answered atomic.Bool
-		late := a.lateReplyFor(evt, turnStart, userPrompt, answered.Load)
+		late := a.lateReplyFor(evt, turnStart, userPrompt, answered.Load, in.batch.sentBefore())
 		if req != nil {
 			// The rest of a turn a task took over belongs to the task.
 			late = a.requestLate(req, late)

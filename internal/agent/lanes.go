@@ -570,7 +570,7 @@ func (l *lanes) startNext(now time.Time, paused bool) bool {
 	if len(best.q.again) > 0 {
 		b = best.q.again[0]
 	} else {
-		b = l.claim(best, now)
+		b = l.claim(best)
 	}
 	for _, q := range b.lanes {
 		q.running = true
@@ -593,8 +593,8 @@ func (l *lanes) startNext(now time.Time, paused bool) bool {
 // claim takes a turn's events out of their lanes: the lane's own, those of
 // other lanes about the same items, and, for a condition beginning, all the
 // others beginning on that account. Held under mu.
-func (l *lanes) claim(c *candidate, now time.Time) *turnBatch {
-	b := &turnBatch{id: uuid.New().String(), started: now}
+func (l *lanes) claim(c *candidate) *turnBatch {
+	b := &turnBatch{id: uuid.New().String(), started: time.Now()} // compared with the store's times, so never the test clock's
 	take := func(q *laneQueue, ws []*waiting) {
 		b.lanes = append(b.lanes, q)
 		b.events = append(b.events, ws...)
