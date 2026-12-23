@@ -18,11 +18,6 @@ import (
 
 // Bar is a w-cell bar for pct (0–100+), colored by how full it is.
 func Bar(t *Theme, pct float64, w int) string {
-	if w <= 0 {
-		return ""
-	}
-	p := math.Max(0, math.Min(pct, 100)) / 100
-	full := int(math.Round(p * float64(w)))
 	var c color.Color = t.Cyan
 	switch {
 	case pct >= 90:
@@ -30,6 +25,16 @@ func Bar(t *Theme, pct float64, w int) string {
 	case pct >= 70:
 		c = t.Amber
 	}
+	return barIn(t, c, pct, w)
+}
+
+// barIn is a w-cell bar for pct in color c.
+func barIn(t *Theme, c color.Color, pct float64, w int) string {
+	if w <= 0 {
+		return ""
+	}
+	p := math.Max(0, math.Min(pct, 100)) / 100
+	full := int(math.Round(p * float64(w)))
 	return lipgloss.NewStyle().Foreground(c).Render(strings.Repeat("█", full)) +
 		lipgloss.NewStyle().Foreground(t.Line).Render(strings.Repeat("░", w-full))
 }
