@@ -344,12 +344,6 @@ func (t *tx) flush() error {
 			return err
 		}
 		// A ref is purged with its item, and kept when the item comes back.
-		// One that moved to another company goes from GitLoom at once: its key
-		// names that company's work.
-		expires := int64(0)
-		if it.Moved {
-			expires = t.now.Unix()
-		}
 		if t.purge[id] != it.PurgeAfter {
 			notes, err := t.NotesOf("", id, "", t.now.Unix(), 0)
 			if err != nil {
@@ -360,10 +354,8 @@ func (t *tx) flush() error {
 					return err
 				}
 			}
-		}
-		if it.Moved || t.purge[id] != it.PurgeAfter {
 			for _, r := range rows {
-				if err := t.queueRef(r, expires, it.PurgeAfter); err != nil {
+				if err := t.queueRef(r, 0, it.PurgeAfter); err != nil {
 					return err
 				}
 			}

@@ -411,6 +411,17 @@ func (t *tx) rehome(it *Item, out *Remapped, links *[]link) error {
 			}
 		}
 	}
+	// Its refs lead nowhere from here now. Left to lead through this item, they
+	// would find the work again if it came back, whoever has the ref by then.
+	was, err := t.RefsOf(it.ID)
+	if err != nil {
+		return err
+	}
+	for _, r := range was {
+		if err := t.unref(it, r); err != nil {
+			return err
+		}
+	}
 	t.scrub(it)
 	it.JoinedInto = into.ID
 	// From any state, a folded one too: it is a signpost now.

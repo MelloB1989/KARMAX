@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -574,8 +575,12 @@ func (e *Engine) Join(ctx context.Context, from, into string, by Actor) (out Ite
 		if err := t.authorise(dst, into); err != nil {
 			return err
 		}
-		if src.Status.Live() && !dst.Status.Live() {
-			if err := t.superseded(dst, src); err != nil {
+		if live := src.Status.Live(); live != dst.Status.Live() {
+			closed, other := dst, src
+			if !live {
+				closed, other = src, dst
+			}
+			if err := t.superseded(closed, other); err != nil {
 				return err
 			}
 		}
@@ -584,8 +589,8 @@ func (e *Engine) Join(ctx context.Context, from, into string, by Actor) (out Ite
 	return
 }
 
-// superseded refuses to reopen an item for a join when its PR, thread or alarm
-// has gone to another live item since it closed: there would be two for it.
+// superseded refuses to bring a closed item back in a join when its PR, thread
+// or alarm has gone to another live item since it closed: there would be two for it.
 func (t *tx) superseded(it, src *Item) error {
 	events, err := t.WorkTx.Events(it.ID, "", 0)
 	if err != nil {
@@ -646,7 +651,19 @@ func (t *tx) join(src, dst *Item) error {
 	if err := t.moveNotes(src.ID, dst.ID, func(string) bool { return true }); err != nil {
 		return err
 	}
-	return t.close(src, dst)
+	if err := t.close(src, dst); err != nil || !dst.Status.Live() {
+		return err
+	}
+	// Its events may carry facts that a third item holds: one that closed since
+	// would come back beside this one.
+	for _, r := range alsoCarried(refs, events) {
+		if !slices.ContainsFunc(refs, func(k store.WorkRefRow) bool { return k.Kind == r.Kind && k.Hash == r.Hash }) {
+			if err := t.bring(dst, r, src.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (e *Engine) Split(ctx context.Context, item, eventID string, by Actor) (out Item, err error) {

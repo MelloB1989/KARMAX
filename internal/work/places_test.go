@@ -356,3 +356,136 @@ func TestAViewHasOnlyTheChatsOwnWords(t *testing.T) {
 		t.Fatalf("%+v", full)
 	}
 }
+
+func mailOn(id, account, title string, threads ...string) work.Event {
+	ev := work.Event{ID: id, Title: title, What: title, Arrival: work.Arrival{Accounts: []string{work.AccountKey("mail", account)}}}
+	for _, th := range threads {
+		ev.Refs = append(ev.Refs, work.Ref{Kind: work.RefThread, Key: th})
+	}
+	return ev
+}
+
+// liveIn is the live items of a boundary.
+func liveIn(t testing.TB, e *work.Engine, boundary string) (out []work.Item) {
+	t.Helper()
+	for _, it := range must(e.List(ctx, work.Query{Boundary: boundary}))(t) {
+		if it.Status.Live() {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// Two companies' mail on one thread was one item. Taken apart, each side has
+// the thread, and nothing of the other.
+func TestAFactOfTwoCompaniesStaysWithBoth(t *testing.T) {
+	t.Parallel()
+	st, c := worktest.Store(t, ":memory:"), worktest.NewClock()
+	e := worktest.Open(t, st, c)
+	must(e.SetMapping(ctx, work.AccountKey("mail", "a"), "alpha"))(t)
+	must(e.SetMapping(ctx, work.AccountKey("mail", "b"), "alpha"))(t) // wrong
+	one := attachOrCreate(t, e, mailOn("m1", "a", "crocus", "T1")).Item
+	c.Add(time.Minute)
+	if p := attachOrCreate(t, e, mailOn("m2", "b", "marigold", "T1")); p.Item.ID != one.ID {
+		t.Fatal("one thread is one item")
+	}
+	must(e.SetMapping(ctx, work.AccountKey("mail", "b"), "beta"))(t)
+	for i, b := range []string{"alpha", "beta"} {
+		if its := liveIn(t, e, b); len(its) != 1 || its[0].Count != 1 || len(its[0].Refs) != 1 {
+			t.Fatalf("%s: %+v", b, its)
+		}
+		id := fmt.Sprint("m", 3+i)
+		if p := attachOrCreate(t, e, mailOn(id, []string{"a", "b"}[i], "again", "T1")); p.Created {
+			t.Fatalf("%s started its thread again", b)
+		}
+	}
+	if left := stored(t, st, "alpha"); strings.Contains(left, "marigold") {
+		t.Fatalf("alpha holds beta's text:\n%s", left)
+	}
+	if left := stored(t, st, "beta"); strings.Contains(left, "crocus") {
+		t.Fatalf("beta holds alpha's text:\n%s", left)
+	}
+}
+
+// What moves in may carry the threads of several items there: it is all one.
+func TestMovedWorkJoinsEveryItemOfItsThreads(t *testing.T) {
+	t.Parallel()
+	e, _ := worktest.New(t)
+	must(e.SetMapping(ctx, work.AccountKey("mail", "b"), "beta"))(t)
+	attachOrCreate(t, e, mailOn("m1", "b", "one", "T1"))
+	attachOrCreate(t, e, mailOn("m2", "b", "two", "T2"))
+	attachOrCreate(t, e, mailOn("m3", "c", "both", "T1", "T2"))
+	must(e.SetMapping(ctx, work.AccountKey("mail", "c"), "beta"))(t)
+	if its := liveIn(t, e, "beta"); len(its) != 1 || its[0].Count != 3 {
+		t.Fatalf("%+v", its)
+	}
+}
+
+// A finished item joined to a live one brings its thread, though another
+// finished item had it: that one may not come back beside the live one.
+func TestAJoinBringsTheThreadsOfItsEvents(t *testing.T) {
+	t.Parallel()
+	e, c := worktest.New(t)
+	must(e.SetMapping(ctx, work.AccountKey("mail", "a"), "alpha"))(t)
+	drop := func(id string) {
+		must(e.Finish(ctx, work.Finish{Item: id, By: operator, Outcome: "not needed"}))(t)
+	}
+	drop(attachOrCreate(t, e, mailOn("m1", "a", "first", "T1")).Item.ID)
+	second := attachOrCreate(t, e, mailOn("m2", "b", "second", "T1")).Item
+	drop(second.ID)
+	must(e.SetMapping(ctx, work.AccountKey("mail", "b"), "alpha"))(t)
+	for range 3 { // finished items follow in the sweeps
+		must(e.Sweep(ctx, work.Sweep{Every: time.Minute}))(t)
+		c.Add(time.Minute)
+	}
+	goes := attachOrCreate(t, e, mailOn("m3", "a", "live", "T3")).Item
+	must(e.Join(ctx, follow(t, e, second.ID).ID, goes.ID, operator))(t)
+	if p := attachOrCreate(t, e, mailOn("m4", "a", "more", "T1")); p.Item.ID != goes.ID {
+		t.Fatalf("went to %+v, not to the item its thread was joined to", p.Item)
+	}
+	if its := liveIn(t, e, "alpha"); len(its) != 1 {
+		t.Fatalf("%+v", its)
+	}
+}
+
+// Joined items keep nothing that somebody wrote about them as they were.
+func TestAJoinedItemKeepsNoText(t *testing.T) {
+	t.Parallel()
+	st := worktest.Store(t, ":memory:")
+	e := worktest.Open(t, st, worktest.NewClock())
+	for _, a := range []string{"a", "b"} {
+		must(e.SetMapping(ctx, work.AccountKey("mail", a), "alpha"))(t)
+	}
+	into := attachOrCreate(t, e, mailOn("m1", "a", "crocus", "T1")).Item
+	from := attachOrCreate(t, e, mailOn("m2", "a", "crocus too", "T2")).Item
+	attachOrCreate(t, e, mailOn("m3", "b", "marigold", "T2"))
+	s := "marigold summary"
+	must(e.Update(ctx, from.ID, operator, work.Change{Summary: &s, NextStep: &s}))(t)
+	must(e.Join(ctx, from.ID, into.ID, operator))(t)
+	must(e.SetMapping(ctx, work.AccountKey("mail", "b"), "beta"))(t)
+	if left := stored(t, st, "alpha"); strings.Contains(left, "marigold") {
+		t.Fatalf("alpha holds beta's text:\n%s", left)
+	}
+}
+
+// Work goes to another company, is split there, and comes back: each ref leads
+// to the item that has it now, not to where it was before it left.
+func TestWorkThatComesBackBringsItsRefsAsTheyAre(t *testing.T) {
+	t.Parallel()
+	e, _ := worktest.New(t)
+	org := work.OwnerKey("github.com", "org-a")
+	must(e.SetMapping(ctx, org, "alpha"))(t)
+	one := attachOrCreate(t, e, prNotice("e1", "l", "org-a/x", 1)).Item
+	two := attachOrCreate(t, e, prNotice("e2", "l", "org-a/x", 2)).Item
+	must(e.Join(ctx, two.ID, one.ID, operator))(t)
+	must(e.SetMapping(ctx, org, "beta"))(t)
+	off := must(e.Split(ctx, follow(t, e, one.ID).ID, "e2", operator))(t)
+	must(e.SetMapping(ctx, org, "alpha"))(t)
+	for i, id := range []string{one.ID, off.ID} {
+		want := follow(t, e, id)
+		p := attachOrCreate(t, e, prNotice(fmt.Sprint("e", 3+i), "l", "org-a/x", 1+i))
+		if p.Created || p.Item.ID != want.ID || len(want.Refs) != 1 {
+			t.Fatalf("PR %d went to %+v, not to %+v", 1+i, p.Item, want)
+		}
+	}
+}

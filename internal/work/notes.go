@@ -6,11 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
 )
 
-const maxNote = 2000
+const (
+	maxNote     = 2000
+	maxNoteLife = 5 * 366 * 24 * time.Hour // a year past 9999 has no JSON
+)
 
 func (e *Engine) AddNote(ctx context.Context, n Note) (out Note, err error) {
 	n.Text = strings.TrimSpace(n.Text)
@@ -27,6 +31,7 @@ func (e *Engine) AddNote(ctx context.Context, n Note) (out Note, err error) {
 		if out.ExpiresAt <= t.now.Unix() {
 			return fmt.Errorf("%w: a note needs an expiry in the future", ErrInvalid)
 		}
+		out.ExpiresAt = min(out.ExpiresAt, expiry(t.now.Unix(), maxNoteLife))
 		if out.Item != "" {
 			it, err := t.current(out.Item)
 			if err != nil {
