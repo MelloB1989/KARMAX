@@ -84,7 +84,7 @@ func (s *Syncer) extract(ctx context.Context, chat Chat, lines []string, at time
 		s.log.Warn(s.cfg.Name+": unreadable extraction; batch skipped", zapChat(chat), zapErr(err))
 		return nil
 	}
-	s.apply(ctx, ops, shown, at, res)
+	s.apply(ctx, ops, shown, memory.ChatSource(s.cfg.Tag, chat.Account, chat.ID, "", "", at), res)
 	return nil
 }
 
