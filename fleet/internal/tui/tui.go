@@ -10,6 +10,7 @@
 //	theme.go    colors and styles (the console's palette)
 //	widgets.go  bars, sparklines, ages: shared; add, do not change
 //	sprite.go   the activity sprites (task 6)
+//	splash.go   the opening animations, one at random per launch
 //	app.go      the program: frame, boot, tab switching, the watch loop (task 5)
 //	tab_*.go    one file per tab (Fleet, Tasks, Events: task 5; Screens,
 //	            Quota, Hosts, Access: task 6)
@@ -47,6 +48,12 @@ type Options struct {
 	// FilesState is where the Files tab keeps its own (the folders shown,
 	// where downloads go); "" keeps none.
 	FilesState string
+	// NoSplash opens straight on the fleet, with the sprites still moving.
+	NoSplash bool
+	// SplashState is where the last opening animation is kept, so the next
+	// launch shows another; "" keeps none.
+	SplashState string
+	Rand        func(n int) int // picks the animation; math/rand's IntN when nil (tests fix it)
 	// Fleet is the fleet in the header ("<tailnet> · <host> · <path>"), ""
 	// for none; FleetNotice a line to show once, "" when there is none.
 	Fleet       func() string

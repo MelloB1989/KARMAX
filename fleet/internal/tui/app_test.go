@@ -31,7 +31,7 @@ func clock() time.Time { return testNow }
 func testApp(t *testing.T, role fleetapi.Role, w, h int, anim bool) (*App, *fleetapi.Fake) {
 	t.Helper()
 	f := fleetapi.NewFake(role, clock)
-	a := newApp(context.Background(), Options{Client: f, Version: "v0.3.0", NoAnim: !anim, Now: clock})
+	a := newApp(context.Background(), Options{Client: f, Version: "v0.3.0", NoAnim: !anim, Now: clock, Rand: func(int) int { return 0 }})
 	a.Init()
 	a.Update(tea.WindowSizeMsg{Width: w, Height: h})
 	return a, f
@@ -99,6 +99,9 @@ func TestBootSkipsOnAKey(t *testing.T) {
 	a, f := testApp(t, fleetapi.RoleAdmin, 120, 40, true)
 	if !a.booting {
 		t.Fatal("the app did not boot")
+	}
+	for range bootAnim {
+		a.Update(bootTickMsg{})
 	}
 	if v := ansi.Strip(view(a)); !strings.Contains(v, "██") {
 		t.Errorf("the boot screen has no wordmark:\n%s", v)

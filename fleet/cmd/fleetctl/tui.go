@@ -56,7 +56,8 @@ func tuiCmd(args []string) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	opts := tui.Options{Version: server.Version, NoAnim: noAnim || os.Getenv("NO_COLOR") != "", Attach: AttachCommand}
+	opts := tui.Options{Version: server.Version, NoAnim: noAnim || os.Getenv("NO_COLOR") != "",
+		NoSplash: os.Getenv("FLEETCTL_NO_SPLASH") != "", Attach: AttachCommand}
 	if demo {
 		role := fleetapi.RoleAdmin
 		if guest {
@@ -86,6 +87,7 @@ func tuiCmd(args []string) error {
 	if dir, err := os.UserConfigDir(); err == nil {
 		opts.DeskState = filepath.Join(dir, "fleetctl", "desk-ui.json")
 		opts.FilesState = filepath.Join(dir, "fleetctl", "files-ui.json")
+		opts.SplashState = filepath.Join(dir, "fleetctl", "splash")
 		if demo {
 			opts.DeskState, opts.FilesState = "", ""
 		}
