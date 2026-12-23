@@ -149,14 +149,15 @@ func TestBreakerStopsCallingAfterRepeatedFailures(t *testing.T) {
 		http.Error(w, `{"error":{"message":"down"}}`, http.StatusInternalServerError)
 	})
 	evt := bus.NewEvent(bus.EventCommsMessage, "a", nil)
+	const tries = 3 // at one event
 	for i := 0; i < trips+3; i++ {
 		v := e.Screen(context.Background(), evt, Hint{})
 		if !v.FailedOpen {
 			t.Fatal("every one of these must fail open")
 		}
 	}
-	if got := calls.Load(); got > trips {
-		t.Errorf("made %d calls, want the breaker to stop at %d", got, trips)
+	if got := calls.Load(); got != trips*tries {
+		t.Errorf("made %d calls, want the breaker to stop at %d", got, trips*tries)
 	}
 	if !e.Stats().BreakerOpen {
 		t.Error("the breaker should read as open")

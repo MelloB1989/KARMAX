@@ -98,8 +98,8 @@ func New(cfg Config, log *zap.Logger) (*Evaluator, error) {
 	if timeout <= 0 {
 		timeout = defaultTimeout
 	}
-	// No retries: each one is a request that is paid for and that nobody
-	// counts. A caller that wants another answer asks again, through the gate.
+	// The SDK's own retries are requests nobody counts; call makes them, through
+	// the gate.
 	opts = append(opts, jev.WithTimeout(timeout), jev.WithRetry(jev.RetryPolicy{}))
 
 	client, err := jev.New(opts...)
@@ -135,21 +135,51 @@ func (e *Evaluator) SetGate(g *jevgate.Gate) {
 	}
 }
 
-// call is the one place a request is sent from.
+// call is the one place a request is sent from. Every try passes the gate, and
+// all of them together have one time limit.
 func (e *Evaluator) call(ctx context.Context, state any, qs jev.Questions) (*jev.Result, error) {
-	pass, err := e.gate.Enter(ctx, sizeOf(state, qs))
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
-	}
 	callCtx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
-	res, err := e.client.Evaluate(callCtx, state, qs)
-	var used *jev.Usage
-	if res != nil {
-		used = &res.Usage
+	size := sizeOf(state, qs)
+	var pass *jevgate.Pass
+	var err error
+	for tried := 1; ; tried++ {
+		next, no := e.gate.Enter(ctx, size)
+		if no != nil {
+			if pass == nil {
+				return nil, fmt.Errorf("%w: %w", ErrUnavailable, no)
+			}
+			break // the last answer stands
+		}
+		pass = next
+		var res *jev.Result
+		if res, err = e.client.Evaluate(callCtx, state, qs); err == nil {
+			pass.Done(context.WithoutCancel(ctx), &res.Usage, nil, false)
+			return res, nil
+		}
+		if callCtx.Err() != nil {
+			break
+		}
+		pause, again := pass.Retry(err, tried)
+		if !again || !waited(callCtx, pause) {
+			break
+		}
 	}
-	pass.Done(context.WithoutCancel(ctx), used, err, err != nil && ctx.Err() != nil)
-	return res, err
+	pass.Done(context.WithoutCancel(ctx), nil, err, ctx.Err() != nil)
+	return nil, err
+}
+
+// waited is false, at once, when the pause would outlast ctx.
+func waited(ctx context.Context, pause time.Duration) bool {
+	if end, ok := ctx.Deadline(); ok && time.Until(end) <= pause {
+		return false
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(pause):
+		return true
+	}
 }
 
 // sizeOf guesses a question's tokens, on the high side. The answer says what

@@ -51,6 +51,72 @@ func (rt *KarmaxRuntime) jevCalls(t *testing.T) map[string]int64 {
 	return out
 }
 
+// A brief failure costs a second request, not an unscreened event.
+func TestABriefFailureStillScreensTheEvent(t *testing.T) {
+	const answer = `{"model":"m","usage":{"input_tokens":50},"answers":{"disposition":{"type":"choice","choice":"drop","confidence":0.99,"probabilities":{"drop":0.99}},"floor":{"type":"noul","noul":0.01}}}`
+	for _, first := range []int{500, 429, 529, 401, 402} {
+		for _, use := range []string{"screening", "approvals", "routing", "capture"} {
+			var n atomic.Int64
+			rt, _ := jevRuntime(t, func(w http.ResponseWriter, _ *http.Request) {
+				if n.Add(1) == 1 {
+					w.WriteHeader(first)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, answer)
+			})
+			var ok bool
+			switch use {
+			case "screening":
+				ok = !rt.reflex.Screen(t.Context(), bus.NewEvent(bus.EventCommsMessage, "a", map[string]any{"content": "hello"}), reflex.Hint{}).FailedOpen
+			case "approvals":
+				_, ok = (&operatorMirror{decide: rt.decide}).classifyFloor(t.Context(), builtin.MirrorEvent{Title: "send it", Action: "send"})
+			default:
+				_, err := rt.decide(jevgate.For(t.Context(), jevgate.Use(use), 0), "x", loopkit.Questions{"floor": loopkit.Noul("?").When("yes", "no")})
+				ok = err == nil
+			}
+			again := first >= 429 && (use == "screening" || use == "approvals")
+			want := int64(1)
+			if again {
+				want = 2
+			}
+			if ok != again || n.Load() != want || rt.jevCalls(t)[use] != want {
+				t.Errorf("%d, %s: answered %v, %d requests, counted %v", first, use, ok, n.Load(), rt.jevCalls(t))
+			}
+		}
+	}
+}
+
+// Three tries are all, and only within the time one try has today.
+func TestRetriesEnd(t *testing.T) {
+	var n atomic.Int64
+	after := ""
+	rt, _ := jevRuntime(t, func(w http.ResponseWriter, _ *http.Request) {
+		n.Add(1)
+		if after != "" {
+			w.Header().Set("Retry-After", after)
+		}
+		w.WriteHeader(500)
+	})
+	screen := func() reflex.Verdict {
+		return rt.reflex.Screen(t.Context(), bus.NewEvent(bus.EventCommsMessage, "a", nil), reflex.Hint{})
+	}
+	if v := screen(); !v.FailedOpen || n.Load() != 3 || v.Elapsed < 1000*time.Millisecond || v.Elapsed > 4*time.Second {
+		t.Errorf("%d requests in %v", n.Load(), v.Elapsed)
+	}
+	after = "30"
+	if v := screen(); n.Load() != 4 || v.Elapsed > time.Second {
+		t.Errorf("a pause longer than the time left: %d requests in %v", n.Load(), v.Elapsed)
+	}
+	after = ""
+	screen() // the third event in a row
+	was := n.Load()
+	screen()
+	if was != 7 || n.Load() != was {
+		t.Errorf("%d requests, then %d with the breaker open", was, n.Load())
+	}
+}
+
 // What is counted is what is paid for: a failing call is one request, whoever
 // makes it.
 func TestEveryRequestIsCounted(t *testing.T) {

@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -180,6 +181,7 @@ type Pass struct {
 	day    string
 	use    Use
 	tokens int64 // set aside for it
+	booked bool  // how it went is counted
 }
 
 // Enter lets one HTTP request through, or says why not. tokens is about what
@@ -318,27 +320,8 @@ func (p *Pass) Done(ctx context.Context, usage *jev.Usage, err error, cancelled 
 	if p == nil {
 		return
 	}
+	p.book(usage, err)
 	g := p.g
-	fix := store.JevSpend{Day: p.day, Use: string(p.use)}
-	var api *jev.APIError
-	switch {
-	case err == nil && usage != nil:
-		fix.Tokens = int64(usage.InputTokens) - p.tokens
-	case errors.As(err, &api):
-		fix.Failed, fix.Tokens = 1, -p.tokens // refused, so not billed
-	case err != nil:
-		fix.Failed = 1 // it may have been answered and billed
-	}
-	if g.st != nil && (fix.Failed != 0 || fix.Tokens != 0) {
-		if err := g.tx(func(t *store.WorkTx) error {
-			if _, err := t.JevSpend(p.day); err != nil {
-				return err
-			}
-			return t.AddJevSpend(fix)
-		}); err != nil {
-			g.miss(fix)
-		}
-	}
 	if cancelled {
 		return
 	}
@@ -365,6 +348,74 @@ func (p *Pass) Done(ctx context.Context, usage *jev.Usage, err error, cancelled 
 		}
 		g.changed(ctx, reason, since)
 	}
+}
+
+// book corrects the count by how the request went, once.
+func (p *Pass) book(usage *jev.Usage, err error) {
+	if p.booked {
+		return
+	}
+	p.booked = true
+	g := p.g
+	fix := store.JevSpend{Day: p.day, Use: string(p.use)}
+	var api *jev.APIError
+	switch {
+	case err == nil && usage != nil:
+		fix.Tokens = int64(usage.InputTokens) - p.tokens
+	case errors.As(err, &api):
+		fix.Failed, fix.Tokens = 1, -p.tokens // refused, so not billed
+	case err != nil:
+		fix.Failed = 1 // it may have been answered and billed
+	}
+	if g.st != nil && (fix.Failed != 0 || fix.Tokens != 0) {
+		if err := g.tx(func(t *store.WorkTx) error {
+			if _, err := t.JevSpend(p.day); err != nil {
+				return err
+			}
+			return t.AddJevSpend(fix)
+		}); err != nil {
+			g.miss(fix)
+		}
+	}
+}
+
+// retries is how many more tries a use has at one answer. An event nobody
+// screened costs a whole turn, and an approval nobody checked waits for a
+// person; routing asks again later, and capture can do without.
+var retries = map[Use]int{Approval: 2, Screening: 2, Decision: 2}
+
+// firstRetry is about the pause before the first of them; the next is longer.
+const firstRetry = 250 * time.Millisecond
+
+// Retry says whether a request that failed is worth another try, and after what
+// pause; tried is how many there were. The try is a request like any other: it
+// passes Enter, which counts it. Until Done, a failure is no sign of an outage.
+// While there is one, a single probe is enough.
+func (p *Pass) Retry(err error, tried int) (time.Duration, bool) {
+	if p == nil || err == nil || tried > retries[p.use] {
+		return 0, false
+	}
+	pause := firstRetry << (2 * (tried - 1))
+	pause += rand.N(pause / 4)
+	var api *jev.APIError
+	var net *url.Error
+	switch {
+	case errors.As(err, &api):
+		if s := api.StatusCode; s < 500 && s != http.StatusTooManyRequests && s != http.StatusRequestTimeout {
+			return 0, false
+		}
+		pause = max(pause, api.RetryAfter)
+	case !errors.As(err, &net): // there was an answer, and it was no use
+		return 0, false
+	}
+	p.g.mu.Lock()
+	broken := p.g.broken()
+	p.g.mu.Unlock()
+	if broken {
+		return 0, false
+	}
+	p.book(nil, err)
+	return pause, true
 }
 
 func (g *Gate) broken() bool { return g.denied || g.failures >= tripAfter }
