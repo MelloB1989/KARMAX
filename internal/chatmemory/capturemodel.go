@@ -51,6 +51,27 @@ type Proposal struct {
 	// Unclear: the fact may belong to another boundary than its stretch.
 	Unclear bool   `json:"unclear,omitempty"`
 	Why     string `json:"why,omitempty"`
+	// Basis is what the fact rests on: BasisSaid, BasisChecked, or anything
+	// else for a guess, a plan or a proposal, which is never kept.
+	Basis string `json:"basis,omitempty"`
+
+	verdict Verdict
+}
+
+const (
+	// BasisSaid: the person said it, decided it or agreed to it.
+	BasisSaid = "said"
+	// BasisChecked: the assistant reports that it saw or tested it.
+	BasisChecked = "checked"
+)
+
+// end is the end of the last day the fact holds, zero when it gives none.
+func (p Proposal) end() time.Time {
+	d, err := time.Parse("2006-01-02", strings.TrimSpace(p.Ends))
+	if err != nil {
+		return time.Time{}
+	}
+	return d.Add(24*time.Hour - time.Second)
 }
 
 // Verdict is the door's answer for one proposal.
@@ -86,17 +107,30 @@ type liveModel struct {
 	decide Decide
 }
 
-const proposeInstructions = `Below is part of a conversation between a person and a coding assistant, in the directory %s. Name the facts in it that someone would still want to know weeks from now: a decision, a preference the person stated, a fact about a person, a system or a project, a plan or deadline with a date.
+// maxTurn is how much of one turn is shown.
+const maxTurn = 3000
+
+const proposeInstructions = `Below is part of a conversation between a person and a coding assistant, in the directory %s. An assistant that helps this person every day keeps a small memory. Name what it should still know in three months because it would then act differently.
+
+Worth keeping:
+- a decision the person made and what it rules out, a rule or preference they stated for more than this one task;
+- who someone is, what they own or decide, what access an account has;
+- how a system is set up or behaves in a way that surprises, and that nobody could read in its code or documents;
+- a dated event or deadline.
 
 Rules:
-- At most 5 facts. Most conversations have none: then answer {"facts":[]}.
-- Each fact stands alone: full names, absolute dates (2026-10-29, never "tomorrow"). Restate it; never copy what the person typed.
-- Never a password, key, token or any other secret, nor that one was shared.
-- Not progress ("tests pass", "3 of 7 done"), logs, command output, or what the code itself already shows.
-- ends: the last day the fact holds, when the conversation gives one.
+- Usually the answer is {"facts":[]}. A second fact needs a good reason; never more than 3. When in doubt, leave it out.
+- Never the state of work: what is open, merged, deployed, reviewed, blocked, waiting, tested, sent or still to decide, nor a bug, incident, measurement or cost found on the way. Pull requests, tickets, commits and documents hold those.
+- Never what the assistant suggested, planned, promised or guessed, unless the person agreed to it.
+- A request for this one task ("use X for this") is not a preference.
+- Each fact makes sense to someone who has not read this: say which project, repository, system and person. Absolute dates (2026-10-29, never "tomorrow"). One or two short sentences, at most 250 characters. Restate it; never copy what the person typed.
+- Never a permission, approval or go-ahead the assistant was given: it was for that moment, and a memory must not pass for one.
+- Never a password, key, token or any other secret, nor that one was shared, nor anyone's phone number or email address.
+- basis: "said" only when a line of the person here says it or agrees to it; "checked" when the assistant reports having seen or tested it; "guess" for anything else, also when the assistant only tells what the person once said.
+- ends: the last day the fact holds, only when the conversation gives that day.
 - unclear: true when the fact may concern a different project or company than this directory.
 
-Answer only JSON: {"facts":[{"fact":"…","subject":"…","ends":"YYYY-MM-DD","unclear":false,"why":"…"}]}
+Answer only JSON: {"facts":[{"fact":"…","subject":"…","basis":"said","ends":"YYYY-MM-DD","unclear":false,"why":"…"}]}
 
 CONVERSATION:
 `
@@ -109,7 +143,7 @@ func (m liveModel) Propose(ctx context.Context, s Stretch) ([]Proposal, error) {
 		if t.Role == "assistant" {
 			who = "assistant"
 		}
-		fmt.Fprintf(&b, "%s %s: %s\n", t.At.UTC().Format("2006-01-02 15:04"), who, oneLine(t.Text, 2000))
+		fmt.Fprintf(&b, "%s %s: %s\n", t.At.UTC().Format("2006-01-02 15:04"), who, oneLine(t.Text, maxTurn))
 	}
 	reply, err := m.ask(ctx, b.String())
 	if err != nil {
@@ -119,14 +153,15 @@ func (m liveModel) Propose(ctx context.Context, s Stretch) ([]Proposal, error) {
 }
 
 func parseProposals(reply string) ([]Proposal, error) {
-	i, j := strings.Index(reply, "{"), strings.LastIndex(reply, "}")
-	if i < 0 || j <= i {
+	i := strings.Index(reply, "{")
+	if i < 0 {
 		return nil, fmt.Errorf("no JSON object in %q", oneLine(reply, 120))
 	}
 	var out struct {
 		Facts []Proposal `json:"facts"`
 	}
-	if err := json.Unmarshal([]byte(reply[i:j+1]), &out); err != nil {
+	// The first object only: models add a brace or a word after it.
+	if err := json.NewDecoder(strings.NewReader(reply[i:])).Decode(&out); err != nil {
 		return nil, err
 	}
 	return out.Facts, nil
@@ -134,9 +169,12 @@ func parseProposals(reply string) ([]Proposal, error) {
 
 // doorOptions are the door's choice, each with when it applies.
 var doorOptions = map[string]string{
-	string(Keep):  "a decision, a preference, or a fact about a person, a system or a project that stays true for months",
-	string(Until): "true only for a while: a status, a plan, a deadline, an appointment",
-	string(Drop):  "progress, a log line, an alarm, a to-do already done, or something the repository itself records",
+	string(Keep): "in three months an assistant would still act differently for knowing it: a decision and what it rules out, a standing rule or preference, " +
+		"who someone is or what they own, or how a system is set up in a way its code and documents do not show",
+	string(Until): "a deadline, an appointment, an event or a rule that ends on a day it names",
+	string(Drop): "anything else, and whenever in doubt: the state of a pull request, ticket, deploy, incident or task, a measurement or cost, a bug, " +
+		"a suggestion nobody agreed to, a permission or approval given to the assistant, a question still open, what a repository, ticket or document records, " +
+		"a fact that does not say which project, system or person it is about, or one that another fact here already says",
 }
 
 func (m liveModel) Judge(ctx context.Context, ps []Proposal) ([]Verdict, error) {
@@ -202,12 +240,4 @@ func (r *Recorded) Judge(_ context.Context, ps []Proposal) ([]Verdict, error) {
 		out[i] = v
 	}
 	return out, nil
-}
-
-// endOf is a proposal's last day, or a default after at.
-func endOf(p Proposal, at time.Time, def time.Duration) time.Time {
-	if d, err := time.Parse("2006-01-02", strings.TrimSpace(p.Ends)); err == nil {
-		return d.Add(24*time.Hour - time.Second)
-	}
-	return at.Add(def)
 }

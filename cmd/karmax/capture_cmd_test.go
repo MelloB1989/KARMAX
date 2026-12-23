@@ -18,7 +18,7 @@ func TestCaptureDryRunPrintsOutcomes(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := filepath.Join(t.TempDir(), "rec.json")
-	os.WriteFile(rec, []byte(`{"proposals":{"s1/u1":[{"fact":"The shop runs on Postgres."}]},"verdicts":{"The shop runs on Postgres.":{"outcome":"keep","reason":"a decision"}}}`), 0o600)
+	os.WriteFile(rec, []byte(`{"proposals":{"s1/u1":[{"fact":"The shop runs on Postgres.","basis":"said"}]},"verdicts":{"The shop runs on Postgres.":{"outcome":"keep","reason":"a decision"}}}`), 0o600)
 	cmd := newCaptureCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)

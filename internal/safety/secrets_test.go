@@ -38,6 +38,7 @@ func TestMaskRemovesPlantedSecrets(t *testing.T) {
 		"signed URL":             {"https://b.s3.example.com/f?X-Amz-Signature=0a1b2c3d4e5f60718293", "0a1b2c3d4e5f60718293"},
 		"Slack webhook":          {"https://hooks.slack.com/services/T000/B000/" + mixed32[:24], mixed32[:24]},
 		"password, colon":        {"password: correcthorse", "correcthorse"},
+		"pass, typed":            {"login ops pass: Tr0ub" + "4dor&3 ok", "Tr0ub4dor&3"},
 		"password, is":           {"The portal password is hunter42", "hunter42"},
 		"password, quoted":       {"the password is \"sunshine\"", "sunshine"},
 		"password, symbols":      {"pwd=Ab&c#1!x and more", "Ab&c#1!x"},

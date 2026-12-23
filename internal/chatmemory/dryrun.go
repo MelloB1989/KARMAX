@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"text/tabwriter"
+	"time"
 )
 
 // DryRun reads every transcript (*.jsonl) under dir as capture would, with
@@ -35,8 +36,16 @@ func DryRun(ctx context.Context, dir string, model CaptureModel, boundary func(c
 	if files == nil {
 		files = []string{}
 	}
-	c := NewCapturer(CaptureConfig{Boundary: boundary}, &SessionSource{Files: files}, model, nil, nil, nil)
+	cur := &dryCursors{at: map[string]Cursor{}}
+	c := NewCapturer(CaptureConfig{Boundary: boundary, Lookback: 100 * 365 * 24 * time.Hour}, &SessionSource{Files: files}, model, nil, cur, nil)
+	// A long session is read a part a pass.
 	res, runErr := c.Run(ctx)
+	for moved := 0; cur.moves > moved && ctx.Err() == nil; {
+		moved = cur.moves
+		var more CaptureResult
+		more, runErr = c.Run(ctx)
+		res.add(more.Facts)
+	}
 
 	n := res.Counts
 	fmt.Fprintf(w, "transcripts %d, sessions with new turns %d\n", len(files), res.Sessions)
@@ -66,6 +75,15 @@ func DryRun(ctx context.Context, dir string, model CaptureModel, boundary func(c
 	}
 	return res, nil
 }
+
+// dryCursors are cursors nobody keeps.
+type dryCursors struct {
+	at    map[string]Cursor
+	moves int
+}
+
+func (d *dryCursors) Get(k string) (Cursor, bool, error) { c, ok := d.at[k]; return c, ok, nil }
+func (d *dryCursors) Set(k string, c Cursor) error       { d.at[k] = c; d.moves++; return nil }
 
 func splitJoined(err error) []error {
 	if j, ok := err.(interface{ Unwrap() []error }); ok {

@@ -162,7 +162,7 @@ func TestFoldWaitsTenQuietMinutes(t *testing.T) {
 		t.Fatalf("%d memories, want 1", r.mem.count())
 	}
 	e := r.mem.saves[0]
-	if !has(e.Tags, "work:"+it.ID) || e.Source.Item != it.ID {
+	if !has(e.Tags, Tag(it.ID)) || e.Source.Item != it.ID {
 		t.Fatalf("memory not tagged with its item: %+v", e)
 	}
 }

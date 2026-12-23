@@ -48,7 +48,20 @@ type transcriptRecord struct {
 	IsMeta           bool   `json:"isMeta"`
 	IsCompactSummary bool   `json:"isCompactSummary"`
 	ToolUseResult    any    `json:"toolUseResult"`
-	Message          struct {
+	// Origin says who a user record is from; the harness writes them too.
+	Origin struct {
+		Kind string `json:"kind"`
+	} `json:"origin"`
+	// Attachment holds what the person typed while the assistant was working.
+	Attachment struct {
+		Type        string          `json:"type"`
+		CommandMode string          `json:"commandMode"`
+		Prompt      json.RawMessage `json:"prompt"`
+		Origin      struct {
+			Kind string `json:"kind"`
+		} `json:"origin"`
+	} `json:"attachment"`
+	Message struct {
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
@@ -113,12 +126,18 @@ func readLine(r *bufio.Reader) ([]byte, error) {
 }
 
 func turnOf(rec transcriptRecord, file, cwd string) (Turn, bool) {
+	if a := rec.Attachment; rec.Type == "attachment" && a.Type == "queued_command" && a.CommandMode != "task-notification" {
+		rec.Type, rec.Origin.Kind, rec.Message.Content = "user", a.Origin.Kind, a.Prompt
+	}
+	if k := rec.Origin.Kind; rec.Type == "user" && k != "" && k != "human" {
+		return Turn{}, false
+	}
 	if (rec.Type != "user" && rec.Type != "assistant") || rec.IsMeta || rec.IsSidechain || rec.IsCompactSummary ||
 		rec.ToolUseResult != nil {
 		return Turn{}, false
 	}
 	text := strings.TrimSpace(withoutCommandOutput(proseOf(rec.Message.Content)))
-	if text == "" {
+	if text == "" || strings.HasPrefix(text, "[Request interrupted by user") {
 		return Turn{}, false
 	}
 	at, _ := time.Parse(time.RFC3339Nano, rec.Timestamp)
@@ -161,7 +180,7 @@ var commandTags = []string{"bash-input", "bash-stdout", "bash-stderr", "local-co
 // withoutCommandOutput removes every tagged block of commandTags.
 func withoutCommandOutput(s string) string {
 	for _, tag := range commandTags {
-		open, end := "<"+tag, "</"+tag+">"
+		open, end := "<"+tag, "</"+tag // the closing tag may carry an id too
 		for {
 			i := strings.Index(s, open)
 			if i < 0 {
@@ -172,7 +191,12 @@ func withoutCommandOutput(s string) string {
 				s = s[:i]
 				break
 			}
-			s = s[:i] + s[i+j+len(end):]
+			k := strings.IndexByte(s[i+j:], '>')
+			if k < 0 {
+				s = s[:i]
+				break
+			}
+			s = s[:i] + s[i+j+k+1:]
 		}
 	}
 	return s

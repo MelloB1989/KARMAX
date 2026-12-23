@@ -26,6 +26,7 @@ type SessionSource struct {
 	Files []string
 
 	files map[string]string // chat ID → transcript, from the last Chats
+	live  map[string]bool   // chat ID → the session is still open
 	read  map[string]Transcript
 }
 
@@ -66,7 +67,7 @@ func paused(ss sessionconsult.Session, now time.Time, idle time.Duration) bool {
 func (s *SessionSource) Chats(ctx context.Context) ([]Chat, error) {
 	c, idle := s.config()
 	now := c.Now()
-	s.files, s.read = map[string]string{}, map[string]Transcript{}
+	s.files, s.read, s.live = map[string]string{}, map[string]Transcript{}, map[string]bool{}
 	var out []Chat
 	for _, ss := range s.listed(c) {
 		if ctx.Err() != nil {
@@ -93,7 +94,7 @@ func (s *SessionSource) Chats(ctx context.Context) ([]Chat, error) {
 		} else {
 			out = append(out, Chat{ID: id, Name: ss.Title, Kind: "coding session", LastMessageAt: ss.Last})
 		}
-		s.files[id], s.read[id] = path, tr
+		s.files[id], s.read[id], s.live[id] = path, tr, ss.Live
 	}
 	return out, nil
 }

@@ -29,9 +29,11 @@ const AutoMemoryChannel = "claude-memory"
 
 // AutoFile is what AutoMemory knows of one file it has kept.
 type AutoFile struct {
-	Path   string `json:"path"`
-	Tag    string `json:"tag"`
-	Hash   string `json:"hash"`
+	Path string `json:"path"`
+	Tag  string `json:"tag"`
+	Hash string `json:"hash"`
+	// Handle is the file's own memory; "" when another memory already said
+	// the same, which is not this file's to change or forget.
 	Handle string `json:"handle"`
 }
 
@@ -81,6 +83,7 @@ func (a *AutoMemory) Sync(ctx context.Context) (AutoResult, error) {
 	sort.Strings(files)
 	dirs := map[string]string{}
 	var seen []autoSeen
+	unread := map[string]bool{} // there, but not to be read now
 	for _, f := range files {
 		if strings.EqualFold(filepath.Base(f), "MEMORY.md") {
 			continue
@@ -91,6 +94,7 @@ func (a *AutoMemory) Sync(ctx context.Context) (AutoResult, error) {
 			dir = projectDir(proj)
 			dirs[proj] = dir
 		}
+		unread[f] = true
 		if dir == "" || excludedDir(dir, a.Exclude) {
 			continue
 		}
@@ -109,6 +113,7 @@ func (a *AutoMemory) Sync(ctx context.Context) (AutoResult, error) {
 		if name == "" {
 			name = strings.TrimSuffix(filepath.Base(f), ".md")
 		}
+		delete(unread, f)
 		sum := sha256.Sum256([]byte(text))
 		seen = append(seen, autoSeen{path: f, tag: "claude-memory:" + filepath.Base(proj) + "/" + name,
 			name: name, hash: hex.EncodeToString(sum[:]), text: text, dir: dir})
@@ -135,6 +140,11 @@ func (a *AutoMemory) Sync(ctx context.Context) (AutoResult, error) {
 		}
 		if ok {
 			delete(known, was.Tag)
+			if was.Hash != s.hash && was.Handle == "" {
+				ok = false // what it shared no longer says this: a memory of its own
+			}
+		}
+		if ok {
 			if was.Hash != s.hash {
 				if err := a.Mem.Update(ctx, was.Handle, s.text); err != nil {
 					errs = append(errs, fmt.Errorf("%s: %w", s.path, err))
@@ -159,9 +169,7 @@ func (a *AutoMemory) Sync(ctx context.Context) (AutoResult, error) {
 		h := saved.ID
 		if saved.State == memory.SaveSame {
 			res.Same++
-			if saved.Of != "" {
-				h = saved.Of
-			}
+			h = ""
 		} else {
 			res.Added++
 		}
@@ -169,7 +177,17 @@ func (a *AutoMemory) Sync(ctx context.Context) (AutoResult, error) {
 	}
 	// What is left of known has no file any more.
 	for tag, k := range known {
-		if _, err := a.Mem.ForgetFact(ctx, k.Handle); err != nil {
+		if unread[k.Path] || !gone(k.Path) {
+			next[tag] = k
+			continue
+		}
+		if k.Handle == "" {
+			continue // another memory says it, and goes on saying it
+		}
+		if ok, err := a.Mem.ForgetFact(ctx, k.Handle); err != nil || !ok {
+			if err == nil {
+				err = errors.New("its memory holds other facts too")
+			}
 			errs = append(errs, fmt.Errorf("forget %s: %w", tag, err))
 			next[tag] = k
 			continue
@@ -180,6 +198,16 @@ func (a *AutoMemory) Sync(ctx context.Context) (AutoResult, error) {
 		errs = append(errs, err)
 	}
 	return res, errors.Join(errs...)
+}
+
+// gone reports a file that was deleted: its folder is there and it is not. A
+// folder that is missing too may only be unmounted or moved.
+func gone(path string) bool {
+	if _, err := os.Stat(filepath.Dir(path)); err != nil {
+		return false
+	}
+	_, err := os.Stat(path)
+	return errors.Is(err, os.ErrNotExist)
 }
 
 func (a *AutoMemory) entry(ctx context.Context, s autoSeen) (memory.MemoryEntry, error) {

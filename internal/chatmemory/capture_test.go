@@ -73,7 +73,7 @@ func recording() *Recorded {
 	keep := func(why string) Verdict { return Verdict{Outcome: Keep, Reason: why} }
 	until := Verdict{Outcome: Until, Reason: "true until a date"}
 	drop := Verdict{Outcome: Drop, Reason: "progress"}
-	return &Recorded{
+	r := &Recorded{
 		Proposals: map[string][]Proposal{
 			"s01-long/l00u": {
 				{Fact: "The acme-shop checkout stays on Postgres; moving it to Mongo was rejected.", Subject: "acme-shop"},
@@ -102,7 +102,7 @@ func recording() *Recorded {
 			},
 			"s07-two/t2u": {{Fact: "The operator prefers tomatoes planted in March.", Subject: "garden"}},
 			"s08-key/y1a": {
-				{Fact: "The acme-shop deploy pipeline runs from the ops repository.", Subject: "acme-shop"},
+				{Fact: "The acme-shop deploy pipeline runs from the ops repository.", Subject: "acme-shop", Basis: BasisChecked},
 				// A model that copies the key: never kept.
 				{Fact: "The deploy key is " + fakeKey, Subject: "acme-shop"},
 			},
@@ -138,6 +138,19 @@ func recording() *Recorded {
 			"The vendor demo for acme-shop is on 2027-01-08.":                            until,
 			"acme-shop deploys only on weekdays.":                                        keep("a rule"),
 		},
+	}
+	said(r)
+	return r
+}
+
+// said marks every proposal that names no basis as the person's own word.
+func said(r *Recorded) {
+	for _, ps := range r.Proposals {
+		for i := range ps {
+			if ps[i].Basis == "" {
+				ps[i].Basis = BasisSaid
+			}
+		}
 	}
 }
 
@@ -235,7 +248,7 @@ func TestCaptureFixtures(t *testing.T) {
 		}
 	}
 
-	want := CaptureCounts{Keep: 10, Until: 2, Drop: 4, Same: 1, Refused: 2}
+	want := CaptureCounts{Keep: 10, Until: 2, Drop: 5, Same: 1, Refused: 2}
 	if res.Counts != want {
 		t.Errorf("counts = %+v, want %+v", res.Counts, want)
 	}
@@ -245,11 +258,6 @@ func TestCaptureFixtures(t *testing.T) {
 			if f.Session == k {
 				t.Errorf("read %s: %+v", k, f)
 			}
-		}
-	}
-	for _, f := range res.Facts {
-		if f.Fact == "Step 14 is done." {
-			t.Errorf("a sixth fact was judged: at most 5 a pause")
 		}
 	}
 

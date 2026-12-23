@@ -113,13 +113,14 @@ func New(cfg Config, items Items, judge Judge, mem Memory, log *zap.Logger) *Fol
 	return &Folder{cfg: cfg, items: items, judge: judge, mem: mem, log: log}
 }
 
-// Tag is the tag of an item's memory.
-func Tag(item string) string { return "work:" + item }
+// Tag is the tag of an item's memory, in small letters as the store keeps
+// tags: it looks for them letter by letter.
+func Tag(item string) string { return "work:" + strings.ToLower(item) }
 
 // closingTag marks the memory of one closing of an item, so a crash is told
 // from a reopened item done again.
 func closingTag(it work.Item) string {
-	return "work-closed:" + it.ID + ":" + strconv.FormatInt(it.ClosedAt, 10)
+	return "work-closed:" + strings.ToLower(it.ID) + ":" + strconv.FormatInt(it.ClosedAt, 10)
 }
 
 func (f *Folder) hit(step string) error {
@@ -234,9 +235,13 @@ func (f *Folder) fold(ctx context.Context, it work.Item, res *Result) error {
 	if !v.Lasts || fact == "" {
 		return f.done(ctx, it, res, false)
 	}
-	handle, err := f.write(ctx, it, fact, v.Why)
+	handle, already, err := f.write(ctx, it, fact, v.Why)
 	if err != nil {
 		return err
+	}
+	if already {
+		// Memory said it before this item did: there is nothing to wait for.
+		return f.done(ctx, it, res, true)
 	}
 	if err := f.hit("after-save"); err != nil {
 		return err
@@ -245,19 +250,19 @@ func (f *Folder) fold(ctx context.Context, it work.Item, res *Result) error {
 }
 
 // write saves the item's fact: an update of the item's memory from an
-// earlier closing, else a new one.
-func (f *Folder) write(ctx context.Context, it work.Item, fact, why string) (string, error) {
+// earlier closing, else a new one. same means another memory already says it.
+func (f *Folder) write(ctx context.Context, it work.Item, fact, why string) (handle string, same bool, err error) {
 	earlier, err := f.mem.Tagged(ctx, Tag(it.ID))
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if len(earlier) > 0 {
 		h := earlier[0].Handle
 		if err := f.mem.Update(ctx, h, fact); err != nil {
-			return "", err
+			return "", false, err
 		}
 		// The update is this closing's memory now.
-		return h, nil
+		return h, false, nil
 	}
 	at := time.Unix(it.ClosedAt, 0)
 	if it.ClosedAt == 0 {
@@ -269,13 +274,13 @@ func (f *Folder) write(ctx context.Context, it work.Item, fact, why string) (str
 			MessageID: it.ClosedBy, At: at, Operator: true}}
 	saved, err := f.mem.Save(ctx, e)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	if saved.State == memory.SaveSame && saved.Of != "" {
-		return saved.Of, nil
+	if saved.State == memory.SaveSame {
+		return saved.Of, true, nil
 	}
 	f.log.Info("workfold: remembered", zap.String("item", it.ID), zap.String("why", why))
-	return saved.ID, nil
+	return saved.ID, false, nil
 }
 
 // finish marks the item folded once an exact read shows its memory.
@@ -347,8 +352,11 @@ func (m ManagerMemory) Save(ctx context.Context, e memory.MemoryEntry) (memory.S
 	return m.M.Save(ctx, e)
 }
 
+// Update gives a memory of one fact new words. A memory that is a document of
+// several facts keeps the others: the new words are added beside them.
 func (m ManagerMemory) Update(ctx context.Context, handle, content string) error {
-	return m.M.Update(ctx, handle, content)
+	_, err := m.M.Correct(ctx, handle, content)
+	return err
 }
 
 func (m ManagerMemory) Tagged(ctx context.Context, tag string) ([]Held, error) {
