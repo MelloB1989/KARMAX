@@ -509,7 +509,10 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	reply, err := ag.Chat(memory.WithSource(ctx, memory.Internal("app")), req.Message)
+	if strings.TrimSpace(req.As) == "" { // else it is a member's turn, not the operator's
+		ctx = memory.WithSource(ctx, memory.Internal("app"))
+	}
+	reply, err := ag.Chat(ctx, req.Message)
 	if err != nil {
 		s.log.Error("api chat failed", zap.String("agent", ag.Def().ID), zap.Error(err))
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})

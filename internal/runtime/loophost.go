@@ -771,15 +771,22 @@ func (k *loopKit) Remember(fact string) error {
 	return k.mem.Write(memory.LoopLog(k.loopName, fact))
 }
 
-// source is where a run's work comes from: the chat whose message started it,
-// else the loop itself, which is the operator's.
+// source is where a run's work comes from. Only a run nobody outside caused is
+// the loop's own, which is the operator's; one that an event, a webhook, a
+// timer or a retry started is as that event says, and nobody's if it says
+// nothing.
 func (k *loopKit) source() memory.Source {
-	chat := triggerChat(k.trigger)
-	if chat == "" {
+	switch k.trigger.Kind {
+	case loopkit.TriggerSchedule, loopkit.TriggerManual, "":
 		return memory.Internal(k.loopName)
 	}
-	s := memory.SourceOf(bus.Event{Kind: bus.EventCommsMessage, Payload: k.trigger.Payload})
-	s.Operator = operatorsOwnChat(chat)
+	kind, _ := k.trigger.Payload["event_kind"].(string)
+	if kind == "" {
+		kind = string(bus.EventWebhookFired)
+	}
+	evt := bus.Event{Kind: bus.EventKind(kind), Payload: k.trigger.Payload}
+	s := memory.SourceOf(evt)
+	s.Operator = evt.Kind == bus.EventCommsMessage && operatorsOwnChat(s.Chat)
 	return s
 }
 

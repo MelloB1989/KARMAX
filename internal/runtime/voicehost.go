@@ -152,6 +152,8 @@ type voiceSession interface {
 // tools, and history that lasts exactly as long as the call.
 type voiceBrain struct {
 	session voiceSession
+	// source is who is on the phone, for what the call reads and teaches.
+	source memory.Source
 	// lookup and brief power pre-answer retrieval: memory relevant to the
 	// utterance is fetched BEFORE the model runs — a millisecond store search —
 	// so most questions answer in one pass instead of model → tool → model.
@@ -284,7 +286,7 @@ func (b *voiceBrain) openFromBrief(ctx context.Context) (string, bool) {
 	defer cancel()
 	ts := b.startStream(ctx)
 	defer b.session.SetTurnStream(nil)
-	text, _, _, err := b.session.Chat(ctx, "You placed this phone call and the person has just picked up. "+
+	text, _, _, err := b.session.Chat(memory.WithSource(ctx, b.source), "You placed this phone call and the person has just picked up. "+
 		"Nothing has been said yet. Reason for the call: "+b.callBrief+"\n\nSay your opening line now: "+
 		"one or two short spoken sentences that get to the point of the call.")
 	ts.Flush()
@@ -391,7 +393,7 @@ func (b *voiceBrain) Answer(ctx context.Context, u voice.Utterance) (voice.Reply
 	said := b.withAbandoned(u.Text)
 	b.noteTalk("caller", u.Text)
 	modelStart := time.Now()
-	text, calls, _, err := b.session.Chat(ctx, withOverheard(said, u.Overheard))
+	text, calls, _, err := b.session.Chat(memory.WithSource(ctx, b.source), withOverheard(said, u.Overheard))
 	if ctx.Err() != nil {
 		// Abandoned for a newer utterance: undo the half turn and carry its words into the next one.
 		b.session.SetHistory(before)
@@ -1198,6 +1200,7 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 		// tool, so a fact said on a call lands in the same memory everything
 		// else reads.
 		brain := &voiceBrain{
+			source:    src,
 			notices:   make(chan voice.Reply, 4),
 			tags:      call.Tags,
 			late:      make(chan []string, 1),
