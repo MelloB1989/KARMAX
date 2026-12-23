@@ -65,11 +65,14 @@ type Manager struct {
 	operatorTargets     map[string]bool              // normalized targets that are the operator (never "proactive")
 	proactiveNotify     func(target, content string) // fired when a message is sent to a NON-operator target
 	intercept           func(channelID string, msg Message) bool
-	bus                 *bus.Log
-	store               *store.Store
-	log                 *zap.Logger
-	guard               *sendGuard
-	mu                  sync.RWMutex
+	// durableAck republishes a redelivered message that was stored but may
+	// not have been published (KARMAX_COMMS_DURABLE_ACK=1).
+	durableAck bool
+	bus        *bus.Log
+	store      *store.Store
+	log        *zap.Logger
+	guard      *sendGuard
+	mu         sync.RWMutex
 }
 
 // NewManager creates a Manager wired to the given bus, store, and logger.
@@ -83,6 +86,7 @@ func NewManager(b *bus.Log, s *store.Store, log *zap.Logger) *Manager {
 		bus:                 b,
 		store:               s,
 		log:                 log,
+		durableAck:          os.Getenv("KARMAX_COMMS_DURABLE_ACK") == "1",
 	}
 }
 
@@ -285,6 +289,19 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 						zap.String("channel_id", ch.ID()),
 						zap.String("message_id", msg.ID),
 					)
+					// With durable acknowledgement on, a message stored but
+					// never published (the publish failed, or the process
+					// died between the two) is published now. Its event id
+					// is the message's own, so the bus keeps the first one
+					// when it was published after all: no second turn.
+					if m.durableAck {
+						m.mu.Lock()
+						intercept := m.intercept
+						m.mu.Unlock()
+						if intercept == nil || !intercept(ch.ID(), msg) {
+							m.publishInbound(agentID, ch, msg)
+						}
+					}
 					continue
 				}
 				m.log.Error("failed to persist channel message",
@@ -307,51 +324,68 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 				continue
 			}
 
-			// Surface metadata fields the proactive proxy uses for routing: group
-			// vs 1:1, chat display name, and whether the bot is being directly
-			// addressed (@-mentioned or replied-to) — the latter computed
-			// generically by wacli from its own identity.
-			isGroup, _ := msg.Metadata["is_group"].(bool)
-			chatName, _ := msg.Metadata["chat_name"].(string)
-			mentionsMe, _ := msg.Metadata["mentions_me"].(bool)
-			quotedIsFromMe, _ := msg.Metadata["quoted_is_from_me"].(bool)
-			mentionCount, _ := msg.Metadata["mention_count"].(int)
-			wacliMessageID, _ := msg.Metadata["wacli_message_id"].(string)
-
-			// Who sent it, as the channel established it from the sender's
-			// account. Absent from a channel that does not know; a reader then
-			// has nothing to go on but the name, and must not treat it as more.
-			senderJID, _ := msg.Metadata["sender_jid"].(string)
-			senderRole, _ := msg.Metadata["sender_role"].(string)
-			senderIsOperator, _ := msg.Metadata["sender_is_operator"].(bool)
-			senderLabel, _ := msg.Metadata["sender_label"].(string)
-
-			// Publish to event bus.
-			m.bus.Publish(envelopePayload(bus.NewEvent(EventCommsMessage, agentID, map[string]any{
-				"sender_jid":         senderJID,
-				"sender_role":        senderRole,
-				"sender_is_operator": senderIsOperator,
-				"sender_label":       senderLabel,
-				"message_id":         msg.ID,
-				"channel_id":         msg.ChannelID,
-				"karmax_channel_id":  ch.ID(),
-				"channel_type":       msg.ChannelType,
-				"sender_id":          msg.SenderID,
-				"sender_name":        msg.SenderName,
-				"content":            msg.Content,
-				"direction":          string(msg.Direction),
-				"reply_to_id":        msg.ReplyToID,
-				"timestamp":          msg.Timestamp,
-				"is_group":           isGroup,
-				"chat_name":          chatName,
-				"mentions_me":        mentionsMe,
-				"quoted_is_from_me":  quotedIsFromMe,
-				"mention_count":      mentionCount,
-				// The originating WhatsApp message id, so a loop can reply
-				// quoting the exact message that triggered it.
-				"wacli_message_id": wacliMessageID,
-			}), Envelope(ch, msg)))
+			m.publishInbound(agentID, ch, msg)
 		}
+	}
+}
+
+// InboundEventID is the bus id of an inbound message's event: the same message
+// on the same channel always has the same one, so publishing it again is a
+// no-op on the bus.
+func InboundEventID(channelID, messageID string) string {
+	return "comms:" + channelID + ":" + messageID
+}
+
+// publishInbound publishes an inbound message's event.
+func (m *Manager) publishInbound(agentID string, ch Channel, msg Message) {
+	// Surface metadata fields the proactive proxy uses for routing: group
+	// vs 1:1, chat display name, and whether the bot is being directly
+	// addressed (@-mentioned or replied-to) — the latter computed
+	// generically by wacli from its own identity.
+	isGroup, _ := msg.Metadata["is_group"].(bool)
+	chatName, _ := msg.Metadata["chat_name"].(string)
+	mentionsMe, _ := msg.Metadata["mentions_me"].(bool)
+	quotedIsFromMe, _ := msg.Metadata["quoted_is_from_me"].(bool)
+	mentionCount, _ := msg.Metadata["mention_count"].(int)
+	wacliMessageID, _ := msg.Metadata["wacli_message_id"].(string)
+
+	// Who sent it, as the channel established it from the sender's
+	// account. Absent from a channel that does not know; a reader then
+	// has nothing to go on but the name, and must not treat it as more.
+	senderJID, _ := msg.Metadata["sender_jid"].(string)
+	senderRole, _ := msg.Metadata["sender_role"].(string)
+	senderIsOperator, _ := msg.Metadata["sender_is_operator"].(bool)
+	senderLabel, _ := msg.Metadata["sender_label"].(string)
+
+	// Publish to event bus.
+	evt := envelopePayload(bus.NewEvent(EventCommsMessage, agentID, map[string]any{
+		"sender_jid":         senderJID,
+		"sender_role":        senderRole,
+		"sender_is_operator": senderIsOperator,
+		"sender_label":       senderLabel,
+		"message_id":         msg.ID,
+		"channel_id":         msg.ChannelID,
+		"karmax_channel_id":  ch.ID(),
+		"channel_type":       msg.ChannelType,
+		"sender_id":          msg.SenderID,
+		"sender_name":        msg.SenderName,
+		"content":            msg.Content,
+		"direction":          string(msg.Direction),
+		"reply_to_id":        msg.ReplyToID,
+		"timestamp":          msg.Timestamp,
+		"is_group":           isGroup,
+		"chat_name":          chatName,
+		"mentions_me":        mentionsMe,
+		"quoted_is_from_me":  quotedIsFromMe,
+		"mention_count":      mentionCount,
+		// The originating WhatsApp message id, so a loop can reply
+		// quoting the exact message that triggered it.
+		"wacli_message_id": wacliMessageID,
+	}), Envelope(ch, msg))
+	evt.ID = InboundEventID(ch.ID(), msg.ID)
+	if err := m.bus.Publish(evt); err != nil {
+		m.log.Error("an inbound message was stored but not published",
+			zap.String("channel_id", ch.ID()), zap.String("message_id", msg.ID), zap.Error(err))
 	}
 }
 
