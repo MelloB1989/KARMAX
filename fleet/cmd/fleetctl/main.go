@@ -198,7 +198,8 @@ The engine (caveman "Read less", in an agent container; agent-run starts it):
 The TUI (plain fleetctl on a terminal opens it):
   tui [--demo [--guest]] [--no-anim]  the fleet full-screen and live: agents, tasks, events, quota;
                                       --demo runs on a made-up fleet (--guest: as a guest sees it);
-                                      NO_COLOR or --no-anim keeps it still
+                                      NO_COLOR or --no-anim keeps it still; FLEETCTL_NO_SPLASH=1
+                                      skips the launch animation
 
 Your keyboard:
   ssh <agent> [--type] [--shell] [--force]
