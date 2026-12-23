@@ -1,0 +1,78 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/MelloB1989/karmax/internal/work"
+)
+
+func runWork(t *testing.T, answer map[string]any, args ...string) (out, path string, body map[string]any, err error) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.Method + " " + r.URL.Path
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &body)
+		_ = json.NewEncoder(w).Encode(answer)
+	}))
+	defer srv.Close()
+	t.Setenv("KARMAX_API_URL", srv.URL)
+	t.Setenv("KARMAX_API_TOKEN", "test")
+	cmd := workCmd()
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	cmd.SetErr(&buf)
+	cmd.SetArgs(args)
+	err = cmd.Execute()
+	return buf.String(), path, body, err
+}
+
+func TestWorkCommandsSayOff(t *testing.T) {
+	for _, args := range [][]string{{"status"}, {"list"}, {"show", "w"}, {"take", "w"}, {"claim", "w"}, {"give", "w"}, {"release", "w"},
+		{"note", "w", "x"}, {"done", "w", "x"}, {"join", "a", "b"}, {"split", "w", "e"}, {"map", "list"}, {"map", "unmapped"}, {"map", "set", "dir:/x", "alpha"}} {
+		out, _, _, err := runWork(t, map[string]any{"mode": "off"}, args...)
+		if err != nil || !strings.Contains(out, "off") {
+			t.Errorf("%v: %q %v", args, out, err)
+		}
+	}
+}
+
+func TestWorkCommands(t *testing.T) {
+	it := work.Item{ID: "w_1", Status: work.Active, Title: "a title", Owner: work.Owner{Kind: work.Task, Sessions: []string{"t1"}}}
+	answer := map[string]any{"item": it, "won": true}
+	for _, tc := range []struct {
+		args []string
+		path string
+		by   string
+	}{
+		{[]string{"take", "w_1"}, "POST /api/work/claim", "operator"},
+		{[]string{"claim", "w_1", "--as", "task:t1"}, "POST /api/work/claim", "task"},
+		{[]string{"give", "w_1"}, "POST /api/work/release", "operator"},
+		{[]string{"done", "w_1", "it", "shipped"}, "POST /api/work/done", "operator"},
+		{[]string{"split", "w_1", "e1"}, "POST /api/work/split", "operator"},
+	} {
+		out, path, body, err := runWork(t, answer, tc.args...)
+		by, _ := body["by"].(map[string]any)
+		if err != nil || path != tc.path || by["kind"] != tc.by || !strings.Contains(out, "a title") {
+			t.Errorf("%v: %s %v %q %v", tc.args, path, body, out, err)
+		}
+	}
+	if _, _, _, err := runWork(t, map[string]any{"item": it, "won": false}, "take", "w_1"); err == nil || !strings.Contains(err.Error(), "task:t1") {
+		t.Errorf("a lost claim must fail and name the owner: %v", err)
+	}
+	if _, _, _, err := runWork(t, answer, "take", "w_1", "--as", "task:t1"); err == nil {
+		t.Error("a task took an item as the operator")
+	}
+}
+
+func TestWorkStatusSaysTheComparisonIsPending(t *testing.T) {
+	out, _, _, err := runWork(t, map[string]any{"mode": "on", "compare_pending": true}, "status")
+	if err != nil || !strings.Contains(out, "comparison with GitLoom pending") {
+		t.Fatalf("%q %v", out, err)
+	}
+}

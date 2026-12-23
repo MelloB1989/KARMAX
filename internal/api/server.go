@@ -77,6 +77,7 @@ type Server struct {
 	startedAt time.Time
 	// asks is the operator ask service — see asks.go.
 	asks *opsask.Service
+	work workRoutes // see work.go
 }
 
 // ChatTurnOptions is one turn's own request to override the chat kind's
@@ -283,6 +284,7 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 	mux.HandleFunc("GET /api/tasks/{taskId}/transcript", srv.auth(srv.handleTaskTranscript))
 	srv.registerDeviceRoutes(mux)
 	srv.registerAskRoutes(mux)
+	srv.registerWorkRoutes(mux)
 
 	srv.httpSrv = &http.Server{
 		Addr:              addr,
