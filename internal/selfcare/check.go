@@ -140,6 +140,7 @@ type fault struct {
 	Shown    string   `json:"shown,omitempty"` // what the item was last given
 
 	Told    int64 `json:"told,omitempty"`
+	Given   int64 `json:"given,omitempty"` // to the operator
 	Woken   int64 `json:"woken,omitempty"`
 	Closing int64 `json:"closing,omitempty"`
 	Closed  int64 `json:"closed,omitempty"`
@@ -451,7 +452,7 @@ func (r *round) failed(o Outcome) *fault {
 			// Too long ago to be the same work: the record starts a new item.
 			f.First, f.Attempts, f.Tried, f.Verdict = at, 0, nil, nil
 		}
-		f.Closed, f.Told, f.Woken, f.Unproven, f.Paying = 0, 0, 0, false, false
+		f.Closed, f.Told, f.Given, f.Woken, f.Unproven, f.Paying = 0, 0, 0, 0, false, false
 	}
 	if f.Item == "" && f.Count == 0 {
 		f.First, f.Appeared = at, nil
@@ -670,15 +671,26 @@ func (f *fault) forOperator() (bool, string) {
 }
 
 // handOver gives the item to the operator, whose items every session leaves
-// alone, and tells them once.
+// alone, and tells them, each once. A session that has the item keeps it until
+// it lets go; the operator is told meanwhile.
 func (r *round) handOver(ctx context.Context, f *fault, it work.Item, why string) error {
-	if f.Told != 0 {
-		return nil
-	}
-	if it.Owner.Kind != work.Operator {
-		if _, err := r.c.o.Work.Release(ctx, it.ID, r.me(why), work.Actor{Kind: work.Operator}); err != nil {
+	if f.Given == 0 {
+		var err error
+		if it.Owner.Kind != work.Operator {
+			_, err = r.c.o.Work.Release(ctx, it.ID, r.me(why), work.Actor{Kind: work.Operator})
+		}
+		if err == nil {
+			f.Given = r.now.UnixMilli()
+			err = r.c.save(f)
+		} else if errors.Is(err, work.ErrOwned) {
+			err = nil
+		}
+		if err != nil {
 			return err
 		}
+	}
+	if f.Told != 0 {
+		return nil
 	}
 	if r.c.o.Tell == nil {
 		return errors.New("there is no way to reach the operator")

@@ -429,6 +429,47 @@ func TestThreeFailedAttemptsStopAndTellTheOperatorOnce(t *testing.T) {
 	}
 }
 
+// A session that has the item keeps it, since only it can give it away. The
+// operator hears of the fault all the same, and gets the item once it is free.
+func TestTheOperatorIsToldWhileASessionHoldsTheItem(t *testing.T) {
+	const path = "internal/bus/bus.go"
+	r := newRig(t)
+	r.fail(KindLog, path, "could not deliver")
+	r.step()
+	me := work.Actor{Kind: work.Orchestrator, Session: "s1"}
+	won, err := r.w.Claim(context.Background(), work.Claim{Item: r.one().ID, By: me, Lease: 1000 * time.Hour})
+	if err != nil || !won.Won {
+		t.Fatalf("claim: %+v, %v", won, err)
+	}
+	for i := 0; i < 3; i++ {
+		r.change(path)
+		r.fail(KindLog, path, "could not deliver")
+		r.step()
+	}
+	r.step()
+	if len(r.told) != 1 {
+		t.Errorf("told %q", r.told)
+	}
+	if it := r.one(); it.Owner.Kind != work.Orchestrator {
+		t.Errorf("the item was taken from its session: %+v", it.Owner)
+	}
+	if _, err := r.w.Release(context.Background(), r.one().ID, me, work.Actor{}); err != nil {
+		t.Fatal(err)
+	}
+	r.step()
+	if it := r.one(); it.Owner.Kind != work.Operator || len(r.told) != 1 {
+		t.Errorf("owner %+v, told %d times", it.Owner, len(r.told))
+	}
+	// Given back by the operator, it stays given back.
+	if _, err := r.w.Release(context.Background(), r.one().ID, work.Actor{Kind: work.Operator}, work.Actor{}); err != nil {
+		t.Fatal(err)
+	}
+	r.step()
+	if it := r.one(); it.Owner.Kind == work.Operator {
+		t.Error("the operator gave it back and got it again")
+	}
+}
+
 func TestAChangeElsewhereIsNotAnAttempt(t *testing.T) {
 	r := newRig(t)
 	r.fail(KindLog, "internal/bus/bus.go", "could not deliver")
