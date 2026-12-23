@@ -147,6 +147,26 @@ func TestAnUnpaidDecisionServiceReachesTheOperator(t *testing.T) {
 	}
 }
 
+// The app drops a second alert with the same title, so each fault has its own.
+func TestTwoFaultsAreToldTwice(t *testing.T) {
+	t.Setenv("KARMAX_SELFCHECK", "1")
+	t.Setenv("KARMAX_WORK", "on")
+	rt := selfcareRuntime(t)
+	h := rt.newSelfcare()
+	for _, title := range []string{"one", "two"} {
+		if err := h.tell(context.Background(), title, "text"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if notes, _ := rt.store.ListNotifications(10); len(notes) != 2 {
+		t.Errorf("%d alerts", len(notes))
+	}
+	rt.store.Close()
+	if err := h.tell(context.Background(), "three", "text"); err == nil {
+		t.Error("told, with no database to keep it in")
+	}
+}
+
 func TestAWakeIsATurnWithTheFaultsFenced(t *testing.T) {
 	t.Setenv("KARMAX_SELFCHECK", "1")
 	t.Setenv("KARMAX_WORK", "on")

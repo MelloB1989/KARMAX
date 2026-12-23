@@ -564,6 +564,21 @@ func TestWhatOnlyTheOperatorCanFixGoesToThem(t *testing.T) {
 	}
 }
 
+func TestEachTellingNamesItsFault(t *testing.T) {
+	r := newRig(t)
+	r.fail(KindCall, "one service", "402 payment required")
+	r.fail(KindCall, "another service", "402 payment required")
+	r.step()
+	if len(r.told) != 2 {
+		t.Fatalf("told %q", r.told)
+	}
+	a, _, _ := strings.Cut(r.told[0], "\n")
+	b, _, _ := strings.Cut(r.told[1], "\n")
+	if a == b {
+		t.Errorf("two alerts share the title %q", a)
+	}
+}
+
 func TestAnUnownedFaultWakesASessionOnce(t *testing.T) {
 	r := newRig(t)
 	r.fail(KindLog, "internal/bus/bus.go", "could not deliver")

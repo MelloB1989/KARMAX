@@ -94,7 +94,12 @@ func (rt *KarmaxRuntime) newSelfcare() *selfcareHost {
 // model may be what is down. The app keeps it whatever the channels do.
 func (h *selfcareHost) tell(_ context.Context, title, text string) error {
 	builtin.PushAppNotificationUrgent(h.rt.store, h.rt.loopDefaultAgent, "alert", title, text)
-	return nil
+	// It reports nothing, so look: a full disk must not count as told.
+	there, err := h.rt.store.NotifiedRecently(h.rt.loopDefaultAgent, "alert", title, time.Hour)
+	if err == nil && !there {
+		err = errors.New("the notification was not kept")
+	}
+	return err
 }
 
 // wake gives an agent a turn on the faults nobody has.

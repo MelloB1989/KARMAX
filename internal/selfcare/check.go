@@ -683,9 +683,9 @@ func (r *round) handOver(ctx context.Context, f *fault, it work.Item, why string
 	if r.c.o.Tell == nil {
 		return errors.New("there is no way to reach the operator")
 	}
-	text := fmt.Sprintf("%s\nSince %s, seen %d times. %s\nItem %s.", f.title(),
-		time.UnixMilli(f.First).Format("2 Jan 15:04"), f.Count, why, it.ID)
-	if err := r.c.o.Tell(ctx, "A fault in KARMAX needs you", text); err != nil {
+	// The title names the fault: the app shows one alert per title for hours.
+	text := fmt.Sprintf("%s\nSince %s, seen %d times. Item %s.", why, time.UnixMilli(f.First).Format("2 Jan 15:04"), f.Count, it.ID)
+	if err := r.c.o.Tell(ctx, "KARMAX needs you: "+f.title(), text); err != nil {
 		return err
 	}
 	f.Told = r.now.UnixMilli()
