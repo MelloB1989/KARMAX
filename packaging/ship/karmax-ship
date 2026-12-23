@@ -1,0 +1,277 @@
+#!/usr/bin/env bash
+# Puts a new KARMAX binary in place of the running one, and the old one back
+# when the new one does not hold. Runs outside the daemon: started from one of
+# its turns it would wait for that turn, and be stopped with it.
+#
+#   karmax-ship adopt REV              record that the installed binary is REV
+#   karmax-ship ship REV [--item ID]   test, probe, drain, swap, watch
+#   karmax-ship recover                after a power cut: put the old one back
+#   karmax-ship status
+#
+# Off unless KARMAX_SELFSHIP is 1. README.md has the settings and the hooks.
+#
+# Exit: 0 done, 1 set up wrongly, 2 off, 3 refused, 4 failed before anything
+# changed, 5 the old binary was put back, 6 it was and does not run either.
+set -uo pipefail
+umask 077
+
+here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+state=${KARMAX_SHIP_STATE:-} hooks=${KARMAX_SHIP_HOOKS:-} repo=${KARMAX_SHIP_REPO:-} bin=${KARMAX_SHIP_BINARY:-}
+watch=${KARMAX_SHIP_WATCH:-600}   # seconds the new binary has to hold
+grace=${KARMAX_SHIP_GRACE:-90}    # and to answer for the first time
+wait=${KARMAX_SHIP_WAIT:-1800}    # for running turns to end
+poll=${KARMAX_SHIP_POLL:-5}       # between two looks
+ask=${KARMAX_SHIP_ASK:-10}        # for one answer
+a_day=3 rollbacks_freeze=2 misses=3
+export KARMAX_SHIP_PID=$$
+
+say() { printf 'karmax-ship: %s\n' "$*" >&2; }
+fail() { local code=$1; shift; say "$*"; exit "$code"; }
+sum() { sha256sum -- "$1" 2>/dev/null | cut -d' ' -f1; }
+now() { date +%s%3N; }
+
+# hook LIMIT NAME ARGS... : without the lock, which a service would keep.
+hook() {
+  local limit=$1 name=$2; shift 2
+  timeout -k 5 "$limit" "$hooks/$name" "$@" 9>&- </dev/null
+}
+tell() { say "$*"; hook 60 tell "$*" || say "the operator could not be told"; }
+
+# put FILE MODE : standard input becomes FILE, whole or not at all.
+put() {
+  cat > "$1.new" && chmod "$2" "$1.new" && sync "$1.new" && mv -fT "$1.new" "$1" && sync "$(dirname "$1")"
+}
+
+json() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; printf '"%s"' "${s//[[:cntrl:]]/?}"; }
+
+# record ID RESTORED ITEM WHAT FILES... : a line of ships.jsonl, which the
+# daemon's checker reads. Written once per id and kind.
+record() {
+  local id=$1 restored=$2 item=$3 what=$4 files='' f; shift 4
+  grep -qF "{\"id\":\"$id\"," "$state/ships.jsonl" 2>/dev/null && return 0
+  for f in "$@"; do files+="${files:+,}$(json "$f")"; done
+  { cat "$state/ships.jsonl" 2>/dev/null
+    printf '{"id":"%s","at":%s,"restored":%s,"kind":"code","item":%s,"what":%s,"files":[%s]}\n' \
+      "$id" "$(now)" "$restored" "$(json "$item")" "$(json "$what")" "$files"
+  } | put "$state/ships.jsonl" 600
+}
+
+# lately true|false : how many ships, or restores, in the last 24 hours.
+lately() {
+  [ -e "$state/ships.jsonl" ] || { echo 0; return; }
+  sed -n "s/^{\"id\":\"[^\"]*\",\"at\":\([0-9]*\),\"restored\":$1,.*/\1/p" "$state/ships.jsonl" |
+    awk -v since="$(($(now) - 86400000))" '$1 > since { n++ } END { print n + 0 }'
+}
+
+lock() {
+  mkdir -p "$state" || exit 1
+  exec 9> "$state/ship-lock"
+  flock -n 9 || fail 3 "another ship is under way"
+}
+
+ready() {
+  local v h
+  for v in KARMAX_SHIP_STATE KARMAX_SHIP_HOOKS KARMAX_SHIP_REPO KARMAX_SHIP_BINARY; do
+    [ -n "${!v:-}" ] || fail 1 "$v is not set"
+  done
+  for h in test build turns outbox export stop start pid healthy tell; do
+    [ -x "$hooks/$h" ] || fail 1 "the hook $hooks/$h is missing"
+  done
+  [ -f "$bin" ] || fail 1 "there is no binary at $bin"
+}
+
+installed() { # FILE : becomes the binary, in one step
+  cp -- "$1" "$bin.new" && chmod 755 "$bin.new" && sync "$bin.new" &&
+    [ "$(sum "$bin.new")" = "$2" ] && mv -fT "$bin.new" "$bin" && sync "$(dirname "$bin")"
+}
+
+answers() { hook "$ask" healthy > /dev/null 2>&1; }
+
+# comes_up OLDPID : a new process that answers, within the grace. Sets pid.
+comes_up() {
+  local until=$((SECONDS + grace))
+  while :; do
+    pid=$(hook "$ask" pid 2> /dev/null) || pid=''
+    [ -n "$pid" ] && [ "$pid" != "$1" ] && answers && return 0
+    [ "$SECONDS" -ge "$until" ] && return 1
+    sleep "$poll"
+  done
+}
+
+# holds : the same process keeps answering for as long as it is watched.
+holds() {
+  local until=$((SECONDS + watch)) missed=0 p
+  while [ "$SECONDS" -lt "$until" ]; do
+    sleep "$poll"
+    p=$(hook "$ask" pid 2> /dev/null) || p=''
+    [ "$p" = "$pid" ] || { why="its process ended"; return 1; }
+    if answers; then missed=0; else missed=$((missed + 1)); fi
+    [ "$missed" -lt "$misses" ] || { why="it stopped answering"; return 1; }
+  done
+}
+
+# put_back WHY : the journal says what was there before. Every step can be
+# done twice, for a power cut in the middle of this one.
+put_back() {
+  trap '' INT TERM
+  local id old_rev old_sum new_rev new_sum item was
+  read -r id old_rev old_sum new_rev new_sum item < "$state/ship-journal" || fail 1 "the journal cannot be read; nothing was changed"
+  say "putting $old_rev back: $1"
+  was=$(hook "$ask" pid 2> /dev/null) || was=''
+  hook 120 stop || say "the stop hook failed"
+  if [ "$(sum "$bin")" != "$old_sum" ] && ! installed "$state/ship-old" "$old_sum"; then
+    : > "$state/ship-frozen"
+    tell "KARMAX could not put its old binary back after $1. It is $state/ship-old. Shipping is frozen."
+    exit 6
+  fi
+  echo "$old_rev $old_sum" | put "$state/ship-current" 600
+  if grep -qF "{\"id\":\"$id\"," "$state/ships.jsonl" 2> /dev/null; then
+    record "$id-back" true "$item" "put back: $1"
+    if [ "$(lately true)" -ge "$rollbacks_freeze" ] && [ ! -e "$state/ship-frozen" ]; then
+      : > "$state/ship-frozen"
+      tell "KARMAX put its old binary back $rollbacks_freeze times in a day. Shipping is frozen until $state/ship-frozen is removed."
+    fi
+  fi
+  hook 120 start || say "the start hook failed"
+  if ! comes_up "$was"; then
+    : > "$state/ship-frozen"
+    tell "KARMAX put its old binary $old_rev back after $1, and it does not answer. Shipping is frozen."
+    exit 6 # the journal stays, so recover tries again
+  fi
+  rm -f "$state/ship-journal"
+  sync "$state"
+  tell "A new KARMAX binary ($new_rev) did not hold: $1. The old one was put back and runs."
+}
+
+protected() { # the paths on standard input, NUL between, that are protected
+  local f p
+  while IFS= read -r -d '' f; do
+    while IFS= read -r p; do
+      case $p in
+        '' | '#'*) ;;
+        */) [[ $f == "$p"* ]] && printf '%s ' "$f" ;;
+        *) [ "$f" = "$p" ] && printf '%s ' "$f" ;;
+      esac
+    done < "$here/protected"
+  done
+}
+
+idle() {
+  local until=$((SECONDS + wait)) n
+  while :; do
+    n=$(hook "$ask" "$1") || n=''
+    [[ $n =~ ^[0-9]+$ ]] || { say "the $1 hook gave no number"; return 2; }
+    [ "$n" -eq 0 ] && return 0
+    [ "$SECONDS" -ge "$until" ] && { say "$1: $n left after $wait seconds"; return 1; }
+    sleep "$poll"
+  done
+}
+
+ship() {
+  local rev=$1 item=$2 cur_rev cur_sum new_sum touched id was files=() code
+  [ -e "$state/ship-journal" ] && fail 3 "the last ship did not end; run recover"
+  [ -e "$state/ship-frozen" ] && fail 3 "shipping is frozen; the operator removes $state/ship-frozen"
+  [ "$(lately false)" -lt "$a_day" ] || fail 3 "$a_day ships in the last day already"
+  [ -s "$here/protected" ] || fail 1 "the list of protected files is missing"
+
+  read -r cur_rev cur_sum < "$state/ship-current" 2> /dev/null || fail 3 "what runs is not recorded; see adopt"
+  if [ "$(sum "$bin")" != "$cur_sum" ]; then
+    tell "The KARMAX binary changed with no record of it. Nothing will be shipped over it until it is adopted."
+    exit 3
+  fi
+  rev=$(git -C "$repo" rev-parse --verify --quiet "$rev^{commit}") || fail 3 "there is no such revision"
+  git -C "$repo" merge-base --is-ancestor "$cur_rev" "$rev" || fail 3 "$rev does not contain what runs now ($cur_rev)"
+
+  # What runs against what would: a commit in between cannot hide a change,
+  # and a file moved away counts as changed.
+  work=$(mktemp -d "$state/ship-work.XXXXXX") || exit 1
+  trap 'rm -rf "$work"' EXIT
+  git -C "$repo" diff --no-renames --name-only -z "$cur_rev" "$rev" > "$work/files" || fail 1 "the change cannot be read"
+  mapfile -d '' -t files < "$work/files"
+  [ "${#files[@]}" -gt 0 ] || fail 3 "nothing changed"
+  touched=$(protected < "$work/files")
+  if [ -n "$touched" ]; then
+    tell "KARMAX tried to ship a change to what limits it, and was refused: $touched"
+    exit 3
+  fi
+
+  say "testing $rev"
+  hook 7200 test "$rev" || fail 4 "the tests fail"
+  hook 3600 build "$rev" "$work/karmax" && [ -s "$work/karmax" ] || fail 4 "it does not build"
+  say "probing it"
+  timeout -k 5 900 "$work/karmax" probe ${KARMAX_SHIP_CONFIG:+--config "$KARMAX_SHIP_CONFIG"} 9>&- < /dev/null || fail 4 "the probe fails"
+  new_sum=$(sum "$work/karmax")
+
+  id="ship-$(now)"
+  idle outbox; code=$?
+  [ "$code" -eq 2 ] && exit 4
+  if [ "$code" -eq 1 ]; then
+    mkdir -p "$state/ship-export/$id" && hook 300 export "$state/ship-export/$id" || fail 4 "what is left in the outbox could not be exported"
+  fi
+  idle turns || fail 4 "it is never idle; nothing was changed"
+
+  # From the journal on, whatever ends this script puts the old one back.
+  cp -- "$bin" "$state/ship-old" && sync "$state/ship-old" && [ "$(sum "$state/ship-old")" = "$cur_sum" ] || fail 4 "the running binary could not be kept"
+  echo "$id $cur_rev $cur_sum $rev $new_sum $item" | put "$state/ship-journal" 600 || fail 4 "the journal could not be written"
+  why='' stopped=''
+  trap 'stopped=1' INT TERM
+  if swap; then
+    echo "$rev $new_sum" | put "$state/ship-current" 600 && rm -f "$state/ship-journal" && sync "$state"
+    [ -e "$state/ship-journal" ] || { say "shipped $rev"; return 0; }
+    why="the ship could not be recorded"
+  fi
+  put_back "$why"
+  exit 5
+}
+
+swap() {
+  was=$(hook "$ask" pid 2> /dev/null) || was=''
+  # The record comes first: a new binary is never there without one.
+  record "$id" false "$item" "shipped $rev" "${files[@]}" || { why="the ship could not be recorded"; return 1; }
+  hook 120 stop || { why="the running one could not be stopped"; return 1; }
+  installed "$work/karmax" "$new_sum" || { why="it could not be put in place"; return 1; }
+  hook 120 start || { why="it does not start"; return 1; }
+  comes_up "$was" || { why="it does not answer"; return 1; }
+  [ -z "$stopped" ] && holds || { why=${why:-the ship was stopped}; return 1; }
+  [ -z "$stopped" ] || { why="the ship was stopped"; return 1; }
+}
+
+cmd=${1:-}
+[ $# -gt 0 ] && shift
+case $cmd in
+  ship | adopt)
+    [ "${KARMAX_SELFSHIP:-}" = 1 ] || fail 2 "off; KARMAX_SELFSHIP is not 1"
+    [ $# -gt 0 ] || fail 1 "$cmd needs a revision"
+    ready
+    lock
+    rev=$1 item=''
+    shift
+    if [ "${1:-}" = --item ]; then
+      item=${2:-}
+      [[ $item =~ ^[A-Za-z0-9_-]+$ ]] || fail 1 "that is not an item"
+    fi
+    if [ "$cmd" = ship ]; then
+      ship "$rev" "$item"
+    else
+      [ -e "$state/ship-journal" ] && fail 3 "the last ship did not end; run recover"
+      rev=$(git -C "$repo" rev-parse --verify --quiet "$rev^{commit}") || fail 3 "there is no such revision"
+      echo "$rev $(sum "$bin")" | put "$state/ship-current" 600 || exit 1
+    fi
+    ;;
+  recover)
+    # Not behind the switch: it only ends what was begun while that was on.
+    [ -n "$state" ] && [ -e "$state/ship-journal" ] || { say "nothing to recover"; exit 0; }
+    ready
+    lock
+    put_back "the ship was cut short"
+    ;;
+  status)
+    [ "${KARMAX_SELFSHIP:-}" = 1 ] && echo "on" || echo "off"
+    [ -n "$state" ] || exit 0
+    [ -e "$state/ship-current" ] && echo "runs $(cut -d' ' -f1 "$state/ship-current")"
+    [ -e "$state/ship-journal" ] && echo "a ship did not end; run recover"
+    [ -e "$state/ship-frozen" ] && echo "frozen"
+    echo "$(lately false) of $a_day ships and $(lately true) rollbacks in the last day"
+    ;;
+  *) fail 1 "usage: karmax-ship adopt REV | ship REV [--item ID] | recover | status" ;;
+esac
