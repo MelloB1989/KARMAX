@@ -65,6 +65,8 @@ import (
 )
 
 type KarmaxRuntime struct {
+	// outsiders counts the running turns someone else started (turnorigin.go).
+	outsiders atomic.Int32
 	// deskFor replaces the fleet's own command as the way to the operator's sessions; tests set it.
 	deskFor func() desk
 	// callerBookFor replaces wacli as the record of a caller's number; tests set it.
@@ -585,7 +587,9 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// not exist yet here. See the assignment further down.
 	recipeTool := &builtin.RecipeTool{}
 	toolReg.Register(recipeTool)
-	toolReg.Register(&proposalListTool{store: s})
+	toolReg.Register(&proposalListTool{store: s, refuse: func(ctx context.Context) bool {
+		return harnessRT.rt == nil || harnessRT.rt.outsiderAsking(ctx)
+	}})
 	// Registered through the Google Workspace connector rather than here — see
 	// the registration above. GogTool remains as the thing that actually runs
 	// gog, because it owns the flag defaults and the exit-code reasons, and
@@ -1198,6 +1202,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// closes over the runtime and the runtime does not exist until now.
 	for _, a := range agentReg.List() {
 		a.SetLentTools(rt.lentToolsForEvent)
+		a.SetTurnHook(rt.beginEventTurn)
 		a.SetScreener(rt.screenEvent)
 		a.SetDecider(rt.decide)
 		rt.applyOperatingPolicy(a)

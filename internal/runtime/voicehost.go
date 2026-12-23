@@ -1210,7 +1210,9 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 			// The orchestrator's own turn, with its own tools — the difference
 			// between the brain that talks and the agent that does.
 			delegate: func(ctx context.Context, request string) (string, error) {
+				ctx, endTurn := rt.beginTurn(ctx, !operator)
 				out, _, err := a.ChatDetailed(ctx, request, nil)
+				endTurn(err)
 				return out, err
 			},
 		}

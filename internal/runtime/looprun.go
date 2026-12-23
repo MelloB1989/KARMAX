@@ -302,6 +302,8 @@ func (rt *KarmaxRuntime) executeLoop(parent context.Context, l loopkit.Loop, tri
 
 	ctx, cancel := context.WithTimeout(parent, loopRunTimeout)
 	defer cancel()
+	ctx, endTurn := rt.beginTurn(ctx, rt.loopForOutsider(trigger))
+	defer func() { endTurn(err) }()
 
 	agentID := rt.loopDefaultAgent
 	ns := agentID

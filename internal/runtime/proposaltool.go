@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -62,13 +63,18 @@ func (t *proposalDecideTool) Execute(_ context.Context, in map[string]any) (tool
 }
 
 // proposalListTool reads the approvals KARMAX has asked for. Unlike deciding
-// one, reading them is open to every turn.
-type proposalListTool struct{ store *store.Store }
+// one, reading them needs no operator turn: a loop or a scheduled job may. A
+// turn someone else started may not, for what they say is private.
+type proposalListTool struct {
+	store *store.Store
+	// refuse reports that the call may be for someone who is not the operator.
+	refuse func(context.Context) bool
+}
 
 func (t *proposalListTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
 		Name:        "proposal.list",
-		Description: "List approvals KARMAX has asked the operator for, oldest first, with their ids and how long they have waited. Read only. Check here before proposing something again.",
+		Description: "List approvals KARMAX has asked the operator for, oldest first, with their ids and how long they have waited. Read only, and refused while a turn someone else started is running. Check here before proposing something again.",
 		Parameters: json.RawMessage(`{
 			"type": "object",
 			"properties": {
@@ -81,7 +87,11 @@ func (t *proposalListTool) Manifest() tools.ToolManifest {
 	}
 }
 
-func (t *proposalListTool) Execute(_ context.Context, in map[string]any) (tools.ToolResult, error) {
+func (t *proposalListTool) Execute(ctx context.Context, in map[string]any) (tools.ToolResult, error) {
+	if t.refuse == nil || t.refuse(ctx) {
+		return tools.ErrorResult(errors.New("approvals are private to the operator, and a turn started by someone else is running or has just timed out; " +
+			"do not tell them about approvals. Work for the operator can try again later")), nil
+	}
 	status, _ := in["status"].(string)
 	switch status = strings.ToLower(strings.TrimSpace(status)); status {
 	case "":

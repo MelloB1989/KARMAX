@@ -66,6 +66,10 @@ type Agent struct {
 	// workflows exist, and the agent must not.
 	lentToolsFor func(bus.Event) []tools.Tool
 
+	// beginTurn, when set, is told that an event's turn starts and marks its
+	// context; the returned func is told how the turn ended.
+	beginTurn func(context.Context, bus.Event) (context.Context, func(error))
+
 	// screener is System One: the cheap pass that decides whether an event is
 	// worth a turn at all. Nil means every event gets one.
 	screener Screener
@@ -1048,6 +1052,23 @@ func (a *Agent) SetLentTools(fn func(bus.Event) []tools.Tool) {
 	a.lentToolsFor = fn
 }
 
+// SetTurnHook installs what is told when an event's turn starts and ends.
+func (a *Agent) SetTurnHook(fn func(context.Context, bus.Event) (context.Context, func(error))) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.beginTurn = fn
+}
+
+func (a *Agent) startTurn(ctx context.Context, evt bus.Event) (context.Context, func(error)) {
+	a.mu.RLock()
+	fn := a.beginTurn
+	a.mu.RUnlock()
+	if fn == nil {
+		return ctx, func(error) {}
+	}
+	return fn(ctx, evt)
+}
+
 // lentTools asks the hook what this event's turn should be able to call.
 func (a *Agent) lentTools(evt bus.Event) []tools.Tool {
 	a.mu.RLock()
@@ -1089,7 +1110,10 @@ func (a *Agent) deliverFallbackReply(channelID, target, reply string) {
 	}
 }
 
-func (a *Agent) handleEvent(evt bus.Event) error {
+func (a *Agent) handleEvent(evt bus.Event) (err error) {
+	markedCtx, endTurn := a.startTurn(a.ctx, evt)
+	defer func() { endTurn(err) }()
+
 	// Harness loops (e.g. tech-news) run their prompt directly through a coding
 	// harness and ingest the result, bypassing the main model entirely — so they
 	// keep working even when the main model is rate-limited.
@@ -1189,7 +1213,7 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 		// configured turn timeout, and a shorter one here cut off turns it was
 		// still entitled to finish.
 		brain := a.brainFor(evt)
-		turnCtx, turnCancel := context.WithTimeout(a.ctx, turnBudget(brain))
+		turnCtx, turnCancel := context.WithTimeout(markedCtx, turnBudget(brain))
 		// Mark whose behalf this turn acts on, for connectors that authenticate
 		// as an individual rather than as the install. Established from WHO SENT
 		// the message, before the model sees anything — never from a tool

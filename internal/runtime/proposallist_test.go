@@ -14,9 +14,10 @@ func TestProposalListShowsPendingByDefaultAndChangesNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	open := func(context.Context) bool { return false }
 	list := func(in map[string]any) map[string]any {
 		t.Helper()
-		res, err := (&proposalListTool{store: db}).Execute(context.Background(), in)
+		res, err := (&proposalListTool{store: db, refuse: open}).Execute(context.Background(), in)
 		if err != nil || res.IsError {
 			t.Fatalf("list: %v %s", err, res.Error)
 		}
@@ -37,7 +38,7 @@ func TestProposalListShowsPendingByDefaultAndChangesNothing(t *testing.T) {
 		t.Errorf("newer than 36h = %+v", out)
 	}
 	for _, bad := range []map[string]any{{"status": "open"}, {"older_than": "soon"}, {"older_than": "-2d"}} {
-		if res, _ := (&proposalListTool{store: db}).Execute(context.Background(), bad); !res.IsError {
+		if res, _ := (&proposalListTool{store: db, refuse: open}).Execute(context.Background(), bad); !res.IsError {
 			t.Errorf("%v was accepted", bad)
 		}
 	}
