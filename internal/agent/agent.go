@@ -1209,6 +1209,13 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// second because that is the resolution the store records at, and a
 		// finer mark would place an in-turn send before the turn began.
 		turnStart := time.Now().Truncate(time.Second)
+		// That second may also hold the answer of the turn before, sent as this
+		// one began. What the chat already had is not this turn's.
+		var before map[string]bool
+		if evt.Kind == bus.EventCommsMessage {
+			chat, _ := evt.Payload["channel_id"].(string)
+			before = a.sentTo(chat)
+		}
 		// Acknowledge slow turns: if we're still thinking after a few seconds,
 		// send a lightweight "on it" to the originating chat so the operator
 		// knows the message landed and isn't dropped (high-effort turns take a
@@ -1248,7 +1255,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// If the session finishes this turn after the call gives up on it,
 		// the rest comes back to this conversation (latereply.go).
 		var answered atomic.Bool
-		late := a.lateReplyFor(evt, turnStart, userPrompt, answered.Load, in.batch.sentBefore())
+		late := a.lateReplyFor(evt, turnStart, userPrompt, answered.Load, before)
 		if req != nil {
 			// The rest of a turn a task took over belongs to the task.
 			late = a.requestLate(req, late)
@@ -1342,7 +1349,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			// command, a delegated session. Reading the turn's tool names alone
 			// missed the shell ones and sent the model's narration of a reply as
 			// a second message right behind the reply itself.
-			alreadyAnswered := a.repliedSince(target, turnStart, in.batch.sentBefore())
+			alreadyAnswered := a.repliedSince(target, turnStart, before)
 			if alreadyAnswered {
 				a.log.Info("chat already answered this turn; withholding the final text",
 					zap.String("target", target), zap.Int("len", len(response)))
@@ -1462,7 +1469,26 @@ func (a *Agent) repliedDuringTurn(target string, since time.Time) bool {
 	return a.repliedSince(target, since, nil)
 }
 
-// repliedSince is repliedDuringTurn, leaving out messages known to be older.
+// sentTo is the ids of the last messages sent to a chat.
+func (a *Agent) sentTo(chat string) map[string]bool {
+	if a.store == nil || chat == "" {
+		return nil
+	}
+	rows, err := a.store.ListChannelMessages(chat, 20)
+	if err != nil {
+		return nil
+	}
+	ids := map[string]bool{}
+	for _, r := range rows {
+		if strings.EqualFold(r.Direction, "outbound") {
+			ids[r.ID] = true
+		}
+	}
+	return ids
+}
+
+// repliedSince is repliedDuringTurn, leaving out messages known to be older
+// than the turn: the record's times are kept to the second.
 func (a *Agent) repliedSince(target string, since time.Time, older map[string]bool) bool {
 	if a.store == nil || target == "" {
 		return false

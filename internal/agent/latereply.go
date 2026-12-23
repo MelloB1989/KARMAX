@@ -47,7 +47,7 @@ const lateHeader = "Finished late — "
 // finished after the agent stopped waiting for it, to where the turn's answer
 // would have gone. answered: the turn was answered anyway (the fallback took
 // it), so this is not a second answer — only what it sent is reported. older is
-// what the chat had been sent before the turn (turnBatch.before).
+// what the chat had been sent before the turn.
 func (a *Agent) deliverLateReply(evt bus.Event, started time.Time, prompt string, t HarnessTurn, answered bool, older map[string]bool) {
 	text := strings.TrimSpace(cleanOutboundResponse(t.Text))
 	a.log.Info("a turn finished after its caller gave up; delivering it to its conversation",

@@ -144,17 +144,6 @@ type turnBatch struct {
 	// acks stop the "on it" its lanes promised while it waited.
 	acks []func()
 	ctx  context.Context
-	// before is what had gone to its chat when it started. The record is kept
-	// to the second, and one lane turn starts as another's answer goes out:
-	// without this the second would take that answer for its own.
-	before map[string]bool
-}
-
-func (b *turnBatch) sentBefore() map[string]bool {
-	if b == nil {
-		return nil
-	}
-	return b.before
 }
 
 // startable reports that every lane a repeated turn needs is free, and has

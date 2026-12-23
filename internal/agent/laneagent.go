@@ -256,7 +256,6 @@ var errCut = errors.New("stopped during the turn")
 func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 	in := turnInput{events: b.evts(), batch: b}
 	lead := in.lead()
-	b.before = a.sentTo(chatOf(lead))
 	defer func() {
 		if r := recover(); r != nil {
 			err = a.panicked(lead, r)
@@ -276,24 +275,6 @@ func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 	}
 	a.resetEventErrors()
 	return nil
-}
-
-// sentTo is the ids of the last messages sent to a chat.
-func (a *Agent) sentTo(chat string) map[string]bool {
-	if chat == "" {
-		return nil
-	}
-	rows, err := a.store.ListChannelMessages(chat, 20)
-	if err != nil {
-		return nil
-	}
-	ids := map[string]bool{}
-	for _, r := range rows {
-		if strings.EqualFold(r.Direction, "outbound") {
-			ids[r.ID] = true
-		}
-	}
-	return ids
 }
 
 func (a *Agent) lanesStopped(b *turnBatch) bool { return b.ctx != nil && b.ctx.Err() != nil }
