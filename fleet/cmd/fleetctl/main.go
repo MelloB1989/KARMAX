@@ -729,6 +729,8 @@ func run(cmd string, args []string) error {
 		return sessionsCmd(args)
 	case "skills":
 		return skillsCmd(args)
+	case "desk":
+		return deskCmd(args)
 
 	case "events":
 		var since string

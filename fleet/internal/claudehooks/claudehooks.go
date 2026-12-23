@@ -15,8 +15,11 @@ var Continue []byte
 // ContinueTimeout is the hook's timeout in seconds, past its longest wait.
 const ContinueTimeout = 600
 
+// DenyMark is how DenyMessage starts, in every version of it.
+const DenyMark = "The removal guard could not be sure"
+
 // DenyMessage is what the model reads when the removal guard would have asked a person.
-const DenyMessage = "The removal guard could not be sure what this deletes, so it was not run. Name the exact path, or use a command that removes nothing. If it must be this command, ask the operator with AskUserQuestion."
+const DenyMessage = DenyMark + " what this deletes, so it was not run. Name the exact path, or use a command that removes nothing. If it must be this command, ask the operator with AskUserQuestion."
 
 // denyJSON is the PermissionRequest hook's answer.
 const denyJSON = `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"` + DenyMessage + `"}}}`
