@@ -519,3 +519,21 @@ func TestAnItemThatComesBackTakesItsFacts(t *testing.T) {
 		t.Fatalf("%+v", its)
 	}
 }
+
+// A finished item joined to one that finished long before is not purged with it.
+func TestAJoinToOlderFinishedWorkPurgesNothingEarly(t *testing.T) {
+	t.Parallel()
+	e, c := worktest.New(t)
+	must(e.SetMapping(ctx, work.AccountKey("mail", "a"), "alpha"))(t)
+	old := attachOrCreate(t, e, mailOn("m1", "a", "old", "T1")).Item
+	must(e.Drop(ctx, old.ID, operator, "not needed"))(t)
+	c.Add(29 * 24 * time.Hour)
+	fresh := attachOrCreate(t, e, mailOn("m2", "a", "fresh", "T2")).Item
+	must(e.Drop(ctx, fresh.ID, operator, "not needed"))(t)
+	must(e.Join(ctx, fresh.ID, old.ID, operator))(t)
+	c.Add(2 * 24 * time.Hour)
+	must(e.Sweep(ctx, work.Sweep{Every: time.Minute}))(t)
+	if it := must(e.Get(ctx, old.ID))(t); it.Count != 2 {
+		t.Fatalf("%+v", it)
+	}
+}

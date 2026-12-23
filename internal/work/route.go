@@ -624,6 +624,10 @@ func (t *tx) join(src, dst *Item) error {
 			return err
 		}
 	}
+	if dst.PurgeAfter > 0 && !src.Status.Live() {
+		// Both are finished: what src knows is kept as long as before.
+		dst.PurgeAfter, dst.ClosedAt = max(dst.PurgeAfter, src.PurgeAfter), max(dst.ClosedAt, src.ClosedAt)
+	}
 	t.absorb(dst, src, src.ID)
 	keep := []Related{}
 	for _, r := range dst.Related {

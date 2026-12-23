@@ -58,7 +58,7 @@ func TestRandomWork(t *testing.T) {
 		var wg sync.WaitGroup
 		for range 8 {
 			wg.Go(func() {
-				for time.Now().Before(end) && !t.Failed() {
+				for time.Now().Before(end) { // on after a failure: the next may be another
 					seed := first + next.Add(1)
 					t.Run(fmt.Sprint(seed), func(t *testing.T) { playWorld(t, seed) })
 					steps.Add(randomSteps)
