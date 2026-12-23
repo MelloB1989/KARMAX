@@ -2,6 +2,8 @@ package comms
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -80,7 +82,7 @@ type Manager struct {
 
 // NewManager creates a Manager wired to the given bus, store, and logger.
 func NewManager(b *bus.Log, s *store.Store, log *zap.Logger) *Manager {
-	return &Manager{
+	m := &Manager{
 		channels:            make(map[string]*channelEntry),
 		lastIncomingTarget:  make(map[string]string),
 		lastIncomingTargets: make(map[string]map[string]string),
@@ -92,6 +94,9 @@ func NewManager(b *bus.Log, s *store.Store, log *zap.Logger) *Manager {
 		log:                 log,
 		durableAck:          DurableAck(),
 	}
+	// The process makes one manager; it is the guard every send path uses.
+	defaultManager.Store(m)
+	return m
 }
 
 // SetProactiveNotifier registers a callback fired after a message is sent to a
@@ -498,6 +503,29 @@ func (m *Manager) publishInbound(agentID string, ch Channel, msg Message) error 
 	return nil
 }
 
+// producerOf is who in KARMAX a thread post is from: a loop unless ctx says.
+func producerOf(ctx context.Context) string {
+	if p, _ := ctx.Value(producerKey{}).(string); p != "" {
+		return p
+	}
+	return ProducerLoop
+}
+
+// recordThreadPost records a post a threaded channel took, as every other
+// send is recorded.
+func (m *Manager) recordThreadPost(entry *channelEntry, producer, channelID, target, threadID, content string) {
+	if m.store == nil {
+		return
+	}
+	meta, _ := json.Marshal(map[string]any{"karmax_channel_id": channelID, "thread": threadID})
+	if err := m.store.SaveChannelMessage(store.StoredChannelMessage{
+		ID: uuid.New().String(), ChannelID: target, ChannelType: entry.channel.Type(),
+		SenderID: producer, Direction: string(Outbound), Content: content, Metadata: string(meta),
+	}); err != nil {
+		m.log.Error("failed to persist a thread post", zap.String("channel_id", channelID), zap.Error(err))
+	}
+}
+
 // decisionLoop drains interactive decisions from a channel (Slack's Approve/
 // Reject buttons and anything reporting the same way) and publishes each one
 // to the bus — the rest of KARMAX learns about a decision the same way it
@@ -610,7 +638,22 @@ func (m *Manager) SendFile(producer, channelID, target, path string) error {
 		return fmt.Errorf("read %s: %w", path, err)
 	}
 	name := filepath.Base(path)
-	if err := entry.channel.SendFile(context.Background(), target, name, data); err != nil {
+	sum := sha256.Sum256(data)
+	o := Outgoing{Service: entry.channel.Type(), Account: channelID, Target: target, Producer: producer,
+		// The file's own bytes decide whether it is the same file.
+		Text: FileMessage(path) + " " + hex.EncodeToString(sum[:8])}
+	if c, ok := entry.channel.(SentChecker); ok {
+		o.Check = func(ctx context.Context, since time.Time) (bool, error) {
+			return c.SentSince(ctx, target, FileMessage(path), since)
+		}
+	}
+	p, err := m.Begin(context.Background(), o)
+	if err != nil {
+		return err
+	}
+	err = entry.channel.SendFile(context.Background(), target, name, data)
+	p.Done(err)
+	if err != nil {
 		return err
 	}
 	metaJSON, _ := json.Marshal(map[string]any{"karmax_channel_id": channelID, "file": path})
@@ -657,13 +700,19 @@ func (m *Manager) PostThreadID(ctx context.Context, channelID, target, thread, c
 		return "", "", fmt.Errorf("no channel %q", channelID)
 	}
 	if t, canThread := entry.channel.(Threader); canThread {
+		p, gerr := m.Begin(ctx, Outgoing{Service: entry.channel.Type(), Account: channelID, Target: target,
+			Thread: thread, Text: content, Producer: producerOf(ctx)})
+		if gerr != nil {
+			return "", "", gerr
+		}
 		threadID, err = t.PostThread(ctx, target, thread, content)
+		p.Done(err)
+		if err == nil && SendOnce() {
+			m.recordThreadPost(entry, producerOf(ctx), channelID, target, threadID, content)
+		}
 		return threadID, "", err
 	}
-	producer := ProducerLoop
-	if p, _ := ctx.Value(producerKey{}).(string); p != "" {
-		producer = p
-	}
+	producer := producerOf(ctx)
 	sent := new(string)
 	err = m.sendFrom(context.WithValue(context.WithoutCancel(ctx), sentIDKey{}, sent), producer, channelID, target, content)
 	return "", *sent, err
@@ -866,6 +915,9 @@ func (m *Manager) send(ctx context.Context, producer, channelID, target, content
 	// through, so it is the only place that can see a repeat regardless of
 	// which loop, tool or recipe produced it. A turn-status notice is the
 	// exception: the same words about a different message each time.
+	if SendOnce() {
+		return m.sendOnce(ctx, entry, producer, channelID, target, content, alertOnFailure)
+	}
 	if why, dup := m.recentlySaid(target, content, producer == ProducerNotice); dup && producer != ProducerStatus {
 		m.log.Info("refusing a duplicate message",
 			zap.String("target", target),
@@ -883,7 +935,26 @@ func (m *Manager) send(ctx context.Context, producer, channelID, target, content
 		return fmt.Errorf("%w: an identical message is being sent right now", ErrDuplicateSend)
 	}
 	defer m.guard.release(guardKey)
+	return m.deliver(ctx, entry, producer, channelID, target, content, alertOnFailure)
+}
 
+// sendOnce is send through the one guard: written down before the channel is
+// called, and settled by what the channel answered.
+func (m *Manager) sendOnce(ctx context.Context, entry *channelEntry, producer, channelID, target, content string, alertOnFailure bool) error {
+	p, err := m.Begin(ctx, Outgoing{Service: entry.channel.Type(), Account: channelID, Target: target,
+		Text: content, Producer: producer})
+	if err != nil {
+		m.log.Info("refusing a message the guard holds", zap.String("target", target), zap.Error(err))
+		return err
+	}
+	err = m.deliver(ctx, entry, producer, channelID, target, content, alertOnFailure)
+	p.Done(err)
+	return err
+}
+
+// deliver hands a message to its channel, and records and announces it once
+// the channel took it.
+func (m *Manager) deliver(ctx context.Context, entry *channelEntry, producer, channelID, target, content string, alertOnFailure bool) error {
 	// Only a conversational reply is paced. A notice, an alert, a status or a
 	// loop's post is not a person typing, and is delivered at once.
 	if !IsAnswerProducer(producer) && ctx.Value(conversationalKey{}) == nil {
