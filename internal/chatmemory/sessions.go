@@ -1,0 +1,130 @@
+package chatmemory
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/MelloB1989/karmax/internal/sessionconsult"
+)
+
+// SessionSource is the operator's Claude Code sessions as a Source: each
+// session a chat, each turn of prose a message. Only a session that ended,
+// or sat idle long enough, is listed: one still at work is read once it
+// pauses. KARMAX's own sessions (the Exclude directories) and programmatic
+// ones are never listed.
+//
+// A chat's ID is the session a transcript began as: a resumed session's file
+// carries the earlier session's turns under that session's id, so its cursor
+// continues where the earlier one stopped.
+type SessionSource struct {
+	Config sessionconsult.Config
+	// Idle is how long a live session must sit idle before it is read (15m).
+	Idle time.Duration
+
+	files map[string]string // chat ID → transcript, from the last Chats
+	read  map[string]Transcript
+}
+
+// Capture defaults: sessionconsult.List raised for capture, and the pause.
+const (
+	captureListed = 200
+	captureRecent = 72 * time.Hour
+	captureIdle   = 15 * time.Minute
+)
+
+func (s *SessionSource) config() (sessionconsult.Config, time.Duration) {
+	c := s.Config
+	if c.MaxListed <= 0 {
+		c.MaxListed = captureListed
+	}
+	if c.Recent <= 0 {
+		c.Recent = captureRecent
+	}
+	if c.Now == nil {
+		c.Now = time.Now
+	}
+	idle := s.Idle
+	if idle <= 0 {
+		idle = captureIdle
+	}
+	return c, idle
+}
+
+// paused reports a session capture may read now.
+func paused(ss sessionconsult.Session, now time.Time, idle time.Duration) bool {
+	if !ss.Live {
+		return true
+	}
+	return ss.Status == sessionconsult.StatusIdle && !ss.Last.After(now.Add(-idle))
+}
+
+// Chats lists the paused sessions, one chat per first session.
+func (s *SessionSource) Chats(ctx context.Context) ([]Chat, error) {
+	c, idle := s.config()
+	now := c.Now()
+	s.files, s.read = map[string]string{}, map[string]Transcript{}
+	var out []Chat
+	for _, ss := range sessionconsult.List(c) {
+		if ctx.Err() != nil {
+			return out, ctx.Err()
+		}
+		path := ss.Transcript()
+		if path == "" || !paused(ss, now, idle) {
+			continue
+		}
+		tr, err := ReadTranscript(path)
+		if err != nil || programmaticEntry(tr.Entrypoint) {
+			continue
+		}
+		id := tr.ID
+		if len(tr.Turns) > 0 && tr.Turns[0].Session != "" {
+			id = tr.Turns[0].Session
+		}
+		if _, seen := s.files[id]; seen {
+			// The same first session twice: read the longer file, which
+			// holds the other's turns.
+			if len(s.read[id].Turns) >= len(tr.Turns) {
+				continue
+			}
+		} else {
+			out = append(out, Chat{ID: id, Name: ss.Title, Kind: "coding session", LastMessageAt: ss.Last})
+		}
+		s.files[id], s.read[id] = path, tr
+	}
+	return out, nil
+}
+
+// programmaticEntry is a session a program started, which is not the
+// operator's own (sessionconsult lists by the first records; this is the
+// whole file's word).
+func programmaticEntry(e string) bool { return strings.HasPrefix(e, "sdk") }
+
+// Turns are a chat's turns the cursor has not passed, oldest first, and
+// whether the file ends in a half-written line.
+func (s *SessionSource) Turns(chat Chat, after Cursor) []Turn {
+	var out []Turn
+	for _, t := range s.read[chat.ID].Turns {
+		if !after.Passed(Message{ID: t.ID, At: t.At}) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// Messages is Turns as messages.
+func (s *SessionSource) Messages(_ context.Context, chat Chat, after Cursor, limit int) ([]Message, error) {
+	var out []Message
+	for _, t := range s.Turns(chat, after) {
+		if limit > 0 && len(out) == limit {
+			break
+		}
+		out = append(out, Message{ID: t.ID, Chat: chat.ID, Sender: t.Role, Content: t.Text, At: t.At, FromMe: t.Role == "user"})
+	}
+	return out, nil
+}
+
+// Name is the role: a session has the operator and an assistant.
+func (s *SessionSource) Name(_ context.Context, sender string) string { return sender }
+
+var _ Source = (*SessionSource)(nil)

@@ -104,7 +104,7 @@ func fixtures(now time.Time) []session {
 	compact := session{id: "s05-compacted", cwd: dirAcme, ended: now.Add(-time.Hour), lines: []rec{
 		{"type": "user", "uuid": "c0", "sessionId": "s05-compacted", "cwd": dirAcme, "isCompactSummary": true,
 			"timestamp": at(300).Format(time.RFC3339Nano),
-			"message": map[string]any{"role": "user", "content": "Summary: the team chose Redis for sessions."}},
+			"message":   map[string]any{"role": "user", "content": "Summary: the team chose Redis for sessions."}},
 		userLine("s05-compacted", "c1u", dirAcme, at(301), "From now on every release needs a changelog entry."),
 		assistantLine("s05-compacted", "c1a", dirAcme, at(302), "Will do."),
 	}}

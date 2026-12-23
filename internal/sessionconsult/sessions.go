@@ -367,3 +367,6 @@ func clip(s string, n int) string {
 	}
 	return s
 }
+
+// Transcript is the session's file, or "" when none was found.
+func (s Session) Transcript() string { return s.transcript }
