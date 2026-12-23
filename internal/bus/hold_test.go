@@ -34,7 +34,13 @@ func TestHeldEventsAreDeliveredLater(t *testing.T) {
 		t.Fatalf("%s was delivered while held", id)
 	case <-time.After(700 * time.Millisecond):
 	}
+	if !l.Held() {
+		t.Error("not said to be held")
+	}
 	held.Store(false)
+	if l.Held() || (&Log{}).Held() {
+		t.Error("said to be held")
+	}
 	select {
 	case id := <-got:
 		if id != e.ID {

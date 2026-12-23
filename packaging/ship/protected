@@ -21,6 +21,7 @@ internal/store/
 internal/runtime/selfcarehost.go
 internal/runtime/runtime.go
 internal/runtime/loophost.go
+internal/runtime/looprun.go
 internal/runtime/harnesshost.go
 internal/runtime/providedtools.go
 cmd/karmax/runtime_cmd.go
@@ -28,9 +29,7 @@ cmd/karmax/root.go
 internal/bus/bus.go
 
 # How the operator is asked, answers, and is told.
-internal/api/server.go
-internal/api/device.go
-internal/api/identity.go
+internal/api/
 internal/runtime/opmirror.go
 internal/runtime/proposaltool.go
 internal/tools/builtin/propose.go

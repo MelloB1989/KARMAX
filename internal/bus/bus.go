@@ -90,12 +90,18 @@ func (l *Log) Hold(held func() bool) {
 // holdPoll is how often a held subscriber asks again.
 const holdPoll = 250 * time.Millisecond
 
-// release waits while events are held, and reports false when cancelled.
-func (l *Log) release(ctx context.Context) bool {
+// Held reports whether events are kept back now. What starts work without an
+// event asks it first.
+func (l *Log) Held() bool {
 	l.mu.Lock()
 	held := l.held
 	l.mu.Unlock()
-	for held != nil && held() {
+	return held != nil && held()
+}
+
+// release waits while events are held, and reports false when cancelled.
+func (l *Log) release(ctx context.Context) bool {
+	for l.Held() {
 		if !sleepOrDone(ctx, holdPoll) {
 			return false
 		}

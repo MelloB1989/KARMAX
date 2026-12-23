@@ -45,7 +45,10 @@ A session asks with the `propose` tool: `kind` is `karmax-ship`, `floor` names
 the rule it needs a yes for, and `proposed_action` contains the full revision,
 for example `karmax-ship ship <40 hex digits> --item w_1`. The installed binary
 is asked (`karmax selfcare approved REV`), not the new one. What the operating
-policy cleared by itself does not count. A yes lasts a week and is good for one
+policy cleared by itself does not count, nor does any where the API asks for no
+token. With `KARMAX_SELFSHIP=1` the daemon also refuses the browser token, which
+its Claude sessions hold, on the operator's routes: with it a session could
+approve its own ship. A yes lasts a week and is good for one
 ship.
 
 ## What stays on the disk
@@ -72,8 +75,8 @@ operator is told where it is.
 
 The daemon needs `KARMAX_SELFSHIP=1` too, or it does not hold events back. It
 does so while `ship-paused` in the state directory says, for an hour at most;
-the events wait in its log. A chat or call that the operator starts is not held
-back.
+the events wait in its log. Retries of failed loops wait too. A chat or call that
+the operator starts is not held back.
 
 ## Hooks
 

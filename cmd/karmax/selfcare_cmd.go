@@ -23,6 +23,9 @@ func selfcareCmd() *cobra.Command {
 			"whole revision, approved by the operator in the last week. What the operating policy cleared does not count.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if apiToken() == "" {
+				return errors.New("the API asks for no token here, so anybody could have approved it")
+			}
 			st, err := openStore()
 			if err != nil {
 				return err

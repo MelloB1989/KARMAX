@@ -3,6 +3,7 @@ package selfcare
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,9 +17,10 @@ import (
 // names the whole revision.
 const ShipApproval = "karmax-ship"
 
-// byPolicy is who decided a proposal the operating policy cleared
-// (api.ByPolicy). That is not the operator's yes.
-const byPolicy = "policy (act, then report)"
+// operators are who the record names for a decision of the operator: nobody,
+// from the app or with the full API token, or the operator's own chat. Anyone
+// else's is none, the operating policy's (api.ByPolicy) included.
+var operators = []string{"", "operator (whatsapp)"}
 
 // approvalLasts is how long a yes to a revision counts.
 const approvalLasts = 7 * 24 * time.Hour
@@ -34,7 +36,7 @@ func ShipApproved(st *store.Store, revision string, now time.Time) (at time.Time
 		return at, false, err
 	}
 	for _, p := range decided {
-		if p.DecidedBy != byPolicy && p.DecidedAt != nil && strings.Contains(p.ProposedAction, revision) && p.DecidedAt.After(at) {
+		if slices.Contains(operators, p.DecidedBy) && p.DecidedAt != nil && strings.Contains(p.ProposedAction, revision) && p.DecidedAt.After(at) {
 			at, ok = *p.DecidedAt, true
 		}
 	}

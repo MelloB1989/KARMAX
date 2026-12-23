@@ -407,21 +407,35 @@ func TestAModelProviderThatIsUnpaidIsHeardOf(t *testing.T) {
 	}
 }
 
-// What selfcare calls the policy's own yes has to be what the API writes.
+// Who selfcare takes for the operator has to be what each way of deciding
+// writes: the policy's own yes is none, the operator's in their chat is one.
 func TestThePolicysYesIsNoApprovalOfAShip(t *testing.T) {
 	rt := selfcareRuntime(t)
 	rev := strings.Repeat("a1", 20)
-	for i, by := range []string{api.ByPolicy, "the operator"} {
-		id := fmt.Sprint("p", i)
+	propose := func(id string) {
 		if err := rt.store.CreateProposal(store.StoredProposal{ID: id, AgentID: "main", Kind: selfcare.ShipApproval, Title: "t", ProposedAction: rev, Status: "pending"}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := rt.store.DecideProposalIfPending(id, "approved", "", by); err != nil {
+	}
+	decide := func(id, decision, note, by string) error {
+		_, err := rt.store.DecideProposalIfPending(id, decision+"d", note, by)
+		return err
+	}
+	approved := func() bool {
+		_, ok, err := selfcare.ShipApproved(rt.store, rev, time.Now())
+		if err != nil {
 			t.Fatal(err)
 		}
-		if _, ok, err := selfcare.ShipApproved(rt.store, rev, time.Now()); err != nil || ok != (by != api.ByPolicy) {
-			t.Errorf("decided by %q: approved = %v, %v", by, ok, err)
-		}
+		return ok
+	}
+	propose("policy")
+	if err := decide("policy", "approve", "", api.ByPolicy); err != nil || approved() {
+		t.Errorf("the policy's yes was taken for the operator's (%v)", err)
+	}
+	propose("chat")
+	res, err := (&proposalDecideTool{store: rt.store, decide: decide}).Execute(context.Background(), map[string]any{"id": "chat", "decision": "approve"})
+	if err != nil || res.IsError || !approved() {
+		t.Errorf("the operator's yes in their chat does not count: %v %+v", err, res)
 	}
 }
 

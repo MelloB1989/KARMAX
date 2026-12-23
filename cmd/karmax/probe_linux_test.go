@@ -408,9 +408,10 @@ func TestADatabaseIsKeptOnlyWhereThereIsRoom(t *testing.T) {
 func TestTheShipAsksThisBinaryForTheApproval(t *testing.T) {
 	cfg, db := busyInstall(t)
 	rev := strings.Repeat("a1", 20)
+	token := "KARMAX_API_TOKEN=t"
 	ask := func() (string, int) {
 		_, out, code := watched(t, "probe", []string{"selfcare", "approved", rev, "--config", cfg}, "KARMAX_DB_URL="+db, "HOME="+t.TempDir(),
-			"KARMAX_TEST_AGENT=main", "KARMAX_TEST_PORT=1")
+			"KARMAX_TEST_AGENT=main", "KARMAX_TEST_PORT=1", token)
 		return out, code
 	}
 	if out, code := ask(); code == 0 {
@@ -429,5 +430,9 @@ func TestTheShipAsksThisBinaryForTheApproval(t *testing.T) {
 	}
 	if out, code := ask(); code != 0 || !regexp.MustCompile(`(?m)^\d{13}$`).MatchString(out) {
 		t.Errorf("exit %d\n%s", code, out)
+	}
+	token = "KARMAX_API_TOKEN="
+	if out, code := ask(); code == 0 {
+		t.Errorf("an API that anybody may call proves nothing\n%s", out)
 	}
 }
