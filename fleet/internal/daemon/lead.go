@@ -204,6 +204,9 @@ func (f *Fleet) leadState(ctx context.Context, lead string) string {
 
 // tellLead tells a project's lead something; with no lead to reach, the operator is told.
 func (f *Fleet) tellLead(ctx context.Context, p ledger.Project, text string, now time.Time) {
+	if cur, err := f.db.Project(p.ID); err == nil && cur.State == ledger.ProjectClosed {
+		return
+	}
 	if d := f.leadDesk(); d != nil && p.Lead != "" {
 		_ = f.briefLead(ctx, p) // the brief comes first, as a restart may have cut it off
 		err := d.Tell(ctx, p.Lead, "fleetd", text)
@@ -233,6 +236,9 @@ func (f *Fleet) leadsDir() string {
 func (f *Fleet) leadToken(project string) (string, error) {
 	if project == "" || project != filepath.Base(project) || strings.HasPrefix(project, ".") {
 		return "", fmt.Errorf("project %q is no file name", project)
+	}
+	if p, err := f.db.Project(project); err == nil && p.State == ledger.ProjectClosed {
+		return "", fmt.Errorf("project %s is closed: its lead has no token", project)
 	}
 	file := filepath.Join(f.leadsDir(), project+".token")
 	if b, err := os.ReadFile(file); err == nil && len(strings.TrimSpace(string(b))) >= 32 {

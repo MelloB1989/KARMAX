@@ -86,6 +86,9 @@ func (f *Fleet) tickPlans(ctx context.Context, now time.Time) {
 	}
 	room := maxDispatches
 	for _, p := range ps {
+		if p.State == ledger.ProjectClosed {
+			f.finishClose(ctx, p, now)
+		}
 		if p.State != ledger.ProjectActive {
 			continue
 		}
@@ -106,7 +109,7 @@ func (f *Fleet) tickPlans(ctx context.Context, now time.Time) {
 	}
 	f.proj.mu.Unlock()
 	if due {
-		f.checkLoops(ctx, ps, now)
+		f.checkLoops(ctx, slices.DeleteFunc(ps, func(p ledger.Project) bool { return p.State == ledger.ProjectClosed }), now)
 	}
 }
 
@@ -243,6 +246,9 @@ func (f *Fleet) importPlan(ctx context.Context, p ledger.Project, force bool, no
 	mu := f.projLock(p.ID)
 	mu.Lock()
 	defer mu.Unlock()
+	if err := f.ProjectWritable(p.ID); err != nil {
+		return err
+	}
 	if cur, err := f.db.Project(p.ID); err == nil {
 		p.PlanCommit = cur.PlanCommit
 	}
@@ -392,7 +398,7 @@ func (f *Fleet) advanceWith(ctx context.Context, project string, now time.Time, 
 	mu.Lock()
 	defer mu.Unlock()
 	p, err := f.db.Project(project)
-	if err != nil {
+	if err != nil || p.State == ledger.ProjectClosed {
 		return
 	}
 	v, err := f.planView(project, now)
@@ -805,6 +811,10 @@ func (f *Fleet) lockMyPlanTask(agent string) (*ledger.PlanTask, *sync.Mutex, err
 		mu.Unlock()
 		return nil, nil, err
 	}
+	if err := f.ProjectWritable(pt.Project); err != nil {
+		mu.Unlock()
+		return nil, nil, err
+	}
 	return pt, mu, nil
 }
 
@@ -1107,6 +1117,9 @@ func (f *Fleet) DispatchPlanTask(ctx context.Context, project, id string, now ti
 	mu := f.projLock(project)
 	mu.Lock()
 	defer mu.Unlock()
+	if err := f.ProjectWritable(project); err != nil {
+		return nil, err
+	}
 	ts, err := f.db.PlanTasks(project, "")
 	if err != nil {
 		return nil, err

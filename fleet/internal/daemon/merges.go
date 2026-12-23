@@ -156,6 +156,9 @@ func (f *Fleet) RequestMerge(ctx context.Context, r fleetapi.MergeRequest, now t
 	mu := f.projLock(p.ID)
 	mu.Lock()
 	defer mu.Unlock()
+	if err := f.ProjectWritable(p.ID); err != nil {
+		return nil, err
+	}
 	item := ""
 	if pt != nil {
 		item = pt.ID
@@ -671,7 +674,7 @@ func (f *Fleet) advanceMerges(ctx context.Context, project string, wait bool, no
 	}
 	defer mu.Unlock()
 	p, err := f.db.Project(project)
-	if err != nil {
+	if err != nil || p.State == ledger.ProjectClosed {
 		return
 	}
 	ms, err := f.db.Merges(project, true)
@@ -1431,6 +1434,9 @@ func (f *Fleet) CancelMerge(ctx context.Context, project, task, by string, now t
 	mu := f.projLock(p.ID)
 	mu.Lock()
 	defer mu.Unlock()
+	if err := f.ProjectWritable(p.ID); err != nil {
+		return nil, err
+	}
 	item := ""
 	if pt != nil {
 		item = pt.ID
