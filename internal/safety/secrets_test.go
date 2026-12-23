@@ -97,6 +97,8 @@ func TestMaskLeavesOrdinaryTextAlone(t *testing.T) {
 		"The API key lives in .env, do not commit it.",
 		"the token is expired; ask Priya for a new one",
 		"password: required",
+		"--- PASS: TestRetryV2 (0.00s)",
+		"tests pass: 12of12ok",
 		"The password is stored in the vault.",
 		"The password was changed on 2026-12-01.",
 		"password=$DB_PASSWORD",

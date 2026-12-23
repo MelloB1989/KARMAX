@@ -164,9 +164,10 @@ var secretRules = []secretRule{
 		return to-from >= 5 && !reference(t[from:to]) && valueLike(t[from:to])
 	}},
 	{"password", secretRe(`(?i)\b(?:` + passwordName + `|secret)\s+(?:is|was)\s+` + quote + "([^\"'`\\n]{4,})" + quote), nil},
-	{"password", secretRe(`(?i)\b(?:pass|pw|pswd)` + quote + `?\s*[:=]\s*` + quote + `?` + value), func(t string, from, to int) bool {
+	{"password", secretRe(`\b(?:[Pp]ass|[Pp]w|[Pp]swd)` + quote + `?\s*[:=]\s*` + quote + `?` + value), func(t string, from, to int) bool {
+		// "pass" is also how a test ends, so the value needs a symbol.
 		v := t[from:to]
-		return len(v) >= 6 && !reference(v) && hasLetter(v) && strings.ContainsAny(v, "0123456789@#$%^&*!")
+		return len(v) >= 6 && !reference(v) && hasLetter(v) && strings.ContainsAny(v, "@#$%^&*!")
 	}},
 	{"named key", secretRe(`(?i)` + keyName + quote + `?\s*(?:=>|=|:|\bis\b|\bwas\b)\s*` + quote + `?` + value), func(t string, from, to int) bool {
 		v := t[from:to]
