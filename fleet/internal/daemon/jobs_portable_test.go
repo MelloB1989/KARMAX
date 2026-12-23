@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/MelloB1989/karmax/fleet/internal/testexec"
 )
 
 // bsdTools puts a tar first on PATH that, like macOS's bsdtar, refuses GNU's
@@ -16,9 +18,7 @@ func bsdTools(t *testing.T) string {
 	bin := t.TempDir()
 	log := filepath.Join(bin, "calls")
 	script := "#!/bin/sh\necho \"$*\" >>" + log + "\nfor a; do case $a in --*) echo \"tar: Option $a is not supported\" >&2; exit 64 ;; esac; done\nexit 64\n"
-	if err := os.WriteFile(filepath.Join(bin, "tar"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testexec.WriteScript(t, filepath.Join(bin, "tar"), script)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return log
 }

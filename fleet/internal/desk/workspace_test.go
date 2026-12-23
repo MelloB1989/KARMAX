@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/testexec"
 )
 
 var bg = context.Background()
@@ -237,7 +238,7 @@ func TestALongPollWaitsForAChange(t *testing.T) {
 	calls := filepath.Join(t.TempDir(), "calls")
 	real, _ := exec.LookPath("tmux")
 	wrap := filepath.Join(t.TempDir(), "tmux")
-	os.WriteFile(wrap, []byte("#!/bin/sh\necho \"$*\" >> '"+calls+"'\nexec '"+real+"' \"$@\"\n"), 0o755)
+	testexec.WriteScript(t, wrap, "#!/bin/sh\necho \"$*\" >> '"+calls+"'\nexec '"+real+"' \"$@\"\n")
 	d.Tmux = wrap
 	d.create(fleetapi.DeskCreate{Dir: "~", Name: "a", Command: "shell"})
 	first, err := d.Changes(bg, "", time.Minute)

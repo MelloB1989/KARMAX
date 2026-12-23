@@ -10,6 +10,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/testexec"
 )
 
 // The shared repo's refs are no base: an agent that moves main and origin/main there to its own branch hides nothing
@@ -37,10 +38,7 @@ func TestTheSharedReposConfigRunsNothingAndRedirectsNothing(t *testing.T) {
 	marker := filepath.Join(r.root, "ran")
 	hooks := filepath.Join(r.root, "hooks")
 	for _, h := range []string{"reference-transaction", "post-checkout", "post-merge", "pre-push", "pre-receive", "post-update"} {
-		writeFile(t, filepath.Join(hooks, h), "#!/bin/sh\ntouch "+marker+"\n")
-		if err := os.Chmod(filepath.Join(hooks, h), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testexec.WriteScript(t, filepath.Join(hooks, h), "#!/bin/sh\ntouch "+marker+"\n")
 	}
 	gitIn(t, r.canon, "config", "core.hooksPath", hooks)
 	gitIn(t, r.canon, "config", "uploadpack.packObjectsHook", "touch "+marker+";")

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/testexec"
 )
 
 const convID = "7d0c1e2a-4b5f-4a8e-9c3d-1f2e3a4b5c6d"
@@ -37,9 +38,7 @@ stty -icanon -echo
 echo "fake agy $id"
 sleep 600
 `
-	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testexec.WriteScript(t, filepath.Join(bin, "agy"), script)
 	os.WriteFile(filepath.Join(d.home, ".profile"), []byte("PATH='"+bin+"':$PATH; export PATH\n"), 0o644)
 	return log
 }

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/MelloB1989/karmax/fleet/internal/testexec"
 )
 
 // leadEnv is what fleetd gives a project lead's session (daemon/lead.go): a bare name is unset.
@@ -17,15 +19,9 @@ func runPane(t *testing.T, user string) map[string]string {
 	t.Helper()
 	dir := t.TempDir()
 	out := filepath.Join(dir, "seen")
-	// A child writes each script, so no write fd on it is ever in this process for a parallel test's fork to
-	// inherit: exec'ing it can never fail with ETXTBSY (text file busy).
 	script := func(name, body string) string {
 		p := filepath.Join(dir, name)
-		w := exec.Command("/bin/sh", "-c", `cat > "$1" && chmod 755 "$1"`, "sh", p)
-		w.Stdin = strings.NewReader(body)
-		if b, err := w.CombinedOutput(); err != nil {
-			t.Fatalf("writing %s: %v %s", name, err, b)
-		}
+		testexec.WriteScript(t, p, body)
 		return p
 	}
 	claude := script("claude", "#!/bin/sh\nenv > "+out+"\n")

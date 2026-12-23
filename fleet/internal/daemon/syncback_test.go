@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
+	"github.com/MelloB1989/karmax/fleet/internal/testexec"
 )
 
 // boxRuns makes the pool's docker log its runs, and returns those since the last call.
@@ -18,9 +19,7 @@ func (lp *linked) boxRuns(t *testing.T) func() []string {
 	s := lp.f.links.syncers["pc2"]
 	log, sh := filepath.Join(lp.tmp, "runs"), filepath.Join(lp.tmp, "bin", "log-docker")
 	script := "#!/bin/sh\n[ \"$1\" = run ] && printf '%s' \"$*\" | tr '\\n' ' ' >> " + log + " && echo >> " + log + "\nexec " + s.Box.Docker + " \"$@\"\n"
-	if err := os.WriteFile(sh, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testexec.WriteScript(t, sh, script)
 	s.Box.Docker = sh
 	seen := 0
 	return func() []string {

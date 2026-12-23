@@ -22,6 +22,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/skills"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
+	"github.com/MelloB1989/karmax/fleet/internal/testexec"
 )
 
 // homeBox runs Rsh here, in a home shared by an agent's slots, with the
@@ -320,9 +321,7 @@ func TestAnInstallThatFailsHalfwayPutsTheHomeBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := "#!/bin/sh\ncase \"$2\" in */.claude/skills/postgres) echo no room >&2; exit 1 ;; esac\nexec " + mv + " \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "mv"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testexec.WriteScript(t, filepath.Join(bin, "mv"), script)
 	homes["agent-01"].path = bin
 	_, err = f.Run(ctx, RunRequest{Brief: "x", Agent: "agent-01", Task: "T2", Project: "shop", Skills: []string{"postgres"}, AdminWork: true}, t0)
 	if err == nil || !strings.Contains(err.Error(), "no room") {
@@ -611,9 +610,7 @@ func TestAnotherRunnersTaskIDIsNotTheSameRun(t *testing.T) {
 func fakeTar(t *testing.T) string {
 	t.Helper()
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "tar"), []byte("#!/bin/sh\ncat >/dev/null\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testexec.WriteScript(t, filepath.Join(bin, "tar"), "#!/bin/sh\ncat >/dev/null\n")
 	return bin
 }
 

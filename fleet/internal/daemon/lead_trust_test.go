@@ -14,6 +14,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/testexec"
 )
 
 // leads.env comes after all fleetd sets, and whatever fleetd sets is refused there.
@@ -99,9 +100,7 @@ func TestStartLeadTrustsOnlyItsDir(t *testing.T) {
 				m.ClaudeDir = filepath.Join(t.TempDir(), ".claude")
 				m.Sudo = filepath.Join(t.TempDir(), "sudo")
 				sh := "#!/bin/sh\n[ \"$1 $2 $3 $4 $5\" = \"-n -u fleetlead -H --\" ] || exit 9\nshift 5\nHOME='" + home + "' exec \"$@\"\n"
-				if err := os.WriteFile(m.Sudo, []byte(sh), 0o755); err != nil {
-					t.Fatal(err)
-				}
+				testexec.WriteScript(t, m.Sudo, sh)
 			}
 			f.SetLeadDesk(m)
 			if _, err := f.startLead(context.Background(), ledger.Project{ID: "shop", Repo: "shop"}); err == nil {
