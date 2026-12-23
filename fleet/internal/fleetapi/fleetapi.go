@@ -131,11 +131,21 @@ type Task struct {
 	Assigned  time.Time `json:"assigned,omitzero"`
 	Closed    time.Time `json:"closed,omitzero"` // zero: open
 	AdminWork bool      `json:"admin_work"`      // may use memory, the gateway and secrets
+	Work      *TaskWork `json:"work,omitempty"`  // its work item and memory pack, nil when it has neither
 
 	Messages int       `json:"messages"`
 	Last     string    `json:"last,omitempty"` // the latest message's first line, at most 200 bytes
 	LastAt   time.Time `json:"last_at,omitzero"`
 	LastKind string    `json:"last_kind,omitempty"` // report | question | progress
+}
+
+// TaskWork is ledger.TaskWork as it is shown.
+type TaskWork struct {
+	Item    string `json:"item,omitempty"`
+	Link    string `json:"link,omitempty"`     // "" not checked yet | ok | refused
+	Own     string `json:"own,omitempty"`      // "" not known yet | yes | other | released
+	Pack    string `json:"pack,omitempty"`     // yes | no | "" never due
+	PackWhy string `json:"pack_why,omitempty"` // why not
 }
 
 // StreamKinds are the events a person reads, as the console streams them:

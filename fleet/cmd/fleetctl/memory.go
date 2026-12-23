@@ -13,7 +13,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/memory"
 )
 
-const memoryUse = `memory recall "<query>" [--limit N] [--json] | memory suggest "<fact>" [--why "<why>"]`
+const memoryUse = `memory recall "<query>" [--limit N] [--json] | memory suggest "<fact>" [--why "<why>"] | memory packs [--since 14d] [--json]`
 
 // memoryCmd is `memory recall` (GET /v1/memory/recall) and `memory suggest`
 // (POST /v1/memory/suggest): read the operator's long-term memory, and
@@ -23,6 +23,8 @@ func memoryCmd(args []string) error {
 		return errors.New("usage: fleetctl " + memoryUse)
 	}
 	switch args[0] {
+	case "packs":
+		return packsCmd(args[1:])
 	case "recall":
 		var limit int
 		var asJSON bool

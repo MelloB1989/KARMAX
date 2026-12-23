@@ -131,7 +131,8 @@ func (f *Fleet) leadBrief(p ledger.Project) string {
 	plan := firstNonEmpty(p.PlanPath, f.cfg.Projects.PlanPath)
 	return fmt.Sprintf("You are %s, the lead of project %s: repo %s, base %s. Its plan is %s in the repo, read from %s; "+
 		"its specs are under the plan's specs: dir (default %s). Use the %s skill: it is your manual, with every fleetctl "+
-		"command you need. The operator approves the breakdown and every spec change. Start with: fleetctl project show %s",
+		"command you need. Before you plan, search the operator's memory (fleetctl memory recall \"<a few plain words>\"); if that fails, "+
+		"go on without it and say so. The operator approves the breakdown and every spec change. Start with: fleetctl project show %s",
 		leadOf(p), p.ID, p.Repo, p.Base, plan, p.Base, f.cfg.Projects.SpecsDir, leadSkillName, p.ID)
 }
 

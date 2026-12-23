@@ -962,6 +962,9 @@ func run(cmd string, args []string) error {
 	case "memory":
 		return memoryCmd(args)
 
+	case "work":
+		return workCmd(args)
+
 	case "access":
 		return accessCmd(args)
 	case "cleanup":
@@ -1149,9 +1152,9 @@ func run(cmd string, args []string) error {
 				return err
 			}
 			w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-			fmt.Fprintln(w, "TASK\tAGENT\tFROM\tASSIGNED\tCLOSED\tOUTCOME")
+			fmt.Fprintln(w, "TASK\tAGENT\tFROM\tASSIGNED\tCLOSED\tOUTCOME\tPACK\tITEM")
 			for _, t := range ts {
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", t.ID, t.Agent, dash(t.Assigner), clock(t.Assigned), clock(t.Closed), dash(t.Outcome))
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", t.ID, t.Agent, dash(t.Assigner), clock(t.Assigned), clock(t.Closed), dash(t.Outcome), packShown(t.Work), itemShown(t.Work))
 			}
 			return w.Flush()
 		})

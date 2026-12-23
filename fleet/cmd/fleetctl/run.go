@@ -22,13 +22,14 @@ import (
 // delivered text are fleetd's to decide.
 func runCmd(args []string) error {
 	from := sessionName()
-	var repo, agent, task, briefFile, model, project string
+	var repo, agent, task, briefFile, model, project, work string
 	var queue, timeout time.Duration
 	var wait, asJSON bool
 	var attach, withSkills repeated
 	_, pos, err := flags("run", args, func(fs *flag.FlagSet) {
 		fs.Var(&withSkills, "skill", "")
 		fs.StringVar(&project, "project", "", "")
+		fs.StringVar(&work, "work", "", "")
 		fs.StringVar(&repo, "repo", "", "")
 		fs.StringVar(&agent, "agent", "", "")
 		fs.StringVar(&task, "task", "", "")
@@ -44,7 +45,7 @@ func runCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	const usage = `run <brief…|-> [--repo R] [--agent A] [--model M] [--skill S]… [--project P] [--task ID] [--from NAME] [--queue 30m] [--attach P]… [--wait] [--timeout 2h] [--json] [--brief-file F]`
+	const usage = `run <brief…|-> [--repo R] [--agent A] [--model M] [--skill S]… [--project P] [--work ITEM] [--task ID] [--from NAME] [--queue 30m] [--attach P]… [--wait] [--timeout 2h] [--json] [--brief-file F]`
 	var brief string
 	switch {
 	case briefFile != "":
@@ -85,6 +86,9 @@ func runCmd(args []string) error {
 	}
 	if project != "" {
 		req["project"] = project
+	}
+	if work != "" {
+		req["work"] = work // KARMAX's work item the task is on
 	}
 	if len(attach) > 0 {
 		req["attach"] = true // placed now, briefed once the files are in

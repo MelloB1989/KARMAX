@@ -398,7 +398,7 @@ func TestBareRemoteHasNoLogin(t *testing.T) {
 	for in, want := range map[string]string{
 		"https://me:tok@example.com/acme/anvil.git?x=1": "https://example.com/acme/anvil.git",
 		"git@example.com:acme/anvil.git":                "git@example.com:acme/anvil.git",
-		"": "",
+		"":                                              "",
 	} {
 		if got := bareRemote(in); got != want {
 			t.Errorf("%q → %q", in, got)

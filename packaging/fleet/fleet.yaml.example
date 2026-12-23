@@ -38,6 +38,7 @@ otlp_listen: 0.0.0.0:4318    # the agents' OpenTelemetry
 #   url: http://127.0.0.1:8787   # gitloom on this host
 #   key_env: GITLOOM_API_KEY     # its key, in the env file; it never leaves fleetd
 #   namespace: mira              # the orchestrator's namespace
+#   pack: true                   # each operator's task starts with KARMAX's records for it (needs KARMAX_API_TOKEN); default false
 
 # The AWS account fleetctl tui's AWS tab shows (admins only); fleetd reads it with the aws CLI v2.
 # No section: no AWS tab data. Read-only keys are enough (ReadOnlyAccess, or ViewOnlyAccess + ce:Get*).

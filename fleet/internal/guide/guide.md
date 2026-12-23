@@ -165,9 +165,9 @@ OPENAI_API_KEY=openai -- <cmd>`, the only way to a value (no file, no print), on
     fleetctl memory recall "ram build host" [--limit 5] [--json]    # search it, read-only
     fleetctl memory suggest "<fact>" --why "<where it came from>"   # the orchestrator decides whether to save it
 
-Recall before work on a person, project or decision the operator has history with. Suggest durable facts,
-never secrets. An agent may use these only on a task the operator's side gave it; a guest never may.
-`fleetctl mcp` serves both as MCP tools (`claude mcp add --scope user fleet -- fleetctl mcp`), and `fleetctl
+    fleetctl memory packs --since 14d     # how many tasks started with KARMAX's records in the brief
+
+Recall before work on a person, project or decision with history; suggest durable facts, never secrets. `run --work <item>` puts a task on KARMAX's work item; its end never finishes the item. An agent may use these only on a task the operator's side gave it; a guest never may. `fleetctl mcp` serves both as MCP tools (`claude mcp add --scope user fleet -- fleetctl mcp`), and `fleetctl
 skill install` adds the fleet-memory skill that says when to use them; a guest gets neither.
 
 ## From another machine (the tailnet)
