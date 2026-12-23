@@ -2,6 +2,8 @@ package memory
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/google/uuid"
 )
 
 // Where a piece of work came from, carried to the tools that write and read
@@ -40,7 +43,7 @@ type Source struct {
 	// Person is who wrote the message.
 	Person string `json:"person,omitempty"`
 	// Operator says the work is the operator's own: a message in their own chat,
-	// or KARMAX's upkeep. Only code that knows the operator's chats may set it.
+	// KARMAX's upkeep, or a job they set. Only code that knows may set it.
 	Operator bool `json:"operator,omitempty"`
 	// Audience is who may be told: AudienceOperator, AudienceBoundary or a
 	// conversation key. Empty means AudienceOperator.
@@ -94,10 +97,64 @@ func (s Source) in(c bus.Conversation) Source {
 	return s
 }
 
-// SourceOf is where an event came from. An event in no conversation is the
-// operator's only. Operator, Boundary, Item and Refs are for whoever placed the
-// event.
+// PayloadSource is where the payload of a job or a timer says who set it.
+const PayloadSource = "memory_source"
+
+// CarrySource writes the source of the current work into the payload of a job
+// or a timer it sets, so that the turn it wakes later is its maker's too: it
+// may recall what they may. What the payload said itself is overwritten, since
+// a model wrote it.
+func CarrySource(ctx context.Context, payload map[string]any) map[string]any {
+	out := maps.Clone(payload)
+	if out == nil {
+		out = map[string]any{}
+	}
+	raw, _ := json.Marshal(SourceFrom(ctx))
+	out[PayloadSource] = string(raw)
+	return out
+}
+
+// carried is the source of whoever set the job or timer that fired. A job that
+// carries none was set by code or the config, which is the operator's, unless
+// its id is one that the tools give: those are from before sources were carried.
+func carried(evt bus.Event) (Source, bool) {
+	if evt.Kind != bus.EventScheduledJob && evt.Kind != bus.EventTimerFired {
+		return Source{}, false
+	}
+	raw, ok := evt.Payload[PayloadSource].(string)
+	if inner, is := evt.Payload["payload"].(map[string]any); !ok && is {
+		raw, ok = inner[PayloadSource].(string)
+	}
+	var s Source
+	if ok {
+		if json.Unmarshal([]byte(raw), &s) != nil {
+			return Source{}, false
+		}
+		s.At = evt.Timestamp
+		return s, true
+	}
+	id, _ := evt.Payload["job_id"].(string)
+	if evt.Kind != bus.EventScheduledJob || id == "" || uuid.Validate(id) == nil || strings.HasPrefix(id, "once:") {
+		return Source{}, false
+	}
+	s = Internal(string(evt.Kind))
+	s.At = evt.Timestamp
+	return s, true
+}
+
+// SenderUnverified reports a message whose sender nothing vouches for.
+func SenderUnverified(payload map[string]any) bool {
+	v, _ := payload["sender_unverified"].(bool)
+	return v
+}
+
+// SourceOf is where an event came from: for a job or a timer, whoever set it.
+// An event in no conversation is the operator's only. Operator, Boundary, Item
+// and Refs are otherwise for whoever placed the event.
 func SourceOf(evt bus.Event) Source {
+	if s, ok := carried(evt); ok {
+		return s
+	}
 	str := func(k string) string { v, _ := evt.Payload[k].(string); return strings.TrimSpace(v) }
 	first := func(keys ...string) string {
 		for _, k := range keys {

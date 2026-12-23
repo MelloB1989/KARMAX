@@ -1,6 +1,9 @@
 package safety
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 // ordinary are facts people keep that look a little like credentials. Masking
 // one would make memory wrong, and nobody would know what it had said.
@@ -87,6 +90,62 @@ var ordinary = []string{
 	"Rent is 45000 from 2027-01-01, due on the 5th.",
 	"Meet at 2026-12-24T18:30:00+05:30 in room 4821.",
 	"The card ending 4821 expires 11/29.",
+	// passwords as things people talk about
+	"The password is base64-encoded in the config table.",
+	"The password is 8-16 characters long.",
+	"The password was SHA256-hashed before the import.",
+	"The password is iPhone-only, Android uses a passkey.",
+	"Password: pending, Omar will send it.",
+	"Password: unchanged since March, says Priya.",
+	"Password: biometric, no typing needed.",
+	"The passcode is 6-digit on the new lock.",
+	"Password: none needed on the guest network.",
+	"The password is Priya's to choose.",
+	// codes and pins that are not login codes
+	"The login code is 2400 lines long.",
+	"The authentication code was 1200 lines and is now 900.",
+	"The connector pin is 1234 on the schematic.",
+	"The bank PIN: 560001 branch is the main one.",
+	"The verification code is 45000 lines of Rust.",
+	"6200 is the login code count for Tuesday.",
+	// urls and images
+	"The image is docker://alpine:3.19@sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+	"https://example.com/settings?show_password=disabled",
+	"https://example.com/login?reset_password=required",
+	"https://example.com/calendar?sig=kestrel-team",
+	"https://example.com/items?key=SKU-88213-BLUE-2026",
+	"git remote is ssh://git:22@code.example.com/app.git",
+	// named values
+	"token: kestrel-v2-2026-q1 is the design token set.",
+	"The secret: Diwali2026 surprise party for Meera.",
+	"credential: AWS-SAA-C03-2026 passed in May.",
+	"MODEL_KEY=llama3-70b-8192 in the config.",
+	"The license key: Windows11-Pro-2026 edition.",
+	"token: B12-F7-2026-09 for the clinic queue.",
+	"api_key: header X-Api-Key-V2 is what the gateway wants.",
+	"The access key: Locker42-Row7-B2 at the gym.",
+	"secret: Room-14B-7F2-East for the offsite.",
+	"The token: MacBookPro16-M4-2026 asset tag.",
+	// plain facts
+	"Aadhaar 1234 5678 9012 is on the form.",
+	"PAN ABCDE1234F belongs to the company.",
+	"IFSC HDFC0001234, account 50100123456789.",
+	"ISBN 978-0-13-468599-1 is on the shelf.",
+	"The MAC address is 3C:22:FB:9A:7D:01.",
+	"IMEI 356938035643809 is the old phone.",
+	"Train 12627 Karnataka Express, PNR 4521876390, coach B2 seat 41.",
+	"Blood group is O+, HbA1c 5.6, vitamin D 21.3 ng/mL.",
+	// Values with a symbol that are still not passwords.
+	"password: priya.r2@example.com is the login, not the password",
+	"password=react@18.2.0-rc1 broke the build",
+	"password: @priya_2026 knows it",
+	"https://example.com/form?reset_password=required&step=2of3",
+	"password: 12+chars,1digit is the rule",
+	"password=hash(input,12)&salt",
+	"postgres://user:password@localhost:5432/app is the example in the docs",
+	"token=${{secrets.DEPLOY_2026}} in the workflow",
+	"next_page_token: q7Rk2ZpX9vLm" + "4TbN8wYc3HsJ is where the list goes on.",
+	"PUBLIC_KEY=q7Rk2ZpX9vLm" + "4TbN8wYc3HsJ is in the app.",
 }
 
 func TestOrdinaryTextIsLeftAlone(t *testing.T) {
@@ -115,11 +174,50 @@ func TestALongRandomStringIsReportedNotMasked(t *testing.T) {
 		if got := Mask(s); got != s || len(Secrets(s)) != 0 {
 			t.Errorf("%q became %q", s, got)
 		}
-		if !MaybeSecret(s) {
+		if len(Suspected(s)) != 1 {
 			t.Errorf("%q is not reported", s)
 		}
 	}
-	if MaybeSecret("fixed in commit 3ce9145c2b7f0a1d4e5f60718293a4b5c6d7e8f9") || MaybeSecret("ghp_"+mixed32) {
+	if len(Suspected("fixed in commit 3ce9145c2b7f0a1d4e5f60718293a4b5c6d7e8f9")) > 0 || len(Suspected("ghp_"+mixed32)) > 0 {
 		t.Error("reported a hash, or what is masked anyway")
+	}
+}
+
+// Every sentence here is ordinary: the words that name credentials beside the
+// numbers, codes, units, versions, names and addresses people write.
+func TestAThousandOrdinarySentencesAreLeftAlone(t *testing.T) {
+	names := []string{"password", "Password", "passcode", "PIN", "pin", "login code", "verification code", "OTP", "token", "Token",
+		"secret", "API key", "access key", "api_key", "session token", "credential", "private key", "signing key"}
+	values := []string{"8-16", "2400", "560034", "6-digit", "12+characters", "2026-12-24", "24/12/2026", "18:30-19:00", "v1.26.0-rc.2",
+		"3.19.4", "SHA256-hashed", "base64-encoded", "128000", "45.5%", "$1,299.00/month", "10,000+users", "ISO-27001:2022",
+		"RSA-4096", "AES-256-GCM", "Ed25519", "iPhone15Pro-only", "MacBookPro16-M4-2026", "Windows11-Pro", "SKU-88213-BLUE-2026",
+		"INV-2026-000482913", "QX7T2M", "Room-14B-7F2-East", "ap-south-1b", "t3.large", "Q3-2026", "R&D-2026", "kestrel-v2-2026-q1",
+		"llama3-70b-8192", "customer_region_2026", "GetUserV2ByEmail", "auth/session2.go:214", "https://example.com/reset?step=2",
+		"api2.example.com:8443", "ops2@example.com", "docker://alpine:3.19@sha256:" + hex64, "sha256:" + hex64,
+		"550e8400-e29b-41d4-a716-446655440000", "3ce9145c2b7f", "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+		"i-0abc123def4567890", "w_01JGQ7ZK3M8N4P5R6S7T8V9W0X", "$DB_PASSWORD", "AWS_REGION_2", "pending", "unchanged", "Priya's"}
+	forms := []string{"The %s is %s.", "%s: %s", "%s=%s in the config", "The %s was %s until March.", "%q: %q,", "the %s = `%s`, says Omar"}
+	n := 0
+	for i, name := range names {
+		for j, v := range values {
+			for k := range 2 {
+				s := fmt.Sprintf(forms[(i+j+3*k)%len(forms)], name, v)
+				n++
+				if got := Mask(s); got != s {
+					t.Errorf("%v\n  %q\n  %q", Secrets(s), s, got)
+				}
+			}
+		}
+	}
+	for j, v := range values {
+		for _, form := range []string{"https://example.com/p?key=%s&page=2", "https://example.com/p?show_password=%s", "bearer %s of news", "Basic %s plan"} {
+			n++
+			if s := fmt.Sprintf(form, v); Mask(s) != s {
+				t.Errorf("%d: %q became %q", j, s, Mask(s))
+			}
+		}
+	}
+	if n < 1000 {
+		t.Fatalf("only %d", n)
 	}
 }

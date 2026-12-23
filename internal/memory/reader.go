@@ -3,6 +3,8 @@ package memory
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
@@ -200,8 +202,8 @@ func (r Reader) Tree() (string, error) {
 // Shown reports that the fact at a handle can be read now, as an exact read
 // of that handle and not a search, with what is queued for the store counted
 // as read: a queued fact is kept, and is recalled. A handle that names nothing,
-// or only what is queued to go, is not shown, and neither is one that could not
-// be read.
+// or only what is queued to go, is not shown, and neither is what the store
+// refused or one that could not be read.
 func (m *Manager) Shown(ctx context.Context, handle string) bool {
 	if handle == "" {
 		return false
@@ -222,7 +224,40 @@ func (m *Manager) Shown(ctx context.Context, handle string) bool {
 		return false
 	}
 	e, err := m.load(ctx, handle)
-	return err == nil && e != nil && e.Content != ""
+	if err != nil || e == nil || e.Content == "" {
+		return false
+	}
+	refused, err := m.refusedAt(handle)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(textsOf(e.Content), func(t string) bool { return !refused[factHash(t)] })
+}
+
+// refusedAt are the facts at a handle that the store would not take, by hash.
+func (m *Manager) refusedAt(handle string) (map[string]bool, error) {
+	m.mu.Lock()
+	out := m.remote.outboxed()
+	m.mu.Unlock()
+	if out == nil {
+		return nil, nil
+	}
+	path, _, _ := strings.Cut(handle, "#")
+	if r, ok, err := out.byID(handle); err != nil {
+		return nil, err
+	} else if ok {
+		path = r.Path
+	}
+	rows, err := out.unsaved(m.namespace)
+	refused := map[string]bool{}
+	for _, r := range forPath(rows, path) {
+		if r.Status == store.OutboxQuarantined {
+			for h := range hashesOf(r.added()) {
+				refused[h] = true
+			}
+		}
+	}
+	return refused, err
 }
 
 // The Manager's own reads, as for nobody known.
