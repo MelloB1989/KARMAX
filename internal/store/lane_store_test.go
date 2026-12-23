@@ -298,3 +298,28 @@ func TestAnEventCanBeStoredClosed(t *testing.T) {
 		t.Fatalf("a repeat of it is %s", got)
 	}
 }
+
+// A process that never had lanes writes nothing about them when it starts.
+func TestReleasingNothingWritesNothing(t *testing.T) {
+	s := laneStore(t)
+	if _, err := s.exec(`PRAGMA query_only = ON`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.ReleaseLanes("a"); err != nil || n != 0 {
+		t.Fatalf("released %d %v, want nothing and no write", n, err)
+	}
+	if _, err := s.exec(`PRAGMA query_only = OFF`); err != nil {
+		t.Fatal(err)
+	}
+	// A turn with none of its events open is still something to close.
+	if _, err := s.exec(`INSERT INTO turn_batches (id, agent_id, lanes, event_ids, status, attempt, started_at) VALUES ('b', 'a', '[]', '[]', 'open', 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReleaseLanes("a"); err != nil {
+		t.Fatal(err)
+	}
+	var st string
+	if err := s.queryRow(`SELECT status FROM turn_batches WHERE id = 'b'`).Scan(&st); err != nil || st != laneReleased {
+		t.Fatalf("the open turn is %q %v, want released", st, err)
+	}
+}

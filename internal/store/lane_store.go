@@ -264,9 +264,14 @@ WHERE status = 'running' AND event_id IN (SELECT event_id FROM lane_events WHERE
 // ReleaseLanes gives an agent's open events back to the journal, as turns
 // that were interrupted, for a process that runs without lanes. An event that
 // never started counts from now, so an answer to an earlier message in its
-// chat is not taken for its own.
+// chat is not taken for its own. With nothing open it only reads.
 func (s *Store) ReleaseLanes(agentID string) (int, error) {
 	n := 0
+	var open bool
+	if err := s.queryRow(`SELECT EXISTS (SELECT 1 FROM lane_events WHERE agent_id = ? AND status = 'open')
+OR EXISTS (SELECT 1 FROM turn_batches WHERE agent_id = ? AND status = 'open')`, agentID, agentID).Scan(&open); err != nil || !open {
+		return 0, err
+	}
 	err := s.laneTx(func(tx *Tx) error {
 		if _, err := tx.Exec(`
 UPDATE agent_turns SET status = 'running', finished_at = NULL, error = ''
