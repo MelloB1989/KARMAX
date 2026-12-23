@@ -181,6 +181,11 @@ func run(cfgPath string, once bool) error {
 		} else {
 			log.Printf("memory: %s is not set in %s; memory is off", m.KeyEnv, cfg.EnvFile)
 		}
+		if m.Pack && karmax.APIToken != "" {
+			f.SetWork(outbound.KarmaxWork{URL: cfg.Karmax.APIURL, Token: karmax.APIToken}) // packs and work items
+		} else if m.Pack {
+			log.Printf("memory: pack: KARMAX_API_TOKEN is not set in %s; tasks start without packs", cfg.EnvFile)
+		}
 	}
 	if a := cfg.AWS; a != nil {
 		// The AWS tab's account: read when asked, the keys only ever in the

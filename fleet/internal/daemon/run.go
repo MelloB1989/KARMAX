@@ -313,6 +313,8 @@ type RunRequest struct {
 	Project string
 	// Milestone and Item are the plan task a dispatch runs, filed with Project in place.
 	Milestone, Item string
+	// WorkItem is the item in KARMAX's record of live work the task is on (work.go).
+	WorkItem string
 }
 
 // RunReply is where a run went.
@@ -359,6 +361,9 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 	// Checked before anything is placed; again once the agent is known, as
 	// the operator's published skills never go to a sandbox.
 	admin := in.AdminWork && f.OperatorAssigner(in.From)
+	if err := f.checkWork(in, admin); err != nil {
+		return RunReply{}, err
+	}
 	want, err := f.taskSkills(in.Project, in.From, in.Skills, f.givesSkills(in, admin), admin && (in.Agent == "" || !f.Sandbox(in.Agent)))
 	if err != nil {
 		return RunReply{}, err
@@ -523,6 +528,11 @@ func (f *Fleet) place(in RunRequest, want []taskSkill, now time.Time) (RunReply,
 	if err := f.db.SetTaskModel(rep.Task, in.Model); err != nil {
 		return RunReply{}, err
 	}
+	if f.work.rec != nil {
+		if err := f.db.SetTaskItem(rep.Task, in.WorkItem); err != nil {
+			return RunReply{}, err
+		}
+	}
 	// Filed before the brief, so the task's first secret exec sees its project.
 	if in.Project != "" {
 		if err := f.db.SetTaskPlan(rep.Task, in.Project, in.Milestone, in.Item); err != nil {
@@ -565,6 +575,7 @@ func (f *Fleet) deliver(ctx context.Context, in RunRequest, rep RunReply, now ti
 		}
 	}
 	if err == nil {
+		text += f.workBrief(ctx, rep.Task, in.Repo, now) // work.go
 		err = f.tell(ctx, in.From, rep.Agent, text, rep.Task, now)
 	}
 	if err != nil {

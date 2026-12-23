@@ -88,7 +88,7 @@ func Open(path string) (*DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // one writer; fleetd is the only process that writes
-	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema); err != nil {
+	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + workSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ledger schema: %w", err)
 	}
@@ -583,6 +583,8 @@ type Task struct {
 	// admin device) to an ordinary agent: its agent may use the operator's
 	// memory, gateway and secrets. Never a guest's, never a sandbox's.
 	AdminWork bool `json:"admin_work"`
+	// Work is the task's work item and memory pack, nil when it has neither.
+	Work *TaskWork `json:"work,omitempty"`
 }
 
 // OpenTask records an assignment.
@@ -687,12 +689,15 @@ func (db *DB) SupersedeOpen(agent, except string, at time.Time) ([]string, error
 func (db *DB) Task(id string) (*Task, error) {
 	var t Task
 	var as, cl sql.NullInt64
+	var w TaskWork
 	err := db.sql.QueryRow(`SELECT id, COALESCE(agent,''), COALESCE(assigner,''), assigned, closed, COALESCE(outcome,''),
-		COALESCE(branch,''), COALESCE(pr,''), COALESCE(repo,''), COALESCE(model,''), COALESCE(admin_work,0) FROM tasks WHERE id=?`, id).Scan(&t.ID, &t.Agent, &t.Assigner, &as, &cl,
-		&t.Outcome, &t.Branch, &t.PR, &t.Repo, &t.Model, &t.AdminWork)
+		COALESCE(branch,''), COALESCE(pr,''), COALESCE(repo,''), COALESCE(model,''), COALESCE(admin_work,0), `+workColumns+`
+		FROM tasks LEFT JOIN task_work w ON w.task=tasks.id WHERE id=?`, id).Scan(append([]any{&t.ID, &t.Agent, &t.Assigner, &as, &cl,
+		&t.Outcome, &t.Branch, &t.PR, &t.Repo, &t.Model, &t.AdminWork}, w.into()...)...)
 	if err != nil {
 		return nil, err
 	}
+	t.Work = w.orNil()
 	t.Assigned, t.Closed = fromUnix(as), fromUnix(cl)
 	return &t, nil
 }
@@ -707,7 +712,8 @@ func (db *DB) Tasks(open bool, agent string, limit int) ([]Task, error) {
 // on the tailnet asked for, from any of their sessions (OwnerOf).
 func (db *DB) TasksBy(open bool, agent, assigner string, limit int) ([]Task, error) {
 	q := `SELECT id, COALESCE(agent,''), COALESCE(assigner,''), assigned, closed, COALESCE(outcome,''),
-		COALESCE(branch,''), COALESCE(pr,''), COALESCE(repo,''), COALESCE(model,''), COALESCE(admin_work,0) FROM tasks WHERE agent IS NOT NULL AND (?='' OR agent=?)
+		COALESCE(branch,''), COALESCE(pr,''), COALESCE(repo,''), COALESCE(model,''), COALESCE(admin_work,0), ` + workColumns + `
+		FROM tasks LEFT JOIN task_work w ON w.task=tasks.id WHERE agent IS NOT NULL AND (?='' OR agent=?)
 		AND (?='' OR assigner=? OR assigner LIKE ? ESCAPE '\')`
 	if open {
 		q += ` AND closed IS NULL`
@@ -727,9 +733,11 @@ func (db *DB) TasksBy(open bool, agent, assigner string, limit int) ([]Task, err
 	for rows.Next() {
 		var t Task
 		var as, cl sql.NullInt64
-		if err := rows.Scan(&t.ID, &t.Agent, &t.Assigner, &as, &cl, &t.Outcome, &t.Branch, &t.PR, &t.Repo, &t.Model, &t.AdminWork); err != nil {
+		var w TaskWork
+		if err := rows.Scan(append([]any{&t.ID, &t.Agent, &t.Assigner, &as, &cl, &t.Outcome, &t.Branch, &t.PR, &t.Repo, &t.Model, &t.AdminWork}, w.into()...)...); err != nil {
 			return nil, err
 		}
+		t.Work = w.orNil()
 		t.Assigned, t.Closed = fromUnix(as), fromUnix(cl)
 		out = append(out, t)
 	}

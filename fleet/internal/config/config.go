@@ -244,6 +244,10 @@ type Memory struct {
 	// KeyEnv names gitloom's key in the env file.
 	KeyEnv    string `yaml:"key_env"`
 	Namespace string `yaml:"namespace"`
+	// Pack gives each task of the operator's side what KARMAX has on record
+	// for it, in its brief, and lets a run name a work item (run --work). It
+	// needs KARMAX_API_TOKEN and a KARMAX with KARMAX_WORK set.
+	Pack bool `yaml:"pack"`
 }
 
 // Files is fleetctl cp: files to and from an agent's container.

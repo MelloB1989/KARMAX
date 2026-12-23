@@ -173,6 +173,8 @@ type Fleet struct {
 
 	refusals refusalState // gitrefusals.go: refused repos not told yet
 
+	work workState // work.go: memory packs and work items
+
 	links linkState // links.go: hosts over fleetd's own ssh, and their code mirrors
 }
 
@@ -184,7 +186,7 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 	}
 	f := &Fleet{cfg: cfg, db: db, box: box, push: push, notify: notify,
 		locks: map[string]*sync.Mutex{}, states: map[string]reconcile.State{}, Log: func(string, ...any) {},
-		waitEvery: 500 * time.Millisecond, git: runGit, relayBackoff: []time.Duration{5 * time.Second, 15 * time.Second},
+		waitEvery: 500 * time.Millisecond, work: workState{wait: packWait}, git: runGit, relayBackoff: []time.Duration{5 * time.Second, 15 * time.Second},
 		soonEvery: 5 * time.Second, holdAfter: 75 * time.Second, sendMus: map[string]*sync.Mutex{},
 		resendFailed: map[string]time.Time{}, resendFails: map[string]int{}, outboxAlerted: map[string]bool{}, asks: map[string]*ask{},
 		vault: vault.New(filepath.Join(cfg.StateDir, vault.KeyFile)), watch: newStream(), hosts: newHostSeries(),
@@ -345,6 +347,7 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 	f.scheduleCleanup(ctx, now)
 	f.tickProjects(ctx, now) // big.go
 	f.tickLinks(ctx, now)    // links.go
+	f.startWork(now)         // work_events.go
 }
 
 func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
@@ -964,7 +967,7 @@ func (f *Fleet) Assign(ctx context.Context, name, task, from, brief string, now 
 	if strings.TrimSpace(brief) == "" {
 		return nil
 	}
-	return f.send(ctx, from, name, brief, task, now)
+	return f.send(ctx, from, name, brief+f.workBrief(ctx, task, "", now), task, now)
 }
 
 func (f *Fleet) assign(name, task, from string, now time.Time) error {
