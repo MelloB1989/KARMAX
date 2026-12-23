@@ -42,8 +42,6 @@ type mergeState struct {
 	codeFails map[int64]int
 	// picked are the reviewers chosen, by worker, until their review task is on the merge: reviewing() refuses relays from the pick on.
 	picked map[string]int64
-	// syncBack, when set, brings a task's branch from its agent's host into fleetd's canonical repo first.
-	syncBack func(ctx context.Context, t *ledger.Task) error
 }
 
 // gitTimeout bounds one git step of the pipeline; a push or fetch over the network included.
@@ -51,23 +49,6 @@ const gitTimeout = 5 * time.Minute
 
 // verdictLine is the last line of the reviewer's final report: VERDICT: pass <nonce>, or VERDICT: changes <nonce> <note>.
 var verdictLine = regexp.MustCompile(`^VERDICT: (pass|changes) ([0-9a-f]{32})(?: (\S.*))?$`)
-
-// SetSyncBack sets how a task's branch comes back from a remote host before its merge is queued or run.
-func (f *Fleet) SetSyncBack(fn func(ctx context.Context, t *ledger.Task) error) {
-	f.merges.mu.Lock()
-	defer f.merges.mu.Unlock()
-	f.merges.syncBack = fn
-}
-
-func (f *Fleet) mergeSyncBack(ctx context.Context, t *ledger.Task) error {
-	f.merges.mu.Lock()
-	fn := f.merges.syncBack
-	f.merges.mu.Unlock()
-	if fn == nil {
-		return nil
-	}
-	return fn(ctx, t)
-}
 
 // repoLock is held while one merge of a repo rebases, fast-forwards and pushes.
 func (f *Fleet) repoLock(repo string) *sync.Mutex {
@@ -212,9 +193,6 @@ func (f *Fleet) queueMerge(ctx context.Context, p *ledger.Project, pt *ledger.Pl
 	}
 	if _, err := f.pushRemote(p.Repo); err != nil {
 		return nil, err
-	}
-	if err := f.mergeSyncBack(ctx, ft); err != nil {
-		return nil, fmt.Errorf("sync %s back: %w", ft.Branch, err)
 	}
 	gctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
@@ -737,11 +715,6 @@ func (f *Fleet) newCommits(ctx context.Context, p *ledger.Project, m *ledger.Mer
 	gctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
 	dir, head, err := f.fetchBranch(gctx, m.Repo, task, branch)
-	if err != nil && task != m.Task { // a new run on a host of its own: bring its branch back first
-		if err = f.mergeSyncBack(ctx, ft); err == nil {
-			dir, head, err = f.fetchBranch(gctx, m.Repo, task, branch)
-		}
-	}
 	if err != nil || (head == m.Head && task == m.Task) {
 		return
 	}
@@ -1101,13 +1074,6 @@ func (f *Fleet) runMerge(ctx context.Context, p *ledger.Project, m *ledger.Merge
 	}
 	*m = *cur
 	m.State = ledger.MergeRunning
-	ft, _ := f.db.Task(m.Task)
-	if ft != nil {
-		if err := f.mergeSyncBack(ctx, ft); err != nil {
-			f.backToReady(m, "sync back: "+err.Error(), now)
-			return err
-		}
-	}
 	gctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
 	set, err := plan.ReadSettings(p.Settings)
