@@ -215,6 +215,11 @@ func TestAnUnknownCompanyIsNeverGuessed(t *testing.T) {
 		say("wa:?a/sales", "Asha", "the lift is broken again", minute).chose(0, .99),
 		say("wa:?a/ops", "Asha", "third floor", minute).chose(0, .9).joins(0), // one chat vouches for itself
 	})
+	// Two threads of one unmapped mailbox share a boundary, and still not an item.
+	run(t, newRig(t), []*step{
+		say("mail:?a/t1", "Asha", "the lift is broken again", 0),
+		say("mail:?a/t2", "Asha", "the lift is broken again", minute).chose(0, .99),
+	})
 }
 
 func TestTheMedianOfThree(t *testing.T) {
