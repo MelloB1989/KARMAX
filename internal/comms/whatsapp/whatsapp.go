@@ -403,8 +403,9 @@ func (w *WhatsAppChannel) HandleWebhook(rw http.ResponseWriter, r *http.Request)
 }
 
 // durableAckWait is how long the webhook waits for a message to be stored and
-// published before asking wacli to deliver it again.
-const durableAckWait = 10 * time.Second
+// published before asking wacli to deliver it again. It stays under wacli's
+// own 10 s request timeout, so wacli hears the answer instead of timing out.
+const durableAckWait = 8 * time.Second
 
 // handleDurably answers 200 only once the message is stored and published,
 // and 503 (try again) when the inbox is full or handling failed, so a message

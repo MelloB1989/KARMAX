@@ -92,6 +92,18 @@ func (c *Channel) Start(ctx context.Context) error {
 	return nil
 }
 
+// Warnings names a missing inbound token: without one, anyone who finds the
+// address can post as anyone.
+func (c *Channel) Warnings() []string {
+	if c.token != "" {
+		return nil
+	}
+	if requireToken() {
+		return []string{"no inbound_token: every post is refused; set one"}
+	}
+	return []string{"no inbound_token: anyone who finds its address can post as anyone; set one (KARMAX_COMMS_REQUIRE_TOKEN=1 then refuses such posts)"}
+}
+
 // requireToken reports whether a channel without an inbound token refuses
 // posts (KARMAX_COMMS_REQUIRE_TOKEN=1). Off, such a channel accepts them as
 // before and warns.

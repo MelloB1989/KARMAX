@@ -281,3 +281,13 @@ func TestASenderOnAChannelWithoutATokenIsUnverified(t *testing.T) {
 		t.Fatal("sender with the right token marked unverified")
 	}
 }
+
+// A channel without a token says so for status; one with a token says nothing.
+func TestAChannelWithoutATokenWarns(t *testing.T) {
+	if w := New("bridge", nil, zap.NewNop()).Warnings(); len(w) != 1 || !strings.Contains(w[0], "inbound_token") {
+		t.Fatalf("warnings %v", w)
+	}
+	if w := New("bridge", map[string]string{"inbound_token": "tok"}, zap.NewNop()).Warnings(); len(w) != 0 {
+		t.Fatalf("warnings %v for a channel with a token", w)
+	}
+}

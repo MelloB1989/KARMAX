@@ -310,3 +310,9 @@ func Unsupported(reason string) Support { return Support{Reason: reason} }
 type CapabilityReporter interface {
 	Capabilities() map[Capability]Support
 }
+
+// Warner is a channel with standing problems in how it is set up, each a
+// sentence for `karmax status`.
+type Warner interface {
+	Warnings() []string
+}
