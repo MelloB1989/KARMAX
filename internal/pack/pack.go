@@ -83,6 +83,9 @@ type Session struct {
 	Asker memory.Asker
 	// Boundary is the company; empty means worked out from the rest.
 	Boundary string
+	// AllCompanies: the operator asks outside any chat, about whichever company.
+	// It means nothing unless the asker is the operator.
+	AllCompanies bool
 	// Directory, Remote and Branch are where the session works.
 	Directory, Remote, Branch string
 	// Item is what the session is on, when the caller knows. Else it is found
@@ -208,7 +211,9 @@ func (s Session) may(audience, boundary string) bool {
 }
 
 // everywhere reports the operator's own chat, which is not tied to a company.
-func (s Session) everywhere() bool { return s.Asker.Operator && s.Asker.Conversation != "" }
+func (s Session) everywhere() bool {
+	return s.Asker.Operator && (s.Asker.Conversation != "" || s.AllCompanies)
+}
 
 // Build is the pack for s now. It fails only when the record of work cannot
 // be read; memory that does not answer makes a degraded pack instead.

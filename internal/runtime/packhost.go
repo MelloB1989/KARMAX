@@ -181,7 +181,8 @@ func (rt *KarmaxRuntime) turnWithPack(ctx context.Context, key, text string) str
 	if rt.packHandler() == nil || src.Audience == "" {
 		return text
 	}
-	s := pack.Session{ID: key, Kind: work.Orchestrator, Boundary: src.Boundary, Item: src.Item, HasRules: true, HasAbout: true}
+	s := pack.Session{ID: key, Kind: work.Orchestrator, Boundary: src.Boundary, Item: src.Item, HasRules: true, HasAbout: true,
+		AllCompanies: src.Operator && src.Conversation == ""}
 	if src.Conversation == "" || rt.packs.isOwn(ownMessage(src)) {
 		s.Asker = memory.Asker{Operator: true, Conversation: src.Conversation}
 	} else {

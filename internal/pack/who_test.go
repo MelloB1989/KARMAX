@@ -87,6 +87,7 @@ func TestAPackHoldsOnlyWhatItsAskerMaySee(t *testing.T) {
 		"the operator, in the company": {with(desk("acme"), item("w_op")),
 			"TITLE-MEMBER TITLE-OUTSIDER TITLE-GROUP TITLE-SHARED SESSION-MEMBER SESSION-OUTSIDER SESSION-GROUP SESSION-OPERATOR SESSION-SHARED " + mine("OPERATOR") + " BNOTE-MEMBER BNOTE-OUTSIDER BNOTE-GROUP INOTE-MEMBER INOTE-OUTSIDER INOTE-GROUP INOTE-SHARED", ""},
 		"a member":                                {asks(member), mine("MEMBER"), "MEM-MEMBER MEM-EVERYONE"},
+		"a member, said to ask about all":         {with(asks(member), func(s *Session) { s.AllCompanies = true }), mine("MEMBER"), "MEM-MEMBER MEM-EVERYONE"},
 		"an outsider":                             {with(asks(outsider), item("w_outsider")), mine("OUTSIDER") + " INOTE-SHARED", "MEM-OUTSIDER MEM-EVERYONE"},
 		"a group":                                 {asks(group), mine("GROUP"), "MEM-GROUP MEM-EVERYONE"},
 		"a member asking about another chat's":    {with(asks(member), item("w_outsider")), mine("MEMBER"), "MEM-MEMBER MEM-EVERYONE"},

@@ -145,6 +145,16 @@ func TestATurnGetsThePackOfWhoItAnswers(t *testing.T) {
 		}
 	}
 
+	// What the operator asks outside any chat, as in the app, is theirs too. An
+	// event nobody asked about is kept to its company.
+	if got := turn(memory.WithSource(context.Background(), memory.Internal("app"))); !strings.Contains(got, "Work of chat-b") {
+		t.Errorf("the operator, in the app: %s", got)
+	}
+	alarm := memory.SourceOf(bus.NewEvent(bus.EventWebhookFired, packAgent, map[string]any{"source": "alarms"}))
+	if got := turn(memory.WithSource(context.Background(), alarm)); !strings.Contains(got, "# KARMAX memory") || strings.Contains(got, "Work of") {
+		t.Errorf("an event of no known company: %s", got)
+	}
+
 	// The operator's chat is not the operator when nothing vouches for the
 	// sender, when others read it, or when nobody saw the message arrive.
 	unseen := memory.WithSource(context.Background(), memory.ChatSource("test", "me", "chat-op", "chat-op", "9", time.Time{}))
