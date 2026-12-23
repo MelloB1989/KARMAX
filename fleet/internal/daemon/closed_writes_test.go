@@ -41,12 +41,18 @@ func TestAClosedProjectRefusesEveryWrite(t *testing.T) {
 	ft, _ := f.db.Task(cart.Task)
 	agent := ft.Agent
 	for name, call := range map[string]func() error{
-		"import":       func() error { return f.ImportPlan(ctx, "shop", t1) },
-		"dispatch":     func() error { _, err := f.DispatchPlanTask(ctx, "shop", "checkout", t1); return err },
-		"merge":        func() error { _, err := f.RequestMerge(ctx, fleetapi.MergeRequest{Project: "shop", Task: cart.Task, Queue: true}, t1); return err },
+		"import":   func() error { return f.ImportPlan(ctx, "shop", t1) },
+		"dispatch": func() error { _, err := f.DispatchPlanTask(ctx, "shop", "checkout", t1); return err },
+		"merge": func() error {
+			_, err := f.RequestMerge(ctx, fleetapi.MergeRequest{Project: "shop", Task: cart.Task, Queue: true}, t1)
+			return err
+		},
 		"merge cancel": func() error { _, err := f.CancelMerge(ctx, "shop", cart.Task, "operator", t1); return err },
-		"block":        func() error { _, err := f.Block(ctx, fleetapi.BlockRequest{From: agent, On: "checkout", Reason: "rates"}, t1); return err },
-		"park":         func() error { return f.Park(ctx, fleetapi.ParkRequest{From: agent, Handoff: "half done"}, t1) },
+		"block": func() error {
+			_, err := f.Block(ctx, fleetapi.BlockRequest{From: agent, On: "checkout", Reason: "rates"}, t1)
+			return err
+		},
+		"park": func() error { return f.Park(ctx, fleetapi.ParkRequest{From: agent, Handoff: "half done"}, t1) },
 	} {
 		err := call()
 		if !errors.Is(err, ErrProjectClosed) || !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "project closed") {
