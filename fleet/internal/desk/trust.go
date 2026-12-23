@@ -46,7 +46,7 @@ if [ -e "$f" ]; then cp -p "$f" "$t" || exit 1; fi
 cat > "$t" && mv -f "$t" "$f"`
 
 // Trust marks dir, and only dir, as trusted in the ~/.claude.json of user ("" is the desk's own), so Claude Code does
-// not stop at its trust dialog there.
+// not stop at its trust dialog there. That user's home, and all above it, is never trusted.
 func (m *Manager) Trust(ctx context.Context, user, dir string) error {
 	if m.ClaudeDir == "" {
 		return nil
@@ -55,11 +55,39 @@ func (m *Manager) Trust(ctx context.Context, user, dir string) error {
 	if err != nil {
 		return err
 	}
-	argv, file := []string{"/bin/sh", "-c"}, m.ClaudeDir+".json"
+	argv, file, home := []string{"/bin/sh", "-c"}, m.ClaudeDir+".json", m.Home
 	if user != "" {
+		out, err := m.runAs(ctx, user, nil, `printf %s "$HOME"`)
+		if err != nil {
+			return err
+		}
+		home = string(out)
 		argv, file = []string{m.sudo(), "-n", "-u", user, "-H", "--", "/bin/sh", "-c"}, ""
 	}
+	if holds(dir, home) {
+		return fmt.Errorf("%s holds the whole home: it is not trusted", dir)
+	}
 	return trustDir(ctx, argv, file, dir)
+}
+
+// holds says dir is home, above it, or /.
+func holds(dir, home string) bool {
+	if dir == filepath.Dir(dir) {
+		return true
+	}
+	if p, err := filepath.EvalSymlinks(home); err == nil {
+		home = p
+	}
+	at, err := os.Stat(dir)
+	for h := filepath.Clean(home); err == nil && filepath.IsAbs(h); h = filepath.Dir(h) {
+		if fi, err := os.Stat(h); err == nil && os.SameFile(at, fi) {
+			return true
+		}
+		if h == filepath.Dir(h) {
+			break
+		}
+	}
+	return err != nil
 }
 
 // trustRoot is the folder Claude Code asks about when it starts in dir: dir's git root, a linked worktree's main

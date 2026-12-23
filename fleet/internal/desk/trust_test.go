@@ -93,6 +93,32 @@ func TestCreateTrustsTheFoldersGitRoot(t *testing.T) {
 	}
 }
 
+// A home that is a git repository (dotfiles) is never trusted as a whole, nor is anything above it.
+func TestTheHomeIsNeverTrusted(t *testing.T) {
+	t.Parallel()
+	d := newTestDesk(t)
+	home, err := filepath.EvalSymlinks(d.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, home, "init", "-q")
+	os.MkdirAll(filepath.Join(home, "plain", "sub"), 0o755)
+	d.create(fleetapi.DeskCreate{Name: "blank"})
+	d.create(fleetapi.DeskCreate{Name: "sub", Dir: filepath.Join(home, "plain", "sub")})
+	for _, dir := range []string{home, filepath.Dir(home), "/"} {
+		d.Trust(context.Background(), "", dir)
+	}
+	if b, err := os.ReadFile(d.ClaudeDir + ".json"); err == nil && strings.Contains(string(b), "hasTrustDialogAccepted") {
+		t.Errorf("trusted: %s", b)
+	}
+	os.MkdirAll(filepath.Join(home, "repo"), 0o755)
+	git(t, filepath.Join(home, "repo"), "init", "-q")
+	d.create(fleetapi.DeskCreate{Name: "repo", Dir: filepath.Join(home, "repo")})
+	if b, _ := os.ReadFile(d.ClaudeDir + ".json"); !strings.Contains(string(b), home+"/repo") {
+		t.Errorf("a repository in the home is not trusted: %s", b)
+	}
+}
+
 func TestTrustDirWritesOnlyWhenItMust(t *testing.T) {
 	sh := []string{"/bin/sh", "-c"}
 	for _, c := range []struct{ name, before, after, err string }{
