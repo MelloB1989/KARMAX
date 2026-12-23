@@ -175,7 +175,6 @@ func TestContinueLeavesASessionSomeoneContinued(t *testing.T) {
 					t.Fatal("the hook never began")
 				}
 			}
-			time.Sleep(200 * time.Millisecond) // past its look at the session file, well inside its wait
 			c.after(r)
 			if got := <-done; got != c.want {
 				t.Errorf("woken = %v, want %v", got, c.want)

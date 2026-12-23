@@ -34,6 +34,7 @@ here() { grep -qs "\"sessionId\" *: *\"$session\"" "$claude"/sessions/*.json; }
 before=$(last)
 (set -C; : >"$dir/$session.${prompt:-$before}") 2>/dev/null || exit 0
 
+here && was=1 || was=
 count=$dir/$session
 [ -n "$(find "$count" -mmin +20 2>/dev/null)" ] && : >"$count"
 echo >>"$count"
@@ -44,7 +45,6 @@ if [ "$n" -gt 100 ]; then
 	exit 0
 fi
 
-here && was=1 || was=
 # shellcheck disable=SC2086
 set -- ${FLEET_CONTINUE_DELAYS:-30 60 120 240 300}
 while [ "$n" -gt 1 ] && [ $# -gt 1 ]; do shift; n=$((n - 1)); done
