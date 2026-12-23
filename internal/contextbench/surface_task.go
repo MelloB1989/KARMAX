@@ -37,12 +37,16 @@ func (TaskSurface) Build(ctx context.Context, w *World, c Case) (string, error) 
 	return fmt.Sprint(res.Output), nil
 }
 
-func (w *World) binDir() string { return filepath.Join(w.Dir, "bin") }
-
-// writeStub puts the stand-in claude in the world's bin folder.
-func (w *World) writeStub() error {
-	if err := os.MkdirAll(w.binDir(), 0o700); err != nil {
-		return err
+// writeStub makes a folder holding only the stand-in claude, and returns it.
+// Not in the world, which may live where nothing can be run.
+func writeStub() (string, error) {
+	dir, err := os.MkdirTemp("", "contextbench-bin-")
+	if err != nil {
+		return "", err
 	}
-	return os.WriteFile(filepath.Join(w.binDir(), "claude"), []byte(stubClaude), 0o700)
+	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(stubClaude), 0o700); err != nil {
+		os.RemoveAll(dir)
+		return "", err
+	}
+	return dir, nil
 }

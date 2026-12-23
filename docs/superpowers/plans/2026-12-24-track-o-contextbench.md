@@ -42,3 +42,14 @@ Owned files: `internal/contextbench/`, `cmd/karmax/contextbench_cmd.go`. Nothing
 - surfaces: each real surface puts a seeded fact's needle in the captured text.
 - baseline: the CI gate above.
 - propose: output files are mode 600, nothing written outside outDir, counts printed.
+
+## As built (deviations from the above)
+
+- Chat surface sends the question as a comms message event through `agent.Agent.Send`; the sender role is what a
+  channel sets (`operator` or `contact`).
+- The world lives in `/dev/shm` where it exists (a builder may record its turn in the throwaway store); each case runs
+  on a fork of it, so nothing one builder writes reaches another case.
+- `Options.Repeat`: a case is judged by its worst run; cases whose runs disagree are listed as `Unstable`. The baseline
+  is recorded over 8 runs, the CI check runs 1, and a known-unstable case failing again is not counted as new.
+- `Propose(dbPath, outDir string) (ProposeCounts, error)`; questions are placeholders marked `Draft`.
+- The command is `newContextbenchCmd()`; registering it needs one line in `cmd/karmax/root.go` (not owned).

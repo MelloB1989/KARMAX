@@ -37,7 +37,7 @@ func NewWorld(s *Set, log *zap.Logger) (*World, error) {
 	if log == nil {
 		log = zap.NewNop()
 	}
-	dir, err := os.MkdirTemp("", "contextbench-")
+	dir, err := tempDir()
 	if err != nil {
 		return nil, err
 	}
@@ -55,7 +55,7 @@ func NewWorld(s *Set, log *zap.Logger) (*World, error) {
 // Fork is a copy of the world, for one case: whatever a builder writes while
 // it runs (access counts, conversations, turns) cannot reach another case.
 func (w *World) Fork() (*World, error) {
-	dir, err := os.MkdirTemp("", "contextbench-")
+	dir, err := tempDir()
 	if err != nil {
 		return nil, err
 	}
@@ -142,6 +142,21 @@ func (w *World) seed() error {
 		}
 	}
 	return nil
+}
+
+// memoryFS is a folder kept in memory, where the system has one. A builder
+// under test may record its turn in the world's store; there it never
+// reaches a disk.
+const memoryFS = "/dev/shm"
+
+// tempDir is a new private folder for a world, in memory when it can be.
+func tempDir() (string, error) {
+	if st, err := os.Stat(memoryFS); err == nil && st.IsDir() {
+		if d, err := os.MkdirTemp(memoryFS, "contextbench-"); err == nil {
+			return d, nil
+		}
+	}
+	return os.MkdirTemp("", "contextbench-")
 }
 
 // Close removes the world.

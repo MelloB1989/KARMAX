@@ -53,15 +53,17 @@ func Run(ctx context.Context, s *Set, o Options) (*Result, error) {
 		return nil, err
 	}
 	defer w.Close()
-	if err := w.writeStub(); err != nil {
+	bin, err := writeStub()
+	if err != nil {
 		return nil, err
 	}
+	defer os.RemoveAll(bin)
 	if err := w.settle(); err != nil {
 		return nil, err
 	}
 	restore := setEnv(map[string]string{
 		"HOME":        w.Home,
-		"PATH":        w.binDir() + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"PATH":        bin + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"HTTP_PROXY":  "http://127.0.0.1:9",
 		"HTTPS_PROXY": "http://127.0.0.1:9",
 		"http_proxy":  "http://127.0.0.1:9",
