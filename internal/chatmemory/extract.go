@@ -93,7 +93,7 @@ func (s *Syncer) extract(ctx context.Context, chat Chat, lines []string, at time
 // what was said, one handle per memory. It asks as the chat, which is who may
 // be told what comes of it.
 func (s *Syncer) recall(ctx context.Context, chat Chat, lines []string, src memory.Source) []memory.SearchResult {
-	q := chat.Name + " " + strings.Join(lines, " ")
+	q := strings.TrimSpace(chat.Name + " " + strings.Join(lines, " "))
 	if len(q) > 1500 {
 		q = q[:1500]
 	}

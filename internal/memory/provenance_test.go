@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"go.uber.org/zap"
 )
 
 func chatSource(chat string) Source {
