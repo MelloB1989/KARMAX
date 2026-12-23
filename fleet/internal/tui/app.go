@@ -754,9 +754,28 @@ func (a *App) footer(w int) string {
 			}
 		}
 		// While a tab holds the keys, ? and q are its text.
+		var keep []string
 		if a.help || !a.current().Capturing() {
-			hints = append(hints, hint(t, keyIs("?", "help")), hint(t, keyIs("q", "quit")))
+			keep = []string{hint(t, keyIs("?", "help")), hint(t, keyIs("q", "quit"))}
 		}
+		// The tab's last hints go first, so ? and q stay in sight.
+		room := w
+		if lipgloss.Width(mark)+2 <= w {
+			room = w - lipgloss.Width(mark) - 2
+		}
+		sep := t.Muted.Render(" · ")
+		wide := func() bool { return lipgloss.Width(strings.Join(slices.Concat(hints, keep), sep)) > room }
+		for len(hints) > 1 && wide() {
+			hints = hints[:len(hints)-1]
+		}
+		if len(hints) == 1 && len(keep) > 0 && wide() {
+			if avail := room - lipgloss.Width(strings.Join(keep, sep)) - lipgloss.Width(sep); avail > 3 {
+				hints[0] = ansi.Truncate(hints[0], avail, "…")
+			} else {
+				hints = nil
+			}
+		}
+		hints = append(hints, keep...)
 		left = strings.Join(hints, t.Muted.Render(" · "))
 	}
 	if lipgloss.Width(mark)+2 > w {
