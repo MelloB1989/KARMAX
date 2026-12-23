@@ -30,6 +30,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/sources"
 )
 
@@ -613,6 +614,7 @@ func batch(c *conv, evs []sources.Event) sources.Event {
 
 	e := last
 	e.Data, e.URL = data, first.URL
+	e.Conversation = Conversation(fmt.Sprint(last.Data["workspace"]), c.id, "", last.Conversation.Person)
 	e.Title = fmt.Sprintf("#%s — %d new messages; last from %v: %s", c.name, len(evs), last.Data["user_name"],
 		clip(firstLine(fmt.Sprint(last.Data["said"])), 120))
 	e.Summary = clip(fmt.Sprintf("New in #%s on the %v Slack:\n%s", c.name, firstNonEmpty(fmt.Sprint(last.Data["team"]),
@@ -700,15 +702,16 @@ func (s *Source) event(ctx context.Context, t *team, c *conv, m message) (source
 	summary := fmt.Sprintf("%s wrote in %s on the %s Slack:\n%s", who, where, firstNonEmpty(t.name, t.account), clip(readable, 4000))
 
 	return sources.Event{
-		Source:  Name,
-		Account: t.account,
-		Type:    typ,
-		Key:     t.id + ":" + c.id + ":" + m.TS,
-		Title:   title,
-		Summary: summary,
-		URL:     permalink(t.base, c.id, m.TS, m.ThreadTS),
-		At:      tsTime(m.TS),
-		Urgent:  urgent,
+		Source:       Name,
+		Account:      t.account,
+		Type:         typ,
+		Key:          t.id + ":" + c.id + ":" + m.TS,
+		Title:        title,
+		Summary:      summary,
+		URL:          permalink(t.base, c.id, m.TS, m.ThreadTS),
+		At:           tsTime(m.TS),
+		Urgent:       urgent,
+		Conversation: Conversation(t.account, c.id, threadOf(c.kind, reply), m.User),
 		Data: map[string]any{
 			"workspace":    t.account,
 			"team":         t.name,
@@ -910,4 +913,22 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// Conversation is the conversation a Slack message belongs to: the DM or
+// channel on its workspace, and within a channel the thread when there is one.
+func Conversation(workspace, channel, threadTS, person string) bus.Conversation {
+	id := strings.ToLower(workspace) + "/" + channel
+	if threadTS != "" {
+		id += "/" + threadTS
+	}
+	return bus.Conversation{Channel: Name, ID: id, Person: person}
+}
+
+// threadOf is the thread a message's conversation is keyed by: none in a DM.
+func threadOf(kind, threadTS string) string {
+	if kind == "dm" || kind == "group_dm" {
+		return ""
+	}
+	return threadTS
 }

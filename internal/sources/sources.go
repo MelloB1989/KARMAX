@@ -52,6 +52,8 @@ type Event struct {
 	// leaves filing what it says to the syncer, so memory holds the
 	// conversation once.
 	MemorySynced bool
+	// Conversation is who the item belongs to; zero when it is in none.
+	Conversation bus.Conversation
 	Data         map[string]any
 }
 
@@ -91,6 +93,7 @@ func (e Event) BusEvent(agentID string) bus.Event {
 	if !e.At.IsZero() {
 		ev.Timestamp = e.At
 	}
+	ev = bus.WithConversation(ev, e.Conversation)
 	ev.Meta = map[string]string{"source": e.Source, "account": e.Account}
 	return ev
 }

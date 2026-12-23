@@ -154,8 +154,12 @@ func (s *Store) OpenLoopTriggers(loop string, statuses ...string) ([]LoopTrigger
 
 // SupersedeLoopTriggers closes a loop's waiting triggers in one conversation
 // recorded at or before upTo: a pass over that conversation read its whole
-// thread, so it answered them too.
+// thread, so it answered them too. The old shared key names no conversation,
+// so it closes nothing.
 func (s *Store) SupersedeLoopTriggers(loop, conversation string, upTo time.Time) (int64, error) {
+	if conversation == "" || SharedConversationKey(conversation) {
+		return 0, nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	res, err := s.exec(`
@@ -166,6 +170,33 @@ WHERE loop_name = ? AND conversation = ? AND created_at <= ? AND status IN ('pen
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// SharedConversationKey reports a key recorded when every event without a chat
+// id shared one per trigger kind ("kind:event").
+func SharedConversationKey(conversation string) bool {
+	return strings.HasPrefix(conversation, "kind:")
+}
+
+// LoopTriggersSince are every loop's triggers recorded at or after since,
+// oldest first, whatever their state.
+func (s *Store) LoopTriggersSince(since time.Time) ([]LoopTrigger, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.query(`SELECT `+loopTriggerColumns+` FROM loop_triggers WHERE created_at >= ? ORDER BY created_at ASC`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LoopTrigger
+	for rows.Next() {
+		t, err := scanLoopTrigger(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
 }
 
 // PruneLoopTriggers drops finished triggers older than a cutoff.

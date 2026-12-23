@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -146,10 +147,14 @@ func TestConversationKeys(t *testing.T) {
 		trigger loopkit.Trigger
 		want    string
 	}{
-		"channel_id": {loopkit.Trigger{Payload: map[string]any{"channel_id": "x@g.us"}}, "channel_id:x@g.us"},
-		"chat_id":    {loopkit.Trigger{Payload: map[string]any{"chat_id": "y"}}, "chat_id:y"},
-		"unkeyed":    {loopkit.Trigger{Kind: "event"}, "kind:event"},
-		"empty id":   {loopkit.Trigger{Kind: "event", Payload: map[string]any{"channel_id": ""}}, "kind:event"},
+		"channel_id":      {loopkit.Trigger{Payload: map[string]any{"channel_id": "x@g.us"}}, "channel_id:x@g.us"},
+		"chat_id":         {loopkit.Trigger{Payload: map[string]any{"chat_id": "y"}}, "chat_id:y"},
+		"no conversation": {loopkit.Trigger{Kind: "event", Payload: map[string]any{"event_id": "ev-1"}}, "event:ev-1"},
+		"empty id":        {loopkit.Trigger{Kind: "event", Payload: map[string]any{"channel_id": "", "event_id": "ev-2"}}, "event:ev-2"},
+		"its own conversation": {sourceEvent("ev-3", "gchat", "me@example.com/spaces/A", nil),
+			"conv:gchat:me@example.com/spaces/A|gchat:me@example.com"},
+		"a mention inside data": {sourceEvent("ev-4", "gchat", "me@example.com/spaces/A", map[string]any{"mentions_me": true, "sender": "users/7"}),
+			"conv:gchat:me@example.com/spaces/A|gchat:me@example.com|to-me:users/7"},
 		"mention": {loopkit.Trigger{Payload: map[string]any{"channel_id": "x@g.us", "mentions_me": true, "sender_id": "15550100003"}},
 			"channel_id:x@g.us|to-me:15550100003"},
 		"quote": {loopkit.Trigger{Payload: map[string]any{"channel_id": "x@g.us", "quoted_is_from_me": true, "sender_id": "15550100004"}},
@@ -197,5 +202,62 @@ func TestAQueuedMessageThatWentStaleIsNotRun(t *testing.T) {
 	// No recorded time is not evidence of age.
 	if queuedTooLong(event("a@g.us", "untimed")) {
 		t.Error("an untimed trigger was treated as stale")
+	}
+}
+
+// sourceEvent is a trigger as internal/sources publishes it: its fields under
+// data, and its conversation (none when conv is empty) at the top level.
+func sourceEvent(id, source, conv string, data map[string]any) loopkit.Trigger {
+	p := map[string]any{"event_id": id, "source": source, "account": "me@example.com", "key": id, "data": data}
+	if conv != "" {
+		p["conversation"] = map[string]any{"channel": source, "id": conv}
+	}
+	return loopkit.Trigger{Kind: loopkit.TriggerEvent, Payload: p}
+}
+
+func queuedIDs(ts []loopkit.Trigger) string {
+	var ids []string
+	for _, t := range ts {
+		id, _ := t.Payload["event_id"].(string)
+		ids = append(ids, id)
+	}
+	return strings.Join(ids, ",")
+}
+
+func TestSourceEventsCoalescePerConversation(t *testing.T) {
+	const a, b = "me@example.com/spaces/A", "me@example.com/spaces/B"
+	mention := map[string]any{"mentions_me": true, "sender": "users/7"}
+	otherAccount := sourceEvent("2", "github", "contoso/app#1", nil)
+	otherAccount.Payload["account"] = "other@example.com"
+	for name, tc := range map[string]struct {
+		in   []loopkit.Trigger
+		want string
+	}{
+		"different spaces both wait": {[]loopkit.Trigger{sourceEvent("1", "gchat", a, nil), sourceEvent("2", "gchat", b, nil)}, "1,2"},
+		"one space, the latest wins": {[]loopkit.Trigger{sourceEvent("1", "gchat", a, nil), sourceEvent("2", "gchat", a, nil)}, "2"},
+		"a mention outlives chatter": {[]loopkit.Trigger{sourceEvent("1", "gchat", a, mention), sourceEvent("2", "gchat", a, nil)}, "1,2"},
+		"slack's mention field too": {[]loopkit.Trigger{sourceEvent("1", "slack", "w/C1", map[string]any{"mentioned": true, "user": "U1"}),
+			sourceEvent("2", "slack", "w/C1", map[string]any{"mentioned": false, "user": "U2"})}, "1,2"},
+		"accounts stay apart":           {[]loopkit.Trigger{sourceEvent("1", "github", "contoso/app#1", nil), otherAccount}, "1,2"},
+		"no conversation, no replacing": {[]loopkit.Trigger{sourceEvent("1", "host", "", nil), sourceEvent("2", "host", "", nil)}, "1,2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPendingTriggers()
+			for _, trig := range tc.in {
+				p.add("chat", trig)
+			}
+			if got := queuedIDs(p.take("chat")); got != tc.want {
+				t.Errorf("queued %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTriggersWithNothingToNameThemNeverCoalesce(t *testing.T) {
+	p := newPendingTriggers()
+	p.add("chat", loopkit.Trigger{Kind: loopkit.TriggerEvent})
+	p.add("chat", loopkit.Trigger{Kind: loopkit.TriggerEvent})
+	if got := p.take("chat"); len(got) != 2 {
+		t.Errorf("%d triggers left of 2", len(got))
 	}
 }

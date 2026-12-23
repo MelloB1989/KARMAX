@@ -2,12 +2,14 @@ package runtime
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
 
@@ -107,25 +109,53 @@ func (p *pendingTriggers) waiting(loop string) int {
 //
 // Two messages in one chat must not produce two replies — that is the whole
 // reason the lease is here. Two messages in different chats have no such
-// relationship and must both be answered.
+// relationship and must both be answered. An event in no conversation is only
+// ever itself.
 func conversationOf(t loopkit.Trigger) string {
+	if c, ok := bus.ConversationOf(bus.Event{Payload: t.Payload}); ok {
+		source, _ := t.Payload["source"].(string)
+		account, _ := t.Payload["account"].(string)
+		return c.Key() + "|" + source + ":" + strings.ToLower(account) + addressedBy(t.Payload)
+	}
 	for _, key := range []string{"channel_id", "chat_id", "chat"} {
 		if id, _ := t.Payload[key].(string); id != "" {
 			return key + ":" + id + addressedBy(t.Payload)
 		}
 	}
-	return "kind:" + t.Kind
+	if id := payloadString(t.Payload, "event_id"); id != "" {
+		return "event:" + id
+	}
+	return "event:" + uuid.NewString()
 }
 
 // addressedBy keeps a group message that speaks to the assistant from being replaced by later chatter.
 func addressedBy(p map[string]any) string {
 	mentions, _ := p["mentions_me"].(bool)
 	quoted, _ := p["quoted_is_from_me"].(bool)
-	if !mentions && !quoted {
-		return ""
+	if mentions || quoted {
+		return toMe + payloadString(p, "sender_id")
 	}
-	sender, _ := p["sender_id"].(string)
-	return "|to-me:" + sender
+	// A source's event keeps its own fields under data.
+	data, _ := p["data"].(map[string]any)
+	for _, field := range []string{"mentions_me", "mentioned"} {
+		if yes, _ := data[field].(bool); yes {
+			for _, who := range []string{"sender", "user"} {
+				if sender := payloadString(data, who); sender != "" {
+					return toMe + sender
+				}
+			}
+			return toMe
+		}
+	}
+	return ""
+}
+
+// toMe marks the key of a message that speaks to the assistant.
+const toMe = "|to-me:"
+
+func payloadString(p map[string]any, field string) string {
+	s, _ := p[field].(string)
+	return s
 }
 
 // drainPending runs whatever queued up while a loop held the lease.

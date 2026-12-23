@@ -86,3 +86,15 @@ func TestAPassSupersedesEarlierTriggersInItsConversation(t *testing.T) {
 		t.Errorf("earlier triggers in the pass's chat are still open: %v", left)
 	}
 }
+
+func TestTheOldSharedKeySupersedesNothing(t *testing.T) {
+	s := newTestStore(t)
+	for _, id := range []string{"a", "b"} {
+		if _, err := s.RecordLoopTrigger(LoopTrigger{Loop: "chat", EventID: id, Conversation: "kind:event"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := s.SupersedeLoopTriggers("chat", "kind:event", time.Now()); err != nil || n != 0 {
+		t.Fatalf("closed %d (%v), want none", n, err)
+	}
+}

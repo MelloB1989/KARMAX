@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/sources"
 )
@@ -133,6 +134,8 @@ func Event(account string, n Notification, d Detail) sources.Event {
 	}
 
 	return sources.Event{
+		Conversation: Conversation(repo, number, n.ID, firstNonEmptyString(d.CommentAuthor, d.Author)),
+
 		Source:   "github",
 		Account:  account,
 		Type:     n.Reason + "." + n.Subject.Type,
@@ -310,4 +313,27 @@ func truncate(s string, max int) string {
 	}
 	r := []rune(s)
 	return strings.TrimSpace(string(r[:max])) + "…"
+}
+
+// Conversation is the conversation a notification belongs to: the issue or
+// pull request (repo#number), the same whichever account was told of it; a
+// notification about no numbered item is its own thread.
+func Conversation(repo string, number int, threadID, person string) bus.Conversation {
+	id := repo
+	switch {
+	case number > 0:
+		id = repo + "#" + strconv.Itoa(number)
+	case threadID != "":
+		id = repo + "/thread/" + threadID
+	}
+	return bus.Conversation{Channel: "github", ID: strings.ToLower(id), Person: person}
+}
+
+func firstNonEmptyString(vs ...string) string {
+	for _, v := range vs {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }

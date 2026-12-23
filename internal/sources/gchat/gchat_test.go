@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/sources"
 )
 
@@ -390,5 +391,30 @@ func TestAThreadHeWroteInIsMarkedHis(t *testing.T) {
 	}
 	if v, _ := got[0].Data["his_thread"].(bool); !v {
 		t.Error("his thread was forgotten between ticks")
+	}
+}
+
+func TestConversation(t *testing.T) {
+	for name, tc := range map[string]struct {
+		kind, thread, want string
+	}{
+		"a DM is one conversation":           {"DIRECT_MESSAGE", "spaces/A/threads/T", "conv:gchat:me@example.com/spaces/A"},
+		"so is a group chat":                 {"GROUP_CHAT", "spaces/A/threads/T", "conv:gchat:me@example.com/spaces/A"},
+		"a space's thread is its own":        {"SPACE", "spaces/A/threads/T", "conv:gchat:me@example.com/spaces/A/threads/T"},
+		"a space's message without a thread": {"SPACE", "", "conv:gchat:me@example.com/spaces/A"},
+	} {
+		w := newRig(Config{}).w
+		e := w.event("Me@example.com", me, Space{Name: "spaces/A", Type: tc.kind},
+			Message{Name: "spaces/A/messages/M", Thread: tc.thread, Sender: "users/7", Created: t0}, Person{})
+		evt := e.BusEvent("agent-1")
+		if c, ok := bus.ConversationOf(evt); !ok || c.Key() != tc.want || c.Person != "users/7" {
+			t.Errorf("%s: %q by %q, want %q", name, c.Key(), c.Person, tc.want)
+		}
+		if got := PayloadConversation(evt.Payload).Key(); got != tc.want {
+			t.Errorf("%s: from an old payload %q, want %q", name, got, tc.want)
+		}
+	}
+	if PayloadConversation(map[string]any{"account": "me@example.com"}).Valid() {
+		t.Error("a payload with no space has a conversation")
 	}
 }
