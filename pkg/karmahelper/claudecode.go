@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karma/models"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/pkg/connectorkit"
 )
@@ -115,7 +116,7 @@ func (s *Session) chatViaClaudeCode(ctx context.Context, userMessage string, tur
 	var token string
 	var reg *turnRegistration
 	if len(turnTools) > 0 {
-		token, reg = registerTurnTools(turnTools, s.currentActor)
+		token, reg = registerTurnTools(turnTools, s.currentActor, memory.SourceFrom(ctx))
 		defer unregisterTurnTools(token)
 	}
 
@@ -244,6 +245,7 @@ func oneLine(s string, max int) string {
 type turnRegistration struct {
 	tools   map[string]tools.Tool
 	actor   func() string
+	source  memory.Source
 	expires time.Time
 
 	mu      sync.Mutex
@@ -267,11 +269,20 @@ var (
 	turnRegs = map[string]*turnRegistration{}
 )
 
-func registerTurnTools(ts []tools.Tool, actor func() string) (string, *turnRegistration) {
+// OpenTurn grants tools to one turn run outside a Session, for who and what
+// ctx says it is about, and returns the --turn token that reaches them. close
+// ends the grant.
+func OpenTurn(ctx context.Context, ts []tools.Tool) (token string, close func()) {
+	actor := connectorkit.ActorFrom(ctx)
+	token, _ = registerTurnTools(ts, func() string { return actor }, memory.SourceFrom(ctx))
+	return token, func() { unregisterTurnTools(token) }
+}
+
+func registerTurnTools(ts []tools.Tool, actor func() string, source memory.Source) (string, *turnRegistration) {
 	buf := make([]byte, 16)
 	_, _ = rand.Read(buf)
 	token := hex.EncodeToString(buf)
-	reg := &turnRegistration{tools: map[string]tools.Tool{}, actor: actor, expires: time.Now().Add(turnTTL)}
+	reg := &turnRegistration{tools: map[string]tools.Tool{}, actor: actor, source: source, expires: time.Now().Add(turnTTL)}
 	// Keyed canonically, so a model that writes comms_send for comms.send
 	// still reaches it — and still cannot reach anything it was not granted.
 	for _, t := range ts {
@@ -319,9 +330,12 @@ func CallTurnTool(ctx context.Context, token, name string, input map[string]any)
 	if !ok {
 		return tools.ToolResult{}, ErrNotInTurn
 	}
-	if actor := reg.actor(); actor != "" && connectorkit.ActorFrom(ctx) == "" {
+	// Who the turn is for and where it came from are the turn's to say. The
+	// caller is the model, and what it says here decides who is told later.
+	if actor := reg.actor(); actor != "" {
 		ctx = connectorkit.WithActor(ctx, actor)
 	}
+	ctx = memory.WithSource(ctx, reg.source)
 	if verr := tools.ValidateInput(t.Manifest(), input); verr != nil {
 		return tools.ErrorResult(verr), nil
 	}

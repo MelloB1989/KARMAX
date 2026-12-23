@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -36,6 +37,18 @@ type Manager struct {
 	// than a layer over one. Nil means SQLite holds the memory — the
 	// self-hosted default for an install with no GitLoom at all.
 	remote *gitloomBackend
+
+	// notes, when set, holds facts that expire. See notes.go.
+	notes Notes
+	// reconcile, when set, decides what a new fact means for the ones already
+	// held. See reconcile.go; deciding serialises it.
+	reconcile    Reconciler
+	reconcileCfg ReconcileConfig
+	deciding     sync.Mutex
+	scopes       Scoping
+
+	// answers are what the store last said to each question. See degraded.go.
+	answers answers
 }
 
 // UseGitLoom makes GitLoom this namespace's memory.
@@ -52,6 +65,7 @@ func (m *Manager) UseGitLoom(cfg GitLoomConfig) {
 		cfg.Namespace = m.namespace
 	}
 	m.remote = newGitLoomBackend(cfg, m.log)
+	m.remote.local = m.namespace
 	m.log.Info("memory: GitLoom is the store for this namespace",
 		zap.String("namespace", cfg.Namespace))
 }
@@ -127,17 +141,59 @@ func (m *Manager) WriteProfile(content string) error {
 	return os.WriteFile(m.ProfilePath(), []byte(content), 0644)
 }
 
+// Write stores one memory. See Save, which also says what became of it.
 func (m *Manager) Write(entry MemoryEntry) error {
+	_, err := m.Save(context.Background(), entry)
+	return err
+}
+
+// SaveState is what became of a write.
+type SaveState string
+
+const (
+	// SaveStored: the store took it.
+	SaveStored SaveState = "stored"
+	// SaveQueued: it is kept in the outbox until an exact read of the store
+	// shows it, and recalled from there meanwhile.
+	SaveQueued SaveState = "queued"
+	// SaveSame: memory already held this fact.
+	SaveSame SaveState = "same"
+	// SaveReplaced: it took the place of the memory named by Of.
+	SaveReplaced SaveState = "replaced"
+)
+
+// Saved is the outcome of a write.
+type Saved struct {
+	State SaveState
+	// ID is the queued write's handle. Of is the memory that already said the
+	// same, or that this one replaced, and Was what that one said.
+	ID, Of, Was string
+	// ExpiryLost: the entry was to end, and is stored for good.
+	ExpiryLost bool
+}
+
+// Save stores one memory and says what became of it.
+func (m *Manager) Save(ctx context.Context, entry MemoryEntry) (Saved, error) {
+	saved, err := m.save(ctx, entry)
+	if err == nil && saved.State != SaveSame && entry.ExpiresAt != nil && !m.KeepsExpiry(entry) {
+		saved.ExpiryLost = true
+		m.log.Warn("memory: the store does not keep an expiry here; this fact is stored for good",
+			zap.String("category", entry.Category), zap.Time("expiry", *entry.ExpiresAt))
+	}
+	return saved, err
+}
+
+func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 	// The choke point for every write path, which is where this belongs:
 	// poisoned memory is recalled later as trusted context, so a crafted message
 	// that gets remembered is worth more to an attacker than one that is read.
-	if err := safety.CheckWrite(entry.Content); err != nil {
-		return err
+	if err := checkText(&entry); err != nil {
+		return Saved{}, err
 	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
+	if !entry.Source.Known() {
+		m.log.Warn("memory: a write does not say where it came from; it is the operator's only",
+			zap.String("role", entry.Role), zap.String("category", entry.Category))
+	}
 	if entry.ID == "" {
 		entry.ID = uuid.New().String()
 	}
@@ -149,8 +205,45 @@ func (m *Manager) Write(entry MemoryEntry) error {
 	}
 	entry.CreatedAt = time.Now()
 
+	m.mu.Lock()
+	decider, cfg := m.reconcile, m.reconcileCfg.withDefaults()
+	m.mu.Unlock()
+	if decider != nil && !IsLoopLog(entry) {
+		// Held until the fact is written, or two at once would each be new.
+		m.deciding.Lock()
+		defer m.deciding.Unlock()
+		if saved, done, err := m.reconciled(ctx, decider, cfg, entry); done {
+			return saved, err
+		}
+	}
+	return m.add(entry)
+}
+
+// checkText refuses what must not be stored and masks the credentials in the rest.
+func checkText(e *MemoryEntry) error {
+	if err := safety.CheckWrite(e.Content); err != nil {
+		return err
+	}
+	e.Content = safety.Mask(e.Content)
+	e.Tags = slices.Clone(e.Tags)
+	for i := range e.Tags {
+		e.Tags[i] = safety.Mask(e.Tags[i])
+	}
+	return nil
+}
+
+// add files a new fact beside what is held.
+func (m *Manager) add(entry MemoryEntry) (Saved, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	out := m.remote.queueing()
 	if err := m.appendToMarkdown(entry); err != nil {
-		return fmt.Errorf("write markdown: %w", err)
+		if out == nil {
+			return Saved{}, fmt.Errorf("write markdown: %w", err)
+		}
+		// A copy nothing reads is no reason to lose the memory.
+		m.log.Warn("memory: could not add to the session log", zap.Error(err))
 	}
 
 	// GitLoom is the store, so the write goes there and its failure is the
@@ -158,8 +251,27 @@ func (m *Manager) Write(entry MemoryEntry) error {
 	// caller is on the path of a message someone is waiting on and a slow
 	// network must not become a slow reply — but GitLoom runs locally now, and
 	// a caller told "remembered" when nothing was is worse than a slow one.
+	//
+	// With the outbox on it is queued again, but never called saved before the
+	// store shows it. If it cannot be queued (a full disk), it goes direct.
 	if m.remote != nil {
-		return m.remote.write(context.Background(), entry, PathFor(entry, nil), nil)
+		path := PathFor(entry, nil)
+		if out != nil {
+			kind := rowFact
+			if IsLoopLog(entry) {
+				kind = rowLog
+			}
+			id, err := out.queue(m, kind, path, entry, nil, nil)
+			if err == nil {
+				return Saved{State: SaveQueued, ID: id}, nil
+			}
+			m.log.Warn("memory: could not queue a write; sending it now", zap.Error(err))
+		}
+		if err := m.remote.write(context.Background(), entry, path, nil); err != nil {
+			return Saved{}, err
+		}
+		m.recordSource(path, entry.Content, entry.Source)
+		return Saved{State: SaveStored}, nil
 	}
 
 	tagsJSON, _ := json.Marshal(entry.Tags)
@@ -175,11 +287,11 @@ func (m *Manager) Write(entry MemoryEntry) error {
 		Pinned:     entry.Pinned,
 		ExpiresAt:  entry.ExpiresAt,
 	}); err != nil {
-		return fmt.Errorf("insert memory entry: %w", err)
+		return Saved{}, fmt.Errorf("insert memory entry: %w", err)
 	}
-
+	m.recordSource(entry.ID, entry.Content, entry.Source)
 	m.dirty = true
-	return nil
+	return Saved{State: SaveStored}, nil
 }
 
 func (m *Manager) Search(query string, topK int) ([]SearchResult, error) {
@@ -210,7 +322,7 @@ func (m *Manager) Answer(ctx context.Context, query string, topK int) (Answered,
 		topK = 8
 	}
 	// Not under the lock: an answer takes many seconds, and memory is read and written meanwhile.
-	return remote.answer(ctx, query, topK)
+	return remote.answer(ctx, safety.Mask(query), topK)
 }
 
 func (m *Manager) search(query string, topK int, opts SearchOpts) ([]SearchResult, error) {
@@ -225,8 +337,9 @@ func (m *Manager) search(query string, topK int, opts SearchOpts) ([]SearchResul
 	// embedded arm over the cues, and a relationship graph. There is no local
 	// arm to combine it with any more, and no fallback to a store that no
 	// longer holds anything.
+	query = safety.Mask(query)
 	if m.remote != nil {
-		return m.remote.search(context.Background(), query, topK, opts)
+		return m.searchRemote(context.Background(), query, topK, opts)
 	}
 
 	entries, err := m.db.SearchMemoryEntries(m.namespace, query, topK)
@@ -234,7 +347,7 @@ func (m *Manager) search(query string, topK int, opts SearchOpts) ([]SearchResul
 		return nil, err
 	}
 
-	results := make([]SearchResult, 0, len(entries))
+	results := m.withNotes(context.Background(), query, 0, nil, opts)
 	for _, e := range entries {
 		var tags []string
 		json.Unmarshal([]byte(e.Tags), &tags)
@@ -275,6 +388,7 @@ func (m *Manager) search(query string, topK int, opts SearchOpts) ([]SearchResul
 		}
 	}
 
+	settleTies(results)
 	return results, nil
 }
 
@@ -282,11 +396,22 @@ func (m *Manager) search(query string, topK int, opts SearchOpts) ([]SearchResul
 //
 // The handle is a GitLoom path when GitLoom is the store, and a local row id
 // otherwise, because retrieval returns whichever the store deals in.
-func (m *Manager) Forget(handle string) error {
+func (m *Manager) Forget(handle string) error { return m.forget(context.Background(), handle) }
+
+func (m *Manager) forget(ctx context.Context, handle string) error {
+	defer m.answers.drop()
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()
 
+	if isNote(handle) {
+		return m.forgetNote(ctx, handle)
+	}
+	if out := remote.outboxed(); out != nil {
+		if done, err := m.forgetQueued(ctx, remote, out, handle); done {
+			return err
+		}
+	}
 	if remote != nil {
 		// A section path ("file.md#slug") addresses ONE fact inside a subject
 		// document, and it is the form the store hands back for most entries.
@@ -295,12 +420,12 @@ func (m *Manager) Forget(handle string) error {
 		// duplicate it replaced — it ADDED a memory on every run and removed
 		// none, which is the opposite of consolidating.
 		if _, _, ok := splitSectionPath(handle); ok {
-			return remote.forget(context.Background(), handle)
+			return remote.forget(ctx, handle)
 		}
 		if !strings.HasSuffix(handle, ".md") {
 			return fmt.Errorf("memory: %q is not a GitLoom path; recall returns paths ending in .md", handle)
 		}
-		return remote.forget(context.Background(), handle)
+		return remote.forget(ctx, handle)
 	}
 	return m.db.DeleteMemoryEntry(handle)
 }
@@ -310,7 +435,14 @@ func (m *Manager) Recent(n int) ([]MemoryEntry, error) {
 	remote := m.remote
 	m.mu.Unlock()
 	if remote != nil {
-		return remote.recent(context.Background(), n)
+		got, err := remote.recent(context.Background(), n)
+		if out := remote.outboxed(); err == nil && out != nil {
+			got = append(got, out.queued(remote.local)...)
+			if n > 0 && len(got) > n {
+				got = got[len(got)-n:]
+			}
+		}
+		return got, err
 	}
 
 	entries, err := m.db.ListMemoryEntries(m.namespace, n)
@@ -712,9 +844,18 @@ func (m *Manager) searchSemantic(query string, topK int, opts SearchOpts) ([]Sea
 	//
 	// A failure falls through rather than propagating: degraded recall beats a
 	// daemon that has forgotten who it works for.
+	query = safety.Mask(query)
+	if m.remote != nil && m.scopes == ScopesOn {
+		found, since := m.askStore(context.Background(), query, topK, opts)
+		if !since.IsZero() {
+			aged(found, m.remote.clock())
+			found = append([]SearchResult{noticeResult(since)}, found...)
+		}
+		return found, nil
+	}
 	if m.remote != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), m.remote.cfg.Timeout)
-		results, err := m.remote.search(ctx, query, topK, opts)
+		results, err := m.searchRemote(ctx, query, topK, opts)
 		cancel()
 		if err == nil {
 			return results, nil
@@ -810,15 +951,17 @@ func (m *Manager) searchSemantic(query string, topK int, opts SearchOpts) ([]Sea
 		})
 	}
 
-	// Sort descending by score.
-	for i := 0; i < len(results); i++ {
-		for j := i + 1; j < len(results); j++ {
-			if results[j].Score > results[i].Score {
-				results[i], results[j] = results[j], results[i]
-			}
-		}
-	}
+	slices.SortFunc(results, byScore)
 
+	if m.remote != nil {
+		// These rows stopped changing when GitLoom became the store, and the
+		// model has to be able to tell.
+		for i := range results {
+			results[i] = oldCopy(results[i])
+		}
+		results = m.withQueued(query, 0, results, opts)
+	}
+	results = append(m.withNotes(context.Background(), query, 0, nil, opts), results...)
 	if len(results) > topK {
 		results = results[:topK]
 	}
@@ -828,7 +971,7 @@ func (m *Manager) searchSemantic(query string, topK int, opts SearchOpts) ([]Sea
 	// forgetting. Only real entries (not pageindex nodes) carry an importance.
 	var touch []string
 	for _, r := range results {
-		if r.Entry.ID != "" && r.Entry.Role != "memory" {
+		if r.Entry.ID != "" && r.Entry.Role != "memory" && !isNote(r.Entry.ID) {
 			touch = append(touch, r.Entry.ID)
 		}
 	}

@@ -321,6 +321,10 @@ func (mg *Merger) applyOne(c cluster) (deleted int, slowest time.Duration) {
 	// canonical fact written per cluster, zero deletions, because every id
 	// was a section path the delete refused. Nothing is written unless the
 	// duplicates are actually gone.
+	src := memory.Source{Audience: memory.AudienceOperator}
+	if mg.mem != nil {
+		src = mg.mem.SourceOfFacts(c.ids) // while the originals still say
+	}
 	removed := make([]string, 0, len(c.ids))
 	for _, id := range c.ids {
 		if err := timed(func() error { return mg.ops.Forget(id) }); err != nil {
@@ -347,6 +351,7 @@ func (mg *Merger) applyOne(c cluster) (deleted int, slowest time.Duration) {
 			Tags:       []string{subjectTag(c.subject), "merged"},
 			Category:   c.category,
 			Importance: importanceToInt(c.importance),
+			Source:     src,
 		})
 	}); err != nil {
 		mg.log.Error("memory-merge: the originals were removed but the consolidated fact could not be written — those facts are LOST",

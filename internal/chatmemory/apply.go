@@ -13,7 +13,7 @@ import (
 // apply carries out what the model proposed, refusing anything it may not do:
 // touch a memory it was not shown, forget a whole document to retire one fact
 // in it, or store a secret.
-func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResult, at time.Time, res *Result) {
+func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResult, src memory.Source, res *Result) {
 	handle := func(n int) (string, bool) {
 		if n < 1 || n > len(shown) {
 			return "", false
@@ -23,7 +23,7 @@ func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResul
 	for _, o := range ops {
 		switch strings.ToLower(strings.TrimSpace(o.Op)) {
 		case "add":
-			e, ok := s.entry(o, at)
+			e, ok := s.entry(o, src)
 			if !ok {
 				res.Refused++
 				continue
@@ -37,7 +37,7 @@ func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResul
 
 		case "update":
 			h, ok := handle(o.Memory)
-			e, ok2 := s.entry(o, at)
+			e, ok2 := s.entry(o, src)
 			if !ok || !ok2 {
 				res.Refused++
 				continue
@@ -77,13 +77,13 @@ func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResul
 
 // entry is the memory an add or update writes, or false when it must not be
 // written at all.
-func (s *Syncer) entry(o op, at time.Time) (memory.MemoryEntry, bool) {
+func (s *Syncer) entry(o op, src memory.Source) (memory.MemoryEntry, bool) {
 	fact := strings.TrimSpace(o.Fact)
 	subject := strings.ToLower(strings.TrimSpace(o.Subject))
 	if fact == "" || subject == "" || looksSecret(fact) {
 		return memory.MemoryEntry{}, false
 	}
-	when := at
+	when := src.At
 	if d, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(o.When), s.cfg.Location); err == nil {
 		when = d
 	}
@@ -95,6 +95,7 @@ func (s *Syncer) entry(o op, at time.Time) (memory.MemoryEntry, bool) {
 		Category:   category(o.Category),
 		Importance: importance(o.Importance),
 		OccurredAt: when,
+		Source:     src,
 	}, true
 }
 

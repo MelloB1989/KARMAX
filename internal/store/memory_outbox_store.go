@@ -1,0 +1,235 @@
+package store
+
+import "database/sql"
+
+// Rows for internal/memory's writes, which owns the rules.
+
+// Outbox statuses. Pending and posted rows are unsaved: the store has not been
+// seen to hold them.
+const (
+	OutboxPending     = "pending"
+	OutboxPosted      = "posted"
+	OutboxSaved       = "saved"
+	OutboxSettled     = "settled" // a later change made it moot
+	OutboxQuarantined = "quarantined"
+)
+
+// MemoryOutboxRow is one change to one fact, on its way to GitLoom.
+type MemoryOutboxRow struct {
+	ID, Namespace, AgentID, Path, Kind string
+	Seq                                int64
+	Priority                           int
+	Entry, Old, Status                 string
+	Attempts                           int
+	Alone                              int
+	NextAt, Failing, CreatedAt, DoneAt int64
+	Reason                             string
+}
+
+// MemorySourceRow is where one fact of one document came from.
+type MemorySourceRow struct {
+	ID, Doc, Fact, Audience, Boundary, Source string
+	At                                        int64
+}
+
+// MemoryHistoryRow is what a fact said before it was replaced.
+type MemoryHistoryRow struct {
+	ID, Doc, Old, New, Why, Source string
+	At                             int64
+}
+
+const outboxCols = `id, namespace, agent_id, path, kind, seq, priority, entry, was, status, attempts, alone, next_at, failing, created_at, done_at, reason`
+
+func (s *Store) outboxRows(q string, args ...any) ([]MemoryOutboxRow, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.query(q, args...)
+	return workRows(rows, err, func(r *MemoryOutboxRow) []any {
+		return []any{&r.ID, &r.Namespace, &r.AgentID, &r.Path, &r.Kind, &r.Seq, &r.Priority, &r.Entry, &r.Old, &r.Status,
+			&r.Attempts, &r.Alone, &r.NextAt, &r.Failing, &r.CreatedAt, &r.DoneAt, &r.Reason}
+	})
+}
+
+// inTx runs fn in one transaction under the write lock.
+func (s *Store) inTx(fn func(q workQuerier) error) error {
+	return s.WorkTx(func(t *WorkTx) error { return fn(t.q) })
+}
+
+// AddMemoryOutbox queues a change, settles the unsaved rows it makes moot and
+// records where the fact came from and what it replaced, all or nothing.
+func (s *Store) AddMemoryOutbox(r MemoryOutboxRow, settle []string, src *MemorySourceRow, was *MemoryHistoryRow) error {
+	return s.inTx(func(q workQuerier) error {
+		if err := settleOutbox(q, settle, r.CreatedAt); err != nil {
+			return err
+		}
+		if _, err := q.Exec(`INSERT INTO memory_outbox (`+outboxCols+`) VALUES (`+marks(17)+`)`,
+			r.ID, r.Namespace, r.AgentID, r.Path, r.Kind, r.Seq, r.Priority, r.Entry, r.Old, r.Status,
+			r.Attempts, r.Alone, r.NextAt, r.Failing, r.CreatedAt, r.DoneAt, r.Reason); err != nil {
+			return err
+		}
+		if err := addMemorySource(q, src); err != nil {
+			return err
+		}
+		return addMemoryHistory(q, was)
+	})
+}
+
+// SettleMemoryOutbox marks unsaved rows as made moot by a later change.
+func (s *Store) SettleMemoryOutbox(ids []string, now int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return s.inTx(func(q workQuerier) error { return settleOutbox(q, ids, now) })
+}
+
+func settleOutbox(q workQuerier, ids []string, now int64) error {
+	for _, id := range ids {
+		if _, err := q.Exec(`UPDATE memory_outbox SET status = ?, done_at = ? WHERE id = ? AND status IN (?, ?)`,
+			OutboxSettled, now, id, OutboxPending, OutboxPosted); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// UpdateMemoryOutbox writes back what the sender learned about unsaved rows. A
+// row that was settled meanwhile stays settled.
+func (s *Store) UpdateMemoryOutbox(rows ...MemoryOutboxRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	return s.inTx(func(q workQuerier) error {
+		for _, r := range rows {
+			if _, err := q.Exec(`UPDATE memory_outbox SET path = ?, kind = ?, entry = ?, status = ?, attempts = ?, alone = ?, next_at = ?, failing = ?, done_at = ?, reason = ?
+				WHERE id = ? AND status IN (?, ?)`, r.Path, r.Kind, r.Entry, r.Status, r.Attempts, r.Alone, r.NextAt, r.Failing,
+				r.DoneAt, r.Reason, r.ID, OutboxPending, OutboxPosted); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// MemoryOutboxDue are the unsaved rows to look at now, most urgent first.
+func (s *Store) MemoryOutboxDue(now int64, limit int) ([]MemoryOutboxRow, error) {
+	return s.outboxRows(`SELECT `+outboxCols+` FROM memory_outbox WHERE status IN (?, ?) AND next_at <= ?
+		ORDER BY priority, seq LIMIT ?`, OutboxPending, OutboxPosted, now, limit)
+}
+
+// UnsavedMemory are a namespace's unsaved rows, oldest first.
+func (s *Store) UnsavedMemory(namespace string) ([]MemoryOutboxRow, error) {
+	return s.outboxRows(`SELECT `+outboxCols+` FROM memory_outbox WHERE namespace = ? AND status IN (?, ?) ORDER BY seq`,
+		namespace, OutboxPending, OutboxPosted)
+}
+
+// MemoryOutboxByID is one row in any status, or none.
+func (s *Store) MemoryOutboxByID(id string) ([]MemoryOutboxRow, error) {
+	return s.outboxRows(`SELECT `+outboxCols+` FROM memory_outbox WHERE id = ?`, id)
+}
+
+// QuarantinedMemory are the rows GitLoom refused for good.
+func (s *Store) QuarantinedMemory(limit int) ([]MemoryOutboxRow, error) {
+	return s.outboxRows(`SELECT `+outboxCols+` FROM memory_outbox WHERE status = ? ORDER BY seq DESC LIMIT ?`, OutboxQuarantined, limit)
+}
+
+// MemoryOutboxCounts are how many rows are unsaved and quarantined, since when
+// the oldest failure still going on has failed, and when the next is due (0
+// for none).
+func (s *Store) MemoryOutboxCounts() (unsaved, quarantined int, failing, next int64, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var f, n sql.NullInt64
+	if err = s.queryRow(`SELECT COUNT(*), MIN(CASE WHEN failing > 0 THEN failing END), MIN(next_at) FROM memory_outbox WHERE status IN (?, ?)`,
+		OutboxPending, OutboxPosted).Scan(&unsaved, &f, &n); err != nil {
+		return
+	}
+	err = s.queryRow(`SELECT COUNT(*) FROM memory_outbox WHERE status = ?`, OutboxQuarantined).Scan(&quarantined)
+	return unsaved, quarantined, f.Int64, n.Int64, err
+}
+
+// WaitingMemory counts the rows GitLoom has not accepted yet.
+func (s *Store) WaitingMemory() (n int, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	err = s.queryRow(`SELECT COUNT(*) FROM memory_outbox WHERE status = ?`, OutboxPending).Scan(&n)
+	return
+}
+
+// ReleaseMemoryOutbox makes every waiting row due, once an outage is over.
+func (s *Store) ReleaseMemoryOutbox(now int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.exec(`UPDATE memory_outbox SET next_at = ? WHERE status = ? AND next_at > ?`, now, OutboxPending, now)
+	return err
+}
+
+// PruneMemoryOutbox removes finished rows older than before.
+func (s *Store) PruneMemoryOutbox(before int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.exec(`DELETE FROM memory_outbox WHERE status IN (?, ?) AND done_at < ?`, OutboxSaved, OutboxSettled, before)
+	return err
+}
+
+// AddMemorySource records where a fact came from. Repeating it is no change.
+func (s *Store) AddMemorySource(r MemorySourceRow) error {
+	return s.inTx(func(q workQuerier) error { return addMemorySource(q, &r) })
+}
+
+func addMemorySource(q workQuerier, r *MemorySourceRow) error {
+	if r == nil {
+		return nil
+	}
+	_, err := q.Exec(`INSERT OR IGNORE INTO memory_sources (id, doc, fact, audience, boundary, source, at) VALUES (`+marks(7)+`)`,
+		r.ID, r.Doc, r.Fact, r.Audience, r.Boundary, r.Source, r.At)
+	return err
+}
+
+// MemorySources are the recorded sources of these documents' facts.
+func (s *Store) MemorySources(docs []string) ([]MemorySourceRow, error) {
+	if len(docs) == 0 {
+		return nil, nil
+	}
+	args := make([]any, len(docs))
+	for i, d := range docs {
+		args[i] = d
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.query(`SELECT id, doc, fact, audience, boundary, source, at FROM memory_sources WHERE doc IN (`+marks(len(docs))+`) ORDER BY at`, args...)
+	return workRows(rows, err, func(r *MemorySourceRow) []any {
+		return []any{&r.ID, &r.Doc, &r.Fact, &r.Audience, &r.Boundary, &r.Source, &r.At}
+	})
+}
+
+// AddMemoryHistory keeps what a fact said before it was replaced.
+func (s *Store) AddMemoryHistory(r MemoryHistoryRow) error {
+	return s.inTx(func(q workQuerier) error { return addMemoryHistory(q, &r) })
+}
+
+func addMemoryHistory(q workQuerier, r *MemoryHistoryRow) error {
+	if r == nil {
+		return nil
+	}
+	_, err := q.Exec(`INSERT INTO memory_history (id, doc, was, became, why, source, at) VALUES (`+marks(7)+`)`,
+		r.ID, r.Doc, r.Old, r.New, r.Why, r.Source, r.At)
+	return err
+}
+
+// DropMemoryHistory takes back a row whose replacement never happened.
+func (s *Store) DropMemoryHistory(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.exec(`DELETE FROM memory_history WHERE id = ?`, id)
+	return err
+}
+
+// MemoryHistory is what a document's facts used to say, newest first.
+func (s *Store) MemoryHistory(doc string, limit int) ([]MemoryHistoryRow, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.query(`SELECT id, doc, was, became, why, source, at FROM memory_history WHERE doc = ? ORDER BY at DESC LIMIT ?`, doc, limit)
+	return workRows(rows, err, func(r *MemoryHistoryRow) []any {
+		return []any{&r.ID, &r.Doc, &r.Old, &r.New, &r.Why, &r.Source, &r.At}
+	})
+}
