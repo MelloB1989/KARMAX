@@ -1,6 +1,7 @@
 package contextbench
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 )
@@ -63,7 +64,13 @@ func values(s Scores) []metricValue {
 // Compare lists every score that moved from before to after, and the cases
 // that started or stopped failing. A case before marked unstable is a known
 // coin flip: its failing again is not news.
-func Compare(before, after *Result) Diff {
+//
+// Runs on different memory backends measure different things; comparing them
+// is refused.
+func Compare(before, after *Result) (Diff, error) {
+	if before.backend() != after.backend() {
+		return Diff{}, fmt.Errorf("refusing to compare a %s run with a %s run", before.backend(), after.backend())
+	}
 	d := Diff{NewFailures: map[string][]string{}, Fixed: map[string][]string{}}
 	now := map[string]SurfaceResult{}
 	for _, s := range after.Surfaces {
@@ -108,7 +115,7 @@ func Compare(before, after *Result) Diff {
 		sort.Strings(d.NewFailures[b.Name])
 		sort.Strings(d.Fixed[b.Name])
 	}
-	return d
+	return d, nil
 }
 
 func failSet(m map[string][]string) map[string]bool {

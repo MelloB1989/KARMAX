@@ -40,3 +40,11 @@ func TestContextbenchRunRefusesOpenFolder(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 }
+
+func TestContextbenchRunRefusesARemoteGitLoom(t *testing.T) {
+	cmd := newContextbenchCmd()
+	cmd.SetArgs([]string{"run", "--gitloom-url", "http://192.0.2.7:8080"})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "loopback") {
+		t.Fatalf("err %v", err)
+	}
+}

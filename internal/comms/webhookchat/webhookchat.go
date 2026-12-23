@@ -29,6 +29,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -75,10 +76,26 @@ func New(id string, settings map[string]string, log *zap.Logger) *Channel {
 	}
 }
 
-func (c *Channel) ID() string                      { return c.id }
-func (c *Channel) Type() string                    { return "webhook:" + c.preset }
-func (c *Channel) Start(ctx context.Context) error { return nil }
-func (c *Channel) Stop() error                     { return nil }
+func (c *Channel) ID() string   { return c.id }
+func (c *Channel) Type() string { return "webhook:" + c.preset }
+func (c *Channel) Start(ctx context.Context) error {
+	if c.token == "" {
+		if requireToken() {
+			c.log.Error("webhook channel has no inbound_token, so it refuses every post; set one",
+				zap.String("channel", c.id))
+		} else {
+			c.log.Error("webhook channel has no inbound_token: anyone who finds its address can post as anyone; set one",
+				zap.String("channel", c.id))
+		}
+	}
+	return nil
+}
+
+// requireToken reports whether a channel without an inbound token refuses
+// posts (KARMAX_COMMS_REQUIRE_TOKEN=1). Off, such a channel accepts them as
+// before and warns.
+func requireToken() bool       { return os.Getenv("KARMAX_COMMS_REQUIRE_TOKEN") == "1" }
+func (c *Channel) Stop() error { return nil }
 
 func (c *Channel) IncomingMessages() <-chan comms.Message { return c.in }
 
@@ -233,6 +250,10 @@ func (c *Channel) HandleInbound(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
 		return
 	}
+	if c.token == "" && requireToken() {
+		http.Error(w, "no inbound_token is configured for this channel", http.StatusUnauthorized)
+		return
+	}
 	if c.token != "" && r.Header.Get("X-Karmax-Token") != c.token && r.URL.Query().Get("token") != c.token &&
 		strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ") != c.token {
 		http.Error(w, "unauthorised", http.StatusUnauthorized)
@@ -261,6 +282,8 @@ func (c *Channel) HandleInbound(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{}`))
 		return
 	}
+	// Nothing vouches for the sender of a post to a channel with no token.
+	msg.SenderUnverified = c.token == ""
 	select {
 	case c.in <- msg:
 	default:

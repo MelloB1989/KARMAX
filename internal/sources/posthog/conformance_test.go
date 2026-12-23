@@ -17,5 +17,5 @@ func TestPosthogSourceConforms(t *testing.T) {
 		comms.CapAccounts:        comms.Unsupported(alarm),
 		comms.CapAudience:        comms.Unsupported(alarm),
 		comms.CapUnknownAudience: comms.Unsupported(alarm),
-	}, commstest.NotChecked))
+	}, "no fake provider for this source yet"))
 }

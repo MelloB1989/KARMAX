@@ -3,6 +3,7 @@ package comms
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"time"
 
@@ -37,6 +38,21 @@ type Message struct {
 	// AddressedToUs is true when the message speaks to KARMAX: a direct
 	// chat, a mention of KARMAX, or a reply to KARMAX.
 	AddressedToUs bool
+	// SenderUnverified is true when nothing vouches for who sent it: it came
+	// in on a channel that checks no token. Such a sender is never the
+	// operator, nor any known person.
+	SenderUnverified bool
+	// Done, when set, is called once the manager has handled the message:
+	// nil when it is stored and published (or was already), an error when the
+	// provider must deliver it again. An adapter that acknowledges its
+	// provider only after Done(nil) loses nothing to a crash or a failure.
+	Done func(error) `json:"-"`
+}
+
+// DurableAck reports whether inbound messages are acknowledged only once
+// stored and published (KARMAX_COMMS_DURABLE_ACK=1). Off by default.
+func DurableAck() bool {
+	return os.Getenv("KARMAX_COMMS_DURABLE_ACK") == "1"
 }
 
 // Attachment holds file data associated with a message.
@@ -176,6 +192,8 @@ type Sender struct {
 	Handle string // what the provider shows for them
 	IsBot  bool
 	IsUs   bool // written by the account KARMAX speaks as
+	// Unverified: nothing vouches for ID; it names nobody known.
+	Unverified bool
 }
 
 // RevisionKind says whether a message is new, an edit or a deletion.
