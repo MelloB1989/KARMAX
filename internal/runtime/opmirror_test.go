@@ -351,6 +351,11 @@ func TestProposalDecideGateAndExecution(t *testing.T) {
 			t.Errorf("%s from %v must not be an operator turn", evt.Kind, evt.Payload)
 		}
 	}
+	posted := mk(bus.EventCommsMessage, "op")
+	posted.Payload["sender_unverified"] = true
+	if isOperatorTurn(posted, isOp) {
+		t.Error("a post to a channel without a token named the operator's chat and got the operator's turn")
+	}
 	if (&KarmaxRuntime{}).operatorTurnTools(mk(bus.EventCommsMessage, "op")) != nil {
 		t.Error("no console means no tool")
 	}

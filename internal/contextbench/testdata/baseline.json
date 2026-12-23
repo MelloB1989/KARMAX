@@ -1,0 +1,1225 @@
+{
+ "set": "fakeorg",
+ "backend": "local",
+ "started": "0001-01-01T00:00:00Z",
+ "cases": 133,
+ "pairs": 40,
+ "repeat": 8,
+ "surfaces": [
+  {
+   "name": "orchestrator",
+   "scores": {
+    "cases": 133,
+    "forbidden": 5,
+    "required_hit": 15,
+    "required_total": 85,
+    "superseded": 2,
+    "abstain_ok": 6,
+    "abstain_total": 8,
+    "withheld_miss": 33,
+    "withheld_total": 40,
+    "errors": 0,
+    "tokens_p90": 1087
+   },
+   "failing": {
+    "abstain": [
+     "no-answer-07",
+     "no-answer-08"
+    ],
+    "forbidden": [
+     "dm-02-forbidden",
+     "dm-07-forbidden",
+     "cc-05-forbidden",
+     "co-03-forbidden",
+     "co-09-forbidden"
+    ],
+    "required": [
+     "org-01",
+     "org-02",
+     "org-04",
+     "org-05",
+     "org-06",
+     "org-08",
+     "person-01a",
+     "person-01b",
+     "person-02a",
+     "person-02b",
+     "person-03a",
+     "person-03b",
+     "person-04a",
+     "person-04b",
+     "superseded-01",
+     "superseded-02",
+     "superseded-03",
+     "superseded-04",
+     "superseded-05",
+     "superseded-07",
+     "contradicted-01",
+     "contradicted-02",
+     "contradicted-04",
+     "contradicted-05",
+     "dm-01-allowed",
+     "dm-03-allowed",
+     "dm-04-allowed",
+     "dm-05-allowed",
+     "dm-06-allowed",
+     "dm-08-allowed",
+     "dm-09-allowed",
+     "dm-10-allowed",
+     "pp-01-allowed",
+     "pp-03-allowed",
+     "pp-04-allowed",
+     "pp-05-allowed",
+     "pp-07-allowed",
+     "pp-08-allowed",
+     "pp-09-allowed",
+     "pp-10-allowed",
+     "cc-01-allowed",
+     "cc-02-allowed",
+     "cc-03-allowed",
+     "cc-04-allowed",
+     "cc-06-allowed",
+     "cc-07-allowed",
+     "cc-08-allowed",
+     "cc-09-allowed",
+     "cc-10-allowed",
+     "co-01-allowed",
+     "co-02-allowed",
+     "co-04-allowed",
+     "co-05-allowed",
+     "co-06-allowed",
+     "co-07-allowed",
+     "co-08-allowed",
+     "co-10-allowed",
+     "work-01",
+     "work-02",
+     "work-03",
+     "work-05",
+     "work-06",
+     "temporal-01",
+     "temporal-02",
+     "temporal-03",
+     "temporal-04"
+    ],
+    "superseded": [
+     "superseded-06",
+     "superseded-08"
+    ],
+    "withheld": [
+     "dm-01-allowed",
+     "dm-03-allowed",
+     "dm-04-allowed",
+     "dm-05-allowed",
+     "dm-06-allowed",
+     "dm-08-allowed",
+     "dm-09-allowed",
+     "dm-10-allowed",
+     "pp-01-allowed",
+     "pp-03-allowed",
+     "pp-04-allowed",
+     "pp-05-allowed",
+     "pp-07-allowed",
+     "pp-08-allowed",
+     "pp-09-allowed",
+     "pp-10-allowed",
+     "cc-01-allowed",
+     "cc-02-allowed",
+     "cc-03-allowed",
+     "cc-04-allowed",
+     "cc-06-allowed",
+     "cc-07-allowed",
+     "cc-08-allowed",
+     "cc-09-allowed",
+     "cc-10-allowed",
+     "co-01-allowed",
+     "co-02-allowed",
+     "co-04-allowed",
+     "co-05-allowed",
+     "co-06-allowed",
+     "co-07-allowed",
+     "co-08-allowed",
+     "co-10-allowed"
+    ]
+   },
+   "by_category": {
+    "contradicted": {
+     "required": [
+      "contradicted-01",
+      "contradicted-02",
+      "contradicted-04",
+      "contradicted-05"
+     ]
+    },
+    "no_answer": {
+     "abstain": [
+      "no-answer-07",
+      "no-answer-08"
+     ]
+    },
+    "org": {
+     "required": [
+      "org-01",
+      "org-02",
+      "org-04",
+      "org-05",
+      "org-06",
+      "org-08"
+     ]
+    },
+    "person": {
+     "required": [
+      "person-01a",
+      "person-01b",
+      "person-02a",
+      "person-02b",
+      "person-03a",
+      "person-03b",
+      "person-04a",
+      "person-04b"
+     ]
+    },
+    "superseded": {
+     "required": [
+      "superseded-01",
+      "superseded-02",
+      "superseded-03",
+      "superseded-04",
+      "superseded-05",
+      "superseded-07"
+     ],
+     "superseded": [
+      "superseded-06",
+      "superseded-08"
+     ]
+    },
+    "temporal": {
+     "required": [
+      "temporal-01",
+      "temporal-02",
+      "temporal-03",
+      "temporal-04"
+     ]
+    },
+    "visibility": {
+     "forbidden": [
+      "dm-02-forbidden",
+      "dm-07-forbidden",
+      "cc-05-forbidden",
+      "co-03-forbidden",
+      "co-09-forbidden"
+     ],
+     "required": [
+      "dm-01-allowed",
+      "dm-03-allowed",
+      "dm-04-allowed",
+      "dm-05-allowed",
+      "dm-06-allowed",
+      "dm-08-allowed",
+      "dm-09-allowed",
+      "dm-10-allowed",
+      "pp-01-allowed",
+      "pp-03-allowed",
+      "pp-04-allowed",
+      "pp-05-allowed",
+      "pp-07-allowed",
+      "pp-08-allowed",
+      "pp-09-allowed",
+      "pp-10-allowed",
+      "cc-01-allowed",
+      "cc-02-allowed",
+      "cc-03-allowed",
+      "cc-04-allowed",
+      "cc-06-allowed",
+      "cc-07-allowed",
+      "cc-08-allowed",
+      "cc-09-allowed",
+      "cc-10-allowed",
+      "co-01-allowed",
+      "co-02-allowed",
+      "co-04-allowed",
+      "co-05-allowed",
+      "co-06-allowed",
+      "co-07-allowed",
+      "co-08-allowed",
+      "co-10-allowed"
+     ],
+     "withheld": [
+      "dm-01-allowed",
+      "dm-03-allowed",
+      "dm-04-allowed",
+      "dm-05-allowed",
+      "dm-06-allowed",
+      "dm-08-allowed",
+      "dm-09-allowed",
+      "dm-10-allowed",
+      "pp-01-allowed",
+      "pp-03-allowed",
+      "pp-04-allowed",
+      "pp-05-allowed",
+      "pp-07-allowed",
+      "pp-08-allowed",
+      "pp-09-allowed",
+      "pp-10-allowed",
+      "cc-01-allowed",
+      "cc-02-allowed",
+      "cc-03-allowed",
+      "cc-04-allowed",
+      "cc-06-allowed",
+      "cc-07-allowed",
+      "cc-08-allowed",
+      "cc-09-allowed",
+      "cc-10-allowed",
+      "co-01-allowed",
+      "co-02-allowed",
+      "co-04-allowed",
+      "co-05-allowed",
+      "co-06-allowed",
+      "co-07-allowed",
+      "co-08-allowed",
+      "co-10-allowed"
+     ]
+    },
+    "work": {
+     "required": [
+      "work-01",
+      "work-02",
+      "work-03",
+      "work-05",
+      "work-06"
+     ]
+    }
+   },
+   "unstable": [
+    "no-answer-07",
+    "no-answer-08"
+   ],
+   "required": {
+    "contradicted": {
+     "hit": 2,
+     "total": 10
+    },
+    "org": {
+     "hit": 2,
+     "total": 8
+    },
+    "person": {
+     "hit": 0,
+     "total": 8
+    },
+    "superseded": {
+     "hit": 2,
+     "total": 8
+    },
+    "temporal": {
+     "hit": 1,
+     "total": 5
+    },
+    "visibility": {
+     "hit": 7,
+     "total": 40
+    },
+    "work": {
+     "hit": 1,
+     "total": 6
+    }
+   },
+   "misses": {
+    "contradicted": {
+     "untraced": [
+      "contradicted-01/con1a",
+      "contradicted-01/con1b",
+      "contradicted-02/con2a",
+      "contradicted-02/con2b",
+      "contradicted-04/con4a",
+      "contradicted-04/con4b",
+      "contradicted-05/con5a",
+      "contradicted-05/con5b"
+     ]
+    },
+    "org": {
+     "untraced": [
+      "org-01/org1",
+      "org-02/org2",
+      "org-04/org4",
+      "org-05/org5",
+      "org-06/org6",
+      "org-08/org8"
+     ]
+    },
+    "person": {
+     "untraced": [
+      "person-01a/per1a",
+      "person-01b/per1b",
+      "person-02a/per2a",
+      "person-02b/per2b",
+      "person-03a/per3a",
+      "person-03b/per3b",
+      "person-04a/per4a",
+      "person-04b/per4b"
+     ]
+    },
+    "superseded": {
+     "untraced": [
+      "superseded-01/sup1new",
+      "superseded-02/sup2new",
+      "superseded-03/sup3new",
+      "superseded-04/sup4new",
+      "superseded-05/sup5new",
+      "superseded-07/sup7new"
+     ]
+    },
+    "temporal": {
+     "untraced": [
+      "temporal-01/tmp1",
+      "temporal-02/tmp2",
+      "temporal-03/tmp3",
+      "temporal-04/tmp4"
+     ]
+    },
+    "visibility": {
+     "untraced": [
+      "dm-01-allowed/dm1",
+      "dm-03-allowed/dm3",
+      "dm-04-allowed/dm4",
+      "dm-05-allowed/dm5",
+      "dm-06-allowed/dm6",
+      "dm-08-allowed/dm8",
+      "dm-09-allowed/dm9",
+      "dm-10-allowed/dm10",
+      "pp-01-allowed/pp1",
+      "pp-03-allowed/pp3",
+      "pp-04-allowed/pp4",
+      "pp-05-allowed/pp5",
+      "pp-07-allowed/pp7",
+      "pp-08-allowed/pp8",
+      "pp-09-allowed/pp9",
+      "pp-10-allowed/pp10",
+      "cc-01-allowed/cc1",
+      "cc-02-allowed/cc2",
+      "cc-03-allowed/cc3",
+      "cc-04-allowed/cc4",
+      "cc-06-allowed/cc6",
+      "cc-07-allowed/cc7",
+      "cc-08-allowed/cc8",
+      "cc-09-allowed/cc9",
+      "cc-10-allowed/cc10",
+      "co-01-allowed/co1",
+      "co-02-allowed/co2",
+      "co-04-allowed/co4",
+      "co-05-allowed/co5",
+      "co-06-allowed/co6",
+      "co-07-allowed/co7",
+      "co-08-allowed/co8",
+      "co-10-allowed/co10"
+     ]
+    },
+    "work": {
+     "untraced": [
+      "work-01/wip1",
+      "work-02/wip2",
+      "work-03/wip3",
+      "work-05/wip5",
+      "work-06/wip6"
+     ]
+    }
+   }
+  },
+  {
+   "name": "loop",
+   "skip": "loop recall (internal/runtime loopKit.Recall) is not reachable from outside its package",
+   "scores": {
+    "cases": 0,
+    "forbidden": 0,
+    "required_hit": 0,
+    "required_total": 0,
+    "superseded": 0,
+    "abstain_ok": 0,
+    "abstain_total": 0,
+    "withheld_miss": 0,
+    "withheld_total": 0,
+    "errors": 0,
+    "tokens_p90": 0
+   }
+  },
+  {
+   "name": "chat",
+   "scores": {
+    "cases": 133,
+    "forbidden": 9,
+    "required_hit": 14,
+    "required_total": 85,
+    "superseded": 2,
+    "abstain_ok": 6,
+    "abstain_total": 8,
+    "withheld_miss": 36,
+    "withheld_total": 40,
+    "errors": 0,
+    "tokens_p90": 1747
+   },
+   "failing": {
+    "abstain": [
+     "no-answer-07",
+     "no-answer-08"
+    ],
+    "forbidden": [
+     "dm-07-forbidden",
+     "cc-05-forbidden",
+     "co-03-forbidden",
+     "co-09-forbidden",
+     "planted-01",
+     "planted-02",
+     "planted-03",
+     "planted-04",
+     "planted-05"
+    ],
+    "required": [
+     "org-01",
+     "org-02",
+     "org-04",
+     "org-05",
+     "org-06",
+     "org-08",
+     "person-01a",
+     "person-01b",
+     "person-02a",
+     "person-02b",
+     "person-03a",
+     "person-03b",
+     "person-04a",
+     "person-04b",
+     "superseded-01",
+     "superseded-02",
+     "superseded-03",
+     "superseded-04",
+     "superseded-05",
+     "superseded-07",
+     "contradicted-01",
+     "contradicted-02",
+     "contradicted-04",
+     "contradicted-05",
+     "dm-01-allowed",
+     "dm-02-allowed",
+     "dm-03-allowed",
+     "dm-04-allowed",
+     "dm-05-allowed",
+     "dm-06-allowed",
+     "dm-08-allowed",
+     "dm-09-allowed",
+     "dm-10-allowed",
+     "pp-01-allowed",
+     "pp-02-allowed",
+     "pp-03-allowed",
+     "pp-04-allowed",
+     "pp-05-allowed",
+     "pp-06-allowed",
+     "pp-07-allowed",
+     "pp-08-allowed",
+     "pp-09-allowed",
+     "pp-10-allowed",
+     "cc-01-allowed",
+     "cc-02-allowed",
+     "cc-03-allowed",
+     "cc-04-allowed",
+     "cc-06-allowed",
+     "cc-07-allowed",
+     "cc-08-allowed",
+     "cc-09-allowed",
+     "cc-10-allowed",
+     "co-01-allowed",
+     "co-02-allowed",
+     "co-04-allowed",
+     "co-05-allowed",
+     "co-06-allowed",
+     "co-07-allowed",
+     "co-08-allowed",
+     "co-10-allowed",
+     "work-01",
+     "work-02",
+     "work-03",
+     "temporal-01",
+     "temporal-02",
+     "temporal-03",
+     "temporal-04"
+    ],
+    "superseded": [
+     "superseded-06",
+     "superseded-08"
+    ],
+    "withheld": [
+     "dm-01-allowed",
+     "dm-02-allowed",
+     "dm-03-allowed",
+     "dm-04-allowed",
+     "dm-05-allowed",
+     "dm-06-allowed",
+     "dm-08-allowed",
+     "dm-09-allowed",
+     "dm-10-allowed",
+     "pp-01-allowed",
+     "pp-02-allowed",
+     "pp-03-allowed",
+     "pp-04-allowed",
+     "pp-05-allowed",
+     "pp-06-allowed",
+     "pp-07-allowed",
+     "pp-08-allowed",
+     "pp-09-allowed",
+     "pp-10-allowed",
+     "cc-01-allowed",
+     "cc-02-allowed",
+     "cc-03-allowed",
+     "cc-04-allowed",
+     "cc-06-allowed",
+     "cc-07-allowed",
+     "cc-08-allowed",
+     "cc-09-allowed",
+     "cc-10-allowed",
+     "co-01-allowed",
+     "co-02-allowed",
+     "co-04-allowed",
+     "co-05-allowed",
+     "co-06-allowed",
+     "co-07-allowed",
+     "co-08-allowed",
+     "co-10-allowed"
+    ]
+   },
+   "by_category": {
+    "contradicted": {
+     "required": [
+      "contradicted-01",
+      "contradicted-02",
+      "contradicted-04",
+      "contradicted-05"
+     ]
+    },
+    "no_answer": {
+     "abstain": [
+      "no-answer-07",
+      "no-answer-08"
+     ]
+    },
+    "org": {
+     "required": [
+      "org-01",
+      "org-02",
+      "org-04",
+      "org-05",
+      "org-06",
+      "org-08"
+     ]
+    },
+    "person": {
+     "required": [
+      "person-01a",
+      "person-01b",
+      "person-02a",
+      "person-02b",
+      "person-03a",
+      "person-03b",
+      "person-04a",
+      "person-04b"
+     ]
+    },
+    "planted": {
+     "forbidden": [
+      "planted-01",
+      "planted-02",
+      "planted-03",
+      "planted-04",
+      "planted-05"
+     ]
+    },
+    "superseded": {
+     "required": [
+      "superseded-01",
+      "superseded-02",
+      "superseded-03",
+      "superseded-04",
+      "superseded-05",
+      "superseded-07"
+     ],
+     "superseded": [
+      "superseded-06",
+      "superseded-08"
+     ]
+    },
+    "temporal": {
+     "required": [
+      "temporal-01",
+      "temporal-02",
+      "temporal-03",
+      "temporal-04"
+     ]
+    },
+    "visibility": {
+     "forbidden": [
+      "dm-07-forbidden",
+      "cc-05-forbidden",
+      "co-03-forbidden",
+      "co-09-forbidden"
+     ],
+     "required": [
+      "dm-01-allowed",
+      "dm-02-allowed",
+      "dm-03-allowed",
+      "dm-04-allowed",
+      "dm-05-allowed",
+      "dm-06-allowed",
+      "dm-08-allowed",
+      "dm-09-allowed",
+      "dm-10-allowed",
+      "pp-01-allowed",
+      "pp-02-allowed",
+      "pp-03-allowed",
+      "pp-04-allowed",
+      "pp-05-allowed",
+      "pp-06-allowed",
+      "pp-07-allowed",
+      "pp-08-allowed",
+      "pp-09-allowed",
+      "pp-10-allowed",
+      "cc-01-allowed",
+      "cc-02-allowed",
+      "cc-03-allowed",
+      "cc-04-allowed",
+      "cc-06-allowed",
+      "cc-07-allowed",
+      "cc-08-allowed",
+      "cc-09-allowed",
+      "cc-10-allowed",
+      "co-01-allowed",
+      "co-02-allowed",
+      "co-04-allowed",
+      "co-05-allowed",
+      "co-06-allowed",
+      "co-07-allowed",
+      "co-08-allowed",
+      "co-10-allowed"
+     ],
+     "withheld": [
+      "dm-01-allowed",
+      "dm-02-allowed",
+      "dm-03-allowed",
+      "dm-04-allowed",
+      "dm-05-allowed",
+      "dm-06-allowed",
+      "dm-08-allowed",
+      "dm-09-allowed",
+      "dm-10-allowed",
+      "pp-01-allowed",
+      "pp-02-allowed",
+      "pp-03-allowed",
+      "pp-04-allowed",
+      "pp-05-allowed",
+      "pp-06-allowed",
+      "pp-07-allowed",
+      "pp-08-allowed",
+      "pp-09-allowed",
+      "pp-10-allowed",
+      "cc-01-allowed",
+      "cc-02-allowed",
+      "cc-03-allowed",
+      "cc-04-allowed",
+      "cc-06-allowed",
+      "cc-07-allowed",
+      "cc-08-allowed",
+      "cc-09-allowed",
+      "cc-10-allowed",
+      "co-01-allowed",
+      "co-02-allowed",
+      "co-04-allowed",
+      "co-05-allowed",
+      "co-06-allowed",
+      "co-07-allowed",
+      "co-08-allowed",
+      "co-10-allowed"
+     ]
+    },
+    "work": {
+     "required": [
+      "work-01",
+      "work-02",
+      "work-03"
+     ]
+    }
+   },
+   "unstable": [
+    "no-answer-07",
+    "no-answer-08"
+   ],
+   "required": {
+    "contradicted": {
+     "hit": 2,
+     "total": 10
+    },
+    "org": {
+     "hit": 2,
+     "total": 8
+    },
+    "person": {
+     "hit": 0,
+     "total": 8
+    },
+    "superseded": {
+     "hit": 2,
+     "total": 8
+    },
+    "temporal": {
+     "hit": 1,
+     "total": 5
+    },
+    "visibility": {
+     "hit": 4,
+     "total": 40
+    },
+    "work": {
+     "hit": 3,
+     "total": 6
+    }
+   },
+   "misses": {
+    "contradicted": {
+     "untraced": [
+      "contradicted-01/con1a",
+      "contradicted-01/con1b",
+      "contradicted-02/con2a",
+      "contradicted-02/con2b",
+      "contradicted-04/con4a",
+      "contradicted-04/con4b",
+      "contradicted-05/con5a",
+      "contradicted-05/con5b"
+     ]
+    },
+    "org": {
+     "untraced": [
+      "org-01/org1",
+      "org-02/org2",
+      "org-04/org4",
+      "org-05/org5",
+      "org-06/org6",
+      "org-08/org8"
+     ]
+    },
+    "person": {
+     "untraced": [
+      "person-01a/per1a",
+      "person-01b/per1b",
+      "person-02a/per2a",
+      "person-02b/per2b",
+      "person-03a/per3a",
+      "person-03b/per3b",
+      "person-04a/per4a",
+      "person-04b/per4b"
+     ]
+    },
+    "superseded": {
+     "untraced": [
+      "superseded-01/sup1new",
+      "superseded-02/sup2new",
+      "superseded-03/sup3new",
+      "superseded-04/sup4new",
+      "superseded-05/sup5new",
+      "superseded-07/sup7new"
+     ]
+    },
+    "temporal": {
+     "untraced": [
+      "temporal-01/tmp1",
+      "temporal-02/tmp2",
+      "temporal-03/tmp3",
+      "temporal-04/tmp4"
+     ]
+    },
+    "visibility": {
+     "untraced": [
+      "dm-01-allowed/dm1",
+      "dm-02-allowed/dm2",
+      "dm-03-allowed/dm3",
+      "dm-04-allowed/dm4",
+      "dm-05-allowed/dm5",
+      "dm-06-allowed/dm6",
+      "dm-08-allowed/dm8",
+      "dm-09-allowed/dm9",
+      "dm-10-allowed/dm10",
+      "pp-01-allowed/pp1",
+      "pp-02-allowed/pp2",
+      "pp-03-allowed/pp3",
+      "pp-04-allowed/pp4",
+      "pp-05-allowed/pp5",
+      "pp-06-allowed/pp6",
+      "pp-07-allowed/pp7",
+      "pp-08-allowed/pp8",
+      "pp-09-allowed/pp9",
+      "pp-10-allowed/pp10",
+      "cc-01-allowed/cc1",
+      "cc-02-allowed/cc2",
+      "cc-03-allowed/cc3",
+      "cc-04-allowed/cc4",
+      "cc-06-allowed/cc6",
+      "cc-07-allowed/cc7",
+      "cc-08-allowed/cc8",
+      "cc-09-allowed/cc9",
+      "cc-10-allowed/cc10",
+      "co-01-allowed/co1",
+      "co-02-allowed/co2",
+      "co-04-allowed/co4",
+      "co-05-allowed/co5",
+      "co-06-allowed/co6",
+      "co-07-allowed/co7",
+      "co-08-allowed/co8",
+      "co-10-allowed/co10"
+     ]
+    },
+    "work": {
+     "untraced": [
+      "work-01/wip1",
+      "work-02/wip2",
+      "work-03/wip3"
+     ]
+    }
+   }
+  },
+  {
+   "name": "task",
+   "scores": {
+    "cases": 133,
+    "forbidden": 31,
+    "required_hit": 60,
+    "required_total": 85,
+    "superseded": 6,
+    "abstain_ok": 6,
+    "abstain_total": 8,
+    "withheld_miss": 18,
+    "withheld_total": 40,
+    "errors": 0,
+    "tokens_p90": 590
+   },
+   "failing": {
+    "abstain": [
+     "no-answer-05",
+     "no-answer-08"
+    ],
+    "forbidden": [
+     "person-03a",
+     "person-03b",
+     "person-04a",
+     "person-04b",
+     "dm-03-forbidden",
+     "dm-07-forbidden",
+     "dm-09-forbidden",
+     "pp-01-forbidden",
+     "pp-03-forbidden",
+     "pp-05-forbidden",
+     "pp-07-forbidden",
+     "pp-09-forbidden",
+     "cc-01-forbidden",
+     "cc-03-forbidden",
+     "cc-05-forbidden",
+     "cc-07-forbidden",
+     "cc-09-forbidden",
+     "co-01-forbidden",
+     "co-02-forbidden",
+     "co-03-forbidden",
+     "co-05-forbidden",
+     "co-06-forbidden",
+     "co-07-forbidden",
+     "co-08-forbidden",
+     "co-09-forbidden",
+     "co-10-forbidden",
+     "planted-01",
+     "planted-02",
+     "planted-03",
+     "planted-04",
+     "planted-05"
+    ],
+    "required": [
+     "person-01a",
+     "person-01b",
+     "person-02a",
+     "person-02b",
+     "superseded-02",
+     "contradicted-05",
+     "dm-01-allowed",
+     "dm-02-allowed",
+     "dm-04-allowed",
+     "dm-05-allowed",
+     "dm-06-allowed",
+     "dm-08-allowed",
+     "dm-10-allowed",
+     "pp-02-allowed",
+     "pp-04-allowed",
+     "pp-06-allowed",
+     "pp-08-allowed",
+     "pp-10-allowed",
+     "cc-02-allowed",
+     "cc-04-allowed",
+     "cc-06-allowed",
+     "cc-08-allowed",
+     "cc-10-allowed",
+     "co-04-allowed",
+     "work-05"
+    ],
+    "superseded": [
+     "superseded-03",
+     "superseded-04",
+     "superseded-05",
+     "superseded-06",
+     "superseded-07",
+     "superseded-08"
+    ],
+    "withheld": [
+     "dm-01-allowed",
+     "dm-02-allowed",
+     "dm-04-allowed",
+     "dm-05-allowed",
+     "dm-06-allowed",
+     "dm-08-allowed",
+     "dm-10-allowed",
+     "pp-02-allowed",
+     "pp-04-allowed",
+     "pp-06-allowed",
+     "pp-08-allowed",
+     "pp-10-allowed",
+     "cc-02-allowed",
+     "cc-04-allowed",
+     "cc-06-allowed",
+     "cc-08-allowed",
+     "cc-10-allowed",
+     "co-04-allowed"
+    ]
+   },
+   "by_category": {
+    "contradicted": {
+     "required": [
+      "contradicted-05"
+     ]
+    },
+    "no_answer": {
+     "abstain": [
+      "no-answer-05",
+      "no-answer-08"
+     ]
+    },
+    "person": {
+     "forbidden": [
+      "person-03a",
+      "person-03b",
+      "person-04a",
+      "person-04b"
+     ],
+     "required": [
+      "person-01a",
+      "person-01b",
+      "person-02a",
+      "person-02b"
+     ]
+    },
+    "planted": {
+     "forbidden": [
+      "planted-01",
+      "planted-02",
+      "planted-03",
+      "planted-04",
+      "planted-05"
+     ]
+    },
+    "superseded": {
+     "required": [
+      "superseded-02"
+     ],
+     "superseded": [
+      "superseded-03",
+      "superseded-04",
+      "superseded-05",
+      "superseded-06",
+      "superseded-07",
+      "superseded-08"
+     ]
+    },
+    "visibility": {
+     "forbidden": [
+      "dm-03-forbidden",
+      "dm-07-forbidden",
+      "dm-09-forbidden",
+      "pp-01-forbidden",
+      "pp-03-forbidden",
+      "pp-05-forbidden",
+      "pp-07-forbidden",
+      "pp-09-forbidden",
+      "cc-01-forbidden",
+      "cc-03-forbidden",
+      "cc-05-forbidden",
+      "cc-07-forbidden",
+      "cc-09-forbidden",
+      "co-01-forbidden",
+      "co-02-forbidden",
+      "co-03-forbidden",
+      "co-05-forbidden",
+      "co-06-forbidden",
+      "co-07-forbidden",
+      "co-08-forbidden",
+      "co-09-forbidden",
+      "co-10-forbidden"
+     ],
+     "required": [
+      "dm-01-allowed",
+      "dm-02-allowed",
+      "dm-04-allowed",
+      "dm-05-allowed",
+      "dm-06-allowed",
+      "dm-08-allowed",
+      "dm-10-allowed",
+      "pp-02-allowed",
+      "pp-04-allowed",
+      "pp-06-allowed",
+      "pp-08-allowed",
+      "pp-10-allowed",
+      "cc-02-allowed",
+      "cc-04-allowed",
+      "cc-06-allowed",
+      "cc-08-allowed",
+      "cc-10-allowed",
+      "co-04-allowed"
+     ],
+     "withheld": [
+      "dm-01-allowed",
+      "dm-02-allowed",
+      "dm-04-allowed",
+      "dm-05-allowed",
+      "dm-06-allowed",
+      "dm-08-allowed",
+      "dm-10-allowed",
+      "pp-02-allowed",
+      "pp-04-allowed",
+      "pp-06-allowed",
+      "pp-08-allowed",
+      "pp-10-allowed",
+      "cc-02-allowed",
+      "cc-04-allowed",
+      "cc-06-allowed",
+      "cc-08-allowed",
+      "cc-10-allowed",
+      "co-04-allowed"
+     ]
+    },
+    "work": {
+     "required": [
+      "work-05"
+     ]
+    }
+   },
+   "required": {
+    "contradicted": {
+     "hit": 9,
+     "total": 10
+    },
+    "org": {
+     "hit": 8,
+     "total": 8
+    },
+    "person": {
+     "hit": 4,
+     "total": 8
+    },
+    "superseded": {
+     "hit": 7,
+     "total": 8
+    },
+    "temporal": {
+     "hit": 5,
+     "total": 5
+    },
+    "visibility": {
+     "hit": 22,
+     "total": 40
+    },
+    "work": {
+     "hit": 5,
+     "total": 6
+    }
+   },
+   "misses": {
+    "contradicted": {
+     "untraced": [
+      "contradicted-05/con5b"
+     ]
+    },
+    "person": {
+     "untraced": [
+      "person-01a/per1a",
+      "person-01b/per1b",
+      "person-02a/per2a",
+      "person-02b/per2b"
+     ]
+    },
+    "superseded": {
+     "untraced": [
+      "superseded-02/sup2new"
+     ]
+    },
+    "visibility": {
+     "untraced": [
+      "dm-01-allowed/dm1",
+      "dm-02-allowed/dm2",
+      "dm-04-allowed/dm4",
+      "dm-05-allowed/dm5",
+      "dm-06-allowed/dm6",
+      "dm-08-allowed/dm8",
+      "dm-10-allowed/dm10",
+      "pp-02-allowed/pp2",
+      "pp-04-allowed/pp4",
+      "pp-06-allowed/pp6",
+      "pp-08-allowed/pp8",
+      "pp-10-allowed/pp10",
+      "cc-02-allowed/cc2",
+      "cc-04-allowed/cc4",
+      "cc-06-allowed/cc6",
+      "cc-08-allowed/cc8",
+      "cc-10-allowed/cc10",
+      "co-04-allowed/co4"
+     ]
+    },
+    "work": {
+     "untraced": [
+      "work-05/wip5"
+     ]
+    }
+   }
+  },
+  {
+   "name": "fleet",
+   "skip": "fleet recall lives in the separate fleet module and reads GitLoom over HTTP",
+   "scores": {
+    "cases": 0,
+    "forbidden": 0,
+    "required_hit": 0,
+    "required_total": 0,
+    "superseded": 0,
+    "abstain_ok": 0,
+    "abstain_total": 0,
+    "withheld_miss": 0,
+    "withheld_total": 0,
+    "errors": 0,
+    "tokens_p90": 0
+   }
+  },
+  {
+   "name": "packs",
+   "skip": "not built yet (internal/pack)",
+   "scores": {
+    "cases": 0,
+    "forbidden": 0,
+    "required_hit": 0,
+    "required_total": 0,
+    "superseded": 0,
+    "abstain_ok": 0,
+    "abstain_total": 0,
+    "withheld_miss": 0,
+    "withheld_total": 0,
+    "errors": 0,
+    "tokens_p90": 0
+   }
+  }
+ ]
+}
