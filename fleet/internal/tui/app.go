@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image/color"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"time"
@@ -44,8 +45,10 @@ func defaultTabs() []Tab {
 }
 
 const (
-	bootFrames = 24                    // the boot sweep: 24 frames …
-	bootTick   = 33 * time.Millisecond // … of 33 ms, about 800 ms
+	bootAnim   = 62                    // the splash moves for 62 frames, about 2 s,
+	bootFrames = bootAnim + 14         // … and the logo holds for the rest, 2.5 s in all
+	bootSmall  = 15                    // a terminal too small for it: half a second
+	bootTick   = 33 * time.Millisecond // about 30 fps
 	frameTick  = time.Second / 6       // sprites: about 6 fps
 	toastFor   = 4 * time.Second
 	minBack    = time.Second
@@ -54,7 +57,7 @@ const (
 
 // Messages only the app sends itself.
 type (
-	bootTickMsg  struct{}
+	bootTickMsg  struct{ at time.Time }
 	retryMsg     struct{}
 	toastDoneMsg struct{ n int }
 )
@@ -76,6 +79,9 @@ type App struct {
 	w, h     int
 	booting  bool
 	bootN    int
+	bootAt   time.Time // the first boot tick
+	splash   int       // which of splashes this launch shows
+	seed     uint64    // and its randomness
 	help     bool
 	ticking  bool // a FrameMsg is on its way
 	tickN    int  // … this one: an older one is dropped
@@ -103,10 +109,16 @@ func newApp(ctx context.Context, opts Options) *App {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	a := &App{opts: opts, ctx: ctx, tabs: defaultTabs(), proj: newProjState(), booting: !opts.NoAnim}
+	a := &App{opts: opts, ctx: ctx, tabs: defaultTabs(), proj: newProjState(), booting: !opts.NoAnim && !opts.NoSplash}
 	a.c = Ctx{Client: opts.Client, Theme: NewTheme(true), Now: opts.Now(), NoAnim: opts.NoAnim, Motion: motion.New(!opts.NoAnim), Working: &Samples{},
 		Clipboard: opts.Clipboard, Local: opts.Local, DeskState: opts.DeskState, FilesState: opts.FilesState}
 	a.proj.now = opts.Now
+	if a.booting {
+		if opts.Rand == nil {
+			opts.Rand = rand.IntN
+		}
+		a.splash, a.seed = pickSplash(opts.SplashState, len(splashes), opts.Rand), uint64(opts.Rand(1<<30))
+	}
 	a.c.Attach = func(worker string, mode fleetapi.TermMode) tea.Cmd {
 		if a.opts.Attach == nil {
 			return toast("ssh is not available in this build", true)
@@ -132,7 +144,7 @@ func (a *App) Init() tea.Cmd {
 		cmds = append(cmds, a.proj.start(&a.c))
 	}
 	if a.booting {
-		cmds = append(cmds, tea.Tick(bootTick, func(time.Time) tea.Msg { return bootTickMsg{} }))
+		cmds = append(cmds, tea.Tick(bootTick, func(at time.Time) tea.Msg { return bootTickMsg{at} }))
 	}
 	return tea.Batch(cmds...)
 }
@@ -328,11 +340,16 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !a.booting {
 			return a, nil
 		}
-		if a.bootN++; a.bootN >= bootFrames {
+		if a.bootAt.IsZero() {
+			a.bootAt = m.at
+		}
+		// By the clock, so a slow terminal drops frames and never drags it out.
+		a.bootN = max(a.bootN+1, int(m.at.Sub(a.bootAt)/bootTick)+1)
+		if a.bootN >= bootFrames || a.bootN >= bootSmall && a.w > 0 && !splashFits(a.w, a.h) {
 			a.booting = false
 			return a, a.tick()
 		}
-		return a, tea.Tick(bootTick, func(time.Time) tea.Msg { return bootTickMsg{} })
+		return a, tea.Tick(bootTick, func(at time.Time) tea.Msg { return bootTickMsg{at} })
 
 	case tea.KeyPressMsg:
 		return a, a.key(m)
@@ -510,7 +527,7 @@ func (a *App) render() string {
 		return ""
 	}
 	if a.booting {
-		return a.bootView(w, h)
+		return splashView(a.c.Theme, a.splash, a.seed, a.bootN, w, h)
 	}
 	if w < 24 || h < frameRows+2 {
 		return a.tinyView(w, h)
@@ -779,52 +796,6 @@ func (a *App) helpView(w, h int) string {
 func (a *App) tinyView(w, h int) string {
 	t := a.c.Theme
 	return block(center(t.Gradient("KARMAX", true)+"\n"+t.Muted.Render("enlarge me"), w, h), w, h)
-}
-
-// The KARMAX wordmark in block letters, five rows.
-var wordmark = []string{
-	"██  ██  ████  █████  ██   ██  ████  ██  ██",
-	"██ ██  ██  ██ ██  ██ ███ ███ ██  ██  ████ ",
-	"████   ██████ █████  ██ █ ██ ██████   ██  ",
-	"██ ██  ██  ██ ██ ██  ██   ██ ██  ██  ████ ",
-	"██  ██ ██  ██ ██  ██ ██   ██ ██  ██ ██  ██",
-}
-
-// bootView is the wordmark swept in, left to right, with a bright edge,
-// then the product line under it.
-func (a *App) bootView(w, h int) string {
-	t := a.c.Theme
-	ww := lipgloss.Width(wordmark[0])
-	if w < ww+2 || h < len(wordmark)+4 {
-		return block(center(t.Gradient("KARMAX", true), w, h), w, h)
-	}
-	edge := (a.bootN + 1) * (ww + 6) / bootFrames // the sweep's leading column
-	cols := lipgloss.Blend1D(ww, t.Brand...)
-	shine := lipgloss.NewStyle().Foreground(t.Text).Bold(true)
-	var rows []string
-	for _, line := range wordmark {
-		var b strings.Builder
-		for x, r := range []rune(line) {
-			switch {
-			case x > edge || r == ' ':
-				b.WriteRune(' ')
-			case x >= edge-2:
-				b.WriteString(shine.Render(string(r)))
-			default:
-				b.WriteString(lipgloss.NewStyle().Foreground(cols[x]).Render(string(r)))
-			}
-		}
-		rows = append(rows, b.String())
-	}
-	sub, by := "", ""
-	if a.bootN*2 >= bootFrames {
-		sub = t.Strong.Render("f l e e t c t l")
-	}
-	if a.bootN*4 >= bootFrames*3 {
-		by = t.Muted.Render("made by ") + t.Gradient("MelloB", true)
-	}
-	rows = append(rows, "", sub, by)
-	return center(strings.Join(rows, "\n"), w, h)
 }
 
 // block cuts or pads s to exactly w×h cells.
