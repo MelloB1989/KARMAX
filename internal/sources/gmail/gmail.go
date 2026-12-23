@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/sources"
 )
 
@@ -680,6 +681,7 @@ func (w *Watcher) event(account string, own map[string]bool, m Message, inThread
 		e.Urgent = w.urgent[UrgentDirect] || (w.urgent[UrgentImportant] && important) || (w.urgent[UrgentOwnThread] && inThread)
 	}
 
+	e.Conversation = Conversation(account, m.ThreadID, m.ID, addr)
 	e.Data = map[string]any{
 		"thread":             m.ThreadID,
 		"message":            m.ID,
@@ -707,4 +709,14 @@ func (w *Watcher) event(account string, own map[string]bool, m Message, inThread
 		e.Data["automated"] = true
 	}
 	return e
+}
+
+// Conversation is the conversation an email belongs to: its thread, on the
+// account that received it. A message without a thread id is its own.
+func Conversation(account, threadID, messageID, from string) bus.Conversation {
+	id := threadID
+	if id == "" {
+		id = messageID
+	}
+	return bus.Conversation{Channel: Name, ID: strings.ToLower(account) + "/" + id, Person: from}
 }

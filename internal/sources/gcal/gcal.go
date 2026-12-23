@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/sources"
 )
 
@@ -465,7 +466,8 @@ func (t *Tracker) base(account, typ string, e Event, at time.Time) sources.Event
 		}
 		data["attendees"] = emails
 	}
-	return sources.Event{Source: "gcal", Account: account, Type: typ, URL: e.Link, At: at, Data: data}
+	return sources.Event{Source: "gcal", Account: account, Type: typ, URL: e.Link, At: at, Data: data,
+		Conversation: Conversation(account, e.ID, e.Organizer)}
 }
 
 func orPrimary(id string) string {
@@ -604,4 +606,10 @@ func (t *Tracker) startingSoon(account string, e Event, now time.Time) sources.E
 
 func key(account string, parts ...string) string {
 	return "gcal|" + strings.ToLower(account) + "|" + strings.Join(parts, "|")
+}
+
+// Conversation is the conversation a calendar event's news belongs to: the
+// event itself, on the account whose calendar it is.
+func Conversation(account, eventID, organizer string) bus.Conversation {
+	return bus.Conversation{Channel: "gcal", ID: strings.ToLower(account) + "/" + eventID, Person: organizer}
 }

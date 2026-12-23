@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
+	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/sources/gchat"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
@@ -134,6 +138,50 @@ func (rt *KarmaxRuntime) setTriggerOwner(loop string, t loopkit.Trigger, request
 			rt.log.Warn("could not record which request owns a loop's message", zap.String("loop", loop), zap.Error(err))
 		}
 	}
+}
+
+// UnansweredLoopTriggers are the triggers recorded since a time that were
+// closed without a run, with no run in their own conversation at or after
+// them: superseded by another conversation's pass, or dropped as stale. It
+// only reads, and reaches back as far as finished rows are kept (7 days).
+func UnansweredLoopTriggers(db *store.Store, since time.Time) ([]store.LoopTrigger, error) {
+	rows, err := db.LoopTriggersSince(since)
+	if err != nil {
+		return nil, err
+	}
+	var out []store.LoopTrigger
+	ran := map[string]bool{}
+	for i := len(rows) - 1; i >= 0; i-- { // newest first, so ran holds only later runs
+		row := rows[i]
+		key := row.Loop + "|" + rowConversation(row)
+		if row.Attempts > 0 {
+			// A mention's pass read the chatter before it; not the reverse.
+			whole, _, _ := strings.Cut(key, toMe)
+			ran[key], ran[whole] = true, true
+			continue
+		}
+		if row.Status == store.LoopTriggerDone && !ran[key] {
+			out = append(out, row)
+		}
+	}
+	slices.Reverse(out)
+	return out, nil
+}
+
+// rowConversation is a recorded trigger's own conversation, worked out from
+// its payload for a row that carries the old shared key.
+func rowConversation(row store.LoopTrigger) string {
+	if !store.SharedConversationKey(row.Conversation) {
+		return row.Conversation
+	}
+	t, err := triggerFromRow(row)
+	if err != nil {
+		return "event:" + row.EventID
+	}
+	if payloadString(t.Payload, "source") == gchat.SourceName {
+		t.Payload = bus.WithConversation(bus.Event{Payload: t.Payload}, gchat.PayloadConversation(t.Payload)).Payload
+	}
+	return conversationOf(t)
 }
 
 // triggerFromRow is the trigger a recorded event replays as.
