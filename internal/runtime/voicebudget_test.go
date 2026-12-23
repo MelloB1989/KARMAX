@@ -158,6 +158,14 @@ func TestVoiceCallerIsOperator(t *testing.T) {
 	if !callIsOperators(voice.Call{Peer: "op"}, opPeer) || callIsOperators(voice.Call{Peer: "stranger"}, opPeer) {
 		t.Fatal("misjudged the peer")
 	}
+	for provider, want := range map[string]string{"": "whatsapp", "some-line": "phone"} {
+		callIsOperators(voice.Call{Peer: "op", Provider: provider}, func(evt bus.Event) bool {
+			if got := evt.Payload["channel_type"]; got != want {
+				t.Errorf("provider %q was judged on channel %v, want %s", provider, got, want)
+			}
+			return false
+		})
+	}
 }
 
 // opPeer is FromOperator where "op" is the operator's chat.

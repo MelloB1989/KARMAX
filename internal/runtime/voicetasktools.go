@@ -66,8 +66,9 @@ func callIsOperators(call voice.Call, fromOperator func(bus.Event) bool) bool {
 	if peer == "" {
 		return false
 	}
+	// An integration that names itself is a phone line; WhatsApp's does not.
 	channel := "whatsapp"
-	if call.Provider == "telephone" {
+	if call.Provider != "" {
 		channel = "phone"
 	}
 	return fromOperator(bus.NewEvent(bus.EventCommsMessage, "", map[string]any{
