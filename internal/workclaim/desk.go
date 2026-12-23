@@ -36,8 +36,11 @@ type Judge func(ctx context.Context, it work.Item, what string) (bool, error)
 type Options struct {
 	Hands Hands
 	Judge Judge // nil: a person who waits cannot wait
-	Now   func() time.Time
-	Log   *zap.Logger
+	// Handled says who got an event of the log by today's route, no Kind for
+	// nobody. With it an arrival without a Handler waits a moment for that to show.
+	Handled func(log string) work.Actor
+	Now     func() time.Time
+	Log     *zap.Logger
 }
 
 // Desk is safe for concurrent use.
@@ -160,6 +163,11 @@ func (d *Desk) item(ctx context.Context, id string) (it work.Item, err error) {
 
 func owns(o work.Owner, by work.Actor) bool {
 	return o.Kind != "" && o.Kind == by.Kind && (o.Kind == work.Operator || len(o.Sessions) == 0 || slices.Contains(o.Sessions, by.Session))
+}
+
+// handles: the orchestrator is one owner, whichever of its turns has the event.
+func handles(o work.Owner, by work.Actor) bool {
+	return owns(o, by) || o.Kind == work.Orchestrator && by.Kind == work.Orchestrator
 }
 
 // named is an owner as a session is told of it.

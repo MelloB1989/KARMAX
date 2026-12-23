@@ -10,6 +10,7 @@ import (
 // Arrival is a new event that was put on an item.
 type Arrival struct {
 	Event string // the event's id in the record
+	Log   string // its id in the event log, where today's route knows it by
 	Item  string
 	What  string // a short label, never the message
 	// Handler is who gets the event by today's route; no Kind for nobody.
@@ -63,10 +64,10 @@ func (d *Desk) Arrived(ctx context.Context, a Arrival) Decision {
 		}
 		it.Owner, it.Epoch = g.Owner, g.Epoch // somebody was faster
 	}
-	if it.Owner.Kind == "" || owns(it.Owner, a.Handler) {
+	if it.Owner.Kind == "" || handles(it.Owner, a.Handler) {
 		return Decision{Role: Works, Epoch: it.Epoch, Owner: it.Owner}
 	}
-	m := Message{ID: deliveryID("event", it.ID, a.Event), Kind: Event, Item: it.ID, Event: a.Event, Urgent: a.Urgent,
+	m := Message{ID: deliveryID("event", it.ID, a.Event), Kind: Event, Item: it.ID, Event: a.Event, Log: a.Log, Urgent: a.Urgent,
 		Say: "Something new came in for work you have.", About: a.What, Not: a.Handler}
 	if err := d.send(ctx, m); err != nil {
 		d.log.Warn("work: an event could not be kept for its owner; it goes where it always went", zap.String("event", a.Event), zap.Error(err))

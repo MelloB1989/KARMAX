@@ -314,6 +314,9 @@ func TestAFailedDeliveryGoesToTheOrchestrator(t *testing.T) {
 			if last.Missed != "fleet f1" || !strings.Contains(last.Words(), "fleet f1") {
 				t.Errorf("%+v", last)
 			}
+			if n := strings.Count(r.to(), "fleet f1"); tc.err == ErrUnconfirmed && n != 1 {
+				t.Errorf("what is on its way was given %d times", n)
+			}
 			if now := r.now(it.ID); !owns(now.Owner, fleet) {
 				t.Errorf("the owner changed: %+v", now.Owner)
 			}
@@ -588,5 +591,38 @@ func TestTwoProcessesGiveOnce(t *testing.T) {
 	wg.Wait()
 	if n := len(a.given) + len(b.given); n != 1 {
 		t.Errorf("given %d times", n)
+	}
+}
+
+// Two turns of the orchestrator are one owner: the turn that has an event is
+// not sent it again.
+func TestTheOrchestratorIsOneOwner(t *testing.T) {
+	r := newRig(t)
+	it := r.owned("e1", main_)
+	if d := r.Arrived(t.Context(), Arrival{Event: "e2", Item: it.ID, Handler: work.Actor{Kind: work.Orchestrator, Session: "main/b"}}); d.Role != Works || r.to() != "" {
+		t.Errorf("%+v, given %s", d, r.to())
+	}
+}
+
+// Who handles an event today may show a moment after it was placed.
+func TestAnArrivalWaitsForTodaysRoute(t *testing.T) {
+	for _, tc := range []struct {
+		handler work.Actor
+		want    string
+	}{{main_, ""}, {task, "the orchestrator event"}, {work.Actor{}, "the orchestrator event"}} {
+		r := newRig(t)
+		it := r.owned("e1", main_)
+		if _, err := r.rec.Release(t.Context(), it.ID, main_, work.Actor{Kind: work.Orchestrator}); err != nil {
+			t.Fatal(err)
+		}
+		r.Desk = New(r.rec, r.st, Options{Hands: r, Now: r.clock.Now, Handled: func(string) work.Actor { return tc.handler }})
+		r.Arrived(t.Context(), Arrival{Event: "e2", Item: it.ID})
+		if r.to() != "" {
+			t.Errorf("given at once: %s", r.to())
+		}
+		r.tick(time.Minute)
+		if got := strings.Replace(r.to(), "orchestrator main/a", "the orchestrator", 1); got != tc.want {
+			t.Errorf("%s: given %q", tc.handler.Kind, got)
+		}
 	}
 }

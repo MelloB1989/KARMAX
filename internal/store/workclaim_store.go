@@ -1,6 +1,10 @@
 package store
 
-import "fmt"
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+)
 
 // WorkDeliveryRow is one thing an owner is to be told. ToKind is empty when it
 // is for whoever owns the item at the time. Times are Unix seconds.
@@ -54,4 +58,15 @@ ORDER BY made, id`+fmt.Sprintf(" LIMIT %d", limit), state, due)
 func (t *WorkTx) PurgeDeliveries(state string, before int64) error {
 	_, err := t.q.Exec(`DELETE FROM work_deliveries WHERE state = ? AND due < ?`, state, before)
 	return err
+}
+
+// LoopRunName is the loop a run was of, and the run's status.
+func (s *Store) LoopRunName(id string) (loop, status string, found bool, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	err = s.queryRow(`SELECT loop, status FROM loop_runs WHERE id = ?`, id).Scan(&loop, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, nil
+	}
+	return loop, status, err == nil, err
 }

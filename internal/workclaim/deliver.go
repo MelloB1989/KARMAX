@@ -18,8 +18,10 @@ import (
 const (
 	// unconfirmed is how long a delivery may take before the orchestrator gets it.
 	unconfirmed = 5 * time.Minute
-	firstTry    = 15 * time.Second // the pause after the first failure; doubled
-	longestTry  = 5 * time.Minute
+	// settling is how long today's route has to show who handles an event.
+	settling   = 30 * time.Second
+	firstTry   = 15 * time.Second // the pause after the first failure; doubled
+	longestTry = 5 * time.Minute
 	// giving is how long one attempt keeps others from making it as well.
 	giving = time.Minute
 	// lost is how long the orchestrator may be out of reach before the
@@ -49,6 +51,7 @@ type Message struct {
 	Kind  MessageKind `json:"kind"`
 	Item  string      `json:"item"`
 	Event string      `json:"event,omitempty"`
+	Log   string      `json:"log,omitempty"` // the event's id in the event log
 	// Say is KARMAX's own words. About and Text are not: they come from
 	// messages and results, and are data to whoever reads them.
 	Say    string `json:"say"`
@@ -71,6 +74,9 @@ type Message struct {
 func (m Message) Words() string {
 	if m.Missed == "" {
 		return m.Say
+	}
+	if m.Kind == Stop || m.Kind == Pause {
+		return m.Missed + " could not be told this; see to it that it stops: " + m.Say
 	}
 	return "This was for " + m.Missed + ", who could not be reached: " + m.Say + " Item " + m.Item + " is still theirs. Find out what became of them, " +
 		"answer or page if it cannot wait, and take the work over only if they are gone."
@@ -118,11 +124,15 @@ func (d *Desk) sendTo(ctx context.Context, m Message, to work.Owner) error {
 	if len(to.Sessions) > 0 {
 		row.ToSession = to.Sessions[len(to.Sessions)-1]
 	}
+	wait := m.Kind == Event && d.unsettled(m) && !m.Urgent
+	if wait {
+		row.Due += int64(settling / time.Second)
+	}
 	isNew := false
 	if err := d.st.WorkTx(func(t *store.WorkTx) (err error) {
 		isNew, err = t.PutDelivery(row)
 		return err
-	}); err != nil || !isNew {
+	}); err != nil || !isNew || wait {
 		return err
 	}
 	d.mu.Lock()
@@ -132,6 +142,9 @@ func (d *Desk) sendTo(ctx context.Context, m Message, to work.Owner) error {
 	}
 	return nil
 }
+
+// unsettled: nobody has said yet who got this event by today's route.
+func (d *Desk) unsettled(m Message) bool { return d.o.Handled != nil && m.Not.Kind == "" }
 
 // move changes a delivery that nobody else changed meanwhile.
 func (d *Desk) move(row *store.WorkDeliveryRow, state string, due time.Time, m Message) (won bool, err error) {
@@ -165,6 +178,9 @@ func (d *Desk) give(ctx context.Context, row store.WorkDeliveryRow) error {
 	if err != nil {
 		return err
 	}
+	if m.Kind == Event && d.unsettled(m) {
+		m.Not = d.o.Handled(m.Log)
+	}
 	fixed := row.ToKind != ""
 	to := it.Owner
 	if fixed {
@@ -177,7 +193,7 @@ func (d *Desk) give(ctx context.Context, row store.WorkDeliveryRow) error {
 		m.For, m.Since = named(to), now.Unix() // a new owner has 5 minutes of their own
 	}
 	switch {
-	case !fixed && !it.Status.Live(), !fixed && owns(it.Owner, m.Not), m.Kind == Stop && sameOwner(it.Owner, to):
+	case !fixed && !it.Status.Live(), !fixed && handles(it.Owner, m.Not), m.Kind == Stop && sameOwner(it.Owner, to):
 		// Over, or with whoever had the event anyway, or theirs again.
 		return d.settle(ctx, &row, m)
 	case to.Kind == "" || m.Missed != "":
