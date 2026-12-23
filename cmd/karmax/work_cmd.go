@@ -312,7 +312,7 @@ func workCmd() *cobra.Command {
 		return post(c, "split", map[string]any{"item": a[0], "event": a[1], "by": by})
 	})
 
-	cmd.AddCommand(workMapCmd(who, &asJSON))
+	cmd.AddCommand(workMapCmd(who, &asJSON), workHookCmd())
 	return cmd
 }
 

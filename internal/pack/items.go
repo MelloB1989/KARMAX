@@ -224,6 +224,9 @@ func (b *Builder) item(s Session, v view) Part {
 	}
 	var events []string
 	for _, e := range v.events {
+		if e.What == "" {
+			continue
+		}
 		events = append(events, "- "+b.stamp(e.At)+" "+line(e.What, 70))
 	}
 	heading := "## This session's work\n"

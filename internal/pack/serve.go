@@ -61,8 +61,10 @@ type Request struct {
 	// WaitMS bounds how long memory may take, for a caller with a limit of its
 	// own; it only shortens the wait.
 	WaitMS int `json:"wait_ms,omitempty"`
-	// Did reports what the session did instead of asking for a pack.
-	Did []Did `json:"did,omitempty"`
+	// Report: nothing is asked for. It says that the session is alive, what it
+	// Did, and which pack arrived.
+	Report bool  `json:"report,omitempty"`
+	Did    []Did `json:"did,omitempty"`
 	// Keywords are what /api/work/recall looks for.
 	Keywords []string `json:"keywords,omitempty"`
 }
@@ -165,7 +167,7 @@ func (h *Handler) ServePack(w http.ResponseWriter, r *http.Request) {
 	if in.Confirm != "" {
 		h.receipt(ctx, work.Receipt{Session: in.Session, Item: in.Item, Hash: in.Confirm, State: Given})
 	}
-	if len(in.Did) > 0 {
+	if in.Report {
 		for _, d := range in.Did {
 			if h.Did != nil {
 				h.Did(ctx, s, d)

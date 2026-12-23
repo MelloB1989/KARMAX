@@ -153,10 +153,14 @@ func TestPackRouteHandsOnWhatWasDone(t *testing.T) {
 	h.Did = func(_ context.Context, s Session, d Did) { got = append(got, d) }
 	req := deskRequest()
 	req.Remote, req.Branch, req.Head = "git@git.example:acme/site.git", "fix", "abc123"
+	req.Report, req.Confirm = true, "h1"
 	req.Did = []Did{{What: DidPush, Repo: "acme/site", Branch: "fix", Head: "abc123"}}
 	code, a := call(t, h.ServePack, req)
 	if code != 200 || a.Mode != "on" || a.Pack != nil || len(got) != 1 || got[0] != req.Did[0] {
 		t.Errorf("%d %+v; handed on %+v", code, a, got)
+	}
+	if got := r.receipts("desk-1"); !slices.Equal(got, []string{"given:h1"}) {
+		t.Errorf("receipts %v", got)
 	}
 	if s, err := r.rec.Session(context.Background(), "desk-1"); err != nil || s.Head != "abc123" {
 		t.Errorf("session %+v %v", s, err)

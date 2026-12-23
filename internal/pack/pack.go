@@ -119,15 +119,17 @@ type Pack struct {
 	Boundary string `json:"boundary"`
 	Item     string `json:"item"`
 	State    State  `json:"state"`
-	// Hash is of everything but the first part, which holds the time.
+	// Hash is of the company and everything but the first part, which holds the
+	// time.
 	Hash  string    `json:"hash"`
 	At    time.Time `json:"at"`
 	Text  string    `json:"text"`
 	Parts []Part    `json:"parts"`
 }
 
-func hashOf(parts []Part) string {
+func hashOf(boundary string, parts []Part) string {
 	h := sha256.New()
+	h.Write([]byte(boundary + "\x00"))
 	for _, p := range parts {
 		if p.Name != PartHead {
 			h.Write([]byte(p.Name + "\x00" + p.Text + "\x00"))
@@ -147,7 +149,7 @@ func textOf(parts []Part) string {
 // Valid reports whether p is whole: its text and hash are those of its parts,
 // and it is no longer than a pack may be.
 func (p Pack) Valid() bool {
-	return p.Hash != "" && p.Hash == hashOf(p.Parts) && p.Text == textOf(p.Parts) && size(p.Text) <= Max
+	return p.Hash != "" && p.Hash == hashOf(p.Boundary, p.Parts) && p.Text == textOf(p.Parts) && size(p.Text) <= Max
 }
 
 // Builder builds packs. It is safe for concurrent use.
@@ -238,7 +240,7 @@ func (b *Builder) Build(ctx context.Context, s Session) (Pack, error) {
 			p.Parts = append(p.Parts, part)
 		}
 	}
-	p.Text, p.Hash = textOf(p.Parts), hashOf(p.Parts)
+	p.Text, p.Hash = textOf(p.Parts), hashOf(p.Boundary, p.Parts)
 	return p, nil
 }
 
