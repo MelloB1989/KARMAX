@@ -189,7 +189,8 @@ func (r *rig) seen() sources.Seen {
 
 // offer is one poll finding the event: published unless already seen.
 func (r *rig) offer(e sources.Event) error {
-	return r.seen().Offer(e.Key, func() error { return r.bus.Publish(e.BusEvent("agent")) })
+	_, err := r.seen().Offer(e.Key, func() error { return r.bus.Publish(e.BusEvent("agent")) })
+	return err
 }
 
 func (r *rig) restartSource() {
