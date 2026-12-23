@@ -291,3 +291,21 @@ func TestAChannelWithoutATokenWarns(t *testing.T) {
 		t.Fatalf("warnings %v for a channel with a token", w)
 	}
 }
+
+// With durable acknowledgement, a post is answered 200 only once the message
+// is handled, and 503 when handling failed.
+func TestAPostIsAnsweredOnlyOnceTheMessageIsHandled(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_DURABLE_ACK", "1")
+	ch := New("bridge", map[string]string{"inbound_token": "tok"}, zap.NewNop())
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{{nil, http.StatusOK}, {io.ErrUnexpectedEOF, http.StatusServiceUnavailable}} {
+		go func() { (<-ch.in).Done(tc.err) }()
+		rec := httptest.NewRecorder()
+		ch.HandleInbound(rec, httptest.NewRequest("POST", "/comms/bridge?token=tok", strings.NewReader(`{"text":"hello","user":"raj"}`)))
+		if rec.Code != tc.want {
+			t.Errorf("handled with %v: answered %d, want %d", tc.err, rec.Code, tc.want)
+		}
+	}
+}

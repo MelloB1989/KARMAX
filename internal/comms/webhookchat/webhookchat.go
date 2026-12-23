@@ -349,14 +349,39 @@ func (c *Channel) HandleInbound(w http.ResponseWriter, r *http.Request) {
 	}
 	// Nothing vouches for the sender of a post to a channel with no token.
 	msg.SenderUnverified = c.token == ""
+	var handled chan error
+	if comms.DurableAck() {
+		handled = make(chan error, 1)
+		msg.Done = func(err error) { handled <- err }
+	}
 	select {
 	case c.in <- msg:
 	default:
 		http.Error(w, "busy", http.StatusServiceUnavailable)
 		return
 	}
+	if handled != nil {
+		// Answered only once the message is stored and published, so the
+		// platform delivers again whatever KARMAX did not keep.
+		select {
+		case err := <-handled:
+			if err != nil {
+				http.Error(w, "not stored, try again", http.StatusServiceUnavailable)
+				return
+			}
+		case <-time.After(durableAckWait):
+			http.Error(w, "not stored yet, try again", http.StatusServiceUnavailable)
+			return
+		case <-r.Context().Done():
+			return
+		}
+	}
 	_, _ = w.Write([]byte(`{}`))
 }
+
+// durableAckWait is how long a post waits to be stored and published before
+// the platform is asked to deliver it again; under the usual 10 s timeouts.
+const durableAckWait = 8 * time.Second
 
 // parse understands one inbound post. When it is not a message, reason is
 // empty for a deliberate non-message (a platform event, a bot's own echo) and
