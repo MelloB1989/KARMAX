@@ -106,12 +106,16 @@ ORDER BY e.created_at`, from, to)
 	return append(bad, good...), nil
 }
 
-// outcomes reads rows of (name, error, status, ended, began). A status that is
-// an event kind becomes part of the name.
+// outcomes reads the rows of a window. They are (name, error, status, ended,
+// began); a status that is an event kind becomes part of the name.
 func (s *Store) outcomes(query string, from, to time.Time) ([]PathOutcome, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	rows, err := s.query(query, from, to)
+	return scanOutcomes(rows, err)
+}
+
+func scanOutcomes(rows *sql.Rows, err error) ([]PathOutcome, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -155,4 +159,15 @@ func CopySQLite(dsn, dst string) error {
 		return fmt.Errorf("copy the database: %w", err)
 	}
 	return nil
+}
+
+// FirstRuns are the first runs of a loop that started after since and ended,
+// well or badly, in the order they started.
+func (s *Store) FirstRuns(loop string, since time.Time, limit int) ([]PathOutcome, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.query(`SELECT loop, COALESCE(error,''), status, finished_at, started_at FROM loop_runs
+WHERE loop = ? AND started_at > ? AND status IN ('ok', 'failed', 'dead') AND finished_at IS NOT NULL
+ORDER BY started_at LIMIT ?`, loop, since, limit)
+	return scanOutcomes(rows, err)
 }
