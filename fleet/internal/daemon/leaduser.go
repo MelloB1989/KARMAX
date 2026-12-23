@@ -12,15 +12,19 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
 // LeadUserWarning is what fleetd says while leads run as its own user.
 const LeadUserWarning = "leads run as fleetd's user: a lead can act as the operator, write fleet.db directly and read what fleetd reads; set leads.user"
 
-// Warnings are what the operator should see on every status: a lead that can act as them.
+// leadUserAccepted is what fleetd logs at startup instead, once the operator has accepted it.
+const leadUserAccepted = "leads run as fleetd's user (accepted in fleet.yaml: leads.shared_user)"
+
+// Warnings are what the operator should see on every status: a lead that can act as them, unless they accepted it.
 func (f *Fleet) Warnings() []string {
-	if f.cfg.Projects.On() && f.cfg.Leads.User == "" {
+	if f.cfg.Projects.On() && f.cfg.Leads.User == "" && f.cfg.Leads.SharedUser != config.SharedUserAccepted {
 		return []string{LeadUserWarning}
 	}
 	return nil
@@ -40,11 +44,15 @@ var sudoCheck = func(ctx context.Context, user string, argv ...string) (bool, er
 }
 
 // CheckLeadUser checks, at startup, that leads.user can be run as and can read neither fleetd's state dir, its env
-// file nor the operator's token; with no leads.user, it warns.
+// file nor the operator's token; with no leads.user, it warns, or logs that the operator accepted it.
 func (f *Fleet) CheckLeadUser(ctx context.Context) error {
 	u := f.cfg.Leads.User
 	if u == "" {
-		if f.cfg.Projects.On() {
+		switch {
+		case !f.cfg.Projects.On():
+		case f.cfg.Leads.SharedUser == config.SharedUserAccepted:
+			f.Log("%s", leadUserAccepted)
+		default:
 			f.Log("WARNING: %s", LeadUserWarning)
 		}
 		return nil
@@ -83,7 +91,8 @@ type approvalCode struct {
 // codeKinds are the gates whose approval takes a code.
 var codeKinds = map[string]bool{ledger.ApprovalMerge: true, ledger.ApprovalPlan: true, ledger.ApprovalSpec: true, ledger.ApprovalView: true}
 
-// DecideCode is Decide from the API: an operator's approval of a gate also takes code while leads run as fleetd's user.
+// DecideCode is Decide from the API: an operator's approval of a gate also takes code while leads run as fleetd's user,
+// accepted (leads.shared_user) or not.
 func (f *Fleet) DecideCode(id int64, by string, operator, approve bool, reason, code string, now time.Time) (ledger.Approval, error) {
 	if approve && operator && f.cfg.Leads.User == "" {
 		a, err := f.approval(id)

@@ -107,6 +107,10 @@ agents:
 # leads:                     # each project's lead, a Claude Code session on fleetd's machine
 #   user: fleetlead          # run leads as this OS user, who cannot read fleetd's state
 #   token_dir: /var/lib/fleet-leads   # with user: absolute, fleetd writes it and user reads it
+#   # Or, instead of user: keep leads on fleetd's own user and hide the warning. "accepted" is the only value.
+#   # The risk: a lead can act as the operator, write fleet.db directly and read what fleetd reads (its secrets too).
+#   # Approving a gate from the terminal still takes the code fleetd sends to the operator's chat.
+#   shared_user: accepted
 #   env:                     # added to each lead's environment, after fleetd's own; never a secret (it shows in ps)
 #     - ANTHROPIC_DEFAULT_OPUS_MODEL=claude-opus-5-6
 #     - ANTHROPIC_DEFAULT_SONNET_MODEL=claude-sonnet-5-6

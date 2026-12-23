@@ -2,7 +2,7 @@
 # Live check of a deployed fleet, run on fleetd's host as the operator: fleetd,
 # each agent's engine, slot panes, caveman, slots and memory, pending
 # recreates, build hosts, leads and engine.down events. Read-only: it changes
-# nothing and starts nothing. One PASS/FAIL/WARN/SKIP line per check, then a
+# nothing and starts nothing. One PASS/FAIL/WARN/SKIP/INFO line per check, then a
 # summary; exits 1 on any FAIL. Works on macOS bash 3.2 and Linux bash 5.
 set -uo pipefail
 
@@ -133,7 +133,10 @@ if st=$(fleetctl status --json 2>&1) && jq -e '.agents | type == "array"' <<<"$s
     [ -n "$ver" ] || ver=unknown
   fi
   row PASS "fleetd" "answers; version $ver, $(jq '.agents | length' <<<"$st") workers"
+  shared=$(yfield shared_user "$(yblock leads)")
+  [ "$shared" != accepted ] || row INFO "leads user" "leads run as fleetd's user (accepted in fleet.yaml: leads.shared_user)"
   while IFS= read -r w; do
+    case $shared:$w in accepted:"leads run as fleetd's user"*) continue ;; esac
     [ -z "$w" ] || row WARN "fleetd warning" "$w"
   done < <(jq -r '.warnings[]?' <<<"$st")
 else

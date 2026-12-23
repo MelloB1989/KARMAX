@@ -196,6 +196,14 @@ out=$(FLEET_LIVE_PROC="$t/proc-on" lc); rc=$?
 rc_is lead-caveman "$rc" 1
 has lead-caveman "$out" "FAIL  lead lead-p1                 CAVEMAN_DEFAULT_MODE=megacave, ANTHROPIC_BASE_URL=http://127.0.0.1:8787; want"
 
+# leads.shared_user accepted: INFO, not WARN, whether or not fleetd still warns
+{ cat "$t/fleet.yaml"; printf 'leads:\n  shared_user: accepted   # known\n'; } >"$t/fleet-ack.yaml"
+out=$(FLEET_CONFIG="$t/fleet-ack.yaml" lc); rc=$?
+rc_is shared-user "$rc" 0
+has shared-user "$out" "INFO  leads user                   leads run as fleetd's user (accepted in fleet.yaml: leads.shared_user)"
+has shared-user "$out" "summary: 19 pass, 0 fail, 0 warn, 0 skip"
+lacks shared-user "$out" "WARN"
+
 # macOS: no /proc, so ps -E, whose argv is not the environment
 out=$(FLEET_LIVE_PROC="$t/proc-mac" lc); rc=$?
 rc_is mac "$rc" 0

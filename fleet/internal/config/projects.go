@@ -232,12 +232,17 @@ func (m Merge) RiskyPatterns() []string {
 // Reviews reports whether merges wait for an agent review.
 func (m Merge) Reviews() bool { return m.Review == nil || *m.Review }
 
+// SharedUserAccepted is the one value of leads.shared_user.
+const SharedUserAccepted = "accepted"
+
 // Leads is how project leads run on fleetd's machine.
 type Leads struct {
 	// User runs each lead as this OS user (sudo -n -u), one who can read neither fleetd's state dir nor the operator's
 	// token. Unset, a lead runs as fleetd's own user and can act as the operator: fleetd warns, and a gate approved
 	// from the terminal also needs a code sent to the operator's chat.
 	User string `yaml:"user"`
+	// SharedUser set to SharedUserAccepted says the operator knows that and accepts it: the warning goes, the code stays.
+	SharedUser string `yaml:"shared_user"`
 	// TokenDir holds the leads' token files when User is set: a directory fleetd writes and User reads.
 	TokenDir string `yaml:"token_dir"`
 	// Env is KEY=VALUE entries added to each lead's environment, after fleetd's own. Not for secrets: a value is on
@@ -535,6 +540,12 @@ func (c *Config) projectValidate() error {
 	}
 	if c.Leads.User != "" && !filepath.IsAbs(c.Leads.TokenDir) {
 		return fmt.Errorf("leads: user %s needs token_dir, an absolute directory fleetd writes and %s reads", c.Leads.User, c.Leads.User)
+	}
+	if s := c.Leads.SharedUser; s != "" && s != SharedUserAccepted {
+		return fmt.Errorf("leads: shared_user %q: the only value is %q, which accepts that a lead runs as fleetd's user and can act as the operator", s, SharedUserAccepted)
+	}
+	if c.Leads.SharedUser != "" && c.Leads.User != "" {
+		return fmt.Errorf("leads: shared_user accepts leads running as fleetd's user, but user %s runs them as their own: set only one", c.Leads.User)
 	}
 	for i, kv := range c.Leads.Env {
 		if err := CheckLeadEnv(kv); err != nil {
