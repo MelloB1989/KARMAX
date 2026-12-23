@@ -58,7 +58,7 @@ const (
 // Messages only the app sends itself.
 type (
 	bootTickMsg  struct{ at time.Time }
-	retryMsg     struct{}
+	retryMsg     struct{ gen int }
 	toastDoneMsg struct{ n int }
 )
 
@@ -103,6 +103,8 @@ type App struct {
 
 	leadsOut bool      // a projects list is on its way, for the leads
 	leadsAt  time.Time // when the next may go
+
+	fleetStop context.CancelFunc // ends c.FleetCtx
 }
 
 func newApp(ctx context.Context, opts Options) *App {
@@ -112,6 +114,7 @@ func newApp(ctx context.Context, opts Options) *App {
 	a := &App{opts: opts, ctx: ctx, tabs: defaultTabs(), proj: newProjState(), booting: !opts.NoAnim && !opts.NoSplash}
 	a.c = Ctx{Client: opts.Client, Theme: NewTheme(true), Now: opts.Now(), NoAnim: opts.NoAnim, Motion: motion.New(!opts.NoAnim), Working: &Samples{},
 		Clipboard: opts.Clipboard, Local: opts.Local, DeskState: opts.DeskState, FilesState: opts.FilesState}
+	a.c.FleetCtx, a.fleetStop = context.WithCancel(ctx)
 	a.proj.now = opts.Now
 	if a.booting {
 		if opts.Rand == nil {
@@ -139,7 +142,9 @@ func toast(text string, isErr bool) tea.Cmd {
 }
 
 func (a *App) Init() tea.Cmd {
-	cmds := []tea.Cmd{tea.RequestBackgroundColor, a.watch(0)}
+	wait := a.waitFleet()
+	a.onFleet()
+	cmds := []tea.Cmd{tea.RequestBackgroundColor, a.watch(0), wait}
 	if a.inProj {
 		cmds = append(cmds, a.proj.start(&a.c))
 	}
@@ -151,18 +156,18 @@ func (a *App) Init() tea.Cmd {
 
 // watch is one long poll for a snapshot newer than since.
 func (a *App) watch(since uint64) tea.Cmd {
-	cl, ctx := a.opts.Client, a.ctx
+	cl, ctx, gen := a.opts.Client, a.c.onFleet(), a.c.FleetGen
 	return func() tea.Msg {
 		s, err := cl.Watch(ctx, since)
 		switch {
 		case ctx.Err() != nil:
 			return nil
 		case err != nil:
-			return WatchErrMsg{Err: err}
+			return WatchErrMsg{Err: err, gen: gen}
 		case s == nil:
-			return WatchErrMsg{Err: errors.New("fleetd sent an empty snapshot")}
+			return WatchErrMsg{Err: errors.New("fleetd sent an empty snapshot"), gen: gen}
 		}
-		return SnapshotMsg{Snap: s}
+		return SnapshotMsg{Snap: s, gen: gen}
 	}
 }
 
@@ -317,7 +322,13 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if a.fromOldFleet(msg) {
+		return a, nil
+	}
 	switch m := msg.(type) {
+	case FleetChangedMsg:
+		return a, a.fleetChanged()
+
 	case tea.WindowSizeMsg:
 		a.w, a.h = m.Width, m.Height
 		a.proj.termSize = [2]int{m.Width, m.Height}
@@ -377,7 +388,7 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.err = m.Err
 		a.back = min(max(a.back*2, minBack), maxBack)
 		a.retry = a.c.Now.Add(a.back)
-		return a, tea.Batch(a.current().Update(m, &a.c), tea.Tick(a.back, func(time.Time) tea.Msg { return retryMsg{} }))
+		return a, tea.Batch(a.current().Update(m, &a.c), tea.Tick(a.back, func(time.Time) tea.Msg { return retryMsg{m.gen} }))
 
 	case retryMsg:
 		return a, a.watch(a.since)

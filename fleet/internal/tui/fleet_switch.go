@@ -1,0 +1,137 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+)
+
+// onFleet is the context of work for the followed fleet.
+func (c *Ctx) onFleet() context.Context {
+	if c.FleetCtx != nil {
+		return c.FleetCtx
+	}
+	return context.Background()
+}
+
+// waitFleet waits for the change of the fleet followed as it is called.
+func (a *App) waitFleet() tea.Cmd {
+	if a.opts.Fleets == nil {
+		return nil
+	}
+	changed, ctx := a.opts.Fleets.Changed(), a.ctx
+	return func() tea.Msg {
+		select {
+		case <-changed:
+			return FleetChangedMsg{}
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
+// onFleet binds the tabs to the followed fleet: its state files, and a
+// client for it alone. waitFleet goes first, so a change in between is seen.
+func (a *App) onFleet() {
+	if a.opts.Fleets == nil {
+		return
+	}
+	a.c.DeskState, a.c.FilesState = a.opts.Fleets.State()
+	if b, ok := a.opts.Client.(FleetBinder); ok {
+		a.c.Client = b.OnFleet()
+	}
+}
+
+// fleetChanged ends the old fleet's work and starts every tab over on the new one.
+func (a *App) fleetChanged() tea.Cmd {
+	wait := a.waitFleet()
+	a.fleetStop()
+	a.c.FleetCtx, a.fleetStop = context.WithCancel(a.ctx)
+	a.c.FleetGen++
+	stopTransfers(a.allTabs())
+	a.onFleet()
+
+	a.tabs = defaultTabs()
+	old := a.proj
+	old.stop()
+	a.proj = newProjState()
+	a.proj.now, a.proj.termSize = a.opts.Now, old.termSize
+	a.proj.gen = old.gen // an old tick must not pass for one of the new chain
+	if a.inProj {
+		a.active = 0
+	}
+	a.c.Snap, a.since, a.err, a.back = nil, 0, nil, 0
+	a.c.Leads, a.leadsOut, a.leadsAt = nil, false, time.Time{}
+	a.c.Selected, a.c.Working = "", &Samples{}
+
+	cmds := []tea.Cmd{wait, a.watch(0), a.current().Update(tea.WindowSizeMsg{Width: a.w, Height: a.h}, &a.c)}
+	if a.inProj {
+		cmds = append(cmds, a.proj.start(&a.c))
+	}
+	return tea.Batch(cmds...)
+}
+
+// stopTransfers cancels the Files tabs' running transfers, and the queued ones before they start.
+func stopTransfers(tabs []Tab) {
+	for _, t := range tabs {
+		ft, ok := t.(*filesTab)
+		if !ok {
+			continue
+		}
+		for _, x := range ft.xf.all() {
+			if x.state.CompareAndSwap(xferQueued, xferCancelled) {
+				continue
+			}
+			x.set(func(x *xfer) {
+				if x.cancel != nil {
+					x.cancel()
+				}
+			})
+		}
+	}
+}
+
+// fromOldFleet: msg answers for a fleet no longer followed.
+func (a *App) fromOldFleet(msg tea.Msg) bool {
+	var err error
+	switch m := msg.(type) {
+	case SnapshotMsg:
+		return m.gen != a.c.FleetGen
+	case WatchErrMsg:
+		return m.gen != a.c.FleetGen
+	case retryMsg:
+		return m.gen != a.c.FleetGen
+	case ToastMsg:
+		return m.Err && strings.Contains(m.Text, ErrFleetChanged.Error())
+	case leadsMsg:
+		err = m.err
+	case projListMsg:
+		err = m.err
+	case projDetailMsg:
+		err = m.err
+	case projJobsMsg:
+		err = m.err
+	case projThreadsMsg:
+		err = m.err
+	case projApprovalsMsg:
+		err = m.err
+	case projViewsMsg:
+		err = m.err
+	case filesListMsg:
+		err = m.err
+	case filesOpMsg:
+		err = m.err
+	case screensMsg:
+		err = m.err
+	case taskMsg:
+		err = m.err
+	case accessMsg:
+		err = m.err
+	case awsMsg:
+		err = m.err
+	}
+	return errors.Is(err, ErrFleetChanged)
+}

@@ -17,6 +17,9 @@
 package tui
 
 import (
+	"context"
+	"errors"
+
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 
@@ -59,7 +62,37 @@ type Options struct {
 	// for none; FleetNotice a line to show once, "" when there is none.
 	Fleet       func() string
 	FleetNotice func() string
+	Fleets      Fleets // the followed fleet and the others; nil when it follows none
 }
+
+// FleetChoice is a saved fleet, as the picker lists it.
+type FleetChoice struct {
+	Tailnet string
+	Label   string    // fleetctl fleets name's; "" none
+	Host    string    // fleetd's peer
+	Reached time.Time // when its fleetd last answered; zero never
+	Current bool      // the one followed now
+}
+
+// Fleets is the followed fleet and the saved others; nil when the TUI
+// follows none (a fleet host, FLEETD_URL, the demo).
+type Fleets interface {
+	Changed() <-chan struct{}    // closed when the followed fleet changes; a new one each change
+	State() (desk, files string) // the followed fleet's own state files
+	List() []FleetChoice         // nil where switching is not allowed; read on each use
+	// Switch returns once tailnet's fleet answers whoami, or why not (with the command to run).
+	Switch(ctx context.Context, tailnet string) error
+}
+
+// FleetBinder is a Client that follows the tailnet: OnFleet is one for the
+// fleet followed now alone, whose calls fail with ErrFleetChanged once it changes.
+type FleetBinder interface{ OnFleet() fleetapi.Client }
+
+// ErrFleetChanged is a call cut off by a change of fleet.
+var ErrFleetChanged = errors.New("the fleet changed: this answer was for the one before")
+
+// FleetChangedMsg: the followed fleet is another one now.
+type FleetChangedMsg struct{}
 
 // Ctx is what every tab draws from and acts through. The app owns it; a
 // tab never keeps its own copy of the snapshot.
@@ -85,6 +118,9 @@ type Ctx struct {
 	FilesState string
 	// Leads is each project lead's desk session → its project; nil while fleetd has told none.
 	Leads map[string]string
+	// FleetCtx ends when the fleet changes (nil in a Ctx built by hand), and FleetGen is +1 each change.
+	FleetCtx context.Context
+	FleetGen int
 }
 
 // What a tab may be besides a Tab.
@@ -129,10 +165,16 @@ type Tab interface {
 // Messages the app delivers to every tab.
 type (
 	// SnapshotMsg is a new snapshot from the watch loop.
-	SnapshotMsg struct{ Snap *fleetapi.Snapshot }
+	SnapshotMsg struct {
+		Snap *fleetapi.Snapshot
+		gen  int // the FleetGen of the watch that sent it
+	}
 	// WatchErrMsg is the watch loop's failure; the app shows a banner and
 	// retries, keeping the last snapshot.
-	WatchErrMsg struct{ Err error }
+	WatchErrMsg struct {
+		Err error
+		gen int
+	}
 	// FrameMsg advances the animation.
 	FrameMsg struct{ n int } // n: which tick, 0 for a caller's own
 	// ToastMsg is a short notice in the footer (an action's result).
