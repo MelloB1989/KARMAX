@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -56,8 +57,19 @@ func (f *Fleet) leadDesk() LeadDesk {
 // leadName is the desk session a project's lead runs in.
 func leadName(project string) string { return "lead-" + project }
 
+// leadStart is how a lead starts: Resume is a Claude Code session to resume, Note a message sent after the brief.
+type leadStart struct{ Resume, Note string }
+
+// resumeID is a Claude Code session id a lead may be resumed in.
+var resumeID = regexp.MustCompile(`^[A-Za-z0-9-]{8,64}$`)
+
 // startLead starts a project's lead as a desk session in its repo and returns the session's name.
 func (f *Fleet) startLead(ctx context.Context, p ledger.Project) (string, error) {
+	return f.startLeadWith(ctx, p, leadStart{})
+}
+
+// startLeadWith is startLead, resuming a conversation and sending a note when how says so.
+func (f *Fleet) startLeadWith(ctx context.Context, p ledger.Project, how leadStart) (string, error) {
 	d := f.leadDesk()
 	if d == nil {
 		return "", errors.New("this fleetd has no desk to run the lead on (desk: is off)")
@@ -65,6 +77,12 @@ func (f *Fleet) startLead(ctx context.Context, p ledger.Project) (string, error)
 	cmd := "claude"
 	if m := f.cfg.Projects.LeadModel; m != "" {
 		cmd += " --model " + m
+	}
+	if how.Resume != "" {
+		if !resumeID.MatchString(how.Resume) {
+			return "", fmt.Errorf("resume %q: no Claude Code session id", how.Resume)
+		}
+		cmd += " --resume " + how.Resume
 	}
 	file, err := f.leadToken(p.ID)
 	if err != nil {
@@ -94,7 +112,7 @@ func (f *Fleet) startLead(ctx context.Context, p ledger.Project) (string, error)
 		f.Log("lead %s: the %s skill: %v", p.ID, leadSkillName, err)
 	}
 	p.Lead = s.Name
-	f.goPass(&f.proj.wg, func(ctx context.Context) { f.briefLeadSoon(ctx, p) })
+	f.goPass(&f.proj.wg, func(ctx context.Context) { f.briefLeadSoon(ctx, p, how.Note) })
 	return s.Name, nil
 }
 
@@ -123,10 +141,14 @@ var (
 	leadBriefEvery = 5 * time.Second
 )
 
-// briefLeadSoon gives a just-started lead its brief, trying again while its session starts.
-func (f *Fleet) briefLeadSoon(ctx context.Context, p ledger.Project) {
+// briefLeadSoon gives a just-started lead its brief, then note when set, trying again while its session starts.
+func (f *Fleet) briefLeadSoon(ctx context.Context, p ledger.Project, note string) {
+	briefed := false
 	for i := 0; i < f.leadBriefTries; i++ {
-		if f.briefLead(ctx, p) == nil {
+		if !briefed && f.briefLead(ctx, p) == nil {
+			briefed = true
+		}
+		if briefed && (note == "" || f.leadDesk().Tell(ctx, p.Lead, "fleetd", note) == nil) {
 			return
 		}
 		select {
