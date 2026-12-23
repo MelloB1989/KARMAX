@@ -80,7 +80,7 @@ agent-run                       # fleet's own loop, one per slot (see Slots)
   rotates sessions by writing that file and killing the pane — never by typing into it.
 - **Auth:** `CLAUDE_CODE_OAUTH_TOKEN` from the agent's own 0600 env file (next section).
 - **Settings** (`~/.claude/settings.json`, seeded): `crossSessionInbound: accept` (explicit, so the
-  bypass-vs-prompting default never holds a message), `dialogExpiry: "never"`, `DISABLE_AUTOUPDATER=1`
+  bypass-vs-prompting default never holds a message), `permissions.denyInsteadOfPrompting` (what would ask a person is denied at once), `DISABLE_AUTOUPDATER=1`
   (version is pinned in the image), and the three telemetry taps in [Fleet ledger](#fleet-ledger--logs-metadata-status-quota):
   a status line script, a set of hooks, OpenTelemetry export. The one-time bypass-mode acceptance
   happens in `fleetctl init`.
@@ -267,6 +267,8 @@ Code runs carries the session's id in `CLAUDE_CODE_SESSION_ID`, and claude itsel
 | 5-hour window ≥ 80 % (status line) | `low` — still works, but the orchestrator's roster marks it so new tasks prefer other agents |
 | `StopFailure: rate_limit` | `cooling` until the window's `resets_at` (from the last status-line snapshot; else 1 h). Not stale, never archived for this. Resume in place when it clears. |
 | 7-day window ≥ 90 % | `reserved` — small tasks only until the weekly reset; you get one alert |
+| `StopFailure: server_error / overloaded / unknown` | `api_error` in the agent's alerts until a turn gets somewhere. The session's own hook (`/opt/fleet/continue.sh`) continues it, as on the desk; fleetd types nothing for 6 min. After 100 wakes it stops, and you are alerted once |
+| a dialog in the pane (a permission prompt, a question, any known one) | fleetd presses no key in it: what it had to type waits until the dialog is gone. `fleetctl prompt` says so (409) |
 | `StopFailure: authentication_failed / billing_error / account_on_hold` | `disabled`, alert you once |
 
 All thresholds live in `fleet.yaml`.
@@ -1061,6 +1063,7 @@ show a desk session. Code: `internal/desk`; routes: `internal/server/desk.go`.
 ```yaml
 desk:
   socket: fleet-desk     # its tmux server: tmux -L fleet-desk, never your default one
+  question_alert: 5m     # a session's question open this long: one notification; 0 is never
   # enabled: false       # on by default
 ```
 
@@ -1108,8 +1111,26 @@ desk:
   scrolls a session's history), no status line, `escape-time 10` (Esc reaches Claude Code at once),
   `set-clipboard on` (a program in a session may set the clipboard of the terminal looking at it, OSC 52),
   focus events and 20000 lines of history. They are set when the server starts, and when fleetd does.
+- **Nothing waits for you but a question.** Every Claude Code the desk starts, a project's lead too, gets these
+  hooks from the desk's settings file (`desk-hooks-v3.json` beside `desk.json`; a lead with `leads.user` has its own
+  copy in that user's `~/.claude/fleet`). Code: `internal/claudehooks`.
+  - A turn that ends on a temporary API error (`server_error`, `overloaded`, `rate_limit`, `unknown`) is continued
+    after 30 s, then 60, 120, 240 and 300 s. It is not if you wrote in the session meanwhile, cleared it or closed
+    it. 20 quiet minutes start the count again; after 100 wakes it stops. Sign-in, billing and bad-request errors
+    are left alone.
+  - A removal Claude Code's guard would ask about is denied at once, and the model is told to name the exact path or
+    to ask you. A session you put in the `default` or `acceptEdits` permission mode still asks you.
+  - The model does not open plan mode by itself; your own plan mode works as before.
+  - Its questions wait for you. One still open after `desk.question_alert` is one notification, with the session's
+    label and none of the question's text.
+  - The folder you open is marked trusted in `~/.claude.json`: its git root, or for a linked worktree its main
+    repository, as Claude Code asks.
+- **Sessions you start by hand** get the same hooks from `fleetctl desk hooks --install`, which merges them into this
+  machine's `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR` when set). It prints what it added, keeps a backup
+  (`settings.json.bak-<time>`) and everything already there, and a second run changes nothing. A file it cannot parse
+  is refused and left as it is. `--print` only shows them. A desk session that has them twice is woken once.
 - **Claude Code's notes.**
-  - Every Claude Code the desk starts or resumes also runs with `--settings desk-hooks-v2.json` (fleetd
+  - Every Claude Code the desk starts or resumes also runs with `--settings desk-hooks-v3.json` (fleetd
     writes it, and `desk-hook.sh`, in its state directory). Sessions started before it keep
     `desk-hooks.json`, which is no longer written: the settings file gets a new name whenever the hooks
     change, so a running session's hooks never change under it.

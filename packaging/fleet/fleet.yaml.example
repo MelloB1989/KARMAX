@@ -163,6 +163,7 @@ cleanup:                     # what finished work left behind, deleted once unus
 
 desk:                        # your own tmux sessions on fleetd's machine (fleetctl tui, fleetctl ssh desk:<name>); admins only
   socket: fleet-desk         # its tmux server (tmux -L), in a systemd scope of its own; never your default server
+  question_alert: 5m         # a session's question open this long: one notification; 0 is never
   # enabled: false           # on by default; sessions come back, Claude Code resumed, after the machine restarts
 
 # console:                  # the fleet console: a live panel on one host (docs/superpowers/specs/2026-10-11-fleet-console-design.md).
