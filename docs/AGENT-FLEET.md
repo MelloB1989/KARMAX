@@ -753,7 +753,10 @@ the specs, a milestone's sign-off) are decided by the operator only:
   `~/.karmax/fleet/operator.token`, 0600; a machine that follows its
   tailnets' fleets keeps one per fleet,
   `<user config>/fleetctl/fleets/<tailnet>/operator.token`, sent to that
-  fleet only). fleetd compares the hash in
+  fleet only, while Tailscale is on its tailnet; there
+  `FLEET_OPERATOR_TOKEN` is sent only to the tailnet
+  `FLEET_OPERATOR_TOKEN_TAILNET` names, and the single file is read on a
+  fleet host alone). fleetd compares the hash in
   constant time, and refuses one that is another fleet token's. A plain
   `FLEET_OPERATOR_TOKEN` left in fleetd's env file is no longer read (fleetd
   warns at start): replace it with its hash.

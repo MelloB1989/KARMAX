@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,7 +17,10 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 )
 
-func init() { os.Setenv("FLEETCTL_TAILSCALE_CLI", "off") } // fail closed: no test reaches a real tailscale
+func init() {
+	os.Setenv("FLEETCTL_TAILSCALE_CLI", "off")       // fail closed: no test reaches a real tailscale
+	localIP = func(netip.Addr) bool { return false } // the tests' fleetds are on loopback, and stand for others
+}
 
 // fakeTailscale puts a tailscale on FLEETCTL_TAILSCALE_CLI: `switch --list`
 // prints table (and with --json, json; "" fails as an older CLI does), and

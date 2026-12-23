@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -87,13 +88,14 @@ func TestAnOperatorTokenGoesOnlyToItsOwnFleet(t *testing.T) {
 	twoFleets(t, a.srv.URL, b.srv.URL)
 	noEnvToken(t)
 	writeToken(t, netA, "op-token-a\n", 0o600)
+	ts := newSwitchingTailscaled(t, map[string][]fakePeer{netA: nil, netB: nil}, netA)
 	if err := decideOn(&client{base: a.srv.URL, tailnet: netA}); err != nil || a.last() != "Bearer op-token-a" {
 		t.Fatalf("A's own: %v %q", err, a.last())
 	}
+	ts.switchTo(netB)
 	if err := decideOn(&client{base: b.srv.URL, tailnet: netB}); err != nil || b.last() != "" {
 		t.Fatalf("B has none: %v %q", err, b.last())
 	}
-	newSwitchingTailscaled(t, map[string][]fakePeer{netA: nil, netB: nil}, netB)
 	if err := decideCmd("approve", []string{"9"}); err != nil || b.sawToken("op-token-a") {
 		t.Fatalf("the CLI on B: %v", err)
 	}
@@ -105,8 +107,9 @@ func TestAFollowedSwitchNeverCarriesATokenAcross(t *testing.T) {
 	legacyFiles(t, dir)
 	writeServer(t, dir, a.srv.URL)
 	t.Setenv(operatorTokenEnv, "op-env")
+	t.Setenv(operatorTokenTailnetEnv, netA)
 	ts := newSwitchingTailscaled(t, map[string][]fakePeer{netA: nil, netB: nil}, netA)
-	c, err := newClient() // on A: op-env is for A, and the single token is A's
+	c, err := newClient() // the single token is A's
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,6 +184,11 @@ func TestAFleetHostStillUsesItsSingleToken(t *testing.T) {
 	putFile(t, filepath.Join(dir, ".karmax", "fleet", "operator.token"), "op-legacy\n", 0o600)
 	t.Setenv("FLEETD_URL", a.srv.URL)
 	t.Setenv("FLEET_TOKEN", "the-full-token")
+	t.Setenv("FLEET_CONFIG", filepath.Join(dir, "fleet.yaml"))
+	putFile(t, filepath.Join(dir, "fleet.yaml"), "", 0o600)
+	old := localIP
+	localIP = func(ip netip.Addr) bool { return ip.IsLoopback() }
+	t.Cleanup(func() { localIP = old })
 	c, err := newClient()
 	if err != nil {
 		t.Fatal(err)
@@ -188,7 +196,12 @@ func TestAFleetHostStillUsesItsSingleToken(t *testing.T) {
 	if err := decideOn(c); err != nil || a.last() != "Bearer op-legacy" {
 		t.Fatalf("a fleet host: %v %q", err, a.last())
 	}
+	t.Setenv("FLEETD_URL", "http://192.0.2.20:7878")
+	if tok, err := (&client{base: "http://192.0.2.20:7878"}).fleetOperatorToken(); err != nil || tok != "" {
+		t.Fatalf("a fleet host pointed at another fleetd: %q %v", tok, err)
+	}
 	t.Setenv("FLEETD_URL", "")
+	t.Setenv("FLEET_CONFIG", filepath.Join(dir, "none.yaml"))
 	if err := decideOn(&client{base: a.srv.URL}); err != nil || a.last() != "" {
 		t.Fatalf("no fleet known: %v %q", err, a.last())
 	}

@@ -215,7 +215,7 @@ func (a *apiClient) filesDo(ctx context.Context, method, path string, in, out an
 
 func (a *apiClient) filesCall(ctx context.Context, method, path string, in, out any, timeout time.Duration) error {
 	if a.c.base == "" {
-		return fmt.Errorf("no fleetd for this device on tailnet %s", a.c.tailnet)
+		return a.noFleet(method, path)
 	}
 	var body io.Reader
 	if in != nil {
@@ -313,7 +313,7 @@ func (b *fleetBody) Close() error {
 
 func (a *apiClient) sendBulk(ctx context.Context, method, path string, body io.Reader, size int64, hdr http.Header) (*http.Response, string, error) {
 	if a.c.base == "" {
-		return nil, "", fmt.Errorf("no fleetd for this device on tailnet %s", a.c.tailnet)
+		return nil, "", a.noFleet(method, path)
 	}
 	t := a.bulk(ctx)
 	for {

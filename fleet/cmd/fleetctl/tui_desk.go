@@ -93,7 +93,7 @@ func (a *apiClient) DeskPaste(ctx context.Context, session, file string, body io
 
 func (a *apiClient) paste(ctx context.Context, session, file string, body io.Reader, size int64, tar bool) (*fleetapi.DeskPasted, error) {
 	if a.c.base == "" {
-		return nil, fmt.Errorf("no fleetd for this device on tailnet %s", a.c.tailnet)
+		return nil, a.noFleet(http.MethodPost, fleetapi.PathDeskPaste)
 	}
 	q := url.Values{"session": {session}, "file": {file}}
 	if tar {
@@ -133,7 +133,7 @@ func (a *apiClient) DeskTerm(ctx context.Context, name string, cols, rows int, f
 		return nil, changed(http.MethodGet, fleetapi.PathTerm)
 	}
 	if a.c.base == "" {
-		return nil, fmt.Errorf("no fleetd for this device on tailnet %s", a.c.tailnet)
+		return nil, a.noFleet(http.MethodGet, fleetapi.PathTerm)
 	}
 	ctx, end := a.onFleet(ctx) // ends the dial alone: the session is its caller's
 	defer end()

@@ -275,7 +275,6 @@ var confirm = func(q string) (yes, asked bool) {
 // tailnetFleet sets c to the fleetd of the tailnet this machine is on; with
 // no Tailscale up, the last one used, else the one connect saved.
 func (c *client) tailnetFleet() error {
-	defer func() { bindEnvToken(c.tailnet) }()
 	st, err := currentTailnet(false)
 	if err != nil {
 		if f, ok := lastFleet(); ok {

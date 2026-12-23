@@ -145,7 +145,7 @@ func TestTheSingleFilesGoToTheServersFleet(t *testing.T) {
 		t.Fatalf("A's token %v %v", fi, err)
 	}
 	noneOf(t, netB)
-	if readOr(filepath.Join(dir, "cfg", deskUIFile)) == "" || readOr(legacyTokenFile()) == "" {
+	if readOr(filepath.Join(dir, "cfg", deskUIFile)) == "" {
 		t.Fatal("the single files were moved, not copied (an older fleetctl still reads them)")
 	}
 }

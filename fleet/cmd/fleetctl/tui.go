@@ -72,11 +72,13 @@ func tuiCmd(args []string) error {
 			return err
 		}
 		ac := &apiClient{c: c, from: sessionName()}
+		tokenNote = func(string) {} // the screen is the TUI's
 		if c.tailnet != "" {
 			if ts, err := tailscaled(); err == nil {
 				sf, _ := fleetOn(c.tailnet)
 				ac.f = newFollower(ts, c, sf.Host)
 				opts.Fleet, opts.FleetNotice, opts.Fleets = ac.f.header, ac.f.takeNotice, tuiFleets{ac.f}
+				tokenNote = ac.f.tell
 				go ac.f.run(ctx)
 			}
 		}
@@ -168,6 +170,7 @@ type apiClient struct {
 	from string
 	f    *follower       // the tailnet's fleet, when it follows one
 	gen  <-chan struct{} // c's fleet is followed until it closes; nil when bound to none
+	idle bool            // c has no base while Tailscale is being switched
 }
 
 // at is the client to call now and the gen it belongs to: the followed fleet's, else c.
@@ -191,7 +194,7 @@ func (a *apiClient) cur() *client {
 // bound is a on the fleet followed now, for good.
 func (a *apiClient) bound() *apiClient {
 	c, gen := a.at()
-	return &apiClient{c: c, from: a.from, gen: gen}
+	return &apiClient{c: c, from: a.from, gen: gen, idle: a.idle || a.f != nil && a.f.waiting(c)}
 }
 
 // OnFleet is tui.FleetBinder: the tabs' client, new each time the fleet changes.
@@ -225,6 +228,14 @@ func (a *apiClient) onFleet(ctx context.Context) (context.Context, context.Cance
 	return ctx, cancel
 }
 
+// noFleet is the error of a call on a client with no base.
+func (a *apiClient) noFleet(method, path string) error {
+	if a.idle {
+		return changed(method, path)
+	}
+	return fmt.Errorf("no fleetd for this device on tailnet %s", a.c.tailnet)
+}
+
 // changed is the error of a call its fleet's change cut off.
 func changed(method, path string) error {
 	path, _, _ = strings.Cut(path, "?")
@@ -254,7 +265,7 @@ func (a *apiClient) do(ctx context.Context, method, path string, in, out any, ti
 func (a *apiClient) call(ctx context.Context, method, path string, in, out any, timeout time.Duration) error {
 	c := a.c
 	if c.base == "" {
-		return fmt.Errorf("no fleetd for this device on tailnet %s", c.tailnet)
+		return a.noFleet(method, path)
 	}
 	var body io.Reader
 	if in != nil {
