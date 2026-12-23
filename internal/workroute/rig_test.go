@@ -1,0 +1,311 @@
+package workroute
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/sources"
+	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/work"
+	"github.com/MelloB1989/karmax/internal/work/worktest"
+	"github.com/MelloB1989/karmax/pkg/loopkit"
+)
+
+// step is one made-up event, what the model is recorded to have answered about
+// it, and where it should go. Steps are numbered within their case.
+type step struct {
+	in, who, text string
+	after         time.Duration // since the step before
+	p             map[int]float64
+	pick          int
+	quoteID       int
+	quoteText     int
+	data          map[string]any
+
+	wantJoin  int // -1: a new item
+	wantHow   work.How
+	wantLinks []int
+	// known: the rule is known to get this one wrong, and right is what it
+	// should have been. A change that gets it right fails the test, so that
+	// the mark is taken away.
+	known bool
+}
+
+// say is a message or an object: "wa:acme/ops" is a WhatsApp chat of the
+// company acme, "mail:acme/t1" a mail thread, "gh:acme/web#7" a pull request,
+// "alarm:acme/cpu", "cal:acme/<occurrence>", "task:acme/t_1". A company that
+// starts with "?" is not mapped.
+func say(in, who, text string, after time.Duration) *step {
+	return &step{in: in, who: who, text: text, after: after, pick: -1, quoteID: -1, quoteText: -1, wantJoin: -1, wantHow: work.Started}
+}
+
+// scored is what the model gives an earlier step's item, without choosing it.
+func (s *step) scored(i int, p float64) *step {
+	if s.p == nil {
+		s.p = map[int]float64{}
+	}
+	s.p[i] = p
+	return s
+}
+
+// chose is the item the model picks, and its P.
+func (s *step) chose(i int, p float64) *step { s.pick = i; return s.scored(i, p) }
+
+func (s *step) joins(i int) *step       { s.wantJoin, s.wantHow = i, work.Judged; return s }
+func (s *step) fact(i int) *step        { s.wantJoin, s.wantHow = i, work.Fact; return s }
+func (s *step) linked(is ...int) *step  { s.wantLinks = is; return s }
+func (s *step) quotes(i int) *step      { s.quoteID = i; return s }
+func (s *step) quotesWords(i int) *step { s.quoteText = i; return s }
+func (s *step) with(k string, v any) *step {
+	if s.data == nil {
+		s.data = map[string]any{}
+	}
+	s.data[k] = v
+	return s
+}
+func (s *step) butWrong() *step { s.known = true; return s }
+
+type rig struct {
+	t     testing.TB
+	st    *store.Store
+	svc   *work.Engine
+	clock *worktest.Clock
+	r     *Router
+	log   map[string]bus.Event
+	asked int
+	fail  error
+	model string
+	// recorded answers for the event being routed
+	cur     *step
+	keys    map[string]int // where|text -> step
+	seen    []askState
+	onAsk   func()
+	mapped  map[string]bool
+	wobble  []float64 // added to each successive answer about one event
+	thisAsk int
+}
+
+func newRig(t testing.TB) *rig {
+	g := &rig{t: t, clock: worktest.NewClock(), log: map[string]bus.Event{}, keys: map[string]int{}, mapped: map[string]bool{}, model: "jev-1.14.0"}
+	g.st = worktest.Store(t, ":memory:")
+	g.svc = worktest.Open(t, g.st, g.clock)
+	g.restart(Tuned)
+	return g
+}
+
+func (g *rig) options(p Policy) Options {
+	return Options{Decide: g.decide, Words: g.words, Policy: p, Now: g.clock.Now, Model: "jev-1.14.0"}
+}
+
+// restart is a new process on the same database.
+func (g *rig) restart(p Policy) { g.r = New(g.svc, g.st, g.options(p)) }
+
+func (g *rig) words(_ context.Context, id string) (Event, bool) {
+	e, ok := g.log[id]
+	if !ok {
+		return Event{}, false
+	}
+	return FromBus(e)
+}
+
+func (g *rig) decide(ctx context.Context, state any, qs loopkit.Questions) (*loopkit.Decision, error) {
+	g.asked++
+	if g.onAsk != nil {
+		g.onAsk()
+	}
+	if g.fail != nil {
+		return nil, g.fail
+	}
+	st := state.(askState)
+	g.seen = append(g.seen, st)
+	d := &loopkit.Decision{Model: g.model, Answers: map[string]loopkit.Answer{"item": {Choice: choseNew}}}
+	add := 0.0
+	if g.thisAsk < len(g.wobble) {
+		add = g.wobble[g.thisAsk]
+	}
+	g.thisAsk++
+	for _, it := range st.OpenItems {
+		p := 0.05
+		for _, m := range it.Messages {
+			i, ok := g.keys[m.Where+"|"+m.Says]
+			if !ok || g.cur == nil {
+				continue
+			}
+			if v, ok := g.cur.p[i]; ok && v > p {
+				p = v
+			}
+			if g.cur.pick == i {
+				d.Answers["item"] = loopkit.Answer{Choice: it.ID}
+			}
+		}
+		if p > 0.05 {
+			p += add
+		}
+		d.Answers[it.ID] = loopkit.Answer{Noul: p}
+	}
+	if len(qs) != len(st.OpenItems)+1 {
+		g.t.Errorf("%d questions about %d items", len(qs), len(st.OpenItems))
+	}
+	return d, nil
+}
+
+func (g *rig) mapTo(ref, company string) {
+	if g.mapped[ref] || strings.HasPrefix(company, "?") {
+		return
+	}
+	g.mapped[ref] = true
+	if _, err := g.svc.SetMapping(context.Background(), ref, company); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+// event builds step i of a case as the bus would carry it.
+func (g *rig) event(steps []*step, i int) Event {
+	s, now := steps[i], g.clock.Now()
+	channel, rest, _ := strings.Cut(s.in, ":")
+	company, name, _ := strings.Cut(rest, "/")
+	key := fmt.Sprintf("e%03d", i)
+	var e bus.Event
+	src := sources.Event{Account: company, Key: key, Title: s.text, At: now, Data: map[string]any{}}
+	switch channel {
+	case "wa":
+		more := map[string]any{"karmax_channel_id": company, "account": company, "wacli_message_id": key, "chat_name": company + " " + name}
+		text := s.text
+		if s.quoteText >= 0 {
+			text = "[replying to: " + steps[s.quoteText].text + "] " + text
+		}
+		if s.quoteID >= 0 {
+			more["reply_to_id"] = fmt.Sprintf("e%03d", s.quoteID)
+		}
+		e = chatEvent(key, name, s.who, text, now, more)
+		e = bus.WithConversation(e, bus.Conversation{Channel: "whatsapp", ID: company + "/" + name, Person: s.who})
+		e.ID = "comms:" + company + ":" + key
+		g.mapTo(work.AccountKey("whatsapp", company), company)
+	case "mail":
+		src.Source, src.Summary = "gmail", s.text
+		src.Title = "Email from " + s.who
+		src.Data = map[string]any{"thread": name, "message": key, "from": s.who}
+		src.Conversation = bus.Conversation{Channel: "gmail", ID: company + "/" + name, Person: s.who}
+		g.mapTo(work.AccountKey("gmail", company), company)
+	case "gh":
+		repo, n, _ := strings.Cut(name, "#")
+		src.Source = "github"
+		src.Data = map[string]any{"repo": company + "/" + repo, "number": n, "subject_title": s.text}
+		src.URL = "https://github.com/" + company + "/" + repo + "/pull/" + n
+		src.Conversation = bus.Conversation{Channel: "github", ID: company + "/" + name}
+		src.Account = first(s.who, "bot")
+		g.mapTo(work.OwnerKey("github.com", company), company)
+	case "alarm":
+		src.Source, src.Condition = "aws", "alarm/"+rest
+		src.Data = map[string]any{"account_id": company}
+		g.mapTo(work.OwnerKey("aws", company), company)
+	case "cal":
+		src.Source = "gcal"
+		src.Data = map[string]any{"event_id": name, "recurring_id": strings.Split(name, "_")[0]}
+		src.Conversation = bus.Conversation{Channel: "gcal", ID: rest}
+		g.mapTo(work.AccountKey("gcal", company), company)
+	case "task":
+		e = bus.NewEvent(bus.EventWebhookFired, "agent", map[string]any{"route": "/" + company,
+			"body": fmt.Sprintf(`{"event":"done","task":%q,"text":%q}`, name, s.text)})
+		e.ID, e.Timestamp = "hook-"+key, now
+		g.mapTo(work.AccountKey("webhook", "/"+company), company)
+	default:
+		g.t.Fatalf("what is %q?", s.in)
+	}
+	if src.Source != "" {
+		if s.data["clears"] != nil {
+			src.Clears = true
+		}
+		for k, v := range s.data {
+			src.Data[k] = v
+		}
+		e = src.BusEvent("agent")
+	}
+	e = logged(g.t, e)
+	g.log[e.ID] = e
+	ev, ok := FromBus(e)
+	if !ok {
+		g.t.Fatalf("step %d was not placed: %+v", i, e)
+	}
+	g.keys[ev.Where+"|"+short(ev.Text, 280)] = i
+	return ev
+}
+
+func (g *rig) route(steps []*step, i int) Result {
+	g.t.Helper()
+	g.clock.Add(steps[i].after)
+	return g.send(steps[i], g.event(steps, i))
+}
+
+func (g *rig) send(s *step, ev Event) Result {
+	g.t.Helper()
+	g.cur, g.thisAsk = s, 0
+	res, err := g.r.Route(context.Background(), ev)
+	if err != nil {
+		g.t.Fatalf("route %s: %v", ev.ID, err)
+	}
+	return res
+}
+
+// id is the event id of a step.
+func (g *rig) id(i int) string {
+	for _, e := range g.log {
+		if ev, _ := FromBus(e); strings.HasSuffix(ev.ID, fmt.Sprintf("e%03d", i)) {
+			return ev.ID
+		}
+	}
+	return ""
+}
+
+// itemOf is where an event is now, following what was done since.
+func (g *rig) itemOf(event string) string {
+	g.t.Helper()
+	var id string
+	if err := g.st.WorkRead(func(t *store.WorkTx) error {
+		row, _, err := t.Event(event)
+		id = row.ItemID
+		return err
+	}); err != nil {
+		g.t.Fatal(err)
+	}
+	return id
+}
+
+// groups is the partition of events into items, without the items' ids, which
+// are random.
+func (g *rig) groups() string {
+	g.t.Helper()
+	items, err := g.svc.List(context.Background(), work.Query{States: work.AllStates, Limit: 1000})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	var out []string
+	for _, it := range items {
+		evs, err := g.svc.Events(context.Background(), it.ID, "", 1000)
+		if err != nil || it.JoinedInto != "" || it.Kind == work.KindFault {
+			continue
+		}
+		var ids []string
+		for _, e := range evs {
+			ids = append(ids, e.EventID)
+		}
+		sort.Strings(ids)
+		out = append(out, strings.Join(ids, "+"))
+	}
+	sort.Strings(out)
+	return strings.Join(out, "\n")
+}
+
+func (g *rig) routes() []work.Route {
+	g.t.Helper()
+	rs, err := g.svc.Routes(context.Background(), false, 1000)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return rs
+}

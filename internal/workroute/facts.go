@@ -1,0 +1,306 @@
+package workroute
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/sources"
+	"github.com/MelloB1989/karmax/internal/tracker"
+	"github.com/MelloB1989/karmax/internal/work"
+)
+
+// Event is one arrival with everything routing needs. The embedded part is
+// what is stored; the rest is read here and forgotten.
+type Event struct {
+	work.Event
+	// BusID is the event log's id, by which the words are read back.
+	BusID string
+	// Object: the event is a system's own object (a PR, an alarm, a report from
+	// nobody), so it opens its own item and is only ever linked to others.
+	Object bool
+	// MessageID is the provider's id within the chat; ReplyTo are the ids a
+	// quoted or threaded-under message may be stored as.
+	MessageID string
+	ReplyTo   []string
+
+	Text, From, Where string
+}
+
+// Chat is the arrival's room, "" when it came from none.
+func (e Event) Chat() string {
+	if len(e.Arrival.Chats) == 0 {
+		return ""
+	}
+	return e.Arrival.Chats[0]
+}
+
+// Kinds are the bus kinds FromBus can place.
+var Kinds = []bus.EventKind{bus.EventCommsMessage, bus.EventWebhookFired, tracker.EventKind}
+
+// FromBus reads a bus event as something to route. False means it is about no
+// piece of work: the daemon talking to itself, a webhook that identifies
+// nothing, or a source's backlog, which happened before KARMAX was watching.
+//
+// Refs are facts: they join without a model being asked. So only a system's
+// own identifier for one piece of work becomes one. Not a chat, which holds
+// many; not a series of meetings; not a sender repeating a text; and not
+// "name#12" in a sentence, which may be a seat.
+func FromBus(evt bus.Event) (Event, bool) {
+	var ev Event
+	var ok bool
+	switch evt.Kind {
+	case bus.EventCommsMessage:
+		ev, ok = fromChat(evt)
+	case tracker.EventKind:
+		ev, ok = fromTracker(evt)
+	case bus.EventWebhookFired:
+		if src, is := sources.FromBusEvent(evt); is {
+			ev, ok = fromAccount(evt, src)
+		} else {
+			ev, ok = fromHook(evt)
+		}
+	}
+	if !ok {
+		return Event{}, false
+	}
+	ev.BusID = evt.ID
+	if ev.ID == "" {
+		ev.ID = evt.ID
+	}
+	ev.ID = fitID(ev.ID)
+	if ev.At.IsZero() {
+		ev.At = evt.Timestamp
+	}
+	ev.Arrival.ObjectIsEvent = ev.Object
+	if !ev.Object {
+		ev.Mentions = mentioned(ev.Text)
+	}
+	return ev, true
+}
+
+func fromChat(evt bus.Event) (Event, bool) {
+	in, ok := comms.InboundFromEvent(evt)
+	if !ok || !in.Conversation.Valid() {
+		return Event{}, false
+	}
+	str := func(k string) string { s, _ := evt.Payload[k].(string); return strings.TrimSpace(s) }
+	from := first(in.From.Handle, in.From.ID)
+	name := first(str("chat_name"), from)
+	ev := Event{MessageID: in.ID, Text: in.Text, From: from, Where: in.Channel + " " + string(in.Audience) + " chat " + name}
+	ev.Event = work.Event{
+		ID: evt.ID, At: in.At, What: in.Channel + " message", Title: chatTitle(in.Channel, name, from),
+		Audience: in.Conversation.Key(),
+		Arrival: work.Arrival{Chats: []string{work.ChatKey(in.Conversation.Key())},
+			Accounts: keys(work.AccountKey(in.Channel, in.Account))},
+	}
+	if mine, _ := evt.Payload["sender_is_operator"].(bool); mine && in.Audience == comms.AudienceDM {
+		ev.Audience = work.AudienceOperator
+	}
+	if to := first(str("reply_to_id"), in.Thread); to != "" {
+		ev.ReplyTo = []string{to}
+		// A bridge's bare id, when messages are stored under a longer one.
+		if bare := str("wacli_message_id"); bare != "" && strings.HasSuffix(in.ID, bare) {
+			ev.ReplyTo = append(ev.ReplyTo, strings.TrimSuffix(in.ID, bare)+to)
+		}
+	}
+	return ev, true
+}
+
+func fromAccount(evt bus.Event, src sources.Event) (Event, bool) {
+	if src.Backlog {
+		return Event{}, false
+	}
+	str := func(names ...string) string {
+		for _, n := range names {
+			switch v := src.Data[n].(type) {
+			case string:
+				if v = strings.TrimSpace(v); v != "" {
+					return v
+				}
+			case float64:
+				return strconv.FormatFloat(v, 'f', -1, 64)
+			}
+		}
+		return ""
+	}
+	conv, hasConv := bus.ConversationOf(evt)
+	ev := Event{MessageID: str("ts", "message"), From: first(str("user_name", "sender_name", "from", "comment_author", "author", "organizer"), conv.Person),
+		Where: src.Source + " (" + src.Account + ")"}
+	ev.Event = work.Event{At: src.At, What: strings.TrimSpace(src.Source + " " + src.Type), Title: src.Title,
+		Audience: work.AudienceOperator, Arrival: work.Arrival{Accounts: keys(work.AccountKey(src.Source, src.Account))}}
+	if src.Key != "" {
+		ev.ID = "src:" + src.Source + ":" + src.Account + ":" + src.Key
+	}
+	switch {
+	case src.Critical:
+		ev.Severity = "critical"
+	case src.Urgent:
+		ev.Severity = "urgent"
+	}
+	ev.Text = strings.TrimSpace(src.Title + "\n" + src.Summary)
+
+	number, _ := strconv.Atoi(str("number"))
+	repo := str("repo")
+	switch {
+	case repo != "":
+		ev.Object = true
+		ev.Arrival.Owners = keys(repoOwner(src.URL, repo))
+		if number > 0 {
+			ev.Refs = []work.Ref{work.PRRef(repo, number)}
+		} else if hasConv {
+			ev.Refs = []work.Ref{{Kind: work.RefThread, Key: conv.Key()}}
+		}
+		if s := str("subject_title"); s != "" {
+			ev.Title = s + " (" + repo + ")"
+			if number > 0 {
+				ev.Title = fmt.Sprintf("%s (%s#%d)", s, repo, number)
+			}
+		}
+		if s := str("state"); s == "merged" || s == "closed" {
+			ev.Outcome = s
+		}
+	case src.Condition != "":
+		ev.Object, ev.Kind = true, work.KindAlarm
+		ev.Refs = []work.Ref{{Kind: work.RefAlarm, Key: src.Condition}}
+		ev.Arrival.Owners = keys(work.OwnerKey(src.Source, str("account_id")))
+		if src.Clears {
+			ev.Outcome = "cleared"
+		}
+	case str("event_id") != "":
+		// The occurrence. A series would make every week's meeting one item.
+		id := str("event_id")
+		if str("recurring_id") == id {
+			id += "@" + str("start")
+		}
+		ev.Refs = []work.Ref{{Kind: work.RefEvent, Key: src.Source + "/" + id}}
+	case !hasConv:
+		ev.Object = true
+	default:
+		ev.Audience = conv.Key()
+		room := conv
+		thread := str("thread_ts", "thread", "thread_id")
+		if in := str("channel", "space"); in != "" {
+			room.ID = strings.ToLower(src.Account) + "/" + in
+		}
+		if thread != "" && strings.Contains(strings.ToLower(conv.ID), strings.ToLower(thread)) {
+			ev.Refs = []work.Ref{{Kind: work.RefThread, Key: conv.Key()}}
+		} else if thread != "" && thread != ev.MessageID {
+			ev.ReplyTo = []string{thread}
+		}
+		ev.Arrival.Chats = []string{work.ChatKey(room.Key())}
+		if text := str("text"); text != "" {
+			// A chat source's title quotes the message, so it is not used.
+			name := first(str("channel_name", "space_name"), ev.From)
+			ev.Text, ev.Title = text, chatTitle(src.Source, name, ev.From)
+			ev.Where = src.Source + " chat " + name
+		} else if s := str("email_subject"); s != "" {
+			ev.Title = "Mail: " + s
+		}
+	}
+	return ev, true
+}
+
+func fromTracker(evt bus.Event) (Event, bool) {
+	str := func(k string) string { s, _ := evt.Payload[k].(string); return strings.TrimSpace(s) }
+	source, ref, project := str("source"), str("ref"), str("project")
+	if source == "" || ref == "" {
+		return Event{}, false
+	}
+	ev := Event{Object: true, From: str("actor"), Where: source + " " + project,
+		Text: strings.TrimSpace(str("title") + "\n" + first(str("body"), str("summary")))}
+	ev.Event = work.Event{At: evt.Timestamp, What: strings.TrimSpace(source + " " + str("kind") + " " + str("action")),
+		Title: strings.TrimSpace(str("title") + " (" + project + ref + ")"), Audience: work.AudienceOperator}
+	if n, err := strconv.Atoi(strings.TrimPrefix(ref, "#")); err == nil && strings.Contains(project, "/") {
+		ev.Refs = []work.Ref{work.PRRef(project, n)}
+		ev.Arrival.Owners = keys(repoOwner(str("url"), project))
+	} else {
+		ev.Title = strings.TrimSpace(str("title") + " (" + ref + ")")
+		ev.Refs = []work.Ref{{Kind: work.RefTask, Key: strings.ToLower(source) + "/" + ref}}
+		ev.Arrival.Owners = keys(work.OwnerKey(source, first(project, source)))
+	}
+	return ev, true
+}
+
+// fromHook is a webhook of no known source. One whose body names a task is
+// news of that task; anything else identifies nothing.
+func fromHook(evt bus.Event) (Event, bool) {
+	route, _ := evt.Payload["route"].(string)
+	raw, _ := evt.Payload["body"].(string)
+	var body struct{ Event, Task, Text string }
+	if route == "" || json.Unmarshal([]byte(raw), &body) != nil || strings.TrimSpace(body.Task) == "" {
+		return Event{}, false
+	}
+	ev := Event{Object: true, Text: body.Text, Where: "task runner " + route}
+	ev.Event = work.Event{At: evt.Timestamp, What: strings.TrimSpace("task " + body.Event), Title: "Task " + body.Task,
+		Audience: work.AudienceOperator, Refs: []work.Ref{{Kind: work.RefTask, Key: route + "/" + body.Task}},
+		Arrival: work.Arrival{Accounts: keys(work.AccountKey("webhook", route))}}
+	return ev, true
+}
+
+// reObjectURL is the address of a pull request or issue: a system's own
+// identifier, wherever it is written.
+var reObjectURL = regexp.MustCompile(`https?://([\w.-]+)/([\w.-]+)/([\w.-]+)/(?:pull|pulls|issues)/(\d+)`)
+
+func mentioned(text string) []work.Mention {
+	var out []work.Mention
+	seen := map[work.Ref]bool{}
+	for _, m := range reObjectURL.FindAllStringSubmatch(text, 20) {
+		n, err := strconv.Atoi(m[4])
+		ref := work.PRRef(m[2]+"/"+m[3], n)
+		if err != nil || seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		out = append(out, work.Mention{Ref: ref, Owners: keys(work.OwnerKey(m[1], m[2]))})
+	}
+	return out
+}
+
+func repoOwner(address, repo string) string {
+	host := "github.com"
+	if u, err := url.Parse(address); err == nil && u.Hostname() != "" {
+		host = strings.TrimPrefix(u.Hostname(), "api.")
+	}
+	owner, _, _ := strings.Cut(repo, "/")
+	return work.OwnerKey(host, owner)
+}
+
+func chatTitle(channel, name, from string) string {
+	if from == "" || from == name {
+		return channel + ": " + name
+	}
+	return channel + ": " + from + " in " + name
+}
+
+func keys(k string) []string {
+	if k == "" {
+		return nil
+	}
+	return []string{k}
+}
+
+func first(vs ...string) string {
+	for _, v := range vs {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// fitID keeps an id under the record's limit without two ids meeting.
+func fitID(id string) string {
+	if len(id) <= 190 {
+		return id
+	}
+	sum := sha256.Sum256([]byte(id))
+	return strings.ToValidUTF8(id[:120], "") + "~" + hex.EncodeToString(sum[:16])
+}
