@@ -166,3 +166,19 @@ func TestAnEditIsDroppedUnlessRevisionsAreOn(t *testing.T) {
 		t.Fatal("an edit was passed on with revisions off")
 	}
 }
+
+// Post hands the item to the socket pump while handle answers for the
+// manager; accepted is an acknowledgement to Slack.
+func (*fakeSocket) Post(t *testing.T, it commstest.Item, handle func(comms.Message)) bool {
+	c := newSuiteChannel(it.Account)
+	acked := make(chan struct{}, 1)
+	c.ackHook = func(socketmode.Request) { acked <- struct{}{} }
+	go func() { handle(<-c.inbox) }()
+	c.handleDurably(context.Background(), socketEvent(c, it), &socketmode.Request{EnvelopeID: "env-" + it.ID})
+	select {
+	case <-acked:
+		return true
+	case <-time.After(300 * time.Millisecond):
+		return false
+	}
+}

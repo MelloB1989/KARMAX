@@ -40,6 +40,9 @@ func (f *fakeWebAPI) serve(t *testing.T) *httptest.Server {
 		case commstest.SendTimeout:
 			time.Sleep(300 * time.Millisecond)
 			return
+		case commstest.SendServerError:
+			w.WriteHeader(http.StatusInternalServerError)
+			return
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()

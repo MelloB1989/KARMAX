@@ -381,7 +381,7 @@ func (c *Channel) HandleInbound(w http.ResponseWriter, r *http.Request) {
 
 // durableAckWait is how long a post waits to be stored and published before
 // the platform is asked to deliver it again; under the usual 10 s timeouts.
-const durableAckWait = 8 * time.Second
+var durableAckWait = 8 * time.Second
 
 // parse understands one inbound post. When it is not a message, reason is
 // empty for a deliberate non-message (a platform event, a bot's own echo) and
