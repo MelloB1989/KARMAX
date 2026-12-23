@@ -376,7 +376,13 @@ func (t *tx) rehome(it *Item, out *Remapped, links *[]link) error {
 	}
 	t.scrub(it)
 	it.JoinedInto = into.ID
-	return t.move(it, Dropped)
+	// From any state, a folded one too: it is a signpost now.
+	it.Status = Dropped
+	if it.ClosedAt == 0 {
+		it.ClosedAt = t.now.Unix()
+	}
+	it.PurgeAfter = t.now.Add(keepClosed).Unix()
+	return nil
 }
 
 func less[T any](all, gone []T, key func(T) string) []T {

@@ -1,0 +1,358 @@
+package work_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/work"
+	"github.com/MelloB1989/karmax/internal/work/worktest"
+)
+
+// stored is every row of a boundary, as text.
+func stored(t testing.TB, st *store.Store, boundary string) string {
+	t.Helper()
+	var b strings.Builder
+	if err := st.WorkRead(func(tx *store.WorkTx) error {
+		items, err := tx.Items(store.WorkItemFilter{Boundary: boundary})
+		if err != nil {
+			return err
+		}
+		for _, r := range items {
+			b.WriteString(r.Doc + "\n")
+			evs, err := tx.Events(r.ID, "", 0)
+			if err != nil {
+				return err
+			}
+			for _, e := range evs {
+				fmt.Fprintf(&b, "%+v\n", e)
+			}
+		}
+		notes, err := tx.NotesOf(boundary, "", "", 0, 0)
+		if err != nil {
+			return err
+		}
+		for _, n := range notes {
+			b.WriteString(n.Doc + "\n")
+		}
+		rows, err := tx.StateRows("", 100000)
+		for _, r := range rows {
+			if r.Boundary == boundary && r.ExpiresAt == 0 {
+				b.WriteString(r.Key + " " + r.Value + "\n")
+			}
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// follow is the item an id leads to now.
+func follow(t testing.TB, e *work.Engine, id string) work.Item {
+	t.Helper()
+	it := must(e.Get(ctx, id))(t)
+	for range 20 {
+		if it.JoinedInto == "" {
+			return it
+		}
+		it = must(e.Get(ctx, it.JoinedInto))(t)
+	}
+	t.Fatalf("%s leads round in a circle", id)
+	return it
+}
+
+func TestACorrectedMappingTakesEverythingAlongAndLeavesNoText(t *testing.T) {
+	t.Parallel()
+	st, c := worktest.Store(t, ":memory:"), worktest.NewClock()
+	e := worktest.Open(t, st, c)
+	mine, theirs := work.OwnerKey("github.com", "org-a"), work.OwnerKey("github.com", "org-b")
+	must(e.SetMapping(ctx, mine, "alpha"))(t)
+	must(e.SetMapping(ctx, theirs, "alpha"))(t) // wrong
+	a := attachOrCreate(t, e, prNotice("a1", "l", "org-a/x", 1)).Item
+	ev := prNotice("b1", "l", "org-b/x", 1)
+	ev.Title, ev.What = "marigold", "marigold event"
+	b := attachOrCreate(t, e, ev).Item
+	me := task("t1")
+	me.Epoch = must(e.Claim(ctx, work.Claim{Item: b.ID, By: me}))(t).Item.Epoch
+	sum, next := "marigold summary", "marigold step"
+	must(e.Update(ctx, b.ID, me, work.Change{Summary: &sum, NextStep: &next}))(t)
+	must(e.AddNote(ctx, work.Note{Item: b.ID, Text: "marigold note", ExpiresAt: 1 << 40}))(t)
+	joined := attachOrCreate(t, e, prNotice("b2", "l", "org-b/x", 2)).Item
+	must(e.Join(ctx, joined.ID, b.ID, operator))(t)
+	done := attachOrCreate(t, e, func() work.Event {
+		ev := prNotice("b3", "l", "org-b/x", 3)
+		ev.Title = "marigold done"
+		return ev
+	}()).Item
+	must(e.Finish(ctx, work.Finish{Item: done.ID, By: operator, Outcome: "marigold outcome"}))(t)
+
+	folded := attachOrCreate(t, e, prNotice("b5", "l", "org-b/x", 5)).Item
+	must(e.Finish(ctx, work.Finish{Item: folded.ID, By: operator, Outcome: "marigold too"}))(t)
+	must(e.StartFold(ctx, folded.ID))(t)
+	must(e.FinishFold(ctx, folded.ID))(t)
+
+	before := stored(t, st, "alpha")
+	p := must(e.PreviewMapping(ctx, theirs, "beta"))(t)
+	if len(p.Items) != 1 || stored(t, st, "alpha") != before || len(must(e.Mappings(ctx))(t)) != 2 {
+		t.Fatalf("asking changed something: %+v", p)
+	}
+	r := must(e.SetMapping(ctx, theirs, "beta"))(t)
+	if len(r.Items) != 1 {
+		t.Fatalf("moved %+v", r)
+	}
+	got := follow(t, e, b.ID)
+	if got.Boundary != "beta" || got.ID != r.Items[b.ID] || got.Summary != sum || got.NextStep != next || got.Owner.Sessions[0] != "t1" || got.Epoch != me.Epoch || len(got.Refs) != 2 {
+		t.Fatalf("%+v", got)
+	}
+	if n := must(e.Notes(ctx, work.NoteQuery{Boundary: "beta"}))(t); len(n) != 1 || n[0].Item != got.ID {
+		t.Fatalf("%+v", n)
+	}
+	if d := follow(t, e, done.ID); d.Boundary != "beta" || d.Status != work.Done || d.Outcome != "marigold outcome" {
+		t.Fatalf("the finished item stayed: %+v", d)
+	}
+	if f := follow(t, e, folded.ID); f.Boundary != "beta" || f.Status != work.Folded {
+		t.Fatalf("the folded item stayed: %+v", f)
+	}
+	if left := stored(t, st, "alpha"); strings.Contains(left, "marigold") || strings.Contains(left, "org-b") {
+		t.Fatalf("alpha still holds beta's text:\n%s", left)
+	}
+	// Its owner works on under the epoch it has, and the PR leads to it.
+	must(e.Update(ctx, b.ID, me, work.Change{NextStep: &next}))(t)
+	if p := attachOrCreate(t, e, prNotice("b4", "other", "org-b/x", 1)); p.Item.ID != got.ID {
+		t.Fatal("the PR started again")
+	}
+	if _, _, err := e.Lookup(ctx, "alpha", work.PRRef("org-b/x", 1)); err == nil {
+		t.Fatal("alpha still leads to beta's PR")
+	}
+	if x := follow(t, e, a.ID); x.Boundary != "alpha" || x.Rev != a.Rev {
+		t.Fatalf("org-a's own item was touched: %+v", x)
+	}
+	// And back again.
+	must(e.SetMapping(ctx, theirs, "alpha"))(t)
+	if x := follow(t, e, b.ID); x.Boundary != "alpha" || x.Summary != sum || x.Epoch != me.Epoch {
+		t.Fatalf("%+v", x)
+	}
+	if left := stored(t, st, "beta"); strings.Contains(left, "marigold") {
+		t.Fatalf("beta still holds the text:\n%s", left)
+	}
+}
+
+func TestAnItemOfTwoCompaniesIsTakenApart(t *testing.T) {
+	t.Parallel()
+	st, c := worktest.Store(t, ":memory:"), worktest.NewClock()
+	e := worktest.Open(t, st, c)
+	x, y := work.AccountKey("mail", "x"), work.AccountKey("mail", "y")
+	must(e.SetMapping(ctx, x, "alpha"))(t)
+	must(e.SetMapping(ctx, y, "alpha"))(t)
+	th := work.Ref{Kind: work.RefThread, Key: "th"}
+	ev := func(id, acc, text string, refs ...work.Ref) work.Event {
+		return work.Event{ID: id, Title: text, What: text, Arrival: work.Arrival{Accounts: []string{acc}}, Refs: refs}
+	}
+	it := attachOrCreate(t, e, ev("x1", x, "crocus", th)).Item
+	c.Add(time.Second)
+	attachOrCreate(t, e, ev("y1", y, "marigold", th, work.PRRef("org-b/r", 5)))
+	must(e.AddNote(ctx, work.Note{Item: it.ID, Event: "y1", Text: "marigold note", ExpiresAt: 1 << 40}))(t)
+	must(e.AddNote(ctx, work.Note{Item: it.ID, Event: "x1", Text: "crocus note", ExpiresAt: 1 << 40}))(t)
+	must(e.Claim(ctx, work.Claim{Item: it.ID, By: task("t1")}))(t)
+	sum := "crocus and marigold"
+	must(e.Update(ctx, it.ID, task("t1"), work.Change{Summary: &sum}))(t)
+	must(e.SetMapping(ctx, y, "beta"))(t)
+
+	a := follow(t, e, it.ID)
+	if a.ID != it.ID || a.Boundary != "alpha" || a.Count != 1 || a.Owner.Kind != work.Task || a.Summary != "" {
+		t.Fatalf("%+v", a)
+	}
+	b, _, err := e.Lookup(ctx, "beta", work.PRRef("org-b/r", 5))
+	if err != nil || b.Title != "marigold" || b.Count != 1 || b.Owner.Kind != "" {
+		t.Fatalf("%v %+v", err, b)
+	}
+	if s := stored(t, st, "alpha"); strings.Contains(s, "marigold") {
+		t.Fatalf("alpha: %s", s)
+	}
+	if s := stored(t, st, "beta"); strings.Contains(s, "crocus") || !strings.Contains(s, "marigold note") {
+		t.Fatalf("beta: %s", s)
+	}
+}
+
+func TestMovedWorkJoinsTheSameWorkAndNamesWhoLostIt(t *testing.T) {
+	t.Parallel()
+	e, c := worktest.New(t)
+	th := work.Ref{Kind: work.RefThread, Key: "th"}
+	must(e.SetMapping(ctx, work.ChatKey("conv:gchat:one"), "alpha"))(t)
+	first := attachOrCreate(t, e, inChat("1", "one", th)).Item
+	must(e.Claim(ctx, work.Claim{Item: first.ID, By: task("t1")}))(t)
+	c.Add(time.Second)
+	other := attachOrCreate(t, e, inChat("2", "two", th)).Item
+	must(e.Claim(ctx, work.Claim{Item: other.ID, By: task("t2")}))(t)
+	r := must(e.SetMapping(ctx, work.ChatKey("conv:gchat:two"), "alpha"))(t)
+	if r.Items[other.ID] != first.ID || len(r.Owners) != 1 || !r.Owners[0].Lost() || r.Owners[0].Owner.Sessions[0] != "t2" {
+		t.Fatalf("%+v", r)
+	}
+	got := follow(t, e, other.ID)
+	if got.ID != first.ID || got.Owner.Sessions[0] != "t1" || got.Count != 2 || len(live(t, e)) != 1 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestARefHeldByFinishedWorkLeadsToTheLiveOne(t *testing.T) {
+	t.Parallel()
+	e, _ := worktest.New(t)
+	th := work.Ref{Kind: work.RefThread, Key: "th"}
+	must(e.SetMapping(ctx, work.ChatKey("conv:gchat:one"), "alpha"))(t)
+	old := attachOrCreate(t, e, inChat("1", "one", th)).Item
+	must(e.Finish(ctx, work.Finish{Item: old.ID, By: operator, Outcome: "ok"}))(t)
+	it := attachOrCreate(t, e, inChat("2", "two", th)).Item
+	must(e.Claim(ctx, work.Claim{Item: it.ID, By: task("t1")}))(t)
+	must(e.SetMapping(ctx, work.ChatKey("conv:gchat:two"), "alpha"))(t)
+	got, _, err := e.Lookup(ctx, "alpha", th)
+	if now := follow(t, e, it.ID); err != nil || got.ID != now.ID || now.Owner.Kind != work.Task {
+		t.Fatalf("%v: the thread leads to %s, not to the live %s", err, got.ID, now.ID)
+	}
+}
+
+// The process dies between the live items and the closed ones.
+func TestASweepFinishesAChangeOfTheMap(t *testing.T) {
+	t.Parallel()
+	st, c := worktest.Store(t, ":memory:"), worktest.NewClock()
+	e := worktest.Open(t, st, c)
+	key := work.ChatKey("conv:gchat:one")
+	it := newItemIn(t, e, "1", "one")
+	must(e.Finish(ctx, work.Finish{Item: it.ID, By: operator, Outcome: "marigold"}))(t)
+	must(e.SetMapping(ctx, key, "alpha"))(t)
+	must(e.SetMapping(ctx, key, "beta"))(t)
+	if got := follow(t, e, it.ID); got.Boundary != "beta" {
+		t.Fatalf("%+v", got)
+	}
+	// As a crash, or a map row from GitLoom, leaves it.
+	if err := st.WorkTx(func(tx *store.WorkTx) error {
+		rows, err := tx.UnsettledMap()
+		if err != nil || len(rows) != 1 {
+			return fmt.Errorf("%d unsettled: %v", len(rows), err)
+		}
+		r := rows[0]
+		r.Boundary, r.Rev = "alpha", r.Rev+1
+		return tx.PutMapped(r, r.Rev-1)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c.Add(5 * time.Minute)
+	must(e.Sweep(ctx, work.Sweep{}))(t)
+	if got := follow(t, e, it.ID); got.Boundary != "alpha" || got.Outcome != "marigold" {
+		t.Fatalf("%+v", got)
+	}
+	if err := st.WorkRead(func(tx *store.WorkTx) error {
+		rows, err := tx.UnsettledMap()
+		if len(rows) != 0 {
+			return fmt.Errorf("asked for ever: %+v", rows)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newItemIn(t testing.TB, e *work.Engine, id, chat string) work.Item {
+	t.Helper()
+	return must(e.Create(ctx, inChat(id, chat), nil))(t).Item
+}
+
+func TestNotesOfASessionFollowItsDirectory(t *testing.T) {
+	t.Parallel()
+	e, _ := worktest.New(t)
+	b := must(e.SessionBoundary(ctx, "/w/one/app", ""))(t)
+	must(e.AddNote(ctx, work.Note{Boundary: b, Text: "a note", ExpiresAt: 1 << 40}))(t)
+	must(e.SetMapping(ctx, "dir:/w/one", "alpha"))(t)
+	if n := must(e.Notes(ctx, work.NoteQuery{Boundary: "alpha"}))(t); len(n) != 1 {
+		t.Fatalf("%+v", n)
+	}
+	// Two directories led to alpha now, and one of them goes: whose note it is
+	// cannot be told, so it stays.
+	must(e.SessionBoundary(ctx, "/w/one/other", ""))(t)
+	must(e.SetMapping(ctx, "dir:/w/one/other", "beta"))(t)
+	if n := must(e.Notes(ctx, work.NoteQuery{Boundary: "beta"}))(t); len(n) != 0 {
+		t.Fatalf("beta reads %+v", n)
+	}
+}
+
+// Events are not copied to GitLoom, but where an item came from is.
+func TestAfterALostDatabaseTheMapStillMovesItems(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	it := newItemIn(t, r.e, "1", "one")
+	r.step()
+	lost := &copyRig{t: t, st: worktest.Store(t, ":memory:"), c: r.c, srv: r.srv}
+	lost.restart()
+	lost.step()
+	must(lost.e.SetMapping(ctx, work.ChatKey("conv:gchat:one"), "alpha"))(t)
+	if got := follow(t, lost.e, it.ID); got.Boundary != "alpha" {
+		t.Fatalf("%+v", got)
+	}
+	lost.step()
+	lost.same()
+}
+
+func TestTheAccountOfKarmaxItselfIsReserved(t *testing.T) {
+	t.Parallel()
+	st, c := worktest.Store(t, ":memory:"), worktest.NewClock()
+	e := worktest.Open(t, st, c)
+	const check = "work-copy"
+	checker := work.New(st, work.Options{Mode: work.On, Claims: true, Now: c.Now, Install: "test-install", Checker: check})
+	fault := work.Event{ID: "f1", Title: "the copy is stuck", Kind: work.KindFault, GoneWhen: work.GoneWhen{Check: check},
+		Arrival: work.Arrival{Accounts: []string{work.SelfAccount}}}
+
+	for _, m := range [][2]string{{work.SelfAccount, "alpha"}, {" " + strings.ToUpper(work.SelfAccount), "alpha"}, {"chat:x", work.SelfBoundary}} {
+		_, err := e.SetMapping(ctx, m[0], m[1])
+		wantErr(t, err, work.ErrInvalid)
+	}
+	_, err := e.Create(ctx, fault, nil)
+	wantErr(t, err, work.ErrInvalid)
+	p := must(checker.Create(ctx, fault, nil))(t)
+	if p.Boundary != work.SelfBoundary {
+		t.Fatalf("%+v", p)
+	}
+	agent := task("t1")
+	must(e.Claim(ctx, work.Claim{Item: p.Item.ID, By: agent}))(t)
+	other := attachOrCreate(t, checker, work.Event{ID: "f2", Title: "x", Arrival: fault.Arrival}).Item
+	for _, by := range []work.Actor{agent, operator} {
+		_, err = e.Finish(ctx, work.Finish{Item: p.Item.ID, By: by, Outcome: "fixed", CheckPassed: true, Successes: 99, Fact: true})
+		wantErr(t, err, work.ErrChecker)
+		if !strings.Contains(err.Error(), check) {
+			t.Fatalf("it does not say who can: %v", err)
+		}
+		_, err = e.Drop(ctx, p.Item.ID, by, "not a fault")
+		wantErr(t, err, work.ErrChecker)
+		_, err = e.Join(ctx, p.Item.ID, other.ID, by)
+		wantErr(t, err, work.ErrChecker)
+	}
+	got := must(checker.Finish(ctx, work.Finish{Item: p.Item.ID, Outcome: "the check passes", Fact: true, CheckPassed: true, Successes: 99}))(t)
+	if got.Status != work.Done {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestAViewHasOnlyTheChatsOwnWords(t *testing.T) {
+	t.Parallel()
+	e, _ := worktest.New(t)
+	it := newItemIn(t, e, "1", "one")
+	ev := inChat("2", "one")
+	ev.Audience, ev.What = "conv:two", "seen in two"
+	must(e.AttachTo(ctx, ev, it.ID, 0.9))(t)
+	secret := "marigold"
+	must(e.Claim(ctx, work.Claim{Item: it.ID, By: task("marigold-session")}))(t)
+	must(e.AddNote(ctx, work.Note{Item: it.ID, Text: secret, ExpiresAt: 1 << 40}))(t)
+	must(e.Update(ctx, it.ID, task("marigold-session"), work.Change{Summary: &secret, NextStep: &secret, WaitingFor: &secret}))(t)
+	v := must(e.View(ctx, it.ID, "conv:two"))(t)
+	b, _ := json.Marshal(v)
+	if v.Title != ev.Title || v.Count != 1 || v.LastEvent.What != "seen in two" || v.Owner.Kind != work.Task || strings.Contains(string(b), secret) || strings.Contains(string(b), "title 1") {
+		t.Fatalf("%s", b)
+	}
+	_, err := e.View(ctx, it.ID, "conv:three")
+	wantErr(t, err, work.ErrNotFound)
+	if full := must(e.View(ctx, it.ID, ""))(t); full.Summary != secret {
+		t.Fatalf("%+v", full)
+	}
+}

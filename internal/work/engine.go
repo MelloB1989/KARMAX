@@ -344,9 +344,15 @@ func (t *tx) flush() error {
 			return err
 		}
 		// A ref is purged with its item, and kept when the item comes back.
-		if t.purge[id] != it.PurgeAfter {
+		// One that moved to another company goes from GitLoom at once: its key
+		// names that company's work.
+		expires := int64(0)
+		if it.Moved {
+			expires = t.now.Unix()
+		}
+		if it.Moved || t.purge[id] != it.PurgeAfter {
 			for _, r := range rows {
-				if err := t.queueRef(r, it.PurgeAfter); err != nil {
+				if err := t.queueRef(r, expires, it.PurgeAfter); err != nil {
 					return err
 				}
 			}
@@ -424,13 +430,13 @@ type mapValue struct {
 	WriteID  string `json:"write_id"`
 }
 
-func (t *tx) queueRef(r store.WorkRefRow, purge int64) error {
+func (t *tx) queueRef(r store.WorkRefRow, expires, purge int64) error {
 	v := refValue{V: 1, Rev: r.Rev, Item: r.ItemID, Kind: r.Kind, Key: r.Ref, How: How(r.How), Event: r.EventID, WriteID: newID("", t.now)}
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	return t.queue(refKey(r.Boundary, r.Kind, r.Hash), r.Boundary, r.Rev, v.WriteID, string(b), 0, purge)
+	return t.queue(refKey(r.Boundary, r.Kind, r.Hash), r.Boundary, r.Rev, v.WriteID, string(b), expires, purge)
 }
 
 // setRef points a ref at an item. was is the row it replaces, zero for none.
@@ -448,7 +454,7 @@ func (t *tx) setRef(it *Item, r Ref, how How, event string, was store.WorkRefRow
 			return err
 		}
 	}
-	return t.queueRef(row, it.PurgeAfter)
+	return t.queueRef(row, 0, it.PurgeAfter)
 }
 
 // ── reading ─────────────────────────────────────────────────────────────────

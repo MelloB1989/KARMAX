@@ -284,7 +284,7 @@ const (
 	workWeek        = 7 * 24 * 3600
 	workReceiptKept = 30 * 24 * 3600
 	workRouteKept   = 180 * 24 * 3600
-	workPlaceKept   = 90 * 24 * 3600
+	workPlaceKept   = 180 * 24 * 3600
 )
 
 type workStatement struct {
@@ -296,10 +296,10 @@ type workStatement struct {
 func purges(now int64) []workStatement {
 	const gone = `(SELECT id FROM work_items WHERE purge_after > 0 AND purge_after < ?)`
 	// A place is forgotten when nothing is left that came from it.
-	const idle = `(SELECT p.place FROM work_places p WHERE p.seen_at < ?
-		AND NOT EXISTS (SELECT 1 FROM work_events e WHERE e.place = p.place)
-		AND NOT EXISTS (SELECT 1 FROM work_items i WHERE i.place = p.place)
-		AND NOT EXISTS (SELECT 1 FROM work_notes n WHERE n.boundary = p.boundary))`
+	const idle = `DELETE FROM work_places WHERE seen_at < ?
+		AND NOT EXISTS (SELECT 1 FROM work_events e WHERE e.place = work_places.place)
+		AND NOT EXISTS (SELECT 1 FROM work_items i WHERE i.place = work_places.place)
+		AND NOT EXISTS (SELECT 1 FROM work_notes n WHERE n.boundary = work_places.boundary)`
 	return []workStatement{
 		{`DELETE FROM work_refs WHERE item_id IN ` + gone, []any{now}},
 		{`DELETE FROM work_events WHERE item_id IN ` + gone, []any{now}},
@@ -308,7 +308,7 @@ func purges(now int64) []workStatement {
 		{`DELETE FROM work_sessions WHERE seen_at < ?`, []any{now - workWeek}},
 		{`DELETE FROM work_receipts WHERE at < ?`, []any{now - workReceiptKept}},
 		{`DELETE FROM work_routes WHERE at < ?`, []any{now - workRouteKept}},
-		{`SELECT DISTINCT place FROM ` + idle + ` x`, []any{now - workPlaceKept}},
+		{idle, []any{now - workPlaceKept}},
 		// GitLoom removes its own copies by the purge time each was sent with.
 		{`DELETE FROM state_outbox WHERE purge_after > 0 AND purge_after < ? AND status <> ?`, []any{now * 1000, StatePending}},
 	}
@@ -319,23 +319,13 @@ func purges(now int64) []workStatement {
 // routes and places.
 func (t *WorkTx) PurgeWork(now int64) error {
 	for _, st := range purges(now) {
-		if !strings.HasPrefix(st.q, "SELECT") {
-			if _, err := t.q.Exec(st.q, st.v...); err != nil {
-				return err
-			}
-			continue
-		}
-		// MySQL cannot delete from a table it is reading.
-		rows, err := t.q.Query(st.q, st.v...)
-		idle, err := workRows(rows, err, func(s *string) []any { return []any{s} })
+		res, err := t.q.Exec(st.q, st.v...)
 		if err != nil {
 			return err
 		}
-		for _, p := range idle {
-			for _, q := range []string{`DELETE FROM work_place_keys WHERE place = ?`, `DELETE FROM work_places WHERE place = ?`} {
-				if _, err := t.q.Exec(q, p); err != nil {
-					return err
-				}
+		if n, _ := res.RowsAffected(); n > 0 && strings.HasPrefix(st.q, "DELETE FROM work_places") {
+			if _, err := t.q.Exec(`DELETE FROM work_place_keys WHERE place NOT IN (SELECT place FROM work_places)`); err != nil {
+				return err
 			}
 		}
 	}
