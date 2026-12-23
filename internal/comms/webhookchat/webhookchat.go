@@ -208,6 +208,18 @@ func sendError(channel string, resp *http.Response, raw []byte) error {
 	return fmt.Errorf("%s: %w", why, comms.ErrUnknownOutcome)
 }
 
+// attachmentNames names the files a Google Chat message carries.
+func attachmentNames(gm map[string]any) []string {
+	list, _ := gm["attachment"].([]any)
+	var names []string
+	for _, a := range list {
+		if m, ok := a.(map[string]any); ok {
+			names = append(names, first(s(m, "contentName"), "a file"))
+		}
+	}
+	return names
+}
+
 // isThreadName reports whether a thread is a Google Chat thread's resource
 // name (spaces/…/threads/…), as an inbound message reports it, rather than a
 // key KARMAX chose.
@@ -370,6 +382,15 @@ func (c *Channel) parse(raw []byte, contentType string) (msg comms.Message, ok b
 		}
 		thread, _ := gm["thread"].(map[string]any)
 		msg.Content = strings.TrimSpace(first(s(gm, "argumentText"), s(gm, "text")))
+		if files := attachmentNames(gm); len(files) > 0 {
+			// A file sent alone still reaches the agent, named.
+			note := "[shared " + strings.Join(files, ", ") + "]"
+			if msg.Content == "" {
+				msg.Content = note
+			} else {
+				msg.Content += "\n" + note
+			}
+		}
 		msg.SenderName, msg.SenderID = s(sender, "displayName"), s(sender, "name")
 		msg.ChannelID = s(space, "name")
 		msg.Metadata["is_group"] = !isDirectMessage(space)

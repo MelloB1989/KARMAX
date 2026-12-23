@@ -54,7 +54,7 @@ func TestWebhookChatConforms(t *testing.T) {
 		comms.CapAccounts:        comms.Supported(),
 		comms.CapAudience:        comms.Supported(),
 		comms.CapUnknownAudience: comms.Supported(),
-		comms.CapAttachments:     comms.Unsupported("sending a file posts a notice and reports success"),
+		comms.CapAttachments:     comms.Supported(),
 		comms.CapRedelivery:      comms.Supported(),
 		comms.CapDurableAck:      comms.Unsupported("the handler answers once the message is queued, before it is stored"),
 		comms.CapOrdering:        comms.Supported(),
@@ -101,6 +101,9 @@ func chatEvent(it commstest.Item) []byte {
 		"sender": map[string]any{"name": "users/" + it.Sender, "type": senderType(it)}}
 	if it.Mention {
 		msg["argumentText"] = it.Text
+	}
+	if it.File != "" {
+		msg["attachment"] = []map[string]any{{"contentName": it.File, "contentType": "application/pdf"}}
 	}
 	if it.Thread != "" {
 		msg["thread"] = map[string]any{"name": "spaces/" + it.Chat + "/threads/" + it.Thread}
