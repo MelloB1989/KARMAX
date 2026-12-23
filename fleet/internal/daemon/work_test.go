@@ -405,3 +405,12 @@ func TestBareRemoteHasNoLogin(t *testing.T) {
 		}
 	}
 }
+
+// A lead's token is refused memory, so its brief must not send it there.
+func TestLeadsBriefDoesNotSendItToMemoryItIsRefused(t *testing.T) {
+	t.Parallel()
+	f, _, _ := newFleet(t)
+	b := f.leadBrief(ledger.Project{ID: "shop", Repo: "shop", Base: "main"})
+	hasNot(t, b, "memory recall", "work note", "%!")
+	has(t, b, "cannot read the operator's memory", "ask the operator")
+}
