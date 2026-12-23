@@ -148,6 +148,8 @@ type Syncer struct {
 	TaskOf func(ref string) string
 	// BaseOf is a repo's base branch from config, "" when config names none.
 	BaseOf func(repo string) string
+	// Life ends the rounds callers share; nil is never.
+	Life context.Context
 	// TestStickyParents lets mirror_dir sit under a root-owned sticky dir
 	// such as /tmp: for tests only, never set from config.
 	TestStickyParents bool
@@ -363,20 +365,14 @@ func (s *Syncer) base(ctx context.Context, dir, repo string) (string, error) {
 	return "", fmt.Errorf("%w: canonical's HEAD is detached, it has no origin/HEAD, main or master, and config names no base", ErrNoBase)
 }
 
-// checkoutCmd is what the sandbox runs to make the host's checkout (or point
-// an existing one's origin at the mirror), fetch the mirror's branches and
-// fast-forward its base: checked out, or not. It prints codes alone.
-func (s *Syncer) checkoutCmd(repo, base string) string {
-	// The checkout's pushes land in itself: fleetd takes the agents' branches from there.
-	return s.checkoutVars(repo, base) + checkoutScript
-}
-
+// checkoutVars are what checkoutScript needs to know of repo.
 func (s *Syncer) checkoutVars(repo, base string) string {
 	m := s.MirrorPath(repo)
+	// The checkout's pushes land in itself: fleetd takes the agents' branches from there.
 	return "set -e; m=" + q(m) + "; w=" + q(filepath.Join(s.RemoteCode, repo)) + "; b=" + q(base) + "; u=" + q(mirrorPack(m)) + "\n"
 }
 
-// checkedOut reads into res what checkoutCmd printed for repo; every word in
+// checkedOut reads into res what checkoutScript printed for repo; every word in
 // res is fleetd's.
 func (s *Syncer) checkedOut(ctx context.Context, repo string, b boxSpec, out []byte, res *Result) error {
 	base, w := res.Base, filepath.Join(s.RemoteCode, repo)

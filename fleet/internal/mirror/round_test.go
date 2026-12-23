@@ -201,3 +201,33 @@ func TestSplitParts(t *testing.T) {
 		}
 	}
 }
+
+// refusing is a Remote that keeps the script and runs nothing.
+type refusing struct {
+	Remote
+	script *string
+}
+
+func (r refusing) Run(_ context.Context, script string) ([]byte, error) {
+	*r.script = script
+	return nil, context.Canceled
+}
+
+// A round of many repos is still one argument Linux takes (128 KiB).
+func TestRoundFitsOneArgument(t *testing.T) {
+	t.Parallel()
+	var script string
+	s := &Syncer{Host: "runner-1", RemoteCode: "/home/op/code", MirrorDir: "/srv/fleet/mirror", Remote: refusing{script: &script}}
+	repos, vars := make([]string, 64), make([]string, 64)
+	for i := range repos {
+		repos[i] = "a-repo-with-a-long-name-" + strings.Repeat("x", 20)
+		vars[i] = s.checkoutVars(repos[i], "main")
+	}
+	if _, err := s.boxAll(context.Background(), "checkout", repos, boxSpec{image: "img"}, vars, checkoutScript); err == nil {
+		t.Fatal("ran")
+	}
+	if len(script) == 0 || len(script) >= 128<<10 {
+		t.Errorf("%d repos make a script of %d bytes", len(repos), len(script))
+	}
+	t.Logf("%d bytes", len(script))
+}

@@ -71,7 +71,11 @@ func (s *Syncer) share(ctx context.Context, way int, limit time.Duration, repos 
 	if r == nil {
 		r = &round{asked: map[string]int{}, done: make(chan struct{})}
 		s.next[way] = r
-		go s.run(context.WithoutCancel(ctx), way, r)
+		life := s.Life
+		if life == nil {
+			life = context.WithoutCancel(ctx)
+		}
+		go s.run(life, way, r)
 	}
 	r.limit = max(r.limit, limit)
 	for _, repo := range repos {
@@ -230,11 +234,11 @@ func (s *Syncer) outAll(ctx context.Context, limit time.Duration, repos []string
 		if b, warn, err = s.prepBox(ctx); err != nil {
 			return err
 		}
-		cmds := make([]string, len(todo))
+		vars := make([]string, len(todo))
 		for i, repo := range todo {
-			cmds[i] = s.checkoutCmd(repo, bases[repo])
+			vars[i] = s.checkoutVars(repo, bases[repo])
 		}
-		parts, err = s.boxAll(ctx, "checkout", todo, b, cmds)
+		parts, err = s.boxAll(ctx, "checkout", todo, b, vars, checkoutScript)
 		return err
 	})
 	for i, repo := range todo {
@@ -283,11 +287,11 @@ func (s *Syncer) backAll(ctx context.Context, limit time.Duration, repos []strin
 		if b, warn, err = s.prepBox(ctx); err != nil {
 			return err
 		}
-		cmds := make([]string, len(repos))
+		vars := make([]string, len(repos))
 		for i, repo := range repos {
-			cmds[i] = "w=" + q(filepath.Join(s.RemoteCode, repo)) + "\n" + listScript
+			vars[i] = "w=" + q(filepath.Join(s.RemoteCode, repo)) + "\n"
 		}
-		parts, err = s.boxAll(ctx, "branches", repos, b, cmds)
+		parts, err = s.boxAll(ctx, "branches", repos, b, vars, listScript)
 		return err
 	})
 	for i, repo := range repos {
@@ -338,8 +342,9 @@ func (s *Syncer) listMirrors(ctx context.Context, repos []string, bases map[stri
 	return splitParts(out, len(repos))
 }
 
-// boxAll runs a script for each repo, one after another in one sandbox.
-func (s *Syncer) boxAll(ctx context.Context, what string, repos []string, b boxSpec, cmds []string) ([]part, error) {
+// boxAll runs script for each repo, led by its vars, one after another in one
+// sandbox. The script is sent once: Linux takes no argument over 128 KiB.
+func (s *Syncer) boxAll(ctx context.Context, what string, repos []string, b boxSpec, vars []string, script string) ([]part, error) {
 	name, of := repos[0], repos[0]
 	secs := s.boxSecs(ctx)
 	if n := len(repos); n > 1 {
@@ -347,15 +352,16 @@ func (s *Syncer) boxAll(ctx context.Context, what string, repos []string, b boxS
 		secs = max(secs/2, 1) // one that hangs leaves the others time
 	}
 	what += " of %s on " + s.Host
-	script := `r() { { e=$(timeout -s KILL ` + strconv.Itoa(secs) + ` sh -c "$2" 2>&1 >&4 4>&-); rc=$?
+	loop := "s=" + q(script) + `
+r() { { e=$(timeout -s KILL ` + strconv.Itoa(secs) + ` sh -c "$2$s" 2>&1 >&4 4>&-); rc=$?
 [ "$rc" = 0 ] || printf '%s' "$e" | tail -c 500
 printf '\nfleet-rc %s\n' "$rc"; } 4>&1 | sed "s/^/$1 /"; }
 `
-	for i, c := range cmds {
-		script += "r " + strconv.Itoa(i) + " " + q(c) + "\n"
+	for i, v := range vars {
+		loop += "r " + strconv.Itoa(i) + " " + q(v) + "\n"
 	}
 	name = boxName(name)
-	out, err := s.runBox(ctx, fmt.Sprintf(what, of), name, s.boxed(ctx, name, b, "sh -c "+q(script)))
+	out, err := s.runBox(ctx, fmt.Sprintf(what, of), name, s.boxed(ctx, name, b, "sh -c "+q(loop)))
 	if err != nil {
 		return nil, err
 	}

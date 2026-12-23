@@ -139,7 +139,7 @@ func (f *Fleet) initLinks(ctx context.Context) {
 		ssh := f.cfg.Hosts[h].SSH
 		l.syncers[h] = &mirror.Syncer{Host: h, Code: f.cfg.Code, RemoteCode: f.cfg.Code, MirrorDir: ssh.MirrorDir,
 			CodeUser: ssh.CodeUser, AgentUser: ssh.AgentUser, Remote: sp, Box: f.gitBoxOn(h),
-			Owns: f.ownsBranch(h), OwnsTask: f.ownsTask(h), TaskOf: f.branchTask(h), BaseOf: f.repoBase}
+			Owns: f.ownsBranch(h), OwnsTask: f.ownsTask(h), TaskOf: f.branchTask(h), BaseOf: f.repoBase, Life: ctx}
 		if lk, ok := l.set.Link(h); ok {
 			lk.Verify = f.checkUsers(l.syncers[h])
 		}
@@ -290,7 +290,9 @@ func (f *Fleet) syncOutNote(ctx context.Context, worker, repo string) (string, e
 			case <-time.After(time.Duration(try) * 2 * time.Second):
 			}
 		}
-		outs, rerr := s.SyncOut(ctx, syncTimeout, []string{repo})
+		wctx, cancel := context.WithTimeout(ctx, syncTimeout+time.Minute) // the wait for the host too
+		outs, rerr := s.SyncOut(wctx, syncTimeout, []string{repo})
+		cancel()
 		res := outs[repo].Result
 		if err = rerr; err == nil {
 			err = outs[repo].Err
