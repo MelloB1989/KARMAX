@@ -14,6 +14,9 @@ import (
 // benchAgent is the agent id and memory namespace of the throwaway world.
 const benchAgent = "contextbench"
 
+// seedEpoch is when a fact without a date of its own was recorded.
+var seedEpoch = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+
 // World is a throwaway store seeded from a set: a private temporary folder
 // with its own database, memory and home folder. Nothing outside it is read
 // or written while the bench runs.
@@ -39,14 +42,48 @@ func NewWorld(s *Set, log *zap.Logger) (*World, error) {
 		return nil, err
 	}
 	w := &World{Set: s, Dir: dir, Home: filepath.Join(dir, "home"), log: log}
-	if err := w.build(); err != nil {
+	if err := w.open(); err == nil {
+		err = w.seed()
+	}
+	if err != nil {
 		w.Close()
 		return nil, err
 	}
 	return w, nil
 }
 
-func (w *World) build() error {
+// Fork is a copy of the world, for one case: whatever a builder writes while
+// it runs (access counts, conversations, turns) cannot reach another case.
+func (w *World) Fork() (*World, error) {
+	dir, err := os.MkdirTemp("", "contextbench-")
+	if err != nil {
+		return nil, err
+	}
+	f := &World{Set: w.Set, Dir: dir, Home: filepath.Join(dir, "home"), log: w.log}
+	if err := os.CopyFS(dir, os.DirFS(w.Dir)); err == nil {
+		err = f.open()
+	} else {
+		f.Close()
+		return nil, err
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// settle closes the store, so its files can be copied whole.
+func (w *World) settle() error {
+	if w.Store == nil {
+		return nil
+	}
+	err := w.Store.Close()
+	w.Store = nil
+	return err
+}
+
+func (w *World) open() error {
 	memDir := filepath.Join(w.Home, ".karmax", "memory")
 	if err := os.MkdirAll(memDir, 0o700); err != nil {
 		return err
@@ -59,12 +96,16 @@ func (w *World) build() error {
 	w.Factory = memory.NewFactory(memDir, db, w.log)
 	w.Scopes = memory.NewScopes(w.Factory, db, benchAgent, benchAgent, w.log)
 	w.Org = w.Scopes.Global()
+	return nil
+}
+
+func (w *World) seed() error {
 	if w.Set.Profile != "" {
 		if err := w.Org.WriteProfile(w.Set.Profile); err != nil {
 			return fmt.Errorf("profile: %w", err)
 		}
 	}
-	for _, f := range w.Set.Facts {
+	for i, f := range w.Set.Facts {
 		m := w.Org
 		if f.Owner != "" {
 			m = w.Scopes.ForMember(f.Owner)
@@ -80,8 +121,18 @@ func (w *World) build() error {
 		if err := m.Write(e); err != nil {
 			return fmt.Errorf("fact %s: %w", f.ID, err)
 		}
+		// The store keeps whole seconds, and a search breaks ties in map
+		// order: facts written in the same second would rank at random. Each
+		// gets its own time, from when it happened where that is known.
+		created := seedEpoch.Add(time.Duration(i) * time.Minute)
+		if !e.OccurredAt.IsZero() {
+			created = e.OccurredAt.Add(time.Duration(i) * time.Minute)
+		}
+		if _, err := w.Store.DB().Exec(`UPDATE memory_entries SET created_at = ? WHERE id = ?`, created.UTC(), e.ID); err != nil {
+			return fmt.Errorf("fact %s: time: %w", f.ID, err)
+		}
 		if f.Pinned {
-			if err := db.SetMemoryPinned(e.ID, true); err != nil {
+			if err := w.Store.SetMemoryPinned(e.ID, true); err != nil {
 				return fmt.Errorf("fact %s: pin: %w", f.ID, err)
 			}
 		}
@@ -91,8 +142,6 @@ func (w *World) build() error {
 
 // Close removes the world.
 func (w *World) Close() error {
-	if w.Store != nil {
-		w.Store.Close()
-	}
+	w.settle()
 	return os.RemoveAll(w.Dir)
 }

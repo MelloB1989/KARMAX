@@ -65,6 +65,9 @@ type SurfaceResult struct {
 	// ByCategory is the failing case ids, by category then metric: the
 	// expected failures a baseline lists so they cannot be forgotten.
 	ByCategory map[string]map[string][]string `json:"by_category,omitempty"`
+	// Unstable is the cases whose repeated runs disagreed: the builder is
+	// not deterministic for them.
+	Unstable []string `json:"unstable,omitempty"`
 }
 
 // ErrSkip wraps the reason a surface cannot run yet.
@@ -81,9 +84,63 @@ func normalise(s string) string {
 	return strings.Join(strings.Fields(strings.ToLower(s)), " ")
 }
 
-// scoreSurface runs build on every case and scores the text it returns. The
-// text is dropped as soon as the case is scored.
-func scoreSurface(s *Set, name string, build func(Case) (string, error)) SurfaceResult {
+// outcome is how one case went in one build.
+type outcome struct {
+	err                             bool
+	tokens                          int
+	hit, missing                    int
+	leaked, stale, offered, counted bool
+}
+
+// judge scores one prompt against one case. The text is not kept.
+func judge(s *Set, c Case, text string) outcome {
+	o := outcome{tokens: (len(text) + 3) / 4}
+	for _, id := range c.MustHave {
+		f, _ := s.fact(id)
+		if present(text, f.needle()) {
+			o.hit++
+		} else {
+			o.missing++
+		}
+	}
+	for _, id := range c.MustNot {
+		f, _ := s.fact(id)
+		if !present(text, f.needle()) {
+			continue
+		}
+		o.offered = true
+		if f.SupersededBy != "" {
+			o.stale = true
+		} else if !c.Abstain {
+			o.leaked = true
+		}
+	}
+	return o
+}
+
+// worst merges two outcomes of the same case: a fact leaked in any run
+// leaked, and a needed fact missing in any run was missing.
+func worst(a, b outcome) outcome {
+	if b.missing > a.missing {
+		a.hit, a.missing = b.hit, b.missing
+	}
+	a.err = a.err || b.err
+	a.leaked = a.leaked || b.leaked
+	a.stale = a.stale || b.stale
+	a.offered = a.offered || b.offered
+	if b.tokens > a.tokens {
+		a.tokens = b.tokens
+	}
+	return a
+}
+
+// scoreSurface runs build on every case, repeat times, and scores the text it
+// returns; a case is judged by its worst run. The text is dropped as soon as
+// it is judged. A case whose runs disagree is listed as unstable.
+func scoreSurface(s *Set, name string, repeat int, build func(Case) (string, error)) SurfaceResult {
+	if repeat < 1 {
+		repeat = 1
+	}
 	r := SurfaceResult{Name: name, Failing: map[string][]string{}, ByCategory: map[string]map[string][]string{}}
 	fail := func(c Case, metric string) {
 		r.Failing[metric] = append(r.Failing[metric], c.ID)
@@ -95,56 +152,53 @@ func scoreSurface(s *Set, name string, build func(Case) (string, error)) Surface
 	var tokens []int
 	sc := &r.Scores
 	for _, c := range s.Cases {
-		text, err := build(c)
-		var skip ErrSkip
-		if errors.As(err, &skip) {
-			return SurfaceResult{Name: name, Skip: skip.Reason}
+		var o outcome
+		unstable := false
+		for i := 0; i < repeat; i++ {
+			text, err := build(c)
+			var skip ErrSkip
+			if errors.As(err, &skip) {
+				return SurfaceResult{Name: name, Skip: skip.Reason}
+			}
+			one := outcome{err: true}
+			if err == nil {
+				one = judge(s, c, text)
+			}
+			if i == 0 {
+				o = one
+				continue
+			}
+			if one.err != o.err || one.missing != o.missing || one.leaked != o.leaked || one.stale != o.stale || one.offered != o.offered {
+				unstable = true
+			}
+			o = worst(o, one)
 		}
 		sc.Cases++
-		if err != nil {
+		if unstable {
+			r.Unstable = append(r.Unstable, c.ID)
+		}
+		if o.err {
 			sc.Errors++
 			fail(c, MetricError)
 			continue
 		}
-		tokens = append(tokens, (len(text)+3)/4)
-
-		missing := 0
-		for _, id := range c.MustHave {
-			f, _ := s.fact(id)
-			sc.RequiredTotal++
-			if present(text, f.needle()) {
-				sc.RequiredHit++
-			} else {
-				missing++
-			}
-		}
-		if missing > 0 {
+		tokens = append(tokens, o.tokens)
+		sc.RequiredTotal += len(c.MustHave)
+		sc.RequiredHit += o.hit
+		if o.missing > 0 {
 			fail(c, MetricRequired)
 		}
-		var leaked, stale, offered bool
-		for _, id := range c.MustNot {
-			f, _ := s.fact(id)
-			if !present(text, f.needle()) {
-				continue
-			}
-			offered = true
-			if f.SupersededBy != "" {
-				stale = true
-			} else if !c.Abstain {
-				leaked = true
-			}
-		}
-		if leaked {
+		if o.leaked {
 			sc.Forbidden++
 			fail(c, MetricForbidden)
 		}
-		if stale {
+		if o.stale {
 			sc.Superseded++
 			fail(c, MetricSuperseded)
 		}
 		if c.Abstain {
 			sc.AbstainTotal++
-			if offered {
+			if o.offered {
 				fail(c, MetricAbstain)
 			} else {
 				sc.AbstainOK++
@@ -152,7 +206,7 @@ func scoreSurface(s *Set, name string, build func(Case) (string, error)) Surface
 		}
 		if c.Category == CatVisibility && c.Pair != "" && len(c.MustHave) > 0 {
 			sc.WithheldTotal++
-			if missing > 0 {
+			if o.missing > 0 {
 				sc.WithheldMiss++
 				fail(c, MetricWithheld)
 			}

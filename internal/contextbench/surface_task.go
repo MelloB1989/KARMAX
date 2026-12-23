@@ -21,9 +21,6 @@ type TaskSurface struct{}
 func (TaskSurface) Name() string { return "task" }
 
 func (TaskSurface) Build(ctx context.Context, w *World, c Case) (string, error) {
-	if _, err := os.Stat(filepath.Join(w.binDir(), "claude")); err != nil {
-		return "", fmt.Errorf("stand-in claude missing: %w", err)
-	}
 	t := &builtin.ClaudeCodeTool{AgentID: benchAgent, Namespace: benchAgent, MemoryMgr: w.Org,
 		DataDir: filepath.Join(w.Dir, "data")}
 	res, err := t.Execute(ctx, map[string]any{

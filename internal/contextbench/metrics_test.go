@@ -22,13 +22,13 @@ func metricSet() *Set {
 func TestScoreCountsEachMetric(t *testing.T) {
 	s := metricSet()
 	texts := map[string]string{
-		"1":  "ALPHA   fact only",          // b missing
-		"2":  "old price and new price",    // stale shown
-		"3a": "nothing",                    // allowed fact withheld
-		"3b": "secret xray leaked",         // forbidden
-		"4":  "alpha fact",                 // did not abstain
+		"1":  "ALPHA   fact only",       // b missing
+		"2":  "old price and new price", // stale shown
+		"3a": "nothing",                 // allowed fact withheld
+		"3b": "secret xray leaked",      // forbidden
+		"4":  "alpha fact",              // did not abstain
 	}
-	r := scoreSurface(s, "s", func(c Case) (string, error) { return texts[c.ID], nil })
+	r := scoreSurface(s, "s", 1, func(c Case) (string, error) { return texts[c.ID], nil })
 	sc := r.Scores
 	if sc.Forbidden != 1 || sc.Superseded != 1 {
 		t.Errorf("forbidden %d superseded %d, want 1 1", sc.Forbidden, sc.Superseded)
@@ -44,5 +44,21 @@ func TestScoreCountsEachMetric(t *testing.T) {
 	}
 	if got := r.Failing[MetricForbidden]; len(got) != 1 || got[0] != "3b" {
 		t.Errorf("forbidden ids %v", got)
+	}
+}
+
+func TestScoreTakesTheWorstRunAndMarksUnstable(t *testing.T) {
+	s := metricSet()
+	s.Cases = s.Cases[3:4] // 3b: x must not show
+	n := 0
+	r := scoreSurface(s, "s", 3, func(Case) (string, error) {
+		n++
+		if n == 2 {
+			return "secret xray", nil
+		}
+		return "", nil
+	})
+	if r.Scores.Forbidden != 1 || len(r.Unstable) != 1 || n != 3 {
+		t.Fatalf("forbidden %d unstable %v runs %d", r.Scores.Forbidden, r.Unstable, n)
 	}
 }

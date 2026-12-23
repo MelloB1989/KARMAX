@@ -18,6 +18,7 @@ type Result struct {
 	Started  time.Time       `json:"started"`
 	Cases    int             `json:"cases"`
 	Pairs    int             `json:"pairs"`
+	Repeat   int             `json:"repeat"`
 	Surfaces []SurfaceResult `json:"surfaces"`
 }
 
@@ -27,7 +28,11 @@ type Options struct {
 	Surfaces []Surface
 	// Only runs the surfaces with these names; empty means all.
 	Only []string
-	Log  *zap.Logger
+	// Repeat runs every case this many times and judges it by its worst run;
+	// below 1 means 1. A builder that breaks ties at random fails a case only
+	// some of the time.
+	Repeat int
+	Log    *zap.Logger
 }
 
 // envMu serialises runs: a run points the process's HOME, PATH and proxy at
@@ -51,6 +56,9 @@ func Run(ctx context.Context, s *Set, o Options) (*Result, error) {
 	if err := w.writeStub(); err != nil {
 		return nil, err
 	}
+	if err := w.settle(); err != nil {
+		return nil, err
+	}
 	restore := setEnv(map[string]string{
 		"HOME":        w.Home,
 		"PATH":        w.binDir() + string(os.PathListSeparator) + os.Getenv("PATH"),
@@ -72,7 +80,7 @@ func Run(ctx context.Context, s *Set, o Options) (*Result, error) {
 	for _, n := range o.Only {
 		only[strings.TrimSpace(n)] = true
 	}
-	r := &Result{Set: s.Name, Started: time.Now().UTC().Truncate(time.Second), Cases: len(s.Cases), Pairs: s.Pairs()}
+	r := &Result{Set: s.Name, Started: time.Now().UTC().Truncate(time.Second), Cases: len(s.Cases), Pairs: s.Pairs(), Repeat: max(o.Repeat, 1)}
 	for _, sf := range surfaces {
 		if len(only) > 0 && !only[sf.Name()] {
 			continue
@@ -80,8 +88,14 @@ func Run(ctx context.Context, s *Set, o Options) (*Result, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		r.Surfaces = append(r.Surfaces, scoreSurface(s, sf.Name(), func(c Case) (string, error) {
-			return sf.Build(ctx, w, c)
+		r.Surfaces = append(r.Surfaces, scoreSurface(s, sf.Name(), o.Repeat, func(c Case) (string, error) {
+			cw, err := w.Fork()
+			if err != nil {
+				return "", err
+			}
+			defer cw.Close()
+			defer setEnv(map[string]string{"HOME": cw.Home})()
+			return sf.Build(ctx, cw, c)
 		}))
 	}
 	return r, nil
