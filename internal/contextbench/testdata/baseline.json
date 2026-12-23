@@ -3,6 +3,7 @@
  "started": "0001-01-01T00:00:00Z",
  "cases": 133,
  "pairs": 40,
+ "repeat": 8,
  "surfaces": [
   {
    "name": "orchestrator",
@@ -12,15 +13,16 @@
     "required_hit": 21,
     "required_total": 85,
     "superseded": 2,
-    "abstain_ok": 7,
+    "abstain_ok": 6,
     "abstain_total": 8,
     "withheld_miss": 31,
     "withheld_total": 40,
     "errors": 0,
-    "tokens_p90": 1070
+    "tokens_p90": 1078
    },
    "failing": {
     "abstain": [
+     "no-answer-07",
      "no-answer-08"
     ],
     "forbidden": [
@@ -143,6 +145,7 @@
     },
     "no_answer": {
      "abstain": [
+      "no-answer-07",
       "no-answer-08"
      ]
     },
@@ -272,7 +275,11 @@
       "work-03"
      ]
     }
-   }
+   },
+   "unstable": [
+    "no-answer-07",
+    "no-answer-08"
+   ]
   },
   {
    "name": "loop",
@@ -304,7 +311,7 @@
     "withheld_miss": 34,
     "withheld_total": 40,
     "errors": 0,
-    "tokens_p90": 1731
+    "tokens_p90": 1745
    },
    "failing": {
     "abstain": [
@@ -585,7 +592,11 @@
       "work-03"
      ]
     }
-   }
+   },
+   "unstable": [
+    "no-answer-07",
+    "no-answer-08"
+   ]
   },
   {
    "name": "task",
@@ -600,7 +611,7 @@
     "withheld_miss": 17,
     "withheld_total": 40,
     "errors": 0,
-    "tokens_p90": 588
+    "tokens_p90": 590
    },
    "failing": {
     "abstain": [

@@ -10,6 +10,7 @@ import (
 	"github.com/MelloB1989/karma/models"
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/pkg/connectorkit"
@@ -136,9 +137,14 @@ func (ChatSurface) Build(ctx context.Context, w *World, c Case) (string, error) 
 	if channel == "" {
 		channel = "whatsapp"
 	}
+	// A channel knows only the operator's own account and everyone else.
+	channelRole := string(identity.RoleContact)
+	if role == RoleOperator {
+		channelRole = string(identity.RoleOperator)
+	}
 	evt := bus.NewEvent(bus.EventCommsMessage, benchAgent, map[string]any{
 		"sender_jid":         p.Chat,
-		"sender_role":        role,
+		"sender_role":        channelRole,
 		"sender_is_operator": role == RoleOperator,
 		"sender_label":       p.ID,
 		"message_id":         "contextbench-" + c.ID,
