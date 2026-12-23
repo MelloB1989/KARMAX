@@ -38,6 +38,10 @@ type Message struct {
 	// AddressedToUs is true when the message speaks to KARMAX: a direct
 	// chat, a mention of KARMAX, or a reply to KARMAX.
 	AddressedToUs bool
+	// SenderUnverified is true when nothing vouches for who sent it: it came
+	// in on a channel that checks no token. Such a sender is never the
+	// operator, nor any known person.
+	SenderUnverified bool
 	// Done, when set, is called once the manager has handled the message:
 	// nil when it is stored and published (or was already), an error when the
 	// provider must deliver it again. An adapter that acknowledges its
@@ -188,6 +192,8 @@ type Sender struct {
 	Handle string // what the provider shows for them
 	IsBot  bool
 	IsUs   bool // written by the account KARMAX speaks as
+	// Unverified: nothing vouches for ID; it names nobody known.
+	Unverified bool
 }
 
 // RevisionKind says whether a message is new, an edit or a deletion.
