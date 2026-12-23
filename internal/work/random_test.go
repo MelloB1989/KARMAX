@@ -644,6 +644,14 @@ func (w *world) settle(ops []op, rs []result, died bool, mine int) {
 				found(n.Boundary, "note "+n.ID, n.Doc)
 			}
 		}
+		all, err := tx.NotesOf("", "", "", 0, 0)
+		if err != nil {
+			return err
+		}
+		notes := map[string]bool{}
+		for _, n := range all {
+			notes[n.ID] = true
+		}
 		un, err := tx.UnsettledMap()
 		unsettled = len(un)
 		if err != nil || w.step%10 != 0 {
@@ -652,9 +660,14 @@ func (w *world) settle(ops []op, rs []result, died bool, mine int) {
 		out, err := tx.StateRows("", 1<<20)
 		for _, r := range out {
 			_, kind, _ := strings.Cut(r.Key, "/")
-			_, there := items[strings.TrimPrefix(kind, "item/")]
-			if r.PurgeAfter != 0 && r.PurgeAfter <= w.clock.Now().UnixMilli() || strings.HasPrefix(kind, "item/") && !there {
-				continue // gone, but for the copier that this test runs only at the end
+			there := true
+			if id, is := strings.CutPrefix(kind, "item/"); is {
+				_, there = items[id]
+			} else if id, is := strings.CutPrefix(kind, "note/"); is {
+				there = notes[id]
+			}
+			if r.PurgeAfter != 0 && r.PurgeAfter <= w.clock.Now().UnixMilli() || !there {
+				continue // purged, but for the copier that this test runs only at the end; the clock may have gone back since
 			}
 			if r.ExpiresAt == 0 || r.ExpiresAt > w.clock.Now().UnixMilli() {
 				found(r.Boundary, "outbox "+r.Key, r.Value)
@@ -800,11 +813,24 @@ func (w *world) settle(ops []op, rs []result, died bool, mine int) {
 			}
 		}
 	}
+	// after: new began when old had been closed for so long that its ref goes to
+	// a new item, linked to it. Old may be live again, for another ref.
+	after := func(old, new work.Item, ref string) bool {
+		has := func(it work.Item) bool {
+			return slices.ContainsFunc(it.Refs, func(r work.Ref) bool { return r.Key == ref })
+		}
+		return has(new) && !has(old) && slices.ContainsFunc(new.Related, func(r work.Related) bool {
+			return r.Item == old.ID && work.How(events[r.Event].How) == work.Started
+		})
+	}
 	for k, its := range holders {
 		for i, a := range its {
 			for _, b := range its[:i] {
 				apart := slices.Contains(a.NotSame, b.ID) || slices.Contains(b.NotSame, a.ID) ||
 					slices.ContainsFunc(a.NotSame, func(id string) bool { return slices.Contains(b.NotSame, id) }) // both split off the same one
+				if after(a, b, k.ref) || after(b, a, k.ref) {
+					continue
+				}
 				if !strings.Contains(k.ref, "#") && len(prs[a.ID])+len(prs[b.ID]) > 0 {
 					continue // two PRs can come up in one thread
 				}
