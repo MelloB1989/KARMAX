@@ -243,3 +243,41 @@ func TestGoogleChatSaysItsAudienceAndWhetherItSpeaksToUs(t *testing.T) {
 		}
 	}
 }
+
+// A channel without an inbound token refuses every post once tokens are
+// required, and accepts as before while they are not.
+func TestAChannelWithoutATokenRefusesWhenTokensAreRequired(t *testing.T) {
+	ch := New("bridge", nil, zap.NewNop())
+	post := func() int {
+		rec := httptest.NewRecorder()
+		ch.HandleInbound(rec, httptest.NewRequest("POST", "/comms/bridge", strings.NewReader(`{"text":"hello","user":"raj"}`)))
+		return rec.Code
+	}
+	if code := post(); code != http.StatusOK {
+		t.Fatalf("tokens not required: answered %d, want 200", code)
+	}
+	<-ch.in
+	t.Setenv("KARMAX_COMMS_REQUIRE_TOKEN", "1")
+	if code := post(); code != http.StatusUnauthorized {
+		t.Fatalf("tokens required: answered %d, want 401", code)
+	}
+	if len(ch.in) != 0 {
+		t.Fatal("a refused post reached the inbox")
+	}
+}
+
+// A post to a channel without a token names nobody: its sender is marked
+// unverified, and a post with the right token is not.
+func TestASenderOnAChannelWithoutATokenIsUnverified(t *testing.T) {
+	open := New("bridge", nil, zap.NewNop())
+	rec := httptest.NewRecorder()
+	open.HandleInbound(rec, httptest.NewRequest("POST", "/comms/bridge", strings.NewReader(`{"text":"hello","user":"raj"}`)))
+	if m := <-open.in; !m.SenderUnverified || !comms.Envelope(open, m).From.Unverified {
+		t.Fatalf("sender on a channel without a token is not marked unverified: %+v", m)
+	}
+	locked := New("bridge", map[string]string{"inbound_token": "tok"}, zap.NewNop())
+	locked.HandleInbound(httptest.NewRecorder(), httptest.NewRequest("POST", "/comms/bridge?token=tok", strings.NewReader(`{"text":"hello","user":"raj"}`)))
+	if m := <-locked.in; m.SenderUnverified {
+		t.Fatal("sender with the right token marked unverified")
+	}
+}
