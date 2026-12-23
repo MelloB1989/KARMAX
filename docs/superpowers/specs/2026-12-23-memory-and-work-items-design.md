@@ -423,7 +423,7 @@ knows who is speaking, and an answer uses only what that person may see.
 ### 11.1 One shape for every channel (track M)
 
 ```go
-type Inbound struct {
+type InboundMessage struct {
     ID, Channel, Account string
     Conversation         bus.Conversation
     Thread               string
@@ -435,8 +435,8 @@ type Inbound struct {
     Revision             Revision   // new | edited | deleted, with Of, the original's id
     At                   time.Time
 }
-Receive(ctx, Inbound) error             // nil only once stored; the adapter acknowledges after nil
-Send(ctx, Outbound) (Receipt, error)    // Receipt{ID, Conversation, At}; ErrRateLimited{After}, ErrRejected, ErrUnknownOutcome
+Receive(ctx, InboundMessage) error            // nil only once stored; the adapter acknowledges after nil
+Send(ctx, OutboundMessage) (Receipt, error)    // Receipt{ID, Conversation, At}; ErrRateLimited{After}, ErrRejected, ErrUnknownOutcome
 Capabilities() map[Capability]Support   // yes, or no with a reason
 ```
 
