@@ -208,11 +208,24 @@ func sendError(channel string, resp *http.Response, raw []byte) error {
 	return fmt.Errorf("%s: %w", why, comms.ErrUnknownOutcome)
 }
 
+// isThreadName reports whether a thread is a Google Chat thread's resource
+// name (spaces/…/threads/…), as an inbound message reports it, rather than a
+// key KARMAX chose.
+func isThreadName(thread string) bool {
+	return strings.HasPrefix(thread, "spaces/") && strings.Contains(thread, "/threads/")
+}
+
 // render shapes a message for the preset. It may split a long message (Discord
 // caps at 2000 characters) and may add a thread parameter to the URL.
 func (c *Channel) render(u, target, thread, content string) ([]map[string]any, string, string) {
 	switch c.preset {
 	case PresetGoogleChat:
+		if isThreadName(thread) {
+			// A thread a person started has a name and no key: a reply names
+			// it, or it would open a new thread under that name as a key.
+			u = withQuery(u, map[string]string{"messageReplyOption": "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"})
+			return []map[string]any{{"text": content, "thread": map[string]any{"name": thread}}}, thread, u
+		}
 		key := thread
 		if key == "" {
 			key = newKey()

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -61,6 +62,7 @@ func TestWebhookChatConforms(t *testing.T) {
 		comms.CapFullInbox:       comms.Supported(),
 		comms.CapTypedSend:       comms.Supported(),
 		comms.CapSendRecorded:    comms.Supported(),
+		comms.CapThreadReply:     comms.Supported(),
 	}, commstest.NotChecked))
 }
 
@@ -136,4 +138,38 @@ func (*fakeChatApp) SendChannel(t *testing.T) (comms.Channel, func() int) {
 	t.Cleanup(srv.Close)
 	// An incoming webhook takes text only: no file ever reaches it.
 	return New("acct-a", map[string]string{"preset": "googlechat", "url": srv.URL}, zap.NewNop()), func() int { return 0 }
+}
+
+// ThreadChannel is a channel over a fake Google Chat that reports the thread
+// each post landed in: the one it names, or the one its key opens.
+func (*fakeChatApp) ThreadChannel(t *testing.T) (comms.Channel, func() []string) {
+	var mu sync.Mutex
+	var landed []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Thread struct {
+				Name string `json:"name"`
+			} `json:"thread"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		thread := body.Thread.Name
+		if thread == "" {
+			thread = "key:" + r.URL.Query().Get("threadKey")
+		}
+		mu.Lock()
+		landed = append(landed, thread)
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	ch := New("acct-a", map[string]string{"preset": "googlechat", "url": srv.URL}, zap.NewNop())
+	return ch, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), landed...)
+	}
+}
+
+func (*fakeChatApp) ThreadOf(it commstest.Item) string {
+	return "spaces/" + it.Chat + "/threads/" + it.Thread
 }

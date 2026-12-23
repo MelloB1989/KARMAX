@@ -74,6 +74,7 @@ var checks = map[comms.Capability]func(*testing.T, Harness){
 	comms.CapFullInbox:       checkFullInbox,
 	comms.CapTypedSend:       checkTypedSend,
 	comms.CapSendRecorded:    checkSendRecorded,
+	comms.CapThreadReply:     checkThreadReply,
 }
 
 func deliver(t *testing.T, h Harness, it Item) comms.InboundMessage {
