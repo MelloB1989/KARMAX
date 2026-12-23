@@ -307,7 +307,7 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 			wg.Add(1)
 			go func(h string) {
 				defer wg.Done()
-				samples, err := f.HostStats(ctx, h)
+				samples, err := f.hostStats(ctx, h) // hostnote.go
 				if err != nil {
 					f.tickErr(fmt.Sprintf("docker stats on %s: %v", h, err))
 					return

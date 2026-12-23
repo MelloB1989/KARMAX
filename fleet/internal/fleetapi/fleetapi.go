@@ -43,7 +43,9 @@ type Snapshot struct {
 	Today   Today     `json:"today"`
 	Hosts   []Host    `json:"hosts"` // a guest's: only its lent containers
 	Fleetd  Fleetd    `json:"fleetd"`
-	Knocks  int       `json:"knocks"` // devices that asked for access and are not tagged; admins only
+	// BuildHosts is where jobs run; a guest's snapshot has none.
+	BuildHosts []BuildHostState `json:"build_hosts,omitempty"`
+	Knocks     int              `json:"knocks"` // devices that asked for access and are not tagged; admins only
 }
 
 // Me is the caller, as fleetd sees it.
@@ -204,6 +206,20 @@ type Host struct {
 	Containers []Container `json:"containers"`
 	Link       *HostLink   `json:"link,omitempty"` // links.go: fleetd's ssh link, when the host has one
 }
+
+// BuildHostState is whether a build host answers, and why not.
+type BuildHostState struct {
+	Name      string    `json:"name"`
+	Reachable bool      `json:"reachable"`
+	Waking    bool      `json:"waking,omitempty"`
+	Asleep    bool      `json:"asleep,omitempty"` // stopped; a job that needs it wakes it
+	Disabled  bool      `json:"disabled,omitempty"`
+	Error     string    `json:"error,omitempty"` // one line that says what to do
+	SeenAt    time.Time `json:"seen_at,omitzero"`
+}
+
+// AsleepNote is how a build host that is Asleep reads.
+const AsleepNote = "asleep · wakes on demand"
 
 // Container is one agent container's resources.
 type Container struct {

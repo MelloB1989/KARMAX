@@ -284,6 +284,11 @@ func (f *Fleet) buildSnapshot(now time.Time, seq uint64) *fullSnapshot {
 		}
 	}
 	s.Hosts = f.hostsView(now)
+	if f.cfg.Compute.On() {
+		for _, name := range f.cfg.BuildHostNames() {
+			s.BuildHosts = append(s.BuildHosts, f.buildHostState(name, now))
+		}
+	}
 	w := f.watch
 	w.mu.Lock()
 	s.Fleetd = fleetapi.Fleetd{Version: f.Version, Started: f.Started, TickAt: w.tickAt, TickMS: w.tickMS,

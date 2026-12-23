@@ -135,3 +135,29 @@ func TestAWakingBuildHostSaysSo(t *testing.T) {
 		t.Errorf("an awake host shows %q", got)
 	}
 }
+
+func TestABuildHostAsleepIsAStateNotAnError(t *testing.T) {
+	t.Parallel()
+	th := NewTheme(true)
+	missing := "image fleet:1 not on build-1: fleetctl image ship build-1"
+	for _, tc := range []struct {
+		name string
+		b    fleetapi.BuildHostState
+		want string
+	}{
+		{"asleep", fleetapi.BuildHostState{Name: "build-1", Asleep: true}, "○ build-1    asleep · wakes on demand"},
+		{"waking", fleetapi.BuildHostState{Name: "build-1", Waking: true, Error: "no answer in 30s"}, "◐ build-1    waking"},
+		{"up", fleetapi.BuildHostState{Name: "build-1", Reachable: true}, "✓ build-1    up"},
+		{"image missing", fleetapi.BuildHostState{Name: "build-1", Reachable: true, Error: missing}, "✕ build-1    " + missing},
+	} {
+		if got := ansi.Strip(buildHostLine(th, tc.b)); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	if got := ansi.Strip(hostLoad(th, fleetapi.BuildHostLoad{Name: "build-1", Asleep: true}, 120)); !strings.Contains(got, fleetapi.AsleepNote) || strings.Contains(got, "▲") {
+		t.Errorf("the compute view shows %q", got)
+	}
+	if got := ansi.Strip(hostLoad(th, fleetapi.BuildHostLoad{Name: "build-1", Error: missing}, 120)); !strings.Contains(got, missing) {
+		t.Errorf("the compute view shows %q", got)
+	}
+}

@@ -41,3 +41,19 @@ func TestTheJobsTableSaysWhichHostIsWaking(t *testing.T) {
 		}
 	}
 }
+
+func TestTheJobsTableSaysWhichHostIsAsleepAndWhatIsWrong(t *testing.T) {
+	var out strings.Builder
+	b := &fleetapi.JobBoard{Hosts: []fleetapi.BuildHostLoad{{Name: "build-1", Asleep: true}, {Name: "build-2", Error: "no answer in 30s"}}}
+	if err := jobsTable(&out, b, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{fleetapi.AsleepNote, "build-2: no answer in 30s"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in:\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "build-1: ") {
+		t.Errorf("a sleeping host is an error:\n%s", out.String())
+	}
+}

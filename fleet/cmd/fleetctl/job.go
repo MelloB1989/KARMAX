@@ -363,6 +363,10 @@ func jobsTable(w io.Writer, b *fleetapi.JobBoard, now time.Time) error {
 		switch {
 		case h.Waking:
 			up = "waking " + h.Name
+		case h.Asleep:
+			up = fleetapi.AsleepNote
+		case h.Error != "":
+			up = "error"
 		case !h.Reachable:
 			up = "no"
 		}
@@ -371,6 +375,11 @@ func jobsTable(w io.Writer, b *fleetapi.JobBoard, now time.Time) error {
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%d\t%g/%g\t%g/%gG\t%g/%gG\t%.1fG (%d)\n", h.Name, up, h.Jobs, h.UsedCPU, h.CPU,
 			h.UsedMemGB, h.MemGB, h.UsedDiskGB, h.DiskGB, h.CacheGB, h.CacheEntries)
+	}
+	for _, h := range b.Hosts {
+		if h.Error != "" && !h.Waking {
+			fmt.Fprintf(tw, "%s: %s\n", h.Name, h.Error)
+		}
 	}
 	fmt.Fprintln(tw)
 	fmt.Fprintln(tw, "JOB\tSTATE\tKIND\tAGENT\tTASK\tHOST\tAGE\tCMD")

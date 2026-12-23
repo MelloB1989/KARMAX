@@ -107,8 +107,32 @@ func (o *hosts) View(c *Ctx, w, h int) string {
 	if len(c.Snap.Hosts) == 0 {
 		out = append(out, "", t.Muted.Render("no host samples yet"))
 	}
+	if len(c.Snap.BuildHosts) > 0 {
+		out = append(out, "", t.Title.Render("Build hosts"))
+		for _, b := range c.Snap.BuildHosts {
+			out = append(out, "  "+buildHostLine(t, b))
+		}
+	}
 	o.off = max(0, min(o.off, len(out)-h))
 	return fillBody(out[o.off:], w, h)
+}
+
+// buildHostLine is whether a build host answers; one asleep is a state, not an error.
+func buildHostLine(t *Theme, b fleetapi.BuildHostState) string {
+	name := Fit(b.Name, 10) + " "
+	switch {
+	case b.Disabled:
+		return t.Muted.Render("○ " + name + "disabled")
+	case b.Waking:
+		return paint(t.Amber, "◐ ") + t.Strong.Render(name) + paint(t.Amber, "waking")
+	case b.Asleep:
+		return t.Muted.Render("○ " + name + fleetapi.AsleepNote)
+	case b.Error != "":
+		return t.Danger.Render("✕ ") + t.Strong.Render(name) + t.Danger.Render(b.Error)
+	case !b.Reachable:
+		return t.Muted.Render("○ " + name + "no answer yet")
+	}
+	return paint(t.Green, "✓ ") + t.Strong.Render(name) + t.Muted.Render("up")
 }
 
 func containerLine(t *Theme, s *fleetapi.Snapshot, hs fleetapi.Host, ct fleetapi.Container, now time.Time, sparkW int) string {
