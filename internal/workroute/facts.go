@@ -132,7 +132,10 @@ func fromChat(evt bus.Event) (Event, Skip) {
 	}
 	// In a direct chat a thread is only how the channel files its messages.
 	if in.InThread && in.Thread != "" && in.Audience != comms.AudienceDM {
-		ev.InThread, ev.ReplyTo = true, []string{in.Thread}
+		ev.InThread = true
+		if len(ev.ReplyTo) == 0 {
+			ev.ReplyTo = []string{in.Thread}
+		}
 		ev.Refs = []work.Ref{{Kind: work.RefThread, Key: in.Conversation.Key() + "/" + in.Thread}}
 	}
 	return ev, ""
