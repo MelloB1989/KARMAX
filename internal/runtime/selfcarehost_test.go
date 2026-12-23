@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,9 +16,12 @@ import (
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/recipes"
 	"github.com/MelloB1989/karmax/internal/reflex"
+	"github.com/MelloB1989/karmax/internal/selfcare"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/internal/work"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 func selfcareRuntime(t *testing.T) *KarmaxRuntime {
@@ -106,9 +110,14 @@ func TestAnUnpaidDecisionServiceReachesTheOperator(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	var mirrored []builtin.MirrorEvent
+	builtin.SetMirrorHook(func(ev builtin.MirrorEvent) { mirrored = append(mirrored, ev) })
+	defer builtin.SetMirrorHook(nil)
+
 	rt := selfcareRuntime(t)
+	rt.log = tappedLog()
 	var err error
-	rt.reflex, err = reflex.New(reflex.Config{Enabled: true, APIKey: "test-key", BaseURL: srv.URL, Timeout: 2 * time.Second}, zap.NewNop())
+	rt.reflex, err = reflex.New(reflex.Config{Enabled: true, APIKey: "test-key", BaseURL: srv.URL, Timeout: 2 * time.Second}, rt.log)
 	if err != nil || rt.reflex == nil {
 		t.Fatalf("reflex: %v, %v", rt.reflex, err)
 	}
@@ -139,11 +148,67 @@ func TestAnUnpaidDecisionServiceReachesTheOperator(t *testing.T) {
 	if err != nil || len(notes) != 1 || !strings.Contains(notes[0].Body, "pay") {
 		t.Errorf("notifications = %+v, %v", notes, err)
 	}
+	// Marked urgent, or the mirror would ask the model that is down whether it
+	// is, and leave it in the app.
+	if len(mirrored) != 1 || !mirrored[0].Urgent {
+		t.Errorf("mirrored %+v", mirrored)
+	}
+	// And telling it asked nobody.
+	before := calls
+	if err := h.tell(context.Background(), "another", "text"); err != nil || calls != before {
+		t.Errorf("telling the operator made %d calls, %v", calls-before, err)
+	}
+	// What the check itself logged about the outage is no fault of its own.
+	time.Sleep(5100 * time.Millisecond)
 	if err := h.checker.Step(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if notes, _ := rt.store.ListNotifications(10); len(notes) != 1 {
-		t.Errorf("told %d times", len(notes))
+	if notes, _ := rt.store.ListNotifications(10); len(notes) != 2 {
+		t.Errorf("%d notifications", len(notes))
+	}
+	if n := rows(t, rt, "work_items"); n != 1 {
+		t.Errorf("%d items", n)
+	}
+}
+
+// tappedLog is the logger as karmax start makes it, printing nowhere.
+func tappedLog() *zap.Logger {
+	return selfcare.Tap(zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.AddSync(io.Discard), zap.DebugLevel), zap.AddCaller()))
+}
+
+// An outage that is nobody's to pay for: found by its failures alone. Events
+// that were let through without a call are neither failures nor successes.
+func TestADecisionServiceThatIsDownIsOneFault(t *testing.T) {
+	t.Setenv("KARMAX_SELFCHECK", "1")
+	t.Setenv("KARMAX_WORK", "on")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	rt := selfcareRuntime(t)
+	rt.log = tappedLog()
+	var err error
+	rt.reflex, err = reflex.New(reflex.Config{Enabled: true, APIKey: "test-key", BaseURL: srv.URL, Timeout: 2 * time.Second,
+		Kinds: []string{string(bus.EventCommsMessage)}}, rt.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := rt.newSelfcare()
+	for i := 0; i < 6; i++ { // the breaker opens after three
+		rt.reflex.Screen(context.Background(), bus.NewEvent(bus.EventCommsMessage, "main", map[string]any{"content": "hello"}), reflex.Hint{})
+		rt.reflex.Screen(context.Background(), bus.NewEvent(bus.EventScheduledJob, "main", nil), reflex.Hint{})
+	}
+	time.Sleep(5100 * time.Millisecond)
+	if err := h.checker.Step(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	items, err := work.New(rt.store, work.Options{Mode: work.On}).List(context.Background(), work.Query{Boundary: "self"})
+	if err != nil || len(items) != 1 || items[0].Severity != "high" || items[0].Owner.Kind != "" {
+		t.Fatalf("items = %+v, %v", items, err)
+	}
+	faults, err := rt.store.SelfcareRows("fault")
+	if err != nil || len(faults) != 1 || !strings.Contains(faults[0].Doc, `"count":3,`) || !strings.Contains(faults[0].Doc, `"successes":0`) {
+		t.Errorf("faults = %+v, %v", faults, err)
 	}
 }
 

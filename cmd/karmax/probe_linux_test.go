@@ -250,6 +250,10 @@ func fileHash(t *testing.T, path string) string {
 
 func TestTheProbeAnswersAndCallsNobody(t *testing.T) {
 	cfg, db := busyInstall(t)
+	const install = "0123456789abcdef01234567"
+	if err := os.WriteFile(filepath.Join(filepath.Dir(cfg), ".install-id"), []byte(install+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	was := waiting(t, db)
 	before := fileHash(t, db)
 	wal := fileHash(t, db+"-wal")
@@ -264,6 +268,9 @@ func TestTheProbeAnswersAndCallsNobody(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Errorf("it sent to %q", got)
+	}
+	if strings.Contains(out, install) || !strings.Contains(out, "install ") {
+		t.Errorf("it ran under the id of the install it was copied from:\n%s", out)
 	}
 	if fileHash(t, db) != before || fileHash(t, db+"-wal") != wal {
 		t.Error("the database in use was changed")

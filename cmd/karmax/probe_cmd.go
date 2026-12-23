@@ -93,6 +93,16 @@ func runProbe(ctx context.Context, cfgFile, db string, out io.Writer) (err error
 		return fmt.Errorf("database: %w", err)
 	}
 	cfg.Karmax.DataDir, cfg.Database.URL = dir, copied
+	// An install id of its own, where the daemon keeps one, so nothing here
+	// can pass for the install it was copied from.
+	b := make([]byte, 28)
+	if _, err := rand.Read(b); err != nil {
+		return err
+	}
+	token, install := hex.EncodeToString(b[:16]), hex.EncodeToString(b[16:])
+	if err := os.WriteFile(filepath.Join(dir, ".install-id"), []byte(install+"\n"), 0o600); err != nil {
+		return err
+	}
 
 	// Twice: every start after the first meets a schema already migrated.
 	log := zap.NewNop()
@@ -127,11 +137,6 @@ func runProbe(ctx context.Context, cfgFile, db string, out io.Writer) (err error
 	if err != nil {
 		return err
 	}
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return err
-	}
-	token := hex.EncodeToString(b)
 	events := bus.NewLog(st, store.DefaultWorkspace, log)
 	srv := api.New(ln.Addr().String(), ln.Addr().(*net.TCPAddr).Port, token, "", agent.NewRegistry(events, st, log),
 		st, scheduler.New(st, events, log), mem, cfg, log)
@@ -145,7 +150,7 @@ func runProbe(ctx context.Context, cfgFile, db string, out io.Writer) (err error
 	if n := asked.Load(); n != 0 {
 		return fmt.Errorf("memory was asked %d times by a daemon doing nothing", n)
 	}
-	fmt.Fprintf(out, "probe ok: config checked, database copied and migrated, API answered (version %s)\n", Version)
+	fmt.Fprintf(out, "probe ok: config checked, database copied and migrated, API answered (version %s, install %s)\n", Version, install)
 	return nil
 }
 
