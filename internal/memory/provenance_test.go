@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -155,5 +156,132 @@ func TestReplacingFactsLeavesTheRest(t *testing.T) {
 	}
 	if got, ok := replaceFacts(doc, []string{"Opening fact."}, "New opening.", "x"); !ok || !strings.HasPrefix(got, "New opening.\n\n## A") {
 		t.Errorf("replace the opening: %v %q", ok, got)
+	}
+}
+
+func (r *outRig) sourceRows() (n int) {
+	r.t.Helper()
+	if err := r.db.DB().QueryRow(`SELECT COUNT(*) FROM memory_sources`).Scan(&n); err != nil {
+		r.t.Fatal(err)
+	}
+	return n
+}
+
+// A loop's log is the operator's whether or not that is written down, and it
+// has a line for every run.
+func TestALoopsLogKeepsNoSources(t *testing.T) {
+	for _, outbox := range []bool{false, true} {
+		r := newOutRig(t)
+		r.restart(outbox)
+		for i := range 20 {
+			if err := r.m.Write(LoopLog("ticker", fmt.Sprintf("tick %d done", i))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n := r.sourceRows(); n != 0 {
+			t.Errorf("outbox %v: %d rows for 20 lines", outbox, n)
+		}
+	}
+}
+
+// There is a row for each fact held and for no other, however long it goes on.
+func TestSourcesAreBoundedByTheFactsHeld(t *testing.T) {
+	ctx := context.Background()
+	for _, outbox := range []bool{false, true} {
+		r := newOutRig(t)
+		r.restart(outbox)
+		r.save("kestrel", "Kestrel is the billing service.")
+		r.save("heron", "Heron is the search service.")
+		for i := range 30 {
+			day := fmt.Sprintf("The Kestrel release moved to day %d.", i)
+			r.save("kestrel", day)
+			r.save("heron", fmt.Sprintf("Heron runs version %d.", i))
+			r.settle()
+			r.clock.advance(2 * time.Hour)
+			slug := ""
+			for _, f := range splitFacts(r.st.doc(kpath)) {
+				if f.body == day {
+					slug = serverSlug(f.header)
+				}
+			}
+			if i%2 == 0 {
+				if err := r.m.Forget(kpath + "#" + slug); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := r.m.Correct(ctx, kpath+"#"+slug, "Kestrel ships when it is ready."); err != nil {
+				t.Fatal(err)
+			}
+			if i%3 == 0 {
+				if err := r.m.Forget("facts/context/heron.md"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.settle()
+			r.clock.advance(2 * time.Hour)
+			r.pass()
+		}
+		facts := CountFacts(r.st.doc(kpath))
+		if d := r.st.doc("facts/context/heron.md"); d != "" {
+			facts += CountFacts(d)
+		}
+		if n := r.sourceRows(); n > facts {
+			t.Errorf("outbox %v: %d rows for %d facts", outbox, n, facts)
+		}
+	}
+}
+
+// The store ends a task by itself, so what is left of it is found by looking.
+func TestMaintenanceDropsTheSourcesOfDocumentsThatAreGone(t *testing.T) {
+	r := newOutRig(t)
+	r.restart(false)
+	r.save("kestrel", kestrel)
+	r.save("heron", "Heron is the search service.")
+	other := NewManager("other", "other-ns", t.TempDir(), r.db, zap.NewNop())
+	t.Cleanup(other.Stop)
+	if err := other.Write(fact("kestrel", kestrel)); err != nil {
+		t.Fatal(err)
+	}
+	r.st.set(func() { delete(r.st.files, "facts/context/heron.md") })
+	r.m.Maintain()
+	if n := r.sourceRows(); n != 3 {
+		t.Errorf("%d rows: one was dropped before the store could be sure to show its document", n)
+	}
+	r.clock.advance(48 * time.Hour)
+	r.m.Maintain()
+	if n := r.sourceRows(); n != 2 {
+		t.Errorf("%d rows, want those of the two documents there are", n)
+	}
+	if got := r.m.SourceOfFacts([]string{kpath}); got.Channel != "test" {
+		t.Errorf("the fact that is held lost its source: %+v", got)
+	}
+}
+
+func TestTheLocalStoreDropsTheSourcesOfWhatItForgets(t *testing.T) {
+	r := newOutRig(t)
+	m := NewManager("a", "local", t.TempDir(), r.db, zap.NewNop())
+	t.Cleanup(m.Stop)
+	past := time.Now().Add(-time.Hour)
+	for i, e := range []MemoryEntry{fact("a", "One."), fact("b", "Two."), fact("c", "Three.")} {
+		if i == 1 {
+			e.ExpiresAt = &past
+		}
+		if err := m.Write(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := m.Recent(5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range all {
+		if e.Content == "One." {
+			if err := m.Forget(e.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	m.Maintain()
+	if n := r.sourceRows(); n != 1 {
+		t.Errorf("%d rows for one fact", n)
 	}
 }

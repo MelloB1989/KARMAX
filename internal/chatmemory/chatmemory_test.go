@@ -53,9 +53,11 @@ type fakeMemory struct {
 	multi     map[string]bool // handles that name a document of several facts
 }
 
-func (f *fakeMemory) SearchWith(string, int, memory.SearchOpts) ([]memory.SearchResult, error) {
-	return f.hits, nil
+func (f *fakeMemory) Recall(context.Context, memory.Query, memory.Asker) (memory.Recalled, error) {
+	return memory.Recalled{Results: f.hits}, nil
 }
+
+func (f *fakeMemory) SourceOfFacts([]string) memory.Source { return memory.Internal("test") }
 
 func (f *fakeMemory) Write(e memory.MemoryEntry) error {
 	f.mu.Lock()

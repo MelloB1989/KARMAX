@@ -275,6 +275,7 @@ func (m *Manager) replace(ctx context.Context, of held, entry MemoryEntry, why s
 		return "", errors.Join(err, m.db.DropMemoryHistory(past.ID))
 	}
 	m.recordSource(of.path, entry.Content, entry.Source)
+	m.factsLeft(of.path)
 	return "", nil
 }
 

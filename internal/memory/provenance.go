@@ -190,21 +190,122 @@ func (s Source) tags() []string {
 	return append([]string{"work:" + s.Item}, s.Refs...)
 }
 
-// sourceRow is the record of one fact's source.
-func (m *Manager) sourceRow(handle, text string, s Source, now time.Time) *store.MemorySourceRow {
+// sourceRows are the records of where the facts in a text came from: none for
+// a line of a loop's log, which is the operator's anyway and comes with every
+// run.
+func (m *Manager) sourceRows(handle, text string, s Source, now time.Time) []store.MemorySourceRow {
+	if IsLoopLogPath(handle) {
+		return nil
+	}
 	s.Audience = s.audience()
 	raw, _ := json.Marshal(s)
-	doc, fact := docKey(m.namespace, handle), factHash(text)
-	return &store.MemorySourceRow{ID: shortHash(doc, fact, s.Audience, s.Boundary), Doc: doc, Fact: fact,
-		Audience: s.Audience, Boundary: s.Boundary, Source: string(raw), At: now.UnixMilli()}
+	doc := docKey(m.namespace, handle)
+	var out []store.MemorySourceRow
+	for fact := range hashesOf(textsOf(prefixRe.ReplaceAllString(text, ""))) {
+		out = append(out, store.MemorySourceRow{ID: shortHash(doc, fact, s.Audience, s.Boundary), Namespace: m.namespace, Doc: doc, Fact: fact,
+			Audience: s.Audience, Boundary: s.Boundary, Source: string(raw), At: now.UnixMilli()})
+	}
+	return out
 }
 
 // recordSource keeps where a stored fact came from. A failure costs only that
 // others may not be told the fact, so it does not fail the write.
 func (m *Manager) recordSource(handle, text string, s Source) {
-	if err := m.db.AddMemorySource(*m.sourceRow(handle, text, s, time.Now())); err != nil {
+	if err := m.db.AddMemorySources(m.sourceRows(handle, text, s, time.Now())); err != nil {
 		m.log.Warn("memory: could not record where a fact came from; it stays the operator's only", zap.String("path", handle), zap.Error(err))
 	}
+}
+
+// pruneSources drops the records of facts that left a document. doc is what it
+// says now, and only records from before then are judged by it.
+func pruneSources(db *store.Store, log *zap.Logger, namespace, handle, doc string, before time.Time) {
+	rows, err := db.MemorySources([]string{docKey(namespace, handle)})
+	held := hashesOf(textsOf(doc))
+	var gone []string
+	for _, r := range rows {
+		if !held[r.Fact] && r.At < before.UnixMilli() {
+			gone = append(gone, r.ID)
+		}
+	}
+	if err == nil {
+		err = db.DropMemorySources(gone)
+	}
+	if err != nil {
+		log.Warn("memory: could not drop the sources of forgotten facts", zap.String("path", handle), zap.Error(err))
+	}
+}
+
+// factsLeft prunes the sources of a document whose facts were just removed or
+// replaced.
+func (m *Manager) factsLeft(handle string) {
+	m.mu.Lock()
+	remote := m.remote
+	m.mu.Unlock()
+	file, _, _ := strings.Cut(handle, "#")
+	now := remote.clock().Add(time.Millisecond)
+	if remote == nil {
+		e, err := m.Load(context.Background(), file)
+		if err != nil {
+			return
+		}
+		doc := ""
+		if e != nil {
+			doc = prefixRe.ReplaceAllString(e.Content, "")
+		}
+		pruneSources(m.db, m.log, m.namespace, file, doc, now)
+		return
+	}
+	if out := remote.outboxed(); out != nil {
+		if rows, err := out.unsaved(m.namespace); err != nil || len(forPath(rows, file)) > 0 {
+			return // the outbox does this once they are settled
+		}
+	}
+	if w, ok := remote.pendingFor(file); ok && (w.gone || strings.TrimSpace(w.stored.Content) != "") {
+		pruneSources(m.db, m.log, m.namespace, file, w.stored.Content, now)
+	}
+}
+
+const (
+	// sweepEvery is how often records are compared with the documents there are.
+	sweepEvery = 24 * time.Hour
+	// sweepAge is how old a record must be to be judged by such a list, which
+	// may be from before the document it belongs to.
+	sweepAge = 24 * time.Hour
+)
+
+// sweepSources drops the records of documents that ended without KARMAX, such
+// as a task the store expired.
+func (m *Manager) sweepSources(ctx context.Context, remote *gitloomBackend) error {
+	live, before := map[string]bool{docKey(m.namespace, notesDoc): true}, remote.clock()
+	if remote != nil {
+		before = before.Add(-sweepAge)
+		all, err := remote.survey(ctx, 0)
+		if err != nil || len(all) == 0 {
+			return err // nothing at all is more likely a fault than the truth
+		}
+		for _, e := range all {
+			live[docKey(m.namespace, e.ID)] = true
+		}
+	} else {
+		all, err := m.db.ListMemoryEntries(m.namespace, 1<<30)
+		if err != nil {
+			return err
+		}
+		for _, e := range all {
+			live[docKey(m.namespace, e.ID)] = true
+		}
+	}
+	rows, err := m.db.MemorySourcesBefore(m.namespace, before.UnixMilli())
+	if err != nil {
+		return err
+	}
+	var gone []string
+	for _, r := range rows {
+		if !live[r.Doc] {
+			gone = append(gone, r.ID)
+		}
+	}
+	return m.db.DropMemorySources(gone)
 }
 
 // factSources are the recorded sources by document and fact.
@@ -239,11 +340,21 @@ func (m *Manager) factSources(handles []string) (factSources, error) {
 // of their audiences. Ask before the originals are forgotten.
 func (m *Manager) SourceOfFacts(handles []string) Source {
 	unknown := Source{Audience: AudienceOperator}
+	var of []Source
+	handles = slices.DeleteFunc(slices.Clone(handles), func(h string) bool {
+		r, queued, err := m.queuedRow(h)
+		if queued && err == nil {
+			of = append(of, r.entry.Source) // it says so itself
+		}
+		return queued && err == nil
+	})
+	if len(handles) == 0 && len(of) > 0 {
+		return Narrowest(of...)
+	}
 	known, err := m.factSources(handles)
 	if err != nil || len(handles) == 0 {
 		return unknown
 	}
-	var of []Source
 	for _, h := range handles {
 		if known[docKey(m.namespace, h)] == nil {
 			return unknown

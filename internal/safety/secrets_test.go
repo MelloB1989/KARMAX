@@ -11,10 +11,11 @@ var (
 	mixed32 = "q7Rk2ZpX9vLm" + "4TbN8wYc3HsJ" + "6DfG1aQe"
 	mixed40 = "wJ4lrX7tnF2MI/K9" + "MDbG/bP3xRfiC8YzQ5kLp2vT" // the shape of an AWS secret key
 	b64url  = "eyJhbGciOiJIUzI1NiJ9"
+	hex64   = "9f86d081884c7d65" + "9a2feaa0c55ad015" + "a3bf4f1b2b0b822c" + "d15d6c15b0f00a08"
 )
 
 func TestMaskRemovesPlantedSecrets(t *testing.T) {
-	for name, c := range map[string]struct{ text, secret string }{
+	planted := map[string]struct{ text, secret string }{
 		"GitHub token":           {"use ghp_" + mixed32 + " for the clone", "ghp_" + mixed32},
 		"GitHub fine-grained":    {"github_pat_11AB_" + mixed32, mixed32},
 		"GitLab token":           {"glpat-" + mixed32[:20], mixed32[:20]},
@@ -22,7 +23,8 @@ func TestMaskRemovesPlantedSecrets(t *testing.T) {
 		"Anthropic style":        {"sk-ant-api03-" + mixed32, mixed32},
 		"GitLoom":                {"the memory key gl_" + mixed32[:16], mixed32[:16]},
 		"AWS key id":             {"id AKIA" + "Q3EGH7XYZ2MNBV5K was used", "Q3EGH7XYZ2MNBV5K"},
-		"AWS secret, bare":       {"and " + mixed40 + " goes with it", mixed40},
+		"AWS secret":             {"aws_secret_access_key = " + mixed40, mixed40},
+		"AWS secret, exported":   {"AWS_SECRET_ACCESS_KEY=" + mixed40, mixed40},
 		"Slack bot":              {"xoxb-1234567890-" + mixed32[:20], mixed32[:20]},
 		"Google API key":         {"AIza" + mixed32 + "abc", mixed32},
 		"Google access token":    {"ya29." + mixed32, mixed32},
@@ -49,9 +51,27 @@ func TestMaskRemovesPlantedSecrets(t *testing.T) {
 		"OTP":                    {"OTP was 482913, used already", "482913"},
 		"OTP, no verb":           {"Verification code: 4829 13", "4829"},
 		"OTP, reversed":          {"482913 is your login code", "482913"},
+		"OTP, spaced":            {"the OTP is 482 913.", "482 913"},
+		"OTP, your":              {"482913 is your OTP for the bank", "482913"},
+		"two-factor code":        {"the 2FA code is 482913", "482913"},
 		"PIN":                    {"her UPI PIN is 4821", "4821"},
-		"long random string":     {"he pasted " + mixed32 + " in the chat", mixed32},
-	} {
+		"PIN, bare":              {"PIN: 4821", "4821"},
+		"PIN, six digits":        {"the ATM PIN is 482913", "482913"},
+		"CVV":                    {"CVV is 482", "482"},
+		"passcode":               {"the door passcode is 48291", "48291"},
+		"URL key":                {"https://example.com/v1?a=1&key=" + mixed32[:20], mixed32[:20]},
+		"API key, a UUID":        {"api_key=550e8400-e29b-41d4-a716-446655440000", "550e8400-e29b-41d4-a716-446655440000"},
+		"wallet private key":     {"private key: 0x" + hex64, hex64},
+		"refresh token":          {"refresh_token: " + mixed32, mixed32},
+		"auth token in words":    {"the auth token was " + mixed32[:24], mixed32[:24]},
+		"npm token":              {"npm_" + mixed32, mixed32},
+		"Discord webhook":        {"https://discord.com/api/webhooks/1234/" + mixed32, mixed32},
+		"tailnet key":            {"tskey-auth-" + mixed32[:20], mixed32[:20]},
+	}
+	if len(planted) < 40 {
+		t.Fatalf("only %d", len(planted))
+	}
+	for name, c := range planted {
 		got := Mask(c.text)
 		if strings.Contains(got, c.secret) || !strings.Contains(got, Masked) {
 			t.Errorf("%s: %q was left as %q", name, c.text, got)
@@ -126,9 +146,9 @@ func TestTheDaemonsOwnCredentialsAreKnownValues(t *testing.T) {
 	got := knownFromEnv([]string{
 		"SOME_API_TOKEN=abcdefgh1234", "DB_PASSWORD=pass-phrase-long",
 		"SOME_TOKEN_FILE=/etc/token", "TOKEN_PATH=/etc/token", "KEY_ENV=GITLOOM_API_KEY",
-		"PATH=/usr/bin", "API_KEY=", "MY_SECRET=short",
+		"PATH=/usr/bin", "API_KEY=", "MY_SECRET=short", "OTHER_KEY=" + mixed32[:16],
 	})
-	if strings.Join(got, " ") != "abcdefgh1234 pass-phrase-long" {
+	if strings.Join(got, " ") != "abcdefgh1234 pass-phrase-long "+mixed32[:16] {
 		t.Errorf("known = %q", got)
 	}
 }

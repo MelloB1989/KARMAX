@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/MelloB1989/karmax/internal/memory"
 	"go.uber.org/zap"
@@ -28,6 +29,11 @@ func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResul
 				res.Refused++
 				continue
 			}
+			for _, r := range shown {
+				if saysMostOf(r.Entry.Content, e.Content) {
+					e.Source = s.narrowed(r.Entry.ID, e.Source)
+				}
+			}
 			if err := s.mem.Write(e); err != nil {
 				s.log.Warn(s.cfg.Name+": could not add a fact", zap.String("fact", oneLine(e.Content, 120)), zapErr(err))
 				res.Refused++
@@ -42,6 +48,7 @@ func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResul
 				res.Refused++
 				continue
 			}
+			e.Source = s.narrowed(h, e.Source)
 			// The correction first: a fact retired before its replacement is
 			// stored is a fact lost when the write fails.
 			if err := s.mem.Write(e); err != nil {
@@ -73,6 +80,33 @@ func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResul
 			res.Refused++
 		}
 	}
+}
+
+// narrowed is src for a fact that also says what the memory at handle says: it
+// may be told only to those who may be told both.
+func (s *Syncer) narrowed(handle string, src memory.Source) memory.Source {
+	both := memory.Narrowest(s.mem.SourceOfFacts([]string{handle}), src)
+	src.Audience, src.Boundary = both.Audience, both.Boundary
+	return src
+}
+
+// saysMostOf reports that a memory holds most of the words of a new fact, so
+// that the fact may have been taken from it instead of from the messages.
+func saysMostOf(held, fact string) bool {
+	words := func(s string) []string {
+		return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	}
+	have := map[string]bool{}
+	for _, w := range words(held) {
+		have[w] = true
+	}
+	all, n := words(fact), 0
+	for _, w := range all {
+		if have[w] {
+			n++
+		}
+	}
+	return 2*n > len(all)
 }
 
 // entry is the memory an add or update writes, or false when it must not be

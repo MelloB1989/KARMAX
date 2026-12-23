@@ -518,7 +518,7 @@ func isNamespaceMissing(err error) bool {
 func isAbsent(err error) bool { return isNotFound(err) || isNamespaceMissing(err) }
 
 func (g *gitloomBackend) clock() time.Time {
-	if g.now == nil {
+	if g == nil || g.now == nil {
 		return time.Now()
 	}
 	return g.now()
