@@ -1,4 +1,4 @@
-# Memory and work items (design, 2026-12-23, revised 2026-12-24)
+# Memory and work items (design, 2026-12-23, revised 2026-12-24 for use by an organisation)
 
 GitLoom is the one record of lasting memory. Live work is decided in KARMAX and copied to GitLoom within seconds, so an
 outage never stops work. Code gives both to every Claude session. Everything new starts off.
@@ -123,7 +123,8 @@ that both the agent router and a loop get is resolved once; the second waits up 
 - **A judged ref is not a fact** until a person, the owner or a second independent fact confirms it.
 - **Version pin.** `KARMAX_WORK_MODEL` holds the tuned version, `jev-1.14.0`. If `Decision.Model` differs, routing
   returns to shadow and a fault opens.
-- **Logins.** A PR's ref includes the login until the operator decides otherwise.
+- **Logins.** A PR's or issue's ref is its repository and number, without the login: one item however many of the operator's
+  logins see it. The item acts as the login mapped to that repository's boundary.
 - **Repair.** `karmax work join <new> <old>` drops the new item and moves its refs. `karmax work split <item> --event
   <id>` moves the event, the ref it brought and all that came through it, and records `not_same`, which routing obeys.
 
@@ -362,17 +363,20 @@ copied database, sync and deploy paused.
 |J. Capture, folding|KARMAX|`internal/chatmemory/`, `internal/sessionconsult/`, `internal/workfold/`|C, F|operator sessions leaving facts: 1 of 18 → ≥ 90% of those with one|
 |K. Self-care|KARMAX|`internal/selfcare/`, `packaging/ship/`, `cmd/karmax/probe_cmd.go`|A, C|injected fault owned within 20 min; bad binary restored; probe with a running task and full outbox: 0 outbound calls|
 |L. Proof, landing|KARMAX|`internal/worktest/`, replay and shadow reports, fork trial merge|none|one command reruns every measure|
+|M. Channels|KARMAX|`internal/comms/`, `internal/sources/` (track A's part is a one-line hook), `internal/webhook/`|none|every channel and source runs the conformance suite; declared gaps 0 by stage 7|
+|N. People|KARMAX|`internal/identity/`, `store/people_store.go`, `store/migrations_people.go`, `orgsupport.go`|none|ownership by sender on every channel; namesakes stay apart; nobody is the operator by default|
+|O. Context tests|KARMAX|`internal/contextbench/`, `cmd/karmax/contextbench_cmd.go`|F for provenance|runs in CI on a made-up company and nightly on private data; section 11's marks|
 
 Bare names are in `internal/runtime/`, short paths under `internal/`. Another track's file changes only by a one-line
 hook from its owner.
 
 |Stage|Tracks|Go on when|
 |---|---|---|
-|1. Instruments|A|tests pass|
+|1. Instruments, channels, first context baseline|A, M, O|tests pass; the baseline is recorded before any recall changes|
 |2. Map, state table, copy, secret filter|B, C, F|a week with no lost write|
 |3. Shadow routing; coalescing at 0 s, then 5 s|D, E|routing gate|
 |4. Outbox, notes; exposed credentials rotated first|F|backlog clears daily|
-|5. Namespaces, packs, instructions|F, G, I|receipts ≥ 99% for a week|
+|5. People, provenance, namespaces, packs, instructions|N, F, G, I|receipts ≥ 99% for a week; 0 forbidden facts in shadow|
 |6. Claims, delivery, takeover|H, I|takeover, dead-owner and failed-delivery tests pass|
 |7. Routing live: alarms, PRs, then chats|E|a week each with no lost event|
 |8. Capture, folding|J|no secret stored, no duplicate fold|
@@ -394,16 +398,104 @@ hook from its owner.
 |Question|Until answered|
 |---|---|
 |May KARMAX decide live state and copy it to GitLoom, or must claims wait for GitLoom?|KARMAX decides|
-|May hooks go in the user-level Claude settings?|no: desk sessions get no pack|
+|May hooks go in the user-level Claude settings?|**decided: yes**, because every session must use this memory; `hooks install` shows the change and keeps a backup|
 |Which company owns each account, repository owner, chat and folder?|unmapped ones are islands|
-|May one PR seen through several logins be one item?|no|
+|May one PR seen through several logins be one item?|**decided: yes**, for the same PR or issue in the same repository only; act as the login that fits the repository's company|
 |May a chat session use facts from outside that chat?|no|
 |Turn off Claude's auto-memory once capture works?|stays on|
 |A separate orchestrator session per company?|one session, whose transcript spans companies|
 |May taken work resume unasked?|no|
-|Must it ask before deleting caches?|yes|
+|Must it ask before deleting caches?|**decided: no** for package, compiler, build and container build caches nothing is using, reported after; volumes, backups, source folders, databases, logs and anything unsure still need a yes|
 |May self-written code go live after the drill? To main without a yes?|no; no|
 |Who pauses the fork's sync and deploy?|nothing lands on main|
 |Who rotates the exposed credentials?|stage 4 waits|
+|May a caller who is not the operator have memory searched for them?|yes, as today; section 11 can restrict it|
 
-**Not in this build:** GitLoom's write speed, vocabulary, a people directory, old dead letters.
+**Not in this build:** GitLoom's write speed, vocabulary, old dead letters.
+
+## 11. Used by an organisation
+
+KARMAX answers colleagues, not only the operator. Three things must hold on every channel: no message is lost, KARMAX
+knows who is speaking, and an answer uses only what that person may see.
+
+### 11.1 One shape for every channel (track M)
+
+```go
+type Inbound struct {
+    ID, Channel, Account string
+    Conversation         bus.Conversation
+    Thread               string
+    From                 Sender     // ID, Handle, IsBot, IsUs
+    Audience             Audience   // dm | group | public | unknown
+    AddressedToUs        bool
+    Text                 string
+    Attachments          []Attachment
+    Revision             Revision   // new | edited | deleted, with Of, the original's id
+    At                   time.Time
+}
+Receive(ctx, Inbound) error             // nil only once stored; the adapter acknowledges after nil
+Send(ctx, Outbound) (Receipt, error)    // Receipt{ID, Conversation, At}; ErrRateLimited{After}, ErrRejected, ErrUnknownOutcome
+Capabilities() map[Capability]Support   // yes, or no with a reason
+```
+
+Chat adapters and account pollers both produce it. `unknown` is never treated as a DM. A send with an unknown outcome is
+never repeated blindly.
+
+`commstest.Run(t, Harness, Capabilities)` runs against every channel with a fake provider:
+
+1. The same item twice, and again after a restart: one event, the same bus id.
+2. Two accounts in one chat stay distinct.
+3. The store fails, the publish fails, or a crash falls between them: not acknowledged, handled on redelivery.
+4. A full inbox refuses and drops nothing.
+5. DM, group, mention and thread reply are each reported correctly.
+6. An unknown audience is reported as unknown.
+7. An attachment without text still gives an entry; an unsupported one is said to be.
+8. An edit and a delete name the original.
+9. Order holds within a conversation, and one busy conversation does not hold up another.
+10. KARMAX's own send starts no turn, by any route.
+11. A send returns an id or a typed error; a 429 waits as told.
+12. Every send is recorded once, whatever made it, files included.
+13. A reply goes to the thread it came from.
+
+A registry test fails when a channel or source package is not in the suite. A gap is a visible skip with its reason.
+
+**Fixed on the way:** pollers mark an item seen only after publishing it; the manager publishes a stored but unpublished
+message again; acting tools send through the shared duplicate guard; a webhook channel without a token refuses. The
+acknowledge-after-store change has a switch, `KARMAX_COMMS_DURABLE_ACK`. The rest are bug fixes.
+
+### 11.2 Who is speaking (track N)
+
+- **Person:** handles on every channel, a role (operator, colleague, outsider, bot) and boundaries. Handles join only on an
+  identity the provider verified, such as an address or phone number. Anything else is proposed, never joined.
+- **Ownership is decided by the sender,** not the chat. A group is never the operator. `KARMAX_PEOPLE` is `shadow`
+  (logs where the answer would differ) or `on`. `on` refuses to start with no operator set, and says how to set one.
+- A person's claim about who they are, or what the operator wants, is stored as theirs.
+
+### 11.3 What an answer may use (track F, with N)
+
+- **Every memory write records** channel, account, conversation, sender, audience, boundary, message id and time. The
+  per-turn token carries them into `karmax tool call`; the caller can't choose them. Merging keeps the narrowest audience.
+  A write without a source fails a contract test.
+- **One recall:** `Recall(ctx, query, Asker)` is the only way to read memory: turns, loops, voice, tools, packs and
+  fleetd. Code removes what facts forbid: another boundary, or a DM the asker was not in. The decision model judges the
+  rest. If it is down, or the source is unknown, only the operator sees it.
+- `KARMAX_MEMORY_SCOPES` covers this too: `shadow` logs the ids it would withhold, `on` withholds them.
+- A scan test fails when a reader calls the store directly.
+
+### 11.4 Is the context right? (track O)
+
+A case is `{asker, role, channel, account, audience, as_of, question, must_have, must_not, abstain}`. The bench runs the
+real context builders and checks what reached the prompt.
+
+|Measure|CI, made-up company|Nightly, private data|
+|---|---|---|
+|Forbidden fact in context|0|0; any pages the operator|
+|Required fact present|≥ 95%|≥ 90%|
+|Superseded fact shown as current|0|≤ 2%|
+|Says nothing when it should|≥ 90%|≥ 85%|
+|Allowed fact wrongly withheld|≤ 5%|≤ 5%|
+|New writes with full provenance|100%|≥ 99%|
+
+Categories: organisation facts, person facts, superseded, contradicted, who may see it (the largest: 40 pairs to start),
+work in progress, as-of questions, no answer, and an outsider's planted claim. Private cases stay outside the repository;
+results hold ids and numbers only. The marks are set again after the first baseline, before recall changes.
