@@ -341,3 +341,30 @@ type ViewData struct {
 	Error  string          `json:"error,omitempty"`
 	Stale  bool            `json:"stale,omitempty"` // the cached output; the refresh is running or failed
 }
+
+// Turn roles of a kept lead conversation.
+const (
+	TurnUser      = "user"
+	TurnAssistant = "assistant"
+	TurnTool      = "tool"   // a tool call; its Text is the tool's name
+	TurnScreen    = "screen" // the lead's last screen, ANSI stripped
+)
+
+// ConversationTurn is one turn of a closed project's kept lead conversation.
+type ConversationTurn struct {
+	Role string    `json:"role"`
+	Text string    `json:"text"`
+	At   time.Time `json:"at,omitzero"`
+}
+
+// LeadConversation is a closed project's lead as fleetd kept it: its turns, oldest first, then its last screen.
+type LeadConversation struct {
+	Project   string             `json:"project"`
+	Lead      string             `json:"lead"`
+	Session   string             `json:"session,omitempty"`
+	Kept      string             `json:"kept,omitempty"`
+	Error     string             `json:"error,omitempty"` // what could not be kept
+	ClosedAt  time.Time          `json:"closed_at"`
+	Turns     []ConversationTurn `json:"turns"`
+	Truncated bool               `json:"truncated,omitempty"` // older turns were left out
+}

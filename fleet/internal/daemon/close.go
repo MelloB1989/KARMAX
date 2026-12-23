@@ -1,0 +1,210 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/MelloB1989/karmax/fleet/internal/desk"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+)
+
+// leadCloser is a lead desk that can keep a lead's conversation and end its session (*desk.Manager).
+type leadCloser interface {
+	Screen(ctx context.Context, name string, lines int) (string, error)
+	Transcript(ctx context.Context, user, id string) ([]byte, error)
+	Resumable(user, id string) bool
+	End(ctx context.Context, name string) error
+}
+
+// closeNow closes an active project and finishes the close; the caller holds projLock(p.ID).
+func (f *Fleet) closeNow(ctx context.Context, p ledger.Project, now time.Time) error {
+	ok, err := f.db.CloseProject(p.ID, now)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%w: project %s is not active", ErrConflict, p.ID)
+	}
+	f.event(p.Lead, "fleet.project_closed", "", map[string]string{"project": p.ID})
+	cur, err := f.db.Project(p.ID)
+	if err != nil {
+		return err
+	}
+	f.finishCloseLocked(ctx, *cur, now)
+	return nil
+}
+
+// finishClose is the tick finishing a close that fleetd may have been stopped in the middle of.
+func (f *Fleet) finishClose(ctx context.Context, p ledger.Project, now time.Time) {
+	if a, err := f.db.LeadArchiveOf(p.ID); err == nil && a != nil && a.Closed.Equal(p.ClosedAt) && !a.Ended.IsZero() {
+		return
+	}
+	mu := f.projLock(p.ID)
+	mu.Lock()
+	defer mu.Unlock()
+	cur, err := f.db.Project(p.ID)
+	if err != nil || cur.State != ledger.ProjectClosed {
+		return // a reopen came first: never end the lead it started
+	}
+	f.finishCloseLocked(ctx, *cur, now)
+}
+
+// finishCloseLocked runs the steps after the closed state: the token revoked, the conversation kept, lead-<id> ended.
+// Each step is skipped once done, so a pass repeats it safely.
+func (f *Fleet) finishCloseLocked(ctx context.Context, p ledger.Project, now time.Time) {
+	a, err := f.db.LeadArchiveOf(p.ID)
+	if err != nil {
+		f.Log("ledger: lead archive %s: %v", p.ID, err)
+		return
+	}
+	if a != nil && !a.Closed.Equal(p.ClosedAt) {
+		a = nil // the archive of an earlier close
+	}
+	if a != nil && !a.Ended.IsZero() {
+		return
+	}
+	if err := f.revokeLeadToken(p.ID); err != nil {
+		f.Log("project %s: revoking its lead's token: %v", p.ID, err)
+		return
+	}
+	if a == nil {
+		k, err := f.keepLead(ctx, p, now)
+		if err != nil {
+			f.Log("project %s: keeping its lead: %v", p.ID, err)
+			return
+		}
+		a = &k
+	}
+	if lc, ok := f.leadDesk().(leadCloser); ok && p.Lead != "" {
+		if err := lc.End(ctx, p.Lead); err != nil && !errors.Is(err, desk.ErrNoSession) {
+			f.Log("project %s: ending %s: %v", p.ID, p.Lead, err)
+			return
+		}
+	}
+	if err := f.db.SetLeadArchiveEnded(a.ID, now); err != nil {
+		f.Log("ledger: lead archive %s ended: %v", p.ID, err)
+	}
+}
+
+// revokeLeadToken removes a project lead's token and brief marker, and forgets the token at once.
+func (f *Fleet) revokeLeadToken(project string) error {
+	if project == "" || project != filepath.Base(project) || strings.HasPrefix(project, ".") {
+		return fmt.Errorf("project %q is no file name", project)
+	}
+	for _, ext := range []string{".token", ".briefed"} {
+		if err := os.Remove(filepath.Join(f.leadsDir(), project+ext)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	f.proj.mu.Lock()
+	f.proj.leads = nil
+	f.proj.mu.Unlock()
+	return nil
+}
+
+// leadArchiveDir is where a closed project's lead conversation is kept.
+func (f *Fleet) leadArchiveDir(project string, closed time.Time) string {
+	return filepath.Join(f.cfg.StateDir, "lead-archive", project, strconv.FormatInt(closed.Unix(), 10))
+}
+
+// keepLead copies the lead's transcript and last screen into the lead archive and records it; what fails is in Error.
+func (f *Fleet) keepLead(ctx context.Context, p ledger.Project, now time.Time) (ledger.LeadArchive, error) {
+	a := ledger.LeadArchive{Project: p.ID, Lead: p.Lead, User: f.cfg.Leads.User, Dir: filepath.Join(f.cfg.Code, p.Repo),
+		Kept: f.leadArchiveDir(p.ID, p.ClosedAt), Closed: p.ClosedAt}
+	if err := os.MkdirAll(a.Kept, 0o700); err != nil {
+		return a, err
+	}
+	var errs []string
+	var screen string
+	var transcript []byte
+	d := f.leadDesk()
+	lc, ok := d.(leadCloser)
+	switch {
+	case d == nil:
+		errs = append(errs, "this fleetd has no desk")
+	case !ok:
+		errs = append(errs, "this fleetd's desk cannot keep a conversation")
+	case p.Lead == "":
+		errs = append(errs, "the project has no lead")
+	default:
+		var s *fleetapi.DeskSession
+		if l, err := d.List(ctx, 0); err != nil {
+			errs = append(errs, "the desk: "+err.Error())
+		} else {
+			for i := range l.Sessions {
+				if l.Sessions[i].Name == p.Lead {
+					s = &l.Sessions[i]
+				}
+			}
+			if s == nil {
+				errs = append(errs, "no desk session "+p.Lead)
+			}
+		}
+		if s != nil {
+			a.Session = s.Claude
+			if s.Dir != "" {
+				a.Dir = s.Dir
+			}
+			var err error
+			if screen, err = lc.Screen(ctx, p.Lead, screenLines); err != nil {
+				errs = append(errs, "the screen: "+err.Error())
+			}
+			if a.Session == "" {
+				errs = append(errs, "no Claude Code session in "+p.Lead)
+			} else if transcript, err = lc.Transcript(ctx, a.User, a.Session); err != nil {
+				errs = append(errs, "the transcript: "+err.Error())
+			}
+		}
+	}
+	if err := os.WriteFile(filepath.Join(a.Kept, "transcript.jsonl"), transcript, 0o600); err != nil {
+		return a, err
+	}
+	if err := os.WriteFile(filepath.Join(a.Kept, "screen.txt"), []byte(screen), 0o600); err != nil {
+		return a, err
+	}
+	turns, _ := parseTranscript(transcript, maxTurns)
+	a.LastLine = lastLine(turns, screen)
+	a.Error = strings.Join(errs, "; ")
+	id, err := f.db.AddLeadArchive(a)
+	if err != nil {
+		return a, err
+	}
+	a.ID = id
+	return a, nil
+}
+
+// LeadConversation is a project's kept lead conversation, from its latest close.
+func (f *Fleet) LeadConversation(id string) (*fleetapi.LeadConversation, error) {
+	if _, err := f.db.Project(id); err != nil {
+		return nil, notFoundProject(err)
+	}
+	a, err := f.db.LeadArchiveOf(id)
+	if err != nil {
+		return nil, err
+	}
+	if a == nil {
+		return nil, fmt.Errorf("%w: project %s has no kept lead", ErrNoTask, id)
+	}
+	c := &fleetapi.LeadConversation{Project: a.Project, Lead: a.Lead, Session: a.Session, Kept: a.Kept, Error: a.Error, ClosedAt: a.Closed}
+	if b, err := os.ReadFile(filepath.Join(a.Kept, "transcript.jsonl")); err == nil {
+		c.Turns, c.Truncated = parseTranscript(b, maxTurns)
+	}
+	if b, err := os.ReadFile(filepath.Join(a.Kept, "screen.txt")); err == nil {
+		if s := strings.TrimSpace(ansi.Strip(string(b))); s != "" {
+			c.Turns = append(c.Turns, fleetapi.ConversationTurn{Role: fleetapi.TurnScreen, Text: s, At: a.Closed})
+		}
+	}
+	if c.Turns == nil {
+		c.Turns = []fleetapi.ConversationTurn{}
+	}
+	return c, nil
+}
