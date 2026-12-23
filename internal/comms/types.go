@@ -3,8 +3,11 @@ package comms
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"time"
+
+	"github.com/MelloB1989/karmax/internal/bus"
 )
 
 // MessageDirection indicates whether a message was received or sent.
@@ -28,6 +31,24 @@ type Message struct {
 	Attachments []Attachment
 	Metadata    map[string]any
 	Timestamp   time.Time
+	// Audience is who can read the chat, as the adapter knows it from the
+	// provider. Left empty, the old is_group key decides, and without that it
+	// is unknown.
+	Audience Audience
+	// AddressedToUs is true when the message speaks to KARMAX: a direct
+	// chat, a mention of KARMAX, or a reply to KARMAX.
+	AddressedToUs bool
+	// Done, when set, is called once the manager has handled the message:
+	// nil when it is stored and published (or was already), an error when the
+	// provider must deliver it again. An adapter that acknowledges its
+	// provider only after Done(nil) loses nothing to a crash or a failure.
+	Done func(error) `json:"-"`
+}
+
+// DurableAck reports whether inbound messages are acknowledged only once
+// stored and published (KARMAX_COMMS_DURABLE_ACK=1). Off by default.
+func DurableAck() bool {
+	return os.Getenv("KARMAX_COMMS_DURABLE_ACK") == "1"
 }
 
 // Attachment holds file data associated with a message.
@@ -135,4 +156,141 @@ func isAddressingMistake(err error) bool {
 	// A paced send stopped during its pause (shutdown, a caller that gave up)
 	// is not a broken channel either: nothing was attempted.
 	return errors.As(err, &unresolved) || errors.As(err, &ambiguous) || errors.As(err, &stopped)
+}
+
+// Audience is who can read a conversation.
+type Audience string
+
+const (
+	// AudienceDM is a chat between one person and KARMAX's account.
+	AudienceDM Audience = "dm"
+	// AudienceGroup is a chat with chosen members.
+	AudienceGroup Audience = "group"
+	// AudiencePublic is a chat anyone in the workspace can join.
+	AudiencePublic Audience = "public"
+	// AudienceUnknown is a chat the provider did not describe. It is never
+	// treated as a DM.
+	AudienceUnknown Audience = "unknown"
+)
+
+// ParseAudience reads an audience; anything it does not know is unknown.
+func ParseAudience(s string) Audience {
+	switch a := Audience(strings.ToLower(strings.TrimSpace(s))); a {
+	case AudienceDM, AudienceGroup, AudiencePublic:
+		return a
+	}
+	return AudienceUnknown
+}
+
+// Sender is who wrote an inbound message.
+type Sender struct {
+	ID     string // the provider's id for the person or bot
+	Handle string // what the provider shows for them
+	IsBot  bool
+	IsUs   bool // written by the account KARMAX speaks as
+}
+
+// RevisionKind says whether a message is new, an edit or a deletion.
+type RevisionKind string
+
+const (
+	RevisionNew     RevisionKind = "new"
+	RevisionEdited  RevisionKind = "edited"
+	RevisionDeleted RevisionKind = "deleted"
+)
+
+// Revision is a message's place in its own history: an edit or a deletion
+// names the original's id in Of.
+type Revision struct {
+	Kind RevisionKind
+	Of   string
+}
+
+// InboundMessage is one inbound item in the shape every channel and source
+// shares: which conversation, on which account, from whom, who else can read
+// it, and whether it speaks to KARMAX.
+type InboundMessage struct {
+	ID, Channel, Account string
+	Conversation         bus.Conversation
+	Thread               string
+	From                 Sender
+	Audience             Audience
+	AddressedToUs        bool
+	Text                 string
+	Attachments          []Attachment
+	Revision             Revision
+	At                   time.Time
+}
+
+// OutboundMessage is one send, in the shape every channel shares.
+type OutboundMessage struct {
+	Account, Target, Thread, Text string
+	Attachments                   []Attachment
+}
+
+// Receipt is what a provider confirmed about a send.
+type Receipt struct {
+	ID           string
+	Conversation bus.Conversation
+	At           time.Time
+}
+
+// ErrRateLimited is a send the provider refused for now; After is how long it
+// asked to wait.
+type ErrRateLimited struct {
+	After time.Duration
+}
+
+func (e ErrRateLimited) Error() string {
+	return "rate limited: retry after " + e.After.String()
+}
+
+var (
+	// ErrRejected is a send the provider refused for good.
+	ErrRejected = errors.New("send rejected by the provider")
+	// ErrUnknownOutcome is a send that may or may not have gone through. It
+	// must not be repeated blindly.
+	ErrUnknownOutcome = errors.New("send outcome unknown")
+)
+
+// Capability is one thing the conformance suite checks a channel does.
+type Capability string
+
+const (
+	CapRedelivery      Capability = "redelivery"       // the same item twice, and after a restart: one event
+	CapAccounts        Capability = "accounts"         // two accounts in one chat stay distinct
+	CapDurableAck      Capability = "durable_ack"      // not acknowledged until stored and published
+	CapFullInbox       Capability = "full_inbox"       // a full inbox refuses and drops nothing
+	CapAudience        Capability = "audience"         // DM, group, mention and thread reply reported
+	CapUnknownAudience Capability = "unknown_audience" // an unknown audience is reported as unknown
+	CapAttachments     Capability = "attachments"      // an attachment without text gives an entry
+	CapRevisions       Capability = "revisions"        // an edit and a delete name the original
+	CapOrdering        Capability = "ordering"         // order holds within a conversation
+	CapNoSelfTurn      Capability = "no_self_turn"     // KARMAX's own send starts no turn
+	CapTypedSend       Capability = "typed_send"       // a send returns an id or a typed error
+	CapSendRecorded    Capability = "send_recorded"    // every send is recorded once, files included
+	CapThreadReply     Capability = "thread_reply"     // a reply goes to the thread it came from
+)
+
+// AllCapabilities lists every capability, in the order the suite checks them.
+func AllCapabilities() []Capability {
+	return []Capability{CapRedelivery, CapAccounts, CapDurableAck, CapFullInbox, CapAudience, CapUnknownAudience,
+		CapAttachments, CapRevisions, CapOrdering, CapNoSelfTurn, CapTypedSend, CapSendRecorded, CapThreadReply}
+}
+
+// Support says whether a channel has a capability, and if not, why.
+type Support struct {
+	Yes    bool
+	Reason string
+}
+
+// Supported is a capability the channel has.
+func Supported() Support { return Support{Yes: true} }
+
+// Unsupported is a declared gap, with its reason.
+func Unsupported(reason string) Support { return Support{Reason: reason} }
+
+// CapabilityReporter is a channel that declares what it supports.
+type CapabilityReporter interface {
+	Capabilities() map[Capability]Support
 }

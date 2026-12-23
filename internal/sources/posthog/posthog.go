@@ -631,11 +631,8 @@ func (s *Source) checkAnomalies(ctx context.Context, a Account, p project, res *
 }
 
 func (s *Source) offer(seen sources.Seen, e sources.Event, res *Result) error {
-	first, err := seen.First(e.Key)
+	first, err := seen.Offer(e.Key, func() error { return s.publish(e) })
 	if err != nil || !first {
-		return err
-	}
-	if err := s.publish(e); err != nil {
 		return err
 	}
 	res.Published++

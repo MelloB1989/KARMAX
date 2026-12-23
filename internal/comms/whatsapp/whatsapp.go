@@ -386,6 +386,11 @@ func (w *WhatsAppChannel) HandleWebhook(rw http.ResponseWriter, r *http.Request)
 		)
 	}
 
+	if comms.DurableAck() {
+		w.handleDurably(rw, r, env)
+		return
+	}
+
 	// Ack immediately; routing is cheap and non-blocking.
 	rw.Header().Set("Content-Type", "application/json")
 	rw.WriteHeader(http.StatusOK)
@@ -394,18 +399,65 @@ func (w *WhatsAppChannel) HandleWebhook(rw http.ResponseWriter, r *http.Request)
 	w.routeEvent(env)
 }
 
+// durableAckWait is how long the webhook waits for a message to be stored and
+// published before asking wacli to deliver it again.
+const durableAckWait = 10 * time.Second
+
+// handleDurably answers 200 only once the message is stored and published,
+// and 503 (try again) when the inbox is full or handling failed, so a message
+// is never acknowledged and then lost.
+func (w *WhatsAppChannel) handleDurably(rw http.ResponseWriter, r *http.Request, env wacliWebhookEnvelope) {
+	handled := make(chan error, 1)
+	switch w.routeEventDone(env, func(err error) { handled <- err }) {
+	case routeFull:
+		http.Error(rw, "inbox full, try again", http.StatusServiceUnavailable)
+		return
+	case routeQueued:
+		select {
+		case err := <-handled:
+			if err != nil {
+				http.Error(rw, "not stored, try again", http.StatusServiceUnavailable)
+				return
+			}
+		case <-time.After(durableAckWait):
+			http.Error(rw, "not stored yet, try again", http.StatusServiceUnavailable)
+			return
+		case <-r.Context().Done():
+			return
+		}
+	}
+	rw.Header().Set("Content-Type", "application/json")
+	rw.WriteHeader(http.StatusOK)
+	_, _ = rw.Write([]byte(`{"ok":true}`))
+}
+
 // routeEvent decides whether a wacli event should reach the agent and, if so,
 // emits an inbound comms message whose ChannelID is the FULL origin JID — so the
 // agent's reply goes back to the exact chat the message came from (which handles
 // the "@lid" vs "@s.whatsapp.net" split transparently).
 func (w *WhatsAppChannel) routeEvent(env wacliWebhookEnvelope) {
+	w.routeEventDone(env, nil)
+}
+
+// routed is what became of a webhook event.
+type routed int
+
+const (
+	routeDropped routed = iota // not for the agent: nothing to deliver again
+	routeQueued                // in the inbox; done is called once it is handled
+	routeFull                  // the inbox had no room
+)
+
+// routeEventDone routes an event as routeEvent does, with done set on the
+// message it queues.
+func (w *WhatsAppChannel) routeEventDone(env wacliWebhookEnvelope, done func(error)) routed {
 	// Calls first: everything below reads a message body and gives up when there
 	// is none, which a ringing call never has.
 	if strings.HasPrefix(env.Event, "call.") {
 		if env.Event == "call.incoming" {
 			w.routeIncomingCall(env)
 		}
-		return
+		return routeDropped
 	}
 
 	msg := env.Payload.Message
@@ -420,7 +472,7 @@ func (w *WhatsAppChannel) routeEvent(env wacliWebhookEnvelope) {
 		if env.Payload.Source == "wacli_api" {
 			w.echoSent(chatJID, msg)
 		}
-		return
+		return routeDropped
 	}
 	body := strings.TrimSpace(msg.Content)
 	// Media (image/PDF/Excel/doc/video/voice) arrives with an empty text body.
@@ -437,7 +489,7 @@ func (w *WhatsAppChannel) routeEvent(env wacliWebhookEnvelope) {
 		}
 	}
 	if body == "" {
-		return // truly empty / non-actionable (reaction, protocol message)
+		return routeDropped // truly empty / non-actionable (reaction, protocol message)
 	}
 
 	// No chat filtering here: which chats reach us is decided entirely by the
@@ -456,9 +508,9 @@ func (w *WhatsAppChannel) routeEvent(env wacliWebhookEnvelope) {
 		// replying to the operator's own message means KARMAX "self-replies" in
 		// front of the recipient. So outgoing messages are NEVER routed as
 		// inbound — they're only useful as context, which is read separately.
-		return
+		return routeDropped
 	default:
-		return
+		return routeDropped
 	}
 
 	ts := msg.Timestamp
@@ -474,14 +526,17 @@ func (w *WhatsAppChannel) routeEvent(env wacliWebhookEnvelope) {
 
 	who := w.speakerOf(chatJID, isGroup, msg.SenderJID, env.Payload.SenderContact, env.Payload.Chat.Name)
 
+	audience := chatAudience(chatJID, isGroup)
 	cm := comms.Message{
-		ID:          messageKey(chatJID, msg.ID),
-		ChannelID:   chatJID, // reply goes back to the originating chat
-		ChannelType: "whatsapp",
-		SenderID:    normalizeJID(who.jid),
-		SenderName:  who.name,
-		Content:     body,
-		Direction:   comms.Inbound,
+		Audience:      audience,
+		AddressedToUs: audience == comms.AudienceDM || msg.MentionsMe || msg.QuotedIsFromMe,
+		ID:            messageKey(chatJID, msg.ID),
+		ChannelID:     chatJID, // reply goes back to the originating chat
+		ChannelType:   "whatsapp",
+		SenderID:      normalizeJID(who.jid),
+		SenderName:    who.name,
+		Content:       body,
+		Direction:     comms.Inbound,
 		Metadata: map[string]any{
 			"wacli_message_id":  msg.ID,
 			"chat_jid":          chatJID,
@@ -497,6 +552,8 @@ func (w *WhatsAppChannel) routeEvent(env wacliWebhookEnvelope) {
 	}
 	who.metadata(cm.Metadata)
 
+	cm.Done = done
+
 	select {
 	case w.inbox <- cm:
 		w.log.Info("whatsapp event dispatched to agent",
@@ -504,8 +561,10 @@ func (w *WhatsAppChannel) routeEvent(env wacliWebhookEnvelope) {
 			zap.String("event", env.Event),
 			zap.String("chat", chatJID),
 		)
+		return routeQueued
 	default:
 		w.log.Warn("whatsapp inbox full, dropping event", zap.String("channel_id", w.id))
+		return routeFull
 	}
 }
 
@@ -516,6 +575,19 @@ func verifyWacliSignature(body []byte, secret, signature string) bool {
 	mac.Write(body)
 	expected := hex.EncodeToString(mac.Sum(nil))
 	return hmac.Equal([]byte(expected), []byte(signature))
+}
+
+// chatAudience is who can read a chat: a group, one person, or, for any
+// other kind of chat (a channel, a broadcast list), unknown.
+func chatAudience(chatJID string, isGroup bool) comms.Audience {
+	if isGroup {
+		return comms.AudienceGroup
+	}
+	j := strings.ToLower(strings.TrimSpace(chatJID))
+	if strings.HasSuffix(j, "@s.whatsapp.net") || strings.HasSuffix(j, "@lid") {
+		return comms.AudienceDM
+	}
+	return comms.AudienceUnknown
 }
 
 // IsGroupJID reports whether a chat address is a group's: WhatsApp keeps every
