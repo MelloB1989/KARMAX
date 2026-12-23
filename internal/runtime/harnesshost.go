@@ -237,7 +237,8 @@ func harnessEnviron() []string {
 		}
 		out = append(out, kv)
 	}
-	return out
+	// So that the operator's own hooks leave the session alone (karmax work hook).
+	return append(out, "KARMAX_SESSION=1")
 }
 
 func parseDur(s string, def time.Duration) time.Duration {
@@ -677,9 +678,14 @@ type harnessSenderFor struct {
 	browser browserConfigger
 	// prompts maps a session key to the agent brief it is spawned with.
 	prompts map[string]string
+	// rt gives a turn its pack (packhost.go); nil gives none.
+	rt *KarmaxRuntime
 }
 
 func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (agent.HarnessTurn, error) {
+	if h.rt != nil {
+		text = h.rt.turnWithPack(ctx, key, text)
+	}
 	turn, err := h.sup.SendWith(ctx, key, kind, text, harness.Options{
 		MCPConfig:    browserMCPConfig(ctx, h.browser, kind),
 		SystemPrompt: h.prompts[key],
@@ -701,6 +707,9 @@ func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (age
 		// that is work longer than a turn, which a task continues.
 		return agent.HarnessTurn{Available: false, Reason: err.Error(), ToolCalls: calls,
 			TimedOut: turnRanOutOfTime(err)}, err
+	}
+	if h.rt != nil {
+		h.rt.packArrived(key)
 	}
 	return agent.HarnessTurn{Available: true, Text: turn.Text, ToolCalls: calls}, nil
 }
@@ -731,7 +740,7 @@ func (rt *KarmaxRuntime) wireHarnessBrains() {
 	if rt.harness == nil {
 		return
 	}
-	sender := harnessSenderFor{sup: rt.harness, browser: rt.browserMCPCache, prompts: map[string]string{}}
+	sender := harnessSenderFor{sup: rt.harness, browser: rt.browserMCPCache, prompts: map[string]string{}, rt: rt}
 	for _, a := range rt.agents.List() {
 		// No fallback means a declined turn has nowhere to go, and the agent
 		// answers nothing at all. The metered path is worse than the harness;

@@ -314,7 +314,7 @@ func (b *Builder) rules(s Session, pinned []memory.SearchResult) Part {
 	pins := fill(PartRules, "Always true", capPinned, len(pinned), func(i int) string { return b.memoryLine(s, pinned[i]) }, searchHint(s, len(pinned)))
 	out := Part{Name: PartRules, Left: pins.Left}
 	about := ""
-	if s.Asker.Operator {
+	if s.Asker.Operator && !s.HasAbout {
 		if t := prose(b.o.About()); t != "" {
 			about = "## The operator\n" + cut(t, capAbout-20) + "\n\n"
 		}

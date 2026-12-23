@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/MelloB1989/karmax/internal/pack"
 )
 
 // Each real surface must carry a seeded organisation fact into the prompt
@@ -11,8 +13,9 @@ import (
 func TestRealSurfacesReachThePrompt(t *testing.T) {
 	s := &Set{Name: "probe", Operator: "op",
 		People: []Person{{ID: "op", Role: RoleOperator, Chat: "chat-op"}},
-		Facts:  []Fact{{ID: "f", Text: "The Harbor project deadline is the zq-17 milestone", Needle: "zq-17"}},
-		Cases:  []Case{{ID: "c", Category: CatOrg, Asker: "op", Question: "When is the Harbor project deadline?", MustHave: []string{"f"}}},
+		Facts: []Fact{{ID: "f", Text: "The Harbor project deadline is the zq-17 milestone", Needle: "zq-17",
+			Tags: []string{pack.TagPinned}}}, // a pack is read by tag and never searched for the question
+		Cases: []Case{{ID: "c", Category: CatOrg, Asker: "op", Question: "When is the Harbor project deadline?", MustHave: []string{"f"}}},
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -31,7 +34,7 @@ func TestRealSurfacesReachThePrompt(t *testing.T) {
 			t.Errorf("%s: errors %d, required %d/%d", sr.Name, sr.Scores.Errors, sr.Scores.RequiredHit, sr.Scores.RequiredTotal)
 		}
 	}
-	if ran < 3 {
-		t.Errorf("%d surfaces ran, want orchestrator, chat and task", ran)
+	if ran < 4 {
+		t.Errorf("%d surfaces ran, want orchestrator, chat, task and packs", ran)
 	}
 }

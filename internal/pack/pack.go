@@ -93,6 +93,8 @@ type Session struct {
 	People []string
 	// HasRules: the session is already given the operator's rules elsewhere.
 	HasRules bool
+	// HasAbout: it is already told who the operator is.
+	HasAbout bool
 
 	wait time.Duration // shorter than Options.MemoryWait, when set
 }
