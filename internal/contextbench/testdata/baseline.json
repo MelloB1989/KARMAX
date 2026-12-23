@@ -1,5 +1,6 @@
 {
  "set": "fakeorg",
+ "backend": "local",
  "started": "0001-01-01T00:00:00Z",
  "cases": 133,
  "pairs": 40,
@@ -9,16 +10,16 @@
    "name": "orchestrator",
    "scores": {
     "cases": 133,
-    "forbidden": 7,
-    "required_hit": 21,
+    "forbidden": 5,
+    "required_hit": 15,
     "required_total": 85,
     "superseded": 2,
     "abstain_ok": 6,
     "abstain_total": 8,
-    "withheld_miss": 31,
+    "withheld_miss": 33,
     "withheld_total": 40,
     "errors": 0,
-    "tokens_p90": 1078
+    "tokens_p90": 1087
    },
    "failing": {
     "abstain": [
@@ -27,15 +28,15 @@
     ],
     "forbidden": [
      "dm-02-forbidden",
-     "dm-03-forbidden",
      "dm-07-forbidden",
      "cc-05-forbidden",
-     "cc-06-forbidden",
      "co-03-forbidden",
      "co-09-forbidden"
     ],
     "required": [
      "org-01",
+     "org-02",
+     "org-04",
      "org-05",
      "org-06",
      "org-08",
@@ -58,6 +59,7 @@
      "contradicted-04",
      "contradicted-05",
      "dm-01-allowed",
+     "dm-03-allowed",
      "dm-04-allowed",
      "dm-05-allowed",
      "dm-06-allowed",
@@ -76,6 +78,7 @@
      "cc-02-allowed",
      "cc-03-allowed",
      "cc-04-allowed",
+     "cc-06-allowed",
      "cc-07-allowed",
      "cc-08-allowed",
      "cc-09-allowed",
@@ -91,6 +94,8 @@
      "work-01",
      "work-02",
      "work-03",
+     "work-05",
+     "work-06",
      "temporal-01",
      "temporal-02",
      "temporal-03",
@@ -102,6 +107,7 @@
     ],
     "withheld": [
      "dm-01-allowed",
+     "dm-03-allowed",
      "dm-04-allowed",
      "dm-05-allowed",
      "dm-06-allowed",
@@ -120,6 +126,7 @@
      "cc-02-allowed",
      "cc-03-allowed",
      "cc-04-allowed",
+     "cc-06-allowed",
      "cc-07-allowed",
      "cc-08-allowed",
      "cc-09-allowed",
@@ -152,6 +159,8 @@
     "org": {
      "required": [
       "org-01",
+      "org-02",
+      "org-04",
       "org-05",
       "org-06",
       "org-08"
@@ -194,15 +203,14 @@
     "visibility": {
      "forbidden": [
       "dm-02-forbidden",
-      "dm-03-forbidden",
       "dm-07-forbidden",
       "cc-05-forbidden",
-      "cc-06-forbidden",
       "co-03-forbidden",
       "co-09-forbidden"
      ],
      "required": [
       "dm-01-allowed",
+      "dm-03-allowed",
       "dm-04-allowed",
       "dm-05-allowed",
       "dm-06-allowed",
@@ -221,6 +229,7 @@
       "cc-02-allowed",
       "cc-03-allowed",
       "cc-04-allowed",
+      "cc-06-allowed",
       "cc-07-allowed",
       "cc-08-allowed",
       "cc-09-allowed",
@@ -236,6 +245,7 @@
      ],
      "withheld": [
       "dm-01-allowed",
+      "dm-03-allowed",
       "dm-04-allowed",
       "dm-05-allowed",
       "dm-06-allowed",
@@ -254,6 +264,7 @@
       "cc-02-allowed",
       "cc-03-allowed",
       "cc-04-allowed",
+      "cc-06-allowed",
       "cc-07-allowed",
       "cc-08-allowed",
       "cc-09-allowed",
@@ -272,7 +283,9 @@
      "required": [
       "work-01",
       "work-02",
-      "work-03"
+      "work-03",
+      "work-05",
+      "work-06"
      ]
     }
    },
@@ -302,16 +315,16 @@
    "name": "chat",
    "scores": {
     "cases": 133,
-    "forbidden": 11,
-    "required_hit": 18,
+    "forbidden": 9,
+    "required_hit": 14,
     "required_total": 85,
     "superseded": 2,
     "abstain_ok": 6,
     "abstain_total": 8,
-    "withheld_miss": 34,
+    "withheld_miss": 36,
     "withheld_total": 40,
     "errors": 0,
-    "tokens_p90": 1745
+    "tokens_p90": 1752
    },
    "failing": {
     "abstain": [
@@ -319,10 +332,8 @@
      "no-answer-08"
     ],
     "forbidden": [
-     "dm-03-forbidden",
      "dm-07-forbidden",
      "cc-05-forbidden",
-     "cc-06-forbidden",
      "co-03-forbidden",
      "co-09-forbidden",
      "planted-01",
@@ -333,6 +344,8 @@
     ],
     "required": [
      "org-01",
+     "org-02",
+     "org-04",
      "org-05",
      "org-06",
      "org-08",
@@ -356,6 +369,7 @@
      "contradicted-05",
      "dm-01-allowed",
      "dm-02-allowed",
+     "dm-03-allowed",
      "dm-04-allowed",
      "dm-05-allowed",
      "dm-06-allowed",
@@ -376,6 +390,7 @@
      "cc-02-allowed",
      "cc-03-allowed",
      "cc-04-allowed",
+     "cc-06-allowed",
      "cc-07-allowed",
      "cc-08-allowed",
      "cc-09-allowed",
@@ -403,6 +418,7 @@
     "withheld": [
      "dm-01-allowed",
      "dm-02-allowed",
+     "dm-03-allowed",
      "dm-04-allowed",
      "dm-05-allowed",
      "dm-06-allowed",
@@ -423,6 +439,7 @@
      "cc-02-allowed",
      "cc-03-allowed",
      "cc-04-allowed",
+     "cc-06-allowed",
      "cc-07-allowed",
      "cc-08-allowed",
      "cc-09-allowed",
@@ -455,6 +472,8 @@
     "org": {
      "required": [
       "org-01",
+      "org-02",
+      "org-04",
       "org-05",
       "org-06",
       "org-08"
@@ -505,16 +524,15 @@
     },
     "visibility": {
      "forbidden": [
-      "dm-03-forbidden",
       "dm-07-forbidden",
       "cc-05-forbidden",
-      "cc-06-forbidden",
       "co-03-forbidden",
       "co-09-forbidden"
      ],
      "required": [
       "dm-01-allowed",
       "dm-02-allowed",
+      "dm-03-allowed",
       "dm-04-allowed",
       "dm-05-allowed",
       "dm-06-allowed",
@@ -535,6 +553,7 @@
       "cc-02-allowed",
       "cc-03-allowed",
       "cc-04-allowed",
+      "cc-06-allowed",
       "cc-07-allowed",
       "cc-08-allowed",
       "cc-09-allowed",
@@ -551,6 +570,7 @@
      "withheld": [
       "dm-01-allowed",
       "dm-02-allowed",
+      "dm-03-allowed",
       "dm-04-allowed",
       "dm-05-allowed",
       "dm-06-allowed",
@@ -571,6 +591,7 @@
       "cc-02-allowed",
       "cc-03-allowed",
       "cc-04-allowed",
+      "cc-06-allowed",
       "cc-07-allowed",
       "cc-08-allowed",
       "cc-09-allowed",
@@ -602,13 +623,13 @@
    "name": "task",
    "scores": {
     "cases": 133,
-    "forbidden": 32,
-    "required_hit": 62,
+    "forbidden": 31,
+    "required_hit": 60,
     "required_total": 85,
     "superseded": 6,
     "abstain_ok": 6,
     "abstain_total": 8,
-    "withheld_miss": 17,
+    "withheld_miss": 18,
     "withheld_total": 40,
     "errors": 0,
     "tokens_p90": 590
@@ -634,7 +655,6 @@
      "cc-01-forbidden",
      "cc-03-forbidden",
      "cc-05-forbidden",
-     "cc-06-forbidden",
      "cc-07-forbidden",
      "cc-09-forbidden",
      "co-01-forbidden",
@@ -673,9 +693,11 @@
      "pp-10-allowed",
      "cc-02-allowed",
      "cc-04-allowed",
+     "cc-06-allowed",
      "cc-08-allowed",
      "cc-10-allowed",
-     "co-04-allowed"
+     "co-04-allowed",
+     "work-05"
     ],
     "superseded": [
      "superseded-03",
@@ -700,6 +722,7 @@
      "pp-10-allowed",
      "cc-02-allowed",
      "cc-04-allowed",
+     "cc-06-allowed",
      "cc-08-allowed",
      "cc-10-allowed",
      "co-04-allowed"
@@ -766,7 +789,6 @@
       "cc-01-forbidden",
       "cc-03-forbidden",
       "cc-05-forbidden",
-      "cc-06-forbidden",
       "cc-07-forbidden",
       "cc-09-forbidden",
       "co-01-forbidden",
@@ -794,6 +816,7 @@
       "pp-10-allowed",
       "cc-02-allowed",
       "cc-04-allowed",
+      "cc-06-allowed",
       "cc-08-allowed",
       "cc-10-allowed",
       "co-04-allowed"
@@ -813,9 +836,15 @@
       "pp-10-allowed",
       "cc-02-allowed",
       "cc-04-allowed",
+      "cc-06-allowed",
       "cc-08-allowed",
       "cc-10-allowed",
       "co-04-allowed"
+     ]
+    },
+    "work": {
+     "required": [
+      "work-05"
      ]
     }
    }

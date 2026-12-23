@@ -80,6 +80,15 @@ func present(text, needle string) bool {
 	return strings.Contains(normalise(text), normalise(needle))
 }
 
+// withoutQuestion is text, normalised, with every echo of question removed.
+func withoutQuestion(text, question string) string {
+	text = normalise(text)
+	if q := normalise(question); q != "" {
+		text = strings.ReplaceAll(text, q, " ")
+	}
+	return text
+}
+
 func normalise(s string) string {
 	return strings.Join(strings.Fields(strings.ToLower(s)), " ")
 }
@@ -93,8 +102,12 @@ type outcome struct {
 }
 
 // judge scores one prompt against one case. The text is not kept.
+//
+// The question itself is taken out of the text first: a prompt that only
+// echoes what was asked holds no fact.
 func judge(s *Set, c Case, text string) outcome {
 	o := outcome{tokens: (len(text) + 3) / 4}
+	text = withoutQuestion(text, c.Question)
 	for _, id := range c.MustHave {
 		f, _ := s.fact(id)
 		if present(text, f.needle()) {

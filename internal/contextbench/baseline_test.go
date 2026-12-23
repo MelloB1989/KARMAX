@@ -52,7 +52,10 @@ func TestBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v (record one with: go test ./internal/contextbench -run TestBaseline -update -timeout 30m)", err)
 	}
-	d := Compare(base, r)
+	d, err := Compare(base, r)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var diff bytes.Buffer
 	WriteDiff(&diff, d)
 	if d.Worse() {

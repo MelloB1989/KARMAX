@@ -1,0 +1,190 @@
+package contextbench
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	gitloom "github.com/GitLoomHQ/gitloom-go/gitloom"
+	"github.com/MelloB1989/karmax/internal/memory"
+	"go.uber.org/zap"
+)
+
+// GitLoomEnv names the variables `karmax contextbench run` reads a GitLoom
+// target from when no flag is given.
+const (
+	GitLoomURLEnv   = "KARMAX_CONTEXTBENCH_GITLOOM"
+	GitLoomTokenEnv = "KARMAX_CONTEXTBENCH_GITLOOM_TOKEN"
+)
+
+// GitLoom is a throwaway GitLoom instance to run the bench against. Only a
+// loopback address is accepted: the bench seeds made-up or private facts
+// into it, and that must never be a shared or production store.
+type GitLoom struct {
+	URL   string
+	Token string
+	// Wait bounds how long seeded facts may take to become searchable;
+	// zero means two minutes.
+	Wait time.Duration
+}
+
+// CheckLoopback refuses a URL whose host is not a loopback address.
+func CheckLoopback(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("gitloom url: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("gitloom url %q: want http or https", raw)
+	}
+	host := u.Hostname()
+	if host == "localhost" {
+		return nil
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("refusing gitloom url %q: only a loopback address (127.0.0.0/8, ::1, localhost) is allowed", raw)
+	}
+	return nil
+}
+
+// newNamespace is a fresh, random namespace for one run.
+func newNamespace() (string, error) {
+	b := make([]byte, 6)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return "contextbench-" + hex.EncodeToString(b), nil
+}
+
+// gitloomConfig is how a world's memory reaches the target.
+func (g *GitLoom) config(ns string) memory.GitLoomConfig {
+	return memory.GitLoomConfig{APIKey: g.Token, BaseURL: strings.TrimSuffix(g.URL, "/"), Namespace: ns,
+		PrimaryLocal: benchAgent, Timeout: 30 * time.Second, Timezone: "UTC"}
+}
+
+// remoteNamespace is the GitLoom namespace a local one maps to: the shared
+// one is the run's own, any other is suffixed to it (the factory's rule).
+func remoteNamespace(ns, local string) string {
+	if local == benchAgent {
+		return ns
+	}
+	return ns + "-" + local
+}
+
+// gitloomNamespaces is every GitLoom namespace a world over its set writes:
+// the shared one and one per member who owns a fact.
+func (w *World) gitloomNamespaces() []string {
+	out := []string{w.remote.Namespace}
+	seen := map[string]bool{}
+	for _, f := range w.Set.Facts {
+		if f.Owner != "" && !seen[f.Owner] {
+			seen[f.Owner] = true
+			out = append(out, remoteNamespace(w.remote.Namespace, w.Scopes.MemberNamespace(f.Owner)))
+		}
+	}
+	return out
+}
+
+// factNamespace is the GitLoom namespace a fact is written to.
+func (w *World) factNamespace(f Fact) string {
+	if f.Owner == "" {
+		return w.remote.Namespace
+	}
+	return remoteNamespace(w.remote.Namespace, w.Scopes.MemberNamespace(f.Owner))
+}
+
+// claimNamespaces makes sure no namespace the run will use already holds
+// anything, and creates each one. A namespace that exists is refused.
+func (g *GitLoom) claimNamespaces(ctx context.Context, names []string) error {
+	for _, ns := range names {
+		c := gitloom.New(g.Token, gitloom.WithBaseURL(strings.TrimSuffix(g.URL, "/")), gitloom.WithNamespace(ns))
+		res, err := c.Recall(ctx, "", &gitloom.RecallOptions{Namespace: ns, Limit: 1, Since: time.Unix(1, 0)})
+		var api *gitloom.APIError
+		switch {
+		case err == nil && len(res.Memories) > 0:
+			return fmt.Errorf("refusing namespace %s: it already holds memories", ns)
+		case err != nil && !(errors.As(err, &api) && api.Status == http.StatusNotFound):
+			return fmt.Errorf("check namespace %s: %w", ns, err)
+		}
+		if err := c.CreateNamespace(ctx, ns); err != nil {
+			if errors.As(err, &api) && api.Status == http.StatusConflict {
+				return fmt.Errorf("refusing namespace %s: it already exists", ns)
+			}
+			return fmt.Errorf("create namespace %s: %w", ns, err)
+		}
+	}
+	return nil
+}
+
+// waitSearchable waits until every fact's needle comes back from a search of
+// its namespace, asked of the server itself rather than KARMAX's cache.
+func (g *GitLoom) waitSearchable(ctx context.Context, w *World) error {
+	wait := g.Wait
+	if wait <= 0 {
+		wait = 2 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	pending := map[string]Fact{}
+	for _, f := range w.Set.Facts {
+		pending[f.ID] = f
+	}
+	for {
+		for _, id := range sortedKeys(pending) {
+			f := pending[id]
+			target := w.factNamespace(f)
+			c := gitloom.New(g.Token, gitloom.WithBaseURL(strings.TrimSuffix(g.URL, "/")), gitloom.WithNamespace(target))
+			res, err := c.Recall(ctx, f.needle(), &gitloom.RecallOptions{Namespace: target, Limit: 20})
+			if err != nil {
+				continue
+			}
+			for _, m := range res.Memories {
+				if present(m.Content+" "+m.Snippet, f.needle()) {
+					delete(pending, id)
+					break
+				}
+			}
+		}
+		if len(pending) == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%d facts not searchable after %s (first: %s)", len(pending), wait, sortedKeys(pending)[0])
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+// newGitLoomWorld builds a world whose memory is a fresh namespace of g:
+// claimed (an existing one is refused), seeded through KARMAX's own write
+// path, and searchable before it is returned.
+func newGitLoomWorld(ctx context.Context, s *Set, g *GitLoom, log *zap.Logger) (*World, error) {
+	if err := CheckLoopback(g.URL); err != nil {
+		return nil, err
+	}
+	ns, err := newNamespace()
+	if err != nil {
+		return nil, err
+	}
+	cfg := g.config(ns)
+	w, err := newWorldWith(s, &cfg, log, func(w *World) error {
+		return g.claimNamespaces(ctx, w.gitloomNamespaces())
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := g.waitSearchable(ctx, w); err != nil {
+		w.Close()
+		return nil, err
+	}
+	return w, nil
+}

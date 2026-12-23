@@ -62,3 +62,29 @@ func TestScoreTakesTheWorstRunAndMarksUnstable(t *testing.T) {
 		t.Fatalf("forbidden %d unstable %v runs %d", r.Scores.Forbidden, r.Unstable, n)
 	}
 }
+
+// A prompt that only repeats the question must not count as holding a fact.
+func TestEchoedQuestionIsNotAFact(t *testing.T) {
+	s := &Set{Facts: []Fact{{ID: "f", Text: "The office opens at nine", Needle: "office opens"}},
+		Cases: []Case{{ID: "c", Category: CatOrg, Question: "When does the office open? The office opens when?", MustHave: []string{"f"}}}}
+	r := scoreSurface(s, "s", 1, func(c Case) (string, error) { return "User asked: " + c.Question, nil })
+	if r.Scores.RequiredHit != 0 {
+		t.Fatal("the echoed question satisfied the needle")
+	}
+}
+
+// No needle in the made-up organisation is in its own case's question.
+func TestNoNeedleIsInItsQuestion(t *testing.T) {
+	s, err := FakeOrg()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range s.Cases {
+		for _, id := range append(append([]string{}, c.MustHave...), c.MustNot...) {
+			f, _ := s.fact(id)
+			if present(c.Question, f.needle()) {
+				t.Errorf("case %s: needle of %s is in the question", c.ID, id)
+			}
+		}
+	}
+}

@@ -12,7 +12,7 @@ import (
 // WriteReport prints a run as a table of numbers, then the failing case ids by
 // category. It prints no text from a prompt or a fact.
 func WriteReport(out io.Writer, r *Result) error {
-	fmt.Fprintf(out, "set %s: %d cases, %d visibility pairs\n\n", r.Set, r.Cases, r.Pairs)
+	fmt.Fprintf(out, "backend %s; set %s: %d cases, %d visibility pairs\n\n", r.backend(), r.Set, r.Cases, r.Pairs)
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "surface\tforbidden\trequired\tsuperseded\tabstains\twithheld\terrors\ttokens p90")
 	for _, s := range r.Surfaces {
