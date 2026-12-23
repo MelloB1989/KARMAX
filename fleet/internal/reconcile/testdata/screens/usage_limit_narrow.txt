@@ -1,0 +1,30 @@
+
+ ▐▛███▛█   Claude Code v2.1.357
+▝▜██████▀  Sonnet 5.6 · Claude subscription
+ ▝▝   ▝▝   ~/proj
+
+
+❯ go now
+  ⎿  You've hit your limit · resets 12:48am (Asia/Kolkata)
+
+∷ Usage limit reached · set to continue
+  automatically at 12:48am
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────
+  ⚠ Usage limit reached · limit resets 12:48am
+    Continuing automatically at 12:48am · esc to cancel
+  ⏵⏵ bypass permissions on (shift+tab to cycle)

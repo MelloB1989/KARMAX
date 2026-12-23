@@ -69,6 +69,8 @@ type State struct {
 	// hook wakes it. Alerted shows it ("api_error") until a turn gets somewhere.
 	APIError   string    `json:"api_error,omitempty"`
 	APIErrorAt time.Time `json:"api_error_at,omitzero"`
+	// CarriedOn: the session went on by itself since it was rate-limited.
+	CarriedOn bool `json:"carried_on,omitempty"`
 	// Untyped are prompts a dialog in the pane kept from being typed into session UntypedFor, oldest first.
 	Untyped    []string `json:"untyped,omitempty"`
 	UntypedFor string   `json:"untyped_for,omitempty"`
@@ -278,15 +280,38 @@ const SwitchDialog = "the model switch dialog"
 // pickedOption is a dialog's selected numbered option.
 var pickedOption = regexp.MustCompile(`^❯ \d+\. `)
 
-// Blocking names what waits for a person's key at the foot of a pane's screen (a permission prompt, a question, any
-// dialog), or "". Text typed there answers it: a "continue" and Enter approves a removal.
-func Blocking(screen string) string {
-	var lines []string
+// carriesOn is a usage limit's banner: Claude Code goes on by itself, and its Esc only calls that off.
+var carriesOn = regexp.MustCompile(`^Continuing (automatically|shortly)\b[^·]* · esc to cancel$`)
+
+// withoutBanner is a screen's lines but carriesOn, which a narrow pane wraps.
+func withoutBanner(lines []string) (kept []string, had bool) {
+next:
+	for i := 0; i < len(lines); i++ {
+		for n := 1; n <= 3 && i+n <= len(lines); n++ {
+			if carriesOn.MatchString(strings.Join(strings.Fields(strings.Join(lines[i:i+n], " ")), " ")) {
+				i, had = i+n-1, true
+				continue next
+			}
+		}
+		kept = append(kept, lines[i])
+	}
+	return kept, had
+}
+
+// screenLines is a screen's lines that say something.
+func screenLines(screen string) (lines []string) {
 	for _, l := range strings.Split(screen, "\n") {
 		if l = strings.TrimSpace(l); l != "" {
 			lines = append(lines, l)
 		}
 	}
+	return lines
+}
+
+// Blocking names what waits for a person's key at the foot of a pane's screen (a permission prompt, a question, any
+// dialog), or "". Text typed there answers it: a "continue" and Enter approves a removal.
+func Blocking(screen string) string {
+	lines, _ := withoutBanner(screenLines(screen))
 	rule := func(i int) bool { return i < len(lines) && strings.HasPrefix(lines[i], "──") }
 	picked, box := -1, -1
 	for i, l := range lines {
@@ -320,6 +345,12 @@ func Blocking(screen string) string {
 	}
 	return "a dialog"
 }
+
+// turnEvents are the hooks of a turn that gets somewhere.
+var turnEvents = []string{"UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"}
+
+// carryOnWait is how long past a usage limit's reset Claude Code has to go on by itself.
+const carryOnWait = 5 * time.Minute
 
 // stuckAfter is how long a session may wait on a dialog before you are told.
 const stuckAfter = 5 * time.Minute
@@ -504,7 +535,7 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 			if st.Phase != Cooling {
 				push("cooling", fmt.Sprintf("%s rate-limited until %s", st.Name, until.Format(time.Kitchen)))
 			}
-			st.Phase, st.CoolingUntil = Cooling, until
+			st.Phase, st.CoolingUntil, st.CarriedOn = Cooling, until, false
 			st = apiBack(st)
 		case "server_error", "overloaded", "unknown":
 			if st.SessionID != "" && e.Session != "" && e.Session != st.SessionID {
@@ -604,6 +635,10 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 		if e.Session == "" || !(own(e.Session) || (mine != nil && e.Session == mine.SessionID)) {
 			continue
 		}
+		st.CarriedOn = st.Phase == Cooling && (st.CarriedOn || slices.Contains(turnEvents, e.Event))
+		if e.Event == "StopFailure" && e.ErrorType() == "rate_limit" {
+			st.CarriedOn = false
+		}
 		switch e.Event {
 		case "UserPromptSubmit":
 			st.TurnOpen, st.TurnProc = true, firstOf(st.Proc, o.Proc)
@@ -699,11 +734,15 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 		if o.Now.Before(st.CoolingUntil) {
 			return st, acts // cooling is never stale, and never archived for it
 		}
+		if _, waits := withoutBanner(screenLines(o.Screen)); waits && !busy && o.Now.Sub(st.CoolingUntil) < carryOnWait {
+			return st, acts // Claude Code is about to go on by itself
+		}
 		st.CoolingUntil = time.Time{}
-		if st.Task != "" && !busy {
+		if st.Task != "" && !busy && !st.CarriedOn {
 			acts = append(acts, Action{Kind: Prompt, Text: "Your rate-limit window has reset. Continue the task you were working on."})
 			st.TurnOpen = false // that is its carry-on
 		}
+		st.CarriedOn = false
 	}
 
 	if busy {

@@ -32,6 +32,11 @@ func TestBlockingNamesWhatWaitsForAKey(t *testing.T) {
 		{"bypass warning", bypassDialog, Dialog(bypassDialog)},
 		{"model switch", "Switch model?\n ❯ 1. Yes, switch to opus\n   2. No, keep the current model\n", SwitchDialog},
 		{"idle", idle, ""},
+		{"usage limit", screen(t, "usage_limit_wide"), ""},
+		{"usage limit, narrow pane", screen(t, "usage_limit_narrow"), ""},
+		{"usage limit, its line wrapped", box + "  Continuing automatically at 12:48am ·\n  esc to cancel\n  ⏵⏵ bypass permissions on\n", ""},
+		{"usage limit, about to go on", box + "  Continuing shortly · esc to cancel\n", ""},
+		{"a question under a usage limit", "  Continuing automatically at 12:48am · esc to cancel\n" + screen(t, "question"), "a question"},
 		{"empty", "", ""},
 		{"a dialog in the transcript", screen(t, "removal_prompt") + box, ""},
 		{"a list typed in the box", "● ok\n──────────────\n❯ 1. do this\n  2. then that\n──────────────\n  ⏵⏵ bypass permissions on\n", ""},
@@ -91,6 +96,37 @@ func TestANudgeWaitsForTheHooksWake(t *testing.T) {
 	}
 }
 
+// Claude Code goes on by itself when the window resets: a turn it finished since needs no second "continue".
+func TestNoResetPromptOnceClaudeCarriedOn(t *testing.T) {
+	stop := observe.Event{Event: "Stop", Session: "s1"}
+	for _, c := range []struct {
+		name          string
+		first, second []observe.Event // the tick of the limit, and the one after the reset
+		want          bool
+	}{
+		{"nothing since", []observe.Event{stop, failure("rate_limit")}, nil, true},
+		{"it finished a turn", []observe.Event{failure("rate_limit")}, []observe.Event{stop}, false},
+		{"it ran a tool", []observe.Event{failure("rate_limit")}, []observe.Event{{Event: "PostToolUse", Session: "s1"}}, false},
+		{"another session's turn", []observe.Event{failure("rate_limit")}, []observe.Event{{Event: "Stop", Session: "s9"}}, true},
+	} {
+		o := upAt(t0, "idle")
+		o.Events = c.first
+		st, _ := Decide(th(), State{Name: "agent-03", SessionID: "s1", Task: "T1"}, o)
+		if st.Phase != Cooling {
+			t.Fatalf("%s: phase %s", c.name, st.Phase)
+		}
+		o = upAt(st.CoolingUntil.Add(time.Second), "idle")
+		o.Events = c.second
+		st, acts := Decide(th(), st, o)
+		if p := has(acts, Prompt); (p != nil && strings.Contains(p.Text, "has reset")) != c.want {
+			t.Errorf("%s: %+v, want a reset prompt %v", c.name, acts, c.want)
+		}
+		if st.Phase == Cooling {
+			t.Errorf("%s: still cooling", c.name)
+		}
+	}
+}
+
 func TestOneAlertWhenASessionGaveUp(t *testing.T) {
 	o := upAt(t0, "idle")
 	o.Events = []observe.Event{{Event: "ContinueGaveUp", Session: "s1"}}
@@ -105,5 +141,21 @@ func TestOneAlertWhenASessionGaveUp(t *testing.T) {
 	other.Events = []observe.Event{{Event: "ContinueGaveUp", Session: "s9"}}
 	if _, acts = Decide(th(), State{Name: "agent-03", SessionID: "s1"}, other); has(acts, Alert) != nil {
 		t.Error("another session's hook alerted for this one")
+	}
+}
+
+// At the reset the banner may still stand: Claude Code gets a few minutes to go on before it is prompted.
+func TestTheResetPromptWaitsForTheBanner(t *testing.T) {
+	st := State{Name: "agent-03", SessionID: "s1", Task: "T1", Phase: Cooling, CoolingUntil: t0}
+	for _, c := range []struct {
+		after time.Duration
+		want  bool
+	}{{time.Second, false}, {carryOnWait + time.Second, true}} {
+		o := upAt(t0.Add(c.after), "idle")
+		o.Screen = screen(t, "usage_limit_wide")
+		var acts []Action
+		if st, acts = Decide(th(), st, o); (has(acts, Prompt) != nil) != c.want {
+			t.Errorf("%s after the reset: %+v, want a prompt %v", c.after, acts, c.want)
+		}
 	}
 }
