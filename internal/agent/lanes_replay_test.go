@@ -82,6 +82,14 @@ func TestReplayingAShapeOfEventsTakesFewerTurns(t *testing.T) {
 						return false
 					}
 				}
+				if !l.busy {
+					// A turn has just ended, and the next has yet to be started.
+					for _, q := range l.queues {
+						if ready := q.ready(); len(ready) > 0 && !clock.Now().Before(l.due(q, ready)) {
+							return false
+						}
+					}
+				}
 				return l.busy == (len(busy) == 1)
 			})
 		}

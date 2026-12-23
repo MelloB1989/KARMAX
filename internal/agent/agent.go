@@ -243,6 +243,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.paused = false
 	a.errorStreak = 0
 	a.restartPending = false
+	started := a.ctx // a restart replaces a.ctx, perhaps before run gets to read it
 	a.mu.Unlock()
 
 	// Initialize multi-model architecture
@@ -251,7 +252,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	}
 	a.loadLanes()
 
-	go a.run()
+	go a.run(started)
 
 	a.bus.Publish(bus.NewEvent(bus.EventAgentStarted, a.def.ID, map[string]any{
 		"name": a.def.Name,
@@ -965,10 +966,10 @@ func (a *Agent) Def() AgentDef {
 	return a.def
 }
 
-func (a *Agent) run() {
+func (a *Agent) run(ctx context.Context) {
 	a.log.Info("agent started", zap.String("model", a.def.Model), zap.String("provider", a.def.Provider))
 	// The mailbox workers do the work; this only holds the agent's lifetime.
-	<-a.ctx.Done()
+	<-ctx.Done()
 }
 
 // handleOne processes a single event on its conversation's worker.
