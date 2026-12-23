@@ -54,11 +54,11 @@ type Server struct {
 	log          *zap.Logger
 	httpSrv      *http.Server
 	mdns         *mdnsAd
-	runLoop      func(name string) (bool, error) // injected: run a loopkit loop by name
-	listLoops    func() []LoopInfo               // injected: the daemon's ACTIVE loops
-	loopsChanged func()                          // injected: re-apply what can change without a restart
-	loopHealth   func() (any, error)             // injected: per-loop run health
-	systemHealth func() (any, error)
+	runLoop      func(name string) (bool, error)                                                                                          // injected: run a loopkit loop by name
+	listLoops    func() []LoopInfo                                                                                                        // injected: the daemon's ACTIVE loops
+	loopsChanged func()                                                                                                                   // injected: re-apply what can change without a restart
+	loopHealth   func() (any, error)                                                                                                      // injected: per-loop run health
+	systemHealth func() (any, error)                                                                                                      // injected: what went wrong lately
 	chatTurn     func(ctx context.Context, conversationID, message string, opts ChatTurnOptions, onEvent func(ChatEvent)) (string, error) // injected: run one watched harness turn
 	// registryCache holds the public loop registry's index for a few minutes
 	// at a time — see internal/loopregistry.IndexCache and loops_registry.go.
