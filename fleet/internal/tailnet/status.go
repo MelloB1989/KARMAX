@@ -226,13 +226,8 @@ func Find() (Statuser, error) {
 			return &Local{Addr: "127.0.0.1:" + strconv.Itoa(port), Token: tok}, nil
 		}
 	}
-	if p, err := exec.LookPath("tailscale"); err == nil {
+	if p, err := FindCLI(); err == nil {
 		return CLI{Path: p}, nil
-	}
-	if runtime.GOOS == "darwin" {
-		if p := "/Applications/Tailscale.app/Contents/MacOS/Tailscale"; fileExists(p) {
-			return CLI{Path: p}, nil
-		}
 	}
 	return nil, ErrNoTailscale
 }
