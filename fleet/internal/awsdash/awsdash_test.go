@@ -427,12 +427,22 @@ func TestAStaleReadIsAnsweredFromTheCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock = now.Add(10 * time.Minute)
-	got, err := d.Report(context.Background(), false)
+	f.mu.Lock() // the read behind the answer cannot end before it
+	var got *fleetapi.AWSReport
+	answered := make(chan struct{})
+	go func() { defer close(answered); got, err = d.Report(context.Background(), false) }()
+	select {
+	case <-answered:
+		f.mu.Unlock()
+	case <-time.After(30 * time.Second):
+		f.mu.Unlock()
+		t.Fatal("an old read was waited for")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !got.At.Equal(first.At) || len(got.Items) != len(first.Items) {
-		t.Errorf("an old read was waited for: at %v, was %v", got.At, first.At)
+		t.Errorf("not the cached answer: at %v, was %v", got.At, first.At)
 	}
 	d.Wait()
 	if again, _ := d.Report(context.Background(), false); !again.At.Equal(clock) {
