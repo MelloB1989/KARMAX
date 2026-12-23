@@ -300,7 +300,7 @@ func TestTheAccountOfKarmaxItselfIsReserved(t *testing.T) {
 	st, c := worktest.Store(t, ":memory:"), worktest.NewClock()
 	e := worktest.Open(t, st, c)
 	const check = "work-copy"
-	checker := work.New(st, work.Options{Mode: work.On, Claims: true, Now: c.Now, Install: "test-install", Checker: check})
+	checker := e.AsChecker(check)
 	fault := work.Event{ID: "f1", Title: "the copy is stuck", Kind: work.KindFault, GoneWhen: work.GoneWhen{Check: check},
 		Arrival: work.Arrival{Accounts: []string{work.SelfAccount}}}
 
@@ -316,7 +316,7 @@ func TestTheAccountOfKarmaxItselfIsReserved(t *testing.T) {
 	}
 	agent := task("t1")
 	must(e.Claim(ctx, work.Claim{Item: p.Item.ID, By: agent}))(t)
-	other := attachOrCreate(t, checker, work.Event{ID: "f2", Title: "x", Arrival: fault.Arrival}).Item
+	other := must(checker.Create(ctx, work.Event{ID: "f2", Title: "x", Arrival: fault.Arrival}, nil))(t).Item
 	for _, by := range []work.Actor{agent, operator} {
 		_, err = e.Finish(ctx, work.Finish{Item: p.Item.ID, By: by, Outcome: "fixed", CheckPassed: true, Successes: 99, Fact: true})
 		wantErr(t, err, work.ErrChecker)
@@ -487,5 +487,35 @@ func TestWorkThatComesBackBringsItsRefsAsTheyAre(t *testing.T) {
 		if p.Created || p.Item.ID != want.ID || len(want.Refs) != 1 {
 			t.Fatalf("PR %d went to %+v, not to %+v", 1+i, p.Item, want)
 		}
+	}
+}
+
+// An item that comes back takes the facts of its own events again, from a
+// closed item that had them.
+func TestAnItemThatComesBackTakesItsFacts(t *testing.T) {
+	t.Parallel()
+	e, c := worktest.New(t)
+	must(e.SetMapping(ctx, work.AccountKey("mail", "a"), "alpha"))(t)
+	finish := func(id string) {
+		must(e.Finish(ctx, work.Finish{Item: id, By: operator, Outcome: "not needed"}))(t)
+	}
+	had := attachOrCreate(t, e, mailOn("m1", "a", "first", "T1")).Item
+	finish(had.ID)
+	back := attachOrCreate(t, e, mailOn("m2", "b", "second", "T1", "T2")).Item
+	finish(back.ID)
+	must(e.SetMapping(ctx, work.AccountKey("mail", "b"), "alpha"))(t)
+	for range 3 {
+		must(e.Sweep(ctx, work.Sweep{Every: time.Minute}))(t)
+		c.Add(time.Minute)
+	}
+	back = follow(t, e, back.ID)
+	if p := attachOrCreate(t, e, mailOn("m3", "a", "again", "T2")); p.Item.ID != back.ID || !p.Reopened {
+		t.Fatalf("%+v", p)
+	}
+	if p := attachOrCreate(t, e, mailOn("m4", "a", "more", "T1")); p.Item.ID != back.ID {
+		t.Fatalf("T1 brought back %s beside it", p.Item.ID)
+	}
+	if its := liveIn(t, e, "alpha"); len(its) != 1 {
+		t.Fatalf("%+v", its)
 	}
 }

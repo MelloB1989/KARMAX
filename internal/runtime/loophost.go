@@ -322,6 +322,7 @@ func (rt *KarmaxRuntime) ReapplyRecipes() {
 
 // applyRecipes replaces the registered recipe loops with what is on disk now.
 func (rt *KarmaxRuntime) applyRecipes(ctx context.Context, loaded []recipes.Loaded) {
+	rt.selfcare.recipesApplied(loaded)
 	rt.recipeMu.Lock()
 	defer rt.recipeMu.Unlock()
 

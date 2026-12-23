@@ -182,7 +182,7 @@ func (t *tx) joinOwners(into, from *Item, as string) {
 
 // closes refuses to close a fault that a check opened, except to that check.
 func (e *Engine) closes(it *Item) error {
-	if it.Kind == KindFault && it.GoneWhen.Check != "" && it.GoneWhen.Check != e.o.Checker {
+	if it.Kind == KindFault && it.GoneWhen.Check != "" && it.GoneWhen.Check != e.checker {
 		return fmt.Errorf("%w: %s is open until %q finds it gone", ErrChecker, it.ID, it.GoneWhen.Check)
 	}
 	return nil

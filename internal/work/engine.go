@@ -23,10 +23,6 @@ type Options struct {
 	// Keep it outside the database, so that a lost database is still the same
 	// install. "" uses an id kept in the database.
 	Install string
-	// Checker is set on the engine of the check that opens and closes
-	// KARMAX's own faults: the GoneWhen.Check it answers for. No other engine
-	// can close those items or place events on SelfAccount.
-	Checker string
 	// Filter masks secrets in every free-text field before it is stored.
 	Filter func(string) string
 	Now    func() time.Time
@@ -57,6 +53,12 @@ type Engine struct {
 	// wake tells the copier there is something to send; it never blocks.
 	wake chan struct{}
 
+	checker string // see AsChecker
+	*memo
+}
+
+// memo is what an engine remembers between calls. AsChecker shares it.
+type memo struct {
 	mu     sync.Mutex
 	status Status
 	// swept is when the last sweep ran, and excused the leases it let pass.
@@ -80,7 +82,7 @@ func New(st *store.Store, o Options) *Engine {
 	if o.Log == nil {
 		o.Log = zap.NewNop()
 	}
-	e := &Engine{st: st, o: o, log: o.Log, wake: make(chan struct{}, 1), status: Status{Mode: o.Mode, Claims: o.Claims}}
+	e := &Engine{st: st, o: o, log: o.Log, wake: make(chan struct{}, 1), memo: &memo{status: Status{Mode: o.Mode, Claims: o.Claims}}}
 	if o.Mode != Off {
 		var row store.WorkInstallRow
 		if err := st.WorkRead(func(t *store.WorkTx) (err error) { row, _, err = t.Install(); return }); err == nil && row.Refused != "" {
@@ -88,6 +90,15 @@ func New(st *store.Store, o Options) *Engine {
 		}
 	}
 	return e
+}
+
+// AsChecker is the same engine for the check that opens and closes KARMAX's
+// own faults. Only through it do events arrive on SelfAccount, and is a fault
+// whose GoneWhen.Check is check finished, dropped or joined.
+func (e *Engine) AsChecker(check string) Service {
+	c := *e
+	c.checker = check
+	return &c
 }
 
 func (e *Engine) Status() Status {

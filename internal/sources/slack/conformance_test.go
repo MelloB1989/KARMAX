@@ -2,6 +2,8 @@ package slack
 
 import (
 	"context"
+	"encoding/json"
+	"strconv"
 	"testing"
 
 	"github.com/MelloB1989/karmax/internal/comms"
@@ -40,7 +42,14 @@ func (fakeHistory) Event(t *testing.T, it commstest.Item) (sources.Event, bool) 
 	if it.Mention {
 		text = "<@USELF> " + text
 	}
-	return s.event(context.Background(), tm, c, message{Type: "message", User: user, Text: text, TS: "1." + it.ID, ThreadTS: it.Thread})
+	m := message{Type: "message", User: user, Text: text, TS: "1." + it.ID, ThreadTS: it.Thread}
+	if it.File != "" {
+		m.Subtype = "file_share"
+		if err := json.Unmarshal([]byte(`{"files":[{"name":`+strconv.Quote(it.File)+`}]}`), &m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return s.event(context.Background(), tm, c, m)
 }
 
 func TestSlackSourceConforms(t *testing.T) {
@@ -49,6 +58,7 @@ func TestSlackSourceConforms(t *testing.T) {
 		comms.CapAudience:        comms.Supported(),
 		comms.CapUnknownAudience: comms.Supported(),
 		comms.CapRevisions:       comms.Unsupported("edits and deletions are skipped"),
+		comms.CapAttachments:     comms.Supported(),
 		comms.CapRedelivery:      comms.Supported(),
 		comms.CapDurableAck:      comms.Supported(),
 		comms.CapOrdering:        comms.Supported(),

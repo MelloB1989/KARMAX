@@ -678,4 +678,8 @@ type Service interface {
 	// is refused from then on. It is the operator's to ask for. It happens
 	// when GitLoom is next reached.
 	TakeInstall(ctx context.Context) error
+	// AsChecker is the same record for the check that opens and closes
+	// KARMAX's own faults: no other caller can close those items or place
+	// events on SelfAccount.
+	AsChecker(check string) Service
 }

@@ -91,7 +91,7 @@ func splitRemote(remote string) (host, repo string) {
 
 // SelfBoundary holds the faults of KARMAX itself, and SelfAccount is where
 // they arrive. The account always leads there: it cannot be mapped, and only a
-// checker's events may name it (Options.Checker).
+// checker's events may name it (AsChecker).
 const SelfBoundary = "self"
 
 var SelfAccount = AccountKey("karmax", "self")

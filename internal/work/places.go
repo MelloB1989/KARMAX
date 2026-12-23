@@ -473,17 +473,49 @@ func (t *tx) named(it *Item, events []store.WorkEventRow) error {
 // alsoCarried adds the facts these events brought that the rows do not have:
 // a ref names one event, and others may have brought it too.
 func alsoCarried(rows []store.WorkRefRow, events []store.WorkEventRow) []store.WorkRefRow {
+	had := len(rows)
 	for i := len(events) - 1; i >= 0; i-- { // oldest first
 		var refs []Ref
 		_ = json.Unmarshal([]byte(events[i].Refs), &refs)
+		how := Fact
+		if How(events[i].How) == Judged {
+			how = Judged // somebody thought that the event belongs here, so its refs do no more
+		}
 		for _, r := range refs {
 			h := hashOf(r.Key)
-			if !slices.ContainsFunc(rows, func(k store.WorkRefRow) bool { return k.Kind == r.Kind && k.Hash == h }) {
-				rows = append(rows, store.WorkRefRow{Kind: r.Kind, Hash: h, Ref: r.Key, How: string(Fact), EventID: events[i].EventID})
+			at := slices.IndexFunc(rows, func(k store.WorkRefRow) bool { return k.Kind == r.Kind && k.Hash == h })
+			row := store.WorkRefRow{Kind: r.Kind, Hash: h, Ref: r.Key, How: string(how), EventID: events[i].EventID}
+			if at < 0 {
+				rows = append(rows, row)
+			} else if at >= had && how == Fact && How(rows[at].How) == Judged {
+				rows[at] = row
 			}
 		}
 	}
 	return rows
+}
+
+// claimFacts gives a live item the facts its events brought that lead nowhere,
+// or to an item that is closed. Without that, a closed item it shares one with
+// could come back beside it. Another live one is joined, as in bring.
+func (t *tx) claimFacts(it *Item) error {
+	if !it.Status.Live() {
+		return nil
+	}
+	rows, err := t.RefsOf(it.ID)
+	if err != nil {
+		return err
+	}
+	events, err := t.WorkTx.Events(it.ID, "", 0)
+	if err != nil {
+		return err
+	}
+	for _, r := range alsoCarried(rows, events)[len(rows):] {
+		if err := t.bring(it, r, ""); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // unref takes a ref off an item. The row stays, leading nowhere, so that its

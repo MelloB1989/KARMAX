@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -53,7 +52,7 @@ func (t *tx) prepare(ev Event) (*arrival, error) {
 	if n := len(a.Arrival.Chats) + len(a.Arrival.Accounts) + len(a.Arrival.Owners); n > maxKeys {
 		return nil, fmt.Errorf("%w: an arrival has at most %d keys", ErrInvalid, maxKeys)
 	}
-	if t.e.o.Checker == "" && (contains(ev.Arrival.Accounts, SelfAccount) || contains(ev.Arrival.Chats, SelfAccount) || contains(ev.Arrival.Owners, SelfAccount)) {
+	if t.e.checker == "" && (contains(ev.Arrival.Accounts, SelfAccount) || contains(ev.Arrival.Chats, SelfAccount) || contains(ev.Arrival.Owners, SelfAccount)) {
 		return nil, fmt.Errorf("%w: %s is where KARMAX's own faults arrive, and only their checker places them", ErrInvalid, SelfAccount)
 	}
 	var err error
@@ -462,6 +461,9 @@ func (t *tx) record(a *arrival, it *Item, how How, via Ref, p float64, created b
 		if err := t.reopen(it); err != nil {
 			return out, err
 		}
+		if err := t.claimFacts(it); err != nil {
+			return out, err
+		}
 		out.Reopened = true
 	}
 	return out, t.fill(&out, it)
@@ -651,19 +653,10 @@ func (t *tx) join(src, dst *Item) error {
 	if err := t.moveNotes(src.ID, dst.ID, func(string) bool { return true }); err != nil {
 		return err
 	}
-	if err := t.close(src, dst); err != nil || !dst.Status.Live() {
+	if err := t.close(src, dst); err != nil {
 		return err
 	}
-	// Its events may carry facts that a third item holds: one that closed since
-	// would come back beside this one.
-	for _, r := range alsoCarried(refs, events) {
-		if !slices.ContainsFunc(refs, func(k store.WorkRefRow) bool { return k.Kind == r.Kind && k.Hash == r.Hash }) {
-			if err := t.bring(dst, r, src.ID); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return t.claimFacts(dst)
 }
 
 func (e *Engine) Split(ctx context.Context, item, eventID string, by Actor) (out Item, err error) {
@@ -772,6 +765,8 @@ func (e *Engine) Split(ctx context.Context, item, eventID string, by Actor) (out
 			if last := kept[0]; last.Outcome != "" && How(last.How) != Judged {
 				it.Outcome, it.ClosedBy = last.Outcome, last.EventID
 			} else if err := t.reopen(it); err != nil {
+				return err
+			} else if err := t.claimFacts(it); err != nil {
 				return err
 			}
 		}
