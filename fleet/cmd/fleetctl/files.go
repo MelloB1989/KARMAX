@@ -134,6 +134,10 @@ func cpCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	if len(pos) == 0 {
+		fmt.Fprintf(os.Stderr, "usage: fleetctl %s\n", usage)
+		return exitCode{2}
+	}
 	_, _, firstRemote := parseRemote(pos[0])
 	if len(pos) < 2 && !(len(pos) == 1 && firstRemote) {
 		return fmt.Errorf("usage: fleetctl %s", usage)
