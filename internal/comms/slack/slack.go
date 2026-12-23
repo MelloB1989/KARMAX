@@ -17,6 +17,7 @@ package slack
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -458,10 +459,32 @@ func (c *Channel) Send(ctx context.Context, target, content string) error {
 			opts = append(opts, slack.MsgOptionTS(thread))
 		}
 		if _, _, err := c.api.PostMessageContext(ctx, channel, opts...); err != nil {
-			return err
+			return sendError(err)
 		}
 	}
 	return nil
+}
+
+// sendError is a failed Slack call as a typed error: rate limited, with the
+// wait Slack asked for; rejected for good (Slack answered ok:false, or a
+// 4xx); or of unknown outcome (a 5xx, a timeout, a dropped connection), since
+// Slack may have posted it before the failure.
+func sendError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var limited *slack.RateLimitedError
+	var refused slack.SlackErrorResponse
+	var status slack.StatusCodeError
+	switch {
+	case errors.As(err, &limited):
+		return fmt.Errorf("slack: %w", comms.ErrRateLimited{After: limited.RetryAfter})
+	case errors.As(err, &refused):
+		return fmt.Errorf("slack: %v: %w", err, comms.ErrRejected)
+	case errors.As(err, &status) && status.Code/100 == 4:
+		return fmt.Errorf("slack: %v: %w", err, comms.ErrRejected)
+	}
+	return fmt.Errorf("slack: %w: %w", comms.ErrUnknownOutcome, err)
 }
 
 // SendEmbed renders an embed as a Slack attachment.
@@ -505,7 +528,7 @@ func (c *Channel) SendFile(ctx context.Context, target, filename string, data []
 		Reader:          bytes.NewReader(data),
 		ThreadTimestamp: thread,
 	})
-	return err
+	return sendError(err)
 }
 
 // Stop closes the socket.
