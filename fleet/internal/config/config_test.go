@@ -496,6 +496,20 @@ func TestTheDeskIsOnByDefault(t *testing.T) {
 	}
 }
 
+func TestQuestionAlertIsFiveMinutesUnlessSet(t *testing.T) {
+	for set, want := range map[string]time.Duration{"": 5 * time.Minute, "desk: {question_alert: 90s}\n": 90 * time.Second,
+		"desk: {question_alert: 0}\n": 0, "desk: {question_alert: 0s}\n": 0} {
+		if c, err := Parse([]byte(example + set)); err != nil {
+			t.Errorf("%q: %v", set, err)
+		} else if c.Desk.AlertAfter() != want {
+			t.Errorf("%q: %v, want %v (%v)", set, c.Desk.AlertAfter(), want, err)
+		}
+	}
+	if _, err := Parse([]byte(example + "desk: {question_alert: -1m}\n")); err == nil {
+		t.Error("a negative wait is taken")
+	}
+}
+
 func TestASandboxAgentsWorkersAreSandboxes(t *testing.T) {
 	c, err := Parse([]byte(strings.Replace(example, "models: [sonnet, opus]}", "models: [sonnet, opus], sandbox: true}", 1)))
 	if err != nil {

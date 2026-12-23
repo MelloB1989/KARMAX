@@ -353,6 +353,7 @@ func run(cfgPath string, once bool) error {
 		// After a reboot, its sessions come back while the API serves;
 		// then it follows their Claude Code sessions.
 		go dk.Run(ctx)
+		go f.WatchQuestions(ctx, dk)
 	}
 	tick(ctx)
 	t := time.NewTicker(cfg.Thresholds.Tick)
