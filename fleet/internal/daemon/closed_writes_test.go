@@ -142,3 +142,23 @@ func TestAClosedProjectsLibraryAndTasksRefuseWrites(t *testing.T) {
 		}
 	}
 }
+
+// Review Focus 1, the race: a token file that reappears for a closed project (minted just before the close) is
+// still refused.
+func TestAClosedProjectsTokenIsRefusedEvenIfItsFileComesBack(t *testing.T) {
+	t.Parallel()
+	f, _, _ := closedShop(t)
+	tok := strings.Repeat("ab", 32)
+	if err := os.MkdirAll(f.leadsDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.leadsDir(), "shop.token"), []byte(tok+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.proj.mu.Lock()
+	f.proj.leads = nil
+	f.proj.mu.Unlock()
+	if p, ok := f.LeadProject(tok); ok {
+		t.Fatalf("a closed project's token is accepted for %s", p)
+	}
+}

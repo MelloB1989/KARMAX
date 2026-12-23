@@ -259,6 +259,8 @@ func (f *Fleet) leadToken(project string) (string, error) {
 	if project == "" || project != filepath.Base(project) || strings.HasPrefix(project, ".") {
 		return "", fmt.Errorf("project %q is no file name", project)
 	}
+	f.proj.tokens.Lock()
+	defer f.proj.tokens.Unlock()
 	if p, err := f.db.Project(project); err == nil && p.State == ledger.ProjectClosed {
 		return "", fmt.Errorf("project %s is closed: its lead has no token", project)
 	}
@@ -293,8 +295,8 @@ func (f *Fleet) leadToken(project string) (string, error) {
 	return file, nil
 }
 
-// LeadProject is the project whose lead holds token, from the leads' token files; ok is false for any other token.
-func (f *Fleet) LeadProject(token string) (string, bool) {
+// leadOfToken is the project whose lead holds token, from the leads' token files; ok is false for any other token.
+func (f *Fleet) leadOfToken(token string) (string, bool) {
 	if token == "" {
 		return "", false
 	}
@@ -318,6 +320,18 @@ func (f *Fleet) LeadProject(token string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// LeadProject is the project a lead's token is for; a closed project's token is refused, whatever file holds it.
+func (f *Fleet) LeadProject(token string) (string, bool) {
+	p, ok := f.leadOfToken(token)
+	if !ok {
+		return "", false
+	}
+	if cur, err := f.db.Project(p); err == nil && cur.State == ledger.ProjectClosed {
+		return "", false
+	}
+	return p, true
 }
 
 // TaskProject is the project a task is filed under (tasks.project), if any.

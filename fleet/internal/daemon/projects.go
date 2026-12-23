@@ -32,6 +32,7 @@ type projState struct {
 	loopAt    time.Time
 	locks     map[string]*sync.Mutex
 	pass      sync.Mutex // held by a plans pass; a tick that finds it held skips
+	tokens    sync.Mutex // a lead token is minted or revoked under it, so none is minted for a closed project
 	wg        sync.WaitGroup
 }
 

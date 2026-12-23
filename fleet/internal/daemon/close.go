@@ -116,6 +116,8 @@ func (f *Fleet) revokeLeadToken(project string) error {
 	if project == "" || project != filepath.Base(project) || strings.HasPrefix(project, ".") {
 		return fmt.Errorf("project %q is no file name", project)
 	}
+	f.proj.tokens.Lock()
+	defer f.proj.tokens.Unlock()
 	for _, ext := range []string{".token", ".briefed"} {
 		if err := os.Remove(filepath.Join(f.leadsDir(), project+ext)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
