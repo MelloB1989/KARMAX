@@ -67,8 +67,8 @@ type tracer struct {
 	cur *Trace
 }
 
-// newTracer starts a recording proxy in front of target.
-func newTracer(target string) (*tracer, error) {
+// startTracer starts a recording proxy in front of target.
+func startTracer(target string) (*tracer, error) {
 	u, err := url.Parse(target)
 	if err != nil {
 		return nil, err

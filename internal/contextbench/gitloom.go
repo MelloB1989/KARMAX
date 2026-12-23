@@ -181,7 +181,7 @@ func newGitLoomWorld(ctx context.Context, s *Set, g *GitLoom, log *zap.Logger) (
 	// KARMAX talks to the target through a recording proxy, so a miss can
 	// be told apart: never searched, searched and not found, or found and
 	// cut on the way into the prompt.
-	tr, err := newTracer(g.URL)
+	tr, err := startTracer(g.URL)
 	if err != nil {
 		return nil, err
 	}
