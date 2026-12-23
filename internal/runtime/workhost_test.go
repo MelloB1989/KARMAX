@@ -111,7 +111,7 @@ func TestTheRecordIsCopiedAndTheRestFollowsAfterSwitchingOff(t *testing.T) {
 	t.Setenv("KARMAX_WORK", "")
 	ctx, cancel = context.WithCancel(context.Background())
 	defer cancel()
-	rt.startWork(ctx)
+	(&KarmaxRuntime{store: rt.store, cfg: rt.cfg, log: rt.log}).startWork(ctx) // the daemon, started again
 	eventually(t, "the queue was not sent", func() bool { return srv.Puts() > 0 })
 }
 
@@ -126,8 +126,10 @@ func TestTheSweepLetsADeadLeaseGo(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock.Add(24 * time.Hour)
-	go (&workSweeper{svc: e, log: zap.NewNop()}).run(t.Context(), 10*time.Millisecond)
-	eventually(t, "the lease is still held", func() bool { it, err := e.Get(t.Context(), p.Item.ID); return err == nil && it.Owner.Kind == "" })
+	(&workSweeper{svc: e, log: zap.NewNop()}).sweep(t.Context())
+	if it, err := e.Get(t.Context(), p.Item.ID); err != nil || it.Owner.Kind != "" {
+		t.Errorf("the lease is still held: %+v %v", it.Owner, err)
+	}
 }
 
 // The reader is no subscriber, or switching it off would keep the log for ever.

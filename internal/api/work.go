@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,7 +19,8 @@ import (
 //	GET  /api/work/items            ?boundary= &state=open,done|all &kind= &owner= &session= &limit=
 //	GET  /api/work/items/{id}       ?audience=   the item, its events and notes
 //	POST /api/work/items/{id}       {"by","status","waiting_for","next_step","summary","severity","watch","help"}
-//	POST /api/work/claim            {"item","by","taken","lease_seconds"}; losing is 200 with "won": false
+//	POST /api/work/claim            {"item","by","taken","lease_seconds"}; losing is 200 with "won": false.
+//	                                By the operator, it asks the operator
 //	POST /api/work/release          {"item","by","to"}; without "to", to nobody
 //	POST /api/work/done             {"item","by","outcome","drop","check_passed","successes"}
 //	POST /api/work/note             {"item"|"boundary","text","ttl_seconds","audience","event","by"}
@@ -26,11 +28,12 @@ import (
 //	POST /api/work/split            {"item","event","by"}
 //	POST /api/work/heartbeat        {"session","kind","directory","remote","branch","head","ended"}
 //	GET  /api/work/map              what is mapped, and what is waiting to be
-//	POST /api/work/map              {"ref","boundary","by"}; the operator only
+//	POST /api/work/map              {"ref","boundary","by"}; asks the operator
 //	POST /api/work/pack, /recall    served by whoever SetWorkPack and SetWorkRecall name
 //
-// "by" is {"kind","session","epoch","reason"}, and what it says is not proof:
-// see SetWorkOperator. Until KARMAX_WORK is set every
+// "by" is {"kind","session","epoch","reason"}, and what it says is not proof.
+// Asking the operator answers 202 {"asked":{"proposal","change","expires"}},
+// and nothing has changed yet (WorkProposal). Until KARMAX_WORK is set every
 // route answers 200 {"mode":"off"}: "KARMAX says it is off", which a caller
 // must be able to tell from an error. Only the operator's full token is let
 // in, because items hold every company's work.
@@ -42,25 +45,58 @@ func (s *Server) SetWork(svc work.Service) { s.work.svc = svc }
 func (s *Server) SetWorkPack(h http.HandlerFunc)   { s.work.pack = h }
 func (s *Server) SetWorkRecall(h http.HandlerFunc) { s.work.recall = h }
 
-// SetWorkOperator wires the proof that a request is the operator's own. Every
-// session and script on the host holds the same full token, so "by" alone
-// proves nothing: without this, a request that says it is the operator is
-// refused wherever the operator may do more than others, the company map
-// included.
-func (s *Server) SetWorkOperator(f func(*http.Request) bool) { s.work.operator = f }
+// WorkProposal is the kind of a proposal for a change to the record of work
+// that is the operator's alone. It is answered in their own chat and nowhere
+// else: every session and script on the host holds the same full token, so a
+// request proves nothing about who sent it.
+const WorkProposal = "work.change"
 
-// workBy refuses a caller who says they are the operator and cannot show it.
-func (s *Server) workBy(w http.ResponseWriter, r *http.Request, by work.Actor) bool {
-	if by.Kind != work.Operator || (s.work.operator != nil && s.work.operator(r)) {
+// ErrOwnChatOnly refuses to approve a WorkProposal anywhere else.
+var ErrOwnChatOnly = errors.New("this changes who work belongs to: only the operator approves it, by answering in their own chat")
+
+// WorkAsk is such a change: Ref to Boundary, or taking Item over.
+type WorkAsk struct {
+	Ref, Boundary string
+	Item          string
+	By            work.Actor // what the caller calls itself, which proves nothing
+}
+
+// WorkAsked is the proposal that was made of it, or that was waiting already.
+type WorkAsked struct {
+	Proposal string `json:"proposal"`
+	Change   string `json:"change"` // as the operator is shown it
+	Expires  int64  `json:"expires"`
+}
+
+// SetWorkAsk wires how the operator is asked for what only they may do.
+func (s *Server) SetWorkAsk(f func(context.Context, WorkAsk) (WorkAsked, error)) { s.work.ask = f }
+
+func (s *Server) askOperator(w http.ResponseWriter, r *http.Request, a WorkAsk) {
+	if s.work.ask == nil {
+		writeJSON(w, http.StatusForbidden, map[string]any{"code": "operator_only", "error": "only the operator may do this, and they cannot be asked"})
+		return
+	}
+	asked, err := s.work.ask(r.Context(), a)
+	if err != nil {
+		workAnswer(w, nil, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"asked": asked})
+}
+
+// workBy refuses a caller who says they are the operator, which nobody can
+// show here.
+func (s *Server) workBy(w http.ResponseWriter, by work.Actor) bool {
+	if by.Kind != work.Operator {
 		return true
 	}
 	writeJSON(w, http.StatusForbidden, map[string]any{"code": "operator_unproven",
-		"error": "KARMAX cannot tell yet that this is the operator; act for a session, as kind:session"})
+		"error": "KARMAX cannot tell that this is the operator; act for a session, as kind:session, or take the item over"})
 	return false
 }
 
 type workRoutes struct {
-	operator     func(*http.Request) bool
+	ask          func(context.Context, WorkAsk) (WorkAsked, error)
 	svc          work.Service
 	pack, recall http.HandlerFunc
 }
@@ -200,7 +236,7 @@ func (s *Server) workUpdate(w http.ResponseWriter, r *http.Request) {
 		Watch      string       `json:"watch"`
 		Help       *work.Helper `json:"help"`
 	}
-	if !workBody(w, r, &in) || !s.workBy(w, r, in.By) {
+	if !workBody(w, r, &in) || !s.workBy(w, in.By) {
 		return
 	}
 	it, err := s.work.svc.Update(r.Context(), r.PathValue("id"), in.By, work.Change{Status: in.Status, WaitingFor: in.WaitingFor,
@@ -215,7 +251,11 @@ func (s *Server) workClaim(w http.ResponseWriter, r *http.Request) {
 		Taken        work.Taking `json:"taken"`
 		LeaseSeconds int         `json:"lease_seconds"`
 	}
-	if !workBody(w, r, &in) || !s.workBy(w, r, in.By) {
+	if !workBody(w, r, &in) {
+		return
+	}
+	if in.By.Kind == work.Operator {
+		s.askOperator(w, r, WorkAsk{Item: in.Item, By: in.By})
 		return
 	}
 	lease := time.Duration(min(max(in.LeaseSeconds, 0), 24*3600)) * time.Second
@@ -229,7 +269,7 @@ func (s *Server) workRelease(w http.ResponseWriter, r *http.Request) {
 		By   work.Actor `json:"by"`
 		To   work.Actor `json:"to"`
 	}
-	if !workBody(w, r, &in) || !s.workBy(w, r, in.By) {
+	if !workBody(w, r, &in) || !s.workBy(w, in.By) {
 		return
 	}
 	it, err := s.work.svc.Release(r.Context(), in.Item, in.By, in.To)
@@ -245,7 +285,7 @@ func (s *Server) workDone(w http.ResponseWriter, r *http.Request) {
 		CheckPassed bool       `json:"check_passed"`
 		Successes   int        `json:"successes"`
 	}
-	if !workBody(w, r, &in) || !s.workBy(w, r, in.By) {
+	if !workBody(w, r, &in) || !s.workBy(w, in.By) {
 		return
 	}
 	var it work.Item
@@ -272,7 +312,7 @@ func (s *Server) workNote(w http.ResponseWriter, r *http.Request) {
 		Event      string     `json:"event"`
 		By         work.Actor `json:"by"`
 	}
-	if !workBody(w, r, &in) || !s.workBy(w, r, in.By) {
+	if !workBody(w, r, &in) || !s.workBy(w, in.By) {
 		return
 	}
 	ttl := noteTTL
@@ -290,7 +330,7 @@ func (s *Server) workJoin(w http.ResponseWriter, r *http.Request) {
 		Into string     `json:"into"`
 		By   work.Actor `json:"by"`
 	}
-	if !workBody(w, r, &in) || !s.workBy(w, r, in.By) {
+	if !workBody(w, r, &in) || !s.workBy(w, in.By) {
 		return
 	}
 	it, err := s.work.svc.Join(r.Context(), in.From, in.Into, in.By)
@@ -303,7 +343,7 @@ func (s *Server) workSplit(w http.ResponseWriter, r *http.Request) {
 		Event string     `json:"event"`
 		By    work.Actor `json:"by"`
 	}
-	if !workBody(w, r, &in) || !s.workBy(w, r, in.By) {
+	if !workBody(w, r, &in) || !s.workBy(w, in.By) {
 		return
 	}
 	it, err := s.work.svc.Split(r.Context(), in.Item, in.Event, in.By)
@@ -335,13 +375,8 @@ func (s *Server) workSetMap(w http.ResponseWriter, r *http.Request) {
 		Boundary string     `json:"boundary"`
 		By       work.Actor `json:"by"`
 	}
-	if !workBody(w, r, &in) || !s.workBy(w, r, in.By) {
+	if !workBody(w, r, &in) {
 		return
 	}
-	if in.By.Kind != work.Operator {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "only the operator maps a company; propose it to them", "code": "operator_only"})
-		return
-	}
-	got, err := s.work.svc.SetMapping(r.Context(), in.Ref, in.Boundary)
-	workAnswer(w, got, err)
+	s.askOperator(w, r, WorkAsk{Ref: in.Ref, Boundary: in.Boundary, By: in.By})
 }

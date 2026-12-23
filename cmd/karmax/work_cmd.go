@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/work"
 	"github.com/spf13/cobra"
 )
@@ -220,13 +222,19 @@ func workCmd() *cobra.Command {
 	})
 
 	claim := func(c *cobra.Command, item string, by work.Actor) error {
-		var out work.Claimed
+		var out struct {
+			work.Claimed
+			workAsked
+		}
 		on, err := workCall(c.OutOrStdout(), "claim", map[string]any{"item": item, "by": by}, &out)
 		if err != nil || !on {
 			return err
 		}
+		if out.Asked != nil {
+			return out.print(c.OutOrStdout(), asJSON)
+		}
 		if asJSON {
-			return printJSON(out)
+			return printJSON(out.Claimed)
 		}
 		fmt.Fprintln(c.OutOrStdout(), workLine(out.Item))
 		if !out.Won {
@@ -237,7 +245,7 @@ func workCmd() *cobra.Command {
 		}
 		return nil
 	}
-	sub("take <item>", "Take an item over as the operator; machines stay out of it", cobra.ExactArgs(1), func(c *cobra.Command, a []string) error {
+	sub("take <item>", "Ask the operator to take an item over; they approve it in their own chat", cobra.ExactArgs(1), func(c *cobra.Command, a []string) error {
 		by, err := who()
 		if err != nil {
 			return err
@@ -320,6 +328,22 @@ func workCmd() *cobra.Command {
 	return cmd
 }
 
+// workAsked is the answer to a change that only the operator can approve.
+type workAsked struct {
+	Asked *api.WorkAsked `json:"asked"`
+}
+
+func (a workAsked) print(w io.Writer, asJSON bool) error {
+	if a.Asked == nil {
+		return errors.New("the daemon did not say whether the operator was asked")
+	}
+	if asJSON {
+		return printJSON(a)
+	}
+	fmt.Fprintf(w, "The operator was asked, in their own chat. Nothing changes until they approve it there.\n\n%s\n\nproposal %s\n", a.Asked.Change, a.Asked.Proposal)
+	return nil
+}
+
 func workMapCmd(who func() (work.Actor, error), asJSON *bool) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "map",
@@ -358,23 +382,19 @@ func workMapCmd(who func() (work.Actor, error), asJSON *bool) *cobra.Command {
 			RunE: func(c *cobra.Command, _ []string) error { return show(c, true) }},
 		&cobra.Command{Use: "unmapped", Short: "What has sent events and belongs to nobody yet", Args: cobra.NoArgs,
 			RunE: func(c *cobra.Command, _ []string) error { return show(c, false) }},
-		&cobra.Command{Use: "set <ref> <company>", Short: "Map one, as printed by unmapped, to a company", Args: cobra.ExactArgs(2),
-			Long: "Map account:<source>:<account>, owner:<host>:<owner>, chat:<conversation> or dir:<path> to a company.\nIts open items move there.",
+		&cobra.Command{Use: "set <ref> <company>", Short: "Ask the operator to map one, as printed by unmapped, to a company", Args: cobra.ExactArgs(2),
+			Long: "Map account:<source>:<account>, owner:<host>:<owner>, chat:<conversation> or dir:<path> to a company.\nIts open items move there, once the operator approves it in their own chat.",
 			RunE: func(c *cobra.Command, a []string) error {
 				by, err := who()
 				if err != nil {
 					return err
 				}
-				var out work.Remapped
+				var out workAsked
 				on, err := workCall(c.OutOrStdout(), "map", map[string]any{"ref": a[0], "boundary": a[1], "by": by}, &out)
 				if err != nil || !on {
 					return err
 				}
-				if *asJSON {
-					return printJSON(out)
-				}
-				fmt.Fprintf(c.OutOrStdout(), "%s  ->  %s, %d open items moved\n", out.Mapping.Ref, out.Mapping.Boundary, len(out.Items))
-				return nil
+				return out.print(c.OutOrStdout(), *asJSON)
 			}},
 	)
 	return cmd

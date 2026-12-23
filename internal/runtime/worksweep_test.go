@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -108,6 +109,69 @@ func TestWhoIsAlive(t *testing.T) {
 	} {
 		if got := rt.workAlive(t.Context(), work.Item{Owner: work.Owner{Kind: tc.kind, Sessions: tc.ids}}); got != tc.want {
 			t.Errorf("%s %v: %v, want %v", tc.kind, tc.ids, got, tc.want)
+		}
+	}
+}
+
+// With claims enforced an item without an owner goes to the orchestrator's
+// next turn, and one that owner after owner died on to the operator: once for
+// each state of the item, over restarts and failures too.
+func TestAnOwnerlessItemGetsAnOwnerOnce(t *testing.T) {
+	st := workRuntime(t).store
+	a, b, c := work.Item{ID: "w_1", Status: work.Active, Epoch: 1, DeadOwners: 1}, work.Item{ID: "w_2", Status: work.Blocked, Epoch: 1, DeadOwners: 1},
+		work.Item{ID: "w_3", Title: "the lift", Status: work.Blocked, Epoch: 3, DeadOwners: 3}
+	now := map[string]work.Item{"w_1": a, "w_2": b, "w_3": c}
+	f := &sweeps{out: []work.Swept{{Redeliver: []work.Item{a}, TakenOver: []work.Item{b}, Stuck: []work.Item{c}}}}
+	var woken, told []string
+	broken := errors.New("the bus is closed")
+	newSweeper := func() *workSweeper {
+		return &workSweeper{svc: f, log: zap.NewNop(), hands: &workHands{st: st,
+			get:  func(_ context.Context, id string) (work.Item, error) { return now[id], nil },
+			wake: func(id, _, _, about string) error { woken = append(woken, id+"\n"+about); return broken },
+			tell: func(title, _ string) error { told = append(told, title); return broken }}}
+	}
+	s := newSweeper()
+	s.sweep(t.Context())
+	if len(woken) != 1 || len(told) != 1 || !strings.Contains(woken[0], "w_1") || !strings.Contains(woken[0], "w_2") || strings.Contains(woken[0], "w_3") || !strings.Contains(told[0], "the lift") {
+		t.Fatalf("woken %q told %q", woken, told)
+	}
+	broken, f.out = nil, []work.Swept{{}} // the sweep names each of them only once
+	s.sweep(t.Context())
+	if len(woken) != 2 || woken[1] != woken[0] || len(told) != 2 {
+		t.Fatalf("what failed was not tried again: %q %q", woken, told)
+	}
+	f.out = []work.Swept{{Redeliver: []work.Item{a}, TakenOver: []work.Item{b}, Stuck: []work.Item{c}}} // and one that repeats itself
+	s.sweep(t.Context())
+	newSweeper().sweep(t.Context())
+	if len(woken) != 2 || len(told) != 2 {
+		t.Fatalf("done twice: %q %q", woken, told)
+	}
+	died := a
+	died.Epoch, died.DeadOwners = 2, 2
+	now["w_1"] = died
+	f.out = []work.Swept{{Redeliver: []work.Item{died}}}
+	s.sweep(t.Context())
+	if len(woken) != 3 {
+		t.Error("a new death of the item was not seen to")
+	}
+	claimed := died
+	claimed.Epoch = 5
+	f.out = []work.Swept{{Redeliver: []work.Item{{ID: "w_2", Status: work.Active, Epoch: 4}}}}
+	now["w_2"] = claimed
+	s.sweep(t.Context())
+	if len(woken) != 3 {
+		t.Error("a turn for an item somebody has by now")
+	}
+}
+
+func TestShadowWakesNobody(t *testing.T) {
+	for _, tc := range []struct{ mode, claims string }{{"shadow", "1"}, {"on", ""}, {"on", "1"}} {
+		t.Setenv("KARMAX_WORK", tc.mode)
+		t.Setenv("KARMAX_WORK_CLAIMS", tc.claims)
+		rt := workRuntime(t)
+		s := rt.newSweeper()
+		if acts := s.hands != nil; acts != (tc.mode == "on" && tc.claims == "1") {
+			t.Errorf("%+v: acts %v", tc, acts)
 		}
 	}
 }

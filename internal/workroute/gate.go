@@ -90,13 +90,19 @@ func refusal(err error) bool {
 	return errors.Is(err, jev.ErrUnauthorized)
 }
 
+// What an outage says of itself.
+const (
+	NoCredits = "the account has no credits left"
+	BadKey    = "the key is not accepted"
+)
+
 // whyRefused is said to a person, so it is not the provider's raw answer.
 func whyRefused(err error) string {
 	var api *jev.APIError
 	if errors.As(err, &api) && api.StatusCode == http.StatusPaymentRequired {
-		return "the account has no credits left"
+		return NoCredits
 	}
-	return "the key is not accepted"
+	return BadKey
 }
 
 // consult asks once if the gate and the day's limit allow it. A non-empty

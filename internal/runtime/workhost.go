@@ -3,16 +3,21 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/reflex"
+	"github.com/MelloB1989/karmax/internal/safety"
+	"github.com/MelloB1989/karmax/internal/selfcare"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/internal/work"
 	"github.com/MelloB1989/karmax/internal/workroute"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
@@ -22,7 +27,6 @@ import (
 const (
 	workPoll  = 2 * time.Second
 	workBatch = 100
-	workSweep = time.Minute
 	// gitloomCloud is the GitLoom client's own default, which it does not export.
 	gitloomCloud = "https://api.gitloom.cloud"
 	// workTries is how often one event is tried before the reader moves on.
@@ -34,32 +38,136 @@ const (
 	workPlace  = "cursor"
 )
 
+// workHost holds the one engine of this process. Two would sweep, copy and
+// count failures apart from each other.
+type workHost struct {
+	once   sync.Once
+	engine *work.Engine
+	asks   *workProposals // nil while the record is off
+}
+
+// workRecord is the record of live work, for everything in the daemon that
+// reads or writes it. With KARMAX_WORK unset it is there and does nothing.
+func (rt *KarmaxRuntime) workRecord() *work.Engine {
+	h := &rt.work
+	h.once.Do(func() {
+		log := rt.log.Named("work")
+		h.engine = work.New(rt.store, work.Options{Mode: work.ModeFromEnv(), Claims: work.ClaimsFromEnv(), Filter: workFilter, Log: log})
+		if h.engine.Status().Mode == work.Off {
+			return
+		}
+		h.asks = &workProposals{st: rt.store, svc: h.engine, log: log, now: time.Now, agent: rt.loopDefaultAgent,
+			own: func(agentID, chatID string) bool {
+				if rt.agents == nil {
+					return false
+				}
+				a, ok := rt.agents.Get(agentID)
+				return ok && a != nil && a.IsKnownOperatorChat(chatID)
+			}}
+	})
+	return h.engine
+}
+
+// workAsks is how the operator is asked for what only they may change; nil
+// while the record is off.
+func (rt *KarmaxRuntime) workAsks() *workProposals {
+	rt.workRecord()
+	return rt.work.asks
+}
+
 // startWork places every event on a piece of work, beside the turns: nobody is
 // woken, delayed or answered differently because of it. Without KARMAX_WORK it
 // only sends GitLoom what was still queued when it was switched off.
 func (rt *KarmaxRuntime) startWork(ctx context.Context) {
-	mode, log := work.ModeFromEnv(), rt.log.Named("work")
-	svc := work.New(rt.store, work.Options{Mode: mode, Claims: work.ClaimsFromEnv(), Filter: workFilter, Log: log})
+	svc, log := rt.workRecord(), rt.log.Named("work")
 	if gl, ok := memory.GitLoomConfigFromEnv(defaultNamespace(rt.cfg)); ok {
 		if gl.BaseURL == "" {
 			gl.BaseURL = gitloomCloud
 		}
 		go work.NewCopier(svc, work.NewStateClient(gl.BaseURL, gl.Namespace+"-state", gl.APIKey)).Run(ctx)
 	}
-	if mode == work.Off {
+	st, asks := svc.Status(), rt.workAsks()
+	if st.Mode == work.Off {
 		return
 	}
 	if rt.api != nil {
 		rt.api.SetWork(svc)
+		rt.api.SetWorkAsk(asks.ask)
 	}
 	router := workroute.New(svc, rt.store, workroute.Options{
-		Decide: rt.workDecider(log), Words: workWords(rt.store),
+		Decide: rt.workDecider(log), Words: workWords(rt.store), Tell: rt.tellOutage,
 		Model: strings.TrimSpace(os.Getenv("KARMAX_WORK_MODEL")), Log: log,
 	})
-	log.Info("placing events on work items", zap.String("mode", string(mode)), zap.Int("calls_per_day", workroute.CallsPerDay))
+	log.Info("placing events on work items", zap.String("mode", string(st.Mode)), zap.Int("calls_per_day", workroute.CallsPerDay))
 	go router.Run(ctx)
-	go (&workSweeper{svc: svc, alive: rt.workAlive, log: log}).run(ctx, workSweep)
+	go everyMinute(ctx, rt.newSweeper().sweep)
+	go everyMinute(ctx, asks.tick)
 	go (&workReader{st: rt.store, route: router.Route, skipped: router.Skipped, log: log}).run(ctx)
+}
+
+func (rt *KarmaxRuntime) newSweeper() *workSweeper {
+	svc := rt.workRecord()
+	s := &workSweeper{svc: svc, alive: rt.workAlive, log: rt.log.Named("work")}
+	if st := svc.Status(); st.Mode == work.On && st.Claims {
+		s.hands = &workHands{get: svc.Get, st: rt.store, wake: rt.wakeAgent, tell: rt.tellOperator}
+	}
+	return s
+}
+
+func everyMinute(ctx context.Context, f func(context.Context)) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			f(ctx)
+		}
+	}
+}
+
+// tellOutage says once that the decision model refuses the account, and once
+// that it answers again. With the self-check on, a bill to pay is told by that:
+// it hears of every call (selfcare.Called) and would say it a second time.
+func (rt *KarmaxRuntime) tellOutage(_ context.Context, o workroute.Outage) error {
+	at := func(t time.Time) string { return t.Local().Format("2 Jan 15:04") }
+	switch {
+	case !o.Until.IsZero():
+		return rt.tellOperator("The decision model answers again, since "+at(o.Until),
+			"It had stopped on "+at(o.Since)+": "+o.Reason+". What was missed is looked at again.")
+	case o.Reason == workroute.NoCredits && rt.selfcare != nil && rt.selfcare.checker != nil:
+		return nil
+	}
+	return rt.tellOperator("KARMAX needs you: the decision model refuses its account since "+at(o.Since),
+		"It says "+o.Reason+". Until that is put right, events are sorted by plain facts only and messages are handled without its judgement.")
+}
+
+// tellOperator reaches them without asking a model whether it is urgent: the
+// model may be what is down. The app keeps it whatever the channels do. One
+// title is told once in a few hours, so the title has to name the occasion.
+func (rt *KarmaxRuntime) tellOperator(title, text string) error {
+	builtin.PushAppNotificationUrgent(rt.store, rt.loopDefaultAgent, "alert", title, text)
+	// It reports nothing, so look: a full disk must not count as told.
+	there, err := rt.store.NotifiedRecently(rt.loopDefaultAgent, "alert", title, time.Hour)
+	if err == nil && !there {
+		err = errors.New("the notification was not kept")
+	}
+	return err
+}
+
+// wakeAgent gives the default agent a turn. What it is about is data from
+// KARMAX's own records, which strangers' messages are part of. The same id
+// again is the same turn.
+func (rt *KarmaxRuntime) wakeAgent(id, job, prompt, about string) error {
+	ev := bus.NewEvent(bus.EventScheduledJob, rt.loopDefaultAgent, map[string]any{
+		"job_id": job, "job_name": job, "agent_id": rt.loopDefaultAgent,
+		"payload": map[string]any{"loop": job, "prompt": prompt + "\n\n" + safety.Fence("KARMAX's own records", about)},
+	})
+	if id != "" {
+		ev.ID = id
+	}
+	return rt.bus.Publish(ev)
 }
 
 // workFilter masks secrets in what the record keeps. The full filter comes to
@@ -85,6 +193,9 @@ func (rt *KarmaxRuntime) workDecider(log *zap.Logger) workroute.Decider {
 			return nil, err
 		}
 		res, err := ev.Ask(ctx, state, qs)
+		if ctx.Err() == nil {
+			selfcare.Called(decisionModel, err)
+		}
 		if err != nil {
 			return nil, err
 		}

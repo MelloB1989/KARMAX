@@ -212,6 +212,10 @@ func (a *Agent) isFromOperator(chatID string) bool {
 // WHATSAPP_TARGET fallback that a bare environment lookup does not.
 func (a *Agent) IsOperatorChat(chatID string) bool { return a.isFromOperator(chatID) }
 
+// IsKnownOperatorChat is IsOperatorChat without the benefit of the doubt: an
+// agent that was never told which chats are the operator's knows none.
+func (a *Agent) IsKnownOperatorChat(chatID string) bool { return a.isKnownOperatorChat(chatID) }
+
 // SetCommsChannels injects available channel info so the agent can build
 // context about which channels are available for sending messages.
 func (a *Agent) SetCommsChannels(channels []CommsChannelInfo) {

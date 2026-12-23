@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -8,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/MelloB1989/karmax/internal/config"
+	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/work"
 	"github.com/MelloB1989/karmax/internal/work/worktest"
 	"go.uber.org/zap"
@@ -59,7 +62,11 @@ func TestWorkRoutesNeedTheOperatorsToken(t *testing.T) {
 
 func TestWorkRoutes(t *testing.T) {
 	h, e, srv := workServer(t, work.On)
-	srv.SetWorkOperator(func(*http.Request) bool { return true })
+	var asked []WorkAsk
+	srv.SetWorkAsk(func(_ context.Context, a WorkAsk) (WorkAsked, error) {
+		asked = append(asked, a)
+		return WorkAsked{Proposal: "p-1"}, nil
+	})
 	event := func(id string) work.Event {
 		return work.Event{ID: id, Title: id, What: "message", Arrival: work.Arrival{Chats: []string{work.ChatKey("conv:gchat:x")}}}
 	}
@@ -94,20 +101,21 @@ func TestWorkRoutes(t *testing.T) {
 		{"POST", "items/" + id, `{"by":{"kind":"task","session":"t1"},"next_step":"ship"}`, 200, "ship", []string{"item", "next_step"}},
 		{"POST", "note", `{"item":"` + id + `","text":"half done","by":{"kind":"task","session":"t1"}}`, 200, "task:t1", []string{"note", "by"}},
 		{"POST", "heartbeat", `{"session":"t1","kind":"task","directory":"/home/op/x"}`, 200, "t1", []string{"session", "session"}},
-		{"POST", "split", `{"item":"` + id + `","event":"e2","by":{"kind":"operator"}}`, 200, "e2", []string{"item", "title"}},
-		{"POST", "join", `{"from":"SPLIT","into":"` + id + `","by":{"kind":"operator"}}`, 200, id, []string{"item", "id"}},
-		{"POST", "release", `{"item":"` + id + `","by":{"kind":"operator"},"to":{"kind":"orchestrator"}}`, 200, "orchestrator", []string{"item", "owner", "kind"}},
-		{"POST", "map", `{"ref":"chat:conv:gchat:x","boundary":"alpha","by":{"kind":"task","session":"t1"}}`, 403, "operator_only", []string{"code"}},
-		{"POST", "map", `{"ref":"chat:conv:gchat:y","boundary":"alpha","by":{"kind":"operator"}}`, 200, "alpha", []string{"mapping", "boundary"}},
-		{"POST", "done", `{"item":"` + id + `","outcome":"shipped","by":{"kind":"operator"}}`, 200, "done", []string{"item", "status"}},
-		{"POST", "claim", `{"item":"` + id + `","by":{"kind":"operator"}}`, 409, "state", []string{"code"}},
+		{"POST", "split", `{"item":"` + id + `","event":"e2","by":{"kind":"task","session":"t1"}}`, 200, "e2", []string{"item", "title"}},
+		{"POST", "join", `{"from":"SPLIT","into":"` + id + `","by":{"kind":"task","session":"t1"}}`, 409, "not_same", []string{"code"}},
+		{"POST", "release", `{"item":"` + id + `","by":{"kind":"task","session":"t1"},"to":{"kind":"orchestrator"}}`, 200, "orchestrator", []string{"item", "owner", "kind"}},
+		{"POST", "map", `{"ref":"chat:conv:gchat:x","boundary":"alpha","by":{"kind":"task","session":"t1"}}`, 202, "p-1", []string{"asked", "proposal"}},
+		{"POST", "map", `{"ref":"chat:conv:gchat:y","boundary":"alpha","by":{"kind":"operator"}}`, 202, "p-1", []string{"asked", "proposal"}},
+		{"POST", "claim", `{"item":"` + id + `","by":{"kind":"operator"}}`, 202, "p-1", []string{"asked", "proposal"}},
+		{"POST", "done", `{"item":"` + id + `","outcome":"shipped","by":{"kind":"orchestrator","session":"o1"}}`, 200, "done", []string{"item", "status"}},
+		{"POST", "claim", `{"item":"` + id + `","by":{"kind":"task","session":"t1"}}`, 409, "state", []string{"code"}},
 		{"POST", "claim", `{"item":"` + id + `","who":"me"}`, 400, "invalid", []string{"code"}},
 		{"GET", "items/w_nope", ``, 404, "not_found", []string{"code"}},
 		{"POST", "pack", `{}`, 501, "unavailable", []string{"code"}},
 	} {
 		body := tc.body
 		if tc.path == "join" {
-			body = `{"from":"` + split + `","into":"` + id + `","by":{"kind":"operator"}}`
+			body = `{"from":"` + split + `","into":"` + id + `","by":{"kind":"task","session":"t1"}}`
 		}
 		code, out := askCall(t, h, "op-token", tc.method, "/api/work/"+tc.path, body)
 		if got := fmt.Sprint(field(out, tc.at...)); code != tc.code || got != tc.want {
@@ -117,11 +125,17 @@ func TestWorkRoutes(t *testing.T) {
 			split = fmt.Sprint(field(out, "item", "id"))
 		}
 	}
+	if len(asked) != 3 || asked[1].Ref != "chat:conv:gchat:y" || asked[1].Boundary != "alpha" || asked[2].Item != id {
+		t.Errorf("asked %+v", asked)
+	}
+	if m, _ := e.Mappings(t.Context()); len(m) != 0 {
+		t.Errorf("mapped without the operator: %+v", m)
+	}
 	_, out := askCall(t, h, "op-token", "GET", "/api/work/items/"+id, "")
-	if len(out["events"].([]any)) != 2 || len(out["notes"].([]any)) != 1 {
+	if len(out["events"].([]any)) != 1 || len(out["notes"].([]any)) != 1 {
 		t.Fatalf("%v", out)
 	}
-	for state, want := range map[string]int{"": 0, "all": 2, "done": 1} {
+	for state, want := range map[string]int{"": 1, "all": 2, "done": 1} {
 		_, out := askCall(t, h, "op-token", "GET", "/api/work/items?state="+state, "")
 		if items, _ := out["items"].([]any); len(items) != want {
 			t.Errorf("state %q: %d items, want %d", state, len(items), want)
@@ -134,7 +148,7 @@ func TestWorkRoutes(t *testing.T) {
 }
 
 // Anyone with the full token can write "operator" in a request, and an
-// operator may do everything. Until the API can tell who is calling, nobody is
+// operator may do everything. The API cannot tell who is calling, so nobody is
 // the operator there.
 func TestNobodyIsTheOperatorBySayingSo(t *testing.T) {
 	h, e, _ := workServer(t, work.On)
@@ -151,7 +165,7 @@ func TestNobodyIsTheOperatorBySayingSo(t *testing.T) {
 		"map": `{"ref":"chat:conv:gchat:x","boundary":"alpha",BY}`,
 	} {
 		code, out := askCall(t, h, "op-token", "POST", "/api/work/"+path, strings.Replace(body, "BY", `"by":{"kind":"operator"}`, 1))
-		if code != http.StatusForbidden || out["code"] != "operator_unproven" {
+		if code != http.StatusForbidden || out["code"] != "operator_unproven" && out["code"] != "operator_only" {
 			t.Errorf("%s: %d %v", path, code, out)
 		}
 	}
@@ -160,5 +174,28 @@ func TestNobodyIsTheOperatorBySayingSo(t *testing.T) {
 	}
 	if m, _ := e.Mappings(t.Context()); len(m) != 0 {
 		t.Errorf("mapped: %+v", m)
+	}
+}
+
+// A change that is the operator's alone cannot be approved with a token, by
+// the policy, or by whoever else decides proposals.
+func TestAWorkProposalIsNotApprovedOverTheAPI(t *testing.T) {
+	h, _, srv := workServer(t, work.On)
+	for _, id := range []string{"p-1", "p-2"} {
+		if err := srv.store.CreateProposal(store.StoredProposal{ID: id, Kind: WorkProposal, Title: "x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, out := askCall(t, h, "op-token", "POST", "/api/proposals/p-1/decision", `{"decision":"approve"}`); code != http.StatusForbidden {
+		t.Errorf("%d %v", code, out)
+	}
+	if err := srv.DecideProposal("p-1", "approve", "", ByPolicy); !errors.Is(err, ErrOwnChatOnly) {
+		t.Errorf("%v", err)
+	}
+	if p, _ := srv.store.GetProposal("p-1"); p.Status != "pending" {
+		t.Errorf("it is %s", p.Status)
+	}
+	if code, out := askCall(t, h, "op-token", "POST", "/api/proposals/p-2/decision", `{"decision":"reject"}`); code != http.StatusOK {
+		t.Errorf("anyone may say no: %d %v", code, out)
 	}
 }

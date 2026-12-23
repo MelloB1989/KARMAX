@@ -1,0 +1,403 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/MelloB1989/karmax/internal/api"
+	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/tools/builtin"
+	"github.com/MelloB1989/karmax/internal/work"
+	"github.com/google/uuid"
+	"go.uber.org/zap"
+)
+
+// Changes to the record of work that are the operator's alone: which company
+// an account, chat, repository owner or directory belongs to, and taking an
+// item over. Anybody may ask for one. It becomes a proposal that says exactly
+// what changes, and code carries it out, once, when the operator answers it in
+// their own chat. No agent turn does it, so nothing else can come of the yes.
+
+const (
+	workAskLasts  = 24 * time.Hour
+	workAsksAtOne = 10  // waiting for the operator at once
+	workRefMax    = 200 // bytes; more would not be shown in full
+	workCountMax  = 1000
+	// workFloor is why these always wait, whatever the operating policy is.
+	workFloor = "who work belongs to"
+	// workDecidedBy marks a decision made here. No other path writes it.
+	workDecidedBy = "operator (own chat)"
+)
+
+// workChange is the change, as it was shown. It is kept as the proposal's
+// context, and the proposal's words are made from it alone.
+type workChange struct {
+	Ref   string `json:"ref,omitempty"`
+	To    string `json:"to,omitempty"`
+	From  string `json:"from,omitempty"` // the company it was mapped to, "" for none
+	Items int    `json:"items,omitempty"`
+
+	Item     string `json:"item,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Company  string `json:"company,omitempty"`
+	Owner    string `json:"owner,omitempty"`
+	Epoch    int64  `json:"epoch,omitempty"`
+	Enforced bool   `json:"enforced,omitempty"`
+
+	Caller string `json:"caller,omitempty"`
+	Asked  int64  `json:"asked"` // Unix milliseconds
+}
+
+func (c workChange) same(o workChange) bool {
+	return c.Ref == o.Ref && c.To == o.To && c.Item == o.Item
+}
+
+func (c workChange) expires() time.Time { return time.UnixMilli(c.Asked).Add(workAskLasts) }
+
+func (c workChange) title() string {
+	if c.Item != "" {
+		return fmt.Sprintf("Take over %q", c.Title)
+	}
+	return c.Ref + " belongs to " + c.To
+}
+
+func (c workChange) text() string {
+	var b strings.Builder
+	if c.Item != "" {
+		fmt.Fprintf(&b, "Item %s of %s, %q, becomes yours. Its owner now: %s.\n", c.Item, c.Company, c.Title, c.Owner)
+		if c.Enforced {
+			b.WriteString("KARMAX's sessions leave it alone from then on.\n")
+		} else {
+			b.WriteString("Ownership is only recorded so far: nothing stops a session that works on it.\n")
+		}
+	} else {
+		was := "It belongs to no company yet"
+		if c.From != "" {
+			was = "It belongs to " + c.From + " now, and what is filed there stays there"
+		}
+		count := fmt.Sprint(c.Items)
+		if c.Items >= workCountMax {
+			count += " or more"
+		}
+		fmt.Fprintf(&b, "Everything from %s is filed under %s.\n%s.\nOpen items that move: %s, and any that arrive before you answer.\n", c.Ref, c.To, was, count)
+	}
+	fmt.Fprintf(&b, "Without an answer it lapses on %s.\nAsked for by something that calls itself %s.", c.expires().Format("2 Jan at 15:04"), c.Caller)
+	return b.String()
+}
+
+// changeOf reads a proposal's change back, and refuses one whose words are not
+// the ones that change was shown with.
+func changeOf(p store.StoredProposal) (c workChange, err error) {
+	if err = json.Unmarshal([]byte(p.Context), &c); err != nil {
+		return c, errors.New("this proposal does not say what it changes")
+	}
+	if p.Kind != api.WorkProposal || p.Title != c.title() || p.ProposedAction != c.text() {
+		return c, errors.New("this proposal is not what the operator was shown; ask again")
+	}
+	return c, nil
+}
+
+// shown makes a stranger's words safe to show inside a sentence.
+func shown(s string, most int) string {
+	return clipRunes(store.SanitizeName(strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return ' '
+		}
+		return r
+	}, s), 4*most), most)
+}
+
+type workProposals struct {
+	st    *store.Store
+	svc   work.Service
+	log   *zap.Logger
+	now   func() time.Time
+	agent string
+	// own says whether a chat is known to be the operator's. A doubt is a no.
+	own func(agentID, chatID string) bool
+
+	mu sync.Mutex // one change is asked for or carried out at a time
+}
+
+// ask makes a proposal of a change. The same change asked for again is the
+// proposal that already waits.
+func (w *workProposals) ask(ctx context.Context, a api.WorkAsk) (api.WorkAsked, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	c, err := w.describe(ctx, a)
+	if err != nil {
+		return api.WorkAsked{}, err
+	}
+	waiting, err := w.proposals("pending")
+	if err != nil {
+		return api.WorkAsked{}, err
+	}
+	open := 0
+	for _, p := range waiting {
+		was, err := changeOf(p)
+		if err != nil || !w.now().Before(was.expires()) {
+			continue
+		}
+		if open++; was.same(c) {
+			return api.WorkAsked{Proposal: p.ID, Change: p.ProposedAction, Expires: was.expires().Unix()}, nil
+		}
+	}
+	if open >= workAsksAtOne {
+		return api.WorkAsked{}, fmt.Errorf("%w: %d such changes already wait for the operator", work.ErrState, open)
+	}
+	refused, err := w.proposals("rejected")
+	if err != nil {
+		return api.WorkAsked{}, err
+	}
+	for _, p := range refused {
+		if was, err := changeOf(p); err == nil && p.DecidedBy == workDecidedBy && was.same(c) && w.now().Before(was.expires()) {
+			return api.WorkAsked{}, fmt.Errorf("%w: the operator said no to this today", work.ErrState)
+		}
+	}
+	doc, err := json.Marshal(c)
+	if err != nil {
+		return api.WorkAsked{}, err
+	}
+	p := store.StoredProposal{ID: uuid.New().String(), AgentID: w.agent, Kind: api.WorkProposal, Title: c.title(),
+		Context: string(doc), ProposedAction: c.text(), Floor: workFloor}
+	if err := w.st.CreateProposal(p); err != nil {
+		return api.WorkAsked{}, err
+	}
+	builtin.AnnounceProposal(w.st, p, "high")
+	w.log.Info("work: the operator was asked", zap.String("proposal", p.ID), zap.String("change", p.Title))
+	return api.WorkAsked{Proposal: p.ID, Change: p.ProposedAction, Expires: c.expires().Unix()}, nil
+}
+
+func (w *workProposals) describe(ctx context.Context, a api.WorkAsk) (c workChange, err error) {
+	c = workChange{Asked: w.now().UnixMilli(), Caller: "nothing"}
+	if by := shown(strings.Trim(string(a.By.Kind)+":"+a.By.Session, ":"), 60); by != "" {
+		c.Caller = fmt.Sprintf("%q", by)
+	}
+	if a.Item != "" {
+		it, err := w.svc.Get(ctx, a.Item)
+		if err != nil {
+			return c, err
+		}
+		if !it.Status.Live() {
+			return c, fmt.Errorf("%w: %s is %s", work.ErrState, it.ID, it.Status)
+		}
+		if it.Owner.Kind == work.Operator {
+			return c, fmt.Errorf("%w: the operator has %s already", work.ErrState, it.ID)
+		}
+		c.Item, c.Title, c.Company, c.Epoch = it.ID, shown(it.Title, 80), it.Boundary, it.Epoch
+		c.Owner, c.Enforced = ownerShown(it.Owner), w.svc.Status().Claims
+		return c, nil
+	}
+	if c.Ref, c.To, err = work.MapKey(a.Ref, a.Boundary); err != nil {
+		return c, err
+	}
+	if len(c.Ref) > workRefMax || strings.ContainsFunc(c.Ref, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return c, fmt.Errorf("%w: a ref the operator could not be shown as it is", work.ErrInvalid)
+	}
+	m, err := w.mapping(ctx, c.Ref)
+	if err != nil {
+		return c, err
+	}
+	if c.From = m.Boundary; c.From == c.To {
+		return c, fmt.Errorf("%w: %s belongs to %s already", work.ErrState, c.Ref, c.To)
+	}
+	if m.Island != "" {
+		items, err := w.svc.List(ctx, work.Query{Boundary: m.Island, Limit: workCountMax})
+		if err != nil {
+			return c, err
+		}
+		c.Items = len(items)
+	}
+	return c, nil
+}
+
+func ownerShown(o work.Owner) string {
+	if o.Kind == "" {
+		return "nobody"
+	}
+	return shown(strings.Trim(string(o.Kind)+" "+strings.Join(o.Sessions, ", "), " "), 80)
+}
+
+// mapping is what the map says of a ref; the zero Mapping when nothing.
+func (w *workProposals) mapping(ctx context.Context, ref string) (work.Mapping, error) {
+	for _, list := range []func(context.Context) ([]work.Mapping, error){w.svc.Mappings, w.svc.Unmapped} {
+		ms, err := list(ctx)
+		if err != nil {
+			return work.Mapping{}, err
+		}
+		for _, m := range ms {
+			if m.Ref == ref {
+				return m, nil
+			}
+		}
+	}
+	return work.Mapping{}, nil
+}
+
+func (w *workProposals) proposals(status string) ([]store.StoredProposal, error) {
+	all, err := w.st.ListProposals(status, 1000)
+	var mine []store.StoredProposal
+	for _, p := range all {
+		if p.Kind == api.WorkProposal {
+			mine = append(mine, p)
+		}
+	}
+	return mine, err
+}
+
+// operatorSaid is the proof: a message that came in through a channel, from
+// its own account of who sent it, in a chat known to be the operator's. Not a
+// request to the API, and not an event that something made to look like one.
+func (w *workProposals) operatorSaid(evt bus.Event) bool {
+	channel, _ := evt.Payload["karmax_channel_id"].(string)
+	message, _ := evt.Payload["message_id"].(string)
+	return evt.Kind == bus.EventCommsMessage && channel != "" && message != "" &&
+		evt.ID == comms.InboundEventID(channel, message) && isOperatorTurn(evt, w.own)
+}
+
+// decide carries out what the operator answered in evt's turn, and says what
+// was done.
+func (w *workProposals) decide(ctx context.Context, evt bus.Event, id, decision, note string) (string, error) {
+	if !w.operatorSaid(evt) {
+		return "", api.ErrOwnChatOnly
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	p, err := w.st.GetProposal(id)
+	if err != nil {
+		return "", err
+	}
+	if p == nil {
+		return "", errors.New("no such proposal")
+	}
+	if p.Status != "pending" {
+		return "", fmt.Errorf("%w: %s", api.ErrAlreadyDecided, p.Status)
+	}
+	if decision == "reject" {
+		if won, err := w.st.DecideProposalIfPending(id, "rejected", note, workDecidedBy); err != nil || !won {
+			return "", errors.Join(err, notWon(won))
+		}
+		return "Nothing changes.", nil
+	}
+	c, err := changeOf(*p)
+	if err != nil {
+		return "", err
+	}
+	// The message has to answer the question: whatever runs in the same turn
+	// could ask and approve otherwise.
+	in, _ := comms.InboundFromEvent(evt)
+	asked := time.UnixMilli(c.Asked)
+	// Channels give a message's time in whole seconds.
+	if !evt.Timestamp.After(asked) || in.At.Before(asked.Truncate(time.Second)) {
+		return "", errors.New("the operator's message is older than this proposal, so it does not answer it; show it to them and wait for their next message")
+	}
+	if !w.now().Before(c.expires()) {
+		w.lapse(*p)
+		return "", errors.New("it lapsed after 24 hours without an answer; ask again")
+	}
+	if won, err := w.st.DecideProposalIfPending(id, "approved", note, workDecidedBy); err != nil || !won {
+		return "", errors.Join(err, notWon(won))
+	}
+	return w.carryOut(ctx, *p, c)
+}
+
+func notWon(won bool) error {
+	if won {
+		return nil
+	}
+	return api.ErrAlreadyDecided
+}
+
+// carryOut does an approved change if things still are as they were shown.
+// Doing it again changes nothing.
+func (w *workProposals) carryOut(ctx context.Context, p store.StoredProposal, c workChange) (string, error) {
+	did, err := w.apply(ctx, c)
+	if ctx.Err() != nil {
+		return "", ctx.Err() // still approved: tick goes on with it
+	}
+	status, result := "executed", did
+	if err != nil {
+		status, result = "failed", err.Error()
+	}
+	w.log.Info("work: the operator's change", zap.String("proposal", p.ID), zap.String("status", status), zap.String("result", result))
+	return did, errors.Join(err, w.st.SetProposalResult(p.ID, status, result))
+}
+
+func (w *workProposals) apply(ctx context.Context, c workChange) (string, error) {
+	changed := func(what string) error {
+		return fmt.Errorf("%w: %s since the operator was asked; nothing was done, ask again", work.ErrState, what)
+	}
+	if c.Item != "" {
+		it, err := w.svc.Get(ctx, c.Item)
+		if err != nil {
+			return "", err
+		}
+		if it.Owner.Kind != work.Operator {
+			if it.Epoch != c.Epoch || ownerShown(it.Owner) != c.Owner {
+				return "", changed("the item changed hands")
+			}
+			got, err := w.svc.Claim(ctx, work.Claim{Item: c.Item, By: work.Actor{Kind: work.Operator, Epoch: c.Epoch}})
+			if err != nil {
+				return "", err
+			}
+			if !got.Won {
+				return "", changed("the item changed hands")
+			}
+		}
+		return fmt.Sprintf("%s is the operator's now; it was with %s before.", c.Item, c.Owner), nil
+	}
+	m, err := w.mapping(ctx, c.Ref)
+	if err != nil {
+		return "", err
+	}
+	if m.Boundary == c.To {
+		return fmt.Sprintf("%s belongs to %s.", c.Ref, c.To), nil
+	}
+	if m.Boundary != c.From {
+		return "", changed(c.Ref + " was given to " + m.Boundary)
+	}
+	got, err := w.svc.SetMapping(ctx, c.Ref, c.To)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s belongs to %s now; %d open items moved.", c.Ref, c.To, len(got.Items)), nil
+}
+
+func (w *workProposals) lapse(p store.StoredProposal) {
+	if won, err := w.st.DecideProposalIfPending(p.ID, "failed", "", "nobody"); err != nil || !won {
+		return
+	}
+	if err := w.st.SetProposalResult(p.ID, "failed", "lapsed after 24 hours without an answer"); err != nil {
+		w.log.Warn("a lapsed proposal does not say so", zap.String("proposal", p.ID), zap.Error(err))
+	}
+}
+
+// tick ends what nobody answered, and does what was approved just before the
+// daemon stopped.
+func (w *workProposals) tick(ctx context.Context) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	waiting, err := w.proposals("pending")
+	for _, p := range waiting {
+		if c, bad := changeOf(p); bad == nil && !w.now().Before(c.expires()) {
+			w.lapse(p)
+		}
+	}
+	approved, err2 := w.proposals("approved")
+	for _, p := range approved {
+		if c, bad := changeOf(p); bad == nil && p.DecidedBy == workDecidedBy {
+			_, _ = w.carryOut(ctx, p, c) // logged, and kept on the proposal
+		}
+	}
+	if err = errors.Join(err, err2); err != nil && ctx.Err() == nil {
+		w.log.Warn("could not read the changes the operator was asked for", zap.Error(err))
+	}
+}

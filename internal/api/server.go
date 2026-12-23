@@ -644,6 +644,10 @@ func (s *Server) handleProposalDecision(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "decision must be 'approve' or 'reject'"})
 		return
 	}
+	if p.Kind == WorkProposal && req.Decision == "approve" {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": ErrOwnChatOnly.Error()})
+		return
+	}
 	if _, isDevice := deviceFromContext(r.Context()); isDevice {
 		if status, msg := s.devicePolicyForDecision(*p, req.Decision, req.Edit, req.Note); status != 0 {
 			writeJSON(w, status, map[string]any{"error": msg})
@@ -724,6 +728,9 @@ func (s *Server) DecideProposal(id, decision, note, by string) error {
 	}
 	if decision != "approve" && decision != "reject" {
 		return errors.New("decision must be 'approve' or 'reject'")
+	}
+	if p.Kind == WorkProposal && decision == "approve" {
+		return ErrOwnChatOnly
 	}
 	// Nothing to carry it out: left pending rather than approved and stuck.
 	if decision == "approve" && !s.canRunApproval() {

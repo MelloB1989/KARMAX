@@ -51,7 +51,6 @@ func TestWorkCommands(t *testing.T) {
 		path string
 		by   string
 	}{
-		{[]string{"take", "w_1"}, "POST /api/work/claim", "operator"},
 		{[]string{"claim", "w_1", "--as", "task:t1"}, "POST /api/work/claim", "task"},
 		{[]string{"give", "w_1"}, "POST /api/work/release", "operator"},
 		{[]string{"done", "w_1", "it", "shipped"}, "POST /api/work/done", "operator"},
@@ -63,7 +62,7 @@ func TestWorkCommands(t *testing.T) {
 			t.Errorf("%v: %s %v %q %v", tc.args, path, body, out, err)
 		}
 	}
-	if _, _, _, err := runWork(t, map[string]any{"item": it, "won": false}, "take", "w_1"); err == nil || !strings.Contains(err.Error(), "task:t1") {
+	if _, _, _, err := runWork(t, map[string]any{"item": it, "won": false}, "claim", "w_1", "--as", "task:t2"); err == nil || !strings.Contains(err.Error(), "task:t1") {
 		t.Errorf("a lost claim must fail and name the owner: %v", err)
 	}
 	if _, _, _, err := runWork(t, answer, "take", "w_1", "--as", "task:t1"); err == nil {
@@ -75,5 +74,20 @@ func TestWorkStatusSaysTheComparisonIsPending(t *testing.T) {
 	out, _, _, err := runWork(t, map[string]any{"mode": "on", "compare_pending": true}, "status")
 	if err != nil || !strings.Contains(out, "comparison with GitLoom pending") {
 		t.Fatalf("%q %v", out, err)
+	}
+}
+
+// What only the operator may do is asked, never reported as done.
+func TestTakeAndMapAskTheOperator(t *testing.T) {
+	asked := map[string]any{"asked": map[string]any{"proposal": "p-1", "change": "Everything from dir:/x is filed under alpha.", "expires": 1}}
+	for _, args := range [][]string{{"take", "w_1"}, {"map", "set", "dir:/x", "alpha"}} {
+		out, _, body, err := runWork(t, asked, args...)
+		by, _ := body["by"].(map[string]any)
+		if err != nil || by["kind"] != "operator" || !strings.Contains(out, "was asked") || !strings.Contains(out, "filed under alpha") || !strings.Contains(out, "p-1") {
+			t.Errorf("%v: %v %q %v", args, body, out, err)
+		}
+	}
+	if _, _, _, err := runWork(t, map[string]any{"mapping": map[string]any{}}, "map", "set", "dir:/x", "alpha"); err == nil {
+		t.Error("an answer that asked nobody passed for one that did")
 	}
 }

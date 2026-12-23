@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -20,6 +21,9 @@ import (
 type proposalDecideTool struct {
 	store  *store.Store
 	decide func(id, decision, note, by string) error
+	// work decides a change to the record of work, which only this turn's
+	// message can approve (workproposal.go). Nil while the record is off.
+	work func(ctx context.Context, id, decision, note string) (string, error)
 }
 
 func (t *proposalDecideTool) Manifest() tools.ToolManifest {
@@ -38,7 +42,7 @@ func (t *proposalDecideTool) Manifest() tools.ToolManifest {
 	}
 }
 
-func (t *proposalDecideTool) Execute(_ context.Context, in map[string]any) (tools.ToolResult, error) {
+func (t *proposalDecideTool) Execute(ctx context.Context, in map[string]any) (tools.ToolResult, error) {
 	id, _ := in["id"].(string)
 	decision, _ := in["decision"].(string)
 	note, _ := in["note"].(string)
@@ -55,6 +59,13 @@ func (t *proposalDecideTool) Execute(_ context.Context, in map[string]any) (tool
 	}
 	if p.Status != "pending" {
 		return tools.ErrorResult(fmt.Errorf("proposal is already %s", p.Status)), nil
+	}
+	if p.Kind == api.WorkProposal && t.work != nil {
+		done, err := t.work(ctx, id, decision, note)
+		if err != nil {
+			return tools.ErrorResult(err), nil
+		}
+		return tools.SuccessResult(map[string]any{"id": id, "decision": decision, "title": p.Title, "done": done}), nil
 	}
 	if err := t.decide(id, decision, note, "operator (whatsapp)"); err != nil {
 		return tools.ErrorResult(err), nil
@@ -194,7 +205,13 @@ func (rt *KarmaxRuntime) operatorTurnTools(evt bus.Event) []tools.Tool {
 	}
 	list := &proposalListTool{store: rt.store}
 	if isOperatorTurn(evt, rt.isOperatorChat) {
-		return []tools.Tool{&proposalDecideTool{store: rt.store, decide: rt.api.DecideProposal}, list}
+		decide := &proposalDecideTool{store: rt.store, decide: rt.api.DecideProposal}
+		if asks := rt.workAsks(); asks != nil {
+			decide.work = func(ctx context.Context, id, decision, note string) (string, error) {
+				return asks.decide(ctx, evt, id, decision, note)
+			}
+		}
+		return []tools.Tool{decide, list}
 	}
 	if startedByNobody(evt) {
 		return []tools.Tool{list}

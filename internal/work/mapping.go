@@ -161,11 +161,12 @@ func (e *Engine) mappings(ctx context.Context, mapped bool) (out []Mapping, err 
 func (e *Engine) Mappings(ctx context.Context) ([]Mapping, error) { return e.mappings(ctx, true) }
 func (e *Engine) Unmapped(ctx context.Context) ([]Mapping, error) { return e.mappings(ctx, false) }
 
-func (e *Engine) SetMapping(ctx context.Context, ref, boundary string) (out Remapped, err error) {
+// MapKey is a mapping as SetMapping would store it, or why it would not.
+func MapKey(ref, boundary string) (string, string, error) {
 	ref, boundary = strings.TrimSpace(ref), strings.ToLower(strings.TrimSpace(boundary))
 	level, rest, _ := strings.Cut(ref, ":")
 	if !contains([]string{"account", "owner", "chat", "dir"}, level) || rest == "" {
-		return out, fmt.Errorf("%w: map ref %q: start it with account:, owner:, chat: or dir:", ErrInvalid, ref)
+		return "", "", fmt.Errorf("%w: map ref %q: start it with account:, owner:, chat: or dir:", ErrInvalid, ref)
 	}
 	if level == "account" || level == "owner" {
 		ref = strings.ToLower(ref)
@@ -174,10 +175,17 @@ func (e *Engine) SetMapping(ctx context.Context, ref, boundary string) (out Rema
 		ref = DirKey(rest)
 	}
 	if err := checkBoundary(boundary); err != nil {
-		return out, err
+		return "", "", err
 	}
 	if IsIsland(boundary) {
-		return out, fmt.Errorf("%w: %q is an island, which nothing maps to", ErrInvalid, boundary)
+		return "", "", fmt.Errorf("%w: %q is an island, which nothing maps to", ErrInvalid, boundary)
+	}
+	return ref, boundary, nil
+}
+
+func (e *Engine) SetMapping(ctx context.Context, ref, boundary string) (out Remapped, err error) {
+	if ref, boundary, err = MapKey(ref, boundary); err != nil {
+		return out, err
 	}
 	err = e.change(ctx, func(t *tx) error {
 		out = Remapped{Items: map[string]string{}}

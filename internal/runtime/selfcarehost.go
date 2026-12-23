@@ -17,9 +17,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/loopinstall"
 	"github.com/MelloB1989/karmax/internal/recipes"
 	"github.com/MelloB1989/karmax/internal/reflex"
-	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/selfcare"
-	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/internal/work"
 	"go.uber.org/zap"
 )
@@ -73,7 +71,7 @@ func (rt *KarmaxRuntime) newSelfcare() *selfcareHost {
 	build, code := thisBuild()
 	c, err := selfcare.New(selfcare.Options{
 		Store:   rt.store,
-		Work:    work.New(rt.store, work.Options{Mode: work.ModeFromEnv(), Claims: work.ClaimsFromEnv(), Log: log}),
+		Work:    rt.workRecord(),
 		Decide:  rt.decide,
 		Tell:    h.tell,
 		Wake:    h.wake,
@@ -90,16 +88,8 @@ func (rt *KarmaxRuntime) newSelfcare() *selfcareHost {
 	return h
 }
 
-// tell reaches the operator without asking a model whether it is urgent: the
-// model may be what is down. The app keeps it whatever the channels do.
 func (h *selfcareHost) tell(_ context.Context, title, text string) error {
-	builtin.PushAppNotificationUrgent(h.rt.store, h.rt.loopDefaultAgent, "alert", title, text)
-	// It reports nothing, so look: a full disk must not count as told.
-	there, err := h.rt.store.NotifiedRecently(h.rt.loopDefaultAgent, "alert", title, time.Hour)
-	if err == nil && !there {
-		err = errors.New("the notification was not kept")
-	}
-	return err
+	return h.rt.tellOperator(title, text)
 }
 
 // wake gives an agent a turn on the faults nobody has.
@@ -108,12 +98,8 @@ func (h *selfcareHost) wake(_ context.Context, items []work.Item) error {
 	for _, it := range items {
 		fmt.Fprintf(&b, "%s (%s): %s\n", it.ID, it.Severity, it.Title)
 	}
-	return h.rt.bus.Publish(bus.NewEvent(bus.EventScheduledJob, h.rt.loopDefaultAgent, map[string]any{
-		"job_id": "selfcheck", "job_name": "selfcheck", "agent_id": h.rt.loopDefaultAgent,
-		"payload": map[string]any{"loop": "selfcheck", "prompt": "The self-check found faults in KARMAX that nobody has. " +
-			"Take the most harmful one: claim its item, find the cause, and fix that. Leave the others for later turns.\n\n" +
-			safety.Fence("KARMAX's own log and run history", b.String())},
-	}))
+	return h.rt.wakeAgent("", "selfcheck", "The self-check found faults in KARMAX that nobody has. "+
+		"Take the most harmful one: claim its item, find the cause, and fix that. Leave the others for later turns.", b.String())
 }
 
 // recipesApplied keeps the last version of every recipe that changed.

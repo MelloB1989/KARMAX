@@ -216,6 +216,7 @@ type KarmaxRuntime struct {
 	sourceToolsMu sync.Mutex
 	sourceTools   map[string][]tools.Tool
 
+	work     workHost      // the one record of live work (workhost.go)
 	selfcare *selfcareHost // nil unless KARMAX_SELFCHECK (selfcarehost.go)
 }
 
