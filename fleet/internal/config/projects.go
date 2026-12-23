@@ -161,6 +161,8 @@ type Projects struct {
 	LoopCheck time.Duration `yaml:"loop_check"`
 	// SkillsDir is the leads' skills libraries, a folder per project; default state_dir/skills.
 	SkillsDir string `yaml:"skills_dir"`
+	// CloseGrace is how long a done project waits before fleetd closes it; default 30m.
+	CloseGrace time.Duration `yaml:"close_grace"`
 }
 
 // On reports whether projects are served.
@@ -420,6 +422,7 @@ func (c *Config) projectDefaults() {
 	dur(&p.ImportEvery, time.Minute)
 	dur(&p.ParkAfter, 15*time.Minute)
 	dur(&p.LoopCheck, time.Minute)
+	dur(&p.CloseGrace, 30*time.Minute)
 	m := &c.Merge
 	or(&m.ReviewModel, "opus")
 	or(&m.Strategy, "ff")
@@ -554,6 +557,9 @@ func (c *Config) projectValidate() error {
 	}
 	if filepath.IsAbs(c.Projects.PlanPath) || strings.HasPrefix(filepath.Clean(c.Projects.PlanPath), "..") {
 		return fmt.Errorf("projects: plan_path %q: want a path inside the repo", c.Projects.PlanPath)
+	}
+	if c.Projects.CloseGrace < 0 {
+		return fmt.Errorf("projects: close_grace %s: want a duration above 0", c.Projects.CloseGrace)
 	}
 	if c.Views.CommandTimeout < time.Second || c.Views.MinEvery < time.Second {
 		return fmt.Errorf("views: command_timeout and min_every want at least 1s")
