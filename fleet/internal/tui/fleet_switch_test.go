@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -284,5 +285,85 @@ func TestTheDeskBindsItsWorkToTheFleet(t *testing.T) {
 	d.Update(FrameMsg{}, c)
 	if d.mgr.ctx != context.Context(fc) {
 		t.Fatal("the terminals are not bound to the fleet")
+	}
+}
+
+// changedClient is a client whose fleet is gone: a terminal is refused with ErrFleetChanged.
+type changedClient struct{ fleetapi.Client }
+
+func (changedClient) DeskTerm(context.Context, string, int, int, bool) (fleetapi.TermConn, error) {
+	return nil, fmt.Errorf("GET /v1/term: %w", ErrFleetChanged)
+}
+
+// goroutinesOf is the stacks of m's goroutines: the package's other tests run beside this one.
+func goroutinesOf(m *termMgr) []string {
+	b := make([]byte, 8<<20)
+	b = b[:runtime.Stack(b, true)]
+	var out []string
+	for _, g := range strings.Split(string(b), "\n\n") {
+		if strings.Contains(g, "(*termMgr)") && strings.Contains(g, fmt.Sprintf("%p", m)) {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+func waitFor(d time.Duration, ok func() bool) bool {
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if ok() {
+			return true
+		}
+	}
+	return ok()
+}
+
+func TestAFleetChangeEndsTheOldTerminals(t *testing.T) {
+	a, _ := switchApp(t, newFakeFleets())
+	d, _ := a.desk()
+	d.Update(FrameMsg{}, &a.c)
+	m := d.mgr
+	m.cl = changedClient{m.cl}
+	for _, n := range []string{"api", "web"} {
+		tm := m.get(n, 80, 24)
+		tm.mu.Lock()
+		tm.want = true
+		tm.mu.Unlock()
+		m.connect(tm, false)
+	}
+	if len(goroutinesOf(m)) == 0 {
+		t.Fatal("no goroutine is recognized as the manager's")
+	}
+	a.Update(FleetChangedMsg{})
+	if !waitFor(10*time.Second, func() bool { return len(goroutinesOf(m)) == 0 }) {
+		t.Fatalf("left behind:\n%s", strings.Join(goroutinesOf(m), "\n\n"))
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.terms) != 0 {
+		t.Fatalf("%d terminals kept", len(m.terms))
+	}
+}
+
+func TestATerminalOfAGoneFleetIsNotRetried(t *testing.T) {
+	m := newTermMgr(context.Background(), changedClient{})
+	tm := m.get("api", 80, 24)
+	defer m.drop(tm)
+	tm.mu.Lock()
+	tm.want = true
+	tm.mu.Unlock()
+	m.connect(tm, false)
+	var st termState
+	if !waitFor(10*time.Second, func() bool {
+		tm.mu.Lock()
+		defer tm.mu.Unlock()
+		st = tm.state
+		return st == termIdle || st == termDown
+	}) || st != termIdle {
+		t.Fatalf("state %d, want idle", st)
+	}
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	if tm.retry != nil {
+		t.Fatal("it is tried again")
 	}
 }

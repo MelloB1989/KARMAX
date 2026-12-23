@@ -52,6 +52,9 @@ func (a *App) fleetChanged() tea.Cmd {
 	a.c.FleetCtx, a.fleetStop = context.WithCancel(a.ctx)
 	a.c.FleetGen++
 	stopTransfers(a.allTabs())
+	if d, _ := a.desk(); d != nil && d.mgr != nil {
+		d.mgr.close()
+	}
 	a.onFleet()
 
 	a.tabs = defaultTabs()
@@ -76,6 +79,16 @@ func (a *App) fleetChanged() tea.Cmd {
 		cmds = append(cmds, a.proj.start(&a.c))
 	}
 	return tea.Batch(cmds...)
+}
+
+// close ends every terminal for good.
+func (m *termMgr) close() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for name, t := range m.terms {
+		delete(m.terms, name)
+		go m.drop(t)
+	}
 }
 
 // stopTransfers cancels the Files tabs' running transfers, and the queued ones before they start.
