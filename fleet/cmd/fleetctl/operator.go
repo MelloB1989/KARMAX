@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 )
 
 // operatorTokenEnv and operatorTokenFile hold the operator's own token on the
@@ -48,10 +49,48 @@ func readOperatorToken(file string) (string, error) {
 	return strings.TrimSpace(string(b)), nil
 }
 
+// fleetHost is why this machine is a fleet host, "" when it is not.
+func fleetHost() string {
+	if os.Getenv("FLEETD_URL") != "" {
+		return "FLEETD_URL is set"
+	}
+	if _, err := os.Stat(configPath()); err == nil {
+		return "fleet.yaml at " + configPath()
+	}
+	return ""
+}
+
+// envTokenFor is the tailnet whose fleet FLEET_OPERATOR_TOKEN is for: the one fleetctl started on.
+var envTokenFor atomic.Value
+
+func bindEnvToken(tailnet string) { envTokenFor.Store(tailnet) }
+
+// fleetOperatorToken is the operator's token for c's fleet, never another's;
+// "" when this machine holds none. The single file is a fleet host's alone.
+func (c *client) fleetOperatorToken() (string, error) {
+	if t, ok := os.LookupEnv(operatorTokenEnv); ok {
+		t = strings.TrimSpace(t)
+		if bound, _ := envTokenFor.Load().(string); t == "" || c.tailnet == "" || c.tailnet == bound {
+			return t, nil
+		}
+	}
+	if c.tailnet != "" {
+		p, err := fleetFile(c.tailnet, tokenFile)
+		if err != nil {
+			return "", err
+		}
+		return readOperatorToken(p)
+	}
+	if fleetHost() != "" {
+		return readOperatorToken(operatorTokenFile())
+	}
+	return "", nil
+}
+
 // asOperator is c with the operator's token, when this machine holds it, for
 // the calls that decide approvals; c itself otherwise.
 func (c *client) asOperator() (*client, error) {
-	t, err := operatorToken()
+	t, err := c.fleetOperatorToken()
 	if err != nil || t == "" {
 		return c, err
 	}

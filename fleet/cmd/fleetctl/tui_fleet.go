@@ -84,6 +84,7 @@ func (f *follower) poll(ctx context.Context) {
 	defer f.mu.Unlock()
 	f.looked = time.Now()
 	if err != nil {
+		next.base = "" // the old fleet's is not this tailnet's
 		if f.none == nil || f.c.tailnet != st.Tailnet {
 			f.notice = fmt.Sprintf("now on tailnet %s, which has no fleetd for this device", st.Tailnet)
 			f.c, f.none = &next, err

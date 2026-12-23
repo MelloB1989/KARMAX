@@ -183,6 +183,9 @@ const watchTimeout = 60 * time.Second
 // do is client.do with a context: a call the TUI gives up on (it quit, a
 // newer one superseded it) stops at once.
 func (a *apiClient) do(ctx context.Context, method, path string, in, out any, timeout time.Duration) error {
+	if a.cur().base == "" {
+		return fmt.Errorf("no fleetd for this device on tailnet %s", a.cur().tailnet)
+	}
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)

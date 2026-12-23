@@ -750,7 +750,10 @@ the specs, a milestone's sign-off) are decided by the operator only:
   `FLEET_OPERATOR_TOKEN_SHA256`), made with
   `printf %s "$token" | sha256sum | cut -d' ' -f1`, and keep the token itself
   where only your fleetctl reads it (`FLEET_OPERATOR_TOKEN`, or
-  `~/.karmax/fleet/operator.token`, 0600). fleetd compares the hash in
+  `~/.karmax/fleet/operator.token`, 0600; a machine that follows its
+  tailnets' fleets keeps one per fleet,
+  `<user config>/fleetctl/fleets/<tailnet>/operator.token`, sent to that
+  fleet only). fleetd compares the hash in
   constant time, and refuses one that is another fleet token's. A plain
   `FLEET_OPERATOR_TOKEN` left in fleetd's env file is no longer read (fleetd
   warns at start): replace it with its hash.
