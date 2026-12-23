@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -58,9 +59,13 @@ func (n *notifier) with(s string) int {
 	return c
 }
 
+// secretsClock stops the alert sender's clock at at.
+func secretsClock(f *Fleet, at time.Time) { f.secretsState().now = func() time.Time { return at } }
+
 func grantedFleet(t *testing.T, secrets ...string) *Fleet {
 	t.Helper()
 	f, _, _ := newFleet(t)
+	secretsClock(f, t0)
 	assignAs(t, f, "agent-03", "T1", "operator")
 	for _, s := range secrets {
 		putSecret(t, f, s, apiKey)
@@ -483,5 +488,128 @@ func TestReadersFromTheOldLogAreOneSummaryAlert(t *testing.T) {
 	}
 	if nr, _ := f.db.NewReaders(); len(nr) != 0 {
 		t.Fatalf("still pending = %+v", nr)
+	}
+}
+
+// burstAt records reads of openai by agent, a second apart, ending at end.
+func burstAt(t *testing.T, f *Fleet, agent string, end time.Time, reads int) {
+	t.Helper()
+	var rs []ledger.Release
+	for i := range reads {
+		rs = append(rs, ledger.Release{At: end.Add(time.Duration(i-reads+1) * time.Second), Secret: "openai", Agent: agent, Task: "T1", Via: "exec"})
+	}
+	if _, err := f.db.AddReleases(rs); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func skipFleet(t *testing.T) (*Fleet, *notifier) {
+	t.Helper()
+	f := grantedFleet(t, "openai")
+	n := &notifier{}
+	f.notify = n
+	f.SetSecretsPolicy(config.SecretsPolicy{BurstReads: 20, BurstWindow: 10 * time.Minute, QuietHours: "00:00-23:59", TZ: "UTC"})
+	return f, n
+}
+
+func passes(t *testing.T, f *Fleet, n int) {
+	t.Helper()
+	for range n {
+		if err := f.sendSecretAlerts(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestABacklogOfOldSecretBurstsIsOneSummary(t *testing.T) {
+	t.Parallel()
+	f, n := skipFleet(t)
+	for i := range 40 {
+		burstAt(t, f, "agent-03", t0.Add(time.Duration(i-100)*time.Hour), 25)
+	}
+	passes(t, f, 2)
+	if len(n.alerts) != 1 || !strings.Contains(n.alerts[0], "skipped alerts for 1000 secret reads made before 2026-10-08 11:50:00 UTC (1 of them an agent's first of a secret): fleetctl secret audit --since 125h") {
+		t.Fatalf("alerts = %q", n.alerts)
+	}
+	rs, _ := f.SecretAudit("", time.Time{})
+	if c, _ := f.db.SecretAlertState("cursor"); c != rs[len(rs)-1].ID {
+		t.Fatalf("cursor = %d, want %d", c, rs[len(rs)-1].ID)
+	}
+	// A burst now alerts as ever, and no summary comes again.
+	burstAt(t, f, "agent-03", t0, 21)
+	passes(t, f, 2)
+	if len(n.alerts) != 3 || n.with("Secret: agent-03 made 21 reads in the last 10m, more than the 20 allowed; the latest of openai (task T1): fleetctl secret audit") != 1 || n.with("in quiet hours") != 1 {
+		t.Fatalf("alerts = %q", n.alerts)
+	}
+}
+
+func TestASecretBurstNowAlertsBesideTheBacklogsSummary(t *testing.T) {
+	t.Parallel()
+	f, n := skipFleet(t)
+	burstAt(t, f, "agent-03", t0.Add(-time.Hour), 25)
+	burstAt(t, f, "agent-03", t0, 21)
+	passes(t, f, 2)
+	if n.with("21 reads in the last 10m") != 1 || n.with("skipped alerts for 25 secret reads") != 1 || n.with("reads in the last") != 1 {
+		t.Fatalf("alerts = %q", n.alerts)
+	}
+}
+
+func TestAFailedSecretAlertIsNoFloodAfterARestart(t *testing.T) {
+	t.Parallel()
+	f, n := skipFleet(t)
+	n.fail = true
+	for i := range 5 {
+		agent := fmt.Sprintf("agent-%02d", 11+i)
+		burstAt(t, f, agent, t0, 25)
+	}
+	if err := f.sendSecretAlerts(context.Background()); err == nil {
+		t.Fatal("a failed Notify is no error")
+	}
+	// An hour on, a new fleetd on the same ledger; its first tries fail too.
+	g, err := New(f.cfg, f.db, f.box, f.push, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(g.Shutdown)
+	g.SetSecretsPolicy(f.secretsState().policy)
+	for i := range 3 {
+		secretsClock(g, t0.Add(time.Hour+time.Duration(i)*time.Minute))
+		if err := g.sendSecretAlerts(context.Background()); err == nil {
+			t.Fatal("a failed summary is no error")
+		}
+	}
+	n.fail = false
+	passes(t, g, 2)
+	if len(n.alerts) != 1 || n.with("skipped alerts for 125 secret reads") != 1 || n.with("(5 of them an agent's first of a secret)") != 1 {
+		t.Fatalf("alerts = %q", n.alerts)
+	}
+}
+
+func TestOldFirstSecretReadersAreOneSummary(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		past bool // the cursor is already past their reads
+	}{{"cursor at 0", false}, {"cursor past them", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f, n := skipFleet(t)
+			for i := range 12 {
+				burstAt(t, f, fmt.Sprintf("agent-%02d", 11+i), t0.Add(-24*time.Hour), 1)
+			}
+			if c.past {
+				rs, _ := f.SecretAudit("", time.Time{})
+				if err := f.db.SetSecretAlertState("cursor", rs[len(rs)-1].ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			passes(t, f, 2)
+			if len(n.alerts) != 1 || n.with("skipped alerts for 12 secret reads") != 1 || n.with("(12 of them an agent's first of a secret)") != 1 {
+				t.Fatalf("alerts = %q", n.alerts)
+			}
+			if nr, _ := f.db.NewReaders(); len(nr) != 0 {
+				t.Fatalf("still pending = %+v", nr)
+			}
+		})
 	}
 }
