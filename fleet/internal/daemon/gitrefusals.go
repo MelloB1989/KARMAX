@@ -107,8 +107,8 @@ func refusalNotice(rs []gitRefusal) string {
 	}
 	named, more := repos, ""
 	if n := len(repos) - refusalsNamed; n > 0 {
-		named, more = repos[:refusalsNamed], fmt.Sprintf("\nand %d more", n)
+		named, more = repos[:refusalsNamed], fmt.Sprintf(", and %d more", n)
 	}
-	return fmt.Sprintf("git refused %d repos (fleetctl repo ls shows those under the code root; fleetd's log has all, with why):\n%s%s",
-		len(repos), strings.Join(named, "\n"), more)
+	return fmt.Sprintf("git refused %d repos (fleetctl repo ls shows those under the code root; fleetd's log has all, with why): %s%s",
+		len(repos), strings.Join(named, ", "), more)
 }
