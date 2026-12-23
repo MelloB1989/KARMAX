@@ -3,6 +3,7 @@ package builtin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -108,11 +109,14 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 	tags = append(tags, category)
 
 	// Taken from the turn, never from a tool argument, so recall can be scoped.
+	// The member acted for is a tag only: over the API a caller can name one,
+	// so it must not reach the source.
 	src := memory.SourceFrom(ctx)
+	person := src.Person
 	if member := connectorkit.ActorFrom(ctx); member != "" {
-		src.Person = member
+		person = member
 	}
-	for _, tag := range []string{memory.PersonTag(src.Person), memory.ChatTag(src.Chat)} {
+	for _, tag := range []string{memory.PersonTag(person), memory.ChatTag(src.Chat)} {
 		if tag != "" {
 			tags = append(tags, tag)
 		}
@@ -159,7 +163,7 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 	// dropped every correction while reporting success. Only a fact that adds
 	// nothing to one already held is skipped; a close one is saved, and the
 	// agent told which memory it may replace.
-	existingEntries := existingMemories(mgr, searchKey)
+	existingEntries := existingMemories(ctx, mgr, searchKey)
 	var replaces *memory.MemoryEntry
 	for i, e := range existingEntries {
 		sim := wordOverlap(content, e.Content)
@@ -175,8 +179,12 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 		}
 	}
 
-	// Search pageindex nodes.
-	existingNodes, _ := t.Store.SearchPageIndexNodes(namespace, searchKey, 20)
+	// Search pageindex nodes, which describe the local store: with a remote one
+	// they stopped changing when it took over, and prove nothing.
+	var existingNodes []store.PageIndexNode
+	if !mgr.HasRemote() {
+		existingNodes, _ = t.Store.SearchPageIndexNodes(namespace, searchKey, 20)
+	}
 	for _, n := range existingNodes {
 		sim := wordOverlap(content, n.SearchText)
 		if sim > 0.7 && addsNothing(content, n.SearchText) {
@@ -217,13 +225,41 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 		Pinned:     pinned,
 		ExpiresAt:  expiresAt,
 		OccurredAt: occurredAt,
-	}
-
-	if err := mgr.Write(entry); err != nil {
-		return tools.ErrorResult(fmt.Errorf("failed to write memory: %w", err)), nil
+		Source:     src,
 	}
 
 	extra := partialWarning
+	if expiresAt != nil {
+		note, err := mgr.AddNote(ctx, entry)
+		if err == nil {
+			return tools.SuccessResult(fmt.Sprintf("Noted until %s (%s): %s", expiresAt.Format("2006-01-02"), note.ID, truncateStr(content, 80))), nil
+		}
+		why := ""
+		if !errors.Is(err, memory.ErrNotesOff) {
+			why = fmt.Sprintf(" (a temporary note could not be kept: %v)", err)
+		}
+		if mgr.KeepsExpiry(entry) {
+			extra += fmt.Sprintf(" (expires %s)", expiresAt.Format("2006-01-02")) + why
+		} else {
+			extra += " The expiry was NOT kept: this is stored for good, so call memory.forget once it is over." + why
+		}
+	}
+
+	saved, err := mgr.Save(ctx, entry)
+	if err != nil {
+		return tools.ErrorResult(fmt.Errorf("failed to write memory: %w", err)), nil
+	}
+	became := "saved"
+	switch saved.State {
+	case memory.SaveSame:
+		return tools.SuccessResult(fmt.Sprintf("Memory already says this: %q. Nothing was added.", truncateStr(saved.Was, 120))), nil
+	case memory.SaveReplaced:
+		extra += fmt.Sprintf(" It replaced: %q.", truncateStr(saved.Was, 120))
+		replaces = nil
+	case memory.SaveQueued:
+		became = "queued"
+		extra += fmt.Sprintf(" (id %s; it can already be recalled)", saved.ID)
+	}
 	if replaces != nil {
 		extra += fmt.Sprintf(" It is close to an existing memory %s: %q. If this replaces it, call memory.forget id=%s.",
 			replaces.ID, truncateStr(stripTagPrefix(replaces.Content), 100), replaces.ID)
@@ -231,11 +267,8 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 	if pinned {
 		extra += " (pinned)"
 	}
-	if expiresAt != nil {
-		extra += fmt.Sprintf(" (expires %s)", expiresAt.Format("2006-01-02"))
-	}
-	return tools.SuccessResult(fmt.Sprintf("Memory saved [%s/%s]: %s%s",
-		category, importance, truncateStr(content, 80), extra)), nil
+	return tools.SuccessResult(fmt.Sprintf("Memory %s [%s/%s]: %s%s",
+		became, category, importance, truncateStr(content, 80), extra)), nil
 }
 
 // addsNothing reports whether every word of a fact is already in another, so
@@ -317,16 +350,19 @@ func truncateStr(s string, maxLen int) string {
 // actually holding memories — GitLoom when it is configured, SQLite when it is
 // not. A dedup check pointed at the wrong store is worse than none: it drops
 // new facts that match stale rows while letting real duplicates through.
-func existingMemories(mgr *memory.Manager, query string) []memory.MemoryEntry {
+func existingMemories(ctx context.Context, mgr *memory.Manager, query string) []memory.MemoryEntry {
 	if mgr == nil {
 		return nil
 	}
-	results, err := mgr.Search(query, 20)
+	found, err := mgr.Recall(ctx, memory.Query{Text: query, TopK: 20, Exact: true}, memory.AskerFrom(ctx))
 	if err != nil {
 		return nil
 	}
-	out := make([]memory.MemoryEntry, 0, len(results))
-	for _, r := range results {
+	out := make([]memory.MemoryEntry, 0, len(found.Results))
+	for _, r := range found.Results {
+		if !r.AsOf.IsZero() {
+			continue // an old copy is no reason to drop a fact
+		}
 		out = append(out, r.Entry)
 	}
 	return out
