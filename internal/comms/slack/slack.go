@@ -245,7 +245,8 @@ func (c *Channel) handleEvent(ctx context.Context, api slackevents.EventsAPIEven
 		// Also accept an app mention, which is how a bot is addressed in a
 		// channel it is not a member of.
 		if mention, ok := api.InnerEvent.Data.(*slackevents.AppMentionEvent); ok {
-			c.deliver(ctx, mention.User, mention.Channel, mention.Text, mention.TimeStamp, mention.ThreadTimeStamp)
+			c.deliver(ctx, mention.User, mention.Channel, mention.Text, mention.TimeStamp, mention.ThreadTimeStamp,
+				comms.AudienceUnknown, true)
 		}
 		return
 	}
@@ -261,10 +262,26 @@ func (c *Channel) handleEvent(ctx context.Context, api slackevents.EventsAPIEven
 	if inner.SubType != "" {
 		return
 	}
-	c.deliver(ctx, inner.User, inner.Channel, inner.Text, inner.TimeStamp, inner.ThreadTimeStamp)
+	audience := slackAudience(inner.ChannelType)
+	addressed := audience == comms.AudienceDM || (self != "" && strings.Contains(inner.Text, "<@"+self+">"))
+	c.deliver(ctx, inner.User, inner.Channel, inner.Text, inner.TimeStamp, inner.ThreadTimeStamp, audience, addressed)
 }
 
-func (c *Channel) deliver(ctx context.Context, user, channel, text, ts, threadTS string) {
+// slackAudience is who can read a Slack conversation, from the channel type
+// Slack sends with the message. A type it did not send is unknown.
+func slackAudience(channelType string) comms.Audience {
+	switch channelType {
+	case "im":
+		return comms.AudienceDM
+	case "mpim", "group":
+		return comms.AudienceGroup
+	case "channel":
+		return comms.AudiencePublic
+	}
+	return comms.AudienceUnknown
+}
+
+func (c *Channel) deliver(ctx context.Context, user, channel, text, ts, threadTS string, audience comms.Audience, addressed bool) {
 	if strings.TrimSpace(text) == "" {
 		return
 	}
@@ -284,6 +301,9 @@ func (c *Channel) deliver(ctx context.Context, user, channel, text, ts, threadTS
 		ReplyToID:   threadTS,
 		Timestamp:   time.Now(),
 		Metadata:    map[string]any{"slack_channel": channel, "thread_ts": threadTS},
+		Audience:    audience,
+		// A mention or a direct message speaks to KARMAX.
+		AddressedToUs: addressed,
 	}
 	select {
 	case c.inbox <- msg:
