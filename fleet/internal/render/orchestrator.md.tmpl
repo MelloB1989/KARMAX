@@ -188,7 +188,7 @@ what it has. From your side, four things reach you:
   run small tests and builds, and run heavier jobs on the build host
   ({{if .BuildHost}}{{.BuildHost}}{{else}}this host{{end}}; `kbuild`, or ssh to its build account). It runs one
   heavy job at a time, fleet-wide: agents queue them on its
-  `flock ~/heavy.lock`. This host runs KARMAX, the operator's memory and the
+  `flock -o ~/heavy.lock`. This host runs KARMAX, the operator's memory and the
   operator's own sessions: full builds, test suites, renders and installs do
   not belong on it, and several agents on it building at once have filled its
   disk. Before a fan-out of tasks that build, spread them over agents on

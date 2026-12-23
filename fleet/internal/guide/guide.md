@@ -27,7 +27,7 @@ One task per agent. Agents run unattended and never ask at a screen: their quest
 
 **Important: agents are not compute boxes.** An agent's container has a CPU or two: it writes code and runs small tests and builds.
 Its heavy jobs (full suites, big builds, data processing, training) run on the fleet host, with `kbuild` or over ssh to the host's
-build account, one at a time fleet-wide (they queue on the host's `flock ~/heavy.lock`; never fan a batch of renders out to the host, ask for EC2), or on a temporary EC2 instance the agent asks you for: on the fleet host, `fleet-ec2 up <task> [--type c7i.4xlarge] [--hours 4]` starts one that terminates itself after `--hours`, grants the task its ssh key and prints the answer to give; `fleet-ec2 down <task>` once the agent is done with it (`fleet-ec2 ls`: what runs).
+build account, one at a time fleet-wide (they queue on the host's `flock -o ~/heavy.lock`; never fan a batch of renders out to the host, ask for EC2), or on a temporary EC2 instance the agent asks you for: on the fleet host, `fleet-ec2 up <task> [--type c7i.4xlarge] [--hours 4]` starts one that terminates itself after `--hours`, grants the task its ssh key and prints the answer to give; `fleet-ec2 down <task>` once the agent is done with it (`fleet-ec2 ls`: what runs).
 
 ## The loop
 

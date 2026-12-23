@@ -212,7 +212,7 @@ func newLinkedPool(t *testing.T, up bool) *linked {
 		if !up {
 			return exec.CommandContext(ctx, "sh", "-c", "echo 'Connection timed out' >&2; exit 255")
 		}
-		return exec.CommandContext(ctx, "sh", "-c", "echo 'debug1: remote forward success for: listen 172.17.0.1:7879, connect x' >&2; sleep 60")
+		return exec.CommandContext(ctx, "sh", "-c", "echo 'debug1: remote forward success for: listen 172.17.0.1:7879, connect x' >&2; exec sleep 30")
 	}
 	l.Check = func(context.Context) error { return nil }
 	if l.Verify == nil {

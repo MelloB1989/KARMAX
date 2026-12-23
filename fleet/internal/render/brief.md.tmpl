@@ -260,7 +260,7 @@ small tests and builds. Beyond kbuild:
 - **One heavy job at a time on the build host, across the whole fleet.** A
   heavy job (a render or encode, data processing, training, a long
   benchmark) runs over ssh, never through kbuild, and starts under
-  `flock ~/heavy.lock` there, so it queues behind the one running. Run its
+  `flock -o ~/heavy.lock` there, so it queues behind the one running. Run its
   steps one after another, not in parallel. A waiting or paused job is
   queued, not hung: never kill, restart or duplicate it. If waiting would
   take too long, or the work is many heavy jobs, ask for EC2 (below).
