@@ -24,6 +24,7 @@ type closeDesk struct {
 	mu                          sync.Mutex
 	calls, ended                []string // calls: "screen lead-shop closed token=gone", "transcript <sid> closed token=gone", "end lead-shop"
 	busy, resumable             bool
+	endErr                      error // End fails with it while set
 	session, transcript, screen string
 }
 
@@ -91,6 +92,9 @@ func (d *closeDesk) End(_ context.Context, name string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.calls = append(d.calls, "end "+name)
+	if d.endErr != nil {
+		return d.endErr
+	}
 	if slices.Contains(d.ended, name) {
 		return desk.ErrNoSession
 	}

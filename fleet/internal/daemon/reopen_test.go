@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -107,5 +108,41 @@ func TestReopenRefusesAProjectThatIsNotClosed(t *testing.T) {
 	}
 	if _, err := f.ReopenProject(context.Background(), "nope", t1); !errors.Is(err, ErrNoTask) {
 		t.Fatal(err)
+	}
+}
+
+// Review: a reopen over a half-done close finishes the close first, and refuses while the old lead still runs.
+func TestReopenFinishesAHalfDoneCloseFirst(t *testing.T) {
+	t.Parallel()
+	f, d, _ := doneShop(t)
+	d.session, d.resumable, d.transcript = sid, true, doneTranscript
+	d.mu.Lock()
+	d.endErr = errors.New("tmux: no server")
+	d.mu.Unlock()
+	if ok, err := f.db.CloseProject("shop", t1); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	d.fakeDesk.mu.Lock()
+	creates := len(d.created)
+	d.fakeDesk.mu.Unlock()
+	if _, err := f.ReopenProject(context.Background(), "shop", t1.Add(time.Minute)); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "still closing") {
+		t.Fatal(err)
+	}
+	d.fakeDesk.mu.Lock()
+	n := len(d.created)
+	d.fakeDesk.mu.Unlock()
+	if p, _ := f.db.Project("shop"); n != creates || p.State != "closed" {
+		t.Fatalf("a new lead beside the old one: %d creates, %+v", n-creates, p)
+	}
+	d.mu.Lock()
+	d.endErr = nil
+	d.mu.Unlock()
+	if _, err := f.ReopenProject(context.Background(), "shop", t1.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	f.Settle()
+	calls := d.callList()
+	if i := slices.Index(calls, "end lead-shop"); i < 0 {
+		t.Fatalf("the old lead was not ended first: %q", calls)
 	}
 }

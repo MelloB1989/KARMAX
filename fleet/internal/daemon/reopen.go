@@ -34,6 +34,13 @@ func (f *Fleet) reopenProject(ctx context.Context, id string, now time.Time) (st
 	if p.State != ledger.ProjectClosed {
 		return "", fmt.Errorf("%w: project %s is not closed", ErrConflict, id)
 	}
+	// A close fleetd stopped in the middle of is finished first: never a new lead beside the old one.
+	f.finishCloseLocked(ctx, *p, now)
+	if a, err := f.db.LeadArchiveOf(id); err != nil {
+		return "", err
+	} else if !thisClose(a, *p) || a.Ended.IsZero() {
+		return "", fmt.Errorf("%w: project %s is still closing: its lead has not ended yet; try again shortly", ErrConflict, id)
+	}
 	if ok, err := f.db.ReopenProject(id, now); err != nil {
 		return "", err
 	} else if !ok {
