@@ -21,6 +21,9 @@ type arrival struct {
 	chat     string
 }
 
+// maxKeys bounds how many map keys one arrival has.
+const maxKeys = 24
+
 func (t *tx) prepare(ev Event) (*arrival, error) {
 	a := &arrival{Event: ev}
 	a.ID = strings.TrimSpace(ev.ID)
@@ -34,14 +37,22 @@ func (t *tx) prepare(ev Event) (*arrival, error) {
 	default:
 		return nil, fmt.Errorf("%w: kind %q", ErrInvalid, a.Kind)
 	}
-	if a.Audience == "" {
+	if a.Audience = short(a.Audience); a.Audience == "" {
 		a.Audience = AudienceOperator
 	}
+	a.GoneWhen.Check = clip(a.GoneWhen.Check, 300)
 	if a.At.IsZero() {
 		a.At = t.now
 	}
 	if chats := cleanKeys(ev.Arrival.Chats); len(chats) > 0 {
 		a.chat = chats[0]
+	}
+	a.Arrival = cleanArrival(ev.Arrival)
+	if n := len(a.Arrival.Chats) + len(a.Arrival.Accounts) + len(a.Arrival.Owners); n > maxKeys {
+		return nil, fmt.Errorf("%w: an arrival has at most %d keys", ErrInvalid, maxKeys)
+	}
+	if t.e.o.Checker == "" && (contains(ev.Arrival.Accounts, SelfAccount) || contains(ev.Arrival.Chats, SelfAccount) || contains(ev.Arrival.Owners, SelfAccount)) {
+		return nil, fmt.Errorf("%w: %s is where KARMAX's own faults arrive, and only their checker places them", ErrInvalid, SelfAccount)
 	}
 	var err error
 	if a.boundary, a.unmapped, err = t.place(ev.Arrival); err != nil {
@@ -121,7 +132,7 @@ func (t *tx) lapsed(it *Item) bool {
 
 // differs reports that the event's own system object is not the item's: two
 // PRs, or two alarms, are two pieces of work whatever else they share.
-func (t *tx) differs(a *arrival, it *Item) (bool, error) {
+func (t *tx) differs(refs []Ref, it *Item) (bool, error) {
 	rows, err := t.RefsOf(it.ID)
 	if err != nil {
 		return false, err
@@ -131,10 +142,10 @@ func (t *tx) differs(a *arrival, it *Item) (bool, error) {
 		for _, row := range rows {
 			if row.Kind == kind && How(row.How) != Judged {
 				has = true
-				same = same || contains(a.refs, Ref{Kind: kind, Key: row.Ref})
+				same = same || contains(refs, Ref{Kind: kind, Key: row.Ref})
 			}
 		}
-		for _, r := range a.refs {
+		for _, r := range refs {
 			if r.Kind == kind && has && !same {
 				return true, nil
 			}
@@ -189,7 +200,7 @@ func (e *Engine) AttachTo(ctx context.Context, ev Event, item string, p float64)
 		if t.lapsed(it) {
 			return Placed{}, fmt.Errorf("%w: %s closed over 14 days ago", ErrState, it.ID)
 		}
-		if other, err := t.differs(a, it); err != nil {
+		if other, err := t.differs(a.refs, it); err != nil {
 			return Placed{}, err
 		} else if other {
 			return Placed{}, fmt.Errorf("%w: the event is about another PR or alarm than %s", ErrNotSame, it.ID)
@@ -273,7 +284,7 @@ func (e *Engine) arrive(ctx context.Context, ev Event, unmatched func(*tx, *arri
 func (t *tx) byFact(a *arrival, ms, facts []match) (Placed, error) {
 	var best match
 	for _, m := range facts {
-		other, err := t.differs(a, m.item)
+		other, err := t.differs(a.refs, m.item)
 		if err != nil {
 			return Placed{}, err
 		}
@@ -357,7 +368,7 @@ func (t *tx) relateAll(it *Item, related []Related, event string) error {
 
 func (t *tx) create(a *arrival, ms []match, related []Related) (Placed, error) {
 	it := &Item{ID: newID("w_", t.now), Boundary: a.boundary, Audience: a.Audience, Kind: a.Kind,
-		Title: a.Title, Status: Open, GoneWhen: a.GoneWhen}
+		Title: a.Title, Status: Open, GoneWhen: a.GoneWhen, Arrival: a.Arrival}
 	if it.Kind != KindWork && it.GoneWhen == (GoneWhen{}) {
 		it.GoneWhen.QuietS = int64(defaultClear / time.Second)
 	}
@@ -403,7 +414,10 @@ func (t *tx) record(a *arrival, it *Item, how How, via Ref, p float64, created b
 	out := Placed{Boundary: a.boundary, How: how, Created: created}
 	row := store.WorkEventRow{EventID: a.ID, ItemID: it.ID, Boundary: a.boundary, Chat: a.chat, Audience: a.Audience,
 		At: a.At.Unix(), Placed: t.now.UnixMilli(), What: a.What, Title: a.Title, Severity: a.Severity, Outcome: a.Outcome,
-		How: string(how), P: p, Delivery: DeliveryPending}
+		How: string(how), P: p, Delivery: DeliveryPending, Place: a.Arrival.placeHash()}
+	if err := t.saw(place{Arrival: &a.Arrival}, a.boundary); err != nil {
+		return out, err
+	}
 	if via.Key != "" {
 		row.ViaKind, row.ViaHash, row.ViaRef = via.Kind, hashOf(via.Key), via.Key
 	}
@@ -414,7 +428,7 @@ func (t *tx) record(a *arrival, it *Item, how How, via Ref, p float64, created b
 		return out, err
 	}
 	it.Count++
-	if row.At >= it.LastEvent.At {
+	if row.At >= it.LastEvent.At || it.LastEvent.At > t.now.Add(maxLease).Unix() { // or the clock was ahead
 		it.LastEvent = LastEvent{Ref: a.ID, At: row.At, What: a.What}
 		if len(a.refs) > 0 {
 			it.LastEvent.Ref = a.refs[0].Kind + ":" + a.refs[0].Key
@@ -458,7 +472,7 @@ func (t *tx) reopen(it *Item) error {
 	if err := t.move(it, Open); err != nil {
 		return err
 	}
-	it.Outcome, it.ClosedBy = "", ""
+	it.Outcome, it.ClosedBy, it.DeadOwners = "", "", 0
 	if it.Owner.Kind != "" {
 		it.Owner, it.Epoch = Owner{}, it.Epoch+1
 	}
@@ -488,8 +502,9 @@ func (e *Engine) Confirm(ctx context.Context, item string, ref Ref, by Actor) (o
 	return
 }
 
-// absorb adds what an item knows to the one that replaces it.
-func (t *tx) absorb(into, from *Item) {
+// absorb adds what an item knows to the one that replaces it. as is the id its
+// owner knows it by.
+func (t *tx) absorb(into, from *Item, as string) {
 	into.Count += from.Count
 	if from.LastEvent.At > into.LastEvent.At {
 		into.LastEvent = from.LastEvent
@@ -512,14 +527,7 @@ func (t *tx) absorb(into, from *Item) {
 			into.Watching = append(into.Watching, w)
 		}
 	}
-	if into.Owner.Kind == "" && from.Owner.Kind != "" && from.Status.Live() {
-		into.Owner = from.Owner
-		into.Owner.Sessions = append([]string{}, from.Owner.Sessions...)
-		into.Epoch = max(into.Epoch, from.Epoch) + 1
-		if into.Status == Open {
-			into.Status = Active
-		}
-	}
+	t.joinOwners(into, from, as)
 	t.touch(into)
 }
 
@@ -544,6 +552,9 @@ func (e *Engine) Join(ctx context.Context, from, into string, by Actor) (out Ite
 			}
 			src.NotSame, dst.NotSame = without(src.NotSame, dst.ID), without(dst.NotSame, src.ID)
 		}
+		if err := t.e.closes(src); err != nil {
+			return err
+		}
 		if err := t.authorise(src, by); err != nil {
 			return err
 		}
@@ -552,43 +563,48 @@ func (e *Engine) Join(ctx context.Context, from, into string, by Actor) (out Ite
 		if err := t.authorise(dst, into); err != nil {
 			return err
 		}
-		if src.Status.Live() && !dst.Status.Live() {
-			if err := t.reopen(dst); err != nil {
-				return err
-			}
-		}
-		t.absorb(dst, src)
-		keep := []Related{}
-		for _, r := range dst.Related {
-			if r.Item != src.ID {
-				keep = append(keep, r)
-			}
-		}
-		dst.Related = keep
-		refs, err := t.RefsOf(src.ID)
-		if err != nil {
-			return err
-		}
-		for _, r := range refs {
-			if err := t.setRef(dst, Ref{Kind: r.Kind, Key: r.Ref}, How(r.How), r.EventID, r); err != nil {
-				return err
-			}
-		}
-		events, err := t.WorkTx.Events(src.ID, "", 0)
-		if err != nil {
-			return err
-		}
-		for _, ev := range events {
-			if err := t.MoveEvent(ev.EventID, dst.Boundary, dst.ID); err != nil {
-				return err
-			}
-		}
-		if err := t.moveNotes(src.ID, dst.ID, func(string) bool { return true }); err != nil {
-			return err
-		}
-		return t.close(src, dst)
+		return t.join(src, dst)
 	})
 	return
+}
+
+// join puts all of src on dst, in the same boundary, and drops src.
+func (t *tx) join(src, dst *Item) error {
+	if src.Status.Live() && !dst.Status.Live() {
+		if err := t.reopen(dst); err != nil {
+			return err
+		}
+	}
+	t.absorb(dst, src, src.ID)
+	keep := []Related{}
+	for _, r := range dst.Related {
+		if r.Item != src.ID {
+			keep = append(keep, r)
+		}
+	}
+	dst.Related = keep
+	refs, err := t.RefsOf(src.ID)
+	if err != nil {
+		return err
+	}
+	for _, r := range refs {
+		if err := t.setRef(dst, Ref{Kind: r.Kind, Key: r.Ref}, How(r.How), r.EventID, r); err != nil {
+			return err
+		}
+	}
+	events, err := t.WorkTx.Events(src.ID, "", 0)
+	if err != nil {
+		return err
+	}
+	for _, ev := range events {
+		if err := t.MoveEvent(ev.EventID, dst.Boundary, dst.ID); err != nil {
+			return err
+		}
+	}
+	if err := t.moveNotes(src.ID, dst.ID, func(string) bool { return true }); err != nil {
+		return err
+	}
+	return t.close(src, dst)
 }
 
 func (e *Engine) Split(ctx context.Context, item, eventID string, by Actor) (out Item, err error) {
@@ -636,12 +652,22 @@ func (e *Engine) Split(ctx context.Context, item, eventID string, by Actor) (out
 		}
 		apart := &Item{ID: newID("w_", t.now), Boundary: it.Boundary, Audience: first.Audience, Kind: it.Kind,
 			Title: first.Title, Status: Open, GoneWhen: it.GoneWhen, NotSame: []string{it.ID}}
+		if _, p, err := t.leads(first.Place); err != nil {
+			return err
+		} else if p.Arrival != nil {
+			apart.Arrival = *p.Arrival
+		}
 		t.add(apart)
 		apart.tally(moved)
 		it.NotSame = append(it.NotSame, apart.ID)
 		it.tally(kept)
 		if oldest := kept[len(kept)-1]; it.startedBy(moved) && oldest.Title != "" {
 			it.Title, it.Audience = oldest.Title, oldest.Audience
+			if _, p, err := t.leads(oldest.Place); err != nil {
+				return err
+			} else if p.Arrival != nil {
+				it.Arrival = *p.Arrival
+			}
 		}
 		t.touch(it)
 

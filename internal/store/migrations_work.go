@@ -141,6 +141,58 @@ var workMigrations = []string{
 		reason      TEXT NOT NULL
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_state_outbox_due ON state_outbox(status, next_at)`,
+
+	// ── added after the independent review ──────────────────────────────────
+
+	// A place is one distinct set of map keys something came in with: an
+	// arrival's chats, accounts and owners, or a session's directory and
+	// remote. There is a row for every boundary it has led to, so a change of
+	// the map finds all it put somewhere else.
+	`CREATE TABLE IF NOT EXISTS work_places (
+		place    TEXT NOT NULL,
+		boundary TEXT NOT NULL,
+		kind     TEXT NOT NULL,
+		doc      TEXT NOT NULL,
+		seen_at  INT8 NOT NULL,
+		PRIMARY KEY (place, boundary)
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_work_places_boundary ON work_places(boundary)`,
+	`CREATE INDEX IF NOT EXISTS idx_work_places_seen ON work_places(seen_at)`,
+	`CREATE TABLE IF NOT EXISTS work_place_keys (
+		key_hash TEXT NOT NULL,
+		place    TEXT NOT NULL,
+		PRIMARY KEY (key_hash, place)
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_work_place_keys_place ON work_place_keys(place)`,
+	`ALTER TABLE work_events ADD COLUMN place TEXT NOT NULL DEFAULT ''`,
+	`CREATE INDEX IF NOT EXISTS idx_work_events_place ON work_events(place, boundary)`,
+	`ALTER TABLE work_items ADD COLUMN place TEXT NOT NULL DEFAULT ''`,
+	`CREATE INDEX IF NOT EXISTS idx_work_items_place ON work_items(place, boundary)`,
+	// unsettled: 1 while something may still be where the map led before.
+	`ALTER TABLE work_map ADD COLUMN unsettled INT8 NOT NULL DEFAULT 0`,
+	`CREATE INDEX IF NOT EXISTS idx_work_map_unsettled ON work_map(unsettled)`,
+
+	// tell: 1 while somebody has to be told about the item's owners.
+	`ALTER TABLE work_items ADD COLUMN tell INT8 NOT NULL DEFAULT 0`,
+	`CREATE INDEX IF NOT EXISTS idx_work_items_tell ON work_items(tell)`,
+
+	// One row: which install this database is, and whether another one keeps
+	// the record in GitLoom.
+	`CREATE TABLE IF NOT EXISTS work_install (
+		id      TEXT PRIMARY KEY,
+		install TEXT NOT NULL,
+		refused TEXT NOT NULL DEFAULT '',
+		take    INT8 NOT NULL DEFAULT 0
+	)`,
+
+	// What the copier's every step and every sweep look up.
+	`CREATE INDEX IF NOT EXISTS idx_state_outbox_failing ON state_outbox(status, failing)`,
+	`CREATE INDEX IF NOT EXISTS idx_state_outbox_purge ON state_outbox(purge_after)`,
+	`CREATE INDEX IF NOT EXISTS idx_work_items_purge ON work_items(purge_after)`,
+	`CREATE INDEX IF NOT EXISTS idx_work_items_owner ON work_items(owner_kind, status)`,
+	`CREATE INDEX IF NOT EXISTS idx_work_notes_expiry ON work_notes(expires_at)`,
+	`CREATE INDEX IF NOT EXISTS idx_work_sessions_seen ON work_sessions(seen_at)`,
+	`CREATE INDEX IF NOT EXISTS idx_work_receipts_at ON work_receipts(at)`,
 }
 
 func init() { migrations = append(migrations, workMigrations...) }

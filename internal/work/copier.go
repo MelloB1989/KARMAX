@@ -43,6 +43,9 @@ type Copier struct {
 	compareFailures int
 	compareSince    time.Time
 	old             bool
+	// kept: this install's row is in GitLoom, as last seen at checked.
+	kept, blocked bool
+	checked       time.Time
 }
 
 func NewCopier(e *Engine, c StateClient) *Copier { return &Copier{e: e, c: c} }
@@ -57,15 +60,16 @@ func (c *Copier) Run(ctx context.Context) {
 		return
 	}
 	for ctx.Err() == nil {
+		was := c.blocked
 		more, err := c.Step(ctx)
-		if err != nil && ctx.Err() == nil {
+		if err != nil && ctx.Err() == nil && !(was && c.blocked) {
 			c.e.log.Warn("work: copying to GitLoom", zap.Error(err))
 		}
 		if more {
 			continue
 		}
 		wait := time.NewTimer(retryFirst)
-		if left := c.until.Sub(c.e.o.Now()); left > retryFirst {
+		if left := c.until.Sub(c.e.o.Now()); left > retryFirst && !c.blocked {
 			// A wake-up would only find that it is still too early.
 			wait.Reset(min(left, retryMost))
 			select {
@@ -89,12 +93,12 @@ func (c *Copier) Run(ctx context.Context) {
 func (c *Copier) Step(ctx context.Context) (more bool, err error) {
 	defer c.report(ctx)
 	now := c.e.o.Now()
-	if now.Before(c.until) {
+	if now.Before(c.until) && !(c.blocked && c.taking()) {
 		return false, nil
 	}
 	if !now.Before(c.compare) {
 		compareErr := c.Compare(ctx)
-		if errors.Is(compareErr, ErrStateOld) {
+		if errors.Is(compareErr, ErrStateOld) || errors.Is(compareErr, ErrStateConfig) || errors.Is(compareErr, ErrInstall) {
 			return false, c.failed(compareErr)
 		}
 		if compareErr != nil {
@@ -103,49 +107,93 @@ func (c *Copier) Step(ctx context.Context) (more bool, err error) {
 			}
 			c.compareFailures++
 			c.compare = now.Add(backoff(c.compareFailures))
-			more, err = c.batch(ctx, now.UnixMilli())
+			if err := c.keep(ctx); err != nil {
+				return false, c.failed(err)
+			}
+			more, _, err = c.batch(ctx, now.UnixMilli())
 			if err == nil {
 				err = fmt.Errorf("work: comparing with GitLoom, to be tried again: %w", compareErr)
 			}
 			return more, err
 		}
 		c.compareFailures, c.compare = 0, now.Add(compareEvery)
+	} else if err := c.keep(ctx); err != nil {
+		return false, c.failed(err)
 	}
-	return c.batch(ctx, now.UnixMilli())
+	more, _, err = c.batch(ctx, now.UnixMilli())
+	return more, err
 }
 
-// Flush sends everything pending now, whatever its retry time, and stops at
-// the first failure.
+// taking reports that TakeInstall was called.
+func (c *Copier) taking() bool {
+	var row store.WorkInstallRow
+	err := c.e.st.WorkRead(func(t *store.WorkTx) (err error) { row, _, err = t.Install(); return })
+	return err == nil && row.Take
+}
+
+// Flush sends everything pending now, whatever its retry time, and stops when
+// a pass over it gets nothing through.
 func (c *Copier) Flush(ctx context.Context) error {
 	defer c.report(ctx)
+	var pending int
+	if err := c.e.st.WorkRead(func(t *store.WorkTx) (err error) { pending, _, _, err = t.StateCounts(); return }); err != nil || pending == 0 {
+		return err
+	}
+	if err := c.keep(ctx); err != nil {
+		if errors.Is(err, ErrStateOld) {
+			_ = c.failed(err)
+		}
+		return err
+	}
 	for {
-		more, err := c.batch(ctx, int64(1)<<62)
+		more, sent, err := c.batch(ctx, int64(1)<<62)
 		if err == nil && c.old {
 			err = ErrStateOld
 		}
-		if err != nil || !more {
+		if sent == 0 || err == nil && !more {
 			return err
 		}
 	}
 }
 
-func (c *Copier) batch(ctx context.Context, due int64) (more bool, err error) {
+// batch sends one batch. A row that fails while GitLoom is well waits for its
+// own retry and holds up nothing; err is then the first such failure.
+func (c *Copier) batch(ctx context.Context, due int64) (more bool, sent int, err error) {
 	var rows []store.StateRow
 	if err := c.e.st.WorkRead(func(t *store.WorkTx) (err error) {
 		rows, err = t.StateDue(due, copyBatch)
 		return
 	}); err != nil {
-		return false, err
+		return false, 0, err
 	}
 	for _, r := range rows {
 		if err := ctx.Err(); err != nil {
-			return false, err
+			return false, sent, err
 		}
-		if err := c.send(ctx, r); err != nil {
-			return false, c.failed(err)
+		bad := c.send(ctx, r)
+		if bad == nil {
+			sent++
+			continue
+		}
+		if errors.Is(bad, ErrStateOld) || errors.Is(bad, ErrStateConfig) || !c.well(ctx) {
+			return false, sent, c.failed(bad)
+		}
+		if err == nil {
+			err = bad
 		}
 	}
-	return len(rows) == copyBatch, nil
+	return len(rows) == copyBatch, sent, err
+}
+
+// well asks GitLoom for a row it surely has, to tell a row it cannot store
+// from an outage.
+func (c *Copier) well(ctx context.Context) bool {
+	get, ok := c.c.(stateGetter)
+	if !ok {
+		return false
+	}
+	_, err := get.Get(ctx, markerKey)
+	return err == nil || errors.Is(err, ErrStateMissing)
 }
 
 // failed decides when to try again after GitLoom did not answer as it should.
@@ -154,6 +202,11 @@ func (c *Copier) failed(err error) error {
 	if errors.Is(err, ErrStateOld) {
 		c.old, c.until, c.compare = true, now.Add(probeOld), time.Time{}
 		return nil
+	}
+	if c.blocked = errors.Is(err, ErrInstall); c.blocked {
+		// Not an outage, and nothing to try: a person has to decide.
+		c.failures, c.old, c.until, c.compare = 0, false, now.Add(checkEvery), time.Time{}
+		return err
 	}
 	if c.failures == 0 {
 		c.since = now
@@ -192,8 +245,8 @@ func (c *Copier) send(ctx context.Context, r store.StateRow) error {
 		case err == nil:
 			c.worked()
 			return c.sent(r, version)
-		case errors.Is(err, ErrStateOld):
-			return err
+		case errors.Is(err, ErrStateOld), errors.Is(err, ErrStateConfig):
+			return err // about every row, not this one
 		case errors.Is(err, ErrStateMissing), errors.As(err, &conflict) && conflict.Current == nil:
 			if r.Version == 0 {
 				return c.retry(r, err)
@@ -348,7 +401,11 @@ func (c *Copier) Compare(ctx context.Context) error {
 		after = next
 	}
 	c.worked()
+	if err := c.keep(ctx); err != nil {
+		return err
+	}
 	now := c.e.o.Now().UnixMilli()
+	var split [][2]string
 
 	seen := map[string]bool{}
 	for after := ""; ; {
@@ -366,7 +423,13 @@ func (c *Copier) Compare(ctx context.Context) error {
 			after, seen[r.Key] = r.Key, true
 			got, ok := remote[r.Key]
 			var err error
+			if ok && strings.Contains(r.Key, "/ref/") {
+				if two, is := twoItems(r.Value, string(got.Value)); is {
+					split = append(split, two)
+				}
+			}
 			switch {
+			case r.Key == markerKey:
 			case r.Status == store.StateQuarantined:
 			case !ok:
 				// GitLoom does not list an expired row, and purges when told.
@@ -392,7 +455,7 @@ func (c *Copier) Compare(ctx context.Context) error {
 	// never here without the refs that lead to it.
 	var lost []StateRemote
 	for k, r := range remote {
-		if !seen[k] && (r.PurgeAfter == 0 || r.PurgeAfter > now) {
+		if !seen[k] && k != markerKey && (r.PurgeAfter == 0 || r.PurgeAfter > now) {
 			lost = append(lost, r)
 		}
 	}
@@ -408,7 +471,68 @@ func (c *Copier) Compare(ctx context.Context) error {
 			return err
 		}
 	}
+	return c.e.mend(ctx, split)
+}
+
+// twoItems are the items two copies of a ref lead to, if they are not the same
+// and both copies are facts.
+func twoItems(ours, theirs string) (two [2]string, is bool) {
+	var a, b refValue
+	if json.Unmarshal([]byte(ours), &a) != nil || json.Unmarshal([]byte(theirs), &b) != nil {
+		return two, false
+	}
+	return [2]string{a.Item, b.Item}, a.Item != b.Item && a.How != Judged && b.How != Judged
+}
+
+// mend joins the live items that both sides had for one ref, which happens
+// when each was written without the other: a record taken over from another
+// install, or a database back from a backup.
+func (e *Engine) mend(ctx context.Context, split [][2]string) error {
+	for _, two := range split {
+		if err := e.change(ctx, func(t *tx) error {
+			a, err := t.current(two[0])
+			if errors.Is(err, ErrNotFound) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			b, err := t.current(two[1])
+			if errors.Is(err, ErrNotFound) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if a.ID == b.ID || a.Boundary != b.Boundary || !a.Status.Live() || !b.Status.Live() ||
+				contains(a.NotSame, b.ID) || contains(b.NotSame, a.ID) {
+				return nil
+			}
+			refs, err := t.refsOf(a)
+			if err != nil {
+				return err
+			}
+			if other, err := t.differs(refs, b); err != nil || other {
+				return err
+			}
+			if b.CreatedAt < a.CreatedAt || b.CreatedAt == a.CreatedAt && b.ID < a.ID {
+				a, b = b, a
+			}
+			return t.join(b, a)
+		}); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func (t *tx) refsOf(it *Item) ([]Ref, error) {
+	rows, err := t.RefsOf(it.ID)
+	var out []Ref
+	for _, r := range rows {
+		out = append(out, Ref{Kind: r.Kind, Key: r.Ref})
+	}
+	return out, err
 }
 
 // again queues a row GitLoom has lost or has an older copy of.
@@ -446,7 +570,7 @@ func (c *Copier) adopt(r StateRemote) (readable bool, err error) {
 		if ok && !newer(value, ours.Value) {
 			return nil
 		}
-		if err := adoptRow(t, parts, value, r.PurgeAfter/1000); err != nil {
+		if err := c.e.adoptRow(t, parts, value); err != nil {
 			return err
 		}
 		row := store.StateRow{Key: r.Key, Boundary: parts[0], Rev: st.rev, Value: value, WriteID: st.writeID,
@@ -470,7 +594,7 @@ func (c *Copier) adopt(r StateRemote) (readable bool, err error) {
 
 var errOdd = errors.New("work: the value does not match its key")
 
-func adoptRow(t *store.WorkTx, key []string, value string, purge int64) error {
+func (e *Engine) adoptRow(t *store.WorkTx, key []string, value string) error {
 	boundary, kind, id := key[0], key[1], key[2]
 	switch kind {
 	case "item":
@@ -485,9 +609,13 @@ func adoptRow(t *store.WorkTx, key []string, value string, purge int64) error {
 		if err != nil {
 			return err
 		}
-		return t.PutItem(store.WorkItemRow{ID: id, Boundary: boundary, Kind: string(it.Kind), Status: string(it.Status),
-			OwnerKind: string(it.Owner.Kind), Epoch: it.Epoch, Rev: it.Rev, LastEventAt: it.LastEvent.At,
-			UpdatedAt: it.UpdatedAt, PurgeAfter: it.PurgeAfter, Doc: value}, old.Rev)
+		if !it.Arrival.empty() {
+			// Events are not copied, so this is all that says where it came from.
+			if err := e.newTx(t).saw(place{Arrival: &it.Arrival}, boundary); err != nil {
+				return err
+			}
+		}
+		return t.PutItem(it.row(value), old.Rev)
 	case "note":
 		var n Note
 		if err := json.Unmarshal([]byte(value), &n); err != nil {
@@ -544,7 +672,7 @@ func adoptRow(t *store.WorkTx, key []string, value string, purge int64) error {
 		// Rows here that only record an unmapped ref have no copy, and their
 		// revisions say nothing about the map.
 		return t.PutMapped(store.WorkMapRow{Hash: id, Ref: v.Ref, Boundary: v.Boundary, Island: v.Island,
-			Rev: max(v.Rev, old.Rev+1), SeenAt: old.SeenAt}, old.Rev)
+			Rev: max(v.Rev, old.Rev+1), SeenAt: e.o.Now().Unix(), Unsettled: true}, old.Rev)
 	}
 	return nil
 }
@@ -557,7 +685,7 @@ func (c *Copier) report(ctx context.Context) {
 	var rows []store.StateRow
 	err := c.e.st.WorkRead(func(t *store.WorkTx) (err error) {
 		if pending, refused, failing, err = t.StateCounts(); err == nil && refused > 0 {
-			rows, err = t.StateQuarantine()
+			rows, err = t.StateQuarantine(20)
 		}
 		return
 	})
@@ -565,7 +693,7 @@ func (c *Copier) report(ctx context.Context) {
 		return
 	}
 	var names []string
-	for _, r := range rows[:min(len(rows), 20)] {
+	for _, r := range rows {
 		names = append(names, fmt.Sprintf("%s: %s", r.Key, r.Reason))
 	}
 	// A comparison that fails holds up every row without marking one.
