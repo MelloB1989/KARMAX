@@ -260,6 +260,9 @@ func tail[T any](s []T, n int) []T {
 func (t *tx) flush() error {
 	for _, id := range t.dirty {
 		it := t.items[id]
+		if it.DeadOwners == 0 {
+			it.DeadTurns = 0
+		}
 		rows, err := t.RefsOf(id)
 		if err != nil {
 			return err

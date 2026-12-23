@@ -481,6 +481,20 @@ ON CONFLICT(skey) DO UPDATE SET
 	return err
 }
 
+// SettleState replaces the outbox row for r.Key if it still holds the write
+// writeID, and otherwise only records GitLoom's version of the older one.
+func (t *WorkTx) SettleState(r StateRow, writeID string) (settled bool, err error) {
+	err = wrote(t.q.Exec(`UPDATE state_outbox SET rev = ?, value = ?, write_id = ?, written_at = ?, expires_at = ?, purge_after = ?,
+		version = ?, status = ?, attempts = ?, next_at = ?, failing = ?, reason = ? WHERE skey = ? AND write_id = ?`,
+		r.Rev, r.Value, r.WriteID, r.WrittenAt, r.ExpiresAt, r.PurgeAfter,
+		r.Version, r.Status, r.Attempts, r.NextAt, r.Failing, r.Reason, r.Key, writeID))
+	if !errors.Is(err, ErrWorkRace) {
+		return err == nil, err
+	}
+	_, err = t.q.Exec(`UPDATE state_outbox SET version = ?, next_at = 0 WHERE skey = ? AND write_id <> ?`, r.Version, r.Key, writeID)
+	return false, err
+}
+
 // QueueState makes r the newest revision of its key, keeping what is known of
 // GitLoom's copy and any backoff in progress.
 func (t *WorkTx) QueueState(r StateRow) error {

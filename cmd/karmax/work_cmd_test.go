@@ -69,3 +69,10 @@ func TestWorkCommands(t *testing.T) {
 		t.Error("a task took an item as the operator")
 	}
 }
+
+func TestWorkStatusSaysTheComparisonIsPending(t *testing.T) {
+	out, _, _, err := runWork(t, map[string]any{"mode": "on", "compare_pending": true}, "status")
+	if err != nil || !strings.Contains(out, "comparison with GitLoom pending") {
+		t.Fatalf("%q %v", out, err)
+	}
+}
