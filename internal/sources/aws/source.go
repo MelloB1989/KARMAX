@@ -274,14 +274,12 @@ func fixes(health map[string]Health) []string {
 
 // emit publishes an event the first time its key is seen.
 func (s *Source) emit(e sources.Event) (bool, error) {
-	first, err := s.seen.First(e.Key)
-	if err != nil || !first {
-		return false, err
-	}
-	if s.publish == nil {
-		return true, nil
-	}
-	return true, s.publish(e)
+	return s.seen.Offer(e.Key, func() error {
+		if s.publish == nil {
+			return nil
+		}
+		return s.publish(e)
+	})
 }
 
 func joinDetail(a, b string) string {

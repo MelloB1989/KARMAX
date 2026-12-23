@@ -58,6 +58,7 @@ type Server struct {
 	listLoops    func() []LoopInfo                                                                                                        // injected: the daemon's ACTIVE loops
 	loopsChanged func()                                                                                                                   // injected: re-apply what can change without a restart
 	loopHealth   func() (any, error)                                                                                                      // injected: per-loop run health
+	systemHealth func() (any, error)                                                                                                      // injected: what went wrong lately
 	chatTurn     func(ctx context.Context, conversationID, message string, opts ChatTurnOptions, onEvent func(ChatEvent)) (string, error) // injected: run one watched harness turn
 	// registryCache holds the public loop registry's index for a few minutes
 	// at a time — see internal/loopregistry.IndexCache and loops_registry.go.
@@ -76,6 +77,7 @@ type Server struct {
 	startedAt time.Time
 	// asks is the operator ask service — see asks.go.
 	asks *opsask.Service
+	work workRoutes // see work.go
 }
 
 // ChatTurnOptions is one turn's own request to override the chat kind's
@@ -169,6 +171,10 @@ func (s *Server) SetRunLoop(fn func(name string) (bool, error)) { s.runLoop = fn
 // what is failing, and what has gone quiet — which the static listing cannot
 // express.
 func (s *Server) SetLoopHealth(fn func() (any, error)) { s.loopHealth = fn }
+
+// SetSystemHealth wires what went wrong lately outside the loops, served
+// beside them under "system".
+func (s *Server) SetSystemHealth(fn func() (any, error)) { s.systemHealth = fn }
 
 // SetLoopsChanged wires what runs after a loop is enabled or disabled, so the
 // tiers that can pick the change up live (recipes) do so without a restart.
@@ -278,6 +284,7 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 	mux.HandleFunc("GET /api/tasks/{taskId}/transcript", srv.auth(srv.handleTaskTranscript))
 	srv.registerDeviceRoutes(mux)
 	srv.registerAskRoutes(mux)
+	srv.registerWorkRoutes(mux)
 
 	srv.httpSrv = &http.Server{
 		Addr:              addr,
@@ -1614,5 +1621,13 @@ func (s *Server) handleLoopHealth(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"loops": report})
+	out := map[string]any{"loops": report}
+	if s.systemHealth != nil {
+		if system, err := s.systemHealth(); err != nil {
+			out["system_error"] = err.Error()
+		} else {
+			out["system"] = system
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }

@@ -129,16 +129,14 @@ func TestAMergeStopsAtItsDeadlineAndTheNextRunFinishesIt(t *testing.T) {
 	// Four clusters of two take 480ms; this run has 300.
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	began := time.Now()
 	if _, err := mg.Tick(ctx); err != nil {
 		t.Fatalf("a pass that ran out of time failed: %v", err)
 	}
-	if took := time.Since(began); took > 300*time.Millisecond+30*time.Millisecond {
-		t.Errorf("the pass took %v on a 300ms deadline", took)
-	}
+	// Two clusters fit and a third does not, so it must not have begun. Counted,
+	// not timed: a busy machine may make each cluster slower, never more of them.
 	forgot, wrote := ops.state()
-	if len(wrote) == 0 || len(wrote) == 4 {
-		t.Fatalf("%d of 4 clusters applied in the first run; want some, not all", len(wrote))
+	if len(wrote) == 0 || len(wrote) > 2 {
+		t.Fatalf("%d of 4 clusters applied in the first run; want one or two", len(wrote))
 	}
 	assertWhole(t, model, forgot, wrote)
 
