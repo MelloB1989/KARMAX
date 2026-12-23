@@ -13,6 +13,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
+	"github.com/MelloB1989/karmax/fleet/internal/testexec"
 )
 
 // snapRig is a shared repo app under a temp code dir, with agent-03's worktree on
@@ -359,9 +360,7 @@ func TestSnapshotFailsClosedWhenTheSizeProbeFails(t *testing.T) {
 	}
 	bin := t.TempDir()
 	wrapper := "#!/bin/sh\nfor a; do case $a in cat-file | --format=*) echo \"fatal: bad format\" >&2; exit 128 ;; esac; done\nexec " + real + ` "$@"` + "\n"
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testexec.WriteScript(t, filepath.Join(bin, "git"), wrapper)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	writeSnapFile(t, filepath.Join(r.wt, "big.bin"), strings.Repeat("x", 500))
 	snapGit(t, r.wt, "add", "big.bin")
@@ -465,10 +464,7 @@ func TestSnapshotRunsNoHooksOrFilters(t *testing.T) {
 	r := newSnapRig(t)
 	repo := filepath.Join(r.code, "app")
 	mark := filepath.Join(t.TempDir(), "ran")
-	writeSnapFile(t, filepath.Join(repo, ".git", "hooks", "reference-transaction"), "#!/bin/sh\ntouch "+mark+"\n")
-	if err := os.Chmod(filepath.Join(repo, ".git", "hooks", "reference-transaction"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testexec.WriteScript(t, filepath.Join(repo, ".git", "hooks", "reference-transaction"), "#!/bin/sh\ntouch "+mark+"\n")
 	snapGit(t, repo, "config", "filter.boom.clean", "touch "+mark+"; false")
 	snapGit(t, repo, "config", "filter.boom.required", "true")
 	writeSnapFile(t, filepath.Join(r.wt, ".gitattributes"), "*.txt filter=boom\n")

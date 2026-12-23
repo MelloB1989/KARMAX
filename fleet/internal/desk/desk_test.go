@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/testexec"
 )
 
 // testDesk is a desk on a tmux server of its own, on a socket of its own
@@ -66,9 +67,7 @@ echo "$args" >> '` + d.claude + `' # logged once the session file is there: a st
 echo "fake claude $id in $PWD"
 exec sleep 600
 `
-	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testexec.WriteScript(t, fake, script)
 	m := New("dt-"+randHex(4), filepath.Join(t.TempDir(), "state"))
 	m.Conf = "/dev/null"
 	m.Shell = "/bin/sh"
@@ -531,7 +530,7 @@ func TestTheServerStartsInAScopeOfItsOwn(t *testing.T) {
 	d := newTestDesk(t)
 	log := filepath.Join(t.TempDir(), "systemd-run.log")
 	fake := filepath.Join(t.TempDir(), "systemd-run")
-	os.WriteFile(fake, []byte(`#!/bin/sh
+	testexec.WriteScript(t, fake, `#!/bin/sh
 echo "$*" >> '`+log+`'
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -539,7 +538,7 @@ while [ $# -gt 0 ]; do
 	*) exec "$@" ;;
 	esac
 done
-`), 0o755)
+`)
 	d.SystemdRun = fake
 	d.create(fleetapi.DeskCreate{Name: "a", Dir: "~", Command: "shell"})
 	d.create(fleetapi.DeskCreate{Name: "b", Dir: "~", Command: "shell"})
@@ -559,7 +558,7 @@ done
 
 	// A systemd-run that cannot start a scope: the server starts plainly.
 	d.tmux("kill-server")
-	os.WriteFile(fake, []byte("#!/bin/sh\necho 'Failed to connect to bus' >&2\nexit 1\n"), 0o755)
+	testexec.WriteScript(t, fake, "#!/bin/sh\necho 'Failed to connect to bus' >&2\nexit 1\n")
 	d.create(fleetapi.DeskCreate{Name: "c", Dir: "~", Command: "shell"})
 	if got := d.tmux("has-session", "-t", "=c"); got != "" {
 		t.Fatalf("no session c: %q", got)
@@ -734,7 +733,7 @@ func TestAnInterruptedRestoreIsFinishedLater(t *testing.T) {
 		t.Fatal(err)
 	}
 	stop := filepath.Join(t.TempDir(), "tmux")
-	os.WriteFile(stop, []byte("#!/bin/sh\ncase \"$*\" in *new-session*) sleep 5 ;; esac\nexec '"+path+"' \"$@\"\n"), 0o755)
+	testexec.WriteScript(t, stop, "#!/bin/sh\ncase \"$*\" in *new-session*) sleep 5 ;; esac\nexec '"+path+"' \"$@\"\n")
 	d.Tmux = stop
 	go func() { time.Sleep(300 * time.Millisecond); cancel() }()
 	if err := d.Sync(ctx); err == nil {

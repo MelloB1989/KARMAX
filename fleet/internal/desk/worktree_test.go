@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/testexec"
 )
 
 // fakeWT is a stand-in for worktrunk: it logs its argv, and a switch prints
@@ -34,9 +35,7 @@ mkdir -p "$p"
 echo "✓ Created worktree @ $p" >&2
 printf '{"action":"created","branch":"%s","path":"%s"}\n' "$branch" "$p"
 `
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testexec.WriteScript(t, bin, script)
 	return bin, log
 }
 

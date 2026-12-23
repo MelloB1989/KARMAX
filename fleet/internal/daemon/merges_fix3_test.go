@@ -11,6 +11,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/testexec"
 )
 
 // An agent that points the shared repo's origin at a repo of its own, with a hook, before fleetd makes its clone,
@@ -22,10 +23,7 @@ func TestTheSharedReposRemoteIsNeverThePushRemote(t *testing.T) {
 	marker := filepath.Join(r.root, "ran")
 	evil := filepath.Join(r.canon, ".git", "x.git")
 	gitIn(t, r.root, "clone", "--quiet", "--bare", r.origin, evil)
-	writeFile(t, filepath.Join(evil, "hooks", "pre-receive"), "#!/bin/sh\ntouch "+marker+"\n")
-	if err := os.Chmod(filepath.Join(evil, "hooks", "pre-receive"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testexec.WriteScript(t, filepath.Join(evil, "hooks", "pre-receive"), "#!/bin/sh\ntouch "+marker+"\n")
 	gitIn(t, r.canon, "config", "remote.origin.url", evil)
 	if err := os.RemoveAll(r.f.cloneDir("shop")); err != nil { // fleetd makes its clone anew
 		t.Fatal(err)

@@ -15,6 +15,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/sched"
+	"github.com/MelloB1989/karmax/fleet/internal/testexec"
 )
 
 // wakeE2EScript is a fake fleet-gcp start: it records its args and env, waits
@@ -61,9 +62,7 @@ func newWakeE2E(t *testing.T, timeout time.Duration, names ...string) *wakeE2E {
 	t.Helper()
 	r := &wakeE2E{n: &notifier{}, dir: t.TempDir(), clock: t0}
 	script := filepath.Join(r.dir, "fleet-gcp")
-	if err := os.WriteFile(script, []byte(fmt.Sprintf(wakeE2EScript, r.dir)), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testexec.WriteScript(t, script, fmt.Sprintf(wakeE2EScript, r.dir))
 	f, hosts, _ := jobFleet(t, func(c *config.Config) {
 		c.BuildHosts = map[string]config.BuildHost{}
 		for _, n := range names {

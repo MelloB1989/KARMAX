@@ -10,6 +10,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
+	"github.com/MelloB1989/karmax/fleet/internal/testexec"
 )
 
 // leadUser is the OS user a lead runs as in these tests.
@@ -33,9 +34,7 @@ export HOME='` + home + `' PATH='` + bin + `':/usr/bin:/bin USER='` + leadUser +
 if [ "$1" = /bin/sh ] && [ "$2" = -lc ]; then shift 2; exec /bin/sh -c "$@"; fi
 exec "$@"
 `
-	if err := os.WriteFile(shim, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testexec.WriteScript(t, shim, script)
 	return shim
 }
 
@@ -68,9 +67,7 @@ func TestALeadOfItsOwnUserIsReachedOnlyAsThatUser(t *testing.T) {
 	t.Parallel()
 	d := newTestDesk(t)
 	home, bin := t.TempDir(), t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(leadClaude), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testexec.WriteScript(t, filepath.Join(bin, "claude"), leadClaude)
 	log := filepath.Join(t.TempDir(), "sudo.log")
 	d.Sudo = sudoShim(t, home, bin, log)
 	var relayed []string

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/testexec"
 )
 
 // The host's checked-out base is brought up to canonical's in the git
@@ -73,9 +75,7 @@ func TestHeldRunPlacedAgainByItsAssigner(t *testing.T) {
 	_ = os.MkdirAll(bin, 0o755)
 	_ = os.WriteFile(down, nil, 0o644)
 	shim := "#!/bin/sh\n[ -e " + down + " ] && { echo 'Connection refused' >&2; exit 255; }\nexec " + real + " \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(shim), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testexec.WriteScript(t, filepath.Join(bin, "ssh"), shim)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	done := make(chan error, 1)

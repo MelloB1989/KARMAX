@@ -11,6 +11,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/testexec"
 )
 
 // A view's command runs on fleetd's host only once the operator approved
@@ -134,6 +135,10 @@ func TestAViewCommandAsksAgainWhenTheFilesItRunsChange(t *testing.T) {
 	repo := filepath.Join(f.cfg.Code, "shop")
 	write := func(p, s string, mode os.FileMode) {
 		t.Helper()
+		if mode == 0o755 {
+			testexec.WriteScript(t, filepath.Join(repo, p), s)
+			return
+		}
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(repo, p)), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -145,9 +150,7 @@ func TestAViewCommandAsksAgainWhenTheFilesItRunsChange(t *testing.T) {
 	write("Makefile", "status:\n\t@echo made\n", 0o644)
 	snapGit(t, repo, "init", "-q", "-b", "main")
 	outside := filepath.Join(t.TempDir(), "x.sh")
-	if err := os.WriteFile(outside, []byte("echo out"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testexec.WriteScript(t, outside, "echo out")
 	if err := os.Symlink(outside, filepath.Join(repo, "out.sh")); err != nil {
 		t.Fatal(err)
 	}
