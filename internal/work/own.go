@@ -60,7 +60,7 @@ func (t *tx) authorise(it *Item, by Actor) error {
 	if by.Epoch != 0 && by.Epoch != it.Epoch {
 		return fmt.Errorf("%w: %s is at epoch %d, not %d", ErrStale, it.ID, it.Epoch, by.Epoch)
 	}
-	if by.Kind == Operator || it.Owner.Kind == "" || !it.Status.Live() || it.Owner.is(by) {
+	if !t.e.o.Claims || by.Kind == Operator || it.Owner.Kind == "" || !it.Status.Live() || it.Owner.is(by) {
 		return nil
 	}
 	reason := clip(t.e.o.Filter(by.Reason), 150)
@@ -165,6 +165,10 @@ func (e *Engine) Release(ctx context.Context, item string, by, to Actor) (out It
 		if err := t.authorise(it, by); err != nil {
 			return err
 		}
+		// A reason lets others help; it does not let them take the item.
+		if t.e.o.Claims && by.Kind != Operator && it.Owner.Kind != "" && !it.Owner.is(by) {
+			return fmt.Errorf("%w: only %s or the operator can give %s away", ErrOwned, it.Owner.Kind, it.ID)
+		}
 		it.DeadOwners = 0
 		if to.Kind == "" {
 			return t.letGo(it)
@@ -228,6 +232,9 @@ func (e *Engine) Update(ctx context.Context, item string, by Actor, ch Change) (
 			if err := t.move(it, *ch.Status); err != nil {
 				return err
 			}
+		}
+		if ch.WaitingFor != nil && it.Status == Blocked && strings.TrimSpace(it.WaitingFor) == "" {
+			return fmt.Errorf("%w: %s is blocked; say what it is waiting for, or make it active", ErrInvalid, it.ID)
 		}
 		if w := strings.TrimSpace(ch.Watch); w != "" && !contains(it.Watching, w) {
 			it.Watching = append(it.Watching, w)
@@ -554,7 +561,7 @@ func (e *Engine) lapse(ctx context.Context, was Item, life Liveness, unpushed bo
 			it.WaitingFor = "the operator: three owners in a row died on it"
 			return t.move(it, Blocked)
 		case turn:
-			if it.DeadOwners == 1 {
+			if it.DeadTurns++; it.DeadTurns == 1 {
 				list = &out.Redeliver
 			}
 			return t.letGo(it)

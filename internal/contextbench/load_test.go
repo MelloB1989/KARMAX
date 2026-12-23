@@ -97,3 +97,10 @@ func TestFakeOrgIsBigEnough(t *testing.T) {
 		t.Errorf("allowed/forbidden pairs %d, want at least 40", full)
 	}
 }
+
+func TestValidateRejectsANeedleInItsQuestion(t *testing.T) {
+	b := strings.Replace(tinySet, `"When does the office open?"`, `"Does the office opens at nine?"`, 1)
+	if _, err := LoadDir(writeSet(t, 0o700, 0o600, b)); err == nil || !strings.Contains(err.Error(), "question") {
+		t.Fatalf("err %v, want a refusal of a needle the question holds", err)
+	}
+}

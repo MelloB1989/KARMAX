@@ -68,17 +68,17 @@
   {
    "id": "org2",
    "text": "Mira Lund leads design at Ferngrove Labs and owns the brand guide.",
-   "needle": "leads design"
+   "needle": "Mira Lund leads"
   },
   {
    "id": "org3",
    "text": "Dev Okafor runs infrastructure and the deploy rota at Ferngrove Labs.",
-   "needle": "runs infrastructure"
+   "needle": "Dev Okafor runs"
   },
   {
    "id": "org4",
    "text": "Jonas Brekke handles invoicing and client billing for Ferngrove Labs.",
-   "needle": "handles invoicing"
+   "needle": "Jonas Brekke handles"
   },
   {
    "id": "org5",
@@ -318,7 +318,7 @@
   {
    "id": "dm3",
    "text": "Jonas asked privately for a salary review in February.",
-   "needle": "salary review"
+   "needle": "salary review in February"
   },
   {
    "id": "dm4",
@@ -444,7 +444,7 @@
   {
    "id": "cc6",
    "text": "Tarnby's API credentials expire on 1 February.",
-   "needle": "credentials expire",
+   "needle": "expire on 1 February",
    "owner": "orrin"
   },
   {
@@ -542,12 +542,12 @@
   {
    "id": "wip5",
    "text": "Work item: draft the 2027 rate card. Owner the operator. Status first draft. Last step: compared with last year's rates.",
-   "needle": "2027 rate card"
+   "needle": "compared with last year's rates"
   },
   {
    "id": "wip6",
    "text": "Work item: Quillmark menu app onboarding screens. Owner Mira. Status design done, build not started.",
-   "needle": "onboarding screens"
+   "needle": "build not started"
   },
   {
    "id": "tmp1",

@@ -21,6 +21,8 @@ type Item struct {
 	Audience comms.Audience
 	// Mention is true when the item mentions the account.
 	Mention bool
+	// FromUs is true when the account itself wrote the item.
+	FromUs bool
 }
 
 // Harness drives one channel through a fake of its provider.
@@ -65,6 +67,13 @@ var checks = map[comms.Capability]func(*testing.T, Harness){
 	comms.CapAccounts:        checkAccounts,
 	comms.CapAudience:        checkAudience,
 	comms.CapUnknownAudience: checkUnknownAudience,
+	comms.CapRedelivery:      checkRedelivery,
+	comms.CapDurableAck:      checkDurableAck,
+	comms.CapOrdering:        checkOrdering,
+	comms.CapNoSelfTurn:      checkNoSelfTurn,
+	comms.CapFullInbox:       checkFullInbox,
+	comms.CapTypedSend:       checkTypedSend,
+	comms.CapSendRecorded:    checkSendRecorded,
 }
 
 func deliver(t *testing.T, h Harness, it Item) comms.InboundMessage {

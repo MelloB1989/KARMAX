@@ -814,6 +814,12 @@ func TestAFullDiskStillServesReads(t *testing.T) {
 	ev := prNotice("n1", "l", "some-org/app", 1)
 	it := attachOrCreate(t, e, ev).Item
 	must(e.AddNote(ctx, work.Note{Item: it.ID, Text: "still here", ExpiresAt: c.Now().Add(time.Hour).Unix()}))(t)
+	// The note itself is a change to its item; nothing after this may be.
+	if noted := must(e.Get(ctx, it.ID))(t); noted.Rev != it.Rev+1 {
+		t.Fatalf("a note took the item from rev %d to %d", it.Rev, noted.Rev)
+	} else {
+		it = noted
+	}
 	full := fillDisk(t, st)
 
 	// Pages already in the file still have room, so the first few may fit.

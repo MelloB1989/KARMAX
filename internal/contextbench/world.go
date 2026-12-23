@@ -29,11 +29,22 @@ type World struct {
 	Scopes  *memory.Scopes
 	// Org is the organisation's shared memory.
 	Org *memory.Manager
-	log *zap.Logger
+	// remote, when set, is the GitLoom every manager of the world uses.
+	remote *memory.GitLoomConfig
+	// tracer sees every GitLoom search; nil on KARMAX's own store.
+	tracer *tracer
+	log    *zap.Logger
 }
 
-// NewWorld builds and seeds a world for s.
+// NewWorld builds and seeds a world for s, on KARMAX's own store.
 func NewWorld(s *Set, log *zap.Logger) (*World, error) {
+	return newWorldWith(s, nil, log, nil)
+}
+
+// newWorldWith builds and seeds a world. With remote, its memory is that
+// GitLoom namespace and the facts are written there through KARMAX's own
+// write path; before runs between opening the world and seeding it.
+func newWorldWith(s *Set, remote *memory.GitLoomConfig, log *zap.Logger, before func(*World) error) (*World, error) {
 	if log == nil {
 		log = zap.NewNop()
 	}
@@ -41,8 +52,12 @@ func NewWorld(s *Set, log *zap.Logger) (*World, error) {
 	if err != nil {
 		return nil, err
 	}
-	w := &World{Set: s, Dir: dir, Home: filepath.Join(dir, "home"), log: log}
-	if err := w.open(); err == nil {
+	w := &World{Set: s, Dir: dir, Home: filepath.Join(dir, "home"), remote: remote, log: log}
+	err = w.open()
+	if err == nil && before != nil {
+		err = before(w)
+	}
+	if err == nil {
 		err = w.seed()
 	}
 	if err != nil {
@@ -59,7 +74,7 @@ func (w *World) Fork() (*World, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &World{Set: w.Set, Dir: dir, Home: filepath.Join(dir, "home"), log: w.log}
+	f := &World{Set: w.Set, Dir: dir, Home: filepath.Join(dir, "home"), remote: w.remote, log: w.log}
 	if err := os.CopyFS(dir, os.DirFS(w.Dir)); err == nil {
 		err = f.open()
 	} else {
@@ -98,6 +113,9 @@ func (w *World) open() error {
 	}
 	w.Store = db
 	w.Factory = memory.NewFactory(memDir, db, w.log)
+	if w.remote != nil {
+		w.Factory.UseGitLoom(*w.remote)
+	}
 	w.Scopes = memory.NewScopes(w.Factory, db, benchAgent, benchAgent, w.log)
 	w.Org = w.Scopes.Global()
 	return nil
@@ -132,6 +150,9 @@ func (w *World) seed() error {
 		if !e.OccurredAt.IsZero() {
 			created = e.OccurredAt.Add(time.Duration(i) * time.Minute)
 		}
+		if w.remote != nil {
+			continue
+		}
 		if _, err := w.Store.DB().Exec(`UPDATE memory_entries SET created_at = ? WHERE id = ?`, created.UTC(), e.ID); err != nil {
 			return fmt.Errorf("fact %s: time: %w", f.ID, err)
 		}
@@ -162,5 +183,8 @@ func tempDir() (string, error) {
 // Close removes the world.
 func (w *World) Close() error {
 	w.settle()
+	if w.tracer != nil {
+		w.tracer.Close()
+	}
 	return os.RemoveAll(w.Dir)
 }
