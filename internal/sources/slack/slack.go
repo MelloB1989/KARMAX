@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/sources"
 )
 
@@ -165,9 +166,25 @@ type team struct {
 
 type conv struct {
 	id, name, kind string // kind: dm, group_dm, channel
+	private        bool   // a channel known to be private
+	public         bool   // a channel known to be public
 	other          string // a DM's other person
 	nextDue        time.Time
 	lastActive     time.Time
+}
+
+// audience is who can read the conversation; a channel whose privacy was
+// never listed is unknown.
+func (c *conv) audience() comms.Audience {
+	switch {
+	case c.kind == "dm":
+		return comms.AudienceDM
+	case c.kind == "group_dm" || c.private:
+		return comms.AudienceGroup
+	case c.public:
+		return comms.AudiencePublic
+	}
+	return comms.AudienceUnknown
 }
 
 // Result is what one tick did.
@@ -408,6 +425,7 @@ func (s *Source) list(ctx context.Context, t *team) error {
 				IsIM      bool   `json:"is_im"`
 				IsMPIM    bool   `json:"is_mpim"`
 				IsArchive bool   `json:"is_archived"`
+				IsPrivate bool   `json:"is_private"`
 			} `json:"channels"`
 			Meta struct {
 				Next string `json:"next_cursor"`
@@ -432,6 +450,7 @@ func (s *Source) list(ctx context.Context, t *team) error {
 				c.kind = "group_dm"
 			default:
 				c.kind = "channel"
+				c.private, c.public = ch.IsPrivate, !ch.IsPrivate
 			}
 			next[ch.ID] = c
 		}
@@ -555,9 +574,10 @@ func (s *Source) readConv(ctx context.Context, t *team, c *conv, res *Result) er
 		if fresh {
 			e = e.WatchedSince(t.watchedSince)
 		}
-		if first, err := s.seen.First(e.Key); err != nil {
+		// Marked seen only once published, so a failed publish is read again.
+		if _, seen, err := s.seen.Get(s.seen.Group, e.Key); err != nil {
 			return err
-		} else if !first {
+		} else if seen {
 			continue
 		}
 		// A channel's ordinary talk goes out as one event per read; a DM or
@@ -566,7 +586,7 @@ func (s *Source) readConv(ctx context.Context, t *team, c *conv, res *Result) er
 			chatter = append(chatter, e)
 			continue
 		}
-		if err := s.publish(e); err != nil {
+		if _, err := s.seen.Offer(e.Key, func() error { return s.publish(e) }); err != nil {
 			return err
 		}
 		res.Published++
@@ -574,6 +594,11 @@ func (s *Source) readConv(ctx context.Context, t *team, c *conv, res *Result) er
 	if len(chatter) > 0 {
 		if err := s.publish(batch(c, chatter)); err != nil {
 			return err
+		}
+		for _, e := range chatter {
+			if err := s.seen.Set(s.seen.Group, e.Key, "1", s.seen.TTL); err != nil {
+				return err
+			}
 		}
 		res.Published++
 	}
@@ -613,7 +638,7 @@ func batch(c *conv, evs []sources.Event) sources.Event {
 	data["thread_ts"] = "" // an answer to the conversation goes in the channel
 
 	e := last
-	e.Data, e.URL = data, first.URL
+	e.Data, e.URL, e.Thread = data, first.URL, ""
 	e.Conversation = Conversation(fmt.Sprint(last.Data["workspace"]), c.id, "", last.Conversation.Person)
 	e.Title = fmt.Sprintf("#%s — %d new messages; last from %v: %s", c.name, len(evs), last.Data["user_name"],
 		clip(firstLine(fmt.Sprint(last.Data["said"])), 120))
@@ -633,11 +658,8 @@ func (s *Source) offer(ctx context.Context, t *team, c *conv, m message, fresh b
 	if fresh {
 		e = e.WatchedSince(t.watchedSince)
 	}
-	first, err := s.seen.First(e.Key)
+	first, err := s.seen.Offer(e.Key, func() error { return s.publish(e) })
 	if err != nil || !first {
-		return err
-	}
-	if err := s.publish(e); err != nil {
 		return err
 	}
 	res.Published++
@@ -702,16 +724,19 @@ func (s *Source) event(ctx context.Context, t *team, c *conv, m message) (source
 	summary := fmt.Sprintf("%s wrote in %s on the %s Slack:\n%s", who, where, firstNonEmpty(t.name, t.account), clip(readable, 4000))
 
 	return sources.Event{
-		Source:       Name,
-		Account:      t.account,
-		Type:         typ,
-		Key:          t.id + ":" + c.id + ":" + m.TS,
-		Title:        title,
-		Summary:      summary,
-		URL:          permalink(t.base, c.id, m.TS, m.ThreadTS),
-		At:           tsTime(m.TS),
-		Urgent:       urgent,
-		Conversation: Conversation(t.account, c.id, threadOf(c.kind, reply), m.User),
+		Source:        Name,
+		Account:       t.account,
+		Type:          typ,
+		Key:           t.id + ":" + c.id + ":" + m.TS,
+		Title:         title,
+		Summary:       summary,
+		URL:           permalink(t.base, c.id, m.TS, m.ThreadTS),
+		At:            tsTime(m.TS),
+		Urgent:        urgent,
+		Conversation:  Conversation(t.account, c.id, threadOf(c.kind, reply), m.User),
+		Audience:      c.audience(),
+		AddressedToUs: c.kind == "dm" || mentioned,
+		Thread:        threadReply(m),
 		Data: map[string]any{
 			"workspace":    t.account,
 			"team":         t.name,
@@ -923,6 +948,15 @@ func Conversation(workspace, channel, threadTS, person string) bus.Conversation 
 		id += "/" + threadTS
 	}
 	return bus.Conversation{Channel: Name, ID: id, Person: person}
+}
+
+// threadReply is the thread a message replies in: none for a thread's first
+// message or a message outside any thread.
+func threadReply(m message) string {
+	if m.ThreadTS == m.TS {
+		return ""
+	}
+	return m.ThreadTS
 }
 
 // threadOf is the thread a message's conversation is keyed by: none in a DM.

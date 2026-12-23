@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -63,13 +64,17 @@ type Manager struct {
 	lastIncomingTarget  map[string]string            // agentID -> last Discord channel ID
 	lastIncomingTargets map[string]map[string]string // agentID -> KARMAX channel ID -> target
 	operatorTargets     map[string]bool              // normalized targets that are the operator (never "proactive")
+	operatorChats       map[string][]string          // KARMAX channel ID -> the operator's chats there, preferred first
 	proactiveNotify     func(target, content string) // fired when a message is sent to a NON-operator target
 	intercept           func(channelID string, msg Message) bool
-	bus                 *bus.Log
-	store               *store.Store
-	log                 *zap.Logger
-	guard               *sendGuard
-	mu                  sync.RWMutex
+	// durableAck republishes a redelivered message that was stored but may
+	// not have been published (KARMAX_COMMS_DURABLE_ACK=1).
+	durableAck bool
+	bus        *bus.Log
+	store      *store.Store
+	log        *zap.Logger
+	guard      *sendGuard
+	mu         sync.RWMutex
 }
 
 // NewManager creates a Manager wired to the given bus, store, and logger.
@@ -79,10 +84,12 @@ func NewManager(b *bus.Log, s *store.Store, log *zap.Logger) *Manager {
 		lastIncomingTarget:  make(map[string]string),
 		lastIncomingTargets: make(map[string]map[string]string),
 		operatorTargets:     make(map[string]bool),
+		operatorChats:       make(map[string][]string),
 		guard:               newSendGuard(),
 		bus:                 b,
 		store:               s,
 		log:                 log,
+		durableAck:          os.Getenv("KARMAX_COMMS_DURABLE_ACK") == "1",
 	}
 }
 
@@ -113,6 +120,44 @@ func (m *Manager) RegisterOperatorTarget(target string) {
 	m.mu.Lock()
 	m.operatorTargets[t] = true
 	m.mu.Unlock()
+}
+
+// SetOperatorChats says which of a channel's chats are the operator's own, the
+// preferred one first. Alerts go only there; with none, the channel gets none.
+func (m *Manager) SetOperatorChats(channelID string, chats []string) {
+	var known []string
+	for _, c := range chats {
+		if c = strings.TrimSpace(c); c != "" {
+			known = append(known, c)
+		}
+	}
+	m.mu.Lock()
+	m.operatorChats[channelID] = known
+	m.mu.Unlock()
+}
+
+// alertTargetFor is where an alert on this channel goes, or "" for nowhere.
+func (m *Manager) alertTargetFor(channelID string) string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	if chats := m.operatorChats[channelID]; len(chats) > 0 {
+		return chats[0]
+	}
+	return ""
+}
+
+// sendAlert is the only way an alert leaves, and refuses any chat that is not
+// one the operator configured. An empty target is refused too.
+func (m *Manager) sendAlert(channelID, target, content string) error {
+	m.mu.RLock()
+	allowed := slices.Contains(m.operatorChats[channelID], target)
+	m.mu.RUnlock()
+	if !allowed {
+		m.log.Error("refusing an alert to a chat that is not the operator's", zap.String("channel_id", channelID))
+		return fmt.Errorf("refusing an alert on channel %s: the target is not an operator chat", channelID)
+	}
+	return m.send(context.Background(), ProducerSystem, channelID, target, content, false)
 }
 
 // isOperatorTarget reports whether a send target is the operator (so it should
@@ -285,6 +330,19 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 						zap.String("channel_id", ch.ID()),
 						zap.String("message_id", msg.ID),
 					)
+					// With durable acknowledgement on, a message stored but
+					// never published (the publish failed, or the process
+					// died between the two) is published now. Its event id
+					// is the message's own, so the bus keeps the first one
+					// when it was published after all: no second turn.
+					if m.durableAck {
+						m.mu.Lock()
+						intercept := m.intercept
+						m.mu.Unlock()
+						if intercept == nil || !intercept(ch.ID(), msg) {
+							m.publishInbound(agentID, ch, msg)
+						}
+					}
 					continue
 				}
 				m.log.Error("failed to persist channel message",
@@ -307,51 +365,68 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 				continue
 			}
 
-			// Surface metadata fields the proactive proxy uses for routing: group
-			// vs 1:1, chat display name, and whether the bot is being directly
-			// addressed (@-mentioned or replied-to) — the latter computed
-			// generically by wacli from its own identity.
-			isGroup, _ := msg.Metadata["is_group"].(bool)
-			chatName, _ := msg.Metadata["chat_name"].(string)
-			mentionsMe, _ := msg.Metadata["mentions_me"].(bool)
-			quotedIsFromMe, _ := msg.Metadata["quoted_is_from_me"].(bool)
-			mentionCount, _ := msg.Metadata["mention_count"].(int)
-			wacliMessageID, _ := msg.Metadata["wacli_message_id"].(string)
-
-			// Who sent it, as the channel established it from the sender's
-			// account. Absent from a channel that does not know; a reader then
-			// has nothing to go on but the name, and must not treat it as more.
-			senderJID, _ := msg.Metadata["sender_jid"].(string)
-			senderRole, _ := msg.Metadata["sender_role"].(string)
-			senderIsOperator, _ := msg.Metadata["sender_is_operator"].(bool)
-			senderLabel, _ := msg.Metadata["sender_label"].(string)
-
-			// Publish to event bus.
-			m.bus.Publish(bus.NewEvent(EventCommsMessage, agentID, map[string]any{
-				"sender_jid":         senderJID,
-				"sender_role":        senderRole,
-				"sender_is_operator": senderIsOperator,
-				"sender_label":       senderLabel,
-				"message_id":         msg.ID,
-				"channel_id":         msg.ChannelID,
-				"karmax_channel_id":  ch.ID(),
-				"channel_type":       msg.ChannelType,
-				"sender_id":          msg.SenderID,
-				"sender_name":        msg.SenderName,
-				"content":            msg.Content,
-				"direction":          string(msg.Direction),
-				"reply_to_id":        msg.ReplyToID,
-				"timestamp":          msg.Timestamp,
-				"is_group":           isGroup,
-				"chat_name":          chatName,
-				"mentions_me":        mentionsMe,
-				"quoted_is_from_me":  quotedIsFromMe,
-				"mention_count":      mentionCount,
-				// The originating WhatsApp message id, so a loop can reply
-				// quoting the exact message that triggered it.
-				"wacli_message_id": wacliMessageID,
-			}))
+			m.publishInbound(agentID, ch, msg)
 		}
+	}
+}
+
+// InboundEventID is the bus id of an inbound message's event: the same message
+// on the same channel always has the same one, so publishing it again is a
+// no-op on the bus.
+func InboundEventID(channelID, messageID string) string {
+	return "comms:" + channelID + ":" + messageID
+}
+
+// publishInbound publishes an inbound message's event.
+func (m *Manager) publishInbound(agentID string, ch Channel, msg Message) {
+	// Surface metadata fields the proactive proxy uses for routing: group
+	// vs 1:1, chat display name, and whether the bot is being directly
+	// addressed (@-mentioned or replied-to) — the latter computed
+	// generically by wacli from its own identity.
+	isGroup, _ := msg.Metadata["is_group"].(bool)
+	chatName, _ := msg.Metadata["chat_name"].(string)
+	mentionsMe, _ := msg.Metadata["mentions_me"].(bool)
+	quotedIsFromMe, _ := msg.Metadata["quoted_is_from_me"].(bool)
+	mentionCount, _ := msg.Metadata["mention_count"].(int)
+	wacliMessageID, _ := msg.Metadata["wacli_message_id"].(string)
+
+	// Who sent it, as the channel established it from the sender's
+	// account. Absent from a channel that does not know; a reader then
+	// has nothing to go on but the name, and must not treat it as more.
+	senderJID, _ := msg.Metadata["sender_jid"].(string)
+	senderRole, _ := msg.Metadata["sender_role"].(string)
+	senderIsOperator, _ := msg.Metadata["sender_is_operator"].(bool)
+	senderLabel, _ := msg.Metadata["sender_label"].(string)
+
+	// Publish to event bus.
+	evt := envelopePayload(bus.NewEvent(EventCommsMessage, agentID, map[string]any{
+		"sender_jid":         senderJID,
+		"sender_role":        senderRole,
+		"sender_is_operator": senderIsOperator,
+		"sender_label":       senderLabel,
+		"message_id":         msg.ID,
+		"channel_id":         msg.ChannelID,
+		"karmax_channel_id":  ch.ID(),
+		"channel_type":       msg.ChannelType,
+		"sender_id":          msg.SenderID,
+		"sender_name":        msg.SenderName,
+		"content":            msg.Content,
+		"direction":          string(msg.Direction),
+		"reply_to_id":        msg.ReplyToID,
+		"timestamp":          msg.Timestamp,
+		"is_group":           isGroup,
+		"chat_name":          chatName,
+		"mentions_me":        mentionsMe,
+		"quoted_is_from_me":  quotedIsFromMe,
+		"mention_count":      mentionCount,
+		// The originating WhatsApp message id, so a loop can reply
+		// quoting the exact message that triggered it.
+		"wacli_message_id": wacliMessageID,
+	}), Envelope(ch, msg))
+	evt.ID = InboundEventID(ch.ID(), msg.ID)
+	if err := m.bus.Publish(evt); err != nil {
+		m.log.Error("an inbound message was stored but not published",
+			zap.String("channel_id", ch.ID()), zap.String("message_id", msg.ID), zap.Error(err))
 	}
 }
 
@@ -642,9 +717,8 @@ func (m *Manager) RequestEscalation(agentID, primaryChannelID, content string) e
 		return fmt.Errorf("refusing to send empty escalation request")
 	}
 
-	if primaryChannelID != "" {
-		target := m.lastTargetFor(agentID, primaryChannelID)
-		if err := m.send(context.Background(), ProducerSystem, primaryChannelID, target, content, false); err == nil {
+	if target := m.alertTargetFor(primaryChannelID); target != "" {
+		if err := m.sendAlert(primaryChannelID, target, content); err == nil {
 			return nil
 		}
 	}
@@ -667,17 +741,11 @@ func (m *Manager) AlertAlternative(agentID, primaryChannelID, content string) er
 		if id == primaryChannelID || entry.dnd {
 			continue
 		}
-		targetAgentID := agentID
-		if targetAgentID == "" {
-			targetAgentID = entry.agentID
-		}
-		target := m.lastTargetFor(targetAgentID, id)
-		if target == "" && entry.channel.Type() != "whatsapp" {
-			// Skip channels with no known target, unless the channel can
-			// self-route (WhatsApp falls back to its configured target_chat).
+		target := m.alertTargetFor(id)
+		if target == "" {
 			continue
 		}
-		if err := m.send(context.Background(), ProducerSystem, id, target, content, false); err != nil {
+		if err := m.sendAlert(id, target, content); err != nil {
 			lastErr = err
 			continue
 		}
@@ -815,16 +883,6 @@ func (m *Manager) snapshotEntries() map[string]*channelEntry {
 		entries[id] = entry
 	}
 	return entries
-}
-
-func (m *Manager) lastTargetFor(agentID, channelID string) string {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	if byChannel := m.lastIncomingTargets[agentID]; byChannel != nil {
-		return byChannel[channelID]
-	}
-	return ""
 }
 
 func (m *Manager) publishCritical(agentID, channelID, message string, fields map[string]any) {

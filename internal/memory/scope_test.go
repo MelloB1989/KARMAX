@@ -100,7 +100,7 @@ func TestMemberIDsCannotEscapeTheirNamespace(t *testing.T) {
 		"Priya.S":          "acme-member-priya-s",
 		"../../etc/passwd": "acme-member-etc-passwd",
 		"a b":              "acme-member-a-b",
-		"quinn@acme.com":  "acme-member-quinn-acme-com",
+		"quinn@acme.com":   "acme-member-quinn-acme-com",
 		"!!!":              "acme-member-unknown",
 	} {
 		got := s.MemberNamespace(id)
