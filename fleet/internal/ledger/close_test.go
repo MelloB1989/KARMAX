@@ -118,8 +118,8 @@ func TestOpenWorkCountsWhatAProjectStillHas(t *testing.T) {
 	must(db.AddJob(Job{ID: "j1", Project: "shop", Agent: "agent-01", Kind: "cmd", Cmd: "true", State: JobRunning}))
 	must(db.AddRelay(Relay{From: "lead-shop", To: "operator", Kind: KindQuestion, Text: "?", At: t0}))
 
-	w, err := db.ProjectOpenWork("shop", "lead-shop")
-	if err != nil || w != (OpenWork{Tasks: 2, Merges: 1, Approvals: 1, Jobs: 1, Questions: 1}) || w.None() {
+	w, err := db.ProjectOpenWork("shop", []string{"lead-shop"})
+	if err != nil || w != (OpenWork{Tasks: 2, Merges: 1, Approvals: 1, Jobs: 1, Questions: 1, QuestionAt: t0}) || w.None() {
 		t.Fatalf("%+v %v", w, err)
 	}
 	if got := w.String(); got != "2 tasks, 1 merge, 1 approval, 1 job, 1 question open" {
@@ -135,7 +135,7 @@ func TestOpenWorkCountsWhatAProjectStillHas(t *testing.T) {
 	if ok, err := db.DecideApproval(aid, "approved", "operator", "", t0); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
-	w, err = db.ProjectOpenWork("shop", "lead-shop")
+	w, err = db.ProjectOpenWork("shop", []string{"lead-shop"})
 	if err != nil || !w.None() || w.String() != "" {
 		t.Fatalf("%+v %q %v", w, w.String(), err)
 	}
@@ -199,5 +199,81 @@ INSERT INTO projects(id, repo, plan_path, base, state, created, updated) VALUES(
 	p := getShop(t, db)
 	if !p.CloseAt.IsZero() || !p.ClosedAt.IsZero() {
 		t.Fatalf("%+v", p)
+	}
+}
+
+// A lead's desk name and the name its token acts as differ (lead-shop-2, lead-shop): both count.
+func TestOpenWorkCountsEveryNameTheLeadGoesBy(t *testing.T) {
+	t.Parallel()
+	db := open(t)
+	shopProject(t, db)
+	if err := db.OpenTask("T1", "agent-01", "lead-shop", t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AddRelay(Relay{From: "lead-shop", To: "operator", Kind: KindQuestion, Text: "?", At: t0}); err != nil {
+		t.Fatal(err)
+	}
+	w, err := db.ProjectOpenWork("shop", []string{"lead-shop-2", "lead-shop"})
+	if err != nil || w.Tasks != 1 || w.Questions != 1 {
+		t.Fatalf("%+v %v", w, err)
+	}
+	if w, _ := db.ProjectOpenWork("shop", nil); w.Tasks != 0 || w.Questions != 0 {
+		t.Fatalf("no lead: %+v", w)
+	}
+}
+
+// A question is answered by a later message to the lead on it, not by any message to the lead.
+func TestAQuestionIsAnsweredOnlyOnItsThread(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		q, a     Relay
+		answered bool
+	}{
+		"an fyi is no answer":      {Relay{Kind: KindQuestion}, Relay{Kind: KindFYI}, false},
+		"an answer answers":        {Relay{Kind: KindQuestion}, Relay{Kind: KindAnswer}, true},
+		"another task's answer":    {Relay{Kind: KindQuestion, Task: "T1"}, Relay{Kind: KindAnswer, Task: "T2"}, false},
+		"its task's answer":        {Relay{Kind: KindQuestion, Task: "T1"}, Relay{Kind: KindAnswer, Task: "T1"}, true},
+		"another thread's message": {Relay{Kind: KindQuestion, Thread: 1}, Relay{Kind: KindFYI, Thread: 9}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			db := open(t)
+			shopProject(t, db)
+			c.q.From, c.q.To, c.q.Text, c.q.At = "lead-shop", "operator", "?", t0
+			c.a.From, c.a.To, c.a.Text, c.a.At = "operator", "lead-shop", "!", t0.Add(time.Minute)
+			if err := db.AddRelay(c.q); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.AddRelay(c.a); err != nil {
+				t.Fatal(err)
+			}
+			w, err := db.ProjectOpenWork("shop", []string{"lead-shop"})
+			if err != nil || (w.Questions == 0) != c.answered {
+				t.Fatalf("%+v %v", w, err)
+			}
+		})
+	}
+	db := open(t)
+	shopProject(t, db)
+	if err := db.AddRelay(Relay{From: "lead-shop", To: "operator", Kind: KindQuestion, Text: "?", At: t0}); err != nil {
+		t.Fatal(err)
+	}
+	id, err := db.addRelay(Relay{From: "operator", To: "lead-shop", Kind: KindFYI, Text: "!", At: t0, ReplyTo: 1})
+	if err != nil || id != 2 {
+		t.Fatal(id, err)
+	}
+	if w, _ := db.ProjectOpenWork("shop", []string{"lead-shop"}); w.Questions != 0 {
+		t.Fatalf("a reply to it: %+v", w)
+	}
+}
+
+func TestTheQuestionsQueryUsesAnIndex(t *testing.T) {
+	t.Parallel()
+	db := open(t)
+	for _, ix := range []string{"relays_sender", "relays_recipient"} {
+		var n int
+		if err := db.sql.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='index' AND name=?`, ix).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("%s: %d %v", ix, n, err)
+		}
 	}
 }

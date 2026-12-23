@@ -184,3 +184,21 @@ func TestTheLeadSkillSaysWhenAProjectCloses(t *testing.T) {
 		}
 	}
 }
+
+// The lead's token acts as lead-<id> (asLead) even when its desk session is lead-<id>-2: its open task still counts.
+func TestALeadsTasksCountUnderEitherName(t *testing.T) {
+	t.Parallel()
+	f, _, _ := doneShop(t)
+	p, _ := f.db.Project("shop")
+	p.Lead = "lead-shop-2"
+	if err := f.db.PutProject(*p); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.OpenTask("T9", "agent-03", "lead-shop", t1); err != nil {
+		t.Fatal(err)
+	}
+	f.closeCheck(context.Background(), "shop", t1)
+	if p, _ := f.db.Project("shop"); !p.CloseAt.IsZero() {
+		t.Fatalf("armed under the lead's open task: %+v", p)
+	}
+}

@@ -283,7 +283,7 @@ func (f *Fleet) projectDone(p ledger.Project, now time.Time) (bool, string) {
 			return false, fmt.Sprintf("plan task %s is %s", t.ID, t.State)
 		}
 	}
-	w, err := f.db.ProjectOpenWork(p.ID, p.Lead)
+	w, err := f.db.ProjectOpenWork(p.ID, leadNames(p))
 	if err != nil {
 		return false, err.Error()
 	}
@@ -360,4 +360,12 @@ func (f *Fleet) closeByHand(ctx context.Context, id string, in fleetapi.ProjectC
 		f.scheduleClose(ctx, *p, now)
 	}
 	return nil
+}
+
+// leadNames are the names a project's lead goes by: its desk session's, and leadName, which its token acts as.
+func leadNames(p ledger.Project) []string {
+	if p.Lead == "" || p.Lead == leadName(p.ID) {
+		return []string{leadName(p.ID)}
+	}
+	return []string{p.Lead, leadName(p.ID)}
 }
