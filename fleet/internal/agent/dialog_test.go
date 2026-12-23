@@ -64,6 +64,8 @@ func TestADialogBetweenTheTextAndItsEnter(t *testing.T) {
 		switch {
 		case slices.Contains(argv, "capture-pane"):
 			return now, nil
+		case slices.Contains(argv, "show-options"):
+			return textMark("continue"), nil
 		case slices.Contains(argv, "-l"):
 			now = shot(t, "removal_prompt")
 		case argv[len(argv)-1] == "Enter":
