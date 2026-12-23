@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -191,8 +190,6 @@ func (m *Manager) Update(ctx context.Context, handle, content string) error {
 			if strings.HasPrefix(handle, outboxID) {
 				kind = rowFact
 			}
-			kept := hashesOf(textsOf(content))
-			was = slices.DeleteFunc(was, func(t string) bool { return kept[factHash(t)] })
 			_, err = out.queue(m, kind, path, edit(content, src), was, nil)
 		}
 		if err != nil || path != "" {
