@@ -119,6 +119,7 @@ func TestSlackAppConforms(t *testing.T) {
 		comms.CapDurableAck:      comms.Supported(),
 		comms.CapOrdering:        comms.Supported(),
 		comms.CapNoSelfTurn:      comms.Supported(),
+		comms.CapTypedSend:       comms.Unsupported("a failed chat.postMessage is an untyped error"),
 	}, commstest.NotChecked))
 }
 

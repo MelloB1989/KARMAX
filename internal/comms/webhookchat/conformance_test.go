@@ -2,10 +2,12 @@ package webhookchat
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/comms/commstest"
@@ -57,6 +59,7 @@ func TestWebhookChatConforms(t *testing.T) {
 		comms.CapOrdering:        comms.Supported(),
 		comms.CapNoSelfTurn:      comms.Supported(),
 		comms.CapFullInbox:       comms.Supported(),
+		comms.CapTypedSend:       comms.Supported(),
 	}, commstest.NotChecked))
 }
 
@@ -101,4 +104,25 @@ func chatEvent(it commstest.Item) []byte {
 	}
 	raw, _ := json.Marshal(map[string]any{"type": "MESSAGE", "message": msg})
 	return raw
+}
+
+// Send posts through a fake Google Chat that answers as told.
+func (*fakeChatApp) Send(t *testing.T, result commstest.SendResult) error {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch result {
+		case commstest.SendRateLimited:
+			w.Header().Set("Retry-After", "7")
+			w.WriteHeader(http.StatusTooManyRequests)
+		case commstest.SendRejected:
+			w.WriteHeader(http.StatusBadRequest)
+		case commstest.SendTimeout:
+			time.Sleep(300 * time.Millisecond)
+		default:
+			_, _ = w.Write([]byte(`{"name":"spaces/A/messages/1"}`))
+		}
+	}))
+	defer srv.Close()
+	ch := New("acct-a", map[string]string{"preset": "googlechat", "url": srv.URL}, zap.NewNop())
+	ch.http.Timeout = 100 * time.Millisecond
+	return ch.Send(context.Background(), "", "hello")
 }
