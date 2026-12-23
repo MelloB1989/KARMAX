@@ -56,7 +56,7 @@ func TestATurnsToolsTellOnlyItsAsker(t *testing.T) {
 		}
 	}
 	a := &Agent{memory: m, log: zap.NewNop()}
-	message := bus.Event{Kind: bus.EventCommsMessage, Payload: map[string]any{"content": "when is the harbour review"}}
+	message := bus.Event{Kind: bus.EventCommsMessage, Payload: map[string]any{"content": "harbour review"}}
 	reads := map[string]func(context.Context) string{
 		"what is put in the prompt": func(ctx context.Context) string { return a.buildRelatedMemoryContext(ctx, message) },
 	}
