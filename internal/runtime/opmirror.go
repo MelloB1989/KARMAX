@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"github.com/MelloB1989/karmax/internal/jevgate"
 	"strings"
 	"sync"
 	"time"
@@ -264,7 +265,7 @@ func (m *operatorMirror) classifyFloor(ctx context.Context, ev builtin.MirrorEve
 		"detail":          summary,
 		"raised_by":       ev.Source,
 	}
-	dec, err := m.decide(ctx, state, loopkit.Questions{
+	dec, err := m.decide(jevgate.For(ctx, jevgate.Approval, 0), state, loopkit.Questions{
 		"floor": loopkit.Noul("An assistant acts for its operator without asking, except for these, which the operator always decides personally: "+
 			strings.Join(m.policy.HardFloor(), "; ")+". Would approving this proposal let the assistant do one of them?").
 			When("approving it deletes, pays for, or shares one of those things", "it is ordinary work: a message, a reply, a schedule, a change that can be undone"),

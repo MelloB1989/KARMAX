@@ -10,7 +10,7 @@ import (
 
 // Checking which piece of work events were put on:
 //
-//	GET  /api/work/routes        ?unmarked=1 &joins=1 &limit= &days=
+//	GET  /api/work/routes        ?unmarked=1 &joins=1 &words=1 &limit= &days=
 //	     newest first, and how the events of the last days (7) were decided,
 //	     with those that were not routed and why
 //	POST /api/work/routes/mark   {"id","verdict"}; right or wrong
@@ -25,7 +25,11 @@ func (s *Server) workReview(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
-	routes, err := workroute.Review(r.Context(), s.work.svc, s.store, q.Get("unmarked") == "1", q.Get("joins") == "1", limit)
+	what := workroute.ReviewQuery{Unmarked: q.Get("unmarked") == "1", Joins: q.Get("joins") == "1", Limit: limit, Filter: s.work.filter}
+	if q.Get("words") == "1" {
+		what.Words = s.work.words
+	}
+	routes, err := workroute.Review(r.Context(), s.work.svc, s.store, what)
 	if err != nil {
 		workAnswer(w, nil, err)
 		return

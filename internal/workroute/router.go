@@ -42,10 +42,9 @@ type Options struct {
 	// Model is the version the policy was tuned for; another one answering is
 	// reported once.
 	Model string
-	// Tell is told once when the model starts refusing the account and once
-	// when it answers again. An error makes it be told again later. It must
-	// not need the model.
-	Tell   func(ctx context.Context, o Outage) error
+	// Filter masks secrets in all that is shown to the model. It is the one
+	// the record itself is written through.
+	Filter func(string) string
 	Policy Policy // default Tuned
 	Now    func() time.Time
 	Log    *zap.Logger
@@ -58,15 +57,12 @@ type Router struct {
 	o   Options
 	log *zap.Logger
 
-	gate   gate
-	outage sync.Mutex // guards what is stored of an outage
-	// spending guards the day's count of calls.
-	spending sync.Mutex
-
 	mu     sync.Mutex
 	locks  map[string]*sync.Mutex // one per boundary
 	read   map[string]said
 	warned map[string]bool
+	// unsaved holds answers that could not be stored yet, by event.
+	unsaved map[string]Decision
 }
 
 func New(svc Service, st *store.Store, o Options) *Router {
@@ -79,11 +75,11 @@ func New(svc Service, st *store.Store, o Options) *Router {
 	if o.Log == nil {
 		o.Log = zap.NewNop()
 	}
-	// An outage told about before a restart is not told again, and its end is.
-	v, _, _ := st.KVGet(refusedGroup, refusedKey)
-	var was refused
-	_ = json.Unmarshal([]byte(v), &was)
-	return &Router{gate: gate{now: o.Now, denied: !was.Since.IsZero() && was.Until.IsZero()}, svc: svc, st: st, o: o, log: o.Log, locks: map[string]*sync.Mutex{}, read: map[string]said{}, warned: map[string]bool{}}
+	if o.Filter == nil {
+		o.Filter = func(s string) string { return s }
+	}
+	return &Router{svc: svc, st: st, o: o, log: o.Log, locks: map[string]*sync.Mutex{}, read: map[string]said{},
+		warned: map[string]bool{}, unsaved: map[string]Decision{}}
 }
 
 // Decision is what was decided about one event, as it is stored: ids and
@@ -166,18 +162,46 @@ func (r *Router) Route(ctx context.Context, ev Event) (Result, error) {
 			}
 			return r.finish(ctx, row, d, p)
 		}
-		if d, err = r.decide(ctx, boundary, ev, p.Suggested, ""); err != nil {
-			return Result{}, err
+		var kept bool
+		if d, kept = r.answered(ev.ID); !kept {
+			if d, err = r.decide(ctx, boundary, ev, p.Suggested, ""); err != nil {
+				return Result{}, err
+			}
 		}
 		if _, err := r.save(row, d, false); err != nil {
+			r.keepAnswer(ev.ID, d)
 			return Result{}, err
 		}
+		r.dropAnswer(ev.ID)
 	}
 	p, err := r.apply(ctx, ev, &d)
 	if err != nil {
 		return Result{}, err
 	}
 	return r.finish(ctx, row, d, p)
+}
+
+// An answer that could not be stored is kept here for the next try: it was
+// paid for, and asking again would pay twice.
+func (r *Router) answered(event string) (Decision, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	d, ok := r.unsaved[event]
+	return d, ok
+}
+
+func (r *Router) keepAnswer(event string, d Decision) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if d.Asked > 0 && len(r.unsaved) < 1000 {
+		r.unsaved[event] = d
+	}
+}
+
+func (r *Router) dropAnswer(event string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.unsaved, event)
 }
 
 func (r *Router) lock(boundary string) func() {
@@ -276,10 +300,27 @@ func (r *Router) decide(ctx context.Context, boundary string, ev Event, suggeste
 		return Decision{}, err
 	}
 	if quoted != nil && quoted.item != own {
-		if ev.At.Sub(quoted.at) <= r.o.Policy.QuoteFact {
-			return Decision{Chosen: quoted.item, P: 1, How: work.Fact, Reason: ReasonQuote}, nil
+		fact, err := r.quoteIsFact(ctx, ev, quoted)
+		if err != nil {
+			return Decision{}, err
 		}
-		h[quoted.item] = "new_event quotes an old message of it, which may be only a way to start something else"
+		switch {
+		case fact:
+			return Decision{Chosen: quoted.item, P: 1, How: work.Fact, Reason: ReasonQuote}, nil
+		case quoted.byID:
+			h[quoted.item] = "new_event quotes a message of it, which may be only a way to start something else"
+		default:
+			h[quoted.item] = "new_event seems to quote words said in it"
+		}
+	}
+	for _, m := range ev.named {
+		it, _, err := r.svc.Lookup(ctx, boundary, m.Ref)
+		if err != nil && !errors.Is(err, work.ErrNotFound) {
+			return Decision{}, err
+		}
+		if err == nil && it.ID != own {
+			h[it.ID] = "new_event names it"
+		}
 	}
 
 	cands, err := r.shortlist(ctx, boundary, ev, h, own)
@@ -291,9 +332,12 @@ func (r *Router) decide(ctx context.Context, boundary string, ev Event, suggeste
 		return d, nil
 	}
 	st, qs := r.question(ev, cands)
-	limit := CallsPerDay
-	if own != "" {
-		limit = int(CallsPerDay * reaskShare)
+	limit := int64(CallsPerDay)
+	switch {
+	case own != "":
+		limit = CallsPerDay * reaskPercent / 100
+	case ev.Object:
+		limit = CallsPerDay * objectPercent / 100
 	}
 	first, reason := r.consult(ctx, st, qs, len(cands), limit)
 	if ctx.Err() != nil {
@@ -330,6 +374,24 @@ func (r *Router) decide(ctx context.Context, boundary string, ev Event, suggeste
 		d.Seen = append(d.Seen, work.Related{Item: c.item, P: first.p[i]})
 	}
 	return d, nil
+}
+
+// quoteIsFact: the event joins the item of the message it quotes without a
+// question. Not on words alone, not for a sender nobody vouches for, and not
+// when the item is finished: "thanks" would open it again. A thread is one
+// matter whatever its age or state.
+func (r *Router) quoteIsFact(ctx context.Context, ev Event, q *said) (bool, error) {
+	if !q.byID || ev.Unverified {
+		return false, nil
+	}
+	if q.thread {
+		return true, nil
+	}
+	it, err := r.svc.Get(ctx, q.item)
+	if errors.Is(err, work.ErrNotFound) {
+		return false, nil
+	}
+	return it.Status.Live() && ev.At.Sub(q.at) <= r.o.Policy.QuoteFact, err
 }
 
 // quoted is the message the event replies to, if this chat had it: by its id
@@ -372,7 +434,7 @@ func (r *Router) quoted(ctx context.Context, ev Event) (*said, error) {
 	if hit.ItemID == "" {
 		return nil, nil
 	}
-	return &said{event: hit.EventID, item: hit.ItemID, at: time.Unix(hit.At, 0)}, nil
+	return &said{event: hit.EventID, item: hit.ItemID, at: time.Unix(hit.At, 0), byID: len(ev.ReplyTo) > 0, thread: ev.InThread}, nil
 }
 
 // warnModel says once that the cuts were tuned for another version.

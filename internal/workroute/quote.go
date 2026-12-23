@@ -13,6 +13,9 @@ type said struct {
 	where string
 	text  string
 	at    time.Time
+	// byID: the channel says it is this message, or this one's thread. Words
+	// that look like a quote can be anybody's, or somebody's by hand.
+	byID, thread bool
 }
 
 // quotePrefix is how the WhatsApp bridge writes a reply into the text:

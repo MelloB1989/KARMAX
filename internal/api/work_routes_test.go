@@ -1,7 +1,10 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +32,15 @@ func TestReviewingRoutes(t *testing.T) {
 	all := list("")
 	if len(all) != 1 || len(list("?joins=1")) != 0 {
 		t.Fatalf("%v", all)
+	}
+	srv.SetWorkWords(func(context.Context, string) (workroute.Event, bool) {
+		return workroute.Event{Text: "it is broken, key k-1", From: "Asha"}, true
+	}, func(s string) string { return strings.ReplaceAll(s, "k-1", "[secret]") })
+	if w := list("")[0].(map[string]any)["words"]; w != nil {
+		t.Errorf("words nobody asked for: %v", w)
+	}
+	if w, _ := json.Marshal(list("?words=1")[0].(map[string]any)["words"]); !strings.Contains(string(w), "it is broken, key [secret]") {
+		t.Errorf("words %s", w)
 	}
 	line := all[0].(map[string]any)
 	if line["event_title"] != "the lift is broken" || line["item_title"] != "the lift is broken" || line["how"] != "new" {

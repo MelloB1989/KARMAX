@@ -1,0 +1,53 @@
+package runtime
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/MelloB1989/karmax/internal/jevgate"
+	"github.com/MelloB1989/karmax/internal/reflex"
+	"github.com/MelloB1989/karmax/internal/selfcare"
+	"go.uber.org/zap"
+)
+
+// openReflex makes the one client of the decision model and the gate all its
+// paid calls pass.
+func (rt *KarmaxRuntime) openReflex() (err error) {
+	log := rt.log.Named("reflex")
+	limits, err := jevgate.LimitsFromEnv()
+	if err != nil {
+		log.Error("no daily limit is applied to the decision model", zap.Error(err))
+	}
+	rt.jev = jevgate.New(rt.store, jevgate.Options{Limits: limits, Tell: rt.tellOutage, Log: log,
+		Heard: func(err error) { selfcare.Called(decisionModel, err) }})
+	if rt.reflex, err = reflex.New(rt.cfg.Reflex, log); err != nil {
+		return fmt.Errorf("reflex: %w", err)
+	}
+	rt.reflex.SetGate(rt.jev)
+	return nil
+}
+
+func (rt *KarmaxRuntime) startJev(ctx context.Context) {
+	if rt.api != nil {
+		rt.api.SetJev(rt.jev.Status)
+	}
+	go rt.jev.Run(ctx)
+}
+
+// tellOutage says once that the decision model refuses the account or has been
+// silent for an hour, and once that it answers again. With the self-check on, a
+// bill to pay is told by that: it hears of every call (selfcare.Called) and
+// would say it a second time.
+func (rt *KarmaxRuntime) tellOutage(_ context.Context, o jevgate.Outage) error {
+	at := func(t time.Time) string { return t.Local().Format("2 Jan 15:04") }
+	switch {
+	case !o.Until.IsZero():
+		return rt.tellOperator("The decision model answers again, since "+at(o.Until),
+			"It had stopped on "+at(o.Since)+": "+o.Reason+". What was missed is looked at again.")
+	case o.Reason == jevgate.NoCredits && rt.selfcare != nil && rt.selfcare.checker != nil:
+		return nil
+	}
+	return rt.tellOperator("KARMAX needs you: the decision model has not worked since "+at(o.Since),
+		"The reason: "+o.Reason+". Until that is put right, events are sorted by plain facts only and messages are handled without its judgement.")
+}

@@ -320,7 +320,9 @@ func TestNoWordsAreKept(t *testing.T) {
 	}
 }
 
-func TestAFinishedMatterCanGoOnAndADroppedOneCannot(t *testing.T) {
+// Judged to be about a finished matter, it is linked to it: only its own ref
+// opens it again. A dropped one is not even offered.
+func TestAFinishedMatterIsLinkedAndADroppedOneIsNot(t *testing.T) {
 	by := work.Actor{Kind: work.Operator}
 	for _, drop := range []bool{false, true} {
 		g := newRig(t)
@@ -338,7 +340,7 @@ func TestAFinishedMatterCanGoOnAndADroppedOneCannot(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res := g.route(steps, 1); (res.Decision.Chosen != "") == drop {
+		if res := g.route(steps, 1); res.Decision.Chosen != "" || (len(res.Decision.Links) == 1) == drop {
 			t.Errorf("dropped %v: %+v", drop, res.Decision)
 		}
 	}

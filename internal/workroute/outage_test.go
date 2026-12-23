@@ -2,13 +2,17 @@ package workroute
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/MelloB1989/karma/ai/jev"
+	"github.com/MelloB1989/karmax/internal/jevgate"
 	"github.com/MelloB1989/karmax/internal/work"
+	"github.com/MelloB1989/karmax/internal/work/worktest"
 )
 
 var noCredits = &jev.APIError{StatusCode: 402, Message: "insufficient credits"}
@@ -86,7 +90,7 @@ func TestAnHourWithoutAnAnswer(t *testing.T) {
 		t.Fatalf("%d calls, faults %+v", g.asked, g.notices())
 	}
 	g.fail = nil
-	g.clock.Add(2 * minute)
+	g.clock.Add(6 * minute)
 	for i := 1; i < len(steps); i++ {
 		g.cur = steps[i]
 		if again, err := g.r.Reask(context.Background()); !again || err != nil {
@@ -263,14 +267,7 @@ func TestTheDaysCallsRunOut(t *testing.T) {
 	g := newRig(t)
 	steps := outage(3)
 	g.route(steps, 0)
-	spend := func(n int) {
-		for range n {
-			if !g.r.spend(CallsPerDay) {
-				t.Fatal("ran out early")
-			}
-		}
-	}
-	spend(CallsPerDay - 1)
+	g.spend(CallsPerDay - 1)
 	if res := g.route(steps, 1); res.Decision.How != work.Judged {
 		t.Fatalf("the last call of the day: %+v", res.Decision)
 	}
@@ -283,8 +280,8 @@ func TestTheDaysCallsRunOut(t *testing.T) {
 	if again, _ := g.r.Reask(context.Background()); again {
 		t.Error("an event over the limit is not asked about later")
 	}
-	if !g.r.spend(CallsPerDay) {
-		t.Error("a new day has calls again")
+	if res := g.route(append(steps, say("wa:acme/ops", "Asha", "and the stairs?", 0).chose(0, .9)), 3); res.Decision.How != work.Judged {
+		t.Errorf("a new day has calls again: %+v", res.Decision)
 	}
 }
 
@@ -296,9 +293,7 @@ func TestCatchingUpLeavesHalfTheDay(t *testing.T) {
 	g.route(steps, 1)
 	g.fail = nil
 	g.clock.Add(6 * minute)
-	for range CallsPerDay / 2 {
-		g.r.spend(CallsPerDay)
-	}
+	g.spend(CallsPerDay / 2)
 	asked := g.asked
 	if again, err := g.r.Reask(context.Background()); again || err != nil || g.asked != asked {
 		t.Fatalf("catching up used the half kept for new events: %v %v", again, err)
@@ -335,12 +330,12 @@ func TestAnOutageIsToldOnce(t *testing.T) {
 	g.route(steps, 0)
 	g.fail, g.tellErr = noCredits, errors.New("disk full")
 	g.route(steps, 1)
-	if err := g.r.Notify(ctx); err == nil {
+	if err := g.gate.Notify(ctx); err == nil {
 		t.Fatal("a notice that failed counts as sent")
 	}
 	g.tellErr = nil
 	for range 3 {
-		if err := g.r.Notify(ctx); err != nil {
+		if err := g.gate.Notify(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -353,7 +348,7 @@ func TestAnOutageIsToldOnce(t *testing.T) {
 	g.restart(Tuned)
 	g.tellErr = nil
 	for range 3 {
-		if err := g.r.Notify(ctx); err != nil {
+		if err := g.gate.Notify(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -366,7 +361,7 @@ func TestAnOutageIsToldOnce(t *testing.T) {
 	g.fail, g.tellErr = nil, nil
 	g.clock.Add(6 * minute)
 	g.route(steps, 4)
-	if err := g.r.Notify(ctx); err != nil || g.notices() != "SE" {
+	if err := g.gate.Notify(ctx); err != nil || g.notices() != "SE" {
 		t.Fatalf("%v %+v", err, g.told)
 	}
 }
@@ -405,5 +400,86 @@ func TestWhatTheModelMissedIsCounted(t *testing.T) {
 	}
 	if len(g.routes()) != 6 {
 		t.Errorf("%d lines in the route log; one that is not routed has none", len(g.routes()))
+	}
+}
+
+// Twenty hours of silence are told once, whatever kind of silence it is, and
+// cost a probe every five minutes at most.
+func TestALongSilenceIsTold(t *testing.T) {
+	for name, fail := range map[string]error{"timeout": context.DeadlineExceeded, "429": &jev.APIError{StatusCode: 429, Message: "quota"}, "529": &jev.APIError{StatusCode: 529}} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t)
+			steps := outage(480)
+			g.route(steps, 0)
+			g.fail = fail
+			for i := 1; i < len(steps); i++ {
+				g.route(steps, i)
+				if err := g.gate.Notify(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if g.notices() != "S" || g.told[0].Reason != jevgate.NoAnswers {
+				t.Errorf("told %+v", g.told)
+			}
+			if g.asked > 260 {
+				t.Errorf("%d calls in 20 hours", g.asked)
+			}
+		})
+	}
+}
+
+// Another process writes while the model answers: the answer is paid for and
+// cannot be stored. It is kept, not asked for again.
+func TestAnAnswerThatCannotBeStoredIsNotPaidForAgain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "k.db")
+	g := newRig(t)
+	g.st = worktest.Store(t, path)
+	g.svc = worktest.Open(t, g.st, g.clock)
+	g.mapped = map[string]bool{}
+	g.restart(Tuned)
+	steps := outage(2)
+	g.route(steps, 0)
+	other, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	c, _ := other.Conn(t.Context())
+	g.onAsk = func() {
+		if _, err := c.ExecContext(t.Context(), "BEGIN IMMEDIATE"); err != nil {
+			t.Error(err)
+		}
+	}
+	g.clock.Add(steps[1].after)
+	ev := g.event(steps, 1)
+	g.cur = steps[1]
+	asked := g.asked
+	if _, err := g.r.Route(t.Context(), ev); err == nil {
+		t.Fatal("it was stored in a locked database")
+	}
+	if _, err := c.ExecContext(t.Context(), "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := g.r.Route(t.Context(), ev)
+	if err != nil || res.Decision.How != work.Judged || res.Decision.P != .95 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if g.asked-asked != 1 {
+		t.Errorf("%d paid answers for one event", g.asked-asked)
+	}
+}
+
+// Objects can only be linked, so they leave calls for messages.
+func TestObjectsLeaveCallsForMessages(t *testing.T) {
+	g := newRig(t)
+	steps := []*step{say("task:acme/t_1", "", "fix the footer", 0), say("task:acme/t_2", "", "fix the footer", minute),
+		say("wa:acme/ops", "Asha", "the footer is wrong again", minute).chose(0, .9)}
+	g.route(steps, 0)
+	g.spend(CallsPerDay * objectPercent / 100)
+	if res := g.route(steps, 1); res.Decision.Reason != ReasonLimit || g.asked != 0 {
+		t.Errorf("an object past its share: %+v, %d calls", res.Decision, g.asked)
+	}
+	if res := g.route(steps, 2); res.Decision.How != work.Judged {
+		t.Errorf("a message: %+v", res.Decision)
 	}
 }

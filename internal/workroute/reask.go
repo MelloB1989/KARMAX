@@ -22,7 +22,7 @@ var router = work.Actor{Kind: work.Orchestrator, Session: "work-routing", Reason
 // This is the only case where a decision is made twice: the first one was not
 // a decision, only the lack of an answer.
 func (r *Router) Reask(ctx context.Context) (bool, error) {
-	if r.o.Decide == nil || r.o.Words == nil || !r.gate.open() {
+	if r.o.Decide == nil || r.o.Words == nil {
 		return false, nil
 	}
 	var row store.WorkDecisionRow
@@ -51,15 +51,20 @@ func (r *Router) Reask(ctx context.Context) (bool, error) {
 		if !ok || !known {
 			return true, r.revise(row, d)
 		}
-		if late, err = r.decide(ctx, own.Boundary, ev, nil, own.ID); err != nil {
-			return false, err
+		var kept bool
+		if late, kept = r.answered(row.EventID); !kept {
+			if late, err = r.decide(ctx, own.Boundary, ev, nil, own.ID); err != nil {
+				return false, err
+			}
 		}
 		if late.Reason == ReasonNoAnswer || late.Reason == ReasonLimit {
 			return false, nil // still waiting
 		}
 		if err := r.keep(row, late); err != nil {
+			r.keepAnswer(row.EventID, late)
 			return false, err
 		}
+		r.dropAnswer(row.EventID)
 	}
 	switch {
 	case !ok && own.ID == late.Chosen: // joined before the stop
@@ -136,17 +141,31 @@ func (r *Router) untouched(ctx context.Context, eventID string) (work.Item, bool
 func (r *Router) Run(ctx context.Context) {
 	t := time.NewTicker(ReaskEvery)
 	defer t.Stop()
+	hourly := time.NewTicker(time.Hour)
+	defer hourly.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
-			if err := r.Notify(ctx); err != nil && ctx.Err() == nil {
-				r.log.Debug("work: an outage is still to be told", zap.Error(err))
+		case <-hourly.C:
+			if err := r.Purge(ctx); err != nil && ctx.Err() == nil {
+				r.log.Warn("work: old decisions are still there", zap.Error(err))
 			}
+		case <-t.C:
 			if _, err := r.Reask(ctx); err != nil && ctx.Err() == nil {
 				r.log.Warn("work: could not ask again about a missed event", zap.Error(err))
 			}
 		}
 	}
+}
+
+// keepUnrouted is how long an event without an item stays counted. One with an
+// item is forgotten together with the item.
+const keepUnrouted = 30 * 24 * time.Hour
+
+// Purge forgets the decisions whose item the record no longer has.
+func (r *Router) Purge(context.Context) error {
+	return r.st.WorkTx(func(t *store.WorkTx) error {
+		return t.PurgeDecisions(r.o.Now().Add(-keepUnrouted).Unix(), string(NotRouted))
+	})
 }

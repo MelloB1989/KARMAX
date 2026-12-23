@@ -12,7 +12,7 @@ import (
 )
 
 func workRoutesCmd(asJSON *bool) *cobra.Command {
-	var unmarked, joins, count bool
+	var unmarked, joins, words, count bool
 	var limit, days int
 	cmd := &cobra.Command{
 		Use:   "routes",
@@ -25,6 +25,9 @@ func workRoutesCmd(asJSON *bool) *cobra.Command {
 			}
 			if joins {
 				q.Set("joins", "1")
+			}
+			if words {
+				q.Set("words", "1")
 			}
 			var out struct {
 				Routes []workroute.Reviewed `json:"routes"`
@@ -51,7 +54,8 @@ func workRoutesCmd(asJSON *bool) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&unmarked, "unmarked", false, "only those nobody has marked")
-	cmd.Flags().BoolVar(&joins, "joins", false, "only events the model put on an existing item")
+	cmd.Flags().BoolVar(&joins, "joins", false, "only events put on an item that was there, by a fact or by the model")
+	cmd.Flags().BoolVar(&words, "words", false, "also what was said, by the event and on its item before it")
 	cmd.Flags().IntVar(&limit, "limit", 50, "how many, at most 500")
 	cmd.Flags().BoolVar(&count, "count", false, "only how many events went which way, and why")
 	cmd.Flags().IntVar(&days, "days", 7, "how far back --count looks, at most 90")
@@ -82,6 +86,12 @@ func printRoute(w io.Writer, r workroute.Reviewed) {
 	if r.Reason != "" {
 		fmt.Fprintf(w, "  why    %s\n", r.Reason)
 	}
+	if r.Words != nil {
+		for _, s := range r.Words.Item {
+			printSaid(w, "before", s)
+		}
+		printSaid(w, "said", r.Words.Event)
+	}
 }
 
 func workMarkCmd() *cobra.Command {
@@ -106,4 +116,8 @@ func checkVerdict(v string) error {
 		return fmt.Errorf("say right or wrong, not %q", v)
 	}
 	return nil
+}
+
+func printSaid(w io.Writer, what string, s workroute.Said) {
+	fmt.Fprintf(w, "  %-6s %s  %s: %s\n", what, workWhen(s.At), s.From, strings.Join(strings.Fields(s.Text), " "))
 }

@@ -16,13 +16,16 @@ package reflex
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karma/ai/jev"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/jevgate"
 	"go.uber.org/zap"
 )
 
@@ -47,13 +50,6 @@ type Config struct {
 // defaultTimeout bounds one screening call.
 const defaultTimeout = 6 * time.Second
 
-// breakerCooldown is how long reflex stops calling after repeated failures, so
-// a TypeSafe outage costs one timeout per cooldown rather than one per event.
-const breakerCooldown = 30 * time.Second
-
-// breakerTrip is the consecutive-failure count that opens the breaker.
-const breakerTrip = 3
-
 // Evaluator screens events. Safe for concurrent use; nil is a working
 // evaluator that fails open on everything.
 type Evaluator struct {
@@ -71,9 +67,11 @@ type Evaluator struct {
 	failed   atomic.Int64
 	tokens   atomic.Int64
 
-	mu       sync.Mutex
-	failures int
-	openUnti time.Time
+	// gate is where every call is counted and stopped. New makes one that only
+	// stops; the runtime gives it the process's.
+	gate *jevgate.Gate
+
+	mu sync.Mutex // guards sink
 }
 
 // Sink receives every verdict, for calibration and the status view.
@@ -100,7 +98,9 @@ func New(cfg Config, log *zap.Logger) (*Evaluator, error) {
 	if timeout <= 0 {
 		timeout = defaultTimeout
 	}
-	opts = append(opts, jev.WithTimeout(timeout))
+	// No retries: each one is a request that is paid for and that nobody
+	// counts. A caller that wants another answer asks again, through the gate.
+	opts = append(opts, jev.WithTimeout(timeout), jev.WithRetry(jev.RetryPolicy{}))
 
 	client, err := jev.New(opts...)
 	if err != nil {
@@ -124,7 +124,43 @@ func New(cfg Config, log *zap.Logger) (*Evaluator, error) {
 		timeout:    timeout,
 		kinds:      kinds,
 		log:        log,
+		gate:       jevgate.New(nil, jevgate.Options{Log: log}),
 	}, nil
+}
+
+// SetGate makes the evaluator ask through g. Set it before the first call.
+func (e *Evaluator) SetGate(g *jevgate.Gate) {
+	if e != nil {
+		e.gate = g
+	}
+}
+
+// call is the one place a request is sent from.
+func (e *Evaluator) call(ctx context.Context, state any, qs jev.Questions) (*jev.Result, error) {
+	pass, err := e.gate.Enter(ctx, sizeOf(state, qs))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	callCtx, cancel := context.WithTimeout(ctx, e.timeout)
+	defer cancel()
+	res, err := e.client.Evaluate(callCtx, state, qs)
+	var used *jev.Usage
+	if res != nil {
+		used = &res.Usage
+	}
+	pass.Done(context.WithoutCancel(ctx), used, err, err != nil && ctx.Err() != nil)
+	return res, err
+}
+
+// sizeOf guesses a question's tokens, on the high side. The answer says what
+// they were.
+func sizeOf(parts ...any) int64 {
+	n := 0
+	for _, p := range parts {
+		b, _ := json.Marshal(p)
+		n += len(b)
+	}
+	return int64(n/3 + 1)
 }
 
 // SetSink installs the verdict recorder.
@@ -146,27 +182,21 @@ func (e *Evaluator) Screen(ctx context.Context, evt bus.Event, hint Hint) Verdic
 	if e.kinds != nil && !e.kinds[string(evt.Kind)] {
 		return openVerdict("kind not screened")
 	}
-	if e.breakerOpen() {
-		return openVerdict("reflex breaker open")
-	}
-
 	started := time.Now()
-	callCtx, cancel := context.WithTimeout(ctx, e.timeout)
-	defer cancel()
-
-	res, err := e.client.Evaluate(callCtx, StateOf(evt, hint), Sheet())
+	res, err := e.call(jevgate.For(ctx, jevgate.Screening, 0), StateOf(evt, hint), Sheet())
+	if errors.Is(err, ErrUnavailable) {
+		return openVerdict("not asked: " + err.Error()) // no call was made
+	}
 	elapsed := time.Since(started)
 
 	var v Verdict
 	if err != nil {
-		e.recordFailure()
 		e.failed.Add(1)
 		v = openVerdict("evaluate: " + err.Error())
 		e.log.Warn("reflex could not screen an event; handling it the old way",
 			zap.String("kind", string(evt.Kind)), zap.String("event", evt.ID),
 			zap.Duration("elapsed", elapsed), zap.Error(err))
 	} else {
-		e.recordSuccess()
 		v = Decide(res, hint, e.thresholds)
 		e.tokens.Add(int64(res.Usage.InputTokens))
 		v.InputTokens = res.Usage.InputTokens
@@ -202,19 +232,13 @@ func (e *Evaluator) Ask(ctx context.Context, state any, qs jev.Questions) (*jev.
 	if e == nil || e.client == nil {
 		return nil, ErrUnavailable
 	}
-	if e.breakerOpen() {
-		return nil, ErrUnavailable
-	}
-	callCtx, cancel := context.WithTimeout(ctx, e.timeout)
-	defer cancel()
-
-	res, err := e.client.Evaluate(callCtx, state, qs)
+	res, err := e.call(ctx, state, qs)
 	if err != nil {
-		e.recordFailure()
-		e.failed.Add(1)
+		if !errors.Is(err, ErrUnavailable) {
+			e.failed.Add(1)
+		}
 		return nil, err
 	}
-	e.recordSuccess()
 	e.screened.Add(1)
 	e.tokens.Add(int64(res.Usage.InputTokens))
 	return res, nil
@@ -226,7 +250,7 @@ var ErrUnavailable = errors.New("reflex: unavailable")
 
 // Available reports whether a screening would actually reach the model.
 func (e *Evaluator) Available() bool {
-	return e != nil && e.client != nil && !e.breakerOpen()
+	return e != nil && e.client != nil && e.gate.Open()
 }
 
 // Stats is the status view.
@@ -248,32 +272,8 @@ func (e *Evaluator) Stats() Stats {
 		Dropped:     e.dropped.Load(),
 		Failed:      e.failed.Load(),
 		InputTokens: e.tokens.Load(),
-		BreakerOpen: e.breakerOpen(),
+		BreakerOpen: !e.gate.Open(),
 	}
-}
-
-func (e *Evaluator) breakerOpen() bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return time.Now().Before(e.openUnti)
-}
-
-func (e *Evaluator) recordFailure() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.failures++
-	if e.failures >= breakerTrip {
-		e.openUnti = time.Now().Add(breakerCooldown)
-		e.failures = 0
-		e.log.Warn("reflex is failing; pausing screening",
-			zap.Duration("cooldown", breakerCooldown))
-	}
-}
-
-func (e *Evaluator) recordSuccess() {
-	e.mu.Lock()
-	e.failures = 0
-	e.mu.Unlock()
 }
 
 // Thresholds reports the cuts this evaluator is using, for the status view.

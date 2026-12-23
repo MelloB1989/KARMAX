@@ -15,6 +15,7 @@ const (
 	PayloadAudience      = "audience"
 	PayloadAddressedToUs = "addressed_to_us"
 	PayloadThread        = "thread"
+	PayloadInThread      = "in_thread" // the thread is one of the channel's own, not a quoted message
 	// PayloadSenderUnverified is set when nothing vouches for the sender.
 	PayloadSenderUnverified = "sender_unverified"
 )
@@ -31,12 +32,17 @@ func Envelope(ch Channel, msg Message) InboundMessage {
 	if chat := strings.TrimSpace(msg.ChannelID); chat != "" {
 		conv = bus.Conversation{Channel: kind, ID: ch.ID() + "/" + chat, Person: msg.SenderID}
 	}
+	thread := msg.ThreadID
+	if thread == "" {
+		thread = msg.ReplyToID
+	}
 	return InboundMessage{
 		ID:            msg.ID,
 		Channel:       kind,
 		Account:       ch.ID(),
 		Conversation:  conv,
-		Thread:        msg.ReplyToID,
+		Thread:        thread,
+		InThread:      msg.ThreadID != "",
 		From:          Sender{ID: msg.SenderID, Handle: msg.SenderName, Unverified: msg.SenderUnverified},
 		Audience:      audienceOf(msg),
 		AddressedToUs: msg.AddressedToUs,
@@ -69,6 +75,9 @@ func envelopePayload(evt bus.Event, in InboundMessage) bus.Event {
 	evt.Payload[PayloadAudience] = string(in.Audience)
 	evt.Payload[PayloadAddressedToUs] = in.AddressedToUs
 	evt.Payload[PayloadThread] = in.Thread
+	if in.InThread {
+		evt.Payload[PayloadInThread] = true
+	}
 	if in.From.Unverified {
 		// Whatever the adapter's metadata claimed, an unverified sender is
 		// nobody known: not the operator, no role, no person.
@@ -92,6 +101,7 @@ func InboundFromEvent(evt bus.Event) (InboundMessage, bool) {
 		Account:       str(PayloadAccount),
 		Conversation:  conv,
 		Thread:        str(PayloadThread),
+		InThread:      p[PayloadInThread] == true,
 		Audience:      ParseAudience(str(PayloadAudience)),
 		AddressedToUs: addressed,
 		Revision:      Revision{Kind: RevisionNew},

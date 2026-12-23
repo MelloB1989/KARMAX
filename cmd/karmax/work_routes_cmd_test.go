@@ -13,12 +13,13 @@ func TestWorkRoutesCommand(t *testing.T) {
 		Route:      work.Route{ID: "rt_1", EventID: "e2", Chosen: "w_1", P: .91, How: work.Judged},
 		EventTitle: "the lift again", Item: "w_1", ItemTitle: "the lift is broken",
 		Links: []workroute.Linked{{Item: "w_2", P: .88, Title: "the stairs"}},
+		Words: &workroute.Words{Event: workroute.Said{From: "Asha", Text: "it stopped\nagain"}, Item: []workroute.Said{{From: "Ravi", Text: "it is stuck"}}},
 	}}}
-	out, path, _, err := runWork(t, answer, "routes", "--unmarked", "--joins")
+	out, path, _, err := runWork(t, answer, "routes", "--unmarked", "--joins", "--words")
 	if err != nil || path != "GET /api/work/routes" {
 		t.Fatalf("%s %v", path, err)
 	}
-	for _, want := range []string{"rt_1", "e2", "w_1", "P=0.91", "the lift again", "the lift is broken", "w_2", "the stairs"} {
+	for _, want := range []string{"rt_1", "e2", "w_1", "P=0.91", "the lift again", "the lift is broken", "w_2", "the stairs", "Asha: it stopped again", "Ravi: it is stuck"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in\n%s", want, out)
 		}

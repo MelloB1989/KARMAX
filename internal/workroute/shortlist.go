@@ -42,7 +42,8 @@ type pooled struct {
 }
 
 // offered are the states an event may be asked about. A finished matter can go
-// on, and the record then opens it again; a dropped one was called no work.
+// on, but only its own ref opens it again: a judgement links to it, or every
+// "thanks" would. A dropped one was called no work.
 var offered = []work.State{work.Open, work.Active, work.Blocked, work.Done, work.Folding, work.Folded}
 
 // shortlist is at most Policy.Shortlist recent items of the boundary, best
@@ -64,7 +65,7 @@ func (r *Router) shortlist(ctx context.Context, boundary string, ev Event, h hin
 	for i, p := range pool {
 		c := candidate{item: p.it.ID, title: p.it.Title, kind: string(p.it.Kind), last: p.last,
 			justBefore: p.it.ID == before, hint: h[p.it.ID], first: p.first}
-		c.linkOnly = ev.Object || differs(ev, p.it) || r.closed(ev, p.it)
+		c.linkOnly = ev.Object || ev.Unverified || !p.it.Status.Live() || differs(ev, p.it) || r.closed(ev, p.it)
 		weight := weightElse
 		if ev.Chat() != "" && p.chats[ev.Chat()] {
 			weight = weightRecent
@@ -245,9 +246,9 @@ func (r *Router) meaning(ctx context.Context, ev Event, pool []pooled) []float64
 	if r.o.Embed == nil {
 		return nil
 	}
-	texts := []string{short(ev.Text, 2000)}
+	texts := []string{short(r.o.Filter(ev.Text), 2000)}
 	for _, p := range pool {
-		texts = append(texts, short(p.words(), 2000))
+		texts = append(texts, short(r.o.Filter(p.words()), 2000))
 	}
 	ctx, cancel := context.WithTimeout(ctx, askTimeout)
 	defer cancel()

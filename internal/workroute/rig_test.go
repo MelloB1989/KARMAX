@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/jevgate"
 	"github.com/MelloB1989/karmax/internal/sources"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/work"
@@ -71,7 +72,8 @@ func (s *step) with(k string, v any) *step {
 func (s *step) knownWrong(right string) *step { s.known = right; return s }
 
 type rig struct {
-	told    []Outage
+	gate    *jevgate.Gate
+	told    []jevgate.Outage
 	tellErr error
 	ids     map[int]string // event ids of the steps
 	prefix  string         // of the ids of events that are no step
@@ -102,13 +104,25 @@ func newRig(t testing.TB) *rig {
 	return g
 }
 
+// options asks the recorded answers through a real gate, as the daemon does.
 func (g *rig) options(p Policy) Options {
-	return Options{Decide: g.decide, Words: g.words, Policy: p, Now: g.clock.Now, Model: "jev-1.14.0", Tell: func(_ context.Context, o Outage) error {
+	gate := jevgate.New(g.st, jevgate.Options{Now: g.clock.Now, Tell: func(_ context.Context, o jevgate.Outage) error {
 		if g.tellErr == nil {
 			g.told = append(g.told, o)
 		}
 		return g.tellErr
-	}}
+	}})
+	g.gate = gate
+	return Options{Words: g.words, Policy: p, Now: g.clock.Now, Model: "jev-1.14.0",
+		Decide: func(ctx context.Context, state any, qs loopkit.Questions) (*loopkit.Decision, error) {
+			pass, err := gate.Enter(ctx, 0)
+			if err != nil {
+				return nil, err
+			}
+			d, err := g.decide(ctx, state, qs)
+			pass.Done(ctx, nil, err, false)
+			return d, err
+		}}
 }
 
 // restart is a new process on the same database.
@@ -316,4 +330,14 @@ func (g *rig) routes() []work.Route {
 		g.t.Fatal(err)
 	}
 	return rs
+}
+
+// spend uses up calls of routing's day.
+func (g *rig) spend(n int64) {
+	g.t.Helper()
+	if err := g.st.WorkTx(func(t *store.WorkTx) error {
+		return t.AddJevSpend(store.JevSpend{Day: g.clock.Now().UTC().Format("2006-01-02"), Use: string(jevgate.Routing), Calls: n})
+	}); err != nil {
+		g.t.Fatal(err)
+	}
 }

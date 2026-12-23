@@ -117,11 +117,12 @@ func TestAnUnpaidDecisionServiceReachesTheOperator(t *testing.T) {
 	rt := selfcareRuntime(t)
 	rt.log = tappedLog()
 	var err error
-	rt.reflex, err = reflex.New(reflex.Config{Enabled: true, APIKey: "test-key", BaseURL: srv.URL, Timeout: 2 * time.Second}, rt.log)
-	if err != nil || rt.reflex == nil {
+	rt.cfg.Reflex = reflex.Config{Enabled: true, APIKey: "test-key", BaseURL: srv.URL, Timeout: 2 * time.Second}
+	if err = rt.openReflex(); err != nil || rt.reflex == nil {
 		t.Fatalf("reflex: %v, %v", rt.reflex, err)
 	}
 	h := rt.newSelfcare()
+	rt.selfcare = h
 	if h == nil || h.checker == nil {
 		t.Fatal("no checker")
 	}
@@ -188,9 +189,9 @@ func TestADecisionServiceThatIsDownIsOneFault(t *testing.T) {
 	rt := selfcareRuntime(t)
 	rt.log = tappedLog()
 	var err error
-	rt.reflex, err = reflex.New(reflex.Config{Enabled: true, APIKey: "test-key", BaseURL: srv.URL, Timeout: 2 * time.Second,
-		Kinds: []string{string(bus.EventCommsMessage)}}, rt.log)
-	if err != nil {
+	rt.cfg.Reflex = reflex.Config{Enabled: true, APIKey: "test-key", BaseURL: srv.URL, Timeout: 2 * time.Second,
+		Kinds: []string{string(bus.EventCommsMessage)}}
+	if err = rt.openReflex(); err != nil {
 		t.Fatal(err)
 	}
 	h := rt.newSelfcare()

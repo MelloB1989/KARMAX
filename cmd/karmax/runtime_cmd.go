@@ -271,6 +271,7 @@ func newDoctorCmd() *cobra.Command {
 			}
 
 			workDoctor(os.Stdout) // work_doctor.go; silent unless KARMAX_WORK is set
+			jevDoctor(os.Stdout)
 
 			fmt.Println()
 			fmt.Println("Loops & build environment (for `karmax loops`):")

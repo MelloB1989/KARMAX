@@ -350,6 +350,7 @@ func (c *Channel) deliver(ctx context.Context, user, channel, text, ts, threadTS
 		Content:     text,
 		Direction:   comms.Inbound,
 		ReplyToID:   threadTS,
+		ThreadID:    threadTS,
 		Timestamp:   time.Now(),
 		Metadata:    map[string]any{"slack_channel": channel, "thread_ts": threadTS},
 		Audience:    audience,

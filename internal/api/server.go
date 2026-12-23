@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"github.com/MelloB1989/karmax/internal/jevgate"
 
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
 
@@ -38,6 +39,7 @@ const Version = "0.2.0"
 // Server is the HTTP API the KARMAX phone app talks to. It binds to 0.0.0.0 so
 // it is reachable over both the LAN and Tailscale.
 type Server struct {
+	jev   func(days int) (jevgate.Status, error) // jev.go
 	addr  string
 	port  int
 	token string
@@ -285,6 +287,7 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 	srv.registerDeviceRoutes(mux)
 	srv.registerAskRoutes(mux)
 	srv.registerWorkRoutes(mux)
+	mux.HandleFunc("GET /api/jev", srv.auth(srv.handleJev))
 
 	srv.httpSrv = &http.Server{
 		Addr:              addr,

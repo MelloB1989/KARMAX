@@ -85,18 +85,13 @@ const (
 	// needs about 450 calls a day at 1.15 a decision, so this is twice that.
 	// Past it, events are placed by facts alone.
 	CallsPerDay = 1000
-	// reaskShare is how much of the day's calls may go to events the model
-	// missed earlier, so that catching up never starves new ones.
-	reaskShare = 0.5
+	// reaskPercent and objectPercent are where two kinds of question stop, so
+	// that messages always have calls left: events the model missed earlier,
+	// and objects, which can only be linked.
+	reaskPercent  = 50
+	objectPercent = 30
 	// ReaskEvery is the pace at which missed events are asked about again.
 	ReaskEvery = 10 * time.Second
-
-	// pauseDenied follows "no credits" or a refused key, which only a person
-	// can mend: one call every few minutes finds out whether they have.
-	pauseDenied = 5 * time.Minute
-	// pauseFailing follows failTrip failures in a row of any other kind.
-	pauseFailing = time.Minute
-	failTrip     = 3
 )
 
 // What the numbers above do not cover.

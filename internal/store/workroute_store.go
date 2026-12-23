@@ -152,3 +152,22 @@ func (s *Store) LoopRunStatus(id string) (status string, found bool, err error) 
 	}
 	return status, err == nil, err
 }
+
+// PurgeDecisions removes the decisions and route lines of events that went with
+// their item, and those older than before of events that never had one.
+func (t *WorkTx) PurgeDecisions(before int64, unrouted string) error {
+	// Read first, so that it fails at once while another process writes.
+	if _, err := t.DecisionCounts(before); err != nil {
+		return err
+	}
+	if _, err := t.q.Exec(`DELETE FROM work_decisions WHERE (applied = 0 OR how = ?) AND at < ?`, unrouted, before); err != nil {
+		return err
+	}
+	if _, err := t.q.Exec(`DELETE FROM work_decisions WHERE applied = 1 AND how <> ?
+AND NOT EXISTS (SELECT 1 FROM work_events e WHERE e.event_id = work_decisions.event_id)`, unrouted); err != nil {
+		return err
+	}
+	_, err := t.q.Exec(`DELETE FROM work_routes
+WHERE NOT EXISTS (SELECT 1 FROM work_events e WHERE e.event_id = work_routes.event_id)`)
+	return err
+}

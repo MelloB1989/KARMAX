@@ -28,6 +28,9 @@ type Message struct {
 	Content     string
 	Direction   MessageDirection
 	ReplyToID   string
+	// ThreadID is set by channels with threads: the thread the message is in,
+	// by its own id or its first message's. A quote is not one.
+	ThreadID    string
 	Attachments []Attachment
 	Metadata    map[string]any
 	Timestamp   time.Time
@@ -219,6 +222,7 @@ type InboundMessage struct {
 	ID, Channel, Account string
 	Conversation         bus.Conversation
 	Thread               string
+	InThread             bool // Thread is a thread of the channel's own, not a quoted message
 	From                 Sender
 	Audience             Audience
 	AddressedToUs        bool

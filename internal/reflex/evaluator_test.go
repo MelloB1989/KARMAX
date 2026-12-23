@@ -11,6 +11,7 @@ import (
 
 	"github.com/MelloB1989/karma/ai/jev"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/jevgate"
 	"go.uber.org/zap"
 )
 
@@ -32,6 +33,7 @@ func stubJev(t *testing.T, handler http.HandlerFunc) *Evaluator {
 	return &Evaluator{
 		client: client, thresholds: DefaultThresholds,
 		timeout: 2 * time.Second, log: zap.NewNop(),
+		gate: jevgate.New(nil, jevgate.Options{}),
 	}
 }
 
@@ -140,20 +142,21 @@ func TestScreenFailsOpenOnGarbage(t *testing.T) {
 
 // The breaker is what stops an outage costing one timeout per event.
 func TestBreakerStopsCallingAfterRepeatedFailures(t *testing.T) {
+	const trips = 3
 	var calls atomic.Int32
 	e := stubJev(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		http.Error(w, `{"error":{"message":"down"}}`, http.StatusInternalServerError)
 	})
 	evt := bus.NewEvent(bus.EventCommsMessage, "a", nil)
-	for i := 0; i < breakerTrip+3; i++ {
+	for i := 0; i < trips+3; i++ {
 		v := e.Screen(context.Background(), evt, Hint{})
 		if !v.FailedOpen {
 			t.Fatal("every one of these must fail open")
 		}
 	}
-	if got := calls.Load(); got > breakerTrip {
-		t.Errorf("made %d calls, want the breaker to stop at %d", got, breakerTrip)
+	if got := calls.Load(); got > trips {
+		t.Errorf("made %d calls, want the breaker to stop at %d", got, trips)
 	}
 	if !e.Stats().BreakerOpen {
 		t.Error("the breaker should read as open")

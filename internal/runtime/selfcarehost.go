@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,10 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/loopinstall"
 	"github.com/MelloB1989/karmax/internal/recipes"
-	"github.com/MelloB1989/karmax/internal/reflex"
 	"github.com/MelloB1989/karmax/internal/selfcare"
 	"github.com/MelloB1989/karmax/internal/work"
 	"go.uber.org/zap"
@@ -56,17 +53,6 @@ func (rt *KarmaxRuntime) newSelfcare() *selfcareHost {
 	dir := filepath.Join(rt.stateDir(), "selfcare")
 	log := rt.log.Named("selfcare")
 	h := &selfcareHost{rt: rt, keeper: selfcare.NewKeeper(rt.store, filepath.Join(dir, "versions"), log), config: runningConfig(rt.stateDir())}
-
-	// Every event is screened, so this hears of an outage at once. A verdict
-	// without a call (switched off, cooling down) says nothing about it.
-	rt.reflex.SetSink(func(_ bus.Event, v reflex.Verdict) {
-		switch {
-		case !v.FailedOpen:
-			selfcare.Called(decisionModel, nil)
-		case v.Elapsed > 0 && !strings.Contains(v.Reason, context.Canceled.Error()):
-			selfcare.Called(decisionModel, errors.New(strings.TrimPrefix(v.Reason, "evaluate: ")))
-		}
-	})
 
 	build, code := thisBuild()
 	c, err := selfcare.New(selfcare.Options{

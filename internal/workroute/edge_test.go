@@ -188,8 +188,7 @@ var edges = []edge{
 		say("wa:acme/ops", "Ravi", "by the way, are you free for lunch?", days).quotes(0).chose(0, .19)}},
 	{"quotes", "as text, two hours old, to start something else", []*step{
 		say("wa:acme/ops", "Asha", "who books the hall?", 0),
-		say("wa:acme/ops", "Ravi", "by the way, are you free for lunch?", 2*hour).quotesWords(0).
-			fact(0).knownWrong("a new item: a fresh quote is taken as a fact, which was right 76 of 76 times on real messages")}},
+		say("wa:acme/ops", "Ravi", "by the way, are you free for lunch?", 2*hour).quotesWords(0).chose(0, .19)}},
 	{"quotes", "as text, five days old, the same matter", []*step{
 		say("wa:acme/ops", "Asha", "who books the hall?", 0),
 		say("wa:acme/ops", "Ravi", "done now", 5*days).quotesWords(0).chose(0, .93).joins(0)}},
@@ -206,8 +205,8 @@ var edges = []edge{
 		say("wa:acme/ops", "Ravi", "ok", hour).quotes(1).fact(0)}},
 	{"quotes", "of a reply", []*step{
 		say("wa:acme/ops", "Asha", "who books the hall?", 0),
-		say("wa:acme/ops", "Ravi", "I will, tomorrow", 9*minute).quotesWords(0).fact(0),
-		say("wa:acme/ops", "Asha", "thanks", 9*minute).quotesWords(1).fact(0)}},
+		say("wa:acme/ops", "Ravi", "I will, tomorrow", 9*minute).quotesWords(0).chose(0, .92).joins(0),
+		say("wa:acme/ops", "Asha", "thanks", 9*minute).quotesWords(1).chose(0, .90).joins(0)}},
 
 	// Alarms, and objects that replace others.
 	{"objects", "a flapping alarm", []*step{

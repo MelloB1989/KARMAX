@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -13,14 +12,11 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/memory"
-	"github.com/MelloB1989/karmax/internal/reflex"
 	"github.com/MelloB1989/karmax/internal/safety"
-	"github.com/MelloB1989/karmax/internal/selfcare"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/internal/work"
 	"github.com/MelloB1989/karmax/internal/workroute"
-	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"go.uber.org/zap"
 )
 
@@ -93,9 +89,10 @@ func (rt *KarmaxRuntime) startWork(ctx context.Context) {
 	if rt.api != nil {
 		rt.api.SetWork(svc)
 		rt.api.SetWorkAsk(asks.ask)
+		rt.api.SetWorkWords(workWords(rt.store), workFilter)
 	}
 	router := workroute.New(svc, rt.store, workroute.Options{
-		Decide: rt.workDecider(log), Words: workWords(rt.store), Tell: rt.tellOutage,
+		Decide: rt.workDecider(log), Words: workWords(rt.store), Filter: workFilter,
 		Model: strings.TrimSpace(os.Getenv("KARMAX_WORK_MODEL")), Log: log,
 	})
 	log.Info("placing events on work items", zap.String("mode", string(st.Mode)), zap.Int("calls_per_day", workroute.CallsPerDay))
@@ -125,22 +122,6 @@ func everyMinute(ctx context.Context, f func(context.Context)) {
 			f(ctx)
 		}
 	}
-}
-
-// tellOutage says once that the decision model refuses the account, and once
-// that it answers again. With the self-check on, a bill to pay is told by that:
-// it hears of every call (selfcare.Called) and would say it a second time.
-func (rt *KarmaxRuntime) tellOutage(_ context.Context, o workroute.Outage) error {
-	at := func(t time.Time) string { return t.Local().Format("2 Jan 15:04") }
-	switch {
-	case !o.Until.IsZero():
-		return rt.tellOperator("The decision model answers again, since "+at(o.Until),
-			"It had stopped on "+at(o.Since)+": "+o.Reason+". What was missed is looked at again.")
-	case o.Reason == workroute.NoCredits && rt.selfcare != nil && rt.selfcare.checker != nil:
-		return nil
-	}
-	return rt.tellOperator("KARMAX needs you: the decision model refuses its account since "+at(o.Since),
-		"It says "+o.Reason+". Until that is put right, events are sorted by plain facts only and messages are handled without its judgement.")
 }
 
 // tellOperator reaches them without asking a model whether it is urgent: the
@@ -174,33 +155,14 @@ func (rt *KarmaxRuntime) wakeAgent(id, job, prompt, about string) error {
 // internal/safety with the memory writes; it replaces this one here.
 var workFilter = maskSecrets
 
-// workDecider asks the decision model over a client of its own. The one that
-// screens events pauses after a few failures, and routing's failures must not
-// pause it.
+// workDecider asks the decision model as routing: jevgate says which other uses
+// come before it.
 func (rt *KarmaxRuntime) workDecider(log *zap.Logger) workroute.Decider {
-	ev, err := reflex.New(rt.cfg.Reflex, log)
-	if err != nil || ev == nil {
-		log.Warn("no decision model; only facts put two events on one item", zap.Error(err))
+	if rt.reflex == nil {
+		log.Warn("no decision model; only facts put two events on one item")
 		return nil
 	}
-	return func(ctx context.Context, state any, questions loopkit.Questions) (*loopkit.Decision, error) {
-		encoded, err := json.Marshal(questions)
-		if err != nil {
-			return nil, err
-		}
-		qs, err := reflex.ParseQuestions(encoded)
-		if err != nil {
-			return nil, err
-		}
-		res, err := ev.Ask(ctx, state, qs)
-		if ctx.Err() == nil {
-			selfcare.Called(decisionModel, err)
-		}
-		if err != nil {
-			return nil, err
-		}
-		return decisionOf(res), nil
-	}
+	return rt.decide
 }
 
 func workWords(st *store.Store) func(context.Context, string) (workroute.Event, bool) {
@@ -252,12 +214,22 @@ func (w *workReader) catchUp(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Read first: such a write fails at once while another process holds the
+	// database, instead of holding up every write of this one until it is free.
+	keep := func(at int64) error {
+		return w.st.WorkTx(func(t *store.WorkTx) error {
+			if _, _, err := t.KVGet(workGroup, workPlace); err != nil {
+				return err
+			}
+			return t.KVSet(workGroup, workPlace, strconv.FormatInt(at, 10), 0)
+		})
+	}
 	at, err := strconv.ParseInt(v, 10, 64)
 	if !found || err != nil {
 		if at, err = w.st.LogHead(store.DefaultWorkspace); err != nil {
 			return err
 		}
-		return w.st.KVSet(workGroup, workPlace, strconv.FormatInt(at, 10), 0)
+		return keep(at)
 	}
 	for ctx.Err() == nil {
 		recs, err := w.st.LogEventsAfter(store.DefaultWorkspace, at, nil, workBatch) // a webhook may come under any kind
@@ -274,7 +246,7 @@ func (w *workReader) catchUp(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return nil // stopped halfway: the event is read again next time
 			}
-			if err := w.st.KVSet(workGroup, workPlace, strconv.FormatInt(at, 10), 0); err != nil {
+			if err := keep(at); err != nil {
 				return err
 			}
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/MelloB1989/karmax/internal/workroute"
 	"io"
 	"net/http"
 	"strconv"
@@ -44,6 +45,12 @@ func (s *Server) SetWork(svc work.Service) { s.work.svc = svc }
 // SetWorkPack and SetWorkRecall wire the two routes other packages answer.
 func (s *Server) SetWorkPack(h http.HandlerFunc)   { s.work.pack = h }
 func (s *Server) SetWorkRecall(h http.HandlerFunc) { s.work.recall = h }
+
+// SetWorkWords lets a review show what was said: words reads an event back from
+// the log, filter masks the secrets in it.
+func (s *Server) SetWorkWords(words func(ctx context.Context, busID string) (workroute.Event, bool), filter func(string) string) {
+	s.work.words, s.work.filter = words, filter
+}
 
 // WorkProposal is the kind of a proposal for a change to the record of work
 // that is the operator's alone. It is answered in their own chat and nowhere
@@ -99,6 +106,8 @@ type workRoutes struct {
 	ask          func(context.Context, WorkAsk) (WorkAsked, error)
 	svc          work.Service
 	pack, recall http.HandlerFunc
+	words        func(ctx context.Context, busID string) (workroute.Event, bool)
+	filter       func(string) string
 }
 
 func (s *Server) registerWorkRoutes(mux *http.ServeMux) {

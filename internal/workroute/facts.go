@@ -30,6 +30,13 @@ type Event struct {
 	// quoted or threaded-under message may be stored as.
 	MessageID string
 	ReplyTo   []string
+	// InThread: ReplyTo is the thread the message is in, which is one matter
+	// however old it is. Otherwise it quotes a message.
+	InThread bool
+	// Unverified: nobody vouches for who sent it. Nothing it names, quotes or
+	// answers puts it on an item; it is linked at most. named is what it names.
+	Unverified bool
+	named      []work.Mention
 
 	Text, From, Where string
 }
@@ -91,6 +98,9 @@ func FromBus(evt bus.Event) (Event, Skip) {
 	if !ev.Object {
 		ev.Mentions = mentioned(ev.Text)
 	}
+	if ev.Unverified {
+		ev.named, ev.Mentions, ev.Refs = ev.Mentions, nil, nil
+	}
 	return ev, ""
 }
 
@@ -102,7 +112,8 @@ func fromChat(evt bus.Event) (Event, Skip) {
 	str := func(k string) string { s, _ := evt.Payload[k].(string); return strings.TrimSpace(s) }
 	from := first(in.From.Handle, in.From.ID)
 	name := first(str("chat_name"), from)
-	ev := Event{MessageID: in.ID, Text: in.Text, From: from, Where: in.Channel + " " + string(in.Audience) + " chat " + name}
+	ev := Event{MessageID: in.ID, Text: in.Text, From: from, Where: in.Channel + " " + string(in.Audience) + " chat " + name,
+		Unverified: in.From.Unverified}
 	ev.Event = work.Event{
 		ID: evt.ID, At: in.At, What: in.Channel + " message", Title: chatTitle(in.Channel, name, from),
 		Audience: in.Conversation.Key(),
@@ -118,6 +129,11 @@ func fromChat(evt bus.Event) (Event, Skip) {
 		if bare := str("wacli_message_id"); bare != "" && strings.HasSuffix(in.ID, bare) {
 			ev.ReplyTo = append(ev.ReplyTo, strings.TrimSuffix(in.ID, bare)+to)
 		}
+	}
+	// In a direct chat a thread is only how the channel files its messages.
+	if in.InThread && in.Thread != "" && in.Audience != comms.AudienceDM {
+		ev.InThread, ev.ReplyTo = true, []string{in.Thread}
+		ev.Refs = []work.Ref{{Kind: work.RefThread, Key: in.Conversation.Key() + "/" + in.Thread}}
 	}
 	return ev, ""
 }
@@ -162,7 +178,7 @@ func fromAccount(evt bus.Event, src sources.Event) (Event, Skip) {
 		ev.Object = true
 		ev.Arrival.Owners = keys(repoOwner(src.URL, repo))
 		if number > 0 {
-			ev.Refs = []work.Ref{work.PRRef(repo, number)}
+			ev.Refs = []work.Ref{prRef(src.URL, repo, number)}
 		} else if hasConv {
 			ev.Refs = []work.Ref{{Kind: work.RefThread, Key: conv.Key()}}
 		}
@@ -227,7 +243,7 @@ func fromTracker(evt bus.Event) (Event, Skip) {
 	ev.Event = work.Event{At: evt.Timestamp, What: strings.TrimSpace(source + " " + str("kind") + " " + str("action")),
 		Title: strings.TrimSpace(str("title") + " (" + project + ref + ")"), Audience: work.AudienceOperator}
 	if n, err := strconv.Atoi(strings.TrimPrefix(ref, "#")); err == nil && strings.Contains(project, "/") {
-		ev.Refs = []work.Ref{work.PRRef(project, n)}
+		ev.Refs = []work.Ref{prRef(str("url"), project, n)}
 		ev.Arrival.Owners = keys(repoOwner(str("url"), project))
 	} else {
 		ev.Title = strings.TrimSpace(str("title") + " (" + ref + ")")
@@ -306,7 +322,7 @@ func fromHook(evt bus.Event, route string, body map[string]any) (Event, Skip) {
 	if m := reObjectURL.FindStringSubmatch(first(address, str("html_url", "url", "link"))); m != nil {
 		n, _ := strconv.Atoi(m[4])
 		repo := m[2] + "/" + m[3]
-		ev.Refs = []work.Ref{work.PRRef(repo, n)}
+		ev.Refs = []work.Ref{prRef(m[0], repo, n)}
 		ev.Arrival.Owners = keys(repoOwner(m[0], repo))
 		noun, id = "pull request", fmt.Sprintf("%s#%d", repo, n)
 	} else if noun == "" {
@@ -329,23 +345,38 @@ func mentioned(text string) []work.Mention {
 	seen := map[work.Ref]bool{}
 	for _, m := range reObjectURL.FindAllStringSubmatch(text, 20) {
 		n, err := strconv.Atoi(m[4])
-		ref := work.PRRef(m[2]+"/"+m[3], n)
+		ref := prRef(m[0], m[2]+"/"+m[3], n)
 		if err != nil || seen[ref] {
 			continue
 		}
 		seen[ref] = true
-		out = append(out, work.Mention{Ref: ref, Owners: keys(work.OwnerKey(m[1], m[2]))})
+		out = append(out, work.Mention{Ref: ref, Owners: keys(repoOwner(m[0], m[2]+"/"))})
 	}
 	return out
 }
 
-func repoOwner(address, repo string) string {
-	host := "github.com"
+const github = "github.com"
+
+// repoHost is where a repository is, by an address on it.
+func repoHost(address string) string {
 	if u, err := url.Parse(address); err == nil && u.Hostname() != "" {
-		host = strings.TrimPrefix(u.Hostname(), "api.")
+		return strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(u.Hostname()), "api."), "www.")
 	}
+	return github
+}
+
+func repoOwner(address, repo string) string {
 	owner, _, _ := strings.Cut(repo, "/")
-	return work.OwnerKey(host, owner)
+	return work.OwnerKey(repoHost(address), owner)
+}
+
+// prRef names a pull request or issue. acme/web#7 on another host is another
+// one, so the host is part of its name; without a host it is GitHub's.
+func prRef(address, repo string, number int) work.Ref {
+	if h := repoHost(address); h != github {
+		repo = h + "/" + repo
+	}
+	return work.PRRef(repo, number)
 }
 
 func chatTitle(channel, name, from string) string {
