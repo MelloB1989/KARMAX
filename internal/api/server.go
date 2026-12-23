@@ -509,7 +509,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	reply, err := ag.Chat(ctx, req.Message)
+	reply, err := ag.Chat(memory.WithSource(ctx, memory.Internal("app")), req.Message)
 	if err != nil {
 		s.log.Error("api chat failed", zap.String("agent", ag.Def().ID), zap.Error(err))
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -765,7 +765,7 @@ func (s *Server) actOnDecision(p store.StoredProposal, decision, edit, note, by 
 				go func() {
 					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 					defer cancel()
-					if _, gerr := ag.Chat(ctx, prompt); gerr != nil {
+					if _, gerr := ag.Chat(memory.WithSource(ctx, memory.Internal("app")), prompt); gerr != nil {
 						s.log.Warn("proposal revision failed", zap.String("proposal", id), zap.Error(gerr))
 					}
 				}()
@@ -842,7 +842,7 @@ func (s *Server) runApproval(ctx context.Context, prompt string) (string, error)
 		return "", errors.New("no agent available")
 	}
 	since := time.Now().Truncate(time.Second)
-	reply, err := ag.Chat(ctx, prompt)
+	reply, err := ag.Chat(memory.WithSource(ctx, memory.Internal("app")), prompt)
 	ag.ReportTurn(since, reply)
 	return reply, err
 }
@@ -1098,7 +1098,10 @@ func (s *Server) memManager() *memory.Manager {
 func (s *Server) handleMemoryTree(w http.ResponseWriter, r *http.Request) {
 	ns := s.defaultNamespace()
 	// A missing tree (fresh namespace) is not an error — return an empty tree.
-	treeJSON, _ := s.mem.For("", ns).As(memory.TheOperator).Tree()
+	var treeJSON string
+	if s.mem != nil {
+		treeJSON, _ = s.mem.For("", ns).As(memory.TheOperator).Tree()
+	}
 	var tree any
 	if treeJSON != "" {
 		_ = json.Unmarshal([]byte(treeJSON), &tree)

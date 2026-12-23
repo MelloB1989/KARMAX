@@ -71,7 +71,8 @@ Writing:
   each namespace.
 - A document that holds facts of a chat gets one `aud:` tag, which says who may be told all of it.
 - A write that does not say where it came from is stored and logged as a warning, once per write.
-- Inside a turn, the turn's own actor and source win over what the caller put in.
+- Inside a turn, the turn's own actor and source win over what the caller put in. A loop's ask, the app's chat, an
+  approved action and what a call hands over are turns with a source too.
 - `person:` and `chat:` tags no longer choose the document a fact goes to, nor become its cues.
 - A fact that a chat said and that a longer fact of somebody else already contains is kept as a fact of its own.
 - What chat extraction makes of a private fact is stored as private.

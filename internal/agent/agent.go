@@ -1131,7 +1131,8 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 	// Whatever happens below, the turn's outcome is known when it returns.
 	defer req.settle()
 
-	recentMem, _ := a.memory.As(a.memorySource(evt).Asker()).Recent(a.ctx, recentMemoryInPrompt)
+	memCtx := memory.WithSource(a.ctx, a.memorySource(evt))
+	recentMem, _ := a.memory.As(memory.AskerFrom(memCtx)).Recent(memCtx, recentMemoryInPrompt)
 
 	// Build user prompt from event and context
 	userPrompt := buildPromptFromEvent(evt, recentMem)
@@ -1145,9 +1146,9 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 	// Retrieve relevant long-term context before complex requests.
 	// The model-driven retrieval runs for requests that look like they need it;
 	// every other turn with a subject gets a direct search, which costs no model.
-	retrievedCtx := a.buildProactiveMemoryContext(a.ctx, evt, userPrompt)
+	retrievedCtx := a.buildProactiveMemoryContext(memCtx, evt, userPrompt)
 	if retrievedCtx == "" {
-		retrievedCtx = a.buildRelatedMemoryContext(evt)
+		retrievedCtx = a.buildRelatedMemoryContext(memCtx, evt)
 	}
 
 	// Combine dynamic context and inject into the main session
@@ -1548,7 +1549,7 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	// text warrants one, else a direct search for what the text is about.
 	mc := a.buildProactiveMemoryContext(ctx, evt, text)
 	if mc == "" {
-		mc = a.buildRelatedMemoryContext(evt)
+		mc = a.buildRelatedMemoryContext(ctx, evt)
 	}
 	ic := a.buildIdentityContext()
 	opc := a.buildOperatingContext()

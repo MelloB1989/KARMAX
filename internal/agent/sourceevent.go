@@ -167,7 +167,7 @@ func relatedMemoryQueries(evt bus.Event) []string {
 // event needs one. For an account's event the subject comes first, because
 // memory files one document per subject; the title catches what is filed under
 // a different name.
-func (a *Agent) buildRelatedMemoryContext(evt bus.Event) string {
+func (a *Agent) buildRelatedMemoryContext(ctx context.Context, evt bus.Event) string {
 	queries := relatedMemoryQueries(evt)
 	if len(queries) == 0 || a.memory == nil {
 		return ""
@@ -180,7 +180,7 @@ func (a *Agent) buildRelatedMemoryContext(evt bus.Event) string {
 			continue
 		}
 		seen["q:"+q] = true
-		results, err := a.memory.As(a.memorySource(evt).Asker()).Search(a.ctx, memory.Query{Text: q, TopK: relatedMemoryLimit, Exact: true})
+		results, err := a.memory.As(memory.AskerFrom(ctx)).Search(ctx, memory.Query{Text: q, TopK: relatedMemoryLimit, Exact: true})
 		if err != nil {
 			continue
 		}

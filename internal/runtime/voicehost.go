@@ -23,7 +23,6 @@ import (
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/reflex"
-	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/voice"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
@@ -1188,6 +1187,10 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 				chain = append(chain, f.Model)
 			}
 		}
+		src := memory.Internal("voice")
+		if !operator {
+			src = memory.ChatSource("voice", "", call.Peer, call.Peer, "", time.Now())
+		}
 		// The brain gets the two memory verbs and nothing else. Lookup is a
 		// purpose-built fast read — the agent's own memory.retrieve is a
 		// sub-agent that traverses the index for seconds, which is a fine cost
@@ -1210,16 +1213,12 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 			// The orchestrator's own turn, with its own tools — the difference
 			// between the brain that talks and the agent that does.
 			delegate: func(ctx context.Context, request string) (string, error) {
-				out, _, err := a.ChatDetailed(ctx, request, nil)
+				out, _, err := a.ChatDetailed(memory.WithSource(ctx, src), request, nil)
 				return out, err
 			},
 		}
 		mem := rt.memory.For(a.Snapshot().Def.ID, m.namespace)
-		who := memory.TheOperator
-		if !operator {
-			who = memory.ChatSource("voice", "", call.Peer, call.Peer, "", time.Now()).Asker()
-		}
-		lookup := &voiceMemoryLookup{mem: mem, who: who}
+		lookup := &voiceMemoryLookup{mem: mem, who: src.Asker()}
 		chID, target := rt.operatorDM()
 		ref := &harnessRef{rt: rt}
 		// Every caller gets every tool, by the operator's choice.
@@ -1270,7 +1269,7 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 		// Synchronous on purpose: a few milliseconds of SQLite before the
 		// greeting buys most questions a zero-lookup answer, and a context set
 		// concurrently with the first turn would race the session.
-		brief := memoryBrief(mem, who)
+		brief := memoryBrief(mem, src.Asker())
 		if !operator {
 			brief = "Caller: " + call.Peer + " (" + notOperatorNote(call) + ")\n" + brief
 		}

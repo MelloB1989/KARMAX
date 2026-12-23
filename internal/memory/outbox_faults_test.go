@@ -43,11 +43,16 @@ func (r *outRig) tooLong(n int) {
 	}
 }
 
+// stored is how many facts in the store hold a text.
 func (r *outRig) stored(text string) int {
 	n := 0
 	r.st.set(func() {
 		for _, doc := range r.st.files {
-			n += strings.Count(doc, text)
+			for _, f := range splitFacts(doc) {
+				if strings.Contains(f.text(), text) {
+					n++
+				}
+			}
 		}
 	})
 	return n
@@ -332,10 +337,14 @@ func TestShown(t *testing.T) {
 
 func TestShownOnTheLocalStore(t *testing.T) {
 	m := localManager(t)
-	got, err := m.Save(context.Background(), fact("kestrel", kestrel))
-	if err != nil {
+	if err := m.Write(fact("kestrel", kestrel)); err != nil {
 		t.Fatal(err)
 	}
+	all, err := m.Recent(1)
+	if err != nil || len(all) != 1 {
+		t.Fatalf("%+v, %v", all, err)
+	}
+	got := all[0]
 	if !m.Shown(context.Background(), got.ID) || m.Shown(context.Background(), "nope") {
 		t.Error("shown says the wrong thing")
 	}
@@ -368,10 +377,9 @@ func TestWritesQueuedBeforeARollbackAreSentAfterIt(t *testing.T) {
 	r.clock.advance(24 * time.Hour)
 	r.restart(true)
 	r.settle()
-	doc := r.st.doc(kpath)
 	for _, want := range []string{"Kestrel is the billing service.", kestrel, "Kestrel has a new owner."} {
-		if strings.Count(doc, want) != 1 {
-			t.Errorf("%q is there %d times: %q", want, strings.Count(doc, want), doc)
+		if n := r.stored(want); n != 1 {
+			t.Errorf("%q is there %d times: %q", want, n, r.st.doc(kpath))
 		}
 	}
 	// What it wrote says nothing of where it came from, so it is the operator's.

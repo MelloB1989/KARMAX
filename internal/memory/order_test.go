@@ -176,7 +176,7 @@ func TestNotesComeInOneOrder(t *testing.T) {
 func TestCandidatesComeInOneOrder(t *testing.T) {
 	r := newOutRig(t)
 	for _, s := range []string{"d", "b", "f", "a", "e", "c"} {
-		r.st.files["facts/context/"+s+".md"] = "Kestrel release part " + s + "."
+		r.hold("facts/context/"+s+".md", "Kestrel release part "+s+".", Internal("test"))
 	}
 	r.save("one", "Kestrel release item one.")
 	r.save("two", "Kestrel release item two.")

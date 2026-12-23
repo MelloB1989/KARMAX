@@ -586,6 +586,7 @@ func (k *loopKit) Observe(ctx context.Context, prompt string) (string, error) {
 // WASM workflow hands the agent its own tools to answer with.
 func (k *loopKit) AskWithTools(ctx context.Context, prompt string, lent []tools.Tool) (string, error) {
 	prompt = k.withIdentity(prompt)
+	ctx = memory.WithSource(ctx, k.source())
 	ag, ok := k.rt.agents.Get(k.agentID)
 	if !ok || ag == nil {
 		return "", fmt.Errorf("agent %q unavailable", k.agentID)
@@ -770,13 +771,16 @@ func (k *loopKit) Remember(fact string) error {
 	return k.mem.Write(memory.LoopLog(k.loopName, fact))
 }
 
-// asker is who a run's answers go to: the chat whose message started it, else
-// the operator, whose loops these are.
-func (k *loopKit) asker() memory.Asker {
-	if chat := triggerChat(k.trigger); chat == "" || operatorsOwnChat(chat) {
-		return memory.TheOperator
+// source is where a run's work comes from: the chat whose message started it,
+// else the loop itself, which is the operator's.
+func (k *loopKit) source() memory.Source {
+	chat := triggerChat(k.trigger)
+	if chat == "" {
+		return memory.Internal(k.loopName)
 	}
-	return memory.SourceOf(bus.Event{Kind: bus.EventCommsMessage, Payload: k.trigger.Payload}).Asker()
+	s := memory.SourceOf(bus.Event{Kind: bus.EventCommsMessage, Payload: k.trigger.Payload})
+	s.Operator = operatorsOwnChat(chat)
+	return s
 }
 
 func (k *loopKit) Recall(query string, limit int) ([]string, error) {
@@ -786,7 +790,7 @@ func (k *loopKit) Recall(query string, limit int) ([]string, error) {
 	if limit <= 0 {
 		limit = 8
 	}
-	res, err := k.mem.As(k.asker()).Search(context.Background(), memory.Query{Text: query, TopK: limit})
+	res, err := k.mem.As(k.source().Asker()).Search(context.Background(), memory.Query{Text: query, TopK: limit})
 	if err != nil {
 		return nil, err
 	}
