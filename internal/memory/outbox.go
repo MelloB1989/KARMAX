@@ -807,7 +807,7 @@ func (o *outbox) overlay(namespace, query string, topK int, res []SearchResult, 
 		}
 		fresh = append(fresh, SearchResult{Entry: e, Score: score, Excerpt: truncate(e.Content, 200)})
 	}
-	slices.SortStableFunc(fresh, func(a, b SearchResult) int { return int(100*b.Score) - int(100*a.Score) })
+	slices.SortFunc(fresh, byScore)
 	out := append(opts.within(fresh), res...)
 	if topK > 0 && len(out) > topK {
 		out = out[:topK]

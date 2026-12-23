@@ -168,10 +168,22 @@ type Saved struct {
 	// ID is the queued write's handle. Of is the memory that already said the
 	// same, or that this one replaced, and Was what that one said.
 	ID, Of, Was string
+	// ExpiryLost: the entry was to end, and is stored for good.
+	ExpiryLost bool
 }
 
 // Save stores one memory and says what became of it.
 func (m *Manager) Save(ctx context.Context, entry MemoryEntry) (Saved, error) {
+	saved, err := m.save(ctx, entry)
+	if err == nil && saved.State != SaveSame && entry.ExpiresAt != nil && !m.KeepsExpiry(entry) {
+		saved.ExpiryLost = true
+		m.log.Warn("memory: the store does not keep an expiry here; this fact is stored for good",
+			zap.String("category", entry.Category), zap.Time("expiry", *entry.ExpiresAt))
+	}
+	return saved, err
+}
+
+func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 	// The choke point for every write path, which is where this belongs:
 	// poisoned memory is recalled later as trusted context, so a crafted message
 	// that gets remembered is worth more to an attacker than one that is read.
@@ -376,6 +388,7 @@ func (m *Manager) search(query string, topK int, opts SearchOpts) ([]SearchResul
 		}
 	}
 
+	settleTies(results)
 	return results, nil
 }
 
@@ -938,14 +951,7 @@ func (m *Manager) searchSemantic(query string, topK int, opts SearchOpts) ([]Sea
 		})
 	}
 
-	// Sort descending by score.
-	for i := 0; i < len(results); i++ {
-		for j := i + 1; j < len(results); j++ {
-			if results[j].Score > results[i].Score {
-				results[i], results[j] = results[j], results[i]
-			}
-		}
-	}
+	slices.SortFunc(results, byScore)
 
 	if m.remote != nil {
 		// These rows stopped changing when GitLoom became the store, and the

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -620,6 +621,7 @@ func (g *gitloomBackend) list(ctx context.Context, limit int, until time.Time) (
 			CreatedAt: updated, OccurredAt: m.OccurredAt,
 		})
 	}
+	slices.SortStableFunc(out, func(a, b MemoryEntry) int { return newestFirst(a.CreatedAt, b.CreatedAt, a.ID, b.ID) })
 	return out, nil
 }
 
@@ -850,6 +852,7 @@ func (g *gitloomBackend) hits(cctx context.Context, mems []gitloom.Memory) []Sea
 			Excerpt: truncate(excerpt, 200),
 		})
 	}
+	settleTies(out)
 	return out
 }
 

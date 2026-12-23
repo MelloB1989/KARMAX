@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/work/worktest"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func expiring(text string, until time.Time, s Source) MemoryEntry {
@@ -55,6 +57,28 @@ func TestAnExpiringMemoryIsANote(t *testing.T) {
 				t.Error("still recalled after it expired")
 			}
 		})
+	}
+}
+
+func TestAnExpiryIsNeverDroppedSilently(t *testing.T) {
+	until := time.Now().Add(48 * time.Hour)
+	for _, on := range []bool{true, false} {
+		for category, lost := range map[string]bool{"context": true, "task": false} {
+			r := newOutRig(t)
+			r.restart(on)
+			core, logs := observer.New(zap.WarnLevel)
+			r.m.log = zap.New(core)
+			e := expiring("Kestrel is frozen this week.", until, Internal("test"))
+			e.Category = category
+			got, err := r.m.Save(context.Background(), e)
+			if err != nil || got.ExpiryLost != lost || (logs.FilterMessageSnippet("expiry").Len() > 0) != lost {
+				t.Errorf("outbox %v, %s: %+v, %v, %d warnings", on, category, got, err, logs.Len())
+			}
+		}
+	}
+	m := localManager(t)
+	if got, err := m.Save(context.Background(), expiring("Kestrel is frozen.", until, Internal("test"))); err != nil || got.ExpiryLost {
+		t.Errorf("the local store keeps it: %+v, %v", got, err)
 	}
 }
 

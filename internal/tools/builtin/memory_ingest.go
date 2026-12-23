@@ -228,20 +228,14 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 		Source:     src,
 	}
 
-	extra := partialWarning
+	extra, noNote := partialWarning, ""
 	if expiresAt != nil {
 		note, err := mgr.AddNote(ctx, entry)
 		if err == nil {
 			return tools.SuccessResult(fmt.Sprintf("Noted until %s (%s): %s", expiresAt.Format("2006-01-02"), note.ID, truncateStr(content, 80))), nil
 		}
-		why := ""
 		if !errors.Is(err, memory.ErrNotesOff) {
-			why = fmt.Sprintf(" (a temporary note could not be kept: %v)", err)
-		}
-		if mgr.KeepsExpiry(entry) {
-			extra += fmt.Sprintf(" (expires %s)", expiresAt.Format("2006-01-02")) + why
-		} else {
-			extra += " The expiry was NOT kept: this is stored for good, so call memory.forget once it is over." + why
+			noNote = fmt.Sprintf(" (a temporary note could not be kept: %v)", err)
 		}
 	}
 
@@ -263,6 +257,12 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 	if replaces != nil {
 		extra += fmt.Sprintf(" It is close to an existing memory %s: %q. If this replaces it, call memory.forget id=%s.",
 			replaces.ID, truncateStr(stripTagPrefix(replaces.Content), 100), replaces.ID)
+	}
+	switch {
+	case saved.ExpiryLost:
+		extra += " The expiry was NOT kept: this is stored for good, so call memory.forget once it is over." + noNote
+	case expiresAt != nil:
+		extra += fmt.Sprintf(" (expires %s)", expiresAt.Format("2006-01-02")) + noNote
 	}
 	if pinned {
 		extra += " (pinned)"

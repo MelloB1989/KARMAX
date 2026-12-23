@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -91,9 +92,10 @@ const (
 )
 
 type held struct {
-	path string
-	fact docFact
-	at   time.Time
+	path   string
+	fact   docFact
+	at     time.Time
+	queued bool
 }
 
 // reconciled applies the decider's answer. done is false when the fact is new
@@ -139,17 +141,28 @@ func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int) []held
 		m.log.Warn("memory: could not look for what is already held", zap.Error(err))
 		return nil
 	}
+	ends := endsAsAWhole(PathFor(entry, nil))
 	var docs []string
+	add := func(path string) {
+		file, _, _ := strings.Cut(path, "#")
+		if file != "" && !isNote(file) && !IsLoopLogPath(file) && endsAsAWhole(file) == ends && !slices.Contains(docs, file) {
+			docs = append(docs, file)
+		}
+	}
+	// What is queued first, and by hand: the store does not know it yet, and a
+	// search finds it only by the words it shares. Most duplicates are written
+	// close together.
+	queued := map[string]bool{} // by document and fact
+	for _, r := range m.queuedNear(text, limit) {
+		add(r.Path)
+		for h := range hashesOf(r.added()) {
+			queued[r.Path+h] = true
+		}
+	}
 	for _, r := range found {
-		id := r.Entry.ID
-		if row, ok, _ := m.queuedRow(id); ok {
-			id = row.Path
+		if r.AsOf.IsZero() && r.Entry.Role != "memory" && !strings.HasPrefix(r.Entry.ID, outboxID) {
+			add(r.Entry.ID)
 		}
-		file, _, _ := strings.Cut(id, "#")
-		if file == "" || isNote(file) || !r.AsOf.IsZero() || r.Entry.Role == "memory" || IsLoopLogPath(file) || slices.Contains(docs, file) {
-			continue
-		}
-		docs = append(docs, file)
 	}
 	known, err := m.factSources(docs)
 	if err != nil {
@@ -164,16 +177,54 @@ func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int) []held
 		}
 		for _, f := range splitFacts(e.Content) {
 			if sameReach(known[docKey(m.namespace, d)][factHash(f.text())], entry.Source) {
-				out = append(out, held{path: d, fact: f, at: EventTime(*e)})
+				out = append(out, held{path: d, fact: f, at: EventTime(*e), queued: queued[d+factHash(f.text())]})
 			}
 		}
 	}
-	score := func(h held) int { return int(100 * matchScore(text, h.fact.header+" "+h.fact.body)) }
-	slices.SortStableFunc(out, func(a, b held) int { return score(b) - score(a) })
-	if len(out) > limit {
-		out = out[:limit]
+	score := func(h held) float64 { return matchScore(text, h.fact.header+" "+h.fact.body) }
+	slices.SortStableFunc(out, func(a, b held) int {
+		return cmp.Or(cmp.Compare(score(b), score(a)), newestFirst(a.at, b.at, a.path, b.path))
+	})
+	if len(out) <= limit {
+		return out
 	}
-	return out
+	// Up to half the places are for what is queued, or a long document that
+	// shares more words would crowd out a twin that shares few.
+	keep, room := make([]held, 0, limit), max(1, limit/2)
+	for _, h := range out {
+		if h.queued && len(keep) < room {
+			keep = append(keep, h)
+		}
+	}
+	taken := len(keep)
+	for _, h := range out {
+		if len(keep) == limit {
+			break
+		}
+		if !slices.Contains(keep[:taken], h) {
+			keep = append(keep, h)
+		}
+	}
+	return keep
+}
+
+// queuedNear are the queued facts closest to a text, nearest first, however
+// little they share with it.
+func (m *Manager) queuedNear(text string, limit int) []row {
+	m.mu.Lock()
+	out := m.remote.outboxed()
+	m.mu.Unlock()
+	if out == nil {
+		return nil
+	}
+	rows, err := out.unsaved(m.namespace)
+	if err != nil {
+		m.log.Warn("memory: could not read what is queued", zap.Error(err))
+	}
+	rows = slices.DeleteFunc(rows, func(r row) bool { return !r.adds() })
+	score := func(r row) float64 { return matchScore(text, r.body()) }
+	slices.SortFunc(rows, func(a, b row) int { return cmp.Or(cmp.Compare(score(b), score(a)), cmp.Compare(b.Seq, a.Seq)) })
+	return rows[:min(limit, len(rows))]
 }
 
 // sameReach reports that a fact from these sources and one from s are for the

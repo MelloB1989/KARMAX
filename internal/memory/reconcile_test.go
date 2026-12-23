@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -139,6 +140,45 @@ func TestReplacingAFactThatIsStillQueued(t *testing.T) {
 	r.settle()
 	if doc := r.st.doc(kpath); doc != monday {
 		t.Errorf("doc = %q", doc)
+	}
+}
+
+// Most duplicates are twins: two writers put down the same news within the
+// hour, each in its own words and under its own subject.
+func TestATwinStillQueuedIsShownWhateverItsWords(t *testing.T) {
+	r := newOutRig(t)
+	var b strings.Builder
+	for i := range 12 { // each shares more words with the news than its twin does
+		fmt.Fprintf(&b, "## Channel %d\n\nThe team channel says shipping day %d is the last weekday.\n\n", i, i)
+	}
+	r.st.files["facts/context/channel.md"] = strings.TrimSpace(b.String())
+	r.save("kestrel", kestrel)
+	r.save("osprey", "Osprey needs a new owner.")
+	d := &decider{verdict: VerdictSame, of: "Friday", p: 1}
+	r.m.reconcile = d
+	got := r.save("shipping", "Shipping day for Kestrel is now the last weekday, says the team channel.")
+	if got.State != SaveSame || got.Was != kestrel {
+		t.Errorf("%+v; the decider was shown %+v", got, d.shown)
+	}
+	r.pass() // sent, and not yet seen in the store
+	r.st.set(func() { delete(r.st.files, kpath) })
+	if got := r.save("shipping", "Shipping day for Kestrel is now the last weekday, says the team channel."); got.State != SaveSame {
+		t.Errorf("once sent: %+v", got)
+	}
+}
+
+// A document under incidents/ ends as a whole.
+func TestALastingFactDoesNotReplaceOneThatEnds(t *testing.T) {
+	r := newOutRig(t)
+	r.st.files["incidents/kestrel.md"] = kestrel
+	d := &decider{verdict: VerdictUpdates, of: "Friday", p: 1}
+	r.m.reconcile = d
+	if got := r.save("kestrel", monday); got.State != SaveQueued {
+		t.Errorf("%+v", got)
+	}
+	r.settle()
+	if r.st.doc("incidents/kestrel.md") != kestrel || r.st.doc(kpath) != monday {
+		t.Errorf("%q and %q", r.st.doc("incidents/kestrel.md"), r.st.doc(kpath))
 	}
 }
 

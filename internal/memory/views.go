@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -132,7 +132,7 @@ func (m *Manager) Older(ctx context.Context, cutoff time.Time, limit int) ([]Mem
 			out = append(out, e)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	slices.SortFunc(out, func(a, b MemoryEntry) int { return newestFirst(a.CreatedAt, b.CreatedAt, a.ID, b.ID) })
 	if len(out) > limit {
 		out = out[:limit]
 	}
@@ -588,5 +588,5 @@ func firstNonEmpty(vals ...string) string {
 
 // SortByOldest orders entries stalest-first, which is what a review wants.
 func SortByOldest(entries []MemoryEntry) {
-	sort.Slice(entries, func(i, j int) bool { return entries[i].CreatedAt.Before(entries[j].CreatedAt) })
+	slices.SortFunc(entries, func(a, b MemoryEntry) int { return newestFirst(b.CreatedAt, a.CreatedAt, a.ID, b.ID) })
 }

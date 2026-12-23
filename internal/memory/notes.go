@@ -96,8 +96,12 @@ func arrivalOf(s Source) work.Arrival {
 // KeepsExpiry reports whether the store would honour this memory's expiry as
 // a plain memory.
 func (m *Manager) KeepsExpiry(e MemoryEntry) bool {
-	return !m.HasRemote() || strings.HasPrefix(PathFor(e, nil), "incidents/")
+	return !m.HasRemote() || endsAsAWhole(PathFor(e, nil))
 }
+
+// endsAsAWhole reports a document of the only kind GitLoom expires, and then
+// with everything in it.
+func endsAsAWhole(path string) bool { return strings.HasPrefix(path, "incidents/") }
 
 func (m *Manager) forgetNote(ctx context.Context, id string) error {
 	n := m.noteStore()
@@ -131,7 +135,7 @@ func (m *Manager) withNotes(ctx context.Context, query string, topK int, res []S
 			found = append(found, SearchResult{Entry: e, Score: score, Excerpt: truncate(e.Content, 200)})
 		}
 	}
-	slices.SortStableFunc(found, func(a, b SearchResult) int { return int(100*b.Score) - int(100*a.Score) })
+	slices.SortFunc(found, byScore)
 	if found = opts.within(found); len(found) > maxNotes {
 		found = found[:maxNotes]
 	}
@@ -182,6 +186,8 @@ func (m *Manager) liveNotes(ctx context.Context) ([]work.Note, error) {
 		}
 		out = append(out, got...)
 	}
-	slices.SortStableFunc(out, func(a, b work.Note) int { return int(b.CreatedAt - a.CreatedAt) })
+	slices.SortFunc(out, func(a, b work.Note) int {
+		return newestFirst(time.Unix(a.CreatedAt, 0), time.Unix(b.CreatedAt, 0), a.ID, b.ID)
+	})
 	return out, nil
 }
