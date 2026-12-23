@@ -1,6 +1,7 @@
 package commstest
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/MelloB1989/karmax/internal/comms"
@@ -23,6 +24,9 @@ type Item struct {
 	Mention bool
 	// FromUs is true when the account itself wrote the item.
 	FromUs bool
+	// File names a file the item carries; with no Text, the item is the
+	// file alone.
+	File string
 }
 
 // Harness drives one channel through a fake of its provider.
@@ -72,6 +76,22 @@ var checks = map[comms.Capability]func(*testing.T, Harness){
 	comms.CapOrdering:        checkOrdering,
 	comms.CapNoSelfTurn:      checkNoSelfTurn,
 	comms.CapFullInbox:       checkFullInbox,
+	comms.CapTypedSend:       checkTypedSend,
+	comms.CapSendRecorded:    checkSendRecorded,
+	comms.CapThreadReply:     checkThreadReply,
+	comms.CapAttachments:     checkAttachments,
+}
+
+// A file sent without text still reaches KARMAX as an entry that says so.
+func checkAttachments(t *testing.T, h Harness) {
+	in, ok := h.Deliver(t, Item{Account: "acct-a", Chat: "chat-1", ID: "f1", Sender: "p1", File: "report.pdf",
+		Audience: comms.AudienceDM})
+	if !ok {
+		t.Fatal("a file without text was dropped")
+	}
+	if strings.TrimSpace(in.Text) == "" && len(in.Attachments) == 0 {
+		t.Fatalf("a file without text became an empty entry: %+v", in)
+	}
 }
 
 func deliver(t *testing.T, h Harness, it Item) comms.InboundMessage {

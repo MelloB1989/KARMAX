@@ -51,7 +51,7 @@ func webhookBody(it commstest.Item) []byte {
 	body, _ := json.Marshal(map[string]any{"event": event, "payload": map[string]any{
 		"chat": map[string]any{"jid": chat, "is_group": it.Audience == comms.AudienceGroup},
 		"message": map[string]any{"id": it.ID, "chat_jid": chat, "sender_jid": sender, "content": it.Text,
-			"mentions_me": it.Mention},
+			"mentions_me": it.Mention, "message_type": messageType(it), "file_name": it.File},
 	}})
 	return body
 }
@@ -123,7 +123,9 @@ func TestWhatsAppConforms(t *testing.T) {
 		comms.CapDurableAck:      comms.Supported(),
 		comms.CapOrdering:        comms.Supported(),
 		comms.CapNoSelfTurn:      comms.Supported(),
+		comms.CapTypedSend:       comms.Unsupported("a failed wacli send is an untyped error"),
 		comms.CapFullInbox:       comms.Supported(),
+		comms.CapAttachments:     comms.Supported(),
 	}, commstest.NotChecked))
 }
 
@@ -150,3 +152,10 @@ func TestTheWebhookAnswersOnlyOnceTheMessageIsHandled(t *testing.T) {
 }
 
 var errFailedStore = errors.New("store failed")
+
+func messageType(it commstest.Item) string {
+	if it.File != "" {
+		return "document"
+	}
+	return "text"
+}
