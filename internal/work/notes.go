@@ -35,6 +35,7 @@ func (e *Engine) AddNote(ctx context.Context, n Note) (out Note, err error) {
 				return fmt.Errorf("%w: the note is for %s and %s is in %s", ErrBoundary, out.Boundary, it.ID, it.Boundary)
 			}
 			out.Item, out.Boundary = it.ID, it.Boundary
+			t.touch(it) // so that a join at the same moment is noticed
 		} else if !IsIsland(out.Boundary) {
 			if err := checkBoundary(out.Boundary); err != nil {
 				return err

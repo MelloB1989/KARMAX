@@ -38,6 +38,10 @@ type Copier struct {
 	since    time.Time // when they began
 	until    time.Time // nothing is sent before this
 	compare  time.Time // when to compare next
+	// Comparing fails on its own: it needs GitLoom's listing, which can be
+	// broken while writes work.
+	compareFailures int
+	compareSince    time.Time
 	old      bool
 }
 
@@ -57,7 +61,7 @@ func (c *Copier) Run(ctx context.Context) {
 		if err != nil && ctx.Err() == nil {
 			c.e.log.Warn("work: copying to GitLoom", zap.Error(err))
 		}
-		if more && err == nil {
+		if more {
 			continue
 		}
 		wait := time.NewTimer(retryFirst)
@@ -80,7 +84,8 @@ func (c *Copier) Run(ctx context.Context) {
 }
 
 // Step compares when that is due, then sends one batch. more reports that
-// there may be another batch to send now.
+// there may be another batch to send now. A comparison that fails is tried
+// again later and does not hold the batch up.
 func (c *Copier) Step(ctx context.Context) (more bool, err error) {
 	defer c.report(ctx)
 	now := c.e.o.Now()
@@ -88,10 +93,23 @@ func (c *Copier) Step(ctx context.Context) (more bool, err error) {
 		return false, nil
 	}
 	if !now.Before(c.compare) {
-		if err := c.Compare(ctx); err != nil {
-			return false, c.failed(err)
+		compareErr := c.Compare(ctx)
+		if errors.Is(compareErr, ErrStateOld) {
+			return false, c.failed(compareErr)
 		}
-		c.compare = now.Add(compareEvery)
+		if compareErr != nil {
+			if c.compareFailures == 0 {
+				c.compareSince = now
+			}
+			c.compareFailures++
+			c.compare = now.Add(backoff(c.compareFailures))
+			more, err = c.batch(ctx, now.UnixMilli())
+			if err == nil {
+				err = fmt.Errorf("work: comparing with GitLoom, to be tried again: %w", compareErr)
+			}
+			return more, err
+		}
+		c.compareFailures, c.compare = 0, now.Add(compareEvery)
 	}
 	return c.batch(ctx, now.UnixMilli())
 }
@@ -102,6 +120,9 @@ func (c *Copier) Flush(ctx context.Context) error {
 	defer c.report(ctx)
 	for {
 		more, err := c.batch(ctx, int64(1)<<62)
+		if err == nil && c.old {
+			err = ErrStateOld
+		}
 		if err != nil || !more {
 			return err
 		}
@@ -185,7 +206,7 @@ func (c *Copier) send(ctx context.Context, r store.StateRow) error {
 				// It arrived, and the answer or this process did not survive.
 				return c.sent(r, got.Version)
 			case newer(string(got.Value), r.Value):
-				return c.adopt(got)
+				return c.adoptOver(r, got)
 			default:
 				r.Version = got.Version
 			}
@@ -211,12 +232,13 @@ func (c *Copier) settle(r store.StateRow, fn func(*store.StateRow)) error {
 		if err != nil || !ok {
 			return err
 		}
-		if now.WriteID != r.WriteID {
-			now.Version, now.NextAt = r.Version, 0
-			return t.PutState(now)
+		if now.WriteID == r.WriteID {
+			fn(&now)
+		} else {
+			now.Version = r.Version
 		}
-		fn(&now)
-		return t.PutState(now)
+		_, err = t.SettleState(now, r.WriteID)
+		return err
 	})
 }
 
@@ -357,7 +379,7 @@ func (c *Copier) Compare(ctx context.Context) error {
 					err = c.sent(r, got.Version)
 				}
 			case newer(string(got.Value), r.Value):
-				err = c.adopt(got)
+				err = c.adoptOver(r, got)
 			case r.Status == store.StateSent || r.Version != got.Version:
 				err = c.again(r, got.Version)
 			}
@@ -382,7 +404,7 @@ func (c *Copier) Compare(ctx context.Context) error {
 		return lost[i].Key < lost[j].Key
 	})
 	for _, r := range lost {
-		if err := c.adopt(r); err != nil {
+		if _, err := c.adopt(r); err != nil {
 			return err
 		}
 	}
@@ -397,34 +419,53 @@ func (c *Copier) again(r store.StateRow, version int64) error {
 	})
 }
 
+// adoptOver takes GitLoom's later copy in place of ours. When this KARMAX
+// cannot read it, neither side may overwrite the other, so ours is set aside.
+func (c *Copier) adoptOver(ours store.StateRow, got StateRemote) error {
+	readable, err := c.adopt(got)
+	if err != nil || readable {
+		return err
+	}
+	return c.quarantine(ours, "GitLoom has a later copy that this KARMAX cannot read")
+}
+
 // adopt takes GitLoom's copy of a row into KARMAX's tables, unless ours has
 // become the later one meanwhile. A row that cannot be read is left alone.
-func (c *Copier) adopt(r StateRemote) error {
+func (c *Copier) adopt(r StateRemote) (readable bool, err error) {
 	value := string(r.Value)
 	st := stampOf(value)
 	parts := strings.SplitN(r.Key, "/", 4)
 	if st.rev == 0 || st.writeID == "" || len(parts) < 3 {
-		return nil
+		return false, nil
 	}
-	err := c.e.st.WorkTx(func(t *store.WorkTx) error {
-		if ours, ok, err := t.State(r.Key); err != nil {
+	err = c.e.st.WorkTx(func(t *store.WorkTx) error {
+		ours, ok, err := t.State(r.Key)
+		if err != nil {
 			return err
-		} else if ok && !newer(value, ours.Value) {
+		}
+		if ok && !newer(value, ours.Value) {
 			return nil
 		}
 		if err := adoptRow(t, parts, value, r.PurgeAfter/1000); err != nil {
 			return err
 		}
-		return t.PutState(store.StateRow{Key: r.Key, Boundary: parts[0], Rev: st.rev, Value: value, WriteID: st.writeID,
-			WrittenAt: c.e.o.Now().UnixMilli(), ExpiresAt: r.ExpiresAt, PurgeAfter: r.PurgeAfter, Version: r.Version, Status: store.StateSent})
+		row := store.StateRow{Key: r.Key, Boundary: parts[0], Rev: st.rev, Value: value, WriteID: st.writeID,
+			WrittenAt: c.e.o.Now().UnixMilli(), ExpiresAt: r.ExpiresAt, PurgeAfter: r.PurgeAfter, Version: r.Version, Status: store.StateSent}
+		if !ok {
+			return t.PutState(row)
+		}
+		if settled, err := t.SettleState(row, ours.WriteID); err != nil || settled {
+			return err
+		}
+		return store.ErrWorkRace
 	})
 	var bad *json.SyntaxError
 	var typ *json.UnmarshalTypeError
 	if errors.As(err, &bad) || errors.As(err, &typ) || errors.Is(err, errOdd) {
 		c.e.log.Warn("work: GitLoom has a row that cannot be read back", zap.String("key", r.Key), zap.Error(err))
-		return nil
+		return false, nil
 	}
-	return err
+	return true, err
 }
 
 var errOdd = errors.New("work: the value does not match its key")
@@ -527,8 +568,16 @@ func (c *Copier) report(ctx context.Context) {
 	for _, r := range rows[:min(len(rows), 20)] {
 		names = append(names, fmt.Sprintf("%s: %s", r.Key, r.Reason))
 	}
+	// A comparison that fails holds up every row without marking one.
+	if since := c.since.UnixMilli(); c.failures > 0 && (failing == 0 || since < failing) {
+		failing = since
+	}
+	if since := c.compareSince.UnixMilli(); c.compareFailures > 0 && (failing == 0 || since < failing) {
+		failing = since
+	}
 	c.e.mu.Lock()
 	defer c.e.mu.Unlock()
+	c.e.status.ComparePending = c.compare.IsZero() || c.compareFailures > 0
 	c.e.status.Pending, c.e.status.Quarantined, c.e.status.StuckSince = pending, refused, failing/1000
 	c.e.status.Quarantine, c.e.status.CopyWaits = names, c.old
 }

@@ -212,6 +212,8 @@ type Item struct {
 	PurgeAfter int64 `json:"purge_after,omitempty"`
 	// DeadOwners counts owners in a row that died holding the item.
 	DeadOwners int `json:"dead_owners,omitempty"`
+	// DeadTurns are those of them that were turns or loop runs.
+	DeadTurns int `json:"dead_turns,omitempty"`
 	// ClosedBy is the event that finished the item, if one did.
 	ClosedBy string `json:"closed_by,omitempty"`
 }
@@ -219,7 +221,8 @@ type Item struct {
 // Status is what GET /api/work/status answers. It needs no database.
 type Status struct {
 	Mode Mode `json:"mode"`
-	// Claims is KARMAX_WORK_CLAIMS: whether ownership is enforced.
+	// Claims is KARMAX_WORK_CLAIMS: whether ownership is enforced. While it is
+	// false owners are recorded, and anyone may change an item.
 	Claims bool `json:"claims"`
 	// Degraded: the last write failed. Reads still work.
 	Degraded bool   `json:"degraded"`
@@ -230,6 +233,9 @@ type Status struct {
 	StuckSince int64 `json:"stuck_since,omitempty"`
 	// CopyWaits: this GitLoom has no /v1/state yet; asked again hourly.
 	CopyWaits bool `json:"copy_waits,omitempty"`
+	// ComparePending: the two sides have yet to be compared since the start,
+	// an outage or a failed comparison. Rows are sent meanwhile.
+	ComparePending bool `json:"compare_pending,omitempty"`
 	// Quarantined rows were refused for good. Quarantine names the first few
 	// and why; they block nothing else.
 	Quarantined int      `json:"quarantined"`
@@ -318,6 +324,9 @@ type Event struct {
 	// was merged). Such an event never reopens an item.
 	Outcome  string
 	GoneWhen GoneWhen // for a new alarm or fault
+	// Related become visible links on whichever item the event lands on: the
+	// other items it is probably about too.
+	Related []Related
 }
 
 // Placed says where an event went.
@@ -346,11 +355,12 @@ type Router interface {
 	// (ErrNotSame). Refs it brings are Judged.
 	AttachTo(ctx context.Context, ev Event, item string, p float64) (Placed, error)
 	// Create starts an item for an event, or joins the one that appeared by
-	// fact in the meantime. related become visible links.
+	// fact in the meantime. related, like ev.Related, become visible links.
 	Create(ctx context.Context, ev Event, related []Related) (Placed, error)
 	// Confirm turns a judged ref into one that joins. by is recorded.
 	Confirm(ctx context.Context, item string, ref Ref, by Actor) (Item, error)
 	// Join drops item from and moves its refs, events and notes to into.
+	// by.Epoch, if set, is that of from.
 	Join(ctx context.Context, from, into string, by Actor) (Item, error)
 	// Split moves an event, the refs it brought and everything that came
 	// through them to a new item, and records that the two are not the same.

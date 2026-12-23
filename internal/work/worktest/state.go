@@ -37,8 +37,9 @@ type StateServer struct {
 	refuse func(key, value string) (status int, code string)
 	// lose stores a write and then breaks the answer.
 	lose func(key string) bool
-	down bool
-	old  bool
+	down   bool
+	noList bool
+	old    bool
 }
 
 const (
@@ -58,6 +59,9 @@ func (s *StateServer) set(f func()) { s.mu.Lock(); defer s.mu.Unlock(); f() }
 
 // Down makes every call fail with 503 while on.
 func (s *StateServer) Down(on bool) { s.set(func() { s.down = on }) }
+
+// NoList makes only the list call fail, with 500, while on.
+func (s *StateServer) NoList(on bool) { s.set(func() { s.noList = on }) }
 
 // Old makes it a GitLoom without /v1/state while on.
 func (s *StateServer) Old(on bool) { s.set(func() { s.old = on }) }
@@ -122,6 +126,10 @@ func (s *StateServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	live := func(row StateRow) bool { return row.ExpiresAt == nil || row.ExpiresAt.After(now) }
 
 	if r.URL.Path == "/v1/state" {
+		if s.noList {
+			fail(http.StatusInternalServerError, "internal")
+			return
+		}
 		limit, _ := strconv.Atoi(q.Get("limit"))
 		if limit <= 0 {
 			limit = 100

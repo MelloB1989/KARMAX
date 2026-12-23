@@ -56,7 +56,8 @@ func (t *tx) place(a Arrival) (boundary string, unmapped []string, err error) {
 			return found[0], nil, nil
 		}
 		if len(found) > 1 {
-			return islandOf(keys[0]), keys, nil
+			// Named after all of them: mapping any one again must not claim it.
+			return islandOf(strings.Join(keys, "\n")), nil, nil
 		}
 	}
 	for _, keys := range levels {
@@ -120,14 +121,16 @@ func (t *tx) sessionBoundary(directory, remote string) (string, error) {
 }
 
 // sawIsland remembers which refs put events in an island, for a person to map.
+// It writes every time, so that a new item and a mapping made at the same
+// moment collide and the item is placed again.
 func (t *tx) sawIsland(island string, keys []string) error {
 	for _, k := range keys {
 		row, ok, err := t.Mapped(hashOf(k))
 		if err != nil {
 			return err
 		}
-		if ok && (row.Boundary != "" || t.now.Unix()-row.SeenAt < 3600) {
-			continue
+		if row.Boundary != "" {
+			return store.ErrWorkRace // mapped since this transaction asked
 		}
 		was := row.Rev
 		if !ok {
