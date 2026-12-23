@@ -37,7 +37,7 @@ func TestALateReplyReachesTheOperatorsChat(t *testing.T) {
 	started := time.Now().Add(-5 * time.Minute).Truncate(time.Second)
 
 	a.deliverLateReply(failedTurnEvent("100000000000001@lid"), started, "did the standup happen?",
-		HarnessTurn{Available: true, Text: "Yes — it happened at 10, notes are in the doc."}, false)
+		HarnessTurn{Available: true, Text: "Yes — it happened at 10, notes are in the doc."}, false, nil)
 
 	if len(*sent) != 1 || !strings.HasPrefix((*sent)[0], "100000000000001@lid: ") ||
 		!strings.Contains((*sent)[0], "it happened at 10") {
@@ -53,12 +53,12 @@ func TestALateReplyIsNotASecondAnswer(t *testing.T) {
 	sent := recordSends(a)
 	started := time.Now().Add(-5 * time.Minute).Truncate(time.Second)
 
-	a.deliverLateReply(failedTurnEvent("100000000000001@lid"), started, "q", HarnessTurn{Text: "late words"}, true)
+	a.deliverLateReply(failedTurnEvent("100000000000001@lid"), started, "q", HarnessTurn{Text: "late words"}, true, nil)
 	if len(*sent) != 0 {
 		t.Fatalf("a turn already answered was answered again: %v", *sent)
 	}
 	saveOutbound(t, a, "100000000000001@lid", "Yes, at 10.")
-	a.deliverLateReply(failedTurnEvent("100000000000001@lid"), started, "q", HarnessTurn{Text: "late words"}, false)
+	a.deliverLateReply(failedTurnEvent("100000000000001@lid"), started, "q", HarnessTurn{Text: "late words"}, false, nil)
 	if len(*sent) != 0 {
 		t.Fatalf("a chat answered since was answered again: %v", *sent)
 	}
@@ -72,11 +72,11 @@ func TestALateReplyToAnUrgentEventIsReported(t *testing.T) {
 	a.SetOperatorReport(func(text string) error { reports = append(reports, text); return nil })
 	started := time.Now().Add(-5 * time.Minute).Truncate(time.Second)
 
-	a.deliverLateReply(accountEvent(false), started, "p", HarnessTurn{Text: "Reviewed it."}, false)
+	a.deliverLateReply(accountEvent(false), started, "p", HarnessTurn{Text: "Reviewed it."}, false, nil)
 	if len(reports) != 0 {
 		t.Fatalf("a routine event's late reply paged the operator: %v", reports)
 	}
-	a.deliverLateReply(accountEvent(true), started, "p", HarnessTurn{Text: "Approved the fix after CI went green."}, false)
+	a.deliverLateReply(accountEvent(true), started, "p", HarnessTurn{Text: "Approved the fix after CI went green."}, false, nil)
 	if len(reports) != 1 || !strings.Contains(reports[0], "Approved the fix") || !strings.Contains(reports[0], "Review requested on acme/api#12") {
 		t.Fatalf("reports = %v, want the urgent event's late result", reports)
 	}
