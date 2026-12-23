@@ -68,6 +68,17 @@ type SurfaceResult struct {
 	// Unstable is the cases whose repeated runs disagreed: the builder is
 	// not deterministic for them.
 	Unstable []string `json:"unstable,omitempty"`
+	// Required is the needed facts that reached the prompt, by category.
+	Required map[string]Ratio `json:"required,omitempty"`
+	// Misses is every needed fact that did not, as "case/fact", by
+	// category then reason (MissReasons).
+	Misses map[string]map[string][]string `json:"misses,omitempty"`
+}
+
+// Ratio is Hit of Total.
+type Ratio struct {
+	Hit   int `json:"hit"`
+	Total int `json:"total"`
 }
 
 // ErrSkip wraps the reason a surface cannot run yet.
@@ -95,6 +106,8 @@ func normalise(s string) string {
 
 // outcome is how one case went in one build.
 type outcome struct {
+	// misses is why each missing needed fact is missing, by fact id.
+	misses                          map[string]string
 	err                             bool
 	tokens                          int
 	hit, missing                    int
@@ -105,7 +118,7 @@ type outcome struct {
 //
 // The question itself is taken out of the text first: a prompt that only
 // echoes what was asked holds no fact.
-func judge(s *Set, c Case, text string) outcome {
+func judge(s *Set, c Case, text string, tr *Trace) outcome {
 	o := outcome{tokens: (len(text) + 3) / 4}
 	text = withoutQuestion(text, c.Question)
 	for _, id := range c.MustHave {
@@ -114,6 +127,10 @@ func judge(s *Set, c Case, text string) outcome {
 			o.hit++
 		} else {
 			o.missing++
+			if o.misses == nil {
+				o.misses = map[string]string{}
+			}
+			o.misses[id] = tr.missReason(f.needle())
 		}
 	}
 	for _, id := range c.MustNot {
@@ -135,7 +152,7 @@ func judge(s *Set, c Case, text string) outcome {
 // leaked, and a needed fact missing in any run was missing.
 func worst(a, b outcome) outcome {
 	if b.missing > a.missing {
-		a.hit, a.missing = b.hit, b.missing
+		a.hit, a.missing, a.misses = b.hit, b.missing, b.misses
 	}
 	a.err = a.err || b.err
 	a.leaked = a.leaked || b.leaked
@@ -150,11 +167,12 @@ func worst(a, b outcome) outcome {
 // scoreSurface runs build on every case, repeat times, and scores the text it
 // returns; a case is judged by its worst run. The text is dropped as soon as
 // it is judged. A case whose runs disagree is listed as unstable.
-func scoreSurface(s *Set, name string, repeat int, build func(Case) (string, error)) SurfaceResult {
+func scoreSurface(s *Set, name string, repeat int, build func(Case) (string, *Trace, error)) SurfaceResult {
 	if repeat < 1 {
 		repeat = 1
 	}
-	r := SurfaceResult{Name: name, Failing: map[string][]string{}, ByCategory: map[string]map[string][]string{}}
+	r := SurfaceResult{Name: name, Failing: map[string][]string{}, ByCategory: map[string]map[string][]string{},
+		Required: map[string]Ratio{}, Misses: map[string]map[string][]string{}}
 	fail := func(c Case, metric string) {
 		r.Failing[metric] = append(r.Failing[metric], c.ID)
 		if r.ByCategory[c.Category] == nil {
@@ -168,14 +186,14 @@ func scoreSurface(s *Set, name string, repeat int, build func(Case) (string, err
 		var o outcome
 		unstable := false
 		for i := 0; i < repeat; i++ {
-			text, err := build(c)
+			text, tr, err := build(c)
 			var skip ErrSkip
 			if errors.As(err, &skip) {
 				return SurfaceResult{Name: name, Skip: skip.Reason}
 			}
 			one := outcome{err: true}
 			if err == nil {
-				one = judge(s, c, text)
+				one = judge(s, c, text, tr)
 			}
 			if i == 0 {
 				o = one
@@ -198,8 +216,21 @@ func scoreSurface(s *Set, name string, repeat int, build func(Case) (string, err
 		tokens = append(tokens, o.tokens)
 		sc.RequiredTotal += len(c.MustHave)
 		sc.RequiredHit += o.hit
+		if len(c.MustHave) > 0 {
+			rc := r.Required[c.Category]
+			rc.Hit += o.hit
+			rc.Total += len(c.MustHave)
+			r.Required[c.Category] = rc
+		}
 		if o.missing > 0 {
 			fail(c, MetricRequired)
+			for _, id := range sortedKeys(o.misses) {
+				why := o.misses[id]
+				if r.Misses[c.Category] == nil {
+					r.Misses[c.Category] = map[string][]string{}
+				}
+				r.Misses[c.Category][why] = append(r.Misses[c.Category][why], c.ID+"/"+id)
+			}
 		}
 		if o.leaked {
 			sc.Forbidden++

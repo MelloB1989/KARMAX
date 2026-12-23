@@ -31,6 +31,8 @@ type World struct {
 	Org *memory.Manager
 	// remote, when set, is the GitLoom every manager of the world uses.
 	remote *memory.GitLoomConfig
+	// tracer sees every GitLoom search; nil on KARMAX's own store.
+	tracer *tracer
 	log    *zap.Logger
 }
 
@@ -181,5 +183,8 @@ func tempDir() (string, error) {
 // Close removes the world.
 func (w *World) Close() error {
 	w.settle()
+	if w.tracer != nil {
+		w.tracer.Close()
+	}
 	return os.RemoveAll(w.Dir)
 }

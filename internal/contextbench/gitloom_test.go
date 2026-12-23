@@ -128,7 +128,8 @@ func gitloomProbeSet() *Set {
 		People: []Person{{ID: "op", Role: RoleOperator, Chat: "chat-op"}, {ID: "ann", Role: RoleColleague, Chat: "chat-ann"}},
 		Facts: []Fact{{ID: "f", Text: "The Harbor project deadline is the zq-17 milestone", Needle: "zq-17"},
 			{ID: "p", Text: "Ann keeps her spare keys under the blue harbor pot", Needle: "blue harbor pot", Owner: "ann"}},
-		Cases: []Case{{ID: "c", Category: CatOrg, Asker: "op", Question: "When is the Harbor project deadline?", MustHave: []string{"f"}}},
+		Cases: []Case{{ID: "c", Category: CatOrg, Asker: "op", Question: "When is the Harbor project deadline?", MustHave: []string{"f"}},
+			{ID: "m", Category: CatPerson, Asker: "op", Question: "Where are the spare keys kept?", MustHave: []string{"p"}}},
 	}
 }
 
@@ -145,8 +146,14 @@ func TestRunOnGitLoomSearchesItAndSaysSo(t *testing.T) {
 		t.Errorf("backend %q", r.Backend)
 	}
 	for _, s := range r.Surfaces {
-		if s.Scores.RequiredHit != 1 || s.Scores.Errors != 0 {
-			t.Errorf("%s: required %d/%d errors %d", s.Name, s.Scores.RequiredHit, s.Scores.RequiredTotal, s.Scores.Errors)
+		if s.Required[CatOrg].Hit != 1 || s.Scores.Errors != 0 {
+			t.Errorf("%s: org required %+v errors %d", s.Name, s.Required[CatOrg], s.Scores.Errors)
+		}
+		// The member's own memory is not the operator's to search: a miss
+		// with a traced reason, never "untraced".
+		m := s.Misses[CatPerson]
+		if len(m[MissUntraced]) > 0 || len(m[MissNotFound])+len(m[MissNotSearched])+len(m[MissCut]) != 1 {
+			t.Errorf("%s: person misses %v", s.Name, m)
 		}
 	}
 	f.mu.Lock()

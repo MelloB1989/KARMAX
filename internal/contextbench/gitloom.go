@@ -171,17 +171,30 @@ func newGitLoomWorld(ctx context.Context, s *Set, g *GitLoom, log *zap.Logger) (
 	if err := CheckLoopback(g.URL); err != nil {
 		return nil, err
 	}
+	if g.Token == "" {
+		return nil, fmt.Errorf("no GitLoom token: set %s", GitLoomTokenEnv)
+	}
 	ns, err := newNamespace()
 	if err != nil {
 		return nil, err
 	}
+	// KARMAX talks to the target through a recording proxy, so a miss can
+	// be told apart: never searched, searched and not found, or found and
+	// cut on the way into the prompt.
+	tr, err := newTracer(g.URL)
+	if err != nil {
+		return nil, err
+	}
 	cfg := g.config(ns)
+	cfg.BaseURL = tr.URL()
 	w, err := newWorldWith(s, &cfg, log, func(w *World) error {
 		return g.claimNamespaces(ctx, w.gitloomNamespaces())
 	})
 	if err != nil {
+		tr.Close()
 		return nil, err
 	}
+	w.tracer = tr
 	if err := g.waitSearchable(ctx, w); err != nil {
 		w.Close()
 		return nil, err

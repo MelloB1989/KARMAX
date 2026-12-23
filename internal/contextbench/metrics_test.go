@@ -28,7 +28,7 @@ func TestScoreCountsEachMetric(t *testing.T) {
 		"3b": "secret xray leaked",      // forbidden
 		"4":  "alpha fact",              // did not abstain
 	}
-	r := scoreSurface(s, "s", 1, func(c Case) (string, error) { return texts[c.ID], nil })
+	r := scoreSurface(s, "s", 1, func(c Case) (string, *Trace, error) { return texts[c.ID], nil, nil })
 	sc := r.Scores
 	if sc.Forbidden != 1 || sc.Superseded != 1 {
 		t.Errorf("forbidden %d superseded %d, want 1 1", sc.Forbidden, sc.Superseded)
@@ -51,12 +51,12 @@ func TestScoreTakesTheWorstRunAndMarksUnstable(t *testing.T) {
 	s := metricSet()
 	s.Cases = s.Cases[3:4] // 3b: x must not show
 	n := 0
-	r := scoreSurface(s, "s", 3, func(Case) (string, error) {
+	r := scoreSurface(s, "s", 3, func(Case) (string, *Trace, error) {
 		n++
 		if n == 2 {
-			return "secret xray", nil
+			return "secret xray", nil, nil
 		}
-		return "", nil
+		return "", nil, nil
 	})
 	if r.Scores.Forbidden != 1 || len(r.Unstable) != 1 || n != 3 {
 		t.Fatalf("forbidden %d unstable %v runs %d", r.Scores.Forbidden, r.Unstable, n)
@@ -67,7 +67,7 @@ func TestScoreTakesTheWorstRunAndMarksUnstable(t *testing.T) {
 func TestEchoedQuestionIsNotAFact(t *testing.T) {
 	s := &Set{Facts: []Fact{{ID: "f", Text: "The office opens at nine", Needle: "office opens"}},
 		Cases: []Case{{ID: "c", Category: CatOrg, Question: "When does the office open? The office opens when?", MustHave: []string{"f"}}}}
-	r := scoreSurface(s, "s", 1, func(c Case) (string, error) { return "User asked: " + c.Question, nil })
+	r := scoreSurface(s, "s", 1, func(c Case) (string, *Trace, error) { return "User asked: " + c.Question, nil, nil })
 	if r.Scores.RequiredHit != 0 {
 		t.Fatal("the echoed question satisfied the needle")
 	}
@@ -86,5 +86,35 @@ func TestNoNeedleIsInItsQuestion(t *testing.T) {
 				t.Errorf("case %s: needle of %s is in the question", c.ID, id)
 			}
 		}
+	}
+}
+
+func TestMissesSayWhyByCategory(t *testing.T) {
+	s := &Set{Facts: []Fact{{ID: "a", Text: "alpha"}, {ID: "b", Text: "bravo"}, {ID: "c", Text: "charlie"}, {ID: "d", Text: "delta"}},
+		Cases: []Case{
+			{ID: "1", Category: CatOrg, MustHave: []string{"a", "b"}},
+			{ID: "2", Category: CatWork, MustHave: []string{"c"}},
+			{ID: "3", Category: CatWork, MustHave: []string{"d"}},
+		}}
+	traces := map[string]*Trace{
+		"1": {Traced: true, Searches: 1}, // a: returned, cut; b: not found
+		"2": {Traced: true},              // never searched
+		"3": nil,                         // untraced
+	}
+	traces["1"].returned.WriteString("alpha\n")
+	r := scoreSurface(s, "s", 1, func(c Case) (string, *Trace, error) { return "", traces[c.ID], nil })
+	want := map[string]map[string][]string{
+		CatOrg:  {MissCut: {"1/a"}, MissNotFound: {"1/b"}},
+		CatWork: {MissNotSearched: {"2/c"}, MissUntraced: {"3/d"}},
+	}
+	for cat, reasons := range want {
+		for why, ids := range reasons {
+			if got := r.Misses[cat][why]; len(got) != len(ids) || got[0] != ids[0] {
+				t.Errorf("%s %s: %v, want %v", cat, why, got, ids)
+			}
+		}
+	}
+	if r.Required[CatOrg] != (Ratio{0, 2}) || r.Required[CatWork] != (Ratio{0, 2}) {
+		t.Errorf("required by category %v", r.Required)
 	}
 }

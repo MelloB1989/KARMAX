@@ -30,6 +30,28 @@ func WriteReport(out io.Writer, r *Result) error {
 		return err
 	}
 	for _, s := range r.Surfaces {
+		if s.Skip != "" || len(s.Required) == 0 {
+			continue
+		}
+		fmt.Fprintf(out, "\n%s required by category, and why each miss:\n", s.Name)
+		tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(tw, "  category\trequired\t"+strings.Join(MissReasons, "\t"))
+		for _, cat := range Categories {
+			rc, ok := s.Required[cat]
+			if !ok {
+				continue
+			}
+			row := fmt.Sprintf("  %s\t%d/%d", cat, rc.Hit, rc.Total)
+			for _, why := range MissReasons {
+				row += fmt.Sprintf("\t%d", len(s.Misses[cat][why]))
+			}
+			fmt.Fprintln(tw, row)
+		}
+		if err := tw.Flush(); err != nil {
+			return err
+		}
+	}
+	for _, s := range r.Surfaces {
 		if len(s.Unstable) > 0 {
 			fmt.Fprintf(out, "\n%s unstable over %d runs (%d): %s\n", s.Name, r.Repeat, len(s.Unstable), strings.Join(s.Unstable, " "))
 		}

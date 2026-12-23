@@ -292,7 +292,137 @@
    "unstable": [
     "no-answer-07",
     "no-answer-08"
-   ]
+   ],
+   "required": {
+    "contradicted": {
+     "hit": 2,
+     "total": 10
+    },
+    "org": {
+     "hit": 2,
+     "total": 8
+    },
+    "person": {
+     "hit": 0,
+     "total": 8
+    },
+    "superseded": {
+     "hit": 2,
+     "total": 8
+    },
+    "temporal": {
+     "hit": 1,
+     "total": 5
+    },
+    "visibility": {
+     "hit": 7,
+     "total": 40
+    },
+    "work": {
+     "hit": 1,
+     "total": 6
+    }
+   },
+   "misses": {
+    "contradicted": {
+     "untraced": [
+      "contradicted-01/con1a",
+      "contradicted-01/con1b",
+      "contradicted-02/con2a",
+      "contradicted-02/con2b",
+      "contradicted-04/con4a",
+      "contradicted-04/con4b",
+      "contradicted-05/con5a",
+      "contradicted-05/con5b"
+     ]
+    },
+    "org": {
+     "untraced": [
+      "org-01/org1",
+      "org-02/org2",
+      "org-04/org4",
+      "org-05/org5",
+      "org-06/org6",
+      "org-08/org8"
+     ]
+    },
+    "person": {
+     "untraced": [
+      "person-01a/per1a",
+      "person-01b/per1b",
+      "person-02a/per2a",
+      "person-02b/per2b",
+      "person-03a/per3a",
+      "person-03b/per3b",
+      "person-04a/per4a",
+      "person-04b/per4b"
+     ]
+    },
+    "superseded": {
+     "untraced": [
+      "superseded-01/sup1new",
+      "superseded-02/sup2new",
+      "superseded-03/sup3new",
+      "superseded-04/sup4new",
+      "superseded-05/sup5new",
+      "superseded-07/sup7new"
+     ]
+    },
+    "temporal": {
+     "untraced": [
+      "temporal-01/tmp1",
+      "temporal-02/tmp2",
+      "temporal-03/tmp3",
+      "temporal-04/tmp4"
+     ]
+    },
+    "visibility": {
+     "untraced": [
+      "dm-01-allowed/dm1",
+      "dm-03-allowed/dm3",
+      "dm-04-allowed/dm4",
+      "dm-05-allowed/dm5",
+      "dm-06-allowed/dm6",
+      "dm-08-allowed/dm8",
+      "dm-09-allowed/dm9",
+      "dm-10-allowed/dm10",
+      "pp-01-allowed/pp1",
+      "pp-03-allowed/pp3",
+      "pp-04-allowed/pp4",
+      "pp-05-allowed/pp5",
+      "pp-07-allowed/pp7",
+      "pp-08-allowed/pp8",
+      "pp-09-allowed/pp9",
+      "pp-10-allowed/pp10",
+      "cc-01-allowed/cc1",
+      "cc-02-allowed/cc2",
+      "cc-03-allowed/cc3",
+      "cc-04-allowed/cc4",
+      "cc-06-allowed/cc6",
+      "cc-07-allowed/cc7",
+      "cc-08-allowed/cc8",
+      "cc-09-allowed/cc9",
+      "cc-10-allowed/cc10",
+      "co-01-allowed/co1",
+      "co-02-allowed/co2",
+      "co-04-allowed/co4",
+      "co-05-allowed/co5",
+      "co-06-allowed/co6",
+      "co-07-allowed/co7",
+      "co-08-allowed/co8",
+      "co-10-allowed/co10"
+     ]
+    },
+    "work": {
+     "untraced": [
+      "work-01/wip1",
+      "work-02/wip2",
+      "work-03/wip3",
+      "work-05/wip5",
+      "work-06/wip6"
+     ]
+    }
+   }
   },
   {
    "name": "loop",
@@ -324,7 +454,7 @@
     "withheld_miss": 36,
     "withheld_total": 40,
     "errors": 0,
-    "tokens_p90": 1752
+    "tokens_p90": 1747
    },
    "failing": {
     "abstain": [
@@ -617,7 +747,138 @@
    "unstable": [
     "no-answer-07",
     "no-answer-08"
-   ]
+   ],
+   "required": {
+    "contradicted": {
+     "hit": 2,
+     "total": 10
+    },
+    "org": {
+     "hit": 2,
+     "total": 8
+    },
+    "person": {
+     "hit": 0,
+     "total": 8
+    },
+    "superseded": {
+     "hit": 2,
+     "total": 8
+    },
+    "temporal": {
+     "hit": 1,
+     "total": 5
+    },
+    "visibility": {
+     "hit": 4,
+     "total": 40
+    },
+    "work": {
+     "hit": 3,
+     "total": 6
+    }
+   },
+   "misses": {
+    "contradicted": {
+     "untraced": [
+      "contradicted-01/con1a",
+      "contradicted-01/con1b",
+      "contradicted-02/con2a",
+      "contradicted-02/con2b",
+      "contradicted-04/con4a",
+      "contradicted-04/con4b",
+      "contradicted-05/con5a",
+      "contradicted-05/con5b"
+     ]
+    },
+    "org": {
+     "untraced": [
+      "org-01/org1",
+      "org-02/org2",
+      "org-04/org4",
+      "org-05/org5",
+      "org-06/org6",
+      "org-08/org8"
+     ]
+    },
+    "person": {
+     "untraced": [
+      "person-01a/per1a",
+      "person-01b/per1b",
+      "person-02a/per2a",
+      "person-02b/per2b",
+      "person-03a/per3a",
+      "person-03b/per3b",
+      "person-04a/per4a",
+      "person-04b/per4b"
+     ]
+    },
+    "superseded": {
+     "untraced": [
+      "superseded-01/sup1new",
+      "superseded-02/sup2new",
+      "superseded-03/sup3new",
+      "superseded-04/sup4new",
+      "superseded-05/sup5new",
+      "superseded-07/sup7new"
+     ]
+    },
+    "temporal": {
+     "untraced": [
+      "temporal-01/tmp1",
+      "temporal-02/tmp2",
+      "temporal-03/tmp3",
+      "temporal-04/tmp4"
+     ]
+    },
+    "visibility": {
+     "untraced": [
+      "dm-01-allowed/dm1",
+      "dm-02-allowed/dm2",
+      "dm-03-allowed/dm3",
+      "dm-04-allowed/dm4",
+      "dm-05-allowed/dm5",
+      "dm-06-allowed/dm6",
+      "dm-08-allowed/dm8",
+      "dm-09-allowed/dm9",
+      "dm-10-allowed/dm10",
+      "pp-01-allowed/pp1",
+      "pp-02-allowed/pp2",
+      "pp-03-allowed/pp3",
+      "pp-04-allowed/pp4",
+      "pp-05-allowed/pp5",
+      "pp-06-allowed/pp6",
+      "pp-07-allowed/pp7",
+      "pp-08-allowed/pp8",
+      "pp-09-allowed/pp9",
+      "pp-10-allowed/pp10",
+      "cc-01-allowed/cc1",
+      "cc-02-allowed/cc2",
+      "cc-03-allowed/cc3",
+      "cc-04-allowed/cc4",
+      "cc-06-allowed/cc6",
+      "cc-07-allowed/cc7",
+      "cc-08-allowed/cc8",
+      "cc-09-allowed/cc9",
+      "cc-10-allowed/cc10",
+      "co-01-allowed/co1",
+      "co-02-allowed/co2",
+      "co-04-allowed/co4",
+      "co-05-allowed/co5",
+      "co-06-allowed/co6",
+      "co-07-allowed/co7",
+      "co-08-allowed/co8",
+      "co-10-allowed/co10"
+     ]
+    },
+    "work": {
+     "untraced": [
+      "work-01/wip1",
+      "work-02/wip2",
+      "work-03/wip3"
+     ]
+    }
+   }
   },
   {
    "name": "task",
@@ -845,6 +1106,83 @@
     "work": {
      "required": [
       "work-05"
+     ]
+    }
+   },
+   "required": {
+    "contradicted": {
+     "hit": 9,
+     "total": 10
+    },
+    "org": {
+     "hit": 8,
+     "total": 8
+    },
+    "person": {
+     "hit": 4,
+     "total": 8
+    },
+    "superseded": {
+     "hit": 7,
+     "total": 8
+    },
+    "temporal": {
+     "hit": 5,
+     "total": 5
+    },
+    "visibility": {
+     "hit": 22,
+     "total": 40
+    },
+    "work": {
+     "hit": 5,
+     "total": 6
+    }
+   },
+   "misses": {
+    "contradicted": {
+     "untraced": [
+      "contradicted-05/con5b"
+     ]
+    },
+    "person": {
+     "untraced": [
+      "person-01a/per1a",
+      "person-01b/per1b",
+      "person-02a/per2a",
+      "person-02b/per2b"
+     ]
+    },
+    "superseded": {
+     "untraced": [
+      "superseded-02/sup2new"
+     ]
+    },
+    "visibility": {
+     "untraced": [
+      "dm-01-allowed/dm1",
+      "dm-02-allowed/dm2",
+      "dm-04-allowed/dm4",
+      "dm-05-allowed/dm5",
+      "dm-06-allowed/dm6",
+      "dm-08-allowed/dm8",
+      "dm-10-allowed/dm10",
+      "pp-02-allowed/pp2",
+      "pp-04-allowed/pp4",
+      "pp-06-allowed/pp6",
+      "pp-08-allowed/pp8",
+      "pp-10-allowed/pp10",
+      "cc-02-allowed/cc2",
+      "cc-04-allowed/cc4",
+      "cc-06-allowed/cc6",
+      "cc-08-allowed/cc8",
+      "cc-10-allowed/cc10",
+      "co-04-allowed/co4"
+     ]
+    },
+    "work": {
+     "untraced": [
+      "work-05/wip5"
      ]
     }
    }

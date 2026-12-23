@@ -120,14 +120,22 @@ func Run(ctx context.Context, s *Set, o Options) (*Result, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		r.Surfaces = append(r.Surfaces, scoreSurface(s, sf.Name(), o.Repeat, func(c Case) (string, error) {
+		r.Surfaces = append(r.Surfaces, scoreSurface(s, sf.Name(), o.Repeat, func(c Case) (string, *Trace, error) {
 			cw, err := w.Fork()
 			if err != nil {
-				return "", err
+				return "", nil, err
 			}
 			defer cw.Close()
 			defer setEnv(map[string]string{"HOME": cw.Home})()
-			return sf.Build(ctx, cw, c)
+			if w.tracer != nil {
+				w.tracer.start()
+			}
+			text, err := sf.Build(ctx, cw, c)
+			var tr *Trace
+			if w.tracer != nil {
+				tr = w.tracer.finish()
+			}
+			return text, tr, err
 		}))
 	}
 	return r, nil
