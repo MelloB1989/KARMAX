@@ -698,6 +698,7 @@ func (w *world) settle(ops []op, rs []result, died bool, mine int) {
 		}
 	}
 	anything := false
+	swept := slices.ContainsFunc(ops, func(o op) bool { return o.Do == "sweep" })
 	for i, o := range ops {
 		r := rs[i]
 		if died && i >= mine {
@@ -728,8 +729,8 @@ func (w *world) settle(ops []op, rs []result, died bool, mine int) {
 			if !r.Won {
 				break
 			}
-			if len(r.Previous) > 0 || o.By.Kind == work.Operator {
-				name(r.Item)
+			if len(r.Previous) > 0 || o.By.Kind == work.Operator || swept {
+				name(r.Item) // a sweep at the same moment took it from a dead owner first, and need not list it any more
 			}
 			at, who := holding{r.Item, r.Epoch}, string(o.By.Kind)+":"+o.By.Session
 			if was := w.won[at]; was != "" && was != who {
