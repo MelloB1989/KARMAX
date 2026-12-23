@@ -94,8 +94,10 @@ const (
 	Judged How = "judged"
 	// Confirmed: judged, then confirmed.
 	Confirmed How = "confirmed"
-	// New: the event started the item.
-	New How = "new"
+	// Started: the event started the item.
+	Started How = "new"
+	// Noted: not an arrival; a line that records why a non-owner acted.
+	Noted How = "noted"
 	// Unmatched: no fact places the event. Judge, then call AttachTo or Create.
 	Unmatched How = "unmatched"
 )
@@ -222,10 +224,16 @@ type Status struct {
 	// Degraded: the last write failed. Reads still work.
 	Degraded bool   `json:"degraded"`
 	Reason   string `json:"reason,omitempty"`
-	// The copy to GitLoom. StuckSince is 0 while it is keeping up.
-	Pending     int   `json:"pending"`
-	Quarantined int   `json:"quarantined"`
-	StuckSince  int64 `json:"stuck_since,omitempty"`
+	// The copy to GitLoom, as of the copier's last pass. StuckSince is when
+	// the oldest failure still going on began, 0 for none; an hour is a fault.
+	Pending    int   `json:"pending"`
+	StuckSince int64 `json:"stuck_since,omitempty"`
+	// CopyWaits: this GitLoom has no /v1/state yet; asked again hourly.
+	CopyWaits bool `json:"copy_waits,omitempty"`
+	// Quarantined rows were refused for good. Quarantine names the first few
+	// and why; they block nothing else.
+	Quarantined int      `json:"quarantined"`
+	Quarantine  []string `json:"quarantine,omitempty"`
 }
 
 // Query selects items; zero fields do not filter. Newest activity first.
@@ -334,7 +342,8 @@ type Router interface {
 	// AttachTo joins an event to a chosen item on a judgement with
 	// probability p. It refuses across boundaries (ErrBoundary), inside an
 	// island unless both came from one chat, and where a person has split
-	// them (ErrNotSame). Refs it brings are Judged.
+	// them or the event is about another PR or alarm than the item is
+	// (ErrNotSame). Refs it brings are Judged.
 	AttachTo(ctx context.Context, ev Event, item string, p float64) (Placed, error)
 	// Create starts an item for an event, or joins the one that appeared by
 	// fact in the meantime. related become visible links.
@@ -437,7 +446,7 @@ type Sweep struct {
 // Swept lists what a sweep changed and what the caller must now do.
 type Swept struct {
 	// Redeliver: an orchestrator turn or loop run died; its event goes out
-	// once more.
+	// once more. A second death in a row is not redelivered.
 	Redeliver []Item
 	// TakenOver: a task, agent or inferred operator lease passed to the
 	// orchestrator.
@@ -445,7 +454,9 @@ type Swept struct {
 	Held      []Item
 	// Stuck: three owners died in a row; blocked, tell the operator.
 	Stuck []Item
-	// Quiet: 14 days without an event; judge finished, dropped or unsure.
+	// Quiet: 14 days without an event or a change; judge finished, dropped
+	// or unsure. An Update (say, a next step) keeps it off this list for
+	// another 14 days.
 	Quiet []Item
 	// Unfolded: a crashed fold went back to Done.
 	Unfolded []Item
@@ -455,9 +466,9 @@ type Owners interface {
 	// Claim is one transaction on the item's epoch. Losing is not an error.
 	// The operator beats any machine; nobody else beats a live lease.
 	Claim(ctx context.Context, c Claim) (Claimed, error)
-	// Release gives the item up, to kind to when set ("karmax work give"
-	// hands it to the orchestrator) and otherwise to nobody.
-	Release(ctx context.Context, item string, by Actor, to OwnerKind) (Item, error)
+	// Release gives the item up: to the actor to, as a hand-off, or to nobody
+	// when to is zero. "karmax work give" hands it to the orchestrator.
+	Release(ctx context.Context, item string, by, to Actor) (Item, error)
 	Update(ctx context.Context, item string, by Actor, ch Change) (Item, error)
 	Finish(ctx context.Context, f Finish) (Item, error)
 	// Drop closes an item nothing is owed on. reason is kept as the outcome.
@@ -506,8 +517,9 @@ type Notes interface {
 type Folder interface {
 	// StartFold moves Done to Folding. ErrState means someone else has it.
 	StartFold(ctx context.Context, item string) (Item, error)
-	// FinishFold moves Folding to Folded, or to Open when an event arrived
-	// meanwhile. Call it only after an exact read shows the memory.
+	// FinishFold moves Folding to Folded. Call it only after an exact read
+	// shows the memory. ErrState means an event reopened the item meanwhile,
+	// or the fold took over 10 minutes; the next fold updates that memory.
 	FinishFold(ctx context.Context, item string) (Item, error)
 }
 
@@ -527,7 +539,9 @@ type Remapped struct {
 
 type Boundaries interface {
 	// Boundary is where an arrival belongs: a mapped boundary, else its
-	// island. It writes nothing.
+	// island. An object that is the event and has an unmapped owner gives the
+	// owner's island even when the login is mapped, so that one PR never lands
+	// in two boundaries. It writes nothing.
 	Boundary(ctx context.Context, a Arrival) (string, error)
 	// SessionBoundary is the same for a session's directory and remote.
 	SessionBoundary(ctx context.Context, directory, remote string) (string, error)
