@@ -15,18 +15,21 @@ var Continue []byte
 // ContinueTimeout is the hook's timeout in seconds, past its longest wait.
 const ContinueTimeout = 600
 
-// DenyMark is how DenyMessage starts, in every version of it.
-const DenyMark = "The removal guard could not be sure"
+// DenyMark is how DenyMessage starts.
+const DenyMark = "This needed the operator's approval, so it was not run."
 
-// DenyMessage is what the model reads when the removal guard would have asked a person.
-const DenyMessage = DenyMark + " what this deletes, so it was not run. Name the exact path, or use a command that removes nothing. If it must be this command, ask the operator with AskUserQuestion."
+// DenyMarks are in the hook's command, one of them in every version of it.
+var DenyMarks = []string{"operator'\\''s approval, so it was not run.", "The removal guard could not be sure"}
+
+// DenyMessage is what the model reads where Claude Code would have asked a person: the removal guard, or an "ask" rule.
+const DenyMessage = DenyMark + " Do it another way (a removal: name the exact path). If it must be this command, ask the operator: with AskUserQuestion, or fleetctl ask if you are a fleet agent."
 
 // denyJSON is the PermissionRequest hook's answer.
 const denyJSON = `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"` + DenyMessage + `"}}}`
 
 // DenyCommand answers a Bash permission prompt with DenyMessage, but for a session whose person chose to be asked. It
 // names no file, so Claude Code runs it once however many settings carry it.
-const DenyCommand = `grep -Eq '"permission_mode" *: *"(default|acceptEdits)"' || echo '` + denyJSON + `'`
+var DenyCommand = `grep -Eq '"permission_mode" *: *"(default|acceptEdits|plan)"' || echo ` + Quote(denyJSON)
 
 // Quote is s as one word of a shell line.
 func Quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

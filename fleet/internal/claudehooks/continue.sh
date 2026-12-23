@@ -10,6 +10,10 @@ field() { printf '%s\n' "$in" | grep -o "\"$1\" *: *\"[^\"]*\"" | head -n 1 | se
 [ -z "$(field agent_id)" ] || exit 0
 error=$(field error)
 case " $types " in *" ${error:-none} "*) ;; *) exit 0 ;; esac
+# Claude Code continues by itself once a usage limit resets, unless the person pressed Esc.
+if [ "$error" = rate_limit ]; then
+	case "${in#*\"last_assistant_message\"}" in "$in") ;; *"· resets "*|*'\u00b7 resets '*) exit 0 ;; esac
+fi
 session=$(field session_id)
 case "$session" in ""|*[!A-Za-z0-9_-]*) exit 0 ;; esac
 log=$(field transcript_path)

@@ -136,6 +136,29 @@ func TestContinueNeedsNoTranscript(t *testing.T) {
 	}
 }
 
+// Claude Code continues by itself once a usage limit resets, unless the person pressed Esc: neither is the hook's.
+func TestContinueLeavesAUsageLimitThatResets(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		err, msg string
+		want     bool
+	}{
+		{"rate_limit", "You've hit your limit · resets 12:48am (Asia/Kolkata)", false},
+		{"rate_limit", `He said "stop" · resets Jan 3 at 9am`, false},
+		{"rate_limit", "API Error: Request rejected (429) · Rate limited", true},
+		{"rate_limit", "", true},
+		{"server_error", "You've hit your limit · resets 12:48am", true},
+	} {
+		r := newRig(t)
+		if got := r.run(map[string]string{"error": c.err, "last_assistant_message": c.msg}); got != c.want {
+			t.Errorf("%s %q: woken = %v, want %v", c.err, c.msg, got, c.want)
+		}
+		if _, err := os.Stat(r.count()); (err == nil) != c.want {
+			t.Errorf("%s %q: counted %v, want %v", c.err, c.msg, err == nil, c.want)
+		}
+	}
+}
+
 func TestContinueLeavesASubagentsFailure(t *testing.T) {
 	t.Parallel()
 	if newRig(t).run(map[string]string{"agent_id": "a1"}) {
@@ -284,14 +307,14 @@ func TestContinueGivesUpAndStartsAgain(t *testing.T) {
 	}
 }
 
-func TestDenyAnswersTheRemovalGuard(t *testing.T) {
+func TestDenyAnswersWhereNobodyMayBe(t *testing.T) {
 	t.Parallel()
-	const want = `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"The removal guard could not be sure what this deletes, so it was not run. Name the exact path, or use a command that removes nothing. If it must be this command, ask the operator with AskUserQuestion."}}}` + "\n"
+	const want = `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"This needed the operator's approval, so it was not run. Do it another way (a removal: name the exact path). If it must be this command, ask the operator: with AskUserQuestion, or fleetctl ask if you are a fleet agent."}}}` + "\n"
 	e := PermissionRequest()
 	if e.Matcher != "Bash" {
 		t.Errorf("matcher %q: the picker must stay", e.Matcher)
 	}
-	for mode, want := range map[string]string{"bypassPermissions": want, "plan": want, "": want, "default": "", "acceptEdits": ""} {
+	for mode, want := range map[string]string{"bypassPermissions": want, "auto": want, "": want, "plan": "", "default": "", "acceptEdits": ""} {
 		in, _ := json.Marshal(map[string]any{"permission_mode": mode, "tool_name": "Bash",
 			"tool_input": map[string]string{"command": `echo '"permission_mode":"default"'; rm -rf "$(echo x)"`}})
 		cmd := exec.Command("sh", "-c", e.Hooks[0].Command)
