@@ -20,5 +20,5 @@
 │ #498 agent-04 ⇄ agent-07 · m2-email ⇄ m2-pricing                 1 · 25m ago │
 │   20:39  agent-04 → agent-07  handoff ✓✓                                     │
 ├──────────────────────────────────────────────────────────────────────────────┤
-│ ↑↓ scroll · / filter agent: task: kind: · L lead's session …  made by MelloB │
+│ ↑↓ scroll · / filter agent: task: kind: · ? help · q quit     made by MelloB │
 ╰──────────────────────────────────────────────────────────────────────────────╯

@@ -165,3 +165,21 @@ func TestPickRouteTakesTheRepo(t *testing.T) {
 		t.Errorf("calls = %v", f.calls)
 	}
 }
+
+func TestRunTakesARelativeRepoPathOfPlainNames(t *testing.T) {
+	t.Parallel()
+	_, h := setup(t)
+	for _, c := range []struct {
+		repo string
+		code int
+	}{
+		{"KARMAX", 200}, {"my-app.v2", 200}, {"acme/acme-release", 200}, {"demo/demo-docs", 200},
+		{"acme-org/sample-microservice", 200}, {"acme/spaces/demo-ctf-c14", 200}, {"12ex34-io/SomeMixedCaseLibs", 200},
+		{"--brief-file", 400}, {"-x", 400}, {"acme/-x", 400}, {".", 400}, {"..", 400}, {"acme/..", 400}, {"../etc", 400},
+		{".github", 400}, {"acme/.git", 400}, {"/etc", 400}, {"acme/", 400}, {"acme//x", 400}, {"a b", 400}, {"a:b", 400},
+	} {
+		if rec := do(t, h, "POST", "/v1/run", "full", `{"brief":"x","repo":"`+c.repo+`"}`); rec.Code != c.code {
+			t.Errorf("repo %q: %d %s", c.repo, rec.Code, rec.Body)
+		}
+	}
+}

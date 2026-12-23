@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -89,6 +90,15 @@ func TestCpUploadsAPackedTreeToTheDefaultInbox(t *testing.T) {
 	}
 	if len(s.reqs) != 1 {
 		t.Errorf("a refused destination reached fleetd: %q", s.reqs)
+	}
+}
+
+func TestCpWithNoArgumentsExitsTwo(t *testing.T) {
+	for _, args := range [][]string{nil, {"--"}} {
+		var ec exitCode
+		if err := cpCmd(args); !errors.As(err, &ec) || ec.code != 2 {
+			t.Errorf("cp %q: %v", args, err)
+		}
 	}
 }
 

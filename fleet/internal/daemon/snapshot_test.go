@@ -287,8 +287,9 @@ func TestATickRecordsItsDurationAndErrors(t *testing.T) {
 	boxes["agent-05"].observeErr = context.DeadlineExceeded
 	f.hostExec = func(context.Context, string, string, ...string) ([]byte, error) { return []byte("nonsense"), nil }
 	before := f.SnapshotSeq()
+	moved := f.Changed() // before the tick: with the last bump over a second old, its end bumps at once
 	f.Tick(context.Background(), t0)
-	<-f.Changed() // the tick's end moves the stream, within the second
+	<-moved // the tick's end moves the stream, within the second
 	s := f.Snapshot(t0, true, nil, fleetapi.Me{})
 	if s.Seq <= before || !s.Fleetd.TickAt.Equal(t0) || s.Fleetd.TickMS < 0 {
 		t.Errorf("seq %d (was %d), fleetd %+v", s.Seq, before, s.Fleetd)

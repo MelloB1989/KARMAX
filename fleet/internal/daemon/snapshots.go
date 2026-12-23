@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -66,6 +67,19 @@ func (f *Fleet) noteOnce(key, format string, args ...any) {
 	}
 }
 
+// workTree reports whether repo's directory is in a git checkout, running no git; one that is not is logged when that changes.
+func (f *Fleet) workTree(repo string) bool {
+	code := filepath.Clean(f.cfg.Code)
+	for p := filepath.Join(code, repo); p != code && p != filepath.Dir(p); p = filepath.Dir(p) {
+		if _, err := os.Stat(filepath.Join(p, ".git")); err == nil {
+			f.snaps.noted.Delete("worktree " + repo)
+			return true
+		}
+	}
+	f.noteOnce("worktree "+repo, "snapshots: %s is not a git work tree; skipped", repo)
+	return false
+}
+
 // takeSnapshots snapshots the worktree of every open task that has a repo,
 // on a worker whose container runs and answers.
 func (f *Fleet) takeSnapshots(ctx context.Context, now time.Time) {
@@ -92,6 +106,9 @@ func (f *Fleet) takeSnapshots(ctx context.Context, now time.Time) {
 		}
 		st := f.State(t.Agent)
 		if st.Phase == reconcile.Down || st.Phase == reconcile.CodeMissing || st.Phase == reconcile.Unreachable || !st.UnreachableSince.IsZero() {
+			continue
+		}
+		if !f.workTree(t.Repo) {
 			continue
 		}
 		sctx, cancel := context.WithTimeout(ctx, snapTimeout)
@@ -229,6 +246,9 @@ func (f *Fleet) dropSnapshots(ctx context.Context, now time.Time) {
 				keep[s.Ref] = true
 			}
 		}
+		if !f.workTree(snaps[0].Repo) {
+			continue
+		}
 		dir := filepath.Join(f.cfg.Code, snaps[0].Repo)
 		out, err := f.git(ctx, dir, "for-each-ref", "--format=%(refname)", snapRefPrefix+id+"/")
 		if err != nil {
@@ -269,6 +289,9 @@ func (f *Fleet) sweepSnapRefs(ctx context.Context, withRows []string, cut time.T
 			return
 		}
 		if filepath.IsAbs(repo) || slices.Contains(strings.Split(filepath.ToSlash(repo), "/"), "..") {
+			continue
+		}
+		if !f.workTree(repo) {
 			continue
 		}
 		dir := filepath.Join(f.cfg.Code, repo)

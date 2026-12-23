@@ -749,11 +749,19 @@ func (d *deskTab) footer(c *Ctx, w int) string {
 			"⌘B sidebar", "⌘1–9 workspace", "⌘U what needs you")
 	}
 	hints := []string{"↑↓ choose", "⏎ type", "u what needs you", "! notices", "n new", "s shell here", "W workspace", "l layout",
-		"z zoom", "r rename", "m move", "x end", "b sidebar", "1–9 fleetctl's tabs", "? keys"}
+		"z zoom", "r rename", "m move", "x end", "b sidebar", "1–9 fleetctl's tabs"}
 	if p := d.leadHere(); p != "" {
 		hints = slices.Insert(hints, 2, "P project "+p)
 	}
-	return " " + hintsFit(th, w-1, hints...)
+	if d.Capturing() {
+		return " " + hintsFit(th, w-1, append(hints, "? keys")...)
+	}
+	// Room for ? and q is kept: they are never the hints left out.
+	keep := hintsFit(th, w-1, "? keys", "q quit")
+	if fit := hintsFit(th, w-4-lipgloss.Width(keep), hints...); fit != "" {
+		keep = fit + th.Muted.Render(" · ") + keep
+	}
+	return " " + keep
 }
 
 // projBadge marks a lead's session, before its project.

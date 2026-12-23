@@ -198,7 +198,8 @@ The engine (caveman "Read less", in an agent container; agent-run starts it):
 The TUI (plain fleetctl on a terminal opens it):
   tui [--demo [--guest]] [--no-anim]  the fleet full-screen and live: agents, tasks, events, quota;
                                       --demo runs on a made-up fleet (--guest: as a guest sees it);
-                                      NO_COLOR or --no-anim keeps it still
+                                      NO_COLOR or --no-anim keeps it still; FLEETCTL_NO_SPLASH=1
+                                      skips the launch animation
 
 Your keyboard:
   ssh <agent> [--type] [--shell] [--force]
@@ -645,6 +646,12 @@ func printJSON(v any) error {
 func flags(name string, args []string, def func(*flag.FlagSet)) (*flag.FlagSet, []string, error) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	def(fs)
+	fs.VisitAll(func(f *flag.Flag) {
+		b, ok := f.Value.(interface{ IsBoolFlag() bool })
+		if nameFlags[f.Name] && !(ok && b.IsBoolFlag()) {
+			f.Value = valueFlag{f.Value}
+		}
+	})
 	var pos []string
 	for len(args) > 0 {
 		if err := fs.Parse(args); err != nil {
@@ -661,6 +668,20 @@ func flags(name string, args []string, def func(*flag.FlagSet)) (*flag.FlagSet, 
 		}
 	}
 	return fs, pos, nil
+}
+
+// nameFlags are the flags whose value is a name or an id; the others take any text.
+var nameFlags = map[string]bool{"agent": true, "as": true, "base": true, "branch": true, "by": true, "from": true, "kind": true,
+	"model": true, "name": true, "on": true, "project": true, "repo": true, "secret": true, "skill": true, "tag": true, "task": true}
+
+// valueFlag refuses a value that looks like the next flag, taken for this one's by mistake.
+type valueFlag struct{ flag.Value }
+
+func (v valueFlag) Set(s string) error {
+	if len(s) > 1 && s[0] == '-' { // a lone "-" means stdin
+		return errors.New("a value may not start with '-': was this flag's value left out?")
+	}
+	return v.Value.Set(s)
 }
 
 func need(pos []string, n int, what string) error {

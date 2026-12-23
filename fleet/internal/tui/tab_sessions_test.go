@@ -848,3 +848,10 @@ func TestALaunchOnABranchGoesToItsWorktree(t *testing.T) {
 		t.Fatalf("session %+v, %v", s, ok)
 	}
 }
+
+func TestTheDeskFooterKeepsKeysAndQuitAt80Columns(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, 80, 24)
+	_, _, area, _ := r.d.frame()
+	golden(t, "sessions_footer_80x24", ansi.Strip(r.d.footer(r.c, area.w)))
+}
