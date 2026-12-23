@@ -207,11 +207,15 @@ func (o *projOverview) milestoneRow(c *Ctx, m fleetapi.Milestone, s fleetapi.Pro
 			done, total = x.Done, x.Total
 		}
 	}
+	tasks := map[string]int{}
+	for _, x := range o.ps.tasksOf(m.ID) {
+		tasks[x.State]++
+	}
 	bw := 20
 	if w < 90 {
 		bw = 10
 	}
-	right := Bar(t, pct(done, total), bw) + " " + t.Strong.Render(fmt.Sprintf("%d/%d", done, total)) + " " + paint(stateColor(t, m.State), Fit(m.State, 7))
+	right := barIn(t, progressColor(t, m.State, tasks), pct(done, total), bw) + " " + t.Strong.Render(fmt.Sprintf("%d/%d", done, total)) + " " + paint(stateColor(t, m.State), Fit(m.State, 7))
 	return spread(t.Title.Render(m.ID+" "+m.Title), right, w)
 }
 
