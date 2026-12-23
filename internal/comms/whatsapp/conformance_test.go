@@ -9,12 +9,12 @@ import (
 	"go.uber.org/zap"
 )
 
-// fakeWacli turns an item into the webhook wacli posts.
-type fakeWacli struct{}
+// wacliProvider turns an item into the webhook wacli posts.
+type wacliProvider struct{}
 
-func (fakeWacli) NoThreads() string { return "wacli does not say which message a reply quotes" }
+func (wacliProvider) NoThreads() string { return "wacli does not say which message a reply quotes" }
 
-func (fakeWacli) Deliver(t *testing.T, it commstest.Item) (comms.InboundMessage, bool) {
+func (wacliProvider) Deliver(t *testing.T, it commstest.Item) (comms.InboundMessage, bool) {
 	t.Helper()
 	w := New(it.Account, "/nonexistent/wacli", "", "", zap.NewNop())
 	chat, sender := it.Chat+"@newsletter", it.Sender+"@s.whatsapp.net"
@@ -43,7 +43,7 @@ func (fakeWacli) Deliver(t *testing.T, it commstest.Item) (comms.InboundMessage,
 }
 
 func TestWhatsAppConforms(t *testing.T) {
-	commstest.Run(t, fakeWacli{}, commstest.Gaps(map[comms.Capability]comms.Support{
+	commstest.Run(t, wacliProvider{}, commstest.Gaps(map[comms.Capability]comms.Support{
 		comms.CapAccounts:        comms.Supported(),
 		comms.CapAudience:        comms.Supported(),
 		comms.CapUnknownAudience: comms.Supported(),

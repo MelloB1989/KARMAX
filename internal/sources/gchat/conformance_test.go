@@ -6,6 +6,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/comms/commstest"
+	"github.com/MelloB1989/karmax/internal/sources"
 )
 
 // fakeChatAPI turns an item into the space and message the Chat API lists.
@@ -13,7 +14,7 @@ type fakeChatAPI struct{}
 
 func (fakeChatAPI) Deliver(t *testing.T, it commstest.Item) (comms.InboundMessage, bool) {
 	t.Helper()
-	w := New(Config{}, nil, nil, nil)
+	w := New(Config{}, nil, nil, sources.Seen{})
 	me := Me{User: "users/me", Name: "Me"}
 	sp := Space{Name: "spaces/" + it.Chat}
 	switch it.Audience {

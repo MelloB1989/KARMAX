@@ -6,6 +6,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/comms/commstest"
+	"github.com/MelloB1989/karmax/internal/sources"
 )
 
 // fakeMailbox turns an item into the mail the Gmail API returns: a direct
@@ -16,7 +17,7 @@ type fakeMailbox struct{}
 func (fakeMailbox) Deliver(t *testing.T, it commstest.Item) (comms.InboundMessage, bool) {
 	t.Helper()
 	me := it.Account + "@example.com"
-	w := New(Config{}, nil, nil, nil)
+	w := New(Config{}, nil, nil, sources.Seen{})
 	h := []Header{{Name: "From", Value: it.Sender + "@example.com"}, {Name: "Subject", Value: it.Text}}
 	switch {
 	case it.Audience == comms.AudienceDM:

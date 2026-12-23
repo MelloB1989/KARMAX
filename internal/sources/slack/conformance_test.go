@@ -14,7 +14,7 @@ type fakeHistory struct{}
 
 func (fakeHistory) Deliver(t *testing.T, it commstest.Item) (comms.InboundMessage, bool) {
 	t.Helper()
-	s := New(Config{}, nil, func(sources.Event) error { return nil })
+	s := New(Config{}, newKV(), func(sources.Event) error { return nil })
 	tm := &team{id: "T1", name: it.Account, account: it.Account, self: "USELF",
 		names: map[string]string{it.Sender: it.Sender}}
 	c := &conv{id: it.Chat, name: it.Chat, kind: "channel"}
