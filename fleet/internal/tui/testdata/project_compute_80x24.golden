@@ -5,6 +5,7 @@
 │ Build hosts ──────────────────────────────────────────────────────────────── │
 │ ● build-1    cpu █░░░ 4/16  mem █░░░ 8/64G  disk ░░░░ 10/400G  jobs 1        │
 │ ● build-2    cpu ████ 8/8  mem ██░░ 16/32G  disk ░░░░ 10/200G  jobs 1        │
+│ ○ build-3    asleep · wakes on demand                                        │
 │                                                                              │
 │ Jobs ─────────────────────────────────────────────────────────────────────── │
 │ ▲ 1 queued · the oldest has waited 1m for room                               │
@@ -18,7 +19,6 @@
 │ #7 m1-web fleet/agent-05/m1-web → main                     waiting · 12m ago │
 │     review ✓ passed   ci … pending   ▲ risky migrations/0007_sessions.sql  … │
 │     review: clean; one nit on error copy                                     │
-│ #8 m2-pricing fleet/agent-07/m2-pricing → main              waiting · 7m ago │
 ├──────────────────────────────────────────────────────────────────────────────┤
 │ ↑↓ scroll · L lead's session · ? help · q quit       made by MelloB · v0.3.0 │
 ╰──────────────────────────────────────────────────────────────────────────────╯

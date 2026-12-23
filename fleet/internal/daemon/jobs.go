@@ -538,6 +538,7 @@ func (f *Fleet) tickJobs(ctx context.Context, now time.Time) {
 		return
 	}
 	s := f.schedInit()
+	defer f.tickHostErrs(now) // at every tick, probed in it or not
 	s.mu.Lock()
 	if !s.last.IsZero() && now.Sub(s.last) < cp.Every {
 		s.mu.Unlock()
@@ -548,7 +549,6 @@ func (f *Fleet) tickJobs(ctx context.Context, now time.Time) {
 
 	observed := f.observeBuildHosts(ctx, now)
 	f.sweepBuildHosts(ctx, observed)
-	f.tickHostErrs(now)
 	// Read after the probes, so a job queued while they ran is placed this tick.
 	jobs, err := f.db.Jobs(ledger.JobQuery{States: openJobStates, Limit: 1000})
 	if err != nil {

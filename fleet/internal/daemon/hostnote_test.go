@@ -190,3 +190,19 @@ func TestRunNamesATimeoutAndLeavesNoEmptyReason(t *testing.T) {
 		t.Errorf("a silent failure reads %v", err)
 	}
 }
+
+// A tick between two probes still has the error the last one found.
+func TestABuildHostsErrorStaysBetweenProbes(t *testing.T) {
+	t.Parallel()
+	f, hosts, _ := jobFleet(t, func(c *config.Config) { c.Compute.Every = time.Minute })
+	f.sched.hosts = &brokenHosts{fakeHosts: hosts, probe: noAnswer{probeTimeout}}
+	for i := range 2 {
+		at := t0.Add(time.Duration(i) * 30 * time.Second)
+		f.tickStarted()
+		f.tickJobs(context.Background(), at)
+		f.tickEnded(at, 0)
+		if e := f.Snapshot(at, true, nil, fleetapi.Me{}).Fleetd.TickErrors; len(e) != 1 || e[0] != "build host build-1: no answer in 30s" {
+			t.Errorf("tick %d: errors %q", i, e)
+		}
+	}
+}

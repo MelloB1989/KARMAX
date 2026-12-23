@@ -5,6 +5,7 @@
 │ Build hosts ──────────────────────────────────────────────────────────────────────────────────────────────────────── │
 │ ● build-1    cpu ███░░░░░░░ 4/16  mem █░░░░░░░░░ 8/64G  disk ░░░░░░░░░░ 10/400G  jobs 1                              │
 │ ● build-2    cpu ██████████ 8/8  mem █████░░░░░ 16/32G  disk █░░░░░░░░░ 10/200G  jobs 1                              │
+│ ○ build-3    asleep · wakes on demand                                                                                │
 │                                                                                                                      │
 │ Jobs ─────────────────────────────────────────────────────────────────────────────────────────────────────────────── │
 │ ▲ 1 queued · the oldest has waited 1m for room                                                                       │
@@ -20,7 +21,6 @@
 │     review: clean; one nit on error copy                                                                             │
 │ #8 m2-pricing fleet/agent-07/m2-pricing → main                                                      waiting · 7m ago │
 │     review … pending   ci ✓ passed                                                                                   │
-│                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
