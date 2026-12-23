@@ -281,6 +281,12 @@ func newDoctorCmd() *cobra.Command {
 			}
 			fmt.Printf("  %-18s %d registered, %d disabled\n", "loops",
 				len(loopkit.Registered()), len(loopinstall.LoadDisabledLoops()))
+			// The running daemon knows; one that is not running says nothing.
+			if res, err := apiGET("/api/loops/health"); err == nil {
+				if w := asStr(res["memory_writes"]); w != "" {
+					fmt.Printf("  %-18s %s\n", "memory writes", oneLineStr(w))
+				}
+			}
 		},
 	}
 }

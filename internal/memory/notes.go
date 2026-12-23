@@ -50,7 +50,7 @@ func (m *Manager) AddNote(ctx context.Context, entry MemoryEntry) (work.Note, er
 	if entry.ExpiresAt == nil {
 		return work.Note{}, errors.New("memory: a note needs an expiry")
 	}
-	if err := checkText(&entry); err != nil {
+	if err := m.checkText(&entry); err != nil {
 		return work.Note{}, err
 	}
 	s := entry.Source

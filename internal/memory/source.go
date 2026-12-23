@@ -129,6 +129,19 @@ func SourceOf(evt bus.Event) Source {
 	return s.in(c)
 }
 
+// sameChat reports two sources of one chat of which at most one says through
+// which account it was read, so that their keys differ.
+func sameChat(a, b Source) bool {
+	return a.Chat != "" && a.Chat == b.Chat && a.Channel != "" && strings.EqualFold(a.Channel, b.Channel) &&
+		(a.Conversation == b.Conversation || a.Account == "" || b.Account == "")
+}
+
+// sameAudience reports two sources whose facts may be told to the same people.
+func sameAudience(a, b Source) bool {
+	return a.audience() == b.audience() ||
+		a.Audience != "" && a.Audience == a.Conversation && b.Audience != "" && b.Audience == b.Conversation && sameChat(a, b)
+}
+
 // Narrowest is the source of one fact made from several: what they agree on,
 // and the narrowest of their audiences. Two chats share no audience but the
 // operator.
@@ -141,7 +154,7 @@ func Narrowest(of ...Source) Source {
 	for _, s := range of[1:] {
 		a := s.audience()
 		switch {
-		case a == out.Audience && s.Boundary == out.Boundary:
+		case sameAudience(out, s) && s.Boundary == out.Boundary:
 		case s.Boundary != out.Boundary:
 			out.Audience = AudienceOperator
 		case out.Audience == AudienceBoundary:

@@ -393,7 +393,11 @@ func foldOnto(existing *gitloom.StoredMemory, m gitloom.NewMemory, at time.Time,
 	if replaced && !strings.Contains(doc, body) {
 		doc, _ = replaceFacts(existing.Content, was, body, sectionHeader(body, at, loc))
 	}
-	merged = AppendSection(doc, m, at, loc)
+	if strings.TrimSpace(doc) != "" && body != "" && !saidWithin(doc, body, src) {
+		merged = addSection(doc, m, at, loc)
+	} else {
+		merged = AppendSection(doc, m, at, loc)
+	}
 	merged.Tags = settleAudience(unionTags(userTags(existing), merged.Tags), existing, src)
 	merged.Cues = unionStrings(existing.Cues, merged.Cues, 5)
 	merged.Related = unionStrings(existing.Related, merged.Related, 32)

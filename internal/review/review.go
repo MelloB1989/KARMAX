@@ -295,7 +295,7 @@ func (r *Reviewer) staleMemories(ctx context.Context, cutoff time.Time) []candid
 		return nil
 	}
 	// Dated by the store, so the age comes with the list: no request per memory.
-	old, err := r.mem.Older(ctx, cutoff, 200)
+	old, err := r.mem.As(memory.TheOperator).Older(ctx, cutoff, 200)
 	if err != nil {
 		r.log.Warn("review: could not list old memory", zap.Error(err))
 		return nil

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
@@ -107,5 +108,43 @@ func TestTheExtractorSeesOnlyWhatTheChatMay(t *testing.T) {
 	shown := s.recall(context.Background(), Chat{ID: "c1"}, []string{"Priya"}, src)
 	if len(shown) != 1 || !strings.Contains(shown[0].Entry.Content, "train") {
 		t.Errorf("shown %+v", shown)
+	}
+}
+
+// asUpdates finds that every fact brings the one about Friday up to date.
+type asUpdates struct{}
+
+func (asUpdates) Reconcile(_ context.Context, _ memory.MemoryEntry, held []memory.Candidate) (memory.Decision, error) {
+	for _, c := range held {
+		if strings.Contains(c.Text, "Friday") {
+			return memory.Decision{Verdict: memory.VerdictUpdates, Of: c.ID, P: 1}, nil
+		}
+	}
+	return memory.Decision{}, nil
+}
+
+// The write already took the fact's place, so forgetting the old handle after
+// it must not take the new one.
+func TestAnUpdateSurvivesAReconcilerThatMadeItInPlace(t *testing.T) {
+	f, m, s := realMemory(t)
+	f.UseReconciler(asUpdates{}, memory.ReconcileConfig{})
+	src := memory.ChatSource("whatsapp", "", "c1", "", "", time.Now())
+	keep(t, m, "Priya joins on Friday.", src)
+	shown := s.recall(context.Background(), Chat{ID: "c1"}, []string{"Priya"}, src)
+	var res Result
+	s.apply(context.Background(), []op{{Op: "update", Memory: 1, Fact: "Priya joins on Monday.", Subject: "priya"}}, shown, src, &res)
+	if got := told(t, f, m, src); got != "Priya joins on Monday.\n" {
+		t.Errorf("%+v; memory holds %q", res, got)
+	}
+}
+
+// The sync knows a chat by its service, a turn by the account it came through.
+func TestALiveTurnIsToldWhatTheSyncFiled(t *testing.T) {
+	f, m, _ := realMemory(t)
+	keep(t, m, "Priya joins on Friday.", memory.ChatSource("whatsapp", "", "team@g.us", "", "", time.Now()))
+	live := memory.SourceOf(bus.Event{Kind: bus.EventCommsMessage, Payload: map[string]any{
+		"channel_type": "whatsapp", "karmax_channel_id": "main", "channel_id": "team@g.us"}})
+	if got := told(t, f, m, live); !strings.Contains(got, "Friday") {
+		t.Errorf("the chat is told %q", got)
 	}
 }

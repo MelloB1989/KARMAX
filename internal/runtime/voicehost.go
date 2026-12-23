@@ -23,7 +23,6 @@ import (
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/reflex"
-	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/voice"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
@@ -1188,6 +1187,10 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 				chain = append(chain, f.Model)
 			}
 		}
+		src := memory.Internal("voice")
+		if !operator {
+			src = memory.ChatSource("voice", "", call.Peer, call.Peer, "", time.Now())
+		}
 		// The brain gets the two memory verbs and nothing else. Lookup is a
 		// purpose-built fast read — the agent's own memory.retrieve is a
 		// sub-agent that traverses the index for seconds, which is a fine cost
@@ -1210,12 +1213,12 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 			// The orchestrator's own turn, with its own tools — the difference
 			// between the brain that talks and the agent that does.
 			delegate: func(ctx context.Context, request string) (string, error) {
-				out, _, err := a.ChatDetailed(ctx, request, nil)
+				out, _, err := a.ChatDetailed(memory.WithSource(ctx, src), request, nil)
 				return out, err
 			},
 		}
 		mem := rt.memory.For(a.Snapshot().Def.ID, m.namespace)
-		lookup := &voiceMemoryLookup{store: rt.store, mem: mem, namespace: m.namespace}
+		lookup := &voiceMemoryLookup{mem: mem, who: src.Asker()}
 		chID, target := rt.operatorDM()
 		ref := &harnessRef{rt: rt}
 		// Every caller gets every tool, by the operator's choice.
@@ -1266,7 +1269,7 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 		// Synchronous on purpose: a few milliseconds of SQLite before the
 		// greeting buys most questions a zero-lookup answer, and a context set
 		// concurrently with the first turn would race the session.
-		brief := memoryBrief(rt.store, mem, m.namespace)
+		brief := memoryBrief(mem, src.Asker())
 		if !operator {
 			brief = "Caller: " + call.Peer + " (" + notOperatorNote(call) + ")\n" + brief
 		}
@@ -1348,19 +1351,17 @@ func (rt *KarmaxRuntime) operatorDM() (channelID, target string) {
 
 // memoryBrief is what the brain knows before the caller says anything: the
 // pinned and important facts, one line each.
-func memoryBrief(s *store.Store, mem *memory.Manager, namespace string) string {
+func memoryBrief(mem *memory.Manager, who memory.Asker) string {
 	// Whichever store is real. Reading the table directly meant the brief was
 	// built from a snapshot frozen on 10 August while the rest of KARMAX had
 	// moved to GitLoom — the call opened already a week out of date.
-	if mem != nil {
-		if entries, err := mem.Recent(80); err == nil && len(entries) > 0 {
-			return renderBrief(entries)
-		}
-	}
-	if s == nil {
+	if mem == nil {
 		return ""
 	}
-	stored, err := s.ListMemoryEntries(namespace, 80)
+	if entries, err := mem.As(who).Recent(context.Background(), 80); err == nil && len(entries) > 0 {
+		return renderBrief(entries)
+	}
+	stored, err := mem.As(who).Rows(80)
 	if err != nil || len(stored) == 0 {
 		return ""
 	}
@@ -1399,8 +1400,8 @@ func renderBrief(entries []memory.MemoryEntry) string {
 // voiceMemoryLookup is memory retrieval at phone speed: a direct search of the
 // memory store, milliseconds, no model in the loop.
 type voiceMemoryLookup struct {
-	store     *store.Store
-	namespace string
+	// who is on the phone.
+	who memory.Asker
 	// mem is the memory manager, which knows where memory actually lives.
 	//
 	// This read the store table directly, for speed. That table stopped being
@@ -1433,7 +1434,7 @@ func (t *voiceMemoryLookup) Execute(ctx context.Context, input map[string]any) (
 	if query == "" {
 		return tools.ErrorResult(fmt.Errorf("give a keyword to search for")), nil
 	}
-	if t.store == nil && t.mem == nil {
+	if t.mem == nil {
 		return tools.ErrorResult(fmt.Errorf("memory is not available on this instance")), nil
 	}
 	// The same lookup that runs before every reply: the whole query first,
@@ -1670,7 +1671,7 @@ func (rt *KarmaxRuntime) voiceAgentID() string {
 // linesFor is the lookup's engine without the tool wrapping: memory lines the
 // text's own words reach, deduplicated, newest first.
 func (t *voiceMemoryLookup) linesFor(text string, limit int) []string {
-	if t == nil || (t.store == nil && t.mem == nil) {
+	if t == nil || t.mem == nil {
 		return nil
 	}
 	seen := map[string]bool{}
@@ -1900,21 +1901,19 @@ func (rt *KarmaxRuntime) repairWebhook(client *http.Client, api string, h map[st
 // search returns memory lines for a query from wherever memory actually lives.
 func (t *voiceMemoryLookup) search(query string, limit int) []string {
 	var lines []string
-	if t.mem != nil {
-		results, err := t.mem.Search(query, limit)
-		if err == nil {
-			for _, r := range results {
-				if line := memoryLine(hitText(r)); line != "" {
-					lines = append(lines, line)
-				}
-			}
-			return lines
-		}
-	}
-	if t.store == nil {
+	if t.mem == nil {
 		return nil
 	}
-	entries, err := t.store.SearchMemoryEntries(t.namespace, query, limit)
+	results, err := t.mem.As(t.who).Search(context.Background(), memory.Query{Text: query, TopK: limit, Exact: true})
+	if err == nil {
+		for _, r := range results {
+			if line := memoryLine(hitText(r)); line != "" {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+	entries, err := t.mem.As(t.who).FindRows(query, limit)
 	if err != nil {
 		return nil
 	}

@@ -1,9 +1,6 @@
 package safety
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
 // ordinary are facts people keep that look a little like credentials. Masking
 // one would make memory wrong, and nobody would know what it had said.

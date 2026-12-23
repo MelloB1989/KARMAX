@@ -153,9 +153,9 @@ func TestWithTheDoorOffFrozenRowsCarryTheirDate(t *testing.T) {
 	}
 }
 
-// Readers that do not go through Recall yet must not get them either, and
-// have nowhere but the results to learn that memory is degraded.
-func TestWithTheDoorOnADirectSearchHasNoFrozenRows(t *testing.T) {
+// A reader that lists results has nowhere but them to learn that memory is
+// degraded.
+func TestWithTheDoorOnASearchHasNoFrozenRowsAndSaysSo(t *testing.T) {
 	r := newOutRig(t)
 	r.m.scopes = ScopesOn
 	r.freeze()
@@ -166,7 +166,7 @@ func TestWithTheDoorOnADirectSearchHasNoFrozenRows(t *testing.T) {
 			r.save("kestrel", kestrel)
 			want = 2
 		}
-		res, err := r.m.SearchSemantic("Kestrel release", 5)
+		res, err := r.m.As(TheOperator).Search(context.Background(), Query{Text: "Kestrel release", TopK: 5})
 		if err != nil || len(res) != want {
 			t.Fatalf("%+v, %v; want %d", res, err, want)
 		}
@@ -178,7 +178,7 @@ func TestWithTheDoorOnADirectSearchHasNoFrozenRows(t *testing.T) {
 		}
 	}
 	r.down(false)
-	if res, err := r.m.SearchSemantic("Kestrel release", 5); err != nil || strings.Contains(res[0].Entry.Content, "degraded") {
+	if res, err := r.m.As(TheOperator).Search(context.Background(), Query{Text: "Kestrel release", TopK: 5}); err != nil || strings.Contains(res[0].Entry.Content, "degraded") {
 		t.Errorf("after it came back: %+v, %v", res, err)
 	}
 }

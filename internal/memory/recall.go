@@ -46,6 +46,10 @@ type Asker struct {
 	// Conversation is the key of the chat the answer goes to.
 	Conversation string
 	Boundary     string
+
+	// at is the chat itself, for a source that names the chat and not the
+	// account it was read through.
+	at Source
 }
 
 // AskerFrom is who the current work answers, by its source.
@@ -53,7 +57,8 @@ func AskerFrom(ctx context.Context) Asker { return SourceFrom(ctx).Asker() }
 
 // Asker is who an answer to work from this source goes to.
 func (s Source) Asker() Asker {
-	return Asker{Operator: s.Operator, Conversation: s.Conversation, Boundary: s.Boundary}
+	return Asker{Operator: s.Operator, Conversation: s.Conversation, Boundary: s.Boundary,
+		at: Source{Channel: s.Channel, Account: s.Account, Chat: s.Chat, Conversation: s.Conversation}}
 }
 
 // may reports whether the asker may be told a fact from s.
@@ -67,7 +72,7 @@ func (a Asker) may(s Source) bool {
 	case AudienceBoundary:
 		return a.Boundary != "" && a.Boundary == s.Boundary
 	default:
-		return a.Conversation == audience
+		return a.Conversation == audience || audience == s.Conversation && sameChat(a.at, s)
 	}
 }
 
@@ -99,9 +104,9 @@ func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, err
 	m.mu.Lock()
 	scopes, remote := m.scopes, m.remote
 	m.mu.Unlock()
-	find := m.SearchSemanticWith
+	find := m.semantic
 	if q.Exact {
-		find = m.SearchWith
+		find = m.phrase
 	}
 	k := q.TopK
 	if scopes == ScopesOn && !who.Operator {
@@ -230,7 +235,7 @@ func (m *Manager) cutFact(ctx context.Context, handle string, f docFact, sources
 	if len(start) < minCut {
 		return nil
 	}
-	e, err := m.Load(ctx, handle)
+	e, err := m.load(ctx, handle)
 	if err != nil || e == nil {
 		return nil
 	}

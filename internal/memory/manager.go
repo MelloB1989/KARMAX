@@ -47,6 +47,9 @@ type Manager struct {
 	deciding     sync.Mutex
 	scopes       Scoping
 
+	// replaced are the memories that just changed what they say. See nowSays.
+	replaced map[string]replacement
+
 	// swept is when the records of sources were last compared with what is held.
 	swept time.Time
 
@@ -190,7 +193,7 @@ func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 	// The choke point for every write path, which is where this belongs:
 	// poisoned memory is recalled later as trusted context, so a crafted message
 	// that gets remembered is worth more to an attacker than one that is read.
-	if err := checkText(&entry); err != nil {
+	if err := m.checkText(&entry); err != nil {
 		return Saved{}, err
 	}
 	if !entry.Source.Known() {
@@ -222,12 +225,22 @@ func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 	return m.add(entry)
 }
 
+// masked is a text without the credentials in it. A long random string that is
+// not known to be one stays, as ids look the same, and is only told of.
+func (m *Manager) masked(text string) string {
+	text = safety.Mask(text)
+	if safety.MaybeSecret(text) {
+		m.log.Info("memory: a fact holds a long random string that may be a credential; it is kept as it is")
+	}
+	return text
+}
+
 // checkText refuses what must not be stored and masks the credentials in the rest.
-func checkText(e *MemoryEntry) error {
+func (m *Manager) checkText(e *MemoryEntry) error {
 	if err := safety.CheckWrite(e.Content); err != nil {
 		return err
 	}
-	e.Content = safety.Mask(e.Content)
+	e.Content = m.masked(e.Content)
 	e.Tags = slices.Clone(e.Tags)
 	for i := range e.Tags {
 		e.Tags[i] = safety.Mask(e.Tags[i])
@@ -263,6 +276,8 @@ func (m *Manager) add(entry MemoryEntry) (Saved, error) {
 			kind := rowFact
 			if IsLoopLog(entry) {
 				kind = rowLog
+			} else if n := m.remote.openLogPart(path); n > 1 {
+				kind, path = rowPart, logPart(path, n)
 			}
 			id, err := out.queue(m, kind, path, entry, nil, nil)
 			if err == nil {
@@ -299,13 +314,9 @@ func (m *Manager) add(entry MemoryEntry) (Saved, error) {
 	return Saved{State: SaveStored}, nil
 }
 
-func (m *Manager) Search(query string, topK int) ([]SearchResult, error) {
-	return m.SearchWith(query, topK, SearchOpts{})
-}
-
-// SearchWith is Search narrowed by time and tags. A store that cannot filter
-// has its results trimmed to the time range afterwards.
-func (m *Manager) SearchWith(query string, topK int, opts SearchOpts) ([]SearchResult, error) {
+// phrase searches for a text, narrowed by time and tags. A store that cannot
+// filter has its results trimmed to the time range afterwards.
+func (m *Manager) phrase(query string, topK int, opts SearchOpts) ([]SearchResult, error) {
 	res, err := m.search(query, topK, opts)
 	if err != nil || m.HasRemote() {
 		return res, err
@@ -313,10 +324,10 @@ func (m *Manager) SearchWith(query string, topK int, opts SearchOpts) ([]SearchR
 	return opts.within(res), nil
 }
 
-// Answer asks the store's own agent a question one search cannot answer. It
+// answer asks the store's own agent a question one search cannot answer. It
 // costs a model call per step and takes seconds, so callers offer it as a
 // choice. ErrNoAgent is a store without one.
-func (m *Manager) Answer(ctx context.Context, query string, topK int) (Answered, error) {
+func (m *Manager) answer(ctx context.Context, query string, topK int) (Answered, error) {
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()
@@ -444,7 +455,7 @@ func (m *Manager) forgetFrom(ctx context.Context, handle string) error {
 	return m.db.DeleteMemoryEntry(handle)
 }
 
-func (m *Manager) Recent(n int) ([]MemoryEntry, error) {
+func (m *Manager) recent(n int) ([]MemoryEntry, error) {
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()
@@ -839,16 +850,12 @@ var stopwords = map[string]bool{
 	"or": true, "but": true,
 }
 
-// SearchSemantic performs a multi-keyword search that is better than a single
+// semantic performs a multi-keyword search that is better than a single
 // LIKE query. It splits the query into keywords (dropping stopwords), searches
 // each keyword individually, then scores results by how many keywords matched.
-// It also searches pageindex nodes and merges results.
-func (m *Manager) SearchSemantic(query string, topK int) ([]SearchResult, error) {
-	return m.SearchSemanticWith(query, topK, SearchOpts{})
-}
-
-// SearchSemanticWith is SearchSemantic narrowed by time and tags.
-func (m *Manager) SearchSemanticWith(query string, topK int, opts SearchOpts) ([]SearchResult, error) {
+// It also searches pageindex nodes and merges results. opts narrow it by time
+// and tags.
+func (m *Manager) semantic(query string, topK int, opts SearchOpts) ([]SearchResult, error) {
 	res, err := m.searchSemantic(query, topK, opts)
 	if err != nil || m.HasRemote() {
 		return res, err

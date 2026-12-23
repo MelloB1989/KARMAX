@@ -115,8 +115,12 @@ func (k *loopKit) triggerFromOperator() bool {
 	if fromOp, _ := k.trigger.Payload["sender_is_operator"].(bool); fromOp {
 		return true
 	}
-	chat := normalizeChat(triggerChat(k.trigger))
-	if chat == "" {
+	return operatorsOwnChat(triggerChat(k.trigger))
+}
+
+// operatorsOwnChat reports one of the chats named as the operator's own.
+func operatorsOwnChat(chat string) bool {
+	if chat = normalizeChat(chat); chat == "" {
 		return false
 	}
 	for _, c := range builtin.OperatorChats() {
