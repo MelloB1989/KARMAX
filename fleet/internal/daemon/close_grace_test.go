@@ -291,3 +291,41 @@ func TestAnOldQuestionAloneTellsTheOperatorOnce(t *testing.T) {
 		t.Fatalf("%+v %v", s, err)
 	}
 }
+
+// Review N2: a fetch that failed once and works again, with the plan's commit unchanged, no longer blocks the close.
+func TestATransientImportFailureClearsOnTheNextGoodFetch(t *testing.T) {
+	t.Parallel()
+	f, _, _ := doneShop(t)
+	p, _ := f.db.Project("shop")
+	f.importFailed(context.Background(), *p, errors.New("fetch: connection reset"), t1)
+	if err := f.importPlan(context.Background(), *p, false, t1); err != nil {
+		t.Fatal(err)
+	}
+	f.closeCheck(context.Background(), "shop", t1)
+	if p, _ := f.db.Project("shop"); p.CloseAt.IsZero() {
+		t.Fatalf("still blocked by a cleared failure: %+v", p)
+	}
+}
+
+// Review N3: when the first look after an outage meets a stale plan, the fresh grace still comes on the next good look.
+func TestAnOverdueCloseFirstSeenWithAStalePlanStillGetsAFreshGrace(t *testing.T) {
+	t.Parallel()
+	f, d, _ := doneShop(t)
+	if ok, err := f.db.ScheduleClose("shop", t0); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	f.proj.mu.Lock()
+	f.proj.importErr = map[string]string{"shop": "fetch: connection reset"}
+	f.proj.mu.Unlock()
+	t2 := t1.Add(2 * time.Hour)
+	f.closeCheck(context.Background(), "shop", t2)
+	f.proj.mu.Lock()
+	delete(f.proj.importErr, "shop")
+	f.proj.mu.Unlock()
+	f.closeCheck(context.Background(), "shop", t2.Add(time.Minute))
+	p, _ := f.db.Project("shop")
+	told := d.toldLead()
+	if p.State != ledger.ProjectActive || !strings.Contains(told[len(told)-1], "while fleetd was away") {
+		t.Fatalf("closed an overdue project with no fresh grace: %+v %q", p, told)
+	}
+}

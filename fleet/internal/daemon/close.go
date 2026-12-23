@@ -23,6 +23,7 @@ type leadCloser interface {
 	Transcript(ctx context.Context, user, id string) ([]byte, error)
 	Resumable(user, id string) bool
 	End(ctx context.Context, name string) error
+	Running(ctx context.Context, name string) bool
 }
 
 // closeNow closes an active project and finishes the close; the caller holds projLock(p.ID).
@@ -104,6 +105,19 @@ func (f *Fleet) finishCloseLocked(ctx context.Context, p ledger.Project, now tim
 				f.Log("project %s: ending %s: %v", p.ID, p.Lead, err)
 				return
 			}
+		case lc.Running(ctx, p.Lead):
+			// The desk lost its record but tmux still runs the session: nothing proves it is this lead, so it is not
+			// ended, and the close stays unfinished until it is gone.
+			why := fmt.Sprintf("the desk has no record of %s but tmux still runs it: fleetd did not end it", p.Lead)
+			if !strings.Contains(a.Error, why) {
+				if err := f.db.SetLeadArchiveError(a.ID, strings.TrimPrefix(a.Error+"; "+why, "; ")); err != nil {
+					f.Log("ledger: lead archive %s: %v", p.ID, err)
+				}
+			}
+			if text := fmt.Sprintf("project %s closed, but %s; end that tmux session by hand and the next pass finishes the close", p.ID, why); f.firstAlert(text, now) {
+				f.alert(ctx, p.Lead, text)
+			}
+			return
 		}
 	}
 	if err := f.db.SetLeadArchiveEnded(a.ID, now); err != nil {
@@ -247,7 +261,9 @@ func (f *Fleet) closeCheck(ctx context.Context, id string, now time.Time) {
 		f.proj.closeSeen = map[string]bool{}
 	}
 	first := !f.proj.closeSeen[id]
-	f.proj.closeSeen[id] = true
+	if !stale {
+		f.proj.closeSeen[id] = true // a look at a stale plan is no look: the fresh grace waits for a good one
+	}
 	f.proj.mu.Unlock()
 	if stale {
 		return // plan.yaml failed to import: the plan in the ledger may be out of date

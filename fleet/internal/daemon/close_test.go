@@ -25,6 +25,7 @@ type closeDesk struct {
 	calls, ended                []string // calls: "screen lead-shop closed token=gone", "transcript <sid> closed token=gone", "end lead-shop"
 	busy, resumable             bool
 	endErr                      error // End fails with it while set
+	orphan                      bool  // List leaves the sessions out, as a desk.json that lost them; tmux still runs them
 	session, transcript, screen string
 }
 
@@ -38,7 +39,7 @@ func (d *closeDesk) List(context.Context, int) (fleetapi.DeskList, error) {
 	defer d.mu.Unlock()
 	var l fleetapi.DeskList
 	for _, c := range d.created {
-		if !slices.Contains(d.ended, c.Name) {
+		if !d.orphan && !slices.Contains(d.ended, c.Name) {
 			l.Sessions = slices.DeleteFunc(l.Sessions, func(s fleetapi.DeskSession) bool { return s.Name == c.Name })
 			l.Sessions = append(l.Sessions, fleetapi.DeskSession{Name: c.Name, Running: true, Claude: d.session, Busy: d.busy, Dir: c.Dir, Label: c.Label})
 		}
@@ -100,6 +101,14 @@ func (d *closeDesk) End(_ context.Context, name string) error {
 	}
 	d.ended = append(d.ended, name)
 	return nil
+}
+
+func (d *closeDesk) Running(_ context.Context, name string) bool {
+	d.fakeDesk.mu.Lock()
+	defer d.fakeDesk.mu.Unlock()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.ContainsFunc(d.created, func(c fleetapi.DeskCreate) bool { return c.Name == name }) && !slices.Contains(d.ended, name)
 }
 
 func (d *closeDesk) endedNames() []string {
@@ -309,5 +318,40 @@ func TestASecondCloseInTheSameSecondEndsTheNewLead(t *testing.T) {
 	}
 	if a, _ := f.db.LeadArchiveOf("shop"); a == nil || !a.Reopened.IsZero() || a.Ended.IsZero() {
 		t.Fatalf("%+v", a)
+	}
+}
+
+// Review: desk.json lost the lead's record but tmux still runs lead-<id>: not ended, not stamped ended, the
+// operator told once.
+func TestALeadTmuxStillRunsWithoutItsRecordIsNotStampedEnded(t *testing.T) {
+	t.Parallel()
+	f, d, _ := doneShop(t)
+	d.mu.Lock()
+	d.orphan = true
+	d.mu.Unlock()
+	p, _ := f.db.Project("shop")
+	if err := f.closeNow(context.Background(), *p, t1); err != nil {
+		t.Fatal(err)
+	}
+	f.Tick(context.Background(), t1.Add(time.Minute))
+	f.Settle()
+	a, _ := f.db.LeadArchiveOf("shop")
+	if a == nil || !a.Ended.IsZero() || strings.Count(a.Error, "tmux still runs it") != 1 || len(d.endedNames()) != 0 {
+		t.Fatalf("%+v ended %q", a, d.endedNames())
+	}
+	o := f.notify.(*outbox)
+	o.mu.Lock()
+	n := len(o.alerts)
+	o.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("%d alerts", n)
+	}
+	d.mu.Lock()
+	d.ended = append(d.ended, "lead-shop") // ended by hand
+	d.mu.Unlock()
+	f.Tick(context.Background(), t1.Add(2*time.Minute))
+	f.Settle()
+	if a, _ := f.db.LeadArchiveOf("shop"); a.Ended.IsZero() {
+		t.Fatal("the close was not finished once the session was gone")
 	}
 }

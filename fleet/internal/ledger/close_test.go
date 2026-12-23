@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"cmp"
 	"database/sql"
 	"path/filepath"
 	"testing"
@@ -229,18 +230,19 @@ func TestAQuestionIsAnsweredOnlyOnItsThread(t *testing.T) {
 		q, a     Relay
 		answered bool
 	}{
-		"an fyi is no answer":      {Relay{Kind: KindQuestion}, Relay{Kind: KindFYI}, false},
-		"an answer answers":        {Relay{Kind: KindQuestion}, Relay{Kind: KindAnswer}, true},
-		"another task's answer":    {Relay{Kind: KindQuestion, Task: "T1"}, Relay{Kind: KindAnswer, Task: "T2"}, false},
-		"its task's answer":        {Relay{Kind: KindQuestion, Task: "T1"}, Relay{Kind: KindAnswer, Task: "T1"}, true},
-		"another thread's message": {Relay{Kind: KindQuestion, Thread: 1}, Relay{Kind: KindFYI, Thread: 9}, false},
+		"an fyi is no answer":       {Relay{Kind: KindQuestion}, Relay{Kind: KindFYI, From: "agent-07"}, false},
+		"a word from whom it asked": {Relay{Kind: KindQuestion}, Relay{Kind: KindFYI}, true},
+		"an answer answers":         {Relay{Kind: KindQuestion}, Relay{Kind: KindAnswer}, true},
+		"another task's answer":     {Relay{Kind: KindQuestion, Task: "T1"}, Relay{Kind: KindAnswer, Task: "T2"}, false},
+		"its task's answer":         {Relay{Kind: KindQuestion, Task: "T1"}, Relay{Kind: KindAnswer, Task: "T1"}, true},
+		"another thread's message":  {Relay{Kind: KindQuestion, Thread: 1}, Relay{Kind: KindFYI, Thread: 9}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			db := open(t)
 			shopProject(t, db)
 			c.q.From, c.q.To, c.q.Text, c.q.At = "lead-shop", "operator", "?", t0
-			c.a.From, c.a.To, c.a.Text, c.a.At = "operator", "lead-shop", "!", t0.Add(time.Minute)
+			c.a.From, c.a.To, c.a.Text, c.a.At = cmp.Or(c.a.From, "operator"), "lead-shop", "!", t0.Add(time.Minute)
 			if err := db.AddRelay(c.q); err != nil {
 				t.Fatal(err)
 			}

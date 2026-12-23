@@ -262,6 +262,9 @@ func (f *Fleet) importPlan(ctx context.Context, p ledger.Project, force bool, no
 		return err
 	}
 	if commit == p.PlanCommit && !force {
+		f.proj.mu.Lock()
+		delete(f.proj.importErr, p.ID) // the fetch works again and this commit is already imported
+		f.proj.mu.Unlock()
 		return nil
 	}
 	data, err := f.git(ctx, dir, "show", "--end-of-options", commit+":"+p.PlanPath)
