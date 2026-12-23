@@ -156,7 +156,7 @@ const (
 func secretRe(s string) *regexp.Regexp { return regexp.MustCompile(s) }
 
 var secretRules = []secretRule{
-	{"private key", secretRe(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\z)`), nil},
+	{"private key", secretRe(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\z)`), nil},
 	{"access token", secretRe(`\b(?:` + strings.Join([]string{
 		`gh[pousr]_[A-Za-z0-9]{20,}`, `github_pat_\w{20,}`, `glpat-[\w-]{16,}`,
 		`[srp]k_(?:live|test)_[A-Za-z0-9]{16,}`, `whsec_[\w+/=-]{16,}`,
