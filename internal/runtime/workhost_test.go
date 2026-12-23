@@ -126,7 +126,7 @@ func TestTheSweepLetsADeadLeaseGo(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock.Add(24 * time.Hour)
-	go sweepWork(t.Context(), e, 10*time.Millisecond, zap.NewNop())
+	go (&workSweeper{svc: e, log: zap.NewNop()}).run(t.Context(), 10*time.Millisecond)
 	eventually(t, "the lease is still held", func() bool { it, err := e.Get(t.Context(), p.Item.ID); return err == nil && it.Owner.Kind == "" })
 }
 

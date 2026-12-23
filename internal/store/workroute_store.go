@@ -1,6 +1,10 @@
 package store
 
-import "fmt"
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+)
 
 // WorkDecisionRow is one stored routing decision. Applied is 1 once the event
 // is on its item and in the route log. Waiting is 1 while the model still has
@@ -121,4 +125,15 @@ FROM event_log WHERE event_id = ?`, id)
 	}
 	e, err := scanLogEvent(rows)
 	return e, err == nil, err
+}
+
+// LoopRunStatus is how one loop run stands.
+func (s *Store) LoopRunStatus(id string) (status string, found bool, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	err = s.queryRow(`SELECT status FROM loop_runs WHERE id = ?`, id).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return status, err == nil, err
 }

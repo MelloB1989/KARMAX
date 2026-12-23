@@ -269,6 +269,8 @@ func newDoctorCmd() *cobra.Command {
 				}
 			}
 
+			workDoctor(os.Stdout) // work_doctor.go; silent unless KARMAX_WORK is set
+
 			fmt.Println()
 			fmt.Println("Loops & build environment (for `karmax loops`):")
 			checkLine("Go compiler", loopinstall.HaveGo(), "run `karmax setup` or install Go")
