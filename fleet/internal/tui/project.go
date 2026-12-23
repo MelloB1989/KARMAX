@@ -368,7 +368,7 @@ func (ps *projState) pickerView(c *Ctx, w, h int) string {
 		}
 		bar := ""
 		if w >= 60 {
-			bar = Bar(t, pct(done, total), 12) + " "
+			bar = barIn(t, progressColor(t, p.State, p.Counts), pct(done, total), 12) + " "
 		}
 		info := fmt.Sprintf("%d/%d merged · %d agents · lead %s", done, total, len(p.Agents), cmpStr(p.LeadState, "—"))
 		if p.Blocked > 0 {
@@ -451,6 +451,30 @@ func diffStat(t *Theme, x fleetapi.PlanTask) string {
 		return ""
 	}
 	return paint(t.Green, fmt.Sprintf("+%d", x.Added)) + " " + paint(t.Alert, fmt.Sprintf("−%d", x.Deleted)) + t.Muted.Render(fmt.Sprintf(" %df", x.Files))
+}
+
+// progressColor is the color of a milestone's or project's progress, from its
+// state and its plan tasks by state; how full the bar is never picks it.
+func progressColor(t *Theme, state string, tasks map[string]int) color.Color {
+	open := 0
+	for s, n := range tasks {
+		if s != "merged" && s != "cancelled" {
+			open += n
+		}
+	}
+	switch {
+	case state == "cancelled" || tasks["blocked"] > 0 || tasks["failed"] > 0:
+		return t.Alert
+	case open == 0 && (tasks["merged"] > 0 || state == "done"):
+		return t.Green
+	case open == 0 && tasks["cancelled"] > 0:
+		return t.Alert
+	case tasks["parked"] > 0:
+		return t.Amber
+	case tasks["merged"]+tasks["working"]+tasks["review"]+tasks["queued"] == 0:
+		return t.Dim
+	}
+	return t.Cyan
 }
 
 func pct(n, of int) float64 {
