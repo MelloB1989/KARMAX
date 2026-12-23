@@ -291,3 +291,18 @@ func TestAnOldQuestionAloneTellsTheOperatorOnce(t *testing.T) {
 		t.Fatalf("%+v %v", s, err)
 	}
 }
+
+// Review N2: a fetch that failed once and works again, with the plan's commit unchanged, no longer blocks the close.
+func TestATransientImportFailureClearsOnTheNextGoodFetch(t *testing.T) {
+	t.Parallel()
+	f, _, _ := doneShop(t)
+	p, _ := f.db.Project("shop")
+	f.importFailed(context.Background(), *p, errors.New("fetch: connection reset"), t1)
+	if err := f.importPlan(context.Background(), *p, false, t1); err != nil {
+		t.Fatal(err)
+	}
+	f.closeCheck(context.Background(), "shop", t1)
+	if p, _ := f.db.Project("shop"); p.CloseAt.IsZero() {
+		t.Fatalf("still blocked by a cleared failure: %+v", p)
+	}
+}
