@@ -511,6 +511,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// don't need approval, but the operator is shown every one via an app push.
 	// Replies to the operator's own chats are skipped (they see those directly).
 	commsMgr.RegisterOperatorTarget(waTarget)
+	setAlertChats(commsMgr, operatorChats, waTarget)
 	commsMgr.SetProactiveNotifier(func(target, content string) {
 		body := content
 		if len(body) > 240 {
@@ -1713,6 +1714,23 @@ func (rt *KarmaxRuntime) startCriticalAlertLoop(ctx context.Context) {
 			}
 			return rt.raiseCritical(evt)
 		})
+}
+
+// setAlertChats tells comms where alerts may go: the operator's chats, starting
+// with the channel's target_chat when that is one of them.
+func setAlertChats(mgr *comms.Manager, operatorChats []string, targetChat string) {
+	chats := append([]string(nil), operatorChats...)
+	for i, c := range chats {
+		if n := normalizeChat(c); n != "" && n == normalizeChat(targetChat) {
+			chats[0], chats[i] = chats[i], chats[0]
+			break
+		}
+	}
+	for _, ch := range mgr.List() {
+		if ch.Type() == "whatsapp" {
+			mgr.SetOperatorChats(ch.ID(), chats)
+		}
+	}
 }
 
 // raiseCritical tells the operator about a critical system event: always on
