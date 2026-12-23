@@ -1,0 +1,51 @@
+# What this repository turns on by itself: recipes, loops, and settings that are
+# on when left unset. TestNothingNewIsOnByDefault fails on anything found that is
+# not here. A fork merges and deploys by itself, so a line added here starts
+# running there unasked: add one only on purpose.
+#
+# recipe, loop: built in. nil-on: a *bool that is on when nil. env-on: a switch
+# that is on when unset. env-check: a switch the scanner cannot decide.
+
+env-check KARMAX_VOICE
+env-on KARMAX_AWS_COST_RECHECK
+env-on KARMAX_REVIEW_EXPIRE_AFTER
+env-on KARMAX_SOCIAL_POSTING
+env-on KARMAX_SOURCE_*
+env-on KARMAX_SOURCE_AWS
+env-on KARMAX_SOURCE_GITHUB
+loop internal/runtime: "aws-alarms"
+loop internal/runtime: "aws-cost"
+loop internal/runtime: "brain-monitor"
+loop internal/runtime: "gcal-source"
+loop internal/runtime: "gchat-source"
+loop internal/runtime: "github-source"
+loop internal/runtime: "gmail-source"
+loop internal/runtime: "host-watch"
+loop internal/runtime: "integration-health"
+loop internal/runtime: "memory-maintenance"
+loop internal/runtime: "memory-merge"
+loop internal/runtime: "memory-review"
+loop internal/runtime: "posthog-source"
+loop internal/runtime: "recipe:" + name
+loop internal/runtime: "resource-monitor"
+loop internal/runtime: "shortmem-sweep"
+loop internal/runtime: "slack-source"
+loop internal/runtime: "webhook-health"
+loop internal/runtime: e.Name
+loop internal/runtime: m.Loop
+nil-on internal/config.DeviceAPIConfig.Chat
+nil-on internal/config.DeviceAPIConfig.RequirePrivateTransport
+nil-on internal/config.LoopConfig.Enabled
+nil-on internal/config.PacingConfig.Enabled
+nil-on internal/connectors/github.repoAccess.AllowMerge
+nil-on internal/connectors/github.repoAccess.AllowRebase
+nil-on internal/connectors/github.repoAccess.AllowSquash
+nil-on internal/connectors/google.identity.VerifiedEmail
+nil-on internal/recipes.Recipe.Enabled
+nil-on internal/runtime.sentMessageID.OK
+nil-on internal/sources/posthog.checkAlerts.Enabled
+nil-on internal/tools/builtin.refused.OK
+recipe internal/recipes/builtin/daily-briefing.yaml
+recipe internal/recipes/builtin/hot-sync.yaml
+recipe internal/recipes/builtin/profile-refresh.yaml
+recipe internal/recipes/builtin/tech-news.yaml
