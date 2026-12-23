@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -786,14 +787,32 @@ func (w *WhatsAppChannel) sendChunks(sendCtx context.Context, target, content, r
 			if strings.Contains(reason, "no matches found") {
 				return nil, &comms.UnresolvedTargetError{Target: target, Reason: reason}
 			}
-			if reason != "" {
-				return nil, fmt.Errorf("send whatsapp message to %q: %s", target, reason)
-			}
-			return nil, fmt.Errorf("send whatsapp message to %q: %w", target, err)
+			return nil, sendFailure(sendCtx, "send whatsapp message to "+strconv.Quote(target), reason, err)
 		}
 		answer = wacliAnswer(out)
 	}
 	return answer, nil
+}
+
+// bridgeRetryAfter is how long to wait before sending again when wacli is
+// still not connected to WhatsApp after its own retries.
+const bridgeRetryAfter = 30 * time.Second
+
+// sendFailure is a failed `wacli send` as a typed error. Killed by the
+// deadline, or failing without a word, it may already have gone out:
+// ErrUnknownOutcome, never to be sent again blindly. A bridge not connected to
+// WhatsApp sent nothing: ErrRateLimited, try later. Anything wacli refused in
+// its own words: ErrRejected.
+func sendFailure(ctx context.Context, what, reason string, err error) error {
+	switch {
+	case ctx.Err() != nil:
+		return fmt.Errorf("%s: %w: %w", what, comms.ErrUnknownOutcome, ctx.Err())
+	case bridgeNotReady(reason):
+		return fmt.Errorf("%s: %s: %w", what, reason, comms.ErrRateLimited{After: bridgeRetryAfter})
+	case reason != "":
+		return fmt.Errorf("%s: %s: %w", what, reason, comms.ErrRejected)
+	}
+	return fmt.Errorf("%s: %w: %w", what, comms.ErrUnknownOutcome, err)
 }
 
 // wacliAnswer is the JSON object `wacli send` printed — the API's answer: ok,
@@ -864,6 +883,7 @@ func (w *WhatsAppChannel) SendFile(ctx context.Context, target, filename string,
 
 	out, err := w.runSend(sendCtx, "--to", target, "--media", tmpPath)
 	if err != nil {
+		err = sendFailure(sendCtx, "send whatsapp file", strings.TrimSpace(string(out)), err)
 		w.log.Error("failed to send whatsapp file",
 			zap.String("channel_id", w.id),
 			zap.String("target", target),

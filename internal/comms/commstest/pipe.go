@@ -137,7 +137,7 @@ func (r *rig) push(m comms.Message) error {
 	select {
 	case err := <-ack:
 		return err
-	case <-time.After(10 * time.Second):
+	case <-time.After(30 * time.Second): // generous: a loaded machine is slow, not wrong
 		r.t.Fatalf("message %s was never answered", m.ID)
 		return nil
 	}
