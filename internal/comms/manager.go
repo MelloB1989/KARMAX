@@ -327,7 +327,7 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 			senderLabel, _ := msg.Metadata["sender_label"].(string)
 
 			// Publish to event bus.
-			m.bus.Publish(bus.NewEvent(EventCommsMessage, agentID, map[string]any{
+			m.bus.Publish(envelopePayload(bus.NewEvent(EventCommsMessage, agentID, map[string]any{
 				"sender_jid":         senderJID,
 				"sender_role":        senderRole,
 				"sender_is_operator": senderIsOperator,
@@ -350,7 +350,7 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 				// The originating WhatsApp message id, so a loop can reply
 				// quoting the exact message that triggered it.
 				"wacli_message_id": wacliMessageID,
-			}))
+			}), Envelope(ch, msg)))
 		}
 	}
 }
