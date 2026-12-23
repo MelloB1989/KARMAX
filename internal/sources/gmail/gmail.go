@@ -720,6 +720,10 @@ func (w *Watcher) event(account string, own map[string]bool, m Message, inThread
 	}
 	if len(m.Attachments) > 0 {
 		e.Data["attachments"] = m.Attachments
+		if e.Summary == "" {
+			// A mail that is only its files still says what came.
+			e.Summary = "[attached " + strings.Join(m.Attachments, ", ") + "]"
+		}
 	}
 	if bot {
 		e.Data["automated"] = true
