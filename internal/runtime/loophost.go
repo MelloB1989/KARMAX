@@ -770,6 +770,15 @@ func (k *loopKit) Remember(fact string) error {
 	return k.mem.Write(memory.LoopLog(k.loopName, fact))
 }
 
+// asker is who a run's answers go to: the chat whose message started it, else
+// the operator, whose loops these are.
+func (k *loopKit) asker() memory.Asker {
+	if chat := triggerChat(k.trigger); chat == "" || operatorsOwnChat(chat) {
+		return memory.TheOperator
+	}
+	return memory.SourceOf(bus.Event{Kind: bus.EventCommsMessage, Payload: k.trigger.Payload}).Asker()
+}
+
 func (k *loopKit) Recall(query string, limit int) ([]string, error) {
 	if k.mem == nil {
 		return nil, fmt.Errorf("memory unavailable")
@@ -777,7 +786,7 @@ func (k *loopKit) Recall(query string, limit int) ([]string, error) {
 	if limit <= 0 {
 		limit = 8
 	}
-	res, err := k.mem.SearchSemantic(query, limit)
+	res, err := k.mem.As(k.asker()).Search(context.Background(), memory.Query{Text: query, TopK: limit})
 	if err != nil {
 		return nil, err
 	}

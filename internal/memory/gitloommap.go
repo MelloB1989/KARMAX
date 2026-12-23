@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -383,10 +384,41 @@ func AppendSection(existing string, incoming gitloom.NewMemory, at time.Time, lo
 		return out
 	}
 
-	out := incoming
-	out.Content = existing + "\n\n## " + sectionHeader(body, at, loc) + "\n\n" + body
-	return out
+	return addSection(existing, incoming, at, loc)
 }
+
+func addSection(existing string, incoming gitloom.NewMemory, at time.Time, loc *time.Location) gitloom.NewMemory {
+	body := strings.TrimSpace(incoming.Content)
+	incoming.Content = strings.TrimSpace(existing) + "\n\n## " + sectionHeader(body, at, loc) + "\n\n" + body
+	return incoming
+}
+
+// saidWithin reports a document in whose text a fact from s is already found.
+// For the operator any place will do. Others are told whole facts only, so
+// within a longer one, which may be private, theirs would be withheld from
+// the very people who said it.
+func saidWithin(doc, body string, s Source) bool {
+	if body = strings.TrimSpace(body); !strings.Contains(doc, body) {
+		return false
+	}
+	if s.audience() == AudienceOperator {
+		return true
+	}
+	have := hashesOf(textsOf(doc))
+	return !slices.ContainsFunc(textsOf(body), func(t string) bool { return !have[factHash(t)] })
+}
+
+// partOf is the first document of the one that is its nth part.
+func partOf(path string) (first string, n int) {
+	if m := partRe.FindStringSubmatch(path); m != nil {
+		if n, err := strconv.Atoi(m[2]); err == nil {
+			return m[1] + ".md", n
+		}
+	}
+	return path, 1
+}
+
+var partRe = regexp.MustCompile(`^(.*)-part-(\d+)\.md$`)
 
 // sectionHeader is the header a fact gets in a document of several: its date
 // (none when zero) in loc (nil is UTC), and its first sentence.

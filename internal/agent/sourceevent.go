@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/sources"
 )
 
@@ -179,7 +180,7 @@ func (a *Agent) buildRelatedMemoryContext(evt bus.Event) string {
 			continue
 		}
 		seen["q:"+q] = true
-		results, err := a.memory.Search(q, relatedMemoryLimit)
+		results, err := a.memory.As(a.memorySource(evt).Asker()).Search(a.ctx, memory.Query{Text: q, TopK: relatedMemoryLimit, Exact: true})
 		if err != nil {
 			continue
 		}

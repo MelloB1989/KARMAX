@@ -51,6 +51,9 @@ func renderStatus(res map[string]any) string {
 		}
 	}
 
+	if w := asStr(res["memory_writes"]); w != "" {
+		fmt.Fprintf(&b, "\nmemory writes: %s\n", oneLineStr(w))
+	}
 	trouble, known := renderSystem(&b, res)
 	b.WriteString("\n")
 	switch {

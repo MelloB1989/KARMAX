@@ -50,7 +50,7 @@ func main() {
 		factory.UseGitLoom(cfg)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		entries, err := factory.For("nexus", "nexus").Survey(ctx, 0)
+		entries, err := factory.For("nexus", "nexus").As(memory.TheOperator).Survey(ctx, 0)
 		if err != nil {
 			fmt.Printf("memory unavailable: %v\n", err)
 		} else {

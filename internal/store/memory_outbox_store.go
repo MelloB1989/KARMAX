@@ -62,15 +62,31 @@ func (s *Store) AddMemoryOutbox(r MemoryOutboxRow, settle []string, src []Memory
 		if err := settleOutbox(q, settle, r.CreatedAt); err != nil {
 			return err
 		}
-		if _, err := q.Exec(`INSERT INTO memory_outbox (`+outboxCols+`) VALUES (`+marks(17)+`)`,
-			r.ID, r.Namespace, r.AgentID, r.Path, r.Kind, r.Seq, r.Priority, r.Entry, r.Old, r.Status,
-			r.Attempts, r.Alone, r.NextAt, r.Failing, r.CreatedAt, r.DoneAt, r.Reason); err != nil {
+		if err := addOutbox(q, r); err != nil {
 			return err
 		}
 		if err := addMemorySources(q, src); err != nil {
 			return err
 		}
 		return addMemoryHistory(q, was)
+	})
+}
+
+// MoveMemoryOutbox gives an unsaved row another document, with where its fact
+// came from there, and queues what it leaves to do in the old one.
+func (s *Store) MoveMemoryOutbox(r MemoryOutboxRow, rest []MemoryOutboxRow, src []MemorySourceRow) error {
+	return s.inTx(func(q workQuerier) error {
+		if _, err := q.Exec(`UPDATE memory_outbox SET path = ?, kind = ?, entry = ?, was = ?, status = ?, attempts = ?, alone = ?, next_at = ?
+			WHERE id = ? AND status IN (?, ?)`, r.Path, r.Kind, r.Entry, r.Old, r.Status, r.Attempts, r.Alone, r.NextAt,
+			r.ID, OutboxPending, OutboxPosted); err != nil {
+			return err
+		}
+		for _, n := range rest {
+			if err := addOutbox(q, n); err != nil {
+				return err
+			}
+		}
+		return addMemorySources(q, src)
 	})
 }
 
@@ -82,10 +98,17 @@ func (s *Store) SettleMemoryOutbox(ids []string, now int64) error {
 	return s.inTx(func(q workQuerier) error { return settleOutbox(q, ids, now) })
 }
 
+func addOutbox(q workQuerier, r MemoryOutboxRow) error {
+	_, err := q.Exec(`INSERT INTO memory_outbox (`+outboxCols+`) VALUES (`+marks(17)+`)`,
+		r.ID, r.Namespace, r.AgentID, r.Path, r.Kind, r.Seq, r.Priority, r.Entry, r.Old, r.Status,
+		r.Attempts, r.Alone, r.NextAt, r.Failing, r.CreatedAt, r.DoneAt, r.Reason)
+	return err
+}
+
 func settleOutbox(q workQuerier, ids []string, now int64) error {
 	for _, id := range ids {
-		if _, err := q.Exec(`UPDATE memory_outbox SET status = ?, done_at = ? WHERE id = ? AND status IN (?, ?)`,
-			OutboxSettled, now, id, OutboxPending, OutboxPosted); err != nil {
+		if _, err := q.Exec(`UPDATE memory_outbox SET status = ?, done_at = ? WHERE id = ? AND status IN (?, ?, ?)`,
+			OutboxSettled, now, id, OutboxPending, OutboxPosted, OutboxQuarantined); err != nil {
 			return err
 		}
 	}
@@ -120,6 +143,13 @@ func (s *Store) MemoryOutboxDue(now int64, limit int) ([]MemoryOutboxRow, error)
 func (s *Store) UnsavedMemory(namespace string) ([]MemoryOutboxRow, error) {
 	return s.outboxRows(`SELECT `+outboxCols+` FROM memory_outbox WHERE namespace = ? AND status IN (?, ?) ORDER BY seq`,
 		namespace, OutboxPending, OutboxPosted)
+}
+
+// HeldMemory are a namespace's rows that the store does not show: the unsaved,
+// and those it refused. Oldest first.
+func (s *Store) HeldMemory(namespace string) ([]MemoryOutboxRow, error) {
+	return s.outboxRows(`SELECT `+outboxCols+` FROM memory_outbox WHERE namespace = ? AND status IN (?, ?, ?) ORDER BY seq, id`,
+		namespace, OutboxPending, OutboxPosted, OutboxQuarantined)
 }
 
 // MemoryOutboxByID is one row in any status, or none.

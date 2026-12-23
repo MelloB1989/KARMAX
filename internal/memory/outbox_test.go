@@ -194,7 +194,7 @@ func (r *outRig) settle() {
 	r.t.Helper()
 	for range 24 * 60 {
 		r.pass()
-		if !r.o.some.Load() {
+		if st, err := r.o.status(); err == nil && st.Unsaved == 0 {
 			return
 		}
 		r.clock.advance(time.Minute)

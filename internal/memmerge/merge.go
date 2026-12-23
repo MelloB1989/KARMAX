@@ -8,6 +8,7 @@ package memmerge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -446,8 +447,11 @@ func extractJSONObject(s string) string {
 
 // listEntries reads the memory this instance actually uses.
 func (mg *Merger) listEntries(ctx context.Context) ([]store.StoredMemoryEntry, error) {
-	if mg.mem != nil && mg.mem.HasRemote() {
-		remote, err := mg.mem.Survey(ctx, 2000)
+	if mg.mem == nil {
+		return nil, errors.New("no memory to merge")
+	}
+	if mg.mem.HasRemote() {
+		remote, err := mg.mem.As(memory.TheOperator).Survey(ctx, 2000)
 		if err != nil {
 			return nil, fmt.Errorf("survey memory: %w", err)
 		}
@@ -460,7 +464,7 @@ func (mg *Merger) listEntries(ctx context.Context) ([]store.StoredMemoryEntry, e
 		}
 		return out, nil
 	}
-	entries, err := mg.store.ListMemoryEntries(mg.cfg.Namespace, 2000)
+	entries, err := mg.mem.As(memory.TheOperator).Rows(2000)
 	if err != nil {
 		return nil, fmt.Errorf("list entries: %w", err)
 	}

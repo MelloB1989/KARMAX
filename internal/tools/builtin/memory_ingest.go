@@ -183,7 +183,7 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 	// they stopped changing when it took over, and prove nothing.
 	var existingNodes []store.PageIndexNode
 	if !mgr.HasRemote() {
-		existingNodes, _ = t.Store.SearchPageIndexNodes(namespace, searchKey, 20)
+		existingNodes, _ = mgr.As(memory.AskerFrom(ctx)).Nodes(searchKey, 20)
 	}
 	for _, n := range existingNodes {
 		sim := wordOverlap(content, n.SearchText)

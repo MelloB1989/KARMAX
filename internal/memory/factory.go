@@ -2,7 +2,10 @@ package memory
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
@@ -44,7 +47,7 @@ func (f *ManagerFactory) UseReconciler(r Reconciler, cfg ReconcileConfig) {
 
 // UseScopes sets how Recall applies its rule. It starts as ScopesFromEnv.
 func (f *ManagerFactory) UseScopes(s Scoping) {
-	f.each(func() { f.scopes = s })
+	f.each(func() { f.scopes = allowedScopes(s, f.log) })
 }
 
 // each changes a setting and gives it to every manager.
@@ -89,6 +92,28 @@ func (f *ManagerFactory) startOutbox() {
 	done := make(chan struct{})
 	go func() { defer close(done); out.run(ctx) }()
 	f.stopOut = func() { cancel(); <-done }
+}
+
+// OutboxStatusOf is the condition of the writes queued in a database, for
+// whoever has it open.
+func OutboxStatusOf(db *store.Store) (OutboxStatus, error) {
+	return (&outbox{db: db, accept: OutboxFromEnv()}).status()
+}
+
+// Line is the condition as one line, empty when nothing is queued and nothing
+// would be.
+func (s OutboxStatus) Line(now time.Time) string {
+	if !s.On && s.Unsaved+s.Quarantined == 0 {
+		return ""
+	}
+	line := fmt.Sprintf("%d on their way", s.Unsaved)
+	if !s.StuckSince.IsZero() {
+		line += fmt.Sprintf(", failing for %s", now.Sub(s.StuckSince).Round(time.Minute))
+	}
+	if s.Quarantined > 0 {
+		line += fmt.Sprintf(", %d refused by GitLoom and kept here: %s", s.Quarantined, strings.Join(s.Quarantine, "; "))
+	}
+	return line
 }
 
 // OutboxStatus is the condition of the queue of writes; zero without GitLoom.
@@ -154,7 +179,7 @@ func NewFactory(baseDir string, db *store.Store, log *zap.Logger) *ManagerFactor
 		db:       db,
 		log:      log,
 		managers: make(map[string]*Manager),
-		scopes:   ScopesFromEnv(),
+		scopes:   allowedScopes(ScopesFromEnv(), log),
 	}
 }
 

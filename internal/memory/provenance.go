@@ -193,16 +193,16 @@ func (s Source) tags() []string {
 // sourceRows are the records of where the facts in a text came from: none for
 // a line of a loop's log, which is the operator's anyway and comes with every
 // run.
-func (m *Manager) sourceRows(handle, text string, s Source, now time.Time) []store.MemorySourceRow {
+func sourceRows(namespace, handle, text string, s Source, now time.Time) []store.MemorySourceRow {
 	if IsLoopLogPath(handle) {
 		return nil
 	}
 	s.Audience = s.audience()
 	raw, _ := json.Marshal(s)
-	doc := docKey(m.namespace, handle)
+	doc := docKey(namespace, handle)
 	var out []store.MemorySourceRow
 	for fact := range hashesOf(textsOf(prefixRe.ReplaceAllString(text, ""))) {
-		out = append(out, store.MemorySourceRow{ID: shortHash(doc, fact, s.Audience, s.Boundary), Namespace: m.namespace, Doc: doc, Fact: fact,
+		out = append(out, store.MemorySourceRow{ID: shortHash(doc, fact, s.Audience, s.Boundary), Namespace: namespace, Doc: doc, Fact: fact,
 			Audience: s.Audience, Boundary: s.Boundary, Source: string(raw), At: now.UnixMilli()})
 	}
 	return out
@@ -211,7 +211,7 @@ func (m *Manager) sourceRows(handle, text string, s Source, now time.Time) []sto
 // recordSource keeps where a stored fact came from. A failure costs only that
 // others may not be told the fact, so it does not fail the write.
 func (m *Manager) recordSource(handle, text string, s Source) {
-	if err := m.db.AddMemorySources(m.sourceRows(handle, text, s, time.Now())); err != nil {
+	if err := m.db.AddMemorySources(sourceRows(m.namespace, handle, text, s, time.Now())); err != nil {
 		m.log.Warn("memory: could not record where a fact came from; it stays the operator's only", zap.String("path", handle), zap.Error(err))
 	}
 }
@@ -244,7 +244,7 @@ func (m *Manager) factsLeft(handle string) {
 	file, _, _ := strings.Cut(handle, "#")
 	now := remote.clock().Add(time.Millisecond)
 	if remote == nil {
-		e, err := m.Load(context.Background(), file)
+		e, err := m.load(context.Background(), file)
 		if err != nil {
 			return
 		}
@@ -359,7 +359,7 @@ func (m *Manager) SourceOfFacts(handles []string) Source {
 		if known[docKey(m.namespace, h)] == nil {
 			return unknown
 		}
-		e, err := m.Load(context.Background(), h)
+		e, err := m.load(context.Background(), h)
 		if err != nil || e == nil {
 			return unknown
 		}

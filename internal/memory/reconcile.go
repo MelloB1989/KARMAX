@@ -123,6 +123,7 @@ func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileCon
 	of := near[i]
 	switch {
 	case d.Verdict == VerdictSame && d.P >= cfg.Same:
+		m.nowSays(of.path, of.fact.text())
 		return Saved{State: SaveSame, Of: of.path, Was: of.fact.text()}, true, nil
 	case (d.Verdict == VerdictUpdates || d.Verdict == VerdictContradicts) && d.P >= cfg.Replace:
 		id, err := m.replace(ctx, of, entry, string(d.Verdict))
@@ -136,7 +137,7 @@ func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileCon
 // what was said somewhere else.
 func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int) []held {
 	text := strings.TrimSpace(prefixRe.ReplaceAllString(entry.Content, ""))
-	found, err := m.SearchSemanticWith(text, limit, SearchOpts{})
+	found, err := m.semantic(text, limit, SearchOpts{})
 	if err != nil {
 		m.log.Warn("memory: could not look for what is already held", zap.Error(err))
 		return nil
@@ -171,7 +172,7 @@ func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int) []held
 	}
 	var out []held
 	for _, d := range docs {
-		e, err := m.Load(ctx, d)
+		e, err := m.load(ctx, d)
 		if err != nil || e == nil {
 			continue
 		}
@@ -228,12 +229,16 @@ func (m *Manager) queuedNear(text string, limit int) []row {
 }
 
 // sameReach reports that a fact from these sources and one from s are for the
-// same people. A fact from nowhere known is the operator's.
+// same people, and that s may speak for them. What came from nowhere known is
+// kept for the operator, and is no more the operator's word than a web form
+// is, so neither takes the place of the other.
 func sameReach(of []Source, s Source) bool {
-	if len(of) == 0 {
-		return s.audience() == AudienceOperator
-	}
-	return !slices.ContainsFunc(of, func(o Source) bool { return o.audience() != s.audience() || o.Boundary != s.Boundary })
+	return len(of) > 0 && !slices.ContainsFunc(of, func(o Source) bool {
+		if o.Boundary != s.Boundary || !sameAudience(o, s) {
+			return true
+		}
+		return s.audience() == AudienceOperator && !(o.Operator && s.Operator)
+	})
 }
 
 // queuedRow is the outbox row a handle names, if it names one.
@@ -255,6 +260,11 @@ func (m *Manager) replace(ctx context.Context, of held, entry MemoryEntry, why s
 	m.mu.Unlock()
 	text := strings.TrimSpace(prefixRe.ReplaceAllString(entry.Content, ""))
 	past := m.historyRow(of.path, of.fact.text(), text, why, entry.Source)
+	defer func() {
+		if err == nil {
+			m.nowSays(of.path, text)
+		}
+	}()
 	if out := remote.queueing(); out != nil {
 		id, err := out.queue(m, rowFact, of.path, entry, []string{of.fact.text()}, past)
 		if err == nil {
@@ -315,9 +325,8 @@ type Past struct {
 	At     time.Time
 }
 
-// History is what the facts of a memory used to say, newest first. It is the
-// operator's: it does not apply the rule of Recall.
-func (m *Manager) History(handle string) ([]Past, error) {
+// history is what the facts of a memory used to say, newest first.
+func (m *Manager) history(handle string) ([]Past, error) {
 	if r, ok, err := m.queuedRow(handle); err != nil {
 		return nil, err
 	} else if ok {

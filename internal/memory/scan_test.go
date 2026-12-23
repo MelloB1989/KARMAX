@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/MelloB1989/karmax/internal/memory"
 )
 
 const (
@@ -26,37 +28,11 @@ const (
 // are what it left behind the day it took over.
 var storeReads = []string{"ListMemoryEntries", "SearchMemoryEntries", "SearchPageIndexNodes", "PageIndexChildren", "GetPageIndexNode", "LoadPageIndexTree"}
 
-// directReaders read memory without Recall, by file and function. Each is one
-// to convert unless it says why not: take it out once it is. Nothing may be
-// added.
-var directReaders = []string{
-	"cmd/karmax/compare_cmd.go runCompare",
-	"cmd/karmax/migrate_cmd.go runMigration", // moves the local rows themselves
-	"cmd/memcat/main.go main",
-	"cmd/memingest/main.go confirm",
-	"cmd/memverify/main.go main",
-	"internal/agent/agent.go handleEvent",
-	"internal/agent/memory_retrieve.go Execute",
-	"internal/agent/memory_retrieve.go answer",
-	"internal/agent/retrieval_tools.go Execute",
-	"internal/agent/sourceevent.go buildRelatedMemoryContext",
-	"internal/api/cleanup.go handleCleanupQuestion",
-	"internal/api/graph.go handleMemoryGraph",
-	"internal/api/graph.go handleRebuildGraph",
-	"internal/api/graph.go startGraphMaintainer",
-	"internal/api/graph.go storeGraph",
-	"internal/api/server.go handleMemoryEntries",
-	"internal/api/server.go handleMemoryTree",
-	"internal/chatmemory/extract.go recall",
-	"internal/memmerge/merge.go listEntries",
-	"internal/review/review.go staleMemories",
-	"internal/runtime/loophost.go Recall",
-	"internal/runtime/social.go List",
-	"internal/runtime/voicehost.go memoryBrief",
-	"internal/runtime/voicehost.go search",
-	"internal/social/livecheck/main.go main",
-	"internal/tools/builtin/claude_code.go memoryContext",
-	"internal/tools/builtin/memory_ingest.go Execute", // the local store's own index, only without a remote one
+// exempt read the local rows for what they are and hand them to nobody.
+// Everything else that reads without saying who asks is in memory.Unconverted,
+// and while that names anything the rule cannot be switched on.
+var exempt = []string{
+	"cmd/karmax/migrate_cmd.go runMigration", // moves the rows themselves
 }
 
 // sourceless build a MemoryEntry with content and no Source, and are not
@@ -238,6 +214,6 @@ func TestMemoryIsReadThroughRecallAndWrittenWithASource(t *testing.T) {
 		t.Skip("lists and type-checks the repository")
 	}
 	readers, unsourced := scan(t)
-	check(t, readers, directReaders, "reads memory directly: use Manager.Recall, which decides what the asker may be told")
+	check(t, readers, append(exempt, memory.Unconverted...), "reads memory without saying who asks: use Manager.As or Manager.Recall")
 	check(t, unsourced, sourceless, "builds a memory without a Source: use memory.SourceFrom, SourceOf, ChatSource or Internal")
 }

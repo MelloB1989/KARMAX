@@ -1098,7 +1098,7 @@ func (s *Server) memManager() *memory.Manager {
 func (s *Server) handleMemoryTree(w http.ResponseWriter, r *http.Request) {
 	ns := s.defaultNamespace()
 	// A missing tree (fresh namespace) is not an error — return an empty tree.
-	treeJSON, _, _ := s.store.LoadPageIndexTree(ns)
+	treeJSON, _ := s.mem.For("", ns).As(memory.TheOperator).Tree()
 	var tree any
 	if treeJSON != "" {
 		_ = json.Unmarshal([]byte(treeJSON), &tree)
@@ -1123,16 +1123,16 @@ func (s *Server) handleMemoryEntries(w http.ResponseWriter, r *http.Request) {
 	// thing at all: the table still holds everything written before the move
 	// and nothing since, so the app would show a snapshot frozen at the cutover
 	// and look like memory had simply stopped working.
-	mgr := s.mem.For("", ns)
+	mgr := s.mem.For("", ns).As(memory.TheOperator)
 	var (
 		results []memory.SearchResult
 		recent  []memory.MemoryEntry
 		err     error
 	)
 	if q != "" {
-		results, err = mgr.Search(q, limit)
+		results, err = mgr.Search(r.Context(), memory.Query{Text: q, TopK: limit, Exact: true})
 	} else {
-		recent, err = mgr.Recent(limit)
+		recent, err = mgr.Recent(r.Context(), limit)
 	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -1622,6 +1622,13 @@ func (s *Server) handleLoopHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := map[string]any{"loops": report}
+	if s.store != nil {
+		if writes, err := memory.OutboxStatusOf(s.store); err != nil {
+			out["memory_writes"] = "could not be read: " + err.Error()
+		} else if line := writes.Line(time.Now()); line != "" {
+			out["memory_writes"] = line
+		}
+	}
 	if s.systemHealth != nil {
 		if system, err := s.systemHealth(); err != nil {
 			out["system_error"] = err.Error()

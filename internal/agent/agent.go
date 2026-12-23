@@ -426,11 +426,11 @@ func (a *Agent) buildMemoryRetrieveTool() tools.Tool {
 				if a.memory == nil {
 					return nil
 				}
-				return []recallIn{{store: a.memory, label: "org"}}
+				return []recallIn{{store: a.memory.As(memory.AskerFrom(ctx)), label: "org"}}
 			}
 			var out []recallIn
 			for _, m := range a.scopes.Read(ctx) {
-				out = append(out, recallIn{store: m, label: scopeLabel(a.scopes, m)})
+				out = append(out, recallIn{store: m.As(memory.AskerFrom(ctx)), label: scopeLabel(a.scopes, m)})
 			}
 			return out
 		},
@@ -1131,7 +1131,7 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 	// Whatever happens below, the turn's outcome is known when it returns.
 	defer req.settle()
 
-	recentMem, _ := a.memory.Recent(recentMemoryInPrompt)
+	recentMem, _ := a.memory.As(a.memorySource(evt).Asker()).Recent(a.ctx, recentMemoryInPrompt)
 
 	// Build user prompt from event and context
 	userPrompt := buildPromptFromEvent(evt, recentMem)
@@ -2237,8 +2237,13 @@ func cleanOutboundResponse(s string) string {
 	return karmahelper.CleanContent(s)
 }
 
-// memorySource is where a turn came from, for tagging what it teaches.
-func (a *Agent) memorySource(evt bus.Event) memory.Source { return memory.SourceOf(evt) }
+// memorySource is where a turn came from, for tagging what it teaches and for
+// what it may be told.
+func (a *Agent) memorySource(evt bus.Event) memory.Source {
+	s := memory.SourceOf(evt)
+	s.Operator = evt.Kind == bus.EventCommsMessage && a.isKnownOperatorChat(s.Chat)
+	return s
+}
 
 // actingMember resolves the org member an event is on behalf of.
 //

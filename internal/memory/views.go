@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -70,7 +71,7 @@ func (m *Manager) HasRemote() bool {
 	return m.remote != nil
 }
 
-// Graph returns the relationship structure between memories.
+// graph returns the relationship structure between memories.
 //
 // From GitLoom when it is the store: it builds the graph during ingestion, from
 // the Related links a memory declares and the cross-mentions in its prose. That
@@ -79,7 +80,7 @@ func (m *Manager) HasRemote() bool {
 //
 // Without GitLoom there is nothing to read, and the caller falls back to
 // generating links itself.
-func (m *Manager) Graph(ctx context.Context, limit int) (*Graph, error) {
+func (m *Manager) graph(ctx context.Context, limit int) (*Graph, error) {
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()
@@ -89,13 +90,13 @@ func (m *Manager) Graph(ctx context.Context, limit int) (*Graph, error) {
 	return remote.graph(ctx, limit)
 }
 
-// Survey returns what the store holds, cheaply: paths and their summaries, in
+// survey returns what the store holds, cheaply: paths and their summaries, in
 // ONE call, without the bodies.
 //
 // The bodies are the expensive part — one request each against a hosted store —
 // and every caller here filters before it needs them. Fetch the survivors with
-// Load rather than asking for everything up front.
-func (m *Manager) Survey(ctx context.Context, limit int) ([]MemoryEntry, error) {
+// load rather than asking for everything up front.
+func (m *Manager) survey(ctx context.Context, limit int) ([]MemoryEntry, error) {
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()
@@ -110,8 +111,8 @@ func (m *Manager) Survey(ctx context.Context, limit int) ([]MemoryEntry, error) 
 	return fromStored(entries), nil
 }
 
-// Older returns up to limit memories last updated before cutoff, newest first.
-func (m *Manager) Older(ctx context.Context, cutoff time.Time, limit int) ([]MemoryEntry, error) {
+// older returns up to limit memories last updated before cutoff, newest first.
+func (m *Manager) older(ctx context.Context, cutoff time.Time, limit int) ([]MemoryEntry, error) {
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()
@@ -139,15 +140,20 @@ func (m *Manager) Older(ctx context.Context, cutoff time.Time, limit int) ([]Mem
 	return out, nil
 }
 
-// Load returns one memory in full.
-func (m *Manager) Load(ctx context.Context, handle string) (*MemoryEntry, error) {
+// load returns one memory in full.
+func (m *Manager) load(ctx context.Context, handle string) (*MemoryEntry, error) {
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()
 	if out := remote.outboxed(); out != nil {
-		if r, ok, err := out.byID(handle); ok || err != nil {
+		if r, ok, err := out.byID(handle); err != nil {
+			return nil, err
+		} else if ok {
+			if held, err := m.stillHeld(ctx, remote, r); err != nil || !held {
+				return nil, err
+			}
 			r.entry.ID, r.entry.Content = r.ID, r.body()
-			return &r.entry, err
+			return &r.entry, nil
 		}
 	}
 	if remote != nil {
@@ -167,6 +173,23 @@ func (m *Manager) Load(ctx context.Context, handle string) (*MemoryEntry, error)
 	return nil, nil
 }
 
+// stillHeld reports that memory still says what a row of the outbox added.
+func (m *Manager) stillHeld(ctx context.Context, remote *gitloomBackend, r row) (bool, error) {
+	switch r.Status {
+	case store.OutboxSettled:
+		return false, nil
+	case store.OutboxPending, store.OutboxPosted, store.OutboxQuarantined:
+		gone := hashesOf(remote.out.removed(m.namespace, r.Path))
+		return !slices.ContainsFunc(r.added(), func(t string) bool { return gone[factHash(t)] }), nil
+	}
+	doc, err := remote.load(ctx, r.Path)
+	if err != nil || doc == nil {
+		return false, err
+	}
+	have := hashesOf(textsOf(doc.Content))
+	return !slices.ContainsFunc(r.added(), func(t string) bool { return !have[factHash(t)] && !strings.Contains(doc.Content, t) }), nil
+}
+
 // Update rewrites a memory's content, preserving everything else about it.
 //
 // The metadata is carried over deliberately: a GitLoom write replaces the whole
@@ -178,7 +201,7 @@ func (m *Manager) Update(ctx context.Context, handle, content string) error {
 		return err
 	}
 	defer m.answers.drop()
-	content = safety.Mask(content)
+	content = m.masked(content)
 	src := m.sourceOfEdit(ctx, handle)
 	m.mu.Lock()
 	remote := m.remote
@@ -190,7 +213,7 @@ func (m *Manager) Update(ctx context.Context, handle, content string) error {
 			if strings.HasPrefix(handle, outboxID) {
 				kind = rowFact
 			}
-			_, err = out.queue(m, kind, path, edit(content, src), was, nil)
+			_, err = out.queue(m, kind, path, edit(handle, content, src), was, nil)
 		}
 		if err != nil || path != "" {
 			return err
@@ -208,16 +231,53 @@ func (m *Manager) Update(ctx context.Context, handle, content string) error {
 	return nil
 }
 
-// edit is the entry of a fact that only changes its words.
-func edit(content string, src Source) MemoryEntry {
+// edit is the entry of the fact at a handle when only its words change.
+func edit(handle, content string, src Source) MemoryEntry {
 	now := time.Now()
-	return MemoryEntry{Role: roleEdit, Content: content, CreatedAt: now, OccurredAt: now, Source: src}
+	return MemoryEntry{ID: handle, Role: roleEdit, Content: content, CreatedAt: now, OccurredAt: now, Source: src}
 }
 
 // sourceOfEdit is where a reworded fact comes from: the fact it replaces and
 // whoever is changing it, for the narrower of their audiences.
 func (m *Manager) sourceOfEdit(ctx context.Context, handle string) Source {
 	return Narrowest(m.SourceOfFacts([]string{handle}), SourceFrom(ctx))
+}
+
+// ErrReplaced is a forget by a handle whose fact has just been replaced: what
+// is there now is the newer one. Asked again, it goes too.
+var ErrReplaced = errors.New("memory: the fact at that handle was just replaced by a newer one, which is kept; ask again to forget the newer one")
+
+// replacedFor is how long a handle may still be meant for the fact before.
+const replacedFor = 10 * time.Minute
+
+type replacement struct {
+	fact string
+	at   time.Time
+}
+
+// nowSays notes the fact that a memory says since a write was compared with
+// it. A caller that holds the memory's old handle may be about to forget what
+// it said before, and the handle of a document or a row does not tell one from
+// the other.
+func (m *Manager) nowSays(handle, text string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	maps.DeleteFunc(m.replaced, func(_ string, r replacement) bool { return now.Sub(r.at) > replacedFor })
+	if m.replaced == nil {
+		m.replaced = map[string]replacement{}
+	}
+	m.replaced[handle] = replacement{factHash(text), now}
+}
+
+// wasReplaced reports, once, that the memory at a handle only now says what it
+// says.
+func (m *Manager) wasReplaced(handle string, says func() string) bool {
+	m.mu.Lock()
+	r, ok := m.replaced[handle]
+	delete(m.replaced, handle)
+	m.mu.Unlock()
+	return ok && time.Since(r.at) <= replacedFor && factHash(says()) == r.fact
 }
 
 // ForgetFact removes a memory only when the handle addresses ONE fact, and
@@ -241,10 +301,19 @@ func (m *Manager) ForgetFact(ctx context.Context, handle string) (bool, error) {
 	m.mu.Unlock()
 	if remote == nil {
 		// A local row is one fact, so there is nothing to be coarse about.
+		if m.wasReplaced(handle, func() string {
+			e, err := m.load(ctx, handle)
+			if err != nil || e == nil {
+				return ""
+			}
+			return e.Content
+		}) {
+			return false, ErrReplaced
+		}
 		return true, m.forget(ctx, handle)
 	}
 
-	stored, err := m.Load(ctx, handle)
+	stored, err := m.load(ctx, handle)
 	if err != nil {
 		return false, err
 	}
@@ -253,6 +322,9 @@ func (m *Manager) ForgetFact(ctx context.Context, handle string) (bool, error) {
 	}
 	if CountFacts(stored.Content) > 1 {
 		return false, nil
+	}
+	if m.wasReplaced(handle, func() string { return stored.Content }) {
+		return false, ErrReplaced
 	}
 	return true, m.forget(ctx, handle)
 }
@@ -271,7 +343,7 @@ func (m *Manager) Correct(ctx context.Context, handle, content string) (replaced
 		return false, err
 	}
 	defer m.answers.drop()
-	content = safety.Mask(content)
+	content = m.masked(content)
 	src := m.sourceOfEdit(ctx, handle)
 	m.mu.Lock()
 	remote := m.remote
@@ -296,7 +368,7 @@ func (m *Manager) Correct(ctx context.Context, handle, content string) (replaced
 			} else {
 				hist = m.historyRow(path, was[0], content, WhyCorrected, src)
 			}
-			_, err := out.queue(m, rowFact, path, edit(content, src), was, hist)
+			_, err := out.queue(m, rowFact, path, edit(handle, content, src), was, hist)
 			return len(was) > 0, err
 		}
 	}
@@ -451,7 +523,7 @@ func (g *gitloomBackend) load(ctx context.Context, path string) (*MemoryEntry, e
 	cctx, cancel := context.WithTimeout(ctx, g.cfg.Timeout)
 	defer cancel()
 
-	m, err := g.current(cctx, path)
+	m, err := g.with(cctx, path, true)
 	if err != nil {
 		if isAbsent(err) {
 			return nil, nil

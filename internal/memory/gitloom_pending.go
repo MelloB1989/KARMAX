@@ -299,9 +299,13 @@ func (g *gitloomBackend) sawHeld(path string, w pendingWrite) {
 // current is a document as KARMAX means it to be: what the store holds, what
 // KARMAX last did there (see reconcile), and what is still queued for it.
 func (g *gitloomBackend) current(ctx context.Context, path string) (*gitloom.StoredMemory, error) {
+	return g.with(ctx, path, false)
+}
+
+func (g *gitloomBackend) with(ctx context.Context, path string, refused bool) (*gitloom.StoredMemory, error) {
 	existing, err := g.known(ctx, path)
 	if out := g.outboxed(); out != nil && (err == nil || isAbsent(err)) {
-		return out.over(g, path, existing, err)
+		return out.over(g, path, existing, err, refused)
 	}
 	return existing, err
 }
