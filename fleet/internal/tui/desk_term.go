@@ -402,7 +402,7 @@ func (m *termMgr) down(t *deskTerm, gen int, err error) {
 		return
 	}
 	t.conn = nil
-	if errors.Is(err, context.Canceled) && m.ctx.Err() != nil {
+	if errors.Is(err, context.Canceled) && m.ctx.Err() != nil || errors.Is(err, ErrFleetChanged) {
 		t.state = termIdle
 		return
 	}

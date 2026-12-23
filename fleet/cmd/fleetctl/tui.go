@@ -72,25 +72,23 @@ func tuiCmd(args []string) error {
 			return err
 		}
 		ac := &apiClient{c: c, from: sessionName()}
+		tokenNote = func(string) {} // the screen is the TUI's
 		if c.tailnet != "" {
 			if ts, err := tailscaled(); err == nil {
 				sf, _ := fleetOn(c.tailnet)
 				ac.f = newFollower(ts, c, sf.Host)
-				opts.Fleet, opts.FleetNotice = ac.f.header, ac.f.takeNotice
+				opts.Fleet, opts.FleetNotice, opts.Fleets = ac.f.header, ac.f.takeNotice, tuiFleets{ac.f}
+				tokenNote = ac.f.tell
 				go ac.f.run(ctx)
 			}
 		}
 		opts.Client = ac
+		opts.DeskState, opts.FilesState = statePaths(c.tailnet)
 		opts.Clipboard = clipboard.Bridge()
 		opts.Local = onFleetdsMachine(c.base) && os.Getenv("FLEET_DESK_UPLOAD") != "1"
 	}
 	if dir, err := os.UserConfigDir(); err == nil {
-		opts.DeskState = filepath.Join(dir, "fleetctl", "desk-ui.json")
-		opts.FilesState = filepath.Join(dir, "fleetctl", "files-ui.json")
 		opts.SplashState = filepath.Join(dir, "fleetctl", "splash")
-		if demo {
-			opts.DeskState, opts.FilesState = "", ""
-		}
 	}
 	if project.set {
 		return tui.RunProject(ctx, opts, project.id)
@@ -170,15 +168,78 @@ func (demoSSH) SetStderr(io.Writer) {}
 type apiClient struct {
 	c    *client
 	from string
-	f    *follower // the tailnet's fleet, when it follows one
+	f    *follower       // the tailnet's fleet, when it follows one
+	gen  <-chan struct{} // c's fleet is followed until it closes; nil when bound to none
+	idle bool            // c has no base while Tailscale is being switched
 }
 
-// cur is the client to call now: the followed fleet's, else c.
-func (a *apiClient) cur() *client {
+// at is the client to call now and the gen it belongs to: the followed fleet's, else c.
+func (a *apiClient) at() (*client, <-chan struct{}) {
 	if a.f != nil {
-		return a.f.client()
+		return a.f.current()
 	}
-	return a.c
+	return a.c, a.gen
+}
+
+func (a *apiClient) cur() *client {
+	c, _ := a.at()
+	if a.gone() {
+		stale := *c
+		stale.base = "" // bound to a fleet no longer followed: nothing is sent
+		return &stale
+	}
+	return c
+}
+
+// bound is a on the fleet followed now, for good.
+func (a *apiClient) bound() *apiClient {
+	c, gen := a.at()
+	return &apiClient{c: c, from: a.from, gen: gen, idle: a.idle || a.f != nil && a.f.waiting(c)}
+}
+
+// OnFleet is tui.FleetBinder: the tabs' client, new each time the fleet changes.
+func (a *apiClient) OnFleet() fleetapi.Client {
+	deskHTTP().CloseIdleConnections() // the old fleet's, should the new one's have its address
+	return a.bound()
+}
+
+// gone: the fleet a is bound to is no longer the one followed.
+func (a *apiClient) gone() bool {
+	select {
+	case <-a.gen:
+		return true
+	default:
+		return false
+	}
+}
+
+// onFleet is ctx, ended when a's fleet is no longer followed.
+func (a *apiClient) onFleet(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	if a.gen != nil {
+		go func() {
+			select {
+			case <-a.gen:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+	}
+	return ctx, cancel
+}
+
+// noFleet is the error of a call on a client with no base.
+func (a *apiClient) noFleet(method, path string) error {
+	if a.idle {
+		return changed(method, path)
+	}
+	return fmt.Errorf("no fleetd for this device on tailnet %s", a.c.tailnet)
+}
+
+// changed is the error of a call its fleet's change cut off.
+func changed(method, path string) error {
+	path, _, _ = strings.Cut(path, "?")
+	return fmt.Errorf("%s %s: %w", method, path, tui.ErrFleetChanged)
 }
 
 // watchTimeout outlasts fleetd's 25-second long poll.
@@ -187,6 +248,25 @@ const watchTimeout = 60 * time.Second
 // do is client.do with a context: a call the TUI gives up on (it quit, a
 // newer one superseded it) stops at once.
 func (a *apiClient) do(ctx context.Context, method, path string, in, out any, timeout time.Duration) error {
+	a = a.bound()
+	if a.gone() {
+		return changed(method, path)
+	}
+	ctx, end := a.onFleet(ctx)
+	defer end()
+	err := a.call(ctx, method, path, in, out, timeout)
+	if a.gone() {
+		return changed(method, path) // whatever it answered
+	}
+	return err
+}
+
+// call is do on the one fleet a is bound to.
+func (a *apiClient) call(ctx context.Context, method, path string, in, out any, timeout time.Duration) error {
+	c := a.c
+	if c.base == "" {
+		return a.noFleet(method, path)
+	}
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -197,15 +277,15 @@ func (a *apiClient) do(ctx context.Context, method, path string, in, out any, ti
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, method, a.cur().base+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
 	if err != nil {
 		return err
 	}
-	if a.cur().token != "" {
-		req.Header.Set("Authorization", "Bearer "+a.cur().token)
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
-	if a.cur().agent != "" {
-		req.Header.Set(identity.Header, a.cur().agent)
+	if c.agent != "" {
+		req.Header.Set(identity.Header, c.agent)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext}
@@ -217,9 +297,9 @@ func (a *apiClient) do(ctx context.Context, method, path string, in, out any, ti
 		// The call's own time ran out (not a dial that failed): fleetd is
 		// there, and busy.
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("fleetd at %s did not answer in time: %w", a.cur().base, context.DeadlineExceeded)
+			return fmt.Errorf("fleetd at %s did not answer in time: %w", c.base, context.DeadlineExceeded)
 		}
-		return fmt.Errorf("fleetd unreachable at %s: %w", a.cur().base, err)
+		return fmt.Errorf("fleetd unreachable at %s: %w", c.base, err)
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(resp.Body)

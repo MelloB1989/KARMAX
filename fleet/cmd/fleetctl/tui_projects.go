@@ -97,11 +97,12 @@ func (a *apiClient) Decide(ctx context.Context, id int64, approve bool, reason s
 	if approve {
 		verb = "approve"
 	}
-	c, err := a.cur().asOperator() // a project gate takes the operator's own token
+	cur, gen := a.at()
+	c, err := cur.asOperator() // a project gate takes the operator's own token
 	if err != nil {
 		return err
 	}
-	op := &apiClient{c: c, from: a.from}
+	op := &apiClient{c: c, from: a.from, gen: gen}
 	return op.do(ctx, "POST", fmt.Sprintf("/v1/approvals/%d/%s", id, verb), map[string]string{"reason": reason}, nil, projectTimeout)
 }
 

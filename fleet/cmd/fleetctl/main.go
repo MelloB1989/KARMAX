@@ -233,6 +233,9 @@ About fleetd:
   fleets [--json] | fleets forget <tailnet>
                                       the fleetd saved for each tailnet, how traffic flows to the
                                       current one (direct, LAN | direct | relay <region>), when reached
+  fleets use <fleet>                  switch Tailscale to that fleet's tailnet and wait until its fleetd
+                                      answers (<fleet>: its tailnet, name or host; not on a fleet host)
+  fleets name <fleet> <label>         a friendlier name for a fleet ("" clears it)
   whoami                              which scope this token has
   api                                 every route and the scopes it allows
   guide | skill install [--dir D] [--print] [--force]

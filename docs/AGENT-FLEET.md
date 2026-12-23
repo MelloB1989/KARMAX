@@ -750,7 +750,13 @@ the specs, a milestone's sign-off) are decided by the operator only:
   `FLEET_OPERATOR_TOKEN_SHA256`), made with
   `printf %s "$token" | sha256sum | cut -d' ' -f1`, and keep the token itself
   where only your fleetctl reads it (`FLEET_OPERATOR_TOKEN`, or
-  `~/.karmax/fleet/operator.token`, 0600). fleetd compares the hash in
+  `~/.karmax/fleet/operator.token`, 0600; a machine that follows its
+  tailnets' fleets keeps one per fleet,
+  `<user config>/fleetctl/fleets/<tailnet>/operator.token`, sent to that
+  fleet only, while Tailscale is on its tailnet; there
+  `FLEET_OPERATOR_TOKEN` is sent only to the tailnet
+  `FLEET_OPERATOR_TOKEN_TAILNET` names, and the single file is read on a
+  fleet host alone). fleetd compares the hash in
   constant time, and refuses one that is another fleet token's. A plain
   `FLEET_OPERATOR_TOKEN` left in fleetd's env file is no longer read (fleetd
   warns at start): replace it with its hash.
@@ -1014,8 +1020,9 @@ as workspaces, cmux's way, and it takes the whole terminal:
   - Each other workspace's focused session is connected before you first go there, at its pane's size.
   - The desk's state comes by one long poll (`GET /v1/desk?since&wait`), answered when something changes.
   - The terminals' bytes are deflated on the wire.
-- **What it remembers.** The workspace shown, each one's focused session and the sidebar are kept in the
-  user config directory (`fleetctl/desk-ui.json`).
+- **What it remembers.** The workspace shown, each one's focused session and the sidebar are kept per fleet in
+  the user config directory (`fleetctl/fleets/<tailnet>/desk-ui.json`; on a
+  fleet host, `fleetctl/desk-ui.json`).
 
 **Files tab** (admins). The TUI's fourth tab browses fleetd's machine's files and moves them to and from
 this one, over the local network when it can: [Fleetd's machine's files](#fleetds-machines-files--fleetctl-tuis-files-tab).

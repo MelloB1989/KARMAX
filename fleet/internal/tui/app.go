@@ -58,7 +58,7 @@ const (
 // Messages only the app sends itself.
 type (
 	bootTickMsg  struct{ at time.Time }
-	retryMsg     struct{}
+	retryMsg     struct{ gen int }
 	toastDoneMsg struct{ n int }
 )
 
@@ -103,6 +103,10 @@ type App struct {
 
 	leadsOut bool      // a projects list is on its way, for the leads
 	leadsAt  time.Time // when the next may go
+
+	fleetStop context.CancelFunc // ends c.FleetCtx
+	picker    *fleetPicker       // F's, while open
+	switching string             // the tailnet a switch is pending for
 }
 
 func newApp(ctx context.Context, opts Options) *App {
@@ -112,6 +116,7 @@ func newApp(ctx context.Context, opts Options) *App {
 	a := &App{opts: opts, ctx: ctx, tabs: defaultTabs(), proj: newProjState(), booting: !opts.NoAnim && !opts.NoSplash}
 	a.c = Ctx{Client: opts.Client, Theme: NewTheme(true), Now: opts.Now(), NoAnim: opts.NoAnim, Motion: motion.New(!opts.NoAnim), Working: &Samples{},
 		Clipboard: opts.Clipboard, Local: opts.Local, DeskState: opts.DeskState, FilesState: opts.FilesState}
+	a.c.FleetCtx, a.fleetStop = context.WithCancel(ctx)
 	a.proj.now = opts.Now
 	if a.booting {
 		if opts.Rand == nil {
@@ -139,7 +144,9 @@ func toast(text string, isErr bool) tea.Cmd {
 }
 
 func (a *App) Init() tea.Cmd {
-	cmds := []tea.Cmd{tea.RequestBackgroundColor, a.watch(0)}
+	wait := a.waitFleet()
+	a.onFleet()
+	cmds := []tea.Cmd{tea.RequestBackgroundColor, a.watch(0), wait}
 	if a.inProj {
 		cmds = append(cmds, a.proj.start(&a.c))
 	}
@@ -151,18 +158,18 @@ func (a *App) Init() tea.Cmd {
 
 // watch is one long poll for a snapshot newer than since.
 func (a *App) watch(since uint64) tea.Cmd {
-	cl, ctx := a.opts.Client, a.ctx
+	cl, ctx, gen := a.opts.Client, a.c.onFleet(), a.c.FleetGen
 	return func() tea.Msg {
 		s, err := cl.Watch(ctx, since)
 		switch {
 		case ctx.Err() != nil:
 			return nil
 		case err != nil:
-			return WatchErrMsg{Err: err}
+			return WatchErrMsg{Err: err, gen: gen}
 		case s == nil:
-			return WatchErrMsg{Err: errors.New("fleetd sent an empty snapshot")}
+			return WatchErrMsg{Err: errors.New("fleetd sent an empty snapshot"), gen: gen}
 		}
-		return SnapshotMsg{Snap: s}
+		return SnapshotMsg{Snap: s, gen: gen}
 	}
 }
 
@@ -317,7 +324,16 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if a.fromOldFleet(msg) {
+		return a, nil
+	}
 	switch m := msg.(type) {
+	case FleetChangedMsg:
+		return a, a.fleetChanged()
+
+	case fleetSwitchedMsg:
+		return a, a.switched(m)
+
 	case tea.WindowSizeMsg:
 		a.w, a.h = m.Width, m.Height
 		a.proj.termSize = [2]int{m.Width, m.Height}
@@ -377,7 +393,7 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.err = m.Err
 		a.back = min(max(a.back*2, minBack), maxBack)
 		a.retry = a.c.Now.Add(a.back)
-		return a, tea.Batch(a.current().Update(m, &a.c), tea.Tick(a.back, func(time.Time) tea.Msg { return retryMsg{} }))
+		return a, tea.Batch(a.current().Update(m, &a.c), tea.Tick(a.back, func(time.Time) tea.Msg { return retryMsg{m.gen} }))
 
 	case retryMsg:
 		return a, a.watch(a.since)
@@ -424,6 +440,9 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // focused, then the tab's.
 func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 	k := m.String()
+	if a.picker != nil {
+		return a.pickerKey(k)
+	}
 	if r, ok := a.current().(rawer); ok && r.Raw() && !a.booting && !a.help {
 		return a.current().Update(m, &a.c) // typing into a session: every key is its
 	}
@@ -471,6 +490,11 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 			if a.inProj {
 				return a.toLead()
 			}
+		case "F":
+			if a.canSwitch() {
+				a.openPicker("")
+				return nil
+			}
 		}
 	}
 	return tab.Update(m, &a.c)
@@ -489,7 +513,7 @@ func (a *App) View() tea.View {
 	v.WindowTitle = "KARMAX ▸ fleetctl"
 	if a.fullscreen() {
 		tab := a.current()
-		if t, ok := tab.(cursorer); ok && !a.help {
+		if t, ok := tab.(cursorer); ok && !a.help && a.picker == nil {
 			v.Cursor = t.Cursor()
 		}
 		if t, ok := tab.(mouser); ok && t.Mouse() {
@@ -533,6 +557,9 @@ func (a *App) render() string {
 		return a.tinyView(w, h)
 	}
 	if a.fullscreen() {
+		if a.picker != nil {
+			return a.picker.view(a.c.Theme, a.c.Now, a.switching, w, h)
+		}
 		if a.help {
 			return block(a.helpView(w, h), w, h)
 		}
@@ -572,6 +599,8 @@ func (a *App) render() string {
 func (a *App) body(w, h int) string {
 	t := a.c.Theme
 	switch {
+	case a.picker != nil:
+		return a.picker.view(t, a.c.Now, a.switching, w, h)
 	case a.help:
 		return a.helpView(w, h)
 	case a.c.Snap == nil && a.err != nil:
@@ -616,6 +645,9 @@ func (a *App) top(w int) string {
 		if f := a.opts.Fleet(); f != "" {
 			fleet = lipgloss.NewStyle().Foreground(t.Cyan).Render(f)
 		}
+	}
+	if a.switching != "" {
+		fleet = paint(t.Amber, "switching to "+oneLine(a.switching)+"…")
 	}
 	if s := a.c.Snap; s != nil {
 		noun := "workers"
@@ -802,8 +834,11 @@ func (a *App) helpView(w, h int) string {
 		row("p", "in the project view, back to the project list"),
 		row("L", "in the project view, its lead's session on the desk"),
 		row("?", "this help; any key closes it"),
-		row("q, ctrl+c", "quit"), "",
-		t.Title.Render(a.current().Title())}
+		row("q, ctrl+c", "quit")}
+	if a.canSwitch() {
+		lines = append(lines, row("F", "switch fleets: another tailnet's (Tailscale switches)"))
+	}
+	lines = append(lines, "", t.Title.Render(a.current().Title()))
 	for _, b := range a.current().Help() {
 		lines = append(lines, row(b.Help().Key, b.Help().Desc))
 	}

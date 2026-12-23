@@ -41,6 +41,7 @@ type (
 	deskListMsg struct {
 		list *fleetapi.DeskList
 		err  error
+		gen  int // the FleetGen it was asked on
 	}
 	deskRetryMsg struct{}
 	// deskDoneMsg is a change to the desk sent: what to say, and a session
@@ -382,7 +383,7 @@ func (d *deskTab) Update(msg tea.Msg, c *Ctx) tea.Cmd {
 	d.loadUI(c)
 	d.leads = c.Leads
 	if d.mgr == nil && c.Client != nil {
-		d.mgr = newTermMgr(context.Background(), c.Client)
+		d.mgr = newTermMgr(c.onFleet(), c.Client)
 	}
 	var cmds []tea.Cmd
 	switch m := msg.(type) {
@@ -514,17 +515,20 @@ func (d *deskTab) poll(c *Ctx) tea.Cmd {
 	if d.list != nil {
 		since = d.list.Version
 	}
-	cl := c.Client
+	cl, ctx, gen := c.Client, c.onFleet(), c.FleetGen
 	return func() tea.Msg {
 		defer d.polling.Store(false) // an answer another tab got is lost: the next Update asks again
-		l, err := cl.DeskWatch(context.Background(), since)
-		return deskListMsg{list: l, err: err}
+		l, err := cl.DeskWatch(ctx, since)
+		return deskListMsg{list: l, err: err, gen: gen}
 	}
 }
 
 // take is the desk as fleetd now says: what finished or asks for the
 // operator while not seen is marked, and said.
 func (d *deskTab) take(m deskListMsg, c *Ctx) tea.Cmd {
+	if m.gen != c.FleetGen {
+		return nil
+	}
 	if m.err != nil || m.list == nil {
 		d.err = "fleetd sent no desk"
 		if m.err != nil {
