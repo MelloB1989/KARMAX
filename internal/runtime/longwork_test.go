@@ -222,7 +222,7 @@ func newLongWorkFlowWith(t *testing.T, dbPath, deck string, cli func(t *testing.
 
 func operatorMessage(text string) bus.Event {
 	return bus.NewEvent(bus.EventCommsMessage, "nexus", map[string]any{
-		"karmax_channel_id": waID, "channel_id": opChat, "content": text, "chat_name": "Operator",
+		"karmax_channel_id": waID, "channel_type": "whatsapp", "channel_id": opChat, "content": text, "chat_name": "Operator",
 		"sender_is_operator": true,
 	})
 }

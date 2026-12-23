@@ -66,7 +66,6 @@ type Manager struct {
 	operatorTargets     map[string]bool              // normalized targets that are the operator (never "proactive")
 	operatorChats       map[string][]string          // KARMAX channel ID -> the operator's chats there, preferred first
 	operatorAccounts    func(target string) bool     // knows the operator's other ids; may be nil
-	requireOperatorChat bool                         // never guess the operator from who wrote last
 	proactiveNotify     func(target, content string) // fired when a message is sent to a NON-operator target
 	intercept           func(channelID string, msg Message) bool
 	// durableAck republishes a redelivered message that was stored but may
@@ -170,18 +169,10 @@ func (m *Manager) SetOperatorAccounts(fn func(target string) bool) {
 	m.mu.Unlock()
 }
 
-// RequireOperatorChat stops isOperatorTarget guessing when no operator chat is
-// configured: nobody is the operator then.
-func (m *Manager) RequireOperatorChat() {
-	m.mu.Lock()
-	m.requireOperatorChat = true
-	m.mu.Unlock()
-}
-
 // isOperatorTarget reports whether a send target is the operator (so it should
 // NOT trigger a proactive "sent" notification). Empty target = a reply/default
-// (operator-facing). Whoever wrote last counts only while no operator chat is
-// configured at all, when nothing better is known.
+// (operator-facing). Whoever wrote last is not the operator for that, and with
+// no operator chat configured nobody is.
 func (m *Manager) isOperatorTarget(target string) bool {
 	t := normalizeTarget(target)
 	if t == "" {
@@ -192,29 +183,14 @@ func (m *Manager) isOperatorTarget(target string) bool {
 	if m.operatorTargets[t] {
 		return true
 	}
-	configured := len(m.operatorTargets) > 0
 	for _, chats := range m.operatorChats {
 		for _, c := range chats {
-			configured = true
 			if normalizeTarget(c) == t {
 				return true
 			}
 		}
 	}
-	if m.operatorAccounts != nil && m.operatorAccounts(target) {
-		return true
-	}
-	if configured || m.requireOperatorChat {
-		return false
-	}
-	for _, byChannel := range m.lastIncomingTargets {
-		for _, in := range byChannel {
-			if normalizeTarget(in) == t {
-				return true
-			}
-		}
-	}
-	return false
+	return m.operatorAccounts != nil && m.operatorAccounts(target)
 }
 
 // normalizeTarget reduces a target to comparable digits/id, stripping any

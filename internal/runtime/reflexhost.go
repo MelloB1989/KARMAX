@@ -104,7 +104,7 @@ func (rt *KarmaxRuntime) hintFor(evt bus.Event) reflex.Hint {
 		chatID, _ := evt.Payload["channel_id"].(string)
 		h.Channel = chatID
 		if evt.Kind == bus.EventCommsSent {
-			h.Operator = rt.sentToOperator(evt.AgentID, chatID)
+			h.Operator = rt.sentToOperator(evt)
 		} else {
 			h.Operator = rt.fromOperator(evt)
 		}
@@ -132,16 +132,11 @@ func (rt *KarmaxRuntime) hintFor(evt bus.Event) reflex.Hint {
 	return h
 }
 
-// sentToOperator reports whether a message KARMAX sent went to the operator's
-// chat. It asks the agent, whose set carries the WHATSAPP_TARGET fallback a
-// bare environment lookup misses. No agent means yes: nothing is silently
-// screened away.
-func (rt *KarmaxRuntime) sentToOperator(agentID, chatID string) bool {
-	a, ok := rt.agents.Get(agentID)
-	if !ok || a == nil {
-		return true
-	}
-	return a.IsOperatorChat(chatID)
+// sentToOperator reports whether a message KARMAX sent went to one of the
+// operator's own chats.
+func (rt *KarmaxRuntime) sentToOperator(evt bus.Event) bool {
+	a, ok := rt.agents.Get(evt.AgentID)
+	return ok && a != nil && a.InOperatorChat(evt)
 }
 
 // annotate writes the verdict onto the event so the turn can read it.

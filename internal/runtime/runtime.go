@@ -517,12 +517,14 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	if err != nil {
 		return nil, err
 	}
-	if people.Mode() == identity.ModeOn {
-		commsMgr.RequireOperatorChat()
+	chatsOn := operatorChatsByChannel(cfg.Comms.Channels, operatorChats)
+	if len(chatsOn) == 0 && people.Mode() != identity.ModeOn {
+		log.Warn("no operator chat is configured, so KARMAX takes commands from nobody but the app; " +
+			"set WHATSAPP_OPERATOR_CHATS to your own number, or operator_chats in another channel's settings")
 	}
-	if len(operatorChats) == 0 && people.Mode() != identity.ModeOn {
-		log.Warn("no operator chat is configured, so every chat is taken for the operator's; " +
-			"set WHATSAPP_OPERATOR_CHATS to your own number, or target_chat on the WhatsApp channel")
+	if waChannel != nil && waWebhookSecret == "" && len(operatorChats) > 0 {
+		log.Warn("WHATSAPP_WEBHOOK_SECRET is not set, so anybody who can reach the WhatsApp webhook could write as you; " +
+			"until it is set, to the wacli webhook's --secret, no WhatsApp message is taken for the operator's")
 	}
 	// What is meant for the operator goes to this chat, or nowhere.
 	operatorChat := operatorChatOf(operatorChats, waTarget)
@@ -535,6 +537,11 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	}
 	commsMgr.SetOperatorAccounts(who.IsOperator)
 	setAlertChats(commsMgr, operatorChats, waTarget)
+	for _, on := range chatsOn {
+		if on.kind != "whatsapp" {
+			commsMgr.SetOperatorChats(on.channel, on.chats)
+		}
+	}
 	commsMgr.SetProactiveNotifier(func(target, content string) {
 		body := content
 		if len(body) > 240 {
@@ -1033,7 +1040,9 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		})
 		a.SetCommsEscalate(commsMgr.RequestEscalation)
 
-		a.SetOperatorChats(operatorChats)
+		for _, on := range chatsOn {
+			a.AddOperatorChats(on.channel, on.kind, on.chats)
+		}
 		a.SetIdentity(who)
 		// Nil when GitLoom is not configured, which the agent treats as "do not
 		// archive" rather than as an error.

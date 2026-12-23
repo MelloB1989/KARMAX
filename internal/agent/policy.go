@@ -345,7 +345,7 @@ func (a *Agent) sentSince(since time.Time) (out, dests []string) {
 		if r.SenderID == comms.ProducerWacli {
 			continue
 		}
-		if a.isKnownOperatorChat(r.ChannelID) || a.ops.reported[r.ID] != (time.Time{}) {
+		if a.IsOperatorChat("", r.ChannelType, r.ChannelID) || a.ops.reported[r.ID] != (time.Time{}) {
 			continue
 		}
 		a.ops.reported[r.ID] = time.Now()
@@ -386,13 +386,6 @@ func newDeclarations(declared, dests []string) []string {
 		}
 	}
 	return out
-}
-
-// isKnownOperatorChat is a strict "this chat is the operator's": unlike
-// isFromOperator, an unknown chat is not assumed to be theirs.
-func (a *Agent) isKnownOperatorChat(chatID string) bool {
-	n := normalizeChat(chatID)
-	return n != "" && a.operatorChats[n]
 }
 
 // recipientName is who a chat is, as the operator would say it: a saved

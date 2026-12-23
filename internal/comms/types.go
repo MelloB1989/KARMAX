@@ -55,6 +55,11 @@ func DurableAck() bool {
 	return os.Getenv("KARMAX_COMMS_DURABLE_ACK") == "1"
 }
 
+// RequireToken reports whether a channel that can't check who posts to it (no
+// token, no signing secret) refuses posts (KARMAX_COMMS_REQUIRE_TOKEN=1). Off,
+// it accepts them and marks their sender unverified.
+func RequireToken() bool { return os.Getenv("KARMAX_COMMS_REQUIRE_TOKEN") == "1" }
+
 // Attachment holds file data associated with a message.
 type Attachment struct {
 	Filename string

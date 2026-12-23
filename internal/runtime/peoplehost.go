@@ -6,6 +6,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
@@ -23,13 +24,36 @@ func newPeople(getenv func(string) string, who *identity.Directory, s *store.Sto
 }
 
 // fromOperator reports whether the operator sent an event. The agent answers,
-// being what knows the operator's chats. With no agent an unrecognised chat is
-// taken for theirs, so that nothing is silently screened away.
+// being what knows the operator's chats; with no agent, none is known.
 func (rt *KarmaxRuntime) fromOperator(evt bus.Event) bool {
 	if a, ok := rt.agents.Get(evt.AgentID); ok && a != nil {
 		return a.FromOperator(evt)
 	}
-	return identity.FromOperator(evt, true, rt.people)
+	return identity.FromOperator(evt, false, rt.people)
+}
+
+// operatorChannel is the operator's own chats on one channel.
+type operatorChannel struct {
+	channel, kind string
+	chats         []string
+}
+
+// operatorChatsByChannel says which chats are the operator's on which channel:
+// WHATSAPP_OPERATOR_CHATS on every WhatsApp account, and on any other channel
+// its own operator_chats setting (comma-separated ids).
+func operatorChatsByChannel(channels []config.ChannelConfig, whatsApp []string) []operatorChannel {
+	var out []operatorChannel
+	for _, ch := range channels {
+		kind := strings.ToLower(strings.TrimSpace(ch.Type))
+		chats := splitCSV(ch.Settings["operator_chats"])
+		if kind == "whatsapp" {
+			chats = whatsApp
+		}
+		if len(chats) > 0 {
+			out = append(out, operatorChannel{channel: ch.ID, kind: kind, chats: chats})
+		}
+	}
+	return out
 }
 
 // notePerson learns from who sent an event and, in shadow, logs when judging a

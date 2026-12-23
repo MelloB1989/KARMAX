@@ -90,7 +90,7 @@ type Agent struct {
 	// own (their command chats). Messages from these are commands to KARMAX;
 	// messages from any other monitored chat are third parties the agent acts
 	// for (proactive proxy mode).
-	operatorChats map[string]bool
+	operatorChats []operatorChatSet
 	// people decides by the sender instead, when it is on; see people.go.
 	people *identity.People
 
@@ -169,19 +169,6 @@ func (a *Agent) SetCommsEscalate(fn func(agentID, primaryChannelID, content stri
 	a.commsEscalate = fn
 }
 
-// SetOperatorChats registers the operator's own chat identifiers (phone/JID/
-// "@lid"). Messages from these are treated as commands; messages from any other
-// monitored chat trigger proactive proxy handling.
-func (a *Agent) SetOperatorChats(chats []string) {
-	set := make(map[string]bool)
-	for _, c := range chats {
-		if n := normalizeChat(c); n != "" {
-			set[n] = true
-		}
-	}
-	a.operatorChats = set
-}
-
 // normalizeChat reduces a chat id/phone to comparable digits/id, stripping any
 // "@domain" and ":device" suffix.
 func normalizeChat(s string) string {
@@ -191,24 +178,6 @@ func normalizeChat(s string) string {
 	}
 	return s
 }
-
-// isFromOperator reports whether a chat id belongs to the operator (a command
-// chat). Unknown/empty chats default to true (treat as operator/command) so we
-// never accidentally auto-proxy an unrecognized chat.
-func (a *Agent) isFromOperator(chatID string) bool {
-	if len(a.operatorChats) == 0 {
-		return true
-	}
-	n := normalizeChat(chatID)
-	if n == "" {
-		return true
-	}
-	return a.operatorChats[n]
-}
-
-// IsOperatorChat reports whether a chat belongs to the operator: where a
-// message went. Who wrote one is FromOperator.
-func (a *Agent) IsOperatorChat(chatID string) bool { return a.isFromOperator(chatID) }
 
 // SetCommsChannels injects available channel info so the agent can build
 // context about which channels are available for sending messages.

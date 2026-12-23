@@ -368,6 +368,10 @@ func (w *WhatsAppChannel) HandleWebhook(rw http.ResponseWriter, r *http.Request)
 		http.Error(rw, "read body", http.StatusBadRequest)
 		return
 	}
+	if w.webhookSecret == "" && comms.RequireToken() {
+		http.Error(rw, "no webhook secret is configured for this channel", http.StatusUnauthorized)
+		return
+	}
 	if w.webhookSecret != "" && !verifyWacliSignature(body, w.webhookSecret, r.Header.Get("X-WACLI-Signature")) {
 		w.log.Warn("wacli webhook signature mismatch", zap.String("channel_id", w.id))
 		http.Error(rw, "invalid signature", http.StatusUnauthorized)
@@ -553,6 +557,8 @@ func (w *WhatsAppChannel) routeEventDone(env wacliWebhookEnvelope, done func(err
 			"mention_count":     msg.MentionCount,
 		},
 		Timestamp: ts,
+		// Unsigned, the body is whatever the caller wrote.
+		SenderUnverified: w.webhookSecret == "",
 	}
 	who.metadata(cm.Metadata)
 

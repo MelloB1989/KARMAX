@@ -15,11 +15,15 @@ import (
 // says nothing of who wrote. Only the functions below may use them; "is this
 // the operator?" is FromOperator, which reads the sender from the event.
 var chatChecks = map[string]bool{
-	"isFromOperator": true, "IsOperatorChat": true, "isOperatorChat": true, "isKnownOperatorChat": true,
+	"IsOperatorChat": true, "InOperatorChat": true, "isOperatorChat": true,
 	"operatorChats": true, "OperatorChats": true, "sender_is_operator": true,
 }
 
 var chatChecksAllowed = map[string]string{
+	"internal/agent/people.go SetOperatorChats":                    "sets them",
+	"internal/agent/people.go AddOperatorChats":                    "sets them",
+	"internal/agent/people.go IsOperatorChat":                      "where a message went, not who wrote one",
+	"internal/agent/people.go InOperatorChat":                      "the chat's answer, for FromOperator",
 	"cmd/karmax/call_cmd.go resolveCallTarget":                     "whom a call goes to",
 	"internal/comms/manager.go alertTargetFor":                     "where an alert goes",
 	"internal/comms/manager.go sendAlert":                          "where an alert goes",
@@ -33,11 +37,7 @@ var chatChecksAllowed = map[string]string{
 	"internal/wasmloop/host.go dispatch":                           "the configured chats",
 	"pkg/loopwasm/kit.go OperatorChats":                            "the configured chats",
 	"internal/agent/agent.go Agent":                                "the configured chats",
-	"internal/agent/agent.go SetOperatorChats":                     "sets them",
-	"internal/agent/agent.go isFromOperator":                       "the chat's answer, for FromOperator",
-	"internal/agent/agent.go IsOperatorChat":                       "where a message went, not who wrote one",
 	"internal/agent/people.go FromOperator":                        "hands the chat's answer to identity.FromOperator",
-	"internal/agent/policy.go isKnownOperatorChat":                 "the strict form of isFromOperator",
 	"internal/agent/policy.go sentSince":                           "where a message went",
 	"internal/agent/turnfailed.go tellOperatorTurnFailed":          "where the notice goes, after FromOperator",
 	"internal/comms/envelope.go envelopePayload":                   "takes an unverified sender's role away",

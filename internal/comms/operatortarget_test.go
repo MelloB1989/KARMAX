@@ -23,14 +23,9 @@ func TestWhoeverWroteLastIsNotTheOperator(t *testing.T) {
 			},
 			map[string]bool{"1000@lid": false, outsider: true},
 		},
-		// With nothing configured there is no better answer than before.
 		"nothing is configured": {
 			func(*Manager) {},
-			map[string]bool{outsider: false, second: true},
-		},
-		"nothing is configured, and the sender decides": {
-			func(m *Manager) { m.RequireOperatorChat() },
-			map[string]bool{outsider: true},
+			map[string]bool{outsider: true, second: true, "": false},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -29,7 +29,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -95,7 +94,7 @@ func (c *Channel) Start(ctx context.Context) error {
 // requireToken reports whether a channel without an inbound token refuses
 // posts (KARMAX_COMMS_REQUIRE_TOKEN=1). Off, such a channel accepts them as
 // before and warns.
-func requireToken() bool       { return os.Getenv("KARMAX_COMMS_REQUIRE_TOKEN") == "1" }
+func requireToken() bool       { return comms.RequireToken() }
 func (c *Channel) Stop() error { return nil }
 
 func (c *Channel) IncomingMessages() <-chan comms.Message { return c.in }

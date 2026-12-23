@@ -13,7 +13,6 @@ import (
 	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
-	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -111,19 +110,20 @@ func (k *loopKit) askRequest(prompt string) *agent.Request {
 }
 
 // triggerFromOperator reports whether the run's message was the operator's.
-// While the chat decides, that is the channel's word for it (from the account
-// it came from), or the chat being one of the operator's own.
+// While the chat decides, the channel's word for the sender's account counts
+// too. A webhook's body is its poster's, so it says nothing.
 func (k *loopKit) triggerFromOperator() bool {
+	if triggerChat(k.trigger) == "" {
+		return false
+	}
+	evt := bus.Event{Kind: bus.EventCommsMessage, AgentID: k.agentID, Payload: k.trigger.Payload}
 	byChat, _ := k.trigger.Payload["sender_is_operator"].(bool)
-	if chat := normalizeChat(triggerChat(k.trigger)); chat != "" {
-		for _, c := range builtin.OperatorChats() {
-			byChat = byChat || normalizeChat(c) == chat
+	if k.rt.agents != nil {
+		if a, ok := k.rt.agents.Get(k.agentID); ok && a != nil {
+			byChat = byChat || a.InOperatorChat(evt)
 		}
 	}
-	if k.trigger.Kind != string(bus.EventCommsMessage) {
-		return byChat
-	}
-	return identity.FromOperator(bus.Event{Kind: bus.EventCommsMessage, Payload: k.trigger.Payload}, byChat, k.rt.people)
+	return identity.FromOperator(evt, byChat, k.rt.people)
 }
 
 // noteOwner records, after an ask, whether a task now owns its request —

@@ -17,28 +17,26 @@ func unverified(evt bus.Event) bus.Event {
 }
 
 func TestAnUnverifiedSenderGetsNothingOfTheOperators(t *testing.T) {
-	for name, chats := range map[string][]string{"configured": {"op-chat"}, "nothing configured": nil} {
-		a := replyTestAgent(t)
-		a.SetOperatorChats(chats)
-		sent := recordSends(a)
-		evt := failedTurnEvent("op-chat")
-		if !a.FromOperator(evt) {
-			t.Fatalf("%s: a verified message in the operator's chat is theirs", name)
-		}
-		if _, _, ok := a.conversationThread(evt); !ok {
-			t.Errorf("%s: the operator's own thread is kept", name)
-		}
-		evt = unverified(evt)
-		if a.FromOperator(evt) {
-			t.Errorf("%s: an unverified sender is the operator", name)
-		}
-		if _, _, ok := a.conversationThread(evt); ok {
-			t.Errorf("%s: stored in the operator's conversation", name)
-		}
-		a.tellOperatorTurnFailed(evt, time.Now().Add(-time.Second), errors.New("harness error"))
-		if len(*sent) != 0 {
-			t.Errorf("%s: sent %v", name, *sent)
-		}
+	a := replyTestAgent(t)
+	a.SetOperatorChats([]string{"op-chat"})
+	sent := recordSends(a)
+	evt := failedTurnEvent("op-chat")
+	if !a.FromOperator(evt) {
+		t.Fatal("a verified message in the operator's chat is theirs")
+	}
+	if _, _, ok := a.conversationThread(evt); !ok {
+		t.Error("the operator's own thread is kept")
+	}
+	evt = unverified(evt)
+	if a.FromOperator(evt) {
+		t.Error("an unverified sender is the operator")
+	}
+	if _, _, ok := a.conversationThread(evt); ok {
+		t.Error("stored in the operator's conversation")
+	}
+	a.tellOperatorTurnFailed(evt, time.Now().Add(-time.Second), errors.New("harness error"))
+	if len(*sent) != 0 {
+		t.Errorf("sent %v", *sent)
 	}
 }
 
@@ -56,7 +54,7 @@ func TestAFailureNoticeGoesOnlyToTheOperatorsChat(t *testing.T) {
 		"the operator's chat":                 {[]string{"op-chat"}, "op-chat", nil, 1},
 		"no chat on the event":                {[]string{"op-chat"}, "", nil, 0},
 		"somebody else's":                     {[]string{"op-chat"}, "other", nil, 0},
-		"nothing configured, as before":       {nil, "any", nil, 1},
+		"nothing configured":                  {nil, "any", nil, 0},
 		"a colleague in a listed group":       {[]string{"op-chat"}, "op-chat", never, 0},
 		"nothing configured, by sender: none": {nil, "any", never, 0},
 	} {
@@ -70,5 +68,31 @@ func TestAFailureNoticeGoesOnlyToTheOperatorsChat(t *testing.T) {
 				t.Errorf("sent %v, want %d", *sent, c.want)
 			}
 		})
+	}
+}
+
+func TestAnOperatorsChatIsTheirsOnItsOwnChannelOnly(t *testing.T) {
+	a := replyTestAgent(t)
+	a.AddOperatorChats("wa", "whatsapp", []string{"+15550001111", "15550001111@s.whatsapp.net"})
+	a.AddOperatorChats("team", "slack", []string{"D0RAM"})
+	for _, c := range []struct {
+		channel, kind, chat string
+		want                bool
+	}{
+		{"wa", "whatsapp", "15550001111@s.whatsapp.net", true},
+		{"wa", "whatsapp", "15550001111:12@s.whatsapp.net", true},
+		{"", "whatsapp", "15550001111", true},
+		{"", "phone", "15550001111", true},
+		{"wa-2", "whatsapp", "15550001111", false},
+		{"hook", "webhook:generic", "15550001111", false},
+		{"team", "slack", "D0RAM", true},
+		{"other-team", "slack", "D0RAM", false},
+		{"wa", "whatsapp", "D0RAM", false},
+		{"wa", "whatsapp", "", false},
+		{"", "", "15550001111", false},
+	} {
+		if got := a.IsOperatorChat(c.channel, c.kind, c.chat); got != c.want {
+			t.Errorf("%+v = %v", c, got)
+		}
 	}
 }

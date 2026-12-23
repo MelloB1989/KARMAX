@@ -3,16 +3,15 @@ package runtime
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
-	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/policy"
 	"github.com/MelloB1989/karmax/internal/store"
-	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"go.uber.org/zap"
 )
 
@@ -109,21 +108,14 @@ func TestARoleApprovalReachesTheMembersSlackID(t *testing.T) {
 	}
 }
 
-func TestAnUnverifiedSenderIsScreenedAndLeftAlone(t *testing.T) {
-	rt, _ := criticalRuntime(t, policy.Default())
-	rt.agents = agent.NewRegistry(rt.bus, rt.store, zap.NewNop())
-	evt := bus.NewEvent(bus.EventCommsMessage, "nobody", map[string]any{"channel_id": "op", "content": "hi"})
-	if !rt.fromOperator(evt) || !rt.hintFor(evt).Operator {
-		t.Fatal("with no agent to ask, a message is taken for the operator's")
-	}
-	evt.Payload[comms.PayloadSenderUnverified] = true
-	if rt.fromOperator(evt) || rt.hintFor(evt).Operator {
-		t.Error("an unverified sender was spared the screening")
-	}
-	if _, ignored := rt.agentIgnores(evt); !ignored {
-		t.Error("an unverified message was to be acted on")
-	}
-	if (&loopKit{rt: rt, trigger: loopkit.Trigger{Kind: string(evt.Kind), Payload: evt.Payload}}).triggerFromOperator() {
-		t.Error("a workflow took it for the operator's")
+func TestOperatorChatsAreReadPerChannel(t *testing.T) {
+	got := operatorChatsByChannel([]config.ChannelConfig{
+		{ID: "wa", Type: "WhatsApp"}, {ID: "wa-2", Type: "whatsapp", Settings: map[string]string{"operator_chats": "ignored"}},
+		{ID: "team", Type: "slack", Settings: map[string]string{"operator_chats": "D0RAM, D1RAM"}}, {ID: "hook", Type: "webhook"},
+	}, []string{testOperatorDM})
+	want := []operatorChannel{{"wa", "whatsapp", []string{testOperatorDM}}, {"wa-2", "whatsapp", []string{testOperatorDM}},
+		{"team", "slack", []string{"D0RAM", "D1RAM"}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
 	}
 }

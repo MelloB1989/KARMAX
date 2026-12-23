@@ -56,8 +56,8 @@ func (a *Agent) tellOperatorTurnFailed(evt bus.Event, started time.Time, cause e
 	if channelID == "" || !a.FromOperator(evt) {
 		return
 	}
-	// An event that names no chat is nobody's in particular.
-	if len(a.operatorChats) > 0 && !a.isKnownOperatorChat(target) {
+	// Others read a group that is not listed as the operator's.
+	if group, _ := evt.Payload["is_group"].(bool); target == "" || (group && !a.InOperatorChat(evt)) {
 		return
 	}
 	if a.repliedDuringTurn(target, started) {
