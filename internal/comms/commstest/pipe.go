@@ -411,6 +411,7 @@ func checkNoSelfTurn(t *testing.T, h Harness) {
 
 // A full inbox refuses, so the provider delivers again, and drops nothing.
 func checkFullInbox(t *testing.T, h Harness) {
+	t.Setenv("KARMAX_COMMS_DURABLE_ACK", "1")
 	p, ok := h.(InboxProbe)
 	if !ok {
 		t.Fatal("declared supported, but the harness cannot fill the inbox (InboxProbe)")
