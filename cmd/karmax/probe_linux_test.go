@@ -11,12 +11,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/selfcare"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/work"
 	"go.uber.org/zap"
@@ -269,6 +271,9 @@ func TestTheProbeAnswersAndCallsNobody(t *testing.T) {
 	if len(got) != 0 {
 		t.Errorf("it sent to %q", got)
 	}
+	if strings.Contains(out, "schema changed") {
+		t.Error("a database of this very build needs no new schema")
+	}
 	if strings.Contains(out, install) || !strings.Contains(out, "install ") {
 		t.Errorf("it ran under the id of the install it was copied from:\n%s", out)
 	}
@@ -333,5 +338,96 @@ func TestTheProbeFailsOnWhatWouldNotStart(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(t.TempDir(), "none.db")); err == nil {
 		t.Error("a missing database was created")
+	}
+}
+
+// A new migration is said, so that whoever ships it keeps the database first.
+func TestTheProbeSaysWhenTheSchemaChanges(t *testing.T) {
+	cfg, db := busyInstall(t)
+	st, err := store.New(db, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec("DROP TABLE selfcare_rows"); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	_, out, code := watched(t, "probe", []string{"probe", "--config", cfg, "--database", db}, "HOME="+t.TempDir())
+	if code != 0 || !strings.Contains(out, "schema changed\n") {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+}
+
+func TestAProbeThatHangsOrWasKilledLeavesNoCopy(t *testing.T) {
+	cfg, db := busyInstall(t)
+	tmp := t.TempDir()
+	stale, recent := filepath.Join(tmp, probeDir+"old"), filepath.Join(tmp, probeDir+"now")
+	for _, dir := range []string{stale, recent} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chtimes(stale, time.Time{}, time.Now().Add(-25*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	_, out, code := watched(t, "probe", []string{"probe", "--config", cfg, "--database", db, "--timeout", "1ns"}, "TMPDIR="+tmp)
+	if code == 0 || !strings.Contains(out, "did not finish") {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+	left, _ := os.ReadDir(tmp)
+	if len(left) != 1 || left[0].Name() != filepath.Base(recent) {
+		t.Errorf("left %v", left)
+	}
+}
+
+func TestADatabaseIsKeptOnlyWhereThereIsRoom(t *testing.T) {
+	_, db := busyInstall(t)
+	file := filepath.Join(t.TempDir(), "kept.db")
+	if err := backupDatabase(db, file); err != nil {
+		t.Fatal(err)
+	}
+	if waiting(t, file) != waiting(t, db) {
+		t.Error("the copy differs")
+	}
+	if err := backupDatabase(db, file); err == nil {
+		t.Error("wrote over a copy")
+	}
+	// As large as a disk, without using it.
+	big := filepath.Join(t.TempDir(), "big.db")
+	if err := os.WriteFile(big, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(big, 1<<43); err != nil {
+		t.Skip("no sparse files here: ", err)
+	}
+	if err := backupDatabase(big, filepath.Join(t.TempDir(), "no.db")); err == nil || !strings.Contains(err.Error(), "MB are free") {
+		t.Errorf("no room: %v", err)
+	}
+}
+
+func TestTheShipAsksThisBinaryForTheApproval(t *testing.T) {
+	cfg, db := busyInstall(t)
+	rev := strings.Repeat("a1", 20)
+	ask := func() (string, int) {
+		_, out, code := watched(t, "probe", []string{"selfcare", "approved", rev, "--config", cfg}, "KARMAX_DB_URL="+db, "HOME="+t.TempDir(),
+			"KARMAX_TEST_AGENT=main", "KARMAX_TEST_PORT=1")
+		return out, code
+	}
+	if out, code := ask(); code == 0 {
+		t.Fatalf("approved by nobody:\n%s", out)
+	}
+	st, err := store.New(db, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.CreateProposal(store.StoredProposal{ID: "p", AgentID: "main", Kind: selfcare.ShipApproval, Title: "t", ProposedAction: "karmax-ship ship " + rev, Status: "pending"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DecideProposalIfPending("p", "approved", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := ask(); code != 0 || !regexp.MustCompile(`(?m)^\d{13}$`).MatchString(out) {
+		t.Errorf("exit %d\n%s", code, out)
 	}
 }

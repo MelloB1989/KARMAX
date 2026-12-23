@@ -35,6 +35,7 @@ func newRootCmd() *cobra.Command {
 		newSetupCmd(),
 		newDoctorCmd(),
 		probeCmd(),
+		selfcareCmd(),
 		newStatusCmd(),
 		newAgentCmd(),
 		newSchedulerCmd(),

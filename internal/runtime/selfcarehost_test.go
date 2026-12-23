@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/agent"
+	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/policy"
@@ -402,5 +404,54 @@ func TestAModelProviderThatIsUnpaidIsHeardOf(t *testing.T) {
 	}
 	if notes, _ := rt.store.ListNotifications(10); len(notes) != 1 || !strings.Contains(notes[0].Title, "anthropic models") {
 		t.Errorf("notifications %+v", notes)
+	}
+}
+
+// What selfcare calls the policy's own yes has to be what the API writes.
+func TestThePolicysYesIsNoApprovalOfAShip(t *testing.T) {
+	rt := selfcareRuntime(t)
+	rev := strings.Repeat("a1", 20)
+	for i, by := range []string{api.ByPolicy, "the operator"} {
+		id := fmt.Sprint("p", i)
+		if err := rt.store.CreateProposal(store.StoredProposal{ID: id, AgentID: "main", Kind: selfcare.ShipApproval, Title: "t", ProposedAction: rev, Status: "pending"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rt.store.DecideProposalIfPending(id, "approved", "", by); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := selfcare.ShipApproved(rt.store, rev, time.Now()); err != nil || ok != (by != api.ByPolicy) {
+			t.Errorf("decided by %q: approved = %v, %v", by, ok, err)
+		}
+	}
+}
+
+func TestAShipHoldsBackEventsOnlyWhenSwitchedOn(t *testing.T) {
+	for _, on := range []string{"", "1"} {
+		t.Setenv("KARMAX_SELFSHIP", on)
+		rt := selfcareRuntime(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		rt.startSelfcare(ctx)
+		dir := filepath.Join(rt.stateDir(), "selfcare")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "ship-paused"), []byte(fmt.Sprint(time.Now().Unix()+60)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := make(chan bool, 1)
+		rt.bus.Consume(ctx, "s", nil, func(context.Context, bus.Event) error { got <- true; return nil })
+		if err := rt.bus.Publish(bus.NewEvent(bus.EventCommsMessage, "main", nil)); err != nil {
+			t.Fatal(err)
+		}
+		delivered := false
+		select {
+		case <-got:
+			delivered = true
+		case <-time.After(time.Second):
+		}
+		if delivered != (on == "") {
+			t.Errorf("KARMAX_SELFSHIP=%q: delivered = %v", on, delivered)
+		}
+		cancel()
 	}
 }

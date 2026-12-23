@@ -51,6 +51,9 @@ type Log struct {
 	// retryDelay is a field so tests can collapse the backoff.
 	retryDelay func(attempt int) time.Duration
 
+	// held, when set, says that no event may be delivered now.
+	held func() bool
+
 	// notify is closed and replaced on each publish to wake waiting consumers.
 	mu     sync.Mutex
 	notify chan struct{}
@@ -74,6 +77,30 @@ func (l *Log) OnDeadLetter(fn func(store.DeadLetter)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.onDead = fn
+}
+
+// Hold installs what keeps events back for a while: they stay in the log and
+// are delivered when held says no. Called before the first Consume.
+func (l *Log) Hold(held func() bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.held = held
+}
+
+// holdPoll is how often a held subscriber asks again.
+const holdPoll = 250 * time.Millisecond
+
+// release waits while events are held, and reports false when cancelled.
+func (l *Log) release(ctx context.Context) bool {
+	l.mu.Lock()
+	held := l.held
+	l.mu.Unlock()
+	for held != nil && held() {
+		if !sleepOrDone(ctx, holdPoll) {
+			return false
+		}
+	}
+	return true
 }
 
 // Publish appends an event, durable once this returns nil. A failed append
@@ -176,7 +203,7 @@ func (l *Log) consume(ctx context.Context, name string, kinds []EventKind, h Han
 		}
 
 		for _, rec := range batch {
-			if !l.deliver(ctx, name, h, rec) {
+			if !l.release(ctx) || !l.deliver(ctx, name, h, rec) {
 				return // cancelled mid-event; it stays unacked and is redelivered
 			}
 			offset = rec.Seq

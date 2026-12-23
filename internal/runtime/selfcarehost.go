@@ -47,6 +47,10 @@ type selfcareHost struct {
 const decisionModel = "decision model"
 
 func (rt *KarmaxRuntime) startSelfcare(ctx context.Context) {
+	if selfcare.ShipsAllowed() {
+		dir := filepath.Join(rt.stateDir(), "selfcare")
+		rt.bus.Hold(func() bool { return selfcare.ShipPauses(dir, time.Now()) })
+	}
 	h := rt.newSelfcare()
 	if h == nil {
 		return

@@ -15,7 +15,7 @@ func TestTheHooksAreInPlace(t *testing.T) {
 		"internal/runtime/providedtools.go": {"lent = append(lent, rt.selfcareTools(evt)...)"},
 		"internal/runtime/harnesshost.go":   {`return selfcare.AppendPrompt("")`, "return selfcare.AppendPrompt(agentPromptPreamble"},
 		"cmd/karmax/runtime_cmd.go":         {"log = selfcare.Tap(logtally.Attach(log))"},
-		"cmd/karmax/root.go":                {"probeCmd(),"},
+		"cmd/karmax/root.go":                {"probeCmd(),", "selfcareCmd(),"},
 	} {
 		b, err := os.ReadFile("../../" + file)
 		if err != nil {
