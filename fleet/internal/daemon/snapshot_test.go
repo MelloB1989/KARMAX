@@ -335,11 +335,11 @@ func TestATelemetryToolEventBecomesTheWorkersActivity(t *testing.T) {
 func TestTheStreamMovesAtMostOnceASecond(t *testing.T) {
 	t.Parallel()
 	f, _, _ := newFleet(t)
+	start := time.Now() // before the bump the next one is timed from
 	first := f.Changed()
 	f.touch() // whatever New and the setup did is behind us
 	<-first
 	ch, seq := f.Changed(), f.SnapshotSeq()
-	start := time.Now()
 	f.touch()
 	f.touch()
 	f.touch()
@@ -347,7 +347,7 @@ func TestTheStreamMovesAtMostOnceASecond(t *testing.T) {
 	if f.SnapshotSeq() != seq+1 {
 		t.Fatalf("seq = %d, want %d: three changes in a second are one snapshot", f.SnapshotSeq(), seq+1)
 	}
-	if time.Since(start) < 900*time.Millisecond {
+	if time.Since(start) < bumpEvery {
 		t.Errorf("the next snapshot came %v after the last", time.Since(start))
 	}
 }

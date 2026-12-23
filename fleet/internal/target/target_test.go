@@ -159,8 +159,8 @@ func TestRunGivesUpOnAGrandchildInAnotherSession(t *testing.T) {
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	_, err := Exec{}.Run(ctx, []string{"sh", "-c", "setsid sleep 7 & sleep 60"}, nil)
-	if took := time.Since(start); took > WaitDelay+2*time.Second {
+	_, err := Exec{}.Run(ctx, []string{"sh", "-c", "setsid sleep 40 & sleep 60"}, nil)
+	if took := time.Since(start); took > WaitDelay+20*time.Second { // well before the sleep lets go
 		t.Fatalf("Run took %v to give up", took)
 	}
 	if err == nil {

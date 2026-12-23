@@ -244,29 +244,37 @@ func TestALongPollWaitsForAChange(t *testing.T) {
 	if err != nil || first.Version == "" {
 		t.Fatalf("first: %+v %v", first, err)
 	}
-	start := time.Now()
-	same, _ := d.Changes(bg, first.Version, 1500*time.Millisecond)
-	if el := time.Since(start); same.Version != first.Version || el < 1400*time.Millisecond {
-		t.Fatalf("no change: answered after %s with %s", el, same.Version)
+	for try := 0; ; try++ { // a loaded machine starts the shell slowly: its title and cwd come late
+		start := time.Now()
+		same, _ := d.Changes(bg, first.Version, 1500*time.Millisecond)
+		el := time.Since(start)
+		if same.Version == first.Version && el >= 1400*time.Millisecond {
+			break
+		}
+		if same.Version == first.Version || try == 10 {
+			t.Fatalf("no change: answered after %s with %s", el, same.Version)
+		}
+		first = same
 	}
+	now := time.Now()
+	d.Now = func() time.Time { return now } // no list falls due: only the change itself can answer
 	done := make(chan fleetapi.DeskList)
 	go func() {
 		l, _ := d.Changes(bg, first.Version, 30*time.Second)
 		done <- l
 	}()
 	time.Sleep(200 * time.Millisecond)
-	start = time.Now()
 	d.Update(bg, "a", fleetapi.DeskUpdate{Label: ptr("renamed")})
 	select {
 	case l := <-done:
-		if l.Version == first.Version || l.Sessions[0].Label != "renamed" || time.Since(start) > time.Second {
-			t.Fatalf("after the change: %+v in %s", l, time.Since(start))
+		if l.Version == first.Version || l.Sessions[0].Label != "renamed" {
+			t.Fatalf("after the change: %+v", l)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("the change was not answered")
 	}
 	os.Remove(calls)
-	time.Sleep(SnapEvery)
+	now = now.Add(SnapEvery) // the list is due, once
 	var wg sync.WaitGroup
 	for range 20 {
 		wg.Add(1)

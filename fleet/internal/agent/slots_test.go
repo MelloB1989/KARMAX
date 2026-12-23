@@ -239,7 +239,7 @@ exec sleep 300
 		}
 		return out
 	}
-	for i := 0; i < 100 && (started("1") == nil || started("2") == nil || started("3") == nil); i++ {
+	for i := 0; i < 600 && (started("1") == nil || started("2") == nil || started("3") == nil); i++ {
 		time.Sleep(100 * time.Millisecond)
 	}
 	for k, want := range map[string]struct{ pane, name, dir string }{
@@ -272,7 +272,7 @@ exec sleep 300
 	if err := s2.Restart(context.Background(), "s-resumed"); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 100 && !strings.Contains(started("2")["args"], "--resume s-resumed"); i++ {
+	for i := 0; i < 600 && !strings.Contains(started("2")["args"], "--resume s-resumed"); i++ {
 		time.Sleep(100 * time.Millisecond)
 	}
 	if got := started("2")["args"]; !strings.Contains(got, "--resume s-resumed") {

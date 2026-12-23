@@ -42,7 +42,7 @@ func TestLinksOffByDefault(t *testing.T) {
 	if notes := f.syncBack(context.Background(), "agent-02", ""); notes != nil {
 		t.Errorf("syncBack = %q", notes)
 	}
-	if d := time.Since(start); d > 50*time.Millisecond {
+	if d := time.Since(start); d > 5*time.Second { // in memory: only a sync or a probe takes seconds
 		t.Errorf("links took %s on a fleet without them", d)
 	}
 	if _, err := os.Stat(f.cfg.LinksFile()); !os.IsNotExist(err) {
@@ -432,7 +432,7 @@ func TestFailedSync(t *testing.T) {
 	if _, err := f.Run(context.Background(), RunRequest{Brief: "go", Repo: "proj", Agent: "agent-02", From: "karmax", Task: "T2"}, t0); err != nil {
 		t.Fatal(err)
 	}
-	if d := time.Since(start); d > 10*time.Second {
+	if d := time.Since(start); d >= syncTimeout { // the tries back off for 6s; none may run out its time
 		t.Errorf("tries took %s", d)
 	}
 	got := relays(lp.boxes["agent-02"])

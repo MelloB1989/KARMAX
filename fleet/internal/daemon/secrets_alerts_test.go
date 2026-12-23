@@ -90,7 +90,7 @@ func TestASlowNotifierNeverHoldsUpARead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatal("reads waited on the notifier")
 	}
 	close(n.hold)

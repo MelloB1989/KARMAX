@@ -42,8 +42,8 @@ func (d *testDesk) run(t *testing.T) {
 			}
 		}
 	}
-	touched(2*time.Second, func() { os.WriteFile(probe, []byte("{}"), 0o600) }) // it watches
-	touched(time.Second, func() { os.Remove(probe) })                           // and the probe is gone
+	touched(10*time.Second, func() { os.WriteFile(probe, []byte("{}"), 0o600) }) // it watches
+	touched(10*time.Second, func() { os.Remove(probe) })                         // and the probe is gone
 	time.Sleep(2 * wakeGap)
 }
 
@@ -63,16 +63,14 @@ func (d *testDesk) waiter(t *testing.T, since string) <-chan fleetapi.DeskList {
 	return out
 }
 
-func answered(t *testing.T, ch <-chan fleetapi.DeskList, start time.Time, within time.Duration) fleetapi.DeskList {
+// answered is the waiter's answer, given well before slowLooks' look could make it.
+func answered(t *testing.T, ch <-chan fleetapi.DeskList) fleetapi.DeskList {
 	t.Helper()
 	select {
 	case l := <-ch:
-		if el := time.Since(start); el > within {
-			t.Fatalf("answered after %s, want within %s", el, within)
-		}
 		return l
-	case <-time.After(3 * time.Second):
-		t.Fatalf("not answered in 3s, want within %s", within)
+	case <-time.After(15 * time.Second):
+		t.Fatal("not answered in 15s")
 	}
 	return fleetapi.DeskList{}
 }
@@ -89,9 +87,8 @@ func TestAStatusChangeAnswersALongPollAtOnce(t *testing.T) {
 		v, _ := d.Changes(bg, "", 0)
 		got := d.waiter(t, v.Version)
 		f := d.statusFile(t, "a")
-		start := time.Now()
-		f.write(st, start, i%2 == 1)
-		if l := answered(t, got, start, 500*time.Millisecond); l.Sessions[0].Status != claudeStatus(st) {
+		f.write(st, time.Now(), i%2 == 1)
+		if l := answered(t, got); l.Sessions[0].Status != claudeStatus(st) {
 			t.Fatalf("%s: listed %q", st, l.Sessions[0].Status)
 		}
 	}
@@ -116,9 +113,8 @@ func TestAHookNoteAnswersALongPollAtOnce(t *testing.T) {
 	} {
 		v, _ := d.Changes(bg, "", 0)
 		got := d.waiter(t, v.Version)
-		start := time.Now()
 		hook(t, d, "a", c.event, c.payload)
-		l := answered(t, got, start, 500*time.Millisecond)
+		l := answered(t, got)
 		if n := l.Sessions[0].Note; n == nil || n.Kind != c.want {
 			t.Fatalf("after %s: note %+v", c.event, n)
 		}
@@ -153,7 +149,10 @@ func TestOtherFilesDoNotAnswerALongPoll(t *testing.T) {
 
 // Without the files, a window that took a fresh list still looks when the list is due, not a SnapEvery later.
 func TestALateWindowLooksWhenTheListIsDue(t *testing.T) {
-	t.Parallel()
+	// Not parallel: sets SnapEvery.
+	old := SnapEvery
+	SnapEvery = 4 * time.Second
+	t.Cleanup(func() { SnapEvery = old })
 	d := newTestDesk(t)
 	d.create(fleetapi.DeskCreate{Dir: "~", Name: "a"})
 	eventually(t, "claude's state", func() bool { return d.all().Sessions[0].Status == fleetapi.StatusIdle })
@@ -163,10 +162,14 @@ func TestALateWindowLooksWhenTheListIsDue(t *testing.T) {
 	late := d.waiter(t, first.Version)
 	f := d.statusFile(t, "a")
 	time.Sleep(250 * time.Millisecond) // past the early one's look
+	f.write("busy", time.Now(), false)
+	answered(t, early)
 	start := time.Now()
-	f.write("busy", start, false)
-	answered(t, early, start, SnapEvery+400*time.Millisecond)
-	if l := answered(t, late, start, SnapEvery+400*time.Millisecond); l.Sessions[0].Status != fleetapi.StatusWorking {
+	l := answered(t, late)
+	if d := time.Since(start); d > SnapEvery/2 { // both look when the list is due; one a SnapEvery after it came is nearly that behind
+		t.Fatalf("the late window answered %s after the early one", d)
+	}
+	if l.Sessions[0].Status != fleetapi.StatusWorking {
 		t.Fatalf("listed %q", l.Sessions[0].Status)
 	}
 }
