@@ -30,7 +30,29 @@ func logChat(t *testing.T, st *store.Store, id, text string, at time.Time) {
 	}
 }
 
+// gitLoom is a fake one, configured as the daemon's.
+func gitLoom(t *testing.T) *worktest.StateServer {
+	srv := worktest.NewStateServer(t, time.Now)
+	t.Setenv("GITLOOM_API_KEY", worktest.StateKey)
+	t.Setenv("GITLOOM_BASE_URL", srv.URL)
+	t.Setenv("GITLOOM_NAMESPACE", strings.TrimSuffix(worktest.StateNamespace, "-state"))
+	return srv
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for range 100 {
+		if ok() {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal(what)
+}
+
 func workRuntime(t *testing.T) *KarmaxRuntime {
+	t.Helper()
+	t.Setenv("GITLOOM_API_KEY", "") // set by gitLoom, after this
 	return &KarmaxRuntime{store: worktest.Store(t, ":memory:"), cfg: &config.KarmaxConfig{}, log: zap.NewNop()}
 }
 
@@ -47,12 +69,13 @@ func TestWithoutTheSwitchNothingIsBuilt(t *testing.T) {
 	t.Setenv("KARMAX_WORK", "")
 	os.Unsetenv("KARMAX_WORK")
 	rt := workRuntime(t)
+	srv := gitLoom(t)
 	logChat(t, rt.store, "m1", "the lift is broken", time.Now())
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rt.startWork(ctx)
 	time.Sleep(100 * time.Millisecond)
-	if _, found, _ := rt.store.KVGet(workGroup, workPlace); found || len(itemsOf(t, rt.store)) != 0 {
+	if _, found, _ := rt.store.KVGet(workGroup, workPlace); found || len(itemsOf(t, rt.store)) != 0 || srv.Puts() != 0 {
 		t.Error("something ran")
 	}
 }
@@ -64,22 +87,47 @@ func TestShadowPlacesWhatComesAfterItStarts(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rt.startWork(ctx)
-	wait := func(what string, ok func() bool) {
-		t.Helper()
-		for range 100 {
-			if ok() {
-				return
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-		t.Fatal(what)
-	}
-	wait("no place in the log", func() bool { _, found, _ := rt.store.KVGet(workGroup, workPlace); return found })
+	eventually(t, "no place in the log", func() bool { _, found, _ := rt.store.KVGet(workGroup, workPlace); return found })
 	logChat(t, rt.store, "m1", "the lift is broken", time.Now())
-	wait("nothing was placed", func() bool { return len(itemsOf(t, rt.store)) > 0 })
+	eventually(t, "nothing was placed", func() bool { return len(itemsOf(t, rt.store)) > 0 })
 	if items := itemsOf(t, rt.store); len(items) != 1 || items[0].Count != 1 {
 		t.Fatalf("%+v", items)
 	}
+}
+
+func TestTheRecordIsCopiedAndTheRestFollowsAfterSwitchingOff(t *testing.T) {
+	rt := workRuntime(t)
+	srv := gitLoom(t)
+	srv.Down(true)
+	t.Setenv("KARMAX_WORK", "shadow")
+	ctx, cancel := context.WithCancel(context.Background())
+	rt.startWork(ctx)
+	eventually(t, "no place in the log", func() bool { _, found, _ := rt.store.KVGet(workGroup, workPlace); return found })
+	logChat(t, rt.store, "m1", "the lift is broken", time.Now())
+	eventually(t, "nothing was placed", func() bool { return len(itemsOf(t, rt.store)) > 0 })
+	cancel()
+
+	srv.Down(false)
+	t.Setenv("KARMAX_WORK", "")
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	rt.startWork(ctx)
+	eventually(t, "the queue was not sent", func() bool { return srv.Puts() > 0 })
+}
+
+func TestTheSweepLetsADeadLeaseGo(t *testing.T) {
+	e, clock := worktest.New(t)
+	p, err := e.Create(t.Context(), work.Event{ID: "e1", Title: "e1", What: "message",
+		Arrival: work.Arrival{Chats: []string{work.ChatKey("conv:gchat:x")}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Claim(t.Context(), work.Claim{Item: p.Item.ID, By: work.Actor{Kind: work.Loop, Session: "l1"}}); err != nil {
+		t.Fatal(err)
+	}
+	clock.Add(24 * time.Hour)
+	go sweepWork(t.Context(), e, 10*time.Millisecond, zap.NewNop())
+	eventually(t, "the lease is still held", func() bool { it, err := e.Get(t.Context(), p.Item.ID); return err == nil && it.Owner.Kind == "" })
 }
 
 // The reader is no subscriber, or switching it off would keep the log for ever.

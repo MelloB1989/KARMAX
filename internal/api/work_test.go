@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/MelloB1989/karmax/internal/config"
@@ -58,6 +59,7 @@ func TestWorkRoutesNeedTheOperatorsToken(t *testing.T) {
 
 func TestWorkRoutes(t *testing.T) {
 	h, e, srv := workServer(t, work.On)
+	srv.SetWorkOperator(func(*http.Request) bool { return true })
 	event := func(id string) work.Event {
 		return work.Event{ID: id, Title: id, What: "message", Arrival: work.Arrival{Chats: []string{work.ChatKey("conv:gchat:x")}}}
 	}
@@ -128,5 +130,35 @@ func TestWorkRoutes(t *testing.T) {
 	srv.SetWorkPack(func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, map[string]any{"pack": "yes"}) })
 	if _, out := askCall(t, h, "op-token", "POST", "/api/work/pack", `{}`); out["pack"] != "yes" {
 		t.Fatalf("%v", out)
+	}
+}
+
+// Anyone with the full token can write "operator" in a request, and an
+// operator may do everything. Until the API can tell who is calling, nobody is
+// the operator there.
+func TestNobodyIsTheOperatorBySayingSo(t *testing.T) {
+	h, e, _ := workServer(t, work.On)
+	p, err := e.Create(t.Context(), work.Event{ID: "e1", Title: "e1", What: "message",
+		Arrival: work.Arrival{Chats: []string{work.ChatKey("conv:gchat:x")}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := p.Item.ID
+	for path, body := range map[string]string{
+		"claim": `{"item":"` + id + `",BY}`, "release": `{"item":"` + id + `",BY}`, "done": `{"item":"` + id + `","outcome":"x",BY}`,
+		"items/" + id: `{"summary":"x",BY}`, "join": `{"from":"` + id + `","into":"` + id + `",BY}`,
+		"split": `{"item":"` + id + `","event":"e1",BY}`, "note": `{"item":"` + id + `","text":"x",BY}`,
+		"map": `{"ref":"chat:conv:gchat:x","boundary":"alpha",BY}`,
+	} {
+		code, out := askCall(t, h, "op-token", "POST", "/api/work/"+path, strings.Replace(body, "BY", `"by":{"kind":"operator"}`, 1))
+		if code != http.StatusForbidden || out["code"] != "operator_unproven" {
+			t.Errorf("%s: %d %v", path, code, out)
+		}
+	}
+	if it, err := e.Get(t.Context(), id); err != nil || it.Rev != p.Item.Rev || it.Owner.Kind != "" {
+		t.Errorf("something changed: %+v %v", it, err)
+	}
+	if m, _ := e.Mappings(t.Context()); len(m) != 0 {
+		t.Errorf("mapped: %+v", m)
 	}
 }

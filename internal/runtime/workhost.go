@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/reflex"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/work"
@@ -21,6 +22,9 @@ import (
 const (
 	workPoll  = 2 * time.Second
 	workBatch = 100
+	workSweep = time.Minute
+	// gitloomCloud is the GitLoom client's own default, which it does not export.
+	gitloomCloud = "https://api.gitloom.cloud"
 	// workTries is how often one event is tried before the reader moves on.
 	workTries = 3
 	// workTooOld: after a long stop, older events are left alone. Old events
@@ -32,14 +36,19 @@ const (
 
 // startWork places every event on a piece of work, beside the turns: nobody is
 // woken, delayed or answered differently because of it. Without KARMAX_WORK it
-// builds nothing.
+// only sends GitLoom what was still queued when it was switched off.
 func (rt *KarmaxRuntime) startWork(ctx context.Context) {
-	mode := work.ModeFromEnv()
+	mode, log := work.ModeFromEnv(), rt.log.Named("work")
+	svc := work.New(rt.store, work.Options{Mode: mode, Claims: work.ClaimsFromEnv(), Filter: workFilter, Log: log})
+	if gl, ok := memory.GitLoomConfigFromEnv(defaultNamespace(rt.cfg)); ok {
+		if gl.BaseURL == "" {
+			gl.BaseURL = gitloomCloud
+		}
+		go work.NewCopier(svc, work.NewStateClient(gl.BaseURL, gl.Namespace+"-state", gl.APIKey)).Run(ctx)
+	}
 	if mode == work.Off {
 		return
 	}
-	log := rt.log.Named("work")
-	svc := work.New(rt.store, work.Options{Mode: mode, Claims: work.ClaimsFromEnv(), Filter: maskSecrets, Log: log})
 	if rt.api != nil {
 		rt.api.SetWork(svc)
 	}
@@ -49,7 +58,36 @@ func (rt *KarmaxRuntime) startWork(ctx context.Context) {
 	})
 	log.Info("placing events on work items", zap.String("mode", string(mode)), zap.Int("calls_per_day", workroute.CallsPerDay))
 	go router.Run(ctx)
+	go sweepWork(ctx, svc, workSweep, log)
 	go (&workReader{st: rt.store, route: router.Route, log: log}).run(ctx)
+}
+
+// workFilter masks secrets in what the record keeps. The full filter comes to
+// internal/safety with the memory writes; it replaces this one here.
+var workFilter = maskSecrets
+
+// sweepWork lets expired leases go and purges what is past keeping. It cannot
+// ask yet whether a task lives or what is unpushed, so those count as unknown,
+// which never takes work from the operator. In shadow nobody is woken, so what
+// the sweep would have a caller do is only logged.
+func sweepWork(ctx context.Context, svc work.Owners, every time.Duration, log *zap.Logger) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		out, err := svc.Sweep(ctx, work.Sweep{})
+		if err != nil && ctx.Err() == nil {
+			log.Warn("could not sweep the work items", zap.Error(err))
+		}
+		if len(out.Redeliver)+len(out.TakenOver)+len(out.Stuck)+len(out.Unfolded) > 0 {
+			log.Info("swept the work items", zap.Int("redeliver", len(out.Redeliver)), zap.Int("taken_over", len(out.TakenOver)),
+				zap.Int("stuck", len(out.Stuck)), zap.Int("unfolded", len(out.Unfolded)))
+		}
+	}
 }
 
 // workDecider asks the decision model over a client of its own. The one that

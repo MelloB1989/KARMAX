@@ -1449,7 +1449,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 		rt.api.SetLoopsChanged(rt.ReapplyRecipes)
 	}
 
-	rt.startWork(ctx) // nothing unless KARMAX_WORK is set
+	rt.startWork(ctx) // off unless KARMAX_WORK is set
 
 	var wg sync.WaitGroup
 	errCh := make(chan error, 2)

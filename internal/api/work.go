@@ -29,7 +29,8 @@ import (
 //	POST /api/work/map              {"ref","boundary","by"}; the operator only
 //	POST /api/work/pack, /recall    served by whoever SetWorkPack and SetWorkRecall name
 //
-// "by" is {"kind","session","epoch","reason"}. Until KARMAX_WORK is set every
+// "by" is {"kind","session","epoch","reason"}, and what it says is not proof:
+// see SetWorkOperator. Until KARMAX_WORK is set every
 // route answers 200 {"mode":"off"}: "KARMAX says it is off", which a caller
 // must be able to tell from an error. Only the operator's full token is let
 // in, because items hold every company's work.
@@ -41,7 +42,25 @@ func (s *Server) SetWork(svc work.Service) { s.work.svc = svc }
 func (s *Server) SetWorkPack(h http.HandlerFunc)   { s.work.pack = h }
 func (s *Server) SetWorkRecall(h http.HandlerFunc) { s.work.recall = h }
 
+// SetWorkOperator wires the proof that a request is the operator's own. Every
+// session and script on the host holds the same full token, so "by" alone
+// proves nothing: without this, a request that says it is the operator is
+// refused wherever the operator may do more than others, the company map
+// included.
+func (s *Server) SetWorkOperator(f func(*http.Request) bool) { s.work.operator = f }
+
+// workBy refuses a caller who says they are the operator and cannot show it.
+func (s *Server) workBy(w http.ResponseWriter, r *http.Request, by work.Actor) bool {
+	if by.Kind != work.Operator || (s.work.operator != nil && s.work.operator(r)) {
+		return true
+	}
+	writeJSON(w, http.StatusForbidden, map[string]any{"code": "operator_unproven",
+		"error": "KARMAX cannot tell yet that this is the operator; act for a session, as kind:session"})
+	return false
+}
+
 type workRoutes struct {
+	operator     func(*http.Request) bool
 	svc          work.Service
 	pack, recall http.HandlerFunc
 }
@@ -181,7 +200,7 @@ func (s *Server) workUpdate(w http.ResponseWriter, r *http.Request) {
 		Watch      string       `json:"watch"`
 		Help       *work.Helper `json:"help"`
 	}
-	if !workBody(w, r, &in) {
+	if !workBody(w, r, &in) || !s.workBy(w, r, in.By) {
 		return
 	}
 	it, err := s.work.svc.Update(r.Context(), r.PathValue("id"), in.By, work.Change{Status: in.Status, WaitingFor: in.WaitingFor,
@@ -196,7 +215,7 @@ func (s *Server) workClaim(w http.ResponseWriter, r *http.Request) {
 		Taken        work.Taking `json:"taken"`
 		LeaseSeconds int         `json:"lease_seconds"`
 	}
-	if !workBody(w, r, &in) {
+	if !workBody(w, r, &in) || !s.workBy(w, r, in.By) {
 		return
 	}
 	lease := time.Duration(min(max(in.LeaseSeconds, 0), 24*3600)) * time.Second
@@ -210,7 +229,7 @@ func (s *Server) workRelease(w http.ResponseWriter, r *http.Request) {
 		By   work.Actor `json:"by"`
 		To   work.Actor `json:"to"`
 	}
-	if !workBody(w, r, &in) {
+	if !workBody(w, r, &in) || !s.workBy(w, r, in.By) {
 		return
 	}
 	it, err := s.work.svc.Release(r.Context(), in.Item, in.By, in.To)
@@ -226,7 +245,7 @@ func (s *Server) workDone(w http.ResponseWriter, r *http.Request) {
 		CheckPassed bool       `json:"check_passed"`
 		Successes   int        `json:"successes"`
 	}
-	if !workBody(w, r, &in) {
+	if !workBody(w, r, &in) || !s.workBy(w, r, in.By) {
 		return
 	}
 	var it work.Item
@@ -253,7 +272,7 @@ func (s *Server) workNote(w http.ResponseWriter, r *http.Request) {
 		Event      string     `json:"event"`
 		By         work.Actor `json:"by"`
 	}
-	if !workBody(w, r, &in) {
+	if !workBody(w, r, &in) || !s.workBy(w, r, in.By) {
 		return
 	}
 	ttl := noteTTL
@@ -271,7 +290,7 @@ func (s *Server) workJoin(w http.ResponseWriter, r *http.Request) {
 		Into string     `json:"into"`
 		By   work.Actor `json:"by"`
 	}
-	if !workBody(w, r, &in) {
+	if !workBody(w, r, &in) || !s.workBy(w, r, in.By) {
 		return
 	}
 	it, err := s.work.svc.Join(r.Context(), in.From, in.Into, in.By)
@@ -284,7 +303,7 @@ func (s *Server) workSplit(w http.ResponseWriter, r *http.Request) {
 		Event string     `json:"event"`
 		By    work.Actor `json:"by"`
 	}
-	if !workBody(w, r, &in) {
+	if !workBody(w, r, &in) || !s.workBy(w, r, in.By) {
 		return
 	}
 	it, err := s.work.svc.Split(r.Context(), in.Item, in.Event, in.By)
@@ -316,7 +335,7 @@ func (s *Server) workSetMap(w http.ResponseWriter, r *http.Request) {
 		Boundary string     `json:"boundary"`
 		By       work.Actor `json:"by"`
 	}
-	if !workBody(w, r, &in) {
+	if !workBody(w, r, &in) || !s.workBy(w, r, in.By) {
 		return
 	}
 	if in.By.Kind != work.Operator {
