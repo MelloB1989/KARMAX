@@ -12,11 +12,13 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/contextbench"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/pack"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/work"
 	"go.uber.org/zap"
 )
@@ -39,6 +41,7 @@ func packRig(t *testing.T, st *store.Store, f *memory.ManagerFactory) (*KarmaxRu
 	a.SetOperatorChats([]string{"chat-op"})
 	cfg := &config.KarmaxConfig{}
 	cfg.Agents = []config.AgentDefConfig{{ID: packAgent}}
+	cfg.Comms.Channels = []config.ChannelConfig{{ID: "me", Type: "test"}}
 	return &KarmaxRuntime{cfg: cfg, log: log, store: st, memory: f, agents: reg}, a
 }
 
@@ -58,8 +61,21 @@ func packsOn(t *testing.T) {
 	t.Setenv("KARMAX_MEMORY_PACK", "1")
 }
 
-func from(chat string) context.Context {
-	return memory.WithSource(context.Background(), memory.ChatSource("test", "me", chat, chat, "1", time.Time{}))
+// message is a message in a chat, as a channel puts it on the bus.
+func message(chat, id, text string) bus.Event {
+	return bus.WithConversation(bus.NewEvent(bus.EventCommsMessage, packAgent, map[string]any{"content": text, "channel_type": "test",
+		"karmax_channel_id": "me", "channel_id": chat, "sender_id": chat, "message_id": id, comms.PayloadAudience: "dm"}),
+		bus.Conversation{Channel: "test", ID: "me/" + chat})
+}
+
+// from is the context of a turn that answers a message in chat.
+func from(rt *KarmaxRuntime, chat string, change ...func(bus.Event)) context.Context {
+	evt := message(chat, "1", "hello")
+	for _, f := range change {
+		f(evt)
+	}
+	rt.packs.watch(rt, func(bus.Event) []tools.Tool { return nil })(evt)
+	return memory.WithSource(context.Background(), memory.SourceOf(evt))
 }
 
 const turnText = "## Now\n\nIt is Monday.\n\n## Operator profile (summary — the full profile is on disk)\n\nLikes tea.\n\n" +
@@ -73,7 +89,7 @@ func TestPacksAreOffUnlessBothSwitchesAreSet(t *testing.T) {
 	for _, env := range [][2]string{{"", ""}, {"on", ""}, {"", "1"}, {"off", "1"}, {"on", "0"}} {
 		t.Setenv("KARMAX_WORK", env[0])
 		t.Setenv("KARMAX_MEMORY_PACK", env[1])
-		ctx := agent.WithTurnContext(from("chat-op"), turnText)
+		ctx := agent.WithTurnContext(from(rt, "chat-op"), turnText)
 		if got := rt.turnWithPack(ctx, "agent:"+packAgent, turnText+"\n"+userText); got != turnText+"\n"+userText {
 			t.Errorf("%v changed a turn: %s", env, got)
 		}
@@ -107,7 +123,7 @@ func TestATurnGetsThePackOfWhoItAnswers(t *testing.T) {
 		return rt.turnWithPack(agent.WithTurnContext(ctx, turnText), "agent:"+packAgent, turnText+"\n"+userText)
 	}
 
-	op := turn(from("chat-op"))
+	op := turn(from(rt, "chat-op"))
 	for _, want := range []string{"# KARMAX memory for this session", "Work of chat-op", "Work of chat-b", "It is Monday.", "Likes tea.", "The door is red.", "The cat is grey.", "What about the roof?"} {
 		if !strings.Contains(op, want) {
 			t.Errorf("the operator is not told %q:\n%s", want, op)
@@ -117,7 +133,7 @@ func TestATurnGetsThePackOfWhoItAnswers(t *testing.T) {
 		t.Errorf("a memory is there %d times", n)
 	}
 
-	other := turn(from("chat-b"))
+	other := turn(from(rt, "chat-b"))
 	for _, want := range []string{"# KARMAX memory for this session", "Work of chat-b", "It is Monday.", "What about the roof?"} {
 		if !strings.Contains(other, want) {
 			t.Errorf("another is not told %q:\n%s", want, other)
@@ -126,6 +142,24 @@ func TestATurnGetsThePackOfWhoItAnswers(t *testing.T) {
 	for _, no := range []string{"chat-op", "chat-c", "Likes tea.", "The roof leaks.", "The door is red.", "The cat is grey."} {
 		if strings.Contains(other, no) {
 			t.Errorf("another is told %q:\n%s", no, other)
+		}
+	}
+
+	// The operator's chat is not the operator when nothing vouches for the
+	// sender, when others read it, or when nobody saw the message arrive.
+	unseen := memory.WithSource(context.Background(), memory.ChatSource("test", "me", "chat-op", "chat-op", "9", time.Time{}))
+	for name, ctx := range map[string]context.Context{
+		"unverified":     from(rt, "chat-op", func(e bus.Event) { e.Payload[comms.PayloadSenderUnverified] = true }),
+		"a group":        from(rt, "chat-op", func(e bus.Event) { e.Payload[comms.PayloadAudience] = "group" }),
+		"no audience":    from(rt, "chat-op", func(e bus.Event) { delete(e.Payload, comms.PayloadAudience) }),
+		"never seen":     unseen,
+		"without its id": from(rt, "chat-op", func(e bus.Event) { delete(e.Payload, "message_id") }),
+	} {
+		got := turn(ctx)
+		for _, no := range []string{"Work of chat-b", "Work of chat-c", "Likes tea.", "The roof leaks.", "The door is red.", "The cat is grey."} {
+			if !strings.Contains(got, "# KARMAX memory for this session") || strings.Contains(got, no) {
+				t.Errorf("%s: told %q:\n%s", name, no, got)
+			}
 		}
 	}
 
@@ -145,7 +179,7 @@ func TestNoConfiguredOperatorIsNobody(t *testing.T) {
 	if err := mem.Write(memory.MemoryEntry{ID: "m1", Role: "fact", Content: "The roof leaks.", Tags: []string{pack.TagPinned}, Source: memory.Internal("test")}); err != nil {
 		t.Fatal(err)
 	}
-	if got := rt.turnWithPack(from("chat-x"), "agent:"+packAgent, "hello"); strings.Contains(got, "The roof leaks.") {
+	if got := rt.turnWithPack(from(rt, "chat-x"), "agent:"+packAgent, "hello"); strings.Contains(got, "The roof leaks.") {
 		t.Errorf("%s", got)
 	}
 }
@@ -171,6 +205,19 @@ func TestATaskRoundGetsAPack(t *testing.T) {
 	theirs.ChannelID, theirs.Target = "me", "chat-b"
 	if got := rt.taskWithPack(context.Background(), theirs, "Continue this task."); strings.Contains(got, "The office is shut.") {
 		t.Errorf("a task for somebody else: %s", got)
+	}
+	// A task that continues the operator's own request may be told all of it,
+	// and one that only names the operator's chat may not.
+	asked := message("chat-op", "5", "fix it")
+	rt.packs.watch(rt, func(bus.Event) []tools.Tool { return nil })(asked)
+	cont := mine
+	cont.ChannelID, cont.Target, cont.RequestID = "me", "chat-op", asked.ID
+	if got := rt.taskWithPack(context.Background(), cont, "go"); !strings.Contains(got, "every one, each named") {
+		t.Errorf("the operator's request: %s", got)
+	}
+	cont.RequestID = "another"
+	if got := rt.taskWithPack(context.Background(), cont, "go"); strings.Contains(got, "every one, each named") || strings.Contains(got, "The office is shut.") {
+		t.Errorf("a request nobody vouched for: %s", got)
 	}
 	rt.packArrived("task:t1")
 	list, err := rec.Receipts(context.Background(), "task:t1", 10)
@@ -254,6 +301,7 @@ func TestMeasurePackTokens(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	a.SetLentTools(rt.packs.watch(rt, func(bus.Event) []tools.Tool { return nil }))
 	if err := a.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -272,13 +320,10 @@ func TestMeasurePackTokens(t *testing.T) {
 		a.SetHarnessBrain(agent.NewHarnessBrain(s, "agent:"+packAgent, "orchestrator", nil))
 		// Only the operator's messages reach a turn; anyone else's arrives as an
 		// event of an account.
-		kind, op := bus.EventWebhookFired, chats[c.Asker] == "chat-op"
-		if op {
-			kind = bus.EventCommsMessage
+		evt, op := message(chats[c.Asker], c.ID, c.Question), chats[c.Asker] == "chat-op"
+		if !op {
+			evt.Kind = bus.EventWebhookFired
 		}
-		evt := bus.WithConversation(bus.NewEvent(kind, packAgent, map[string]any{"content": c.Question, "channel_type": "test",
-			"karmax_channel_id": "me", "channel_id": chats[c.Asker], "sender_id": chats[c.Asker], "message_id": c.ID}),
-			bus.Conversation{Channel: "test", ID: "me/" + chats[c.Asker]})
 		if err := a.Send(evt); err != nil {
 			t.Fatal(err)
 		}
@@ -322,7 +367,9 @@ func TestMeasurePackTokens(t *testing.T) {
 		t.Logf("operator %-5v %3d turns: %5d tokens a turn before, %5d with a pack; needed facts %d of %d before, %d with; forbidden %d before, %d with",
 			op, m.turns, m.before/m.turns, m.after/m.turns, m.had, m.needed, m.has, m.told, m.tells)
 	}
+	asked := message("chat-op", "5", "fix it")
+	rt.packs.watch(rt, func(bus.Event) []tools.Tool { return nil })(asked)
 	round := taskPrompt(store.Task{Goal: "Fix the roof."})
-	with := rt.taskWithPack(context.Background(), store.Task{ID: "t1", SessionKey: "task:t1", ChannelID: "me", Target: "chat-op"}, round)
+	with := rt.taskWithPack(context.Background(), store.Task{ID: "t1", SessionKey: "task:t1", ChannelID: "me", Target: "chat-op", RequestID: asked.ID}, round)
 	t.Logf("a task round: %d tokens before, %d with a pack", len(round)/4, len(with)/4)
 }

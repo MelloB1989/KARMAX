@@ -6,16 +6,19 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/pack"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/work"
 	"go.uber.org/zap"
 )
@@ -32,6 +35,45 @@ type packHost struct {
 	h  *pack.Handler
 	// sent is the pack each session was last given and has not yet answered to.
 	sent map[string]work.Receipt
+	// own are the operator's own messages of late, oldest first.
+	own []string
+}
+
+// watch notes which messages are the operator's own, from the event a turn is
+// about to answer: afterwards only the chat is known, and a chat id proves
+// neither who wrote in it nor who reads it. next is the hook it sits on.
+func (p *packHost) watch(rt *KarmaxRuntime, next func(bus.Event) []tools.Tool) func(bus.Event) []tools.Tool {
+	return func(evt bus.Event) []tools.Tool {
+		if evt.Kind == bus.EventCommsMessage {
+			keys := []string{ownRequest(evt.ID), ownMessage(memory.SourceOf(evt))}
+			own := isOperatorTurn(evt, rt.operatorsChat) && evt.Payload[comms.PayloadAudience] == string(comms.AudienceDM)
+			p.mu.Lock()
+			// A later message under the same id is judged by itself.
+			p.own = slices.DeleteFunc(p.own, func(k string) bool { return slices.Contains(keys, k) })
+			if own {
+				p.own = append(p.own, keys...)
+				p.own = p.own[max(0, len(p.own)-1000):]
+			}
+			p.mu.Unlock()
+		}
+		return next(evt)
+	}
+}
+
+func ownRequest(id string) string { return "request " + id }
+
+// ownMessage is a message by its chat and id, "" when it has no id.
+func ownMessage(s memory.Source) string {
+	if s.Conversation == "" || s.MessageID == "" {
+		return ""
+	}
+	return "message " + s.Conversation + " " + s.MessageID
+}
+
+func (p *packHost) isOwn(key string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return key != "" && slices.Contains(p.own, key)
 }
 
 // packHandler is what builds packs, nil while they are off.
@@ -140,7 +182,7 @@ func (rt *KarmaxRuntime) turnWithPack(ctx context.Context, key, text string) str
 		return text
 	}
 	s := pack.Session{ID: key, Kind: work.Orchestrator, Boundary: src.Boundary, Item: src.Item, HasRules: true, HasAbout: true}
-	if src.Conversation == "" || rt.operatorsChat(strings.TrimPrefix(key, "agent:"), src.Chat) {
+	if src.Conversation == "" || rt.packs.isOwn(ownMessage(src)) {
 		s.Asker = memory.Asker{Operator: true, Conversation: src.Conversation}
 	} else {
 		s.Asker = memory.Asker{Conversation: src.Conversation, Boundary: src.Boundary}
@@ -174,7 +216,7 @@ func (rt *KarmaxRuntime) taskWithPack(ctx context.Context, t store.Task, prompt 
 	switch {
 	case t.Target == "":
 		s.Asker.Operator = true
-	case rt.operatorsChat(t.AgentID, t.Target):
+	case t.RequestID != "" && rt.packs.isOwn(ownRequest(t.RequestID)):
 		s.Asker = memory.Asker{Operator: true, Conversation: conversation}
 	default:
 		s.Asker.Conversation = conversation

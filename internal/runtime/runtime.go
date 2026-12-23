@@ -1199,7 +1199,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// Installed here rather than where the agents are registered, because it
 	// closes over the runtime and the runtime does not exist until now.
 	for _, a := range agentReg.List() {
-		a.SetLentTools(rt.lentToolsForEvent)
+		a.SetLentTools(rt.packs.watch(rt, rt.lentToolsForEvent))
 		a.SetScreener(rt.screenEvent)
 		a.SetDecider(rt.decide)
 		rt.applyOperatingPolicy(a)
