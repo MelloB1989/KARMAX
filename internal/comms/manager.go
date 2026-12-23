@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -63,6 +64,7 @@ type Manager struct {
 	lastIncomingTarget  map[string]string            // agentID -> last Discord channel ID
 	lastIncomingTargets map[string]map[string]string // agentID -> KARMAX channel ID -> target
 	operatorTargets     map[string]bool              // normalized targets that are the operator (never "proactive")
+	operatorChats       map[string][]string          // KARMAX channel ID -> the operator's chats there, preferred first
 	proactiveNotify     func(target, content string) // fired when a message is sent to a NON-operator target
 	intercept           func(channelID string, msg Message) bool
 	// durableAck republishes a redelivered message that was stored but may
@@ -82,6 +84,7 @@ func NewManager(b *bus.Log, s *store.Store, log *zap.Logger) *Manager {
 		lastIncomingTarget:  make(map[string]string),
 		lastIncomingTargets: make(map[string]map[string]string),
 		operatorTargets:     make(map[string]bool),
+		operatorChats:       make(map[string][]string),
 		guard:               newSendGuard(),
 		bus:                 b,
 		store:               s,
@@ -117,6 +120,44 @@ func (m *Manager) RegisterOperatorTarget(target string) {
 	m.mu.Lock()
 	m.operatorTargets[t] = true
 	m.mu.Unlock()
+}
+
+// SetOperatorChats says which of a channel's chats are the operator's own, the
+// preferred one first. Alerts go only there; with none, the channel gets none.
+func (m *Manager) SetOperatorChats(channelID string, chats []string) {
+	var known []string
+	for _, c := range chats {
+		if c = strings.TrimSpace(c); c != "" {
+			known = append(known, c)
+		}
+	}
+	m.mu.Lock()
+	m.operatorChats[channelID] = known
+	m.mu.Unlock()
+}
+
+// alertTargetFor is where an alert on this channel goes, or "" for nowhere.
+func (m *Manager) alertTargetFor(channelID string) string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	if chats := m.operatorChats[channelID]; len(chats) > 0 {
+		return chats[0]
+	}
+	return ""
+}
+
+// sendAlert is the only way an alert leaves, and refuses any chat that is not
+// one the operator configured. An empty target is refused too.
+func (m *Manager) sendAlert(channelID, target, content string) error {
+	m.mu.RLock()
+	allowed := slices.Contains(m.operatorChats[channelID], target)
+	m.mu.RUnlock()
+	if !allowed {
+		m.log.Error("refusing an alert to a chat that is not the operator's", zap.String("channel_id", channelID))
+		return fmt.Errorf("refusing an alert on channel %s: the target is not an operator chat", channelID)
+	}
+	return m.send(context.Background(), ProducerSystem, channelID, target, content, false)
 }
 
 // isOperatorTarget reports whether a send target is the operator (so it should
@@ -676,9 +717,8 @@ func (m *Manager) RequestEscalation(agentID, primaryChannelID, content string) e
 		return fmt.Errorf("refusing to send empty escalation request")
 	}
 
-	if primaryChannelID != "" {
-		target := m.lastTargetFor(agentID, primaryChannelID)
-		if err := m.send(context.Background(), ProducerSystem, primaryChannelID, target, content, false); err == nil {
+	if target := m.alertTargetFor(primaryChannelID); target != "" {
+		if err := m.sendAlert(primaryChannelID, target, content); err == nil {
 			return nil
 		}
 	}
@@ -701,17 +741,11 @@ func (m *Manager) AlertAlternative(agentID, primaryChannelID, content string) er
 		if id == primaryChannelID || entry.dnd {
 			continue
 		}
-		targetAgentID := agentID
-		if targetAgentID == "" {
-			targetAgentID = entry.agentID
-		}
-		target := m.lastTargetFor(targetAgentID, id)
-		if target == "" && entry.channel.Type() != "whatsapp" {
-			// Skip channels with no known target, unless the channel can
-			// self-route (WhatsApp falls back to its configured target_chat).
+		target := m.alertTargetFor(id)
+		if target == "" {
 			continue
 		}
-		if err := m.send(context.Background(), ProducerSystem, id, target, content, false); err != nil {
+		if err := m.sendAlert(id, target, content); err != nil {
 			lastErr = err
 			continue
 		}
@@ -849,16 +883,6 @@ func (m *Manager) snapshotEntries() map[string]*channelEntry {
 		entries[id] = entry
 	}
 	return entries
-}
-
-func (m *Manager) lastTargetFor(agentID, channelID string) string {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	if byChannel := m.lastIncomingTargets[agentID]; byChannel != nil {
-		return byChannel[channelID]
-	}
-	return ""
 }
 
 func (m *Manager) publishCritical(agentID, channelID, message string, fields map[string]any) {
