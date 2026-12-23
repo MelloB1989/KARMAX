@@ -39,6 +39,7 @@ func newRootCmd() *cobra.Command {
 		newSchedulerCmd(),
 		newWebhookCmd(),
 		newMemoryCmd(),
+		newContextbenchCmd(),
 		capsCmd(),
 		costCmd(),
 		reflexCmd(),
