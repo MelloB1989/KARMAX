@@ -43,7 +43,10 @@ type LaneEvent struct {
 	// BatchID is the turn that took it; "" while it waits.
 	BatchID string
 	// Attempts is how many turns that took it have started.
-	Attempts  int
+	Attempts int
+	// Status an event is stored with: "" is open. One whose turn ended before
+	// it could be stored is stored closed.
+	Status    string
 	CreatedAt time.Time
 }
 
@@ -82,10 +85,13 @@ func (s *Store) AddLaneEvent(e LaneEvent) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	at := laneMillis(e.CreatedAt)
+	if e.Status == "" {
+		e.Status = LaneOpenStatus
+	}
 	res, err := s.exec(`
 INSERT OR IGNORE INTO lane_events (event_id, agent_id, lane, item, pos, event_json, screened, status, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`,
-		e.EventID, e.AgentID, e.Lane, e.Item, e.Pos, e.EventJSON, boolInt(e.Screened), at, at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.EventID, e.AgentID, e.Lane, e.Item, e.Pos, e.EventJSON, boolInt(e.Screened), e.Status, at, at)
 	if err != nil {
 		return "", err
 	}
@@ -98,8 +104,16 @@ VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`,
 	if err := s.queryRow(`SELECT status FROM lane_events WHERE event_id = ?`, e.EventID).Scan(&status); err != nil {
 		return "", err
 	}
-	if status == LaneOpenStatus {
+	switch status {
+	case LaneOpenStatus:
 		return LaneOpen, nil
+	case laneReleased:
+		// Given back while lanes were off, and still not finished.
+		if _, err := s.exec(`UPDATE lane_events SET lane = ?, item = ?, pos = ?, event_json = ?, screened = ?, status = ?, batch_id = '', updated_at = ?
+WHERE event_id = ? AND status = ?`, e.Lane, e.Item, e.Pos, e.EventJSON, boolInt(e.Screened), e.Status, at, e.EventID, laneReleased); err != nil {
+			return "", err
+		}
+		return LaneAdded, nil
 	}
 	return LaneClosed, nil
 }
