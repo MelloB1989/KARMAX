@@ -311,7 +311,7 @@ PY
 args=''
 for a in "$remote" "$sha" "$branch" "$shards" "$procs" "$lock"; do args+=" $(printf %q "$a")"; done
 rc=0
-ssh -o BatchMode=yes -o ServerAliveInterval=30 "$host" "python3 -$args" <<<"$runner" || rc=$?
+ssh -o BatchMode=yes -o ServerAliveInterval=30 "$host" "PATH=\$PATH:/usr/local/go/bin python3 -$args" <<<"$runner" || rc=$?
 case $rc in
   0 | 1 | 3) exit "$rc" ;;
   *) echo "rootci: the run on $host did not finish (exit $rc)" >&2; exit 2 ;;
