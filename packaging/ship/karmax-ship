@@ -205,13 +205,16 @@ idle() {
   done
 }
 
-# quiet : no turn runs and none can begin. The daemon delivers no event while
-# the pause lasts; they wait in its log. It ends by itself if this script does.
+# pause SECONDS : the daemon delivers no event for so long. They wait in its log.
+pause() { echo "$(($(date +%s) + $1))" | put "$paused" 600; }
+
+# quiet : no turn runs and none can begin. The pause ends by itself if this
+# script does.
 quiet() {
   local until=$((SECONDS + wait))
   while :; do
     idle turns "$((until > SECONDS ? until - SECONDS : 0))" || return 1
-    echo "$(($(date +%s) + settle + 300))" | put "$paused" 600 || return 1
+    pause "$((settle + 300))" || return 1
     # Twice: an event may have been on its way when the pause began.
     if idle turns "$settle" && sleep "$poll" && idle turns 0; then return 0; fi
     rm -f "$paused"
@@ -308,7 +311,7 @@ ship() {
   quiet || fail 4 "it is never idle; nothing was changed"
   if grep -q '^schema changed$' "$work/probe"; then
     say "it changes the database; keeping a copy"
-    mkdir -p "$state/ship-db" &&
+    mkdir -p "$state/ship-db" && pause 2100 && # longer than the copy may take
       timeout -k 5 1800 "$bin" selfcare backup "$state/ship-db/$id.db" ${KARMAX_SHIP_CONFIG:+--config "$KARMAX_SHIP_CONFIG"} 9>&- < /dev/null ||
       fail 4 "the database could not be kept; is there room?"
   fi

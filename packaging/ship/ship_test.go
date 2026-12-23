@@ -41,7 +41,7 @@ case "$1 ${2:-}" in
 probe*) echo "$TMPDIR" > "$FAKE/probed-in"; [ -e "$FAKE/new-schema" ] && echo "schema changed"; ` +
 		map[bool]string{true: "exit 1", false: "exit 0"}[strings.HasPrefix(run, "probe fails")] + `;;
 "selfcare approved") sed -n "s/^$3 //p" "$FAKE/approved" | tail -n 1; exit 0;;
-"selfcare backup") [ ! -e "$FAKE/no-room" ] && echo db > "$3"; exit;;
+"selfcare backup") cp "$FAKE/state/ship-paused" "$FAKE/paused-until"; [ ! -e "$FAKE/no-room" ] && echo db > "$3"; exit;;
 esac
 /bin/ln -f "$0" "$FAKE/exe" # what /proc/PID/exe is for a real one
 ` +
@@ -878,6 +878,10 @@ func TestTheDatabaseIsKeptBeforeItsSchemaChanges(t *testing.T) {
 		t.Errorf("exit %d\n%s", code, out)
 	}
 	f.want("new", "")
+	var until int64
+	if fmt.Sscan(f.file("paused-until"), &until); until < time.Now().Unix()+1800 {
+		t.Error("events could arrive before the copy is made")
+	}
 	if err := os.Remove(filepath.Join(f.dir, "no-room")); err != nil {
 		t.Fatal(err)
 	}
