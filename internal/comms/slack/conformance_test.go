@@ -126,6 +126,8 @@ func TestSlackAppConforms(t *testing.T) {
 		comms.CapDurableAck:      comms.Supported(),
 		comms.CapOrdering:        comms.Supported(),
 		comms.CapNoSelfTurn:      comms.Supported(),
+		comms.CapSendRecorded:    comms.Unsupported("a send goes through the Slack Web API, which the suite has no fake of"),
+		comms.CapThreadReply:     comms.Unsupported("a send goes through the Slack Web API, which the suite has no fake of"),
 		comms.CapTypedSend:       comms.Unsupported("a failed chat.postMessage is an untyped error"),
 	}, commstest.NotChecked))
 }

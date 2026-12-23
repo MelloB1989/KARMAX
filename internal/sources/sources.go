@@ -127,6 +127,10 @@ func (e Event) BusEvent(agentID string) bus.Event {
 // it reads at its own pace and an unread item waits at the provider.
 const NoInbox = "a poller has no inbox: an unread item waits at the provider"
 
+// ReadOnly is why a polling source has no send checks: it only reads; what is
+// sent on its account goes through acting tools, which do not use comms.Manager.
+const ReadOnly = "a source only reads: sends on its account go through acting tools, outside comms.Manager"
+
 // EventID is an item's bus id: its source, account and key.
 func EventID(e Event) string {
 	return "src:" + e.Source + ":" + strings.ToLower(e.Account) + ":" + e.Key

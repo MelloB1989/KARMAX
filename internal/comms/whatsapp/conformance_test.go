@@ -126,6 +126,9 @@ func TestWhatsAppConforms(t *testing.T) {
 		comms.CapTypedSend:       comms.Unsupported("a failed wacli send is an untyped error"),
 		comms.CapFullInbox:       comms.Supported(),
 		comms.CapAttachments:     comms.Supported(),
+		comms.CapRevisions:       comms.Unsupported("wacli's webhook carries no edit or deletion events"),
+		comms.CapThreadReply:     comms.Unsupported("WhatsApp has no threads"),
+		comms.CapSendRecorded:    comms.Unsupported("a send runs the wacli binary, which the suite has no fake of"),
 	}, commstest.NotChecked))
 }
 

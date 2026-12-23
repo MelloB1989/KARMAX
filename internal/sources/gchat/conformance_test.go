@@ -51,5 +51,5 @@ func TestGoogleChatSourceConforms(t *testing.T) {
 		comms.CapOrdering:        comms.Supported(),
 		comms.CapNoSelfTurn:      comms.Unsupported("the own-message filter is in the poll, which the suite cannot drive yet"),
 		comms.CapFullInbox:       comms.Unsupported(sources.NoInbox),
-	}, commstest.NotChecked))
+	}, sources.ReadOnly))
 }
