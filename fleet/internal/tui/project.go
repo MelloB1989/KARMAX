@@ -97,7 +97,7 @@ const threadWindow = 50
 func newProjState() *projState {
 	ps := &projState{inflight: map[string]bool{}, now: time.Now}
 	b := func() projBase { return projBase{ps: ps} }
-	ps.tabs = []Tab{&projOverview{projBase: b()}, &projBoard{projBase: b()}, &projThreads{projBase: b()}, &projCompute{projBase: b()}, &projApprovals{projBase: b()}}
+	ps.tabs = []Tab{&projOverview{projBase: b()}, &projBoard{projBase: b()}, &projThreads{projBase: b()}, &projCompute{projBase: b()}, &projApprovals{projBase: b()}, &archiveTab{projBase: b()}}
 	ps.fixed = len(ps.tabs)
 	return ps
 }
@@ -147,7 +147,7 @@ func (ps *projState) choose(id string, c *Ctx) tea.Cmd {
 
 // repick is p: back to the project list.
 func (ps *projState) repick(c *Ctx) tea.Cmd {
-	if len(ps.list) < 2 && ps.listed && ps.listErr == nil {
+	if len(ps.list) < 2 && ps.listed && ps.listErr == nil && !ps.hasClosed() {
 		return toastCmd("this fleet has one project", false)
 	}
 	ps.choose("", c)
@@ -388,6 +388,9 @@ func (ps *projState) pickerView(c *Ctx, w, h int) string {
 		if p.Blocked > 0 {
 			info += fmt.Sprintf(" · %d blocked", p.Blocked)
 		}
+		if n := closeNote(p, c.Now); n != "" {
+			info += " · " + n
+		}
 		lines = append(lines, mark+Fit(name, 16)+" "+bar+t.Muted.Render(info))
 	}
 	glide(c, "picker", lines[2:], ps.pick, "  ", "▸ ")
@@ -521,6 +524,12 @@ func (ps *projState) header(c *Ctx, w int) string {
 		left += t.Muted.Render(" · plan " + s.PlanCommit)
 	}
 	right := t.Muted.Render("updated " + Since(c.Now, ps.at) + " ago")
+	if n := closeNote(s, c.Now); n != "" {
+		right = t.Muted.Render(n+" · ") + right
+	}
+	if s.State == fleetapi.ProjectClosed {
+		left += t.Muted.Render(" · read-only")
+	}
 	if ps.err != nil {
 		right = t.Danger.Render("▲ ") + t.Muted.Render(oneLine(ps.err.Error()))
 	}
