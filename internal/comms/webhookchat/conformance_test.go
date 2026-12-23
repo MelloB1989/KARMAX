@@ -63,6 +63,7 @@ func TestWebhookChatConforms(t *testing.T) {
 		comms.CapTypedSend:       comms.Supported(),
 		comms.CapSendRecorded:    comms.Supported(),
 		comms.CapThreadReply:     comms.Supported(),
+		comms.CapRevisions:       comms.Unsupported("the app event parser reads no edit or deletion events"),
 	}, commstest.NotChecked))
 }
 
