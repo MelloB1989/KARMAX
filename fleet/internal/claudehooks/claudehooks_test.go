@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/testexec"
 )
 
 const wakeText = "The last turn ended on a temporary API error, not because the work was done. Continue from where you stopped.\n"
@@ -32,12 +34,7 @@ func newRig(t *testing.T) *rig {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(r.script+".new", Continue, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(r.script+".new", r.script); err != nil {
-		t.Fatal(err)
-	}
+	testexec.WriteScript(t, r.script, string(Continue))
 	r.session("s1")
 	r.say("p1")
 	return r
@@ -225,12 +222,7 @@ func TestContinueBacksOff(t *testing.T) {
 		bin := t.TempDir()
 		slept := filepath.Join(bin, "slept")
 		fake := filepath.Join(bin, "sleep")
-		if err := os.WriteFile(fake+".new", []byte("#!/bin/sh\necho \"$1\" >'"+slept+"'\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(fake+".new", fake); err != nil {
-			t.Fatal(err)
-		}
+		testexec.WriteScript(t, fake, "#!/bin/sh\necho \"$1\" >'"+slept+"'\n")
 		if err := os.MkdirAll(filepath.Dir(r.count()), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -250,12 +242,7 @@ func TestContinueGivesUpAndStartsAgain(t *testing.T) {
 	r := newRig(t)
 	told := filepath.Join(r.home, "told")
 	tell := filepath.Join(r.home, "tell it.sh")
-	if err := os.WriteFile(tell+".new", []byte("#!/bin/sh\ncat >>'"+told+"'\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(tell+".new", tell); err != nil {
-		t.Fatal(err)
-	}
+	testexec.WriteScript(t, tell, "#!/bin/sh\ncat >>'"+told+"'\n")
 	r.args = []string{"server_error", tell}
 	if err := os.MkdirAll(filepath.Dir(r.count()), 0o755); err != nil {
 		t.Fatal(err)
