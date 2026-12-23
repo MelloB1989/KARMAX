@@ -131,14 +131,19 @@ func (s *Syncer) boxed(ctx context.Context, name string, b boxSpec, cmd string) 
 	for _, h := range b.hide {
 		run = append(run, "--tmpfs", h+":ro,size=4k,mode=755")
 	}
+	secs := strconv.Itoa(s.boxSecs(ctx))
+	return `cd / || exit 1
+[ -d ` + q(s.RemoteCode) + ` ] || { echo fleet: ` + q(s.RemoteCode) + ` is not a directory >&2; exit 1; }
+exec ` + s.docker() + " " + hostlink.ShellJoin(run) + " --user " + user + " --entrypoint timeout " + q(b.image) + " -s KILL " + secs + " " + cmd
+}
+
+// boxSecs is how long a sandbox in ctx may run.
+func (s *Syncer) boxSecs(ctx context.Context) int {
 	t := cmp.Or(s.Box.Timeout, 10*time.Minute)
 	if dl, ok := ctx.Deadline(); ok {
 		t = max(min(t, time.Until(dl)-10*time.Second), time.Second)
 	}
-	secs := strconv.Itoa(int(t.Seconds()))
-	return `cd / || exit 1
-[ -d ` + q(s.RemoteCode) + ` ] || { echo fleet: ` + q(s.RemoteCode) + ` is not a directory >&2; exit 1; }
-exec ` + s.docker() + " " + hostlink.ShellJoin(run) + " --user " + user + " --entrypoint timeout " + q(b.image) + " -s KILL " + secs + " " + cmd
+	return int(t.Seconds())
 }
 
 // runBox runs a boxed script on the host. A failure is a BoxError; a run its

@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,8 +24,9 @@ import (
 )
 
 const (
-	syncTimeout      = 2 * time.Minute  // one repo with one host; a sandbox in it ends 10s before
-	backTimeout      = 20 * time.Second // before a report or done goes on
+	syncTimeout      = 2 * time.Minute  // one step of a sync with a host, once it has the host; a sandbox in it ends 10s before
+	backTimeout      = 20 * time.Second // how long a report or done waits for its sync back, which goes on behind it
+	backTries        = 4                // syncs back of a task's repos before what is missing is reported
 	bootstrapTimeout = 2 * time.Hour    // a repo's first push to a host
 	syncTries        = 3
 	ownGrace         = time.Hour // after its last task closes, an agent's branches still come back
@@ -73,6 +76,8 @@ type linkState struct {
 	syncErr map[string]map[string]string // host → repo → why its last sync failed
 	skipped map[string]string            // host, repo, ref → why the last sync back left it
 	booting map[string]bool              // host/repo first pushes under way
+	backs   map[string]*backWant         // worker and task → what is still to come back
+	told    map[string]bool              // tasks whose failed sync back was reported
 }
 
 // StartLinks starts the ssh link to every host with link: ssh. fleetd calls
@@ -110,6 +115,7 @@ func (f *Fleet) initLinks(ctx context.Context) {
 	l.syncers = map[string]*mirror.Syncer{}
 	l.seen, l.synced, l.syncErr = map[string]map[string]bool{}, map[string]time.Time{}, map[string]map[string]string{}
 	l.skipped, l.booting = map[string]string{}, map[string]bool{}
+	l.backs, l.told = map[string]*backWant{}, map[string]bool{}
 	for _, h := range f.cfg.HostNames() {
 		if lk, ok := l.set.Link(h); ok {
 			lk.Log = f.Log
@@ -284,10 +290,11 @@ func (f *Fleet) syncOutNote(ctx context.Context, worker, repo string) (string, e
 			case <-time.After(time.Duration(try) * 2 * time.Second):
 			}
 		}
-		sctx, cancel := context.WithTimeout(ctx, syncTimeout)
-		var res mirror.Result
-		res, err = s.Out(sctx, repo)
-		cancel()
+		outs, rerr := s.SyncOut(ctx, syncTimeout, []string{repo})
+		res := outs[repo].Result
+		if err = rerr; err == nil {
+			err = outs[repo].Err
+		}
 		switch {
 		case err == nil && res.NotReady != "":
 			err = &CheckoutNotReady{Host: s.Host, Repo: repo, Code: res.NotReady}
@@ -393,63 +400,6 @@ func cmpCtx(ctx context.Context) context.Context {
 	return ctx
 }
 
-// syncBack takes a worker's host's agent branches into canonical before its
-// report or done goes on, within backTimeout. It returns what it could not
-// take, and why, for the report.
-func (f *Fleet) syncBack(ctx context.Context, worker, task string) []string {
-	s := f.mirrorOf(worker)
-	if s == nil {
-		f.noteCheckouts(ctx, worker) // merges.go
-		return nil
-	}
-	repos := f.repos(s.Host)
-	if t, err := f.db.Task(task); task != "" && err == nil && syncable(t.Repo) && !contains(repos, t.Repo) {
-		repos = append(repos, t.Repo)
-	}
-	if len(repos) == 0 {
-		return nil
-	}
-	if !f.linkUp(s.Host) {
-		for _, r := range repos {
-			f.synced(s.Host, r, "back", mirror.Result{}, errLinkDown)
-		}
-		return []string{fmt.Sprintf("the link to %s is down: branches pushed there are not in canonical yet.", s.Host)}
-	}
-	ctx, cancel := context.WithTimeout(ctx, backTimeout)
-	defer cancel()
-	var notes []string
-	for _, r := range repos {
-		res, err := s.Back(ctx, r)
-		f.synced(s.Host, r, "back", res, err)
-		if err != nil {
-			notes = append(notes, fmt.Sprintf("could not take %s's branches of %s into canonical: %s", s.Host, r, oneLine(clip(err.Error(), 200))))
-			continue
-		}
-		notes = append(notes, res.Notes...)
-		f.recordBranches(ctx, s.Host, r, worker, res.Updated)
-		f.noteSynced(worker, r, res.Updated) // merges.go
-		f.links.mu.Lock()
-		for k := range f.links.skipped {
-			if strings.HasPrefix(k, s.Host+" "+r+" ") {
-				delete(f.links.skipped, k)
-			}
-		}
-		for _, sk := range res.Skipped {
-			f.links.skipped[s.Host+" "+r+" "+sk.Ref] = sk.Why
-			if !strings.HasPrefix(sk.Ref, "refs/heads/fleet/") {
-				continue
-			}
-			if branchOf(sk.Ref, worker) {
-				notes = append(notes, fmt.Sprintf("%s on %s is not in canonical: %s", strings.TrimPrefix(sk.Ref, "refs/heads/"), s.Host, sk.Why))
-			} else if strings.HasPrefix(branchAgent(sk.Ref), identity.Base(worker)) {
-				notes = append(notes, fmt.Sprintf("%s on %s was ignored: %s", strings.TrimPrefix(sk.Ref, "refs/heads/"), s.Host, branchRule(worker)))
-			}
-		}
-		f.links.mu.Unlock()
-	}
-	return notes
-}
-
 // recordBranches records a fleet/ branch sync back took into canonical as the
 // task's branch of the slot it is named for, when that open task has none on
 // record: the most recently committed, if several. A branch named for a
@@ -503,7 +453,7 @@ func (f *Fleet) recordBranches(ctx context.Context, host, repo, worker string, u
 	}
 }
 
-// withSyncNotes adds what syncBack could not do to an agent's report.
+// withSyncNotes adds what syncBack has to say to an agent's report.
 func withSyncNotes(text string, notes []string) string {
 	if len(notes) == 0 {
 		return text
@@ -634,6 +584,10 @@ func (f *Fleet) loadRepos() {
 	}
 }
 
+func sortedKeys[V any](m map[string]V) []string {
+	return slices.Sorted(maps.Keys(m))
+}
+
 func contains(ss []string, s string) bool {
 	for _, x := range ss {
 		if x == s {
@@ -644,32 +598,59 @@ func contains(ss []string, s string) bool {
 }
 
 func (f *Fleet) synced(host, repo, way string, res mirror.Result, err error) {
-	for _, sk := range res.Skipped {
-		f.Log("sync %s %s %s: left %s alone: %s", way, host, repo, sk.Ref, sk.Why)
+	f.syncedAll(host, way, map[string]mirror.Outcome{repo: {Result: res, Err: err}})
+}
+
+// syncedAll records a round's outcomes; repos that failed alike share one line of the log.
+func (f *Fleet) syncedAll(host, way string, outs map[string]mirror.Outcome) {
+	failed := map[string][]string{}
+	for _, repo := range sortedKeys(outs) {
+		o := outs[repo]
+		for _, sk := range o.Skipped {
+			f.Log("sync %s %s %s: left %s alone: %s", way, host, repo, sk.Ref, sk.Why)
+		}
+		for _, n := range append(o.Notes, o.Warnings...) {
+			f.Log("sync %s %s %s: %s", way, host, repo, n)
+		}
+		if o.Err != nil {
+			why := o.Err.Error()
+			var be *mirror.BoxError
+			if errors.As(o.Err, &be) {
+				why += fmt.Sprintf(": the git sandbox printed: %q", clip(be.Detail, 2000))
+			}
+			failed[why] = append(failed[why], repo)
+		}
 	}
-	for _, n := range append(res.Notes, res.Warnings...) {
-		f.Log("sync %s %s %s: %s", way, host, repo, n)
-	}
-	var be *mirror.BoxError
-	if errors.As(err, &be) {
-		f.Log("sync %s %s %s: the git sandbox printed: %q", way, host, repo, clip(be.Detail, 2000))
+	for _, why := range sortedKeys(failed) {
+		f.Log("sync %s %s %s: %s", way, host, strings.Join(failed[why], ", "), why)
 	}
 	f.links.mu.Lock()
 	defer f.links.mu.Unlock()
-	if err != nil {
-		f.Log("sync %s %s %s: %v", way, host, repo, err)
+	for repo, o := range outs {
+		if o.Err == nil {
+			f.links.synced[host] = time.Now()
+			delete(f.links.syncErr[host], repo)
+			continue
+		}
 		if f.links.syncErr[host] == nil {
 			f.links.syncErr[host] = map[string]string{}
 		}
-		f.links.syncErr[host][repo] = way + ": " + err.Error()
-		return
+		f.links.syncErr[host][repo] = way + ": " + o.Err.Error()
 	}
-	f.links.synced[host] = time.Now()
-	delete(f.links.syncErr[host], repo)
 }
 
-// tickLinks syncs every mirror both ways every sync.every, in the background;
-// a host whose link is down is skipped and flagged.
+// failAll is every repo failed for one reason.
+func failAll(repos []string, err error) map[string]mirror.Outcome {
+	outs := map[string]mirror.Outcome{}
+	for _, r := range repos {
+		outs[r] = mirror.Outcome{Err: err}
+	}
+	return outs
+}
+
+// tickLinks syncs every mirror both ways every sync.every, in the background,
+// and settles what tasks still wait for; a host whose link is down is skipped
+// and flagged.
 func (f *Fleet) tickLinks(ctx context.Context, now time.Time) {
 	l := &f.links
 	if len(l.syncers) == 0 || now.Sub(l.last) < f.cfg.Sync.Every || !l.busy.CompareAndSwap(false, true) {
@@ -681,30 +662,53 @@ func (f *Fleet) tickLinks(ctx context.Context, now time.Time) {
 		defer l.busy.Store(false)
 		var wg sync.WaitGroup
 		for h, s := range l.syncers {
-			if !f.linkUp(h) {
-				for _, r := range f.repos(h) {
-					f.synced(h, r, "out", mirror.Result{}, errLinkDown)
-				}
-				continue
-			}
 			wg.Add(1)
-			go func(h string, s *mirror.Syncer) {
+			go func() {
 				defer wg.Done()
-				for _, r := range f.repos(h) {
-					sctx, cancel := context.WithTimeout(ctx, syncTimeout)
-					res, err := s.Out(sctx, r)
-					if err == nil && res.BaseSkipped {
-						err = stuckBase(res)
-					}
-					f.synced(h, r, "out", res, err)
-					res, err = s.Back(sctx, r)
-					f.synced(h, r, "back", res, err)
-					cancel()
-				}
-			}(h, s)
+				f.syncHost(ctx, h, s)
+			}()
 		}
 		wg.Wait()
 	}()
+}
+
+// syncHost is one tick's round out and round back with a host.
+func (f *Fleet) syncHost(ctx context.Context, h string, s *mirror.Syncer) {
+	repos, waiting := f.repos(h), f.backsOf(h)
+	if !f.linkUp(h) {
+		f.syncedAll(h, "out", failAll(repos, errLinkDown))
+		f.settleBacks(ctx, s, waiting, nil, errLinkDown)
+		return
+	}
+	round := func(way string, sync func(context.Context, time.Duration, []string) (map[string]mirror.Outcome, error), repos []string) (map[string]mirror.Outcome, error) {
+		if len(repos) == 0 {
+			return nil, nil
+		}
+		wctx, cancel := context.WithTimeout(ctx, syncTimeout+time.Duration(len(repos))*10*time.Second)
+		defer cancel()
+		outs, err := sync(wctx, syncTimeout, repos)
+		if err != nil {
+			outs = failAll(repos, err)
+		}
+		for r, o := range outs {
+			if way == "out" && o.Err == nil && o.BaseSkipped {
+				o.Err = stuckBase(o.Result)
+				outs[r] = o
+			}
+		}
+		f.syncedAll(h, way, outs)
+		return outs, err
+	}
+	_, _ = round("out", s.SyncOut, repos)
+	for _, w := range waiting {
+		for r := range w.repos {
+			if !contains(repos, r) {
+				repos = append(repos, r)
+			}
+		}
+	}
+	outs, err := round("back", s.SyncBack, repos)
+	f.settleBacks(ctx, s, waiting, outs, err)
 }
 
 // linkView is a host's link health for the Hosts tab; nil for a host without one.

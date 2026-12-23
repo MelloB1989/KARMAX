@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -155,6 +156,8 @@ type Syncer struct {
 	sem   chan struct{}
 	ready map[string]bool // repos whose mirror exists and is configured
 	bad   map[string]bool // checkouts already reported as not a checkout
+	next  [2]*round       // the round to come, out and back
+	nextM sync.Mutex
 	okMu  sync.Mutex
 	ok    map[string]string // repos whose checkout last had its base: origin's tip
 }
@@ -203,30 +206,25 @@ func (s *Syncer) unlock() { <-s.sem }
 // Out brings the host's mirror of repo up to canonical, creating the mirror
 // and its checkout on first use, and fast-forwards the checkout's base branch.
 func (s *Syncer) Out(ctx context.Context, repo string) (Result, error) {
-	if err := s.lock(ctx); err != nil {
-		return Result{}, err
-	}
-	defer s.unlock()
-	m := s.MirrorPath(repo)
-	if !s.ready[repo] {
-		if _, err := s.Remote.Run(ctx, as(s.CodeUser, s.initScript())+" "+q(m)); err != nil {
-			return Result{}, fmt.Errorf("mirror %s on %s: %w", repo, s.Host, err)
-		}
-		if s.ready == nil {
-			s.ready = map[string]bool{}
-		}
-		s.ready[repo] = true
-	}
-	dir := filepath.Join(s.Code, repo)
-	canon, mirror, _, err := s.refs(ctx, repo, false)
+	return s.one(ctx, repo, s.outAll)
+}
+
+// pushOut brings the mirror of repo, whose refs are listed, up to canonical.
+func (s *Syncer) pushOut(ctx context.Context, repo, base string, listed map[string]string) (Result, error) {
+	dir, m := filepath.Join(s.Code, repo), s.MirrorPath(repo)
+	canon, mirror, err := s.localRefs(ctx, dir, s.stage())
 	if err != nil {
 		return Result{}, err
+	}
+	if !maps.Equal(mirror, listed) {
+		if err := s.fetchMirror(ctx, dir, repo); err != nil {
+			return Result{}, err
+		}
+		if canon, mirror, err = s.localRefs(ctx, dir, s.stage()); err != nil {
+			return Result{}, err
+		}
 	}
 	anc := s.ancestor(ctx, dir)
-	base, err := s.base(ctx, dir, repo)
-	if err != nil {
-		return Result{}, fmt.Errorf("sync %s to %s: %w", repo, s.Host, err)
-	}
 	res := Result{Base: base}
 	if !hasHeads(mirror) {
 		scratch := "refs/fleet/bootstrap/" + res.Base
@@ -264,20 +262,7 @@ func (s *Syncer) Out(ctx context.Context, repo string) (Result, error) {
 		}
 	}
 	res.BaseSkipped = res.Mirror != res.Canon
-	err = s.checkout(ctx, repo, &res)
-	// A sandbox that failed says nothing of the checkout: its last answer stands.
-	s.okMu.Lock()
-	if s.ok == nil {
-		s.ok = map[string]string{}
-	}
-	switch {
-	case res.Ready != "":
-		s.ok[repo] = res.Ready
-	case res.NotReady != "":
-		delete(s.ok, repo)
-	}
-	s.okMu.Unlock()
-	return res, err
+	return res, nil
 }
 
 // staged records in the stage what a push did to the mirror: its updates
@@ -378,29 +363,24 @@ func (s *Syncer) base(ctx context.Context, dir, repo string) (string, error) {
 	return "", fmt.Errorf("%w: canonical's HEAD is detached, it has no origin/HEAD, main or master, and config names no base", ErrNoBase)
 }
 
-// checkout points the mirror's HEAD at base, then in the sandbox makes the
-// host's checkout (or points an existing one's origin at the mirror), fetches
-// the mirror's branches and fast-forwards its base: checked out, or not.
-// The sandbox prints codes alone; every word in res is fleetd's.
-func (s *Syncer) checkout(ctx context.Context, repo string, res *Result) error {
-	b, warn, err := s.prepBox(ctx)
-	res.Warnings = append(res.Warnings, warn...)
-	if err != nil {
-		return err
-	}
-	base := res.Base
-	m, w := s.MirrorPath(repo), filepath.Join(s.RemoteCode, repo)
-	if _, err := s.Remote.Run(ctx, as(s.CodeUser, s.guard()+git+` --git-dir="$m" symbolic-ref HEAD "$2"`)+" "+q(m)+" "+q(heads+base)); err != nil {
-		return fmt.Errorf("mirror %s on %s: HEAD: %w", repo, s.Host, err)
-	}
-	what := fmt.Sprintf("checkout %s on %s", repo, s.Host)
+// checkoutCmd is what the sandbox runs to make the host's checkout (or point
+// an existing one's origin at the mirror), fetch the mirror's branches and
+// fast-forward its base: checked out, or not. It prints codes alone.
+func (s *Syncer) checkoutCmd(repo, base string) string {
 	// The checkout's pushes land in itself: fleetd takes the agents' branches from there.
-	vars := "set -e; m=" + q(m) + "; w=" + q(w) + "; b=" + q(base) + "; u=" + q(mirrorPack(m)) + "\n"
-	name := boxName(repo)
-	out, err := s.runBox(ctx, what, name, s.boxed(ctx, name, b, "sh -c "+q(vars+checkoutScript)))
-	if err != nil {
-		return err
-	}
+	return s.checkoutVars(repo, base) + checkoutScript
+}
+
+func (s *Syncer) checkoutVars(repo, base string) string {
+	m := s.MirrorPath(repo)
+	return "set -e; m=" + q(m) + "; w=" + q(filepath.Join(s.RemoteCode, repo)) + "; b=" + q(base) + "; u=" + q(mirrorPack(m)) + "\n"
+}
+
+// checkedOut reads into res what checkoutCmd printed for repo; every word in
+// res is fleetd's.
+func (s *Syncer) checkedOut(ctx context.Context, repo string, b boxSpec, out []byte, res *Result) error {
+	base, w := res.Base, filepath.Join(s.RemoteCode, repo)
+	what := fmt.Sprintf("checkout %s on %s", repo, s.Host)
 	codes, err := parseCodes(out)
 	if err != nil {
 		return &BoxError{What: what, Detail: err.Error()}
@@ -409,7 +389,7 @@ func (s *Syncer) checkout(ctx context.Context, repo string, res *Result) error {
 		res.NotReady = "not-a-checkout"
 		// A forged line could say so: fleetd asks again, with no git in the box.
 		name := boxName(repo)
-		out, err := s.runBox(ctx, what, name, s.boxed(ctx, name, b, "sh -c "+q(vars+probeScript+"echo 'fleet-sync: checkout -'\n")))
+		out, err := s.runBox(ctx, what, name, s.boxed(ctx, name, b, "sh -c "+q(s.checkoutVars(repo, base)+probeScript+"echo 'fleet-sync: checkout -'\n")))
 		if err != nil {
 			return err
 		}
@@ -555,15 +535,19 @@ if [ -L "$w" ] || { [ ! -e "$w/.git" ] && [ -d "$w" ] && [ -n "$(ls -A "$w")" ];
 // host's checkout into canonical. A rebased branch replaces canonical's,
 // whose tip is kept under refs/fleet/rescue/<task>/<n> first.
 func (s *Syncer) Back(ctx context.Context, repo string) (Result, error) {
-	if err := s.lock(ctx); err != nil {
+	return s.one(ctx, repo, s.backAll)
+}
+
+// takeBack takes repo's refs, listed in the host's checkout, into canonical.
+func (s *Syncer) takeBack(ctx context.Context, repo string, b boxSpec, listed map[string]string) (Result, error) {
+	dir := filepath.Join(s.Code, repo)
+	if err := s.fetchCheckout(ctx, dir, repo, b, listed); err != nil {
 		return Result{}, err
 	}
-	defer s.unlock()
-	canon, mirror, warn, err := s.refs(ctx, repo, true)
+	canon, mirror, err := s.localRefs(ctx, dir, s.from())
 	if err != nil {
-		return Result{Warnings: warn}, err
+		return Result{}, err
 	}
-	dir := filepath.Join(s.Code, repo)
 	out, err := s.git(ctx, dir, "worktree", "list", "--porcelain")
 	if err != nil {
 		return Result{}, err
@@ -600,7 +584,7 @@ func (s *Syncer) Back(ctx context.Context, repo string) (Result, error) {
 		}
 		done = append(done, u)
 	}
-	return Result{Updated: done, Skipped: skips, Notes: notes, Warnings: warn}, nil
+	return Result{Updated: done, Skipped: skips, Notes: notes}, nil
 }
 
 // rescue keeps u.Old under refs/fleet/rescue/<task>/<n>, n the first free.
@@ -691,28 +675,36 @@ func (s *Syncer) Tip(ctx context.Context, repo, branch string) string {
 	return strings.TrimSpace(out)
 }
 
-// refs are canonical's refs and, freshly fetched into their stage, the
-// mirror's or (checkout) the agents' branches and snapshots in the host's checkout.
-func (s *Syncer) refs(ctx context.Context, repo string, checkout bool) (canon, theirs map[string]string, warn []string, err error) {
-	if err := s.Remote.Master(); err != nil {
-		return nil, nil, nil, err
-	}
-	dir := filepath.Join(s.Code, repo)
-	st := s.stage()
-	if checkout {
-		st = s.from()
-		if warn, err = s.fetchCheckout(ctx, dir, repo); err != nil {
-			return nil, nil, warn, err
+// Seen are the agents' branches in the host's checkout of repo as last
+// synced, and canonical's own, from canonical alone.
+func (s *Syncer) Seen(ctx context.Context, repo string) (theirs, canon map[string]string) {
+	out, _ := s.git(ctx, filepath.Join(s.Code, repo), "for-each-ref", "--format=%(objectname) %(refname)", s.from()+"heads/fleet", heads+"fleet")
+	theirs, canon = map[string]string{}, map[string]string{}
+	for r, sha := range parseRefs([]byte(out)) {
+		if t, ok := strings.CutPrefix(r, s.from()); ok {
+			theirs["refs/"+t] = sha
+		} else {
+			canon[r] = sha
 		}
-	} else if _, err = s.git(ctx, dir, "-c", "transfer.fsckObjects=true", "fetch", "-q", "--no-tags", "--prune", "--no-write-fetch-head", "--no-recurse-submodules",
+	}
+	return theirs, canon
+}
+
+// fetchMirror fetches the mirror's refs into their stage.
+func (s *Syncer) fetchMirror(ctx context.Context, dir, repo string) error {
+	st := s.stage()
+	_, err := s.git(ctx, dir, "-c", "transfer.fsckObjects=true", "fetch", "-q", "--no-tags", "--prune", "--no-write-fetch-head", "--no-recurse-submodules",
 		"--upload-pack="+s.uploadPack(), s.Remote.URL(s.MirrorPath(repo)),
 		"+refs/heads/*:"+st+"heads/*", "+refs/tags/*:"+st+"tags/*", "+refs/fleet/snap/*:"+st+"fleet/snap/*",
-		"+refs/fleet/rescue/*:"+st+"fleet/rescue/*", "+refs/fleet/bootstrap/*:"+st+"fleet/bootstrap/*"); err != nil {
-		return nil, nil, warn, err
-	}
+		"+refs/fleet/rescue/*:"+st+"fleet/rescue/*", "+refs/fleet/bootstrap/*:"+st+"fleet/bootstrap/*")
+	return err
+}
+
+// localRefs are canonical's refs and those of the stage st, by the names they have on the host.
+func (s *Syncer) localRefs(ctx context.Context, dir, st string) (canon, theirs map[string]string, err error) {
 	out, err := s.git(ctx, dir, "for-each-ref", "--format=%(objectname) %(refname)")
 	if err != nil {
-		return nil, nil, warn, err
+		return nil, nil, err
 	}
 	canon, theirs = map[string]string{}, map[string]string{}
 	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
@@ -728,54 +720,42 @@ func (s *Syncer) refs(ctx context.Context, repo string, checkout bool) (canon, t
 			canon[r] = sha
 		}
 	}
-	return canon, theirs, warn, nil
+	return canon, theirs, nil
 }
 
-// fetchCheckout lists the refs in the host's checkout and fetches into its
-// stage only those Takeable passes, each by name; the stage loses the rest.
-func (s *Syncer) fetchCheckout(ctx context.Context, dir, repo string) ([]string, error) {
-	b, warn, err := s.prepBox(ctx)
+// fetchCheckout fetches into its stage only those of the refs listed in the
+// host's checkout that Takeable passes and the stage lacks, each by name; the
+// stage loses the rest.
+func (s *Syncer) fetchCheckout(ctx context.Context, dir, repo string, b boxSpec, listed map[string]string) error {
+	st := s.from()
+	_, have, err := s.localRefs(ctx, dir, st)
 	if err != nil {
-		return warn, err
+		return err
 	}
-	what := fmt.Sprintf("branches of %s on %s", repo, s.Host)
-	url, st := s.Remote.URL(filepath.Join(s.RemoteCode, repo)), s.from()
-	name := boxName(repo)
-	out, err := s.git(ctx, dir, "ls-remote", "--upload-pack="+s.checkoutPack(ctx, name, b), url, "refs/heads/fleet/*", "refs/fleet/snap/*")
-	if err != nil {
-		s.boxDone(ctx, name)
-		return warn, &BoxError{What: what, Detail: err.Error(), Err: err}
-	}
-	take := map[string]bool{}
-	var specs strings.Builder
-	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
-		if _, r, ok := strings.Cut(l, "\t"); ok && !take[r] && Takeable(r, s.OwnsTask) {
-			take[r] = true
+	var specs, gone strings.Builder
+	for _, r := range sorted(listed) {
+		if Takeable(r, s.OwnsTask) && have[r] != listed[r] {
 			fmt.Fprintf(&specs, "+%s:%s\n", r, st+strings.TrimPrefix(r, "refs/"))
 		}
 	}
-	if len(take) > 0 {
+	if specs.Len() > 0 {
 		name := boxName(repo)
 		if _, err := s.gitIn(ctx, dir, specs.String(), "-c", "transfer.fsckObjects=true", "fetch", "-q", "--no-tags", "--no-write-fetch-head",
-			"--no-recurse-submodules", "--upload-pack="+s.checkoutPack(ctx, name, b), "--stdin", url); err != nil {
+			"--no-recurse-submodules", "--upload-pack="+s.checkoutPack(ctx, name, b), "--stdin", s.Remote.URL(filepath.Join(s.RemoteCode, repo))); err != nil {
 			s.boxDone(ctx, name)
-			return warn, &BoxError{What: what, Detail: err.Error(), Err: err}
+			return &BoxError{What: fmt.Sprintf("branches of %s on %s", repo, s.Host), Detail: err.Error(), Err: err}
 		}
 	}
-	have, err := s.git(ctx, dir, "for-each-ref", "--format=%(refname)", st)
-	if err != nil {
-		return warn, err
-	}
-	var gone strings.Builder
-	for _, r := range strings.Fields(have) {
-		if !take["refs/"+strings.TrimPrefix(r, st)] {
-			fmt.Fprintf(&gone, "delete %s\n", r)
+	for r := range have {
+		if _, ok := listed[r]; !ok || !Takeable(r, s.OwnsTask) {
+			fmt.Fprintf(&gone, "delete %s\n", st+strings.TrimPrefix(r, "refs/"))
 		}
 	}
-	if gone.Len() > 0 {
-		_, err = s.gitIn(ctx, dir, gone.String(), "update-ref", "--stdin")
+	if gone.Len() == 0 {
+		return nil
 	}
-	return warn, err
+	_, err = s.gitIn(ctx, dir, gone.String(), "update-ref", "--stdin")
+	return err
 }
 
 func (s *Syncer) ancestor(ctx context.Context, dir string) Ancestor {

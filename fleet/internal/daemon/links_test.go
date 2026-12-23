@@ -186,7 +186,7 @@ func newLinkedPool(t *testing.T, up bool) *linked {
 	cfg.StateDir = filepath.Join(tmp, "state")
 	db := openLedger(t, filepath.Join(tmp, "fleet.db"))
 	boxes := map[string]*box{}
-	for _, n := range []string{"agent-01", "agent-02", "agent-03", "karmax"} {
+	for _, n := range []string{"agent-01", "agent-02", "agent-02:2", "agent-03", "karmax"} {
 		boxes[n] = &box{transcript: map[string]string{}, obs: healthy(n)}
 	}
 	out := &outbox{}
@@ -366,7 +366,12 @@ func TestLinkDown(t *testing.T) {
 	f.tickLinks(ctx, t0)
 	notes := f.syncBack(ctx, "agent-02", "")
 	f.remember("pc2", "proj")
-	notes = f.syncBack(ctx, "agent-02", "")
+	if notes != nil || f.syncBack(ctx, "agent-02", "") != nil {
+		t.Errorf("nothing to bring back, yet %q", notes)
+	}
+	_ = f.db.OpenTask("T0", "agent-03", "karmax", t0)
+	_ = f.db.SetTaskRepo("T0", "proj")
+	notes = f.syncBack(ctx, "agent-03", "T0")
 	if len(notes) != 1 || !strings.Contains(notes[0], "link to pc2 is down") {
 		t.Errorf("notes = %q", notes)
 	}

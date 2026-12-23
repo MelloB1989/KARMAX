@@ -1,12 +1,14 @@
 package mirror
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // plantExt rewrites the checkout's origin (the mirror's path) to an ext::
@@ -160,4 +162,37 @@ func TestSandboxSyncBack(t *testing.T) {
 	if got := gitIn(t, canon, "rev-parse", "fleet/agent-01/x"); got != x {
 		t.Fatalf("canonical fleet/agent-01/x = %s, want %s", got, x)
 	}
+}
+
+// In the real sandbox a round costs one container start, not one per repo; the log says what each took.
+func TestSandboxRoundTiming(t *testing.T) {
+	// Not parallel: dockerFixture sets env with t.Setenv.
+	s, _, _, _ := dockerFixture(t)
+	ctx := context.Background()
+	repos := []string{"proj", "r1", "r2", "r3", "r4", "r5"}
+	addRepos(t, s, repos[1:]...)
+	timed := func(what string, fn func() error) {
+		start := time.Now()
+		if err := fn(); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		t.Logf("%s: %s", what, time.Since(start).Round(time.Millisecond))
+	}
+	round := func(outs map[string]Outcome, err error) error {
+		for _, o := range outs {
+			err = cmp.Or(err, o.Err)
+		}
+		return err
+	}
+	timed("round out, first, 6 repos", func() error { return round(s.SyncOut(ctx, 2*time.Minute, repos)) })
+	timed("image inspect", func() error { _, _, err := s.prepBox(ctx); return err })
+	timed("back, one repo at a time, 6 repos", func() error {
+		for _, r := range repos {
+			if _, err := s.Back(ctx, r); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	timed("round back, 6 repos", func() error { return round(s.SyncBack(ctx, 2*time.Minute, repos)) })
 }
