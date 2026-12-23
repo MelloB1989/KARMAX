@@ -136,6 +136,9 @@ type wacliMessage struct {
 	// is being directly addressed even without an explicit @-mention.
 	MentionsMe     bool `json:"mentions_me"`
 	QuotedIsFromMe bool `json:"quoted_is_from_me"`
+	// QuotedID is the WhatsApp id of the message this one replies to, when
+	// wacli sends it.
+	QuotedID string `json:"quoted_id"`
 	// MentionCount = how many JIDs the message @-mentioned, so the proxy loop
 	// can tell a direct mention from an "@all"-style blast.
 	MentionCount int `json:"mention_count"`
@@ -537,6 +540,7 @@ func (w *WhatsAppChannel) routeEventDone(env wacliWebhookEnvelope, done func(err
 		SenderName:    who.name,
 		Content:       body,
 		Direction:     comms.Inbound,
+		ReplyToID:     replyTo(chatJID, msg.QuotedID),
 		Metadata: map[string]any{
 			"wacli_message_id":  msg.ID,
 			"chat_jid":          chatJID,
@@ -588,6 +592,15 @@ func chatAudience(chatJID string, isGroup bool) comms.Audience {
 		return comms.AudienceDM
 	}
 	return comms.AudienceUnknown
+}
+
+// replyTo is the KARMAX id of the message a reply quotes, the same id that
+// message was stored under; empty when it quotes nothing.
+func replyTo(chatJID, quotedID string) string {
+	if strings.TrimSpace(quotedID) == "" {
+		return ""
+	}
+	return messageKey(chatJID, strings.TrimSpace(quotedID))
 }
 
 // IsGroupJID reports whether a chat address is a group's: WhatsApp keeps every
