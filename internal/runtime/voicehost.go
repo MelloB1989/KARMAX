@@ -1340,10 +1340,14 @@ func (rt *KarmaxRuntime) operatorDM() (channelID, target string) {
 	channelID, _ = rt.comms.FindChannelIDByType("whatsapp")
 	for _, ch := range rt.cfg.Comms.Channels {
 		if strings.EqualFold(ch.Type, "whatsapp") && ch.Settings["target_chat"] != "" {
-			return channelID, ch.Settings["target_chat"]
+			target = ch.Settings["target_chat"]
+			break
 		}
 	}
-	return "", ""
+	if target = operatorChatOf(rt.operatorChats, target); target == "" {
+		return "", ""
+	}
+	return channelID, target
 }
 
 // memoryBrief is what the brain knows before the caller says anything: the

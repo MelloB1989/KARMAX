@@ -91,6 +91,8 @@ type Agent struct {
 	// messages from any other monitored chat are third parties the agent acts
 	// for (proactive proxy mode).
 	operatorChats map[string]bool
+	// operatorJudge decides by the sender instead; see people.go.
+	operatorJudge func(evt bus.Event, today bool) bool
 
 	// who says who the operator is and which accounts are theirs; see
 	// identity.go. Nil means nothing is configured.

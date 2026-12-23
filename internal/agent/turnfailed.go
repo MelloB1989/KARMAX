@@ -53,7 +53,11 @@ func (a *Agent) tellOperatorTurnFailed(evt bus.Event, started time.Time, cause e
 	}
 	channelID, _ := evt.Payload["karmax_channel_id"].(string)
 	target, _ := evt.Payload["channel_id"].(string)
-	if channelID == "" || !a.isFromOperator(target) {
+	if channelID == "" || !a.FromOperator(evt) {
+		return
+	}
+	// An event that names no chat is nobody's in particular.
+	if len(a.operatorChats) > 0 && !a.isKnownOperatorChat(target) {
 		return
 	}
 	if a.repliedDuringTurn(target, started) {

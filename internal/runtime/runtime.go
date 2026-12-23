@@ -90,6 +90,10 @@ type KarmaxRuntime struct {
 	// who is the one answer to "who is speaking": the operator's name and
 	// accounts and the linked account KARMAX sends from. See internal/identity.
 	who *identity.Directory
+	// people decides who a message is from by its sender, on every channel.
+	people *identity.People
+	// operatorChats are the operator's own chats, as configured.
+	operatorChats []string
 	// labelSpeaker says who wrote each message of a WhatsApp thread.
 	labelSpeaker builtin.SpeakerLabeller
 
@@ -507,10 +511,27 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		zap.Bool("from_whatsapp_target_fallback", operatorFromFallback),
 		zap.Bool("operator_named", who.Name() != ""))
 
+	people, err := newPeople(os.Getenv, who, s, log.Named("people"))
+	if err != nil {
+		return nil, err
+	}
+	if people.Mode() == identity.ModeOn {
+		commsMgr.RequireOperatorChat()
+	}
+	if len(operatorChats) == 0 && people.Mode() != identity.ModeOn {
+		log.Warn("no operator chat is configured, so every chat is taken for the operator's; " +
+			"set WHATSAPP_OPERATOR_CHATS to your own number, or target_chat on the WhatsApp channel")
+	}
+	// What is meant for the operator goes to this chat, or nowhere.
+	operatorChat := operatorChatOf(operatorChats, waTarget)
+
 	// Act-and-inform: messages KARMAX sends to people OTHER than the operator
 	// don't need approval, but the operator is shown every one via an app push.
 	// Replies to the operator's own chats are skipped (they see those directly).
-	commsMgr.RegisterOperatorTarget(waTarget)
+	for _, chat := range operatorChats {
+		commsMgr.RegisterOperatorTarget(chat)
+	}
+	commsMgr.SetOperatorAccounts(who.IsOperator)
 	setAlertChats(commsMgr, operatorChats, waTarget)
 	commsMgr.SetProactiveNotifier(func(target, content string) {
 		body := content
@@ -686,7 +707,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	toolReg.Register(&builtin.ProposeTool{Store: s, Policy: &operating})
 	// Its sender is installed once the operator's channel is known, below.
 	attn := attention.New(s, operating, nil, log.Named("attention"))
-	brainW := newBrainWatch(s, operatorWhatsAppConfirmed(waChannel, waTarget), func(kind, title, body string) {
+	brainW := newBrainWatch(s, operatorWhatsAppConfirmed(waChannel, operatorChat), func(kind, title, body string) {
 		builtin.PushAppNotificationQuiet(s, waAgentID, kind, title, body)
 	}, log.Named("brain"))
 	toolReg.Register(&builtin.CalendarAddTool{Store: s})
@@ -1137,20 +1158,12 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		waChannel:    waChannel,
 		who:          who,
 		labelSpeaker: labelSpeaker,
-		messageOperator: func() func(string) error {
-			chID, _ := commsMgr.FindChannelIDByType("whatsapp")
-			if chID == "" || waTarget == "" {
-				return nil
-			}
-			return func(text string) error { return commsMgr.SendFrom(comms.ProducerLoop, chID, waTarget, text) }
-		}(),
-		reportOperator: func() func(string) error {
-			chID, _ := commsMgr.FindChannelIDByType("whatsapp")
-			if chID == "" || waTarget == "" {
-				return nil
-			}
-			return func(text string) error { return commsMgr.SendFrom(comms.ProducerNotice, chID, waTarget, text) }
-		}(),
+
+		people:          people,
+		operatorChats:   operatorChats,
+		messageOperator: operatorSender(commsMgr, comms.ProducerLoop, operatorChat),
+		reportOperator:  operatorSender(commsMgr, comms.ProducerNotice, operatorChat),
+
 		voice:        voiceReg,
 		routedKinds:  routedKinds,
 		policy:       operating,
@@ -1205,6 +1218,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// closes over the runtime and the runtime does not exist until now.
 	for _, a := range agentReg.List() {
 		a.SetLentTools(rt.lentToolsForEvent)
+		a.SetOperatorJudge(rt.judgeOperator)
 		a.SetScreener(rt.screenEvent)
 		a.SetDecider(rt.decide)
 		rt.applyOperatingPolicy(a)
@@ -1546,6 +1560,7 @@ func (rt *KarmaxRuntime) routeToAgent(evt bus.Event) error {
 	if !ok {
 		return nil
 	}
+	rt.notePerson(a, evt)
 	// A delegation started for a request a task now owns reports to that
 	// task, not to a turn that no longer knows who asked.
 	if rt.delegationToTask(evt) {
