@@ -59,6 +59,7 @@ func connectCmd(args []string) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
+	_ = migrateSingleFiles() // before the server they belong to is replaced
 	if err := os.WriteFile(p, []byte(u+"\n"), 0o644); err != nil {
 		return err
 	}
@@ -66,6 +67,9 @@ func connectCmd(args []string) error {
 		if err := saveFleet(savedFleet{Tailnet: st.Tailnet, URL: u, Host: hostOf(st, u), Reached: time.Now()}); err != nil {
 			return err
 		}
+		saveLast(st.Tailnet)
+	} else {
+		saveLast("")
 	}
 	switch who.Scope {
 	case "guest":

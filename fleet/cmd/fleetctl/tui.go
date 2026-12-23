@@ -81,16 +81,12 @@ func tuiCmd(args []string) error {
 			}
 		}
 		opts.Client = ac
+		opts.DeskState, opts.FilesState = statePaths(c.tailnet)
 		opts.Clipboard = clipboard.Bridge()
 		opts.Local = onFleetdsMachine(c.base) && os.Getenv("FLEET_DESK_UPLOAD") != "1"
 	}
 	if dir, err := os.UserConfigDir(); err == nil {
-		opts.DeskState = filepath.Join(dir, "fleetctl", "desk-ui.json")
-		opts.FilesState = filepath.Join(dir, "fleetctl", "files-ui.json")
 		opts.SplashState = filepath.Join(dir, "fleetctl", "splash")
-		if demo {
-			opts.DeskState, opts.FilesState = "", ""
-		}
 	}
 	if project.set {
 		return tui.RunProject(ctx, opts, project.id)

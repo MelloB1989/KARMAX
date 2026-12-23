@@ -273,13 +273,20 @@ var confirm = func(q string) (yes, asked bool) {
 }
 
 // tailnetFleet sets c to the fleetd of the tailnet this machine is on; with
-// no Tailscale up, the one connect saved, as before there were several.
+// no Tailscale up, the last one used, else the one connect saved.
 func (c *client) tailnetFleet() error {
 	st, err := currentTailnet(false)
 	if err != nil {
+		if f, ok := lastFleet(); ok {
+			c.base, c.tailnet, c.host, c.reached = f.URL, f.Tailnet, f.Host, f.Reached
+			return nil
+		}
 		c.base = savedServer()
 		if c.base == "" {
 			return fmt.Errorf("no fleetd to talk to: run fleetctl connect http://<fleetd host>:7878 (it is on your tailnet), or set FLEETD_URL")
+		}
+		if f, ok := fleetWithURL(c.base); ok {
+			c.tailnet, c.host = f.Tailnet, f.Host
 		}
 		return nil
 	}
@@ -287,6 +294,8 @@ func (c *client) tailnetFleet() error {
 	if err != nil {
 		return err
 	}
+	_ = migrateSingleFiles()
+	saveLast(f.Tailnet)
 	c.base, c.tailnet, c.host, c.reached = f.URL, f.Tailnet, f.Host, f.Reached
 	return nil
 }
