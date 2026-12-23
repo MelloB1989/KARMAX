@@ -314,3 +314,27 @@ func TestNoWordsAreKept(t *testing.T) {
 		}
 	}
 }
+
+func TestAFinishedMatterCanGoOnAndADroppedOneCannot(t *testing.T) {
+	by := work.Actor{Kind: work.Operator}
+	for _, drop := range []bool{false, true} {
+		g := newRig(t)
+		steps := []*step{
+			say("wa:acme/ops", "Asha", "the lift is broken", 0),
+			say("wa:acme/ops", "Asha", "the lift stopped again", time.Hour).chose(0, .95),
+		}
+		item := g.route(steps, 0).Placed.Item.ID
+		var err error
+		if drop {
+			_, err = g.svc.Drop(t.Context(), item, by, "not ours")
+		} else {
+			_, err = g.svc.Finish(t.Context(), work.Finish{Item: item, By: by, Outcome: "mended"})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res := g.route(steps, 1); (res.Decision.Chosen != "") == drop {
+			t.Errorf("dropped %v: %+v", drop, res.Decision)
+		}
+	}
+}

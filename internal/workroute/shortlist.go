@@ -3,6 +3,7 @@ package workroute
 import (
 	"context"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -40,7 +41,11 @@ type pooled struct {
 	chats map[string]bool
 }
 
-// shortlist is at most Policy.Shortlist open items of the boundary, best
+// offered are the states an event may be asked about. A finished matter can go
+// on, and the record then opens it again; a dropped one was called no work.
+var offered = []work.State{work.Open, work.Active, work.Blocked, work.Done, work.Folding, work.Folded}
+
+// shortlist is at most Policy.Shortlist recent items of the boundary, best
 // first, ties by item id, so that the same input is always the same question.
 // own is the item the event already has, when it is asked about late: then
 // only what was there before that item counts.
@@ -91,12 +96,12 @@ func (r *Router) shortlist(ctx context.Context, boundary string, ev Event, h hin
 
 // pool is every item the event may be asked about.
 func (r *Router) pool(ctx context.Context, boundary string, ev Event, h hints, own string) ([]pooled, error) {
-	items, err := r.svc.List(ctx, work.Query{Boundary: boundary, Limit: poolSize})
+	items, err := r.svc.List(ctx, work.Query{Boundary: boundary, States: offered, Limit: poolSize})
 	if err != nil {
 		return nil, err
 	}
 	for id := range h {
-		if it, err := r.svc.Get(ctx, id); err == nil && it.Boundary == boundary && it.Status.Live() && !has(items, id) {
+		if it, err := r.svc.Get(ctx, id); err == nil && it.Boundary == boundary && slices.Contains(offered, it.Status) && !slices.ContainsFunc(items, func(it work.Item) bool { return it.ID == id }) {
 			items = append(items, it)
 		}
 	}
@@ -141,15 +146,6 @@ func (r *Router) pool(ctx context.Context, boundary string, ev Event, h hints, o
 		out = append(out, p)
 	}
 	return r.withoutContinued(ev, out), nil
-}
-
-func has(items []work.Item, id string) bool {
-	for _, it := range items {
-		if it.ID == id {
-			return true
-		}
-	}
-	return false
 }
 
 // differs: the event is about one object and the item about another of the

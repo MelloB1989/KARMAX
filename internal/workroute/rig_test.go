@@ -30,10 +30,10 @@ type step struct {
 	wantJoin  int // -1: a new item
 	wantHow   work.How
 	wantLinks []int
-	// known: the rule is known to get this one wrong, and right is what it
-	// should have been. A change that gets it right fails the test, so that
-	// the mark is taken away.
-	known bool
+	// known says what would be right, where the rule is known to get this one
+	// wrong. The other fields then say what it does, so a change that gets it
+	// right fails the test and the mark is taken away.
+	known string
 }
 
 // say is a message or an object: "wa:acme/ops" is a WhatsApp chat of the
@@ -68,21 +68,23 @@ func (s *step) with(k string, v any) *step {
 	s.data[k] = v
 	return s
 }
-func (s *step) butWrong() *step { s.known = true; return s }
+func (s *step) knownWrong(right string) *step { s.known = right; return s }
 
 type rig struct {
-	t     testing.TB
-	st    *store.Store
-	svc   *work.Engine
-	clock *worktest.Clock
-	r     *Router
-	log   map[string]bus.Event
-	asked int
-	fail  error
-	model string
+	ids    map[int]string // event ids of the steps
+	prefix string         // of the ids of events that are no step
+	t      testing.TB
+	st     *store.Store
+	svc    *work.Engine
+	clock  *worktest.Clock
+	r      *Router
+	log    map[string]bus.Event
+	asked  int
+	fail   error
+	model  string
 	// recorded answers for the event being routed
 	cur     *step
-	keys    map[string]int // where|text -> step
+	keys    map[string][]int // where|text -> steps
 	seen    []askState
 	onAsk   func()
 	mapped  map[string]bool
@@ -91,7 +93,7 @@ type rig struct {
 }
 
 func newRig(t testing.TB) *rig {
-	g := &rig{t: t, clock: worktest.NewClock(), log: map[string]bus.Event{}, keys: map[string]int{}, mapped: map[string]bool{}, model: "jev-1.14.0"}
+	g := &rig{t: t, clock: worktest.NewClock(), log: map[string]bus.Event{}, keys: map[string][]int{}, ids: map[int]string{}, mapped: map[string]bool{}, model: "jev-1.14.0"}
 	g.st = worktest.Store(t, ":memory:")
 	g.svc = worktest.Open(t, g.st, g.clock)
 	g.restart(Tuned)
@@ -132,15 +134,16 @@ func (g *rig) decide(ctx context.Context, state any, qs loopkit.Questions) (*loo
 	for _, it := range st.OpenItems {
 		p := 0.05
 		for _, m := range it.Messages {
-			i, ok := g.keys[m.Where+"|"+m.Says]
-			if !ok || g.cur == nil {
-				continue
-			}
-			if v, ok := g.cur.p[i]; ok && v > p {
-				p = v
-			}
-			if g.cur.pick == i {
-				d.Answers["item"] = loopkit.Answer{Choice: it.ID}
+			for _, i := range g.keys[m.Where+"|"+m.Says] {
+				if g.cur == nil {
+					continue
+				}
+				if v, ok := g.cur.p[i]; ok && v > p {
+					p = v
+				}
+				if g.cur.pick == i {
+					d.Answers["item"] = loopkit.Answer{Choice: it.ID}
+				}
 			}
 		}
 		if p > 0.05 {
@@ -169,7 +172,7 @@ func (g *rig) event(steps []*step, i int) Event {
 	s, now := steps[i], g.clock.Now()
 	channel, rest, _ := strings.Cut(s.in, ":")
 	company, name, _ := strings.Cut(rest, "/")
-	key := fmt.Sprintf("e%03d", i)
+	key := fmt.Sprintf("%se%03d", g.prefix, i)
 	var e bus.Event
 	src := sources.Event{Account: company, Key: key, Title: s.text, At: now, Data: map[string]any{}}
 	switch channel {
@@ -232,7 +235,11 @@ func (g *rig) event(steps []*step, i int) Event {
 	if !ok {
 		g.t.Fatalf("step %d was not placed: %+v", i, e)
 	}
-	g.keys[ev.Where+"|"+short(ev.Text, 280)] = i
+	if g.prefix == "" {
+		g.ids[i] = ev.ID
+	}
+	k := ev.Where + "|" + short(ev.Text, 280)
+	g.keys[k] = append(g.keys[k], i)
 	return ev
 }
 
@@ -253,14 +260,7 @@ func (g *rig) send(s *step, ev Event) Result {
 }
 
 // id is the event id of a step.
-func (g *rig) id(i int) string {
-	for _, e := range g.log {
-		if ev, _ := FromBus(e); strings.HasSuffix(ev.ID, fmt.Sprintf("e%03d", i)) {
-			return ev.ID
-		}
-	}
-	return ""
-}
+func (g *rig) id(i int) string { return g.ids[i] }
 
 // itemOf is where an event is now, following what was done since.
 func (g *rig) itemOf(event string) string {
