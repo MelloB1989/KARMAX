@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -563,5 +564,39 @@ func TestDroppingSnapshotsDeletesRefsTheLedgerMissed(t *testing.T) {
 	}
 	if s, _ := r.f.db.Snapshots("T1"); len(s) != 0 {
 		t.Fatalf("left %+v", s)
+	}
+}
+
+// A repo whose directory is no git checkout is skipped, and logged once until that changes.
+func TestSnapshotsSkipARepoThatIsNotAWorkTree(t *testing.T) {
+	t.Parallel()
+	r := newSnapRig(t)
+	if err := os.Mkdir(filepath.Join(r.code, "plain"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.f.db.SetTaskRepo("T1", "plain"); err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	r.f.Log = func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+	pass := func() {
+		r.f.takeSnapshots(context.Background(), t0)
+		r.f.dropSnapshots(context.Background(), t0)
+	}
+	pass()
+	pass()
+	if len(lines) != 1 || !strings.Contains(lines[0], "plain is not a git work tree") {
+		t.Fatalf("logged %q", lines)
+	}
+	snapGit(t, filepath.Join(r.code, "plain"), "init", "-q")
+	pass()
+	if err := os.Rename(filepath.Join(r.code, "plain", ".git"), filepath.Join(r.code, "plain", "gone")); err != nil {
+		t.Fatal(err)
+	}
+	lines = nil
+	pass()
+	pass()
+	if n := strings.Count(strings.Join(lines, "\n"), "not a git work tree"); n != 1 {
+		t.Fatalf("after it stopped being one: %q", lines)
 	}
 }
