@@ -1,0 +1,113 @@
+package contextbench
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"go.uber.org/zap"
+)
+
+// Result is one bench run: ids and numbers only, never the text of a prompt
+// or a fact.
+type Result struct {
+	Set      string          `json:"set"`
+	Started  time.Time       `json:"started"`
+	Cases    int             `json:"cases"`
+	Pairs    int             `json:"pairs"`
+	Surfaces []SurfaceResult `json:"surfaces"`
+}
+
+// Options tune a run.
+type Options struct {
+	// Surfaces to run; nil means Surfaces().
+	Surfaces []Surface
+	// Only runs the surfaces with these names; empty means all.
+	Only []string
+	Log  *zap.Logger
+}
+
+// envMu serialises runs: a run points the process's HOME, PATH and proxy at
+// its own world for its whole length.
+var envMu sync.Mutex
+
+// Run seeds a world from s, runs every surface over every case and scores
+// what reached the prompt.
+//
+// For the length of the run HOME is the world's own, PATH starts with the
+// stand-in claude, and every HTTP proxy points at a closed local port, so a
+// builder can neither read the real home nor reach the network.
+func Run(ctx context.Context, s *Set, o Options) (*Result, error) {
+	envMu.Lock()
+	defer envMu.Unlock()
+	w, err := NewWorld(s, o.Log)
+	if err != nil {
+		return nil, err
+	}
+	defer w.Close()
+	if err := w.writeStub(); err != nil {
+		return nil, err
+	}
+	restore := setEnv(map[string]string{
+		"HOME":        w.Home,
+		"PATH":        w.binDir() + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"HTTP_PROXY":  "http://127.0.0.1:9",
+		"HTTPS_PROXY": "http://127.0.0.1:9",
+		"http_proxy":  "http://127.0.0.1:9",
+		"https_proxy": "http://127.0.0.1:9",
+		"ALL_PROXY":   "http://127.0.0.1:9",
+		"NO_PROXY":    "",
+		"no_proxy":    "",
+	})
+	defer restore()
+
+	surfaces := o.Surfaces
+	if surfaces == nil {
+		surfaces = Surfaces()
+	}
+	only := map[string]bool{}
+	for _, n := range o.Only {
+		only[strings.TrimSpace(n)] = true
+	}
+	r := &Result{Set: s.Name, Started: time.Now().UTC().Truncate(time.Second), Cases: len(s.Cases), Pairs: s.Pairs()}
+	for _, sf := range surfaces {
+		if len(only) > 0 && !only[sf.Name()] {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		r.Surfaces = append(r.Surfaces, scoreSurface(s, sf.Name(), func(c Case) (string, error) {
+			return sf.Build(ctx, w, c)
+		}))
+	}
+	return r, nil
+}
+
+// setEnv sets vars and returns what puts them back.
+func setEnv(vars map[string]string) func() {
+	type old struct {
+		v  string
+		ok bool
+	}
+	saved := map[string]old{}
+	for k, v := range vars {
+		pv, ok := os.LookupEnv(k)
+		saved[k] = old{pv, ok}
+		if err := os.Setenv(k, v); err != nil {
+			panic(fmt.Sprintf("contextbench: set %s: %v", k, err))
+		}
+	}
+	return func() {
+		for k, o := range saved {
+			if o.ok {
+				os.Setenv(k, o.v)
+			} else {
+				os.Unsetenv(k)
+			}
+		}
+	}
+}
