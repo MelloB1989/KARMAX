@@ -36,7 +36,7 @@ type StateServer struct {
 	// refuse answers a write before it is stored; 0 lets it through.
 	refuse func(key, value string) (status int, code string)
 	// lose stores a write and then breaks the answer.
-	lose func(key string) bool
+	lose   func(key string) bool
 	down   bool
 	noList bool
 	old    bool

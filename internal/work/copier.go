@@ -42,7 +42,7 @@ type Copier struct {
 	// broken while writes work.
 	compareFailures int
 	compareSince    time.Time
-	old      bool
+	old             bool
 }
 
 func NewCopier(e *Engine, c StateClient) *Copier { return &Copier{e: e, c: c} }
