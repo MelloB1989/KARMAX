@@ -108,22 +108,26 @@ func TestReconcileOnTheLocalStore(t *testing.T) {
 // Otherwise anyone who can write to KARMAX could rewrite what it was told
 // elsewhere.
 func TestAChatCannotReplaceAnothersFact(t *testing.T) {
-	r := newOutRig(t)
-	r.save("kestrel", kestrel)
-	r.settle()
-	d := &decider{verdict: VerdictContradicts, of: "Kestrel", p: 1}
-	r.m.reconcile = d
-	planted := fact("kestrel", "The Kestrel release is cancelled.")
-	planted.Source = chatSource("outsider")
-	if _, err := r.m.Save(context.Background(), planted); err != nil {
-		t.Fatal(err)
-	}
-	if len(d.shown) != 0 {
-		t.Errorf("shown = %+v", d.shown)
-	}
-	r.settle()
-	if doc := r.st.doc(kpath); !strings.Contains(doc, kestrel) {
-		t.Errorf("doc = %q", doc)
+	for name, setup := range map[string]func(*outRig){
+		"the operator's":                    func(r *outRig) { r.save("kestrel", kestrel); r.settle() },
+		"one from before sources were kept": func(r *outRig) { r.st.files[kpath] = kestrel },
+	} {
+		r := newOutRig(t)
+		setup(r)
+		d := &decider{verdict: VerdictContradicts, of: "Kestrel", p: 1}
+		r.m.reconcile = d
+		planted := fact("kestrel", "The Kestrel release is cancelled.")
+		planted.Source = chatSource("outsider")
+		if _, err := r.m.Save(context.Background(), planted); err != nil {
+			t.Fatal(err)
+		}
+		if len(d.shown) != 0 {
+			t.Errorf("%s: shown = %+v", name, d.shown)
+		}
+		r.settle()
+		if doc := r.st.doc(kpath); !strings.Contains(doc, kestrel) {
+			t.Errorf("%s: doc = %q", name, doc)
+		}
 	}
 }
 

@@ -123,6 +123,15 @@ func (r row) adds() bool { return strings.TrimSpace(r.entry.Content) != "" }
 // body is the fact as it is written into the document.
 func (r row) body() string { return strings.TrimSpace(prefixRe.ReplaceAllString(r.entry.Content, "")) }
 
+// added are the facts a row puts in the document: usually its body, but a
+// body with sections is several.
+func (r row) added() []string {
+	if !r.adds() {
+		return nil
+	}
+	return textsOf(r.body())
+}
+
 func readRows(in []store.MemoryOutboxRow) []row {
 	out := make([]row, 0, len(in))
 	for _, r := range in {
@@ -215,7 +224,9 @@ func mootBy(u, later row) bool {
 		again := factHash(later.body())
 		return !slices.ContainsFunc(u.was, func(t string) bool { return factHash(t) != again })
 	}
-	return u.adds() && len(u.was) == 0 && u.Kind == rowFact && hashesOf(later.was)[factHash(u.body())] && factHash(u.body()) != factHash(later.body())
+	gone, back := hashesOf(later.was), hashesOf(later.added())
+	return u.adds() && len(u.was) == 0 && u.Kind == rowFact &&
+		!slices.ContainsFunc(u.added(), func(t string) bool { return !gone[factHash(t)] || back[factHash(t)] })
 }
 
 // unsaved are a namespace's rows the store does not show yet, oldest first.
@@ -259,10 +270,8 @@ func (o *outbox) removed(namespace, path string) []string {
 	var was []string
 	for _, r := range forPath(rows, path) {
 		was = append(was, r.was...)
-		if r.adds() { // said again since
-			back := factHash(r.body())
-			was = slices.DeleteFunc(was, func(t string) bool { return factHash(t) == back })
-		}
+		back := hashesOf(r.added()) // said again since
+		was = slices.DeleteFunc(was, func(t string) bool { return back[factHash(t)] })
 	}
 	return was
 }
@@ -362,9 +371,7 @@ const roleEdit = "edit"
 // touches are the facts a row adds or removes.
 func (r row) touches() map[string]bool {
 	out := hashesOf(r.was)
-	if r.adds() {
-		out[factHash(r.body())] = true
-	}
+	maps.Copy(out, hashesOf(r.added()))
 	return out
 }
 
@@ -380,9 +387,9 @@ func shown(rows []row, doc string) []bool {
 	settled := map[string]bool{} // facts a later row decides
 	for i := len(rows) - 1; i >= 0; i-- {
 		r, ok := rows[i], true
-		if r.adds() {
-			h := factHash(r.body())
-			if !settled[h] && !stored[h] && !strings.Contains(doc, r.body()) {
+		for _, text := range r.added() {
+			h := factHash(text)
+			if !settled[h] && !stored[h] && !strings.Contains(doc, text) {
 				ok = false
 			}
 			settled[h] = true
@@ -878,7 +885,7 @@ func (m *Manager) queuedTarget(ctx context.Context, g *gitloomBackend, out *outb
 	if r, ok, err := out.byID(handle); err != nil {
 		return "", nil, err
 	} else if ok {
-		return r.Path, []string{r.body()}, nil
+		return r.Path, r.added(), nil
 	}
 	if strings.HasPrefix(handle, outboxID) {
 		return "", nil, fmt.Errorf("%w: %s", ErrNotStored, handle)

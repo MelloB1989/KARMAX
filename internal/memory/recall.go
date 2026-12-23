@@ -196,8 +196,8 @@ func (m *Manager) allowed(ctx context.Context, found []SearchResult, who Asker) 
 		}
 		if len(told) < len(facts) || related {
 			r.Entry.Content = joinFacts(told)
-			r.Excerpt = truncate(r.Entry.Content, 200)
 		}
+		r.Excerpt = truncate(r.Entry.Content, 200) // the store's may quote more
 		r.Entry.Source = Narrowest(from...)
 		out = append(out, r)
 	}

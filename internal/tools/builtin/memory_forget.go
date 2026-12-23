@@ -87,6 +87,9 @@ func (t *MemoryForgetTool) Execute(ctx context.Context, input map[string]any) (t
 		return tools.ErrorResult(err), nil
 	}
 	msg := fmt.Sprintf("Forgot: %q (id %s).", truncateStr(stripTagPrefix(top.Entry.Content), 100), top.Entry.ID)
+	if n := found.Notice(); n != "" {
+		msg += " " + n
+	}
 	if len(others) > 0 {
 		msg += " Other close matches were NOT deleted (pass their id to forget too): " + strings.Join(others, "; ")
 	}

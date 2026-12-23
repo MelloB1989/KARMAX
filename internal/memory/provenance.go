@@ -87,6 +87,15 @@ func joinFacts(facts []docFact) string {
 	return strings.Join(parts, "\n\n")
 }
 
+// textsOf are a text's facts, as a document holding it would be split.
+func textsOf(text string) []string {
+	var out []string
+	for _, f := range splitFacts(text) {
+		out = append(out, f.text())
+	}
+	return out
+}
+
 func hashesOf(texts []string) map[string]bool {
 	out := make(map[string]bool, len(texts))
 	for _, t := range texts {

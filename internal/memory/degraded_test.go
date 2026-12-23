@@ -2,7 +2,6 @@ package memory
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -154,19 +153,32 @@ func TestWithTheDoorOffFrozenRowsCarryTheirDate(t *testing.T) {
 	}
 }
 
-// Readers that do not go through Recall yet must not get them either.
+// Readers that do not go through Recall yet must not get them either, and
+// have nowhere but the results to learn that memory is degraded.
 func TestWithTheDoorOnADirectSearchHasNoFrozenRows(t *testing.T) {
 	r := newOutRig(t)
 	r.m.scopes = ScopesOn
 	r.freeze()
 	r.down(true)
-	res, err := r.m.SearchSemantic("Kestrel release", 5)
-	if len(res) != 0 || !errors.Is(err, ErrDegraded) || !strings.Contains(err.Error(), "degraded since") {
-		t.Fatalf("%+v, %v; want nothing, and why", res, err)
+	for _, queued := range []bool{false, true} {
+		want := 1
+		if queued {
+			r.save("kestrel", kestrel)
+			want = 2
+		}
+		res, err := r.m.SearchSemantic("Kestrel release", 5)
+		if err != nil || len(res) != want {
+			t.Fatalf("%+v, %v; want %d", res, err, want)
+		}
+		if first := res[0]; first.Entry.ID != "" || !strings.Contains(first.Entry.Content, "degraded since") || !strings.Contains(first.Excerpt, "degraded since") {
+			t.Errorf("the first result does not say so: %+v", first)
+		}
+		if queued && !strings.Contains(res[1].Entry.Content, "Friday") {
+			t.Errorf("what is queued: %+v", res[1])
+		}
 	}
-	r.save("kestrel", kestrel)
-	res, err = r.m.SearchSemantic("Kestrel release", 5)
-	if err != nil || len(res) != 1 || !strings.Contains(res[0].Entry.Content, "Friday") {
-		t.Errorf("%+v, %v; want what is queued", res, err)
+	r.down(false)
+	if res, err := r.m.SearchSemantic("Kestrel release", 5); err != nil || strings.Contains(res[0].Entry.Content, "degraded") {
+		t.Errorf("after it came back: %+v, %v", res, err)
 	}
 }

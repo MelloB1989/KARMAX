@@ -836,9 +836,7 @@ func (m *Manager) searchSemantic(query string, topK int, opts SearchOpts) ([]Sea
 		found, since := m.askStore(context.Background(), query, topK, opts)
 		if !since.IsZero() {
 			aged(found, m.remote.clock())
-			if len(found) == 0 {
-				return nil, fmt.Errorf("%w: %s", ErrDegraded, strings.TrimPrefix(degradedText(since), "memory is "))
-			}
+			found = append([]SearchResult{noticeResult(since)}, found...)
 		}
 		return found, nil
 	}

@@ -17,38 +17,55 @@ import (
 	"testing"
 )
 
-const memoryPkg = "github.com/MelloB1989/karmax/internal/memory"
+const (
+	memoryPkg = "github.com/MelloB1989/karmax/internal/memory"
+	storePkg  = "github.com/MelloB1989/karmax/internal/store"
+)
+
+// storeReads hand out the local memory rows. With GitLoom as the store those
+// are what it left behind the day it took over.
+var storeReads = []string{"ListMemoryEntries", "SearchMemoryEntries", "SearchPageIndexNodes", "PageIndexChildren", "GetPageIndexNode", "LoadPageIndexTree"}
 
 // directReaders read memory without Recall, by file and function. Each is one
-// to convert: take it out once it is. Nothing may be added.
+// to convert unless it says why not: take it out once it is. Nothing may be
+// added.
 var directReaders = []string{
-	"cmd/karmax/compare_cmd.go",
+	"cmd/karmax/compare_cmd.go runCompare",
+	"cmd/karmax/migrate_cmd.go runMigration", // moves the local rows themselves
 	"cmd/memcat/main.go main",
 	"cmd/memingest/main.go confirm",
 	"cmd/memverify/main.go main",
-	"internal/agent/agent.go",
-	"internal/agent/memory_retrieve.go",
-	"internal/agent/retrieval_tools.go",
-	"internal/agent/sourceevent.go",
-	"internal/api/cleanup.go",
-	"internal/api/graph.go",
-	"internal/api/server.go",
-	"internal/chatmemory/extract.go",
-	"internal/memmerge/merge.go",
-	"internal/review/review.go",
-	"internal/runtime/loophost.go",
-	"internal/runtime/social.go",
-	"internal/runtime/voicehost.go",
-	"internal/social/livecheck/main.go",
-	"internal/tools/builtin/claude_code.go",
+	"internal/agent/agent.go handleEvent",
+	"internal/agent/memory_retrieve.go Execute",
+	"internal/agent/memory_retrieve.go answer",
+	"internal/agent/retrieval_tools.go Execute",
+	"internal/agent/sourceevent.go buildRelatedMemoryContext",
+	"internal/api/cleanup.go handleCleanupQuestion",
+	"internal/api/graph.go handleMemoryGraph",
+	"internal/api/graph.go handleRebuildGraph",
+	"internal/api/graph.go startGraphMaintainer",
+	"internal/api/graph.go storeGraph",
+	"internal/api/server.go handleMemoryEntries",
+	"internal/api/server.go handleMemoryTree",
+	"internal/chatmemory/extract.go recall",
+	"internal/memmerge/merge.go listEntries",
+	"internal/review/review.go staleMemories",
+	"internal/runtime/loophost.go Recall",
+	"internal/runtime/social.go List",
+	"internal/runtime/voicehost.go memoryBrief",
+	"internal/runtime/voicehost.go search",
+	"internal/social/livecheck/main.go main",
+	"internal/tools/builtin/claude_code.go memoryContext",
+	"internal/tools/builtin/memory_ingest.go Execute", // the local store's own index, only without a remote one
 }
 
 // sourceless build a MemoryEntry with content and no Source, and are not
 // writes of something new.
 var sourceless = []string{
-	"cmd/karmax/migrate_cmd.go",     // carries rows written before sources were kept
-	"cmd/memverify/main.go",         // works out a path and writes nothing
-	"internal/runtime/voicehost.go", // renders stored rows
+	"cmd/karmax/migrate_cmd.go migrateChatSummaries", // carries rows written before sources were kept
+	"cmd/karmax/migrate_cmd.go toMemoryEntry",        // the same
+	"cmd/memverify/main.go main",                     // works out a path and writes nothing
+	"internal/runtime/voicehost.go memoryBrief",      // renders stored rows
 }
 
 // scan type-checks every package that uses memory and reports, by file and
@@ -80,7 +97,7 @@ func scan(t *testing.T) (readers, unsourced []string) {
 			t.Fatal(err)
 		}
 		exports[p.ImportPath] = p.Export
-		if slices.Contains(p.Imports, memoryPkg) {
+		if slices.Contains(p.Imports, memoryPkg) || slices.Contains(p.Imports, storePkg) && p.ImportPath != memoryPkg {
 			users = append(users, p)
 		}
 	}
@@ -93,6 +110,11 @@ func scan(t *testing.T) (readers, unsourced []string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	st, err := imp.Import(storePkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	database := types.NewPointer(st.Scope().Lookup("Store").Type())
 	manager := types.NewPointer(mem.Scope().Lookup("Manager").Type())
 	entry := mem.Scope().Lookup("MemoryEntry").Type()
 	reads := readMethods(mem, manager)
@@ -122,7 +144,13 @@ func scan(t *testing.T) (readers, unsourced []string) {
 					switch n := n.(type) {
 					case *ast.SelectorExpr:
 						s := info.Selections[n]
-						if s == nil || s.Kind() == types.FieldVal || !reads[n.Sel.Name] {
+						if s == nil || s.Kind() == types.FieldVal {
+							return true
+						}
+						if types.Identical(s.Recv(), database) && slices.Contains(storeReads, n.Sel.Name) {
+							readers = append(readers, where)
+						}
+						if !reads[n.Sel.Name] {
 							return true
 						}
 						iface, isIface := s.Recv().Underlying().(*types.Interface)
@@ -188,18 +216,13 @@ func readMethods(mem *types.Package, manager types.Type) map[string]bool {
 	return out
 }
 
-// check compares what was found with a list of files, or files and functions.
+// check compares what was found with a list.
 func check(t *testing.T, found, listed []string, advice string) {
 	t.Helper()
 	used := map[string]bool{}
 	for _, f := range found {
-		file, _, _ := strings.Cut(f, " ")
-		switch {
-		case slices.Contains(listed, f):
-			used[f] = true
-		case slices.Contains(listed, file):
-			used[file] = true
-		default:
+		used[f] = true
+		if !slices.Contains(listed, f) {
 			t.Errorf("%s %s", f, advice)
 		}
 	}

@@ -146,6 +146,22 @@ func TestLinesFromRelatedMemoriesAreTheOperators(t *testing.T) {
 	}
 }
 
+// The store's snippet can quote a part of the document its content leaves out.
+func TestAnExcerptIsOnlyWhatIsTold(t *testing.T) {
+	r := newOutRig(t)
+	e := fact("kestrel", kestrel)
+	e.Source = chatSource("A")
+	if err := r.m.Write(e); err != nil {
+		t.Fatal(err)
+	}
+	r.settle()
+	hit := []SearchResult{{Entry: MemoryEntry{ID: kpath, Content: kestrel}, Excerpt: "a private line"}}
+	got, _, err := r.m.allowed(context.Background(), hit, e.Source.Asker())
+	if err != nil || len(got) != 1 || got[0].Excerpt != kestrel {
+		t.Errorf("%+v, %v", got, err)
+	}
+}
+
 func TestRecallOnTheLocalStore(t *testing.T) {
 	m := localManager(t)
 	m.scopes = ScopesOn

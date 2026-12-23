@@ -2,7 +2,6 @@ package memory
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -119,14 +118,6 @@ func (g *gitloomBackend) failingSince() time.Time {
 	return g.downSince
 }
 
-// ErrDegraded is a search the store did not answer and KARMAX knows nothing
-// about by itself.
-var ErrDegraded = errors.New("memory is degraded")
-
-func degradedText(since time.Time) string {
-	return "memory is degraded since " + since.In(OperatorLocation()).Format("2006-01-02 15:04 MST")
-}
-
 // aged says on old answers how old they are.
 func aged(rs []SearchResult, now time.Time) {
 	for i := range rs {
@@ -167,7 +158,17 @@ func (r Recalled) Notice() string {
 	if r.DegradedSince.IsZero() {
 		return ""
 	}
-	return "M" + degradedText(r.DegradedSince)[1:] +
+	return notice(r.DegradedSince)
+}
+
+func notice(since time.Time) string {
+	return "Memory is degraded since " + since.In(OperatorLocation()).Format("2006-01-02 15:04 MST") +
 		": the store does not answer. What is shown is only what KARMAX has not sent it yet and earlier answers to the same question. " +
 		"Anything else is unknown, not absent."
+}
+
+// noticeResult is the notice for a reader that only sees results. It has no
+// ID, so there is nothing to forget or correct.
+func noticeResult(since time.Time) SearchResult {
+	return SearchResult{Entry: MemoryEntry{Role: RoleGitLoom, Content: notice(since), CreatedAt: since}, Score: 1, Excerpt: notice(since)}
 }

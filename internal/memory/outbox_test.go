@@ -535,6 +535,55 @@ func TestCorrectingAQueuedFactSendsOnlyTheCorrection(t *testing.T) {
 	}
 }
 
+func TestRewritingADocumentKeepsWhatItKeeps(t *testing.T) {
+	r := newOutRig(t)
+	r.st.files[kpath] = "Kestrel is the billing service.\n\n## Kestrel moved\n\n" + kestrel
+	now := "Kestrel is the billing service.\n\n## Kestrel moved\n\n" + monday
+	if err := r.m.Update(context.Background(), kpath, now); err != nil {
+		t.Fatal(err)
+	}
+	look := func(when string) {
+		t.Helper()
+		if !r.recalls("kestrel billing", "billing service") || !r.recalls("kestrel release", "Monday") || r.recalls("kestrel release", "Friday") {
+			t.Errorf("%s: recall is wrong", when)
+		}
+	}
+	look("queued")
+	start := r.clock.now()
+	r.settle()
+	look("saved")
+	if r.st.doc(kpath) != now || r.st.sent() != 1 || r.clock.now().Sub(start) > 10*time.Minute {
+		t.Errorf("doc = %q after %d posts and %v", r.st.doc(kpath), r.st.sent(), r.clock.now().Sub(start))
+	}
+	// And when a fact of it goes before it was sent.
+	if err := r.m.Update(context.Background(), kpath, now+"\n\n## Kestrel on call\n\nKestrel is on call."); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.m.Forget(kpath); err != nil {
+		t.Fatal(err)
+	}
+	r.settle()
+	if r.st.doc(kpath) != "" {
+		t.Errorf("doc = %q", r.st.doc(kpath))
+	}
+}
+
+// One write can carry several sections, which the document holds as several facts.
+func TestForgettingAQueuedWriteOfSeveralSections(t *testing.T) {
+	r := newOutRig(t)
+	id := r.save("kestrel", kestrel+"\n\n## Kestrel on call\n\nKestrel is on call.").ID
+	r.pass()
+	r.clock.advance(time.Minute)
+	r.pass()
+	if err := r.m.Forget(id); err != nil {
+		t.Fatal(err)
+	}
+	r.settle()
+	if r.st.doc(kpath) != "" {
+		t.Errorf("doc = %q", r.st.doc(kpath))
+	}
+}
+
 func TestLiveFactsGoBeforeBackfillAndLogs(t *testing.T) {
 	r := newOutRig(t)
 	if err := r.m.Write(LoopLog("ticker", "tick 1 done")); err != nil {

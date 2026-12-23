@@ -117,7 +117,7 @@ func SourceOf(evt bus.Event) Source {
 		s.Chat, s.Person, s.MessageID = str("channel_id"), str("sender_id"), str("message_id")
 		if !ok && s.Chat != "" {
 			// A channel that does not name its conversation yet: the chat, on
-			// the account that received it.
+			// the account that received it, written as comms' envelope does.
 			c = bus.Conversation{Channel: s.Channel, ID: s.Account + "/" + s.Chat}
 		}
 	} else {
