@@ -42,6 +42,7 @@ type WorkEventRow struct {
 	P                                         float64
 	Delivery                                  string
 	Place                                     string
+	Refs                                      string // JSON
 }
 
 type WorkSessionRow struct {
@@ -303,6 +304,7 @@ func purges(now int64) []workStatement {
 	return []workStatement{
 		{`DELETE FROM work_refs WHERE item_id IN ` + gone, []any{now}},
 		{`DELETE FROM work_events WHERE item_id IN ` + gone, []any{now}},
+		{`DELETE FROM work_notes WHERE item_id IN ` + gone, []any{now}},
 		{`DELETE FROM work_items WHERE purge_after > 0 AND purge_after < ?`, []any{now}},
 		{`DELETE FROM work_notes WHERE expires_at < ?`, []any{now - workWeek}},
 		{`DELETE FROM work_sessions WHERE seen_at < ?`, []any{now - workWeek}},
@@ -442,11 +444,11 @@ func (t *WorkTx) PutRef(r WorkRefRow, was int64) error {
 
 // ── events ──────────────────────────────────────────────────────────────────
 
-const workEventCols = `event_id, item_id, boundary, chat, audience, at, placed, what, title, severity, outcome, how, via_kind, via_hash, via_ref, p, delivery, place`
+const workEventCols = `event_id, item_id, boundary, chat, audience, at, placed, what, title, severity, outcome, how, via_kind, via_hash, via_ref, p, delivery, place, refs`
 
 func scanWorkEvent(r *WorkEventRow) []any {
 	return []any{&r.EventID, &r.ItemID, &r.Boundary, &r.Chat, &r.Audience, &r.At, &r.Placed, &r.What, &r.Title,
-		&r.Severity, &r.Outcome, &r.How, &r.ViaKind, &r.ViaHash, &r.ViaRef, &r.P, &r.Delivery, &r.Place}
+		&r.Severity, &r.Outcome, &r.How, &r.ViaKind, &r.ViaHash, &r.ViaRef, &r.P, &r.Delivery, &r.Place, &r.Refs}
 }
 
 func (t *WorkTx) Event(id string) (WorkEventRow, bool, error) {
@@ -454,9 +456,9 @@ func (t *WorkTx) Event(id string) (WorkEventRow, bool, error) {
 }
 
 func (t *WorkTx) AddEvent(r WorkEventRow) error {
-	return wrote(t.q.Exec(`INSERT INTO work_events (`+workEventCols+`) VALUES (`+marks(18)+`) ON CONFLICT(event_id) DO NOTHING`,
+	return wrote(t.q.Exec(`INSERT INTO work_events (`+workEventCols+`) VALUES (`+marks(19)+`) ON CONFLICT(event_id) DO NOTHING`,
 		r.EventID, r.ItemID, r.Boundary, r.Chat, r.Audience, r.At, r.Placed, r.What, r.Title,
-		r.Severity, r.Outcome, r.How, r.ViaKind, r.ViaHash, r.ViaRef, r.P, r.Delivery, r.Place))
+		r.Severity, r.Outcome, r.How, r.ViaKind, r.ViaHash, r.ViaRef, r.P, r.Delivery, r.Place, r.Refs))
 }
 
 // Events are the item's, newest first. An empty audience sees all of them.

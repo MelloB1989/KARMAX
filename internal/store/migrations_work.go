@@ -165,6 +165,9 @@ var workMigrations = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_work_place_keys_place ON work_place_keys(place)`,
 	`ALTER TABLE work_events ADD COLUMN place TEXT NOT NULL DEFAULT ''`,
+	// refs: every fact the event brought, as JSON. work_refs names only one
+	// event for each, and another that brought it too may go elsewhere.
+	`ALTER TABLE work_events ADD COLUMN refs TEXT NOT NULL DEFAULT ''`,
 	`CREATE INDEX IF NOT EXISTS idx_work_events_place ON work_events(place, boundary)`,
 	`ALTER TABLE work_items ADD COLUMN place TEXT NOT NULL DEFAULT ''`,
 	`CREATE INDEX IF NOT EXISTS idx_work_items_place ON work_items(place, boundary)`,

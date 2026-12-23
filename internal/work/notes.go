@@ -3,6 +3,7 @@ package work
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -63,7 +64,16 @@ func (t *tx) putNote(n *Note) error {
 		Rev: n.Rev, CreatedAt: n.CreatedAt, ExpiresAt: n.ExpiresAt, Doc: string(doc)}, was); err != nil {
 		return err
 	}
-	return t.queue(noteKey(n.Boundary, n.ID), n.Boundary, n.Rev, n.WriteID, string(doc), n.ExpiresAt, expiry(n.ExpiresAt, noteKept))
+	// A note goes with its item.
+	until := n.ExpiresAt
+	if n.Item != "" {
+		if it, err := t.item(n.Item); err == nil && it.PurgeAfter > 0 {
+			until = min(until, it.PurgeAfter)
+		} else if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+	}
+	return t.queue(noteKey(n.Boundary, n.ID), n.Boundary, n.Rev, n.WriteID, string(doc), until, expiry(until, noteKept))
 }
 
 func (t *tx) endNote(r store.WorkNoteRow) error {

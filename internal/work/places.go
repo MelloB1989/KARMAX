@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -167,24 +168,56 @@ func (t *tx) settle(ref string, live bool, out *Remapped) (moved int, left bool,
 	if err != nil {
 		return 0, false, err
 	}
+	var links []link
+	from := map[string]bool{}
+	for range 20 { // joining on the way can bring what is misplaced to an item that was done
+		var its []*Item
+		if its, left, err = t.misplaced(places, live); err != nil {
+			return 0, false, err
+		}
+		for _, it := range its {
+			from[it.Boundary] = true
+			if err := t.rehome(it, out, &links); err != nil {
+				return 0, false, err
+			}
+		}
+		if moved += len(its); len(its) == 0 || !live {
+			break
+		}
+	}
+	if err := t.relink(links, from, live, out.Items); err != nil {
+		return 0, false, err
+	}
+	if live {
+		for b := range led {
+			if err := t.rehomeNotes(b); err != nil {
+				return 0, false, err
+			}
+		}
+	}
+	return moved, left, nil
+}
+
+// misplaced are the items, live or closed, of which something came from one of
+// the places and is not where that leads now, oldest first.
+func (t *tx) misplaced(places map[string]place, live bool) (its []*Item, left bool, err error) {
 	hashes := make([]string, 0, len(places))
 	for h := range places {
 		hashes = append(hashes, h)
 	}
 	sort.Strings(hashes)
-	var its []*Item
 	have := map[string]bool{}
 	for _, h := range hashes {
 		b, err := t.leadsTo(places[h])
 		if err != nil {
-			return 0, false, err
+			return nil, false, err
 		}
 		if err := t.saw(places[h], b); err != nil {
-			return 0, false, err
+			return nil, false, err
 		}
 		ids, err := t.Misplaced(h, b)
 		if err != nil {
-			return 0, false, err
+			return nil, false, err
 		}
 		for _, id := range ids {
 			if have[id] {
@@ -196,7 +229,7 @@ func (t *tx) settle(ref string, live bool, out *Remapped) (moved int, left bool,
 				continue
 			}
 			if err != nil {
-				return 0, false, err
+				return nil, false, err
 			}
 			switch {
 			case it.Status == Folding:
@@ -215,25 +248,7 @@ func (t *tx) settle(ref string, live bool, out *Remapped) (moved int, left bool,
 	if !live && len(its) > closedAtOnce {
 		its, left = its[:closedAtOnce], true
 	}
-	var links []link
-	from := map[string]bool{}
-	for _, it := range its {
-		from[it.Boundary] = true
-		if err := t.rehome(it, out, &links); err != nil {
-			return 0, false, err
-		}
-	}
-	if err := t.relink(links, from, live, out.Items); err != nil {
-		return 0, false, err
-	}
-	if live {
-		for b := range led {
-			if err := t.rehomeNotes(b); err != nil {
-				return 0, false, err
-			}
-		}
-	}
-	return len(its), left, nil
+	return its, left, nil
 }
 
 // rehome puts each event of an item where its place leads now. The item goes
@@ -253,7 +268,7 @@ func (t *tx) rehome(it *Item, out *Remapped, links *[]link) error {
 	if err != nil {
 		return err
 	}
-	notes, err := t.NotesOf("", it.ID, "", t.now.Unix(), 0)
+	notes, err := t.NotesOf("", it.ID, "", 0, 0)
 	if err != nil {
 		return err
 	}
@@ -290,12 +305,13 @@ func (t *tx) rehome(it *Item, out *Remapped, links *[]link) error {
 		for _, ev := range groups[b] {
 			mine[ev.EventID] = true
 		}
-		var rs []store.WorkRefRow
+		rs := []store.WorkRefRow{}
 		for _, r := range refs {
 			if mine[r.EventID] {
 				rs = append(rs, r)
 			}
 		}
+		rs = alsoCarried(rs, groups[b])
 		var ns []store.WorkNoteRow
 		for _, n := range notes {
 			if mine[n.EventID] {
@@ -305,6 +321,7 @@ func (t *tx) rehome(it *Item, out *Remapped, links *[]link) error {
 		return mine, rs, ns
 	}
 	apart := false
+	gone := map[string]bool{} // events that leave this item
 	for _, b := range order {
 		if b == home {
 			continue
@@ -314,7 +331,7 @@ func (t *tx) rehome(it *Item, out *Remapped, links *[]link) error {
 		mine, rs, ns := theirs(b)
 		first := evs[len(evs)-1]
 		n := &Item{ID: newID("w_", t.now), Boundary: b, Audience: first.Audience, Kind: it.Kind, Title: first.Title,
-			Status: Open, GoneWhen: it.GoneWhen, Arrival: *places[first.EventID].Arrival}
+			Status: Open, GoneWhen: it.GoneWhen, Arrival: *places[first.EventID].Arrival, NotSame: append([]string{}, it.NotSame...)}
 		n.tally(evs)
 		if last := evs[0]; !it.Status.Live() {
 			n.Status, n.ClosedAt, n.PurgeAfter, n.Outcome = it.Status, it.ClosedAt, it.PurgeAfter, last.Outcome
@@ -336,22 +353,42 @@ func (t *tx) rehome(it *Item, out *Remapped, links *[]link) error {
 		}
 		it.Related = keep
 		*links = append(*links, link{into, go_})
-		refs, notes = less(refs, rs, func(r store.WorkRefRow) string { return r.Kind + "/" + r.Hash }), less(notes, ns, func(n store.WorkNoteRow) string { return n.ID })
+		notes = less(notes, ns, func(n store.WorkNoteRow) string { return n.ID })
+		for id := range mine {
+			gone[id] = true
+		}
 	}
 	kept := groups[home]
+	if err := t.named(it, kept); err != nil {
+		return err
+	}
+	left := refs
+	refs = nil
+	for _, r := range left {
+		if !gone[r.EventID] {
+			refs = append(refs, r)
+		}
+	}
+	refs = alsoCarried(refs, kept)
 	if apart {
 		it.tally(kept)
-		if n := len(kept); n > 0 && !it.startedBy(kept) {
-			it.Title, it.Audience, it.Arrival = kept[n-1].Title, kept[n-1].Audience, *places[kept[n-1].EventID].Arrival
-		}
-		// Whoever wrote these had read the other company's events too.
-		it.Summary, it.NextStep, it.Outcome = "", "", ""
-		if it.WaitingFor != "" {
-			it.WaitingFor = "not known: events of another company were taken off this item"
-		}
-		t.touch(it)
+		t.forget(it)
 	}
 	if home == it.Boundary {
+		for _, r := range left {
+			if !gone[r.EventID] {
+				continue
+			}
+			i := slices.IndexFunc(refs, func(k store.WorkRefRow) bool { return k.Kind == r.Kind && k.Hash == r.Hash })
+			if i < 0 {
+				err = t.unref(it, r)
+			} else {
+				err = t.setRef(it, Ref{Kind: r.Kind, Key: r.Ref}, How(refs[i].How), refs[i].EventID, r)
+			}
+			if err != nil {
+				return err
+			}
+		}
 		*links = append(*links, link{it, it.Related})
 		it.Related = nil
 		return nil
@@ -383,6 +420,71 @@ func (t *tx) rehome(it *Item, out *Remapped, links *[]link) error {
 	}
 	it.PurgeAfter = t.now.Add(keepClosed).Unix()
 	return nil
+}
+
+// forget takes off what somebody wrote about the item as a whole. They had
+// read events that are no longer on it, and that may be another company's.
+func (t *tx) forget(it *Item) {
+	it.Summary, it.NextStep, it.Outcome = "", "", ""
+	if it.WaitingFor != "" {
+		it.WaitingFor = "not known: events were taken off this item"
+	}
+	t.touch(it)
+}
+
+// named makes sure that an item is called after one of its own events, and has
+// its arrival: the one it began with may have been taken off it.
+func (t *tx) named(it *Item, events []store.WorkEventRow) error {
+	var oldest store.WorkEventRow
+	for _, ev := range events {
+		if ev.Place == it.Arrival.placeHash() && ev.Title == it.Title {
+			return nil
+		}
+		if ev.Place != "" {
+			oldest = ev // the newest come first
+		}
+	}
+	if oldest.Place == "" {
+		return nil
+	}
+	_, p, err := t.leads(oldest.Place)
+	if err != nil || p.Arrival == nil {
+		return err
+	}
+	it.Arrival, it.Audience = *p.Arrival, oldest.Audience
+	if oldest.Title != "" {
+		it.Title = oldest.Title
+	}
+	t.touch(it)
+	return nil
+}
+
+// alsoCarried adds the facts these events brought that the rows do not have:
+// a ref names one event, and others may have brought it too.
+func alsoCarried(rows []store.WorkRefRow, events []store.WorkEventRow) []store.WorkRefRow {
+	for i := len(events) - 1; i >= 0; i-- { // oldest first
+		var refs []Ref
+		_ = json.Unmarshal([]byte(events[i].Refs), &refs)
+		for _, r := range refs {
+			h := hashOf(r.Key)
+			if !slices.ContainsFunc(rows, func(k store.WorkRefRow) bool { return k.Kind == r.Kind && k.Hash == h }) {
+				rows = append(rows, store.WorkRefRow{Kind: r.Kind, Hash: h, Ref: r.Key, How: string(Fact), EventID: events[i].EventID})
+			}
+		}
+	}
+	return rows
+}
+
+// unref takes a ref off an item. The row stays, leading nowhere, so that its
+// revisions go on; its copy leaves GitLoom.
+func (t *tx) unref(it *Item, r store.WorkRefRow) error {
+	was := r.Rev
+	r.ItemID, r.EventID, r.Rev = "", "", was+1
+	if err := t.PutRef(r, was); err != nil {
+		return err
+	}
+	t.touch(it)
+	return t.queueRef(r, t.now.Unix(), t.now.Add(keepClosed).Unix())
 }
 
 func less[T any](all, gone []T, key func(T) string) []T {
@@ -429,6 +531,14 @@ func (t *tx) land(n *Item, from string, refs []store.WorkRefRow, events []store.
 			n.CreatedAt = created
 		}
 	}
+	// What says that two are different comes first.
+	object := func(r store.WorkRefRow) int {
+		if (r.Kind == RefPR || r.Kind == RefAlarm) && How(r.How) != Judged {
+			return 0
+		}
+		return 1
+	}
+	slices.SortStableFunc(refs, func(a, b store.WorkRefRow) int { return object(a) - object(b) })
 	for _, r := range refs {
 		if err := t.bring(into, r, from); err != nil {
 			return nil, err
@@ -474,7 +584,7 @@ func (t *tx) twin(n *Item, from string, refs []store.WorkRefRow) (*Item, error) 
 		if err != nil {
 			return nil, err
 		}
-		if it == nil || it.ID == from || !it.Status.Live() || contains(it.NotSame, from) || contains(n.NotSame, it.ID) {
+		if it == nil || it.ID == from || !it.Status.Live() || contains(it.NotSame, from) || t.apart(it, n) {
 			continue
 		}
 		if other, err := t.differs(facts, it); err != nil {
@@ -488,6 +598,22 @@ func (t *tx) twin(n *Item, from string, refs []store.WorkRefRow) (*Item, error) 
 		}
 	}
 	return best, nil
+}
+
+// apart reports that a person said these are two pieces of work. The ids they
+// said it of may have been joined or moved since.
+func (t *tx) apart(a, b *Item) bool {
+	for _, two := range [][2]*Item{{a, b}, {b, a}} {
+		for _, id := range two[0].NotSame {
+			if id == two[1].ID {
+				return true
+			}
+			if it, err := t.current(id); err == nil && it.ID == two[1].ID {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // holder is the item a ref leads to within the ref's own boundary, nil when
@@ -504,8 +630,9 @@ func (t *tx) holder(row store.WorkRefRow) (*Item, error) {
 }
 
 // bring gives an item a ref that work it took over had. A live item gets it
-// from a closed one, and a fact from a judgement; otherwise the ref stays
-// where it is and the two are linked.
+// from an old one, and a fact from a judgement. When a live item has the
+// same fact, or one that finished a short while ago, that is the same work too
+// and is joined; what may not be joined is linked.
 func (t *tx) bring(into *Item, r store.WorkRefRow, from string) error {
 	row, ok, err := t.Ref(into.Boundary, r.Kind, r.Hash)
 	if err != nil {
@@ -522,6 +649,26 @@ func (t *tx) bring(into *Item, r store.WorkRefRow, from string) error {
 	case has == nil:
 	case has.ID == into.ID:
 		if row.ItemID == into.ID && (!fact || How(row.How) != Judged) {
+			return nil
+		}
+	case fact && How(row.How) != Judged && into.Status.Live() && has.Status != Folding && !t.lapsed(has):
+		same := !t.apart(into, has)
+		if same {
+			theirs, err := t.refsOf(has)
+			if err != nil {
+				return err
+			}
+			other, err := t.differs(theirs, into)
+			if err != nil {
+				return err
+			}
+			same = !other
+		}
+		if same {
+			return t.join(has, into)
+		}
+		t.relate(into, has, 1, r.EventID)
+		if has.Status.Live() {
 			return nil
 		}
 	case into.Status.Live() && (!has.Status.Live() || fact && How(row.How) == Judged):

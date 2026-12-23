@@ -316,7 +316,7 @@ func (t *tx) flush() error {
 		if err != nil {
 			return err
 		}
-		if !it.Moved && (len(rows) > 0 || it.JoinedInto == "") {
+		if it.JoinedInto == "" {
 			it.Refs = it.Refs[:0]
 			for _, r := range rows {
 				it.Refs = append(it.Refs, Ref{Kind: r.Kind, Key: r.Ref, How: How(r.How)})
@@ -349,6 +349,17 @@ func (t *tx) flush() error {
 		expires := int64(0)
 		if it.Moved {
 			expires = t.now.Unix()
+		}
+		if t.purge[id] != it.PurgeAfter {
+			notes, err := t.NotesOf("", id, "", t.now.Unix(), 0)
+			if err != nil {
+				return err
+			}
+			for _, r := range notes {
+				if err := t.moveNote(r, r.Boundary, id); err != nil {
+					return err
+				}
+			}
 		}
 		if it.Moved || t.purge[id] != it.PurgeAfter {
 			for _, r := range rows {

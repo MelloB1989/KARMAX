@@ -268,12 +268,15 @@ func (e *Engine) setMapping(ctx context.Context, ref, boundary string, preview b
 	return
 }
 
-// close drops an item in favour of another.
+// close drops an item in favour of another. What came after its first event
+// may be from elsewhere and leave with the other item, so it is not kept here.
 func (t *tx) close(old, into *Item) error {
 	if err := t.move(old, Dropped); err != nil {
 		return err
 	}
 	old.JoinedInto = into.ID
+	old.Summary, old.NextStep, old.WaitingFor, old.Outcome = "", "", "", ""
+	old.LastEvent, old.Related, old.Refs = LastEvent{At: old.LastEvent.At}, nil, nil
 	if old.Owner.Kind != "" {
 		old.Owner, old.Epoch = Owner{}, old.Epoch+1
 	}

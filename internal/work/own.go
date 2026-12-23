@@ -153,6 +153,9 @@ func (t *tx) joinOwners(into, from *Item, as string) {
 		}
 		into.Owner.LeaseUntil = max(into.Owner.LeaseUntil, from.Owner.LeaseUntil)
 		into.Owner.Held = into.Owner.Held && from.Owner.Held
+		if from.Epoch == into.Epoch {
+			return
+		}
 	case into.Owner.Kind == "" || from.Owner.Kind == Operator:
 		if into.Owner.Kind != "" {
 			into.OwnerMoves = append(into.OwnerMoves, entry(into.ID, into.Owner, into.Epoch, 0))

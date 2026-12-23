@@ -505,7 +505,7 @@ func (e *Engine) mend(ctx context.Context, split [][2]string) error {
 				return err
 			}
 			if a.ID == b.ID || a.Boundary != b.Boundary || !a.Status.Live() || !b.Status.Live() ||
-				contains(a.NotSame, b.ID) || contains(b.NotSame, a.ID) {
+				t.apart(a, b) {
 				return nil
 			}
 			refs, err := t.refsOf(a)

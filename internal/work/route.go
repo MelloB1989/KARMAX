@@ -2,6 +2,7 @@ package work
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -193,7 +194,7 @@ func (e *Engine) AttachTo(ctx context.Context, ev Event, item string, p float64)
 			}
 		}
 		for _, m := range ms {
-			if m.item != nil && (contains(it.NotSame, m.item.ID) || contains(m.item.NotSame, it.ID)) {
+			if m.item != nil && t.apart(it, m.item) {
 				return Placed{}, fmt.Errorf("%w: %s and %s", ErrNotSame, it.ID, m.item.ID)
 			}
 		}
@@ -415,6 +416,13 @@ func (t *tx) record(a *arrival, it *Item, how How, via Ref, p float64, created b
 	row := store.WorkEventRow{EventID: a.ID, ItemID: it.ID, Boundary: a.boundary, Chat: a.chat, Audience: a.Audience,
 		At: a.At.Unix(), Placed: t.now.UnixMilli(), What: a.What, Title: a.Title, Severity: a.Severity, Outcome: a.Outcome,
 		How: string(how), P: p, Delivery: DeliveryPending, Place: a.Arrival.placeHash()}
+	if len(a.refs) > 0 {
+		b, err := json.Marshal(a.refs)
+		if err != nil {
+			return out, err
+		}
+		row.Refs = string(b)
+	}
 	if err := t.saw(place{Arrival: &a.Arrival}, a.boundary); err != nil {
 		return out, err
 	}
@@ -527,6 +535,9 @@ func (t *tx) absorb(into, from *Item, as string) {
 			into.Watching = append(into.Watching, w)
 		}
 	}
+	if into.Summary == "" && into.NextStep == "" {
+		into.Summary, into.NextStep = from.Summary, from.NextStep
+	}
 	t.joinOwners(into, from, as)
 	t.touch(into)
 }
@@ -563,9 +574,40 @@ func (e *Engine) Join(ctx context.Context, from, into string, by Actor) (out Ite
 		if err := t.authorise(dst, into); err != nil {
 			return err
 		}
+		if src.Status.Live() && !dst.Status.Live() {
+			if err := t.superseded(dst, src); err != nil {
+				return err
+			}
+		}
 		return t.join(src, dst)
 	})
 	return
+}
+
+// superseded refuses to reopen an item for a join when its PR, thread or alarm
+// has gone to another live item since it closed: there would be two for it.
+func (t *tx) superseded(it, src *Item) error {
+	events, err := t.WorkTx.Events(it.ID, "", 0)
+	if err != nil {
+		return err
+	}
+	for _, r := range alsoCarried(nil, events) {
+		row, ok, err := t.Ref(it.Boundary, r.Kind, r.Hash)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		has, err := t.holder(row)
+		if err != nil {
+			return err
+		}
+		if has != nil && has.ID != it.ID && has.ID != src.ID && has.Status.Live() && !t.apart(has, it) {
+			return fmt.Errorf("%w: %s is finished, and %s goes on with its %s; join into that one", ErrState, it.ID, has.ID, r.Kind)
+		}
+	}
+	return nil
 }
 
 // join puts all of src on dst, in the same boundary, and drops src.
@@ -661,13 +703,18 @@ func (e *Engine) Split(ctx context.Context, item, eventID string, by Actor) (out
 		apart.tally(moved)
 		it.NotSame = append(it.NotSame, apart.ID)
 		it.tally(kept)
-		if oldest := kept[len(kept)-1]; it.startedBy(moved) && oldest.Title != "" {
-			it.Title, it.Audience = oldest.Title, oldest.Audience
-			if _, p, err := t.leads(oldest.Place); err != nil {
-				return err
-			} else if p.Arrival != nil {
-				it.Arrival = *p.Arrival
+		stays := map[string]bool{}
+		for _, ev := range kept {
+			stays[ev.Place] = true
+		}
+		for _, ev := range moved {
+			if !stays[ev.Place] {
+				t.forget(it)
+				break
 			}
+		}
+		if err := t.named(it, kept); err != nil {
+			return err
 		}
 		t.touch(it)
 
@@ -760,15 +807,6 @@ func (it *Item) tally(events []store.WorkEventRow) {
 			it.Severity = ev.Severity
 		}
 	}
-}
-
-func (it *Item) startedBy(events []store.WorkEventRow) bool {
-	for _, ev := range events {
-		if How(ev.How) == Started {
-			return true
-		}
-	}
-	return false
 }
 
 func (e *Engine) SetDelivery(ctx context.Context, eventID, delivery string) error {
