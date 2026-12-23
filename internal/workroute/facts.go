@@ -98,6 +98,9 @@ func FromBus(evt bus.Event) (Event, Skip) {
 	if !ev.Object {
 		ev.Mentions = mentioned(ev.Text)
 	}
+	if v, _ := evt.Payload[comms.PayloadSenderUnverified].(bool); v {
+		ev.Unverified = true
+	}
 	if ev.Unverified {
 		ev.named, ev.Mentions, ev.Refs = ev.Mentions, nil, nil
 	}
@@ -112,8 +115,7 @@ func fromChat(evt bus.Event) (Event, Skip) {
 	str := func(k string) string { s, _ := evt.Payload[k].(string); return strings.TrimSpace(s) }
 	from := first(in.From.Handle, in.From.ID)
 	name := first(str("chat_name"), from)
-	ev := Event{MessageID: in.ID, Text: in.Text, From: from, Where: in.Channel + " " + string(in.Audience) + " chat " + name,
-		Unverified: in.From.Unverified}
+	ev := Event{MessageID: in.ID, Text: in.Text, From: from, Where: in.Channel + " " + string(in.Audience) + " chat " + name}
 	ev.Event = work.Event{
 		ID: evt.ID, At: in.At, What: in.Channel + " message", Title: chatTitle(in.Channel, name, from),
 		Audience: in.Conversation.Key(),
