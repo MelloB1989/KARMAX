@@ -366,6 +366,32 @@ func TestARestartMidTurnRunsItOnceMore(t *testing.T) {
 	}
 }
 
+// A turn that takes its time to stop is waited for: starting beside it would
+// run its events again while it still answers them.
+func TestARestartWaitsForTheTurnThatIsEnding(t *testing.T) {
+	r := laneAgent(t, "0s", nil)
+	ending := make(chan struct{})
+	r.session.during = func(string) { <-ending }
+	r.send(says(operatorChat, "nearly there"))
+	r.waitTurns(1)
+	if err := r.a.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	go func() { r.restart(); close(started) }()
+	select {
+	case <-started:
+		t.Error("it started while its last turn was still running")
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(ending)
+	<-started
+	r.waitIdle()
+	if got := r.chats.all(); len(got) != 1 || len(r.session.turns()) != 1 {
+		t.Fatalf("answers %q in %d turns", got, len(r.session.turns()))
+	}
+}
+
 // With lanes switched off, what they had waiting goes to the recovery every
 // other turn uses.
 func TestSwitchingOffHandsBackWhatWaits(t *testing.T) {
