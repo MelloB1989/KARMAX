@@ -108,6 +108,32 @@ func TestAJoinNamesBothOwnersAndKeepsAMovedEpochGood(t *testing.T) {
 	}
 }
 
+// Two items of one owner, at the same epoch by chance: every epoch that led to
+// either still counts.
+func TestAJoinOfOneOwnersItemsKeepsEveryEpoch(t *testing.T) {
+	t.Parallel()
+	e, _ := worktest.New(t)
+	a, b, d, f := newItem(t, e, "a"), newItem(t, e, "b"), newItem(t, e, "d"), newItem(t, e, "f")
+	t1 := task("t1")
+	t1.Epoch = must(e.Claim(ctx, work.Claim{Item: a.ID, By: t1}))(t).Item.Epoch
+	joinIn(t, e, a, b)
+	want := joinIn(t, e, b, d).Epoch
+	for got := int64(0); got != want; {
+		if got > want {
+			t.Fatalf("epoch %d, past %d", got, want)
+		}
+		if got > 0 {
+			by := task("t1")
+			by.Epoch = got
+			must(e.Release(ctx, f.ID, by, work.Actor{}))(t)
+		}
+		got = must(e.Claim(ctx, work.Claim{Item: f.ID, By: task("t1")}))(t).Item.Epoch
+	}
+	joinIn(t, e, d, f)
+	step := "x"
+	must(e.Update(ctx, a.ID, t1, work.Change{NextStep: &step}))(t)
+}
+
 // joinIn joins two items of unmapped chats by mapping them to one company.
 func joinIn(t testing.TB, e *work.Engine, from, into work.Item) work.Item {
 	t.Helper()

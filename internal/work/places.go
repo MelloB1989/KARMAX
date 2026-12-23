@@ -731,9 +731,13 @@ func (t *tx) relink(links []link, from map[string]bool, live bool, moved map[str
 			}
 			t.relate(l.of, other, r.P, r.Event)
 		}
-		for i, n := range l.of.NotSame {
-			l.of.NotSame[i] = now(n)
+		var apart []string
+		for _, n := range l.of.NotSame {
+			if n = now(n); n != l.of.ID && !contains(apart, n) {
+				apart = append(apart, n)
+			}
 		}
+		l.of.NotSame = apart
 		t.touch(l.of)
 	}
 	if !live || len(moved) == 0 {
