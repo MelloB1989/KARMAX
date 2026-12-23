@@ -45,7 +45,7 @@ func (f *Fleet) closeNow(ctx context.Context, p ledger.Project, now time.Time) e
 
 // finishClose is the tick finishing a close that fleetd may have been stopped in the middle of.
 func (f *Fleet) finishClose(ctx context.Context, p ledger.Project, now time.Time) {
-	if a, err := f.db.LeadArchiveOf(p.ID); err == nil && a != nil && a.Closed.Equal(p.ClosedAt) && !a.Ended.IsZero() {
+	if a, err := f.db.LeadArchiveOf(p.ID); err == nil && thisClose(a, p) && !a.Ended.IsZero() {
 		return
 	}
 	mu := f.projLock(p.ID)
@@ -66,7 +66,7 @@ func (f *Fleet) finishCloseLocked(ctx context.Context, p ledger.Project, now tim
 		f.Log("ledger: lead archive %s: %v", p.ID, err)
 		return
 	}
-	if a != nil && !a.Closed.Equal(p.ClosedAt) {
+	if !thisClose(a, p) {
 		a = nil // the archive of an earlier close
 	}
 	if a != nil && !a.Ended.IsZero() {
@@ -85,9 +85,25 @@ func (f *Fleet) finishCloseLocked(ctx context.Context, p ledger.Project, now tim
 		a = &k
 	}
 	if lc, ok := f.leadDesk().(leadCloser); ok && p.Lead != "" {
-		if err := lc.End(ctx, p.Lead); err != nil && !errors.Is(err, desk.ErrNoSession) {
-			f.Log("project %s: ending %s: %v", p.ID, p.Lead, err)
+		s, foreign, err := f.leadSession(ctx, p)
+		switch {
+		case err != nil:
+			f.Log("project %s: the desk: %v", p.ID, err)
 			return
+		case foreign != "":
+			// Never end a session fleetd cannot prove is this lead: the desk also hosts the operator's own.
+			if !strings.Contains(a.Error, foreign) {
+				if err := f.db.SetLeadArchiveError(a.ID, strings.TrimPrefix(a.Error+"; "+foreign, "; ")); err != nil {
+					f.Log("ledger: lead archive %s: %v", p.ID, err)
+					return
+				}
+			}
+			f.alert(ctx, p.Lead, fmt.Sprintf("project %s closed, but fleetd left desk session %s running: %s", p.ID, p.Lead, foreign))
+		case s != nil:
+			if err := lc.End(ctx, p.Lead); err != nil && !errors.Is(err, desk.ErrNoSession) {
+				f.Log("project %s: ending %s: %v", p.ID, p.Lead, err)
+				return
+			}
 		}
 	}
 	if err := f.db.SetLeadArchiveEnded(a.ID, now); err != nil {
@@ -136,18 +152,14 @@ func (f *Fleet) keepLead(ctx context.Context, p ledger.Project, now time.Time) (
 	case p.Lead == "":
 		errs = append(errs, "the project has no lead")
 	default:
-		var s *fleetapi.DeskSession
-		if l, err := d.List(ctx, 0); err != nil {
+		s, foreign, err := f.leadSession(ctx, p)
+		switch {
+		case err != nil:
 			errs = append(errs, "the desk: "+err.Error())
-		} else {
-			for i := range l.Sessions {
-				if l.Sessions[i].Name == p.Lead {
-					s = &l.Sessions[i]
-				}
-			}
-			if s == nil {
-				errs = append(errs, "no desk session "+p.Lead)
-			}
+		case foreign != "":
+			errs = append(errs, foreign)
+		case s == nil:
+			errs = append(errs, "no desk session "+p.Lead)
 		}
 		if s != nil {
 			a.Session = s.Claude
@@ -368,4 +380,31 @@ func leadNames(p ledger.Project) []string {
 		return []string{leadName(p.ID)}
 	}
 	return []string{p.Lead, leadName(p.ID)}
+}
+
+// thisClose says a lead archive is of the project's current close: its time, and not reopened since.
+func thisClose(a *ledger.LeadArchive, p ledger.Project) bool {
+	return a != nil && a.Closed.Equal(p.ClosedAt) && a.Reopened.IsZero()
+}
+
+// leadSession is the desk session p.Lead names, nil when there is none. foreign says why one by that name is
+// not this project's lead (startLeadWith labels it "lead <id>"); fleetd neither reads nor ends such a session.
+func (f *Fleet) leadSession(ctx context.Context, p ledger.Project) (_ *fleetapi.DeskSession, foreign string, _ error) {
+	l, err := f.leadDesk().List(ctx, 0)
+	if err != nil {
+		return nil, "", err
+	}
+	want := []rune("lead " + p.ID)
+	if len(want) > 80 {
+		want = want[:80]
+	}
+	for i := range l.Sessions {
+		if s := &l.Sessions[i]; s.Name == p.Lead {
+			if strings.TrimSpace(s.Label) != strings.TrimSpace(string(want)) {
+				return nil, fmt.Sprintf("desk session %s is labelled %q, not %q: not this project's lead", p.Lead, s.Label, string(want)), nil
+			}
+			return s, "", nil
+		}
+	}
+	return nil, "", nil
 }

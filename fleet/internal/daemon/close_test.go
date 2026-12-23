@@ -39,7 +39,7 @@ func (d *closeDesk) List(context.Context, int) (fleetapi.DeskList, error) {
 	for _, c := range d.created {
 		if !slices.Contains(d.ended, c.Name) {
 			l.Sessions = slices.DeleteFunc(l.Sessions, func(s fleetapi.DeskSession) bool { return s.Name == c.Name })
-			l.Sessions = append(l.Sessions, fleetapi.DeskSession{Name: c.Name, Running: true, Claude: d.session, Busy: d.busy, Dir: c.Dir})
+			l.Sessions = append(l.Sessions, fleetapi.DeskSession{Name: c.Name, Running: true, Claude: d.session, Busy: d.busy, Dir: c.Dir, Label: c.Label})
 		}
 	}
 	return l, nil
@@ -251,5 +251,59 @@ func TestTheKeptConversationReadsBack(t *testing.T) {
 	g, _, _ := doneShop(t)
 	if _, err := g.LeadConversation("shop"); !errors.Is(err, ErrNoTask) {
 		t.Fatal(err)
+	}
+}
+
+// Review: the desk also hosts the operator's sessions; a session named like the lead but not labelled as this
+// project's lead is neither read nor ended, and the operator is told.
+func TestCloseNeverEndsASessionItCannotProveIsTheLead(t *testing.T) {
+	t.Parallel()
+	f, d, _ := doneShop(t)
+	d.session, d.transcript = sid, doneTranscript
+	d.fakeDesk.mu.Lock()
+	d.created[len(d.created)-1].Label = "my notes"
+	d.fakeDesk.mu.Unlock()
+	p, _ := f.db.Project("shop")
+	if err := f.closeNow(context.Background(), *p, t1); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.endedNames(); len(got) != 0 {
+		t.Fatalf("ended %q", got)
+	}
+	if calls := d.callList(); len(calls) != 0 {
+		t.Fatalf("read a foreign session: %q", calls)
+	}
+	a, _ := f.db.LeadArchiveOf("shop")
+	if a == nil || a.Ended.IsZero() || !strings.Contains(a.Error, `labelled "my notes", not "lead shop"`) || strings.Count(a.Error, "labelled") != 1 {
+		t.Fatalf("%+v", a)
+	}
+	o := f.notify.(*outbox)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if len(o.alerts) != 1 || !strings.Contains(o.alerts[0], "left desk session lead-shop running") {
+		t.Fatalf("%q", o.alerts)
+	}
+}
+
+// Review: close, reopen and close again within one second still ends the new lead.
+func TestASecondCloseInTheSameSecondEndsTheNewLead(t *testing.T) {
+	t.Parallel()
+	f, d, _ := closedDoneShop(t)
+	if _, err := f.ReopenProject(context.Background(), "shop", t1); err != nil {
+		t.Fatal(err)
+	}
+	f.Settle()
+	p, _ := f.db.Project("shop")
+	if err := f.closeNow(context.Background(), *p, t1); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.endedNames(); !slices.Equal(got, []string{"lead-shop"}) {
+		t.Fatalf("the reopened lead is still running: ended %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(f.leadsDir(), "shop.token")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the reopened lead's token was not revoked")
+	}
+	if a, _ := f.db.LeadArchiveOf("shop"); a == nil || !a.Reopened.IsZero() || a.Ended.IsZero() {
+		t.Fatalf("%+v", a)
 	}
 }
