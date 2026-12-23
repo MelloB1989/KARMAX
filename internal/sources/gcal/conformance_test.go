@@ -11,5 +11,5 @@ import (
 func TestGcalSourceConforms(t *testing.T) {
 	commstest.Run(t, nil, commstest.Gaps(map[comms.Capability]comms.Support{
 		comms.CapAudience: comms.Unsupported("a calendar event has no DM, mention or thread"),
-	}, "no fake calendar provider yet"))
+	}, "no fake provider for this source yet"))
 }

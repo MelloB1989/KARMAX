@@ -3,6 +3,7 @@ package comms
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"time"
 
@@ -37,6 +38,17 @@ type Message struct {
 	// AddressedToUs is true when the message speaks to KARMAX: a direct
 	// chat, a mention of KARMAX, or a reply to KARMAX.
 	AddressedToUs bool
+	// Done, when set, is called once the manager has handled the message:
+	// nil when it is stored and published (or was already), an error when the
+	// provider must deliver it again. An adapter that acknowledges its
+	// provider only after Done(nil) loses nothing to a crash or a failure.
+	Done func(error) `json:"-"`
+}
+
+// DurableAck reports whether inbound messages are acknowledged only once
+// stored and published (KARMAX_COMMS_DURABLE_ACK=1). Off by default.
+func DurableAck() bool {
+	return os.Getenv("KARMAX_COMMS_DURABLE_ACK") == "1"
 }
 
 // Attachment holds file data associated with a message.

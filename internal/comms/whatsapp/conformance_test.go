@@ -14,7 +14,23 @@ type wacliProvider struct{}
 
 func (wacliProvider) NoThreads() string { return "wacli does not say which message a reply quotes" }
 
-func (wacliProvider) Deliver(t *testing.T, it commstest.Item) (comms.InboundMessage, bool) {
+func (p wacliProvider) Deliver(t *testing.T, it commstest.Item) (comms.InboundMessage, bool) {
+	t.Helper()
+	w, m, ok := p.route(t, it)
+	if !ok {
+		return comms.InboundMessage{}, false
+	}
+	return comms.Envelope(w, m), true
+}
+
+func (p wacliProvider) Message(t *testing.T, it commstest.Item) (comms.Message, bool) {
+	t.Helper()
+	_, m, ok := p.route(t, it)
+	return m, ok
+}
+
+// route posts the item as wacli would and returns what reached the inbox.
+func (wacliProvider) route(t *testing.T, it commstest.Item) (*WhatsAppChannel, comms.Message, bool) {
 	t.Helper()
 	w := New(it.Account, "/nonexistent/wacli", "", "", zap.NewNop())
 	chat, sender := it.Chat+"@newsletter", it.Sender+"@s.whatsapp.net"
@@ -24,7 +40,11 @@ func (wacliProvider) Deliver(t *testing.T, it commstest.Item) (comms.InboundMess
 	case comms.AudienceGroup:
 		chat = it.Chat + "@g.us"
 	}
-	body, _ := json.Marshal(map[string]any{"event": "incoming_message", "payload": map[string]any{
+	event := "incoming_message"
+	if it.FromUs {
+		event = "outgoing_message"
+	}
+	body, _ := json.Marshal(map[string]any{"event": event, "payload": map[string]any{
 		"chat": map[string]any{"jid": chat, "is_group": it.Audience == comms.AudienceGroup},
 		"message": map[string]any{"id": it.ID, "chat_jid": chat, "sender_jid": sender, "content": it.Text,
 			"mentions_me": it.Mention},
@@ -36,9 +56,9 @@ func (wacliProvider) Deliver(t *testing.T, it commstest.Item) (comms.InboundMess
 	w.routeEvent(env)
 	select {
 	case m := <-w.inbox:
-		return comms.Envelope(w, m), true
+		return w, m, true
 	default:
-		return comms.InboundMessage{}, false
+		return w, comms.Message{}, false
 	}
 }
 
@@ -47,6 +67,10 @@ func TestWhatsAppConforms(t *testing.T) {
 		comms.CapAccounts:        comms.Supported(),
 		comms.CapAudience:        comms.Supported(),
 		comms.CapUnknownAudience: comms.Supported(),
+		comms.CapRedelivery:      comms.Supported(),
 		comms.CapDurableAck:      comms.Unsupported("the webhook answers 200 before the message is stored"),
+		comms.CapOrdering:        comms.Supported(),
+		comms.CapNoSelfTurn:      comms.Supported(),
+		comms.CapFullInbox:       comms.Unsupported("a full inbox drops the message after answering 200"),
 	}, commstest.NotChecked))
 }
