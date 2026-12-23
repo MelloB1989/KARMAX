@@ -12,7 +12,7 @@ import (
 // WriteReport prints a run as a table of numbers, then the failing case ids by
 // category. It prints no text from a prompt or a fact.
 func WriteReport(out io.Writer, r *Result) error {
-	fmt.Fprintf(out, "set %s: %d cases, %d visibility pairs\n\n", r.Set, r.Cases, r.Pairs)
+	fmt.Fprintf(out, "backend %s; set %s: %d cases, %d visibility pairs\n\n", r.backend(), r.Set, r.Cases, r.Pairs)
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "surface\tforbidden\trequired\tsuperseded\tabstains\twithheld\terrors\ttokens p90")
 	for _, s := range r.Surfaces {
@@ -28,6 +28,28 @@ func WriteReport(out io.Writer, r *Result) error {
 	}
 	if err := tw.Flush(); err != nil {
 		return err
+	}
+	for _, s := range r.Surfaces {
+		if s.Skip != "" || len(s.Required) == 0 {
+			continue
+		}
+		fmt.Fprintf(out, "\n%s required by category, and why each miss:\n", s.Name)
+		tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(tw, "  category\trequired\t"+strings.Join(MissReasons, "\t"))
+		for _, cat := range Categories {
+			rc, ok := s.Required[cat]
+			if !ok {
+				continue
+			}
+			row := fmt.Sprintf("  %s\t%d/%d", cat, rc.Hit, rc.Total)
+			for _, why := range MissReasons {
+				row += fmt.Sprintf("\t%d", len(s.Misses[cat][why]))
+			}
+			fmt.Fprintln(tw, row)
+		}
+		if err := tw.Flush(); err != nil {
+			return err
+		}
 	}
 	for _, s := range r.Surfaces {
 		if len(s.Unstable) > 0 {

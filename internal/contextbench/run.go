@@ -14,12 +14,32 @@ import (
 // Result is one bench run: ids and numbers only, never the text of a prompt
 // or a fact.
 type Result struct {
-	Set      string          `json:"set"`
+	Set string `json:"set"`
+	// Backend is the memory the builders searched: BackendLocal or
+	// BackendGitLoom.
+	Backend  string          `json:"backend"`
 	Started  time.Time       `json:"started"`
 	Cases    int             `json:"cases"`
 	Pairs    int             `json:"pairs"`
 	Repeat   int             `json:"repeat"`
 	Surfaces []SurfaceResult `json:"surfaces"`
+}
+
+// Memory backends a run can search.
+const (
+	// BackendLocal is KARMAX's own store, searched by its keyword fallback.
+	BackendLocal = "local"
+	// BackendGitLoom is a GitLoom instance, as production searches.
+	BackendGitLoom = "gitloom"
+)
+
+// backend is the run's backend; a run saved before backends were named was
+// local.
+func (r *Result) backend() string {
+	if r.Backend == "" {
+		return BackendLocal
+	}
+	return r.Backend
 }
 
 // Options tune a run.
@@ -32,7 +52,9 @@ type Options struct {
 	// below 1 means 1. A builder that breaks ties at random fails a case only
 	// some of the time.
 	Repeat int
-	Log    *zap.Logger
+	// GitLoom runs against a throwaway GitLoom instead of KARMAX's own store.
+	GitLoom *GitLoom
+	Log     *zap.Logger
 }
 
 // envMu serialises runs: a run points the process's HOME, PATH and proxy at
@@ -48,7 +70,15 @@ var envMu sync.Mutex
 func Run(ctx context.Context, s *Set, o Options) (*Result, error) {
 	envMu.Lock()
 	defer envMu.Unlock()
-	w, err := NewWorld(s, o.Log)
+	backend := BackendLocal
+	var w *World
+	var err error
+	if o.GitLoom != nil {
+		backend = BackendGitLoom
+		w, err = newGitLoomWorld(ctx, s, o.GitLoom, o.Log)
+	} else {
+		w, err = NewWorld(s, o.Log)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +112,7 @@ func Run(ctx context.Context, s *Set, o Options) (*Result, error) {
 	for _, n := range o.Only {
 		only[strings.TrimSpace(n)] = true
 	}
-	r := &Result{Set: s.Name, Started: time.Now().UTC().Truncate(time.Second), Cases: len(s.Cases), Pairs: s.Pairs(), Repeat: max(o.Repeat, 1)}
+	r := &Result{Set: s.Name, Backend: backend, Started: time.Now().UTC().Truncate(time.Second), Cases: len(s.Cases), Pairs: s.Pairs(), Repeat: max(o.Repeat, 1)}
 	for _, sf := range surfaces {
 		if len(only) > 0 && !only[sf.Name()] {
 			continue
@@ -90,14 +120,22 @@ func Run(ctx context.Context, s *Set, o Options) (*Result, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		r.Surfaces = append(r.Surfaces, scoreSurface(s, sf.Name(), o.Repeat, func(c Case) (string, error) {
+		r.Surfaces = append(r.Surfaces, scoreSurface(s, sf.Name(), o.Repeat, func(c Case) (string, *Trace, error) {
 			cw, err := w.Fork()
 			if err != nil {
-				return "", err
+				return "", nil, err
 			}
 			defer cw.Close()
 			defer setEnv(map[string]string{"HOME": cw.Home})()
-			return sf.Build(ctx, cw, c)
+			if w.tracer != nil {
+				w.tracer.start()
+			}
+			text, err := sf.Build(ctx, cw, c)
+			var tr *Trace
+			if w.tracer != nil {
+				tr = w.tracer.finish()
+			}
+			return text, tr, err
 		}))
 	}
 	return r, nil
