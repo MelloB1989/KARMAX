@@ -165,3 +165,13 @@ func TestPickRouteTakesTheRepo(t *testing.T) {
 		t.Errorf("calls = %v", f.calls)
 	}
 }
+
+func TestRunRefusesARepoThatIsNotAPlainName(t *testing.T) {
+	_, h := setup(t)
+	for repo, code := range map[string]int{"--brief-file": 400, "-x": 400, "a/b": 400, "..": 400, ".": 400, "a b": 400,
+		"KARMAX": 200, "my-app.v2": 200, ".github": 200} {
+		if rec := do(t, h, "POST", "/v1/run", "full", `{"brief":"x","repo":"`+repo+`"}`); rec.Code != code {
+			t.Errorf("repo %q: %d %s", repo, rec.Code, rec.Body)
+		}
+	}
+}
