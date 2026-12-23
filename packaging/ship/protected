@@ -1,0 +1,14 @@
+# What KARMAX may not change in itself. A ship that touches one of these is
+# refused and the operator is told. A directory ends in "/".
+# Its checker, prompt, versions and switches.
+internal/selfcare/
+internal/runtime/selfcarehost.go
+internal/store/selfcare_store.go
+internal/store/migrations_selfcare.go
+cmd/karmax/probe_cmd.go
+# This step and its limits.
+packaging/ship/
+# The secret filter and what is fenced as untrusted.
+internal/safety/
+# The record of work: gone_when, who owns what, and the company map.
+internal/work/
