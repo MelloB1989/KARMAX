@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
@@ -160,6 +161,10 @@ func roughAge(d time.Duration) string {
 func isOperatorTurn(evt bus.Event, isOperatorChat func(agentID, chatID string) bool) bool {
 	switch evt.Kind {
 	case bus.EventCommsMessage:
+		// A channel that checks no token takes any chat id a caller writes.
+		if unverified, _ := evt.Payload[comms.PayloadSenderUnverified].(bool); unverified {
+			return false
+		}
 		chatID, _ := evt.Payload["channel_id"].(string)
 		return chatID != "" && isOperatorChat(evt.AgentID, chatID)
 	case "api.chat":

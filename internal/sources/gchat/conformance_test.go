@@ -12,7 +12,13 @@ import (
 // fakeChatAPI turns an item into the space and message the Chat API lists.
 type fakeChatAPI struct{}
 
-func (fakeChatAPI) Deliver(t *testing.T, it commstest.Item) (comms.InboundMessage, bool) {
+func (p fakeChatAPI) Deliver(t *testing.T, it commstest.Item) (comms.InboundMessage, bool) {
+	t.Helper()
+	e, _ := p.Event(t, it)
+	return comms.InboundFromEvent(e.BusEvent("agent"))
+}
+
+func (fakeChatAPI) Event(t *testing.T, it commstest.Item) (sources.Event, bool) {
 	t.Helper()
 	w := New(Config{}, nil, nil, sources.Seen{})
 	me := Me{User: "users/me", Name: "Me"}
@@ -31,8 +37,7 @@ func (fakeChatAPI) Deliver(t *testing.T, it commstest.Item) (comms.InboundMessag
 	if it.Thread != "" {
 		m.Thread = sp.Name + "/threads/" + it.Thread
 	}
-	e := w.event(it.Account, me, sp, m, Person{Name: it.Sender})
-	return comms.InboundFromEvent(e.BusEvent("agent"))
+	return w.event(it.Account, me, sp, m, Person{Name: it.Sender}), true
 }
 
 func TestGoogleChatSourceConforms(t *testing.T) {
@@ -40,5 +45,10 @@ func TestGoogleChatSourceConforms(t *testing.T) {
 		comms.CapAccounts:        comms.Supported(),
 		comms.CapAudience:        comms.Supported(),
 		comms.CapUnknownAudience: comms.Supported(),
+		comms.CapRedelivery:      comms.Supported(),
+		comms.CapDurableAck:      comms.Supported(),
+		comms.CapOrdering:        comms.Supported(),
+		comms.CapNoSelfTurn:      comms.Unsupported("the own-message filter is in the poll, which the suite cannot drive yet"),
+		comms.CapFullInbox:       comms.Unsupported(sources.NoInbox),
 	}, commstest.NotChecked))
 }

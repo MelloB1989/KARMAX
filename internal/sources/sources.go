@@ -10,6 +10,7 @@
 package sources
 
 import (
+	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
@@ -113,8 +114,22 @@ func (e Event) BusEvent(agentID string) bus.Event {
 		ev.Payload[comms.PayloadThread] = e.Thread
 	}
 	ev = bus.WithConversation(ev, e.Conversation)
+	if comms.DurableAck() {
+		// The same item always has the same id, so publishing it again
+		// after a crash between publishing and marking it seen is a no-op.
+		ev.ID = EventID(e)
+	}
 	ev.Meta = map[string]string{"source": e.Source, "account": e.Account}
 	return ev
+}
+
+// NoInbox is why a polling source has no full-inbox check: it has no inbox;
+// it reads at its own pace and an unread item waits at the provider.
+const NoInbox = "a poller has no inbox: an unread item waits at the provider"
+
+// EventID is an item's bus id: its source, account and key.
+func EventID(e Event) string {
+	return "src:" + e.Source + ":" + strings.ToLower(e.Account) + ":" + e.Key
 }
 
 // WatchedSince is the event as seen by KARMAX watching its account since
