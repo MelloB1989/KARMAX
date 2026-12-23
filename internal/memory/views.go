@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -132,7 +132,7 @@ func (m *Manager) Older(ctx context.Context, cutoff time.Time, limit int) ([]Mem
 			out = append(out, e)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	slices.SortFunc(out, func(a, b MemoryEntry) int { return newestFirst(a.CreatedAt, b.CreatedAt, a.ID, b.ID) })
 	if len(out) > limit {
 		out = out[:limit]
 	}
@@ -144,6 +144,12 @@ func (m *Manager) Load(ctx context.Context, handle string) (*MemoryEntry, error)
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()
+	if out := remote.outboxed(); out != nil {
+		if r, ok, err := out.byID(handle); ok || err != nil {
+			r.entry.ID, r.entry.Content = r.ID, r.body()
+			return &r.entry, err
+		}
+	}
 	if remote != nil {
 		return remote.load(ctx, handle)
 	}
@@ -171,13 +177,46 @@ func (m *Manager) Update(ctx context.Context, handle, content string) error {
 	if err := safety.CheckWrite(content); err != nil {
 		return err
 	}
+	defer m.answers.drop()
+	content = safety.Mask(content)
+	src := m.sourceOfEdit(ctx, handle)
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()
-	if remote != nil {
-		return remote.update(ctx, handle, content)
+	if out := remote.queueing(); out != nil && !strings.Contains(handle, "#") {
+		path, was, err := m.queuedTarget(ctx, remote, out, handle)
+		if err == nil && path != "" {
+			kind := rowWhole
+			if strings.HasPrefix(handle, outboxID) {
+				kind = rowFact
+			}
+			_, err = out.queue(m, kind, path, edit(content, src), was, nil)
+		}
+		if err != nil || path != "" {
+			return err
+		}
 	}
-	return m.db.UpdateMemoryEntry(handle, content)
+	if remote != nil {
+		if err := remote.update(ctx, handle, content, src); err != nil {
+			return err
+		}
+	} else if err := m.db.UpdateMemoryEntry(handle, content); err != nil {
+		return err
+	}
+	m.recordSource(handle, content, src)
+	return nil
+}
+
+// edit is the entry of a fact that only changes its words.
+func edit(content string, src Source) MemoryEntry {
+	now := time.Now()
+	return MemoryEntry{Role: roleEdit, Content: content, CreatedAt: now, OccurredAt: now, Source: src}
+}
+
+// sourceOfEdit is where a reworded fact comes from: the fact it replaces and
+// whoever is changing it, for the narrower of their audiences.
+func (m *Manager) sourceOfEdit(ctx context.Context, handle string) Source {
+	return Narrowest(m.SourceOfFacts([]string{handle}), SourceFrom(ctx))
 }
 
 // ForgetFact removes a memory only when the handle addresses ONE fact, and
@@ -193,6 +232,9 @@ func (m *Manager) Update(ctx context.Context, handle, content string) error {
 // answered a one-line question and would have no idea what went with it. So the
 // coarse case keeps the memory and says so, and the caller tells them.
 func (m *Manager) ForgetFact(ctx context.Context, handle string) (bool, error) {
+	if isNote(handle) {
+		return true, m.forgetNote(ctx, handle)
+	}
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()
@@ -201,7 +243,7 @@ func (m *Manager) ForgetFact(ctx context.Context, handle string) (bool, error) {
 		return true, m.db.DeleteMemoryEntry(handle)
 	}
 
-	stored, err := remote.load(ctx, handle)
+	stored, err := m.Load(ctx, handle)
 	if err != nil {
 		return false, err
 	}
@@ -211,7 +253,7 @@ func (m *Manager) ForgetFact(ctx context.Context, handle string) (bool, error) {
 	if CountFacts(stored.Content) > 1 {
 		return false, nil
 	}
-	return true, remote.forget(ctx, handle)
+	return true, m.forget(ctx, handle)
 }
 
 // Correct records a correction to a memory, and reports whether it replaced
@@ -227,18 +269,42 @@ func (m *Manager) Correct(ctx context.Context, handle, content string) (replaced
 	if err := safety.CheckWrite(content); err != nil {
 		return false, err
 	}
+	defer m.answers.drop()
+	content = safety.Mask(content)
+	src := m.sourceOfEdit(ctx, handle)
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()
 	if remote == nil {
 		return true, m.db.UpdateMemoryEntry(handle, content)
 	}
+	if out := remote.queueing(); out != nil {
+		path, was, err := m.queuedTarget(ctx, remote, out, handle)
+		if err != nil {
+			return false, err
+		}
+		if path != "" {
+			var hist *store.MemoryHistoryRow
+			if len(was) > 1 {
+				was = nil // several facts: added beside them
+			} else {
+				hist = m.historyRow(path, was[0], content, WhyCorrected, src)
+			}
+			_, err := out.queue(m, rowFact, path, edit(content, src), was, hist)
+			return len(was) > 0, err
+		}
+	}
+	defer func() {
+		if err == nil {
+			m.recordSource(handle, content, src)
+		}
+	}()
 
 	// One fact inside a document: the corrected statement joins the document
 	// and the old section leaves it. Writing the correction AT the section
 	// handle would name a file "x.md#slug", which the store refuses.
 	if file, _, ok := splitSectionPath(handle); ok {
-		if err := remote.append(ctx, file, content); err != nil {
+		if err := remote.append(ctx, file, content, src); err != nil {
 			return false, err
 		}
 		if err := remote.forget(ctx, handle); err != nil && !errors.Is(err, ErrNotStored) {
@@ -252,9 +318,9 @@ func (m *Manager) Correct(ctx context.Context, handle, content string) (replaced
 		return false, err
 	}
 	if stored == nil || CountFacts(stored.Content) <= 1 {
-		return true, remote.update(ctx, handle, content)
+		return true, remote.update(ctx, handle, content, src)
 	}
-	return false, remote.append(ctx, handle, content)
+	return false, remote.append(ctx, handle, content, src)
 }
 
 // CountFacts reports how many separate facts a memory's markdown holds.
@@ -407,7 +473,7 @@ func (g *gitloomBackend) load(ctx context.Context, path string) (*MemoryEntry, e
 }
 
 // append adds a correction to a memory as a new section, keeping the rest.
-func (g *gitloomBackend) append(ctx context.Context, path, content string) error {
+func (g *gitloomBackend) append(ctx context.Context, path, content string, src Source) error {
 	cctx, cancel := context.WithTimeout(ctx, g.cfg.Timeout)
 	defer cancel()
 
@@ -427,7 +493,7 @@ func (g *gitloomBackend) append(ctx context.Context, path, content string) error
 		g.skipped(path)
 		return nil
 	}
-	merged.Tags = unionTags(userTags(existing), nil)
+	merged.Tags = settleAudience(unionTags(userTags(existing), nil), existing, src)
 	merged.Cues = unionStrings(existing.Cues, merged.Cues, 5)
 	merged.Related = unionStrings(existing.Related, merged.Related, 32)
 	merged.Confidence = existing.Confidence
@@ -438,7 +504,7 @@ func (g *gitloomBackend) append(ctx context.Context, path, content string) error
 }
 
 // update rewrites one memory's text, keeping its metadata.
-func (g *gitloomBackend) update(ctx context.Context, path, content string) error {
+func (g *gitloomBackend) update(ctx context.Context, path, content string, src Source) error {
 	cctx, cancel := context.WithTimeout(ctx, g.cfg.Timeout)
 	defer cancel()
 
@@ -455,7 +521,7 @@ func (g *gitloomBackend) update(ctx context.Context, path, content string) error
 	}
 	m := gitloom.NewMemory{Path: path, Content: content}
 	if existing != nil {
-		m.Tags, m.Cues, m.Related = userTags(existing), existing.Cues, existing.Related
+		m.Tags, m.Cues, m.Related = settleAudience(userTags(existing), existing, src), existing.Cues, existing.Related
 		m.Confidence = existing.Confidence
 		if !existing.OccurredAt.IsZero() {
 			m.OccurredAt = gitloom.At(existing.OccurredAt)
@@ -522,5 +588,5 @@ func firstNonEmpty(vals ...string) string {
 
 // SortByOldest orders entries stalest-first, which is what a review wants.
 func SortByOldest(entries []MemoryEntry) {
-	sort.Slice(entries, func(i, j int) bool { return entries[i].CreatedAt.Before(entries[j].CreatedAt) })
+	slices.SortFunc(entries, func(a, b MemoryEntry) int { return newestFirst(b.CreatedAt, a.CreatedAt, a.ID, b.ID) })
 }

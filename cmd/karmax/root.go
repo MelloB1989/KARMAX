@@ -46,6 +46,7 @@ func newRootCmd() *cobra.Command {
 		sessionCmd(),
 		claudeCmd(),
 		taskCmd(),
+		workCmd(),
 		callCmd(),
 		callsCmd(),
 		connectorsCmd(),

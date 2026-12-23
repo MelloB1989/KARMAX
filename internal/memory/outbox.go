@@ -1,0 +1,938 @@
+package memory
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	gitloom "github.com/GitLoomHQ/gitloom-go/gitloom"
+	"github.com/MelloB1989/karmax/internal/safety"
+	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/google/uuid"
+	"go.uber.org/zap"
+)
+
+// The outbox: memory writes that survive GitLoom being down, slow or wrong.
+//
+// GitLoom answers a write with "accepted" and applies it later, and a write
+// it then fails to apply is gone without a word: 414 were, before anyone
+// looked. So a write is kept here first, and is only called saved once an
+// exact read of the document shows it.
+//
+// A row is one change to one fact: the facts it removes (was) and the fact it
+// adds, if any. It never holds a document. The sender folds every unsaved row
+// of a document onto the newest copy at the moment it posts, so a post cannot
+// carry an old copy over newer facts, and posting a row twice changes nothing.
+//
+// Until a row is saved, everything KARMAX reads or builds on sees it: see over
+// (documents) and overlay (search results).
+
+const (
+	// postsAMinute is GitLoom's share for KARMAX: it applies about four writes
+	// a minute, one at a time.
+	postsAMinute = 2
+	// keepDone is how long a finished row stays, to answer "did it land".
+	keepDone  = 7 * 24 * time.Hour
+	stuckTime = time.Hour
+	dueBatch  = 200
+)
+
+const (
+	rowFact = "fact"
+	// rowWhole replaces the whole text of a document.
+	rowWhole = "whole"
+	// rowLog is a loop's line that has not been given a part of its log yet.
+	rowLog = "log"
+)
+
+// outboxID starts the handle of a memory that is not in the store yet.
+const outboxID = "mo_"
+
+// OutboxFromEnv is KARMAX_MEMORY_OUTBOX.
+func OutboxFromEnv() bool { return strings.TrimSpace(os.Getenv("KARMAX_MEMORY_OUTBOX")) == "1" }
+
+// OutboxStatus is the condition of memory writes. StuckSince is when the
+// oldest failure still going on began, zero for none; an hour is a fault.
+type OutboxStatus struct {
+	On          bool      `json:"on"`
+	Unsaved     int       `json:"unsaved"`
+	StuckSince  time.Time `json:"stuck_since,omitzero"`
+	Quarantined int       `json:"quarantined"`
+	// Quarantine names the first few refused writes and why, without their text.
+	Quarantine []string `json:"quarantine,omitempty"`
+}
+
+type outbox struct {
+	db      *store.Store
+	log     *zap.Logger
+	backend func(agentID, namespace string) *gitloomBackend
+	now     func() time.Time
+	wake    chan struct{}
+	// accept is the switch. Off, rows left from when it was on still go out.
+	accept bool
+
+	step     sync.Mutex // one step at a time; guards the next four
+	posts    []time.Time
+	failures int
+	toldAt   time.Time
+	pruned   time.Time
+
+	seq atomic.Int64
+	// some is false when no row is unsaved, so that a read need not ask.
+	some atomic.Bool
+
+	// cache is each namespace's unsaved rows, dropped at every change.
+	cmu   sync.Mutex
+	cache map[string][]row
+	epoch int
+}
+
+// queueing is the outbox when new writes go through it.
+func (g *gitloomBackend) queueing() *outbox {
+	if g == nil || g.out == nil || !g.out.accept {
+		return nil
+	}
+	return g.out
+}
+
+// outboxed is the outbox when anything is, or may be, in it.
+func (g *gitloomBackend) outboxed() *outbox {
+	if g == nil || g.out == nil || !g.out.accept && !g.out.some.Load() {
+		return nil
+	}
+	return g.out
+}
+
+// row is a stored row, read.
+type row struct {
+	store.MemoryOutboxRow
+	entry MemoryEntry // no Content when the row only removes
+	was   []string
+}
+
+func (r row) adds() bool { return strings.TrimSpace(r.entry.Content) != "" }
+
+// body is the fact as it is written into the document.
+func (r row) body() string { return strings.TrimSpace(prefixRe.ReplaceAllString(r.entry.Content, "")) }
+
+// added are the facts a row puts in the document: usually its body, but a
+// body with sections is several.
+func (r row) added() []string {
+	if !r.adds() {
+		return nil
+	}
+	return textsOf(r.body())
+}
+
+func readRows(in []store.MemoryOutboxRow) []row {
+	out := make([]row, 0, len(in))
+	for _, r := range in {
+		v := row{MemoryOutboxRow: r}
+		if json.Unmarshal([]byte(r.Entry), &v.entry) == nil && json.Unmarshal([]byte(r.Old), &v.was) == nil {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func newOutbox(db *store.Store, log *zap.Logger, accept bool, backend func(agentID, namespace string) *gitloomBackend) (*outbox, error) {
+	o := &outbox{db: db, log: log, backend: backend, accept: accept, now: time.Now, wake: make(chan struct{}, 1), cache: map[string][]row{}}
+	unsaved, _, _, _, err := db.MemoryOutboxCounts()
+	o.some.Store(unsaved > 0 || err != nil)
+	return o, err
+}
+
+// queue keeps one change until the store shows it. was are the facts it
+// removes; an entry without content only removes.
+func (o *outbox) queue(m *Manager, kind, path string, e MemoryEntry, was []string, hist *store.MemoryHistoryRow) (string, error) {
+	now := o.now()
+	// Increasing even within one nanosecond, as rows apply in this order.
+	seq := o.seq.Add(1)
+	if t := now.UnixNano(); t > seq {
+		o.seq.CompareAndSwap(seq, t)
+		seq = max(t, o.seq.Load())
+	}
+	unsaved, err := o.unsaved(m.namespace)
+	if err != nil {
+		return "", err
+	}
+	later := row{entry: e, was: was}
+	var moot []string
+	for _, u := range unsaved {
+		if u.Path != path || !mootBy(u, later) {
+			continue
+		}
+		moot = append(moot, u.ID)
+		if e.Role == roleEdit {
+			// The fact it rewords was never stored, so it brings the rest too.
+			full := u.entry
+			full.Content, full.Source, full.OccurredAt = e.Content, e.Source, e.OccurredAt
+			e, later.entry = full, full
+		}
+	}
+	entry, err := json.Marshal(e)
+	if err != nil {
+		return "", err
+	}
+	old, _ := json.Marshal(was)
+	r := store.MemoryOutboxRow{ID: outboxID + uuid.New().String(), Namespace: m.namespace, AgentID: m.agentID, Path: path, Kind: kind,
+		Seq: seq, Priority: priorityOf(e, now), Entry: string(entry), Old: string(old), Status: store.OutboxPending,
+		NextAt: now.UnixMilli(), CreatedAt: now.UnixMilli()}
+	var src *store.MemorySourceRow
+	if later.adds() {
+		src = m.sourceRow(path, later.body(), e.Source, now)
+	}
+	// Before the row exists: a reader that looks between the two asks for nothing.
+	o.some.Store(true)
+	err = o.db.AddMemoryOutbox(r, moot, src, hist)
+	o.changed()
+	if err != nil {
+		return "", err
+	}
+	select {
+	case o.wake <- struct{}{}:
+	default:
+	}
+	return r.ID, nil
+}
+
+// priorityOf sends live facts first, then a backfill's, then loops' logs.
+func priorityOf(e MemoryEntry, now time.Time) int {
+	switch {
+	case IsLoopLog(e):
+		return 2
+	case !e.OccurredAt.IsZero() && now.Sub(e.OccurredAt) > 24*time.Hour:
+		return 1
+	}
+	return 0
+}
+
+// mootBy reports that nothing of u is left to do once later applies: the fact
+// it adds is removed again and it removes nothing itself, or the other way
+// round.
+func mootBy(u, later row) bool {
+	if !u.adds() && later.adds() {
+		// A forget of what is now said again.
+		again := factHash(later.body())
+		return !slices.ContainsFunc(u.was, func(t string) bool { return factHash(t) != again })
+	}
+	gone, back := hashesOf(later.was), hashesOf(later.added())
+	return u.adds() && len(u.was) == 0 && u.Kind == rowFact &&
+		!slices.ContainsFunc(u.added(), func(t string) bool { return !gone[factHash(t)] || back[factHash(t)] })
+}
+
+// unsaved are a namespace's rows the store does not show yet, oldest first.
+func (o *outbox) unsaved(namespace string) ([]row, error) {
+	if !o.some.Load() {
+		return nil, nil
+	}
+	o.cmu.Lock()
+	rows, ok := o.cache[namespace]
+	epoch := o.epoch
+	o.cmu.Unlock()
+	if ok {
+		return slices.Clone(rows), nil
+	}
+	stored, err := o.db.UnsavedMemory(namespace)
+	if err != nil {
+		return nil, err
+	}
+	rows = readRows(stored)
+	o.cmu.Lock()
+	if o.epoch == epoch {
+		o.cache[namespace] = rows
+	}
+	o.cmu.Unlock()
+	return slices.Clone(rows), nil
+}
+
+func (o *outbox) changed() {
+	o.cmu.Lock()
+	o.cache = map[string][]row{}
+	o.epoch++
+	o.cmu.Unlock()
+}
+
+// removed are the facts queued to leave one document.
+func (o *outbox) removed(namespace, path string) []string {
+	rows, err := o.unsaved(namespace)
+	if err != nil {
+		return nil // over and overlay say so
+	}
+	var was []string
+	for _, r := range forPath(rows, path) {
+		was = append(was, r.was...)
+		back := hashesOf(r.added()) // said again since
+		was = slices.DeleteFunc(was, func(t string) bool { return back[factHash(t)] })
+	}
+	return was
+}
+
+// queued are the facts on their way to a namespace, oldest first.
+func (o *outbox) queued(namespace string) []MemoryEntry {
+	rows, err := o.unsaved(namespace)
+	if err != nil {
+		o.log.Warn("memory: could not read what is queued", zap.Error(err))
+	}
+	return queuedEntries(rows)
+}
+
+func forPath(rows []row, path string) []row {
+	return slices.DeleteFunc(slices.Clone(rows), func(r row) bool { return r.Path != path })
+}
+
+// over is a document with everything queued for it applied. existing and err
+// are what the store answered: a document, or that there is none.
+func (o *outbox) over(g *gitloomBackend, path string, existing *gitloom.StoredMemory, err error) (*gitloom.StoredMemory, error) {
+	if strings.Contains(path, "#") {
+		return existing, err
+	}
+	rows, rerr := o.unsaved(g.local)
+	if rerr != nil {
+		o.log.Warn("memory: could not read what is queued; showing what is stored", zap.Error(rerr))
+		return existing, err
+	}
+	if rows = forPath(rows, path); len(rows) == 0 {
+		return existing, err
+	}
+	if err != nil {
+		existing = nil
+	}
+	m, occurred := foldRows(existing, path, rows, g.loc)
+	if strings.TrimSpace(m.Content) == "" {
+		return nil, &gitloom.APIError{Status: 404, Code: "not_found", Message: "forgotten"}
+	}
+	got := asStored(m, occurred, o.now())
+	if existing != nil {
+		got.Title, got.Tier, got.CreatedAt = existing.Title, existing.Tier, existing.CreatedAt
+	}
+	return &got, nil
+}
+
+// foldRows applies rows in order to a document, nil for none yet. An empty
+// result is a document with no fact left in it.
+func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time.Location) (gitloom.NewMemory, time.Time) {
+	var doc *gitloom.StoredMemory
+	if existing != nil {
+		c := *existing
+		doc = &c
+	}
+	for _, r := range rows {
+		if !r.adds() {
+			if doc != nil {
+				doc.Content, _ = removeFacts(doc.Content, r.was)
+				if strings.TrimSpace(doc.Content) == "" {
+					doc = nil
+				}
+			}
+			continue
+		}
+		m := ToGitLoom(r.entry, path, nil)
+		if r.entry.Role == roleEdit {
+			// Only the words change: the rest is the document's own.
+			m.Tags, m.Cues, m.Confidence = nil, nil, 0
+		}
+		at := EventTime(r.entry)
+		var got gitloom.StoredMemory
+		if doc == nil {
+			m.Tags = settleAudience(m.Tags, nil, r.entry.Source)
+			got = asStored(m, at, time.Now())
+		} else {
+			merged, occurred, _ := foldOnto(doc, m, at, loc, r.was, r.entry.Source)
+			if r.Kind == rowWhole {
+				merged.Content = m.Content
+			}
+			got = asStored(merged, occurred, time.Now())
+		}
+		doc = &got
+	}
+	if doc == nil {
+		return gitloom.NewMemory{Path: path}, time.Time{}
+	}
+	m := gitloom.NewMemory{Path: path, Content: doc.Content, Tags: userTags(doc), Cues: doc.Cues, Related: doc.Related,
+		Confidence: doc.Confidence, TTL: ttlLeft(doc.ExpiresAt)}
+	if !doc.OccurredAt.IsZero() {
+		m.OccurredAt = gitloom.At(doc.OccurredAt)
+	}
+	return m, doc.OccurredAt
+}
+
+// roleEdit marks an entry that only rewords a fact.
+const roleEdit = "edit"
+
+// touches are the facts a row adds or removes.
+func (r row) touches() map[string]bool {
+	out := hashesOf(r.was)
+	maps.Copy(out, hashesOf(r.added()))
+	return out
+}
+
+// shown reports which rows of one document the store's copy already agrees
+// with, counting only what no later row changes again. doc is "" for none.
+func shown(rows []row, doc string) []bool {
+	stored := map[string]bool{}
+	for _, f := range splitFacts(doc) {
+		stored[factHash(f.text())] = true
+	}
+	type want struct{ present, last bool }
+	out := make([]bool, len(rows))
+	settled := map[string]bool{} // facts a later row decides
+	for i := len(rows) - 1; i >= 0; i-- {
+		r, ok := rows[i], true
+		for _, text := range r.added() {
+			h := factHash(text)
+			if !settled[h] && !stored[h] && !strings.Contains(doc, text) {
+				ok = false
+			}
+			settled[h] = true
+		}
+		for h := range hashesOf(r.was) {
+			if !settled[h] && stored[h] {
+				ok = false
+			}
+			settled[h] = true
+		}
+		out[i] = ok
+	}
+	return out
+}
+
+// tries is how long to wait after the nth look at a row that is not saved.
+func tries(n int) time.Duration {
+	switch {
+	case n <= 1:
+		return time.Minute
+	case n == 2:
+		return 5 * time.Minute
+	case n == 3:
+		return 30 * time.Minute
+	}
+	return time.Hour
+}
+
+// run sends until ctx ends.
+func (o *outbox) run(ctx context.Context) {
+	for ctx.Err() == nil {
+		next, _ := o.pass(ctx, false)
+		if !o.some.Load() {
+			next = time.Hour // queueing wakes it
+		} else {
+			next = min(max(next, time.Second), time.Minute)
+		}
+		t := time.NewTimer(next)
+		select {
+		case <-ctx.Done():
+		case <-o.wake:
+		case <-t.C:
+		}
+		t.Stop()
+	}
+}
+
+// pass looks once at every row that is due and says when to look again. With
+// all, every waiting row is due and nothing holds back the posts. err is the
+// last thing that went wrong.
+func (o *outbox) pass(ctx context.Context, all bool) (next time.Duration, err error) {
+	o.step.Lock()
+	defer o.step.Unlock()
+	now := o.now()
+	due := now.UnixMilli()
+	if all {
+		if err := o.db.ReleaseMemoryOutbox(due); err != nil {
+			o.log.Warn("memory: outbox", zap.Error(err))
+		}
+	}
+	got, err := o.db.MemoryOutboxDue(due, dueBatch)
+	if err != nil {
+		o.log.Warn("memory: could not read the outbox", zap.Error(err))
+		return time.Minute, err
+	}
+	type doc struct{ agent, ns, path string }
+	seen := map[doc]bool{}
+	for _, r := range got {
+		if ctx.Err() != nil {
+			return time.Minute, ctx.Err()
+		}
+		d := doc{r.AgentID, r.Namespace, r.Path}
+		if seen[d] || r.Status == store.OutboxPending && !all && o.wait(now) > 0 {
+			continue
+		}
+		seen[d] = true
+		g := o.backend(r.AgentID, r.Namespace)
+		if g == nil {
+			continue
+		}
+		if derr := o.document(ctx, g, r, all); derr != nil && ctx.Err() == nil {
+			err = derr
+			o.log.Warn("memory: a write is waiting for GitLoom", zap.String("path", r.Path), zap.Error(derr))
+		}
+	}
+	o.tidy(now)
+	unsaved, _, _, at, cerr := o.db.MemoryOutboxCounts()
+	if cerr != nil {
+		return time.Minute, cerr
+	}
+	if unsaved == 0 {
+		o.settle()
+		return time.Minute, err
+	}
+	return max(time.UnixMilli(at).Sub(o.now()), o.wait(o.now())), err
+}
+
+// settle notes that nothing is unsaved, unless something was queued meanwhile.
+func (o *outbox) settle() {
+	o.some.Store(false)
+	if n, _, _, _, err := o.db.MemoryOutboxCounts(); err != nil || n > 0 {
+		o.some.Store(true)
+	}
+}
+
+// wait is how long until another post is allowed.
+func (o *outbox) wait(now time.Time) time.Duration {
+	o.posts = slices.DeleteFunc(o.posts, func(t time.Time) bool { return now.Sub(t) >= time.Minute })
+	if len(o.posts) < postsAMinute {
+		return 0
+	}
+	return time.Minute - now.Sub(o.posts[len(o.posts)-postsAMinute])
+}
+
+// document settles the rows of one document against an exact read of it, and
+// posts what is missing. due is the row that brought it here.
+func (o *outbox) document(ctx context.Context, g *gitloomBackend, due store.MemoryOutboxRow, all bool) error {
+	cctx, cancel := context.WithTimeout(ctx, 2*g.cfg.Timeout)
+	defer cancel()
+	if due.Kind == rowLog {
+		return o.place(cctx, g, due)
+	}
+	defer g.lockPath(due.Path)()
+	unsaved, err := o.unsaved(due.Namespace)
+	if err != nil {
+		return err
+	}
+	rows := forPath(unsaved, due.Path)
+	raw, err := g.client.Get(cctx, due.Path, &gitloom.RecallOptions{Namespace: g.cfg.Namespace})
+	if err != nil && !isAbsent(err) {
+		return o.failed(rows, err)
+	}
+	text := ""
+	if err == nil && raw != nil {
+		if text = raw.Content; strings.TrimSpace(text) == "" {
+			return o.failed(rows, fmt.Errorf("%s read back empty; refusing to overwrite what is there", due.Path))
+		}
+	}
+	now := o.now().UnixMilli()
+	var left, done []row
+	post := false
+	open := map[string]bool{} // facts of rows that are not finished
+	for i, ok := range shown(rows, text) {
+		r := rows[i]
+		// In order: a row finished before an earlier one about the same fact
+		// would leave that one to undo it.
+		finished := ok && !o.early(r)
+		for h := range r.touches() {
+			finished = finished && !open[h]
+		}
+		if !finished {
+			maps.Copy(open, r.touches())
+		}
+		switch {
+		case finished:
+			r.Status, r.DoneAt, r.Failing, r.Reason = store.OutboxSaved, now, 0, ""
+			done = append(done, r)
+			continue
+		case ok:
+			// Right, but a write from before may still be on its way in.
+			if r.Status == store.OutboxPending || r.NextAt <= now {
+				r.Status = store.OutboxPosted
+				r.Attempts++
+				r.NextAt = o.now().Add(tries(r.Attempts)).UnixMilli()
+				done = append(done, r)
+			}
+		case r.Status == store.OutboxPosted && r.NextAt > now && !all:
+		case r.Status == store.OutboxPosted && r.Attempts == 1:
+			// The store takes up to a minute to apply a write. Look again
+			// before sending it again.
+			r.Attempts, r.NextAt = 2, o.now().Add(tries(2)).UnixMilli()
+			done = append(done, r)
+		default:
+			post = true
+		}
+		left = append(left, r)
+	}
+	if err := o.save(done); err != nil {
+		return err
+	}
+	if !post || !all && o.wait(o.now()) > 0 {
+		return nil
+	}
+	return o.post(cctx, g, due, left)
+}
+
+// early reports a row that removes facts and has not waited long enough for a
+// late write to bring them back.
+func (o *outbox) early(r row) bool {
+	return !r.adds() && o.now().Sub(time.UnixMilli(r.CreatedAt)) < pendingCap
+}
+
+// post sends a document with rows folded in.
+func (o *outbox) post(ctx context.Context, g *gitloomBackend, due store.MemoryOutboxRow, rows []row) error {
+	send := rows
+	if due.Alone != 0 {
+		// Refused together, so each is tried on its own, over what GitLoom took.
+		send = slices.DeleteFunc(slices.Clone(rows), func(r row) bool { return r.ID != due.ID && r.Status != store.OutboxPosted })
+	} else {
+		send = slices.DeleteFunc(slices.Clone(rows), func(r row) bool { return r.Alone != 0 && r.Status != store.OutboxPosted })
+	}
+	base, err := g.known(ctx, due.Path)
+	if err != nil && !isAbsent(err) {
+		return o.failed(send, err)
+	}
+	if err != nil {
+		base = nil
+	}
+	m, occurred := foldRows(base, due.Path, send, g.loc)
+	o.posts = append(o.posts, o.now())
+	if strings.TrimSpace(m.Content) == "" {
+		err = g.client.Forget(ctx, []string{due.Path}, &gitloom.WriteOptions{Namespace: g.cfg.Namespace})
+		if isAbsent(err) {
+			err = nil
+		}
+		if err == nil {
+			g.forgotten(due.Path, nil, "", due.Path)
+		}
+	} else {
+		err = g.put(ctx, m, occurred)
+	}
+	if refusedForGood(err) {
+		return o.refused(send, due, err)
+	}
+	if err != nil {
+		return o.failed(send, err)
+	}
+	now := o.now()
+	for i := range send {
+		r := &send[i]
+		if r.Status != store.OutboxPosted {
+			r.Status, r.Attempts = store.OutboxPosted, 0
+		}
+		r.Attempts++
+		r.NextAt = now.Add(tries(r.Attempts)).UnixMilli()
+		if r.Attempts > 2 && r.Failing == 0 {
+			r.Failing, r.Reason = now.UnixMilli(), "accepted, and not in the store since"
+		}
+		if r.Attempts <= 2 {
+			r.Failing, r.Reason = 0, ""
+		}
+	}
+	if o.failures > 1 {
+		// It was an outage, and it is over.
+		if err := o.db.ReleaseMemoryOutbox(now.UnixMilli()); err != nil {
+			o.log.Warn("memory: outbox", zap.Error(err))
+		}
+	}
+	o.failures = 0
+	return o.save(send)
+}
+
+// refusedForGood reports an answer that no retry changes.
+func refusedForGood(err error) bool {
+	var api *gitloom.APIError
+	return errors.As(err, &api) && (api.Status == 400 || api.Status == 413 || api.Status == 422)
+}
+
+// refused filters the rows once more, then finds the one GitLoom will not take
+// and sets it aside.
+func (o *outbox) refused(rows []row, due store.MemoryOutboxRow, cause error) error {
+	now := o.now().UnixMilli()
+	changed := false
+	var out []row
+	for _, r := range rows {
+		if r.Status == store.OutboxPosted {
+			continue
+		}
+		if clean := safety.Mask(r.entry.Content); clean != r.entry.Content {
+			r.entry.Content, changed = clean, true
+			raw, err := json.Marshal(r.entry)
+			if err != nil {
+				return err
+			}
+			r.Entry = string(raw)
+		}
+		r.NextAt = now
+		out = append(out, r)
+	}
+	switch {
+	case changed:
+	case len(out) > 1:
+		for i := range out {
+			out[i].Alone = 1
+		}
+	default:
+		if len(out) == 0 { // only rows it took before: nothing here to blame
+			return o.failed(rows, cause)
+		}
+		out[0].Status, out[0].DoneAt, out[0].Failing, out[0].Reason = store.OutboxQuarantined, now, 0, clipText(cause.Error(), 300)
+		o.log.Error("memory: GitLoom refused a write for good; it is kept in quarantine",
+			zap.String("id", out[0].ID), zap.String("path", due.Path), zap.Error(cause))
+	}
+	return o.save(out)
+}
+
+// failed sets the rows' next try after GitLoom did not answer as it should.
+func (o *outbox) failed(rows []row, cause error) error {
+	o.failures++
+	now := o.now()
+	for i := range rows {
+		r := &rows[i]
+		r.Attempts++
+		r.NextAt, r.Reason = now.Add(tries(r.Attempts)).UnixMilli(), clipText(cause.Error(), 300)
+		if r.Failing == 0 {
+			r.Failing = now.UnixMilli()
+		}
+	}
+	if err := o.save(rows); err != nil {
+		return err
+	}
+	return cause
+}
+
+func (o *outbox) save(rows []row) error {
+	out := make([]store.MemoryOutboxRow, len(rows))
+	for i, r := range rows {
+		out[i] = r.MemoryOutboxRow
+	}
+	defer o.changed()
+	return o.db.UpdateMemoryOutbox(out...)
+}
+
+// place gives a loop's line the first part of its log with room for it, as
+// writeLog does.
+func (o *outbox) place(ctx context.Context, g *gitloomBackend, due store.MemoryOutboxRow) error {
+	rows := readRows([]store.MemoryOutboxRow{due})
+	if len(rows) == 0 {
+		return nil
+	}
+	r := rows[0]
+	for part := g.openLogPart(r.Path); part <= maxLogParts; part++ {
+		path := logPart(r.Path, part)
+		doc, err := g.current(ctx, path)
+		if err != nil && !isAbsent(err) {
+			return o.failed(rows, err)
+		}
+		if err == nil && doc != nil && len(doc.Content)+len(r.body())+120 > logDocCap && !strings.Contains(doc.Content, r.body()) {
+			g.logPartFull(r.Path, part)
+			continue
+		}
+		r.Path, r.Kind, r.NextAt = path, rowFact, o.now().UnixMilli()
+		return o.save([]row{r})
+	}
+	return o.failed(rows, fmt.Errorf("%s has %d full parts; refusing to start another", r.Path, maxLogParts))
+}
+
+// tidy tells of a write stuck for an hour, once an hour, and drops old rows.
+func (o *outbox) tidy(now time.Time) {
+	if _, _, failing, _, err := o.db.MemoryOutboxCounts(); err == nil && failing > 0 && now.Sub(time.UnixMilli(failing)) >= stuckTime && now.Sub(o.toldAt) >= stuckTime {
+		o.toldAt = now
+		o.log.Error("memory: writes have not reached GitLoom for over an hour", zap.Time("since", time.UnixMilli(failing)))
+	}
+	if now.Sub(o.pruned) >= time.Hour {
+		o.pruned = now
+		if err := o.db.PruneMemoryOutbox(now.Add(-keepDone).UnixMilli()); err != nil {
+			o.log.Warn("memory: could not prune the outbox", zap.Error(err))
+		}
+	}
+}
+
+func (o *outbox) status() (OutboxStatus, error) {
+	st := OutboxStatus{On: o.accept}
+	unsaved, refused, failing, _, err := o.db.MemoryOutboxCounts()
+	if err != nil {
+		return st, err
+	}
+	st.Unsaved, st.Quarantined = unsaved, refused
+	if failing > 0 {
+		st.StuckSince = time.UnixMilli(failing)
+	}
+	rows, err := o.db.QuarantinedMemory(20)
+	for _, r := range rows {
+		st.Quarantine = append(st.Quarantine, r.ID+" "+r.Path+": "+r.Reason)
+	}
+	return st, err
+}
+
+// flush sends everything that waits, now. Posted rows are left to be checked.
+func (o *outbox) flush(ctx context.Context) error {
+	for ctx.Err() == nil {
+		n, err := o.db.WaitingMemory()
+		if err != nil || n == 0 {
+			return err
+		}
+		if _, err := o.pass(ctx, true); err != nil {
+			return fmt.Errorf("memory: %d writes are still waiting for GitLoom: %w", n, err)
+		}
+	}
+	return ctx.Err()
+}
+
+func clipText(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
+}
+
+// overlay leads a search's results with the queued facts that answer it. What
+// is queued to go has already been left out (asKnown).
+func (o *outbox) overlay(namespace, query string, topK int, res []SearchResult, opts SearchOpts) []SearchResult {
+	rows, err := o.unsaved(namespace)
+	if err != nil {
+		o.log.Warn("memory: could not read what is queued; showing what is stored", zap.Error(err))
+	}
+	if len(rows) == 0 {
+		return res
+	}
+	var fresh []SearchResult
+	for _, e := range queuedEntries(rows) {
+		score := matchScore(query, e.Content+" "+strings.Join(e.Tags, " "))
+		if score < minMatch || !tagged(e.Tags, opts) || slices.ContainsFunc(res, func(r SearchResult) bool { return strings.Contains(r.Entry.Content, e.Content) }) {
+			continue
+		}
+		fresh = append(fresh, SearchResult{Entry: e, Score: score, Excerpt: truncate(e.Content, 200)})
+	}
+	slices.SortFunc(fresh, byScore)
+	out := append(opts.within(fresh), res...)
+	if topK > 0 && len(out) > topK {
+		out = out[:topK]
+	}
+	return out
+}
+
+// queuedEntries are the facts the rows leave in memory, oldest first.
+func queuedEntries(rows []row) []MemoryEntry {
+	var out []MemoryEntry
+	gone := map[string]bool{}
+	for i := len(rows) - 1; i >= 0; i-- {
+		r := rows[i]
+		if h := r.Path + factHash(r.body()); r.adds() && !gone[h] {
+			gone[h] = true
+			e := r.entry
+			e.ID, e.Role, e.Content, e.CreatedAt = r.ID, RoleGitLoom, r.body(), time.UnixMilli(r.CreatedAt)
+			out = append(out, e)
+		}
+		for h := range hashesOf(r.was) {
+			gone[r.Path+h] = true
+		}
+	}
+	slices.Reverse(out)
+	return out
+}
+
+// minMatch is the share of a query's words a queued fact or note must hold to
+// answer it.
+const minMatch = 0.34
+
+// matchScore is the share of the query's words that text holds.
+func matchScore(query, text string) float64 {
+	words := extractKeywords(query)
+	if len(words) == 0 {
+		return 0
+	}
+	have := map[string]bool{}
+	for _, w := range extractKeywords(text) {
+		have[w] = true
+	}
+	n := 0
+	for _, w := range words {
+		if have[w] {
+			n++
+		}
+	}
+	return float64(n) / float64(len(words))
+}
+
+// tagged applies a search's tag filter.
+func tagged(tags []string, o SearchOpts) bool {
+	have := map[string]bool{}
+	for _, t := range tags {
+		have[cleanTag(t)] = true
+	}
+	has := func(t string) bool { return have[cleanTag(t)] }
+	return (len(o.Tags) == 0 || slices.ContainsFunc(o.Tags, has)) && !slices.ContainsFunc(o.TagsAll, func(t string) bool { return !has(t) })
+}
+
+// forgetQueued removes facts through the outbox. done is false for a handle it
+// cannot match to facts by their text, which goes to the store directly.
+func (m *Manager) forgetQueued(ctx context.Context, g *gitloomBackend, out *outbox, handle string) (done bool, err error) {
+	path, was, err := m.queuedTarget(ctx, g, out, handle)
+	if err != nil || path == "" {
+		return err != nil, err
+	}
+	_, err = out.queue(m, rowFact, path, MemoryEntry{}, was, nil)
+	return true, err
+}
+
+// queuedTarget is the document a handle is in and the facts it names there.
+// path is empty when they cannot be told apart by their text.
+func (m *Manager) queuedTarget(ctx context.Context, g *gitloomBackend, out *outbox, handle string) (path string, was []string, err error) {
+	if r, ok, err := out.byID(handle); err != nil {
+		return "", nil, err
+	} else if ok {
+		return r.Path, r.added(), nil
+	}
+	if strings.HasPrefix(handle, outboxID) {
+		return "", nil, fmt.Errorf("%w: %s", ErrNotStored, handle)
+	}
+	e, err := g.load(ctx, handle)
+	if err != nil {
+		return "", nil, err
+	}
+	if e == nil {
+		return "", nil, fmt.Errorf("%w: %s", ErrNotStored, handle)
+	}
+	for _, f := range splitFacts(e.Content) {
+		was = append(was, f.text())
+	}
+	file, _, _ := strings.Cut(handle, "#")
+	doc, err := g.load(ctx, file)
+	if err != nil {
+		return "", nil, err
+	}
+	if doc == nil {
+		return "", nil, nil
+	}
+	if _, found := removeFacts(doc.Content, was); !found {
+		return "", nil, nil
+	}
+	return file, was, nil
+}
+
+// byID is a queued row by its handle, also once it is saved.
+func (o *outbox) byID(id string) (row, bool, error) {
+	if !strings.HasPrefix(id, outboxID) {
+		return row{}, false, nil
+	}
+	rows, err := o.db.MemoryOutboxByID(id)
+	got := readRows(rows)
+	if err != nil || len(got) == 0 || !got[0].adds() {
+		return row{}, false, err
+	}
+	return got[0], true, nil
+}
+
+// searchRemote is the store's answer with what is on its way to the store and
+// what expires, which the store does not hold.
+func (m *Manager) searchRemote(ctx context.Context, query string, topK int, opts SearchOpts) ([]SearchResult, error) {
+	res, err := m.remote.search(ctx, query, topK, opts)
+	if err != nil {
+		return res, err
+	}
+	return m.withNotes(ctx, query, topK, m.withQueued(query, topK, res, opts), opts), nil
+}

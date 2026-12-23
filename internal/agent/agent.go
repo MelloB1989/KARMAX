@@ -2238,14 +2238,7 @@ func cleanOutboundResponse(s string) string {
 }
 
 // memorySource is where a turn came from, for tagging what it teaches.
-func (a *Agent) memorySource(evt bus.Event) memory.Source {
-	src := memory.Source{At: evt.Timestamp}
-	if evt.Kind == bus.EventCommsMessage && evt.Payload != nil {
-		src.Chat, _ = evt.Payload["channel_id"].(string)
-		src.Person, _ = evt.Payload["sender_id"].(string)
-	}
-	return src
-}
+func (a *Agent) memorySource(evt bus.Event) memory.Source { return memory.SourceOf(evt) }
 
 // actingMember resolves the org member an event is on behalf of.
 //

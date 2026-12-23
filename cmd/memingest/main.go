@@ -106,7 +106,7 @@ func main() {
 		entry := memory.MemoryEntry{
 			Namespace: ns, Role: "system",
 			Content:  fmt.Sprintf("[%s][%s] %s", l.Category, strings.ToLower(nonEmpty(l.Importance, "medium")), l.Content),
-			Category: l.Category, Importance: importance, Tags: l.Tags, Pinned: l.Pinned,
+			Category: l.Category, Importance: importance, Tags: l.Tags, Pinned: l.Pinned, Source: memory.Internal("memingest"),
 		}
 		if err := mgr.Write(entry); err != nil {
 			fmt.Fprintf(os.Stderr, "write failed: %v: %.80s\n", err, l.Content)
