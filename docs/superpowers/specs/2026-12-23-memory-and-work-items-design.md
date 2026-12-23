@@ -68,7 +68,8 @@ From `spike/hot-state`, in GitLoom's DynamoDB table, which is backed up.
 - **A mentioned object never sets a boundary.** If its boundary is unknown or not the arrival's, the mention is ignored:
   no join, link or shared text.
 - **A session's** comes from the directory and remote of each hook call.
-- **Unknown** gets `island-<hash>`, from its chat, else object owner and account. Islands never merge.
+- **Unknown** gets `island-<hash>`: from the object's owner when the object is the event (no account in it, so one PR seen by
+  several logins is one island), else from its chat, else its account. Islands never merge.
 - **The map** is private, set with `karmax work map set|list|unmapped`; a model may only propose. Mapping an island
   recreates its open items and copies its memories; it stays searchable until the copy is confirmed.
 
@@ -351,20 +352,20 @@ copied database, sync and deploy paused.
 
 |Track|Repo|Owns|Depends on|Measure|
 |---|---|---|---|---|
-|A. Instruments|KARMAX|`internal/sources/` (PR head, author; read only under `KARMAX_WORK_CLAIMS`), `internal/harness/session.go`, `builtin/recipe.go`, `proposaltool.go`, `loophost.go`, `requests.go`, status command|none|a failing recipe reports failure; Chat triggers never run, re-counted on the base: 33 → 0|
+|A. Instruments|KARMAX|`internal/harness/session.go`, `builtin/recipe.go`, `proposaltool.go`, `loophost.go`, `requests.go`, status command|none|a failing recipe reports failure; Chat triggers never run, re-counted on the base: 33 → 0|
 |B. State table|GitLoom, branch `feat/state` from `c45c03c`, never main|`cloud/store/state.go`, `cloud/lambda/api/state.go`, search log, gateway, Go SDK, OpenAPI|none|under constant archive rewrites: 0 acknowledged writes lost, backlog clear 60 s after|
 |C. Work core|KARMAX|`internal/work/`, `store/work_store.go`, `store/migrations_work.go`, `internal/api/work.go`, `cmd/karmax/work_cmd.go`|B's contract; a fake server first|50 claims, 1 winner; planted cross-boundary merges, links included: 0; packs served on a full disk|
-|D. Lanes|KARMAX|`agent/mailbox.go`, `agent/agent.go`, `agent/lanes.go`, `harness/supervisor.go`, `store/migrations_lanes.go`, `loopqueue.go`, `sentas.go`|none|same week replayed: ≥ 11% fewer turns at 0 s, 13% at 5 s; with 500 alarms waiting, the operator is next; crash tests: 0 events lost, 0 answered twice|
-|E. Routing|KARMAX|`internal/workroute/`, `workhost.go`, `runtime.go`, `reflexhost.go`, `looprun.go`|C|a person checks 200 shadow joins: 0 across companies, 0 wrong that matter|
+|D. Lanes|KARMAX|`agent/mailbox.go`, `agent/agent.go`, `agent/lanes.go`, `harness/supervisor.go`, `store/migrations_lanes.go`, `loopqueue.go`|M's first slice: without a conversation, a WhatsApp message would lose its lane|same week replayed: ≥ 11% fewer turns at 0 s, 13% at 5 s; with 500 alarms waiting, the operator is next; crash tests: 0 events lost, 0 answered twice|
+|E. Routing|KARMAX|`internal/workroute/`, `workhost.go`, `runtime.go`, `reflexhost.go`, `looprun.go`|C, M's first slice|a person checks 200 shadow joins: 0 across companies, 0 wrong that matter|
 |F. Memory writes|KARMAX|`internal/memory/`, `internal/safety/`, `builtin/memory_*.go`, `store/migrations_outbox.go`, `pkg/karmahelper/claudecode.go`|C for notes|lost expiries 482 of 504 → 0; 414 unnoticed dead letters → 0; planted secrets stored, search log included: 0|
 |G. Packs|KARMAX|`internal/pack/`, `cmd/karmax/work_hook_cmd.go`, `harnesshost.go`, `taskrunner.go`|C, F|operator sessions with memory: 10 of 18 → ≥ 99% by receipt; forbidden facts in a chat prompt: 0|
-|H. Claims, delivery|KARMAX|`internal/workclaim/`, `tasktools.go`, `requests.go` after A, the send check in `internal/comms/`|C, G|without a reason, shell included: events worked by a non-owner 0, acting while the operator is on it 19 of 133 → 0|
+|H. Claims, delivery|KARMAX|`internal/workclaim/`, `tasktools.go`, `requests.go` after A; gives M a function for the send check, and the PR head and author reader for `internal/sources/`|C, G|without a reason, shell included: events worked by a non-owner 0, acting while the operator is on it 19 of 133 → 0|
 |I. Fleet, instructions|KARMAX|`fleet/`, `packaging/fleet/`|C, G|agents given memory: 15 of 326 → all on the operator's tasks|
 |J. Capture, folding|KARMAX|`internal/chatmemory/`, `internal/sessionconsult/`, `internal/workfold/`|C, F|operator sessions leaving facts: 1 of 18 → ≥ 90% of those with one|
 |K. Self-care|KARMAX|`internal/selfcare/`, `packaging/ship/`, `cmd/karmax/probe_cmd.go`|A, C|injected fault owned within 20 min; bad binary restored; probe with a running task and full outbox: 0 outbound calls|
-|L. Proof, landing|KARMAX|`internal/worktest/`, replay and shadow reports, fork trial merge|none|one command reruns every measure|
-|M. Channels|KARMAX|`internal/comms/`, `internal/sources/` (track A's part is a one-line hook), `internal/webhook/`|none|every channel and source runs the conformance suite; declared gaps 0 by stage 7|
-|N. People|KARMAX|`internal/identity/`, `store/people_store.go`, `store/migrations_people.go`, `orgsupport.go`|none|ownership by sender on every channel; namesakes stay apart; nobody is the operator by default|
+|L. Proof, landing|KARMAX|`internal/worktest/`, one command for the root test suite, the scripted fork trial merge, then replay and shadow reports|none; first|both run on every merge into the integration branch; one command reruns every measure|
+|M. Channels|KARMAX|`internal/comms/` with the send check, `internal/sources/`, `internal/webhook/`, `sentas.go`|none; its first slice sets `bus.Conversation` in every chat adapter|every channel and source runs the conformance suite; declared gaps 0 by stage 7|
+|N. People|KARMAX|`internal/identity/`, `store/people_store.go`, `store/migrations_people.go`, `orgsupport.go`; D adds its one line at `isFromOperator`|M's first slice|ownership by sender on every channel; namesakes stay apart; nobody is the operator by default|
 |O. Context tests|KARMAX|`internal/contextbench/`, `cmd/karmax/contextbench_cmd.go`|F for provenance|runs in CI on a made-up company and nightly on private data; section 11's marks|
 
 Bare names are in `internal/runtime/`, short paths under `internal/`. Another track's file changes only by a one-line
@@ -372,7 +373,8 @@ hook from its owner.
 
 |Stage|Tracks|Go on when|
 |---|---|---|
-|1. Instruments, channels, first context baseline|A, M, O|tests pass; the baseline is recorded before any recall changes|
+|0. Proof tools; the base itself, with the alert and Chat fixes, live for a day before anything new|L|both commands pass; no new error against the day before|
+|1. Instruments, conversations on every channel, first context baseline|A, M, O|tests pass; the baseline is recorded before any recall changes|
 |2. Map, state table, copy, secret filter|B, C, F|a week with no lost write|
 |3. Shadow routing; coalescing at 0 s, then 5 s|D, E|routing gate|
 |4. Outbox, notes; exposed credentials rotated first|F|backlog clears daily|
@@ -398,7 +400,7 @@ hook from its owner.
 |Question|Until answered|
 |---|---|
 |May KARMAX decide live state and copy it to GitLoom, or must claims wait for GitLoom?|KARMAX decides|
-|May hooks go in the user-level Claude settings?|**decided: yes**, because every session must use this memory; `hooks install` shows the change and keeps a backup|
+|May hooks go in the user-level Claude settings?|built, not installed: `hooks install` shows the change and waits for the operator's yes. Without it desk sessions get no pack|
 |Which company owns each account, repository owner, chat and folder?|unmapped ones are islands|
 |May one PR seen through several logins be one item?|**decided: yes**, for the same PR or issue in the same repository only; act as the login that fits the repository's company|
 |May a chat session use facts from outside that chat?|no|
@@ -477,8 +479,10 @@ acknowledge-after-store change has a switch, `KARMAX_COMMS_DURABLE_ACK`. The res
   per-turn token carries them into `karmax tool call`; the caller can't choose them. Merging keeps the narrowest audience.
   A write without a source fails a contract test.
 - **One recall:** `Recall(ctx, query, Asker)` is the only way to read memory: turns, loops, voice, tools, packs and
-  fleetd. Code removes what facts forbid: another boundary, or a DM the asker was not in. The decision model judges the
-  rest. If it is down, or the source is unknown, only the operator sees it.
+  fleetd. Code decides, by one rule: the operator's own chat may see all, labelled; anyone else gets only
+  memories whose audience is this chat, or that are marked for everyone in this boundary. An unknown source is the
+  operator's only. A wider rule, where the decision model judges what else may be shared, runs in shadow until the
+  operator chooses it (section 10).
 - `KARMAX_MEMORY_SCOPES` covers this too: `shadow` logs the ids it would withhold, `on` withholds them.
 - A scan test fails when a reader calls the store directly.
 
