@@ -123,6 +123,7 @@ func TestWhatsAppConforms(t *testing.T) {
 		comms.CapDurableAck:      comms.Supported(),
 		comms.CapOrdering:        comms.Supported(),
 		comms.CapNoSelfTurn:      comms.Supported(),
+		comms.CapTypedSend:       comms.Unsupported("a failed wacli send is an untyped error"),
 		comms.CapFullInbox:       comms.Supported(),
 	}, commstest.NotChecked))
 }

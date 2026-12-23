@@ -30,6 +30,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -176,15 +177,35 @@ func (c *Channel) post(ctx context.Context, target, thread, content string) (str
 		req.Header.Set("Content-Type", "application/json; charset=UTF-8")
 		resp, err := c.http.Do(req)
 		if err != nil {
-			return "", fmt.Errorf("%s: %w", c.id, err)
+			// The request may have reached the platform before the
+			// connection failed: whether it posted is unknown.
+			return "", fmt.Errorf("%s: %w: %w", c.id, comms.ErrUnknownOutcome, err)
 		}
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 		if resp.StatusCode/100 != 2 {
-			return "", fmt.Errorf("%s: webhook answered HTTP %d: %s", c.id, resp.StatusCode, strings.TrimSpace(string(raw)))
+			return "", sendError(c.id, resp, raw)
 		}
 	}
 	return threadID, nil
+}
+
+// sendError is a refused post as a typed error: rate limited, with the wait
+// the platform asked for; rejected for good (4xx); or of unknown outcome
+// (5xx), since the platform may have posted it before failing.
+func sendError(channel string, resp *http.Response, raw []byte) error {
+	why := fmt.Sprintf("%s: webhook answered HTTP %d: %s", channel, resp.StatusCode, strings.TrimSpace(string(raw)))
+	switch {
+	case resp.StatusCode == http.StatusTooManyRequests:
+		after := time.Minute
+		if s, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && s > 0 {
+			after = time.Duration(s) * time.Second
+		}
+		return fmt.Errorf("%s: %w", why, comms.ErrRateLimited{After: after})
+	case resp.StatusCode/100 == 4:
+		return fmt.Errorf("%s: %w", why, comms.ErrRejected)
+	}
+	return fmt.Errorf("%s: %w", why, comms.ErrUnknownOutcome)
 }
 
 // render shapes a message for the preset. It may split a long message (Discord
@@ -240,8 +261,15 @@ func (c *Channel) SendEmbed(ctx context.Context, target string, e comms.Embed) e
 	return c.Send(ctx, target, strings.TrimSpace(b.String()))
 }
 
+// SendFile tells the chat a file could not be sent, and reports the file
+// as not sent: an incoming webhook takes text only, so a file sent here must
+// never be recorded as delivered.
 func (c *Channel) SendFile(ctx context.Context, target, filename string, data []byte) error {
-	return c.Send(ctx, target, fmt.Sprintf("📎 %s (%d bytes) — files are not supported on this channel", filename, len(data)))
+	notice := fmt.Sprintf("📎 %s (%d bytes) — files are not supported on this channel", filename, len(data))
+	if err := c.Send(ctx, target, notice); err != nil {
+		return err
+	}
+	return fmt.Errorf("%s: %s not sent: files are not supported on this channel: %w", c.id, filename, comms.ErrRejected)
 }
 
 // HandleInbound is the HTTP handler for messages arriving from the platform.
