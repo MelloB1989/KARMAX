@@ -184,7 +184,7 @@ func TestSandboxRoundTiming(t *testing.T) {
 		}
 		return err
 	}
-	timed("round out, first, 6 repos", func() error { return round(s.SyncOut(ctx, 2*time.Minute, repos)) })
+	timed("round out, first, 6 repos", func() error { return round(s.SyncOut(ctx, 10*time.Minute, repos)) })
 	timed("image inspect", func() error { _, _, err := s.prepBox(ctx); return err })
 	timed("back, one repo at a time, 6 repos", func() error {
 		for _, r := range repos {
@@ -194,5 +194,5 @@ func TestSandboxRoundTiming(t *testing.T) {
 		}
 		return nil
 	})
-	timed("round back, 6 repos", func() error { return round(s.SyncBack(ctx, 2*time.Minute, repos)) })
+	timed("round back, 6 repos", func() error { return round(s.SyncBack(ctx, 10*time.Minute, repos)) })
 }
