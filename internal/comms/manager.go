@@ -73,11 +73,14 @@ type Manager struct {
 	// durableAck republishes a redelivered message that was stored but may
 	// not have been published (KARMAX_COMMS_DURABLE_ACK=1).
 	durableAck bool
-	bus        *bus.Log
-	store      *store.Store
-	log        *zap.Logger
-	guard      *sendGuard
-	mu         sync.RWMutex
+	// idsSince is when stored message ids began to name their account.
+	idsOnce  sync.Once
+	idsSince time.Time
+	bus      *bus.Log
+	store    *store.Store
+	log      *zap.Logger
+	guard    *sendGuard
+	mu       sync.RWMutex
 }
 
 // NewManager creates a Manager wired to the given bus, store, and logger.
@@ -311,7 +314,11 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 			}
 			pending := InboundEventID(ch.ID(), msg.ID)
 			wasPending := false
-			if m.durableAck {
+			// Only a channel that waits for Done can have the provider
+			// deliver again; one that answered already (Done unset) is
+			// handled as before the switch, so a failed mark loses nothing.
+			waits := msg.Done != nil
+			if m.durableAck && waits {
 				// Marked pending before it is stored and cleared once it is
 				// published, so a message stored but never published is told
 				// apart from one published before the switch was on.
@@ -330,7 +337,9 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 			// Persist to store.
 			metaJSON, _ := json.Marshal(msg.Metadata)
 			if err := m.store.SaveChannelMessage(store.StoredChannelMessage{
-				ID:          msg.ID,
+				// Two accounts in one chat see one message under the
+				// provider's one id; each keeps its own copy.
+				ID:          m.storedMessageID(ch.ID(), msg),
 				ChannelID:   msg.ChannelID,
 				ChannelType: msg.ChannelType,
 				SenderID:    msg.SenderID,
@@ -363,9 +372,14 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 					// died between the two) is published now. Its event id
 					// is the message's own, so the bus keeps the first one
 					// when it was published after all: no second turn.
-					if !m.durableAck {
-						done(nil)
-						continue
+					if !m.durableAck || !waits {
+						// A mark left from when the switch was on still
+						// means stored but never published.
+						if _, left, _ := m.store.KVGet(pendingGroup, pending); !left {
+							done(nil)
+							continue
+						}
+						wasPending = true
 					}
 					if !wasPending {
 						// Published before: only the mark just made goes.
@@ -388,7 +402,7 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 					zap.String("message_id", msg.ID),
 					zap.Error(err),
 				)
-				if m.durableAck {
+				if m.durableAck && waits {
 					done(err) // not stored: the provider delivers it again
 					continue
 				}
@@ -404,14 +418,14 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 			intercept := m.intercept
 			m.mu.Unlock()
 			if intercept != nil && intercept(ch.ID(), msg) {
-				if m.durableAck {
+				if m.durableAck && waits {
 					_ = m.store.KVDelete(pendingGroup, pending)
 				}
 				done(nil)
 				continue
 			}
 
-			if !m.durableAck {
+			if !m.durableAck || !waits {
 				_ = m.publishInbound(agentID, ch, msg)
 				done(nil)
 				continue
@@ -419,6 +433,40 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 			done(m.published(agentID, ch, msg, pending))
 		}
 	}
+}
+
+// storedMessageID is the row id of an inbound message: the provider's id on
+// the account that received it. A message from before ids were kept per
+// account keeps the provider's id alone, so its redelivery is still known.
+func (m *Manager) storedMessageID(channelID string, msg Message) string {
+	if since := m.perAccountSince(); !msg.Timestamp.IsZero() && msg.Timestamp.Before(since) {
+		return msg.ID
+	}
+	return channelID + "/" + msg.ID
+}
+
+// perAccountIDsGroup and perAccountIDsKey hold when stored message ids began
+// to name their account.
+const (
+	perAccountIDsGroup = "comms.ids"
+	perAccountIDsKey   = "per_account_since"
+)
+
+// perAccountSince is when stored message ids began to name their account,
+// written the first time it is asked.
+func (m *Manager) perAccountSince() time.Time {
+	m.idsOnce.Do(func() {
+		now := time.Now().UTC()
+		m.idsSince = now
+		if v, ok, err := m.store.KVGet(perAccountIDsGroup, perAccountIDsKey); err == nil && ok {
+			if t, perr := time.Parse(time.RFC3339Nano, v); perr == nil {
+				m.idsSince = t
+				return
+			}
+		}
+		_ = m.store.KVSet(perAccountIDsGroup, perAccountIDsKey, now.Format(time.RFC3339Nano), 0)
+	})
+	return m.idsSince
 }
 
 // pendingGroup holds inbound messages stored but not yet published, under
