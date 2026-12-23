@@ -93,6 +93,8 @@ type Session struct {
 	People []string
 	// HasRules: the session is already given the operator's rules elsewhere.
 	HasRules bool
+
+	wait time.Duration // shorter than Options.MemoryWait, when set
 }
 
 // State is whether a pack is whole.

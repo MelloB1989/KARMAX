@@ -79,7 +79,8 @@ func more(n int, where string) string {
 
 const moreMark = "- and "
 
-// maxDiff bounds what a session is told has changed.
+// maxDiff is the longest list of changes. Past it the whole pack is given:
+// a change that was cut off would never be told.
 const maxDiff = 3000
 
 // Diff is what a session that was given was has to be told to know now.
@@ -128,7 +129,10 @@ func Diff(was, now Pack) string {
 	if b.Len() == 0 {
 		return ""
 	}
-	return cut("KARMAX memory, changed since you were last told:\n"+b.String(), maxDiff)
+	if t := "KARMAX memory, changed since you were last told:\n" + b.String(); size(t) <= maxDiff {
+		return t
+	}
+	return now.Text
 }
 
 // itemIDs are the items a pack lists, in its order.

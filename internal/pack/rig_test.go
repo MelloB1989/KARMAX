@@ -168,3 +168,20 @@ func (r *rig) fillWorld(rnd *rand.Rand) {
 		f()
 	}
 }
+
+// manyMemories writes n memories at once, a few of them pinned or about items.
+func (r *rig) manyMemories(n int) {
+	r.t.Helper()
+	tx, err := r.st.DB().Begin()
+	r.check(err)
+	for i := range n {
+		tags := fmt.Sprintf(`["pr:acme/site#%d"]`, i%5000)
+		if i%500 == 0 {
+			tags = `["pinned"]`
+		}
+		_, err := tx.Exec(`INSERT INTO memory_entries (id, agent_id, namespace, role, content, tags, created_at) VALUES (?, 'a', 'a', 'fact', ?, ?, ?)`,
+			fmt.Sprintf("m%05d", i), fmt.Sprintf("Memory %d. %s", i, strings.Repeat("Some more words. ", 12)), tags, time.Unix(ago(time.Duration(i)*time.Minute), 0).UTC())
+		r.check(err)
+	}
+	r.check(tx.Commit())
+}

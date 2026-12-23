@@ -64,7 +64,11 @@ func (b *Builder) memories(ctx context.Context, s Session, v view) (out memories
 	if b.mem == nil || !s.Asker.Operator && s.Asker.Conversation == "" {
 		return out
 	}
-	ctx, cancel := context.WithTimeout(ctx, b.o.MemoryWait)
+	wait := b.o.MemoryWait
+	if s.wait > 0 {
+		wait = min(wait, s.wait)
+	}
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	get := func(tags []string) []memory.SearchResult {
 		if len(tags) == 0 {
@@ -213,9 +217,18 @@ func (b *Builder) ask(ctx context.Context, who memory.Asker, tags []string) (mem
 // what was asked for, and may be another company's.
 const relatedMark = "\n  ↳ "
 
-// settle keeps what s may be told, once, newest first. The rule is applied
-// here again because Recall applies it only where scopes are on.
+// settle is keep, newest first.
 func (b *Builder) settle(s Session, in []memory.SearchResult) []memory.SearchResult {
+	out := b.keep(s, in)
+	slices.SortFunc(out, func(x, y memory.SearchResult) int {
+		return cmp.Or(memory.EventTime(y.Entry).Compare(memory.EventTime(x.Entry)), cmp.Compare(x.Entry.ID, y.Entry.ID))
+	})
+	return out
+}
+
+// keep is what s may be told, each once. The rule is applied here again
+// because Recall applies it only where scopes are on.
+func (b *Builder) keep(s Session, in []memory.SearchResult) []memory.SearchResult {
 	var out []memory.SearchResult
 	seen := map[string]bool{}
 	for _, r := range in {
@@ -230,9 +243,6 @@ func (b *Builder) settle(s Session, in []memory.SearchResult) []memory.SearchRes
 		seen[r.Entry.ID] = true
 		out = append(out, r)
 	}
-	slices.SortFunc(out, func(x, y memory.SearchResult) int {
-		return cmp.Or(memory.EventTime(y.Entry).Compare(memory.EventTime(x.Entry)), cmp.Compare(x.Entry.ID, y.Entry.ID))
-	})
 	return out
 }
 

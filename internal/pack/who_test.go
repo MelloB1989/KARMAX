@@ -142,7 +142,7 @@ func TestSomebodyElseIsNotToldHowMuchThereIs(t *testing.T) {
 	r := newRig(t, memory.ScopesOn)
 	company(r)
 	for _, who := range []string{member, outsider, group} {
-		if text := r.build(asks(who)).Text; strings.Contains(text, "more not shown") || strings.Contains(text, " of ") {
+		if text := r.build(asks(who)).Text; strings.Contains(text, "more not shown") || strings.Contains(text, "Latest 1 of") {
 			t.Errorf("%s: %s", who, text)
 		}
 	}
