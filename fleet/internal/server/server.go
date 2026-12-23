@@ -44,8 +44,8 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
 
-// plainRepo is one directory name that no command takes for a flag.
-var plainRepo = regexp.MustCompile(`^[A-Za-z0-9_.][A-Za-z0-9._-]*$`)
+// repoPath is a relative path of plain names, none hidden, "..", or one a command takes for a flag.
+var repoPath = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$`)
 
 // Ops is what the API drives; *daemon.Fleet is the real one.
 type Ops interface {
@@ -555,8 +555,8 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if strings.TrimSpace(in.Brief) == "" {
 			return nil, badRequest{fmt.Errorf("run needs a brief")}
 		}
-		if in.Repo != "" && (!plainRepo.MatchString(in.Repo) || in.Repo == "." || in.Repo == "..") {
-			return nil, badRequest{fmt.Errorf("repo %q: want a plain directory name under the code directory", in.Repo)}
+		if in.Repo != "" && !repoPath.MatchString(in.Repo) {
+			return nil, badRequest{fmt.Errorf("repo %q: want a relative path of plain names under the code directory", in.Repo)}
 		}
 		var queue time.Duration
 		if in.Queue != "" {

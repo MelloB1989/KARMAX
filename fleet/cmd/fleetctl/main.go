@@ -647,7 +647,8 @@ func flags(name string, args []string, def func(*flag.FlagSet)) (*flag.FlagSet, 
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	def(fs)
 	fs.VisitAll(func(f *flag.Flag) {
-		if b, ok := f.Value.(interface{ IsBoolFlag() bool }); !ok || !b.IsBoolFlag() {
+		b, ok := f.Value.(interface{ IsBoolFlag() bool })
+		if nameFlags[f.Name] && !(ok && b.IsBoolFlag()) {
 			f.Value = valueFlag{f.Value}
 		}
 	})
@@ -668,6 +669,10 @@ func flags(name string, args []string, def func(*flag.FlagSet)) (*flag.FlagSet, 
 	}
 	return fs, pos, nil
 }
+
+// nameFlags are the flags whose value is a name or an id; the others take any text.
+var nameFlags = map[string]bool{"agent": true, "as": true, "base": true, "branch": true, "by": true, "from": true, "kind": true,
+	"model": true, "name": true, "on": true, "project": true, "repo": true, "secret": true, "skill": true, "tag": true, "task": true}
 
 // valueFlag refuses a value that looks like the next flag, taken for this one's by mistake.
 type valueFlag struct{ flag.Value }

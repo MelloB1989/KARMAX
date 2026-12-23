@@ -135,24 +135,34 @@ func TestCommandsThatTookRawArgsTakeFlagsToo(t *testing.T) {
 	}
 }
 
-func TestAFlagsValueMayNotStartWithADash(t *testing.T) {
+func TestANameFlagsValueMayNotStartWithADash(t *testing.T) {
 	for _, c := range []struct {
 		args []string
-		ok   bool
+		bad  string // the flag the error names; "" when accepted
 	}{
-		{[]string{"--repo", "--brief-file", "brief.md"}, false},
-		{[]string{"--repo=-x"}, false},
-		{[]string{"--repo", "--"}, false},
-		{[]string{"--n", "-1"}, false},
-		{[]string{"--repo", "app", "--json"}, true},
-		{[]string{"--repo", "-"}, true},
+		{[]string{"--repo", "--brief-file", "brief.md"}, "repo"},
+		{[]string{"--repo=-x"}, "repo"},
+		{[]string{"--repo", "--"}, "repo"},
+		{[]string{"--agent", "--json"}, "agent"},
+		{[]string{"--task", "-x"}, "task"},
+		{[]string{"--from", "-x"}, "from"},
+		{[]string{"--as", "-x"}, "as"},
+		{[]string{"--model", "-x"}, "model"},
+		{[]string{"--project", "-x"}, "project"},
+		{[]string{"--repo", "app", "--json"}, ""},
+		{[]string{"--repo", "-"}, ""},
+		{[]string{"--reason", "- wrong repo"}, ""},
+		{[]string{"--brief", "--repo is missing"}, ""},
+		{[]string{"--text", "-x"}, ""},
+		{[]string{"--why", "-x"}, ""},
 	} {
 		_, _, err := flags("t", c.args, func(fs *flag.FlagSet) {
-			fs.String("repo", "", "")
-			fs.Int("n", 0, "")
+			for _, n := range []string{"repo", "agent", "task", "from", "as", "model", "project", "reason", "brief", "text", "why"} {
+				fs.String(n, "", "")
+			}
 			fs.Bool("json", false, "")
 		})
-		if (err == nil) != c.ok || err != nil && !strings.Contains(err.Error(), "flag -"+strings.TrimLeft(strings.SplitN(c.args[0], "=", 2)[0], "-")) {
+		if (err == nil) != (c.bad == "") || err != nil && !strings.Contains(err.Error(), "flag -"+c.bad+":") {
 			t.Errorf("%q: %v", c.args, err)
 		}
 	}
