@@ -134,3 +134,26 @@ func TestCommandsThatTookRawArgsTakeFlagsToo(t *testing.T) {
 		t.Error("an unknown flag must be refused")
 	}
 }
+
+func TestAFlagsValueMayNotStartWithADash(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		ok   bool
+	}{
+		{[]string{"--repo", "--brief-file", "brief.md"}, false},
+		{[]string{"--repo=-x"}, false},
+		{[]string{"--repo", "--"}, false},
+		{[]string{"--n", "-1"}, false},
+		{[]string{"--repo", "app", "--json"}, true},
+		{[]string{"--repo", "-"}, true},
+	} {
+		_, _, err := flags("t", c.args, func(fs *flag.FlagSet) {
+			fs.String("repo", "", "")
+			fs.Int("n", 0, "")
+			fs.Bool("json", false, "")
+		})
+		if (err == nil) != c.ok || err != nil && !strings.Contains(err.Error(), "flag -"+strings.TrimLeft(strings.SplitN(c.args[0], "=", 2)[0], "-")) {
+			t.Errorf("%q: %v", c.args, err)
+		}
+	}
+}

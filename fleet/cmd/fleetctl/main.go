@@ -646,6 +646,11 @@ func printJSON(v any) error {
 func flags(name string, args []string, def func(*flag.FlagSet)) (*flag.FlagSet, []string, error) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	def(fs)
+	fs.VisitAll(func(f *flag.Flag) {
+		if b, ok := f.Value.(interface{ IsBoolFlag() bool }); !ok || !b.IsBoolFlag() {
+			f.Value = valueFlag{f.Value}
+		}
+	})
 	var pos []string
 	for len(args) > 0 {
 		if err := fs.Parse(args); err != nil {
@@ -662,6 +667,16 @@ func flags(name string, args []string, def func(*flag.FlagSet)) (*flag.FlagSet, 
 		}
 	}
 	return fs, pos, nil
+}
+
+// valueFlag refuses a value that looks like the next flag, taken for this one's by mistake.
+type valueFlag struct{ flag.Value }
+
+func (v valueFlag) Set(s string) error {
+	if len(s) > 1 && s[0] == '-' { // a lone "-" means stdin
+		return errors.New("a value may not start with '-': was this flag's value left out?")
+	}
+	return v.Value.Set(s)
 }
 
 func need(pos []string, n int, what string) error {
