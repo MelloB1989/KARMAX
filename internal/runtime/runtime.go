@@ -215,6 +215,8 @@ type KarmaxRuntime struct {
 	// (internal/sources): the Slack source's send-as-the-operator, for one.
 	sourceToolsMu sync.Mutex
 	sourceTools   map[string][]tools.Tool
+
+	selfcare *selfcareHost // nil unless KARMAX_SELFCHECK (selfcarehost.go)
 }
 
 func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
@@ -1274,6 +1276,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	// nobody has established is not a status, and one that resets on every
 	// restart is worse — it teaches people the column means nothing.
 	rt.connectors.StartProbing(ctx)
+	rt.startSelfcare(ctx) // before the recipes, whose versions it keeps
 	rt.startRecipes(ctx)
 	rt.startAgentRouter(ctx)
 	rt.startCriticalAlertLoop(ctx)

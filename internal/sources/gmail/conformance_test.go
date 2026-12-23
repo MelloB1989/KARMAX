@@ -37,8 +37,11 @@ func (fakeMailbox) Event(t *testing.T, it commstest.Item) (sources.Event, bool) 
 	if it.Thread != "" {
 		thread = it.Thread
 	}
-	return w.event(me, map[string]bool{me: true}, Message{ID: it.ID, ThreadID: thread, Snippet: it.Text,
-		At: time.Unix(1, 0), Headers: h}, it.Thread != ""), true
+	m := Message{ID: it.ID, ThreadID: thread, Snippet: it.Text, At: time.Unix(1, 0), Headers: h}
+	if it.File != "" {
+		m.Attachments = []string{it.File}
+	}
+	return w.event(me, map[string]bool{me: true}, m, it.Thread != ""), true
 }
 
 func TestGmailSourceConforms(t *testing.T) {
@@ -47,6 +50,7 @@ func TestGmailSourceConforms(t *testing.T) {
 		comms.CapAudience:        comms.Supported(),
 		comms.CapUnknownAudience: comms.Supported(),
 		comms.CapRedelivery:      comms.Supported(),
+		comms.CapAttachments:     comms.Supported(),
 		comms.CapDurableAck:      comms.Supported(),
 		comms.CapOrdering:        comms.Supported(),
 		comms.CapNoSelfTurn:      comms.Unsupported("the own-mail filter is in the poll, which the suite cannot drive yet"),
