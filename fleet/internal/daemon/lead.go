@@ -78,7 +78,7 @@ func (f *Fleet) startLead(ctx context.Context, p ledger.Project) (string, error)
 	env := []string{"FLEET_TOKEN=", "FLEET_OPERATOR_TOKEN=", "FLEET_TOKEN_FILE=" + file, "FLEETD_URL=http://" + f.cfg.Listen,
 		"CAVEMAN_DEFAULT_MODE=off", "ANTHROPIC_BASE_URL"}
 	env = append(env, f.cfg.Leads.Env...)
-	if f.cfg.Leads.User == "" {
+	if f.cfg.Leads.User == "" && f.cfg.Leads.SharedUser != config.SharedUserAccepted {
 		f.Log("WARNING: lead %s: %s", leadName(p.ID), LeadUserWarning)
 	}
 	dir := filepath.Join(f.cfg.Code, p.Repo)

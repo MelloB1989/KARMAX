@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
@@ -121,5 +123,58 @@ func TestALeadUserThatReadsFleetdsStateIsRefused(t *testing.T) {
 	readable = filepath.Join(f.cfg.StateDir, "fleet.db")
 	if err := f.CheckLeadUser(context.Background()); err == nil || !strings.Contains(err.Error(), "fleet.db") {
 		t.Fatalf("a user that reads the ledger: %v", err)
+	}
+}
+
+// leads.shared_user accepted hides the warning and logs one line at startup; every gate still takes the chat's code.
+func TestAcceptingASharedUserHidesTheWarningNotTheCode(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, shared string
+		warnings     []string
+		log          string
+	}{
+		{"not accepted", "", []string{LeadUserWarning}, "WARNING: " + LeadUserWarning},
+		{"accepted", config.SharedUserAccepted, nil, "leads run as fleetd's user (accepted in fleet.yaml: leads.shared_user)"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f, _, _, _ := projectFleet(t, shopPlan)
+			f.cfg.Leads.SharedUser = c.shared
+			if got := f.Warnings(); !slices.Equal(got, c.warnings) {
+				t.Fatalf("warnings: %v", got)
+			}
+			if got := f.Snapshot(time.Now(), true, nil, fleetapi.Me{}).Fleetd.Warnings; !slices.Equal(got, c.warnings) {
+				t.Fatalf("snapshot warnings: %v", got)
+			}
+			var logged []string
+			f.Log = func(format string, a ...any) { logged = append(logged, fmt.Sprintf(format, a...)) }
+			if err := f.CheckLeadUser(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(logged, []string{c.log}) {
+				t.Fatalf("logged: %q", logged)
+			}
+			logged = nil
+			if _, err := f.AddProject(context.Background(), fleetapi.ProjectAdd{ID: "shop", Repo: "shop"}, t0); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(strings.Join(logged, "\n"), LeadUserWarning); got != (c.shared == "") {
+				t.Fatalf("a lead's start logged: %q", logged)
+			}
+			now := time.Now()
+			for kind := range codeKinds {
+				id := addApproval(t, f, ledger.Approval{Agent: "lead-shop", Tool: kind, Kind: kind, Project: "shop", Ref: kind, At: now, Expires: now.Add(time.Hour)})
+				if _, err := f.DecideCode(id, "operator", true, true, "", "", now); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "needs a code") {
+					t.Fatalf("%s approved without a code: %v", kind, err)
+				}
+				if a, err := f.approval(id); err != nil || a.State != ledger.Pending {
+					t.Fatalf("%s after a refusal: %+v %v", kind, a, err)
+				}
+				if err := f.checkCode(ledger.Approval{ID: id, Kind: kind}, lastCode(t, f), now); err != nil {
+					t.Fatalf("%s with its code: %v", kind, err)
+				}
+			}
+		})
 	}
 }

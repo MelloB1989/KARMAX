@@ -44,3 +44,27 @@ func TestLeadsEnvIsCheckedAtLoad(t *testing.T) {
 		})
 	}
 }
+
+func TestLeadsSharedUserIsCheckedAtLoad(t *testing.T) {
+	for _, c := range []struct{ name, leads, want, err string }{
+		{"unset", `{}`, "", ""},
+		{"accepted", `{shared_user: accepted}`, SharedUserAccepted, ""},
+		{"false", `{shared_user: false}`, "", `the only value is "accepted"`},
+		{"true", `{shared_user: true}`, "", `the only value is "accepted"`},
+		{"another case", `{shared_user: Accepted}`, "", `the only value is "accepted"`},
+		{"with user", `{shared_user: accepted, user: fleetlead, token_dir: /var/lib/fleet-leads}`, "", "set only one"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := Parse([]byte(example + "leads: " + c.leads + "\n"))
+			if c.err == "" {
+				if err != nil || got.Leads.SharedUser != c.want {
+					t.Fatalf("shared_user = %q, %v; want %q", got.Leads.SharedUser, err, c.want)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "leads: shared_user") || !strings.Contains(err.Error(), c.err) {
+				t.Fatalf("parse = %v, want %q", err, c.err)
+			}
+		})
+	}
+}
