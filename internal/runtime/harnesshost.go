@@ -15,6 +15,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/harness"
+	"github.com/MelloB1989/karmax/internal/selfcare"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"go.uber.org/zap"
@@ -762,9 +763,9 @@ func (rt *KarmaxRuntime) wireHarnessBrains() {
 func harnessAgentPrompt(def agent.AgentDef) string {
 	p := strings.TrimSpace(def.SystemPrompt)
 	if p == "" {
-		return ""
+		return selfcare.AppendPrompt("")
 	}
-	return agentPromptPreamble + p + "\n"
+	return selfcare.AppendPrompt(agentPromptPreamble + p + "\n")
 }
 
 const agentPromptPreamble = `# Your role (configured by the operator for this agent)

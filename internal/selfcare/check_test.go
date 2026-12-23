@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -708,5 +709,18 @@ func TestNewNeedsTheRecordOfWork(t *testing.T) {
 	}
 	if _, err := New(Options{Store: st, Work: work.New(st, work.Options{})}); err == nil {
 		t.Error("a record that is off was accepted")
+	}
+}
+
+func TestShipsAreReadFromTheirFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ships.jsonl")
+	if got, err := ReadChanges(path); err != nil || got != nil {
+		t.Errorf("no file: %v, %v", got, err)
+	}
+	if err := os.WriteFile(path, []byte(`{"id":"s1","at":5,"kind":"code","files":["internal/bus/bus.go"]}`+"\n"+`{"id":"s2","at":6,"ki`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadChanges(path); err != nil || len(got) != 1 || got[0].Files[0] != "internal/bus/bus.go" {
+		t.Errorf("read %+v, %v", got, err)
 	}
 }

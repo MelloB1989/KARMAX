@@ -95,6 +95,9 @@ func (t *logTap) file(c zapcore.EntryCaller) string {
 		pkg, _, _ := strings.Cut(last, ".")
 		return dir + pkg + "/" + name
 	}
+	if i := strings.LastIndex(c.File, "/cmd/"); i >= 0 && strings.HasPrefix(c.Function, "main.") {
+		return c.File[i+1:]
+	}
 	short := c.TrimmedPath()
 	if i := strings.LastIndexByte(short, ':'); i >= 0 {
 		short = short[:i]

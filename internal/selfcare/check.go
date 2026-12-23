@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -832,4 +833,25 @@ func (r *round) close(ctx context.Context, open []*fault, items map[*fault]work.
 		}
 	}
 	return nil
+}
+
+// ReadChanges reads the changes something outside the daemon wrote to a file,
+// one JSON object a line. No file means none. A line cut short by a crash is
+// passed over: the others still count.
+func ReadChanges(path string) ([]Change, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []Change
+	for _, line := range strings.Split(string(b), "\n") {
+		var ch Change
+		if json.Unmarshal([]byte(line), &ch) == nil && ch.ID != "" && ch.At > 0 {
+			out = append(out, ch)
+		}
+	}
+	return out, nil
 }

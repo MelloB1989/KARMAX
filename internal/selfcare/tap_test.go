@@ -2,6 +2,7 @@ package selfcare
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,13 +21,14 @@ func TestTheTapNamesAFileByItsPathInTheRepository(t *testing.T) {
 	tap := newLogTap("example.org/app")
 	tap.record(line(now, zapcore.ErrorLevel, "example.org/app/internal/bus.(*Log).run", "/build/x/internal/bus/bus.go", "a"))
 	tap.record(line(now, zapcore.ErrorLevel, "other.org/lib/pool.New", "/mod/other.org/lib@v1/pool/pool.go", "b"))
+	tap.record(line(now, zapcore.ErrorLevel, "main.newStartCmd.func1", "/build/x/cmd/app/run.go", "d"))
 	tap.record(zapcore.Entry{Time: now, Level: zapcore.ErrorLevel, Message: "c"})
 	var paths []string
 	for _, o := range tap.read(now.Add(time.Second)) {
 		paths = append(paths, o.Path)
 	}
-	want := []string{"internal/bus/bus.go", "pool/pool.go", "unknown"}
-	if len(paths) != 3 || paths[0] != want[0] || paths[1] != want[1] || paths[2] != want[2] {
+	want := []string{"internal/bus/bus.go", "pool/pool.go", "cmd/app/run.go", "unknown"}
+	if strings.Join(paths, " ") != strings.Join(want, " ") {
 		t.Errorf("paths = %q, want %q", paths, want)
 	}
 }
