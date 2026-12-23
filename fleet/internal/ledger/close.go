@@ -87,7 +87,7 @@ func (w OpenWork) String() string {
 // ProjectOpenWork counts a project's open tasks (its own and those its leads gave), merges, pending approvals,
 // queued or running jobs, and its leads' unanswered questions. leads are every name the lead goes by (its desk
 // session's and the name its token acts as). A question is answered by a later message to a lead that replies to
-// it, is on its thread, is on its task, or, for a question on neither, is an answer.
+// it, is on its thread, is on its task, or, for a question on neither, is an answer or comes from whom it asked.
 func (db *DB) ProjectOpenWork(project string, leads []string) (OpenWork, error) {
 	var names []any
 	for _, l := range leads {
@@ -120,7 +120,7 @@ func (db *DB) ProjectOpenWork(project string, leads []string) (OpenWork, error) 
 	err := db.sql.QueryRow(`SELECT count(*), max(q.at) FROM relays q WHERE q.sender IN `+in+` AND q.kind=?
 		AND NOT EXISTS (SELECT 1 FROM relays a WHERE a.recipient IN `+in+` AND a.id>q.id
 			AND (a.reply_to=q.id OR (q.thread IS NOT NULL AND a.thread=q.thread) OR (q.task IS NOT NULL AND a.task=q.task)
-				OR (q.thread IS NULL AND q.task IS NULL AND a.kind=?)))`, args...).Scan(&w.Questions, &at)
+				OR (q.thread IS NULL AND q.task IS NULL AND (a.kind=? OR a.sender=q.recipient))))`, args...).Scan(&w.Questions, &at)
 	if err != nil {
 		return OpenWork{}, err
 	}
