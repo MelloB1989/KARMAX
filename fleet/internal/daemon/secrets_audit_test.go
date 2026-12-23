@@ -18,6 +18,7 @@ func projects(m map[string]string) TaskProject {
 // alertsWith is the alerts that went out holding s, once the sender has
 // caught up.
 func alertsWith(f *Fleet, o *outbox, s string) []string {
+	secretsClock(f, t0)
 	if err := f.sendSecretAlerts(context.Background()); err != nil {
 		panic(err)
 	}

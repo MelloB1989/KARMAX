@@ -35,6 +35,7 @@ type secretsExt struct {
 	// the work is the ledger's releases. sending runs one pass at a time.
 	wake    chan struct{}
 	sending sync.Mutex
+	now     func() time.Time // the sender's clock (tests replace it)
 }
 
 var secretsExts sync.Map // *Fleet → *secretsExt
@@ -43,7 +44,7 @@ func (f *Fleet) secretsState() *secretsExt {
 	if v, ok := secretsExts.Load(f); ok {
 		return v.(*secretsExt)
 	}
-	st := &secretsExt{wake: make(chan struct{}, 1)}
+	st := &secretsExt{wake: make(chan struct{}, 1), now: time.Now}
 	st.policy.Defaults()
 	v, _ := secretsExts.LoadOrStore(f, st)
 	return v.(*secretsExt)
@@ -233,7 +234,8 @@ const (
 // sendSecretAlerts tells you, once per episode, of an agent's first read
 // of a secret, of more reads in the window than the policy allows, and of
 // a read in quiet hours. An episode is marked told only once Notify takes
-// it: a failure leaves it for the next pass.
+// it: a failure leaves it for the next pass. Reads older than the window are
+// not news: all of them together are one summary (tellSkipped).
 func (f *Fleet) sendSecretAlerts(ctx context.Context) error {
 	st := f.secretsState()
 	st.sending.Lock()
@@ -241,7 +243,7 @@ func (f *Fleet) sendSecretAlerts(ctx context.Context) error {
 	st.mu.Lock()
 	p := st.policy
 	st.mu.Unlock()
-	if err := f.alertNewReaders(ctx); err != nil {
+	if err := f.alertNewReaders(ctx, st.now().Add(-p.BurstWindow)); err != nil {
 		return err
 	}
 	for {
@@ -250,8 +252,29 @@ func (f *Fleet) sendSecretAlerts(ctx context.Context) error {
 			return err
 		}
 		rs, err := f.db.ReleasesAfter(cursor, 500)
-		if err != nil || len(rs) == 0 {
+		if err != nil {
 			return err
+		}
+		if len(rs) == 0 {
+			return f.tellSkipped(ctx, st.now())
+		}
+		cutoff := st.now().Add(-p.BurstWindow)
+		old := rs[0].At.Before(cutoff)
+		if i := slices.IndexFunc(rs, func(r ledger.Release) bool { return r.At.Before(cutoff) != old }); i > 0 {
+			rs = rs[:i]
+		}
+		if old {
+			sk := skipped{reads: int64(len(rs)), before: cutoff.Unix()}
+			for _, r := range rs {
+				sk.from(r.At)
+			}
+			if err := f.addSkipped(sk); err != nil {
+				return err
+			}
+			if err := f.db.SetSecretAlertState("cursor", rs[len(rs)-1].ID); err != nil {
+				return err
+			}
+			continue
 		}
 		if err := f.alertReleases(ctx, p, cursor, rs); err != nil {
 			return err
@@ -259,9 +282,110 @@ func (f *Fleet) sendSecretAlerts(ctx context.Context) error {
 	}
 }
 
-func (f *Fleet) alertNewReaders(ctx context.Context) error {
+// skipped is the old reads no alert went out for, kept on the ledger until
+// their summary is told: how many, how many of them an agent's first of a
+// secret, the oldest's time, and a time they are all before.
+type skipped struct{ reads, first, since, before int64 }
+
+func (s *skipped) from(at time.Time) {
+	if u := at.Unix(); s.since == 0 || u < s.since {
+		s.since = u
+	}
+}
+
+func (s *skipped) fields() map[string]*int64 {
+	return map[string]*int64{"skipped_reads": &s.reads, "skipped_first": &s.first, "skipped_since": &s.since, "skipped_before": &s.before}
+}
+
+func (f *Fleet) loadSkipped() (skipped, error) {
+	var s skipped
+	for k, v := range s.fields() {
+		var err error
+		if *v, err = f.db.SecretAlertState(k); err != nil {
+			return s, err
+		}
+	}
+	return s, nil
+}
+
+func (f *Fleet) saveSkipped(s skipped) error {
+	for k, v := range s.fields() {
+		if err := f.db.SetSecretAlertState(k, *v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (f *Fleet) addSkipped(more skipped) error {
+	s, err := f.loadSkipped()
+	if err != nil {
+		return err
+	}
+	s.reads += more.reads
+	s.first += more.first
+	s.from(time.Unix(more.since, 0))
+	s.before = max(s.before, more.before)
+	return f.saveSkipped(s)
+}
+
+// tellSkipped is the one summary of the reads skipped, logged once it is told.
+func (f *Fleet) tellSkipped(ctx context.Context, now time.Time) error {
+	s, err := f.loadSkipped()
+	if err != nil || s.reads == 0 {
+		return err
+	}
+	first := ""
+	if s.first > 0 {
+		first = fmt.Sprintf(" (%d of them an agent's first of a secret)", s.first)
+	}
+	// --since takes a duration: a day more, for a summary read late.
+	hours := int64(now.Sub(time.Unix(s.since, 0))/time.Hour) + 25
+	text := fmt.Sprintf("Secret: fleetd skipped alerts for %d secret reads made before %s%s: fleetctl secret audit --since %dh",
+		s.reads, time.Unix(s.before, 0).UTC().Format("2006-01-02 15:04:05 MST"), first, hours)
+	if err := f.tellSecret(ctx, "", text); err != nil {
+		return err
+	}
+	f.Log("%s", text)
+	return f.saveSkipped(skipped{})
+}
+
+// skipOldReaders leaves first reads made before cutoff to the summary, and
+// returns the rest. An older fleetd's are one alert already (alertLogReaders).
+func (f *Fleet) skipOldReaders(readers []ledger.NewReader, cutoff time.Time) ([]ledger.NewReader, error) {
+	cursor, err := f.db.SecretAlertState("cursor")
+	if err != nil {
+		return nil, err
+	}
+	sk := skipped{before: cutoff.Unix()}
+	var old, live []ledger.NewReader
+	for _, r := range readers {
+		if r.Via == "log" || !r.FirstAt.Before(cutoff) {
+			live = append(live, r)
+			continue
+		}
+		old = append(old, r)
+		sk.first++
+		sk.from(r.FirstAt)
+		if r.ID <= cursor { // else its release is still to be counted
+			sk.reads++
+		}
+	}
+	if len(old) == 0 {
+		return live, nil
+	}
+	if err := f.addSkipped(sk); err != nil {
+		return nil, err
+	}
+	return live, f.db.ReadersAlerted(old)
+}
+
+func (f *Fleet) alertNewReaders(ctx context.Context, cutoff time.Time) error {
 	readers, err := f.db.NewReaders()
 	if err != nil || len(readers) == 0 {
+		return err
+	}
+	if readers, err = f.skipOldReaders(readers, cutoff); err != nil {
 		return err
 	}
 	if err := f.alertLogReaders(ctx, readers); err != nil {
@@ -427,6 +551,10 @@ func (f *Fleet) alertReleases(ctx context.Context, p config.SecretsPolicy, curso
 // notifySecret is alert's, but a failed Notify is an error, for a retry.
 func (f *Fleet) notifySecret(ctx context.Context, agent, text string) error {
 	f.Log("%s", text)
+	return f.tellSecret(ctx, agent, text)
+}
+
+func (f *Fleet) tellSecret(ctx context.Context, agent, text string) error {
 	if f.notify != nil {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
