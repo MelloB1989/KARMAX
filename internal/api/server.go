@@ -54,10 +54,11 @@ type Server struct {
 	log          *zap.Logger
 	httpSrv      *http.Server
 	mdns         *mdnsAd
-	runLoop      func(name string) (bool, error)                                                                                          // injected: run a loopkit loop by name
-	listLoops    func() []LoopInfo                                                                                                        // injected: the daemon's ACTIVE loops
-	loopsChanged func()                                                                                                                   // injected: re-apply what can change without a restart
-	loopHealth   func() (any, error)                                                                                                      // injected: per-loop run health
+	runLoop      func(name string) (bool, error) // injected: run a loopkit loop by name
+	listLoops    func() []LoopInfo               // injected: the daemon's ACTIVE loops
+	loopsChanged func()                          // injected: re-apply what can change without a restart
+	loopHealth   func() (any, error)             // injected: per-loop run health
+	systemHealth func() (any, error)
 	chatTurn     func(ctx context.Context, conversationID, message string, opts ChatTurnOptions, onEvent func(ChatEvent)) (string, error) // injected: run one watched harness turn
 	// registryCache holds the public loop registry's index for a few minutes
 	// at a time — see internal/loopregistry.IndexCache and loops_registry.go.
@@ -169,6 +170,10 @@ func (s *Server) SetRunLoop(fn func(name string) (bool, error)) { s.runLoop = fn
 // what is failing, and what has gone quiet — which the static listing cannot
 // express.
 func (s *Server) SetLoopHealth(fn func() (any, error)) { s.loopHealth = fn }
+
+// SetSystemHealth wires what went wrong lately outside the loops, served
+// beside them under "system".
+func (s *Server) SetSystemHealth(fn func() (any, error)) { s.systemHealth = fn }
 
 // SetLoopsChanged wires what runs after a loop is enabled or disabled, so the
 // tiers that can pick the change up live (recipes) do so without a restart.
@@ -1614,5 +1619,13 @@ func (s *Server) handleLoopHealth(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"loops": report})
+	out := map[string]any{"loops": report}
+	if s.systemHealth != nil {
+		if system, err := s.systemHealth(); err != nil {
+			out["system_error"] = err.Error()
+		} else {
+			out["system"] = system
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
