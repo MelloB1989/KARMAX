@@ -11,6 +11,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 )
 
 var t1 = t0.Add(time.Hour)
@@ -100,5 +101,28 @@ func TestAClosedProjectsLeadGetsNoNewToken(t *testing.T) {
 	o.mu.Unlock()
 	if after != before || alerts != 0 {
 		t.Fatal("a closed project's lead or the operator was told")
+	}
+}
+
+// Review: a queued run under a project that closes while it waits is refused, not filed under the closed project.
+func TestAQueuedRunIsRefusedWhenItsProjectClosesMeanwhile(t *testing.T) {
+	t.Parallel()
+	f, _ := newPool(t)
+	f.waitEvery = 10 * time.Millisecond
+	if err := f.db.PutProject(ledger.Project{ID: "shop", Repo: "shop", PlanPath: ".fleet/plan.yaml", Base: "main", State: ledger.ProjectActive, Created: t0, Updated: t0}); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"agent-01", "agent-02", "agent-03"} {
+		set(f, n, func(s *reconcile.State) { s.Phase = reconcile.Working })
+	}
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		f.db.CloseProject("shop", t1)
+		time.Sleep(40 * time.Millisecond)
+		set(f, "agent-02", func(s *reconcile.State) { s.Phase = reconcile.Standby })
+	}()
+	rep, err := f.Run(context.Background(), RunRequest{Brief: "x", Project: "shop", AdminWork: true, Queue: 5 * time.Second}, t0)
+	if !errors.Is(err, ErrProjectClosed) {
+		t.Fatalf("%+v %v", rep, err)
 	}
 }

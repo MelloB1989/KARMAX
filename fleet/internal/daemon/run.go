@@ -366,6 +366,11 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 	start := time.Now()
 	deadline := start.Add(in.Queue)
 	for {
+		if in.Project != "" { // a project may close while the run waits
+			if err := f.ProjectWritable(in.Project); err != nil {
+				return RunReply{}, err
+			}
+		}
 		rep, err := f.place(in, want, now.Add(time.Since(start)))
 		if err == nil && rep.placed {
 			return f.retried(ctx, in, rep, admin, now)
