@@ -70,6 +70,15 @@ ON CONFLICT(loop) DO UPDATE SET execution_id = excluded.execution_id`,
 	return err
 }
 
+// EndLoopExecution forgets the loop's execution if it is still this one:
+// another run's is not this run's to end.
+func (s *Store) EndLoopExecution(loop, executionID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.exec(`UPDATE loop_state SET execution_id = '' WHERE loop = ? AND execution_id = ?`, loop, executionID)
+	return err
+}
+
 // LoopExecution returns the execution a loop is part-way through, or "".
 func (s *Store) LoopExecution(loop string) (string, error) {
 	s.mu.RLock()

@@ -104,14 +104,15 @@ func (rt *KarmaxRuntime) runLoopOn(parent context.Context, l loopkit.Loop, trigg
 		// already moved past it — so it waits for the loop instead of being
 		// thrown away. See loopqueue.go.
 		queueStep("busy")
-		if trigger.Kind == loopkit.TriggerEvent && rt.pending.add(l.Name, trigger) {
+		if (trigger.Kind == loopkit.TriggerEvent || triggerKey(l.Name, trigger) != "") &&
+			rt.pending.add(l.Name, rt.waitingRun(l.Name, trigger, attempt, execution)) {
 			rt.log.Info("loop is busy; queued this event for when it finishes",
 				zap.String("loop", l.Name),
 				zap.String("conversation", conversationOf(trigger)),
 				zap.Int("waiting", rt.pending.waiting(l.Name)))
 			// The queue is memory; the trigger's row is what outlives a crash.
 			queueStep("queued")
-			rt.markTrigger(l.Name, trigger, store.LoopTriggerQueued, false)
+			rt.noteQueued(l.Name, trigger, attempt)
 			// The run that held the loop may have ended before this was in the
 			// queue, and found it empty: then nobody else comes for it.
 			if free, err := rt.store.AcquireLoopLease(l.Name, owner, leaseTTL); err == nil && free {
@@ -140,13 +141,14 @@ func (rt *KarmaxRuntime) runLoopOn(parent context.Context, l loopkit.Loop, trigg
 		rt.drainPending(parent, l)
 	}()
 
-	executionID := execution
-	if executionID == "" {
-		executionID = rt.executionFor(l.Name, attempt)
+	executionID, begun := rt.beginTrigger(l.Name, trigger, attempt, execution)
+	if !begun {
+		rt.log.Info("not running a trigger that was handled while it waited",
+			zap.String("loop", l.Name), zap.String("conversation", conversationOf(trigger)))
+		return
 	}
 
 	started := time.Now()
-	rt.markTrigger(l.Name, trigger, store.LoopTriggerRunning, true)
 	if err := rt.store.StartLoopRun(store.LoopRun{
 		ID: runID, Loop: l.Name, Trigger: trigger.Kind,
 		Attempt: attempt, StartedAt: started,
@@ -297,7 +299,7 @@ func (rt *KarmaxRuntime) finishExecution(loop, executionID string) {
 	if err := rt.store.ClearLoopSteps(executionID); err != nil {
 		rt.log.Warn("could not clear loop checkpoints", zap.String("loop", loop), zap.Error(err))
 	}
-	if err := rt.store.SetLoopExecution(loop, ""); err != nil {
+	if err := rt.store.EndLoopExecution(loop, executionID); err != nil {
 		rt.log.Warn("could not clear the loop execution", zap.String("loop", loop), zap.Error(err))
 	}
 }

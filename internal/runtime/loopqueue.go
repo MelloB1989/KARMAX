@@ -40,13 +40,44 @@ const maxPendingPerLoop = 256
 // pendingTriggers holds what arrived during a run.
 type pendingTriggers struct {
 	mu     sync.Mutex
-	byLoop map[string]map[string]loopkit.Trigger
+	byLoop map[string]map[string]queuedRun
 	order  map[string][]string
 
 	// quiet holds the conversations waiting to go quiet (startWhenQuiet).
 	quiet map[string]*quietWait
 	clock func() time.Time
 	after func(time.Duration, func()) (stop func())
+}
+
+// queuedRun is a run waiting for its loop: what woke it, and which attempt on
+// which execution it is ("" when its row, or a new one, says).
+type queuedRun struct {
+	loopkit.Trigger
+	attempt   int
+	execution string
+	at        time.Time // when its trigger was recorded
+}
+
+// waitingRun is a run as the queue keeps it.
+func (rt *KarmaxRuntime) waitingRun(loop string, t loopkit.Trigger, attempt int, execution string) queuedRun {
+	r := queuedRun{Trigger: t, attempt: attempt, execution: execution, at: time.Now()}
+	if key := triggerKey(loop, t); key != "" && rt.store != nil {
+		if row, found, err := rt.store.GetLoopTrigger(key); err == nil && found {
+			r.at = row.CreatedAt
+		}
+	}
+	return r
+}
+
+// noteQueued records that a run's trigger waits for its loop.
+func (rt *KarmaxRuntime) noteQueued(loop string, t loopkit.Trigger, attempt int) {
+	key := triggerKey(loop, t)
+	if key == "" || rt.store == nil {
+		return
+	}
+	if err := rt.store.QueueLoopTrigger(key, attempt); err != nil {
+		rt.log.Warn("could not record that a loop trigger waits", zap.String("loop", loop), zap.Error(err))
+	}
 }
 
 // quietWait is a conversation that has not gone quiet yet.
@@ -58,7 +89,7 @@ type quietWait struct {
 
 func newPendingTriggers() *pendingTriggers {
 	return &pendingTriggers{
-		byLoop: make(map[string]map[string]loopkit.Trigger),
+		byLoop: make(map[string]map[string]queuedRun),
 		order:  make(map[string][]string),
 		quiet:  make(map[string]*quietWait),
 		clock:  time.Now,
@@ -158,19 +189,24 @@ func (p *pendingTriggers) dropQuiet(loop, key string) {
 }
 
 // add records a trigger to run once the loop is free, reporting whether it was
-// kept. A second trigger for the same conversation replaces the first.
-func (p *pendingTriggers) add(loop string, t loopkit.Trigger) bool {
-	key := conversationOf(t)
+// kept. Of two triggers for one conversation the later recorded stays, whichever
+// asks last: finishing it closes the earlier one, and not the reverse.
+func (p *pendingTriggers) add(loop string, r queuedRun) bool {
+	key := conversationOf(r.Trigger)
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	queue, ok := p.byLoop[loop]
 	if !ok {
-		queue = make(map[string]loopkit.Trigger)
+		queue = make(map[string]queuedRun)
 		p.byLoop[loop] = queue
 	}
-	if _, already := queue[key]; !already {
+	if have, already := queue[key]; already {
+		if have.at.After(r.at) {
+			return true
+		}
+	} else {
 		if len(queue) >= maxPendingPerLoop {
 			return false
 		}
@@ -178,13 +214,13 @@ func (p *pendingTriggers) add(loop string, t loopkit.Trigger) bool {
 	}
 	// Latest wins: the newer message is the one worth answering, and the pass
 	// re-reads the thread anyway.
-	queue[key] = t
+	queue[key] = r
 	return true
 }
 
 // take removes and returns everything waiting for a loop, oldest conversation
 // first so a chat that has waited longest is not starved by a busier one.
-func (p *pendingTriggers) take(loop string) []loopkit.Trigger {
+func (p *pendingTriggers) take(loop string) []queuedRun {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -194,7 +230,7 @@ func (p *pendingTriggers) take(loop string) []loopkit.Trigger {
 		delete(p.order, loop)
 		return nil
 	}
-	out := make([]loopkit.Trigger, 0, len(queue))
+	out := make([]queuedRun, 0, len(queue))
 	for _, key := range p.order[loop] {
 		if t, ok := queue[key]; ok {
 			out = append(out, t)
@@ -218,7 +254,13 @@ func (p *pendingTriggers) waiting(loop string) int {
 // reason the lease is here. Two messages in different chats have no such
 // relationship and must both be answered. An event in no conversation is only
 // ever itself.
+//
+// Nor does a run woken from a wait coalesce with anything: it carries on work
+// already begun, which no later message's pass would finish.
 func conversationOf(t loopkit.Trigger) string {
+	if id := payloadString(t.Payload, "event_id"); store.IsResumeEventID(id) {
+		return "event:" + id
+	}
 	if c, ok := bus.ConversationOf(bus.Event{Payload: t.Payload}); ok {
 		source, _ := t.Payload["source"].(string)
 		account, _ := t.Payload["account"].(string)
@@ -284,7 +326,8 @@ func (rt *KarmaxRuntime) drainPending(parent context.Context, l loopkit.Loop) {
 	rt.log.Info("running events that arrived while the loop was busy",
 		zap.String("loop", l.Name), zap.Int("events", len(waiting)))
 
-	for _, t := range waiting {
+	for _, r := range waiting {
+		t := r.Trigger
 		// Waiting behind long runs can age a message past the point where
 		// answering it helps anyone.
 		if queuedTooLong(t) {
@@ -293,7 +336,7 @@ func (rt *KarmaxRuntime) drainPending(parent context.Context, l loopkit.Loop) {
 			rt.markTrigger(l.Name, t, store.LoopTriggerDone, false)
 			continue
 		}
-		go rt.runLoopDurable(parent, l, t, 1)
+		go rt.runLoopOn(parent, l, t, r.attempt, r.execution)
 	}
 }
 
