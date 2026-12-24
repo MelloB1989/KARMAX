@@ -78,6 +78,9 @@ type Grant struct {
 	By      string    `json:"by,omitempty"`
 	Granted time.Time `json:"granted"`
 	Expires time.Time `json:"expires,omitzero"`
+	// Ahead is a grant to a task id that no task had yet: whether it opens
+	// depends on who then takes the id (daemon.checkGrant).
+	Ahead bool `json:"ahead,omitempty"`
 }
 
 // SecretInfo is what may be said of a secret: never its value.
@@ -161,10 +164,31 @@ func (db *DB) AddGrant(g Grant) error {
 	if _, err := db.SealedSecret(g.Secret); err != nil {
 		return err
 	}
-	_, err := db.sql.Exec(`INSERT INTO secret_grants_v2(secret, task, agent, project, granted, expires, by) VALUES(?,?,?,?,?,?,?)
-		ON CONFLICT(secret, task, agent, COALESCE(project,'')) DO UPDATE SET granted=excluded.granted, expires=excluded.expires, by=excluded.by`,
-		g.Secret, g.Task, g.Agent, nullStr(g.Project), g.Granted.Unix(), unix(g.Expires), nullStr(g.By))
+	_, err := db.sql.Exec(`INSERT INTO secret_grants_v2(secret, task, agent, project, granted, expires, by, ahead) VALUES(?,?,?,?,?,?,?,?)
+		ON CONFLICT(secret, task, agent, COALESCE(project,'')) DO UPDATE SET granted=excluded.granted, expires=excluded.expires, by=excluded.by, ahead=excluded.ahead`,
+		g.Secret, g.Task, g.Agent, nullStr(g.Project), g.Granted.Unix(), unix(g.Expires), nullStr(g.By), g.Ahead)
 	return err
+}
+
+// GrantsAhead is the grants made to a task's id before the task was there.
+// A row an older fleetd wrote does not say: it was, unless the task had been
+// assigned by the time of the grant.
+func (db *DB) GrantsAhead(task string) ([]Grant, error) {
+	rows, err := db.sql.Query(`SELECT secret, COALESCE(by,'') FROM secret_grants_v2 g WHERE task<>'' AND task=?
+		AND COALESCE(ahead, NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=g.task AND t.assigned<=g.granted)) ORDER BY secret`, task)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Grant
+	for rows.Next() {
+		g := Grant{Task: task, Ahead: true}
+		if err := rows.Scan(&g.Secret, &g.By); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
 }
 
 // Revoke drops the grant of a secret to a task, an agent or a project.
@@ -233,7 +257,7 @@ func (db *DB) Secrets(now time.Time) ([]SecretInfo, error) {
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	rows, err = db.sql.Query(`SELECT secret, task, agent, COALESCE(project,''), granted, expires, COALESCE(by,'')
+	rows, err = db.sql.Query(`SELECT secret, task, agent, COALESCE(project,''), granted, expires, COALESCE(by,''), COALESCE(ahead,0)
 		FROM secret_grants_v2 ORDER BY granted, task, agent, project`)
 	if err != nil {
 		return nil, err
@@ -243,7 +267,7 @@ func (db *DB) Secrets(now time.Time) ([]SecretInfo, error) {
 		var g Grant
 		var granted int64
 		var expires sql.NullInt64
-		if err := rows.Scan(&g.Secret, &g.Task, &g.Agent, &g.Project, &granted, &expires, &g.By); err != nil {
+		if err := rows.Scan(&g.Secret, &g.Task, &g.Agent, &g.Project, &granted, &expires, &g.By, &g.Ahead); err != nil {
 			return nil, err
 		}
 		g.Granted, g.Expires = time.Unix(granted, 0).UTC(), fromUnix(expires)
@@ -257,23 +281,36 @@ func (db *DB) Secrets(now time.Time) ([]SecretInfo, error) {
 // HasTaskProjects reports whether tasks have a project column, which the
 // projects core adds.
 func (db *DB) HasTaskProjects() bool {
+	has, err := db.hasTaskProjects()
+	return err == nil && has
+}
+
+func (db *DB) hasTaskProjects() (bool, error) {
 	var has int
 	err := db.sql.QueryRow(`SELECT count(*) FROM pragma_table_info('tasks') WHERE name='project'`).Scan(&has)
-	return err == nil && has > 0
+	return has > 0, err
 }
 
 // TaskProject is the project a task is filed under (tasks.project, which the
 // projects core sets), for project grants; false when it has none, or the
 // ledger has no such column.
 func (db *DB) TaskProject(task string) (string, bool) {
-	if !db.HasTaskProjects() {
-		return "", false
+	p, err := db.TaskFiled(task)
+	return p, err == nil && p != ""
+}
+
+// TaskFiled is TaskProject with the ledger's error: "" is a task filed under
+// no project, or no task.
+func (db *DB) TaskFiled(task string) (string, error) {
+	if has, err := db.hasTaskProjects(); err != nil || !has {
+		return "", err
 	}
 	var p sql.NullString
-	if err := db.sql.QueryRow(`SELECT project FROM tasks WHERE id=?`, task).Scan(&p); err != nil || p.String == "" {
-		return "", false
+	err := db.sql.QueryRow(`SELECT project FROM tasks WHERE id=?`, task).Scan(&p)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
 	}
-	return p.String, true
+	return p.String, err
 }
 
 // endTaskGrants drops the grants to tasks that have closed.

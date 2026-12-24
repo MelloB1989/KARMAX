@@ -60,8 +60,9 @@ func screensRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		out := fleetapi.ScreensReply{Screens: []fleetapi.Screen{}}
 		var targets []term.Target
 		var at []int // targets[i] answers out.Screens[at[i]]
+		seen := newSight(r, ops)
 		for _, wk := range asked {
-			if !mayUseAgent(r, wk) {
+			if seen.see(subject{Screen: wk}) != nil {
 				continue // not even whether it exists
 			}
 			tg, ok := ops.Terminal(wk)
@@ -78,6 +79,8 @@ func screensRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		for i, s := range sc.get(ctx, targets, int(lines)) {
 			out.Screens[at[i]] = s
 		}
+		after := newSight(r, ops) // a capture takes seconds: who went on to other work meanwhile is left out
+		out.Screens = keep(after, out.Screens, func(x fleetapi.Screen) bool { return after.see(subject{Screen: x.Worker}) == nil })
 		return out, nil
 	}, and(readers, guest)...)
 }

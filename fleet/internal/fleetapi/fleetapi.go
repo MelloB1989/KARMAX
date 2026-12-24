@@ -28,6 +28,7 @@ type Role string
 const (
 	RoleAdmin Role = "admin"
 	RoleGuest Role = "guest"
+	RoleLead  Role = "lead" // a project lead's token; no device is tagged so
 )
 
 // Snapshot is the whole fleet as one caller may see it. A guest's holds only

@@ -8,6 +8,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -87,8 +88,10 @@ type Fleet struct {
 	// tick reading the state and writing it back.
 	locks  map[string]*sync.Mutex
 	mu     sync.Mutex // guards states
-	runMu  sync.Mutex // Run: pick and assign are one critical section
+	runMu  sync.Mutex // Run, Assign: pick and assign are one critical section
 	states map[string]reconcile.State
+	// held is what each worker's session was given (held.go); under mu.
+	held map[string]heldWork
 
 	lastRetain time.Time
 	// The cleanup pass (cleanup.go): one at a time, the scheduled one's
@@ -96,6 +99,7 @@ type Fleet struct {
 	cleanMu     sync.Mutex
 	cleanWG     sync.WaitGroup
 	lastCleanup time.Time
+	cleanLock   string // cleanBox's, in a container
 	cleanIn     func(ctx context.Context, worker, script string, args ...string) ([]byte, error)
 	cleanHere   func(ctx context.Context, args ...string) ([]byte, error)
 	// probedAt is when the sandboxes' networks were last probed (sandbox.go).
@@ -108,6 +112,15 @@ type Fleet struct {
 	// holdAfter is how long a message that must not be lost (send) is tried
 	// before it is held for later.
 	holdAfter time.Duration
+	// rights is RightsChanged's (access.go).
+	rights struct {
+		mu      sync.Mutex
+		changed chan struct{}
+	}
+	// beforeBrief, when set, runs after an assignment's skills and before its brief: the tests'.
+	beforeBrief func()
+	// heldRead, when set, runs once SessionTasks has read the ledger: the tests'.
+	heldRead func()
 	// sendMus keeps each receiver's messages in order: one send or resend to
 	// a receiver at a time.
 	sendMus map[string]*sync.Mutex
@@ -193,7 +206,8 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		sudoCheck: sudoCheck, rescueHere: rescueHere, hostRun: HostRun, hostDocker: HostDocker}
 	configureGit(f.gitOptions())
 	f.hostExec = f.rshHost
-	f.cleanIn, f.cleanHere, f.lastCleanup = f.rshHost, cleanup.Local, lastCleanupAt(db)
+	f.cleanLock = cleanLock
+	f.cleanIn, f.cleanHere, f.lastCleanup = f.cleanBox, cleanup.Local, lastCleanupAt(db)
 	for _, name := range append(cfg.WorkerNames(), cfg.Orchestrator.Name, "") {
 		f.sendMus[name] = &sync.Mutex{}
 	}
@@ -279,6 +293,9 @@ func (f *Fleet) event(name, kind, session string, detail any) {
 	}
 	if err := f.db.AddEvent(ledger.Event{Agent: name, At: time.Now(), Kind: kind, Session: session, Detail: d}); err != nil {
 		f.Log("ledger: event %s: %v", kind, err)
+	}
+	if kind == "fleet.rotate" || kind == "fleet.restore" {
+		f.heldChanged(name) // held.go: a fresh session
 	}
 	f.touch()
 }
@@ -431,7 +448,12 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 	if !old.UnreachableSince.IsZero() && next.UnreachableSince.IsZero() {
 		f.event(name, "fleet.reachable", "", map[string]string{"host": w.Host, "after": Dur(now.Sub(old.UnreachableSince))})
 	}
-	if !f.execute(ctx, name, b, old, next, acts, now) {
+	next, acts = retype(next, acts)
+	done, untyped := f.execute(ctx, name, b, old, next, acts, now)
+	if len(untyped) > 0 {
+		next.Untyped, next.UntypedFor = untyped, next.SessionID
+	}
+	if !done {
 		// Keep what was observed, forget what was decided: the next tick
 		// decides again from the same place.
 		old.Quota, old.Low, old.Reserved = next.Quota, next.Low, next.Reserved
@@ -446,6 +468,13 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 		if o.ContainerUp && (s.SessionID == "" || s.SessionID == next.SessionID) {
 			idle := (next.Phase == reconcile.Standby || next.Phase == reconcile.Waiting) && next.WaitingSince.IsZero()
 			next = f.applyModel(ctx, name, b, next, next.Model != "", idle, now)
+		}
+	}
+	if old.SessionID == "" && next.SessionID != "" {
+		// What it was given meanwhile is this session's (held.go).
+		if err := f.db.ClaimAssigned(ctx, name, next.SessionID, claimWait); err != nil {
+			f.Log("ledger: tasks of %s's session: %v", name, err)
+			next.SessionID = "" // learned again next tick
 		}
 	}
 	f.setState(next)
@@ -690,6 +719,10 @@ func (f *Fleet) resend(ctx context.Context, name string, b Box, now time.Time) {
 	_ = f.flush(ctx, name, b, now)
 }
 
+// claimWait is how long a tick waits for the ledger to file a new session's
+// tasks; the next tick tries again.
+const claimWait = 200 * time.Millisecond
+
 // flush sends the receiver's pending messages, oldest first, each tried once,
 // until one does not get through: its error is returned. A message stays
 // pending, however old, until it is delivered or its task closes (Pending);
@@ -704,11 +737,17 @@ func (f *Fleet) flush(ctx context.Context, name string, b Box, now time.Time) er
 	for _, r := range pend {
 		if r.From != fleetdAgent && r.From != ledger.Operator {
 			if rt := f.reviewing(name); rt != "" { // held before the pick, it would reach the reviewer's fresh session
-				if e := f.db.EndRelay(r.ID, fmt.Errorf("%w: %s is reviewing a merge (task %s)", ErrRefused, name, rt)); e != nil {
+				if e := f.db.EndRelay(r.ID, fmt.Errorf("%w: %s is reviewing a merge", ErrRefused, name)); e != nil {
 					f.Log("ledger: end relay %d: %v", r.ID, e)
 				}
 				continue
 			}
+		}
+		if no := f.overtakenHeld(ctx, r, name); no != nil {
+			if e := f.db.EndRelay(r.ID, no); e != nil {
+				f.Log("ledger: end relay %d: %v", r.ID, e)
+			}
+			continue
 		}
 		note := resendNote
 		if r.Error == ledger.Held {
@@ -738,6 +777,9 @@ func (f *Fleet) flush(ctx context.Context, name string, b Box, now time.Time) er
 			} else if e := f.db.StampDelivered(r.ID, now); e != nil {
 				f.Log("ledger: stamp relay %d: %v", r.ID, e)
 			}
+			if no := f.takeBack(ctx, r.From, name, r.Task, f.overtakenHeld(ctx, r, name), now); no != nil {
+				f.Log("relay %d: %v", r.ID, no)
+			}
 			continue
 		}
 		if r.Error == ledger.Interrupted {
@@ -760,8 +802,15 @@ func (f *Fleet) sendLock(name string) *sync.Mutex {
 }
 
 // execute runs one tick's actions. It reports false when an action that
-// changes sessions failed, so the decision is retried rather than recorded.
-func (f *Fleet) execute(ctx context.Context, name string, b Box, old, next reconcile.State, acts []reconcile.Action, now time.Time) bool {
+// changes sessions failed, so the decision is retried rather than recorded. untyped is the prompts a dialog in the
+// pane kept out.
+func (f *Fleet) execute(ctx context.Context, name string, b Box, old, next reconcile.State, acts []reconcile.Action, now time.Time) (ok bool, untyped []string) {
+	keep := func(text string, err error) error {
+		if errors.Is(err, agent.ErrDialog) {
+			untyped = append(untyped, text)
+		}
+		return err
+	}
 	for _, a := range acts {
 		var err error
 		switch a.Kind {
@@ -775,7 +824,7 @@ func (f *Fleet) execute(ctx context.Context, name string, b Box, old, next recon
 			if err = f.rotate(ctx, name, b, old, a, now); err != nil {
 				f.event(name, "fleet.archive_failed", a.Session, map[string]string{"error": err.Error(), "reason": a.Reason})
 				f.Log("rotate %s: %v", name, err)
-				return false
+				return false, nil
 			}
 		case reconcile.ArchiveStray:
 			m, aerr := f.archiveSession(ctx, name, b, old, a.Session, "", reconcile.ReasonStray, now)
@@ -789,13 +838,13 @@ func (f *Fleet) execute(ctx context.Context, name string, b Box, old, next recon
 			f.reap(ctx, name, b, a.Session)
 			f.event(name, "fleet.stray_archived", a.Session, map[string]any{"pid": a.PID})
 		case reconcile.Compact:
-			err = b.Prompt(ctx, "/compact")
+			err = keep("/compact", b.Prompt(ctx, "/compact"))
 			f.event(name, "fleet.compact", a.Session, nil)
 		case reconcile.Prompt:
 			if a.Reason == reconcile.PromptResume {
 				a.Text += f.resumeNote(ctx, name, b, a.Task)
 			}
-			err = b.Prompt(ctx, a.Text)
+			err = keep(a.Text, b.Prompt(ctx, a.Text))
 			f.event(name, "fleet.prompt", "", map[string]string{"text": a.Text})
 		case reconcile.Push:
 			if f.push != nil {
@@ -817,7 +866,24 @@ func (f *Fleet) execute(ctx context.Context, name string, b Box, old, next recon
 		_ = f.db.UpsertAgent(ledger.Agent{Name: name, Host: w.Host, Account: w.Account, Models: w.Models,
 			Container: w.Container, Enabled: false, Reason: next.DisabledReason})
 	}
-	return true
+	return true, untyped
+}
+
+// retype puts the prompts a dialog kept out of this same session before the tick's own.
+func retype(next reconcile.State, acts []reconcile.Action) (reconcile.State, []reconcile.Action) {
+	texts := next.Untyped
+	same := next.UntypedFor == next.SessionID
+	next.Untyped, next.UntypedFor = nil, ""
+	if !same {
+		return next, acts
+	}
+	var again []reconcile.Action
+	for _, t := range texts {
+		if !slices.ContainsFunc(acts, func(a reconcile.Action) bool { return a.Kind == reconcile.Prompt && a.Text == t }) {
+			again = append(again, reconcile.Action{Kind: reconcile.Prompt, Text: t})
+		}
+	}
+	return next, append(again, acts...)
 }
 
 // rotate ends the agent's session — archived and verified first — and starts
@@ -942,6 +1008,36 @@ func (f *Fleet) known(name string) error {
 // Assign records that an agent was given a task. The orchestrator calls this
 // (fleetctl assign) when it messages an agent with work.
 func (f *Fleet) Assign(ctx context.Context, name, task, from, brief string, now time.Time) error {
+	return f.assignBy(ctx, name, task, from, brief, now, nil)
+}
+
+// AssignFree is Assign for a caller who may not take an agent from anyone's
+// work: only an agent a run could go to, and only a task id that is new or
+// from's own. Its own open task on that agent may be assigned again.
+func (f *Fleet) AssignFree(ctx context.Context, name, task, from, brief string, now time.Time) error {
+	return f.assignBy(ctx, name, task, from, brief, now, func() error {
+		t, err := f.db.Task(task)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil && t.Assigner != from {
+			return fmt.Errorf("%w: task id %s is taken: use another", ErrForbidden, task)
+		}
+		if err != nil || t.Agent != name || !t.Closed.IsZero() {
+			for _, c := range f.pickWith("", from, "", nil, nil, now).Candidates {
+				if c.Agent == name && !c.Eligible && c.Why != notLent {
+					return fmt.Errorf("%w: %s is not free: %s", ErrConflict, name, c.Why)
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// assignBy records and delivers an assignment. free, when not nil, says
+// whether the agent and the id may be taken; it is asked and they are taken in
+// one step, as in place, so of two at once the operator's is what stays.
+func (f *Fleet) assignBy(ctx context.Context, name, task, from, brief string, now time.Time, free func() error) error {
 	if err := f.known(name); err != nil {
 		return err
 	}
@@ -950,11 +1046,29 @@ func (f *Fleet) Assign(ctx context.Context, name, task, from, brief string, now 
 			return err
 		}
 	}
-	if err := f.assign(name, task, from, now); err != nil {
+	if err := func() error {
+		f.runMu.Lock()
+		defer f.runMu.Unlock()
+		if free != nil {
+			if err := free(); err != nil {
+				return err
+			}
+		}
+		if err := f.assign(name, task, from, now); err != nil {
+			return err
+		}
+		// Only the full scope assigns: its task is admin work (adminWork).
+		return f.db.SetTaskAdminWork(task, f.adminWork(name, from))
+	}(); err != nil {
 		return err
 	}
-	// Only the full scope assigns: its task is admin work (adminWork).
-	if err := f.db.SetTaskAdminWork(task, f.adminWork(name, from)); err != nil {
+	superseded := func() error {
+		if t, err := f.db.Task(task); free != nil && (err != nil || t.Assigner != from || t.Agent != name || !t.Closed.IsZero()) {
+			return fmt.Errorf("%w: %s was given other work before this reached it", ErrConflict, name)
+		}
+		return nil
+	}
+	if err := superseded(); err != nil {
 		return err
 	}
 	// It gives no skills, so the previous task's go (giveSkills).
@@ -964,12 +1078,19 @@ func (f *Fleet) Assign(ctx context.Context, name, task, from, brief string, now 
 	if strings.TrimSpace(brief) == "" {
 		return nil
 	}
-	return f.send(ctx, from, name, brief, task, now)
+	if f.beforeBrief != nil {
+		f.beforeBrief()
+	}
+	if err := superseded(); err != nil { // its skills took a while
+		return err
+	}
+	return f.send(asBrief(ctx, from), from, name, brief, task, now)
 }
 
 func (f *Fleet) assign(name, task, from string, now time.Time) error {
 	f.locks[name].Lock()
 	defer f.locks[name].Unlock()
+	defer f.heldChanged(name) // held.go: once the ledger has it
 	st := f.State(name)
 	if st.Phase == reconcile.Disabled {
 		return fmt.Errorf("%s is disabled (%s)", name, st.DisabledReason)
@@ -987,7 +1108,11 @@ func (f *Fleet) assign(name, task, from string, now time.Time) error {
 		return err
 	}
 	f.event(name, "fleet.assign", st.SessionID, map[string]string{"task": task, "from": from})
-	return f.db.OpenTask(task, name, from, now)
+	if err := f.db.OpenTask(task, name, from, now); err != nil {
+		return err
+	}
+	f.endGrantsAhead(task, from, now) // secrets.go
+	return nil
 }
 
 // Done records a task's end; the agent's session is archived and replaced
@@ -1240,7 +1365,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 	text = f.redactSecrets(text)
 	if from != fleetdAgent && from != ledger.Operator {
 		if rt := f.reviewing(to); rt != "" {
-			return 0, fmt.Errorf("%w: %s is reviewing a merge (task %s): only fleetd and the operator reach it until it reports", ErrRefused, to, rt)
+			return 0, fmt.Errorf("%w: %s is reviewing a merge: only fleetd and the operator reach it until it reports", ErrRefused, to)
 		}
 	}
 	// The receiver is told who sent it and replies there, so the sender must
@@ -1309,10 +1434,10 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 		}
 		if err == nil {
 			rctx, cancel := context.WithTimeout(ctx, f.holdAfter)
-			err = f.relay(rctx, b, to, from, text)
+			err = f.relay(rctx, b, to, from, text, task)
 			cancel()
 		}
-		if err != nil && !errors.Is(err, ErrRefused) {
+		if err != nil && !errors.Is(err, ErrRefused) && !errors.Is(err, errOvertaken) {
 			if e := f.db.HoldRelay(id); e != nil {
 				f.Log("ledger: hold relay %d: %v", id, e)
 				return id, err
@@ -1326,14 +1451,22 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 			mu.Lock()
 			defer mu.Unlock()
 		}
-		err = f.relay(ctx, f.box(to), to, from, text)
+		err = f.relay(ctx, f.box(to), to, from, text, task)
+	}
+	landed := err == nil
+	if landed {
+		err = f.takeBack(ctx, from, to, task, f.overtaken(ctx, from, to, task), now) // overtaken.go; before anything else is sent to it
 	}
 	if berr == nil {
-		if e := f.db.EndRelay(id, err); e != nil {
+		var failed error
+		if !landed {
+			failed = err
+		}
+		if e := f.db.EndRelay(id, failed); e != nil {
 			f.Log("ledger: end relay %d: %v", id, e)
 		}
 	}
-	f.event(to, "fleet.relay", "", map[string]any{"from": from, "task": task, "delivered": err == nil, "size": len(text)})
+	f.event(to, "fleet.relay", "", map[string]any{"from": from, "task": task, "delivered": landed, "size": len(text)})
 	if berr != nil {
 		id = 0
 	}
@@ -1342,19 +1475,23 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 
 // relay sends a message, and tries again (relayBackoff) when it did not get
 // through: a session that is restarting or rotating has nobody to take it for
-// a few seconds. Each try of a peer's is refused once the receiver reviews.
-func (f *Fleet) relay(ctx context.Context, b Box, to, from, text string) error {
+// a few seconds. Each try of a peer's is refused once the receiver reviews,
+// and a lead's or a guest's once the receiver was given other work.
+func (f *Fleet) relay(ctx context.Context, b Box, to, from, text, task string) error {
 	try := func() error {
+		if err := f.overtaken(ctx, from, to, task); err != nil {
+			return err
+		}
 		if from != fleetdAgent && from != ledger.Operator {
 			if rt := f.reviewing(to); rt != "" {
-				return fmt.Errorf("%w: %s is reviewing a merge (task %s): only fleetd and the operator reach it until it reports", ErrRefused, to, rt)
+				return fmt.Errorf("%w: %s is reviewing a merge: only fleetd and the operator reach it until it reports", ErrRefused, to)
 			}
 		}
 		return b.Relay(ctx, to, from, text)
 	}
 	err := try()
 	for _, d := range f.relayBackoff {
-		if errors.Is(err, ErrRefused) {
+		if errors.Is(err, ErrRefused) || errors.Is(err, errOvertaken) {
 			break
 		}
 		if err == nil || ctx.Err() != nil {

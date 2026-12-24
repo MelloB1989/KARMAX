@@ -258,7 +258,7 @@ func fileRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			h = off
 		}
 		route(p, func(w http.ResponseWriter, r *http.Request) (any, error) {
-			v, err := h(w, r)
+			v, err := live(h)(w, r)
 			return v, filesErr(err)
 		}, fullOnly...)
 	}
@@ -266,7 +266,7 @@ func fileRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if f == nil || lan == nil {
 			return nil, notFound{errors.New("fleetd serves no files on its local network (fleet.yaml host_files.lan_listen)")}
 		}
-		return lan.issue(), nil
+		return lan.issue(standingOf(r)), nil
 	}, fullOnly...)
 }
 
@@ -287,7 +287,7 @@ type LAN struct {
 	cert   tls.Certificate
 	pin    string
 	mu     sync.Mutex
-	tokens map[string]time.Time
+	tokens map[string]lanToken
 }
 
 // NewLAN makes the LAN's certificate, for addresses on port.
@@ -311,7 +311,7 @@ func NewLAN(port string) (*LAN, error) {
 	}
 	sum := sha256.Sum256(der)
 	return &LAN{Port: port, TokenFor: 12 * time.Hour, cert: tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key},
-		pin: hex.EncodeToString(sum[:]), tokens: map[string]time.Time{}}, nil
+		pin: hex.EncodeToString(sum[:]), tokens: map[string]lanToken{}}, nil
 }
 
 // TLS is the LAN listener's TLS config.
@@ -319,7 +319,13 @@ func (l *LAN) TLS() *tls.Config {
 	return &tls.Config{Certificates: []tls.Certificate{l.cert}, MinVersion: tls.VersionTLS13}
 }
 
-func (l *LAN) issue() fleetapi.FileLAN {
+// lanToken is good until exp, and for as long as whoever it was given to has their rights.
+type lanToken struct {
+	exp time.Time
+	st  *standing
+}
+
+func (l *LAN) issue(st *standing) fleetapi.FileLAN {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)
 	tok := hex.EncodeToString(b)
@@ -327,11 +333,11 @@ func (l *LAN) issue() fleetapi.FileLAN {
 	exp := now.Add(l.TokenFor)
 	l.mu.Lock()
 	for t, e := range l.tokens {
-		if now.After(e) {
+		if now.After(e.exp) {
 			delete(l.tokens, t)
 		}
 	}
-	l.tokens[tok] = exp
+	l.tokens[tok] = lanToken{exp: exp, st: st}
 	l.mu.Unlock()
 	addrs := l.Addrs
 	if addrs == nil {
@@ -344,19 +350,19 @@ func (l *LAN) issue() fleetapi.FileLAN {
 	return fleetapi.FileLAN{Addrs: out, Pin: l.pin, Token: tok, Expires: exp}
 }
 
-func (l *LAN) valid(tok string) bool {
+func (l *LAN) valid(tok string) (st *standing, ok bool) {
 	if tok == "" {
-		return false
+		return nil, false
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
 	for t, e := range l.tokens {
 		if subtle.ConstantTimeCompare([]byte(t), []byte(tok)) == 1 {
-			return now.Before(e)
+			return e.st, now.Before(e.exp)
 		}
 	}
-	return false
+	return nil, false
 }
 
 // Handler is the LAN's routes: the files' bulk ones, for a token's holder.
@@ -373,11 +379,17 @@ func (l *LAN) Handler(ops Ops) http.Handler {
 				writeErr(w, http.StatusForbidden, errors.New("a request from a web page: fleetd's files take none"))
 				return
 			}
-			if !l.valid(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")) {
+			st, ok := l.valid(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+			why := st.read()
+			if isUnreadable(why) {
+				writeErr(w, http.StatusServiceUnavailable, why)
+				return
+			}
+			if !ok || why != nil {
 				writeErr(w, http.StatusUnauthorized, errors.New("a token from "+fleetapi.PathFilesLAN+" is required"))
 				return
 			}
-			v, err := h(w, r)
+			v, err := live(h)(w, r.WithContext(context.WithValue(r.Context(), standingKey{}, st)))
 			if _, done := v.(streamed); done && err == nil {
 				return
 			}

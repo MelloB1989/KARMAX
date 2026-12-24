@@ -27,6 +27,9 @@ func diffRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			return nil, err
 		}
 		v := r.URL.Query()
+		if err := maySee(r, ops, subject{Task: v.Get("task")}); err != nil {
+			return nil, err
+		}
 		q := fleetapi.DiffQuery{Task: v.Get("task"), Commit: v.Get("commit"), Path: v.Get("path"), Stat: v.Get("stat") == "1"}
 		if s := v.Get("snapshot"); s != "" {
 			if q.Snapshot, err = strconv.Atoi(s); err != nil {
@@ -38,6 +41,9 @@ func diffRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 	route("GET "+fleetapi.PathTimeline, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		d, err := opsAs[DiffOps](ops)
 		if err != nil {
+			return nil, err
+		}
+		if err := maySee(r, ops, subject{Task: r.URL.Query().Get("task")}); err != nil {
 			return nil, err
 		}
 		return d.Timeline(r.Context(), r.URL.Query().Get("task"))

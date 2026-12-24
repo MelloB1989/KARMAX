@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -36,6 +35,8 @@ type Devices interface {
 	ResolveDevice(w tailnet.Who, now time.Time) (fleetapi.Device, error)
 	// Knocked records an untagged device's request.
 	Knocked(w tailnet.Who, now time.Time) error
+	// RightsChanged is closed at the next change of anyone's tag.
+	RightsChanged() <-chan struct{}
 }
 
 // accessRoutes are fleetctl access: the tagged devices and knocks, and a
@@ -71,36 +72,6 @@ func lentRows(rows []daemon.Row, lent []string) []daemon.Row {
 		if slices.Contains(lent, identity.Base(row.Agent)) {
 			out = append(out, row)
 		}
-	}
-	return out
-}
-
-// guestEvents is the events a guest may see: its lent agents', except those
-// about a task that is not its own (an agent may be lent to several
-// devices). Fleet-wide events (no agent) are not theirs.
-func guestEvents(r *http.Request, ops Ops, evs []ledger.Event) []ledger.Event {
-	_, lent := lentAgents(r)
-	mine := map[string]bool{}
-	out := []ledger.Event{}
-	for _, e := range evs {
-		if e.Agent == "" || !slices.Contains(lent, identity.Base(e.Agent)) {
-			continue
-		}
-		var d struct {
-			Task string `json:"task"`
-		}
-		_ = json.Unmarshal([]byte(e.Detail), &d)
-		if d.Task != "" {
-			ok, seen := mine[d.Task]
-			if !seen {
-				ok = own(r, ops, d.Task) == nil
-				mine[d.Task] = ok
-			}
-			if !ok {
-				continue
-			}
-		}
-		out = append(out, e)
 	}
 	return out
 }

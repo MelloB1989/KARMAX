@@ -417,7 +417,7 @@ func TestAnUnreadableAccessStoreDeniesTheTailnet(t *testing.T) {
 	t.Parallel()
 	_, api := setup(t)
 	d := tagDevices(t)
-	d.broken = true
+	d.broken.Store(true)
 	h := Tailnet(api, tailnetWho, d, &config.Tailnet{Listen: "100.64.0.1:7878"})
 	for _, ip := range []string{opIP, friendIP} {
 		if rec := tdo(t, h, "GET", "/v1/whoami", ip, "", ""); rec.Code != 503 {

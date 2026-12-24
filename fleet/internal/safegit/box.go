@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
 
 // Box is the git sandbox: a long-lived container that git for untrusted
@@ -113,6 +115,10 @@ func hostWrite(args []string) bool {
 	return false
 }
 
+// boxLook is held by the one that looks after the box; the others wait for
+// it no longer than their own context.
+var boxLook = make(chan struct{}, 1)
+
 var boxState struct {
 	sync.Mutex
 	spec string
@@ -150,32 +156,58 @@ func ensureBox(ctx context.Context, o Options) error {
 	}
 	sum := sha256.Sum256([]byte(b.name() + "\x00" + strings.Join(ra, "\x00")))
 	spec := hex.EncodeToString(sum[:8])
+	select {
+	case boxLook <- struct{}{}:
+		defer func() { <-boxLook }()
+	case <-ctx.Done():
+		return fmt.Errorf("git sandbox: %w", context.Cause(ctx))
+	}
 	boxState.Lock()
-	defer boxState.Unlock()
-	if boxState.spec == spec && time.Since(boxState.seen) < boxCheckEvery {
+	up := boxState.spec == spec && time.Since(boxState.seen) < boxCheckEvery
+	boxState.Unlock()
+	if up {
 		return nil
 	}
-	docker := func(args ...string) (string, error) {
-		argv := append(b.docker(), args...)
-		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-		cmd.Env = Env()
+	docker := func(limit time.Duration, args ...string) (string, error) {
+		limit = cut(limit)
+		lctx, cancel := context.WithTimeout(ctx, limit)
+		defer cancel()
+		cmd := boxCommand(lctx, append(b.docker(), args...))
 		var out, errb bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &errb
 		if err := cmd.Run(); err != nil {
+			if lctx.Err() != nil && ctx.Err() == nil {
+				return "", fmt.Errorf("git sandbox: %w", &LimitError{What: "docker " + args[0], Limit: limit})
+			}
 			msg, _, _ := strings.Cut(strings.TrimSpace(errb.String()), "\n")
-			return "", fmt.Errorf("git sandbox: docker %s: %v: %s", args[0], err, msg)
+			return "", fmt.Errorf("git sandbox: docker %s: %w: %s", args[0], err, msg)
 		}
 		return strings.TrimSpace(out.String()), nil
 	}
-	got, err := docker("inspect", "--format", `{{.State.Running}} {{index .Config.Labels "fleet.gitbox"}}`, b.name())
+	hung := func(err error) bool { return err != nil && (errors.As(err, new(*LimitError)) || ctx.Err() != nil) }
+	got, err := docker(dockerLook, "inspect", "--format", `{{.State.Running}} {{index .Config.Labels "fleet.gitbox"}}`, b.name())
+	if hung(err) {
+		return err // not that there is no box: docker does not answer
+	}
 	if err != nil || got != "true "+spec {
-		_, _ = docker("rm", "-f", b.name())
-		if _, err := docker(append([]string{"run", "-d", "--name", b.name(), "--label", "fleet.gitbox=" + spec}, ra...)...); err != nil {
+		if _, err := docker(dockerStart, "rm", "-f", b.name()); hung(err) {
+			return err
+		}
+		if _, err := docker(dockerStart, append([]string{"run", "-d", "--name", b.name(), "--label", "fleet.gitbox=" + spec}, ra...)...); err != nil {
 			return err
 		}
 	}
+	boxState.Lock()
 	boxState.spec, boxState.seen = spec, time.Now()
+	boxState.Unlock()
 	return nil
+}
+
+// boxCommand is docker's client for the box, with nothing of fleetd's.
+func boxCommand(ctx context.Context, argv []string) *exec.Cmd {
+	cmd := target.Gentle(exec.CommandContext(ctx, argv[0], argv[1:]...), boxGrace)
+	cmd.Env = Env()
+	return cmd
 }
 
 // boxScript runs "$@" with a time limit ($1 seconds), and passes on at
@@ -281,8 +313,7 @@ func (s *Scratch) Keep(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	from := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	from.Env = Env()
+	from := boxCommand(ctx, argv)
 	to := hostCommand(ctx, s.r, s.repoDir, nil, []string{"unpack-objects", "-q"})
 	var ferr, terr bytes.Buffer
 	from.Stderr, to.Stderr = &ferr, &terr
@@ -293,7 +324,7 @@ func (s *Scratch) Keep(ctx context.Context) error {
 		return err
 	}
 	if err := to.Run(); err != nil {
-		_ = from.Process.Kill()
+		_ = target.KillGroup(from)
 		_ = from.Wait()
 		return fmt.Errorf("git unpack-objects: %v: %s", err, firstLine(terr.String()))
 	}
@@ -320,9 +351,9 @@ func (s *Scratch) boxRun(ctx context.Context, argv ...string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, a[0], a[1:]...)
+	cmd := boxCommand(ctx, a)
 	var errb bytes.Buffer
-	cmd.Env, cmd.Stderr = Env(), &errb
+	cmd.Stderr = &errb
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("%v: %s", err, firstLine(errb.String()))

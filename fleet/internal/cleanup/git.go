@@ -3,12 +3,15 @@ package cleanup
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/safegit"
+	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
 
 // HostGit is sgit on fleetd's machine: git through safegit's gate, by the
@@ -23,27 +26,44 @@ sgit() { "$FLEET_SAFEGIT" ` + safegit.HelperArg + ` "$@"; }
 // process for each command (safegit.HelperEnv). wt is not run there: its git
 // would not go through the gate. Where the gate runs git in its sandbox, the
 // box cannot see that index and a snapshot fails: the worktree is kept.
+//
+// Its git has limits (safegit.LimitError). One that reaches its own ends the
+// script, which could else take output cut short for all there is and remove
+// what it should keep; so does ctx. The script and all it started are asked
+// to stop, git first of all taking its lock files with it, and what is left
+// is killed. What the script had printed is returned with the error.
 func RunHost(ctx context.Context, script string, args ...string) ([]byte, error) {
 	tmp, err := os.MkdirTemp("", "fleet-git-")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(tmp)
-	senv, stop, err := safegit.HelperEnv(ctx)
+	ctx, end := context.WithCancelCause(ctx)
+	defer end(nil)
+	senv, stop, err := safegit.HelperEnv(ctx, end)
 	if err != nil {
 		return nil, err
 	}
 	defer stop()
-	cmd := exec.CommandContext(ctx, "sh", append([]string{"-c", script, "sh"}, args...)...)
+	cmd := target.Gentle(exec.CommandContext(ctx, "sh", append([]string{"-c", script, "sh"}, args...)...), scriptGrace)
 	cmd.Env = append(append(os.Environ(), "FLEET_SAFEGIT="+safegit.HelperArgv()[0], "FLEET_NO_WT=1", "TMPDIR="+tmp, safegit.TempEnv+"="+tmp), senv...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
-	if err != nil {
+	over := errors.As(context.Cause(ctx), new(*safegit.LimitError))
+	switch {
+	case over, err != nil && ctx.Err() != nil:
+		return out, fmt.Errorf("stopped: %w", context.Cause(ctx))
+	case errors.Is(err, exec.ErrWaitDelay): // the script is done; something it left holds its output open
+	case err != nil:
 		return out, fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	return out, nil
 }
+
+// scriptGrace is how long a stopped script's processes have to end. It is
+// longer than the helpers give their git (10 s), which they end themselves.
+const scriptGrace = 15 * time.Second
 
 // GitHelpers follows ContainerGit or HostGit in every script that looks at
 // what agents wrote. It defines:

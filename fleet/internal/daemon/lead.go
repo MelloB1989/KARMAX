@@ -34,6 +34,11 @@ type skillDesk interface {
 	InstallSkill(ctx context.Context, user, name string, body []byte) error
 }
 
+// trustDesk is a desk whose Claude Code asks whether a folder is trusted (*desk.Manager).
+type trustDesk interface {
+	Trust(ctx context.Context, user, dir string) error
+}
+
 // LeadDesk is the desk on fleetd's machine, where each project's lead runs; *desk.Manager is the real one.
 type LeadDesk interface {
 	Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.DeskSession, error)
@@ -100,8 +105,10 @@ func (f *Fleet) startLeadWith(ctx context.Context, p ledger.Project, how leadSta
 		f.Log("WARNING: lead %s: %s", leadName(p.ID), LeadUserWarning)
 	}
 	dir := filepath.Join(f.cfg.Code, p.Repo)
-	if err := f.trustLeadDir(ctx, d, dir); err != nil {
-		f.Log("WARNING: lead %s may stop at Claude Code's trust dialog: %v", p.ID, err)
+	if td, ok := d.(trustDesk); ok {
+		if err := td.Trust(ctx, f.cfg.Leads.User, dir); err != nil {
+			f.Log("WARNING: lead %s may stop at Claude Code's trust dialog: %v", p.ID, err)
+		}
 	}
 	s, err := d.Create(ctx, fleetapi.DeskCreate{Name: leadName(p.ID), Dir: dir, Command: cmd,
 		Label: "lead " + p.ID, Env: env, User: f.cfg.Leads.User})
@@ -292,6 +299,7 @@ func (f *Fleet) leadToken(project string) (string, error) {
 	f.proj.mu.Lock()
 	f.proj.leads = nil // read again
 	f.proj.mu.Unlock()
+	f.rightsMoved() // an earlier token of the lead's is no good now
 	return file, nil
 }
 
@@ -336,6 +344,10 @@ func (f *Fleet) LeadProject(token string) (string, bool) {
 
 // TaskProject is the project a task is filed under (tasks.project), if any.
 func (f *Fleet) TaskProject(task string) (string, bool) { return f.db.TaskProject(task) }
+
+// TaskFiled is TaskProject for a caller to whom no project ("") and a ledger
+// that cannot be read are not the same.
+func (f *Fleet) TaskFiled(task string) (string, error) { return f.db.TaskFiled(task) }
 
 // leadProject is the project whose lead from is, "" for anyone else. A
 // lead-<name> of no project known is a lead still: it never passes as the operator.

@@ -38,6 +38,16 @@ func (f *fakeRunner) Run(_ context.Context, argv []string, stdin io.Reader) ([]b
 	return []byte(out), err
 }
 
+// keys is each send-keys, from tmux on.
+func (f *fakeRunner) keys() (out [][]string) {
+	for _, c := range f.calls {
+		if slices.Contains(c, "send-keys") {
+			out = append(out, c[slices.Index(c, "tmux"):])
+		}
+	}
+	return out
+}
+
 func newAgent(r *fakeRunner) *Agent {
 	return &Agent{Name: "agent-03", C: target.Container{Exec: []string{"docker"}, Name: "agent-03", Runner: r}}
 }
@@ -181,11 +191,10 @@ func TestPromptTypesLiterallyThenEnter(t *testing.T) {
 	if err := newAgent(r).Prompt(context.Background(), "fix it; rm -rf $HOME"); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(r.calls[0][3:], []string{"tmux", "send-keys", "-t", "=main:", "-l", "--", "fix it; rm -rf $HOME"}) {
-		t.Fatalf("argv = %q", r.calls[0])
-	}
-	if !slices.Equal(r.calls[1][3:], []string{"tmux", "send-keys", "-t", "=main:", "Enter"}) {
-		t.Fatalf("argv = %q", r.calls[1])
+	keys := r.keys()
+	if len(keys) != 2 || !slices.Equal(keys[0], []string{"tmux", "send-keys", "-t", "=main:", "-l", "--", "fix it; rm -rf $HOME"}) ||
+		!slices.Equal(keys[1], []string{"tmux", "send-keys", "-t", "=main:", "Enter"}) {
+		t.Fatalf("keys = %q", keys)
 	}
 }
 
@@ -227,7 +236,7 @@ func TestInterruptSendsEscapeToThePane(t *testing.T) {
 	if err := newAgent(r).Interrupt(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.calls) != 1 || !slices.Equal(r.calls[0][3:], []string{"tmux", "send-keys", "-t", "=main:", "Escape"}) {
+	if keys := r.keys(); len(keys) != 1 || !slices.Equal(keys[0], []string{"tmux", "send-keys", "-t", "=main:", "Escape"}) {
 		t.Fatalf("calls = %q", r.calls)
 	}
 }
@@ -392,13 +401,14 @@ func TestPromptPressesEnterAgainWhileThePasteWaits(t *testing.T) {
 	// Not parallel: sets promptSettle.
 	defer func(d time.Duration) { promptSettle = d }(promptSettle)
 	promptSettle = time.Millisecond
-	captures := 0
+	entered := 0
 	r := &fakeRunner{answer: func(argv []string) (string, error) {
-		if slices.Contains(argv, "capture-pane") {
-			captures++
-			if captures == 1 {
-				return stuckPane, nil
-			}
+		switch {
+		case argv[len(argv)-1] == "Enter":
+			entered++
+		case slices.Contains(argv, "capture-pane") && entered == 1:
+			return stuckPane, nil
+		case slices.Contains(argv, "capture-pane"):
 			return sentPane, nil
 		}
 		return "", nil
@@ -406,14 +416,8 @@ func TestPromptPressesEnterAgainWhileThePasteWaits(t *testing.T) {
 	if err := newAgent(r).Prompt(context.Background(), "Your session was restarted.\nCheck where things stand."); err != nil {
 		t.Fatal(err)
 	}
-	enters := 0
-	for _, c := range r.calls {
-		if c[len(c)-1] == "Enter" {
-			enters++
-		}
-	}
-	if enters != 2 || captures != 2 {
-		t.Fatalf("%d Enters after %d looks, want 2 and 2: %q", enters, captures, r.calls)
+	if entered != 2 {
+		t.Fatalf("%d Enters, want 2: %q", entered, r.calls)
 	}
 }
 
@@ -441,8 +445,8 @@ func TestPromptStartingWithDashIsText(t *testing.T) {
 	if err := newAgent(r).Prompt(context.Background(), "-1 is not a flag"); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(r.calls[0][3:], []string{"tmux", "send-keys", "-t", "=main:", "-l", "--", "-1 is not a flag"}) {
-		t.Fatalf("call = %v: text must follow --", r.calls[0])
+	if !slices.Equal(r.keys()[0], []string{"tmux", "send-keys", "-t", "=main:", "-l", "--", "-1 is not a flag"}) {
+		t.Fatalf("call = %v: text must follow --", r.keys()[0])
 	}
 }
 

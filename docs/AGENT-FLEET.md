@@ -80,7 +80,7 @@ agent-run                       # fleet's own loop, one per slot (see Slots)
   rotates sessions by writing that file and killing the pane — never by typing into it.
 - **Auth:** `CLAUDE_CODE_OAUTH_TOKEN` from the agent's own 0600 env file (next section).
 - **Settings** (`~/.claude/settings.json`, seeded): `crossSessionInbound: accept` (explicit, so the
-  bypass-vs-prompting default never holds a message), `dialogExpiry: "never"`, `DISABLE_AUTOUPDATER=1`
+  bypass-vs-prompting default never holds a message), `permissions.denyInsteadOfPrompting` (what would ask a person is denied at once), `DISABLE_AUTOUPDATER=1`
   (version is pinned in the image), and the three telemetry taps in [Fleet ledger](#fleet-ledger--logs-metadata-status-quota):
   a status line script, a set of hooks, OpenTelemetry export. The one-time bypass-mode acceptance
   happens in `fleetctl init`.
@@ -265,8 +265,10 @@ Code runs carries the session's id in `CLAUDE_CODE_SESSION_ID`, and claude itsel
 | waiting idle > 24 h | archive (worktree kept), rotate, tell the orchestrator and you |
 | transcript past a size threshold while idle | type `/compact` into the pane — a fleet action you configured, not a peer's |
 | 5-hour window ≥ 80 % (status line) | `low` — still works, but the orchestrator's roster marks it so new tasks prefer other agents |
-| `StopFailure: rate_limit` | `cooling` until the window's `resets_at` (from the last status-line snapshot; else 1 h). Not stale, never archived for this. Resume in place when it clears. |
+| `StopFailure: rate_limit` | `cooling` until the window's `resets_at` (from the last status-line snapshot; else 1 h). Not stale, never archived for this. Resume in place when it clears; nothing is typed if Claude Code has already carried on by itself, and while its "Continuing automatically" banner stands it gets 5 min to. |
 | 7-day window ≥ 90 % | `reserved` — small tasks only until the weekly reset; you get one alert |
+| `StopFailure: server_error / overloaded / unknown` | `api_error` in the agent's alerts until a turn gets somewhere. The session's own hook (`/opt/fleet/continue.sh`) continues it, as on the desk; fleetd types nothing for 6 min. After 100 wakes it stops, and you are alerted once. A changed hook reaches an agent with the new image, or by patching both its `~/.claude/settings.json` and `/opt/fleet/continue.sh` |
+| a dialog in the pane (a permission prompt, a question, any known one) | fleetd presses no key in it: what it had to type waits until the dialog is gone. `fleetctl prompt` says so (409) |
 | `StopFailure: authentication_failed / billing_error / account_on_hold` | `disabled`, alert you once |
 
 All thresholds live in `fleet.yaml`.
@@ -380,6 +382,15 @@ one pass at a time, 409 while one runs).
 - **Where it runs.** `internal/cleanup`'s one shell script, in each container (`docker exec`, a host's
   agents one after another) and on fleetd's machine for the shared code, so no `find` over NFS. A pass
   is the event `fleet.cleanup`: bytes freed per place, what it kept and why, where it did not look.
+  Git on fleetd's machine has a limit there: 2 minutes to look, 10 to go through a work tree, 15 to
+  push or fetch. Past it git is asked to stop, and killed after 10 more seconds; the place is kept, the
+  pass goes on, and the event is `fleet.cleanup.stopped`.
+  A script in a container ends there too, about a minute before fleetd would give up on it (20 minutes
+  in all), with the same event. It holds `/tmp/fleet-cleanup.lock` in the container while it runs, so
+  one cut off from fleetd (a restart, a lost connection) never has a second beside it.
+- **A rescue is on record before the removal.** The ref is in the ledger and in a `fleet.worktree.rescued`
+  event before anything is removed. If the removal is cut off and what is left is rescued again, the
+  reason names the earlier ref.
 - **Config.** `cleanup: {every: 24h, stale: 168h}`; `enabled: false` stops the schedule (fleetctl
   cleanup still runs). `every` is at least an hour, `stale` at least a day: less deletes what an
   agent between two tasks still uses.
@@ -570,6 +581,12 @@ device's tag decides what it may do.
       fleetctl access unlend <device> <agent>...
       fleetctl access revoke <device>                 # its tag and lends
 
+  An unlend, a revoke or a change of role ends what the device has open at once (a terminal, a copy of
+  files, a watch), with a message that says why. So does a project's close for its lead.
+  While fleetd cannot read its access list ("database is locked") what is open goes on and the list is
+  read again every second; after 30 s a guest's ends, an admin's stays. A queued run is placed by what
+  is lent when it is placed, not when it was asked for.
+
   `<device>` is the full tailnet name (`friend-laptop.tail1234.ts.net`), a short name that is exactly
   one known device's (`friend-laptop`), or its StableID. A device is admin or guest, never both: `lend`
   on an admin device is refused. Whoever types into an agent can read its Claude login, so lend agents
@@ -620,6 +637,8 @@ and grant it to a task or an agent:
     fleetctl secret audit --since 24h               # every release: when, what, to whom, how
     fleetctl secret revoke openai --task T42 ; fleetctl secret rm openai
 
+A task that a project's lead gave is refused unless you add `--yes`: the grant would open the secret to the lead.
+
 The brief names the secret, never its value. The agent uses it without seeing it:
 `fleetctl secret exec OPENAI_API_KEY=openai -- <cmd>` runs a command with the value in its environment.
 That is the only way to a value: `secret get`, `--to` and `--print` are gone. An ssh key goes into an
@@ -645,7 +664,9 @@ that command did with it fleetd cannot see.
   side (any assigner name without an @), not for a login. A task a guest ran never gets one, even if
   granted. The grant must name that
   task, that agent, or the task's project. A task's grant ends when the task closes (done, close, cancel or superseded), and
-  any grant ends at its `--ttl`. Guests (the tailnet `guest` scope) and the console cannot use the
+  any grant ends at its `--ttl`. A grant may be given ahead, to a task id that has not run yet: it opens only if
+  the granter's side then gives that task (the operator, their sessions and the orchestrator are one side), and
+  if a lead or a guest takes the id first it ends, with one line to whoever granted it. Guests (the tailnet `guest` scope) and the console cannot use the
   secret routes at all, not even `ls`.
 - **Audit.** Every release of a value is a row of the ledger's `secret_releases` (`fleetctl secret
   audit`): when, the secret, the agent, its task, project and job, and `via` exec, job, or log (a read
@@ -783,7 +804,18 @@ files, rotate, restore or cleanup. It names no project but its own: a run's
 ones), a plan's import or dispatch, a merge, a view's file. It reaches only tasks it
 gave (assigned by `lead-<project>`, and filed under no other project): never
 the operator's, another project's, or fleetd's own merge reviews; its task
-list, inbox and threads are its own project's. A lead's runs, and its plan's
+list, inbox and threads are its own project's. What it reads is its project's
+too: diffs, events, past sessions, archives, jobs, artifacts, merges, the
+watch stream, and an agent's screen only while that agent is at work on the
+project; finished tasks of the project stay readable, whoever gave them. Of
+the rest of the fleet it sees which agents are busy, their quota and usage,
+never with what. What it may act on is narrower: it assigns
+only to a free agent and only under a new task id or its own, and tells only
+an agent at work on the project. An agent whose session still holds somebody
+else's task keeps its screen hidden until the session is a fresh one. An id
+that is not the caller's is refused in the same words as one that does not
+exist (403). `maySee` and `mayAct` decide this for leads, guests and agents
+(`internal/server/sight.go`). A lead's runs, and its plan's
 tasks, are never admin work: their agents get no memory and no gateway, and
 of secrets only what is granted to the project or the task
 (`fleetctl secret grant --project`), never a grant to the agent. The lead's
@@ -1061,6 +1093,7 @@ show a desk session. Code: `internal/desk`; routes: `internal/server/desk.go`.
 ```yaml
 desk:
   socket: fleet-desk     # its tmux server: tmux -L fleet-desk, never your default one
+  question_alert: 5m     # a session's question open this long: one notification; 0 is never
   # enabled: false       # on by default
 ```
 
@@ -1108,8 +1141,33 @@ desk:
   scrolls a session's history), no status line, `escape-time 10` (Esc reaches Claude Code at once),
   `set-clipboard on` (a program in a session may set the clipboard of the terminal looking at it, OSC 52),
   focus events and 20000 lines of history. They are set when the server starts, and when fleetd does.
+- **Nothing waits for you but a question.** Every Claude Code the desk starts, a project's lead too, gets these
+  hooks from the desk's settings file (`desk-hooks-v3.json` beside `desk.json`; a lead with `leads.user` has its own
+  copy in that user's `~/.claude/fleet`). Code: `internal/claudehooks`.
+  - A turn that ends on a temporary API error (`server_error`, `overloaded`, `rate_limit`, `unknown`) is continued
+    after 30 s, then 60, 120, 240 and 300 s. It is not if you wrote in the session meanwhile, cleared it or closed
+    it. 20 quiet minutes start the count again; after 100 wakes it stops. Sign-in, billing and bad-request errors
+    are left alone, and so is a usage limit that names its reset (`· resets …`): Claude Code continues by itself then,
+    unless you press Esc. Esc does not stop a wake after any other of these errors; a new message, `/clear` or closing
+    the session does.
+  - A Bash command that would wait for your approval is denied at once, and the model is told to do it another way or
+    to ask you. That is a removal Claude Code's guard is not sure of, and also what your own `ask` rules name: in the
+    `bypassPermissions` and `auto` modes nobody may be there to answer. A session in the `default`, `acceptEdits` or
+    `plan` permission mode still asks you.
+  - The model does not open plan mode by itself; your own plan mode works as before.
+  - Its questions wait for you. One still open after `desk.question_alert` is one notification, with the session's
+    label and none of the question's text; questions due at the same look share one. One that could not be sent is
+    tried again after 1, 5 and 30 minutes, then no more, and never when it may have arrived (a timeout).
+  - The folder you open is marked trusted in `~/.claude.json`: its git root, or for a linked worktree its main
+    repository, as Claude Code asks. Your home, anything above it and `/` never are: Claude Code asks you there.
+- **Sessions you start by hand** get the same hooks from `fleetctl desk hooks --install`, which merges them into this
+  machine's `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR` when set). It prints what it added, keeps a backup
+  (`settings.json.bak-<time>`) and everything already there, and a second run changes nothing. A file it cannot parse
+  is refused and left as it is. Running sessions pick the hooks up within seconds. `--uninstall` takes out what
+  `--install` added and nothing else, with a backup too; it leaves the script (`fleet/desk-continue.sh`), which a
+  lead's session may run. `--print` only shows them. A desk session that has them twice is woken once.
 - **Claude Code's notes.**
-  - Every Claude Code the desk starts or resumes also runs with `--settings desk-hooks-v2.json` (fleetd
+  - Every Claude Code the desk starts or resumes also runs with `--settings desk-hooks-v3.json` (fleetd
     writes it, and `desk-hook.sh`, in its state directory). Sessions started before it keep
     `desk-hooks.json`, which is no longer written: the settings file gets a new name whenever the hooks
     change, so a running session's hooks never change under it.

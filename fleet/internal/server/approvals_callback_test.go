@@ -189,10 +189,10 @@ func TestALeadTokenIsScopedToItsLead(t *testing.T) {
 		t.Errorf("status: %d", rec.Code)
 	}
 	f.calls = nil
-	if rec := do(t, h, "POST", "/v1/tell", "lead-token", `{"from":"operator","to":"agent-03","text":"hi"}`); rec.Code != 200 {
+	if rec := do(t, h, "POST", "/v1/tell", "lead-token", `{"from":"operator","to":"karmax","text":"hi"}`); rec.Code != 200 {
 		t.Errorf("tell: %d %s", rec.Code, rec.Body)
 	}
-	if !slices.ContainsFunc(f.calls, func(c string) bool { return strings.HasPrefix(c, "tell lead-shop agent-03") }) {
+	if !slices.ContainsFunc(f.calls, func(c string) bool { return strings.HasPrefix(c, "tell lead-shop karmax") }) {
 		t.Errorf("a lead spoke as another: %v", f.calls)
 	}
 	for _, route := range []string{"POST /v1/approvals/1/approve", "POST /v1/approvals/1/deny", "GET /v1/approvals", "POST /v1/secrets",

@@ -97,6 +97,9 @@ func TestAGuestDoesNotSeeAnotherGuestsTaskOnItsLentAgent(t *testing.T) {
 	if len(s.Workers) != 1 || s.Workers[0].Task != "" || len(s.Tasks) != 0 {
 		t.Fatalf("workers %+v, tasks %+v", s.Workers, s.Tasks)
 	}
+	if w := s.Workers[0]; w.Session != "" || w.Activity != (fleetapi.Activity{}) || len(w.Alerts) != 0 {
+		t.Errorf("the guest sees the session %q, what it does %+v and the alerts %v of another's task", w.Session, w.Activity, w.Alerts)
+	}
 	for _, e := range s.Events {
 		if strings.Contains(string(e.Detail), "T-pal") {
 			t.Errorf("event %s %s", e.Kind, e.Detail)

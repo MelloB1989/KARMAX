@@ -163,7 +163,7 @@ type record struct {
 }
 
 // hookSettingsFile is new with each change of hooks: a running session keeps the file it was started with.
-const hookSettingsFile = "desk-hooks-v2.json"
+const hookSettingsFile = "desk-hooks-v3.json"
 
 // New is the desk on tmux socket, its record in stateDir.
 func New(socket, stateDir string) *Manager {
@@ -312,6 +312,7 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 			p.claude = true
 			p.busy = c.Status == "busy"
 			p.status = claudeStatus(c.Status)
+			p.asked = p.status == fleetapi.StatusWaiting && c.WaitingFor != "dialog open"
 			if c.StatusAt > 0 {
 				p.statusAt = time.UnixMilli(c.StatusAt)
 			}
@@ -356,6 +357,15 @@ func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.D
 			return fleetapi.DeskSession{}, err
 		}
 	}
+	cmd := strings.TrimSpace(c.Command)
+	if cmd == "" {
+		cmd = "claude"
+	}
+	if isClaude(cmd) && c.User == "" { // a lead's folder is trusted by who starts it
+		if err := m.Trust(ctx, "", trustRoot(dir)); err != nil {
+			m.logf("%s: Claude Code may stop at its trust dialog: %v", dir, err)
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	live, err := m.sync(ctx)
@@ -367,10 +377,6 @@ func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.D
 		name = filepath.Base(dir)
 	}
 	name = m.unique(cleanName(name), live)
-	cmd := strings.TrimSpace(c.Command)
-	if cmd == "" {
-		cmd = "claude"
-	}
 	ws := c.Workspace
 	if ws == "" {
 		ws = m.st.Workspaces[0].ID
@@ -530,6 +536,9 @@ func (m *Manager) List(ctx context.Context, lines int) (fleetapi.DeskList, error
 			if p.claude || isClaude(line) { // notes are Claude Code's: none once it has gone
 				n, at, over := m.note(r.Name)
 				s.Note = standing(n, at, p)
+				if p.asked {
+					s.AskedAt = p.statusAt
+				}
 				if s.Status = turnStatus(p, over, at, m.Now()); s.Status == fleetapi.StatusBackground {
 					s.Busy = false
 				}

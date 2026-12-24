@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -107,7 +108,9 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
-		return p.ProjectList(q(r, "all") == "1")
+		ps, err := p.ProjectList(q(r, "all") == "1")
+		seen := newSight(r, ops)
+		return keep(seen, ps, func(x fleetapi.ProjectSummary) bool { return seen.see(subject{Project: x.ID}) == nil }), err
 	}, readers...)
 	route("POST "+fleetapi.PathProjects, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		p, err := opsAs[ProjectOps](ops)
@@ -123,6 +126,9 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 	route("GET "+fleetapi.PathProject+"{id}", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		p, err := opsAs[ProjectOps](ops)
 		if err != nil {
+			return nil, err
+		}
+		if err := maySee(r, ops, subject{Project: r.PathValue("id")}); err != nil {
 			return nil, err
 		}
 		return p.ProjectDetail(r.PathValue("id"))
@@ -149,7 +155,8 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err := body(r, &in); err != nil {
 			return nil, err
 		}
-		return p.DispatchPlanTask(r.Context(), r.PathValue("id"), in.Task, time.Now())
+		pt, err := p.DispatchPlanTask(r.Context(), r.PathValue("id"), in.Task, time.Now())
+		return pt, newSight(r, ops).refusal(err)
 	}, fullOnly...)
 	route("POST "+fleetapi.PathProject+"{id}/close", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		p, err := opsAs[ProjectCloseOps](ops)
@@ -223,6 +230,20 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			m.From = name // an agent sends as itself, never as a name it gives
 		}
 		asLead(r, &m.From)
+		if lp, ok := leadOf(r); ok {
+			switch project, _, named := strings.Cut(m.To, "/"); {
+			case ops.IsWorker(m.To):
+				if err := mayAct(r, ops, steer, subject{Agent: m.To}); err != nil {
+					return nil, err
+				}
+			case named:
+				if err := mayAct(r, ops, steer, subject{Project: project}); err != nil {
+					return nil, err
+				}
+			case m.To != "":
+				m.To = lp + "/" + m.To // a plan task of its own project
+			}
+		}
 		if project, _, ok := strings.Cut(m.To, "/"); ok {
 			if g, err := opsAs[ProjectCloseOps](ops); err == nil {
 				if err := g.ProjectWritable(project); err != nil {
@@ -274,6 +295,10 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			return nil, err
 		}
 		board, err := j.JobBoard(fleetapi.JobQuery{Project: q(r, "project"), Task: q(r, "task"), State: q(r, "state")})
+		if err == nil && viewer == "" {
+			seen := newSight(r, ops)
+			board.Jobs = keep(seen, board.Jobs, func(x fleetapi.Job) bool { return seen.filed(x.Project, x.Task) })
+		}
 		if err != nil || viewer == "" {
 			return board, err
 		}
@@ -310,9 +335,12 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
+		if err := leadsJob(r, ops, r.PathValue("id")); err != nil {
+			return nil, err
+		}
 		info, err := j.JobInfo(r.PathValue("id"))
 		if errors.Is(err, ledger.ErrNoJob) {
-			return nil, notFound{err}
+			return nil, noJob(viewer, r.PathValue("id"), err)
 		}
 		if err != nil || viewer == "" {
 			return info, err
@@ -322,7 +350,7 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			return nil, err
 		}
 		if err := lo.MayReadJob(info.ID, viewer); err != nil {
-			return nil, forbidden{err}
+			return nil, noJob(viewer, info.ID, err)
 		}
 		return info, nil
 	}, append(readers, relay)...)
@@ -335,13 +363,17 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
+		viewer := by
 		if by == "" {
 			by = "operator"
 		}
 		asLead(r, &by)
+		if err := leadsJob(r, ops, r.PathValue("id")); err != nil {
+			return nil, err
+		}
 		err = j.CancelJob(r.Context(), r.PathValue("id"), by, time.Now())
-		if errors.Is(err, ledger.ErrNoJob) {
-			return nil, notFound{err}
+		if errors.Is(err, ledger.ErrNoJob) || viewer != "" && errors.Is(err, daemon.ErrForbidden) {
+			return nil, noJob(viewer, r.PathValue("id"), err)
 		}
 		return map[string]bool{"ok": true}, err
 	}, agents...)
@@ -350,7 +382,9 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
-		return j.ArtifactList(q(r, "project"), q(r, "task"))
+		as, err := j.ArtifactList(q(r, "project"), q(r, "task"))
+		seen := newSight(r, ops)
+		return keep(seen, as, func(x fleetapi.Artifact) bool { return seen.filed(x.Project, x.Task) }), err
 	}, readers...)
 
 	route("GET "+fleetapi.PathMerges, func(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -358,7 +392,9 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
-		return m.MergeList(q(r, "project"), q(r, "open") == "1")
+		ms, err := m.MergeList(q(r, "project"), q(r, "open") == "1")
+		seen := newSight(r, ops)
+		return keep(seen, ms, func(x fleetapi.Merge) bool { return seen.filed(x.Project, x.Task) }), err
 	}, readers...)
 	route("POST "+fleetapi.PathMerges, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var in fleetapi.MergeRequest
@@ -376,7 +412,8 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
-		return m.RequestMerge(r.Context(), in, time.Now())
+		out, err := m.RequestMerge(r.Context(), in, time.Now())
+		return out, newSight(r, ops).refusal(err)
 	}, fullOnly...)
 	route("POST "+fleetapi.PathMerges+"/cancel", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		m, err := opsAs[MergeOps](ops)

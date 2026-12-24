@@ -9,12 +9,16 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
 
 // HelperArg is the argument that makes a program that calls ServeHelper
@@ -137,31 +141,22 @@ type helperReq struct {
 	Dir   string   `json:"dir"`
 	Extra []string `json:"extra"`
 	Args  []string `json:"args"`
+	// Stopped says the plan it was given ran past this limit and was stopped.
+	Stopped time.Duration `json:"stopped,omitempty"`
 }
 
 type helperPlan struct {
-	Argv []string `json:"argv"`
-	Env  []string `json:"env"`
-	Err  string   `json:"err"`
+	Argv  []string      `json:"argv"`
+	Env   []string      `json:"env"`
+	Err   string        `json:"err"`
+	Limit time.Duration `json:"limit"` // how long it may run
+	Grace time.Duration `json:"grace"` // and how long it has to stop
+	Box   bool          `json:"box"`   // it runs in the box, which has a limit of its own
 }
 
 func run(dir string, extra, args []string) int {
-	sock := os.Getenv(helperSock)
-	if sock == "" {
-		fmt.Fprintln(os.Stderr, "safegit: the helper runs only under a program that serves its gate (HelperEnv)")
-		return 128
-	}
-	c, err := net.DialTimeout("unix", sock, 10*time.Second)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "safegit:", err)
-		return 128
-	}
-	var p helperPlan
-	err = json.NewEncoder(c).Encode(helperReq{Dir: dir, Extra: extra, Args: args})
-	if err == nil {
-		err = json.NewDecoder(io.LimitReader(c, 1<<20)).Decode(&p)
-	}
-	c.Close()
+	req := helperReq{Dir: dir, Extra: extra, Args: args}
+	p, err := askParent(req)
 	switch {
 	case err != nil:
 		fmt.Fprintln(os.Stderr, "safegit:", err)
@@ -170,23 +165,103 @@ func run(dir string, extra, args []string) int {
 		fmt.Fprintln(os.Stderr, p.Err)
 		return 128
 	}
-	cmd := exec.Command(p.Argv[0], p.Argv[1:]...)
-	cmd.Env = p.Env
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
-		if ee := (*exec.ExitError)(nil); errors.As(err, &ee) {
-			return ee.ExitCode()
-		}
-		fmt.Fprintln(os.Stderr, err)
-		return 128
+	// The script's end (SIGTERM to its group) ends git too, which is in a
+	// group of its own.
+	asked, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(asked, p.Limit)
+	defer cancel()
+	code, err := runPlan(ctx, p, os.Stdout)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "safegit:", err)
 	}
-	return 0
+	over := time.Duration(0)
+	switch {
+	case asked.Err() != nil:
+	case ctx.Err() != nil:
+		over = p.Limit
+	case p.Box && code == boxKilled:
+		over = BoxTimeout
+	}
+	if over != 0 {
+		// Told before this exits, so that the script does nothing with what
+		// git had written by then.
+		req.Stopped = over
+		_, _ = askParent(req)
+		fmt.Fprintln(os.Stderr, "safegit:", &LimitError{What: gitIn(dir, args), Limit: over})
+		return max(code, 128)
+	}
+	return code
+}
+
+// runPlan runs a plan, its stdout to w, and is its exit code. It returns once
+// the command has ended and what it wrote is passed on, though a process it
+// started still holds the pipe.
+func runPlan(ctx context.Context, p helperPlan, w io.Writer) (int, error) {
+	r, pw, err := os.Pipe()
+	if err != nil {
+		return 128, err
+	}
+	defer r.Close()
+	cmd := target.Gentle(exec.CommandContext(ctx, p.Argv[0], p.Argv[1:]...), p.Grace)
+	cmd.Env = p.Env
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, pw, os.Stderr
+	err = cmd.Start()
+	pw.Close()
+	if err != nil {
+		return 128, err
+	}
+	ended := make(chan struct{})
+	copied := make(chan error, 1)
+	go func() {
+		copied <- pump(w, r, ended, pipeQuiet)
+		r.Close() // w is gone: git must not wait for it
+	}()
+	err = cmd.Wait()
+	close(ended)
+	if cerr := <-copied; err == nil && cerr != nil {
+		return 128, cerr
+	}
+	if ee := (*exec.ExitError)(nil); errors.As(err, &ee) {
+		if code := ee.ExitCode(); code >= 0 {
+			return code, nil
+		}
+		return 128, nil // a signal's; never 1, which some git commands answer no with
+	}
+	if err != nil {
+		return 128, err
+	}
+	return 0, nil
+}
+
+// gitIn names a git command for a person.
+func gitIn(dir string, args []string) string { return "git " + subcommand(args) + " in " + dir }
+
+// askParent asks the process that serves the gate.
+func askParent(q helperReq) (p helperPlan, err error) {
+	sock := os.Getenv(helperSock)
+	if sock == "" {
+		return p, errors.New("the helper runs only under a program that serves its gate (HelperEnv)")
+	}
+	c, err := net.DialTimeout("unix", sock, 10*time.Second)
+	if err != nil {
+		return p, err
+	}
+	defer c.Close()
+	if err := json.NewEncoder(c).Encode(q); err != nil {
+		return p, err
+	}
+	err = json.NewDecoder(io.LimitReader(c, 1<<20)).Decode(&p)
+	return p, err
 }
 
 // HelperEnv serves the gate to the helpers a script starts: the variables
 // to give the script, and stop, to call once it is done. Each helper's
-// command is made here, by Command, with this process's Options.
-func HelperEnv(ctx context.Context) (env []string, stop func(), err error) {
+// command is made here, by Command, with this process's Options. Once ctx
+// ends no helper gets one. over is told of each that ran past its limit
+// (LimitError), before the script sees its helper end: what the script does
+// next would rest on output cut short, so over should end it.
+func HelperEnv(ctx context.Context, over func(error)) (env []string, stop func(), err error) {
 	dir, err := os.MkdirTemp("", "safegit-helper-*")
 	if err != nil {
 		return nil, nil, err
@@ -197,6 +272,7 @@ func HelperEnv(ctx context.Context) (env []string, stop func(), err error) {
 		os.RemoveAll(dir)
 		return nil, nil, err
 	}
+	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -209,32 +285,50 @@ func HelperEnv(ctx context.Context) (env []string, stop func(), err error) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				serveOne(ctx, c)
+				serveOne(ctx, c, over)
 			}()
 		}
 	}()
 	return []string{helperSock + "=" + sock}, func() {
 		l.Close()
+		cancel() // a helper still asking gets no answer
 		wg.Wait()
 		os.RemoveAll(dir)
 	}, nil
 }
 
-func serveOne(ctx context.Context, c net.Conn) {
+func serveOne(ctx context.Context, c net.Conn, over func(error)) {
 	defer c.Close()
+	defer context.AfterFunc(ctx, func() { c.Close() })()
 	_ = c.SetDeadline(time.Now().Add(BoxTimeout))
 	var q helperReq
 	var p helperPlan
-	if err := json.NewDecoder(io.LimitReader(c, 1<<20)).Decode(&q); err != nil {
+	if err := json.NewDecoder(io.LimitReader(c, 1<<20)).Decode(&q); err != nil || ctx.Err() != nil {
 		return
 	}
-	// the plan outlives this call, so the box's own time limit holds, not ctx's
-	cmd, err := Command(context.WithoutCancel(ctx), q.Dir, q.Extra, q.Args...)
+	if q.Stopped > 0 {
+		over(&LimitError{What: gitIn(q.Dir, q.Args), Limit: q.Stopped})
+		return
+	}
+	// The plan outlives this call: it has a limit of its own, not ctx's
+	// deadline. ctx's end still ends the making of it.
+	made, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	defer context.AfterFunc(ctx, cancel)()
+	cmd, box, err := command(made, q.Dir, q.Extra, q.Args)
 	if err != nil {
 		p.Err = err.Error()
+		if le := (*LimitError)(nil); errors.As(err, &le) {
+			over(le)
+		}
 	} else {
 		p.Argv, p.Env = cmd.Args, cmd.Env
 		p.Argv[0] = cmd.Path
+		p.Limit, p.Grace, p.Box = limitOf(q.Args), stopGrace, box
+		if box {
+			p.Limit, p.Grace = BoxTimeout+boxLate, boxGrace
+		}
+		p.Limit, p.Grace = cut(p.Limit), cut(p.Grace)
 	}
 	_ = json.NewEncoder(c).Encode(p)
 }

@@ -182,6 +182,7 @@ type pane struct {
 	busy     bool
 	status   string    // fleetapi.Status*, when Claude Code runs in it
 	statusAt time.Time // when Claude Code wrote status; zero when it did not say
+	asked    bool      // it waits for an answer to something it asked
 	peer     string    // the name its Claude Code answers to as a peer
 	cwd      string    // the pane's directory now
 	title    string    // the pane's title, as the program in it set it
@@ -282,6 +283,9 @@ func (m *Manager) asUser(r record, resume bool) string {
 	cmd := r.Command
 	if isClaude(cmd) {
 		cmd = claudeLine("claude", cmd, r.Claude, resume)
+		if file := m.userHooks(r.User); file != "" {
+			cmd += " --settings " + shq(file)
+		}
 	}
 	var env, unset []string
 	for _, kv := range r.Env {

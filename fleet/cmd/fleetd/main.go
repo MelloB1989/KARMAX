@@ -286,6 +286,7 @@ func run(cfgPath string, once bool) error {
 		ops = server.WithFiles(ops, server.HostFiles(fm), lan)
 	}
 	tokens.Leads = f.LeadProject // each project lead's own token (lead.go)
+	tokens.RightsChanged = f.RightsChanged
 	api, drain := server.DrainingHandler(ops, tokens, orchQuota.Load)
 	var servers []*http.Server
 	serve := func(addr string, h http.Handler, what string, lc net.ListenConfig) {
@@ -353,6 +354,7 @@ func run(cfgPath string, once bool) error {
 		// After a reboot, its sessions come back while the API serves;
 		// then it follows their Claude Code sessions.
 		go dk.Run(ctx)
+		go f.WatchQuestions(ctx, dk)
 	}
 	tick(ctx)
 	t := time.NewTicker(cfg.Thresholds.Tick)

@@ -92,11 +92,14 @@ func (m *Manager) resumable(id string) bool {
 
 // claudeSession is what a claude process's session file says.
 type claudeSession struct {
-	PID       int    `json:"pid"`
-	ID        string `json:"sessionId"`
-	Status    string `json:"status"`          // idle, busy, waiting, shell
-	StatusAt  int64  `json:"statusUpdatedAt"` // unix ms
-	ProcStart string `json:"procStart"`
+	PID      int    `json:"pid"`
+	ID       string `json:"sessionId"`
+	Status   string `json:"status"`          // idle, busy, waiting, shell
+	StatusAt int64  `json:"statusUpdatedAt"` // unix ms
+	// WaitingFor is what a waiting session waits for: "input needed" (a question), "permission prompt" (a plan's
+	// approval too), "dialog open" (one the person opened, /model).
+	WaitingFor string `json:"waitingFor"`
+	ProcStart  string `json:"procStart"`
 	// Name is what other Claude Code sessions on this machine call it: the
 	// address of a peer message.
 	Name string `json:"name"`

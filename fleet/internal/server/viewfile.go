@@ -95,7 +95,7 @@ func guestProject(r *http.Request, ops Ops, project string) error {
 			continue
 		}
 		for _, a := range s.Agents {
-			if mayUseAgent(r, a) {
+			if maySee(r, ops, subject{Agent: a}) == nil { // at work there for the guest, not for somebody else
 				return nil
 			}
 		}

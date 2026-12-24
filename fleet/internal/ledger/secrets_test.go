@@ -348,3 +348,16 @@ func TestOpenEmptiesTheOldGrantsTableOfAMigratedLedger(t *testing.T) {
 		t.Fatalf("a revoked grant came back: %v %v", ok, err)
 	}
 }
+
+// No project and a ledger that does not answer are told apart.
+func TestTaskFiledSaysWhenItCannotBeRead(t *testing.T) {
+	t.Parallel()
+	db := open(t)
+	if p, err := db.TaskFiled("T-none"); p != "" || err != nil {
+		t.Fatalf("no such task: %q %v", p, err)
+	}
+	db.Close()
+	if _, err := db.TaskFiled("T-none"); err == nil {
+		t.Error("a closed ledger answered")
+	}
+}

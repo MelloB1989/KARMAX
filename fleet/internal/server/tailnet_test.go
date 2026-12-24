@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,16 +51,59 @@ const (
 // devices is the tailnet's tags, kept in a real ledger. broken is a store
 // that cannot be read.
 type devices struct {
+	moved  moved
 	db     *ledger.DB
-	broken bool
+	broken atomic.Bool
 }
 
 func (d *devices) ResolveDevice(w tailnet.Who, _ time.Time) (fleetapi.Device, error) {
-	if d.broken {
+	if d.broken.Load() {
 		return fleetapi.Device{}, errors.New("database is locked")
 	}
 	return access.Resolve(d.db, w)
 }
+func (d *devices) RightsChanged() <-chan struct{} { return d.moved.wait() }
+
+// tag is a change of a device's tag, role "" for its end, as ChangeAccess makes it.
+func (d *devices) tag(t *testing.T, ip string, role fleetapi.Role, agents ...string) {
+	t.Helper()
+	w := tailnetWho[ip]
+	var err error
+	if role == "" {
+		err = d.db.Untag(w.StableID)
+	} else {
+		err = d.db.Tag(fleetapi.Device{StableID: w.StableID, Name: w.Node, Login: w.Login, Role: role, Agents: agents, TaggedAt: time.Now(), TaggedBy: "operator"})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.moved.fire()
+}
+
+// moved is a fleet's RightsChanged for tests.
+type moved struct {
+	mu sync.Mutex
+	ch chan struct{}
+}
+
+func (m *moved) wait() <-chan struct{} {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ch == nil {
+		m.ch = make(chan struct{})
+	}
+	return m.ch
+}
+
+func (m *moved) fire() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ch != nil {
+		close(m.ch)
+		m.ch = nil
+	}
+}
+
 func (d *devices) Knocked(w tailnet.Who, now time.Time) error {
 	return access.Knocked(d.db, w, now, nil)
 }
@@ -182,7 +227,7 @@ func TestAGuestSeesAndActsOnTheirOwnTasksOnly(t *testing.T) {
 	}{
 		{"GET", "/v1/tasks/T-ram", "", 200},
 		{"GET", "/v1/tasks/T1", "", 403},
-		{"GET", "/v1/tasks/T-missing", "", 404},
+		{"GET", "/v1/tasks/T-missing", "", 403},
 		{"POST", "/v1/tasks/T-ram/followup", `{"from":"operator","text":"add a test"}`, 200},
 		{"POST", "/v1/tasks/T1/followup", `{"text":"x"}`, 403},
 		{"POST", "/v1/tasks/T-ram/cancel", `{"from":"eve@example.com","reason":"done elsewhere"}`, 200},

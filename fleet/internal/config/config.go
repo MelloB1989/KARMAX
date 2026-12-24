@@ -128,6 +128,27 @@ type Desk struct {
 	// Socket is its tmux server's (tmux -L); default fleet-desk. Never the
 	// operator's own default server.
 	Socket string `yaml:"socket"`
+	// QuestionAlert is how long a session's question may stay open before the operator is told, once; 5m unless set,
+	// 0 never.
+	QuestionAlert *Wait `yaml:"question_alert"`
+}
+
+// Wait is a duration whose 0 may be written bare.
+type Wait time.Duration
+
+// UnmarshalYAML reads "90s", and 0, which yaml refuses for a time.Duration.
+func (w *Wait) UnmarshalYAML(n *yaml.Node) error {
+	d, err := time.ParseDuration(n.Value)
+	*w = Wait(d)
+	return err
+}
+
+// AlertAfter is QuestionAlert with its default; 0 is off.
+func (d Desk) AlertAfter() time.Duration {
+	if d.QuestionAlert == nil {
+		return 5 * time.Minute
+	}
+	return time.Duration(*d.QuestionAlert)
 }
 
 // On reports whether fleetd serves the desk.
@@ -757,6 +778,9 @@ func (c *Config) defaults() {
 }
 
 func (c *Config) validate() error {
+	if c.Desk.AlertAfter() < 0 {
+		return fmt.Errorf("desk.question_alert must not be negative (0 turns it off)")
+	}
 	if a := c.Karmax.Asks; a != nil && a.CallbackListen != "api" && a.CallbackListen != "relay" && a.CallbackListen != "tailnet" {
 		return fmt.Errorf("karmax: asks: callback_listen %q: want api, relay or tailnet", a.CallbackListen)
 	}

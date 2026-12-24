@@ -7,6 +7,7 @@
 package ledger
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -78,17 +79,20 @@ CREATE TABLE IF NOT EXISTS approvals (
 CREATE INDEX IF NOT EXISTS approvals_state ON approvals(state, id);
 `
 
+// busyTimeout is how long a statement waits for the ledger's lock.
+const busyTimeout = 5 * time.Second
+
 // Open opens (creating) the ledger.
 func Open(path string) (*DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+	db, err := sql.Open("sqlite", fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(%d)&_pragma=foreign_keys(1)", path, busyTimeout.Milliseconds()))
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // one writer; fleetd is the only process that writes
-	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema); err != nil {
+	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + questionAlertsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ledger schema: %w", err)
 	}
@@ -111,6 +115,7 @@ func migrate(db *sql.DB) error {
 		{"relays", "alerted", "INTEGER"},
 		{"relays", "delivered_at", "INTEGER"},
 		{"tasks", "admin_work", "INTEGER"},
+		{"secret_grants_v2", "ahead", "INTEGER"},
 		{"tasks", "project", "TEXT"},
 		{"tasks", "milestone", "TEXT"},
 		{"tasks", "item", "TEXT"},
@@ -457,6 +462,61 @@ type EventQuery struct {
 	// Newest takes the last Limit matches instead of the first; either way
 	// the result is oldest first.
 	Newest bool
+}
+
+// AssignedIn is the details of the assignments a worker got in a session. The
+// agent is matched as it is, not as EventsWhere's optional one, so that the
+// events_agent index serves it.
+// With session "" it is those given since the last known session, whose own
+// session's id is not known yet (ClaimAssigned).
+func (db *DB) AssignedIn(agent, session string) ([]string, error) {
+	where, args := `agent=? AND kind='fleet.assign' AND session=?`, []any{agent, session}
+	if session == "" {
+		where, args = unclaimed, []any{agent, agent}
+	}
+	rows, err := db.sql.Query(`SELECT COALESCE(detail,'') FROM events WHERE `+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// unclaimed is an agent's assignments of a session whose id was not known:
+// those without one since it last had an assignment with one, or a fresh session.
+const unclaimed = `agent=? AND kind='fleet.assign' AND COALESCE(session,'')='' AND id > COALESCE((SELECT MAX(id) FROM events
+	WHERE agent=? AND (kind='fleet.assign' AND COALESCE(session,'')<>'' OR kind IN ('fleet.rotate','fleet.restore'))), 0)`
+
+// ClaimAssigned files the assignments an agent got before its session's id
+// was known under that session, now that it is. It gives up after about wait
+// when the ledger is busy or locked, and writes only when there are some.
+func (db *DB) ClaimAssigned(ctx context.Context, agent, session string, wait time.Duration) error {
+	wctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	conn, err := db.sql.Conn(wctx) // there is one; others may be waiting for the lock on it
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	var some bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM events WHERE `+unclaimed+`)`, agent, agent).Scan(&some); err != nil || !some {
+		return err
+	}
+	// A context does not end a wait for the lock, busy_timeout does.
+	if _, err := conn.ExecContext(ctx, fmt.Sprintf(`PRAGMA busy_timeout=%d`, wait.Milliseconds())); err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, `UPDATE events SET session=? WHERE `+unclaimed, session, agent, agent)
+	_, perr := conn.ExecContext(context.WithoutCancel(ctx), fmt.Sprintf(`PRAGMA busy_timeout=%d`, busyTimeout.Milliseconds()))
+	return errors.Join(err, perr)
 }
 
 // EventsWhere is the events a query selects, ascending by id.

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/archive"
 	"github.com/MelloB1989/karmax/fleet/internal/cleanup"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -144,6 +146,7 @@ func (f *Fleet) cleanup(ctx context.Context, dry, scheduled bool, now time.Time)
 				mu := f.wtLock(a) // not while its tasks' worktrees are being rescued
 				mu.Lock()
 				items, err := f.cleanContainer(ctx, a, cut, dry, listed[a])
+				f.tellOver(a, a, err)
 				items = f.rescueKept(ctx, a, items, cut, dry, scheduled, now)
 				mu.Unlock()
 				add(a, items, err)
@@ -248,6 +251,64 @@ func (f *Fleet) cleanupBusy(agent string) string {
 	return ""
 }
 
+const (
+	// boxSlack is how much sooner a script in a container ends than the docker
+	// client here, whose end does not end the script: boxKill, and what docker
+	// takes to start it.
+	boxSlack = time.Minute
+	// boxKill is how long what the script runs has to end once asked to.
+	boxKill = 15 * time.Second
+	// cleanLock (Fleet.cleanLock), in a container, is held by the script that deletes
+	// there. It outlives fleetd and the connection to the container, as the script may.
+	cleanLock = "/tmp/fleet-cleanup.lock"
+	// cleanLocked is flock's exit when another holds the lock.
+	cleanLocked = 75
+)
+
+// errStillCleaning is a script not started because an earlier one still runs in the container.
+var errStillCleaning = errors.New("an earlier cleanup still runs there; tried again later")
+
+// cleanBox runs one of the cleanup's scripts in a worker's container, with a
+// time limit there that ends before ctx. One that deletes never runs beside another.
+func (f *Fleet) cleanBox(ctx context.Context, worker, script string, args ...string) ([]byte, error) {
+	left := cleanupOne
+	if d, ok := ctx.Deadline(); ok {
+		left = min(left, time.Until(d))
+	}
+	limit := (left - boxSlack).Truncate(time.Second)
+	if limit < time.Second {
+		return nil, fmt.Errorf("%s's container: no time left to start: %w", worker, context.DeadlineExceeded)
+	}
+	ctx, cancel := context.WithTimeout(ctx, left)
+	defer cancel()
+	out, exit, err := f.runLimited(ctx, worker, limit, script == cleanup.Script || script == agent.RescueScript, script, args...)
+	if err != nil && exit == cleanLocked {
+		err = fmt.Errorf("%s's container: %w", worker, errStillCleaning)
+	}
+	return out, err
+}
+
+// runLimited is cleanBox's command: timeout ends the script and all it runs at
+// limit; alone, flock refuses it while cleanLock is held. flock keeps the lock
+// to itself (-o): a process the script leaves behind does not hold it.
+func (f *Fleet) runLimited(ctx context.Context, worker string, limit time.Duration, alone bool, script string, args ...string) ([]byte, int, error) {
+	argv := []string{"timeout", "-k", strconv.Itoa(int(boxKill / time.Second)), strconv.Itoa(int(limit / time.Second)), "sh", "-c", script, "sh"}
+	if alone {
+		argv = append([]string{"flock", "-n", "-o", "-E", strconv.Itoa(cleanLocked), f.cleanLock}, argv...)
+	}
+	var out bytes.Buffer
+	at := time.Now()
+	res, err := f.box(worker).Rsh(ctx, append(argv, args...), nil, &out)
+	switch {
+	case err != nil || res.Exit == 0:
+	case res.Exit == 124, res.Exit == 137 && time.Since(at) >= limit: // timeout's, by TERM and by KILL
+		err = fmt.Errorf("the script in %s's container did not end in %v and was stopped: %w", worker, limit, context.DeadlineExceeded)
+	default:
+		err = fmt.Errorf("exit %d: %s", res.Exit, clip(strings.TrimSpace(res.Stderr), 200))
+	}
+	return out.Bytes(), res.Exit, err
+}
+
 func (f *Fleet) cleanContainer(ctx context.Context, agent string, cut time.Time, dry bool, listed []string) ([]fleetapi.CleanupItem, error) {
 	ctx, cancel := context.WithTimeout(ctx, cleanupOne)
 	defer cancel()
@@ -278,11 +339,19 @@ func (f *Fleet) cleanSharedCode(ctx context.Context, agents []string, cut time.T
 	if len(dirs) == 0 {
 		return nil, nil, false
 	}
-	ctx, cancel := context.WithTimeout(ctx, cleanupOne)
-	defer cancel()
-	out, err := f.cleanHere(ctx, cleanup.Dirs(cut, dry, dirs...)...)
-	items, perr := cleanup.Parse(out)
-	return items, errors.Join(err, perr), true
+	// One at a time: a git that hangs in one agent's ends that one's only.
+	for _, d := range dirs {
+		dctx, cancel := context.WithTimeout(ctx, cleanupOne)
+		out, derr := f.cleanHere(dctx, cleanup.Dirs(cut, dry, d)...)
+		cancel()
+		got, perr := cleanup.Parse(out)
+		items = append(items, got...)
+		if derr = errors.Join(derr, perr); derr != nil {
+			f.tellOver("", d, derr)
+			err = errors.Join(err, fmt.Errorf("%s: %w", d, derr))
+		}
+	}
+	return items, err, true
 }
 
 // cleanArchives deletes the session archives made before cut, but never one

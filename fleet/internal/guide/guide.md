@@ -146,7 +146,7 @@ to stop and leave its branch, and closes the task as cancelled; the session is k
 ## Handing an agent a secret
 
     fleetctl secret put openai < key.txt       # or --file <path>; `ls`: names, grants, never values; `audit [--name N]`: releases
-    fleetctl secret grant openai --task T42    # or --agent agent-02 | --project P [--ttl 2h]; a task's ends at close; also revoke, rm
+    fleetctl secret grant openai --task T42    # or --agent agent-02 | --project P [--ttl 2h]; a task's ends at close; --yes for a lead's task (opens it to them); also revoke, rm
 
 Never put a key in a brief or under the shared code; name it ("granted as `openai`"): the agent runs `fleetctl secret exec
 OPENAI_API_KEY=openai -- <cmd>`, the only way to a value (no file, no print), on your side's tasks only. You are alerted to first reads, bursts and quiet-hours reads (fleet.yaml `secrets:`).
@@ -244,7 +244,7 @@ to assign; console tokens may read.
 | `fleetctl approvals`, `approve`, `deny` | `GET /v1/approvals?state=pending`; `POST /v1/approvals/{id}/approve`, `/deny` `{by, reason}` |
 | `fleetctl secret …` | `POST`/`GET /v1/secrets`, `POST /v1/secrets/{name}/grant` \| `revoke` `{task \| agent \| project, ttl}`, `DELETE /v1/secrets/{name}`, `GET /v1/secrets/audit?name=&since=` |
 
-Statuses: 400 bad input; 403 not yours to call (a guest, a guest's task, a task id taken by another runner, a denied tool, a refused write); 404 unknown task;
+Statuses: 400 bad input; 403 not yours to call (a guest, a guest's task, a task id taken by another runner, a denied tool, a refused write); 404 unknown task (403 to a lead or a guest, as for one not theirs);
 409 no free agent (the body lists the candidates), agent busy, or task already closed.
 
 `fleetctl skill install` writes this guide as a Claude Code skill (`~/.claude/skills/fleet/SKILL.md`) so any session on this machine finds it (and, except for a guest, the fleet-memory skill). `fleetctl guide` prints it.

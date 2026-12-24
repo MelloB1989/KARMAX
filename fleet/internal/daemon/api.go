@@ -3,10 +3,12 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/archive"
 	"github.com/MelloB1989/karmax/fleet/internal/hostctl"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -145,7 +147,11 @@ func (f *Fleet) Prompt(ctx context.Context, name, text string) error {
 	if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("prompt needs text")
 	}
-	return f.box(name).Prompt(ctx, text)
+	err := f.box(name).Prompt(ctx, text)
+	if errors.Is(err, agent.ErrDialog) {
+		return fmt.Errorf("%w: %w; answer it (fleetctl attach %s), or try again later", ErrConflict, err, name)
+	}
+	return err
 }
 
 // RotatePlan says what a rotation does: it closes the agent's open task as
