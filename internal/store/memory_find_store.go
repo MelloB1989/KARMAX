@@ -1,6 +1,9 @@
 package store
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // FindDoc is one document of the local find index.
 type FindDoc struct {
@@ -13,6 +16,10 @@ type FindDoc struct {
 type FindNote struct {
 	Doc, Fact, Header, Body string
 	Seq                     int // its place in the document
+	// Links are the ids the events of the messages it was said in may have;
+	// none for a note with no message behind it.
+	Links     []string
+	linksText string // as it is kept, while it is read
 }
 
 // FindDocs are the documents indexed for a namespace.
@@ -27,8 +34,12 @@ func (s *Store) FindDocs(namespace string) ([]FindDoc, error) {
 func (s *Store) FindNotes(namespace string) ([]FindNote, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.query(`SELECT doc, fact, seq, header, body FROM memory_find_notes WHERE namespace = ? ORDER BY doc, seq`, namespace)
-	return workRows(rows, err, func(r *FindNote) []any { return []any{&r.Doc, &r.Fact, &r.Seq, &r.Header, &r.Body} })
+	rows, err := s.query(`SELECT doc, fact, seq, header, body, links FROM memory_find_notes WHERE namespace = ? ORDER BY doc, seq`, namespace)
+	out, err := workRows(rows, err, func(r *FindNote) []any { return []any{&r.Doc, &r.Fact, &r.Seq, &r.Header, &r.Body, &r.linksText} })
+	for i := range out {
+		out[i].Links, out[i].linksText = strings.Fields(out[i].linksText), ""
+	}
+	return out, err
 }
 
 // PutFindDoc replaces what the index holds of one document with notes.
@@ -42,8 +53,8 @@ func (s *Store) PutFindDoc(namespace string, d FindDoc, notes []FindNote) error 
 			return err
 		}
 		for _, n := range notes {
-			if _, err := q.Exec(`INSERT OR IGNORE INTO memory_find_notes (namespace, doc, fact, seq, header, body) VALUES (`+marks(6)+`)`,
-				namespace, d.Doc, n.Fact, n.Seq, n.Header, n.Body); err != nil {
+			if _, err := q.Exec(`INSERT OR IGNORE INTO memory_find_notes (namespace, doc, fact, seq, header, body, links) VALUES (`+marks(7)+`)`,
+				namespace, d.Doc, n.Fact, n.Seq, n.Header, n.Body, linksText(n.Links)); err != nil {
 				return err
 			}
 		}
@@ -92,42 +103,51 @@ func (s *Store) FindNotesHeld(namespace, doc string, facts []string) (map[string
 	return out, rows.Err()
 }
 
-// dropFoundWords takes a deleted message's words out of the find index: a
-// note that quotes them is dropped, and its document is marked as never
+// linksText is how a note's links are kept: each between two spaces, so that
+// one is found whole.
+func linksText(links []string) string {
+	if len(links) == 0 {
+		return ""
+	}
+	return " " + strings.Join(links, " ") + " "
+}
+
+// dropFoundWords takes a deleted message out of the find index by its link:
+// a note said in that message is dropped, and its document is marked as never
 // indexed, so that the next fill builds it again from the note as memory has
-// it now, without them. Memory itself is told of the deletion, and takes them
-// out of the note.
+// it now. A note with no link to it is left as it is, though it repeat the
+// same words: only memory's corrected note changes it, when the index reads
+// it again.
 func dropFoundWords(q workQuerier, x *Scrub) error {
-	if len(x.Words) == 0 {
-		return nil
-	}
-	rows, err := q.Query(`SELECT namespace, doc, fact, header, body FROM memory_find_notes`)
-	if err != nil {
-		return fmt.Errorf("take deleted words out of the find index: %w", err)
-	}
 	type key struct{ ns, doc, fact string }
 	var hit []key
-	for rows.Next() {
-		var k key
-		var header, body string
-		if err := rows.Scan(&k.ns, &k.doc, &k.fact, &header, &body); err != nil {
-			rows.Close()
-			return err
+	for _, id := range x.EventIDs {
+		if strings.TrimSpace(id) == "" || strings.ContainsAny(id, " ") {
+			continue
 		}
-		if x.clean(body) != body || x.clean(header) != header {
+		rows, err := q.Query(`SELECT namespace, doc, fact FROM memory_find_notes WHERE instr(links, ?) > 0`, " "+id+" ")
+		if err != nil {
+			return fmt.Errorf("take a deleted message out of the find index: %w", err)
+		}
+		for rows.Next() {
+			var k key
+			if err := rows.Scan(&k.ns, &k.doc, &k.fact); err != nil {
+				rows.Close()
+				return err
+			}
 			hit = append(hit, k)
 		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
 	}
 	for _, k := range hit {
 		if _, err := q.Exec(`DELETE FROM memory_find_notes WHERE namespace = ? AND doc = ? AND fact = ?`, k.ns, k.doc, k.fact); err != nil {
-			return fmt.Errorf("take deleted words out of the find index: %w", err)
+			return fmt.Errorf("take a deleted message out of the find index: %w", err)
 		}
 		if _, err := q.Exec(`UPDATE memory_find_docs SET updated = 0 WHERE namespace = ? AND doc = ?`, k.ns, k.doc); err != nil {
-			return fmt.Errorf("take deleted words out of the find index: %w", err)
+			return fmt.Errorf("take a deleted message out of the find index: %w", err)
 		}
 	}
 	return nil

@@ -218,6 +218,10 @@ func (f *finder) index(doc, content string, updated time.Time) error {
 		return f.db.DropFindDoc(f.ns, doc)
 	}
 	rows := notesOf(doc, content)
+	sources := f.sourcesOf(doc)
+	for i := range rows {
+		rows[i].Links = eventLinks(sources[rows[i].Fact])
+	}
 	if err := f.db.PutFindDoc(f.ns, store.FindDoc{Doc: doc, Updated: updated.Unix(), IndexedAt: time.Now().Unix()}, rows); err != nil {
 		return err
 	}
@@ -332,6 +336,23 @@ func (f *finder) sourcesOf(doc string) map[string][]Source {
 		out[r.Fact] = append(out[r.Fact], s)
 	}
 	return out
+}
+
+// eventLinks are the ids the events of the messages a note was said in may
+// have, as comms gives them (comms.InboundEventID, with and without the chat).
+func eventLinks(from []Source) []string {
+	var out []string
+	for _, s := range from {
+		if s.MessageID == "" || s.Account == "" || strings.ContainsAny(s.MessageID+s.Account+s.Chat, " ") {
+			continue
+		}
+		out = append(out, "comms:"+s.Account+":"+s.MessageID)
+		if s.Chat != "" {
+			out = append(out, "comms:"+s.Account+":"+s.Chat+"/"+s.MessageID)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 var headerDayRe = regexp.MustCompile(`^\s*(\d{4}-\d{2}-\d{2})`)
@@ -575,6 +596,11 @@ func (f *finder) sync(ctx context.Context, g *gitloomBackend) error {
 		return f.load()
 	}
 	defer func() { _, _ = f.db.KVDeleteIf(findFillGroup, f.ns, claim) }()
+	// What the database says first: a deletion another process took (or
+	// this one, in the store) marks a document to be built again there.
+	if err := f.load(); err != nil {
+		return err
+	}
 	f.filling.Lock()
 	defer f.filling.Unlock()
 	cctx, cancel := context.WithTimeout(ctx, g.cfg.Timeout)
