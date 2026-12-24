@@ -87,6 +87,9 @@ type KarmaxRuntime struct {
 	webhooks      *webhook.WebhookServer
 	comms         *comms.Manager
 	api           *api.Server
+	// decideShown decides an approval from the operator's chat; api.DecideShown
+	// when nil. A test sets its own.
+	decideShown func(p store.StoredProposal, decision, note, by string) error
 	// google is the Google Calendar and Chat sources (googlesource.go).
 	google *googleSources
 	// memorySynced names the event sources a memory loop reads whole; their

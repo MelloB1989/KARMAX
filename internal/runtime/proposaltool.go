@@ -11,7 +11,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 
 	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/bus"
@@ -19,6 +21,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
+	"github.com/MelloB1989/karmax/internal/withheld"
 )
 
 // proposalDecideTool approves or rejects a pending approval on the operator's say-so.
@@ -42,6 +45,87 @@ type proposalDecideTool struct {
 	// proven refuses a message that is not proven to be the operator's own, for
 	// what stays in use long after the yes.
 	proven func() error
+	// told tells the operator something of p in their chat. Nil when they have
+	// no chat for it.
+	told func(p store.StoredProposal, text string) error
+	// sentTo lists what the account sent to the operator's chat lately, from
+	// the channel's own history, including what did not go through KARMAX. Nil
+	// when the channel keeps none.
+	sentTo func(ctx context.Context, since time.Time) ([]comms.SentText, error)
+}
+
+// first decides, before any model or tool of the turn runs, the approval
+// whose code the operator's own message names, from the message itself. The
+// code is then spent, so what the turn does with it afterwards changes
+// nothing; a tool given it later is refused, as in any turn.
+func (t *proposalDecideTool) first(ctx context.Context) {
+	if t.decide == nil {
+		return
+	}
+	own, _, _ := comms.OwnWords(t.msg.text)
+	id := approvalCodes.whose(own)
+	if id == "" {
+		return
+	}
+	decision := "approve"
+	if names("no", approvalCodes.given(id), own) {
+		decision = "reject"
+	}
+	_, _ = t.Execute(ctx, map[string]any{"id": id, "decision": decision})
+}
+
+// chatSyncWait is how long the chat's own history is waited for at a yes. A
+// slower one is not waited for: what the store has is compared instead.
+const chatSyncWait = 3 * time.Second
+
+// syncChat reads, as cheaply as it can, what the account sent to the
+// operator's chat before their answer, also what did not go through KARMAX,
+// so that a code a message named before the sync brought it is void. A session
+// with a free shell can still send in ways no history here shows.
+func (t *proposalDecideTool) syncChat(ctx context.Context, since time.Time) {
+	if t.sentTo == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, chatSyncWait)
+	defer cancel()
+	sent, err := t.sentTo(ctx, since)
+	if err != nil {
+		return
+	}
+	written := cmp.Or(t.msg.written, time.Now())
+	for _, m := range sent {
+		if m.At.Before(written) && m.Text != strings.TrimSpace(t.msg.text) {
+			withheld.Out(m.Text)
+		}
+	}
+}
+
+// conditional reports a yes with its code and words of more: a condition, a
+// limit or a change ("yes CODE but only the old ones"). A sign or a question
+// is no condition; it is refused as before.
+func conditional(own, code string) bool {
+	if strings.ContainsAny(own, "?¿؟") || answerOf(own) == saysNo {
+		return false
+	}
+	from, to, ok := codeSpan(own, map[string]bool{strings.ToLower(code): true})
+	if !ok {
+		return false
+	}
+	rest := own[:from] + " " + own[to:]
+	letters := 0
+	for _, w := range spoken(rest) {
+		if w != "yes" && w != "reply" && strings.IndexFunc(w, unicode.IsLetter) >= 0 {
+			letters++
+		}
+	}
+	return letters > 0
+}
+
+// errCondition is a yes with its code and more: a condition. Nothing is run.
+type errCondition struct{ words string }
+
+func (e errCondition) Error() string {
+	return "the operator's yes came with a condition, so nothing was run"
 }
 
 func (t *proposalDecideTool) Manifest() tools.ToolManifest {
@@ -118,6 +202,9 @@ func (t *proposalDecideTool) Execute(ctx context.Context, in map[string]any) (to
 		}
 		return tools.ErrorResult(errors.New("nothing was decided: " + why.Error() + ". Their chat has a message that asks which, with the code of each; wait for that answer")), nil
 	}
+	if cond := (errCondition{}); errors.As(why, &cond) {
+		return t.conditional(ctx, *p, cond), nil
+	}
 	if why != nil {
 		return t.refuse(*p, word, why.Error()), nil
 	}
@@ -136,6 +223,31 @@ func (t *proposalDecideTool) Execute(ctx context.Context, in map[string]any) (to
 	t.settle(id)
 	t.decidedAs(id, decision)
 	return tools.SuccessResult(map[string]any{"id": id, "decision": decision, "title": p.Title}), nil
+}
+
+// conditional answers a yes with a condition: nothing is run, the code the
+// turn read is replaced, the operator's words go to the session that asked as
+// why it was not approved, and the operator reads that it will come back
+// changed.
+func (t *proposalDecideTool) conditional(ctx context.Context, p store.StoredProposal, cond errCondition) tools.ToolResult {
+	approvalCodes.void(p.ID)
+	approvalCodes.codeFor(p, time.Now())
+	note := "The operator's yes came with a condition, so nothing was run. Their words: " + cond.words
+	var err error
+	if p.Kind == api.WorkProposal && t.work != nil {
+		_, err = t.work(ctx, p.ID, "reject", note)
+	} else {
+		err = t.decide(p, "reject", note, byOperatorsChat)
+	}
+	if err != nil {
+		return t.refuse(p, "yes", "it came with a condition, so nothing was run, and their words could not be passed on: "+err.Error())
+	}
+	t.settle(p.ID)
+	t.decidedAs(p.ID, "reject")
+	if t.told != nil {
+		_ = t.told(p, "Not approved: your yes came with a condition, so nothing was run. Your words went to the session that asked; the request will come back changed, with a new code.\n\n"+clipRunes(p.Title, approvalTitleMost))
+	}
+	return tools.ErrorResult(errors.New("nothing was run: the operator's yes came with a condition. Their words went to the session that asked, as why it was not approved; it comes back as a changed request"))
 }
 
 func (t *proposalDecideTool) decidedAs(id, decision string) {
@@ -174,6 +286,7 @@ type operatorAnswer struct {
 	text    string
 	kind    string // of the channel
 	chat    string
+	account string // the KARMAX channel it came in on
 	replyTo string // the platform's id of the message it replies to
 	// forwarded is nil when the channel does not say.
 	forwarded *bool
@@ -187,7 +300,7 @@ func messageOf(evt bus.Event) operatorAnswer {
 	if evt.Kind != bus.EventCommsMessage {
 		return m // the app: no approval is shown in its chat
 	}
-	m.kind, m.chat, m.replyTo = str("channel_type"), str("channel_id"), str("reply_to_id")
+	m.kind, m.chat, m.replyTo, m.account = str("channel_type"), str("channel_id"), str("reply_to_id"), str("karmax_channel_id")
 	if f, ok := evt.Payload[comms.PayloadForwarded].(bool); ok {
 		m.forwarded = &f
 	}
@@ -213,10 +326,19 @@ func (t *proposalDecideTool) answers(p store.StoredProposal, word string) (own s
 	case p.CreatedAt.Truncate(time.Second).After(written):
 		return "", errLate
 	}
+	if word == "yes" && onlyInApp(t.store, p) {
+		return "", errInApp
+	}
 	if code := approvalCodes.given(p.ID); code != "" {
 		if _, _, named := codeSpan(own, map[string]bool{strings.ToLower(code): true}); named {
 			if !names(word, code, own) {
+				if word == "yes" && conditional(own, code) {
+					return "", errCondition{clipRunes(own, 1000)}
+				}
 				return "", errors.New("the message says more than " + word + " and the code: a condition, a question, a change or a name")
+			}
+			if shown, err := shownOf(t.store, p); err == nil && len(shown.Sent) > 0 {
+				t.syncChat(context.Background(), shown.Sent[0].At)
 			}
 			if err := t.stillAsShown(p); err != nil {
 				return "", err
@@ -269,6 +391,15 @@ func (t *proposalDecideTool) answers(p store.StoredProposal, word string) (own s
 	}
 	return own, nil
 }
+
+// onlyInApp reports a request the chat was shown with no code: too long for it.
+func onlyInApp(db *store.Store, p store.StoredProposal) bool {
+	shown, err := shownOf(db, p)
+	return err == nil && len(shown.Sent) > 0 && !slices.ContainsFunc(shown.Sent, func(s sentApproval) bool { return !s.App })
+}
+
+// errInApp is a yes to a request too long for the chat, which has no code there.
+var errInApp = errors.New("it is too long to be shown whole in this chat, so it has no code here and is answered in the app, where the whole text stands above the button")
 
 // errNeedsCode is a plain yes to what takes its code.
 type errNeedsCode struct{ why string }
@@ -332,9 +463,13 @@ func (t *proposalDecideTool) stillAsShown(p store.StoredProposal) error {
 	if err != nil {
 		return err
 	}
+	went := map[string]bool{}
 	for _, m := range all {
-		key := textKey(m.Content)
-		if slices.ContainsFunc(shown.Sent, func(s sentApproval) bool { return s.Text == key }) {
+		went[textKey(m.Content)] = true
+	}
+	// A request in parts stands only while every part is as it went.
+	for _, s := range shown.Sent {
+		if went[s.Text] && !slices.ContainsFunc(s.Parts, func(k string) bool { return !went[k] }) {
 			return nil
 		}
 	}
@@ -628,9 +763,20 @@ func (rt *KarmaxRuntime) operatorTurnTools(evt bus.Event) []tools.Tool {
 	if isOperatorTurn(evt, rt.fromOperator) {
 		evt = ownWords(evt)
 		proven := func() error { return rt.provenOperator(evt) }
-		decide := &proposalDecideTool{store: rt.store, decide: rt.api.DecideShown, msg: messageOf(evt), proven: proven}
+		decide := &proposalDecideTool{store: rt.store, msg: messageOf(evt), proven: proven}
+		decide.decide = rt.decideShown
+		if decide.decide == nil {
+			decide.decide = rt.api.DecideShown
+		}
 		if rt.mirror != nil {
 			decide.refused, decide.which, list.show, list.showNumber = rt.mirror.refused, rt.mirror.askWhich, rt.mirror.askByCode, rt.mirror.showNumber
+			decide.told = rt.mirror.tell
+		}
+		if rt.comms != nil && decide.msg.account != "" && decide.msg.chat != "" {
+			account, chat := decide.msg.account, decide.msg.chat
+			decide.sentTo = func(ctx context.Context, since time.Time) ([]comms.SentText, error) {
+				return rt.comms.SentTo(ctx, account, chat, since)
+			}
 		}
 		decide.unproven = rt.senderUnproven(evt)
 		if asks := rt.workAsks(); asks != nil {
@@ -640,10 +786,41 @@ func (rt *KarmaxRuntime) operatorTurnTools(evt bus.Event) []tools.Tool {
 		}
 		// No people.confirm: integration took it out (1899d35a); only the
 		// operator's own words confirm a handle (peoplecommand.go).
+		if decidedFirst(evt.ID) {
+			decide.first(context.Background())
+		}
 		return []tools.Tool{decide, list}
 	}
 	if startedByNobody(evt) {
 		return []tools.Tool{list}
 	}
 	return nil
+}
+
+// firstDecided holds the turns whose message has decided its code already, so
+// that a turn whose tools are lent again does not decide it twice.
+var firstDecided = struct {
+	sync.Mutex
+	at map[string]time.Time
+}{at: map[string]time.Time{}}
+
+// decidedFirst reports whether the turn of event id is the first to decide
+// from its message, and notes that it is.
+func decidedFirst(id string) bool {
+	if id == "" {
+		return true
+	}
+	firstDecided.Lock()
+	defer firstDecided.Unlock()
+	if _, ok := firstDecided.at[id]; ok {
+		return false
+	}
+	now := time.Now()
+	for k, at := range firstDecided.at {
+		if now.Sub(at) > time.Hour {
+			delete(firstDecided.at, k)
+		}
+	}
+	firstDecided.at[id] = now
+	return true
 }
