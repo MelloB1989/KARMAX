@@ -207,6 +207,9 @@ func (m *Manager) recall(ctx context.Context, q Query, who Asker) (Recalled, err
 	if q.TopK > 0 && len(out.Results) > q.TopK {
 		out.Results = out.Results[:q.TopK]
 	}
+	if m.find != nil {
+		out = m.withFound(ctx, q, who, scopes, f.on(), closed, out)
+	}
 	out.Withheld = append(kept, out.Withheld...)
 	return out, nil
 }
