@@ -250,7 +250,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/approvals/{id}/callback` | callback | KARMAX | KARMAX's answer to an approval's ask, with no fleet token: the approval's own callback token (401 with none, 403 when wrong or the approval is not there). Only on the listener `karmax.asks.callback_listen` names (default `api`), 10 a minute per address |
 | `POST /v1/secrets` | full | `fleetctl secret put` | store a secret (`name`, base64 `value`), sealed with fleetd's key; replaces one of that name |
 | `GET /v1/secrets` | full | `fleetctl secret ls` | each secret's name, grants and last read; never a value |
-| `POST /v1/secrets/{name}/grant` | full | `fleetctl secret grant` | let a `task`'s agent, an `agent`, or the agent of an open task of a `project` read it, for `ttl` if set; a task's grant ends when the task closes |
+| `POST /v1/secrets/{name}/grant` | full | `fleetctl secret grant` | let a `task`'s agent, an `agent`, or the agent of an open task of a `project` read it, for `ttl` if set; a task's grant ends when the task closes. `from` is who grants (a session, the orchestrator; `operator` by default). A grant to a `task` id not yet run opens only for a task the granter's side gives, and ends, with a line to the granter, if somebody else takes the id |
 | `POST /v1/secrets/{name}/revoke` | full | `fleetctl secret revoke` | end a grant to a `task`, an `agent` or a `project` (404 when there is none) |
 | `GET /v1/secrets/audit` | full | `fleetctl secret audit` | the release log, oldest first: of one secret (`name`), from `since` (RFC 3339); names, never values |
 | `DELETE /v1/secrets/{name}` | full | `fleetctl secret rm` | drop a secret and its grants |

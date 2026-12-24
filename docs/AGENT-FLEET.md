@@ -647,7 +647,9 @@ that command did with it fleetd cannot see.
   side (any assigner name without an @), not for a login. A task a guest ran never gets one, even if
   granted. The grant must name that
   task, that agent, or the task's project. A task's grant ends when the task closes (done, close, cancel or superseded), and
-  any grant ends at its `--ttl`. Guests (the tailnet `guest` scope) and the console cannot use the
+  any grant ends at its `--ttl`. A grant may be given ahead, to a task id that has not run yet: it opens only if
+  the granter's side then gives that task (the operator, their sessions and the orchestrator are one side), and
+  if a lead or a guest takes the id first it ends, with one line to whoever granted it. Guests (the tailnet `guest` scope) and the console cannot use the
   secret routes at all, not even `ls`.
 - **Audit.** Every release of a value is a row of the ledger's `secret_releases` (`fleetctl secret
   audit`): when, the secret, the agent, its task, project and job, and `via` exec, job, or log (a read
