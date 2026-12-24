@@ -13,6 +13,7 @@ import (
 
 	"github.com/GitLoomHQ/gitloom-go/gitloom"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
 
@@ -124,13 +125,76 @@ func (f *finder) load() error {
 	for _, n := range notes {
 		by[n.Doc] = append(by[n.Doc], n)
 	}
+	inDB := map[string]bool{}
 	for _, d := range docs {
+		inDB[d.Doc] = true
+		f.mu.RLock()
+		was, have := f.updated[d.Doc]
+		same := have && len(f.docs[d.Doc]) == len(by[d.Doc])
+		f.mu.RUnlock()
+		if same && was.Equal(time.Unix(d.Updated, 0)) {
+			continue // as it was loaded
+		}
 		f.set(d.Doc, time.Unix(d.Updated, 0), by[d.Doc])
+	}
+	// What another process dropped from the database goes here too.
+	f.mu.RLock()
+	var gone []string
+	for doc := range f.updated {
+		if !inDB[doc] {
+			gone = append(gone, doc)
+		}
+	}
+	f.mu.RUnlock()
+	for _, doc := range gone {
+		f.set(doc, time.Time{}, nil)
 	}
 	f.mu.Lock()
 	f.ready = true
 	f.mu.Unlock()
 	return nil
+}
+
+// stillHeld are the notes of ns the database still holds. A deleted message's
+// words are taken out of it (store.ScrubWords), maybe by another process: a
+// note dropped there is dropped here too, and its document is built again.
+func (f *finder) stillHeld(ns []*findNote) []*findNote {
+	byDoc := map[string][]string{}
+	for _, n := range ns {
+		byDoc[n.doc] = append(byDoc[n.doc], n.fact)
+	}
+	held := map[string]map[string]bool{}
+	for doc, facts := range byDoc {
+		h, err := f.db.FindNotesHeld(f.ns, doc, facts)
+		if err != nil {
+			return nil // nothing is shown that cannot be checked
+		}
+		held[doc] = h
+	}
+	var out []*findNote
+	for _, n := range ns {
+		if held[n.doc][n.fact] {
+			out = append(out, n)
+			continue
+		}
+		f.forgetNote(n)
+		f.touched(n.doc)
+	}
+	return out
+}
+
+// forgetNote drops one note from memory, as the database dropped it.
+func (f *finder) forgetNote(n *findNote) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	k := n.key()
+	if f.notes[k] != n {
+		return
+	}
+	f.unpost(n)
+	delete(f.notes, k)
+	f.docs[n.doc] = slices.DeleteFunc(f.docs[n.doc], func(x string) bool { return x == k })
+	f.updated[n.doc] = time.Time{}
 }
 
 // notesOf splits a document into the rows of its notes.
@@ -154,6 +218,10 @@ func (f *finder) index(doc, content string, updated time.Time) error {
 		return f.db.DropFindDoc(f.ns, doc)
 	}
 	rows := notesOf(doc, content)
+	sources := f.sourcesOf(doc)
+	for i := range rows {
+		rows[i].Links = eventLinks(sources[rows[i].Fact])
+	}
 	if err := f.db.PutFindDoc(f.ns, store.FindDoc{Doc: doc, Updated: updated.Unix(), IndexedAt: time.Now().Unix()}, rows); err != nil {
 		return err
 	}
@@ -268,6 +336,23 @@ func (f *finder) sourcesOf(doc string) map[string][]Source {
 		out[r.Fact] = append(out[r.Fact], s)
 	}
 	return out
+}
+
+// eventLinks are the ids the events of the messages a note was said in may
+// have, as comms gives them (comms.InboundEventID, with and without the chat).
+func eventLinks(from []Source) []string {
+	var out []string
+	for _, s := range from {
+		if s.MessageID == "" || s.Account == "" || strings.ContainsAny(s.MessageID+s.Account+s.Chat, " ") {
+			continue
+		}
+		out = append(out, "comms:"+s.Account+":"+s.MessageID)
+		if s.Chat != "" {
+			out = append(out, "comms:"+s.Account+":"+s.Chat+"/"+s.MessageID)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 var headerDayRe = regexp.MustCompile(`^\s*(\d{4}-\d{2}-\d{2})`)
@@ -497,8 +582,25 @@ func (f *finder) fetch(ctx context.Context, g *gitloomBackend, doc string) {
 }
 
 // sync brings the index level with the store: what is new or changed since it
-// was indexed is read again, and what the store no longer has is dropped.
+// was indexed is read again, and what the store no longer has is dropped. One
+// process fills a namespace at a time: another one, meanwhile, loads what that
+// one wrote to the database.
 func (f *finder) sync(ctx context.Context, g *gitloomBackend) error {
+	claim := uuid.NewString()
+	held, _ := json.Marshal(struct{ Claim string }{claim}) // as KVDeleteIf reads it
+	won, _, err := f.db.KVClaim(findFillGroup, f.ns, string(held), findFillLease)
+	if err != nil {
+		return err
+	}
+	if !won {
+		return f.load()
+	}
+	defer func() { _, _ = f.db.KVDeleteIf(findFillGroup, f.ns, claim) }()
+	// What the database says first: a deletion another process took (or
+	// this one, in the store) marks a document to be built again there.
+	if err := f.load(); err != nil {
+		return err
+	}
 	f.filling.Lock()
 	defer f.filling.Unlock()
 	cctx, cancel := context.WithTimeout(ctx, g.cfg.Timeout)
@@ -516,25 +618,33 @@ func (f *finder) sync(ctx context.Context, g *gitloomBackend) error {
 		live[doc] = true
 	}
 	f.mu.RLock()
-	var gone, known []string
+	var gone []string
 	for doc := range f.docs {
 		if !live[doc] {
 			gone = append(gone, doc)
 		}
 	}
-	for doc := range f.updated {
-		known = append(known, doc)
-	}
 	f.mu.RUnlock()
 	for _, doc := range gone {
 		_ = f.index(doc, "", time.Time{})
 	}
-	changed := f.changedSince(ctx, g, known)
+	listed := f.changedSince(ctx, g)
 	for doc := range live {
+		if !findable(doc) {
+			continue
+		}
 		f.mu.RLock()
 		_, have := f.updated[doc]
 		f.mu.RUnlock()
-		if have && !changed[doc] || !findable(doc) {
+		l, changed := listed[doc]
+		switch {
+		case have && !changed:
+			continue
+		case changed && l.whole:
+			// The listing brought it whole: no read of its own.
+			if err := f.index(doc, l.content, l.updated); err != nil {
+				f.log.Warn("memory: find: could not index a document", zap.Error(err))
+			}
 			continue
 		}
 		select {
@@ -547,27 +657,48 @@ func (f *finder) sync(ctx context.Context, g *gitloomBackend) error {
 	return nil
 }
 
+const (
+	// findFillGroup holds, for each namespace, the process that fills it.
+	findFillGroup = "memory_find_fill"
+	// findFillLease is how long a fill holds its namespace; one that died
+	// lets go of it after that.
+	findFillLease = 30 * time.Minute
+	// findListPage is how many documents one listing brings, and
+	// findListChars the characters of their content it may carry: a
+	// document the listing cuts is read on its own.
+	findListPage  = 200
+	findListChars = 200_000
+)
+
+// listed is a document as a listing of the store brought it.
+type listed struct {
+	content string
+	updated time.Time
+	whole   bool // not cut to fit the listing
+}
+
 // changedSince are the documents the store says changed after the index last
-// saw them: a listing by update time from the oldest time the index knows.
-func (f *finder) changedSince(ctx context.Context, g *gitloomBackend, known []string) map[string]bool {
-	out := map[string]bool{}
-	if len(known) == 0 {
-		return out
-	}
+// saw them, with their content as the listing brought it: a listing by update
+// time from the newest change the index knows, everything on the first fill.
+func (f *finder) changedSince(ctx context.Context, g *gitloomBackend) map[string]listed {
+	out := map[string]listed{}
 	// From the newest change the index has seen, less a margin for clocks.
 	f.mu.RLock()
 	var since time.Time
-	for _, doc := range known {
-		if t := f.updated[doc]; t.After(since) {
+	for _, t := range f.updated {
+		if t.After(since) {
 			since = t
 		}
 	}
 	f.mu.RUnlock()
-	newestSeen := since.Add(-time.Hour)
+	newestSeen := time.Time{}
+	if !since.IsZero() {
+		newestSeen = since.Add(-time.Hour)
+	}
 	for {
 		cctx, cancel := context.WithTimeout(ctx, g.cfg.Timeout)
-		res, err := g.client.Recall(cctx, "", &gitloom.RecallOptions{Namespace: g.cfg.Namespace, Limit: 200, Tiers: allTiers,
-			Since: newestSeen, TimeField: gitloom.TimeUpdated, MaxChars: 6000, NoProvenance: true, NoRelations: true, NoContext: true})
+		res, err := g.client.Recall(cctx, "", &gitloom.RecallOptions{Namespace: g.cfg.Namespace, Limit: findListPage, Tiers: allTiers,
+			Since: newestSeen, TimeField: gitloom.TimeUpdated, MaxChars: findListChars, NoProvenance: true, NoRelations: true, NoContext: true})
 		cancel()
 		if err != nil || res == nil || len(res.Memories) == 0 {
 			return out
@@ -579,13 +710,13 @@ func (f *finder) changedSince(ctx context.Context, g *gitloomBackend, known []st
 			was, have := f.updated[m.Path]
 			f.mu.RUnlock()
 			if !have || updated.After(was) {
-				out[m.Path] = true
+				out[m.Path] = listed{content: m.Content, updated: updated, whole: !m.Excerpted && strings.TrimSpace(m.Content) != ""}
 			}
 			if updated.After(newestSeen) {
 				newestSeen = updated
 			}
 		}
-		if len(res.Memories) < 200 || !newestSeen.After(before) {
+		if len(res.Memories) < findListPage || !newestSeen.After(before) {
 			return out
 		}
 	}

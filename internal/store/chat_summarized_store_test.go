@@ -231,3 +231,12 @@ func TestADeletionCleansWhatALoopKept(t *testing.T) {
 		t.Errorf("%s links left, want 1", got)
 	}
 }
+
+// A code behind a name is cut, but a date's year is not: it says nothing of
+// the message.
+func TestOnlyTheTellingPieceOfAWordIsCut(t *testing.T) {
+	x := &Scrub{Words: []string{"code:4471B on 2026-12-24"}}
+	if got, want := x.cleanEcho("4471B, for the 2026 budget", ""), "for the 2026 budget"; strings.Contains(got, "4471B") || !strings.Contains(got, want) {
+		t.Errorf("%q", got)
+	}
+}

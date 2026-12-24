@@ -53,6 +53,7 @@ type SentChecker interface {
 
 // SentText is one message the account sent, as the channel's own history has it.
 type SentText struct {
+	ID   string // the provider's id of the message, "" when it gives none
 	Text string
 	At   time.Time
 }

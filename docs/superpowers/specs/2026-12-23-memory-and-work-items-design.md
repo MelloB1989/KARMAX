@@ -243,7 +243,8 @@ never merged or overwritten, and the switch stays off until these rules find at 
 
 1. One file for one value, with its own search cues: the question it answers in two or three wordings. Texts never merge. The subject is a person by identity, not by name.
 2. The audience is the people who were told, not the chat. Someone who has left gets nothing.
-3. A new value ends the old one: it keeps an end date, is marked `supersedes`, and shows only as "earlier". Only a slip
+3. A new value ends the old one: it keeps an end date and shows only as "earlier". Marks on the old value (`supersedes`)
+   were measured and dropped: the search for the newest note (`KARMAX_MEMORY_FIND`) takes their place. Only a slip
    corrected within a day is forgotten.
 4. Order is by when a thing was said, not when it arrived.
 5. Said again: widen the audience, write nothing. An ended value said again within two weeks is old talk; later, it is
@@ -258,7 +259,7 @@ never merged or overwritten, and the switch stays off until these rules find at 
    long text is cut around the match, not at its start: only together with rule 2, since alone it showed more that the
    reader may not see. A question about the past also searches with "used to".
 10. A how-to is a GitLoom skill: name, when to use it, steps, three example requests. It is searched on its own, only
-   before a task (`KARMAX_MEMORY_SKILLS`). On the real copy the right one was found in 100% of cases, against 82%.
+   before a task (`KARMAX_MEMORY_SKILLS`). On the real notes the right one was found in 77% of cases, against 58%.
 
 **Search.** `memory.retrieve`, `karmax memory search` and fleet recall take the boundary from the caller's item or
 directory and search it plus `shared`. fleetd stops querying GitLoom directly. The operator's own chat may see all,

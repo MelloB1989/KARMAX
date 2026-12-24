@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
 	"go.uber.org/zap"
@@ -54,7 +55,8 @@ func (a *apiExtract) extract(ctx context.Context, _ string, prompt string) (stri
 	}
 	// Not a session: a batch quotes people, and a session's filters for
 	// conversation would read a quoted "rate limit" as a failed call.
-	text, err := karmahelper.AskDirect(ctx, karmahelper.SessionConfig{
+	text, err := karmahelper.AskDirect(circle.Own(ctx, circle.ByUpkeep), karmahelper.SessionConfig{
+		Cut:  true,
 		Kind: "extract", Provider: "anthropic", Model: a.model,
 		MaxTokens: extractTokens, MaxRetries: 2,
 		AnthropicAPIKey: key, AnthropicWorkspace: workspace, AnthropicBaseURL: a.base,

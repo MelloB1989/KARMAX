@@ -174,6 +174,17 @@ func refuse(ctx context.Context, who memory.Asker, closed bool, name string, inp
 		}
 	}
 	people := r.People && answersAnother(who)
+	if people {
+		if why := unbound(who, base, input); why != "" {
+			return why
+		}
+		if binds[base]["account"] == Shared && !shared(r.SharedAccounts, account, input) {
+			return "this acts as an account, and this session may only name one that is shared (for_others.shared_accounts)"
+		}
+		if classes[base] != OperatorData && !theirAccount(r.SharedAccounts, who, account, input) {
+			return "this names an account that is not this chat's, and this session does not answer the operator now"
+		}
+	}
 	const theirs = "this session does not answer the operator now"
 	switch classes[base] {
 	case ReadsForAsker, Open:
@@ -212,6 +223,23 @@ func ownChat(who memory.Asker, channel, arg string, input map[string]any) bool {
 	return at.Chat != "" && strings.EqualFold(at.Channel, channel) && strings.TrimSpace(asked) == at.Chat && !lists
 }
 
+// theirAccount reports a call that names no account, in its name or its input, or
+// one that the chat came in on or that is shared. What is the operator's own is
+// stricter: see shared.
+func theirAccount(accounts []string, who memory.Asker, inName string, input map[string]any) bool {
+	given, isText := input["account"].(string)
+	if input["account"] != nil && !isText {
+		return false
+	}
+	for _, a := range []string{inName, strings.TrimSpace(given)} {
+		same := func(s string) bool { return strings.EqualFold(strings.TrimSpace(s), a) }
+		if a != "" && !same(who.Source().Account) && !slices.ContainsFunc(accounts, same) {
+			return false
+		}
+	}
+	return true
+}
+
 // shared reports a call on an account the operator marked as the company's. The
 // account has to be named: a default is the operator's.
 func shared(accounts []string, inName string, input map[string]any) bool {
@@ -243,6 +271,45 @@ func picksAccount(args any) bool {
 		return slices.ContainsFunc(args, func(v any) bool { s, ok := v.(string); return !ok || flag(s) })
 	}
 	return true
+}
+
+// RefuseTool is Refuse, and then the tool's own word: with the People rule on,
+// one that does not say it starts nothing is the operator's alone, whatever its
+// class and whatever the config lifts.
+func RefuseTool(ctx context.Context, m tools.ToolManifest, input map[string]any) string {
+	if why := Refuse(ctx, m.Name, input); why != "" {
+		return why
+	}
+	return RefuseStart(ctx, m)
+}
+
+// RefuseStart is why a turn that answers somebody else may not call a tool that
+// does not say it starts nothing, or "".
+func RefuseStart(ctx context.Context, m tools.ToolManifest) string {
+	if current().People && !m.StartsNothing && answersAnother(memory.AskerFrom(ctx)) {
+		return startsRefusal
+	}
+	return ""
+}
+
+const startsRefusal = "this tool can start code, a model or a session, so it is only for the operator"
+
+// OfferedTool is Offered for a tool that says it starts nothing; no other is
+// shown to somebody else.
+func OfferedTool(m tools.ToolManifest) bool {
+	if !m.StartsNothing || !Offered(m.Name) {
+		return false
+	}
+	return !current().People || lifted(m.Name) || bound(m)
+}
+
+// lifted reports a tool the operator opened to others by name, in for_others.tools.
+func lifted(name string) bool {
+	base, account := split(name)
+	return slices.ContainsFunc(current().Tools, func(l string) bool {
+		b, a := split(l)
+		return b == base && (a == "" || a == account)
+	})
 }
 
 // Offered reports whether a session that answers only somebody other than the

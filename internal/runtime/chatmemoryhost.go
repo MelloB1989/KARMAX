@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/chatmemory"
+	"github.com/MelloB1989/karmax/internal/circle"
+	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/sources"
@@ -177,6 +179,11 @@ func (m chatMemory) start(d chatMemoryDeps, src chatmemory.Source, tune func(*ch
 		Schedule:    loopkit.Every(m.Every),
 		Run: func(ctx context.Context, k loopkit.Kit) error {
 			res, err := syncer.Tick(ctx)
+			if errors.Is(err, circle.ErrCantNow) {
+				// The chat's cursor stays where it is, so nothing is lost.
+				k.Logf("%s: waits, because %s is not set; what was said is kept and read later", m.Loop, circleLoginEnv)
+				err = nil
+			}
 			if res.Batches > 0 || len(res.Stalled) > 0 || err != nil {
 				k.Logf("%s: %d batches: added %d, corrected %d, forgot %d, refused %d; more to read: %v; stalled chats: %d",
 					m.Loop, res.Batches, res.Added, res.Updated, res.Forgotten, res.Refused, res.More, len(res.Stalled))
@@ -258,7 +265,13 @@ func (rt *KarmaxRuntime) harnessExtract(ctx context.Context, key, prompt string)
 		return "", errors.New("the harness is off")
 	}
 	defer rt.harness.Close(key)
-	turn, err := rt.harness.Send(ctx, key, "extract", prompt)
+	send := rt.harness.Send
+	if rt.circles != nil {
+		// A batch is somebody's chat, so what reads it has no tool.
+		ctx, send = circle.Own(ctx, circle.ByUpkeep), rt.circles.cut
+		defer rt.harness.Close(key + harness.ConfinedMark + "cut")
+	}
+	turn, err := send(ctx, key, "extract", prompt)
 	if err != nil {
 		return "", err
 	}

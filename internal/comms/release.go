@@ -79,7 +79,13 @@ func (m *Manager) ReleaseSend(text string, at time.Time) (SendRecord, bool) {
 	open := 0
 	for _, row := range rows {
 		var r SendRecord
-		if json.Unmarshal([]byte(row.Value), &r) != nil || r.No == 0 || r.State != SendUnknown || r.No != no {
+		if json.Unmarshal([]byte(row.Value), &r) != nil {
+			continue
+		}
+		if r.Again == no && r.State == SendSent {
+			m.repliedAgain(row.Key, r)
+		}
+		if r.No == 0 || r.State != SendUnknown || r.No != no {
 			continue
 		}
 		key, found = row.Key, r
@@ -96,6 +102,26 @@ func (m *Manager) ReleaseSend(text string, at time.Time) (SendRecord, bool) {
 		m.log.Warn("could not write down that the operator released a send", zap.Error(err))
 	}
 	return next, err == nil && won
+}
+
+// usedReply reports a repeat, asked for in turn, that may only be the reply
+// that already let r go: from the turn that sent r or one that is not known, or
+// after the reply was read once more. Any other turn asks for it anew.
+func (r SendRecord) usedReply(turn string) bool {
+	if r.Again == 0 {
+		return false
+	}
+	return time.Since(r.Replied) < releaseKept ||
+		(turn == "" || r.Turn == "" || turn == r.Turn) && time.Since(r.At) < releaseKept
+}
+
+// repliedAgain notes that the reply which let r go was read once more.
+func (m *Manager) repliedAgain(key string, r SendRecord) {
+	r.Replied = time.Now()
+	raw, _ := json.Marshal(r)
+	if _, err := m.store.KVReplaceIf(sendsGroup, key, r.Claim, string(raw), numberKept); err != nil {
+		m.log.Warn("could not write down that a used reply was read again", zap.Error(err))
+	}
 }
 
 // number gives a send of unknown outcome its number, unless it has one that

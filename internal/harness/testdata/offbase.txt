@@ -1,0 +1,86 @@
+agent:nexus: "ok" <nil>
+agent:nexus: "ok" <nil>
+chat:1: "ok" <nil>
+agent:nexus: "ok" <nil>
+agent:nexus: "ok" <nil>
+chat:1: "ok" <nil>
+start
+arg --print
+arg --input-format
+arg stream-json
+arg --output-format
+arg stream-json
+arg --verbose
+arg --dangerously-skip-permissions
+arg --include-partial-messages
+arg --session-id
+arg id1
+arg --setting-sources
+arg project,local
+arg --strict-mcp-config
+arg --mcp-config
+arg {"mcpServers":{}}
+arg --append-system-prompt
+arg be brief
+in {"message":{"content":[{"text":"hi 0","type":"text"}],"role":"user"},"type":"user"}
+in {"message":{"content":[{"text":"hi 0","type":"text"}],"role":"user"},"type":"user"}
+start
+arg --print
+arg --input-format
+arg stream-json
+arg --output-format
+arg stream-json
+arg --verbose
+arg --dangerously-skip-permissions
+arg --include-partial-messages
+arg --session-id
+arg id2
+arg --setting-sources
+arg project,local
+arg --strict-mcp-config
+arg --mcp-config
+arg {"mcpServers":{}}
+arg --append-system-prompt
+arg be brief
+in {"message":{"content":[{"text":"hi 0","type":"text"}],"role":"user"},"type":"user"}
+start
+arg --print
+arg --input-format
+arg stream-json
+arg --output-format
+arg stream-json
+arg --verbose
+arg --dangerously-skip-permissions
+arg --include-partial-messages
+arg --resume
+arg id1
+arg --setting-sources
+arg project,local
+arg --strict-mcp-config
+arg --mcp-config
+arg {"mcpServers":{}}
+arg --append-system-prompt
+arg be brief
+in {"message":{"content":[{"text":"hi 1","type":"text"}],"role":"user"},"type":"user"}
+in {"message":{"content":[{"text":"hi 1","type":"text"}],"role":"user"},"type":"user"}
+start
+arg --print
+arg --input-format
+arg stream-json
+arg --output-format
+arg stream-json
+arg --verbose
+arg --dangerously-skip-permissions
+arg --include-partial-messages
+arg --resume
+arg id2
+arg --setting-sources
+arg project,local
+arg --strict-mcp-config
+arg --mcp-config
+arg {"mcpServers":{}}
+arg --append-system-prompt
+arg be brief
+in {"message":{"content":[{"text":"hi 1","type":"text"}],"role":"user"},"type":"user"}
+row agent:nexus id1 orchestrator  closed 4 ""
+row chat:1 id2 orchestrator  closed 2 ""

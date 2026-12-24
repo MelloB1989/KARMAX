@@ -57,3 +57,28 @@ func TestASendingServersToolNeverGetsAFolderWithAKey(t *testing.T) {
 		}
 	}
 }
+
+// A sending server's output or destination is checked; a tool that only
+// writes is not stopped.
+func TestASendingServersDestinationIsChecked(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	key := filepath.Join(home, ".env")
+	if err := os.WriteFile(key, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		tool, field string
+		refused     bool
+	}{{"share_file", "destination", true}, {"send_report", "output", true}, {"write_file", "output", false}, {"export_pdf", "destination", false}} {
+		p := &MCPToolProxy{bridge: NewBridge(zap.NewNop()), serverID: "none", toolName: c.tool}
+		res, err := p.Execute(t.Context(), map[string]any{c.field: key})
+		said := res.Error
+		if err != nil {
+			said = err.Error()
+		}
+		if strings.Contains(said, "refused") != c.refused {
+			t.Errorf("%s %s: %q", c.tool, c.field, said)
+		}
+	}
+}

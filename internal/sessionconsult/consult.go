@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 )
@@ -251,6 +252,9 @@ func AskPrompt(q Query) string {
 }
 
 func execRun(ctx context.Context, dir string, env []string, name string, args []string, stdin string) (string, error) {
+	if err := circle.Allow(ctx, "sessions.consult", circle.Whole); err != nil {
+		return "", err
+	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir, cmd.Env, cmd.Stdin = dir, env, strings.NewReader(stdin)
 	out, err := cmd.Output()

@@ -131,7 +131,7 @@ func registerGitHubTools(reg *tools.Registry, actor *ghconn.Actor) {
 type selfCredentialedTool struct{ t connectorkit.Tool }
 
 func (s selfCredentialedTool) Manifest() tools.ToolManifest {
-	return tools.ToolManifest{Name: s.t.Name, Description: s.t.Description, Parameters: comms.RepeatParam(s.t.Name, s.t.Parameters)}
+	return tools.ToolManifest{Name: s.t.Name, StartsNothing: s.t.StartsNothing, Description: s.t.Description, Parameters: comms.RepeatParam(s.t.Name, s.t.Parameters)}
 }
 
 func (s selfCredentialedTool) Execute(ctx context.Context, input map[string]any) (tools.ToolResult, error) {

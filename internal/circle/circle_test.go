@@ -11,6 +11,8 @@ import (
 func TestEachTurnHasOneCircle(t *testing.T) {
 	dm := memory.ChatSource("whatsapp", "acct", "colleague@example.com", "colleague@example.com", "m1", testTime)
 	group := memory.ChatSource("whatsapp", "acct", "team-group", "colleague@example.com", "m2", testTime)
+	direct := dm
+	direct.Direct = true
 	own := dm
 	own.Operator = true
 	for name, c := range map[string]struct {
@@ -24,7 +26,8 @@ func TestEachTurnHasOneCircle(t *testing.T) {
 		"KARMAX's own upkeep":            {memory.Internal("loop"), "", false, Operator},
 		"the operator's own mail":        {memory.ChatSource("gmail", "acct", "thread-1", "someone", "x", testTime), "", false, Operator},
 		"a colleague, directly":          {dm, "dm", false, Person},
-		"a chat nobody described":        {dm, "", false, Person},
+		"a chat nobody described":        {dm, "", false, Group},
+		"a chat known to be direct":      {direct, "", false, Person},
 		"a group":                        {group, "group", false, Group},
 		"a public channel":               {group, "public", false, Group},
 		"the operator speaking in group": {group, "group", true, Group},
@@ -50,11 +53,11 @@ func TestEachTurnHasOneCircle(t *testing.T) {
 }
 
 func TestATurnWithoutACircleIsRoutedByItsSource(t *testing.T) {
-	if !FromSource(context.Background()).Own() {
-		t.Error("a turn of nobody's is not the operator's")
+	if c := FromSource(context.Background()); c.Kind != Unknown {
+		t.Errorf("a turn that says nothing is %s", c.Kind)
 	}
 	src := memory.ChatSource("whatsapp", "acct", "colleague@example.com", "colleague@example.com", "m1", testTime)
-	if c := FromSource(memory.WithSource(context.Background(), src)); c.Kind != Person {
+	if c := FromSource(memory.WithSource(context.Background(), src)); c.Kind != Group {
 		t.Errorf("a loop answering a chat: %s", c.Kind)
 	}
 	g := Of(src, "group", false)

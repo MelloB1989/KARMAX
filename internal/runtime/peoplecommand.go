@@ -68,8 +68,7 @@ func (rt *KarmaxRuntime) peopleCommandMessage(evt bus.Event) bool {
 	if !rePeopleCommand.MatchString(strings.TrimSpace(text)) {
 		return false
 	}
-	from, ok := identity.SenderFromEvent(evt)
-	if !ok || from.Unverified || from.Audience != comms.AudienceDM || !rt.people.IsOperator(from) {
+	if !rt.ownDirectMessage(evt) {
 		return false
 	}
 	channel, _ := evt.Payload["karmax_channel_id"].(string)

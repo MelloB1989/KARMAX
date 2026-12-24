@@ -57,7 +57,7 @@ func (a *Agent) deliverLateReply(evt bus.Event, started time.Time, prompt string
 	for _, tc := range harnessRecords(t.ToolCalls) {
 		a.publish(bus.NewEvent(bus.EventToolCalled, a.def.ID, map[string]any{
 			"tool": tools.CanonicalName(tc.Name), "input": tc.Input,
-		}))
+		}).By(bus.CauseRecord))
 	}
 	if answered {
 		a.sendReport(a.reportFor(bus.Event{Kind: bus.EventHarnessBackgroundTurn, AgentID: a.def.ID}, started, "", lateHeader, older))
@@ -79,7 +79,7 @@ func (a *Agent) deliverLateReply(evt bus.Event, started time.Time, prompt string
 		a.recordConversation(a.runCtx(), evt, prompt, text)
 		a.publish(bus.NewEvent(bus.EventAgentMessage, a.def.ID, map[string]any{
 			"response": text, "trigger_event": evt.ID, "late": true,
-		}))
+		}).By(bus.CauseRecord))
 	}
 	// An event's turn is reported as it would have been: an urgent one's
 	// result follows up its page; what was sent as the operator is listed.

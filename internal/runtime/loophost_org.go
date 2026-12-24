@@ -170,6 +170,7 @@ func (k *loopKit) Await(ctx context.Context, id string, spec loopkit.AwaitSpec) 
 	w := store.Waiter{
 		ID: uuid.New().String(), ExecutionID: k.executionID, Loop: k.loopName,
 		Step: id, CaseID: spec.CaseID, EventKind: spec.Event, MatchJSON: string(match),
+		Circle: k.whoWaits(),
 	}
 	if spec.Timeout > 0 {
 		t := time.Now().Add(spec.Timeout)

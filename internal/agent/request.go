@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
@@ -63,8 +64,11 @@ type Request struct {
 	// makes the same request without it.
 	Operator bool `json:"operator,omitempty"`
 	// Loop is the workflow that proxied the request, when one did.
-	Loop    string    `json:"loop,omitempty"`
-	AgentID string    `json:"agent_id,omitempty"`
+	Loop    string `json:"loop,omitempty"`
+	AgentID string `json:"agent_id,omitempty"`
+	// Circle is whom the turn answers (circle.Stored), for a request that a
+	// restart recovers; empty with KARMAX_PEOPLE off.
+	Circle  string    `json:"circle,omitempty"`
 	Started time.Time `json:"started"`
 
 	// taskID is set once a task has taken the request over; settled closes
@@ -179,6 +183,8 @@ var ErrUnfinished = errors.New("the turn could not finish")
 
 // Handoff is a request passed from its turn to a task.
 type Handoff struct {
+	// Circle is whom the turn answered, for the task (circle.Stored).
+	Circle  string
 	Request *Request
 	// Context is what the turn knew that the work needs: the turn's own
 	// context block (who, policy, recent actions, memory) and the thread.
@@ -274,10 +280,11 @@ func (a *Agent) working(req *Request) func() {
 // for a request with no event of its own; a message's row is its event's,
 // opened by the router. A store that cannot write it does not stop the
 // request: losing crash-safety is better than losing the request.
-func (a *Agent) journalRequest(req *Request) {
+func (a *Agent) journalRequest(ctx context.Context, req *Request) {
 	if a.store == nil || req == nil || req.Kind == RequestMessage {
 		return
 	}
+	req.Circle = circle.Stored(ctx)
 	if req.AgentID == "" {
 		req.AgentID = a.def.ID
 	}
@@ -315,6 +322,11 @@ func unfinished(err error) bool { return errors.Is(err, ErrUnfinished) }
 // ok is false when there is no owner or it refused; the turn then fails as
 // it would have.
 func (a *Agent) handOff(ctx context.Context, req *Request, turnCtx string, calls []karmahelper.ToolCallRecord, cause error, why string) (HandoffResult, bool) {
+	if colleague(ctx) {
+		// A task is a session with a shell that outlives the turn. What another
+		// person or a group asked for stays in their own session.
+		return HandoffResult{}, false
+	}
 	o := a.owner()
 	if o == nil || req == nil {
 		return HandoffResult{}, false
@@ -328,7 +340,7 @@ func (a *Agent) handOff(ctx context.Context, req *Request, turnCtx string, calls
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	res, err := o.HandOff(ctx, Handoff{Request: req, Context: turnCtx, Done: done, Why: why})
+	res, err := o.HandOff(ctx, Handoff{Request: req, Context: turnCtx, Done: done, Why: why, Circle: circle.Stored(ctx)})
 	if err != nil {
 		a.log.Error("could not hand a request over to a task", zap.String("request", req.ID), zap.Error(err))
 		return HandoffResult{}, false

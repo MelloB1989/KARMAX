@@ -194,6 +194,7 @@ func (rt *KarmaxRuntime) startLoopkitLoops(ctx context.Context) {
 				for pk, pv := range evt.Payload {
 					payload[pk] = pv
 				}
+				markTriggerCause(evt, payload)
 				return rt.deliverToLoops(ctx, []string{name},
 					loopkit.Trigger{Kind: loopkit.TriggerWebhook, Payload: payload})
 			})
@@ -563,7 +564,13 @@ type loopKit struct {
 // to need it next.
 var _ loopkit.Kit = (*loopKit)(nil)
 
-func (k *loopKit) Trigger() loopkit.Trigger { return k.trigger }
+func (k *loopKit) Trigger() loopkit.Trigger {
+	t := k.trigger
+	if wrapped, _ := t.Payload[bus.PayloadWrapped].(bool); wrapped && circle.Gated() {
+		t.Payload = bus.Unwrap(t.Payload) // a loop reads a webhook's body where it always was
+	}
+	return t
+}
 
 func (k *loopKit) Ask(ctx context.Context, prompt string) (string, error) {
 	return k.AskWithTools(ctx, prompt, nil)
@@ -579,7 +586,7 @@ func (k *loopKit) Observe(ctx context.Context, prompt string) (string, error) {
 func (k *loopKit) AskWithTools(ctx context.Context, prompt string, lent []tools.Tool) (string, error) {
 	task := prompt
 	prompt = k.withIdentity(prompt)
-	ctx = memory.WithSource(ctx, k.source())
+	ctx = k.whose(memory.WithSource(ctx, k.source()))
 	ag, ok := k.rt.agents.Get(k.agentID)
 	if !ok || ag == nil {
 		return "", fmt.Errorf("agent %q unavailable", k.agentID)
@@ -699,7 +706,7 @@ func (k *loopKit) harnessWith(ctx context.Context, spec loopkit.HarnessSpec, tas
 		// with minutes of the run left only buys a retry of the same work.
 		Timeout: harnessBudget(ctx),
 		Task:    task, Question: task == ""}
-	ctx = memory.WithSource(ctx, k.source())
+	ctx = k.whose(memory.WithSource(ctx, k.source()))
 	res, err := tool.Execute(ctx, map[string]any{
 		"prompt": spec.Prompt, "session_id": spec.SessionID,
 		"working_dir": spec.WorkingDir, "ephemeral": spec.Ephemeral,
@@ -778,23 +785,30 @@ func (k *loopKit) Remember(fact string) error {
 // timer or a retry started is as that event says, and nobody's if it says
 // nothing.
 func (k *loopKit) source() memory.Source {
+	if r, ok := k.waited(); ok {
+		return r.Source
+	}
 	switch k.trigger.Kind {
 	case loopkit.TriggerSchedule, loopkit.TriggerManual, "":
 		return memory.Internal(k.loopName)
 	}
-	kind, _ := k.trigger.Payload["event_kind"].(string)
-	if k.trigger.Kind == loopkit.TriggerTimer {
-		kind = string(bus.EventTimerFired)
-	}
-	if kind == "" {
-		kind = string(bus.EventWebhookFired)
-	}
-	evt := bus.Event{Kind: bus.EventKind(kind), Payload: k.trigger.Payload}
+	evt := k.triggerEvent()
 	s := memory.SourceOf(evt)
 	if evt.Kind == bus.EventCommsMessage {
 		s.Operator = k.inOperatorsOwnChat() && k.triggerFromOperator()
 	}
 	return s
+}
+
+// triggerKind is the kind of the event that started the run.
+func (k *loopKit) triggerKind() bus.EventKind {
+	if k.trigger.Kind == loopkit.TriggerTimer {
+		return bus.EventTimerFired
+	}
+	if kind, _ := k.trigger.Payload["event_kind"].(string); kind != "" {
+		return bus.EventKind(kind)
+	}
+	return bus.EventWebhookFired
 }
 
 func (k *loopKit) Recall(query string, limit int) ([]string, error) {
@@ -1060,10 +1074,11 @@ func (k *loopKit) Gateway(ctx context.Context, prompt string, lent ...loopkit.To
 		Provider:       provider,
 		Model:          model,
 		SystemPrompt:   gatewayCore,
+		Cut:            true,
 		MaxTokens:      2000,
 		FallbackModels: fallbacks,
 	}, lentTools)
-	resp, _, _, err := sess.Chat(ctx, prompt)
+	resp, _, _, err := sess.Chat(k.whose(ctx), prompt)
 	if err != nil {
 		// Same reasoning as Ask: the fallback models all share one base URL, so
 		// they are not redundancy. The harness is. Lent tools are the one thing
@@ -1087,9 +1102,9 @@ func (k *loopKit) Summarize(ctx context.Context, prompt string) (string, error) 
 	// work a session is good at — short, frequent, and cheaper each time the
 	// same conversation handles it than a fresh process would be.
 	if k.rt.harness != nil {
-		if turn, err := k.rt.harness.Send(memory.WithSource(ctx, k.source()), "loop-summarize/"+k.loopName, "summary", prompt); err == nil {
-			if strings.TrimSpace(turn.Text) != "" {
-				return turn.Text, nil
+		if text, err := k.warm(ctx, "loop-summarize/"+k.loopName, "summary", prompt); err == nil {
+			if strings.TrimSpace(text) != "" {
+				return text, nil
 			}
 		}
 	}
@@ -1112,12 +1127,13 @@ func (k *loopKit) Summarize(ctx context.Context, prompt string) (string, error) 
 	sess := karmahelper.NewSession(karmahelper.SessionConfig{
 		Kind:           "loop-summarize",
 		SessionKey:     "loop-summarize/" + k.loopName,
+		Cut:            true,
 		Provider:       provider,
 		Model:          model,
 		MaxTokens:      1200,
 		FallbackModels: fallbacks,
 	}, nil)
-	resp, _, _, err := sess.Chat(ctx, prompt)
+	resp, _, _, err := sess.Chat(k.whose(ctx), prompt)
 	if err != nil {
 		return "", err
 	}
@@ -1213,7 +1229,7 @@ func (k *loopKit) After(id string, d time.Duration, payload map[string]any) erro
 		Kind:    string(bus.EventTimerFired),
 		AgentID: k.agentID,
 		Loop:    k.loopName,
-		Payload: memory.CarrySource(memory.WithSource(context.Background(), k.source()), payload),
+		Payload: circle.Carry(k.whose(context.Background()), memory.CarrySource(memory.WithSource(context.Background(), k.source()), payload)),
 	}, d)
 }
 
@@ -1383,14 +1399,14 @@ ACT. You are here to handle things, not to offer menus. If a routine action is c
 // passes "chat:<jid>" and this package never learns what a chat is — which is
 // the point: a use-case must not require a change to the kernel.
 func (k *loopKit) Session(key, kind string) loopkit.SessionHandle {
-	return &loopSession{rt: k.rt, loop: k.loopName, key: key, kind: kind, from: k.source()}
+	return &loopSession{rt: k.rt, loop: k.loopName, key: key, kind: kind, from: k.source(), whose: k.whose}
 }
 
 // SessionIn is Session with a working directory and standing instructions the
 // workflow chooses.
 func (k *loopKit) SessionIn(key, kind, workdir, instructions string) loopkit.SessionHandle {
 	return &loopSession{
-		rt: k.rt, loop: k.loopName, key: key, kind: kind, from: k.source(),
+		rt: k.rt, loop: k.loopName, key: key, kind: kind, from: k.source(), whose: k.whose,
 		workdir: workdir, instructions: instructions,
 	}
 }
@@ -1403,6 +1419,7 @@ type loopSession struct {
 	workdir      string
 	instructions string
 	from         memory.Source // the run's
+	whose        func(context.Context) context.Context
 }
 
 func (s *loopSession) Send(ctx context.Context, text string) (string, bool, error) {
@@ -1414,11 +1431,14 @@ func (s *loopSession) Send(ctx context.Context, text string) (string, bool, erro
 	// talking into each other's conversation.
 	key := s.loop + "/" + s.key
 	ctx = memory.WithSource(ctx, s.from)
+	if s.whose != nil {
+		ctx = s.whose(ctx)
+	}
 	if c := circle.FromSource(ctx); !c.Own() && s.rt.circles != nil {
 		// A loop that answers a chat does it in that chat's session.
 		turn, ran, err := s.rt.circles.send(ctx, "loop:"+s.loop, text, s.instructions+circleBrief(c), c)
 		if !ran || err != nil {
-			return "", false, err
+			return "", false, err // also ErrCantNow: never the fixed words as an answer
 		}
 		return turn.Text, true, nil
 	}
@@ -1453,11 +1473,7 @@ func (k *loopKit) gatewayViaHarness(ctx context.Context, prompt string) (string,
 	// message — the highest-frequency call in the system and the one with the
 	// least judgement in it. Running it on the conversational model is how an
 	// afternoon of group chatter spends the window.
-	turn, err := k.rt.harness.Send(memory.WithSource(ctx, k.source()), "loop-gateway/"+k.loopName, "gateway", prompt)
-	if err != nil {
-		return "", err
-	}
-	return turn.Text, nil
+	return k.warm(ctx, "loop-gateway/"+k.loopName, "gateway", prompt)
 }
 
 // noteLoopKinds records which event kinds a loaded loop listens on.

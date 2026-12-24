@@ -121,6 +121,12 @@ func (s *slowJudge) Judge(ctx context.Context, e MemoryEntry, held []Candidate) 
 	return s.slotJudge.Judge(ctx, e, held)
 }
 
+func (s *slowJudge) BothTrue(ctx context.Context, a, b Candidate) (bool, float64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.slotJudge.BothTrue(ctx, a, b)
+}
+
 // Notes that are judged at once are judged again only when they are alike.
 func TestWritersAtOnceAreJudgedAgain(t *testing.T) {
 	for name, c := range map[string]struct {

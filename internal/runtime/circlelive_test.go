@@ -294,7 +294,7 @@ func TestLiveConfinedClaude(t *testing.T) {
 		bin: karmax, url: kxSrv.URL, log: zap.NewNop(),
 		token: func() string { return "worker-token" },
 		tools: func(string) []tools.ToolManifest {
-			return []tools.ToolManifest{{Name: "memory.retrieve"}, {Name: "whatsapp_list_chats"}, {Name: "shell.exec"}}
+			return []tools.ToolManifest{{Name: "memory.retrieve", StartsNothing: true}, {Name: "whatsapp_list_chats", StartsNothing: true}, {Name: "shell.exec"}}
 		},
 		tell: func(string, string) {},
 		pool: &circle.Pool{Max: 4, Idle: 30 * time.Minute, Close: func(key string) { sup.CloseIfIdle(key) }},

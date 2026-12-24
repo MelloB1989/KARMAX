@@ -6,7 +6,9 @@ import (
 	"sync"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/sources"
 )
 
 // A matter the orchestrator owns has a session of its own (runtime's
@@ -47,10 +49,10 @@ func (a *Agent) matterContext(ctx context.Context, events []bus.Event) (_ contex
 	}
 	item := ""
 	for _, e := range events {
-		if a.InOperatorChat(e) || a.FromOperator(e) {
+		if a.FromOperator(e) {
 			return ctx, func() {}
 		}
-		if !a.circleOf(e).Own() {
+		if !a.ownMatter(e) {
 			return ctx, func() {}
 		}
 		got := f(ctx, e)
@@ -62,6 +64,27 @@ func (a *Agent) matterContext(ctx context.Context, events []bus.Event) (_ contex
 	q := a.matterQueue(item)
 	q.enter()
 	return WithMatter(ctx, item), func() { a.leaveQueue(item, q) }
+}
+
+// ownMatter reports that evt is no other circle's. With KARMAX_PEOPLE off an
+// event does not say who caused it (bus.SayCauses), so there its kind and chat
+// decide, as they did before events had causes.
+func (a *Agent) ownMatter(evt bus.Event) bool {
+	if circle.Gated() {
+		return a.circleOf(evt).Own()
+	}
+	ours := false
+	switch evt.Kind {
+	case bus.EventTimerFired, bus.EventScheduledJob, bus.EventDelegationDone, bus.EventHarnessBackgroundTurn,
+		bus.EventAgentMessage, bus.EventSystemCritical:
+		ours = true
+	case bus.EventWebhookFired:
+		_, src := sources.FromBusEvent(evt)
+		named, _ := evt.Payload["source"].(string)
+		ours = !src && strings.TrimSpace(named) == ""
+	}
+	audience, _ := evt.Payload["audience"].(string)
+	return circle.OfTurn(a.memorySource(evt), audience, false, ours).Own() // never the operator's talk: see matterContext
 }
 
 // matterQ is one matter's turns, one at a time, in the order they came. A

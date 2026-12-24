@@ -115,7 +115,7 @@ func apiError(status int, raw []byte, cr connectorkit.Credentials) error {
 func (c *Connector) Tools() []connectorkit.Tool {
 	return []connectorkit.Tool{
 		{
-			Name: "google.mail.search",
+			Name: "google.mail.search", StartsNothing: true,
 			Description: "Search the acting person's Gmail using Gmail query syntax, e.g. " +
 				"`from:priya is:unread`, `subject:invoice newer_than:7d`. Returns headers and " +
 				"a snippet, not full bodies — read one with google.mail.read.",
@@ -130,7 +130,7 @@ func (c *Connector) Tools() []connectorkit.Tool {
 			ReadOnly: true,
 		},
 		{
-			Name:        "google.mail.read",
+			Name: "google.mail.read", StartsNothing: true,
 			Description: "Read one Gmail message in full, including its body.",
 			Parameters: json.RawMessage(`{
 				"type":"object",
@@ -141,7 +141,7 @@ func (c *Connector) Tools() []connectorkit.Tool {
 			ReadOnly: true,
 		},
 		{
-			Name: "google.mail.send",
+			Name: "google.mail.send", StartsNothing: true,
 			Description: "Send an email AS the acting person. This leaves their mailbox and " +
 				"reaches a real recipient — propose it first unless they clearly asked you to send it.",
 			Parameters: json.RawMessage(`{
@@ -157,7 +157,7 @@ func (c *Connector) Tools() []connectorkit.Tool {
 			Call: mailSend,
 		},
 		{
-			Name: "google.calendar.list",
+			Name: "google.calendar.list", StartsNothing: true,
 			Description: "List the acting person's upcoming calendar events. Use to answer what " +
 				"they have on, or whether they are free.",
 			Parameters: json.RawMessage(`{
@@ -172,7 +172,7 @@ func (c *Connector) Tools() []connectorkit.Tool {
 			ReadOnly: true,
 		},
 		{
-			Name: "google.calendar.create",
+			Name: "google.calendar.create", StartsNothing: true,
 			Description: "Create a calendar event on the acting person's calendar. This is visible " +
 				"to invitees immediately — propose it unless they asked for it directly.",
 			Parameters: json.RawMessage(`{
@@ -189,7 +189,7 @@ func (c *Connector) Tools() []connectorkit.Tool {
 			Call: calendarCreate,
 		},
 		{
-			Name:        "google.drive.search",
+			Name: "google.drive.search", StartsNothing: true,
 			Description: "Search the acting person's Google Drive by name or content. Read-only.",
 			Parameters: json.RawMessage(`{
 				"type":"object",
@@ -203,7 +203,7 @@ func (c *Connector) Tools() []connectorkit.Tool {
 			ReadOnly: true,
 		},
 		{
-			Name: "google.drive.read",
+			Name: "google.drive.read", StartsNothing: true,
 			Description: "Read a Google Doc or Sheet as plain text, so its contents can be quoted " +
 				"or summarised. Takes the id from google.drive.search.",
 			Parameters: json.RawMessage(`{
@@ -215,14 +215,14 @@ func (c *Connector) Tools() []connectorkit.Tool {
 			ReadOnly: true,
 		},
 		{
-			Name:        "google.chat.spaces",
+			Name: "google.chat.spaces", StartsNothing: true,
 			Description: "List Google Chat spaces the acting person is in.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{}}`),
 			Call:        chatSpaces,
 			ReadOnly:    true,
 		},
 		{
-			Name:        "google.chat.post",
+			Name: "google.chat.post", StartsNothing: true,
 			Description: "Post a message to a Google Chat space as the acting person.",
 			Parameters: json.RawMessage(`{
 				"type":"object",

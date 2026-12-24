@@ -22,7 +22,7 @@ type AppPushTool struct {
 
 func (t *AppPushTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name:        "app.push",
+		Name: "app.push", StartsNothing: true,
 		Description: "Log a notification to the operator's KARMAX phone app: saved to the in-app feed and delivered as a push. This is where status updates, briefings and FYIs go. It reaches the operator's WhatsApp only when urgent is true — set that only for what cannot wait (something broken that blocks them, a deadline within the hour), since their WhatsApp is for approvals and urgent items only; an urgent item waits out their quiet hours. Always succeeds (the feed entry is saved even if no device is registered for push).",
 		Parameters: json.RawMessage(`{
 			"type": "object",

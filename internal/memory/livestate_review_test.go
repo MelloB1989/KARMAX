@@ -73,7 +73,7 @@ func TestReviewAClosedTicketIsNotToldAsOpen(t *testing.T) {
 	liveOn(t)
 	m := localManager(t)
 	e, ctx := record(m, liveNoted.Add(24*time.Hour)), context.Background()
-	ev := work.Event{ID: "e1", At: liveNoted.Add(-time.Hour), Arrival: work.Arrival{Accounts: []string{work.AccountKey("github", "acme")}}, Refs: []work.Ref{{Kind: work.RefTask, Key: "jira/OPS-44"}}, What: "jira issue created", Title: "Slow login"}
+	ev := work.Event{ID: "e1", At: liveNoted.Add(-time.Hour), Arrival: work.Arrival{Accounts: []string{work.AccountKey("github", "acme")}}, Refs: []work.Ref{{Kind: work.RefTask, Key: "jira/OPS-44"}}, What: "jira issue created", Title: "Slow login", Said: &work.Said{Checked: true}}
 	if _, err := e.Create(ctx, ev, nil); err != nil {
 		t.Fatal(err)
 	}

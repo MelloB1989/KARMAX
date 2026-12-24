@@ -440,7 +440,7 @@ func (m *MainModelSession) Bare(ctx context.Context, system, text string) (strin
 	}
 	sess := karmahelper.NewSession(karmahelper.SessionConfig{
 		Kind: "circle", AgentID: m.agentID, Provider: m.cfg.Provider, Model: m.cfg.Model, SystemPrompt: system,
-		Temperature: m.cfg.Temperature, MaxTokens: m.cfg.MaxTokens, FallbackModels: m.cfg.FallbackModels, MaxToolPasses: 1,
+		Temperature: m.cfg.Temperature, MaxTokens: m.cfg.MaxTokens, FallbackModels: m.cfg.FallbackModels, MaxToolPasses: 1, Cut: true,
 	}, nil)
 	out, _, _, err := sess.Chat(ctx, text)
 	return out, err

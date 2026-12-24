@@ -113,15 +113,7 @@ func (a *Agent) brainFor(evt bus.Event) Brain {
 // is decided already: other is a turn of another person or a group.
 func (a *Agent) brainWith(main *MainModelSession, evt bus.Event, other bool) Brain {
 	if other {
-		// Only a harness session of its own answers it. Without the harness
-		// there is none, and the API session is the operator's.
-		a.mu.RLock()
-		hb := a.harnessBrain
-		a.mu.RUnlock()
-		if hb == nil {
-			return cantNowBrain{}
-		}
-		return hb
+		return a.brainForAnother()
 	}
 	sess, ok := a.cheapWith(main, evt)
 	if !ok {

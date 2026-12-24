@@ -22,7 +22,9 @@ type anyTool struct {
 	ran  *[]string
 }
 
-func (a anyTool) Manifest() tools.ToolManifest { return tools.ToolManifest{Name: a.name} }
+func (a anyTool) Manifest() tools.ToolManifest {
+	return tools.ToolManifest{Name: a.name, StartsNothing: true}
+}
 
 func (a anyTool) Execute(context.Context, map[string]any) (tools.ToolResult, error) {
 	*a.ran = append(*a.ran, a.name)

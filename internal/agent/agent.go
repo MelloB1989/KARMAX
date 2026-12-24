@@ -19,6 +19,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
+	"github.com/MelloB1989/karmax/internal/toolscope"
 	"github.com/MelloB1989/karmax/pkg/connectorkit"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
 	"go.uber.org/zap"
@@ -81,6 +82,8 @@ type Agent struct {
 	// circlesOn: turns of other people and groups go to sessions of their own
 	// (internal/circle), so what a turn is told depends on whose it is.
 	circlesOn bool
+	// cantNow is who was given the fixed words while no session can run.
+	cantNow circle.Told
 
 	// allTools is the complete, agent-bound toolset the main model runs with
 	// (built-in + agent-scoped memory/profile tools + MCP). Kept so the API/CLI
@@ -289,7 +292,7 @@ func (a *Agent) Start(ctx context.Context) error {
 
 	a.bus.Publish(bus.NewEvent(bus.EventAgentStarted, a.def.ID, map[string]any{
 		"name": a.def.Name,
-	}))
+	}).By(bus.CauseRecord))
 
 	a.persistSnapshot()
 	return nil
@@ -609,7 +612,7 @@ type commsEscalateTool struct {
 
 func (t *commsEscalateTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name:        "comms.escalate",
+		Name: "comms.escalate", StartsNothing: true,
 		Description: "Ask the operator for an immediate yes/no before an action on the hard floor of their operating policy (deleting repositories, data or cloud resources; payments; sharing secrets — the policy in your context is authoritative). Set floor to the rule. Under act-then-report anything else is declined: do it and it is reported. Prefer propose, which also files the approval in their app. Uses an alternative channel if the primary is unavailable or in DND.",
 		Parameters: json.RawMessage(`{
 			"type": "object",
@@ -965,7 +968,7 @@ func (a *Agent) Stop() error {
 	a.status = StatusStopped
 	a.mu.Unlock()
 
-	a.bus.Publish(bus.NewEvent(bus.EventAgentStopped, a.def.ID, nil))
+	a.bus.Publish(bus.NewEvent(bus.EventAgentStopped, a.def.ID, nil).By(bus.CauseRecord))
 	a.persistSnapshot()
 	return nil
 }
@@ -1201,7 +1204,7 @@ func (a *Agent) panicked(evt bus.Event, r any) error {
 	a.mu.Unlock()
 	_ = a.bus.Publish(bus.NewEvent(bus.EventAgentFailed, a.def.ID, map[string]any{
 		"error": fmt.Sprintf("%v", r),
-	}))
+	}).By(bus.CauseRecord))
 	return err
 }
 
@@ -1214,7 +1217,7 @@ func (a *Agent) turnFailed(in turnInput, evt bus.Event, started time.Time, err e
 	_ = a.bus.Publish(bus.NewEvent(bus.EventAgentFailed, a.def.ID, map[string]any{
 		"error":              err.Error(),
 		"consecutive_errors": streak,
-	}))
+	}).By(bus.CauseRecord))
 	// One alert per restart, not one per error: the streak keeps climbing
 	// while a restart is in flight, and each of those errors used to publish
 	// its own identical critical.
@@ -1305,6 +1308,20 @@ func (a *Agent) handleTurn(in turnInput) error {
 	// Whose turn it is, decided once, before anything is built or chosen for
 	// it; on is false with circles off, when nothing below changes.
 	who, on := a.turnCircle(evt)
+	// Every call below is made on this context, the second ones too: it carries
+	// whom the turn answers.
+	// The run is read at each call, since a Start may replace it meanwhile.
+	run := func() context.Context {
+		ctx := a.runCtx()
+		if in.batch != nil && in.set.ctx != nil {
+			ctx = in.set.ctx // a lane's batch keeps to the run it was taken up in
+		}
+		if on {
+			return circle.With(ctx, who)
+		}
+		return ctx
+	}
+	ctx := run()
 	if on && who.Kind == circle.Unknown {
 		a.nobodys(evt)
 		return nil
@@ -1317,7 +1334,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 	// Harness loops (e.g. tech-news) run their prompt directly through a coding
 	// harness and ingest the result, bypassing the main model entirely — so they
 	// keep working even when the main model is rate-limited.
-	if handled, err := a.runHarnessLoop(set.ctx, evt); handled {
+	if handled, err := a.runHarnessLoop(ctx, evt); handled {
 		return err
 	}
 
@@ -1362,7 +1379,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 	// Whatever happens below, the turn's outcome is known when it returns.
 	defer req.settle()
 
-	memCtx := memory.WithSource(set.ctx, a.memorySource(evt))
+	memCtx := memory.WithSource(run(), a.memorySource(evt))
 	var recentMem []memory.MemoryEntry
 	if asker := memory.AskerFrom(memCtx); mayTell(who, on, "recentMemory") && (asker.Operator || a.memory.Facts() == memory.FactsOff) {
 		// What was filed last, whatever it is about, is for nobody else.
@@ -1376,7 +1393,8 @@ func (a *Agent) handleTurn(in turnInput) error {
 		userPrompt, places = batchPlaces(in.events, recentMem)
 		a.noteAccounts(in.events)
 	}
-	before := a.laneNotes(in.batch, who, on) + a.workNoteOf(in.events)
+	before := a.laneNotes(in.batch, who, on) +
+		told(who, on, "workNoteOf", func() string { return a.workNoteOf(in.events) })
 	userPrompt = before + userPrompt + told(who, on, "redeliveredNote", func() string { return redeliveredNote(in.batch) }) +
 		told(who, on, "releaseSends", func() string { return releaseSends(a.saidByOperator(in.events)) })
 	for i := range places {
@@ -1407,7 +1425,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		told(who, on, "buildOrgContext", a.buildOrgContext) +
 		told(who, on, "buildSelfContext", a.buildSelfContext) +
 		told(who, on, "buildTimeContext", a.buildTimeContext) +
-		told(who, on, "buildWhereaboutsContext", func() string { return a.buildWhereaboutsContext(set.ctx) }) +
+		told(who, on, "buildWhereaboutsContext", func() string { return a.buildWhereaboutsContext(run()) }) +
 		told(who, on, "buildNewsContext", a.buildNewsContext) +
 		told(who, on, "buildProfileContext", a.buildProfileContext) +
 		told(who, on, "operatingContextFor", func() string { return a.operatingContextFor(evt) }) +
@@ -1448,8 +1466,8 @@ func (a *Agent) handleTurn(in turnInput) error {
 			// Screened as heavy work: it goes to a task now rather than
 			// spending a turn's whole budget finding out it does not fit.
 			if s := screeningOf(evt); s.Screened && s.Effort == effortHeavy {
-				if res, ok := a.handOff(set.ctx, req, dynamicCtx, nil, nil, "the screen judged it heavy work"); ok {
-					return a.afterHandOff(set.ctx, in, evt, userPrompt, turnStart, res)
+				if res, ok := a.handOff(run(), req, dynamicCtx, nil, nil, "the screen judged it heavy work"); ok {
+					return a.afterHandOff(run(), in, evt, userPrompt, turnStart, res)
 				}
 			}
 		}
@@ -1460,19 +1478,18 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// The bound is the brain's own (turnBudget): a harness session has a
 		// configured turn timeout, and a shorter one here cut off turns it was
 		// still entitled to finish.
-		a.remakeSummaries(set.ctx)
+		if !colleague(ctx) { // the summaries are of the operator's own conversation
+			a.remakeSummaries(run())
+		}
 		brain := a.brainWith(set.main, evt, in.other)
 		defer a.takeSession(in, brain)()
-		turnCtx, turnCancel := context.WithTimeout(set.ctx, turnBudget(brain))
+		turnCtx, turnCancel := context.WithTimeout(run(), turnBudget(brain))
 		// Mark whose behalf this turn acts on, for connectors that authenticate
 		// as an individual rather than as the install. Established from WHO SENT
 		// the message, before the model sees anything — never from a tool
 		// argument, or the model could choose whose mailbox it reads.
 		turnCtx = connectorkit.WithActor(turnCtx, a.actingMember(evt))
 		turnCtx = memory.WithSource(turnCtx, a.memorySource(evt))
-		if on {
-			turnCtx = circle.With(turnCtx, who)
-		}
 		if in.batch != nil {
 			// A lane turn's sends are looked up under its own id, which a
 			// restart keeps; its lead event may be another one by then.
@@ -1483,7 +1500,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		if in.batch != nil && mayTell(who, on, "openNote") && len(in.batch.open)+countOpen(in.batch.before) > 0 {
 			lent = append(lent[:len(lent):len(lent)], &leftCloseTool{agent: a})
 		}
-		if memory.LiveFromEnv() {
+		if memory.LiveFromEnv() && !colleague(ctx) { // another's turn is not told what the operator's tools are
 			turnCtx = memory.WithReaders(turnCtx, readOnlyNames(a.ToolManifests(), lent))
 		}
 		// With the call, not parked on the brain: other conversations share it.
@@ -1511,8 +1528,8 @@ func (a *Agent) handleTurn(in turnInput) error {
 			// A request the turn could not finish is not a failure to report:
 			// it continues as a task, and the operator is told it is underway.
 			if req != nil && unfinished(err) {
-				if res, ok := a.handOff(set.ctx, req, dynamicCtx, toolCalls, err, "out of time: "+rootCause(err)); ok {
-					return a.afterHandOff(set.ctx, in, evt, userPrompt, turnStart, res)
+				if res, ok := a.handOff(run(), req, dynamicCtx, toolCalls, err, "out of time: "+rootCause(err)); ok {
+					return a.afterHandOff(run(), in, evt, userPrompt, turnStart, res)
 				}
 			}
 			// With what it had already done, so the operator is told that
@@ -1526,20 +1543,20 @@ func (a *Agent) handleTurn(in turnInput) error {
 		//
 		// Bounded because a model that keeps asking instead of acting would
 		// otherwise loop; after the last round it continues with what it has.
-		response, toolCalls = a.loadRequestedTools(a.laneContext(set.ctx, in.batch), set, response, toolCalls, nil)
+		response, toolCalls = a.loadRequestedTools(a.laneContext(run(), in.batch), set, response, toolCalls, nil)
 
 		// Act-evidence guard: weak models fabricate "done" — they claim they
 		// sent/removed/scheduled something while calling zero tools. If the reply
 		// asserts a completed action but nothing actually ran this turn, re-prompt
 		// ONCE to force a real tool call (or an honest "here's what's blocking").
-		if demandsAction(evt) && !in.onlyReads() && len(toolCalls) == 0 && (claimsCompletedAction(response) || looksPassiveStall(response)) {
+		if demandsAction(evt) && !in.onlyReads() && response != circle.CantNow && len(toolCalls) == 0 && (claimsCompletedAction(response) || looksPassiveStall(response)) {
 			a.log.Warn("act-evidence: reply asserts/defers action with no tool call; re-prompting",
 				zap.String("agent", a.def.ID), zap.String("reply", truncateStr(response, 80)))
 			nudge := "SYSTEM: Your last reply either claimed to do something or promised to (\"on it\", \"standing by\", \"I'll send it\", etc.) but you called NO tool — so NOTHING actually happened. This is unacceptable: the operator gave you an instruction and you did nothing. Right now, do ONE of exactly these:\n" +
 				"1. ACTUALLY DO IT — call the correct tool this turn (comms.send / reminder.add / scheduler.add / claude_code.call / etc.). Delegate to claude_code if it needs the shell, files, or research.\n" +
 				"2. If you literally CANNOT (you're missing information — e.g. you don't have the credentials/file/detail it needs), say so plainly in ONE sentence and ask the one specific thing you need. Never a vague \"standing by\".\n" +
 				"Do not just acknowledge again. Act or state the blocker."
-			rctx, rcancel := context.WithTimeout(a.laneContext(set.ctx, in.batch), turnBudget(brain))
+			rctx, rcancel := context.WithTimeout(a.laneContext(run(), in.batch), turnBudget(brain))
 			resp2, tc2, err2 := brain.ProcessMessageWithheld(rctx, nudge, nil, nil)
 			rcancel()
 			if err2 == nil && strings.TrimSpace(resp2) != "" {
@@ -1558,7 +1575,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// Archived after the reply is settled, so what is stored is what was
 		// actually said rather than a first draft the act-evidence guard
 		// replaced.
-		a.recordConversation(set.ctx, evt, userPrompt, response)
+		a.recordConversation(run(), evt, userPrompt, response)
 
 		sentViaComms := false
 		for _, tc := range toolCalls {
@@ -1575,7 +1592,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			a.bus.Publish(bus.NewEvent(bus.EventToolCalled, a.def.ID, map[string]any{
 				"tool":  canonical,
 				"input": tc.Input,
-			}))
+			}).By(bus.CauseRecord))
 		}
 
 		// Delivery plumbing (not routing): if the model produced a reply but
@@ -1607,7 +1624,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		a.deliverReport(in, evt, turnStart, response)
 
 		// Check if compaction is needed
-		if set.main.NeedsCompaction() && set.summary != nil {
+		if !colleague(ctx) && set.main.NeedsCompaction() && set.summary != nil {
 			a.log.Info("compaction threshold reached, compacting chat history",
 				zap.Int64("total_tokens", set.main.GetTotalTokens()),
 			)
@@ -1615,7 +1632,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			mark := set.main.Refresh()
 			history := set.main.GetHistory()
 			compacted, err := set.summary.Compact(
-				set.ctx,
+				run(),
 				history,
 				mark,
 				set.main.GetKeepRecent(),
@@ -1632,7 +1649,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			}
 		}
 
-		a.ingestInteractionMemory(set.ctx, evt, userPrompt, response)
+		a.ingestInteractionMemory(run(), evt, userPrompt, response)
 
 		// Publish response event
 		payload := map[string]any{
@@ -1647,14 +1664,14 @@ func (a *Agent) handleTurn(in turnInput) error {
 		if len(in.events) > 1 {
 			payload["trigger_events"] = eventIDs(in.events)
 		}
-		a.bus.Publish(bus.NewEvent(bus.EventAgentMessage, a.def.ID, payload))
+		a.bus.Publish(bus.NewEvent(bus.EventAgentMessage, a.def.ID, payload).By(bus.CauseRecord))
 
 		a.persistSnapshot()
 		return nil
 	}
 
 	// Legacy fallback: this path is only used if buildModels() failed
-	return a.handleEventLegacy(set.ctx, in.batch, evt, userPrompt)
+	return a.handleEventLegacy(run(), in.batch, evt, userPrompt)
 }
 
 // effortHeavy mirrors reflex.EffortHeavy, as effortTrivial does.
@@ -1686,7 +1703,7 @@ func (a *Agent) afterHandOff(ctx context.Context, in turnInput, evt bus.Event, p
 	a.recordConversation(ctx, evt, prompt, res.Ack)
 	a.publish(bus.NewEvent(bus.EventAgentMessage, a.def.ID, map[string]any{
 		"response": res.Ack, "trigger_event": evt.ID, "task_id": res.TaskID, "handed_off": true,
-	}))
+	}).By(bus.CauseRecord))
 	a.deliverReport(in, evt, started, "")
 	a.persistSnapshot()
 	return nil
@@ -1859,6 +1876,10 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 		return "", nil, fmt.Errorf("empty message")
 	}
 
+	if colleague(ctx) {
+		return a.chatForAnother(ctx, text)
+	}
+
 	if err := a.awaitReady(ctx); err != nil {
 		return "", nil, fmt.Errorf("agent %s is not ready: %w", a.def.ID, err)
 	}
@@ -1915,7 +1936,7 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 		if strings.TrimSpace(req.Text) == "" {
 			req.Text = text
 		}
-		a.journalRequest(req)
+		a.journalRequest(ctx, req)
 		defer a.working(req)()
 		req.setTurnContext(dynamicCtx)
 		dynamicCtx += a.requestContext(req)
@@ -1969,7 +1990,7 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	for _, tc := range toolCalls {
 		a.bus.Publish(bus.NewEvent(bus.EventToolCalled, a.def.ID, map[string]any{
 			"tool": tools.CanonicalName(tc.Name), "input": tc.Input,
-		}))
+		}).By(bus.CauseRecord))
 	}
 
 	// Keep memory updated on every interaction.
@@ -1991,7 +2012,7 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	a.bus.Publish(bus.NewEvent(bus.EventAgentMessage, a.def.ID, map[string]any{
 		"response": response,
 		"source":   "api.chat",
-	}))
+	}).By(bus.CauseRecord))
 	a.persistSnapshot()
 
 	return response, toolCalls, nil
@@ -2027,11 +2048,14 @@ func (a *Agent) ExecuteTool(ctx context.Context, name string, input map[string]a
 			if err := tools.ValidateInput(t.Manifest(), input); err != nil {
 				return tools.ErrorResult(err), nil
 			}
+			if why := toolscope.RefuseStart(ctx, t.Manifest()); why != "" {
+				return tools.ErrorResult(errors.New(why)), nil
+			}
 			a.bus.Publish(bus.NewEvent(bus.EventToolCalled, a.def.ID, map[string]any{
 				"tool":   t.Manifest().Name,
 				"input":  input,
 				"source": "api",
-			}))
+			}).By(bus.CauseRecord))
 			return a.executeRecorded(ctx, t, input)
 		}
 	}
@@ -2242,7 +2266,7 @@ func (a *Agent) publishCritical(message string, fields map[string]any) {
 	for k, v := range fields {
 		payload[k] = v
 	}
-	a.bus.Publish(bus.NewEvent(bus.EventSystemCritical, a.def.ID, payload))
+	a.bus.Publish(bus.NewEvent(bus.EventSystemCritical, a.def.ID, payload).By(bus.CauseRecord))
 }
 
 // handleEventLegacy is the original single-session event handler, used
@@ -2272,7 +2296,7 @@ func (a *Agent) handleEventLegacy(ctx context.Context, b *turnBatch, evt bus.Eve
 	for _, tc := range toolCalls {
 		a.bus.Publish(bus.NewEvent(bus.EventToolCalled, a.def.ID, map[string]any{
 			"tool": tools.CanonicalName(tc.Name), "input": tc.Input,
-		}))
+		}).By(bus.CauseRecord))
 	}
 
 	// No auto-reply — LLM handles it via comms_send tool.
@@ -2282,7 +2306,7 @@ func (a *Agent) handleEventLegacy(ctx context.Context, b *turnBatch, evt bus.Eve
 		"response":      response,
 		"trigger_event": evt.ID,
 		"tool_calls":    len(toolCalls),
-	}))
+	}).By(bus.CauseRecord))
 
 	a.persistSnapshot()
 	return nil
@@ -2595,18 +2619,16 @@ func cleanOutboundResponse(s string) string {
 	return karmahelper.CleanContent(s)
 }
 
-// memorySource is where a turn came from, for tagging what it teaches and for
-// what it may be told.
 // circleOf is whose session a turn about evt goes to (internal/circle): the
-// operator's, unless it answers one other person or one group.
+// operator's, when something on circle.OfEvent's list proves it.
 func (a *Agent) circleOf(evt bus.Event) circle.Circle {
-	audience, _ := evt.Payload["audience"].(string)
-	fromOperator := evt.Kind == bus.EventCommsMessage && a.FromOperator(evt)
-	c := circle.OfTurn(a.memorySource(evt), audience, fromOperator, ours(evt))
-	c.Event = evt.ID
-	return c
+	return circle.OfEvent(evt, circle.Heard{Source: a.memorySource(evt),
+		FromOperator: evt.Kind == bus.EventCommsMessage && a.FromOperator(evt),
+		Direct:       directChat(evt)})
 }
 
+// memorySource is where a turn came from, for tagging what it teaches and for
+// what it may be told.
 func (a *Agent) memorySource(evt bus.Event) memory.Source {
 	s := memory.SourceOf(evt)
 	if evt.Kind == bus.EventCommsMessage {

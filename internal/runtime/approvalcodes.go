@@ -166,32 +166,49 @@ const lureReach = 12
 // code, is such a piece.
 func (k *codeKeeper) Lures(text string) bool {
 	k.mu.Lock()
+	defer k.mu.Unlock()
 	open := false
 	for _, g := range k.by {
 		open = open || g.named.IsZero()
 	}
-	k.mu.Unlock()
 	if !open {
 		return false
 	}
 	key := k.keyOf(text)
-	k.mu.Lock()
 	for _, g := range k.by {
 		if g.asks[key] {
-			k.mu.Unlock()
 			return false
 		}
 	}
-	k.mu.Unlock()
 	words := strings.FieldsFunc(text, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
 	for i, w := range words {
-		if !strings.EqualFold(w, "yes") {
-			continue
+		if strings.EqualFold(w, "yes") && makesCode(words[i+1:min(len(words), i+1+lureReach)]) {
+			return true
 		}
-		for _, next := range words[i+1 : min(len(words), i+1+lureReach)] {
-			if codePiece(next) {
-				return true
+	}
+	return false
+}
+
+// makesCode reports words after a yes of which some pieces, one after another,
+// make exactly a code's length with a digit and a letter in it, as every code
+// has: "PQB and then M3". A time, a count or an abbreviation alone ("at 5",
+// "3 of them", "the PDF") makes none.
+func makesCode(words []string) bool {
+	var pieces []string
+	for _, w := range words {
+		if codePiece(w) {
+			pieces = append(pieces, w)
+		}
+	}
+	for i := range pieces {
+		joined := ""
+		for _, p := range pieces[i:] {
+			if joined += p; len(joined) >= codeLength {
+				break
 			}
+		}
+		if len(joined) == codeLength && hasDigitAndLetter(strings.ToUpper(joined)) {
+			return true
 		}
 	}
 	return false
@@ -303,7 +320,7 @@ func looksLikeCode(own string) bool {
 }
 
 // mask masks the codes given here in text, but for those that keep says may
-// stay, and reports the ones it masked.
+// stay, and reports the ones it masked. Call it with k.mu held.
 //
 // anywhere masks a code also where it is part of a longer word: what a session
 // reads must not hold it at all, whatever stands before or after it.
@@ -352,6 +369,8 @@ func (k *codeKeeper) Mask(text string) string {
 
 // Cut is withheld.Cutter.Cut: every code is cut out.
 func (k *codeKeeper) Cut(text string) string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	out, _ := k.mask(text, func(*givenCode) bool { return false }, true)
 	return strings.ReplaceAll(out, codeMask, "")
 }
@@ -371,7 +390,7 @@ func (k *codeKeeper) Out(text string) (string, bool) {
 }
 
 // keyOf is the key of a message by its words without any code, so that one
-// masked on the way is still the message that asked.
+// masked on the way is still the message that asked. Call it with k.mu held.
 func (k *codeKeeper) keyOf(text string) string {
 	all, _ := k.mask(text, func(*givenCode) bool { return false }, false)
 	return textKey(all)

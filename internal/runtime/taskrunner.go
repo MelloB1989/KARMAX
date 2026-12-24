@@ -8,11 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/agent"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/fsscope"
 	"github.com/MelloB1989/karmax/internal/harness"
@@ -127,7 +129,7 @@ func (rt *KarmaxRuntime) kickTasks() {
 // take a quarter of an hour, and a request that just became a task — whose
 // requester was told "on it" — must not wait for someone else's round to end.
 func (rt *KarmaxRuntime) runDueTasks(ctx context.Context) {
-	due, err := rt.store.DueTasks(time.Now(), tasksPerRound)
+	due, err := rt.dueTasks()
 	if err != nil {
 		rt.log.Warn("could not read due tasks", zap.Error(err))
 		return
@@ -147,6 +149,21 @@ func (rt *KarmaxRuntime) runDueTasks(ctx context.Context) {
 			// A slot came free: whatever is due next need not wait a tick.
 			rt.kickTasks()
 		}(task)
+	}
+}
+
+// dueTasks are the due tasks that are not parked (parked.go). The parked ones
+// must not fill up the round, or no other task would run.
+func (rt *KarmaxRuntime) dueTasks() ([]store.Task, error) {
+	for limit := tasksPerRound; ; limit *= 2 {
+		all, err := rt.store.DueTasks(time.Now(), limit)
+		if err != nil || !circle.Gated() {
+			return all, err
+		}
+		free := slices.DeleteFunc(slices.Clone(all), func(t store.Task) bool { return t.Circle == "" })
+		if len(free) >= tasksPerRound || len(all) < limit {
+			return free[:min(len(free), tasksPerRound)], nil
+		}
 	}
 }
 
@@ -184,6 +201,15 @@ func (r *taskRounds) done(id string) {
 
 // runTaskRound gives one task one turn of attention.
 func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
+	ctx, own := rt.taskCircle(ctx, task)
+	if !own {
+		rt.log.Warn("a task was not run: nothing says the operator's own work made it", zap.String("task", task.ID))
+		_ = rt.store.UpdateTask(task.ID, store.TaskUpdate{Status: store.TaskBlocked,
+			LastError: "a task runs with a shell, and nothing says that the operator's own work made this one"})
+		_ = rt.tellOperator("A task was stopped: "+clip(task.Title, 120), "KARMAX cannot tell that you asked for this task, "+
+			"so it does not run it. If you want it, ask for it again.")
+		return
+	}
 	if task.Attempts >= maxTaskRounds {
 		rt.log.Error("giving up on a task that will not finish",
 			zap.String("task", task.ID), zap.String("title", task.Title),

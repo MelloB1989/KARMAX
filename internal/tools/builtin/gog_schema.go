@@ -25,7 +25,7 @@ type GogSchemaTool struct {
 
 func (t *GogSchemaTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "google.schema",
+		Name: "google.schema", StartsNothing: true,
 		Description: "Look up the exact contract for a Google (gog) command — its flags, arguments and output — before calling it. " +
 			"Give the command path as a list, e.g. [\"calendar\",\"events\",\"list\"] or [\"gmail\",\"send\"]. " +
 			"Omit it to get the whole CLI, which is large; prefer naming the command you mean.",

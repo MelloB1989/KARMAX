@@ -123,3 +123,13 @@ func confinedArgs(s *Session, resume bool, fallbackModel string) []string {
 	}
 	return args
 }
+
+// sameTools reports that two confinements show the same tools. What a circle
+// may use is read at each turn, and a live session that was started with another
+// list is closed, when it is idle, and resumed with the new one.
+func (c *Confine) sameTools(o *Confine) bool {
+	if c == nil || o == nil {
+		return c == o
+	}
+	return slices.Equal(c.Tools, o.Tools)
+}

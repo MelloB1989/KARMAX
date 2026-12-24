@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/google/uuid"
 )
 
@@ -466,6 +467,15 @@ func (s *Supervisor) open(ctx context.Context, key, kind string, pol Policy, opt
 
 // openLocked is open, with the key's lock held by the caller.
 func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Policy, opt Options) (*Session, error) {
+	// Every turn and every start of a session comes through here, a warm one
+	// too: whose it is has to be known, and only the operator's is unconfined.
+	reach := circle.Whole
+	if opt.Confine != nil {
+		reach = circle.Cut
+	}
+	if err := circle.Allow(ctx, "session "+kind, reach); err != nil {
+		return nil, err
+	}
 	requested := strings.TrimSpace(opt.Model)
 	wantModel := pol.Model
 	if requested != "" {
@@ -485,7 +495,7 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 	// session mid-turn is never closed for this; its next turn switches.
 	s.mu.Lock()
 	if sess, ok := s.live[key]; ok && sess.Alive() {
-		if sess.Busy() || !needsRespawn(sess, requested, wantEffort, opt.SystemPrompt) {
+		if sess.Busy() || !needsRespawn(sess, requested, wantEffort, opt.SystemPrompt) && sess.Confine.sameTools(opt.Confine) {
 			// Claimed here, under the same lock CloseIfIdle checks Busy() under —
 			// not left for Send to set once it starts. The caller unlocks and
 			// returns this pointer to whoever asked, who then calls Send in its
@@ -875,6 +885,8 @@ func (s *Supervisor) reviveOne(ctx context.Context, r SessionRecord, pol Policy)
 	if running {
 		return
 	}
+	// The gate let only the operator open a session that is not confined.
+	ctx = circle.Own(ctx, circle.ByUpkeep)
 	sess, err := s.openLocked(ctx, r.Key, r.Kind, pol, Options{Workdir: r.Workdir})
 	if err != nil {
 		s.log.Warn("harness: could not revive a resident session", "key", r.Key, "err", err.Error())

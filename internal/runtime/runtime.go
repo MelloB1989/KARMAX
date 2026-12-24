@@ -22,6 +22,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/callarchive"
 	"github.com/MelloB1989/karmax/internal/chatmemory"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/clock"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/comms/slack"
@@ -205,6 +206,8 @@ type KarmaxRuntime struct {
 	messageOperator func(text string) error
 	// reportOperator delivers a turn's report there, as a notice.
 	reportOperator func(text string) error
+	// parkedMu keeps two answers to the list of parked work apart (parked.go).
+	parkedMu sync.Mutex
 	// postOperator is both, for text that an answer has to be matched to.
 	postOperator func(producer, text string) (id string, err error)
 	// attention decides what reaches the operator now, what waits for the
@@ -1332,12 +1335,20 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	})
 	rt.installOperatorMirror(s, waAgentID, rt.messageOperator)
 	peopleOn := people.Mode() == identity.ModeOn
+	circle.SetGate(peopleOn, func(caller string, c circle.Circle, err error) {
+		log.Warn("a model call or a session was refused", zap.String("caller", caller), zap.String("circle", string(c.Kind)), zap.Error(err))
+	})
+	if groups := sharedOperatorChats(chatsOn); peopleOn && len(groups) > 0 {
+		log.Warn("a group is listed among the operator's chats: with KARMAX_PEOPLE=on it is answered as a group, "+
+			"also when the operator writes there, and gets nothing of the operator's", zap.Int("groups", len(groups)))
+	}
 	strict := peopleOn || pack.FromEnv()
 	toolscope.Set(toolscope.Rules{Config: cfg.ForOthers, Memory: strict || memory.ScopesFromEnv() == memory.ScopesOn, People: peopleOn})
 	if apiSrv != nil {
 		apiSrv.SetSessionSource(rt.turnSource, strict)
 		apiSrv.SetSessionActor(rt.runActor)
 		apiSrv.SetSessionTurn(rt.sessionTurn)
+		apiSrv.SetSessionCircle(rt.sessionCircle)
 		apiSrv.SetOnPaired(rt.tellPaired)
 	}
 
@@ -1378,6 +1389,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 		// runs initModels, and capturing it here captures nil.
 	}
 
+	rt.holdParked()
 	rt.clock.Start(ctx)
 	rt.connectors.StartPollers(ctx)
 	// Keep the console's health column true without anyone clicking. A status
@@ -1449,6 +1461,8 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	// Owned work is driven forward on its own clock, not by whoever happens to
 	// send the next message.
 	rt.startTaskRunner(ctx)
+	rt.tellNoLogin()
+	rt.startParked(ctx)
 
 	// Now that every agent has its API session, the harness can be given one
 	// to fall back to. Wired before this point, the fallback is nil and a
@@ -1539,7 +1553,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	if rt.api != nil {
 		rt.api.SetRunLoop(rt.RunLoopByName)
 		rt.api.SetChatTurn(rt.chatTurn)
-		rt.api.SetChatCommand(rt.peopleCommand)
+		rt.api.SetChatCommand(rt.chatCommand)
 		rt.api.SetLoopHealth(func() (any, error) { return rt.LoopHealthReport() })
 		rt.api.SetSystemHealth(func() (any, error) { return rt.SystemHealthReport() })
 		// listLoopInfos (loopinfo.go) covers every tier, including disabled
@@ -1670,7 +1684,7 @@ func (rt *KarmaxRuntime) routeToAgent(evt bus.Event) error {
 		return nil
 	}
 	rt.notePerson(a, evt)
-	if rt.peopleCommandMessage(evt) {
+	if rt.peopleCommandMessage(evt) || rt.parkedMessage(evt) {
 		return nil
 	}
 	// A delegation started for a request a task now owns reports to that
@@ -1979,7 +1993,7 @@ func (rt *KarmaxRuntime) publishCritical(agentID, message string, fields map[str
 	for k, v := range fields {
 		payload[k] = v
 	}
-	rt.bus.Publish(bus.NewEvent(bus.EventSystemCritical, agentID, payload))
+	rt.bus.Publish(bus.NewEvent(bus.EventSystemCritical, agentID, payload).By(bus.CauseRecord))
 }
 
 func (rt *KarmaxRuntime) printBanner() {

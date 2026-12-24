@@ -95,6 +95,10 @@ func TestReview09AFolderOfKeysIsChecked(t *testing.T) {
 	if err := CheckSent([]string{"drive", "upload", filepath.Join(home, "code")}); !refusedErr(err) {
 		t.Errorf("a folder two levels above .env passed: %v", err)
 	}
+	// files-rest: a folder is looked through at every depth, so the limit is
+	// higher than these 2,000; it is lowered here to keep the test small.
+	defer func(n int) { dirMost = n }(dirMost)
+	dirMost = 2000
 	for i := range 2001 {
 		put(t, "x", home, "big", "f"+strconv.Itoa(i))
 	}
@@ -154,7 +158,8 @@ func TestReview09OrdinaryNamesAreSent(t *testing.T) {
 	}
 	// These stay refused: the operator can send them themselves.
 	for _, rel := range []string{"code/app/.env.local", "code/design/tokens.json", "Documents/license.key"} {
-		if err := try(put(t, "x", home, rel)); !refusedErr(err) {
+		// files-rest-2: tokens.json is judged by what it holds.
+		if err := try(put(t, "x ghp_Xq8rT2vLm9KpZw4NbY7cHd3JfS6gUa1eRo0i", home, rel)); !refusedErr(err) {
 			t.Errorf("%s sent: %v", rel, err)
 		}
 	}

@@ -72,22 +72,32 @@ func Of(src memory.Source, audience string, fromOperator bool) Circle {
 // operator's only when it is ours; anybody else's is Unknown, never the
 // operator's by absence.
 func OfTurn(src memory.Source, audience string, fromOperator, ours bool) Circle {
-	if src.Operator || slices.Contains(ownInbox, strings.ToLower(src.Channel)) {
+	if src.Operator || ownInboxChannel(src.Channel) {
 		return TheOperator
 	}
+	if src.Conversation == "" && ours {
+		return TheOperator
+	}
+	return ofChat(src, audience, fromOperator)
+}
+
+func ownInboxChannel(channel string) bool {
+	return slices.Contains(ownInbox, strings.ToLower(strings.TrimSpace(channel)))
+}
+
+// ofChat is the circle of the chat src names: nobody's when it names none.
+func ofChat(src memory.Source, audience string, fromOperator bool) Circle {
 	if src.Conversation == "" {
-		if ours {
-			return TheOperator
-		}
 		return Circle{Kind: Unknown}
 	}
 	c := Circle{Kind: Person, Conversation: src.Conversation, ByOperator: fromOperator,
 		Source: memory.Source{Channel: src.Channel, Account: src.Account, Chat: src.Chat,
-			Conversation: src.Conversation, Boundary: src.Boundary}}
-	switch strings.ToLower(strings.TrimSpace(audience)) {
-	case "group", "public":
+			Conversation: src.Conversation, Boundary: src.Boundary, Direct: src.Direct}}
+	// Nobody saying who reads the chat means that more than one may.
+	if shared(audience) || strings.TrimSpace(audience) == "" && !src.Direct {
 		c.Kind = Group
 	}
+	c.Source.Direct = c.Kind == Person // so that its token says the same circle
 	return c
 }
 
@@ -95,7 +105,8 @@ func OfTurn(src memory.Source, audience string, fromOperator, ours bool) Circle 
 func (c Circle) Own() bool { return c.Kind == Operator || c.Kind == "" }
 
 // Key names the circle's session among an agent's: "" for the operator's,
-// whose sessions keep the keys they had.
+// whose sessions keep the keys they had. A direct chat that becomes a group is another
+// session: what one person said alone is never read to the group.
 func (c Circle) Key() string {
 	if c.Own() || c.Kind == Unknown {
 		return ""
@@ -108,8 +119,14 @@ func (c Circle) Same(o Circle) bool { return c.Key() == o.Key() }
 
 type ctxKey struct{}
 
-// With carries the turn's circle.
-func With(ctx context.Context, c Circle) context.Context { return context.WithValue(ctx, ctxKey{}, c) }
+// With carries the turn's circle. A context that already answers somebody else
+// keeps them: work never gets wider than what caused it.
+func With(ctx context.Context, c Circle) context.Context {
+	if was, ok := From(ctx); ok && !was.Own() && !was.Same(c) {
+		return ctx
+	}
+	return context.WithValue(ctx, ctxKey{}, c)
+}
 
 // From is the turn's circle, and whether one was set. A turn that set none is
 // routed by its memory source (FromSource).
@@ -118,14 +135,11 @@ func From(ctx context.Context) (Circle, bool) {
 	return c, ok
 }
 
-// FromSource is the circle of a turn that only says its memory source: a
-// loop's run. Without the chat's audience it is a person's circle, by chat.
+// FromSource is the circle of ctx, or else of the memory source it says: a
+// loop's run. One that says neither is nobody's.
 func FromSource(ctx context.Context) Circle {
 	if c, ok := From(ctx); ok {
 		return c
 	}
-	src := memory.SourceFrom(ctx)
-	// A run that names no source at all is KARMAX's own (a timer, a job);
-	// one that names a source but no chat is nobody's.
-	return OfTurn(src, "", false, !src.Known())
+	return OfTurn(memory.SourceFrom(ctx), "", false, false)
 }

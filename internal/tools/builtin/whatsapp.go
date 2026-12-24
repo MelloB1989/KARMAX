@@ -32,7 +32,7 @@ type WhatsAppReadTool struct {
 
 func (t *WhatsAppReadTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "whatsapp.read",
+		Name: "whatsapp.read", StartsNothing: true,
 		Description: "Read recent WhatsApp messages via wacli for real-time context. " +
 			"Omit 'chat' to get the latest messages across all unlocked chats, or pass 'chat' (a contact name, phone number, or chat name) to read one conversation. " +
 			"Set 'list_chats' to true to enumerate available chats instead of messages.",

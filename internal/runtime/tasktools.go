@@ -9,6 +9,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
@@ -53,7 +54,7 @@ func (t *taskCreateTool) Manifest() tools.ToolManifest {
 	}
 }
 
-func (t *taskCreateTool) Execute(_ context.Context, in map[string]any) (tools.ToolResult, error) {
+func (t *taskCreateTool) Execute(ctx context.Context, in map[string]any) (tools.ToolResult, error) {
 	rt := t.ref.get()
 	if rt == nil {
 		return tools.ErrorResult(fmt.Errorf("the runtime is not ready")), nil
@@ -71,6 +72,7 @@ func (t *taskCreateTool) Execute(_ context.Context, in map[string]any) (tools.To
 		AgentID: t.agentID, Title: strings.TrimSpace(title), Goal: goal,
 		Workdir:   strings.TrimSpace(workdir),
 		ChannelID: strings.TrimSpace(channelID), Target: strings.TrimSpace(target),
+		Circle: circle.Stored(ctx),
 	}
 	if mins, ok := in["start_in_minutes"].(float64); ok && mins > 0 {
 		at := time.Now().Add(time.Duration(mins) * time.Minute)

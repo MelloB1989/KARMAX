@@ -10,7 +10,9 @@ package memory
 //     tracker told KARMAX's own record: a settled event about exactly that
 //     ref which says the state (trackerState). Where KARMAX's own work on it
 //     stands is not its state. When it is newer than the memory it comes
-//     before it, with since when and from which event;
+//     before it, with since when and from which event. Events are ordered by
+//     the tracker's own time, and one that did not prove who sent it says
+//     nothing;
 //   - otherwise, and for a measured value (a number with a unit: a disk, a
 //     balance), a line after it that it was so as of then, naming the tools
 //     this session has that only read and can look it up now;
@@ -27,6 +29,7 @@ package memory
 // without lines.
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -128,6 +131,7 @@ type stateNow struct {
 	state    string // "" when the record holds none
 	since    time.Time
 	reported bool // since is when it was first seen so, not when it was made so
+	doubted  bool // it was updated since, and the tracker gave no state
 	what     string
 	event    string
 }
@@ -353,6 +357,9 @@ func (l *liveRead) take(line string) (string, bool) {
 }
 
 func (l *liveRead) stateLine(mark string, t liveThing, s stateNow) string {
+	if s.doubted {
+		return fmt.Sprintf("%s %s was %s (as of %s) and was updated since; the record does not say to what. From event %q (%s).]", mark, t.key, s.state, s.since.In(l.loc).Format("2 Jan 2006 15:04"), s.what, s.event)
+	}
 	since := " since "
 	if s.reported {
 		since = ", first reported "
@@ -485,13 +492,14 @@ func (l *liveRead) ask(ctx context.Context, ts []liveThing) ([]store.WorkStateRo
 
 // state is what the tracker last said of t, from rows, the oldest first. one
 // is false when nothing at all is to be said: a key that no tracker is known
-// to have, or that several have.
+// to have, or that several have, or one only unproved events speak of.
 func (l *liveRead) state(t *liveThing, rows []store.WorkStateRow) (out stateNow, one bool) {
 	type place struct{ boundary, ref string }
 	var from *place
 	seen := l.who.Operator // others are pointed at no tool for what may be private
+	forged, known := false, false
 	repo, number, _ := strings.Cut(t.key, "#")
-	for _, r := range rows {
+	for _, r := range inTrackersOrder(rows) {
 		ref := strings.ToLower(r.Ref)
 		if r.Kind != t.kind || t.kind == work.RefPR && ref != t.key || t.kind == work.RefTask && !strings.HasSuffix(ref, "/"+strings.ToLower(t.key)) {
 			continue
@@ -509,8 +517,11 @@ func (l *liveRead) state(t *liveThing, rows []store.WorkStateRow) (out stateNow,
 		if r.EventID == "" {
 			continue
 		}
-		var refs []work.Ref
-		_ = json.Unmarshal([]byte(r.EventRefs), &refs)
+		refs, said := saidRefs(r)
+		if said != nil && !said.Checked {
+			forged = true
+			continue
+		}
 		about := false
 		for _, e := range refs {
 			if e.Kind != t.kind {
@@ -521,15 +532,88 @@ func (l *liveRead) state(t *liveThing, rows []store.WorkStateRow) (out stateNow,
 				out = stateNow{} // the same number under a newer name: renamed
 			}
 		}
-		if about {
-			seen = true
-			out = trackerState(out, r)
+		if !about {
+			continue
 		}
+		seen, known = true, true
+		// A webhook's event from before this was kept may be anybody's.
+		if said != nil || !byWebhook(r.What) {
+			out = trackerState(out, r)
+		} else if now := trackerState(out, r); now.state != out.state {
+			// It is not told, but the state before it is not the one now. The
+			// next proved event says the state again. One known to be unproved
+			// does not get here: an outsider's post takes nothing away.
+			out.doubted = out.state != ""
+		}
+	}
+	if forged && !known {
+		return stateNow{}, false
 	}
 	if !seen {
 		t.system = ""
 	}
 	return out, t.kind == work.RefPR || from != nil
+}
+
+// saidRefs are the refs r's event is about and what its tracker said, nil when
+// the event does not have it.
+func saidRefs(r store.WorkStateRow) (refs []work.SaidRef, said *work.Said) {
+	_ = json.Unmarshal([]byte(r.EventRefs), &refs)
+	for _, e := range refs {
+		said = cmp.Or(said, e.Said)
+	}
+	return refs, said
+}
+
+// byWebhook reports whether what is an event that came to tracker's webhooks.
+// The others were read from the tracker by KARMAX itself.
+func byWebhook(what string) bool {
+	_, rest, _ := strings.Cut(what, " ")
+	kind, _, _ := strings.Cut(rest, " ")
+	return kind == "issue" || kind == "pull_request"
+}
+
+// inTrackersOrder are rows by the time their tracker gives, which becomes
+// their time; a row without one keeps the time it came in. A thing is opened
+// once, so that comes first, however late it arrived.
+func inTrackersOrder(rows []store.WorkStateRow) []store.WorkStateRow {
+	type placed struct {
+		row   store.WorkStateRow
+		order int
+	}
+	all := make([]placed, len(rows))
+	for i, r := range rows {
+		// A clock a day ahead of ours is not believed.
+		if _, said := saidRefs(r); said != nil && said.At > 0 && said.At <= r.At+24*60*60 {
+			r.At = said.At
+		}
+		all[i].row = r
+		_, rest, _ := strings.Cut(r.What, " ")
+		_, action, _ := strings.Cut(rest, " ")
+		switch {
+		case !byWebhook(r.What):
+			if r.Outcome != "" {
+				all[i].order = 2
+			}
+		case action == "opened" || action == "created":
+			all[i].order = -1
+		case action == "closed" || action == "resolved":
+			all[i].order = 1
+		case action == "reopened":
+			all[i].order = 3
+		}
+	}
+	slices.SortStableFunc(all, func(a, b placed) int {
+		if (a.order < 0) != (b.order < 0) {
+			return cmp.Compare(a.order, b.order)
+		}
+		return cmp.Or(cmp.Compare(a.row.At, b.row.At), cmp.Compare(a.order, b.order))
+	})
+	out := make([]store.WorkStateRow, len(all))
+	for i := range all {
+		out[i] = all[i].row
+	}
+	return out
 }
 
 // trackerState is the state after r, an event about the ref itself. Only these
@@ -539,6 +623,7 @@ func (l *liveRead) state(t *liveThing, rows []store.WorkStateRow) (out stateNow,
 func trackerState(was stateNow, r store.WorkStateRow) stateNow {
 	set := func(state string, reported bool) stateNow {
 		if state == was.state {
+			was.doubted = false
 			return was // since the first that said so
 		}
 		return stateNow{state: state, since: time.Unix(r.At, 0), reported: reported, what: r.What, event: r.EventID}
@@ -576,6 +661,14 @@ func trackerState(was stateNow, r store.WorkStateRow) stateNow {
 			return stateNow{}
 		}
 		return set(to, false)
+	}
+	if source == "youtrack" {
+		// Its rules send what they like: a state's name, or only that it changed.
+		_, said := saidRefs(r)
+		if said != nil && said.State != "" && utf8.RuneCountInString(said.State) <= 40 {
+			return set(strings.Join(strings.Fields(said.State), " "), false)
+		}
+		was.doubted = was.state != ""
 	}
 	return was
 }

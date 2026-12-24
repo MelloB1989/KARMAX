@@ -139,6 +139,7 @@ func (m *Manager) findMore(question string, results []SearchResult) []SearchResu
 	}
 	take(f.best(findWords(question), findSingleNotes, skip)...)
 
+	picked = f.stillHeld(picked)
 	var out []SearchResult
 	left := findTotalTokens * tokenChars
 	for _, n := range picked {

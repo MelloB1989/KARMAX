@@ -48,9 +48,10 @@ func TestADirectChatThatBecomesAGroupIsAnotherSession(t *testing.T) {
 	}
 }
 
-// A loop's run is the operator's only when it names no source at all.
+// A loop's run that names no chat is nobody's: what makes one the operator's is
+// said by whoever starts it (Own), never by saying nothing.
 func TestALoopRunThatNamesNobodyIsNobodys(t *testing.T) {
-	if c := FromSource(t.Context()); !c.Own() {
+	if c := FromSource(t.Context()); c.Kind != Unknown {
 		t.Errorf("a run with no source is %s", c.Kind)
 	}
 	ctx := memory.WithSource(t.Context(), memory.Source{Channel: "slack", Person: "U1"})

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,6 +58,8 @@ type circleHost struct {
 	// "" when there is nothing, or nothing new since it was last given.
 	record func(ctx context.Context, ckey string, c circle.Circle) string
 	told   sync.Once
+	// words is who was given the fixed words since a session last could run.
+	words circle.Told
 	// down: the last turn of another circle failed, and the operator was told;
 	// they are told again only after one has gone through.
 	downMu sync.Mutex
@@ -118,7 +121,7 @@ func (h *circleHost) send(ctx context.Context, key, text, prompt string, c circl
 			h.tell("Someone else's message could not be answered", "Messages from other people and groups are being answered "+
 				"that I can't do it right now, because "+circleMissing+".")
 		})
-		return harness.Turn{Text: circleCantNow}, true, nil
+		return harness.Turn{}, true, fmt.Errorf("%w: %s is not set", circle.ErrCantNow, circleLoginEnv)
 	}
 	if c.ByOperator {
 		text = operatorSpeaks + text
@@ -140,6 +143,33 @@ func (h *circleHost) send(ctx context.Context, key, text, prompt string, c circl
 	}
 	turn, err := h.sup.SendWith(ctx, ckey, circleKind, text, harness.Options{Confine: conf, SystemPrompt: prompt})
 	return turn, true, err
+}
+
+// cut runs one turn in a confined session that has no tool at all, one for each
+// circle of the turns that share key. The operator's turns wait for nobody.
+func (h *circleHost) cut(ctx context.Context, key, kind, text string) (harness.Turn, error) {
+	c, ok := circle.From(ctx)
+	if !ok || c.Kind == circle.Unknown {
+		return harness.Turn{}, errNobodys
+	}
+	if h.login == "" {
+		return harness.Turn{}, fmt.Errorf("%w: %s is not set", circle.ErrCantNow, circleLoginEnv)
+	}
+	ckey := key + harness.ConfinedMark + "cut"
+	if !c.Own() {
+		ckey += ":" + c.Key()
+		done, err := h.pool.Take(ctx, ckey)
+		if err != nil {
+			return harness.Turn{}, err
+		}
+		defer done()
+	}
+	sum := sha256.Sum256([]byte(ckey))
+	return h.sup.SendWith(ctx, ckey, kind, text, harness.Options{Confine: &harness.Confine{
+		Home:      filepath.Join(h.root, "home", hex.EncodeToString(sum[:12])),
+		MCPConfig: `{"mcpServers":{}}`,
+		Env:       append([]string{circleLoginEnv + "=" + h.login}, h.env...),
+	}})
 }
 
 // confine is the confinement of the session ckey: its own home, its token in a
@@ -178,7 +208,7 @@ func (h *circleHost) offered(ckey string) []string {
 		return out
 	}
 	for _, m := range h.tools(ckey) {
-		if toolscope.Offered(m.Name) {
+		if toolscope.OfferedTool(m) {
 			out = append(out, tools.CanonicalName(m.Name))
 		}
 	}

@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/selfcare"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
@@ -338,6 +339,7 @@ func (s *Server) appAuth(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		ctx := context.WithValue(r.Context(), scopeCtxKey{}, scopeDevice)
+		ctx = circle.Own(ctx, circle.ByApp)
 		ctx = context.WithValue(ctx, deviceCtxKey{}, d)
 		next(sw, r.WithContext(ctx))
 	}

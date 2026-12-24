@@ -21,6 +21,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/toolscope"
 	"github.com/MelloB1989/karmax/internal/work"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
+	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"go.uber.org/zap"
 )
 
@@ -107,7 +108,7 @@ func newCircleRig(t *testing.T, login string, api bool) *circleRig {
 		bin: "/opt/karmax/bin/karmax", url: "http://127.0.0.1:1", log: zap.NewNop(),
 		token: func() string { return "worker-token" },
 		tools: func(string) []tools.ToolManifest {
-			return []tools.ToolManifest{{Name: "comms.send"}, {Name: "memory.retrieve"}, {Name: "shell.exec"}, {Name: "file.read"}, {Name: "whatsapp_list_chats"}}
+			return []tools.ToolManifest{{Name: "comms.send", StartsNothing: true}, {Name: "memory.retrieve", StartsNothing: true}, {Name: "shell.exec"}, {Name: "file.read"}, {Name: "whatsapp_list_chats", StartsNothing: true}}
 		},
 		tell: func(title, body string) { r.mu.Lock(); r.told = append(r.told, title+": "+body); r.mu.Unlock() },
 		pool: &circle.Pool{Max: 4, Idle: 30 * time.Minute, Close: func(key string) { sup.CloseIfIdle(key) }},
@@ -234,9 +235,9 @@ func TestAnotherCirclesSessionGetsOnlyItsOwn(t *testing.T) {
 // API unless allowed, the turn gets one honest line and the operator one notice.
 func TestWithoutTheLoginAnotherCircleIsToldItCannotNow(t *testing.T) {
 	r := newCircleRig(t, "", false)
-	for range 3 {
+	for i := range 3 {
 		turn, err := r.sender.Send(turnOf(colleague, "dm", false), "agent:a", "agent", "hello")
-		if err != nil || !turn.Available || turn.Text != circleCantNow {
+		if err != nil || !turn.Available || (turn.Text == circleCantNow) != (i == 0) {
 			t.Fatalf("turn %+v, %v", turn, err)
 		}
 	}
@@ -324,7 +325,7 @@ func TestALoopAnsweringAChatUsesThatChatsSession(t *testing.T) {
 	if s := spawnsIn(t, r.spawns); len(s) != 1 || !slices.Contains(s[0].argv, "--restricted") {
 		t.Fatal("not confined")
 	}
-	if c := circle.FromSource(context.Background()); !c.Own() {
+	if c := (&loopKit{trigger: loopkit.Trigger{Kind: loopkit.TriggerSchedule}}).circle(); !c.Own() {
 		t.Fatal("a sweep is not the operator's")
 	}
 }
@@ -525,9 +526,9 @@ func TestAnOutageOfOtherCirclesIsToldOnce(t *testing.T) {
 		Policies: map[string]harness.Policy{circleKind: {TurnTimeout: time.Second}}}, harnessStore{newCircleStore(t)},
 		harness.NewBreaker(0.95, nil), harnessLog{zap.NewNop()}, nil)
 	r.sender.sup = r.host.sup
-	for range 3 {
+	for i := range 3 {
 		turn, err := r.sender.Send(turnOf(colleague, "dm", false), "agent:a", "agent", "hello")
-		if err != nil || !turn.Available || turn.Text != circleCantNow {
+		if err != nil || !turn.Available || (turn.Text == circleCantNow) != (i == 0) {
 			t.Fatalf("turn %+v, %v", turn, err)
 		}
 	}

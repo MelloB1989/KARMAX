@@ -47,6 +47,8 @@ const (
 // and ask a turn of the model of memory; without both nothing that needs a
 // judgement starts, and facts are kept beside each other.
 type memoryHost struct {
+	// waits: no session can read anything into memory until the login is set.
+	waits  bool
 	rt     *KarmaxRuntime
 	decide chatmemory.Decide
 	ask    func(ctx context.Context, key, prompt string) (string, error)
@@ -84,6 +86,7 @@ func (rt *KarmaxRuntime) newMemoryHost(decide chatmemory.Decide) *memoryHost {
 	}
 	if api != nil || rt.harness != nil {
 		h.ask = api.orElse(rt.harnessExtract, h.log)
+		h.waits = api == nil && rt.circles != nil && rt.circles.login == ""
 	}
 	return h
 }
@@ -109,6 +112,10 @@ func (h *memoryHost) jobs() (out []job) {
 	compares, merge := memory.ReconcileFromEnv()
 	notes := folds && (compares || memory.OutboxFromEnv() || memory.ScopesFromEnv() != memory.ScopesOff)
 	captures := chatmemory.CaptureFromEnv()
+	if h.waits && (folds || captures) {
+		h.log.Warn("sessions and finished work are not read into memory yet, because " + circleLoginEnv + " is not set; nothing is lost, they are read later")
+		folds, captures = false, false
+	}
 	files, most := chatmemory.AutoFilesFromEnv()
 	facts := memory.FactsFromEnv()
 	if !folds && !compares && !captures && !files && facts == memory.FactsOff || h.rt.memory == nil {
