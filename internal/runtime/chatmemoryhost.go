@@ -150,6 +150,9 @@ func (m chatMemory) start(d chatMemoryDeps, src chatmemory.Source, tune func(*ch
 	if tune != nil {
 		tune(&cfg)
 	}
+	if memory.FactsFromEnv() != memory.FactsOff {
+		cfg.Facts, cfg.Boundary = true, chatBoundary(d.Store, m.Tag, d.Log)
+	}
 	syncer := chatmemory.New(cfg, src, d.Memory, m.cursors(d.Store), sent,
 		func(ctx context.Context, prompt string) (string, error) { return d.Extract(ctx, m.Loop, prompt) }, d.Log)
 	register := d.Register
