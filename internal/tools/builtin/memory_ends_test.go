@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -29,10 +30,10 @@ type endingLoom struct {
 type endingDoc struct {
 	content string
 	from    time.Time
-	days    int // 0: for good
+	lasts   time.Duration // 0: for good
 }
 
-func (d endingDoc) end() time.Time { return d.from.AddDate(0, 0, d.days) }
+func (d endingDoc) end() time.Time { return d.from.Add(d.lasts) }
 
 func (l *endingLoom) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	l.mu.Lock()
@@ -57,7 +58,12 @@ func (l *endingLoom) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				d.from = time.Unix(m.OccurredAt, 0)
 			}
 			if m.TTL != "" {
-				if _, err := fmt.Sscanf(m.TTL, "%dd", &d.days); err != nil || !strings.HasPrefix(m.Path, "incidents/") {
+				days, rest, _ := strings.Cut(m.TTL, "d")
+				n, err := strconv.Atoi(days)
+				if err == nil && rest != "" {
+					d.lasts, err = time.ParseDuration(rest)
+				}
+				if d.lasts += time.Duration(n) * 24 * time.Hour; err != nil || !strings.HasPrefix(m.Path, "incidents/") {
 					l.refused++
 					reply(http.StatusBadRequest, map[string]any{"error": map[string]any{"code": "invalid_ttl", "message": "ttl is only valid on the incidents tier"}})
 					return
@@ -74,7 +80,7 @@ func (l *endingLoom) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out := map[string]any{"path": p, "content": d.content, "updated_at": time.Now().Unix(), "occurred_at": d.from.Unix()}
-		if d.days > 0 {
+		if d.lasts > 0 {
 			out["expires_at"] = d.end().Unix()
 		}
 		reply(http.StatusOK, out)
@@ -89,7 +95,7 @@ func (l *endingLoom) at(when time.Time) string {
 	defer l.mu.Unlock()
 	var b strings.Builder
 	for _, d := range l.docs {
-		if d.days == 0 || when.Before(d.end()) {
+		if d.lasts == 0 || when.Before(d.end()) {
 			b.WriteString(d.content + "\n")
 		}
 	}
@@ -103,6 +109,7 @@ func TestIngestEndsWhereTheStoreEndsIt(t *testing.T) {
 	for _, outbox := range []string{"", "1"} {
 		t.Run("outbox="+outbox, func(t *testing.T) {
 			t.Setenv("KARMAX_MEMORY_OUTBOX", outbox)
+			t.Setenv("KARMAX_MEMORY_RECONCILE", "1")
 			l := &endingLoom{docs: map[string]endingDoc{}}
 			srv := httptest.NewServer(l)
 			t.Cleanup(srv.Close)
