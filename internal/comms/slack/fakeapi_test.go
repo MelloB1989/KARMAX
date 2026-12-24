@@ -1,6 +1,8 @@
 package slack
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -10,6 +12,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/comms/commstest"
 	"github.com/slack-go/slack"
+	"github.com/slack-go/slack/slackevents"
 	"go.uber.org/zap"
 )
 
@@ -48,8 +51,14 @@ func (f *fakeWebAPI) serve(t *testing.T) *httptest.Server {
 		defer f.mu.Unlock()
 		switch r.URL.Path {
 		case "/chat.postMessage":
-			f.threads = append(f.threads, r.Form.Get("thread_ts"))
-			_, _ = w.Write([]byte(`{"ok":true,"channel":"C1","ts":"9.9"}`))
+			// A post outside a thread starts one under its own ts.
+			ts := fmt.Sprintf("9.%d", len(f.threads)+1)
+			thread := r.Form.Get("thread_ts")
+			if thread == "" {
+				thread = ts
+			}
+			f.threads = append(f.threads, thread)
+			_, _ = w.Write([]byte(`{"ok":true,"channel":"C1","ts":"` + ts + `"}`))
 		case "/files.getUploadURLExternal":
 			_, _ = w.Write([]byte(`{"ok":true,"upload_url":"` + srv.URL + `/upload","file_id":"F1"}`))
 		case "/upload":
@@ -92,3 +101,22 @@ func (*fakeSocket) ThreadChannel(t *testing.T) (comms.Channel, func() []string) 
 }
 
 func (*fakeSocket) ThreadOf(it commstest.Item) string { return it.Thread }
+
+// A thread reply also sent to the channel is a person's words, not chatter to
+// drop.
+func TestAThreadReplySentToTheChannelReachesKarmax(t *testing.T) {
+	c := newSuiteChannel("acct-a")
+	c.names["U1"] = "U1"
+	ev := &slackevents.MessageEvent{SubType: "thread_broadcast", User: "U1", Text: "see above", Channel: "C1",
+		ChannelType: "channel", TimeStamp: "2.000001", ThreadTimeStamp: "1.000001"}
+	c.handleEvent(context.Background(), slackevents.EventsAPIEvent{Type: slackevents.CallbackEvent,
+		InnerEvent: slackevents.EventsAPIInnerEvent{Data: ev}})
+	select {
+	case m := <-c.IncomingMessages():
+		if m.Content != "see above" || m.ReplyToID != "1.000001" {
+			t.Fatalf("got %+v", m)
+		}
+	default:
+		t.Fatal("a thread reply sent to the channel was dropped")
+	}
+}
