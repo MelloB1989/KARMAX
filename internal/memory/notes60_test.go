@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -268,7 +269,7 @@ func (r *n60Run) play() (map[string]*n60Result, n60Size) {
 		}
 		res := &n60Result{}
 		for _, x := range got.Results {
-			text := x.Entry.Content
+			text := n60Stamp.ReplaceAllString(x.Entry.Content, "")
 			res.shown = append(res.shown, oneLine(text))
 			low := strings.ToLower(text)
 			for _, v := range q.Must {
@@ -298,6 +299,9 @@ func (r *n60Run) play() (map[string]*n60Result, n60Size) {
 			r.t.Fatalf("%s: %v", n.ID, err)
 		}
 		r.saved[string(got.State)]++
+		if strings.Contains(os.Getenv("NOTES60_TRACE"), n.ID) {
+			r.t.Logf("%s: %+v", n.ID, got)
+		}
 	}
 	for _, q := range qs {
 		r.clock.t = q.At
@@ -316,6 +320,9 @@ func (r *n60Run) play() (map[string]*n60Result, n60Size) {
 	size.days = len(days)
 	return out, size
 }
+
+// n60Stamp is when a line was said: its dates are not what it says.
+var n60Stamp = regexp.MustCompile(`\[(since|from) [^\]]*\]`)
 
 type n60Size struct{ written, bytes, days int }
 

@@ -126,6 +126,7 @@ func (sp *space) rank(text string, may func(*question) bool) []ranked {
 func (m *Manager) recallFacts(ctx context.Context, f *facts, q Query, who Asker, scopes Scoping, found []SearchResult, since time.Time, ferr error) (Recalled, error) {
 	now := f.now()
 	r, err := f.readers(who, now)
+	r.query = q.Text
 	if err != nil {
 		return Recalled{}, err
 	}
@@ -204,13 +205,37 @@ func (m *Manager) recallFacts(ctx context.Context, f *facts, q Query, who Asker,
 	for _, x := range out.Results {
 		left[x.Entry.ID] = append(left[x.Entry.ID], x)
 	}
-	for _, x := range found {
+	// One place a question: a plain memory that its answer ended is shown in
+	// that answer's line, and the store's best match stays first.
+	onePlace := f.off&RuleOnePlace == 0
+	var enders map[string][]*question
+	earlier := map[string][]string{}
+	if onePlace {
+		enders = sp.enders()
+	}
+	for i, x := range found {
 		id := x.Entry.ID
 		if IsFactPath(id) {
+			if u := sp.at(id); onePlace && i == 0 && u != nil && !seen[u.id] && q.asks(u, r) {
+				seen[u.id] = true
+				theirs = append(theirs, u.lines(r, f.loc(), x.Score)...)
+				before(&theirs, u.id, x.Score)
+				continue
+			}
 			add(&theirs, sp.at(id), x.Score)
 		} else if l := left[id]; len(l) > 0 {
 			if left[id] = l[1:]; l[0].past {
+				if qs := enders[docKey(m.namespace, id)]; onePlace && len(qs) > 0 {
+					for _, u := range qs {
+						add(&theirs, u, x.Score)
+						earlier[factHandle(u.id)] = append(earlier[factHandle(u.id)], l[0].Entry.Content)
+					}
+					continue
+				}
 				past = append(past, l[0])
+			} else if onePlace && i == 0 {
+				theirs = append(theirs, l[0])
+				before(&theirs, docKey(m.namespace, id), x.Score)
 			} else {
 				before(&theirs, docKey(m.namespace, id), x.Score)
 				theirs = append(theirs, l[0])
@@ -219,6 +244,15 @@ func (m *Manager) recallFacts(ctx context.Context, f *facts, q Query, who Asker,
 	}
 	facts := len(ours)
 	out.Results = append(interleave(ours, theirs), past...)
+	for i, x := range out.Results {
+		if ws := earlier[x.Entry.ID]; len(ws) > 0 {
+			line := x.Entry.Content
+			for _, w := range ws {
+				line += " (" + clipText(oneLine(w), shownText) + ")"
+			}
+			out.Results[i].set(line, "", false)
+		}
+	}
 	if q.TopK > 0 && len(out.Results) > q.TopK {
 		out.Results = out.Results[:q.TopK]
 	}
@@ -294,6 +328,9 @@ func (q *question) lines(r readers, loc *time.Location, score float64) []SearchR
 			if r.may(t) && (s.t.ID == "" || !t.At.Before(v.from) && s.t.At.Before(v.from)) {
 				s.t = t
 			}
+		}
+		if s.t.ID != "" && r.off&RuleOwnWords == 0 {
+			s.t.Words = wordsOf(v.said, r.may, r.query)
 		}
 		switch {
 		case s.t.ID == "":
@@ -416,13 +453,38 @@ func (t telling) whole() string {
 	return text + t.said()
 }
 
+// wordsOf are the note's own words of every telling of a value that may be
+// shown, newest first, each sentence once: a repeat of a value may carry
+// details the first telling did not.
+func wordsOf(said []telling, may func(telling) bool, query string) string {
+	var out []string
+	for i := len(said) - 1; i >= 0; i-- {
+		if !may(said[i]) {
+			continue
+		}
+		for _, s := range Sentences(said[i].Words) {
+			if !slices.Contains(out, s) {
+				out = append(out, s)
+			}
+		}
+	}
+	if query != "" { // what the question asks for first
+		slices.SortStableFunc(out, func(a, b string) int { return cmp.Compare(matchScore(query, b), matchScore(query, a)) })
+	}
+	return strings.Join(out, " ")
+}
+
 // said is the note's own words beside the claim, when they tell more.
 func (t telling) said() string {
 	w := oneLine(t.Words)
 	if w == "" || strings.Contains(normal(t.Text), normal(w)) {
 		return ""
 	}
-	return ` (as written: "` + clipText(w, shownWords) + `")`
+	by := "as written"
+	if t.ByName != "" { // "I" in them is somebody
+		by = "as " + t.ByName + " wrote"
+	}
+	return ` (` + by + `: "` + clipText(w, shownWords) + `")`
 }
 
 // focus has a long memory start with what answers the query, as callers show

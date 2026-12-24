@@ -47,22 +47,28 @@ const (
 type Rules uint
 
 const (
-	RuleOneQuestion Rules = 1 << iota // a new wording is matched to the question it answers
-	RuleAudience                      // only who was told may see it
-	RuleLeaver                        // whoever left is told nothing
-	RuleRepeat                        // said again: nothing written, the audience grows
-	RuleUnsettled                     // jokes are dropped, plans marked
-	RuleOutsider                      // an outsider's word is only a claim
-	RuleExpiry                        // what ends on a date ends
-	RuleSaidOrder                     // order is by when it was said
-	RuleNicknames                     // a nickname is a name, not a fact
-	RuleDispute                       // two plain statements are a dispute
-	RuleLoopLogs                      // a loop's log is not a memory
-	RuleOneLine                       // one line a question, current first, dated
-	RuleOldTalk                       // a value said soon after its end is old talk
-	RuleEnd                           // a new value ends the old one
-	RuleNamedFirst                    // what the question names comes first
-	RuleIdentity                      // a person is a person, not a name
+	RuleOneQuestion    Rules = 1 << iota // a new wording is matched to the question it answers
+	RuleAudience                         // only who was told may see it
+	RuleLeaver                           // whoever left is told nothing
+	RuleRepeat                           // said again: nothing written, the audience grows
+	RuleUnsettled                        // jokes are dropped, plans marked
+	RuleOutsider                         // an outsider's word is only a claim
+	RuleExpiry                           // what ends on a date ends
+	RuleSaidOrder                        // order is by when it was said
+	RuleNicknames                        // a nickname is a name, not a fact
+	RuleDispute                          // two plain statements are a dispute
+	RuleLoopLogs                         // a loop's log is not a memory
+	RuleOneLine                          // one line a question, current first, dated
+	RuleOldTalk                          // a value said soon after its end is old talk
+	RuleEnd                              // a new value ends the old one
+	RuleNamedFirst                       // what the question names comes first
+	RuleIdentity                         // a person is a person, not a name
+	RuleOwnWords                         // a fact keeps the note's own words, and they are searched
+	RuleEverySentence                    // no sentence of a note is lost without a reason code accepts
+	RuleLinkBySubject                    // a change finds the old answer by what it is about and asks
+	RuleDistinctValues                   // different numbers, dates, names or amounts are never one value
+	RuleStatusKept                       // status news is kept for a while, not dropped
+	RuleOnePlace                         // one place a question in the top results
 )
 
 // telling is one claim of one message.

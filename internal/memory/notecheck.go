@@ -92,7 +92,7 @@ func (m *Manager) words(e MemoryEntry, read *Reading) {
 // rest is what of a note no claim holds and may not be dropped. kept says
 // whether the claims were kept; if not, their sentences are dropped only for
 // a reason this code accepts, like any other.
-func rest(e MemoryEntry, read Reading, kept bool) split {
+func rest(e MemoryEntry, read Reading, kept bool, off Rules) split {
 	sents := Sentences(e.Content)
 	held := make([]bool, len(sents))
 	for _, c := range read.Claims {
@@ -118,6 +118,7 @@ func rest(e MemoryEntry, read Reading, kept bool) split {
 		}
 		switch k := dropOf(why[i]); {
 		case k == dropChatter, k == dropRepeat, k == dropSecret && holdsSecret(s):
+		case k == dropStatus && off&RuleStatusKept != 0:
 		case k == dropStatus:
 			out.status = append(out.status, s)
 		default:
@@ -154,6 +155,9 @@ func (m *Manager) keepRest(ctx context.Context, f *facts, e MemoryEntry, rest sp
 	if len(rest.keep) > 0 {
 		k := e
 		k.Content = strings.Join(rest.keep, " ")
+		if p, ok := f.who(e.Source.Channel, e.Source.Account, e.Source.Person); ok && p.Name != "" && firstPerson(k.Content) {
+			k.Content = p.Name + " wrote: " + k.Content // so that "I" is somebody
+		}
 		m.deciding.Lock()
 		got, err := m.besides(ctx, f, k)
 		m.deciding.Unlock()
@@ -163,4 +167,15 @@ func (m *Manager) keepRest(ctx context.Context, f *facts, e MemoryEntry, rest sp
 		saved = got
 	}
 	return saved, nil
+}
+
+// firstPerson reports words that speak of whoever wrote them.
+func firstPerson(s string) bool {
+	for _, w := range strings.Fields(strings.ToLower(s)) {
+		switch strings.Trim(w, ".,;:!?\"'") {
+		case "i", "my", "me", "mine", "i'm", "i've", "i'll":
+			return true
+		}
+	}
+	return false
 }

@@ -241,7 +241,9 @@ func (m *Manager) saveClaims(ctx context.Context, f *facts, e MemoryEntry) (save
 	case e.Pinned || read.Drop == "" && len(read.Claims) == 0 && read.Note.IsZero():
 		return Saved{}, false, nil
 	}
-	m.words(e, &read)
+	if f.off&RuleOwnWords == 0 {
+		m.words(e, &read)
+	}
 	if read.Drop != "" {
 		for i := range read.Claims {
 			read.Claims[i].ifHeld = true
@@ -252,7 +254,10 @@ func (m *Manager) saveClaims(ctx context.Context, f *facts, e MemoryEntry) (save
 			return saved, true, err
 		}
 	}
-	left := rest(e, read, saved.State != "" && saved.State != SaveDropped)
+	var left split
+	if f.off&RuleEverySentence == 0 {
+		left = rest(e, read, saved.State != "" && saved.State != SaveDropped, f.off)
+	}
 	if !read.Note.IsZero() {
 		note, err := m.saveStory(ctx, f, e, read.Note)
 		if err != nil || saved.State == "" || saved.State == SaveDropped {

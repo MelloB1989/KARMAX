@@ -443,7 +443,7 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 			at, cl.Kind, cl.Until = cl.Until, KindEnded, time.Time{}
 		}
 		t := telling{ID: shortHash(message, fmt.Sprint(i), string(cl.Kind), cl.What, cl.Value), Message: message, Kind: cl.Kind, About: cl.About, Handle: cl.Handle, What: cl.What, Value: cl.Value,
-			Text: cl.Text, Words: cl.Words, Asked: cl.Asked, By: by.ID, ByName: s.Name, Place: s.Place, At: at, Heard: now, Until: cl.Until, Fades: cl.Fades, Source: src}
+			Text: cl.Text, Words: cl.Words, Asked: cl.Asked, By: by.ID, ByName: cmp.Or(s.Name, by.Name), Place: s.Place, At: at, Heard: now, Until: cl.Until, Fades: cl.Fades, Source: src}
 		t.Subject = f.subject(sp, src, cl)
 		t.Outsider = !known && t.Subject != by.ID // what they say of themselves is theirs to say
 		var ends []telling                        // what it makes out of date elsewhere
@@ -961,6 +961,7 @@ func (q *question) documents(now time.Time, loc *time.Location) []MemoryEntry {
 				continue
 			}
 			seen[b] = true
+			t.Words = wordsOf(v.said, func(x telling) bool { return x.Source.Boundary == b }, "")
 			e := MemoryEntry{Role: "facts", Content: oneLine(t.Text) + t.said(), Tags: []string{t.About + " " + t.What}, Cues: t.Asked, Importance: 3, OccurredAt: v.from, Source: t.Source}
 			if b != "" {
 				e.Tags = append(e.Tags, "boundary:"+b)

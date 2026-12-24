@@ -480,6 +480,24 @@ func closest(text string, held []Candidate) []string {
 	return out
 }
 
+// enders are, by plain document, the questions whose news ended it. f.mu is
+// held.
+func (sp *space) enders() map[string][]*question {
+	by := map[string]*question{}
+	for _, id := range sp.ids() {
+		for _, t := range sp.questions[id].said {
+			by[t.Message] = sp.questions[id]
+		}
+	}
+	out := map[string][]*question{}
+	for _, n := range sp.names {
+		if q := by[n.Boundary]; n.Kind == nameEnded && q != nil && !slices.Contains(out[n.Name], q) {
+			out[n.Name] = append(out[n.Name], q)
+		}
+	}
+	return out
+}
+
 // ahead are the open facts that go before each memory they may replace, the
 // newest first. f.mu is held.
 func (sp *space) ahead(r readers) map[string][]*question {
