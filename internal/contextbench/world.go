@@ -116,9 +116,6 @@ func (w *World) open() error {
 	if w.remote != nil {
 		w.Factory.UseGitLoom(*w.remote)
 	}
-	if mode := memory.FactsFromEnv(); mode != memory.FactsOff {
-		w.Factory.UseFacts(memory.FactsConfig{Mode: mode, People: w.Set})
-	}
 	w.Scopes = memory.NewScopes(w.Factory, db, benchAgent, benchAgent, w.log)
 	w.Org = w.Scopes.Global()
 	return nil
@@ -136,9 +133,6 @@ func (w *World) seed() error {
 			m = w.Scopes.ForMember(f.Owner)
 		}
 		e := memory.MemoryEntry{ID: benchAgent + "-" + f.ID, Role: "fact", Content: f.Text, Tags: f.Tags, Source: memory.Internal("bench")}
-		if memory.FactsFromEnv() != memory.FactsOff {
-			e.Source = w.Set.told(f)
-		}
 		if f.Occurred != "" {
 			t, err := time.Parse("2006-01-02", f.Occurred)
 			if err != nil {
@@ -169,46 +163,6 @@ func (w *World) seed() error {
 		}
 	}
 	return nil
-}
-
-// ownOrg stands for the operator's own company, which a set leaves unnamed.
-const ownOrg = "own"
-
-func (s *Set) known(p Person) memory.Person {
-	org := p.Org
-	if org == "" && p.Role != RoleOutsider {
-		org = ownOrg
-	}
-	return memory.Person{ID: p.ID, Name: p.ID, Company: org}
-}
-
-// Who and Named make a Set the directory of its people (memory.Directory).
-func (s *Set) Who(_, _, handle string) (memory.Person, bool) {
-	for _, p := range s.People {
-		if handle != "" && (handle == p.ID || handle == p.Chat) {
-			return s.known(p), true
-		}
-	}
-	return memory.Person{}, false
-}
-
-func (s *Set) Named(name string) (out []memory.Person) {
-	if p, ok := s.person(name); ok {
-		out = append(out, s.known(p))
-	}
-	return out
-}
-
-// told is who a fact was told, as far as a set says it: its owner, or all of
-// the operator's company for one in the shared memory.
-func (s *Set) told(f Fact) memory.Source {
-	src := memory.Source{Channel: "bench", Conversation: "bench:" + f.ID, Audience: "bench:" + f.ID, Person: s.Operator, MessageID: f.ID}
-	if f.Owner != "" {
-		src.Told = []string{f.Owner, s.Operator}
-	} else {
-		src.OpenTo = ownOrg
-	}
-	return src
 }
 
 // memoryFS is a folder kept in memory, where the system has one. A builder
