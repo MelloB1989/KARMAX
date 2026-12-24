@@ -61,3 +61,46 @@ func TestAPlainYesToWhatNobodyClassifiedSaysSo(t *testing.T) {
 		t.Errorf("its code did not approve it: %s", told)
 	}
 }
+
+// The whole last line copied, with an end sign or an emoji after it, approves.
+func TestTheLastLineCopiedApproves(t *testing.T) {
+	for _, said := range []string{"Reply: yes CODE", "reply yes CODE", "Reply: yes CODE.", "Reply: yes CODE 👍", "yes CODE ❤️", "Reply: yes CODE ❤️", "yes CODE!"} {
+		c := newChat(t)
+		p := c.pending("p1", "pay 5", time.Hour)
+		code := shownCode(c, p)
+		if ok, told := c.says(p, strings.ReplaceAll(said, "CODE", code)); !ok {
+			t.Errorf("%q: %s", said, told)
+		}
+	}
+}
+
+// A code has a digit and a letter, so that an ordinary word after a yes is
+// never taken for a wrong one, and does not count towards the five.
+func TestAnOrdinaryWordIsNoWrongCode(t *testing.T) {
+	for _, own := range []string{"yes THANX", "YES PLEAS", "yes 23456", "YES SAHAB", "YES TRULY", "OK GREAT", "yes 99999"} {
+		if looksLikeCode(own) {
+			t.Errorf("%q counts as a wrong code", own)
+		}
+	}
+	for _, own := range []string{"yes K7QMX", "yes k7qmx", "yes 2ABCD"} {
+		if !looksLikeCode(own) {
+			t.Errorf("%q is not taken for a code", own)
+		}
+	}
+	k := newCodeKeeper()
+	for i := range 2000 {
+		code := k.codeFor(store.StoredProposal{ID: "p", Title: strings.Repeat("x", i)}, time.Now())
+		if !strings.ContainsAny(code, "23456789") || strings.Trim(code, "23456789") == "" {
+			t.Fatalf("code %q lacks a digit or a letter", code)
+		}
+	}
+	c := newChat(t)
+	p := c.pending("p1", "pay 5", time.Hour)
+	code := shownCode(c, p)
+	for range wrongCodesMost + 1 {
+		c.says(p, "yes TRULY")
+	}
+	if approvalCodes.given(p.ID) != code {
+		t.Error("ordinary words used up the code")
+	}
+}
