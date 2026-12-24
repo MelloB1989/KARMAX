@@ -322,6 +322,19 @@ func workCmd() *cobra.Command {
 	})
 	done.Flags().BoolVar(&drop, "drop", false, "nothing was owed: drop it, with the outcome as the reason")
 
+	sub("dismiss <item> <reason>", "Ask the operator to dismiss one of KARMAX's own faults, which only its check closes otherwise", cobra.MinimumNArgs(2), func(c *cobra.Command, a []string) error {
+		by, err := who()
+		if err != nil {
+			return err
+		}
+		var out workAsked
+		on, err := workCall(c.OutOrStdout(), "dismiss", map[string]any{"item": a[0], "reason": strings.Join(a[1:], " "), "by": by}, &out)
+		if err != nil || !on {
+			return err
+		}
+		return out.print(c.OutOrStdout(), asJSON)
+	})
+
 	sub("join <item> <into>", "Join an item into another of the same company", cobra.ExactArgs(2), func(c *cobra.Command, a []string) error {
 		by, err := who()
 		if err != nil {

@@ -772,3 +772,31 @@ func TestShipsAreReadFromTheirFile(t *testing.T) {
 		t.Errorf("read %+v, %v", got, err)
 	}
 }
+
+// A fault the operator dismissed is left alone while the check goes on seeing
+// it, and is back when it is seen a week later.
+func TestTheOperatorDismissesAFault(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t)
+	seen := func() {
+		r.fail(KindLog, "internal/bus/bus.go", "could not deliver")
+		r.step()
+	}
+	seen()
+	id := r.one().ID
+	if _, err := r.w.Dismiss(ctx, id, "known, harmless"); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		r.clock.Add(day)
+		seen()
+		if it := r.want(work.Dropped); it.ID != id || it.Dismissed == nil || it.Dismissed.Reason != "known, harmless" {
+			t.Fatalf("%+v", it)
+		}
+	}
+	r.clock.Add(5 * day)
+	seen()
+	if it := r.want(work.Open); it.ID != id || it.Dismissed != nil {
+		t.Fatalf("%+v", it)
+	}
+}

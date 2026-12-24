@@ -1,6 +1,10 @@
 package work
 
-import "time"
+import (
+	"slices"
+	"strings"
+	"time"
+)
 
 // Move is one row of the state table.
 type Move struct {
@@ -59,6 +63,9 @@ const (
 	reopenWithin = 14 * day
 	quietAfter   = 14 * day
 	keepClosed   = 30 * day
+	// dismissedFor is how long a dismissed fault stays away when it is seen
+	// again no worse than it was.
+	dismissedFor = 7 * day
 	// keepDone is for work nobody writes to memory. Its copy in GitLoom goes
 	// at the same time, or the daily comparison would bring it back.
 	keepDone = 180 * day
@@ -90,4 +97,14 @@ func Lease(k OwnerKind) time.Duration {
 	default:
 		return 10 * time.Minute
 	}
+}
+
+// severities are the words that have an order, the mildest first.
+var severities = []string{"low", "medium", "high", "critical"}
+
+// Worse reports whether a is a graver severity than b. A word without an order
+// is never worse, and anything with one is worse than none.
+func Worse(a, b string) bool {
+	rank := func(s string) int { return slices.Index(severities, strings.ToLower(strings.TrimSpace(s))) }
+	return rank(a) > rank(b)
 }

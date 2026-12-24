@@ -552,7 +552,7 @@ func (r *round) place1(ctx context.Context, f *fault) error {
 func (r *round) event(ctx context.Context, f *fault, id, what string) error {
 	p, err := r.c.o.Work.Create(ctx, work.Event{
 		ID: id, Arrival: r.place, Refs: []work.Ref{f.ref()}, Kind: work.KindFault,
-		Title: f.title(), What: what, At: time.UnixMilli(f.Last),
+		Title: f.title(), What: what, At: time.UnixMilli(f.Last), Severity: f.severity(),
 		GoneWhen: work.GoneWhen{Check: checkName, QuietS: int64(minQuiet / time.Second), Successes: needSuccesses},
 	}, f.related)
 	if err != nil {
@@ -628,6 +628,12 @@ func (r *round) stillOpen(ctx context.Context, f *fault) (work.Item, error) {
 	}
 	if err == nil && f.Closing != 0 {
 		f.Closed, f.Closing = f.Closing, 0
+		return it, r.c.save(f)
+	}
+	if err == nil && it.Dismissed != nil {
+		// The operator's word. The record brings it back when it is seen again
+		// a week later, or worse than it was.
+		f.Closed = r.now.UnixMilli()
 		return it, r.c.save(f)
 	}
 	if err := r.event(ctx, f, fmt.Sprintf("%s:%s:open:%d", checkName, f.ID, r.now.UnixMilli()), "closed without its check; open again"); err != nil {
