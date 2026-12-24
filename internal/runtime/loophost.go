@@ -566,7 +566,9 @@ var _ loopkit.Kit = (*loopKit)(nil)
 
 func (k *loopKit) Trigger() loopkit.Trigger {
 	t := k.trigger
-	t.Payload = bus.Fields(t.Payload) // a loop reads a webhook's body where it always was
+	if wrapped, _ := t.Payload[bus.PayloadWrapped].(bool); wrapped && circle.Gated() {
+		t.Payload = bus.Unwrap(t.Payload) // a loop reads a webhook's body where it always was
+	}
 	return t
 }
 

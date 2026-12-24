@@ -56,3 +56,32 @@ func TestAnArgumentThatIsNotTheirsIsRefusedToOthers(t *testing.T) {
 		t.Error("something is kept back with people off")
 	}
 }
+
+// An account is the chat's own or a shared one; a message as the operator needs
+// a shared one by name, since without a name it is the operator's default.
+func TestOthersNameNoAccountOfTheOperators(t *testing.T) {
+	Set(Rules{People: true, Memory: true, Config: Config{SharedAccounts: []string{"office@example.com"}}})
+	t.Cleanup(func() { Set(Rules{}) })
+	theirs := memory.WithSource(t.Context(), memory.ChatSource("gchat", "bot@example.com", "spaces/A", "U1", "m", time.Now()))
+	for _, c := range []struct {
+		tool, account string
+		refused       bool
+	}{
+		{"gchat.send", "", true},
+		{"gchat.send", "bot@example.com", true},
+		{"gchat.send", "Office@example.com", false},
+		{"gchat.messages", "", false},
+		{"gchat.messages", "bot@example.com", false},
+		{"gchat.messages", "office@example.com", false},
+		{"gchat.messages", "me@example.com", true},
+		{"gchat.messages@me@example.com", "", true},
+	} {
+		in := map[string]any{"space": "spaces/A"}
+		if c.account != "" {
+			in["account"] = c.account
+		}
+		if why := RefuseCall(theirs, false, c.tool, in); (why != "") != c.refused {
+			t.Errorf("%s as %q: %q", c.tool, c.account, why)
+		}
+	}
+}

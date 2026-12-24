@@ -51,6 +51,7 @@ var theGate atomic.Pointer[gate]
 // SetGate turns the gate on or off for the process; refused hears of each call
 // it refuses. Off, Allow lets everything through.
 func SetGate(on bool, refused func(caller string, c Circle, err error)) {
+	bus.SayCauses(on)
 	if !on {
 		theGate.Store(nil)
 		return
@@ -248,6 +249,12 @@ func ofEvent(evt bus.Event, h Heard) Circle {
 		// nothing proves nothing.
 		if h.Source.Operator {
 			return TheOperator
+		}
+		// Set in a turn about the operator's own mail, calendar or GitHub. The
+		// thread is no chat that anybody else reads, and it does not prove that
+		// the operator set it: nobody's, so it is parked until they say.
+		if ownInboxChannel(h.Source.Channel) {
+			return nobody
 		}
 		return ofChat(h.Source, "", false)
 	case bus.EventWebhookFired:

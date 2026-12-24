@@ -1,13 +1,17 @@
 package bus
 
-import "maps"
+import (
+	"maps"
+	"sync/atomic"
+)
 
 // Cause is who made an event happen, said by whoever publishes it. It travels in
 // Meta and never in the payload, which may be a stranger's.
 type Cause string
 
 const (
-	metaCause = "cause"
+	metaCause   = "cause"
+	metaWrapped = "wrapped"
 
 	// CauseOperator: a delivery the operator's own secret vouches for, or
 	// something fetched with their own credentials.
@@ -34,13 +38,26 @@ func Signed(checked bool) Cause {
 	return CauseNobody
 }
 
+var causes atomic.Bool
+
+// SayCauses is set with KARMAX_PEOPLE. Off, an event says nothing of its cause,
+// and is stored as it was before causes.
+func SayCauses(on bool) { causes.Store(on) }
+
 // By is e with who caused it.
 func (e Event) By(c Cause) Event {
+	if !causes.Load() {
+		return e
+	}
+	return e.with(metaCause, string(c))
+}
+
+func (e Event) with(key, value string) Event {
 	e.Meta = maps.Clone(e.Meta)
 	if e.Meta == nil {
 		e.Meta = map[string]string{}
 	}
-	e.Meta[metaCause] = string(c)
+	e.Meta[key] = value
 	return e
 }
 
@@ -50,14 +67,17 @@ func (e Event) Cause() Cause { return Cause(e.Meta[metaCause]) }
 // Fields of a payload that KARMAX itself writes and believes.
 const (
 	// PayloadPosted holds the body of a custom webhook, with KARMAX_PEOPLE=on.
+	// The name proves nothing, a body may use it: see Wrapped.
 	PayloadPosted = "posted"
 	// PayloadCause is an event's cause in the trigger of a loop's run.
 	PayloadCause = "karmax_cause"
 	// PayloadRun is whose a run is that waited (runtime/waiters.go).
 	PayloadRun = "karmax_run"
+	// PayloadWrapped says in the trigger of a loop's run that the event was Wrapped.
+	PayloadWrapped = "karmax_wrapped"
 )
 
-var reserved = []string{"event_kind", "event_id", "event_at", "memory_source", "karmax_circle", PayloadCause, PayloadRun,
+var reserved = []string{"event_kind", "event_id", "event_at", "memory_source", "karmax_circle", PayloadCause, PayloadRun, PayloadWrapped,
 	PayloadPosted, PayloadSenderVerified, "sender_is_operator", "_webhook", "webhook_id", "job_id", "timer_id"}
 
 // DropReserved takes out of a payload somebody else wrote what only KARMAX may say.
@@ -67,14 +87,29 @@ func DropReserved(payload map[string]any) {
 	}
 }
 
-// Fields is a payload for a template or a matcher: a webhook's body as if it
-// were at the top, under KARMAX's own fields. Nothing in it proves anything.
-func Fields(payload map[string]any) map[string]any {
+// Wrap marks an event whose body KARMAX put under PayloadPosted itself. The mark
+// is in Meta, which no sender writes.
+func (e Event) Wrap() Event { return e.with(metaWrapped, "true") }
+
+// Wrapped reports the mark of Wrap.
+func (e Event) Wrapped() bool { return e.Meta[metaWrapped] == "true" }
+
+// Unwrap is a wrapped payload for a template or a matcher: the body as if it were
+// at the top, under KARMAX's own fields. Nothing in it proves anything, so what
+// the body says under KARMAX's own marks is left out.
+func Unwrap(payload map[string]any) map[string]any {
 	posted, ok := payload[PayloadPosted].(map[string]any)
 	if !ok {
 		return payload
 	}
 	out := maps.Clone(posted)
-	maps.Copy(out, payload)
+	for _, k := range []string{PayloadCause, PayloadRun, PayloadWrapped} {
+		delete(out, k)
+	}
+	for k, v := range payload {
+		if k != PayloadPosted && k != PayloadWrapped {
+			out[k] = v
+		}
+	}
 	return out
 }

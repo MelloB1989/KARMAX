@@ -153,6 +153,10 @@ func markTriggerCause(evt bus.Event, payload map[string]any) {
 	}
 	delete(payload, bus.PayloadRun)
 	delete(payload, bus.PayloadCause)
+	delete(payload, bus.PayloadWrapped)
+	if evt.Wrapped() {
+		payload[bus.PayloadWrapped] = true
+	}
 	payload["event_kind"], payload["event_id"] = string(evt.Kind), evt.ID
 	if c := evt.Cause(); c != "" {
 		payload[bus.PayloadCause] = string(c)

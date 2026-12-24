@@ -29,7 +29,11 @@ func (rt *KarmaxRuntime) startWaiters(ctx context.Context) {
 	// Every kind, because what a recipe waits on is decided when it runs, not
 	// when the daemon starts.
 	rt.bus.Consume(ctx, bus.SubWaiters, nil, func(_ context.Context, evt bus.Event) error {
-		rt.resolveWaiters(ctx, string(evt.Kind), bus.Fields(evt.Payload))
+		payload := evt.Payload
+		if evt.Wrapped() && circle.Gated() {
+			payload = bus.Unwrap(payload)
+		}
+		rt.resolveWaiters(ctx, string(evt.Kind), payload)
 		return nil
 	})
 

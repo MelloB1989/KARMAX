@@ -178,6 +178,12 @@ func refuse(ctx context.Context, who memory.Asker, closed bool, name string, inp
 		if why := unbound(who, base, input); why != "" {
 			return why
 		}
+		if binds[base]["account"] == Shared && !shared(r.SharedAccounts, account, input) {
+			return "this acts as an account, and this session may only name one that is shared (for_others.shared_accounts)"
+		}
+		if classes[base] != OperatorData && !theirAccount(r.SharedAccounts, who, account, input) {
+			return "this names an account that is not this chat's, and this session does not answer the operator now"
+		}
 	}
 	const theirs = "this session does not answer the operator now"
 	switch classes[base] {
@@ -215,6 +221,23 @@ func ownChat(who memory.Asker, channel, arg string, input map[string]any) bool {
 	asked, _ := input[arg].(string)
 	_, lists := input["list_chats"]
 	return at.Chat != "" && strings.EqualFold(at.Channel, channel) && strings.TrimSpace(asked) == at.Chat && !lists
+}
+
+// theirAccount reports a call that names no account, in its name or its input, or
+// one that the chat came in on or that is shared. What is the operator's own is
+// stricter: see shared.
+func theirAccount(accounts []string, who memory.Asker, inName string, input map[string]any) bool {
+	given, isText := input["account"].(string)
+	if input["account"] != nil && !isText {
+		return false
+	}
+	for _, a := range []string{inName, strings.TrimSpace(given)} {
+		same := func(s string) bool { return strings.EqualFold(strings.TrimSpace(s), a) }
+		if a != "" && !same(who.Source().Account) && !slices.ContainsFunc(accounts, same) {
+			return false
+		}
+	}
+	return true
 }
 
 // shared reports a call on an account the operator marked as the company's. The

@@ -19,6 +19,9 @@ const (
 	// Checked: it names something that the tool or its class already holds to
 	// the asker: memory cut to them, their own sign-in, a shared account, their chat.
 	Checked Bind = "checked"
+	// Shared: the account a tool acts as. It has to be named, and be one the
+	// operator shared; the default is the operator's.
+	Shared Bind = "shared"
 	// Sends: where words of the call go. Nothing is read from there.
 	Sends Bind = "sends"
 	// Self: a person, and only the asker.
@@ -40,7 +43,7 @@ gmail.read max_chars account=checked message_id=checked thread_id=checked
 gmail.reply text reply_all cc=sends account=checked message_id=checked thread_id=checked
 gmail.send to=sends cc=sends bcc=sends subject text account=checked
 gmail.label add remove archive mark_read account=checked message_id=checked thread_id=checked
-gchat.send space=sends thread=sends to=sends text account=checked
+gchat.send space=sends thread=sends to=sends text account=shared
 gchat.messages space=checked max account=checked
 gcal.respond event_id=checked calendar_id=checked response comment account=checked
 gcal.reschedule event_id=checked calendar_id=checked start end notify account=checked
@@ -120,6 +123,9 @@ func bound(m tools.ToolManifest) bool {
 			return false
 		}
 	}
+	if args["account"] == Shared && len(current().SharedAccounts) == 0 {
+		return false
+	}
 	for _, name := range schema.Required {
 		if args[name] == Unbound {
 			return false
@@ -140,7 +146,7 @@ func unbound(who memory.Asker, base string, input map[string]any) string {
 			continue
 		}
 		switch args[name] {
-		case Words, Checked, Sends:
+		case Words, Checked, Sends, Shared:
 			continue
 		case Self:
 			if s, _ := v.(string); s != "" && s == who.Source().Person {

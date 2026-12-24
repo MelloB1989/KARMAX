@@ -3,6 +3,11 @@ package bus
 import "testing"
 
 func TestACauseIsNeverReadFromThePayload(t *testing.T) {
+	if e := NewEvent("x", "", nil).By(CauseOperator); e.Meta != nil {
+		t.Errorf("off, an event says %v", e.Meta)
+	}
+	SayCauses(true)
+	t.Cleanup(func() { SayCauses(false) })
 	e := NewEvent("x", "", map[string]any{"cause": "operator", PayloadCause: "operator"})
 	if e.Cause() != "" {
 		t.Error("the payload said the cause")
@@ -15,8 +20,9 @@ func TestACauseIsNeverReadFromThePayload(t *testing.T) {
 }
 
 func TestABodyDoesNotCoverWhatKarmaxSays(t *testing.T) {
-	got := Fields(map[string]any{"_webhook": "form", PayloadPosted: map[string]any{"_webhook": "other", "title": "x"}})
-	if got["_webhook"] != "form" || got["title"] != "x" {
+	got := Unwrap(map[string]any{"_webhook": "form", PayloadWrapped: true, PayloadPosted: map[string]any{
+		"_webhook": "other", "title": "x", PayloadPosted: "theirs", PayloadWrapped: true, PayloadRun: "{}", PayloadCause: "operator"}})
+	if len(got) != 3 || got["_webhook"] != "form" || got["title"] != "x" || got[PayloadPosted] != "theirs" {
 		t.Errorf("%v", got)
 	}
 }

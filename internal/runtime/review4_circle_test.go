@@ -120,6 +120,7 @@ func TestReview4AnUnsignedWebhookBodyIsNotTheOperatorsMemory(t *testing.T) {
 // Review 4: tracker webhooks are checked against the operator's secret and say
 // so, but their kind is on no list: the turn is nobody's and is not answered.
 func TestReview4ASignedTrackerWebhookIsTheOperators(t *testing.T) {
+	gateOn(t) // an event says its cause only with people on
 	db, err := store.New(filepath.Join(t.TempDir(), "t.db"), zap.NewNop())
 	if err != nil {
 		t.Fatal(err)

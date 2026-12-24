@@ -28,6 +28,8 @@ func (review4Connector) Sources() []connectorkit.EventSource {
 // Review 4: a delivery whose signature the connector checked does not say so
 // and has a kind on no list: a recipe on it may ask no model.
 func TestReview4AVerifiedConnectorDeliveryIsTheOperators(t *testing.T) {
+	circle.SetGate(true, nil) // an event says its cause only with people on
+	t.Cleanup(func() { circle.SetGate(false, nil) })
 	h, db := hostWithStore(t)
 	h.bus = bus.NewLog(db, "", zap.NewNop())
 	h.Register(review4Connector{})

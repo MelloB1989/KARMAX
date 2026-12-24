@@ -108,7 +108,8 @@ func (d *CustomDispatcher) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	payload := decode(body)
-	if circle.Gated() {
+	wrapped := circle.Gated()
+	if wrapped {
 		payload = map[string]any{bus.PayloadPosted: payload}
 	}
 	payload["_webhook"] = ep.Slug
@@ -121,7 +122,11 @@ func (d *CustomDispatcher) serve(w http.ResponseWriter, r *http.Request) {
 	// Published as the operator's chosen kind, which is the point: the recipe
 	// subscriber matches on kind and fires the workflow, and no agent is woken
 	// to read a payload a workflow can handle on its own.
-	if err := d.bus.Publish(bus.NewEvent(bus.EventKind(ep.EventKind), ep.AgentID, payload).By(bus.Signed(ep.Secret != ""))); err != nil {
+	evt := bus.NewEvent(bus.EventKind(ep.EventKind), ep.AgentID, payload).By(bus.Signed(ep.Secret != ""))
+	if wrapped {
+		evt = evt.Wrap()
+	}
+	if err := d.bus.Publish(evt); err != nil {
 		d.record(ep, r, "error", "could not publish the event: "+err.Error(), body)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
