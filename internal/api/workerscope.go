@@ -14,10 +14,12 @@ import (
 // need KARMAX's tools, which the session token (browserToken) refuses. They
 // also read what strangers write, so they get a token of their own: the tools,
 // the operator's memory and the state of the loops. It approves nothing, does
-// not speak as the operator, and changes neither the profile nor a setting.
+// not speak as the operator, and changes no setting. It may write the profile and
+// add a monitored chat, which these sessions do for the operator every day; the
+// profile is a file they can write anyway.
 
 // workerRefusal is what a working session hears on a route it may not use.
-const workerRefusal = "a session KARMAX started may use its tools and read memory; approving, speaking as the operator, and changing the profile or a setting are for the operator"
+const workerRefusal = "a session KARMAX started may use its tools and read memory; approving, speaking as the operator, and changing a setting are for the operator"
 
 // SetWorkerToken gives the server the token of the working sessions. Call it
 // before Start; without it there is no such token.
@@ -50,8 +52,8 @@ func anyRequest(*http.Request) bool { return true }
 // anyway, and this one runs without KARMAX's secrets too.
 var workerTools = func() map[string][]string {
 	out := map[string][]string{
-		"profile_update":   {"read", "sections"},
-		"whatsapp_monitor": {"list"},
+		"profile_update":   {"read", "sections", "write"},
+		"whatsapp_monitor": {"list", "add"},
 	}
 	for _, name := range strings.Fields(`
 		activity.recent app.push aws.read browser calendar.add call.start chat_summaries claude_code.call

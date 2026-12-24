@@ -117,17 +117,17 @@ func TestWorkerTokenReadsWhatItMayNotChange(t *testing.T) {
 		{"profile.update", `{"action":"read","section":"Projects"}`, true},
 		{"profile_update", `{"action":" SECTIONS "}`, true},
 		{"profile.update", `{}`, true}, // reads
-		{"profile.update", `{"action":"write","content":"x"}`, false},
-		{"profile_update", `{"action":" Write ","content":"x"}`, false},
+		{"profile.update", `{"action":"write","content":"x"}`, true},
+		{"profile_update", `{"action":" Write ","content":"x"}`, true},
 		{"profile.update", `{"action":["write"],"content":"x"}`, false},
 		{"profile.update", `{"action":"something new"}`, false},
-		{"profile.update", `{"action":"read","action":"write"}`, false},
+		{"whatsapp.monitor", `{"action":"list","action":"remove","chat":"Dana"}`, false},
 		{"whatsapp.monitor", `{"action":"list"}`, true},
-		{"whatsapp.monitor", `{"action":"ADD","chat":"Dana"}`, false},
+		{"whatsapp.monitor", `{"action":"ADD","chat":"Dana"}`, true},
 		{"whatsapp.monitor", `{"action":"remove","chat":"Dana"}`, false},
 		{"memory.ingest", `{"content":"Dana moved"}`, true},
 		{"github.comment@dana", `{"body":"done"}`, true},
-		{"profile.update@dana", `{"action":"write"}`, false},
+		{"profile.update@dana", `{"action":"something new"}`, false},
 	} {
 		before := *calls
 		w := asWorker(srv, "POST", "/api/tools/"+c.tool, c.input)
@@ -160,7 +160,7 @@ func TestWorkerManifestsAreWhatMayBeCalled(t *testing.T) {
 	if len(got) != 2 || got[0].Description != "Keep a fact." {
 		t.Fatalf("%+v", got)
 	}
-	if !strings.HasPrefix(got[1].Description, "In this session only action read or sections;") {
+	if !strings.HasPrefix(got[1].Description, "In this session only action read or sections or write;") {
 		t.Errorf("profile.update is described as %q", got[1].Description)
 	}
 	if all[1].Description != "Read or rewrite." {
@@ -289,6 +289,7 @@ func TestWorkingSessionRunsTheRealCLI(t *testing.T) {
 		{"tool", "call", "memory.forget", "id=x"},
 		{"tool", "call", "whatsapp.read", "chat=Dana"},
 		{"tool", "call", "profile.update", "action=sections"},
+		{"tool", "call", "profile.update", "action=write", "content=x"},
 		{"memory", "search", "Dana"},
 		{"memory", "search", "--agentic", "Dana"},
 		{"memory", "export"},
@@ -299,7 +300,7 @@ func TestWorkingSessionRunsTheRealCLI(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"ask", "send Dana the report"},
-		{"tool", "call", "profile.update", "action=write", "content=x"},
+		{"tool", "call", "whatsapp.monitor", "action=remove", "chat=Dana"},
 		{"tool", "call", "proposal.decide", "id=p1", "decision=approve"},
 		{"tool", "call", "gmail.read", "--as", "dana"},
 		{"loops", "run", "x"},

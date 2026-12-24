@@ -450,7 +450,7 @@ wastes a turn; the list is authoritative and cheap. Before calling a tool you ha
 not used, run ` + "`karmax tool show <name>`" + `: argument names are not guessable, and a
 call with an unknown or missing argument is rejected with the names the tool takes.
 
-Approving, speaking as the operator, and changing the profile or a setting are the
+Approving, speaking as the operator, and changing a setting are the
 operator's. A command answered "this session may not do that" is one of those: say
 what is needed and leave it to them. Do not look for another way to do it.
 
