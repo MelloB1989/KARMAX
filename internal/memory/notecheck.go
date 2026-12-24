@@ -135,18 +135,22 @@ func rest(e MemoryEntry, read Reading, off Rules) split {
 	return out
 }
 
-// keepRest keeps what of a note the claims do not hold: the status for a
-// while or in the work record, the rest as a plain note.
+// keepRest keeps what of a note the claims do not hold: the state of work as
+// a note of the work record when that is on (KARMAX_WORK), else for 14 days;
+// the rest as a plain note.
 func (m *Manager) keepRest(ctx context.Context, f *facts, e MemoryEntry, rest split) (Saved, error) {
 	var saved Saved
 	if len(rest.status) > 0 {
 		s := e
 		s.Content = strings.Join(rest.status, " ")
 		taken := false
-		if f.Work != nil {
-			var err error
-			if taken, err = f.Work(ctx, s); err != nil {
+		if f.off&RuleStatusKept == 0 && m.noteStore() != nil { // the record of work is on
+			until := f.now().AddDate(0, 0, statusDays)
+			s.ExpiresAt = &until
+			if _, err := m.AddNote(ctx, s); err != nil {
 				f.log.Warn("memory: the state of work could not go to the work record; it is kept for a while", zap.Error(err))
+			} else {
+				taken = true
 			}
 		}
 		if !taken {

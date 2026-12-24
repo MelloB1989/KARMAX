@@ -71,6 +71,7 @@ const (
 	RuleDistinctValues                   // different numbers, dates, names or amounts are never one value
 	RuleStatusKept                       // status news is kept for a while, not dropped
 	RuleOnePlace                         // one place a question in the top results
+	RuleClaimActed                       // an outsider's claim acted on is not dropped after 30 days
 )
 
 // telling is one claim of one message.

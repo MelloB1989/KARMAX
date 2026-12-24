@@ -74,9 +74,6 @@ type FactsConfig struct {
 	// that the note holds more than facts, and it is kept as it is. nil keeps
 	// every note as it is.
 	Read func(ctx context.Context, note MemoryEntry) (Reading, error)
-	// Work takes what of a note only tells how a piece of work stands, for
-	// the work record (KARMAX_WORK). Nil, or not taken, keeps it for 14 days.
-	Work func(ctx context.Context, status MemoryEntry) (taken bool, err error)
 	// Tell gives the operator a notice: once, when the model that compares
 	// facts has been away for a while. It must return soon and not use memory.
 	Tell func(ctx context.Context, text string)
@@ -511,6 +508,14 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 			q := sp.question(t.Question) // so that the next claim finds it
 			q.said = append(slices.DeleteFunc(slices.Clone(q.said), func(x telling) bool { return x.ID == t.ID }), t)
 			f.fill(sp, q)
+			if !t.Outsider { // an outsider's claim of the subject may now be acted on
+				for _, id := range sp.ids() {
+					if o := sp.questions[id]; o != q && len(o.said) > 0 && o.said[0].Subject == t.Subject && slices.ContainsFunc(o.values, func(v *heldValue) bool { return v.claim }) {
+						f.fill(sp, o)
+						touched[id] = true
+					}
+				}
+			}
 			f.mu.Unlock()
 			touched[t.Question] = true
 		}

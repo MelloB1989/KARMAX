@@ -156,3 +156,25 @@ func (sp *space) linked(t telling) []*question {
 	slices.SortStableFunc(out, func(a, b *question) int { return newest(b).Compare(newest(a)) })
 	return out[:min(len(out), askedLinked)]
 }
+
+// acted keeps an outsider's claim past its 30 days once somebody on the
+// operator's side said something of the same subject while it stood: they
+// acted on it ("We ordered 40 of them"). It stays marked as their claim.
+func (sp *space) acted(q *question) {
+	for _, v := range q.values {
+		if !v.claim || v.until.IsZero() || len(v.said) == 0 {
+			continue
+		}
+		subject := v.said[0].Subject
+		for _, id := range sp.ids() {
+			p := sp.questions[id]
+			if p == nil || !slices.ContainsFunc(p.said, func(x telling) bool {
+				return x.Subject == subject && !x.Outsider && x.At.After(v.from) && x.At.Before(v.until)
+			}) {
+				continue
+			}
+			v.until = time.Time{}
+			break
+		}
+	}
+}

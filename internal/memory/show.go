@@ -27,6 +27,9 @@ const (
 // fill works out what follows from what was said of a question.
 func (f *facts) fill(sp *space, q *question) {
 	q.values = settle(q.said, f.off)
+	if f.off&RuleClaimActed == 0 {
+		sp.acted(q)
+	}
 	q.names, q.words = nil, map[string]bool{}
 	name := func(s string) {
 		if n := normal(s); n != "" && !slices.Contains(q.names, n) {
