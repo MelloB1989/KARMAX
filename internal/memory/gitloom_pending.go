@@ -160,6 +160,9 @@ func holdsSection(doc string, headers []string) bool {
 // stood (nil for a whole document); header names the section cut from it, and
 // handle is the store's handle for that section.
 func (g *gitloomBackend) forgotten(path string, base *gitloom.StoredMemory, header, handle string) {
+	if g.touched != nil {
+		defer g.touched(path)
+	}
 	g.pmu.Lock()
 	defer g.pmu.Unlock()
 	now := g.now()
