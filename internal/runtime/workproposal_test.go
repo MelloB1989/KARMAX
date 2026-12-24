@@ -748,3 +748,31 @@ func TestAnInstallWithoutProofSaysSo(t *testing.T) {
 		}
 	}
 }
+
+// A change that was running when KARMAX stopped is not done again by a tick;
+// one approved before runs were kept is not done at all.
+func TestAWorkChangeRunsOnce(t *testing.T) {
+	a := newAsks(t, "shadow")
+	id := a.askMap()
+	if _, err := a.rt.store.AgreeProposal(*must1(a.rt.store.GetProposal(id)), "", "", workDecidedBy); err != nil {
+		t.Fatal(err)
+	}
+	if won, err := a.rt.store.MoveRun(id, store.RunAgreed, store.RunRunning, ""); err != nil || !won {
+		t.Fatal(won, err)
+	}
+	for range 2 {
+		a.w.tick(t.Context())
+	}
+	if a.boundary() == "alpha" || a.status(id) != "approved" {
+		t.Errorf("a running change was done again: %s, %s", a.boundary(), a.status(id))
+	}
+
+	b := a.ask("/api/work/map", `{"ref":"dir:/srv/y","boundary":"beta"}`)
+	if won, err := a.rt.store.DecideProposalIfPending(b, "approved", "", workDecidedBy); err != nil || !won {
+		t.Fatal(won, err)
+	}
+	a.w.tick(t.Context())
+	if a.status(b) != "approved" {
+		t.Errorf("approved before run states were kept, and done: %s", a.status(b))
+	}
+}
