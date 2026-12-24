@@ -98,6 +98,9 @@ place.
 
 No hook may start `karmax-ship`, which refuses, and the hooks in `hooks/` refuse
 to start each other: a wrong setting could otherwise go round without end.
+`karmax-ship` knows by `KARMAX_SHIP_PID`, so a `start` that starts the daemon
+itself, and not through a service manager, has to unset it: a ship run from
+under that daemon would be refused.
 
 Run it outside the daemon's own process group: a ship started from a turn would
 wait for that turn. In a systemd unit, set `KillMode=process`, or the second

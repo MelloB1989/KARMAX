@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -69,9 +70,29 @@ func (rt *KarmaxRuntime) workRecord() *work.Engine {
 				}
 				a, ok := rt.agents.Get(agentID)
 				return ok && a != nil && a.IsKnownOperatorChat(chatID)
-			}}
+			}, account: rt.operatorAccount, gap: rt.approvalGap}
 	})
 	return h.engine
+}
+
+// operatorAccount reports an account that is the operator's. The directory
+// knows those on WhatsApp only; an id on another channel may look the same.
+func (rt *KarmaxRuntime) operatorAccount(channel, id string) bool {
+	return channel == "whatsapp" && id != "" && rt.who.IsOperator(id)
+}
+
+// approvalGap is why no message can prove to be the operator's, which a change
+// to the record of work needs; "" when one can.
+func (rt *KarmaxRuntime) approvalGap() string {
+	switch {
+	case os.Getenv("WHATSAPP_WEBHOOK_SECRET") == "":
+		return "WHATSAPP_WEBHOOK_SECRET is not set, so anybody who reaches the webhook can write as the operator; set it for KARMAX and as the bridge's --secret"
+	case !slices.ContainsFunc(builtin.OperatorChats(), func(chat string) bool {
+		return !strings.HasSuffix(chat, "@g.us") && rt.who.IsOperator(chat)
+	}):
+		return "WHATSAPP_OPERATOR_CHATS names no number of the operator's own"
+	}
+	return ""
 }
 
 // workAsks is how the operator is asked for what only they may change; nil
@@ -99,7 +120,11 @@ func (rt *KarmaxRuntime) startWork(ctx context.Context) {
 	if rt.api != nil {
 		rt.api.SetWork(svc)
 		rt.api.SetWorkAsk(asks.ask)
+		rt.api.SetWorkGap(asks.gap)
 		rt.api.SetWorkWords(workWords(rt.store), workFilter)
+	}
+	if gap := asks.gap(); gap != "" {
+		log.Warn("nobody can approve a change to the record of work: " + gap)
 	}
 	router := workroute.New(svc, rt.store, workroute.Options{
 		Decide: rt.workDecider(log), Words: workWords(rt.store), Filter: workFilter,

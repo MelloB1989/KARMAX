@@ -13,7 +13,7 @@ import (
 // around it call a secret, however weak. A word too many lost there costs
 // nothing; a password sent cannot be called back.
 func MaskForSending(text string) string {
-	text = Mask(text)
+	text = spacedSecret.mask(Mask(text)) // before the rules that stop at a space
 	for _, r := range secretRules {
 		if r.named {
 			r.ok = func(t string, from, to int) bool { return to-from >= 3 }
@@ -37,10 +37,27 @@ func MaskForSending(text string) string {
 var (
 	longRun = regexp.MustCompile(`[A-Za-z0-9_-]{32,}`)
 	// secretKey is the name of a field or a variable that holds a secret.
-	secretKey    = regexp.MustCompile(`(?i)(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key|credentials?|authorization|cookie|otp|cvv)$`)
+	secretKey = regexp.MustCompile(`(?i)(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key|credentials?|authorization|cookie|otp|cvv)$`)
+	// password: "with spaces in it"
+	spacedSecret = secretRule{re: secretRe(`(?i)(?:passw(?:or)?d|passphrase|passcode|pwd|secret)["']?\s*(?:=>|=|:|is)?\s*["“]([^"”\n]{3,})["”]`)}
 	sendingRules = []secretRule{
 		// DB_PASSWORD=…, AWS_SECRET_ACCESS_KEY: …, "client_secret": "…"
 		{re: secretRe(`(?i)[\w.-]*(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key)s?["'` + "`" + `]?\s*(?:=>|=|:)\s*["'` + "`" + `]?([^\s"'` + "`" + `<>]+)`)},
+		// password - …, pass …
+		{re: secretRe(`(?i)\b(?:passw(?:or)?d|passphrase|passcode|pwd|pass)\s+[-–—]\s+([^\s"'<>]+)`)},
+		{re: secretRe(`(?i)\b(?:pass|pw|pwd)\s+([^\s"'<>]*\d[^\s"'<>]*)`)},
+		// The number of a payment card.
+		{re: secretRe(`\b(\d{4}(?:[ -]?\d{4}){2}[ -]?\d{1,7})\b`)},
+		// --password …, --api-key "…", -token=…
+		{re: secretRe(`(?i)(?:^|\s)--?(?:[\w-]*[_-])?(?:passw(?:or)?d|passphrase|passcode|pwd|pass|secret|token|credentials?|api[_-]?key|access[_-]?key|private[_-]?key)(?:=|\s+)["'` + "`" + `]?([^\s"'` + "`" + `<>-][^\s"'` + "`" + `<>]*)`)},
+		// curl -u name:… and its long names; mysql -p…
+		{re: secretRe(`\bcurl\s(?:[^\n|;]*?\s)?(?:-[a-zA-Z]*[uU]|--(?:proxy-)?user)(?:=|\s*)["']?[^\s:"'/]*:([^\s"']+)`)},
+		{re: secretRe(`(?i)\b(?:mysql|mariadb)[\w-]*\s(?:[^\n|;]*\s)?-p([^\s"']+)`)},
+		// The address of a hook is all it takes to post there.
+		{re: secretRe(`(?i)\bhooks\.slack(?:-gov)?\.com/[a-z]+/([^\s"'<>|)]+)`)},
+		{re: secretRe(`(?i)\bdiscord(?:app)?\.com/api/(?:v\d+/)?webhooks/([^\s"'<>|)]+)`)},
+		{re: secretRe(`(?i)\b(?:chat\.googleapis\.com/\S*?[?&]|[?&])(?:key|token)=([^\s&"'<>|)]+)`)},
+		{re: secretRe(`(?i)\b(\d{4,8})\s+is\s+(?:your|the|my)\b[^.\n]{0,30}\b(?:otp|code|pin|passcode)\b`)},
 		{re: secretRe(`(?i)\b(?:otp|pin|cvv|passcode|code)\s+(\d{3,8})\b`)},
 	}
 )

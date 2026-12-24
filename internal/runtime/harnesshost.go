@@ -267,6 +267,9 @@ func withholdSecrets(cfg *config.KarmaxConfig, webhook string, log *zap.Logger) 
 	for _, r := range cfg.Webhooks.Routes {
 		safety.Withhold(r.Secret)
 	}
+	for _, ch := range cfg.Comms.Channels {
+		safety.Withhold(ch.Settings["inbound_token"])
+	}
 	if names := safety.UnlistedEnv(); len(names) > 0 {
 		log.Info("sessions and tools inherit variables nothing is known to need; "+safety.SessionEnvVar+"=strict takes them away, "+
 			"and KARMAX_HARNESS_ENV_PASSTHROUGH keeps those you name", zap.Strings("names", names))

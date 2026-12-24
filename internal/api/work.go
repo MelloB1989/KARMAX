@@ -83,12 +83,21 @@ type WorkAsk struct {
 // WorkAsked is the proposal that was made of it, or that was waiting already.
 type WorkAsked struct {
 	Proposal string `json:"proposal"`
-	Change   string `json:"change"` // as the operator is shown it
+	Change   string `json:"change"` // what would happen; how to agree is told to the operator only
 	Expires  int64  `json:"expires"`
 }
 
 // SetWorkAsk wires how the operator is asked for what only they may do.
 func (s *Server) SetWorkAsk(f func(context.Context, WorkAsk) (WorkAsked, error)) { s.work.ask = f }
+
+// SetWorkGap wires why the operator can approve nothing here, "" when they can.
+func (s *Server) SetWorkGap(f func() string) { s.work.gap = f }
+
+// WorkStatus is what GET /api/work/status answers.
+type WorkStatus struct {
+	work.Status
+	NoApprovals string `json:"no_approvals,omitempty"`
+}
 
 func (s *Server) askOperator(w http.ResponseWriter, r *http.Request, a WorkAsk) {
 	if s.work.ask == nil {
@@ -116,6 +125,7 @@ func (s *Server) workBy(w http.ResponseWriter, by work.Actor) bool {
 
 type workRoutes struct {
 	ask          func(context.Context, WorkAsk) (WorkAsked, error)
+	gap          func() string
 	svc          work.Service
 	pack, recall http.HandlerFunc
 	words        func(ctx context.Context, busID string) (workroute.Event, bool)
@@ -213,7 +223,11 @@ func workBody(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func (s *Server) workStatus(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, s.work.svc.Status())
+	st := WorkStatus{Status: s.work.svc.Status()}
+	if s.work.gap != nil {
+		st.NoApprovals = s.work.gap()
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 func (s *Server) workItems(w http.ResponseWriter, r *http.Request) {

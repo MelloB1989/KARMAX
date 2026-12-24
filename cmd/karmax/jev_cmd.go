@@ -83,8 +83,8 @@ func jevOutage(st jevgate.Status) string {
 // jevDoctor says what today's calls came to, and what is wrong. The daemon
 // knows, so it is asked.
 func jevDoctor(w io.Writer) {
-	if _, err := jevgate.LimitsFromEnv(); err != nil {
-		fmt.Fprintf(w, "Jev calls:   FAIL (%v; KARMAX does not start with it)\n", err)
+	if l, err := jevgate.LimitsFromEnv(); err != nil {
+		fmt.Fprintf(w, "Jev calls:   FAIL (%v; the limit is %d calls a day until then)\n", err, l.Calls)
 	}
 	st, err := jevStatus(1)
 	if err != nil {

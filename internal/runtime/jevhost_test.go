@@ -23,6 +23,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/work/worktest"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // jevRuntime is a runtime whose decision model is srv.
@@ -237,6 +238,7 @@ func TestALockedDatabaseDelaysNobodyFurther(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "k.db")
 	rt := workRuntime(t)
 	rt.store = worktest.Store(t, path)
+	plain := worktest.Store(t, path) // of a KARMAX without the record
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rt.startWork(ctx)
@@ -255,16 +257,17 @@ func TestALockedDatabaseDelaysNobodyFurther(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(3700 * time.Millisecond) // past the reader's tries, into its cursor write
-	var worst time.Duration
 	for i := range 3 {
-		worst = max(worst, appended(t, rt.store, fmt.Sprintf("live%d", i)))
+		without := make(chan time.Duration)
+		go func() { without <- appended(t, plain, fmt.Sprintf("plain%d", i)) }()
+		with := appended(t, rt.store, fmt.Sprintf("live%d", i))
+		if w := <-without; with > w+time.Second {
+			t.Errorf("a live append took %v, and %v without the record", with, w)
+		}
 		time.Sleep(700 * time.Millisecond)
 	}
 	if _, err := c.ExecContext(ctx, "ROLLBACK"); err != nil {
 		t.Fatal(err)
-	}
-	if worst > 6*time.Second {
-		t.Errorf("a live append took %v", worst)
 	}
 }
 
@@ -317,9 +320,71 @@ func TestAnAnswerThatDoesNotComeInTimeIsAFailure(t *testing.T) {
 	}
 }
 
-func TestALimitThatCannotBeReadStopsTheStart(t *testing.T) {
+// A typing mistake must not keep KARMAX down, nor lift the limit it was meant to be.
+func TestALimitThatCannotBeReadIsASafeOneAndSaid(t *testing.T) {
 	t.Setenv("KARMAX_JEV_DAILY", "5k")
-	if err := workRuntime(t).openReflex(); err == nil || !strings.Contains(err.Error(), "KARMAX_JEV_DAILY") {
-		t.Errorf("%v", err)
+	rt := workRuntime(t)
+	rt.loopDefaultAgent = "agent"
+	logged, seen := observer.New(zap.ErrorLevel)
+	rt.log = zap.New(logged)
+	rt.cfg.Reflex = reflex.Config{Enabled: true, APIKey: "not-a-key", BaseURL: "http://127.0.0.1:1"}
+	if err := rt.openReflex(); err != nil {
+		t.Fatal(err)
 	}
+	st, err := rt.jev.Status(1)
+	if want, _ := jevgate.LimitsFromEnv(); err != nil || st.Limits != want || want.Calls == 0 {
+		t.Errorf("%+v %v", st.Limits, err)
+	}
+	if seen.FilterMessageSnippet("KARMAX_JEV_DAILY").Len() != 1 {
+		t.Error("the log does not say so")
+	}
+	rt.sayJevLimit()
+	if there, _ := rt.store.NotifiedRecently("agent", "alert", jevLimitTitle, time.Hour); !there {
+		t.Error("the operator is not told")
+	}
+}
+
+// The model is given its whole time however long the count had to wait, and a
+// count that could not be kept says nothing about the model.
+func TestALockedDatabaseIsNoFailureOfTheModel(t *testing.T) {
+	t.Setenv("KARMAX_JEV_DAILY", "1000") // so that a call is counted first
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"m","usage":{"input_tokens":50},"answers":{"disposition":{"type":"choice","choice":"drop","confidence":0.99,"probabilities":{"drop":0.99}},"floor":{"type":"noul","noul":0.01}}}`))
+	}))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "k.db")
+	rt := workRuntime(t)
+	rt.store = worktest.Store(t, path)
+	rt.cfg.Reflex = reflex.Config{Enabled: true, APIKey: "not-a-key", BaseURL: srv.URL, Timeout: 700 * time.Millisecond}
+	if err := rt.openReflex(); err != nil {
+		t.Fatal(err)
+	}
+	other, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	c, err := other.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := func(q string) {
+		if _, err := c.ExecContext(context.Background(), q); err != nil {
+			t.Error(err)
+		}
+	}
+	screen := func() reflex.Verdict {
+		return rt.reflex.Screen(t.Context(), bus.NewEvent(bus.EventCommsMessage, "a", map[string]any{"content": "hello"}), reflex.Hint{})
+	}
+	do("BEGIN IMMEDIATE")
+	for range 3 {
+		if v := screen(); v.FailedOpen {
+			t.Errorf("the model answers and was not heard: %s", v.Reason)
+		}
+	}
+	if !rt.jev.Open() {
+		t.Error("the model is paused for what the database did")
+	}
+	do("ROLLBACK")
 }

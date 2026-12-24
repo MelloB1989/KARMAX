@@ -175,41 +175,48 @@ func TestWithoutALimitItCounts(t *testing.T) {
 	}
 }
 
-// Events do not wait for a database that another process holds, and the calls
-// are counted once it is free.
+// Nothing waits for a database that another process holds: the calls are counted
+// in memory, the limit holds there too, and all of it is written afterwards.
 func TestCallsAreCountedAfterALock(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "k.db")
-	r := &rig{t: t, st: worktest.Store(t, path), clock: worktest.NewClock()}
-	r.restart(Limits{})
-	other, err := sql.Open("sqlite3", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer other.Close()
-	c, err := other.Conn(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	lock := func(q string) {
-		if _, err := c.ExecContext(t.Context(), q); err != nil {
+	for name, tc := range map[string]struct {
+		limits Limits
+		want   int64 // of 9 calls while it is held, after 2 before
+	}{"no limit": {Limits{}, 9}, "a limit": {Limits{Calls: 10}, 7}} { // screening has nine tenths of it
+		path := filepath.Join(t.TempDir(), "k.db")
+		r := &rig{t: t, st: worktest.Store(t, path), clock: worktest.NewClock()}
+		r.restart(tc.limits)
+		r.made(Screening, 2)
+		if s := r.spent(Screening); s.Calls != 2 {
+			t.Fatalf("%s: %+v", name, s)
+		}
+		other, err := sql.Open("sqlite3", path)
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	lock("BEGIN IMMEDIATE")
-	at := time.Now()
-	if n := r.made(Screening, 2); n != 2 {
-		t.Errorf("%d calls while the database is held", n)
-	}
-	if d := time.Since(at); d > 3*time.Second {
-		t.Errorf("held up for %v", d)
-	}
-	if err := r.call(Routing, 10, nil); !errors.Is(err, ErrUncounted) {
-		t.Errorf("a limit that cannot be counted let a call through: %v", err)
-	}
-	lock("ROLLBACK")
-	r.made(Screening, 1)
-	if s := r.spent(Screening); s.Calls != 3 || s.Tokens != 240 {
-		t.Errorf("%+v", s)
+		defer other.Close()
+		c, err := other.Conn(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		lock := func(q string) {
+			if _, err := c.ExecContext(t.Context(), q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		lock("BEGIN IMMEDIATE")
+		r.restart(tc.limits) // the limit outlives a restart meanwhile
+		at := time.Now()
+		if n := r.made(Screening, 9); n != tc.want {
+			t.Errorf("%s: %d calls while the database is held", name, n)
+		}
+		if d := time.Since(at); d > time.Second {
+			t.Errorf("%s: held up for %v", name, d)
+		}
+		lock("ROLLBACK")
+		time.Sleep(time.Second) // whoever still waited has written by now
+		if s := r.spent(Screening); s.Calls != 2+tc.want || s.Tokens != 80*(2+tc.want) {
+			t.Errorf("%s: %+v", name, s)
+		}
 	}
 }
 
@@ -364,7 +371,7 @@ func TestLimitsFromEnv(t *testing.T) {
 	}
 	for _, v := range []string{"lots", "5k", "5000;100", "-5", ",", "5,x"} {
 		t.Setenv("KARMAX_JEV_DAILY", v)
-		if l, err := LimitsFromEnv(); err == nil || !l.None {
+		if l, err := LimitsFromEnv(); err == nil || l != safeLimits {
 			t.Errorf("%q: %+v %v", v, l, err)
 		}
 	}

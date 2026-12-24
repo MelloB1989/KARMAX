@@ -8,6 +8,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/jevgate"
 	"github.com/MelloB1989/karmax/internal/reflex"
 	"github.com/MelloB1989/karmax/internal/selfcare"
+	"go.uber.org/zap"
 )
 
 // openReflex makes the one client of the decision model and the gate all its
@@ -16,7 +17,7 @@ func (rt *KarmaxRuntime) openReflex() (err error) {
 	log := rt.log.Named("reflex")
 	limits, err := jevgate.LimitsFromEnv()
 	if err != nil {
-		return err // a limit somebody meant to set is not left out
+		log.Error("KARMAX_JEV_DAILY cannot be read; a safe limit holds until it is put right", zap.Int64("calls_a_day", limits.Calls), zap.Error(err))
 	}
 	rt.jev = jevgate.New(rt.store, jevgate.Options{Limits: limits, Tell: rt.tellOutage, Log: log,
 		Heard: func(err error) { selfcare.Called(decisionModel, err) }})
@@ -27,7 +28,21 @@ func (rt *KarmaxRuntime) openReflex() (err error) {
 	return nil
 }
 
+const jevLimitTitle = "KARMAX_JEV_DAILY cannot be read"
+
+// sayJevLimit tells the operator of a daily limit they wrote that is not kept.
+func (rt *KarmaxRuntime) sayJevLimit() {
+	limits, err := jevgate.LimitsFromEnv()
+	if err == nil {
+		return
+	}
+	if err := rt.tellOperator(jevLimitTitle, fmt.Sprintf("%v. Until then the limit is %d calls a day.", err, limits.Calls)); err != nil {
+		rt.log.Error("could not tell the operator that KARMAX_JEV_DAILY cannot be read", zap.Error(err))
+	}
+}
+
 func (rt *KarmaxRuntime) startJev(ctx context.Context) {
+	rt.sayJevLimit()
 	if rt.api != nil {
 		rt.api.SetJev(rt.jev.Status)
 	}

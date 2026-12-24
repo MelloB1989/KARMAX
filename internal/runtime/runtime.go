@@ -187,6 +187,9 @@ type KarmaxRuntime struct {
 	// attention decides what reaches the operator now, what waits for the
 	// end of quiet hours or a digest, and learns from how they react.
 	attention *attention.Engine
+	// mirror takes approvals and notices to the operator's chat. Nil before it
+	// is installed.
+	mirror *operatorMirror
 
 	// voice holds the voice integrations this instance can place calls through.
 	voice *voice.Registry

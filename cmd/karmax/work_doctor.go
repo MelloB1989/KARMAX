@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/work"
 )
 
@@ -13,7 +14,7 @@ func workDoctor(w io.Writer) {
 	if work.ModeFromEnv() == work.Off {
 		return
 	}
-	var st work.Status
+	var st api.WorkStatus
 	on, err := workCall(io.Discard, "status", nil, &st)
 	switch {
 	case err != nil:
@@ -23,7 +24,10 @@ func workDoctor(w io.Writer) {
 		fmt.Fprintln(w, "Work items:  OFF in the running daemon; restart it to apply KARMAX_WORK")
 		return
 	}
-	problems := workProblems(st)
+	problems := workProblems(st.Status)
+	if st.NoApprovals != "" {
+		problems = append(problems, "nobody can approve a change to it: "+st.NoApprovals)
+	}
 	if len(problems) == 0 {
 		fmt.Fprintf(w, "Work items:  OK (%s)\n", st.Mode)
 		return

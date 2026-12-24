@@ -41,7 +41,7 @@ func fromSource(t testing.TB, e sources.Event) Event {
 func chatEvent(id, chat, from, text string, at time.Time, more map[string]any) bus.Event {
 	p := map[string]any{"message_id": id, "channel_id": chat, "karmax_channel_id": "wa", "channel_type": "whatsapp",
 		"sender_id": from, "sender_name": from, "content": text, "timestamp": at, "chat_name": "Room " + chat,
-		"account": "wa", "audience": "group", "thread": ""}
+		"account": "wa", "audience": "group", "thread": "", "sender_verified": true}
 	for k, v := range more {
 		p[k] = v
 	}
@@ -263,5 +263,19 @@ func TestQuotedText(t *testing.T) {
 	twice := []said{at("e9", "please send the report"), at("e8", "please send the report")}
 	if got := quotedIn("[replying to: please send the report] done", twice); got != "" {
 		t.Errorf("two messages say that, and %q was picked", got)
+	}
+}
+
+// A post that nothing vouches for places work by no fact, on whatever channel.
+func TestAnUnsignedMessageOnlySuggests(t *testing.T) {
+	for _, signed := range []bool{true, false} {
+		e := chatEvent("x1", "room", "Asha", "see https://github.com/acme/web/pull/7", time.Now(), map[string]any{"reply_to_id": "x0"})
+		if !signed {
+			delete(e.Payload, comms.PayloadSenderVerified)
+		}
+		ev, skip := FromBus(e)
+		if skip != "" || ev.Unverified == signed || (len(ev.Mentions) == 1) != signed || (len(ev.named) == 1) == signed {
+			t.Errorf("signed %v: %+v %v", signed, ev, skip)
+		}
 	}
 }
