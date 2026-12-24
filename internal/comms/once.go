@@ -72,17 +72,17 @@ type SendRecord struct {
 const sendsGroup = "comms.sends"
 
 // unsettledGroup holds every send whose outcome is not known yet: pending at
-// the provider, or unknown. Its entries do not expire, so a send of unknown
-// outcome never becomes free to resend by time alone; one the operator was
-// told of is cleared after unsettledKept.
+// the provider, or unknown. It outlives the sent-message window, so a send of
+// unknown outcome is not resent when that window passes; after six hours the
+// operator is told, and the entry expires after unsettledKept, when the
+// store's purge removes it (a later identical send is then a new message).
 const unsettledGroup = "comms.sends.unsettled"
 
 const (
 	// unknownKeep is how long a send whose outcome is unknown is refused
 	// quietly; after it the operator is told, once.
 	unknownKeep = 6 * time.Hour
-	// unsettledKept is how long an unsettled send the operator was told of
-	// is kept before it is cleared.
+	// unsettledKept is how long an unsettled send is kept.
 	unsettledKept = 30 * 24 * time.Hour
 	// inFlight is how long a pending send is taken to be at the provider
 	// still, in this process or another, before it counts as unknown.
@@ -177,7 +177,7 @@ func (p *Pending) write(state SendState) {
 		p.m.log.Warn("could not write a send to the ledger", zap.String("state", string(state)), zap.Error(err))
 	}
 	if state != SendSent {
-		if err := p.m.store.KVSet(unsettledGroup, p.key, string(raw), 0); err != nil {
+		if err := p.m.store.KVSet(unsettledGroup, p.key, string(raw), keptFor(p.record.At)); err != nil {
 			p.m.log.Warn("could not write an unsettled send to the ledger", zap.Error(err))
 		}
 	}
@@ -229,7 +229,6 @@ func (m *Manager) Begin(ctx context.Context, o Outgoing) (*Pending, error) {
 		p.key = ""
 		return p, nil
 	}
-	m.clearSettled()
 	// A send whose outcome is not known yet holds its key until it is.
 	if raw, found, _ := m.store.KVGet(unsettledGroup, key); found {
 		var prev SendRecord
@@ -276,7 +275,7 @@ func (m *Manager) Begin(ctx context.Context, o Outgoing) (*Pending, error) {
 		}
 		return refuse(fmt.Errorf("%w: an identical message to %s is being sent by another process", ErrUnknownOutcome, o.Target))
 	}
-	if err := m.store.KVSet(unsettledGroup, key, string(raw), 0); err != nil {
+	if err := m.store.KVSet(unsettledGroup, key, string(raw), unsettledKept); err != nil {
 		m.log.Warn("could not write an unsettled send to the ledger", zap.Error(err))
 	}
 	// Near-duplicates are words to a chat; a thread post or a keyed send is
@@ -289,26 +288,6 @@ func (m *Manager) Begin(ctx context.Context, o Outgoing) (*Pending, error) {
 		}
 	}
 	return p, nil
-}
-
-// clearSettled drops, at most hourly, unsettled sends the operator was told
-// of long ago, so the ledger does not grow without end.
-func (m *Manager) clearSettled() {
-	now := time.Now().Unix()
-	last := m.unsettledSwept.Load()
-	if now-last < 3600 || !m.unsettledSwept.CompareAndSwap(last, now) {
-		return
-	}
-	rows, err := m.store.KVList(unsettledGroup)
-	if err != nil {
-		return
-	}
-	for _, row := range rows {
-		var r SendRecord
-		if json.Unmarshal([]byte(row.Value), &r) == nil && r.Told && time.Since(r.At) > unsettledKept {
-			_ = m.store.KVDelete(unsettledGroup, row.Key)
-		}
-	}
 }
 
 // tellUnknown tells the operator that a send's outcome stayed unknown, so a
@@ -400,4 +379,13 @@ func Guarded(ctx context.Context, o Outgoing, send func() error) error {
 	err = send()
 	p.Done(err)
 	return err
+}
+
+// keptFor is what is left of unsettledKept for a send made at at: counted
+// from the send, not from the last time its entry was written.
+func keptFor(at time.Time) time.Duration {
+	if left := unsettledKept - time.Since(at); left > time.Minute {
+		return left
+	}
+	return time.Minute
 }

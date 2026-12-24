@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
@@ -78,14 +77,11 @@ type Manager struct {
 	// idsSince is when stored message ids began to name their account.
 	idsOnce  sync.Once
 	idsSince time.Time
-	// unsettledSwept is when the send ledger's old unsettled entries were
-	// last cleared, in Unix seconds.
-	unsettledSwept atomic.Int64
-	bus            *bus.Log
-	store          *store.Store
-	log            *zap.Logger
-	guard          *sendGuard
-	mu             sync.RWMutex
+	bus      *bus.Log
+	store    *store.Store
+	log      *zap.Logger
+	guard    *sendGuard
+	mu       sync.RWMutex
 }
 
 // NewManager creates a Manager wired to the given bus, store, and logger.

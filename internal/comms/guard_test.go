@@ -190,3 +190,25 @@ func mustJSON(t *testing.T, v any) string {
 	}
 	return string(b)
 }
+
+// An unsettled send is not kept for ever: its entry expires 30 days after
+// the send, and the store's purge then removes it.
+func TestAnUnsettledSendIsClosedAfterThirtyDays(t *testing.T) {
+	m, s, _ := onceManager(t)
+	ch := newFakeChannel("wa", "whatsapp")
+	if err := m.Register(ch, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	ch.sendErr = ErrUnknownOutcome
+	_ = m.Send("wa", "C1", "your order shipped")
+	rows, _ := s.KVList(unsettledGroup)
+	if len(rows) != 1 || rows[0].ExpiresAt == nil {
+		t.Fatalf("unsettled entries %+v, want one that expires", rows)
+	}
+	if left := time.Until(*rows[0].ExpiresAt); left < 29*24*time.Hour || left > 31*24*time.Hour {
+		t.Fatalf("expires in %v, want about 30 days", left)
+	}
+	if got := keptFor(time.Now().Add(-40 * 24 * time.Hour)); got != time.Minute {
+		t.Fatalf("a send 40 days old is kept %v more, want a minute", got)
+	}
+}
