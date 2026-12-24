@@ -100,13 +100,24 @@ func (s *Store) ChannelMessageByID(channelID string, ids []string) (StoredChanne
 	return StoredChannelMessage{}, false, nil
 }
 
+// MarkMessageID keeps a provider's bare message id taken, in no chat and with
+// no words. A KARMAX from before ids named their account stores a message
+// under that id and takes a taken one for a redelivery, so a downgrade does
+// not answer twice what this one answered. Nothing here reads the mark.
+func (s *Store) MarkMessageID(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.exec(`INSERT OR IGNORE INTO channel_messages (id, channel_id, channel_type, direction, content) VALUES (?, '', '', '', '')`, id)
+	return err
+}
+
 // ChannelMessageExists reports whether a message with this id was stored
 // after a moment.
 func (s *Store) ChannelMessageExists(id string, since time.Time) (bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var n int
-	err := s.queryRow(`SELECT COUNT(*) FROM channel_messages WHERE id = ? AND created_at > ?`,
+	err := s.queryRow(`SELECT COUNT(*) FROM channel_messages WHERE id = ? AND channel_id <> '' AND created_at > ?`,
 		id, since.UTC().Format("2006-01-02 15:04:05")).Scan(&n)
 	return n > 0, err
 }

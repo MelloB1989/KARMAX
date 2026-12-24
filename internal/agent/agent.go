@@ -1252,7 +1252,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			// restart keeps; its lead event may be another one by then.
 			turnCtx = comms.WithTurn(turnCtx, in.batch.id)
 		}
-		turnCtx = turnScoped(turnCtx, evt)
+		turnCtx = withSaid(turnScoped(turnCtx, evt), a.saidByOperator(in.events))
 		lent := a.lentToolsAll(evt, in.events)
 		// With the call, not parked on the brain: other conversations share it.
 		turnCtx = WithTurnContext(turnCtx, dynamicCtx)
@@ -1687,7 +1687,7 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	ctx, leave := a.enterSession(ctx, req, brain)
 	defer leave()
 	// With the call, not parked on the brain: other conversations share it.
-	response, toolCalls, err := brain.ProcessMessageWithheld(WithTurnContext(ctx, dynamicCtx), text, lent, withhold)
+	response, toolCalls, err := brain.ProcessMessageWithheld(WithTurnContext(withSaid(ctx, saidInApp(RequestFrom(ctx))), dynamicCtx), text, lent, withhold)
 	if err != nil {
 		if req != nil && unfinished(err) {
 			if res, ok := a.handOff(ctx, req, dynamicCtx, toolCalls, err, "out of time: "+rootCause(err)); ok {

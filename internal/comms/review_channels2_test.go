@@ -88,6 +88,9 @@ func TestReviewCh2NoticesInABadHour(t *testing.T) {
 		if _, err := s.DB().Exec(`UPDATE channel_messages SET created_at = datetime(created_at, '-5 minutes')`); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := s.DB().Exec(`UPDATE kv_memory SET expires_at = datetime(expires_at, '-5 minutes') WHERE grp = ?`, noticeGroup); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for i := range 12 {
 		fiveMinutes()
@@ -100,20 +103,24 @@ func TestReviewCh2NoticesInABadHour(t *testing.T) {
 		fiveMinutes()
 		m.SweepUnknown()
 	}
+	// One notice at once, for the first; an hour later one for the other 11:
+	// their count, three of them, and where all are listed.
 	sent := op.sentSnapshot()
-	var all strings.Builder
-	for _, x := range sent {
-		all.WriteString(x.content)
+	if len(sent) != 2 {
+		t.Fatalf("%d notices, want one now and one an hour later", len(sent))
 	}
-	told := 0
-	for i := range 12 {
-		if strings.Contains(all.String(), fmt.Sprintf("report %d is", i)) {
-			told++
+	last := sent[1].content
+	if !strings.Contains(last, "11 messages") || strings.Count(last, "\n- to ") != 3 || !strings.Contains(last, "8 more") || !strings.Contains(last, "karmax sends") {
+		t.Errorf("the second notice says %q", last)
+	}
+	all, err := UnsettledSends(s)
+	if err != nil || len(all) != 12 {
+		t.Fatalf("%d of 12 lost sends listed (%v)", len(all), err)
+	}
+	for _, r := range all {
+		if !r.Told {
+			t.Errorf("%q is counted in no notice", r.Text)
 		}
-	}
-	t.Logf("%d notices, %d of 12 sends named", len(sent), told)
-	if len(sent) > 2 || told != 12 {
-		t.Errorf("%d notices in one bad hour, naming %d of 12 lost sends", len(sent), told)
 	}
 }
 

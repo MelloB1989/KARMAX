@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,39 @@ import (
 // notScrubbed are the tables a deletion does not look in, and why. A new
 // table fails the test below until it is here or in scrubTables.
 var notScrubbed = map[string]string{
+	"notifications":              "what KARMAX told or sent somebody: a record of what it did",
+	"attention_items":            "what KARMAX told or sent somebody: a record of what it did",
+	"ops_asks":                   "what KARMAX told or sent somebody: a record of what it did",
+	"deliveries":                 "what KARMAX told or sent somebody: a record of what it did",
+	"turn_sends":                 "what KARMAX told or sent somebody: a record of what it did",
+	"attention_flushes":          "what KARMAX told or sent somebody: a record of what it did",
+	"attention_pages":            "what KARMAX told or sent somebody: a record of what it did",
+	"outreach_ledger":            "what KARMAX told or sent somebody: a record of what it did",
+	"mesh_messages":              "what KARMAX told or sent somebody: a record of what it did",
+	"lane_state":                 "what KARMAX told or sent somebody: a record of what it did",
+	"channel_messages":           "what KARMAX told or sent somebody: a record of what it did",
+	"app_messages":               "what the operator wrote",
+	"tasks":                      "a job, an approval, an audit or a decision: never changed",
+	"reviews":                    "a job, an approval, an audit or a decision: never changed",
+	"proposals":                  "a job, an approval, an audit or a decision: never changed",
+	"scheduled_jobs":             "a job, an approval, an audit or a decision: never changed",
+	"timers":                     "a job, an approval, an audit or a decision: never changed",
+	"device_actions":             "a job, an approval, an audit or a decision: never changed",
+	"audit_events":               "a job, an approval, an audit or a decision: never changed",
+	"loop_runs":                  "a job, an approval, an audit or a decision: never changed",
+	"sandbox_runs":               "a job, an approval, an audit or a decision: never changed",
+	"subagent_runs":              "a job, an approval, an audit or a decision: never changed",
+	"coding_sessions":            "a job, an approval, an audit or a decision: never changed",
+	"harness_sessions":           "a job, an approval, an audit or a decision: never changed",
+	"cases":                      "a job, an approval, an audit or a decision: never changed",
+	"case_events":                "may quote a message, and has no link to it: left alone",
+	"chat_summaries":             "may quote a message, and has no link to it: left alone",
+	"agent_snapshots":            "may quote a message, and has no link to it: left alone",
+	"loop_steps":                 "may quote a message, and has no link to it: left alone",
+	"webhook_events":             "may quote a message, and has no link to it: left alone",
+	"webhook_deliveries":         "may quote a message, and has no link to it: left alone",
+	"work_sessions":              "may quote a message, and has no link to it: left alone",
+	"kv_memory":                  "may quote a message, and has no link to it: left alone",
 	"attention_conditions":       "names, ids, settings, counters or states",
 	"attention_health":           "names, ids, settings, counters or states",
 	"attention_prefs":            "names, ids, settings, counters or states",
@@ -100,62 +134,166 @@ func TestEveryTableIsScrubbedOrSaysWhyNot(t *testing.T) {
 	}
 }
 
-func TestWordsAreTakenOutOfEveryTable(t *testing.T) {
-	s, err := New(filepath.Join(t.TempDir(), "k.db"), zap.NewNop())
+// fillTable puts one row in a table with text in every text column, and
+// returns the row's rowid. Columns named in set get that value.
+func fillTable(t *testing.T, s *Store, table, text string, set map[string]string) int64 {
+	t.Helper()
+	rows, err := s.DB().Query(`PRAGMA table_info("` + table + `")`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
-	if err := s.EnsureOpsAsks(); err != nil {
-		t.Fatal(err)
+	var cols, marks []string
+	var args []any
+	for rows.Next() {
+		var id, notNull, pk int
+		var name, kind string
+		var def any
+		if err := rows.Scan(&id, &name, &kind, &notNull, &def, &pk); err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(kind, "INT") && pk == 1 {
+			continue // numbered by the database
+		}
+		var v any = text
+		switch {
+		case set[name] != "":
+			v = set[name]
+		case strings.HasPrefix(kind, "INT") || kind == "REAL":
+			v = 1
+		case kind == "DATETIME":
+			v = time.Now().UTC().Format("2006-01-02 15:04:05")
+		}
+		cols, marks, args = append(cols, `"`+name+`"`), append(marks, "?"), append(args, v)
 	}
-	const word = "the \"blue\" kestrel\nlands at 4321 <noon>"
-	for i, tb := range scrubTables {
-		// Every NOT NULL column gets something, every scrubbed one the words.
-		rows, err := s.DB().Query(`PRAGMA table_info(` + tb.name + `)`)
+	rows.Close()
+	res, err := s.DB().Exec(`INSERT INTO "`+table+`" (`+strings.Join(cols, ", ")+`) VALUES (`+strings.Join(marks, ", ")+`)`, args...)
+	if err != nil {
+		t.Fatalf("%s: %v", table, err)
+	}
+	n, _ := res.LastInsertId()
+	return n
+}
+
+// dump is every row of every table but those named, as text.
+func dump(t *testing.T, s *Store, tables []string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, n := range tables {
+		rows, err := s.DB().Query(`SELECT * FROM "` + n + `"`)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var cols, marks []string
-		var args []any
+		cols, _ := rows.Columns()
 		for rows.Next() {
-			var id, notNull, pk int
-			var name, kind string
-			var def any
-			if err := rows.Scan(&id, &name, &kind, &notNull, &def, &pk); err != nil {
+			vals, ptrs := make([]any, len(cols)), make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
 				t.Fatal(err)
 			}
-			var v any = fmt.Sprint(tb.name, i)
-			switch {
-			case contains(tb.cols, name):
-				v = "he wrote: " + spellings(word)[i%len(spellings(word))] + " and more"
-			case name == "direction":
-				v = "outbound"
-			case strings.HasPrefix(kind, "INT") && pk == 1:
-				v = i + 1
-			case strings.HasPrefix(kind, "INT") || kind == "REAL":
-				v = 1
-			case kind == "DATETIME":
-				v = time.Now().UTC().Format("2006-01-02 15:04:05")
-			}
-			cols, marks, args = append(cols, name), append(marks, "?"), append(args, v)
+			out[n] += fmt.Sprintln(vals...)
 		}
 		rows.Close()
-		if _, err := s.DB().Exec(`INSERT INTO `+tb.name+` (`+strings.Join(cols, ", ")+`) VALUES (`+strings.Join(marks, ", ")+`)`, args...); err != nil {
-			t.Fatalf("%s: %v", tb.name, err)
+	}
+	return out
+}
+
+func allTables(t *testing.T, s *Store) (out []string) {
+	t.Helper()
+	if err := s.EnsureOpsAsks(); err != nil { // made on first use
+		t.Fatal(err)
+	}
+	rows, err := s.DB().Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql NOT LIKE '%VIRTUAL%'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+// The same 200 characters stand in every table, written by somebody else. A
+// stranger who sent them too and deletes their message changes none of it.
+func TestAStrangersDeletionChangesNoRowOfAnybodyElse(t *testing.T) {
+	s := reviewStore(t)
+	words := strings.Repeat("pay the invoice of the 9th to the usual account, ", 5)[:199] + "."
+	tables := allTables(t, s)
+	for _, n := range tables {
+		fillTable(t, s, n, words, nil)
+	}
+	before := dump(t, s, tables)
+
+	const id = "comms:wa:m9"
+	event := `{"channel_id":"stranger@example","content":"` + words + `"}`
+	own := fillTable(t, s, "event_log", "x", map[string]string{"event_id": id, "payload": event})
+	turn := fillTable(t, s, "chat_history", "x", map[string]string{"turn_id": id, "content": "they wrote: " + words})
+	if err := s.ScrubWords(Scrub{Chat: "stranger@example", EventIDs: []string{id}, Words: []string{words}, Since: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if got := reviewText(t, s, `SELECT payload FROM event_log WHERE event_id = '`+id+`'`); strings.Contains(got, "invoice") {
+		t.Errorf("the stranger's own event holds %q", got)
+	}
+	if got := reviewText(t, s, `SELECT content FROM chat_history WHERE turn_id = '`+id+`'`); got != "they wrote: (deleted)" {
+		t.Errorf("the turn that read it holds %q", got)
+	}
+	if _, err := s.DB().Exec(`DELETE FROM event_log WHERE rowid = ?`, own); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().Exec(`DELETE FROM chat_history WHERE rowid = ?`, turn); err != nil {
+		t.Fatal(err)
+	}
+	after := dump(t, s, tables)
+	for _, n := range tables {
+		if before[n] != after[n] {
+			t.Errorf("%s was changed by a stranger's deletion:\n%s\nwas\n%s", n, after[n], before[n])
 		}
 	}
-	if err := s.ScrubWords(Scrub{Chat: "C1", Words: []string{word}, Since: time.Now()}); err != nil {
+}
+
+// Every row linked to the message loses its words, by whichever link.
+func TestLinkedRowsLoseTheWords(t *testing.T) {
+	s := reviewStore(t)
+	const word, id = "the \"blue\" kestrel\nlands at 4321 <noon>", "comms:a:m1"
+	allTables(t, s)
+	event, _ := json.Marshal(map[string]string{"channel_id": "C1", "content": word})
+	link := map[scrubLink]string{linkEvent: id, linkTurn: "batch-1", linkItem: "item-1", linkState: "acme/item/item-1"}
+	for i, tb := range scrubTables {
+		set := map[string]string{tb.link: link[tb.to]}
+		if tb.event != "" {
+			set[tb.event] = string(event)
+		}
+		for _, c := range tb.cols {
+			set[c] = "he wrote: " + spellings(word)[i%len(spellings(word))] + " and more"
+		}
+		switch tb.name {
+		case "lane_events":
+			set["batch_id"] = "batch-1"
+		case "work_events":
+			set["item_id"], set["how"] = "item-1", "new"
+		case "work_items":
+			set["boundary"] = "acme"
+		}
+		fillTable(t, s, tb.name, "x", set)
+	}
+	if err := s.ScrubWords(Scrub{Chat: "C1", EventIDs: []string{id}, Words: []string{word}, Since: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	for _, tb := range scrubTables {
 		for _, c := range tb.cols {
-			var got string
-			if err := s.DB().QueryRow(`SELECT ` + c + ` FROM ` + tb.name).Scan(&got); err != nil {
-				t.Fatal(err)
-			}
-			if got != "he wrote: (deleted) and more" {
+			if got := reviewText(t, s, `SELECT `+c+` FROM `+tb.name); got != "he wrote: (deleted) and more" {
 				t.Errorf("%s.%s holds %q", tb.name, c, got)
+			}
+		}
+		if tb.event != "" {
+			if got := reviewText(t, s, `SELECT `+tb.event+` FROM `+tb.name); strings.Contains(got, "kestrel") {
+				t.Errorf("%s.%s holds %q", tb.name, tb.event, got)
 			}
 		}
 	}
@@ -165,8 +303,8 @@ func TestADeletionTakesOnlyItsOwnWords(t *testing.T) {
 	long := "a long message that goes on for quite some time and is cut in a preview somewhere"
 	for _, c := range []struct{ text, words, want string }{
 		{"token ok in C1", "ok", "token (deleted) in C1"},
-		{"token ok", "ok", "token ok"}, // names neither the chat nor the event
-		{"see you at 10", "see you at 10", "see you at 10"},
+		{"token ok", "ok", "token (deleted)"},
+		{"see you at 10", "see you at 10", "(deleted)"},
 		{"C1: unbroken", "broken", "C1: unbroken"}, // whole words only
 		{`{"chat":"C1","channel_type":"whatsapp","text":"whatsapp"}`, "whatsapp", `{"channel_type":"whatsapp","chat":"C1","text":"(deleted)"}`},
 		{`{"channel":"whatsapp"}`, "whatsapp", `{"channel":"whatsapp"}`},

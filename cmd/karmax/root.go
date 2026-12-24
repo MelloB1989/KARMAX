@@ -43,6 +43,7 @@ func newRootCmd() *cobra.Command {
 		newContextbenchCmd(),
 		newCaptureCmd(),
 		capsCmd(),
+		sendsCmd(),
 		costCmd(),
 		reflexCmd(),
 		sessionCmd(),

@@ -216,6 +216,17 @@ type callRecorder struct {
 	source memory.Source
 	// guard is asked before each of the current turn's tools (WithGuard).
 	guard Guard
+	// carry puts back what else a tool needs of the turn (WithCarry).
+	carry func(context.Context) context.Context
+}
+
+type carryKey struct{}
+
+// WithCarry has f applied to the context of every tool a turn under ctx
+// calls: an engine may run a tool under a context of its own, which has none
+// of the turn's values.
+func WithCarry(ctx context.Context, f func(context.Context) context.Context) context.Context {
+	return context.WithValue(ctx, carryKey{}, f)
 }
 
 // Guard says why a tool may not run now, or nil.
@@ -260,6 +271,7 @@ func (c *callRecorder) from(ctx context.Context) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.source, c.guard = memory.SourceFrom(ctx), guardFrom(ctx)
+	c.carry, _ = ctx.Value(carryKey{}).(func(context.Context) context.Context)
 }
 
 // sourced is a tool's context with the turn's source put back.
@@ -269,6 +281,9 @@ func (c *callRecorder) sourced(ctx context.Context) context.Context {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.carry != nil {
+		ctx = c.carry(ctx)
+	}
 	return memory.WithSource(ctx, c.source)
 }
 

@@ -218,9 +218,9 @@ func ownID(ch Channel, chat, id string) string {
 	return id
 }
 
-// rowIDs are the ids a message may be stored under, the one it is stored
-// under now first: older rows have the account and the provider's id, and
-// the oldest the provider's id alone. They are looked for within the chat.
+// rowIDs are the ids a message may be stored under: the one with its chat,
+// used where two chats have the same id; the account and the provider's id;
+// and, the oldest, the provider's id alone. They are looked for within the chat.
 func rowIDs(ch Channel, chat, id string) []string {
 	ids := []string{ch.ID() + "/" + ownID(ch, chat, id)}
 	if chatScoped(ch) {
@@ -295,7 +295,7 @@ func (m *Manager) hideFirst(ch Channel, chat, id string, h heldRevision) error {
 		held := heldOf(f.Held)
 		held.add(h)
 		if f.RowID == "" {
-			f.RowID = rowIDs(ch, chat, id)[0]
+			f.RowID = storedID(ch, id)
 		}
 		if f.FirstAt == 0 {
 			f.FirstAt = time.Now().UnixNano()
@@ -345,7 +345,34 @@ func (m *Manager) decide(ch Channel, chat, id string, h *heldRevision) (applied 
 // that came first is decided now, and msg carries the outcome (its text
 // edited, or itself as its own deletion). A message stored already fails as
 // SaveChannelMessage does.
+//
+// It is stored under the id an older KARMAX gives it (storedID), so that one
+// run after a downgrade knows a redelivery, and finds the message to delete.
+// Only where another chat's message has that id does it get the chat in its.
 func (m *Manager) saveInbound(ch Channel, msg *Message, row store.StoredChannelMessage) error {
+	row.ID = storedID(ch, msg.ID)
+	err := m.saveInboundAs(ch, msg, row)
+	if chatScoped(ch) && err != nil && isDuplicateMessage(err) {
+		ids := rowIDs(ch, msg.ChannelID, msg.ID)
+		if _, found, ferr := m.store.ChannelMessageByID(msg.ChannelID, ids); ferr == nil && !found {
+			row.ID = ids[0]
+			err = m.saveInboundAs(ch, msg, row)
+		}
+	}
+	if err == nil && row.ID != msg.ID {
+		if merr := m.store.MarkMessageID(msg.ID); merr != nil {
+			m.log.Warn("could not mark a message's bare id; after a downgrade a redelivery of it is answered again",
+				zap.String("channel_id", ch.ID()), zap.String("message_id", msg.ID), zap.Error(merr))
+		}
+	}
+	return err
+}
+
+// storedID is the id a message is stored under: its account and the
+// provider's id, as before chats were part of it.
+func storedID(ch Channel, id string) string { return ch.ID() + "/" + id }
+
+func (m *Manager) saveInboundAs(ch Channel, msg *Message, row store.StoredChannelMessage) error {
 	if !Revisions() {
 		return m.store.SaveChannelMessage(row)
 	}
@@ -475,7 +502,7 @@ func (m *Manager) plan(ch Channel, rd store.FateRead, h *heldRevision, in *arriv
 	case in != nil:
 		f.RowID = in.row.ID
 	case f.RowID == "":
-		f.RowID = rowIDs(ch, key.Chat, key.ID)[0]
+		f.RowID = storedID(ch, key.ID)
 	}
 	var out outcome
 	if in != nil {

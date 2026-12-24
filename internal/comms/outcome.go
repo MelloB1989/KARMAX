@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"net/textproto"
+	"regexp"
 	"strings"
 )
 
@@ -58,22 +59,21 @@ func SlackRefused(code string) bool {
 	return true
 }
 
-// LostWords reports whether a command line client's complaint is about a lost
-// or slow connection, after which the message may still have gone, and not a
-// refusal. No words at all say nothing either.
-func LostWords(s string) bool {
-	s = strings.ToLower(strings.TrimSpace(s))
-	if s == "" {
-		return true
-	}
-	for _, w := range []string{"timed out", "timeout", "deadline exceeded", "eof", "connection reset", "broken pipe",
-		"disconnected", "connection closed", "websocket", "context canceled", "database is locked"} {
-		if strings.Contains(s, w) {
-			return true
-		}
-	}
-	return false
-}
+// refusedBefore is what a command line client says when it stopped before it
+// handed the message on. wacli and its bridge: no such recipient or several,
+// sending switched off or the chat locked, no text, a file it could not read
+// or upload, no connection to begin with. All come before its call to
+// WhatsApp; whatever its own store says comes after it.
+var refusedBefore = regexp.MustCompile(`(?i)^(?:error: )?(?:` +
+	`no matches found for |reference (?:is required|".*" is ambiguous)|` +
+	`dnd mode is off|chat \S+ is locked$|text or media_path required|` +
+	`read media file: |upload media: |(?:whatsapp )?client is not connected|` +
+	`(?:\w+ "[^"]*": )?dial tcp .*connection refused$)`)
+
+// LostWords reports whether a command line client's complaint leaves open
+// that the message went: any but a refusal known to come before the send. No
+// words at all say nothing either.
+func LostWords(s string) bool { return !refusedBefore.MatchString(strings.TrimSpace(s)) }
 
 // outcomeOf is what err, from sending a message, makes of the send: "" for
 // one that did not happen and may be made again.

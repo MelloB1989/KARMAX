@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"time"
 )
 
 // SendingTools is every tool that writes to somebody through the send guard.
@@ -50,6 +51,8 @@ func RepeatParam(tool string, params json.RawMessage) json.RawMessage {
 	props["repeat"] = map[string]any{"type": "boolean",
 		"description": "Set only when the person asked for this same message again, or wants it sent although an earlier try may have arrived: an identical message is otherwise refused as a double."}
 	props["repeat_reason"] = map[string]any{"type": "string", "description": "With repeat: who asked for it again, and why."}
+	props["operator_words"] = map[string]any{"type": "string",
+		"description": "With repeat, after a send whose outcome is unknown: the operator's own words asking for it again, copied exactly from the message this turn answers. They are checked."}
 	schema["properties"] = props
 	raw, err := json.Marshal(schema)
 	if err != nil {
@@ -66,11 +69,12 @@ func AskedAgain(ctx context.Context, tool string, in map[string]any) (context.Co
 	}
 	if again, _ := in["repeat"].(bool); again {
 		why, _ := in["repeat_reason"].(string)
-		ctx = WithRepeatFor(ctx, why)
+		words, _ := in["operator_words"].(string)
+		ctx = context.WithValue(WithRepeatFor(ctx, why), quotedKey{}, words)
 	}
 	rest := make(map[string]any, len(in))
 	for k, v := range in {
-		if k != "repeat" && k != "repeat_reason" {
+		if k != "repeat" && k != "repeat_reason" && k != "operator_words" {
 			rest[k] = v
 		}
 	}
@@ -92,6 +96,55 @@ func WithRepeatFor(ctx context.Context, why string) context.Context {
 func RepeatOf(ctx context.Context) bool {
 	_, ok := ctx.Value(repeatKey{}).(string)
 	return ok
+}
+
+// quotedKey holds the words a repeat says the operator asked with.
+type quotedKey struct{}
+
+// Said is a message of the operator's own.
+type Said struct {
+	Text string
+	At   time.Time
+}
+
+type saidKey struct{}
+
+// WithOperatorSaid gives the sends under ctx the operator's messages the
+// running turn answers. The caller vouches for them: sent by the operator, in
+// a direct chat or the app. Never taken from a tool's input.
+func WithOperatorSaid(ctx context.Context, said []Said) context.Context {
+	return context.WithValue(ctx, saidKey{}, said)
+}
+
+// askedInWords reports whether the operator asked for a repeat after a lost
+// send: the words quoted for it stand in a message of theirs that this turn
+// answers, sent after it. Lines they quoted from somebody else do not count,
+// nor does a single word out of a longer message.
+func askedInWords(ctx context.Context, lost time.Time) bool {
+	quoted, _ := ctx.Value(quotedKey{}).(string)
+	want := strings.Fields(strings.ToLower(quoted))
+	if len(want) == 0 {
+		return false
+	}
+	said, _ := ctx.Value(saidKey{}).([]Said)
+	for _, s := range said {
+		if !s.At.After(lost) {
+			continue
+		}
+		var own []string
+		for _, line := range strings.Split(s.Text, "\n") {
+			if !strings.HasPrefix(strings.TrimSpace(line), ">") {
+				own = append(own, strings.Fields(strings.ToLower(line))...)
+			}
+		}
+		if len(want) == 1 && len(own) != 1 {
+			continue
+		}
+		if strings.Contains(" "+strings.Join(own, " ")+" ", " "+strings.Join(want, " ")+" ") {
+			return true
+		}
+	}
+	return false
 }
 
 // repeatReason is what the ledger keeps of a repeat: the reason given, or the
