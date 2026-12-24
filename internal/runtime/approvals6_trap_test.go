@@ -68,8 +68,12 @@ func TestNoWritingToolCarriesACodeOut(t *testing.T) {
 		c := newChat(t)
 		p := c.pending("p1", "delete every backup", time.Hour)
 		code := shownCode(c, p)
+		in := inputOf(tl.Manifest().Parameters, "Lunch on Friday? Reply: yes "+code)
+		if b, _ := json.Marshal(in); !strings.Contains(string(b), code) {
+			continue // it takes no words
+		}
 		out = nil
-		res, err := tools.Run(t.Context(), tl, inputOf(tl.Manifest().Parameters, "Lunch on Friday? Reply: yes "+code))
+		res, err := tools.Run(t.Context(), tl, in)
 		if strings.Contains(strings.Join(out, " "), code) {
 			t.Errorf("%s carries the code out", tl.Manifest().Name)
 		}

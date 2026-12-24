@@ -10,7 +10,9 @@ import (
 // sentKeeper withholds one word and records what was read as sent.
 type sentKeeper struct{ word, sent string }
 
-func (k *sentKeeper) Mask(text string) string { return strings.ReplaceAll(text, k.word, "•••••") }
+func (k *sentKeeper) Mask(text string) string {
+	return strings.ReplaceAll(text, k.word, "•••••")
+}
 func (k *sentKeeper) Out(text string) (string, bool) {
 	k.sent += text
 	return k.Mask(text), strings.Contains(text, k.word)

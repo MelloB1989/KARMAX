@@ -38,6 +38,8 @@ type codeKeeper struct {
 	key []byte
 	mu  sync.Mutex
 	by  map[string]*givenCode // by proposal id
+	// carried are the ids of the messages that asked for an approval.
+	carried map[string]bool
 }
 
 // givenCode is the code of one approval as it was shown.
@@ -55,7 +57,7 @@ func newCodeKeeper() *codeKeeper {
 	if _, err := rand.Read(key); err != nil {
 		panic("no randomness for the codes of approvals: " + err.Error())
 	}
-	return &codeKeeper{key: key, by: map[string]*givenCode{}}
+	return &codeKeeper{key: key, by: map[string]*givenCode{}, carried: map[string]bool{}}
 }
 
 // approvalCodes is the process's codes. Every mirror uses it unless a test
@@ -135,6 +137,32 @@ func (k *codeKeeper) whose(own string) string {
 		}
 	}
 	return found
+}
+
+// sentAs records the id of a message that asks for an approval.
+func (k *codeKeeper) sentAs(id string) {
+	if id == "" {
+		return
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.carried[id] = true
+}
+
+// Carries is withheld.Carrier.Carries: a message that asks for an approval.
+func (k *codeKeeper) Carries(id string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.carried[id]
+}
+
+// void makes the code given for id void, as a message naming it does.
+func (k *codeKeeper) void(id string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if g := k.by[id]; g != nil && g.named.IsZero() {
+		g.named = time.Now()
+	}
 }
 
 // codeVerdict is what a message's code says to one approval.

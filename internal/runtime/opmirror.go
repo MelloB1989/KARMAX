@@ -146,6 +146,7 @@ func (m *operatorMirror) showApproval(ev builtin.MirrorEvent, why string) bool {
 	approvalCodes.asks(ev.ProposalID, text)
 	sent := sentApproval{At: time.Now(), Text: textKey(approvalCodes.Mask(text))}
 	id, ok := m.deliverAs(comms.ProducerNotice, ev.Source, text)
+	approvalCodes.sentAs(id)
 	if sent.ID = id; !ok {
 		sent = sentApproval{}
 	}
@@ -542,6 +543,7 @@ func (m *operatorMirror) sendAsking(ps []store.StoredProposal, text string) erro
 	}
 	sent := sentApproval{At: time.Now(), Text: textKey(approvalCodes.Mask(text))}
 	id, ok := m.deliverAs(comms.ProducerStatus, "proposal:"+ps[0].Kind, text)
+	approvalCodes.sentAs(id)
 	if !ok {
 		return errNotSent
 	}
@@ -556,9 +558,11 @@ func (m *operatorMirror) sendAsking(ps []store.StoredProposal, text string) erro
 func (m *operatorMirror) tell(p store.StoredProposal, text string) error {
 	text = m.clean(text, p.ID)
 	approvalCodes.asks(p.ID, text)
-	if _, ok := m.deliverAs(comms.ProducerStatus, "proposal:"+p.Kind, text); !ok {
+	id, ok := m.deliverAs(comms.ProducerStatus, "proposal:"+p.Kind, text)
+	if !ok {
 		return errNotSent
 	}
+	approvalCodes.sentAs(id)
 	return nil
 }
 

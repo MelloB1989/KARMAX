@@ -218,6 +218,9 @@ func (t *proposalDecideTool) answers(p store.StoredProposal, word string) (own s
 			if !names(word, code, own) {
 				return "", errors.New("the message says more than " + word + " and the code: a condition, a question, a change or a name")
 			}
+			if err := t.stillAsShown(p); err != nil {
+				return "", err
+			}
 			return "", codeAnswer(approvalCodes.take(p, own))
 		}
 	}
@@ -289,7 +292,7 @@ func codeAnswer(v codeVerdict) error {
 	case codeOther:
 		return errors.New("that is the code of another approval")
 	case codeNamed:
-		return errNeedsCode{"its code was in another message than the one that asked for it, so it is void"}
+		return errMisused
 	case codeStale:
 		return errNeedsCode{"its text changed since that code was given"}
 	case codeVoid:
@@ -304,6 +307,40 @@ const (
 	// inMindFor is how long an approval stays what a plain yes is to.
 	inMindFor = 24 * time.Hour
 )
+
+// errMisused is a code void because a message misused it.
+var errMisused = errNeedsCode{"a message other than the request misused its code, or the request's message was changed, so that code is void"}
+
+// stillAsShown is nil while a message of ours that asked for p still reads as
+// it was shown. When none does, a message was changed under its code: the
+// code is void.
+func (t *proposalDecideTool) stillAsShown(p store.StoredProposal) error {
+	shown, err := shownOf(t.store, p)
+	if err != nil || len(shown.Sent) == 0 {
+		return err
+	}
+	var from time.Time
+	for _, s := range shown.Sent {
+		if s.Text != "" && (from.IsZero() || s.At.Before(from)) {
+			from = s.At
+		}
+	}
+	if from.IsZero() {
+		return nil
+	}
+	all, err := t.store.SentBetween(from.Add(-time.Hour), time.Now().Add(time.Minute))
+	if err != nil {
+		return err
+	}
+	for _, m := range all {
+		key := textKey(m.Content)
+		if slices.ContainsFunc(shown.Sent, func(s sentApproval) bool { return s.Text == key }) {
+			return nil
+		}
+	}
+	approvalCodes.void(p.ID)
+	return errMisused
+}
 
 // toTheLast is nil when p was the last thing sent to the chat of the message,
 // whoever in KARMAX sent it, and the one approval shown there since the
