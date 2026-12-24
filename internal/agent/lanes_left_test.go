@@ -274,7 +274,7 @@ func TestARequestATaskOwnsIsNotRunAgain(t *testing.T) {
 			}
 			undo := `UPDATE agent_turns SET status = 'running' WHERE event_id = '` + two.ID + `'`
 			if by == "the journal" {
-				undo = `UPDATE tasks SET request_id = 'another'`
+				undo = `UPDATE tasks SET id = 'another'` // a request's task is found by its id
 			}
 			if _, err := db.Exec(undo); err != nil {
 				t.Fatal(err)

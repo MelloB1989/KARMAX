@@ -372,7 +372,16 @@ func TestAnUrgentEventWaitsForNothingOrdinary(t *testing.T) {
 	}
 	u := posted("boss", "the real one")
 	u.Payload["urgent"] = true
-	r.send(posted("boss", "a word first"), u)
+	first := posted("boss", "a word first")
+	r.send(first)
+	l := r.a.laneSet()
+	eventually(t, "what is ahead of it waits its turn to be looked at", func() bool {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		q := l.queues[laneKey(first)]
+		return q != nil && q.hurry != nil
+	})
+	r.send(u)
 	eventually(t, "it is looked at", seen.Load)
 	if got := r.waitTurns(1); !inOrder(got[0], "a word first", "the real one") { // on a clock that never moves
 		t.Fatalf("the turn:\n%s", got[0])
