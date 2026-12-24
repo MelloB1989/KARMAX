@@ -21,7 +21,7 @@ type WhatsAppSendMediaTool struct {
 
 func (t *WhatsAppSendMediaTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "whatsapp.send_media",
+		Name: "whatsapp.send_media", StartsNothing: true,
 		Description: "Send a file (image, PDF, Excel/CSV, doc, video, audio) as a WhatsApp media message to a chat. " +
 			"Provide a LOCAL file path (e.g. one you created via claude_code.call, or downloaded). Optionally include a caption. " +
 			"Use this to deliver documents, screenshots, reports, or generated files to the operator or a contact.",
@@ -80,7 +80,7 @@ type WhatsAppViewMediaTool struct {
 
 func (t *WhatsAppViewMediaTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "whatsapp.view_media",
+		Name: "whatsapp.view_media", StartsNothing: true,
 		Description: "See/understand a media file (image, PDF, Excel/CSV, document) that was RECEIVED in a WhatsApp chat. " +
 			"Incoming media messages appear in your context with a marker like '[received an image — chat_id=… message_id=…]'. " +
 			"Pass that chat_id and message_id here; it downloads the file and returns a description of the image or the extracted text/data from the document.",

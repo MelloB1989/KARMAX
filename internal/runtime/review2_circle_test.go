@@ -108,7 +108,9 @@ func TestReview2ALiveSessionFollowsItsRights(t *testing.T) {
 		}
 	}
 	send()
-	r.host.tools = func(string) []tools.ToolManifest { return []tools.ToolManifest{{Name: "memory.retrieve"}} }
+	r.host.tools = func(string) []tools.ToolManifest {
+		return []tools.ToolManifest{{Name: "memory.retrieve", StartsNothing: true}}
+	}
 	send()
 	got := spawnsIn(t, r.spawns)
 	last := got[len(got)-1]

@@ -102,16 +102,7 @@ func screeningOf(evt bus.Event) Screening {
 // unrouteable lands on the engine it always used.
 func (a *Agent) brainFor(evt bus.Event) Brain {
 	if c, on := a.turnCircle(evt); on && !c.Own() {
-		// Another person's or a group's turn: only a harness session of its own
-		// answers it. Without the harness there is none, and the API session is
-		// the operator's.
-		a.mu.RLock()
-		hb := a.harnessBrain
-		a.mu.RUnlock()
-		if hb == nil {
-			return cantNowBrain{}
-		}
-		return hb
+		return a.brainForAnother()
 	}
 	sess, ok := a.cheapBrain(evt)
 	if !ok {

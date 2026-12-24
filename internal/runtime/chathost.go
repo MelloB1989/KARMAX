@@ -8,6 +8,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/api"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"go.uber.org/zap"
@@ -35,7 +36,7 @@ func (rt *KarmaxRuntime) chatTurn(ctx context.Context, id, message string, opts 
 	}
 	// The operator asking in the app is a request: journalled before the turn
 	// starts, and continued as a task when the turn cannot finish it.
-	req := rt.chatRequest(id, message)
+	req := rt.chatRequest(ctx, id, message)
 	defer req.Settle()
 	if req != nil {
 		// A paired phone's request is recorded against it, so revoking the
@@ -93,7 +94,7 @@ func (rt *KarmaxRuntime) chatTurn(ctx context.Context, id, message string, opts 
 		// Out of time, or failed after it began acting: the request goes on
 		// as a task, and the conversation is told so instead of an error.
 		if req != nil && (turnRanOutOfTime(err) || len(turn.ToolCalls) > 0) {
-			res, herr := rt.handOff(agent.Handoff{Request: req, Done: toolNames(turn.ToolCalls),
+			res, herr := rt.handOff(agent.Handoff{Request: req, Circle: circle.Stored(ctx), Done: toolNames(turn.ToolCalls),
 				Why: "out of time: " + err.Error()})
 			if herr == nil {
 				req.TakenBy(res.TaskID)

@@ -89,7 +89,7 @@ func (t *CommsSendTool) noteSent(target, content string) (string, bool) {
 
 func (t *CommsSendTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "comms.send",
+		Name: "comms.send", StartsNothing: true,
 		Description: "Send a message via a communication channel (WhatsApp, Discord, etc.). Omit channel_id to use the default channel. " +
 			"On WhatsApp the target may be a contact or group NAME — it is resolved before sending. If the name matches " +
 			"several conversations nothing is sent and you get the candidates back; retry with one of their jids.",

@@ -60,7 +60,7 @@ func ForSource(token string, s memory.Source) string {
 	}
 	// Only what decides who is asking; the rest is nobody's business.
 	return with(token, Bearer{Source: &memory.Source{Channel: s.Channel, Account: s.Account, Chat: s.Chat,
-		Conversation: s.Conversation, Boundary: s.Boundary, Operator: s.Operator}})
+		Conversation: s.Conversation, Boundary: s.Boundary, Operator: s.Operator, Direct: s.Direct}})
 }
 
 // Read takes the shared token and the name apart. A name that is not signed

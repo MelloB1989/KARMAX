@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/MelloB1989/karma/models"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
@@ -74,7 +75,7 @@ func (sm *SummaryModel) Compact(ctx context.Context, history *models.AIChatHisto
 
 	prompt := "Summarize the following conversation history:\n\n" + sb.String()
 
-	summaryResponse, _, _, err := sm.session.Chat(ctx, prompt)
+	summaryResponse, _, _, err := sm.session.Chat(circle.Own(ctx, circle.ByUpkeep), prompt)
 	if err != nil {
 		return nil, fmt.Errorf("summary model chat: %w", err)
 	}

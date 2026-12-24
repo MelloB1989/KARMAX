@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karma/models"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/tools"
 	anthropic "github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
@@ -380,6 +381,13 @@ func (e *anthropicEngine) warm(ctx context.Context) error {
 //
 // Only a failure of the call itself is retried, with the session's backoff.
 func AskDirect(ctx context.Context, cfg SessionConfig, prompt string) (string, error) {
+	reach := circle.Whole
+	if cfg.Cut {
+		reach = circle.Cut
+	}
+	if err := circle.Allow(ctx, "model "+cfg.Kind, reach); err != nil {
+		return "", err
+	}
 	if !direct(cfg) {
 		return "", errors.New("anthropic: a direct call needs the anthropic provider and a key of its own")
 	}

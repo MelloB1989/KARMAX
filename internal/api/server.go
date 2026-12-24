@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/jevgate"
 
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
@@ -58,6 +59,7 @@ type Server struct {
 	workerToken string
 	// sessionSource and onPaired: see SetSessionSource and SetOnPaired.
 	sessionSource  func(run string) memory.Source
+	sessionCircle  func(run string) (circle.Circle, bool)
 	sessionActor   func(run string) (work.Actor, bool)
 	strictSessions bool
 	onPaired       func(store.Device)
@@ -470,6 +472,10 @@ func (s *Server) SetSessionSource(fn func(run string) memory.Source, strict bool
 	s.sessionSource, s.strictSessions = fn, strict
 }
 
+// SetSessionCircle gives the server whom one run of a session answers now, false
+// when that is not known. Call it before the server starts.
+func (s *Server) SetSessionCircle(fn func(run string) (circle.Circle, bool)) { s.sessionCircle = fn }
+
 // SetSessionActor gives the server the name one run of a session has in the
 // record of live work, false when that run is over. Call it before the server
 // starts; without it no session may use the record.
@@ -489,6 +495,18 @@ func (s *Server) asSession(ctx context.Context, b sessiontoken.Bearer) context.C
 	if b.Session != "" && s.sessionActor != nil {
 		if by, ok := s.sessionActor(b.Session); ok {
 			is.by = by
+		}
+	}
+	// Whom the session answers. A name that proves nothing leaves the request
+	// without a circle, and so without a model or a session to start.
+	switch {
+	case b.Source != nil && b.Source.Operator:
+		ctx = circle.With(ctx, circle.TheOperator)
+	case b.Source != nil && b.Source.Conversation != "":
+		ctx = circle.With(ctx, circle.OfTurn(*b.Source, "", false, false))
+	case b.Session != "" && s.sessionCircle != nil:
+		if c, ok := s.sessionCircle(b.Session); ok {
+			ctx = circle.With(ctx, c)
 		}
 	}
 	return context.WithValue(ctx, sessionCtxKey{}, is)
@@ -538,7 +556,7 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 		if s.token == "" {
 			// Auth disabled entirely (development only) — unrestricted, as
 			// before this change.
-			next(w, r.WithContext(context.WithValue(r.Context(), scopeCtxKey{}, scopeFull)))
+			next(w, r.WithContext(circle.Own(context.WithValue(r.Context(), scopeCtxKey{}, scopeFull), circle.ByApp)))
 			return
 		}
 
@@ -550,7 +568,7 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 
 		switch {
 		case hasBearer && supplied == s.token:
-			next(w, r.WithContext(context.WithValue(r.Context(), scopeCtxKey{}, scopeFull)))
+			next(w, r.WithContext(circle.Own(context.WithValue(r.Context(), scopeCtxKey{}, scopeFull), circle.ByApp)))
 		case hasBearer && s.browserToken != "" && shared == s.browserToken:
 			// r.Pattern is what the mux matched, never what the caller wrote;
 			// it is empty, and so refused, for a request no mux routed.
@@ -979,7 +997,7 @@ func (s *Server) actOnDecision(p store.StoredProposal, decision, note string) er
 				go func() {
 					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 					defer cancel()
-					if _, gerr := ag.Chat(memory.WithSource(ctx, memory.Internal("app")), prompt); gerr != nil {
+					if _, gerr := ag.Chat(circle.Own(memory.WithSource(ctx, memory.Internal("app")), circle.ByApp), prompt); gerr != nil {
 						s.log.Warn("proposal revision failed", zap.String("proposal", id), zap.Error(gerr))
 					}
 				}()

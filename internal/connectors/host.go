@@ -344,7 +344,7 @@ type connectorTool struct {
 
 func (t *connectorTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name:        t.tool.Name,
+		Name: t.tool.Name, StartsNothing: t.tool.StartsNothing,
 		Description: t.tool.Description,
 		Parameters:  t.tool.Parameters,
 	}

@@ -22,7 +22,7 @@ type MemoryForgetTool struct {
 
 func (t *MemoryForgetTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name:        "memory.forget",
+		Name: "memory.forget", StartsNothing: true,
 		Description: "Remove a long-term memory that is wrong, outdated, or superseded, so your memory stays accurate. Pass 'id' to delete a specific entry, or 'query' to find and remove the best-matching memory (other close matches are listed, not deleted). When correcting a fact, forget the stale one and memory.ingest the corrected version.",
 		Parameters: json.RawMessage(`{
 			"type": "object",

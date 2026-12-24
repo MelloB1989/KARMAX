@@ -60,18 +60,21 @@ type Task struct {
 	// Context is the conversation the work needs: what the turn that took
 	// the request knew. Written into the task's brief once.
 	Context string
+	// Circle is whom the turn that made the task answered, as internal/circle
+	// writes it; empty with KARMAX_PEOPLE off, and on tasks from before.
+	Circle string
 }
 
 const taskColumns = `id, agent_id, title, goal, status, session_key, workdir, channel_id, target,
 	progress, reported, last_error, attempts, next_action_at, created_at, updated_at,
-	request_id, context`
+	request_id, context, circle`
 
 func scanTask(row rowScanner) (Task, error) {
 	var t Task
 	var next sql.NullTime
 	if err := row.Scan(&t.ID, &t.AgentID, &t.Title, &t.Goal, &t.Status, &t.SessionKey,
 		&t.Workdir, &t.ChannelID, &t.Target, &t.Progress, &t.Reported, &t.LastError,
-		&t.Attempts, &next, &t.CreatedAt, &t.UpdatedAt, &t.RequestID, &t.Context); err != nil {
+		&t.Attempts, &next, &t.CreatedAt, &t.UpdatedAt, &t.RequestID, &t.Context, &t.Circle); err != nil {
 		return Task{}, err
 	}
 	if next.Valid {
@@ -117,12 +120,12 @@ func prepareTask(t Task) Task {
 
 const insertTaskSQL = `
 INSERT INTO tasks (` + taskColumns + `)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 func taskArgs(t Task) []any {
 	return []any{t.ID, t.AgentID, t.Title, t.Goal, t.Status, t.SessionKey, t.Workdir,
 		t.ChannelID, t.Target, t.Progress, t.Reported, t.LastError,
-		t.Attempts, t.NextActionAt, t.CreatedAt, t.UpdatedAt, t.RequestID, t.Context}
+		t.Attempts, t.NextActionAt, t.CreatedAt, t.UpdatedAt, t.RequestID, t.Context, t.Circle}
 }
 
 // DueTasks returns work that should be picked up now, oldest first.

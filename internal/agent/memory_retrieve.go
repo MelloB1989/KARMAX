@@ -40,7 +40,7 @@ type memoryRetrieveTool struct {
 
 func (t *memoryRetrieveTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name:     "memory.retrieve",
+		Name: "memory.retrieve", StartsNothing: true,
 		ReadOnly: true,
 		Description: "Search long-term memory: past conversations, decisions, facts, people and project context. " +
 			"By default this is a direct search: about a second, no model, and it returns the matching memories with their dates. Use it that way for almost everything, and search again with other words if the first try is thin. " +
@@ -94,7 +94,8 @@ func (t *memoryRetrieveTool) Execute(ctx context.Context, input map[string]any) 
 	stores := t.read(ctx)
 
 	out := map[string]any{"mode": "search"}
-	if truthy(input["agentic"]) {
+	// The agentic path is a model with tools of its own, so it is the operator's.
+	if truthy(input["agentic"]) && !colleague(ctx) {
 		answer, err := t.answer(ctx, stores, query, limit, w, ranged, loc)
 		if err == nil {
 			return tools.SuccessResult(answer), nil

@@ -22,6 +22,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/callarchive"
 	"github.com/MelloB1989/karmax/internal/chatmemory"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/clock"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/comms/slack"
@@ -1320,11 +1321,19 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	})
 	rt.installOperatorMirror(s, waAgentID, rt.messageOperator)
 	peopleOn := people.Mode() == identity.ModeOn
+	circle.SetGate(peopleOn, func(caller string, c circle.Circle, err error) {
+		log.Warn("a model call or a session was refused", zap.String("caller", caller), zap.String("circle", string(c.Kind)), zap.Error(err))
+	})
+	if groups := sharedOperatorChats(chatsOn); peopleOn && len(groups) > 0 {
+		log.Warn("a group is listed among the operator's chats: with KARMAX_PEOPLE=on it is answered as a group, "+
+			"also when the operator writes there, and gets nothing of the operator's", zap.Int("groups", len(groups)))
+	}
 	strict := peopleOn || pack.FromEnv()
 	toolscope.Set(toolscope.Rules{Config: cfg.ForOthers, Memory: strict || memory.ScopesFromEnv() == memory.ScopesOn, People: peopleOn})
 	if apiSrv != nil {
 		apiSrv.SetSessionSource(rt.turnSource, strict)
 		apiSrv.SetSessionActor(rt.runActor)
+		apiSrv.SetSessionCircle(rt.sessionCircle)
 		apiSrv.SetOnPaired(rt.tellPaired)
 	}
 

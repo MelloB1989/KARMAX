@@ -162,22 +162,32 @@ func TestWithCirclesOffAGroupsTurnIsToldAsToday(t *testing.T) {
 	}
 }
 
+// operatorsWork is the payload of work that the operator's own turn started.
+func operatorsWork(t *testing.T, payload map[string]any) map[string]any {
+	t.Helper()
+	circle.SetGate(true, nil)
+	defer circle.SetGate(false, nil)
+	return circle.Carry(circle.Own(t.Context(), circle.ByApp), payload)
+}
+
 // Only events KARMAX starts are the operator's when they name no chat.
 func TestOnlyKarmaxsOwnEventsAreTheOperatorsWithoutAChat(t *testing.T) {
 	a := &Agent{log: zap.NewNop(), circlesOn: true}
 	for name, evt := range map[string]bus.Event{
-		"a timer":          bus.NewEvent(bus.EventTimerFired, "nexus", map[string]any{"prompt": "check"}),
-		"a job":            bus.NewEvent(bus.EventScheduledJob, "nexus", map[string]any{"job_id": "daily"}),
-		"its own webhook":  bus.NewEvent(bus.EventWebhookFired, "nexus", map[string]any{"route": "ci", "body": "done"}),
-		"a delegation":     bus.NewEvent(bus.EventDelegationDone, "nexus", map[string]any{"job_id": "j1"}),
-		"a session's turn": bus.NewEvent(bus.EventHarnessBackgroundTurn, "nexus", map[string]any{}),
+		"a timer":                bus.NewEvent(bus.EventTimerFired, "nexus", map[string]any{"prompt": "check"}),
+		"a job":                  bus.NewEvent(bus.EventScheduledJob, "nexus", map[string]any{"job_id": "daily"}),
+		"its own webhook":        bus.NewEvent(bus.EventWebhookFired, "nexus", map[string]any{"route": "ci", "body": "done", bus.PayloadSenderVerified: true}),
+		"a delegation of theirs": bus.NewEvent(bus.EventDelegationDone, "nexus", operatorsWork(t, map[string]any{"job_id": "j1"})),
 	} {
 		if c := a.circleOf(evt); !c.Own() {
 			t.Errorf("%s is %s, not the operator's", name, c.Kind)
 		}
 	}
 	for name, evt := range map[string]bus.Event{
-		"a user-defined event": bus.NewEvent(bus.EventUserDefined, "nexus", map[string]any{"text": "hi"}),
+		"an unsigned webhook":                        bus.NewEvent(bus.EventWebhookFired, "nexus", map[string]any{"route": "ci", "body": "done"}),
+		"a delegation that does not say whose it is": bus.NewEvent(bus.EventDelegationDone, "nexus", map[string]any{"job_id": "j1"}),
+		"a session's turn":                           bus.NewEvent(bus.EventHarnessBackgroundTurn, "nexus", map[string]any{}),
+		"a user-defined event":                       bus.NewEvent(bus.EventUserDefined, "nexus", map[string]any{"text": "hi"}),
 		"a source naming nobody": bus.NewEvent(bus.EventWebhookFired, "nexus", map[string]any{"source": "slack", "account": "T1",
 			"type": "message", "key": "k1", "summary": "hi"}),
 	} {

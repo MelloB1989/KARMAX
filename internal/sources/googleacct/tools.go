@@ -161,7 +161,7 @@ type accountsTool struct{ base }
 
 func (t *accountsTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "google.accounts",
+		Name: "google.accounts", StartsNothing: true,
 		Description: "List the operator's Google accounts this host can act as for Calendar, Chat and Gmail, " +
 			"how each is reached (gog or gws), and — for any that is signed out — the exact command that fixes it.",
 		Parameters: json.RawMessage(`{"type": "object", "properties": {}}`),
@@ -207,7 +207,7 @@ type sendTool struct{ base }
 
 func (t *sendTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "gchat.send",
+		Name: "gchat.send", StartsNothing: true,
 		Description: "Send a Google Chat message as the operator, from a named Google account. To reply to a message, " +
 			"pass its space and thread (both are in the gchat event's data). To write to a person directly, pass their " +
 			"address as `to` instead of a space. Write in the operator's own voice.",
@@ -260,7 +260,7 @@ type messagesTool struct{ base }
 
 func (t *messagesTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "gchat.messages",
+		Name: "gchat.messages", StartsNothing: true,
 		Description: "Read the latest messages in a Google Chat space, newest first, as a named Google account. " +
 			"Read-only. Each has its resource name, sender (users/… id), sender_name when Google gives one, text, createTime and thread.",
 		Parameters: json.RawMessage(`{
@@ -314,7 +314,7 @@ type respondTool struct{ base }
 
 func (t *respondTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "gcal.respond",
+		Name: "gcal.respond", StartsNothing: true,
 		Description: "Answer a Google Calendar invitation as the operator: accepted, declined or tentative, " +
 			"optionally with a note to the organizer. The event_id and calendar_id are in the gcal event's data.",
 		Parameters: json.RawMessage(`{
@@ -351,7 +351,7 @@ type rescheduleTool struct{ base }
 
 func (t *rescheduleTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "gcal.reschedule",
+		Name: "gcal.reschedule", StartsNothing: true,
 		Description: "Move a Google Calendar event the operator can edit (one they organise) to a new time. " +
 			"Without an end it keeps its length. Guests are sent Google's update unless notify is false. " +
 			"Times are ISO-8601; one without an offset is in the operator's timezone.",
@@ -405,7 +405,7 @@ type createTool struct{ base }
 
 func (t *createTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "gcal.create",
+		Name: "gcal.create", StartsNothing: true,
 		Description: "Create an event on one of the operator's Google Calendars, optionally inviting guests and adding a Meet link. " +
 			"Guests are sent Google's invitation unless notify is false. Times are ISO-8601; one without an offset is in " +
 			"the operator's timezone; without an end the event lasts 30 minutes.",

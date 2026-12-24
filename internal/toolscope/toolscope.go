@@ -245,6 +245,31 @@ func picksAccount(args any) bool {
 	return true
 }
 
+// RefuseTool is Refuse, and then the tool's own word: with the People rule on,
+// one that does not say it starts nothing is the operator's alone, whatever its
+// class and whatever the config lifts.
+func RefuseTool(ctx context.Context, m tools.ToolManifest, input map[string]any) string {
+	if why := Refuse(ctx, m.Name, input); why != "" {
+		return why
+	}
+	return RefuseStart(ctx, m)
+}
+
+// RefuseStart is why a turn that answers somebody else may not call a tool that
+// does not say it starts nothing, or "".
+func RefuseStart(ctx context.Context, m tools.ToolManifest) string {
+	if current().People && !m.StartsNothing && answersAnother(memory.AskerFrom(ctx)) {
+		return startsRefusal
+	}
+	return ""
+}
+
+const startsRefusal = "this tool can start code, a model or a session, so it is only for the operator"
+
+// OfferedTool is Offered for a tool that says it starts nothing; no other is
+// shown to somebody else.
+func OfferedTool(m tools.ToolManifest) bool { return m.StartsNothing && Offered(m.Name) }
+
 // Offered reports whether a session that answers only somebody other than the
 // operator is shown the tool at all: one that some call of it could pass. What
 // can only be refused to them (the operator's data, what cannot be cut to an

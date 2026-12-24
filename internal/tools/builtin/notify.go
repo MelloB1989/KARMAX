@@ -15,7 +15,7 @@ type NotifyTool struct{}
 
 func (t *NotifyTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name:        "notify.send",
+		Name: "notify.send", StartsNothing: true,
 		Description: "Send a desktop notification",
 		Parameters: json.RawMessage(`{
 			"type": "object",

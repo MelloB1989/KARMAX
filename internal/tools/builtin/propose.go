@@ -37,7 +37,7 @@ func (t *ProposeTool) policy() policy.Policy {
 
 func (t *ProposeTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name:        "propose",
+		Name: "propose", StartsNothing: true,
 		Description: t.description(),
 		Parameters: json.RawMessage(`{
 			"type": "object",

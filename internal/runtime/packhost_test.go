@@ -448,7 +448,7 @@ func TestTheJournalSaysWhoAskedInTheApp(t *testing.T) {
 			t.Errorf("%s: %v %s", body, err, row)
 		}
 	}
-	turn, ok, err := st.AgentTurnByEvent(rt.chatRequest("c1", "hello").ID)
+	turn, ok, err := st.AgentTurnByEvent(rt.chatRequest(t.Context(), "c1", "hello").ID)
 	if err != nil || !ok {
 		t.Fatal(ok, err)
 	}

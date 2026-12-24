@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/chatmemory"
+	"github.com/MelloB1989/karmax/internal/circle"
+	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/sources"
@@ -258,7 +260,13 @@ func (rt *KarmaxRuntime) harnessExtract(ctx context.Context, key, prompt string)
 		return "", errors.New("the harness is off")
 	}
 	defer rt.harness.Close(key)
-	turn, err := rt.harness.Send(ctx, key, "extract", prompt)
+	send := rt.harness.Send
+	if rt.circles != nil {
+		// A batch is somebody's chat, so what reads it has no tool.
+		ctx, send = circle.Own(ctx, circle.ByUpkeep), rt.circles.cut
+		defer rt.harness.Close(key + harness.ConfinedMark + "cut")
+	}
+	turn, err := send(ctx, key, "extract", prompt)
 	if err != nil {
 		return "", err
 	}

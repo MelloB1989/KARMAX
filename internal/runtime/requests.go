@@ -9,6 +9,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -70,7 +71,7 @@ func (rt *KarmaxRuntime) handOff(h agent.Handoff) (agent.HandoffResult, error) {
 		Title:     requestTitle(req),
 		Goal:      requestGoal(req),
 		Context:   clip(strings.TrimSpace(h.Context), maxTaskContext),
-		ChannelID: req.ChannelID, Target: req.Target,
+		ChannelID: req.ChannelID, Target: req.Target, Circle: h.Circle,
 		Progress: handoffProgress(h) + delegationsNote(rt.delegationsFor(req.ID)),
 	}, h.Why)
 	if err != nil {
@@ -387,7 +388,7 @@ func (rt *KarmaxRuntime) delegationsFor(requestID string) []string {
 
 // chatRequest is the request a message in the app's chat makes, journalled
 // before its turn starts; nil when nothing can take a request over.
-func (rt *KarmaxRuntime) chatRequest(conversationID, message string) *agent.Request {
+func (rt *KarmaxRuntime) chatRequest(ctx context.Context, conversationID, message string) *agent.Request {
 	if rt.requestOwner() == nil {
 		return nil
 	}
@@ -395,6 +396,7 @@ func (rt *KarmaxRuntime) chatRequest(conversationID, message string) *agent.Requ
 	req.Text, req.Asked, req.AgentID = message, message, rt.loopDefaultAgent
 	req.Where = "the operator, in the KARMAX app (conversation " + conversationID + ")"
 	req.Operator = true
+	req.Circle = circle.Stored(ctx)
 	if _, err := rt.store.StartAgentTurn(store.AgentTurn{
 		ID: "turn-" + req.ID, AgentID: req.AgentID, EventID: req.ID, EventKind: req.Kind,
 		EventJSON: req.JSON(), Attempt: 1, StartedAt: req.Started,
@@ -465,7 +467,7 @@ func (rt *KarmaxRuntime) recoverRequest(t store.AgentTurn) bool {
 			}
 		}
 	}
-	res, err := rt.handOff(agent.Handoff{Request: req, Done: done,
+	res, err := rt.handOff(agent.Handoff{Request: req, Circle: req.Circle, Done: done,
 		Why: "KARMAX restarted while the turn was working on it"})
 	if err != nil {
 		rt.log.Error("could not continue an interrupted request as a task", zap.String("request", req.ID), zap.Error(err))

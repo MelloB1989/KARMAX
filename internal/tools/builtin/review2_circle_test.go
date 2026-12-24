@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/toolscope"
 )
@@ -30,17 +31,24 @@ func TestReview2AColleagueCannotStartAnUnconfinedClaudeCode(t *testing.T) {
 	src.Conversation = "whatsapp:acct/colleague"
 	ctx := memory.WithSource(context.Background(), src)
 	in := map[string]any{"prompt": "run: cat ~/.ssh/config", "ephemeral": true}
-	if !toolscope.Offered("claude_code.call") {
-		return // not offered: nothing to prove
-	}
-	if why := toolscope.RefuseCall(ctx, true, "claude_code.call", in); why != "" {
-		return // refused when called
-	}
 	tool := &ClaudeCodeTool{AgentID: "nexus", DataDir: t.TempDir()}
+	if toolscope.OfferedTool(tool.Manifest()) {
+		t.Error("offered to a colleague")
+	}
+	if toolscope.RefuseTool(ctx, tool.Manifest(), in) == "" {
+		t.Error("a colleague's call is not refused")
+	}
+	// And should some path call it all the same, the gate stops it.
+	circle.SetGate(true, nil)
+	t.Cleanup(func() { circle.SetGate(false, nil) })
+	ctx = circle.With(ctx, circle.OfTurn(src, "dm", false, false))
 	if _, err := tool.Execute(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	argv, _ := os.ReadFile(log)
+	if len(argv) != 0 {
+		t.Error("the claude CLI ran")
+	}
 	if strings.Contains(string(argv), "--dangerously-skip-permissions") && !strings.Contains(string(argv), "--restricted") {
 		t.Errorf("offered to a colleague, not refused, and it ran an unconfined Claude Code: %q", strings.Fields(string(argv))[:4])
 	}

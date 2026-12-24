@@ -176,6 +176,15 @@ func (r *taskRounds) done(id string) {
 
 // runTaskRound gives one task one turn of attention.
 func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
+	ctx, own := rt.taskCircle(ctx, task)
+	if !own {
+		rt.log.Warn("a task was not run: nothing says the operator's own work made it", zap.String("task", task.ID))
+		_ = rt.store.UpdateTask(task.ID, store.TaskUpdate{Status: store.TaskBlocked,
+			LastError: "a task runs with a shell, and nothing says that the operator's own work made this one"})
+		_ = rt.tellOperator("A task was stopped: "+clip(task.Title, 120), "KARMAX cannot tell that you asked for this task, "+
+			"so it does not run it. Tasks from before KARMAX_PEOPLE was turned on are stopped too. If you want it, ask for it again.")
+		return
+	}
 	if task.Attempts >= maxTaskRounds {
 		rt.log.Error("giving up on a task that will not finish",
 			zap.String("task", task.ID), zap.String("title", task.Title),

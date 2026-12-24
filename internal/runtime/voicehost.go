@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/MelloB1989/karma/models"
 	"github.com/MelloB1989/karmax/internal/agent"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/memory"
@@ -154,6 +156,8 @@ type voiceBrain struct {
 	session voiceSession
 	// source is who is on the phone, for what the call reads and teaches.
 	source memory.Source
+	// who is the circle of the call: the operator, or the person on the phone.
+	who circle.Circle
 	// lookup and brief power pre-answer retrieval: memory relevant to the
 	// utterance is fetched BEFORE the model runs — a millisecond store search —
 	// so most questions answer in one pass instead of model → tool → model.
@@ -279,6 +283,28 @@ func plainGreeting(name string, operator bool) string {
 	return "Hello, this is " + name + ". How can I help?"
 }
 
+// whose is ctx with who is on the phone.
+func (b *voiceBrain) whose(ctx context.Context) context.Context {
+	ctx = memory.WithSource(ctx, b.source)
+	if !circle.Gated() {
+		return ctx
+	}
+	if b.operator {
+		return circle.Own(ctx, circle.ByCall)
+	}
+	return circle.With(ctx, b.who)
+}
+
+// callCircle is the circle of somebody else on the phone. A caller who hides
+// their number is told apart by the call.
+func callCircle(call voice.Call, src memory.Source) circle.Circle {
+	id := strings.TrimSpace(call.Peer)
+	if id == "" {
+		id = "call/" + call.CallID
+	}
+	return circle.Circle{Kind: circle.Person, Conversation: "voice:" + id, Source: src}
+}
+
 // openFromBrief has the model open an outbound call from its brief.
 // The bool says the opening was already spoken as it streamed.
 func (b *voiceBrain) openFromBrief(ctx context.Context) (string, bool) {
@@ -286,7 +312,7 @@ func (b *voiceBrain) openFromBrief(ctx context.Context) (string, bool) {
 	defer cancel()
 	ts := b.startStream(ctx)
 	defer b.session.SetTurnStream(nil)
-	text, _, _, err := b.session.Chat(memory.WithSource(ctx, b.source), "You placed this phone call and the person has just picked up. "+
+	text, _, _, err := b.session.Chat(b.whose(ctx), "You placed this phone call and the person has just picked up. "+
 		"Nothing has been said yet. Reason for the call: "+b.callBrief+"\n\nSay your opening line now: "+
 		"one or two short spoken sentences that get to the point of the call.")
 	ts.Flush()
@@ -362,7 +388,7 @@ func (b *voiceBrain) Greeting(ctx context.Context, peer string) string {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
-			if err := prime(ctx); err != nil {
+			if err := prime(b.whose(ctx)); err != nil {
 				b.log.Warn("voice: could not warm the call's session", zap.Error(err))
 			}
 		}()
@@ -393,7 +419,7 @@ func (b *voiceBrain) Answer(ctx context.Context, u voice.Utterance) (voice.Reply
 	said := b.withAbandoned(u.Text)
 	b.noteTalk("caller", u.Text)
 	modelStart := time.Now()
-	text, calls, _, err := b.session.Chat(memory.WithSource(ctx, b.source), withOverheard(said, u.Overheard))
+	text, calls, _, err := b.session.Chat(b.whose(ctx), withOverheard(said, u.Overheard))
 	if ctx.Err() != nil {
 		// Abandoned for a newer utterance: undo the half turn and carry its words into the next one.
 		b.session.SetHistory(before)
@@ -918,7 +944,7 @@ type voiceHangupTool struct{ brain *voiceBrain }
 
 func (t *voiceHangupTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "call.hangup",
+		Name: "call.hangup", StartsNothing: true,
 		Description: "End this call once your current reply has been spoken. Call it in the same " +
 			"turn as your goodbye, when the caller has said bye, that's all, hang up, or is clearly done.",
 		Parameters: json.RawMessage(`{"type":"object","properties":{}}`),
@@ -1033,7 +1059,7 @@ func (b *voiceBrain) runDelegation(request, label string) {
 	defer b.track(label)()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	out, err := b.delegate(ctx, b.handoff(request))
+	out, err := b.delegate(b.whose(ctx), b.handoff(request))
 	var text string
 	switch {
 	case err != nil:
@@ -1201,6 +1227,7 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 		// else reads.
 		brain := &voiceBrain{
 			source:    src,
+			who:       callCircle(call, src),
 			notices:   make(chan voice.Reply, 4),
 			tags:      call.Tags,
 			late:      make(chan []string, 1),
@@ -1216,7 +1243,7 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 			// The orchestrator's own turn, with its own tools — the difference
 			// between the brain that talks and the agent that does.
 			delegate: func(ctx context.Context, request string) (string, error) {
-				out, _, err := a.ChatDetailed(memory.WithSource(ctx, src), request, nil)
+				out, _, err := a.ChatDetailed(ctx, request, nil)
 				return out, err
 			},
 		}
@@ -1242,8 +1269,14 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 				sessionsNote = voiceSessionsPrompt
 			}
 		}
+		if circle.Gated() && !operator {
+			// With KARMAX_PEOPLE on, somebody else on the phone gets only the
+			// tools that start nothing: no agent turn, no task.
+			voiceTools = slices.DeleteFunc(voiceTools, func(t tools.Tool) bool { return !t.Manifest().StartsNothing })
+		}
 		session := karmahelper.NewSession(karmahelper.SessionConfig{
 			Kind:         "voice",
+			Cut:          !operator, // its brief is about them, and its history is the call
 			Provider:     m.provider,
 			Model:        m.model,
 			SystemPrompt: callPrompt(call.Tags, voiceName, operatorOnly(operator, rt.voiceManner().Persona)) + sessionsNote,
@@ -1422,7 +1455,7 @@ type voiceMemoryLookup struct {
 
 func (t *voiceMemoryLookup) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "memory.lookup",
+		Name: "memory.lookup", StartsNothing: true,
 		Description: "Search the operator's memory by keyword — fast enough for a phone call. " +
 			"Use a couple of distinctive words (a name, a project), not a sentence.",
 		Parameters: json.RawMessage(`{

@@ -2,13 +2,13 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/MelloB1989/karma/models"
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/circle"
-	"github.com/MelloB1989/karmax/internal/sources"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
@@ -28,23 +28,6 @@ func (a *Agent) circles() bool {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return a.circlesOn
-}
-
-// ours are the events KARMAX starts itself: a timer, a job, a finished
-// delegation, its own sessions and agents, a webhook to one of its own routes
-// that no source decodes. Only these are the operator's when they name no
-// chat. A list, so that a new kind is nobody's until it is put here.
-func ours(evt bus.Event) bool {
-	switch evt.Kind {
-	case bus.EventTimerFired, bus.EventScheduledJob, bus.EventDelegationDone, bus.EventHarnessBackgroundTurn,
-		bus.EventAgentMessage, bus.EventSystemCritical:
-		return true
-	case bus.EventWebhookFired:
-		_, src := sources.FromBusEvent(evt)
-		named, _ := evt.Payload["source"].(string)
-		return !src && strings.TrimSpace(named) == ""
-	}
-	return false
 }
 
 // turnCircle is whose a turn about evt is, decided once at its start; ok is
@@ -127,11 +110,51 @@ func colleague(ctx context.Context) bool {
 	return ok && !c.Own()
 }
 
-// cantNowBrain answers another circle's turn when no session of its own can
-// run: the fixed words, never the operator's session.
-type cantNowBrain struct{}
+// chatForAnother is a chat turn (a loop's ask) that answers another person or
+// group: in a session of their own, told only what they may be, with no tools
+// lent, nothing journalled as the operator's request and nothing kept in the
+// operator's conversation. When no session can take it the caller gets an
+// error, never the fixed words as if they were an answer.
+func (a *Agent) chatForAnother(ctx context.Context, text string) (string, []karmahelper.ToolCallRecord, error) {
+	who, _ := circle.From(ctx)
+	ctx = circle.Asking(WithRequest(ctx, nil))
+	dyn := told(who, true, "buildIdentityContext", a.buildIdentityContext) + told(who, true, "buildTimeContext", a.buildTimeContext)
+	response, calls, err := a.brainForAnother().ProcessMessageWithheld(WithTurnContext(ctx, dyn), text, nil, nil)
+	if err != nil {
+		return "", calls, fmt.Errorf("chat: %w", err)
+	}
+	response = cleanOutboundResponse(response)
+	if response == circle.CantNow || strings.TrimSpace(response) == "" {
+		return "", calls, fmt.Errorf("chat: %w", circle.ErrCantNow)
+	}
+	return response, calls, nil
+}
 
-func (cantNowBrain) ProcessMessageWithheld(context.Context, string, []tools.Tool, map[string]bool) (string, []karmahelper.ToolCallRecord, error) {
+// brainForAnother answers a turn of another person or group: only a harness
+// session of its own does. Without the harness there is none, and the API
+// session is the operator's.
+func (a *Agent) brainForAnother() Brain {
+	a.mu.RLock()
+	hb := a.harnessBrain
+	a.mu.RUnlock()
+	if hb == nil {
+		return cantNowBrain{a}
+	}
+	return hb
+}
+
+// cantNowBrain answers another circle's turn when no session of its own can
+// run: the fixed words, never the operator's session, and once to each.
+type cantNowBrain struct{ a *Agent }
+
+func (b cantNowBrain) ProcessMessageWithheld(ctx context.Context, _ string, _ []tools.Tool, _ map[string]bool) (string, []karmahelper.ToolCallRecord, error) {
+	if circle.IsAsking(ctx) {
+		return "", nil, circle.ErrCantNow
+	}
+	c, _ := circle.From(ctx)
+	if b.a != nil && !b.a.cantNow.First(c) {
+		return "", nil, nil // they were told
+	}
 	return circle.CantNow, nil, nil
 }
 func (cantNowBrain) SetTurnContext(string)             {}

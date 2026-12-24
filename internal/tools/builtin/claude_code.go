@@ -13,6 +13,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/browser"
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/chatlog"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/fsscope"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/memory"
@@ -250,7 +251,7 @@ func (t *ClaudeCodeTool) Execute(ctx context.Context, input map[string]any) (too
 			// things were done depends on whose work it is.
 			input = memory.CarrySource(ctx, input)
 		}
-		return t.startBackground(input, prompt), nil
+		return t.startBackground(circle.Carry(ctx, input), prompt), nil
 	}
 	return t.run(ctx, input, prompt)
 }
@@ -452,6 +453,9 @@ func (t *ClaudeCodeTool) run(ctx context.Context, input map[string]any, prompt s
 // so harness.stop has something to find and cancel. It is deliberately not
 // sessionID: sessionID may be a freshly minted uuid the caller never saw.
 func (t *ClaudeCodeTool) runCLIOnce(ctx context.Context, workingDir, prompt, sessionID string, resuming, ephemeral bool, registryKey string) ([]byte, error) {
+	if err := circle.Allow(ctx, "claude_code.call", circle.Whole); err != nil {
+		return []byte(err.Error()), err
+	}
 	// How the harness is allowed to use its tools, which depends on whether the
 	// operator has said anything about what it may touch.
 	//

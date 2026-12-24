@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/google/uuid"
@@ -103,6 +104,9 @@ func (t *ClaudeCodeTool) runDelegation(jobID string, input map[string]any, promp
 	// point of running this after the turn is over.
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
+	if c, ok := circle.Carried(input); ok {
+		ctx = circle.With(ctx, c)
+	}
 	if memory.HowtosFromEnv() {
 		if _, ok := input[memory.PayloadSource]; ok {
 			ctx = memory.WithSource(ctx, memory.SourceOf(bus.Event{Kind: bus.EventTimerFired, Payload: input}))
@@ -140,6 +144,7 @@ func (t *ClaudeCodeTool) runDelegation(jobID string, input map[string]any, promp
 		}
 	}
 	payload["status"] = status
+	payload = circle.Carry(ctx, payload)
 	if t.Publish == nil {
 		return
 	}
