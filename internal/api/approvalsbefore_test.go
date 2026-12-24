@@ -13,8 +13,9 @@ import (
 )
 
 // What was approved before runs were kept, and is not done, is not known to be
-// done or not: it is never run, and the operator is told once, in one message,
-// however many KARMAX processes start on the same database.
+// done or not: it is never run, and the operator is told in one message before
+// it is marked, so that a process that stops between the two tells again; one
+// that reads it after it was marked does not.
 func TestWhatWasApprovedBeforeRunsWereKeptIsUnknown(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "k.db")
 	open := func() *Server {
@@ -51,6 +52,10 @@ func TestWhatWasApprovedBeforeRunsWereKeptIsUnknown(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			told = append(told, text)
+			// Told first, then marked: told twice is better than never.
+			if now, err := first.store.GetProposal(p.ID); err != nil || now.RunState != "" {
+				t.Errorf("%s was marked %q before the operator was told", p.ID, now.RunState)
+			}
 		})
 	}
 	var wg sync.WaitGroup
@@ -69,8 +74,13 @@ func TestWhatWasApprovedBeforeRunsWereKeptIsUnknown(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	mu.Lock()
 	defer mu.Unlock()
-	if len(told) != 1 || !strings.Contains(told[0], "Pay a") || !strings.Contains(told[0], "Pay b") {
-		t.Errorf("told %q", told)
+	if len(told) == 0 {
+		t.Error("the operator was never told")
+	}
+	for _, text := range told {
+		if !strings.Contains(text, "Pay a") || !strings.Contains(text, "Pay b") {
+			t.Errorf("told %q", told)
+		}
 	}
 	for _, r := range watched {
 		r.mu.Lock()
