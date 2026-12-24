@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
 )
 
@@ -53,7 +54,7 @@ type Outgoing struct {
 }
 
 // askOperator ends the refusal after a send nothing can tell of.
-const askOperator = "ask the operator; it goes out again only when their answer asks for it, marked repeat: true with their exact words as operator_words"
+const askOperator = "ask the operator; it goes out again only when their answer asks for it, marked repeat: true with their exact, whole sentence as operator_words"
 
 // howToRepeat ends the refusal of a repeat: what to do when it is wanted.
 const howToRepeat = "; if the person asked for it again, send it once more marked as a repeat (repeat: true)"

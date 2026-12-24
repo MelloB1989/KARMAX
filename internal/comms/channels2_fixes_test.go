@@ -25,48 +25,54 @@ func nextNotice(t *testing.T, s *store.Store) {
 	}
 }
 
-// After a lost send only the operator's own words, said since, let a repeat
-// out unseen.
-func TestARepeatAfterALostSendNeedsTheOperatorsWords(t *testing.T) {
-	const said = "Did it arrive?\n> send it twice\nIf not, please send it again."
+// Only a whole sentence of the operator's own, said since, asks for a repeat.
+func TestWhatAsksForARepeat(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_SEND_ONCE", "1")
+	const said = "Did it arrive?\n> send it twice\nIf not, please send it again. At 3.30 I leave."
+	lost := time.Now().Add(-time.Minute)
 	for name, c := range map[string]struct {
-		ctx  context.Context
-		goes bool
+		said, quoted string
+		at           time.Time
+		asks         bool
 	}{
-		"only marked":             {WithRepeatFor(context.Background(), "the operator wants it"), false},
-		"case and spaces":         {operatorAsks(said, "Send it  again."), true},
-		"asked for":               {operatorAsks(said, "please send it again."), true},
-		"no words quoted":         {operatorAsks(said, ""), false},
-		"words never said":        {operatorAsks(said, "send it now"), false},
-		"words they quoted":       {operatorAsks(said, "send it twice"), false},
-		"one word of many":        {operatorAsks(said, "please"), false},
-		"the whole message":       {operatorAsks("Resend", "resend"), true},
-		"part of a word":          {operatorAsks("do not resend it again", "send it again"), false},
-		"nobody's turn":           {WithOperatorSaid(operatorAsks(said, "please send it again."), nil), false},
-		"said before it was lost": {WithOperatorSaid(operatorAsks(said, "please send it again."), []Said{{Text: said, At: time.Now().Add(-time.Hour)}}), false},
+		"a sentence":              {said, "If not, please send it again.", time.Now(), true},
+		"case, spaces, marks":     {said, "if not,  please send it again", time.Now(), true},
+		"the whole message":       {"Resend", "resend", time.Now(), true},
+		"no words quoted":         {said, "", time.Now(), false},
+		"words never said":        {said, "send it now", time.Now(), false},
+		"words they quoted":       {said, "send it twice", time.Now(), false},
+		"part of a sentence":      {said, "please send it again", time.Now(), false},
+		"the opposite, cut":       {"Do not send it again", "send it again", time.Now(), false},
+		"nobody's turn":           {"", "send it again", time.Now(), false},
+		"said before it was lost": {"send it again", "send it again", lost.Add(-time.Second), false},
 	} {
-		for _, later := range []bool{false, true} {
-			m, _, s := twoRuns(t)
-			p, err := m.Begin(context.Background(), owed)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_ = p.Sending()
-			p.Done(ErrUnknownOutcome)
-			if later {
-				if name == "said before it was lost" {
-					continue // two hours later it was said after
-				}
-				pastTheWire(t, s)
-			}
-			_, err = m.Begin(c.ctx, owed)
-			if (err == nil) != c.goes {
-				t.Errorf("%s, later %v: %v", name, later, err)
-			}
-			if err != nil && strings.Contains(err.Error(), "do not send it again yet") == strings.Contains(err.Error(), "repeat: true") {
-				t.Errorf("%s, later %v: the refusal says two things or none: %v", name, later, err)
-			}
+		ctx := WithOperatorSaid(operatorAsks("", c.quoted), []Said{{Text: c.said, At: c.at}})
+		if got := askedInWords(ctx, lost); got != c.asks {
+			t.Errorf("%s: asked %v, want %v", name, got, c.asks)
 		}
+	}
+}
+
+// After a lost send a repeat that is only marked is refused, at once and
+// later, and the refusal says one thing; one asked for in words goes out.
+func TestARepeatAfterALostSendNeedsTheOperatorsWords(t *testing.T) {
+	m, _, s := twoRuns(t)
+	p, err := m.Begin(context.Background(), owed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = p.Sending()
+	p.Done(ErrUnknownOutcome)
+	marked := WithRepeatFor(context.Background(), "the operator wants it")
+	if _, err = m.Begin(marked, owed); err == nil || !strings.Contains(err.Error(), "do not send it again yet") || strings.Contains(err.Error(), "repeat: true") {
+		t.Errorf("at once: %v", err)
+	}
+	pastTheWire(t, s)
+	if _, err = m.Begin(marked, owed); err == nil || strings.Contains(err.Error(), "do not send it again yet") || !strings.Contains(err.Error(), "operator_words") {
+		t.Errorf("later: %v", err)
+	}
+	if _, err = m.Begin(operatorAsks("send it again", "send it again"), owed); err != nil {
+		t.Errorf("asked for in words: %v", err)
 	}
 }
 

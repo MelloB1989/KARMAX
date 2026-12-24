@@ -52,7 +52,7 @@ func RepeatParam(tool string, params json.RawMessage) json.RawMessage {
 		"description": "Set only when the person asked for this same message again, or wants it sent although an earlier try may have arrived: an identical message is otherwise refused as a double."}
 	props["repeat_reason"] = map[string]any{"type": "string", "description": "With repeat: who asked for it again, and why."}
 	props["operator_words"] = map[string]any{"type": "string",
-		"description": "With repeat, after a send whose outcome is unknown: the operator's own words asking for it again, copied exactly from the message this turn answers. They are checked."}
+		"description": "With repeat, after a send whose outcome is unknown: the operator's own whole sentence asking for it again, copied exactly from the message this turn answers. They are checked."}
 	schema["properties"] = props
 	raw, err := json.Marshal(schema)
 	if err != nil {
@@ -117,13 +117,14 @@ func WithOperatorSaid(ctx context.Context, said []Said) context.Context {
 }
 
 // askedInWords reports whether the operator asked for a repeat after a lost
-// send: the words quoted for it stand in a message of theirs that this turn
-// answers, sent after it. Lines they quoted from somebody else do not count,
-// nor does a single word out of a longer message.
+// send: the words quoted for it are a whole sentence, or all, of a message of
+// theirs that this turn answers, sent after it. A part of a sentence may say
+// the opposite ("do not send it again"), and a line they quoted is somebody
+// else's: neither counts.
 func askedInWords(ctx context.Context, lost time.Time) bool {
 	quoted, _ := ctx.Value(quotedKey{}).(string)
-	want := strings.Fields(strings.ToLower(quoted))
-	if len(want) == 0 {
+	want := strings.Join(sentences(quoted), " ")
+	if want == "" {
 		return false
 	}
 	said, _ := ctx.Value(saidKey{}).([]Said)
@@ -134,17 +135,39 @@ func askedInWords(ctx context.Context, lost time.Time) bool {
 		var own []string
 		for _, line := range strings.Split(s.Text, "\n") {
 			if !strings.HasPrefix(strings.TrimSpace(line), ">") {
-				own = append(own, strings.Fields(strings.ToLower(line))...)
+				own = append(own, sentences(line)...)
 			}
 		}
-		if len(want) == 1 && len(own) != 1 {
-			continue
-		}
-		if strings.Contains(" "+strings.Join(own, " ")+" ", " "+strings.Join(want, " ")+" ") {
+		if strings.Join(own, " ") == want {
 			return true
+		}
+		for _, one := range own {
+			if one == want {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// sentences is a line's sentences, in lower case, without the marks that end
+// them and with single spaces.
+func sentences(line string) (out []string) {
+	const ends = ".!?…।"
+	var words []string
+	for _, w := range strings.Fields(strings.ToLower(line)) {
+		bare := strings.TrimRight(w, ends)
+		if bare != "" {
+			words = append(words, bare)
+		}
+		if bare != w && len(words) > 0 {
+			out, words = append(out, strings.Join(words, " ")), nil
+		}
+	}
+	if len(words) > 0 {
+		out = append(out, strings.Join(words, " "))
+	}
+	return out
 }
 
 // repeatReason is what the ledger keeps of a repeat: the reason given, or the

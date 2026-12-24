@@ -50,7 +50,7 @@ func TestReviewARepeatAskedForAfterAnUnknownOutcomeGoesOut(t *testing.T) {
 	}
 	p.Done(ErrUnknownOutcome)
 	pastTheWire(t, s)
-	if _, err := m.Begin(operatorAsks("Please send it again", "send it again"), mail); err != nil {
+	if _, err := m.Begin(operatorAsks("Please send it again", "please send it again"), mail); err != nil {
 		t.Errorf("asked for again on purpose, 30 minutes later: %v", err)
 	}
 }

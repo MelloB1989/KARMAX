@@ -98,7 +98,7 @@ func TestTheLedgerKeepsWhyARepeatWasSent(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.Done(io.EOF)
-	ctx := WithTurn(WithRepeatFor(operatorAsks("it never came, resend it", "resend it"), "the operator saw nothing arrive"), "turn-7")
+	ctx := WithTurn(WithRepeatFor(operatorAsks("It never came. Resend it", "resend it"), "the operator saw nothing arrive"), "turn-7")
 	p, err = m.Begin(ctx, mail)
 	if err != nil {
 		t.Fatalf("asked for again right after a lost send: %v", err)
