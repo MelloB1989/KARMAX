@@ -30,14 +30,21 @@ import (
 
 // bootSwitches are every rollout switch in the code, on.
 var bootSwitches = map[string]string{
-	"KARMAX_PEOPLE":          "on",
-	"KARMAX_MEMORY_SCOPES":   "on",
-	"KARMAX_MEMORY_PACK":     "on",
-	"KARMAX_MEMORY_FACTS":    "on",
-	"KARMAX_MEMORY_SKILLS":   "1",
-	"KARMAX_WORK":            "on",
-	"KARMAX_COALESCE":        "2s",
-	"KARMAX_COALESCE_SHADOW": "",
+	"KARMAX_PEOPLE":           "on",
+	"KARMAX_MEMORY_SCOPES":    "on",
+	"KARMAX_MEMORY_PACK":      "on",
+	"KARMAX_MEMORY_FACTS":     "on",
+	"KARMAX_MEMORY_SKILLS":    "1",
+	"KARMAX_WORK":             "on",
+	"KARMAX_COALESCE":         "2s",
+	"KARMAX_COALESCE_SHADOW":  "",
+	"KARMAX_WORK_CLAIMS":      "1",
+	"KARMAX_WORK_UNSURE":      "on",
+	"KARMAX_COMMS_REVISIONS":  "1",
+	"KARMAX_COMMS_SEND_ONCE":  "1",
+	"KARMAX_MEMORY_RECONCILE": "1",
+	"KARMAX_MEMORY_CAPTURE":   "1",
+	"KARMAX_MEMORY_OUTBOX":    "1",
 }
 
 // bootSnapshot is what a booted runtime had.
@@ -106,8 +113,8 @@ func TestEverythingOffIsAsIntegrationWas(t *testing.T) {
 	}
 }
 
-// mergedRoutes are the routes own-sessions brings, from track Q, that the
-// runtime registers whatever its switches say. With them off each answers
+// mergedRoutes are the routes own-sessions brings, from track Q, and the one
+// routing-3 brings (settle), that the runtime registers whatever its switches say. With them off each answers
 // that it is off or not wired, and changes nothing (see the report).
 var mergedRoutes = []string{
 	"GET /api/jev",                // the decision model's statistics, read only
@@ -115,6 +122,7 @@ var mergedRoutes = []string{
 	"POST /api/work/dismiss",      // work API; off with KARMAX_WORK
 	"POST /api/work/install/take", // work API; off with KARMAX_WORK
 	"POST /api/work/routes/mark",  // routing review; off with KARMAX_WORK
+	"POST /api/work/settle",       // routing-3: where an unsure event belongs; off with KARMAX_WORK
 }
 
 func minus(a, b []string) []string {

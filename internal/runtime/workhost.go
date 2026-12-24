@@ -18,6 +18,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/internal/work"
+	"github.com/MelloB1989/karmax/internal/workclaim"
 	"github.com/MelloB1989/karmax/internal/workroute"
 	"go.uber.org/zap"
 )
@@ -41,7 +42,10 @@ const (
 type workHost struct {
 	once   sync.Once
 	engine *work.Engine
-	asks   *workProposals // nil while the record is off
+	asks   *workProposals  // nil while the record is off
+	desk   *workclaim.Desk // nil unless claims are enforced (workdesk.go)
+	ctx    context.Context // the daemon's, for what outlives a call
+	turns  workTurns       // the turns given to the orchestrator, by item
 }
 
 // workRecord is the record of live work, for everything in the daemon that
@@ -58,7 +62,10 @@ func (rt *KarmaxRuntime) workRecord() *work.Engine {
 		if h.engine.Status().Mode == work.Off {
 			return
 		}
-		h.asks = &workProposals{st: rt.store, svc: h.engine, log: log, now: time.Now, agent: rt.loopDefaultAgent,
+		if h.engine.Status().Mode == work.On && h.engine.Status().Claims {
+			h.desk = workclaim.New(h.engine, rt.store, workclaim.Options{Hands: workOwners{rt}, Handled: rt.turnOf, Busy: rt.workBusy, Log: log})
+		}
+		h.asks = &workProposals{st: rt.store, svc: h.engine, desk: h.desk, log: log, now: time.Now, agent: rt.loopDefaultAgent,
 			own: rt.fromOperator, account: rt.operatorAccount, gap: rt.approvalGap}
 	})
 	return h.engine
@@ -116,9 +123,19 @@ func (rt *KarmaxRuntime) startWork(ctx context.Context) {
 	if gap := asks.gap(); gap != "" {
 		log.Warn("nobody can approve a change to the record of work: " + gap)
 	}
+	policy, unread := workPolicy(os.Getenv)
+	if len(unread) > 0 {
+		log.Warn("work: settings that cannot be read are left as tuned", zap.Strings("settings", unread))
+	}
+	if idle := workIdle(policy, st.Claims && rt.workDesk().On()); len(idle) > 0 {
+		log.Warn("work: settings that do nothing as set", zap.Strings("settings", idle))
+		if rt.api != nil {
+			rt.api.SetWorkIdle(idle)
+		}
+	}
 	router := workroute.New(svc, rt.store, workroute.Options{
 		Decide: rt.workDecider(log), Words: workWords(rt.store), Filter: workFilter,
-		Model: strings.TrimSpace(os.Getenv("KARMAX_WORK_MODEL")), Log: log,
+		Model: strings.TrimSpace(os.Getenv("KARMAX_WORK_MODEL")), Log: log, Policy: policy,
 	})
 	log.Info("placing events on work items", zap.String("mode", string(st.Mode)), zap.Int("calls_per_day", workroute.CallsPerDay))
 	if st.Mode == work.On && rt.agents != nil {
@@ -127,9 +144,26 @@ func (rt *KarmaxRuntime) startWork(ctx context.Context) {
 		}
 	}
 	go router.Run(ctx)
-	go everyMinute(ctx, rt.newSweeper().sweep)
 	go everyMinute(ctx, asks.tick)
-	go (&workReader{st: rt.store, route: router.Route, skipped: router.Skipped, log: log}).run(ctx)
+	reader := &workReader{st: rt.store, route: router.Route, skipped: router.Skipped, log: log}
+	sweep := rt.newSweeper().sweep
+	if desk := rt.workDesk(); desk.On() {
+		rt.work.ctx = ctx
+		firsts := &workFirsts{desk: desk, svc: svc, rt: rt, now: time.Now}
+		reader.placed = firsts.arrived
+		go everyMinute(ctx, func(ctx context.Context) {
+			// In this order: a turn that ended well is no dead owner, and what a
+			// dead one was still to be told goes to the next.
+			err := firsts.tick(ctx)
+			sweep(ctx)
+			if err = errors.Join(err, desk.Tick(ctx)); err != nil && ctx.Err() == nil {
+				log.Warn("work: not every owner could be told; trying again", zap.Error(err))
+			}
+		})
+	} else {
+		go everyMinute(ctx, sweep)
+	}
+	go reader.run(ctx)
 }
 
 // itemWait is how long a turn waits to hear which item its event is on.
@@ -178,7 +212,7 @@ func (rt *KarmaxRuntime) newSweeper() *workSweeper {
 	svc := rt.workRecord()
 	s := &workSweeper{svc: svc, alive: rt.workAlive, log: rt.log.Named("work")}
 	if st := svc.Status(); st.Mode == work.On && st.Claims {
-		s.hands = &workHands{told: svc.MarkTold, wake: rt.wakeAgent, tell: rt.tellOperator}
+		s.hands = &workHands{told: svc.MarkTold, wake: rt.wakeAgent, tell: rt.tellOperator, stop: rt.workDesk().Displaced}
 	}
 	return s
 }
@@ -283,7 +317,9 @@ type workReader struct {
 	route func(context.Context, workroute.Event) (workroute.Result, error)
 	// skipped keeps why an event has no item.
 	skipped func(ctx context.Context, id string, at time.Time, why workroute.Skip) error
-	log     *zap.Logger
+	// placed hears of each event that was put on an item; nil for nobody.
+	placed func(ctx context.Context, ev workroute.Event, got workroute.Result)
+	log    *zap.Logger
 }
 
 func (w *workReader) run(ctx context.Context) {
@@ -379,6 +415,9 @@ func (w *workReader) try(ctx context.Context, rec store.LogEvent, ev workroute.E
 	if skip != "" {
 		return w.skipped(ctx, rec.ID, rec.CreatedAt, skip)
 	}
-	_, err = w.route(ctx, ev)
+	got, err := w.route(ctx, ev)
+	if err == nil && w.placed != nil && got.Placed.Item.ID != "" {
+		w.placed(ctx, ev, got)
+	}
 	return err
 }

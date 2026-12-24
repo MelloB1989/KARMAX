@@ -108,6 +108,10 @@ const (
 	Noted How = "noted"
 	// Unmatched: no fact places the event. Judge, then call AttachTo or Create.
 	Unmatched How = "unmatched"
+	// Unsure: the model was sure the event is not new work but not which item
+	// it is about. It is kept on the likeliest one and gives that item nothing:
+	// no refs, no reader, no summary and no outcome, until its owner settles it.
+	Unsure How = "unsure"
 )
 
 // Audience of a row nobody but the operator may be shown. A row that came
@@ -445,6 +449,13 @@ type Router interface {
 	Split(ctx context.Context, item, eventID string, by Actor) (Item, error)
 	// SetDelivery records whether an event reached the owner.
 	SetDelivery(ctx context.Context, eventID, delivery string) error
+	// AttachUnsure keeps an event on a live item as Unsure. It refuses where
+	// AttachTo does, and on an item that is not live (ErrState).
+	AttachUnsure(ctx context.Context, ev Event, item string, p float64) (Placed, error)
+	// Settle decides an Unsure event of item: into item itself keeps it there
+	// as judged, into another live item moves it there, and "" splits it off
+	// to a new item. It answers the item the event is on afterwards.
+	Settle(ctx context.Context, item, eventID, into string, by Actor) (Item, error)
 }
 
 // Actor is who is calling. Session is required except for the operator: a

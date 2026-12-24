@@ -50,7 +50,22 @@ type Message struct {
 	// Mentions are the users the message @-mentions. Nil when the path cannot
 	// say, in which case a mention is recognised by the operator's name.
 	Mentions []string
+
+	// What a message carries beside its text, when the path says it: the
+	// text with its markup, the words of its cards, its attachments, and the
+	// message it quotes with that message's words and sender. Quoted words
+	// are someone else's, never the sender's own.
+	FormattedText string
+	CardText      string
+	Attachments   []Attachment
+	QuotedMessage string // spaces/AAAA/messages/DDDD
+	QuotedText    string
+	QuotedAuthor  string // users/456, or a name
 }
+
+// Attachment is a file a message carries: its name and content type, never a
+// link to it or a token for it.
+type Attachment struct{ Name, Type string }
 
 // Me is the account's own Chat identity.
 type Me struct {
@@ -384,6 +399,34 @@ func bounded(s string, n int) string {
 	return s
 }
 
+// carriedMax bounds each of the words a message carries beside its text.
+const carriedMax = 2000
+
+// carried adds what a message carries beside its text to an event's data,
+// each key only when it has something, so that an event without them is the
+// same as before.
+func carried(data map[string]any, m Message) {
+	put := func(k, v string) {
+		if v = bounded(v, carriedMax-1); v != "" { // with the "…", at most carriedMax
+			data[k] = v
+		}
+	}
+	put("formatted_text", m.FormattedText)
+	put("card_text", m.CardText)
+	put("quoted_message", m.QuotedMessage)
+	put("quoted_text", m.QuotedText)
+	put("quoted_author", m.QuotedAuthor)
+	var files []map[string]any
+	for _, a := range m.Attachments {
+		if name := bounded(a.Name, 200); name != "" {
+			files = append(files, map[string]any{"name": name, "type": bounded(a.Type, 100)})
+		}
+	}
+	if len(files) > 0 {
+		data["attachments"] = files
+	}
+}
+
 func spaceID(name string) string { return strings.TrimPrefix(name, "spaces/") }
 
 func spaceURL(sp Space) string {
@@ -495,6 +538,7 @@ func (w *Watcher) event(account string, me Me, sp Space, m Message, p Person) so
 	if p.Email != "" {
 		e.Data["sender_email"] = p.Email
 	}
+	carried(e.Data, m)
 	person := p.Email
 	if person == "" {
 		person = m.Sender

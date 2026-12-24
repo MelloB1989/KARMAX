@@ -174,17 +174,7 @@ func (rt *KarmaxRuntime) startLoopkitLoops(ctx context.Context) {
 				if rt.tooStaleForLoops(evt) {
 					return nil
 				}
-				payload := map[string]any{"event_kind": string(evt.Kind), "event_id": evt.ID}
-				for pk, pv := range evt.Payload {
-					payload[pk] = pv
-				}
-				// Carried so a trigger that waits in the queue can be judged
-				// again when it finally runs.
-				if !evt.Timestamp.IsZero() {
-					payload[payloadEventAt] = evt.Timestamp.UTC().Format(time.RFC3339Nano)
-				}
-				return rt.deliverToLoops(ctx, loopEvents[evt.Kind],
-					loopkit.Trigger{Kind: loopkit.TriggerEvent, Payload: payload})
+				return rt.deliverToLoops(ctx, loopEvents[evt.Kind], eventTrigger(evt))
 			})
 	}
 

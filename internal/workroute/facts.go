@@ -39,6 +39,12 @@ type Event struct {
 	named      []work.Mention
 	// comment: what a person wrote on a system's object.
 	comment bool
+	// alt is what Policy.ChatText reads instead, when the text field of a chat
+	// event is empty. quote is what a reply quotes, when the channel says it.
+	alt   altWords
+	quote quoteOf
+	// noWords: read with Policy.ChatText, the message has no words at all.
+	noWords bool
 
 	Text, From, Where string
 }
@@ -234,9 +240,14 @@ func fromAccount(evt bus.Event, src sources.Event) (Event, Skip) {
 			ev.ReplyTo = []string{thread}
 		}
 		ev.Arrival.Chats = []string{work.ChatKey(room.Key())}
+		name := first(str("channel_name", "space_name"), ev.From)
+		ev.quote = quoteOf{id: str("quoted_message"), text: str("quoted_text"), author: str("quoted_author")}
+		if _, said := src.Data["text"]; said && str("text") == "" {
+			ev.alt = chatWords(src.Summary, src.Data, str)
+			ev.alt.title, ev.alt.where = chatTitle(src.Source, name, ev.From), src.Source+" chat "+name
+		}
 		if text := str("text"); text != "" {
 			// A chat source's title quotes the message, so it is not used.
-			name := first(str("channel_name", "space_name"), ev.From)
 			ev.Text, ev.Title = text, chatTitle(src.Source, name, ev.From)
 			ev.Where = src.Source + " chat " + name
 		} else if s := str("email_subject"); s != "" {

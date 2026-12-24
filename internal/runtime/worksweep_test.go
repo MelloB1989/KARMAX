@@ -196,7 +196,8 @@ func TestANewOwnerDoesNotSettleAStop(t *testing.T) {
 	}
 	woken := 0
 	s := &workSweeper{svc: e, log: zap.NewNop(), alive: func(context.Context, work.Item) work.Liveness { return work.Dead },
-		hands: &workHands{told: e.MarkTold, wake: func(string, string, string, string) error { woken++; return nil }, tell: func(string, string) error { return nil }}}
+		hands: &workHands{told: e.MarkTold, wake: func(string, string, string, string) error { woken++; return nil }, tell: func(string, string) error { return nil },
+			stop: func(context.Context, work.Item) error { return nil }}}
 	for range 3 * 60 {
 		clock.Add(time.Minute)
 		s.sweep(t.Context())

@@ -476,6 +476,9 @@ func (t *tx) named(it *Item, events []store.WorkEventRow) error {
 func alsoCarried(rows []store.WorkRefRow, events []store.WorkEventRow) []store.WorkRefRow {
 	had := len(rows)
 	for i := len(events) - 1; i >= 0; i-- { // oldest first
+		if How(events[i].How) == Unsure {
+			continue // it gives its item nothing until it is settled
+		}
 		var refs []Ref
 		_ = json.Unmarshal([]byte(events[i].Refs), &refs)
 		how := Fact

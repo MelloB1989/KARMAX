@@ -44,8 +44,8 @@ func (o owed) key() string {
 const (
 	owedTurn   = "its owner is gone; it needs a new one"
 	owedPerson = "three owners died; tell the operator"
-	// owedStop is only logged so far: the item's OwnerMoves name who to stop.
-	owedStop = "a join gave it to another owner; the one before must stop"
+	// The item's OwnerMoves name who to stop.
+	owedStop = "it was taken from an owner, who must stop"
 )
 
 func (s *workSweeper) sweep(ctx context.Context) {
@@ -108,6 +108,7 @@ type workHands struct {
 	told func(context.Context, work.Item) error
 	wake func(id, job, prompt, about string) error
 	tell func(title, text string) error
+	stop func(context.Context, work.Item) error // tells the record itself
 }
 
 func (h *workHands) see(ctx context.Context, all []owed) error {
@@ -117,6 +118,8 @@ func (h *workHands) see(ctx context.Context, all []owed) error {
 		switch o.what {
 		case owedTurn:
 			turn = append(turn, o.item)
+		case owedStop:
+			failed = append(failed, h.stop(ctx, o.item))
 		case owedPerson:
 			err := h.tell(fmt.Sprintf("KARMAX needs you: %q keeps failing", shown(o.item.Title, 80)),
 				fmt.Sprintf("%d sessions in a row stopped while they had it, so nobody works on it now. Item %s of %s.", o.item.DeadOwners, o.item.ID, o.item.Boundary))

@@ -3,6 +3,7 @@ package workroute
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"testing"
@@ -23,6 +24,7 @@ type step struct {
 	in, who, text string
 	after         time.Duration // since the step before
 	p             map[int]float64
+	pNew          float64 // how surely the model puts a new item; 0: it does not say
 	pick          int
 	quoteID       int
 	quoteText     int
@@ -56,6 +58,9 @@ func (s *step) scored(i int, p float64) *step {
 
 // chose is the item the model picks, and its P.
 func (s *step) chose(i int, p float64) *step { s.pick = i; return s.scored(i, p) }
+
+// newAt is how surely the model puts a new item.
+func (s *step) newAt(p float64) *step { s.pNew = p; return s }
 
 func (s *step) joins(i int) *step       { s.wantJoin, s.wantHow = i, work.Judged; return s }
 func (s *step) fact(i int) *step        { s.wantJoin, s.wantHow = i, work.Fact; return s }
@@ -179,6 +184,11 @@ func (g *rig) decide(ctx context.Context, state any, qs loopkit.Questions) (*loo
 		}
 		d.Answers[it.ID] = loopkit.Answer{Noul: p}
 	}
+	if g.cur != nil && g.cur.pNew > 0 {
+		a := d.Answers["item"]
+		a.Probabilities = map[string]float64{choseNew: g.cur.pNew}
+		d.Answers["item"] = a
+	}
 	if len(qs) != len(st.OpenItems)+1 {
 		g.t.Errorf("%d questions about %d items", len(qs), len(st.OpenItems))
 	}
@@ -213,10 +223,27 @@ func (g *rig) event(steps []*step, i int) Event {
 		if s.quoteID >= 0 {
 			more["reply_to_id"] = fmt.Sprintf("e%03d", s.quoteID)
 		}
+		maps.Copy(more, s.data)
 		e = chatEvent(key, name, s.who, text, now, more)
 		e = bus.WithConversation(e, bus.Conversation{Channel: "whatsapp", ID: company + "/" + name, Person: s.who})
 		e.ID = "comms:" + company + ":" + key
 		g.mapTo(work.AccountKey("whatsapp", company), company)
+	case "gc":
+		// A Google Chat group chat, as internal/sources/gchat writes it.
+		space := "spaces/" + name
+		src.Source, src.Title = "gchat", company+" "+name+" — "+s.who+": "+s.text
+		src.Summary = "From: " + s.who + "\nWhere: " + company + " " + name + " (group chat)\nSent: Mon 1 Jan 10:00 UTC\nMessage:\n" +
+			first(s.text, "(no text: an attachment or card)") + "\nChat account: " + company + "@example.com (reply as this account: space " + space + ")"
+		src.Data = map[string]any{"space": space, "space_name": company + " " + name, "space_type": "GROUP_CHAT",
+			"message": space + "/messages/" + key, "thread": "", "sender": "users/" + s.who, "sender_name": s.who, "text": s.text}
+		if s.quoteID >= 0 {
+			src.Data["quoted_message"] = space + "/messages/" + fmt.Sprintf("%se%03d", g.prefix, s.quoteID)
+		}
+		if s.quoteText >= 0 {
+			src.Data["quoted_text"], src.Data["quoted_author"] = steps[s.quoteText].text, "users/"+steps[s.quoteText].who
+		}
+		src.Conversation = bus.Conversation{Channel: "gchat", ID: company + "/" + space, Person: s.who}
+		g.mapTo(work.AccountKey("gchat", company), company)
 	case "mail":
 		src.Source, src.Summary = "gmail", s.text
 		src.Title = "Email from " + s.who
@@ -266,7 +293,8 @@ func (g *rig) event(steps []*step, i int) Event {
 	if g.prefix == "" {
 		g.ids[i] = ev.ID
 	}
-	k := ev.Where + "|" + short(ev.Text, 280)
+	seen := g.r.view(ev) // what the question shows of it
+	k := seen.Where + "|" + short(seen.Text, 280)
 	g.keys[k] = append(g.keys[k], i)
 	return ev
 }

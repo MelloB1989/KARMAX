@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -498,6 +499,7 @@ func (e *Engine) View(ctx context.Context, id, audience string) (out Item, err e
 		if err != nil {
 			return err
 		}
+		rows = slices.DeleteFunc(rows, unsure) // a chat reads no item through an unsure event
 		if len(rows) == 0 {
 			return fmt.Errorf("%w: item %s", ErrNotFound, id)
 		}
@@ -592,6 +594,9 @@ func (e *Engine) Events(ctx context.Context, id, audience string, limit int) (ou
 			return err
 		}
 		rows, err := t.WorkTx.Events(it.ID, audience, limit)
+		if audience != "" {
+			rows = slices.DeleteFunc(rows, unsure)
+		}
 		for _, r := range rows {
 			out = append(out, EventLine{EventID: r.EventID, Item: r.ItemID, At: r.At, What: r.What, How: How(r.How),
 				Via: Ref{Kind: r.ViaKind, Key: r.ViaRef}, P: r.P, Audience: r.Audience, Delivery: r.Delivery})
