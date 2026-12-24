@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
 )
 
 // A matter the orchestrator owns has a session of its own (runtime's
@@ -95,4 +96,45 @@ func (a *Agent) workNoteOf(events []bus.Event) string {
 		return ""
 	}
 	return "[KARMAX] " + strings.Join(out, "\n[KARMAX] ") + "\n\n"
+}
+
+// WorkAnswersKey is the field of an owner's wake-up event that names the
+// event it answers (runtime's workone.go).
+const WorkAnswersKey = "work_answers"
+
+// SetAnswering marks every turn's sends as answers to its events, for the
+// check at the wire (comms/answer.go): an owner's wake-up answers the event
+// it names, as the owner; any other turn answers its own events, as today's
+// route.
+func (a *Agent) SetAnswering(on bool) {
+	a.mu.Lock()
+	a.answering = on
+	a.mu.Unlock()
+}
+
+func (a *Agent) answeringContext(ctx context.Context, events []bus.Event) context.Context {
+	a.mu.RLock()
+	on := a.answering
+	a.mu.RUnlock()
+	if !on || len(events) == 0 {
+		return ctx
+	}
+	var owner, route []string
+	for _, e := range events {
+		if k, _ := e.Payload[WorkAnswersKey].(string); k != "" {
+			owner = append(owner, k)
+			continue
+		}
+		if e.Kind == bus.EventScheduledJob || e.Kind == bus.EventTimerFired {
+			continue // a job or a reminder answers nobody
+		}
+		route = append(route, e.ID)
+	}
+	switch {
+	case len(owner) > 0 && len(route) == 0:
+		return comms.AnsweringFor(ctx, "owner", owner...)
+	case len(route) > 0 && len(owner) == 0:
+		return comms.AnsweringFor(ctx, "route", route...)
+	}
+	return ctx // both in one turn: lanes keep jobs apart, so this is not seen
 }

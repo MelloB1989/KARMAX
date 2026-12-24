@@ -56,6 +56,8 @@ type ActorRow struct {
 	// Held: the operator holds the item. KARMAX stops acting on what does not
 	// ask anything; a person who asks still gets an answer in time.
 	Held bool `json:"held,omitempty"`
+	// Said is the first answer's text, for the one who comes after it.
+	Said string `json:"said,omitempty"`
 }
 
 // kept: an owner's promise that is still good at now.
@@ -91,7 +93,10 @@ type Router interface {
 
 // turnKey is what today's route knows an event by: its line in the event log
 // when it has one, else the event's own id.
-func turnKey(event, log string) string {
+func turnKey(event, log string) string { return TurnKey(event, log) }
+
+// TurnKey is the id the record knows an event's answer by.
+func TurnKey(event, log string) string {
 	if log != "" {
 		return log
 	}
@@ -288,12 +293,19 @@ func (d *Desk) took(m Message) (bool, ActorRow, error) {
 // that may answer. who is WhoOwner or WhoRoute. The first to ask while it is
 // theirs answers; the same one may send more than one message.
 func (d *Desk) Speak(ctx context.Context, event, who string) bool {
+	ok, _, _, err := d.SpeakAs(ctx, event, who, "")
+	return ok && err == nil
+}
+
+// SpeakAs is Speak at the send: the first answer's text is kept, and one who
+// may not is told who answered and what. An error: nobody answers until the
+// record can be read.
+func (d *Desk) SpeakAs(ctx context.Context, event, who, text string) (ok bool, by, said string, err error) {
 	if !d.On() || !d.o.OneActor || event == "" {
-		return true
+		return true, "", "", nil
 	}
 	now := d.o.Now()
-	ok := false
-	_, _, err := d.change(event, func(r *ActorRow, found bool) bool {
+	r, _, err := d.change(event, func(r *ActorRow, found bool) bool {
 		if !found {
 			ok = true
 			return false
@@ -309,14 +321,21 @@ func (d *Desk) Speak(ctx context.Context, event, who string) bool {
 		if !mine {
 			return false
 		}
-		r.Spoke, ok = who, true
+		r.Spoke, r.Said, ok = who, clip(text, 400), true
 		return true
 	})
 	if err != nil {
 		d.log.Warn("work: who may answer could not be read; nobody answers until it can", zap.String("event", event), zap.Error(err))
-		return false
+		return false, "", "", err
 	}
-	return ok
+	if ok {
+		return true, "", "", nil
+	}
+	by = r.Owner
+	if r.Spoke == WhoRoute || r.Spoke == "" && r.Who == WhoRoute {
+		by = "today's route"
+	}
+	return false, by, r.Said, nil
 }
 
 // overdue hands to today's route the events whose owner let the promise

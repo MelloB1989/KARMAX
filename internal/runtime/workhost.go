@@ -11,8 +11,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -75,6 +77,7 @@ func (rt *KarmaxRuntime) workRecord() *work.Engine {
 			h.desk = workclaim.New(h.engine, rt.store, workclaim.Options{Hands: workOwners{rt}, Handled: rt.turnOf, Busy: rt.workBusy, Log: log,
 				OneActor: true, TakeUp: take, AnswerWait: answer})
 			h.fleet = fleetFollowupFor()
+			comms.SetAnswerCheck(h.desk.SpeakAs)
 			if rt.harness != nil {
 				h.matters = &matterSessions{max: sessions, close: rt.harness.CloseIfIdle}
 			}
@@ -158,6 +161,7 @@ func (rt *KarmaxRuntime) startWork(ctx context.Context) {
 			a.SetItemResolver(itemResolver(router.Route, log))
 			if rt.oneActor() {
 				a.SetMatterOf(rt.matterOf)
+				a.SetAnswering(true)
 				a.SetWorkNote(rt.workNote)
 			}
 		}
@@ -290,10 +294,20 @@ func (rt *KarmaxRuntime) tellPaired(d store.Device) {
 // KARMAX's own records, which strangers' messages are part of. The same id
 // again is the same turn.
 func (rt *KarmaxRuntime) wakeAgent(id, job, prompt, about string) error {
-	ev := bus.NewEvent(bus.EventScheduledJob, rt.loopDefaultAgent, map[string]any{
+	return rt.wakeAgentOn(id, job, prompt, about, "")
+}
+
+// wakeAgentOn is wakeAgent for a turn that answers an event as its owner
+// (workone.go): answers is the event's key, "" for none.
+func (rt *KarmaxRuntime) wakeAgentOn(id, job, prompt, about, answers string) error {
+	payload := map[string]any{
 		"job_id": job, "job_name": job, "agent_id": rt.loopDefaultAgent,
 		"payload": map[string]any{"loop": job, "prompt": prompt + "\n\n" + safety.Fence("KARMAX's own records", about)},
-	})
+	}
+	if answers != "" {
+		payload[agent.WorkAnswersKey] = answers
+	}
+	ev := bus.NewEvent(bus.EventScheduledJob, rt.loopDefaultAgent, payload)
 	if id != "" {
 		ev.ID = id
 	}

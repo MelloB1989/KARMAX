@@ -303,3 +303,12 @@ func (rt *KarmaxRuntime) matterSession(ctx context.Context, key string) string {
 	}
 	return k
 }
+
+// answersOf is the key of the event news asks its owner to answer; "" when
+// it is for information, or not about one event.
+func answersOf(m workclaim.Message) string {
+	if m.Kind != workclaim.Event || m.Info || m.Event == "" {
+		return ""
+	}
+	return workclaim.TurnKey(m.Event, m.Log)
+}

@@ -54,7 +54,7 @@ func (o workOwners) Give(_ context.Context, to work.Owner, m workclaim.Message) 
 		if m.Missed != "" {
 			id += ":missed"
 		}
-		if err := o.rt.wakeAgent(id, "work-item", m.Words()+"\n\nRead it first: `karmax work show "+m.Item+"`.", about); err != nil {
+		if err := o.rt.wakeAgentOn(id, "work-item", m.Words()+"\n\nRead it first: `karmax work show "+m.Item+"`.", about, answersOf(m)); err != nil {
 			return err
 		}
 		o.rt.work.turns.gave(m.Item, id, time.Now())

@@ -49,12 +49,13 @@ type Agent struct {
 	boxes *mailboxes
 	// lanes take the mailboxes' place when KARMAX_COALESCE is set, and itemFor
 	// names the item an event is about. See lanes.go.
-	lanes    *lanes
-	itemFor  func(context.Context, bus.Event) string
-	matterOf func(context.Context, bus.Event) string // matter.go
-	workNote func(bus.Event) string                  // matter.go
-	laneDeps laneDeps
-	shadow   *laneShadow // see laneshadow.go; nil is none
+	lanes     *lanes
+	itemFor   func(context.Context, bus.Event) string
+	matterOf  func(context.Context, bus.Event) string // matter.go
+	workNote  func(bus.Event) string                  // matter.go
+	answering bool                                    // matter.go
+	laneDeps  laneDeps
+	shadow    *laneShadow // see laneshadow.go; nil is none
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -1273,6 +1274,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		turnCtx = WithLateReply(turnCtx, late)
 		turnCtx = a.laneContext(turnCtx, in.batch)
 		turnCtx, leaveMatter := a.matterContext(turnCtx, in.events)
+		turnCtx = a.answeringContext(turnCtx, in.events)
 		response, toolCalls, err := brain.ProcessMessageWithheld(turnCtx, userPrompt, lent, nil)
 		leaveMatter()
 		answered.Store(err == nil)
