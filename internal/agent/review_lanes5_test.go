@@ -340,7 +340,7 @@ func TestATurnThatFailsBetweenRunsIsToldByTheNextOrLeftOpen(t *testing.T) {
 	close(release)
 	time.Sleep(100 * time.Millisecond)
 	if row, _, _ := s.AgentTurnByEvent("invoice"); row.Status != store.TurnRunning || len(told()) != 0 {
-		t.Fatalf("between runs: row %s, told %q; it is neither left to replay nor kept to tell", row.Status, told())
+		t.Fatalf("between runs: row %s, told %q; want it left open, untold, for whoever runs next", row.Status, told())
 	}
 	if err := a.Start(ctx); err != nil {
 		t.Fatal(err)

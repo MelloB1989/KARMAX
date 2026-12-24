@@ -21,8 +21,8 @@ import (
 // one at a time, behind it, people's messages too. So when more waits than may,
 // such news is parked: kept on disk only, as a lane event of its own status,
 // and taken back into its lane, oldest first, as room frees. Once anything is
-// parked, later news (and any edit or deletion of a message) parks behind it,
-// so that what is taken back keeps its order.
+// parked, later news (an edit or deletion of it too) parks behind it, so that
+// what is taken back keeps its order.
 
 const (
 	laneScreenDown = 10 * time.Minute // KARMAX_COALESCE_SCREEN_DOWN
@@ -38,13 +38,10 @@ func screenDownAfter() time.Duration {
 	return laneScreenDown
 }
 
-// mustPark reports news, or an edit of a message, that goes to disk only: more
-// waits than may, or something is parked already. Held under mu.
+// mustPark reports news that goes to disk only: more waits than may, or news
+// is parked already, which it must not overtake. Held under mu.
 func (l *lanes) mustPark(w *waiting) bool {
-	if l.parked > 0 {
-		return w.isNews() || (!w.operator && revisionOf(w.evt).Of != "")
-	}
-	return w.isNews() && !l.hasRoom(w)
+	return w.isNews() && (l.parked > 0 || !l.hasRoom(w))
 }
 
 // hasRoom reports whether w, unscreened, fits its lane and all lanes, with
@@ -244,6 +241,7 @@ func (l *lanes) watchScreening() {
 		}
 		l.mu.Unlock()
 		if tell {
+			l.at("screen-down-told")
 			l.log.Warn("news waits unscreened", zap.Int("waiting", n), zap.Duration("quiet", quiet))
 			builtin.PushAppNotification(l.a.store, l.a.def.ID, "alert", "News waits unscreened",
 				fmt.Sprintf("Nothing has been screened for %s. %d news item(s) wait unscreened, the oldest since %s. None is dropped or counted unread; they are taken up when screening works again.",

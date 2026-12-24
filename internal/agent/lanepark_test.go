@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/sources"
-	"github.com/MelloB1989/karmax/internal/store"
 )
 
 // stuckScreener holds what is posted in the ops room until open is closed, and
@@ -159,7 +159,15 @@ func TestAScreenerDownForLongIsToldOnceAndBackOnce(t *testing.T) {
 	t.Setenv("KARMAX_COALESCE_SCREEN_DOWN", "10m")
 	s := newStuckScreener()
 	defer s.release()
-	r := laneAgent(t, "0s", func(a *Agent) { a.SetScreener(s.screen) })
+	var downTold atomic.Int32
+	r := laneAgent(t, "0s", func(a *Agent) {
+		a.SetScreener(s.screen)
+		a.laneDeps.step = func(at string) {
+			if at == "screen-down-told" {
+				downTold.Add(1)
+			}
+		}
+	})
 	for i := 0; i < 6; i++ {
 		r.sendQuickly(posted("ops room", fmt.Sprintf("news %d.", i)))
 	}
@@ -178,8 +186,8 @@ func TestAScreenerDownForLongIsToldOnceAndBackOnce(t *testing.T) {
 		t.Fatal("told before the screener was down for long")
 	}
 	r.clock.advance(time.Hour)
-	if n := notes("News waits unscreened"); n != 1 {
-		t.Fatalf("told %d times in an hour of no screening", n)
+	if n, m := notes("News waits unscreened"), downTold.Load(); n != 1 || m != 1 {
+		t.Fatalf("told %d times (%d notices) in an hour of no screening", m, n)
 	}
 	s.release()
 	eventually(t, "back", func() bool { return notes("News is screened again") == 1 })
@@ -203,16 +211,17 @@ func TestOldParkedNewsIsFoldedOnlyAfterScreening(t *testing.T) {
 	r.sendQuickly(posted("ops room", "the payment server is down"))
 	r.clock.advance(48 * time.Hour)
 	s.release()
+	r.rebootStopped()
 	eventually(t, "all taken back", func() bool { return r.parked() == 0 })
 	r.waitIdle()
 	all := strings.Join(r.session.turns(), "\n")
 	if !strings.Contains(all, "server is down") {
 		t.Errorf("the urgent one, old, was not read:\n%s", all)
 	}
-	rows, _, _ := r.st.OpenLanes("a")
-	for _, row := range rows {
-		if row.Status == store.LaneDead {
-			t.Errorf("dropped unseen: %s", row.EventID)
+	notes, _ := r.st.ListNotifications(20)
+	for _, n := range notes {
+		if strings.Contains(n.Title, "waited too long") {
+			t.Errorf("news nobody screened was dropped unseen: %s", n.Body)
 		}
 	}
 }
