@@ -91,7 +91,15 @@ func TestApprovalsGoOnAfterAStop(t *testing.T) {
 	s := newTaskTestServer(t)
 	r := watchRuns(s)
 	var told, again []string
-	s.OnApprovals(func(p store.StoredProposal) { again = append(again, p.ID) }, func(p store.StoredProposal, text string) { told = append(told, p.ID+": "+text) })
+	s.OnApprovals(func(p store.StoredProposal) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		again = append(again, p.ID)
+	}, func(p store.StoredProposal, text string) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		told = append(told, p.ID+": "+text)
+	})
 	for _, id := range []string{"agreed", "edited", "begun", "changed"} {
 		edit := ""
 		if id == "edited" {
