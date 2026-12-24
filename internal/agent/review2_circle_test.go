@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -203,5 +204,39 @@ func TestReview2TheOperatorInAGroupOrOnANewAccount(t *testing.T) {
 	}
 	if s := a.memorySource(operatorInGroup(nil)); s.Operator {
 		t.Error("a group listed as the operator's chat is told what only the operator may be")
+	}
+}
+
+// While no session can run, a person is told once: later turns end quietly,
+// with nothing sent and no failure told to the operator.
+func TestTheFixedWordsAreSentOnce(t *testing.T) {
+	a, sent := review2Agent(t, nil)
+	a.SetHarnessBrain(nil)
+	for i := range 3 {
+		evt := operatorInGroup(nil)
+		if err := a.handleEvent(evt); err != nil {
+			t.Errorf("turn %d: %v", i, err)
+		}
+	}
+	if len(*sent) != 1 {
+		t.Errorf("sent %q", *sent)
+	}
+}
+
+// A loop's ask about another person's message is told nothing of the
+// operator's, and gets an error when no session can take it.
+func TestAChatForAnotherIsTheirs(t *testing.T) {
+	send := &circleLog{}
+	a, _ := review2Agent(t, send)
+	person := circle.With(context.Background(), circle.Circle{Kind: circle.Person, Conversation: "conv:slack:T1/D1"})
+	if _, _, err := a.ChatDetailed(person, "what do they want?", nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(send.turns) != 1 || send.turns[0].c.Own() {
+		t.Errorf("%+v", send.turns)
+	}
+	a.SetHarnessBrain(nil)
+	if out, _, err := a.ChatDetailed(person, "x", nil); !errors.Is(err, circle.ErrCantNow) || out != "" {
+		t.Errorf("%q, %v", out, err)
 	}
 }
