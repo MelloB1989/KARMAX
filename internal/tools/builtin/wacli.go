@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/fsscope"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
 
@@ -57,6 +58,10 @@ func (t *WacliTool) Execute(ctx context.Context, input map[string]any) (tools.To
 	switch strings.ToLower(args[0]) {
 	case "daemon", "tui", "login":
 		return tools.ErrorResult(fmt.Errorf("wacli %q is interactive/long-running and is managed by the wacli service, not runnable as a tool", args[0])), nil
+	}
+
+	if err := fsscope.CheckFiles(args, true); err != nil {
+		return tools.ErrorResult(err), nil
 	}
 
 	wacli := t.WacliPath

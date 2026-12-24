@@ -34,6 +34,7 @@ import (
 	lyznconn "github.com/MelloB1989/karmax/internal/connectors/lyzn"
 	slackconn "github.com/MelloB1989/karmax/internal/connectors/slack"
 	xconn "github.com/MelloB1989/karmax/internal/connectors/x"
+	"github.com/MelloB1989/karmax/internal/fsscope"
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/identity"
@@ -222,6 +223,8 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	os.MkdirAll(dataDir, 0755)
 	os.MkdirAll(filepath.Join(dataDir, "memory"), 0755)
 	os.MkdirAll(filepath.Join(dataDir, "db"), 0755)
+
+	fsscope.SetSendRules(sendRules(cfg))
 
 	s, err := store.New(cfg.DatabaseDSN(), log)
 	if err != nil {

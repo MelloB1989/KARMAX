@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/fsscope"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
 
@@ -66,6 +67,12 @@ func (t *GogTool) Execute(ctx context.Context, input map[string]any) (tools.Tool
 	args := stringList(input["args"])
 	if len(args) == 0 {
 		return tools.ErrorResult(fmt.Errorf("give the gog command as args, e.g. [\"gmail\",\"ls\"]")), nil
+	}
+
+	if args[0] != "auth" { // its files are gog's own sign-in, and go to nobody
+		if err := fsscope.CheckFiles(args, false); err != nil {
+			return tools.ErrorResult(err), nil
+		}
 	}
 
 	account, _ := input["account"].(string)
