@@ -84,21 +84,21 @@ func TestReview09AFolderOfKeysIsChecked(t *testing.T) {
 	put(t, "x", home, "code", "app", "main.go")
 	put(t, "x", home, ".karmax", "sessions", "a", "out.txt")
 	for _, dir := range []string{".ssh", ".ssh/keys", ".", "code/..", ".karmax"} {
-		if err := CheckFiles([]string{"drive", "upload", filepath.Join(home, dir)}, false); !refusedErr(err) {
+		if err := CheckSent([]string{"drive", "upload", filepath.Join(home, dir)}); !refusedErr(err) {
 			t.Errorf("folder %s passed: %v", dir, err)
 		}
 	}
-	if err := CheckFiles([]string{"drive", "upload", filepath.Join(home, "code")}, false); err != nil {
+	if err := CheckSent([]string{"drive", "upload", filepath.Join(home, "code")}); err != nil {
 		t.Errorf("an ordinary folder is refused: %v", err)
 	}
 	put(t, "x", home, "code", "app", ".env")
-	if err := CheckFiles([]string{"drive", "upload", filepath.Join(home, "code")}, false); !refusedErr(err) {
+	if err := CheckSent([]string{"drive", "upload", filepath.Join(home, "code")}); !refusedErr(err) {
 		t.Errorf("a folder two levels above .env passed: %v", err)
 	}
 	for i := range 2001 {
 		put(t, "x", home, "big", "f"+strconv.Itoa(i))
 	}
-	if err := CheckFiles([]string{"drive", "upload", filepath.Join(home, "big")}, false); !refusedErr(err) || !strings.Contains(err.Error(), "too large to check") {
+	if err := CheckSent([]string{"drive", "upload", filepath.Join(home, "big")}); !refusedErr(err) || !strings.Contains(err.Error(), "too large to check") {
 		t.Errorf("a folder too large to look through: %v", err)
 	}
 }
@@ -224,5 +224,46 @@ func TestReview09LinksProcAndJSONAreChecked(t *testing.T) {
 		if err := CheckFiles(in, wacli); !refusedErr(err) {
 			t.Errorf("%s: not refused: %v", name, err)
 		}
+	}
+}
+
+// gog and wacli never send a folder: a folder, a bare word that names one in
+// the working directory, and an output flag's value all go through.
+func TestReview09GogAndWacliPassFoldersWordsAndTargets(t *testing.T) {
+	home := sendHome(t)
+	work := filepath.Join(home, "daemon")
+	put(t, "x", home, "Downloads", ".env")
+	put(t, "x", work, "docs", ".env")
+	put(t, "x", work, "fleet", "keys", "id_ed25519")
+	put(t, "x", work, "go.mod")
+	put(t, "x", work, ".env")
+	put(t, "x", home, "code", "app", ".env")
+	t.Chdir(work)
+	for _, args := range [][]string{
+		{"drive", "download", "abc", "--out", "~/Downloads"},
+		{"drive", "download", "abc", "--out=~/Downloads"},
+		{"drive", "download", "abc", "-o", filepath.Join(home, "Downloads", ".env")},
+		{"drive", "download", "abc", "--out-dir", "~/Downloads"},
+		{"drive", "search", "docs"},
+		{"drive", "search", "fleet"},
+		{"drive", "search", "go.mod"},
+		{"drive", "upload", filepath.Join(home, "code")},
+		{"drive", "upload", "~/code"},
+	} {
+		for _, wacli := range []bool{false, true} {
+			if err := CheckFiles(args, wacli); err != nil {
+				t.Errorf("%v (wacli %v) refused: %v", args, wacli, err)
+			}
+		}
+	}
+	if err := CheckFiles([]string{"drive", "search", ".env"}, false); !refusedErr(err) {
+		t.Errorf("a bare word naming a secret file passed: %v", err)
+	}
+	// A tool that sends folders checks only one named by an absolute path.
+	if err := CheckSent(map[string]any{"path": "docs"}); err != nil {
+		t.Errorf("a relative folder name is refused: %v", err)
+	}
+	if err := CheckSent(map[string]any{"path": "~/code"}); !refusedErr(err) {
+		t.Errorf("a folder with .env passed: %v", err)
 	}
 }
