@@ -454,6 +454,9 @@ func (t *tx) record(a *arrival, it *Item, how How, via Ref, p float64, created b
 			it.Outcome, it.ClosedBy, it.DeadOwners = a.Outcome, a.ID, 0
 		}
 	case !it.Status.Live() && !a.Quiet:
+		if it.Dismissed != nil && !it.Dismissed.back(row.At, a.Severity) {
+			break // it is counted, and stays away
+		}
 		if err := t.reopen(it); err != nil {
 			return out, err
 		}
@@ -482,7 +485,7 @@ func (t *tx) reopen(it *Item) error {
 	if err := t.move(it, Open); err != nil {
 		return err
 	}
-	it.Outcome, it.ClosedBy, it.DeadOwners = "", "", 0
+	it.Outcome, it.ClosedBy, it.DeadOwners, it.Dismissed = "", "", 0, nil
 	if it.Owner.Kind != "" {
 		it.Owner, it.Epoch = Owner{}, it.Epoch+1
 	}
@@ -571,6 +574,9 @@ func (e *Engine) Join(ctx context.Context, from, into string, by Actor) (out Ite
 		for _, it := range []*Item{src, dst} {
 			if err := t.notStray(it); err != nil {
 				return err
+			}
+			if it.Dismissed != nil {
+				return fmt.Errorf("%w: the operator dismissed %s", ErrChecker, it.ID)
 			}
 		}
 		if err := t.authorise(src, by); err != nil {
@@ -678,6 +684,9 @@ func (e *Engine) Split(ctx context.Context, item, eventID string, by Actor) (out
 		}
 		if it.Status == Folding {
 			return fmt.Errorf("%w: %s is being written to memory", ErrState, it.ID)
+		}
+		if it.Dismissed != nil {
+			return fmt.Errorf("%w: the operator dismissed %s", ErrChecker, it.ID)
 		}
 		events, err := t.WorkTx.Events(it.ID, "", 0)
 		if err != nil {

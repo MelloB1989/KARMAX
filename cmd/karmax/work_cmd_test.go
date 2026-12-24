@@ -81,7 +81,7 @@ func TestWorkStatusSaysTheComparisonIsPending(t *testing.T) {
 // What only the operator may do is asked, never reported as done.
 func TestTakeAndMapAskTheOperator(t *testing.T) {
 	asked := map[string]any{"asked": map[string]any{"proposal": "p-1", "change": "Everything from dir:/x is filed under alpha.", "expires": 1}}
-	for _, args := range [][]string{{"take", "w_1"}, {"map", "set", "dir:/x", "alpha"}, {"install", "take"}} {
+	for _, args := range [][]string{{"take", "w_1"}, {"map", "set", "dir:/x", "alpha"}, {"install", "take"}, {"dismiss", "w_1", "known"}} {
 		out, _, body, err := runWork(t, asked, args...)
 		by, _ := body["by"].(map[string]any)
 		if err != nil || by["kind"] != "operator" || !strings.Contains(out, "was asked") || !strings.Contains(out, "filed under alpha") || !strings.Contains(out, "p-1") {

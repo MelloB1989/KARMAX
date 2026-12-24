@@ -401,7 +401,7 @@ func (it *Item) fit() ([]byte, error) {
 			{it.Helpers, len(it.Helpers), func() { it.Helpers = tail(it.Helpers, len(it.Helpers)/2) }},
 			{it.Watching, len(it.Watching), func() { it.Watching = tail(it.Watching, len(it.Watching)/2) }},
 			{it.Related, len(it.Related), func() { it.Related = tail(it.Related, len(it.Related)/2) }},
-			{it.OwnerMoves, len(it.OwnerMoves), func() { it.OwnerMoves = tail(it.OwnerMoves, len(it.OwnerMoves)/2) }},
+			{it.OwnerMoves, len(it.OwnerMoves), func() { it.OwnerMoves = fewer(it.OwnerMoves, len(it.OwnerMoves)/2) }},
 		} {
 			if b, _ := json.Marshal(l.v); l.n > 0 && len(b) > most {
 				cut, most = l.cut, len(b)

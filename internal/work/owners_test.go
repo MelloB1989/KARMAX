@@ -345,3 +345,58 @@ func TestManyJoinsForgetNobody(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 }
+
+// Many owners still to be told do not end the epoch the owner works under.
+func TestUntoldOwnersDoNotEndAnEpoch(t *testing.T) {
+	t.Parallel()
+	e, _ := worktest.New(t)
+	first, into := newItem(t, e, "first"), newItem(t, e, "into")
+	me := task("me")
+	me.Epoch = must(e.Claim(ctx, work.Claim{Item: first.ID, By: me}))(t).Item.Epoch
+	joinIn(t, e, first, into) // me's epoch leads to a later one now
+	const others = 25
+	for i := range others {
+		it := newItem(t, e, fmt.Sprint("n", i))
+		must(e.Claim(ctx, work.Claim{Item: it.ID, By: task(fmt.Sprint("t", i))}))(t)
+		got := joinIn(t, e, it, into)
+		if !got.OwnerMoves[0].Lost() || got.Owner.Sessions[0] != "me" {
+			t.Fatalf("%+v", got)
+		}
+	}
+	step := "x"
+	must(e.Update(ctx, first.ID, me, work.Change{NextStep: &step}))(t)
+}
+
+// An owner died, and before anybody heard of it the item was joined into one
+// that never had an owner, by hand or by the map.
+func TestAJoinCarriesADeadOwner(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"by hand", "by the map"} {
+		e, c := worktest.New(t)
+		for _, a := range []string{"a", "b"} {
+			if how == "by hand" || a == "a" {
+				must(e.SetMapping(ctx, work.AccountKey("mail", a), "alpha"))(t)
+			}
+		}
+		thread := "T2"
+		if how == "by the map" {
+			thread = "T1"
+		}
+		into := attachOrCreate(t, e, mailOn("m1", "a", "one", "T1")).Item
+		from := attachOrCreate(t, e, mailOn("m2", "b", "two", thread)).Item
+		must(e.Claim(ctx, work.Claim{Item: from.ID, By: task("t1")}))(t)
+		dead := work.Sweep{Every: time.Minute, Alive: func(contextT, work.Item) work.Liveness { return work.Dead }}
+		for range 3 { // the first after a lease ran out excuses it
+			c.Add(40 * time.Minute)
+			must(e.Sweep(ctx, dead))(t)
+		}
+		if how == "by hand" {
+			must(e.Join(ctx, from.ID, into.ID, operator))(t)
+		} else {
+			must(e.SetMapping(ctx, work.AccountKey("mail", "b"), "alpha"))(t)
+		}
+		if got := must(e.Sweep(ctx, dead))(t).Ownerless; len(got) != 1 || got[0].ID != into.ID {
+			t.Errorf("%s: nobody is told that the work has no owner: %+v", how, got)
+		}
+	}
+}

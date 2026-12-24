@@ -53,6 +53,9 @@ type workChange struct {
 	Owner    string `json:"owner,omitempty"`
 	Epoch    int64  `json:"epoch,omitempty"`
 	Enforced bool   `json:"enforced,omitempty"`
+	// Dismiss is why the fault Item may be left.
+	Dismiss  string `json:"dismiss,omitempty"`
+	Severity string `json:"severity,omitempty"`
 
 	// Install is the KARMAX that keeps the record now.
 	Install string `json:"install,omitempty"`
@@ -64,7 +67,7 @@ type workChange struct {
 }
 
 func (c workChange) same(o workChange) bool {
-	return c.Ref == o.Ref && c.To == o.To && c.Item == o.Item && c.Install == o.Install
+	return c.Ref == o.Ref && c.To == o.To && c.Item == o.Item && c.Dismiss == o.Dismiss && c.Install == o.Install
 }
 
 func (c workChange) expires() time.Time { return time.UnixMilli(c.Asked).Add(workAskLasts) }
@@ -72,6 +75,9 @@ func (c workChange) expires() time.Time { return time.UnixMilli(c.Asked).Add(wor
 func (c workChange) title() string {
 	if c.Install != "" {
 		return "Keep the record of work on this machine"
+	}
+	if c.Dismiss != "" {
+		return fmt.Sprintf("Leave the fault %q", c.Title)
 	}
 	if c.Item != "" {
 		return fmt.Sprintf("Take over %q", c.Title)
@@ -84,6 +90,8 @@ func (c workChange) text() string {
 	switch {
 	case c.Install != "":
 		fmt.Fprintf(&b, "This KARMAX keeps the record of work from then on. The one that keeps it now (install %s) writes nothing more; stop it first, or both work on the same things until it notices.\n", c.Install)
+	case c.Dismiss != "":
+		fmt.Fprintf(&b, "The fault %s, %q, is dropped though it is still there. The reason given: %q.\nIt comes back if it is seen in a week, or gets worse.\n", c.Item, c.Title, c.Dismiss)
 	case c.Item != "":
 		fmt.Fprintf(&b, "Item %s of %s, %q, becomes yours. Its owner now: %s.\n", c.Item, c.Company, c.Title, c.Owner)
 		if c.Enforced {
@@ -207,6 +215,16 @@ func (w *workProposals) describe(ctx context.Context, a api.WorkAsk) (c workChan
 		}
 		if !it.Status.Live() {
 			return c, fmt.Errorf("%w: %s is %s", work.ErrState, it.ID, it.Status)
+		}
+		if a.Dismiss != "" {
+			if it.Kind != work.KindFault {
+				return c, fmt.Errorf("%w: %s is no fault that KARMAX's own checks opened", work.ErrState, it.ID)
+			}
+			if c.Dismiss = shown(a.Dismiss, 300); c.Dismiss == "" {
+				return c, fmt.Errorf("%w: dismissing needs a reason", work.ErrInvalid)
+			}
+			c.Item, c.Title, c.Company, c.Severity = it.ID, shown(it.Title, 80), it.Boundary, it.Severity
+			return c, nil
 		}
 		if it.Owner.Kind == work.Operator {
 			return c, fmt.Errorf("%w: the operator has %s already", work.ErrState, it.ID)
@@ -408,6 +426,21 @@ func (w *workProposals) apply(ctx context.Context, c workChange) (string, error)
 			return "", err
 		}
 		return "This KARMAX keeps the record as soon as it reaches GitLoom, within a minute or so.", nil
+	}
+	if c.Dismiss != "" {
+		it, err := w.svc.Get(ctx, c.Item)
+		if err != nil {
+			return "", err
+		}
+		if it.Status.Live() {
+			if work.Worse(it.Severity, c.Severity) {
+				return "", changed("the fault got worse")
+			}
+			if _, err := w.svc.Dismiss(ctx, c.Item, c.Dismiss); err != nil {
+				return "", err
+			}
+		}
+		return fmt.Sprintf("%s is dropped. It comes back if it is seen in a week, or gets worse.", c.Item), nil
 	}
 	if c.Item != "" {
 		it, err := w.svc.Get(ctx, c.Item)

@@ -539,3 +539,36 @@ func (r *refusedRecord) Status() work.Status {
 }
 
 func (r *refusedRecord) TakeInstall(context.Context) error { r.taken++; return nil }
+
+// Leaving a fault is asked as what it is, and never carried out as a takeover.
+func TestDismissingAFaultIsAsked(t *testing.T) {
+	a := newAsks(t, "on")
+	fault := func(id, severity string) work.Item {
+		t.Helper()
+		p, err := a.rt.workRecord().AsChecker("selfcare").Create(a.Context(), work.Event{ID: id, Kind: work.KindFault, Title: "the disk is slow", Severity: severity,
+			Refs: []work.Ref{{Kind: "fault", Key: id}}, Arrival: work.Arrival{Accounts: []string{work.SelfAccount}}, GoneWhen: work.GoneWhen{Check: "selfcare"}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Item
+	}
+	if code, out := a.post("/api/work/dismiss", `{"item":"`+a.item.ID+`","reason":"known"}`); code != http.StatusConflict {
+		t.Fatalf("an item that is no fault: %d %v", code, out)
+	}
+	f := fault("f1", "warning")
+	id := a.ask("/api/work/dismiss", `{"item":"`+f.ID+`","reason":"known, harmless"}`)
+	p, _ := a.rt.store.GetProposal(id)
+	if !strings.Contains(p.ProposedAction, "known, harmless") || !strings.Contains(p.Title, "Leave the fault") {
+		t.Errorf("shown as %q: %s", p.Title, p.ProposedAction)
+	}
+	if got := a.approve(a.said(ownChat), id); got != "done" {
+		t.Fatal(got)
+	}
+	it, err := a.rt.workRecord().Get(a.Context(), f.ID)
+	if err != nil || it.Status != work.Dropped || it.Dismissed == nil {
+		t.Errorf("%+v %v", it, err)
+	}
+	if again := a.approve(a.said(ownChat), id); again == "done" {
+		t.Error("decided twice")
+	}
+}

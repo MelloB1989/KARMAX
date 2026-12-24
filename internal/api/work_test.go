@@ -29,7 +29,7 @@ func workServer(t *testing.T, mode work.Mode) (http.Handler, *work.Engine, *Serv
 
 var workPaths = map[string][]string{
 	"GET":  {"status", "items", "items/w_1", "map", "routes"},
-	"POST": {"items/w_1", "claim", "release", "done", "note", "join", "split", "heartbeat", "map", "pack", "recall", "routes/mark", "install/take"},
+	"POST": {"items/w_1", "claim", "release", "done", "note", "join", "split", "heartbeat", "map", "pack", "recall", "routes/mark", "dismiss", "install/take"},
 }
 
 func TestEveryWorkRouteSaysOffUntilSwitchedOn(t *testing.T) {
@@ -107,6 +107,8 @@ func TestWorkRoutes(t *testing.T) {
 		{"POST", "map", `{"ref":"chat:conv:gchat:x","boundary":"alpha","by":{"kind":"task","session":"t1"}}`, 202, "p-1", []string{"asked", "proposal"}},
 		{"POST", "map", `{"ref":"chat:conv:gchat:y","boundary":"alpha","by":{"kind":"operator"}}`, 202, "p-1", []string{"asked", "proposal"}},
 		{"POST", "claim", `{"item":"` + id + `","by":{"kind":"operator"}}`, 202, "p-1", []string{"asked", "proposal"}},
+		{"POST", "dismiss", `{"item":"` + id + `","reason":"known, harmless","by":{"kind":"operator"}}`, 202, "p-1", []string{"asked", "proposal"}},
+		{"POST", "dismiss", `{"item":"` + id + `","reason":" ","by":{"kind":"operator"}}`, 400, "invalid", []string{"code"}},
 		{"POST", "done", `{"item":"` + id + `","outcome":"shipped","by":{"kind":"orchestrator","session":"o1"}}`, 200, "done", []string{"item", "status"}},
 		{"POST", "claim", `{"item":"` + id + `","by":{"kind":"task","session":"t1"}}`, 409, "state", []string{"code"}},
 		{"POST", "claim", `{"item":"` + id + `","who":"me"}`, 400, "invalid", []string{"code"}},
@@ -125,7 +127,7 @@ func TestWorkRoutes(t *testing.T) {
 			split = fmt.Sprint(field(out, "item", "id"))
 		}
 	}
-	if len(asked) != 3 || asked[1].Ref != "chat:conv:gchat:y" || asked[1].Boundary != "alpha" || asked[2].Item != id {
+	if len(asked) != 4 || asked[3].Item != id || asked[3].Dismiss != "known, harmless" || asked[1].Ref != "chat:conv:gchat:y" || asked[1].Boundary != "alpha" || asked[2].Item != id {
 		t.Errorf("asked %+v", asked)
 	}
 	if m, _ := e.Mappings(t.Context()); len(m) != 0 {

@@ -567,3 +567,63 @@ func TestAnItemThatHasYetToMoveDoesNotComeBack(t *testing.T) {
 		t.Fatalf("%+v", b)
 	}
 }
+
+// The operator, and nobody else, dismisses a fault. It stays away for a week,
+// unless it is worse than it was.
+func TestADismissedFaultStaysAway(t *testing.T) {
+	t.Parallel()
+	const check = "selfcheck"
+	for _, tc := range []struct {
+		after    time.Duration
+		severity string
+		back     bool
+	}{
+		{time.Hour, "medium", false}, {time.Hour, "low", false}, {time.Hour, "", false}, {time.Hour, "odd", false},
+		{7*24*time.Hour - time.Minute, "medium", false}, {7 * 24 * time.Hour, "medium", true}, {7 * 24 * time.Hour, "", true},
+		{time.Hour, "high", true}, {time.Hour, "critical", true},
+	} {
+		e, c := worktest.New(t)
+		checker := e.AsChecker(check)
+		seen := func(id, severity string) work.Placed {
+			t.Helper()
+			ev := work.Event{ID: id, Title: "a fault", What: "seen", Kind: work.KindFault, Severity: severity, At: c.Now(), GoneWhen: work.GoneWhen{Check: check},
+				Refs: []work.Ref{{Kind: "fault", Key: "f"}}, Arrival: work.Arrival{Accounts: []string{work.SelfAccount}}}
+			return must(checker.Create(ctx, ev, nil))(t)
+		}
+		it := seen("s1", "medium").Item
+		must(e.Claim(ctx, work.Claim{Item: it.ID, By: task("t1")}))(t)
+
+		_, err := checker.Dismiss(ctx, it.ID, "so says the check")
+		wantErr(t, err, work.ErrChecker)
+		_, err = checker.Drop(ctx, it.ID, work.Actor{Kind: work.Loop, Session: check, Reason: "x"}, "so says the check")
+		wantErr(t, err, work.ErrChecker)
+		_, err = e.Drop(ctx, it.ID, operator, "no approval")
+		wantErr(t, err, work.ErrChecker)
+		_, err = e.Dismiss(ctx, it.ID, " ")
+		wantErr(t, err, work.ErrInvalid)
+
+		got := must(e.Dismiss(ctx, it.ID, "known, harmless"))(t)
+		if got.Status != work.Dropped || got.Dismissed == nil || got.Dismissed.Reason != "known, harmless" || got.Dismissed.Severity != "medium" {
+			t.Fatalf("%+v", got)
+		}
+		if d := must(e.Sweep(ctx, work.Sweep{Every: time.Minute}))(t).Displaced; len(d) != 1 {
+			t.Fatalf("whoever worked on it is not told to stop: %+v", d)
+		}
+		mine := newItem(t, e, "mine")
+		must(e.SetMapping(ctx, mine.Arrival.Chats[0], "alpha"))(t)
+		if _, err := e.Split(ctx, it.ID, "s1", task("t1")); err == nil {
+			t.Fatal("split off a dismissed fault")
+		}
+		c.Add(tc.after)
+		p := seen("s2", tc.severity)
+		if p.Item.ID != it.ID || p.Item.Status.Live() != tc.back || p.Reopened != tc.back || (p.Item.Dismissed == nil) != tc.back {
+			t.Errorf("after %v, %q: %+v", tc.after, tc.severity, p)
+		}
+		if p.Item.Count != 2 {
+			t.Errorf("it is not counted: %d", p.Item.Count)
+		}
+	}
+	e, _ := worktest.New(t)
+	_, err := e.Dismiss(ctx, newItem(t, e, "x").ID, "not a fault")
+	wantErr(t, err, work.ErrInvalid)
+}

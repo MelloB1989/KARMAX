@@ -95,27 +95,37 @@ func (it *Item) moved(by Actor) bool {
 	return false
 }
 
-// maxMoves bounds OwnerMoves.
-const maxMoves = 10
+// maxMoves bounds each half of OwnerMoves: the owners who lost their work, and
+// the epochs that led to the one there is.
+const maxMoves = 20
 
-// standing are the latest moves that still mean something: a moved owner's
-// only while they are the owner.
+// standing are the moves that still mean something: a moved owner's only while
+// they are the owner. The two halves do not push each other out: a full list of
+// owners to tell must not end the epoch somebody works under.
 func (it *Item) standing() []OwnerMove {
-	var out []OwnerMove
+	var lost, led []OwnerMove
 	for _, m := range it.OwnerMoves {
-		if m.Lost() || m.Now == it.Epoch && it.Owner.Kind != "" {
-			out = append(out, m)
+		switch {
+		case m.Lost():
+			lost = append(lost, m)
+		case m.Now == it.Epoch && it.Owner.Kind != "":
+			// Of the same epoch and sessions, once is enough.
+			led = slices.DeleteFunc(led, func(o OwnerMove) bool {
+				return o.Epoch == m.Epoch && slices.Equal(o.Owner.Sessions, m.Owner.Sessions)
+			})
+			led = append(led, m)
 		}
 	}
-	// Whoever is still to be told that they lost the work goes last.
-	for i := 0; len(out) > maxMoves && i < len(out); {
-		if out[i].Lost() && !out[i].Told {
-			i++
-		} else {
-			out = slices.Delete(out, i, i+1)
-		}
+	return append(fewer(lost, maxMoves), tail(led, maxMoves)...)
+}
+
+// fewer drops the oldest until n are left, those who know first.
+func fewer(moves []OwnerMove, n int) []OwnerMove {
+	for len(moves) > n {
+		i := max(slices.IndexFunc(moves, func(m OwnerMove) bool { return m.Lost() && m.Told }), 0)
+		moves = slices.Delete(moves, i, i+1)
 	}
-	return tail(out, 3*maxMoves)
+	return moves
 }
 
 // ownerless: the owner died and nobody has been told or has taken over.
@@ -141,6 +151,11 @@ func (t *tx) joinOwners(into, from *Item, as string) {
 		if m.Lost() {
 			into.OwnerMoves = append(into.OwnerMoves, m)
 		}
+	}
+	if from.ownerless() && into.Owner.Kind == "" {
+		// Its owner died, and somebody still has to hear of it.
+		into.DeadOwners, into.DeadTurns = max(into.DeadOwners, from.DeadOwners), max(into.DeadTurns, from.DeadTurns)
+		into.Told = false
 	}
 	if from.Owner.Kind == "" || !from.Status.Live() {
 		return
@@ -191,7 +206,7 @@ func (t *tx) joinOwners(into, from *Item, as string) {
 
 // closes refuses to close a fault that a check opened, except to that check.
 func (e *Engine) closes(it *Item) error {
-	if it.Kind == KindFault && it.GoneWhen.Check != "" && it.GoneWhen.Check != e.checker {
+	if it.checked() && it.GoneWhen.Check != e.checker {
 		return fmt.Errorf("%w: %s is open until %q finds it gone", ErrChecker, it.ID, it.GoneWhen.Check)
 	}
 	return nil
@@ -435,8 +450,8 @@ func (e *Engine) Drop(ctx context.Context, item string, by Actor, reason string)
 		if it.Status == Dropped {
 			return fmt.Errorf("%w: %s is already dropped", ErrState, it.ID)
 		}
-		if err := e.closes(it); err != nil && it.Status.Live() {
-			return err
+		if it.checked() && it.Status.Live() {
+			return fmt.Errorf("%w: %s is open until %q finds it gone", ErrChecker, it.ID, it.GoneWhen.Check)
 		}
 		if it.Status.Live() {
 			it.Outcome = reason
@@ -445,6 +460,40 @@ func (e *Engine) Drop(ctx context.Context, item string, by Actor, reason string)
 		return t.move(it, Dropped)
 	})
 	return
+}
+
+// checked: only its check says when this fault is over.
+func (it *Item) checked() bool { return it.Kind == KindFault && it.GoneWhen.Check != "" }
+
+func (e *Engine) Dismiss(ctx context.Context, item, reason string) (out Item, err error) {
+	if reason = clip(e.o.Filter(strings.TrimSpace(reason)), 300); reason == "" {
+		return out, fmt.Errorf("%w: dismissing needs a reason", ErrInvalid)
+	}
+	if e.checker != "" {
+		return out, fmt.Errorf("%w: %q cannot dismiss what it finds", ErrChecker, e.checker)
+	}
+	err = e.onItem(ctx, item, &out, func(t *tx, it *Item) error {
+		if !it.checked() {
+			return fmt.Errorf("%w: %s is not a fault with a check; drop it instead", ErrInvalid, it.ID)
+		}
+		if !it.Status.Live() {
+			return fmt.Errorf("%w: %s is %s", ErrState, it.ID, it.Status)
+		}
+		if o := it.Owner; o.Kind != "" && o.Kind != Operator {
+			// Whoever works on it has to be told to stop.
+			it.OwnerMoves = append(it.OwnerMoves, OwnerMove{Item: it.ID, Owner: o, Epoch: it.Epoch, At: t.now.Unix()})
+		}
+		it.Dismissed = &Dismissal{At: t.now.Unix(), Severity: it.Severity, Reason: reason}
+		it.Outcome, it.ClosedBy, it.WaitingFor, it.DeadOwners = reason, "", "", 0
+		it.Owner, it.Epoch = Owner{Kind: Operator, Since: t.now.Unix(), Sessions: []string{}, Taken: Taken}, it.Epoch+1
+		return t.move(it, Dropped)
+	})
+	return
+}
+
+// back reports whether an event brings a dismissed fault back.
+func (d *Dismissal) back(at int64, severity string) bool {
+	return at-d.At >= int64(dismissedFor/time.Second) || Worse(severity, d.Severity)
 }
 
 // ── sessions ────────────────────────────────────────────────────────────────

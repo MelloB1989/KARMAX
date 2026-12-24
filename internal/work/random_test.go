@@ -39,6 +39,11 @@ const (
 	randomSteps  = 250
 )
 
+// foundBefore are worlds that showed a fault, played every time. What they
+// showed has a test of its own too, since the interleaving is never the same:
+// TestUntoldOwnersDoNotEndAnEpoch and TestAJoinCarriesADeadOwner.
+var foundBefore = []uint64{1798075023016188207, 1798075023016188360}
+
 func TestRandomWork(t *testing.T) {
 	if s := os.Getenv("KARMAX_WORK_SEED"); s != "" {
 		seed, err := strconv.ParseUint(s, 10, 64)
@@ -75,9 +80,13 @@ func TestRandomWork(t *testing.T) {
 		return
 	}
 	for i := range uint64(randomWorlds) {
-		t.Run(fmt.Sprint(first+i), func(t *testing.T) {
+		seed := first + i
+		if int(i) < len(foundBefore) {
+			seed = foundBefore[i]
+		}
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			t.Parallel()
-			playWorld(t, first+i)
+			playWorld(t, seed)
 		})
 	}
 }
@@ -172,11 +181,15 @@ func carryOut(e *work.Engine, o op) (r result) {
 		}
 		var s work.Swept
 		s, err = e.Sweep(ctx, work.Sweep{Every: time.Minute, Alive: alive})
-		for _, l := range [][]work.Item{s.Redeliver, s.TakenOver, s.Held, s.Stuck, s.Ownerless} {
+		for _, l := range [][]work.Item{s.Redeliver, s.TakenOver, s.Held, s.Stuck, s.Ownerless, s.Displaced} {
 			r.Named = append(r.Named, ids(l)...)
 		}
-		if err == nil && len(s.Ownerless) > 0 && o.Text != "" {
-			err = e.MarkTold(ctx, s.Ownerless[0])
+		if err == nil && o.Text != "" {
+			for _, it := range append(s.Displaced, s.Ownerless[:min(1, len(s.Ownerless))]...) {
+				if err = e.MarkTold(ctx, it); err != nil {
+					break
+				}
+			}
 		}
 	}
 	if err != nil {

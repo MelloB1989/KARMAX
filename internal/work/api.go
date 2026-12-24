@@ -37,7 +37,7 @@ var (
 	ErrNotGone = errors.New("work: the condition has not been gone long enough")
 	ErrInvalid = errors.New("work: invalid request")
 	// ErrChecker: a fault's check, and nobody else, says when it is over.
-	ErrChecker = errors.New("work: only the checker that opened it can close it")
+	ErrChecker = errors.New("work: only the check that opened it can close it; or the operator dismisses it, in their own chat")
 	// ErrOff: KARMAX_WORK is not set, so nothing is written.
 	ErrOff = errors.New("work: switched off")
 	// ErrInstall: another KARMAX keeps this record. Nothing is written here
@@ -250,6 +250,17 @@ type Item struct {
 	Told bool `json:"told,omitempty"`
 	// ClosedBy is the event that finished the item, if one did.
 	ClosedBy string `json:"closed_by,omitempty"`
+	// Dismissed: the operator does not want to hear of this fault.
+	Dismissed *Dismissal `json:"dismissed,omitempty"`
+}
+
+// Dismissal is the operator's word that a fault may be left. Reason is theirs.
+// Until 7 days later the fault stays dropped however often it is seen, unless
+// it is Worse than Severity.
+type Dismissal struct {
+	At       int64  `json:"at"`
+	Severity string `json:"severity"`
+	Reason   string `json:"reason"`
 }
 
 // Status is what GET /api/work/status answers. It needs no database.
@@ -543,6 +554,10 @@ type Owners interface {
 	Finish(ctx context.Context, f Finish) (Item, error)
 	// Drop closes an item nothing is owed on. reason is kept as the outcome.
 	Drop(ctx context.Context, item string, by Actor, reason string) (Item, error)
+	// Dismiss drops a fault though its check did not find it gone. It is the
+	// operator's alone: call it only for what they approved in their own chat.
+	// The fault's check cannot (ErrChecker).
+	Dismiss(ctx context.Context, item, reason string) (Item, error)
 	Heartbeat(ctx context.Context, b Beat) (Session, error)
 	Session(ctx context.Context, id string) (Session, error)
 	// Sweep applies expired leases, quiet items and crashed folds.

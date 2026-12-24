@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/MelloB1989/karmax/internal/workroute"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/work"
+	"github.com/MelloB1989/karmax/internal/workroute"
 )
 
 // Work items (internal/work):
@@ -30,6 +31,7 @@ import (
 //	POST /api/work/heartbeat        {"session","kind","directory","remote","branch","head","ended"}
 //	GET  /api/work/map              what is mapped, and what is waiting to be
 //	POST /api/work/map              {"ref","boundary","by"}; asks the operator
+//	POST /api/work/dismiss          {"item","reason","by"}; asks the operator. Drops a fault only its check could close
 //	POST /api/work/install/take     {"by"}; asks the operator. Moves the record to this machine
 //	POST /api/work/pack, /recall    served by whoever SetWorkPack and SetWorkRecall name
 //
@@ -62,10 +64,13 @@ const WorkProposal = "work.change"
 // ErrOwnChatOnly refuses to approve a WorkProposal anywhere else.
 var ErrOwnChatOnly = errors.New("this changes who work belongs to: only the operator approves it, by answering in their own chat")
 
-// WorkAsk is such a change: Ref to Boundary, taking Item over, or Install.
+// WorkAsk is such a change: Ref to Boundary, taking Item over, dismissing Item
+// when Dismiss is set, or Install.
 type WorkAsk struct {
 	Ref, Boundary string
 	Item          string
+	// Dismiss is why the fault Item may be left (work.Dismiss).
+	Dismiss string
 	// Install: this machine keeps the record from now on (work.TakeInstall).
 	Install bool
 	By      work.Actor // what the caller calls itself, which proves nothing
@@ -128,6 +133,7 @@ func (s *Server) registerWorkRoutes(mux *http.ServeMux) {
 		"POST /api/work/heartbeat":    s.workHeartbeat,
 		"GET /api/work/map":           s.workMap,
 		"POST /api/work/map":          s.workSetMap,
+		"POST /api/work/dismiss":      s.workDismiss,
 		"POST /api/work/install/take": s.workTakeInstall,
 		"POST /api/work/pack":         s.workOther(func() http.HandlerFunc { return s.work.pack }),
 		"POST /api/work/recall":       s.workOther(func() http.HandlerFunc { return s.work.recall }),
@@ -409,6 +415,22 @@ func (s *Server) workSetMap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.askOperator(w, r, WorkAsk{Ref: in.Ref, Boundary: in.Boundary, By: in.By})
+}
+
+func (s *Server) workDismiss(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Item   string     `json:"item"`
+		Reason string     `json:"reason"`
+		By     work.Actor `json:"by"`
+	}
+	if !workBody(w, r, &in) {
+		return
+	}
+	if in.Reason = strings.TrimSpace(in.Reason); in.Item == "" || in.Reason == "" {
+		workAnswer(w, nil, fmt.Errorf("%w: dismissing needs an item and a reason", work.ErrInvalid))
+		return
+	}
+	s.askOperator(w, r, WorkAsk{Item: in.Item, Dismiss: in.Reason, By: in.By})
 }
 
 func (s *Server) workTakeInstall(w http.ResponseWriter, r *http.Request) {
