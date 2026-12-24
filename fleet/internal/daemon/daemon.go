@@ -8,6 +8,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -709,7 +710,7 @@ func (f *Fleet) flush(ctx context.Context, name string, b Box, now time.Time) er
 	for _, r := range pend {
 		if r.From != fleetdAgent && r.From != ledger.Operator {
 			if rt := f.reviewing(name); rt != "" { // held before the pick, it would reach the reviewer's fresh session
-				if e := f.db.EndRelay(r.ID, fmt.Errorf("%w: %s is reviewing a merge (task %s)", ErrRefused, name, rt)); e != nil {
+				if e := f.db.EndRelay(r.ID, fmt.Errorf("%w: %s is reviewing a merge", ErrRefused, name)); e != nil {
 					f.Log("ledger: end relay %d: %v", r.ID, e)
 				}
 				continue
@@ -971,6 +972,36 @@ func (f *Fleet) known(name string) error {
 // Assign records that an agent was given a task. The orchestrator calls this
 // (fleetctl assign) when it messages an agent with work.
 func (f *Fleet) Assign(ctx context.Context, name, task, from, brief string, now time.Time) error {
+	return f.assignBy(ctx, name, task, from, brief, now, func() error { return f.assign(name, task, from, now) })
+}
+
+// AssignFree is Assign for a caller who may not take an agent from anyone's
+// work: only an agent a run could go to, and only a task id that is new or
+// from's own. Its own open task on that agent may be assigned again.
+func (f *Fleet) AssignFree(ctx context.Context, name, task, from, brief string, now time.Time) error {
+	return f.assignBy(ctx, name, task, from, brief, now, func() error {
+		f.runMu.Lock() // as place: checked and taken in one step
+		defer f.runMu.Unlock()
+		t, err := f.db.Task(task)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil && t.Assigner != from {
+			return fmt.Errorf("%w: task id %s is taken: use another", ErrForbidden, task)
+		}
+		if err != nil || t.Agent != name || !t.Closed.IsZero() {
+			for _, c := range f.pickWith("", from, "", nil, nil, now).Candidates {
+				if c.Agent == name && !c.Eligible && c.Why != notLent {
+					return fmt.Errorf("%w: %s is not free: %s", ErrConflict, name, c.Why)
+				}
+			}
+		}
+		return f.assign(name, task, from, now)
+	})
+}
+
+// assignBy checks and delivers an assignment that claim records.
+func (f *Fleet) assignBy(ctx context.Context, name, task, from, brief string, now time.Time, claim func() error) error {
 	if err := f.known(name); err != nil {
 		return err
 	}
@@ -979,7 +1010,7 @@ func (f *Fleet) Assign(ctx context.Context, name, task, from, brief string, now 
 			return err
 		}
 	}
-	if err := f.assign(name, task, from, now); err != nil {
+	if err := claim(); err != nil {
 		return err
 	}
 	// Only the full scope assigns: its task is admin work (adminWork).
@@ -1269,7 +1300,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 	text = f.redactSecrets(text)
 	if from != fleetdAgent && from != ledger.Operator {
 		if rt := f.reviewing(to); rt != "" {
-			return 0, fmt.Errorf("%w: %s is reviewing a merge (task %s): only fleetd and the operator reach it until it reports", ErrRefused, to, rt)
+			return 0, fmt.Errorf("%w: %s is reviewing a merge: only fleetd and the operator reach it until it reports", ErrRefused, to)
 		}
 	}
 	// The receiver is told who sent it and replies there, so the sender must
@@ -1376,7 +1407,7 @@ func (f *Fleet) relay(ctx context.Context, b Box, to, from, text string) error {
 	try := func() error {
 		if from != fleetdAgent && from != ledger.Operator {
 			if rt := f.reviewing(to); rt != "" {
-				return fmt.Errorf("%w: %s is reviewing a merge (task %s): only fleetd and the operator reach it until it reports", ErrRefused, to, rt)
+				return fmt.Errorf("%w: %s is reviewing a merge: only fleetd and the operator reach it until it reports", ErrRefused, to)
 			}
 		}
 		return b.Relay(ctx, to, from, text)

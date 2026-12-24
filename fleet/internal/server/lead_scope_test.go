@@ -87,7 +87,7 @@ func TestALeadReachesOnlyItsOwnTasks(t *testing.T) {
 		{"lead-token", "T-web", 403},
 		{"lead-token", "T-moved", 403},
 		{"lead-token", "T1", 403},
-		{"lead-token", "T-missing", 404},
+		{"lead-token", "T-missing", 403},
 		{"full", "T-review", 200},
 		{"full", "T-web", 200},
 	} {

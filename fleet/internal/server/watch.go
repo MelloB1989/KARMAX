@@ -63,7 +63,7 @@ func watchRoutes(route func(string, func(http.ResponseWriter, *http.Request) (an
 func snapshotFor(r *http.Request, ops Ops) *fleetapi.Snapshot {
 	all, agents := lentAgents(r)
 	s := newSight(r, ops).snapshot(ops.Snapshot(time.Now(), all, agents, me(r)))
-	if isAdmin(r) {
+	if adminScope(r) {
 		s.Knocks = ops.KnockCount()
 	}
 	return s

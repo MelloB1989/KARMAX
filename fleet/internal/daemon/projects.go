@@ -844,11 +844,11 @@ func (f *Fleet) Block(ctx context.Context, b fleetapi.BlockRequest, now time.Tim
 		}
 	}
 	_, dst, err := f.planTaskFor(b.From, ref, now)
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrBadInput) {
 		return nil, err
 	}
-	if dst.Project != me.Project {
-		return nil, fmt.Errorf("%w: %s is in project %s; a block stays inside one project", ErrBadInput, b.On, dst.Project)
+	if err != nil || dst.Project != me.Project { // the same words for both: another project's ids are not told
+		return nil, fmt.Errorf("%w: no plan task %q in project %s: a block stays inside one project", ErrBadInput, b.On, me.Project)
 	}
 	if dst.ID == me.ID {
 		return nil, fmt.Errorf("%w: a task cannot block on itself", ErrBadInput)

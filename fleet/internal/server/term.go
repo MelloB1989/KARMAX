@@ -55,7 +55,7 @@ func termRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if !mayUseAgent(r, worker) { // in the desk's words: which of the two it is does not show
 			return nil, forbidden{fmt.Errorf("%s is not yours to use", worker)}
 		}
-		if err := maySee(r, ops, subject{Agent: worker}); err != nil {
+		if err := maySee(r, ops, subject{Screen: worker}); err != nil {
 			return nil, err
 		}
 		tg, ok := terminal(ops, worker)
@@ -96,7 +96,7 @@ func termRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			return streamed{}, nil
 		}
 
-		ctx, cancel := whileSeen(r.Context(), r, ops, worker)
+		ctx, cancel := whileSeen(r.Context(), r, ops, subject{Screen: worker})
 		defer cancel()
 		started := time.Now()
 		ops.RecordTerm(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "start"})

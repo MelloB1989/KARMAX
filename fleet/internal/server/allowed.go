@@ -45,6 +45,9 @@ func lentAgents(r *http.Request) (all bool, agents []string) {
 
 // me is the caller as the watch snapshot names it.
 func me(r *http.Request) fleetapi.Me {
+	if p, ok := leadOf(r); ok {
+		return fleetapi.Me{Name: "lead-" + p, Role: fleetapi.RoleLead}
+	}
 	if c := callerOf(r); c != nil {
 		m := fleetapi.Me{Name: c.Login, Role: fleetapi.RoleGuest, Device: c.Device}
 		if isAdmin(r) {

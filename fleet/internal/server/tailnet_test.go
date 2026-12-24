@@ -182,7 +182,7 @@ func TestAGuestSeesAndActsOnTheirOwnTasksOnly(t *testing.T) {
 	}{
 		{"GET", "/v1/tasks/T-ram", "", 200},
 		{"GET", "/v1/tasks/T1", "", 403},
-		{"GET", "/v1/tasks/T-missing", "", 404},
+		{"GET", "/v1/tasks/T-missing", "", 403},
 		{"POST", "/v1/tasks/T-ram/followup", `{"from":"operator","text":"add a test"}`, 200},
 		{"POST", "/v1/tasks/T1/followup", `{"text":"x"}`, 403},
 		{"POST", "/v1/tasks/T-ram/cancel", `{"from":"eve@example.com","reason":"done elsewhere"}`, 200},

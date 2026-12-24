@@ -75,7 +75,7 @@ func TestDoneByScope(t *testing.T) {
 		{"a merge review", "lead", `{"task":"T-review"}`, 403, ""},
 		{"a merge review filed in the project", "lead", `{"task":"T-review-filed"}`, 403, ""},
 		{"by agent alone", "lead", `{"agent":"agent-03"}`, 403, ""},
-		{"unknown", "lead", `{"task":"T-missing"}`, 404, ""},
+		{"unknown", "lead", `{"task":"T-missing"}`, 403, ""},
 
 		{"a guest's own", "guest", `{"task":"T-member"}`, 200, "done  T-member  "},
 		{"a project's, by a guest", "guest", `{"task":"T-plan"}`, 403, ""},

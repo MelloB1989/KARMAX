@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -154,7 +155,8 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err := body(r, &in); err != nil {
 			return nil, err
 		}
-		return p.DispatchPlanTask(r.Context(), r.PathValue("id"), in.Task, time.Now())
+		pt, err := p.DispatchPlanTask(r.Context(), r.PathValue("id"), in.Task, time.Now())
+		return pt, newSight(r, ops).refusal(err)
 	}, fullOnly...)
 	route("POST "+fleetapi.PathProject+"{id}/close", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		p, err := opsAs[ProjectCloseOps](ops)
@@ -228,6 +230,20 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			m.From = name // an agent sends as itself, never as a name it gives
 		}
 		asLead(r, &m.From)
+		if lp, ok := leadOf(r); ok {
+			switch project, _, named := strings.Cut(m.To, "/"); {
+			case ops.IsWorker(m.To):
+				if err := mayAct(r, ops, steer, subject{Agent: m.To}); err != nil {
+					return nil, err
+				}
+			case named:
+				if err := mayAct(r, ops, steer, subject{Project: project}); err != nil {
+					return nil, err
+				}
+			case m.To != "":
+				m.To = lp + "/" + m.To // a plan task of its own project
+			}
+		}
 		if project, _, ok := strings.Cut(m.To, "/"); ok {
 			if g, err := opsAs[ProjectCloseOps](ops); err == nil {
 				if err := g.ProjectWritable(project); err != nil {
@@ -319,12 +335,12 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
+		if err := leadsJob(r, ops, r.PathValue("id")); err != nil {
+			return nil, err
+		}
 		info, err := j.JobInfo(r.PathValue("id"))
 		if errors.Is(err, ledger.ErrNoJob) {
-			return nil, notFound{err}
-		}
-		if err == nil && viewer == "" && !newSight(r, ops).filed(info.Project, info.Task) {
-			return nil, forbidden{fmt.Errorf("job %s is not your project's", info.ID)}
+			return nil, noJob(viewer, r.PathValue("id"), err)
 		}
 		if err != nil || viewer == "" {
 			return info, err
@@ -334,7 +350,7 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			return nil, err
 		}
 		if err := lo.MayReadJob(info.ID, viewer); err != nil {
-			return nil, forbidden{err}
+			return nil, noJob(viewer, info.ID, err)
 		}
 		return info, nil
 	}, append(readers, relay)...)
@@ -347,13 +363,17 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
+		viewer := by
 		if by == "" {
 			by = "operator"
 		}
 		asLead(r, &by)
+		if err := leadsJob(r, ops, r.PathValue("id")); err != nil {
+			return nil, err
+		}
 		err = j.CancelJob(r.Context(), r.PathValue("id"), by, time.Now())
-		if errors.Is(err, ledger.ErrNoJob) {
-			return nil, notFound{err}
+		if errors.Is(err, ledger.ErrNoJob) || viewer != "" && errors.Is(err, daemon.ErrForbidden) {
+			return nil, noJob(viewer, r.PathValue("id"), err)
 		}
 		return map[string]bool{"ok": true}, err
 	}, agents...)
@@ -392,7 +412,8 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
-		return m.RequestMerge(r.Context(), in, time.Now())
+		out, err := m.RequestMerge(r.Context(), in, time.Now())
+		return out, newSight(r, ops).refusal(err)
 	}, fullOnly...)
 	route("POST "+fleetapi.PathMerges+"/cancel", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		m, err := opsAs[MergeOps](ops)

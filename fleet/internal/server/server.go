@@ -60,6 +60,8 @@ type Ops interface {
 	AskOrchestrator(ctx context.Context, from, text string, timeout time.Duration, now time.Time) (daemon.OrchestratorAnswer, error)
 	Answer(ctx context.Context, task, from, text string, now time.Time) (bool, error)
 	Assign(ctx context.Context, name, task, from, brief string, now time.Time) error
+	// AssignFree is Assign to an agent that is free, by the rule of a run.
+	AssignFree(ctx context.Context, name, task, from, brief string, now time.Time) error
 	Followup(ctx context.Context, task, from, text string, now time.Time) error
 	Brief(ctx context.Context, task, from, repo, brief string, now time.Time) error
 	Cancel(ctx context.Context, task, from, reason string, now time.Time) error
@@ -478,6 +480,11 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if in.From == "" || in.To == "" || strings.TrimSpace(in.Text) == "" {
 			return nil, badRequest{fmt.Errorf("tell needs from, to and text")}
 		}
+		if _, lead := leadOf(r); lead && ops.IsWorker(in.To) { // a word goes into the session it is in
+			if err := mayAct(r, ops, steer, subject{Agent: in.To}); err != nil {
+				return nil, err
+			}
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 		defer cancel()
 		return ok, ops.TellKind(ctx, in.From, in.To, in.Text, in.Kind, time.Now())
@@ -540,8 +547,14 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			in.From = ledger.Operator
 		}
 		asLead(r, &in.From)
+		if err := mayAct(r, ops, names, subject{Task: in.Task}); err != nil {
+			return nil, err
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 		defer cancel()
+		if _, lead := leadOf(r); lead { // never over what an agent holds or leaves on its screen
+			return ok, newSight(r, ops).refusal(ops.AssignFree(ctx, in.Agent, in.Task, in.From, in.Brief, time.Now()))
+		}
 		return ok, ops.Assign(ctx, in.Agent, in.Task, in.From, in.Brief, time.Now())
 	}, fullOnly...)
 	route("POST /v1/run", func(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -584,6 +597,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if err := leadProject(r, in.Project); err != nil {
 			return nil, err
 		}
+		if err := mayAct(r, ops, names, subject{Task: in.Task}); err != nil {
+			return nil, err
+		}
 		if g, err := opsAs[ProjectCloseOps](ops); err == nil && in.Project != "" {
 			if err := g.ProjectWritable(in.Project); err != nil {
 				return nil, err
@@ -617,16 +633,11 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if in.Agent == "" && in.Task == "" {
 			return nil, badRequest{fmt.Errorf("done needs agent or task")}
 		}
-		if _, lead := leadOf(r); lead {
-			if err := leadCloses(r, ops, in.Task); err != nil {
-				return nil, err
-			}
-			in.Agent = "" // the task's own agent, not one a lead names
-		} else if err := own(r, ops, in.Task); err != nil {
+		if err := mayAct(r, ops, closes, subject{Task: in.Task}); err != nil {
 			return nil, err
 		}
-		if scopeOf(r) == guest {
-			in.Agent = "" // the task's own agent, not one a guest names
+		if !adminScope(r) {
+			in.Agent = "" // the task's own agent, not one a lead or a guest names
 		}
 		if in.KeepSession {
 			return ok, ops.Close(in.Agent, in.Task, in.Outcome, in.Branch, in.PR, time.Now())
@@ -641,7 +652,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if strings.TrimSpace(in.Text) == "" {
 			return nil, badRequest{fmt.Errorf("followup needs text")}
 		}
-		if err := ownLent(r, ops, r.PathValue("id")); err != nil {
+		if err := mayAct(r, ops, steer, subject{Task: r.PathValue("id")}); err != nil {
 			return nil, err
 		}
 		if in.From == "" {
@@ -660,7 +671,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if err := body(r, &in); err != nil {
 			return nil, err
 		}
-		if err := own(r, ops, r.PathValue("id")); err != nil {
+		if err := mayAct(r, ops, stops, subject{Task: r.PathValue("id")}); err != nil {
 			return nil, err
 		}
 		if in.From == "" {
@@ -683,7 +694,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			return nil, badRequest{fmt.Errorf("answer needs text")}
 		}
 		id := r.PathValue("id")
-		if err := ownLent(r, ops, id); err != nil {
+		if err := mayAct(r, ops, steer, subject{Task: id}); err != nil {
 			return nil, err
 		}
 		if in.From == "" && scopeOf(r) != relay {
@@ -694,18 +705,10 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			in.From = memberFrom(c, in.From)
 		case scopeOf(r) == relay:
 			// An agent answers only what it assigned: a peer's question, not a
-			// task someone else gave.
-			t, err := ops.TaskAgent(id)
-			if err != nil {
+			// task someone else gave (mayAct).
+			var err error
+			if in.From, err = provenFrom(r, in.From); err != nil {
 				return nil, err
-			}
-			from, err := provenFrom(r, in.From)
-			if err != nil {
-				return nil, err
-			}
-			in.From = from
-			if ledger.IsPerson(in.From) || t.Assigner != in.From {
-				return nil, forbidden{fmt.Errorf("task %s was not assigned by %q: an agent answers only its own tasks' questions", id, in.From)}
 			}
 		}
 		asLead(r, &in.From)
@@ -723,7 +726,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if err := body(r, &in); err != nil {
 			return nil, err
 		}
-		if err := ownLent(r, ops, r.PathValue("id")); err != nil {
+		if err := mayAct(r, ops, steer, subject{Task: r.PathValue("id")}); err != nil {
 			return nil, err
 		}
 		if c := callerOf(r); c != nil && scopeOf(r) == guest {
@@ -736,10 +739,10 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	}, and(fullOnly, guest)...)
 	route("PUT /v1/agents/{agent}/files", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		agent := r.PathValue("agent")
-		if err := maySee(r, ops, subject{Agent: agent}); err != nil {
+		if err := mayAct(r, ops, steer, subject{Agent: agent}); err != nil {
 			return nil, err
 		}
-		ctx, cancel := whileSeen(r.Context(), r, ops, agent)
+		ctx, cancel := whileSeen(r.Context(), r, ops, subject{Agent: agent})
 		defer cancel()
 		n, err := ops.PutFiles(ctx, agent, r.URL.Query().Get("path"), r.Body)
 		return map[string]any{"ok": true, "bytes": n}, err
@@ -751,7 +754,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		}
 		w.Header().Set("Trailer", "X-Fleet-Error")
 		sw := &startWriter{w: w, contentType: "application/x-tar"}
-		ctx, cancel := whileSeen(r.Context(), r, ops, agent)
+		ctx, cancel := whileSeen(r.Context(), r, ops, subject{Agent: agent})
 		defer cancel()
 		err := ops.GetFiles(ctx, agent, r.URL.Query().Get("path"), sw)
 		if err != nil && !sw.started {
@@ -766,7 +769,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	route("POST /v1/agents/{agent}/rsh", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		// Both ways at once: the command reads the request while it writes
 		// the response.
-		if err := maySee(r, ops, subject{Agent: r.PathValue("agent")}); err != nil {
+		if err := mayAct(r, ops, steer, subject{Agent: r.PathValue("agent")}); err != nil {
 			return nil, err
 		}
 		_ = http.NewResponseController(w).EnableFullDuplex()
@@ -782,7 +785,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			sw.start()
 			_ = http.NewResponseController(w).Flush()
 		}
-		ctx, cancel := whileSeen(r.Context(), r, ops, r.PathValue("agent"))
+		ctx, cancel := whileSeen(r.Context(), r, ops, subject{Agent: r.PathValue("agent")})
 		defer cancel()
 		res, err := ops.Rsh(ctx, r.PathValue("agent"), r.URL.Query()["arg"], r.Body, sw)
 		if err != nil && !sw.started {
@@ -1038,13 +1041,13 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if err != nil {
 			return nil, err
 		}
-		if err := maySee(r, ops, subject{Agent: agent}); err != nil {
+		if err := maySee(r, ops, subject{Screen: agent}); err != nil {
 			return nil, err
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 		defer cancel()
 		text, err := ops.Peek(ctx, agent, int(n))
-		if err := maySee(r, ops, subject{Agent: agent}); err != nil {
+		if err := maySee(r, ops, subject{Screen: agent}); err != nil {
 			return nil, err // it went on to other work while the screen was read
 		}
 		return map[string]string{"agent": agent, "text": text}, err
@@ -1445,10 +1448,10 @@ func own(r *http.Request, ops Ops, task string) error {
 	}
 	t, err := ops.TaskAgent(task)
 	if err != nil {
-		return err
+		return hidden(err, "task", task)
 	}
 	if !ledger.OwnedBy(t.Assigner, c.Login) {
-		return forbidden{fmt.Errorf("task %s is not yours", task)}
+		return notYours("task", task)
 	}
 	return nil
 }
@@ -1571,17 +1574,15 @@ func leadOwns(r *http.Request, ops Ops, task string) error {
 	if task == "" {
 		return forbidden{fmt.Errorf("a project lead names the task: it reaches only its own")}
 	}
-	t, err := ops.TaskAgent(task)
-	if err != nil {
+	if err := maySee(r, ops, subject{Task: task}); err != nil {
 		return err
 	}
-	if t.Assigner != "lead-"+p {
-		return forbidden{fmt.Errorf("task %s is not project %s's lead's", task, p)}
+	t, err := ops.TaskAgent(task)
+	if err != nil {
+		return hidden(err, "task", task)
 	}
-	if tp, err := opsAs[taskProjects](ops); err == nil {
-		if in, ok := tp.TaskProject(task); ok && in != p {
-			return forbidden{fmt.Errorf("task %s is project %s's, not %s's", task, in, p)}
-		}
+	if t.Assigner != "lead-"+p { // its project's, so it may know of it
+		return forbidden{fmt.Errorf("task %s was not given by project %s's lead", task, p)}
 	}
 	return nil
 }
@@ -1589,23 +1590,18 @@ func leadOwns(r *http.Request, ops Ops, task string) error {
 // leadCloses refuses a project lead's token the end of a task outside its project. A task filed under the project is
 // its own whoever gave it, except fleetd's; one filed under none is its own only if the lead gave it (leadWork).
 func leadCloses(r *http.Request, ops Ops, task string) error {
-	p, _ := leadOf(r)
 	if task == "" {
 		return forbidden{fmt.Errorf("a project lead names the task (--task): it closes only its project's")}
 	}
-	t, err := ops.TaskAgent(task)
-	if err != nil {
+	if err := maySee(r, ops, subject{Task: task}); err != nil {
 		return err
 	}
-	in := ""
-	if tp, err := opsAs[taskProjects](ops); err == nil {
-		in, _ = tp.TaskProject(task)
+	t, err := ops.TaskAgent(task)
+	if err != nil {
+		return hidden(err, "task", task)
 	}
-	if in == "" && t.Assigner == "lead-"+p {
-		in = p
-	}
-	if in != p || t.Assigner == "fleetd" {
-		return forbidden{fmt.Errorf("task %s is not project %s's: a lead closes its own project's tasks only", task, p)}
+	if t.Assigner == "fleetd" {
+		return forbidden{fmt.Errorf("task %s is fleetd's: it closes its own reviews", task)}
 	}
 	// Done rotates the agent's session, which by now may be on someone else's task.
 	if !t.Closed.IsZero() {

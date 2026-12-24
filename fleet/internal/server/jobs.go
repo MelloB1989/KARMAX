@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -36,6 +37,37 @@ func jobViewer(r *http.Request) (string, error) {
 	return name, nil
 }
 
+// leadsJob refuses a project lead's token a job that is not its project's.
+func leadsJob(r *http.Request, ops Ops, id string) error {
+	if _, lead := leadOf(r); !lead {
+		return nil
+	}
+	j, err := opsAs[JobOps](ops)
+	if err != nil {
+		return err
+	}
+	info, err := j.JobInfo(id)
+	if err != nil {
+		return hidden(err, "job", id)
+	}
+	if !newSight(r, ops).filed(info.Project, info.Task) {
+		return notYours("job", id)
+	}
+	return nil
+}
+
+// noJob is why a job is not served: an agent is not told whether it is
+// somebody else's or is not there.
+func noJob(viewer, id string, err error) error {
+	if viewer != "" && (errors.Is(err, ledger.ErrNoJob) || errors.Is(err, daemon.ErrForbidden)) {
+		return notYours("job", id)
+	}
+	if errors.Is(err, ledger.ErrNoJob) {
+		return notFound{err}
+	}
+	return forbidden{err}
+}
+
 // ArtifactPutOps keeps a file an agent uploads by hand (scheduler wiring).
 type ArtifactPutOps interface {
 	PutArtifact(ctx context.Context, agent, name, kind string, r io.Reader, now time.Time) (*fleetapi.Artifact, error)
@@ -52,26 +84,13 @@ func jobRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any,
 		if err != nil {
 			return nil, err
 		}
-		if _, lead := leadOf(r); lead {
-			jo, err := opsAs[JobOps](ops)
-			if err != nil {
-				return nil, err
-			}
-			info, err := jo.JobInfo(r.PathValue("id"))
-			if errors.Is(err, ledger.ErrNoJob) {
-				return nil, notFound{err}
-			}
-			if err != nil {
-				return nil, err
-			}
-			if !newSight(r, ops).filed(info.Project, info.Task) {
-				return nil, forbidden{fmt.Errorf("job %s is not your project's", info.ID)}
-			}
+		if err := leadsJob(r, ops, r.PathValue("id")); err != nil {
+			return nil, err
 		}
 		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 		text, next, err := j.JobLog(r.PathValue("id"), viewer, after)
-		if errors.Is(err, ledger.ErrNoJob) {
-			return nil, notFound{err}
+		if errors.Is(err, ledger.ErrNoJob) || viewer != "" && errors.Is(err, daemon.ErrForbidden) {
+			return nil, noJob(viewer, r.PathValue("id"), err)
 		}
 		return map[string]any{"text": text, "next": next}, err
 	}, full, console, relay)

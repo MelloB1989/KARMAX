@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -41,6 +42,8 @@ var sightTasks = []ledger.Task{
 	{ID: "T-friend-old", Agent: "agent-09", Assigner: "friend@example.com", Assigned: at(10), Closed: at(20)},
 	{ID: "T-friend", Agent: "agent-10", Assigner: "friend@example.com/laptop", Assigned: at(50)},
 	{ID: "T-pal-old", Agent: "agent-10", Assigner: "pal@example.com", Assigned: at(10), Closed: at(20)},
+	{ID: "T-asked", Agent: "agent-07", Assigner: "agent-03", Assigned: at(20)},
+	{ID: "T-web-never", Agent: "agent-07", Assigner: "lead-web", Outcome: "undelivered", Assigned: at(10), Closed: at(11)},
 }
 
 func at(min int) time.Time { return time.Date(2026, 1, 2, 3, min, 0, 0, time.UTC) }
@@ -70,7 +73,17 @@ type sightFake struct {
 	now      map[string]string // agent → its open task
 	rotating string            // the agent whose last task is done, its session not yet gone
 	reading  func()            // runs while a screen or a file is read
+	extra    []ledger.Event
+	broken   error // what the ledger answers for a worker's tasks
 }
+
+func (f *sightFake) did(format string, a ...any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, fmt.Sprintf(format, a...))
+}
+
+func (f *sightFake) KnockCount() int { return 4 }
 
 func newSightFake() *sightFake {
 	return &sightFake{fake: &fake{}, now: map[string]string{"agent-03": "T-shop", "agent-05": "T-web", "agent-09": "T-pal", "agent-10": "T-friend"}}
@@ -113,6 +126,9 @@ func (f *sightFake) TaskProject(id string) (string, bool) {
 }
 
 func (f *sightFake) Tasks(open bool, agent, by string, n int) ([]ledger.Task, error) {
+	if f.broken != nil {
+		return nil, f.broken
+	}
 	out := []ledger.Task{}
 	for _, t := range sightTasks { // a lead's or guest's filter is left to the server
 		if (agent == "" || t.Agent == agent) && (!open || t.Closed.IsZero()) {
@@ -129,7 +145,7 @@ func (f *sightFake) events() []ledger.Event {
 		out = append(out, ledger.Event{ID: int64(2*i + 1), Agent: t.Agent, At: t.Assigned, Kind: "fleet.assign", Detail: fmt.Sprintf(`{"task":%q,"text":"named of %s"}`, t.ID, t.ID)},
 			ledger.Event{ID: int64(2*i + 2), Agent: t.Agent, At: t.Assigned.Add(5 * time.Minute), Kind: "fleet.prompt", Detail: fmt.Sprintf(`{"text":"unnamed of %s"}`, t.ID)})
 	}
-	return append(out, ledger.Event{ID: 90, Kind: "fleet.alert", Detail: `{"text":"the fleet's of T-web"}`},
+	return append(append(out, f.extra...), ledger.Event{ID: 90, Kind: "fleet.alert", Detail: `{"text":"the fleet's of T-web"}`},
 		ledger.Event{ID: 91, Agent: "lead-web", Kind: "fleet.lead_told", Detail: `{"project":"web","text":"told of T-web"}`},
 		ledger.Event{ID: 92, Agent: "lead-shop", Kind: "fleet.lead_told", Detail: `{"project":"shop","text":"told of T-shop"}`})
 }
@@ -251,7 +267,66 @@ func (f *sightFake) JobLog(id, viewer string, _ int64) (string, int64, error) {
 func (f *sightFake) SubmitJob(context.Context, fleetapi.JobRequest, time.Time) (*fleetapi.Job, error) {
 	return nil, errNotBuilt
 }
-func (f *sightFake) CancelJob(context.Context, string, string, time.Time) error { return errNotBuilt }
+
+// CancelJob is the asking agent's, as the daemon's is; a lead's word on its project's job is taken here.
+func (f *sightFake) CancelJob(_ context.Context, id, by string, _ time.Time) error {
+	j, err := f.JobInfo(id)
+	if err != nil {
+		return err
+	}
+	if by != "operator" && by != j.Agent && by != "lead-shop" {
+		return fmt.Errorf("%w: job %s is %s's", daemon.ErrForbidden, id, j.Agent)
+	}
+	f.did("cancel job %s", id)
+	return nil
+}
+
+func (f *sightFake) ImportPlan(_ context.Context, id string, _ time.Time) error {
+	f.did("import %s", id)
+	return nil
+}
+
+func (f *sightFake) DispatchPlanTask(_ context.Context, project, id string, _ time.Time) (*fleetapi.PlanTask, error) {
+	f.did("dispatch %s %s", project, id)
+	return &fleetapi.PlanTask{}, nil
+}
+
+func (f *sightFake) SendThread(_ context.Context, m fleetapi.ThreadSend, _ time.Time) (int64, error) {
+	f.did("thread %s to %s", m.From, m.To)
+	return 1, nil
+}
+
+func (f *sightFake) Block(_ context.Context, b fleetapi.BlockRequest, _ time.Time) (*fleetapi.TaskLink, error) {
+	return &fleetapi.TaskLink{}, nil
+}
+func (f *sightFake) Park(context.Context, fleetapi.ParkRequest, time.Time) error { return nil }
+
+func (f *sightFake) ViewRun(_ context.Context, in fleetapi.ViewRun, _ string, _ bool, _ time.Time) (*fleetapi.ViewRunResult, error) {
+	f.did("view of %s", in.Project)
+	return &fleetapi.ViewRunResult{}, nil
+}
+
+func (f *sightFake) PutFiles(ctx context.Context, agent, path string, _ io.Reader) (int64, error) {
+	f.did("put %s", agent)
+	return 0, f.long(ctx, path)
+}
+
+func (f *sightFake) Rsh(ctx context.Context, agent string, argv []string, _ io.Reader, _ io.Writer) (target.Result, error) {
+	f.did("rsh %s", agent)
+	return target.Result{}, f.long(ctx, strings.Join(argv, " "))
+}
+
+// long is a transfer that goes on until it is stopped, for a path that says so.
+func (f *sightFake) long(ctx context.Context, path string) error {
+	if path != "/work/long" {
+		return nil
+	}
+	if f.reading != nil {
+		f.reading()
+	}
+	<-ctx.Done()
+	return context.Cause(ctx)
+}
 
 func (f *sightFake) ArtifactList(string, string) ([]fleetapi.Artifact, error) {
 	return []fleetapi.Artifact{{Project: "shop", Name: "file of T-shop"}, {Task: "T-shop-old", Name: "file of T-shop-old"},
@@ -261,8 +336,9 @@ func (f *sightFake) ArtifactList(string, string) ([]fleetapi.Artifact, error) {
 func (f *sightFake) MergeList(string, bool) ([]fleetapi.Merge, error) {
 	return []fleetapi.Merge{{Project: "shop", ReviewNote: "merge of T-shop"}, {Project: "web", ReviewNote: "merge of T-web"}}, nil
 }
-func (f *sightFake) RequestMerge(context.Context, fleetapi.MergeRequest, time.Time) (*fleetapi.Merge, error) {
-	return nil, errNotBuilt
+func (f *sightFake) RequestMerge(_ context.Context, in fleetapi.MergeRequest, _ time.Time) (*fleetapi.Merge, error) {
+	f.did("merge %s %s", in.Project, in.Task)
+	return &fleetapi.Merge{}, nil
 }
 func (f *sightFake) CancelMerge(context.Context, string, string, string, time.Time) (*fleetapi.Merge, error) {
 	return nil, errNotBuilt
@@ -355,19 +431,30 @@ type asks func(path string) *httptest.ResponseRecorder
 
 func sightCallers(t *testing.T, f *sightFake) map[string]asks {
 	t.Helper()
-	h := sightAPI(f)
-	tail := sightTailnet(t, f)
-	token := func(tok string) asks {
-		return func(path string) *httptest.ResponseRecorder { return do(t, h, "GET", path, tok, "") }
+	out := map[string]asks{}
+	for who, send := range sightSenders(t, f) {
+		out[who] = func(path string) *httptest.ResponseRecorder { return send("GET", path, "") }
 	}
-	device := func(ip string) asks {
-		return func(path string) *httptest.ResponseRecorder { return tdo(t, tail, "GET", path, ip, "", "") }
+	return out
+}
+
+func sightSenders(t *testing.T, f *sightFake) map[string]func(method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	h, tail := sightAPI(f), sightTailnet(t, f)
+	type send = func(method, path, body string) *httptest.ResponseRecorder
+	token := func(tok string) send {
+		return func(method, path, body string) *httptest.ResponseRecorder { return do(t, h, method, path, tok, body) }
 	}
-	return map[string]asks{"operator": token("full"), "console": token("console"), "lead": token("lead-token"),
+	device := func(ip string) send {
+		return func(method, path, body string) *httptest.ResponseRecorder {
+			return tdo(t, tail, method, path, ip, "", body)
+		}
+	}
+	return map[string]send{"operator": token("full"), "console": token("console"), "lead": token("lead-token"),
 		"admin": device(opIP), "guest": device(friendIP),
-		"agent": func(path string) *httptest.ResponseRecorder {
+		"agent": func(method, path, body string) *httptest.ResponseRecorder {
 			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, asAgent(newReq("GET", path, "relay", ""), "agent-03"))
+			h.ServeHTTP(rec, asAgent(newReq(method, path, "relay", body), "agent-03"))
 			return rec
 		}}
 }
@@ -460,6 +547,18 @@ func (a aim) path(route string) string {
 	return p + "?path=x&timeout=1s&task=" + a.task + "&agent=" + a.agent + "&workers=" + a.agent + "&project=" + a.project
 }
 
+// unnamed is an answer without the ids it was asked for.
+func (a aim) unnamed(rec *httptest.ResponseRecorder) string {
+	return fmt.Sprint(rec.Code, " ", strings.NewReplacer(a.task, "<task>", "project "+a.project, "project <project>", `"`+a.project+`"`, "<project>", `\"`+a.project+`\"`, "<project>").Replace(rec.Body.String()))
+}
+
+// body is what a write names, each id where some route takes it.
+func (a aim) body() string {
+	b, _ := json.Marshal(map[string]any{"task": a.task, "agent": a.agent, "to": a.agent, "project": a.project, "on": a.task,
+		"text": "x", "brief": "x", "reason": "x", "view": "x", "argv": []string{"x"}})
+	return string(b)
+}
+
 func bare(route string) string { _, p, _ := strings.Cut(route, " "); return p }
 
 // foreignIn is the first of the tasks a body has something of.
@@ -525,6 +624,12 @@ func TestEveryReadIsDecidedForALeadAGuestAndAnAgent(t *testing.T) {
 					if strings.Contains(body, id) {
 						t.Errorf("%s shows the %s %s: %s", p, c.who, id, body)
 					}
+				}
+			}
+			for _, a := range c.far { // somebody else's is answered as what is not there
+				there, gone := callers[c.who](a.path(rt.Route)), callers[c.who](aim{"T-none", a.agent, "none"}.path(rt.Route))
+				if x, y := a.unnamed(there), (aim{"T-none", a.agent, "none"}).unnamed(gone); there.Code != 200 && x != y {
+					t.Errorf("%s as the %s tells what is there: %s, and else %s", rt.Route, c.who, x, y)
 				}
 			}
 			if c.rule != ownOnly {
@@ -706,15 +811,18 @@ func TestAnOpenStreamEndsWhenTheAgentMovesOn(t *testing.T) {
 
 	f.move("agent-10", "T-friend")
 	f.reading = func() { f.move("agent-10", "T-pal") }
-	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() { done <- tdo(t, asGuest, "GET", "/v1/agents/agent-10/files?path=/work/long", friendIP, "", "") }()
-	select {
-	case rec := <-done:
-		if e := rec.Header().Get("X-Fleet-Error"); e != errMovedOn.Error() {
-			t.Errorf("the files' trailer: %q", e)
+	for _, c := range []struct{ method, path string }{{"GET", "files?path=/work/long"}, {"PUT", "files?path=/work/long"}, {"POST", "rsh?arg=/work/long"}} {
+		f.move("agent-10", "T-friend")
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() { done <- tdo(t, asGuest, c.method, "/v1/agents/agent-10/"+c.path, friendIP, "", "") }()
+		select {
+		case rec := <-done:
+			if !strings.Contains(rec.Header().Get("X-Fleet-Error")+rec.Body.String(), errMovedOn.Error()) {
+				t.Errorf("%s %s ended with %d %q %s", c.method, c.path, rec.Code, rec.Header().Get("X-Fleet-Error"), rec.Body)
+			}
+		case <-time.After(10 * time.Second):
+			t.Errorf("%s %s goes on", c.method, c.path)
 		}
-	case <-time.After(10 * time.Second):
-		t.Error("the files still come")
 	}
 }
 
@@ -791,6 +899,360 @@ func TestALeadDoesNotSeeAnEventOfNoKnownTask(t *testing.T) {
 		t.Errorf("a lead: %s", b)
 	}
 	if b := do(t, h, "GET", "/v1/events", "full", "").Body.String(); !strings.Contains(b, "nobody knows") {
+		t.Errorf("the operator: %s", b)
+	}
+}
+
+// itself is a write that names nobody else's task or agent, or one the
+// daemon decides: a word to a peer, a question, the agent's own block or job.
+const itself = "itself"
+
+// actRules is the decision for every route that writes: may a lead, a guest
+// or an agent do it to what is their own (ownOnly) or not at all (no). ids
+// are what the route takes: each of them alone, somebody else's, is refused.
+// Whether an agent named for new work is free, the daemon decides as it
+// takes it (daemon.AssignFree, place).
+var actRules = map[string]struct{ lead, guest, agent, ids string }{
+	"POST /v1/tell":                          {ownOnly, no, itself, "agent"},
+	"POST /v1/ask":                           {no, no, itself, ""},
+	"POST /v1/assign":                        {ownOnly, no, no, "task"},
+	"POST /v1/run":                           {ownOnly, ownOnly, no, "task"},
+	"POST /v1/done":                          {ownOnly, ownOnly, no, "task"},
+	"POST /v1/tasks/{id}/followup":           {ownOnly, ownOnly, no, "task"},
+	"POST /v1/tasks/{id}/cancel":             {ownOnly, ownOnly, no, "task"},
+	"POST /v1/tasks/{id}/brief":              {ownOnly, ownOnly, no, "task"},
+	"POST /v1/tasks/{id}/answer":             {ownOnly, ownOnly, ownOnly, "task"},
+	"PUT /v1/agents/{agent}/files":           {no, ownOnly, no, "agent"},
+	"POST /v1/agents/{agent}/rsh":            {no, ownOnly, no, "agent"},
+	"POST /v1/projects/{id}/import":          {ownOnly, no, no, "project"},
+	"POST /v1/projects/{id}/dispatch":        {ownOnly, no, no, "project"},
+	"POST /v1/threads":                       {ownOnly, no, itself, "agent"},
+	"POST /v1/block":                         {itself, no, itself, ""},
+	"POST /v1/park":                          {itself, no, itself, ""},
+	"POST /v1/jobs":                          {itself, no, itself, ""},
+	"POST /v1/jobs/{id}/cancel":              {ownOnly, no, ownOnly, "task"}, // these jobs have their task's id
+	"POST /v1/merges":                        {ownOnly, no, no, "project"},   // the task is looked for in the project (daemon.mergeTarget)
+	"POST /v1/views/run":                     {no, ownOnly, no, "project"},
+	"POST /v1/artifacts":                     {no, no, itself, ""},
+	"POST /v1/memory/suggest":                {no, no, itself, ""},
+	"POST /v1/karmax/call":                   {no, no, itself, ""},
+	"POST /v1/secrets/{name}/read":           {no, no, itself, ""},
+	"POST /v1/karmax/ask":                    {no, no, no, ""},
+	"POST /v1/rotate":                        {no, no, no, ""},
+	"POST /v1/enable":                        {no, no, no, ""},
+	"POST /v1/agents/{agent}/model":          {no, no, no, ""},
+	"POST /v1/restore":                       {no, no, no, ""},
+	"POST /v1/quota/refresh":                 {no, no, no, ""},
+	"POST /v1/prompt":                        {no, no, no, ""},
+	"DELETE /v1/archives":                    {no, no, no, ""},
+	"POST /v1/cleanup":                       {no, no, no, ""},
+	"POST /v1/cleanup/release":               {no, no, no, ""},
+	"POST /v1/secrets":                       {no, no, no, ""},
+	"POST /v1/secrets/{name}/grant":          {no, no, no, ""},
+	"POST /v1/secrets/{name}/revoke":         {no, no, no, ""},
+	"DELETE /v1/secrets/{name}":              {no, no, no, ""},
+	"POST /v1/approvals/{id}/approve":        {no, no, no, ""},
+	"POST /v1/approvals/{id}/deny":           {no, no, no, ""},
+	"POST /v1/approvals/{id}/callback":       {no, no, no, ""},
+	"POST /v1/access":                        {no, no, no, ""},
+	"POST /v1/up":                            {no, no, no, ""},
+	"POST /v1/down":                          {no, no, no, ""},
+	"POST /v1/render":                        {no, no, no, ""},
+	"POST /v1/repos/trust":                   {no, no, no, ""},
+	"POST /v1/desk":                          {no, no, no, ""},
+	"PATCH /v1/desk/{name}":                  {no, no, no, ""},
+	"DELETE /v1/desk/{name}":                 {no, no, no, ""},
+	"POST /v1/desk/{name}/tell":              {no, no, no, ""},
+	"POST /v1/desk/workspaces":               {no, no, no, ""},
+	"PATCH /v1/desk/workspaces/{id}":         {no, no, no, ""},
+	"DELETE /v1/desk/workspaces/{id}":        {no, no, no, ""},
+	"POST /v1/desk/paste":                    {no, no, no, ""},
+	"POST /v1/files/op":                      {no, no, no, ""},
+	"PUT /v1/files/put":                      {no, no, no, ""},
+	"PUT /v1/files/untar":                    {no, no, no, ""},
+	"POST /v1/projects/{id}/skills":          {no, no, no, ""},
+	"DELETE /v1/projects/{id}/skills/{name}": {no, no, no, ""},
+	"POST /v1/projects":                      {no, no, no, ""},
+	"POST /v1/projects/{id}/close":           {no, no, no, ""},
+	"POST /v1/projects/{id}/reopen":          {no, no, no, ""},
+	"POST /v1/merges/cancel":                 {no, no, no, ""},
+}
+
+// Every route that writes, asked by a lead, a guest and an agent for each
+// other's: it is refused in the words for what is not there, and nothing
+// reaches the fleet. A route without a decision fails.
+func TestEveryWriteIsDecidedForALeadAGuestAndAnAgent(t *testing.T) {
+	t.Parallel()
+	f := newSightFake()
+	send := sightSenders(t, f)
+	did := func(do func()) []string {
+		f.mu.Lock()
+		f.calls = nil
+		f.mu.Unlock()
+		do()
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return slices.Clone(f.calls)
+	}
+	shop, web := aim{"T-shop", "agent-03", "shop"}, aim{"T-web", "agent-05", "web"}
+	pal, friend := aim{"T-pal", "agent-09", "web"}, aim{"T-friend", "agent-10", "friend"}
+	routes := map[string]bool{}
+	for _, rt := range routeIndex(t, Handler(f, Tokens{Full: "full"}, nil)) {
+		method, _, _ := strings.Cut(rt.Route, " ")
+		if method == "GET" {
+			continue
+		}
+		routes[rt.Route] = true
+		rule, ok := actRules[rt.Route]
+		if !ok {
+			t.Errorf("%s: no decision on who may do it to what: add it to actRules", rt.Route)
+			continue
+		}
+		for _, c := range []struct {
+			who, rule string
+			mine      aim
+			far       []aim
+		}{
+			{"lead", rule.lead, shop, []aim{web, friend, pal}},
+			{"guest", rule.guest, friend, []aim{pal, shop, web}},
+			{"agent", rule.agent, shop, []aim{web, pal, friend}},
+		} {
+			if c.who == "agent" && rt.Route == "POST /v1/tasks/{id}/answer" {
+				c.mine = aim{"T-asked", "agent-07", "shop"}
+			}
+			if c.who == "guest" && rt.Route == "POST /v1/run" {
+				c.mine.project = "" // a guest's run is in none
+			}
+			ask := func(a aim) (rec *httptest.ResponseRecorder, calls []string) {
+				calls = did(func() { rec = send[c.who](method, a.path(rt.Route), a.body()) })
+				return rec, calls
+			}
+			switch c.rule {
+			case no:
+				for _, a := range append(c.far, c.mine) {
+					if rec, calls := ask(a); rec.Code != 403 && rt.Route != "POST /v1/approvals/{id}/callback" || rec.Code == 200 || len(calls) > 0 { // the callback is a 404 off its listener
+						t.Errorf("%s as the %s: %d, did %q, want 403", rt.Route, c.who, rec.Code, calls)
+					}
+				}
+			case ownOnly:
+				if rec, calls := ask(c.mine); rec.Code != 200 || len(calls) == 0 {
+					t.Errorf("%s as the %s, its own: %d %s, did %q", rt.Route, c.who, rec.Code, rec.Body, calls)
+				}
+				for _, a := range c.far {
+					x, none := c.mine, c.mine
+					switch rule.ids {
+					case "task":
+						x.task, none.task = a.task, "T-none"
+					case "agent":
+						x.agent, none.agent = a.agent, a.agent
+					case "project":
+						x.project, none.project = a.project, "none"
+					}
+					rec, calls := ask(x)
+					if rec.Code != 403 || len(calls) > 0 {
+						t.Errorf("%s as the %s on %+v: %d %s, did %q, want 403", rt.Route, c.who, x, rec.Code, rec.Body, calls)
+					}
+					if rt.Route == "POST /v1/assign" || rt.Route == "POST /v1/run" {
+						continue // an id that is not there is a new task's
+					}
+					if gone, _ := ask(none); x.unnamed(rec) != none.unnamed(gone) {
+						t.Errorf("%s as the %s tells what is there: %s, and else %s", rt.Route, c.who, x.unnamed(rec), none.unnamed(gone))
+					}
+				}
+			}
+		}
+		if rule.lead == ownOnly || rule.guest == ownOnly { // the operator may on everyone's
+			for _, a := range []aim{shop, web} {
+				for _, who := range []string{"operator", "admin"} {
+					var rec *httptest.ResponseRecorder
+					if calls := did(func() {
+						rec = send[who](method, a.path(rt.Route), strings.Replace(a.body(), "{", `{"from":"operator",`, 1))
+					}); rec.Code != 200 || len(calls) == 0 {
+						t.Errorf("%s as the %s on %+v: %d %s, did %q", rt.Route, who, a, rec.Code, rec.Body, calls)
+					}
+				}
+			}
+		}
+	}
+	for r := range actRules {
+		if !routes[r] {
+			t.Errorf("actRules has %s, which is no route", r)
+		}
+	}
+}
+
+// A lead assigns through the check that the agent is free; the operator over anything.
+func TestALeadAssignsOnlyToTheFree(t *testing.T) {
+	t.Parallel()
+	f := newSightFake()
+	send := sightSenders(t, f)
+	send["lead"]("POST", "/v1/assign", `{"agent":"agent-05","task":"T-new","brief":"x"}`)
+	send["operator"]("POST", "/v1/assign", `{"agent":"agent-05","task":"T-new","brief":"x"}`)
+	if got, want := strings.Join(f.calls, "|"), "assign to the free agent-05 T-new lead-shop x|assign agent-05 T-new operator x"; got != want {
+		t.Errorf("did %q, want %q", got, want)
+	}
+}
+
+// A session that was given somebody else's task keeps its screen hidden, whatever the agent does now.
+func TestASessionThatHeldAnothersTaskIsNotShown(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		who, agent, now, before string
+		want                    bool
+	}{
+		{"lead", "agent-03", "T-shop", "T-web-old", false},
+		{"lead", "agent-03", "T-shop", "T-shop-old", true},
+		{"lead", "agent-03", "T-shop", "T-web-never", true}, // its brief never got there
+		{"guest", "agent-10", "T-friend", "T-pal-old", false},
+		{"guest", "agent-10", "T-friend", "T-friend-old", true},
+		{"operator", "agent-03", "T-shop", "T-web-old", true},
+	} {
+		f := newSightFake()
+		callers := sightCallers(t, f)
+		f.extra = []ledger.Event{{ID: 80, Agent: c.agent, Kind: "fleet.assign", Session: "session of " + c.now, Detail: `{"task":"` + c.before + `"}`},
+			{ID: 81, Agent: c.agent, Kind: "fleet.assign", Session: "one before", Detail: `{"task":"T-web-old"}`}}
+		for _, p := range []string{"/v1/peek?agent=", "/v1/screens?workers="} {
+			if rec := callers[c.who](p + c.agent); strings.Contains(rec.Body.String(), "of "+c.now) != c.want {
+				t.Errorf("%s%s as the %s after %s: %d %s", p, c.agent, c.who, c.before, rec.Code, rec.Body)
+			}
+		}
+	}
+}
+
+// A ledger that does not answer is a no, and an error where a cursor would pass the events by.
+func TestALedgerThatCannotBeReadIsANo(t *testing.T) {
+	t.Parallel()
+	f := newSightFake()
+	callers := sightCallers(t, f)
+	f.broken = errors.New("database is locked")
+	for _, who := range []string{"guest", "lead"} {
+		if rec := callers[who]("/v1/events"); rec.Code != 500 || strings.Contains(rec.Body.String(), "of T-") {
+			t.Errorf("events as the %s: %d %s", who, rec.Code, rec.Body)
+		}
+		if rec := callers[who]("/v1/watch"); strings.Contains(rec.Body.String(), "unnamed of") {
+			t.Errorf("the watch as the %s: %s", who, rec.Body)
+		}
+	}
+	f.rotating = "agent-09"
+	if rec := callers["guest"]("/v1/peek?agent=agent-09"); rec.Code != 403 {
+		t.Errorf("peek: %d %s", rec.Code, rec.Body)
+	}
+	if rec := callers["guest"]("/v1/status"); strings.Contains(rec.Body.String(), "session of T-pal") {
+		t.Errorf("status: %s", rec.Body)
+	}
+}
+
+type unfiledFake struct {
+	*sightFake
+	err error
+}
+
+func (f unfiledFake) TaskAgent(id string) (*ledger.Task, error) {
+	return &ledger.Task{ID: id, Agent: "agent-03", Assigner: "lead-shop"}, nil
+}
+func (f unfiledFake) TaskFiled(string) (string, error) { return "", f.err }
+
+// Which project a task is in is not guessed when the ledger does not say.
+func TestATaskOfNoKnownProjectIsNotALeads(t *testing.T) {
+	t.Parallel()
+	for _, err := range []error{nil, errors.New("database is locked")} {
+		h := Handler(unfiledFake{newSightFake(), err}, Tokens{Full: "full", Leads: func(tok string) (string, bool) { return "shop", tok == "lead-token" }}, nil)
+		if rec := do(t, h, "GET", "/v1/diff?task=T-loose", "lead-token", ""); (rec.Code == 200) != (err == nil) {
+			t.Errorf("with %v: %d %s", err, rec.Code, rec.Body)
+		}
+	}
+}
+
+// Long after a task has closed, what its agent does is not the task's.
+func TestEventsLongAfterATaskAreNotItsOwn(t *testing.T) {
+	t.Parallel()
+	f := newSightFake()
+	f.extra = []ledger.Event{{ID: 80, Agent: "agent-09", At: at(22), Kind: "SessionEnd", Detail: `{"text":"soon after"}`},
+		{ID: 81, Agent: "agent-09", At: at(45), Kind: "fleet.prompt", Detail: `{"text":"long after"}`}}
+	if b := sightCallers(t, f)["guest"]("/v1/events").Body.String(); !strings.Contains(b, "soon after") || strings.Contains(b, "long after") {
+		t.Errorf("the guest: %s", b)
+	}
+}
+
+// The event of a superseded task names the one that came next.
+func TestASupersededTaskDoesNotNameAnothersNext(t *testing.T) {
+	t.Parallel()
+	f := newSightFake()
+	f.extra = []ledger.Event{{ID: 80, Agent: "agent-03", Kind: "fleet.superseded", Detail: `{"task":"T-shop-old","by":"T-web-old"}`},
+		{ID: 81, Agent: "agent-03", Kind: "fleet.superseded", Detail: `{"task":"T-shop-old","by":"T-shop"}`}}
+	callers := sightCallers(t, f)
+	for _, p := range []string{"/v1/events", "/v1/watch"} {
+		if b := callers["lead"](p).Body.String(); strings.Contains(b, "T-web-old") || !strings.Contains(b, `\"by\":\"T-shop\"`) && !strings.Contains(b, `"by":"T-shop"`) {
+			t.Errorf("%s: %s", p, b)
+		}
+	}
+}
+
+type warnedFake struct{ *sightFake }
+
+func (warnedFake) Warnings() []string { return []string{"agent-05 is not set up"} }
+func (f warnedFake) Snapshot(now time.Time, all bool, agents []string, me fleetapi.Me) *fleetapi.Snapshot {
+	s := f.sightFake.Snapshot(now, all, agents, me)
+	for i := range s.Quota { // one account, one host for all
+		s.Quota[i].Agents = []string{"agent-03", "agent-05"}
+	}
+	s.Hosts = []fleetapi.Host{{Name: "kali", Containers: []fleetapi.Container{{Agent: "agent-03"}, {Agent: "agent-05"}}}, {Name: "pc2", Containers: []fleetapi.Container{{Agent: "agent-05"}}}}
+	return s
+}
+
+// A lead's watch is a lead's: its agents' hosts and accounts, nobody else's names, no knocks.
+func TestALeadsWatchNamesNoOtherAgents(t *testing.T) {
+	t.Parallel()
+	h := Handler(warnedFake{newSightFake()}, Tokens{Full: "full", Leads: func(tok string) (string, bool) { return "shop", tok == "lead-token" }}, nil)
+	op, lead := snapshotOf(t, do(t, h, "GET", "/v1/watch", "full", "")), snapshotOf(t, do(t, h, "GET", "/v1/watch", "lead-token", ""))
+	if op.Me.Role != fleetapi.RoleAdmin || op.Knocks != 4 || len(op.Hosts) != 2 || len(op.Quota) != 4 {
+		t.Errorf("the operator's: %+v", op)
+	}
+	if lead.Me.Role != fleetapi.RoleLead || lead.Me.Name != "lead-shop" || lead.Knocks != 0 {
+		t.Errorf("a lead is %+v with %d knocks", lead.Me, lead.Knocks)
+	}
+	if len(lead.Hosts) != 1 || lead.Hosts[0].Name != "kali" || len(lead.Hosts[0].Containers) != 1 || lead.Hosts[0].Containers[0].Agent != "agent-03" {
+		t.Errorf("a lead's hosts: %+v", lead.Hosts)
+	}
+	if len(lead.Quota) != 1 || !slices.Equal(lead.Quota[0].Agents, []string{"agent-03"}) {
+		t.Errorf("a lead's accounts: %+v", lead.Quota)
+	}
+	if b := do(t, h, "GET", "/v1/status", "lead-token", "").Body.String(); strings.Contains(b, "not set up") {
+		t.Errorf("a lead's status: %s", b)
+	}
+	if b := do(t, h, "GET", "/v1/status", "full", "").Body.String(); !strings.Contains(b, "not set up") {
+		t.Errorf("the operator's status: %s", b)
+	}
+}
+
+type takenFake struct{ *sightFake }
+
+var errTaken = fmt.Errorf("%w: agent-05 is not free: working on T-web; agent-03: holds open task T-shop", daemon.ErrConflict)
+
+func (takenFake) Run(context.Context, daemon.RunRequest, time.Time) (daemon.RunReply, error) {
+	return daemon.RunReply{}, errTaken
+}
+func (takenFake) AssignFree(context.Context, string, string, string, string, time.Time) error {
+	return errTaken
+}
+func (takenFake) DispatchPlanTask(context.Context, string, string, time.Time) (*fleetapi.PlanTask, error) {
+	return nil, errTaken
+}
+func (takenFake) RequestMerge(context.Context, fleetapi.MergeRequest, time.Time) (*fleetapi.Merge, error) {
+	return nil, errTaken
+}
+
+// Every refusal that says why an agent is not free leaves other people's task ids out, and is the same refusal.
+func TestARefusalNamesNobodyElsesTask(t *testing.T) {
+	t.Parallel()
+	h := Handler(takenFake{newSightFake()}, Tokens{Full: "full", Leads: func(tok string) (string, bool) { return "shop", tok == "lead-token" }}, nil)
+	for _, p := range []string{"/v1/run", "/v1/assign", "/v1/projects/shop/dispatch", "/v1/merges"} {
+		rec := do(t, h, "POST", p, "lead-token", `{"brief":"x","agent":"agent-05","task":"T-shop","project":"shop"}`)
+		if b := rec.Body.String(); rec.Code != 409 || strings.Contains(b, "T-web") || !strings.Contains(b, "working on (not yours)") || !strings.Contains(b, "open task T-shop") {
+			t.Errorf("%s: %d %s", p, rec.Code, b)
+		}
+	}
+	if b := do(t, h, "POST", "/v1/run", "full", `{"brief":"x"}`).Body.String(); !strings.Contains(b, "working on T-web") {
 		t.Errorf("the operator: %s", b)
 	}
 }

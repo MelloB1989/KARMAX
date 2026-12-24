@@ -17,9 +17,9 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
-// subject is what a caller asks to see: a task, a worker (its screen, its
-// files, what it does now) or a project. One field is set.
-type subject struct{ Task, Agent, Project string }
+// subject is what a caller asks for: a task, a worker (its files, what it
+// does now), a worker's screen or a project. One field is set.
+type subject struct{ Task, Agent, Screen, Project string }
 
 // maySee is the one decision on who sees what; nil is yes. The operator's
 // side (the full token, an admin device, the console) sees everything. A
@@ -28,7 +28,8 @@ type subject struct{ Task, Agent, Project string }
 // lent agents, unless one is at work for somebody else. An agent sees itself
 // and its own tasks, a sandbox the task it holds.
 //
-// Reaching a task (follow-ups, cancel, its conversation) is stricter: own.
+// A ledger that cannot be read is a no. Acting on a task or an agent asks
+// mayAct, which is stricter.
 func maySee(r *http.Request, ops Ops, x subject) error { return newSight(r, ops).see(x) }
 
 // sight is maySee for one request, which asks the ledger once for each task.
@@ -40,6 +41,22 @@ type sight struct {
 	read  bool // rows were read
 	tasks map[string]error
 	held  map[string][]ledger.Task
+	err   error // the ledger's, once it could not be read
+}
+
+// notYours refuses a thing by its id, in the same words whether it is
+// somebody else's or is not there: a refusal does not say which ids exist.
+func notYours(kind, id string) error {
+	return forbidden{fmt.Errorf("no %s %s of yours", kind, id)}
+}
+
+// hidden is a lookup's error: a thing that is not there is refused as
+// somebody else's is.
+func hidden(err error, kind, id string) error {
+	if errors.Is(err, daemon.ErrNoTask) || errors.Is(err, ledger.ErrNoJob) {
+		return notYours(kind, id)
+	}
+	return err
 }
 
 func newSight(r *http.Request, ops Ops) *sight {
@@ -62,11 +79,19 @@ func (s *sight) see(x subject) error {
 		err, ok := s.tasks[x.Task]
 		if !ok {
 			err = s.task(x.Task)
+			if no := (forbidden{}); err != nil && !errors.As(err, &no) {
+				s.err = err
+			}
 			s.tasks[x.Task] = err
 		}
 		return err
 	case x.Agent != "":
 		return s.agent(x.Agent)
+	case x.Screen != "":
+		if err := s.agent(x.Screen); err != nil {
+			return err
+		}
+		return s.session(x.Screen)
 	}
 	return forbidden{errors.New("name a task, an agent or a project of yours")}
 }
@@ -84,16 +109,16 @@ func (s *sight) task(id string) error {
 	if p, ok := leadOf(s.r); ok {
 		t, err := s.ops.TaskAgent(id)
 		if err != nil {
-			return err
+			return hidden(err, "task", id)
 		}
-		in := ""
-		if tp, err := opsAs[taskProjects](s.ops); err == nil {
-			in, _ = tp.TaskProject(id)
+		in, err := filedUnder(s.ops, id)
+		if err != nil {
+			return err
 		}
 		if in == p || in == "" && t.Assigner == "lead-"+p {
 			return nil
 		}
-		return forbidden{fmt.Errorf("task %s is not project %s's: a lead sees its own project's only", id, p)}
+		return notYours("task", id)
 	}
 	switch scopeOf(s.r) {
 	case guest:
@@ -106,7 +131,7 @@ func (s *sight) task(id string) error {
 			return nil
 		}
 	}
-	return forbidden{fmt.Errorf("task %s is not yours", id)}
+	return notYours("task", id)
 }
 
 func (s *sight) agent(worker string) error {
@@ -137,13 +162,50 @@ func (s *sight) agent(worker string) error {
 		if identity.Base(row.Agent) != identity.Base(worker) {
 			continue
 		}
-		task := row.Task
-		if task == "" && row.Rotating { // done, but its session is still on the screen
-			task = s.latest(row.Agent)
-		}
-		if task != "" && !s.seesTask(task) {
+		if !s.seesWork(row) {
 			return forbidden{fmt.Errorf("%s is working on a task that is not yours", worker)}
 		}
+	}
+	return nil
+}
+
+// seesWork says the caller may see what a worker is on: its task, or, once
+// that is done, the one whose session is still up. No task is nobody's.
+func (s *sight) seesWork(row daemon.Row) bool {
+	task := row.Task
+	if task == "" && row.Rotating {
+		ts, err := s.tasksOf(row.Agent)
+		if err != nil {
+			return false
+		}
+		if len(ts) > 0 {
+			task = ts[0].ID
+		}
+	}
+	return task == "" || s.seesTask(task)
+}
+
+// session refuses a worker's screen while its session holds work the caller
+// may not see. A task closed with its session kept, or superseded, leaves its
+// conversation on the screen of whoever is given the worker next.
+func (s *sight) session(worker string) error {
+	i := slices.IndexFunc(s.status(), func(r daemon.Row) bool { return r.Agent == worker })
+	if i < 0 || s.rows[i].Session == "" {
+		return nil
+	}
+	evs, err := s.ops.Events(daemon.EventsQuery{Agent: worker, Kinds: []string{"fleet.assign"}, Newest: true, Limit: defaultPage})
+	if err != nil {
+		return err
+	}
+	for _, e := range evs {
+		var d struct{ Task string }
+		if e.Kind != "fleet.assign" || e.Session != s.rows[i].Session || json.Unmarshal([]byte(e.Detail), &d) != nil || d.Task == "" || s.seesTask(d.Task) {
+			continue
+		}
+		if t, err := s.ops.TaskAgent(d.Task); err == nil && t.Outcome == "undelivered" {
+			continue // its brief never reached the session
+		}
+		return forbidden{fmt.Errorf("%s's session still holds a task that is not yours: it shows once the session is a fresh one", worker)}
 	}
 	return nil
 }
@@ -155,11 +217,88 @@ func (s *sight) status() []daemon.Row {
 	return s.rows
 }
 
+// act is what a caller wants to do with a task.
+type act int
+
+const (
+	steer  act = iota // instruct, brief or answer it: a word into its agent's session
+	stops             // cancel it
+	closes            // record it done
+	names             // give its id to a new task
+)
+
+// mayAct is the one decision on who acts on what, asked by every route that
+// takes the id of a task or a worker; nil is yes. The operator's side may act
+// on everything. For the rest it is maySee and more: a lead steers the tasks
+// it gave and closes its project's, never fleetd's reviews; a guest acts on
+// its own tasks; a new task takes no id that is somebody else's.
+func mayAct(r *http.Request, ops Ops, a act, x subject) error {
+	s := newSight(r, ops)
+	if s.all() {
+		return nil
+	}
+	if x.Task == "" && (x.Agent != "" || x.Project != "") {
+		return s.see(x)
+	}
+	_, lead := leadOf(r)
+	switch a {
+	case closes:
+		if lead {
+			return leadCloses(r, ops, x.Task)
+		}
+	case names:
+		_, err := ops.TaskAgent(x.Task)
+		if x.Task == "" || errors.Is(err, daemon.ErrNoTask) {
+			return nil // a new one
+		}
+		if err == nil {
+			err = own(r, ops, x.Task)
+		}
+		if no := (forbidden{}); errors.As(err, &no) {
+			return forbidden{fmt.Errorf("task id %s is taken: use another", x.Task)}
+		}
+		return err
+	}
+	if scopeOf(r) == relay { // an agent answers the questions on what it assigned
+		name, ok := verifiedAgent(r)
+		t, err := ops.TaskAgent(x.Task)
+		if err != nil {
+			return hidden(err, "task", x.Task)
+		}
+		if !ok || t.Assigner != name {
+			return notYours("task", x.Task)
+		}
+		return nil
+	}
+	if a == steer {
+		return ownLent(r, ops, x.Task)
+	}
+	return own(r, ops, x.Task)
+}
+
+// filedUnder is the project a task is filed under, "" for none.
+func filedUnder(ops Ops, task string) (string, error) {
+	if tf, err := opsAs[interface {
+		TaskFiled(task string) (string, error)
+	}](ops); err == nil {
+		return tf.TaskFiled(task)
+	}
+	if tp, err := opsAs[taskProjects](ops); err == nil {
+		p, _ := tp.TaskProject(task)
+		return p, nil
+	}
+	return "", nil
+}
+
 // tasksOf is a worker's tasks, newest first.
-func (s *sight) tasksOf(worker string) []ledger.Task {
+func (s *sight) tasksOf(worker string) ([]ledger.Task, error) {
 	ts, ok := s.held[worker]
 	if !ok {
-		all, _ := s.ops.Tasks(false, worker, "", maxPage)
+		all, err := s.ops.Tasks(false, worker, "", maxPage)
+		if err != nil {
+			s.err = err
+			return nil, err
+		}
 		for _, t := range all {
 			if t.Agent == worker {
 				ts = append(ts, t)
@@ -167,16 +306,12 @@ func (s *sight) tasksOf(worker string) []ledger.Task {
 		}
 		s.held[worker] = ts
 	}
-	return ts
+	return ts, nil
 }
 
-// latest is the last task a worker was given, "" for none.
-func (s *sight) latest(worker string) string {
-	if ts := s.tasksOf(worker); len(ts) > 0 {
-		return ts[0].ID
-	}
-	return ""
-}
+// afterTask is how long a worker's events still count as the task's it
+// closed last: its session ends some time after it. Later ones are no task's.
+const afterTask = 10 * time.Minute
 
 // seesEvent says the caller may see an event: by the task or project its
 // detail names, else by the task its worker was on at the time.
@@ -204,13 +339,17 @@ func (s *sight) seesEvent(e ledger.Event) bool {
 	// A task's session goes on for a moment after it closes, so an event is
 	// the last task's that began before it; in a second when one task closed
 	// and the next began it is both's.
-	ts, known := s.tasksOf(e.Agent), false
+	ts, err := s.tasksOf(e.Agent)
+	if err != nil {
+		return false
+	}
+	known := false
 	for _, t := range ts {
 		if t.Assigned.After(e.At) || known && !t.Closed.IsZero() && t.Closed.Before(e.At) {
 			continue
 		}
 		known = true
-		if !s.seesTask(t.ID) {
+		if !s.seesTask(t.ID) || !t.Closed.IsZero() && e.At.After(t.Closed.Add(afterTask)) {
 			return false
 		}
 	}
@@ -246,6 +385,9 @@ func (s *sight) events(q daemon.EventsQuery) ([]ledger.Event, error) {
 				out = append(out, e)
 			}
 			q.After = max(q.After, e.ID)
+		}
+		if err == nil {
+			err = s.err // left out for want of an answer: a cursor must not pass them by
 		}
 		return len(evs), err
 	}
@@ -297,6 +439,9 @@ func (s *sight) history(agent string, n int) ([]ledger.Session, error) {
 				out = append(out, x)
 			}
 		}
+		if s.err != nil {
+			return nil, s.err
+		}
 		if len(out) >= n || len(all) < ask {
 			return out[:min(len(out), n)], nil
 		}
@@ -311,11 +456,7 @@ func (s *sight) blank(rows []daemon.Row) []daemon.Row {
 	}
 	out := slices.Clone(rows)
 	for i := range out {
-		t := out[i].Task
-		if t == "" && out[i].Rotating {
-			t = s.latest(out[i].Agent)
-		}
-		if t != "" && !s.seesTask(t) {
+		if !s.seesWork(out[i]) {
 			out[i].Task, out[i].Session, out[i].Alerts = "", "", []string{}
 		}
 	}
@@ -447,7 +588,7 @@ const sightEvery = 250 * time.Millisecond
 
 // whileSeen is ctx for a stream of an agent's screen or files: it ends, with
 // errMovedOn, once the caller may no longer see the agent.
-func whileSeen(ctx context.Context, r *http.Request, ops Ops, agent string) (context.Context, context.CancelFunc) {
+func whileSeen(ctx context.Context, r *http.Request, ops Ops, x subject) (context.Context, context.CancelFunc) {
 	if newSight(r, ops).all() {
 		return ctx, func() {}
 	}
@@ -460,7 +601,7 @@ func whileSeen(ctx context.Context, r *http.Request, ops Ops, agent string) (con
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				if maySee(r, ops, subject{Agent: agent}) != nil {
+				if maySee(r, ops, x) != nil {
 					cancel(errMovedOn)
 					return
 				}

@@ -217,15 +217,13 @@ func (f *Fleet) AwaitApproval(ctx context.Context, who Requester, id int64) (Cal
 		return CallReply{}, err
 	}
 	a, err := f.approval(id)
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrNoTask) {
 		return CallReply{}, err
 	}
-	if a.Kind != ledger.ApprovalKarmax {
-		return CallReply{}, fmt.Errorf("%w: approval %d is a %s approval, not a KARMAX call", ErrRefused, id, a.Kind)
-	}
-	// Only the agent that asked runs it, and only on the task it asked on.
-	if a.Agent != who.Name || a.Task != who.Task {
-		return CallReply{}, fmt.Errorf("%w: approval %d is not a request of yours on this task", ErrRefused, id)
+	// Only the agent that asked runs it, and only on the task it asked on; any
+	// other is refused as one that is not there is.
+	if err != nil || a.Kind != ledger.ApprovalKarmax || a.Agent != who.Name || a.Task != who.Task {
+		return CallReply{}, fmt.Errorf("%w: approval %d is no KARMAX call of yours on this task", ErrRefused, id)
 	}
 	every := f.waitEvery
 	for {

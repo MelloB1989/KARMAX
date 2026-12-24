@@ -117,14 +117,14 @@ func (f *Fleet) mergeTarget(project, task string) (*ledger.Project, *ledger.Plan
 	}
 	ft, err := f.db.Task(id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil, nil, fmt.Errorf("%w %s", ErrNoTask, id)
+		return nil, nil, nil, fmt.Errorf("%w %s in project %s", ErrNoTask, id, p.ID)
 	}
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	if pt == nil {
 		if tp, _ := f.db.TaskProject(id); tp != p.ID {
-			return nil, nil, nil, fmt.Errorf("%w: task %s is not project %s's", ErrBadInput, id, p.ID)
+			return nil, nil, nil, fmt.Errorf("%w %s in project %s", ErrNoTask, id, p.ID) // as one that is not there
 		}
 	}
 	return p, pt, ft, nil

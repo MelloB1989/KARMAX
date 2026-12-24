@@ -344,6 +344,10 @@ func (f *Fleet) LeadProject(token string) (string, bool) {
 // TaskProject is the project a task is filed under (tasks.project), if any.
 func (f *Fleet) TaskProject(task string) (string, bool) { return f.db.TaskProject(task) }
 
+// TaskFiled is TaskProject for a caller to whom no project ("") and a ledger
+// that cannot be read are not the same.
+func (f *Fleet) TaskFiled(task string) (string, error) { return f.db.TaskFiled(task) }
+
 // leadProject is the project whose lead from is, "" for anyone else. A
 // lead-<name> of no project known is a lead still: it never passes as the operator.
 func (f *Fleet) leadProject(from string) (string, error) {
