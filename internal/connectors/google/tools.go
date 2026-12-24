@@ -679,16 +679,18 @@ func chatPost(ctx context.Context, cr connectorkit.Credentials, in map[string]an
 	if space == "" || text == "" {
 		return nil, fmt.Errorf("google: space and text are both required")
 	}
-	if !strings.HasPrefix(space, "spaces/") {
-		space = "spaces/" + space
+	id := strings.TrimPrefix(space, "spaces/")
+	if id == "" || id == "." || id == ".." {
+		return nil, fmt.Errorf("google: %q is not a space", space)
 	}
+	space = "spaces/" + id
 
 	var res struct {
 		Name string `json:"name"`
 	}
 	if err := comms.Guarded(ctx, comms.Outgoing{Service: "gchat", Account: cr.Account, Target: space, Text: text},
 		func() error {
-			return do(ctx, cr, http.MethodPost, chatAPI+"/v1/"+space+"/messages", map[string]any{"text": text}, &res)
+			return do(ctx, cr, http.MethodPost, chatAPI+"/v1/spaces/"+url.PathEscape(id)+"/messages", map[string]any{"text": text}, &res)
 		}); err != nil {
 		return nil, err
 	}

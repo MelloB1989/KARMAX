@@ -914,8 +914,15 @@ func (k *loopKit) HTTP(ctx context.Context, method, url string, headers map[stri
 	for hk, hv := range headers {
 		req.Header.Set(hk, hv)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	// A redirect is another address: it passes both gates too.
+	client := safety.NewClient(0, k.grants().HTTP)
+	defer client.CloseIdleConnections()
+	resp, err := client.Do(req)
 	if err != nil {
+		var denied *broker.Denied
+		if errors.As(err, &denied) {
+			return "", 0, denied
+		}
 		return "", 0, err
 	}
 	defer resp.Body.Close()
