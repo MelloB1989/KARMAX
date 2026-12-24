@@ -16,7 +16,7 @@ import (
 
 // recallAgent is an agent over a memory everybody shares and the memory of
 // one person, ana, who writes from the chat "ana-1".
-func recallAgent(t *testing.T) *Agent {
+func recallAgent(t *testing.T) (*Agent, *memory.ManagerFactory) {
 	t.Helper()
 	t.Setenv("KARMAX_MEMORY_SCOPES", "")
 	t.Setenv("KARMAX_MEMORY_FACTS", "")
@@ -35,11 +35,11 @@ func recallAgent(t *testing.T) *Agent {
 		"The harbour review is on Friday.":    sc.Global(),
 		"The harbour review is at Ana's desk": sc.ForMember("ana"),
 	} {
-		if err := m.Write(memory.MemoryEntry{ID: "id-" + strings.Fields(text)[4], Content: text, Category: "context", Source: memory.Internal("test")}); err != nil {
+		if err := m.Write(memory.MemoryEntry{ID: "id-" + strings.Fields(text)[4], Content: text, Category: "context", Source: memory.ChatSource("slack", "main", "ana-1", "ana-1", "", time.Time{})}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return &Agent{memory: sc.Global(), scopes: sc, store: db, log: zap.NewNop()}
+	return &Agent{memory: sc.Global(), scopes: sc, store: db, log: zap.NewNop()}, f
 }
 
 func recallMessage(audience string, unverified bool) bus.Event {
@@ -54,12 +54,15 @@ func recallMessage(audience string, unverified bool) bus.Event {
 // Without KARMAX_MEMORY_SCOPES and KARMAX_MEMORY_FACTS a turn is told, byte
 // for byte, what it was told before memory went by who asks.
 func TestRecallUnsetIsAsItWas(t *testing.T) {
-	a := recallAgent(t)
+	a, f := recallAgent(t)
 	want := "## What memory already holds about this\n\n" +
 		"_Found by searching long-term memory for what this turn is about. Old time-sensitive facts may be stale; correct one with memory.correct if this changes it._\n\n" +
 		"- The harbour review is on Friday. [stored " + time.Now().UTC().Format("2006-01-02") + "] (id: id-on)\n\n"
+	// Naming the memory rules in the environment turns nothing on by itself.
+	t.Setenv("KARMAX_MEMORY_FACTS", "told")
 	for _, mode := range []string{"", "shadow"} {
 		t.Setenv("KARMAX_MEMORY_SCOPES", mode)
+		f.UseScopes(memory.ScopesFromEnv())
 		for _, audience := range []string{"dm", "group", ""} {
 			evt := recallMessage(audience, false)
 			ctx := memory.WithSource(context.Background(), a.memorySource(evt))

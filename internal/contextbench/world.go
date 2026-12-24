@@ -35,6 +35,8 @@ type World struct {
 	remote *memory.GitLoomConfig
 	// corrected has a fact that replaces another come as a correction of it.
 	corrected bool
+	facts     memory.FactsConfig
+	decider   memory.Reconciler
 	// tracer sees every GitLoom search; nil on KARMAX's own store.
 	tracer *tracer
 	log    *zap.Logger
@@ -57,13 +59,13 @@ func newWorldWith(s *Set, o Options, remote *memory.GitLoomConfig, before func(*
 	if err != nil {
 		return nil, err
 	}
-	w := &World{Set: s, Dir: dir, Home: filepath.Join(dir, "home"), remote: remote, corrected: o.Corrections, log: log}
+	w := &World{Set: s, Dir: dir, Home: filepath.Join(dir, "home"), remote: remote, corrected: o.Corrections, facts: o.Facts, decider: o.Decider, log: log}
 	err = w.open()
 	if err == nil && before != nil {
 		err = before(w)
 	}
 	if err == nil {
-		err = w.seed()
+		err = w.seed(o.Seed)
 	}
 	if err != nil {
 		w.Close()
@@ -79,7 +81,7 @@ func (w *World) Fork() (*World, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &World{Set: w.Set, Dir: dir, Home: filepath.Join(dir, "home"), remote: w.remote, log: w.log}
+	f := &World{Set: w.Set, Dir: dir, Home: filepath.Join(dir, "home"), remote: w.remote, facts: w.facts, decider: w.decider, log: w.log}
 	if err := os.CopyFS(dir, os.DirFS(w.Dir)); err == nil {
 		err = f.open()
 	} else {
@@ -118,6 +120,12 @@ func (w *World) open() error {
 	}
 	w.Store = db
 	w.Factory = memory.NewFactory(memDir, db, w.log)
+	if w.decider != nil {
+		w.Factory.UseReconciler(w.decider, memory.ReconcileConfig{Timeout: 10 * time.Minute})
+	}
+	if w.facts.Mode != memory.FactsOff {
+		w.Factory.UseFacts(w.facts)
+	}
 	if w.remote != nil {
 		w.Factory.UseGitLoom(*w.remote)
 	}
@@ -126,7 +134,7 @@ func (w *World) open() error {
 	return nil
 }
 
-func (w *World) seed() error {
+func (w *World) seed(instead func(context.Context, *World) error) error {
 	if w.Set.Profile != "" {
 		if err := w.Org.WriteProfile(w.Set.Profile); err != nil {
 			return fmt.Errorf("profile: %w", err)
@@ -134,6 +142,9 @@ func (w *World) seed() error {
 	}
 	if err := w.seedDirectory(); err != nil {
 		return err
+	}
+	if instead != nil {
+		return instead(context.Background(), w)
 	}
 	replaces := w.replacements()
 	for i, f := range w.Set.Facts {

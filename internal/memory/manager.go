@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -46,6 +47,8 @@ type Manager struct {
 	reconcileCfg ReconcileConfig
 	deciding     sync.Mutex
 	scopes       Scoping
+	// facts, when on, keeps what people said and what is so. See facts.go.
+	facts *facts
 
 	// replaced are the memories that just changed what they say. See nowSays.
 	replaced map[string]replacement
@@ -166,6 +169,10 @@ const (
 	SaveSame SaveState = "same"
 	// SaveReplaced: it took the place of the memory named by Of.
 	SaveReplaced SaveState = "replaced"
+	// SaveLogged: it is a loop's log line, kept in the session log only.
+	SaveLogged SaveState = "logged"
+	// SaveDropped: nothing in it is to be kept, a joke for one.
+	SaveDropped SaveState = "dropped"
 )
 
 // Saved is the outcome of a write.
@@ -211,18 +218,35 @@ func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 	}
 	entry.CreatedAt = time.Now()
 
-	m.mu.Lock()
-	decider, cfg := m.reconcile, m.reconcileCfg.withDefaults()
-	m.mu.Unlock()
-	if decider != nil && !IsLoopLog(entry) {
-		// Held until the fact is written, or two at once would each be new.
-		m.deciding.Lock()
-		defer m.deciding.Unlock()
-		if saved, done, err := m.reconciled(ctx, decider, cfg, entry); done {
+	if f := m.rules(); f.on() && f.off&RuleLoopLogs == 0 && IsLoopLog(entry) {
+		return f.logOnly(m, entry)
+	} else if f.on() && f.Read != nil {
+		if saved, done, err := m.saveClaims(ctx, f, entry); done {
 			return saved, err
 		}
 	}
-	return m.add(entry)
+
+	m.mu.Lock()
+	decider, cfg := m.reconcile, m.reconcileCfg.withDefaults()
+	m.mu.Unlock()
+	rules, open := m.rules(), false
+	if (decider != nil || rules.on()) && !IsLoopLog(entry) {
+		// Held until the fact is written, or two at once would each be new.
+		m.deciding.Lock()
+		defer m.deciding.Unlock()
+		saved, done, err := m.reconciled(ctx, decider, cfg, entry)
+		if done {
+			return saved, err
+		}
+		open = errors.Is(err, errAway)
+	}
+	saved, err := m.add(entry)
+	if err == nil && open {
+		if err := rules.opened(m, entry); err != nil {
+			m.log.Warn("memory: could not note that a fact is still to be compared", zap.Error(err))
+		}
+	}
+	return saved, err
 }
 
 // masked is a text without the credentials in it. What may be one and may as
@@ -437,6 +461,9 @@ func (m *Manager) forgetFrom(ctx context.Context, handle string) error {
 
 	if isNote(handle) {
 		return m.forgetNote(ctx, handle)
+	}
+	if f := m.facing(handle); f != nil {
+		return m.forgetFacts(ctx, f, handle)
 	}
 	if out := remote.outboxed(); out != nil {
 		if done, err := m.forgetQueued(ctx, remote, out, handle); done {

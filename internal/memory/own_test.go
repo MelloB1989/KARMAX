@@ -37,12 +37,12 @@ func TestOwnMemoryIsForItsPersonAlone(t *testing.T) {
 		"no chat at all":             {connectorkit.WithActor(context.Background(), "ana"), false},
 	} {
 		for _, mode := range []struct {
-			scopes, facts string
-			on            bool
-		}{{"", "", false}, {"shadow", "", false}, {"", "nonsense", false}, {"on", "", true}, {"", "1", true}, {"", "told", true}} {
-			t.Setenv("KARMAX_MEMORY_SCOPES", mode.scopes)
-			t.Setenv("KARMAX_MEMORY_FACTS", mode.facts)
-			sc.factory.UseScopes(ScopesFromEnv())
+			scopes Scoping
+			facts  FactsMode
+			on     bool
+		}{{ScopesOff, FactsOff, false}, {ScopesShadow, FactsOff, false}, {ScopesOn, FactsOff, true}, {ScopesOff, FactsHere, true}, {ScopesShadow, FactsTold, true}} {
+			sc.factory.UseScopes(mode.scopes)
+			sc.factory.UseFacts(FactsConfig{Mode: mode.facts})
 			own := sc.Own(c.ctx)
 			if (own != nil) != (c.want && mode.on) || own != nil && own != sc.ForMember("ana") {
 				t.Errorf("%s, %+v: %v", name, mode, own)

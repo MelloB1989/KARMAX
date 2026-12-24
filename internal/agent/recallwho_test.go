@@ -15,7 +15,7 @@ import (
 
 // A task an agent starts looks where the agent does.
 func TestAnAgentsTasksKnowWhoseMemoryIsWhose(t *testing.T) {
-	a := recallAgent(t)
+	a, _ := recallAgent(t)
 	a.bus = bus.NewLog(a.store, store.DefaultWorkspace, zap.NewNop())
 	got := a.bindAgentTools([]tools.Tool{&builtin.ClaudeCodeTool{}})
 	if cc, ok := got[0].(*builtin.ClaudeCodeTool); !ok || cc.Scopes != a.scopes || cc.MemoryMgr != a.memory {
@@ -37,8 +37,8 @@ func TestATurnRecallsItsAskersOwnMemory(t *testing.T) {
 		"an unknown chat":    {"", false, false},
 		"an unproven sender": {"dm", true, false},
 	} {
-		a := recallAgent(t)
-		t.Setenv("KARMAX_MEMORY_FACTS", "1")
+		a, f := recallAgent(t)
+		f.UseScopes(memory.ScopesOn)
 		evt := recallMessage(c.audience, c.unverified)
 		ctx := memory.WithSource(context.Background(), a.memorySource(evt))
 		reads := map[string]string{"what is put in the prompt": a.buildRelatedMemoryContext(ctx, evt)}

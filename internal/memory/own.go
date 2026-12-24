@@ -2,30 +2,19 @@ package memory
 
 import (
 	"context"
-	"os"
-	"strings"
 
 	"github.com/MelloB1989/karmax/pkg/connectorkit"
 	"go.uber.org/zap"
 )
 
-// KnowsAsker reports that memory decides by who asks what may be told, so that
-// what is searched may depend on it too: scopes are on, or the memory rules
-// are. In shadow the answers stay as they are, and so does the search.
+// KnowsAsker reports that every memory a search of m can return, plain ones
+// too, is held to who asks, so that what is searched may depend on it too. The
+// memory rules see to that themselves (see settle); in shadow nothing is held,
+// so the search stays as it is.
 func (m *Manager) KnowsAsker() bool {
 	m.mu.Lock()
-	on := m.scopes == ScopesOn
-	m.mu.Unlock()
-	return on || factsSet()
-}
-
-// factsSet reads the switch of the memory rules.
-func factsSet() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("KARMAX_MEMORY_FACTS"))) {
-	case "1", "on", "told":
-		return true
-	}
-	return false
+	defer m.mu.Unlock()
+	return m.scopes == ScopesOn
 }
 
 // Own is the memory of the person this work answers, nil when nobody is known,

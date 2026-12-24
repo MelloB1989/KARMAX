@@ -58,7 +58,7 @@ func AskerFrom(ctx context.Context) Asker { return SourceFrom(ctx).Asker() }
 // Asker is who an answer to work from this source goes to.
 func (s Source) Asker() Asker {
 	return Asker{Operator: s.Operator, Conversation: s.Conversation, Boundary: s.Boundary,
-		at: Source{Channel: s.Channel, Account: s.Account, Chat: s.Chat, Conversation: s.Conversation}}
+		at: Source{Channel: s.Channel, Account: s.Account, Chat: s.Chat, Conversation: s.Conversation, Person: s.Person, Direct: s.Direct}}
 }
 
 // may reports whether the asker may be told a fact from s.
@@ -109,7 +109,8 @@ func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, err
 		find = m.phrase
 	}
 	k := q.TopK
-	if scopes == ScopesOn && !who.Operator {
+	f := m.rules()
+	if scopes == ScopesOn && !who.Operator || f.on() { // a question has a document for each of its values
 		if k <= 0 {
 			k = 10
 		}
@@ -125,9 +126,17 @@ func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, err
 	} else {
 		found, err = find(q.Text, k, q.SearchOpts)
 	}
+	if f.on() {
+		return m.recallFacts(ctx, f, q, who, scopes, found, since, err)
+	}
 	if err != nil || scopes == ScopesOff {
 		return Recalled{Results: found}, err
 	}
+	return m.scoped(ctx, q, who, scopes, found, since)
+}
+
+// scoped applies the rule to what a search found.
+func (m *Manager) scoped(ctx context.Context, q Query, who Asker, scopes Scoping, found []SearchResult, since time.Time) (Recalled, error) {
 	allowed, withheld, err := m.allowed(ctx, found, who)
 	if scopes == ScopesShadow {
 		if err != nil {
@@ -144,6 +153,9 @@ func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, err
 		allowed = allowed[:q.TopK]
 	}
 	if !since.IsZero() {
+		m.mu.Lock()
+		remote := m.remote
+		m.mu.Unlock()
 		aged(allowed, remote.clock()) // after the rule, which knows a fact by its text
 	}
 	return Recalled{Results: allowed, Withheld: withheld, DegradedSince: since}, nil
@@ -160,6 +172,10 @@ func (m *Manager) allowed(ctx context.Context, found []SearchResult, who Asker) 
 	if err != nil {
 		return nil, nil, err
 	}
+	rules, err := m.rules().plain(m, who)
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, r := range found {
 		if isNote(r.Entry.ID) || strings.HasPrefix(r.Entry.ID, outboxID) {
 			// These say themselves where they came from.
@@ -173,6 +189,18 @@ func (m *Manager) allowed(ctx context.Context, found []SearchResult, who Asker) 
 		sources := known[docKey(m.namespace, r.Entry.ID)]
 		if who.Operator {
 			r.Entry.Source = label(r.Entry.Content, sources)
+			if rules != nil {
+				text, more, related := strings.Cut(r.Entry.Content, relationMark)
+				facts, marked := splitFacts(text), false
+				for i, f := range facts {
+					facts[i], _ = rules.shown(docKey(m.namespace, r.Entry.ID), f, sources[factHash(f.text())])
+					marked = marked || facts[i] != f
+				}
+				if marked {
+					r.set(joinFacts(facts), more, related)
+				}
+				r.past = allPast(facts)
+			}
 			out = append(out, r)
 			continue
 		}
@@ -181,14 +209,20 @@ func (m *Manager) allowed(ctx context.Context, found []SearchResult, who Asker) 
 		facts := splitFacts(text)
 		var told []docFact
 		var from []Source
+		changed := false
 		for i, f := range facts {
 			got := sources[factHash(f.text())]
 			if len(got) == 0 && len(sources) > 0 && i == len(facts)-1 {
 				got = m.cutFact(ctx, r.Entry.ID, f, sources)
 			}
+			marked, ok := rules.shown(docKey(m.namespace, r.Entry.ID), f, got)
+			if !ok {
+				continue
+			}
+			changed = changed || marked != f
 			for _, s := range got {
 				if who.may(s) {
-					told, from = append(told, f), append(from, s)
+					told, from = append(told, marked), append(from, s)
 					break
 				}
 			}
@@ -199,11 +233,12 @@ func (m *Manager) allowed(ctx context.Context, found []SearchResult, who Asker) 
 		if len(told) == 0 {
 			continue
 		}
-		if len(told) < len(facts) || related {
+		if len(told) < len(facts) || related || changed {
 			r.Entry.Content = joinFacts(told)
 		}
 		r.Excerpt = truncate(r.Entry.Content, 200) // the store's may quote more
 		r.Entry.Source = Narrowest(from...)
+		r.past = rules != nil && allPast(told)
 		out = append(out, r)
 	}
 	return out, withheld, nil

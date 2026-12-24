@@ -526,7 +526,7 @@ func subjectKey(e store.StoredMemoryEntry) string {
 func mergeable(entries []store.StoredMemoryEntry) map[string][]store.StoredMemoryEntry {
 	out := map[string][]store.StoredMemoryEntry{}
 	for _, e := range entries {
-		if e.Pinned || memory.IsLoopLogPath(e.ID) {
+		if e.Pinned || memory.IsLoopLogPath(e.ID) || memory.IsFactPath(e.ID) {
 			continue
 		}
 		k := subjectKey(e)

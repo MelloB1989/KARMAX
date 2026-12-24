@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -40,6 +41,7 @@ func newAskCmd() *cobra.Command {
 				return err
 			}
 			fmt.Println(asStr(out["reply"]))
+			printNote(out)
 			return nil
 		},
 	}
@@ -157,11 +159,20 @@ func callToolIn(member, turn, name string, input map[string]any, timeout time.Du
 	if err != nil {
 		return err
 	}
+	printNote(out)
 	if ok, _ := out["ok"].(bool); !ok {
 		return toolError(name, asStr(out["error"]))
 	}
 	printToolOutput(out["output"])
 	return nil
+}
+
+// printNote shows what the daemon says about an answer, beside it: the output
+// itself may be read by a script.
+func printNote(out map[string]any) {
+	if n := asStr(out["note"]); n != "" {
+		fmt.Fprintln(os.Stderr, "note:", n)
+	}
 }
 
 func printToolOutput(v any) {

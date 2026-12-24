@@ -48,6 +48,11 @@ type Source struct {
 	// Audience is who may be told: AudienceOperator, AudienceBoundary or a
 	// conversation key. Empty means AudienceOperator.
 	Audience string `json:"audience,omitempty"`
+	// Told are the people who heard it, by their ids in the directory, and
+	// OpenTo a company whose staff may all read where it was said. Neither is
+	// set while nobody can say who is in the chat. See readers.go.
+	Told   []string `json:"told,omitempty"`
+	OpenTo string   `json:"open_to,omitempty"`
 	// Direct says Person is alone with KARMAX in the chat.
 	Direct bool `json:"direct,omitempty"`
 	// Boundary is the company, or the operator's private life.

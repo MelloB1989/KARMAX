@@ -57,14 +57,16 @@ func TestAFactIsSeededWhole(t *testing.T) {
 func TestSurfacesPassTheAsker(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	for _, mode := range []struct{ scopes, facts string }{{"", ""}, {"on", ""}, {"", "1"}} {
+	for _, mode := range []struct {
+		scopes string
+		facts  memory.FactsMode
+	}{{"", memory.FactsOff}, {"on", memory.FactsOff}, {"", memory.FactsHere}} {
 		t.Setenv("KARMAX_MEMORY_SCOPES", mode.scopes)
-		t.Setenv("KARMAX_MEMORY_FACTS", mode.facts)
-		r, err := Run(ctx, smallSet(), Options{Only: []string{"orchestrator", "chat", "task"}, Corrections: true})
+		r, err := Run(ctx, smallSet(), Options{Only: []string{"orchestrator", "chat", "task"}, Corrections: true, Facts: memory.FactsConfig{Mode: mode.facts}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		on := mode.scopes+mode.facts != ""
+		on := mode.scopes != "" || mode.facts != memory.FactsOff
 		for _, sr := range r.Surfaces {
 			if sr.Scores.Errors > 0 {
 				t.Errorf("%+v %s: %d errors", mode, sr.Name, sr.Scores.Errors)

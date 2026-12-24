@@ -28,6 +28,11 @@ type MemoryEntry struct {
 	// Source is where the memory came from. Every writer sets it: see SourceOf,
 	// SourceFrom and Internal. Without one it is the operator's only.
 	Source Source `json:"source,omitzero"`
+	// Cues are questions it answers, for the search. Without any they are made
+	// from its tags and its first sentence.
+	Cues []string `json:"cues,omitempty"`
+	// Supersedes is the document whose value this one took the place of.
+	Supersedes string `json:"supersedes,omitempty"`
 }
 
 type SearchResult struct {
@@ -37,6 +42,8 @@ type SearchResult struct {
 	// AsOf is set on a copy handed out because the store could not be asked:
 	// when it was last known to be so. The content says it too.
 	AsOf time.Time `json:"as_of,omitzero"`
+
+	past bool // it is only about what was
 }
 
 type TreeNode struct {

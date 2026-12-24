@@ -21,8 +21,9 @@ func chatOf(person, audience string) context.Context {
 // memory of whoever it is for.
 func TestATaskRecallsForItsAsker(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	sc := taskMemory(t, nil)
-	t.Setenv("KARMAX_MEMORY_FACTS", "1")
+	sc, f := taskMemory(t, nil)
+	f.UseScopes(memory.ScopesOn)
+	op := memory.WithSource(context.Background(), memory.Internal("test"))
 	tool := &ClaudeCodeTool{AgentID: "a", Namespace: "a", MemoryMgr: sc.Global(), Scopes: sc}
 	const restarts = "KARMAX restarted twice"
 	if err := sc.Global().Write(memory.MemoryEntry{ID: "4", Content: restarts, Category: "context", Source: memory.Internal("test")}); err != nil {
@@ -34,12 +35,12 @@ func TestATaskRecallsForItsAsker(t *testing.T) {
 		ctx          context.Context
 		want, not    []string
 	}{
-		{"short words count", "Is the rent due?", context.Background(), []string{rent}, []string{gate, own}},
-		{"their direct chat", "harbour gate and spare set", chatOf("ana-1", "dm"), []string{gate, own}, nil},
+		{"short words count", "Is the rent due?", op, []string{rent}, []string{gate, own}},
+		{"their direct chat", "harbour gate and spare set", chatOf("ana-1", "dm"), []string{gate, own}, []string{rent}},
 		{"a group", "harbour gate and spare set", chatOf("ana-1", "group"), []string{gate}, []string{own}},
-		{"somebody else", "harbour gate and spare set", chatOf("ben-1", "dm"), []string{gate}, []string{own}},
-		{"after a restart", interruptedPrompt("Is the rent due?"), context.Background(), []string{rent}, []string{gate, restarts}},
-		{"a very long task", "Is the rent due?" + strings.Repeat(" é", 2000), context.Background(), []string{rent}, []string{gate}},
+		{"somebody else", "harbour gate and spare set", chatOf("ben-1", "dm"), nil, []string{gate, own, rent}},
+		{"after a restart", interruptedPrompt("Is the rent due?"), op, []string{rent}, []string{gate, restarts}},
+		{"a very long task", "Is the rent due?" + strings.Repeat(" é", 2000), op, []string{rent}, []string{gate}},
 	} {
 		got := memoryBlock(t, tool.memoryContext(c.ctx, c.prompt))
 		for _, w := range c.want {
@@ -59,8 +60,8 @@ func TestATaskRecallsForItsAsker(t *testing.T) {
 // is over, and when KARMAX was restarted meanwhile.
 func TestABackgroundTaskKeepsItsAsker(t *testing.T) {
 	tool, _, log := homeTestTool(t)
-	sc := taskMemory(t, tool.Store)
-	t.Setenv("KARMAX_MEMORY_FACTS", "1")
+	sc, f := taskMemory(t, tool.Store)
+	f.UseScopes(memory.ScopesOn)
 	done := make(chan bus.Event, 1)
 	tool.MemoryMgr, tool.Scopes = sc.Global(), sc
 	tool.Publish = func(e bus.Event) error { done <- e; return nil }

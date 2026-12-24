@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/memory"
@@ -68,15 +69,15 @@ func TestALoopsTaskAsksAsTheLoop(t *testing.T) {
 	k := newHarnessWithTestKit(t)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("KARMAX_MEMORY_FACTS", "1")
 	k.rt.memory = memory.NewFactory(t.TempDir(), k.rt.store, zap.NewNop())
 	t.Cleanup(k.rt.memory.StopAll)
+	k.rt.memory.UseScopes(memory.ScopesOn)
 	sc := k.rt.memoryScopes(k.agentID)
 	k.mem = sc.Global()
 	if err := k.rt.store.MapMember(store.Member{ExternalKind: "slack", ExternalID: "ana-1", Member: "ana"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := sc.ForMember("ana").Write(memory.MemoryEntry{Content: "Ana keeps the harbour spare set", Source: memory.Internal("test")}); err != nil {
+	if err := sc.ForMember("ana").Write(memory.MemoryEntry{Content: "Ana keeps the harbour spare set", Source: memory.ChatSource("slack", "main", "ana-1", "ana-1", "", time.Time{})}); err != nil {
 		t.Fatal(err)
 	}
 	for audience, own := range map[string]bool{"dm": true, "group": false} {

@@ -524,7 +524,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	_ = s.store.AppendAppMessage(store.StoredAppMessage{ID: uuid.New().String(), AgentID: aid, Role: "user", Content: req.Message})
 	_ = s.store.AppendAppMessage(store.StoredAppMessage{ID: uuid.New().String(), AgentID: aid, Role: "assistant", Content: reply})
 
-	writeJSON(w, http.StatusOK, map[string]any{"reply": reply, "agent": aid})
+	writeJSON(w, http.StatusOK, s.asNote(req.As, map[string]any{"reply": reply, "agent": aid}))
 }
 
 // handleResetConversation clears the phone-app conversation thread (the agent's
@@ -1538,11 +1538,22 @@ func (s *Server) handleCallTool(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 		return
 	}
+	as := r.URL.Query().Get("as")
 	if res.IsError {
-		writeJSON(w, http.StatusOK, map[string]any{"tool": name, "ok": false, "error": res.Error})
+		writeJSON(w, http.StatusOK, s.asNote(as, map[string]any{"tool": name, "ok": false, "error": res.Error}))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tool": name, "ok": true, "output": res.Output})
+	writeJSON(w, http.StatusOK, s.asNote(as, map[string]any{"tool": name, "ok": true, "output": res.Output}))
+}
+
+// asNote adds to an answer given on behalf of a member that their own memory
+// was not opened for it: a name is not their chat, and once memory goes by who
+// asks only that opens it.
+func (s *Server) asNote(member string, out map[string]any) map[string]any {
+	if member = strings.TrimSpace(member); member != "" && s.mem != nil && s.mem.For("", s.defaultNamespace()).KnowsAsker() {
+		out["note"] = "the own memory of " + member + " was not opened: this did not come from their direct chat"
+	}
+	return out
 }
 
 // handleTurnTool runs a tool granted to one running Claude Code turn.

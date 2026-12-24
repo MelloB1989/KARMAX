@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/memory"
 	"go.uber.org/zap"
 )
 
@@ -58,7 +59,12 @@ type Options struct {
 	// correction of it, as when somebody told KARMAX it had changed. Without
 	// it both are written and nothing says which is so.
 	Corrections bool
-	Log         *zap.Logger
+	// Facts turns the memory rules on, with Decider to compare facts.
+	Facts   memory.FactsConfig
+	Decider memory.Reconciler
+	// Seed fills the memory in place of the set's facts.
+	Seed func(context.Context, *World) error
+	Log  *zap.Logger
 }
 
 // envMu serialises runs: a run points the process's HOME, PATH and proxy at

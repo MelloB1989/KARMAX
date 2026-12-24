@@ -31,6 +31,24 @@ type ManagerFactory struct {
 	reconcile    Reconciler
 	reconcileCfg ReconcileConfig
 	scopes       Scoping
+	facts        *facts
+	stopSettling func()
+}
+
+// UseFacts turns the memory rules on. Not called, or FactsOff, is off.
+func (f *ManagerFactory) UseFacts(cfg FactsConfig) {
+	f.each(func() {
+		f.facts = &facts{FactsConfig: cfg, db: f.db, log: f.log, spaces: map[string]*space{}}
+		if f.facts.on() && f.out != nil {
+			f.runOutbox()
+		}
+		if f.facts.on() && f.stopSettling == nil {
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() { defer close(done); f.settling(ctx) }()
+			f.stopSettling = func() { cancel(); <-done }
+		}
+	})
 }
 
 // UseNotes keeps memories that expire as notes of the record of live work,
@@ -63,7 +81,10 @@ func (f *ManagerFactory) each(set func()) {
 func (f *ManagerFactory) settle(m *Manager) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.notes, m.reconcile, m.reconcileCfg, m.scopes = f.notes, f.reconcile, f.reconcileCfg, f.scopes
+	m.notes, m.reconcile, m.reconcileCfg, m.scopes, m.facts = f.notes, f.reconcile, f.reconcileCfg, f.scopes, f.facts
+	if f.facts.on() {
+		m.scopes = ScopesOn // who was told is part of these rules, for every memory
+	}
 	if m.remote != nil {
 		m.remote.out = f.out
 	}
@@ -85,9 +106,17 @@ func (f *ManagerFactory) startOutbox() {
 		f.log.Warn("memory: could not read the outbox", zap.Error(err))
 	}
 	f.out = out
-	if !out.accept && !out.some.Load() {
+	if out.accept || out.some.Load() || f.facts.on() {
+		f.runOutbox()
+	}
+}
+
+// runOutbox starts the sender, once. f.mu is held.
+func (f *ManagerFactory) runOutbox() {
+	if f.stopOut != nil {
 		return
 	}
+	out := f.out
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); out.run(ctx) }()
@@ -208,11 +237,13 @@ func (f *ManagerFactory) For(agentID, namespace string) *Manager {
 
 func (f *ManagerFactory) StopAll() {
 	f.mu.Lock()
-	stop := f.stopOut
-	f.stopOut = nil
+	stops := []func(){f.stopSettling, f.stopOut}
+	f.stopOut, f.stopSettling = nil, nil
 	f.mu.Unlock()
-	if stop != nil {
-		stop() // not under the lock: the sender takes it
+	for _, stop := range stops {
+		if stop != nil {
+			stop() // not under the lock: they take it
+		}
 	}
 
 	f.mu.RLock()

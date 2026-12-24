@@ -202,6 +202,9 @@ func (m *Manager) Update(ctx context.Context, handle, content string) error {
 	}
 	defer m.answers.drop()
 	content = m.masked(content)
+	if f := m.facing(handle); f != nil {
+		return m.correctFact(ctx, f, handle, content)
+	}
 	src := m.sourceOfEdit(ctx, handle)
 	m.mu.Lock()
 	remote := m.remote
@@ -316,6 +319,9 @@ func (m *Manager) ForgetFact(ctx context.Context, handle string) (bool, error) {
 	if isNote(handle) {
 		return true, m.forgetNote(ctx, handle)
 	}
+	if f := m.facing(handle); f != nil {
+		return true, m.forgetFacts(ctx, f, handle)
+	}
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()
@@ -358,6 +364,9 @@ func (m *Manager) Correct(ctx context.Context, handle, content string) (replaced
 	}
 	defer m.answers.drop()
 	content = m.masked(content)
+	if f := m.facing(handle); f != nil {
+		return true, m.correctFact(ctx, f, handle, content)
+	}
 	src := m.sourceOfEdit(ctx, handle)
 	m.mu.Lock()
 	remote := m.remote

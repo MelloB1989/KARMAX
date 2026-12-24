@@ -236,21 +236,29 @@ At most one a minute.
 
 **What a memory is.** One value of one question about one subject ("staging host of X"), behind `KARMAX_MEMORY_FACTS`.
 A simulated company (25 people, 90 days, 400 unseen questions, its own simple search) had the right fact in the prompt
-for 40% of questions without these rules and 95% with them; the store was 162 KB and 20 KB.
+for 40% of questions without these rules and 95% with them; the store was 162 KB and 20 KB. A copy of a real store, with
+955 real changes replayed, gave a warning: merging texts or overwriting old facts found the right one less often than
+today (71% and 62%, against 81%), though it showed fewer outdated ones (36% for merging, against 68%). So facts are
+never merged or overwritten, and the switch stays off until these rules find at least as much as today on that copy.
 
-1. Facts told in different places never merge into one file. The subject is a person by identity, not by name.
+1. One file for one value, with its own search cues: the question it answers in two or three wordings. Texts never merge. The subject is a person by identity, not by name.
 2. The audience is the people who were told, not the chat. Someone who has left gets nothing.
-3. A new value ends the old one: it keeps an end date and low confidence, and shows only as "earlier". Only a slip
+3. A new value ends the old one: it keeps an end date, is marked `supersedes`, and shows only as "earlier". Only a slip
    corrected within a day is forgotten.
 4. Order is by when a thing was said, not when it arrived.
 5. Said again: widen the audience, write nothing. An ended value said again within two weeks is old talk; later, it is
    current again.
 6. Two people's plain statements that differ within a week are a dispute, shown as unsettled. Only a change or a
    correction settles it. An outsider's word never ends or settles anything.
-7. A joke is dropped. A plan is kept 30 days as "not decided". What ends on a date carries that date.
-8. A loop's log is not a memory. A nickname goes to GitLoom's vocabulary, inside the boundary where it was used.
+7. A joke is dropped. A plan is kept 30 days as "not decided". What ends on a date carries that date and
+   is filed under `incidents/`: GitLoom drops an end date anywhere else. What lasts is folded into a fact before it ends.
+8. A loop's log is not a memory. A nickname with one meaning is swapped for the real name
+   before a search; GitLoom's vocabulary and guessed tag filters gave no gain or did harm.
 9. Shown: one line for each question, what is so now, then what was, with dates. What the question names comes first. A
-   long text is cut around the match, not at its start.
+   long text is cut around the match, not at its start: only together with rule 2, since alone it showed more that the
+   reader may not see. A question about the past also searches with "used to".
+10. A how-to is a GitLoom skill: name, when to use it, steps, three example requests. It is searched on its own, only
+   before a task (`KARMAX_MEMORY_SKILLS`). On the real copy the right one was found in 100% of cases, against 82%.
 
 **Search.** `memory.retrieve`, `karmax memory search` and fleet recall take the boundary from the caller's item or
 directory and search it plus `shared`. fleetd stops querying GitLoom directly. The operator's own chat may see all,

@@ -101,7 +101,7 @@ type held struct {
 // reconciled applies the decider's answer. done is false when the fact is new
 // and is still to be written.
 func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileConfig, entry MemoryEntry) (saved Saved, done bool, err error) {
-	near := m.near(ctx, entry, cfg.Candidates)
+	near := m.near(ctx, entry, cfg.Candidates, m.rules().replaces(entry.Source))
 	if len(near) == 0 {
 		return Saved{}, false, nil
 	}
@@ -109,9 +109,17 @@ func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileCon
 	for i, h := range near {
 		shown[i] = Candidate{ID: strconv.Itoa(i + 1), Text: h.fact.text(), OccurredAt: h.at}
 	}
-	dctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
-	d, err := r.Reconcile(dctx, entry, shown)
-	cancel()
+	var d Decision
+	if f := m.rules(); f.on() {
+		var ok bool
+		if d, ok, err = m.ask(ctx, f, entry, shown, false); err == nil && !ok {
+			return Saved{}, false, errAway
+		}
+	} else {
+		dctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+		d, err = r.Reconcile(dctx, entry, shown)
+		cancel()
+	}
 	if err != nil {
 		m.log.Warn("memory: could not compare a fact with what is held; keeping it as new", zap.Error(err))
 		return Saved{}, false, nil
@@ -126,16 +134,29 @@ func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileCon
 		m.nowSays(of.path, of.fact.text())
 		return Saved{State: SaveSame, Of: of.path, Was: of.fact.text()}, true, nil
 	case (d.Verdict == VerdictUpdates || d.Verdict == VerdictContradicts) && d.P >= cfg.Replace:
+		if f := m.rules(); f.on() {
+			if f.outsider(entry.Source) {
+				return Saved{}, false, nil
+			}
+			if d.Verdict == VerdictUpdates && f.off&RuleEnd == 0 {
+				saved, err := m.add(entry)
+				if err == nil {
+					err = f.noteEnded(m, of.path, of.fact.text(), EventTime(entry))
+				}
+				return Saved{State: SaveReplaced, ID: saved.ID, Of: of.path, Was: of.fact.text()}, true, err
+			}
+		}
 		id, err := m.replace(ctx, of, entry, string(d.Verdict))
 		return Saved{State: SaveReplaced, ID: id, Of: of.path, Was: of.fact.text()}, true, err
 	}
 	return Saved{}, false, nil
 }
 
-// near are the facts held closest to a new one that it may take the place of:
+// near are the facts held closest to a new one that it may take the place of,
+// as may says of where each came from: mostly
 // those for the same audience in the same boundary, so that nobody can rewrite
 // what was said somewhere else.
-func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int) []held {
+func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int, may func(of []Source) bool) []held {
 	text := strings.TrimSpace(prefixRe.ReplaceAllString(entry.Content, ""))
 	found, err := m.semantic(text, limit, SearchOpts{})
 	if err != nil {
@@ -146,7 +167,7 @@ func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int) []held
 	var docs []string
 	add := func(path string) {
 		file, _, _ := strings.Cut(path, "#")
-		if file != "" && !isNote(file) && !IsLoopLogPath(file) && endsAsAWhole(file) == ends && !slices.Contains(docs, file) {
+		if file != "" && !isNote(file) && !IsLoopLogPath(file) && !IsFactPath(file) && endsAsAWhole(file) == ends && !slices.Contains(docs, file) {
 			docs = append(docs, file)
 		}
 	}
@@ -170,6 +191,11 @@ func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int) []held
 		m.log.Warn("memory: could not read where facts came from", zap.Error(err))
 		return nil
 	}
+	rules, err := m.rules().plain(m, TheOperator)
+	if err != nil {
+		m.log.Warn("memory: could not read which facts have ended", zap.Error(err))
+		return nil
+	}
 	var out []held
 	for _, d := range docs {
 		e, err := m.load(ctx, d)
@@ -177,7 +203,7 @@ func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int) []held
 			continue
 		}
 		for _, f := range splitFacts(e.Content) {
-			if sameReach(known[docKey(m.namespace, d)][factHash(f.text())], entry.Source) {
+			if rules.since(docKey(m.namespace, d), f.text()).IsZero() && may(known[docKey(m.namespace, d)][factHash(f.text())]) {
 				out = append(out, held{path: d, fact: f, at: EventTime(*e), queued: queued[d+factHash(f.text())]})
 			}
 		}

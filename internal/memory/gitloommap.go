@@ -184,6 +184,9 @@ func cuesFor(e MemoryEntry) []string {
 		seen[strings.ToLower(s)] = true
 		cues = append(cues, s)
 	}
+	for _, c := range e.Cues {
+		add(c)
+	}
 	for _, t := range e.Tags {
 		if !genericTags[strings.ToLower(strings.TrimSpace(t))] && !saysWhoOrWhere(t) {
 			add(t)

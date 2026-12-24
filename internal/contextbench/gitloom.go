@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -164,6 +165,19 @@ func (g *GitLoom) waitSearchable(ctx context.Context, w *World, facts []Fact) er
 	}
 }
 
+// said are the documents the memory rules hold, as facts to wait for.
+func (w *World) said() (out []Fact) {
+	rows, _ := w.Store.FactValues(benchAgent)
+	for _, r := range rows {
+		var e memory.MemoryEntry
+		if json.Unmarshal([]byte(r.Entry), &e) == nil {
+			first, _, _ := strings.Cut(e.Content, "\n")
+			out = append(out, Fact{ID: r.Path, Text: first})
+		}
+	}
+	return out
+}
+
 // newGitLoomWorld builds a world whose memory is a fresh namespace of g:
 // claimed (an existing one is refused), seeded through KARMAX's own write
 // path, and searchable before it is returned.
@@ -196,6 +210,16 @@ func newGitLoomWorld(ctx context.Context, s *Set, o Options) (*World, error) {
 		return nil, err
 	}
 	w.tracer = tr
+	if o.Seed != nil {
+		if err = w.Factory.FlushOutbox(ctx); err == nil {
+			err = g.waitSearchable(ctx, w, w.said())
+		}
+		if err != nil {
+			w.Close()
+			return nil, err
+		}
+		return w, nil
+	}
 	later := w.replacements()
 	written := slices.DeleteFunc(slices.Clone(s.Facts), func(f Fact) bool { _, is := later[f.ID]; return is })
 	err = g.waitSearchable(ctx, w, written)
