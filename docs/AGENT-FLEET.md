@@ -622,6 +622,8 @@ and grant it to a task or an agent:
     fleetctl secret audit --since 24h               # every release: when, what, to whom, how
     fleetctl secret revoke openai --task T42 ; fleetctl secret rm openai
 
+A task that a project's lead gave is refused unless you add `--yes`: the grant would open the secret to the lead.
+
 The brief names the secret, never its value. The agent uses it without seeing it:
 `fleetctl secret exec OPENAI_API_KEY=openai -- <cmd>` runs a command with the value in its environment.
 That is the only way to a value: `secret get`, `--to` and `--print` are gone. An ssh key goes into an

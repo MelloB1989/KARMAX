@@ -3,9 +3,12 @@ package daemon
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -175,7 +178,7 @@ func TestAGrantAheadLeftBehindStaysShut(t *testing.T) {
 		t.Error("a lead's task reads a grant given ahead for the operator's")
 	}
 	// Given now, by name, it is meant for the task that is there.
-	if err := f.SecretGrant("openai", "T9", "", "operator", 0, t0); err != nil {
+	if err := f.SecretGrantLead("openai", "T9", "", "operator", 0, t0); err != nil {
 		t.Fatal(err)
 	}
 	if !reads(f) {
@@ -210,6 +213,83 @@ func TestAGrantOfAnOlderFleetd(t *testing.T) {
 		}
 		if got := reads(f); got != c.opens {
 			t.Errorf("%+v: opens %v", c, got)
+		}
+	}
+}
+
+// A grant to a task a lead gave opens the secret to them: it is refused, with why, until the granter says it is meant.
+func TestAGrantToALeadsTaskIsAskedFirst(t *testing.T) {
+	t.Parallel()
+	f, _, _ := newFleet(t)
+	putSecret(t, f, "openai", apiKey)
+	takes(t, f, "T9", "lead-shop")
+	err := f.SecretGrant("openai", "T9", "", "operator", 0, t0)
+	if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "lead-shop") || !strings.Contains(err.Error(), "--yes") {
+		t.Errorf("%v", err)
+	}
+	if n := len(grantsOf(t, f)); n != 0 {
+		t.Errorf("%d grants", n)
+	}
+	if err := f.SecretGrantLead("openai", "T9", "", "operator", 0, t0); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(grantsOf(t, f)); n != 1 {
+		t.Errorf("%d grants after yes", n)
+	}
+}
+
+// A lead taking the id while it is granted: refused or ended, and the granter knows; never a grant left that opens nothing.
+func TestAGrantAndALeadAtOnce(t *testing.T) {
+	t.Parallel()
+	f, _ := newPool(t)
+	putSecret(t, f, "openai", apiKey)
+	for i := range 200 {
+		agent, id := []string{"agent-01", "agent-02", "agent-03"}[i%3], "T"+strconv.Itoa(i)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() { defer wg.Done(); <-start; _ = f.SecretGrant("openai", id, "", "operator", 0, t0) }()
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = f.AssignFree(context.Background(), agent, id, "lead-shop", "", t0)
+		}()
+		close(start)
+		wg.Wait()
+		if gs := grantsOf(t, f); len(gs) > 0 {
+			t.Fatalf("round %d: %+v is left", i, gs)
+		}
+		if err := f.Close(agent, id, "done", "", "", t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// No event of a grant or its end names the task as one its holder is shown by.
+func TestAGrantsEventsDoNotNameTheTask(t *testing.T) {
+	t.Parallel()
+	f, _, _ := newFleet(t)
+	putSecret(t, f, "openai", apiKey)
+	grant := func(id string) {
+		t.Helper()
+		if err := f.SecretGrant("openai", id, "", "operator", 0, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grant("T1")
+	if err := f.SecretRevoke("openai", "T1", ""); err != nil {
+		t.Fatal(err)
+	}
+	grant("T2")
+	takes(t, f, "T2", "lead-shop") // ended by fleetd
+	evs, err := f.db.EventsWhere(ledger.EventQuery{Kinds: []string{"fleet.secret.grant", "fleet.secret.revoke"}})
+	if err != nil || len(evs) != 4 {
+		t.Fatalf("%d events, %v", len(evs), err)
+	}
+	for _, e := range evs {
+		var d map[string]any
+		if err := json.Unmarshal([]byte(e.Detail), &d); err != nil || d["task"] != nil || d["id"] == nil {
+			t.Errorf("%s %s", e.Kind, e.Detail)
 		}
 	}
 }

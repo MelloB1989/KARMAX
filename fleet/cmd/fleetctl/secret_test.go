@@ -164,9 +164,9 @@ func TestSecretExecNeverShowsTheValueOrWritesIt(t *testing.T) {
 }
 
 func TestSecretGrantTakesOneOfTaskAgentOrProject(t *testing.T) {
-	var got []map[string]string
+	var got []map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var in map[string]string
+		var in map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		in["path"] = r.URL.Path
 		got = append(got, in)
@@ -178,12 +178,13 @@ func TestSecretGrantTakesOneOfTaskAgentOrProject(t *testing.T) {
 	for _, args := range [][]string{
 		{"grant", "openai", "--project", "karmax", "--ttl", "2h", "--from", "cc-1"},
 		{"revoke", "openai", "--project", "karmax"},
+		{"grant", "openai", "--task", "T1", "--yes"},
 	} {
 		if _, err := stdout(t, func() error { return secretCmd(args) }); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(got) != 2 || got[0]["project"] != "karmax" || got[0]["ttl"] != "2h" || got[0]["from"] != "cc-1" || got[0]["path"] != "/v1/secrets/openai/grant" ||
+	if len(got) != 3 || got[0]["yes"] != nil || got[2]["yes"] != true || got[0]["project"] != "karmax" || got[0]["ttl"] != "2h" || got[0]["from"] != "cc-1" || got[0]["path"] != "/v1/secrets/openai/grant" ||
 		got[1]["project"] != "karmax" || got[1]["path"] != "/v1/secrets/openai/revoke" {
 		t.Fatalf("sent %v", got)
 	}
@@ -196,7 +197,7 @@ func TestSecretGrantTakesOneOfTaskAgentOrProject(t *testing.T) {
 			t.Errorf("%q: want a usage error", args)
 		}
 	}
-	if len(got) != 2 {
+	if len(got) != 3 {
 		t.Fatalf("a bad grant was sent: %v", got)
 	}
 }

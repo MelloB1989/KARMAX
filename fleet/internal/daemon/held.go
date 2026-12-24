@@ -45,15 +45,13 @@ func (f *Fleet) heldChanged(worker string) {
 }
 
 // SessionTasks is the tasks a worker was given in a session. The ledger is
-// read once for a session, and again after each assignment.
+// read once for a session, and again after each assignment. For a session
+// whose id is not known yet ("") it is read each time.
 func (f *Fleet) SessionTasks(worker, session string) ([]string, error) {
 	f.mu.Lock()
 	h := f.held[worker]
 	f.mu.Unlock()
-	if session == "" {
-		return nil, nil
-	}
-	if h.session == session {
+	if session != "" && h.session == session {
 		return h.tasks, nil
 	}
 	details, err := f.db.AssignedIn(worker, session)
@@ -72,7 +70,7 @@ func (f *Fleet) SessionTasks(worker, session string) ([]string, error) {
 	if f.held == nil {
 		f.held = map[string]heldWork{}
 	}
-	if f.held[worker].seq == h.seq { // else it was given another while the ledger was read
+	if session != "" && f.held[worker].seq == h.seq { // else it was given another while the ledger was read
 		f.held[worker] = h
 	}
 	return h.tasks, nil

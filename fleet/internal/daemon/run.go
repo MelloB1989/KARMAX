@@ -419,15 +419,13 @@ func (f *Fleet) start(ctx context.Context, in RunRequest, rep RunReply, admin bo
 		err = f.giveSkills(ctx, rep.Agent, rep.Task, want)
 	}
 	if err != nil {
-		if cerr := f.Close(rep.Agent, rep.Task, "undelivered", "", "", now); cerr != nil {
-			f.Log("run: close undelivered %s: %v", rep.Task, cerr)
-		}
+		f.closeUndelivered(rep.Agent, rep.Task, in.From, now)
 		return rep, err
 	}
 	if in.Attach {
 		return rep, nil
 	}
-	return f.deliver(ctx, in, rep, now)
+	return f.deliver(ctx, in, rep, in.From, now)
 }
 
 // retried answers a retry of a run whose task is open already. One a fleetd
@@ -544,7 +542,8 @@ func (f *Fleet) place(in RunRequest, want []taskSkill, now time.Time) (RunReply,
 	return rep, nil
 }
 
-func (f *Fleet) deliver(ctx context.Context, in RunRequest, rep RunReply, now time.Time) (RunReply, error) {
+// deliver sends a placed task its brief; giver is who the task is from.
+func (f *Fleet) deliver(ctx context.Context, in RunRequest, rep RunReply, giver string, now time.Time) (RunReply, error) {
 	var err error
 	if in.Model != "" {
 		err = f.setModelNow(ctx, rep.Agent) // the brief never goes in on another model
@@ -565,12 +564,10 @@ func (f *Fleet) deliver(ctx context.Context, in RunRequest, rep RunReply, now ti
 		}
 	}
 	if err == nil {
-		err = f.tell(ctx, in.From, rep.Agent, text, rep.Task, now)
+		err = f.tell(asBrief(ctx, giver), in.From, rep.Agent, text, rep.Task, now)
 	}
 	if err != nil {
-		if cerr := f.Close(rep.Agent, rep.Task, "undelivered", "", "", now); cerr != nil {
-			f.Log("run: close undelivered %s: %v", rep.Task, cerr)
-		}
+		f.closeUndelivered(rep.Agent, rep.Task, giver, now)
 		return RunReply{}, err
 	}
 	return rep, nil

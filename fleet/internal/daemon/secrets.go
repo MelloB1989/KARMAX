@@ -105,7 +105,18 @@ func (f *Fleet) Secrets(now time.Time) ([]ledger.SecretInfo, error) { return f.d
 // SecretGrant lets an agent, or whoever works a task, read a secret; for
 // ttl when it is not 0. A task's grant ends when the task closes. One given
 // ahead, to an id no task has yet, opens only for a task of the granter's side.
+// A task a project's lead gave is refused: the lead steers its agent, so the
+// granter says that is meant (SecretGrantLead).
 func (f *Fleet) SecretGrant(name, task, agent, by string, ttl time.Duration, now time.Time) error {
+	return f.secretGrant(name, task, agent, by, ttl, now, false)
+}
+
+// SecretGrantLead is SecretGrant for a granter who knows that a project's lead gave the task.
+func (f *Fleet) SecretGrantLead(name, task, agent, by string, ttl time.Duration, now time.Time) error {
+	return f.secretGrant(name, task, agent, by, ttl, now, true)
+}
+
+func (f *Fleet) secretGrant(name, task, agent, by string, ttl time.Duration, now time.Time, toLead bool) error {
 	if (task == "") == (agent == "") {
 		return fmt.Errorf("%w: grant to a task or an agent, one of them", ErrBadInput)
 	}
@@ -125,6 +136,14 @@ func (f *Fleet) SecretGrant(name, task, agent, by string, ttl time.Duration, now
 		}
 		if !ahead && !t.Closed.IsZero() {
 			return fmt.Errorf("%w: task %s is closed", ErrConflict, task)
+		}
+		if !ahead && !toLead && !t.AdminWork {
+			if p, err := f.leadProject(t.Assigner); err != nil {
+				return err
+			} else if p != "" {
+				return fmt.Errorf("%w: nothing is granted yet: task %s is not your side's, %s (the lead of project %s) gave it to %s, and the grant would open secret %s to them. If you mean that, grant it again with --yes; else use another task id",
+					ErrConflict, task, t.Assigner, p, t.Agent, name)
+			}
 		}
 	}
 	return f.addGrant(ledger.Grant{Secret: name, Task: task, Agent: agent, By: by, Granted: now, Ahead: ahead}, ttl)
@@ -222,7 +241,8 @@ func (f *Fleet) addGrant(g ledger.Grant, ttl time.Duration) error {
 	if err := f.db.AddGrant(g); err != nil {
 		return err
 	}
-	f.event(g.Agent, "fleet.secret.grant", "", map[string]any{"secret": g.Secret, "task": g.Task, "agent": g.Agent,
+	// "id", not "task": a lead or a guest who has, or takes, that id does not see this.
+	f.event(g.Agent, "fleet.secret.grant", "", map[string]any{"secret": g.Secret, "id": g.Task, "agent": g.Agent,
 		"project": g.Project, "expires": g.Expires})
 	return nil
 }
@@ -251,7 +271,7 @@ func (f *Fleet) revoke(name, task, agent, project string) error {
 	if !ok {
 		return fmt.Errorf("%w: %s is not granted to %s", ErrNoGrant, name, cmp.Or(task, agent, project))
 	}
-	f.event(agent, "fleet.secret.revoke", "", map[string]any{"secret": name, "task": task, "agent": agent, "project": project})
+	f.event(agent, "fleet.secret.revoke", "", map[string]any{"secret": name, "id": task, "agent": agent, "project": project})
 	return nil
 }
 

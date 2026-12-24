@@ -463,8 +463,14 @@ type EventQuery struct {
 // AssignedIn is the details of the assignments a worker got in a session. The
 // agent is matched as it is, not as EventsWhere's optional one, so that the
 // events_agent index serves it.
+// With session "" it is those given since the last known session, whose own
+// session's id is not known yet (ClaimAssigned).
 func (db *DB) AssignedIn(agent, session string) ([]string, error) {
-	rows, err := db.sql.Query(`SELECT COALESCE(detail,'') FROM events WHERE agent=? AND kind='fleet.assign' AND session=?`, agent, session)
+	where, args := `agent=? AND kind='fleet.assign' AND session=?`, []any{agent, session}
+	if session == "" {
+		where, args = unclaimed, []any{agent, agent}
+	}
+	rows, err := db.sql.Query(`SELECT COALESCE(detail,'') FROM events WHERE `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -478,6 +484,18 @@ func (db *DB) AssignedIn(agent, session string) ([]string, error) {
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// unclaimed is an agent's assignments of a session whose id was not known:
+// those without one since it last had an assignment with one, or a fresh session.
+const unclaimed = `agent=? AND kind='fleet.assign' AND COALESCE(session,'')='' AND id > COALESCE((SELECT MAX(id) FROM events
+	WHERE agent=? AND (kind='fleet.assign' AND COALESCE(session,'')<>'' OR kind IN ('fleet.rotate','fleet.restore'))), 0)`
+
+// ClaimAssigned files the assignments an agent got before its session's id
+// was known under that session, now that it is.
+func (db *DB) ClaimAssigned(agent, session string) error {
+	_, err := db.sql.Exec(`UPDATE events SET session=? WHERE `+unclaimed, session, agent, agent)
+	return err
 }
 
 // EventsWhere is the events a query selects, ascending by id.
