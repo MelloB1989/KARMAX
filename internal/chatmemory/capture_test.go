@@ -21,6 +21,7 @@ type capMemory struct {
 	held  map[string]bool
 	saved []memory.MemoryEntry
 	notes []memory.MemoryEntry
+	over  []memory.MemoryEntry
 	fail  error
 }
 
@@ -29,6 +30,10 @@ func (f *capMemory) Save(_ context.Context, e memory.MemoryEntry) (memory.Saved,
 	defer f.mu.Unlock()
 	if f.fail != nil {
 		return memory.Saved{}, f.fail
+	}
+	if e.ExpiresAt != nil && !e.ExpiresAt.After(capNow) {
+		f.over = append(f.over, e)
+		return memory.Saved{State: memory.SaveOver}, nil
 	}
 	if f.held[e.Content] {
 		return memory.Saved{State: memory.SaveSame, Was: e.Content}, nil
@@ -159,6 +164,7 @@ type capRig struct {
 	src   *SessionSource
 	mem   *capMemory
 	cur   capCursors
+	kv    memKV
 	model *Recorded
 }
 
@@ -177,7 +183,7 @@ func newCapRig(t *testing.T, ss []session) *capRig {
 }
 
 func (r *capRig) capturer(m CaptureModel) *Capturer {
-	return NewCapturer(CaptureConfig{Boundary: boundaryOf, Now: func() time.Time { return capNow }}, r.src, m, r.mem, r.cur, nil)
+	return NewCapturer(CaptureConfig{Boundary: boundaryOf, MaxCalls: 1000, State: &r.kv, Now: func() time.Time { return capNow }}, r.src, m, r.mem, r.cur, nil)
 }
 
 func contents(es []memory.MemoryEntry) []string {

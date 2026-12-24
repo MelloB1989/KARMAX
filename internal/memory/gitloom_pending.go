@@ -358,6 +358,8 @@ func reconcile(w pendingWrite, existing *gitloom.StoredMemory, err error) (got *
 	} else if existing != nil {
 		have, mine := strings.TrimSpace(existing.Content), strings.TrimSpace(w.stored.Content)
 		switch {
+		case have == mine && endsExactly() && !w.stored.ExpiresAt.IsZero() && !oneEnd(existing.ExpiresAt, w.stored.ExpiresAt) && !updatedAt(existing).After(w.at):
+			// The same words, from before they were given another end.
 		case strings.Contains(have, mine):
 			return existing, held, nil
 		case strings.Contains(mine, have):

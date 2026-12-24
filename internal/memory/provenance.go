@@ -296,6 +296,15 @@ func (m *Manager) sweepSources(ctx context.Context, remote *gitloomBackend) erro
 		for _, e := range all {
 			live[docKey(m.namespace, e.ID)] = true
 		}
+		if m.noteStore() != nil && endsExactly() {
+			notes, err := m.liveNotes(ctx)
+			if err != nil {
+				return err
+			}
+			for _, n := range notes {
+				live[docKey(m.namespace, n.ID)] = true
+			}
+		}
 		if out := remote.outboxed(); out != nil { // on its way, or refused and kept
 			held, err := out.unsaved(m.namespace)
 			if err != nil {
@@ -332,7 +341,12 @@ func (m *Manager) factSources(handles []string) (factSources, error) {
 		docs = append(docs, docKey(m.namespace, h))
 	}
 	slices.Sort(docs)
-	rows, err := m.db.MemorySources(slices.Compact(docs))
+	return m.sourcesOf(slices.Compact(docs))
+}
+
+// sourcesOf is factSources by docKey.
+func (m *Manager) sourcesOf(docs []string) (factSources, error) {
+	rows, err := m.db.MemorySources(docs)
 	if err != nil {
 		return nil, err
 	}

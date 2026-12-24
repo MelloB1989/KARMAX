@@ -201,6 +201,9 @@ func cuesFor(e MemoryEntry) []string {
 	return cues
 }
 
+// endsByDay reports a document of what ends on one day (MemoryEntry.EndsApart).
+func endsByDay(path string) bool { return endsAsAWhole(path) && strings.Contains(path, "-until-") }
+
 // PathFor is the GitLoom path a KARMAX entry is filed at. Deterministic, so
 // re-running a migration overwrites rather than duplicating.
 //
@@ -489,6 +492,8 @@ func ToGitLoom(e MemoryEntry, path string, related []string) gitloom.NewMemory {
 	// noise by August, while a fact about a person is not.
 	if e.ExpiresAt != nil && strings.HasPrefix(path, "incidents/") {
 		m.TTL = ttlLeft(*e.ExpiresAt)
+	} else if e.ForGood && endsAsAWhole(path) {
+		m.TTL = forGood
 	}
 	return m
 }

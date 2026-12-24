@@ -308,7 +308,23 @@ type learned struct {
 	held      int // claims that a plain memory already makes
 }
 
+// learn takes in one message. What it is set against is judged without the lock
+// on writes, so it is judged again when something like it was written meanwhile.
+// f.learning is held.
 func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err error) {
+	for try := 1; ; try++ {
+		out, err := m.learnOnce(ctx, f, s, try < judgeMost)
+		if !errors.Is(err, errStale) {
+			return out, err
+		}
+	}
+}
+
+// errStale: what a judgement was made of has changed.
+var errStale = errors.New("memory: something like it was written meanwhile")
+
+func (m *Manager) learnOnce(ctx context.Context, f *facts, s Said, again bool) (out learned, err error) {
+	from := m.writes()
 	defer func() {
 		if err != nil {
 			f.forgetSpace(m.namespace) // half of it may be in there
@@ -525,7 +541,14 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 	if len(c.Tellings)+len(c.DropTellings)+len(c.Names)+len(c.DropNames) == 0 && now.Sub(sp.swept) < 24*time.Hour {
 		return out, nil
 	}
-	out.wrote, err = m.commit(f, sp, now, &c, touched)
+	var judged []string
+	for _, t := range fresh {
+		judged = append(judged, t.Text)
+	}
+	var stale bool
+	if out.wrote, stale, err = m.commit(f, sp, now, &c, touched, from, again, judged...); stale {
+		err = errStale
+	}
 	return out, err
 }
 
@@ -535,8 +558,19 @@ func (t telling) row(ns string) store.TellingRow {
 }
 
 // commit works out the documents of the questions that changed and stores the
-// whole change. wrote is how many documents that takes.
-func (m *Manager) commit(f *facts, sp *space, now time.Time, c *store.FactsChange, touched map[string]bool) (wrote int, err error) {
+// whole change. wrote is how many documents that takes. With again it stores
+// nothing, and is stale, when something like the texts was written since from.
+func (m *Manager) commit(f *facts, sp *space, now time.Time, c *store.FactsChange, touched map[string]bool, from int, again bool, texts ...string) (wrote int, stale bool, err error) {
+	m.deciding.Lock()
+	defer m.deciding.Unlock()
+	if again && slices.ContainsFunc(texts, func(t string) bool { return m.wroteLike(t, from) }) {
+		return 0, true, nil
+	}
+	wrote, err = m.store(f, sp, now, c, touched)
+	return wrote, false, err
+}
+
+func (m *Manager) store(f *facts, sp *space, now time.Time, c *store.FactsChange, touched map[string]bool) (wrote int, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if now.Sub(sp.swept) >= 24*time.Hour { // what is over leaves with the next change of any day
@@ -868,7 +902,7 @@ func (m *Manager) documents(f *facts, sp *space, ids []string, now time.Time, c 
 		if out == nil {
 			return nil
 		}
-		row, moot, err := out.row(m, rowAnswer, path, e, was)
+		row, moot, err := out.row(m.namespace, m.agentID, rowAnswer, path, e, was)
 		if err != nil {
 			return err
 		}

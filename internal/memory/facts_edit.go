@@ -273,9 +273,7 @@ func (m *Manager) saveStory(ctx context.Context, f *facts, e MemoryEntry, until 
 		until = earliest(until, *e.ExpiresAt)
 	}
 	e.EndsApart, e.ExpiresAt = true, &until
-	m.deciding.Lock()
-	defer m.deciding.Unlock()
-	return m.besides(ctx, f, e)
+	return m.saveJudged(ctx, f, e)
 }
 
 func (m *Manager) saveFacts(ctx context.Context, f *facts, e MemoryEntry, claims []Claim) (Saved, error) {

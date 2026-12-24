@@ -213,10 +213,13 @@ func (h *memoryHost) noted(err error) {
 // alarm tells the operator that a day of capture reached its limit, which no
 // normal day does.
 func (h *memoryHost) alarm(d chatmemory.CaptureDay) error {
-	title := "Memory capture stopped for today"
+	title, does := "Memory capture stopped for today", "That is its limit; the rest waits for tomorrow. A normal day comes to a third of it, so look at what it keeps."
+	if !d.Full && d.Facts < d.Limit.Facts {
+		title, does = "Memory capture is behind", "That is more than the rest of the day reads. It goes on with the newest; what is older than three days is not read."
+	}
 	builtin.PushAppNotification(h.rt.store, h.rt.loopDefaultAgent, "alert", title,
-		fmt.Sprintf("It kept %d facts (%d characters) from your sessions on %s, up to its limit; the rest waits for tomorrow. A normal day comes to a third of that, so look at what it keeps.",
-			d.Facts, d.Chars, d.Day))
+		fmt.Sprintf("From your sessions on %s it kept %d facts (%d of %d characters) and asked the model %d of %d times; %d sessions wait. %s",
+			d.Day, d.Facts, d.Chars, d.Limit.Chars, d.Calls, d.Limit.Calls, d.Waits, does))
 	there, err := h.rt.store.NotifiedRecently(h.rt.loopDefaultAgent, "alert", title, time.Hour)
 	if err == nil && !there {
 		err = errors.New("the notification was not kept")
@@ -284,7 +287,7 @@ func (j factJudge) Reconcile(ctx context.Context, fact memory.MemoryEntry, held 
 		if t.IsZero() {
 			return ""
 		}
-		return t.UTC().Format("2006-01-02")
+		return t.In(memory.OperatorLocation()).Format("2006-01-02")
 	}
 	state := map[string]any{"new_fact": shown{fact.Content, day(fact.OccurredAt)}}
 	qs := loopkit.Questions{}

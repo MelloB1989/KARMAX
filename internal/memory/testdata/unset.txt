@@ -1,0 +1,72 @@
+=== store=true
+sent {"memories":[{"path":"facts/context/depot.md","content":"The depot opens at nine.","tags":["depot","context"],"confidence":0.6,"occurred_at":1772355600,"cues":["depot","The depot opens at nine"]}],"namespace":"ns"}
+saved {State:stored ID: Of: Was: Why: ExpiryLost:false} <nil>
+saved {State:stored ID: Of: Was: Why: ExpiryLost:false} <nil>
+sent {"memories":[{"path":"facts/context/depot.md","content":"The depot opens at nine.\n\n## 2026-03-06 — The depot opens at ten\n\nThe depot opens at ten.","tags":["depot","context"],"confidence":0.6,"occurred_at":1772827200,"cues":["depot","The depot opens at nine","The depot opens at ten"]}],"namespace":"ns"}
+saved {State:stored ID: Of: Was: Why: ExpiryLost:false} <nil>
+sent {"memories":[{"path":"incidents/2026/03/stall.md","content":"The stall in the yard is open.","tags":["stall","task"],"confidence":0.6,"ttl":"11d","occurred_at":1772528400,"cues":["stall","The stall in the yard is open"]}],"namespace":"ns"}
+saved {State:stored ID: Of: Was: Why: ExpiryLost:false} <nil>
+sent {"memories":[{"path":"incidents/2026/03/stall.md","content":"The stall in the yard is open.","tags":["stall","task"],"confidence":0.6,"ttl":"11d","occurred_at":1772528400,"cues":["stall","The stall in the yard is open"]}],"namespace":"ns"}
+saved {State:stored ID: Of: Was: Why: ExpiryLost:false} <nil>
+sent {"memories":[{"path":"incidents/2026/03/gate-until-<day>.md","content":"The gate code is changed.","tags":["gate","task"],"confidence":0.6,"ttl":"11d","occurred_at":1772614800,"cues":["gate","The gate code is changed"]}],"namespace":"ns"}
+saved {State:stored ID: Of: Was: Why: ExpiryLost:false} <nil>
+sent {"memories":[{"path":"facts/people/asha.md","content":"Asha signs for deliveries.","tags":["asha","person"],"confidence":1,"occurred_at":1772701200,"cues":["asha","Asha signs for deliveries"],"related":["facts/context/gate.md"]}],"namespace":"ns"}
+saved {State:stored ID: Of: Was: Why: ExpiryLost:false} <nil>
+saved {State:stored ID: Of: Was: Why: ExpiryLost:false} <nil>
+sent {"memories":[{"path":"incidents/2026/03/owner.md","content":"Call the owner tomorrow.","tags":["owner","task"],"confidence":0.6,"occurred_at":1773007200,"cues":["owner","Call the owner tomorrow"]}],"namespace":"ns"}
+saved {State:stored ID: Of: Was: Why: ExpiryLost:false} <nil>
+sent {"memories":[{"path":"facts/context/van.md","content":"The van is blue.\n\n## Van\n\nIt has a dent.","tags":["van","context"],"confidence":0.6,"occurred_at":1773046800,"cues":["van","The van is blue"]}],"namespace":"ns"}
+saved {State:stored ID: Of: Was: Why: ExpiryLost:false} <nil>
+sent {"memories":[{"path":"facts/context/sweeper/2026-03.md","content":"2 rows looked at","tags":["loop","sweeper","log"],"confidence":0.35,"occurred_at":1773133200,"cues":["sweeper"]}],"namespace":"ns"}
+saved {State:stored ID: Of: Was: Why: ExpiryLost:false} <nil>
+found "depot opens": facts/context/depot.md "The depot opens at nine.\n\n## 2026-03-06 — The depot opens at ten\n\nThe depot opens at ten." [] ""
+found "depot opens": facts/context/sweeper/2026-03.md "2 rows looked at" [] ""
+found "depot opens": facts/context/van.md "The van is blue.\n\n## Van\n\nIt has a dent." [] ""
+found "depot opens": facts/people/asha.md "Asha signs for deliveries." [] ""
+found "depot opens": incidents/2026/03/gate-until-<day>.md "The gate code is changed." [] ""
+found "depot opens": incidents/2026/03/owner.md "Call the owner tomorrow." [] ""
+found "depot opens": incidents/2026/03/stall.md "The stall in the yard is open." [] ""
+found "stall yard": facts/context/depot.md "The depot opens at nine.\n\n## 2026-03-06 — The depot opens at ten\n\nThe depot opens at ten." [] ""
+found "stall yard": facts/context/sweeper/2026-03.md "2 rows looked at" [] ""
+found "stall yard": facts/context/van.md "The van is blue.\n\n## Van\n\nIt has a dent." [] ""
+found "stall yard": facts/people/asha.md "Asha signs for deliveries." [] ""
+found "stall yard": incidents/2026/03/gate-until-<day>.md "The gate code is changed." [] ""
+found "stall yard": incidents/2026/03/owner.md "Call the owner tomorrow." [] ""
+found "stall yard": incidents/2026/03/stall.md "The stall in the yard is open." [] ""
+found "asha deliveries": facts/context/depot.md "The depot opens at nine.\n\n## 2026-03-06 — The depot opens at ten\n\nThe depot opens at ten." [] ""
+found "asha deliveries": facts/context/sweeper/2026-03.md "2 rows looked at" [] ""
+found "asha deliveries": facts/context/van.md "The van is blue.\n\n## Van\n\nIt has a dent." [] ""
+found "asha deliveries": facts/people/asha.md "Asha signs for deliveries." [] ""
+found "asha deliveries": incidents/2026/03/gate-until-<day>.md "The gate code is changed." [] ""
+found "asha deliveries": incidents/2026/03/owner.md "Call the owner tomorrow." [] ""
+found "asha deliveries": incidents/2026/03/stall.md "The stall in the yard is open." [] ""
+found "gate code": facts/context/depot.md "The depot opens at nine.\n\n## 2026-03-06 — The depot opens at ten\n\nThe depot opens at ten." [] ""
+found "gate code": facts/context/sweeper/2026-03.md "2 rows looked at" [] ""
+found "gate code": facts/context/van.md "The van is blue.\n\n## Van\n\nIt has a dent." [] ""
+found "gate code": facts/people/asha.md "Asha signs for deliveries." [] ""
+found "gate code": incidents/2026/03/gate-until-<day>.md "The gate code is changed." [] ""
+found "gate code": incidents/2026/03/owner.md "Call the owner tomorrow." [] ""
+found "gate code": incidents/2026/03/stall.md "The stall in the yard is open." [] ""
+sent {"memories":[{"path":"facts/context/depot.md","content":"The depot opens at eight.","tags":["depot","context"],"confidence":0.6,"occurred_at":1772827200,"cues":["depot","The depot opens at nine","The depot opens at ten"]}],"namespace":"ns"}
+update <nil>
+sent {"memories":[{"path":"facts/context/depot.md","content":"The depot opens at seven.","tags":["depot","context"],"confidence":0.6,"occurred_at":1772827200,"cues":["depot","The depot opens at nine","The depot opens at ten"]}],"namespace":"ns"}
+correct true <nil>
+sent DELETE facts/context/depot.md
+forget true <nil>
+from ram ["Asha signs for deliveries."] <nil>
+=== store=false
+saved {State:stored ID: Of: Was: Why: ExpiryLost:false} <nil>
+saved {State:stored ID: Of: Was: Why: ExpiryLost:false} <nil>
+saved {State:stored ID: Of: Was: Why: ExpiryLost:false} <nil>
+saved {State:stored ID: Of: Was: Why: ExpiryLost:false} <nil>
+saved {State:stored ID: Of: Was: Why: ExpiryLost:false} <nil>
+saved {State:stored ID: Of: Was: Why: ExpiryLost:false} <nil>
+saved {State:stored ID: Of: Was: Why: ExpiryLost:false} <nil>
+saved {State:stored ID: Of: Was: Why: ExpiryLost:false} <nil>
+saved {State:stored ID: Of: Was: Why: ExpiryLost:false} <nil>
+saved {State:stored ID: Of: Was: Why: ExpiryLost:false} <nil>
+saved {State:stored ID: Of: Was: Why: ExpiryLost:false} <nil>
+found "depot opens": <id> "The depot opens at nine." [depot] ""
+found "depot opens": <id> "The depot opens at nine." [depot] ""
+found "depot opens": <id> "The depot opens at ten." [depot] ""
+found "gate code": <id> "The gate code is changed." [gate] ""

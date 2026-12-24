@@ -355,6 +355,24 @@ func TestMemoryFoldsFinishedWork(t *testing.T) {
 	}
 }
 
+// The days a fact and those held are compared by are the operator's.
+func TestFactJudgeReadsTheOperatorsDay(t *testing.T) {
+	at := time.Date(2026, 12, 20, 11, 0, 0, 0, time.UTC)
+	for zone, want := range map[string]string{"Pacific/Kiritimati": "2026-12-21", "Pacific/Pago_Pago": "2026-12-20", "Pacific/Honolulu": "2026-12-20"} {
+		t.Setenv("KARMAX_TIMEZONE", zone)
+		var got string
+		j := factJudge{func(_ context.Context, state any, _ loopkit.Questions) (*loopkit.Decision, error) {
+			b, err := json.Marshal(state)
+			got = string(b)
+			return nil, errors.Join(err, memory.ErrNoJudgement)
+		}}
+		_, _ = j.Reconcile(context.Background(), memory.MemoryEntry{Content: "new", OccurredAt: at}, []memory.Candidate{{ID: "1", Text: "held", OccurredAt: at}})
+		if strings.Count(got, want) != 2 {
+			t.Errorf("%s: %s, want %s twice", zone, got, want)
+		}
+	}
+}
+
 func TestFactJudge(t *testing.T) {
 	held := []memory.Candidate{{ID: "1", Text: "The shop opens at nine."}, {ID: "2", Text: "The shop has two doors."}}
 	fact := memory.MemoryEntry{Content: "The shop opens at ten.", Source: memory.Internal("test")}

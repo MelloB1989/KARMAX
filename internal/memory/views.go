@@ -176,7 +176,7 @@ func (m *Manager) load(ctx context.Context, handle string) (*MemoryEntry, error)
 // stillHeld reports that memory still says what a row of the outbox added.
 func (m *Manager) stillHeld(ctx context.Context, remote *gitloomBackend, r row) (bool, error) {
 	switch r.Status {
-	case store.OutboxSettled:
+	case store.OutboxSettled, store.OutboxEnded:
 		return false, nil
 	case store.OutboxPending, store.OutboxPosted, store.OutboxQuarantined:
 		gone := hashesOf(remote.out.removed(m.namespace, r.Path))
@@ -216,7 +216,7 @@ func (m *Manager) Update(ctx context.Context, handle, content string) error {
 			if strings.HasPrefix(handle, outboxID) {
 				kind = rowFact
 			}
-			_, err = out.queue(m, kind, path, edit(handle, content, src), was, nil)
+			_, err = out.queue(m.namespace, m.agentID, kind, path, edit(handle, content, src), was, nil)
 		}
 		if err != nil || path != "" {
 			return err
@@ -389,9 +389,9 @@ func (m *Manager) Correct(ctx context.Context, handle, content string) (replaced
 			if len(was) > 1 {
 				was = nil // several facts: added beside them
 			} else {
-				hist = m.historyRow(path, was[0], content, WhyCorrected, src)
+				hist = historyRow(m.namespace, path, was[0], content, WhyCorrected, src)
 			}
-			_, err := out.queue(m, rowFact, path, edit(handle, content, src), was, hist)
+			_, err := out.queue(m.namespace, m.agentID, rowFact, path, edit(handle, content, src), was, hist)
 			return len(was) > 0, err
 		}
 	}
@@ -571,6 +571,7 @@ func (g *gitloomBackend) load(ctx context.Context, path string) (*MemoryEntry, e
 		// Updated over Created: staleness is about when a fact was last
 		// confirmed, not when it was first written down.
 		CreatedAt: firstTime(stamp(m.UpdatedAt, m.Updated), stamp(m.CreatedAt, m.Created)), OccurredAt: m.OccurredAt,
+		ends: m.ExpiresAt,
 	}, nil
 }
 
@@ -647,6 +648,9 @@ func fromStored(entries []store.StoredMemoryEntry) []MemoryEntry {
 			Content: e.Content, Tags: tags, Category: e.Category,
 			Importance: e.Importance, Pinned: e.Pinned, CreatedAt: e.CreatedAt,
 		})
+		if e.ExpiresAt != nil {
+			out[len(out)-1].ends = *e.ExpiresAt
+		}
 	}
 	return out
 }
