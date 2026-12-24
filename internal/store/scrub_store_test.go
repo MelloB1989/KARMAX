@@ -41,6 +41,8 @@ var notScrubbed = map[string]string{
 	"cases":                      "a job, an approval, an audit or a decision: never changed",
 	"case_events":                "may quote a message, and has no link to it: left alone",
 	"chat_summaries":             "dropped when the message may be in it (dropChatSummary)",
+	"memory_find_notes":          "a note that quotes the message is dropped, and built again from the note as memory has it (dropFoundWords)",
+	"memory_find_docs":           "names, ids, settings, counters or states",
 	"kv_sources":                 "names, ids, settings, counters or states",
 	"agent_snapshots":            "written and read by nothing (SaveAgentState has no caller): the model never sees it",
 	"loop_steps":                 "may quote a message, and has no link to it: left alone",
