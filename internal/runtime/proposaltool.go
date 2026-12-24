@@ -30,7 +30,8 @@ type proposalDecideTool struct {
 	// refused tells the operator why their yes or no (word) was not taken, and
 	// what to write. Nil when they have no chat for it.
 	refused func(p store.StoredProposal, word, why string) error
-	settled map[string]bool // what this turn decided, or told the operator of
+	settled map[string]bool   // what this turn decided, or told the operator of
+	decided map[string]string // what this turn decided, and how
 	// which asks the operator which of several approvals they answered.
 	which func(ids []string) error
 	// unproven is why this turn may decide nothing, "" when it may.
@@ -71,6 +72,18 @@ func (t *proposalDecideTool) Execute(ctx context.Context, in map[string]any) (to
 	}
 	if p == nil {
 		return tools.ErrorResult(fmt.Errorf("no such proposal")), nil
+	}
+	// The approval is the one whose code the operator wrote, whichever the
+	// model guessed.
+	if own, _, _ := comms.OwnWords(t.msg.text); own != "" {
+		if named := approvalCodes.whose(own); named != "" && named != p.ID {
+			if q, err := t.store.GetProposal(named); err == nil && q != nil {
+				p, id = q, q.ID
+			}
+		}
+	}
+	if t.decided[id] == decision {
+		return tools.SuccessResult(map[string]any{"id": id, "decision": decision, "title": p.Title, "note": "decided already in this turn"}), nil
 	}
 	word := "yes"
 	if decision == "reject" {
@@ -114,13 +127,22 @@ func (t *proposalDecideTool) Execute(ctx context.Context, in map[string]any) (to
 			return t.refuse(*p, word, err.Error()), nil
 		}
 		t.settle(id)
+		t.decidedAs(id, decision)
 		return tools.SuccessResult(map[string]any{"id": id, "decision": decision, "title": p.Title, "done": done}), nil
 	}
 	if err := t.decide(*p, decision, own, byOperatorsChat); err != nil {
 		return t.refuse(*p, word, err.Error()), nil
 	}
 	t.settle(id)
+	t.decidedAs(id, decision)
 	return tools.SuccessResult(map[string]any{"id": id, "decision": decision, "title": p.Title}), nil
+}
+
+func (t *proposalDecideTool) decidedAs(id, decision string) {
+	if t.decided == nil {
+		t.decided = map[string]string{}
+	}
+	t.decided[id] = decision
 }
 
 func (t *proposalDecideTool) settle(id string) {
@@ -196,6 +218,9 @@ func (t *proposalDecideTool) answers(p store.StoredProposal, word string) (own s
 			if !names(word, code, own) {
 				return "", errors.New("the message says more than " + word + " and the code: a condition, a question, a change or a name")
 			}
+			if err := t.stillAsShown(p); err != nil {
+				return "", err
+			}
 			return "", codeAnswer(approvalCodes.take(p, own))
 		}
 	}
@@ -237,6 +262,9 @@ func (t *proposalDecideTool) answers(p store.StoredProposal, word string) (own s
 	// A yes to the hard floor names the code, but in a reply to that very
 	// message, which the chat says was no forward.
 	if p.Floor != store.FloorOff && !(reply && t.msg.forwarded != nil) {
+		if p.Floor == "" {
+			return "", errNeedsCode{"it has not been classified as off the hard floor"}
+		}
 		return "", errNeedsCode{"it is on the hard floor"}
 	}
 	return own, nil
@@ -264,7 +292,7 @@ func codeAnswer(v codeVerdict) error {
 	case codeOther:
 		return errors.New("that is the code of another approval")
 	case codeNamed:
-		return errNeedsCode{"its code was in another message than the one that asked for it, so it is void"}
+		return errMisused
 	case codeStale:
 		return errNeedsCode{"its text changed since that code was given"}
 	case codeVoid:
@@ -279,6 +307,40 @@ const (
 	// inMindFor is how long an approval stays what a plain yes is to.
 	inMindFor = 24 * time.Hour
 )
+
+// errMisused is a code void because a message misused it.
+var errMisused = errNeedsCode{"a message other than the request misused its code, or the request's message was changed, so that code is void"}
+
+// stillAsShown is nil while a message of ours that asked for p still reads as
+// it was shown. When none does, a message was changed under its code: the
+// code is void.
+func (t *proposalDecideTool) stillAsShown(p store.StoredProposal) error {
+	shown, err := shownOf(t.store, p)
+	if err != nil || len(shown.Sent) == 0 {
+		return err
+	}
+	var from time.Time
+	for _, s := range shown.Sent {
+		if s.Text != "" && (from.IsZero() || s.At.Before(from)) {
+			from = s.At
+		}
+	}
+	if from.IsZero() {
+		return nil
+	}
+	all, err := t.store.SentBetween(from.Add(-time.Hour), time.Now().Add(time.Minute))
+	if err != nil {
+		return err
+	}
+	for _, m := range all {
+		key := textKey(m.Content)
+		if slices.ContainsFunc(shown.Sent, func(s sentApproval) bool { return s.Text == key }) {
+			return nil
+		}
+	}
+	approvalCodes.void(p.ID)
+	return errMisused
+}
 
 // toTheLast is nil when p was the last thing sent to the chat of the message,
 // whoever in KARMAX sent it, and the one approval shown there since the
@@ -406,6 +468,9 @@ type proposalListTool struct {
 	store *store.Store
 	// show is proposalDecideTool's, in the operator's own turns only.
 	show func(store.StoredProposal) error
+	// showNumber shows the one of that number on the list sent after a start;
+	// in the operator's own turns only.
+	showNumber func(int) error
 }
 
 // showAtOnce is how many approvals one listing sends to the operator again.
@@ -422,13 +487,23 @@ func (t *proposalListTool) Manifest() tools.ToolManifest {
 				"status": {"type": "string", "enum": ["pending", "approved", "rejected", "withdrawn", "executed", "failed", "all"], "description": "Default pending."},
 				"older_than": {"type": "string", "description": "Only those raised at least this long ago, e.g. '36h' or '7d'."},
 				"newer_than": {"type": "string", "description": "Only those raised within this long, e.g. '24h' or '30d'."},
-				"limit": {"type": "integer", "description": "Most to return. Default 50, at most 200."}
+				"limit": {"type": "integer", "description": "Most to return. Default 50, at most 200."},
+				"number": {"type": "integer", "description": "Only when the operator asks to see one by its number on the list KARMAX sent after a restart: that one is sent to them whole, with its code."}
 			}
 		}`),
 	}
 }
 
 func (t *proposalListTool) Execute(_ context.Context, in map[string]any) (tools.ToolResult, error) {
+	if n, ok := in["number"].(float64); ok {
+		if t.showNumber == nil {
+			return tools.ErrorResult(errors.New("only the operator's own message can ask for one by its number")), nil
+		}
+		if err := t.showNumber(int(n)); err != nil {
+			return tools.ErrorResult(fmt.Errorf("nothing was sent: %w", err)), nil
+		}
+		return tools.SuccessResult(map[string]any{"number": int(n), "sent": "it is in their chat, whole, with its code"}), nil
+	}
 	status, _ := in["status"].(string)
 	switch status = strings.ToLower(strings.TrimSpace(status)); status {
 	case "":
@@ -555,7 +630,7 @@ func (rt *KarmaxRuntime) operatorTurnTools(evt bus.Event) []tools.Tool {
 		proven := func() error { return rt.provenOperator(evt) }
 		decide := &proposalDecideTool{store: rt.store, decide: rt.api.DecideShown, msg: messageOf(evt), proven: proven}
 		if rt.mirror != nil {
-			decide.refused, decide.which, list.show = rt.mirror.refused, rt.mirror.askWhich, rt.mirror.askByCode
+			decide.refused, decide.which, list.show, list.showNumber = rt.mirror.refused, rt.mirror.askWhich, rt.mirror.askByCode, rt.mirror.showNumber
 		}
 		decide.unproven = rt.senderUnproven(evt)
 		if asks := rt.workAsks(); asks != nil {

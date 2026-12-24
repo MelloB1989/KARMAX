@@ -52,7 +52,7 @@ var (
 	// yesSigns are emoji that agree by themselves; courtesySigns go with an
 	// agreement; any other sign is no plain yes.
 	yesSigns      = "👍✅👌"
-	courtesySigns = "🙏🙂😊🏻🏼🏽🏾🏿\ufe0f"
+	courtesySigns = "🙏🙂😊❤🏻🏼🏽🏾🏿\ufe0f"
 	// endSigns end or part a sentence and change nothing.
 	endSigns = ".,;:!।。、-–—"
 )
@@ -187,7 +187,8 @@ func names(word, code, text string) bool {
 	if _, _, again := codeSpan(rest, map[string]bool{strings.ToLower(code): true}); again {
 		return false
 	}
-	words := slices.DeleteFunc(spoken(rest), func(w string) bool { return w == "i" || w == "it" || w == "to" })
+	// "reply" is the start of the last line of the request, copied whole.
+	words := slices.DeleteFunc(spoken(rest), func(w string) bool { return w == "i" || w == "it" || w == "to" || w == "reply" })
 	if word == "yes" {
 		return plainYes(rest, words)
 	}

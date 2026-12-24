@@ -38,6 +38,8 @@ type codeKeeper struct {
 	key []byte
 	mu  sync.Mutex
 	by  map[string]*givenCode // by proposal id
+	// carried are the ids of the messages that asked for an approval.
+	carried map[string]bool
 }
 
 // givenCode is the code of one approval as it was shown.
@@ -55,7 +57,7 @@ func newCodeKeeper() *codeKeeper {
 	if _, err := rand.Read(key); err != nil {
 		panic("no randomness for the codes of approvals: " + err.Error())
 	}
-	return &codeKeeper{key: key, by: map[string]*givenCode{}}
+	return &codeKeeper{key: key, by: map[string]*givenCode{}, carried: map[string]bool{}}
 }
 
 // approvalCodes is the process's codes. Every mirror uses it unless a test
@@ -94,7 +96,7 @@ func (k *codeKeeper) codeFor(p store.StoredProposal, now time.Time) string {
 		for i := range code {
 			code[i] = codeLetters[int(sum[i])%len(codeLetters)]
 		}
-		if !taken[string(code)] && !isAnswerWord(strings.ToLower(string(code))) {
+		if !taken[string(code)] && hasDigitAndLetter(string(code)) {
 			k.by[p.ID] = &givenCode{code: string(code), text: text, at: now, asks: map[string]bool{}}
 			return string(code)
 		}
@@ -117,6 +119,49 @@ func (k *codeKeeper) asks(id, text string) {
 	defer k.mu.Unlock()
 	if g := k.by[id]; g != nil {
 		g.asks[k.keyOf(text)] = true
+	}
+}
+
+// whose is the approval whose code own names, "" when it names none or more
+// than one.
+func (k *codeKeeper) whose(own string) string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	found := ""
+	for id, g := range k.by {
+		if _, _, ok := codeSpan(own, map[string]bool{strings.ToLower(g.code): true}); ok {
+			if found != "" {
+				return ""
+			}
+			found = id
+		}
+	}
+	return found
+}
+
+// sentAs records the id of a message that asks for an approval.
+func (k *codeKeeper) sentAs(id string) {
+	if id == "" {
+		return
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.carried[id] = true
+}
+
+// Carries is withheld.Carrier.Carries: a message that asks for an approval.
+func (k *codeKeeper) Carries(id string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.carried[id]
+}
+
+// void makes the code given for id void, as a message naming it does.
+func (k *codeKeeper) void(id string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if g := k.by[id]; g != nil && g.named.IsZero() {
+		g.named = time.Now()
 	}
 }
 
@@ -173,20 +218,26 @@ func (k *codeKeeper) take(p store.StoredProposal, own string) codeVerdict {
 	return codeWrong
 }
 
+// hasDigitAndLetter reports a word with both, as every code has: an ordinary
+// word, or a number, is never one.
+func hasDigitAndLetter(w string) bool {
+	return strings.ContainsFunc(w, unicode.IsDigit) && strings.ContainsFunc(w, unicode.IsLetter)
+}
+
 // looksLikeCode reports a word in own that is written as a code is: five of
-// its letters, with a digit or in capitals, and no word of an answer.
+// its letters, with a digit and a letter. Only such a word counts as a wrong
+// code; an ordinary word after a yes does not.
 func looksLikeCode(own string) bool {
 	for _, w := range strings.FieldsFunc(own, notInWord) {
-		if len([]rune(w)) != codeLength || isAnswerWord(strings.ToLower(w)) {
+		if len([]rune(w)) != codeLength || !hasDigitAndLetter(w) {
 			continue
 		}
-		code, digit := true, false
+		code := true
 		for _, r := range w {
 			l := unicode.ToUpper(looksLike(r))
 			code = code && l != 0 && strings.ContainsRune(codeLetters, l)
-			digit = digit || unicode.IsDigit(r)
 		}
-		if code && (digit || w == strings.ToUpper(w)) {
+		if code {
 			return true
 		}
 	}

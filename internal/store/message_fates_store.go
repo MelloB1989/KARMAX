@@ -151,7 +151,7 @@ func (s *Store) WriteFate(read FateRead, ids []string, w FateWrite) error {
 			}
 		}
 		if w.Content != nil && found {
-			if _, err := q.Exec(`UPDATE channel_messages SET content = ? WHERE channel_id = ? AND id = ?`, withheld.Mask(*w.Content), k.Chat, orig.ID); err != nil {
+			if _, err := q.Exec(`UPDATE channel_messages SET content = ? WHERE channel_id = ? AND id = ?`, withheld.Stored(*w.Content, orig.Direction == "outbound"), k.Chat, orig.ID); err != nil {
 				return err
 			}
 		}

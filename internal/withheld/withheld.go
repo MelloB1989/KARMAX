@@ -35,6 +35,24 @@ func Set(k Keeper) {
 	keeper.Store(&holder{k})
 }
 
+// Carrier is a Keeper that knows the messages that ask for a withheld word,
+// which no session may change.
+type Carrier interface {
+	// Carries reports a message, by its id, that asks for a withheld word.
+	Carries(id string) bool
+}
+
+// Carries is Carrier.Carries, false with no Keeper or one that keeps no
+// messages.
+func Carries(id string) bool {
+	if h := keeper.Load(); h != nil && id != "" {
+		if c, ok := h.k.(Carrier); ok {
+			return c.Carries(id)
+		}
+	}
+	return false
+}
+
 // Mask is Keeper.Mask, or text itself with no Keeper.
 func Mask(text string) string {
 	if h := keeper.Load(); h != nil && text != "" {
