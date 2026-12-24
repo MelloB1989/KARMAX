@@ -71,6 +71,7 @@ const (
 	RuleDistinctValues                   // different numbers, dates, names or amounts are never one value
 	RuleStatusKept                       // status news is kept for a while, not dropped
 	RuleOnePlace                         // one place a question in the top results
+	RuleNearRepeat                       // a repeat in nearly the same words is known in code
 	RuleClaimActed                       // an outsider's claim acted on is not dropped after 30 days
 )
 

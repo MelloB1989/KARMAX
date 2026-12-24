@@ -222,6 +222,9 @@ func (p *plain) shown(doc string, x docFact, from []Source) (docFact, bool) {
 	}
 	if mark != "" {
 		x.body = mark + cmp.Or(x.body, x.header)
+		if day, _, ok := strings.Cut(x.header, " — "); ok && p.f.off&RuleOnePlace == 0 {
+			x.header = day // the heading repeats the old words, unmarked
+		}
 	}
 	return x, true
 }

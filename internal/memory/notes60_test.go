@@ -392,7 +392,7 @@ func scoreNotes60(t *testing.T, file string, mode FactsMode) n60Score {
 	return s
 }
 
-var n60Modes = map[string]FactsMode{"today": FactsOff, "rules": FactsTold}
+var n60Modes = map[string]FactsMode{"today": FactsOff, "rules": FactsTold, "mark": FactsMark}
 
 // TestNotes60 measures the open half of the made-up world. The sealed half is
 // read only with NOTES60_SEALED=1, once.

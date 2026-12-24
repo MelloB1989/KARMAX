@@ -36,15 +36,22 @@ const (
 	// FactsTold: a fact is used where every reader was told it, in whichever
 	// chat, or where all staff may read what was said.
 	FactsTold
+	// FactsMark: a note is kept as it is, as without the rules; only what it
+	// makes out of date is marked and ended, and a repeat in nearly the same
+	// words is not kept again. A fact is used where it was said, as FactsHere.
+	FactsMark
 )
 
-// FactsFromEnv is KARMAX_MEMORY_FACTS: 1, or told for the wider audience.
+// FactsFromEnv is KARMAX_MEMORY_FACTS: 1, told for the wider audience, or
+// mark to keep notes as they are and only mark what they make out of date.
 func FactsFromEnv() FactsMode {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("KARMAX_MEMORY_FACTS"))) {
 	case "1", "on":
 		return FactsHere
 	case "told":
 		return FactsTold
+	case "mark":
+		return FactsMark
 	}
 	return FactsOff
 }
@@ -287,7 +294,7 @@ func (sp *space) ids() []string {
 // Learn takes in what messages claim.
 func (m *Manager) Learn(ctx context.Context, said ...Said) error {
 	f := m.rules()
-	if !f.on() {
+	if !f.on() || f.Mode == FactsMark { // mark keeps what is said as it is
 		return ErrFactsOff
 	}
 	f.learning.Lock()

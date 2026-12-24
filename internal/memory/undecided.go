@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
@@ -362,12 +363,31 @@ func (m *Manager) old(ctx context.Context, f *facts, e MemoryEntry, how comparin
 	cfg := m.reconcileCfg.withDefaults()
 	m.mu.Unlock()
 	near := m.near(ctx, e, cfg.Candidates, how.may)
+	if f.off&RuleLinkBySubject == 0 { // and those that name what it names
+		if names := namedIn("", e.Content); len(names) > 0 {
+			by := e
+			by.Content = strings.Join(names, " ")
+			for _, h := range m.near(ctx, by, askedLinked, how.may) {
+				if !slices.ContainsFunc(near, func(x held) bool { return x.path == h.path && factHash(x.fact.text()) == factHash(h.fact.text()) }) {
+					near = append(near, h)
+				}
+			}
+		}
+	}
 	near = slices.DeleteFunc(near, func(h held) bool {
 		return docKey(m.namespace, h.path) == how.but.Name && factHash(h.fact.text()) == factHash(how.but.Means)
 	})
 	at := EventTime(e)
 	if at.IsZero() || at.After(f.now()) {
 		at = f.now()
+	}
+	if f.off&RuleNearRepeat == 0 { // a repeat word for word is known without a model
+		for i := range near {
+			if nearSame(e.Content, near[i].fact.text()) && (!endsAsAWhole(near[i].path) || how.ends) {
+				c.same = &near[i]
+				return c, nil
+			}
+		}
 	}
 	for len(near) > 0 && len(c.was) < 3 {
 		shown := make([]Candidate, len(near))
