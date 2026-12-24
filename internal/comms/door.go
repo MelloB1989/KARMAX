@@ -35,7 +35,7 @@ const (
 
 // Exit is one send at the door.
 type Exit struct {
-	Way                                     Way
+	Way                                    Way
 	Service, Account, Target, Thread, Text string
 	// Producer: a status notice (ProducerStatus, ProducerNotice) answers
 	// nothing, whichever turn is open on its chat.

@@ -70,7 +70,7 @@ type Options struct {
 	// nothing is known, and only the clock decides.
 	Uptake func(ctx context.Context, it work.Item, delivery string, given time.Time) Uptake
 	Now    func() time.Time
-	Log        *zap.Logger
+	Log    *zap.Logger
 
 	kill func(at string) bool // tests: a crash at a write
 }

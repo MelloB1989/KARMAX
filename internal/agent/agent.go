@@ -92,7 +92,7 @@ type Agent struct {
 	conversations *Conversations
 
 	// Communication send function (injected to avoid circular imports)
-	commsSend func(channelID, target, content string) error
+	commsSend        func(channelID, target, content string) error
 	commsSendContext func(ctx context.Context, channelID, target, content string) error
 	// statusSend sends turn-status notices; see SetStatusSend.
 	statusSend func(channelID, target, content string) error
