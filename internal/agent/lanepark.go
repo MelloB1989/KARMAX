@@ -175,14 +175,15 @@ func (l *lanes) takeBackNow() {
 	for {
 		l.mu.Lock()
 		idle := l.parked == 0 || l.closed || l.loading || l.unread || l.ctx.Err() != nil
-		wait := l.unjudged > 0 && l.clock.Now().Before(l.probeAt)
+		down := l.unjudged > 0
+		wait := down && l.clock.Now().Before(l.probeAt)
 		noRoom := !idle && !l.roomForParked()
 		l.mu.Unlock()
 		if idle || wait || noRoom {
 			return
 		}
 		limit := laneTakeBack
-		if l.unjudged > 0 {
+		if down {
 			limit = 1 // the screener is down: one, to see whether it is back
 		}
 		rows, err := l.st.ParkedLaneEvents(l.a.def.ID, limit)

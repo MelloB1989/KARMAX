@@ -533,7 +533,10 @@ func (l *lanes) screenLane(q *laneQueue) {
 			continue // cut off, not decided: it is screened again at start
 		}
 		open := evt.Meta[bus.MetaReflexOpen] != ""
-		if w.isNews() && l.a.hasScreener() {
+		l.mu.Lock()
+		news := w.isNews() // its fields change under l.mu, as a fold or a turn takes it
+		l.mu.Unlock()
+		if news && l.a.hasScreener() {
 			l.judged(!open)
 		}
 		l.at("screened")
@@ -553,7 +556,7 @@ func (l *lanes) screenLane(q *laneQueue) {
 		urgent = turnIsUrgent(evt, l.a.operatingPolicy())
 		l.mu.Lock()
 		w.evt, w.item, w.urgent, w.size, w.screened, w.unjudged = evt, item, urgent, promptSize(evt), true, open
-		saved := w.saved
+		saved, news := w.saved, w.isNews()
 		if w.operator && q.ack == nil && (q.running || l.busy) {
 			q.ack = l.a.startAckWatchdog(evt)
 		}
@@ -565,7 +568,7 @@ func (l *lanes) screenLane(q *laneQueue) {
 			}
 		}
 		l.at("screened-saved")
-		if w.isNews() {
+		if news {
 			l.bound(q.key) // screened news may be folded now
 		}
 		l.pump()
