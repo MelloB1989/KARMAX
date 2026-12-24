@@ -398,7 +398,7 @@ func (q *laneQueue) changes(w *waiting) bool {
 		return false
 	}
 	for _, c := range q.events {
-		if c != w && messageID(c.evt) == r.Of {
+		if c != w && messageID(c.evt) == r.Of && chatOf(c.evt) == chatOf(w.evt) {
 			return true
 		}
 	}
