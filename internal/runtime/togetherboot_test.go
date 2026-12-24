@@ -97,6 +97,12 @@ func TestEverythingOffIsAsIntegrationWas(t *testing.T) {
 
 	for route, answer := range got.Answers {
 		t.Logf("with all off, %s answers %s", route, answer)
+		if route == "GET /api/memory/marks" {
+			if answer != `200 {"marks":[]}` {
+				t.Errorf("with all off, %s answers %s, want no marks", route, answer)
+			}
+			continue
+		}
 		if route != "GET /api/jev" && strings.HasPrefix(answer, "2") && !strings.Contains(answer, `"mode":"off"`) {
 			t.Errorf("with all off, %s works: %s", route, answer)
 		}
@@ -113,11 +119,13 @@ func TestEverythingOffIsAsIntegrationWas(t *testing.T) {
 	}
 }
 
-// mergedRoutes are the routes own-sessions brings, from track Q, and the one
-// routing-3 brings (settle), that the runtime registers whatever its switches say. With them off each answers
+// mergedRoutes are the routes own-sessions brings, from track Q, the one
+// routing-3 brings (settle) and the two of the memory marks, that the runtime registers whatever its switches say. With them off each answers
 // that it is off or not wired, and changes nothing (see the report).
 var mergedRoutes = []string{
 	"GET /api/jev",                // the decision model's statistics, read only
+	"GET /api/memory/marks",       // memory marks: the operator's list, empty when none was ever made
+	"POST /api/memory/marks/undo", // memory marks: takes one back, 404 when there is none; the operator's token only
 	"GET /api/work/routes",        // routing review; behind workAuth, off with KARMAX_WORK
 	"POST /api/work/dismiss",      // work API; off with KARMAX_WORK
 	"POST /api/work/install/take", // work API; off with KARMAX_WORK

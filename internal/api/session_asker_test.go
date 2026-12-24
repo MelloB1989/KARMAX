@@ -13,6 +13,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/sessiontoken"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
+	"github.com/MelloB1989/karmax/internal/work"
 )
 
 // With people or packs on a session reads memory as whoever it answers, never
@@ -158,5 +159,29 @@ func TestAToolReadsAsItsSessionsAsker(t *testing.T) {
 	}
 	if code := call(chat, "profile.update", map[string]any{"action": "write", "content": "x"}); code != http.StatusOK {
 		t.Errorf("writing the profile, which shows nothing: %d", code)
+	}
+}
+
+// A mark quotes two notes, and undoing one changes what every reader is told:
+// both are the operator's, whomever a session says it works for.
+func TestNoSessionSeesOrUndoesAMark(t *testing.T) {
+	srv := newSessionTokenServer(t, fullTok)
+	srv.SetWorkerToken(workerTok)
+	srv.SetSessionSource(func(string) memory.Source { return memory.Internal("app") }, true)
+	srv.SetSessionActor(func(run string) (work.Actor, bool) { return work.Actor{Kind: "session", Session: run}, true })
+	undo := map[string]any{"id": "no-such-mark"}
+	for _, shared := range []string{sessionTok, workerTok} {
+		for _, cred := range []string{shared, sessiontoken.ForSession(shared, "s-op"), sessiontoken.ForSource(shared, memory.Internal("app"))} {
+			_, who := sessiontoken.Read(cred)
+			if w, _ := do(t, srv, "POST", "/api/memory/marks/undo", cred, undo); w.Code != http.StatusForbidden {
+				t.Errorf("%s as %+v undoes: %d %s", shared, who, w.Code, w.Body)
+			}
+			if w, _ := do(t, srv, "GET", "/api/memory/marks", cred, nil); w.Code != http.StatusForbidden {
+				t.Errorf("%s as %+v lists: %d %s", shared, who, w.Code, w.Body)
+			}
+		}
+	}
+	if w, _ := do(t, srv, "POST", "/api/memory/marks/undo", fullTok, undo); w.Code != http.StatusNotFound {
+		t.Errorf("the operator: %d %s, want no such mark", w.Code, w.Body)
 	}
 }
