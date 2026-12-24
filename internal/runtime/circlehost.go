@@ -13,10 +13,12 @@ import (
 	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/harness"
+	"github.com/MelloB1989/karmax/internal/pack"
 	"github.com/MelloB1989/karmax/internal/sessiontoken"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/internal/toolscope"
+	"github.com/MelloB1989/karmax/internal/work"
 	"go.uber.org/zap"
 )
 
@@ -50,8 +52,11 @@ type circleHost struct {
 	token func() string // the worker token, bound to a chat per session
 	tools func(key string) []tools.ToolManifest
 	tell  func(title, body string)
-	told  sync.Once
-	log   *zap.Logger
+	// record is the work record as circle c may see it, for the session ckey;
+	// "" when there is nothing, or nothing new since it was last given.
+	record func(ctx context.Context, ckey string, c circle.Circle) string
+	told   sync.Once
+	log    *zap.Logger
 }
 
 // newCircleHost is nil with KARMAX_PEOPLE off: every turn goes where it went.
@@ -63,8 +68,9 @@ func (rt *KarmaxRuntime) newCircleHost(sup *harness.Supervisor, root string, cc 
 	h := &circleHost{
 		sup: sup, root: filepath.Join(root, ".circles"), login: strings.TrimSpace(os.Getenv(circleLoginEnv)),
 		api: cc.APIFallback, bin: bin, url: rt.apiBaseURL, log: rt.log,
-		token: func() string { return rt.apiWorkerToken },
-		tools: rt.circleTools,
+		token:  func() string { return rt.apiWorkerToken },
+		tools:  rt.circleTools,
+		record: rt.circleRecord,
 		tell: func(title, body string) {
 			builtin.PushAppNotification(rt.store, "", "alert", title, body)
 		},
@@ -115,6 +121,11 @@ func (h *circleHost) send(ctx context.Context, key, text, prompt string, c circl
 	conf, err := h.confine(ckey, c)
 	if err != nil {
 		return harness.Turn{}, true, err
+	}
+	if h.record != nil {
+		if r := h.record(ctx, ckey, c); r != "" {
+			text = strings.TrimRight(r, "\n") + "\n\n" + text
+		}
 	}
 	turn, err := h.sup.SendWith(ctx, ckey, circleKind, text, harness.Options{Confine: conf, SystemPrompt: prompt})
 	return turn, true, err
@@ -229,4 +240,38 @@ func (rt *KarmaxRuntime) circleTools(ckey string) []tools.ToolManifest {
 		return all[0].ToolManifests()
 	}
 	return nil
+}
+
+// circleRecord is the work item a turn of another circle is about, and that
+// chat's other open items, as that chat may see them (pack's lookFor): the
+// item's own events from this chat, its status and the kind of owner, never
+// what other chats or the operator added. The operator's session may own the
+// item; this one answers from the record.
+func (rt *KarmaxRuntime) circleRecord(ctx context.Context, ckey string, c circle.Circle) string {
+	h := rt.packHandler()
+	if h == nil || c.Own() {
+		return ""
+	}
+	item := ""
+	if c.Event != "" {
+		item = rt.itemOf(c.Event)
+	}
+	ctx, cancel := context.WithTimeout(ctx, packWait)
+	defer cancel()
+	p, err := h.Give(ctx, circlePack(ckey, c, item), "")
+	if err != nil || p == nil {
+		if err != nil {
+			rt.log.Warn("a turn of another circle starts without its record", zap.String("session", ckey), zap.Error(err))
+		}
+		return ""
+	}
+	return p.Text
+}
+
+// circlePack is what a session of circle c is given of the record: it
+// answers that chat, never the operator, whoever speaks in it.
+func circlePack(ckey string, c circle.Circle, item string) pack.Session {
+	asker := c.Source.Asker()
+	asker.Operator = false
+	return pack.Session{ID: ckey, Kind: work.Orchestrator, Asker: asker, Boundary: c.Source.Boundary, Item: item}
 }

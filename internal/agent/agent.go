@@ -2313,7 +2313,9 @@ func cleanOutboundResponse(s string) string {
 func (a *Agent) circleOf(evt bus.Event) circle.Circle {
 	audience, _ := evt.Payload["audience"].(string)
 	fromOperator := evt.Kind == bus.EventCommsMessage && a.FromOperator(evt)
-	return circle.Of(a.memorySource(evt), audience, fromOperator)
+	c := circle.Of(a.memorySource(evt), audience, fromOperator)
+	c.Event = evt.ID
+	return c
 }
 
 func (a *Agent) memorySource(evt bus.Event) memory.Source {

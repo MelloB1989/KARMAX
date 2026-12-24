@@ -36,6 +36,8 @@ type Circle struct {
 	// ByOperator: the operator speaks in this turn, so what is decided in it is
 	// theirs to decide. The readers stay the circle's.
 	ByOperator bool
+	// Event is the bus event of the turn, for the work item it is filed under.
+	Event string
 }
 
 // TheOperator is the operator's circle.

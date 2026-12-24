@@ -14,8 +14,9 @@ import (
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
-	"github.com/MelloB1989/karmax/internal/toolscope"
 	"github.com/MelloB1989/karmax/internal/tools"
+	"github.com/MelloB1989/karmax/internal/toolscope"
+	"github.com/MelloB1989/karmax/internal/work"
 	"go.uber.org/zap"
 )
 
@@ -34,6 +35,7 @@ func recordingClaude(t *testing.T) (bin, dir string) {
 		"for a in \"$@\"; do printf '%s\\0' \"$a\"; done > " + dir + "/$n/argv\n" +
 		"env -0 > " + dir + "/$n/env\n" +
 		"while IFS= read -r line; do\n" +
+		"  printf '%s\\n' \"$line\" >> " + dir + "/$n/stdin\n" +
 		"  echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\",\"total_cost_usd\":0.001,\"num_turns\":1,\"duration_ms\":10,\"usage\":{}}'\n" +
 		"done\n"
 	bin = filepath.Join(t.TempDir(), "claude.sh")
@@ -317,5 +319,80 @@ func TestALoopAnsweringAChatUsesThatChatsSession(t *testing.T) {
 	}
 	if c := circle.FromSource(context.Background()); !c.Own() {
 		t.Fatal("a sweep is not the operator's")
+	}
+}
+
+// One matter, two circles: the operator's own words on an item, and a
+// colleague's message filed under it. The colleague's session is told the
+// item as their chat may see it: their own message, never the operator's.
+func TestAnotherCirclesTurnIsToldTheRecordAsItsChatMaySeeIt(t *testing.T) {
+	st, f := packStore(t)
+	rt, _ := packRig(t, st, f)
+	setPacks(t)
+	ctx := context.Background()
+	eng := work.New(st, work.Options{Mode: work.On})
+	colleague := memory.ChatSource("test", "me", "chat-b", "chat-b", "1", time.Time{})
+	operator := memory.ChatSource("test", "me", "chat-op", "chat-op", "2", time.Time{})
+	evt := message("chat-b", "c1", "is the roof quote ready?")
+	if !rt.openTurn(evt) {
+		t.Fatal("the turn is not journalled")
+	}
+	placed, err := eng.Create(ctx, work.Event{ID: evt.ID, Title: "The roof quote", What: "COLLEAGUE-ASKS", Audience: colleague.Conversation,
+		Arrival: work.Arrival{Chats: []string{work.ChatKey(colleague.Conversation)}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.AttachTo(ctx, work.Event{ID: "op-note", Title: "The roof quote", What: "OPERATOR-SECRET-MARGIN", Audience: operator.Conversation,
+		// Filed in the colleague's matter (its boundary), said where only the operator reads.
+		Arrival: work.Arrival{Chats: []string{work.ChatKey(colleague.Conversation)}}}, placed.Item.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	c := circle.Of(colleague, "dm", false)
+	c.Event = evt.ID
+	got := rt.circleRecord(ctx, "agent:a"+harness.ConfinedMark+c.Key(), c)
+	if !strings.Contains(got, placed.Item.ID) || !strings.Contains(got, "COLLEAGUE-ASKS") {
+		t.Fatalf("the colleague's session is not told its item:\n%s", got)
+	}
+	if strings.Contains(got, "OPERATOR-SECRET-MARGIN") {
+		t.Fatalf("the colleague's session is told the operator's words:\n%s", got)
+	}
+	// The operator in a group decides, but the record is still the group's.
+	g := circle.Of(memory.ChatSource("test", "me", "team", "chat-op", "3", time.Time{}), "group", true)
+	g.Event = evt.ID
+	if got := rt.circleRecord(ctx, "agent:a"+harness.ConfinedMark+g.Key(), g); strings.Contains(got, "OPERATOR-SECRET-MARGIN") || strings.Contains(got, "COLLEAGUE-ASKS") {
+		t.Fatalf("the group's session is told another chat's record:\n%s", got)
+	}
+}
+
+// What another circle's turn is told of the record comes before its message,
+// and the operator's speaking in a group is said in the turn.
+func TestAnotherCirclesTurnBeginsWithItsRecord(t *testing.T) {
+	r := newCircleRig(t, fakeLogin, false)
+	var asked []string
+	r.host.record = func(_ context.Context, ckey string, c circle.Circle) string {
+		asked = append(asked, ckey)
+		return "RECORD-OF-" + string(c.Kind)
+	}
+	if _, err := r.sender.Send(turnOf(team, "group", true), "agent:a", "agent", "decide it"); err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 1 || !strings.Contains(asked[0], harness.ConfinedMark) {
+		t.Fatalf("asked for %q", asked)
+	}
+	raw, err := os.ReadFile(filepath.Join(r.spawns, "0", "stdin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := string(raw)
+	if !strings.Contains(sent, "RECORD-OF-group") || !strings.Contains(sent, "operator is the one speaking") ||
+		strings.Index(sent, "RECORD-OF-group") > strings.Index(sent, "decide it") {
+		t.Fatalf("sent %s", sent)
+	}
+	// The operator's own turn is not given another circle's record.
+	if _, err := r.sender.Send(context.Background(), "agent:a", "agent", "mine"); err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 1 {
+		t.Fatalf("asked for %q", asked)
 	}
 }
