@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/MelloB1989/karmax/internal/workroute"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -12,13 +12,14 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/work"
+	"github.com/MelloB1989/karmax/internal/workroute"
 )
 
 // Work items (internal/work):
 //
 //	GET  /api/work/status
-//	GET  /api/work/items            ?boundary= &state=open,done|all &kind= &owner= &session= &limit=
-//	GET  /api/work/items/{id}       ?audience=   the item, its events and notes
+//	GET  /api/work/items            ?boundary= &state=open,done|all &kind= &owner= &session= &limit= &audience=
+//	GET  /api/work/items/{id}       ?audience=   the item, its events and notes, as that chat may see them
 //	POST /api/work/items/{id}       {"by","status","waiting_for","next_step","summary","severity","watch","help"}
 //	POST /api/work/claim            {"item","by","taken","lease_seconds"}; losing is 200 with "won": false.
 //	                                By the operator, it asks the operator
@@ -30,6 +31,8 @@ import (
 //	POST /api/work/heartbeat        {"session","kind","directory","remote","branch","head","ended"}
 //	GET  /api/work/map              what is mapped, and what is waiting to be
 //	POST /api/work/map              {"ref","boundary","by"}; asks the operator
+//	POST /api/work/dismiss          {"item","reason","by"}; asks the operator. Drops a fault only its check could close
+//	POST /api/work/install/take     {"by"}; asks the operator. Moves the record to this machine
 //	POST /api/work/pack, /recall    served by whoever SetWorkPack and SetWorkRecall name
 //
 // "by" is {"kind","session","epoch","reason"}, and what it says is not proof.
@@ -61,11 +64,16 @@ const WorkProposal = "work.change"
 // ErrOwnChatOnly refuses to approve a WorkProposal anywhere else.
 var ErrOwnChatOnly = errors.New("this changes who work belongs to: only the operator approves it, by answering in their own chat")
 
-// WorkAsk is such a change: Ref to Boundary, or taking Item over.
+// WorkAsk is such a change: Ref to Boundary, taking Item over, dismissing Item
+// when Dismiss is set, or Install.
 type WorkAsk struct {
 	Ref, Boundary string
 	Item          string
-	By            work.Actor // what the caller calls itself, which proves nothing
+	// Dismiss is why the fault Item may be left (work.Dismiss).
+	Dismiss string
+	// Install: this machine keeps the record from now on (work.TakeInstall).
+	Install bool
+	By      work.Actor // what the caller calls itself, which proves nothing
 }
 
 // WorkAsked is the proposal that was made of it, or that was waiting already.
@@ -112,21 +120,23 @@ type workRoutes struct {
 
 func (s *Server) registerWorkRoutes(mux *http.ServeMux) {
 	for route, h := range map[string]http.HandlerFunc{
-		"GET /api/work/status":      s.workStatus,
-		"GET /api/work/items":       s.workItems,
-		"GET /api/work/items/{id}":  s.workItem,
-		"POST /api/work/items/{id}": s.workUpdate,
-		"POST /api/work/claim":      s.workClaim,
-		"POST /api/work/release":    s.workRelease,
-		"POST /api/work/done":       s.workDone,
-		"POST /api/work/note":       s.workNote,
-		"POST /api/work/join":       s.workJoin,
-		"POST /api/work/split":      s.workSplit,
-		"POST /api/work/heartbeat":  s.workHeartbeat,
-		"GET /api/work/map":         s.workMap,
-		"POST /api/work/map":        s.workSetMap,
-		"POST /api/work/pack":       s.workOther(func() http.HandlerFunc { return s.work.pack }),
-		"POST /api/work/recall":     s.workOther(func() http.HandlerFunc { return s.work.recall }),
+		"GET /api/work/status":        s.workStatus,
+		"GET /api/work/items":         s.workItems,
+		"GET /api/work/items/{id}":    s.workItem,
+		"POST /api/work/items/{id}":   s.workUpdate,
+		"POST /api/work/claim":        s.workClaim,
+		"POST /api/work/release":      s.workRelease,
+		"POST /api/work/done":         s.workDone,
+		"POST /api/work/note":         s.workNote,
+		"POST /api/work/join":         s.workJoin,
+		"POST /api/work/split":        s.workSplit,
+		"POST /api/work/heartbeat":    s.workHeartbeat,
+		"GET /api/work/map":           s.workMap,
+		"POST /api/work/map":          s.workSetMap,
+		"POST /api/work/dismiss":      s.workDismiss,
+		"POST /api/work/install/take": s.workTakeInstall,
+		"POST /api/work/pack":         s.workOther(func() http.HandlerFunc { return s.work.pack }),
+		"POST /api/work/recall":       s.workOther(func() http.HandlerFunc { return s.work.recall }),
 	} {
 		mux.HandleFunc(route, s.auth(s.workAuth(h)))
 	}
@@ -177,6 +187,8 @@ func workAnswer(w http.ResponseWriter, v any, err error) {
 		{work.ErrNotSame, http.StatusConflict, "not_same"},
 		{work.ErrState, http.StatusConflict, "state"},
 		{work.ErrNotGone, http.StatusConflict, "not_gone"},
+		{work.ErrChecker, http.StatusForbidden, "checker_only"},
+		{work.ErrInstall, http.StatusConflict, "other_install"},
 	} {
 		if errors.Is(err, m.err) {
 			status, code = m.status, m.code
@@ -215,12 +227,27 @@ func (s *Server) workItems(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	items, err := s.work.svc.List(r.Context(), query)
+	if audience := q.Get("audience"); audience != "" && err == nil {
+		seen := []work.Item{}
+		for _, it := range items {
+			it, err := s.work.svc.View(r.Context(), it.ID, audience)
+			if errors.Is(err, work.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				workAnswer(w, nil, err)
+				return
+			}
+			seen = append(seen, it)
+		}
+		items = seen
+	}
 	workAnswer(w, map[string]any{"items": items}, err)
 }
 
 func (s *Server) workItem(w http.ResponseWriter, r *http.Request) {
 	id, audience := r.PathValue("id"), r.URL.Query().Get("audience")
-	it, err := s.work.svc.Get(r.Context(), id)
+	it, err := s.work.svc.View(r.Context(), id, audience)
 	if err != nil {
 		workAnswer(w, nil, err)
 		return
@@ -388,4 +415,30 @@ func (s *Server) workSetMap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.askOperator(w, r, WorkAsk{Ref: in.Ref, Boundary: in.Boundary, By: in.By})
+}
+
+func (s *Server) workDismiss(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Item   string     `json:"item"`
+		Reason string     `json:"reason"`
+		By     work.Actor `json:"by"`
+	}
+	if !workBody(w, r, &in) {
+		return
+	}
+	if in.Reason = strings.TrimSpace(in.Reason); in.Item == "" || in.Reason == "" {
+		workAnswer(w, nil, fmt.Errorf("%w: dismissing needs an item and a reason", work.ErrInvalid))
+		return
+	}
+	s.askOperator(w, r, WorkAsk{Item: in.Item, Dismiss: in.Reason, By: in.By})
+}
+
+func (s *Server) workTakeInstall(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		By work.Actor `json:"by"`
+	}
+	if !workBody(w, r, &in) {
+		return
+	}
+	s.askOperator(w, r, WorkAsk{Install: true, By: in.By})
 }

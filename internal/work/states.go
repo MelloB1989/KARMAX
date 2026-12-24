@@ -1,6 +1,10 @@
 package work
 
-import "time"
+import (
+	"slices"
+	"strings"
+	"time"
+)
 
 // Move is one row of the state table.
 type Move struct {
@@ -48,14 +52,30 @@ func CanMove(from, to State) bool { return from == to || moves[[2]State{from, to
 // AllStates is every state, for Query.States.
 var AllStates = []State{Open, Active, Blocked, Done, Folding, Folded, Dropped}
 
-var liveStates = []State{Open, Active, Blocked}
+var (
+	liveStates = []State{Open, Active, Blocked}
+	liveNames  = []string{string(Open), string(Active), string(Blocked)}
+	ownerKinds = []string{string(Orchestrator), string(Loop), string(Task), string(Fleet), string(Operator)}
+)
 
 const (
 	day          = 24 * time.Hour
 	reopenWithin = 14 * day
 	quietAfter   = 14 * day
 	keepClosed   = 30 * day
-	foldTimeout  = 10 * time.Minute
+	// dismissedFor is how long a dismissed fault stays away when it is seen
+	// again no worse than it was.
+	dismissedFor = 7 * day
+	// keepDone is for work nobody writes to memory. Its copy in GitLoom goes
+	// at the same time, or the daily comparison would bring it back.
+	keepDone = 180 * day
+	// maxLease bounds every lease from now, so that one taken while the clock
+	// was ahead ends within a day of it being right again.
+	maxLease = day
+	// sweepGap is how long without a sweep means this machine was asleep, when
+	// the caller does not say how often it sweeps.
+	sweepGap    = 15 * time.Minute
+	foldTimeout = 10 * time.Minute
 	// lifeUnknownGrace is how long past its lease an owner is kept when
 	// nobody can say whether it is alive.
 	lifeUnknownGrace = time.Hour
@@ -77,4 +97,14 @@ func Lease(k OwnerKind) time.Duration {
 	default:
 		return 10 * time.Minute
 	}
+}
+
+// severities are the words that have an order, the mildest first.
+var severities = []string{"low", "medium", "high", "critical"}
+
+// Worse reports whether a is a graver severity than b. A word without an order
+// is never worse, and anything with one is worse than none.
+func Worse(a, b string) bool {
+	rank := func(s string) int { return slices.Index(severities, strings.ToLower(strings.TrimSpace(s))) }
+	return rank(a) > rank(b)
 }

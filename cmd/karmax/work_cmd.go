@@ -18,18 +18,22 @@ import (
 // karmax work: the record of live work (internal/work), over the daemon's API
 // so that a command and the daemon can never disagree about who owns what.
 
-// workActor is who a command acts for: the operator, unless KARMAX_WORK_ACTOR
-// or --as names a machine session as "kind:session".
+// workActor is who a command acts for: the operator, unless --as or
+// KARMAX_WORK_ACTOR names a machine session as "kind:session". KARMAX sets that
+// variable for everything it starts, so where it is set, even to nothing, this
+// is no terminal of the operator's and does not act for them.
 func workActor(as string) (work.Actor, error) {
+	env, machine := os.LookupEnv("KARMAX_WORK_ACTOR")
 	if as == "" {
-		as = strings.TrimSpace(os.Getenv("KARMAX_WORK_ACTOR"))
+		as = strings.TrimSpace(env)
 	}
 	kind, session, _ := strings.Cut(as, ":")
 	switch k := work.OwnerKind(kind); k {
-	case "":
-		return work.Actor{Kind: work.Operator}, nil
-	case work.Operator:
-		return work.Actor{Kind: k, Session: session}, nil
+	case "", work.Operator:
+		if machine {
+			return work.Actor{}, errors.New("KARMAX started this session, so it does not act for the operator; name yourself with --as kind:session")
+		}
+		return work.Actor{Kind: work.Operator, Session: session}, nil
 	case work.Orchestrator, work.Loop, work.Task, work.Fleet:
 		if session != "" {
 			return work.Actor{Kind: k, Session: session}, nil
@@ -137,6 +141,9 @@ func workCmd() *cobra.Command {
 			fmt.Fprintln(w, "DEGRADED:", st.Reason)
 		}
 		fmt.Fprintf(w, "copy to GitLoom: %d waiting, %d refused\n", st.Pending, st.Quarantined)
+		if st.OtherInstall != "" {
+			fmt.Fprintf(w, "ANOTHER KARMAX KEEPS THIS RECORD (install %s); nothing is written here. To move it here, stop the other one and run: karmax work install take\n", st.OtherInstall)
+		}
 		if st.CopyWaits {
 			fmt.Fprintln(w, "this GitLoom has no state table yet; asked again hourly")
 		}
@@ -208,6 +215,13 @@ func workCmd() *cobra.Command {
 		}
 		for _, r := range it.Refs {
 			fmt.Fprintf(w, "  ref   %s %s (%s)\n", r.Kind, r.Key, r.How)
+		}
+		for _, m := range it.OwnerMoves {
+			what := "moved here with"
+			if m.Lost() {
+				what = "lost it when joined:"
+			}
+			fmt.Fprintf(w, "  owner %s %s %s (item %s, epoch %d)\n", workWhen(m.At), what, workOwner(m.Owner), m.Item, m.Epoch)
 		}
 		for _, r := range it.Related {
 			fmt.Fprintf(w, "  maybe the same as %s (%.2f)\n", r.Item, r.P)
@@ -308,6 +322,19 @@ func workCmd() *cobra.Command {
 	})
 	done.Flags().BoolVar(&drop, "drop", false, "nothing was owed: drop it, with the outcome as the reason")
 
+	sub("dismiss <item> <reason>", "Ask the operator to dismiss one of KARMAX's own faults, which only its check closes otherwise", cobra.MinimumNArgs(2), func(c *cobra.Command, a []string) error {
+		by, err := who()
+		if err != nil {
+			return err
+		}
+		var out workAsked
+		on, err := workCall(c.OutOrStdout(), "dismiss", map[string]any{"item": a[0], "reason": strings.Join(a[1:], " "), "by": by}, &out)
+		if err != nil || !on {
+			return err
+		}
+		return out.print(c.OutOrStdout(), asJSON)
+	})
+
 	sub("join <item> <into>", "Join an item into another of the same company", cobra.ExactArgs(2), func(c *cobra.Command, a []string) error {
 		by, err := who()
 		if err != nil {
@@ -325,6 +352,29 @@ func workCmd() *cobra.Command {
 
 	cmd.AddCommand(workMapCmd(who, &asJSON))
 	cmd.AddCommand(workRoutesCmd(&asJSON), workMarkCmd()) // work_routes_cmd.go
+	cmd.AddCommand(workInstallCmd(who, &asJSON))
+	return cmd
+}
+
+func workInstallCmd(who func() (work.Actor, error), asJSON *bool) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "install",
+		Short: "Which KARMAX keeps the record; only one does",
+	}
+	cmd.AddCommand(&cobra.Command{Use: "take", Short: "Ask the operator to move the record to this machine", Args: cobra.NoArgs,
+		Long: "Move the record to this machine, once the operator approves it in their own chat. Stop the other KARMAX first:\nfrom then on it writes nothing.",
+		RunE: func(c *cobra.Command, _ []string) error {
+			by, err := who()
+			if err != nil {
+				return err
+			}
+			var out workAsked
+			on, err := workCall(c.OutOrStdout(), "install/take", map[string]any{"by": by}, &out)
+			if err != nil || !on {
+				return err
+			}
+			return out.print(c.OutOrStdout(), *asJSON)
+		}})
 	return cmd
 }
 

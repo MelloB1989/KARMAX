@@ -54,6 +54,11 @@ func newStartCmd() *cobra.Command {
 		SilenceErrors: true,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			loadDotEnv()
+			// For whatever the daemon starts that is not a session, which gets
+			// a name of its own.
+			if err := os.Setenv(runtime.WorkActorEnv, "orchestrator:daemon"); err != nil {
+				return err
+			}
 			cfgFile := findConfig()
 			cfg, err := config.Load(cfgFile)
 			if err != nil {

@@ -64,3 +64,26 @@ func TestWhatStrictWouldTakeIsNamed(t *testing.T) {
 		t.Error("what the operator lets through is taken away")
 	}
 }
+
+// Naming one in the passthrough list does not hand it out: the list is for
+// what a harness needs to run.
+func TestTheHarnessIsNotPassedASigningSecret(t *testing.T) {
+	t.Setenv("OUR_FORM_KEY", "s3cret-of-OUR_FORM_KEY")
+	t.Setenv("HARMLESS", "1")
+	t.Setenv("TYPESAFE_API_KEY", "k")
+	t.Setenv("KARMAX_HARNESS_ENV_PASSTHROUGH", "OUR_FORM_KEY, HARMLESS,TYPESAFE_API_KEY")
+	Withhold("s3cret-of-OUR_FORM_KEY")
+	got := names(HarnessEnv())
+	if slices.Contains(got, "OUR_FORM_KEY") || slices.Contains(got, "TYPESAFE_API_KEY") || !slices.Contains(got, "HARMLESS") {
+		t.Errorf("the harness is given %v", got)
+	}
+}
+
+// Losing this name would make a session's `karmax work` the operator's.
+func TestAStrictChildStillSaysWhoItIs(t *testing.T) {
+	t.Setenv("KARMAX_WORK_ACTOR", "orchestrator:daemon")
+	t.Setenv(SessionEnvVar, "strict")
+	if !slices.Contains(names(ChildEnv()), "KARMAX_WORK_ACTOR") {
+		t.Error("a child does not know whose it is")
+	}
+}
