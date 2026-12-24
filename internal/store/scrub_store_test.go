@@ -311,6 +311,8 @@ func TestADeletionTakesOnlyItsOwnWords(t *testing.T) {
 		{`{"chat":"C1","raw":"{\"text\":\"a\\nok\"}"}`, "ok", `{"chat":"C1","raw":"{\"text\":\"a\\n(deleted)\"}"}`},
 		{`C1 said {"x":"a\nok"}`, "ok", `C1 said {"x":"a\n(deleted)"}`},
 		{"said " + long[:60] + "… done", long, "said (deleted)… done"},
+		{"said " + long[:60] + " but ends in other words", long, "said " + long[:60] + " but ends in other words"},
+		{long[:60], long, "(deleted)"},
 		{"said " + long + " done", long, "said (deleted) done"},
 		{"the code is kx7741qz", "kx7741qz", "the code is (deleted)"},
 		{"C1 हाँ जी नमस्ते दोस्त", "नमस्ते", "C1 हाँ जी (deleted) दोस्त"},
