@@ -73,10 +73,15 @@ func (f *facts) room(conversation string, at time.Time) (*roomSeen, error) {
 }
 
 // told is a source with who heard it.
-func (f *facts) told(s Source, now time.Time) (Source, error) {
-	r, err := f.room(s.Conversation, s.At)
-	if err != nil || r == nil {
-		return s, err
+func (f *facts) told(s Source, to *Room) (Source, error) {
+	r := &roomSeen{}
+	if to != nil {
+		r.Room = *to
+	} else {
+		var err error
+		if r, err = f.room(s.Conversation, s.At); err != nil || r == nil {
+			return s, err
+		}
 	}
 	s.OpenTo, s.Told = r.OpenTo, nil
 	for _, h := range append([]string{s.Person}, r.Members...) {

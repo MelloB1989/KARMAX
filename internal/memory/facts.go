@@ -99,8 +99,10 @@ type Said struct {
 	Source Source
 	Name   string // the sender's
 	Place  string // the chat's
-	// Room is nil when nobody can say who is in the chat.
-	Room   *Room
+	// Room is who is in the chat now, nil when nobody can say.
+	Room *Room
+	// To is who this very message went to, for a mail or a call.
+	To     *Room
 	Claims []Claim
 }
 
@@ -270,7 +272,7 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) error {
 			return err
 		}
 	}
-	src, err := f.told(s.Source, now)
+	src, err := f.told(s.Source, s.To)
 	if err != nil {
 		return err
 	}
@@ -285,6 +287,7 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) error {
 	c := store.FactsChange{Namespace: m.namespace, Version: uuid.New().String(), At: now.UnixMilli()}
 	before := map[string]telling{}
 	touched := map[string]bool{}
+	moved := map[string]telling{}
 	for _, q := range sp.questions {
 		for _, t := range q.said {
 			if t.Message == message {
@@ -311,6 +314,15 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) error {
 					Name: normal(cl.Value), Means: cl.About, Boundary: src.Boundary, At: now.UnixMilli()}
 				if !slices.ContainsFunc(sp.names, func(x store.NameRow) bool { return x.ID == n.ID }) {
 					c.Names, sp.names = append(c.Names, n), append(sp.names, n)
+					for id, t := range f.renamed(sp, src, n) {
+						moved[id] = t
+						touched[t.Question] = true
+					}
+					for id, q := range sp.questions {
+						if len(q.said) == 0 {
+							touched[id] = true
+						}
+					}
 				}
 			}
 			continue
@@ -345,11 +357,20 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) error {
 	stays := map[string]bool{}
 	for _, t := range fresh {
 		stays[t.ID] = true
+		delete(moved, t.ID)
+	}
+	for _, t := range moved {
+		if before[t.ID].ID == "" {
+			fresh = append(fresh, t)
+		}
+	}
+	slices.SortFunc(fresh, func(a, b telling) int { return strings.Compare(a.ID, b.ID) })
+	for _, t := range fresh {
 		b, err := json.Marshal(t)
 		if err != nil {
 			return err
 		}
-		c.Tellings = append(c.Tellings, store.TellingRow{ID: t.ID, Namespace: m.namespace, Question: t.Question, Message: message, SaidAt: t.At.UnixMilli(), Telling: string(b)})
+		c.Tellings = append(c.Tellings, store.TellingRow{ID: t.ID, Namespace: m.namespace, Question: t.Question, Message: t.Message, SaidAt: t.At.UnixMilli(), Telling: string(b)})
 	}
 	for id := range before {
 		if !stays[id] {
@@ -406,7 +427,7 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) error {
 		sp.docs[v.Path] = v
 	}
 	for id := range touched {
-		if len(sp.questions[id].said) == 0 {
+		if q := sp.questions[id]; q != nil && len(q.said) == 0 {
 			delete(sp.questions, id)
 		}
 	}
@@ -447,6 +468,43 @@ func (sp *space) meant(name string, off Rules) string {
 		return n
 	}
 	return name
+}
+
+// renamed gives what was said under a nickname, before anybody told what it
+// stands for, the subject it was about. It returns what moved, with where to.
+func (f *facts) renamed(sp *space, src Source, n store.NameRow) map[string]telling {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	to := f.subject(sp, src, Claim{About: n.Means})
+	out := map[string]telling{}
+	for _, id := range sp.ids() {
+		q := sp.questions[id]
+		if len(q.said) == 0 || !strings.HasPrefix(q.said[0].Subject, "name:") || q.said[0].Subject == to || f.subject(sp, src, Claim{About: q.said[0].About}) != to {
+			continue
+		}
+		into := sp.question(to + "|" + what(q.said[0].What))
+		if into == q {
+			continue
+		}
+		for _, t := range q.said {
+			t.Subject, t.Question = to, into.id
+			into.said, out[t.ID] = append(into.said, t), t
+		}
+		q.said = nil
+		f.fill(sp, q)
+		f.fill(sp, into)
+	}
+	return out
+}
+
+// explained is what was said, with whom a nickname in it stands for: whoever
+// compares two facts can't know that.
+func (sp *space) explained(t telling, off Rules) string {
+	text := oneLine(t.Text)
+	if n := sp.meant(t.About, off); normal(n) != normal(t.About) {
+		text += " (" + t.About + " is " + n + ")"
+	}
+	return text
 }
 
 func (sp *space) nickname(name string) (string, bool) {
@@ -496,11 +554,11 @@ func (m *Manager) questionOf(ctx context.Context, f *facts, sp *space, t telling
 		}
 		seen[q.id] = true
 		if v := q.newest(); v != nil {
-			held = append(held, Candidate{ID: q.id, Text: clipText(oneLine(v.said[0].Text), 300), OccurredAt: v.from})
+			held = append(held, Candidate{ID: q.id, Text: clipText(sp.explained(v.said[0], f.off), 300), OccurredAt: v.from})
 		}
 	}
 	for _, qid := range sp.ids() {
-		if q := sp.questions[qid]; q.said[0].Subject == t.Subject {
+		if q := sp.questions[qid]; len(q.said) > 0 && q.said[0].Subject == t.Subject {
 			take(q, askedAbout)
 		}
 	}
@@ -522,7 +580,7 @@ func (m *Manager) questionOf(ctx context.Context, f *facts, sp *space, t telling
 	if len(held) == 0 {
 		return id, nil, nil
 	}
-	d, err := decide.Reconcile(ctx, MemoryEntry{Content: t.Text, Source: t.Source, OccurredAt: t.At}, held)
+	d, err := decide.Reconcile(ctx, MemoryEntry{Content: sp.explained(t, f.off), Source: t.Source, OccurredAt: t.At}, held)
 	if err != nil {
 		// The message stays unread and is read again; a second memory for one
 		// question would stay for good.
