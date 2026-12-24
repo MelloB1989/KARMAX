@@ -139,7 +139,7 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		h.mu.Unlock()
 	}
 
-	use, _ := ctx.Value(sessionUseKey{}).(sessionUse)
+	use, lanes := ctx.Value(sessionUseKey{}).(sessionUse)
 	other := colleague(ctx)
 	if use.skip && h.fallback != nil && !other {
 		return h.fallback.ProcessMessageWithheld(ctx, userMessage, lent, withhold)
@@ -152,10 +152,10 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		if err == nil {
 			err = fmt.Errorf("harness unavailable: %s", turn.Reason)
 		}
-		if h.fallback == nil || turn.NoFallback {
+		if turn.NoFallback {
 			return "", harnessRecords(turn.ToolCalls), err
 		}
-		if other {
+		if other && h.fallback != nil {
 			// Another circle's turn never reaches the fallback, which is the
 			// operator's session: at most a call with no history, no tools and
 			// none of the operator's context, when nothing ran yet.
@@ -167,8 +167,12 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		// gets done twice. What it did goes back with the failure, so the
 		// operator can be told it rather than asked to send it again — or,
 		// for a request, so the work continues as a task (ErrUnfinished).
-		if n := len(turn.ToolCalls); n > 0 {
+		// Without lanes, and with no fallback, it goes back as it always did.
+		if n := len(turn.ToolCalls); n > 0 && (lanes || h.fallback != nil) {
 			return "", harnessRecords(turn.ToolCalls), fmt.Errorf("harness turn failed after %d tool call(s), so it is not run again on the fallback: %w", n, &unfinishedError{err})
+		}
+		if h.fallback == nil {
+			return "", harnessRecords(turn.ToolCalls), err
 		}
 		// A request whose turn simply ran out of time is longer than a turn.
 		// A lighter, shorter model will not do in less time what this one

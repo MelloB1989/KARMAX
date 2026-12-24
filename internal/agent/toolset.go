@@ -73,10 +73,10 @@ func (a *Agent) splitToolSet(all []tools.Tool) (held, indexed []tools.Tool) {
 // lendNamed resolves tool names against the agent's full set, for handing a
 // follow-up turn the tools the model just asked for.
 func (a *Agent) lendNamed(names []string) []tools.Tool {
-	a.mu.RLock()
-	all := a.allTools
-	a.mu.RUnlock()
+	return lendFrom(a.runSet().tools, names)
+}
 
+func lendFrom(all []tools.Tool, names []string) []tools.Tool {
 	want := make(map[string]bool, len(names)*2)
 	for _, n := range names {
 		n = strings.TrimSpace(n)
@@ -169,7 +169,7 @@ const maxToolLoadRounds = 2
 // step rather than a failure. Shared by the event and chat paths: a capability
 // that only appears on one of them is worse than not having it, because the
 // model is told the tool exists and then cannot call it.
-func (a *Agent) loadRequestedTools(ctx context.Context, session *MainModelSession,
+func (a *Agent) loadRequestedTools(ctx context.Context, set runSet,
 	response string, calls []karmahelper.ToolCallRecord, withhold map[string]bool) (string, []karmahelper.ToolCallRecord) {
 
 	for round := 0; round < maxToolLoadRounds; round++ {
@@ -197,7 +197,7 @@ func (a *Agent) loadRequestedTools(ctx context.Context, session *MainModelSessio
 				zap.String("agent", a.def.ID), zap.Strings("tools", refused))
 		}
 
-		lent := a.lendNamed(grantable)
+		lent := lendFrom(set.tools, grantable)
 		if len(lent) == 0 && len(refused) == 0 {
 			a.log.Warn("the model asked for tools this agent cannot bind",
 				zap.String("agent", a.def.ID), zap.Strings("tools", want))
@@ -219,7 +219,7 @@ func (a *Agent) loadRequestedTools(ctx context.Context, session *MainModelSessio
 			zap.String("agent", a.def.ID), zap.Strings("granted", grantable), zap.Strings("refused", refused))
 
 		lctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-		resp2, tc2, err := session.ProcessMessageWithheld(lctx, followUp, lent, withhold)
+		resp2, tc2, err := set.main.ProcessMessageWithheld(lctx, followUp, lent, withhold)
 		cancel()
 		if err != nil || strings.TrimSpace(resp2) == "" {
 			return response, calls

@@ -39,7 +39,7 @@ func TestTheMemoryToolsAnswerTheirAsker(t *testing.T) {
 		tool tools.Tool
 		in   map[string]any
 	}{
-		{a.buildMemoryRetrieveTool(), map[string]any{"query": "zebra"}},
+		{a.buildMemoryRetrieveTool(a.memoryModel), map[string]any{"query": "zebra"}},
 		{&memSearchTool{mem: mgr}, map[string]any{"query": "zebra"}},
 		{&memRecentTool{mem: mgr}, nil},
 		{&pageIndexTool{mem: mgr}, map[string]any{"query": "zebra"}},

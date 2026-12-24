@@ -1257,6 +1257,8 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		apiBaseURL:      apiBaseURL,
 		apiWorkerToken:  apiWorkerToken,
 	}
+	if apiSrv != nil {
+	}
 	if googleSrc != nil {
 		googleSrc.listens = rt.loopListens
 	}
@@ -1325,6 +1327,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	if apiSrv != nil {
 		apiSrv.SetSessionSource(rt.turnSource, strict)
 		apiSrv.SetSessionActor(rt.runActor)
+		apiSrv.SetSessionTurn(rt.sessionTurn)
 		apiSrv.SetOnPaired(rt.tellPaired)
 	}
 
@@ -1425,6 +1428,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 		rt.log.Info("agent has no triggers.run_on_start but a comms channel or webhook route delivers to it; starting it so messages are not dead-lettered",
 			zap.String("agent", id))
 	}
+	rt.circlesBeforeLanes()
 	if err := rt.agents.StartAll(ctx); err != nil {
 		rt.log.Error("agent start error", zap.Error(err))
 		rt.publishCritical("", "agent start error", map[string]any{"error": err.Error()})

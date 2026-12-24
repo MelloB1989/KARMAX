@@ -326,6 +326,23 @@ func (rt *KarmaxRuntime) runActor(run string) (work.Actor, bool) {
 	return work.Actor{Kind: work.OwnerKind(owner), Session: session}, session != ""
 }
 
+// sessionTurn is the context of the turn that the session of a token is on, for
+// the sessions an agent's turns run in: their sends are that turn's
+// (agent.FromSession). Nil for any other session, and between turns.
+func (rt *KarmaxRuntime) sessionTurn(b sessiontoken.Bearer) context.Context {
+	switch {
+	case rt.harness == nil:
+		return nil
+	case strings.HasPrefix(b.Confined, "agent:"):
+		return rt.harness.TurnContextOf(b.Confined)
+	case b.Session != "":
+		if key, _, ok := rt.harness.Run(b.Session); ok && strings.HasPrefix(key, "agent:") {
+			return rt.harness.TurnContext(b.Session)
+		}
+	}
+	return nil
+}
+
 func apiEnv(url, token string) []string {
 	if token == "" {
 		return safety.NoToken()
@@ -869,6 +886,17 @@ func turnRanOutOfTime(err error) bool {
 // its turn by rather than by a figure of its own.
 func (h harnessSenderFor) TurnBudget(kind string) time.Duration {
 	return h.sup.TurnBudget(kind)
+}
+
+// circlesBeforeLanes tells the agents about circles before they start, with
+// lanes on: lanes sort what the last run left, and what arrives, by whose it is.
+func (rt *KarmaxRuntime) circlesBeforeLanes() {
+	if cfg, _ := agent.LaneConfigFromEnv(); cfg == nil {
+		return
+	}
+	for _, a := range rt.agents.List() {
+		a.SetCircles(rt.circles != nil)
+	}
 }
 
 // wireHarnessBrains points each agent's thinking at a harness session.

@@ -155,7 +155,7 @@ func (h *circleHost) confine(ckey string, c circle.Circle) (*harness.Confine, er
 	// The source never says the operator: their circle never runs confined.
 	src := c.Source
 	src.Operator = false
-	if err := writePrivate(tokenFile, sessiontoken.ForSource(h.token(), src)); err != nil {
+	if err := writePrivate(tokenFile, sessiontoken.ForConfined(h.token(), src, ckey)); err != nil {
 		return nil, err
 	}
 	only := h.offered(ckey)

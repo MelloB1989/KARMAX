@@ -75,7 +75,7 @@ func (l *lanes) failedIdle(b *turnBatch, in turnInput, lead bus.Event, started t
 		l.armProbe()
 		return errHeld
 	}
-	if len(b.sends) == 0 && l.inHalves(b, cause) {
+	if len(b.sends) == 0 && (l.withoutTheRest(b, cause) || l.inHalves(b, cause)) {
 		return errInParts
 	}
 	l.mu.Lock()
@@ -167,18 +167,22 @@ func (l *lanes) inHalves(b *turnBatch, cause error) bool {
 	if len(b.events) < 2 {
 		return false
 	}
+	half := (len(b.events) + 1) / 2
+	return l.inParts(b, cause, false, b.events[:half], b.events[half:])
+}
+
+func (l *lanes) inParts(b *turnBatch, cause error, unshown bool, parts ...[]*waiting) bool {
 	if b.saved {
 		if err := l.st.SplitTurnBatch(b.id, false); err != nil {
 			l.log.Warn("could not take a failed turn apart; all of it fails", zap.String("turn", b.id), zap.Error(err))
 			return false
 		}
 	}
-	l.log.Warn("a turn over several events failed; trying again in two", zap.String("turn", b.id), zap.Int("events", len(b.events)), zap.Error(cause))
+	l.log.Warn("a turn failed; trying again in parts", zap.String("turn", b.id), zap.Int("events", len(b.events)), zap.Int("parts", len(parts)), zap.Error(cause))
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	half := (len(b.events) + 1) / 2
-	for _, ws := range [][]*waiting{b.events[:half], b.events[half:]} {
-		part := &turnPart{size: len(ws)}
+	for _, ws := range parts {
+		part := &turnPart{size: len(ws), unshown: unshown}
 		for _, w := range ws {
 			w.part = part
 		}
@@ -379,7 +383,7 @@ func (a *Agent) probeModel(b *turnBatch) error {
 	if brain == nil {
 		return errors.New("there is no model")
 	}
-	ctx, cancel := context.WithTimeout(a.ctx, laneProbeTime)
+	ctx, cancel := context.WithTimeout(a.runCtx(), laneProbeTime)
 	defer cancel()
 	l := a.laneSet()
 	l.mu.Lock()

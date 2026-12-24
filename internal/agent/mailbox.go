@@ -35,6 +35,9 @@ type mailboxes struct {
 	ctx     context.Context
 	handler func(bus.Event)
 	log     *zap.Logger
+	// open is closed when events may be handled; until then they wait in their
+	// boxes. Nil is open.
+	open <-chan struct{}
 
 	mu    sync.Mutex
 	boxes map[string]chan bus.Event
@@ -78,6 +81,14 @@ func (m *mailboxes) deliver(e bus.Event) bool {
 }
 
 func (m *mailboxes) work(key string, ch chan bus.Event) {
+	if m.open != nil {
+		select {
+		case <-m.open:
+		case <-m.ctx.Done():
+			m.retire(key)
+			return
+		}
+	}
 	idle := time.NewTimer(idleTimeout)
 	defer idle.Stop()
 

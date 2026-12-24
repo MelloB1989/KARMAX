@@ -106,6 +106,7 @@ func (r *laneRig) reboot() {
 func TestAProcessKilledAtAnyStepLosesNothingAndAnswersOnce(t *testing.T) {
 	words := []string{"alpha", "bravo", "charlie"}
 	answer := func(prompt string) string {
+		prompt = own(prompt)
 		var said []string
 		for _, w := range words {
 			if strings.Contains(prompt, w) {

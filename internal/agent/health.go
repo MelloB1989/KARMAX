@@ -67,13 +67,14 @@ func (a *Agent) checkHealth() bool {
 	return true
 }
 
-func (a *Agent) handleRestart(ctx context.Context) {
+// handleRestart reports whether the agent runs again, and not that it gave up.
+func (a *Agent) handleRestart(ctx context.Context) (again bool) {
 	policy := a.def.RestartPolicy
 	if policy == RestartNever {
 		a.mu.Lock()
 		a.status = StatusFailed
 		a.mu.Unlock()
-		return
+		return false
 	}
 
 	a.mu.Lock()
@@ -93,7 +94,7 @@ func (a *Agent) handleRestart(ctx context.Context) {
 		a.mu.Lock()
 		a.status = StatusFailed
 		a.mu.Unlock()
-		return
+		return false
 	}
 
 	// Longer each time, until a turn works.
@@ -117,9 +118,12 @@ func (a *Agent) handleRestart(ctx context.Context) {
 	case <-ctx.Done():
 	}
 
-	if ctx.Err() == nil {
-		a.Start(ctx)
+	if ctx.Err() != nil {
+		return false
 	}
+	// An error is that it runs already: somebody else started it meanwhile.
+	_ = a.Start(ctx)
+	return true
 }
 
 // ModelBack tells the agent that the model answers again, whoever found out: a
