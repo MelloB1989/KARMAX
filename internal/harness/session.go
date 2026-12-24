@@ -28,9 +28,9 @@ type Session struct {
 	// for its life: a session is confined from its first turn or never.
 	Confine *Confine
 	Key     string
-	Kind  string
-	ID    string // the CLI's session uuid, for --resume
-	Model string
+	Kind    string
+	ID      string // the CLI's session uuid, for --resume
+	Model   string
 	// Pinned says Model was asked for by a turn rather than chosen by policy,
 	// so a later turn that asks for no model knows to go back to the default.
 	Pinned bool

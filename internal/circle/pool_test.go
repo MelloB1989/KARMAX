@@ -16,7 +16,7 @@ type poolRig struct {
 
 func (r *poolRig) pool(max int) *Pool {
 	return &Pool{Max: max, Idle: 30 * time.Minute,
-		Now: func() time.Time { r.mu.Lock(); defer r.mu.Unlock(); return r.now },
+		Now:   func() time.Time { r.mu.Lock(); defer r.mu.Unlock(); return r.now },
 		Close: func(k string) { r.mu.Lock(); r.closed = append(r.closed, k); r.mu.Unlock() }}
 }
 
