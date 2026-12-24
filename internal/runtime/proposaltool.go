@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
@@ -188,7 +189,11 @@ func (rt *KarmaxRuntime) operatorTurnTools(evt bus.Event) []tools.Tool {
 	}
 	list := &proposalListTool{store: rt.store}
 	if isOperatorTurn(evt, rt.fromOperator) {
-		return []tools.Tool{&proposalDecideTool{store: rt.store, decide: rt.api.DecideProposal}, list}
+		lent := []tools.Tool{&proposalDecideTool{store: rt.store, decide: rt.api.DecideProposal}, list}
+		if rt.people.Mode() != identity.ModeOff {
+			lent = append(lent, &peopleConfirmTool{store: rt.store})
+		}
+		return lent
 	}
 	if startedByNobody(evt) {
 		return []tools.Tool{list}

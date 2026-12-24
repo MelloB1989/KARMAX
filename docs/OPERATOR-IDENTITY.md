@@ -46,15 +46,19 @@ comms:
 
 Name direct chats only: everybody who writes in a named chat counts as you, unless `KARMAX_PEOPLE=on`.
 
-**Or go by the sender.** With `KARMAX_PEOPLE=on`, your account counts in every chat and nobody else's does. Set yourself
-first, once for each channel. `KARMAX_PEOPLE=shadow` changes nothing and only logs where the answer would differ.
+**Or go by the sender.** With `KARMAX_PEOPLE=on`, your account counts in every chat and nobody else's does. In a group,
+what you write is a command only when it speaks to KARMAX. Set yourself first, once for each channel.
+`KARMAX_PEOPLE=shadow` changes no answer and links nobody; it only logs where the answer would differ.
 
 ```sh
 karmax people set-operator whatsapp 15550001111 --name Ram
 karmax people set-operator slack U0123456789
+karmax people set-operator gchat users/100 --account team-bridge   # the channel's id: no other channel's token counts
 ```
 
-The webhook secret and `inbound_token` are needed in this mode too.
+The webhook secret and `inbound_token` are needed in this mode too. KARMAX may ask whether an id belongs to somebody
+(`karmax people proposals`): only you can confirm it, by telling KARMAX "confirm <key>" in the app or in your own chat.
+`karmax people left <person> --on 2026-12-01` takes every role from somebody from that day.
 
 ## Where alerts go
 

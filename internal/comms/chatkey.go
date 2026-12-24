@@ -11,7 +11,7 @@ import (
 // chats, so those compare whole.
 func ChatKey(kind, id string) string {
 	if isPhoneKind(kind) {
-		return normalizeTarget(id)
+		return normalizeTarget(PlainNumber(id))
 	}
 	return strings.TrimSpace(id)
 }
@@ -29,7 +29,7 @@ var (
 // PrivateChat reports whether a chat is known, from its id alone, to be with
 // one person. A group is not, and neither is a chat whose id does not say.
 func PrivateChat(kind, id string) bool {
-	id = strings.TrimSpace(id)
+	id = PlainNumber(id)
 	switch {
 	case isPhoneKind(kind):
 		user, server, ok := strings.Cut(strings.ToLower(id), "@")
@@ -42,4 +42,26 @@ func PrivateChat(kind, id string) bool {
 		return reSlackDirect.MatchString(id)
 	}
 	return false
+}
+
+var reWrittenNumber = regexp.MustCompile(`^\+?[\d\s().-]+$`)
+
+// PlainNumber is a phone number as WhatsApp writes it, digits only, from one
+// written for people: "+1 (555) 000-1111". Any other id is left as it is, an
+// old group id ("number-time", longer than any phone number) included.
+func PlainNumber(id string) string {
+	id = strings.TrimSpace(id)
+	if !reWrittenNumber.MatchString(id) {
+		return id
+	}
+	n := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, id)
+	if n == "" || len(n) > 15 {
+		return id
+	}
+	return n
 }

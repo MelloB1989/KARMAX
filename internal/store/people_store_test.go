@@ -189,3 +189,37 @@ func TestExternalForMemberLooksUpByMember(t *testing.T) {
 		}
 	}
 }
+
+// The binary before this version knows none of these tables, and one from
+// before left_at names its columns: both must go on working on a migrated
+// database, and what they wrote must still be read.
+func TestAnOlderBinaryWorksOnAMigratedDatabase(t *testing.T) {
+	s := newTestStore(t)
+	left := time.Now().Add(-time.Hour)
+	gone := newPerson(t, s, "Asha", "colleague")
+	if err := s.SetPersonLeft(gone.ID, &left); err != nil {
+		t.Fatal(err)
+	}
+	// As the older binary writes and reads.
+	if _, err := s.db.Exec(`INSERT INTO people (id, name, role, member, created_at) VALUES ('p-old', 'Ram', 'operator', '', ?)`, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM people WHERE role = 'colleague'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("%d %v", n, err)
+	}
+	if err := s.MapMember(Member{ExternalKind: "slack", ExternalID: "U0OLD", Member: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	if m, ok, err := s.MemberByExternal("slack", "U0OLD"); err != nil || !ok || m.Member != "old" {
+		t.Fatalf("%+v %v %v", m, ok, err)
+	}
+	// Back on this one, migrating again.
+	peopleReady.Delete(s)
+	if p, ok, err := s.GetPerson("p-old"); err != nil || !ok || p.Left != nil || p.Gone(time.Now()) {
+		t.Errorf("%+v %v %v", p, ok, err)
+	}
+	if p, ok, err := s.GetPerson(gone.ID); err != nil || !ok || !p.Gone(time.Now()) || p.Gone(left.Add(-time.Minute)) {
+		t.Errorf("%+v %v %v", p, ok, err)
+	}
+}

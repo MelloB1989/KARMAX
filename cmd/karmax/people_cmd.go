@@ -24,7 +24,7 @@ func peopleCmd() *cobra.Command {
 		SilenceUsage: true,
 	}
 	cmd.AddCommand(peopleListCmd(), peopleShowCmd(), peopleSetOperatorCmd(), peopleLinkCmd(),
-		peopleUnlinkCmd(), peopleProposalsCmd(), peopleConfirmCmd(), peopleAliasesCmd(), peopleForgetAliasCmd())
+		peopleUnlinkCmd(), peopleProposalsCmd(), peopleConfirmCmd(), peopleLeftCmd(), peopleAliasesCmd(), peopleForgetAliasCmd())
 	return cmd
 }
 
@@ -81,6 +81,9 @@ func peopleShowCmd() *cobra.Command {
 			w := cmd.OutOrStdout()
 			fmt.Fprintf(w, "%s  %s, %s\ncompanies: %s\nmember: %s\n", p.ID, orDash(p.Name, "-"), p.Role,
 				orDash(strings.Join(p.Companies, ", "), "-"), orDash(p.Member, "-"))
+			if p.Left != nil {
+				fmt.Fprintf(w, "left: %s\n", p.Left.Local().Format(time.DateOnly))
+			}
 			hs, err := s.PersonHandleHistory(p.ID)
 			if err != nil {
 				return err
@@ -147,6 +150,9 @@ func peopleSetOperatorCmd() *cobra.Command {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "%s is the operator (%s).\n", handleName(h), person)
+			if h.Channel == "gchat" && h.Account == "" {
+				fmt.Fprintln(cmd.OutOrStdout(), "Note: this counts on every channel, so whoever has the token of any webhook channel can write as you. Name yours with --account <channel id>.")
+			}
 			if h.Channel == "email" {
 				fmt.Fprintln(cmd.OutOrStdout(), "Note: an email's From can be forged and proves nothing, so an email never counts as your command. Add a chat id too.")
 			}
@@ -273,25 +279,56 @@ func peopleProposalsCmd() *cobra.Command {
 func peopleConfirmCmd() *cobra.Command {
 	var reject bool
 	cmd := &cobra.Command{
-		Use: "confirm <key>", Short: "Say a proposed handle is theirs, or with --reject that it is not", Args: cobra.ExactArgs(1),
+		Use: "confirm <key>", Short: "With --reject, say a proposed handle is not theirs", Args: cobra.ExactArgs(1),
+		Long: "To say that a proposed handle IS theirs, tell KARMAX in the app or in your own chat: \"confirm <key>\".\n" +
+			"There it can tell that you said it; anything that can run a command could say it here.",
 		RunE: withStore(func(cmd *cobra.Command, s *store.Store, args []string) error {
-			if reject {
-				if err := s.RejectPeopleProposal(args[0]); err != nil {
-					return err
-				}
-				fmt.Fprintln(cmd.OutOrStdout(), "It is not theirs, and you will not be asked again.")
-				return nil
+			if !reject {
+				return fmt.Errorf("a handle is confirmed only by you: tell KARMAX \"confirm %s\" in the app or in your own chat (--reject works here)", args[0])
 			}
-			p, err := s.ConfirmPeopleProposal(args[0], "operator")
-			if err != nil {
+			if err := s.RejectPeopleProposal(args[0]); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%s now belongs to %s.\n",
-				handleName(store.PersonHandle{Channel: p.Channel, Account: p.Account, ID: p.ID}), p.PersonID)
+			fmt.Fprintln(cmd.OutOrStdout(), "It is not theirs, and you will not be asked again.")
 			return nil
 		}),
 	}
 	cmd.Flags().BoolVar(&reject, "reject", false, "it is not theirs")
+	return cmd
+}
+
+func peopleLeftCmd() *cobra.Command {
+	var on string
+	var back bool
+	cmd := &cobra.Command{
+		Use: "left <person>", Short: "Say somebody left: from that day they are an outsider, and no operator", Args: cobra.ExactArgs(1),
+		Example: "  karmax people left p-0123456789ab --on 2026-12-01\n  karmax people left p-0123456789ab --back",
+		RunE: withStore(func(cmd *cobra.Command, s *store.Store, args []string) error {
+			at := time.Now()
+			if on != "" {
+				var err error
+				if at, err = time.ParseInLocation(time.DateOnly, on, time.Local); err != nil {
+					return fmt.Errorf("--on takes a day such as 2026-12-01: %w", err)
+				}
+			}
+			left := &at
+			if back {
+				left = nil
+			}
+			if err := s.SetPersonLeft(args[0], left); err != nil {
+				return err
+			}
+			if back {
+				fmt.Fprintf(cmd.OutOrStdout(), "%s is here.\n", args[0])
+				return nil
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s left on %s.\n", args[0], at.Format(time.DateOnly))
+			return nil
+		}),
+	}
+	cmd.Flags().StringVar(&on, "on", "", "the day they left (default: now)")
+	cmd.Flags().BoolVar(&back, "back", false, "they are here after all")
+	cmd.MarkFlagsMutuallyExclusive("on", "back")
 	return cmd
 }
 

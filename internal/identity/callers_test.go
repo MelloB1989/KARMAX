@@ -17,6 +17,7 @@ import (
 var chatChecks = map[string]bool{
 	"IsOperatorChat": true, "InOperatorChat": true, "isOperatorChat": true,
 	"operatorChats": true, "OperatorChats": true, "sender_is_operator": true,
+	"sender_role": true, "RoleOf": true, "WHATSAPP_OPERATOR_CHATS": true,
 }
 
 var chatChecksAllowed = map[string]string{
@@ -38,6 +39,14 @@ var chatChecksAllowed = map[string]string{
 	"pkg/loopwasm/kit.go OperatorChats":                            "the configured chats",
 	"internal/agent/agent.go Agent":                                "the configured chats",
 	"internal/runtime/identityhost.go learnedAliases":              "lists what was learned beside what is configured",
+	"internal/agent/identity.go senderLine":                        "tells the model what the channel says of the sender; empty for an unverified one",
+	"internal/comms/whatsapp/whatsapp.go speakerOf":                "asks about the sender's account",
+	"internal/identity/identity.go RoleOf":                         "asks about an account, not a chat",
+	"internal/identity/identity.go IsOperator":                     "asks about an account, not a chat",
+	"internal/identity/identity.go NameOf":                         "how somebody is named",
+	"internal/identity/identity.go Attribute":                      "how somebody is named",
+	"internal/identity/identity.go Describe":                       "how somebody is named",
+	"internal/runtime/identityhost.go speakerLabeller":             "labels old messages for reading",
 	"internal/agent/agent.go memorySource":                         "who reads the answer, together with FromOperator",
 	"internal/runtime/loopask.go inOperatorsOwnChat":               "who reads the answer; callers ask triggerFromOperator too",
 	"internal/agent/people.go FromOperator":                        "hands the chat's answer to identity.FromOperator",

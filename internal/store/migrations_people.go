@@ -58,6 +58,8 @@ var peopleDDL = []string{
 		created_at DATETIME NOT NULL
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_person_proposals_state ON person_proposals(state, created_at)`,
+	// When they left; NULL while they are here.
+	`ALTER TABLE people ADD COLUMN left_at DATETIME`,
 }
 
 var peopleReady sync.Map // *Store -> struct{}

@@ -17,7 +17,11 @@ type Person struct {
 	ID, Name, Role, Member string
 	Companies              []string
 	CreatedAt              time.Time
+	Left                   *time.Time // when they left; nil while they are here
 }
+
+// Gone reports whether they had left by a time.
+func (p Person) Gone(at time.Time) bool { return p.Left != nil && !at.Before(*p.Left) }
 
 // PersonHandle is an id somebody has on a channel. An empty Account means the
 // id stands for them on every account of the channel. Verified says how it is
@@ -97,7 +101,7 @@ func (s *Store) people(where string, args ...any) ([]Person, error) {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.query(`SELECT id, name, role, member, created_at FROM people `+where+` ORDER BY name, created_at, id`, args...)
+	rows, err := s.query(`SELECT id, name, role, member, created_at, left_at FROM people `+where+` ORDER BY name, created_at, id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +109,7 @@ func (s *Store) people(where string, args ...any) ([]Person, error) {
 	var out []Person
 	for rows.Next() {
 		var p Person
-		if err := rows.Scan(&p.ID, &p.Name, &p.Role, &p.Member, &p.CreatedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Role, &p.Member, &p.CreatedAt, &p.Left); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -149,6 +153,24 @@ func (s *Store) SetPersonRole(id, role string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.exec(`UPDATE people SET role = ? WHERE id = ?`, role, id)
+	return err
+}
+
+// SetPersonLeft records when a person left; nil says they are here. Their
+// handles stay theirs, so that they are still recognised.
+func (s *Store) SetPersonLeft(id string, at *time.Time) error {
+	if _, ok, err := s.GetPerson(id); err != nil {
+		return err
+	} else if !ok {
+		return ErrNoPerson
+	}
+	var left any
+	if at != nil {
+		left = at.UTC()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.exec(`UPDATE people SET left_at = ? WHERE id = ?`, left, id)
 	return err
 }
 

@@ -83,10 +83,18 @@ func TestPeopleCommands(t *testing.T) {
 		t.Fatalf("%+v %v", open, err)
 	}
 	ok("the same name", "proposals")
-	ok("15550002222", "confirm", open[0].Key)
+	fails("only by you", "confirm", open[0].Key)
+	if out := ok("Asha", "show", asha); strings.Contains(out, "15550002222") {
+		t.Errorf("the command line confirmed a handle: %s", out)
+	}
+	ok("left on 2026-12-01", "left", asha, "--on", "2026-12-01")
+	ok("left: 2026-12-01", "show", asha)
+	ok("is here", "left", asha, "--back")
+	fails("such as", "left", asha, "--on", "soon")
+	ok("not", "confirm", open[0].Key, "--reject")
 	ok("not", "confirm", open[1].Key, "--reject")
-	fails("no such open proposal", "confirm", open[0].Key)
-	if out := ok("15550002222", "show", asha); strings.Contains(out, "15550003333") {
+	fails("no such open proposal", "confirm", open[0].Key, "--reject")
+	if out := ok("Asha", "show", asha); strings.Contains(out, "15550002222") || strings.Contains(out, "15550003333") {
 		t.Errorf("a refused handle was linked: %s", out)
 	}
 }

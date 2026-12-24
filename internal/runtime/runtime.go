@@ -479,6 +479,9 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// monitored third-party chats (proactive proxy). Comma-separated
 	// phone/JID/@lid in WHATSAPP_OPERATOR_CHATS; falls back to WHATSAPP_TARGET.
 	operatorChats := splitCSV(os.Getenv("WHATSAPP_OPERATOR_CHATS"))
+	for i, c := range operatorChats {
+		operatorChats[i] = comms.PlainNumber(c)
+	}
 	operatorFromFallback := false
 	if len(operatorChats) == 0 && waTarget != "" {
 		operatorChats = []string{waTarget}
