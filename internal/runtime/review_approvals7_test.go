@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -38,7 +39,10 @@ func review7Race(t *testing.T, reads func(*codeKeeper)) {
 		}
 	}()
 	for n := 0; time.Now().Before(stop); n++ {
-		k.codeFor(store.StoredProposal{ID: string(rune('a' + n%20)), Title: "x"}, time.Now())
+		if n%20 == 0 {
+			k.forget()
+		}
+		k.codeFor(store.StoredProposal{ID: fmt.Sprint(n), Title: "x"}, time.Now())
 	}
 	wg.Wait()
 }
