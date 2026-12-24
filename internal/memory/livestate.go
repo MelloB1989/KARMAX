@@ -358,7 +358,7 @@ func (l *liveRead) take(line string) (string, bool) {
 
 func (l *liveRead) stateLine(mark string, t liveThing, s stateNow) string {
 	if s.doubted {
-		return fmt.Sprintf("%s %s was %s (as of %s) and was updated since; the tracker did not say if that changed it. From event %q (%s).]", mark, t.key, s.state, s.since.In(l.loc).Format("2 Jan 2006 15:04"), s.what, s.event)
+		return fmt.Sprintf("%s %s was %s (as of %s) and was updated since; the record does not say to what. From event %q (%s).]", mark, t.key, s.state, s.since.In(l.loc).Format("2 Jan 2006 15:04"), s.what, s.event)
 	}
 	since := " since "
 	if s.reported {
@@ -539,6 +539,11 @@ func (l *liveRead) state(t *liveThing, rows []store.WorkStateRow) (out stateNow,
 		// A webhook's event from before this was kept may be anybody's.
 		if said != nil || !byWebhook(r.What) {
 			out = trackerState(out, r)
+		} else if now := trackerState(out, r); now.state != out.state {
+			// It is not told, but the state before it is not the one now. The
+			// next proved event says the state again. One known to be unproved
+			// does not get here: an outsider's post takes nothing away.
+			out.doubted = out.state != ""
 		}
 	}
 	if forged && !known {

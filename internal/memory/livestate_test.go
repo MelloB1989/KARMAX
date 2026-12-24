@@ -116,11 +116,11 @@ func TestAJoinedItemIsFollowed(t *testing.T) {
 	m := localManager(t)
 	e, ctx := record(m, liveNoted.Add(72*time.Hour)), context.Background()
 	in := work.Arrival{Accounts: []string{work.AccountKey("github", "acme")}}
-	a, err := e.Create(ctx, work.Event{ID: "e1", At: liveNoted.Add(time.Hour), Arrival: in, Refs: []work.Ref{work.PRRef("acme/api", 12)}, What: "github pull_request closed", Title: "a"}, nil)
+	a, err := e.Create(ctx, work.Event{ID: "e1", At: liveNoted.Add(time.Hour), Arrival: in, Refs: []work.Ref{work.PRRef("acme/api", 12)}, What: "github pull_request closed", Title: "a", Said: &work.Said{Checked: true}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := e.Create(ctx, work.Event{ID: "e2", At: liveNoted.Add(2 * time.Hour), Arrival: in, Refs: []work.Ref{work.PRRef("acme/api", 13)}, What: "github pull_request opened", Title: "b"}, nil)
+	b, err := e.Create(ctx, work.Event{ID: "e2", At: liveNoted.Add(2 * time.Hour), Arrival: in, Refs: []work.Ref{work.PRRef("acme/api", 13)}, What: "github pull_request opened", Title: "b", Said: &work.Said{Checked: true}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
