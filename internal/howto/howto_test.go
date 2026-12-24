@@ -111,3 +111,41 @@ func TestFormReadsTheReply(t *testing.T) {
 		t.Fatalf("%+v %v", h, err)
 	}
 }
+
+func TestADoubtWhetherATaskActsIsAYes(t *testing.T) {
+	p, answered := 0.0, true
+	m := New(func(context.Context, any, loopkit.Questions) (*loopkit.Decision, error) {
+		d := &loopkit.Decision{Answers: map[string]loopkit.Answer{}}
+		if answered {
+			d.Answers["acts"] = loopkit.Answer{Noul: p}
+		}
+		return d, nil
+	}, nil)
+	for _, c := range []struct {
+		p    float64
+		want bool
+	}{{0.05, false}, {0.4, true}, {0.9, true}} {
+		p = c.p
+		if got, err := m.Acts(context.Background(), "t", "h"); err != nil || got != c.want {
+			t.Errorf("p=%v: %v %v", c.p, got, err)
+		}
+	}
+	answered = false
+	if _, err := m.Acts(context.Background(), "t", "h"); err == nil {
+		t.Error("no answer was taken for one")
+	}
+}
+
+func TestFromGivesOnlyACompleteProcedure(t *testing.T) {
+	half := deploy()
+	half.Steps = nil
+	m := &Recorded{Other: []string{"a fact"}, Forms: map[string]memory.Howto{"whole": deploy(), "half": half}}
+	for text, want := range map[string]bool{"whole": true, "half": false, "a fact": false} {
+		if got, err := From(context.Background(), m, text); err != nil || (got != nil) != want {
+			t.Errorf("%s: %+v %v", text, got, err)
+		}
+	}
+	if _, err := From(context.Background(), m, "unknown"); err == nil {
+		t.Error("a failed judgement was taken for no procedure")
+	}
+}

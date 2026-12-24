@@ -11,6 +11,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/config"
+	"github.com/MelloB1989/karmax/internal/howto"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
@@ -36,6 +37,7 @@ func howtoRuntime(t *testing.T) *KarmaxRuntime {
 	t.Cleanup(f.StopAll)
 	f.UseScopes(memory.ScopesOn)
 	f.UseGitLoom(memory.GitLoomConfig{APIKey: "k", BaseURL: srv.URL, Namespace: "ns"})
+	f.UseHowtos(&howto.Recorded{Acting: map[string]bool{"Deploy Kestrel": false, "deploy kestrel": false}})
 	return &KarmaxRuntime{store: db, log: zap.NewNop(), memory: f, cfg: &config.KarmaxConfig{}}
 }
 

@@ -25,6 +25,11 @@ func (j recordedJudge) Compare(_ context.Context, told string, held []string) ([
 	return out, nil
 }
 
+// Acts: only a task that says so in as many words does not.
+func (j recordedJudge) Acts(_ context.Context, task, _ string) (bool, error) {
+	return !strings.HasPrefix(task, "read: "), nil
+}
+
 func deployHowto() Howto {
 	return Howto{Name: "Deploy Kestrel to staging", When: "a Kestrel change should be tried on staging",
 		Steps:    []string{"Run make image", "Push the image to the registry", "Run kestrelctl rollout staging"},
@@ -57,6 +62,32 @@ func (r *outRig) skills() (out []string) {
 		}
 	})
 	return out
+}
+
+// skillOr is the one skill stored, or else.
+func (r *outRig) skillOr(path string) string {
+	if got := r.skills(); len(got) > 0 {
+		return got[0]
+	}
+	return path
+}
+
+// join runs the sweep until nothing waits.
+func (r *outRig) join() {
+	r.t.Helper()
+	for i := 0; ; i++ {
+		got, err := r.m.JoinHowtos(context.Background())
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		r.settle()
+		if got.Waiting == 0 {
+			return
+		}
+		if i == 10 {
+			r.t.Fatalf("still waiting: %+v", got)
+		}
+	}
 }
 
 const deployPath = "skills/howto/deploy-kestrel-to-staging.md"
@@ -179,7 +210,8 @@ func TestWithTheSwitchOffThereAreNoHowtos(t *testing.T) {
 }
 
 func TestWithTheStoreDownAHowtoWaitsAndWorkStartsWithoutTheNote(t *testing.T) {
-	r := howtoRig(t, nil)
+	name := deployHowto().Name
+	r := howtoRig(t, recordedJudge{name: {name: VerdictUpdates}})
 	r.st.set(func() { r.st.down = true })
 	if got := r.howto(deployHowto(), Internal("test")); got.State != SaveQueued {
 		t.Fatalf("%+v, want queued", got)
@@ -189,6 +221,7 @@ func TestWithTheStoreDownAHowtoWaitsAndWorkStartsWithoutTheNote(t *testing.T) {
 	}
 	r.st.set(func() { r.st.down = false })
 	r.settle()
+	r.join()
 	if got := r.skills(); len(got) != 1 {
 		t.Fatalf("files %v", got)
 	}
@@ -199,7 +232,8 @@ func TestWithTheStoreDownAHowtoWaitsAndWorkStartsWithoutTheNote(t *testing.T) {
 	r.howto(changed, Internal("test"))
 	r.st.set(func() { r.st.down = false })
 	r.settle()
-	if doc := r.st.doc(deployPath); strings.Contains(doc, "rollout staging") || strings.Count(doc, "Run make image") != 1 {
+	r.join()
+	if doc := r.st.doc(r.skills()[0]); strings.Contains(doc, "rollout staging") || strings.Count(doc, "Run make image") != 1 || !strings.Contains(doc, "--env staging (changed ") || len(r.skills()) != 1 {
 		t.Errorf("both versions are in the document:\n%s", doc)
 	}
 }
@@ -232,22 +266,49 @@ func TestAPasswordNeverReachesASkill(t *testing.T) {
 	}
 }
 
+// Whatever KARMAX_MEMORY_SCOPES says: a how-to steers what KARMAX does.
 func TestAHowtoIsShownOnlyToWhoMaySeeIt(t *testing.T) {
-	r := howtoRig(t, nil)
-	r.m.scopes = ScopesOn
-	r.howto(deployHowto(), chatSource("A"))
-	r.settle()
-	note := func(who Asker) string {
-		return r.m.HowtoNote(context.Background(), "deploy kestrel to staging", who)
-	}
-	if got := note(chatSource("B").Asker()); got != "" {
-		t.Errorf("another chat was shown it: %s", got)
-	}
-	if got := note(chatSource("A").Asker()); !strings.Contains(got, "Run make image") {
-		t.Errorf("its own chat was not: %q", got)
-	}
-	if got := note(TheOperator); !strings.Contains(got, "a claim to check") {
-		t.Errorf("the operator is not told somebody else said it: %q", got)
+	for name, scopes := range map[string]Scoping{"off": ScopesOff, "shadow": ScopesShadow, "on": ScopesOn} {
+		t.Run(name, func(t *testing.T) {
+			r := howtoRig(t, recordedJudge{})
+			r.m.scopes = scopes
+			r.howto(deployHowto(), chatSource("A"))
+			sees := func(who Asker) map[string]bool {
+				ctx, out := context.Background(), map[string]bool{}
+				has := func(what, text string) { out[what] = strings.Contains(text, "make image") }
+				has("note", r.m.HowtoNote(ctx, "read: deploy kestrel to staging", who))
+				got, err := r.m.Recall(ctx, Query{Text: "deploy kestrel to staging", TopK: 5}, who)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, h := range got.Results {
+					has("recall", h.Entry.Content)
+				}
+				if e, _ := r.m.As(who).Load(ctx, r.skillOr(deployPath)); e != nil {
+					has("load", e.Content)
+				}
+				all, _ := r.m.As(who).Survey(ctx, 50)
+				for _, e := range all {
+					has("survey", e.Content)
+				}
+				return out
+			}
+			for _, when := range []string{"queued", "stored"} {
+				if got := sees(chatSource("B").Asker()); got["note"] || got["recall"] || got["load"] || got["survey"] {
+					t.Errorf("%s: another chat was shown it: %v", when, got)
+				}
+				if got := sees(chatSource("A").Asker()); !got["note"] || !got["recall"] {
+					t.Errorf("%s: its own chat was not: %v", when, got)
+				}
+				if got := sees(TheOperator); !got["note"] || !got["recall"] {
+					t.Errorf("%s: the operator was not: %v", when, got)
+				}
+				r.settle()
+			}
+			if _, err := r.m.As(chatSource("B").Asker()).History(deployPath); !errors.Is(err, ErrOperatorsOnly) {
+				t.Errorf("its history is open: %v", err)
+			}
+		})
 	}
 }
 
@@ -274,6 +335,10 @@ func TestTheNoteIsTwoShortSkillsUnderItsOwnHeading(t *testing.T) {
 	doc := "# Deploy Kestrel\n\nWhen to use: always\n\n" + strings.Repeat("1. Run the kestrel step\n", 200)
 	srv := fakeGitLoom(t, func(w http.ResponseWriter, q *http.Request) bool {
 		if !strings.HasPrefix(q.URL.Path, "/v1/retrieve") {
+			if p := q.URL.Query().Get("path"); strings.HasPrefix(p, "skills/") {
+				writeJSON(w, map[string]any{"path": p, "content": doc})
+				return true
+			}
 			return false
 		}
 		tiers = append(tiers, q.URL.Query().Get("tiers"))
@@ -285,7 +350,8 @@ func TestTheNoteIsTwoShortSkillsUnderItsOwnHeading(t *testing.T) {
 		return true
 	})
 	m, _ := managerWithGitLoom(t, srv.URL)
-	note := m.HowtoNote(context.Background(), "deploy kestrel", TheOperator)
+	m.howtos = recordedJudge{}
+	note := m.HowtoNote(context.Background(), "read: deploy kestrel", TheOperator)
 	if len(tiers) != 1 || tiers[0] != "skills" {
 		t.Errorf("searched tiers %q, want one search of skills", tiers)
 	}
@@ -294,6 +360,9 @@ func TestTheNoteIsTwoShortSkillsUnderItsOwnHeading(t *testing.T) {
 	}
 	if len(note) > 1500 {
 		t.Errorf("%d characters", len(note))
+	}
+	if strings.Count(note, "a claim to check") != 2 {
+		t.Errorf("a how-to nobody knows the teller of is not said to be a claim:\n%s", note)
 	}
 	if strings.Contains(note, "facts/context") || strings.Contains(note, "howto/c.md") ||
 		!strings.Contains(note, "howto/a.md") || !strings.Contains(note, "howto/b.md") {

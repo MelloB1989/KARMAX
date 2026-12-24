@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"os"
-	"path/filepath"
 
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
@@ -16,7 +15,8 @@ import (
 )
 
 // memoryHowtosCmd is `karmax memory howtos --dry-run`: the memories that are
-// procedures, and the how-to each would become. It writes no memory.
+// procedures, and the how-to each would become. It opens the
+// database read only and writes nothing.
 func memoryHowtosCmd() *cobra.Command {
 	var dry bool
 	var limit int
@@ -42,7 +42,7 @@ func memoryHowtosCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			db, err := store.New(cfg.DatabaseDSN(), zap.NewNop())
+			db, err := store.OpenReadOnly(cfg.DatabaseDSN(), zap.NewNop())
 			if err != nil {
 				return err
 			}
@@ -53,9 +53,14 @@ func memoryHowtosCmd() *cobra.Command {
 					ns = cfg.Agents[0].ID
 				}
 			}
+			dir, err := os.MkdirTemp("", "karmax-howtos-") // for the folder a manager makes
+			if err != nil {
+				return err
+			}
+			defer os.RemoveAll(dir)
 			// A manager of its own and not the factory's, which would start
 			// sending what waits in the outbox.
-			m := memory.NewManager("howtos", ns, filepath.Join(cfg.Karmax.DataDir, "memory"), db, zap.NewNop())
+			m := memory.NewManager("howtos", ns, dir, db, zap.NewNop())
 			defer m.Stop()
 			if gl, ok := memory.GitLoomConfigFromEnv(ns); ok {
 				m.UseGitLoom(gl)

@@ -89,6 +89,22 @@ func (m live) Compare(ctx context.Context, told string, held []string) ([]memory
 	return out, nil
 }
 
+func (m live) Acts(ctx context.Context, task, howto string) (bool, error) {
+	if m.decide == nil {
+		return false, ErrNoModel
+	}
+	d, err := m.decide(ctx, map[string]any{"task": shown(task), "howto": shown(howto)}, loopkit.Questions{
+		"acts": loopkit.Noul("Would doing the task, or following howto for it, send something to somebody, publish it, pay or order something, " +
+			"delete or overwrite something, or give or change anybody's access? Yes whenever in doubt.")})
+	if err != nil {
+		return false, err
+	}
+	if _, ok := d.Answers["acts"]; !ok {
+		return false, errors.New("howto: no answer whether the task acts")
+	}
+	return d.Yes("acts", 0.2), nil // a doubt is a yes
+}
+
 func (m live) Procedures(ctx context.Context, texts []string) ([]bool, error) {
 	if m.decide == nil {
 		return nil, ErrNoModel
@@ -145,6 +161,23 @@ func (m live) Form(ctx context.Context, text string) (memory.Howto, error) {
 	return h, err
 }
 
+// From is the how-to a text holds, for a caller that has a record of work and
+// no proposal: nil when it is no procedure, or not one that is complete.
+func From(ctx context.Context, m Model, text string) (*memory.Howto, error) {
+	is, err := m.Procedures(ctx, []string{text})
+	if err != nil || len(is) != 1 || !is[0] {
+		return nil, err
+	}
+	h, err := m.Form(ctx, text)
+	if err != nil {
+		return nil, err
+	}
+	if h.Check() != nil {
+		return nil, nil
+	}
+	return &h, nil
+}
+
 // Recorded replays answers, for tests and dry runs. A question it has no
 // answer for is an error, never a guess.
 type Recorded struct {
@@ -155,6 +188,8 @@ type Recorded struct {
 	// Other is none.
 	Forms map[string]memory.Howto `json:"forms,omitempty"`
 	Other []string                `json:"other,omitempty"`
+	// Acting is whether a task acts on others, by the task's first line.
+	Acting map[string]bool `json:"acting,omitempty"`
 }
 
 // ErrNotRecorded is a question the recording does not answer.
@@ -188,6 +223,14 @@ func (r *Recorded) Compare(_ context.Context, told string, held []string) ([]mem
 		out[i] = v
 	}
 	return out, nil
+}
+
+func (r *Recorded) Acts(_ context.Context, task, _ string) (bool, error) {
+	acts, ok := r.Acting[firstLine(task)]
+	if !ok {
+		return false, fmt.Errorf("%w: %q", ErrNotRecorded, firstLine(task))
+	}
+	return acts, nil
 }
 
 func (r *Recorded) Procedures(_ context.Context, texts []string) ([]bool, error) {

@@ -257,15 +257,15 @@ func (f *Folder) fold(ctx context.Context, it work.Item, res *Result) error {
 	return f.finish(ctx, it, handle, res)
 }
 
-// howtoMemory is a Memory that keeps procedures.
-type howtoMemory interface {
+// HowtoMemory is a Memory that keeps procedures; ManagerMemory is one.
+type HowtoMemory interface {
 	SaveHowto(ctx context.Context, h memory.Howto, e memory.MemoryEntry) (memory.Saved, error)
 }
 
 // howto keeps the procedure an item carried out. One that memory refuses, or
 // that would hold a secret, is left out and does not stop the fold.
 func (f *Folder) howto(ctx context.Context, it work.Item, h *memory.Howto) error {
-	mem, ok := f.mem.(howtoMemory)
+	mem, ok := f.mem.(HowtoMemory)
 	if h == nil || !ok || !memory.HowtosFromEnv() {
 		return nil
 	}

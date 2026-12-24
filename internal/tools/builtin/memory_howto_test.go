@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MelloB1989/karmax/internal/howto"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
@@ -81,6 +82,7 @@ func TestADelegationStartsWithTheNoteAndAQuestionDoesNot(t *testing.T) {
 	f := memory.NewFactory(t.TempDir(), db, zap.NewNop())
 	defer f.StopAll()
 	f.UseGitLoom(memory.GitLoomConfig{APIKey: "k", BaseURL: srv.URL, Namespace: "ns", PrimaryLocal: "agent"})
+	f.UseHowtos(&howto.Recorded{Acting: map[string]bool{"deploy kestrel": false}})
 	ctx := memory.WithSource(context.Background(), memory.Internal("app"))
 	tool := &ClaudeCodeTool{MemoryMgr: f.For("agent", "agent"), Task: "deploy kestrel"}
 	if got := tool.memoryContext(ctx, "a long wrapped prompt"); !strings.Contains(got, "how this was done before") || !strings.Contains(got, "Run make image") {

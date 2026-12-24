@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -99,8 +100,21 @@ type Recalled struct {
 // overfetch makes up for what the rule takes away.
 const overfetch = 3
 
-// Recall reads memory for an asker.
+// Recall reads memory for an asker. A how-to the operator did not tell says so.
 func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, error) {
+	got, err := m.recall(ctx, q, who)
+	if err != nil || !HowtosFromEnv() || !m.HasRemote() {
+		return got, err
+	}
+	for i, r := range got.Results {
+		if isHowto(r.Entry) && !m.operatorTold(ctx, r.Entry) {
+			got.Results[i] = marked(r, "["+howtoClaim+"] ")
+		}
+	}
+	return got, nil
+}
+
+func (m *Manager) recall(ctx context.Context, q Query, who Asker) (Recalled, error) {
 	m.mu.Lock()
 	scopes, remote := m.scopes, m.remote
 	m.mu.Unlock()
@@ -109,7 +123,8 @@ func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, err
 		find = m.phrase
 	}
 	k := q.TopK
-	if scopes == ScopesOn && !who.Operator {
+	closed := scopes != ScopesOn && m.howtosClosed(who)
+	if (scopes == ScopesOn || closed && slices.Contains(q.Tiers, skillsTier)) && !who.Operator {
 		if k <= 0 {
 			k = 10
 		}
@@ -125,8 +140,14 @@ func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, err
 	} else {
 		found, err = find(q.Text, k, q.SearchOpts)
 	}
+	var kept []string
+	if err == nil && closed {
+		if found, kept = m.withoutOthersHowtos(ctx, found, who); q.TopK > 0 && len(found) > q.TopK {
+			found = found[:q.TopK]
+		}
+	}
 	if err != nil || scopes == ScopesOff {
-		return Recalled{Results: found}, err
+		return Recalled{Results: found, Withheld: kept}, err
 	}
 	allowed, withheld, err := m.allowed(ctx, found, who)
 	if scopes == ScopesShadow {
@@ -135,7 +156,7 @@ func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, err
 		} else if len(withheld) > 0 {
 			m.log.Info("memory: scopes: would withhold", zap.Strings("ids", withheld), zap.Int("of", len(found)))
 		}
-		return Recalled{Results: found, Withheld: withheld}, nil
+		return Recalled{Results: found, Withheld: append(kept, withheld...)}, nil
 	}
 	if err != nil {
 		return Recalled{}, err

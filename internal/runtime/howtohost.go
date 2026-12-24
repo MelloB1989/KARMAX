@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/config"
@@ -15,11 +16,43 @@ import (
 	"go.uber.org/zap"
 )
 
+// joinHowtosEvery is how often how-tos kept apart by an outage are compared.
+const joinHowtosEvery = 10 * time.Minute
+
 // startHowtos gives memory the decision model that tells whether two how-tos
-// are one procedure. Off unless KARMAX_MEMORY_SKILLS=1.
-func (rt *KarmaxRuntime) startHowtos() {
-	if rt.memory != nil && memory.HowtosFromEnv() {
-		rt.memory.UseHowtos(howto.New(rt.decide, nil))
+// are one procedure, and has it join, a few at a time, those that were told
+// while the model or the store was away. Off unless KARMAX_MEMORY_SKILLS=1.
+func (rt *KarmaxRuntime) startHowtos(ctx context.Context) {
+	if rt.memory == nil || rt.cfg == nil || !memory.HowtosFromEnv() {
+		return
+	}
+	rt.memory.UseHowtos(howto.New(rt.decide, nil))
+	go func() {
+		t := time.NewTicker(joinHowtosEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				rt.joinHowtos(ctx)
+			}
+		}
+	}()
+}
+
+// joinHowtos is one pass over every memory in use.
+func (rt *KarmaxRuntime) joinHowtos(ctx context.Context) {
+	rt.memory.For(rt.loopDefaultAgent, defaultNamespace(rt.cfg)) // in use or not
+	for _, m := range rt.memory.Managers() {
+		once, cancel := context.WithTimeout(ctx, joinHowtosEvery)
+		done, err := m.JoinHowtos(once)
+		cancel()
+		if err != nil {
+			rt.log.Warn("how-tos kept apart are not compared yet", zap.Int("waiting", done.Waiting), zap.Error(err))
+		} else if done.Joined+done.Alone > 0 {
+			rt.log.Info("how-tos compared", zap.Any("result", done))
+		}
 	}
 }
 

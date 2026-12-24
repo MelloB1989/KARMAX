@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/howto"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
@@ -21,7 +22,9 @@ func TestOnlyAJobsTurnIsGivenTheHowto(t *testing.T) {
 	var asked []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		asked = append(asked, r.URL.Query().Get("q"))
+		if r.URL.Path == "/v1/retrieve" {
+			asked = append(asked, r.URL.Query().Get("q"))
+		}
 		_, _ = w.Write([]byte(`{"memories":[{"path":"skills/howto/a.md","content":"# Send the digest\n\n1. Collect it","score":0.9}]}`))
 	}))
 	defer srv.Close()
@@ -33,6 +36,7 @@ func TestOnlyAJobsTurnIsGivenTheHowto(t *testing.T) {
 	f := memory.NewFactory(t.TempDir(), db, zap.NewNop())
 	defer f.StopAll()
 	f.UseGitLoom(memory.GitLoomConfig{APIKey: "k", BaseURL: srv.URL, Namespace: "ns", PrimaryLocal: "nexus"})
+	f.UseHowtos(&howto.Recorded{Acting: map[string]bool{"send the digest": false}})
 	a := &Agent{def: AgentDef{ID: "nexus"}, log: zap.NewNop(), memory: f.For("nexus", "nexus")}
 	ctx := memory.WithSource(context.Background(), memory.Internal("test"))
 

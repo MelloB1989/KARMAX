@@ -52,6 +52,10 @@ func (r Reader) closed() bool {
 	return r.m.scopes == ScopesOn && !r.who.Operator
 }
 
+// mixed reports a read that would show how-tos the asker may not see among
+// what cannot be told apart.
+func (r Reader) mixed() bool { return r.closed() || r.m.howtosClosed(r.who) }
+
 // Search answers a question. While memory is degraded a line that says so
 // comes first.
 func (r Reader) Search(ctx context.Context, q Query) ([]SearchResult, error) {
@@ -63,9 +67,9 @@ func (r Reader) Search(ctx context.Context, q Query) ([]SearchResult, error) {
 }
 
 // Ask has the store's own agent answer. What it rests its words on cannot be
-// told apart, so with scopes on it is the operator's only.
+// told apart, so with scopes on, or how-tos, it is the operator's only.
 func (r Reader) Ask(ctx context.Context, question string, topK int) (Answered, error) {
-	if r.closed() {
+	if r.mixed() {
 		return Answered{}, ErrNoAgent
 	}
 	return r.m.answer(ctx, question, topK)
@@ -106,6 +110,16 @@ func (r Reader) listed(ctx context.Context, what string, list func() ([]MemoryEn
 	scopes := r.m.scopes
 	r.m.mu.Unlock()
 	all, err := list()
+	if err == nil && scopes != ScopesOn && r.m.howtosClosed(r.who) {
+		var out []MemoryEntry
+		for _, e := range all {
+			may, _ := r.m.withoutOthersHowtos(ctx, []SearchResult{{Entry: e}}, r.who)
+			for _, a := range may {
+				out = append(out, a.Entry)
+			}
+		}
+		all = out
+	}
 	if err != nil || scopes == ScopesOff || r.who.Operator {
 		return all, err
 	}
@@ -134,7 +148,7 @@ func (r Reader) listed(ctx context.Context, what string, list func() ([]MemoryEn
 
 // Graph is the relationship structure between memories; see Manager.Graph.
 func (r Reader) Graph(ctx context.Context, limit int) (*Graph, error) {
-	if r.closed() {
+	if r.mixed() {
 		return nil, ErrOperatorsOnly
 	}
 	return r.m.graph(ctx, limit)
@@ -142,7 +156,7 @@ func (r Reader) Graph(ctx context.Context, limit int) (*Graph, error) {
 
 // History is what the facts of a memory used to say, newest first.
 func (r Reader) History(handle string) ([]Past, error) {
-	if r.closed() {
+	if r.closed() || IsHowtoPath(handle) && r.mixed() {
 		return nil, ErrOperatorsOnly
 	}
 	return r.m.history(handle)
