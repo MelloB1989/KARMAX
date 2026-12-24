@@ -34,7 +34,7 @@ func TestAnUnverifiedSenderGetsNothingOfTheOperators(t *testing.T) {
 	if _, _, ok := a.conversationThread(evt); ok {
 		t.Error("stored in the operator's conversation")
 	}
-	a.tellOperatorTurnFailed(evt, time.Now().Add(-time.Second), errors.New("harness error"))
+	a.tellOperatorTurnFailed(turnInput{events: []bus.Event{evt}}, evt, time.Now().Add(-time.Second), errors.New("harness error"))
 	if len(*sent) != 0 {
 		t.Errorf("sent %v", *sent)
 	}
@@ -63,7 +63,7 @@ func TestAFailureNoticeGoesOnlyToTheOperatorsChat(t *testing.T) {
 			a.SetOperatorChats(c.chats)
 			a.SetPeople(c.people)
 			sent := recordSends(a)
-			a.tellOperatorTurnFailed(failedTurnEvent(c.chat), time.Now().Add(-time.Second), errors.New("harness error"))
+			a.tellOperatorTurnFailed(turnInput{events: []bus.Event{failedTurnEvent(c.chat)}}, failedTurnEvent(c.chat), time.Now().Add(-time.Second), errors.New("harness error"))
 			if len(*sent) != c.want {
 				t.Errorf("sent %v, want %d", *sent, c.want)
 			}

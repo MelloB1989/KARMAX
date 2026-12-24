@@ -124,6 +124,7 @@ type harnessListTool struct{ ref *harnessRef }
 func (t *harnessListTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
 		Name:        "harness.list",
+		ReadOnly:    true,
 		Description: "List harness sessions: which are live, what they have cost, and how much of the account's rate-limit windows is gone.",
 		Parameters:  json.RawMessage(`{"type":"object","properties":{}}`),
 	}

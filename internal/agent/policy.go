@@ -106,8 +106,8 @@ const sentLinePrefix = "SENT:"
 
 // deliverTurnReport sends the turn's report, if the policy calls for one, and
 // keeps it on record in the app.
-func (a *Agent) deliverTurnReport(evt bus.Event, since time.Time, response string) {
-	a.sendReport(a.turnReport(evt, since, response))
+func (a *Agent) deliverTurnReport(evt bus.Event, since time.Time, response string, older map[string]bool) {
+	a.sendReport(a.turnReport(evt, since, response, older))
 }
 
 // sendReport delivers a composed report: kept in the app, and sent to the
@@ -174,14 +174,14 @@ func (a *Agent) settlePages(text string, sent bool) {
 // event — an approved proposal carried out — as an event's turn is reported:
 // what it sent as the operator since the turn began, per the policy.
 func (a *Agent) ReportTurn(since time.Time, response string) {
-	a.deliverTurnReport(bus.Event{Kind: "api.chat", AgentID: a.def.ID}, since, response)
+	a.deliverTurnReport(bus.Event{Kind: "api.chat", AgentID: a.def.ID}, since, response, nil)
 }
 
 // turnReport is what the operator is told after a turn: the event, if it was
 // urgent, with what was done about it; and what was sent as them. Empty when
 // there is nothing the policy sends.
-func (a *Agent) turnReport(evt bus.Event, since time.Time, response string) string {
-	return a.reportFor(evt, since, response, urgentHeader)
+func (a *Agent) turnReport(evt bus.Event, since time.Time, response string, older map[string]bool) string {
+	return a.reportFor(evt, since, response, urgentHeader, older)
 }
 
 // urgentHeader opens the report of an urgent event's turn.
@@ -189,7 +189,7 @@ const urgentHeader = "⚠️ Urgent — "
 
 // reportFor is turnReport with the words that open an urgent event's line:
 // the page itself, or a follow-up to one already sent.
-func (a *Agent) reportFor(evt bus.Event, since time.Time, response, header string) string {
+func (a *Agent) reportFor(evt bus.Event, since time.Time, response, header string, older map[string]bool) string {
 	// The operator's own conversation reports itself: they are in it.
 	if evt.Kind == bus.EventCommsMessage && a.FromOperator(evt) {
 		return ""
@@ -197,7 +197,7 @@ func (a *Agent) reportFor(evt bus.Event, since time.Time, response, header strin
 	p := a.operatingPolicy()
 	var sent []string
 	if p.ToWhatsApp(policy.Sent) {
-		recorded, dests := a.sentSince(since)
+		recorded, dests := a.sentSince(since, older)
 		sent = append(recorded, newDeclarations(declaredSends(response), dests)...)
 	}
 	var b strings.Builder
@@ -291,6 +291,9 @@ func turnIsUrgent(evt bus.Event, p policy.Policy) bool {
 	return p.IsUrgent(flagged, s.Urgency)
 }
 
+// EventHeadline is eventHeadline for the runtime's notices.
+func EventHeadline(evt bus.Event) string { return eventHeadline(evt) }
+
 // eventHeadline names an event in one line.
 func eventHeadline(evt bus.Event) string {
 	if src, ok := sources.FromBusEvent(evt); ok {
@@ -314,15 +317,23 @@ func eventHeadline(evt bus.Event) string {
 // sentSince lists what went to other people since the turn began, once each,
 // with where each went. Loop and daemon posts are not the agent's, the
 // slow-turn ack is not a message, and the operator's own chats are not "other
-// people".
-func (a *Agent) sentSince(since time.Time) (out, dests []string) {
+// people". older is what the record already held when the turn began: its times
+// are kept to the second, so the turn's first second may hold others' sends.
+func (a *Agent) sentSince(since time.Time, older map[string]bool) (out, dests []string) {
+	out, dests, _ = a.listSent(since, older)
+	return out, dests
+}
+
+// listSent is sentSince for a caller that must know when the record could not
+// be read: nothing listed is then not the same as nothing sent.
+func (a *Agent) listSent(since time.Time, older map[string]bool) (out, dests []string, err error) {
 	if a.store == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	rows, err := a.store.ListOutboundSince(since, 50)
 	if err != nil {
 		a.log.Warn("could not list what this turn sent", zap.Error(err))
-		return nil, nil
+		return nil, nil, err
 	}
 	a.ops.mu.Lock()
 	defer a.ops.mu.Unlock()
@@ -345,7 +356,7 @@ func (a *Agent) sentSince(since time.Time) (out, dests []string) {
 		if r.SenderID == comms.ProducerWacli {
 			continue
 		}
-		if a.IsOperatorChat("", r.ChannelType, r.ChannelID) || a.ops.reported[r.ID] != (time.Time{}) {
+		if older[r.ID] || a.IsOperatorChat("", r.ChannelType, r.ChannelID) || a.ops.reported[r.ID] != (time.Time{}) {
 			continue
 		}
 		a.ops.reported[r.ID] = time.Now()
@@ -364,7 +375,24 @@ func (a *Agent) sentSince(since time.Time) (out, dests []string) {
 		// the name without it, and the dedupe must still see one send.
 		dests = append(dests, r.ChannelID, to, strings.TrimSuffix(to, store.DeviceNameMarker))
 	}
-	return out, dests
+	return out, dests, nil
+}
+
+// sentInSecond is the ids of what is on record as sent in the second at falls
+// in, or since: at a turn's start, what is not that turn's.
+func (a *Agent) sentInSecond(at time.Time) map[string]bool {
+	ids := map[string]bool{}
+	if a.store == nil {
+		return ids
+	}
+	rows, err := a.store.ListOutboundSince(at, 200)
+	if err != nil {
+		a.log.Warn("could not list what was sent as a turn began", zap.Error(err))
+	}
+	for _, r := range rows {
+		ids[r.ID] = true
+	}
+	return ids
 }
 
 // newDeclarations drops the SENT: lines that name somewhere a recorded send

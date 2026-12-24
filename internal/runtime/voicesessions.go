@@ -207,7 +207,8 @@ type sessionListTool struct{ desk desk }
 
 func (t *sessionListTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "sessions.list",
+		Name:     "sessions.list",
+		ReadOnly: true,
 		Description: "The operator's open Claude Code sessions right now: each one's name, what it is working on, where, " +
 			"and whether it is working, idle, or waiting for the operator. Instant. Use it whenever they ask what their " +
 			"sessions are doing or whether one is live.",
@@ -232,7 +233,8 @@ type sessionPeekTool struct{ desk desk }
 
 func (t *sessionPeekTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "sessions.peek",
+		Name:     "sessions.peek",
+		ReadOnly: true,
 		Description: "The end of one open session's screen, as it is now: what its Claude Code last said or is asking. " +
 			"Use it to say what a session is up to, what it found, or what it wants from the operator.",
 		Parameters: json.RawMessage(`{

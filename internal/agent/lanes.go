@@ -5,8 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/bits"
-	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -43,8 +42,9 @@ const (
 	laneMaxStarts  = 3 // turns one event may start; the runtime's maxTurnAttempts
 	laneCloseWait  = 30 * time.Second
 	laneSendLength = 500
-	laneStale      = 24 * time.Hour // what waited longer is not run, and that is said
-	laneMaxEvents  = 200            // what one turn may take
+	laneStale      = 24 * time.Hour   // what waited longer is not run, and that is said
+	laneStaleSaid  = 15 * time.Minute // the same, for a message: the runtime's commsFreshness
+	laneMaxEvents  = 200              // what one turn may take
 	laneMaxRunes   = 100_000
 )
 
@@ -59,18 +59,7 @@ type LaneConfig struct {
 
 // LaneConfigFromEnv reads KARMAX_COALESCE: a duration, or unset for off (nil).
 func LaneConfigFromEnv() (*LaneConfig, error) {
-	raw := strings.TrimSpace(os.Getenv("KARMAX_COALESCE"))
-	if raw == "" {
-		return nil, nil
-	}
-	d, err := time.ParseDuration(raw)
-	if err != nil {
-		return nil, fmt.Errorf("KARMAX_COALESCE: %w", err)
-	}
-	if d < 0 {
-		return nil, fmt.Errorf("KARMAX_COALESCE: %s is negative", raw)
-	}
-	return &LaneConfig{Quiet: d, MaxWait: max(laneMaxWait, d)}, nil
+	return laneConfig("KARMAX_COALESCE")
 }
 
 // laneStore is the part of the store lanes live in.
@@ -89,6 +78,12 @@ type laneStore interface {
 	EndTurnSend(id string, sent bool) error
 	TurnSends(batchID string) ([]store.TurnSend, error)
 	OtherSends(batchID string, since time.Time) ([]store.TurnSend, error)
+	LaneState(agentID string) (map[string]string, error)
+	SetLaneState(agentID, name, value string) error
+	LaneLeaseOf(agentID string) (store.LaneLease, bool, error)
+	TakeLaneLease(l store.LaneLease, now time.Time, dead string) (bool, store.LaneLease, error)
+	LeaveLaneLease(owner string) error
+	Clock() (time.Time, error)
 	PruneLanes(before time.Time) (int64, error)
 }
 
@@ -121,19 +116,15 @@ type waiting struct {
 	size             int  // runes it adds to a prompt
 	over             bool // its turn has ended, whether or not that is stored
 	starts           int
+	tried            bool // it was in a turn that failed for want of the model
+	begun            bool // too old to go on with, though its turn had sent something, or may have
 	// part is the share of a failed turn it is tried again with.
 	part *turnPart
 }
 
-// failedTurn is a turn over several events that failed, and is tried again in
-// smaller ones: one bad event should not fail the rest.
-type failedTurn struct {
-	events []*waiting
-	fails  int
-	worked bool // one of the smaller turns went through
-}
-
-type turnPart struct{ of *failedTurn }
+// turnPart is the events of a failed turn that are tried again together: one bad
+// event should not fail the rest.
+type turnPart struct{ size int }
 
 type laneQueue struct {
 	key    string
@@ -175,8 +166,11 @@ type turnBatch struct {
 	// acks stop the "on it" its lanes promised while it waited.
 	acks []func()
 	ctx  context.Context
-	// rest is what fails with it, though it never took them (inParts).
-	rest []*waiting
+	// thinks: it uses the model, as a turn over what needs the session does.
+	// trial: it is let through an outage to see whether turns work.
+	thinks, trial bool
+	// before is what failed turns of its lanes had done.
+	before []*turnDid
 }
 
 // startable reports that every lane a repeated turn needs is free, and has
@@ -244,13 +238,40 @@ type lanes struct {
 	owed     []func() error
 	owedWake func()
 	pruned   time.Time
+	// did is what the last failed turns of each lane had done (lanedid.go).
+	did map[string][]*turnDid
+	// out is the outage in progress, or nil (laneoutage.go). lone counts the
+	// events that failed alone since a turn last worked, and trial lets one
+	// turn through to see.
+	out       *outage
+	lone      int
+	trial     bool
+	probeWait time.Duration
+	probeStop func()
+	telling   sync.Mutex
+	// leased: this process may work these lanes (lanelease.go).
+	holder    laneHolder
+	owner     string
+	leased    bool
+	lost      bool      // another process took them while this one had them
+	heldUntil time.Time // how long the hold lasts at least, by this process's own clock
+	leaseTime func() (time.Time, error)
+	refused   bool
+	renewStop func()
+	// shadow: these only say what they would do. start takes the place of run
+	// (laneshadow.go).
+	shadow bool
+	start  func(*turnBatch)
 }
 
 func newLanes(ctx context.Context, a *Agent, cfg LaneConfig, st laneStore, clock laneClock) *lanes {
 	return &lanes{
-		a: a, cfg: cfg, st: st, clock: clock, log: a.log, ctx: ctx,
+		leaseTime: func() (time.Time, error) { return st.Clock() },
+		a:         a, cfg: cfg, st: st, clock: clock, log: a.log, ctx: ctx,
 		screens: make(chan struct{}, laneScreeners), urgentScreens: make(chan struct{}, laneScreeners),
 		queues: map[string]*laneQueue{}, known: map[string]*waiting{}, mine: map[string]bool{}, since: clock.Now(),
+		did: map[string][]*turnDid{}, probeWait: laneProbeFirst,
+		holder: thisProcess, owner: uuid.New().String(),
 	}
 }
 
@@ -592,11 +613,11 @@ func rankOf(ws []*waiting, now time.Time) int {
 func (l *lanes) pump() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.closed || l.loading || l.ctx.Err() != nil {
+	if l.closed || l.loading || !l.leased || l.ctx.Err() != nil {
 		return
 	}
 	now := l.clock.Now()
-	paused := l.a.isPaused() // a paused agent handles no events; it still answers when asked
+	paused := !l.shadow && l.a.isPaused() // a paused agent handles no events; it still answers when asked
 	for l.startNext(now, paused) {
 	}
 	l.setTimer(now)
@@ -609,6 +630,7 @@ type candidate struct {
 	rank          int
 	pos           int64
 	session, past bool
+	thinks        bool
 }
 
 // pastWaiting is when a lane goes ahead without the session, which another turn
@@ -653,6 +675,10 @@ func (l *lanes) startNext(now time.Time, paused bool) bool {
 		}
 		c := &candidate{q: q, take: take, rank: min(rankOf(take, now), rankOf(q.events, now)), pos: take[0].pos}
 		c.session = l.a.needsSession(take)
+		if l.blocked(take, c.session) {
+			continue
+		}
+		c.thinks = c.session
 		if c.session && l.busy {
 			at := l.pastWaiting(take)
 			if at.IsZero() || now.Before(at) {
@@ -695,9 +721,17 @@ func (l *lanes) startNext(now time.Time, paused bool) bool {
 			q.again = q.again[1:]
 		}
 	}
-	b.session, b.past, b.ctx = best.session, best.past, l.ctx
+	b.session, b.past, b.thinks, b.ctx = best.session, best.past, best.thinks, l.ctx
+	if b.trial = l.trial && b.thinks; b.trial {
+		l.trial = false
+	}
+	l.remembered(b)
 	if b.session {
 		l.busy, l.current = true, b
+	}
+	if l.start != nil {
+		l.start(b)
+		return true
 	}
 	l.wg.Add(1)
 	go l.run(b)
@@ -832,13 +866,17 @@ func (l *lanes) run(b *turnBatch) {
 		// The agent was stopped under it: it stays open, and runs again. A stop
 		// it may have caused counts against it, as a crash does; the agent
 		// starting afresh after other turns failed does not.
-		if b.saved && l.a.startingAfresh() {
+		// One another process has now is counted there.
+		l.mu.Lock()
+		lost := l.lost
+		l.mu.Unlock()
+		if b.saved && !lost && l.a.startingAfresh() {
 			if err := l.st.ForgetTurnStart(b.id); err != nil {
 				l.log.Warn("a turn cut off by the agent's own restart counts as one that died", zap.String("turn", b.id), zap.Error(err))
 			}
 		}
-	case errors.Is(err, errInParts):
-		// Its events wait again, in smaller turns.
+	case errors.Is(err, errInParts), errors.Is(err, errHeld):
+		// Its events wait again: in smaller turns, or for the model.
 	default:
 		status, why := store.LaneDone, ""
 		if err != nil {
@@ -855,6 +893,9 @@ func (l *lanes) run(b *turnBatch) {
 	}
 	l.mu.Unlock()
 	l.letGo(b)
+	if b.trial {
+		l.armProbe() // unless it worked, and the outage is over
+	}
 	l.prune()
 	l.pump()
 }
@@ -874,60 +915,6 @@ func (l *lanes) letGo(b *turnBatch) {
 	if had {
 		l.pump()
 	}
-}
-
-// inParts puts the events of a turn that failed back, to be tried again in two
-// halves, unless there is no telling that it did nothing, or failing is all
-// these turns do. In the second case the turn takes on what is left of the
-// first one, so they fail as one.
-func (l *lanes) inParts(b *turnBatch, cause error) bool {
-	var did *turnFailure
-	if !errors.As(cause, &did) || len(did.calls) > 0 {
-		return false
-	}
-	of := &failedTurn{events: b.events}
-	l.mu.Lock()
-	if p := b.events[0].part; p != nil {
-		of = p.of
-	}
-	of.fails++
-	// One bad event is alone after halving this often; failing on is not it.
-	hopeless := !of.worked && of.fails > bits.Len(uint(len(of.events)-1))+1
-	if hopeless {
-		for _, w := range of.events {
-			if q := l.queues[w.lane]; q != nil && !w.over && len(q.events) > len(without(q.events, w)) {
-				q.events = without(q.events, w)
-				b.rest = append(b.rest, w)
-			}
-		}
-	}
-	l.mu.Unlock()
-	if hopeless || len(b.events) < 2 || !b.saved {
-		return false
-	}
-	if sends, err := l.st.TurnSends(b.id); err != nil || len(sends) > 0 {
-		return false
-	}
-	if err := l.st.SplitTurnBatch(b.id, false); err != nil {
-		l.log.Warn("could not take a failed turn apart; all of it fails", zap.String("turn", b.id), zap.Error(err))
-		return false
-	}
-	l.log.Warn("a turn over several events failed; trying again in two", zap.String("turn", b.id), zap.Int("events", len(b.events)), zap.Error(cause))
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	half := (len(b.events) + 1) / 2
-	for _, ws := range [][]*waiting{b.events[:half], b.events[half:]} {
-		part := &turnPart{of: of}
-		for _, w := range ws {
-			w.part = part
-			for _, q := range b.lanes {
-				if q.key == w.lane {
-					q.insert(w)
-				}
-			}
-		}
-	}
-	return true
 }
 
 // record stores the turn before it acts. A disk that refuses is tried again
@@ -992,14 +979,8 @@ func (l *lanes) finish(b *turnBatch, status, why string) {
 	l.mu.Lock()
 	for _, w := range b.events {
 		w.over = true
-		if w.part != nil && status == store.LaneDone {
-			w.part.of.worked = true
-		}
 	}
 	l.mu.Unlock()
-	for _, w := range b.rest {
-		l.settle(w, status, why)
-	}
 	if !b.saved {
 		for _, w := range b.events {
 			l.settle(w, status, why)
@@ -1107,7 +1088,12 @@ func (l *lanes) load(hold bool) {
 		return
 	}
 	l.loading = true
+	leased := l.leased
 	l.mu.Unlock()
+	if !leased && !l.lease() {
+		l.clock.AfterFunc(laneRetry, func() { l.load(hold) })
+		return
+	}
 	left, err := l.readLeft()
 	if err == nil {
 		l.takeUp(left, hold)
@@ -1128,6 +1114,31 @@ type leftOver struct {
 	inBatch map[string]string // event to turn
 	turns   []*turnBatch
 	stale   []*waiting
+	did     map[string][]*turnDid
+	out     *outage
+}
+
+// LeftState is what a stopped process left of one piece of work.
+type LeftState int
+
+const (
+	LeftOpen     LeftState = iota // to be taken up again
+	LeftAnswered                  // done: it only was not closed
+	LeftTooOld                    // to be given up, and said so
+)
+
+// StateOfLeft decides it, the same with lanes and without: work that had its
+// answer is done, however old. Only what had none can be too old.
+func StateOfLeft(answered func() (bool, error), tooOld func() bool) (LeftState, error) {
+	if done, err := answered(); err != nil {
+		return LeftOpen, err
+	} else if done {
+		return LeftAnswered, nil
+	}
+	if tooOld() {
+		return LeftTooOld, nil
+	}
+	return LeftOpen, nil
 }
 
 // readLeft reads what the last process left open, and decides nothing that a
@@ -1143,9 +1154,17 @@ func (l *lanes) readLeft() (*leftOver, error) {
 	if err != nil {
 		return nil, err
 	}
-	left := &leftOver{inBatch: map[string]string{}}
+	state, err := l.st.LaneState(id)
+	if err != nil {
+		return nil, err
+	}
 	now := l.clock.Now()
+	left := &leftOver{inBatch: map[string]string{}, did: readDid(state, time.Now())}
+	if raw := state[laneOutState]; raw != "" {
+		_ = json.Unmarshal([]byte(raw), &left.out)
+	}
 	byID := map[string]*waiting{}
+	var open []*waiting
 	for _, r := range rows {
 		l.mu.Lock()
 		mine := l.mine[r.EventID]
@@ -1166,13 +1185,10 @@ func (l *lanes) readLeft() (*leftOver, error) {
 		w := l.newWaiting(e, at)
 		w.lane, w.item, w.pos, w.screened, w.saved, w.starts = r.Lane, r.Item, r.Pos, r.Screened, true, r.Attempts
 		w.size = promptSize(e)
-		if now.Sub(at) > laneStale {
-			left.stale = append(left.stale, w)
-			continue
-		}
 		byID[e.ID], left.inBatch[e.ID] = w, r.BatchID
-		left.events = append(left.events, w)
+		open = append(open, w)
 	}
+	turnOf := map[*waiting]*turnBatch{}
 	for _, row := range batches {
 		b := &turnBatch{id: row.ID, started: row.StartedAt, saved: true, again: true}
 		mine := false
@@ -1187,6 +1203,7 @@ func (l *lanes) readLeft() (*leftOver, error) {
 		for _, id := range row.EventIDs {
 			if w := byID[id]; w != nil {
 				b.events = append(b.events, w)
+				turnOf[w] = b
 			}
 		}
 		if len(b.events) > 0 {
@@ -1196,6 +1213,25 @@ func (l *lanes) readLeft() (*leftOver, error) {
 		}
 		left.turns = append(left.turns, b)
 	}
+	for _, w := range open {
+		b := turnOf[w]
+		state, err := StateOfLeft(func() (bool, error) { return b != nil && b.outcome != "", nil }, func() bool {
+			// The row keeps milliseconds: an event at the limit exactly is not over it.
+			return now.Sub(w.at).Truncate(time.Millisecond) > staleAfter(w.evt)
+		})
+		if err != nil {
+			return nil, err
+		}
+		if state != LeftTooOld {
+			left.events = append(left.events, w)
+			continue
+		}
+		if b != nil {
+			b.events = slices.DeleteFunc(b.events, func(o *waiting) bool { return o == w })
+			w.begun = b.maybeAnswered || len(b.sends) > 0
+		}
+		left.stale = append(left.stale, w)
+	}
 	if len(rows)+len(batches) > 0 {
 		l.log.Info("taking up events the last run did not finish", zap.Int("events", len(rows)), zap.Int("turns", len(batches)))
 	}
@@ -1204,6 +1240,15 @@ func (l *lanes) readLeft() (*leftOver, error) {
 
 // takeUp puts what was left where it goes on from.
 func (l *lanes) takeUp(left *leftOver, hold bool) {
+	l.mu.Lock()
+	for lane, ds := range left.did {
+		l.did[lane] = append(ds, l.did[lane]...)
+	}
+	if l.out == nil {
+		l.out = left.out
+	}
+	l.mu.Unlock()
+	l.armProbe()
 	l.dropStale(left.stale)
 	placed := map[string]bool{}
 	for _, b := range left.turns {
@@ -1214,6 +1259,14 @@ func (l *lanes) takeUp(left *leftOver, hold bool) {
 	for _, w := range left.stale {
 		seen[w.evt.ID] = true
 	}
+	var early []*waiting
+	defer func() {
+		for _, w := range early { // on disk before, and not open now: accept knows whether it is over
+			if err := l.accept(w.evt); err != nil {
+				l.log.Warn("could not take up an event again", zap.String("event", w.evt.ID), zap.Error(err))
+			}
+		}
+	}()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	hold = hold && !l.released
@@ -1230,15 +1283,25 @@ func (l *lanes) takeUp(left *leftOver, hold bool) {
 	}
 	for _, w := range l.early {
 		if !seen[w.evt.ID] && l.known[w.evt.ID] == nil {
-			l.known[w.evt.ID] = w
-			l.enqueue(w)
+			early = append(early, w)
 		}
 	}
 	l.unread, l.early, l.mine = false, nil, map[string]bool{}
 }
 
+// staleAfter is how long an event may wait across a restart and still be
+// acted on: as long as the router would still hand it over (staleEvent in
+// the runtime). An answer to this morning's message can be worse than none.
+func staleAfter(e bus.Event) time.Duration {
+	switch e.Kind {
+	case bus.EventCommsMessage, bus.EventAgentMessage, bus.EventSystemCritical:
+		return laneStaleSaid
+	}
+	return laneStale
+}
+
 // dropStale closes what waited so long that acting on it now would be a
-// surprise, and says so.
+// surprise, and says so, naming where each came from.
 func (l *lanes) dropStale(ws []*waiting) {
 	if len(ws) == 0 {
 		return
@@ -1247,12 +1310,18 @@ func (l *lanes) dropStale(ws []*waiting) {
 	for i, w := range ws {
 		l.settle(w, store.LaneDead, "too old to act on")
 		if i < 10 {
-			heads.WriteString("\n• " + truncateStr(eventHeadline(w.evt), 200))
+			heads.WriteString("\n• " + l.a.fromWhere(w.evt) + ": " + truncateStr(eventHeadline(w.evt), 200))
+			if w.begun {
+				heads.WriteString(" (it was begun and may be partly done: look before you ask again)")
+			}
 		}
+	}
+	if n := len(ws) - 10; n > 0 {
+		fmt.Fprintf(&heads, "\nand %d more", n)
 	}
 	l.log.Warn("not acting on events that waited too long", zap.Int("events", len(ws)))
 	builtin.PushAppNotification(l.a.store, l.a.def.ID, "abandoned", fmt.Sprintf("%d thing(s) waited too long and were not handled", len(ws)),
-		"KARMAX had them waiting for more than a day while it was not running this way:"+heads.String())
+		"KARMAX stopped while these waited, and they are now too old to act on (15 minutes for a message, a day for the rest). Ask again for what you still want:"+heads.String())
 }
 
 // recover decides what becomes of a turn the process died during.
@@ -1363,33 +1432,11 @@ func (l *lanes) readOutcome(b *turnBatch, took []string) error {
 		}
 	}
 	// The outbound record knows of sends made by any route.
-	rows, err := l.a.store.ListOutboundSince(b.started.Truncate(time.Second).Add(-time.Second), 50)
+	rows, err := l.sentDuring(b.id, b.started)
 	if err != nil {
 		return err
-	}
-	// That record is kept to the second, so it can show the answer of the turn
-	// before, which went out as this one began, and it shows what turns beside
-	// this one said. What other turns are on record as sending is theirs. A
-	// turn records a send just before it makes it, hence the second of grace.
-	theirs := map[string]int{}
-	others, err := l.st.OtherSends(b.id, b.started.Truncate(time.Second).Add(-time.Second))
-	if err != nil {
-		return err
-	}
-	for _, s := range others {
-		theirs[s.Chat+"\x00"+s.Content]++
 	}
 	for _, r := range rows {
-		if r.CreatedAt.Unix() < b.started.Unix() {
-			continue // asked for only because times compare as text, "05" before "05+00:00"
-		}
-		if k := r.ChannelID + "\x00" + truncateStr(r.Content, laneSendLength); theirs[k] > 0 {
-			theirs[k]--
-			continue
-		}
-		if !comms.IsAnswerProducer(r.SenderID) || strings.TrimSpace(r.Content) == ackMessage {
-			continue
-		}
 		if confirmed, final := b.confirm(r); chats[r.ChannelID] {
 			// From the second it began in, and nobody's on record: it cannot
 			// be told whose it is.
@@ -1401,8 +1448,7 @@ func (l *lanes) readOutcome(b *turnBatch, took []string) error {
 		} else if confirmed {
 			continue
 		}
-		b.sends = append(b.sends, store.TurnSend{ChannelID: strings.TrimSpace(channelLabel(r.ChannelType) + " " + r.SenderName),
-			Chat: r.ChannelID, Content: r.Content, Status: store.SendSent})
+		b.sends = append(b.sends, sendOf(r))
 	}
 	return nil
 }
@@ -1463,6 +1509,12 @@ func (l *lanes) close() {
 	if l.owedWake != nil {
 		l.owedWake()
 	}
+	if l.probeStop != nil {
+		l.probeStop()
+	}
+	if l.renewStop != nil {
+		l.renewStop()
+	}
 }
 
 // wait gives a closed set of lanes time to let go of its turn.
@@ -1483,7 +1535,7 @@ func (l *lanes) wait(d time.Duration) bool {
 // until free, or until the turn it was for lets go of it.
 func (l *lanes) enter(ctx context.Context, rank int, limit time.Duration, b *turnBatch) (granted bool) {
 	l.mu.Lock()
-	if l.closed {
+	if l.closed || !l.leased {
 		l.mu.Unlock()
 		return false
 	}

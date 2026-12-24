@@ -14,6 +14,10 @@ type ToolManifest struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	Parameters  json.RawMessage `json:"parameters"`
+	// ReadOnly says the tool only reads: calling it changes nothing and
+	// reaches nobody. A turn that failed having called only such tools may
+	// run again. Unset, the tool counts as acting.
+	ReadOnly bool `json:"read_only,omitempty"`
 }
 
 type ToolResult struct {

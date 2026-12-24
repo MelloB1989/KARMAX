@@ -185,6 +185,34 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 	return turn.Text, harnessRecords(turn.ToolCalls), nil
 }
 
+// Probe asks the session, and then the fallback, for one word. It is as down as
+// they both are.
+func (h *harnessBrain) Probe(ctx context.Context, prompt string) error {
+	use, _ := ctx.Value(sessionUseKey{}).(sessionUse)
+	err := errors.New("the harness session is taken")
+	if !use.skip || h.fallback == nil {
+		var turn HarnessTurn
+		turn, err = h.send.Send(ctx, h.sessionKey, h.kind, prompt)
+		if err == nil && !turn.Available {
+			err = fmt.Errorf("harness unavailable: %s", turn.Reason)
+		}
+		if err = answered(turn.Text, err); err == nil {
+			return nil
+		}
+	}
+	if h.fallback == nil || ctx.Err() != nil {
+		return err
+	}
+	if use.left != nil {
+		use.left()
+	}
+	if p, ok := h.fallback.(prober); ok {
+		return p.Probe(ctx, prompt)
+	}
+	said, _, err := h.fallback.ProcessMessageWithheld(ctx, prompt, nil, nil)
+	return answered(said, err)
+}
+
 // unfinishedError is a harness failure that is ErrUnfinished: it reads as
 // the failure itself, and is both.
 type unfinishedError struct{ err error }

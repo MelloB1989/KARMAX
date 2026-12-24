@@ -69,6 +69,7 @@ type proposalListTool struct{ store *store.Store }
 func (t *proposalListTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
 		Name:        "proposal.list",
+		ReadOnly:    true,
 		Description: "List approvals KARMAX has asked the operator for, oldest first, with their ids and how long they have waited. Read only. Check here before proposing something again.",
 		Parameters: json.RawMessage(`{
 			"type": "object",

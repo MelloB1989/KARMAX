@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -89,10 +88,25 @@ type session struct {
 	during  func(prompt string)
 	err     error
 	fail    func(prompt string) error
+	// probes is how often it was only asked whether it answers.
+	probes int
 }
 
 func (s *session) Send(ctx context.Context, _, _, text string) (HarnessTurn, error) {
 	s.mu.Lock()
+	if text == laneProbePrompt {
+		defer s.mu.Unlock()
+		s.probes++
+		if s.err != nil {
+			return HarnessTurn{}, s.err
+		}
+		if s.fail != nil {
+			if err := s.fail(text); err != nil {
+				return HarnessTurn{}, err
+			}
+		}
+		return HarnessTurn{Available: true, Text: "OK"}, nil
+	}
 	s.prompts = append(s.prompts, text)
 	gate, reply, during, err, fail := s.gate, s.reply, s.during, s.err, s.fail
 	s.mu.Unlock()
@@ -625,17 +639,15 @@ func TestADuplicateDuringTheTurnRunsNothing(t *testing.T) {
 	}
 }
 
-// When every turn fails, so does every event, told once each way: the shared
-// turn, then each alone, and no more.
+// When the turns of a burst all fail though the model answers, each event is
+// tried once with the others and once alone, and no more.
 func TestAFailedTurnFailsEveryEventInIt(t *testing.T) {
 	r := laneAgent(t, "0s", nil)
 	release := r.busyWith()
 	a, b := posted("room", "x"), posted("room", "y")
 	r.send(a, b)
 	r.waitScreened(2)
-	r.session.mu.Lock()
-	r.session.err = errors.New("no luck")
-	r.session.mu.Unlock()
+	r.failOn("## ") // every turn, and not the question whether it answers
 	release()
 	r.waitTurns(2)
 	r.waitIdle()

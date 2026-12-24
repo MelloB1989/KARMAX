@@ -116,7 +116,7 @@ func (s *Session) chatViaClaudeCode(ctx context.Context, userMessage string, tur
 	var token string
 	var reg *turnRegistration
 	if len(turnTools) > 0 {
-		token, reg = registerTurnTools(turnTools, s.currentActor, memory.SourceFrom(ctx))
+		token, reg = registerTurnTools(ctx, turnTools, s.currentActor)
 		defer unregisterTurnTools(token)
 	}
 
@@ -125,15 +125,12 @@ func (s *Session) chatViaClaudeCode(ctx context.Context, userMessage string, tur
 
 	text, err := run(ctx, ClaudeCodeTurn{Key: key, Kind: s.cfg.Kind, Prompt: prompt})
 	if err != nil {
-		return "", nil, TokenInfo{}, fmt.Errorf("claude-code: %w", err)
+		return "", reg.take(), TokenInfo{}, fmt.Errorf("claude-code: %w", err)
 	}
 	text = CleanContent(text)
 	s.history.Messages = append(s.history.Messages, models.AIMessage{Role: models.Assistant, Message: text})
 
-	var records []ToolCallRecord
-	if reg != nil {
-		records = reg.take()
-	}
+	records := reg.take()
 	// Token counts are the harness's own affair and are metered there. What
 	// is reported here is that a turn happened, and how long it took, so the
 	// meter still shows where the work went.
@@ -246,6 +243,7 @@ type turnRegistration struct {
 	tools   map[string]tools.Tool
 	actor   func() string
 	source  memory.Source
+	guard   Guard
 	expires time.Time
 
 	mu      sync.Mutex
@@ -253,6 +251,9 @@ type turnRegistration struct {
 }
 
 func (r *turnRegistration) take() []ToolCallRecord {
+	if r == nil {
+		return nil
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := r.records
@@ -274,15 +275,15 @@ var (
 // ends the grant.
 func OpenTurn(ctx context.Context, ts []tools.Tool) (token string, close func()) {
 	actor := connectorkit.ActorFrom(ctx)
-	token, _ = registerTurnTools(ts, func() string { return actor }, memory.SourceFrom(ctx))
+	token, _ = registerTurnTools(ctx, ts, func() string { return actor })
 	return token, func() { unregisterTurnTools(token) }
 }
 
-func registerTurnTools(ts []tools.Tool, actor func() string, source memory.Source) (string, *turnRegistration) {
+func registerTurnTools(ctx context.Context, ts []tools.Tool, actor func() string) (string, *turnRegistration) {
 	buf := make([]byte, 16)
 	_, _ = rand.Read(buf)
 	token := hex.EncodeToString(buf)
-	reg := &turnRegistration{tools: map[string]tools.Tool{}, actor: actor, source: source, expires: time.Now().Add(turnTTL)}
+	reg := &turnRegistration{tools: map[string]tools.Tool{}, actor: actor, source: memory.SourceFrom(ctx), guard: guardFrom(ctx), expires: time.Now().Add(turnTTL)}
 	// Keyed canonically, so a model that writes comms_send for comms.send
 	// still reaches it — and still cannot reach anything it was not granted.
 	for _, t := range ts {
@@ -339,8 +340,11 @@ func CallTurnTool(ctx context.Context, token, name string, input map[string]any)
 	if verr := tools.ValidateInput(t.Manifest(), input); verr != nil {
 		return tools.ErrorResult(verr), nil
 	}
+	if err := reg.guard.refuses(t); err != nil {
+		return tools.ErrorResult(err), nil
+	}
 	res, err := t.Execute(ctx, input)
-	rec := ToolCallRecord{Name: name, Input: input, Result: res, Error: err}
+	rec := ToolCallRecord{Name: name, Input: input, Result: res, Error: err, said: err == nil && !res.IsError && sends(t)}
 	reg.mu.Lock()
 	reg.records = append(reg.records, rec)
 	reg.mu.Unlock()

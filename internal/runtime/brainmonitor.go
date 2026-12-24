@@ -76,6 +76,12 @@ type brainWatch struct {
 	log   *zap.Logger
 	// kick runs flush after a change; tests run it inline.
 	kick func()
+	// covered reports that an agent has told the operator of the outage itself,
+	// with what waits for it; quiet that this one was left to it.
+	covered func() bool
+	quiet   bool
+	// onBack hears of the first turn that works after one that failed.
+	onBack func()
 }
 
 func newBrainWatch(st brainOutageStore, send func(context.Context, string) (string, error), app func(kind, title, body string), log *zap.Logger) *brainWatch {
@@ -133,10 +139,13 @@ func (w *brainWatch) observe(err error) {
 	now := w.now()
 	changed := false
 	if err == nil {
+		if w.streak > 0 && w.onBack != nil {
+			go w.onBack()
+		}
 		w.streak = 0
 		if w.down {
-			w.down, w.owedUp, w.upFor = false, w.told, now.Sub(w.since)
-			w.told = false
+			w.down, w.owedUp, w.upFor = false, w.told && !w.quiet && !w.isCovered(), now.Sub(w.since)
+			w.told, w.quiet = false, false
 			changed = true
 			if e := w.store.DeleteAttentionHealth(brainComponent); e != nil {
 				w.log.Warn("brain watch: could not record the brain back up", zap.Error(e))
@@ -162,6 +171,8 @@ func (w *brainWatch) observe(err error) {
 		w.kick()
 	}
 }
+
+func (w *brainWatch) isCovered() bool { return w.covered != nil && w.covered() }
 
 // load picks up an outage recorded before a restart, once.
 func (w *brainWatch) load() {
@@ -196,6 +207,18 @@ func (w *brainWatch) flush(ctx context.Context) {
 	owedUp, upFor := w.owedUp, w.upFor
 	w.mu.Unlock()
 
+	if down && !told && w.isCovered() {
+		w.mu.Lock()
+		if w.down && w.since.Equal(since) {
+			w.told, w.quiet = true, true
+			if e := w.store.PutAttentionHealth(store.AttentionHealth{Component: brainComponent,
+				DownSince: since, Text: reason, Paged: true, ItemID: brainWatchItem}); e != nil {
+				w.log.Warn("brain watch: could not record that the outage is told", zap.Error(e))
+			}
+		}
+		w.mu.Unlock()
+		return
+	}
 	switch {
 	case down && !told:
 		text := fmt.Sprintf("⚠️ KARMAX's brain (Claude Code) has been failing since %s: %s. "+

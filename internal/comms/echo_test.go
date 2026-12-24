@@ -62,13 +62,16 @@ func outboundTo(t *testing.T, s *store.Store, target string) []store.StoredChann
 // comms made itself is not recorded twice.
 func TestARawSendIsRecordedFromItsEchoAndCommsOwnSendIsNotDoubled(t *testing.T) {
 	mgr, ch, s := echoManager(t)
-	at := time.Now()
+	at := time.Now().Add(-10 * time.Second)
 
 	ch.sink(Echo{Target: "group-1@g.us", Content: "Here is the Northwind deck.", MessageID: "3EB0A1", At: at})
 	waitRows(t, s, "group-1@g.us", 1)
 	rows := outboundTo(t, s, "group-1@g.us")
 	if rows[0].SenderID != ProducerWacli || rows[0].Content != "Here is the Northwind deck." {
 		t.Errorf("recorded %+v, want the raw send under its own producer", rows[0])
+	}
+	if got := rows[0].CreatedAt; got.Unix() != at.Unix() {
+		t.Errorf("recorded as sent at %v, want when it was sent, %v", got, at)
 	}
 	if !IsAnswerProducer(ProducerWacli) {
 		t.Error("a raw send by the agent's own shell is not counted as an answer")

@@ -501,6 +501,12 @@ func (d *fullDisk) FinishTurnBatch(a, b, c string) error {
 	}
 	return d.laneStore.FinishTurnBatch(a, b, c)
 }
+func (d *fullDisk) SetLaneState(a, b, c string) error {
+	if err := d.refuse(); err != nil {
+		return err
+	}
+	return d.laneStore.SetLaneState(a, b, c)
+}
 func (d *fullDisk) BeginTurnSend(s store.TurnSend) error {
 	if err := d.refuse(); err != nil {
 		return err

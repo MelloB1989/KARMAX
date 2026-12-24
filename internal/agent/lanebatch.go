@@ -32,6 +32,12 @@ type turnInput struct {
 	events []bus.Event
 	// batch is the lane turn this is; nil without lanes.
 	batch *turnBatch
+	// unsure: it failed, and there is no telling whether it had done anything.
+	unsure bool
+	// older is what was on record as sent when the turn began (sentInSecond).
+	older map[string]bool
+	// acted: a lane turn that did something before it failed.
+	acted bool
 }
 
 // lead is the event a turn answers and is named after. One event is its own.
@@ -352,35 +358,35 @@ func redeliveredNote(b *turnBatch) string {
 	}
 	var s strings.Builder
 	s.WriteString("\n## KARMAX stopped while this was being handled\n\nIt is being handled again from the start.")
-	line := func(t store.TurnSend) string {
-		to := t.Chat
-		if t.Thread != "" {
-			to += " (thread " + t.Thread + ")"
-		}
-		return fmt.Sprintf("- %s to %s: %q\n", orDefault(t.ChannelID, "a message"), orDefault(to, "someone"), truncateStr(t.Content, 300))
-	}
-	list := func(title, status string) bool {
-		found := false
-		for _, t := range b.sends {
-			if t.Status != status {
-				continue
-			}
-			if !found {
-				s.WriteString("\n\n" + title + "\n")
-				found = true
-			}
-			s.WriteString(line(t))
-		}
-		return found
-	}
-	sent := list("Already sent since it began. Do not send these again:", store.SendSent)
-	unknown := list("May or may not have been sent. Look at the conversation first, and send one only if it is not there:", store.SendUnknown)
+	sent := listSends(&s, "Already sent since it began. Do not send these again:", b.sends, store.SendSent)
+	unknown := listSends(&s, "May or may not have been sent. Look at the conversation first, and send one only if it is not there:", b.sends, store.SendUnknown)
 	if !sent && !unknown {
 		s.WriteString(" Nothing is on record as sent.")
 	}
 	// A shell command, or a tool that records only what succeeded, leaves no mark.
 	s.WriteString("\nSomething else may have been done without a record: check before you repeat an action.\n")
 	return s.String()
+}
+
+// listSends lists the sends of one status under a title, and reports whether
+// there were any.
+func listSends(s *strings.Builder, title string, sends []store.TurnSend, status string) bool {
+	found := false
+	for _, t := range sends {
+		if t.Status != status {
+			continue
+		}
+		if !found {
+			s.WriteString("\n\n" + title + "\n")
+			found = true
+		}
+		to := t.Chat
+		if t.Thread != "" {
+			to += " (thread " + t.Thread + ")"
+		}
+		fmt.Fprintf(s, "- %s to %s: %q\n", orDefault(t.ChannelID, "a message"), orDefault(to, "someone"), truncateStr(t.Content, 300))
+	}
+	return found
 }
 
 // promptSize is how many runes an event adds to a prompt shown it in full.
@@ -418,7 +424,7 @@ func (a *Agent) lentToolsAll(lead bus.Event, events []bus.Event) []tools.Tool {
 // over several events it is one message, with a line for each that pages.
 func (a *Agent) deliverReport(in turnInput, lead bus.Event, since time.Time, response string) {
 	if len(in.events) == 1 {
-		a.deliverTurnReport(lead, since, response)
+		a.deliverTurnReport(lead, since, response, in.older)
 		return
 	}
 	if lead.Kind == bus.EventCommsMessage && a.FromOperator(lead) {
@@ -427,7 +433,7 @@ func (a *Agent) deliverReport(in turnInput, lead bus.Event, since time.Time, res
 	p := a.operatingPolicy()
 	var sent []string
 	if p.ToWhatsApp(policy.Sent) {
-		recorded, dests := a.sentSince(since)
+		recorded, dests := a.sentSince(since, in.older)
 		sent = append(recorded, newDeclarations(declaredSends(response), dests)...)
 	}
 	var heads []string

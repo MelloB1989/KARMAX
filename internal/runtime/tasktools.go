@@ -189,7 +189,8 @@ type taskListTool struct{ ref *harnessRef }
 
 func (t *taskListTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "task.list",
+		Name:     "task.list",
+		ReadOnly: true,
 		Description: "What KARMAX is currently working on, and what it has finished. " +
 			"Check here before telling the operator something is or is not underway.",
 		Parameters: json.RawMessage(`{

@@ -24,7 +24,8 @@ type harnessShowTool struct{ ref *harnessRef }
 
 func (t *harnessShowTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "harness.show",
+		Name:     "harness.show",
+		ReadOnly: true,
 		Description: "Everything about one Claude Code session: its model, state, how many turns " +
 			"it has taken, what it has cost, where it is running, and how long since it last did " +
 			"anything.",

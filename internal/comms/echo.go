@@ -78,7 +78,7 @@ func (m *Manager) recordEcho(e Echo) {
 		meta, _ := json.Marshal(map[string]any{"source": "echo", "message_id": e.MessageID})
 		if err := m.store.SaveChannelMessage(store.StoredChannelMessage{
 			ID: uuid.New().String(), ChannelID: e.Target, ChannelType: e.ChannelType,
-			SenderID: ProducerWacli, Direction: string(Outbound), Content: content, Metadata: string(meta),
+			SenderID: ProducerWacli, Direction: string(Outbound), Content: content, Metadata: string(meta), CreatedAt: at,
 		}); err != nil {
 			m.log.Warn("could not record a send seen by its echo", zap.String("target", e.Target), zap.Error(err))
 		}

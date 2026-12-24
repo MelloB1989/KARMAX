@@ -73,6 +73,7 @@ type Request struct {
 	taskID  string
 	turnCtx string
 	settled chan struct{}
+	older   map[string]bool // what was on record as sent when it started
 	once    sync.Once
 }
 
@@ -321,7 +322,10 @@ func (a *Agent) handOff(ctx context.Context, req *Request, turnCtx string, calls
 	if cause == nil {
 		cause = errors.New(why)
 	}
-	done := a.doneDuring(req.Started, &turnFailure{calls: calls, err: cause})
+	done, known := a.doneDuring(req.Started, &turnFailure{calls: calls, err: cause}, req.older)
+	if !known {
+		done = append(done, "perhaps something else: what was sent could not be read, so look before repeating a send")
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	res, err := o.HandOff(ctx, Handoff{Request: req, Context: turnCtx, Done: done, Why: why})

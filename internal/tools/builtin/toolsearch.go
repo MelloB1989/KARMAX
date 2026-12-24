@@ -32,7 +32,8 @@ type ToolSearchTool struct {
 
 func (t *ToolSearchTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "tools.search",
+		Name:     "tools.search",
+		ReadOnly: true,
 		Description: "Search every tool on this instance by what it does — 'post to linkedin', 'read email', " +
 			"'github issues'. Use it BEFORE saying you cannot do something, and to pick the tools for a " +
 			"sub-agent: results say whether each tool is yours already or must be granted to a child via " +

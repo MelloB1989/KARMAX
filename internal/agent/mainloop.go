@@ -55,6 +55,7 @@ func NewMainModelSession(cfg MainModelConfig, agentTools []tools.Tool, s *store.
 		Temperature:    cfg.Temperature,
 		MaxTokens:      cfg.MaxTokens,
 		FallbackModels: cfg.FallbackModels,
+		Once:           true,
 	}, agentTools)
 
 	// Load persisted chat history.
@@ -155,7 +156,7 @@ func (m *MainModelSession) ProcessMessageWithheld(ctx context.Context, userMessa
 
 	response, toolCalls, tokens, err := m.session.ChatWithTurnTools(ctx, userMessage, lent, withhold)
 	if err != nil {
-		return "", nil, fmt.Errorf("main model chat: %w", err)
+		return "", toolCalls, fmt.Errorf("main model chat: %w", err)
 	}
 	response = karmahelper.CleanContent(response)
 
@@ -178,7 +179,7 @@ func (m *MainModelSession) ProcessMessageWithheld(ctx context.Context, userMessa
 			zap.Int("output_tokens", tokens.OutputTokens),
 			zap.String("input_preview", truncateForLog(userMessage, 300)),
 		)
-		return "", nil, fmt.Errorf("main model returned empty response after retries and fallback")
+		return "", toolCalls, fmt.Errorf("main model returned empty response after retries and fallback")
 	}
 
 	// Use actual token counts from the provider when available,
@@ -222,6 +223,18 @@ func (m *MainModelSession) ProcessMessageWithheld(ctx context.Context, userMessa
 	m.history = m.session.GetHistory()
 
 	return response, toolCalls, nil
+}
+
+// Probe asks the model for one word, and leaves no trace of it in the
+// conversation.
+func (m *MainModelSession) Probe(ctx context.Context, prompt string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	before := m.session.GetHistory()
+	before.Messages = append([]models.AIMessage(nil), before.Messages...)
+	defer func() { m.session.SetHistory(before) }()
+	said, _, _, err := m.session.Chat(ctx, prompt)
+	return answered(said, err)
 }
 
 // maxStoredToolInput bounds one tool's recorded arguments. A file write or a

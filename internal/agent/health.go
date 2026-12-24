@@ -78,8 +78,15 @@ func (a *Agent) handleRestart(ctx context.Context) {
 
 	a.mu.Lock()
 	a.restarts++
-	restarts := a.restarts
+	a.restartsInRow++
+	restarts := a.restartsInRow
+	wake := make(chan struct{})
+	a.wakeRestart = wake
+	after := a.after
 	a.mu.Unlock()
+	if after == nil {
+		after = time.After
+	}
 
 	if a.def.MaxRestarts > 0 && restarts > a.def.MaxRestarts {
 		a.log.Error("max restarts exceeded", zap.Int("restarts", restarts))
@@ -89,7 +96,7 @@ func (a *Agent) handleRestart(ctx context.Context) {
 		return
 	}
 
-	// Exponential backoff
+	// Longer each time, until a turn works.
 	backoff := time.Duration(1<<uint(min(restarts, 8))) * time.Second
 	if backoff > 5*time.Minute {
 		backoff = 5 * time.Minute
@@ -98,10 +105,35 @@ func (a *Agent) handleRestart(ctx context.Context) {
 	a.log.Info("restarting agent", zap.Duration("backoff", backoff), zap.Int("restart_count", restarts))
 
 	a.Stop()
-	time.Sleep(backoff)
+	select {
+	case <-after(backoff):
+	case <-wake:
+		// Not counted: what is said to be back may not be back here, and
+		// the agent may only have so many restarts.
+		a.log.Info("the model answers again; not waiting any longer")
+		a.mu.Lock()
+		a.restartsInRow = max(0, a.restartsInRow-1)
+		a.mu.Unlock()
+	case <-ctx.Done():
+	}
 
 	if ctx.Err() == nil {
 		a.Start(ctx)
+	}
+}
+
+// ModelBack tells the agent that the model answers again, whoever found out: a
+// paused restart goes ahead, and lanes that wait for it ask it now.
+func (a *Agent) ModelBack() {
+	a.mu.Lock()
+	if a.wakeRestart != nil {
+		close(a.wakeRestart)
+		a.wakeRestart = nil
+	}
+	l := a.lanes
+	a.mu.Unlock()
+	if l != nil {
+		l.modelBack()
 	}
 }
 

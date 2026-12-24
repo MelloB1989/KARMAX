@@ -274,3 +274,59 @@ func TestOnlyASendWithAMessageIDIsConfirmed(t *testing.T) {
 		}
 	}
 }
+
+// An outage the agent told the operator of itself, with what waits for it, is
+// not told a second time from here: not its beginning, and not its end.
+func TestAnOutageTheAgentToldOfIsNotToldTwice(t *testing.T) {
+	for name, c := range map[string]struct {
+		before, after bool // the agent has told of it when it is noticed here, and when it ends
+		want          int
+	}{
+		"it has not":                   {false, false, 2},
+		"it has":                       {true, true, 0},
+		"its outage ended just before": {true, false, 0},
+		"it told later":                {false, true, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newWatchRig()
+			told := c.before
+			r.w.covered = func() bool { return told }
+			for range 5 {
+				r.turn(errHarness, 30*time.Second)
+			}
+			told = c.after
+			r.turn(nil, time.Minute)
+			r.w.flush(context.Background())
+			if len(r.sent) != c.want {
+				t.Fatalf("sent %q", r.sent)
+			}
+			told = false
+			for range 5 {
+				r.turn(errHarness, 30*time.Second)
+			}
+			if len(r.sent) != c.want+1 {
+				t.Fatalf("the next outage: sent %q", r.sent)
+			}
+		})
+	}
+}
+
+// The first turn that works after one that failed is news for whoever waits.
+func TestTheBrainsRecoveryIsPassedOn(t *testing.T) {
+	r := newWatchRig()
+	back := make(chan bool, 10)
+	r.w.onBack = func() { back <- true }
+	r.turn(nil, time.Second)
+	r.turn(errHarness, time.Second)
+	r.turn(nil, time.Second)
+	r.turn(nil, time.Second)
+	select {
+	case <-back:
+	case <-time.After(5 * time.Second):
+		t.Fatal("nobody was told")
+	}
+	time.Sleep(20 * time.Millisecond)
+	if len(back) != 0 {
+		t.Fatal("told again of the same recovery")
+	}
+}

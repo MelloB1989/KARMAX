@@ -24,16 +24,21 @@ import (
 )
 
 type Agent struct {
-	def       AgentDef
-	status    AgentStatus
-	restarts  int
-	startedAt time.Time
-	lastEvent time.Time
-	lastErr   error
-	log       *zap.Logger
-	bus       *bus.Log
-	store     *store.Store
-	memory    *memory.Manager
+	def      AgentDef
+	status   AgentStatus
+	restarts int
+	// restartsInRow counts the restarts since a turn last worked, and paused
+	// restarts end early when wakeRestart is closed (health.go).
+	restartsInRow int
+	wakeRestart   chan struct{}
+	after         func(time.Duration) <-chan time.Time // tests only
+	startedAt     time.Time
+	lastEvent     time.Time
+	lastErr       error
+	log           *zap.Logger
+	bus           *bus.Log
+	store         *store.Store
+	memory        *memory.Manager
 	// scopes resolves the org's memory and, while helping somebody, theirs.
 	scopes   *memory.Scopes
 	tools    []tools.Tool
@@ -46,6 +51,7 @@ type Agent struct {
 	lanes    *lanes
 	itemFor  func(context.Context, bus.Event) string
 	laneDeps laneDeps
+	shadow   *laneShadow // see laneshadow.go; nil is none
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -205,6 +211,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	// scheduling has somewhere to go.
 	a.boxes = newMailboxes(a.ctx, a.log, a.handleOne)
 	a.lanes = a.openLanes()
+	a.shadow = a.openShadow()
 	a.startedAt = time.Now()
 	a.status = StatusRunning
 	a.paused = false
@@ -841,6 +848,9 @@ func (a *Agent) Stop() error {
 
 	// Wait briefly for goroutine to exit
 	time.Sleep(100 * time.Millisecond)
+	if l := a.laneSet(); l != nil {
+		l.leave()
+	}
 
 	a.mu.Lock()
 	a.status = StatusStopped
@@ -891,7 +901,10 @@ func (a *Agent) Send(e bus.Event) error {
 	if boxes == nil {
 		return fmt.Errorf("agent %s is not running", a.def.ID)
 	}
+	shadow := a.laneShadow()
+	shadow.arrived(e)
 	if !boxes.deliver(e) {
+		shadow.refused(e)
 		return fmt.Errorf("agent %s is too far behind on %s", a.def.ID, conversationKey(e))
 	}
 	return nil
@@ -966,10 +979,14 @@ func (a *Agent) handleOne(evt bus.Event) {
 	a.mu.Lock()
 	a.lastEvent = time.Now()
 	a.mu.Unlock()
+	shadow := a.laneShadow()
+	defer shadow.over(evt)
+	shadow.taken(evt)
 
 	// System One. An event it settles never reaches a model: the turn is closed
 	// as done, because deciding it needed nothing IS handling it.
 	screened, proceed := a.screen(evt)
+	shadow.judged(screened, proceed)
 	if !proceed {
 		a.finishTurn(evt, store.TurnOK, "")
 		return
@@ -977,9 +994,10 @@ func (a *Agent) handleOne(evt bus.Event) {
 	evt = screened
 
 	started := time.Now()
-	if err := a.handleEvent(evt); err != nil {
+	in := turnInput{events: []bus.Event{evt}, older: a.sentInSecond(started)}
+	if err := a.handleTurn(in); err != nil {
 		a.finishTurn(evt, store.TurnFailed, err.Error())
-		a.turnFailed(turnInput{events: []bus.Event{evt}}, evt, started, err)
+		a.turnFailed(in, evt, started, err)
 		return
 	}
 	a.finishTurn(evt, store.TurnOK, "")
@@ -1156,7 +1174,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		userPrompt = batchPrompt(in.events, recentMem)
 		a.noteAccounts(in.events)
 	}
-	userPrompt += redeliveredNote(in.batch)
+	userPrompt = beforeNote(in.batch) + userPrompt + redeliveredNote(in.batch)
 
 	// Inject coding session context
 	sessionCtx := a.buildSessionContext()
@@ -1187,18 +1205,21 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// finer mark would place an in-turn send before the turn began.
 		turnStart := time.Now().Truncate(time.Second)
 		// That second may also hold the answer of the turn before, sent as this
-		// one began. What the chat already had is not this turn's.
-		var before map[string]bool
+		// one began. What was already on record is not this turn's.
+		before := a.sentInSecond(turnStart)
 		if evt.Kind == bus.EventCommsMessage {
 			chat, _ := evt.Payload["channel_id"].(string)
-			before = a.sentTo(chat)
+			for id := range a.sentTo(chat) {
+				before[id] = true
+			}
 		}
+		in.older = before
 		// Acknowledge slow turns: if we're still thinking after a few seconds,
 		// send a lightweight "on it" to the originating chat so the operator
 		// knows the message landed and isn't dropped (high-effort turns take a
 		// while). Cancelled the moment the turn finishes.
 		if req != nil {
-			req.Text, req.Started = userPrompt, turnStart
+			req.Text, req.Started, req.older = userPrompt, turnStart, before
 			defer a.working(req)()
 			req.setTurnContext(dynamicCtx)
 			dynamicCtx += a.requestContext(req)
@@ -1489,7 +1510,7 @@ func (a *Agent) repliedSince(target string, since time.Time, older map[string]bo
 		if !strings.EqualFold(r.Direction, "outbound") {
 			continue
 		}
-		if r.CreatedAt.Before(since) || older[r.ID] {
+		if r.CreatedAt.Before(since) || older[r.ID] || lateEcho(r, since) {
 			continue
 		}
 		if strings.TrimSpace(r.Content) == ackMessage {
@@ -1504,6 +1525,14 @@ func (a *Agent) repliedSince(target string, since time.Time, older map[string]bo
 		return true
 	}
 	return false
+}
+
+// lateEcho reports a send known only by its echo, made in the second a turn
+// began. Its row is written seconds after it, so it was not there to be seen
+// when the turn began, and no turn thinks and sends within that second: it is
+// the turn before's.
+func lateEcho(r store.StoredChannelMessage, began time.Time) bool {
+	return r.SenderID == comms.ProducerWacli && r.CreatedAt.Unix() <= began.Unix()
 }
 
 // commsSendShellCall reports whether a tool record is a harness shell call that
@@ -1914,6 +1943,7 @@ func (a *Agent) resetEventErrors() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.errorStreak = 0
+	a.restartsInRow = 0
 	a.lastErr = nil
 }
 
@@ -1970,11 +2000,12 @@ func (a *Agent) handleEventLegacy(evt bus.Event, userPrompt string) error {
 		SystemPrompt: a.def.SystemPrompt,
 		Temperature:  a.def.Temperature,
 		MaxTokens:    a.def.MaxTokens,
+		Once:         true,
 	}, allTools)
 
-	response, toolCalls, _, err := session.Chat(a.ctx, userPrompt)
+	response, toolCalls, _, err := session.Chat(karmahelper.WithGuard(a.ctx, a.mayRun), userPrompt)
 	if err != nil {
-		return fmt.Errorf("chat inference: %w", err)
+		return &turnFailure{calls: toolCalls, err: fmt.Errorf("chat inference: %w", err)}
 	}
 	response = cleanOutboundResponse(response)
 	if strings.TrimSpace(response) == "" {
