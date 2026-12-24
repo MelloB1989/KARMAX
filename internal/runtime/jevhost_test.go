@@ -284,3 +284,42 @@ func TestAnOutageIsToldInTheApp(t *testing.T) {
 		}
 	}
 }
+
+// A caller whose own time ran out waited for the model in vain; one that went
+// away did not.
+func TestAnAnswerThatDoesNotComeInTimeIsAFailure(t *testing.T) {
+	stop := make(chan struct{})
+	defer close(stop)
+	rt, _ := jevRuntime(t, func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-stop:
+		}
+	})
+	ask := func(ctx context.Context, cancel context.CancelFunc) {
+		defer cancel()
+		_, _ = rt.decide(jevgate.For(ctx, jevgate.Routing, 0), "x", loopkit.Questions{"q": loopkit.Noul("?").When("yes", "no")})
+	}
+	for range 5 {
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(50*time.Millisecond, cancel)
+		ask(ctx, cancel)
+	}
+	if !rt.jev.Open() {
+		t.Fatal("callers that went away count as an outage")
+	}
+	for range 3 {
+		ask(context.WithTimeout(t.Context(), 50*time.Millisecond))
+	}
+	if rt.jev.Open() {
+		t.Error("three questions in a row ran out of time, and it is asked on")
+	}
+}
+
+func TestALimitThatCannotBeReadStopsTheStart(t *testing.T) {
+	t.Setenv("KARMAX_JEV_DAILY", "5k")
+	if err := workRuntime(t).openReflex(); err == nil || !strings.Contains(err.Error(), "KARMAX_JEV_DAILY") {
+		t.Errorf("%v", err)
+	}
+}

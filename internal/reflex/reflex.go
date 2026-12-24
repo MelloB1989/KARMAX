@@ -165,7 +165,7 @@ func (e *Evaluator) call(ctx context.Context, state any, qs jev.Questions) (*jev
 			break
 		}
 	}
-	pass.Done(context.WithoutCancel(ctx), nil, err, ctx.Err() != nil)
+	pass.Done(context.WithoutCancel(ctx), nil, err, errors.Is(ctx.Err(), context.Canceled))
 	return nil, err
 }
 

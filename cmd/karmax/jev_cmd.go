@@ -57,6 +57,9 @@ func jevCmd() *cobra.Command {
 }
 
 func jevLimits(l jevgate.Limits) string {
+	if l.None {
+		return "no calls are allowed (KARMAX_JEV_DAILY)"
+	}
 	var parts []string
 	if l.Calls > 0 {
 		parts = append(parts, fmt.Sprintf("%d calls", l.Calls))
@@ -81,7 +84,7 @@ func jevOutage(st jevgate.Status) string {
 // knows, so it is asked.
 func jevDoctor(w io.Writer) {
 	if _, err := jevgate.LimitsFromEnv(); err != nil {
-		fmt.Fprintf(w, "Jev calls:   FAIL (%v; no limit is applied)\n", err)
+		fmt.Fprintf(w, "Jev calls:   FAIL (%v; KARMAX does not start with it)\n", err)
 	}
 	st, err := jevStatus(1)
 	if err != nil {

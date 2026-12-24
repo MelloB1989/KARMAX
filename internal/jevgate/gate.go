@@ -60,20 +60,27 @@ var shares = map[Use]share{
 
 // Limits are what a day (UTC) may come to; 0 is no limit.
 type Limits struct {
+	None   bool  `json:"none,omitempty"` // no call at all
 	Calls  int64 `json:"calls,omitempty"`
 	Tokens int64 `json:"tokens,omitempty"`
 }
 
-func (l Limits) set() bool { return l.Calls > 0 || l.Tokens > 0 }
+func (l Limits) set() bool { return l.None || l.Calls > 0 || l.Tokens > 0 }
 
 // LimitsFromEnv reads KARMAX_JEV_DAILY: "5000" calls, "5000,20000000" calls and
-// tokens, or ",20000000" tokens only. Unset is no limit.
+// tokens, or ",20000000" tokens only. Unset is no limit, and 0 allows no call.
+// What cannot be read is an error, and allows none either: whoever wrote it
+// wanted a limit.
 func LimitsFromEnv() (l Limits, err error) {
 	v := strings.TrimSpace(os.Getenv("KARMAX_JEV_DAILY"))
 	if v == "" {
 		return l, nil
 	}
-	calls, tokens, _ := strings.Cut(v, ",")
+	bad := fmt.Errorf("KARMAX_JEV_DAILY is %q; write how many calls a day, or calls,tokens (0 for none), or leave it unset for no limit", v)
+	calls, tokens, both := strings.Cut(v, ",")
+	if both && strings.TrimSpace(calls+tokens) == "" {
+		return Limits{None: true}, bad
+	}
 	for _, f := range []struct {
 		s  string
 		to *int64
@@ -82,13 +89,10 @@ func LimitsFromEnv() (l Limits, err error) {
 			continue
 		}
 		n, err := strconv.ParseInt(strings.ReplaceAll(f.s, "_", ""), 10, 64)
-		if err != nil || n <= 0 {
-			return Limits{}, fmt.Errorf("KARMAX_JEV_DAILY is %q; write calls, or calls,tokens", v)
+		if err != nil || n < 0 {
+			return Limits{None: true}, bad
 		}
-		*f.to = n
-	}
-	if !l.set() {
-		return l, fmt.Errorf("KARMAX_JEV_DAILY is %q; write calls, or calls,tokens", v)
+		*f.to, l.None = n, l.None || n == 0
 	}
 	return l, nil
 }
@@ -131,6 +135,7 @@ type Gate struct {
 	failures int              // in a row
 	since    time.Time        // of the first of them
 	denied   bool             // no credits, or the key was refused
+	pauses   int              // begun or made longer so far
 	missed   []store.JevSpend // calls that could not be counted yet
 
 	outage sync.Mutex // guards what is stored of an outage
@@ -182,6 +187,7 @@ type Pass struct {
 	use    Use
 	tokens int64 // set aside for it
 	booked bool  // how it went is counted
+	pauses int   // of the gate, when it was let through
 }
 
 // Enter lets one HTTP request through, or says why not. tokens is about what
@@ -201,10 +207,11 @@ func (g *Gate) Enter(ctx context.Context, tokens int64) (*Pass, error) {
 	if g.broken() {
 		g.until = g.o.Now().Add(g.pause())
 	}
+	pauses := g.pauses
 	g.mu.Unlock()
 
 	p := purposeOf(ctx)
-	pass := &Pass{g: g, day: day(g.o.Now()), use: p.use, tokens: tokens}
+	pass := &Pass{g: g, pauses: pauses, day: day(g.o.Now()), use: p.use, tokens: tokens}
 	if err := g.spend(pass, p); err != nil {
 		g.mu.Lock()
 		if g.broken() {
@@ -267,6 +274,9 @@ func (g *Gate) spend(p *Pass, why purpose) error {
 }
 
 func (l Limits) allows(p *Pass, own, all store.JevSpend) bool {
+	if l.None {
+		return false
+	}
 	s, ok := shares[p.use]
 	if !ok {
 		s = shares[Capture]
@@ -315,7 +325,8 @@ next:
 }
 
 // Done says how the call went. usage is nil when there was no answer. cancelled
-// is a caller that went away, which says nothing about the model.
+// is a caller that went away, which says nothing about the model; a caller
+// whose time ran out waited for it in vain, and that is a failure.
 func (p *Pass) Done(ctx context.Context, usage *jev.Usage, err error, cancelled bool) {
 	if p == nil {
 		return
@@ -338,7 +349,7 @@ func (p *Pass) Done(ctx context.Context, usage *jev.Usage, err error, cancelled 
 		}
 		return
 	}
-	reason, since, news := g.failed(err)
+	reason, since, news := g.failed(err, p.pauses)
 	if news {
 		if reason != NoAnswers {
 			// A warning: Heard and Tell are what makes a fault of it.
@@ -361,7 +372,7 @@ func (p *Pass) book(usage *jev.Usage, err error) {
 	var api *jev.APIError
 	switch {
 	case err == nil && usage != nil:
-		fix.Tokens = int64(usage.InputTokens) - p.tokens
+		fix.Tokens = int64(usage.InputTokens+usage.OutputTokens) - p.tokens
 	case errors.As(err, &api):
 		fix.Failed, fix.Tokens = 1, -p.tokens // refused, so not billed
 	case err != nil:
@@ -428,8 +439,9 @@ func (g *Gate) pause() time.Duration {
 }
 
 // failed notes a failure, and whether it is news: the first refusal, or the
-// failure that makes it an outage.
-func (g *Gate) failed(err error) (reason string, since time.Time, news bool) {
+// failure that makes it an outage. pauses is how many there had been when the
+// call was let through: one from before the present pause says nothing new.
+func (g *Gate) failed(err error, pauses int) (reason string, since time.Time, news bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	reason = NoAnswers
@@ -440,6 +452,9 @@ func (g *Gate) failed(err error) (reason string, since time.Time, news bool) {
 		}
 		g.denied = true
 	}
+	if g.broken() && pauses != g.pauses && !news {
+		return reason, g.since, false
+	}
 	if g.failures == 0 && !g.denied {
 		g.since = g.o.Now()
 	}
@@ -447,6 +462,7 @@ func (g *Gate) failed(err error) (reason string, since time.Time, news bool) {
 	news = news || !g.denied && g.failures == tripAfter
 	if g.broken() {
 		g.until = g.o.Now().Add(g.pause())
+		g.pauses++
 	}
 	return reason, g.since, news
 }
