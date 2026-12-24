@@ -85,3 +85,13 @@ func TestOthersNameNoAccountOfTheOperators(t *testing.T) {
 		}
 	}
 }
+
+// A message asked for again says so in its input; the send guard decides it.
+func TestOthersMayAskForAMessageAgain(t *testing.T) {
+	Set(Rules{People: true, Memory: true})
+	t.Cleanup(func() { Set(Rules{}) })
+	theirs := memory.WithSource(t.Context(), memory.ChatSource("whatsapp", "wa", "C1", "U1", "m", time.Now()))
+	if why := RefuseCall(theirs, false, "comms.send", map[string]any{"target": "C1", "content": "x", "repeat": true, "repeat_reason": "they asked"}); why != "" {
+		t.Error(why)
+	}
+}
