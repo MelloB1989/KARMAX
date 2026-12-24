@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
@@ -16,7 +18,7 @@ import (
 // What KARMAX keeps in its own database about how-tos: who is writing one now,
 // what each document last said, what waits for the operator's yes, and the
 // versions that can be brought back. The commands of `karmax memory howtos`
-// only read these and leave an answer; the running KARMAX acts on it.
+// show these, drop what waits, and ask; none of them says yes.
 
 func howtoGroup(namespace, what string) string { return "howtos-" + what + ":" + namespace }
 
@@ -130,18 +132,19 @@ func (m *Manager) howtoNow(ctx context.Context, remote *gitloomBackend, path str
 	return last.Text, nil
 }
 
-// HeldHowto is a how-to that is not in use until the operator says yes.
+// HeldHowto is a how-to that is not in use until the operator says yes. That
+// yes is only ever given to its proposal, like any other approval.
 type HeldHowto struct {
 	ID    string `json:"id"`
 	Howto Howto  `json:"howto"`
 	Why   string `json:"why"`
 	// Path is the document it would replace, "" for one of its own.
-	Path string    `json:"path,omitempty"`
-	At   time.Time `json:"at"`
-	// Yes is the operator's answer; a no removes it.
-	Yes bool `json:"yes,omitempty"`
-	// Told: the operator has been told that it waits.
-	Told bool `json:"told,omitempty"`
+	Path string `json:"path,omitempty"`
+	// Restore is the version of Path it brings back, "" for a new telling.
+	Restore string    `json:"restore,omitempty"`
+	At      time.Time `json:"at"`
+	// Proposal is the id of the approval the operator is asked for.
+	Proposal string `json:"proposal"`
 
 	Tags       []string `json:"tags,omitempty"`
 	Importance int      `json:"importance,omitempty"`
@@ -149,7 +152,61 @@ type HeldHowto struct {
 	Source     Source   `json:"source"`
 }
 
-func setHeldHowto(db *store.Store, namespace string, h HeldHowto) error {
+// Ask is what the operator is asked: all of the how-to, with the requests it is
+// found by.
+func (h HeldHowto) Ask() (title, text string) {
+	name := oneSpace(h.Howto.Name)
+	switch {
+	case h.Restore != "":
+		title = "Bring back an earlier version of the how-to " + strconv.Quote(name)
+	case h.Path != "":
+		title = "Change the how-to " + strconv.Quote(name)
+	default:
+		title = "Keep the how-to " + strconv.Quote(name)
+	}
+	by := "somebody else, or nobody known"
+	if h.Source.Operator {
+		by = "you"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "It waits because %s.\nTold by: %s.", h.Why, by)
+	if h.Path != "" {
+		b.WriteString("\nIt takes the place of: " + h.Path)
+	}
+	b.WriteString("\n\n" + h.Howto.Text())
+	if len(h.Howto.Examples) > 0 {
+		b.WriteString("\n\nIt is used for requests like:\n- " + strings.Join(h.Howto.Examples, "\n- "))
+	}
+	return title, b.String()
+}
+
+// howtosHeldMost is how many may wait from one source, so that nobody can bury
+// the operator in them.
+const howtosHeldMost = 5
+
+var holding sync.Mutex // counting and adding are one step
+
+func addHeldHowto(db *store.Store, namespace string, h HeldHowto) error {
+	holding.Lock()
+	defer holding.Unlock()
+	all, err := HeldHowtos(db, namespace)
+	if err != nil {
+		return err
+	}
+	from := 0
+	for _, o := range all {
+		if o.ID == h.ID {
+			return nil
+		}
+		if o.Source.Operator == h.Source.Operator && o.Source.Channel == h.Source.Channel && o.Source.audience() == h.Source.audience() && o.Source.Boundary == h.Source.Boundary {
+			from++
+		}
+	}
+	if from >= howtosHeldMost {
+		return refusedHowto("%d how-tos told from the same place wait for the operator already", from)
+	}
+	h.At = time.Now()
+	h.Proposal = "howto-" + shortHash(namespace, h.ID, h.At.Format(time.RFC3339Nano))[:16]
 	raw, err := json.Marshal(h)
 	if err != nil {
 		return err
@@ -160,14 +217,10 @@ func setHeldHowto(db *store.Store, namespace string, h HeldHowto) error {
 // holdHowto keeps a how-to for the operator and returns the error that says
 // so.
 func (m *Manager) holdHowto(h Howto, e MemoryEntry, path, why string) error {
-	held := HeldHowto{ID: shortHash(h.Text(), path, e.Source.audience(), e.Source.Boundary)[:8], Howto: h, Why: why, Path: path,
-		At: time.Now(), Tags: e.Tags, Importance: e.Importance, Said: saidAt(e).UnixMilli(), Source: e.Source}
-	if _, there, err := m.db.KVGet(m.howtoGroup("held"), held.ID); err != nil {
+	held := HeldHowto{ID: shortHash(h.Text(), path, e.Source.audience(), e.Source.Boundary)[:16], Howto: h, Why: why, Path: path,
+		Tags: e.Tags, Importance: e.Importance, Said: saidAt(e).UnixMilli(), Source: e.Source}
+	if err := addHeldHowto(m.db, m.namespace, held); err != nil {
 		return err
-	} else if !there {
-		if err := setHeldHowto(m.db, m.namespace, held); err != nil {
-			return err
-		}
 	}
 	return &HowtoError{Why: why, Held: held.ID}
 }
@@ -188,40 +241,23 @@ func HeldHowtos(db *store.Store, namespace string) ([]HeldHowto, error) {
 	return out, nil
 }
 
-// NewlyHeldHowtos are those that wait and that the operator has not been told
-// of; each is returned once.
-func (m *Manager) NewlyHeldHowtos() (out []HeldHowto, err error) {
-	held, err := HeldHowtos(m.db, m.namespace)
-	for _, h := range held {
-		if h.Told || h.Yes {
-			continue
-		}
-		h.Told = true
-		if err := setHeldHowto(m.db, m.namespace, h); err != nil {
-			return out, err
-		}
-		out = append(out, h)
-	}
-	return out, err
-}
+// HeldHowtos are those of this memory.
+func (m *Manager) HeldHowtos() ([]HeldHowto, error) { return HeldHowtos(m.db, m.namespace) }
 
-// AnswerHowto records the operator's yes, on which the running KARMAX acts, or
-// drops the how-to.
-func AnswerHowto(db *store.Store, namespace, id string, yes bool) error {
+// DropHeldHowto is the operator's no.
+func DropHeldHowto(db *store.Store, namespace, id string) error {
 	held, err := HeldHowtos(db, namespace)
 	if err != nil {
 		return err
 	}
-	i := slices.IndexFunc(held, func(h HeldHowto) bool { return h.ID == id })
-	if i < 0 {
+	if !slices.ContainsFunc(held, func(h HeldHowto) bool { return h.ID == id }) {
 		return fmt.Errorf("no how-to waits under %q", id)
 	}
-	if !yes {
-		return db.KVDelete(howtoGroup(namespace, "held"), id)
-	}
-	held[i].Yes = true
-	return setHeldHowto(db, namespace, held[i])
+	return db.KVDelete(howtoGroup(namespace, "held"), id)
 }
+
+// DropHeldHowto drops one that waits in this memory.
+func (m *Manager) DropHeldHowto(id string) error { return DropHeldHowto(m.db, m.namespace, id) }
 
 // HowtoVersion is what a how-to said before one change.
 type HowtoVersion struct {
@@ -242,80 +278,50 @@ func HowtoVersions(db *store.Store, namespace, path string) ([]HowtoVersion, err
 	return out, err
 }
 
-type howtoRestore struct {
-	Path    string `json:"path"`
-	Version string `json:"version"`
-}
-
-// RestoreHowto asks the running KARMAX to put a version of a how-to back. What
-// it says now becomes a version like the others. version may be the start of
-// an id.
+// RestoreHowto has the operator asked whether a version of a how-to is put
+// back. What it says now then becomes a version like the others. version may be
+// the start of an id.
 func RestoreHowto(db *store.Store, namespace, path, version string) error {
 	all, err := HowtoVersions(db, namespace, path)
 	if err != nil {
 		return err
 	}
-	var ids []string
+	var found []HowtoVersion
 	for _, v := range all {
 		if version != "" && strings.HasPrefix(v.ID, version) {
-			ids = append(ids, v.ID)
+			found = append(found, v)
 		}
 	}
-	if len(ids) != 1 {
-		return fmt.Errorf("%d versions of %s are called %q; `karmax memory howtos versions %s` lists them", len(ids), path, version, path)
+	if len(found) != 1 {
+		return fmt.Errorf("%d versions of %s are called %q; `karmax memory howtos versions %s` lists them", len(found), path, version, path)
 	}
-	raw, err := json.Marshal(howtoRestore{path, ids[0]})
-	if err != nil {
-		return err
-	}
-	return db.KVSet(howtoGroup(namespace, "restore"), shortHash(path), string(raw), 0)
+	return addHeldHowto(db, namespace, HeldHowto{ID: shortHash(path, found[0].ID)[:16], Howto: parseHowto(found[0].Text), Path: path,
+		Restore: found[0].ID, Why: "somebody asked for it on the command line", Said: found[0].Until.UnixMilli()})
 }
 
-// AnsweredHowtos does what the operator has answered: writes the how-tos they
-// said yes to, and puts back the versions they asked for. An answer stays until
-// it is done.
-func (m *Manager) AnsweredHowtos(ctx context.Context) (done int, err error) {
+// AgreeToHowto files one that waits, once the operator has approved its
+// proposal. It keeps waiting when that fails. What the operator agreed to is
+// theirs from then on: nobody else changes it without another yes.
+func (m *Manager) AgreeToHowto(ctx context.Context, h HeldHowto) error {
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()
 	if !HowtosFromEnv() || remote == nil {
-		return 0, nil
+		return refusedHowto("how-tos are off, or there is no GitLoom to keep them in")
 	}
-	held, err := HeldHowtos(m.db, m.namespace)
-	if err != nil {
-		return 0, err
+	h.Source.Operator = true
+	if err := m.agreedHowto(ctx, remote, h); err != nil {
+		if held := (*HowtoError)(nil); !errors.As(err, &held) || held.Held == "" {
+			return err
+		} // it leaves out steps nobody spoke of, which is another question
 	}
-	var errs []error
-	for _, h := range held {
-		if !h.Yes {
-			continue
-		}
-		if err := m.agreedHowto(ctx, remote, h); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		done++
-		errs = append(errs, m.db.KVDelete(m.howtoGroup("held"), h.ID))
-	}
-	rows, err := m.db.KVList(m.howtoGroup("restore"))
-	errs = append(errs, err)
-	for _, r := range rows {
-		var want howtoRestore
-		if err := json.Unmarshal([]byte(r.Value), &want); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if err := m.restoreHowto(ctx, remote, want); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		done++
-		errs = append(errs, m.db.KVDelete(m.howtoGroup("restore"), r.Key))
-	}
-	return done, errors.Join(errs...)
+	return m.db.KVDelete(m.howtoGroup("held"), h.ID)
 }
 
 func (m *Manager) agreedHowto(ctx context.Context, remote *gitloomBackend, h HeldHowto) error {
+	if h.Restore != "" {
+		return m.restoreHowto(ctx, remote, h.Path, h.Restore)
+	}
 	e := MemoryEntry{Role: "system", Tags: h.Tags, Importance: h.Importance, OccurredAt: time.UnixMilli(h.Said), Source: h.Source}
 	if h.Path == "" {
 		_, err := m.saveHowto(ctx, h.Howto, e, true)
@@ -334,30 +340,30 @@ func (m *Manager) agreedHowto(ctx context.Context, remote *gitloomBackend, h Hel
 		_, err := m.putHowto(ctx, remote, h.Path, h.Howto.text("", false), h.Howto.cues(), nil, e, "first told")
 		return err
 	}
-	from, err := m.howtoSource(h.Path, text)
+	held, err := m.howtoAsHeld(h.Path, text)
 	if err != nil {
 		return err
 	}
-	_, err = m.takeHowto(ctx, remote, h.Howto, &heldHowto{path: h.Path, text: text, from: from}, e, true)
+	_, err = m.takeHowto(ctx, remote, h.Howto, held, e, true)
 	return err
 }
 
-func (m *Manager) restoreHowto(ctx context.Context, remote *gitloomBackend, want howtoRestore) error {
+func (m *Manager) restoreHowto(ctx context.Context, remote *gitloomBackend, path, version string) error {
 	unlock, err := m.lockHowtos(ctx, remote)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	rows, err := m.db.MemoryHistory(docKey(m.namespace, want.Path), 100)
+	rows, err := m.db.MemoryHistory(docKey(m.namespace, path), 100)
 	if err != nil {
 		return err
 	}
-	i := slices.IndexFunc(rows, func(r store.MemoryHistoryRow) bool { return r.ID == want.Version })
+	i := slices.IndexFunc(rows, func(r store.MemoryHistoryRow) bool { return r.ID == version })
 	if i < 0 {
 		return nil // no longer kept; asking again would not help
 	}
 	old := rows[i].Old
-	now, err := m.howtoNow(ctx, remote, want.Path)
+	now, err := m.howtoNow(ctx, remote, path)
 	if err != nil || factHash(now) == factHash(old) {
 		return err
 	}
@@ -368,7 +374,8 @@ func (m *Manager) restoreHowto(ctx context.Context, remote *gitloomBackend, want
 	} else if j := slices.IndexFunc(rows, func(r store.MemoryHistoryRow) bool { return factHash(r.New) == factHash(old) }); j >= 0 {
 		_ = json.Unmarshal([]byte(rows[j].Source), &src)
 	}
-	_, err = m.putHowto(ctx, remote, want.Path, old, parseHowto(old).cues(), textsOf(now),
+	src.Operator = true // who has just agreed to it
+	_, err = m.putHowto(ctx, remote, path, old, parseHowto(old).cues(), textsOf(now),
 		MemoryEntry{Role: "system", OccurredAt: time.Now(), Source: src}, "brought back")
 	return err
 }

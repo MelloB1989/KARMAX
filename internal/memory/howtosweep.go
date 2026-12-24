@@ -109,6 +109,11 @@ func (m *Manager) JoinHowtos(ctx context.Context) (done HowtoSweep, err error) {
 		joined, settled, err := m.joinHowto(ctx, remote, judge, u)
 		if err != nil {
 			u.Tried = time.Now().UnixMilli()
+			if refused := (*HowtoError)(nil); errors.As(err, &refused) { // too many wait: the others need not
+				if tried++; m.setUncompared(u) == nil {
+					continue
+				}
+			}
 			return done, errors.Join(err, m.setUncompared(u))
 		}
 		if !settled {

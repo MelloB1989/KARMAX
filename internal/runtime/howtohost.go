@@ -5,9 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/howto"
 	"github.com/MelloB1989/karmax/internal/memory"
@@ -65,25 +70,120 @@ func (rt *KarmaxRuntime) joinHowtos(ctx context.Context) {
 	}
 }
 
-// answerHowtos does what the operator has said about how-tos that waited, and
-// tells them once of each that waits now.
+const (
+	// howtoFloor is why these always wait, whatever the operating policy is.
+	howtoFloor = "how KARMAX does the operator's work"
+	// howtoNotice keeps when the operator was last told that how-tos wait.
+	howtoNoticeGroup, howtoNoticeKey = "howtos-notice", "last"
+)
+
+// answerHowtos asks the operator for each how-to that waits, as an approval like
+// any other, does what they answered, and tells them at most once a day how many
+// wait.
 func (rt *KarmaxRuntime) answerHowtos(ctx context.Context) {
+	fail := func(what string, err error) { rt.log.Warn(what, zap.Error(err)) }
+	waits, newest := map[string]bool{}, time.Time{}
 	for _, m := range rt.memory.Managers() {
-		once, cancel := context.WithTimeout(ctx, joinHowtosEvery)
-		_, err := m.AnsweredHowtos(once)
-		cancel()
+		held, err := m.HeldHowtos()
 		if err != nil {
-			rt.log.Warn("what the operator said about a how-to is not done yet", zap.Error(err))
-		}
-		held, err := m.NewlyHeldHowtos()
-		if err != nil {
-			rt.log.Warn("could not read which how-tos wait", zap.Error(err))
+			fail("could not read which how-tos wait", err)
+			return
 		}
 		for _, h := range held {
-			builtin.PushAppNotificationQuiet(rt.store, rt.loopDefaultAgent, "alert", "A how-to waits for your yes",
-				fmt.Sprintf("%s: %s. See `karmax memory howtos waiting`.", h.Howto.Name, h.Why))
+			waiting, err := rt.answerHowto(ctx, m, h)
+			if err != nil {
+				fail("a how-to that waited is not dealt with yet", err)
+			}
+			if waits[h.Proposal] = waiting; waiting && h.At.After(newest) {
+				newest = h.At
+			}
 		}
 	}
+	open, err := rt.store.ListProposals("pending", 10000)
+	if err != nil {
+		fail("could not read the approvals", err)
+		return
+	}
+	count := 0
+	for _, p := range open {
+		if p.Kind != api.HowtoProposal {
+			continue
+		}
+		if waits[p.ID] {
+			count++
+		} else if _, err := rt.store.DecideProposalIfPending(p.ID, "rejected", "it was dropped on the command line", "nobody"); err != nil {
+			fail("could not close an approval for a how-to that was dropped", err)
+		}
+	}
+	if err := rt.tellHowtosWait(count, newest, time.Now()); err != nil {
+		fail("could not tell the operator that how-tos wait", err)
+	}
+}
+
+// answerHowto does the next thing for one: asks, files or drops it. waiting: the
+// operator has not answered.
+func (rt *KarmaxRuntime) answerHowto(ctx context.Context, m *memory.Manager, h memory.HeldHowto) (waiting bool, err error) {
+	p, err := rt.store.GetProposal(h.Proposal)
+	if err != nil {
+		return true, err
+	}
+	title, text := h.Ask()
+	switch {
+	case p == nil:
+		return true, rt.store.CreateProposal(store.StoredProposal{ID: h.Proposal, AgentID: rt.loopDefaultAgent, Kind: api.HowtoProposal,
+			Title: title, ProposedAction: text, Floor: howtoFloor})
+	case p.Status == "pending":
+		return true, nil
+	case p.Status != "approved" || p.Kind != api.HowtoProposal:
+		return false, m.DropHeldHowto(h.ID)
+	case p.Title != title || p.ProposedAction != text:
+		return false, errors.Join(m.DropHeldHowto(h.ID), rt.store.SetProposalResult(p.ID, "failed", "it is not what the operator was shown"))
+	}
+	once, cancel := context.WithTimeout(ctx, joinHowtosEvery)
+	defer cancel()
+	if err := m.AgreeToHowto(once, h); err != nil {
+		return false, err
+	}
+	return false, rt.store.SetProposalResult(p.ID, "executed", "The how-to is in use.")
+}
+
+// tellHowtosWait is one notice a day, and only when something came to wait since
+// the last.
+func (rt *KarmaxRuntime) tellHowtosWait(count int, newest, now time.Time) error {
+	raw, told, err := rt.store.KVGet(howtoNoticeGroup, howtoNoticeKey)
+	if err != nil || count == 0 {
+		return err
+	}
+	if told {
+		ms, _ := strconv.ParseInt(raw, 10, 64)
+		last, here := time.UnixMilli(ms), memory.OperatorLocation()
+		if !newest.After(last) || last.In(here).Format(time.DateOnly) == now.In(here).Format(time.DateOnly) {
+			return nil
+		}
+	}
+	if err := rt.store.KVSet(howtoNoticeGroup, howtoNoticeKey, strconv.FormatInt(now.UnixMilli(), 10), 0); err != nil {
+		return err
+	}
+	title := fmt.Sprintf("%d how-tos wait for your yes", count)
+	if count == 1 {
+		title = "A how-to waits for your yes"
+	}
+	builtin.PushAppNotificationQuiet(rt.store, rt.loopDefaultAgent, "alert", title, "They are not in use. You find them among the approvals.")
+	return nil
+}
+
+// provenOperator refuses a yes that is not proven to be the operator's: it has
+// to come from an account of theirs, in a direct chat, over a channel that
+// vouches for who wrote it.
+func (rt *KarmaxRuntime) provenOperator(evt bus.Event) error {
+	w := &workProposals{own: rt.fromOperator, account: rt.operatorAccount, gap: rt.approvalGap}
+	if w.operatorSaid(evt) == nil {
+		return nil
+	}
+	if gap := rt.approvalGap(); gap != "" {
+		return errors.New("nothing was approved: this message is not proven to be the operator's. " + gap)
+	}
+	return errors.New("nothing was approved: this message is not proven to be the operator's own")
 }
 
 // HowtoModel is the model of the how-tos outside a running KARMAX, for the dry
@@ -125,12 +225,21 @@ func (rt *KarmaxRuntime) taskHowto(ctx context.Context, t store.Task) string {
 	return "\n\n" + note
 }
 
+// goesToOperator reports a WhatsApp chat of the operator's that nobody else
+// reads: where a result goes, which says nothing of who asked for it.
+func goesToOperator(chat string) bool {
+	key := comms.ChatKey("whatsapp", chat)
+	return key != "" && !strings.HasSuffix(chat, "@g.us") && slices.ContainsFunc(builtin.OperatorChats(), func(own string) bool {
+		return comms.ChatKey("whatsapp", own) == key
+	})
+}
+
 // howtoAsker is who a task's result goes to: the operator in their own chat,
 // else the chat whose request it is. A task with no chat is the operator's only
 // when its request is known to be: any turn can make a task, also one that a
 // stranger's message started.
 func (rt *KarmaxRuntime) howtoAsker(t store.Task) (who memory.Asker, known bool) {
-	if operatorsOwnChat(t.Target) {
+	if goesToOperator(t.Target) {
 		return memory.TheOperator, true
 	}
 	if rt.store == nil || t.RequestID == "" {

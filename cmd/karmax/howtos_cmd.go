@@ -25,10 +25,10 @@ func memoryHowtosCmd() *cobra.Command {
 	var recorded string
 	cmd := &cobra.Command{
 		Use:   "howtos",
-		Short: "Show which memories are procedures, and answer for the how-tos that wait",
+		Short: "Show which memories are procedures, and the how-tos that wait",
 		Long: "With --dry-run, shows which memories are procedures and the how-to each would become. It writes nothing.\n\n" +
 			"How-tos are kept and used only while KARMAX runs with KARMAX_MEMORY_SKILLS=1. While that is off nothing is\n" +
-			"saved, and a yes or a restore given here waits until it is on.",
+			"saved, and a restore asked for here waits until it is on. What waits is for the operator to approve, not for a command.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if !dry {
@@ -58,8 +58,7 @@ func memoryHowtosCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&dry, "dry-run", false, "list them and write nothing (required)")
 	cmd.Flags().IntVar(&limit, "limit", 0, "read only the newest N memories (0: all); each 20 are one decision, each procedure one model call")
 	cmd.Flags().StringVar(&recorded, "recorded", "", "JSON file of recorded answers, instead of asking the models")
-	cmd.AddCommand(howtoShowCmd(), howtoWaitingCmd(), howtoAnswerCmd("yes", "Let a how-to that waits be used", true),
-		howtoAnswerCmd("no", "Drop a how-to that waits", false), howtoVersionsCmd(), howtoRestoreCmd())
+	cmd.AddCommand(howtoShowCmd(), howtoWaitingCmd(), howtoNoCmd(), howtoVersionsCmd(), howtoRestoreCmd())
 	return cmd
 }
 
@@ -139,7 +138,7 @@ func withHowtos(write bool, do func(db *store.Store, ns string) error) error {
 func indented(text string) string { return "    " + strings.ReplaceAll(text, "\n", "\n    ") }
 
 func howtoWaitingCmd() *cobra.Command {
-	return &cobra.Command{Use: "waiting", Short: "List the how-tos that wait for a yes", Args: cobra.NoArgs,
+	return &cobra.Command{Use: "waiting", Short: "List the how-tos that wait for the operator", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return withHowtos(false, func(db *store.Store, ns string) error {
 				held, err := memory.HeldHowtos(db, ns)
@@ -147,12 +146,8 @@ func howtoWaitingCmd() *cobra.Command {
 					return err
 				}
 				for _, h := range held {
-					note := ""
-					if h.Yes {
-						note = " (you said yes; KARMAX has not got to it yet)"
-					}
-					fmt.Fprintf(cmd.OutOrStdout(), "%s%s\n  told by: %s\n  waits because %s\n%s\n\n", h.ID, note,
-						map[bool]string{true: "you", false: "somebody else, or nobody known"}[h.Source.Operator], h.Why, indented(h.Howto.Text()))
+					title, text := h.Ask()
+					fmt.Fprintf(cmd.OutOrStdout(), "%s  %s\n%s\n\n", h.ID, title, indented(text))
 				}
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%d waiting\n", len(held))
 				return err
@@ -160,14 +155,10 @@ func howtoWaitingCmd() *cobra.Command {
 		}}
 }
 
-func howtoAnswerCmd(use, short string, yes bool) *cobra.Command {
-	return &cobra.Command{Use: use + " <id>", Short: short, Args: cobra.ExactArgs(1),
+func howtoNoCmd() *cobra.Command {
+	return &cobra.Command{Use: "no <id>", Short: "Drop a how-to that waits", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			err := withHowtos(true, func(db *store.Store, ns string) error { return memory.AnswerHowto(db, ns, args[0], yes) })
-			if err == nil && yes {
-				fmt.Fprintln(cmd.OutOrStdout(), "KARMAX files it within a minute, if it runs with KARMAX_MEMORY_SKILLS=1.")
-			}
-			return err
+			return withHowtos(true, func(db *store.Store, ns string) error { return memory.DropHeldHowto(db, ns, args[0]) })
 		}}
 }
 
@@ -189,11 +180,11 @@ func howtoVersionsCmd() *cobra.Command {
 }
 
 func howtoRestoreCmd() *cobra.Command {
-	return &cobra.Command{Use: "restore <id> <version>", Short: "Bring back what a how-to said before", Args: cobra.ExactArgs(2),
+	return &cobra.Command{Use: "restore <id> <version>", Short: "Ask the operator to bring back what a how-to said before", Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			err := withHowtos(true, func(db *store.Store, ns string) error { return memory.RestoreHowto(db, ns, args[0], args[1]) })
 			if err == nil {
-				fmt.Fprintln(cmd.OutOrStdout(), "KARMAX brings it back within a minute, if it runs with KARMAX_MEMORY_SKILLS=1. What it says now stays among its versions.")
+				fmt.Fprintln(cmd.OutOrStdout(), "The operator is asked, if KARMAX runs with KARMAX_MEMORY_SKILLS=1. What it says now stays among its versions.")
 			}
 			return err
 		}}

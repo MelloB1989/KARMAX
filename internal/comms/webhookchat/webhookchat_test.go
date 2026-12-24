@@ -272,12 +272,12 @@ func TestASenderOnAChannelWithoutATokenIsUnverified(t *testing.T) {
 	open := New("bridge", nil, zap.NewNop())
 	rec := httptest.NewRecorder()
 	open.HandleInbound(rec, httptest.NewRequest("POST", "/comms/bridge", strings.NewReader(`{"text":"hello","user":"raj"}`)))
-	if m := <-open.in; !m.SenderUnverified || !comms.Envelope(open, m).From.Unverified {
+	if m := <-open.in; !m.SenderUnverified || m.SenderVerified || !comms.Envelope(open, m).From.Unverified {
 		t.Fatalf("sender on a channel without a token is not marked unverified: %+v", m)
 	}
 	locked := New("bridge", map[string]string{"inbound_token": "tok"}, zap.NewNop())
 	locked.HandleInbound(httptest.NewRecorder(), httptest.NewRequest("POST", "/comms/bridge?token=tok", strings.NewReader(`{"text":"hello","user":"raj"}`)))
-	if m := <-locked.in; m.SenderUnverified {
+	if m := <-locked.in; m.SenderUnverified || !m.SenderVerified {
 		t.Fatal("sender with the right token marked unverified")
 	}
 }

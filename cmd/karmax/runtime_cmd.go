@@ -54,6 +54,11 @@ func newStartCmd() *cobra.Command {
 		SilenceErrors: true,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			loadDotEnv()
+			// For whatever the daemon starts that is not a session, which gets
+			// a name of its own.
+			if err := os.Setenv(runtime.WorkActorEnv, "orchestrator:daemon"); err != nil {
+				return err
+			}
 			cfgFile := findConfig()
 			cfg, err := config.Load(cfgFile)
 			if err != nil {
@@ -269,6 +274,18 @@ func newDoctorCmd() *cobra.Command {
 					fmt.Printf("%-16s NOT SET\n", v+":")
 				}
 			}
+
+			if cfgErr == nil {
+				if lines := runtime.AlertChatReport(cfg.Comms.Channels); len(lines) > 0 {
+					fmt.Println()
+					fmt.Println("Alerts and other messages for you alone, on channels other than WhatsApp:")
+					for _, l := range lines {
+						fmt.Println("  " + l)
+					}
+				}
+			}
+			workDoctor(os.Stdout) // work_doctor.go; silent unless KARMAX_WORK is set
+			jevDoctor(os.Stdout)
 
 			fmt.Println()
 			fmt.Println("Loops & build environment (for `karmax loops`):")

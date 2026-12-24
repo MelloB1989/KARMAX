@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/selfcare"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"go.uber.org/zap"
@@ -319,7 +320,7 @@ func (s *Server) signedBaseline(deviceID string) (int64, error) {
 // answered signed. A device speaks as the operator it was paired by and
 // nothing else, so ?agent= and ?as= are refused from it on every route.
 func (s *Server) appAuth(next http.HandlerFunc) http.HandlerFunc {
-	full := s.auth(next)
+	full := s.auth(s.notASession(next))
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.token == "" || !isSigned(r) {
 			full(w, r)
@@ -339,6 +340,19 @@ func (s *Server) appAuth(next http.HandlerFunc) http.HandlerFunc {
 		ctx := context.WithValue(r.Context(), scopeCtxKey{}, scopeDevice)
 		ctx = context.WithValue(ctx, deviceCtxKey{}, d)
 		next(sw, r.WithContext(ctx))
+	}
+}
+
+// notASession keeps the browser token, which every Claude session KARMAX starts
+// is given, away from the operator's routes while KARMAX may ship itself: with
+// it a session could approve its own ship, or say so in the operator's chat.
+func (s *Server) notASession(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if selfcare.ShipsAllowed() && scopeFromContext(r.Context()) == scopeBrowserOnly {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "not available with the browser token"})
+			return
+		}
+		next(w, r)
 	}
 }
 

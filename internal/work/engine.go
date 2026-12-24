@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"strings"
 	"sync"
@@ -18,6 +19,10 @@ import (
 type Options struct {
 	Mode   Mode
 	Claims bool
+	// Install names this KARMAX to GitLoom, where only one may keep a record.
+	// Keep it outside the database, so that a lost database is still the same
+	// install. "" uses an id kept in the database.
+	Install string
 	// Filter masks secrets in every free-text field before it is stored.
 	Filter func(string) string
 	Now    func() time.Time
@@ -48,8 +53,17 @@ type Engine struct {
 	// wake tells the copier there is something to send; it never blocks.
 	wake chan struct{}
 
+	checker string // see AsChecker
+	*memo
+}
+
+// memo is what an engine remembers between calls. AsChecker shares it.
+type memo struct {
 	mu     sync.Mutex
 	status Status
+	// swept is when the last sweep ran, and excused the leases it let pass.
+	swept   time.Time
+	excused map[string]int64
 }
 
 var _ Service = (*Engine)(nil)
@@ -68,7 +82,23 @@ func New(st *store.Store, o Options) *Engine {
 	if o.Log == nil {
 		o.Log = zap.NewNop()
 	}
-	return &Engine{st: st, o: o, log: o.Log, wake: make(chan struct{}, 1), status: Status{Mode: o.Mode, Claims: o.Claims}}
+	e := &Engine{st: st, o: o, log: o.Log, wake: make(chan struct{}, 1), memo: &memo{status: Status{Mode: o.Mode, Claims: o.Claims}}}
+	if o.Mode != Off {
+		var row store.WorkInstallRow
+		if err := st.WorkRead(func(t *store.WorkTx) (err error) { row, _, err = t.Install(); return }); err == nil && row.Refused != "" {
+			e.wrote(refusedBy(row.Refused))
+		}
+	}
+	return e
+}
+
+// AsChecker is the same engine for the check that opens and closes KARMAX's
+// own faults. Only through it do events arrive on SelfAccount, and is a fault
+// whose GoneWhen.Check is check finished, dropped or joined.
+func (e *Engine) AsChecker(check string) Service {
+	c := *e
+	c.checker = check
+	return &c
 }
 
 func (e *Engine) Status() Status {
@@ -79,7 +109,7 @@ func (e *Engine) Status() Status {
 
 // isRule reports an error that is an answer rather than a failure.
 func isRule(err error) bool {
-	for _, r := range []error{ErrNotFound, ErrOwned, ErrStale, ErrBoundary, ErrNotSame, ErrState, ErrNotGone, ErrInvalid} {
+	for _, r := range []error{ErrNotFound, ErrOwned, ErrStale, ErrBoundary, ErrNotSame, ErrState, ErrNotGone, ErrInvalid, ErrChecker, ErrOff, errPreview} {
 		if errors.Is(err, r) {
 			return true
 		}
@@ -93,7 +123,11 @@ func (e *Engine) wrote(err error) {
 	}
 	e.mu.Lock()
 	was := e.status.Degraded
-	e.status.Degraded, e.status.Reason = err != nil, ""
+	e.status.Degraded, e.status.Reason, e.status.OtherInstall = err != nil, "", ""
+	var other refusedBy
+	if errors.As(err, &other) {
+		e.status.OtherInstall = string(other)
+	}
 	if err != nil {
 		e.status.Reason = "the last write failed: " + err.Error()
 	}
@@ -121,16 +155,28 @@ type tx struct {
 	dirty []string
 }
 
-const maxRaces = 50
+const (
+	// A change that keeps losing races is given up after this long.
+	raceBound = 20 * time.Second
+)
 
 // change runs fn in a transaction, again if another writer got there first.
 func (e *Engine) change(ctx context.Context, fn func(*tx) error) error {
+	if e.o.Mode == Off {
+		return ErrOff
+	}
 	var err error
-	for i := 0; i < maxRaces; i++ {
+	began := time.Now()
+	for i := 0; i == 0 || time.Since(began) < raceBound; i++ {
 		if err = ctx.Err(); err != nil {
 			return err
 		}
 		err = e.st.WorkTx(func(w *store.WorkTx) error {
+			if row, _, err := w.Install(); err != nil {
+				return err
+			} else if row.Refused != "" {
+				return refusedBy(row.Refused)
+			}
 			t := e.newTx(w)
 			if err := fn(t); err != nil {
 				return err
@@ -140,14 +186,26 @@ func (e *Engine) change(ctx context.Context, fn func(*tx) error) error {
 		if !raced(err) {
 			break
 		}
-		time.Sleep(time.Duration(i) * time.Millisecond)
+		// Not in step with whoever else is waiting.
+		time.Sleep(time.Duration(rand.Int64N(int64(min(i+1, 50) * int(2*time.Millisecond)))))
 	}
 	e.wrote(err)
 	return err
 }
 
+// raced reports that another writer was in the way and nothing was written:
+// on one of the rows, or, with a second process on SQLite, on the file.
 func raced(err error) bool {
-	return errors.Is(err, store.ErrWorkRace) || err != nil && strings.Contains(strings.ToLower(err.Error()), "deadlock")
+	if err == nil || errors.Is(err, store.ErrWorkRace) {
+		return err != nil
+	}
+	s := strings.ToLower(err.Error())
+	for _, busy := range []string{"deadlock", "database is locked", "database table is locked", "lock wait timeout", "could not serialize"} {
+		if strings.Contains(s, busy) {
+			return true
+		}
+	}
+	return false
 }
 
 // read runs fn outside a transaction, so it works while writes fail.
@@ -235,7 +293,7 @@ func (t *tx) move(it *Item, to State) error {
 		if it.ClosedAt == 0 {
 			it.ClosedAt = t.now.Unix()
 		}
-		it.PurgeAfter = 0
+		it.PurgeAfter = t.now.Add(keepDone).Unix()
 	case Folded, Dropped:
 		if it.ClosedAt == 0 {
 			it.ClosedAt = t.now.Unix()
@@ -261,13 +319,13 @@ func (t *tx) flush() error {
 	for _, id := range t.dirty {
 		it := t.items[id]
 		if it.DeadOwners == 0 {
-			it.DeadTurns = 0
+			it.DeadTurns, it.Told = 0, false
 		}
 		rows, err := t.RefsOf(id)
 		if err != nil {
 			return err
 		}
-		if len(rows) > 0 || it.JoinedInto == "" {
+		if it.JoinedInto == "" {
 			it.Refs = it.Refs[:0]
 			for _, r := range rows {
 				it.Refs = append(it.Refs, Ref{Kind: r.Kind, Key: r.Ref, How: How(r.How)})
@@ -280,16 +338,15 @@ func (t *tx) flush() error {
 		// A value is at most 32 KB, so the lists are bounded too.
 		it.Refs, it.Related, it.NotSame = tail(it.Refs, 50), tail(it.Related, 20), tail(it.NotSame, 100)
 		it.Helpers, it.Watching, it.Owner.Sessions = tail(it.Helpers, 20), tail(it.Watching, 20), tail(it.Owner.Sessions, 10)
+		it.standing()
 
 		was := t.was[id]
 		it.Rev, it.UpdatedAt, it.WriteID = was+1, t.now.Unix(), newID("", t.now)
-		doc, err := json.Marshal(it)
+		doc, err := it.fit()
 		if err != nil {
 			return err
 		}
-		if err := t.PutItem(store.WorkItemRow{ID: it.ID, Boundary: it.Boundary, Kind: string(it.Kind), Status: string(it.Status),
-			OwnerKind: string(it.Owner.Kind), Epoch: it.Epoch, Rev: it.Rev, LastEventAt: it.LastEvent.At,
-			UpdatedAt: it.UpdatedAt, PurgeAfter: it.PurgeAfter, Doc: string(doc)}, was); err != nil {
+		if err := t.PutItem(it.row(string(doc)), was); err != nil {
 			return err
 		}
 		if err := t.queue(itemKey(it.Boundary, it.ID), it.Boundary, it.Rev, it.WriteID, string(doc), 0, it.PurgeAfter); err != nil {
@@ -297,14 +354,64 @@ func (t *tx) flush() error {
 		}
 		// A ref is purged with its item, and kept when the item comes back.
 		if t.purge[id] != it.PurgeAfter {
+			notes, err := t.NotesOf("", id, "", t.now.Unix(), 0)
+			if err != nil {
+				return err
+			}
+			for _, r := range notes {
+				if err := t.moveNote(r, r.Boundary, id); err != nil {
+					return err
+				}
+			}
 			for _, r := range rows {
-				if err := t.queueRef(r, it.PurgeAfter); err != nil {
+				if err := t.queueRef(r, 0, it.PurgeAfter); err != nil {
 					return err
 				}
 			}
 		}
 	}
 	return nil
+}
+
+// row is the item as it is stored.
+func (it *Item) row(doc string) store.WorkItemRow {
+	return store.WorkItemRow{ID: it.ID, Boundary: it.Boundary, Kind: string(it.Kind), Status: string(it.Status),
+		OwnerKind: string(it.Owner.Kind), Epoch: it.Epoch, Rev: it.Rev, LastEventAt: it.LastEvent.At,
+		UpdatedAt: it.UpdatedAt, PurgeAfter: it.PurgeAfter, Place: it.Arrival.placeHash(), Tell: it.ownerless() || it.displaced(), Doc: doc}
+}
+
+// maxValue leaves room below GitLoom's 32 KB for how it writes the value.
+const maxValue = 30 << 10
+
+// fit is the item's JSON within maxValue. Refs, whose rows are kept apart, and
+// the other lists give way first, the largest of them each time.
+func (it *Item) fit() ([]byte, error) {
+	for {
+		doc, err := json.Marshal(it)
+		if err != nil || len(doc) <= maxValue {
+			return doc, err
+		}
+		cut, most := func() { it.Summary = clipText(it.Summary, len([]rune(it.Summary))/2) }, 200
+		for _, l := range []struct {
+			v   any
+			n   int
+			cut func()
+		}{
+			{it.Refs, len(it.Refs), func() { it.Refs = tail(it.Refs, len(it.Refs)/2) }},
+			{it.Helpers, len(it.Helpers), func() { it.Helpers = tail(it.Helpers, len(it.Helpers)/2) }},
+			{it.Watching, len(it.Watching), func() { it.Watching = tail(it.Watching, len(it.Watching)/2) }},
+			{it.Related, len(it.Related), func() { it.Related = tail(it.Related, len(it.Related)/2) }},
+			{it.OwnerMoves, len(it.OwnerMoves), func() { it.OwnerMoves = it.fewer(it.OwnerMoves, len(it.OwnerMoves)/2) }},
+		} {
+			if b, _ := json.Marshal(l.v); l.n > 0 && len(b) > most {
+				cut, most = l.cut, len(b)
+			}
+		}
+		if most == 200 && it.Summary == "" {
+			return doc, nil // nothing left to give; GitLoom has the last word
+		}
+		cut()
+	}
 }
 
 // queue puts one row's newest revision in the outbox. Times are seconds.
@@ -335,13 +442,13 @@ type mapValue struct {
 	WriteID  string `json:"write_id"`
 }
 
-func (t *tx) queueRef(r store.WorkRefRow, purge int64) error {
+func (t *tx) queueRef(r store.WorkRefRow, expires, purge int64) error {
 	v := refValue{V: 1, Rev: r.Rev, Item: r.ItemID, Kind: r.Kind, Key: r.Ref, How: How(r.How), Event: r.EventID, WriteID: newID("", t.now)}
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	return t.queue(refKey(r.Boundary, r.Kind, r.Hash), r.Boundary, r.Rev, v.WriteID, string(b), 0, purge)
+	return t.queue(refKey(r.Boundary, r.Kind, r.Hash), r.Boundary, r.Rev, v.WriteID, string(b), expires, purge)
 }
 
 // setRef points a ref at an item. was is the row it replaces, zero for none.
@@ -359,7 +466,7 @@ func (t *tx) setRef(it *Item, r Ref, how How, event string, was store.WorkRefRow
 			return err
 		}
 	}
-	return t.queueRef(row, it.PurgeAfter)
+	return t.queueRef(row, 0, it.PurgeAfter)
 }
 
 // ── reading ─────────────────────────────────────────────────────────────────
@@ -371,6 +478,36 @@ func (e *Engine) Get(ctx context.Context, id string) (out Item, err error) {
 			out = *it
 		}
 		return err
+	})
+	return
+}
+
+// View builds the answer from the chat's own events. A summary or an outcome
+// may have been written by somebody who read the other chats too.
+func (e *Engine) View(ctx context.Context, id, audience string) (out Item, err error) {
+	if audience == "" || audience == AudienceOperator {
+		return e.Get(ctx, id)
+	}
+	audience = short(audience)
+	err = e.read(ctx, func(t *tx) error {
+		it, err := t.current(id)
+		if err != nil {
+			return err
+		}
+		rows, err := t.WorkTx.Events(it.ID, audience, 0)
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return fmt.Errorf("%w: item %s", ErrNotFound, id)
+		}
+		first := rows[len(rows)-1]
+		out = Item{V: 1, ID: it.ID, Rev: it.Rev, Boundary: it.Boundary, Audience: audience, Kind: it.Kind, Title: first.Title,
+			Status: it.Status, Epoch: it.Epoch, Helpers: []Helper{}, Watching: []string{}, Refs: []Ref{}, Related: []Related{}, NotSame: []string{},
+			Owner:     Owner{Kind: it.Owner.Kind, Sessions: []string{}, Since: it.Owner.Since, LeaseUntil: it.Owner.LeaseUntil, Held: it.Owner.Held},
+			CreatedAt: first.At, UpdatedAt: rows[0].At}
+		out.tally(rows)
+		return nil
 	})
 	return
 }
@@ -389,7 +526,8 @@ func (e *Engine) List(ctx context.Context, q Query) (out []Item, err error) {
 		f.Statuses = append(f.Statuses, string(s))
 	}
 	if q.Session != "" {
-		f.Owned, f.Limit = true, 0
+		q.Session = short(q.Session)
+		f.OwnerKinds, f.Limit = ownerKinds, 0
 	}
 	out = []Item{}
 	err = e.read(ctx, func(t *tx) error {
@@ -426,11 +564,16 @@ func (e *Engine) Lookup(ctx context.Context, boundary string, ref Ref) (out Item
 		if !ok {
 			return fmt.Errorf("%w: ref %s:%s in %s", ErrNotFound, ref.Kind, ref.Key, boundary)
 		}
-		it, err := t.current(row.ItemID)
-		if err == nil {
-			out, how = *it, How(row.How)
+		// A ref whose work moved to another company leads nowhere from here.
+		it, err := t.holder(row)
+		if err != nil {
+			return err
 		}
-		return err
+		if it == nil {
+			return fmt.Errorf("%w: ref %s:%s in %s", ErrNotFound, ref.Kind, ref.Key, boundary)
+		}
+		out, how = *it, How(row.How)
+		return nil
 	})
 	return
 }
@@ -439,7 +582,7 @@ func (e *Engine) Events(ctx context.Context, id, audience string, limit int) (ou
 	if limit <= 0 {
 		limit = 50
 	}
-	if audience == AudienceOperator {
+	if audience = short(audience); audience == AudienceOperator {
 		audience = ""
 	}
 	out = []EventLine{}

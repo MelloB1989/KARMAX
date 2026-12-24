@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/loopinstall"
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/scheduler"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
@@ -384,7 +384,7 @@ func (w *wasmKit) Tool(ctx context.Context, name string, input map[string]any) (
 			// someone else: a fallback built for third parties — "they're
 			// away, I've let them know" — is refused here, whichever route of
 			// whichever workflow reached it.
-			if k := (&loopKit{rt: w.rt, trigger: trig}); k.triggerFromOperator() {
+			if k := (&loopKit{rt: w.rt, agentID: w.rt.loopDefaultAgent, trigger: trig}); k.triggerFromOperator() {
 				asked, _ := trig.Payload["content"].(string)
 				if text := sendText(input); text != "" && w.rt.treatsOperatorAsOther(ctx, asked, text) {
 					w.rt.log.Warn("refused a reply that treats the operator as someone else",
@@ -515,7 +515,7 @@ func runHostTool(ctx context.Context, bin string, args ...string) (string, error
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	out, err := exec.CommandContext(cctx, bin, args...).CombinedOutput()
+	out, err := safety.Command(cctx, bin, args...).CombinedOutput()
 	const max = 512 << 10
 	if len(out) > max {
 		out = out[:max]

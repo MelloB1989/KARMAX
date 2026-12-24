@@ -19,11 +19,16 @@ no raw HTTP is needed. `StoreSkills` is not used: it carries no `occurred_at` an
   the named system are the same, each at 0.8 or more; else it is another procedure and gets a second file.
 - An update replaces only when it shares at least half of the old steps, whatever the judge says. A telling that drops a
   step waits for the operator and names the step; one told earlier than the document never replaces it.
-- What a document said before stays in the local history. `karmax memory howtos versions <id>` lists it and
-  `restore <id> <version>` brings it back. `show <id>` prints a how-to in full.
-- What reads like an attack is not lost either: it waits (`howtos waiting`, `yes <id>`, `no <id>`). The scan's rule
-  against naming a command to run is not asked of a how-to. The commands leave an answer in the database, on which the
-  running KARMAX acts within a minute; it tells the operator once, in the app, of each that waits.
+- What a document said before stays in the local history. `karmax memory howtos versions <id>` lists it, and
+  `restore <id> <version>` asks the operator to bring it back. `show <id>` prints a how-to in full.
+- What waits: one that reads like an attack, drops steps, would change a document that is the operator's or whose teller
+  is not known (which counts as the operator's), or was asked for with `restore`. At most five wait from one source.
+  Each is an approval (`howto.keep`) with the whole text and its example requests. Only the operator's own message in
+  their direct chat, proven as for a change of the work record, or a paired phone approves it; the API tokens, which
+  sessions hold, do not. No turn carries it out: the runtime files it within a minute. One notice a day says how many
+  wait. `howtos waiting` and `no <id>` show and drop them; no command says yes, and no text to a model names a way to.
+- A telling dated in the future counts as told now. What a step gives a command as a password is masked
+  (`safety.MaskCommands`).
 - One writer at a time on a database, across processes (`KVClaim`), and each write knows what the last one said.
 - Who may replace: the operator, or a writer with the same audience and boundary (the reconciler's rule). Anyone else's
   gets a path of its own, so a chat can neither rewrite nor learn of a how-to it may not see.

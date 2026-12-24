@@ -19,6 +19,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/harness"
+	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/pack"
 	"github.com/MelloB1989/karmax/internal/policy"
@@ -42,7 +43,7 @@ func packRig(t *testing.T, st *store.Store, f *memory.ManagerFactory) (*KarmaxRu
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.SetOperatorChats([]string{"chat-op"})
+	a.AddOperatorChats("me", "test", []string{"chat-op"}) // the test channel's operator_chats
 	cfg := &config.KarmaxConfig{}
 	cfg.Agents = []config.AgentDefConfig{{ID: packAgent}}
 	cfg.Comms.Channels = []config.ChannelConfig{{ID: "me", Type: "test"}}
@@ -204,6 +205,56 @@ func TestATaskIsNotToldAGuess(t *testing.T) {
 	}
 	if got := rt.taskWithPack(context.Background(), task, "go"); got != "go" {
 		t.Errorf("a judgement: %s", got)
+	}
+}
+
+// A group listed among the operator's chats has other readers and writers: no
+// task it starts is told anything, whoever wrote and however that is decided.
+func TestATaskFromAListedGroupIsToldNothing(t *testing.T) {
+	st, f := packStore(t)
+	rt, a := packRig(t, st, f)
+	setPacks(t)
+	a.SetOperatorChats([]string{testOperatorDM, testGroup})
+	n := 0
+	try := func(mode, chat, sender, audience string) string {
+		t.Helper()
+		p, err := newPeople(func(string) string { return mode }, identity.New("", []string{testOperatorDM}), st, zap.NewNop())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt.people = p
+		a.SetPeople(p)
+		n++
+		evt := bus.WithConversation(bus.NewEvent(bus.EventCommsMessage, packAgent, map[string]any{"content": "fix it", "channel_type": "whatsapp",
+			"karmax_channel_id": "me", "channel_id": chat, "sender_id": identity.Bare(sender), "sender_jid": sender, "message_id": fmt.Sprint("g", n),
+			comms.PayloadAudience: audience, comms.PayloadAddressedToUs: true}), bus.Conversation{Channel: "whatsapp", ID: "me/" + chat})
+		if !rt.openTurn(evt) {
+			t.Fatal("the turn is not journalled")
+		}
+		task, err := st.CreateTask(store.Task{ID: fmt.Sprint("t-g", n), AgentID: packAgent, Goal: "Fix it.", ChannelID: "me", Target: chat, RequestID: evt.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conv := memory.SourceOf(evt).Conversation
+		if _, err := work.New(st, work.Options{Mode: work.On}).Create(context.Background(), work.Event{ID: evt.ID, Title: "The roof", What: "it leaks", Audience: conv,
+			Arrival: work.Arrival{Chats: []string{work.ChatKey(conv)}}}, nil); err != nil {
+			t.Fatal(err)
+		}
+		return rt.taskWithPack(context.Background(), task, "go")
+	}
+	for _, mode := range []string{"", "on"} {
+		for _, sender := range []string{testOutsider, testOperatorDM} {
+			if got := try(mode, testGroup, sender, "group"); got != "go" {
+				t.Errorf("KARMAX_PEOPLE=%q, %s in a listed group: %s", mode, sender, got)
+			}
+		}
+		if got := try(mode, testOperatorDM, testOperatorDM, "dm"); !strings.Contains(got, "The roof") {
+			t.Errorf("KARMAX_PEOPLE=%q, the operator's own chat: %s", mode, got)
+		}
+	}
+	// Judged by its sender, the operator's own chat is not theirs when they did not write.
+	if got := try("on", testOperatorDM, testOutsider, "dm"); got != "go" {
+		t.Errorf("somebody else in the operator's chat: %s", got)
 	}
 }
 

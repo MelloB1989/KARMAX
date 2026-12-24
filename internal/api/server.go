@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"github.com/MelloB1989/karmax/internal/jevgate"
 
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
 
@@ -39,6 +40,7 @@ const Version = "0.2.0"
 // Server is the HTTP API the KARMAX phone app talks to. It binds to 0.0.0.0 so
 // it is reachable over both the LAN and Tailscale.
 type Server struct {
+	jev   func(days int) (jevgate.Status, error) // jev.go
 	addr  string
 	port  int
 	token string
@@ -286,6 +288,7 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 	srv.registerDeviceRoutes(mux)
 	srv.registerAskRoutes(mux)
 	srv.registerWorkRoutes(mux)
+	mux.HandleFunc("GET /api/jev", srv.auth(srv.handleJev))
 
 	srv.httpSrv = &http.Server{
 		Addr:              addr,
@@ -602,6 +605,9 @@ func (s *Server) handlePushRegister(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleProposals(w http.ResponseWriter, r *http.Request) {
 	status := r.URL.Query().Get("status")
 	limit := 50
+	if status == "pending" {
+		limit = 10000 // what waits for an answer has to be there to be answered
+	}
 	if l := r.URL.Query().Get("limit"); l != "" {
 		if n, err := strconv.Atoi(l); err == nil && n > 0 {
 			limit = n
@@ -649,13 +655,26 @@ func (s *Server) handleProposalDecision(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "decision must be 'approve' or 'reject'"})
 		return
 	}
-	if _, isDevice := deviceFromContext(r.Context()); isDevice {
+	if p.Kind == WorkProposal && req.Decision == "approve" {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": ErrOwnChatOnly.Error()})
+		return
+	}
+	_, isDevice := deviceFromContext(r.Context())
+	if p.Kind == HowtoProposal && req.Decision == "approve" && !isDevice {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": ErrProvenOnly.Error()})
+		return
+	}
+	if isDevice {
 		if status, msg := s.devicePolicyForDecision(*p, req.Decision, req.Edit, req.Note); status != 0 {
 			writeJSON(w, status, map[string]any{"error": msg})
 			return
 		}
 	}
-	if req.Decision == "approve" && !s.canRunApproval() {
+	if p.Kind == HowtoProposal && req.Decision == "approve" && strings.TrimSpace(req.Edit) != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "a how-to is approved as it stands; reject it and tell it anew to change it"})
+		return
+	}
+	if req.Decision == "approve" && p.Kind != HowtoProposal && !s.canRunApproval() {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "no agent available"})
 		return
 	}
@@ -696,7 +715,7 @@ func (s *Server) devicePolicyForDecision(p store.StoredProposal, decision, edit,
 	if strings.TrimSpace(note) != "" && !cfg.chat {
 		return http.StatusForbidden, "a note reaches the agent as your words, and chat from a paired phone is off (api.device.chat)"
 	}
-	if decision == "approve" && !cfg.approveHardFloor && p.Floor != store.FloorOff {
+	if decision == "approve" && p.Kind != HowtoProposal && !cfg.approveHardFloor && p.Floor != store.FloorOff {
 		why := "it is on the hard floor (" + p.Floor + ")"
 		if p.Floor == "" {
 			why = "it has not been classified as off the hard floor"
@@ -730,8 +749,14 @@ func (s *Server) DecideProposal(id, decision, note, by string) error {
 	if decision != "approve" && decision != "reject" {
 		return errors.New("decision must be 'approve' or 'reject'")
 	}
+	if p.Kind == WorkProposal && decision == "approve" {
+		return ErrOwnChatOnly
+	}
+	if p.Kind == HowtoProposal && decision == "approve" && by == ByPolicy {
+		return errors.New("only the operator approves a how-to")
+	}
 	// Nothing to carry it out: left pending rather than approved and stuck.
-	if decision == "approve" && !s.canRunApproval() {
+	if decision == "approve" && p.Kind != HowtoProposal && !s.canRunApproval() {
 		return errors.New("no agent available")
 	}
 	won, err := s.store.DecideProposalIfPending(id, decidedStatus(decision), note, by)
@@ -757,6 +782,9 @@ func decidedStatus(decision string) string {
 // is who decided ("" for the app).
 func (s *Server) actOnDecision(p store.StoredProposal, decision, edit, note, by string) error {
 	id := p.ID
+	if p.Kind == HowtoProposal {
+		return nil // answerHowtos in the runtime acts on what is recorded
+	}
 	if decision == "reject" {
 		// Reject WITH feedback = revise, not drop: feed the feedback back to the
 		// agent so it reworks its approach and (if still sensible) submits a NEW

@@ -102,13 +102,19 @@ func TestTheOperatorAnswersForHowtosFromTheCommandLine(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"waiting"}, "abc12345"}, {[]string{"waiting"}, "somebody else"}, {[]string{"yes", "abc12345"}, "within a minute"},
-		{[]string{"waiting"}, "you said yes"}, {[]string{"no", "abc12345"}, ""}, {[]string{"waiting"}, "0 waiting"},
+		{[]string{"waiting"}, "abc12345"}, {[]string{"waiting"}, "somebody else"}, {[]string{"waiting"}, "a b"},
+		{[]string{"no", "abc12345"}, ""}, {[]string{"waiting"}, "0 waiting"},
 		{[]string{"versions", "skills/howto/x.md"}, "0 earlier versions"}, {[]string{"--help"}, "While that is off nothing is"},
 	} {
 		if out, err := run(step.args...); err != nil || !strings.Contains(out, step.want) {
 			t.Errorf("%v: %v, no %q in:\n%s", step.args, err, step.want, out)
 		}
+	}
+	if out, _ := run("--help"); strings.Contains(out, "\n  yes") {
+		t.Error("a command says yes")
+	}
+	if out, _ := run("yes", "abc12345"); strings.Contains(out, "within a minute") {
+		t.Error("yes was taken")
 	}
 	if _, err := run("restore", "skills/howto/x.md", "v1"); err == nil {
 		t.Error("a version that is not there was promised")

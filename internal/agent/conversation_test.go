@@ -32,13 +32,13 @@ func TestOnlyTheOperatorsConversationsAreArchived(t *testing.T) {
 		{
 			name: "the operator's own chat",
 			evt: bus.Event{Kind: bus.EventCommsMessage, Payload: map[string]any{
-				"channel_id": "919999999999@s.whatsapp.net", "chat_name": "Me"}},
+				"channel_type": "whatsapp", "channel_id": "919999999999@s.whatsapp.net", "chat_name": "Me"}},
 			archived: true,
 		},
 		{
 			name: "a monitored third-party chat",
 			evt: bus.Event{Kind: bus.EventCommsMessage, Payload: map[string]any{
-				"channel_id": "918888888888@s.whatsapp.net", "chat_name": "Viktor"}},
+				"channel_type": "whatsapp", "channel_id": "918888888888@s.whatsapp.net", "chat_name": "Viktor"}},
 			archived: false,
 		},
 		{
@@ -68,7 +68,7 @@ func TestEachChannelThreadIsItsOwnConversation(t *testing.T) {
 	a.SetOperatorChats([]string{"919999999999"})
 
 	wa, _, _ := a.conversationThread(bus.Event{Kind: bus.EventCommsMessage,
-		Payload: map[string]any{"channel_id": "919999999999@s.whatsapp.net"}})
+		Payload: map[string]any{"channel_type": "whatsapp", "channel_id": "919999999999@s.whatsapp.net"}})
 	app, _, _ := a.conversationThread(bus.Event{Kind: "api.chat"})
 
 	if wa == app {
@@ -78,7 +78,7 @@ func TestEachChannelThreadIsItsOwnConversation(t *testing.T) {
 	// And the same chat reached by a different JID form is the SAME thread, or
 	// a device suffix would fork the operator's history in two.
 	alt, _, _ := a.conversationThread(bus.Event{Kind: bus.EventCommsMessage,
-		Payload: map[string]any{"channel_id": "919999999999:12@s.whatsapp.net"}})
+		Payload: map[string]any{"channel_type": "whatsapp", "channel_id": "919999999999:12@s.whatsapp.net"}})
 	if alt != wa {
 		t.Errorf("the same chat produced two threads: %q and %q", wa, alt)
 	}

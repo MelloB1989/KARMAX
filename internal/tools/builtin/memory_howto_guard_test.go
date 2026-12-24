@@ -57,14 +57,19 @@ func TestForgetTakesAHowtoOnlyByNameOnTheOperatorsWord(t *testing.T) {
 		ctx  context.Context
 		in   map[string]any
 		gone string
+		off  bool // the switch: how-tos are then shown to everybody a fact is
 	}{
-		"a search about something else": {operator, map[string]any{"query": "what kestrel is"}, fact},
-		"its name":                      {operator, map[string]any{"query": "deploy kestrel"}, howto},
-		"its id":                        {operator, map[string]any{"id": howto}, howto},
-		"its id, from nobody known":     {context.Background(), map[string]any{"id": howto}, ""},
+		"a search about something else": {operator, map[string]any{"query": "what kestrel is"}, fact, false},
+		"its name":                      {operator, map[string]any{"query": "deploy kestrel"}, howto, false},
+		"its id":                        {operator, map[string]any{"id": howto}, howto, false},
+		"its id, from nobody known":     {context.Background(), map[string]any{"id": howto}, "", false},
+		"its name, from nobody known":   {context.Background(), map[string]any{"query": "deploy kestrel"}, fact, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, db, gone := howtoHeld(t)
+			if c.off {
+				t.Setenv("KARMAX_MEMORY_SKILLS", "")
+			}
 			res, err := (&MemoryForgetTool{Store: db, MemoryMgr: m, AgentID: "agent"}).Execute(c.ctx, c.in)
 			if err != nil || res.IsError != (c.gone == "") {
 				t.Fatalf("%v %+v", err, res)

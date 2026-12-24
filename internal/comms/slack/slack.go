@@ -365,6 +365,11 @@ func revision(inner *slackevents.MessageEvent) (slackRevision, bool) {
 		if inner.Message == nil {
 			return slackRevision{}, true
 		}
+		// A link preview or an unfurl changes the message but not its words:
+		// nothing was edited.
+		if inner.PreviousMessage != nil && strings.TrimSpace(inner.PreviousMessage.Text) == strings.TrimSpace(inner.Message.Text) {
+			return slackRevision{}, true
+		}
 		return slackRevision{msg: inner.Message, text: inner.Message.Text, id: inner.Message.Timestamp + "/edit/" + inner.TimeStamp,
 			rev: comms.Revision{Kind: comms.RevisionEdited, Of: inner.Message.Timestamp}}, true
 	case "message_deleted":
@@ -381,6 +386,10 @@ func revision(inner *slackevents.MessageEvent) (slackRevision, bool) {
 // slackTime is when Slack says a message was written, from its ts
 // ("1717171700.000100"); now when the ts does not read.
 func slackTime(ts string) time.Time {
+	// An edit's or deletion's id ends in the ts of the event that made it.
+	if i := strings.LastIndex(ts, "/"); i >= 0 {
+		ts = ts[i+1:]
+	}
 	sec, frac, _ := strings.Cut(ts, ".")
 	n, err := strconv.ParseInt(sec, 10, 64)
 	if err != nil || n <= 0 {
@@ -426,9 +435,12 @@ func (c *Channel) deliverFiles(ctx context.Context, user, channel, text, ts, thr
 		Content:     text,
 		Direction:   comms.Inbound,
 		ReplyToID:   threadTS,
-		Timestamp:   slackTime(ts),
-		Metadata:    map[string]any{"slack_channel": channel, "thread_ts": threadTS},
-		Audience:    audience,
+		ThreadID:    threadTS,
+		// Slack's own connection, opened with the app's token.
+		SenderVerified: true,
+		Timestamp:      slackTime(ts),
+		Metadata:       map[string]any{"slack_channel": channel, "thread_ts": threadTS},
+		Audience:       audience,
 		// A mention or a direct message speaks to KARMAX.
 		AddressedToUs: addressed,
 		Done:          done,

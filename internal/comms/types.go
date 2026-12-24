@@ -28,6 +28,9 @@ type Message struct {
 	Content     string
 	Direction   MessageDirection
 	ReplyToID   string
+	// ThreadID is set by channels with threads: the thread the message is in,
+	// by its own id or its first message's. A quote is not one.
+	ThreadID    string
 	Attachments []Attachment
 	Metadata    map[string]any
 	Timestamp   time.Time
@@ -42,6 +45,9 @@ type Message struct {
 	// in on a channel that checks no token. Such a sender is never the
 	// operator, nor any known person.
 	SenderUnverified bool
+	// SenderVerified is true when the channel checked a secret or a signature
+	// that only the provider has. The adapter sets it, never the message.
+	SenderVerified bool
 	// Revision says whether this is an edit or a deletion of an earlier
 	// message; zero for a new message.
 	Revision Revision
@@ -64,6 +70,11 @@ func Revisions() bool {
 func DurableAck() bool {
 	return os.Getenv("KARMAX_COMMS_DURABLE_ACK") == "1"
 }
+
+// RequireToken reports whether a channel that can't check who posts to it (no
+// token, no signing secret) refuses posts (KARMAX_COMMS_REQUIRE_TOKEN=1). Off,
+// it accepts them and marks their sender unverified.
+func RequireToken() bool { return os.Getenv("KARMAX_COMMS_REQUIRE_TOKEN") == "1" }
 
 // Attachment holds file data associated with a message.
 type Attachment struct {
@@ -204,6 +215,8 @@ type Sender struct {
 	IsUs   bool // written by the account KARMAX speaks as
 	// Unverified: nothing vouches for ID; it names nobody known.
 	Unverified bool
+	// Verified: the channel checked a secret or a signature.
+	Verified bool
 }
 
 // RevisionKind says whether a message is new, an edit or a deletion.
@@ -229,6 +242,7 @@ type InboundMessage struct {
 	ID, Channel, Account string
 	Conversation         bus.Conversation
 	Thread               string
+	InThread             bool // Thread is a thread of the channel's own, not a quoted message
 	From                 Sender
 	Audience             Audience
 	AddressedToUs        bool

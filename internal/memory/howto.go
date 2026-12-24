@@ -105,7 +105,7 @@ type HowtoError struct {
 
 func (e *HowtoError) Error() string {
 	if e.Held != "" {
-		return fmt.Sprintf("how-to kept, but not in use until the operator says yes (karmax memory howtos yes %s, or no %s): %s", e.Held, e.Held, e.Why)
+		return "how-to kept apart, and not in use unless the operator agrees to it: " + e.Why
 	}
 	return "how-to not saved: " + e.Why
 }
@@ -300,7 +300,11 @@ func (m *Manager) SaveHowto(ctx context.Context, h Howto, e MemoryEntry) (Saved,
 	if !HowtosFromEnv() {
 		return Saved{}, refusedHowto("how-tos are off (KARMAX_MEMORY_SKILLS)")
 	}
-	h = h.clean(m.masked)
+	h = h.clean(func(s string) string { return m.masked(safety.MaskCommands(s)) })
+	// One dated in the future would hold against every telling until then.
+	if now := time.Now(); e.OccurredAt.After(now) || e.Source.At.After(now) {
+		e.OccurredAt, e.Source.At = now, now
+	}
 	if err := h.Check(); err != nil {
 		return Saved{}, err
 	}
@@ -325,9 +329,9 @@ func attackIn(h Howto) string {
 	return ""
 }
 
-// saveHowto files one that is fit to be. yes: the operator has agreed to what
-// it replaces.
-func (m *Manager) saveHowto(ctx context.Context, h Howto, e MemoryEntry, yes bool) (Saved, error) {
+// saveHowto files one that is fit to be. agreed: the operator agreed to it as
+// one of its own, so to change another takes another yes.
+func (m *Manager) saveHowto(ctx context.Context, h Howto, e MemoryEntry, agreed bool) (Saved, error) {
 	m.mu.Lock()
 	remote, judge := m.remote, m.howtos
 	m.mu.Unlock()
@@ -358,11 +362,15 @@ func (m *Manager) saveHowto(ctx context.Context, h Howto, e MemoryEntry, yes boo
 	case held == nil:
 		return m.putHowto(ctx, remote, path, h.text("", false), h.cues(), nil, e, "first told")
 	}
-	return m.takeHowto(ctx, remote, h, held, e, yes)
+	if agreed && !held.same {
+		return Saved{}, m.holdHowto(h, e, held.path, "it would change "+held.path+", which is there already")
+	}
+	return m.takeHowto(ctx, remote, h, held, e, false)
 }
 
 // takeHowto brings the document of a procedure up to what is told now. What it
-// said before stays in the history, from which RestoreHowto brings it back.
+// said before stays in the history, from which RestoreHowto brings it back. yes:
+// the operator has agreed to this.
 func (m *Manager) takeHowto(ctx context.Context, remote *gitloomBackend, h Howto, held *heldHowto, e MemoryEntry, yes bool) (Saved, error) {
 	same := Saved{State: SaveSame, Of: held.path, Was: held.text}
 	was := parseHowto(held.text)
@@ -379,6 +387,9 @@ func (m *Manager) takeHowto(ctx context.Context, remote *gitloomBackend, h Howto
 		return same, m.saidAgain(held.path, held.text, saidAt(e))
 	}
 	if !yes {
+		if held.guarded && !e.Source.Operator {
+			return Saved{}, m.holdHowto(h, e, held.path, "it would change "+held.path+", and nobody but the operator is known to have a say in that one")
+		}
 		last, known, err := m.howtoVersion(held.path)
 		if err != nil {
 			return Saved{}, err
@@ -490,6 +501,27 @@ type heldHowto struct {
 	path, text string
 	from       Source
 	same       bool
+	// guarded: some of it is the operator's, or nobody knows whose it is, which
+	// counts as the operator's.
+	guarded bool
+}
+
+// howtoAsHeld is a document with who told it.
+func (m *Manager) howtoAsHeld(path, text string) (*heldHowto, error) {
+	from, err := m.howtoSource(path, text)
+	if err != nil {
+		return nil, err
+	}
+	known, err := m.factSources([]string{path})
+	if err != nil {
+		return nil, err
+	}
+	h := &heldHowto{path: path, text: text, from: from}
+	for _, f := range splitFacts(text) {
+		by := known[docKey(m.namespace, path)][factHash(f.text())]
+		h.guarded = h.guarded || len(by) == 0 || slices.ContainsFunc(by, func(s Source) bool { return s.Operator })
+	}
+	return h, nil
 }
 
 // howtoSource is where a document's text came from: the operator, if they said
@@ -536,15 +568,15 @@ func (m *Manager) howtoByName(ctx context.Context, remote *gitloomBackend, judge
 		if text == "" {
 			return path, nil, nil
 		}
-		from, err := m.howtoSource(path, text)
+		held, err := m.howtoAsHeld(path, text)
 		if err != nil {
 			return "", nil, err
 		}
-		mine := mayRewrite(by, from)
-		if !mine && !by.Asker().may(from) {
+		mine := mayRewrite(by, held.from)
+		if !mine && !by.Asker().may(held.from) {
 			continue
 		}
-		held, was := &heldHowto{path: path, text: text, from: from}, parseHowto(text)
+		was := parseHowto(text)
 		if _, same := h.after(was, ""); same {
 			held.same = true
 			return path, held, nil
@@ -630,14 +662,13 @@ func (m *Manager) howtoBySearch(ctx context.Context, remote *gitloomBackend, jud
 		if err != nil {
 			return nil, err
 		}
-		from, err := m.howtoSource(p, text)
+		c, err := m.howtoAsHeld(p, text)
 		if err != nil {
 			return nil, err
 		}
-		if text == "" || !mayRewrite(by, from) && !by.Asker().may(from) {
+		if text == "" || !mayRewrite(by, c.from) && !by.Asker().may(c.from) {
 			continue
 		}
-		c := &heldHowto{path: p, text: text, from: from}
 		// Two systems may be deployed with the same words, so only the judge says
 		// that how-tos of different names are one.
 		was := parseHowto(text)

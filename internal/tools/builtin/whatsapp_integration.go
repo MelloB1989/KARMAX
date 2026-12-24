@@ -5,15 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/hostpaths"
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
 
@@ -77,7 +78,7 @@ func OperatorChats() []string {
 	var out []string
 	for _, p := range strings.Split(os.Getenv("WHATSAPP_OPERATOR_CHATS"), ",") {
 		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
+			out = append(out, comms.PlainNumber(p))
 		}
 	}
 	return out
@@ -123,7 +124,7 @@ func intArg(v any, def int) int {
 func runReadTool(ctx context.Context, bin string, args ...string) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(cctx, bin, args...).CombinedOutput()
+	out, err := safety.Command(cctx, bin, args...).CombinedOutput()
 	text := strings.TrimSpace(string(out))
 	if len(text) > 512<<10 {
 		text = text[:512<<10] + "\n…truncated"

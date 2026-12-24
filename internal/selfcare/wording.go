@@ -1,9 +1,11 @@
 package selfcare
 
 import (
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"strconv"
 	"strings"
 )
@@ -13,21 +15,23 @@ var loud = map[string]bool{"Error": true, "Errorf": true, "Errorw": true, "Error
 	"DPanic": true, "Panic": true, "Panicf": true, "Panicw": true, "Fatal": true, "Fatalf": true, "Fatalw": true}
 
 // stillLogged reports whether the source still logs the message of a fault as
-// an error. False also when that cannot be told: the source is not at hand, or
-// the message is put together from parts.
-func stillLogged(code func(string) ([]byte, error), path, template string) bool {
+// an error, and whether that is known: the source may not be at hand. A file
+// that is gone logs nothing.
+func stillLogged(code func(string) ([]byte, error), path, template string) (found, known bool) {
 	if code == nil {
-		return false
+		return false, false
 	}
 	src, err := code(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, true
+	}
 	if err != nil {
-		return false
+		return false, false
 	}
 	file, err := parser.ParseFile(token.NewFileSet(), path, src, 0)
 	if err != nil {
-		return false
+		return false, false
 	}
-	found := false
 	ast.Inspect(file, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok || found {
@@ -58,5 +62,5 @@ func stillLogged(code func(string) ([]byte, error), path, template string) bool 
 		}
 		return true
 	})
-	return found
+	return found, true
 }

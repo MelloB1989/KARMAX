@@ -30,7 +30,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -144,7 +143,7 @@ func sameToken(got, want string) bool {
 // requireToken reports whether a channel without an inbound token refuses
 // posts (KARMAX_COMMS_REQUIRE_TOKEN=1). Off, such a channel accepts them as
 // before and warns.
-func requireToken() bool       { return os.Getenv("KARMAX_COMMS_REQUIRE_TOKEN") == "1" }
+func requireToken() bool       { return comms.RequireToken() }
 func (c *Channel) Stop() error { return nil }
 
 func (c *Channel) IncomingMessages() <-chan comms.Message { return c.in }
@@ -396,7 +395,7 @@ func (c *Channel) HandleInbound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Nothing vouches for the sender of a post to a channel with no token.
-	msg.SenderUnverified = c.token == ""
+	msg.SenderUnverified, msg.SenderVerified = c.token == "", c.token != ""
 	var handled chan error
 	if comms.DurableAck() {
 		handled = make(chan error, 1)
@@ -449,6 +448,7 @@ func (c *Channel) parse(raw []byte, contentType string) (msg comms.Message, ok b
 		msg.Content, msg.SenderName, msg.SenderID = v.Get("text"), v.Get("user_name"), v.Get("user_id")
 		msg.ChannelID = first(v.Get("channel_name"), v.Get("channel_id"))
 		msg.ReplyToID = first(v.Get("thread"), v.Get("thread_ts"))
+		msg.ThreadID = msg.ReplyToID
 		msg.ID = first(v.Get("post_id"), v.Get("timestamp"), newKey())
 		return msg, true, ""
 	}
@@ -485,6 +485,7 @@ func (c *Channel) parse(raw []byte, contentType string) (msg comms.Message, ok b
 		_, mentioned := gm["argumentText"].(string)
 		msg.AddressedToUs = msg.Audience == comms.AudienceDM || mentioned
 		msg.ReplyToID = s(thread, "name")
+		msg.ThreadID = msg.ReplyToID
 		if k := s(thread, "threadKey"); k != "" {
 			msg.Metadata["thread_key"] = k
 		}
@@ -507,6 +508,7 @@ func (c *Channel) parse(raw []byte, contentType string) (msg comms.Message, ok b
 	msg.SenderID = first(s(m, "user_id"), s(m, "sender_id"), msg.SenderName)
 	msg.ChannelID = first(s(m, "channel"), s(m, "target"), s(m, "space"), s(m, "channel_id"))
 	msg.ReplyToID = first(s(m, "thread"), s(m, "thread_ts"))
+	msg.ThreadID = msg.ReplyToID
 	msg.ID = first(s(m, "id"), s(m, "message_id"), newKey())
 	if b, _ := m["bot"].(bool); b {
 		return msg, false, ""
