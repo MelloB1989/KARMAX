@@ -1,5 +1,11 @@
 # Read by the hooks beside it.
 set -euo pipefail
+# No hook starts another. A setting that names one of them would, without end.
+if [ -n "${KARMAX_SHIP_HOOK:-}" ]; then
+  echo "$0 was started by the hook $KARMAX_SHIP_HOOK; look at the settings" >&2
+  exit 1
+fi
+export KARMAX_SHIP_HOOK=$0
 unit=${KARMAX_SHIP_UNIT:-karmax.service}
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} # systemctl --user needs it
 

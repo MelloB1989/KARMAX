@@ -54,8 +54,6 @@ type Proposal struct {
 	// Basis is what the fact rests on: BasisSaid, BasisChecked, or anything
 	// else for a guess, a plan or a proposal, which is never kept.
 	Basis string `json:"basis,omitempty"`
-
-	verdict Verdict
 }
 
 const (

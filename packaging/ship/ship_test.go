@@ -3,14 +3,15 @@
 package ship
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -56,8 +57,9 @@ const (
 	noStart = `exit 1`
 	dies    = `echo ok > "$FAKE/answer"; sleep 0.7; rm -f "$FAKE/answer"; exit 1`
 	hangs   = `echo hang > "$FAKE/answer"; exec sleep 600`
-	// Always answers, but is a new process each time it is looked at.
-	loops = `echo ok > "$FAKE/answer"; sleep 0.7; setsid "$0" </dev/null >/dev/null 2>&1 & echo $! > "$FAKE/pid"; wait`
+	// Always answers, but is a new process each time it is looked at. Not for
+	// ever: a run that is killed does not stop it.
+	loops = `echo x >> "$FAKE/lives"; [ "$(wc -l < "$FAKE/lives")" -lt 60 ] || exit 1; echo ok > "$FAKE/answer"; sleep 0.7; setsid "$0" </dev/null >/dev/null 2>&1 & echo $! > "$FAKE/pid"; wait`
 )
 
 func newFake(t *testing.T) *fake {
@@ -85,7 +87,7 @@ func newFake(t *testing.T) *fake {
 	write(t, filepath.Join(f.dir, "approved"), "", 0o644)
 	f.base = f.commit(map[string]string{"binary": binary("old", good), "internal/example/example.go": "package example\n"})
 	write(t, filepath.Join(f.dir, "bin", "karmax"), binary("old", good), 0o755)
-	f.env = append(os.Environ(), "FAKE="+f.dir, "KARMAX_SELFSHIP=1", "KARMAX_SHIP_STATE="+filepath.Join(f.dir, "state"),
+	f.env = append(os.Environ(), "FAKE="+f.dir, "KARMAX_SHIP_PID=", "KARMAX_SHIP_GUARD=", "KARMAX_SHIP_HOOK=", "CUT_CHAIN=", "KARMAX_SELFSHIP=1", "KARMAX_SHIP_STATE="+filepath.Join(f.dir, "state"),
 		"KARMAX_SHIP_HOOKS="+hooks, "KARMAX_SHIP_REPO="+f.repo, "KARMAX_SHIP_BINARY="+filepath.Join(f.dir, "bin", "karmax"),
 		"KARMAX_SHIP_WATCH=2", "KARMAX_SHIP_GRACE=5", "KARMAX_SHIP_WAIT=1", "KARMAX_SHIP_SETTLE=1", "KARMAX_SHIP_POLL=0.1", "KARMAX_SHIP_ASK=3")
 	if out, code := f.ship("adopt", f.base); code != 0 {
@@ -176,14 +178,11 @@ func (f *fake) shipEnv(env []string, args ...string) (string, int) {
 		f.t.Fatal(err)
 	}
 	defer w.Close()
-	cmd := exec.Command(script, args...)
-	cmd.Env, cmd.Stdout, cmd.Stderr = append(f.env, env...), w, w
-	err = cmd.Run()
-	var ee *exec.ExitError
-	if err != nil && !errors.As(err, &ee) {
-		f.t.Fatal(err)
+	code, inTime := alone(2*time.Minute, append(f.env, env...), w, script, args...)
+	if !inTime {
+		f.t.Fatalf("the ship did not end: %v", args)
 	}
-	return f.file("log"), cmd.ProcessState.ExitCode()
+	return f.file("log"), code
 }
 
 func (f *fake) file(name string) string {
@@ -486,32 +485,128 @@ func TestOnlyOneAtATime(t *testing.T) {
 func cutters(t *testing.T) string {
 	t.Helper()
 	tools := t.TempDir()
-	for _, name := range []string{"mv", "cp", "rm", "sync", "chmod", "sleep", "timeout", "setsid"} {
-		real, err := exec.LookPath(name)
+	for _, name := range []string{"mv", "cp", "rm", "sync", "chmod", "cat", "sleep", "timeout", "setsid"} {
+		real, err := exec.LookPath(name) // before the PATH is changed
 		if err != nil {
 			t.Fatal(err)
 		}
-		write(t, filepath.Join(tools, name), `#!/bin/bash
+		if real, err = filepath.Abs(real); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(tools, name), cutter(name, real), 0o755)
+	}
+	return tools
+}
+
+// cutter stands in for the command real. Its directory comes first in PATH, so
+// a command it named without a path could be itself, and start itself without
+// end. It names none, and refuses when it is in its own chain or that is long.
+func cutter(name, real string) string {
+	return `#!/bin/bash
+case " $CUT_CHAIN " in
+*" ` + name + ` "* | *" "*" "*" "*" "*" ") echo "` + name + `: started by itself: $CUT_CHAIN" >&2; exit 99;;
+esac
+export CUT_CHAIN="${CUT_CHAIN:+$CUT_CHAIN }` + name + `"
 cut() {
   if [ -z "$CUT_SHIP_ONLY" ]; then # the machine is off, and the guard with it
     for p in /proc/[0-9]*; do
-      { tr '\0' ' ' < "$p/cmdline" | grep -qF "guard $KARMAX_SHIP_STATE "; } 2>/dev/null && kill -9 "${p#/proc/}"
+      { /usr/bin/tr '\0' ' ' < "$p/cmdline" | /usr/bin/grep -qF "guard $KARMAX_SHIP_STATE "; } 2>/dev/null && kill -9 "${p#/proc/}"
     done
   fi
   kill -9 "$KARMAX_SHIP_PID" $PPID
 }
-n=$(( $(cat "$CUT_COUNT") + 1 )); echo $n > "$CUT_COUNT"
+read -r n < "$CUT_COUNT"; n=$((n + 1)); echo $n > "$CUT_COUNT"
 if [ "$n" = "$CUT_BEFORE" ]; then
   # A copy that was under way leaves half a file.
-  [ `+name+` = cp ] && head -c 15 "${@: -2:1}" > "${@: -1}"
+  [ ` + name + ` = cp ] && /usr/bin/head -c 15 "${@: -2:1}" > "${@: -1}"
+  [ ` + name + ` = cat ] && /usr/bin/head -c 15 ${1:+"$1"}
   cut; exit 1
 fi
-`+real+` "$@"; code=$?
+` + real + ` "$@"; code=$?
 [ "$n" = "$CUT_AFTER" ] && cut
 exit $code
-`, 0o755)
+`
+}
+
+// alone runs a command in a group of its own, and ends the group at the limit.
+func alone(limit time.Duration, env []string, out *os.File, path string, args ...string) (code int, inTime bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.Env = env
+	if out != nil {
+		cmd.Stdout, cmd.Stderr = out, out
 	}
-	return tools
+	if err := cmd.Run(); err != nil && cmd.ProcessState == nil {
+		return -1, true
+	}
+	return cmd.ProcessState.ExitCode(), ctx.Err() == nil
+}
+
+// A setting or a hook that starts the ship again would go round for ever.
+func TestAHookCannotStartTheShip(t *testing.T) {
+	t.Parallel()
+	for _, again := range []string{"ship HEAD", "recover", "guard x y"} {
+		f := newFake(t)
+		rev := f.build("new", good)
+		script, err := filepath.Abs("karmax-ship")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tell := f.file("hooks/tell")
+		write(t, filepath.Join(f.dir, "hooks/tell"), tell+`echo x >> "$FAKE/again"; "`+script+`" `+again+` 2>> "$FAKE/said"`+"\n", 0o755)
+		if again == "guard x y" { // as the guard's own hook would
+			write(t, filepath.Join(f.dir, "hooks/tell"), tell+`echo x >> "$FAKE/again"; KARMAX_SHIP_GUARD=guard "`+script+`" `+again+` 2>> "$FAKE/said"`+"\n", 0o755)
+		}
+		write(t, filepath.Join(f.dir, "bin/hand"), binary("by hand", good), 0o755)
+		if err := os.Rename(filepath.Join(f.dir, "bin/hand"), filepath.Join(f.dir, "bin/karmax")); err != nil {
+			t.Fatal(err)
+		}
+		f.ship("ship", rev) // refused, and told
+		if f.file("again") != "x\n" || !strings.Contains(f.file("said"), "started by karmax-ship itself") {
+			t.Errorf("%s: told %q, said %q", again, f.file("again"), f.file("said"))
+		}
+	}
+}
+
+func TestACommandThatStartsItselfIsStoppedAtOnce(t *testing.T) {
+	tools := t.TempDir()
+	write(t, filepath.Join(tools, "cat"), cutter("cat", "cat"), 0o755) // by its bare name: itself
+	count := filepath.Join(t.TempDir(), "count")
+	write(t, count, "0\n", 0o644)
+	code, inTime := alone(5*time.Second, append(os.Environ(), "PATH="+tools+":"+os.Getenv("PATH"), "CUT_COUNT="+count, "CUT_CHAIN="), nil, filepath.Join(tools, "cat"), count)
+	steps, _ := os.ReadFile(count)
+	if code != 99 || !inTime || strings.TrimSpace(string(steps)) != "1" {
+		t.Errorf("exit %d, in time %v, %s steps", code, inTime, strings.TrimSpace(string(steps)))
+	}
+}
+
+// None of these may name a command by its bare name: it would find the one
+// beside it, and that one the next, without end.
+func TestACutterStartsNoOther(t *testing.T) {
+	tools := cutters(t)
+	files, err := os.ReadDir(tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range files {
+		count, some := filepath.Join(t.TempDir(), "count"), filepath.Join(t.TempDir(), "some")
+		write(t, count, "0\n", 0o644)
+		write(t, some, "x\n", 0o644)
+		args := map[string][]string{"mv": {some, some + "2"}, "cp": {some, some + "2"}, "chmod": {"600", some}, "sleep": {"0"}, "timeout": {"1", "/bin/true"},
+			"setsid": {"/bin/true"}}[e.Name()]
+		if args == nil {
+			args = []string{some}
+		}
+		code, inTime := alone(5*time.Second, append(os.Environ(), "PATH="+tools+":"+os.Getenv("PATH"), "CUT_COUNT="+count, "CUT_CHAIN="), nil,
+			filepath.Join(tools, e.Name()), args...)
+		steps, _ := os.ReadFile(count)
+		if code != 0 || !inTime || strings.TrimSpace(string(steps)) != "1" {
+			t.Errorf("%s: exit %d, in time %v, %s steps for one command", e.Name(), code, inTime, strings.TrimSpace(string(steps)))
+		}
+	}
 }
 
 // cutting runs the ship with its step n cut, or, for 0, with none and says how
