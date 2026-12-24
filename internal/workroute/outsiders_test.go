@@ -3,6 +3,7 @@ package workroute
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -318,6 +319,22 @@ func TestAnUnsignedHookOnlyLinks(t *testing.T) {
 			}
 			if !signed && (len(res.Decision.Links) != 1 || res.Decision.Links[0].Item != pr.Placed.Item.ID) {
 				t.Errorf("custom %v: no suggestion: %+v", custom, res.Decision)
+			}
+			if !signed && g.seen[len(g.seen)-1].OpenItems[0].Note != "new_event names it" {
+				t.Errorf("custom %v: the model is not told that it names the item: %+v", custom, g.seen)
+			}
+
+			// A route of no known company does not get into one by naming its repository.
+			g.clock.Add(minute)
+			e.ID, e.Timestamp = e.ID+"x", g.clock.Now()
+			e.Payload = maps.Clone(e.Payload)
+			if custom {
+				e.Payload["_webhook"] = "elsewhere"
+			} else {
+				e.Payload["route"] = "/elsewhere"
+			}
+			if in := g.raw(e, s).Placed.Item.Boundary == pr.Placed.Item.Boundary; in != signed {
+				t.Errorf("signed %v, custom %v: in the company of the repository it names: %v", signed, custom, in)
 			}
 		}
 	}

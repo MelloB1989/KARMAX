@@ -63,6 +63,8 @@ type Router struct {
 	warned map[string]bool
 	// unsaved holds answers that could not be stored yet, by event.
 	unsaved map[string]Decision
+	// onAnswer sees each first answer; only Measure sets it.
+	onAnswer func([]candidate, answer)
 }
 
 func New(svc Service, st *store.Store, o Options) *Router {
@@ -356,6 +358,9 @@ func (r *Router) decide(ctx context.Context, boundary string, ev Event, suggeste
 		return d, nil
 	}
 	d.Asked = 1
+	if r.onAnswer != nil {
+		r.onAnswer(cands, first)
+	}
 	if r.o.Model != "" && first.model != r.o.Model {
 		r.warnModel(first.model)
 	}
