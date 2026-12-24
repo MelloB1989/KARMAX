@@ -220,13 +220,15 @@ func TestOnlyScreenedNewsOfOneCircleIsFolded(t *testing.T) {
 		defer l.mu.Unlock()
 		for _, q := range l.queues {
 			n += len(q.events)
+			own := len(q.events)
 			for _, w := range q.events {
 				if w.folded != nil {
 					counted += w.folded.N
-					if len(w.folded.From) != 1 {
-						t.Errorf("counted in %s: news from %v", w.lane, w.folded.From)
-					}
+					own += w.folded.N
 				}
+			}
+			if own != 5 && own != 10 { // as many as it was sent
+				t.Errorf("%s answers for %d", q.key, own)
 			}
 		}
 		return n, counted
@@ -256,11 +258,66 @@ func TestOnlyScreenedNewsOfOneCircleIsFolded(t *testing.T) {
 	l.mu.Unlock()
 }
 
-// A turn cut off before turns were kept to one circle is taken apart.
+// A turn cut off before turns were kept to one circle is taken apart: what
+// nobody can be named for is not answered beside the operator's own.
 func TestATurnOfTwoCirclesIsTakenApart(t *testing.T) {
-	r := laneAgent(t, "0s", withCircles(&heard{}))
-	a, b := r.a.laneSet().newWaiting(posted("room", "x"), r.clock.Now()), r.a.laneSet().newWaiting(posted("hall", "y"), r.clock.Now())
-	if oneCircle([]*waiting{a, b}) || !oneCircle([]*waiting{a, a}) {
-		t.Error("two rooms are one circle, or one is two")
+	r := laneAgent(t, "0s", nil)
+	release := r.busyWith()
+	r.send(hook("one", "build done"), bus.NewEvent(bus.EventWebhookFired, "a", map[string]any{"route": "fleet", "source": "slack", "body": `{"task":"one","text":"STRANGE-WORDS"}`}))
+	r.waitScreened(2)
+	release()
+	open := r.session.hold()
+	before := r.waitTurns(2)
+	if last := before[1]; !strings.Contains(last, "build done") || !strings.Contains(last, "STRANGE-WORDS") {
+		t.Fatalf("the two were not in one turn:\n%s", last)
+	}
+	if err := r.a.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	r.a.SetCircles(true)
+	open()
+	r.restart()
+	r.waitIdle()
+	for _, p := range r.session.turns()[2:] {
+		if strings.Contains(p, "STRANGE-WORDS") {
+			t.Errorf("answered:\n%s", p)
+		}
+	}
+	if all := strings.Join(r.session.turns()[2:], "\n"); !strings.Contains(all, "build done") {
+		t.Errorf("what KARMAX began was lost:\n%s", all)
+	}
+}
+
+// A storm takes in the lanes of its own circle only.
+func TestAStormIsOfOneCircle(t *testing.T) {
+	r := laneAgent(t, "0s", nil)
+	l := r.a.laneSet()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	add := func(name, whose string) *laneQueue {
+		w := l.newWaiting(alarm(name, false), r.clock.Now())
+		w.pos, w.screened, w.circle = l.nextPos(), true, whose
+		q := &laneQueue{key: w.lane, events: []*waiting{w}}
+		l.queues[w.lane] = q
+		return q
+	}
+	head := add("cpu", "own")
+	add("disk", "own")
+	add("net", "group:x")
+	if b := l.claim(&candidate{q: head, take: head.events, session: true}); len(b.events) != 2 || !oneCircle(b.events) {
+		t.Errorf("%d alarms in the turn, want the two of its circle", len(b.events))
+	}
+	l.queues = map[string]*laneQueue{}
+}
+
+// With lanes off and no fallback, a session's failure goes back as it always
+// did, with nothing of what ran; another circle's says what ran.
+func TestWithoutLanesAFailureGoesBackAsBefore(t *testing.T) {
+	h := NewHarnessBrain(failingSend{HarnessTurn{ToolCalls: shellCalls(1)}}, "k", "agent", nil)
+	room := circle.With(context.Background(), circle.Circle{Kind: circle.Group, Conversation: "room"})
+	for want, ctx := range map[int]context.Context{0: context.Background(), 1: room} {
+		if _, calls, err := h.ProcessMessageWithheld(ctx, "x", nil, nil); err == nil || len(calls) != want {
+			t.Errorf("%d calls, want %d (%v)", len(calls), want, err)
+		}
 	}
 }

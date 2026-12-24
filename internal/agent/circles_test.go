@@ -131,7 +131,7 @@ func TestAContextBuilderIsToldOnlyToItsCircles(t *testing.T) {
 	}
 	for _, private := range []string{"buildProfileContext", "buildRecentActionsContext", "buildWhereaboutsContext", "buildOrgContext",
 		"buildNewsContext", "buildReviewContext", "operatingContextFor", "buildCommsContext", "buildSessionContext", "recentMemory",
-		"buildProactiveMemoryContext", "buildRelatedMemoryContext", "buildHowtoContext"} {
+		"buildProactiveMemoryContext", "buildRelatedMemoryContext", "buildHowtoContext", "beforeNote", "openNote"} {
 		if mayTell(group, true, private) || mayTell(person, true, private) {
 			t.Errorf("%s is told to another circle", private)
 		}

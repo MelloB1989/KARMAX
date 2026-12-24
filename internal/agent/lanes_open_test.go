@@ -241,6 +241,9 @@ func TestASendIsItsTurnsOnlyWithItsToken(t *testing.T) {
 		if err != nil || len(sends) != 1 || sends[0].Content != "mine" {
 			t.Errorf("the turn is on record as sending %+v %v", sends, err)
 		}
+		if sends, err := r.st.TurnSends("x"); err != nil || len(sends) != 0 {
+			t.Errorf("another agent's turn is on record as sending %+v %v", sends, err)
+		}
 	}
 	r.send(says(operatorChat, "hello"))
 	r.waitTurns(1)

@@ -24,6 +24,9 @@ func (a *Agent) SetCircles(on bool) {
 	a.mu.Unlock()
 }
 
+// Circles reports what SetCircles said.
+func (a *Agent) Circles() bool { return a.circles() }
+
 func (a *Agent) circles() bool {
 	a.mu.RLock()
 	defer a.mu.RUnlock()

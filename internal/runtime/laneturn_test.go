@@ -122,3 +122,22 @@ func TestASessionsSendBelongsToTheTurnOfItsToken(t *testing.T) {
 		t.Errorf("a confined session's token says %+v", b)
 	}
 }
+
+// With lanes on the agents know of circles before they start: what the last run
+// left is sorted by them. Off, nothing is set before the sessions are wired.
+func TestAgentsKnowOfCirclesBeforeTheirLanesLoad(t *testing.T) {
+	for lanes, want := range map[string]bool{"": false, "0s": true} {
+		t.Setenv("KARMAX_COALESCE", lanes)
+		rt := sessionRuntime(t)
+		b := bus.NewLog(rt.store, "test", zap.NewNop())
+		rt.agents, rt.circles = agent.NewRegistry(b, rt.store, zap.NewNop()), &circleHost{}
+		a, err := rt.agents.Register(agent.AgentDef{ID: "a", Provider: "none", Model: "none"}, rt.memory.For("a", ""), nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt.circlesBeforeLanes()
+		if got := a.Circles(); got != want {
+			t.Errorf("lanes %q: knows of circles %v", lanes, got)
+		}
+	}
+}

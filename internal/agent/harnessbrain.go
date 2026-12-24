@@ -172,7 +172,10 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 			return "", harnessRecords(turn.ToolCalls), fmt.Errorf("harness turn failed after %d tool call(s), so it is not run again on the fallback: %w", n, &unfinishedError{err})
 		}
 		if h.fallback == nil {
-			return "", harnessRecords(turn.ToolCalls), err
+			if other {
+				return "", harnessRecords(turn.ToolCalls), err
+			}
+			return "", nil, err
 		}
 		// A request whose turn simply ran out of time is longer than a turn.
 		// A lighter, shorter model will not do in less time what this one
