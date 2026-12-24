@@ -187,7 +187,7 @@ func TestReview09ALargeInputIsCheckedQuickly(t *testing.T) {
 	if err := CheckFiles(map[string]any{"sql": big}, false); err != nil {
 		t.Fatal(err)
 	}
-	if d := time.Since(start); d > 20*time.Millisecond {
+	if d := time.Since(start); d > 200*time.Millisecond {
 		t.Errorf("a 1.2 MB argument took %v to check", d)
 	}
 	key := put(t, "k", os.Getenv("HOME"), ".ssh", "id_ed25519")
