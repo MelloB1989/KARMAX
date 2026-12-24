@@ -3,6 +3,8 @@ package memory
 import (
 	"fmt"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -110,6 +112,13 @@ var genericTags = map[string]bool{
 	"loop": true, "auto": true, "ingest": true, "summary": true, "digest": true,
 }
 
+// saysWhoOrWhere reports a tag that says who a memory came from or in which
+// chat: a filter for later questions, never what the memory is about.
+func saysWhoOrWhere(tag string) bool {
+	tag = strings.ToLower(strings.TrimSpace(tag))
+	return strings.HasPrefix(tag, personPrefix) || strings.HasPrefix(tag, chatPrefix)
+}
+
 // subjectOf picks what a memory is ABOUT, which becomes its filename.
 //
 // The first non-generic tag is the best signal KARMAX carries: its extractor
@@ -119,7 +128,7 @@ var genericTags = map[string]bool{
 func subjectOf(e MemoryEntry) string {
 	for _, t := range e.Tags {
 		t = strings.TrimSpace(t)
-		if t == "" || genericTags[strings.ToLower(t)] {
+		if t == "" || genericTags[strings.ToLower(t)] || saysWhoOrWhere(t) {
 			continue
 		}
 		if s := slugify(t); s != "" {
@@ -176,7 +185,7 @@ func cuesFor(e MemoryEntry) []string {
 		cues = append(cues, s)
 	}
 	for _, t := range e.Tags {
-		if !genericTags[strings.ToLower(strings.TrimSpace(t))] {
+		if !genericTags[strings.ToLower(strings.TrimSpace(t))] && !saysWhoOrWhere(t) {
 			add(t)
 		}
 	}
@@ -221,7 +230,7 @@ const CategoryLog = "log"
 
 // LoopLog is the entry a loop files about one of its runs.
 func LoopLog(loop, line string) MemoryEntry {
-	return MemoryEntry{Role: "assistant", Content: line, Tags: []string{"loop", loop}, Category: CategoryLog}
+	return MemoryEntry{Role: "assistant", Content: line, Tags: []string{"loop", loop}, Category: CategoryLog, Source: Internal("loop:" + loop)}
 }
 
 // IsLoopLog reports an entry filed as a loop's record.
@@ -375,14 +384,51 @@ func AppendSection(existing string, incoming gitloom.NewMemory, at time.Time, lo
 		return out
 	}
 
-	var b strings.Builder
-	b.WriteString(existing)
-	b.WriteString("\n\n## ")
+	return addSection(existing, incoming, at, loc)
+}
+
+func addSection(existing string, incoming gitloom.NewMemory, at time.Time, loc *time.Location) gitloom.NewMemory {
+	body := strings.TrimSpace(incoming.Content)
+	incoming.Content = strings.TrimSpace(existing) + "\n\n## " + sectionHeader(body, at, loc) + "\n\n" + body
+	return incoming
+}
+
+// saidWithin reports a document in whose text a fact from s is already found.
+// For the operator any place will do. Others are told whole facts only, so
+// within a longer one, which may be private, theirs would be withheld from
+// the very people who said it.
+func saidWithin(doc, body string, s Source) bool {
+	if body = strings.TrimSpace(body); !strings.Contains(doc, body) {
+		return false
+	}
+	if s.audience() == AudienceOperator {
+		return true
+	}
+	have := hashesOf(textsOf(doc))
+	return !slices.ContainsFunc(textsOf(body), func(t string) bool { return !have[factHash(t)] })
+}
+
+// partOf is the first document of the one that is its nth part.
+func partOf(path string) (first string, n int) {
+	if m := partRe.FindStringSubmatch(path); m != nil {
+		if n, err := strconv.Atoi(m[2]); err == nil {
+			return m[1] + ".md", n
+		}
+	}
+	return path, 1
+}
+
+var partRe = regexp.MustCompile(`^(.*)-part-(\d+)\.md$`)
+
+// sectionHeader is the header a fact gets in a document of several: its date
+// (none when zero) in loc (nil is UTC), and its first sentence.
+func sectionHeader(body string, at time.Time, loc *time.Location) string {
+	date := ""
 	if !at.IsZero() {
 		if loc == nil {
 			loc = time.UTC
 		}
-		b.WriteString(at.In(loc).Format("2006-01-02") + " — ")
+		date = at.In(loc).Format("2006-01-02") + " — "
 	}
 	title := body
 	if i := strings.IndexAny(title, ".\n"); i > 0 {
@@ -391,13 +437,7 @@ func AppendSection(existing string, incoming gitloom.NewMemory, at time.Time, lo
 	if len(title) > 90 {
 		title = strings.TrimSpace(title[:90]) + "…"
 	}
-	b.WriteString(strings.TrimLeft(strings.ReplaceAll(title, "\n", " "), "#> "))
-	b.WriteString("\n\n")
-	b.WriteString(body)
-
-	out := incoming
-	out.Content = b.String()
-	return out
+	return date + strings.TrimLeft(strings.ReplaceAll(title, "\n", " "), "#> ")
 }
 
 func unionStrings(a, b []string, max int) []string {
@@ -419,7 +459,7 @@ func unionStrings(a, b []string, max int) []string {
 func ToGitLoom(e MemoryEntry, path string, related []string) gitloom.NewMemory {
 	body := strings.TrimSpace(prefixRe.ReplaceAllString(e.Content, ""))
 
-	tags := unionTags(nil, append(append([]string{}, e.Tags...), e.Category))
+	tags := unionTags(nil, slices.Concat(e.Tags, []string{e.Category}, e.Source.tags()))
 
 	m := gitloom.NewMemory{
 		Path:       path,

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/comms/whatsapp"
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -274,7 +275,12 @@ func operatorWhatsAppConfirmed(ch *whatsapp.WhatsAppChannel, target string) func
 		if ch == nil || strings.TrimSpace(target) == "" {
 			return "", errors.New("there is no WhatsApp chat to the operator")
 		}
-		answer, err := ch.SendReplying(ctx, target, text, "")
+		var answer []byte
+		err := comms.Guarded(ctx, comms.Outgoing{Service: "whatsapp", Account: ch.ID(), Target: target, Text: text,
+			Producer: comms.ProducerNotice}, func() (err error) {
+			answer, err = ch.SendReplying(ctx, target, text, "")
+			return err
+		})
 		if err != nil {
 			return "", err
 		}

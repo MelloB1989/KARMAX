@@ -18,7 +18,18 @@ const (
 	PayloadInThread      = "in_thread" // the thread is one of the channel's own, not a quoted message
 	// PayloadSenderUnverified is set when nothing vouches for the sender.
 	PayloadSenderUnverified = "sender_unverified"
+	// PayloadRevision and PayloadRevisionOf mark an edit or a deletion and
+	// name the original message; absent on a new message.
+	PayloadRevision   = "revision"
+	PayloadRevisionOf = "revision_of"
 )
+
+func revisionOf(msg Message) Revision {
+	if msg.Revision.Kind == "" {
+		return Revision{Kind: RevisionNew}
+	}
+	return msg.Revision
+}
 
 // Envelope is a channel's message in the shared shape. The conversation is
 // the chat it arrived in, on the KARMAX channel (account) that received it, so
@@ -48,7 +59,7 @@ func Envelope(ch Channel, msg Message) InboundMessage {
 		AddressedToUs: msg.AddressedToUs,
 		Text:          msg.Content,
 		Attachments:   msg.Attachments,
-		Revision:      Revision{Kind: RevisionNew},
+		Revision:      revisionOf(msg),
 		At:            msg.Timestamp,
 	}
 }
@@ -77,6 +88,10 @@ func envelopePayload(evt bus.Event, in InboundMessage) bus.Event {
 	evt.Payload[PayloadThread] = in.Thread
 	if in.InThread {
 		evt.Payload[PayloadInThread] = true
+	}
+	if in.Revision.Kind != "" && in.Revision.Kind != RevisionNew {
+		evt.Payload[PayloadRevision] = string(in.Revision.Kind)
+		evt.Payload[PayloadRevisionOf] = in.Revision.Of
 	}
 	if in.From.Unverified {
 		// Whatever the adapter's metadata claimed, an unverified sender is
@@ -135,6 +150,9 @@ func InboundFromEvent(evt bus.Event) (InboundMessage, bool) {
 		}
 	default:
 		return InboundMessage{}, false
+	}
+	if k := str(PayloadRevision); k != "" {
+		in.Revision = Revision{Kind: RevisionKind(k), Of: str(PayloadRevisionOf)}
 	}
 	return in, true
 }

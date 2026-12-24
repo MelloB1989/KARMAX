@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/sources/gchat"
 )
 
@@ -397,23 +398,26 @@ func (c *Client) Send(ctx context.Context, account, space, thread, text string) 
 		return Sent{}, fmt.Errorf("space must look like spaces/AAAA, not %q", space)
 	}
 	var out Sent
-	err := c.with(ctx, account, "chat", func(l Login) error {
-		if l.Path == Gws {
-			m, err := c.gwsSend(ctx, l, space, thread, text)
-			out = sentOf(m, space)
-			return err
-		}
-		args := []string{"chat", "messages", "send", space, "--text", text}
-		if thread != "" {
-			args = append(args, "--thread", thread)
-		}
-		var wrapped struct {
-			Message apiMessage `json:"message"`
-		}
-		err := c.gog(ctx, l, "chat messages send", &wrapped, args...)
-		out = sentOf(wrapped.Message, space)
-		return err
-	})
+	err := comms.Guarded(ctx, comms.Outgoing{Service: "gchat", Account: account, Target: space, Thread: thread, Text: text},
+		func() error {
+			return c.with(ctx, account, "chat", func(l Login) error {
+				if l.Path == Gws {
+					m, err := c.gwsSend(ctx, l, space, thread, text)
+					out = sentOf(m, space)
+					return err
+				}
+				args := []string{"chat", "messages", "send", space, "--text", text}
+				if thread != "" {
+					args = append(args, "--thread", thread)
+				}
+				var wrapped struct {
+					Message apiMessage `json:"message"`
+				}
+				err := c.gog(ctx, l, "chat messages send", &wrapped, args...)
+				out = sentOf(wrapped.Message, space)
+				return err
+			})
+		})
 	return out, err
 }
 
@@ -428,33 +432,36 @@ func (c *Client) SendDirect(ctx context.Context, account, to, text string) (Sent
 		return Sent{}, fmt.Errorf("nothing to send")
 	}
 	var out Sent
-	err := c.with(ctx, account, "chat", func(l Login) error {
-		if l.Path == Gog {
-			var wrapped struct {
-				Message apiMessage `json:"message"`
-			}
-			err := c.gog(ctx, l, "chat dm send", &wrapped, "chat", "dm", "send", to, "--text", text)
-			out = sentOf(wrapped.Message, "")
-			return err
-		}
-		var sp struct {
-			Name string `json:"name"`
-		}
-		err := c.gws(ctx, l, "chat find dm", &sp, "chat", "spaces", "findDirectMessage",
-			"--params", jsonArg(map[string]any{"name": "users/" + to}))
-		var ce *cliError
-		if err != nil && errors.As(err, &ce) && ce.gone {
-			err = c.gws(ctx, l, "chat setup dm", &sp, "chat", "spaces", "setup", "--json", jsonArg(map[string]any{
-				"space":       map[string]any{"spaceType": "DIRECT_MESSAGE"},
-				"memberships": []any{map[string]any{"member": map[string]any{"name": "users/" + to, "type": "HUMAN"}}},
-			}))
-		}
-		if err != nil {
-			return err
-		}
-		m, err := c.gwsSend(ctx, l, sp.Name, "", text)
-		out = sentOf(m, sp.Name)
-		return err
-	})
+	err := comms.Guarded(ctx, comms.Outgoing{Service: "gchat", Account: account, Target: to, Text: text},
+		func() error {
+			return c.with(ctx, account, "chat", func(l Login) error {
+				if l.Path == Gog {
+					var wrapped struct {
+						Message apiMessage `json:"message"`
+					}
+					err := c.gog(ctx, l, "chat dm send", &wrapped, "chat", "dm", "send", to, "--text", text)
+					out = sentOf(wrapped.Message, "")
+					return err
+				}
+				var sp struct {
+					Name string `json:"name"`
+				}
+				err := c.gws(ctx, l, "chat find dm", &sp, "chat", "spaces", "findDirectMessage",
+					"--params", jsonArg(map[string]any{"name": "users/" + to}))
+				var ce *cliError
+				if err != nil && errors.As(err, &ce) && ce.gone {
+					err = c.gws(ctx, l, "chat setup dm", &sp, "chat", "spaces", "setup", "--json", jsonArg(map[string]any{
+						"space":       map[string]any{"spaceType": "DIRECT_MESSAGE"},
+						"memberships": []any{map[string]any{"member": map[string]any{"name": "users/" + to, "type": "HUMAN"}}},
+					}))
+				}
+				if err != nil {
+					return err
+				}
+				m, err := c.gwsSend(ctx, l, sp.Name, "", text)
+				out = sentOf(m, sp.Name)
+				return err
+			})
+		})
 	return out, err
 }

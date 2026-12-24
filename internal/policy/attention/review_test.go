@@ -122,8 +122,7 @@ func TestAnExplicitPreferenceLowersANamedAlarmButNotAnApproval(t *testing.T) {
 	if _, err := r.engine.Prefer(PrefSpec{Source: "aws", SubjectKey: "alarm", SubjectValue: "*-staging-*", Level: "routine"}); err != nil {
 		t.Fatal(err)
 	}
-	staging := alarmFiring(at("03:00"))
-	staging.Data = map[string]any{"alarm": "api-staging-5xx"}
+	staging := alarmIn("prod", "api-staging-5xx", at("03:00"))
 	if route := r.engine.Route(throughBus(t, staging)); route.Page || route.Level != Routine {
 		t.Errorf("a staging alarm under \"*-staging-*: routine\" was %+v", route)
 	}

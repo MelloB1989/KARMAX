@@ -13,6 +13,7 @@ import (
 
 	"github.com/MelloB1989/karma/ai"
 	"github.com/MelloB1989/karma/models"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/pkg/connectorkit"
 )
@@ -228,6 +229,28 @@ func (s *Session) currentActor() string {
 type callRecorder struct {
 	mu    sync.Mutex
 	calls []ToolCallRecord
+	// source is where the current turn came from.
+	source memory.Source
+}
+
+// from notes where the turn that starts now came from, by its context.
+func (c *callRecorder) from(ctx context.Context) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.source = memory.SourceFrom(ctx)
+}
+
+// sourced is a tool's context with the turn's source put back.
+func (c *callRecorder) sourced(ctx context.Context) context.Context {
+	if c == nil {
+		return ctx
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return memory.WithSource(ctx, c.source)
 }
 
 func (c *callRecorder) reset() {
@@ -368,6 +391,7 @@ func (s *Session) chat(ctx context.Context, userMessage string, kai engine, turn
 	// Taken from the caller's context, before the model sees anything — never
 	// from a tool argument, or the model could choose whose mailbox it reads.
 	s.setActor(connectorkit.ActorFrom(ctx))
+	s.rec.from(ctx)
 	gate := newStreamGate(s.turnStream())
 	userMessage = CleanContent(userMessage)
 	s.history.Messages = append(s.history.Messages, models.AIMessage{
@@ -1087,8 +1111,9 @@ func karmaxToolToGoFunctionTool(t tools.Tool, rec *callRecorder, actor func() st
 func execTool(ctx context.Context, t tools.Tool, input map[string]any, rec *callRecorder, actor func() string) (string, error) {
 	manifest := t.Manifest()
 	// An engine may hand over a context that is not the caller's (karma's
-	// descends from context.Background()), so put back the one thing the
-	// tool cannot work without.
+	// descends from context.Background()), so put back what a tool needs to
+	// know of the turn.
+	ctx = rec.sourced(ctx)
 	if actor != nil && connectorkit.ActorFrom(ctx) == "" {
 		if who := actor(); who != "" {
 			ctx = connectorkit.WithActor(ctx, who)

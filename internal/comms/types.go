@@ -45,11 +45,21 @@ type Message struct {
 	// in on a channel that checks no token. Such a sender is never the
 	// operator, nor any known person.
 	SenderUnverified bool
+	// Revision says whether this is an edit or a deletion of an earlier
+	// message; zero for a new message.
+	Revision Revision
 	// Done, when set, is called once the manager has handled the message:
 	// nil when it is stored and published (or was already), an error when the
 	// provider must deliver it again. An adapter that acknowledges its
 	// provider only after Done(nil) loses nothing to a crash or a failure.
 	Done func(error) `json:"-"`
+}
+
+// Revisions reports whether an adapter that can tell passes on edits and
+// deletions as revisions of the original (KARMAX_COMMS_REVISIONS=1). Off,
+// they are dropped as before.
+func Revisions() bool {
+	return os.Getenv("KARMAX_COMMS_REVISIONS") == "1"
 }
 
 // DurableAck reports whether inbound messages are acknowledged only once
@@ -303,4 +313,10 @@ func Unsupported(reason string) Support { return Support{Reason: reason} }
 // CapabilityReporter is a channel that declares what it supports.
 type CapabilityReporter interface {
 	Capabilities() map[Capability]Support
+}
+
+// Warner is a channel with standing problems in how it is set up, each a
+// sentence for `karmax status`.
+type Warner interface {
+	Warnings() []string
 }
