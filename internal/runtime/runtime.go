@@ -1630,6 +1630,16 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 		rt.log.Warn("could not reap interrupted turns", zap.Error(err))
 		return
 	}
+	tooOld := map[string][]string{} // headlines, by agent
+	defer func() {
+		for id, heads := range tooOld {
+			if more := len(heads) - 10; more > 0 {
+				heads = append(heads[:10], fmt.Sprintf("and %d more", more))
+			}
+			builtin.PushAppNotification(rt.store, id, "abandoned", "Not taken up again after a restart",
+				fmt.Sprintf("KARMAX stopped while these were open, and they are now too old to act on. Ask again for what you still want:\n%s", strings.Join(heads, "\n")))
+		}
+	}()
 	for _, t := range turns {
 		if t.Status == store.TurnDead {
 			rt.log.Error("giving up on a turn that keeps dying",
@@ -1681,6 +1691,15 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 			rt.log.Info("not resuming a turn that already replied",
 				zap.String("event", t.EventID), zap.String("kind", t.EventKind))
 			_ = rt.store.FinishAgentTurn(t.EventID, store.TurnOK, "")
+			continue
+		}
+		// As old as what the router would still hand over, and no older: an
+		// answer to this morning's message can be worse than none.
+		if age, stale := staleEvent(evt); stale {
+			rt.log.Warn("not resuming a turn too old to act on", zap.String("event", t.EventID),
+				zap.String("kind", t.EventKind), zap.Duration("age", age.Round(time.Minute)))
+			_ = rt.store.FinishAgentTurn(t.EventID, store.TurnFailed, "too old to take up after a restart: "+age.Round(time.Minute).String())
+			tooOld[t.AgentID] = append(tooOld[t.AgentID], "• "+agent.EventHeadline(evt))
 			continue
 		}
 		rt.log.Info("resuming a turn the daemon died during",

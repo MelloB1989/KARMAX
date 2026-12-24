@@ -293,6 +293,9 @@ func turnIsUrgent(evt bus.Event, p policy.Policy) bool {
 	return p.IsUrgent(flagged, s.Urgency)
 }
 
+// EventHeadline is eventHeadline for the runtime's notices.
+func EventHeadline(evt bus.Event) string { return eventHeadline(evt) }
+
 // eventHeadline names an event in one line.
 func eventHeadline(evt bus.Event) string {
 	if src, ok := sources.FromBusEvent(evt); ok {
