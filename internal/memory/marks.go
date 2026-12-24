@@ -507,6 +507,11 @@ func plainWords(s string) []string {
 	return out
 }
 
+// wordForWord reports two notes that are the same but for punctuation and capitals.
+func wordForWord(a, b string) bool {
+	return slices.Equal(plainWords(prefixRe.ReplaceAllString(a, "")), plainWords(prefixRe.ReplaceAllString(b, "")))
+}
+
 // saysAgain reports that every sentence of a note stands in another already,
 // word for word: no word of it is lost if it is not kept.
 func saysAgain(note, held string) bool {
