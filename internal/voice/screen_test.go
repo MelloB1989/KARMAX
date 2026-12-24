@@ -49,6 +49,19 @@ func (b *screenBrain) answered() []Utterance {
 	return append([]Utterance(nil), b.answers...)
 }
 
+// waitAnswered is what the brain was asked, once it was asked anything: the ack
+// goes out just before the brain gets the turn, so right after an ack there may
+// be nothing yet.
+func (b *screenBrain) waitAnswered(t *testing.T) []Utterance {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if got := b.answered(); len(got) > 0 {
+			return got
+		}
+	}
+	return nil
+}
+
 func newScreenBrain() *screenBrain {
 	return &screenBrain{testBrain: testBrain{notices: make(chan Reply, 1), ended: make(chan struct{})}}
 }
@@ -94,7 +107,7 @@ func TestSideTalkIsIgnoredAndCarriedIntoTheNextTurn(t *testing.T) {
 	if m, ok := get(time.Second); !ok || m.Type != "say" || m.For != 2 {
 		t.Fatalf("want the reply to 2, got %+v", m)
 	}
-	got := brain.answered()
+	got := brain.waitAnswered(t)
 	if len(got) != 1 || got[0].Text != "what time is it" || len(got[0].Overheard) != 1 || got[0].Overheard[0] != "psst did you eat" {
 		t.Fatalf("answers = %+v", got)
 	}
@@ -134,7 +147,7 @@ func TestAnUnfinishedTurnWaitsForTheRest(t *testing.T) {
 	if m, ok := get(time.Second); !ok || m.Type != "ack" || m.For != 2 {
 		t.Fatalf("want ack for 2, got %+v", m)
 	}
-	got := brain.answered()
+	got := brain.waitAnswered(t)
 	if len(got) != 1 || got[0].Text != "send the report to Bram and cc me" {
 		t.Fatalf("answers = %+v", got)
 	}
@@ -197,7 +210,7 @@ func TestLateWordsThatChangeNothingDoNotRestartTheAnswer(t *testing.T) {
 			break
 		}
 	}
-	if got := brain.answered(); len(got) != 1 {
+	if got := brain.waitAnswered(t); len(got) != 1 {
 		t.Fatalf("answers = %+v", got)
 	}
 }
@@ -417,7 +430,7 @@ func TestTalkOverASteadyReplyIsNotATurn(t *testing.T) {
 	if m, ok := get(time.Second); !ok || m.Type != "ack" || m.For != 3 {
 		t.Fatalf("want ack for 3, got %+v", m)
 	}
-	got := brain.answered()
+	got := brain.waitAnswered(t)
 	if len(got) < 1 || len(got[0].Overheard) != 1 || got[0].Overheard[0] != "skip the mail part" {
 		t.Fatalf("what was said over the reply must reach the next turn as overheard: %+v", got)
 	}
