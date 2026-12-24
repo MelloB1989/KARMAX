@@ -118,13 +118,36 @@ type Claim struct {
 }
 
 // LastDay is when something that is so until a day ends: with that day, where
-// loc is. It is zero for what is no day.
+// loc is, one second before the first instant of the next day there. It is
+// zero for what is no day. Where a clock change skips midnight the next day
+// starts later than its midnight would ("America/Santiago" on 2026-09-06 at
+// 01:00), and where it repeats an hour at midnight, at the first of the two.
 func LastDay(day string, loc *time.Location) time.Time {
-	t, err := time.ParseInLocation(time.DateOnly, strings.TrimSpace(day), loc)
+	t, err := time.Parse(time.DateOnly, strings.TrimSpace(day)) // the date as written, not as loc moves its midnight
 	if err != nil {
 		return time.Time{}
 	}
-	return t.AddDate(0, 0, 1).Add(-time.Second)
+	if loc == nil {
+		loc = time.UTC
+	}
+	y, m, d := t.Date()
+	next := time.Date(y, m, d+1, 0, 0, 0, 0, loc)
+	want := time.Date(y, m, d+1, 12, 0, 0, 0, time.UTC).Format(time.DateOnly)
+	dayOf := func(x time.Time) string { return x.In(loc).Format(time.DateOnly) }
+	// Clock changes move by minutes, at most a few hours: search by the minute.
+	for range 4 * 60 {
+		if dayOf(next) >= want {
+			break
+		}
+		next = next.Add(time.Minute)
+	}
+	for range 4 * 60 {
+		if dayOf(next.Add(-time.Minute)) < want {
+			break
+		}
+		next = next.Add(-time.Minute)
+	}
+	return next.Add(-time.Second)
 }
 
 // Reading is what a written note comes to: the claims in it, and what becomes
