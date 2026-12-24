@@ -12,6 +12,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/sources"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
+	"github.com/MelloB1989/karmax/pkg/karmahelper"
 )
 
 // A burst too long to be shown whole: the turns that cannot have all of it are
@@ -201,7 +202,7 @@ func TestOnlyNewsIsFolded(t *testing.T) {
 			t.Errorf("%q was folded", w)
 		}
 	}
-	if !strings.Contains(all, "older item(s), from") {
+	if !strings.Contains(all, "older item(s) from") {
 		t.Errorf("nothing is counted:\n%s", all)
 	}
 	if strings.Contains(all, "news 3.") {
@@ -219,7 +220,7 @@ func TestACountOutlivesARestart(t *testing.T) {
 	r.waitScreened(3)
 	r.rebootStopped()
 	r.waitIdle()
-	if all := strings.Join(r.session.turns(), "\n"); !strings.Contains(all, "17 older item(s)") || !strings.Contains(all, "news 19.") {
+	if all := strings.Join(r.session.turns(), "\n"); !strings.Contains(all, "17 older item(s) from ") || !strings.Contains(all, "news 19.") {
 		t.Errorf("after a restart:\n%s", all)
 	}
 }
@@ -254,5 +255,25 @@ func TestASendToTheOperatorIsNamedByItsOwnChannel(t *testing.T) {
 		if len(got) != 1 || strings.HasPrefix(got[0], "sent to you") != you {
 			t.Errorf("by %s: %q", channel, got)
 		}
+	}
+}
+
+// The harness's own shell cannot be refused it, so a turn that may only read
+// does not go there.
+func TestATurnThatMayOnlyReadLeavesTheSessionAlone(t *testing.T) {
+	r := laneAgent(t, "0s", nil)
+	var asked []string
+	h := NewHarnessBrain(r.session, "k", "agent", &brainFunc{f: func(p string) (string, []karmahelper.ToolCallRecord, error) {
+		asked = append(asked, p)
+		return "read", nil, nil
+	}})
+	for _, reading := range []bool{true, false} {
+		ctx := r.a.laneContext(context.Background(), &turnBatch{reading: reading})
+		if _, _, err := h.ProcessMessageWithheld(ctx, "x", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(asked) != 1 || len(r.session.turns()) != 1 {
+		t.Errorf("the session had %d turns and the model behind it %d", len(r.session.turns()), len(asked))
 	}
 }

@@ -306,22 +306,36 @@ func TestDoItStillKnowsWhat(t *testing.T) {
 
 // Nobody works the lanes for a while, and a webhook keeps firing.
 func TestWhatWaitsIsBounded(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
-	defer r.busyWith()()
-	const n = 1500
-	refused := 0
-	for i := range n {
-		if err := r.a.Send(hook(fmt.Sprintf("t%d", i), "tick")); err != nil {
-			refused++
-		}
-	}
-	l := r.a.laneSet()
-	l.mu.Lock()
-	known := len(l.known)
-	l.mu.Unlock()
-	notes, _ := r.st.ListNotifications(5)
-	if refused == 0 && known >= n && len(notes) == 0 {
-		t.Errorf("%d events wait in memory, none refused and nobody told", known)
+	t.Setenv("KARMAX_COALESCE_MAX", "100")
+	for name, event := range map[string]func(i int) bus.Event{
+		"news": func(i int) bus.Event { return hook(fmt.Sprintf("t%d", i), "tick") },
+		"jobs": func(i int) bus.Event {
+			return bus.NewEvent(bus.EventScheduledJob, "a", map[string]any{"job_id": fmt.Sprintf("j%d", i), "prompt": "tick"})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := laneAgent(t, "0s", nil)
+			defer r.busyWith()()
+			for i := range 300 {
+				if err := r.a.Send(event(i)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			l := r.a.laneSet()
+			l.mu.Lock()
+			known := len(l.known)
+			l.mu.Unlock()
+			notes, _ := r.st.ListNotifications(5)
+			if len(notes) != 1 {
+				t.Errorf("told %d times", len(notes))
+			}
+			if name == "news" && known > 101 { // and the one that runs
+				t.Errorf("%d events wait in memory", known)
+			}
+			if name == "jobs" && known < 300 {
+				t.Errorf("jobs were dropped: %d wait", known)
+			}
+		})
 	}
 }
 

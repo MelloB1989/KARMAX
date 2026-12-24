@@ -294,7 +294,9 @@ func (a *Agent) laneContext(ctx context.Context, b *turnBatch) context.Context {
 		return ctx
 	}
 	ctx = karmahelper.WithGuard(ctx, a.guardOf(b))
-	return withSessionUse(ctx, sessionUse{skip: b.past, left: func() { a.leaveSession(b) }})
+	// The harness has a shell of its own that nothing here can refuse it, so a
+	// turn that may only read goes to the model behind it.
+	return withSessionUse(ctx, sessionUse{skip: b.past || b.reading, left: func() { a.leaveSession(b) }})
 }
 
 // enterSession waits for the session on behalf of a chat or an ask. The

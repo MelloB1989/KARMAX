@@ -134,7 +134,7 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		h.mu.Unlock()
 	}
 
-	use, _ := ctx.Value(sessionUseKey{}).(sessionUse)
+	use, lanes := ctx.Value(sessionUseKey{}).(sessionUse)
 	if use.skip && h.fallback != nil {
 		return h.fallback.ProcessMessageWithheld(ctx, userMessage, lent, withhold)
 	}
@@ -152,7 +152,8 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		// gets done twice. What it did goes back with the failure, so the
 		// operator can be told it rather than asked to send it again — or,
 		// for a request, so the work continues as a task (ErrUnfinished).
-		if n := len(turn.ToolCalls); n > 0 {
+		// Without lanes, and with no fallback, it goes back as it always did.
+		if n := len(turn.ToolCalls); n > 0 && (lanes || h.fallback != nil) {
 			return "", harnessRecords(turn.ToolCalls), fmt.Errorf("harness turn failed after %d tool call(s), so it is not run again on the fallback: %w", n, &unfinishedError{err})
 		}
 		if h.fallback == nil {

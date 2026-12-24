@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MelloB1989/karmax/internal/agent"
+	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/identity"
@@ -180,6 +182,41 @@ func TestTheAPIKnowsTheSessionsTokens(t *testing.T) {
 			if w.Code != want {
 				t.Errorf("%s: GET %s: %d %s, want %d", kind, path, w.Code, w.Body, want)
 			}
+		}
+	}
+}
+
+// With lanes on, the session an agent's turns run in has a token of its own, of
+// the work token's rights. With them off it has the work token, as before.
+func TestAnAgentsSessionHasItsOwnTokenOnlyWithLanes(t *testing.T) {
+	rt := sessionRuntime(t)
+	token := func(key string) string {
+		s, _ := strings.CutPrefix(rt.sessionEnv(key, "orchestrator")[1], "KARMAX_API_TOKEN=")
+		return s
+	}
+	for _, off := range []string{"", "soon"} {
+		t.Setenv("KARMAX_COALESCE", off)
+		if token("agent:a") != madeUpWorker {
+			t.Errorf("KARMAX_COALESCE=%q: not the work token", off)
+		}
+	}
+	t.Setenv("KARMAX_COALESCE", "0s")
+	a, b := token("agent:a"), token("agent:b")
+	if a == b || a == madeUpWorker || a == "" || a != token("agent:a") || token("k") != madeUpWorker {
+		t.Error("an agent's session is not told from the others")
+	}
+	if rt.agentOfToken(a) != "a" || rt.agentOfToken(b) != "b" || rt.agentOfToken(madeUpWorker) != "" || rt.agentOfToken("") != "" {
+		t.Error("a token is not its agent's")
+	}
+	srv := api.New("127.0.0.1", 0, madeUpFull, madeUpSession, agent.NewRegistry(nil, nil, zap.NewNop()), nil, nil, nil, &config.KarmaxConfig{}, zap.NewNop())
+	srv.SetTurnTokens(rt.agentOfToken)
+	for tok, want := range map[string]int{a: http.StatusForbidden, "made-up-other": http.StatusUnauthorized} {
+		r := httptest.NewRequest("GET", "/api/access", nil)
+		r.Header.Set("Authorization", "Bearer "+tok)
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, r)
+		if w.Code != want {
+			t.Errorf("GET /api/access: %d, want %d", w.Code, want)
 		}
 	}
 }

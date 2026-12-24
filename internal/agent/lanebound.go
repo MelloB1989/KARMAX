@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +34,8 @@ type folded struct {
 	N     int       `json:"n"`
 	Since time.Time `json:"since"`
 	Until time.Time `json:"until"`
+	// From is where they came from, a few of them.
+	From []string `json:"from,omitempty"`
 }
 
 func (l *lanes) mostInLane() int { return boundOr(l.cfg.MostInLane, laneMostInLane) }
@@ -83,11 +86,12 @@ func mayBeDirect(e bus.Event) bool {
 func (l *lanes) bound(lane string) {
 	type fold struct{ from, into *waiting }
 	var folds []fold
-	oldestTwo := func(qs map[string]*laneQueue) (into, from *waiting) {
+	// What is not screened yet may turn out urgent, so it goes last.
+	oldestTwo := func(qs map[string]*laneQueue, screened bool) (into, from *waiting) {
 		for _, q := range qs {
 			for _, w := range q.events {
 				switch {
-				case !w.isNews():
+				case !w.isNews() || screened && !w.screened:
 				case into == nil || w.pos < into.pos:
 					into, from = w, into
 				case from == nil || w.pos < from.pos:
@@ -104,9 +108,12 @@ func (l *lanes) bound(lane string) {
 	}
 	shrink := func(qs map[string]*laneQueue, n, most int) {
 		for ; n > most; n-- {
-			into, from := oldestTwo(qs)
+			into, from := oldestTwo(qs, true)
 			if from == nil {
-				return // people's messages: they wait
+				into, from = oldestTwo(qs, false)
+			}
+			if from == nil {
+				return // people's messages and jobs: they wait
 			}
 			f := folded{N: 1, Since: from.at, Until: from.at}
 			if from.folded != nil {
@@ -114,6 +121,16 @@ func (l *lanes) bound(lane string) {
 			}
 			if o := into.folded; o != nil {
 				f.N, f.Since, f.Until = f.N+o.N, minTime(f.Since, o.Since), maxTime(f.Until, o.Until)
+			}
+			for _, o := range []*folded{from.folded, into.folded, {From: []string{l.a.fromWhere(from.evt)}}} {
+				if o == nil {
+					continue
+				}
+				for _, where := range o.From {
+					if len(f.From) < 6 && !slices.Contains(f.From, where) {
+						f.From = append(f.From, where)
+					}
+				}
 			}
 			into.folded, from.over = &f, true
 			q := l.queues[from.lane]
@@ -123,15 +140,17 @@ func (l *lanes) bound(lane string) {
 			folds = append(folds, fold{from, into})
 		}
 	}
+	over := all > l.mostInAll()
 	if q := l.queues[lane]; q != nil {
+		over = over || len(q.events) > l.mostInLane()
 		shrink(map[string]*laneQueue{lane: q}, len(q.events), l.mostInLane())
 	}
 	shrink(l.queues, all, l.mostInAll())
-	tell := len(folds) > 0 && !l.full
+	tell := over && !l.full
 	was := l.full
 	if tell {
 		l.full = true
-	} else if l.full && all < l.mostInAll()/2 && len(folds) == 0 && l.longest() < l.mostInLane()/2 {
+	} else if l.full && !over && all < l.mostInAll()/2 && l.longest() < l.mostInLane()/2 {
 		l.full = false
 	}
 	changed := was != l.full
@@ -150,7 +169,7 @@ func (l *lanes) bound(lane string) {
 	if tell {
 		l.log.Warn("too much waits; the oldest news is counted, not read", zap.Int("waiting", all))
 		builtin.PushAppNotification(l.a.store, l.a.def.ID, "alert", "More came in than KARMAX can read",
-			fmt.Sprintf("%d things wait for a turn. From now on the oldest news is folded into one line with a count, until this is over. Your messages, and what people write to you directly, all wait their turn.", all))
+			fmt.Sprintf("%d things wait for a turn. From now on the oldest news is folded into one line with a count, until this is over. Your messages, what people write to you directly, and scheduled jobs all wait their turn.", all))
 	}
 }
 
@@ -197,8 +216,8 @@ func foldedNote(b *turnBatch) string {
 	var s strings.Builder
 	for _, w := range b.events {
 		if f := w.folded; f != nil {
-			fmt.Fprintf(&s, "%d older item(s), from %s to %s, came in faster than they could be read and are not shown. Look where they came from if what is below depends on them.\n\n",
-				f.N, f.Since.Local().Format("Mon 15:04"), f.Until.Local().Format("Mon 15:04"))
+			fmt.Fprintf(&s, "%d older item(s) from %s, %s to %s, came in faster than they could be read and are not shown. Look there if what is below depends on them.\n\n",
+				f.N, strings.Join(f.From, ", "), f.Since.Local().Format("Mon 15:04"), f.Until.Local().Format("Mon 15:04"))
 		}
 	}
 	return s.String()
