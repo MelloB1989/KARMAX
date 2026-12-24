@@ -1125,6 +1125,11 @@ var errStartCut = errors.New("stopped while it started")
 // A turn that has begun to act, or may have, is never run again: it is closed
 // at once and the operator told what it began (cutAfterActing).
 func (a *Agent) failTurn(in turnInput, evt bus.Event, started time.Time, err error) {
+	if !a.actsOnce() {
+		a.finishTurn(evt, store.TurnFailed, err.Error())
+		a.turnFailed(in, evt, started, err)
+		return
+	}
 	if in.set.ctx != nil && in.set.ctx.Err() != nil {
 		if a.cutAfterActing(evt, started) {
 			return
@@ -1157,23 +1162,33 @@ func (a *Agent) cutAfterActing(evt bus.Event, started time.Time) bool {
 		what = "it could not be read: " + err.Error()
 	}
 	a.finishTurn(evt, store.TurnDead, store.CutAfterActing(what))
-	builtin.PushAppNotification(a.store, a.def.ID, "alert", "Stopped in the middle of a task",
+	builtin.PushAppNotification(a.store, a.def.ID, "abandoned", "Stopped in the middle of a task",
 		fmt.Sprintf("KARMAX stopped while it worked on %s (%s), after it had begun: %s. It will not do it again by itself; check what was done, and ask again for the rest.",
 			a.fromWhere(evt), eventHeadline(evt), what))
 	return true
 }
 
-// markingGuard writes down, before it runs, each tool of a turn that does
-// more than read: a turn that has begun one is never run again.
-func (a *Agent) markingGuard(eventID string) karmahelper.Guard {
-	return func(t tools.Tool) error {
-		if m := t.Manifest(); !m.ReadOnly && a.store != nil && eventID != "" {
-			if err := a.store.MarkTurnActed(eventID, m.Name); err != nil {
-				return fmt.Errorf("could not write down that %s begins, so it does not run: %w", m.Name, err)
-			}
-		}
-		return a.mayRun(t)
+// actsOnce decides, in one place, whether a turn cut after it began to act is
+// never run again: with lanes (KARMAX_COALESCE) on. Off, the restart path is
+// main's: what a cut turn did is not written down, and the journal replays it.
+func (a *Agent) actsOnce() bool { return a.laneSet() != nil }
+
+// markActed writes down, before it runs, a tool of a lane's turn that does more
+// than read, under each of the turn's events: a turn that has begun one is
+// never run again. A mark that cannot be written refuses the tool.
+func (a *Agent) markActed(b *turnBatch, t tools.Tool) error {
+	m := t.Manifest()
+	if b == nil || m.ReadOnly || a.store == nil {
+		return nil
 	}
+	ids := make([]string, 0, len(b.events))
+	for _, w := range b.events {
+		ids = append(ids, w.evt.ID)
+	}
+	if err := a.store.MarkBatchActed(b.id, ids, m.Name); err != nil {
+		return fmt.Errorf("could not write down that %s begins, so it does not run: %w", m.Name, err)
+	}
+	return nil
 }
 
 // panicked records a panic while an event was handled.
@@ -1483,9 +1498,6 @@ func (a *Agent) handleTurn(in turnInput) error {
 			turnCtx = WithRequest(turnCtx, req)
 		}
 		turnCtx = WithLateReply(turnCtx, late)
-		if in.batch == nil {
-			turnCtx = karmahelper.WithGuard(turnCtx, a.markingGuard(evt.ID))
-		}
 		turnCtx = a.laneContext(turnCtx, in.batch)
 		turnCtx, leaveMatter := a.matterContext(turnCtx, in.events)
 		turnCtx, unCarry := a.answeringContext(turnCtx, in.events)
@@ -1514,7 +1526,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		//
 		// Bounded because a model that keeps asking instead of acting would
 		// otherwise loop; after the last round it continues with what it has.
-		response, toolCalls = a.loadRequestedTools(set.ctx, set, response, toolCalls, nil)
+		response, toolCalls = a.loadRequestedTools(a.laneContext(set.ctx, in.batch), set, response, toolCalls, nil)
 
 		// Act-evidence guard: weak models fabricate "done" — they claim they
 		// sent/removed/scheduled something while calling zero tools. If the reply
@@ -2169,6 +2181,9 @@ func classifyMemoryCategory(content string) string {
 // ctx is the run the turn was in: a turn of a run that a restart has already
 // replaced says nothing of the new one.
 func (a *Agent) recordEventError(ctx context.Context, err error) int {
+	if !a.actsOnce() {
+		ctx = nil // main's: every error counts, whichever run it was of
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.lastErr = err

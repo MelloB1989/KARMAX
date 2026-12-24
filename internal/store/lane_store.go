@@ -61,6 +61,8 @@ type TurnBatch struct {
 	Attempt         int
 	// StartedAt is when its first attempt began.
 	StartedAt time.Time
+	// Acted is what the turn began that a read does not (MarkBatchActed).
+	Acted string
 }
 
 // Turn send states. A send found unknown after a crash may or may not have
@@ -249,7 +251,7 @@ FROM lane_events WHERE agent_id = ? AND status = 'open' ORDER BY pos, event_id`,
 		return nil, nil, err
 	}
 	rows, err = s.query(`
-SELECT id, agent_id, lanes, event_ids, attempt, started_at FROM turn_batches
+SELECT id, agent_id, lanes, event_ids, attempt, started_at, acted FROM turn_batches
 WHERE agent_id = ? AND status = 'open' ORDER BY started_at, id`, agentID)
 	if err != nil {
 		return nil, nil, err
@@ -260,7 +262,7 @@ WHERE agent_id = ? AND status = 'open' ORDER BY started_at, id`, agentID)
 		var b TurnBatch
 		var lanes, ids string
 		var at int64
-		if err := rows.Scan(&b.ID, &b.AgentID, &lanes, &ids, &b.Attempt, &at); err != nil {
+		if err := rows.Scan(&b.ID, &b.AgentID, &lanes, &ids, &b.Attempt, &at, &b.Acted); err != nil {
 			return nil, nil, err
 		}
 		if err := json.Unmarshal([]byte(ids), &b.EventIDs); err != nil {

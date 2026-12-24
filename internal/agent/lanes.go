@@ -74,6 +74,7 @@ type laneStore interface {
 	SplitTurnBatch(id string, died bool) error
 	ForgetTurnStart(id string) error
 	OpenLanes(agentID string) ([]store.LaneEvent, []store.TurnBatch, error)
+	MarkBatchActed(batchID string, eventIDs []string, what string) error
 	CloseFinishedLanes(agentID string) (int64, error)
 	MoveLaneItem(agentID, from, to string) (int64, error)
 	BeginTurnSend(store.TurnSend) error
@@ -179,6 +180,9 @@ type turnBatch struct {
 	again         bool
 	sends         []store.TurnSend
 	maybeAnswered bool
+	// acted is what a turn the process died during had begun that a read
+	// does not: it is not run again (recover).
+	acted string
 	// outcome is why it needs no second run, "" when it does; unfinished is
 	// what it had said when that was not its answer.
 	outcome, unfinished string
@@ -1273,7 +1277,7 @@ func (l *lanes) readLeft() (*leftOver, error) {
 	}
 	turnOf := map[*waiting]*turnBatch{}
 	for _, row := range batches {
-		b := &turnBatch{id: row.ID, started: row.StartedAt, saved: true, again: true}
+		b := &turnBatch{id: row.ID, started: row.StartedAt, saved: true, again: true, acted: row.Acted}
 		mine := false
 		l.mu.Lock()
 		for _, id := range row.EventIDs {
@@ -1340,10 +1344,14 @@ func (l *lanes) takeUp(left *leftOver, hold bool) {
 	l.armProbe()
 	l.dropStale(left.stale)
 	placed := map[string]bool{}
+	var cut []string
 	for _, b := range left.turns {
 		placed[b.id] = true
-		l.recover(b)
+		if line := l.recover(b); line != "" {
+			cut = append(cut, line)
+		}
 	}
+	l.tellCut(cut)
 	seen := map[string]bool{}
 	for _, w := range left.stale {
 		seen[w.evt.ID] = true
@@ -1414,11 +1422,23 @@ func (l *lanes) dropStale(ws []*waiting) {
 		"KARMAX stopped while these waited, and they are now too old to act on (15 minutes for a message, a day for the rest). Ask again for what you still want:"+heads.String())
 }
 
-// recover decides what becomes of a turn the process died during.
-func (l *lanes) recover(b *turnBatch) {
+// tellCut tells, in one message, of every turn a restart found cut after it had
+// begun to act, each by its own id.
+func (l *lanes) tellCut(lines []string) {
+	if len(lines) == 0 {
+		return
+	}
+	builtin.PushAppNotification(l.a.store, l.a.def.ID, "abandoned", "Stopped in the middle of a task",
+		fmt.Sprintf("KARMAX stopped after it had begun %d turn(s). They will not be done again by themselves; check what was done, and ask again for the rest:\n%s",
+			len(lines), strings.Join(lines, "\n")))
+}
+
+// recover decides what becomes of a turn the process died during. A turn that
+// had begun to act is not run again; what it began is returned, for tellCut.
+func (l *lanes) recover(b *turnBatch) (cut string) {
 	if len(b.events) == 0 {
 		_ = l.st.FinishTurnBatch(b.id, store.LaneDone, "")
-		return
+		return ""
 	}
 	starts := 0
 	for _, w := range b.events {
@@ -1426,7 +1446,13 @@ func (l *lanes) recover(b *turnBatch) {
 	}
 	if b.outcome != "" {
 		l.log.Info("not running a turn again", zap.String("turn", b.id), zap.String("why", b.outcome))
-		if b.unfinished != "" {
+		if b.acted != "" {
+			heads := make([]string, 0, len(b.events))
+			for _, w := range b.events[:min(len(b.events), 10)] {
+				heads = append(heads, l.a.fromWhere(w.evt)+": "+truncateStr(eventHeadline(w.evt), 200))
+			}
+			cut = "• " + strings.Join(heads, "; ") + " (turn " + b.id + ", it had begun: " + b.acted + ")"
+		} else if b.unfinished != "" {
 			heads := make([]string, 0, len(b.events))
 			for _, w := range b.events[:min(len(b.events), 10)] {
 				heads = append(heads, "• "+truncateStr(eventHeadline(w.evt), 200))
@@ -1436,7 +1462,7 @@ func (l *lanes) recover(b *turnBatch) {
 					truncateStr(b.unfinished, 500), strings.Join(heads, "\n")))
 		}
 		l.finish(b, store.LaneDone, b.outcome)
-		return
+		return cut
 	}
 	switch {
 	case len(b.events) > 1 && (starts >= laneSoloAfter || !oneCircle(b.events)):
@@ -1452,7 +1478,7 @@ func (l *lanes) recover(b *turnBatch) {
 			l.enqueue(w)
 		}
 		l.mu.Unlock()
-		return
+		return ""
 	case starts >= laneMaxStarts:
 		w := b.events[0]
 		why := fmt.Sprintf("abandoned after %d turns that never ended", starts)
@@ -1460,7 +1486,7 @@ func (l *lanes) recover(b *turnBatch) {
 		l.finish(b, store.LaneDead, why)
 		builtin.PushAppNotification(l.a.store, l.a.def.ID, "abandoned", "A task was abandoned",
 			fmt.Sprintf("%s: KARMAX stopped %d times while working on it, and will not try again.", eventHeadline(w.evt), starts))
-		return
+		return ""
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -1479,6 +1505,7 @@ func (l *lanes) recover(b *turnBatch) {
 		b.lanes = append(b.lanes, q)
 		q.again = append(q.again, b)
 	}
+	return ""
 }
 
 // readOutcome finds why a turn that was cut off needs no second run, if it does
@@ -1486,6 +1513,10 @@ func (l *lanes) recover(b *turnBatch) {
 // what the turn sent, for the run that follows when neither is so. took is every
 // event it took, open or not: a request a task took over stands for them all.
 func (l *lanes) readOutcome(b *turnBatch, took []string) error {
+	if b.acted != "" {
+		b.outcome = "it had begun " + b.acted
+		return nil
+	}
 	for _, id := range took {
 		if row, ok, err := l.a.store.AgentTurnByEvent(id); err != nil {
 			return err

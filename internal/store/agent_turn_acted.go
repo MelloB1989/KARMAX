@@ -17,6 +17,32 @@ var turnActedMigrations = []string{
 
 func init() { migrations = append(migrations, turnActedMigrations...) }
 
+// MarkBatchActed writes down that an open turn of lanes began what, before it
+// runs, and on the journal's row of each of its events that has one.
+func (s *Store) MarkBatchActed(batchID string, eventIDs []string, what string) error {
+	var had string
+	err := s.queryRow(`SELECT acted FROM turn_batches WHERE id = ? AND status = 'open'`, batchID).Scan(&had)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil // not open: nothing to resume, so nothing to guard
+	} else if err != nil {
+		return fmt.Errorf("read what the turn began: %w", err)
+	}
+	if !slicesHas(strings.Split(had, ", "), what) && len(had) <= 200 {
+		if had != "" {
+			what = had + ", " + what
+		}
+		if _, err := s.exec(`UPDATE turn_batches SET acted = ? WHERE id = ? AND status = 'open'`, what, batchID); err != nil {
+			return fmt.Errorf("write what the turn began: %w", err)
+		}
+	}
+	for _, id := range eventIDs {
+		if err := s.MarkTurnActed(id, what); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // MarkTurnActed writes down that a running turn began what, before it runs.
 func (s *Store) MarkTurnActed(eventID, what string) error {
 	s.mu.Lock()

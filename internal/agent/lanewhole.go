@@ -164,6 +164,9 @@ func (a *Agent) guardOf(b *turnBatch) karmahelper.Guard {
 		if b != nil && b.reading && !t.Manifest().ReadOnly {
 			return errOnlyReading
 		}
-		return a.mayRun(t)
+		if err := a.mayRun(t); err != nil {
+			return err
+		}
+		return a.markActed(b, t)
 	}
 }

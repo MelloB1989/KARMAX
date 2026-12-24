@@ -55,6 +55,8 @@ var laneMigrations = []string{
 		updated_at INT8 NOT NULL
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_turn_sends_batch ON turn_sends(batch_id)`,
+	// What a turn began that a read does not, before it runs (MarkBatchActed).
+	`ALTER TABLE turn_batches ADD COLUMN acted TEXT NOT NULL DEFAULT ''`,
 }
 
 func init() { migrations = append(migrations, laneMigrations...) }

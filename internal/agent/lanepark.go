@@ -294,7 +294,7 @@ func (l *lanes) judged(verdict bool) {
 			l.log.Warn("could not forget that the screener was down", zap.Error(err))
 		}
 		l.log.Info("news is screened again")
-		builtin.PushAppNotification(l.a.store, l.a.def.ID, "alert", "News is screened again",
+		builtin.PushAppNotification(l.a.store, l.a.def.ID, "outage", "News is screened again",
 			"KARMAX screens incoming news again. What waited is taken up, oldest first.")
 	}
 }
@@ -335,7 +335,7 @@ func (l *lanes) watchScreening() {
 			}
 			l.at("screen-down-told")
 			l.log.Warn("news waits unscreened", zap.Int("waiting", n), zap.Duration("quiet", quiet))
-			builtin.PushAppNotification(l.a.store, l.a.def.ID, "alert", "News waits unscreened",
+			builtin.PushAppNotification(l.a.store, l.a.def.ID, "outage", "News waits unscreened",
 				fmt.Sprintf("Nothing has been screened for %s. %d news item(s) wait unscreened, the oldest since %s. None is dropped or counted unread; they are taken up when screening works again.",
 					quiet.Round(time.Minute), n, since.Format("Mon 15:04")))
 		}

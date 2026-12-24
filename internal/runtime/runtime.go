@@ -1781,7 +1781,13 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 	laneCfg, _ := agent.LaneConfigFromEnv()
 	lanesOn := laneCfg != nil
 	tooOld := map[string][]string{} // headlines, by agent
+	cut := map[string][]string{}    // turns cut after they began to act, by agent
 	defer func() {
+		for id, lines := range cut {
+			builtin.PushAppNotification(rt.store, id, "abandoned", "Stopped in the middle of a task",
+				fmt.Sprintf("KARMAX stopped after it had begun %d turn(s). They will not be done again by themselves; check what was done, and ask again for the rest:\n%s",
+					len(lines), strings.Join(lines, "\n")))
+		}
 		for id, heads := range tooOld {
 			if more := len(heads) - 10; more > 0 {
 				heads = append(heads[:10], fmt.Sprintf("and %d more", more))
@@ -1793,15 +1799,19 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 	for _, t := range turns {
 		if t.Status == store.TurnDead && t.Acted != "" {
 			// Begun, so never begun again: the operator decides what is left.
+			// Only the lanes write it (agent.actsOnce), but a row of theirs is
+			// read here whichever way the switch is now.
+			if rt.turnAlreadySpoke(t) {
+				_ = rt.store.FinishAgentTurn(t.EventID, store.TurnOK, "")
+				continue
+			}
 			where, head := t.EventKind, ""
 			var evt bus.Event
 			if a, ok := rt.agents.Get(t.AgentID); ok && json.Unmarshal([]byte(t.EventJSON), &evt) == nil {
-				where, head = a.FromWhere(evt), " ("+agent.EventHeadline(evt)+")"
+				where, head = a.FromWhere(evt), ": "+agent.EventHeadline(evt)
 			}
 			rt.log.Warn("not resuming a turn that had begun to act", zap.String("event", t.EventID), zap.String("acted", t.Acted))
-			builtin.PushAppNotification(rt.store, t.AgentID, "alert", "Stopped in the middle of a task",
-				fmt.Sprintf("KARMAX stopped while it worked on %s%s, after it had begun: %s. It will not do it again by itself; check what was done, and ask again for the rest.",
-					where, head, t.Acted))
+			cut[t.AgentID] = append(cut[t.AgentID], "• "+where+head+" (turn "+t.EventID+", it had begun: "+t.Acted+")")
 			continue
 		}
 		if t.Status == store.TurnDead {

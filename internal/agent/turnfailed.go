@@ -51,7 +51,11 @@ func (a *Agent) tellOperatorTurnFailed(in turnInput, evt bus.Event, started time
 	if evt.Kind != bus.EventCommsMessage || a.commsSend == nil {
 		return
 	}
-	if !in.outlived && in.set.ctx != nil && in.set.ctx.Err() != nil {
+	if !a.actsOnce() {
+		if ctx := a.runCtx(); ctx != nil && ctx.Err() != nil {
+			return // shutting down; the journal replays the turn on restart
+		}
+	} else if !in.outlived && in.set.ctx != nil && in.set.ctx.Err() != nil {
 		return // its run ended: failTurn tells of it in the next, and lanes keep theirs for the next start
 	}
 	if in.acted && len(in.events) > 1 {
