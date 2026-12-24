@@ -398,7 +398,8 @@ func (c *Client) Send(ctx context.Context, account, space, thread, text string) 
 		return Sent{}, fmt.Errorf("space must look like spaces/AAAA, not %q", space)
 	}
 	var out Sent
-	err := comms.Guarded(ctx, comms.Outgoing{Service: "gchat", Account: account, Target: space, Thread: thread, Text: text},
+	err := comms.Guarded(ctx, comms.Outgoing{Service: "gchat", Account: account, Target: space, Thread: thread, Text: text,
+		Check: c.said(account, space, text)},
 		func(ctx context.Context) error {
 			return c.with(ctx, account, "chat", func(l Login) error {
 				if l.Path == Gws {
@@ -419,6 +420,34 @@ func (c *Client) Send(ctx context.Context, account, space, thread, text string) 
 			})
 		})
 	return out, err
+}
+
+// said asks Google Chat whether the account wrote text in a space since a
+// moment.
+func (c *Client) said(account, space, text string) func(context.Context, time.Time) (bool, error) {
+	return func(ctx context.Context, since time.Time) (bool, error) {
+		me, err := c.Me(ctx, account)
+		if err != nil {
+			return false, err
+		}
+		const most = 200
+		ms, err := c.Messages(ctx, account, space, since, most)
+		if err != nil {
+			return false, err
+		}
+		var own []string
+		for _, m := range ms {
+			// One whose sender the path does not give may be ours.
+			if m.Sender == "" || me.User == "" || m.Sender == me.User {
+				own = append(own, m.Text)
+			}
+		}
+		found, err := comms.SaidIn(own, text)
+		if !found && err == nil && len(ms) >= most {
+			err = comms.ErrCannotTell
+		}
+		return found, err
+	}
 }
 
 // SendDirect writes to a person by address, in the DM the account has with
@@ -456,7 +485,7 @@ func (c *Client) SendDirect(ctx context.Context, account, to, text string) (Sent
 					}))
 				}
 				if err != nil {
-					return err
+					return comms.NotSent(err) // the DM was not found: nothing was written yet
 				}
 				m, err := c.gwsSend(ctx, l, sp.Name, "", text)
 				out = sentOf(m, sp.Name)

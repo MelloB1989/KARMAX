@@ -81,6 +81,9 @@ type Manager struct {
 	reviser Reviser // told of edits and deletions (revise.go)
 	run     run     // this process's run, for the send ledger (runs.go)
 
+	checksMu sync.Mutex
+	checks   map[string]keptCheck // how to ask about sends of unknown outcome (once.go)
+
 	unwrittenMu sync.Mutex
 	unwritten   []unwrittenRevision // edits and deletions the store would not take (revise.go)
 
@@ -872,6 +875,12 @@ func IsAnswerProducer(producer string) bool {
 // agent can tell its own answer from a loop post landing in the same chat.
 func (m *Manager) SendFrom(producer, channelID, target, content string) error {
 	return m.sendFrom(context.Background(), producer, channelID, target, content)
+}
+
+// SendAgain is Send under ctx, which carries a repeat asked for (WithRepeat)
+// and the turn that asks.
+func (m *Manager) SendAgain(ctx context.Context, channelID, target, content string) error {
+	return m.sendFrom(context.WithoutCancel(ctx), "", channelID, target, content)
 }
 
 type conversationalKey struct{}

@@ -704,14 +704,14 @@ func (w *WhatsAppChannel) sendText(ctx context.Context, target, content, replyTo
 		target = w.targetChat
 	}
 	if target == "" {
-		return nil, fmt.Errorf("no target specified and no default target_chat configured")
+		return nil, comms.NotSent(fmt.Errorf("no target specified and no default target_chat configured"))
 	}
 
 	// Resolved before sending, so a name matching several people comes back as a
 	// choice the caller can make rather than a send that simply failed.
 	resolved, err := w.resolveTarget(ctx, target)
 	if err != nil {
-		return nil, err
+		return nil, comms.NotSent(err)
 	}
 	target = resolved
 
@@ -839,6 +839,9 @@ func sendFailure(ctx context.Context, what, reason string, err error) error {
 		// wacli's own store was busy, which can be after WhatsApp took the
 		// message (wacli stores it after sending): whether it went is unknown.
 		return fmt.Errorf("%s: %s: %w: %w", what, reason, comms.ErrUnknownOutcome, err)
+	case comms.SendOnce() && reason != "" && comms.LostWords(reason):
+		// The connection went, not the message refused.
+		return fmt.Errorf("%s: %s: %w: %w", what, reason, comms.ErrUnknownOutcome, err)
 	case reason != "":
 		return fmt.Errorf("%s: %s: %w", what, reason, comms.ErrRejected)
 	}
@@ -891,20 +894,20 @@ func (w *WhatsAppChannel) SendFile(ctx context.Context, target, filename string,
 		target = w.targetChat
 	}
 	if target == "" {
-		return fmt.Errorf("no target specified and no default target_chat configured")
+		return comms.NotSent(fmt.Errorf("no target specified and no default target_chat configured"))
 	}
 
 	ext := filepath.Ext(filename)
 	tmpFile, err := os.CreateTemp("", "karmax-wa-*"+ext)
 	if err != nil {
-		return fmt.Errorf("create temp file for whatsapp send: %w", err)
+		return comms.NotSent(fmt.Errorf("create temp file for whatsapp send: %w", err))
 	}
 	tmpPath := tmpFile.Name()
 	defer os.Remove(tmpPath)
 
 	if _, err := tmpFile.Write(data); err != nil {
 		tmpFile.Close()
-		return fmt.Errorf("write temp file for whatsapp send: %w", err)
+		return comms.NotSent(fmt.Errorf("write temp file for whatsapp send: %w", err))
 	}
 	tmpFile.Close()
 
@@ -975,6 +978,9 @@ func (e *PartialSendError) Error() string {
 	return fmt.Sprintf("only %d of %d parts were sent (the rest were not; do not send it all again): %v", e.Sent, e.Total, e.Err)
 }
 func (e *PartialSendError) Unwrap() error { return e.Err }
+
+// PartlySent tells the send guard that some of it is with the recipient.
+func (e *PartialSendError) PartlySent() bool { return true }
 
 func firstNonEmpty(a, b string) string {
 	if a != "" {

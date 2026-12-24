@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/sources/gmail"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
@@ -132,21 +133,22 @@ func (t *mailReplyTool) Manifest() tools.ToolManifest {
 			"shows it as part of the conversation). Pass the message_id answered (or the thread_id, to answer its latest " +
 			"message). It goes to whoever the message asks replies to go to; reply_all also writes to everyone else on " +
 			"it. Plain text, in the operator's own voice. The operator is told afterwards what was sent.",
-		Parameters: json.RawMessage(`{
+		Parameters: comms.RepeatParam("gmail.reply", json.RawMessage(`{
 			"type": "object",
 			"properties": {
-				` + accountParam + `,
-				` + mailIDParams + `,
+				`+accountParam+`,
+				`+mailIDParams+`,
 				"text": {"type": "string", "description": "The reply, plain text. The quoted original is not added."},
 				"reply_all": {"type": "boolean", "description": "Also write to everyone else on the message (default false)."},
 				"cc": {"type": "array", "items": {"type": "string"}, "description": "More addresses to copy."}
 			},
 			"required": ["text"]
-		}`),
+		}`)),
 	}
 }
 
 func (t *mailReplyTool) Execute(ctx context.Context, in map[string]any) (tools.ToolResult, error) {
+	ctx, in = comms.AskedAgain(ctx, "gmail.reply", in)
 	account, err := t.account(ctx, in)
 	if err != nil {
 		return tools.ErrorResult(err), nil
@@ -172,10 +174,10 @@ func (t *mailSendTool) Manifest() tools.ToolManifest {
 		Description: "Send a new email AS THE OPERATOR from one of their Gmail accounts. To answer an email, use " +
 			"gmail.reply instead, which keeps the thread. Plain text, in the operator's own voice. The operator is " +
 			"told afterwards what was sent.",
-		Parameters: json.RawMessage(`{
+		Parameters: comms.RepeatParam("gmail.send", json.RawMessage(`{
 			"type": "object",
 			"properties": {
-				` + accountParam + `,
+				`+accountParam+`,
 				"to": {"type": "array", "items": {"type": "string"}, "description": "Recipients' addresses."},
 				"cc": {"type": "array", "items": {"type": "string"}},
 				"bcc": {"type": "array", "items": {"type": "string"}},
@@ -183,11 +185,12 @@ func (t *mailSendTool) Manifest() tools.ToolManifest {
 				"text": {"type": "string", "description": "The email, plain text."}
 			},
 			"required": ["to", "subject", "text"]
-		}`),
+		}`)),
 	}
 }
 
 func (t *mailSendTool) Execute(ctx context.Context, in map[string]any) (tools.ToolResult, error) {
+	ctx, in = comms.AskedAgain(ctx, "gmail.send", in)
 	account, err := t.account(ctx, in)
 	if err != nil {
 		return tools.ErrorResult(err), nil

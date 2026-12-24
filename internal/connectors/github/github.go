@@ -392,12 +392,14 @@ func callAt(ctx context.Context, base, token, method, path, accept string, body 
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	switch {
 	case resp.StatusCode == http.StatusForbidden && rl.Remaining == 0:
-		return rl, fmt.Errorf("github: rate limit exhausted; it resets at %s",
-			rl.ResetAt.Format(time.RFC3339))
+		return rl, comms.NotSent(fmt.Errorf("github: rate limit exhausted; it resets at %s",
+			rl.ResetAt.Format(time.RFC3339)))
 	case resp.StatusCode == http.StatusUnauthorized:
-		return rl, fmt.Errorf("github: the token was rejected — check it has not expired or been revoked")
+		return rl, comms.NotSent(fmt.Errorf("github: the token was rejected — check it has not expired or been revoked"))
 	case resp.StatusCode == http.StatusNotFound:
-		return rl, fmt.Errorf("github: %s not found, or the token cannot see it", path)
+		return rl, comms.NotSent(fmt.Errorf("github: %s not found, or the token cannot see it", path))
+	case comms.RefusedStatus(resp.StatusCode):
+		return rl, comms.NotSent(fmt.Errorf("github: %s %s: %s", method, path, strings.TrimSpace(string(raw))))
 	case resp.StatusCode < 200 || resp.StatusCode > 299:
 		return rl, fmt.Errorf("github: %s %s: %s", method, path, strings.TrimSpace(string(raw)))
 	}
