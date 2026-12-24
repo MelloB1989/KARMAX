@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	gitloom "github.com/GitLoomHQ/gitloom-go/gitloom"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -175,6 +176,29 @@ func TestTagsBecomeCues(t *testing.T) {
 	}
 	if len(cues) > 5 {
 		t.Errorf("%d cues; GitLoom expects 2-5", len(cues))
+	}
+}
+
+func TestAFactWithCuesKeepsItsTagsAsCues(t *testing.T) {
+	// A how-to's cues replace the derived ones; a fact's cues only lead them.
+	t.Setenv("KARMAX_MEMORY_SKILLS", "")
+	e := entry("relationship", "Omer Haddad runs day-to-day delivery at Contoso. He is the main contact.",
+		[]string{"omer", "contoso"}, 3)
+	e.Cues = []string{"delivery lead"}
+	cues := cuesFor(e)
+	for _, want := range []string{"delivery lead", "omer", "contoso", "Omer Haddad runs day-to-day delivery at Contoso"} {
+		if !slices.Contains(cues, want) {
+			t.Errorf("cues %q lack %q", cues, want)
+		}
+	}
+	if len(cues) > 5 {
+		t.Errorf("%d cues; GitLoom expects 2-5", len(cues))
+	}
+
+	h := e
+	h.Category = CategoryHowto
+	if got := cuesFor(h); !slices.Equal(got, []string{"delivery lead"}) {
+		t.Errorf("a how-to's cues are %q, want only its own", got)
 	}
 }
 

@@ -198,6 +198,7 @@ func runProbe(ctx context.Context, cfgFile, db, dir string, out io.Writer) (err 
 		// Read by karmax-ship, which then keeps the database first.
 		fmt.Fprintln(out, "schema changed")
 	}
+	fmt.Fprintln(out, marksNotApplied)
 	fmt.Fprintf(out, "probe ok: config checked, database copied and migrated, API answered (version %s, install %s)\n", Version, install)
 	return nil
 }

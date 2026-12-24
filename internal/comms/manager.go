@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/MelloB1989/karmax/internal/withheld"
 	"os"
 	"path/filepath"
 	"slices"
@@ -986,6 +987,10 @@ func (m *Manager) PostThreadID(ctx context.Context, channelID, target, thread, c
 		return "", "", fmt.Errorf("no channel %q", channelID)
 	}
 	if t, canThread := entry.channel.(Threader); canThread {
+		if out, named := withheld.Out(content); named {
+			m.log.Warn("a thread post named the code of an approval; it goes with the code masked, and the code is void", zap.String("channel_id", channelID))
+			content = out
+		}
 		p, gerr := m.Begin(ctx, Outgoing{Service: entry.channel.Type(), Account: channelID, Target: target,
 			Thread: thread, Text: content, Producer: producerOf(ctx)})
 		if gerr != nil {
@@ -1199,6 +1204,12 @@ func (m *Manager) send(ctx context.Context, producer, channelID, target, content
 	if strings.TrimSpace(content) == "" {
 		return fmt.Errorf("refusing to send empty message")
 	}
+	// Only the message that asks for an approval may carry its code.
+	if out, named := withheld.Out(content); named {
+		m.log.Warn("a message named the code of an approval; it goes with the code masked, and the code is void",
+			zap.String("channel_id", channelID), zap.String("producer", producer))
+		content = out
+	}
 
 	entry, ok := m.getEntry(channelID)
 	if !ok {
@@ -1324,7 +1335,7 @@ func (m *Manager) deliver(ctx context.Context, entry *channelEntry, producer, ch
 		"karmax_channel_id": channelID,
 		"channel_type":      entry.channel.Type(),
 		"direction":         string(Outbound),
-		"content":           content,
+		"content":           withheld.Mask(content),
 	}))
 
 	return nil
@@ -1391,6 +1402,7 @@ func (m *Manager) recentlySaid(target, content string, notice bool) (string, boo
 }
 
 func truncateForLog(s string) string {
+	s = withheld.Mask(s)
 	if len(s) > 120 {
 		return s[:120] + "…"
 	}

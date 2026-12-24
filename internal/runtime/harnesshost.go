@@ -797,14 +797,35 @@ func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (age
 		// Another person's or a group's: never the operator's session.
 		turn, ran, err := h.circles.send(ctx, key, text, h.prompts[key]+circleBrief(c), c)
 		if !ran {
+			// The paid API may answer: the brain makes a call with no history,
+			// no tools and none of the operator's context.
 			return agent.HarnessTurn{Available: false, Reason: "no session of another circle can run"}, nil
 		}
+		if errors.Is(err, errNobodys) {
+			return agent.HarnessTurn{Available: false, Reason: err.Error(), NoFallback: true}, nil
+		}
 		got, err := harnessTurnOf(turn, err)
-		// Not the agent's fallback either, whatever failed: that is the paid
-		// API, allowed only by harness.circles.api_fallback. The turn fails,
-		// and its lane holds it as it does any failed turn.
-		got.NoFallback = !h.circles.api
-		return got, err
+		if err == nil && got.Available {
+			h.circles.through()
+			return got, nil
+		}
+		// Never the agent's fallback, whatever failed (unavailable, a crash,
+		// a timeout, the quota): that is the operator's session. With the
+		// paid API allowed the brain makes its call without a session; without
+		// it a turn that did nothing yet is answered with the fixed words.
+		if h.circles.api {
+			return got, err
+		}
+		got.NoFallback = true
+		if len(got.ToolCalls) > 0 {
+			return got, err // it acted: its lane holds it as any failed turn
+		}
+		cause := err
+		if cause == nil {
+			cause = errors.New(got.Reason)
+		}
+		h.circles.failed(cause)
+		return agent.HarnessTurn{Available: true, Text: circleCantNow}, nil
 	}
 	prompt := h.prompts[key]
 	if h.matter != nil {
@@ -871,6 +892,7 @@ func (rt *KarmaxRuntime) wireHarnessBrains() {
 	}
 	sender := harnessSenderFor{sup: rt.harness, browser: rt.browserMCPCache, prompts: map[string]string{}, circles: rt.circles, matter: rt.matterSession}
 	for _, a := range rt.agents.List() {
+		a.SetCircles(rt.circles != nil)
 		// No fallback means a declined turn has nowhere to go, and the agent
 		// answers nothing at all. The metered path is worse than the harness;
 		// it is not worse than silence.

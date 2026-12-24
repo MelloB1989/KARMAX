@@ -247,6 +247,9 @@ func (a *Agent) needsSession(ws []*waiting) bool {
 		evts[i] = w.evt
 	}
 	lead := turnInput{events: evts}.lead()
+	if c, on := a.turnCircle(lead); on && !c.Own() {
+		return false // its session is its circle's, never the agent's
+	}
 	if _, cheap := a.cheapBrain(lead); cheap {
 		return false
 	}
@@ -259,6 +262,9 @@ func (a *Agent) takeSession(in turnInput, brain Brain) func() {
 	l := a.laneSet()
 	if in.batch == nil || in.batch.session || in.batch.past || l == nil || brain != a.thinkingBrain() {
 		return func() {}
+	}
+	if c, on := a.turnCircle(in.lead()); on && !c.Own() {
+		return func() {} // it never uses the agent's session, so it never waits for it
 	}
 	in.batch.past = !l.enter(a.ctx, rankOperator, a.sessionWait(brain), in.batch)
 	return func() { l.letGo(in.batch) }

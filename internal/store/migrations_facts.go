@@ -89,6 +89,7 @@ var factsMigrations = []string{
 	`CREATE INDEX IF NOT EXISTS idx_memory_marks_old ON memory_marks(old_doc)`,
 	`CREATE INDEX IF NOT EXISTS idx_memory_marks_new ON memory_marks(new_doc)`,
 	`CREATE INDEX IF NOT EXISTS idx_memory_marks_at ON memory_marks(namespace, at)`,
+	`CREATE INDEX IF NOT EXISTS idx_memory_marks_kind ON memory_marks(namespace, kind, undone)`,
 }
 
 func init() { migrations = append(migrations, factsMigrations...) }

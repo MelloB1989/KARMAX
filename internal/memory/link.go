@@ -178,3 +178,29 @@ func (sp *space) acted(q *question) {
 		}
 	}
 }
+
+// nearSame reports two texts that say the same in nearly the same words: the
+// same numbers, and nine in ten of the words of either in the other.
+func nearSame(a, b string) bool {
+	a, b = prefixRe.ReplaceAllString(a, ""), prefixRe.ReplaceAllString(b, "")
+	if !slices.Equal(numbersIn(a), numbersIn(b)) {
+		return false
+	}
+	x, y := map[string]bool{}, map[string]bool{}
+	for _, w := range wordsIn(a) {
+		x[w] = true
+	}
+	for _, w := range wordsIn(b) {
+		y[w] = true
+	}
+	if len(x) == 0 || len(y) == 0 {
+		return false
+	}
+	both := 0
+	for w := range x {
+		if y[w] {
+			both++
+		}
+	}
+	return 10*both >= 9*len(x) && 10*both >= 9*len(y)
+}

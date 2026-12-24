@@ -4,8 +4,12 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +20,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/work"
 	"github.com/MelloB1989/karmax/internal/work/worktest"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
+	"go.uber.org/zap"
 )
 
 // step is one made-up event, what the model is recorded to have answered about
@@ -103,9 +108,75 @@ type rig struct {
 	agains  []againState
 }
 
+// migrated is an empty store with every migration run, as the file it is.
+var migrated = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "workroute")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "k.db")
+	st, err := store.New("file:"+path+"?_journal_mode=MEMORY&_foreign_keys=on", zap.NewNop())
+	if err != nil {
+		return nil, err
+	}
+	if err := st.Close(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+})
+
+// freshStore is an empty store of the test's own. It is a copy of one that was
+// migrated once, since the migrations took longer than most tests.
+func freshStore(t testing.TB) *store.Store {
+	t.Helper()
+	empty, err := migrated()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return storeOf(t, empty)
+}
+
+// storeOf is a store of the test's own that begins as db. Nothing of it has to
+// survive the machine, so it does not wait for the disk.
+func storeOf(t testing.TB, db []byte) *store.Store {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "k.db")
+	if err := os.WriteFile(path, db, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Escaped: a test's name is in the path, and a # would end it.
+	return worktest.Store(t, "file:"+(&url.URL{Path: path}).EscapedPath()+"?_journal_mode=MEMORY&_synchronous=OFF&_foreign_keys=on&_stmt_cache_size=100")
+}
+
+// dump is the store as it is now, for storeOf.
+func (g *rig) dump() []byte {
+	g.t.Helper()
+	path := filepath.Join(g.t.TempDir(), "dump.db")
+	if _, err := g.st.DB().Exec("VACUUM INTO ?", path); err != nil {
+		g.t.Fatal(err)
+	}
+	db, err := os.ReadFile(path)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return db
+}
+
+// on is a rig for t that goes on from where g was when db was dumped, as a new
+// process does. g is only read.
+func (g *rig) on(t testing.TB, db []byte) *rig {
+	n := &rig{t: t, clock: worktest.NewClock(), log: maps.Clone(g.log), keys: map[string][]int{}, ids: map[int]string{}, mapped: maps.Clone(g.mapped), model: g.model}
+	n.clock.Add(g.clock.Now().Sub(n.clock.Now()))
+	n.st = storeOf(t, db)
+	n.svc = worktest.Open(t, n.st, n.clock)
+	n.restart(Tuned)
+	return n
+}
+
 func newRig(t testing.TB) *rig {
 	g := &rig{t: t, clock: worktest.NewClock(), log: map[string]bus.Event{}, keys: map[string][]int{}, ids: map[int]string{}, mapped: map[string]bool{}, model: "jev-1.14.0"}
-	g.st = worktest.Store(t, ":memory:")
+	g.st = freshStore(t)
 	g.svc = worktest.Open(t, g.st, g.clock)
 	g.restart(Tuned)
 	return g

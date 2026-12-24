@@ -23,6 +23,9 @@ const (
 	Person Kind = "person"
 	// Group: one group, whoever in it speaks, the operator too.
 	Group Kind = "group"
+	// Unknown: a turn that names no chat and that KARMAX did not start
+	// itself. It is nobody's, so it is never answered (OfTurn).
+	Unknown Kind = "unknown"
 )
 
 // Circle is the readers of one session.
@@ -40,6 +43,16 @@ type Circle struct {
 	Event string
 }
 
+// CantNow is what another circle is told when no session of its own can
+// answer it: never the operator's session in its place.
+const CantNow = "Sorry, I can't answer this here right now. I've let them know."
+
+// BareSystem is the system prompt of a call that answers another circle with
+// no session: it is told nothing of the operator.
+const BareSystem = "You are an assistant answering one message for its sender, who is not the person you work for. " +
+	"You have no tools, no files and no earlier conversation. Answer only from what the message and the context with it say; " +
+	"say plainly when you cannot do something, and never claim to have done anything."
+
 // TheOperator is the operator's circle.
 var TheOperator = Circle{Kind: Operator}
 
@@ -51,8 +64,22 @@ var ownInbox = []string{"gmail", "github", "gcal"}
 // it ("dm", "group", "public", or unknown); fromOperator is whether the
 // operator wrote it. A turn that is nobody's chat is the operator's.
 func Of(src memory.Source, audience string, fromOperator bool) Circle {
-	if src.Operator || src.Conversation == "" || slices.Contains(ownInbox, strings.ToLower(src.Channel)) {
+	return OfTurn(src, audience, fromOperator, true)
+}
+
+// OfTurn is Of for a turn that says whether KARMAX started it itself (a
+// timer, a job, a loop, its own route): ours. A turn that names no chat is the
+// operator's only when it is ours; anybody else's is Unknown, never the
+// operator's by absence.
+func OfTurn(src memory.Source, audience string, fromOperator, ours bool) Circle {
+	if src.Operator || slices.Contains(ownInbox, strings.ToLower(src.Channel)) {
 		return TheOperator
+	}
+	if src.Conversation == "" {
+		if ours {
+			return TheOperator
+		}
+		return Circle{Kind: Unknown}
 	}
 	c := Circle{Kind: Person, Conversation: src.Conversation, ByOperator: fromOperator,
 		Source: memory.Source{Channel: src.Channel, Account: src.Account, Chat: src.Chat,
@@ -70,7 +97,7 @@ func (c Circle) Own() bool { return c.Kind == Operator || c.Kind == "" }
 // Key names the circle's session among an agent's: "" for the operator's,
 // whose sessions keep the keys they had.
 func (c Circle) Key() string {
-	if c.Own() {
+	if c.Own() || c.Kind == Unknown {
 		return ""
 	}
 	return string(c.Kind) + ":" + c.Conversation
@@ -97,5 +124,8 @@ func FromSource(ctx context.Context) Circle {
 	if c, ok := From(ctx); ok {
 		return c
 	}
-	return Of(memory.SourceFrom(ctx), "", false)
+	src := memory.SourceFrom(ctx)
+	// A run that names no source at all is KARMAX's own (a timer, a job);
+	// one that names a source but no chat is nobody's.
+	return OfTurn(src, "", false, !src.Known())
 }
