@@ -182,3 +182,41 @@ func TestAConfinedKeyIsConfinedForLife(t *testing.T) {
 		t.Fatalf("args %q", args)
 	}
 }
+
+// What a confined session is started with never names the operator's own
+// config, even if a Session carried it.
+func TestConfinedArgsIgnoreTheOperatorsConfig(t *testing.T) {
+	s := &Session{ID: "x", Confine: &Confine{Home: "/h", MCPConfig: `{"mcpServers":{"karmax":{}}}`, Tools: []string{"mcp__karmax__comms_send"}},
+		MCPConfig: "OPERATORS-MCP", OnlyMCPConfig: "OPERATORS-ONLY", Settings: "OPERATORS-SETTINGS",
+		PluginDirs: []string{"OPERATORS-PLUGIN"}, SkillsDir: "OPERATORS-SKILLS"}
+	args := strings.Join(spawnArgs(s, false, ""), " ")
+	if strings.Contains(args, "OPERATORS-") {
+		t.Fatalf("args %s", args)
+	}
+}
+
+// A confined session is not even tried by the revival of resident sessions.
+func TestReviveDoesNotTryAConfinedSession(t *testing.T) {
+	bin, _, _ := envCLI(t)
+	st := newMemStore()
+	var logged []string
+	sup := homelessSupervisor(t, bin, st, t.TempDir(), func(c *Config) {
+		c.Policies["resident"] = Policy{Resident: true, TurnTimeout: 5e9}
+	})
+	sup.log = logFunc(func(msg string, kv ...any) { logged = append(logged, msg) })
+	conf := &Confine{Home: filepath.Join(t.TempDir(), "g"), MCPConfig: "{}", Tools: []string{"mcp__karmax__comms_send"}}
+	if _, err := sup.SendWith(context.Background(), "agent:a#circle:group/g", "resident", "hello", Options{Confine: conf}); err != nil {
+		t.Fatal(err)
+	}
+	sup.Close("agent:a#circle:group/g")
+	logged = nil
+	sup.ReviveResident(context.Background())
+	if len(logged) != 0 {
+		t.Fatalf("tried: %q", logged)
+	}
+}
+
+type logFunc func(msg string, kv ...any)
+
+func (f logFunc) Info(msg string, kv ...any) { f(msg, kv...) }
+func (f logFunc) Warn(msg string, kv ...any) { f(msg, kv...) }
