@@ -48,7 +48,7 @@ func (a *Agent) tellOperatorTurnFailed(in turnInput, evt bus.Event, started time
 	if evt.Kind != bus.EventCommsMessage || a.commsSend == nil {
 		return
 	}
-	if a.ctx != nil && a.ctx.Err() != nil {
+	if a.runCtx() != nil && a.runCtx().Err() != nil {
 		return // shutting down; the journal replays the turn on restart
 	}
 	if in.acted && len(in.events) > 1 {
