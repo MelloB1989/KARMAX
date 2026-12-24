@@ -477,6 +477,9 @@ func (a *Agent) whatWaits(ws []*waiting) string {
 	return fmt.Sprintf("%d messages are waiting: %s.", len(ws), strings.Join(parts, ", "))
 }
 
+// FromWhere names the chat or the source an event came from.
+func (a *Agent) FromWhere(e bus.Event) string { return a.fromWhere(e) }
+
 // fromWhere names the chat or the source an event came from.
 func (a *Agent) fromWhere(e bus.Event) string {
 	if a.isOperatorMessage(e) {

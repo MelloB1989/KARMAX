@@ -49,4 +49,8 @@ func TestARestartTakesUpNothingTooOldToAnswer(t *testing.T) {
 			t.Errorf("the notice names %q: %v, want %v\n%s", text, !want, want, notes[0].Body)
 		}
 	}
+	// And which chat each was from: the operator's own here, "you".
+	if strings.Count(notes[0].Body, "• you: ") != 2 {
+		t.Errorf("the chats are not named:\n%s", notes[0].Body)
+	}
 }

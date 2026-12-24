@@ -1699,7 +1699,7 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 			rt.log.Warn("not resuming a turn too old to act on", zap.String("event", t.EventID),
 				zap.String("kind", t.EventKind), zap.Duration("age", age.Round(time.Minute)))
 			_ = rt.store.FinishAgentTurn(t.EventID, store.TurnFailed, "too old to take up after a restart: "+age.Round(time.Minute).String())
-			tooOld[t.AgentID] = append(tooOld[t.AgentID], "• "+agent.EventHeadline(evt))
+			tooOld[t.AgentID] = append(tooOld[t.AgentID], "• "+a.FromWhere(evt)+": "+agent.EventHeadline(evt))
 			continue
 		}
 		rt.log.Info("resuming a turn the daemon died during",

@@ -344,3 +344,48 @@ func TestATurnCutOffAfterAnInterimMessageIsTold(t *testing.T) {
 		t.Fatalf("%d turns, told %+v", len(r.session.turns()), notes)
 	}
 }
+
+// Across a restart a message keeps for 15 minutes, as the router's do, and
+// anything else for a day; at the limit exactly it is still acted on. What is
+// dropped is named with its chat.
+func TestARestartDropsAMessageAfterFifteenMinutesAndNamesItsChat(t *testing.T) {
+	for name, c := range map[string]struct {
+		waited time.Duration
+		other  bool // not a message
+		runs   bool
+	}{
+		"a message at the limit":         {waited: laneStaleSaid, runs: true},
+		"off for 20 minutes":             {waited: 20 * time.Minute},
+		"something else, 20 minutes old": {waited: 20 * time.Minute, other: true, runs: true},
+		"something else, a day old":      {waited: laneStale + time.Second, other: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := laneAgent(t, "0s", nil)
+			if err := r.a.Stop(); err != nil {
+				t.Fatal(err)
+			}
+			e := says(operatorChat, "the message that waited")
+			if c.other {
+				e = posted("general", "the message that waited")
+			}
+			r.send(e)
+			r.clock.advance(c.waited)
+			r.restart()
+			r.waitIdle()
+			ran := strings.Contains(strings.Join(r.session.turns(), "\n"), "the message that waited")
+			if ran != c.runs {
+				t.Fatalf("ran: %v", ran)
+			}
+			notes, _ := r.st.ListNotifications(5)
+			if c.runs {
+				if len(notes) != 0 {
+					t.Fatalf("told: %+v", notes)
+				}
+				return
+			}
+			if len(notes) != 1 || !strings.Contains(notes[0].Body, eventHeadline(e)) || !strings.Contains(notes[0].Body, r.a.fromWhere(e)+":") {
+				t.Fatalf("told: %+v", notes)
+			}
+		})
+	}
+}

@@ -41,8 +41,9 @@ const (
 	laneMaxStarts  = 3 // turns one event may start; the runtime's maxTurnAttempts
 	laneCloseWait  = 30 * time.Second
 	laneSendLength = 500
-	laneStale      = 24 * time.Hour // what waited longer is not run, and that is said
-	laneMaxEvents  = 200            // what one turn may take
+	laneStale      = 24 * time.Hour   // what waited longer is not run, and that is said
+	laneStaleSaid  = 15 * time.Minute // the same, for a message: the runtime's commsFreshness
+	laneMaxEvents  = 200              // what one turn may take
 	laneMaxRunes   = 100_000
 )
 
@@ -1149,7 +1150,8 @@ func (l *lanes) readLeft() (*leftOver, error) {
 		w := l.newWaiting(e, at)
 		w.lane, w.item, w.pos, w.screened, w.saved, w.starts = r.Lane, r.Item, r.Pos, r.Screened, true, r.Attempts
 		w.size = promptSize(e)
-		if now.Sub(at) > laneStale {
+		// The row keeps milliseconds: an event at the limit exactly is not over it.
+		if now.Sub(at).Truncate(time.Millisecond) > staleAfter(e) {
 			left.stale = append(left.stale, w)
 			continue
 		}
@@ -1236,8 +1238,19 @@ func (l *lanes) takeUp(left *leftOver, hold bool) {
 	l.unread, l.early, l.mine = false, nil, map[string]bool{}
 }
 
+// staleAfter is how long an event may wait across a restart and still be
+// acted on: as long as the router would still hand it over (staleEvent in
+// the runtime). An answer to this morning's message can be worse than none.
+func staleAfter(e bus.Event) time.Duration {
+	switch e.Kind {
+	case bus.EventCommsMessage, bus.EventAgentMessage, bus.EventSystemCritical:
+		return laneStaleSaid
+	}
+	return laneStale
+}
+
 // dropStale closes what waited so long that acting on it now would be a
-// surprise, and says so.
+// surprise, and says so, naming where each came from.
 func (l *lanes) dropStale(ws []*waiting) {
 	if len(ws) == 0 {
 		return
@@ -1246,12 +1259,15 @@ func (l *lanes) dropStale(ws []*waiting) {
 	for i, w := range ws {
 		l.settle(w, store.LaneDead, "too old to act on")
 		if i < 10 {
-			heads.WriteString("\n• " + truncateStr(eventHeadline(w.evt), 200))
+			heads.WriteString("\n• " + l.a.fromWhere(w.evt) + ": " + truncateStr(eventHeadline(w.evt), 200))
 		}
+	}
+	if n := len(ws) - 10; n > 0 {
+		fmt.Fprintf(&heads, "\nand %d more", n)
 	}
 	l.log.Warn("not acting on events that waited too long", zap.Int("events", len(ws)))
 	builtin.PushAppNotification(l.a.store, l.a.def.ID, "abandoned", fmt.Sprintf("%d thing(s) waited too long and were not handled", len(ws)),
-		"KARMAX had them waiting for more than a day while it was not running this way:"+heads.String())
+		"KARMAX stopped while these waited, and they are now too old to act on (15 minutes for a message, a day for the rest). Ask again for what you still want:"+heads.String())
 }
 
 // recover decides what becomes of a turn the process died during.
