@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,11 +51,14 @@ type Decision struct {
 }
 
 // Reconciler decides what a new fact means for the ones held. It is asked
-// once per write and may use a model. An error means it does not know, and the
-// fact is written as new.
+// once per write and may use a model. An error means it does not know: the
+// fact is written as new, and linked to those it shares most words with.
 type Reconciler interface {
 	Reconcile(ctx context.Context, fact MemoryEntry, held []Candidate) (Decision, error)
 }
+
+// ErrNoJudgement is a Reconciler's error when it has nobody to ask.
+var ErrNoJudgement = errors.New("memory: no model to compare facts with")
 
 // ReconcileConfig says when a decision is acted on. Zero fields take the
 // defaults, which are cautious guesses until they are measured.
@@ -99,9 +103,9 @@ type held struct {
 }
 
 // reconciled applies the decider's answer. done is false when the fact is new
-// and is still to be written.
-func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileConfig, entry MemoryEntry) (saved Saved, done bool, err error) {
-	near := m.near(ctx, entry, cfg.Candidates)
+// and is still to be written, linked to what it may disagree with.
+func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileConfig, entry *MemoryEntry) (saved Saved, done bool, err error) {
+	near := m.near(ctx, *entry, cfg.Candidates)
 	if len(near) == 0 {
 		return Saved{}, false, nil
 	}
@@ -110,10 +114,13 @@ func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileCon
 		shown[i] = Candidate{ID: strconv.Itoa(i + 1), Text: h.fact.text(), OccurredAt: h.at}
 	}
 	dctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
-	d, err := r.Reconcile(dctx, entry, shown)
+	d, err := r.Reconcile(dctx, *entry, shown)
 	cancel()
 	if err != nil {
-		m.log.Warn("memory: could not compare a fact with what is held; keeping it as new", zap.Error(err))
+		if !errors.Is(err, ErrNoJudgement) {
+			m.log.Warn("memory: could not compare a fact with what is held; keeping it as new", zap.Error(err))
+		}
+		link(entry, slices.DeleteFunc(near, func(h held) bool { return matchScore(entry.Content, h.fact.text()) < linkFrom }))
 		return Saved{}, false, nil
 	}
 	i := slices.IndexFunc(shown, func(c Candidate) bool { return c.ID == d.Of })
@@ -126,10 +133,85 @@ func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileCon
 		m.nowSays(of.path, of.fact.text())
 		return Saved{State: SaveSame, Of: of.path, Was: of.fact.text()}, true, nil
 	case (d.Verdict == VerdictUpdates || d.Verdict == VerdictContradicts) && d.P >= cfg.Replace:
-		id, err := m.replace(ctx, of, entry, string(d.Verdict))
+		id, err := m.replace(ctx, of, *entry, string(d.Verdict))
 		return Saved{State: SaveReplaced, ID: id, Of: of.path, Was: of.fact.text()}, true, err
+	case d.Verdict != VerdictNew:
+		link(entry, []held{of}) // too unsure to act on
 	}
 	return Saved{}, false, nil
+}
+
+const (
+	// linkFrom is the share of a new fact's words that a held one must have to
+	// be linked to it without a judgement.
+	linkFrom = 0.5
+	maxLinks = 3
+)
+
+// link relates a new fact to those held in other documents. In its own they
+// stand beside each other already.
+func link(entry *MemoryEntry, to []held) {
+	own := PathFor(*entry, nil)
+	for _, h := range to {
+		if len(entry.Related) < maxLinks && h.path != own && !slices.Contains(entry.Related, h.path) {
+			entry.Related = append(slices.Clone(entry.Related), h.path)
+		}
+	}
+}
+
+// FactsFrom are the facts of the memory at a handle that came only from the
+// sources from approves.
+func (m *Manager) FactsFrom(ctx context.Context, handle string, from func(Source) bool) ([]string, error) {
+	_, facts, err := m.factsFrom(ctx, handle, from)
+	out := make([]string, len(facts))
+	for i, f := range facts {
+		out[i] = f.text()
+	}
+	return out, err
+}
+
+func (m *Manager) factsFrom(ctx context.Context, handle string, from func(Source) bool) (path string, out []docFact, err error) {
+	path, _, _ = strings.Cut(handle, "#")
+	if r, ok, err := m.queuedRow(handle); err != nil {
+		return "", nil, err
+	} else if ok {
+		path = r.Path
+	}
+	e, err := m.load(ctx, path)
+	if err != nil || e == nil {
+		return path, nil, err
+	}
+	known, err := m.factSources([]string{path})
+	if err != nil {
+		return path, nil, err
+	}
+	for _, f := range splitFacts(e.Content) {
+		of := known[docKey(m.namespace, path)][factHash(f.text())]
+		if len(of) > 0 && !slices.ContainsFunc(of, func(s Source) bool { return !from(s) }) {
+			out = append(out, f)
+		}
+	}
+	return path, out, nil
+}
+
+// ReplaceFact puts entry in the place of the fact was in the memory at a
+// handle, whose other facts stay. ErrNotStored when it does not say was.
+func (m *Manager) ReplaceFact(ctx context.Context, handle, was string, entry MemoryEntry) (Saved, error) {
+	if err := m.checkText(&entry); err != nil {
+		return Saved{}, err
+	}
+	path, facts, err := m.factsFrom(ctx, handle, func(Source) bool { return true })
+	if err != nil {
+		return Saved{}, err
+	}
+	i := slices.IndexFunc(facts, func(f docFact) bool { return factHash(f.text()) == factHash(was) })
+	if i < 0 {
+		return Saved{}, fmt.Errorf("%w: %s does not say that any more", ErrNotStored, handle)
+	}
+	entry.Namespace, entry.AgentID = firstNonEmpty(entry.Namespace, m.namespace), firstNonEmpty(entry.AgentID, m.agentID)
+	entry.CreatedAt = time.Now()
+	id, err := m.replace(ctx, held{path: path, fact: facts[i]}, entry, WhyUpdated)
+	return Saved{State: SaveReplaced, ID: id, Of: path, Was: was}, err
 }
 
 // near are the facts held closest to a new one that it may take the place of:

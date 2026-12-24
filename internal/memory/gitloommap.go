@@ -467,7 +467,7 @@ func ToGitLoom(e MemoryEntry, path string, related []string) gitloom.NewMemory {
 		Tags:       tags,
 		Confidence: confidenceFor(e.Importance, e.Pinned),
 		Cues:       cuesFor(e),
-		Related:    related,
+		Related:    unionStrings(related, e.Related, 32),
 	}
 	if at := EventTime(e); !at.IsZero() {
 		// When the memory is ABOUT. Without it a migration stamps six months

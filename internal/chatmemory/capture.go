@@ -1,7 +1,9 @@
 package chatmemory
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -53,7 +55,14 @@ type CaptureConfig struct {
 	// Boundary maps a working directory to its boundary; "" or an error is
 	// unknown. Nil: every fact unknown.
 	Boundary func(ctx context.Context, dir string) (string, error)
-	Now      func() time.Time
+	// Limit bounds a day. State is where the day and what is still to be
+	// written are kept; nil keeps them for as long as the Capturer lives.
+	Limit DayLimit
+	State KV
+	// Alarm is told once on a day that reaches its limit. An error makes it be
+	// told again.
+	Alarm func(CaptureDay) error
+	Now   func() time.Time
 }
 
 // ErrNoModel: without a model nothing is captured and no cursor moves.
@@ -67,9 +76,7 @@ type Capturer struct {
 	mem   CaptureMemory
 	cur   Cursors
 	log   *zap.Logger
-	// left are judged facts whose write failed, by session: they are written
-	// first next time, without asking the model again.
-	left map[string]judged
+	kv    KV
 }
 
 type candidate struct {
@@ -77,10 +84,22 @@ type candidate struct {
 	st Stretch
 }
 
-// judged is what is left to write of one reading of a session.
+// judged is what is still to be written of one reading of a session, and
+// where the reading ended. It is stored before the first write, so that
+// neither a failure nor a restart asks the model again or loses a fact.
 type judged struct {
-	facts []candidate
-	last  Turn
+	Session string       `json:"session"`
+	Facts   []judgedFact `json:"facts"`
+	At      time.Time    `json:"at"`
+	Turn    string       `json:"turn"`
+}
+
+type judgedFact struct {
+	Proposal Proposal `json:"proposal"`
+	Verdict  Verdict  `json:"verdict"`
+	Stretch  string   `json:"stretch"`
+	Boundary string   `json:"boundary,omitempty"`
+	Message  string   `json:"message"` // the last turn of its stretch
 }
 
 // NewCapturer wires a capture pass. mem may be nil for a dry run: nothing is
@@ -101,7 +120,11 @@ func NewCapturer(cfg CaptureConfig, src *SessionSource, model CaptureModel, mem 
 	if log == nil {
 		log = zap.NewNop()
 	}
-	return &Capturer{cfg: cfg, src: src, model: model, mem: mem, cur: cur, log: log, left: map[string]judged{}}
+	cfg.Limit = cfg.Limit.withDefaults()
+	if cfg.State == nil {
+		cfg.State = &memKV{}
+	}
+	return &Capturer{cfg: cfg, src: src, model: model, mem: mem, cur: cur, log: log, kv: cfg.State}
 }
 
 // CaptureCounts are a pass's outcomes. Keep, Until and Drop are the door's
@@ -122,6 +145,7 @@ type Captured struct {
 	Ends     string  `json:"ends,omitempty"`
 	// State is what the write did: memory.SaveState, "note", or "" (none).
 	State string `json:"state,omitempty"`
+	back  bool   // counted and then not written
 }
 
 // Refused is the outcome of a fact the code stopped.
@@ -134,42 +158,91 @@ type CaptureResult struct {
 	Facts    []Captured
 }
 
-// Run reads every paused session once. A session that fails keeps its
-// cursor and is retried next pass; the others go on. The error joins the
-// failures.
+// Run writes what an earlier pass could not, then reads every paused session
+// once. A session that fails keeps its cursor and is retried next pass; the
+// others go on. The error joins the failures. When the day's limit is reached
+// it stops, and reads nothing more that day.
 func (c *Capturer) Run(ctx context.Context) (CaptureResult, error) {
 	var res CaptureResult
 	if c.model == nil {
 		return res, ErrNoModel
 	}
-	chats, err := c.src.Chats(ctx)
-	if err != nil {
+	defer c.alarm()
+	if err := c.mayRead(0); errors.Is(err, errDayFull) {
+		return res, nil
+	} else if err != nil {
 		return res, err
 	}
 	var errs []error
+	failed := func(session string, err error) (stop bool) {
+		if errors.Is(err, errDayFull) {
+			return true
+		}
+		c.log.Warn("capture: session not read; retried next pass", zap.String("session", session), zap.Error(err))
+		errs = append(errs, fmt.Errorf("%s: %w", session, err))
+		return ctx.Err() != nil
+	}
+	left, err := c.stored()
+	if err != nil {
+		return res, err
+	}
+	waits := map[string]bool{}
+	for _, l := range left {
+		if err := c.writeAll(ctx, l, &res); err != nil {
+			waits[l.Session] = true
+			if failed(l.Session, err) {
+				return res, errors.Join(errs...)
+			}
+		}
+	}
+	chats, err := c.src.Chats(ctx)
+	if err != nil {
+		return res, errors.Join(append(errs, err)...)
+	}
 	for _, ch := range chats {
 		if ctx.Err() != nil {
 			errs = append(errs, ctx.Err())
 			break
 		}
-		if err := c.session(ctx, ch, &res); err != nil {
-			c.log.Warn("capture: session not read; retried next pass", zap.String("session", ch.ID), zap.Error(err))
-			errs = append(errs, fmt.Errorf("%s: %w", ch.ID, err))
+		if waits[ch.ID] {
+			continue
+		}
+		if err := c.session(ctx, ch, &res); err != nil && failed(ch.ID, err) {
+			break
 		}
 	}
 	return res, errors.Join(errs...)
 }
 
+// stored are the readings still to be written, oldest first.
+func (c *Capturer) stored() ([]judged, error) {
+	rows, err := c.kv.KVList(leftGroup)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]judged, 0, len(rows))
+	for _, r := range rows {
+		var l judged
+		if err := json.Unmarshal([]byte(r.Value), &l); err != nil {
+			return nil, fmt.Errorf("capture: what is left of %s: %w", r.Key, err)
+		}
+		out = append(out, l)
+	}
+	slices.SortFunc(out, func(a, b judged) int { return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.Session, b.Session)) })
+	return out, nil
+}
+
+func (c *Capturer) keep(l judged) error {
+	raw, err := json.Marshal(l)
+	if err != nil {
+		return err
+	}
+	return c.kv.KVSet(leftGroup, l.Session, string(raw), 0)
+}
+
 // session reads one session's new turns, judges what they hold and writes
 // it, then moves the cursor. Nothing moves until every write is done.
 func (c *Capturer) session(ctx context.Context, ch Chat, res *CaptureResult) error {
-	if l, ok := c.left[ch.ID]; ok {
-		facts, err := c.writeAll(ctx, ch.ID, l)
-		res.add(facts)
-		if err != nil {
-			return err
-		}
-	}
 	var after Cursor
 	if c.cur != nil {
 		got, known, err := c.cur.Get(ch.ID)
@@ -192,10 +265,22 @@ func (c *Capturer) session(ctx context.Context, ch Chat, res *CaptureResult) err
 	}
 	all = firstPart(all, c.cfg.MaxRead)
 	last := all[len(all)-1]
+	stretches := c.stretches(ctx, ch.ID, all)
+	size := 0
+	for _, st := range stretches {
+		for _, t := range st.Turns {
+			size += min(len(t.Text), maxTurn)
+		}
+	}
+	// Before the model is asked: one that always fails is paid for as well.
+	if err := c.mayRead(size); err != nil {
+		return err
+	}
 	res.Sessions++
 
 	var cands []candidate
-	for _, st := range c.stretches(ctx, ch.ID, all) {
+	var out []Captured // what is not kept
+	for _, st := range stretches {
 		ps, err := c.model.Propose(ctx, st)
 		if err != nil {
 			return err
@@ -206,15 +291,16 @@ func (c *Capturer) session(ctx context.Context, ch Chat, res *CaptureResult) err
 				continue
 			}
 			if why := refuse(p, st, c.cfg.Now()); why != "" {
-				res.add([]Captured{{Session: ch.ID, Stretch: st.Key(), Boundary: st.Boundary,
-					Fact: safety.Mask(p.Fact), Outcome: Refused, Reason: why}})
+				out = append(out, Captured{Session: ch.ID, Stretch: st.Key(), Boundary: st.Boundary,
+					Fact: safety.Mask(p.Fact), Outcome: Refused, Reason: why})
 				continue
 			}
 			cands = append(cands, candidate{p, st})
 		}
 	}
+	l := judged{Session: ch.ID, At: last.At, Turn: last.ID}
 	if len(cands) == 0 {
-		return c.move(ch.ID, last)
+		return c.settle(ctx, l, out, res)
 	}
 	ps := make([]Proposal, len(cands))
 	for i, cd := range cands {
@@ -227,7 +313,6 @@ func (c *Capturer) session(ctx context.Context, ch Chat, res *CaptureResult) err
 	if len(vs) != len(ps) {
 		return fmt.Errorf("decision: %d verdicts for %d facts", len(vs), len(ps))
 	}
-	l := judged{last: last}
 	for i, cd := range cands {
 		v := vs[i]
 		switch v.Outcome {
@@ -238,39 +323,64 @@ func (c *Capturer) session(ctx context.Context, ch Chat, res *CaptureResult) err
 		if v.Outcome == Until && cd.p.end().IsZero() {
 			v = Verdict{Outcome: Drop, Reason: "true for a while, with no day it ends"}
 		}
-		if v.Outcome != Drop && len(l.facts) == c.cfg.MaxFacts {
+		if v.Outcome != Drop && len(l.Facts) == c.cfg.MaxFacts {
 			v = Verdict{Outcome: Drop, Reason: "over the limit for one pause"}
 		}
 		if v.Outcome == Drop {
-			res.add([]Captured{{Session: ch.ID, Stretch: cd.st.Key(), Boundary: cd.st.Boundary, Fact: cd.p.Fact, Outcome: Drop, Reason: v.Reason}})
+			out = append(out, Captured{Session: ch.ID, Stretch: cd.st.Key(), Boundary: cd.st.Boundary, Fact: cd.p.Fact, Outcome: Drop, Reason: v.Reason})
 			continue
 		}
-		cd.p.verdict = v
-		l.facts = append(l.facts, cd)
+		f := judgedFact{Proposal: cd.p, Verdict: v, Stretch: cd.st.Key(), Boundary: cd.st.Boundary, Message: cd.st.Turns[len(cd.st.Turns)-1].ID}
+		if cd.p.Unclear {
+			f.Boundary = ""
+		}
+		l.Facts = append(l.Facts, f)
 	}
-	facts, err := c.writeAll(ctx, ch.ID, l)
-	res.add(facts)
-	return err
+	return c.settle(ctx, l, out, res)
+}
+
+// settle ends one reading of a session: what is not kept is counted, and the
+// rest is stored and then written.
+func (c *Capturer) settle(ctx context.Context, l judged, out []Captured, res *CaptureResult) error {
+	if len(l.Facts) > 0 {
+		if err := c.keep(l); err != nil {
+			return err
+		}
+	}
+	res.add(out)
+	if err := c.wrote(out...); err != nil {
+		return err
+	}
+	return c.writeAll(ctx, l, res)
 }
 
 // writeAll writes what is left of one reading, then moves the cursor. On a
-// failure the rest is kept for the next pass.
-func (c *Capturer) writeAll(ctx context.Context, session string, l judged) ([]Captured, error) {
-	var done []Captured
-	for len(l.facts) > 0 {
-		f, err := c.write(ctx, l.facts[0].p, l.facts[0].st, l.last)
-		if err != nil {
-			c.left[session] = l
-			return done, err
+// failure the rest stays stored for the next pass.
+func (c *Capturer) writeAll(ctx context.Context, l judged, res *CaptureResult) error {
+	stored := len(l.Facts) > 0
+	for len(l.Facts) > 0 {
+		if c.mem != nil {
+			if err := c.mayWrite(l.Facts[0].Proposal.Fact); err != nil {
+				return err
+			}
 		}
-		done, l.facts = append(done, f), l.facts[1:]
+		f, err := c.write(ctx, l.Session, l.Facts[0], l.At)
+		if err != nil {
+			return errors.Join(err, c.wrote(Captured{Fact: l.Facts[0].Proposal.Fact, back: true}))
+		}
+		res.add([]Captured{f})
+		l.Facts = l.Facts[1:]
+		if err := errors.Join(c.keep(l), c.wrote(f)); err != nil {
+			return err
+		}
 	}
-	c.left[session] = l
-	if err := c.move(session, l.last); err != nil {
-		return done, err
+	if err := c.move(l.Session, Turn{ID: l.Turn, At: l.At}); err != nil {
+		return err
 	}
-	delete(c.left, session)
-	return done, nil
+	if stored || c.mem != nil {
+		return c.kv.KVDelete(leftGroup, l.Session)
+	}
+	return nil
 }
 
 func (c *Capturer) move(session string, last Turn) error {
@@ -302,7 +412,7 @@ func (r *CaptureResult) add(fs []Captured) {
 			r.Counts.Drop++
 		case Until:
 			r.Counts.Until++
-		default:
+		case Keep:
 			r.Counts.Keep++
 		}
 		if f.State == string(memory.SaveSame) {
@@ -316,6 +426,9 @@ func refuse(p Proposal, st Stretch, now time.Time) string {
 	fact := p.Fact
 	if safety.Mask(fact) != fact || looksSecret(fact) {
 		return "holds a secret"
+	}
+	if len([]rune(fact)) > maxFact {
+		return "too long to be one fact"
 	}
 	if p.Basis != BasisSaid && p.Basis != BasisChecked {
 		return "neither said by the person nor checked"
@@ -371,14 +484,11 @@ func (c *Capturer) stretches(ctx context.Context, session string, turns []Turn) 
 	return out
 }
 
-// write keeps one judged fact.
-func (c *Capturer) write(ctx context.Context, p Proposal, st Stretch, last Turn) (Captured, error) {
-	v := p.verdict
-	out := Captured{Session: st.Session, Stretch: st.Key(), Boundary: st.Boundary, Fact: p.Fact, Outcome: v.Outcome, Reason: v.Reason}
-	if p.Unclear {
-		out.Boundary = ""
-	}
-	at := last.At
+// write keeps one judged fact. Doing it twice, after a crash, keeps it once:
+// a document does not hold the same words twice, nor the record the same note.
+func (c *Capturer) write(ctx context.Context, session string, f judgedFact, at time.Time) (Captured, error) {
+	p, v := f.Proposal, f.Verdict
+	out := Captured{Session: session, Stretch: f.Stretch, Boundary: f.Boundary, Fact: p.Fact, Outcome: v.Outcome, Reason: v.Reason}
 	if at.IsZero() {
 		at = c.cfg.Now()
 	}
@@ -387,8 +497,8 @@ func (c *Capturer) write(ctx context.Context, p Proposal, st Stretch, last Turn)
 	if p.Basis != BasisSaid {
 		person = "assistant"
 	}
-	src := memory.Source{Channel: CaptureChannel, Chat: st.Session, Conversation: CaptureChannel + ":" + st.Session,
-		Person: person, Operator: true, Boundary: out.Boundary, MessageID: st.Turns[len(st.Turns)-1].ID, At: at}
+	src := memory.Source{Channel: CaptureChannel, Chat: session, Conversation: CaptureChannel + ":" + session,
+		Person: person, Operator: true, Boundary: out.Boundary, MessageID: f.Message, At: at}
 	subject := strings.ToLower(strings.TrimSpace(p.Subject))
 	tags := []string{CaptureChannel}
 	if subject != "" {
@@ -399,7 +509,7 @@ func (c *Capturer) write(ctx context.Context, p Proposal, st Stretch, last Turn)
 	if v.Outcome == Until {
 		end := p.end()
 		if !end.After(c.cfg.Now()) {
-			out.Outcome, out.Reason = Drop, "already over"
+			out.Outcome, out.Reason, out.back = Drop, "already over", true
 			return out, nil
 		}
 		e.ExpiresAt = &end
@@ -423,6 +533,6 @@ func (c *Capturer) write(ctx context.Context, p Proposal, st Stretch, last Turn)
 	if err != nil {
 		return out, err
 	}
-	out.State = string(saved.State)
+	out.State, out.back = string(saved.State), saved.State == memory.SaveSame
 	return out, nil
 }

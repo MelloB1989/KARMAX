@@ -28,6 +28,8 @@ type MemoryEntry struct {
 	// Source is where the memory came from. Every writer sets it: see SourceOf,
 	// SourceFrom and Internal. Without one it is the operator's only.
 	Source Source `json:"source,omitzero"`
+	// Related are the memories this one is to be read with.
+	Related []string `json:"related,omitempty"`
 }
 
 type SearchResult struct {

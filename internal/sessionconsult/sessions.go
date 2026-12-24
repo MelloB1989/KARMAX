@@ -52,6 +52,8 @@ type Config struct {
 	TailBytes int64         // how much of a transcript is read (256 KiB)
 	Alive     func(pid int) bool
 	Now       func() time.Time
+	// Cache, when set, spares a List what an earlier one read.
+	Cache *Cache
 }
 
 func (c Config) withDefaults() Config {
@@ -99,6 +101,8 @@ type liveRecord struct {
 // List returns his live sessions and the ones that ended lately, most recent first.
 func List(c Config) []Session {
 	c = c.withDefaults()
+	c.Cache.begin()
+	defer c.Cache.end()
 	paths := transcripts(c)
 	live := liveSessions(c)
 	byID := map[string]bool{}
@@ -115,7 +119,7 @@ func List(c Config) []Session {
 			continue
 		}
 		info, err := os.Stat(f)
-		if err != nil || info.ModTime().Before(cutoff) || programmatic(entrypointOf(f)) {
+		if err != nil || info.ModTime().Before(cutoff) || programmatic(c.Cache.entrypoint(f, info)) {
 			continue
 		}
 		ended = append(ended, Session{ID: id, Status: StatusEnded, Last: info.ModTime(), transcript: f})
@@ -130,7 +134,7 @@ func List(c Config) []Session {
 			break
 		}
 		if s.transcript != "" {
-			if t, err := chatlog.ReadTail(s.transcript, c.TailBytes); err == nil {
+			if t, ok := c.Cache.tail(s.transcript, c.TailBytes); ok {
 				s.tail = t
 			}
 		}
