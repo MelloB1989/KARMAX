@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"github.com/MelloB1989/karmax/internal/withheld"
 	"time"
 )
 
@@ -27,7 +28,7 @@ func (s *Store) CreateNotification(n StoredNotification) error {
 	_, err := s.exec(
 		`INSERT INTO notifications (id, agent_id, kind, title, body, data)
 		 VALUES (?, ?, ?, ?, ?, ?)`,
-		n.ID, n.AgentID, n.Kind, n.Title, n.Body, n.Data,
+		n.ID, n.AgentID, n.Kind, withheld.Mask(n.Title), withheld.Mask(n.Body), withheld.Mask(n.Data),
 	)
 	return err
 }

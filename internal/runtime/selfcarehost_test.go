@@ -417,7 +417,8 @@ func TestThePolicysYesIsNoApprovalOfAShip(t *testing.T) {
 		t.Fatal(err)
 	}
 	keepShown(t, rt.store, *p)
-	res, err := (&proposalDecideTool{store: rt.store, msg: said10("yes", time.Now()), decide: func(p store.StoredProposal, d, n, by string) error { return decide(p.ID, d, n, by) }}).Execute(context.Background(), map[string]any{"id": "chat", "decision": "approve"})
+	// Not known to be off the hard floor: a yes names its code.
+	res, err := (&proposalDecideTool{store: rt.store, msg: said10("yes "+answerCode(*p), time.Now()), decide: func(p store.StoredProposal, d, n, by string) error { return decide(p.ID, d, n, by) }}).Execute(context.Background(), map[string]any{"id": "chat", "decision": "approve"})
 	if err != nil || res.IsError || !approved() {
 		t.Errorf("the operator's yes in their chat does not count: %v %+v", err, res)
 	}

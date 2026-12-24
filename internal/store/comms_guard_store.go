@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/MelloB1989/karmax/internal/withheld"
 	"strings"
 	"time"
 )
@@ -69,7 +70,7 @@ func (s *Store) BlankChannelMessage(channelID string, ids []string, content stri
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	args := []any{content, channelID}
+	args := []any{withheld.Mask(content), channelID}
 	marks := make([]string, len(ids))
 	for i, id := range ids {
 		marks[i] = "?"

@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"github.com/MelloB1989/karmax/internal/withheld"
 	"strings"
 	"time"
 )
@@ -87,7 +88,7 @@ func (s *Store) SaveChannelMessage(msg StoredChannelMessage) error {
 	defer s.mu.Unlock()
 
 	cols, marks := "", ""
-	args := []any{msg.ID, msg.ChannelID, msg.ChannelType, msg.SenderID, msg.SenderName, msg.Direction, msg.Content, msg.ReplyToID, msg.Metadata}
+	args := []any{msg.ID, msg.ChannelID, msg.ChannelType, msg.SenderID, msg.SenderName, msg.Direction, withheld.Stored(msg.Content, msg.Direction == "outbound"), msg.ReplyToID, msg.Metadata}
 	if !msg.CreatedAt.IsZero() {
 		at := msg.CreatedAt.UTC().Truncate(time.Second)
 		cols, marks = ", created_at", ", ?"

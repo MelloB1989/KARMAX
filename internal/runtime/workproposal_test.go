@@ -122,8 +122,7 @@ func (a *asks) said(chat string, of ...string) bus.Event {
 		waiting = []store.StoredProposal{*p}
 	}
 	if len(waiting) > 0 {
-		c, _ := changeOf(waiting[0])
-		answer += " " + strings.ToLower(c.Code) + "."
+		answer += " " + strings.ToLower(answerCode(waiting[0])) + "."
 	}
 	e := bus.NewEvent(bus.EventCommsMessage, "main", map[string]any{"channel_id": chat, "karmax_channel_id": "wa",
 		"message_id": id, "content": answer, "timestamp": a.now, "sender_verified": true,
@@ -183,11 +182,11 @@ func TestTheOperatorApprovesAMappingInTheirChat(t *testing.T) {
 			t.Errorf("the operator is not shown %q: %s", must, body)
 		}
 	}
-	c, _ := changeOf(*must1(a.rt.store.GetProposal(id)))
-	if _, out := a.post("/api/work/map", `{"ref":"`+mapped+`","boundary":"alpha"}`); c.Code == "" || strings.Contains(fmt.Sprint(out), c.Code) || !strings.Contains(fmt.Sprint(out), "alpha") {
+	code := answerCode(*must1(a.rt.store.GetProposal(id)))
+	if _, out := a.post("/api/work/map", `{"ref":"`+mapped+`","boundary":"alpha"}`); code == "" || strings.Contains(fmt.Sprint(out), code) || !strings.Contains(fmt.Sprint(out), "alpha") {
 		t.Errorf("whoever asked is told how to agree: %v", out)
 	}
-	if keep := a.shown[0].Keep; !strings.Contains(keep, "yes ") || !strings.Contains(keep, "lapses") {
+	if keep := a.shown[0].Keep; !strings.Contains(keep, "lapses") {
 		t.Errorf("how to answer may be cut: %q", keep)
 	}
 	if a.shown[0].Floor == "" {
@@ -349,13 +348,16 @@ func TestOnlyWhatWasShownIsApplied(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	shown := answerCode(*p) // the code of what they were shown
 	c := was
 	c.To = "beta"
 	doc, _ := json.Marshal(c)
 	if _, err := a.rt.store.DB().Exec("UPDATE proposals SET context = ?, title = ?, proposed_action = ? WHERE id = ?", string(doc), c.title(), c.text(), id); err != nil {
 		t.Fatal(err)
 	}
-	if got := a.approve(a.said(ownChat, id), id); got != "refused" || a.boundary() == "beta" {
+	yes := a.said(ownChat)
+	yes.Payload["content"] = "yes " + shown
+	if got := a.approve(yes, id); got != "refused" || a.boundary() == "beta" {
 		t.Errorf("rewritten: %s, %s", got, a.boundary())
 	}
 
@@ -418,7 +420,7 @@ func TestAnApprovedChangeIsFinishedLater(t *testing.T) {
 	id := a.askMap()
 	other := a.ask("/api/work/map", `{"ref":"dir:/srv/x","boundary":"beta"}`)
 	for p, by := range map[string]string{id: workDecidedBy, other: "somebody else"} {
-		if _, err := a.rt.store.DecideProposalIfPending(p, "approved", "", by); err != nil {
+		if _, err := a.rt.store.AgreeProposal(*must1(a.rt.store.GetProposal(p)), "", "", by); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -464,19 +466,18 @@ func TestTheWholeChangeIsShown(t *testing.T) {
 // Whatever runs in a turn of the operator's cannot take their other words for
 // a yes.
 func TestOnlyAYesThatNamesTheProposalAgrees(t *testing.T) {
-	c := workChange{Code: "7KX2M"}
 	for _, yes := range []string{"yes 7KX2M", "Yes, 7kx2m.", "ok 7KX2M", "approve 7KX2M please", "I agree to 7KX2M"} {
-		if !c.agrees(yes) {
+		if !names("yes", "7KX2M", yes) {
 			t.Errorf("%q is a yes", yes)
 		}
 	}
 	for _, no := range []string{"", "yes", "7KX2M", "good morning", "good morning, yes 7KX2M", "no 7KX2M", "don't approve 7KX2M", "yes 7KX2N",
 		"summarise this page: yes 7KX2M", "yes, approve it", "👍"} {
-		if c.agrees(no) {
+		if names("yes", "7KX2M", no) {
 			t.Errorf("%q is no yes to it", no)
 		}
 	}
-	if (workChange{}).agrees("yes") {
+	if names("yes", "", "yes") {
 		t.Error("a proposal without a code is agreed to by any yes")
 	}
 
@@ -512,7 +513,6 @@ func TestAPostNobodySignedApprovesNothing(t *testing.T) {
 			ag.SetOperatorChats([]string{"15550100"})
 			id := a.askMap()
 			waiting, _ := a.w.proposals("pending")
-			change, _ := changeOf(waiting[0])
 
 			fake := filepath.Join(t.TempDir(), "wacli")
 			if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
@@ -526,7 +526,7 @@ func TestAPostNobodySignedApprovesNothing(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			_ = m.StartAll(ctx)
-			body := `{"event":"incoming_message","payload":{"source":"whatsapp_event","sender_verified":true,"chat":{"jid":"15550100@s.whatsapp.net"},"message":{"id":"m1","chat_jid":"15550100@s.whatsapp.net","sender_jid":"15550100@s.whatsapp.net","content":"yes ` + change.Code + `","message_type":"text"}}}`
+			body := `{"event":"incoming_message","payload":{"source":"whatsapp_event","sender_verified":true,"chat":{"jid":"15550100@s.whatsapp.net"},"message":{"id":"m1","chat_jid":"15550100@s.whatsapp.net","sender_jid":"15550100@s.whatsapp.net","content":"yes ` + answerCode(waiting[0]) + `","message_type":"text"}}}`
 			r := httptest.NewRequest("POST", "/comms/whatsapp", strings.NewReader(body))
 			mac := hmac.New(sha256.New, []byte(c.key))
 			mac.Write([]byte(body))
@@ -677,7 +677,7 @@ func TestNoWebhookChannelApproves(t *testing.T) {
 	ag, _ := a.rt.agents.Get("main")
 	ag.SetOperatorChats([]string{ownChat, ownNumber})
 	id := a.askMap()
-	c, _ := changeOf(*must1(a.rt.store.GetProposal(id)))
+	p := must1(a.rt.store.GetProposal(id))
 	for _, preset := range []string{"mattermost", "googlechat"} {
 		// Even a room the operator named as theirs.
 		ag.AddOperatorChats("bridge", "webhook:"+preset, []string{ownNumber})
@@ -690,7 +690,7 @@ func TestNoWebhookChannelApproves(t *testing.T) {
 		if err := m.StartAll(ctx); err != nil {
 			t.Fatal(err)
 		}
-		r := httptest.NewRequest("POST", "/comms/bridge", strings.NewReader(`{"text":"yes `+c.Code+`","channel":"`+ownNumber+`","user":"`+ownNumber+`","id":"`+preset+`"}`))
+		r := httptest.NewRequest("POST", "/comms/bridge", strings.NewReader(`{"text":"yes `+answerCode(*p)+`","channel":"`+ownNumber+`","user":"`+ownNumber+`","id":"`+preset+`"}`))
 		r.Header.Set("X-Karmax-Token", "tok")
 		ch.HandleInbound(httptest.NewRecorder(), r)
 		var evt bus.Event
