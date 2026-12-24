@@ -601,6 +601,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		SendFunc:         commsMgr.Send,
 		DefaultChannelID: commsMgr.DefaultChannelID,
 		KnownChannelID:   commsMgr.HasChannel,
+		SentToDefault:    commsMgr.SentToDefault,
 		HeardFromSince:   s.HeardFromSince,
 	})
 	// WhatsApp comes from wacli itself.

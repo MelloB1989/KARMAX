@@ -13,8 +13,10 @@
 //	        url.spaces/BBB: https://chat.googleapis.com/v1/spaces/BBB/messages?…
 //	        inbound_token: s3cret
 //
-// Outbound posts go to the target's webhook URL (a named "url.<target>"
-// setting, a literal https URL, or the default "url"). Inbound messages arrive
+// Outbound posts go only to addresses in these settings: the one the target
+// names ("url.<target>"), else the default "url". An address written as the
+// target is refused unless it is one of them. They must be https; http is
+// accepted to localhost, and a private address with allow_private: "true". Inbound messages arrive
 // on POST /comms/<id> (or settings.inbound_path) and are understood in the
 // preset's shape, or as plain {"text","user","channel","thread"} JSON.
 package webhookchat
@@ -26,13 +28,16 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/comms"
@@ -54,6 +59,9 @@ type Channel struct {
 	id       string
 	preset   string
 	settings map[string]string
+	dests    map[string]destination // where it may post, by id
+	mu       sync.Mutex
+	heard    map[string]bool // chats that wrote here since the start
 	token    string
 	// queryToken lets a post carry the token in its address (?token=), which
 	// proxies and access logs keep. Off, KARMAX_COMMS_REQUIRE_TOKEN=1 refuses
@@ -74,10 +82,10 @@ func New(id string, settings map[string]string, log *zap.Logger) *Channel {
 		preset = PresetGeneric
 	}
 	return &Channel{
-		id: id, preset: preset, settings: settings,
+		id: id, preset: preset, settings: settings, dests: destinations(settings),
 		token:      settings["inbound_token"],
 		queryToken: settings["allow_query_token"] == "true",
-		http:       &http.Client{Timeout: 15 * time.Second},
+		http:       newClient(settings["allow_private"] == "true"),
 		in:         make(chan comms.Message, 64),
 		log:        log,
 	}
@@ -86,6 +94,9 @@ func New(id string, settings map[string]string, log *zap.Logger) *Channel {
 func (c *Channel) ID() string   { return c.id }
 func (c *Channel) Type() string { return "webhook:" + c.preset }
 func (c *Channel) Start(ctx context.Context) error {
+	for _, w := range c.addressWarnings() {
+		c.log.Error("webhook channel has an address that can't be used", zap.String("channel", c.id), zap.String("why", w))
+	}
 	if c.token == "" {
 		if requireToken() {
 			c.log.Error("webhook channel has no inbound_token, so it refuses every post; set one",
@@ -98,9 +109,24 @@ func (c *Channel) Start(ctx context.Context) error {
 	return nil
 }
 
-// Warnings names a missing inbound token: without one, anyone who finds the
-// address can post as anyone.
-func (c *Channel) Warnings() []string {
+// Warnings names what is set up unsafely, or can't be used.
+func (c *Channel) Warnings() []string { return append(c.tokenWarnings(), c.addressWarnings()...) }
+
+// addressWarnings names the addresses that are not posted to, never what they are.
+func (c *Channel) addressWarnings() []string {
+	var out []string
+	for id, d := range c.dests {
+		if d.bad != nil {
+			out = append(out, fmt.Sprintf("%s: nothing is sent there: %v", settingOf(id), d.bad))
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// tokenWarnings names a missing inbound token: without one, anyone who finds
+// the address can post as anyone.
+func (c *Channel) tokenWarnings() []string {
 	if c.token != "" {
 		if c.queryToken {
 			return []string{"allow_query_token: the inbound token may travel in the address, where proxies and logs keep it"}
@@ -170,26 +196,6 @@ func (c *Channel) Configured() bool {
 	return false
 }
 
-// urlFor resolves a target to the webhook URL that posts there.
-func (c *Channel) urlFor(target string) (string, error) {
-	target = strings.TrimSpace(target)
-	if strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "http://") {
-		return target, nil
-	}
-	if target != "" {
-		if u := c.settings["url."+target]; u != "" {
-			return u, nil
-		}
-		if u := c.settings["url."+strings.TrimPrefix(target, "#")]; u != "" {
-			return u, nil
-		}
-	}
-	if u := c.settings["url"]; u != "" {
-		return u, nil
-	}
-	return "", &comms.UnresolvedTargetError{Target: target, Reason: "no webhook url configured for it"}
-}
-
 func (c *Channel) Send(ctx context.Context, target, content string) error {
 	space, thread := splitThread(target)
 	_, err := c.post(ctx, space, thread, content)
@@ -228,25 +234,32 @@ func (c *Channel) post(ctx context.Context, target, thread, content string) (str
 	if err != nil {
 		return "", err
 	}
-	body, threadID, u := c.render(u, target, thread, content)
+	body, threadID, to := c.render(u.String(), target, thread, content)
 	for _, chunk := range body {
 		b, _ := json.Marshal(chunk)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(b))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, to, bytes.NewReader(b))
 		if err != nil {
-			return "", err
+			return "", withoutURL(err)
 		}
 		req.Header.Set("Content-Type", "application/json; charset=UTF-8")
 		resp, err := c.http.Do(req)
+		if errors.Is(err, errAddress) {
+			return "", fmt.Errorf("%s: the webhook address was %w: %w", c.id, withoutURL(err), comms.ErrRejected)
+		}
 		if err != nil {
 			// The request may have reached the platform before the
 			// connection failed: whether it posted is unknown.
-			return "", fmt.Errorf("%s: %w: %w", c.id, comms.ErrUnknownOutcome, err)
+			return "", fmt.Errorf("%s: %w: %w", c.id, comms.ErrUnknownOutcome, withoutURL(err))
 		}
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 		if resp.StatusCode/100 != 2 {
-			return "", sendError(c.id, resp, raw)
+			return "", sendError(c.id, resp, []byte(scrub(string(raw), req.URL)))
 		}
+	}
+	if fallback, reply := c.FallsBack(target); fallback && !reply {
+		c.log.Warn("a target is not configured, so the message went to the default chat",
+			zap.String("channel", c.id), zap.String("target", target))
 	}
 	return threadID, nil
 }
@@ -257,6 +270,9 @@ func (c *Channel) post(ctx context.Context, target, thread, content string) (str
 func sendError(channel string, resp *http.Response, raw []byte) error {
 	why := fmt.Sprintf("%s: webhook answered HTTP %d: %s", channel, resp.StatusCode, strings.TrimSpace(string(raw)))
 	switch {
+	case resp.StatusCode/100 == 3:
+		// Some platforms take the post and then redirect, so it may be there.
+		why = fmt.Sprintf("%s: webhook answered HTTP %d, a redirect KARMAX does not follow", channel, resp.StatusCode)
 	case resp.StatusCode == http.StatusTooManyRequests:
 		after := time.Minute
 		if s, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && s > 0 {
@@ -321,7 +337,7 @@ func (c *Channel) render(u, target, thread, content string) ([]map[string]any, s
 		return []map[string]any{{"text": strings.ReplaceAll(content, "\n", "  \n")}}, "", u
 	}
 	m := map[string]any{"text": content, "channel": c.id}
-	if target != "" && !strings.HasPrefix(target, "http") {
+	if target != "" && !looksLikeAddress(target) {
 		m["target"] = target
 	}
 	if thread != "" {
@@ -397,6 +413,7 @@ func (c *Channel) HandleInbound(w http.ResponseWriter, r *http.Request) {
 	}
 	// Nothing vouches for the sender of a post to a channel with no token.
 	msg.SenderUnverified = c.token == ""
+	c.hear(msg.ChannelID)
 	var handled chan error
 	if comms.DurableAck() {
 		handled = make(chan error, 1)

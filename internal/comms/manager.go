@@ -167,7 +167,31 @@ func (m *Manager) sendAlert(channelID, target, content string) error {
 		m.log.Error("refusing an alert to a chat that is not the operator's", zap.String("channel_id", channelID))
 		return fmt.Errorf("refusing an alert on channel %s: the target is not an operator chat", channelID)
 	}
+	if fallback, _ := m.fallsBack(channelID, target); fallback {
+		// The default chat may have other readers.
+		m.log.Error("refusing an alert that would go to the channel's default chat, not to the operator's; configure its url",
+			zap.String("channel_id", channelID))
+		return fmt.Errorf("refusing an alert on channel %s: the operator's chat has no address there", channelID)
+	}
 	return m.send(context.Background(), ProducerSystem, channelID, target, content, false)
+}
+
+func (m *Manager) fallsBack(channelID, target string) (fallback, reply bool) {
+	entry, ok := m.getEntry(channelID)
+	if !ok {
+		return false, false
+	}
+	if f, can := entry.channel.(Fallbacker); can {
+		return f.FallsBack(target)
+	}
+	return false, false
+}
+
+// SentToDefault reports that a message to target went to the channel's default
+// chat, because target is not configured and the message is no reply to it.
+func (m *Manager) SentToDefault(channelID, target string) bool {
+	fallback, reply := m.fallsBack(channelID, target)
+	return fallback && !reply
 }
 
 // isOperatorTarget reports whether a send target is the operator (so it should
