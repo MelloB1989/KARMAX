@@ -61,6 +61,7 @@ type Server struct {
 	loopHealth   func() (any, error)                                                                                                      // injected: per-loop run health
 	systemHealth func() (any, error)                                                                                                      // injected: what went wrong lately
 	chatTurn     func(ctx context.Context, conversationID, message string, opts ChatTurnOptions, onEvent func(ChatEvent)) (string, error) // injected: run one watched harness turn
+	chatCommand  func(message string) (string, bool)
 	// registryCache holds the public loop registry's index for a few minutes
 	// at a time — see internal/loopregistry.IndexCache and loops_registry.go.
 	registryCache *loopregistry.IndexCache
@@ -191,6 +192,12 @@ func (s *Server) SetListLoops(fn func() []LoopInfo) { s.listLoops = fn }
 // needs to import the harness for it.
 func (s *Server) SetChatTurn(fn func(ctx context.Context, conversationID, message string, opts ChatTurnOptions, onEvent func(ChatEvent)) (string, error)) {
 	s.chatTurn = fn
+}
+
+// SetChatCommand installs what answers a chat message in code, before any
+// model reads it. It gets only what the operator wrote in the app.
+func (s *Server) SetChatCommand(fn func(message string) (reply string, handled bool)) {
+	s.chatCommand = fn
 }
 
 // New builds the API server. token (from KARMAX_API_TOKEN) gates everything
@@ -484,6 +491,16 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if ag == nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "no agent available"})
 		return
+	}
+
+	if s.chatCommand != nil && strings.TrimSpace(req.As) == "" {
+		if reply, ok := s.chatCommand(req.Message); ok {
+			aid := ag.Def().ID
+			_ = s.store.AppendAppMessage(store.StoredAppMessage{ID: uuid.New().String(), AgentID: aid, Role: "user", Content: req.Message})
+			_ = s.store.AppendAppMessage(store.StoredAppMessage{ID: uuid.New().String(), AgentID: aid, Role: "assistant", Content: reply})
+			writeJSON(w, http.StatusOK, map[string]any{"reply": reply, "agent": aid})
+			return
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)

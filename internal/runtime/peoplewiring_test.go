@@ -139,7 +139,7 @@ func TestNewJudgesBySenderWhenTheSwitchIsOn(t *testing.T) {
 	if !alone(t) {
 		return
 	}
-	rt, err := built(t, map[string]string{"WHATSAPP_OPERATOR_CHATS": installOperator + "," + testGroup, "WHATSAPP_WEBHOOK_SECRET": "s3cret", "KARMAX_PEOPLE": "on"})
+	rt, err := built(t, map[string]string{"WHATSAPP_OPERATOR_CHATS": installOperator + "," + testGroup, "WHATSAPP_WEBHOOK_SECRET": "s3cret", "KARMAX_PEOPLE": "on"}, wroteBefore(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,6 +160,21 @@ func TestNewJudgesBySenderWhenTheSwitchIsOn(t *testing.T) {
 	if owner, ok, err := rt.store.HandleOwner("whatsapp", "", identity.Bare(testOutsider)); err != nil || !ok || owner.PersonID != asha.ID {
 		t.Errorf("a routed message taught nothing: %+v %v %v", owner, ok, err)
 	}
+	// A message under an internal id nobody knows is told: it may be a lock-out.
+	_ = rt.routeToAgent(wrote("whatsapp", "wa", "77@lid", "77@lid"))
+	if open, _ := OpenSetupNotices(rt.store); !strings.Contains(strings.Join(open, " "), "77@lid") {
+		t.Errorf("a possible lock-out is not told: %v", open)
+	}
+	// The operator's own direct message decides a proposal, before any model.
+	_, key := proposal(t, rt.store, "U0ONE")
+	confirm := wrote("whatsapp", "wa", ownJID, ownJID)
+	confirm.Payload["content"] = "confirm " + key
+	if err := rt.routeToAgent(confirm); err != nil {
+		t.Error(err)
+	}
+	if owner, ok, _ := rt.store.HandleOwner("slack", "", "U0ONE"); !ok || owner.Verified != "operator" {
+		t.Errorf("the command reached nobody: %+v", owner)
+	}
 }
 
 func TestNewRefusesToStartWithNobodyAsTheOperator(t *testing.T) {
@@ -168,5 +183,74 @@ func TestNewRefusesToStartWithNobodyAsTheOperator(t *testing.T) {
 	}
 	if _, err := built(t, map[string]string{"KARMAX_PEOPLE": "on"}); !errors.Is(err, identity.ErrNoOperator) {
 		t.Errorf("started, or failed for another reason: %v", err)
+	}
+}
+
+// wroteBefore is an install where a direct message of the operator's was seen
+// under their number.
+func wroteBefore(t *testing.T) func(*store.Store) {
+	return func(s *store.Store) {
+		p, err := identity.NewPeople(identity.ModeShadow, identity.New("", []string{installOperator}), s, zap.NewNop())
+		if err != nil {
+			t.Fatal(err)
+		}
+		own := installOperator + "@s.whatsapp.net"
+		if err := p.NoteWhatsApp(own, own); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A configured number may be written for people, and what is wrong or unnamed
+// in the setup is told in the app.
+func TestNewTellsWhatIsWrongInTheSetup(t *testing.T) {
+	if !alone(t) {
+		return
+	}
+	rt, err := built(t, map[string]string{"WHATSAPP_OPERATOR_CHATS": "+1 (555) 000-1111"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := "15550001111@s.whatsapp.net"
+	if !rt.fromOperator(wrote("whatsapp", "wa", own, own)) || !rt.who.IsOperator(own) || operatorChatOf(rt.operatorChats, "") != "15550001111" {
+		t.Errorf("a number written with spaces is not theirs: %v", rt.operatorChats)
+	}
+	open, err := OpenSetupNotices(rt.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(open, "\n")
+	for _, want := range []string{"WHATSAPP_WEBHOOK_SECRET", "no longer sent on team"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("nothing told about %q: %s", want, all)
+		}
+	}
+	if told, _ := rt.store.ListNotifications(20); len(told) != len(open) {
+		t.Errorf("%d in the app, %d open", len(told), len(open))
+	}
+}
+
+func TestNewTellsWhyItRefusesToStart(t *testing.T) {
+	if !alone(t) {
+		return
+	}
+	var path string
+	_, err := built(t, map[string]string{"WHATSAPP_OPERATOR_CHATS": installOperator, "WHATSAPP_WEBHOOK_SECRET": "s3cret", "KARMAX_PEOPLE": "on"},
+		func(*store.Store) { path = os.Getenv("HOME") })
+	if !errors.Is(err, identity.ErrNoWhatsAppID) {
+		t.Fatalf("started with an operator who may be locked out: %v", err)
+	}
+	cfg := &config.KarmaxConfig{}
+	cfg.Karmax.DataDir = path
+	s, err := store.New(cfg.DatabaseDSN(), zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if told, _ := s.ListNotifications(5); len(told) != 1 || !strings.Contains(told[0].Body, "@lid") {
+		t.Errorf("told %+v", told)
+	}
+	if open, _ := OpenSetupNotices(s); len(open) != 1 {
+		t.Errorf("doctor would list %v", open)
 	}
 }

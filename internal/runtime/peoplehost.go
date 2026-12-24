@@ -3,6 +3,7 @@ package runtime
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/bus"
@@ -61,11 +62,12 @@ func operatorChatsByChannel(channels []config.ChannelConfig, whatsApp []string) 
 // notePerson learns from who sent an event and, in shadow, logs when judging a
 // chat message by its sender would have changed the answer.
 func (rt *KarmaxRuntime) notePerson(a *agent.Agent, evt bus.Event) {
-	if rt.people.Mode() == identity.ModeOff {
-		return
-	}
 	from, ok := identity.SenderFromEvent(evt)
 	if !ok {
+		return
+	}
+	rt.noteWhatsApp(evt, from)
+	if rt.people.Mode() == identity.ModeOff {
 		return
 	}
 	if err := rt.people.Observe(from); err != nil {
@@ -105,13 +107,15 @@ func privateChats(kind string, chats []string, preferred string) []string {
 }
 
 // setupNotice is something about how the operator is set that they must know,
-// told in the app once.
+// told in the app once each time it comes up, and listed by `karmax doctor`
+// until it is fixed.
 type setupNotice struct{ key, title, body string }
 
 // operatorNotices are the channels whose messages are not taken as the
 // operator's though the install expects them to be, and a missing private chat.
-func operatorNotices(channels []config.ChannelConfig, on []operatorChannel, whatsApp []string, secret string, mode identity.Mode) []setupNotice {
-	mine := map[string]bool{}
+func operatorNotices(channels []config.ChannelConfig, on []operatorChannel, whatsApp []string, secret string, people *identity.People) []setupNotice {
+	mode := people.Mode()
+	mine := operatorLinkedOn(channels, people)
 	for _, o := range on {
 		mine[o.channel] = true
 	}
@@ -223,15 +227,121 @@ func AlertChatReport(channels []config.ChannelConfig) []string {
 	return out
 }
 
-// tellOperatorSetup puts each notice in the app once. Not mirrored to WhatsApp:
-// that is what may be set up wrong.
-func (rt *KarmaxRuntime) tellOperatorSetup(agentID string, notices []setupNotice) {
-	for _, n := range notices {
-		_, _ = rt.deliverWith(store.Delivery{Key: n.key, Content: n.body}, func() error {
-			builtin.PushAppNotificationQuiet(rt.store, agentID, "alert", n.title, n.body)
-			return nil
-		})
+// operatorLinkedOn are the channels where a linked handle makes somebody the
+// operator (`karmax people set-operator`).
+func operatorLinkedOn(channels []config.ChannelConfig, people *identity.People) map[string]bool {
+	out := map[string]bool{}
+	hs, err := people.OperatorHandles()
+	if err != nil {
+		return out
 	}
+	for _, ch := range channels {
+		kind := strings.ToLower(strings.TrimSpace(ch.Type))
+		if kind == "webhook" {
+			kind += ":" + strings.ToLower(strings.TrimSpace(ch.Settings["preset"]))
+		}
+		for _, h := range hs {
+			if h.Account == ch.ID || h.Account == "" && h.Channel == identity.ChannelKind(kind) {
+				out[ch.ID] = true
+			}
+		}
+	}
+	return out
+}
+
+// setupGroup is the store group of the notices whose fault is not fixed.
+const setupGroup = "operator-setup-open"
+
+// tellSetup puts a notice in the app unless the same fault is already told.
+// Not mirrored to WhatsApp: that is what may be set up wrong.
+func tellSetup(s *store.Store, agentID string, n setupNotice) {
+	if _, open, err := s.KVGet(setupGroup, n.key); err == nil && open {
+		return
+	}
+	builtin.PushAppNotificationQuiet(s, agentID, setupKind, n.title, n.body)
+	_ = s.KVSet(setupGroup, n.key, n.body, 0)
+}
+
+// setupKind is not one of the kinds whose repeats the app holds back: a fault
+// that comes back after it was fixed is news.
+const setupKind = "setup"
+
+// tellOperatorSetup tells every notice, all there are now, and forgets those
+// whose fault is gone, so that one which comes back is told again.
+func (rt *KarmaxRuntime) tellOperatorSetup(agentID string, notices []setupNotice) {
+	now := map[string]bool{}
+	for _, n := range notices {
+		now[n.key] = true
+		tellSetup(rt.store, agentID, n)
+	}
+	open, err := rt.store.KVList(setupGroup)
+	if err != nil {
+		rt.log.Warn("could not read which setup faults are open", zap.Error(err))
+		return
+	}
+	for _, e := range open {
+		if e.Key == unknownLIDKey && rt.lidUnknown() {
+			continue // seen while running; still so
+		}
+		if !now[e.Key] {
+			_ = rt.store.KVDelete(setupGroup, e.Key)
+		}
+	}
+}
+
+// OpenSetupNotices are the faults in how the operator is set, as of the last
+// start and since.
+func OpenSetupNotices(s *store.Store) ([]string, error) {
+	open, err := s.KVList(setupGroup)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(open))
+	for _, e := range open {
+		out = append(out, e.Value)
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+const unknownLIDKey = "operator-setup:unknown-whatsapp-id"
+
+// lidUnknown reports that by-sender judging knows the operator on WhatsApp by
+// a number alone, so a message under their internal id is a stranger's.
+func (rt *KarmaxRuntime) lidUnknown() bool {
+	if rt.people.Mode() != identity.ModeOn {
+		return false
+	}
+	numbers, lid, _, err := rt.people.WhatsAppIDs()
+	return err == nil && len(numbers) > 0 && !lid
+}
+
+// noteWhatsApp learns how WhatsApp addresses the operator, and tells them when
+// somebody unknown writes under an internal id that may be theirs: that is
+// how a lock-out would look.
+func (rt *KarmaxRuntime) noteWhatsApp(evt bus.Event, from identity.Sender) {
+	if evt.Kind != bus.EventCommsMessage || from.Unverified || from.Audience != comms.AudienceDM ||
+		identity.ChannelKind(from.Channel) != "whatsapp" {
+		return
+	}
+	chat, _ := evt.Payload["channel_id"].(string)
+	if err := rt.people.NoteWhatsApp(chat, from.ID); err != nil {
+		rt.log.Warn("people: could not record how WhatsApp addresses the operator", zap.Error(err))
+	}
+	if !strings.HasSuffix(strings.ToLower(from.ID), "@lid") || !rt.lidUnknown() {
+		return
+	}
+	if who, err := rt.people.Resolve(from); err != nil || who.Known {
+		return
+	}
+	at := evt.Timestamp
+	if at.IsZero() {
+		at = time.Now()
+	}
+	tellSetup(rt.store, evt.AgentID, setupNotice{key: unknownLIDKey, title: "Was that you on WhatsApp?",
+		body: "Somebody KARMAX does not know wrote on WhatsApp at " + at.Local().Format("15:04 on 2 January") + " under the internal id " + from.ID +
+			". KARMAX knows you there only by your number, so if it was you, you are locked out: your messages are not taken as yours. " +
+			"Only if you wrote at that minute yourself, run: karmax people set-operator whatsapp " + from.ID + ". Otherwise do nothing."})
 }
 
 // operatorSender sends to the operator's chat on WhatsApp; nil when there is

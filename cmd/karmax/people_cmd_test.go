@@ -131,3 +131,63 @@ func TestALearnedAliasIsListedAndForgotten(t *testing.T) {
 		t.Error("an id never learned was forgotten")
 	}
 }
+
+// Any shell on the account can run these, so each change is told in the app.
+func TestEveryChangeOfWhoTheOperatorIsIsReported(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("KARMAX_DATA_DIR", dir)
+	t.Setenv("KARMAX_DB_URL", filepath.Join(dir, "t.db"))
+	oldCfg := cfgPath
+	cfgPath = filepath.Join(dir, "karmax.yaml")
+	t.Cleanup(func() { cfgPath = oldCfg })
+	mustWriteConfig(t, cfgPath)
+
+	run := func(args ...string) (string, error) {
+		var out strings.Builder
+		cmd := peopleCmd()
+		cmd.SetArgs(args)
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	told := func() []store.StoredNotification {
+		s, err := openStore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		n, err := s.ListNotifications(20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for i, c := range []struct {
+		args []string
+		want int
+	}{
+		{[]string{"set-operator", "slack", "U0123456789", "--name", "Ram"}, 1},
+		{[]string{"list"}, 1},
+		{[]string{"link", "slack", "U0ASHA0001", "--name", "Asha", "--role", "colleague"}, 1},
+		{[]string{"set-operator", "whatsapp", "15550001111"}, 2},
+		{[]string{"link", "github", "mallory", "--name", "M", "--role", "operator"}, 3},
+		{[]string{"unlink", "github", "mallory"}, 4},
+	} {
+		if out, err := run(c.args...); err != nil {
+			t.Fatalf("%v: %s %v", c.args, out, err)
+		}
+		if got := told(); len(got) != c.want {
+			t.Fatalf("step %d %v: told %d, want %d", i, c.args, len(got), c.want)
+		}
+	}
+	all := ""
+	for _, n := range told() {
+		all += n.Body + "\n"
+	}
+	for _, want := range []string{"now taken as you: slack U0123456789", "no longer taken as you: github mallory"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("not said: %q in\n%s", want, all)
+		}
+	}
+}

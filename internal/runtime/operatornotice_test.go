@@ -18,7 +18,7 @@ func TestALockoutIsToldInTheAppOnce(t *testing.T) {
 	private := []string{installOperator}
 	notices := func(whatsApp []string, secret string, mode identity.Mode) string {
 		var got []string
-		for _, n := range operatorNotices(channels, operatorChatsByChannel(channels, whatsApp), whatsApp, secret, mode) {
+		for _, n := range operatorNotices(channels, operatorChatsByChannel(channels, whatsApp), whatsApp, secret, peopleIn(t, mode)) {
 			got = append(got, n.key)
 			if !strings.Contains(n.body, "because") || !strings.Contains(n.body, "To fix it") {
 				t.Errorf("%s does not say why and how to fix it: %s", n.key, n.body)
@@ -46,7 +46,7 @@ func TestALockoutIsToldInTheAppOnce(t *testing.T) {
 
 	rt, sent := criticalRuntime(t, policy.Default())
 	for range 2 {
-		rt.tellOperatorSetup("nexus", operatorNotices(channels[:1], operatorChatsByChannel(channels[:1], private), private, "", identity.ModeOff))
+		rt.tellOperatorSetup("nexus", operatorNotices(channels[:1], operatorChatsByChannel(channels[:1], private), private, "", peopleIn(t, identity.ModeOff)))
 	}
 	told, err := rt.store.ListNotifications(10)
 	if err != nil || len(told) != 1 || !strings.Contains(told[0].Body, "WHATSAPP_WEBHOOK_SECRET") {

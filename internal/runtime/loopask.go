@@ -117,7 +117,7 @@ func (k *loopKit) triggerFromOperator() bool {
 		return false
 	}
 	byChat, _ := k.trigger.Payload["sender_is_operator"].(bool)
-	return identity.FromOperator(k.triggerMessage(), byChat || k.inOperatorsOwnChat(), k.rt.people)
+	return identity.SentByOperator(k.triggerMessage(), byChat || k.inOperatorsOwnChat(), k.rt.people)
 }
 
 // inOperatorsOwnChat reports a run's message being in one of the chats named as

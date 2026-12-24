@@ -60,6 +60,13 @@ var ErrNoOperator = errors.New("KARMAX_PEOPLE=on, but no operator is set, so nob
 	"Set one with `karmax people set-operator <channel> <your id there>`, " +
 	"or put your own WhatsApp number (not a group) in WHATSAPP_OPERATOR_CHATS")
 
+// ErrNoWhatsAppID is why `on` refuses to start where the operator might be
+// locked out of WhatsApp.
+var ErrNoWhatsAppID = errors.New("KARMAX_PEOPLE=on, but KARMAX does not know the id your WhatsApp messages arrive under. " +
+	"WhatsApp may send them under an internal id (...@lid) instead of your number, and then you would be locked out. " +
+	"Start once with KARMAX_PEOPLE=shadow and WHATSAPP_WEBHOOK_SECRET set, send KARMAX a direct message, and switch on after that; " +
+	"or set the id yourself: `karmax people set-operator whatsapp <id>@lid`. If the id you set is an internal one, it needs its @lid. Known so far")
+
 // VouchKind is what a provider can vouch for.
 type VouchKind string
 
@@ -223,6 +230,20 @@ func FromOperator(evt bus.Event, byChat bool, p *People) bool {
 
 // handle is the sender's own handle. A relay that was sent no user id reports
 // the display name in its place, which anybody can choose: that is no handle.
+// SentByOperator is FromOperator for whoever reads a chat rather than obeys
+// it: with the switch on, what the operator says to others in a group is no
+// command, and is theirs all the same.
+func SentByOperator(evt bus.Event, byChat bool, p *People) bool {
+	if evt.Kind != bus.EventCommsMessage || p.Mode() != ModeOn {
+		return FromOperator(evt, byChat, p)
+	}
+	from, ok := SenderFromEvent(evt)
+	return ok && !from.Unverified && p.IsOperator(from)
+}
+
+// ChannelKind is the id space a channel type's ids belong to.
+func ChannelKind(channelType string) string { return canonicalChannel(channelType) }
+
 func (s Sender) handle() (store.PersonHandle, bool) {
 	if s.Unverified || s.posted() && s.ID == s.Name {
 		return store.PersonHandle{}, false
@@ -391,6 +412,15 @@ func (p *People) resolve(s Sender) (Who, error) {
 		who.Person, err = p.operator()
 		who.Known = err == nil
 		return who, err
+	}
+	if h.Channel == chWhatsApp && isLID(h.ID) {
+		number, ok, err := p.store.KVGet(AliasGroup, h.ID)
+		if err != nil {
+			return Who{}, err
+		}
+		if ok && !isLID(number) {
+			return p.resolve(Sender{Channel: chWhatsApp, ID: number + numberServer})
+		}
 	}
 	m, ok, err := p.store.MemberByExternal(strings.ToLower(s.Channel), strings.TrimSpace(s.ID))
 	if err == nil && !ok {

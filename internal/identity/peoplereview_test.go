@@ -173,17 +173,18 @@ func TestSomebodyWhoLeftIsDemotedFromThatDay(t *testing.T) {
 	h, _ := NewHandle("slack", "", "U0RAM")
 	op := person(t, s, "Ram", RoleOperator, h)
 	from := Sender{Channel: "slack", ID: "U0RAM"}
-	for name, c := range map[string]struct {
+	for _, c := range []struct { // in this order: the last one stays for the check below
+		name string
 		in   time.Duration
 		want Role
-	}{"tomorrow": {24 * time.Hour, RoleOperator}, "yesterday": {-24 * time.Hour, RoleOutsider}} {
+	}{{"tomorrow", 24 * time.Hour, RoleOperator}, {"yesterday", -24 * time.Hour, RoleOutsider}} {
 		at := time.Now().Add(c.in)
 		if err := s.SetPersonLeft(op.ID, &at); err != nil {
 			t.Fatal(err)
 		}
 		who, err := peopleWith(ModeOn, s).Resolve(from)
 		if err != nil || !who.Known || who.Person.ID != op.ID || who.Person.Role != string(c.want) {
-			t.Errorf("leaves %s: %+v %v, want %s", name, who, err, c.want)
+			t.Errorf("leaves %s: %+v %v, want %s", c.name, who, err, c.want)
 		}
 	}
 	if set, err := peopleWith(ModeOn, s).operatorSet(); err != nil || set {

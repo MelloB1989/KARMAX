@@ -30,9 +30,8 @@ func newIdentity(getenv func(string) string, operatorChats []string, s *store.St
 	return d
 }
 
-// identityAliasGroup holds the operator's learned aliases. No expiry: an
-// account does not stop being the operator's.
-const identityAliasGroup = "identity-operator-aliases"
+// identityAliasGroup holds the operator's learned aliases.
+const identityAliasGroup = identity.AliasGroup
 
 type identityAliases struct{ s *store.Store }
 
