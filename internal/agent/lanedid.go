@@ -325,7 +325,7 @@ func (a *Agent) withSent(done []string, did *turnDid) []string {
 // was theirs.
 func (l *lanes) tellActed(in turnInput, lead bus.Event, text string) {
 	a := l.a
-	if a.ctx != nil && a.ctx.Err() != nil {
+	if in.set.ctx != nil && in.set.ctx.Err() != nil {
 		return // shutting down
 	}
 	to := lead

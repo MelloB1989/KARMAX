@@ -260,7 +260,7 @@ func (a *Agent) takeSession(in turnInput, brain Brain) func() {
 	if in.batch == nil || in.batch.session || in.batch.past || l == nil || brain != a.thinkingBrain() {
 		return func() {}
 	}
-	in.batch.past = !l.enter(a.ctx, rankOperator, a.sessionWait(brain), in.batch)
+	in.batch.past = !l.enter(in.set.ctx, rankOperator, a.sessionWait(brain), in.batch)
 	return func() { l.letGo(in.batch) }
 }
 
@@ -327,7 +327,7 @@ var errInParts = errors.New("tried again in smaller turns")
 
 // runLaneTurn is handleOne for a lane's turn.
 func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
-	in := turnInput{events: b.evts(), batch: b}
+	in := turnInput{events: b.evts(), batch: b, set: a.runSet()}
 	lead := in.lead()
 	defer func() {
 		if r := recover(); r != nil {

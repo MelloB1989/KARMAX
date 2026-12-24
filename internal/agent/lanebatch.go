@@ -32,6 +32,8 @@ type turnInput struct {
 	events []bus.Event
 	// batch is the lane turn this is; nil without lanes.
 	batch *turnBatch
+	// set is the run it is in; the zero one is the agent's now.
+	set runSet
 	// unsure: it failed, and there is no telling whether it had done anything.
 	unsure bool
 	// older is what was on record as sent when the turn began (sentInSecond).

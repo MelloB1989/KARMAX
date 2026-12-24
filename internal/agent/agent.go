@@ -55,8 +55,12 @@ type Agent struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
-	mu     sync.RWMutex
-	paused bool
+	// ready is closed once this run's models are in place. building is called
+	// before they are built; tests only.
+	ready    chan struct{}
+	building func()
+	mu       sync.RWMutex
+	paused   bool
 
 	// Multi-model architecture
 	mainSession  *MainModelSession
@@ -209,21 +213,34 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.parentCtx = ctx
 	// Built before run() so an event arriving between Start and the goroutine
 	// scheduling has somewhere to go.
-	a.boxes = newMailboxes(a.ctx, a.log, a.handleOne)
+	// They keep what arrives until the models are in place.
+	ready := make(chan struct{})
+	a.boxes, a.ready = newMailboxes(a.ctx, a.log, a.handleOne), ready
+	a.boxes.open = ready
 	a.lanes = a.openLanes()
 	a.shadow = a.openShadow()
 	a.startedAt = time.Now()
 	a.status = StatusRunning
 	a.paused = false
-	a.errorStreak = 0
-	a.restartPending = false
 	started := a.ctx // a restart replaces a.ctx, perhaps before run gets to read it
 	a.mu.Unlock()
 
 	// Initialize multi-model architecture
-	if err := a.initModels(); err != nil {
+	built, err := a.buildModels()
+	if err != nil {
 		a.log.Error("failed to initialize models, falling back to legacy mode", zap.Error(err))
 	}
+	a.mu.Lock()
+	a.memoryModel = built.memory
+	if err == nil {
+		a.mainSession, a.summaryModel, a.allTools = built.main, built.summary, built.tools
+	}
+	// In the step that puts the new run in place, so an error of the old one
+	// is never this one's, and one of this one is never lost.
+	a.errorStreak = 0
+	a.restartPending = false
+	a.mu.Unlock()
+	close(ready)
 	a.loadLanes()
 
 	go a.run(started)
@@ -236,8 +253,52 @@ func (a *Agent) Start(ctx context.Context) error {
 	return nil
 }
 
-// initModels sets up the main, memory, and summary model sessions.
-func (a *Agent) initModels() error {
+// runSet is what one run of the agent works with: how long it lasts, and its
+// models. Start builds the models whole and puts them in place in one step. A
+// turn keeps the set it began with, whatever a restart puts in its place.
+type runSet struct {
+	ctx     context.Context
+	main    *MainModelSession
+	memory  *MemoryModel
+	summary *SummaryModel
+	tools   []tools.Tool
+}
+
+func (a *Agent) runSet() runSet {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return runSet{ctx: a.ctx, main: a.mainSession, memory: a.memoryModel, summary: a.summaryModel, tools: a.allTools}
+}
+
+// runCtx ends with the run the agent is in now.
+func (a *Agent) runCtx() context.Context {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.ctx
+}
+
+// awaitReady waits while the agent is starting and has no models yet.
+func (a *Agent) awaitReady(ctx context.Context) error {
+	a.mu.RLock()
+	ready := a.ready
+	a.mu.RUnlock()
+	if ready == nil {
+		return nil
+	}
+	select {
+	case <-ready:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// buildModels makes the main, memory, and summary model sessions. It changes
+// nothing of the agent's. With an error, the set has the memory model only.
+func (a *Agent) buildModels() (set runSet, err error) {
+	if a.building != nil {
+		a.building()
+	}
 	// Resolve memory model config — fall back to agent's own model/provider
 	memProvider := a.def.MemoryModelCfg.Provider
 	if memProvider == "" {
@@ -277,7 +338,7 @@ func (a *Agent) initModels() error {
 		})
 	}
 
-	a.memoryModel = NewMemoryModel(MemoryModelConfig{
+	set.memory = NewMemoryModel(MemoryModelConfig{
 		Provider:  memProvider,
 		Model:     memModel,
 		Namespace: namespace,
@@ -285,7 +346,7 @@ func (a *Agent) initModels() error {
 	}, a.store, a.memory, a.log)
 
 	// Add the memory.retrieve tool wrapper
-	allTools = append(allTools, a.buildMemoryRetrieveTool())
+	allTools = append(allTools, a.buildMemoryRetrieveTool(set.memory))
 
 	// Add the memory.ingest tool (agent-scoped, needs the memory manager)
 	allTools = append(allTools, &builtin.MemoryIngestTool{
@@ -376,15 +437,12 @@ func (a *Agent) initModels() error {
 
 	mainSession, err := NewMainModelSession(mainCfg, sessionTools, a.store, a.def.ID, a.log)
 	if err != nil {
-		return fmt.Errorf("init main model session: %w", err)
+		return set, fmt.Errorf("init main model session: %w", err)
 	}
-	a.mainSession = mainSession
-	a.mu.Lock()
-	a.allTools = allTools
-	a.mu.Unlock()
+	set.main, set.tools = mainSession, allTools
 
 	// Initialize summary model with same fallback models
-	a.summaryModel = NewSummaryModel(SummaryModelConfig{
+	set.summary = NewSummaryModel(SummaryModelConfig{
 		Provider:       sumProvider,
 		Model:          sumModel,
 		FallbackModels: fallbackModels,
@@ -395,15 +453,15 @@ func (a *Agent) initModels() error {
 		zap.String("memory_model", memModel),
 		zap.String("summary_model", sumModel),
 		zap.Int("fallback_models", len(fallbackModels)),
-		zap.Int64("current_tokens", a.mainSession.GetTotalTokens()),
+		zap.Int64("current_tokens", mainSession.GetTotalTokens()),
 	)
 
-	return nil
+	return set, nil
 }
 
 // buildMemoryRetrieveTool is memory.retrieve over this agent's memory: the
 // org's and, while helping somebody, theirs.
-func (a *Agent) buildMemoryRetrieveTool() tools.Tool {
+func (a *Agent) buildMemoryRetrieveTool(mm *MemoryModel) tools.Tool {
 	return &memoryRetrieveTool{
 		read: func(ctx context.Context) []recallIn {
 			if a.scopes == nil {
@@ -419,10 +477,10 @@ func (a *Agent) buildMemoryRetrieveTool() tools.Tool {
 			return out
 		},
 		retriever: func(ctx context.Context, query string) (string, error) {
-			if a.memoryModel == nil {
+			if mm == nil {
 				return "", errors.New("memory model not initialized")
 			}
-			return a.memoryModel.Retrieve(ctx, query)
+			return mm.Retrieve(ctx, query)
 		},
 	}
 }
@@ -839,9 +897,10 @@ func (a *Agent) Stop() error {
 		return fmt.Errorf("agent %s not running (status: %s)", a.def.ID, a.status)
 	}
 	a.status = StatusStopping
+	cancel := a.cancel
 	a.mu.Unlock()
 
-	a.cancel()
+	cancel()
 	if l := a.laneSet(); l != nil {
 		l.close()
 	}
@@ -957,6 +1016,7 @@ func (a *Agent) run(ctx context.Context) {
 // The panic guard is per event rather than per agent: one bad payload used to
 // crash the single worker and deafen the agent entirely.
 func (a *Agent) handleOne(evt bus.Event) {
+	set := a.runSet()
 	defer func() {
 		if r := recover(); r != nil {
 			// A panicking turn is over, not running. Left open, the next restart
@@ -970,7 +1030,7 @@ func (a *Agent) handleOne(evt bus.Event) {
 	// is for.
 	for a.isPaused() {
 		select {
-		case <-a.ctx.Done():
+		case <-set.ctx.Done():
 			return
 		case <-time.After(500 * time.Millisecond):
 		}
@@ -994,7 +1054,7 @@ func (a *Agent) handleOne(evt bus.Event) {
 	evt = screened
 
 	started := time.Now()
-	in := turnInput{events: []bus.Event{evt}, older: a.sentInSecond(started)}
+	in := turnInput{events: []bus.Event{evt}, older: a.sentInSecond(started), set: set}
 	if err := a.handleTurn(in); err != nil {
 		a.finishTurn(evt, store.TurnFailed, err.Error())
 		a.turnFailed(in, evt, started, err)
@@ -1021,7 +1081,7 @@ func (a *Agent) panicked(evt bus.Event, r any) error {
 // turnFailed tells whoever should know that a turn ended in an error. evt is
 // the event it answered.
 func (a *Agent) turnFailed(in turnInput, evt bus.Event, started time.Time, err error) {
-	streak := a.recordEventError(err)
+	streak := a.recordEventError(in.set.ctx, err)
 	a.log.Error("event handling failed", zap.Error(err))
 	a.afterFailedTurn(in, evt, started, err)
 	_ = a.bus.Publish(bus.NewEvent(bus.EventAgentFailed, a.def.ID, map[string]any{
@@ -1089,7 +1149,7 @@ func (a *Agent) lentTools(evt bus.Event) []tools.Tool {
 func (a *Agent) deliverFallbackReply(channelID, target, reply string) (sent bool) {
 	err := a.commsSend(channelID, target, reply)
 	var stopped *comms.StoppedError
-	if errors.As(err, &stopped) && (a.ctx == nil || a.ctx.Err() == nil) {
+	if ctx := a.runCtx(); errors.As(err, &stopped) && (ctx == nil || ctx.Err() == nil) {
 		a.log.Info("reply stopped before it was sent; trying once more",
 			zap.String("channel", channelID), zap.Error(err))
 		err = a.commsSend(channelID, target, reply)
@@ -1115,10 +1175,14 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 // waiting. Of several, evt is the one the turn answers (turnInput.lead).
 func (a *Agent) handleTurn(in turnInput) error {
 	evt := in.lead()
+	set := in.set
+	if set.ctx == nil {
+		set = a.runSet()
+	}
 	// Harness loops (e.g. tech-news) run their prompt directly through a coding
 	// harness and ingest the result, bypassing the main model entirely — so they
 	// keep working even when the main model is rate-limited.
-	if handled, err := a.runHarnessLoop(evt); handled {
+	if handled, err := a.runHarnessLoop(set.ctx, evt); handled {
 		return err
 	}
 
@@ -1161,7 +1225,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 	// Whatever happens below, the turn's outcome is known when it returns.
 	defer req.settle()
 
-	memCtx := memory.WithSource(a.ctx, a.memorySource(evt))
+	memCtx := memory.WithSource(set.ctx, a.memorySource(evt))
 	var recentMem []memory.MemoryEntry
 	if who := memory.AskerFrom(memCtx); who.Operator || a.memory.Facts() == memory.FactsOff {
 		// What was filed last, whatever it is about, is for nobody else.
@@ -1185,20 +1249,20 @@ func (a *Agent) handleTurn(in turnInput) error {
 	// Retrieve relevant long-term context before complex requests.
 	// The model-driven retrieval runs for requests that look like they need it;
 	// every other turn with a subject gets a direct search, which costs no model.
-	retrievedCtx := a.buildProactiveMemoryContext(memCtx, evt, userPrompt)
+	retrievedCtx := a.buildProactiveMemoryContext(memCtx, set.memory, evt, userPrompt)
 	if retrievedCtx == "" {
 		retrievedCtx = a.buildRelatedMemoryContext(memCtx, evt)
 	}
 
 	// Combine dynamic context and inject into the main session
 	// Identity first: it is what everything after it must not contradict.
-	dynamicCtx := a.buildIdentityContext() + a.buildOrgContext() + a.buildSelfContext() + a.buildTimeContext() + a.buildWhereaboutsContext(a.ctx) + a.buildNewsContext() + a.buildProfileContext() + a.operatingContextFor(evt) + a.buildReviewContext() + a.buildRecentActionsContext() + sessionCtx + commsCtx + retrievedCtx + screeningOf(evt).contextFor(a.operatingPolicy())
-	if dynamicCtx != "" && a.mainSession == nil {
+	dynamicCtx := a.buildIdentityContext() + a.buildOrgContext() + a.buildSelfContext() + a.buildTimeContext() + a.buildWhereaboutsContext(set.ctx) + a.buildNewsContext() + a.buildProfileContext() + a.operatingContextFor(evt) + a.buildReviewContext() + a.buildRecentActionsContext() + sessionCtx + commsCtx + retrievedCtx + screeningOf(evt).contextFor(a.operatingPolicy())
+	if dynamicCtx != "" && set.main == nil {
 		userPrompt = dynamicCtx + userPrompt
 	}
 
 	// Use multi-model session if available; otherwise fall back to legacy
-	if a.mainSession != nil {
+	if set.main != nil {
 		// Marked before anything can send, so the fallback delivery below can
 		// ask what actually reached the chat during this turn. Truncated to the
 		// second because that is the resolution the store records at, and a
@@ -1226,8 +1290,8 @@ func (a *Agent) handleTurn(in turnInput) error {
 			// Screened as heavy work: it goes to a task now rather than
 			// spending a turn's whole budget finding out it does not fit.
 			if s := screeningOf(evt); s.Screened && s.Effort == effortHeavy {
-				if res, ok := a.handOff(a.ctx, req, dynamicCtx, nil, nil, "the screen judged it heavy work"); ok {
-					return a.afterHandOff(in, evt, userPrompt, turnStart, res)
+				if res, ok := a.handOff(set.ctx, req, dynamicCtx, nil, nil, "the screen judged it heavy work"); ok {
+					return a.afterHandOff(set.ctx, in, evt, userPrompt, turnStart, res)
 				}
 			}
 		}
@@ -1238,9 +1302,9 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// The bound is the brain's own (turnBudget): a harness session has a
 		// configured turn timeout, and a shorter one here cut off turns it was
 		// still entitled to finish.
-		brain := a.brainFor(evt)
+		brain := a.brainWith(set.main, evt)
 		defer a.takeSession(in, brain)()
-		turnCtx, turnCancel := context.WithTimeout(a.ctx, turnBudget(brain))
+		turnCtx, turnCancel := context.WithTimeout(set.ctx, turnBudget(brain))
 		// Mark whose behalf this turn acts on, for connectors that authenticate
 		// as an individual rather than as the install. Established from WHO SENT
 		// the message, before the model sees anything — never from a tool
@@ -1275,8 +1339,8 @@ func (a *Agent) handleTurn(in turnInput) error {
 			// A request the turn could not finish is not a failure to report:
 			// it continues as a task, and the operator is told it is underway.
 			if req != nil && unfinished(err) {
-				if res, ok := a.handOff(a.ctx, req, dynamicCtx, toolCalls, err, "out of time: "+rootCause(err)); ok {
-					return a.afterHandOff(in, evt, userPrompt, turnStart, res)
+				if res, ok := a.handOff(set.ctx, req, dynamicCtx, toolCalls, err, "out of time: "+rootCause(err)); ok {
+					return a.afterHandOff(set.ctx, in, evt, userPrompt, turnStart, res)
 				}
 			}
 			// With what it had already done, so the operator is told that
@@ -1290,7 +1354,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		//
 		// Bounded because a model that keeps asking instead of acting would
 		// otherwise loop; after the last round it continues with what it has.
-		response, toolCalls = a.loadRequestedTools(a.ctx, a.mainSession, response, toolCalls, nil)
+		response, toolCalls = a.loadRequestedTools(set.ctx, set, response, toolCalls, nil)
 
 		// Act-evidence guard: weak models fabricate "done" — they claim they
 		// sent/removed/scheduled something while calling zero tools. If the reply
@@ -1303,7 +1367,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 				"1. ACTUALLY DO IT — call the correct tool this turn (comms.send / reminder.add / scheduler.add / claude_code.call / etc.). Delegate to claude_code if it needs the shell, files, or research.\n" +
 				"2. If you literally CANNOT (you're missing information — e.g. you don't have the credentials/file/detail it needs), say so plainly in ONE sentence and ask the one specific thing you need. Never a vague \"standing by\".\n" +
 				"Do not just acknowledge again. Act or state the blocker."
-			rctx, rcancel := context.WithTimeout(a.laneContext(a.ctx, in.batch), turnBudget(brain))
+			rctx, rcancel := context.WithTimeout(a.laneContext(set.ctx, in.batch), turnBudget(brain))
 			resp2, tc2, err2 := brain.ProcessMessageWithheld(rctx, nudge, nil, nil)
 			rcancel()
 			if err2 == nil && strings.TrimSpace(resp2) != "" {
@@ -1322,7 +1386,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// Archived after the reply is settled, so what is stored is what was
 		// actually said rather than a first draft the act-evidence guard
 		// replaced.
-		a.recordConversation(a.ctx, evt, userPrompt, response)
+		a.recordConversation(set.ctx, evt, userPrompt, response)
 
 		sentViaComms := false
 		for _, tc := range toolCalls {
@@ -1371,16 +1435,16 @@ func (a *Agent) handleTurn(in turnInput) error {
 		a.deliverReport(in, evt, turnStart, response)
 
 		// Check if compaction is needed
-		if a.mainSession.NeedsCompaction() && a.summaryModel != nil {
+		if set.main.NeedsCompaction() && set.summary != nil {
 			a.log.Info("compaction threshold reached, compacting chat history",
-				zap.Int64("total_tokens", a.mainSession.GetTotalTokens()),
+				zap.Int64("total_tokens", set.main.GetTotalTokens()),
 			)
 
-			history := a.mainSession.GetHistory()
-			compacted, err := a.summaryModel.Compact(
-				a.ctx,
+			history := set.main.GetHistory()
+			compacted, err := set.summary.Compact(
+				set.ctx,
 				history,
-				a.mainSession.GetKeepRecent(),
+				set.main.GetKeepRecent(),
 				a.store,
 				a.def.ID,
 				a.memory,
@@ -1388,13 +1452,13 @@ func (a *Agent) handleTurn(in turnInput) error {
 			if err != nil {
 				a.log.Error("compaction failed", zap.Error(err))
 			} else {
-				a.mainSession.SetHistory(*compacted)
-				a.mainSession.ResetTokenCount()
+				set.main.SetHistory(*compacted)
+				set.main.ResetTokenCount()
 				a.log.Info("chat history compacted successfully")
 			}
 		}
 
-		a.ingestInteractionMemory(a.ctx, evt, userPrompt, response)
+		a.ingestInteractionMemory(set.ctx, evt, userPrompt, response)
 
 		// Publish response event
 		payload := map[string]any{
@@ -1415,8 +1479,8 @@ func (a *Agent) handleTurn(in turnInput) error {
 		return nil
 	}
 
-	// Legacy fallback: this path is only used if initModels() failed
-	return a.handleEventLegacy(evt, userPrompt)
+	// Legacy fallback: this path is only used if buildModels() failed
+	return a.handleEventLegacy(set.ctx, evt, userPrompt)
 }
 
 // effortHeavy mirrors reflex.EffortHeavy, as effortTrivial does.
@@ -1444,8 +1508,8 @@ func (a *Agent) messageRequest(evt bus.Event) *Request {
 // operator was told it is underway (by the hand-off), and the turn is
 // recorded and reported like any other. Its journal row already says
 // handed_off, which the turn finishing does not change.
-func (a *Agent) afterHandOff(in turnInput, evt bus.Event, prompt string, started time.Time, res HandoffResult) error {
-	a.recordConversation(a.ctx, evt, prompt, res.Ack)
+func (a *Agent) afterHandOff(ctx context.Context, in turnInput, evt bus.Event, prompt string, started time.Time, res HandoffResult) error {
+	a.recordConversation(ctx, evt, prompt, res.Ack)
 	a.publish(bus.NewEvent(bus.EventAgentMessage, a.def.ID, map[string]any{
 		"response": res.Ack, "trigger_event": evt.ID, "task_id": res.TaskID, "handed_off": true,
 	}))
@@ -1621,9 +1685,11 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 		return "", nil, fmt.Errorf("empty message")
 	}
 
-	a.mu.RLock()
-	session := a.mainSession
-	a.mu.RUnlock()
+	if err := a.awaitReady(ctx); err != nil {
+		return "", nil, fmt.Errorf("agent %s is not ready: %w", a.def.ID, err)
+	}
+	set := a.runSet()
+	session := set.main
 	if session == nil {
 		return "", nil, fmt.Errorf("agent %s is not ready", a.def.ID)
 	}
@@ -1640,7 +1706,7 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	ac, sc, cc := a.buildRecentActionsContext(), a.buildSessionContext(), a.buildCommsContext()
 	// The same two steps an event turn takes: the retrieval model when the
 	// text warrants one, else a direct search for what the text is about.
-	mc := a.buildProactiveMemoryContext(ctx, evt, text)
+	mc := a.buildProactiveMemoryContext(ctx, set.memory, evt, text)
 	if mc == "" {
 		mc = a.buildRelatedMemoryContext(ctx, evt)
 	}
@@ -1683,7 +1749,7 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 		ctx = WithRequest(ctx, nil)
 	}
 
-	brain := a.thinkingBrain()
+	brain := a.thinkingWith(session)
 	ctx, leave := a.enterSession(ctx, req, brain)
 	defer leave()
 	// With the call, not parked on the brain: other conversations share it.
@@ -1704,7 +1770,7 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	// turn could ask for a tool, be told it was available, and then call
 	// something the model never actually held — which surfaces as an error from
 	// deep inside the provider rather than as the missing capability it is.
-	response, toolCalls = a.loadRequestedTools(ctx, session, response, toolCalls, withhold)
+	response, toolCalls = a.loadRequestedTools(ctx, set, response, toolCalls, withhold)
 	response = cleanOutboundResponse(response)
 
 	// Act-evidence guard (same as the event path): re-prompt once if the reply
@@ -1729,9 +1795,9 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	// Keep memory updated on every interaction.
 	a.ingestInteractionMemory(ctx, evt, text, response)
 
-	if session.NeedsCompaction() && a.summaryModel != nil {
+	if session.NeedsCompaction() && set.summary != nil {
 		history := session.GetHistory()
-		if compacted, cerr := a.summaryModel.Compact(ctx, history, session.GetKeepRecent(), a.store, a.def.ID, a.memory); cerr == nil {
+		if compacted, cerr := set.summary.Compact(ctx, history, session.GetKeepRecent(), a.store, a.def.ID, a.memory); cerr == nil {
 			session.SetHistory(*compacted)
 			session.ResetTokenCount()
 		} else {
@@ -1791,8 +1857,8 @@ func (a *Agent) ExecuteTool(ctx context.Context, name string, input map[string]a
 	return tools.ToolResult{}, fmt.Errorf("unknown tool: %s", name)
 }
 
-func (a *Agent) buildProactiveMemoryContext(ctx context.Context, evt bus.Event, userPrompt string) string {
-	if a.memoryModel == nil || !shouldRetrieveMemory(evt, userPrompt) {
+func (a *Agent) buildProactiveMemoryContext(ctx context.Context, mm *MemoryModel, evt bus.Event, userPrompt string) string {
+	if mm == nil || !shouldRetrieveMemory(evt, userPrompt) {
 		return ""
 	}
 
@@ -1801,7 +1867,7 @@ func (a *Agent) buildProactiveMemoryContext(ctx context.Context, evt bus.Event, 
 		return ""
 	}
 
-	result, err := a.buildMemoryRetrieveTool().Execute(ctx, map[string]any{"query": query})
+	result, err := a.buildMemoryRetrieveTool(mm).Execute(ctx, map[string]any{"query": query})
 	if err != nil || result.IsError {
 		if err != nil {
 			a.log.Warn("proactive memory retrieval failed", zap.Error(err))
@@ -1931,10 +1997,15 @@ func classifyMemoryCategory(content string) string {
 	}
 }
 
-func (a *Agent) recordEventError(err error) int {
+// ctx is the run the turn was in: a turn of a run that a restart has already
+// replaced says nothing of the new one.
+func (a *Agent) recordEventError(ctx context.Context, err error) int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.lastErr = err
+	if ctx != nil && ctx != a.ctx {
+		return a.errorStreak
+	}
 	a.errorStreak++
 	return a.errorStreak
 }
@@ -1957,6 +2028,9 @@ func (a *Agent) triggerCleanRestart(reason error) bool {
 		return false
 	}
 	a.restartPending = true
+	if reason != nil {
+		a.lastErr = reason
+	}
 	parentCtx := a.parentCtx
 	a.mu.Unlock()
 
@@ -1964,13 +2038,12 @@ func (a *Agent) triggerCleanRestart(reason error) bool {
 		if parentCtx == nil {
 			parentCtx = context.Background()
 		}
-		a.handleRestart(parentCtx)
+		if a.handleRestart(parentCtx) {
+			return // the new run settled it as it began
+		}
 		a.mu.Lock()
 		a.restartPending = false
 		a.errorStreak = 0
-		if reason != nil {
-			a.lastErr = reason
-		}
 		a.mu.Unlock()
 	}()
 	return true
@@ -1990,7 +2063,7 @@ func (a *Agent) publishCritical(message string, fields map[string]any) {
 
 // handleEventLegacy is the original single-session event handler, used
 // as a fallback when multi-model initialization fails.
-func (a *Agent) handleEventLegacy(evt bus.Event, userPrompt string) error {
+func (a *Agent) handleEventLegacy(ctx context.Context, evt bus.Event, userPrompt string) error {
 	allTools := append(a.bindAgentTools(a.tools), a.mcpTools...)
 
 	session := karmahelper.NewSession(karmahelper.SessionConfig{
@@ -2003,7 +2076,7 @@ func (a *Agent) handleEventLegacy(evt bus.Event, userPrompt string) error {
 		Once:         true,
 	}, allTools)
 
-	response, toolCalls, _, err := session.Chat(karmahelper.WithGuard(a.ctx, a.mayRun), userPrompt)
+	response, toolCalls, _, err := session.Chat(karmahelper.WithGuard(ctx, a.mayRun), userPrompt)
 	if err != nil {
 		return &turnFailure{calls: toolCalls, err: fmt.Errorf("chat inference: %w", err)}
 	}
@@ -2019,7 +2092,7 @@ func (a *Agent) handleEventLegacy(evt bus.Event, userPrompt string) error {
 	}
 
 	// No auto-reply — LLM handles it via comms_send tool.
-	a.ingestInteractionMemory(a.ctx, evt, userPrompt, response)
+	a.ingestInteractionMemory(ctx, evt, userPrompt, response)
 
 	a.bus.Publish(bus.NewEvent(bus.EventAgentMessage, a.def.ID, map[string]any{
 		"response":      response,
@@ -2235,7 +2308,7 @@ func extractLoopPrompt(evt bus.Event) (loopName, prompt string) {
 // and ingests the output to long-term memory, bypassing the main model. This
 // keeps web-research loops (e.g. tech-news) working even when the main model is
 // rate-limited. Returns handled=true if it took ownership of the event.
-func (a *Agent) runHarnessLoop(evt bus.Event) (bool, error) {
+func (a *Agent) runHarnessLoop(ctx context.Context, evt bus.Event) (bool, error) {
 	if evt.Kind != bus.EventScheduledJob {
 		return false, nil
 	}
@@ -2270,7 +2343,7 @@ func (a *Agent) runHarnessLoop(evt bus.Event) (bool, error) {
 	}
 
 	a.log.Info("running harness loop", zap.String("loop", loopName), zap.String("harness", harness))
-	ctx, cancel := context.WithTimeout(a.ctx, 9*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 9*time.Minute)
 	defer cancel()
 
 	res, err := tool.Execute(ctx, map[string]any{"prompt": prompt})
@@ -2385,8 +2458,8 @@ func (a *Agent) actingMember(evt bus.Event) string {
 // as a single-namespace install always has.
 func (a *Agent) SetScopes(sc *memory.Scopes) {
 	a.scopes = sc
-	if a.memoryModel != nil {
-		a.memoryModel.SetScopes(sc)
+	if mm := a.runSet().memory; mm != nil {
+		mm.SetScopes(sc)
 	}
 }
 
@@ -2406,10 +2479,12 @@ func (a *Agent) SetHarnessBrain(b Brain) {
 
 // thinkingBrain is the engine for this turn: the harness when one is wired,
 // the API session otherwise.
-func (a *Agent) thinkingBrain() Brain {
+func (a *Agent) thinkingBrain() Brain { return a.thinkingWith(a.runSet().main) }
+
+// thinkingWith is thinkingBrain for a turn whose API session is sess.
+func (a *Agent) thinkingWith(sess *MainModelSession) Brain {
 	a.mu.RLock()
 	hb := a.harnessBrain
-	sess := a.mainSession
 	a.mu.RUnlock()
 	if hb != nil {
 		return hb
