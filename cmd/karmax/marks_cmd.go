@@ -56,7 +56,7 @@ func memoryMarksCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(c.OutOrStdout(), "%d undone\n", numOf(res["undone"]))
+			_, _ = fmt.Fprintf(c.OutOrStdout(), "%d undone\n", numOf(res["undone"]))
 			return nil
 		},
 	}
@@ -81,7 +81,7 @@ func marksSince(s string, now time.Time) (time.Time, error) {
 func renderMarks(w io.Writer, res map[string]any) {
 	rows, _ := res["marks"].([]any)
 	if len(rows) == 0 {
-		fmt.Fprintln(w, "no marks")
+		_, _ = fmt.Fprintln(w, "no marks")
 	}
 	for _, x := range rows {
 		r, _ := x.(map[string]any)
@@ -94,7 +94,7 @@ func renderMarks(w io.Writer, res map[string]any) {
 			older, newer = "kept", "not kept"
 		}
 		p, _ := r["p"].(float64)
-		fmt.Fprintf(w, "%s  %s  %s (%.2f)\n  %-8s %s  %s\n  %-8s %s  %s\n", asStr(r["id"]), humanTime(asStr(r["at"])), state, p,
+		_, _ = fmt.Fprintf(w, "%s  %s  %s (%.2f)\n  %-8s %s  %s\n  %-8s %s  %s\n", asStr(r["id"]), humanTime(asStr(r["at"])), state, p,
 			older, dayOf(asStr(r["older_at"])), oneLineStr(asStr(r["older"])), newer, dayOf(asStr(r["newer_at"])), oneLineStr(asStr(r["newer"])))
 	}
 }

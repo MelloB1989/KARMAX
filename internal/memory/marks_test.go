@@ -376,7 +376,7 @@ func TestTwoWritersMissNothing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { db.Close() })
+		t.Cleanup(func() { _ = db.Close() })
 		m := NewManager("test", "ns", t.TempDir(), db, zap.NewNop())
 		m.facts = &facts{FactsConfig: FactsConfig{Mode: FactsMark, People: newOffice()}, db: db, log: zap.NewNop(), spaces: map[string]*space{}}
 		m.reconcile = &slotJudge{}
