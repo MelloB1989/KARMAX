@@ -6,9 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -238,30 +236,31 @@ func TestAGrantToALeadsTaskIsAskedFirst(t *testing.T) {
 	}
 }
 
-// A lead taking the id while it is granted: refused or ended, and the granter knows; never a grant left that opens nothing.
+// A grant waits for a run under way, and then sees who took the id: it is
+// refused, not given ahead to a lead's task.
 func TestAGrantAndALeadAtOnce(t *testing.T) {
 	t.Parallel()
 	f, _ := newPool(t)
 	putSecret(t, f, "openai", apiKey)
-	for i := range 200 {
-		agent, id := []string{"agent-01", "agent-02", "agent-03"}[i%3], "T"+strconv.Itoa(i)
-		start := make(chan struct{})
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() { defer wg.Done(); <-start; _ = f.SecretGrant("openai", id, "", "operator", 0, t0) }()
-		go func() {
-			defer wg.Done()
-			<-start
-			_ = f.AssignFree(context.Background(), agent, id, "lead-shop", "", t0)
-		}()
-		close(start)
-		wg.Wait()
-		if gs := grantsOf(t, f); len(gs) > 0 {
-			t.Fatalf("round %d: %+v is left", i, gs)
-		}
-		if err := f.Close(agent, id, "done", "", "", t0); err != nil {
-			t.Fatal(err)
-		}
+	f.runMu.Lock() // as a run does while it takes the id
+	done := make(chan error, 1)
+	go func() { done <- f.SecretGrant("openai", "T9", "", "operator", 0, t0) }()
+	select {
+	case err := <-done:
+		t.Errorf("the grant did not wait for the run: %v", err)
+		done <- err
+	case <-time.After(300 * time.Millisecond):
+	}
+	err := f.assign("agent-01", "T9", "lead-shop", t0)
+	f.runMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, ErrConflict) {
+		t.Errorf("the granter was told %v", err)
+	}
+	if gs := grantsOf(t, f); len(gs) > 0 {
+		t.Errorf("%+v is left", gs)
 	}
 }
 
