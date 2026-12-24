@@ -355,16 +355,16 @@ func asksSomething(text, where string) bool {
 }
 
 // matterSession is the session a turn goes to: its matter's own when it has
-// one and the bound lets it live; else, and for a question that could not
-// wait for it, a one-off session of the matter's (its record only, no
-// history), closed after the turn. Never the agent's main session.
+// one and the bound lets it live; else a one-off session of the matter's
+// (its record only, no history), closed after the turn. Never the agent's
+// main session.
 func (rt *KarmaxRuntime) matterSession(ctx context.Context, key string) string {
 	item := agent.MatterOf(ctx)
 	if item == "" || !rt.oneActor() {
 		return key
 	}
 	k := matterKey(key, item)
-	if !agent.MatterOnce(ctx) && rt.work.matters.admit(k) {
+	if rt.work.matters.admit(k) {
 		return k
 	}
 	return k + matterOnceMark + strconv.FormatInt(time.Now().UnixNano(), 36)

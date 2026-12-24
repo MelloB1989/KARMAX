@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
@@ -60,59 +59,19 @@ func (a *Agent) matterContext(ctx context.Context, events []bus.Event) (_ contex
 		}
 		item = got
 	}
-	asks := false
-	for _, e := range events {
-		asks = asks || a.asksSomebody(e)
-	}
 	q := a.matterQueue(item)
-	limit := time.Duration(0)
-	if asks {
-		limit = MatterQuestionWait
-	}
-	if !q.enter(asks, limit) {
-		// A question waited its limit behind a slow turn: it goes ahead in a
-		// session of its own, with the matter's record only.
-		return WithMatter(WithMatterOnce(ctx), item), func() { a.leaveQueue(item, q, false) }
-	}
-	return WithMatter(ctx, item), func() { a.leaveQueue(item, q, true) }
+	q.enter()
+	return WithMatter(ctx, item), func() { a.leaveQueue(item, q) }
 }
 
-// MatterQuestionWait is how long a person's question waits behind a turn of
-// its matter before it goes ahead in a one-off session.
-var MatterQuestionWait = 2 * time.Minute
-
-type matterOnceKey struct{}
-
-// WithMatterOnce marks a matter's turn that runs beside the matter's own
-// session, in one of its own that is closed after it.
-func WithMatterOnce(ctx context.Context) context.Context {
-	return context.WithValue(ctx, matterOnceKey{}, true)
-}
-
-// MatterOnce reports WithMatterOnce.
-func MatterOnce(ctx context.Context) bool { v, _ := ctx.Value(matterOnceKey{}).(bool); return v }
-
-// asksSomebody: a person's message, which goes before news in a matter.
-func (a *Agent) asksSomebody(e bus.Event) bool {
-	if e.Kind != bus.EventCommsMessage {
-		return false
-	}
-	_, owner := e.Payload[WorkAnswersKey]
-	return !owner
-}
-
-// matterQ is one matter's turns: one at a time, questions first.
+// matterQ is one matter's turns, one at a time, in the order they came. A
+// person's question never waits here: it is its circle's turn, never a
+// matter's (circleOf), so only news and owners' wake-ups queue.
 type matterQ struct {
 	mu      sync.Mutex
 	busy    bool
 	users   int // waiting or in, so an idle queue is dropped
-	waiting []*matterWaiter
-}
-
-type matterWaiter struct {
-	asks bool
-	go_  chan struct{}
-	gone bool
+	waiting []chan struct{}
 }
 
 var matterQueues = struct {
@@ -135,75 +94,41 @@ func (a *Agent) matterQueue(item string) *matterQ {
 	return q
 }
 
-// enter waits for the matter's turn; false when limit passed first (zero:
-// no limit).
-func (q *matterQ) enter(asks bool, limit time.Duration) bool {
+// enter waits for the matter's turn.
+func (q *matterQ) enter() {
 	q.mu.Lock()
 	if !q.busy {
 		q.busy = true
 		q.mu.Unlock()
-		return true
+		return
 	}
-	w := &matterWaiter{asks: asks, go_: make(chan struct{})}
-	i := len(q.waiting)
-	if asks {
-		i = 0
-		for i < len(q.waiting) && q.waiting[i].asks {
-			i++
-		}
-	}
-	q.waiting = append(q.waiting[:i], append([]*matterWaiter{w}, q.waiting[i:]...)...)
+	w := make(chan struct{})
+	q.waiting = append(q.waiting, w)
 	q.mu.Unlock()
-	var timeout <-chan time.Time
-	if limit > 0 {
-		t := time.NewTimer(limit)
-		defer t.Stop()
-		timeout = t.C
-	}
-	select {
-	case <-w.go_:
-		return true
-	case <-timeout:
-		q.mu.Lock()
-		defer q.mu.Unlock()
-		select {
-		case <-w.go_:
-			return true // given the turn as the limit passed
-		default:
-		}
-		w.gone = true
-		return false
-	}
+	<-w
 }
 
-// leaveQueue ends a turn (or a one-off beside it) and drops an idle queue.
-func (a *Agent) leaveQueue(item string, q *matterQ, held bool) {
+// leaveQueue ends a turn, lets the next in, and drops an idle queue.
+func (a *Agent) leaveQueue(item string, q *matterQ) {
 	q.mu.Lock()
-	if held {
+	if len(q.waiting) > 0 {
+		next := q.waiting[0]
+		q.waiting = q.waiting[1:]
+		close(next) // busy stays: the turn passes to it
+	} else {
 		q.busy = false
-		for len(q.waiting) > 0 {
-			w := q.waiting[0]
-			q.waiting = q.waiting[1:]
-			if !w.gone {
-				q.busy = true
-				close(w.go_)
-				break
-			}
-		}
 	}
 	q.users--
-	idle := q.users == 0 && !q.busy
+	idle := q.users == 0
 	q.mu.Unlock()
 	if idle {
 		key := a.Def().ID + "\x00" + item
 		matterQueues.Lock()
-		if cur := matterQueues.m[key]; cur == q {
-			q.mu.Lock()
-			if q.users == 0 && !q.busy {
-				delete(matterQueues.m, key)
-			}
-			q.mu.Unlock()
+		q.mu.Lock()
+		if q.users == 0 && matterQueues.m[key] == q {
+			delete(matterQueues.m, key)
 		}
+		q.mu.Unlock()
 		matterQueues.Unlock()
 	}
 }

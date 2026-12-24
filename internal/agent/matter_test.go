@@ -40,7 +40,7 @@ func ownerWake(item string) bus.Event {
 func TestAMattersTurnsGoToItsSession(t *testing.T) {
 	a := matterAgent(t)
 	ctx, leave := a.matterContext(t.Context(), []bus.Event{news("w1")})
-	if MatterOf(ctx) != "w1" || MatterOnce(ctx) {
+	if MatterOf(ctx) != "w1" {
 		t.Fatalf("matter %q", MatterOf(ctx))
 	}
 	second := make(chan string)
@@ -85,16 +85,11 @@ func TestAMattersTurnsGoToItsSession(t *testing.T) {
 
 // A person's question is their circle's (circles.go), never a matter's: it
 // does not wait behind a slow turn of the matter, and goes to no matter's
-// session. (The question-first order and the one-off session past
-// MatterQuestionWait are for a matter's own questions, which the circles
-// leave to nobody since integration-next5.)
+// session.
 func TestAQuestionNeverWaitsBehindAMatter(t *testing.T) {
 	a := matterAgent(t)
 	question := bus.NewEvent(bus.EventCommsMessage, "m", map[string]any{"item": "w1", "channel_id": "15550100002@s.whatsapp.net",
 		"channel_type": "whatsapp", "from": "15550100002@s.whatsapp.net", "sender_name": "dana"})
-	if !a.asksSomebody(question) || a.asksSomebody(ownerWake("w1")) || a.asksSomebody(news("w1")) {
-		t.Fatal("what asks somebody")
-	}
 	_, leave := a.matterContext(t.Context(), []bus.Event{news("w1")}) // a slow turn
 	defer leave()
 	done := make(chan string, 1)
