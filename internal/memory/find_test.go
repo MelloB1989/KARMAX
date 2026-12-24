@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -423,7 +424,11 @@ func TestFindOneProcessFillsANamespace(t *testing.T) {
 func TestFindADeletedMessagesWordsAreNotShown(t *testing.T) {
 	r := findRig(t, true)
 	r.filler(8, "office move date plan")
-	r.put("facts/context/move.md", []string{"Ravi said the office move is on the 12th, keep it quiet."}, nil)
+	said := ChatSource("whatsapp", "wa", "chat-1", "someone", "m9", time.Now())
+	r.put("facts/context/move.md", []string{"Ravi said the office move is on the 12th, keep it quiet."}, []Source{said})
+	// A note that only repeats the words, said in another message, stays.
+	r.put("facts/context/echo.md", []string{"Someone else heard the office move is on the 12th, keep it quiet."},
+		[]Source{ChatSource("whatsapp", "wa", "chat-2", "another", "m10", time.Now())})
 	r.filled()
 	if got := r.read("office move date plan", TheOperator, 8); !strings.Contains(got, "keep it quiet") {
 		t.Fatalf("setup: %q", got)
@@ -431,24 +436,37 @@ func TestFindADeletedMessagesWordsAreNotShown(t *testing.T) {
 	// The message is deleted: memory takes the claim out of its note, and
 	// the scrub takes the words out of the index.
 	r.st.set(func() { r.st.files["facts/context/move.md"] = "The office move date is not set." })
-	if err := r.db.ScrubWords(store.Scrub{Chat: "chat-1", Words: []string{"the office move is on the 12th, keep it quiet"}}); err != nil {
+	if err := r.db.ScrubWords(store.Scrub{Chat: "chat-1", EventIDs: []string{"comms:wa:m9"}, Words: []string{"the office move is on the 12th, keep it quiet"}}); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.read("office move date plan", TheOperator, 8); strings.Contains(got, "keep it quiet") {
-		t.Errorf("the deleted words were shown: %q", got)
+	if got := r.read("office move date plan", TheOperator, 8); strings.Contains(got, "Ravi said") {
+		t.Errorf("the deleted message's note was shown: %q", got)
 	}
-	if err := r.m.find.sync(context.Background(), r.m.remote); err != nil {
-		t.Fatal(err)
+	// The next fill, this process's or the background's (one at a time).
+	var notes []store.FindNote
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if err := r.m.find.sync(context.Background(), r.m.remote); err != nil {
+			t.Fatal(err)
+		}
+		notes, _ = r.db.FindNotes(r.m.find.ns)
+		if slices.ContainsFunc(notes, func(n store.FindNote) bool { return n.Doc == "facts/context/move.md" }) {
+			break
+		}
 	}
-	notes, _ := r.db.FindNotes(r.m.find.ns)
 	rebuilt := false
+	echo := false
 	for _, n := range notes {
-		if strings.Contains(n.Body, "keep it quiet") {
-			t.Errorf("the index holds the deleted words again: %+v", n)
+		if strings.Contains(n.Body, "Ravi said") {
+			t.Errorf("the index holds the deleted message's note again: %+v", n)
 		}
 		rebuilt = rebuilt || n.Doc == "facts/context/move.md"
+		echo = echo || n.Doc == "facts/context/echo.md"
+	}
+	if !echo {
+		t.Error("a note of another message that repeats the words was dropped")
 	}
 	if !rebuilt {
-		t.Error("the document was not built again from the note")
+		docs, _ := r.db.FindDocs(r.m.find.ns)
+		t.Errorf("the document was not built again from the note: %+v", docs)
 	}
 }
