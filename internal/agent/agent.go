@@ -879,6 +879,9 @@ func (a *Agent) Stop() error {
 
 	// Wait briefly for goroutine to exit
 	time.Sleep(100 * time.Millisecond)
+	if l := a.laneSet(); l != nil {
+		l.leave()
+	}
 
 	a.mu.Lock()
 	a.status = StatusStopped

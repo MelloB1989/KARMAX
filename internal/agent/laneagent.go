@@ -23,6 +23,8 @@ type laneDeps struct {
 	clock laneClock
 	store laneStore
 	step  func(string)
+	// holder is the process these lanes are in.
+	holder *laneHolder
 }
 
 func (a *Agent) laneSet() *lanes {
@@ -65,6 +67,9 @@ func (a *Agent) openLanes() *lanes {
 	}
 	l := newLanes(a.ctx, a, *cfg, st, clock)
 	l.step, l.loading, l.unread = a.laneDeps.step, true, true
+	if a.laneDeps.holder != nil {
+		l.holder = *a.laneDeps.holder
+	}
 	return l
 }
 

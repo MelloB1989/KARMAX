@@ -90,6 +90,9 @@ type laneStore interface {
 	OtherSends(batchID string, since time.Time) ([]store.TurnSend, error)
 	LaneState(agentID string) (map[string]string, error)
 	SetLaneState(agentID, name, value string) error
+	LaneLeaseOf(agentID string) (store.LaneLease, bool, error)
+	TakeLaneLease(l store.LaneLease, now time.Time, dead string) (bool, store.LaneLease, error)
+	LeaveLaneLease(owner string) error
 	PruneLanes(before time.Time) (int64, error)
 }
 
@@ -254,6 +257,12 @@ type lanes struct {
 	probeWait time.Duration
 	probeStop func()
 	telling   sync.Mutex
+	// leased: this process may work these lanes (lanelease.go).
+	holder    laneHolder
+	owner     string
+	leased    bool
+	refused   bool
+	renewStop func()
 }
 
 func newLanes(ctx context.Context, a *Agent, cfg LaneConfig, st laneStore, clock laneClock) *lanes {
@@ -262,6 +271,7 @@ func newLanes(ctx context.Context, a *Agent, cfg LaneConfig, st laneStore, clock
 		screens: make(chan struct{}, laneScreeners), urgentScreens: make(chan struct{}, laneScreeners),
 		queues: map[string]*laneQueue{}, known: map[string]*waiting{}, mine: map[string]bool{}, since: clock.Now(),
 		did: map[string][]*turnDid{}, probeWait: laneProbeFirst,
+		holder: thisProcess, owner: uuid.New().String(),
 	}
 }
 
@@ -603,7 +613,7 @@ func rankOf(ws []*waiting, now time.Time) int {
 func (l *lanes) pump() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.closed || l.loading || l.ctx.Err() != nil {
+	if l.closed || l.loading || !l.leased || l.ctx.Err() != nil {
 		return
 	}
 	now := l.clock.Now()
@@ -1070,7 +1080,12 @@ func (l *lanes) load(hold bool) {
 		return
 	}
 	l.loading = true
+	leased := l.leased
 	l.mu.Unlock()
+	if !leased && !l.lease() {
+		l.clock.AfterFunc(laneRetry, func() { l.load(hold) })
+		return
+	}
 	left, err := l.readLeft()
 	if err == nil {
 		l.takeUp(left, hold)
@@ -1195,6 +1210,14 @@ func (l *lanes) takeUp(left *leftOver, hold bool) {
 	for _, w := range left.stale {
 		seen[w.evt.ID] = true
 	}
+	var early []*waiting
+	defer func() {
+		for _, w := range early { // on disk before, and not open now: accept knows whether it is over
+			if err := l.accept(w.evt); err != nil {
+				l.log.Warn("could not take up an event again", zap.String("event", w.evt.ID), zap.Error(err))
+			}
+		}
+	}()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	hold = hold && !l.released
@@ -1211,8 +1234,7 @@ func (l *lanes) takeUp(left *leftOver, hold bool) {
 	}
 	for _, w := range l.early {
 		if !seen[w.evt.ID] && l.known[w.evt.ID] == nil {
-			l.known[w.evt.ID] = w
-			l.enqueue(w)
+			early = append(early, w)
 		}
 	}
 	l.unread, l.early, l.mine = false, nil, map[string]bool{}
@@ -1424,6 +1446,9 @@ func (l *lanes) close() {
 	if l.probeStop != nil {
 		l.probeStop()
 	}
+	if l.renewStop != nil {
+		l.renewStop()
+	}
 }
 
 // wait gives a closed set of lanes time to let go of its turn.
@@ -1444,7 +1469,7 @@ func (l *lanes) wait(d time.Duration) bool {
 // until free, or until the turn it was for lets go of it.
 func (l *lanes) enter(ctx context.Context, rank int, limit time.Duration, b *turnBatch) (granted bool) {
 	l.mu.Lock()
-	if l.closed {
+	if l.closed || !l.leased {
 		l.mu.Unlock()
 		return false
 	}
