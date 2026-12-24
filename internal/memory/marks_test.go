@@ -19,6 +19,7 @@ import (
 // slotJudge knows where Kite stages, and nothing else. sure is what it answers
 // the second question with, 0 for as sure as the first.
 type slotJudge struct {
+	hide  string // a held sentence with this in it is not answered for
 	down  bool
 	both  bool
 	sure  float64
@@ -43,7 +44,7 @@ func (j *slotJudge) Judge(_ context.Context, e MemoryEntry, held []Candidate) (o
 	mine := kiteHost(e.Content)
 	for _, h := range held {
 		switch x := kiteHost(h.Text); {
-		case mine == "" || x == "":
+		case mine == "" || x == "" || j.hide != "" && strings.Contains(h.Text, j.hide):
 		case x == mine:
 			out = append(out, Decision{Verdict: VerdictSame, Of: h.ID, P: 0.95})
 		default:

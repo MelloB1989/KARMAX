@@ -232,3 +232,24 @@ func TestMarksTiming(t *testing.T) {
 		t.Logf("mode %v: save   %s", mode, times(50, func(i int) { b.say(fmt.Sprint("t", i), fmt.Sprintf("Barn %d is painted.", i), at) }))
 	}
 }
+
+// A note that says a held one again in other words is kept, and news that ends
+// the one ends the other, though the model is shown only one of them.
+func TestWhatSaysTheSameEndsWithIt(t *testing.T) {
+	b := newMarks(t)
+	at := b.clock.now()
+	again := "The shop's Kite candidates are staged on alder."
+	b.say("m1", onAlder, at.Add(-3*day))
+	if s := b.say("m2", again, at.Add(-2*day)); s.State == SaveSame || s.State == SaveReplaced {
+		t.Errorf("a repeat in other words: %+v", s)
+	}
+	b.compared()
+	b.j.hide = "The shop's"
+	b.say("m3", onBirch, at.Add(-day))
+	b.compared()
+	b.tells("birch", "alder")
+	all, err := b.m.Marks(time.Time{}, 10)
+	if err != nil || len(all) != 2 || all[0].Kind != store.MarkOutdated || all[1].Kind != store.MarkOutdated {
+		t.Errorf("marks %+v, %v", all, err)
+	}
+}

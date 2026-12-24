@@ -18,6 +18,7 @@ var ErrMarksMoved = errors.New("store: another note was kept meanwhile")
 const (
 	MarkOutdated = "outdated" // the two sentences cannot both be so
 	MarkSame     = "same"     // the newer note says nothing new and was not kept
+	MarkAlike    = "alike"    // both are kept and say the same: what ends one is asked of the other
 	MarkEdited   = "edited"   // Old is outdated by New; one was edited since, and is to be compared again
 )
 
@@ -246,9 +247,9 @@ func (s *Store) MarksByID(ids []string) ([]MarkRow, error) {
 }
 
 // MarksSince are a namespace's marks from a time on, the last first, without
-// what stands in for one while an edited note waits to be compared.
+// what only the comparing uses.
 func (s *Store) MarksSince(namespace string, since int64, limit int) ([]MarkRow, error) {
-	return s.marked(`namespace = ? AND at >= ? AND kind <> ? ORDER BY at DESC, id LIMIT ?`, namespace, since, MarkEdited, limit)
+	return s.marked(`namespace = ? AND at >= ? AND kind NOT IN (?, ?) ORDER BY at DESC, id LIMIT ?`, namespace, since, MarkEdited, MarkAlike, limit)
 }
 
 // CountMarks counts a namespace's marks that are not undone, by kind, those that

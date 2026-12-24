@@ -239,7 +239,7 @@ func saidAgain(rows []store.MarkRow) map[sentence]int64 {
 func inOrder(r store.MarkRow, said map[string]store.SaidRow, again map[sentence]int64, now int64) (_ store.MarkRow, ok bool) {
 	a, ok := said[saidID(r.Old.Doc, r.Old.Fact)]
 	b, ok2 := said[saidID(r.New.Doc, r.New.Fact)]
-	if r.Undone != 0 || r.Kind == store.MarkSame || !ok || !ok2 || a.Until > 0 && a.Until <= now || b.Until > 0 && b.Until <= now {
+	if r.Undone != 0 || r.Kind == store.MarkSame || r.Kind == store.MarkAlike || !ok || !ok2 || a.Until > 0 && a.Until <= now || b.Until > 0 && b.Until <= now {
 		return r, false
 	}
 	r.Old.At = max(a.At, again[sentence{r.Old.Doc, r.Old.Fact, factHash(r.Old.Text)}])
@@ -264,6 +264,58 @@ func andHeld(near, with []held) []held {
 		}
 	}
 	return near
+}
+
+// alikeTo are the other notes' sentences that say what this one does, as far as
+// the model said so when they were kept, and that this note may speak for.
+func (m *Manager) alikeTo(f *facts, s store.MarkSide, by MemoryEntry) (out []store.MarkSide, err error) {
+	seen := []store.MarkSide{s}
+	is := func(a store.MarkSide) func(store.MarkSide) bool {
+		return func(b store.MarkSide) bool { return a.Doc == b.Doc && factHash(a.Text) == factHash(b.Text) }
+	}
+	for i := 0; i < len(seen) && len(seen) <= markAlikes; i++ {
+		rows, err := m.db.MarksOn([]string{seen[i].Doc})
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			if r.Kind != store.MarkAlike {
+				continue
+			}
+			other := r.New
+			if is(seen[i])(r.New) {
+				other = r.Old
+			} else if !is(seen[i])(r.Old) {
+				continue
+			}
+			if !slices.ContainsFunc(seen, is(other)) {
+				seen = append(seen, other)
+			}
+		}
+	}
+	if len(seen) == 1 {
+		return nil, nil
+	}
+	var docs, paths []string
+	for _, x := range seen[1:] {
+		docs, paths = append(docs, x.Doc), append(paths, x.Path)
+	}
+	said, err := m.db.SaidIn(docs)
+	if err != nil {
+		return nil, err
+	}
+	from, err := m.factSources(paths)
+	if err != nil {
+		return nil, err
+	}
+	for _, x := range seen[1:] {
+		i := slices.IndexFunc(said, func(r store.SaidRow) bool { return r.Doc == x.Doc && r.Fact == x.Fact })
+		if i >= 0 && f.replaces(by.Source)(from[x.Doc][x.Fact]) { // it is still there
+			x.At = max(x.At, said[i].At)
+			out = append(out, x)
+		}
+	}
+	return out, nil
 }
 
 // samePair reports two marks on the same two sentences, whichever came first.

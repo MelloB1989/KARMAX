@@ -42,6 +42,7 @@ type Judge interface {
 const (
 	markSure    = 0.9 // what either question must be answered with
 	markMost    = 3   // marks one note may make
+	markAlikes  = 8   // sentences that say the same, asked of when one is over
 	markSaid    = 10  // sentences shown with the first question
 	markDepth   = 8   // how far a chain of changes is followed
 	markText    = 220 // of a sentence in another's line
@@ -120,7 +121,7 @@ func (m *Manager) marked(ctx context.Context, f *facts, e MemoryEntry, near []he
 			}
 			c.Said = append(c.Said, m.saidRows(m.markPath(e), e.Content, at, endOf(e), waiting)...)
 			saved, err = m.addWith(e, c)
-			if i := slices.IndexFunc(j.marks, func(r store.MarkRow) bool { return r.Old.At <= r.New.At }); i >= 0 {
+			if i := slices.IndexFunc(j.marks, func(r store.MarkRow) bool { return r.Kind == store.MarkOutdated && r.Old.At <= r.New.At }); i >= 0 {
 				saved.State, saved.Of, saved.Was = SaveReplaced, j.marks[i].Old.Path, j.marks[i].Old.Text
 			}
 		}
@@ -378,8 +379,29 @@ func (m *Manager) opinion(ctx context.Context, f *facts, e MemoryEntry, near []h
 	mine := store.MarkSide{Path: cmp.Or(self, m.markPath(e)), Fact: factHash(text), Text: text, At: at.UnixMilli()}
 	mine.Doc = docKey(m.namespace, mine.Path)
 	asked := 0
+	// pair asks whether both can be so. It is less than sure of nothing when
+	// nobody answered.
+	pair := func(ctx context.Context, r store.MarkRow) (both bool, sure float64, err error) {
+		ok, err := m.consult(ctx, f, probe, func(ctx context.Context) (err error) {
+			both, sure, err = judge.BothTrue(ctx, Candidate{Text: r.Old.Text, OccurredAt: time.UnixMilli(r.Old.At)}, Candidate{Text: r.New.Text, OccurredAt: time.UnixMilli(r.New.At)})
+			return err
+		})
+		if err != nil || !ok {
+			return true, -1, err
+		}
+		return both, sure, nil
+	}
+	both, ended := true, []store.MarkRow(nil)
 	for _, d := range got {
 		i := find(d)
+		if i >= 0 && d.Verdict == VerdictSame { // both stay
+			h := near[of[i]]
+			r := store.MarkRow{Namespace: m.namespace, Kind: store.MarkAlike, Old: side(h, shown[i].Text), New: mine, P: d.P, Question: string(d.Verdict), At: f.now().UnixMilli()}
+			r.New.Text = likest(mine.Text, r.Old.Text)
+			r.ID = markID(r)
+			j.marks, j.held = append(j.marks, r), append(j.held, said(h))
+			continue
+		}
 		if i < 0 || d.Verdict != VerdictUpdates && d.Verdict != VerdictContradicts || asked == markMost {
 			continue
 		}
@@ -407,17 +429,33 @@ func (m *Manager) opinion(ctx context.Context, f *facts, e MemoryEntry, near []h
 			continue
 		}
 		asked++
-		both := true
-		if ok, err := m.consult(ctx, f, probe, func(ctx context.Context) (err error) {
-			both, r.Sure, err = judge.BothTrue(ctx, Candidate{Text: r.Old.Text, OccurredAt: time.UnixMilli(r.Old.At)}, Candidate{Text: r.New.Text, OccurredAt: time.UnixMilli(r.New.At)})
-			return err
-		}); err != nil || !ok {
+		if both, r.Sure, err = pair(ctx, r); err != nil || r.Sure < 0 {
 			return judgement{open: true}, err
 		}
 		if both || r.Sure < markSure {
 			continue
 		}
 		j.marks, j.held = append(j.marks, r), append(j.held, said(h))
+		ended = append(ended, r)
+	}
+	for _, r := range ended { // what else says the same is over too, if it cannot be so either
+		alike, err := m.alikeTo(f, r.Old, e)
+		if err != nil {
+			return judgement{}, err
+		}
+		for _, x := range alike {
+			r := r
+			if r.Old = x; r.New.Doc == x.Doc && r.New.Fact == x.Fact || slices.ContainsFunc(append(slices.Clone(known), j.marks...), func(k store.MarkRow) bool { return k.Kind == store.MarkOutdated && samePair(k, r) }) {
+				continue
+			}
+			r.ID = markID(r)
+			if both, r.Sure, err = pair(ctx, r); err != nil || r.Sure < 0 {
+				return judgement{open: true}, err
+			}
+			if !both && r.Sure >= markSure {
+				j.marks = append(j.marks, r)
+			}
+		}
 	}
 	return j, nil
 }
