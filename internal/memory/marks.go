@@ -217,12 +217,12 @@ func (m *Manager) saidOf(f *facts, known []store.SaidRow, h held) store.SaidRow 
 }
 
 // filedIn has a change name the document its note goes to, when that is not the
-// one it was worked out for.
+// one it was worked out for. It is for GitLoom; m.mu may be held.
 func (m *Manager) filedIn(c *store.NoteChange, e MemoryEntry, path string) {
 	if c == nil {
 		return
 	}
-	own, from, to := hashesOf(textsOf(prefixRe.ReplaceAllString(e.Content, ""))), docKey(m.namespace, m.markPath(e)), docKey(m.namespace, path)
+	own, from, to := hashesOf(textsOf(prefixRe.ReplaceAllString(e.Content, ""))), docKey(m.namespace, PathFor(e, nil)), docKey(m.namespace, path)
 	if from == to {
 		return
 	}
@@ -303,7 +303,9 @@ func (m *Manager) opinion(ctx context.Context, f *facts, e MemoryEntry, near []h
 	text := prefixRe.ReplaceAllString(e.Content, "")
 	near = m.nearby(ctx, f, e, near, reachOf(e))
 	near = slices.DeleteFunc(near, func(h held) bool { return self != "" && h.path == self && factHash(h.fact.text()) == factHash(text) })
+	blind := m.storeAway()
 	if len(near) == 0 {
+		j.open = blind
 		return j, nil
 	}
 	docs := make([]string, len(near))
@@ -326,6 +328,9 @@ func (m *Manager) opinion(ctx context.Context, f *facts, e MemoryEntry, near []h
 				return j, nil
 			}
 		}
+	}
+	if blind {
+		return judgement{open: true}, nil // what it might be set against was not seen
 	}
 	if judge == nil {
 		return j, nil
