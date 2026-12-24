@@ -756,3 +756,41 @@ func TestARefusedRunNamesNobodyElsesTask(t *testing.T) {
 		t.Errorf("a lead: %d (the operator's %d) %s", lead.Code, full.Code, b)
 	}
 }
+
+// Another's work on an agent is refused before a terminal opens, a file is read or a screen is captured.
+func TestAnAgentAtWorkForAnotherIsNotOpened(t *testing.T) {
+	t.Parallel()
+	f := newSightFake()
+	captured := make(chan string, 99)
+	f.reading = func() { captured <- "read" }
+	callers := sightCallers(t, f)
+	for _, p := range []string{"/v1/term/agent-09?mode=watch", "/v1/term/agent-09?mode=type", "/v1/term/agent-09?mode=shell",
+		"/v1/agents/agent-09/files?path=/work", "/v1/peek?agent=agent-09"} {
+		if rec := callers["guest"](p); rec.Code != 403 {
+			t.Errorf("%s as the guest: %d %s", p, rec.Code, rec.Body)
+		}
+	}
+	callers["guest"]("/v1/screens?workers=agent-09")
+	callers["lead"]("/v1/screens?workers=agent-05")
+	if n := len(captured); n != 0 {
+		t.Errorf("%d screens were read", n)
+	}
+}
+
+type strayFake struct{ *sightFake }
+
+func (strayFake) Events(daemon.EventsQuery) ([]ledger.Event, error) {
+	return []ledger.Event{{ID: 1, Agent: "agent-07", At: at(1), Kind: "fleet.prompt", Detail: `{"text":"of nobody knows what"}`}}, nil
+}
+
+// An event no task can be found for is not a lead's.
+func TestALeadDoesNotSeeAnEventOfNoKnownTask(t *testing.T) {
+	t.Parallel()
+	h := Handler(strayFake{newSightFake()}, Tokens{Full: "full", Leads: func(tok string) (string, bool) { return "shop", tok == "lead-token" }}, nil)
+	if b := do(t, h, "GET", "/v1/events", "lead-token", "").Body.String(); strings.Contains(b, "nobody knows") {
+		t.Errorf("a lead: %s", b)
+	}
+	if b := do(t, h, "GET", "/v1/events", "full", "").Body.String(); !strings.Contains(b, "nobody knows") {
+		t.Errorf("the operator: %s", b)
+	}
+}
