@@ -24,7 +24,7 @@ func TestAnOlderReleaseOpensTheDatabaseAndLeavesTheOutboxAlone(t *testing.T) {
 	row := MemoryOutboxRow{ID: "mo_1", Namespace: "ns", AgentID: "a", Path: "facts/a.md", Kind: "fact", Seq: 1,
 		Entry: `{"content":"One."}`, Old: "[]", Status: OutboxPending, CreatedAt: 1}
 	src := []MemorySourceRow{{ID: "s1", Namespace: "ns", Doc: "d", Fact: "f", Audience: "operator", Source: "{}", At: 1}}
-	if err := s.AddMemoryOutbox(row, nil, src, nil); err != nil {
+	if err := s.AddMemoryOutbox(row, nil, src, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()

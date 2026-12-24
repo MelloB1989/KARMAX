@@ -2,7 +2,12 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"slices"
+
+	"go.uber.org/zap"
+
+	"github.com/MelloB1989/karmax/internal/store"
 )
 
 // Judging and writing.
@@ -33,6 +38,9 @@ type wrote struct {
 type verdict struct {
 	do    func() (Saved, error)
 	after func() error
+	// last is done instead when other processes go on writing: do then says
+	// store.ErrMarksMoved. Nil where nothing of theirs matters.
+	last func() (Saved, error)
 }
 
 // judged writes what judge comes to. judge may run more than once and must
@@ -45,7 +53,13 @@ func (m *Manager) judged(text string, judge func() (verdict, error)) (Saved, err
 			return Saved{}, err
 		}
 		saved, stale, err := m.write(text, from, try < judgeMost, v.do)
+		if errors.Is(err, store.ErrMarksMoved) {
+			if stale = try < judgeMost; !stale {
+				saved, _, err = m.write(text, from, false, v.last)
+			}
+		}
 		if stale {
+			m.log.Info("memory: judged again, as something was written meanwhile", zap.Int64("times", m.rejudged.Add(1)))
 			continue
 		}
 		if err == nil && v.after != nil {
@@ -126,12 +140,17 @@ func (m *Manager) saveJudged(ctx context.Context, rules *facts, entry MemoryEntr
 		} else if do == nil {
 			do = func() (Saved, error) { return m.add(e) }
 		}
-		v.do = func() (Saved, error) {
-			saved, err := do()
-			if err == nil {
-				err = forgetNotes(ctx, m.noteStore(), notes) // the fact is held, or over
+		andNotes := func(do func() (Saved, error)) func() (Saved, error) {
+			return func() (Saved, error) {
+				saved, err := do()
+				if err == nil {
+					err = forgetNotes(ctx, m.noteStore(), notes) // the fact is held, or over
+				}
+				return saved, err
 			}
-			return saved, err
+		}
+		if v.do = andNotes(do); v.last != nil {
+			v.last = andNotes(v.last)
 		}
 		return v, nil
 	})

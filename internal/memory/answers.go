@@ -378,6 +378,9 @@ func addsNumber(text, held string) bool {
 
 // canonNumbers writes the numbers of a text one way, each as one word.
 func canonNumbers(s string) string {
+	if !strings.ContainsAny(s, "0123456789") {
+		return s
+	}
 	return numberRe.ReplaceAllStringFunc(dated(s), func(n string) string {
 		return "n" + strings.Map(func(r rune) rune {
 			if unicode.IsDigit(r) {
@@ -404,6 +407,9 @@ var monthDate = regexp.MustCompile(`(?i)\b(?:(\d{1,2})(?:st|nd|rd|th)? (january|
 // numbersIn are the numbers of a value, dates written one way, thousands
 // without their commas, in order.
 func numbersIn(s string) []string {
+	if !strings.ContainsAny(s, "0123456789") {
+		return nil
+	}
 	var out []string
 	for _, n := range numberRe.FindAllString(dated(s), -1) {
 		out = append(out, unthousand(n))
@@ -413,6 +419,9 @@ func numbersIn(s string) []string {
 
 // dated writes a date with the month's name as YYYY-MM-DD.
 func dated(s string) string {
+	if !strings.ContainsAny(s, "0123456789") {
+		return s // most texts, and the search is slow
+	}
 	return monthDate.ReplaceAllStringFunc(s, func(d string) string {
 		m := monthDate.FindStringSubmatch(d)
 		day, month, year := m[1], m[2], m[3]

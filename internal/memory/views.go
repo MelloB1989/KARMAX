@@ -216,7 +216,9 @@ func (m *Manager) Update(ctx context.Context, handle, content string) error {
 			if strings.HasPrefix(handle, outboxID) {
 				kind = rowFact
 			}
-			_, err = out.queue(m.namespace, m.agentID, kind, path, edit(handle, content, src), was, nil)
+			if _, err = out.queue(m.namespace, m.agentID, kind, path, edit(handle, content, src), was, nil); err == nil {
+				m.saidLeft(ctx, path)
+			}
 		}
 		if err != nil || path != "" {
 			return err
@@ -392,6 +394,9 @@ func (m *Manager) Correct(ctx context.Context, handle, content string) (replaced
 				hist = historyRow(m.namespace, path, was[0], content, WhyCorrected, src)
 			}
 			_, err := out.queue(m.namespace, m.agentID, rowFact, path, edit(handle, content, src), was, hist)
+			if err == nil {
+				m.saidLeft(ctx, path)
+			}
 			return len(was) > 0, err
 		}
 	}

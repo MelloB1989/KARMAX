@@ -183,7 +183,7 @@ func TestPruningWaitsForNoOther(t *testing.T) {
 		{ID: "f", Namespace: "three", Status: store.OutboxEnded, CreatedAt: 10, DoneAt: 20},
 	} {
 		row.Path, row.Kind, row.Entry, row.Old = "facts/x.md", rowFact, string(entry), "[]"
-		if err := r.db.AddMemoryOutbox(row, nil, nil, nil); err != nil {
+		if err := r.db.AddMemoryOutbox(row, nil, nil, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

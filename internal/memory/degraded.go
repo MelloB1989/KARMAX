@@ -118,6 +118,20 @@ func (g *gitloomBackend) failingSince() time.Time {
 	return g.downSince
 }
 
+// storeAway reports that GitLoom did not answer when it was last asked, so that
+// a search may have missed what is held.
+func (m *Manager) storeAway() bool {
+	m.mu.Lock()
+	g := m.remote
+	m.mu.Unlock()
+	if g == nil {
+		return false
+	}
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return !g.downSince.IsZero()
+}
+
 // aged says on old answers how old they are.
 func aged(rs []SearchResult, now time.Time) {
 	for i := range rs {

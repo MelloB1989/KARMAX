@@ -41,6 +41,7 @@ type Candidate struct {
 	ID         string
 	Text       string
 	OccurredAt time.Time
+	Note       string // the note it is a sentence of, when that says more
 }
 
 // Decision is the decider's answer: the verdict, the candidate it is about
@@ -229,6 +230,9 @@ func (m *Manager) again(ctx context.Context, same []held, entry MemoryEntry) ver
 	own := PathFor(entry, nil)
 	stays := func(h held) verdict {
 		return verdict{do: func() (Saved, error) {
+			if err := m.toldAgain(h, entry); err != nil {
+				return Saved{}, err
+			}
 			m.nowSays(h.path, h.fact.text())
 			return Saved{State: SaveSame, Of: h.path, Was: h.fact.text()}, nil
 		}}

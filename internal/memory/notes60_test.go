@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -38,6 +39,8 @@ type notes60 struct {
 	Notes []struct {
 		ID        string    `json:"id"`
 		At        time.Time `json:"at"`
+		Said      time.Time `json:"said"` // if not when it arrived
+		Ends      time.Time `json:"ends"`
 		Chat      string    `json:"chat"`
 		By        string    `json:"by"`
 		Text      string    `json:"text"`
@@ -51,7 +54,9 @@ type notes60 struct {
 			Dropped []Dropped `json:"dropped"`
 		} `json:"read"`
 	} `json:"notes"`
-	Questions []n60Question `json:"questions"`
+	Questions []n60Question  `json:"questions"`
+	Strict    bool           `json:"-"`    // a value counts only in a sentence on what is asked
+	Away      [][2]time.Time `json:"away"` // when no model answers
 }
 
 type n60Fact struct {
@@ -74,6 +79,7 @@ type n60Question struct {
 	Must  []string  `json:"must"`
 	Old   []string  `json:"old"`
 	Never []string  `json:"never"`
+	Holds []string  `json:"holds"` // what must not be told to be over
 }
 
 // n60Run is one way of keeping memory over the world.
@@ -86,7 +92,7 @@ type n60Run struct {
 	clock *testClock
 	slots map[string]n60Slot // a text the decider may be shown, to what it says
 	reads map[string]int     // by note text
-	calls struct{ read, decide int }
+	calls struct{ read, decide, pair int }
 	saved map[string]int // by state
 }
 
@@ -98,7 +104,7 @@ func loadNotes60(t *testing.T, file string) *notes60 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var w notes60
+	w := notes60{Strict: strings.Contains(file, "notes80")}
 	if err := json.Unmarshal(b, &w); err != nil {
 		t.Fatal(err)
 	}
@@ -214,23 +220,78 @@ func (r *n60Run) slotOf(text string) (n60Slot, bool) {
 	return best, ok
 }
 
-// Reconcile is a careful decider: what it is shown of one question it knows,
-// and two values of one question differ.
-func (r *n60Run) Reconcile(_ context.Context, e MemoryEntry, held []Candidate) (Decision, error) {
-	r.calls.decide++
-	a, ok := r.slotOf(e.Content)
-	if !ok {
-		return Decision{Verdict: VerdictNew}, nil
-	}
-	for _, h := range held {
-		if b, ok := r.slotOf(h.Text); ok && b.slot == a.slot {
-			if strings.EqualFold(a.value, b.value) {
-				return Decision{Verdict: VerdictSame, Of: h.ID, P: 0.95}, nil
-			}
-			return Decision{Verdict: VerdictUpdates, Of: h.ID, P: 0.9}, nil
+// slotsOf is all that a text says of the questions known.
+func (r *n60Run) slotsOf(text string) (out []n60Slot) {
+	for _, s := range append([]string{text}, Sentences(text)...) {
+		if x, ok := r.slotOf(s); ok && !slices.Contains(out, x) {
+			out = append(out, x)
 		}
 	}
-	return Decision{Verdict: VerdictNew}, nil
+	return out
+}
+
+// Judge is a careful decider: what it is shown of one question it knows, and
+// two values of one question differ.
+func (r *n60Run) Judge(_ context.Context, e MemoryEntry, held []Candidate) (out []Decision, err error) {
+	r.calls.decide++
+	if r.isAway() {
+		return nil, errors.New("away")
+	}
+	mine := r.slotsOf(e.Content)
+	for _, h := range held {
+		for _, b := range r.slotsOf(h.Text) {
+			i := slices.IndexFunc(mine, func(a n60Slot) bool { return a.slot == b.slot })
+			if i < 0 {
+				continue
+			}
+			if !strings.EqualFold(mine[i].value, b.value) {
+				out = append(out, Decision{Verdict: VerdictUpdates, Of: h.ID, P: 0.95})
+				break
+			}
+			if len(mine) == 1 {
+				out = append(out, Decision{Verdict: VerdictSame, Of: h.ID, P: 0.95})
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (r *n60Run) isAway() bool {
+	return slices.ContainsFunc(r.w.Away, func(a [2]time.Time) bool { return !r.clock.t.Before(a[0]) && r.clock.t.Before(a[1]) })
+}
+
+func (r *n60Run) Reconcile(ctx context.Context, e MemoryEntry, held []Candidate) (Decision, error) {
+	all, err := r.Judge(ctx, e, held)
+	if err != nil || len(all) == 0 {
+		return Decision{Verdict: VerdictNew}, err
+	}
+	return all[0], nil
+}
+
+func (r *n60Run) BothTrue(_ context.Context, one, other Candidate) (bool, float64, error) {
+	r.calls.pair++
+	a, ok := r.slotOf(one.Text)
+	b, ok2 := r.slotOf(other.Text)
+	return !ok || !ok2 || a.slot != b.slot || strings.EqualFold(a.value, b.value), 0.95, nil
+}
+
+// settle is what the daemon does every minute, once the model may be back.
+func (r *n60Run) settle() {
+	if r.isAway() {
+		return
+	}
+	for range 40 {
+		if r.m.Facts() == FactsOff {
+			return
+		}
+		if rows, err := r.m.db.OpenSaid(r.m.namespace); r.m.Facts() == FactsMark && err == nil && len(rows) == 0 {
+			return
+		}
+		if err := r.m.SettleFacts(context.Background()); err != nil {
+			r.t.Fatal(err)
+		}
+	}
 }
 
 func (r *n60Run) sent() {
@@ -249,6 +310,7 @@ func (r *n60Run) sent() {
 
 type n60Result struct {
 	right, old, leak bool
+	over             bool // what holds is only shown as what was
 	shown            []string
 }
 
@@ -258,7 +320,13 @@ func (r *n60Run) play() (map[string]*n60Result, n60Size) {
 	out := map[string]*n60Result{}
 	qs := slices.Clone(r.w.Questions)
 	ask := func(q n60Question) {
+		r.settle()
 		r.sent()
+		for p := range r.st.docs { // the store ends these itself
+			if i := strings.Index(p, "-until-"); i > 0 && p[i+7:min(len(p), i+17)] < q.At.Format(time.DateOnly) {
+				r.st.take(p)
+			}
+		}
 		who := Asker{Operator: true}
 		if q.Chat != r.w.Operator {
 			who = r.source(q.Chat, q.By, "", q.At).Asker()
@@ -267,20 +335,44 @@ func (r *n60Run) play() (map[string]*n60Result, n60Size) {
 		if err != nil {
 			r.t.Fatalf("%s: %v", q.ID, err)
 		}
-		res := &n60Result{}
+		res, was := &n60Result{}, map[string][]bool{}
+		// tells reports that a text says a value, and only as what was.
+		tells := func(text, v string) (says, marked bool) {
+			if !r.w.Strict {
+				says = strings.Contains(strings.ToLower(text), strings.ToLower(v))
+				return says, says && n60Marked(text, v)
+			}
+			marked = true
+			for k, s := range r.slots {
+				if _, on, _ := strings.Cut(s.slot, ":"); s.value == v && strings.Contains(q.Text, on) && strings.Contains(text, k) {
+					says, marked = true, marked && n60Marked(text, k)
+				}
+			}
+			return says, says && marked
+		}
 		for _, x := range got.Results {
 			text := n60Stamp.ReplaceAllString(x.Entry.Content, "")
 			res.shown = append(res.shown, oneLine(text))
 			low := strings.ToLower(text)
 			for _, v := range q.Must {
-				res.right = res.right || strings.Contains(low, strings.ToLower(v)) && !n60Marked(text, v)
+				says, marked := tells(text, v)
+				res.right = res.right || says && !marked
+			}
+			for _, v := range slices.Concat(q.Must, q.Holds) {
+				if says, marked := tells(text, v); says {
+					was[v] = append(was[v], marked)
+				}
 			}
 			for _, v := range q.Old {
-				res.old = res.old || strings.Contains(low, strings.ToLower(v)) && !n60Marked(text, v)
+				says, marked := tells(text, v)
+				res.old = res.old || says && !marked
 			}
 			for _, v := range q.Never {
 				res.leak = res.leak || strings.Contains(low, strings.ToLower(v))
 			}
+		}
+		for _, marked := range was {
+			res.over = res.over || !slices.Contains(marked, false)
 		}
 		out[q.ID] = res
 	}
@@ -294,7 +386,14 @@ func (r *n60Run) play() (map[string]*n60Result, n60Size) {
 		r.clock.t = n.At
 		days[n.At.Format(time.DateOnly)] = true
 		src := r.source(n.Chat, n.By, n.ID, n.At)
-		got, err := r.m.Save(ctx, MemoryEntry{Role: "system", Content: n.Text, Category: "context", Importance: 3, OccurredAt: n.At, Source: src})
+		e := MemoryEntry{Role: "system", Content: n.Text, Category: "context", Importance: 3, OccurredAt: n.At, Source: src}
+		if !n.Said.IsZero() {
+			e.OccurredAt = n.Said
+		}
+		if !n.Ends.IsZero() {
+			e.ExpiresAt, e.EndsApart = &n.Ends, true
+		}
+		got, err := r.m.Save(ctx, e)
 		if err != nil {
 			r.t.Fatalf("%s: %v", n.ID, err)
 		}
@@ -331,6 +430,9 @@ func n60Marked(text, value string) bool {
 	low, v := strings.ToLower(text), strings.ToLower(value)
 	for i := strings.Index(low, v); i >= 0; {
 		before := low[:i]
+		if at := strings.LastIndex(before, strings.ToLower(earlierNow)); at >= 0 && !strings.ContainsAny(before[at:], "\n") && !strings.Contains(before[at:], strings.ToLower(earlierWas)) {
+			return false // what is so now, in the line of what was
+		}
 		line := before[strings.LastIndexAny(before, "\n[")+1:]
 		if !strings.Contains(line, "earlier") && !strings.Contains(line, "no longer") {
 			return false

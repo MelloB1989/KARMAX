@@ -45,7 +45,8 @@ type MemoryEntry struct {
 	// what was held until a date.
 	ForGood bool `json:"for_good,omitempty"`
 
-	ends time.Time // when the document it was read from ends
+	ends  time.Time // when the document it was read from ends
+	frees []string  // the names that say it is over, which go when it is held again
 }
 
 type SearchResult struct {

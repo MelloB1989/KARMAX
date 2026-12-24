@@ -54,6 +54,21 @@ type FactsChange struct {
 	Outbox             []OutboxChange
 }
 
+// factsVersion is the row by which a process sees that another changed facts.
+func factsVersion(namespace, version string, at int64) NameRow {
+	return NameRow{ID: "version:" + namespace, Namespace: namespace, Kind: "version", Means: version, At: at}
+}
+
+func saveFactsVersion(q workQuerier, namespace, version string, at int64) error {
+	r := factsVersion(namespace, version, at)
+	if _, err := q.Exec(`DELETE FROM memory_names WHERE id = ?`, r.ID); err != nil {
+		return err
+	}
+	_, err := q.Exec(`INSERT INTO memory_names (id, namespace, kind, name, means, boundary, at) VALUES (`+marks(7)+`)`,
+		r.ID, r.Namespace, r.Kind, r.Name, r.Means, r.Boundary, r.At)
+	return err
+}
+
 // SaveFacts applies a change, all or nothing: a value never ends in one place
 // and lives on in another.
 func (s *Store) SaveFacts(c FactsChange) error {
@@ -92,7 +107,7 @@ func (s *Store) SaveFacts(c FactsChange) error {
 				return err
 			}
 		}
-		names := append(c.Names, NameRow{ID: "version:" + c.Namespace, Namespace: c.Namespace, Kind: "version", Means: c.Version, At: c.At})
+		names := append(c.Names, factsVersion(c.Namespace, c.Version, c.At))
 		for _, r := range names {
 			if err := exec(`DELETE FROM memory_names WHERE id = ?`, r.ID); err != nil {
 				return err
