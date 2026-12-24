@@ -147,6 +147,14 @@ func (db *DB) WorktreeRemoved(task, path, ref, why string, at time.Time) error {
 	return err
 }
 
+// WorktreeRescued records where a worktree's work was rescued to, and what it
+// held then, before anything of it is removed.
+func (db *DB) WorktreeRescued(task, path, ref, key string) error {
+	_, err := db.sql.Exec(`UPDATE task_worktrees SET rescued_ref=?, rescue_key=COALESCE(?, rescue_key) WHERE task=? AND path=?`,
+		ref, nullStr(key), task, path)
+	return err
+}
+
 // WorktreePending records that a worktree's rescue could not be pushed; it
 // stays, and is tried again. The first failure's time is kept.
 func (db *DB) WorktreePending(task, path, why string, at time.Time) error {

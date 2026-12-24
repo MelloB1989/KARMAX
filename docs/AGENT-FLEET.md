@@ -385,6 +385,12 @@ one pass at a time, 409 while one runs).
   Git on fleetd's machine has a limit there: 2 minutes to look, 10 to go through a work tree, 15 to
   push or fetch. Past it git is asked to stop, and killed after 10 more seconds; the place is kept, the
   pass goes on, and the event is `fleet.cleanup.stopped`.
+  A script in a container ends there too, about a minute before fleetd would give up on it (20 minutes
+  in all), with the same event. It holds `/tmp/fleet-cleanup.lock` in the container while it runs, so
+  one cut off from fleetd (a restart, a lost connection) never has a second beside it.
+- **A rescue is on record before the removal.** The ref is in the ledger and in a `fleet.worktree.rescued`
+  event before anything is removed. If the removal is cut off and what is left is rescued again, the
+  reason names the earlier ref.
 - **Config.** `cleanup: {every: 24h, stale: 168h}`; `enabled: false` stops the schedule (fleetctl
   cleanup still runs). `every` is at least an hour, `stale` at least a day: less deletes what an
   agent between two tasks still uses.
@@ -577,6 +583,9 @@ device's tag decides what it may do.
 
   An unlend, a revoke or a change of role ends what the device has open at once (a terminal, a copy of
   files, a watch), with a message that says why. So does a project's close for its lead.
+  While fleetd cannot read its access list ("database is locked") what is open goes on and the list is
+  read again every second; after 30 s a guest's ends, an admin's stays. A queued run is placed by what
+  is lent when it is placed, not when it was asked for.
 
   `<device>` is the full tailnet name (`friend-laptop.tail1234.ts.net`), a short name that is exactly
   one known device's (`friend-laptop`), or its StableID. A device is admin or guest, never both: `lend`

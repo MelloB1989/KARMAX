@@ -99,6 +99,7 @@ type Fleet struct {
 	cleanMu     sync.Mutex
 	cleanWG     sync.WaitGroup
 	lastCleanup time.Time
+	cleanLock   string // cleanBox's, in a container
 	cleanIn     func(ctx context.Context, worker, script string, args ...string) ([]byte, error)
 	cleanHere   func(ctx context.Context, args ...string) ([]byte, error)
 	// probedAt is when the sandboxes' networks were last probed (sandbox.go).
@@ -205,7 +206,8 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		sudoCheck: sudoCheck, rescueHere: rescueHere, hostRun: HostRun, hostDocker: HostDocker}
 	configureGit(f.gitOptions())
 	f.hostExec = f.rshHost
-	f.cleanIn, f.cleanHere, f.lastCleanup = f.rshHost, cleanup.Local, lastCleanupAt(db)
+	f.cleanLock = cleanLock
+	f.cleanIn, f.cleanHere, f.lastCleanup = f.cleanBox, cleanup.Local, lastCleanupAt(db)
 	for _, name := range append(cfg.WorkerNames(), cfg.Orchestrator.Name, "") {
 		f.sendMus[name] = &sync.Mutex{}
 	}
