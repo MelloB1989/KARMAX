@@ -46,6 +46,8 @@ type turnInput struct {
 	acted bool
 	// outlived: a turn whose run ended before it failed; it is told all the same.
 	outlived bool
+	// work is what is known of a turn without lanes while it is at work.
+	work *turnWork
 }
 
 // lead is the event a turn answers and is named after. One event is its own.

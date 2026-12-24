@@ -45,12 +45,12 @@ func callAs(ctx context.Context, tl tools.Tool) []karmahelper.ToolCallRecord {
 	return []karmahelper.ToolCallRecord{{Name: tl.Manifest().Name, Result: res, Error: err}}
 }
 
-type ctxBrain struct {
+type callsBrain struct {
 	fakeBrain
 	f func(ctx context.Context, p string) (string, []karmahelper.ToolCallRecord, error)
 }
 
-func (b *ctxBrain) ProcessMessageWithheld(ctx context.Context, p string, _ []tools.Tool, _ map[string]bool) (string, []karmahelper.ToolCallRecord, error) {
+func (b *callsBrain) ProcessMessageWithheld(ctx context.Context, p string, _ []tools.Tool, _ map[string]bool) (string, []karmahelper.ToolCallRecord, error) {
 	return b.f(ctx, p)
 }
 
@@ -82,7 +82,7 @@ func TestWhatHoldsAToolOfTheFirstCallIsMarked(t *testing.T) {
 	r := newR10(t, "openai", nil)
 	t.Setenv("KARMAX_COALESCE", "0s") // after newR10, which sets it off: the rule is the lanes' (actsOnce)
 	bill := &billTool{st: r.st, event: "e"}
-	r.a.SetHarnessBrain(&ctxBrain{f: func(ctx context.Context, _ string) (string, []karmahelper.ToolCallRecord, error) {
+	r.a.SetHarnessBrain(&callsBrain{f: func(ctx context.Context, _ string) (string, []karmahelper.ToolCallRecord, error) {
 		return "The invoice went out at four.", callAs(ctx, bill), nil
 	}})
 	r.start()
@@ -100,7 +100,7 @@ func TestAToolOfTheSecondAskingIsMarked(t *testing.T) {
 	r := newR10(t, "openai", nil)
 	t.Setenv("KARMAX_COALESCE", "0s") // after newR10, which sets it off: the rule is the lanes' (actsOnce)
 	bill := &billTool{st: r.st, event: "e"}
-	r.a.SetHarnessBrain(&ctxBrain{f: func(ctx context.Context, p string) (string, []karmahelper.ToolCallRecord, error) {
+	r.a.SetHarnessBrain(&callsBrain{f: func(ctx context.Context, p string) (string, []karmahelper.ToolCallRecord, error) {
 		if !strings.Contains(p, "you called NO tool") {
 			return "on it", nil, nil
 		}
@@ -135,7 +135,7 @@ func TestAToolTheTurnLoadedIsMarked(t *testing.T) {
 		return "The invoice went out at four.", nil
 	})
 	t.Cleanup(func() { karmahelper.SetClaudeCodeRunner(nil) })
-	r.a.SetHarnessBrain(&ctxBrain{f: func(context.Context, string) (string, []karmahelper.ToolCallRecord, error) {
+	r.a.SetHarnessBrain(&callsBrain{f: func(context.Context, string) (string, []karmahelper.ToolCallRecord, error) {
 		return "", []karmahelper.ToolCallRecord{{Name: "tools.load", Input: map[string]any{"names": []any{"billing.send"}}}}, nil
 	}})
 	r.start()
@@ -230,7 +230,7 @@ func TestEachTurnCutByOneStopIsToldOf(t *testing.T) {
 	entered := make(chan string, 4)
 	var restarted atomic.Bool
 	bill := &billTool{}
-	r.a.SetHarnessBrain(&ctxBrain{f: func(ctx context.Context, p string) (string, []karmahelper.ToolCallRecord, error) {
+	r.a.SetHarnessBrain(&callsBrain{f: func(ctx context.Context, p string) (string, []karmahelper.ToolCallRecord, error) {
 		if restarted.Load() {
 			entered <- p
 			return "Done.", nil, nil
@@ -285,7 +285,7 @@ func TestALaneTurnThatBeganToActIsNotRunAgainAfterACrash(t *testing.T) {
 	r, proc := mortalAgent(t, "0s")
 	m := proc()
 	bill := &billTool{}
-	r.a.SetHarnessBrain(&ctxBrain{f: func(ctx context.Context, _ string) (string, []karmahelper.ToolCallRecord, error) {
+	r.a.SetHarnessBrain(&callsBrain{f: func(ctx context.Context, _ string) (string, []karmahelper.ToolCallRecord, error) {
 		callAs(ctx, bill)
 		m.dead.Store(true)
 		m.park()
@@ -444,7 +444,8 @@ func TestWhatHoldsTwoPeopleOfOneLaneDoNotShareATurn(t *testing.T) {
 }
 
 // offStillMissing is what the tests above show with the switch on and the off
-// path still lacks, once fleet/agent-10/stop-hotfix is in. Off is main's
+// path still lacks with the stop hotfix (stop-hotfix-2, via next12) in, which
+// settles a turn a Stop cuts but not one a crash cuts. Off is main's
 // restart path (actsOnce); whether any of these goes into it is for
 // stop-hotfix's owner to judge.
 //   - A crash (not a Stop) after a tool that acts: the row is 'running' and
@@ -464,7 +465,7 @@ func TestWithTheSwitchOffNothingIsMarked(t *testing.T) {
 	_ = offStillMissing
 	r := newR10(t, "openai", nil)
 	bill := &billTool{st: r.st, event: "e"}
-	r.a.SetHarnessBrain(&ctxBrain{f: func(ctx context.Context, _ string) (string, []karmahelper.ToolCallRecord, error) {
+	r.a.SetHarnessBrain(&callsBrain{f: func(ctx context.Context, _ string) (string, []karmahelper.ToolCallRecord, error) {
 		return "The invoice went out at four.", callAs(ctx, bill), nil
 	}})
 	r.start()

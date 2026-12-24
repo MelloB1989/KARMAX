@@ -31,24 +31,98 @@ const (
 	idleTimeout = 5 * time.Minute
 )
 
+// turnOverWait is how long a conversation's next event waits for the turn an
+// ended run left at work there. That turn was cancelled and is nearly over; one
+// that will not end must not silence its chat for good.
+const turnOverWait = time.Minute
+
+// letter is an event in a mailbox. cut: a turn over it began and was cut off,
+// so taking it up is another attempt.
+type letter struct {
+	evt bus.Event
+	cut bool
+}
+
+// mailbox is one conversation. It outlives a run: the next one takes it over
+// with what is in it and with the turn still at work on it.
+type mailbox struct {
+	mu    sync.Mutex
+	queue []letter
+	wake  chan struct{} // something is in the queue
+	turn  chan struct{} // full while a turn of this conversation is at work
+}
+
+func newMailbox() *mailbox {
+	return &mailbox{wake: make(chan struct{}, 1), turn: make(chan struct{}, 1)}
+}
+
+func (b *mailbox) signal() {
+	select {
+	case b.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (b *mailbox) add(e bus.Event) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.queue) >= mailboxDepth {
+		return false
+	}
+	b.queue = append(b.queue, letter{evt: e})
+	b.signal()
+	return true
+}
+
+// putBack returns an event to the head of the queue: it came before the rest.
+func (b *mailbox) putBack(w letter) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.queue = append([]letter{w}, b.queue...)
+	b.signal()
+}
+
+func (b *mailbox) next() (letter, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.queue) == 0 {
+		return letter{}, false
+	}
+	w := b.queue[0]
+	b.queue = b.queue[1:]
+	return w, true
+}
+
+func (b *mailbox) empty() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.queue) == 0
+}
+
+// done reports that nothing waits and no turn is at work, which may yet put
+// its event back.
+func (b *mailbox) done() bool { return b.empty() && len(b.turn) == 0 }
+
 type mailboxes struct {
-	ctx     context.Context
-	handler func(bus.Event)
-	log     *zap.Logger
-	// open is closed when events may be handled; until then they wait in their
-	// boxes. Nil is open.
-	open <-chan struct{}
+	ctx context.Context
+	// handler handles an event, or returns it to be put back when the run ended
+	// before it could.
+	handler  func(letter) *letter
+	log      *zap.Logger
+	open     chan struct{} // nothing is handled before it closes; nil is open
+	turnWait time.Duration // turnOverWait
 
 	mu    sync.Mutex
-	boxes map[string]chan bus.Event
+	boxes map[string]*mailbox
 }
 
 func newMailboxes(ctx context.Context, log *zap.Logger, handler func(bus.Event)) *mailboxes {
 	return &mailboxes{
-		ctx:     ctx,
-		handler: handler,
-		log:     log,
-		boxes:   make(map[string]chan bus.Event),
+		ctx:      ctx,
+		handler:  func(w letter) *letter { handler(w.evt); return nil },
+		log:      log,
+		turnWait: turnOverWait,
+		boxes:    make(map[string]*mailbox),
 	}
 }
 
@@ -59,82 +133,104 @@ func (m *mailboxes) deliver(e bus.Event) bool {
 
 	m.mu.Lock()
 	defer m.mu.Unlock() // to the end: a worker drops its mailbox only while it is empty
-	ch, ok := m.boxes[key]
+	box, ok := m.boxes[key]
 	if !ok {
 		if len(m.boxes) >= maxConversations {
 			m.log.Warn("too many active conversations to start another",
 				zap.String("conversation", key), zap.Int("active", maxConversations))
 			return false
 		}
-		ch = make(chan bus.Event, mailboxDepth)
-		m.boxes[key] = ch
-		go m.work(key, ch)
+		box = newMailbox()
+		m.boxes[key] = box
+		go m.work(key, box)
 	}
-
-	select {
-	case ch <- e:
-		return true
-	default:
-		return false
-	}
+	return box.add(e)
 }
 
-func (m *mailboxes) work(key string, ch chan bus.Event) {
-	if m.open != nil {
-		select {
-		case <-m.open:
-		case <-m.ctx.Done():
-			m.leave(key, ch)
-			return
-		}
-	}
+func (m *mailboxes) work(key string, box *mailbox) {
 	idle := time.NewTimer(idleTimeout)
 	defer idle.Stop()
+	defer m.leave(key, box)
 
-	for {
-		if m.ctx.Err() != nil {
-			m.leave(key, ch)
-			return
-		}
+	if m.open != nil {
 		select {
 		case <-m.ctx.Done():
-			m.leave(key, ch)
-			return
-
-		case e := <-ch:
-			if !idle.Stop() {
-				select {
-				case <-idle.C:
-				default:
+		case <-m.open:
+		}
+	}
+	var patience <-chan time.Time // with the turn of the run before
+	for m.ctx.Err() == nil {
+		if box.empty() {
+			select {
+			case <-m.ctx.Done():
+			case <-box.wake:
+			case <-idle.C:
+				// Retire only if nothing arrived in the meantime; the delivering
+				// goroutine holds the same lock, so this cannot race a new event
+				// into a mailbox nobody is reading.
+				m.mu.Lock()
+				if box.done() {
+					delete(m.boxes, key)
+					m.mu.Unlock()
+					return
 				}
-			}
-			m.handler(e)
-			idle.Reset(idleTimeout)
-
-		case <-idle.C:
-			// Retire only if nothing arrived in the meantime; the delivering
-			// goroutine holds the same lock, so this cannot race a new event
-			// into a channel nobody is reading.
-			m.mu.Lock()
-			if len(ch) > 0 {
 				m.mu.Unlock()
 				idle.Reset(idleTimeout)
-				continue
 			}
-			delete(m.boxes, key)
-			m.mu.Unlock()
-			return
+			continue
 		}
+
+		// One turn at a time, also across a restart of the agent.
+		mine := false
+		select {
+		case box.turn <- struct{}{}:
+			mine = true
+		default:
+			if patience == nil {
+				patience = time.After(m.turnWait)
+			}
+			select {
+			case box.turn <- struct{}{}:
+				mine = true
+			case <-m.ctx.Done():
+				continue
+			case <-patience:
+				m.log.Warn("a turn of the run before does not end; going on without it", zap.String("conversation", key))
+				over := make(chan time.Time)
+				close(over)
+				patience = over // waited once, not for every event
+			}
+		}
+		if m.ctx.Err() == nil {
+			if w, ok := box.next(); ok {
+				if back := m.handler(w); back != nil {
+					box.putBack(*back)
+				}
+			}
+		}
+		if mine {
+			<-box.turn
+		}
+		if !idle.Stop() {
+			select {
+			case <-idle.C:
+			default:
+			}
+		}
+		idle.Reset(idleTimeout)
 	}
 }
 
 // leave drops the mailbox of a run that ended, unless something is left in it:
 // that is the next run's (takeOver).
-func (m *mailboxes) leave(key string, ch chan bus.Event) {
+func (m *mailboxes) leave(key string, box *mailbox) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(ch) == 0 && m.boxes[key] == ch {
+	if m.boxes[key] == box && box.done() {
 		delete(m.boxes, key)
+	}
+	if !box.empty() {
+		box.signal() // this worker may have taken the next one's
 	}
 }
 
@@ -147,9 +243,9 @@ func (m *mailboxes) takeOver(last *mailboxes) {
 	defer last.mu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for key, ch := range last.boxes {
-		m.boxes[key] = ch
-		go m.work(key, ch)
+	for key, box := range last.boxes {
+		m.boxes[key] = box
+		go m.work(key, box)
 	}
 }
 

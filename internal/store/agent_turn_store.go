@@ -119,6 +119,23 @@ UPDATE agent_turns SET status = ?, finished_at = ?, error = ? WHERE event_id = ?
 	return err
 }
 
+// RetakeAgentTurn counts one more attempt at a turn that was cut off while the
+// process went on. It reports false, and changes nothing, when the turn has had
+// its attempts or is not open.
+func (s *Store) RetakeAgentTurn(eventID string, maxAttempts int) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	res, err := s.exec(`
+UPDATE agent_turns SET attempt = attempt + 1 WHERE event_id = ? AND status = 'running' AND attempt < ?`,
+		eventID, maxAttempts)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // ReapStaleTurns marks turns left running past a cutoff as interrupted and
 // returns them, newest first. This is what a restart calls: anything still
 // "running" when the process is starting up cannot be running. What is open in

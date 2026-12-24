@@ -34,6 +34,8 @@ type HarnessTurn struct {
 	// failed. A session of another circle sets it: the fallback is the paid
 	// API, which the operator has not allowed for them.
 	NoFallback bool
+	// Unsure: it failed, and may have done more than ToolCalls says.
+	Unsure bool
 }
 
 // HarnessToolCall is a tool the harness invoked during a turn.
@@ -152,7 +154,10 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		if err == nil {
 			err = fmt.Errorf("harness unavailable: %s", turn.Reason)
 		}
-		if turn.NoFallback {
+		if turn.Unsure && ctx.Err() != nil {
+			err = &unsureError{err}
+		}
+		if turn.NoFallback || (h.fallback == nil && !lanes) { // without lanes, as it always was
 			return "", harnessRecords(turn.ToolCalls), err
 		}
 		if other && h.fallback != nil {
@@ -238,6 +243,16 @@ type unfinishedError struct{ err error }
 
 func (e *unfinishedError) Error() string   { return e.err.Error() }
 func (e *unfinishedError) Unwrap() []error { return []error{e.err, ErrUnfinished} }
+
+// ErrMayHaveActed marks a turn that was cut off, and of which nobody can say
+// that it had done nothing.
+var ErrMayHaveActed = errors.New("the turn may have acted")
+
+// unsureError is a failure that is ErrMayHaveActed, and reads as itself.
+type unsureError struct{ err error }
+
+func (e *unsureError) Error() string   { return e.err.Error() }
+func (e *unsureError) Unwrap() []error { return []error{e.err, ErrMayHaveActed} }
 
 // harnessRecords maps a harness turn's tool calls to the records the rest of
 // the agent reads.
