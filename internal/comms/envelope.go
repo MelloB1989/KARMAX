@@ -16,6 +16,8 @@ const (
 	PayloadAddressedToUs = "addressed_to_us"
 	PayloadThread        = "thread"
 	PayloadInThread      = "in_thread" // the thread is one of the channel's own, not a quoted message
+	// PayloadForwarded is a bool, there only when the channel says it.
+	PayloadForwarded = "forwarded"
 	// PayloadSenderUnverified is set when nothing vouches for the sender.
 	PayloadSenderUnverified = "sender_unverified"
 	// PayloadSenderVerified is set when the channel checked a secret or a

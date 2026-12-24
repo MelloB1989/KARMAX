@@ -197,6 +197,8 @@ type KarmaxRuntime struct {
 	messageOperator func(text string) error
 	// reportOperator delivers a turn's report there, as a notice.
 	reportOperator func(text string) error
+	// postOperator is both, for text that an answer has to be matched to.
+	postOperator func(producer, text string) (id string, err error)
 	// attention decides what reaches the operator now, what waits for the
 	// end of quiet hours or a digest, and learns from how they react.
 	attention *attention.Engine
@@ -1208,6 +1210,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		operatorChats:   operatorChats,
 		messageOperator: operatorSender(commsMgr, comms.ProducerLoop, operatorChat),
 		reportOperator:  operatorSender(commsMgr, comms.ProducerNotice, operatorChat),
+		postOperator:    operatorPoster(commsMgr, operatorChat),
 
 		voice:        voiceReg,
 		routedKinds:  routedKinds,
@@ -1525,6 +1528,9 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	}
 
 	if rt.api != nil {
+		if err := rt.api.ResumeApprovals(); err != nil {
+			rt.log.Error("could not go on with what was approved before the restart", zap.Error(err))
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

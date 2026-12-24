@@ -1,13 +1,16 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
@@ -17,16 +20,25 @@ import (
 
 func TestAnswerOf(t *testing.T) {
 	for want, list := range map[answer][]string{
-		saysYes: {"yes", "Yes!", "OK.", "Approve", "go ahead", "Yes, go ahead 👍", "haan", "Theek hai", "kar do", "हाँ", "ठीक है।", "సరే", "sí", "d'accord", "好的"},
-		saysNo: {"no", "No!", "wait", "not now", "yes but not today", "don't", "don’t do it", "what is this?", "what is this", "yes?", "why", "who asked",
-			"nahi", "mat karo", "नहीं", "ruko", "ok, later", "cancel it", "yes ... stop"},
-		notOwn:  {`"yes"`, "he said “yes”", "`yes`", "fwd [replying to: x] yes"},
-		unclear: {"", "hm", "yes 👎", "👍", "thanks", "yes, delete it", "approve everything", "good morning", "yes yes yes and the other one"},
+		saysYes: {"yes", "Yes!", "OK.", "Approve", "go ahead", "Yes, go ahead 👍", "haan", "Theek hai", "kar do", "हाँ", "ठीक है।", "సరే", "sí", "d'accord", "好的",
+			"yes, no problem", "no problem, go ahead", "can do", "will do", "yes sir", "haan bhai", "haan karo", "kar dijiye", "sure, go ahead", "yes yes",
+			"👍", "👍🏽", "proceed", "जी", "ठीक है कर दो", "haan bhai kar do", "yes please"},
+		saysNo: {"no", "No!", "don't", "don’t do it", "nahi", "mat karo", "नहीं", "cancel it", "no, too expensive", "don't approve it", "reject it please"},
+		saysWait: {"wait", "not now", "yes but not today", "what is this?", "what is this", "yes?", "why", "who asked", "ruko", "ok, later", "yes ... stop",
+			"no, go ahead", "no wait", "yes, no", "ok wait", "yes but not now", "will you do it", "no 👍 👎", "not sure"},
+		notOwn: {`"yes"`, "he said “yes”", "`yes`", "fwd [replying to: x] yes"},
+		unclear: {"", "hm", "yes 👎", "👎", "🙏", "thanks", "yes, delete it", "approve everything", "good morning", "yes yes yes and the other one", "ok...", "ok…", "no problem",
+			"yeah right", "sure, whatever", "sir", "yes tomorrow", "haan par kal", "y e s"},
 	} {
 		for _, said := range list {
-			if got := answerOf(said); got != want {
+			if got := answerOf(comms.Plain(said)); got != want {
 				t.Errorf("%q: %d, want %d", said, got, want)
 			}
+		}
+	}
+	for said, want := range map[string]string{"no": "", "No, please.": "", "no, make it Tuesday": "no, make it Tuesday"} {
+		if got := noteIn(said); got != want {
+			t.Errorf("%q: %q", said, got)
 		}
 	}
 }
@@ -34,6 +46,7 @@ func TestAnswerOf(t *testing.T) {
 // judge is a decision model that is as sure as it is told to be, question by
 // question, and keeps what it was asked.
 type judge struct {
+	kind  loopkit.QuestionType
 	sure  []float64
 	err   error
 	asked []map[string]any
@@ -45,7 +58,7 @@ func (j *judge) decide(_ context.Context, state any, q loopkit.Questions) (*loop
 		return nil, j.err
 	}
 	n := min(len(j.asked), len(j.sure)) - 1
-	return &loopkit.Decision{Answers: map[string]loopkit.Answer{"yes": {Noul: j.sure[n]}}}, nil
+	return &loopkit.Decision{Answers: map[string]loopkit.Answer{"yes": {Type: cmp.Or(j.kind, loopkit.QuestionNoul), Noul: j.sure[n]}}}, nil
 }
 
 // Whatever the agent's model makes of a message, an approval takes words that
@@ -58,36 +71,32 @@ func TestOnlyAYesApproves(t *testing.T) {
 		asks   int // questions to the decision model
 		resent int
 	}{
-		"a plain yes":           {"Haan, kar do.", nil, true, 0, 0},
-		"one word":              {"haan", &judge{sure: []float64{0}}, true, 0, 0},
-		"a no":                  {"no", &judge{sure: []float64{1}}, false, 0, 0},
-		"to wait":               {"wait", &judge{sure: []float64{1}}, false, 0, 0},
-		"a question":            {"what is this?", &judge{sure: []float64{1}}, false, 0, 0},
-		"judged a yes":          {"yes, delete it", &judge{sure: []float64{.99}}, true, 2, 0},
-		"not quite sure":        {"yes, delete it", &judge{sure: []float64{.94}}, false, 1, 1},
-		"a yes to other things": {"yes, order the pizza", &judge{sure: []float64{.99, .3}}, false, 2, 1},
-		"the model is down":     {"yes, delete it", &judge{err: errors.New("down")}, false, 1, 1},
-		"no model":              {"yes, delete it", nil, false, 0, 1},
-		"a page":                {strings.Repeat("yes, delete it. ", 60), &judge{sure: []float64{1}}, false, 0, 1},
-		"nothing at all":        {"", &judge{sure: []float64{1}}, false, 0, 0},
+		"a plain yes":            {"Haan, kar do.", nil, true, 0, 0},
+		"one word":               {"haan", &judge{sure: []float64{0}}, true, 0, 0},
+		"a no":                   {"no", &judge{sure: []float64{1}}, false, 0, 1},
+		"to wait":                {"wait", &judge{sure: []float64{1}}, false, 0, 1},
+		"a question":             {"what is this?", &judge{sure: []float64{1}}, false, 0, 1},
+		"judged a yes":           {"yes, delete it", &judge{sure: []float64{.99}}, true, 2, 0},
+		"not quite sure":         {"yes, delete it", &judge{sure: []float64{.94}}, false, 1, 1},
+		"a yes to other things":  {"yes, order the pizza", &judge{sure: []float64{.99, .3}}, false, 2, 1},
+		"the model is down":      {"yes, delete it", &judge{err: errors.New("down")}, false, 1, 1},
+		"no model":               {"yes, delete it", nil, false, 0, 1},
+		"a page":                 {strings.Repeat("yes, delete it. ", 60), &judge{sure: []float64{1}}, false, 0, 1},
+		"an answer of 7":         {"yes, delete it", &judge{sure: []float64{7}}, false, 1, 1},
+		"below nothing":          {"yes, delete it", &judge{sure: []float64{-1}}, false, 1, 1},
+		"no number":              {"yes, delete it", &judge{sure: []float64{math.NaN()}}, false, 1, 1},
+		"another kind of answer": {"yes, delete it", &judge{sure: []float64{1}, kind: loopkit.QuestionScore}, false, 1, 1},
+		"nothing at all":         {"", &judge{sure: []float64{1}}, false, 0, 1},
 	} {
 		c := newChat(t)
 		p := c.raised("p1", "delete the bucket", time.Hour)
-		tool := &proposalDecideTool{store: c.db, said: tc.said, at: time.Now(), show: c.m.askByCode, which: c.m.askWhich,
-			decide: func(id, _, _, by string) error { return c.db.DecideProposalBy(id, "approved", "", by) }}
-		if tc.judge != nil {
-			tool.judge = tc.judge.decide
-		}
-		res, err := tool.Execute(t.Context(), map[string]any{"id": p.ID, "decision": "approve"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		told := c.answer(said10(tc.said, time.Now()), "approve", tc.judge, p)
 		asked := 0
 		if tc.judge != nil {
 			asked = len(tc.judge.asked)
 		}
-		if approved := c.status(p) == "approved"; approved != tc.ok || res.IsError == tc.ok || asked != tc.asks || len(c.sent) != tc.resent {
-			t.Errorf("%s: approved %v, %d questions, sent %q: %s", name, approved, asked, c.sent, res.Error)
+		if approved := c.status(p) == "approved"; approved != tc.ok || (told == "") != tc.ok || asked != tc.asks || len(c.sent) != tc.resent {
+			t.Errorf("%s: approved %v, %d questions, sent %q: %s", name, approved, asked, c.sent, told)
 		}
 	}
 }
@@ -110,7 +119,9 @@ func TestAGroupDoesNotShowWhoApproves(t *testing.T) {
 		evt.Payload["content"] = "yes " + answerCode(*p)
 		for _, tool := range a.rt.operatorTurnTools(evt) {
 			if tool, ok := tool.(*proposalDecideTool); ok {
-				tool.decide = func(id, _, _, by string) error { return a.rt.store.DecideProposalBy(id, "approved", "", by) }
+				tool.decide = func(p store.StoredProposal, _, _, by string) error {
+					return a.rt.store.DecideProposalBy(p.ID, "approved", "", by)
+				}
 				res, err := tool.Execute(t.Context(), map[string]any{"id": id, "decision": "approve"})
 				if err != nil {
 					t.Fatal(err)
@@ -196,15 +207,7 @@ func TestAnothersCodeIsFoundHoweverItIsWritten(t *testing.T) {
 func TestApprovalsHoldAgainst(t *testing.T) {
 	sure := func() *judge { return &judge{sure: []float64{1}} }
 	with := func(c *chatOf, j *judge, said string, at time.Time) func(store.StoredProposal) string {
-		tool := &proposalDecideTool{store: c.db, said: said, at: at, show: c.m.askByCode, which: c.m.askWhich, judge: j.decide,
-			decide: func(id, _, _, by string) error { return c.db.DecideProposalBy(id, "approved", "", by) }}
-		return func(p store.StoredProposal) string {
-			res, err := tool.Execute(t.Context(), map[string]any{"id": p.ID, "decision": "approve"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return res.Error
-		}
+		return c.turn(said10(said, at), "approve", j)
 	}
 
 	t.Run("a quote behind a line end that is no line feed", func(t *testing.T) {
@@ -225,22 +228,6 @@ func TestApprovalsHoldAgainst(t *testing.T) {
 		}
 		if len(j.asked) != 1 || len(j.asked[0]) != 1 || j.asked[0]["message"] == nil {
 			t.Errorf("the first question holds more than the operator's message: %v", j.asked)
-		}
-	})
-	t.Run("a title cut in the list, and nothing said of it", func(t *testing.T) {
-		c := newChat(t)
-		a := c.raised("a", "x", time.Hour)
-		a.Title = strings.Repeat("tidy up ", 13) + "and delete the backups"
-		if err := c.m.askWhich(a, nil); err != nil || !strings.Contains(c.sent[0], "more in the app") {
-			t.Errorf("%v %q", err, c.sent)
-		}
-	})
-	t.Run("one whose message left no record, next to one that did", func(t *testing.T) {
-		c := newChat(t)
-		c.pending("lost", "pay 500", time.Hour)
-		seen := c.raised("seen", "pay 5", time.Hour)
-		if ok, _ := c.says(seen, "yes"); ok {
-			t.Error("the yes could have been to the other one")
 		}
 	})
 	t.Run("a text that changed after it was shown", func(t *testing.T) {
@@ -266,7 +253,7 @@ func TestApprovalsHoldAgainst(t *testing.T) {
 	t.Run("one yes used twice", func(t *testing.T) {
 		c := newChat(t)
 		a, b := c.raised("a", "pay 5", time.Hour), c.pending("b", "pay 6", 2*time.Hour)
-		at := time.Now()
+		at := time.Now().Add(-15 * time.Second)
 		c.done(b)
 		approve := with(c, sure(), "yes", at)
 		if told := approve(a); told != "" {

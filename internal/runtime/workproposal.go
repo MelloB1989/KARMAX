@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +15,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/internal/work"
@@ -213,7 +213,7 @@ func (w *workProposals) ask(ctx context.Context, a api.WorkAsk) (api.WorkAsked, 
 		return api.WorkAsked{}, err
 	}
 	builtin.AnnounceProposal(w.st, p, "high", c.fixed())
-	w.log.Info("work: the operator was asked", zap.String("proposal", p.ID), zap.String("change", p.Title))
+	w.log.Info("work: the operator was asked", zap.String("proposal", p.ID), zap.String("change", safety.MaskCommands(p.Title)))
 	return api.WorkAsked{Proposal: p.ID, Change: c.change(), Expires: c.expires().Unix()}, nil
 }
 
@@ -327,25 +327,7 @@ func (w *workProposals) proposals(status string) ([]store.StoredProposal, error)
 // agrees reports a message that says yes to this proposal and nothing else: a
 // yes and the proposal's code. What else is in a message may be anything, a
 // page the operator passes on included.
-func (c workChange) agrees(text string) bool { return agreesTo(c.Code, text) }
-
-func agreesTo(code, text string) bool {
-	if strings.ContainsAny(text, "?\"'`“”„‘’«»") {
-		return false // a question, or somebody's words
-	}
-	yes, named := false, false
-	for _, w := range wordsOf(text) {
-		switch {
-		case w == strings.ToLower(code):
-			named = true
-		case slices.Contains([]string{"yes", "ok", "okay", "approve", "approved", "agree", "agreed"}, w):
-			yes = true
-		case !slices.Contains([]string{"i", "it", "please", "to"}, w):
-			return false
-		}
-	}
-	return yes && named && code != ""
-}
+func (c workChange) agrees(text string) bool { return names("yes", c.Code, text) }
 
 // operatorSaid is the proof, or says what it lacks: a message that came in
 // through a channel that checks a signature, from an account of the operator's
@@ -412,14 +394,7 @@ func (w *workProposals) decide(ctx context.Context, evt bus.Event, id, decision,
 	if !evt.Timestamp.After(asked) || in.At.Before(asked.Truncate(time.Second)) {
 		return "", errors.New("the operator's message is older than this proposal, so it does not answer it; show it to them and wait for their next message")
 	}
-	own, about, err := answerIn(w.st, in.Text)
-	if err != nil {
-		return "", err
-	}
-	if about != "" && about != id {
-		return "", errors.New("the operator's message replies to another approval, not to this one")
-	}
-	if !c.agrees(own) {
+	if own, _, sure := comms.OwnWords(in.Text); !sure || !c.agrees(own) {
 		return "", errors.New("the operator's message does not agree to this proposal by its code, which is in the message they got about it; wait for that answer")
 	}
 	if !w.now().Before(c.expires()) {

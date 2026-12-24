@@ -395,7 +395,9 @@ func TestAnUnansweredChangeLapses(t *testing.T) {
 func TestANoIsRemembered(t *testing.T) {
 	a := newAsks(t, "shadow")
 	id := a.askMap()
-	for _, tool := range a.rt.operatorTurnTools(a.said(ownChat)) {
+	no := a.said(ownChat)
+	no.Payload["content"] = strings.Replace(no.Payload["content"].(string), "yes", "no", 1)
+	for _, tool := range a.rt.operatorTurnTools(no) {
 		if tool.Manifest().Name == "proposal.decide" {
 			if res, err := tool.Execute(t.Context(), map[string]any{"id": id, "decision": "reject"}); err != nil || res.IsError {
 				t.Fatal(res, err)
