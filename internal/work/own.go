@@ -862,6 +862,9 @@ func (e *Engine) StartFold(ctx context.Context, item string) (out Item, err erro
 		if it.Status != Done {
 			return fmt.Errorf("%w: %s is %s, not done", ErrState, it.ID, it.Status)
 		}
+		if err := t.notStray(it); err != nil {
+			return err // its text is another company's by now
+		}
 		return t.move(it, Folding)
 	})
 	return

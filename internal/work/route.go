@@ -688,6 +688,9 @@ func (e *Engine) Split(ctx context.Context, item, eventID string, by Actor) (out
 		if it.Dismissed != nil {
 			return fmt.Errorf("%w: the operator dismissed %s", ErrChecker, it.ID)
 		}
+		if err := t.notStray(it); err != nil {
+			return err // the half split off would be live where it no longer belongs
+		}
 		events, err := t.WorkTx.Events(it.ID, "", 0)
 		if err != nil {
 			return err
