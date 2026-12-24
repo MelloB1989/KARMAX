@@ -114,11 +114,7 @@ func (t *tx) matches(a *arrival) ([]match, error) {
 			continue
 		}
 		m := match{ref: r, row: row, own: i < len(a.refs)}
-		it, err := t.current(row.ItemID)
-		switch {
-		case err == nil && it.Boundary == a.boundary:
-			m.item = it
-		case err != nil && !errors.Is(err, ErrNotFound):
+		if m.item, err = t.holder(row); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -480,6 +476,9 @@ func (t *tx) fill(out *Placed, it *Item) error {
 }
 
 func (t *tx) reopen(it *Item) error {
+	if err := t.notStray(it); err != nil {
+		return err
+	}
 	if err := t.move(it, Open); err != nil {
 		return err
 	}
@@ -568,6 +567,11 @@ func (e *Engine) Join(ctx context.Context, from, into string, by Actor) (out Ite
 		}
 		if err := t.e.closes(src); err != nil {
 			return err
+		}
+		for _, it := range []*Item{src, dst} {
+			if err := t.notStray(it); err != nil {
+				return err
+			}
 		}
 		if err := t.authorise(src, by); err != nil {
 			return err

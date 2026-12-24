@@ -537,3 +537,33 @@ func TestAJoinToOlderFinishedWorkPurgesNothingEarly(t *testing.T) {
 		t.Fatalf("%+v", it)
 	}
 }
+
+// A finished item that is still to follow a change of the map does not come
+// back where it was, with the other company's words.
+func TestAnItemThatHasYetToMoveDoesNotComeBack(t *testing.T) {
+	t.Parallel()
+	e, c := worktest.New(t)
+	for _, a := range []string{"a", "b"} {
+		must(e.SetMapping(ctx, work.AccountKey("mail", a), "alpha"))(t)
+	}
+	it := attachOrCreate(t, e, mailOn("m1", "a", "crocus", "T1")).Item
+	attachOrCreate(t, e, mailOn("m2", "b", "marigold", "T1"))
+	must(e.Finish(ctx, work.Finish{Item: it.ID, By: operator, Outcome: "done"}))(t)
+	must(e.StartFold(ctx, it.ID))(t) // it stays while it is written to memory
+	must(e.SetMapping(ctx, work.AccountKey("mail", "b"), "beta"))(t)
+	must(e.FinishFold(ctx, it.ID))(t)
+	if p := attachOrCreate(t, e, mailOn("m3", "a", "again", "T1")); p.Item.ID == it.ID {
+		t.Fatalf("it came back with both companies' events: %+v", p.Item)
+	}
+	other := attachOrCreate(t, e, mailOn("m4", "a", "other", "T2")).Item
+	_, err := e.Join(ctx, it.ID, other.ID, operator)
+	wantErr(t, err, work.ErrState)
+	c.Add(time.Minute)
+	must(e.Sweep(ctx, work.Sweep{Every: time.Minute}))(t)
+	if its := liveIn(t, e, "alpha"); len(its) != 2 {
+		t.Fatalf("%+v", its)
+	}
+	if b := must(e.List(ctx, work.Query{Boundary: "beta", States: []work.State{work.Folded, work.Dropped, work.Done}}))(t); len(b) != 1 {
+		t.Fatalf("%+v", b)
+	}
+}

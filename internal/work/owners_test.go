@@ -2,6 +2,7 @@ package work_test
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -320,5 +321,27 @@ func TestALostAnswerWritesNothingTwice(t *testing.T) {
 		if row.Version != 1 {
 			t.Errorf("%s was written %d times", k, row.Version)
 		}
+	}
+}
+
+// However often an item is joined after, whoever lost it is still told.
+func TestManyJoinsForgetNobody(t *testing.T) {
+	t.Parallel()
+	e, _ := worktest.New(t)
+	into, lost := newItem(t, e, "into"), newItem(t, e, "lost")
+	must(e.Claim(ctx, work.Claim{Item: into.ID, By: operator}))(t)
+	must(e.Claim(ctx, work.Claim{Item: lost.ID, By: task("t1")}))(t)
+	joinIn(t, e, lost, into)
+	for i := range 14 {
+		more := newItem(t, e, fmt.Sprint("n", i))
+		must(e.Claim(ctx, work.Claim{Item: more.ID, By: operator}))(t)
+		must(e.Release(ctx, more.ID, operator, work.Actor{}))(t)
+		must(e.Claim(ctx, work.Claim{Item: more.ID, By: operator}))(t)
+		joinIn(t, e, more, into)
+	}
+	alive := work.Sweep{Every: time.Minute, Alive: func(contextT, work.Item) work.Liveness { return work.Alive }}
+	d := must(e.Sweep(ctx, alive))(t).Displaced
+	if len(d) != 1 || !slices.ContainsFunc(d[0].OwnerMoves, func(m work.OwnerMove) bool { return m.Lost() && slices.Contains(m.Owner.Sessions, "t1") }) {
+		t.Fatalf("%+v", d)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -94,6 +95,9 @@ func (it *Item) moved(by Actor) bool {
 	return false
 }
 
+// maxMoves bounds OwnerMoves.
+const maxMoves = 10
+
 // standing are the latest moves that still mean something: a moved owner's
 // only while they are the owner.
 func (it *Item) standing() []OwnerMove {
@@ -103,10 +107,15 @@ func (it *Item) standing() []OwnerMove {
 			out = append(out, m)
 		}
 	}
-	if len(out) > 10 {
-		out = out[len(out)-10:]
+	// Whoever is still to be told that they lost the work goes last.
+	for i := 0; len(out) > maxMoves && i < len(out); {
+		if out[i].Lost() && !out[i].Told {
+			i++
+		} else {
+			out = slices.Delete(out, i, i+1)
+		}
 	}
-	return out
+	return tail(out, 3*maxMoves)
 }
 
 // ownerless: the owner died and nobody has been told or has taken over.

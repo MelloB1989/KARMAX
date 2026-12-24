@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -669,7 +670,44 @@ func (t *tx) holder(row store.WorkRefRow) (*Item, error) {
 	if err != nil || it.Boundary != row.Boundary {
 		return nil, err
 	}
+	if gone, err := t.stray(it); err != nil || gone {
+		return nil, err
+	}
 	return it, nil
+}
+
+// stray says that a closed item is another company's since the map changed,
+// and has not followed yet: closed items do so in a transaction of their own.
+// Until then it must not come back, or be joined, where it is.
+func (t *tx) stray(it *Item) (bool, error) {
+	if it.Status.Live() {
+		return false, nil
+	}
+	events, err := t.WorkTx.Events(it.ID, "", 0)
+	if err != nil {
+		return false, err
+	}
+	seen := map[string]bool{}
+	for _, ev := range events {
+		if seen[ev.Place] {
+			continue
+		}
+		seen[ev.Place] = true
+		if b, _, err := t.leads(ev.Place); err != nil {
+			return false, err
+		} else if b != "" && b != it.Boundary {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (t *tx) notStray(it *Item) error {
+	gone, err := t.stray(it)
+	if err == nil && gone {
+		err = fmt.Errorf("%w: the company map changed and %s is about to move with it; try again after the next sweep", ErrState, it.ID)
+	}
+	return err
 }
 
 // bring gives an item a ref that work it took over had. A live item gets it
