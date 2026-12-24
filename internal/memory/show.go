@@ -227,7 +227,9 @@ func (m *Manager) recallFacts(ctx context.Context, f *facts, q Query, who Asker,
 	return out, nil
 }
 
-// interleave takes one of ours, then two of theirs, each result once.
+// interleave takes the first of theirs, then one of ours and two of theirs in
+// turn, each result once: words alone put nothing before what the store, which
+// goes by meaning, holds to be the best.
 func interleave(ours, theirs []SearchResult) []SearchResult {
 	var out []SearchResult
 	seen := map[string]bool{}
@@ -243,6 +245,7 @@ func interleave(ours, theirs []SearchResult) []SearchResult {
 			n--
 		}
 	}
+	take(&theirs, 1)
 	for len(ours)+len(theirs) > 0 {
 		take(&ours, 1)
 		take(&theirs, 2)

@@ -418,18 +418,21 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 		}
 		if f.off&RuleExpiry != 0 {
 			cl.Until = time.Time{}
-		} else if !cl.Until.IsZero() && !cl.Until.After(now) {
-			continue // over before it was heard
+		}
+		// Over before it was heard: nothing to keep, but what is held of it ends.
+		over, at := !cl.Until.IsZero() && !cl.Until.After(now), src.At
+		if over {
+			at, cl.Kind, cl.Until = cl.Until, KindEnded, time.Time{}
 		}
 		t := telling{ID: shortHash(message, fmt.Sprint(i), string(cl.Kind), cl.What, cl.Value), Message: message, Kind: cl.Kind, About: cl.About, Handle: cl.Handle, What: cl.What, Value: cl.Value,
-			Text: cl.Text, Asked: cl.Asked, By: by.ID, ByName: s.Name, Place: s.Place, At: src.At, Heard: now, Until: cl.Until, Fades: cl.Fades, Source: src}
+			Text: cl.Text, Asked: cl.Asked, By: by.ID, ByName: s.Name, Place: s.Place, At: at, Heard: now, Until: cl.Until, Fades: cl.Fades, Source: src}
 		t.Subject = f.subject(sp, src, cl)
 		t.Outsider = !known && t.Subject != by.ID // what they say of themselves is theirs to say
 		var ends []telling                        // what it makes out of date elsewhere
 		if was, ok := before[t.ID]; ok {
 			t.Heard, t.Source.Told, t.Source.OpenTo, t.Subject = was.Heard, was.Source.Told, was.Source.OpenTo, was.Subject
 			t.Question, t.Open, t.Against = was.Question, was.Open, was.Against
-			t.At = saidAt(src.At, t.Heard, f.loc())
+			t.At = saidAt(at, t.Heard, f.loc())
 			for _, x := range before {
 				if x.Ends == t.ID {
 					ends = append(ends, x)
@@ -445,10 +448,10 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 				}
 				t.Open = openQuestion * b2i(len(t.Against) > 0)
 			}
-			t.At = saidAt(src.At, t.Heard, f.loc())
+			t.At = saidAt(at, t.Heard, f.loc())
 			q := sp.questions[t.Question]
 			news := q == nil || !slices.ContainsFunc(q.values, func(v *heldValue) bool { return !v.slip && sameValue(v.value, t.Value) })
-			if news && q != nil && len(q.said) > 0 && cl.of == "" && len(names) == 0 && !t.Outsider && t.states() && f.off&RuleOneQuestion == 0 {
+			if news && !over && q != nil && len(q.said) > 0 && cl.of == "" && len(names) == 0 && !t.Outsider && t.states() && f.off&RuleOneQuestion == 0 {
 				// What it is asked by was compared when it was first told, with
 				// what was held then. Its news may answer another question too:
 				// both keep what was said of them, and the old answer ends.
@@ -477,6 +480,9 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 					continue // it is news of nothing that is remembered
 				}
 				name(ended...)
+				if over {
+					continue
+				}
 			}
 			name(names...)
 		}

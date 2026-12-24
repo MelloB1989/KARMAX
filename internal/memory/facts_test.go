@@ -680,3 +680,24 @@ func TestWhatEndsWithADayIsSoAllThatDay(t *testing.T) {
 		}
 	}
 }
+
+// What was over before it was heard is not kept, and ends what is held of it.
+func TestWhatIsOverWhenHeardEndsWhatIsHeld(t *testing.T) {
+	leave := func(value, text string, until time.Time) Claim {
+		return Claim{About: "Omar", What: "whereabouts", Value: value, Text: text, Kind: KindStated, Until: until}
+	}
+	b := newFacts(t, FactsTold, 0)
+	over := leave("away", "Omar was away until 2026-03-05.", LastDay("2026-03-05", time.UTC))
+	b.say("ana", "team", leave("away", "Omar is away.", time.Time{}))
+	b.later(8 * day)
+	b.say("bo", "team", over)
+	if got := b.ask("where is Omar", direct("cy")); hasAll(got, "Earlier, no longer so", "to 2026-03-05]") != nil || lacks(got, "Omar is away. [since") != nil {
+		t.Errorf("what is held: %q", got)
+	}
+	b.say("ana", "team", leave("in Pune", "Omar is in Pune.", time.Time{}))
+	b.later(4 * day)
+	b.say("bo", "team", leave("ill", "Omar was ill until 2026-03-12.", LastDay("2026-03-12", time.UTC)))
+	if got := b.ask("where is Omar", direct("cy")); hasAll(got, "Omar is in Pune. [since") != nil || lacks(got, "ill") != nil {
+		t.Errorf("another value: %q", got)
+	}
+}

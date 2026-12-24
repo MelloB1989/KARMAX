@@ -402,7 +402,7 @@ func TestInterleave(t *testing.T) {
 	for _, x := range interleave(list(q("a"), q("b"), q("c")), list("1", q("a"), "2", q("b"), "3")) {
 		got = append(got, x.Entry.ID)
 	}
-	if want := []string{q("a"), "1", "2", q("b"), "3", q("c")}; strings.Join(got, " ") != strings.Join(want, " ") {
+	if want := []string{"1", q("a"), "2", q("b"), q("c"), "3"}; strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
