@@ -23,8 +23,12 @@ type CommsSendTool struct {
 	// avoids circular imports with the comms package.
 	SendFunc func(channelID, target, content string) error
 	// SendContext, when set, is used instead of SendFunc: it takes the
-	// turn's context, which says what the message answers (comms' door).
+	// turn's context, which says what the message answers (comms' door) and
+	// whether it is asked for again on purpose (comms.WithRepeat).
 	SendContext func(ctx context.Context, channelID, target, content string) error
+	// SendAgain is SendFunc for a message asked for again on purpose; ctx
+	// says so, and which turn asks. Used when SendContext is not set.
+	SendAgain func(ctx context.Context, channelID, target, content string) error
 	// DefaultChannelID resolves the channel to use when the caller omits
 	// channel_id (injected by the runtime; never a hardcoded name).
 	DefaultChannelID func() (string, bool)
@@ -99,7 +103,7 @@ func (t *CommsSendTool) Manifest() tools.ToolManifest {
 		Description: "Send a message via a communication channel (WhatsApp, Discord, etc.). Omit channel_id to use the default channel. " +
 			"On WhatsApp the target may be a contact or group NAME — it is resolved before sending. If the name matches " +
 			"several conversations nothing is sent and you get the candidates back; retry with one of their jids.",
-		Parameters: json.RawMessage(`{
+		Parameters: comms.RepeatParam("comms.send", json.RawMessage(`{
 			"type": "object",
 			"properties": {
 				"channel_id": {"type": "string", "description": "Which channel to send THROUGH (e.g. 'whatsapp-main'). Optional: defaults to the primary channel. Never put this in 'target'."},
@@ -108,11 +112,12 @@ func (t *CommsSendTool) Manifest() tools.ToolManifest {
 				"content": {"type": "string", "description": "The message content to send"}
 			},
 			"required": ["content"]
-		}`),
+		}`)),
 	}
 }
 
 func (t *CommsSendTool) Execute(ctx context.Context, input map[string]any) (tools.ToolResult, error) {
+	ctx, input = comms.AskedAgain(ctx, "comms.send", input)
 	channelID, _ := input["channel_id"].(string)
 	if channelID == "" && t.DefaultChannelID != nil {
 		if id, ok := t.DefaultChannelID(); ok {
@@ -171,6 +176,9 @@ func (t *CommsSendTool) Execute(ctx context.Context, input map[string]any) (tool
 		// A send without the context is still the turn's: the door knows
 		// it by the chat (comms.Carry).
 		defer comms.Carry(ctx, target)()
+		if t.SendAgain != nil && comms.RepeatOf(ctx) {
+			return t.SendAgain(ctx, channelID, target, content)
+		}
 		return t.SendFunc(channelID, target, content)
 	}
 	if err := send(); err != nil {

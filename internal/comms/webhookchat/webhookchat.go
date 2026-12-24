@@ -231,29 +231,37 @@ func (c *Channel) PostThread(ctx context.Context, target, thread, text string) (
 func (c *Channel) post(ctx context.Context, target, thread, content string) (string, error) {
 	u, err := c.urlFor(target)
 	if err != nil {
-		return "", err
+		return "", comms.NotSent(err)
 	}
 	body, threadID, to := c.render(u.String(), target, thread, content)
-	for _, chunk := range body {
+	for i, chunk := range body {
+		// Once a part has been posted, whatever fails after it leaves a
+		// message that must not be sent whole again.
+		failed := func(err error) (string, error) {
+			if i > 0 {
+				err = comms.PartlySent(err)
+			}
+			return "", err
+		}
 		b, _ := json.Marshal(chunk)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, to, bytes.NewReader(b))
 		if err != nil {
-			return "", withoutURL(err)
+			return failed(comms.NotSent(withoutURL(err)))
 		}
 		req.Header.Set("Content-Type", "application/json; charset=UTF-8")
 		resp, err := c.http.Do(req)
 		if errors.Is(err, errAddress) {
-			return "", fmt.Errorf("%s: the webhook address was %w: %w", c.id, withoutURL(err), comms.ErrRejected)
+			return failed(fmt.Errorf("%s: the webhook address was %w: %w", c.id, withoutURL(err), comms.ErrRejected))
 		}
 		if err != nil {
 			// The request may have reached the platform before the
 			// connection failed: whether it posted is unknown.
-			return "", fmt.Errorf("%s: %w: %w", c.id, comms.ErrUnknownOutcome, withoutURL(err))
+			return failed(fmt.Errorf("%s: %w: %w", c.id, comms.ErrUnknownOutcome, withoutURL(err)))
 		}
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 		if resp.StatusCode/100 != 2 {
-			return "", sendError(c.id, resp, []byte(scrub(string(raw), req.URL)))
+			return failed(sendError(c.id, resp, []byte(scrub(string(raw), req.URL))))
 		}
 	}
 	if fallback, reply := c.FallsBack(target); fallback && !reply {
@@ -278,7 +286,7 @@ func sendError(channel string, resp *http.Response, raw []byte) error {
 			after = time.Duration(s) * time.Second
 		}
 		return fmt.Errorf("%s: %w", why, comms.ErrRateLimited{After: after})
-	case resp.StatusCode/100 == 4:
+	case resp.StatusCode/100 == 4 && (comms.RefusedStatus(resp.StatusCode) || !comms.SendOnce()):
 		return fmt.Errorf("%s: %w", why, comms.ErrRejected)
 	}
 	return fmt.Errorf("%s: %w", why, comms.ErrUnknownOutcome)
@@ -623,3 +631,8 @@ func split(s string, n int) []string {
 	}
 	return append(out, string(r))
 }
+
+// ChatScopedIDs: a post's id is whatever its sender gives it (a Slack or
+// Mattermost timestamp, a relay's own number), which nothing makes unique
+// across chats. Google Chat's names its space (comms.ChatScopedIDs).
+func (c *Channel) ChatScopedIDs() bool { return c.preset != PresetGoogleChat }

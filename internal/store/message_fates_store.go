@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/MelloB1989/karmax/internal/withheld"
+	"math"
 	"strings"
 	"time"
 )
@@ -54,6 +55,9 @@ type FateWrite struct {
 	// Clear removes what memory was still to be told of the message: a
 	// deletion makes an edit not yet told moot, and its words must go.
 	Clear bool
+	// Scrub takes a deleted message's words out of every other table; the
+	// words its event held are added to it.
+	Scrub *Scrub
 }
 
 // RevisionOutboxRow is one revision memory is still to be told of.
@@ -186,6 +190,11 @@ func (s *Store) WriteFate(read FateRead, ids []string, w FateWrite) error {
 				return err
 			}
 		}
+		if w.Scrub != nil {
+			if err := scrub(q, w.Scrub); err != nil {
+				return err
+			}
+		}
 		for _, o := range w.Outbox {
 			if _, err := q.Exec(`INSERT INTO revision_outbox (id, service, account, chat, message_id, seq, body, tries, next_at, created_at, given_up) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0)`,
 				o.ID, k.Service, k.Account, k.Chat, k.ID, o.Seq, o.Body, o.CreatedAt); err != nil {
@@ -201,13 +210,42 @@ func isUnique(err error) bool {
 	return strings.Contains(msg, "unique") || strings.Contains(msg, "duplicate")
 }
 
-// DueFates are the fates with revisions to decide again by now, oldest
-// first, at most limit.
-func (s *Store) DueFates(now int64, limit int) ([]MessageFate, error) {
+// FateParked is the next_at of a fate whose account is gone: due again only
+// once the account is back (UnparkFates).
+const FateParked = int64(1) << 62
+
+func (s *Store) accountsOf(query string, args ...any) ([]string, error) {
+	var out []string
+	err := s.WorkRead(func(t *WorkTx) error {
+		rows, err := t.q.Query(query, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var a string
+			if err := rows.Scan(&a); err != nil {
+				return err
+			}
+			out = append(out, a)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+// DueFateAccounts are the accounts with revisions to decide again by now.
+func (s *Store) DueFateAccounts(now int64) ([]string, error) {
+	return s.accountsOf(`SELECT DISTINCT account FROM message_fates WHERE held <> '' AND next_at <= ? ORDER BY account`, now)
+}
+
+// DueFates are one account's fates with revisions to decide again by now,
+// oldest first, at most limit.
+func (s *Store) DueFates(account string, now int64, limit int) ([]MessageFate, error) {
 	var out []MessageFate
 	err := s.WorkRead(func(t *WorkTx) error {
 		rows, err := t.q.Query(`SELECT service, account, chat, message_id, `+fateCols+` FROM message_fates
-			WHERE held <> '' AND next_at <= ? ORDER BY next_at LIMIT ?`, now, limit)
+			WHERE account = ? AND held <> '' AND next_at <= ? ORDER BY next_at LIMIT ?`, account, now, limit)
 		if err != nil {
 			return err
 		}
@@ -227,13 +265,85 @@ func (s *Store) DueFates(now int64, limit int) ([]MessageFate, error) {
 	return out, err
 }
 
-// DueRevisionOutbox is what memory is to be told by now, in the order it was
-// written, at most limit rows.
-func (s *Store) DueRevisionOutbox(now int64, limit int) ([]RevisionOutboxRow, error) {
+// DeferFates puts off an account's due fates until next, and parks those
+// whose oldest revision came before parkBefore; it returns how many it parked.
+func (s *Store) DeferFates(account string, now, next, parkBefore int64) (parked int64, err error) {
+	err = s.inTx(func(q workQuerier) error {
+		res, err := q.Exec(`UPDATE message_fates SET next_at = ?, rev = rev + 1
+			WHERE account = ? AND held <> '' AND next_at <= ? AND first_at < ?`, FateParked, account, now, parkBefore)
+		if err != nil {
+			return err
+		}
+		if parked, err = res.RowsAffected(); err != nil {
+			return err
+		}
+		_, err = q.Exec(`UPDATE message_fates SET next_at = ?, rev = rev + 1
+			WHERE account = ? AND held <> '' AND next_at <= ?`, next, account, now)
+		return err
+	})
+	return parked, err
+}
+
+// UnparkFates makes an account's parked fates due again, their time counted
+// from now: the account is back.
+func (s *Store) UnparkFates(account string, now int64) error {
+	return s.inTx(func(q workQuerier) error {
+		_, err := q.Exec(`UPDATE message_fates SET next_at = ?, first_at = ?, rev = rev + 1 WHERE account = ? AND next_at = ?`,
+			now, now, account, FateParked)
+		return err
+	})
+}
+
+// outboxFirst is added to the order of a deletion: it is told before every
+// edit, whenever that was made.
+const outboxFirst = -(int64(1) << 62)
+
+// OutboxSeq is the order a revision made at a moment (Unix nanoseconds) is
+// told to memory in: deletions before all else, then by time.
+func OutboxSeq(at int64, deletion bool) int64 {
+	if deletion {
+		return outboxFirst + at
+	}
+	return at
+}
+
+// DueOutboxAccounts are the accounts memory is to be told something of by
+// now.
+func (s *Store) DueOutboxAccounts(now int64) ([]string, error) {
+	return s.accountsOf(`SELECT DISTINCT account FROM revision_outbox WHERE given_up = 0 AND next_at <= ? ORDER BY account`, now)
+}
+
+// DueRevisionOutbox is what memory is to be told of one account by now, in
+// order (deletions only, when asked), at most limit rows. A message's later
+// revisions wait for its first, so only the first is returned.
+func (s *Store) DueRevisionOutbox(account string, now int64, deletions bool, limit int) ([]RevisionOutboxRow, error) {
+	below := int64(math.MaxInt64)
+	if deletions {
+		below = 0
+	}
+	return s.outbox(`WHERE o.account = ? AND o.given_up = 0 AND o.next_at <= ? AND o.seq < ? AND NOT EXISTS (
+			SELECT 1 FROM revision_outbox p WHERE p.service = o.service AND p.account = o.account AND p.chat = o.chat
+				AND p.message_id = o.message_id AND p.given_up = 0 AND p.seq < o.seq)
+		ORDER BY o.seq LIMIT ?`, account, now, below, limit)
+}
+
+// OutboxOf is everything memory is to be told of one message, in order.
+func (s *Store) OutboxOf(k MessageKey) ([]RevisionOutboxRow, error) {
+	return s.outbox(`WHERE o.service = ? AND o.account = ? AND o.chat = ? AND o.message_id = ? AND o.given_up = 0 ORDER BY o.seq`,
+		k.Service, k.Account, k.Chat, k.ID)
+}
+
+// GivenUpOutbox is what memory never took and the operator is still to be
+// told of.
+func (s *Store) GivenUpOutbox(limit int) ([]RevisionOutboxRow, error) {
+	return s.outbox(`WHERE o.given_up = 1 ORDER BY o.account, o.seq LIMIT ?`, limit)
+}
+
+func (s *Store) outbox(where string, args ...any) ([]RevisionOutboxRow, error) {
 	var out []RevisionOutboxRow
 	err := s.WorkRead(func(t *WorkTx) error {
-		rows, err := t.q.Query(`SELECT id, service, account, chat, message_id, seq, body, tries, next_at, created_at, given_up
-			FROM revision_outbox ORDER BY seq LIMIT ?`, limit)
+		rows, err := t.q.Query(`SELECT o.id, o.service, o.account, o.chat, o.message_id, o.seq, o.body, o.tries, o.next_at, o.created_at, o.given_up
+			FROM revision_outbox o `+where, args...)
 		if err != nil {
 			return err
 		}
@@ -250,13 +360,7 @@ func (s *Store) DueRevisionOutbox(now int64, limit int) ([]RevisionOutboxRow, er
 		}
 		return rows.Err()
 	})
-	if err != nil {
-		return nil, err
-	}
-	// The caller sees every row, due or not, so it can keep a message's
-	// revisions in order: one not due holds back the later ones.
-	_ = now
-	return out, nil
+	return out, err
 }
 
 // ClaimRevisionOutbox takes a row for the caller until next, only while its

@@ -173,6 +173,23 @@ func (r row) added() []string {
 	return textsOf(r.body())
 }
 
+// emptied is a finished row without its words: was becomes the hashes of the
+// facts it added, by which its handle still finds them in the store.
+func (r row) emptied() row {
+	old, _ := json.Marshal(hashedFacts(r.added()))
+	r.Entry, r.Old = store.DoneEntry(r.Entry), string(old)
+	return r
+}
+
+// empty reports a finished row that has no words any more.
+func (r row) empty() bool {
+	switch r.Status {
+	case store.OutboxSaved, store.OutboxSettled, store.OutboxEnded:
+		return r.entry.Content == ""
+	}
+	return false
+}
+
 func readRows(in []store.MemoryOutboxRow) []row {
 	out := make([]row, 0, len(in))
 	for _, r := range in {
@@ -268,6 +285,9 @@ func (o *outbox) row(namespace, agentID, kind, path string, e MemoryEntry, was [
 	entry, err := json.Marshal(e)
 	if err != nil {
 		return r, nil, err
+	}
+	if kind == rowAnswer {
+		was = hashedFacts(was) // it may be here because its message was deleted
 	}
 	old, _ := json.Marshal(was)
 	return store.MemoryOutboxRow{ID: outboxID + uuid.New().String(), Namespace: namespace, AgentID: agentID, Path: path, Kind: kind,
@@ -709,7 +729,7 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, due store.Memo
 				r.Status, r.Reason = store.OutboxSaved, ""
 			}
 			r.DoneAt, r.Failing = now, 0
-			done = append(done, r)
+			done = append(done, r.emptied())
 			continue
 		case ok:
 			// Right, but a write from before may still be on its way in.
@@ -1216,6 +1236,15 @@ func (m *Manager) forgetQueued(ctx context.Context, g *gitloomBackend, out *outb
 func (m *Manager) queuedTarget(ctx context.Context, g *gitloomBackend, out *outbox, handle string) (path string, was []string, err error) {
 	if r, ok, err := out.byID(handle); err != nil {
 		return "", nil, err
+	} else if ok && r.empty() {
+		e, err := g.savedAs(ctx, r)
+		if err == nil && e == nil {
+			err = fmt.Errorf("%w: %s", ErrNotStored, handle)
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		return r.Path, textsOf(e.Content), nil
 	} else if ok {
 		return r.Path, r.added(), nil
 	}
@@ -1253,7 +1282,7 @@ func (o *outbox) byID(id string) (row, bool, error) {
 	}
 	rows, err := o.db.MemoryOutboxByID(id)
 	got := readRows(rows)
-	if err != nil || len(got) == 0 || !got[0].adds() {
+	if err != nil || len(got) == 0 || !got[0].adds() && !got[0].empty() {
 		return row{}, false, err
 	}
 	return got[0], true, nil

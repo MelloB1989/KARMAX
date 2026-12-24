@@ -38,9 +38,25 @@ func docKey(namespace, handle string) string {
 	return shortHash(namespace, file)
 }
 
+// hashedFact begins a fact that is kept as its hash only, where it is enough
+// to find the fact again and its words are not to be kept.
+const hashedFact = "\x00fact:"
+
+// hashedFacts are facts without their words; factHash is the same for them.
+func hashedFacts(texts []string) []string {
+	out := make([]string, len(texts))
+	for i, t := range texts {
+		out[i] = hashedFact + factHash(t)
+	}
+	return out
+}
+
 // factHash is a fact's text without its spacing or the category prefix KARMAX
 // puts on it.
 func factHash(text string) string {
+	if h, ok := strings.CutPrefix(text, hashedFact); ok {
+		return h
+	}
 	return shortHash(strings.Join(strings.Fields(prefixRe.ReplaceAllString(text, "")), " "))
 }
 

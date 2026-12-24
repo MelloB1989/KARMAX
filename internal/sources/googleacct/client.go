@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/MelloB1989/karmax/internal/comms"
 )
 
 // Client reaches every discovered account. It implements gcal.API and
@@ -143,14 +145,14 @@ func (c *Client) with(ctx context.Context, account, service string, op func(Logi
 		// Not every login could be looked at, so this one may be among them.
 		err := fmt.Errorf("could not look for a Google login for %s: %s", account, strings.Join(d.Errors, "; "))
 		c.record(account, Login{}, err)
-		return err
+		return comms.NotSent(err)
 	}
 	if !ok {
 		known := d.Emails()
 		sort.Strings(known)
 		err := &UnknownAccountError{Account: account, Known: known, Fix: c.h.addFix(account)}
 		c.record(account, Login{}, err)
-		return err
+		return comms.NotSent(err)
 	}
 	ae := &AuthError{Account: account, Service: service, gog: c.h.Gog != ""}
 	for _, l := range a.Logins {
@@ -170,7 +172,7 @@ func (c *Client) with(ctx context.Context, account, service string, op func(Logi
 			// just set. The same call a moment later says which it was.
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return comms.NotSent(ctx.Err())
 			case <-time.After(c.RetryPause):
 			}
 			err = op(l)
@@ -193,7 +195,7 @@ func (c *Client) with(ctx context.Context, account, service string, op func(Logi
 	// so the next call looks again rather than trusting the cache.
 	c.h.Forget()
 	c.record(account, Login{}, ae)
-	return ae
+	return comms.NotSent(ae)
 }
 
 // gws runs a gws command as one login and decodes its JSON output.

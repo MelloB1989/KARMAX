@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
@@ -82,11 +83,19 @@ type Manager struct {
 	reviser Reviser // told of edits and deletions (revise.go)
 	run     run     // this process's run, for the send ledger (runs.go)
 
+	scrubMu sync.Mutex
+	scrubs  []laterScrub // deleted messages whose words are looked for again (revise.go)
+
+	checksMu sync.Mutex
+	checks   map[string]keptCheck // how to ask about sends of unknown outcome (once.go)
+
 	unwrittenMu sync.Mutex
 	unwritten   []unwrittenRevision // edits and deletions the store would not take (revise.go)
 
 	unsettledMu sync.Mutex
 	unsettled   map[string]unsettled // sends whose outcome the ledger would not take (once.go)
+	spool       string               // the file they are kept in as well (spool.go)
+	marksPruned atomic.Int64         // when old id marks were last removed (revise.go)
 	idsOnce     sync.Once
 	idsSince    time.Time
 	bus         *bus.Log
@@ -468,7 +477,7 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 					continue
 				}
 			}
-			pending := InboundEventID(ch.ID(), msg.ID)
+			pending := InboundEventID(ch.ID(), ownID(ch, msg.ChannelID, msg.ID))
 			wasPending := false
 			// Only a channel that waits for Done can have the provider
 			// deliver again; one that answered already (Done unset) is
@@ -495,12 +504,13 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 
 			// Persist to store.
 			metaJSON, _ := json.Marshal(msg.Metadata)
-			err := m.storedBefore(msg)
+			err := m.storedBefore(ch, msg)
 			if err == nil {
 				err = m.saveInbound(ch, &msg, store.StoredChannelMessage{
 					// Two accounts in one chat see one message under the
-					// provider's one id; each keeps its own copy.
-					ID:          m.storedMessageID(ch.ID(), msg),
+					// provider's one id; each keeps its own copy. So does each
+					// of two chats a provider gives one id (ChatScopedIDs).
+					ID:          storedID(ch, msg.ID),
 					ChannelID:   msg.ChannelID,
 					ChannelType: msg.ChannelType,
 					SenderID:    msg.SenderID,
@@ -526,6 +536,14 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 				// what hid this: the operator sees one reply and never learns
 				// the side effects happened twice.
 				if isDuplicateMessage(err) {
+					// Marked pending under its older id, before the update.
+					if older := InboundEventID(ch.ID(), msg.ID); older != pending && errors.Is(err, errStoredBefore) {
+						if _, left, _ := m.store.KVGet(pendingGroup, older); left {
+							_ = m.store.KVSet(pendingGroup, pending, "1", pendingTTL)
+							_ = m.store.KVDelete(pendingGroup, older)
+							wasPending = true
+						}
+					}
 					// What its fate made of it, should it be published now.
 					if err := m.asStored(ch, &msg); err != nil {
 						m.log.Error("could not read a redelivered message's fate; the provider must deliver it again",
@@ -625,18 +643,12 @@ func (m *Manager) forget(ch Channel, msg Message) error {
 	if m.store == nil || msg.Revision.Of == "" || Revisions() {
 		return nil
 	}
-	err := m.store.BlankChannelMessage(msg.ChannelID, rowIDs(ch, msg.Revision.Of), deletedText)
+	err := m.store.BlankChannelMessage(msg.ChannelID, rowIDs(ch, msg.ChannelID, msg.Revision.Of), deletedText)
 	if err != nil {
 		m.log.Error("could not take a deleted message out of the history",
 			zap.String("channel_id", ch.ID()), zap.String("message_id", msg.Revision.Of), zap.Error(err))
 	}
 	return err
-}
-
-// storedMessageID is the row id of an inbound message: the provider's id on
-// the account that received it.
-func (m *Manager) storedMessageID(channelID string, msg Message) string {
-	return channelID + "/" + msg.ID
 }
 
 // bareIDsKept is how long after ids began to name their account a message
@@ -649,7 +661,19 @@ var errStoredBefore = errors.New("duplicate: stored before ids named their accou
 
 // storedBefore is errStoredBefore when msg was stored under the provider's id
 // alone in the last bareIDsKept, while that can still be the case.
-func (m *Manager) storedBefore(msg Message) error {
+//
+// Where ids name their chat too, a message stored under either older form is
+// looked for in its own chat, always: the same id in another chat is another
+// message.
+func (m *Manager) storedBefore(ch Channel, msg Message) error {
+	if chatScoped(ch) {
+		if _, found, err := m.store.ChannelMessageByID(msg.ChannelID, rowIDs(ch, msg.ChannelID, msg.ID)[1:]); err != nil {
+			m.log.Warn("could not look for a message under its older ids", zap.Error(err))
+		} else if found {
+			return errStoredBefore
+		}
+		return nil
+	}
 	since := m.perAccountSince()
 	if time.Since(since) > bareIDsKept || msg.ID == "" {
 		return nil
@@ -768,7 +792,7 @@ func (m *Manager) publishInbound(agentID string, ch Channel, msg Message) error 
 		// quoting the exact message that triggered it.
 		"wacli_message_id": wacliMessageID,
 	}), Envelope(ch, msg))
-	evt.ID = InboundEventID(ch.ID(), msg.ID)
+	evt.ID = InboundEventID(ch.ID(), ownID(ch, msg.ChannelID, msg.ID))
 	if msg.Forwarded != nil {
 		evt.Payload[PayloadForwarded] = *msg.Forwarded
 	}
@@ -876,6 +900,12 @@ func IsAnswerProducer(producer string) bool {
 // agent can tell its own answer from a loop post landing in the same chat.
 func (m *Manager) SendFrom(producer, channelID, target, content string) error {
 	return m.sendFrom(context.Background(), producer, channelID, target, content)
+}
+
+// SendAgain is Send under ctx, which carries a repeat asked for (WithRepeat)
+// and the turn that asks.
+func (m *Manager) SendAgain(ctx context.Context, channelID, target, content string) error {
+	return m.sendFrom(context.WithoutCancel(ctx), "", channelID, target, content)
 }
 
 type conversationalKey struct{}
@@ -1237,7 +1267,7 @@ func (m *Manager) send(ctx context.Context, producer, channelID, target, content
 		m.log.Info("refusing a duplicate message",
 			zap.String("target", target),
 			zap.String("reason", why),
-			zap.String("content", truncateForLog(content)),
+			zap.Int("content_length", len(content)),
 		)
 		return fmt.Errorf("%w: %s", ErrDuplicateSend, why)
 	}
@@ -1245,7 +1275,7 @@ func (m *Manager) send(ctx context.Context, producer, channelID, target, content
 	if !m.guard.reserve(guardKey, time.Now()) {
 		m.log.Info("refusing a duplicate message already in flight",
 			zap.String("target", target),
-			zap.String("content", truncateForLog(content)),
+			zap.Int("content_length", len(content)),
 		)
 		return fmt.Errorf("%w: an identical message is being sent right now", ErrDuplicateSend)
 	}
@@ -1399,14 +1429,6 @@ func (m *Manager) recentlySaid(target, content string, notice bool) (string, boo
 		recent = append(recent, pastMessage{Content: r.Content, At: r.CreatedAt})
 	}
 	return isRepeat(content, recent, time.Now(), notice)
-}
-
-func truncateForLog(s string) string {
-	s = withheld.Mask(s)
-	if len(s) > 120 {
-		return s[:120] + "…"
-	}
-	return s
 }
 
 // isDuplicateMessage reports whether err is the store refusing a message id it

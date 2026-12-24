@@ -40,13 +40,16 @@ type ChatSender interface {
 func RouteWhatsAppSend(in []tools.Tool, ch ChatSender) []tools.Tool {
 	out := make([]tools.Tool, 0, len(in))
 	for _, t := range in {
-		if t.Manifest().Name == "whatsapp_send_message" {
+		if t.Manifest().Name == whatsappSend {
 			t = &routedSend{inner: t, ch: ch}
 		}
 		out = append(out, t)
 	}
 	return out
 }
+
+// whatsappSend is wacli's own name for its send tool.
+const whatsappSend = "whatsapp_send_message"
 
 type routedSend struct {
 	inner tools.Tool
@@ -58,49 +61,14 @@ type routedSend struct {
 // says it is asked for again.
 func (r *routedSend) Manifest() tools.ToolManifest {
 	m := r.inner.Manifest()
-	if !comms.SendOnce() {
-		return m
-	}
-	var schema map[string]any
-	if json.Unmarshal(m.Parameters, &schema) != nil {
-		return m
-	}
-	props, _ := schema["properties"].(map[string]any)
-	if props == nil {
-		return m
-	}
-	if _, has := props["repeat"]; has {
-		return m
-	}
-	with := make(map[string]any, len(props)+1)
-	for k, v := range props {
-		with[k] = v
-	}
-	with["repeat"] = map[string]any{"type": "boolean",
-		"description": "Set only when the person asked for this same message again: an identical message sent a moment ago is otherwise refused as a double."}
-	schema["properties"] = with
-	if raw, err := json.Marshal(schema); err == nil {
-		m.Parameters = raw
-	}
+	m.Parameters = comms.RepeatParam(whatsappSend, m.Parameters)
 	return m
 }
 
 func (r *routedSend) Execute(ctx context.Context, input map[string]any) (tools.ToolResult, error) {
 	input = withTextAlias(input)
 	str := func(k string) string { s, _ := input[k].(string); return strings.TrimSpace(s) }
-	if again, _ := input["repeat"].(bool); again {
-		ctx = comms.WithRepeat(ctx)
-	}
-	if _, has := input["repeat"]; has {
-		// Ours, not wacli's.
-		rest := make(map[string]any, len(input))
-		for k, v := range input {
-			if k != "repeat" {
-				rest[k] = v
-			}
-		}
-		input = rest
-	}
+	ctx, input = comms.AskedAgain(ctx, whatsappSend, input)
 	to, text := str("to"), str("text")
 	if text == "" && str("media") == "" {
 		return tools.ErrorResult(errors.New("nothing to send: give text, media, or both")), nil
@@ -116,10 +84,17 @@ func (r *routedSend) Execute(ctx context.Context, input map[string]any) (tools.T
 			guardErr = comms.Guarded(ctx, comms.Outgoing{Service: "whatsapp", Account: accountOf(r.ch), Target: to,
 				Key: fileKey(str("media")) + " " + str("reply_to"), Text: "[" + filepath.Base(str("media")) + "] " + text}, func(ctx context.Context) error {
 				res, innerErr = r.inner.Execute(ctx, input)
-				if innerErr == nil && res.IsError {
-					return errors.New("not sent")
+				// wacli's {"ok":false} is a success to its tool.
+				seen, err := refused(res, innerErr)
+				switch {
+				case err != nil:
+					return err
+				case seen.IsError && comms.LostWords(seen.Error):
+					return errors.New("not known to be sent: " + seen.Error)
+				case seen.IsError:
+					return comms.NotSent(errors.New("not sent"))
 				}
-				return innerErr
+				return nil
 			})
 			return nil
 		})

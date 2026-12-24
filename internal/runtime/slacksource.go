@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/integration"
 	"github.com/MelloB1989/karmax/internal/integrations"
 	"github.com/MelloB1989/karmax/internal/sources"
@@ -161,7 +162,7 @@ func (t *slackSendTool) Manifest() tools.ToolManifest {
 			"a mention or a thread. Take workspace, channel and thread_ts from the Slack event's data; an empty " +
 			"thread_ts posts in the DM or channel itself. The operator allows this freely and is told afterwards " +
 			"what was sent, so write exactly what they would.",
-		Parameters: json.RawMessage(`{
+		Parameters: comms.RepeatParam("slack.send_as_operator", json.RawMessage(`{
 			"type": "object",
 			"properties": {
 				"workspace": {"type": "string", "description": "The event's workspace (its account); may be omitted when only one is connected."},
@@ -170,11 +171,12 @@ func (t *slackSendTool) Manifest() tools.ToolManifest {
 				"text": {"type": "string", "description": "The message, in Slack mrkdwn."}
 			},
 			"required": ["channel", "text"]
-		}`),
+		}`)),
 	}
 }
 
 func (t *slackSendTool) Execute(ctx context.Context, in map[string]any) (tools.ToolResult, error) {
+	ctx, in = comms.AskedAgain(ctx, "slack.send_as_operator", in)
 	arg := func(k string) string { v, _ := in[k].(string); return strings.TrimSpace(v) }
 	text, channel := arg("text"), arg("channel")
 	if text == "" || channel == "" {

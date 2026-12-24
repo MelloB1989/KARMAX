@@ -37,7 +37,7 @@ func TestADeletionWhoseLookupFailsIsTakenAgain(t *testing.T) {
 	if n := len(log.all()); n != 1 {
 		t.Errorf("told %d times, want once", n)
 	}
-	if due, _ := s.DueFates(time.Now().Add(time.Hour).UnixNano(), 10); len(due) != 0 {
+	if due, _ := s.DueFates("acct-a", time.Now().Add(time.Hour).UnixNano(), 10); len(due) != 0 {
 		t.Errorf("%d revisions still waiting after they were taken", len(due))
 	}
 }

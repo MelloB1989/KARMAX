@@ -394,6 +394,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 
 	// Create comms manager
 	commsMgr := comms.NewManager(b, s, log)
+	commsMgr.SetSpool(filepath.Join(dataDir, "db"))
 
 	// Capture WhatsApp settings so the whatsapp.read tool can reuse them.
 	waCLIPath := hostpaths.Wacli()
@@ -675,6 +676,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	toolReg.Register(&builtin.CommsSendTool{
 		SendFunc:         commsMgr.Send,
 		SendContext:      commsMgr.SendContext,
+		SendAgain:        commsMgr.SendAgain,
 		DefaultChannelID: commsMgr.DefaultChannelID,
 		KnownChannelID:   commsMgr.HasChannel,
 		SentToDefault:    commsMgr.SentToDefault,

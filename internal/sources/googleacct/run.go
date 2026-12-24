@@ -57,6 +57,19 @@ func (e *cliError) Error() string {
 	return fmt.Sprintf("%s %s: %s", e.path, e.op, e.detail)
 }
 
+// refusedRE is Google's 4xx (but 408) as gws ("code": 403) and gog
+// (googleapi: Error 403) print it.
+var refusedRE = regexp.MustCompile(`(?i)(?:"code"\s*:\s*|googleapi: error )4(?:0[0-79]|[1-9]\d)\b`)
+
+// NotSent is comms' word for a clear refusal: the sign-in was refused, the
+// thing written to is not there, or Google answered a 4xx.
+func (e *cliError) NotSent() bool {
+	if unanswered(strings.ToLower(e.detail)) {
+		return false
+	}
+	return e.auth || e.gone || refusedRE.MatchString(e.detail)
+}
+
 var (
 	accessTokenRE  = regexp.MustCompile(`ya29\.[A-Za-z0-9._\-]+`)
 	refreshTokenRE = regexp.MustCompile(`1//[A-Za-z0-9._\-]+`)
