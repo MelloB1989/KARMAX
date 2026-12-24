@@ -73,7 +73,7 @@ type FactsConfig struct {
 	// loop saves follows the same rules as what is said in a chat. None means
 	// that the note holds more than facts, and it is kept as it is. nil keeps
 	// every note as it is.
-	Read func(ctx context.Context, note MemoryEntry) ([]Claim, error)
+	Read func(ctx context.Context, note MemoryEntry) (Reading, error)
 	// Tell gives the operator a notice: once, when the model that compares
 	// facts has been away for a while. It must return soon and not use memory.
 	Tell func(ctx context.Context, text string)
@@ -93,10 +93,22 @@ type Claim struct {
 	Kind  Kind
 	Until time.Time // when it stops being so, zero for never
 
+	// Fades is when it stops being worth knowing, zero for never. Unlike Until
+	// it says nothing of whether it is still so then.
+	Fades time.Time
+
 	// Asked are two or three ways to ask for it: what a search finds it by.
 	Asked []string
 
 	of string // the question it answers, when that is known
+}
+
+// Reading is what a written note comes to: the claims in it, and what becomes
+// of the note itself. With none of them it is kept as it is.
+type Reading struct {
+	Claims []Claim
+	Drop   string    // why it is not worth keeping
+	Note   time.Time // it tells more than the claims, and is kept until then
 }
 
 // Room is who reads a chat, by login.
@@ -398,7 +410,7 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 			continue // over before it was heard
 		}
 		t := telling{ID: shortHash(message, fmt.Sprint(i), string(cl.Kind), cl.What, cl.Value), Message: message, Kind: cl.Kind, About: cl.About, Handle: cl.Handle, What: cl.What, Value: cl.Value,
-			Text: cl.Text, Asked: cl.Asked, By: by.ID, ByName: s.Name, Place: s.Place, At: src.At, Heard: now, Until: cl.Until, Source: src}
+			Text: cl.Text, Asked: cl.Asked, By: by.ID, ByName: s.Name, Place: s.Place, At: src.At, Heard: now, Until: cl.Until, Fades: cl.Fades, Source: src}
 		t.Subject = f.subject(sp, src, cl)
 		t.Outsider = !known && t.Subject != by.ID // what they say of themselves is theirs to say
 		if was, ok := before[t.ID]; ok {
@@ -498,7 +510,7 @@ func (m *Manager) commit(f *facts, sp *space, now time.Time, c *store.FactsChang
 		q.said = slices.DeleteFunc(slices.Clone(q.said), func(t telling) bool { return gone[t.ID] })
 		f.fill(sp, q)
 		for _, v := range q.values {
-			if (v.idea || v.claim) && v.over(now) {
+			if (v.idea || v.claim) && v.over(now) || q.faded(now) {
 				for _, t := range v.said {
 					gone[t.ID] = true
 					c.DropTellings = append(c.DropTellings, t.ID)
@@ -848,9 +860,10 @@ func (q *question) documents(now time.Time, loc *time.Location) []MemoryEntry {
 	values := slices.Clone(q.values)
 	slices.SortStableFunc(values, func(a, b *heldValue) int { return cmp.Compare(b2i(a.live()), b2i(b.live())) })
 	for _, v := range values {
-		if v.slip || v.over(now) {
+		if v.slip || v.over(now) || q.faded(now) {
 			continue
 		}
+		ends := earliest(v.until, q.fades())
 		seen := map[string]bool{}
 		for _, t := range v.said {
 			b := t.Source.Boundary
@@ -864,9 +877,8 @@ func (q *question) documents(now time.Time, loc *time.Location) []MemoryEntry {
 			}
 			e.Source.Told = nil // who was told is kept here, and changes nothing there
 			dir := "facts/" + factDir
-			if !v.until.IsZero() {
-				u := v.until
-				e.ExpiresAt = &u
+			if !ends.IsZero() {
+				e.ExpiresAt = &ends
 				dir = "incidents/" + v.said[0].At.In(loc).Format("2006/01") + "/" + factDir
 			}
 			e.ID = fmt.Sprintf("%s/%s/%s-%s.md", dir, cmp.Or(clipSlug(t.About), "it"), cmp.Or(clipSlug(t.What), "is"), shortHash(q.id, normal(v.value), fmt.Sprint(v.idea, v.claim), b)[:8])

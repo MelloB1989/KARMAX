@@ -101,7 +101,7 @@ type held struct {
 // reconciled applies the decider's answer. done is false when the fact is new
 // and is still to be written.
 func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileConfig, entry MemoryEntry) (saved Saved, done bool, err error) {
-	near := m.near(ctx, entry, cfg.Candidates, m.rules().replaces(entry.Source))
+	near := m.near(ctx, entry, cfg.Candidates, func(of []Source) bool { return sameReach(of, entry.Source) })
 	if len(near) == 0 {
 		return Saved{}, false, nil
 	}
@@ -109,17 +109,9 @@ func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileCon
 	for i, h := range near {
 		shown[i] = Candidate{ID: strconv.Itoa(i + 1), Text: h.fact.text(), OccurredAt: h.at}
 	}
-	var d Decision
-	if f := m.rules(); f.on() {
-		var ok bool
-		if d, ok, err = m.ask(ctx, f, entry, shown, false); err == nil && !ok {
-			return Saved{}, false, errAway
-		}
-	} else {
-		dctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
-		d, err = r.Reconcile(dctx, entry, shown)
-		cancel()
-	}
+	dctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	d, err := r.Reconcile(dctx, entry, shown)
+	cancel()
 	if err != nil {
 		m.log.Warn("memory: could not compare a fact with what is held; keeping it as new", zap.Error(err))
 		return Saved{}, false, nil
@@ -134,22 +126,53 @@ func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileCon
 		m.nowSays(of.path, of.fact.text())
 		return Saved{State: SaveSame, Of: of.path, Was: of.fact.text()}, true, nil
 	case (d.Verdict == VerdictUpdates || d.Verdict == VerdictContradicts) && d.P >= cfg.Replace:
-		if f := m.rules(); f.on() {
-			if f.outsider(entry.Source) {
-				return Saved{}, false, nil
-			}
-			if d.Verdict == VerdictUpdates && f.off&RuleEnd == 0 {
-				saved, err := m.add(entry)
-				if err == nil {
-					err = f.noteEnded(m, of.path, of.fact.text(), EventTime(entry))
-				}
-				return Saved{State: SaveReplaced, ID: saved.ID, Of: of.path, Was: of.fact.text()}, true, err
-			}
-		}
 		id, err := m.replace(ctx, of, entry, string(d.Verdict))
 		return Saved{State: SaveReplaced, ID: id, Of: of.path, Was: of.fact.text()}, true, err
 	}
 	return Saved{}, false, nil
+}
+
+// inTurns is two lists of results as one, each file once.
+func inTurns(a, b []SearchResult) (out []SearchResult) {
+	seen := map[string]bool{}
+	for i := range max(len(a), len(b)) {
+		for _, l := range [][]SearchResult{a, b} {
+			if i < len(l) && !seen[l[i].Entry.ID] {
+				seen[l[i].Entry.ID] = true
+				out = append(out, l[i])
+			}
+		}
+	}
+	return out
+}
+
+// byTurns has the held facts that share most words, and of each document as the
+// store ranks them the one that shares most, take turns: a store finds by
+// meaning what is said in other words.
+func byTurns(byWords []held, docs []string) []held {
+	first := map[string]held{}
+	for _, h := range byWords {
+		if _, ok := first[h.path]; !ok {
+			first[h.path] = h
+		}
+	}
+	out, i := make([]held, 0, len(byWords)), 0
+	add := func(h held) {
+		if !slices.Contains(out, h) {
+			out = append(out, h)
+		}
+	}
+	for _, h := range byWords {
+		add(h)
+		for ; i < len(docs); i++ {
+			if h, ok := first[docs[i]]; ok && !slices.Contains(out, h) {
+				add(h)
+				i++
+				break
+			}
+		}
+	}
+	return out
 }
 
 // near are the facts held closest to a new one that it may take the place of,
@@ -163,11 +186,20 @@ func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int, may fu
 		m.log.Warn("memory: could not look for what is already held", zap.Error(err))
 		return nil
 	}
-	ends := endsAsAWhole(PathFor(entry, nil))
+	ends, rules := endsAsAWhole(PathFor(entry, nil)), m.rules()
+	asked := ""
+	if rules.on() {
+		// The same thing in other words has the same subject, and answers the
+		// same question.
+		asked = strings.Join(slices.Concat(entry.Tags[:min(len(entry.Tags), 2)], entry.Cues[:min(len(entry.Cues), 1)]), " ")
+		if more, err := m.semantic(asked, limit, SearchOpts{}); err == nil && asked != "" {
+			found = inTurns(found, more)
+		}
+	}
 	var docs []string
 	add := func(path string) {
 		file, _, _ := strings.Cut(path, "#")
-		if file != "" && !isNote(file) && !IsLoopLogPath(file) && !IsFactPath(file) && endsAsAWhole(file) == ends && !slices.Contains(docs, file) {
+		if file != "" && !isNote(file) && !IsLoopLogPath(file) && !IsFactPath(file) && (endsAsAWhole(file) == ends || rules.on()) && !slices.Contains(docs, file) {
 			docs = append(docs, file)
 		}
 	}
@@ -191,7 +223,7 @@ func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int, may fu
 		m.log.Warn("memory: could not read where facts came from", zap.Error(err))
 		return nil
 	}
-	rules, err := m.rules().plain(m, TheOperator)
+	plain, err := rules.plain(m, TheOperator)
 	if err != nil {
 		m.log.Warn("memory: could not read which facts have ended", zap.Error(err))
 		return nil
@@ -203,17 +235,23 @@ func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int, may fu
 			continue
 		}
 		for _, f := range splitFacts(e.Content) {
-			if rules.since(docKey(m.namespace, d), f.text()).IsZero() && may(known[docKey(m.namespace, d)][factHash(f.text())]) {
+			if plain.since(docKey(m.namespace, d), f.text()).IsZero() && may(known[docKey(m.namespace, d)][factHash(f.text())]) {
 				out = append(out, held{path: d, fact: f, at: EventTime(*e), queued: queued[d+factHash(f.text())]})
 			}
 		}
 	}
-	score := func(h held) float64 { return matchScore(text, h.fact.header+" "+h.fact.body) }
+	score := func(h held) float64 {
+		words := h.fact.header + " " + h.fact.body
+		return max(matchScore(text, words), matchScore(asked, words))
+	}
 	slices.SortStableFunc(out, func(a, b held) int {
 		return cmp.Or(cmp.Compare(score(b), score(a)), newestFirst(a.at, b.at, a.path, b.path))
 	})
 	if len(out) <= limit {
 		return out
+	}
+	if rules.on() {
+		out = byTurns(out, docs)
 	}
 	// Up to half the places are for what is queued, or a long document that
 	// shares more words would crowd out a twin that shares few.

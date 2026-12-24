@@ -39,6 +39,11 @@ const (
 	aheadOf    = 3 // memories that an open fact is shown before
 	aheadMost  = 2 // open facts shown before one memory
 
+	// endsPlain is how sure the model must be that a plain memory is no longer
+	// so. It says more than one thing often, so more than sameQuestion; and it is
+	// only marked, so less than what replaces it (ReconcileConfig.Replace).
+	endsPlain = 0.7
+
 	nameOpen = "open" // a plain memory still to be compared: its document, its text and its path
 	nameAway = "away" // the operator was told that the model is away
 	awayRow  = "facts:away"
@@ -46,7 +51,6 @@ const (
 
 var (
 	errNoDecider = errors.New("no decision model is set")
-	errAway      = errors.New("memory: the decision model is away")
 )
 
 // away is what is known of a decision model that does not answer.
@@ -323,11 +327,11 @@ func (m *Manager) settlePlain(ctx context.Context, f *facts, sp *space) (more bo
 			src = of[0]
 		}
 		e := MemoryEntry{Content: n.Means, Source: src, OccurredAt: time.UnixMilli(n.At)}
-		_, ended, near, err := m.old(ctx, f, e, comparing{probe: true, settles: !f.outsider(src), but: n, may: f.replaces(src)})
-		if err != nil || len(near) > 0 {
+		got, err := m.old(ctx, f, e, comparing{probe: true, ends: endsAsAWhole(n.Boundary), settles: !f.outsider(src), but: n, may: f.replaces(src)})
+		if err != nil || len(got.near) > 0 {
 			return false, err
 		}
-		c.Names = ended
+		c.Names = got.rows
 	}
 	return true, f.db.SaveFacts(c)
 }
@@ -335,46 +339,103 @@ func (m *Manager) settlePlain(ctx context.Context, f *facts, sp *space) (more bo
 // comparing says how a statement is set against the plain memories.
 type comparing struct {
 	probe   bool
+	ends    bool                     // it is itself kept for a while only
 	settles bool                     // it may end what they say
 	message string                   // that it came in
 	but     store.NameRow            // itself, when it is one of them
 	may     func(from []Source) bool // which of them it may be compared with
 }
 
-// old sets a statement against the plain memories. same is one that already
-// says it, ended those that are no longer so, and near is only given when the
-// model is away: the closest ones, which it is then open against.
-func (m *Manager) old(ctx context.Context, f *facts, e MemoryEntry, how comparing) (same *held, ended []store.NameRow, near []held, err error) {
+// compared is what a statement makes of the plain memories: same already says
+// it, was are no longer so. While the model is away there is only near, the
+// closest ones, which it is then open against.
+type compared struct {
+	same *held
+	was  []held
+	rows []store.NameRow // of was
+	near []held
+}
+
+// old sets a statement against the plain memories.
+func (m *Manager) old(ctx context.Context, f *facts, e MemoryEntry, how comparing) (c compared, err error) {
 	m.mu.Lock()
 	cfg := m.reconcileCfg.withDefaults()
 	m.mu.Unlock()
-	near = m.near(ctx, e, cfg.Candidates, how.may)
+	near := m.near(ctx, e, cfg.Candidates, how.may)
 	near = slices.DeleteFunc(near, func(h held) bool {
 		return docKey(m.namespace, h.path) == how.but.Name && factHash(h.fact.text()) == factHash(how.but.Means)
 	})
-	for len(near) > 0 && len(ended) < 3 {
+	at := EventTime(e)
+	if at.IsZero() || at.After(f.now()) {
+		at = f.now()
+	}
+	for len(near) > 0 && len(c.was) < 3 {
 		shown := make([]Candidate, len(near))
 		for i, h := range near {
 			shown[i] = Candidate{ID: strconv.Itoa(i + 1), Text: h.fact.text(), OccurredAt: h.at}
 		}
 		d, ok, err := m.ask(ctx, f, e, shown, how.probe)
 		if err != nil || !ok {
-			return nil, nil, near, err
+			return compared{near: near}, err
 		}
 		i := slices.IndexFunc(shown, func(c Candidate) bool { return c.ID == d.Of })
 		switch {
 		case i < 0:
-			return nil, ended, nil, nil
+			return c, nil
+		case d.Verdict == VerdictSame && d.P >= cfg.Same && endsAsAWhole(near[i].path) && !how.ends:
+			return c, nil // that one is forgotten some day, this is to stay
 		case d.Verdict == VerdictSame && d.P >= cfg.Same:
-			return &near[i], ended, nil, nil
-		case (d.Verdict == VerdictUpdates || d.Verdict == VerdictContradicts) && d.P >= cfg.Replace && how.settles:
-			ended = append(ended, f.endedRow(m, near[i].path, near[i].fact.text(), EventTime(e), how.message))
+			c.same = &near[i]
+			return c, nil
+		case (d.Verdict == VerdictUpdates || d.Verdict == VerdictContradicts) && d.P >= endsPlain && how.settles && f.off&RuleEnd == 0:
+			c.was = append(c.was, near[i])
+			c.rows = append(c.rows, f.endedRow(m, near[i].path, near[i].fact.text(), at, how.message))
 			near = slices.Delete(near, i, i+1)
 		default:
-			return nil, ended, nil, nil
+			return c, nil
 		}
 	}
-	return nil, ended, nil, nil
+	return c, nil
+}
+
+// besides adds a plain memory beside those it is set against: one that says it
+// already is enough, and those that are no longer so are marked, never changed.
+func (m *Manager) besides(ctx context.Context, f *facts, e MemoryEntry) (Saved, error) {
+	c, err := m.old(ctx, f, e, comparing{ends: e.ExpiresAt != nil, settles: !f.outsider(e.Source), may: f.replaces(e.Source)})
+	if err != nil {
+		return Saved{}, err
+	}
+	if c.same != nil && len(c.was) == 0 {
+		m.nowSays(c.same.path, c.same.fact.text())
+		return Saved{State: SaveSame, Of: c.same.path, Was: c.same.fact.text()}, nil
+	}
+	saved, err := m.add(e)
+	if err != nil {
+		return saved, err
+	}
+	if len(c.near) > 0 {
+		err = f.opened(m, e)
+	} else if len(c.was) > 0 {
+		saved.State, saved.Of, saved.Was = SaveReplaced, c.was[0].path, c.was[0].fact.text()
+		err = f.note(m, c.rows)
+	}
+	if err != nil { // it is kept: only what it does to others is lost
+		m.log.Warn("memory: could not note what a fact makes of those held", zap.Error(err))
+	}
+	return saved, nil
+}
+
+// note stores what was found out about plain memories.
+func (f *facts) note(m *Manager, rows []store.NameRow) error {
+	f.learning.Lock()
+	defer f.learning.Unlock()
+	f.mu.Lock()
+	_, err := f.space(m.namespace) // up to date, so that the next look sees them
+	f.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return f.db.SaveFacts(store.FactsChange{Namespace: m.namespace, Version: uuid.New().String(), At: f.now().UnixMilli(), Names: rows})
 }
 
 // againstPlain sets a new statement against the plain memories, which know no
@@ -384,18 +445,17 @@ func (m *Manager) againstPlain(ctx context.Context, f *facts, t telling, probe b
 	if t.Outsider || t.Kind == KindPlan {
 		return false, nil, nil, nil
 	}
-	how := comparing{probe: probe, message: t.Message, may: func(of []Source) bool { return len(of) == 0 || f.replaces(t.Source)(of) }}
+	how := comparing{probe: probe, ends: !t.Until.IsZero() || !t.Fades.IsZero(), message: t.Message, may: func(of []Source) bool { return len(of) == 0 || f.replaces(t.Source)(of) }}
 	how.settles = (t.Kind == KindStated || t.Kind == KindChanged || t.Kind == KindCorrected || t.Kind == KindEnded) && t.Heard.Sub(t.At) < 7*24*time.Hour
-	e := MemoryEntry{Content: t.whole(), Tags: []string{t.About, t.What}, Source: t.Source, OccurredAt: t.At}
-	same, ended, near, err := m.old(ctx, f, e, how)
+	c, err := m.old(ctx, f, MemoryEntry{Content: t.whole(), Tags: []string{t.About, t.What}, Cues: t.Asked, Source: t.Source, OccurredAt: t.At}, how)
 	if err != nil {
 		return false, nil, nil, fmt.Errorf("memory: is it held already: %w", err)
 	}
-	if same == nil || len(ended) > 0 {
-		return false, ended, near, nil
+	if c.same == nil || len(c.was) > 0 {
+		return false, c.rows, c.near, nil
 	}
-	known, err := m.factSources([]string{same.path})
-	of := known[docKey(m.namespace, same.path)][factHash(same.fact.text())]
+	known, err := m.factSources([]string{c.same.path})
+	of := known[docKey(m.namespace, c.same.path)][factHash(c.same.fact.text())]
 	return len(of) > 0 || t.Source.audience() == AudienceOperator, nil, nil, err
 }
 

@@ -1,6 +1,7 @@
 package chatmemory
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -47,23 +48,32 @@ Answer with ONLY this JSON:
 {"facts":[{"line":<number>,` + shape + `}]}
 `
 
-const noteClaims = `You keep the memory of an assistant. Below is one note it wants to keep. Split it into the statements it makes, each the answer to one question somebody may ask again.
+const noteRules = `You keep the memory of an assistant that works for a few people every day. It must stay small and right: most of what happens is not worth keeping for long. Below is one note that wants to go into it. First say what the note is:
 
-If the note says more than such statements can carry, answer {"facts":[]} and it is kept as it is: a procedure, a story, reasons, a list that belongs together, a long description, a log of what was done.
+"nothing"  not worth keeping at all: a report that all is well or that nothing happened, a step of work under way, a reminder that was sent, news of the day, a permission or approval given for one occasion, and what a calendar, a log, an alarm, a repository or a ticket records anyway: that something was opened, reviewed, approved, merged, deployed or went off. Worth keeping of those is only what they do not say themselves: why something waits, who has to act, what must happen first, what was found to be the cause. Give the reason in why.
+"facts"    all of it that is worth keeping is one or two facts.
+"story"    it tells more than facts can carry: how something came about, who said what and why, a long state of affairs. Give the one or two facts in it that somebody will ask for, or none; the note itself is then kept beside them for a while and forgotten. Say in keep how long: "days" or "weeks".
+"howto"    a procedure or a list that will be needed again as a whole. Rare.
 
-For each statement give:
+A note that says the operator asked to remember it is never "nothing".
+
+Facts are for questions somebody would ask by themselves. One is the rule. Give a second only when it would be asked for alone, and put what belongs to one answer into one fact; never more than three. When a thing's state is told, the fact is its state now.
+
+For each fact give:
 ` + fields + `
 
 Never give a password, key, code to log in, or any other secret.
+`
 
+const noteClaims = noteRules + `
 Answer with ONLY this JSON:
-{"facts":[{` + shape + `}]}
+{"note":"nothing|facts|story|howto","why":"…","keep":"","facts":[{` + shape + `}]}
 
 %[1]sNOTE:
 %[2]s
 `
 
-const shape = `"fact":"…","about":"…","matter":"…","value":"…","asked":["…","…"],"kind":"…","until":""`
+const shape = `"fact":"…","about":"…","matter":"…","value":"…","asked":["…","…"],"kind":"…","until":"","keep":"…"`
 
 const fields = `- fact: one sentence that stands alone in a year: full names, absolute dates (YYYY-MM-DD). Only what is said here.
 - about: the subject in one fixed form: the project's, person's or company's name as written. When people speak of themselves ("my office", "I'm ill") it is the speaker as "Name <account>".
@@ -80,39 +90,89 @@ const fields = `- fact: one sentence that stands alone in a year: full names, ab
   "joke"      not meant
   "ended"     says something stopped being true
   "nickname"  the value is another name people use for the subject
-- until: the date it stops being true, only when one is given (an absence, a closure, an appointment), else "".`
+- until: the date it stops being true, only when one is given (an absence, a closure, an appointment), else "".
+- keep: how long it is worth knowing:
+  "months" an assistant would still act differently for it then: a decision, a standing rule or preference, who somebody is or what they own, how a system is set up in a way that surprises
+  "weeks"  how a piece of work, a request, an incident or a promise stands
+  "days"   a measurement, an alarm, a count, what happened today`
 
 // NoteReader is memory.FactsConfig.Read over a model: it takes a note that a
 // tool or a loop saves apart into claims.
-func NoteReader(ask func(ctx context.Context, prompt string) (string, error), loc *time.Location) func(context.Context, memory.MemoryEntry) ([]memory.Claim, error) {
+func NoteReader(ask func(ctx context.Context, prompt string) (string, error), loc *time.Location) func(context.Context, memory.MemoryEntry) (memory.Reading, error) {
 	if loc == nil {
 		loc = time.Local
 	}
-	return func(ctx context.Context, e memory.MemoryEntry) ([]memory.Claim, error) {
+	return func(ctx context.Context, e memory.MemoryEntry) (memory.Reading, error) {
 		head := ""
 		if len(e.Tags) > 0 {
 			head = "SUBJECT: " + e.Tags[0] + "\n"
 		}
-		if at := e.Source.At; !at.IsZero() {
-			head += "WRITTEN: " + at.In(loc).Format("2006-01-02") + "\n"
+		at := e.Source.At
+		if at.IsZero() {
+			at = time.Now()
 		}
+		head += "WRITTEN: " + at.In(loc).Format("2006-01-02") + "\n"
 		reply, err := ask(ctx, fmt.Sprintf(noteClaims, head, e.Content))
 		if err != nil {
-			return nil, err
+			return memory.Reading{}, err
 		}
-		got, err := parseClaims(reply)
-		if err != nil {
-			return nil, err
-		}
-		out := make([]memory.Claim, 0, len(got))
-		for _, c := range got {
-			if secret(c) {
-				return nil, nil // the note goes the way of any other, with its secrets masked
-			}
-			out = append(out, c.claim(nil, loc))
-		}
-		return out, nil
+		return readNote(reply, e.Content, at, loc)
 	}
+}
+
+// readNote is what a model's answer makes of a note written at a time.
+func readNote(reply, note string, at time.Time, loc *time.Location) (out memory.Reading, err error) {
+	got, err := parseReply(reply)
+	if err != nil {
+		return out, err
+	}
+	for _, c := range got.Facts {
+		if secret(c) {
+			return memory.Reading{}, nil // the note goes the way of any other, with its secrets masked
+		}
+		out.Claims = append(out.Claims, c.claim(nil, at, loc))
+	}
+	switch got.Note {
+	case "nothing":
+		if len(out.Claims) == 0 {
+			out.Drop = cmp.Or(strings.TrimSpace(got.Why), "not worth keeping")
+		}
+	case "story":
+		out.Note = fades(got.Keep, at)
+		if out.Note.IsZero() {
+			out.Note = fades("weeks", at)
+		}
+		// One memory for both, when a fact ends some day as the story does.
+		for i, c := range out.Claims {
+			if !c.Fades.IsZero() && !looksSecret(note) {
+				if out.Note.After(c.Fades) {
+					c.Fades = out.Note
+				}
+				c.Text += "\n" + note
+				out.Claims[i], out.Note = c, time.Time{}
+				break
+			}
+		}
+	case "howto":
+		out.Claims = nil // it is kept whole
+	}
+	return out, nil
+}
+
+// How long what fades is kept.
+const (
+	keptDays  = 14 * 24 * time.Hour
+	keptWeeks = 45 * 24 * time.Hour
+)
+
+func fades(keep string, at time.Time) time.Time {
+	switch strings.ToLower(strings.TrimSpace(keep)) {
+	case "days":
+		return at.Add(keptDays)
+	case "weeks":
+		return at.Add(keptWeeks)
+	}
+	return time.Time{}
 }
 
 func secret(c claim) bool {
@@ -129,6 +189,7 @@ type claim struct {
 	Asked  []string `json:"asked"`
 	Kind   string   `json:"kind"`
 	Until  string   `json:"until"`
+	Keep   string   `json:"keep"`
 }
 
 var kinds = []memory.Kind{memory.KindStated, memory.KindChanged, memory.KindCorrected, memory.KindDiffers, memory.KindRecalled,
@@ -219,7 +280,7 @@ func (s *Syncer) learn(ctx context.Context, chat Chat, ms []Message, names map[s
 				res.Refused++
 				continue
 			}
-			found[c.Line-1] = append(found[c.Line-1], c.claim(account, s.cfg.Location))
+			found[c.Line-1] = append(found[c.Line-1], c.claim(account, ms[c.Line-1].At, s.cfg.Location))
 		}
 	}
 	room := s.readers(ctx, chat, ms)
@@ -246,8 +307,9 @@ func (s *Syncer) learn(ctx context.Context, chat Chat, ms []Message, names map[s
 	return nil
 }
 
-// claim is it as memory takes it. account is the accounts as shown, in full.
-func (c claim) claim(account map[string]string, loc *time.Location) memory.Claim {
+// claim is it as memory takes it, said at a time. account is the accounts as
+// shown, in full.
+func (c claim) claim(account map[string]string, at time.Time, loc *time.Location) memory.Claim {
 	out := memory.Claim{About: strings.TrimSpace(c.About), What: c.Matter, Value: c.Value, Text: c.Fact, Asked: c.Asked[:min(len(c.Asked), 3)], Kind: memory.Kind(strings.ToLower(strings.TrimSpace(c.Kind)))}
 	if !slices.Contains(kinds, out.Kind) {
 		out.Kind = memory.KindStated
@@ -261,6 +323,7 @@ func (c claim) claim(account map[string]string, loc *time.Location) memory.Claim
 	if t, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(c.Until), loc); err == nil {
 		out.Until = t
 	}
+	out.Fades = fades(c.Keep, at)
 	return out
 }
 
@@ -300,13 +363,23 @@ func (s *Syncer) readers(ctx context.Context, chat Chat, ms []Message) *memory.R
 }
 
 func parseClaims(reply string) ([]claim, error) {
+	got, err := parseReply(reply)
+	return got.Facts, err
+}
+
+// answer is what the model says. Only a note has more than its facts.
+type answer struct {
+	Note  string  `json:"note"`
+	Why   string  `json:"why"`
+	Keep  string  `json:"keep"`
+	Facts []claim `json:"facts"`
+}
+
+func parseReply(reply string) (out answer, err error) {
 	i, j := strings.Index(reply, "{"), strings.LastIndex(reply, "}")
 	if i < 0 || j <= i {
-		return nil, fmt.Errorf("no JSON object in %q", oneLine(reply, 120))
+		return out, fmt.Errorf("no JSON object in %q", oneLine(reply, 120))
 	}
-	var out struct {
-		Facts []claim `json:"facts"`
-	}
-	err := json.Unmarshal([]byte(reply[i:j+1]), &out)
-	return out.Facts, err
+	err = json.Unmarshal([]byte(reply[i:j+1]), &out)
+	return out, err
 }

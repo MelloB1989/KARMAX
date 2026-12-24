@@ -272,6 +272,9 @@ type seenValue struct {
 // lines are what a question says to its readers: one, or none.
 func (q *question) lines(r readers, loc *time.Location, score float64) []SearchResult {
 	var now, past, ideas []seenValue
+	if q.faded(r.now) {
+		return nil
+	}
 	hidden := false // something holds that they were not told
 	for _, v := range q.values {
 		if v.over(r.now) && r.off&RuleExpiry == 0 && v.live() {

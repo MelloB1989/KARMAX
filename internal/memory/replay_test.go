@@ -35,6 +35,7 @@ import (
 //	events.jsonl   {"k":"add|replace|forget|forget_section","time","path","text","old","paths",…}
 //	read.json      what a model made of each note, by key; missing ones go to want-read.jsonl
 //	pairs.json     how a statement stands to a held one, by key; missing ones go to want-pairs.jsonl
+//	near.json      optional: what each event is closest to by meaning, {"path"} or {"event"}, best first
 //	ops.jsonl      written: every document as it was sent, for a real store
 //	hits.jsonl     what that store found for each question: {"id","memories":[…]}
 //	questions.jsonl, answers.jsonl   {"id","q"} and what KARMAX shows for it
@@ -46,7 +47,7 @@ func TestReplay(t *testing.T) {
 		t.Skip("MEMREPLAY_DIR is not set")
 	}
 	step := os.Getenv("MEMREPLAY_STEP")
-	r := &replay{t: t, dir: dir, st: &replayStore{docs: map[string]gitloom.StoredMemory{}, index: map[string]map[string]int{}}, clock: &testClock{t: time.Now()}}
+	r := &replay{t: t, dir: dir, st: &replayStore{docs: map[string]gitloom.StoredMemory{}, index: map[string]map[string]int{}, posted: map[int][]string{}}, clock: &testClock{t: time.Now()}}
 	replayLines(t, dir, "base.jsonl", func(d gitloom.StoredMemory) { r.st.put(d) })
 	file := filepath.Join(dir, "k.db")
 	if step == "write" {
@@ -75,9 +76,10 @@ func TestReplay(t *testing.T) {
 	r.m.scopes = ScopesOn
 	r.m.reconcile, r.m.reconcileCfg = r, ReconcileConfig{}
 	r.m.facts = &facts{FactsConfig: FactsConfig{Mode: FactsTold, People: newOffice(), Now: r.clock.now, Read: r.read}, db: db, log: log, spaces: map[string]*space{}}
-	r.pairs, r.notes = map[string]Decision{}, map[string][]Claim{}
+	r.pairs, r.notes = map[string]Decision{}, map[string]Reading{}
 	replayJSON(t, dir, "pairs.json", &r.pairs)
 	replayJSON(t, dir, "read.json", &r.notes)
+	replayJSON(t, dir, "near.json", &r.st.near)
 	switch step {
 	case "write":
 		r.write()
@@ -96,7 +98,8 @@ type replay struct {
 	o     *outbox
 	clock *testClock
 	pairs map[string]Decision
-	notes map[string][]Claim
+	notes map[string]Reading
+	cands []any
 	wantP map[string]any
 	wantN map[string]any
 }
@@ -110,7 +113,7 @@ type replayEvent struct {
 	I                                      int
 }
 
-func (r *replay) read(_ context.Context, e MemoryEntry) ([]Claim, error) {
+func (r *replay) read(_ context.Context, e MemoryEntry) (Reading, error) {
 	key := shortHash(e.Content)
 	c, ok := r.notes[key]
 	if !ok {
@@ -120,13 +123,19 @@ func (r *replay) read(_ context.Context, e MemoryEntry) ([]Claim, error) {
 		}
 		r.wantN[key] = map[string]any{"key": key, "text": e.Content, "subject": tag, "written": e.Source.At.Format("2006-01-02")}
 	}
-	return slices.Clone(c), nil
+	c.Claims = slices.Clone(c.Claims)
+	return c, nil
 }
 
 // Reconcile answers from the recorded pairs, as the decision model does: how
 // the fact stands to each held one, and the surest of those that is not "new".
 func (r *replay) Reconcile(_ context.Context, e MemoryEntry, held []Candidate) (Decision, error) {
 	best := Decision{Verdict: VerdictNew}
+	var texts []string
+	for _, h := range held {
+		texts = append(texts, h.Text)
+	}
+	r.cands = append(r.cands, map[string]any{"event": r.st.event, "fact": e.Content, "held": texts})
 	for _, h := range held {
 		key := shortHash(e.Content, h.Text)
 		d, ok := r.pairs[key]
@@ -197,6 +206,9 @@ func (r *replay) write() {
 		}
 		last = at
 		r.at(at)
+		r.st.mu.Lock()
+		r.st.event = e.I
+		r.st.mu.Unlock()
 		state := e.K
 		gone := func(text, path string) {
 			for i, w := range wrote {
@@ -225,8 +237,15 @@ func (r *replay) write() {
 			src.MessageID += ":note:" + factHash(e.Text)
 			wrote = append(wrote, written{e.Text, e.Path, src})
 			state = e.K + " " + cmp.Or(string(got.State), "stored")
-			if _, facts := r.notes[shortHash(e.Text)]; facts && len(r.notes[shortHash(e.Text)]) == 0 || !facts {
+			switch n := r.notes[shortHash(e.Text)]; {
+			case n.Drop != "":
+				state += ", not worth keeping"
+			case !n.Note.IsZero():
+				state += fmt.Sprintf(", a story with %d facts", len(n.Claims))
+			case len(n.Claims) == 0:
 				state += ", as it is"
+			default:
+				state += fmt.Sprintf(", %d facts", len(n.Claims))
 			}
 		}
 		switch e.K {
@@ -259,6 +278,7 @@ func (r *replay) write() {
 		r.sent()
 	})
 	r.lines("ops.jsonl", r.st.ops)
+	r.lines("cands.jsonl", r.cands)
 	r.lines("want-read.jsonl", replayValues(r.wantN))
 	r.lines("want-pairs.jsonl", replayValues(r.wantP))
 	facts, old, bytes := 0, 0, 0
@@ -381,6 +401,17 @@ type replayStore struct {
 	answer json.RawMessage
 	ops    []any
 	now    func() time.Time
+
+	// near is what an event is closest to by meaning, and posted what each
+	// event so far has written: a store searches by words and by meaning.
+	near   map[string][]replayNear
+	posted map[int][]string
+	event  int
+}
+
+type replayNear struct {
+	Path  string
+	Event int
 }
 
 type replayOp struct {
@@ -455,6 +486,21 @@ func (s *replayStore) find(q string, limit int) []any {
 	}
 	paths := slices.Sorted(maps.Keys(score))
 	slices.SortStableFunc(paths, func(a, b string) int { return cmp.Compare(score[b], score[a]) })
+	fused := map[string]float64{}
+	for i, p := range paths[:min(len(paths), 50)] {
+		fused[p] += 1 / float64(60+i)
+	}
+	i := 0
+	for _, n := range s.near[strconv.Itoa(s.event)] {
+		for _, p := range append(slices.Clone(s.posted[n.Event]), n.Path) {
+			if _, ok := s.docs[p]; ok {
+				fused[p] += 1 / float64(60+i)
+				i++
+			}
+		}
+	}
+	paths = slices.Sorted(maps.Keys(fused))
+	slices.SortStableFunc(paths, func(a, b string) int { return cmp.Compare(fused[b], fused[a]) })
 	var out []any
 	for _, p := range paths[:min(limit, len(paths))] {
 		out = append(out, map[string]any{"path": p, "content": s.docs[p].Content, "score": score[p] / (score[p] + 10), "updated_at": storedAt})
@@ -525,6 +571,9 @@ func (s *replayStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			s.put(d)
 			s.wrote(d, m.Supersedes)
+			if !slices.Contains(s.posted[s.event], d.Path) {
+				s.posted[s.event] = append(s.posted[s.event], d.Path)
+			}
 			o := s.ops[len(s.ops)-1].(replayOp)
 			o.TTL = m.TTL
 			s.ops[len(s.ops)-1] = o

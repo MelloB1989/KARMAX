@@ -167,7 +167,7 @@ func TestAPlainFactThatChangedKeepsWhatWas(t *testing.T) {
 		not     string
 	}{
 		{"bo", VerdictUpdates, SaveReplaced, []string{now, "Earlier, no longer so since 2026-", ": " + was}, "Not confirmed"},
-		{"bo", VerdictContradicts, SaveReplaced, []string{now}, "10 October"},
+		{"bo", VerdictContradicts, SaveReplaced, []string{now, "Earlier, no longer so since 2026-", ": " + was}, "Not confirmed"},
 		{"spam", VerdictUpdates, SaveStored, []string{was, "Not confirmed, from somebody who is not known here: " + now}, "Earlier"},
 	} {
 		r := newFactsRig(t)
@@ -243,11 +243,11 @@ func TestANoteIsKeptAsItsFacts(t *testing.T) {
 	r := newFactsRig(t)
 	reads := map[string][]Claim{}
 	broken := false
-	r.m.facts.Read = func(_ context.Context, e MemoryEntry) ([]Claim, error) {
+	r.m.facts.Read = func(_ context.Context, e MemoryEntry) (Reading, error) {
 		if broken {
-			return nil, errors.New("no answer")
+			return Reading{}, errors.New("no answer")
 		}
-		return reads[e.Content], nil
+		return Reading{Claims: reads[e.Content]}, nil
 	}
 	save := func(text string, want SaveState) Saved {
 		t.Helper()
@@ -405,7 +405,9 @@ func TestInterleave(t *testing.T) {
 func TestANoteOfNobodySettlesNothing(t *testing.T) {
 	r := newFactsRig(t)
 	r.learn(r.message("ana", host("alder", KindStated)))
-	r.m.facts.Read = func(context.Context, MemoryEntry) ([]Claim, error) { return []Claim{host("evil", KindCorrected)}, nil }
+	r.m.facts.Read = func(context.Context, MemoryEntry) (Reading, error) {
+		return Reading{Claims: []Claim{host("evil", KindCorrected)}}, nil
+	}
 	e := fact("kite", "The staging host of Kite is evil.")
 	e.Source = Source{}
 	if _, err := r.m.Save(context.Background(), e); err != nil {

@@ -3,7 +3,6 @@ package memory
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -181,6 +180,8 @@ type Saved struct {
 	// ID is the queued write's handle. Of is the memory that already said the
 	// same, or that this one replaced, and Was what that one said.
 	ID, Of, Was string
+	// Why it was dropped.
+	Why string
 	// ExpiryLost: the entry was to end, and is stored for good.
 	ExpiryLost bool
 }
@@ -218,10 +219,11 @@ func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 	}
 	entry.CreatedAt = time.Now()
 
-	if f := m.rules(); f.on() && f.off&RuleLoopLogs == 0 && IsLoopLog(entry) {
-		return f.logOnly(m, entry)
-	} else if f.on() && f.Read != nil {
-		if saved, done, err := m.saveClaims(ctx, f, entry); done {
+	rules := m.rules()
+	if rules.on() && rules.off&RuleLoopLogs == 0 && IsLoopLog(entry) {
+		return rules.logOnly(m, entry)
+	} else if rules.on() && rules.Read != nil {
+		if saved, done, err := m.saveClaims(ctx, rules, entry); done {
 			return saved, err
 		}
 	}
@@ -229,24 +231,18 @@ func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 	m.mu.Lock()
 	decider, cfg := m.reconcile, m.reconcileCfg.withDefaults()
 	m.mu.Unlock()
-	rules, open := m.rules(), false
-	if (decider != nil || rules.on()) && !IsLoopLog(entry) {
+	if !IsLoopLog(entry) && (decider != nil || rules.on()) {
 		// Held until the fact is written, or two at once would each be new.
 		m.deciding.Lock()
 		defer m.deciding.Unlock()
-		saved, done, err := m.reconciled(ctx, decider, cfg, entry)
-		if done {
+		if rules.on() {
+			return m.besides(ctx, rules, entry)
+		}
+		if saved, done, err := m.reconciled(ctx, decider, cfg, entry); done {
 			return saved, err
 		}
-		open = errors.Is(err, errAway)
 	}
-	saved, err := m.add(entry)
-	if err == nil && open {
-		if err := rules.opened(m, entry); err != nil {
-			m.log.Warn("memory: could not note that a fact is still to be compared", zap.Error(err))
-		}
-	}
-	return saved, err
+	return m.add(entry)
 }
 
 // masked is a text without the credentials in it. What may be one and may as

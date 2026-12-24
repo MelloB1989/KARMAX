@@ -85,6 +85,7 @@ type telling struct {
 	At       time.Time `json:"at"`    // when it was said
 	Heard    time.Time `json:"heard"` // when it arrived
 	Until    time.Time `json:"until,omitzero"`
+	Fades    time.Time `json:"fades,omitzero"`
 	// Open is what nobody could decide yet, and Against what it may repeat or
 	// replace: questions, and documents of plain memories. See undecided.go.
 	Open    int      `json:"open,omitempty"`
@@ -103,6 +104,32 @@ type heldValue struct {
 	slip     bool     // corrected at once: it was never so
 	ender    *telling // what ended it, nil if it ended by itself
 	said     []telling
+}
+
+// fades is when nothing about a question is worth knowing any more, zero for
+// never. It goes as a whole: without its newest value an old one would look
+// like what is so.
+func (q *question) fades() (at time.Time) {
+	for _, t := range q.said {
+		if t.Fades.IsZero() {
+			return time.Time{}
+		}
+		at = laterOf(at, t.Fades)
+	}
+	return at
+}
+
+func (q *question) faded(now time.Time) bool {
+	at := q.fades()
+	return !at.IsZero() && !at.After(now)
+}
+
+// earliest is the first of two ends, zero being none.
+func earliest(a, b time.Time) time.Time {
+	if a.IsZero() || !b.IsZero() && b.Before(a) {
+		return b
+	}
+	return a
 }
 
 func (v *heldValue) live() bool { return v.to.IsZero() && !v.idea && !v.claim && !v.slip }

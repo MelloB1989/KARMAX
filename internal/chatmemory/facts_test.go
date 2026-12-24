@@ -297,18 +297,63 @@ func TestANoteIsTakenApart(t *testing.T) {
 	leak := claim{Fact: "The wifi password is hunter22x.", About: "office", Matter: "wifi", Value: "hunter22x"}
 	ask.replies = []string{reads(lead, away), reads(), reads(lead, leak), "no"}
 	got, err := read(context.Background(), note)
-	if err != nil || len(got) != 2 || got[0].What != "role" || got[0].Asked[0] != "Who runs delivery?" || !got[1].Until.Equal(time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)) {
+	if err != nil || len(got.Claims) != 2 || got.Claims[0].What != "role" || got.Claims[0].Asked[0] != "Who runs delivery?" || !got.Claims[1].Until.Equal(time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)) {
 		t.Errorf("%+v, %v", got, err)
 	}
 	if p := ask.prompts[0]; !strings.Contains(p, "SUBJECT: omar\nWRITTEN: 2026-10-29\nNOTE:\nOmar leads") {
 		t.Errorf("prompt: %s", p)
 	}
 	for _, why := range []string{"more than facts", "a secret"} {
-		if got, err := read(context.Background(), note); len(got) != 0 || err != nil {
+		if got, err := read(context.Background(), note); len(got.Claims) != 0 || got.Drop != "" || !got.Note.IsZero() || err != nil {
 			t.Errorf("%s: %+v, %v", why, got, err)
 		}
 	}
 	if _, err := read(context.Background(), note); err == nil {
 		t.Error("an unreadable answer is no answer")
+	}
+}
+
+func TestWhatBecomesOfANote(t *testing.T) {
+	lasts := claim{Fact: "Fabrikam builds only from main.", About: "Fabrikam", Matter: "builds", Value: "only from main", Keep: "months"}
+	stands := claim{Fact: "The Fabrikam move waits for Omar.", About: "Fabrikam move", Matter: "status", Value: "waits for Omar", Keep: "weeks"}
+	today := claim{Fact: "The queue held 40 messages.", About: "queue", Matter: "length", Value: "40", Keep: "days"}
+	day := func(n int) time.Time { return t0.Add(time.Duration(n) * 24 * time.Hour) }
+	const story = "Omar and Lena talked it over at length."
+	for name, c := range map[string]struct {
+		in    answer
+		note  string
+		drop  string
+		until time.Time   // of the note by itself
+		fades []time.Time // of each claim
+		tells int         // the claim that carries the note, from 1
+	}{
+		"not worth keeping":          {in: answer{Note: "nothing", Why: "a build ran"}, drop: "a build ran"},
+		"no reason given":            {in: answer{Note: "nothing"}, drop: "not worth keeping"},
+		"nothing, and yet a fact":    {in: answer{Note: "nothing", Facts: []claim{lasts}}, fades: []time.Time{{}}},
+		"facts":                      {in: answer{Note: "facts", Facts: []claim{lasts, stands, today}}, fades: []time.Time{{}, day(45), day(14)}},
+		"a story with what lasts":    {in: answer{Note: "story", Keep: "days", Facts: []claim{lasts}}, until: day(14), fades: []time.Time{{}}},
+		"a story with what stands":   {in: answer{Note: "story", Keep: "days", Facts: []claim{lasts, stands}}, fades: []time.Time{{}, day(45)}, tells: 2},
+		"a story outlives its count": {in: answer{Note: "story", Keep: "weeks", Facts: []claim{today}}, fades: []time.Time{day(45)}, tells: 1},
+		"a story of no length":       {in: answer{Note: "story"}, until: day(45)},
+		"a story with a secret":      {in: answer{Note: "story", Facts: []claim{stands}}, note: "The password is hunter22x.", until: day(45), fades: []time.Time{day(45)}},
+		"a procedure":                {in: answer{Note: "howto", Facts: []claim{lasts}}},
+		"an answer of the old shape": {in: answer{Facts: []claim{lasts}}, fades: []time.Time{{}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, _ := json.Marshal(c.in)
+			text := story
+			if c.note != "" {
+				text = c.note
+			}
+			got, err := readNote(string(b), text, t0, time.UTC)
+			if err != nil || got.Drop != c.drop || !got.Note.Equal(c.until) || len(got.Claims) != len(c.fades) {
+				t.Fatalf("%+v, %v", got, err)
+			}
+			for i, x := range got.Claims {
+				if !x.Fades.Equal(c.fades[i]) || strings.Contains(x.Text, text) != (i+1 == c.tells) {
+					t.Errorf("claim %d: %+v", i+1, x)
+				}
+			}
+		})
 	}
 }

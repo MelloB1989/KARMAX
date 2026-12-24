@@ -144,19 +144,9 @@ func allPast(facts []docFact) bool {
 	return len(facts) > 0 && !slices.ContainsFunc(facts, func(f docFact) bool { return !isPast(f) })
 }
 
-// noteEnded marks a plain memory as no longer so. It stays as it was written,
+// endedRow marks a plain memory as no longer so. It stays as it was written,
 // with its own words to be found by, and is shown as what was: what was is no
 // less true of its time, and may be what is asked.
-func (f *facts) noteEnded(m *Manager, path, text string, at time.Time) error {
-	if at.IsZero() || at.After(f.now()) {
-		at = f.now()
-	}
-	f.learning.Lock()
-	defer f.learning.Unlock()
-	return f.db.SaveFacts(store.FactsChange{Namespace: m.namespace, Version: uuid.New().String(), At: at.UnixMilli(),
-		Names: []store.NameRow{f.endedRow(m, path, text, at, "")}})
-}
-
 func (f *facts) endedRow(m *Manager, path, text string, at time.Time, message string) store.NameRow {
 	doc := docKey(m.namespace, path)
 	return store.NameRow{ID: shortHash(nameEnded, doc, factHash(text)), Namespace: m.namespace, Kind: nameEnded, Name: doc, Means: text, Boundary: message, At: at.UnixMilli()}
@@ -242,14 +232,50 @@ func (m *Manager) saveClaims(ctx context.Context, f *facts, e MemoryEntry) (save
 	if !e.Source.Known() {
 		return Saved{}, false, nil // nobody said it: it settles nothing
 	}
-	claims, err := f.Read(ctx, e)
-	if err != nil {
+	read, err := f.Read(ctx, e)
+	switch {
+	case err != nil:
 		f.log.Warn("memory: a note could not be taken apart; it is kept as it is", zap.Error(err))
 		return Saved{}, false, nil
-	}
-	if len(claims) == 0 {
+	case read.Drop != "" && !e.Pinned:
+		saved, err := f.logOnly(m, e) // KARMAX's own log still has it
+		saved.State, saved.Why = SaveDropped, read.Drop
+		return saved, true, err
+	case len(read.Claims) == 0 && read.Note.IsZero() || e.Pinned:
 		return Saved{}, false, nil
 	}
+	if len(read.Claims) > 0 {
+		if saved, err = m.saveFacts(ctx, f, e, read.Claims); err != nil {
+			return saved, true, err
+		}
+	}
+	if !read.Note.IsZero() {
+		note, err := m.saveStory(ctx, f, e, read.Note)
+		if err != nil || saved.State == "" || saved.State == SaveDropped {
+			return note, true, err
+		}
+	}
+	return saved, true, nil
+}
+
+// saveStory keeps a note that tells more than its facts for a while: in a file
+// that ends as a whole, so it shares one only with what ends that day.
+func (m *Manager) saveStory(ctx context.Context, f *facts, e MemoryEntry, until time.Time) (Saved, error) {
+	if e.ExpiresAt != nil {
+		until = earliest(until, *e.ExpiresAt)
+	}
+	subject := "note"
+	if len(e.Tags) > 0 {
+		subject = e.Tags[0]
+	}
+	e.Category, e.ExpiresAt = "task", &until
+	e.Tags = append([]string{subject + " until " + until.UTC().Format("2006-01-02")}, e.Tags...)
+	m.deciding.Lock()
+	defer m.deciding.Unlock()
+	return m.besides(ctx, f, e)
+}
+
+func (m *Manager) saveFacts(ctx context.Context, f *facts, e MemoryEntry, claims []Claim) (Saved, error) {
 	s := e.Source
 	s.MessageID += ":note:" + factHash(e.Content)
 	if e.ExpiresAt != nil {
@@ -264,15 +290,15 @@ func (m *Manager) saveClaims(ctx context.Context, f *facts, e MemoryEntry) (save
 	got, err := m.learn(ctx, f, Said{Source: s, Claims: claims})
 	switch {
 	case err != nil:
-		return Saved{}, true, err
+		return Saved{}, err
 	case len(got.questions) == 0 && got.held > 0:
-		return Saved{State: SaveSame}, true, nil
+		return Saved{State: SaveSame}, nil
 	case len(got.questions) == 0:
-		return Saved{State: SaveDropped}, true, nil
+		return Saved{State: SaveDropped}, nil
 	case got.wrote == 0:
-		return Saved{State: SaveSame, Of: factHandle(got.questions[0])}, true, nil
+		return Saved{State: SaveSame, Of: factHandle(got.questions[0])}, nil
 	}
-	return Saved{State: SaveQueued, ID: factHandle(got.questions[0])}, true, nil
+	return Saved{State: SaveQueued, ID: factHandle(got.questions[0])}, nil
 }
 
 func (f *facts) logOnly(m *Manager, e MemoryEntry) (Saved, error) {
