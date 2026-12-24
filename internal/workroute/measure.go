@@ -6,9 +6,11 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/sources"
 )
 
 // Label is what a person, or a blind judge, says of one event: which earlier
@@ -62,6 +64,11 @@ type Measured struct {
 	Unrouted              int          // of them, those with a label
 	Run                   Tally
 	Cuts                  []Cut
+	// The run's labelled events by channel (WhatsApp, Google Chat, Slack,
+	// mail, webhook, other), by the rule that placed them ("new" when none
+	// joined), and those whose related events are all in another chat.
+	ByKind, ByRule map[string]*Tally
+	Elsewhere      Tally
 }
 
 // Measure routes the events in order, as the daemon would have, and compares
@@ -74,7 +81,8 @@ func (r *Router) Measure(ctx context.Context, events []bus.Event, labels map[str
 		first answer
 		on    []map[string]bool // what each candidate held then
 	}
-	m := Measured{Skipped: map[Skip]int{}}
+	m := Measured{Skipped: map[Skip]int{}, ByKind: map[string]*Tally{}, ByRule: map[string]*Tally{}}
+	chatOf := map[string]string{} // bus id to chat
 	var questions []asked
 	held := map[string]map[string]bool{} // bus ids by item
 	var label Label
@@ -125,7 +133,14 @@ func (r *Router) Measure(ctx context.Context, events []bus.Event, labels map[str
 		if known && !res.Repeat {
 			holds := func(ids []string) bool { return anyOf(held[item], ids) }
 			fact := res.Decision.Asked == 0
-			m.Run.add(label, holds, !res.Placed.Created, fact)
+			joined := !res.Placed.Created
+			m.Run.add(label, holds, joined, fact)
+			for _, t := range []*Tally{tallyOf(m.ByKind, KindOf(ev)), tallyOf(m.ByRule, ruleOf(res.Decision, joined))} {
+				t.add(label, holds, joined, fact)
+			}
+			if len(label.Same) > 0 && !slices.ContainsFunc(label.Same, func(id string) bool { c, ok := chatOf[id]; return ok && c == ev.Chat() && c != "" }) {
+				m.Elsewhere.add(label, holds, joined, fact)
+			}
 			if len(questions) == before {
 				base.add(label, holds, !res.Placed.Created, fact)
 			}
@@ -134,6 +149,7 @@ func (r *Router) Measure(ctx context.Context, events []bus.Event, labels map[str
 			held[item] = map[string]bool{}
 		}
 		held[item][e.ID] = true
+		chatOf[e.ID] = ev.Chat()
 	}
 
 	try := func(join, just float64) {
@@ -154,6 +170,75 @@ func (r *Router) Measure(ctx context.Context, events []bus.Event, labels map[str
 	}
 	return m, ctx.Err()
 }
+
+func tallyOf(m map[string]*Tally, k string) *Tally {
+	if m[k] == nil {
+		m[k] = &Tally{}
+	}
+	return m[k]
+}
+
+// ruleOf names what placed an event: the reason a decision gives, else how.
+func ruleOf(d Decision, joined bool) string {
+	switch {
+	case !joined:
+		return "new"
+	case d.Reason != "":
+		return string(d.How) + ": " + d.Reason
+	}
+	return string(d.How)
+}
+
+// KindOf is the channel an event came by, as the figures group them.
+func KindOf(ev Event) string {
+	if ev.Object && strings.HasPrefix(ev.Where, "webhook") {
+		return "webhook"
+	}
+	word, _, _ := strings.Cut(strings.ToLower(ev.Where), " ")
+	switch word {
+	case "whatsapp":
+		return "WhatsApp"
+	case "gchat", "googlechat", "google_chat":
+		return "Google Chat"
+	case "slack":
+		return "Slack"
+	case "gmail", "mail", "email", "outlook":
+		return "mail"
+	case "webhook":
+		return "webhook"
+	}
+	return "other"
+}
+
+// Lacks names the fields an event lacks that a rule switched on in p depends
+// on: whether the sender was verified, the text, the chat. A measurement
+// that went on without them would measure a rule that never fired.
+func Lacks(p Policy, e bus.Event) []string {
+	ev, skip := FromBus(e)
+	if skip != "" || (ev.Object && !ev.comment) {
+		return nil
+	}
+	var out []string
+	_, signed := e.Payload[bus.PayloadSenderVerified]
+	if (p.Sticky > 0 || p.QuoteIDFact) && !signed && (e.Kind == bus.EventCommsMessage || e.Kind == bus.EventWebhookFired && !isSource(e)) {
+		out = append(out, bus.PayloadSenderVerified)
+	}
+	if p.ChatText && ev.Chat() != "" {
+		if src, ok := sources.FromBusEvent(e); ok {
+			if _, said := src.Data["text"]; !said {
+				out = append(out, "text")
+			}
+		} else if _, said := e.Payload["content"]; !said && e.Kind == bus.EventCommsMessage {
+			out = append(out, "text")
+		}
+	}
+	if (p.Context || p.Sticky > 0 || p.QuoteIDFact) && ev.Chat() == "" && !ev.Object {
+		out = append(out, "chat id")
+	}
+	return out
+}
+
+func isSource(e bus.Event) bool { _, ok := sources.FromBusEvent(e); return ok }
 
 func anyOf(on map[string]bool, ids []string) bool {
 	for _, id := range ids {
@@ -185,6 +270,16 @@ func (m Measured) Print(w io.Writer) {
 		fmt.Fprintf(w, "  %d labelled events are among them and are not in the figures\n", m.Unrouted)
 	}
 	line("this run", m.Run)
+	fmt.Fprintln(w, "\nBy channel:")
+	for _, k := range slices.Sorted(maps.Keys(m.ByKind)) {
+		line(k, *m.ByKind[k])
+	}
+	fmt.Fprintln(w, "\nBy the rule that placed them:")
+	for _, k := range slices.Sorted(maps.Keys(m.ByRule)) {
+		line(k, *m.ByRule[k])
+	}
+	fmt.Fprintln(w, "\nThe related message is only in another chat:")
+	line("another chat", m.Elsewhere)
 	fmt.Fprintln(w, "\nThe same answers under other cuts:")
 	for _, c := range m.Cuts {
 		line(fmt.Sprintf("join %.2f, after %.2f", c.Join, c.JoinJustBefore), c.Tally)

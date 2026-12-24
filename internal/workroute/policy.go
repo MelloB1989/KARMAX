@@ -27,6 +27,26 @@ type Policy struct {
 	CloseChats         bool
 	CloseAfterMessages int
 	CloseAfterQuiet    time.Duration
+
+	// The rules below are off in Tuned; each is measured on its own first
+	// (cmd/routecuts has a flag for every one).
+	//
+	// Context shows the model the chat's previous messages and, per item,
+	// whether and how long ago it holds a message of this chat.
+	Context bool
+	// ChatText reads a chat event's words where the text field lacks them,
+	// and says that there are none instead of showing the header.
+	ChatText bool
+	// QuoteIDFact: a reply that names a message already on an item joins it
+	// as a fact, whatever the age of the quote or the state of the item.
+	QuoteIDFact bool
+	// Sticky: in one chat, a message goes to the item whose last message of
+	// that chat is at most this old, unless the model clearly puts another
+	// item or a new one ahead. 0 is off.
+	Sticky time.Duration
+	// NoAskSystem: system events (CI, monitoring, webhooks without people's
+	// words) are never asked about; facts join them or they stay alone.
+	NoAskSystem bool
 }
 
 const (
@@ -78,6 +98,12 @@ const (
 	CloseChats         = false
 	CloseAfterMessages = 12
 	CloseAfterQuiet    = 4 * time.Hour
+
+	// ContextMessages is how many earlier messages of the chat Context shows.
+	ContextMessages = 3
+	// StickyClear is how low the model must put the sticky item, having chosen
+	// a new one, for a message not to go to it. Not measured yet.
+	StickyClear = 0.25
 )
 
 // Tuned is the policy the constants describe.

@@ -78,6 +78,11 @@ func (r *Router) shortlist(ctx context.Context, boundary string, ev Event, h hin
 		if c.justBefore || c.hint != "" {
 			c.score += mustAsk
 		}
+		if r.o.Policy.Context || r.o.Policy.Sticky > 0 {
+			if c.chatLast, err = r.chatLast(ev, p.it.ID); err != nil {
+				return nil, err
+			}
+		}
 		c.score = round(c.score)
 		for _, s := range p.news[:min(len(p.news), shownPerItem)] {
 			if p.first == nil || s.event != p.first.event {
@@ -85,6 +90,10 @@ func (r *Router) shortlist(ctx context.Context, boundary string, ev Event, h hin
 			}
 		}
 		out = append(out, c)
+	}
+	if i := r.sticky(ev, out); i >= 0 {
+		out[i].sticky = true
+		out[i].score = round(out[i].score + mustAsk)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].score != out[j].score {
@@ -215,6 +224,65 @@ func (r *Router) justBefore(ev Event) (item string, err error) {
 	return
 }
 
+// chatLast is when an item last had a message of the event's chat before
+// it, zero when never.
+func (r *Router) chatLast(ev Event, item string) (at time.Time, err error) {
+	if ev.Chat() == "" {
+		return time.Time{}, nil
+	}
+	err = r.st.WorkRead(func(t *store.WorkTx) error {
+		row, ok, err := t.RoutedOnIn(item, ev.Chat(), ev.At.Unix(), ev.ID)
+		if ok {
+			at = time.Unix(row.At, 0)
+		}
+		return err
+	})
+	return
+}
+
+// sticky is the one candidate Policy.Sticky holds for, -1 when none: the only
+// item that may be joined whose last message in the event's chat is recent
+// enough. Never for an unsigned sender or a system's object, and never when
+// two items that may be joined are recent in the chat: then the model decides
+// alone.
+func (r *Router) sticky(ev Event, cands []candidate) int {
+	if r.o.Policy.Sticky <= 0 || ev.Chat() == "" || ev.Unverified || ev.Object {
+		return -1
+	}
+	at := -1
+	for i, c := range cands {
+		if c.linkOnly || c.chatLast.IsZero() || ev.At.Sub(c.chatLast) > r.o.Policy.Sticky {
+			continue
+		}
+		if at >= 0 {
+			return -1
+		}
+		at = i
+	}
+	return at
+}
+
+// earlier are the messages just before the event in its chat, oldest first.
+func (r *Router) earlier(ctx context.Context, ev Event) ([]said, error) {
+	if !r.o.Policy.Context || ev.Chat() == "" {
+		return nil, nil
+	}
+	var rows []store.RoutedEvent
+	if err := r.st.WorkRead(func(t *store.WorkTx) (err error) {
+		rows, err = t.RoutedIn(ev.Chat(), ev.At.Unix(), ev.ID, ContextMessages)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	var out []said
+	for _, row := range rows {
+		if s, ok := r.words(ctx, row); ok {
+			out = append([]said{s}, out...)
+		}
+	}
+	return out, nil
+}
+
 // words reads an earlier event's text back from the log.
 func (r *Router) words(ctx context.Context, row store.RoutedEvent) (said, bool) {
 	r.mu.Lock()
@@ -224,7 +292,7 @@ func (r *Router) words(ctx context.Context, row store.RoutedEvent) (said, bool) 
 		if r.o.Words == nil {
 			return said{}, false
 		}
-		ev, found := r.o.Words(ctx, row.BusID)
+		ev, found := r.readBack(ctx, row.BusID)
 		if !found {
 			return said{}, false
 		}

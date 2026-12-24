@@ -39,6 +39,72 @@ type apiMessage struct {
 		} `json:"userMention"`
 	} `json:"annotations"`
 	DeletionMetadata json.RawMessage `json:"deletionMetadata"`
+
+	// What a message carries beside its text, as the Chat API documents it.
+	FormattedText string    `json:"formattedText"`
+	Cards         []apiCard `json:"cards"`
+	CardsV2       []struct {
+		Card apiCard `json:"card"`
+	} `json:"cardsV2"`
+	Attachment []struct {
+		ContentName string `json:"contentName"`
+		ContentType string `json:"contentType"`
+	} `json:"attachment"`
+	QuotedMessageMetadata struct {
+		Name     string `json:"name"`
+		Snapshot struct {
+			Sender string `json:"sender"`
+			Text   string `json:"text"`
+		} `json:"quotedMessageSnapshot"`
+	} `json:"quotedMessageMetadata"`
+}
+
+// apiCard is the part of a card (cards or cardsV2) that holds words: its
+// header and the text of its widgets.
+type apiCard struct {
+	Header struct {
+		Title    string `json:"title"`
+		Subtitle string `json:"subtitle"`
+	} `json:"header"`
+	Sections []struct {
+		Header  string `json:"header"`
+		Widgets []struct {
+			TextParagraph struct {
+				Text string `json:"text"`
+			} `json:"textParagraph"`
+			DecoratedText struct {
+				TopLabel    string `json:"topLabel"`
+				Text        string `json:"text"`
+				BottomLabel string `json:"bottomLabel"`
+			} `json:"decoratedText"`
+			KeyValue struct {
+				TopLabel    string `json:"topLabel"`
+				Content     string `json:"content"`
+				BottomLabel string `json:"bottomLabel"`
+			} `json:"keyValue"`
+		} `json:"widgets"`
+	} `json:"sections"`
+}
+
+// words are a card's words, one line each.
+func (c apiCard) words() []string {
+	var out []string
+	add := func(ss ...string) {
+		for _, s := range ss {
+			if s = strings.TrimSpace(s); s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	add(c.Header.Title, c.Header.Subtitle)
+	for _, sec := range c.Sections {
+		add(sec.Header)
+		for _, w := range sec.Widgets {
+			add(w.TextParagraph.Text, w.DecoratedText.TopLabel, w.DecoratedText.Text, w.DecoratedText.BottomLabel,
+				w.KeyValue.TopLabel, w.KeyValue.Content, w.KeyValue.BottomLabel)
+		}
+	}
+	return out
 }
 
 func (m apiMessage) toMessage(space string) gchat.Message {
@@ -56,6 +122,22 @@ func (m apiMessage) toMessage(space string) gchat.Message {
 			out.Mentions = append(out.Mentions, a.UserMention.User.Name)
 		}
 	}
+	out.FormattedText = m.FormattedText
+	var cards []string
+	for _, c := range m.Cards {
+		cards = append(cards, c.words()...)
+	}
+	for _, c := range m.CardsV2 {
+		cards = append(cards, c.Card.words()...)
+	}
+	out.CardText = strings.Join(cards, "\n")
+	for _, a := range m.Attachment {
+		if a.ContentName != "" {
+			out.Attachments = append(out.Attachments, gchat.Attachment{Name: a.ContentName, Type: a.ContentType})
+		}
+	}
+	q := m.QuotedMessageMetadata
+	out.QuotedMessage, out.QuotedText, out.QuotedAuthor = q.Name, q.Snapshot.Text, q.Snapshot.Sender
 	return out
 }
 

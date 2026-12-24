@@ -125,6 +125,16 @@ func (t *WorkTx) RoutedOn(item string, until int64, oldest bool, limit int) ([]R
 	return t.routed(`e.item_id = ? AND d.at <= ?`, order, limit, item, until)
 }
 
+// RoutedOnIn is an item's newest event in one chat up to a moment, without
+// except.
+func (t *WorkTx) RoutedOnIn(item, chat string, until int64, except string) (RoutedEvent, bool, error) {
+	rows, err := t.routed(`e.item_id = ? AND d.chat = ? AND d.at <= ? AND d.event_id <> ?`, newestRouted, 1, item, chat, until, except)
+	if err != nil || len(rows) == 0 {
+		return RoutedEvent{}, false, err
+	}
+	return rows[0], true, nil
+}
+
 // LogEventByID reads one event back from the log, while the log keeps it.
 func (s *Store) LogEventByID(id string) (LogEvent, bool, error) {
 	s.mu.RLock()

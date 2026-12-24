@@ -1,0 +1,55 @@
+package runtime
+
+import (
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/MelloB1989/karmax/internal/workroute"
+)
+
+// workPolicy is routing's policy: Tuned, with the rules being measured turned
+// on one by one. Read only when KARMAX_WORK is set; with none of these set it
+// is Tuned. What cannot be read is left as Tuned has it, and said.
+//
+//	KARMAX_WORK_CONTEXT=on         the question shows the chat's previous messages
+//	KARMAX_WORK_CHAT_TEXT=on       a chat message's words are found where its text field lacks them
+//	KARMAX_WORK_QUOTE_FACT=on      a reply naming a message of an item joins it as a fact
+//	KARMAX_WORK_STICKY=30m         a message goes to the item last on in its chat that recently (0: off)
+//	KARMAX_WORK_NO_ASK_SYSTEM=on   system events are never asked about
+//	KARMAX_WORK_CANDIDATES=12      how many items the question offers
+func workPolicy(get func(string) string) (p workroute.Policy, unread []string) {
+	p = workroute.Tuned
+	on := func(name string, to *bool) {
+		switch v := strings.ToLower(strings.TrimSpace(get(name))); v {
+		case "":
+		case "on", "1", "true", "yes":
+			*to = true
+		case "off", "0", "false", "no":
+			*to = false
+		default:
+			unread = append(unread, name)
+		}
+	}
+	on("KARMAX_WORK_CONTEXT", &p.Context)
+	on("KARMAX_WORK_CHAT_TEXT", &p.ChatText)
+	on("KARMAX_WORK_QUOTE_FACT", &p.QuoteIDFact)
+	on("KARMAX_WORK_NO_ASK_SYSTEM", &p.NoAskSystem)
+	if v := strings.TrimSpace(get("KARMAX_WORK_STICKY")); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d >= 0 {
+			p.Sticky = d
+		} else if n, err := strconv.Atoi(v); err == nil && n == 0 {
+			p.Sticky = 0
+		} else {
+			unread = append(unread, "KARMAX_WORK_STICKY")
+		}
+	}
+	if v := strings.TrimSpace(get("KARMAX_WORK_CANDIDATES")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			p.Shortlist = n
+		} else {
+			unread = append(unread, "KARMAX_WORK_CANDIDATES")
+		}
+	}
+	return p, unread
+}

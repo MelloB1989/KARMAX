@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -116,6 +118,8 @@ const (
 	ReasonLimit    = "the day's calls are used up"
 	ReasonUnusable = "the model could not use the question, or its answer was incomplete"
 	ReasonRefused  = "the record refused the join"
+	ReasonSticky   = "the last message of the item in this chat is recent"
+	ReasonSystem   = "a system's event is not asked about"
 )
 
 // Result is where an event went. Repeat: it was routed before, nothing changed.
@@ -129,6 +133,7 @@ type Result struct {
 // a question being asked. An error means nothing is decided, or decided and
 // not yet applied; calling again continues from there.
 func (r *Router) Route(ctx context.Context, ev Event) (Result, error) {
+	ev = r.view(ev)
 	boundary, err := r.svc.Boundary(ctx, ev.Arrival)
 	if err != nil {
 		return Result{}, err
@@ -301,6 +306,9 @@ func (r *Router) apply(ctx context.Context, ev Event, d *Decision) (work.Placed,
 // decide is the judgement. own is empty for a new event; an event asked about
 // late already has that item.
 func (r *Router) decide(ctx context.Context, boundary string, ev Event, suggested []string, own string) (Decision, error) {
+	if r.o.Policy.NoAskSystem && !ev.personal() {
+		return Decision{How: work.Started, Reason: ReasonSystem}, nil
+	}
 	h := hints{}
 	for _, id := range suggested {
 		h[id] = "an earlier message of the same thread is in it"
@@ -341,7 +349,11 @@ func (r *Router) decide(ctx context.Context, boundary string, ev Event, suggeste
 	if len(cands) == 0 {
 		return d, nil
 	}
-	st, qs := r.question(ev, cands)
+	earlier, err := r.earlier(ctx, ev)
+	if err != nil {
+		return Decision{}, err
+	}
+	st, qs := r.question(ev, cands, earlier)
 	limit := int64(CallsPerDay)
 	switch {
 	case own != "":
@@ -377,16 +389,33 @@ func (r *Router) decide(ctx context.Context, boundary string, ev Event, suggeste
 		return Decision{}, ctx.Err()
 	}
 	d.Model, d.P = first.model, v.p
+	si := -1
 	if v.join >= 0 {
 		d.Chosen, d.How = cands[v.join].item, work.Judged
+	} else if si = stuck(cands, first, v); si >= 0 {
+		d.Chosen, d.How, d.P, d.Reason = cands[si].item, work.Judged, v.ps[si], ReasonSticky
 	}
 	for _, l := range v.links {
+		if l.at == si {
+			continue
+		}
 		d.Links = append(d.Links, work.Related{Item: cands[l.at].item, P: l.p})
 	}
 	for i, c := range cands {
 		d.Seen = append(d.Seen, work.Related{Item: c.item, P: first.p[i]})
 	}
 	return d, nil
+}
+
+// stuck is the sticky candidate when the model did not join another item and
+// did not clearly put a new one ahead of it, -1 otherwise.
+func stuck(cands []candidate, first answer, v verdict) int {
+	for i, c := range cands {
+		if c.sticky && i < len(v.ps) && (first.choice != choseNew || v.ps[i] >= StickyClear) {
+			return i
+		}
+	}
+	return -1
 }
 
 // quoteIsFact: the event joins the item of the message it quotes without a
@@ -404,7 +433,7 @@ func (r *Router) quoteIsFact(ctx context.Context, ev Event, q *said) (bool, erro
 	if errors.Is(err, work.ErrNotFound) {
 		return false, nil
 	}
-	return it.Status.Live() && ev.At.Sub(q.at) <= r.o.Policy.QuoteFact, err
+	return it.Status.Live() && (r.o.Policy.QuoteIDFact || ev.At.Sub(q.at) <= r.o.Policy.QuoteFact), err
 }
 
 // quoted is the message the event replies to, if this chat had it: by its id
@@ -414,16 +443,19 @@ func (r *Router) quoted(ctx context.Context, ev Event) (*said, error) {
 		return nil, nil
 	}
 	byWords := len(ev.ReplyTo) == 0 && quotes(ev.Text)
+	// The words a channel says were quoted may point to a message, but only
+	// as a hint: they can be anybody's.
+	quotedWords := r.o.Policy.QuoteIDFact && ev.quote.text != ""
 	var recent []store.RoutedEvent
 	var hit store.RoutedEvent
+	byID := false
 	err := r.st.WorkRead(func(t *store.WorkTx) (err error) {
 		for _, id := range ev.ReplyTo {
-			var ok bool
-			if hit, ok, err = t.RoutedMessage(ev.Chat(), id); err != nil || ok {
+			if hit, byID, err = t.RoutedMessage(ev.Chat(), id); err != nil || byID {
 				return err
 			}
 		}
-		if byWords {
+		if byWords || quotedWords {
 			recent, err = t.RoutedIn(ev.Chat(), ev.At.Unix(), ev.ID, quoteWindow)
 		}
 		return err
@@ -437,17 +469,53 @@ func (r *Router) quoted(ctx context.Context, ev Event) (*said, error) {
 			texts = append(texts, s)
 		}
 	}
-	if id := quotedIn(ev.Text, texts); byWords && id != "" {
+	pick := func(id string) {
 		for _, row := range recent {
 			if row.EventID == id {
 				hit = row
 			}
 		}
 	}
+	if id := quotedIn(ev.Text, texts); byWords && id != "" {
+		pick(id)
+	}
+	if id := quotedIn(quotePrefix+flat(ev.quote.text)+"]", texts); !byID && quotedWords && id != "" {
+		pick(id)
+	}
 	if hit.ItemID == "" {
 		return nil, nil
 	}
-	return &said{event: hit.EventID, item: hit.ItemID, at: time.Unix(hit.At, 0), byID: len(ev.ReplyTo) > 0, thread: ev.InThread}, nil
+	return &said{event: hit.EventID, item: hit.ItemID, at: time.Unix(hit.At, 0), byID: byID, thread: ev.InThread}, nil
+}
+
+// view applies the switches that change what an event is read as. With them
+// all off it returns the event as it came.
+func (r *Router) view(ev Event) Event {
+	p := r.o.Policy
+	if p.QuoteIDFact && ev.quote.id != "" && !slices.Contains(ev.ReplyTo, ev.quote.id) {
+		ev.ReplyTo = append(slices.Clone(ev.ReplyTo), ev.quote.id)
+	}
+	if !p.ChatText || ev.Object || ev.Chat() == "" {
+		return ev
+	}
+	switch {
+	case ev.alt.set && !ev.alt.none:
+		ev.Text, ev.Title, ev.Where = ev.alt.text, ev.alt.title, ev.alt.where
+	case ev.alt.set:
+		ev.Text, ev.Title, ev.Where, ev.noWords = "", ev.alt.title, ev.alt.where, true
+	case strings.TrimSpace(ev.Text) == "":
+		ev.noWords = true
+	}
+	return ev
+}
+
+// readBack reads an earlier event's words back as Route reads an event.
+func (r *Router) readBack(ctx context.Context, busID string) (Event, bool) {
+	ev, ok := r.o.Words(ctx, busID)
+	if !ok {
+		return Event{}, false
+	}
+	return r.view(ev), true
 }
 
 // warnModel says once that the cuts were tuned for another version.

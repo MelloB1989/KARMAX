@@ -50,7 +50,7 @@ func (r *Router) Reask(ctx context.Context) (bool, error) {
 	}
 	late := d
 	if d.Reason == ReasonNoAnswer { // else it was answered, and stopped before it was carried out
-		ev, known := r.o.Words(ctx, row.BusID)
+		ev, known := r.readBack(ctx, row.BusID)
 		if !ok || !known {
 			return true, r.revise(row, d)
 		}
@@ -103,7 +103,7 @@ func (r *Router) reopenLate(ctx context.Context, row store.WorkDecisionRow, d De
 	if err != nil && !errors.Is(err, work.ErrNotFound) {
 		return false, err
 	}
-	ev, known := r.o.Words(ctx, row.BusID)
+	ev, known := r.readBack(ctx, row.BusID)
 	if err != nil || !known {
 		return true, r.revise(row, d)
 	}

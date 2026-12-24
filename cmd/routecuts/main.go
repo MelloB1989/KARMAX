@@ -22,8 +22,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/signal"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -59,6 +62,12 @@ func main() {
 	flag.Int64Var(&o.maxTokens, "max-tokens", 20_000_000, "stop before more tokens than this")
 	flag.Float64Var(&o.policy.Join, "join", workroute.Join, "the cut for a join")
 	flag.Float64Var(&o.policy.JoinJustBefore, "join-just-before", workroute.JoinJustBefore, "the cut right after a message of the item")
+	flag.BoolVar(&o.policy.Context, "context", false, "show the model the chat's previous messages, and per item whether it has one of this chat")
+	flag.BoolVar(&o.policy.ChatText, "chat-text", false, "read a chat message's words where its text field lacks them; say when there are none")
+	flag.BoolVar(&o.policy.QuoteIDFact, "quote-fact", false, "a reply naming a message of an item joins it as a fact; quoted words are a hint")
+	flag.DurationVar(&o.policy.Sticky, "sticky", 0, "in one chat, a message goes to the item last on in it within this time (0: off)")
+	flag.BoolVar(&o.policy.NoAskSystem, "no-ask-system", false, "never ask about system events")
+	flag.IntVar(&o.policy.Shortlist, "candidates", workroute.Shortlist, "how many items the question offers")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -88,6 +97,23 @@ func run(ctx context.Context, o options, ask askFunc, out io.Writer) error {
 	events, byID, err := readEvents(o.events)
 	if err != nil {
 		return err
+	}
+	// A rule that depends on a field an event does not have would be measured
+	// as never firing: say so, and stop.
+	lacking, example := map[string]int{}, map[string]string{}
+	for _, e := range events {
+		for _, f := range workroute.Lacks(o.policy, e) {
+			if lacking[f]++; example[f] == "" {
+				example[f] = e.ID
+			}
+		}
+	}
+	if len(lacking) > 0 {
+		var says []string
+		for _, f := range slices.Sorted(maps.Keys(lacking)) {
+			says = append(says, fmt.Sprintf("%d events lack %s (the first: %s)", lacking[f], f, example[f]))
+		}
+		return fmt.Errorf("a rule switched on depends on fields the events do not have: %s", strings.Join(says, "; "))
 	}
 	// The cuts are about what is said. An export from an install that signs
 	// nothing, or from before the mark, would measure that nothing may join.

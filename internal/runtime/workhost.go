@@ -120,9 +120,13 @@ func (rt *KarmaxRuntime) startWork(ctx context.Context) {
 	if gap := asks.gap(); gap != "" {
 		log.Warn("nobody can approve a change to the record of work: " + gap)
 	}
+	policy, unread := workPolicy(os.Getenv)
+	if len(unread) > 0 {
+		log.Warn("work: settings that cannot be read are left as tuned", zap.Strings("settings", unread))
+	}
 	router := workroute.New(svc, rt.store, workroute.Options{
 		Decide: rt.workDecider(log), Words: workWords(rt.store), Filter: workFilter,
-		Model: strings.TrimSpace(os.Getenv("KARMAX_WORK_MODEL")), Log: log,
+		Model: strings.TrimSpace(os.Getenv("KARMAX_WORK_MODEL")), Log: log, Policy: policy,
 	})
 	log.Info("placing events on work items", zap.String("mode", string(st.Mode)), zap.Int("calls_per_day", workroute.CallsPerDay))
 	go router.Run(ctx)
