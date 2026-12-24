@@ -21,7 +21,7 @@ func (p *MCPToolProxy) Manifest() tools.ToolManifest {
 
 func (p *MCPToolProxy) Execute(ctx context.Context, input map[string]any) (tools.ToolResult, error) {
 	if sendingName.MatchString(p.toolName) {
-		if err := fsscope.CheckFiles(input, false); err != nil {
+		if err := fsscope.CheckSent(input); err != nil {
 			return tools.ErrorResult(err), nil
 		}
 	}
