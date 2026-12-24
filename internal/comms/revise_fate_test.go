@@ -79,6 +79,11 @@ func TestARevisionGivenUpIsToldOnce(t *testing.T) {
 	if told != 1 {
 		t.Errorf("told %d times of a revision given up, want once", told)
 	}
+	// Settled once told: not tried again once the window for doubles ends.
+	var left int
+	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM revision_outbox`).Scan(&left); err != nil || left != 0 {
+		t.Errorf("%d revisions still owed after being given up and told (%v)", left, err)
+	}
 }
 
 // revisionRigOn is revisionRig with a channel of the test's own.
