@@ -101,7 +101,7 @@ func (t *proposalDecideTool) syncChat(ctx context.Context, since time.Time, code
 		}
 		_, _, named := codeSpan(m.Text, map[string]bool{strings.ToLower(code): true})
 		theRequest := request[textKey(m.Text)] || request[textKey(approvalCodes.Mask(m.Text))]
-		if decision(t.writerOf(m.Text), sayingOf(m.Text, code), named, theRequest, 1) == voidCode {
+		if decision(t.writerOf(m, since), sayingOf(m.Text, code), named, theRequest, 1) == voidCode {
 			withheld.Out(m.Text)
 		}
 	}
@@ -144,11 +144,13 @@ func (t *proposalDecideTool) nothingElseSince(shown approvalShown, written time.
 	}
 	if all, err := t.store.SentBetween(last.Add(-time.Minute), written.Add(time.Minute)); err == nil {
 		for _, m := range all {
-			ours[textKey(m.Content)] = true
+			if t.writerOfStored(m) == byKarmax { // not a shell's send, seen by its echo
+				ours[textKey(m.Content)] = true
+			}
 		}
 	}
 	for _, m := range sent {
-		if m.At.After(last) && m.At.Before(written) && !ours[textKey(m.Text)] && !ours[textKey(approvalCodes.Mask(m.Text))] && t.writerOf(m.Text) == byOther {
+		if m.At.After(last) && m.At.Before(written) && !ours[textKey(m.Text)] && !ours[textKey(approvalCodes.Mask(m.Text))] && t.writerOf(m, shown.Sent[0].At) == byOther {
 			return errNeedsCode{"something else was sent to their chat after it, so a plain yes could be to that"}
 		}
 	}
