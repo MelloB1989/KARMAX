@@ -41,6 +41,16 @@ var (
 	sendingRules = []secretRule{
 		// DB_PASSWORD=…, AWS_SECRET_ACCESS_KEY: …, "client_secret": "…"
 		{re: secretRe(`(?i)[\w.-]*(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key)s?["'` + "`" + `]?\s*(?:=>|=|:)\s*["'` + "`" + `]?([^\s"'` + "`" + `<>]+)`)},
+		// --password …, --api-key "…", -token=…
+		{re: secretRe(`(?i)(?:^|\s)--?(?:[\w-]*[_-])?(?:passw(?:or)?d|passphrase|passcode|pwd|pass|secret|token|credentials?|api[_-]?key|access[_-]?key|private[_-]?key)(?:=|\s+)["'` + "`" + `]?([^\s"'` + "`" + `<>-][^\s"'` + "`" + `<>]*)`)},
+		// curl -u name:… and its long names; mysql -p…
+		{re: secretRe(`\bcurl\s(?:[^\n|;]*?\s)?(?:-[a-zA-Z]*[uU]|--(?:proxy-)?user)(?:=|\s*)["']?[^\s:"'/]*:([^\s"']+)`)},
+		{re: secretRe(`(?i)\b(?:mysql|mariadb)[\w-]*\s(?:[^\n|;]*\s)?-p([^\s"']+)`)},
+		// The address of a hook is all it takes to post there.
+		{re: secretRe(`(?i)\bhooks\.slack(?:-gov)?\.com/[a-z]+/([^\s"'<>|)]+)`)},
+		{re: secretRe(`(?i)\bdiscord(?:app)?\.com/api/(?:v\d+/)?webhooks/([^\s"'<>|)]+)`)},
+		{re: secretRe(`(?i)\b(?:chat\.googleapis\.com/\S*?[?&]|[?&])(?:key|token)=([^\s&"'<>|)]+)`)},
+		{re: secretRe(`(?i)\b(\d{4,8})\s+is\s+(?:your|the|my)\b[^.\n]{0,30}\b(?:otp|code|pin|passcode)\b`)},
 		{re: secretRe(`(?i)\b(?:otp|pin|cvv|passcode|code)\s+(\d{3,8})\b`)},
 	}
 )

@@ -14,6 +14,18 @@ func TestWhatIsSentHoldsNoSecret(t *testing.T) {
 		"https://x.example/cb?sig=Ab12Cd34Ef56Gh78":                      "Ab12Cd34",
 		"password: correct-horse":                                        "correct-horse",
 		"the password is swordfish, do not tell":                         "swordfish",
+		"tool --password hunter2xyz --force":                             "hunter2",
+		"tool --db-password='hunter2xyz'":                                "hunter2",
+		"tool --token abc123":                                            "abc123",
+		"curl -u asha:hunter2xyz https://x.example":                      "hunter2",
+		"curl -su 'asha:hunter2xyz' https://x.example":                   "hunter2",
+		"curl --user asha:hunter2xyz https://x.example":                  "hunter2",
+		"mysql -h db -phunter2xyz shop":                                  "hunter2",
+		"https://hooks.slack.com/services/T0/B0/XXXXabcd1234EFGH":        "XXXXabcd",
+		"hooks.slack.com/triggers/T0/12/words-only-here":                 "words-only",
+		"<https://hooks.slack.com/workflows/T0/A0/1/abcDEF|hook>":        "abcDEF",
+		"https://discord.com/api/v10/webhooks/12/abc-DEF":                "abc-DEF",
+		"482913 is your login code":                                      "482913",
 		"otp 482913":                                                     "482913",
 		"client_secret => abc":                                           "abc",
 		"id 0f3c9a7be2d14c5f8a6b1e0d9c8b7a6f5e4d3c2b":                    "0f3c9a7b",
@@ -22,7 +34,9 @@ func TestWhatIsSentHoldsNoSecret(t *testing.T) {
 			t.Errorf("%q goes out as %q", in, out)
 		}
 	}
-	for _, plain := range []string{"the lift is broken, please look at https://github.com/acme/web/pull/7", "meeting at 15:30 in room 4", ""} {
+	for _, plain := range []string{"the lift is broken, please look at https://github.com/acme/web/pull/7", "meeting at 15:30 in room 4", "",
+		"run it with --token-file and --password-stdin", "sort -u a:b.txt is no login", "use --pass-through", "8 is the code owner's number",
+		"docker run -u 1000:1000 is by id", "see https://slack.com/services/x"} {
 		if out := MaskForSending(plain); out != plain {
 			t.Errorf("%q became %q", plain, out)
 		}
