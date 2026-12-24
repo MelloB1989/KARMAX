@@ -32,6 +32,16 @@ func TestWhatWasApprovedBeforeRunsWereKeptIsUnknown(t *testing.T) {
 			t.Fatal(won, err)
 		}
 	}
+	// What a process read before another moved it: the one that read late
+	// must not tell again.
+	var read []store.StoredProposal
+	for _, id := range []string{"a", "b"} {
+		p, err := first.store.GetProposal(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read = append(read, *p)
+	}
 	var mu sync.Mutex
 	var told []string
 	var watched []*runs
@@ -52,6 +62,7 @@ func TestWhatWasApprovedBeforeRunsWereKeptIsUnknown(t *testing.T) {
 		})
 	}
 	wg.Wait()
+	second.endBeforeRuns(read)
 	for _, id := range []string{"a", "b"} {
 		approvalNow(t, first, id, func(p store.StoredProposal) bool { return p.RunState == store.RunUnknown })
 	}

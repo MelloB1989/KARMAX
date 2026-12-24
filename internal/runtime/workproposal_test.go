@@ -763,6 +763,14 @@ func TestAWorkChangeRunsOnce(t *testing.T) {
 	for range 2 {
 		a.w.tick(t.Context())
 	}
+	p := must1(a.rt.store.GetProposal(id))
+	c, bad := changeOf(*p)
+	if bad != nil {
+		t.Fatal(bad)
+	}
+	if _, err := a.w.carryOut(t.Context(), *p, c); err == nil {
+		t.Error("a running change was carried out again")
+	}
 	if a.boundary() == "alpha" || a.status(id) != "approved" {
 		t.Errorf("a running change was done again: %s, %s", a.boundary(), a.status(id))
 	}

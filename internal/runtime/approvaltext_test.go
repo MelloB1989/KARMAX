@@ -89,8 +89,11 @@ func TestAYesToWhatWasCutNeedsItsCode(t *testing.T) {
 	shown := ""
 	decide := func(p store.StoredProposal, said, decision string) bool {
 		t.Helper()
-		if _, err := s.DB().Exec("DELETE FROM proposals"); err != nil {
-			t.Fatal(err)
+		// Each case alone: what an earlier case showed is not shown here.
+		for _, q := range []string{"DELETE FROM proposals", "DELETE FROM channel_messages"} {
+			if _, err := s.DB().Exec(q); err != nil {
+				t.Fatal(err)
+			}
 		}
 		off := p.Floor == store.FloorOff
 		if off { // only the classifier can say so, afterwards
