@@ -36,6 +36,9 @@ const (
 	allCallsFail  = 3
 	linkWithin    = 14 * 24 * time.Hour
 	reopenWithin  = 14 * 24 * time.Hour // as the record of work has it
+	// dismissedFor is how long a fault the operator dismissed stays away when it
+	// is seen again no worse than it was. The record of work has the same rule.
+	dismissedFor  = 7 * 24 * time.Hour
 	judgePerCheck = 5
 	judgeTimeout  = 30 * time.Second
 	probeTimeout  = time.Minute
@@ -170,10 +173,12 @@ type fault struct {
 	Alert     string `json:"alert,omitempty"`     // that told the operator of it
 	Given     int64  `json:"given,omitempty"`     // to the operator
 	Dismissed int64  `json:"dismissed,omitempty"` // by the operator
-	Woken     int64  `json:"woken,omitempty"`
-	Wakes     int    `json:"wakes,omitempty"`
-	Closing   int64  `json:"closing,omitempty"`
-	Closed    int64  `json:"closed,omitempty"`
+	// DismissedAs is how bad it was then.
+	DismissedAs string `json:"dismissed_as,omitempty"`
+	Woken       int64  `json:"woken,omitempty"`
+	Wakes       int    `json:"wakes,omitempty"`
+	Closing     int64  `json:"closing,omitempty"`
+	Closed      int64  `json:"closed,omitempty"`
 
 	related []work.Related
 }
@@ -327,7 +332,7 @@ func (c *Checker) Step(ctx context.Context) error {
 // drops what is theirs. Before record, which would open it again.
 func (r *round) dropped(ctx context.Context) error {
 	for _, f := range r.faults {
-		if f.Closed != 0 || f.Given == 0 || f.Closing != 0 {
+		if f.Closed != 0 || f.Item == "" || f.Closing != 0 {
 			continue
 		}
 		it, _, err := r.c.o.Work.Lookup(ctx, r.where, f.ref())
@@ -337,15 +342,24 @@ func (r *round) dropped(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if it.Status == work.Dropped && it.Owner.Kind == work.Operator {
-			f.Dismissed = r.now.UnixMilli()
-			f.Closed = f.Dismissed
-			if err := r.c.save(f); err != nil {
+		if dropped(it) {
+			if err := r.dismiss(f); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// dropped: by the operator, who is the only one the record lets do that.
+func dropped(it work.Item) bool {
+	return it.Status == work.Dropped && it.Owner.Kind == work.Operator
+}
+
+func (r *round) dismiss(f *fault) error {
+	f.Dismissed, f.DismissedAs = r.now.UnixMilli(), f.severity()
+	f.Closed = f.Dismissed
+	return r.c.save(f)
 }
 
 func (r *round) load(ctx context.Context) (err error) {
@@ -511,10 +525,13 @@ func (r *round) failed(o Outcome) *fault {
 			r.inherit(f)
 		}
 	}
-	if f.Dismissed != 0 && at-f.Last <= reopenWithin.Milliseconds() {
-		f.Count++
-		f.Last = max(f.Last, at)
-		return f
+	if f.Dismissed != 0 && at-f.Dismissed < dismissedFor.Milliseconds() {
+		f.Paying = f.Paying || needsPaying(o.Message)
+		if rank(f.severity()) <= rank(f.DismissedAs) {
+			f.Count++
+			f.Last = max(f.Last, at)
+			return f
+		}
 	}
 	if f.Closed != 0 {
 		if at-f.Closed > reopenWithin.Milliseconds() {
@@ -708,6 +725,9 @@ func (r *round) stillOpen(ctx context.Context, f *fault) (work.Item, error) {
 	}
 	if err != nil && !errors.Is(err, work.ErrNotFound) {
 		return it, err
+	}
+	if err == nil && dropped(it) && f.Closing == 0 {
+		return it, r.dismiss(f)
 	}
 	if err == nil && f.Closing != 0 {
 		f.Closed, f.Closing = f.Closing, 0

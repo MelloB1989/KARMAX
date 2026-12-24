@@ -267,49 +267,89 @@ func TestAProbeCanAnswerForADirectory(t *testing.T) {
 	}
 }
 
-func TestTheOperatorCanDismissAFault(t *testing.T) {
-	r := newRig(t)
-	r.fail(KindRun, "recipe:brief", "402 payment required")
-	r.step()
-	if err := r.c.Dismiss(context.Background(), "w_nothing", "x"); err == nil {
-		t.Error("dismissed what is not there")
+// dismiss is the operator's word that a fault may be left, whichever way the
+// record takes it: its own dismissal where it has one, else they take the item
+// and drop it.
+func (r *rig) dismiss(id string) {
+	r.t.Helper()
+	var err error
+	if d, ok := any(r.w).(interface {
+		Dismiss(ctx context.Context, item, reason string) (work.Item, error)
+	}); ok {
+		_, err = d.Dismiss(context.Background(), id, "I know")
+	} else {
+		me := work.Actor{Kind: work.Operator}
+		if _, err = r.w.Claim(context.Background(), work.Claim{Item: id, By: me}); err == nil {
+			_, err = r.w.Drop(context.Background(), id, me, "I know")
+		}
 	}
-	if err := r.c.Dismiss(context.Background(), r.one().ID, "I know"); err != nil {
-		t.Fatal(err)
-	}
-	r.want(work.Dropped)
-	for i := 0; i < 40; i++ { // it goes on failing for longer than an item can be reopened
-		r.clock.Add(day)
-		r.fail(KindRun, "recipe:brief", "402 payment required")
-		r.step()
-	}
-	r.restart()
-	r.step()
-	r.want(work.Dropped)
-	if len(r.told) != 1 || len(r.over) != 0 || len(r.woken) != 0 {
-		t.Errorf("told %d, over %d, woken %d", len(r.told), len(r.over), len(r.woken))
-	}
-	// Gone for weeks and back, it is another fault.
-	r.clock.Add(20 * day)
-	r.fail(KindRun, "recipe:brief", "402 payment required")
-	r.step()
-	if n := r.live(); n != 1 || len(r.told) != 2 {
-		t.Errorf("%d open, told %d times", n, len(r.told))
+	if err != nil {
+		r.t.Fatal(err)
 	}
 }
 
-// An item the operator holds is theirs to drop with karmax work as well.
-func TestAnItemTheOperatorDropsStaysDropped(t *testing.T) {
+func TestADismissedFaultIsBackAfterAWeekAndNotBefore(t *testing.T) {
 	r := newRig(t)
 	r.fail(KindRun, "recipe:brief", "402 payment required")
 	r.step()
-	if _, err := r.w.Drop(context.Background(), r.one().ID, work.Actor{Kind: work.Operator}, "I know"); err != nil {
-		t.Skip("the record of work lets only the checker close a fault: ", err)
+	id := r.one().ID
+	r.dismiss(id)
+	r.step()
+	for i := 0; i < 6; i++ {
+		r.clock.Add(day)
+		r.fail(KindRun, "recipe:brief", "402 payment required")
+		r.step()
+		r.restart()
+		r.want(work.Dropped)
 	}
+	if len(r.told) != 1 || len(r.over) != 0 || len(r.woken) != 0 {
+		t.Errorf("told %d, over %d, woken %d", len(r.told), len(r.over), len(r.woken))
+	}
+	r.clock.Add(day)
 	r.fail(KindRun, "recipe:brief", "402 payment required")
 	r.step()
 	r.step()
+	if it := r.one(); !it.Status.Live() || it.ID != id || len(r.told) != 2 {
+		t.Errorf("item %s, was %s, is %s; told %d times", it.ID, id, it.Status, len(r.told))
+	}
+}
+
+// A dismissed fault nobody sees again brings no news, not even that it is over.
+func TestADismissedFaultThatEndsIsNotToldOf(t *testing.T) {
+	r := newRig(t)
+	r.fail(KindRun, "recipe:brief", "402 payment required")
+	r.step()
+	r.dismiss(r.one().ID)
+	for i := 0; i < 20; i++ {
+		r.clock.Add(day)
+		r.works(KindRun, "recipe:brief", 1)
+		r.step()
+	}
 	r.want(work.Dropped)
+	if len(r.told) != 1 || len(r.over) != 0 {
+		t.Errorf("told %d, over %d", len(r.told), len(r.over))
+	}
+}
+
+func TestADismissedFaultThatGetsWorseIsBackAtOnce(t *testing.T) {
+	r := newRig(t)
+	fails := func(status int) {
+		r.clock.Add(2 * time.Hour)
+		r.fail(KindRun, "recipe:brief", fmt.Sprintf("the service answered with status %d", status))
+		r.step()
+	}
+	for i := 0; i < 4; i++ {
+		fails(500)
+	}
+	id := r.one().ID
+	r.dismiss(id)
+	fails(500)
+	fails(503)
+	r.want(work.Dropped)
+	fails(402) // the same message, but now somebody has to pay
+	if it := r.one(); !it.Status.Live() || it.ID != id || it.Severity != "high" || len(r.told) != 1 {
+		t.Errorf("%s, was %s, severity %s, told %d times", it.ID, id, it.Severity, len(r.told))
+	}
 }
 
 func TestAWakeIsAboutOneFault(t *testing.T) {

@@ -334,28 +334,6 @@ func TestWhichLoopsStillRun(t *testing.T) {
 	}
 }
 
-func TestOnlyTheOperatorIsLentTheDismissTool(t *testing.T) {
-	t.Setenv("KARMAX_SELFCHECK", "1")
-	t.Setenv("KARMAX_WORK", "on")
-	rt := selfcareRuntime(t)
-	rt.agents = agent.NewRegistry(rt.bus, rt.store, zap.NewNop())
-	said := bus.NewEvent("api.chat", "main", map[string]any{"content": "stop telling me about that"})
-	if len(rt.selfcareTools(said)) != 0 {
-		t.Error("lent while switched off")
-	}
-	rt.selfcare = rt.newSelfcare()
-	if len(rt.selfcareTools(bus.NewEvent(bus.EventScheduledJob, "main", nil))) != 0 {
-		t.Error("lent to a loop")
-	}
-	got := rt.selfcareTools(said)
-	if len(got) != 1 {
-		t.Fatalf("lent %v", got)
-	}
-	if res, err := got[0].Execute(context.Background(), map[string]any{"item": "w_none"}); err != nil || res.Error == "" {
-		t.Errorf("dismissed nothing: %+v, %v", res, err)
-	}
-}
-
 func TestTheProbesOfAWorkingDaemonPass(t *testing.T) {
 	t.Setenv("KARMAX_SELFCHECK", "1")
 	rt := selfcareRuntime(t)
