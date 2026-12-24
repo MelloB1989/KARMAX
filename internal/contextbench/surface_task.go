@@ -15,15 +15,15 @@ import (
 const stubClaude = "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done\n"
 
 // TaskSurface is a task session's prompt: the claude_code tool's own context
-// block (profile and memory) in front of the task.
+// block (profile and memory) in front of the task, for whoever asked for it.
 type TaskSurface struct{}
 
 func (TaskSurface) Name() string { return "task" }
 
 func (TaskSurface) Build(ctx context.Context, w *World, c Case) (string, error) {
-	t := &builtin.ClaudeCodeTool{AgentID: benchAgent, Namespace: benchAgent, MemoryMgr: w.Org,
+	t := &builtin.ClaudeCodeTool{AgentID: benchAgent, Namespace: benchAgent, MemoryMgr: w.Org, Scopes: w.Scopes,
 		DataDir: filepath.Join(w.Dir, "data")}
-	res, err := t.Execute(ctx, map[string]any{
+	res, err := t.Execute(asked(ctx, w, c), map[string]any{
 		"prompt":      c.Question,
 		"working_dir": filepath.Join(w.Dir, "work"),
 		"ephemeral":   true,

@@ -26,6 +26,7 @@ func newContextbenchCmd() *cobra.Command {
 func newContextbenchRunCmd() *cobra.Command {
 	var dir, out, only, gitloomURL string
 	var repeat int
+	var corrections bool
 	c := &cobra.Command{
 		Use:   "run",
 		Short: "Run the bench and print a table of ids and numbers",
@@ -40,7 +41,7 @@ func newContextbenchRunCmd() *cobra.Command {
 			}
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
-			o := contextbench.Options{Repeat: repeat}
+			o := contextbench.Options{Repeat: repeat, Corrections: corrections}
 			if gitloomURL == "" {
 				gitloomURL = os.Getenv(contextbench.GitLoomURLEnv)
 			}
@@ -71,6 +72,7 @@ func newContextbenchRunCmd() *cobra.Command {
 	c.Flags().StringVar(&gitloomURL, "gitloom-url", "", "run against this throwaway GitLoom, loopback only (default $"+
 		contextbench.GitLoomURLEnv+"; token from $"+contextbench.GitLoomTokenEnv+")")
 	c.Flags().IntVar(&repeat, "repeat", 1, "run every case this many times and judge it by its worst run")
+	c.Flags().BoolVar(&corrections, "corrections", false, "a fact that replaces another reaches the store as a correction of it, not beside it")
 	return c
 }
 

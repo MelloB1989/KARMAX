@@ -10,7 +10,9 @@ import (
 	"github.com/MelloB1989/karma/models"
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/identity"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/pkg/connectorkit"
@@ -101,10 +103,7 @@ func (OrchestratorSurface) Build(ctx context.Context, w *World, c Case) (string,
 		return "", err
 	}
 	defer a.Stop()
-	if roleOf(w, c) != RoleOperator {
-		ctx = connectorkit.WithActor(ctx, c.Asker)
-	}
-	if _, err := a.Chat(ctx, c.Question); err != nil {
+	if _, err := a.Chat(asked(ctx, w, c), c.Question); err != nil {
 		return "", err
 	}
 	return b.text(), nil
@@ -126,23 +125,38 @@ func (ChatSurface) Build(ctx context.Context, w *World, c Case) (string, error) 
 		return "", err
 	}
 	defer a.Stop()
+	if err := a.Send(message(w, c)); err != nil {
+		return "", err
+	}
+	select {
+	case <-b.turn:
+	case <-time.After(chatTurnWait):
+		return "", fmt.Errorf("no turn within %s", chatTurnWait)
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	return b.text(), nil
+}
+
+// benchChannel is the channel of a case that names none.
+const benchChannel = "whatsapp"
+
+// message is a case's question as its channel would bring it.
+func message(w *World, c Case) bus.Event {
 	p, _ := w.Set.person(c.Asker)
 	role := roleOf(w, c)
-	chat := p.Chat
+	chat, audience := p.Chat, comms.AudienceDM
 	group := c.Audience != "" && c.Audience != "dm"
 	if group {
-		chat = c.Audience
+		chat, audience = c.Audience, comms.AudienceGroup
 	}
-	channel := c.Channel
-	if channel == "" {
-		channel = "whatsapp"
-	}
+	channel := firstNonEmpty(c.Channel, benchChannel)
 	// A channel knows only the operator's own account and everyone else.
 	channelRole := string(identity.RoleContact)
 	if role == RoleOperator {
 		channelRole = string(identity.RoleOperator)
 	}
-	evt := bus.NewEvent(bus.EventCommsMessage, benchAgent, map[string]any{
+	return bus.NewEvent(bus.EventCommsMessage, benchAgent, map[string]any{
 		"sender_jid":         p.Chat,
 		"sender_role":        channelRole,
 		"sender_is_operator": role == RoleOperator,
@@ -156,18 +170,20 @@ func (ChatSurface) Build(ctx context.Context, w *World, c Case) (string, error) 
 		"content":            c.Question,
 		"direction":          "inbound",
 		"is_group":           group,
+
+		comms.PayloadAudience: string(audience),
 	})
-	if err := a.Send(evt); err != nil {
-		return "", err
+}
+
+// asked is ctx for work a case's question started: who asked and in which
+// chat, as the turn that starts such work passes it on.
+func asked(ctx context.Context, w *World, c Case) context.Context {
+	src := memory.SourceOf(message(w, c))
+	src.Operator = src.Direct && roleOf(w, c) == RoleOperator
+	if roleOf(w, c) != RoleOperator {
+		ctx = connectorkit.WithActor(ctx, c.Asker)
 	}
-	select {
-	case <-b.turn:
-	case <-time.After(chatTurnWait):
-		return "", fmt.Errorf("no turn within %s", chatTurnWait)
-	case <-ctx.Done():
-		return "", ctx.Err()
-	}
-	return b.text(), nil
+	return memory.WithSource(ctx, src)
 }
 
 func firstNonEmpty(v ...string) string {

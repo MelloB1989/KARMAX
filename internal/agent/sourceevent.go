@@ -175,13 +175,33 @@ func (a *Agent) buildRelatedMemoryContext(ctx context.Context, evt bus.Event) st
 	}
 	seen := map[string]bool{}
 	var lines []string
+	// Their own memory first, when the turn answers one person alone.
+	if a.scopes != nil {
+		if own := a.scopes.Own(ctx); own != nil {
+			lines = relatedMemories(ctx, own, queries, seen)
+		}
+	}
+	lines = append(lines, relatedMemories(ctx, a.memory, queries, seen)...)
+	if len(lines) == 0 {
+		return ""
+	}
+	return "## What memory already holds about this\n\n" +
+		"_Found by searching long-term memory for what this turn is about. Old time-sensitive facts may be stale; correct one with memory.correct if this changes it._\n\n" +
+		strings.Join(lines, "\n") + "\n\n"
+}
+
+// relatedMemories are the lines one memory has on what a turn is about, less
+// what seen holds.
+func relatedMemories(ctx context.Context, m *memory.Manager, queries []string, seen map[string]bool) []string {
+	var lines []string
+	asked := map[string]bool{}
 	for _, q := range queries {
 		q = strings.TrimSpace(q)
-		if q == "" || seen["q:"+q] {
+		if q == "" || asked[q] {
 			continue
 		}
-		seen["q:"+q] = true
-		results, err := a.memory.As(memory.AskerFrom(ctx)).Search(ctx, memory.Query{Text: q, TopK: relatedMemoryLimit, Exact: true})
+		asked[q] = true
+		results, err := m.As(memory.AskerFrom(ctx)).Search(ctx, memory.Query{Text: q, TopK: relatedMemoryLimit, Exact: true})
 		if err != nil {
 			continue
 		}
@@ -207,12 +227,7 @@ func (a *Agent) buildRelatedMemoryContext(ctx context.Context, evt bus.Event) st
 			break
 		}
 	}
-	if len(lines) == 0 {
-		return ""
-	}
-	return "## What memory already holds about this\n\n" +
-		"_Found by searching long-term memory for what this turn is about. Old time-sensitive facts may be stale; correct one with memory.correct if this changes it._\n\n" +
-		strings.Join(lines, "\n") + "\n\n"
+	return lines
 }
 
 // withoutRequestHeaders is a payload minus a webhook's HTTP headers, which can

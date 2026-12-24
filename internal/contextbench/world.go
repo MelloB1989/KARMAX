@@ -1,9 +1,11 @@
 package contextbench
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/memory"
@@ -31,6 +33,8 @@ type World struct {
 	Org *memory.Manager
 	// remote, when set, is the GitLoom every manager of the world uses.
 	remote *memory.GitLoomConfig
+	// corrected has a fact that replaces another come as a correction of it.
+	corrected bool
 	// tracer sees every GitLoom search; nil on KARMAX's own store.
 	tracer *tracer
 	log    *zap.Logger
@@ -38,13 +42,14 @@ type World struct {
 
 // NewWorld builds and seeds a world for s, on KARMAX's own store.
 func NewWorld(s *Set, log *zap.Logger) (*World, error) {
-	return newWorldWith(s, nil, log, nil)
+	return newWorldWith(s, Options{Log: log}, nil, nil)
 }
 
 // newWorldWith builds and seeds a world. With remote, its memory is that
 // GitLoom namespace and the facts are written there through KARMAX's own
 // write path; before runs between opening the world and seeding it.
-func newWorldWith(s *Set, remote *memory.GitLoomConfig, log *zap.Logger, before func(*World) error) (*World, error) {
+func newWorldWith(s *Set, o Options, remote *memory.GitLoomConfig, before func(*World) error) (*World, error) {
+	log := o.Log
 	if log == nil {
 		log = zap.NewNop()
 	}
@@ -52,7 +57,7 @@ func newWorldWith(s *Set, remote *memory.GitLoomConfig, log *zap.Logger, before 
 	if err != nil {
 		return nil, err
 	}
-	w := &World{Set: s, Dir: dir, Home: filepath.Join(dir, "home"), remote: remote, log: log}
+	w := &World{Set: s, Dir: dir, Home: filepath.Join(dir, "home"), remote: remote, corrected: o.Corrections, log: log}
 	err = w.open()
 	if err == nil && before != nil {
 		err = before(w)
@@ -127,12 +132,19 @@ func (w *World) seed() error {
 			return fmt.Errorf("profile: %w", err)
 		}
 	}
+	if err := w.seedDirectory(); err != nil {
+		return err
+	}
+	replaces := w.replacements()
 	for i, f := range w.Set.Facts {
+		if _, later := replaces[f.ID]; later {
+			continue // see correct
+		}
 		m := w.Org
 		if f.Owner != "" {
 			m = w.Scopes.ForMember(f.Owner)
 		}
-		e := memory.MemoryEntry{ID: benchAgent + "-" + f.ID, Role: "fact", Content: f.Text, Tags: f.Tags, Source: memory.Internal("bench")}
+		e := memory.MemoryEntry{ID: benchAgent + "-" + f.ID, Role: "fact", Content: f.Text, Tags: f.Tags, Pinned: f.Pinned, Source: w.source(f)}
 		if f.Occurred != "" {
 			t, err := time.Parse("2006-01-02", f.Occurred)
 			if err != nil {
@@ -156,10 +168,83 @@ func (w *World) seed() error {
 		if _, err := w.Store.DB().Exec(`UPDATE memory_entries SET created_at = ? WHERE id = ?`, created.UTC(), e.ID); err != nil {
 			return fmt.Errorf("fact %s: time: %w", f.ID, err)
 		}
-		if f.Pinned {
-			if err := w.Store.SetMemoryPinned(e.ID, true); err != nil {
-				return fmt.Errorf("fact %s: pin: %w", f.ID, err)
+	}
+	if w.remote == nil {
+		return w.correct(context.Background())
+	}
+	return nil // corrected once its facts can be found
+}
+
+// source is where a fact came from: what is in somebody's own memory, their
+// chat with KARMAX. Of the rest a set says nothing, so it is the operator's.
+func (w *World) source(f Fact) memory.Source {
+	p, ok := w.Set.person(f.Owner)
+	if !ok || p.Chat == "" {
+		return memory.Internal("bench")
+	}
+	// No account: it is their chat through whichever one a case comes by.
+	return memory.ChatSource(benchChannel, "", p.Chat, p.Chat, "", seedEpoch)
+}
+
+// seedDirectory says who writes from which chat, on every channel of the set.
+func (w *World) seedDirectory() error {
+	channels := map[string]bool{benchChannel: true}
+	for _, c := range w.Set.Cases {
+		channels[firstNonEmpty(c.Channel, benchChannel)] = true
+	}
+	for _, p := range w.Set.People {
+		if p.Chat == "" {
+			continue
+		}
+		for channel := range channels {
+			if err := w.Store.MapMember(store.Member{ExternalKind: channel, ExternalID: p.Chat, Member: p.ID, Org: p.Org, Name: p.ID}); err != nil {
+				return fmt.Errorf("person %s: %w", p.ID, err)
 			}
+		}
+	}
+	return nil
+}
+
+// replacements are the facts that reach the store as a correction, each with
+// the fact it replaces.
+func (w *World) replacements() map[string]Fact {
+	out := map[string]Fact{}
+	if !w.corrected {
+		return out
+	}
+	for _, f := range w.Set.Facts {
+		if f.SupersededBy != "" {
+			out[f.SupersededBy] = f
+		}
+	}
+	return out
+}
+
+// correct has every fact that replaces another take its place, as
+// memory.correct does it: the old one is looked up, and what is found is
+// corrected.
+func (w *World) correct(ctx context.Context) error {
+	replaces := w.replacements()
+	for _, id := range sortedKeys(replaces) {
+		was := replaces[id]
+		now, _ := w.Set.fact(id)
+		if _, chain := replaces[was.ID]; chain || was.Owner != now.Owner {
+			return fmt.Errorf("fact %s: can only correct a fact of the same memory that corrects no other", id)
+		}
+		m := w.Org
+		if was.Owner != "" {
+			m = w.Scopes.ForMember(was.Owner)
+		}
+		found, err := m.As(memory.TheOperator).Search(ctx, memory.Query{Text: was.Text, TopK: 10})
+		if err != nil {
+			return fmt.Errorf("fact %s: %w", was.ID, err)
+		}
+		i := slices.IndexFunc(found, func(r memory.SearchResult) bool { return present(r.Entry.Content, was.needle()) })
+		if i < 0 {
+			return fmt.Errorf("fact %s: not found, so it cannot be corrected", was.ID)
+		}
+		if _, err := m.Correct(memory.WithSource(ctx, w.source(now)), found[i].Entry.ID, now.Text); err != nil {
+			return fmt.Errorf("fact %s: correct: %w", was.ID, err)
 		}
 	}
 	return nil

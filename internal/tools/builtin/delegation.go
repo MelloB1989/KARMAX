@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/google/uuid"
 )
@@ -100,7 +101,7 @@ func (t *ClaudeCodeTool) journalDelegation(jobID string, input map[string]any, p
 func (t *ClaudeCodeTool) runDelegation(jobID string, input map[string]any, prompt string) {
 	// Not the caller's context: it dies with the turn, which is the whole
 	// point of running this after the turn is over.
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	ctx, cancel := context.WithTimeout(memory.WithSource(context.Background(), memory.CarriedSource(input)), 20*time.Minute)
 	defer cancel()
 	res, err := t.run(ctx, input, prompt)
 

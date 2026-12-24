@@ -454,6 +454,7 @@ func (a *Agent) bindAgentTools(in []tools.Tool) []tools.Tool {
 			// The agent's own memory, so the harness is handed context from
 			// whichever store is actually holding it.
 			cp.MemoryMgr = a.memory
+			cp.Scopes = a.scopes
 			// What makes background delegation possible: the result comes back
 			// as an event on a later turn rather than blocking this one.
 			cp.Publish = a.bus.Publish

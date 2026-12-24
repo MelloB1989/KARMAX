@@ -57,6 +57,9 @@ type ClaudeCodeTool struct {
 	// disables the injection entirely (today's behaviour: no such env vars).
 	EngineAPIURL       string
 	EngineBrowserToken string
+	// Scopes finds the memory of the person a run answers. Nil searches
+	// MemoryMgr only.
+	Scopes *memory.Scopes
 	// Origin names the request the agent is serving when a background
 	// delegation starts, so the delegation's result reaches whoever asked
 	// even after the turn that started it is over. Nil: none is known.
@@ -133,7 +136,11 @@ func (t *ClaudeCodeTool) memoryContext(ctx context.Context, prompt string) strin
 	// Read through the manager so the harness is given memory as it is now.
 	// Querying the table directly went stale the moment GitLoom became the
 	// store — and a harness handed a frozen snapshot acts on it confidently.
-	if t.MemoryMgr != nil {
+	if t.MemoryMgr != nil && t.MemoryMgr.KnowsAsker() {
+		if hits := t.recall(ctx, prompt); len(hits) > 0 {
+			sb.WriteString("## Possibly relevant memory\n" + strings.Join(hits, "\n") + "\n\n")
+		}
+	} else if t.MemoryMgr != nil {
 		seen := map[string]bool{}
 		var hits []string
 		for _, kw := range pickKeywords(prompt, 4) {
@@ -219,7 +226,7 @@ func (t *ClaudeCodeTool) Execute(ctx context.Context, input map[string]any) (too
 	// inline, it holds the agent's session for ten minutes and every other chat
 	// waits. Backgrounding it is what keeps the agent answering meanwhile.
 	if bg, _ := input["background"].(bool); bg && t.Publish != nil {
-		return t.startBackground(input, prompt), nil
+		return t.startBackground(ctx, input, prompt), nil
 	}
 	return t.run(ctx, input, prompt)
 }
@@ -230,9 +237,11 @@ func (t *ClaudeCodeTool) Execute(ctx context.Context, input map[string]any) (too
 // delegation is journalled first (delegation.go): which session it runs
 // under, its input, and whose request it serves. A restart resumes it from
 // there, and its result still reaches whoever asked.
-func (t *ClaudeCodeTool) startBackground(input map[string]any, prompt string) tools.ToolResult {
+func (t *ClaudeCodeTool) startBackground(ctx context.Context, input map[string]any, prompt string) tools.ToolResult {
 	jobID := uuid.New().String()
-	input = t.pinSession(input, prompt)
+	// Whose request it is goes with it: the run outlives the turn, and a
+	// restart. It is what a job or a timer carries.
+	input = memory.CarrySource(ctx, t.pinSession(input, prompt))
 	t.journalDelegation(jobID, input, prompt)
 	go t.runDelegation(jobID, input, prompt)
 

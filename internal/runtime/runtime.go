@@ -1929,6 +1929,14 @@ func configToAgentDef(cfg config.AgentDefConfig) agent.AgentDef {
 	return def
 }
 
+// memoryScopes finds the memory of the person some work answers.
+func (rt *KarmaxRuntime) memoryScopes(agentID string) *memory.Scopes {
+	if rt.memory == nil || rt.cfg == nil {
+		return nil
+	}
+	return memory.NewScopes(rt.memory, rt.store, agentID, defaultNamespace(rt.cfg), rt.log)
+}
+
 // defaultNamespace is the memory namespace the first agent uses, which is what
 // a GitLoom namespace defaults to when none is configured explicitly.
 func defaultNamespace(cfg *config.KarmaxConfig) string {

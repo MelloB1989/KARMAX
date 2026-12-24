@@ -688,7 +688,7 @@ func (k *loopKit) harnessWith(ctx context.Context, spec loopkit.HarnessSpec) (lo
 		return loopkit.HarnessResult{}, err
 	}
 	tool := &builtin.ClaudeCodeTool{Store: k.rt.store, AgentID: k.agentID, Namespace: k.namespace,
-		MemoryMgr: k.mem, Browser: browser.Shared(k.rt.cfg.Karmax.DataDir),
+		MemoryMgr: k.mem, Browser: browser.Shared(k.rt.cfg.Karmax.DataDir), Scopes: k.rt.memoryScopes(k.agentID),
 		DataDir: k.rt.cfg.Karmax.DataDir,
 		// Least privilege: this lets `karmax browser ...` inside the harness
 		// reach this engine's own API, and ONLY the browser tool — see
@@ -699,7 +699,7 @@ func (k *loopKit) harnessWith(ctx context.Context, spec loopkit.HarnessSpec) (lo
 		// default: a loop exists to do one job, and cutting its harness off
 		// with minutes of the run left only buys a retry of the same work.
 		Timeout: harnessBudget(ctx)}
-	res, err := tool.Execute(ctx, map[string]any{
+	res, err := tool.Execute(memory.WithSource(ctx, k.source()), map[string]any{
 		"prompt": spec.Prompt, "session_id": spec.SessionID,
 		"working_dir": spec.WorkingDir, "ephemeral": spec.Ephemeral,
 	})

@@ -54,7 +54,11 @@ type Options struct {
 	Repeat int
 	// GitLoom runs against a throwaway GitLoom instead of KARMAX's own store.
 	GitLoom *GitLoom
-	Log     *zap.Logger
+	// Corrections has a fact that replaces another reach the store as a
+	// correction of it, as when somebody told KARMAX it had changed. Without
+	// it both are written and nothing says which is so.
+	Corrections bool
+	Log         *zap.Logger
 }
 
 // envMu serialises runs: a run points the process's HOME, PATH and proxy at
@@ -75,9 +79,9 @@ func Run(ctx context.Context, s *Set, o Options) (*Result, error) {
 	var err error
 	if o.GitLoom != nil {
 		backend = BackendGitLoom
-		w, err = newGitLoomWorld(ctx, s, o.GitLoom, o.Log)
+		w, err = newGitLoomWorld(ctx, s, o)
 	} else {
-		w, err = NewWorld(s, o.Log)
+		w, err = newWorldWith(s, o, nil, nil)
 	}
 	if err != nil {
 		return nil, err

@@ -48,6 +48,8 @@ type Source struct {
 	// Audience is who may be told: AudienceOperator, AudienceBoundary or a
 	// conversation key. Empty means AudienceOperator.
 	Audience string `json:"audience,omitempty"`
+	// Direct says Person is alone with KARMAX in the chat.
+	Direct bool `json:"direct,omitempty"`
 	// Boundary is the company, or the operator's private life.
 	Boundary  string `json:"boundary,omitempty"`
 	MessageID string `json:"message_id,omitempty"`
@@ -114,6 +116,15 @@ func CarrySource(ctx context.Context, payload map[string]any) map[string]any {
 	return out
 }
 
+// CarriedSource is the source CarrySource wrote into a payload, zero for none.
+func CarriedSource(payload map[string]any) Source {
+	var s Source
+	if raw, _ := payload[PayloadSource].(string); json.Unmarshal([]byte(raw), &s) != nil {
+		return Source{}
+	}
+	return s
+}
+
 // carried is the source of whoever set the job or timer that fired. A job that
 // carries none was set by code or the config, which is the operator's, unless
 // its id is one that the tools give: those are from before sources were carried.
@@ -172,6 +183,7 @@ func SourceOf(evt bus.Event) Source {
 	c, ok := bus.ConversationOf(evt)
 	if evt.Kind == bus.EventCommsMessage {
 		s.Chat, s.Person, s.MessageID = str("channel_id"), str("sender_id"), str("message_id")
+		s.Direct = str("audience") == "dm" && !SenderUnverified(evt.Payload)
 		if !ok && s.Chat != "" {
 			// A channel that does not name its conversation yet: the chat, on
 			// the account that received it, written as comms' envelope does.
@@ -230,6 +242,7 @@ func Narrowest(of ...Source) Source {
 		}
 		out.Refs = slices.DeleteFunc(slices.Clone(out.Refs), func(r string) bool { return !slices.Contains(s.Refs, r) })
 		out.Operator = out.Operator && s.Operator
+		out.Direct = out.Direct && s.Direct
 		out.At = laterOf(out.At, s.At)
 	}
 	return out

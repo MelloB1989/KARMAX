@@ -101,9 +101,16 @@ func (s *Scopes) Write(ctx context.Context) *Manager {
 //
 // Global always; the acting member's as well, when there is one. Work that is
 // nobody's request — a cron tick, a webhook — sees only the shared namespace,
-// which is the whole point of separating them.
+// which is the whole point of separating them. Once memory goes by who asks,
+// so does work whose answer others will read: see Own.
 func (s *Scopes) Read(ctx context.Context) []*Manager {
 	out := []*Manager{s.Global()}
+	if s.Global().KnowsAsker() {
+		if own := s.Own(ctx); own != nil {
+			out = append(out, own)
+		}
+		return out
+	}
 	if member := connectorkit.ActorFrom(ctx); member != "" {
 		if ns := s.MemberNamespace(member); ns != "" && ns != s.global {
 			out = append(out, s.factory.For(s.agentID, ns))

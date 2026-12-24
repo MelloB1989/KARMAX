@@ -9,12 +9,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	gitloom "github.com/GitLoomHQ/gitloom-go/gitloom"
 	"github.com/MelloB1989/karmax/internal/memory"
-	"go.uber.org/zap"
 )
 
 // GitLoomEnv names the variables `karmax contextbench run` reads a GitLoom
@@ -124,9 +124,9 @@ func (g *GitLoom) claimNamespaces(ctx context.Context, names []string) error {
 	return nil
 }
 
-// waitSearchable waits until every fact's needle comes back from a search of
+// waitSearchable waits until the needle of each of facts comes back from a search of
 // its namespace, asked of the server itself rather than KARMAX's cache.
-func (g *GitLoom) waitSearchable(ctx context.Context, w *World) error {
+func (g *GitLoom) waitSearchable(ctx context.Context, w *World, facts []Fact) error {
 	wait := g.Wait
 	if wait <= 0 {
 		wait = 2 * time.Minute
@@ -134,7 +134,7 @@ func (g *GitLoom) waitSearchable(ctx context.Context, w *World) error {
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	pending := map[string]Fact{}
-	for _, f := range w.Set.Facts {
+	for _, f := range facts {
 		pending[f.ID] = f
 	}
 	for {
@@ -167,7 +167,8 @@ func (g *GitLoom) waitSearchable(ctx context.Context, w *World) error {
 // newGitLoomWorld builds a world whose memory is a fresh namespace of g:
 // claimed (an existing one is refused), seeded through KARMAX's own write
 // path, and searchable before it is returned.
-func newGitLoomWorld(ctx context.Context, s *Set, g *GitLoom, log *zap.Logger) (*World, error) {
+func newGitLoomWorld(ctx context.Context, s *Set, o Options) (*World, error) {
+	g := o.GitLoom
 	if err := CheckLoopback(g.URL); err != nil {
 		return nil, err
 	}
@@ -187,7 +188,7 @@ func newGitLoomWorld(ctx context.Context, s *Set, g *GitLoom, log *zap.Logger) (
 	}
 	cfg := g.config(ns)
 	cfg.BaseURL = tr.URL()
-	w, err := newWorldWith(s, &cfg, log, func(w *World) error {
+	w, err := newWorldWith(s, o, &cfg, func(w *World) error {
 		return g.claimNamespaces(ctx, w.gitloomNamespaces())
 	})
 	if err != nil {
@@ -195,7 +196,15 @@ func newGitLoomWorld(ctx context.Context, s *Set, g *GitLoom, log *zap.Logger) (
 		return nil, err
 	}
 	w.tracer = tr
-	if err := g.waitSearchable(ctx, w); err != nil {
+	later := w.replacements()
+	written := slices.DeleteFunc(slices.Clone(s.Facts), func(f Fact) bool { _, is := later[f.ID]; return is })
+	err = g.waitSearchable(ctx, w, written)
+	if err == nil && len(later) > 0 {
+		if err = w.correct(ctx); err == nil {
+			err = g.waitSearchable(ctx, w, slices.DeleteFunc(slices.Clone(s.Facts), func(f Fact) bool { _, is := later[f.ID]; return !is }))
+		}
+	}
+	if err != nil {
 		w.Close()
 		return nil, err
 	}

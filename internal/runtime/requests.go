@@ -323,6 +323,7 @@ func (rt *KarmaxRuntime) resumeDelegations() {
 	}
 	if rt.memory != nil {
 		base.MemoryMgr = rt.memory.For(rt.loopDefaultAgent, rt.loopNamespace())
+		base.Scopes = rt.memoryScopes(rt.loopDefaultAgent)
 	}
 	if n := builtin.ResumeDelegations(base); n > 0 {
 		rt.log.Info("resumed background delegations the daemon died during", zap.Int("count", n))
