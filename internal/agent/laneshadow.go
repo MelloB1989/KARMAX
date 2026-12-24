@@ -318,7 +318,7 @@ func shadowLanes(a *Agent, cfg LaneConfig, notes []*shadowNote) []store.LaneShad
 	}
 
 	clock := &shadowClock{now: notes[0].arrived}
-	l := newLanes(a.ctx, a, cfg, nil, clock)
+	l := newLanes(a.runCtx(), a, cfg, nil, clock)
 	l.shadow, l.leased = true, true
 	var rows []store.LaneShadow
 	real := map[string]*shadowNote{}

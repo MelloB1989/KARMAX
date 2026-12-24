@@ -943,18 +943,18 @@ func (a *Agent) Stop() error {
 		return fmt.Errorf("agent %s not running (status: %s)", a.def.ID, status)
 	}
 	a.status = StatusStopping
-	stopping, cancel := a.ctx, a.cancel
+	stopping, cancel, l := a.ctx, a.cancel, a.lanes
 	a.mu.Unlock()
 
 	cancel()
-	if l := a.laneSet(); l != nil {
+	if l != nil {
 		l.close()
 	}
 
 	// Wait briefly for goroutine to exit
 	time.Sleep(100 * time.Millisecond)
-	if l := a.laneSet(); l != nil {
-		l.leave()
+	if l != nil {
+		l.leave() // this run's lanes: a Start meanwhile has lanes of its own
 	}
 
 	a.mu.Lock()
