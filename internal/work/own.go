@@ -450,8 +450,15 @@ func (e *Engine) Drop(ctx context.Context, item string, by Actor, reason string)
 		if it.Status == Dropped {
 			return fmt.Errorf("%w: %s is already dropped", ErrState, it.ID)
 		}
-		if it.checked() && it.Status.Live() {
-			return fmt.Errorf("%w: %s is open until %q finds it gone", ErrChecker, it.ID, it.GoneWhen.Check)
+		if it.Status.Live() {
+			// Its check may, when what failed is no longer there. It comes back
+			// the next time it is seen: only Dismiss keeps it away.
+			if err := e.closes(it); err != nil {
+				return err
+			}
+			if it.checked() && by.Kind == Operator {
+				return fmt.Errorf("%w: %q does not speak for the operator", ErrChecker, e.checker)
+			}
 		}
 		if it.Status.Live() {
 			it.Outcome = reason
@@ -465,7 +472,7 @@ func (e *Engine) Drop(ctx context.Context, item string, by Actor, reason string)
 // checked: only its check says when this fault is over.
 func (it *Item) checked() bool { return it.Kind == KindFault && it.GoneWhen.Check != "" }
 
-func (e *Engine) Dismiss(ctx context.Context, item, reason string) (out Item, err error) {
+func (e *Engine) Dismiss(ctx context.Context, item, seen, reason string) (out Item, err error) {
 	if reason = clip(e.o.Filter(strings.TrimSpace(reason)), 300); reason == "" {
 		return out, fmt.Errorf("%w: dismissing needs a reason", ErrInvalid)
 	}
@@ -478,6 +485,9 @@ func (e *Engine) Dismiss(ctx context.Context, item, reason string) (out Item, er
 		}
 		if !it.Status.Live() {
 			return fmt.Errorf("%w: %s is %s", ErrState, it.ID, it.Status)
+		}
+		if Worse(it.Severity, seen) {
+			return fmt.Errorf("%w: %s is worse than when the operator was asked: %s, not %q", ErrState, it.ID, it.Severity, seen)
 		}
 		if o := it.Owner; o.Kind != "" && o.Kind != Operator {
 			// Whoever works on it has to be told to stop.

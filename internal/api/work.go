@@ -64,13 +64,17 @@ const WorkProposal = "work.change"
 // ErrOwnChatOnly refuses to approve a WorkProposal anywhere else.
 var ErrOwnChatOnly = errors.New("this changes who work belongs to: only the operator approves it, by answering in their own chat")
 
-// WorkAsk is such a change: Ref to Boundary, taking Item over, dismissing Item
-// when Dismiss is set, or Install.
+// WorkDismissal asks that one of KARMAX's own faults may be left. Show the
+// operator the reason and the severity it has, and pass that severity to
+// work.Service.Dismiss. It is apart from Item, which means a takeover.
+type WorkDismissal struct{ Item, Reason string }
+
+// WorkAsk is such a change: Ref to Boundary, taking Item over, Dismiss, or
+// Install.
 type WorkAsk struct {
 	Ref, Boundary string
 	Item          string
-	// Dismiss is why the fault Item may be left (work.Dismiss).
-	Dismiss string
+	Dismiss       *WorkDismissal
 	// Install: this machine keeps the record from now on (work.TakeInstall).
 	Install bool
 	By      work.Actor // what the caller calls itself, which proves nothing
@@ -430,7 +434,7 @@ func (s *Server) workDismiss(w http.ResponseWriter, r *http.Request) {
 		workAnswer(w, nil, fmt.Errorf("%w: dismissing needs an item and a reason", work.ErrInvalid))
 		return
 	}
-	s.askOperator(w, r, WorkAsk{Item: in.Item, Dismiss: in.Reason, By: in.By})
+	s.askOperator(w, r, WorkAsk{Dismiss: &WorkDismissal{Item: in.Item, Reason: in.Reason}, By: in.By})
 }
 
 func (s *Server) workTakeInstall(w http.ResponseWriter, r *http.Request) {

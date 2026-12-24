@@ -792,7 +792,7 @@ func TestTheOperatorDismissesAFault(t *testing.T) {
 	}
 	seen()
 	id := r.one().ID
-	if _, err := r.w.Dismiss(ctx, id, "known, harmless"); err != nil {
+	if _, err := r.w.Dismiss(ctx, id, r.one().Severity, "known, harmless"); err != nil {
 		t.Fatal(err)
 	}
 	for range 3 {
@@ -806,5 +806,24 @@ func TestTheOperatorDismissesAFault(t *testing.T) {
 	seen()
 	if it := r.want(work.Open); it.ID != id || it.Dismissed != nil {
 		t.Fatalf("%+v", it)
+	}
+
+	// Worse than it was, it does not wait for the week: the same message with
+	// a refused payment in it.
+	r = newRig(t)
+	answers := func(status string) {
+		r.clock.Add(time.Hour)
+		r.fail(KindRun, "recipe:brief", "the source answered status "+status)
+		r.step()
+	}
+	answers("503")
+	if _, err := r.w.Dismiss(ctx, r.one().ID, r.one().Severity, "known"); err != nil {
+		t.Fatal(err)
+	}
+	answers("503")
+	r.want(work.Dropped)
+	answers("402")
+	if it := r.want(work.Active); it.Dismissed != nil || it.Owner.Kind != work.Operator {
+		t.Fatalf("not back, or not with who can pay: %+v", it)
 	}
 }
