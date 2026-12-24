@@ -309,7 +309,8 @@ func TestOnlyTheOperatorsNoRejects(t *testing.T) {
 func TestASessionsNoteGoesNowhere(t *testing.T) {
 	c := newChat(t)
 	p := c.raised("p1", "pay 5", time.Hour)
-	tool := &proposalDecideTool{store: c.db, msg: yesNow(), refused: c.m.refused, decide: func(p store.StoredProposal, _, note, by string) error {
+	// On the hard floor: the yes names the code its message showed.
+	tool := &proposalDecideTool{store: c.db, msg: said10("yes "+answerCode(p), time.Now()), refused: c.m.refused, decide: func(p store.StoredProposal, _, note, by string) error {
 		if strings.Contains(note, "5000") {
 			t.Errorf("the note is %q", note)
 		}
