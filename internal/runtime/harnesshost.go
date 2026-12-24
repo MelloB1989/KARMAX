@@ -819,6 +819,11 @@ func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (age
 			return got, err
 		}
 		got.NoFallback = true
+		if errors.Is(ctx.Err(), context.Canceled) {
+			// Cut off by a stop: the fixed words would close it as answered.
+			// Whether it is run again or told of is the agent's to say.
+			return got, err
+		}
 		if len(got.ToolCalls) > 0 {
 			return got, err // it acted: its lane holds it as any failed turn
 		}
