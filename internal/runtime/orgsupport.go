@@ -105,7 +105,7 @@ func (rt *KarmaxRuntime) emitCaseState(caseID, state string) {
 			"title": c.Title, "state": state,
 			"thread_channel": c.ThreadChannel, "thread_ts": c.ThreadTS,
 		},
-	}); err != nil {
+	}.By(bus.CauseRecord)); err != nil {
 		rt.log.Warn("could not publish a case state change", zap.String("case", caseID), zap.Error(err))
 	}
 }

@@ -767,7 +767,7 @@ func (m *Manager) publishInbound(agentID string, ch Channel, msg Message) error 
 		// The originating WhatsApp message id, so a loop can reply
 		// quoting the exact message that triggered it.
 		"wacli_message_id": wacliMessageID,
-	}), Envelope(ch, msg))
+	}).By(bus.CauseMessage), Envelope(ch, msg))
 	evt.ID = InboundEventID(ch.ID(), msg.ID)
 	if msg.Forwarded != nil {
 		evt.Payload[PayloadForwarded] = *msg.Forwarded
@@ -823,7 +823,7 @@ func (m *Manager) decisionLoop(ctx context.Context, ds DecisionSource) {
 				"decider_name": d.DeciderName,
 				"channel_id":   d.ChannelID,
 				"at":           d.At,
-			}))
+			}).By(bus.CauseRecord))
 		}
 	}
 }
@@ -1326,7 +1326,7 @@ func (m *Manager) deliver(ctx context.Context, entry *channelEntry, producer, ch
 		"channel_type":      entry.channel.Type(),
 		"direction":         string(Outbound),
 		"content":           withheld.Mask(content),
-	}))
+	}).By(bus.CauseRecord))
 
 	return nil
 }
@@ -1361,7 +1361,7 @@ func (m *Manager) publishCritical(agentID, channelID, message string, fields map
 	for k, v := range fields {
 		payload[k] = v
 	}
-	m.bus.Publish(bus.NewEvent(bus.EventSystemCritical, agentID, payload))
+	m.bus.Publish(bus.NewEvent(bus.EventSystemCritical, agentID, payload).By(bus.CauseRecord))
 }
 
 // recentlySaid reports whether this message has just gone to this target.

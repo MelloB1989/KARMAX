@@ -187,8 +187,11 @@ func TestAYesToSomethingElseIsNotForTheList(t *testing.T) {
 		}
 	}
 	for name, evt := range map[string]func(rt *KarmaxRuntime) bus.Event{
-		"something was sent after it": func(rt *KarmaxRuntime) bus.Event { say(rt, "Shall I book the table?"); return operatorSays("yes", time.Minute) },
-		"written before it":           func(*KarmaxRuntime) bus.Event { return operatorSays("yes", -time.Hour) },
+		"something was sent after it": func(rt *KarmaxRuntime) bus.Event {
+			say(rt, "Shall I book the table?")
+			return operatorSays("yes", time.Minute)
+		},
+		"written before it": func(*KarmaxRuntime) bus.Event { return operatorSays("yes", -time.Hour) },
 		"a colleague": func(*KarmaxRuntime) bus.Event {
 			e := operatorSays("carry on all", time.Minute)
 			o := wrote("whatsapp", "wa", testOutsider, testOutsider)
@@ -255,6 +258,7 @@ func TestAMissingLoginIsToldOnceADay(t *testing.T) {
 
 // The preview reads a database it cannot write to.
 func TestThePreviewShowsWhatWouldChange(t *testing.T) {
+	t.Setenv("KARMAX_RECIPES_DIR", t.TempDir())
 	path := t.TempDir() + "/k.db"
 	s, err := store.New(path, zap.NewNop())
 	if err != nil {
@@ -290,5 +294,49 @@ func TestThePreviewShowsWhatWouldChange(t *testing.T) {
 	}
 	if strings.Contains(got, "/signed") || strings.Contains(got, "SECRET WORDS") {
 		t.Errorf("it shows too much:\n%s", got)
+	}
+}
+
+// A run that waited since before the switch keeps what woke it, and goes on
+// with it once the operator says so.
+func TestARunThatWaitedFromBeforeIsHeldWithItsResult(t *testing.T) {
+	rt, _ := parkedRig(t)
+	seen := make(chan circle.Circle, 1)
+	rt.loopkitLoops = map[string]loopkit.Loop{"l": {Name: "l", Run: func(ctx context.Context, kit loopkit.Kit) error {
+		res, err := kit.Await(ctx, "w", loopkit.AwaitSpec{Event: "deploy.done"})
+		if err == nil && res["title"] == "x" {
+			c, _ := circle.From(kit.(*loopKit).whose(ctx))
+			seen <- c
+		}
+		return err
+	}}}
+	if err := rt.store.ArmWaiter(store.Waiter{ID: "w1", ExecutionID: "e1", Loop: "l", Step: "w", EventKind: "deploy.done"}); err != nil {
+		t.Fatal(err)
+	}
+	rt.resolveWaiters(t.Context(), "deploy.done", map[string]any{"title": "x"})
+	time.Sleep(100 * time.Millisecond)
+	if got := parkedKinds(t, rt); got != "timer job task wait" || len(seen) != 0 {
+		t.Fatalf("parked %q, ran %d", got, len(seen))
+	}
+	if err := rt.unpark(Parked{Kind: parkedWait, ID: "w1"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case c := <-seen:
+		if !c.Own() {
+			t.Errorf("it goes on as %q", c.Kind)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("it does not go on")
+	}
+}
+
+func TestATriggersOwnFieldsCannotBePosted(t *testing.T) {
+	gateOn(t)
+	evt := bus.NewEvent("form.sent", "", map[string]any{"event_kind": "timer.fired", bus.PayloadRun: `{"circle":"x"}`,
+		bus.PayloadCause: "operator"}).By(bus.CauseNobody)
+	k := &loopKit{rt: &KarmaxRuntime{log: zap.NewNop()}, loopName: "l", trigger: eventTrigger(evt)}
+	if _, waited := k.waited(); waited || k.triggerKind() != "form.sent" || k.circle().Kind != circle.Unknown {
+		t.Errorf("kind %q, circle %q", k.triggerKind(), k.circle().Kind)
 	}
 }

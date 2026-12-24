@@ -194,6 +194,7 @@ func (rt *KarmaxRuntime) startLoopkitLoops(ctx context.Context) {
 				for pk, pv := range evt.Payload {
 					payload[pk] = pv
 				}
+				markTriggerCause(evt, payload)
 				return rt.deliverToLoops(ctx, []string{name},
 					loopkit.Trigger{Kind: loopkit.TriggerWebhook, Payload: payload})
 			})
@@ -563,7 +564,11 @@ type loopKit struct {
 // to need it next.
 var _ loopkit.Kit = (*loopKit)(nil)
 
-func (k *loopKit) Trigger() loopkit.Trigger { return k.trigger }
+func (k *loopKit) Trigger() loopkit.Trigger {
+	t := k.trigger
+	t.Payload = bus.Fields(t.Payload) // a loop reads a webhook's body where it always was
+	return t
+}
 
 func (k *loopKit) Ask(ctx context.Context, prompt string) (string, error) {
 	return k.AskWithTools(ctx, prompt, nil)
@@ -579,7 +584,7 @@ func (k *loopKit) Observe(ctx context.Context, prompt string) (string, error) {
 func (k *loopKit) AskWithTools(ctx context.Context, prompt string, lent []tools.Tool) (string, error) {
 	task := prompt
 	prompt = k.withIdentity(prompt)
-	ctx = k.whose(ctx)
+	ctx = k.whose(memory.WithSource(ctx, k.source()))
 	ag, ok := k.rt.agents.Get(k.agentID)
 	if !ok || ag == nil {
 		return "", fmt.Errorf("agent %q unavailable", k.agentID)
@@ -699,7 +704,7 @@ func (k *loopKit) harnessWith(ctx context.Context, spec loopkit.HarnessSpec, tas
 		// with minutes of the run left only buys a retry of the same work.
 		Timeout: harnessBudget(ctx),
 		Task:    task, Question: task == ""}
-	ctx = k.whose(ctx)
+	ctx = k.whose(memory.WithSource(ctx, k.source()))
 	res, err := tool.Execute(ctx, map[string]any{
 		"prompt": spec.Prompt, "session_id": spec.SessionID,
 		"working_dir": spec.WorkingDir, "ephemeral": spec.Ephemeral,
@@ -778,11 +783,14 @@ func (k *loopKit) Remember(fact string) error {
 // timer or a retry started is as that event says, and nobody's if it says
 // nothing.
 func (k *loopKit) source() memory.Source {
+	if r, ok := k.waited(); ok {
+		return r.Source
+	}
 	switch k.trigger.Kind {
 	case loopkit.TriggerSchedule, loopkit.TriggerManual, "":
 		return memory.Internal(k.loopName)
 	}
-	evt := bus.Event{Kind: k.triggerKind(), Payload: k.trigger.Payload}
+	evt := k.triggerEvent()
 	s := memory.SourceOf(evt)
 	if evt.Kind == bus.EventCommsMessage {
 		s.Operator = k.inOperatorsOwnChat() && k.triggerFromOperator()

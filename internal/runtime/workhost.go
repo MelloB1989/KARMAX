@@ -272,7 +272,7 @@ func (rt *KarmaxRuntime) wakeAgent(id, job, prompt, about string) error {
 	ev := bus.NewEvent(bus.EventScheduledJob, rt.loopDefaultAgent, map[string]any{
 		"job_id": job, "job_name": job, "agent_id": rt.loopDefaultAgent,
 		"payload": map[string]any{"loop": job, "prompt": prompt + "\n\n" + safety.Fence("KARMAX's own records", about)},
-	})
+	}).By(bus.CauseSetter)
 	if id != "" {
 		ev.ID = id
 	}

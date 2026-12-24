@@ -104,12 +104,12 @@ func TestEveryModelStartPassesTheGate(t *testing.T) {
 			for _, decl := range f.Decls {
 				fn, ok := decl.(*ast.FuncDecl)
 				if !ok {
-					if starts, _ := calls(decl); starts {
+					if starts, _ := callsIn(f, decl); starts {
 						t.Errorf("%s: a program is run outside a function", rel)
 					}
 					continue
 				}
-				starts, called := calls(fn)
+				starts, called := callsIn(f, fn)
 				asks := slices.Contains(called, "circle.Allow")
 				if asks {
 					gated = append(gated, rel+" "+fn.Name.Name)
@@ -155,6 +155,44 @@ func checkImports(t *testing.T, rel string, f *ast.File) {
 
 // calls are the functions n calls, and whether it runs a program.
 func calls(n ast.Node) (runs bool, names []string) {
+	f, _ := n.(*ast.File)
+	return callsIn(f, n)
+}
+
+// harmless is what os/exec has that starts nothing.
+var harmless = map[string]bool{"LookPath": true, "ErrNotFound": true, "ErrDot": true, "ErrWaitDelay": true, "Error": true, "ExitError": true}
+
+// starters are the functions of other packages that run a program.
+var starters = map[string][]string{
+	"os":                    {"StartProcess"},
+	"syscall":               {"Exec", "ForkExec", "StartProcess", "Syscall", "Syscall6", "RawSyscall", "RawSyscall6"},
+	"golang.org/x/sys/unix": {"Exec", "Syscall", "Syscall6", "RawSyscall", "RawSyscall6"},
+	"github.com/MelloB1989/karmax/internal/safety": {"Command"},
+}
+
+// callsIn reads n, a part of f, whose imports say what a name stands for.
+func callsIn(f *ast.File, n ast.Node) (runs bool, names []string) {
+	pkgs, dots := map[string]string{}, []string{}
+	if f != nil {
+		for _, im := range f.Imports {
+			p := strings.Trim(im.Path.Value, "\"`")
+			name := p[strings.LastIndexByte(p, '/')+1:]
+			if im.Name != nil {
+				name = im.Name.Name
+			}
+			if name == "." {
+				dots = append(dots, p)
+			}
+			pkgs[name] = p
+		}
+	}
+	starts := func(pkg, name string) bool {
+		if pkg == "os/exec" {
+			return ast.IsExported(name) && !harmless[name]
+		}
+		return slices.Contains(starters[pkg], name)
+	}
+	pointers := map[ast.Node]bool{} // *exec.Cmd is a type, and makes none
 	ast.Inspect(n, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.CallExpr:
@@ -168,16 +206,15 @@ func calls(n ast.Node) (runs bool, names []string) {
 				}
 				names = append(names, name)
 			}
-		case *ast.CompositeLit:
-			if sel, ok := x.Type.(*ast.SelectorExpr); ok {
-				if id, ok := sel.X.(*ast.Ident); ok && id.Name == "exec" && sel.Sel.Name == "Cmd" {
-					runs = true
-				}
-			}
+		case *ast.StarExpr:
+			pointers[x.X] = true
 		case *ast.SelectorExpr: // named, not only called: it may be kept in a variable
-			if id, ok := x.X.(*ast.Ident); ok {
-				switch id.Name + "." + x.Sel.Name {
-				case "exec.Command", "exec.CommandContext", "safety.Command", "os.StartProcess", "syscall.Exec":
+			if id, ok := x.X.(*ast.Ident); ok && !(pointers[x] && x.Sel.Name == "Cmd") && starts(pkgs[id.Name], x.Sel.Name) {
+				runs = true
+			}
+		case *ast.Ident:
+			for _, p := range dots {
+				if p == "os/exec" && !pointers[x] && (x.Name == "Command" || x.Name == "CommandContext" || x.Name == "Cmd") || p != "os/exec" && starts(p, x.Name) {
 					runs = true
 				}
 			}
@@ -185,4 +222,94 @@ func calls(n ast.Node) (runs bool, names []string) {
 		return true
 	})
 	return runs, names
+}
+
+// Functions that hand on an event somebody else made, who said its cause.
+var handsOn = map[string]bool{
+	"internal/bus/bus.go Publish":         true,
+	"internal/agent/latereply.go publish": true,
+}
+
+// What makes an event with its cause.
+var saysCause = map[string]bool{"BusEvent": true, "EventFor": true, "backgroundTurnEvent": true}
+
+// Whoever publishes an event says who caused it, or it is nobody's.
+func TestEveryPublishSaysWhoCausedIt(t *testing.T) {
+	root, seen := filepath.Join("..", ".."), 0
+	for _, dir := range []string{"internal", "cmd", "pkg"} {
+		err := filepath.WalkDir(filepath.Join(root, dir), func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+				return err
+			}
+			rel, _ := filepath.Rel(root, p)
+			f, err := parser.ParseFile(token.NewFileSet(), p, nil, 0)
+			if err != nil {
+				return err
+			}
+			for _, decl := range f.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok {
+					continue
+				}
+				if saysCause[fn.Name.Name] && !says(fn) {
+					t.Errorf("%s: %s makes an event and does not say its cause", rel, fn.Name.Name)
+				}
+				made := map[string]bool{} // variables set to an event with its cause
+				ast.Inspect(fn, func(n ast.Node) bool {
+					if as, ok := n.(*ast.AssignStmt); ok && len(as.Rhs) == 1 {
+						if id, ok := as.Lhs[0].(*ast.Ident); ok && says(as.Rhs[0]) {
+							made[id.Name] = true
+						}
+					}
+					return true
+				})
+				ast.Inspect(fn, func(n ast.Node) bool {
+					call, ok := n.(*ast.CallExpr)
+					if !ok || len(call.Args) != 1 {
+						return true
+					}
+					sel, ok := call.Fun.(*ast.SelectorExpr)
+					if !ok || sel.Sel.Name != "Publish" && sel.Sel.Name != "publish" {
+						return true
+					}
+					seen++
+					id, _ := call.Args[0].(*ast.Ident)
+					if !says(call.Args[0]) && !(id != nil && made[id.Name]) && !handsOn[filepath.ToSlash(rel)+" "+fn.Name.Name] && !sourceEvents(filepath.ToSlash(rel), f) {
+						t.Errorf("%s: %s publishes an event and does not say who caused it: use Event.By", rel, fn.Name.Name)
+					}
+					return true
+				})
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if seen < 25 {
+		t.Fatalf("only %d places were seen to publish", seen)
+	}
+}
+
+// sourceEvents reports a file that publishes sources.Events, which BusEvent
+// makes bus events of: it does not even import the bus' NewEvent.
+func sourceEvents(rel string, f *ast.File) bool {
+	if rel == "internal/resources/watch.go" {
+		return true
+	}
+	_, called := callsIn(f, f)
+	return strings.HasPrefix(rel, "internal/sources/") && !slices.Contains(called, "bus.NewEvent")
+}
+
+func says(n ast.Node) (ok bool) {
+	ast.Inspect(n, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.SelectorExpr:
+			ok = ok || x.Sel.Name == "By" || saysCause[x.Sel.Name]
+		case *ast.Ident:
+			ok = ok || saysCause[x.Name]
+		}
+		return true
+	})
+	return ok
 }

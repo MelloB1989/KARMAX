@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"go.uber.org/zap"
@@ -28,7 +29,7 @@ func (rt *KarmaxRuntime) startWaiters(ctx context.Context) {
 	// Every kind, because what a recipe waits on is decided when it runs, not
 	// when the daemon starts.
 	rt.bus.Consume(ctx, bus.SubWaiters, nil, func(_ context.Context, evt bus.Event) error {
-		rt.resolveWaiters(ctx, string(evt.Kind), evt.Payload)
+		rt.resolveWaiters(ctx, string(evt.Kind), bus.Fields(evt.Payload))
 		return nil
 	})
 
@@ -93,6 +94,13 @@ func (rt *KarmaxRuntime) sweepWaiters(ctx context.Context) {
 // Attempt 2 is what makes executionFor reuse the stored execution id, which is
 // what makes the replay skip every step that already finished.
 func (rt *KarmaxRuntime) resumeWaiter(ctx context.Context, w store.Waiter, payload map[string]any) {
+	if circle.Gated() && w.Circle == "" {
+		// From before the switch. It has its result and stays parked (parked.go).
+		if _, err := rt.store.SetWaiterCircle(w.ID, "", store.WaiterHeld); err != nil {
+			rt.log.Error("could not park a run that waited", zap.String("loop", w.Loop), zap.Error(err))
+		}
+		return
+	}
 	l, found := rt.loopkitLoops[w.Loop]
 	if !found {
 		rt.log.Warn("a waiter names a loop that is no longer installed",
@@ -105,6 +113,9 @@ func (rt *KarmaxRuntime) resumeWaiter(ctx context.Context, w store.Waiter, paylo
 	}
 	trigger.Payload["event_kind"] = w.EventKind
 	trigger.Payload["resumed"] = true
+	if circle.Gated() {
+		trigger.Payload[bus.PayloadRun] = w.Circle
+	}
 	go rt.runLoopOn(ctx, l, trigger, 2, w.ExecutionID)
 }
 

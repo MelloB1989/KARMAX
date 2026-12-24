@@ -1930,7 +1930,7 @@ func (rt *KarmaxRuntime) publishCritical(agentID, message string, fields map[str
 	for k, v := range fields {
 		payload[k] = v
 	}
-	rt.bus.Publish(bus.NewEvent(bus.EventSystemCritical, agentID, payload))
+	rt.bus.Publish(bus.NewEvent(bus.EventSystemCritical, agentID, payload).By(bus.CauseRecord))
 }
 
 func (rt *KarmaxRuntime) printBanner() {

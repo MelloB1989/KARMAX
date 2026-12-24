@@ -148,7 +148,7 @@ func (t *ClaudeCodeTool) runDelegation(jobID string, input map[string]any, promp
 	if t.Publish == nil {
 		return
 	}
-	evt := bus.NewEvent(bus.EventDelegationDone, t.AgentID, payload)
+	evt := bus.NewEvent(bus.EventDelegationDone, t.AgentID, payload).By(bus.CauseSetter)
 	evt.ID = DelegationEventID(jobID)
 	if err := t.Publish(evt); err != nil {
 		// The work happened; only the announcement failed. The row stays open,

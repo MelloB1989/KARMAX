@@ -185,7 +185,7 @@ func (t *SubagentTool) start(caller context.Context, task string, announce bool,
 		} else {
 			payload["status"], payload["output"] = "completed", answer
 		}
-		_ = t.Publish(bus.NewEvent(bus.EventDelegationDone, t.AgentID, circle.Carry(ctx, payload)))
+		_ = t.Publish(bus.NewEvent(bus.EventDelegationDone, t.AgentID, circle.Carry(ctx, payload)).By(bus.CauseSetter))
 	}()
 }
 

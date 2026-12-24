@@ -189,7 +189,7 @@ func backgroundTurnEvent(key, kind string, t harness.Turn) bus.Event {
 	if t.Err != nil {
 		payload["error"] = t.Err.Error()
 	}
-	return bus.NewEvent(bus.EventHarnessBackgroundTurn, strings.TrimPrefix(key, "agent:"), payload)
+	return bus.NewEvent(bus.EventHarnessBackgroundTurn, strings.TrimPrefix(key, "agent:"), payload).By(bus.CauseRecord)
 }
 
 // harnessPolicies turns the configured kinds into the supervisor's policies.
@@ -222,7 +222,7 @@ func (rt *KarmaxRuntime) auditHarnessTool(sessionKey string, tc harness.ToolCall
 		"tool":    "harness:" + tc.Name,
 		"session": sessionKey,
 		"command": tc.Command,
-	}))
+	}).By(bus.CauseRecord))
 }
 
 // WorkActorEnv tells `karmax work` which session runs it, as "kind:session".

@@ -174,6 +174,11 @@ func refuse(ctx context.Context, who memory.Asker, closed bool, name string, inp
 		}
 	}
 	people := r.People && answersAnother(who)
+	if people {
+		if why := unbound(who, base, input); why != "" {
+			return why
+		}
+	}
 	const theirs = "this session does not answer the operator now"
 	switch classes[base] {
 	case ReadsForAsker, Open:
@@ -268,7 +273,21 @@ const startsRefusal = "this tool can start code, a model or a session, so it is 
 
 // OfferedTool is Offered for a tool that says it starts nothing; no other is
 // shown to somebody else.
-func OfferedTool(m tools.ToolManifest) bool { return m.StartsNothing && Offered(m.Name) }
+func OfferedTool(m tools.ToolManifest) bool {
+	if !m.StartsNothing || !Offered(m.Name) {
+		return false
+	}
+	return !current().People || lifted(m.Name) || bound(m)
+}
+
+// lifted reports a tool the operator opened to others by name, in for_others.tools.
+func lifted(name string) bool {
+	base, account := split(name)
+	return slices.ContainsFunc(current().Tools, func(l string) bool {
+		b, a := split(l)
+		return b == base && (a == "" || a == account)
+	})
+}
 
 // Offered reports whether a session that answers only somebody other than the
 // operator is shown the tool at all: one that some call of it could pass. What

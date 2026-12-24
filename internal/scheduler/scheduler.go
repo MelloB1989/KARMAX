@@ -228,7 +228,7 @@ func EventFor(j ScheduledJob) bus.Event {
 		"job_name": j.Name,
 		"agent_id": j.AgentID,
 		"payload":  j.Payload,
-	})
+	}).By(bus.CauseSetter)
 }
 
 func (s *Scheduler) fireJob(id string) {

@@ -149,7 +149,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		bus.PayloadSenderVerified: h.cfg.Secret != "",
 		"sender_unverified":       h.cfg.Secret == "",
-	})); err != nil {
+	}).By(bus.Signed(h.cfg.Secret != ""))); err != nil {
 		h.log.Error("tracker event could not be recorded",
 			zap.String("source", n.Source), zap.Error(err))
 	}

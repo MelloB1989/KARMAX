@@ -31,7 +31,7 @@ import (
 
 // Parked is one piece of stored work that does not say whose it is.
 type Parked struct {
-	Kind  string // parkedTimer, parkedJob, parkedTask or parkedDelegation
+	Kind  string // one of the kinds below
 	ID    string
 	Title string // one line, for the operator
 }
@@ -41,6 +41,7 @@ const (
 	parkedJob        = "job"
 	parkedTask       = "task"
 	parkedDelegation = "delegation"
+	parkedWait       = "wait"
 
 	parkedGroup, parkedKey = "parked", "list"
 	// parkedShown is how many one list shows. A yes covers only what was shown.
@@ -117,6 +118,13 @@ func ParkedIn(s *store.Store) ([]Parked, error) {
 				out = append(out, Parked{parkedTask, t.ID, line})
 			}
 		}
+	}
+	waits, err := s.UnclaimedWaiters()
+	if err != nil {
+		return nil, err
+	}
+	for _, w := range waits {
+		out = append(out, Parked{parkedWait, w.ID, "the loop " + w.Loop + ", which waits for " + parkedLine(w.EventKind)})
 	}
 	return out, nil
 }
@@ -503,6 +511,28 @@ func (rt *KarmaxRuntime) unpark(p Parked) error {
 				j.Payload = circle.Carry(ctx, j.Payload)
 				return rt.scheduler.AddJob(j)
 			}
+		}
+	case parkedWait:
+		waits, err := rt.store.UnclaimedWaiters()
+		if err != nil {
+			return err
+		}
+		for _, w := range waits {
+			if w.ID != p.ID {
+				continue
+			}
+			was := w.Circle
+			raw, _ := json.Marshal(waitedRun{Circle: circle.Stored(ctx), Source: memory.Internal(w.Loop)})
+			w.Circle = string(raw)
+			if ok, err := rt.store.SetWaiterCircle(w.ID, was, w.Circle); err != nil || !ok {
+				return errors.Join(err, errParkedGone)
+			}
+			if was == store.WaiterHeld {
+				var result map[string]any
+				_ = json.Unmarshal([]byte(w.ResultJSON), &result)
+				rt.resumeWaiter(rt.workCtx(), w, result)
+			}
+			return nil
 		}
 	case parkedTask, parkedDelegation:
 		found, err := rt.store.SetTaskCircle(p.ID, circle.Stored(ctx))

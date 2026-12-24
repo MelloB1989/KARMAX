@@ -18,15 +18,18 @@ type Waiter struct {
 	CreatedAt                                                 time.Time
 	ResolvedAt                                                *time.Time
 	ResultJSON                                                string
+	// Circle is whose the waiting run is, as the runtime writes it; empty with
+	// KARMAX_PEOPLE off, and on waits from before.
+	Circle string
 }
 
-const waiterColumns = `id, execution_id, loop, step, case_id, event_kind, match_json, expires_at, created_at, resolved_at, result_json`
+const waiterColumns = `id, execution_id, loop, step, case_id, event_kind, match_json, expires_at, created_at, resolved_at, result_json, circle`
 
 func scanWaiter(row rowScanner) (Waiter, error) {
 	var w Waiter
 	var expiresAt, resolvedAt sql.NullTime
 	if err := row.Scan(&w.ID, &w.ExecutionID, &w.Loop, &w.Step, &w.CaseID, &w.EventKind, &w.MatchJSON,
-		&expiresAt, &w.CreatedAt, &resolvedAt, &w.ResultJSON); err != nil {
+		&expiresAt, &w.CreatedAt, &resolvedAt, &w.ResultJSON, &w.Circle); err != nil {
 		return Waiter{}, err
 	}
 	if expiresAt.Valid {
@@ -58,10 +61,10 @@ func (s *Store) ArmWaiter(w Waiter) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.exec(`
-INSERT INTO waiters (id, execution_id, loop, step, case_id, event_kind, match_json, expires_at, created_at, resolved_at, result_json)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '')
+INSERT INTO waiters (id, execution_id, loop, step, case_id, event_kind, match_json, expires_at, created_at, resolved_at, result_json, circle)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', ?)
 ON CONFLICT(execution_id, step) DO NOTHING`,
-		w.ID, w.ExecutionID, w.Loop, w.Step, w.CaseID, w.EventKind, w.MatchJSON, w.ExpiresAt, w.CreatedAt)
+		w.ID, w.ExecutionID, w.Loop, w.Step, w.CaseID, w.EventKind, w.MatchJSON, w.ExpiresAt, w.CreatedAt, w.Circle)
 	return err
 }
 
@@ -181,4 +184,41 @@ WHERE resolved_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?`,
 		out[i].ResultJSON = timeoutResult
 	}
 	return out, nil
+}
+
+// WaiterHeld is the circle of a wait that ended before anybody said whose the
+// run is: it has its result and goes on once the operator says so.
+const WaiterHeld = "held"
+
+// UnclaimedWaiters are the waits of runs that do not say whose they are.
+func (s *Store) UnclaimedWaiters() ([]Waiter, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.query(`SELECT ` + waiterColumns + ` FROM waiters
+WHERE circle = 'held' OR (circle = '' AND resolved_at IS NULL) ORDER BY created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Waiter
+	for rows.Next() {
+		w, err := scanWaiter(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
+// SetWaiterCircle changes whose a waiting run is, if it still says was.
+func (s *Store) SetWaiterCircle(id, was, circle string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.exec(`UPDATE waiters SET circle = ? WHERE id = ? AND circle = ?`, circle, id, was)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }

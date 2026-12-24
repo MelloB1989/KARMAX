@@ -121,7 +121,7 @@ func (e Event) BusEvent(agentID string) bus.Event {
 	// its seen mark failed, or a crash between the two, is a no-op.
 	ev.ID = EventID(e)
 	ev.Meta = map[string]string{"source": e.Source, "account": e.Account}
-	return ev
+	return ev.By(bus.CauseSource)
 }
 
 // NoInbox is why a polling source has no full-inbox check: it has no inbox;

@@ -158,6 +158,7 @@ func eventTrigger(evt bus.Event) loopkit.Trigger {
 	if !evt.Timestamp.IsZero() {
 		payload[payloadEventAt] = evt.Timestamp.UTC().Format(time.RFC3339Nano)
 	}
+	markTriggerCause(evt, payload)
 	return loopkit.Trigger{Kind: loopkit.TriggerEvent, Payload: payload}
 }
 

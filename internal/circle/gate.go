@@ -208,6 +208,14 @@ func ofEvent(evt bus.Event, h Heard) Circle {
 	nobody := Circle{Kind: Unknown}
 	audience, _ := evt.Payload["audience"].(string)
 	signed, _ := evt.Payload[bus.PayloadSenderVerified].(bool)
+	switch evt.Cause() {
+	case bus.CauseOperator:
+		return TheOperator
+	case bus.CauseNobody, bus.CauseRecord:
+		return nobody
+	case bus.CauseSource:
+		return ofSource(evt, h, audience)
+	}
 	if _, posted := evt.Payload["_webhook"]; posted {
 		// A custom webhook, under whatever kind the operator gave it. The body
 		// is its poster's and is merged into the payload, so nothing it says of
@@ -250,16 +258,21 @@ func ofEvent(evt bus.Event, h Heard) Circle {
 			}
 			return nobody
 		}
-		// A source's own event: KARMAX fetched it and wrote the payload.
-		if ownInboxChannel(named) {
-			return TheOperator
-		}
-		return ofChat(h.Source, audience, false)
+		return ofSource(evt, h, audience)
 	}
 	if _, route := evt.Payload["webhook_id"]; route && signed {
 		return TheOperator // a route that publishes under a kind of its own
 	}
 	return nobody
+}
+
+// ofSource is the circle of a source's own event: KARMAX fetched it and wrote
+// the payload.
+func ofSource(evt bus.Event, h Heard, audience string) Circle {
+	if named, _ := evt.Payload["source"].(string); ownInboxChannel(named) {
+		return TheOperator
+	}
+	return ofChat(h.Source, audience, false)
 }
 
 func shared(audience string) bool {

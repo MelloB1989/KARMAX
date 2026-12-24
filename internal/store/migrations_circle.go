@@ -5,6 +5,7 @@ package store
 // this says that the operator's own work made it.
 var circleMigrations = []string{
 	`ALTER TABLE tasks ADD COLUMN circle TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE waiters ADD COLUMN circle TEXT NOT NULL DEFAULT ''`,
 }
 
 func init() { migrations = append(migrations, circleMigrations...) }

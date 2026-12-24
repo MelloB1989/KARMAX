@@ -7,8 +7,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/config"
+	"github.com/MelloB1989/karmax/internal/recipes"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 )
@@ -47,22 +49,33 @@ func PreviewPeople(w io.Writer, s *store.Store, cfg *config.KarmaxConfig, loops 
 		fmt.Fprintln(w, "  "+p.Title)
 	}
 
-	fmt.Fprintln(w, "\nLoops that a message or a webhook starts. Such a run is for whoever caused it, without your tools and memory:")
+	ends, err := s.ListWebhookEndpoints()
+	if err != nil {
+		return err
+	}
+	for _, r := range recipes.LoadAll(recipes.Dir()) {
+		if r.Recipe != nil {
+			loops = append(loops, loopkit.Loop{Name: "recipe:" + r.Recipe.Name, Webhook: r.Recipe.On.Webhook, Events: []string{r.Recipe.On.Event}})
+		}
+	}
+	fmt.Fprintln(w, "\nLoops and recipes that an event starts, and whose such a run is. REFUSED: its steps run, but it can ask no model:")
 	none := true
 	for _, l := range loops {
 		if l.Webhook != "" {
 			none = false
-			fmt.Fprintf(w, "  %s: webhook %s has no signature, so its runs can use no model\n", l.Name, l.Webhook)
+			fmt.Fprintf(w, "  %s: webhook %s: REFUSED, nothing checks who posts to it\n", l.Name, l.Webhook)
 		}
-		if len(l.Events) > 0 {
-			none = false
-			fmt.Fprintf(w, "  %s: on %s\n", l.Name, strings.Join(l.Events, ", "))
+		for _, kind := range l.Events {
+			if kind != "" {
+				none = false
+				fmt.Fprintf(w, "  %s: on %s: %s\n", l.Name, kind, previewKind(kind, ends))
+			}
 		}
 	}
 	if none {
 		fmt.Fprintln(w, "  none")
 	}
-	fmt.Fprintln(w, "  Not looked at: loops installed as signed modules, and recipes. Loops on a schedule stay yours.")
+	fmt.Fprintln(w, "  Loops on a schedule stay yours. Not looked at: loops installed as signed modules.")
 
 	fmt.Fprintln(w, "\nWebhooks without a checked signature or secret. They are received, but no agent answers them:")
 	none = true
@@ -71,10 +84,6 @@ func PreviewPeople(w io.Writer, s *store.Store, cfg *config.KarmaxConfig, loops 
 			none = false
 			fmt.Fprintln(w, "  "+r.Path)
 		}
-	}
-	ends, err := s.ListWebhookEndpoints()
-	if err != nil {
-		return err
 	}
 	for _, e := range ends {
 		if e.Enabled && e.Secret == "" {
@@ -86,6 +95,24 @@ func PreviewPeople(w io.Writer, s *store.Store, cfg *config.KarmaxConfig, loops 
 		fmt.Fprintln(w, "  none")
 	}
 	return nil
+}
+
+// recordKinds are published with bus.CauseRecord: anybody may have caused them.
+var recordKinds = []string{"agent.", "tool.", "comms.sent", "comms.approval_decision", "system.critical", "harness.", "memory.", EventCaseStateChanged}
+
+func previewKind(kind string, ends []store.WebhookEndpoint) string {
+	if kind == string(bus.EventCommsMessage) || kind == string(bus.EventWebhookFired) || kind == string(gchatMessageKind) {
+		return "whoever wrote it, in that chat; yours only for your own direct message or inbox"
+	}
+	if slices.ContainsFunc(recordKinds, func(p string) bool { return strings.HasPrefix(kind, p) }) {
+		return "REFUSED, KARMAX's own records do not say who caused them"
+	}
+	for _, e := range ends {
+		if e.Enabled && e.EventKind == kind && e.Secret == "" {
+			return "REFUSED, the webhook " + e.Slug + " has no secret"
+		}
+	}
+	return "yours, if its delivery is signed"
 }
 
 func previewOperatorChats(cfg *config.KarmaxConfig, getenv func(string) string) []operatorChannel {

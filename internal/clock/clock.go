@@ -134,5 +134,5 @@ func EventFor(t store.Timer) bus.Event {
 		AgentID:   t.AgentID,
 		Timestamp: time.Now(),
 		Payload:   payload,
-	}
+	}.By(bus.CauseSetter)
 }

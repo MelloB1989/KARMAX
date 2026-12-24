@@ -237,7 +237,7 @@ func (a *Agent) Start(ctx context.Context) error {
 
 	a.bus.Publish(bus.NewEvent(bus.EventAgentStarted, a.def.ID, map[string]any{
 		"name": a.def.Name,
-	}))
+	}).By(bus.CauseRecord))
 
 	a.persistSnapshot()
 	return nil
@@ -863,7 +863,7 @@ func (a *Agent) Stop() error {
 	a.status = StatusStopped
 	a.mu.Unlock()
 
-	a.bus.Publish(bus.NewEvent(bus.EventAgentStopped, a.def.ID, nil))
+	a.bus.Publish(bus.NewEvent(bus.EventAgentStopped, a.def.ID, nil).By(bus.CauseRecord))
 	a.persistSnapshot()
 	return nil
 }
@@ -1021,7 +1021,7 @@ func (a *Agent) panicked(evt bus.Event, r any) error {
 	a.mu.Unlock()
 	_ = a.bus.Publish(bus.NewEvent(bus.EventAgentFailed, a.def.ID, map[string]any{
 		"error": fmt.Sprintf("%v", r),
-	}))
+	}).By(bus.CauseRecord))
 	return err
 }
 
@@ -1034,7 +1034,7 @@ func (a *Agent) turnFailed(in turnInput, evt bus.Event, started time.Time, err e
 	_ = a.bus.Publish(bus.NewEvent(bus.EventAgentFailed, a.def.ID, map[string]any{
 		"error":              err.Error(),
 		"consecutive_errors": streak,
-	}))
+	}).By(bus.CauseRecord))
 	// One alert per restart, not one per error: the streak keeps climbing
 	// while a restart is in flight, and each of those errors used to publish
 	// its own identical critical.
@@ -1372,7 +1372,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			a.bus.Publish(bus.NewEvent(bus.EventToolCalled, a.def.ID, map[string]any{
 				"tool":  canonical,
 				"input": tc.Input,
-			}))
+			}).By(bus.CauseRecord))
 		}
 
 		// Delivery plumbing (not routing): if the model produced a reply but
@@ -1442,7 +1442,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		if len(in.events) > 1 {
 			payload["trigger_events"] = eventIDs(in.events)
 		}
-		a.bus.Publish(bus.NewEvent(bus.EventAgentMessage, a.def.ID, payload))
+		a.bus.Publish(bus.NewEvent(bus.EventAgentMessage, a.def.ID, payload).By(bus.CauseRecord))
 
 		a.persistSnapshot()
 		return nil
@@ -1481,7 +1481,7 @@ func (a *Agent) afterHandOff(in turnInput, evt bus.Event, prompt string, started
 	a.recordConversation(a.ctx, evt, prompt, res.Ack)
 	a.publish(bus.NewEvent(bus.EventAgentMessage, a.def.ID, map[string]any{
 		"response": res.Ack, "trigger_event": evt.ID, "task_id": res.TaskID, "handed_off": true,
-	}))
+	}).By(bus.CauseRecord))
 	a.deliverReport(in, evt, started, "")
 	a.persistSnapshot()
 	return nil
@@ -1760,7 +1760,7 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	for _, tc := range toolCalls {
 		a.bus.Publish(bus.NewEvent(bus.EventToolCalled, a.def.ID, map[string]any{
 			"tool": tools.CanonicalName(tc.Name), "input": tc.Input,
-		}))
+		}).By(bus.CauseRecord))
 	}
 
 	// Keep memory updated on every interaction.
@@ -1781,7 +1781,7 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	a.bus.Publish(bus.NewEvent(bus.EventAgentMessage, a.def.ID, map[string]any{
 		"response": response,
 		"source":   "api.chat",
-	}))
+	}).By(bus.CauseRecord))
 	a.persistSnapshot()
 
 	return response, toolCalls, nil
@@ -1824,7 +1824,7 @@ func (a *Agent) ExecuteTool(ctx context.Context, name string, input map[string]a
 				"tool":   t.Manifest().Name,
 				"input":  input,
 				"source": "api",
-			}))
+			}).By(bus.CauseRecord))
 			return a.executeRecorded(ctx, t, input)
 		}
 	}
@@ -2025,7 +2025,7 @@ func (a *Agent) publishCritical(message string, fields map[string]any) {
 	for k, v := range fields {
 		payload[k] = v
 	}
-	a.bus.Publish(bus.NewEvent(bus.EventSystemCritical, a.def.ID, payload))
+	a.bus.Publish(bus.NewEvent(bus.EventSystemCritical, a.def.ID, payload).By(bus.CauseRecord))
 }
 
 // handleEventLegacy is the original single-session event handler, used
@@ -2055,7 +2055,7 @@ func (a *Agent) handleEventLegacy(ctx context.Context, evt bus.Event, userPrompt
 	for _, tc := range toolCalls {
 		a.bus.Publish(bus.NewEvent(bus.EventToolCalled, a.def.ID, map[string]any{
 			"tool": tools.CanonicalName(tc.Name), "input": tc.Input,
-		}))
+		}).By(bus.CauseRecord))
 	}
 
 	// No auto-reply — LLM handles it via comms_send tool.
@@ -2065,7 +2065,7 @@ func (a *Agent) handleEventLegacy(ctx context.Context, evt bus.Event, userPrompt
 		"response":      response,
 		"trigger_event": evt.ID,
 		"tool_calls":    len(toolCalls),
-	}))
+	}).By(bus.CauseRecord))
 
 	a.persistSnapshot()
 	return nil
