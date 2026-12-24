@@ -322,6 +322,10 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 				done(nil)
 				continue
 			}
+			if Revisions() && msg.Revision.Kind == RevisionEdited && m.store != nil {
+				done(m.applyEdit(ch, msg))
+				continue
+			}
 			m.applyHeld(ch, &msg)
 			pending := InboundEventID(ch.ID(), msg.ID)
 			wasPending := false

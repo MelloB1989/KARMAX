@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
 )
 
@@ -24,6 +25,9 @@ type Revised struct {
 	Text string
 	By   string // who edited or deleted it
 	At   time.Time
+	// Author wrote the original, and Sent is when; zero when not known.
+	Author string
+	Sent   time.Time
 }
 
 // Reviser takes revisions. Revise is called once per edit or deletion that
@@ -135,7 +139,8 @@ func (m *Manager) admitRevision(ch Channel, msg Message) bool {
 		return false
 	}
 	key := ch.ID() + "/" + msg.Revision.Of
-	author, said, found := m.authorOf(ch, msg.ChannelID, msg.Revision.Of)
+	orig, found := m.originalOf(ch, msg.ChannelID, msg.Revision.Of)
+	author, said := orig.SenderID, orig.Content
 	if !found {
 		m.hold(key, msg)
 		log.Info("holding an edit or deletion until its message arrives")
@@ -154,7 +159,7 @@ func (m *Manager) admitRevision(ch Channel, msg Message) bool {
 		log.Info("dropped an edit or deletion older than one applied already, or after a deletion")
 		return false
 	}
-	m.tellReviser(ch, msg, msg.Revision.Kind, msg.Content, msg.Timestamp)
+	m.tellReviser(ch, msg, msg.Revision.Kind, msg.Content, msg.Timestamp, author, orig.CreatedAt)
 	return true
 }
 
@@ -188,7 +193,7 @@ func (m *Manager) applyHeld(ch Channel, msg *Message) {
 		orig.Metadata = map[string]any{"revision_of_id": h.Raw}
 	}
 	orig.Revision.Of = msg.ID
-	m.tellReviser(ch, orig, h.Kind, h.Text, h.At)
+	m.tellReviser(ch, orig, h.Kind, h.Text, h.At, msg.SenderID, msg.Timestamp)
 	switch h.Kind {
 	case RevisionEdited:
 		msg.Content = h.Text
@@ -236,19 +241,25 @@ func (m *Manager) newest(key string, kind RevisionKind, at time.Time) bool {
 	return true
 }
 
-// authorOf is who wrote a stored message, and what it says, found among
-// the chat's latest.
-func (m *Manager) authorOf(ch Channel, chat, id string) (author, said string, found bool) {
+// originalOf is a stored message, found among the chat's latest.
+func (m *Manager) originalOf(ch Channel, chat, id string) (store.StoredChannelMessage, bool) {
 	rows, err := m.store.ListChannelMessages(chat, revisionLookback)
 	if err != nil {
-		return "", "", false
+		return store.StoredChannelMessage{}, false
 	}
 	for _, r := range rows {
 		if r.ID == ch.ID()+"/"+id || r.ID == id {
-			return r.SenderID, r.Content, true
+			return r, true
 		}
 	}
-	return "", "", false
+	return store.StoredChannelMessage{}, false
+}
+
+// applyEdit gives the stored original its edited text, so later turns read
+// what it says now. An edit runs no turn of its own: it never answers,
+// approves or starts anything a second time.
+func (m *Manager) applyEdit(ch Channel, msg Message) error {
+	return m.store.BlankChannelMessage(msg.ChannelID, []string{ch.ID() + "/" + msg.Revision.Of, msg.Revision.Of}, msg.Content)
 }
 
 // mayRevise reports whether by may change author's message in chat: the
@@ -277,7 +288,7 @@ func (m *Manager) mayRevise(ch Channel, chat, author, by string) bool {
 }
 
 // tellReviser hands a revision on, if anyone takes them.
-func (m *Manager) tellReviser(ch Channel, msg Message, kind RevisionKind, text string, at time.Time) {
+func (m *Manager) tellReviser(ch Channel, msg Message, kind RevisionKind, text string, at time.Time, author string, sent time.Time) {
 	m.mu.RLock()
 	r := m.reviser
 	m.mu.RUnlock()
@@ -289,7 +300,7 @@ func (m *Manager) tellReviser(ch Channel, msg Message, kind RevisionKind, text s
 		id = raw
 	}
 	rev := Revised{Service: ch.Type(), Account: ch.ID(), Chat: msg.ChannelID, MessageID: id, Kind: kind,
-		By: msg.SenderID, At: at}
+		By: msg.SenderID, At: at, Author: author, Sent: sent}
 	if kind == RevisionEdited {
 		rev.Text = text
 	}
