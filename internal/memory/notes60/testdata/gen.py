@@ -4,6 +4,8 @@
     python3 gen.py open   > open.json
     python3 gen.py sealed > sealed/sealed.json
 
+The sealed half has been run more than once, so it no longer counts as unseen.
+
 Each world is its own pair of invented companies with their own names and
 values, drawn from the same kinds of event. Every note carries what a reader
 model, prompted with the numbered sentences of the note, may answer: the facts

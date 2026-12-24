@@ -14,7 +14,8 @@ The shape is that of ../../notes60, whose names and helpers it uses, with a few
 more fields: "said" is when a note was said, if not when it arrived, "ends" the
 day its fact ends, "away" the hours in which no model answers. A question may
 have "holds": what must not be told to be over. Written before the code it
-measures; the sealed half is not looked at while building.
+measures; the sealed half is not looked at while building. It has been run more
+than once since, so it no longer counts as unseen.
 
 All names, places, companies and values are invented.
 """

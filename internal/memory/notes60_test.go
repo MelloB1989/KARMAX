@@ -497,7 +497,8 @@ func scoreNotes60(t *testing.T, file string, mode FactsMode) n60Score {
 var n60Modes = map[string]FactsMode{"today": FactsOff, "rules": FactsTold, "mark": FactsMark}
 
 // TestNotes60 measures the open half of the made-up world. The sealed half is
-// read only with NOTES60_SEALED=1, once.
+// read only with NOTES60_SEALED=1. It has been run more than once since, so it
+// no longer counts as unseen.
 func TestNotes60(t *testing.T) {
 	file := "notes60/testdata/open.json"
 	if os.Getenv("NOTES60_SEALED") != "" {
