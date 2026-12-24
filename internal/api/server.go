@@ -1070,7 +1070,9 @@ func (s *Server) handleAnswerReview(w http.ResponseWriter, r *http.Request) {
 	}
 	about := mgr != nil
 	kept := "" // why memory did not change, when it should have
-	if about && (req.Resolution == "forgotten" || req.Resolution == "done" || req.Resolution == "dropped") {
+	// That a matter is done says nothing about how it is done.
+	keep := about && req.Resolution != "forgotten" && mgr.HoldsHowto(rv.TargetID)
+	if about && !keep && (req.Resolution == "forgotten" || req.Resolution == "done" || req.Resolution == "dropped") {
 		// Only when the handle names one fact — see ForgetFact. A staleness
 		// answer is not consent to erase a whole subject.
 		gone, err := mgr.ForgetFact(r.Context(), rv.TargetID)

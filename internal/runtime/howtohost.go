@@ -114,30 +114,39 @@ func (rt *KarmaxRuntime) taskHowto(ctx context.Context, t store.Task) string {
 	if rt.memory == nil || rt.cfg == nil || !memory.HowtosFromEnv() {
 		return ""
 	}
-	note := rt.memory.For(t.AgentID, defaultNamespace(rt.cfg)).HowtoNote(ctx, t.Title+"\n"+t.Goal, rt.howtoAsker(t))
+	who, known := rt.howtoAsker(t)
+	if !known {
+		return ""
+	}
+	note := rt.memory.For(t.AgentID, defaultNamespace(rt.cfg)).HowtoNote(ctx, t.Title+"\n"+t.Goal, who)
 	if note == "" {
 		return ""
 	}
 	return "\n\n" + note
 }
 
-// howtoAsker is who a task's result goes to: the operator, in the app or their
-// own chat, else the chat whose request it is.
-func (rt *KarmaxRuntime) howtoAsker(t store.Task) memory.Asker {
-	if t.ChannelID == "" || t.Target == "" || operatorsOwnChat(t.Target) {
-		return memory.TheOperator
+// howtoAsker is who a task's result goes to: the operator in their own chat,
+// else the chat whose request it is. A task with no chat is the operator's only
+// when its request is known to be: any turn can make a task, also one that a
+// stranger's message started.
+func (rt *KarmaxRuntime) howtoAsker(t store.Task) (who memory.Asker, known bool) {
+	if operatorsOwnChat(t.Target) {
+		return memory.TheOperator, true
 	}
 	if rt.store == nil || t.RequestID == "" {
-		return memory.Asker{}
+		return memory.Asker{}, false
+	}
+	if t.ChannelID == "" || t.Target == "" {
+		return rt.taskAsker(t)
 	}
 	turn, found, err := rt.store.AgentTurnByEvent(t.RequestID)
 	var evt bus.Event
 	if err != nil || !found || json.Unmarshal([]byte(turn.EventJSON), &evt) != nil {
-		return memory.Asker{}
+		return memory.Asker{}, false
 	}
 	src := memory.SourceOf(evt)
 	src.Operator = false // the result goes to a chat that is not theirs
-	return src.Asker()
+	return src.Asker(), true
 }
 
 // howtoNote is how the work a loop asks the agent for was done before. Not

@@ -953,6 +953,43 @@ func isHowto(e MemoryEntry) bool {
 	return strings.HasPrefix(e.ID, skillsTier+"/") || strings.HasPrefix(e.ID, outboxID) && slices.Contains(e.Tags, CategoryHowto)
 }
 
+// IsHowto reports a memory found that is a how-to.
+func IsHowto(e MemoryEntry) bool { return isHowto(e) }
+
+// HoldsHowto reports a handle that names a how-to, also one still queued.
+func (m *Manager) HoldsHowto(handle string) bool { return m.howtoAt(handle) != "" }
+
+// howtoAt is the document of the how-to a handle names, empty for none.
+func (m *Manager) howtoAt(handle string) string {
+	m.mu.Lock()
+	remote := m.remote
+	m.mu.Unlock()
+	if out := remote.outboxed(); out != nil {
+		if r, ok, err := out.byID(handle); err == nil && ok {
+			handle = r.Path
+		}
+	}
+	if path, _, _ := strings.Cut(handle, "#"); IsHowtoPath(path) {
+		return path
+	}
+	return ""
+}
+
+// HowtoNamed reports that text is the name of the how-to at a handle, and
+// nothing else.
+func (m *Manager) HowtoNamed(ctx context.Context, handle, text string) bool {
+	m.mu.Lock()
+	remote := m.remote
+	m.mu.Unlock()
+	path := m.howtoAt(handle)
+	if remote == nil || path == "" {
+		return false
+	}
+	doc, err := m.howtoNow(ctx, remote, path)
+	name := parseHowto(doc).Name
+	return err == nil && name != "" && foldKey(oneSpace(name)) == foldKey(oneSpace(text))
+}
+
 // howtosClosed reports that how-tos are to be kept from an asker though scopes
 // are not on: what they say steers what KARMAX does.
 func (m *Manager) howtosClosed(who Asker) bool { return HowtosFromEnv() && !who.Operator }

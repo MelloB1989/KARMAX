@@ -353,6 +353,9 @@ func (m *Manager) ForgetFact(ctx context.Context, handle string) (bool, error) {
 // appended as a new section, which is how every other fact reaches the file and
 // what makes the newer statement win over the older one it contradicts.
 func (m *Manager) Correct(ctx context.Context, handle, content string) (replaced bool, err error) {
+	if IsHowtoPath(handle) {
+		return false, refusedHowto("a how-to changes only by being told again as one")
+	}
 	if err := safety.CheckWrite(content); err != nil {
 		return false, err
 	}
@@ -374,6 +377,9 @@ func (m *Manager) Correct(ctx context.Context, handle, content string) (replaced
 		path, was, err := m.queuedTarget(ctx, remote, out, handle)
 		if err != nil {
 			return false, err
+		}
+		if IsHowtoPath(path) {
+			return false, refusedHowto("a how-to changes only by being told again as one")
 		}
 		if path != "" {
 			var hist *store.MemoryHistoryRow

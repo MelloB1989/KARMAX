@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/howto"
@@ -62,26 +63,37 @@ func TestATaskRoundStartsWithTheNoteOfWhoItIsFor(t *testing.T) {
 	if _, err := rt.store.StartAgentTurn(store.AgentTurn{ID: "t2", AgentID: "nexus", EventID: "e2", EventKind: string(own.Kind), EventJSON: string(raw)}); err != nil {
 		t.Fatal(err)
 	}
+	// Requests in the app: the operator's, and one not known to be theirs.
+	for id, operator := range map[string]bool{"r1": true, "r2": false} {
+		raw, _ = json.Marshal(agent.Request{ID: id, Kind: agent.RequestChat, Text: "deploy kestrel", Operator: operator})
+		if _, err := rt.store.StartAgentTurn(store.AgentTurn{ID: "t-" + id, AgentID: "nexus", EventID: id, EventKind: agent.RequestChat, EventJSON: string(raw)}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for name, c := range map[string]struct {
 		task store.Task
 		note bool
 	}{
-		"in the app":                {store.Task{}, true},
-		"in the operator's chat":    {store.Task{ChannelID: "main", Target: opChat}, true},
-		"for a team chat":           {store.Task{ChannelID: "main", Target: teamChat, RequestID: "e1"}, false},
-		"the operator's for a team": {store.Task{ChannelID: "main", Target: teamChat, RequestID: "e2"}, false},
-		"for a chat not known":      {store.Task{ChannelID: "main", Target: teamChat}, false},
+		"the operator's, in the app": {store.Task{RequestID: "r1"}, true},
+		"no chat, no request":        {store.Task{}, false},
+		"no chat, request unknown":   {store.Task{RequestID: "gone"}, false},
+		"no chat, somebody's":        {store.Task{RequestID: "r2"}, false},
+		"no chat, a team's message":  {store.Task{RequestID: "e1"}, false},
+		"in the operator's chat":     {store.Task{ChannelID: "main", Target: opChat}, true},
+		"for a team chat":            {store.Task{ChannelID: "main", Target: teamChat, RequestID: "e1"}, false},
+		"the operator's for a team":  {store.Task{ChannelID: "main", Target: teamChat, RequestID: "e2"}, false},
+		"for a chat not known":       {store.Task{ChannelID: "main", Target: teamChat}, false},
 	} {
 		c.task.AgentID, c.task.Title, c.task.Goal = "nexus", "Deploy Kestrel", "get it live"
 		if got := rt.taskHowto(context.Background(), c.task); strings.Contains(got, "Run make image") != c.note {
 			t.Errorf("%s: %q", name, got)
 		}
 	}
-	if who := rt.howtoAsker(store.Task{ChannelID: "main", Target: teamChat, RequestID: "e1"}); who.Operator || who.Conversation == "" {
+	if who, _ := rt.howtoAsker(store.Task{ChannelID: "main", Target: teamChat, RequestID: "e1"}); who.Operator || who.Conversation == "" {
 		t.Errorf("a team chat's task asks as %+v", who)
 	}
 	t.Setenv("KARMAX_MEMORY_SKILLS", "")
-	if got := rt.taskHowto(context.Background(), store.Task{AgentID: "nexus", Title: "Deploy Kestrel"}); got != "" {
+	if got := rt.taskHowto(context.Background(), store.Task{AgentID: "nexus", Title: "Deploy Kestrel", RequestID: "r1"}); got != "" {
 		t.Errorf("a note with the switch off: %q", got)
 	}
 }

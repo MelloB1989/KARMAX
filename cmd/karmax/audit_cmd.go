@@ -15,6 +15,7 @@ import (
 	"time"
 
 	gitloom "github.com/GitLoomHQ/gitloom-go/gitloom"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/spf13/cobra"
 )
 
@@ -429,6 +430,9 @@ func runAudit(ctx context.Context, o auditOptions) error {
 	}
 	var jobs []job
 	for _, p := range candidates {
+		if memory.IsHowtoPath(p) {
+			continue // a how-to changes only by being told again as one
+		}
 		m, err := client.Get(ctx, p, &gitloom.RecallOptions{Namespace: ns})
 		if err != nil || m == nil || strings.TrimSpace(m.Content) == "" {
 			continue
