@@ -93,6 +93,7 @@ func TestAYesToWhatWasCutNeedsItsCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	shown := ""
 	decide := func(p store.StoredProposal, said, decision string) bool {
 		t.Helper()
 		if _, err := s.DB().Exec("DELETE FROM proposals"); err != nil {
@@ -110,6 +111,13 @@ func TestAYesToWhatWasCutNeedsItsCode(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		if p.ID == shown {
+			q, err := s.GetProposal(p.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			keepShown(t, s, *q)
+		}
 		decided := false
 		tool := &proposalDecideTool{store: s, said: said, at: time.Now(), decide: func(string, string, string, string) error { decided = true; return nil }}
 		if _, err := tool.Execute(context.Background(), map[string]any{"id": p.ID, "decision": decision}); err != nil {
@@ -120,6 +128,9 @@ func TestAYesToWhatWasCutNeedsItsCode(t *testing.T) {
 	code := func(p store.StoredProposal) string { return approvalCode(builtin.ApprovalEvent(p, "")) }
 	short := longApproval("delete it")
 	short.Summary = ""
+	shown = short.ID
+	unrecorded := longApproval("delete it")
+	unrecorded.Summary = ""
 	off := longApproval("reply")
 	off.Floor = store.FloorOff
 	unknown := longApproval("reply")
@@ -138,6 +149,7 @@ func TestAYesToWhatWasCutNeedsItsCode(t *testing.T) {
 		"not known to be harmless": {unknown, "yes", "approve", false},
 		"a no needs none":          {longApproval("delete it"), "no", "reject", true},
 		"a short one":              {short, "yes", "approve", true},
+		"no record of it":          {unrecorded, "yes", "approve", false},
 		"cut and off the floor":    {off, "yes", "approve", false},
 	} {
 		if got := decide(tc.p, tc.said, tc.decision); got != tc.want {
@@ -192,6 +204,25 @@ func (c *chatOf) pending(id, action string, age time.Duration) store.StoredPropo
 		c.Fatal(err)
 	}
 	return *p
+}
+
+// raised is pending, with the record that it was sent whole when it was raised.
+func (c *chatOf) raised(id, action string, age time.Duration) store.StoredProposal {
+	c.Helper()
+	p := c.pending(id, action, age)
+	keepShown(c, c.db, p)
+	return p
+}
+
+func keepShown(t testing.TB, db *store.Store, p store.StoredProposal) {
+	t.Helper()
+	kept, err := json.Marshal(approvalShown{Code: approvalCode(shownEvent(p)), Whole: true, At: []time.Time{p.CreatedAt}})
+	if err == nil {
+		err = db.KVSet(approvalShownGroup, p.ID, string(kept), approvalShownFor)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (c *chatOf) says(p store.StoredProposal, said string) (approved bool, told string) {
@@ -278,7 +309,7 @@ func TestWhatWasShownWholeNeedsNoCode(t *testing.T) {
 func TestAYesIsToWhatWasShownLately(t *testing.T) {
 	c := newChat(t)
 	for i := range 20 {
-		c.pending(fmt.Sprint("old", i), "tidy", 40*24*time.Hour)
+		c.raised(fmt.Sprint("old", i), "tidy", 40*24*time.Hour)
 	}
 	rent := c.pending("rent", "pay 5", time.Hour)
 	c.m.handle(shownEvent(rent))
@@ -380,7 +411,7 @@ func TestListingShowsAFewAgain(t *testing.T) {
 	for i := range 5 {
 		c.pending(fmt.Sprint("p", i), strings.Repeat("x", mirrorBodyLimit+1), time.Hour)
 	}
-	c.pending("short", "x", time.Hour)
+	c.raised("short", "x", time.Hour)
 	list := func(tool *proposalListTool) string {
 		res, err := tool.Execute(context.Background(), map[string]any{})
 		if err != nil || res.IsError {
@@ -494,7 +525,7 @@ func TestAWorkChangeIsApprovedByAReplyToItsMessage(t *testing.T) {
 // One yes approves one thing.
 func TestAYesThatCouldBeToSeveralApprovesNone(t *testing.T) {
 	c := newChat(t)
-	rent, bucket := c.pending("rent", "pay 5", 2*time.Hour), c.pending("bucket", "delete it", time.Hour)
+	rent, bucket := c.raised("rent", "pay 5", 2*time.Hour), c.raised("bucket", "delete it", time.Hour)
 	approve := c.turn("yes", time.Now())
 	for _, p := range []store.StoredProposal{rent, bucket, rent} {
 		if told := approve(p); told == "" || strings.Contains(told, answerCode(p)) {
@@ -619,7 +650,7 @@ func TestWhatWaitedThroughTheUpgrade(t *testing.T) {
 	}
 	old.Close()
 
-	for id, plain := range map[string]bool{"at600": true, "at601": false} {
+	for _, id := range []string{"at600", "at601"} {
 		c := newChat(t)
 		if c.db, err = store.New(path, zap.NewNop()); err != nil {
 			t.Fatal(err)
@@ -637,16 +668,14 @@ func TestWhatWaitedThroughTheUpgrade(t *testing.T) {
 		if _, err := c.db.DB().Exec("UPDATE proposals SET status = 'pending', decided_at = NULL WHERE id = ?", id); err != nil {
 			t.Fatal(err)
 		}
-		if ok, told := c.says(*p, "yes"); ok != plain {
-			t.Errorf("%s: a plain yes approved %v, %s", id, ok, told)
+		if ok, told := c.says(*p, "yes"); ok {
+			t.Errorf("%s: a plain yes approved what nothing says was shown: %s", id, told)
 		}
-		if !plain {
-			if len(c.sent) != 1 || !strings.Contains(c.sent[0], p.ProposedAction) {
-				t.Fatalf("sent %q", c.sent)
-			}
-			if ok, told := c.says(*p, "yes "+answerCode(*p)); !ok {
-				t.Error(told)
-			}
+		if len(c.sent) != 1 || !strings.Contains(c.sent[0], p.ProposedAction) {
+			t.Fatalf("sent %q", c.sent)
+		}
+		if ok, told := c.says(*p, "yes "+answerCode(*p)); !ok {
+			t.Error(told)
 		}
 		c.db.Close()
 	}
@@ -654,7 +683,7 @@ func TestWhatWaitedThroughTheUpgrade(t *testing.T) {
 
 func TestAQuotedYesIsNoYes(t *testing.T) {
 	c := newChat(t)
-	p := c.pending("p1", "short", time.Hour)
+	p := c.raised("p1", "short", time.Hour)
 	for _, said := range []string{"> yes", "[replying to: yes, do it]", "[replying to: shall I?"} {
 		if ok, _ := c.says(p, said); ok {
 			t.Errorf("%q approved it", said)

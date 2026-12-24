@@ -151,12 +151,13 @@ func (s approvalShown) inMind(at time.Time) bool {
 	return slices.ContainsFunc(s.At, func(t time.Time) bool { return !t.After(at) && t.After(at.Add(-inMindFor)) })
 }
 
-// shownOf is what the operator was shown of an approval. One from before there
-// was a record of it was sent as it was raised, cut at mirrorBodyLimit, unless
-// it is off the hard floor.
+// shownOf is what the operator was shown of an approval. With no record of it,
+// from before there was one or because it could not be kept, nothing says that
+// they saw it, so it takes its code. It may have been sent when it was raised,
+// though, unless it is off the hard floor: a plain yes can have been meant for
+// it, and so is to nothing else.
 func shownOf(db *store.Store, p store.StoredProposal) (approvalShown, error) {
-	ev := shownEvent(p)
-	code := approvalCode(ev)
+	code := approvalCode(shownEvent(p))
 	kept, found, err := db.KVGet(approvalShownGroup, p.ID)
 	if err != nil {
 		return approvalShown{}, err
@@ -166,7 +167,7 @@ func shownOf(db *store.Store, p store.StoredProposal) (approvalShown, error) {
 		if p.Floor == store.FloorOff {
 			return approvalShown{Code: code}, nil
 		}
-		return approvalShown{Code: code, Whole: len(ev.Body) <= mirrorBodyLimit, At: []time.Time{p.CreatedAt}}, nil
+		return approvalShown{Code: code, At: []time.Time{p.CreatedAt}}, nil
 	}
 	if json.Unmarshal([]byte(kept), &s) != nil || s.Code != code {
 		return approvalShown{Code: code}, nil
@@ -254,9 +255,10 @@ func answerIn(db *store.Store, text string) (own, about string, err error) {
 
 // withoutCodes takes the answers to other approvals out of a text that is not
 // the operator's own: one that asks them to write such an answer would have
-// them approve what they are not reading about.
+// them approve what they are not reading about. The text comes back Plain: a
+// code can be hidden from this, and still be read, by what cannot be seen.
 func (m *operatorMirror) withoutCodes(text, of string) string {
-	if m.db == nil {
+	if text = comms.Plain(text); m.db == nil {
 		return text
 	}
 	waiting, err := m.db.OpenProposals(time.Now())
@@ -270,24 +272,14 @@ func (m *operatorMirror) withoutCodes(text, of string) string {
 		}
 	}
 	var b strings.Builder
-	for text != "" {
-		n := strings.IndexFunc(text, notInWord)
-		if n < 0 {
-			n = len(text)
+	for {
+		from, to, found := codeSpan(text, codes)
+		if !found {
+			return b.String() + text
 		}
-		if codes[strings.ToLower(text[:n])] {
-			b.WriteString("(removed)")
-		} else {
-			b.WriteString(text[:n])
-		}
-		text = text[n:]
-		if n = strings.IndexFunc(text, func(r rune) bool { return !notInWord(r) }); n < 0 {
-			n = len(text)
-		}
-		b.WriteString(text[:n])
-		text = text[n:]
+		b.WriteString(text[:from] + "(removed)")
+		text = text[to:]
 	}
-	return b.String()
 }
 
 // answerCode is the code a yes to a stored approval has to name.
@@ -319,9 +311,10 @@ func (m *operatorMirror) askWhich(first store.StoredProposal, open []store.Store
 			c, _ := changeOf(p)
 			what = c.change()
 		}
-		title, short := clipRunes(strings.TrimSpace(p.Title), 100), clipRunes(strings.Join(strings.Fields(what), " "), 200)
+		whole, what := strings.TrimSpace(comms.Plain(p.Title)), strings.Join(strings.Fields(comms.Plain(what)), " ")
+		title, short := clipRunes(whole, 100), clipRunes(what, 200)
 		b.WriteString("\n\n• " + m.withoutCodes(title+": "+short, ""))
-		if len(short) < len(what) || strings.TrimSpace(p.Summary) != "" {
+		if title != whole || short != what || strings.TrimSpace(p.Summary) != "" {
 			b.WriteString(" (more in the app)")
 		}
 		b.WriteString("\nyes " + answerCode(p))
@@ -681,6 +674,8 @@ func approvalCode(ev builtin.MirrorEvent) string {
 	return codeOf(ev.ProposalID, ev.Title, ev.Summary, ev.Action)
 }
 
+const codeLength = 5
+
 // codeOf is a short code for these texts, easy to read and to type.
 func codeOf(parts ...string) string {
 	const letters = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
@@ -688,7 +683,7 @@ func codeOf(parts ...string) string {
 	for _, p := range parts {
 		fmt.Fprintf(h, "%d:%s", len(p), p)
 	}
-	b := h.Sum(nil)[:5]
+	b := h.Sum(nil)[:codeLength]
 	for i := range b {
 		b[i] = letters[int(b[i])%len(letters)]
 	}

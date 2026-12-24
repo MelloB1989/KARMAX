@@ -1555,6 +1555,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 		rt.api.Stop()
 	}
 	rt.closeWasmLoops(context.Background())
+	rt.jev.Close()
 	rt.store.Close()
 
 	wg.Wait()

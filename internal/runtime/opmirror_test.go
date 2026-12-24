@@ -370,7 +370,10 @@ func TestProposalDecideGateAndExecution(t *testing.T) {
 		t.Fatal(id, err)
 	}
 	var gotID, gotDec, gotBy string
-	tool := &proposalDecideTool{store: s, decide: func(i, d, n, by string) error {
+	if p, _ := s.GetProposal(id); p != nil {
+		keepShown(t, s, *p)
+	}
+	tool := &proposalDecideTool{store: s, said: "yes", decide: func(i, d, n, by string) error {
 		gotID, gotDec, gotBy = i, d, by
 		return s.DecideProposalBy(i, "approved", n, by)
 	}}

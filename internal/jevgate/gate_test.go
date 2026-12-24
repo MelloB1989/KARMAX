@@ -203,6 +203,7 @@ func TestCallsAreCountedAfterALock(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		r.Close()
 		lock("BEGIN IMMEDIATE")
 		r.restart(tc.limits) // the limit outlives a restart meanwhile
 		at := time.Now()
@@ -233,6 +234,7 @@ func TestARefusedAccountStopsEveryUse(t *testing.T) {
 	if len(r.told) != 1 || r.told[0].Reason != NoCredits || !r.told[0].Until.IsZero() {
 		t.Fatalf("told %+v", r.told)
 	}
+	r.Close()
 	r.restart(Limits{})
 	r.clock.Add(pauseRefused + time.Second)
 	if err := r.call(Screening, 0, refused); err != nil { // the probe
@@ -437,5 +439,84 @@ func TestWhatFailsTogetherPausesOnce(t *testing.T) {
 	enter(1)[0].Done(t.Context(), nil, refused, false)
 	if len(r.told) == 0 || r.told[len(r.told)-1].Reason != NoCredits {
 		t.Errorf("told %+v", r.told)
+	}
+}
+
+// held is a rig on a file that another process holds until let is called.
+func held(t *testing.T, r *rig, path string) (let func()) {
+	t.Helper()
+	other, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { other.Close() })
+	c, err := other.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ExecContext(t.Context(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if _, err := c.ExecContext(t.Context(), "ROLLBACK"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// What is only in memory when KARMAX stops is written then.
+func TestClosingWritesWhatIsMissed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "k.db")
+	limits := Limits{Calls: 100}
+	r := &rig{t: t, st: worktest.Store(t, path), clock: worktest.NewClock()}
+	r.restart(limits)
+	r.made(Approval, 2)
+	let := held(t, r, path)
+	r.made(Approval, 30)
+	time.AfterFunc(200*time.Millisecond, let)
+	r.Close()
+	next := &rig{t: t, st: worktest.Store(t, path), clock: r.clock}
+	next.restart(limits)
+	if n := next.made(Approval, 200); n != 68 {
+		t.Errorf("%d calls after 32 of 100, want 68", n)
+	}
+	(*Gate)(nil).Close()
+	(&Gate{}).Close()
+}
+
+// A start after one that could not write begins at the last number written and
+// a tenth of the limit, for that day only; so does one after a crash.
+func TestAStartWithUnknownCountsTakesATenthForSpent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "k.db")
+	limits := Limits{Calls: 100}
+	r := &rig{t: t, st: worktest.Store(t, path), clock: worktest.NewClock()}
+	r.restart(limits)
+	r.made(Approval, 20)
+	r.Close()
+	r.restart(limits)
+	r.made(Approval, 1) // from here on it is not whole
+	next := &rig{t: t, st: worktest.Store(t, path), clock: r.clock}
+	let := held(t, r, path)
+	next.restart(limits)
+	if n := next.made(Approval, 200); n != 69 {
+		t.Errorf("%d calls while the database is held, want 100-21-10", n)
+	}
+	let()
+	next.Close()
+	next.restart(limits)
+	if n := next.made(Approval, 200); n != 10 {
+		t.Errorf("%d calls after all was written, want the 10 kept back", n)
+	}
+	next.restart(limits) // a crash
+	next.clock.Add(24 * time.Hour)
+	if n := next.made(Approval, 200); n != 100 {
+		t.Errorf("%d calls the day after", n)
+	}
+	next.restart(Limits{})
+	if err := next.call(Routing, 1, nil); !errors.Is(err, ErrLimit) {
+		t.Errorf("a caller's own ceiling after a crash: %v", err)
+	}
+	if err := next.call(Routing, 0, nil); err != nil {
+		t.Errorf("without a limit nothing is kept back: %v", err)
 	}
 }
