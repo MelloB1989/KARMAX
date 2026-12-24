@@ -374,6 +374,7 @@ func newToolCmd() *cobra.Command {
 	call.Flags().StringVar(&asMember, "as", "", "org member to act on behalf of, for per-user connectors (Google)")
 	call.Flags().StringVar(&turn, "turn", "", "call a tool granted to one running model turn (the token is given in that turn's prompt)")
 	cmd.AddCommand(call)
+	cmd.AddCommand(newToolMCPCmd())
 	return cmd
 }
 

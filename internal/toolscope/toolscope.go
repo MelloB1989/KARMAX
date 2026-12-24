@@ -244,3 +244,26 @@ func picksAccount(args any) bool {
 	}
 	return true
 }
+
+// Offered reports whether a session that answers only somebody other than the
+// operator is shown the tool at all: one that some call of it could pass. What
+// can only be refused to them (the operator's data, what cannot be cut to an
+// asker, a tool nobody classed) is not offered, so the model never sees it. A
+// call of an offered tool is still judged, input and all, by RefuseCall.
+func Offered(name string) bool {
+	r := current()
+	base, account := split(name)
+	for _, lifted := range r.Tools {
+		if b, a := split(lifted); b == base && (a == "" || a == account) {
+			return true
+		}
+	}
+	switch classes[base] {
+	case ReadsForAsker, Open, OneChat, SenderData:
+		return true
+	case OperatorData:
+		// Only a tool on an account the operator marked as the company's.
+		return account != "" && slices.ContainsFunc(r.SharedAccounts, func(s string) bool { return strings.EqualFold(strings.TrimSpace(s), account) })
+	}
+	return false
+}
