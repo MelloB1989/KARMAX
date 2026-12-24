@@ -12,6 +12,7 @@ import (
 // heldWork is what a worker's session was given, kept so that who may see
 // its screen is not read from the ledger again and again.
 type heldWork struct {
+	read    bool   // session and tasks are the ledger's
 	seq     uint64 // moves with each assignment
 	session string // whose tasks these are, "" for not read yet
 	tasks   []string
@@ -45,22 +46,23 @@ func (f *Fleet) heldChanged(worker string) {
 }
 
 // SessionTasks is the tasks a worker was given in a session. The ledger is
-// read once for a session, and again after each assignment.
+// read once for a session, and again after each assignment. A session
+// whose id is not known yet is "", and a fresh one starts anew (event).
 func (f *Fleet) SessionTasks(worker, session string) ([]string, error) {
 	f.mu.Lock()
 	h := f.held[worker]
 	f.mu.Unlock()
-	if session == "" {
-		return nil, nil
-	}
-	if h.session == session {
+	if h.read && h.session == session {
 		return h.tasks, nil
 	}
 	details, err := f.db.AssignedIn(worker, session)
 	if err != nil {
 		return nil, err
 	}
-	h.session, h.tasks = session, nil
+	if f.heldRead != nil {
+		f.heldRead()
+	}
+	h.read, h.session, h.tasks = true, session, nil
 	for _, s := range details {
 		var d struct{ Task string }
 		if json.Unmarshal([]byte(s), &d) == nil && d.Task != "" && !slices.Contains(h.tasks, d.Task) {

@@ -38,6 +38,10 @@ func (f *fake) SecretGrant(name, task, agent, by string, ttl time.Duration, _ ti
 	f.calls = append(f.calls, fmt.Sprintf("grant %s %s %s %s %s", name, task, agent, by, ttl))
 	return nil
 }
+func (f *fake) SecretGrantLead(name, task, agent, by string, ttl time.Duration, _ time.Time) error {
+	f.calls = append(f.calls, fmt.Sprintf("grant to a lead's %s %s %s %s %s", name, task, agent, by, ttl))
+	return nil
+}
 func (f *fake) SecretRevoke(name, task, agent string) error {
 	if task == "T9" {
 		return fmt.Errorf("%w: %s is not granted to T9", daemon.ErrNoGrant, name)
@@ -272,5 +276,21 @@ func TestAGrantRemembersWhoGaveIt(t *testing.T) {
 	}
 	if got, want := strings.Join(f.calls, "|"), "grant openai T1  cc-1 0s|grant openai T1  karmax 0s|grant openai T1  operator 0s|grant openai T1  operator 0s"; got != want {
 		t.Errorf("calls %q, want %q", got, want)
+	}
+}
+
+// A grant says yes to a lead's task only when the granter did.
+func TestAGrantPassesTheGrantersYes(t *testing.T) {
+	t.Parallel()
+	f := &fake{}
+	h := Handler(f, Tokens{Full: "full"}, nil)
+	for body, want := range map[string]string{
+		`{"task":"T1"}`:            "grant openai T1  operator 0s",
+		`{"task":"T1","yes":true}`: "grant to a lead's openai T1  operator 0s",
+	} {
+		f.calls = nil
+		if rec := do(t, h, "POST", "/v1/secrets/openai/grant", "full", body); rec.Code != 200 || len(f.calls) != 1 || f.calls[0] != want {
+			t.Errorf("%s: %d %q", body, rec.Code, f.calls)
+		}
 	}
 }

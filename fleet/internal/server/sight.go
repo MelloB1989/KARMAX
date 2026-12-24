@@ -190,7 +190,7 @@ func (s *sight) seesWork(row daemon.Row) bool {
 // conversation on the screen of whoever is given the worker next.
 func (s *sight) session(worker string) error {
 	i := slices.IndexFunc(s.status(), func(r daemon.Row) bool { return r.Agent == worker })
-	if i < 0 || s.rows[i].Session == "" {
+	if i < 0 {
 		return nil
 	}
 	given, err := s.ops.SessionTasks(worker, s.rows[i].Session)
@@ -312,6 +312,9 @@ func (s *sight) tasksOf(worker string) ([]ledger.Task, error) {
 // closed last: its session ends some time after it. Later ones are no task's.
 const afterTask = 10 * time.Minute
 
+// unusedSecret is the events that name a secret without its agent having asked for it.
+var unusedSecret = map[string]bool{"fleet.secret.put": true, "fleet.secret.rm": true, "fleet.secret.grant": true, "fleet.secret.revoke": true}
+
 // seesEvent says the caller may see an event: by the task or project its
 // detail names, else by the task its worker was on at the time.
 func (s *sight) seesEvent(e ledger.Event) bool {
@@ -325,6 +328,10 @@ func (s *sight) seesEvent(e ledger.Event) bool {
 	var d struct{ Task, Project, By string }
 	_ = json.Unmarshal([]byte(e.Detail), &d)
 	switch {
+	case unusedSecret[e.Kind]:
+		// It names a secret nobody may have asked for yet: a lead sees its own
+		// project's. Events of an older fleetd name the task it was granted to.
+		return d.Project != "" && s.see(subject{Project: d.Project}) == nil
 	case d.Task != "":
 		// fleet.superseded names the task that came next too.
 		return s.seesTask(d.Task) && (e.Kind != "fleet.superseded" || d.By == "" || s.seesTask(d.By))

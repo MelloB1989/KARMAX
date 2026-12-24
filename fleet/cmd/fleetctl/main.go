@@ -176,10 +176,11 @@ Secrets (fleetd; a value is never listed, logged or put in an event):
                                       or the file as it is; replaces one of that name. One under 8
                                       bytes is refused unless --allow-short, and then never redacted
   secret ls [--json]                  names, grants and last read; never values
-  secret grant <name> --task T | --agent A | --project P [--ttl 2h] [--from me]
+  secret grant <name> --task T | --agent A | --project P [--ttl 2h] [--yes] [--from me]
                                       let that task's agent, that agent, or the agent of any open
                                       task of that project read it; a task's grant ends when the
-                                      task closes, any grant at its ttl
+                                      task closes, any grant at its ttl. A task a project's lead
+                                      gave is refused without --yes: it opens the secret to them
   secret revoke <name> --task T | --agent A | --project P | secret rm <name>
   secret audit [--name S] [--since 24h] [--json]
                                       every release of a value: when, which secret, to which agent,

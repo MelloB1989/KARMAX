@@ -111,6 +111,10 @@ type Fleet struct {
 	// holdAfter is how long a message that must not be lost (send) is tried
 	// before it is held for later.
 	holdAfter time.Duration
+	// beforeBrief, when set, runs after an assignment's skills and before its brief: the tests'.
+	beforeBrief func()
+	// heldRead, when set, runs once SessionTasks has read the ledger: the tests'.
+	heldRead func()
 	// sendMus keeps each receiver's messages in order: one send or resend to
 	// a receiver at a time.
 	sendMus map[string]*sync.Mutex
@@ -283,6 +287,9 @@ func (f *Fleet) event(name, kind, session string, detail any) {
 	if err := f.db.AddEvent(ledger.Event{Agent: name, At: time.Now(), Kind: kind, Session: session, Detail: d}); err != nil {
 		f.Log("ledger: event %s: %v", kind, err)
 	}
+	if kind == "fleet.rotate" || kind == "fleet.restore" {
+		f.heldChanged(name) // held.go: a fresh session
+	}
 	f.touch()
 }
 
@@ -454,6 +461,13 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 		if o.ContainerUp && (s.SessionID == "" || s.SessionID == next.SessionID) {
 			idle := (next.Phase == reconcile.Standby || next.Phase == reconcile.Waiting) && next.WaitingSince.IsZero()
 			next = f.applyModel(ctx, name, b, next, next.Model != "", idle, now)
+		}
+	}
+	if old.SessionID == "" && next.SessionID != "" {
+		// What it was given meanwhile is this session's (held.go).
+		if err := f.db.ClaimAssigned(name, next.SessionID); err != nil {
+			f.Log("ledger: tasks of %s's session: %v", name, err)
+			next.SessionID = "" // learned again next tick
 		}
 	}
 	f.setState(next)
@@ -717,6 +731,12 @@ func (f *Fleet) flush(ctx context.Context, name string, b Box, now time.Time) er
 				}
 				continue
 			}
+		}
+		if no := f.overtakenHeld(ctx, r, name); no != nil {
+			if e := f.db.EndRelay(r.ID, no); e != nil {
+				f.Log("ledger: end relay %d: %v", r.ID, e)
+			}
+			continue
 		}
 		note := resendNote
 		if r.Error == ledger.Held {
@@ -1044,10 +1064,13 @@ func (f *Fleet) assignBy(ctx context.Context, name, task, from, brief string, no
 	if strings.TrimSpace(brief) == "" {
 		return nil
 	}
+	if f.beforeBrief != nil {
+		f.beforeBrief()
+	}
 	if err := superseded(); err != nil { // its skills took a while
 		return err
 	}
-	return f.send(ctx, from, name, brief, task, now)
+	return f.send(asBrief(ctx, from), from, name, brief, task, now)
 }
 
 func (f *Fleet) assign(name, task, from string, now time.Time) error {
@@ -1397,10 +1420,10 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 		}
 		if err == nil {
 			rctx, cancel := context.WithTimeout(ctx, f.holdAfter)
-			err = f.relay(rctx, b, to, from, text)
+			err = f.relay(rctx, b, to, from, text, task)
 			cancel()
 		}
-		if err != nil && !errors.Is(err, ErrRefused) {
+		if err != nil && !errors.Is(err, ErrRefused) && !errors.Is(err, errOvertaken) {
 			if e := f.db.HoldRelay(id); e != nil {
 				f.Log("ledger: hold relay %d: %v", id, e)
 				return id, err
@@ -1414,14 +1437,22 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 			mu.Lock()
 			defer mu.Unlock()
 		}
-		err = f.relay(ctx, f.box(to), to, from, text)
+		err = f.relay(ctx, f.box(to), to, from, text, task)
+	}
+	landed := err == nil
+	if landed {
+		err = f.overtakenNow(ctx, from, to, task, now) // overtaken.go; before anything else is sent to it
 	}
 	if berr == nil {
-		if e := f.db.EndRelay(id, err); e != nil {
+		var failed error
+		if !landed {
+			failed = err
+		}
+		if e := f.db.EndRelay(id, failed); e != nil {
 			f.Log("ledger: end relay %d: %v", id, e)
 		}
 	}
-	f.event(to, "fleet.relay", "", map[string]any{"from": from, "task": task, "delivered": err == nil, "size": len(text)})
+	f.event(to, "fleet.relay", "", map[string]any{"from": from, "task": task, "delivered": landed, "size": len(text)})
 	if berr != nil {
 		id = 0
 	}
@@ -1430,9 +1461,13 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 
 // relay sends a message, and tries again (relayBackoff) when it did not get
 // through: a session that is restarting or rotating has nobody to take it for
-// a few seconds. Each try of a peer's is refused once the receiver reviews.
-func (f *Fleet) relay(ctx context.Context, b Box, to, from, text string) error {
+// a few seconds. Each try of a peer's is refused once the receiver reviews,
+// and a lead's or a guest's once the receiver was given other work.
+func (f *Fleet) relay(ctx context.Context, b Box, to, from, text, task string) error {
 	try := func() error {
+		if err := f.overtaken(ctx, from, to, task); err != nil {
+			return err
+		}
 		if from != fleetdAgent && from != ledger.Operator {
 			if rt := f.reviewing(to); rt != "" {
 				return fmt.Errorf("%w: %s is reviewing a merge: only fleetd and the operator reach it until it reports", ErrRefused, to)
@@ -1442,7 +1477,7 @@ func (f *Fleet) relay(ctx context.Context, b Box, to, from, text string) error {
 	}
 	err := try()
 	for _, d := range f.relayBackoff {
-		if errors.Is(err, ErrRefused) {
+		if errors.Is(err, ErrRefused) || errors.Is(err, errOvertaken) {
 			break
 		}
 		if err == nil || ctx.Err() != nil {

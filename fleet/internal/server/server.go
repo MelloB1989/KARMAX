@@ -110,6 +110,8 @@ type Ops interface {
 	SecretWarning(name string) string
 	Secrets(now time.Time) ([]ledger.SecretInfo, error)
 	SecretGrant(name, task, agent, by string, ttl time.Duration, now time.Time) error
+	// SecretGrantLead is SecretGrant for a task known to be a project lead's.
+	SecretGrantLead(name, task, agent, by string, ttl time.Duration, now time.Time) error
 	SecretGrantProject(name, project, by string, ttl time.Duration, now time.Time) error
 	SecretRevoke(name, task, agent string) error
 	SecretRevokeProject(name, project string) error
@@ -1187,7 +1189,10 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		return ops.Secrets(time.Now())
 	}, fullOnly...)
 	route("POST /v1/secrets/{name}/grant", func(w http.ResponseWriter, r *http.Request) (any, error) {
-		var in struct{ Task, Agent, Project, TTL, From string }
+		var in struct {
+			Task, Agent, Project, TTL, From string
+			Yes                             bool // to a task a project's lead gave, too
+		}
 		if err := body(r, &in); err != nil {
 			return nil, err
 		}
@@ -1213,7 +1218,11 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			}
 			return warned(ops.SecretWarning(r.PathValue("name"))), nil
 		}
-		if err := ops.SecretGrant(r.PathValue("name"), in.Task, in.Agent, by, ttl, time.Now()); err != nil {
+		grant := ops.SecretGrant
+		if in.Yes {
+			grant = ops.SecretGrantLead
+		}
+		if err := grant(r.PathValue("name"), in.Task, in.Agent, by, ttl, time.Now()); err != nil {
 			return nil, err
 		}
 		return warned(ops.SecretWarning(r.PathValue("name"))), nil
