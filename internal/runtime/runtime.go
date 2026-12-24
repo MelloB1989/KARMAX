@@ -1702,6 +1702,9 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 		rt.log.Warn("could not reap interrupted turns", zap.Error(err))
 		return
 	}
+	// Without lanes it is taken up however old it is, as it always was.
+	laneCfg, _ := agent.LaneConfigFromEnv()
+	lanesOn := laneCfg != nil
 	tooOld := map[string][]string{} // headlines, by agent
 	defer func() {
 		for id, heads := range tooOld {
@@ -1759,13 +1762,13 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 		// already refuses to retry a run that has messaged somebody; agent
 		// turns must refuse for the same reason. A person can repeat
 		// themselves; they cannot un-receive a duplicate.
-		// Only one that said nothing can be too old: as old as what the router
+		// With lanes, one that said nothing can be too old: as old as what the router
 		// would still hand over, and no older. An answer to this morning's
 		// message can be worse than none.
 		var age time.Duration
 		state, _ := agent.StateOfLeft(func() (bool, error) { return rt.turnAlreadySpoke(t), nil }, func() (stale bool) {
 			age, stale = staleEvent(evt)
-			return stale
+			return stale && lanesOn
 		})
 		if state == agent.LeftAnswered {
 			rt.log.Info("not resuming a turn that already replied",

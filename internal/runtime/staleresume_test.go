@@ -13,6 +13,7 @@ import (
 // What a restart takes up again is as old as what the router would still hand
 // over, and no older. The rest is closed, and the operator is told which it was.
 func TestARestartTakesUpNothingTooOldToAnswer(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE", "0s")
 	rt, _ := laneRuntime(t)
 	left := func(id string, kind bus.EventKind, age time.Duration, text string) {
 		e := bus.NewEvent(kind, "a", map[string]any{"channel_id": "op", "channel_type": "whatsapp", "content": text})
@@ -52,5 +53,36 @@ func TestARestartTakesUpNothingTooOldToAnswer(t *testing.T) {
 	// And which chat each was from: the operator's own here, "you".
 	if strings.Count(notes[0].Body, "• you: ") != 2 {
 		t.Errorf("the chats are not named:\n%s", notes[0].Body)
+	}
+}
+
+// Without lanes, or with only their shadow, a restart takes up what it always
+// did, however old, and says nothing of it.
+func TestWithoutLanesARestartTakesUpAnOldMessage(t *testing.T) {
+	for name, env := range map[string][2]string{"off": {"", ""}, "shadow": {"", "0s"}, "not a duration": {"soon", ""}} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("KARMAX_COALESCE", env[0])
+			t.Setenv("KARMAX_COALESCE_SHADOW", env[1])
+			rt, _ := laneRuntime(t)
+			e := bus.NewEvent(bus.EventCommsMessage, "a", map[string]any{"channel_id": "op", "channel_type": "whatsapp", "content": "send the report"})
+			e.ID, e.Timestamp = "old", time.Now().Add(-3*time.Hour)
+			raw, _ := json.Marshal(e)
+			_, err := rt.store.StartAgentTurn(store.AgentTurn{ID: "t", AgentID: "a", EventID: e.ID, EventKind: string(e.Kind),
+				EventJSON: string(raw), Attempt: 1, StartedAt: e.Timestamp})
+			must(t, err)
+
+			rt.resumeInterruptedTurns()
+
+			row, _, err := rt.store.AgentTurnByEvent(e.ID)
+			must(t, err)
+			if row.Attempt != 2 {
+				t.Errorf("not resumed: %s %q", row.Status, row.Error)
+			}
+			notes, err := rt.store.ListNotifications(5)
+			must(t, err)
+			if len(notes) != 0 {
+				t.Errorf("the operator is told %q", notes[0].Body)
+			}
+		})
 	}
 }
