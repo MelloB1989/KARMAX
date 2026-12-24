@@ -347,6 +347,41 @@ func TestTheRunningDaemonServesWorkAndPacks(t *testing.T) {
 	}
 }
 
+// The journal says whether the operator or a member asked in the app.
+func TestTheJournalSaysWhoAskedInTheApp(t *testing.T) {
+	st, f := packStore(t)
+	rt, a := packRig(t, st, f)
+	rt.harness = harness.New(harness.Config{Binary: "/nonexistent", WorkdirRoot: t.TempDir()}, harnessStore{st}, harness.NewBreaker(0.95, nil), harnessLog{zap.NewNop()}, nil)
+	rt.loopDefaultAgent = packAgent
+	a.SetTaskOwner(rt.requestOwner())
+	rt.api = api.New("127.0.0.1:0", 0, "tok", "", rt.agents, st, nil, f, rt.cfg, zap.NewNop())
+	if err := a.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Stop() })
+	for body, want := range map[string]bool{`{"message":"hello"}`: true, `{"message":"hello","as":"someone@example.com"}`: false} {
+		a.SetHarnessBrain(agent.NewHarnessBrain(&sentTurn{done: make(chan struct{})}, "agent:"+packAgent, "orchestrator", nil))
+		q := httptest.NewRequest("POST", "/api/chat", strings.NewReader(body))
+		q.Header.Set("Authorization", "Bearer tok")
+		w := httptest.NewRecorder()
+		rt.api.Handler().ServeHTTP(w, q)
+		var row string
+		if err := st.DB().QueryRow(`SELECT event_json FROM agent_turns WHERE event_kind = ? ORDER BY rowid DESC LIMIT 1`, agent.RequestChat).Scan(&row); err != nil {
+			t.Fatalf("%v; the API said %s", err, w.Body)
+		}
+		if req, err := agent.RequestFromJSON(row); err != nil || req.Operator != want {
+			t.Errorf("%s: %v %s", body, err, row)
+		}
+	}
+	turn, ok, err := st.AgentTurnByEvent(rt.chatRequest("c1", "hello").ID)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if req, err := agent.RequestFromJSON(turn.EventJSON); err != nil || !req.Operator {
+		t.Errorf("%v %s", err, turn.EventJSON)
+	}
+}
+
 func TestKarmaxsOwnSessionsSayWhatTheyAre(t *testing.T) {
 	if !slices.Contains(harnessEnviron(), "KARMAX_SESSION=1") {
 		t.Error("the operator's hooks cannot tell a session of KARMAX's from theirs")
