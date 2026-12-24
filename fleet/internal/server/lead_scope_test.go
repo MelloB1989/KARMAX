@@ -5,7 +5,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
@@ -344,5 +346,66 @@ func TestADecisionIsMadeAsTheProvenIdentity(t *testing.T) {
 		if got := strings.Join(tf.calls, ";"); got != c.call {
 			t.Errorf("from %s decided as %q, want %q", c.ip, got, c.call)
 		}
+	}
+}
+
+// peekFake has an agent on each kind of task a lead may meet.
+type peekFake struct{ leadFake }
+
+func (f peekFake) Status(time.Time) []daemon.Row {
+	return []daemon.Row{{Agent: "own", Task: "T-own"}, {Agent: "review", Task: "T-review"}, {Agent: "moved", Task: "T-moved"},
+		{Agent: "web", Task: "T-web"}, {Agent: "ops", Task: "T1"}, {Agent: "ram", Task: "T-ram"}, {Agent: "idle"},
+		{Agent: "gone", Task: "T-missing"}, {Agent: "own:2", Task: "T1"}, {Agent: "loose", Task: "T-loose"}, {Agent: "shut", Task: "T-shut"}}
+}
+
+func (f peekFake) TaskAgent(task string) (*ledger.Task, error) {
+	switch task {
+	case "T-loose":
+		return &ledger.Task{ID: task, Assigner: "lead-shop"}, nil
+	case "T-shut":
+		return &ledger.Task{ID: task, Assigner: "lead-shop", Closed: time.Now()}, nil
+	}
+	return f.leadFake.TaskAgent(task)
+}
+
+// A lead's token sees the screens of the agents at work on its project, and no other's.
+func TestALeadPeeksOnlyAtItsProjectsAgents(t *testing.T) {
+	t.Parallel()
+	f, tok := leadHandler()
+	h := Handler(peekFake{leadFake{f}}, tok, nil)
+	for agent, want := range map[string]int{"own": 200, "review": 200, "loose": 200, "moved": 403, "web": 403, "ops": 403,
+		"ram": 403, "idle": 403, "gone": 403, "own:2": 403, "shut": 403, "nobody": 403} {
+		f.calls = nil
+		if rec := do(t, h, "GET", "/v1/peek?agent="+agent, "lead-token", ""); rec.Code != want {
+			t.Errorf("a lead peeks at %s: %d, want %d", agent, rec.Code, want)
+		}
+		if want == 403 && len(f.calls) != 0 {
+			t.Errorf("%s's screen was read: %v", agent, f.calls)
+		}
+		if rec := do(t, h, "GET", "/v1/peek?agent="+agent, "full", ""); rec.Code != 200 {
+			t.Errorf("the operator peeks at %s: %d", agent, rec.Code)
+		}
+	}
+}
+
+// The same screens through the route that gives many at once.
+func TestALeadsScreensAreItsProjectsAgents(t *testing.T) {
+	t.Parallel()
+	f, tok := leadHandler()
+	h := Handler(peekFake{leadFake{f}}, tok, nil)
+	for _, path := range []string{"/v1/screens", "/v1/screens?workers=own,web,ops,idle,nobody"} {
+		rec := do(t, h, "GET", path, "lead-token", "")
+		if rec.Code != 200 {
+			t.Fatalf("%s: %d", path, rec.Code)
+		}
+		for _, w := range []string{"web", "ops", "idle", "nobody"} {
+			if strings.Contains(rec.Body.String(), `"`+w+`"`) {
+				t.Errorf("%s shows a lead %s: %s", path, w, rec.Body)
+			}
+		}
+	}
+	// "own" is no worker's name here, so its screen is an error that names it: it was let through.
+	if rec := do(t, h, "GET", "/v1/screens?workers=own", "lead-token", ""); !strings.Contains(rec.Body.String(), `"own"`) {
+		t.Errorf("a lead's own agent: %s", rec.Body)
 	}
 }

@@ -1037,6 +1037,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if err := holds(r, ops, agent); err != nil {
 			return nil, err
 		}
+		if err := leadSees(r, ops, agent); err != nil {
+			return nil, err
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 		defer cancel()
 		text, err := ops.Peek(ctx, agent, int(n))
@@ -1625,6 +1628,38 @@ func leadCloses(r *http.Request, ops Ops, task string) error {
 		return fmt.Errorf("%w: task %s is already closed", daemon.ErrConflict, task)
 	}
 	return nil
+}
+
+// leadSees refuses a project lead's token the screen of an agent that is not at work on its project: one with no task,
+// or with the operator's, a person's or another project's. A sibling slot is another agent.
+func leadSees(r *http.Request, ops Ops, agent string) error {
+	p, ok := leadOf(r)
+	if !ok {
+		return nil
+	}
+	no := forbidden{fmt.Errorf("%s is not at work on project %s: a lead sees its own project's agents only", agent, p)}
+	for _, row := range ops.Status(time.Now()) {
+		if row.Agent != agent || row.Task == "" {
+			continue
+		}
+		t, err := ops.TaskAgent(row.Task)
+		if err != nil || !t.Closed.IsZero() {
+			return no
+		}
+		if tp, err := opsAs[taskProjects](ops); err == nil {
+			if in, ok := tp.TaskProject(row.Task); ok && in != "" {
+				if in == p {
+					return nil
+				}
+				return no
+			}
+		}
+		if t.Assigner == "lead-"+p {
+			return nil
+		}
+		return no
+	}
+	return no
 }
 
 // leadProject refuses a project lead's token a project that is not its own; "" is no project.

@@ -61,7 +61,7 @@ func screensRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		var targets []term.Target
 		var at []int // targets[i] answers out.Screens[at[i]]
 		for _, wk := range asked {
-			if !mayUseAgent(r, wk) {
+			if !mayUseAgent(r, wk) || leadSees(r, ops, wk) != nil {
 				continue // not even whether it exists
 			}
 			tg, ok := ops.Terminal(wk)
