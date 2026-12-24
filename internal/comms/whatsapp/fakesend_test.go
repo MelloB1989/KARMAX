@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,5 +48,15 @@ func (*wacliProvider) SendChannel(t *testing.T) (comms.Channel, func() int) {
 	return New("acct-a", bin, "", "", zap.NewNop()), func() int {
 		b, _ := os.ReadFile(files)
 		return strings.Count(string(b), "\n")
+	}
+}
+
+// wacli's own store being busy is a passing refusal: the send was not made,
+// and it is tried again shortly, not given up for good.
+func TestABusyWacliStoreIsRetried(t *testing.T) {
+	err := sendFailure(context.Background(), "send", "database is locked", errors.New("exit status 1"))
+	var limited comms.ErrRateLimited
+	if !errors.As(err, &limited) || errors.Is(err, comms.ErrRejected) {
+		t.Fatalf("got %v, want ErrRateLimited, not ErrRejected", err)
 	}
 }
