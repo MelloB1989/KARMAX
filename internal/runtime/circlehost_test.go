@@ -411,16 +411,34 @@ func TestAFailedTurnOfAnotherCircleIsNotRunOnTheAPI(t *testing.T) {
 		r.sender.sup = r.host.sup
 		fallback := &countingBrain{}
 		brain := agent.NewHarnessBrain(r.sender, "agent:a", "agent", fallback)
-		_, _, err := brain.ProcessMessageWithheld(turnOf(colleague, "dm", false), "hello", nil, nil)
-		if ran := fallback.n > 0; ran != api {
-			t.Errorf("api_fallback %v: the fallback ran %v (err %v)", api, ran, err)
+		text, _, err := brain.ProcessMessageWithheld(turnOf(colleague, "dm", false), "hello", nil, nil)
+		// Never the operator's session; with the paid API allowed, one call
+		// with no history and no tools; without it, the fixed words.
+		if fallback.n > 0 {
+			t.Errorf("api_fallback %v: the operator's session answered (err %v)", api, err)
+		}
+		if bare := fallback.bares > 0; bare != api {
+			t.Errorf("api_fallback %v: a call without a session %v (err %v)", api, bare, err)
+		}
+		if !api && (err != nil || text != circleCantNow) {
+			t.Errorf("without the API the colleague got %q, %v", text, err)
+		}
+		if api && (len(fallback.system) == 0 || strings.Contains(fallback.text, "the agent's prompt")) {
+			t.Errorf("the call without a session was told %q / %q", fallback.system, fallback.text)
 		}
 	}
 }
 
 type countingBrain struct {
 	agent.Brain
-	n int
+	n, bares     int
+	system, text string
+}
+
+func (b *countingBrain) Bare(_ context.Context, system, text string) (string, error) {
+	b.bares++
+	b.system, b.text = system, text
+	return "from a bare call", nil
 }
 
 func (b *countingBrain) ProcessMessageWithheld(ctx context.Context, m string, _ []tools.Tool, _ map[string]bool) (string, []karmahelper.ToolCallRecord, error) {
@@ -492,5 +510,66 @@ func TestALoopSessionAnsweringAChatIsThatChats(t *testing.T) {
 		if err != nil || st.Mode().Perm() != 0o600 {
 			t.Errorf("%s: %v %v", f, st.Mode().Perm(), err)
 		}
+	}
+}
+
+// A failing session of another circle: the fixed words to them, the operator
+// told once per outage, and told again after one went through.
+func TestAnOutageOfOtherCirclesIsToldOnce(t *testing.T) {
+	r := newCircleRig(t, fakeLogin, false)
+	r.host.sup = harness.New(harness.Config{Binary: "/nonexistent/claude", WorkdirRoot: t.TempDir(), MaxLive: 2,
+		Policies: map[string]harness.Policy{circleKind: {TurnTimeout: time.Second}}}, harnessStore{newCircleStore(t)},
+		harness.NewBreaker(0.95, nil), harnessLog{zap.NewNop()}, nil)
+	r.sender.sup = r.host.sup
+	for range 3 {
+		turn, err := r.sender.Send(turnOf(colleague, "dm", false), "agent:a", "agent", "hello")
+		if err != nil || !turn.Available || turn.Text != circleCantNow {
+			t.Fatalf("turn %+v, %v", turn, err)
+		}
+	}
+	if len(r.told) != 1 {
+		t.Fatalf("the operator was told %d times", len(r.told))
+	}
+	r.host.through()
+	_, _ = r.sender.Send(turnOf(friend, "dm", false), "agent:a", "agent", "hello")
+	if len(r.told) != 2 {
+		t.Fatalf("after a turn went through the next outage was told %d times in all", len(r.told))
+	}
+}
+
+// A turn whose readers cannot be named opens no session, confined or not.
+func TestANobodysTurnOpensNoSession(t *testing.T) {
+	r := newCircleRig(t, fakeLogin, true)
+	ctx := circle.With(context.Background(), circle.Circle{Kind: circle.Unknown})
+	turn, err := r.sender.Send(ctx, "agent:a", "agent", "hello")
+	if err != nil || turn.Available || !turn.NoFallback {
+		t.Fatalf("turn %+v, %v", turn, err)
+	}
+	if n := len(spawnsIn(t, r.spawns)); n != 0 {
+		t.Fatalf("%d sessions started", n)
+	}
+}
+
+// A full pool of other circles never keeps the operator waiting.
+func TestAFullPoolNeverBlocksTheOperator(t *testing.T) {
+	r := newCircleRig(t, fakeLogin, false)
+	r.host.pool.Max = 1
+	done, err := r.host.pool.Take(context.Background(), "agent:a"+harness.ConfinedMark+"group:x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, err := r.sender.Send(memory.WithSource(ctx, memory.Source{Operator: true}), "agent:a", "agent", "hello"); err != nil {
+		t.Fatalf("the operator's turn: %v", err)
+	}
+	// Another circle waits only as long as its turn may take.
+	short, cancel2 := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel2()
+	fctx := circle.With(memory.WithSource(short, friend), circle.Of(friend, "dm", false))
+	turn, err := r.sender.Send(fctx, "agent:a", "agent", "hello")
+	if err == nil && turn.Text != circleCantNow {
+		t.Fatalf("a colleague's turn ran while the pool was full: %+v", turn)
 	}
 }
