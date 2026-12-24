@@ -322,8 +322,8 @@ func scopeSnapshot(full *fullSnapshot, agents []string, me fleetapi.Me) *fleetap
 		if !lent[agentOf(w.Agent)] {
 			continue
 		}
-		if w.Task != "" && !own[w.Task] {
-			w.Task = ""
+		if w.Task != "" && !own[w.Task] || w.Rotating { // rotating: the session is the last task's still
+			w.Task, w.Session, w.Activity, w.Alerts = "", "", fleetapi.Activity{}, []string{}
 		}
 		accounts[w.Account] = true
 		s.Workers = append(s.Workers, w)

@@ -107,7 +107,9 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
-		return p.ProjectList(q(r, "all") == "1")
+		ps, err := p.ProjectList(q(r, "all") == "1")
+		seen := newSight(r, ops)
+		return keep(seen, ps, func(x fleetapi.ProjectSummary) bool { return seen.see(subject{Project: x.ID}) == nil }), err
 	}, readers...)
 	route("POST "+fleetapi.PathProjects, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		p, err := opsAs[ProjectOps](ops)
@@ -123,6 +125,9 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 	route("GET "+fleetapi.PathProject+"{id}", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		p, err := opsAs[ProjectOps](ops)
 		if err != nil {
+			return nil, err
+		}
+		if err := maySee(r, ops, subject{Project: r.PathValue("id")}); err != nil {
 			return nil, err
 		}
 		return p.ProjectDetail(r.PathValue("id"))
@@ -274,6 +279,10 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			return nil, err
 		}
 		board, err := j.JobBoard(fleetapi.JobQuery{Project: q(r, "project"), Task: q(r, "task"), State: q(r, "state")})
+		if err == nil && viewer == "" {
+			seen := newSight(r, ops)
+			board.Jobs = keep(seen, board.Jobs, func(x fleetapi.Job) bool { return seen.filed(x.Project, x.Task) })
+		}
 		if err != nil || viewer == "" {
 			return board, err
 		}
@@ -314,6 +323,9 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if errors.Is(err, ledger.ErrNoJob) {
 			return nil, notFound{err}
 		}
+		if err == nil && viewer == "" && !newSight(r, ops).filed(info.Project, info.Task) {
+			return nil, forbidden{fmt.Errorf("job %s is not your project's", info.ID)}
+		}
 		if err != nil || viewer == "" {
 			return info, err
 		}
@@ -350,7 +362,9 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
-		return j.ArtifactList(q(r, "project"), q(r, "task"))
+		as, err := j.ArtifactList(q(r, "project"), q(r, "task"))
+		seen := newSight(r, ops)
+		return keep(seen, as, func(x fleetapi.Artifact) bool { return seen.filed(x.Project, x.Task) }), err
 	}, readers...)
 
 	route("GET "+fleetapi.PathMerges, func(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -358,7 +372,9 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
-		return m.MergeList(q(r, "project"), q(r, "open") == "1")
+		ms, err := m.MergeList(q(r, "project"), q(r, "open") == "1")
+		seen := newSight(r, ops)
+		return keep(seen, ms, func(x fleetapi.Merge) bool { return seen.filed(x.Project, x.Task) }), err
 	}, readers...)
 	route("POST "+fleetapi.PathMerges, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var in fleetapi.MergeRequest

@@ -59,10 +59,10 @@ func watchRoutes(route func(string, func(http.ResponseWriter, *http.Request) (an
 }
 
 // snapshotFor is the snapshot cut to the caller: an admin sees everything
-// and the knocks; anyone else their lent agents and own tasks.
+// and the knocks; anyone else their own agents and tasks (sight.go).
 func snapshotFor(r *http.Request, ops Ops) *fleetapi.Snapshot {
 	all, agents := lentAgents(r)
-	s := ops.Snapshot(time.Now(), all, agents, me(r))
+	s := newSight(r, ops).snapshot(ops.Snapshot(time.Now(), all, agents, me(r)))
 	if isAdmin(r) {
 		s.Knocks = ops.KnockCount()
 	}

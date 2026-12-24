@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -51,8 +52,11 @@ func termRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if _, isDesk := fleetapi.DeskName(worker); isDesk && scopeOf(r) != full { // the operator's alone (desk.go)
 			return nil, forbidden{fmt.Errorf("%s is not yours to use", worker)}
 		}
-		if !mayUseAgent(r, worker) {
+		if !mayUseAgent(r, worker) { // in the desk's words: which of the two it is does not show
 			return nil, forbidden{fmt.Errorf("%s is not yours to use", worker)}
+		}
+		if err := maySee(r, ops, subject{Agent: worker}); err != nil {
+			return nil, err
 		}
 		tg, ok := terminal(ops, worker)
 		if !ok {
@@ -92,17 +96,24 @@ func termRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			return streamed{}, nil
 		}
 
+		ctx, cancel := whileSeen(r.Context(), r, ops, worker)
+		defer cancel()
 		started := time.Now()
 		ops.RecordTerm(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "start"})
-		res := runTerm(r.Context(), conn, tg, mode, cols, rows, lease)
+		res := runTerm(ctx, conn, tg, mode, cols, rows, lease)
 		if res.Released { // an admin took the keyboard: the holder watches on
 			conn.Frame(fleetapi.TermFrame{Type: fleetapi.FrameReleased, Worker: worker, Mode: fleetapi.TermWatch, Holder: locks.Holder(worker)})
 			ops.RecordTerm(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "end", Seconds: int64(time.Since(started).Seconds()), How: "released"})
 			started, mode = time.Now(), fleetapi.TermWatch
 			ops.RecordTerm(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "start"})
-			res = runTerm(r.Context(), conn, tg, mode, cols, rows, nil)
+			res = runTerm(ctx, conn, tg, mode, cols, rows, nil)
 		}
-		ops.RecordTerm(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "end", Seconds: int64(time.Since(started).Seconds()), How: how(res)})
+		why := how(res)
+		if errors.Is(context.Cause(ctx), errMovedOn) {
+			why = "moved on"
+			conn.Frame(fleetapi.TermFrame{Type: fleetapi.FrameError, Worker: worker, Mode: mode, Error: errMovedOn.Error()})
+		}
+		ops.RecordTerm(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "end", Seconds: int64(time.Since(started).Seconds()), How: why})
 		return streamed{}, nil
 	}), and(fullOnly, guest)...)
 }

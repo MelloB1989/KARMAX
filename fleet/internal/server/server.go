@@ -429,11 +429,12 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	route("GET /v1/status", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		rows := ops.Status(time.Now())
 		if all, lent := lentAgents(r); !all {
-			out := map[string]any{"agents": lentRows(rows, lent)} // a guest's agents, and nothing of the orchestrator
+			out := map[string]any{"agents": newSight(r, ops).blank(lentRows(rows, lent))} // a guest's agents, and nothing of the orchestrator
 			return out, nil
 		}
-		out := map[string]any{"agents": rows}
-		if w, ok := innerOps(ops).(interface{ Warnings() []string }); ok && len(w.Warnings()) > 0 {
+		out := map[string]any{"agents": newSight(r, ops).blank(rows)}
+		_, lead := leadOf(r)
+		if w, ok := innerOps(ops).(interface{ Warnings() []string }); ok && !lead && len(w.Warnings()) > 0 {
 			out["warnings"] = w.Warnings() // a lead that can act as the operator: the TUI's banner
 		}
 		if orch != nil {
@@ -591,18 +592,19 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		// A queued run holds the request open for the queue time.
 		ctx, cancel := context.WithTimeout(r.Context(), queue+3*time.Minute)
 		defer cancel()
-		return ops.Run(ctx, daemon.RunRequest{Brief: in.Brief, Repo: in.Repo, Agent: in.Agent, From: in.From,
+		rep, err := ops.Run(ctx, daemon.RunRequest{Brief: in.Brief, Repo: in.Repo, Agent: in.Agent, From: in.From,
 			Task: in.Task, Model: in.Model, Queue: queue, Limit: limit, Attach: in.Attach,
 			Among: among, AdminWork: adminScope(r), Skills: in.Skills, Project: in.Project}, time.Now())
+		return rep, newSight(r, ops).refusal(err)
 	}, and(fullOnly, guest)...)
 	route("GET /v1/pick", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		if all, lent := lentAgents(r); !all {
 			if len(lent) == 0 {
 				return daemon.PickReply{Candidates: []daemon.Candidate{}}, nil // nothing lent: nobody to pick
 			}
-			return ops.PickAmong(r.URL.Query().Get("repo"), lent, time.Now()), nil
+			return newSight(r, ops).pick(ops.PickAmong(r.URL.Query().Get("repo"), lent, time.Now())), nil
 		}
-		return ops.Pick(r.URL.Query().Get("repo"), time.Now()), nil
+		return newSight(r, ops).pick(ops.Pick(r.URL.Query().Get("repo"), time.Now())), nil
 	}, and(readers, guest)...)
 	route("POST /v1/done", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var in struct {
@@ -734,20 +736,24 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	}, and(fullOnly, guest)...)
 	route("PUT /v1/agents/{agent}/files", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		agent := r.PathValue("agent")
-		if err := holds(r, ops, agent); err != nil {
+		if err := maySee(r, ops, subject{Agent: agent}); err != nil {
 			return nil, err
 		}
-		n, err := ops.PutFiles(r.Context(), agent, r.URL.Query().Get("path"), r.Body)
+		ctx, cancel := whileSeen(r.Context(), r, ops, agent)
+		defer cancel()
+		n, err := ops.PutFiles(ctx, agent, r.URL.Query().Get("path"), r.Body)
 		return map[string]any{"ok": true, "bytes": n}, err
 	}, and(fullOnly, guest)...)
 	route("GET /v1/agents/{agent}/files", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		agent := r.PathValue("agent")
-		if err := holds(r, ops, agent); err != nil {
+		if err := maySee(r, ops, subject{Agent: agent}); err != nil {
 			return nil, err
 		}
 		w.Header().Set("Trailer", "X-Fleet-Error")
 		sw := &startWriter{w: w, contentType: "application/x-tar"}
-		err := ops.GetFiles(r.Context(), agent, r.URL.Query().Get("path"), sw)
+		ctx, cancel := whileSeen(r.Context(), r, ops, agent)
+		defer cancel()
+		err := ops.GetFiles(ctx, agent, r.URL.Query().Get("path"), sw)
 		if err != nil && !sw.started {
 			return nil, err
 		}
@@ -760,7 +766,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	route("POST /v1/agents/{agent}/rsh", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		// Both ways at once: the command reads the request while it writes
 		// the response.
-		if err := holds(r, ops, r.PathValue("agent")); err != nil {
+		if err := maySee(r, ops, subject{Agent: r.PathValue("agent")}); err != nil {
 			return nil, err
 		}
 		_ = http.NewResponseController(w).EnableFullDuplex()
@@ -776,7 +782,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			sw.start()
 			_ = http.NewResponseController(w).Flush()
 		}
-		res, err := ops.Rsh(r.Context(), r.PathValue("agent"), r.URL.Query()["arg"], r.Body, sw)
+		ctx, cancel := whileSeen(r.Context(), r, ops, r.PathValue("agent"))
+		defer cancel()
+		res, err := ops.Rsh(ctx, r.PathValue("agent"), r.URL.Query()["arg"], r.Body, sw)
 		if err != nil && !sw.started {
 			return nil, err
 		}
@@ -933,11 +941,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if eq.Agent != "" && !mayUseAgent(r, eq.Agent) && scopeOf(r) == guest {
 			return nil, forbidden{fmt.Errorf("%s is not lent to this device", eq.Agent)}
 		}
-		evs, err := ops.Events(eq)
-		if err != nil || scopeOf(r) != guest {
-			return evs, err
-		}
-		return guestEvents(r, ops, evs), nil
+		return newSight(r, ops).events(eq)
 	}, and(readers, guest)...)
 	route("GET /v1/usage", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		since, err := sinceParam(r, "7d")
@@ -960,7 +964,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	}, and(readers, guest)...)
 	route("GET /v1/history", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		n, _ := strconv.Atoi(r.URL.Query().Get("n"))
-		return ops.History(r.URL.Query().Get("agent"), n)
+		return newSight(r, ops).history(r.URL.Query().Get("agent"), n)
 	}, readers...)
 	route("POST "+fleetapi.PathQuotaRefresh, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		return map[string]bool{"ok": true}, ops.RefreshQuota(r.Context())
@@ -993,7 +997,8 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if p, ok := leadOf(r); ok {
 			by = "lead-" + p // a lead's own
 		}
-		return ops.Tasks(q.Get("open") == "1" || q.Get("open") == "true", q.Get("agent"), by, int(n))
+		ts, err := ops.Tasks(q.Get("open") == "1" || q.Get("open") == "true", q.Get("agent"), by, int(n))
+		return newSight(r, ops).tasksSeen(ts), err
 	}, and(readers, guest)...)
 	route("GET /v1/activity", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		q := r.URL.Query()
@@ -1033,16 +1038,15 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if err != nil {
 			return nil, err
 		}
-		// A guest sees the screen of a lent agent not at work for someone else.
-		if err := holds(r, ops, agent); err != nil {
-			return nil, err
-		}
-		if err := leadSees(r, ops, agent); err != nil {
+		if err := maySee(r, ops, subject{Agent: agent}); err != nil {
 			return nil, err
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 		defer cancel()
 		text, err := ops.Peek(ctx, agent, int(n))
+		if err := maySee(r, ops, subject{Agent: agent}); err != nil {
+			return nil, err // it went on to other work while the screen was read
+		}
 		return map[string]string{"agent": agent, "text": text}, err
 	}, and(readers, guest)...)
 	route("POST /v1/prompt", func(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -1062,7 +1066,8 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if err != nil {
 			return nil, err
 		}
-		return ops.Archives(since)
+		ms, err := ops.Archives(since)
+		return newSight(r, ops).archives(ms), err
 	}, readers...)
 	route("GET /v1/archives/{id...}", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		return ops.Archive(r.PathValue("id"))
@@ -1480,27 +1485,6 @@ func ownLent(r *http.Request, ops Ops, task string) error {
 	return nil
 }
 
-// holds refuses a guest an agent not lent to its device, or one at work on
-// someone else's task (an agent may be lent to several devices). Everyone
-// else may reach any agent.
-func holds(r *http.Request, ops Ops, agent string) error {
-	if scopeOf(r) != guest {
-		return nil
-	}
-	if !mayUseAgent(r, agent) {
-		return forbidden{fmt.Errorf("%s is not lent to this device", agent)}
-	}
-	for _, row := range ops.Status(time.Now()) {
-		if identity.Base(row.Agent) != identity.Base(agent) || row.Task == "" {
-			continue
-		}
-		if err := own(r, ops, row.Task); err != nil {
-			return forbidden{fmt.Errorf("%s is working on a task that is not yours", agent)}
-		}
-	}
-	return nil
-}
-
 // streamed is a handler's answer when it has written the response itself.
 type streamed struct{}
 
@@ -1628,38 +1612,6 @@ func leadCloses(r *http.Request, ops Ops, task string) error {
 		return fmt.Errorf("%w: task %s is already closed", daemon.ErrConflict, task)
 	}
 	return nil
-}
-
-// leadSees refuses a project lead's token the screen of an agent that is not at work on its project: one with no task,
-// or with the operator's, a person's or another project's. A sibling slot is another agent.
-func leadSees(r *http.Request, ops Ops, agent string) error {
-	p, ok := leadOf(r)
-	if !ok {
-		return nil
-	}
-	no := forbidden{fmt.Errorf("%s is not at work on project %s: a lead sees its own project's agents only", agent, p)}
-	for _, row := range ops.Status(time.Now()) {
-		if row.Agent != agent || row.Task == "" {
-			continue
-		}
-		t, err := ops.TaskAgent(row.Task)
-		if err != nil || !t.Closed.IsZero() {
-			return no
-		}
-		if tp, err := opsAs[taskProjects](ops); err == nil {
-			if in, ok := tp.TaskProject(row.Task); ok && in != "" {
-				if in == p {
-					return nil
-				}
-				return no
-			}
-		}
-		if t.Assigner == "lead-"+p {
-			return nil
-		}
-		return no
-	}
-	return no
 }
 
 // leadProject refuses a project lead's token a project that is not its own; "" is no project.

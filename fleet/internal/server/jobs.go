@@ -52,6 +52,22 @@ func jobRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any,
 		if err != nil {
 			return nil, err
 		}
+		if _, lead := leadOf(r); lead {
+			jo, err := opsAs[JobOps](ops)
+			if err != nil {
+				return nil, err
+			}
+			info, err := jo.JobInfo(r.PathValue("id"))
+			if errors.Is(err, ledger.ErrNoJob) {
+				return nil, notFound{err}
+			}
+			if err != nil {
+				return nil, err
+			}
+			if !newSight(r, ops).filed(info.Project, info.Task) {
+				return nil, forbidden{fmt.Errorf("job %s is not your project's", info.ID)}
+			}
+		}
 		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 		text, next, err := j.JobLog(r.PathValue("id"), viewer, after)
 		if errors.Is(err, ledger.ErrNoJob) {
