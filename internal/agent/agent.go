@@ -1228,7 +1228,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 	// Harness loops (e.g. tech-news) run their prompt directly through a coding
 	// harness and ingest the result, bypassing the main model entirely — so they
 	// keep working even when the main model is rate-limited.
-	if handled, err := a.runHarnessLoop(ctx, evt); handled {
+	if handled, err := a.runHarnessLoop(ctx, evt, in.work.modelAsked); handled {
 		return err
 	}
 
@@ -1602,6 +1602,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 	}
 
 	// Legacy fallback: this path is only used if buildModels() failed
+	in.work.modelAsked()
 	return a.handleEventLegacy(run(), evt, userPrompt)
 }
 
@@ -2452,7 +2453,7 @@ func extractLoopPrompt(evt bus.Event) (loopName, prompt string) {
 // and ingests the output to long-term memory, bypassing the main model. This
 // keeps web-research loops (e.g. tech-news) working even when the main model is
 // rate-limited. Returns handled=true if it took ownership of the event.
-func (a *Agent) runHarnessLoop(ctx context.Context, evt bus.Event) (bool, error) {
+func (a *Agent) runHarnessLoop(ctx context.Context, evt bus.Event, asked func()) (bool, error) {
 	if evt.Kind != bus.EventScheduledJob {
 		return false, nil
 	}
@@ -2493,6 +2494,7 @@ func (a *Agent) runHarnessLoop(ctx context.Context, evt bus.Event) (bool, error)
 		ctx = memory.WithSource(ctx, a.memorySource(evt))
 	}
 
+	asked()
 	res, err := tool.Execute(ctx, map[string]any{"prompt": prompt})
 	if err != nil {
 		return true, fmt.Errorf("harness loop %q: %w", loopName, err)
