@@ -210,7 +210,9 @@ func (a *Agent) tellCut(w *turnWork, calls []karmahelper.ToolCallRecord, acted b
 			return
 		}
 	}
-	builtin.PushAppNotification(a.store, a.def.ID, "alert", "Cut off by a restart",
+	// Not an "alert": the same alert again within hours is dropped, and each
+	// cut turn is a message of its own.
+	builtin.PushAppNotification(a.store, a.def.ID, "abandoned", "Cut off by a restart",
 		a.FromWhere(w.evt)+": "+EventHeadline(w.evt)+"\n"+turnFailedNotice(rootCause(cause), done, in.unsure, 1))
 }
 

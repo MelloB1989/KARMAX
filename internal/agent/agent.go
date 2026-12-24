@@ -1408,7 +1408,8 @@ func (a *Agent) handleTurn(in turnInput) error {
 			resp2, tc2, err2 := brain.ProcessMessageWithheld(rctx, nudge, nil, nil)
 			rcancel()
 			if err2 != nil && in.work.cut() {
-				return cutShort(tc2, errTurnCut)
+				// With its own cause: a session that may have acted says so there.
+				return cutShort(tc2, fmt.Errorf("main model: %w", err2))
 			}
 			if err2 == nil && strings.TrimSpace(resp2) != "" {
 				response = cleanOutboundResponse(resp2)
