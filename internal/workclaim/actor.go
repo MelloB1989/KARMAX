@@ -93,6 +93,16 @@ type ActorRow struct {
 	Told    bool   `json:"told,omitempty"`
 	// Kept: the owner's late answer is on the matter's record (keepLate).
 	Kept bool `json:"kept,omitempty"`
+	// Chat is where the one who asked waits (comms.SameChat): only a send
+	// there answers them; a word to anybody else is neither an answer nor
+	// held. "" when it is not known: then any send of the event's is.
+	Chat string `json:"chat,omitempty"`
+	// Page: every answer failed; the operator is to be told, and the sweep
+	// tries again until that goes.
+	Page bool `json:"page,omitempty"`
+	// Again is the count of failures at which the event's turn last opened
+	// again (TakeAgain).
+	Again int `json:"again,omitempty"`
 }
 
 // kept: an owner's promise that is still good at now.
@@ -173,7 +183,7 @@ func (r ActorRow) open() bool {
 	switch {
 	case r.Lapsed:
 		return false
-	case r.Sending:
+	case r.Sending, r.Page:
 		return true
 	case r.Spoke != "":
 		return false
@@ -271,7 +281,7 @@ func (d *Desk) promise(it work.Item, a Arrival) (ActorRow, error) {
 		if a.Urgent {
 			due = now.Add(d.urgentWait())
 		}
-		*r = ActorRow{Who: WhoOwner, Owner: named(it.Owner), Item: it.ID, Log: a.Log, Due: due.Unix(), Ask: a.Person, Held: it.Owner.Kind == work.Operator, Event: a.Event, At: now.Unix()}
+		*r = ActorRow{Who: WhoOwner, Owner: named(it.Owner), Item: it.ID, Log: a.Log, Due: due.Unix(), Ask: a.Person, Held: it.Owner.Kind == work.Operator, Event: a.Event, At: now.Unix(), Chat: a.Chat}
 		return true
 	})
 	if err == nil {
@@ -388,6 +398,12 @@ func (d *Desk) Speak(ctx context.Context, event, who, text string) (ok bool, by,
 	who, turn, _ := strings.Cut(who, "#") // "route#<turn>": which of its turns
 	along := comms.Along(ctx)
 	reserve := comms.AtDoor(ctx)
+	exit, atExit := comms.ExitOf(ctx)
+	if atExit {
+		if stored, err := d.storedRow(event); err == nil && stored.Chat != "" && !comms.SameChat(stored.Chat, exit) {
+			return true, "", "", nil // to somebody else: no answer to who asked, and never held
+		}
+	}
 	r, _, err := d.change(event, func(r *ActorRow, found bool) bool {
 		if !found {
 			// Nobody was promised it: whoever speaks first is its one
@@ -396,7 +412,7 @@ func (d *Desk) Speak(ctx context.Context, event, who, text string) (ok bool, by,
 			if !reserve {
 				return false
 			}
-			*r = ActorRow{Who: who, Log: event, Spoke: who, Turn: turn, Said: clip(text, 400), Sending: true, SpokeAt: now.Unix(), Ledger: comms.LedgerKeyOf(ctx)}
+			*r = ActorRow{Who: who, Log: event, Spoke: who, Turn: turn, Said: clip(text, 400), Sending: true, SpokeAt: now.Unix(), Ledger: comms.LedgerKeyOf(ctx), Chat: comms.ChatOfExit(exit)}
 			return true
 		}
 		if r.Spoke != "" {
@@ -418,6 +434,9 @@ func (d *Desk) Speak(ctx context.Context, event, who, text string) (ok bool, by,
 			return false
 		}
 		r.Spoke, r.Turn, r.Said, ok = who, turn, clip(text, 400), true
+		if r.Chat == "" && atExit {
+			r.Chat = comms.ChatOfExit(exit) // the first answer says whom it answers
+		}
 		r.Sending, r.SpokeAt, r.Unknown, r.Told = reserve, now.Unix(), false, false
 		if reserve {
 			r.Ledger = comms.LedgerKeyOf(ctx)
@@ -497,6 +516,13 @@ func (d *Desk) overdue(ctx context.Context) error {
 		}
 		if !r.open() {
 			_ = d.st.KVDelete(openGroup, kv.Key) // written before the index knew it, or a crash between
+			continue
+		}
+		if d.clamp(kv.Key, &r, now) != nil {
+			continue
+		}
+		if r.Page && !r.Sending {
+			failed = append(failed, d.answerAgain(ctx, kv.Key, r))
 			continue
 		}
 		if r.Sending {
@@ -598,4 +624,19 @@ func (d *Desk) killed(at string) error {
 		return errKilled
 	}
 	return nil
+}
+
+// chatOf writes where the one who asked waits, when the row does not say yet.
+func (d *Desk) chatOf(key, chat string) error {
+	if strings.TrimSpace(chat) == "" {
+		return nil
+	}
+	_, _, err := d.change(key, func(r *ActorRow, found bool) bool {
+		if !found || r.Chat != "" {
+			return false
+		}
+		r.Chat = chat
+		return true
+	})
+	return err
 }

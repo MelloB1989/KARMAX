@@ -76,7 +76,11 @@ func (d *Desk) Arrived(ctx context.Context, a Arrival) Decision {
 		if d.o.OneActor && a.Person && it.Owner.Kind != "" {
 			// The turn it arrives in is the owner's own: a row names it, so
 			// that a second speaker (a loop beside the router) is held back.
-			if _, _, err := d.routeHas(it.ID, a.Event, a.Log, "the owner's own turn has it", false); err != nil {
+			_, _, err := d.routeHas(it.ID, a.Event, a.Log, "the owner's own turn has it", false)
+			if err == nil {
+				err = d.chatOf(turnKey(a.Event, a.Log), a.Chat)
+			}
+			if err != nil {
 				d.log.Warn("work: who answers could not be written; the turn acts", zap.String("event", a.Event), zap.Error(err))
 			}
 		}
@@ -93,7 +97,9 @@ func (d *Desk) Arrived(ctx context.Context, a Arrival) Decision {
 		if role == Leaves {
 			r, err = d.promise(it, a)
 		} else {
-			r, _, err = d.routeHas(it.ID, a.Event, a.Log, "it could not wait for "+named(it.Owner), false)
+			if r, _, err = d.routeHas(it.ID, a.Event, a.Log, "it could not wait for "+named(it.Owner), false); err == nil {
+				err = d.chatOf(turnKey(a.Event, a.Log), a.Chat)
+			}
 		}
 		if err != nil {
 			d.log.Warn("work: who acts on an event could not be written; it goes where it always went", zap.String("event", a.Event), zap.Error(err))

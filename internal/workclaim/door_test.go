@@ -14,7 +14,7 @@ import (
 // on the way, is refused under test (and checked as the turn's live).
 func TestASendThatLostItsEventIsRefused(t *testing.T) {
 	r := reviewRig(t)
-	r.arrive(r.item("e0"), "q1", Arrival{Person: true, Chat: "conv:wa:g"})
+	r.arrive(r.item("e0"), "q1", Arrival{Person: true, Chat: "chat"})
 	turn := comms.AnsweringIn(comms.AnsweringFor(t.Context(), WhoRoute, "q1"), "turn:1")
 	release := comms.Carry(turn, "chat")
 	defer release()
@@ -36,7 +36,7 @@ func TestASendThatLostItsEventIsRefused(t *testing.T) {
 // outcome is unknown is never sent again blindly.
 func TestAnAnswerIsReservedThenSettled(t *testing.T) {
 	r := reviewRig(t)
-	r.arrive(r.owned("e0", task), "q1", Arrival{Person: true, Chat: "conv:wa:g"})
+	r.arrive(r.owned("e0", task), "q1", Arrival{Person: true, Chat: "chat"})
 	sent := 0
 	ctx := comms.AnsweringIn(comms.AnsweringFor(t.Context(), WhoOwner, "q1"), "turn:o")
 	if err := reviewSend(t, ctx, errors.New("provider down"), &sent); err == nil {
@@ -53,7 +53,7 @@ func TestAnAnswerIsReservedThenSettled(t *testing.T) {
 		t.Fatalf("sent: row %+v", row)
 	}
 
-	r.arrive(r.owned("e1", task), "q2", Arrival{Person: true, Chat: "conv:wa:g"})
+	r.arrive(r.owned("e1", task), "q2", Arrival{Person: true, Chat: "chat"})
 	ctx = comms.AnsweringIn(comms.AnsweringFor(t.Context(), WhoOwner, "q2"), "turn:o")
 	_ = comms.Guarded(ctx, comms.Outgoing{Service: "sim", Target: "chat", Text: "an answer"}, func(context.Context) error {
 		return context.DeadlineExceeded
@@ -70,7 +70,7 @@ func TestAnAnswerIsReservedThenSettled(t *testing.T) {
 // ledger to look in, nobody sends again and the operator is told once.
 func TestAnAnswerWhoseProcessDiedIsNotSentTwice(t *testing.T) {
 	r := reviewRig(t)
-	r.arrive(r.owned("e0", task), "q1", Arrival{Person: true, Chat: "conv:wa:g"})
+	r.arrive(r.owned("e0", task), "q1", Arrival{Person: true, Chat: "chat"})
 	ctx := comms.AnsweringIn(comms.AnsweringFor(t.Context(), WhoOwner, "q1"), "turn:o")
 	func() {
 		defer func() { _ = recover() }()
@@ -95,8 +95,8 @@ func TestABurstsAnswerSettlesEveryEvent(t *testing.T) {
 	r := reviewRig(t)
 	r.wire = func(o work.Owner) bool { return o.Kind != work.Fleet }
 	r.restart()
-	r.arrive(r.owned("e0-fleet", fleet), "q1", Arrival{Person: true, Chat: "conv:wa:g"})
-	r.arrive(r.owned("e0", task), "q2", Arrival{Person: true, Chat: "conv:wa:g"})
+	r.arrive(r.owned("e0-fleet", fleet), "q1", Arrival{Person: true, Chat: "chat"})
+	r.arrive(r.owned("e0", task), "q2", Arrival{Person: true, Chat: "chat"})
 	sent := 0
 	if err := reviewSend(t, comms.AnsweringIn(comms.AnsweringFor(t.Context(), WhoRoute, "q1", "q2"), "turn:r"), nil, &sent); err != nil {
 		t.Fatal(err)
@@ -120,7 +120,7 @@ func TestAnOrchestratorsMatterWritesNoOwnerRow(t *testing.T) {
 	r.wire = func(o work.Owner) bool { return o.Kind == work.Orchestrator }
 	r.restart()
 	it := r.owned("e0", work.Actor{Kind: work.Orchestrator, Session: "main/a"})
-	d := r.arrive(it, "q1", Arrival{Person: true, Chat: "conv:wa:g"})
+	d := r.arrive(it, "q1", Arrival{Person: true, Chat: "chat"})
 	if d.Role != Works {
 		t.Fatalf("%+v", d)
 	}

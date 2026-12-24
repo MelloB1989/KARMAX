@@ -367,7 +367,7 @@ func (d *day2) send(who, key string) {
 		case "call":
 			return d.voice.Place(ctx, "sim", e.chat, voice.CallOptions{Brief: text})
 		}
-		return comms.Guarded(ctx, comms.Outgoing{Service: "sim", Account: "mail", Target: e.chat, Text: text,
+		return comms.Guarded(ctx, comms.Outgoing{Service: "sim", Target: e.chat, Text: text,
 			Check: func(_ context.Context, _ time.Time) (bool, error) { return d.reached(e.chat, text), nil }},
 			func(ctx context.Context) error { return d.wire.reach(e.chat, text) })
 	}
@@ -451,7 +451,7 @@ func (d *day2) arrive(i int) {
 	m := d.matters[d.rnd.IntN(len(d.matters))]
 	sources := []string{"mail", "whatsapp", "gchat", "github", "calendar", "fleet"}
 	src := sources[d.rnd.IntN(len(sources))]
-	e := &day2Event{key: fmt.Sprintf("ev%03d", i), matter: m.name, source: src, chat: "conv:" + src + ":" + m.name,
+	e := &day2Event{key: fmt.Sprintf("ev%03d", i), matter: m.name, source: src, chat: src + "-" + strings.ReplaceAll(m.name, " ", "-"),
 		ask: (src == "mail" || src == "whatsapp" || src == "gchat") && d.rnd.Float64() < 0.6, urgent: d.rnd.Float64() < 0.05, at: d.now()}
 	d.events[e.key] = e
 	desk := i % 2 // the two processes take turns reading the log
@@ -459,7 +459,7 @@ func (d *day2) arrive(i int) {
 	var dec Decision
 	d.try(func() error {
 		dec = d.desks[desk].Arrived(context.Background(), Arrival{Event: "w-" + e.key, Log: e.key, Item: it.ID, What: src + " message",
-			Handler: main_, Person: e.ask, Urgent: e.urgent, Chat: e.chat})
+			Handler: main_, Person: e.ask, Urgent: e.urgent, Chat: work.ChatKey("conv:whatsapp:wa/" + e.chat)}) // as a source keys it: "<account>/<chat>"
 		return nil
 	})
 	if e.source == "gchat" && e.ask {
@@ -655,7 +655,8 @@ func runDay2(t *testing.T, seed uint64, mode day2Mode, n int, kills func(string)
 		res.perQuestion[len(s)]++
 		switch {
 		case len(s) == 0:
-			if row, _ := d.desks[0].storedRow(k); row.Unknown {
+			// Excused only when the operator's page names it: not by the row.
+			if slices.ContainsFunc(d.r.pages, func(p string) bool { return strings.Contains(p, "answer to "+k+" ") }) {
 				res.told++
 				break
 			}

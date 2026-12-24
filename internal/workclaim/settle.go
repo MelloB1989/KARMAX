@@ -2,6 +2,7 @@ package workclaim
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/comms"
@@ -24,7 +25,7 @@ const (
 
 // settled is what became of the answer speaker (who, turn) let out on event.
 func (d *Desk) settled(ctx context.Context, event, who, turn string, o comms.Outcome) error {
-	var redo bool
+	var redo, tell bool
 	r, _, err := d.change(event, func(r *ActorRow, found bool) bool {
 		if !found || !r.Sending || r.Spoke != who || r.Turn != turn {
 			return false
@@ -34,15 +35,21 @@ func (d *Desk) settled(ctx context.Context, event, who, turn string, o comms.Out
 			r.Sending = false
 		case comms.Unknown:
 			r.Sending, r.Unknown = false, true
+			tell = !r.Told
 		default:
 			redo = d.free(r, "its answer could not be sent")
 		}
 		return true
 	})
-	if err != nil || !redo {
+	switch {
+	case err != nil:
 		return err
+	case redo:
+		return d.answerAgain(ctx, event, r)
+	case tell:
+		return d.tellUnknown(ctx, event, r)
 	}
-	return d.answerAgain(ctx, event, r)
+	return nil
 }
 
 // free undoes a failed answer: the event is today's route's to answer again,
@@ -56,17 +63,32 @@ func (d *Desk) free(r *ActorRow, why string) bool {
 	} else {
 		r.Why = why
 	}
-	r.Redo = true
-	return r.Fails <= failsBeforePage
+	r.Redo = r.Fails <= failsBeforePage
+	r.Page = !r.Redo // too often: the operator is told instead, until that goes
+	return true
 }
 
 // answerAgain has today's route answer an event whose answer failed, or
-// pages the operator when it has failed too often.
+// pages the operator when it has failed too often. A page that fails is made
+// again at the next sweep (Page stays set until one goes).
 func (d *Desk) answerAgain(ctx context.Context, event string, r ActorRow) error {
-	if r.Fails > failsBeforePage {
-		return d.o.Hands.Page(ctx, "An answer could not be sent", "Every try to answer "+event+" failed ("+r.Why+"). Nobody else will try.")
+	if !r.Page {
+		return d.routeActs(ctx, r, event)
 	}
-	return d.routeActs(ctx, r, event)
+	if r.Unknown && !r.Told {
+		return d.tellUnknown(ctx, event, r)
+	}
+	if err := d.o.Hands.Page(ctx, "An answer could not be sent", "Every try to answer "+event+" failed ("+r.Why+"). Nobody else will try."); err != nil {
+		return err
+	}
+	_, _, err := d.change(event, func(x *ActorRow, found bool) bool {
+		if !found || !x.Page {
+			return false
+		}
+		x.Page = false
+		return true
+	})
+	return err
 }
 
 // died looks up a reservation whose process died before it was settled, as
@@ -104,8 +126,7 @@ func (d *Desk) died(ctx context.Context, key string, r ActorRow, now time.Time) 
 			redo = d.free(x, "its answer did not reach the person")
 		default:
 			x.Sending, x.Unknown = false, true
-			tell = r.Ledger == "" && !x.Told
-			x.Told = x.Told || tell
+			tell = !x.Told
 		}
 		return true
 	})
@@ -115,9 +136,75 @@ func (d *Desk) died(ctx context.Context, key string, r ActorRow, now time.Time) 
 	case redo:
 		return d.answerAgain(ctx, key, after)
 	case tell:
-		d.log.Warn("work: an answer may or may not have reached the person", zap.String("event", key))
-		return d.o.Hands.Page(ctx, "An answer may not have reached the person", "KARMAX stopped while answering "+key+
-			" and cannot tell whether that went: "+after.Said+". Nobody will send it again.")
+		return d.tellUnknown(ctx, key, after)
 	}
 	return nil
+}
+
+// tellUnknown tells the operator, once, of an answer that may or may not have
+// reached the person: nobody sends it again. A page that fails is made again
+// at the next sweep (Page).
+func (d *Desk) tellUnknown(ctx context.Context, key string, r ActorRow) error {
+	d.log.Warn("work: an answer may or may not have reached the person", zap.String("event", key))
+	err := d.o.Hands.Page(ctx, "An answer may not have reached the person", "KARMAX cannot tell whether its answer to "+key+
+		" went: "+r.Said+". Nobody will send it again.")
+	_, _, cerr := d.change(key, func(x *ActorRow, found bool) bool {
+		if !found {
+			return false
+		}
+		x.Told, x.Page = err == nil, err != nil
+		return true
+	})
+	return errors.Join(err, cerr)
+}
+
+// clamp: a stored time in the future (the clock was set back) counts as now.
+// The row's times move back with it, its due time by as much, so that no wait
+// grows by what the clock lost.
+func (d *Desk) clamp(key string, r *ActorRow, now time.Time) error {
+	n := now.Unix()
+	if r.At <= n && r.Given <= n && r.SpokeAt <= n {
+		return nil
+	}
+	after, _, err := d.change(key, func(x *ActorRow, found bool) bool {
+		if !found {
+			return false
+		}
+		shift := max(x.At, x.Given) - n
+		if shift > 0 {
+			x.Due -= shift
+			if x.At > n {
+				x.At -= shift
+			}
+			if x.Given > n {
+				x.Given -= shift
+			}
+		}
+		if x.SpokeAt > n {
+			x.SpokeAt = n
+		}
+		return true
+	})
+	if err == nil {
+		*r = after
+	}
+	return err
+}
+
+// TakeAgain reports, once per giving back, that the event's turn may open
+// again: today's route is to answer it anew, as its answer failed and nobody
+// has spoken for it since.
+func (d *Desk) TakeAgain(event string) bool {
+	if d == nil {
+		return false
+	}
+	ok := false
+	_, _, err := d.change(event, func(r *ActorRow, found bool) bool {
+		if !found || r.Who != WhoRoute || r.Fails == 0 || r.Spoke != "" || r.Page || r.Lapsed || r.Again >= r.Fails {
+			return false
+		}
+		r.Again, ok = r.Fails, true
+		return true
+	})
+	return err == nil && ok
 }

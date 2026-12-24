@@ -857,7 +857,7 @@ func (k *loopKit) Remind(title, due, notes string) error {
 	return nil
 }
 
-func (k *loopKit) SendWhatsApp(_ context.Context, target, content string) error {
+func (k *loopKit) SendWhatsApp(ctx context.Context, target, content string) error {
 	if k.rt.comms == nil {
 		return fmt.Errorf("comms manager unavailable")
 	}
@@ -870,7 +870,9 @@ func (k *loopKit) SendWhatsApp(_ context.Context, target, content string) error 
 	}
 	k.rt.markTriggerActed(k.loopName, k.trigger)
 	// A message written to a person, so paced (to the operator it is not).
-	return k.rt.comms.SendConversation(comms.ProducerLoop, channelID, target, content)
+	// The run's context says what it answers (loopAnswering); its values
+	// travel to the door, its cancelling does not.
+	return k.rt.comms.SendConversationContext(context.WithoutCancel(ctx), comms.ProducerLoop, channelID, target, content)
 }
 
 func (k *loopKit) ReadWhatsApp(ctx context.Context, chat string, limit int) (string, error) {

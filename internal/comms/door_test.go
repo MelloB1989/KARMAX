@@ -83,6 +83,16 @@ func TestEveryWayOutGoesThroughTheDoor(t *testing.T) {
 			}
 		}
 	}
+	// connectorSigs are the signatures of the connectors' methods, by name: a
+	// local interface with the same method reaches a connector as well.
+	connectorSigs := map[string][]*types.Signature{}
+	for _, i := range ifaces {
+		for m := range i.Methods() {
+			if connectorMethods[m.Name()] {
+				connectorSigs[m.Name()] = append(connectorSigs[m.Name()], m.Type().(*types.Signature))
+			}
+		}
+	}
 	connector := func(recv types.Type) bool {
 		if nt, ok := types.Unalias(recv).(*types.Named); ok && types.IsInterface(nt) && nt.Obj().Pkg() != nil {
 			if p := nt.Obj().Pkg().Path(); p == commsPath || p == voicePath {
@@ -140,17 +150,28 @@ func TestEveryWayOutGoesThroughTheDoor(t *testing.T) {
 				if !ok {
 					continue
 				}
+				// Every selection of a connector's method counts, called or
+				// taken as a value (f := ch.Send), on its own type, a comms or
+				// voice interface, or any interface with the same method.
 				ast.Inspect(fd, func(n ast.Node) bool {
-					call, ok := n.(*ast.CallExpr)
-					if !ok {
-						return true
-					}
-					sel, ok := call.Fun.(*ast.SelectorExpr)
+					sel, ok := n.(*ast.SelectorExpr)
 					if !ok || !connectorMethods[sel.Sel.Name] {
 						return true
 					}
+					call := sel // its span is what must lie inside a door
 					s := info.Selections[sel]
-					if s == nil || s.Kind() != types.MethodVal || !connector(s.Recv()) {
+					if s == nil || s.Kind() != types.MethodVal && s.Kind() != types.MethodExpr {
+						return true
+					}
+					likeOne := false
+					if types.IsInterface(s.Recv()) {
+						for _, sig := range connectorSigs[sel.Sel.Name] {
+							got := s.Obj().Type().(*types.Signature)
+							likeOne = likeOne || types.Identical(types.NewSignatureType(nil, nil, nil, got.Params(), got.Results(), got.Variadic()),
+								types.NewSignatureType(nil, nil, nil, sig.Params(), sig.Results(), sig.Variadic()))
+						}
+					}
+					if !likeOne && !connector(s.Recv()) {
 						return true
 					}
 					fn := s.Obj().(*types.Func)

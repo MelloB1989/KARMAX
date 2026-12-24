@@ -14,6 +14,9 @@ import (
 	"github.com/MelloB1989/karmax/internal/tools"
 )
 
+// sendLimit is how long one comms.send may take, whatever its caller does.
+const sendLimit = 2 * time.Minute
+
 type CommsSendTool struct {
 	// SendFunc sends a message via the specified channel.
 	// Accepts channelID, target, and content. Using a function type
@@ -157,7 +160,13 @@ func (t *CommsSendTool) Execute(ctx context.Context, input map[string]any) (tool
 
 	send := func() error {
 		if t.SendContext != nil {
-			return t.SendContext(ctx, channelID, target, content)
+			// The send keeps the turn's values (what it answers) but not its
+			// cancelling: a turn past its budget, or a caller that hung up,
+			// does not cut a message off half way, as SendFunc never did. It
+			// has a limit of its own instead.
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sendLimit)
+			defer cancel()
+			return t.SendContext(sctx, channelID, target, content)
 		}
 		// A send without the context is still the turn's: the door knows
 		// it by the chat (comms.Carry).

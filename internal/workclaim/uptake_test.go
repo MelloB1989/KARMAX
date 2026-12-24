@@ -23,7 +23,7 @@ func TestAnOwnerThatHasNotBegunLosesAQuestion(t *testing.T) {
 	state := NotBegun
 	r := uptakeRig(t, &state)
 	it := r.owned("e0", task)
-	if d := r.arrive(it, "q1", Arrival{Person: true, Chat: "conv:wa:g"}); d.Role != Leaves {
+	if d := r.arrive(it, "q1", Arrival{Person: true, Chat: "chat"}); d.Role != Leaves {
 		t.Fatalf("%+v", d)
 	}
 	r.tick(30 * time.Second)
@@ -44,7 +44,7 @@ func TestAWorkingOwnerKeepsAQuestion(t *testing.T) {
 	r.answer = 10 * time.Minute // the long wait, as KARMAX_WORK_ANSWER_WAIT can set it
 	r.restart()
 	it := r.owned("e0", task)
-	r.arrive(it, "q1", Arrival{Person: true, Chat: "conv:wa:g"})
+	r.arrive(it, "q1", Arrival{Person: true, Chat: "chat"})
 	for range 5 {
 		r.tick(time.Minute)
 	}
@@ -61,7 +61,7 @@ func TestAWorkingOwnerKeepsAQuestion(t *testing.T) {
 	}
 
 	state = Working
-	r.arrive(it, "q2", Arrival{Person: true, Chat: "conv:wa:g"})
+	r.arrive(it, "q2", Arrival{Person: true, Chat: "chat"})
 	r.tick(9 * time.Minute)
 	if len(r.routed) != 1 {
 		t.Fatalf("within the answer wait: routed %q", r.routed)
@@ -78,7 +78,7 @@ func TestADeadOrFullOwnerLosesAQuestionAtOnce(t *testing.T) {
 	for _, state := range []Uptake{Gone, Full} {
 		r := uptakeRig(t, &state)
 		it := r.owned("e0", task)
-		if d := r.arrive(it, "q1", Arrival{Person: true, Chat: "conv:wa:g"}); d.Role != Answers {
+		if d := r.arrive(it, "q1", Arrival{Person: true, Chat: "chat"}); d.Role != Answers {
 			t.Fatalf("%d: %+v", state, d)
 		}
 		if !r.may("q1", WhoRoute) || r.may("q1", WhoOwner) {
@@ -98,7 +98,7 @@ func TestWithoutAStateOnlyTheClockDecides(t *testing.T) {
 	r.answer = 10 * time.Minute // the long wait, as KARMAX_WORK_ANSWER_WAIT can set it
 	r.restart()
 	it := r.owned("e0", task)
-	r.arrive(it, "q1", Arrival{Person: true, Chat: "conv:wa:g"})
+	r.arrive(it, "q1", Arrival{Person: true, Chat: "chat"})
 	r.tick(5 * time.Minute)
 	if len(r.routed) != 0 {
 		t.Fatalf("routed %q", r.routed)
@@ -127,7 +127,7 @@ func TestTheSweepWakesAtTheEarliestPromise(t *testing.T) {
 	if got, want := r.Next().Unix(), r.clock.Now().Add(takeUp).Unix(); got != want {
 		t.Errorf("news: next %d, want %d", got, want)
 	}
-	r.arrive(it, "q1", Arrival{Person: true, Chat: "conv:wa:g"})
+	r.arrive(it, "q1", Arrival{Person: true, Chat: "chat"})
 	if got, want := r.Next().Unix(), r.clock.Now().Add(beginWait).Unix(); got != want {
 		t.Errorf("question: next %d, want %d", got, want)
 	}
@@ -152,7 +152,7 @@ func TestOneTurnOfTodaysRouteAnswers(t *testing.T) {
 	r.wire = func(work.Owner) bool { return false }
 	r.restart()
 	it := r.owned("e0", fleet) // outside the send: today's route has its questions
-	r.arrive(it, "q1", Arrival{Person: true, Chat: "conv:wa:g"})
+	r.arrive(it, "q1", Arrival{Person: true, Chat: "chat"})
 	if r.who("q1") != WhoRoute || !r.may("q1", WhoRoute+"#router") || !r.may("q1", WhoRoute+"#router") {
 		t.Fatal("the first turn may not send")
 	}
@@ -168,7 +168,7 @@ func TestAnOwnersLateAnswerGoesToTheMattersRecord(t *testing.T) {
 	state := NotBegun
 	r := uptakeRig(t, &state)
 	it := r.owned("e0", task)
-	r.arrive(it, "q1", Arrival{Person: true, Chat: "conv:wa:g"})
+	r.arrive(it, "q1", Arrival{Person: true, Chat: "chat"})
 	r.tick(61 * time.Second)
 	if r.who("q1") != WhoRoute {
 		t.Fatal("today's route did not take it over")

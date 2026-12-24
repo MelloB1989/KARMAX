@@ -35,7 +35,7 @@ func reviewRig(t *testing.T) *rig {
 func answeredByOwner(t *testing.T) *rig {
 	r := reviewRig(t)
 	it := r.owned("e0", task)
-	r.arrive(it, "q1", Arrival{Person: true, Chat: "conv:wa:g"})
+	r.arrive(it, "q1", Arrival{Person: true, Chat: "chat"})
 	if !r.may("q1", WhoOwner) {
 		t.Fatal("the owner may not answer")
 	}
@@ -116,7 +116,7 @@ func reviewSend(t *testing.T, ctx context.Context, fail error, sent *int) error 
 func TestReviewAFailedSendIsNotAnAnswer(t *testing.T) {
 	r := reviewRig(t)
 	it := r.owned("e0", task)
-	r.arrive(it, "q1", Arrival{Person: true, Chat: "conv:wa:g"})
+	r.arrive(it, "q1", Arrival{Person: true, Chat: "chat"})
 	sent := 0
 	if err := reviewSend(t, comms.AnsweringFor(t.Context(), WhoOwner, "q1"), errors.New("provider down"), &sent); err == nil {
 		t.Fatal("the send should fail")
@@ -136,8 +136,8 @@ func TestReviewABatchAnswerCoversEveryEvent(t *testing.T) {
 	it := r.owned("e0", task)
 	r.wire = func(o work.Owner) bool { return o.Kind != work.Fleet }
 	r.restart()
-	r.arrive(r.owned("e0-fleet", fleet), "q1", Arrival{Person: true, Chat: "conv:wa:g"}) // today's route's
-	r.arrive(it, "q2", Arrival{Person: true, Chat: "conv:wa:g"})                         // the owner's
+	r.arrive(r.owned("e0-fleet", fleet), "q1", Arrival{Person: true, Chat: "chat"}) // today's route's
+	r.arrive(it, "q2", Arrival{Person: true, Chat: "chat"})                         // the owner's
 	sent := 0
 	if err := reviewSend(t, comms.AnsweringFor(t.Context(), WhoRoute, "q1", "q2"), nil, &sent); err != nil {
 		t.Fatal(err)
@@ -152,7 +152,7 @@ func TestReviewTheAgentAndALoopAnswerOnce(t *testing.T) {
 	r := reviewRig(t)
 	r.wire = func(o work.Owner) bool { return o.Kind == work.Orchestrator }
 	r.restart()
-	r.arrive(r.owned("e0", fleet), "q1", Arrival{Person: true, Chat: "conv:wa:g"})
+	r.arrive(r.owned("e0", fleet), "q1", Arrival{Person: true, Chat: "chat"})
 	sent := 0
 	for _, text := range []string{"the agent's answer", "the loop's answer"} {
 		_ = comms.Guarded(comms.AnsweringFor(t.Context(), WhoRoute, "q1"), comms.Outgoing{Service: "sim", Target: "chat", Text: text},
@@ -172,7 +172,7 @@ func TestReviewAJoinDoesNotGiveTheRouteItsEventTwice(t *testing.T) {
 	r.restart()
 	from := r.owned("w-q1", task)
 	into := r.owned("e0-long", fleet)
-	r.arrive(from, "q1", Arrival{Person: true, Chat: "conv:wa:g"})
+	r.arrive(from, "q1", Arrival{Person: true, Chat: "chat"})
 	if v := r.Turn(t.Context(), "q1"); v != Acts {
 		t.Fatal(v)
 	}

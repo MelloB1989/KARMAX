@@ -193,14 +193,15 @@ func slicesEqual(a, b []string) bool {
 	return true
 }
 
-func carriedFor(target string) (Answering, bool) {
+func carriedFor(e Exit) (Answering, bool) {
 	carried.Lock()
 	defer carried.Unlock()
-	list := carried.by[strings.TrimSpace(target)]
-	if len(list) == 0 {
-		return Answering{}, false
+	for chat, list := range carried.by {
+		if len(list) > 0 && SameChat(chat, e) {
+			return list[len(list)-1], true
+		}
 	}
-	return list[len(list)-1], true
+	return Answering{}, false
 }
 
 // strictDoor refuses what is only logged live; on under go test.
@@ -219,9 +220,13 @@ func doorIn(ctx context.Context, e Exit) (context.Context, *settleSlot, error) {
 	if f == nil {
 		return ctx, nil, nil
 	}
+	ctx = context.WithValue(ctx, exitKey{}, e)
 	a, ok := AnsweringOf(ctx)
-	if !ok && e.Producer != ProducerStatus && e.Producer != ProducerNotice {
-		if c, open := carriedFor(e.Target); open {
+	// Who speaks comes from the sender. Only the agent's own reply (no
+	// producer) can be a turn's that lost its context on the way; a task's
+	// result, a loop's post or a notice is never the open turn's.
+	if !ok && e.Producer == "" {
+		if c, open := carriedFor(e); open {
 			if strictDoor {
 				return ctx, nil, fmt.Errorf("%w (%s to %s; the turn %s answers %s)", ErrNoEvent, e.Way, e.Target, c.Turn, strings.Join(c.Events, ", "))
 			}

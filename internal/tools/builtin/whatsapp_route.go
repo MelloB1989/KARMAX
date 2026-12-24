@@ -123,8 +123,9 @@ func (r *routedSend) Execute(ctx context.Context, input map[string]any) (tools.T
 			})
 			return nil
 		})
-		if errors.Is(guardErr, comms.ErrDuplicateSend) || errors.Is(guardErr, comms.ErrUnknownOutcome) {
-			return tools.ErrorResult(guardErr), nil
+		if errors.Is(guardErr, comms.ErrDuplicateSend) || errors.Is(guardErr, comms.ErrUnknownOutcome) ||
+			errors.Is(guardErr, comms.ErrAnswered) || errors.Is(guardErr, comms.ErrNoEvent) {
+			return tools.ErrorResult(guardErr), nil // held back: it did not go
 		}
 		if err != nil {
 			return refused(r.inner.Execute(ctx, input)) // unresolved: the tool says why
