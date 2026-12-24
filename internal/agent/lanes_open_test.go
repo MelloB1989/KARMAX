@@ -175,7 +175,9 @@ func TestOnlyNewsIsFolded(t *testing.T) {
 	for i := range 9 {
 		mine, theirs := fmt.Sprintf("operator %d.", i), fmt.Sprintf("direct %d.", i)
 		people = append(people, mine, theirs)
-		r.send(says(operatorChat, mine), direct(theirs))
+		m := says(operatorChat, mine)
+		m.Payload["is_group"] = true // theirs for who wrote it, not for being direct
+		r.send(m, direct(theirs))
 	}
 	for i := range 30 {
 		r.send(posted("busy room", fmt.Sprintf("news %d.", i)))
