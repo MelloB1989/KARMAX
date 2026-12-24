@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -318,13 +319,35 @@ func (c *Channel) routeEvent(ctx context.Context, api slackevents.EventsAPIEvent
 	if inner.BotID != "" || inner.User == "" || inner.User == self {
 		return routeDropped
 	}
-	// Edits, deletions and joins arrive as messages with a subtype.
-	if inner.SubType != "" {
+	// Edits, deletions and joins arrive as messages with a subtype. A shared
+	// file and a thread reply also sent to the channel are a person's words.
+	if inner.SubType != "" && inner.SubType != "file_share" && inner.SubType != "thread_broadcast" {
 		return routeDropped
 	}
+	text, files := inner.Text, sharedFiles(inner)
+	if strings.TrimSpace(text) == "" && len(files) > 0 {
+		names := make([]string, len(files))
+		for i, f := range files {
+			names[i] = f.Filename
+		}
+		text = "[shared " + strings.Join(names, ", ") + "]"
+	}
 	audience := slackAudience(inner.ChannelType)
-	addressed := audience == comms.AudienceDM || (self != "" && strings.Contains(inner.Text, "<@"+self+">"))
-	return c.deliver(ctx, inner.User, inner.Channel, inner.Text, inner.TimeStamp, inner.ThreadTimeStamp, audience, addressed, comms.Revision{}, done)
+	addressed := audience == comms.AudienceDM || (self != "" && strings.Contains(text, "<@"+self+">"))
+	return c.deliverFiles(ctx, inner.User, inner.Channel, text, inner.TimeStamp, inner.ThreadTimeStamp, audience, addressed, comms.Revision{}, files, done)
+}
+
+// sharedFiles are the files a message shares, by name, type and private URL.
+func sharedFiles(inner *slackevents.MessageEvent) []comms.Attachment {
+	if inner.Message == nil {
+		return nil
+	}
+	var out []comms.Attachment
+	for _, f := range inner.Message.Files {
+		name := firstNonEmpty(f.Name, f.Title, f.ID)
+		out = append(out, comms.Attachment{Filename: name, URL: f.URLPrivate, MimeType: f.Mimetype})
+	}
+	return out
 }
 
 // slackRevision is an edit or a deletion as a message of its own.
@@ -355,6 +378,18 @@ func revision(inner *slackevents.MessageEvent) (slackRevision, bool) {
 	return slackRevision{}, false
 }
 
+// slackTime is when Slack says a message was written, from its ts
+// ("1717171700.000100"); now when the ts does not read.
+func slackTime(ts string) time.Time {
+	sec, frac, _ := strings.Cut(ts, ".")
+	n, err := strconv.ParseInt(sec, 10, 64)
+	if err != nil || n <= 0 {
+		return time.Now()
+	}
+	usec, _ := strconv.ParseInt((frac + "000000")[:6], 10, 64)
+	return time.Unix(n, usec*1000)
+}
+
 // slackAudience is who can read a Slack conversation, from the channel type
 // Slack sends with the message. A type it did not send is unknown.
 func slackAudience(channelType string) comms.Audience {
@@ -370,6 +405,10 @@ func slackAudience(channelType string) comms.Audience {
 }
 
 func (c *Channel) deliver(ctx context.Context, user, channel, text, ts, threadTS string, audience comms.Audience, addressed bool, rev comms.Revision, done func(error)) routed {
+	return c.deliverFiles(ctx, user, channel, text, ts, threadTS, audience, addressed, rev, nil, done)
+}
+
+func (c *Channel) deliverFiles(ctx context.Context, user, channel, text, ts, threadTS string, audience comms.Audience, addressed bool, rev comms.Revision, files []comms.Attachment, done func(error)) routed {
 	if strings.TrimSpace(text) == "" {
 		return routeDropped
 	}
@@ -387,13 +426,14 @@ func (c *Channel) deliver(ctx context.Context, user, channel, text, ts, threadTS
 		Content:     text,
 		Direction:   comms.Inbound,
 		ReplyToID:   threadTS,
-		Timestamp:   time.Now(),
+		Timestamp:   slackTime(ts),
 		Metadata:    map[string]any{"slack_channel": channel, "thread_ts": threadTS},
 		Audience:    audience,
 		// A mention or a direct message speaks to KARMAX.
 		AddressedToUs: addressed,
 		Done:          done,
 		Revision:      rev,
+		Attachments:   files,
 	}
 	select {
 	case c.inbox <- msg:

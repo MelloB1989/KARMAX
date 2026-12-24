@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/pkg/connectorkit"
 )
@@ -329,8 +330,11 @@ func comment(ctx context.Context, cr connectorkit.Credentials, in map[string]any
 		HTMLURL string `json:"html_url"`
 	}
 	payload, _ := json.Marshal(map[string]string{"body": body})
-	if _, err := call(ctx, cr, http.MethodPost,
-		fmt.Sprintf("/repos/%s/issues/%d/comments", repo, number), payload, &out); err != nil {
+	if err := comms.Guarded(ctx, comms.Outgoing{Service: "github", Account: cr.Account,
+		Target: fmt.Sprintf("%s#%d", repo, number), Text: body}, func() error {
+		_, err := call(ctx, cr, http.MethodPost, fmt.Sprintf("/repos/%s/issues/%d/comments", repo, number), payload, &out)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	return map[string]any{"url": out.HTMLURL, "posted": true}, nil

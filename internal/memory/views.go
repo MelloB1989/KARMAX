@@ -270,14 +270,34 @@ func (m *Manager) nowSays(handle, text string) {
 	m.replaced[handle] = replacement{factHash(text), now}
 }
 
-// wasReplaced reports, once, that the memory at a handle only now says what it
-// says.
-func (m *Manager) wasReplaced(handle string, says func() string) bool {
+// wasReplaced reports, once, that the text a handle names holds a fact that
+// only just took the place of another there.
+func (m *Manager) wasReplaced(handle, says string) bool {
+	file, _, _ := strings.Cut(handle, "#")
+	have := hashesOf(append(textsOf(says), says))
 	m.mu.Lock()
-	r, ok := m.replaced[handle]
-	delete(m.replaced, handle)
+	defer m.mu.Unlock()
+	r, ok := m.replaced[file]
+	if !ok || time.Since(r.at) > replacedFor || !have[r.fact] {
+		return false
+	}
+	delete(m.replaced, file)
+	return true
+}
+
+// mayForget is ErrReplaced when what a handle names was just replaced.
+func (m *Manager) mayForget(ctx context.Context, handle string) error {
+	file, _, _ := strings.Cut(handle, "#")
+	m.mu.Lock()
+	_, ok := m.replaced[file]
 	m.mu.Unlock()
-	return ok && time.Since(r.at) <= replacedFor && factHash(says()) == r.fact
+	if !ok || isNote(handle) {
+		return nil
+	}
+	if e, err := m.load(ctx, handle); err == nil && e != nil && m.wasReplaced(handle, e.Content) {
+		return ErrReplaced
+	}
+	return nil
 }
 
 // ForgetFact removes a memory only when the handle addresses ONE fact, and
@@ -301,14 +321,8 @@ func (m *Manager) ForgetFact(ctx context.Context, handle string) (bool, error) {
 	m.mu.Unlock()
 	if remote == nil {
 		// A local row is one fact, so there is nothing to be coarse about.
-		if m.wasReplaced(handle, func() string {
-			e, err := m.load(ctx, handle)
-			if err != nil || e == nil {
-				return ""
-			}
-			return e.Content
-		}) {
-			return false, ErrReplaced
+		if err := m.mayForget(ctx, handle); err != nil {
+			return false, err
 		}
 		return true, m.forget(ctx, handle)
 	}
@@ -323,7 +337,7 @@ func (m *Manager) ForgetFact(ctx context.Context, handle string) (bool, error) {
 	if CountFacts(stored.Content) > 1 {
 		return false, nil
 	}
-	if m.wasReplaced(handle, func() string { return stored.Content }) {
+	if m.wasReplaced(handle, stored.Content) {
 		return false, ErrReplaced
 	}
 	return true, m.forget(ctx, handle)

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/clock"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/scheduler"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/google/uuid"
@@ -53,6 +54,7 @@ func (t *SchedulerTool) Execute(ctx context.Context, input map[string]any) (tool
 	if payload == nil {
 		payload = map[string]any{"task": name}
 	}
+	payload = memory.CarrySource(ctx, payload)
 
 	// AgentID is bound per-agent (bindAgentTools). An unbound instance would
 	// schedule jobs that fire to a nonexistent agent and vanish, so refuse.

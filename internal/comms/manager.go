@@ -2,6 +2,8 @@ package comms
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -71,16 +73,19 @@ type Manager struct {
 	// durableAck republishes a redelivered message that was stored but may
 	// not have been published (KARMAX_COMMS_DURABLE_ACK=1).
 	durableAck bool
-	bus        *bus.Log
-	store      *store.Store
-	log        *zap.Logger
-	guard      *sendGuard
-	mu         sync.RWMutex
+	// idsSince is when stored message ids began to name their account.
+	idsOnce  sync.Once
+	idsSince time.Time
+	bus      *bus.Log
+	store    *store.Store
+	log      *zap.Logger
+	guard    *sendGuard
+	mu       sync.RWMutex
 }
 
 // NewManager creates a Manager wired to the given bus, store, and logger.
 func NewManager(b *bus.Log, s *store.Store, log *zap.Logger) *Manager {
-	return &Manager{
+	m := &Manager{
 		channels:            make(map[string]*channelEntry),
 		lastIncomingTarget:  make(map[string]string),
 		lastIncomingTargets: make(map[string]map[string]string),
@@ -92,6 +97,9 @@ func NewManager(b *bus.Log, s *store.Store, log *zap.Logger) *Manager {
 		log:                 log,
 		durableAck:          DurableAck(),
 	}
+	// The process makes one manager; it is the guard every send path uses.
+	defaultManager.Store(m)
+	return m
 }
 
 // SetProactiveNotifier registers a callback fired after a message is sent to a
@@ -306,7 +314,11 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 			}
 			pending := InboundEventID(ch.ID(), msg.ID)
 			wasPending := false
-			if m.durableAck {
+			// Only a channel that waits for Done can have the provider
+			// deliver again; one that answered already (Done unset) is
+			// handled as before the switch, so a failed mark loses nothing.
+			waits := msg.Done != nil
+			if m.durableAck && waits {
 				// Marked pending before it is stored and cleared once it is
 				// published, so a message stored but never published is told
 				// apart from one published before the switch was on.
@@ -322,10 +334,15 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 				}
 			}
 
+			// An edit says what it replaces; a deletion is kept as a record.
+			msg.Content = revisedContent(msg)
+
 			// Persist to store.
 			metaJSON, _ := json.Marshal(msg.Metadata)
 			if err := m.store.SaveChannelMessage(store.StoredChannelMessage{
-				ID:          msg.ID,
+				// Two accounts in one chat see one message under the
+				// provider's one id; each keeps its own copy.
+				ID:          m.storedMessageID(ch.ID(), msg),
 				ChannelID:   msg.ChannelID,
 				ChannelType: msg.ChannelType,
 				SenderID:    msg.SenderID,
@@ -358,9 +375,14 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 					// died between the two) is published now. Its event id
 					// is the message's own, so the bus keeps the first one
 					// when it was published after all: no second turn.
-					if !m.durableAck {
-						done(nil)
-						continue
+					if !m.durableAck || !waits {
+						// A mark left from when the switch was on still
+						// means stored but never published.
+						if _, left, _ := m.store.KVGet(pendingGroup, pending); !left {
+							done(nil)
+							continue
+						}
+						wasPending = true
 					}
 					if !wasPending {
 						// Published before: only the mark just made goes.
@@ -371,7 +393,7 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 					m.mu.Lock()
 					intercept := m.intercept
 					m.mu.Unlock()
-					if intercept != nil && intercept(ch.ID(), msg) {
+					if intercept != nil && msg.Revision.Kind != RevisionDeleted && intercept(ch.ID(), msg) {
 						done(m.store.KVDelete(pendingGroup, pending))
 						continue
 					}
@@ -383,7 +405,7 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 					zap.String("message_id", msg.ID),
 					zap.Error(err),
 				)
-				if m.durableAck {
+				if m.durableAck && waits {
 					done(err) // not stored: the provider delivers it again
 					continue
 				}
@@ -398,15 +420,15 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 			m.lastIncomingTargets[agentID][ch.ID()] = msg.ChannelID
 			intercept := m.intercept
 			m.mu.Unlock()
-			if intercept != nil && intercept(ch.ID(), msg) {
-				if m.durableAck {
+			if intercept != nil && msg.Revision.Kind != RevisionDeleted && intercept(ch.ID(), msg) {
+				if m.durableAck && waits {
 					_ = m.store.KVDelete(pendingGroup, pending)
 				}
 				done(nil)
 				continue
 			}
 
-			if !m.durableAck {
+			if !m.durableAck || !waits {
 				_ = m.publishInbound(agentID, ch, msg)
 				done(nil)
 				continue
@@ -414,6 +436,68 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 			done(m.published(agentID, ch, msg, pending))
 		}
 	}
+}
+
+// revisedContent is the text an inbound message is stored and published
+// with: an edit says which message it replaces, and a deletion is a record
+// that one was deleted. Anything else is its own text.
+func revisedContent(msg Message) string {
+	switch msg.Revision.Kind {
+	case RevisionEdited:
+		return fmt.Sprintf("(edited: this replaces message %s) %s", msg.Revision.Of, msg.Content)
+	case RevisionDeleted:
+		return fmt.Sprintf("(message %s was deleted)", msg.Revision.Of)
+	}
+	return msg.Content
+}
+
+// forget takes a deleted message's text out of the stored history, on the
+// account that received it, under either row id it may be stored with.
+func (m *Manager) forget(ch Channel, msg Message) error {
+	if m.store == nil || msg.Revision.Of == "" {
+		return nil
+	}
+	_, err := m.store.DB().Exec(`UPDATE channel_messages SET content = ? WHERE channel_id = ? AND id IN (?, ?)`,
+		"(deleted)", msg.ChannelID, ch.ID()+"/"+msg.Revision.Of, msg.Revision.Of)
+	if err != nil {
+		m.log.Error("could not take a deleted message out of the history",
+			zap.String("channel_id", ch.ID()), zap.String("message_id", msg.Revision.Of), zap.Error(err))
+	}
+	return err
+}
+
+// storedMessageID is the row id of an inbound message: the provider's id on
+// the account that received it. A message from before ids were kept per
+// account keeps the provider's id alone, so its redelivery is still known.
+func (m *Manager) storedMessageID(channelID string, msg Message) string {
+	if since := m.perAccountSince(); !msg.Timestamp.IsZero() && msg.Timestamp.Before(since) {
+		return msg.ID
+	}
+	return channelID + "/" + msg.ID
+}
+
+// perAccountIDsGroup and perAccountIDsKey hold when stored message ids began
+// to name their account.
+const (
+	perAccountIDsGroup = "comms.ids"
+	perAccountIDsKey   = "per_account_since"
+)
+
+// perAccountSince is when stored message ids began to name their account,
+// written the first time it is asked.
+func (m *Manager) perAccountSince() time.Time {
+	m.idsOnce.Do(func() {
+		now := time.Now().UTC()
+		m.idsSince = now
+		if v, ok, err := m.store.KVGet(perAccountIDsGroup, perAccountIDsKey); err == nil && ok {
+			if t, perr := time.Parse(time.RFC3339Nano, v); perr == nil {
+				m.idsSince = t
+				return
+			}
+		}
+		_ = m.store.KVSet(perAccountIDsGroup, perAccountIDsKey, now.Format(time.RFC3339Nano), 0)
+	})
+	return m.idsSince
 }
 
 // pendingGroup holds inbound messages stored but not yet published, under
@@ -445,6 +529,11 @@ func InboundEventID(channelID, messageID string) string {
 
 // publishInbound publishes an inbound message's event.
 func (m *Manager) publishInbound(agentID string, ch Channel, msg Message) error {
+	if msg.Revision.Kind == RevisionDeleted {
+		// A deletion runs no turn: the message it names is taken out of
+		// the history later turns read, and nothing is published.
+		return m.forget(ch, msg)
+	}
 	// Surface metadata fields the proactive proxy uses for routing: group
 	// vs 1:1, chat display name, and whether the bot is being directly
 	// addressed (@-mentioned or replied-to) — the latter computed
@@ -496,6 +585,29 @@ func (m *Manager) publishInbound(agentID string, ch Channel, msg Message) error 
 		return err
 	}
 	return nil
+}
+
+// producerOf is who in KARMAX a thread post is from: a loop unless ctx says.
+func producerOf(ctx context.Context) string {
+	if p, _ := ctx.Value(producerKey{}).(string); p != "" {
+		return p
+	}
+	return ProducerLoop
+}
+
+// recordThreadPost records a post a threaded channel took, as every other
+// send is recorded.
+func (m *Manager) recordThreadPost(entry *channelEntry, producer, channelID, target, threadID, content string) {
+	if m.store == nil {
+		return
+	}
+	meta, _ := json.Marshal(map[string]any{"karmax_channel_id": channelID, "thread": threadID})
+	if err := m.store.SaveChannelMessage(store.StoredChannelMessage{
+		ID: uuid.New().String(), ChannelID: target, ChannelType: entry.channel.Type(),
+		SenderID: producer, Direction: string(Outbound), Content: content, Metadata: string(meta),
+	}); err != nil {
+		m.log.Error("failed to persist a thread post", zap.String("channel_id", channelID), zap.Error(err))
+	}
 }
 
 // decisionLoop drains interactive decisions from a channel (Slack's Approve/
@@ -610,7 +722,22 @@ func (m *Manager) SendFile(producer, channelID, target, path string) error {
 		return fmt.Errorf("read %s: %w", path, err)
 	}
 	name := filepath.Base(path)
-	if err := entry.channel.SendFile(context.Background(), target, name, data); err != nil {
+	sum := sha256.Sum256(data)
+	o := Outgoing{Service: entry.channel.Type(), Account: channelID, Target: target, Producer: producer,
+		// The file's own bytes decide whether it is the same file.
+		Text: FileMessage(path) + " " + hex.EncodeToString(sum[:8])}
+	if c, ok := entry.channel.(SentChecker); ok {
+		o.Check = func(ctx context.Context, since time.Time) (bool, error) {
+			return c.SentSince(ctx, target, FileMessage(path), since)
+		}
+	}
+	p, err := m.Begin(context.Background(), o)
+	if err != nil {
+		return err
+	}
+	err = entry.channel.SendFile(context.Background(), target, name, data)
+	p.Done(err)
+	if err != nil {
 		return err
 	}
 	metaJSON, _ := json.Marshal(map[string]any{"karmax_channel_id": channelID, "file": path})
@@ -657,13 +784,19 @@ func (m *Manager) PostThreadID(ctx context.Context, channelID, target, thread, c
 		return "", "", fmt.Errorf("no channel %q", channelID)
 	}
 	if t, canThread := entry.channel.(Threader); canThread {
+		p, gerr := m.Begin(ctx, Outgoing{Service: entry.channel.Type(), Account: channelID, Target: target,
+			Thread: thread, Text: content, Producer: producerOf(ctx)})
+		if gerr != nil {
+			return "", "", gerr
+		}
 		threadID, err = t.PostThread(ctx, target, thread, content)
+		p.Done(err)
+		if err == nil && SendOnce() {
+			m.recordThreadPost(entry, producerOf(ctx), channelID, target, threadID, content)
+		}
 		return threadID, "", err
 	}
-	producer := ProducerLoop
-	if p, _ := ctx.Value(producerKey{}).(string); p != "" {
-		producer = p
-	}
+	producer := producerOf(ctx)
 	sent := new(string)
 	err = m.sendFrom(context.WithValue(context.WithoutCancel(ctx), sentIDKey{}, sent), producer, channelID, target, content)
 	return "", *sent, err
@@ -866,6 +999,9 @@ func (m *Manager) send(ctx context.Context, producer, channelID, target, content
 	// through, so it is the only place that can see a repeat regardless of
 	// which loop, tool or recipe produced it. A turn-status notice is the
 	// exception: the same words about a different message each time.
+	if SendOnce() {
+		return m.sendOnce(ctx, entry, producer, channelID, target, content, alertOnFailure)
+	}
 	if why, dup := m.recentlySaid(target, content, producer == ProducerNotice); dup && producer != ProducerStatus {
 		m.log.Info("refusing a duplicate message",
 			zap.String("target", target),
@@ -883,7 +1019,26 @@ func (m *Manager) send(ctx context.Context, producer, channelID, target, content
 		return fmt.Errorf("%w: an identical message is being sent right now", ErrDuplicateSend)
 	}
 	defer m.guard.release(guardKey)
+	return m.deliver(ctx, entry, producer, channelID, target, content, alertOnFailure)
+}
 
+// sendOnce is send through the one guard: written down before the channel is
+// called, and settled by what the channel answered.
+func (m *Manager) sendOnce(ctx context.Context, entry *channelEntry, producer, channelID, target, content string, alertOnFailure bool) error {
+	p, err := m.Begin(ctx, Outgoing{Service: entry.channel.Type(), Account: channelID, Target: target,
+		Text: content, Producer: producer})
+	if err != nil {
+		m.log.Info("refusing a message the guard holds", zap.String("target", target), zap.Error(err))
+		return err
+	}
+	err = m.deliver(ctx, entry, producer, channelID, target, content, alertOnFailure)
+	p.Done(err)
+	return err
+}
+
+// deliver hands a message to its channel, and records and announces it once
+// the channel took it.
+func (m *Manager) deliver(ctx context.Context, entry *channelEntry, producer, channelID, target, content string, alertOnFailure bool) error {
 	// Only a conversational reply is paced. A notice, an alert, a status or a
 	// loop's post is not a person typing, and is delivered at once.
 	if !IsAnswerProducer(producer) && ctx.Value(conversationalKey{}) == nil {
