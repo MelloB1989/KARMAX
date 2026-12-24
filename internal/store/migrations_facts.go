@@ -49,6 +49,9 @@ var factsMigrations = []string{
 		last_seen  INT8 NOT NULL
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_memory_rooms_room ON memory_rooms(room, first_seen)`,
+
+	// Who started the turn that made a task.
+	`ALTER TABLE tasks ADD COLUMN memory_source TEXT NOT NULL DEFAULT ''`,
 }
 
 func init() { migrations = append(migrations, factsMigrations...) }

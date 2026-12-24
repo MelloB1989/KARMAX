@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
@@ -62,6 +63,8 @@ func (t *TaskStartTool) Execute(ctx context.Context, input map[string]any) (tool
 		Target:   target,
 		Workdir:  workdir,
 		Progress: store.EncodeProgress(store.TaskProgress{Total: total}),
+
+		MemorySource: memory.SourceForRow(ctx),
 	})
 	if err != nil {
 		return tools.ErrorResult(fmt.Errorf("register task: %w", err)), nil

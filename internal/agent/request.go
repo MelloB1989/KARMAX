@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
@@ -183,6 +184,8 @@ type Handoff struct {
 	Done []string
 	// Why it is being handed over, in words.
 	Why string
+	// Source is who started the turn, for the task (store.Task.MemorySource).
+	Source string
 }
 
 // HandoffResult is the task that owns the request now, and what the
@@ -321,7 +324,8 @@ func (a *Agent) handOff(ctx context.Context, req *Request, turnCtx string, calls
 	done := a.doneDuring(req.Started, &turnFailure{calls: calls, err: cause})
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	res, err := o.HandOff(ctx, Handoff{Request: req, Context: turnCtx, Done: done, Why: why})
+	res, err := o.HandOff(ctx, Handoff{Request: req, Context: turnCtx, Done: done, Why: why,
+		Source: memory.SourceForRow(ctx)})
 	if err != nil {
 		a.log.Error("could not hand a request over to a task", zap.String("request", req.ID), zap.Error(err))
 		return HandoffResult{}, false

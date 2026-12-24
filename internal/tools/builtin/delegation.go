@@ -92,6 +92,7 @@ func (t *ClaudeCodeTool) journalDelegation(jobID string, input map[string]any, p
 		Title: "Delegated: " + truncate(firstLine(prompt), 100), Goal: prompt,
 		SessionKey: sessionOf(input), Workdir: workdir, Progress: string(raw),
 		RequestID: origin.RequestID, ChannelID: origin.ChannelID, Target: origin.Target, Context: origin.Where,
+		MemorySource: memory.SourceForRow(memory.WithSource(context.Background(), memory.CarriedSource(input))),
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "karmax: could not journal delegation %s; it will not survive a restart: %v\n", jobID, err)
 	}

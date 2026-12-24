@@ -71,7 +71,8 @@ func (rt *KarmaxRuntime) handOff(h agent.Handoff) (agent.HandoffResult, error) {
 		Goal:      requestGoal(req),
 		Context:   clip(strings.TrimSpace(h.Context), maxTaskContext),
 		ChannelID: req.ChannelID, Target: req.Target,
-		Progress: handoffProgress(h) + delegationsNote(rt.delegationsFor(req.ID)),
+		MemorySource: h.Source,
+		Progress:     handoffProgress(h) + delegationsNote(rt.delegationsFor(req.ID)),
 	}, h.Why)
 	if err != nil {
 		return agent.HandoffResult{}, fmt.Errorf("take the request over: %w", err)

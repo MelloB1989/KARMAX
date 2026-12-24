@@ -130,6 +130,22 @@ func CarriedSource(payload map[string]any) Source {
 	return s
 }
 
+// SourceForRow is the source of the current work as a stored row keeps it, ""
+// when nothing is known of it.
+func SourceForRow(ctx context.Context) string {
+	if !SourceFrom(ctx).Known() {
+		return ""
+	}
+	raw, _ := CarrySource(ctx, nil)[PayloadSource].(string)
+	return raw
+}
+
+// SourceInRow reads what SourceForRow wrote. Without one nobody is known.
+func SourceInRow(raw string) (Source, bool) {
+	s := CarriedSource(map[string]any{PayloadSource: raw})
+	return s, s.Known()
+}
+
 // carried is the source of whoever set the job or timer that fired. A job that
 // carries none was set by code or the config, which is the operator's, unless
 // its id is one that the tools give: those are from before sources were carried.
