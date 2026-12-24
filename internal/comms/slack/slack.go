@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -355,6 +356,18 @@ func revision(inner *slackevents.MessageEvent) (slackRevision, bool) {
 	return slackRevision{}, false
 }
 
+// slackTime is when Slack says a message was written, from its ts
+// ("1717171700.000100"); now when the ts does not read.
+func slackTime(ts string) time.Time {
+	sec, frac, _ := strings.Cut(ts, ".")
+	n, err := strconv.ParseInt(sec, 10, 64)
+	if err != nil || n <= 0 {
+		return time.Now()
+	}
+	usec, _ := strconv.ParseInt((frac + "000000")[:6], 10, 64)
+	return time.Unix(n, usec*1000)
+}
+
 // slackAudience is who can read a Slack conversation, from the channel type
 // Slack sends with the message. A type it did not send is unknown.
 func slackAudience(channelType string) comms.Audience {
@@ -387,7 +400,7 @@ func (c *Channel) deliver(ctx context.Context, user, channel, text, ts, threadTS
 		Content:     text,
 		Direction:   comms.Inbound,
 		ReplyToID:   threadTS,
-		Timestamp:   time.Now(),
+		Timestamp:   slackTime(ts),
 		Metadata:    map[string]any{"slack_channel": channel, "thread_ts": threadTS},
 		Audience:    audience,
 		// A mention or a direct message speaks to KARMAX.
