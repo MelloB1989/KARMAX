@@ -31,7 +31,9 @@ func TestMain(m *testing.M) {
 			"-p", "TasksMax=500", "-p", "MemoryMax=4G", "-p", "RuntimeMaxSec=660", "--"}, args...)...)
 	}
 	unit := fmt.Sprintf("ship-test-%d", os.Getpid())
-	if scope(unit+"-try", "/bin/true").Run() == nil {
+	out, err := scope(unit+"-try", "/bin/true").CombinedOutput()
+	if err == nil {
+		fmt.Fprintln(os.Stderr, "limit in force: a systemd scope of its own, 500 processes, 4G, 660 s")
 		runtime.LockOSThread() // Pdeathsig is for the thread
 		cmd := scope(unit, os.Args...)
 		cmd.Env = append(os.Environ(), inside+"=1")
@@ -54,6 +56,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "the number of processes cannot be limited, so these tests do not run:", err)
 		os.Exit(1)
 	}
+	fmt.Fprintf(os.Stderr, "limit in force: RLIMIT_NPROC %d, which other packages' tests count towards too; no systemd scope: %v %s\n", limit, err, out)
 	os.Exit(m.Run())
 }
 
@@ -73,6 +76,7 @@ func TestTheseTestsAreLimited(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("in %s", strings.TrimSpace(string(group)))
 	_, path, _ := strings.Cut(strings.TrimSpace(string(group)), "::")
 	if tasks, err := os.ReadFile(filepath.Join("/sys/fs/cgroup", path, "pids.max")); strings.Contains(path, "/ship-test-") && err == nil {
 		if strings.TrimSpace(string(tasks)) != "500" {
