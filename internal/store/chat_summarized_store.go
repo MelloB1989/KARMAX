@@ -21,7 +21,8 @@ import (
 func revisionsOn() bool { return os.Getenv("KARMAX_COMMS_REVISIONS") == "1" }
 
 // summarizedKept is how long the text of a summed-up turn is kept to make its
-// summary again; the link stays as long as the summary.
+// summary again; the link stays as long as the summary. Those of a summary that
+// a deletion undid stay until it is made again.
 const summarizedKept = 30 * 24 * time.Hour
 
 func writePlaces(ps []Place) string {
@@ -374,10 +375,16 @@ func (x *Scrub) cleanEcho(text, kept string) string {
 	var find []string
 	for _, words := range x.Words {
 		for _, w := range strings.Fields(words) {
-			w = strings.TrimFunc(w, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-			if utf8.RuneCountInString(w) >= 4 && (strings.IndexFunc(w, unicode.IsDigit) >= 0 || strings.Contains(w, "@") || strings.Contains(w, "://")) &&
-				!strings.Contains(kept, w) {
-				find = append(find, w)
+			pieces := []string{w}
+			if !strings.Contains(w, "@") && !strings.Contains(w, "://") {
+				pieces = append(pieces, strings.FieldsFunc(w, joins)...) // "code:4471B" is repeated as 4471B
+			}
+			for _, w := range pieces {
+				w = strings.TrimFunc(w, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+				if utf8.RuneCountInString(w) >= 4 && (strings.IndexFunc(w, unicode.IsDigit) >= 0 || strings.Contains(w, "@") || strings.Contains(w, "://")) &&
+					!strings.Contains(kept, w) && !slices.Contains(find, w) {
+					find = append(find, w)
+				}
 			}
 		}
 	}
@@ -386,6 +393,10 @@ func (x *Scrub) cleanEcho(text, kept string) string {
 	}
 	return cleanFields(text, "", find, true)
 }
+
+// joins are the signs that put a name before a code or wrap it. Not those that
+// stand inside one (a date's or a number's dash, dot or plus).
+func joins(r rune) bool { return strings.ContainsRune(":=/|,;#()[]{}<>\"'`*", r) }
 
 func btoi(b bool) int {
 	if b {

@@ -283,6 +283,10 @@ func newDoctorCmd() *cobra.Command {
 				} else if peopleOn {
 					fmt.Println("Other circles: OK")
 				}
+				fmt.Println()
+				for _, l := range runtime.TokenReport(cfg.Comms.Channels, os.Getenv("WHATSAPP_WEBHOOK_SECRET")) {
+					fmt.Println(l)
+				}
 				if lines := runtime.AlertChatReport(cfg.Comms.Channels); len(lines) > 0 {
 					fmt.Println()
 					fmt.Println("Alerts and other messages for you alone, on channels other than WhatsApp:")

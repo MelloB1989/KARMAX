@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -210,20 +211,59 @@ func (d *Desk) unsettled(m Message) bool { return d.o.Handled != nil && m.Not.Ki
 
 // move changes a delivery that nobody else changed meanwhile.
 func (d *Desk) move(row *store.WorkDeliveryRow, state string, due time.Time, m Message) (won bool, err error) {
-	return d.moveFrom(*row, row, state, due, m)
+	return d.moveFrom(*row, row, state, due, &m)
 }
 
-func (d *Desk) moveFrom(was store.WorkDeliveryRow, row *store.WorkDeliveryRow, state string, due time.Time, m Message) (won bool, err error) {
-	doc, err := json.Marshal(m)
+// moveFrom writes m as the delivery's message. What a deletion took out of it
+// since was was read stays out, also of m.
+func (d *Desk) moveFrom(was store.WorkDeliveryRow, row *store.WorkDeliveryRow, state string, due time.Time, m *Message) (won bool, err error) {
+	raw, err := json.Marshal(m)
 	if err != nil {
 		return false, err
 	}
-	row.State, row.Due, row.Doc = state, due.Unix(), string(doc)
 	err = d.st.WorkTx(func(t *store.WorkTx) (err error) {
+		doc := string(raw)
+		now, there, err := t.Delivery(row.ID)
+		if err != nil {
+			return err
+		}
+		if there && now.Doc != was.Doc {
+			if doc, err = withChanges(was.Doc, now.Doc, doc); err != nil {
+				return err
+			}
+			var cut Message
+			if err := json.Unmarshal([]byte(doc), &cut); err != nil {
+				return err
+			}
+			*m = cut
+		}
+		row.State, row.Due, row.Doc = state, due.Unix(), doc
 		won, err = t.MoveDelivery(was, *row)
 		return err
 	})
 	return won, err
+}
+
+// withChanges is the JSON object doc with the fields that differ between was
+// and now as they are in now. A field that doc has dropped stays dropped.
+func withChanges(was, now, doc string) (string, error) {
+	var before, after map[string]any
+	var changed, out map[string]json.RawMessage
+	for text, into := range map[*string]any{&was: &before, &now: &after, &doc: &out} {
+		if err := json.Unmarshal([]byte(*text), into); err != nil {
+			return "", err
+		}
+	}
+	if err := json.Unmarshal([]byte(now), &changed); err != nil {
+		return "", err
+	}
+	for field := range out {
+		if v, ok := changed[field]; ok && !reflect.DeepEqual(before[field], after[field]) {
+			out[field] = v
+		}
+	}
+	raw, err := json.Marshal(out)
+	return string(raw), err
 }
 
 // give makes one attempt at a delivery that is due.
@@ -291,16 +331,23 @@ func (d *Desk) give(ctx context.Context, row store.WorkDeliveryRow) error {
 		_, err := d.move(&row, waits, now.Add(busyAgain), m)
 		return err
 	}
+	// What is given may say several things; the row keeps only its own words,
+	// for a deletion finds the words of an event in the event's own row.
+	say := m
 	var burst []store.WorkDeliveryRow
 	if m.Kind == Event && !m.Urgent {
-		if burst, err = d.together(row, to, &m); err != nil {
+		if burst, err = d.together(row, to, &say); err != nil {
 			return err
 		}
+		m.Burst = say.Burst
 	}
 	was := row
 	row.Tries++
-	if won, err := d.moveFrom(was, &row, waits, now.Add(giving), m); err != nil || !won {
+	if won, err := d.moveFrom(was, &row, waits, now.Add(giving), &m); err != nil || !won {
 		return err // or another process makes the attempt
+	}
+	if len(burst) == 0 {
+		say = m // without what a deletion took out just now
 	}
 	if to.Kind == work.Operator {
 		if err = d.o.Hands.Page(ctx, "Urgent, for work you have: "+it.Title, strings.TrimSpace(m.About+"\nItem "+it.ID+".")); err == nil {
@@ -312,7 +359,7 @@ func (d *Desk) give(ctx context.Context, row store.WorkDeliveryRow) error {
 		if err = d.killed("give"); err != nil {
 			return err
 		}
-		err = d.o.Hands.Give(ctx, to, m)
+		err = d.o.Hands.Give(ctx, to, say)
 		if err == nil {
 			if err := d.killed("given"); err != nil {
 				return err
@@ -325,11 +372,12 @@ func (d *Desk) give(ctx context.Context, row store.WorkDeliveryRow) error {
 	}
 	if errors.Is(err, ErrNoWay) && to.Kind != work.Orchestrator {
 		m.Missed = named(to)
+		say.Missed = m.Missed
 		to = work.Owner{Kind: work.Orchestrator}
 		if err = d.killed("give"); err != nil {
 			return err
 		}
-		err = d.o.Hands.Give(ctx, to, m)
+		err = d.o.Hands.Give(ctx, to, say)
 		if err == nil {
 			if err := d.killed("given"); err != nil {
 				return err

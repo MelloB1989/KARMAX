@@ -103,6 +103,9 @@ type SendRecord struct {
 	Released time.Time `json:",omitempty"`
 	// Again is the number this send itself was released by: that reply is used.
 	Again int `json:",omitempty"`
+	// Replied is when that reply was last read once more: by its turn run
+	// again, or because the operator said it twice.
+	Replied time.Time `json:",omitempty"`
 }
 
 // wireLimit is how long a call to a provider may still deliver after it was
@@ -521,10 +524,10 @@ claim:
 		}
 		switch prev.State {
 		case SendSent:
-			if o.Repeat && prev.Again != 0 {
+			if o.Repeat && prev.usedReply(p.record.Turn) {
 				// The turn that read the reply may run twice, and the
 				// operator may say it twice.
-				return refuse(fmt.Errorf("%w: the operator's \"%s\" let this message to %s go once, and it went %s ago; it is not sent once more",
+				return refuse(fmt.Errorf("%w: the operator's \"%s\" let this message to %s go once, and it went %s ago; it is not sent once more for that reply",
 					ErrDuplicateSend, AgainLine(prev.Again), o.Target, humanAge(time.Since(prev.At))))
 			}
 			if o.Repeat {
