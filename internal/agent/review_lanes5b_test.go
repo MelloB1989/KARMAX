@@ -197,7 +197,7 @@ func TestAToolTheHarnessSessionCallsIsMarked(t *testing.T) {
 	r := newR10(t, "openai", nil)
 	bill := &billTool{st: r.st, event: "e"}
 	r.a.SetHarnessBrain(withFallback(&toolSender{call: func(ctx context.Context) {
-		if _, err := r.a.ExecuteTool(FromSession(context.Background(), "a"), "billing.send", map[string]any{}); err != nil {
+		if _, err := r.a.ExecuteTool(FromSession(context.Background(), ctx), "billing.send", map[string]any{}); err != nil {
 			t.Error(err)
 		}
 	}}))
