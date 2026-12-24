@@ -145,8 +145,7 @@ func TestOnlyConditionsBeginningOnOneAccountAreAStorm(t *testing.T) {
 	}
 }
 
-// An event with no chat id is nobody's message, however isFromOperator
-// treats an unknown chat.
+// An event with no chat id is nobody's message.
 func TestAnAlarmIsNeverTheOperators(t *testing.T) {
 	a := &Agent{}
 	if a.isOperatorMessage(alarm("cpu", false)) || a.isOperatorMessage(bus.NewEvent(bus.EventCommsMessage, "a", map[string]any{})) {

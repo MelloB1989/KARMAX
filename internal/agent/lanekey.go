@@ -54,14 +54,14 @@ func runsAlone(e bus.Event) bool {
 func (a *Agent) partyOf(e bus.Event) string {
 	account, _ := e.Payload["account"].(string)
 	who := a.actingMember(e)
-	if a.isOperatorMessage(e) {
-		// What the operator may do is lent to the turn, and their chat may
-		// hold other people.
+	if e.Kind == bus.EventCommsMessage && (a.InOperatorChat(e) || a.FromOperator(e)) {
+		// What the operator may do is lent to the turn, and the chat may hold
+		// other people, whoever is taken for the operator there.
 		sender, _ := e.Payload["sender_id"].(string)
 		if in, ok := comms.InboundFromEvent(e); ok {
 			sender = fmt.Sprintf("%s %v", in.From.ID, in.From.Unverified)
 		}
-		who = "operator's chat, " + sender + ", " + who
+		who = "with the operator, " + sender + ", " + who
 	}
 	return strings.Join([]string{chatOf(e), strings.ToLower(strings.TrimSpace(account)), who}, "\x00")
 }
@@ -128,18 +128,16 @@ func (a *Agent) isOperatorMessage(e bus.Event) bool {
 	if e.Kind != bus.EventCommsMessage {
 		return false
 	}
-	chat, _ := e.Payload["channel_id"].(string)
-	return strings.TrimSpace(chat) != "" && a.isFromOperator(chat)
+	return a.InOperatorChat(e) && a.FromOperator(e)
 }
 
-// leftToLoops reports a message no turn handles: one from a chat that is not
-// the operator's (see handleTurn).
+// leftToLoops reports a message no turn handles: one the operator did not send
+// (see handleTurn, which asks the same).
 func (a *Agent) leftToLoops(e bus.Event) bool {
 	if e.Kind != bus.EventCommsMessage || a.commsSend == nil {
 		return false
 	}
-	chat, _ := e.Payload["channel_id"].(string)
-	return !a.isFromOperator(chat)
+	return !a.FromOperator(e)
 }
 
 // isHarnessLoop reports a scheduled job run by a coding harness of its own.

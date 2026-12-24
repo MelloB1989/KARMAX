@@ -9,14 +9,14 @@ import (
 
 // The turn's context is named for its turn where the turn starts: the send
 // guard records a turn's sends under it only then.
-func TestHandleEventNamesTheTurn(t *testing.T) {
+func TestHandleTurnNamesTheTurn(t *testing.T) {
 	f, err := parser.ParseFile(token.NewFileSet(), "agent.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, d := range f.Decls {
 		fn, ok := d.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "handleEvent" {
+		if !ok || fn.Name.Name != "handleTurn" {
 			continue
 		}
 		found := false
@@ -29,9 +29,9 @@ func TestHandleEventNamesTheTurn(t *testing.T) {
 			return true
 		})
 		if !found {
-			t.Fatal("handleEvent no longer calls turnScoped: a turn's sends are recorded without its id")
+			t.Fatal("handleTurn no longer calls turnScoped: a turn's sends are recorded without its id")
 		}
 		return
 	}
-	t.Fatal("handleEvent not found in agent.go")
+	t.Fatal("handleTurn not found in agent.go")
 }

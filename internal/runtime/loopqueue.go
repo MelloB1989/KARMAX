@@ -108,13 +108,14 @@ func (rt *KarmaxRuntime) startWhenQuiet(ctx context.Context, l loopkit.Loop, t l
 	rt.pending.whenQuiet(l.Name, key, t, quiet, run)
 }
 
-// neverWaits reports an event urgent at its source, or from the operator.
+// neverWaits reports an event urgent at its source, or the operator's own in
+// one of their chats: what they write in somebody else's waits with the rest.
 func (rt *KarmaxRuntime) neverWaits(t loopkit.Trigger) bool {
 	if urgent, _ := t.Payload["urgent"].(bool); urgent {
 		return true
 	}
-	chat := payloadString(t.Payload, "channel_id")
-	return chat != "" && rt.isOperatorChat(rt.loopDefaultAgent, chat)
+	k := &loopKit{rt: rt, agentID: rt.loopDefaultAgent, trigger: t}
+	return k.inOperatorsOwnChat() && k.triggerFromOperator()
 }
 
 // whenQuiet runs run with the latest trigger once the conversation is quiet,

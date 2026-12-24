@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/agent"
+	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"go.uber.org/zap"
@@ -74,7 +75,7 @@ func quietLoop(t *testing.T, setting string) (*KarmaxRuntime, *recordingLoop, *q
 	c.install(rt.pending)
 	return rt, rec, c, func(id, chat string, more map[string]any) {
 		t.Helper()
-		p := map[string]any{"event_id": id, "event_kind": "comms.message", "channel_id": chat, "content": id}
+		p := map[string]any{"event_id": id, "event_kind": "comms.message", "channel_id": chat, "channel_type": "whatsapp", "content": id}
 		for k, v := range more {
 			p[k] = v
 		}
@@ -152,5 +153,39 @@ func TestTheOperatorAndUrgentEventsDoNotWaitForALoop(t *testing.T) {
 	waitUntil(t, "the urgent one", func() bool { return len(rec.got()) == 2 })
 	if got := ranFor(rec); got[1] != "r2" || c.waiting() != 0 {
 		t.Fatalf("ran %v, %d still waiting", got, c.waiting())
+	}
+}
+
+// Only what the operator wrote in their own chat goes ahead of the rest. While
+// KARMAX_PEOPLE leaves it to the chat, a listed group's messages all do, as
+// before; on, a colleague's there waits.
+func TestAColleagueInAListedGroupWaitsForALoop(t *testing.T) {
+	rt, _, _, _ := quietLoop(t, "15s")
+	a, _ := rt.agents.Get("a")
+	a.SetOperatorChats([]string{testOperatorDM, testGroup})
+	for mode, byChat := range map[string]bool{"": true, "on": false} {
+		p, err := newPeople(func(string) string { return mode }, identity.New("", []string{testOperatorDM}), rt.store, zap.NewNop())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt.people = p
+		a.SetPeople(p)
+		for _, c := range []struct {
+			name, chat, sender string
+			unverified, want   bool
+		}{
+			{"a colleague in a listed group", testGroup, testOutsider, false, byChat},
+			{"the operator there", testGroup, testOperatorDM, false, true},
+			{"nobody vouches for them", testGroup, testOperatorDM, true, false},
+			{"the operator in their own chat", testOperatorDM, testOperatorDM, false, true},
+			{"the operator in somebody else's", testOutsider, testOperatorDM, false, false},
+		} {
+			got := rt.neverWaits(loopkit.Trigger{Kind: loopkit.TriggerEvent, Payload: map[string]any{"event_kind": "comms.message",
+				"channel_type": "whatsapp", "karmax_channel_id": "wa", "channel_id": c.chat, "sender_id": identity.Bare(c.sender), "sender_jid": c.sender,
+				"sender_is_operator": c.sender == testOperatorDM && !c.unverified, "sender_unverified": c.unverified, "addressed_to_us": true, "content": "hi"}})
+			if got != c.want {
+				t.Errorf("KARMAX_PEOPLE=%q, %s: never waits = %v", mode, c.name, got)
+			}
+		}
 	}
 }

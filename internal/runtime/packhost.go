@@ -246,18 +246,10 @@ func (rt *KarmaxRuntime) taskAsker(t store.Task) (memory.Asker, bool) {
 		return nobody, false
 	}
 	asker := memory.Asker{Conversation: src.Conversation}
-	if rt.operatorsChat(turn.AgentID, src.Chat) {
-		// Theirs alone, or others read it too.
-		asker.Operator = true
-		return asker, evt.Payload[comms.PayloadAudience] == string(comms.AudienceDM)
+	if a, ok := rt.agents.Get(turn.AgentID); ok && a.InOperatorChat(evt) {
+		// Only what the operator wrote, where nobody else reads the answer.
+		asker.Operator = a.FromOperator(evt)
+		return asker, asker.Operator && evt.Payload[comms.PayloadAudience] == string(comms.AudienceDM)
 	}
 	return asker, true
-}
-
-// operatorsChat reports whether chat is one the operator is known to write in.
-func (rt *KarmaxRuntime) operatorsChat(agentID, chat string) bool {
-	a, ok := rt.agents.Get(agentID)
-	// An agent told of no operator takes every chat for the operator's: one
-	// that cannot exist shows it.
-	return ok && chat != "" && a.IsOperatorChat(chat) && !a.IsOperatorChat("no chat has this id")
 }
