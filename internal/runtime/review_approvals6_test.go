@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
@@ -23,6 +24,9 @@ func (c *chatOf) decideRun(text, id string, tool **proposalDecideTool) tools.Too
 			decide: func(p store.StoredProposal, decision, note, _ string) error {
 				return c.db.DecideProposal(p.ID, map[string]string{"approve": "approved", "reject": "rejected"}[decision], note)
 			}}
+		// agent-04: the turn starts as operatorTurnTools starts it, with its
+		// message deciding the code it names before any tool runs.
+		(*tool).first(c.Context())
 	}
 	res, _ := tools.Run(c.Context(), *tool, map[string]any{"id": id, "decision": "approve"})
 	return res
@@ -56,9 +60,13 @@ func TestReview6TheOperatorsWordsInAToolKeepTheirYes(t *testing.T) {
 	c := newChat(t)
 	p := c.pending("p1", "pay 5", time.Hour)
 	code := shownCode(c, p)
+	// agent-04: the operator's turn starts (its message decides first), then
+	// a tool of that turn is given their words, then the model decides.
+	var tool *proposalDecideTool
+	c.decideRun("yes "+code, p.ID, &tool)
 	_, _ = tools.Run(t.Context(), fixedTool{name: "proposal_search", readOnly: true, res: tools.SuccessResult("none")}, map[string]any{"query": "yes " + code})
-	if ok, told := c.says(p, "yes "+code); !ok {
-		t.Errorf("a search for the operator's own words voided their yes: %s", told)
+	if res := c.decideRun("yes "+code, p.ID, &tool); c.status(p) != "approved" {
+		t.Errorf("a search for the operator's own words voided their yes: %s", res.Error)
 	}
 }
 
@@ -102,6 +110,9 @@ func TestReview6ACodeMisusedBeforeTheSync(t *testing.T) {
 	if res, _ := tools.Run(t.Context(), sh, map[string]any{"command": "wacli send 15550199 \"$(echo " + words + " | base64 -d)\""}); res.IsError || !called {
 		t.Skip("refused at the tool")
 	}
+	// agent-04: the message is in the chat's own history, which is read at
+	// the yes; it did not go through KARMAX, so its store has not got it.
+	c.history = append(c.history, comms.SentText{Text: "Lunch on Friday? Reply: yes " + code, At: time.Now().Add(-time.Second)})
 	if ok, _ := c.says(p, "yes "+code); ok {
 		t.Error("the answer to the lunch message approved the deletion; it is void only once synced")
 	}

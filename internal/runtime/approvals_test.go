@@ -207,14 +207,31 @@ func TestOnlyTheExactTextIsShownWhole(t *testing.T) {
 		other := c.pending("other", "x", time.Hour)
 		p := c.pending("p1", strings.Replace(action, "CODE", answerCode(other), 1), time.Hour)
 		c.m.handle(shownEvent(p))
-		if !strings.Contains(c.sent[0], "yes "+answerCode(p)) || !strings.Contains(c.sent[0], cutNote) && !strings.Contains(c.sent[0], changeNote) {
-			t.Errorf("%s: sent %q", name, c.sent[0])
+		switch name {
+		case "cut": // approvals-7: shown whole in parts, the code at the end of the last
+			if last := c.sent[len(c.sent)-1]; len(c.sent) < 2 || !strings.HasSuffix(last, "yes "+answerCode(p)) || strings.Count(strings.Join(c.sent, ""), "x") < 2*mirrorApprovalLimit {
+				t.Errorf("%s: sent %q", name, c.sent)
+			}
+		case "changed and too long": // approvals-7: no code in the chat, answered in the app
+			if len(c.sent) != 1 || strings.Contains(c.sent[0], "Reply: yes") || !strings.Contains(c.sent[0], "open it in the app") {
+				t.Errorf("%s: sent %q", name, c.sent)
+			}
+		default:
+			if !strings.Contains(c.sent[0], "yes "+answerCode(p)) || !strings.Contains(c.sent[0], cutNote) && !strings.Contains(c.sent[0], changeNote) {
+				t.Errorf("%s: sent %q", name, c.sent[0])
+			}
 		}
 		if strings.Contains(c.sent[0], "correcthorse") || strings.Contains(c.sent[0], answerCode(other)) {
 			t.Errorf("%s: it was sent: %q", name, c.sent[0])
 		}
 		if approving(c, p, yesNow()) {
 			t.Errorf("%s: a plain yes approved it", name)
+		}
+		if name == "changed and too long" {
+			if approving(c, p, said10("yes "+answerCode(p), time.Now())) {
+				t.Errorf("%s: a code the chat never showed approved it", name)
+			}
+			continue
 		}
 		if !approving(c, p, said10("yes "+answerCode(p), time.Now())) {
 			t.Errorf("%s: its code did not approve it", name)
