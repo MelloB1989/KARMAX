@@ -593,23 +593,33 @@ var errMovedOn = errors.New("the agent went on to a task that is not yours")
 const sightEvery = 250 * time.Millisecond
 
 // whileSeen is ctx for a stream of an agent's screen or files: it ends, with
-// errMovedOn, once the caller may no longer see the agent.
+// why (ended), once the caller may no longer see the agent or has lost its
+// rights (standing.go).
 func whileSeen(ctx context.Context, r *http.Request, ops Ops, x subject) (context.Context, context.CancelFunc) {
+	st := standingOf(r)
+	ctx, stop := st.follow(ctx)
 	if newSight(r, ops).all() {
-		return ctx, func() {}
+		return ctx, stop
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	go func() {
+		worker := x.Agent + x.Screen // one of them is set
 		was, asked := "", false
 		t := time.NewTicker(sightEvery)
 		defer t.Stop()
 		for {
+			renewed := st.renewal() // before the look at what is lent
+			if !mayUseAgent(r, worker) {
+				cancel(errUnlent)
+				return
+			}
 			select {
 			case <-ctx.Done():
 				return
+			case <-renewed:
 			case <-t.C:
 				// From memory; the ledger is asked when what the agent holds has changed.
-				now := ops.Holding(x.Agent + x.Screen) // one of them is set
+				now := ops.Holding(worker)
 				if asked && now == was {
 					continue
 				}
@@ -621,5 +631,5 @@ func whileSeen(ctx context.Context, r *http.Request, ops Ops, x subject) (contex
 			}
 		}
 	}()
-	return ctx, func() { cancel(nil) }
+	return ctx, func() { cancel(nil); stop() }
 }

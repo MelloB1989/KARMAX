@@ -190,3 +190,50 @@ func TestASessionIsKnownOnlyWithItsTasks(t *testing.T) {
 		t.Errorf("%v %v", got, err)
 	}
 }
+
+// A locked ledger does not hold the tick up over a session's tasks: they are filed at a later one.
+func TestALockedLedgerDoesNotHoldTheClaimUp(t *testing.T) {
+	t.Parallel()
+	f, _, _ := newFleet(t)
+	assignAs(t, f, "agent-03", "T1", "operator")
+	raw, err := sql.Open("sqlite", filepath.Join(f.cfg.StateDir, "fleet.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	raw.SetMaxOpenConns(1)
+	if _, err := raw.Exec("BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now()
+	err = f.db.ClaimAssigned(context.Background(), "agent-03", "s1", claimWait)
+	if took := time.Since(at); err == nil || took > 5*claimWait {
+		t.Errorf("%v after %v", err, took)
+	}
+	at = time.Now()
+	if err := f.db.ClaimAssigned(context.Background(), "agent-05", "s1", claimWait); err != nil || time.Since(at) > claimWait {
+		t.Errorf("nothing to file: %v after %v", err, time.Since(at))
+	}
+	// Somebody else's write waits for the lock on the one connection.
+	other := make(chan struct{})
+	go func() { defer close(other); f.event("agent-03", "fleet.enable", "", nil) }()
+	time.Sleep(50 * time.Millisecond)
+	at = time.Now()
+	err = f.db.ClaimAssigned(context.Background(), "agent-03", "s1", claimWait)
+	if took := time.Since(at); err == nil || took > 5*claimWait {
+		t.Errorf("behind another write: %v after %v", err, took)
+	}
+	if _, err := raw.Exec("COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	<-other // it waited its own 5 s: the short wait was the claim's only
+	if err := f.db.ClaimAssigned(context.Background(), "agent-03", "s1", claimWait); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.db.AssignedIn("agent-03", "s1"); err != nil || len(got) != 1 {
+		t.Errorf("%v %v", got, err)
+	}
+	if evs := eventsOf(t, f, "fleet.enable"); len(evs) != 1 {
+		t.Errorf("the other write was lost: %+v", evs)
+	}
+}

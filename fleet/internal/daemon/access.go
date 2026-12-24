@@ -69,11 +69,33 @@ func (f *Fleet) AccessList() (fleetapi.AccessList, error) { return access.List(f
 // ChangeAccess tags, lends, unlends or revokes, as `by`, and records it.
 func (f *Fleet) ChangeAccess(c fleetapi.AccessChange, by string, now time.Time) (fleetapi.AccessList, error) {
 	l, err := access.Change(f.db, c, by, f.Sandbox, now)
+	f.rightsMoved() // after an error too: it may have come after the write
 	if err != nil {
 		return l, err
 	}
 	f.event("", "fleet.access."+c.Op, "", map[string]any{"device": c.Device, "agents": c.Agents, "by": by})
 	return l, nil
+}
+
+// RightsChanged is closed at the next change of anyone's rights: a device's
+// tag or its lent agents, or a project lead's token. Take it before reading them.
+func (f *Fleet) RightsChanged() <-chan struct{} {
+	f.rights.mu.Lock()
+	defer f.rights.mu.Unlock()
+	if f.rights.changed == nil {
+		f.rights.changed = make(chan struct{})
+	}
+	return f.rights.changed
+}
+
+// rightsMoved tells whoever holds RightsChanged, once the change can be read.
+func (f *Fleet) rightsMoved() {
+	f.rights.mu.Lock()
+	defer f.rights.mu.Unlock()
+	if f.rights.changed != nil {
+		close(f.rights.changed)
+		f.rights.changed = nil
+	}
 }
 
 // KnockCount is how many untagged devices have asked: the TUI's badge.

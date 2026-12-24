@@ -111,6 +111,37 @@ func (st *standing) follow(ctx context.Context) (context.Context, context.Cancel
 	return ctx, func() { cancel(nil) }
 }
 
+// errLeadOver ends what a lead's token opened.
+var errLeadOver = errors.New("this project lead's token is no longer good: its project was closed or taken away")
+
+// leadStanding is the project whose lead holds token, and what its open requests rest on.
+func (t Tokens) leadStanding(token string) (st *standing, project string, ok bool) {
+	if t.RightsChanged == nil {
+		project, ok = t.Leads(token)
+		return nil, project, ok
+	}
+	next := t.RightsChanged() // before the token is looked up
+	if project, ok = t.Leads(token); !ok {
+		return nil, "", false
+	}
+	return newStanding(nil, next, t.RightsChanged, func() (*Caller, error) {
+		if p, ok := t.Leads(token); !ok || p != project {
+			return nil, errLeadOver
+		}
+		return nil, nil
+	}), project, true
+}
+
+// stopReading ends a read of the request's body when ctx is ended for its
+// caller; the response can still say why. Call what it returns when done.
+func stopReading(ctx context.Context, w http.ResponseWriter) func() bool {
+	return context.AfterFunc(ctx, func() {
+		if ended(ctx) != nil {
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+		}
+	})
+}
+
 // lostRights is why an open request ended: its caller may no longer make it.
 type lostRights struct{ error }
 

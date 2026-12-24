@@ -49,6 +49,29 @@ func TestPumpEndsAHeldPipeAndNeverCutsASlowReader(t *testing.T) {
 	}
 }
 
+// The command ends while pump waits for more on a pipe somebody holds.
+func TestPumpWakesFromAHeldPipe(t *testing.T) {
+	t.Parallel()
+	r, held, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer held.Close()
+	ended, done := make(chan struct{}), make(chan error, 1)
+	go func() { done <- pump(&slowWriter{}, r, ended, 50*time.Millisecond) }()
+	time.Sleep(100 * time.Millisecond) // it is in its read
+	close(ended)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("pump still waits")
+	}
+}
+
 func TestALimitFitsWhatGitDoes(t *testing.T) {
 	t.Parallel()
 	for args, want := range map[string]time.Duration{

@@ -149,6 +149,9 @@ type Tokens struct {
 	OperatorSHA256                 string
 	Sandboxes                      []string
 	Leads                          func(token string) (project string, ok bool)
+	// RightsChanged is closed at the next change of a lead's token: an open
+	// stream of the lead's then asks Leads again (standing.go).
+	RightsChanged func() <-chan struct{}
 }
 
 // TokenSHA256 is a token's hex sha256, as OperatorSHA256 holds it.
@@ -312,7 +315,15 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			case operator:
 				s = full
 			case lead:
-				leadOfToken, _ = tok.Leads(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+				st, project, ok := tok.leadStanding(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+				if !ok { // taken away since tok.scope looked
+					writeErr(w, http.StatusUnauthorized, errLeadOver)
+					return
+				}
+				leadOfToken = project
+				if st != nil {
+					r = r.WithContext(context.WithValue(r.Context(), standingKey{}, st))
+				}
 				if !leadMay(r.Method, pattern, allowed) {
 					writeErr(w, http.StatusForbidden, fmt.Errorf("a project lead's token may read, run tasks and queue merges; not %s", pattern))
 					return
@@ -495,7 +506,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		defer cancel()
 		return ok, ops.TellKind(ctx, in.From, in.To, in.Text, in.Kind, time.Now())
 	}, everyone...)
-	route("POST "+fleetapi.PathKarmaxAsk, long(func(w http.ResponseWriter, r *http.Request) (any, error) {
+	route("POST "+fleetapi.PathKarmaxAsk, long(live(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var in struct{ From, Text, Timeout string }
 		if err := body(r, &in); err != nil {
 			return nil, err
@@ -516,8 +527,8 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		ctx, cancel := context.WithTimeout(r.Context(), timeout+3*time.Minute)
 		defer cancel()
 		return ops.AskOrchestrator(ctx, in.From, in.Text, timeout, time.Now())
-	}), readers...)
-	route("POST /v1/ask", long(func(w http.ResponseWriter, r *http.Request) (any, error) {
+	})), readers...)
+	route("POST /v1/ask", long(live(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var err error
 		var in struct{ From, Text, Timeout string }
 		if err := body(r, &in); err != nil {
@@ -540,7 +551,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		ctx, cancel := context.WithTimeout(r.Context(), timeout+time.Minute)
 		defer cancel()
 		return ops.Ask(ctx, in.From, in.Text, timeout, time.Now())
-	}), relay)
+	})), relay)
 	route("POST /v1/assign", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var in struct{ Agent, Task, From, Brief string }
 		if err := body(r, &in); err != nil {
@@ -750,8 +761,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		}
 		ctx, cancel := whileSeen(r.Context(), r, ops, subject{Agent: agent})
 		defer cancel()
+		defer stopReading(ctx, w)()
 		n, err := ops.PutFiles(ctx, agent, r.URL.Query().Get("path"), r.Body)
-		return map[string]any{"ok": true, "bytes": n}, err
+		return map[string]any{"ok": true, "bytes": n}, because(ctx, err)
 	}, and(fullOnly, guest)...)
 	route("GET /v1/agents/{agent}/files", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		agent := r.PathValue("agent")
@@ -762,7 +774,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		sw := &startWriter{w: w, contentType: "application/x-tar"}
 		ctx, cancel := whileSeen(r.Context(), r, ops, subject{Agent: agent})
 		defer cancel()
-		err := ops.GetFiles(ctx, agent, r.URL.Query().Get("path"), sw)
+		err := because(ctx, ops.GetFiles(ctx, agent, r.URL.Query().Get("path"), sw))
 		if err != nil && !sw.started {
 			return nil, err
 		}
@@ -793,7 +805,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		}
 		ctx, cancel := whileSeen(r.Context(), r, ops, subject{Agent: r.PathValue("agent")})
 		defer cancel()
+		defer stopReading(ctx, w)()
 		res, err := ops.Rsh(ctx, r.PathValue("agent"), r.URL.Query()["arg"], r.Body, sw)
+		err = because(ctx, err)
 		if err != nil && !sw.started {
 			return nil, err
 		}
@@ -872,7 +886,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		}
 		return msgs, err
 	}, readers...)
-	route("GET /v1/wait", long(func(w http.ResponseWriter, r *http.Request) (any, error) {
+	route("GET /v1/wait", long(live(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		q := r.URL.Query()
 		after, err := intParam(r, "after")
 		if err != nil {
@@ -909,7 +923,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			return ops.WaitNew(ctx, agent, q.Get("task"), reader)
 		}
 		return ops.Wait(ctx, agent, q.Get("task"), after)
-	}), and(readers, guest)...)
+	})), and(readers, guest)...)
 	route("GET /v1/tasks/{id}", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		if err := own(r, ops, r.PathValue("id")); err != nil {
 			return nil, err
@@ -1424,13 +1438,18 @@ type Caller struct {
 	MaxOpen int
 	// Device is the tailnet name, shown; StableID is what the tag binds.
 	Device, StableID string
-	// Lent is a guest device's agents, as tagged when the request came.
+	// Lent is a guest device's agents.
 	Lent []string
 }
 
 type callerKey struct{}
 
 func callerOf(r *http.Request) *Caller {
+	if st := standingOf(r); st != nil {
+		if c := st.caller(); c != nil {
+			return c
+		}
+	}
 	c, _ := r.Context().Value(callerKey{}).(*Caller)
 	return c
 }

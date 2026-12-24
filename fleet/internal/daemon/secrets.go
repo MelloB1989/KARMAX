@@ -141,8 +141,8 @@ func (f *Fleet) secretGrant(name, task, agent, by string, ttl time.Duration, now
 			if p, err := f.leadProject(t.Assigner); err != nil {
 				return err
 			} else if p != "" {
-				return fmt.Errorf("%w: nothing is granted yet: task %s is not your side's, %s (the lead of project %s) gave it to %s, and the grant would open secret %s to them. If you mean that, grant it again with --yes; else use another task id",
-					ErrConflict, task, t.Assigner, p, t.Agent, name)
+				return fmt.Errorf("%w: nothing is granted yet: task %s is not your side's, %s (the lead of project %s) gave it to %s, and the grant would open secret %s to them. If you mean that, grant it again with --yes; to give it to the whole project, use --project %s; else use another task id",
+					ErrConflict, task, t.Assigner, p, t.Agent, name, p)
 			}
 		}
 	}

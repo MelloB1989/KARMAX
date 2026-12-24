@@ -382,6 +382,9 @@ one pass at a time, 409 while one runs).
 - **Where it runs.** `internal/cleanup`'s one shell script, in each container (`docker exec`, a host's
   agents one after another) and on fleetd's machine for the shared code, so no `find` over NFS. A pass
   is the event `fleet.cleanup`: bytes freed per place, what it kept and why, where it did not look.
+  Git on fleetd's machine has a limit there: 2 minutes to look, 10 to go through a work tree, 15 to
+  push or fetch. Past it git is asked to stop, and killed after 10 more seconds; the place is kept, the
+  pass goes on, and the event is `fleet.cleanup.stopped`.
 - **Config.** `cleanup: {every: 24h, stale: 168h}`; `enabled: false` stops the schedule (fleetctl
   cleanup still runs). `every` is at least an hour, `stale` at least a day: less deletes what an
   agent between two tasks still uses.
@@ -571,6 +574,9 @@ device's tag decides what it may do.
       fleetctl access lend <device> <agent>...        # a guest with these sandbox agents
       fleetctl access unlend <device> <agent>...
       fleetctl access revoke <device>                 # its tag and lends
+
+  An unlend, a revoke or a change of role ends what the device has open at once (a terminal, a copy of
+  files, a watch), with a message that says why. So does a project's close for its lead.
 
   `<device>` is the full tailnet name (`friend-laptop.tail1234.ts.net`), a short name that is exactly
   one known device's (`friend-laptop`), or its StableID. A device is admin or guest, never both: `lend`

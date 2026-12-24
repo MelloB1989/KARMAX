@@ -109,9 +109,12 @@ func termRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			res = runTerm(ctx, conn, tg, mode, cols, rows, nil)
 		}
 		why := how(res)
-		if errors.Is(context.Cause(ctx), errMovedOn) {
-			why = "moved on"
-			conn.Frame(fleetapi.TermFrame{Type: fleetapi.FrameError, Worker: worker, Mode: mode, Error: errMovedOn.Error()})
+		if over := ended(ctx); over != nil {
+			why = "access ended"
+			if errors.Is(over, errMovedOn) {
+				why = "moved on"
+			}
+			conn.Frame(fleetapi.TermFrame{Type: fleetapi.FrameError, Worker: worker, Mode: mode, Error: over.Error()})
 		}
 		ops.RecordTerm(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "end", Seconds: int64(time.Since(started).Seconds()), How: why})
 		return streamed{}, nil

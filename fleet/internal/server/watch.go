@@ -32,7 +32,7 @@ var watchWait = 25 * time.Second
 // newer one, or one from before fleetd restarted), else when the next is
 // made, and after watchWait at most. Each answer is cut to the caller.
 func watchRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any, error), ...scope), long func(func(http.ResponseWriter, *http.Request) (any, error)) func(http.ResponseWriter, *http.Request) (any, error), ops Ops) {
-	route("GET "+fleetapi.PathWatch, long(func(w http.ResponseWriter, r *http.Request) (any, error) {
+	route("GET "+fleetapi.PathWatch, long(live(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var since uint64
 		if s := r.URL.Query().Get("since"); s != "" {
 			var err error
@@ -55,7 +55,7 @@ func watchRoutes(route func(string, func(http.ResponseWriter, *http.Request) (an
 				return nil, context.Cause(r.Context())
 			}
 		}
-	}), and(readers, guest)...)
+	})), and(readers, guest)...)
 }
 
 // snapshotFor is the snapshot cut to the caller: an admin sees everything

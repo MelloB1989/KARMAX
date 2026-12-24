@@ -55,6 +55,7 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet) 
 	})
 	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		wh := r.Context().Value(whoKey{}).(tailnet.Who)
+		changed := devices.RightsChanged() // before the tag is read
 		d, err := devices.ResolveDevice(wh, time.Now())
 		if err != nil { // the store unreadable: nobody on the tailnet, loopback still works
 			writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("fleetd cannot read its access list: %v", err))
@@ -64,12 +65,25 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet) 
 			refuseDevice(w, devices, wh)
 			return
 		}
-		c := &Caller{Login: wh.Login, Name: wh.Name, Role: string(d.Role), MaxOpen: cfg.GuestOpen,
-			Device: wh.Node, StableID: wh.StableID}
-		if d.Role == fleetapi.RoleGuest {
-			c.Lent = d.Agents
+		caller := func(d fleetapi.Device) *Caller {
+			c := &Caller{Login: wh.Login, Name: wh.Name, Role: string(d.Role), MaxOpen: cfg.GuestOpen,
+				Device: wh.Node, StableID: wh.StableID}
+			if d.Role == fleetapi.RoleGuest {
+				c.Lent = d.Agents
+			}
+			return c
 		}
-		api.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, c)))
+		st := newStanding(caller(d), changed, devices.RightsChanged, func() (*Caller, error) {
+			d, err := devices.ResolveDevice(wh, time.Now())
+			switch {
+			case err != nil:
+				return nil, fmt.Errorf("fleetd cannot read its access list: %v", err)
+			case d.Role == "":
+				return nil, errors.New("this device's access to the fleet was taken away")
+			}
+			return caller(d), nil
+		})
+		api.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), standingKey{}, st)))
 	}))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" {

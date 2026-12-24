@@ -35,6 +35,7 @@ func (f *Fleet) closeNow(ctx context.Context, p ledger.Project, now time.Time) e
 	if !ok {
 		return fmt.Errorf("%w: project %s is not active", ErrConflict, p.ID)
 	}
+	f.rightsMoved() // its lead's token is no good from here on (LeadProject)
 	f.event(p.Lead, "fleet.project_closed", "", map[string]string{"project": p.ID})
 	cur, err := f.db.Project(p.ID)
 	if err != nil {
@@ -140,6 +141,7 @@ func (f *Fleet) revokeLeadToken(project string) error {
 	f.proj.mu.Lock()
 	f.proj.leads = nil
 	f.proj.mu.Unlock()
+	f.rightsMoved()
 	return nil
 }
 

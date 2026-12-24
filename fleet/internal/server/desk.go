@@ -91,13 +91,13 @@ func deskRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 	long func(func(http.ResponseWriter, *http.Request) (any, error)) func(http.ResponseWriter, *http.Request) (any, error), ops Ops) {
 	d := deskOf(ops)
 	handleW := func(pattern string, h func(w http.ResponseWriter, r *http.Request) (any, error)) {
-		route(pattern, long(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		route(pattern, long(live(func(w http.ResponseWriter, r *http.Request) (any, error) {
 			if d == nil {
 				return nil, notFound{errors.New("the desk is off (fleet.yaml desk.enabled)")}
 			}
 			v, err := h(w, r)
 			return v, deskErr(err)
-		}), fullOnly...)
+		})), fullOnly...)
 	}
 	handle := func(pattern string, h func(r *http.Request) (any, error)) {
 		handleW(pattern, func(_ http.ResponseWriter, r *http.Request) (any, error) { return h(r) })

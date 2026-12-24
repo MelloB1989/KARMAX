@@ -111,6 +111,11 @@ type Fleet struct {
 	// holdAfter is how long a message that must not be lost (send) is tried
 	// before it is held for later.
 	holdAfter time.Duration
+	// rights is RightsChanged's (access.go).
+	rights struct {
+		mu      sync.Mutex
+		changed chan struct{}
+	}
 	// beforeBrief, when set, runs after an assignment's skills and before its brief: the tests'.
 	beforeBrief func()
 	// heldRead, when set, runs once SessionTasks has read the ledger: the tests'.
@@ -465,7 +470,7 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 	}
 	if old.SessionID == "" && next.SessionID != "" {
 		// What it was given meanwhile is this session's (held.go).
-		if err := f.db.ClaimAssigned(name, next.SessionID); err != nil {
+		if err := f.db.ClaimAssigned(ctx, name, next.SessionID, claimWait); err != nil {
 			f.Log("ledger: tasks of %s's session: %v", name, err)
 			next.SessionID = "" // learned again next tick
 		}
@@ -712,6 +717,10 @@ func (f *Fleet) resend(ctx context.Context, name string, b Box, now time.Time) {
 	_ = f.flush(ctx, name, b, now)
 }
 
+// claimWait is how long a tick waits for the ledger to file a new session's
+// tasks; the next tick tries again.
+const claimWait = 200 * time.Millisecond
+
 // flush sends the receiver's pending messages, oldest first, each tried once,
 // until one does not get through: its error is returned. A message stays
 // pending, however old, until it is delivered or its task closes (Pending);
@@ -765,6 +774,9 @@ func (f *Fleet) flush(ctx context.Context, name string, b Box, now time.Time) er
 				f.Log("ledger: end relay %d: %v", r.ID, e)
 			} else if e := f.db.StampDelivered(r.ID, now); e != nil {
 				f.Log("ledger: stamp relay %d: %v", r.ID, e)
+			}
+			if no := f.takeBack(ctx, r.From, name, r.Task, f.overtakenHeld(ctx, r, name), now); no != nil {
+				f.Log("relay %d: %v", r.ID, no)
 			}
 			continue
 		}
@@ -1441,7 +1453,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 	}
 	landed := err == nil
 	if landed {
-		err = f.overtakenNow(ctx, from, to, task, now) // overtaken.go; before anything else is sent to it
+		err = f.takeBack(ctx, from, to, task, f.overtaken(ctx, from, to, task), now) // overtaken.go; before anything else is sent to it
 	}
 	if berr == nil {
 		var failed error

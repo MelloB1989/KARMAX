@@ -45,21 +45,27 @@ func (f *Fleet) overtaken(ctx context.Context, from, to, task string) error {
 	return fmt.Errorf("%w: %s was given other work before the message for task %s was through. Do not send it again: run the task on another agent", errOvertaken, to, task)
 }
 
-// overtakenHeld is overtaken for a message that was kept for its worker. It
-// is a brief when it says so (deliver), or when a lead sent it before the task was given.
+// overtakenHeld is overtaken for a message that was kept for its worker. A
+// follow-up is never a brief; the rest is one when it says so (deliver), or
+// when a lead sent it before the task was given. A person's brief is their
+// own session's too.
 func (f *Fleet) overtakenHeld(ctx context.Context, r ledger.Relay, to string) error {
 	t, err := f.db.Task(r.Task)
-	if err == nil && r.At.Unix() <= t.Assigned.Unix() && (!strings.Contains(r.From, "@") || strings.HasPrefix(r.Text, "Task "+r.Task+" from "+r.From+".")) {
-		ctx = asBrief(ctx, r.From)
+	if err == nil && r.At.Unix() <= t.Assigned.Unix() && !strings.HasPrefix(r.Text, "Task "+r.Task+" follow-up from ") &&
+		(!strings.Contains(r.From, "@") || strings.HasPrefix(r.Text, "Task "+r.Task+" from "+r.From+".")) {
+		giver := r.From
+		if ledger.OwnerOf(t.Assigner) == ledger.OwnerOf(r.From) {
+			giver = t.Assigner
+		}
+		ctx = asBrief(ctx, giver)
 	}
 	return f.overtaken(ctx, r.From, to, r.Task)
 }
 
-// overtakenNow is overtaken for a message that has just landed: its agent is
-// told to leave it. The caller holds the agent's send lock, so whatever the
-// new work's giver sends comes after both.
-func (f *Fleet) overtakenNow(ctx context.Context, from, to, task string, now time.Time) error {
-	no := f.overtaken(ctx, from, to, task)
+// takeBack tells an agent to leave a message that has just landed, when no
+// (overtaken) says it should not have; it returns no. The caller holds the
+// agent's send lock, so whatever the new work's giver sends comes after both.
+func (f *Fleet) takeBack(ctx context.Context, from, to, task string, no error, now time.Time) error {
 	if no == nil {
 		return nil
 	}

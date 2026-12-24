@@ -222,7 +222,7 @@ func TestAGrantToALeadsTaskIsAskedFirst(t *testing.T) {
 	putSecret(t, f, "openai", apiKey)
 	takes(t, f, "T9", "lead-shop")
 	err := f.SecretGrant("openai", "T9", "", "operator", 0, t0)
-	if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "lead-shop") || !strings.Contains(err.Error(), "--yes") {
+	if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "lead-shop") || !strings.Contains(err.Error(), "--yes") || !strings.Contains(err.Error(), "--project shop") {
 		t.Errorf("%v", err)
 	}
 	if n := len(grantsOf(t, f)); n != 0 {

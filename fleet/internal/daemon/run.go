@@ -382,7 +382,7 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 			}
 			in.Task = task // waited for, it is the same run
 		}
-		if !errors.Is(err, ErrConflict) || !time.Now().Add(f.waitEvery).Before(deadline) {
+		if !errors.Is(err, ErrConflict) || errors.Is(err, errOvertaken) || !time.Now().Add(f.waitEvery).Before(deadline) {
 			return RunReply{}, err
 		}
 		select {

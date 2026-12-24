@@ -299,6 +299,7 @@ func (f *Fleet) leadToken(project string) (string, error) {
 	f.proj.mu.Lock()
 	f.proj.leads = nil // read again
 	f.proj.mu.Unlock()
+	f.rightsMoved() // an earlier token of the lead's is no good now
 	return file, nil
 }
 

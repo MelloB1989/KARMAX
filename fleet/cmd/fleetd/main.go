@@ -286,6 +286,7 @@ func run(cfgPath string, once bool) error {
 		ops = server.WithFiles(ops, server.HostFiles(fm), lan)
 	}
 	tokens.Leads = f.LeadProject // each project lead's own token (lead.go)
+	tokens.RightsChanged = f.RightsChanged
 	api, drain := server.DrainingHandler(ops, tokens, orchQuota.Load)
 	var servers []*http.Server
 	serve := func(addr string, h http.Handler, what string, lc net.ListenConfig) {

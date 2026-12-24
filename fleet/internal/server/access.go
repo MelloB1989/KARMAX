@@ -35,6 +35,8 @@ type Devices interface {
 	ResolveDevice(w tailnet.Who, now time.Time) (fleetapi.Device, error)
 	// Knocked records an untagged device's request.
 	Knocked(w tailnet.Who, now time.Time) error
+	// RightsChanged is closed at the next change of anyone's tag.
+	RightsChanged() <-chan struct{}
 }
 
 // accessRoutes are fleetctl access: the tagged devices and knocks, and a
