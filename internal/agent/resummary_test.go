@@ -88,6 +88,7 @@ func TestTheModelNeverReadsADeletedMessageInASummary(t *testing.T) {
 
 // Every message's place in a batch's prompt is where it stands.
 func TestABatchKnowsWhereEachMessageStands(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_REVISIONS", "1")
 	words := []string{"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"}
 	for _, n := range []int{3, len(words)} { // each in full, and a line each
 		batchStands(t, words[:n])

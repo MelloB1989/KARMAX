@@ -39,6 +39,7 @@ type Outgoing struct {
 	Account  string // the login or channel it is sent as
 	Target   string // the chat, address, thread or issue it goes to
 	Thread   string // the thread within Target, when there is one
+	Hidden   string // who gets a hidden copy: not in Target, which others see
 	Text     string // what the person reads; for a file, its name
 	Producer string // who in KARMAX sends it (ProducerStatus, ProducerNotice, …)
 	// Key, when set, is what makes this send itself beyond its words: a
@@ -71,10 +72,12 @@ type SendRecord struct {
 	Service, Account, Target, Thread, Text string
 	// Key is the send's key (a reply's quoted message, a file, a send key):
 	// what tells it apart from another with the same words.
-	Key   string `json:",omitempty"`
-	Turn  string
-	State SendState
-	At    time.Time
+	Key string `json:",omitempty"`
+	// Hidden is who gets a hidden copy.
+	Hidden string `json:",omitempty"`
+	Turn   string
+	State  SendState
+	At     time.Time
 	// Repeat is who asked for an identical message again and why, and Before
 	// what had become of the one this took the place of.
 	Repeat string    `json:",omitempty"`
@@ -98,6 +101,8 @@ type SendRecord struct {
 	No       int       `json:",omitempty"`
 	Asked    time.Time `json:",omitempty"`
 	Released time.Time `json:",omitempty"`
+	// Again is the number this send itself was released by: that reply is used.
+	Again int `json:",omitempty"`
 }
 
 // wireLimit is how long a call to a provider may still deliver after it was
@@ -319,6 +324,9 @@ func (p *Pending) replace(state SendState) error {
 	ttl := unsettledKept
 	if state == SendSent {
 		ttl = identicalWindow
+		if p.record.Again != 0 {
+			ttl = numberKept // for as long as its reply counts
+		}
 	}
 	ok, err := retryLedger(func() (bool, error) {
 		return p.m.store.KVReplaceIf(sendsGroup, p.key, p.record.Claim, string(raw), ttl)
@@ -440,14 +448,18 @@ func (m *Manager) Begin(ctx context.Context, o Outgoing) (*Pending, error) {
 	if words == "" || strings.TrimSpace(o.Target) == "" {
 		return &Pending{}, nil
 	}
-	sum := sha256.Sum256([]byte(strings.ToLower(o.Service) + "\x00" + strings.ToLower(o.Account) + "\x00" +
-		o.Target + "\x00" + o.Thread + "\x00" + words + "\x00" + o.Key))
+	id := strings.ToLower(o.Service) + "\x00" + strings.ToLower(o.Account) + "\x00" +
+		o.Target + "\x00" + o.Thread + "\x00" + words + "\x00" + o.Key
+	if o.Hidden != "" {
+		id += "\x00" + o.Hidden
+	}
+	sum := sha256.Sum256([]byte(id))
 	key := hex.EncodeToString(sum[:16])
 	if !m.guard.reserve(key, time.Now()) {
 		return nil, fmt.Errorf("%w: an identical message to %s is being sent right now", ErrDuplicateSend, o.Target)
 	}
 	p := &Pending{m: m, key: key, hold: key, record: SendRecord{Service: o.Service, Account: o.Account,
-		Target: o.Target, Thread: o.Thread, Text: o.Text, Key: o.Key, Turn: TurnOf(ctx), State: SendPending, At: time.Now()}}
+		Target: o.Target, Hidden: o.Hidden, Thread: o.Thread, Text: o.Text, Key: o.Key, Turn: TurnOf(ctx), State: SendPending, At: time.Now()}}
 	refuse := func(err error) (*Pending, error) {
 		m.guard.release(key)
 		return nil, err
@@ -509,6 +521,12 @@ claim:
 		}
 		switch prev.State {
 		case SendSent:
+			if o.Repeat && prev.Again != 0 {
+				// The turn that read the reply may run twice, and the
+				// operator may say it twice.
+				return refuse(fmt.Errorf("%w: the operator's \"%s\" let this message to %s go once, and it went %s ago; it is not sent once more",
+					ErrDuplicateSend, AgainLine(prev.Again), o.Target, humanAge(time.Since(prev.At))))
+			}
 			if o.Repeat {
 				// Asked for again: this send takes the earlier one's place.
 				p.record.Before = prev.State
@@ -541,7 +559,7 @@ claim:
 			_, _ = m.store.KVReplaceIf(sendsGroup, key, prev.Claim, string(b), identicalWindow)
 			return refuse(fmt.Errorf("%w: an identical message reached %s at %s", ErrDuplicateSend, o.Target, prev.At.Format(time.RFC3339)))
 		case released:
-			p.record.Before = prev.State
+			p.record.Before, p.record.Again = prev.State, prev.No
 			if p.record.Repeat == "" {
 				p.record.Repeat = "the operator replied: " + AgainLine(prev.No)
 			}
@@ -656,7 +674,7 @@ func (m *Manager) SweepUnknown() {
 		case time.Since(r.wireAt()) < wireLimit || (!r.NoticeAt.IsZero() && time.Since(r.NoticeAt) < noticeAgain):
 			continue
 		default:
-			out := Outgoing{Service: r.Service, Account: r.Account, Target: r.Target, Text: r.Text, Key: r.Key,
+			out := Outgoing{Service: r.Service, Account: r.Account, Target: r.Target, Hidden: r.Hidden, Text: r.Text, Key: r.Key,
 				Check: m.checkFor(o.key)}
 			if delivered, known := m.lookUp(context.Background(), out, r.At); known && delivered {
 				r.State = SendSent
@@ -720,10 +738,10 @@ func (m *Manager) SweepUnknown() {
 	switch {
 	case unknown == 1:
 		b.WriteString("A message may or may not have been sent, and it could not be checked. " +
-			"It is sent again only if you say so.")
+			"It is sent again only if you say so within a day.")
 	case unknown > 1:
 		fmt.Fprintf(&b, "%d messages may or may not have been sent, and they could not be checked. "+
-			"Each is sent again only if you say so.", unknown)
+			"Each is sent again only if you say so within a day.", unknown)
 	}
 	if unknown > 0 && never > 0 {
 		b.WriteString("\n")
@@ -750,6 +768,9 @@ func (m *Manager) SweepUnknown() {
 			if first == 0 {
 				first = o.r.No
 			}
+		}
+		if o.r.Hidden != "" {
+			mark = " (hidden copy to " + o.r.Hidden + ")" + mark
 		}
 		fmt.Fprintf(&b, "\n- %sto %s on %s at %s%s: %q", name, o.r.Target, o.r.Service, o.r.At.Format(time.RFC3339), mark, clipText(o.r.Text, 200))
 	}
