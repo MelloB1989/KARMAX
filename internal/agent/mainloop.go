@@ -180,7 +180,7 @@ func (m *MainModelSession) ProcessMessageWithheld(ctx context.Context, userMessa
 		m.log.Warn("main model returned empty response",
 			zap.Int("input_tokens", tokens.InputTokens),
 			zap.Int("output_tokens", tokens.OutputTokens),
-			zap.String("input_preview", truncateForLog(userMessage, 300)),
+			zap.Int("input_length", len(userMessage)),
 		)
 		return "", toolCalls, fmt.Errorf("main model returned empty response after retries and fallback")
 	}

@@ -117,6 +117,7 @@ func (c *CachedRoster) Members(ctx context.Context, chat string) (Members, bool,
 // arrived, or who may make it could not be found out.
 type heldRevision struct {
 	Kind RevisionKind
+	Told bool `json:",omitempty"` // memory was told, though the message never came
 	Text string
 	By   string
 	At   time.Time
@@ -198,9 +199,44 @@ func fateKey(ch Channel, chat, id string) store.MessageKey {
 	return store.MessageKey{Service: ch.Type(), Account: ch.ID(), Chat: chat, ID: id}
 }
 
-// rowIDs are the ids a message may be stored under: its account's, and the
-// provider's alone from before ids named their account.
-func rowIDs(ch Channel, id string) []string { return []string{ch.ID() + "/" + id, id} }
+// ChatScopedIDs is a channel whose provider numbers messages per chat, so one
+// id can name a message in each of two chats of one account (a Slack
+// timestamp, say).
+type ChatScopedIDs interface{ ChatScopedIDs() bool }
+
+func chatScoped(ch Channel) bool {
+	c, ok := ch.(ChatScopedIDs)
+	return ok && c.ChatScopedIDs()
+}
+
+// ownID is a message's id on its account: the provider's, with the chat in
+// front where the provider's alone can name two messages.
+func ownID(ch Channel, chat, id string) string {
+	if chatScoped(ch) {
+		return chat + "/" + id
+	}
+	return id
+}
+
+// rowIDs are the ids a message may be stored under, the one it is stored
+// under now first: older rows have the account and the provider's id, and
+// the oldest the provider's id alone. They are looked for within the chat.
+func rowIDs(ch Channel, chat, id string) []string {
+	ids := []string{ch.ID() + "/" + ownID(ch, chat, id)}
+	if chatScoped(ch) {
+		ids = append(ids, ch.ID()+"/"+id)
+	}
+	return append(ids, id)
+}
+
+// eventIDs are the ids a message's event may have, by the same forms.
+func eventIDs(ch Channel, chat, id string) []string {
+	ids := []string{InboundEventID(ch.ID(), ownID(ch, chat, id))}
+	if chatScoped(ch) {
+		ids = append(ids, InboundEventID(ch.ID(), id))
+	}
+	return ids
+}
 
 // fateTries bounds how often a decision is made again after a race.
 const fateTries = 8
@@ -221,6 +257,9 @@ func (m *Manager) takeRevision(ch Channel, msg Message) (stands bool, err error)
 	h := heldRevision{Kind: msg.Revision.Kind, Text: msg.Content, By: msg.SenderID, At: msg.Timestamp}
 	if raw, _ := msg.Metadata["revision_of_id"].(string); raw != "" {
 		h.Raw = raw
+	}
+	if h.Kind == RevisionDeleted {
+		h.Text = "" // some providers send the deleted words along
 	}
 	stands, err = m.decide(ch, msg.ChannelID, msg.Revision.Of, &h)
 	if err != nil && h.Kind == RevisionDeleted {
@@ -245,6 +284,10 @@ func (m *Manager) hideFirst(ch Channel, chat, id string, h heldRevision) error {
 		if err != nil {
 			return err
 		}
+		// Its row's id, should the store still read: an older form differs.
+		if row, err := m.store.ReadFate(key, rowIDs(ch, chat, id)); err == nil && row.Found {
+			rd.Fate.RowID = row.Orig.ID
+		}
 		f := rd.Fate
 		if f.Deleted {
 			return nil
@@ -252,7 +295,7 @@ func (m *Manager) hideFirst(ch Channel, chat, id string, h heldRevision) error {
 		held := heldOf(f.Held)
 		held.add(h)
 		if f.RowID == "" {
-			f.RowID = ch.ID() + "/" + id
+			f.RowID = rowIDs(ch, chat, id)[0]
 		}
 		if f.FirstAt == 0 {
 			f.FirstAt = time.Now().UnixNano()
@@ -271,7 +314,7 @@ func (m *Manager) hideFirst(ch Channel, chat, id string, h heldRevision) error {
 //
 // applied is that it was applied now to a message that is there.
 func (m *Manager) decide(ch Channel, chat, id string, h *heldRevision) (applied bool, err error) {
-	key, ids := fateKey(ch, chat, id), rowIDs(ch, id)
+	key, ids := fateKey(ch, chat, id), rowIDs(ch, chat, id)
 	for try := 0; try < fateTries; try++ {
 		rd, err := m.store.ReadFate(key, ids)
 		if err != nil {
@@ -291,6 +334,7 @@ func (m *Manager) decide(ch Channel, chat, id string, h *heldRevision) (applied 
 		if err != nil {
 			return false, err
 		}
+		m.scrubLater(out.w.Scrub)
 		m.tellMemory(&key)
 		return rd.Found && (out.deleted || out.edited != nil), nil
 	}
@@ -306,6 +350,9 @@ func (m *Manager) saveInbound(ch Channel, msg *Message, row store.StoredChannelM
 		return m.store.SaveChannelMessage(row)
 	}
 	key, ids := fateKey(ch, msg.ChannelID, msg.ID), []string{row.ID}
+	if chatScoped(ch) {
+		ids = rowIDs(ch, msg.ChannelID, msg.ID)
+	}
 	for try := 0; try < fateTries; try++ {
 		rd, err := m.store.ReadFate(key, ids)
 		if err != nil {
@@ -347,7 +394,7 @@ func (m *Manager) asStored(ch Channel, msg *Message) error {
 	if !Revisions() || m.store == nil || msg.Revision.Kind != "" {
 		return nil
 	}
-	rd, err := m.store.ReadFate(fateKey(ch, msg.ChannelID, msg.ID), rowIDs(ch, msg.ID))
+	rd, err := m.store.ReadFate(fateKey(ch, msg.ChannelID, msg.ID), rowIDs(ch, msg.ChannelID, msg.ID))
 	if err != nil {
 		return err
 	}
@@ -428,7 +475,7 @@ func (m *Manager) plan(ch Channel, rd store.FateRead, h *heldRevision, in *arriv
 	case in != nil:
 		f.RowID = in.row.ID
 	case f.RowID == "":
-		f.RowID = ch.ID() + "/" + key.ID
+		f.RowID = rowIDs(ch, key.Chat, key.ID)[0]
 	}
 	var out outcome
 	if in != nil {
@@ -454,8 +501,39 @@ func (m *Manager) plan(ch Channel, rd store.FateRead, h *heldRevision, in *arriv
 		author, sent = rd.Orig.SenderID, rd.Orig.CreatedAt
 	}
 	now := time.Now()
+	tell := func(x heldRevision) {
+		rev := Revised{Service: ch.Type(), Account: ch.ID(), Chat: key.Chat, MessageID: key.ID, Kind: x.Kind,
+			By: x.By, At: x.At, Author: author, Sent: sent}
+		if x.Raw != "" {
+			rev.MessageID = x.Raw
+		}
+		if x.Kind == RevisionEdited {
+			rev.Text = x.Text
+		}
+		m.mu.RLock()
+		r := m.reviser
+		m.mu.RUnlock()
+		if r == nil {
+			return
+		}
+		b, _ := json.Marshal(rev)
+		out.w.Outbox = append(out.w.Outbox, store.RevisionOutboxRow{ID: newID(),
+			Seq: store.OutboxSeq(now.UnixNano(), x.Kind == RevisionDeleted), Body: string(b), CreatedAt: now.UnixNano()})
+	}
 	if author == "" {
-		// Its message has not arrived: held until it does.
+		// Its message has not arrived: held until it does. Memory may know
+		// the words another way (it reads chats itself), so a deletion
+		// whose message does not come soon is told to it all the same.
+		if f.FirstAt != 0 && now.Sub(time.Unix(0, f.FirstAt)) > unstoredAfter {
+			for _, by := range held.people() {
+				if x := held[by]; x.Kind == RevisionDeleted && !x.Told {
+					tell(x)
+					x.Told = true
+					held[by] = x
+					out.w.Scrub = &store.Scrub{Chat: key.Chat, EventIDs: eventIDs(ch, key.Chat, key.ID)}
+				}
+			}
+		}
 		if len(held) > 0 && f.FirstAt == 0 {
 			f.FirstAt = now.UnixNano()
 		}
@@ -494,24 +572,6 @@ func (m *Manager) plan(ch Channel, rd store.FateRead, h *heldRevision, in *arriv
 			edit = &x
 		}
 	}
-	tell := func(x heldRevision) {
-		rev := Revised{Service: ch.Type(), Account: ch.ID(), Chat: key.Chat, MessageID: key.ID, Kind: x.Kind,
-			By: x.By, At: x.At, Author: author, Sent: sent}
-		if x.Raw != "" {
-			rev.MessageID = x.Raw
-		}
-		if x.Kind == RevisionEdited {
-			rev.Text = x.Text
-		}
-		m.mu.RLock()
-		r := m.reviser
-		m.mu.RUnlock()
-		if r == nil {
-			return
-		}
-		b, _ := json.Marshal(rev)
-		out.w.Outbox = append(out.w.Outbox, store.RevisionOutboxRow{ID: newID(), Seq: now.UnixNano(), Body: string(b), CreatedAt: now.UnixNano()})
-	}
 	text := ""
 	switch {
 	case in != nil:
@@ -521,6 +581,10 @@ func (m *Manager) plan(ch Channel, rd store.FateRead, h *heldRevision, in *arriv
 	}
 	switch {
 	case del != nil:
+		out.w.Scrub = &store.Scrub{Chat: key.Chat, EventIDs: eventIDs(ch, key.Chat, key.ID), Words: []string{text}}
+		if rd.Found {
+			out.w.Scrub.Since = rd.Orig.CreatedAt
+		}
 		f.Deleted, f.Hide, f.Held, f.FirstAt, f.NextAt, f.Tries = true, false, "", 0, 0, 0
 		out.deleted, out.w.Clear = true, true
 		if in != nil {
@@ -606,9 +670,22 @@ func (m *Manager) giveUp(ch Channel, key store.MessageKey, rest heldRevisions) {
 	}
 }
 
-// tellMemory hands memory what it is owed, for one message or (nil) all, in
-// the order it was decided; what it cannot take now is tried again later,
-// and given up (the operator told once) after revisionKept.
+// unstoredAfter is how long a deletion waits for its message before memory is
+// told of it without.
+const unstoredAfter = time.Hour
+
+// outboxRound bounds what one round tells memory, and outboxFails how many
+// failures one account may have in it before its turn is over.
+const (
+	outboxRound = 1000
+	outboxFails = 5
+)
+
+// tellMemory hands memory what it is owed: of one message, everything, at
+// once; or (nil) what is due, deletions before all else and then the accounts
+// by turns, so that none waits for another's. What memory cannot take now is
+// tried again later, and given up (the operator told once) after
+// revisionKept.
 func (m *Manager) tellMemory(only *store.MessageKey) {
 	m.mu.RLock()
 	r := m.reviser
@@ -616,63 +693,126 @@ func (m *Manager) tellMemory(only *store.MessageKey) {
 	if r == nil || m.store == nil {
 		return
 	}
-	now := time.Now()
-	rows, err := m.store.DueRevisionOutbox(now.UnixNano(), 1000)
-	if err != nil {
-		m.log.Warn("could not read what memory is owed", zap.Error(err))
+	if only != nil {
+		rows, err := m.store.OutboxOf(*only)
+		if err != nil {
+			m.log.Warn("could not read what memory is owed", zap.Error(err))
+			return
+		}
+		for _, o := range rows {
+			// Told at once when it failed before; one taken by a run that
+			// is telling it now (tries 0, due later) is left to it.
+			if o.NextAt > time.Now().UnixNano() && o.Tries == 0 {
+				return
+			}
+			if !m.tellOne(r, o) {
+				return
+			}
+		}
 		return
 	}
-	blocked := map[store.MessageKey]bool{}
-	for _, o := range rows {
-		if only != nil && o.Key != *only {
-			continue
+	left := outboxRound
+	for _, deletions := range []bool{true, false} {
+		now := time.Now().UnixNano()
+		accounts, err := m.store.DueOutboxAccounts(now)
+		if err != nil {
+			m.log.Warn("could not read what memory is owed", zap.Error(err))
+			return
 		}
-		if o.GivenUp {
-			if m.RequestEscalation("", o.Key.Account, givenUpText(o)) == nil {
-				_ = m.store.SettleRevisionOutbox(o.ID)
+		fails := map[string]int{}
+		for len(accounts) > 0 && left > 0 {
+			var again []string
+			for _, a := range accounts {
+				rows, err := m.store.DueRevisionOutbox(a, time.Now().UnixNano(), deletions, 1)
+				if err != nil {
+					m.log.Warn("could not read what memory is owed", zap.Error(err))
+					return
+				}
+				if len(rows) == 0 || left == 0 {
+					continue
+				}
+				left--
+				if !m.tellOne(r, rows[0]) {
+					fails[a]++
+				}
+				if fails[a] < outboxFails {
+					again = append(again, a)
+				}
 			}
-			continue
+			accounts = again
 		}
-		// A message named (it was just decided, or delivered again) is told
-		// at once when it failed before; the rest when due. One taken by a
-		// run that is telling it now (tries 0, due later) is left to it.
-		if blocked[o.Key] || (o.NextAt > now.UnixNano() && (only == nil || o.Tries == 0)) {
-			blocked[o.Key] = true
-			continue
+	}
+	m.tellGivenUp()
+}
+
+// tellOne tells memory one revision, and reports whether it took it.
+func (m *Manager) tellOne(r Reviser, o store.RevisionOutboxRow) bool {
+	now := time.Now()
+	// Taken for a while: a second run does not tell it too meanwhile.
+	won, err := m.store.ClaimRevisionOutbox(o.ID, o.NextAt, now.Add(tellLease).UnixNano())
+	if err != nil || !won {
+		return false
+	}
+	var rev Revised
+	if json.Unmarshal([]byte(o.Body), &rev) != nil {
+		_ = m.store.SettleRevisionOutbox(o.ID)
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	err = r.Revise(ctx, rev)
+	cancel()
+	if err == nil && rev.Kind == RevisionEdited {
+		// Another run may have taken the message's deletion, and told memory
+		// of it, while this edit was on its way: the deletion is told last.
+		var rd store.FateRead
+		if rd, err = m.store.ReadFate(o.Key, nil); err == nil && rd.Fate.Deleted {
+			rev.Kind, rev.Text, rev.By, rev.At = RevisionDeleted, "", rev.Author, now
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			err = r.Revise(ctx, rev)
+			cancel()
 		}
-		// Taken for a while: a second run does not tell it too meanwhile.
-		won, err := m.store.ClaimRevisionOutbox(o.ID, o.NextAt, now.Add(tellLease).UnixNano())
-		if err != nil || !won {
-			blocked[o.Key] = true
-			continue
+	}
+	if err == nil {
+		if err := m.store.SettleRevisionOutbox(o.ID); err != nil {
+			m.log.Warn("memory took a revision but it could not be marked; it is told again", zap.Error(err))
 		}
-		var rev Revised
-		if json.Unmarshal([]byte(o.Body), &rev) != nil {
-			_ = m.store.SettleRevisionOutbox(o.ID)
-			continue
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		err = r.Revise(ctx, rev)
-		cancel()
-		if err == nil {
-			if err := m.store.SettleRevisionOutbox(o.ID); err != nil {
-				m.log.Warn("memory took a revision but it could not be marked; it is told again", zap.Error(err))
-			}
-			continue
-		}
-		blocked[o.Key] = true
-		tries := o.Tries + 1
-		if now.Sub(time.Unix(0, o.CreatedAt)) > revisionKept {
-			told := m.RequestEscalation("", o.Key.Account, givenUpText(o)) == nil
-			if told {
-				_ = m.store.SettleRevisionOutbox(o.ID)
-			} else {
-				_ = m.store.RetryRevisionOutbox(o.ID, tries, 0, true)
-			}
-			continue
-		}
+		return true
+	}
+	tries := o.Tries + 1
+	givenUp := now.Sub(time.Unix(0, o.CreatedAt)) > revisionKept
+	if !givenUp {
 		m.log.Warn("memory could not take a revision; it is tried again", zap.String("message_id", rev.MessageID), zap.Error(err))
-		_ = m.store.RetryRevisionOutbox(o.ID, tries, now.Add(retryAfter(tries)).UnixNano(), false)
+	}
+	_ = m.store.RetryRevisionOutbox(o.ID, tries, now.Add(retryAfter(tries)).UnixNano(), givenUp)
+	return false
+}
+
+// tellGivenUp tells the operator, in one notice per account, of what memory
+// never took; a notice that fails is tried again on the next round.
+func (m *Manager) tellGivenUp() {
+	rows, err := m.store.GivenUpOutbox(outboxRound)
+	if err != nil {
+		m.log.Warn("could not read what memory never took", zap.Error(err))
+		return
+	}
+	for len(rows) > 0 {
+		n := 1
+		for n < len(rows) && rows[n].Key.Account == rows[0].Key.Account {
+			n++
+		}
+		mine := rows[:n]
+		rows = rows[n:]
+		text := givenUpText(mine[0])
+		if n > 1 {
+			text = fmt.Sprintf("Memory could not take %d edits or deletions of messages on %s for %s; they were given up, and memory may still hold the old words.",
+				n, mine[0].Key.Account, humanAge(revisionKept))
+		}
+		if m.RequestEscalation("", mine[0].Key.Account, text) != nil {
+			continue
+		}
+		for _, o := range mine {
+			_ = m.store.SettleRevisionOutbox(o.ID)
+		}
 	}
 }
 
@@ -682,6 +822,45 @@ const tellLease = 2 * time.Minute
 func givenUpText(o store.RevisionOutboxRow) string {
 	return fmt.Sprintf("Memory could not take an edit or deletion of a message in %s for %s; it was given up, and memory may still hold the old words.",
 		o.Key.Chat, humanAge(revisionKept))
+}
+
+// scrubFor is how long after a deletion its words are looked for again: a
+// turn that had read them may still write them down.
+const scrubFor = 30 * time.Minute
+
+type laterScrub struct {
+	x     store.Scrub
+	until time.Time
+}
+
+// scrubLater has a deleted message's words looked for again each round. The
+// words are kept here only, never written down: a restart ends it.
+func (m *Manager) scrubLater(x *store.Scrub) {
+	if x == nil {
+		return
+	}
+	m.scrubMu.Lock()
+	defer m.scrubMu.Unlock()
+	m.scrubs = append(m.scrubs, laterScrub{x: *x, until: time.Now().Add(scrubFor)})
+}
+
+func (m *Manager) scrubAgain() {
+	m.scrubMu.Lock()
+	todo := m.scrubs
+	m.scrubs = nil
+	m.scrubMu.Unlock()
+	var keep []laterScrub
+	for _, s := range todo {
+		if err := m.store.ScrubWords(s.x); err != nil {
+			m.log.Warn("could not look for a deleted message's words again", zap.Error(err))
+		} else if time.Now().After(s.until) {
+			continue
+		}
+		keep = append(keep, s)
+	}
+	m.scrubMu.Lock()
+	m.scrubs = append(keep, m.scrubs...)
+	m.scrubMu.Unlock()
 }
 
 // retryRevisionsEvery is how often undecided revisions are decided again,
@@ -712,22 +891,101 @@ func (m *Manager) retryRevisions() {
 		return
 	}
 	m.retryUnwritten()
-	due, err := m.store.DueFates(time.Now().UnixNano(), 200)
+	m.decideDue()
+	m.scrubAgain()
+	m.tellMemory(nil)
+}
+
+// fatesRound bounds what one round decides again, fateSlow the time one
+// decision may take before its account's turn is over: a roster that does not
+// answer holds up its own account only.
+const (
+	fatesRound = 200
+	fateSlow   = 5 * time.Second
+	parkNotice = "comms.parked"
+)
+
+// decideDue decides again what is due, one of each account in turn. What
+// belongs to an account that is gone is put off, and parked after
+// revisionKept: the operator is told once, and it is taken up again when the
+// account is back.
+func (m *Manager) decideDue() {
+	now := time.Now()
+	accounts, err := m.store.DueFateAccounts(now.UnixNano())
 	if err != nil {
 		m.log.Warn("could not read the revisions to decide again", zap.Error(err))
+		return
 	}
-	for _, f := range due {
-		m.mu.RLock()
-		entry := m.channels[f.Key.Account]
-		m.mu.RUnlock()
-		if entry == nil {
+	m.unpark(now)
+	due := map[string][]store.MessageFate{}
+	var turns []string
+	for _, a := range accounts {
+		if _, there := m.getEntry(a); !there {
+			m.park(a, now)
 			continue
 		}
-		if _, err := m.decide(entry.channel, f.Key.Chat, f.Key.ID, nil); err != nil {
-			m.log.Warn("could not decide a held edit or deletion again", zap.Error(err))
+		fs, err := m.store.DueFates(a, now.UnixNano(), fatesRound)
+		if err != nil {
+			m.log.Warn("could not read the revisions to decide again", zap.Error(err))
+			continue
+		}
+		due[a], turns = fs, append(turns, a)
+	}
+	for left := fatesRound; len(turns) > 0 && left > 0; {
+		var again []string
+		for _, a := range turns {
+			entry, there := m.getEntry(a)
+			if !there || len(due[a]) == 0 || left == 0 {
+				continue
+			}
+			f := due[a][0]
+			due[a] = due[a][1:]
+			left--
+			at := time.Now()
+			_, err := m.decide(entry.channel, f.Key.Chat, f.Key.ID, nil)
+			if err != nil {
+				m.log.Warn("could not decide a held edit or deletion again", zap.Error(err))
+			}
+			if err == nil && time.Since(at) < fateSlow {
+				again = append(again, a)
+			}
+		}
+		turns = again
+	}
+}
+
+// park puts off the revisions of an account that is gone.
+func (m *Manager) park(account string, now time.Time) {
+	parked, err := m.store.DeferFates(account, now.UnixNano(), now.Add(time.Hour).UnixNano(), now.Add(-revisionKept).UnixNano())
+	if err != nil || parked == 0 {
+		return
+	}
+	won, _, err := m.store.KVClaim(parkNotice, account, now.UTC().Format(time.RFC3339), 0)
+	if err != nil || !won {
+		return
+	}
+	text := fmt.Sprintf("%d edits or deletions of messages on %s cannot be decided, because that account is not connected any more. "+
+		"They are set aside (deleted messages stay hidden) until it is back.", parked, account)
+	if err := m.RequestEscalation("", account, text); err != nil {
+		m.log.Warn("could not tell the operator of revisions set aside", zap.Error(err))
+		_ = m.store.KVDelete(parkNotice, account)
+	}
+}
+
+// unpark takes up again what was set aside for accounts that are back.
+func (m *Manager) unpark(now time.Time) {
+	rows, err := m.store.KVList(parkNotice)
+	if err != nil {
+		return
+	}
+	for _, row := range rows {
+		if _, there := m.getEntry(row.Key); !there {
+			continue
+		}
+		if m.store.UnparkFates(row.Key, now.UnixNano()) == nil {
+			_ = m.store.KVDelete(parkNotice, row.Key)
 		}
 	}
-	m.tellMemory(nil)
 }
 
 // unwrittenMax bounds the revisions kept here while the store takes none.

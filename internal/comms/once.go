@@ -46,22 +46,9 @@ type Outgoing struct {
 	// a moment: how an unknown outcome is settled instead of resent blindly.
 	Check func(ctx context.Context, since time.Time) (delivered bool, err error)
 	// Repeat is a send asked for again on purpose (the person asked for it
-	// once more): one sent before within the window goes out again. One
-	// whose outcome is unknown is still held. WithRepeat sets it for a path.
+	// once more): one sent before within the window goes out again, and
+	// so does one whose outcome is unknown. WithRepeat sets it for a path.
 	Repeat bool
-}
-
-type repeatKey struct{}
-
-// WithRepeat marks every send under ctx as asked for again on purpose.
-func WithRepeat(ctx context.Context) context.Context {
-	return context.WithValue(ctx, repeatKey{}, true)
-}
-
-// RepeatOf reports whether ctx carries WithRepeat.
-func RepeatOf(ctx context.Context) bool {
-	r, _ := ctx.Value(repeatKey{}).(bool)
-	return r
 }
 
 // howToRepeat ends the refusal of a repeat: what to do when it is wanted.
@@ -85,6 +72,10 @@ type SendRecord struct {
 	Turn  string
 	State SendState
 	At    time.Time
+	// Repeat is who asked for an identical message again and why, and Before
+	// what had become of the one this took the place of.
+	Repeat string    `json:",omitempty"`
+	Before SendState `json:",omitempty"`
 	// Owner is the run that claimed the send, and Claim the claim itself:
 	// only its holder changes or drops the entry.
 	Owner string `json:",omitempty"`
@@ -162,6 +153,7 @@ type Pending struct {
 	hold   string // the in-flight reservation to release; "" when none
 	record SendRecord
 	marked time.Time // when Sending marked the send, with the monotonic clock
+	check  func(ctx context.Context, since time.Time) (bool, error)
 }
 
 // Sending marks the send as at the provider, in the one statement that
@@ -179,7 +171,7 @@ func (p *Pending) Sending() error {
 	ok, err := p.m.store.KVReplaceIf(sendsGroup, p.key, p.record.Claim, string(raw), unsettledKept)
 	if err != nil {
 		p.drop()
-		return fmt.Errorf("the send could not be written down, so it was not made: %w", err)
+		return NotSent(fmt.Errorf("the send could not be written down, so it was not made: %w", err))
 	}
 	if !ok {
 		return fmt.Errorf("%w: another run took this send over; not sent", ErrDuplicateSend)
@@ -260,9 +252,9 @@ func (p *Pending) atWire() error {
 // went out, and it may be sent again.
 var errAbandoned = errors.New("send abandoned")
 
-// Done records what became of the send: nil is sent; ErrUnknownOutcome or a
-// cancelled call is unknown; any other error is a failure, and the message may
-// be sent again.
+// Done records what became of the send (outcomeOf): nil is sent; one that
+// never reached the provider, or that it clearly refused, is cleared and may
+// be sent again; any other error leaves the outcome unknown.
 func (p *Pending) Done(err error) {
 	if p == nil || p.m == nil {
 		return
@@ -273,15 +265,43 @@ func (p *Pending) Done(err error) {
 	if p.key == "" || p.m.store == nil {
 		return
 	}
-	switch {
-	case err == nil:
-		_ = p.replace(SendSent)
-	case errors.Is(err, ErrUnknownOutcome) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
-		timedOut(err):
-		_ = p.replace(SendUnknown)
-	default:
-		p.drop()
+	state := outcomeOf(err)
+	if state == SendUnknown && p.check != nil {
+		p.m.keepCheck(p.key, p.check)
 	}
+	if state == "" {
+		p.drop()
+		return
+	}
+	_ = p.replace(state)
+}
+
+// keptCheck is how to ask a provider about a send of unknown outcome.
+type keptCheck struct {
+	ask func(ctx context.Context, since time.Time) (bool, error)
+	at  time.Time
+}
+
+// keepCheck keeps a send's own lookup for the sweep. It is a function, so a
+// restart loses it: the operator is then told instead.
+func (m *Manager) keepCheck(key string, ask func(ctx context.Context, since time.Time) (bool, error)) {
+	m.checksMu.Lock()
+	defer m.checksMu.Unlock()
+	if m.checks == nil {
+		m.checks = map[string]keptCheck{}
+	}
+	for k, c := range m.checks {
+		if time.Since(c.at) > 24*time.Hour {
+			delete(m.checks, k)
+		}
+	}
+	m.checks[key] = keptCheck{ask: ask, at: time.Now()}
+}
+
+func (m *Manager) checkFor(key string) func(ctx context.Context, since time.Time) (bool, error) {
+	m.checksMu.Lock()
+	defer m.checksMu.Unlock()
+	return m.checks[key].ask
 }
 
 // replace writes the entry as state, only while this claim still holds it.
@@ -435,6 +455,10 @@ func (m *Manager) Begin(ctx context.Context, o Outgoing) (*Pending, error) {
 		return p, nil
 	}
 	p.record.Owner, p.record.Claim = m.runID(), newID()
+	p.check = o.Check
+	if o.Repeat {
+		p.record.Repeat = repeatReason(ctx)
+	}
 	raw, _ := json.Marshal(p.record)
 	// The claim is made in the database, so two processes sending the same
 	// message cannot both pass; what an earlier claim says decides the rest.
@@ -470,15 +494,21 @@ claim:
 			_, _ = m.store.KVReplaceIf(sendsGroup, key, prev.Claim, string(b), unsettledKept)
 		}
 		switch prev.State {
-		case SendSent:
+		case SendSent, SendUnknown:
 			if o.Repeat {
-				// Asked for again: this send takes the earlier one's place.
+				// Asked for again: this send takes the earlier one's place,
+				// even when that one may have arrived.
+				p.record.Before = prev.State
+				raw, _ = json.Marshal(p.record)
 				if ok, err := m.store.KVReplaceIf(sendsGroup, key, prev.Claim, string(raw), unsettledKept); err != nil {
 					return refuse(fmt.Errorf("the send could not be written down, so it was not made: %w", err))
 				} else if ok {
 					break claim
 				}
 				continue
+			}
+			if prev.State == SendUnknown {
+				break
 			}
 			return refuse(fmt.Errorf("%w: an identical message went to %s %s ago%s", ErrDuplicateSend, o.Target, humanAge(time.Since(prev.At)), howToRepeat))
 		case SendPending:
@@ -487,7 +517,7 @@ claim:
 		}
 		if since := time.Since(prev.wireAt()); since < wireLimit {
 			return refuse(fmt.Errorf("%w: an identical message to %s was handed to the provider %s ago and may still arrive; "+
-				"do not send it again yet", ErrUnknownOutcome, o.Target, humanAge(since)))
+				"do not send it again yet%s", ErrUnknownOutcome, o.Target, humanAge(since), howToRepeat))
 		}
 		delivered, known := m.lookUp(ctx, o, prev.At)
 		switch {
@@ -498,7 +528,7 @@ claim:
 			return refuse(fmt.Errorf("%w: an identical message reached %s at %s", ErrDuplicateSend, o.Target, prev.At.Format(time.RFC3339)))
 		case !known:
 			return refuse(fmt.Errorf("%w: an identical message to %s may already have gone at %s, and there is no way to check; "+
-				"the operator is told; ask the person before sending it again", ErrUnknownOutcome, o.Target, prev.At.Format(time.RFC3339)))
+				"the operator is told; ask the person before sending it again%s", ErrUnknownOutcome, o.Target, prev.At.Format(time.RFC3339), howToRepeat))
 		}
 		// The provider does not have it: the earlier try is settled as not
 		// sent, and this one takes its place.
@@ -586,7 +616,8 @@ func (m *Manager) SweepUnknown() {
 		case time.Since(r.wireAt()) < wireLimit || (!r.NoticeAt.IsZero() && time.Since(r.NoticeAt) < noticeAgain):
 			continue
 		default:
-			out := Outgoing{Service: r.Service, Account: r.Account, Target: r.Target, Text: r.Text, Key: r.Key}
+			out := Outgoing{Service: r.Service, Account: r.Account, Target: r.Target, Text: r.Text, Key: r.Key,
+				Check: m.checkFor(o.key)}
 			if delivered, known := m.lookUp(context.Background(), out, r.At); known && delivered {
 				r.State = SendSent
 				m.settle(o.key, r, o.memory, identicalWindow)

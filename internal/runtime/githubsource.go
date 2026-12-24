@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
 	ghconn "github.com/MelloB1989/karmax/internal/connectors/github"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/integration"
@@ -130,10 +131,11 @@ func registerGitHubTools(reg *tools.Registry, actor *ghconn.Actor) {
 type selfCredentialedTool struct{ t connectorkit.Tool }
 
 func (s selfCredentialedTool) Manifest() tools.ToolManifest {
-	return tools.ToolManifest{Name: s.t.Name, Description: s.t.Description, Parameters: s.t.Parameters}
+	return tools.ToolManifest{Name: s.t.Name, Description: s.t.Description, Parameters: comms.RepeatParam(s.t.Name, s.t.Parameters)}
 }
 
 func (s selfCredentialedTool) Execute(ctx context.Context, input map[string]any) (tools.ToolResult, error) {
+	ctx, input = comms.AskedAgain(ctx, s.t.Name, input)
 	out, err := s.t.Call(ctx, connectorkit.Credentials{}, input)
 	if err != nil {
 		return tools.ErrorResult(err), nil

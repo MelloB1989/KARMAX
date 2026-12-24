@@ -168,9 +168,9 @@ func viewsOf(events []bus.Event) []eventView {
 		v := eventView{rev: revisionOf(e), of: -1}
 		if v.rev.Kind == comms.RevisionNew {
 			if id := messageID(e); id != "" {
-				byID[id] = i
+				byID[inChat(e, id)] = i
 			}
-		} else if at, ok := byID[v.rev.Of]; ok && v.rev.Of != "" {
+		} else if at, ok := byID[inChat(e, v.rev.Of)]; ok && v.rev.Of != "" {
 			v.of = at
 			switch v.rev.Kind {
 			case comms.RevisionEdited:
