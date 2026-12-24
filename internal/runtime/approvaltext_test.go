@@ -527,6 +527,7 @@ func TestEveryApprovalIsSent(t *testing.T) {
 	c.m = rt.mirror
 	rent, bucket := c.pending("rent", "pay 5 to the landlord", time.Hour), c.pending("bucket", "delete the old bucket", time.Hour)
 	c.m.handle(shownEvent(rent))
+	c.ago(time.Minute) // in the same second nobody could tell which was last
 	c.m.handle(shownEvent(bucket))
 	msg := said10("yes", time.Now())
 	msg.chat = "op"
