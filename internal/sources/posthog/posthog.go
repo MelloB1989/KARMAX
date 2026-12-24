@@ -431,7 +431,7 @@ func (s *Source) checkErrors(ctx context.Context, a Account, p project, res *Res
 		seen := s.seenNew
 		if spike {
 			seen = s.seenSpike
-			e.Type, e.Urgent, e.Key = "error.spike", true, "spike:"+p.ID+":"+issue
+			e.Type, e.Urgent, e.Key, e.Recurs = "error.spike", true, "spike:"+p.ID+":"+issue, true
 			e.Title = fmt.Sprintf("PostHog %s: %s is spiking — %d in the last %s (usually ~%.0f)",
 				p.Name, name, int(recent), human(window), usual)
 			if fresh {

@@ -36,36 +36,38 @@ func TestMaskRemovesPlantedSecrets(t *testing.T) {
 		"bearer header":          {"Authorization: Bearer " + mixed32, mixed32},
 		"basic auth header":      {"Authorization: Basic dXNlcjpwYXNzd29yZDEyMw==", "dXNlcjpwYXNzd29yZDEyMw=="},
 		"URL password":           {"postgres://app:s3cr3tpw@db.example.com/main", "s3cr3tpw"},
-		"URL token":              {"https://example.com/hook?token=" + mixed32[:12] + "&x=1", mixed32[:12]},
-		"signed URL":             {"https://b.s3.example.com/f?X-Amz-Signature=0a1b2c3d4e5f60718293", "0a1b2c3d4e5f60718293"},
+		"URL token":              {"https://example.com/hook?token=" + mixed32[:20] + "&x=1", mixed32[:20]},
+		"signed URL":             {"https://b.s3.example.com/f?X-Amz-Signature=" + hex64, hex64},
 		"Slack webhook":          {"https://hooks.slack.com/services/T000/B000/" + mixed32[:24], mixed32[:24]},
-		"password, colon":        {"password: correcthorse", "correcthorse"},
-		"password, is":           {"The portal password is hunter42", "hunter42"},
-		"password, quoted":       {"the password is \"sunshine\"", "sunshine"},
-		"password, symbols":      {"pwd=Ab&c#1!x and more", "Ab&c#1!x"},
+		"pass, typed":            {"login ops pass: Tr0ub" + "4dor&3 ok", "Tr0ub4dor&3"},
 		"environment line":       {"GITHUB_TOKEN=" + mixed32[:20], mixed32[:20]},
 		"exported key":           {"export SERVICE_KEY='" + mixed32[:20] + "'", mixed32[:20]},
 		"JSON":                   {`{"client_secret":"` + mixed32[:20] + `"}`, mixed32[:20]},
 		"api key in words":       {"the API key is " + mixed32[:16], mixed32[:16]},
 		"hex, named":             {"api_key: 9f86d081884c7d659a2feaa0c55ad015", "9f86d081884c7d659a2feaa0c55ad015"},
-		"OTP":                    {"OTP was 482913, used already", "482913"},
-		"OTP, no verb":           {"Verification code: 4829 13", "4829"},
-		"OTP, reversed":          {"482913 is your login code", "482913"},
-		"OTP, spaced":            {"the OTP is 482 913.", "482 913"},
-		"OTP, your":              {"482913 is your OTP for the bank", "482913"},
-		"two-factor code":        {"the 2FA code is 482913", "482913"},
-		"PIN":                    {"her UPI PIN is 4821", "4821"},
-		"PIN, bare":              {"PIN: 4821", "4821"},
-		"PIN, six digits":        {"the ATM PIN is 482913", "482913"},
-		"CVV":                    {"CVV is 482", "482"},
-		"passcode":               {"the door passcode is 48291", "48291"},
 		"URL key":                {"https://example.com/v1?a=1&key=" + mixed32[:20], mixed32[:20]},
-		"API key, a UUID":        {"api_key=550e8400-e29b-41d4-a716-446655440000", "550e8400-e29b-41d4-a716-446655440000"},
 		"wallet private key":     {"private key: 0x" + hex64, hex64},
 		"refresh token":          {"refresh_token: " + mixed32, mixed32},
 		"auth token in words":    {"the auth token was " + mixed32[:24], mixed32[:24]},
 		"npm token":              {"npm_" + mixed32, mixed32},
 		"Discord webhook":        {"https://discord.com/api/webhooks/1234/" + mixed32, mixed32},
+		"password, symbols":      {"pwd=Ab&c#1!xZ9 and more", "Ab&c#1!xZ9"},
+		"password, random":       {"the wifi password is " + mixed32[:18], mixed32[:18]},
+		"password, with a plus":  {"Password: " + mixed32[:14] + "+7. Sign in once", mixed32[:14]},
+		"Shopify":                {"shopify gave us shp" + "at_" + hex64[:32], hex64[:32]},
+		"PyPI":                   {"upload with py" + "pi-" + mixed32 + mixed32, mixed32},
+		"Vault":                  {"vault is hv" + "s." + mixed32, mixed32},
+		"Docker":                 {"login with dckr" + "_pat_" + mixed32[:27], mixed32[:27]},
+		"Linear":                 {"linear is lin" + "_api_" + mixed32, mixed32},
+		"Postman":                {"PM" + "AK-" + hex64[:24] + "-" + hex64[:34], hex64[:34]},
+		"Grafana":                {"grafana gl" + "sa_" + mixed32 + "_1a2b3c4d", mixed32},
+		"Groq":                   {"groq is gs" + "k_" + mixed32, mixed32},
+		"Figma":                  {"figma is fi" + "gd_" + mixed32, mixed32},
+		"Square":                 {"square uses sq0" + "atp-" + mixed32[:22], mixed32[:22]},
+		"Databricks":             {"databricks is da" + "pi" + hex64[:32], hex64[:32]},
+		"storage account key":    {"AccountName=demo;AccountKey=" + mixed40 + mixed40 + "==;EndpointSuffix=x", mixed40},
+		"auth token, hex":        {"the auth token: " + hex64[:32], hex64[:32]},
+		"npmrc":                  {"//registry.example.org/:_auth" + "Token=" + mixed32, mixed32},
 		"tailnet key":            {"tskey-auth-" + mixed32[:20], mixed32[:20]},
 	}
 	if len(planted) < 40 {
@@ -86,11 +88,11 @@ func TestMaskRemovesPlantedSecrets(t *testing.T) {
 }
 
 func TestMaskKeepsTheWordsAroundASecret(t *testing.T) {
-	got := Mask("The portal password is hunter42, and Priya has the login.")
+	got := Mask("The portal password is Tr0ub" + "4dor&3, and Priya has the login.")
 	if got != "The portal password is "+Masked+", and Priya has the login." {
 		t.Errorf("got %q", got)
 	}
-	got = Mask("https://example.com/hook?token=" + mixed32[:12] + "&room=7")
+	got = Mask("https://example.com/hook?token=" + mixed32[:20] + "&room=7")
 	if got != "https://example.com/hook?token="+Masked+"&room=7" {
 		t.Errorf("got %q", got)
 	}
@@ -116,6 +118,8 @@ func TestMaskLeavesOrdinaryTextAlone(t *testing.T) {
 		"The API key lives in .env, do not commit it.",
 		"the token is expired; ask Priya for a new one",
 		"password: required",
+		"--- PASS: TestRetryV2 (0.00s)",
+		"tests pass: 12of12ok",
 		"The password is stored in the vault.",
 		"The password was changed on 2026-12-01.",
 		"password=$DB_PASSWORD",
@@ -135,20 +139,47 @@ func TestMaskLeavesOrdinaryTextAlone(t *testing.T) {
 }
 
 func TestAFilterMasksTheValuesItKnows(t *testing.T) {
-	f := NewFilter("plain-looking-value", "short", "plain-looking-value-and-more")
-	got := f.Mask("it is plain-looking-value-and-more, or plain-looking-value, in short")
-	if got != "it is "+Masked+", or "+Masked+", in short" {
+	f := NewFilter(mixed32[:18], "short", "plain-looking-value", mixed32)
+	got := f.Mask("it is " + mixed32 + ", or " + mixed32[:18] + ", in short, a plain-looking-value")
+	if got != "it is "+Masked+", or "+Masked+", in short, a plain-looking-value" {
 		t.Errorf("got %q", got)
 	}
 }
 
 func TestTheDaemonsOwnCredentialsAreKnownValues(t *testing.T) {
-	got := knownFromEnv([]string{
-		"SOME_API_TOKEN=abcdefgh1234", "DB_PASSWORD=pass-phrase-long",
+	f := NewFilter(knownFromEnv([]string{
+		"SOME_API_TOKEN=" + mixed32[:20], "DB_PASSWORD=pass-phrase-long",
 		"SOME_TOKEN_FILE=/etc/token", "TOKEN_PATH=/etc/token", "KEY_ENV=GITLOOM_API_KEY",
-		"PATH=/usr/bin", "API_KEY=", "MY_SECRET=short", "OTHER_KEY=" + mixed32[:16],
-	})
-	if strings.Join(got, " ") != "abcdefgh1234 pass-phrase-long "+mixed32[:16] {
-		t.Errorf("known = %q", got)
+		"PATH=/usr/bin", "API_KEY=", "MY_SECRET=short", "OTHER_KEY=" + hex64[:32],
+	})...)
+	in := "a " + mixed32[:20] + " b " + hex64[:32] + " c pass-phrase-long d /etc/token e short"
+	if got := f.Mask(in); got != "a "+Masked+" b "+Masked+" c pass-phrase-long d /etc/token e short" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// A value that is only called a secret may be ordinary, so it stays and is
+// told of.
+func TestAWeakValueIsToldOfNotMasked(t *testing.T) {
+	for text, class := range map[string]string{
+		"The portal password is hunter42": "password",
+		"OTP was 482913, used already":    "one-time code",
+		"the OTP is 482 913.":             "one-time code",
+		"her UPI PIN is 4821":             "PIN",
+		"CVV is 482":                      "PIN",
+		"the door passcode is 48291":      "password",
+		"api_key: 9f86d081884c":           "named key",
+	} {
+		if got := Mask(text); got != text {
+			t.Errorf("%q became %q", text, got)
+		}
+		if got := Suspected(text); len(got) != 1 || got[0] != class {
+			t.Errorf("%q: %q, want %s", text, got, class)
+		}
+	}
+	for _, text := range []string{"password: required", "The API key lives in .env", "ghp_" + mixed32, "The secret is starting early."} {
+		if got := Suspected(text); len(got) != 0 {
+			t.Errorf("%q: %q", text, got)
+		}
 	}
 }

@@ -28,7 +28,7 @@ From `spike/hot-state`, in GitLoom's DynamoDB table, which is backed up.
 |`GET /v1/state/{key}`|consistent; never an expired row|
 |`GET /v1/state?prefix=&after=&limit=`|100 rows, at most 1,000|
 
-- **Key:** `<boundary>/<kind>/<id>`, up to 256 characters. Its first segment and both boundaries must match, else 409
+- **Key:** `<boundary>/<kind>/<id>`, up to 256 characters. Its first segment, the request body's boundary and the stored row's must be equal, else 409
   `boundary_mismatch`.
 - **Conflict:** 409 `conflict` with the current row. A secret in the value: 422.
 - **Missing key:** 404 `state_not_found`. Any other 404 means an older GitLoom: copying waits, probed hourly.
@@ -234,6 +234,24 @@ found by tag: a changed file replaces its text, a deleted one is forgotten.
 no memory. If so, KARMAX claims `folding`, writes one memory tagged `work:<id>`, and marks `folded` after an exact read.
 At most one a minute.
 
+**What a memory is.** One value of one question about one subject ("staging host of X"), behind `KARMAX_MEMORY_FACTS`.
+A simulated company (25 people, 90 days, 400 unseen questions, its own simple search) had the right fact in the prompt
+for 40% of questions without these rules and 95% with them; the store was 162 KB and 20 KB.
+
+1. Facts told in different places never merge into one file. The subject is a person by identity, not by name.
+2. The audience is the people who were told, not the chat. Someone who has left gets nothing.
+3. A new value ends the old one: it keeps an end date and low confidence, and shows only as "earlier". Only a slip
+   corrected within a day is forgotten.
+4. Order is by when a thing was said, not when it arrived.
+5. Said again: widen the audience, write nothing. An ended value said again within two weeks is old talk; later, it is
+   current again.
+6. Two people's plain statements that differ within a week are a dispute, shown as unsettled. Only a change or a
+   correction settles it. An outsider's word never ends or settles anything.
+7. A joke is dropped. A plan is kept 30 days as "not decided". What ends on a date carries that date.
+8. A loop's log is not a memory. A nickname goes to GitLoom's vocabulary, inside the boundary where it was used.
+9. Shown: one line for each question, what is so now, then what was, with dates. What the question names comes first. A
+   long text is cut around the match, not at its start.
+
 **Search.** `memory.retrieve`, `karmax memory search` and fleet recall take the boundary from the caller's item or
 directory and search it plus `shared`. fleetd stops querying GitLoom directly. The operator's own chat may see all,
 labelled.
@@ -346,7 +364,7 @@ The daemon's environment; unset means off.
 |`KARMAX_WORK_SOURCES`|sources routed live; others stay in shadow|
 |`KARMAX_WORK_MODEL`|tuned version; unset keeps shadow|
 |`KARMAX_COALESCE`, `KARMAX_COALESCE_LOOPS`|a duration|
-|`KARMAX_WORK_CLAIMS`, `KARMAX_MEMORY_OUTBOX`, `KARMAX_MEMORY_PACK`, `KARMAX_MEMORY_CAPTURE`, `KARMAX_SELFCHECK`, `KARMAX_SELFSHIP`|`1`|
+|`KARMAX_WORK_CLAIMS`, `KARMAX_MEMORY_FACTS`, `KARMAX_MEMORY_OUTBOX`, `KARMAX_MEMORY_PACK`, `KARMAX_MEMORY_CAPTURE`, `KARMAX_SELFCHECK`, `KARMAX_SELFSHIP`|`1`|
 |`KARMAX_SCOPED_SESSIONS`|`1`: an orchestrator session per boundary|
 
 fleetd and hooks ask `GET /api/work/status` and keep the last clear answer. **Off** means KARMAX says so, or never said
@@ -418,7 +436,7 @@ hook from its owner.
 |May hooks go in the user-level Claude settings?|built, not installed: `hooks install` shows the change and waits for the operator's yes. Without it desk sessions get no pack|
 |Which company owns each account, repository owner, chat and folder?|unmapped ones are islands|
 |May one PR seen through several logins be one item?|**decided: yes**, for the same PR or issue in the same repository only; act as the login that fits the repository's company|
-|May a chat session use facts from outside that chat?|no|
+|May a chat session use facts from outside that chat? Proposed: only those every reader was told, or that were said where all staff may read|no|
 |Turn off Claude's auto-memory once capture works?|stays on|
 |A separate orchestrator session per company?|one session, whose transcript spans companies|
 |May taken work resume unasked?|no|
@@ -428,7 +446,7 @@ hook from its owner.
 |Who rotates the exposed credentials?|stage 4 waits|
 |May a caller who is not the operator have memory searched for them?|yes, as today; section 11 can restrict it|
 
-**Not in this build:** GitLoom's write speed, vocabulary, old dead letters.
+**Not in this build:** GitLoom's write speed, old dead letters.
 
 ## 11. Used by an organisation
 
@@ -477,8 +495,10 @@ never repeated blindly.
 A registry test fails when a channel or source package is not in the suite. A gap is a visible skip with its reason.
 
 **Fixed on the way:** pollers mark an item seen only after publishing it; the manager publishes a stored but unpublished
-message again; acting tools send through the shared duplicate guard; a webhook channel without a token refuses. The
-acknowledge-after-store change has a switch, `KARMAX_COMMS_DURABLE_ACK`. The rest are bug fixes.
+message again; acting tools send through the shared duplicate guard; a webhook channel without a token refuses. Four
+changes have a switch: `KARMAX_COMMS_DURABLE_ACK` (acknowledge only after storing), `KARMAX_COMMS_REVISIONS` (edits and
+deletions), `KARMAX_COMMS_REQUIRE_TOKEN` (refuse a webhook channel without a token) and `KARMAX_COMMS_SEND_ONCE` (one
+guard for every send). The rest are bug fixes.
 
 ### 11.2 Who is speaking (track N)
 
@@ -491,11 +511,13 @@ acknowledge-after-store change has a switch, `KARMAX_COMMS_DURABLE_ACK`. The res
 ### 11.3 What an answer may use (track F, with N)
 
 - **Every memory write records** channel, account, conversation, sender, audience, boundary, message id and time. The
-  per-turn token carries them into `karmax tool call`; the caller can't choose them. Merging keeps the narrowest audience.
+  per-turn token carries them into `karmax tool call`; the caller can't choose them. Facts from different audiences are never merged (section 5).
   A write without a source fails a contract test.
 - **One recall:** `Recall(ctx, query, Asker)` is the only way to read memory: turns, loops, voice, tools, packs and
   fleetd. Code decides, by one rule: the operator's own chat may see all, labelled; anyone else gets only
-  memories whose audience is this chat, or that are marked for everyone in this boundary. An unknown source is the
+  memories whose audience is this chat, or that are marked for everyone in this boundary. With `KARMAX_MEMORY_FACTS`, a
+  memory may be used when every reader of the answer was told it, or it was said where all staff may read; code checks
+  this again after the search. The operator confirms this wider rule before it is switched on. An unknown source is the
   operator's only. A wider rule, where the decision model judges what else may be shared, runs in shadow until the
   operator chooses it (section 10).
 - `KARMAX_MEMORY_SCOPES` covers this too: `shadow` logs the ids it would withhold, `on` withholds them.

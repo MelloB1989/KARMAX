@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -54,9 +55,13 @@ type Channel struct {
 	preset   string
 	settings map[string]string
 	token    string
-	http     *http.Client
-	in       chan comms.Message
-	log      *zap.Logger
+	// queryToken lets a post carry the token in its address (?token=), which
+	// proxies and access logs keep. Off, KARMAX_COMMS_REQUIRE_TOKEN=1 refuses
+	// such a post; without that switch it is accepted, with a warning.
+	queryToken bool
+	http       *http.Client
+	in         chan comms.Message
+	log        *zap.Logger
 }
 
 // New builds a channel from its karmax.yaml settings.
@@ -70,10 +75,11 @@ func New(id string, settings map[string]string, log *zap.Logger) *Channel {
 	}
 	return &Channel{
 		id: id, preset: preset, settings: settings,
-		token: settings["inbound_token"],
-		http:  &http.Client{Timeout: 15 * time.Second},
-		in:    make(chan comms.Message, 64),
-		log:   log,
+		token:      settings["inbound_token"],
+		queryToken: settings["allow_query_token"] == "true",
+		http:       &http.Client{Timeout: 15 * time.Second},
+		in:         make(chan comms.Message, 64),
+		log:        log,
 	}
 }
 
@@ -90,6 +96,49 @@ func (c *Channel) Start(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// Warnings names a missing inbound token: without one, anyone who finds the
+// address can post as anyone.
+func (c *Channel) Warnings() []string {
+	if c.token != "" {
+		if c.queryToken {
+			return []string{"allow_query_token: the inbound token may travel in the address, where proxies and logs keep it"}
+		}
+		return nil
+	}
+	if requireToken() {
+		return []string{"no inbound_token: every post is refused; set one"}
+	}
+	return []string{"no inbound_token: anyone who finds its address can post as anyone; set one (KARMAX_COMMS_REQUIRE_TOKEN=1 then refuses such posts)"}
+}
+
+// authorised reports whether a post carries the channel's token, compared in
+// constant time: in a header, or in the address where that is allowed.
+func (c *Channel) authorised(r *http.Request) bool {
+	if sameToken(r.Header.Get("X-Karmax-Token"), c.token) ||
+		sameToken(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), c.token) {
+		return true
+	}
+	if !sameToken(r.URL.Query().Get("token"), c.token) {
+		return false
+	}
+	if c.queryToken {
+		return true
+	}
+	if requireToken() {
+		c.log.Warn("refused a post with the inbound token in its address; send it in a header, or set allow_query_token",
+			zap.String("channel", c.id))
+		return false
+	}
+	c.log.Warn("a post carried the inbound token in its address, where proxies and logs keep it; send it in a header",
+		zap.String("channel", c.id))
+	return true
+}
+
+// sameToken compares a presented token with the channel's in constant time.
+func sameToken(got, want string) bool {
+	return got != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
 // requireToken reports whether a channel without an inbound token refuses
@@ -142,8 +191,20 @@ func (c *Channel) urlFor(target string) (string, error) {
 }
 
 func (c *Channel) Send(ctx context.Context, target, content string) error {
-	_, err := c.post(ctx, target, "", content)
+	space, thread := splitThread(target)
+	_, err := c.post(ctx, space, thread, content)
 	return err
+}
+
+// splitThread reads a target that names a Google Chat thread
+// (spaces/…/threads/…), as the asker's message reported it, as its space and
+// that thread: a reply then lands in the asker's thread. Any other target is
+// a space, posted to as before.
+func splitThread(target string) (space, thread string) {
+	if !isThreadName(target) {
+		return target, ""
+	}
+	return target[:strings.Index(target, "/threads/")], target
 }
 
 // PostThread keeps a case in one thread where the platform can (Google Chat
@@ -307,8 +368,7 @@ func (c *Channel) HandleInbound(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no inbound_token is configured for this channel", http.StatusUnauthorized)
 		return
 	}
-	if c.token != "" && r.Header.Get("X-Karmax-Token") != c.token && r.URL.Query().Get("token") != c.token &&
-		strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ") != c.token {
+	if c.token != "" && !c.authorised(r) {
 		http.Error(w, "unauthorised", http.StatusUnauthorized)
 		return
 	}
@@ -337,14 +397,39 @@ func (c *Channel) HandleInbound(w http.ResponseWriter, r *http.Request) {
 	}
 	// Nothing vouches for the sender of a post to a channel with no token.
 	msg.SenderUnverified = c.token == ""
+	var handled chan error
+	if comms.DurableAck() {
+		handled = make(chan error, 1)
+		msg.Done = func(err error) { handled <- err }
+	}
 	select {
 	case c.in <- msg:
 	default:
 		http.Error(w, "busy", http.StatusServiceUnavailable)
 		return
 	}
+	if handled != nil {
+		// Answered only once the message is stored and published, so the
+		// platform delivers again whatever KARMAX did not keep.
+		select {
+		case err := <-handled:
+			if err != nil {
+				http.Error(w, "not stored, try again", http.StatusServiceUnavailable)
+				return
+			}
+		case <-time.After(durableAckWait):
+			http.Error(w, "not stored yet, try again", http.StatusServiceUnavailable)
+			return
+		case <-r.Context().Done():
+			return
+		}
+	}
 	_, _ = w.Write([]byte(`{}`))
 }
+
+// durableAckWait is how long a post waits to be stored and published before
+// the platform is asked to deliver it again; under the usual 10 s timeouts.
+var durableAckWait = 8 * time.Second
 
 // parse understands one inbound post. When it is not a message, reason is
 // empty for a deliberate non-message (a platform event, a bot's own echo) and

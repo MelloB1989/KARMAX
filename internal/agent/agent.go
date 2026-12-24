@@ -2242,7 +2242,9 @@ func cleanOutboundResponse(s string) string {
 // what it may be told.
 func (a *Agent) memorySource(evt bus.Event) memory.Source {
 	s := memory.SourceOf(evt)
-	s.Operator = evt.Kind == bus.EventCommsMessage && a.isKnownOperatorChat(s.Chat)
+	if evt.Kind == bus.EventCommsMessage {
+		s.Operator = a.isKnownOperatorChat(s.Chat) && !memory.SenderUnverified(evt.Payload)
+	}
 	return s
 }
 

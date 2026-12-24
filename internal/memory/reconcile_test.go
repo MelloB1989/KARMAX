@@ -279,3 +279,30 @@ func TestOnlyTheOperatorReplacesTheOperatorsFact(t *testing.T) {
 		}
 	}
 }
+
+// Forget by hand says so too, whichever way the handle names the fact.
+func TestForgetTellsOfAFactThatWasReplaced(t *testing.T) {
+	for _, several := range []bool{false, true} {
+		r := newOutRig(t)
+		if several {
+			r.save("kestrel", "Kestrel is on call this week.")
+		}
+		r.save("kestrel", kestrel)
+		r.settle()
+		r.m.reconcile = &decider{verdict: VerdictUpdates, of: "Friday", p: 1}
+		if got := r.save("kestrel", monday); got.State != SaveReplaced {
+			t.Fatalf("%+v", got)
+		}
+		r.settle()
+		if err := r.m.Forget(kpath); !errors.Is(err, ErrReplaced) {
+			t.Fatalf("several %v: %v", several, err)
+		}
+		if doc := r.st.doc(kpath); !strings.Contains(doc, "Monday") {
+			t.Errorf("doc = %q", doc)
+		}
+		// Asked again, it is meant.
+		if err := r.m.Forget(kpath); err != nil {
+			t.Error(err)
+		}
+	}
+}
