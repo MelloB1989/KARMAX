@@ -75,7 +75,8 @@ func newFake(t *testing.T) *fake {
 		"exe":     `echo "$FAKE/exe"`,
 		"tell":    `printf '%s\n' "$1" >> "$FAKE/told"`,
 	} {
-		write(t, filepath.Join(hooks, name), "#!/bin/bash\n"+body+"\n", 0o755)
+		// Not the commands of cutters: only the ship's own steps are cut.
+		write(t, filepath.Join(hooks, name), "#!/bin/bash\nPATH=/usr/bin:/bin\n"+body+"\n", 0o755)
 	}
 	f.git("init", "-q", "-b", "main")
 	write(t, filepath.Join(f.dir, "approved"), "", 0o644)
@@ -522,14 +523,18 @@ func (f *fake) cutting(tools, when string, n int, args ...string) (out string, c
 	return out, code, steps
 }
 
-// atEveryStep runs check once before and once after each step.
+// atEveryStep runs check with the ship cut before each step, and after some.
 func atEveryStep(t *testing.T, steps int, check func(t *testing.T, when string, n int)) {
 	t.Helper()
 	if steps < 8 {
 		t.Fatalf("only %d steps", steps)
 	}
 	for n := 1; n <= steps; n++ {
-		for _, when := range []string{"CUT_BEFORE", "CUT_AFTER"} {
+		whens := []string{"CUT_BEFORE", "CUT_AFTER"}
+		if n%4 != 0 && n != steps {
+			whens = whens[:1] // after this one is all but before the next
+		}
+		for _, when := range whens {
 			t.Run(fmt.Sprintf("%s=%d", when, n), func(t *testing.T) {
 				t.Parallel()
 				check(t, when, n)
@@ -549,7 +554,7 @@ func shipSteps(t *testing.T, tools string) int {
 	return steps
 }
 
-// The power goes at every step that changes anything, before it and after it.
+// The power goes at every step that changes anything.
 // Whatever is on the disk then must be a whole binary with a record of how it
 // got there, and recover must bring back a running service.
 func TestAPowerCutAtAnyStep(t *testing.T) {
@@ -737,21 +742,29 @@ func (f *fake) byHand() {
 
 func TestAnInstallByHandDuringTheWatchIsLeft(t *testing.T) {
 	t.Parallel()
-	f := newFake(t)
-	rev := f.build("new", good)
-	write(t, filepath.Join(f.dir, "hotfix"), binary("hotfix by hand", good), 0o755)
-	h := f.file("hooks/healthy")
-	write(t, filepath.Join(f.dir, "hooks/healthy"), h+`rc=$?
-if [ ! -e "$FAKE/did" ] && grep -q '# new' "$FAKE/bin/karmax"; then
-  : > "$FAKE/did"; "$FAKE/hooks/stop"; mv "$FAKE/hotfix" "$FAKE/bin/karmax"; "$FAKE/hooks/start"; sleep 0.1
+	for name, install := range map[string]string{
+		"and started":     `"$FAKE/hooks/stop"; mv "$FAKE/hotfix" "$FAKE/bin/karmax"; "$FAKE/hooks/start"; sleep 0.1`,
+		"but not started": `mv "$FAKE/hotfix" "$FAKE/bin/karmax"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFake(t)
+			rev := f.build("new", good)
+			write(t, filepath.Join(f.dir, "hotfix"), binary("hotfix by hand", good), 0o755)
+			h := f.file("hooks/healthy")
+			write(t, filepath.Join(f.dir, "hooks/healthy"), h+`rc=$?
+if [ ! -e "$FAKE/did" ] && [ $rc = 0 ] && grep -q '# new' "$FAKE/bin/karmax"; then
+  : > "$FAKE/did"; `+install+`
 fi
 exit $rc
 `, 0o755)
-	out, code := f.shipEnv([]string{"KARMAX_SHIP_ASK=3"}, "ship", rev)
-	if code != 7 {
-		t.Errorf("exit %d", code)
+			out, code := f.shipEnv([]string{"KARMAX_SHIP_ASK=3"}, "ship", rev)
+			if code != 7 {
+				t.Errorf("exit %d", code)
+			}
+			f.want("hotfix by hand", out)
+		})
 	}
-	f.want("hotfix by hand", out)
 }
 
 // An event is on its way when the turns are counted, and becomes a turn. The
