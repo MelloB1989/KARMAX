@@ -58,6 +58,7 @@ var reportLine = regexp.MustCompile(`(?ims)^\s*REPORT:\s*(.+?)\s*$`)
 // A ticker rather than a goroutine per task: timers die with the process, and
 // the entire point of a task is that it survives one.
 func (rt *KarmaxRuntime) startTaskRunner(ctx context.Context) {
+	rt.serveWork()
 	if rt.harness == nil {
 		rt.log.Info("task runner: not started — the harness is the only engine that can work a task")
 		return
@@ -207,7 +208,7 @@ func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
 	defer cancel()
 
 	turn, err := rt.harness.SendWith(turnCtx, task.SessionKey, "task",
-		taskPrompt(task), harness.Options{
+		rt.taskWithPack(turnCtx, task, taskPrompt(task)), harness.Options{
 			Workdir:      task.Workdir,
 			Instructions: withMachines(taskBrief(task, rt.policy), rt.taskMachinesNote()),
 			// A round whose time ran out may still finish. What it did then is
@@ -234,6 +235,7 @@ func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
 		return
 	}
 
+	rt.packArrived(task.SessionKey)
 	status, report, progress := parseTaskTurn(turn.Text)
 	files := parseTaskFiles(turn.Text)
 	rt.log.Info("task round finished",

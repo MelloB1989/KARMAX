@@ -125,6 +125,9 @@ type KarmaxRuntime struct {
 	secretsAt     time.Time
 	secretsCache  []string
 
+	// packs builds what KARMAX's own sessions are told (packhost.go).
+	packs packHost
+
 	harness        *harness.Supervisor
 	harnessBreaker *harness.Breaker
 	// brainWatch hears every harness turn and tells the operator when the brain is out.
