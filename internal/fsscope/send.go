@@ -210,8 +210,9 @@ func CheckFiles(in any, wacli bool) error { return checkFiles("", in, mode{wacli
 func CheckSent(in any) error { return checkFiles("", in, mode{dirs: true}) }
 
 // mode is how a tool's input is read: wacli for WhatsApp's, dirs for a tool
-// that sends folders.
-type mode struct{ wacli, dirs bool }
+// that sends folders, long inside a value too long to be a path, where a bare
+// word is a word and not looked up as a file.
+type mode struct{ wacli, dirs, long bool }
 
 func checkFiles(key string, in any, m mode) error {
 	switch v := in.(type) {
@@ -257,6 +258,9 @@ func checkText(key, s string, m mode) error {
 		return nil
 	}
 	media := m.wacli && mediaKey.MatchString(key)
+	if m.long && !media && !strings.ContainsAny(s, "/.") && !(m.wacli && strings.Contains(s, "=")) {
+		return nil
+	}
 	if media && !filepath.IsAbs(s) {
 		return fmt.Errorf("give the full path of %s", s)
 	}
@@ -285,9 +289,8 @@ func checkText(key, s string, m mode) error {
 	sep := ","
 	if strings.Contains(s, "\n") {
 		sep = "\n"
-	} else if len(s) > 4096 {
-		return nil // too long to be a path, or a list of them
 	}
+	m.long = m.long || len(s) > 4096
 	if parts := strings.Split(s, sep); len(parts) > 1 {
 		for _, part := range parts {
 			if err := checkText("", part, m); err != nil {
