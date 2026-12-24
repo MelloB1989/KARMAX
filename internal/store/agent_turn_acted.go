@@ -1,6 +1,8 @@
 package store
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -21,8 +23,11 @@ func (s *Store) MarkTurnActed(eventID, what string) error {
 	defer s.mu.Unlock()
 	var had string
 	err := s.queryRow(`SELECT acted FROM agent_turns WHERE event_id = ? AND status = 'running'`, eventID).Scan(&had)
-	if err != nil || slicesHas(strings.Split(had, ", "), what) || len(had) > 200 {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (slicesHas(strings.Split(had, ", "), what) || len(had) > 200)) {
 		return nil // no running row: nothing to resume, so nothing to guard
+	}
+	if err != nil {
+		return fmt.Errorf("read what the turn began: %w", err)
 	}
 	if had != "" {
 		what = had + ", " + what
