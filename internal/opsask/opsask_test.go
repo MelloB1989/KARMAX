@@ -30,11 +30,13 @@ type fakeSender struct {
 	posts []post
 	fail  map[string]bool
 	n     int
+	keys  []string // each post's send key (comms.SendKeyOf)
 }
 
-func (f *fakeSender) PostThreadID(_ context.Context, channelID, target, thread, content string) (string, string, error) {
+func (f *fakeSender) PostThreadID(ctx context.Context, channelID, target, thread, content string) (string, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.keys = append(f.keys, comms.SendKeyOf(ctx))
 	if f.fail[channelID] {
 		return "", "", errors.New("channel down")
 	}
@@ -526,4 +528,23 @@ func equal(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// Every post about an ask carries the ask as its send key, so the send guard
+// tells two asks' identical words apart, and the reminder from a repeat.
+func TestEveryPostOfAnAskIsKeyedByTheAsk(t *testing.T) {
+	svc, send, clk := newService(t)
+	a, _ := svc.Create(context.Background(), Ask{Title: "Approve the milestone", Kind: KindMilestone, Expires: clk.now().Add(4 * time.Hour)})
+	clk.add(2*time.Hour + time.Minute)
+	svc.Sweep()
+	send.mu.Lock()
+	defer send.mu.Unlock()
+	if len(send.keys) < 4 {
+		t.Fatalf("%d posts, want the ask and its reminder on both chats", len(send.keys))
+	}
+	for i, k := range send.keys {
+		if k != "opsask:"+a.ID {
+			t.Errorf("post %d keyed %q, want opsask:%s", i, k, a.ID)
+		}
+	}
 }
