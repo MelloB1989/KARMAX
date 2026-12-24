@@ -155,10 +155,8 @@ type tx struct {
 	dirty []string
 }
 
-// A change that keeps losing races is given up after both: with another
-// process on the database, one attempt can wait seconds for the lock.
 const (
-	maxRaces  = 50
+	// A change that keeps losing races is given up after this long.
 	raceBound = 20 * time.Second
 )
 
@@ -169,7 +167,7 @@ func (e *Engine) change(ctx context.Context, fn func(*tx) error) error {
 	}
 	var err error
 	began := time.Now()
-	for i := 0; i < maxRaces || time.Since(began) < raceBound; i++ {
+	for i := 0; i == 0 || time.Since(began) < raceBound; i++ {
 		if err = ctx.Err(); err != nil {
 			return err
 		}

@@ -1,9 +1,11 @@
 package store
 
 import (
+	"database/sql"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"go.uber.org/zap"
 )
@@ -57,5 +59,54 @@ func TestWorkQueriesUseIndexes(t *testing.T) {
 		if err := st.db.QueryRow("EXPLAIN QUERY PLAN "+s.q, s.v...).Scan(&n, &n, &n, &detail); err != nil || !strings.Contains(detail, "COVERING INDEX") {
 			t.Errorf("%v %s", err, detail)
 		}
+	}
+}
+
+// While another process holds the database, a work transaction waits without
+// the store's only connection: everything else goes on.
+func TestWorkWaitsForTheLockWithoutTheConnection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "k.db")
+	s, err := New(path, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	other, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	c, err := other.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ExecContext(t.Context(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.WorkTx(func(*WorkTx) error { return nil }) }()
+	for began := time.Now(); time.Since(began) < 2*time.Second; time.Sleep(20 * time.Millisecond) {
+		at := time.Now()
+		if _, _, err := s.KVGet("g", "k"); err != nil {
+			t.Fatal(err)
+		}
+		if d := time.Since(at); d > time.Second {
+			t.Fatalf("a read waited %v", d)
+		}
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("it did not wait: %v", err)
+	default:
+	}
+	if _, err := c.ExecContext(t.Context(), "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	var ms int
+	if err := s.db.QueryRow(`PRAGMA busy_timeout`).Scan(&ms); err != nil || ms != 5000 {
+		t.Fatalf("other statements wait %d ms for a lock now (%v)", ms, err)
 	}
 }

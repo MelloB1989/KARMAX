@@ -4,7 +4,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strings"
+	"time"
 )
 
 // Rows and one transaction primitive for internal/work, which owns the rules.
@@ -123,6 +125,26 @@ type WorkTx struct{ q workQuerier }
 // WorkTx runs fn in one transaction and commits it if fn returns nil. fn may
 // run again after ErrWorkRace, so it must not act outside the database.
 func (s *Store) WorkTx(fn func(*WorkTx) error) error {
+	for began := time.Now(); ; {
+		err := s.workTx(fn)
+		if !errors.Is(err, errNoWriteLock) {
+			return err
+		}
+		if time.Since(began) > workLockWait {
+			return errors.New("store: another process holds the database: database is locked")
+		}
+		time.Sleep(time.Duration(1+rand.IntN(20)) * time.Millisecond)
+	}
+}
+
+// workLockWait is how long a work transaction waits for another process to be
+// done with SQLite. It waits without the connection: there is only one, and a
+// live message must not queue behind this record.
+const workLockWait = 5 * time.Second
+
+var errNoWriteLock = errors.New("store: the write lock is taken")
+
+func (s *Store) workTx(fn func(*WorkTx) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.begin()
@@ -133,11 +155,20 @@ func (s *Store) WorkTx(fn func(*WorkTx) error) error {
 	// open on it would stop the whole daemon. After a commit this does nothing.
 	defer func() { _ = tx.Rollback() }()
 	if s.Kind() == SQLite {
-		// The write lock, before anything is read. SQLite waits for it only
-		// then: a transaction that has read and finds another process wrote
-		// since fails at once instead.
-		if _, err := tx.Exec(`UPDATE work_install SET id = id WHERE 1 = 0`); err != nil {
+		// The write lock, before anything is read: a transaction that has read
+		// and finds another process wrote since can only fail.
+		if _, err := tx.Exec(`PRAGMA busy_timeout = 0`); err != nil {
 			return err
+		}
+		_, locked := tx.Exec(`UPDATE work_install SET id = id WHERE 1 = 0`)
+		if _, err := tx.Exec(`PRAGMA busy_timeout = ` + sqliteBusyMS); err != nil {
+			return err
+		}
+		if locked != nil {
+			if strings.Contains(locked.Error(), "database is locked") {
+				return errNoWriteLock
+			}
+			return locked
 		}
 	}
 	if err := fn(&WorkTx{q: tx}); err != nil {
