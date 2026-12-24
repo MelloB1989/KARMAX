@@ -54,3 +54,14 @@ Routes: `work` in `POST /v1/run`, `POST /v1/work/note`, `GET /v1/memory/packs?si
 - **No clocks are compared.** A change is a different epoch, owner, status or note id.
 - **Agents have no `karmax` command**, so `fleetctl work note` puts progress on the item through fleetd.
 - **Closing a task** gives up its claim. It never finishes the item.
+
+## After the review
+
+- **The pack is a file**, `karmax-pack.md` in the task's inbox, named in the brief. A brief is typed out by a small
+  model on its way to the agent, which is slow for 9,000 characters and may change them; the file is copied as it is.
+- **Each question fails alone.** A refused receipt or note rests by itself and holds up nothing else.
+- **Letting go needs proof.** An item is released only when it is read as the task's alone, and at the epoch it was read at.
+- **A claim that ran out** is the orchestrator's with no session, one epoch on, with a dead owner counted. That state is
+  taken back; anything else is a takeover.
+- **Joined items** are followed, unless they lead to another company's.
+- **fleetd's word on an item** has the message kind `note`: it does not make an earlier report an old one.
