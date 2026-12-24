@@ -226,7 +226,34 @@ func checkRevisionPublished(t *testing.T, h Harness) {
 	evs := r.events(comms.EventCommsMessage)
 	if len(evs) != 1 || evs[0].Payload[comms.PayloadRevision] != string(comms.RevisionEdited) ||
 		evs[0].Payload[comms.PayloadRevisionOf] == "" {
-		t.Errorf("an edit was published without saying so: %+v", evs)
+		t.Fatalf("an edit was published without saying so: %+v", evs)
+	}
+	// The turn reads the text: it must say it is an edit, of which message.
+	if text, _ := evs[0].Payload["content"].(string); !strings.Contains(text, "edited") ||
+		!strings.Contains(text, evs[0].Payload[comms.PayloadRevisionOf].(string)) {
+		t.Errorf("an edit's text does not say it is an edit of %v: %q", evs[0].Payload[comms.PayloadRevisionOf], text)
+	}
+	// A deletion runs no turn, and takes the text out of the history.
+	orig := chatMessage(t, c, Item{Account: "acct-a", Chat: "chat-1", ID: "300.1", Sender: "p1", Text: "my pin is 1234",
+		Audience: comms.AudienceDM})
+	del := chatMessage(t, c, Item{Account: "acct-a", Chat: "chat-1", ID: "300.2", Sender: "p1",
+		Audience: comms.AudienceDM, Deletes: "300.1"})
+	for _, m := range []comms.Message{orig, del} {
+		if err := r.push(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(r.events(comms.EventCommsMessage)); n != 2 {
+		t.Errorf("%d messages published, want 2: a deletion runs no turn", n)
+	}
+	rows, err := r.st.ListChannelMessages(orig.ChannelID, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if strings.Contains(row.Content, "1234") {
+			t.Errorf("a deleted message's text is still in the history: %+v", row)
+		}
 	}
 }
 
