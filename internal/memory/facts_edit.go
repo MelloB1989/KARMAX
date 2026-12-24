@@ -238,6 +238,14 @@ func (m *Manager) saveClaims(ctx context.Context, f *facts, e MemoryEntry) (save
 		f.log.Warn("memory: a note could not be taken apart; it is kept as it is", zap.Error(err))
 		return Saved{}, false, nil
 	case read.Drop != "" && !e.Pinned:
+		for i := range read.Claims {
+			read.Claims[i].ifHeld = true
+		}
+		if len(read.Claims) > 0 {
+			if saved, err = m.saveFacts(ctx, f, e, read.Claims); err != nil || saved.State != SaveDropped {
+				return saved, true, err
+			}
+		}
 		saved, err := f.logOnly(m, e) // KARMAX's own log still has it
 		saved.State, saved.Why = SaveDropped, read.Drop
 		return saved, true, err

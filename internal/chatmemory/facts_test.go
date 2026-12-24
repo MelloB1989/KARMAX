@@ -329,7 +329,7 @@ func TestWhatBecomesOfANote(t *testing.T) {
 	}{
 		"not worth keeping":          {in: answer{Note: "nothing", Why: "a build ran"}, drop: "a build ran"},
 		"no reason given":            {in: answer{Note: "nothing"}, drop: "not worth keeping"},
-		"nothing, and yet a fact":    {in: answer{Note: "nothing", Facts: []claim{lasts}}, fades: []time.Time{{}}},
+		"nothing but a new state":    {in: answer{Note: "nothing", Why: "it was merged", Facts: []claim{lasts}}, drop: "it was merged", fades: []time.Time{{}}},
 		"facts":                      {in: answer{Note: "facts", Facts: []claim{lasts, stands, today}}, fades: []time.Time{{}, day(45), day(14)}},
 		"a story with what lasts":    {in: answer{Note: "story", Keep: "days", Facts: []claim{lasts}}, until: day(14), fades: []time.Time{{}}},
 		"a story with what stands":   {in: answer{Note: "story", Keep: "days", Facts: []claim{lasts, stands}}, fades: []time.Time{{}, day(45)}, tells: 2},

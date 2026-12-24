@@ -56,6 +56,52 @@ func TestANoteNotWorthKeeping(t *testing.T) {
 	}
 }
 
+// What is dropped still ends what it makes out of date, and only that.
+func TestADroppedNoteEndsWhatIsHeld(t *testing.T) {
+	r := newFactsRig(t)
+	const moved, news = "Kite was moved to birch, as the log says.", "The mailer was moved to cedar, as the log says."
+	other := Claim{About: "mailer", What: "host", Value: "cedar", Text: "The mailer runs on cedar.", Kind: KindChanged}
+	r.reads(map[string]Reading{moved: {Drop: "logged", Claims: []Claim{host("birch", KindChanged)}}, news: {Drop: "logged", Claims: []Claim{other}}})
+	r.alderInStore()
+	if got := r.keep(fact("kite", moved)); got.State != SaveQueued {
+		t.Errorf("%+v", got)
+	}
+	r.movedInStore(t)
+	if got := r.keep(fact("mailer", news)); got.State != SaveDropped || got.Why != "logged" {
+		t.Errorf("%+v", got)
+	}
+	if p, _ := r.holding("cedar"); len(p) != 0 {
+		t.Errorf("news of nothing that is known is at %v", p)
+	}
+
+	r = newFactsRig(t) // and what a plain memory says
+	r.reads(map[string]Reading{moved: {Drop: "logged", Claims: []Claim{host("birch", KindChanged)}}})
+	r.hold("facts/projects/kite.md", "The staging host of Kite is alder.", fact("kite", moved).Source)
+	r.m.reconcile = always(VerdictUpdates)
+	if got := r.keep(fact("kite", moved)); got.State != SaveQueued {
+		t.Errorf("%+v", got)
+	}
+}
+
+// What lasts is not left to a memory that ends some day.
+func TestWhatLastsIsNotTheSameAsWhatEnds(t *testing.T) {
+	r := newFactsRig(t)
+	r.hold("incidents/2026/12/kite.md", "The staging host of Kite is alder.", ChatSource("chat", "acct", "team", "ana", "m0", r.clock.now()))
+	r.m.reconcile = always(VerdictSame)
+	fading := host("alder", KindStated)
+	fading.Fades = r.clock.now().Add(14 * day)
+	r.learn(r.message("bo", fading))
+	r.settle()
+	if f := r.files(); len(f) != 0 {
+		t.Errorf("held already for as long, and written again: %q", f)
+	}
+	r.learn(r.message("bo", host("alder", KindStated)))
+	r.settle()
+	if f := r.files(); len(f) != 1 {
+		t.Errorf("it lasts, and the store has %q", f)
+	}
+}
+
 func TestAStoryIsItsFactAndANoteThatEnds(t *testing.T) {
 	r := newFactsRig(t)
 	const story = "Ana and Bo argued about the hosts of Kite for a week, and in the end Ana chose alder over birch."

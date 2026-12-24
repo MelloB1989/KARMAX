@@ -100,14 +100,15 @@ type Claim struct {
 	// Asked are two or three ways to ask for it: what a search finds it by.
 	Asked []string
 
-	of string // the question it answers, when that is known
+	of     string // the question it answers, when that is known
+	ifHeld bool   // kept only if it ends or repeats something held
 }
 
 // Reading is what a written note comes to: the claims in it, and what becomes
 // of the note itself. With none of them it is kept as it is.
 type Reading struct {
 	Claims []Claim
-	Drop   string    // why it is not worth keeping
+	Drop   string    // why it is not worth keeping, but for a claim that ends one that is held
 	Note   time.Time // it tells more than the claims, and is kept until then
 }
 
@@ -439,6 +440,9 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 				if held && (q == nil || len(q.said) == 0) {
 					out.held++
 					continue
+				}
+				if cl.ifHeld && len(ended)+len(near) == 0 && (q == nil || len(q.said) == 0) {
+					continue // it is news of nothing that is remembered
 				}
 				name(ended...)
 			}

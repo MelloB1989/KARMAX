@@ -50,7 +50,7 @@ Answer with ONLY this JSON:
 
 const noteRules = `You keep the memory of an assistant that works for a few people every day. It must stay small and right: most of what happens is not worth keeping for long. Below is one note that wants to go into it. First say what the note is:
 
-"nothing"  not worth keeping at all: a report that all is well or that nothing happened, a step of work under way, a reminder that was sent, news of the day, a permission or approval given for one occasion, and what a calendar, a log, an alarm, a repository or a ticket records anyway: that something was opened, reviewed, approved, merged, deployed or went off. Worth keeping of those is only what they do not say themselves: why something waits, who has to act, what must happen first, what was found to be the cause. Give the reason in why.
+"nothing"  not worth keeping at all: a report that all is well or that nothing happened, a step of work under way, a reminder that was sent, news of the day, a permission or approval given for one occasion, and what a calendar, a log, an alarm, a repository or a ticket records anyway: that something was opened, reviewed, approved, merged, deployed or went off. Worth keeping of those is only what they do not say themselves: why something waits, who has to act, what must happen first, what was found to be the cause, a danger that stands open and nobody has dealt with. Give the reason in why. If it tells that something now stands otherwise than before (closed, merged, cancelled, solved, moved), give that as its one fact all the same: it takes the place of what is remembered of it, if anything is.
 "facts"    all of it that is worth keeping is one or two facts.
 "story"    it tells more than facts can carry: how something came about, who said what and why, a long state of affairs. Give the one or two facts in it that somebody will ask for, or none; the note itself is then kept beside them for a while and forgotten. Say in keep how long: "days" or "weeks".
 "howto"    a procedure or a list that will be needed again as a whole. Rare.
@@ -134,9 +134,7 @@ func readNote(reply, note string, at time.Time, loc *time.Location) (out memory.
 	}
 	switch got.Note {
 	case "nothing":
-		if len(out.Claims) == 0 {
-			out.Drop = cmp.Or(strings.TrimSpace(got.Why), "not worth keeping")
-		}
+		out.Drop = cmp.Or(strings.TrimSpace(got.Why), "not worth keeping")
 	case "story":
 		out.Note = fades(got.Keep, at)
 		if out.Note.IsZero() {
