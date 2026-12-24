@@ -1,6 +1,7 @@
 package safety
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/url"
@@ -53,7 +54,7 @@ func CheckURL(raw string) error {
 	if ip := net.ParseIP(host); ip != nil {
 		return checkIP(ip)
 	}
-	addrs, err := net.LookupIP(host)
+	addrs, err := lookupIP(context.Background(), host)
 	if err != nil {
 		return fmt.Errorf("safety: could not resolve %s: %w", host, err)
 	}

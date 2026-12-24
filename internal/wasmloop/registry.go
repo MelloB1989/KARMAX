@@ -94,7 +94,7 @@ func NewClient() *Client {
 	}
 	return &Client{
 		BaseURL: strings.TrimSuffix(base, "/"),
-		HTTP:    &http.Client{Timeout: 60 * time.Second},
+		HTTP:    safety.NewClient(60*time.Second, nil),
 	}
 }
 
