@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -31,7 +30,6 @@ type outStore struct {
 	posts  []string // paths, in order
 	bodies []string
 	last   map[string]gitloom.NewMemory // each document as it was last posted
-	terms  []gitloom.Term
 }
 
 // storedAt is one moment: a clock that ticks between two reads would order
@@ -98,15 +96,6 @@ func (s *outStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.accept(func() { s.files[m.Path] = m.Content })
 		}
 		writeJSON(w, map[string]any{"written": 1})
-	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/vocab"):
-		writeJSON(w, map[string]any{"terms": s.terms})
-	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/vocab"):
-		var body struct{ Terms []gitloom.Term }
-		_ = decodeJSON(r, &body)
-		for _, t := range body.Terms { // a term it has is written anew
-			s.terms = append(slices.DeleteFunc(s.terms, func(x gitloom.Term) bool { return x.Term == t.Term }), t)
-		}
-		writeJSON(w, map[string]any{"status": "accepted"})
 	case r.Method == http.MethodDelete:
 		for _, p := range strings.Split(q.Get("path"), ",") {
 			s.posts = append(s.posts, "-"+p)

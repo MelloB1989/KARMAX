@@ -25,7 +25,6 @@ type ValueRow struct {
 // namespace's count of changes.
 type NameRow struct {
 	ID, Namespace, Kind, Name, Means, Boundary string
-	Taught                                     int
 	At                                         int64
 }
 
@@ -92,8 +91,8 @@ func (s *Store) SaveFacts(c FactsChange) error {
 			if err := exec(`DELETE FROM memory_names WHERE id = ?`, r.ID); err != nil {
 				return err
 			}
-			if err := exec(`INSERT INTO memory_names (id, namespace, kind, name, means, boundary, taught, at) VALUES (`+marks(8)+`)`,
-				r.ID, r.Namespace, r.Kind, r.Name, r.Means, r.Boundary, r.Taught, r.At); err != nil {
+			if err := exec(`INSERT INTO memory_names (id, namespace, kind, name, means, boundary, at) VALUES (`+marks(7)+`)`,
+				r.ID, r.Namespace, r.Kind, r.Name, r.Means, r.Boundary, r.At); err != nil {
 				return err
 			}
 		}
@@ -126,18 +125,10 @@ func (s *Store) FactNames(namespace string) ([]NameRow, error) {
 func (s *Store) nameRows(where string, args ...any) ([]NameRow, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.query(`SELECT id, namespace, kind, name, means, boundary, taught, at FROM memory_names WHERE `+where+` ORDER BY at, id`, args...)
+	rows, err := s.query(`SELECT id, namespace, kind, name, means, boundary, at FROM memory_names WHERE `+where+` ORDER BY at, id`, args...)
 	return workRows(rows, err, func(r *NameRow) []any {
-		return []any{&r.ID, &r.Namespace, &r.Kind, &r.Name, &r.Means, &r.Boundary, &r.Taught, &r.At}
+		return []any{&r.ID, &r.Namespace, &r.Kind, &r.Name, &r.Means, &r.Boundary, &r.At}
 	})
-}
-
-// NameTaught notes that a name reached the store's vocabulary.
-func (s *Store) NameTaught(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := s.exec(`UPDATE memory_names SET taught = 1 WHERE id = ?`, id)
-	return err
 }
 
 // Tellings are all that was said in a namespace.

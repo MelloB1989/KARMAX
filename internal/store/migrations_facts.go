@@ -37,7 +37,6 @@ var factsMigrations = []string{
 		name      TEXT NOT NULL,
 		means     TEXT NOT NULL,
 		boundary  TEXT NOT NULL DEFAULT '',
-		taught    INTEGER NOT NULL DEFAULT 0,
 		at        INT8 NOT NULL
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_memory_names_ns ON memory_names(namespace, kind)`,

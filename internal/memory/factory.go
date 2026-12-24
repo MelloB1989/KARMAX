@@ -75,6 +75,9 @@ func (f *ManagerFactory) settle(m *Manager) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.notes, m.reconcile, m.reconcileCfg, m.scopes, m.facts = f.notes, f.reconcile, f.reconcileCfg, f.scopes, f.facts
+	if f.facts.on() {
+		m.scopes = ScopesOn // who was told is part of these rules, for every memory
+	}
 	if m.remote != nil {
 		m.remote.out = f.out
 	}

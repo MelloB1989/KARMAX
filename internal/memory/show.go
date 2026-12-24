@@ -37,7 +37,7 @@ func (f *facts) fill(sp *space, q *question) {
 		name(sp.meant(t.About, f.off))
 		login, _, _ := strings.Cut(t.Handle, "@")
 		name(login)
-		for _, w := range terms(t.What + " " + t.Text) {
+		for _, w := range terms(t.What + " " + t.Text + " " + strings.Join(t.Asked, " ")) {
 			q.words[w] = true
 		}
 	}
@@ -142,15 +142,15 @@ func (m *Manager) recallFacts(ctx context.Context, f *facts, q Query, who Asker,
 		}
 	}
 	out := Recalled{Results: plain}
-	if ferr == nil && scopes != ScopesOff {
+	if ferr == nil {
 		if out, err = m.scoped(ctx, q, who, scopes, plain, since); err != nil {
 			return Recalled{}, err
 		}
 	}
-	if who.Operator || scopes == ScopesOn { // else a cut could show what the whole did not
-		for i := range out.Results {
-			focus(&out.Results[i], q.Text)
-		}
+	// Only after the rule: around the match is where a cut at the start would
+	// have hidden, by luck, what they may not see.
+	for i := range out.Results {
+		focus(&out.Results[i], q.Text)
 	}
 
 	f.mu.Lock()
@@ -164,10 +164,8 @@ func (m *Manager) recallFacts(ctx context.Context, f *facts, q Query, who Asker,
 		return out, nil
 	}
 	text := q.Text
-	for _, n := range sp.names {
-		if n.Kind == nameNickname && f.off&RuleNicknames == 0 && strings.Contains(" "+normal(text)+" ", " "+n.Name+" ") {
-			text += " " + n.Means
-		}
+	if f.off&RuleNicknames == 0 {
+		text = sp.withNames(text)
 	}
 	var first, rest []SearchResult
 	seen := map[string]bool{}
@@ -231,7 +229,12 @@ func (q *question) lines(r readers, loc *time.Location, score float64) []SearchR
 	var now, past, ideas []seenValue
 	hidden := false // something holds that they were not told
 	for _, v := range q.values {
-		if v.slip || v.over(r.now) {
+		if v.over(r.now) && r.off&RuleExpiry == 0 && v.live() {
+			ended := *v // by itself, as was said of it
+			ended.to, ended.disputed = v.until, false
+			v = &ended
+		}
+		if v.slip || v.over(r.now) && (v.idea || v.claim) {
 			continue
 		}
 		s := seenValue{heldValue: v}
@@ -412,7 +415,7 @@ func matchStart(text, query string) int {
 	}
 	best, at := matchScore(query, clipText(text, window)), 0
 	for _, s := range starts[1:] {
-		if n := matchScore(query, clipText(text[s:], window)); n > best {
+		if n := matchScore(query, clipText(text[s:], window)); n > best || n == best && at > 0 { // the last of equals, so that any cut keeps it
 			best, at = n, s
 		}
 	}

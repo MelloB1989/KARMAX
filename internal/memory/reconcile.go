@@ -126,6 +126,18 @@ func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileCon
 		m.nowSays(of.path, of.fact.text())
 		return Saved{State: SaveSame, Of: of.path, Was: of.fact.text()}, true, nil
 	case (d.Verdict == VerdictUpdates || d.Verdict == VerdictContradicts) && d.P >= cfg.Replace:
+		if f := m.rules(); f.on() {
+			if f.outsider(entry.Source) {
+				return Saved{}, false, nil
+			}
+			if d.Verdict == VerdictUpdates && f.off&RuleEnd == 0 {
+				saved, err := m.add(entry)
+				if err == nil {
+					err = f.noteEnded(m, of.path, of.fact.text(), EventTime(entry))
+				}
+				return Saved{State: SaveReplaced, ID: saved.ID, Of: of.path, Was: of.fact.text()}, true, err
+			}
+		}
 		id, err := m.replace(ctx, of, entry, string(d.Verdict))
 		return Saved{State: SaveReplaced, ID: id, Of: of.path, Was: of.fact.text()}, true, err
 	}
@@ -146,7 +158,7 @@ func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int) []held
 	var docs []string
 	add := func(path string) {
 		file, _, _ := strings.Cut(path, "#")
-		if file != "" && !isNote(file) && !IsLoopLogPath(file) && endsAsAWhole(file) == ends && !slices.Contains(docs, file) {
+		if file != "" && !isNote(file) && !IsLoopLogPath(file) && !IsFactPath(file) && endsAsAWhole(file) == ends && !slices.Contains(docs, file) {
 			docs = append(docs, file)
 		}
 	}
@@ -170,6 +182,11 @@ func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int) []held
 		m.log.Warn("memory: could not read where facts came from", zap.Error(err))
 		return nil
 	}
+	rules, err := m.rules().plain(m, TheOperator)
+	if err != nil {
+		m.log.Warn("memory: could not read which facts have ended", zap.Error(err))
+		return nil
+	}
 	var out []held
 	for _, d := range docs {
 		e, err := m.load(ctx, d)
@@ -177,7 +194,7 @@ func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int) []held
 			continue
 		}
 		for _, f := range splitFacts(e.Content) {
-			if sameReach(known[docKey(m.namespace, d)][factHash(f.text())], entry.Source) {
+			if rules.since(docKey(m.namespace, d), f.text()).IsZero() && sameReach(known[docKey(m.namespace, d)][factHash(f.text())], entry.Source) {
 				out = append(out, held{path: d, fact: f, at: EventTime(*e), queued: queued[d+factHash(f.text())]})
 			}
 		}

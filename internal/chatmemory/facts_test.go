@@ -81,7 +81,7 @@ func TestTheReaderSaysWhoClaimedWhatAndWhen(t *testing.T) {
 		msg("m3", group, "", "noted", t0.Add(2*time.Minute), true),
 		msg("m4", group, "", "office opens at 9 now", t0.Add(3*time.Minute), true))
 	h.ask.replies = []string{reads(
-		claim{Line: 2, Fact: "The staging host of Kestrel is birch.", About: "Kestrel", Matter: "staging host", Value: "birch", Kind: "Changed"},
+		claim{Line: 2, Fact: "The staging host of Kestrel is birch.", About: "Kestrel", Matter: "staging host", Value: "birch", Kind: "Changed", Asked: []string{"a", "b", "c", "d"}},
 		claim{Line: 2, Fact: "Omar Haddad is away until 2026-11-14.", About: "Omar Haddad <111>", Matter: "leave", Value: "away", Kind: "stated", Until: "2026-11-14"},
 		claim{Line: 4, Fact: "Quinn's office opens at 9.", About: "Quinn <999>", Matter: "opening hours", Value: "9", Kind: "nonsense"},
 		claim{Line: 9, Fact: "x", About: "x", Matter: "x", Value: "x"},
@@ -94,7 +94,7 @@ func TestTheReaderSaysWhoClaimedWhatAndWhen(t *testing.T) {
 	if a.Source.MessageID != "m2" || a.Source.Person != omar || !a.Source.At.Equal(t0.Add(time.Minute)) || a.Source.Chat != group || a.Source.Channel != "whatsapp" || a.Source.Boundary != "co:Kestrel" {
 		t.Errorf("source %+v", a.Source)
 	}
-	if a.Name != "Omar Haddad" || a.Place != "Kestrel" || a.Room != nil || a.Claims[0].Kind != memory.KindChanged || a.Claims[0].Value != "birch" || a.Claims[0].Handle != "" {
+	if a.Name != "Omar Haddad" || a.Place != "Kestrel" || a.Room != nil || a.Claims[0].Kind != memory.KindChanged || a.Claims[0].Value != "birch" || len(a.Claims[0].Asked) != 3 || a.Claims[0].Handle != "" {
 		t.Errorf("said %+v", a)
 	}
 	if c := a.Claims[1]; c.About != "Omar Haddad" || c.Handle != omar || !c.Until.Equal(time.Date(2026, 11, 14, 0, 0, 0, 0, kolkata)) {
@@ -285,5 +285,30 @@ func TestEditsAndDeletionsReachMemory(t *testing.T) {
 	h.tick(t)
 	if got := recall(); strings.Contains(got, "dogwood") {
 		t.Errorf("deleted before it was read: %q", got)
+	}
+}
+
+func TestANoteIsTakenApart(t *testing.T) {
+	ask := &recorder{}
+	read := NoteReader(ask.ask, time.UTC)
+	note := memory.MemoryEntry{Content: "Omar leads delivery at Fabrikam and is away until 2026-11-14.", Tags: []string{"omar"}, Source: memory.Source{At: t0}}
+	lead := claim{Fact: "Omar leads delivery at Fabrikam.", About: "Omar", Matter: "role", Value: "leads delivery", Kind: "stated", Asked: []string{"Who runs delivery?"}}
+	away := claim{Fact: "Omar is away.", About: "Omar", Matter: "leave", Value: "away", Kind: "stated", Until: "2026-11-14"}
+	leak := claim{Fact: "The wifi password is hunter22x.", About: "office", Matter: "wifi", Value: "hunter22x"}
+	ask.replies = []string{reads(lead, away), reads(), reads(lead, leak), "no"}
+	got, err := read(context.Background(), note)
+	if err != nil || len(got) != 2 || got[0].What != "role" || got[0].Asked[0] != "Who runs delivery?" || !got[1].Until.Equal(time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("%+v, %v", got, err)
+	}
+	if p := ask.prompts[0]; !strings.Contains(p, "SUBJECT: omar\nWRITTEN: 2026-10-29\nNOTE:\nOmar leads") {
+		t.Errorf("prompt: %s", p)
+	}
+	for _, why := range []string{"more than facts", "a secret"} {
+		if got, err := read(context.Background(), note); len(got) != 0 || err != nil {
+			t.Errorf("%s: %+v, %v", why, got, err)
+		}
+	}
+	if _, err := read(context.Background(), note); err == nil {
+		t.Error("an unreadable answer is no answer")
 	}
 }

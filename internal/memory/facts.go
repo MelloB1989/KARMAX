@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	gitloom "github.com/GitLoomHQ/gitloom-go/gitloom"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -69,6 +69,11 @@ type FactsConfig struct {
 	Mode   FactsMode
 	People Directory
 	Now    func() time.Time
+	// Read takes a written note apart into claims, so that what a tool or a
+	// loop saves follows the same rules as what is said in a chat. None means
+	// that the note holds more than facts, and it is kept as it is. nil keeps
+	// every note as it is.
+	Read func(ctx context.Context, note MemoryEntry) ([]Claim, error)
 
 	off Rules
 }
@@ -84,6 +89,11 @@ type Claim struct {
 	Text  string
 	Kind  Kind
 	Until time.Time // when it stops being so, zero for never
+
+	// Asked are two or three ways to ask for it: what a search finds it by.
+	Asked []string
+
+	of string // the question it answers, when that is known
 }
 
 // Room is who reads a chat, by login.
@@ -106,6 +116,7 @@ type Said struct {
 	Claims []Claim
 
 	deleted bool
+	forget  string // a question to drop
 }
 
 // ErrFactsOff is a call of Learn or Unsay without the switch.
@@ -115,6 +126,7 @@ const (
 	nameQuestion = "question"
 	nameNickname = "nickname"
 	nameDeleted  = "deleted" // a message that is gone, by its id
+	nameEnded    = "ended"   // a plain memory that is no longer so: its document, its text and since when
 	sameQuestion = 0.5       // how sure the decider must be that two facts answer one question
 	askedAbout   = 12        // questions of one subject it is shown
 	askedNear    = 6         // and others near by
@@ -238,14 +250,10 @@ func (m *Manager) Learn(ctx context.Context, said ...Said) error {
 	f.learning.Lock()
 	defer f.learning.Unlock()
 	for _, s := range said {
-		if err := m.learn(ctx, f, s); err != nil {
-			f.mu.Lock()
-			delete(f.spaces, m.namespace) // half of it may be in there
-			f.mu.Unlock()
+		if _, err := m.learn(ctx, f, s); err != nil {
 			return err
 		}
 	}
-	m.teach(ctx, f)
 	return nil
 }
 
@@ -264,7 +272,21 @@ func (m *Manager) rules() *facts {
 	return m.facts
 }
 
-func (m *Manager) learn(ctx context.Context, f *facts, s Said) error {
+// learned is what one message came to: the questions it answers, and how many
+// documents had to be written for it.
+type learned struct {
+	questions []string
+	wrote     int
+}
+
+func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err error) {
+	defer func() {
+		if err != nil {
+			f.mu.Lock()
+			delete(f.spaces, m.namespace) // half of it may be in there
+			f.mu.Unlock()
+		}
+	}()
 	now := f.now()
 	if s.Source.At.IsZero() || s.Source.At.After(now) {
 		s.Source.At = now // a clock that runs ahead makes nobody right for longer
@@ -276,32 +298,42 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) error {
 	}
 	if s.Room != nil {
 		if err := f.saw(s.Source, *s.Room, now); err != nil {
-			return err
+			return out, err
 		}
 	}
 	src, err := f.told(s.Source, s.To)
 	if err != nil {
-		return err
+		return out, err
 	}
 	by, known := f.who(src.Channel, src.Account, src.Person)
+	if src.Operator && !known {
+		by, known = Person{ID: "operator"}, true
+		s.Name = cmp.Or(s.Name, "the operator")
+	}
 
 	f.mu.Lock()
 	sp, err := f.space(m.namespace)
 	f.mu.Unlock()
 	if err != nil {
-		return err
+		return out, err
 	}
 	c := store.FactsChange{Namespace: m.namespace, Version: uuid.New().String(), At: now.UnixMilli()}
 	if slices.ContainsFunc(sp.names, func(n store.NameRow) bool { return n.Kind == nameDeleted && n.Name == message }) {
-		return nil
+		return out, nil
 	}
 	if s.deleted {
-		n := store.NameRow{ID: shortHash(m.namespace, nameDeleted, message), Namespace: m.namespace, Kind: nameDeleted, Name: message, Taught: 1, At: now.UnixMilli()}
+		n := store.NameRow{ID: shortHash(m.namespace, nameDeleted, message), Namespace: m.namespace, Kind: nameDeleted, Name: message, At: now.UnixMilli()}
 		c.Names, sp.names = append(c.Names, n), append(sp.names, n)
 	}
 	before := map[string]telling{}
 	touched := map[string]bool{}
 	moved := map[string]telling{}
+	if q := sp.questions[s.forget]; q != nil {
+		touched[q.id] = true
+		for _, t := range q.said {
+			before[t.ID] = t
+		}
+	}
 	for _, q := range sp.questions {
 		for _, t := range q.said {
 			if t.Message == message {
@@ -347,7 +379,7 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) error {
 			continue // over before it was heard
 		}
 		t := telling{ID: shortHash(message, fmt.Sprint(i), string(cl.Kind), cl.What, cl.Value), Message: message, Kind: cl.Kind, About: cl.About, Handle: cl.Handle, What: cl.What, Value: cl.Value,
-			Text: cl.Text, By: by.ID, ByName: s.Name, Place: s.Place, At: src.At, Heard: now, Until: cl.Until, Source: src}
+			Text: cl.Text, Asked: cl.Asked, By: by.ID, ByName: s.Name, Place: s.Place, At: src.At, Heard: now, Until: cl.Until, Source: src}
 		t.Subject = f.subject(sp, src, cl)
 		t.Outsider = !known && t.Subject != by.ID // what they say of themselves is theirs to say
 		if was, ok := before[t.ID]; ok {
@@ -355,12 +387,15 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) error {
 			t.Question = was.Question
 		} else {
 			var names []store.NameRow
-			if t.Question, names, err = m.questionOf(ctx, f, sp, t); err != nil {
-				return err
+			if t.Question = cl.of; cl.of == "" {
+				if t.Question, names, err = m.questionOf(ctx, f, sp, t); err != nil {
+					return out, err
+				}
 			}
 			c.Names, sp.names = append(c.Names, names...), append(sp.names, names...)
 		}
 		fresh = append(fresh, t)
+		out.questions = append(out.questions, t.Question)
 		f.mu.Lock()
 		q := sp.question(t.Question) // so that the next claim finds it
 		q.said = append(slices.DeleteFunc(slices.Clone(q.said), func(x telling) bool { return x.ID == t.ID }), t)
@@ -382,7 +417,7 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) error {
 	for _, t := range fresh {
 		b, err := json.Marshal(t)
 		if err != nil {
-			return err
+			return out, err
 		}
 		c.Tellings = append(c.Tellings, store.TellingRow{ID: t.ID, Namespace: m.namespace, Question: t.Question, Message: t.Message, SaidAt: t.At.UnixMilli(), Telling: string(b)})
 	}
@@ -393,7 +428,7 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) error {
 	}
 	slices.Sort(c.DropTellings)
 	if len(c.Tellings)+len(c.DropTellings)+len(c.Names) == 0 && now.Sub(sp.swept) < 24*time.Hour {
-		return nil
+		return out, nil
 	}
 
 	f.mu.Lock()
@@ -424,10 +459,10 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) error {
 		f.fill(sp, q)
 	}
 	if err := m.documents(f, sp, sorted(touched), now, &c); err != nil {
-		return err
+		return out, err
 	}
 	if err := f.db.SaveFacts(c); err != nil {
-		return err
+		return out, err
 	}
 	sp.version = c.Version
 	for _, id := range c.DropValues {
@@ -448,7 +483,8 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) error {
 	if len(c.Outbox) > 0 {
 		m.outboxOf().queuedNow()
 	}
-	return nil
+	out.wrote = len(c.Values)
+	return out, nil
 }
 
 func sorted(in map[string]bool) []string {
@@ -521,6 +557,28 @@ func (sp *space) explained(t telling, off Rules) string {
 	text := oneLine(t.Text)
 	if n := sp.meant(t.About, off); normal(n) != normal(t.About) {
 		text += " (" + t.About + " is " + n + ")"
+	}
+	return text
+}
+
+// withNames adds to a text the names behind the nicknames in it. One that
+// stands for two things says nothing.
+func (sp *space) withNames(text string) string {
+	low, means := " "+normal(text)+" ", map[string]string{}
+	for _, n := range sp.names {
+		if n.Kind != nameNickname || !strings.Contains(low, " "+n.Name+" ") {
+			continue
+		}
+		if was, ok := means[n.Name]; ok && normal(was) != normal(n.Means) {
+			means[n.Name] = ""
+			continue
+		}
+		means[n.Name] = n.Means
+	}
+	for _, n := range slices.Sorted(maps.Keys(means)) {
+		if means[n] != "" {
+			text += " " + means[n]
+		}
 	}
 	return text
 }
@@ -740,7 +798,7 @@ func (q *question) documents(now time.Time, loc *time.Location) []MemoryEntry {
 				continue
 			}
 			seen[b] = true
-			e := MemoryEntry{Role: "facts", Content: oneLine(t.Text), Tags: []string{t.About + " " + t.What}, Importance: 3, OccurredAt: v.from, Source: t.Source}
+			e := MemoryEntry{Role: "facts", Content: oneLine(t.Text), Tags: []string{t.About + " " + t.What}, Cues: t.Asked, Importance: 3, OccurredAt: v.from, Source: t.Source}
 			if b != "" {
 				e.Tags = append(e.Tags, "boundary:"+b)
 			}
@@ -759,6 +817,7 @@ func (q *question) documents(now time.Time, loc *time.Location) []MemoryEntry {
 				e.Content, e.Importance = "Idea, not decided: "+e.Content, 1
 			case !v.to.IsZero():
 				e.Content, e.Importance = "Earlier, until "+v.to.In(loc).Format("2006-01-02")+": "+e.Content, 1
+				e.Cues = append([]string{"what the " + t.What + " of " + t.About + " used to be"}, e.Cues...)
 				path[v.to.String()+b] = e.ID
 			case v.disputed:
 				e.Content, e.Importance = "Disputed, not settled: "+e.Content, 2
@@ -793,62 +852,4 @@ func (m *Manager) outboxOf() *outbox {
 		return nil
 	}
 	return m.remote.out
-}
-
-// teach gives GitLoom's vocabulary the nicknames it does not have yet.
-func (m *Manager) teach(ctx context.Context, f *facts) {
-	m.mu.Lock()
-	remote := m.remote
-	m.mu.Unlock()
-	if remote == nil {
-		return
-	}
-	f.mu.Lock()
-	sp, err := f.space(m.namespace)
-	var todo []int
-	if err == nil {
-		for i, n := range sp.names {
-			if n.Kind == nameNickname && n.Taught == 0 {
-				todo = append(todo, i)
-			}
-		}
-	}
-	f.mu.Unlock()
-	for _, i := range todo {
-		n := sp.names[i]
-		cctx, cancel := context.WithTimeout(ctx, remote.cfg.Timeout)
-		err := learnName(cctx, remote, n)
-		cancel()
-		if err == nil {
-			err = f.db.NameTaught(n.ID)
-		}
-		if err != nil {
-			f.log.Info("memory: a nickname is not in the vocabulary yet; it is tried again with the next message", zap.Error(err))
-			return
-		}
-		f.mu.Lock()
-		sp.names[i].Taught = 1
-		f.mu.Unlock()
-	}
-}
-
-// learnName adds a nickname to its term. Teaching a term writes it anew, so
-// what the vocabulary has of it goes along.
-func learnName(ctx context.Context, g *gitloomBackend, n store.NameRow) error {
-	term := gitloom.Term{Term: n.Means}
-	have, err := g.client.Vocabulary(ctx, &gitloom.VocabOptions{Namespace: g.cfg.Namespace, Like: n.Means})
-	if err != nil && !isAbsent(err) {
-		return err
-	}
-	for _, t := range have {
-		if normal(t.Term) == normal(n.Means) {
-			term = t
-		}
-	}
-	if slices.ContainsFunc(term.Aliases, func(a string) bool { return normal(a) == n.Name }) {
-		return nil
-	}
-	term.Aliases = append(term.Aliases, n.Name)
-	_, err = g.client.LearnTerms(ctx, []gitloom.Term{term}, g.cfg.Namespace)
-	return err
 }

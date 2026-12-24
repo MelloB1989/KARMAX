@@ -172,6 +172,10 @@ func (m *Manager) allowed(ctx context.Context, found []SearchResult, who Asker) 
 	if err != nil {
 		return nil, nil, err
 	}
+	rules, err := m.rules().plain(m, who)
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, r := range found {
 		if isNote(r.Entry.ID) || strings.HasPrefix(r.Entry.ID, outboxID) {
 			// These say themselves where they came from.
@@ -185,6 +189,17 @@ func (m *Manager) allowed(ctx context.Context, found []SearchResult, who Asker) 
 		sources := known[docKey(m.namespace, r.Entry.ID)]
 		if who.Operator {
 			r.Entry.Source = label(r.Entry.Content, sources)
+			if rules != nil {
+				text, more, related := strings.Cut(r.Entry.Content, relationMark)
+				facts, marked := splitFacts(text), false
+				for i, f := range facts {
+					facts[i], _ = rules.shown(docKey(m.namespace, r.Entry.ID), f, sources[factHash(f.text())])
+					marked = marked || facts[i] != f
+				}
+				if marked {
+					r.set(joinFacts(facts), more, related)
+				}
+			}
 			out = append(out, r)
 			continue
 		}
@@ -193,14 +208,20 @@ func (m *Manager) allowed(ctx context.Context, found []SearchResult, who Asker) 
 		facts := splitFacts(text)
 		var told []docFact
 		var from []Source
+		changed := false
 		for i, f := range facts {
 			got := sources[factHash(f.text())]
 			if len(got) == 0 && len(sources) > 0 && i == len(facts)-1 {
 				got = m.cutFact(ctx, r.Entry.ID, f, sources)
 			}
+			marked, ok := rules.shown(docKey(m.namespace, r.Entry.ID), f, got)
+			if !ok {
+				continue
+			}
+			changed = changed || marked != f
 			for _, s := range got {
 				if who.may(s) {
-					told, from = append(told, f), append(from, s)
+					told, from = append(told, marked), append(from, s)
 					break
 				}
 			}
@@ -211,7 +232,7 @@ func (m *Manager) allowed(ctx context.Context, found []SearchResult, who Asker) 
 		if len(told) == 0 {
 			continue
 		}
-		if len(told) < len(facts) || related {
+		if len(told) < len(facts) || related || changed {
 			r.Entry.Content = joinFacts(told)
 		}
 		r.Excerpt = truncate(r.Entry.Content, 200) // the store's may quote more

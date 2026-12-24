@@ -168,6 +168,10 @@ const (
 	SaveSame SaveState = "same"
 	// SaveReplaced: it took the place of the memory named by Of.
 	SaveReplaced SaveState = "replaced"
+	// SaveLogged: it is a loop's log line, kept in the session log only.
+	SaveLogged SaveState = "logged"
+	// SaveDropped: nothing in it is to be kept, a joke for one.
+	SaveDropped SaveState = "dropped"
 )
 
 // Saved is the outcome of a write.
@@ -212,6 +216,14 @@ func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 		entry.AgentID = m.agentID
 	}
 	entry.CreatedAt = time.Now()
+
+	if f := m.rules(); f.on() && f.off&RuleLoopLogs == 0 && IsLoopLog(entry) {
+		return f.logOnly(m, entry)
+	} else if f.on() && f.Read != nil {
+		if saved, done, err := m.saveClaims(ctx, f, entry); done {
+			return saved, err
+		}
+	}
 
 	m.mu.Lock()
 	decider, cfg := m.reconcile, m.reconcileCfg.withDefaults()
@@ -439,6 +451,9 @@ func (m *Manager) forgetFrom(ctx context.Context, handle string) error {
 
 	if isNote(handle) {
 		return m.forgetNote(ctx, handle)
+	}
+	if f := m.facing(handle); f != nil {
+		return m.forgetFacts(ctx, f, handle)
 	}
 	if out := remote.outboxed(); out != nil {
 		if done, err := m.forgetQueued(ctx, remote, out, handle); done {

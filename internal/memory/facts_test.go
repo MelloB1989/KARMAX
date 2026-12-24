@@ -219,7 +219,7 @@ var ruleCases = []struct {
 		b.say("ana", "team", Claim{About: "Kite", What: "freeze", Value: "2026-03-06", Text: "Kite is frozen until 2026-03-06.", Kind: KindStated, Until: dayOne.Add(4 * day)})
 		got := b.ask("Is Kite frozen?", direct("ana"))
 		b.later(5 * day)
-		return first(hasAll(got, "frozen"), lacks(b.ask("Is Kite frozen?", direct("ana")), "frozen"))
+		return first(starts(got, "Kite is frozen"), starts(b.ask("Is Kite frozen?", direct("ana")), "Earlier, no longer so: Kite is frozen"))
 	}},
 	{"order is when it was said", RuleSaidOrder, func(b *factsBench) error {
 		late := b.message("ana", "team", host("alder", KindStated))

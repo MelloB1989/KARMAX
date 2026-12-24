@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
 )
 
@@ -28,6 +29,7 @@ func newFactsRig(t *testing.T) factsRig {
 // the outbox's own switch unset.
 func (r factsRig) back() {
 	r.restart(false)
+	r.m.scopes = ScopesOn
 	r.m.facts = &facts{FactsConfig: FactsConfig{Mode: FactsTold, People: newOffice(), Now: r.clock.now}, db: r.db, log: zap.NewNop(), spaces: map[string]*space{}}
 }
 
@@ -400,20 +402,34 @@ func TestARefusedFactIsStillKnown(t *testing.T) {
 	r.moved(t)
 }
 
-func TestANicknameReachesTheVocabularyWhenItCan(t *testing.T) {
+// The vocabulary was measured to find nothing more: a nickname stays here, and
+// one that stands for two things is not used.
+func TestANicknameStaysHere(t *testing.T) {
 	r := newFactsRig(t)
-	r.st.set(func() { r.st.down = true })
-	r.learn(r.message("ana", Claim{About: "Kite", What: "nickname", Value: "string toy", Text: "Kite is called the string toy.", Kind: KindNickname}))
-	r.st.set(func() { r.st.down = false })
-	r.clock.advance(time.Minute)
-	r.learn(r.message("ana", host("alder", KindStated)))
-	r.clock.advance(time.Minute)
-	r.learn(r.message("ana", Claim{About: "Kite", What: "nickname", Value: "The Flyer", Text: "Kite is called the flyer.", Kind: KindNickname}))
+	called := func(what, name string) Claim {
+		return Claim{About: what, What: "nickname", Value: name, Text: what + " is called " + name + ".", Kind: KindNickname}
+	}
+	r.learn(r.message("ana", host("alder", KindStated), called("Kite", "the flyer")))
+	r.settle()
+	ask := func(who Asker) string {
+		got, err := r.m.Recall(context.Background(), Query{Text: "the flyer staging", TopK: 6}, who)
+		if err != nil || len(got.Results) == 0 {
+			return ""
+		}
+		return got.Results[0].Entry.Content
+	}
+	if err := hasAll(ask(direct("cy")), "alder"); err != nil {
+		t.Error(err)
+	}
 	r.st.set(func() {
-		if len(r.st.terms) != 1 || r.st.terms[0].Term != "Kite" || strings.Join(r.st.terms[0].Aliases, ",") != "string toy,the flyer" {
-			t.Errorf("taught %+v", r.st.terms)
+		if len(r.st.last) != 1 {
+			t.Errorf("%d documents", len(r.st.last))
 		}
 	})
+	sp := &space{names: []store.NameRow{{Kind: nameNickname, Name: "the flyer", Means: "Kite"}, {Kind: nameNickname, Name: "the flyer", Means: "Osprey"}, {Kind: nameNickname, Name: "bird", Means: "Osprey"}}}
+	if got := sp.withNames("the flyer and the bird"); got != "the flyer and the bird Osprey" {
+		t.Errorf("with names: %q", got)
+	}
 }
 
 // A decider that fails leaves the message to be read again: written as a new

@@ -38,10 +38,38 @@ A fact comes from one line. The same thing said twice is two entries.
 
 For each give:
 - line: its number.
-- fact: one sentence that stands alone in a year: full names, absolute dates (YYYY-MM-DD). Only what this line says.
+` + fields + `
+
+"%[1]s" is the owner, and "KARMAX (on %[1]s's account)" is the assistant itself: take no fact from its lines.
+Never give a password, key, code to log in, or any other secret.
+
+Answer with ONLY this JSON:
+{"facts":[{"line":<number>,` + shape + `}]}
+`
+
+const noteClaims = `You keep the memory of an assistant. Below is one note it wants to keep. Split it into the statements it makes, each the answer to one question somebody may ask again.
+
+If the note says more than such statements can carry, answer {"facts":[]} and it is kept as it is: a procedure, a story, reasons, a list that belongs together, a long description, a log of what was done.
+
+For each statement give:
+` + fields + `
+
+Never give a password, key, code to log in, or any other secret.
+
+Answer with ONLY this JSON:
+{"facts":[{` + shape + `}]}
+
+%[1]sNOTE:
+%[2]s
+`
+
+const shape = `"fact":"…","about":"…","matter":"…","value":"…","asked":["…","…"],"kind":"…","until":""`
+
+const fields = `- fact: one sentence that stands alone in a year: full names, absolute dates (YYYY-MM-DD). Only what is said here.
 - about: the subject in one fixed form: the project's, person's or company's name as written. When people speak of themselves ("my office", "I'm ill") it is the speaker as "Name <account>".
 - matter: the question it answers, 1 to 4 plain words, the same words every time ("opening hours", "supplier", "shoe size", "visa").
 - value: the answer, copied exactly; a date as YYYY-MM-DD.
+- asked: 2 or 3 short questions it answers, in different words, as somebody who does not know the answer would ask.
 - kind: one of
   "stated"    said as a fact
   "changed"   says that it changed, moved, or is new from now on
@@ -52,24 +80,55 @@ For each give:
   "joke"      not meant
   "ended"     says something stopped being true
   "nickname"  the value is another name people use for the subject
-- until: the date it stops being true, only when the line gives one (an absence, a closure, an appointment), else "".
+- until: the date it stops being true, only when one is given (an absence, a closure, an appointment), else "".`
 
-"%[1]s" is the owner, and "KARMAX (on %[1]s's account)" is the assistant itself: take no fact from its lines.
-Never give a password, key, code to log in, or any other secret.
+// NoteReader is memory.FactsConfig.Read over a model: it takes a note that a
+// tool or a loop saves apart into claims.
+func NoteReader(ask func(ctx context.Context, prompt string) (string, error), loc *time.Location) func(context.Context, memory.MemoryEntry) ([]memory.Claim, error) {
+	if loc == nil {
+		loc = time.Local
+	}
+	return func(ctx context.Context, e memory.MemoryEntry) ([]memory.Claim, error) {
+		head := ""
+		if len(e.Tags) > 0 {
+			head = "SUBJECT: " + e.Tags[0] + "\n"
+		}
+		if at := e.Source.At; !at.IsZero() {
+			head += "WRITTEN: " + at.In(loc).Format("2006-01-02") + "\n"
+		}
+		reply, err := ask(ctx, fmt.Sprintf(noteClaims, head, e.Content))
+		if err != nil {
+			return nil, err
+		}
+		got, err := parseClaims(reply)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]memory.Claim, 0, len(got))
+		for _, c := range got {
+			if secret(c) {
+				return nil, nil // the note goes the way of any other, with its secrets masked
+			}
+			out = append(out, c.claim(nil, loc))
+		}
+		return out, nil
+	}
+}
 
-Answer with ONLY this JSON:
-{"facts":[{"line":<number>,"fact":"…","about":"…","matter":"…","value":"…","kind":"…","until":""}]}
-`
+func secret(c claim) bool {
+	return looksSecret(c.Fact+" "+c.Value) || looksSecret(c.Matter+": "+c.Value)
+}
 
 // claim is one entry of the model's answer.
 type claim struct {
-	Line   int    `json:"line"`
-	Fact   string `json:"fact"`
-	About  string `json:"about"`
-	Matter string `json:"matter"`
-	Value  string `json:"value"`
-	Kind   string `json:"kind"`
-	Until  string `json:"until"`
+	Line   int      `json:"line"`
+	Fact   string   `json:"fact"`
+	About  string   `json:"about"`
+	Matter string   `json:"matter"`
+	Value  string   `json:"value"`
+	Asked  []string `json:"asked"`
+	Kind   string   `json:"kind"`
+	Until  string   `json:"until"`
 }
 
 var kinds = []memory.Kind{memory.KindStated, memory.KindChanged, memory.KindCorrected, memory.KindDiffers, memory.KindRecalled,
@@ -156,11 +215,11 @@ func (s *Syncer) learn(ctx context.Context, chat Chat, ms []Message, names map[s
 			return nil
 		}
 		for _, c := range got {
-			if c.Line < 1 || c.Line > len(ms) || by[c.Line-1].karmax || looksSecret(c.Fact+" "+c.Value) || looksSecret(c.Matter+": "+c.Value) {
+			if c.Line < 1 || c.Line > len(ms) || by[c.Line-1].karmax || secret(c) {
 				res.Refused++
 				continue
 			}
-			found[c.Line-1] = append(found[c.Line-1], s.claim(c, account))
+			found[c.Line-1] = append(found[c.Line-1], c.claim(account, s.cfg.Location))
 		}
 	}
 	room := s.readers(ctx, chat, ms)
@@ -187,8 +246,9 @@ func (s *Syncer) learn(ctx context.Context, chat Chat, ms []Message, names map[s
 	return nil
 }
 
-func (s *Syncer) claim(c claim, account map[string]string) memory.Claim {
-	out := memory.Claim{About: strings.TrimSpace(c.About), What: c.Matter, Value: c.Value, Text: c.Fact, Kind: memory.Kind(strings.ToLower(strings.TrimSpace(c.Kind)))}
+// claim is it as memory takes it. account is the accounts as shown, in full.
+func (c claim) claim(account map[string]string, loc *time.Location) memory.Claim {
+	out := memory.Claim{About: strings.TrimSpace(c.About), What: c.Matter, Value: c.Value, Text: c.Fact, Asked: c.Asked[:min(len(c.Asked), 3)], Kind: memory.Kind(strings.ToLower(strings.TrimSpace(c.Kind)))}
 	if !slices.Contains(kinds, out.Kind) {
 		out.Kind = memory.KindStated
 	}
@@ -198,7 +258,7 @@ func (s *Syncer) claim(c claim, account map[string]string) memory.Claim {
 			out.Handle = account[shown]
 		}
 	}
-	if t, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(c.Until), s.cfg.Location); err == nil {
+	if t, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(c.Until), loc); err == nil {
 		out.Until = t
 	}
 	return out
