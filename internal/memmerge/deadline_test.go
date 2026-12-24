@@ -121,7 +121,7 @@ func contosoMemory(t *testing.T, n int) (*store.Store, map[string]string) {
 func TestAMergeStopsAtItsDeadlineAndTheNextRunFinishesIt(t *testing.T) {
 	s, ids := contosoMemory(t, 8)
 	model := &pairingModel{ids: ids}
-	mg := New(Config{Namespace: "ns", Ask: model.ask}, s, nil, zap.NewNop())
+	mg := New(Config{Namespace: "ns", Ask: model.ask}, s, memory.NewFactory("", s, zap.NewNop()).For("", "ns"), zap.NewNop())
 	ops := &slowOps{s: s, delay: 40 * time.Millisecond}
 	mg.ops = ops
 	mg.opFloor = 40 * time.Millisecond
@@ -164,7 +164,7 @@ func TestAMergeStopsAtItsDeadlineAndTheNextRunFinishesIt(t *testing.T) {
 func TestACarriedClusterWhoseEntriesChangedIsDropped(t *testing.T) {
 	s, ids := contosoMemory(t, 8)
 	model := &pairingModel{ids: ids}
-	mg := New(Config{Namespace: "ns", Ask: model.ask}, s, nil, zap.NewNop())
+	mg := New(Config{Namespace: "ns", Ask: model.ask}, s, memory.NewFactory("", s, zap.NewNop()).For("", "ns"), zap.NewNop())
 	ops := &slowOps{s: s}
 	mg.ops = ops
 	// No cluster fits in what this run has left.

@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/MelloB1989/karmax/pkg/connectorkit"
+
+	"github.com/MelloB1989/karmax/internal/comms"
 )
 
 // Deliberately four tools, not a mirror of the Web API.
@@ -94,7 +96,9 @@ func post(ctx context.Context, cr connectorkit.Credentials, in map[string]any) (
 		Channel string `json:"channel"`
 		TS      string `json:"ts"`
 	}
-	if err := call(ctx, botToken(cr), "chat.postMessage", form, &res); err != nil {
+	if err := comms.Guarded(ctx, comms.Outgoing{Service: "slack", Account: cr.Account, Target: channel,
+		Thread: strArg(in, "thread_ts"), Text: text},
+		func() error { return call(ctx, botToken(cr), "chat.postMessage", form, &res) }); err != nil {
 		return nil, err
 	}
 	return map[string]any{"posted": true, "channel": res.Channel, "ts": res.TS}, nil

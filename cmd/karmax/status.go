@@ -51,6 +51,9 @@ func renderStatus(res map[string]any) string {
 		}
 	}
 
+	if w := asStr(res["memory_writes"]); w != "" {
+		fmt.Fprintf(&b, "\nmemory writes: %s\n", oneLineStr(w))
+	}
 	trouble, known := renderSystem(&b, res)
 	b.WriteString("\n")
 	switch {
@@ -99,6 +102,13 @@ func renderSystem(b *strings.Builder, res map[string]any) (trouble int, known bo
 	section("dead letters, last 24 h", "name", "last_error", asList(sys["dead_letters"]))
 	section("error log lines since "+humanTime(asStr(sys["log_errors_since"])), "file", "last", asList(sys["log_errors"]))
 
+	if warns, _ := sys["channel_warnings"].([]any); len(warns) > 0 {
+		trouble += len(warns)
+		fmt.Fprintf(b, "\nchannels set up unsafely: %d\n", len(warns))
+		for _, w := range warns {
+			fmt.Fprintf(b, "  %s\n", asStr(w))
+		}
+	}
 	if jobs := asList(sys["finished_one_shots"]); len(jobs) > 0 {
 		fmt.Fprintf(b, "\njobs that already ran but repeat every year: %d (kept; remove the ones meant to run once)\n", len(jobs))
 		for _, j := range jobs {

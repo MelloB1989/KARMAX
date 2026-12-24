@@ -281,3 +281,99 @@ func TestASenderOnAChannelWithoutATokenIsUnverified(t *testing.T) {
 		t.Fatal("sender with the right token marked unverified")
 	}
 }
+
+// A channel without a token says so for status; one with a token says nothing.
+func TestAChannelWithoutATokenWarns(t *testing.T) {
+	if w := New("bridge", nil, zap.NewNop()).Warnings(); len(w) != 1 || !strings.Contains(w[0], "inbound_token") {
+		t.Fatalf("warnings %v", w)
+	}
+	if w := New("bridge", map[string]string{"inbound_token": "tok"}, zap.NewNop()).Warnings(); len(w) != 0 {
+		t.Fatalf("warnings %v for a channel with a token", w)
+	}
+}
+
+// With durable acknowledgement, a post is answered 200 only once the message
+// is handled, and 503 when handling failed.
+func TestAPostIsAnsweredOnlyOnceTheMessageIsHandled(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_DURABLE_ACK", "1")
+	ch := New("bridge", map[string]string{"inbound_token": "tok"}, zap.NewNop())
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{{nil, http.StatusOK}, {io.ErrUnexpectedEOF, http.StatusServiceUnavailable}} {
+		go func() { (<-ch.in).Done(tc.err) }()
+		rec := httptest.NewRecorder()
+		ch.HandleInbound(rec, httptest.NewRequest("POST", "/comms/bridge?token=tok", strings.NewReader(`{"text":"hello","user":"raj"}`)))
+		if rec.Code != tc.want {
+			t.Errorf("handled with %v: answered %d, want %d", tc.err, rec.Code, tc.want)
+		}
+	}
+}
+
+// A token in the address is kept by proxies and access logs. With tokens
+// required it is refused unless the channel allows it; without, it is
+// accepted as before. A header always works, and a wrong token never does.
+func TestATokenInTheAddressNeedsTheSettingOnceTokensAreRequired(t *testing.T) {
+	post := func(ch *Channel, target string, header string) int {
+		req := httptest.NewRequest("POST", target, strings.NewReader(`{"text":"hello","user":"raj"}`))
+		if header != "" {
+			req.Header.Set("X-Karmax-Token", header)
+		}
+		rec := httptest.NewRecorder()
+		ch.HandleInbound(rec, req)
+		return rec.Code
+	}
+	strict := New("bridge", map[string]string{"inbound_token": "tok"}, zap.NewNop())
+	allowed := New("bridge", map[string]string{"inbound_token": "tok", "allow_query_token": "true"}, zap.NewNop())
+	if code := post(strict, "/comms/bridge?token=tok", ""); code != http.StatusOK {
+		t.Fatalf("switch off, token in the address: answered %d, want 200 as before", code)
+	}
+	t.Setenv("KARMAX_COMMS_REQUIRE_TOKEN", "1")
+	if code := post(strict, "/comms/bridge?token=tok", ""); code != http.StatusUnauthorized {
+		t.Fatalf("token in the address without the setting: answered %d, want 401", code)
+	}
+	if code := post(allowed, "/comms/bridge?token=tok", ""); code != http.StatusOK {
+		t.Fatalf("token in the address with the setting: answered %d, want 200", code)
+	}
+	if code := post(strict, "/comms/bridge", "tok"); code != http.StatusOK {
+		t.Fatalf("token in a header: answered %d, want 200", code)
+	}
+	if code := post(allowed, "/comms/bridge?token=tok2", "tok3"); code != http.StatusUnauthorized {
+		t.Fatalf("wrong token: answered %d, want 401", code)
+	}
+	if w := allowed.Warnings(); len(w) != 1 || !strings.Contains(w[0], "allow_query_token") {
+		t.Fatalf("warnings %v, want one about allow_query_token", w)
+	}
+}
+
+// A send names the asker's thread to answer in it; a send to the space alone
+// starts a thread as before, never guessing from whoever spoke last.
+func TestAReplyGoesToTheAskersThreadOnlyWhenNamed(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		th, _ := body["thread"].(map[string]any)
+		name, _ := th["name"].(string)
+		got = append(got, name+"|"+r.URL.Query().Get("messageReplyOption"))
+		_, _ = io.WriteString(w, `{"name":"spaces/S1/messages/x"}`)
+	}))
+	defer srv.Close()
+	ch := New("gchat", map[string]string{"preset": "googlechat", "url": srv.URL}, zap.NewNop())
+	for _, ask := range []string{"T-ana", "T-raj"} {
+		event := `{"type":"MESSAGE","message":{"name":"spaces/S1/messages/` + ask + `","text":"hi","sender":{"name":"users/1","displayName":"P"},` +
+			`"space":{"name":"spaces/S1","type":"ROOM"},"thread":{"name":"spaces/S1/threads/` + ask + `"}}}`
+		ch.HandleInbound(httptest.NewRecorder(), httptest.NewRequest("POST", "/comms/gchat", strings.NewReader(event)))
+		<-ch.in
+	}
+	if err := ch.Send(context.Background(), "spaces/S1/threads/T-ana", "for Ana"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ch.Send(context.Background(), "spaces/S1", "a notice"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"spaces/S1/threads/T-ana|REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD", "|"}
+	if len(got) != 2 || got[0] != want[0] || strings.Contains(got[1], "threads/") {
+		t.Fatalf("posts %v, want Ana's answer in her thread and the notice in no named thread", got)
+	}
+}

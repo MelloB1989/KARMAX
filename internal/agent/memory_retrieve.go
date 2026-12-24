@@ -20,8 +20,8 @@ import (
 
 // recallStore is one memory as memory.retrieve reads it.
 type recallStore interface {
-	SearchSemanticWith(query string, topK int, opts memory.SearchOpts) ([]memory.SearchResult, error)
-	Answer(ctx context.Context, query string, topK int) (memory.Answered, error)
+	Search(ctx context.Context, q memory.Query) ([]memory.SearchResult, error)
+	Ask(ctx context.Context, query string, topK int) (memory.Answered, error)
 }
 
 // recallIn is a memory this turn may read, and whose it is.
@@ -106,7 +106,7 @@ func (t *memoryRetrieveTool) Execute(ctx context.Context, input map[string]any) 
 	var found int
 	var firstErr error
 	for _, in := range stores {
-		res, err := in.store.SearchSemanticWith(query, limit, opts)
+		res, err := in.store.Search(ctx, memory.Query{Text: query, TopK: limit, SearchOpts: opts})
 		if err != nil {
 			// One memory failing must not hide the other.
 			if firstErr == nil {
@@ -133,7 +133,7 @@ func (t *memoryRetrieveTool) answer(ctx context.Context, stores []recallIn, quer
 	w memory.Window, ranged bool, loc *time.Location) (map[string]any, error) {
 	var storeErr error
 	if !ranged && len(stores) == 1 {
-		a, err := stores[0].store.Answer(ctx, query, limit)
+		a, err := stores[0].store.Ask(ctx, query, limit)
 		if err == nil {
 			var b strings.Builder
 			writeHits(&b, a.Sources, stores[0].label, 0)
