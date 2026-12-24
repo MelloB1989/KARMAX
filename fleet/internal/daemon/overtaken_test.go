@@ -222,6 +222,7 @@ func TestWhichKeptMessagesAreOvertaken(t *testing.T) {
 		{"a login's brief for its session's task", "friend@example.com/review", "friend@example.com", "Task T1 from friend@example.com. do it", true},
 		{"a session's brief for its login's task", "friend@example.com", "friend@example.com/review", "Task T1 from friend@example.com/review. do it", true},
 		{"another person's follow-up", "friend@example.com", "ram@example.com", "Task T1 follow-up from ram@example.com. and this", true},
+		{"another person's word", "friend@example.com", "ram@example.com", "look at this too", true},
 		{"a lead's follow-up", "operator", "lead-shop", "Task T1 follow-up from lead-shop. and this", true},
 		{"a brief for what is another's now", "ram@example.com", "friend@example.com", "Task T1 from friend@example.com. do it", false},
 	} {

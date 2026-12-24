@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -68,7 +70,8 @@ func TestTheEndOfALeadsTokenIsTold(t *testing.T) {
 	if err := f.revokeLeadToken("shop"); err != nil || !closed(ch) {
 		t.Errorf("the token's end: told %v, %v", closed(ch), err)
 	}
-	if _, err := f.leadToken("shop"); err != nil {
+	// The close is told though the token's file cannot be removed.
+	if err := os.MkdirAll(filepath.Join(f.leadsDir(), "shop.token", "x"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	ch = f.RightsChanged()
