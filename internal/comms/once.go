@@ -504,17 +504,20 @@ claim:
 			}
 			continue // gone since the claim was tried
 		}
-		if prev.State == SendPending && !m.runAlive(prev.Owner) {
-			if !prev.Wire {
-				// Its run died before calling the provider: it is ours now.
-				if ok, err := m.store.KVReplaceIf(sendsGroup, key, prev.Claim, string(raw), unsettledKept); err != nil {
-					return refuse(fmt.Errorf("the send could not be written down, so it was not made: %w", err))
-				} else if ok {
-					break
-				}
-				continue
+		if (prev.State == SendPending || prev.State == SendUnknown) && !prev.Wire && !m.runAlive(prev.Owner) {
+			// Its run died before calling the provider (Wire is set at the wire,
+			// past the door's answer check): nothing went, whether the run left
+			// it pending or its Done wrote it unknown, so it is ours to send.
+			if ok, err := m.store.KVReplaceIf(sendsGroup, key, prev.Claim, string(raw), unsettledKept); err != nil {
+				return refuse(fmt.Errorf("the send could not be written down, so it was not made: %w", err))
+			} else if ok {
+				break
 			}
-			// It died while the provider was being called.
+			continue
+		}
+		if prev.State == SendPending && prev.Wire && !m.runAlive(prev.Owner) {
+			// It died while the provider was being called (Wire): the outcome is
+			// unknown, settled below.
 			prev.State = SendUnknown
 			b, _ := json.Marshal(prev)
 			_, _ = m.store.KVReplaceIf(sendsGroup, key, prev.Claim, string(b), unsettledKept)
@@ -945,16 +948,9 @@ func Guarded(ctx context.Context, o Outgoing, send func(ctx context.Context) err
 	if err != nil {
 		return err
 	}
-	if err := p.Sending(); err != nil {
-		p.Done(err)
-		return err
-	}
-	wired := p.Wire(ctx)
-	if err := AtWire(wired); err != nil {
-		p.Done(err)
-		return err
-	}
-	err = Door(wired, Exit{Way: WayTool, Service: o.Service, Account: o.Account, Target: o.Target, Thread: o.Thread, Text: o.Text, Producer: o.Producer}, send) // door.go
+	// Sending (the claim at the provider) is marked inside Door, past the
+	// answer check; AtWire re-checks it there for a paced channel.
+	err = Door(p.Wire(ctx), Exit{Way: WayTool, Service: o.Service, Account: o.Account, Target: o.Target, Thread: o.Thread, Text: o.Text, Producer: o.Producer}, send) // door.go
 	p.Done(err)
 	return err
 }

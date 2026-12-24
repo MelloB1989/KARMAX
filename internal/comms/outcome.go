@@ -90,8 +90,8 @@ func outcomeOf(err error) SendState {
 	if errors.As(err, &says) && says.NotSent() {
 		return ""
 	}
-	if errors.Is(err, ErrDuplicateSend) || errors.Is(err, errAbandoned) || isAddressingMistake(err) {
-		return "" // isAddressingMistake: an address that names nobody, or a send stopped in its pause
+	if errors.Is(err, ErrDuplicateSend) || errors.Is(err, errAbandoned) || errors.Is(err, ErrAnswered) || isAddressingMistake(err) {
+		return "" // ErrAnswered: the door held the send back before the provider, so nothing went; isAddressingMistake: an address that names nobody, or a send stopped in its pause
 	}
 	var dns *net.DNSError
 	var op *net.OpError
