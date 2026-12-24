@@ -44,38 +44,41 @@ func (a *Agent) afterFailedTurn(in turnInput, evt bus.Event, started time.Time, 
 // failed turn used to end in a log line and nothing else, so from the chat it
 // looked exactly like being ignored. Monitored chats get nothing: a stranger
 // should never see KARMAX's internals, and their loops decide replies anyway.
-func (a *Agent) tellOperatorTurnFailed(in turnInput, evt bus.Event, started time.Time, cause error) {
+// It reports whether the operator was told.
+func (a *Agent) tellOperatorTurnFailed(in turnInput, evt bus.Event, started time.Time, cause error) (told bool) {
 	if evt.Kind != bus.EventCommsMessage || a.commsSend == nil {
-		return
+		return false
 	}
-	if a.runCtx() != nil && a.runCtx().Err() != nil {
-		return // shutting down; the journal replays the turn on restart
+	if !in.work.cut() && a.runCtx() != nil && a.runCtx().Err() != nil {
+		return false // shutting down; the journal replays the turn on restart
 	}
 	if in.acted && len(in.events) > 1 {
-		return // the lanes tell of it, naming each message (tellActed)
+		return false // the lanes tell of it, naming each message (tellActed)
 	}
 	channelID, _ := evt.Payload["karmax_channel_id"].(string)
 	target, _ := evt.Payload["channel_id"].(string)
 	if channelID == "" || !a.FromOperator(evt) {
-		return
+		return false
 	}
 	// Others read a group that is not listed as the operator's.
 	if group, _ := evt.Payload["is_group"].(bool); target == "" || (group && !a.InOperatorChat(evt)) {
-		return
+		return false
 	}
 	if a.repliedSince(target, started.Truncate(time.Second), in.older) {
-		return
+		return false
 	}
 	done, known := a.doneDuring(started, cause, in.older)
 	in.unsure = in.unsure || !known
 	// What was done as the operator is told whatever the message was; only a
 	// turn that did nothing asks whether the failure is worth a word.
-	if len(done) == 0 && !in.unsure && !a.shouldTellOperatorTurnFailed(evt, cause) {
-		return
+	if len(done) == 0 && !in.unsure && !in.work.cut() && !a.shouldTellOperatorTurnFailed(evt, cause) {
+		return false
 	}
 	if err := a.sendStatus(channelID, target, turnFailedNotice(rootCause(cause), done, in.unsure, len(in.events))); err != nil {
 		a.log.Warn("could not tell the operator a turn failed", zap.Error(err))
+		return false
 	}
+	return true
 }
 
 // turnFailedNotice says what failed, what had already been done, and whether

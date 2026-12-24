@@ -46,6 +46,8 @@ type Agent struct {
 	// boxes routes events to one worker per conversation: ordered within a
 	// chat, concurrent across chats. See mailbox.go.
 	boxes *mailboxes
+	// turnsAtWork are the mailboxes' turns in progress. See cutturn.go.
+	turnsAtWork map[*turnWork]bool
 	// lanes take the mailboxes' place when KARMAX_COALESCE is set, and itemFor
 	// names the item an event is about. See lanes.go.
 	lanes    *lanes
@@ -212,7 +214,8 @@ func (a *Agent) Start(ctx context.Context) error {
 	// They keep what arrives until the models are in place, and begin with what
 	// the last run left unread.
 	started, ready, last := a.ctx, make(chan struct{}), a.boxes
-	a.boxes = newMailboxes(started, a.log, a.handleOne)
+	a.boxes = newMailboxes(started, a.log, nil)
+	a.boxes.handler = func(w letter) *letter { return a.handleOne(started, w) }
 	a.boxes.open = ready
 	a.boxes.takeOver(last)
 	a.lanes = a.openLanes()
@@ -1002,7 +1005,10 @@ func (a *Agent) run(ctx context.Context) {
 //
 // The panic guard is per event rather than per agent: one bad payload used to
 // crash the single worker and deafen the agent entirely.
-func (a *Agent) handleOne(evt bus.Event) {
+//
+// It returns the event when run ended before the event was dealt with.
+func (a *Agent) handleOne(run context.Context, w letter) (back *letter) {
+	evt := w.evt
 	defer func() {
 		if r := recover(); r != nil {
 			// A panicking turn is over, not running. Left open, the next restart
@@ -1016,10 +1022,16 @@ func (a *Agent) handleOne(evt bus.Event) {
 	// is for.
 	for a.isPaused() {
 		select {
-		case <-a.runCtx().Done():
-			return
+		case <-run.Done():
+			return &w
 		case <-time.After(500 * time.Millisecond):
 		}
+	}
+	if run.Err() != nil {
+		return &w
+	}
+	if w.cut && !a.takeUpAgain(run, evt) {
+		return nil
 	}
 
 	a.mu.Lock()
@@ -1035,19 +1047,26 @@ func (a *Agent) handleOne(evt bus.Event) {
 	shadow.judged(screened, proceed)
 	if !proceed {
 		a.finishTurn(evt, store.TurnOK, "")
-		return
+		return nil
 	}
-	evt = screened
 
 	started := time.Now()
-	in := turnInput{events: []bus.Event{evt}, older: a.sentInSecond(started)}
+	older := a.sentInSecond(started)
+	work := &turnWork{run: run, evt: evt, started: started, older: older}
+	defer a.atWork(work)()
+	evt = screened
+	in := turnInput{events: []bus.Event{evt}, older: older, work: work}
 	if err := a.handleTurn(in); err != nil {
+		if work.cut() {
+			return a.cutTurn(in, err)
+		}
 		a.finishTurn(evt, store.TurnFailed, err.Error())
 		a.turnFailed(in, evt, started, err)
-		return
+		return nil
 	}
 	a.finishTurn(evt, store.TurnOK, "")
 	a.resetEventErrors()
+	return nil
 }
 
 // panicked records a panic while an event was handled.
@@ -1261,6 +1280,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			}
 		}
 		in.older = before
+		in.work.sentBefore(before)
 		// Acknowledge slow turns: if we're still thinking after a few seconds,
 		// send a lightweight "on it" to the originating chat so the operator
 		// knows the message landed and isn't dropped (high-effort turns take a
@@ -1312,8 +1332,19 @@ func (a *Agent) handleTurn(in turnInput) error {
 			late = a.requestLate(req, late)
 			turnCtx = WithRequest(turnCtx, req)
 		}
+		if w := in.work; w != nil {
+			inTime := late
+			late = func(t HarnessTurn) {
+				if w.settle() {
+					inTime(t)
+					return
+				}
+				// Cut, and taken up again: this is not its answer.
+				a.deliverLateReply(evt, turnStart, userPrompt, t, true, before)
+			}
+		}
 		turnCtx = WithLateReply(turnCtx, late)
-		turnCtx = a.laneContext(turnCtx, in.batch)
+		turnCtx = in.work.watch(a.laneContext(turnCtx, in.batch))
 		response, toolCalls, err := brain.ProcessMessageWithheld(turnCtx, userPrompt, lent, nil)
 		answered.Store(err == nil)
 		turnCancel()
@@ -1321,7 +1352,13 @@ func (a *Agent) handleTurn(in turnInput) error {
 		if err != nil {
 			// A request the turn could not finish is not a failure to report:
 			// it continues as a task, and the operator is told it is underway.
-			if req != nil && unfinished(err) {
+			if req != nil && in.work.cut() {
+				if a.cutAfterActing(in.work, toolCalls) && !a.answeredBeforeCut(in.work) {
+					if res, ok := a.handOff(a.runCtx(), req, dynamicCtx, toolCalls, err, errTurnCut.Error()); ok {
+						return a.afterHandOff(in, evt, userPrompt, turnStart, res)
+					}
+				}
+			} else if req != nil && unfinished(err) {
 				if res, ok := a.handOff(a.runCtx(), req, dynamicCtx, toolCalls, err, "out of time: "+rootCause(err)); ok {
 					return a.afterHandOff(in, evt, userPrompt, turnStart, res)
 				}
@@ -1337,7 +1374,10 @@ func (a *Agent) handleTurn(in turnInput) error {
 		//
 		// Bounded because a model that keeps asking instead of acting would
 		// otherwise loop; after the last round it continues with what it has.
-		response, toolCalls = a.loadRequestedTools(a.runCtx(), set.main, response, toolCalls, nil)
+		response, toolCalls = a.loadRequestedTools(in.work.watch(a.runCtx()), set.main, response, toolCalls, nil)
+		if in.work.cut() && stillAsksForTools(toolCalls) {
+			return &turnFailure{calls: toolCalls, err: errTurnCut}
+		}
 
 		// Act-evidence guard: weak models fabricate "done" — they claim they
 		// sent/removed/scheduled something while calling zero tools. If the reply
@@ -1350,9 +1390,12 @@ func (a *Agent) handleTurn(in turnInput) error {
 				"1. ACTUALLY DO IT — call the correct tool this turn (comms.send / reminder.add / scheduler.add / claude_code.call / etc.). Delegate to claude_code if it needs the shell, files, or research.\n" +
 				"2. If you literally CANNOT (you're missing information — e.g. you don't have the credentials/file/detail it needs), say so plainly in ONE sentence and ask the one specific thing you need. Never a vague \"standing by\".\n" +
 				"Do not just acknowledge again. Act or state the blocker."
-			rctx, rcancel := context.WithTimeout(a.laneContext(a.runCtx(), in.batch), turnBudget(brain))
+			rctx, rcancel := context.WithTimeout(in.work.watch(a.laneContext(a.runCtx(), in.batch)), turnBudget(brain))
 			resp2, tc2, err2 := brain.ProcessMessageWithheld(rctx, nudge, nil, nil)
 			rcancel()
+			if err2 != nil && in.work.cut() {
+				return &turnFailure{calls: tc2, err: errTurnCut}
+			}
 			if err2 == nil && strings.TrimSpace(resp2) != "" {
 				response = cleanOutboundResponse(resp2)
 				toolCalls = tc2
