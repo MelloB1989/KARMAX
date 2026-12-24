@@ -268,13 +268,17 @@ func (l *lanes) back() {
 	}
 }
 
-// modelBack is the news that the model answers, from outside the lanes.
+// modelBack is the news that the model answers, from outside the lanes. It may
+// be another session's, so the model is asked, only sooner.
 func (l *lanes) modelBack() {
 	l.mu.Lock()
-	down := l.out != nil && !l.out.ByTurns && !l.closed
+	early := l.probeStop // nil: it is being asked now
+	if early != nil {
+		early()
+	}
 	l.mu.Unlock()
-	if down {
-		l.back()
+	if early != nil {
+		l.probe()
 	}
 }
 

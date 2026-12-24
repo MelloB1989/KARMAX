@@ -34,6 +34,11 @@ type laneHolder struct {
 
 var thisProcess = func() laneHolder {
 	host, _ := os.Hostname()
+	// A process id means something only among the processes that share it: two
+	// containers may have one host name.
+	if ns, err := os.Readlink("/proc/self/ns/pid"); err == nil {
+		host += " " + ns
+	}
 	return laneHolder{process: uuid.New().String(), host: host, pid: os.Getpid()}
 }()
 

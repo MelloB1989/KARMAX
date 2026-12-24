@@ -98,7 +98,7 @@ func TestAnEventTwoProcessesAreGivenRunsOnce(t *testing.T) {
 // After a crash nobody waits: a holder that is gone from this machine holds
 // nothing. One that cannot be looked at is waited out.
 func TestADeadProcessHoldsNothing(t *testing.T) {
-	host, _ := os.Hostname()
+	host := thisProcess.host
 	for _, c := range []struct {
 		name  string
 		held  laneHolder

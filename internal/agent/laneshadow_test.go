@@ -182,3 +182,37 @@ func TestWhenThereIsNoShadow(t *testing.T) {
 		}
 	}
 }
+
+// An event that never ends, its mailbox having been dropped with it, does not
+// keep the rest from being written down, and is forgotten in time.
+func TestAnEventThatNeverEndsDoesNotSilenceTheShadow(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE_SHADOW", "0s")
+	r := laneAgent(t, "", nil)
+	s := r.a.laneShadow()
+	s.arrived(posted("room", "lost"))
+	went := func(text string) {
+		e := posted("room", text)
+		s.arrived(e)
+		s.taken(e)
+		s.judged(e, true)
+		s.over(e)
+	}
+	written := func(n int) {
+		t.Helper()
+		eventually(t, fmt.Sprint(n, " written down"), func() bool {
+			r.clock.advance(time.Minute)
+			rows, err := r.st.LaneShadows("a", time.Time{}.AddDate(1970, 0, 0))
+			return err == nil && len(rows) == n
+		})
+	}
+	went("one")
+	written(1)
+	r.clock.advance(shadowStep)
+	went("two")
+	written(2)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.notes) != 0 {
+		t.Fatalf("%d notes are kept", len(s.notes))
+	}
+}

@@ -25,8 +25,9 @@ import (
 // sent, and no event is stored, held or moved.
 
 const (
-	shadowKept = 2000           // events noted before the finished ones are worked out, quiet or not
-	shadowStep = 24 * time.Hour // the longest one stretch is followed
+	shadowKept     = 2000           // events noted before the finished ones are worked out, quiet or not
+	shadowPatience = time.Hour      // how long finished events wait for one that is not
+	shadowStep     = 24 * time.Hour // the longest one stretch is followed, and an event is waited for
 )
 
 // LaneShadowFromEnv reads KARMAX_COALESCE_SHADOW: the KARMAX_COALESCE to try
@@ -68,8 +69,7 @@ type laneShadow struct {
 
 	mu    sync.Mutex
 	notes map[string]*shadowNote
-	open  int // events not finished
-	wake  func()
+	armed bool
 	wg    sync.WaitGroup
 }
 
@@ -110,11 +110,6 @@ func (s *laneShadow) arrived(e bus.Event) {
 		return
 	}
 	s.notes[e.ID] = &shadowNote{evt: e, arrived: s.clock.Now()}
-	s.open++
-	if s.wake != nil {
-		s.wake()
-		s.wake = nil
-	}
 }
 
 // refused forgets an event the agent did not take.
@@ -126,7 +121,6 @@ func (s *laneShadow) refused(e bus.Event) {
 	defer s.mu.Unlock()
 	if n := s.notes[e.ID]; n != nil && n.taken.IsZero() {
 		delete(s.notes, e.ID)
-		s.close()
 	}
 }
 
@@ -165,29 +159,49 @@ func (s *laneShadow) over(e bus.Event) {
 	if n.ended = s.clock.Now(); n.began.IsZero() {
 		n.taken, n.began = n.ended, n.ended
 	}
-	s.close()
+	s.arm(s.quiet())
 }
 
-// close notes that one event fewer is open, and has the notes worked out once
-// nothing more could join them. Held under mu.
-func (s *laneShadow) close() {
-	s.open--
-	wait := s.cfg.MaxWait + time.Second
-	if len(s.notes) >= shadowKept {
-		wait = 0
-	} else if s.open > 0 {
-		return
+// quiet is how long after an event has ended nothing more can join it.
+func (s *laneShadow) quiet() time.Duration { return s.cfg.MaxWait + time.Second }
+
+// arm has the notes looked at after a while. Held under mu.
+func (s *laneShadow) arm(after time.Duration) {
+	if !s.armed {
+		s.armed = true
+		s.clock.AfterFunc(after, s.workOut)
 	}
-	if s.wake != nil {
-		s.wake()
-	}
-	s.wake = s.clock.AfterFunc(wait, s.workOut)
 }
 
-// workOut runs the lanes over what is finished and writes down what they did.
+// workOut runs the lanes over what is finished, once nothing more could join
+// it, and writes down what they did.
 func (s *laneShadow) workOut() {
 	s.mu.Lock()
-	s.wake = nil
+	s.armed = false
+	now, open := s.clock.Now(), 0
+	var first, last time.Time // of the ends
+	for id, n := range s.notes {
+		switch {
+		case !n.ended.IsZero():
+			if first.IsZero() || n.ended.Before(first) {
+				first = n.ended
+			}
+			if n.ended.After(last) {
+				last = n.ended
+			}
+		case now.Sub(n.arrived) >= shadowStep:
+			delete(s.notes, id) // it went with its mailbox
+		default:
+			open++
+		}
+	}
+	if len(s.notes) < shadowKept && (now.Sub(last) < s.quiet() || (open > 0 && now.Sub(first) < shadowPatience)) {
+		if !last.IsZero() {
+			s.arm(s.quiet())
+		}
+		s.mu.Unlock()
+		return
+	}
 	var notes []*shadowNote
 	for id, n := range s.notes {
 		if !n.ended.IsZero() {

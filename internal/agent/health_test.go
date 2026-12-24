@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
 )
 
@@ -78,16 +80,42 @@ func TestTheModelsRecoveryWakesAPausedAgent(t *testing.T) {
 	a.ModelBack() // nothing to wake is nothing to do
 }
 
-// With lanes, the same news ends their outage without waiting for a question.
+// With lanes, the same news has the model asked at once, and not when it is due.
+// Only its answer ends the outage: a turn that worked elsewhere is not one here.
 func TestTheModelsRecoveryEndsAnOutage(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	var h heard
+	r := laneAgent(t, "0s", h.listen)
 	r.failOn("")
-	r.send(says(operatorChat, "hello"))
+	e := says(operatorChat, "hello")
+	r.send(e)
 	r.waitOut(true)
-	r.recovered()
-	r.a.ModelBack()
-	r.waitIdle()
-	if n := r.probes(); n != 1 {
-		t.Fatalf("asked %d times", n)
+	eventually(t, "it is told", func() bool { return len(h.all()) == 1 })
+	for n := range 3 { // it is not back here
+		eventually(t, "it asks at once", func() bool { r.a.ModelBack(); return r.probes() >= 2+n })
+		r.waitOut(true)
 	}
+	if got := h.all(); len(got) != 1 {
+		t.Fatalf("one outage was told as %q", got)
+	}
+	if st := r.statuses([]bus.Event{e}); st[store.TurnRunning] != 1 {
+		t.Fatalf("the message no longer waits: %v", st)
+	}
+	r.recovered()
+	eventually(t, "it is over", func() bool { r.a.ModelBack(); return r.statuses([]bus.Event{e})[store.TurnOK] == 1 })
+	eventually(t, "its end is told", func() bool { return len(h.all()) == 2 })
+}
+
+// A pause the news cut short is not held against the agent: the news may be of
+// a turn elsewhere, and the restarts it may have are counted.
+func TestAPauseCutShortIsNotCounted(t *testing.T) {
+	a, ask, _, pauses, _ := restarting(t)
+	a.def.MaxRestarts = 2
+	for i := range 4 {
+		if d := failThrice(t, a, ask, pauses); d != 2*time.Second {
+			t.Fatalf("pause %d is %v", i+1, d)
+		}
+		eventually(t, "it is stopped", func() bool { return a.Status() == StatusStopped })
+		a.ModelBack()
+	}
+	eventually(t, "it runs", func() bool { return a.Status() == StatusRunning })
 }

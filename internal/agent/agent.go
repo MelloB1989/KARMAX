@@ -2018,11 +2018,12 @@ func (a *Agent) handleEventLegacy(evt bus.Event, userPrompt string) error {
 		SystemPrompt: a.def.SystemPrompt,
 		Temperature:  a.def.Temperature,
 		MaxTokens:    a.def.MaxTokens,
+		Once:         true,
 	}, allTools)
 
 	response, toolCalls, _, err := session.Chat(a.ctx, userPrompt)
 	if err != nil {
-		return fmt.Errorf("chat inference: %w", err)
+		return &turnFailure{calls: toolCalls, err: fmt.Errorf("chat inference: %w", err)}
 	}
 	response = cleanOutboundResponse(response)
 	if strings.TrimSpace(response) == "" {
