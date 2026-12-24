@@ -77,6 +77,7 @@ type telling struct {
 	What     string    `json:"what"`
 	Value    string    `json:"value"`
 	Text     string    `json:"text"`
+	Words    string    `json:"words,omitempty"` // the note's own words it comes from
 	Asked    []string  `json:"asked,omitempty"`
 	By       string    `json:"by"` // a person's id
 	ByName   string    `json:"by_name,omitempty"`

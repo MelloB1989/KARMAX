@@ -21,6 +21,7 @@ const (
 	shownText  = 220 // of what was said
 	shownValue = 60  // of a value that was
 	shownPast  = 5   // values that were
+	shownWords = 240 // of the note's own words beside a claim
 )
 
 // fill works out what follows from what was said of a question.
@@ -37,7 +38,7 @@ func (f *facts) fill(sp *space, q *question) {
 		name(sp.meant(t.About, f.off))
 		login, _, _ := strings.Cut(t.Handle, "@")
 		name(login)
-		for _, w := range terms(t.What + " " + t.Text + " " + strings.Join(t.Asked, " ")) {
+		for _, w := range terms(t.What + " " + t.Text + " " + t.Words + " " + strings.Join(t.Asked, " ")) {
 			q.words[w] = true
 		}
 	}
@@ -408,10 +409,20 @@ func in(place string) string {
 // whole is what was said, with the login of whom it is about when it was
 // given: two people may have one name.
 func (t telling) whole() string {
-	if t.Handle == "" {
-		return oneLine(t.Text)
+	text := oneLine(t.Text)
+	if t.Handle != "" {
+		text += " (" + t.About + " is " + t.Handle + ")"
 	}
-	return oneLine(t.Text) + " (" + t.About + " is " + t.Handle + ")"
+	return text + t.said()
+}
+
+// said is the note's own words beside the claim, when they tell more.
+func (t telling) said() string {
+	w := oneLine(t.Words)
+	if w == "" || strings.Contains(normal(t.Text), normal(w)) {
+		return ""
+	}
+	return ` (as written: "` + clipText(w, shownWords) + `")`
 }
 
 // focus has a long memory start with what answers the query, as callers show

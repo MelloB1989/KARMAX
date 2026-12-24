@@ -74,6 +74,9 @@ type FactsConfig struct {
 	// that the note holds more than facts, and it is kept as it is. nil keeps
 	// every note as it is.
 	Read func(ctx context.Context, note MemoryEntry) (Reading, error)
+	// Work takes what of a note only tells how a piece of work stands, for
+	// the work record (KARMAX_WORK). Nil, or not taken, keeps it for 14 days.
+	Work func(ctx context.Context, status MemoryEntry) (taken bool, err error)
 	// Tell gives the operator a notice: once, when the model that compares
 	// facts has been away for a while. It must return soon and not use memory.
 	Tell func(ctx context.Context, text string)
@@ -100,6 +103,12 @@ type Claim struct {
 	// Asked are two or three ways to ask for it: what a search finds it by.
 	Asked []string
 
+	// From are the numbers of the note's sentences it comes from (see
+	// Sentences), and Words those sentences as they were written. Words are
+	// filled in by the memory from From; a reader need not.
+	From  []int
+	Words string
+
 	of     string // the question it answers, when that is known
 	ifHeld bool   // kept only if it ends or repeats something held
 }
@@ -120,6 +129,15 @@ type Reading struct {
 	Claims []Claim
 	Drop   string    // why it is not worth keeping, but for a claim that ends one that is held
 	Note   time.Time // it tells more than the claims, and is kept until then
+	// Dropped are the sentences of the note that no claim holds, by number,
+	// each with why it is not kept.
+	Dropped []Dropped
+}
+
+// Dropped is a sentence a reader left out, and why.
+type Dropped struct {
+	N   int    `json:"n"`
+	Why string `json:"why"`
 }
 
 // Room is who reads a chat, by login.
@@ -425,7 +443,7 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 			at, cl.Kind, cl.Until = cl.Until, KindEnded, time.Time{}
 		}
 		t := telling{ID: shortHash(message, fmt.Sprint(i), string(cl.Kind), cl.What, cl.Value), Message: message, Kind: cl.Kind, About: cl.About, Handle: cl.Handle, What: cl.What, Value: cl.Value,
-			Text: cl.Text, Asked: cl.Asked, By: by.ID, ByName: s.Name, Place: s.Place, At: at, Heard: now, Until: cl.Until, Fades: cl.Fades, Source: src}
+			Text: cl.Text, Words: cl.Words, Asked: cl.Asked, By: by.ID, ByName: s.Name, Place: s.Place, At: at, Heard: now, Until: cl.Until, Fades: cl.Fades, Source: src}
 		t.Subject = f.subject(sp, src, cl)
 		t.Outsider = !known && t.Subject != by.ID // what they say of themselves is theirs to say
 		var ends []telling                        // what it makes out of date elsewhere
@@ -943,7 +961,7 @@ func (q *question) documents(now time.Time, loc *time.Location) []MemoryEntry {
 				continue
 			}
 			seen[b] = true
-			e := MemoryEntry{Role: "facts", Content: oneLine(t.Text), Tags: []string{t.About + " " + t.What}, Cues: t.Asked, Importance: 3, OccurredAt: v.from, Source: t.Source}
+			e := MemoryEntry{Role: "facts", Content: oneLine(t.Text) + t.said(), Tags: []string{t.About + " " + t.What}, Cues: t.Asked, Importance: 3, OccurredAt: v.from, Source: t.Source}
 			if b != "" {
 				e.Tags = append(e.Tags, "boundary:"+b)
 			}
