@@ -330,10 +330,12 @@ const (
 	startWait = 20 * time.Second
 )
 
-// showAgainAfterStart shows every approval that waits once more, with a new
-// code: the codes this process gives die with it. Several go in one message,
-// and a start soon after another shows nothing; an answer then shows its
-// approval again.
+// showAgainAfterStart shows what waits once more, with new codes: the codes
+// this process gives die with it. One that waits is shown whole. Of several,
+// a list without codes says how many wait, then the oldest is shown whole with
+// its code, and each next one once the one before is decided, or when the
+// operator asks for it by its number. A start soon after another shows
+// nothing; an answer then shows its approval again.
 func (m *operatorMirror) showAgainAfterStart(ctx context.Context) {
 	if m.db == nil {
 		return
@@ -343,17 +345,46 @@ func (m *operatorMirror) showAgainAfterStart(ctx context.Context) {
 		return
 	case <-time.After(startWait):
 	}
-	m.showWaiting()
-}
-
-func (m *operatorMirror) showWaiting() {
-	waiting, err := m.db.ListProposals("pending", 1000)
-	if err != nil || len(waiting) == 0 {
+	if !m.showWaiting() {
 		return
 	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(nextWaitingEvery):
+		}
+		if !m.showNextWaiting() {
+			return
+		}
+	}
+}
+
+const (
+	// startListKey holds the ids of the list sent after a start, in its order.
+	startListKey = "list"
+	// startListCurrent holds the one of them shown whole last.
+	startListCurrent = "current"
+	// nextWaitingEvery is how often it is looked whether the one shown was
+	// decided, so that the next is shown.
+	nextWaitingEvery = 20 * time.Second
+	// startListLines is how many of the list are named in its message.
+	startListLines = 30
+	// startListFor is how long the list's numbers stand.
+	startListFor = 7 * 24 * time.Hour
+)
+
+// showWaiting shows what waits after a start, and reports whether more than
+// one is left to show.
+func (m *operatorMirror) showWaiting() bool {
+	waiting, err := m.db.ListProposals("pending", 1000)
+	if err != nil || len(waiting) == 0 {
+		return false
+	}
+	slices.Reverse(waiting) // oldest first
 	claim := uuid.NewString()
 	if won, _, err := m.db.KVClaim(startShownGroup, "last", claim, startShownFor); err != nil || !won {
-		return
+		return false
 	}
 	var sent error
 	if len(waiting) == 1 {
@@ -363,19 +394,118 @@ func (m *operatorMirror) showWaiting() {
 		}
 		m.asking.Unlock()
 	} else {
+		ids := make([]string, len(waiting))
 		var b strings.Builder
-		b.WriteString("KARMAX restarted, and the codes it gave before are void. These wait for your answer:")
-		for _, p := range waiting {
-			fmt.Fprintf(&b, "\n\n%s\nReply: yes %s", clipRunes(comms.Plain(safety.MaskCommands(p.Title)), 60), answerCode(p))
+		fmt.Fprintf(&b, "KARMAX restarted, and the codes it gave before are void. %d approvals wait for your answer. Each is shown again whole with a new code, oldest first, the next once you have answered the one before. To see one now, ask for it by its number:\n", len(waiting))
+		for i, line := range listLines(waiting) {
+			ids[i] = waiting[i].ID
+			if i < startListLines {
+				fmt.Fprintf(&b, "\n%d. %s", i+1, line)
+			}
 		}
-		m.asking.Lock()
-		sent = m.sendAsking(waiting, b.String())
-		m.asking.Unlock()
+		if len(waiting) > startListLines {
+			fmt.Fprintf(&b, "\n… and %d more, numbers %d to %d.", len(waiting)-startListLines, startListLines+1, len(waiting))
+		}
+		list, _ := json.Marshal(ids)
+		_ = m.db.KVSet(startShownGroup, startListKey, string(list), startListFor)
+		_ = m.db.KVDelete(startShownGroup, startListCurrent)
+		if !m.deliver("proposal:list", m.clean(b.String(), "")) {
+			sent = errNotSent
+		} else if !m.showNextWaiting() {
+			return false
+		}
 	}
 	if sent != nil {
 		_, _ = m.db.KVDeleteIf(startShownGroup, "last", claim)
 		m.log.Warn("could not show the approvals that wait after a start; an answer shows its own again", zap.Error(sent))
+		return false
 	}
+	return len(waiting) > 1
+}
+
+// startList is the list sent after a start, "" ids when there is none.
+func (m *operatorMirror) startList() []string {
+	v, ok, err := m.db.KVGet(startShownGroup, startListKey)
+	var ids []string
+	if err == nil && ok {
+		_ = json.Unmarshal([]byte(v), &ids)
+	}
+	return ids
+}
+
+// showNextWaiting shows the oldest of the list sent after a start that still
+// waits, once the one shown before it is decided. It reports whether any of
+// the list still waits.
+func (m *operatorMirror) showNextWaiting() bool {
+	m.asking.Lock()
+	defer m.asking.Unlock()
+	if cur, ok, err := m.db.KVGet(startShownGroup, startListCurrent); err == nil && ok {
+		if p, err := m.db.GetProposal(cur); err == nil && p != nil && p.Status == "pending" {
+			return true
+		}
+	}
+	for _, id := range m.startList() {
+		p, err := m.db.GetProposal(id)
+		if err != nil || p == nil || p.Status != "pending" {
+			continue
+		}
+		if !m.showApproval(shownEvent(*p), "") {
+			return true // tried again at the next look
+		}
+		_ = m.db.KVSet(startShownGroup, startListCurrent, id, startListFor)
+		return true
+	}
+	return false
+}
+
+// showNumber shows the operator, whole with its code, the approval of that
+// number on the list sent after a start.
+func (m *operatorMirror) showNumber(n int) error {
+	ids := m.startList()
+	if n < 1 || n > len(ids) {
+		return fmt.Errorf("there is no number %d on the list", n)
+	}
+	m.asking.Lock()
+	defer m.asking.Unlock()
+	p, err := m.db.GetProposal(ids[n-1])
+	if err != nil || p == nil {
+		return fmt.Errorf("number %d is gone", n)
+	}
+	if p.Status != "pending" {
+		return fmt.Errorf("number %d is %s already", n, p.Status)
+	}
+	if !m.showApproval(shownEvent(*p), "") {
+		return errNotSent
+	}
+	return nil
+}
+
+// listLines are the titles of ps, one line each, marked where letters look
+// alike; two never read the same.
+func listLines(ps []store.StoredProposal) []string {
+	full := make([]string, len(ps))
+	for i, p := range ps {
+		full[i] = markScripts(comms.Plain(safety.MaskCommands(p.Title)))
+	}
+	lines := make([]string, len(ps))
+	for i := range ps {
+		lines[i] = clipRunes(full[i], 60)
+	}
+	for i := range lines {
+		for j := range lines {
+			if i != j && lines[i] == lines[j] {
+				lines[i] = clipRunes(full[i], approvalTitleMost)
+			}
+		}
+	}
+	for i := range lines {
+		for j := range lines {
+			if i != j && lines[i] == lines[j] {
+				lines[i] += " (proposal " + ps[i].ID + ")"
+			}
+		}
+	}
+	return lines
 }
 
 // askWhich asks the operator which of several approvals a plain answer was
@@ -831,9 +961,3 @@ func (rt *KarmaxRuntime) installOperatorMirror(s *store.Store, agentID string, s
 		builtin.PushAppNotificationQuiet(s, agentID, "update", "Sent to "+target, clip(content, 240))
 	}))
 }
-
-// showNextWaiting shows the next approval of the list sent after a start.
-func (m *operatorMirror) showNextWaiting() {}
-
-// showNumber shows the approval of that number on the list sent after a start.
-func (m *operatorMirror) showNumber(int) error { return errors.New("not yet") }

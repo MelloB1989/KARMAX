@@ -431,6 +431,9 @@ type proposalListTool struct {
 	store *store.Store
 	// show is proposalDecideTool's, in the operator's own turns only.
 	show func(store.StoredProposal) error
+	// showNumber shows the one of that number on the list sent after a start;
+	// in the operator's own turns only.
+	showNumber func(int) error
 }
 
 // showAtOnce is how many approvals one listing sends to the operator again.
@@ -447,13 +450,23 @@ func (t *proposalListTool) Manifest() tools.ToolManifest {
 				"status": {"type": "string", "enum": ["pending", "approved", "rejected", "withdrawn", "executed", "failed", "all"], "description": "Default pending."},
 				"older_than": {"type": "string", "description": "Only those raised at least this long ago, e.g. '36h' or '7d'."},
 				"newer_than": {"type": "string", "description": "Only those raised within this long, e.g. '24h' or '30d'."},
-				"limit": {"type": "integer", "description": "Most to return. Default 50, at most 200."}
+				"limit": {"type": "integer", "description": "Most to return. Default 50, at most 200."},
+				"number": {"type": "integer", "description": "Only when the operator asks to see one by its number on the list KARMAX sent after a restart: that one is sent to them whole, with its code."}
 			}
 		}`),
 	}
 }
 
 func (t *proposalListTool) Execute(_ context.Context, in map[string]any) (tools.ToolResult, error) {
+	if n, ok := in["number"].(float64); ok {
+		if t.showNumber == nil {
+			return tools.ErrorResult(errors.New("only the operator's own message can ask for one by its number")), nil
+		}
+		if err := t.showNumber(int(n)); err != nil {
+			return tools.ErrorResult(fmt.Errorf("nothing was sent: %w", err)), nil
+		}
+		return tools.SuccessResult(map[string]any{"number": int(n), "sent": "it is in their chat, whole, with its code"}), nil
+	}
 	status, _ := in["status"].(string)
 	switch status = strings.ToLower(strings.TrimSpace(status)); status {
 	case "":
@@ -580,7 +593,7 @@ func (rt *KarmaxRuntime) operatorTurnTools(evt bus.Event) []tools.Tool {
 		proven := func() error { return rt.provenOperator(evt) }
 		decide := &proposalDecideTool{store: rt.store, decide: rt.api.DecideShown, msg: messageOf(evt), proven: proven}
 		if rt.mirror != nil {
-			decide.refused, decide.which, list.show = rt.mirror.refused, rt.mirror.askWhich, rt.mirror.askByCode
+			decide.refused, decide.which, list.show, list.showNumber = rt.mirror.refused, rt.mirror.askWhich, rt.mirror.askByCode, rt.mirror.showNumber
 		}
 		decide.unproven = rt.senderUnproven(evt)
 		if asks := rt.workAsks(); asks != nil {

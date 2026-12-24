@@ -164,3 +164,19 @@ func TestTheListAfterARestartTellsItsLinesApart(t *testing.T) {
 		t.Errorf("the list: %q", c.sent[0])
 	}
 }
+
+// The operator asks for one by its number; only their own turn can.
+func TestOneIsAskedForByItsNumber(t *testing.T) {
+	c := newChat(t)
+	c.pending("old", "pay 5", 2*time.Hour)
+	c.pending("new", "pay 7", time.Hour)
+	restarted(t, c)
+	n := len(c.sent)
+	if res, _ := (&proposalListTool{store: c.db}).Execute(t.Context(), map[string]any{"number": 2.0}); !res.IsError || len(c.sent) != n {
+		t.Errorf("a turn that is not the operator's showed one: %+v", res)
+	}
+	list := &proposalListTool{store: c.db, show: c.m.askByCode, showNumber: c.m.showNumber}
+	if res, _ := list.Execute(t.Context(), map[string]any{"number": 2.0}); res.IsError || len(c.sent) != n+1 || !strings.Contains(c.sent[n], "pay 7") {
+		t.Errorf("%+v, sent %q", res, c.sent[n:])
+	}
+}
