@@ -926,6 +926,17 @@ func (s *Supervisor) TurnContext(run string) context.Context {
 	return sess.turnContext()
 }
 
+// Run is the session one run belongs to, false once its process has ended.
+func (s *Supervisor) Run(run string) (key, kind string, ok bool) {
+	s.mu.Lock()
+	sess := s.runs[run]
+	s.mu.Unlock()
+	if sess == nil || sess.hasExited() {
+		return "", "", false
+	}
+	return sess.Key, sess.Kind, true
+}
+
 // Shutdown closes every live session, so a daemon stop does not leak processes.
 //
 // A resident session's row is marked dead rather than closed: the daemon

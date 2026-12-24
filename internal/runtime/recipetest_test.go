@@ -3,6 +3,11 @@ package runtime
 import (
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -135,4 +140,70 @@ func TestTheRecorderKeepsEachStepsOutcome(t *testing.T) {
 	if steps, _ = rec.report(); len([]rune(steps[2].Output)) > maxStepOutput+1 {
 		t.Error("a step's output is not bounded")
 	}
+}
+
+// "test" is "run" that waits: the same loop, trigger and kit, so whatever a run
+// has to ask for, a test has to ask for too.
+func TestATestAsksForWhatARunWouldAskFor(t *testing.T) {
+	const asks = "name: digest\non: {manual: true}\nsteps:\n  - propose: {title: Pay the invoice, summary: s, action: pay it}\n"
+	did := map[string][]string{}
+	for _, how := range []string{"run", "test"} {
+		rt := runtimeWithRecipe(t, asks)
+		if how == "run" {
+			if found, err := rt.startRecipe(context.Background(), "digest"); !found || err != nil {
+				t.Fatal(found, err)
+			}
+		} else if run, _, err := rt.testRecipe(context.Background(), "digest", 5*time.Second); err != nil || run.Status != builtin.RecipeOK {
+			t.Fatalf("%+v %v", run, err)
+		}
+		waitUntil(t, "the "+how, func() bool {
+			runs, _ := rt.store.RecentLoopRuns("recipe:digest", 5)
+			return len(runs) == 1 && runs[0].Status == "ok"
+		})
+		runs, _ := rt.store.RecentLoopRuns("recipe:digest", 5)
+		did[how] = append(did[how], runs[0].Loop, runs[0].Trigger)
+		asked, err := rt.store.ListProposals("", 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range asked {
+			did[how] = append(did[how], p.Kind, p.Title, p.Status, p.ProposedAction)
+		}
+	}
+	if want := []string{"recipe:digest", loopkit.TriggerManual, "task", "Pay the invoice", "pending", "pay it"}; !slices.Equal(did["run"], want) || !slices.Equal(did["test"], want) {
+		t.Errorf("run did %v and test did %v, want %v of both", did["run"], did["test"], want)
+	}
+}
+
+// The recorder may only listen: a method of its own beside Step and Once would
+// be a step that a test does another way than a run.
+func TestTheRecorderReplacesNothingOfTheKit(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), "recipetest.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kit := reflect.TypeFor[loopkit.Kit]()
+	var own []string
+	for _, d := range f.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Recv == nil {
+			continue
+		}
+		if _, replaces := kit.MethodByName(fn.Name.Name); replaces {
+			own = append(own, fn.Name.Name)
+		}
+	}
+	slices.Sort(own)
+	if !slices.Equal(own, []string{"Once", "Step"}) {
+		t.Errorf("the recorder has its own %v", own)
+	}
+	if _, err := (&recordingKit{Kit: refusingKit{}}).Step("1", func() (string, error) { return "sent", nil }); err == nil {
+		t.Error("a step the kit refuses was done in a test")
+	}
+}
+
+type refusingKit struct{ loopkit.Kit }
+
+func (refusingKit) Step(string, func() (string, error)) (string, error) {
+	return "", errors.New("not granted")
 }

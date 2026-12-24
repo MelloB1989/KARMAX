@@ -68,7 +68,7 @@ func (t *ShellTool) Execute(ctx context.Context, input map[string]any) (tools.To
 
 	cmd.Env = append(cmd.Env, safety.NoToken()...)
 	if t.SessionEnv != nil {
-		cmd.Env = append(cmd.Env, t.SessionEnv(memory.SourceFrom(ctx))...)
+		cmd.Env = append(cmd.Env, t.SessionEnv(memory.AskerFrom(ctx).Source())...)
 	}
 	if envMap, ok := input["env"].(map[string]any); ok {
 		for k, v := range envMap {

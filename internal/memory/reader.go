@@ -52,6 +52,10 @@ func (r Reader) closed() bool {
 	return (r.m.scopes == ScopesOn || r.who.Strict) && !r.who.Operator
 }
 
+// Closed reports that this asker may not read what cannot be cut to what they
+// may see.
+func (r Reader) Closed() bool { return r.closed() }
+
 // mixed reports a read that would show how-tos the asker may not see among
 // what cannot be told apart.
 func (r Reader) mixed() bool { return r.closed() || r.m.howtosClosed(r.who) }

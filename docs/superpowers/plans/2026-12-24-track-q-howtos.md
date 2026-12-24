@@ -52,6 +52,34 @@ one-off process was started for. Between turns, without a name or with one that 
 With `KARMAX_PEOPLE=on` or `KARMAX_MEMORY_PACK=1` the rule of `KARMAX_MEMORY_SCOPES=on` holds for these reads even when
 scopes are off.
 
+### Tools
+
+The same holds for every tool a session calls over the API. What reads memory
+reads as whoever the session's running turn answers (`memory.WithAsker`). What
+cannot be cut to one chat (the profile, the chat summaries, other sessions,
+all WhatsApp chats) is refused unless the session answers the operator, and a
+tool that shows one chat shows a chat its own. Between turns nobody is known,
+and nobody sees any of it. `TestEveryToolSaysWhatItReads` fails for a new tool
+that does not say what it reads.
+
+### The record of live work
+
+A session with a signed name uses `/api/work/*` under that name
+(`internal/api/worksession.go`). Without one, or once its process is gone,
+everything is refused, reads too.
+
+- `by`, the session, the audience and the operator flag come from the name and
+  the running turn. A body that says otherwise is refused, not corrected.
+- Between turns a session sees the items it owns and nothing else.
+- Only the owner updates, finishes or releases an item. One that nobody has, or
+  that was only handed to the orchestrator, is claimed first. A live owner is
+  not displaced.
+- `check_passed` and `successes` are the check's to say.
+- A join and a split write who did it. Splitting the join's line undoes the
+  join, and joining again undoes a session's split.
+- `map` and `dismiss` ask the operator. `install/take`, `routes` and
+  `routes/mark` are refused.
+
 ## Writers
 
 - `memory.ingest`: `kind=howto` with `name`, `when`, `steps`, `examples`.

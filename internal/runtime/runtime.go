@@ -1297,6 +1297,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	if apiSrv != nil {
 		people, _ := identity.ParseMode(os.Getenv("KARMAX_PEOPLE")) // newPeople refused a wrong one
 		apiSrv.SetSessionSource(rt.turnSource, people == identity.ModeOn || pack.FromEnv())
+		apiSrv.SetSessionActor(rt.runActor)
 		apiSrv.SetOnPaired(rt.tellPaired)
 	}
 

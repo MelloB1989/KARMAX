@@ -21,6 +21,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/sessiontoken"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
+	"github.com/MelloB1989/karmax/internal/work"
 	"go.uber.org/zap"
 )
 
@@ -309,6 +310,20 @@ func (rt *KarmaxRuntime) turnSource(run string) memory.Source {
 		return memory.SourceFrom(ctx)
 	}
 	return memory.Source{}
+}
+
+// runActor is whom the record of live work knows one run of a session as, false
+// when that run is over.
+func (rt *KarmaxRuntime) runActor(run string) (work.Actor, bool) {
+	if rt.harness == nil {
+		return work.Actor{}, false
+	}
+	key, kind, ok := rt.harness.Run(run)
+	if !ok {
+		return work.Actor{}, false
+	}
+	owner, session, _ := strings.Cut(workActorOf(key, kind), ":")
+	return work.Actor{Kind: work.OwnerKind(owner), Session: session}, session != ""
 }
 
 func apiEnv(url, token string) []string {

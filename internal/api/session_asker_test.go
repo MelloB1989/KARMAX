@@ -1,14 +1,18 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"reflect"
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/sessiontoken"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/tools"
 )
 
 // With people or packs on a session reads memory as whoever it answers, never
@@ -96,5 +100,63 @@ func TestANewPhoneCannotApprove(t *testing.T) {
 	age(t, srv, id, NewPhoneWait)
 	if got := decide("p0", "approve"); got != http.StatusOK {
 		t.Errorf("a day later: %d", got)
+	}
+}
+
+// A tool reads as whoever its session answers, and what cannot be cut to a chat
+// is not run for one, under the condition of /api/memory/entries.
+func TestAToolReadsAsItsSessionsAsker(t *testing.T) {
+	srv := newWorkerServer(t)
+	dana := memory.ChatSource("whatsapp", "", "dana@example", "dana", "m1", time.Now())
+	source := func(run string) memory.Source {
+		return map[string]memory.Source{"s-op": memory.Internal("app"), "s-dana": dana}[run]
+	}
+	ran, who := 0, memory.Asker{}
+	orig := executeAgentTool
+	t.Cleanup(func() { executeAgentTool = orig })
+	executeAgentTool = func(ctx context.Context, _ *agent.Agent, _ string, _ map[string]any) (tools.ToolResult, error) {
+		ran++
+		if who = memory.AskerFrom(ctx); memory.SourceFrom(ctx).Known() {
+			t.Error("what the tool writes would say it came from the chat")
+		}
+		return tools.SuccessResult("ok"), nil
+	}
+	call := func(cred, tool string, in map[string]any) int {
+		w, _ := do(t, srv, "POST", "/api/tools/"+tool, cred, in)
+		return w.Code
+	}
+	op, chat, nobody := sessiontoken.ForSession(workerTok, "s-op"), sessiontoken.ForSession(workerTok, "s-dana"), sessiontoken.ForSession(workerTok, "s-idle")
+	for _, strict := range []bool{true, false} {
+		srv.SetSessionSource(source, strict)
+		for cred, want := range map[string]memory.Asker{op: memory.Internal("app").Asker(), chat: dana.Asker(), nobody: {}, workerTok: {}} {
+			want.Strict = strict
+			if code := call(cred, "memory.retrieve", map[string]any{"query": "x"}); code != http.StatusOK || !reflect.DeepEqual(who, want) {
+				t.Errorf("strict %v: %d, read as %+v, want %+v", strict, code, who, want)
+			}
+		}
+		if call(fullTok, "memory.retrieve", nil); !reflect.DeepEqual(who, memory.TheOperator) {
+			t.Errorf("the operator's own call reads as %+v", who)
+		}
+		for name, in := range map[string]map[string]any{"profile_read": nil, "profile.update": {"action": "sections"}, "chat_summaries": {"query": "x"}, "sessions.consult": {"question": "x"},
+			"harness.transcript": {"key": "x"}, "whatsapp_search_messages": {"query": "x"}, "whatsapp.read": nil, "gchat.messages@work": {"space": "dana@example"}} {
+			for cred, allowed := range map[string]bool{op: true, fullTok: true, chat: !strict, nobody: !strict} {
+				before := ran
+				if code := call(cred, name, in); (code == http.StatusOK) != allowed || (ran > before) != allowed {
+					t.Errorf("strict %v: %s: %d, want allowed %v", strict, name, code, allowed)
+				}
+			}
+		}
+	}
+	srv.SetSessionSource(source, true)
+	for in, want := range map[string]int{"dana@example": http.StatusOK, "ravi@example": http.StatusForbidden, "": http.StatusForbidden} {
+		if code := call(chat, "whatsapp.read", map[string]any{"chat": in}); code != want {
+			t.Errorf("reading chat %q: %d, want %d", in, code, want)
+		}
+	}
+	if code := call(chat, "whatsapp.read", map[string]any{"chat": "dana@example", "list_chats": true}); code != http.StatusForbidden {
+		t.Errorf("a chat listed all chats: %d", code)
+	}
+	if code := call(chat, "profile.update", map[string]any{"action": "write", "content": "x"}); code != http.StatusOK {
+		t.Errorf("writing the profile, which shows nothing: %d", code)
 	}
 }

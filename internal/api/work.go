@@ -117,6 +117,9 @@ func (s *Server) askOperator(w http.ResponseWriter, r *http.Request, a WorkAsk) 
 		workAnswer(w, nil, err)
 		return
 	}
+	if is := sessionOf(r.Context()); is.by.Kind != "" && !is.who.Operator {
+		asked.Change = "" // it names the work, which this chat may not be told
+	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"asked": asked})
 }
 
@@ -160,14 +163,14 @@ func (s *Server) registerWorkRoutes(mux *http.ServeMux) {
 		"POST /api/work/pack":         s.workOther(func() http.HandlerFunc { return s.work.pack }),
 		"POST /api/work/recall":       s.workOther(func() http.HandlerFunc { return s.work.recall }),
 	} {
-		mux.HandleFunc(route, s.auth(s.workAuth(h)))
+		mux.HandleFunc(route, s.auth(s.workAuth(s.workAs(route, h))))
 	}
 	s.registerWorkReview(mux) // work_routes.go
 }
 
 func (s *Server) workAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if scopeFromContext(r.Context()) != scopeFull {
+		if scopeFromContext(r.Context()) != scopeFull && !sessionMayWork(r.Context(), r.Pattern) {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "work items need the operator's token"})
 			return
 		}
@@ -303,7 +306,7 @@ func (s *Server) workUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	it, err := s.work.svc.Update(r.Context(), r.PathValue("id"), in.By, work.Change{Status: in.Status, WaitingFor: in.WaitingFor,
 		NextStep: in.NextStep, Summary: in.Summary, Severity: in.Severity, Watch: in.Watch, Help: in.Help})
-	workAnswer(w, map[string]any{"item": it}, err)
+	workAnswer(w, map[string]any{"item": s.shownItem(r.Context(), it, err)}, err)
 }
 
 func (s *Server) workClaim(w http.ResponseWriter, r *http.Request) {
@@ -322,6 +325,7 @@ func (s *Server) workClaim(w http.ResponseWriter, r *http.Request) {
 	}
 	lease := time.Duration(min(max(in.LeaseSeconds, 0), 24*3600)) * time.Second
 	got, err := s.work.svc.Claim(r.Context(), work.Claim{Item: in.Item, By: in.By, Taken: in.Taken, Lease: lease})
+	got.Item = s.shownItem(r.Context(), got.Item, err)
 	workAnswer(w, got, err)
 }
 
@@ -335,7 +339,7 @@ func (s *Server) workRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	it, err := s.work.svc.Release(r.Context(), in.Item, in.By, in.To)
-	workAnswer(w, map[string]any{"item": it}, err)
+	workAnswer(w, map[string]any{"item": s.shownItem(r.Context(), it, err)}, err)
 }
 
 func (s *Server) workDone(w http.ResponseWriter, r *http.Request) {
@@ -358,7 +362,7 @@ func (s *Server) workDone(w http.ResponseWriter, r *http.Request) {
 		it, err = s.work.svc.Finish(r.Context(), work.Finish{Item: in.Item, By: in.By, Outcome: in.Outcome,
 			CheckPassed: in.CheckPassed, Successes: in.Successes})
 	}
-	workAnswer(w, map[string]any{"item": it}, err)
+	workAnswer(w, map[string]any{"item": s.shownItem(r.Context(), it, err)}, err)
 }
 
 // noteTTL is how long a note lives when its writer does not say.
@@ -395,8 +399,9 @@ func (s *Server) workJoin(w http.ResponseWriter, r *http.Request) {
 	if !workBody(w, r, &in) || !s.workBy(w, in.By) {
 		return
 	}
+	in.By.Signed = sessionOf(r.Context()).by.Kind != ""
 	it, err := s.work.svc.Join(r.Context(), in.From, in.Into, in.By)
-	workAnswer(w, map[string]any{"item": it}, err)
+	workAnswer(w, map[string]any{"item": s.shownItem(r.Context(), it, err)}, err)
 }
 
 func (s *Server) workSplit(w http.ResponseWriter, r *http.Request) {
@@ -408,8 +413,9 @@ func (s *Server) workSplit(w http.ResponseWriter, r *http.Request) {
 	if !workBody(w, r, &in) || !s.workBy(w, in.By) {
 		return
 	}
+	in.By.Signed = sessionOf(r.Context()).by.Kind != ""
 	it, err := s.work.svc.Split(r.Context(), in.Item, in.Event, in.By)
-	workAnswer(w, map[string]any{"item": it}, err)
+	workAnswer(w, map[string]any{"item": s.shownItem(r.Context(), it, err)}, err)
 }
 
 func (s *Server) workHeartbeat(w http.ResponseWriter, r *http.Request) {

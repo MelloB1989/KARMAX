@@ -103,7 +103,8 @@ const (
 	Confirmed How = "confirmed"
 	// Started: the event started the item.
 	Started How = "new"
-	// Noted: not an arrival; a line that records why a non-owner acted.
+	// Noted: not an arrival; a line that records why a non-owner acted, or that
+	// a session joined or split the item.
 	Noted How = "noted"
 	// Unmatched: no fact places the event. Judge, then call AttachTo or Create.
 	Unmatched How = "unmatched"
@@ -455,6 +456,9 @@ type Actor struct {
 	Epoch int64 `json:"epoch,omitempty"`
 	// Reason lets someone who is not the owner act, and is recorded.
 	Reason string `json:"reason,omitempty"`
+	// Signed: the caller's token proves that this session is who calls. No
+	// request can say so itself.
+	Signed bool `json:"-"`
 }
 
 type Claim struct {

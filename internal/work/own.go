@@ -73,6 +73,12 @@ func (t *tx) authorise(it *Item, by Actor) error {
 		What: string(by.Kind) + " acted without owning it: " + reason, How: string(Noted), Delivery: DeliveryDelivered})
 }
 
+// Names reports whether by is one of the sessions the owner is written down as.
+// An item handed to a kind of owner names nobody until one of them claims it.
+func (o Owner) Names(by Actor) bool {
+	return by.Session != "" && o.Kind == by.Kind && contains(o.Sessions, short(by.Session))
+}
+
 // own makes by the owner. The epoch rises because the owner changes.
 func (t *tx) own(it *Item, by Actor, how Taking, lease time.Duration) {
 	it.Owner = Owner{Kind: by.Kind, Sessions: []string{}, Since: t.now.Unix(), LeaseUntil: t.now.Add(lease).Unix(), Taken: how}

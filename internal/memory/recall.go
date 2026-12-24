@@ -55,8 +55,34 @@ type Asker struct {
 	at Source
 }
 
-// AskerFrom is who the current work answers, by its source.
-func AskerFrom(ctx context.Context) Asker { return SourceFrom(ctx).Asker() }
+type (
+	askerKey  struct{}
+	strictKey struct{}
+)
+
+// WithAsker says who reads memory in ctx where that is not told by the source
+// of the work: a call over the API reads as whoever its session answers, and
+// what it writes does not come from there.
+func WithAsker(ctx context.Context, who Asker) context.Context {
+	return context.WithValue(ctx, askerKey{}, who)
+}
+
+// WithStrict holds the rule for whoever reads in ctx although scopes are not on.
+func WithStrict(ctx context.Context) context.Context {
+	return context.WithValue(ctx, strictKey{}, true)
+}
+
+// AskerFrom is who the current work answers: whom WithAsker named, else whoever
+// its source says.
+func AskerFrom(ctx context.Context) Asker {
+	who, named := ctx.Value(askerKey{}).(Asker)
+	if !named {
+		who = SourceFrom(ctx).Asker()
+	}
+	strict, _ := ctx.Value(strictKey{}).(bool)
+	who.Strict = who.Strict || strict
+	return who
+}
 
 // Asker is who an answer to work from this source goes to.
 func (s Source) Asker() Asker {

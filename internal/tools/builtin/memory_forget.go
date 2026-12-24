@@ -114,7 +114,7 @@ func (t *MemoryForgetTool) Execute(ctx context.Context, input map[string]any) (t
 // refused rather than deleted: a document is everything known about a subject,
 // and retiring one wrong fact must not take the rest with it.
 func (t *MemoryForgetTool) forgetOne(ctx context.Context, id string) error {
-	if t.MemoryMgr.HoldsHowto(id) && !memory.AskerFrom(ctx).Operator {
+	if t.MemoryMgr.HoldsHowto(id) && !memory.SourceFrom(ctx).Operator {
 		return fmt.Errorf("%s is a how-to, which only the operator may have forgotten", id)
 	}
 	removed, err := t.MemoryMgr.ForgetFact(ctx, id)

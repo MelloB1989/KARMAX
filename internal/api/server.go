@@ -30,6 +30,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/sessiontoken"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
+	"github.com/MelloB1989/karmax/internal/work"
 	"github.com/MelloB1989/karmax/pkg/connectorkit"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -56,6 +57,7 @@ type Server struct {
 	workerToken string
 	// sessionSource and onPaired: see SetSessionSource and SetOnPaired.
 	sessionSource  func(run string) memory.Source
+	sessionActor   func(run string) (work.Actor, bool)
 	strictSessions bool
 	onPaired       func(store.Device)
 	agents         *agent.Registry
@@ -440,12 +442,25 @@ type scopeCtxKey struct{}
 
 type sessionCtxKey struct{}
 
+// apiSession is who a session's request is from: whom the session answers now,
+// and its name in the record of live work, zero where the token names no run
+// that still goes on.
+type apiSession struct {
+	who memory.Asker
+	by  work.Actor
+}
+
 // SetSessionSource gives the server where the work of one of the supervisor's
 // sessions comes from, by its run. Call it before the server starts.
 // strict has a session read memory as its asker although memory scopes are off.
 func (s *Server) SetSessionSource(fn func(run string) memory.Source, strict bool) {
 	s.sessionSource, s.strictSessions = fn, strict
 }
+
+// SetSessionActor gives the server the name one run of a session has in the
+// record of live work, false when that run is over. Call it before the server
+// starts; without it no session may use the record.
+func (s *Server) SetSessionActor(fn func(run string) (work.Actor, bool)) { s.sessionActor = fn }
 
 // asSession keeps with a request who the session that makes it works for.
 func (s *Server) asSession(ctx context.Context, b sessiontoken.Bearer) context.Context {
@@ -456,9 +471,14 @@ func (s *Server) asSession(ctx context.Context, b sessiontoken.Bearer) context.C
 	case b.Session != "" && s.sessionSource != nil:
 		from = s.sessionSource(b.Session)
 	}
-	who := from.Asker()
-	who.Strict = s.strictSessions
-	return context.WithValue(ctx, sessionCtxKey{}, who)
+	is := apiSession{who: from.Asker()}
+	is.who.Strict = s.strictSessions
+	if b.Session != "" && s.sessionActor != nil {
+		if by, ok := s.sessionActor(b.Session); ok {
+			is.by = by
+		}
+	}
+	return context.WithValue(ctx, sessionCtxKey{}, is)
 }
 
 // asker is who reads memory with a request: the operator with their own token
@@ -469,8 +489,13 @@ func asker(ctx context.Context) memory.Asker {
 	case scopeFull, scopeDevice:
 		return memory.TheOperator
 	}
-	who, _ := ctx.Value(sessionCtxKey{}).(memory.Asker)
-	return who
+	return sessionOf(ctx).who
+}
+
+// sessionOf is the session a request is from, zero for the operator's.
+func sessionOf(ctx context.Context) apiSession {
+	is, _ := ctx.Value(sessionCtxKey{}).(apiSession)
+	return is
 }
 
 // scopeFromContext reports the scope a request was authenticated with.
@@ -516,17 +541,19 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 		case hasBearer && s.browserToken != "" && shared == s.browserToken:
 			// r.Pattern is what the mux matched, never what the caller wrote;
 			// it is empty, and so refused, for a request no mux routed.
-			if allows := browserScopedRoutes[r.Pattern]; allows == nil || !allows(r) {
+			ctx := s.asSession(r.Context(), session)
+			if allows := browserScopedRoutes[r.Pattern]; (allows == nil || !allows(r)) && !sessionMayWork(ctx, r.Pattern) {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": sessionTokenRefusal})
 				return
 			}
-			next(w, r.WithContext(context.WithValue(s.asSession(r.Context(), session), scopeCtxKey{}, scopeBrowserOnly)))
+			next(w, r.WithContext(context.WithValue(ctx, scopeCtxKey{}, scopeBrowserOnly)))
 		case hasBearer && s.workerToken != "" && shared == s.workerToken:
-			if allows := workerRoutes[r.Pattern]; allows == nil || !allows(r) {
+			ctx := s.asSession(r.Context(), session)
+			if allows := workerRoutes[r.Pattern]; (allows == nil || !allows(r)) && !sessionMayWork(ctx, r.Pattern) {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": workerRefusal})
 				return
 			}
-			next(w, r.WithContext(context.WithValue(s.asSession(r.Context(), session), scopeCtxKey{}, scopeWorker)))
+			next(w, r.WithContext(context.WithValue(ctx, scopeCtxKey{}, scopeWorker)))
 		case !hasBearer && isSigned(r):
 			// A paired phone's signed request on a route that is not one of
 			// the app's: a signed 403 if the signature is good, so the phone
@@ -1676,9 +1703,17 @@ func (s *Server) handleCallTool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	who := asker(r.Context())
+	if why := s.withheldRead(who, name, input); why != "" {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": name + ": " + why})
+		return
+	}
+
 	// Tool runs can be slow (coding harness delegation) — allow a generous window.
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Minute)
 	defer cancel()
+	// What a tool reads from memory it reads as whoever the caller answers.
+	ctx = memory.WithAsker(ctx, who)
 	// Per-user connectors refuse to act for nobody. ?as= names the member, the
 	// same way an inbound message's sender would.
 	if member := strings.TrimSpace(r.URL.Query().Get("as")); member != "" {
@@ -1717,6 +1752,9 @@ func (s *Server) handleTurnTool(w http.ResponseWriter, r *http.Request, turn, na
 	defer cancel()
 	if member := strings.TrimSpace(r.URL.Query().Get("as")); member != "" {
 		ctx = connectorkit.WithActor(ctx, member)
+	}
+	if asker(ctx).Strict { // whom the turn answers is the turn's to say
+		ctx = memory.WithStrict(ctx)
 	}
 	res, err := karmahelper.CallTurnTool(ctx, turn, name, input)
 	switch {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -564,7 +565,11 @@ func (e *Engine) Join(ctx context.Context, from, into string, by Actor) (out Ite
 		}
 		if contains(src.NotSame, dst.ID) || contains(dst.NotSame, src.ID) {
 			if by.Kind != Operator {
-				return fmt.Errorf("%w: %s and %s", ErrNotSame, src.ID, dst.ID)
+				if undoes, err := t.splitBySession(src.ID, dst.ID); err != nil {
+					return err
+				} else if !undoes || !by.Signed {
+					return fmt.Errorf("%w: %s and %s", ErrNotSame, src.ID, dst.ID)
+				}
 			}
 			src.NotSame, dst.NotSame = without(src.NotSame, dst.ID), without(dst.NotSame, src.ID)
 		}
@@ -596,9 +601,76 @@ func (e *Engine) Join(ctx context.Context, from, into string, by Actor) (out Ite
 				return err
 			}
 		}
+		if by.Signed {
+			if err := t.noteJoin(src, dst, by); err != nil {
+				return err
+			}
+		}
 		return t.join(src, dst)
 	})
 	return
+}
+
+// What it takes to undo a join or a split, by the join's own event or by the two
+// items of the split.
+const (
+	joinsKept  = "work.joins"
+	splitsKept = "work.splits"
+	undoKept   = 365 * 24 * time.Hour
+)
+
+// noteJoin writes on dst who joined src into it. Split takes the line's id for
+// everything src had, which undoes the join.
+func (t *tx) noteJoin(src, dst *Item, by Actor) error {
+	events, err := t.WorkTx.Events(src.ID, "", 0)
+	if err != nil {
+		return err
+	}
+	ids := []string{}
+	for _, ev := range events {
+		if How(ev.How) != Noted {
+			ids = append(ids, ev.EventID)
+		}
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	id := newID("joined_", t.now)
+	if err := t.KVSet(joinsKept, id, string(raw), undoKept); err != nil {
+		return err
+	}
+	return t.noted(dst, id, "joined "+src.ID+" into this, by "+by.name()+"; to undo it, split "+id)
+}
+
+// joined are the events a join brought, for the id of its line; else the one
+// event that is named.
+func (t *tx) joined(event string) ([]string, error) {
+	raw, ok, err := t.KVGet(joinsKept, event)
+	if err != nil || !ok {
+		return []string{event}, err
+	}
+	var ids []string
+	return ids, json.Unmarshal([]byte(raw), &ids)
+}
+
+// splitBySession reports that no person parted the two items: a session that
+// was proven to be one did, so such a session may join them again.
+func (t *tx) splitBySession(a, b string) (bool, error) {
+	for _, k := range []string{a + "|" + b, b + "|" + a} {
+		if _, ok, err := t.KVGet(splitsKept, k); err != nil || ok {
+			return ok, err
+		}
+	}
+	return false, nil
+}
+
+func (by Actor) name() string { return strings.Trim(string(by.Kind)+":"+short(by.Session), ":") }
+
+// noted writes a line on an item that is no arrival.
+func (t *tx) noted(it *Item, id, what string) error {
+	return t.AddEvent(store.WorkEventRow{EventID: id, ItemID: it.ID, Boundary: it.Boundary, Audience: AudienceOperator,
+		At: t.now.Unix(), Placed: t.now.UnixMilli(), What: what, How: string(Noted), Delivery: DeliveryDelivered})
 }
 
 // superseded refuses to bring a closed item back in a join when its PR, thread
@@ -699,7 +771,16 @@ func (e *Engine) Split(ctx context.Context, item, eventID string, by Actor) (out
 		if err != nil {
 			return err
 		}
-		gone, goneRefs := through(eventID, events, refs)
+		ids, err := t.joined(eventID)
+		if err != nil {
+			return err
+		}
+		gone, goneRefs := map[string]bool{}, map[string]bool{}
+		for _, id := range ids {
+			evs, brought := through(id, events, refs)
+			maps.Copy(gone, evs)
+			maps.Copy(goneRefs, brought)
+		}
 		var moved, kept []store.WorkEventRow
 		for _, ev := range events {
 			switch {
@@ -718,7 +799,7 @@ func (e *Engine) Split(ctx context.Context, item, eventID string, by Actor) (out
 
 		var first store.WorkEventRow
 		for _, ev := range moved {
-			if ev.EventID == eventID {
+			if contains(ids, ev.EventID) {
 				first = ev
 			}
 		}
@@ -732,6 +813,14 @@ func (e *Engine) Split(ctx context.Context, item, eventID string, by Actor) (out
 		t.add(apart)
 		apart.tally(moved)
 		it.NotSame = append(it.NotSame, apart.ID)
+		if by.Signed {
+			if err := t.KVSet(splitsKept, it.ID+"|"+apart.ID, by.name(), undoKept); err != nil {
+				return err
+			}
+			if err := t.noted(it, newID("split_", t.now), "split "+apart.ID+" off this, by "+by.name()+"; to undo it, join it again"); err != nil {
+				return err
+			}
+		}
 		it.tally(kept)
 		stays := map[string]bool{}
 		for _, ev := range kept {

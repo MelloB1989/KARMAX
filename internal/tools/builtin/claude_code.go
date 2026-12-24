@@ -524,7 +524,7 @@ func (t *ClaudeCodeTool) runCLIOnce(ctx context.Context, workingDir, prompt, ses
 		// full engine token — see the field doc on EngineBrowserToken.
 		cmd.Env = append(cmd.Env,
 			"KARMAX_API_URL="+t.EngineAPIURL,
-			"KARMAX_API_TOKEN="+sessiontoken.ForSource(t.EngineBrowserToken, memory.SourceFrom(ctx)),
+			"KARMAX_API_TOKEN="+sessiontoken.ForSource(t.EngineBrowserToken, memory.AskerFrom(ctx).Source()),
 		)
 	} else {
 		cmd.Env = append(cmd.Env, safety.NoToken()...)
