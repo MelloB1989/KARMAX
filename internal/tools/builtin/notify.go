@@ -44,10 +44,13 @@ func (t *NotifyTool) Execute(ctx context.Context, input map[string]any) (tools.T
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "linux":
-		cmd = safety.Command(ctx, "notify-send", "-u", urgency, title, body)
+		cmd = safety.Command(ctx, "notify-send", "-u", urgency, "--", title, body)
 	case "darwin":
-		script := fmt.Sprintf(`display notification "%s" with title "%s"`, body, title)
-		cmd = safety.Command(ctx, "osascript", "-e", script)
+		// The words are arguments and never part of the script: a quote in
+		// them would end the string and run the rest as AppleScript.
+		cmd = safety.Command(ctx, "osascript", "-e", "on run argv",
+			"-e", "display notification (item 1 of argv) with title (item 2 of argv)",
+			"-e", "end run", "--", body, title)
 	default:
 		return tools.SuccessResult(map[string]any{
 			"sent":    false,
