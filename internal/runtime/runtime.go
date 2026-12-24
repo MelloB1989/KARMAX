@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -514,7 +515,13 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		zap.Bool("operator_named", who.Name() != ""))
 
 	people, err := newPeople(os.Getenv, who, s, log.Named("people"))
+	if err == nil && people.Mode() == identity.ModeOn && waChannel != nil {
+		err = people.CheckWhatsApp()
+	}
 	if err != nil {
+		if errors.Is(err, identity.ErrNoOperator) || errors.Is(err, identity.ErrNoWhatsAppID) {
+			tellSetup(s, waAgentID, setupNotice{key: "operator-setup:on-refused", title: "KARMAX did not start", body: err.Error()})
+		}
 		return nil, err
 	}
 	chatsOn := operatorChatsByChannel(cfg.Comms.Channels, operatorChats)
@@ -522,7 +529,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		log.Warn("no operator chat is configured, so KARMAX takes commands from nobody but the app; " +
 			"set WHATSAPP_OPERATOR_CHATS to your own number, or operator_chats in another channel's settings")
 	}
-	if waChannel != nil && waWebhookSecret == "" && len(operatorChats) > 0 {
+	if waChannel != nil && waWebhookSecret == "" && (len(operatorChats) > 0 || operatorLinkedOn(cfg.Comms.Channels, people)[waChannel.ID()]) {
 		log.Warn("WHATSAPP_WEBHOOK_SECRET is not set, so anybody who can reach the WhatsApp webhook could write as you; " +
 			"until it is set, to the wacli webhook's --secret, no WhatsApp message is taken for the operator's")
 	}
@@ -1213,9 +1220,9 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		googleSrc.listens = rt.loopListens
 	}
 	rt.tellOperatorSetup(waAgentID, append(alertNotices,
-		operatorNotices(cfg.Comms.Channels, chatsOn, operatorChats, waWebhookSecret, people.Mode())...))
+		operatorNotices(cfg.Comms.Channels, chatsOn, operatorChats, waWebhookSecret, people)...))
 	commsMgr.OnSharedAlertChat(func(channel, chat string) {
-		rt.tellOperatorSetup(waAgentID, []setupNotice{sharedAlertNotice(channel, chat)})
+		tellSetup(rt.store, waAgentID, sharedAlertNotice(channel, chat))
 	})
 	recipeTool.Run, recipeTool.Test = rt.startRecipe, rt.testRecipe
 
@@ -1482,6 +1489,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	if rt.api != nil {
 		rt.api.SetRunLoop(rt.RunLoopByName)
 		rt.api.SetChatTurn(rt.chatTurn)
+		rt.api.SetChatCommand(rt.peopleCommand)
 		rt.api.SetLoopHealth(func() (any, error) { return rt.LoopHealthReport() })
 		rt.api.SetSystemHealth(func() (any, error) { return rt.SystemHealthReport() })
 		// listLoopInfos (loopinfo.go) covers every tier, including disabled
@@ -1582,6 +1590,9 @@ func (rt *KarmaxRuntime) routeToAgent(evt bus.Event) error {
 		return nil
 	}
 	rt.notePerson(a, evt)
+	if rt.peopleCommandMessage(evt) {
+		return nil
+	}
 	// A delegation started for a request a task now owns reports to that
 	// task, not to a turn that no longer knows who asked.
 	if rt.delegationToTask(evt) {

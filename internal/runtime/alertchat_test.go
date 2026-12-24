@@ -80,7 +80,7 @@ func TestANamedAlertChatSeenToBeAGroupGetsNoMore(t *testing.T) {
 	rt, hook, channels := alertRigWith(t, map[string]string{"target_chat": "spaces/MINE"})
 	setNamedAlertChats(rt.comms, channels, zap.NewNop())
 	rt.comms.OnSharedAlertChat(func(channel, chat string) {
-		rt.tellOperatorSetup("nexus", []setupNotice{sharedAlertNotice(channel, chat)})
+		tellSetup(rt.store, "nexus", sharedAlertNotice(channel, chat))
 	})
 	seen := make(chan struct{}, 8)
 	rt.bus.Consume(t.Context(), "test-inbound", []bus.EventKind{comms.EventCommsMessage}, func(context.Context, bus.Event) error {

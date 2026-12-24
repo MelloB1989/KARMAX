@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"github.com/MelloB1989/karmax/internal/tools/builtin"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -36,8 +38,69 @@ func withStore(fn func(cmd *cobra.Command, s *store.Store, args []string) error)
 			return err
 		}
 		defer s.Close()
-		return fn(cmd, s, args)
+		before, berr := operatorIDs(s)
+		err = fn(cmd, s, args)
+		// Whatever the command was, and also when it failed half-way.
+		if after, aerr := operatorIDs(s); berr == nil && aerr == nil {
+			reportOperatorChange(s, before, after)
+		}
+		return err
 	}
+}
+
+// operatorIDs is every id that counts as the operator's, as the store has it.
+func operatorIDs(s *store.Store) ([]string, error) {
+	var out []string
+	people, err := s.ListPeople()
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range people {
+		if p.Role != string(identity.RoleOperator) || p.Gone(time.Now()) {
+			continue
+		}
+		hs, err := s.PersonHandles(p.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, h := range hs {
+			out = append(out, handleName(h))
+		}
+	}
+	learned, err := runtime.LearnedAliases(s)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range learned {
+		out = append(out, "whatsapp "+a.ID+" (learned)")
+	}
+	return out, nil
+}
+
+// reportOperatorChange tells the operator in the app, every time, which ids
+// began or stopped counting as theirs: any shell on this account can run these
+// commands, so they must at least be seen.
+func reportOperatorChange(s *store.Store, before, after []string) {
+	var parts []string
+	list := func(what string, in, notIn []string) {
+		var ids []string
+		for _, id := range in {
+			if !slices.Contains(notIn, id) {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) > 0 {
+			parts = append(parts, what+": "+strings.Join(ids, ", "))
+		}
+	}
+	list("now taken as you", after, before)
+	list("no longer taken as you", before, after)
+	if len(parts) == 0 {
+		return
+	}
+	builtin.PushAppNotificationQuiet(s, "", "setup", "Who counts as you was changed",
+		"On KARMAX's command line, "+strings.Join(parts, "; ")+". If that was not you, undo it with `karmax people unlink`, "+
+			"and find out who can run commands on that machine.")
 }
 
 func peopleListCmd() *cobra.Command {
@@ -152,6 +215,9 @@ func peopleSetOperatorCmd() *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "%s is the operator (%s).\n", handleName(h), person)
 			if h.Channel == "gchat" && h.Account == "" {
 				fmt.Fprintln(cmd.OutOrStdout(), "Note: this counts on every channel, so whoever has the token of any webhook channel can write as you. Name yours with --account <channel id>.")
+			}
+			if h.Channel == "whatsapp" && !strings.HasSuffix(h.ID, "@lid") {
+				fmt.Fprintln(cmd.OutOrStdout(), "Note: WhatsApp may send your messages under an internal id instead. KARMAX learns it from a direct message of yours, and KARMAX_PEOPLE=on does not start before it knows how you are addressed. If the id you gave IS an internal one, unlink it and give it with its @lid.")
 			}
 			if h.Channel == "email" {
 				fmt.Fprintln(cmd.OutOrStdout(), "Note: an email's From can be forged and proves nothing, so an email never counts as your command. Add a chat id too.")
@@ -280,11 +346,11 @@ func peopleConfirmCmd() *cobra.Command {
 	var reject bool
 	cmd := &cobra.Command{
 		Use: "confirm <key>", Short: "With --reject, say a proposed handle is not theirs", Args: cobra.ExactArgs(1),
-		Long: "To say that a proposed handle IS theirs, tell KARMAX in the app or in your own chat: \"confirm <key>\".\n" +
+		Long: "To say that a proposed handle IS theirs, tell KARMAX in the app or in your own direct chat: \"confirm <key>\".\n" +
 			"There it can tell that you said it; anything that can run a command could say it here.",
 		RunE: withStore(func(cmd *cobra.Command, s *store.Store, args []string) error {
 			if !reject {
-				return fmt.Errorf("a handle is confirmed only by you: tell KARMAX \"confirm %s\" in the app or in your own chat (--reject works here)", args[0])
+				return fmt.Errorf("a handle is confirmed only by you: tell KARMAX \"confirm %s\" in the app or in your own direct chat (--reject works here)", args[0])
 			}
 			if err := s.RejectPeopleProposal(args[0]); err != nil {
 				return err

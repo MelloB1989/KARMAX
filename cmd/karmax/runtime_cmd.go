@@ -280,6 +280,10 @@ func newDoctorCmd() *cobra.Command {
 				}
 			}
 
+			if cfgErr == nil {
+				printSetupFaults(dsn)
+			}
+
 			fmt.Println()
 			fmt.Println("Loops & build environment (for `karmax loops`):")
 			checkLine("Go compiler", loopinstall.HaveGo(), "run `karmax setup` or install Go")
@@ -299,6 +303,32 @@ func newDoctorCmd() *cobra.Command {
 				}
 			}
 		},
+	}
+}
+
+// printSetupFaults lists what is wrong with how the operator is set, as the
+// daemon last found it, also when it refused to start.
+func printSetupFaults(dsn string) {
+	if store.Ping(dsn, 5*time.Second) != nil {
+		return // reported above
+	}
+	s, err := openStore()
+	if err != nil {
+		return
+	}
+	defer s.Close()
+	open, err := runtime.OpenSetupNotices(s)
+	fmt.Println()
+	switch {
+	case err != nil:
+		fmt.Printf("Who the operator is: could not be read (%v)\n", err)
+	case len(open) == 0:
+		fmt.Println("Who the operator is: no fault known since the last start")
+	default:
+		fmt.Println("Who the operator is, faults open since the last start:")
+		for _, n := range open {
+			fmt.Println("  " + n)
+		}
 	}
 }
 

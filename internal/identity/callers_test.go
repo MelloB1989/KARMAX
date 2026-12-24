@@ -42,6 +42,7 @@ var chatChecksAllowed = map[string]string{
 	"internal/agent/identity.go senderLine":                        "tells the model what the channel says of the sender; empty for an unverified one",
 	"internal/comms/whatsapp/whatsapp.go speakerOf":                "asks about the sender's account",
 	"internal/identity/identity.go RoleOf":                         "asks about an account, not a chat",
+	"internal/identity/whatsapp.go NoteWhatsApp":                   "leaves out KARMAX's own account",
 	"internal/identity/identity.go IsOperator":                     "asks about an account, not a chat",
 	"internal/identity/identity.go NameOf":                         "how somebody is named",
 	"internal/identity/identity.go Attribute":                      "how somebody is named",

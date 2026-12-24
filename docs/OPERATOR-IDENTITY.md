@@ -56,9 +56,27 @@ karmax people set-operator slack U0123456789
 karmax people set-operator gchat users/100 --account team-bridge   # the channel's id: no other channel's token counts
 ```
 
-The webhook secret and `inbound_token` are needed in this mode too. KARMAX may ask whether an id belongs to somebody
-(`karmax people proposals`): only you can confirm it, by telling KARMAX "confirm <key>" in the app or in your own chat.
+The webhook secret and `inbound_token` are needed in this mode too.
+
+**WhatsApp before `on`.** WhatsApp may send your messages under an internal id (`200000000000009@lid`) instead of your
+number. KARMAX learns that id only from a signed direct message of yours that carries both. So run with
+`KARMAX_PEOPLE=shadow` first and send KARMAX one direct message. Until it knows how you are addressed,
+`KARMAX_PEOPLE=on` **refuses to start** and says what is missing. You can also set the id yourself, with its `@lid`:
+`karmax people set-operator whatsapp 200000000000009@lid`. Later, if an unknown internal id writes while KARMAX knows
+only your number, the app asks once whether that was you.
+
+**Confirming an id.** KARMAX may ask whether an id belongs to somebody (`karmax people proposals`). Send exactly
+`confirm <key>` or `reject <key>`, and nothing else, in the app or in your own direct chat. It is read by code, not by a
+model. In a group, inside other text, or from anybody else it does nothing.
+
 `karmax people left <person> --on 2026-12-01` takes every role from somebody from that day.
+
+## What this does not protect against
+
+**A shell on KARMAX's own account is not walled off.** Whoever can run commands as that user, an agent with a shell
+included, can run `karmax people set-operator`, use the app's token, or edit the database. What KARMAX does is tell you:
+every change the command line makes to which ids count as you is reported in the app, each time. If one was not yours,
+undo it and find out who has that shell. Somebody who edits the database directly is not reported.
 
 ## Where alerts go
 
@@ -83,14 +101,16 @@ channel's alerts go.
 
 ## How to check
 
-- **The daemon's start log** is the only place that shows the WhatsApp secret and the operator chats. Look for
+- **The daemon's start log** shows the WhatsApp secret and the operator chats. Look for
   `whatsapp channel started (webhook consumer)` with `hmac` true, `operator identity resolved` with `operator_chats` at
   least 1 (WhatsApp chats only), and none of the warnings below.
+- **`karmax doctor`** lists every fault in this setup that is still open, also when KARMAX refused to start. It goes by
+  the last start, so restart after a fix.
 - **`karmax status`** lists webhook channels without a token under `channels set up unsafely`. It does not show a
   missing WhatsApp secret or missing operator chats.
 - **`karmax people list`** shows who has the role `operator`, and `karmax people show <person>` their accounts. It does
   not show chats that come from the settings.
-- **In the app**, once for each problem: a notice that messages from a channel are no longer taken as yours, why, and
+- **In the app**, once each time a problem comes up: a notice that messages from a channel are no longer taken as yours, why, and
   how to fix it.
 - Then send KARMAX a message from your own chat on each channel.
 
@@ -106,6 +126,7 @@ channel's alerts go.
 | `none of WHATSAPP_OPERATOR_CHATS is known to be a private chat` | add your own number; until then what is meant for you alone is not sent on WhatsApp |
 | `identity: a WhatsApp id learned as the operator's, not configured` | if it is not yours, `karmax people forget-alias <id>` and restart |
 | `KARMAX_PEOPLE=on, but no operator is set` (an error: KARMAX does not start) | `karmax people set-operator` |
+| `KARMAX_PEOPLE=on, but KARMAX does not know the id your WhatsApp messages arrive under` (an error: KARMAX does not start) | see "WhatsApp before `on`" |
 
 The first appears only when **no** channel has an operator chat. A Slack channel without `operator_chats` beside a
 WhatsApp that has one gives no warning.

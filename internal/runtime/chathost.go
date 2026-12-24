@@ -25,6 +25,10 @@ var errChatHarnessUnavailable = errors.New("the brain is not running")
 // three different values once, and the result was a chat that worked and a
 // conversation that could never be listed, reopened or deleted.
 func (rt *KarmaxRuntime) chatTurn(ctx context.Context, id, message string, opts api.ChatTurnOptions, onEvent func(api.ChatEvent)) (string, error) {
+	if reply, ok := rt.peopleCommand(message); ok {
+		onEvent(api.ChatEvent{Kind: "message", Text: reply})
+		return reply, nil
+	}
 	if rt.harness == nil {
 		return "", errChatHarnessUnavailable
 	}
