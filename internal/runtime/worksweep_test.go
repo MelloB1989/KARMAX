@@ -176,6 +176,40 @@ func TestAnOwnerlessItemGetsAnOwnerOnce(t *testing.T) {
 	}
 }
 
+// An item can owe two things: a new owner to itself, and a stop to somebody a
+// join took it from. Seeing to the first says nothing about the second.
+func TestANewOwnerDoesNotSettleAStop(t *testing.T) {
+	e, clock := worktest.New(t)
+	var ids []string
+	for i, session := range []string{"t1", "t2"} {
+		p, err := e.Create(t.Context(), work.Event{ID: session, Title: "the lift", Refs: []work.Ref{work.PRRef("acme/web", i+1)}, Arrival: work.Arrival{Chats: []string{"chat:a"}}, At: clock.Now()}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := e.Claim(t.Context(), work.Claim{Item: p.Item.ID, By: work.Actor{Kind: work.Loop, Session: session}}); err != nil || !got.Won {
+			t.Fatal(got, err)
+		}
+		ids = append(ids, p.Item.ID)
+	}
+	if _, err := e.Join(t.Context(), ids[0], ids[1], work.Actor{Kind: work.Operator}); err != nil {
+		t.Fatal(err)
+	}
+	woken := 0
+	s := &workSweeper{svc: e, log: zap.NewNop(), alive: func(context.Context, work.Item) work.Liveness { return work.Dead },
+		hands: &workHands{told: e.MarkTold, wake: func(string, string, string, string) error { woken++; return nil }, tell: func(string, string) error { return nil }}}
+	for range 3 * 60 {
+		clock.Add(time.Minute)
+		s.sweep(t.Context())
+	}
+	out, err := e.Sweep(t.Context(), work.Sweep{})
+	if err != nil || woken != 1 || len(out.Ownerless) != 0 {
+		t.Fatalf("woken %d, %+v %v", woken, out.Ownerless, err)
+	}
+	if len(out.Displaced) != 1 {
+		t.Error("the owner a join displaced was taken for told")
+	}
+}
+
 // Nobody is told and nothing is marked while the hands are off.
 func TestWhatIsOnlyLoggedStaysOwed(t *testing.T) {
 	it := work.Item{ID: "w_1", Status: work.Active, DeadOwners: 1}

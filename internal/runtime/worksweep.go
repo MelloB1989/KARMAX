@@ -121,7 +121,7 @@ func (h *workHands) see(ctx context.Context, all []owed) error {
 			err := h.tell(fmt.Sprintf("KARMAX needs you: %q keeps failing", shown(o.item.Title, 80)),
 				fmt.Sprintf("%d sessions in a row stopped while they had it, so nobody works on it now. Item %s of %s.", o.item.DeadOwners, o.item.ID, o.item.Boundary))
 			if err == nil {
-				err = h.told(ctx, o.item)
+				err = h.owned(ctx, o.item)
 			}
 			failed = append(failed, err)
 		}
@@ -131,6 +131,13 @@ func (h *workHands) see(ctx context.Context, all []owed) error {
 		failed = append(failed, h.giveTurn(ctx, turn[:min(len(turn), workWakeMax)]))
 	}
 	return errors.Join(failed...)
+}
+
+// owned says that an item's lost owner was seen to, and nothing about others
+// that the same item still has to stop.
+func (h *workHands) owned(ctx context.Context, it work.Item) error {
+	it.OwnerMoves = nil
+	return h.told(ctx, it)
 }
 
 // giveTurn wakes the orchestrator once for all of them. Its id is made of what
@@ -150,7 +157,7 @@ func (h *workHands) giveTurn(ctx context.Context, turn []work.Item) error {
 	}
 	var failed []error
 	for _, it := range turn {
-		failed = append(failed, h.told(ctx, it))
+		failed = append(failed, h.owned(ctx, it))
 	}
 	return errors.Join(failed...)
 }
