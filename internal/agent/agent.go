@@ -2381,10 +2381,9 @@ func cleanOutboundResponse(s string) string {
 // circleOf is whose session a turn about evt goes to (internal/circle): the
 // operator's, when something on circle.OfEvent's list proves it.
 func (a *Agent) circleOf(evt bus.Event) circle.Circle {
-	str := func(k string) string { v, _ := evt.Payload[k].(string); return v }
 	return circle.OfEvent(evt, circle.Heard{Source: a.memorySource(evt),
 		FromOperator: evt.Kind == bus.EventCommsMessage && a.FromOperator(evt),
-		Direct:       str("audience") == "dm" || comms.PrivateChat(str("channel_type"), str("channel_id"))})
+		Direct:       directChat(evt)})
 }
 
 // memorySource is where a turn came from, for tagging what it teaches and for

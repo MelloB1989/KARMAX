@@ -193,7 +193,7 @@ type Heard struct {
 //
 //   - their own message, checked, in a direct chat (a group never is);
 //   - something that reached their own inbox, read by their own sign-in;
-//   - a timer or a job that their turn, a loop of theirs or the config set;
+//   - a timer or a job that says their turn, a loop of theirs or the config set it;
 //   - a webhook on a route of theirs, with a valid signature;
 //   - a delegation their own turn started.
 func OfEvent(evt bus.Event, h Heard) Circle {
@@ -233,16 +233,13 @@ func ofEvent(evt bus.Event, h Heard) Circle {
 		if c, ok := Carried(evt.Payload); ok {
 			return c
 		}
-		s := h.Source
-		switch {
-		case s.Operator:
+		// One from before circles were kept says at most its maker's source,
+		// which is the operator's for a job of the config or of code. Saying
+		// nothing proves nothing.
+		if h.Source.Operator {
 			return TheOperator
-		case s.Conversation != "":
-			return ofChat(s, "", false)
-		case !s.Known() || s.Channel == string(evt.Kind):
-			return TheOperator // set by the config or by code, about no message
 		}
-		return nobody
+		return ofChat(h.Source, "", false)
 	case bus.EventWebhookFired:
 		named, _ := evt.Payload["source"].(string)
 		if strings.TrimSpace(named) == "" {

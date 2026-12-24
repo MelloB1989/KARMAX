@@ -80,7 +80,7 @@ type WhatsAppViewMediaTool struct {
 
 func (t *WhatsAppViewMediaTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "whatsapp.view_media", StartsNothing: true,
+		Name: "whatsapp.view_media",
 		Description: "See/understand a media file (image, PDF, Excel/CSV, document) that was RECEIVED in a WhatsApp chat. " +
 			"Incoming media messages appear in your context with a marker like '[received an image — chat_id=… message_id=…]'. " +
 			"Pass that chat_id and message_id here; it downloads the file and returns a description of the image or the extracted text/data from the document.",

@@ -41,6 +41,17 @@ func TestAToolThatSaysItStartsNothingStartsNothing(t *testing.T) {
 						if fn.Name.Name == "Manifest" && k != nil && k.Name == "StartsNothing" && v != nil && v.Name == "true" {
 							says[typ] = true
 						}
+					case *ast.CompositeLit:
+						name := ""
+						switch x := n.Type.(type) {
+						case *ast.Ident:
+							name = x.Name
+						case *ast.SelectorExpr:
+							name = x.Sel.Name
+						}
+						if name == "ClaudeCodeTool" {
+							reach[typ] = name
+						}
 					case *ast.CallExpr:
 						if sel, ok := n.Fun.(*ast.SelectorExpr); ok && starts[sel.Sel.Name] {
 							reach[typ] = sel.Sel.Name

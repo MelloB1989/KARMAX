@@ -675,6 +675,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	if member := strings.TrimSpace(req.As); member != "" {
 		ctx = connectorkit.WithActor(ctx, member)
+		if circle.Gated() { // a member's turn, whoever carries it here
+			ctx = circle.With(ctx, circle.Circle{Kind: circle.Person, Conversation: "app:member/" + member})
+		}
 	}
 	// The operator asking in the app is a request: journalled before the turn
 	// starts, and continued as a task (the reply then says so) when the turn
@@ -1144,7 +1147,8 @@ func (s *Server) runApproval(ctx context.Context, prompt string) (string, error)
 		return "", errors.New("no agent available")
 	}
 	since := time.Now().Truncate(time.Second)
-	reply, err := ag.Chat(memory.WithSource(ctx, memory.Internal("app")), prompt)
+	// The operator approved it.
+	reply, err := ag.Chat(circle.Own(memory.WithSource(ctx, memory.Internal("app")), circle.ByApp), prompt)
 	ag.ReportTurn(since, reply)
 	return reply, err
 }

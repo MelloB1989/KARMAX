@@ -201,4 +201,7 @@ func TestReview2TheOperatorInAGroupOrOnANewAccount(t *testing.T) {
 	if c := a.circleOf(operatorInGroup(nil)); c.Own() {
 		t.Error("a group listed as the operator's chat is answered by the operator's session")
 	}
+	if s := a.memorySource(operatorInGroup(nil)); s.Operator {
+		t.Error("a group listed as the operator's chat is told what only the operator may be")
+	}
 }

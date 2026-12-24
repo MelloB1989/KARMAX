@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
@@ -308,7 +309,7 @@ func (s *Server) startGraphMaintainer(ctx context.Context) {
 		if err != nil || len(entries) < 2 {
 			return
 		}
-		rctx, cancel := context.WithTimeout(ctx, 150*time.Second)
+		rctx, cancel := context.WithTimeout(circle.Own(ctx, circle.ByUpkeep), 150*time.Second)
 		defer cancel()
 		links := s.generateGraphLinks(rctx, linkEntries(entries))
 		if links == nil {

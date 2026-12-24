@@ -174,7 +174,7 @@ func operatorsWork(t *testing.T, payload map[string]any) map[string]any {
 func TestOnlyKarmaxsOwnEventsAreTheOperatorsWithoutAChat(t *testing.T) {
 	a := &Agent{log: zap.NewNop(), circlesOn: true}
 	for name, evt := range map[string]bus.Event{
-		"a timer":                bus.NewEvent(bus.EventTimerFired, "nexus", map[string]any{"prompt": "check"}),
+		"a timer":                bus.NewEvent(bus.EventTimerFired, "nexus", operatorsWork(t, map[string]any{"prompt": "check"})),
 		"a job":                  bus.NewEvent(bus.EventScheduledJob, "nexus", map[string]any{"job_id": "daily"}),
 		"its own webhook":        bus.NewEvent(bus.EventWebhookFired, "nexus", map[string]any{"route": "ci", "body": "done", bus.PayloadSenderVerified: true}),
 		"a delegation of theirs": bus.NewEvent(bus.EventDelegationDone, "nexus", operatorsWork(t, map[string]any{"job_id": "j1"})),
