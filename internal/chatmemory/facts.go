@@ -67,7 +67,9 @@ Never give a password, key, code to log in, or any other secret.
 
 const noteClaims = noteRules + `
 Answer with ONLY this JSON:
-{"note":"nothing|facts|story|howto","why":"…","keep":"","facts":[{` + shape + `}]}
+{"note":"nothing|facts|story|howto","why":"…","keep":"","facts":[{` + shape + `,"from":[1]}],"dropped":[{"n":2,"why":"…"}]}
+
+The note's sentences are numbered. In from, give the numbers of the sentences each fact comes from. Every sentence that no fact comes from goes in dropped with its number and why it is left out, in a few words: "small talk", "a repeat", "status of work", "a request", "a secret", or another reason.
 
 %[1]sNOTE:
 %[2]s
@@ -112,7 +114,7 @@ func NoteReader(ask func(ctx context.Context, prompt string) (string, error), lo
 			at = time.Now()
 		}
 		head += "WRITTEN: " + at.In(loc).Format("2006-01-02") + "\n"
-		reply, err := ask(ctx, fmt.Sprintf(noteClaims, head, e.Content))
+		reply, err := ask(ctx, fmt.Sprintf(noteClaims, head, memory.Numbered(e.Content)))
 		if err != nil {
 			return memory.Reading{}, err
 		}
@@ -130,7 +132,12 @@ func readNote(reply, note string, at time.Time, loc *time.Location) (out memory.
 		if secret(c) {
 			return memory.Reading{}, nil // the note goes the way of any other, with its secrets masked
 		}
-		out.Claims = append(out.Claims, c.claim(nil, at, loc))
+		cl := c.claim(nil, at, loc)
+		cl.From = c.From
+		out.Claims = append(out.Claims, cl)
+	}
+	for _, d := range got.Dropped {
+		out.Dropped = append(out.Dropped, memory.Dropped{N: d.N, Why: strings.TrimSpace(d.Why)})
 	}
 	switch got.Note {
 	case "nothing":
@@ -188,6 +195,7 @@ type claim struct {
 	Kind   string   `json:"kind"`
 	Until  string   `json:"until"`
 	Keep   string   `json:"keep"`
+	From   []int    `json:"from,omitempty"` // a note's sentences it comes from
 }
 
 var kinds = []memory.Kind{memory.KindStated, memory.KindChanged, memory.KindCorrected, memory.KindDiffers, memory.KindRecalled,
@@ -369,6 +377,8 @@ type answer struct {
 	Why   string  `json:"why"`
 	Keep  string  `json:"keep"`
 	Facts []claim `json:"facts"`
+	// Dropped are a note's sentences that no fact comes from, and why.
+	Dropped []memory.Dropped `json:"dropped,omitempty"`
 }
 
 func parseReply(reply string) (out answer, err error) {
