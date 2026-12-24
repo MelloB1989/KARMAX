@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/memory"
@@ -17,6 +18,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/toolscope"
 	"github.com/MelloB1989/karmax/internal/work"
+	"github.com/MelloB1989/karmax/pkg/karmahelper"
 	"go.uber.org/zap"
 )
 
@@ -395,4 +397,41 @@ func TestAnotherCirclesTurnBeginsWithItsRecord(t *testing.T) {
 	if len(asked) != 1 {
 		t.Fatalf("asked for %q", asked)
 	}
+}
+
+// A session of another circle that fails is never answered on the agent's
+// fallback, the paid API, unless that is allowed.
+func TestAFailedTurnOfAnotherCircleIsNotRunOnTheAPI(t *testing.T) {
+	for _, api := range []bool{false, true} {
+		r := newCircleRig(t, fakeLogin, api)
+		r.host.sup = harness.New(harness.Config{Binary: "/nonexistent/claude", WorkdirRoot: t.TempDir(), MaxLive: 2,
+			Policies: map[string]harness.Policy{circleKind: {TurnTimeout: time.Second}}}, harnessStore{newCircleStore(t)},
+			harness.NewBreaker(0.95, nil), harnessLog{zap.NewNop()}, nil)
+		r.sender.sup = r.host.sup
+		fallback := &countingBrain{}
+		brain := agent.NewHarnessBrain(r.sender, "agent:a", "agent", fallback)
+		_, _, err := brain.ProcessMessageWithheld(turnOf(colleague, "dm", false), "hello", nil, nil)
+		if ran := fallback.n > 0; ran != api {
+			t.Errorf("api_fallback %v: the fallback ran %v (err %v)", api, ran, err)
+		}
+	}
+}
+
+type countingBrain struct {
+	agent.Brain
+	n int
+}
+
+func (b *countingBrain) ProcessMessageWithheld(ctx context.Context, m string, _ []tools.Tool, _ map[string]bool) (string, []karmahelper.ToolCallRecord, error) {
+	b.n++
+	return "from the API", nil, nil
+}
+
+func newCircleStore(t *testing.T) *store.Store {
+	db, err := store.New(filepath.Join(t.TempDir(), "t.db"), zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
 }

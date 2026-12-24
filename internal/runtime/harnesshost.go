@@ -797,7 +797,12 @@ func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (age
 		if !ran {
 			return agent.HarnessTurn{Available: false, Reason: "no session of another circle can run"}, nil
 		}
-		return harnessTurnOf(turn, err)
+		got, err := harnessTurnOf(turn, err)
+		// Not the agent's fallback either, whatever failed: that is the paid
+		// API, allowed only by harness.circles.api_fallback. The turn fails,
+		// and its lane holds it as it does any failed turn.
+		got.NoFallback = !h.circles.api
+		return got, err
 	}
 	turn, err := h.sup.SendWith(ctx, key, kind, text, harness.Options{
 		MCPConfig:    browserMCPConfig(ctx, h.browser, kind),
