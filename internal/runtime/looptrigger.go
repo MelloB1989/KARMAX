@@ -70,7 +70,7 @@ func (rt *KarmaxRuntime) deliverToLoops(ctx context.Context, loops []string, t l
 		}
 	}
 	for _, l := range start {
-		go rt.runLoopDurable(ctx, l, t, 1)
+		rt.startWhenQuiet(ctx, l, t)
 	}
 	return nil
 }

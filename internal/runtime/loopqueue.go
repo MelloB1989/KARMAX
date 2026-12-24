@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -41,12 +42,117 @@ type pendingTriggers struct {
 	mu     sync.Mutex
 	byLoop map[string]map[string]loopkit.Trigger
 	order  map[string][]string
+
+	// quiet holds the conversations waiting to go quiet (startWhenQuiet).
+	quiet map[string]*quietWait
+	clock func() time.Time
+	after func(time.Duration, func()) (stop func())
+}
+
+// quietWait is a conversation that has not gone quiet yet.
+type quietWait struct {
+	first  time.Time
+	latest loopkit.Trigger
+	stop   func()
 }
 
 func newPendingTriggers() *pendingTriggers {
 	return &pendingTriggers{
 		byLoop: make(map[string]map[string]loopkit.Trigger),
 		order:  make(map[string][]string),
+		quiet:  make(map[string]*quietWait),
+		clock:  time.Now,
+		after: func(d time.Duration, f func()) func() {
+			t := time.AfterFunc(d, f)
+			return func() { t.Stop() }
+		},
+	}
+}
+
+// maxLoopQuiet bounds how long a conversation that never goes quiet waits.
+const maxLoopQuiet = time.Minute
+
+// loopQuiet reads KARMAX_COALESCE_LOOPS: how long a chat must be silent before
+// a loop runs for it. Unset, or anything but a positive duration, is off.
+func loopQuiet() time.Duration {
+	d, err := time.ParseDuration(strings.TrimSpace(os.Getenv("KARMAX_COALESCE_LOOPS")))
+	if err != nil || d < 0 {
+		return 0
+	}
+	return d
+}
+
+// startWhenQuiet runs a loop for an event it has recorded. With
+// KARMAX_COALESCE_LOOPS set, a chat's messages wait until the chat has been
+// quiet that long, and one pass answers them: the latest starts it, and
+// finishing it closes the ones before, as when they queue behind a run. The
+// operator's own chat and urgent events do not wait, and take what was waiting
+// with them. While it waits a trigger is pending on disk, so a crash replays it.
+func (rt *KarmaxRuntime) startWhenQuiet(ctx context.Context, l loopkit.Loop, t loopkit.Trigger) {
+	quiet, key := loopQuiet(), conversationOf(t)
+	if quiet == 0 || t.Kind != loopkit.TriggerEvent || strings.HasPrefix(key, "event:") {
+		go rt.runLoopDurable(ctx, l, t, 1)
+		return
+	}
+	run := func(t loopkit.Trigger) {
+		if ctx.Err() != nil {
+			return // stopping: its row is still pending, and the next start replays it
+		}
+		rt.runLoopDurable(ctx, l, t, 1)
+	}
+	if rt.neverWaits(t) {
+		rt.pending.dropQuiet(l.Name, key)
+		go run(t)
+		return
+	}
+	rt.pending.whenQuiet(l.Name, key, t, quiet, run)
+}
+
+// neverWaits reports an event urgent at its source, or from the operator.
+func (rt *KarmaxRuntime) neverWaits(t loopkit.Trigger) bool {
+	if urgent, _ := t.Payload["urgent"].(bool); urgent {
+		return true
+	}
+	chat := payloadString(t.Payload, "channel_id")
+	return chat != "" && rt.isOperatorChat(rt.loopDefaultAgent, chat)
+}
+
+// whenQuiet runs run with the latest trigger once the conversation is quiet,
+// or has waited maxLoopQuiet.
+func (p *pendingTriggers) whenQuiet(loop, key string, t loopkit.Trigger, quiet time.Duration, run func(loopkit.Trigger)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	id, now := loop+"\x00"+key, p.clock()
+	w := p.quiet[id]
+	if w == nil {
+		w = &quietWait{first: now}
+		p.quiet[id] = w
+	} else {
+		w.stop()
+	}
+	w.latest = t
+	wait := quiet
+	if left := w.first.Add(maxLoopQuiet).Sub(now); left < wait {
+		wait = left
+	}
+	w.stop = p.after(wait, func() {
+		p.mu.Lock()
+		if p.quiet[id] != w || w.latest.Payload["event_id"] != t.Payload["event_id"] {
+			p.mu.Unlock()
+			return // a later message took over as this fired
+		}
+		delete(p.quiet, id)
+		p.mu.Unlock()
+		run(t)
+	})
+}
+
+func (p *pendingTriggers) dropQuiet(loop, key string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if w := p.quiet[loop+"\x00"+key]; w != nil {
+		w.stop()
+		delete(p.quiet, loop+"\x00"+key)
 	}
 }
 
