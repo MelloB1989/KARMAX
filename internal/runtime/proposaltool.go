@@ -359,6 +359,7 @@ type operatorAnswer struct {
 	kind    string // of the channel
 	chat    string
 	account string // the KARMAX channel it came in on
+	sender  string // who wrote it, as the channel names them
 	replyTo string // the platform's id of the message it replies to
 	// forwarded is nil when the channel does not say.
 	forwarded *bool
@@ -373,6 +374,7 @@ func messageOf(evt bus.Event) operatorAnswer {
 		return m // the app: no approval is shown in its chat
 	}
 	m.kind, m.chat, m.replyTo, m.account = str("channel_type"), str("channel_id"), str("reply_to_id"), str("karmax_channel_id")
+	m.sender = str("sender_id")
 	if f, ok := evt.Payload[comms.PayloadForwarded].(bool); ok {
 		m.forwarded = &f
 	}

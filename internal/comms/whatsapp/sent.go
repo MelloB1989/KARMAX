@@ -89,7 +89,7 @@ func (w *WhatsAppChannel) SentTo(ctx context.Context, target string, since time.
 	out := make([]comms.SentText, 0, len(sent))
 	for _, m := range sent {
 		if text := strings.TrimSpace(m.Content); text != "" {
-			out = append(out, comms.SentText{Text: text, At: m.Timestamp})
+			out = append(out, comms.SentText{ID: m.ID, Text: text, At: m.Timestamp})
 		}
 	}
 	return out, nil
