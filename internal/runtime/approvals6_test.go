@@ -9,8 +9,8 @@ import (
 )
 
 // A plain yes to the hard floor is refused wherever it was written (in the
-// app's chat, where no approval is shown, as an answer to nothing), and the refusal says that their chat has a message only when one
-// was sent there.
+// app's chat, where no approval is shown, as an answer to nothing), and the
+// refusal says that their chat has a message only when one was sent there.
 func TestAFloorRefusalSaysOnlyWhatWasSent(t *testing.T) {
 	inApp := operatorAnswer{text: "yes", written: time.Now().Add(10 * time.Second), arrived: time.Now().Add(10 * time.Second)}
 	for name, msg := range map[string]operatorAnswer{"whatsapp": yesNow(), "the app": inApp} {

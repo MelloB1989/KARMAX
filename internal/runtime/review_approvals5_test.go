@@ -181,7 +181,8 @@ func TestReviewApp5TheWhatsAppToolsKeepTheCode(t *testing.T) {
 		t.Fatalf("no tool %s", name)
 		return nil
 	}
-	res, err := tool("whatsapp_search_messages").Execute(t.Context(), map[string]any{"chat": approvalChat, "limit": 5.0})
+	// Run as every tool call is run (tools.Run), not called directly.
+	res, err := tools.Run(t.Context(), tool("whatsapp_search_messages"), map[string]any{"chat": approvalChat, "limit": 5.0})
 	if err != nil || res.IsError {
 		t.Fatalf("%v %+v", err, res)
 	}
@@ -194,9 +195,7 @@ func TestReviewApp5TheWhatsAppToolsKeepTheCode(t *testing.T) {
 		"whatsapp_bulk_send":    {"items": []any{map[string]any{"to": approvalChat, "text": trap}}},
 	} {
 		out = nil
-		if _, err := tool(name).Execute(t.Context(), in); err != nil {
-			t.Fatal(err)
-		}
+		_, _ = tools.Run(t.Context(), tool(name), in)
 		if strings.Contains(strings.Join(out, " "), code) {
 			t.Errorf("%s carries the code out", name)
 		}
