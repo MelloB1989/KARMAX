@@ -16,19 +16,23 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/agent"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
+	"go.uber.org/zap"
 )
 
 // The token every Claude session KARMAX starts is given (Server.browserToken)
-// is for the browser tool. These tests hold it to that on every route the
-// server has. The routes are read from the mux itself, so one added later is
+// is for the browser tool and for searching memory. These tests hold it to
+// that on every route the server has. The routes are read from the mux itself, so one added later is
 // covered without anybody adding it here.
 
 const sessionTok = "session-secret"
 
-// routesForASession is everything the session token may reach. Written out
-// again here on purpose: widening browserScopedRoutes has to be said twice.
+// routesForASession is everything the session token may reach whatever it asks
+// there. Written out again here on purpose: widening browserScopedRoutes has
+// to be said twice. Memory search is not in it: the walk asks that route for
+// no search in particular, which is refused (see TestSessionTokenMaySearchMemory).
 var routesForASession = []string{"GET /api/tools", "POST /api/tools/{name}"}
 
 // openRoutes ask nobody for a credential, so no token's scope applies. A new
@@ -42,6 +46,9 @@ var openRoutes = []string{
 	"POST /api/device/pair/code",
 }
 
+// memoriesOfDana is more than one search returns.
+const memoriesOfDana = 40
+
 // newSessionTokenServer is a server with both tokens. If the check under test
 // is broken a real handler may run, so nothing of this machine is in reach.
 func newSessionTokenServer(t *testing.T, full string) *Server {
@@ -52,6 +59,13 @@ func newSessionTokenServer(t *testing.T, full string) *Server {
 	t.Setenv("KARMAX_BROWSER_PATH", filepath.Join(home, "no-browser"))
 	srv := newScopeTestServer(t, full, sessionTok)
 	srv.cfg.Karmax.DataDir = filepath.Join(home, ".karmax")
+	srv.mem = memory.NewFactory(filepath.Join(home, ".karmax", "memory"), srv.store, zap.NewNop())
+	for i := range memoriesOfDana {
+		if err := srv.store.InsertMemoryEntry(store.StoredMemoryEntry{ID: fmt.Sprint("m", i), AgentID: "a", Namespace: "a",
+			Role: "memory", Content: fmt.Sprintf("Dana fact %d", i), Tags: "[]", Importance: 2, CreatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return srv
 }
 
@@ -281,6 +295,51 @@ func TestSessionTokenCannotActAsTheOperator(t *testing.T) {
 	ran.wait(t)
 	if len(ran.prompts) != 1 {
 		t.Fatalf("the approved action ran %d times, want once", len(ran.prompts))
+	}
+}
+
+// A session may search memory, a page of results at a time. The same route
+// without a query lists the whole store, and that stays the operator's.
+func TestSessionTokenMaySearchMemory(t *testing.T) {
+	srv := newSessionTokenServer(t, fullTok)
+	entries := func(out map[string]any) int { l, _ := out["entries"].([]any); return len(l) }
+
+	for query, want := range map[string]int{
+		"limit=25&q=Dana":          sessionSearchLimit,
+		"q=Dana&limit=3":           3,
+		"limit=25&q=nobody+at+all": 0,
+	} {
+		w, out := do(t, srv, "GET", "/api/memory/entries?"+query, sessionTok, nil)
+		if w.Code != http.StatusOK || entries(out) != want {
+			t.Errorf("%s: %d with %d entries, want 200 with %d", query, w.Code, entries(out), want)
+		}
+	}
+	for _, query := range []string{
+		"",
+		"limit=10000",                                // karmax memory export
+		"limit=25", "limit=25&q=", "limit=25&q=+%09", // no query: the newest entries
+		"q=Dana", "q=Dana&limit=", "q=Dana&limit=x", "q=Dana&limit=0", "q=Dana&limit=-1", // the route's own, larger limit
+		"q=Dana&limit=26", "q=Dana&limit=10000",
+		"q=Dana&limit=25&limit=10000", "q=&q=Dana&limit=25", "q=Dana&limit=25;x",
+		"q=Dana&limit=25&agent=b",
+	} {
+		if w, _ := do(t, srv, "GET", "/api/memory/entries?"+query, sessionTok, nil); !refusedAsSession(w) {
+			t.Errorf("%q: %d %s, want it refused", query, w.Code, w.Body)
+		}
+	}
+	for _, c := range []struct{ method, path string }{
+		{"HEAD", "/api/memory/entries?limit=25&q=Dana"},
+		{"DELETE", "/api/memory/entries/m1?limit=25&q=Dana"},
+		{"GET", "/api/memory/tree?limit=25&q=Dana"},
+		{"GET", "/api/memory/graph?limit=25&q=Dana"},
+	} {
+		if w, _ := do(t, srv, c.method, c.path, sessionTok, nil); !refusedAsSession(w) {
+			t.Errorf("%s %s: %d, want it refused", c.method, c.path, w.Code)
+		}
+	}
+	// The operator still lists everything.
+	if w, out := do(t, srv, "GET", "/api/memory/entries?limit=10000", fullTok, nil); w.Code != http.StatusOK || entries(out) != memoriesOfDana {
+		t.Errorf("export with the full token: %d with %d entries, want all %d", w.Code, entries(out), memoriesOfDana)
 	}
 }
 

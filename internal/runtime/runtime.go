@@ -96,7 +96,7 @@ type KarmaxRuntime struct {
 	// loop or a LYZN task — see loophost.go's HarnessWith) call back into this
 	// engine's own local API for `karmax browser ...` without ever holding
 	// the operator's full API token. apiBrowserToken is scoped server-side to
-	// the browser tool only (internal/api's browserScopedTools); both are ""
+	// that and `karmax memory search` (internal/api's browserScopedRoutes); both are ""
 	// when the API server is disabled (cfg.API.Enabled == false).
 	apiBrowserToken string
 	apiBaseURL      string

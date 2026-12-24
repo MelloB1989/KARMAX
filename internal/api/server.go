@@ -329,14 +329,34 @@ const (
 )
 
 // browserScopedRoutes are the only routes a browser-scoped token may use, as
-// the mux patterns they are registered under. auth() refuses it on every other
-// one, so a new route is closed to it until somebody adds the route here. Both
-// of these check the tool against browserScopedTools themselves. Every
-// `karmax browser` command goes through them; /api/browser* is the desktop
-// app's, which holds the full token.
-var browserScopedRoutes = map[string]bool{
-	"GET /api/tools":         true,
-	"POST /api/tools/{name}": true,
+// the mux patterns they are registered under, each with what it may ask there.
+// auth() refuses it on every other one, so a new route is closed to it until
+// somebody adds the route here.
+//
+// Every `karmax browser` command goes through the tool routes, which check the
+// tool against browserScopedTools themselves; /api/browser* is the desktop
+// app's, which holds the full token. The third is `karmax memory search`:
+// every session may read the operator's memory.
+//
+// What a session is told it may run (ClaudeCodeTool's prompt) has to match.
+var browserScopedRoutes = map[string]func(*http.Request) bool{
+	"GET /api/tools":          func(*http.Request) bool { return true },
+	"POST /api/tools/{name}":  func(*http.Request) bool { return true },
+	"GET /api/memory/entries": isMemorySearch,
+}
+
+// sessionSearchLimit is how many memories one search from a session returns:
+// what `karmax memory search` asks for.
+const sessionSearchLimit = 25
+
+// isMemorySearch reports whether a request for the memory entries is a search
+// and no more. Without a query the same route lists the whole store, which is
+// `karmax memory export`; without a limit it uses a larger one of its own.
+func isMemorySearch(r *http.Request) bool {
+	q := r.URL.Query()
+	limit, err := strconv.Atoi(q.Get("limit"))
+	return r.Method == http.MethodGet && len(q) == 2 && len(q["q"]) == 1 && len(q["limit"]) == 1 &&
+		strings.TrimSpace(q.Get("q")) != "" && err == nil && limit > 0 && limit <= sessionSearchLimit
 }
 
 // browserScopedTools is every tool a browser-scoped token may run.
@@ -400,12 +420,12 @@ func scopeFromContext(ctx context.Context) toolScope {
 // sessionTokenRefusal is what a browser-scoped token hears on a route it may
 // not use. The caller is a model that will read it, so it says what the token
 // is for.
-const sessionTokenRefusal = "this token belongs to a session KARMAX started and may only list and run the browser tool; this route needs the operator's own token"
+const sessionTokenRefusal = "a session KARMAX started may only search memory and use the browser tool; this needs the operator"
 
 // auth wraps a handler with bearer-token authentication when a token is set,
 // and tags the request context with which of the two tokens (if either)
 // authenticated it — see toolScope. The browser-scoped token is refused here,
-// for appAuth and chatAuth too, on any route not in browserScopedRoutes.
+// for appAuth and chatAuth too, on anything browserScopedRoutes does not allow.
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.token == "" {
@@ -425,7 +445,7 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 		case hasBearer && s.browserToken != "" && supplied == s.browserToken:
 			// r.Pattern is what the mux matched, never what the caller wrote;
 			// it is empty, and so refused, for a request no mux routed.
-			if !browserScopedRoutes[r.Pattern] {
+			if allows := browserScopedRoutes[r.Pattern]; allows == nil || !allows(r) {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": sessionTokenRefusal})
 				return
 			}

@@ -390,7 +390,9 @@ session for a specific job — read the CLAUDE.md beside this one for what that 
 
 ## Reaching KARMAX
 
-Everything KARMAX can do is a shell call away. There is no API to learn:
+If your prompt lists the karmax commands this session may run, only those work for
+it, and the others named in this file are refused. Otherwise, everything KARMAX
+can do is a shell call away. There is no API to learn:
 
     karmax tool list                     # every tool, with a short description
     karmax tool show <name>              # its parameters: name, type, required, enum

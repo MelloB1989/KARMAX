@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -85,6 +86,11 @@ func apiDo(method, path string, body any, timeout time.Duration) (map[string]any
 	respBody, _ := io.ReadAll(resp.Body)
 	var out map[string]any
 	_ = json.Unmarshal(respBody, &out)
+	if resp.StatusCode == http.StatusForbidden {
+		// Said plainly, and final: the caller may be a model that was given a
+		// narrow token, and no other token is tried for it.
+		return out, fmt.Errorf("this session may not do that: %s", cmp.Or(asStr(out["error"]), "KARMAX refused it"))
+	}
 	if resp.StatusCode >= 300 {
 		if msg, ok := out["error"].(string); ok && msg != "" {
 			return out, fmt.Errorf("%s", msg)
