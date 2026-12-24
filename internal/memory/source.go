@@ -45,6 +45,13 @@ type Source struct {
 	// Audience is who may be told: AudienceOperator, AudienceBoundary or a
 	// conversation key. Empty means AudienceOperator.
 	Audience string `json:"audience,omitempty"`
+	// Told are the people who heard it, by their ids in the directory, and
+	// OpenTo a company whose staff may all read where it was said. Neither is
+	// set while nobody can say who is in the chat. See readers.go.
+	Told   []string `json:"told,omitempty"`
+	OpenTo string   `json:"open_to,omitempty"`
+	// Direct says Person is alone with KARMAX in the chat.
+	Direct bool `json:"direct,omitempty"`
 	// Boundary is the company, or the operator's private life.
 	Boundary  string `json:"boundary,omitempty"`
 	MessageID string `json:"message_id,omitempty"`
@@ -115,6 +122,7 @@ func SourceOf(evt bus.Event) Source {
 	c, ok := bus.ConversationOf(evt)
 	if evt.Kind == bus.EventCommsMessage {
 		s.Chat, s.Person, s.MessageID = str("channel_id"), str("sender_id"), str("message_id")
+		s.Direct = str("audience") == "dm"
 		if !ok && s.Chat != "" {
 			// A channel that does not name its conversation yet: the chat, on
 			// the account that received it, written as comms' envelope does.
@@ -173,6 +181,7 @@ func Narrowest(of ...Source) Source {
 		}
 		out.Refs = slices.DeleteFunc(slices.Clone(out.Refs), func(r string) bool { return !slices.Contains(s.Refs, r) })
 		out.Operator = out.Operator && s.Operator
+		out.Direct = out.Direct && s.Direct
 		out.At = laterOf(out.At, s.At)
 	}
 	return out

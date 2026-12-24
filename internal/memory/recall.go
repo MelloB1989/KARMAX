@@ -58,7 +58,7 @@ func AskerFrom(ctx context.Context) Asker { return SourceFrom(ctx).Asker() }
 // Asker is who an answer to work from this source goes to.
 func (s Source) Asker() Asker {
 	return Asker{Operator: s.Operator, Conversation: s.Conversation, Boundary: s.Boundary,
-		at: Source{Channel: s.Channel, Account: s.Account, Chat: s.Chat, Conversation: s.Conversation}}
+		at: Source{Channel: s.Channel, Account: s.Account, Chat: s.Chat, Conversation: s.Conversation, Person: s.Person, Direct: s.Direct}}
 }
 
 // may reports whether the asker may be told a fact from s.
@@ -125,9 +125,18 @@ func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, err
 	} else {
 		found, err = find(q.Text, k, q.SearchOpts)
 	}
+	f := m.rules()
+	if f.on() {
+		return m.recallFacts(ctx, f, q, who, scopes, found, since, err)
+	}
 	if err != nil || scopes == ScopesOff {
 		return Recalled{Results: found}, err
 	}
+	return m.scoped(ctx, q, who, scopes, found, since)
+}
+
+// scoped applies the rule to what a search found.
+func (m *Manager) scoped(ctx context.Context, q Query, who Asker, scopes Scoping, found []SearchResult, since time.Time) (Recalled, error) {
 	allowed, withheld, err := m.allowed(ctx, found, who)
 	if scopes == ScopesShadow {
 		if err != nil {
@@ -144,6 +153,9 @@ func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, err
 		allowed = allowed[:q.TopK]
 	}
 	if !since.IsZero() {
+		m.mu.Lock()
+		remote := m.remote
+		m.mu.Unlock()
 		aged(allowed, remote.clock()) // after the rule, which knows a fact by its text
 	}
 	return Recalled{Results: allowed, Withheld: withheld, DegradedSince: since}, nil

@@ -28,6 +28,8 @@ type MemoryEntry struct {
 	// Source is where the memory came from. Every writer sets it: see SourceOf,
 	// SourceFrom and Internal. Without one it is the operator's only.
 	Source Source `json:"source,omitzero"`
+	// Supersedes is the document whose value this one took the place of.
+	Supersedes string `json:"supersedes,omitempty"`
 }
 
 type SearchResult struct {

@@ -46,6 +46,8 @@ type Manager struct {
 	reconcileCfg ReconcileConfig
 	deciding     sync.Mutex
 	scopes       Scoping
+	// facts, when on, keeps what people said and what is so. See facts.go.
+	facts *facts
 
 	// replaced are the memories that just changed what they say. See nowSays.
 	replaced map[string]replacement
