@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -154,5 +156,30 @@ func TestAPolicyApprovalIsNotPresentedAsTheOperators(t *testing.T) {
 			t.Fatalf("status %q, want executed", p.Status)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// The app shows what a message had no room for: every approval that waits, and
+// all of its text.
+func TestTheAppGetsEveryPendingApprovalWhole(t *testing.T) {
+	s := newTaskTestServer(t)
+	long := strings.Repeat("Grüße 🙂 ", 5000)
+	for i := range 120 {
+		if err := s.store.CreateProposal(store.StoredProposal{ID: fmt.Sprint("p", i), AgentID: "nexus", Title: "t", Summary: long, ProposedAction: long + "end"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := httptest.NewRecorder()
+	s.handleProposals(w, httptest.NewRequest(http.MethodGet, "/api/proposals?status=pending", nil))
+	var out struct {
+		Proposals []struct{ Summary, Action string }
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || len(out.Proposals) != 120 {
+		t.Fatalf("%d of 120, %v", len(out.Proposals), err)
+	}
+	for _, p := range out.Proposals {
+		if p.Summary != long || p.Action != long+"end" {
+			t.Fatal("cut")
+		}
 	}
 }

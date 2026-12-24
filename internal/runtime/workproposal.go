@@ -183,7 +183,7 @@ func (w *workProposals) ask(ctx context.Context, a api.WorkAsk) (api.WorkAsked, 
 			continue
 		}
 		if open++; was.same(c) {
-			return api.WorkAsked{Proposal: p.ID, Change: p.ProposedAction, Expires: was.expires().Unix()}, nil
+			return api.WorkAsked{Proposal: p.ID, Change: was.change(), Expires: was.expires().Unix()}, nil
 		}
 	}
 	if open >= workAsksAtOne {
@@ -210,7 +210,7 @@ func (w *workProposals) ask(ctx context.Context, a api.WorkAsk) (api.WorkAsked, 
 	}
 	builtin.AnnounceProposal(w.st, p, "high", c.fixed())
 	w.log.Info("work: the operator was asked", zap.String("proposal", p.ID), zap.String("change", p.Title))
-	return api.WorkAsked{Proposal: p.ID, Change: p.ProposedAction, Expires: c.expires().Unix()}, nil
+	return api.WorkAsked{Proposal: p.ID, Change: c.change(), Expires: c.expires().Unix()}, nil
 }
 
 func (w *workProposals) describe(ctx context.Context, a api.WorkAsk) (c workChange, err error) {
@@ -390,7 +390,7 @@ func (w *workProposals) decide(ctx context.Context, evt bus.Event, id, decision,
 		return "", errors.New("the operator's message is older than this proposal, so it does not answer it; show it to them and wait for their next message")
 	}
 	if !c.agrees(in.Text) {
-		return "", fmt.Errorf("the operator's message does not agree to this proposal by its code; ask them to write exactly: yes %s", c.Code)
+		return "", errors.New("the operator's message does not agree to this proposal by its code, which is in the message they got about it; wait for that answer")
 	}
 	if !w.now().Before(c.expires()) {
 		w.lapse(*p)

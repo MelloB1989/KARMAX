@@ -83,7 +83,7 @@ type WorkAsk struct {
 // WorkAsked is the proposal that was made of it, or that was waiting already.
 type WorkAsked struct {
 	Proposal string `json:"proposal"`
-	Change   string `json:"change"` // as the operator is shown it
+	Change   string `json:"change"` // what would happen; how to agree is told to the operator only
 	Expires  int64  `json:"expires"`
 }
 

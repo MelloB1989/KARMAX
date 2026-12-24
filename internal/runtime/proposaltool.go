@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -14,7 +15,6 @@ import (
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
-	"github.com/MelloB1989/karmax/internal/tools/builtin"
 )
 
 // proposalDecideTool approves or rejects a pending approval on the operator's say-so.
@@ -23,6 +23,8 @@ type proposalDecideTool struct {
 	store  *store.Store
 	decide func(id, decision, note, by string) error
 	said   string // the message this turn answers
+	// show sends the operator an approval with the code to answer by, once.
+	show func(store.StoredProposal) error
 	// work decides a change to the record of work, which only this turn's
 	// message can approve (workproposal.go). Nil while the record is off.
 	work func(ctx context.Context, id, decision, note string) (string, error)
@@ -78,21 +80,25 @@ func (t *proposalDecideTool) Execute(ctx context.Context, in map[string]any) (to
 	return tools.SuccessResult(map[string]any{"id": id, "decision": decision, "title": p.Title}), nil
 }
 
-// showed refuses a yes to an approval on the hard floor, or not known to be off
-// it, that the operator was shown a part of only, unless they name its code.
+// showed refuses a yes to an approval that the operator was shown a part of
+// only, or long ago, unless they name its code. They are sent the code; who asks
+// here is not told it.
 func (t *proposalDecideTool) showed(p store.StoredProposal, decision string) error {
-	if decision != "approve" || p.Floor == store.FloorOff {
+	if decision != "approve" || agreesTo(approvalCode(shownEvent(p)), t.said) {
 		return nil
 	}
-	if p.Floor == store.FloorClassified {
-		p.Floor = "" // found out while it was announced, so not in the message
+	need, _, err := needsCode(t.store, p)
+	if err != nil || !need {
+		return err
 	}
-	ev := builtin.ApprovalEvent(p, "")
-	if _, cut := approvalText(ev, mirrorApprovalLimit); !cut || agreesTo(approvalCode(ev), t.said) {
-		return nil
+	const why = "a plain yes does not approve this one: the operator was shown a part of it only, or it is over 30 days old. "
+	if t.show == nil {
+		return errors.New(why + "They can approve it in the app")
 	}
-	return fmt.Errorf("the operator was shown a part of this approval only, so a yes is not enough. Ask them to read the whole text, in the app or here, "+
-		"and then to write exactly: yes %s", approvalCode(ev))
+	if err := t.show(p); err != nil {
+		return fmt.Errorf("%s%w; they can approve it in the app", why, err)
+	}
+	return errors.New(why + "Their chat has a message about it that says what to answer; wait for that answer")
 }
 
 // saidIn is the text of the message a turn answers.
@@ -104,7 +110,14 @@ func saidIn(evt bus.Event) string {
 // proposalListTool reads the approvals KARMAX has asked for. Their titles and
 // summaries are the operator's business, so it is lent like proposal.decide, and
 // also to turns no person's message started (see operatorTurnTools).
-type proposalListTool struct{ store *store.Store }
+type proposalListTool struct {
+	store *store.Store
+	// show is proposalDecideTool's, in the operator's own turns only.
+	show func(store.StoredProposal) error
+}
+
+// showAtOnce is how many approvals one listing sends to the operator again.
+const showAtOnce = 3
 
 func (t *proposalListTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
@@ -150,7 +163,7 @@ func (t *proposalListTool) Execute(_ context.Context, in map[string]any) (tools.
 	if err != nil {
 		return tools.ErrorResult(err), nil
 	}
-	rows := make([]map[string]any, 0, len(found))
+	rows, sent := make([]map[string]any, 0, len(found)), 0
 	for _, p := range found {
 		row := map[string]any{
 			"id": p.ID, "status": p.Status, "title": p.Title, "summary": clipRunes(p.Summary, 300),
@@ -161,6 +174,18 @@ func (t *proposalListTool) Execute(_ context.Context, in map[string]any) (tools.
 		}
 		if p.DecidedAt != nil {
 			row["decided_at"] = p.DecidedAt.Format(time.RFC3339)
+		}
+		if p.Status == "pending" && p.Kind != api.WorkProposal {
+			need, asked, err := needsCode(t.store, p)
+			if err != nil {
+				return tools.ErrorResult(err), nil
+			}
+			if need {
+				row["needs_code"] = "a plain yes does not approve it; the operator answers with the code in the message about it"
+				if !asked && t.show != nil && sent < showAtOnce && t.show(p) == nil {
+					sent++
+				}
+			}
 		}
 		rows = append(rows, row)
 	}
@@ -234,6 +259,9 @@ func (rt *KarmaxRuntime) operatorTurnTools(evt bus.Event) []tools.Tool {
 	list := &proposalListTool{store: rt.store}
 	if isOperatorTurn(evt, rt.isOperatorChat) {
 		decide := &proposalDecideTool{store: rt.store, decide: rt.api.DecideProposal, said: saidIn(evt)}
+		if rt.mirror != nil {
+			decide.show, list.show = rt.mirror.askByCode, rt.mirror.askByCode
+		}
 		if asks := rt.workAsks(); asks != nil {
 			decide.work = func(ctx context.Context, id, decision, note string) (string, error) {
 				return asks.decide(ctx, evt, id, decision, note)

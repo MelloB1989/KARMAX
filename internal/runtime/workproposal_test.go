@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -173,6 +174,10 @@ func TestTheOperatorApprovesAMappingInTheirChat(t *testing.T) {
 		if !strings.Contains(body, must) {
 			t.Errorf("the operator is not shown %q: %s", must, body)
 		}
+	}
+	c, _ := changeOf(*must1(a.rt.store.GetProposal(id)))
+	if _, out := a.post("/api/work/map", `{"ref":"`+mapped+`","boundary":"alpha"}`); c.Code == "" || strings.Contains(fmt.Sprint(out), c.Code) || !strings.Contains(fmt.Sprint(out), "alpha") {
+		t.Errorf("whoever asked is told how to agree: %v", out)
 	}
 	if keep := a.shown[0].Keep; !strings.Contains(keep, "yes ") || !strings.Contains(keep, "lapses") {
 		t.Errorf("how to answer may be cut: %q", keep)
@@ -616,4 +621,11 @@ func TestDismissingAFaultIsAsked(t *testing.T) {
 	if it, err := a.rt.workRecord().Get(a.Context(), f.ID); err != nil || !it.Status.Live() {
 		t.Errorf("%+v %v", it, err)
 	}
+}
+
+func must1[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
 }

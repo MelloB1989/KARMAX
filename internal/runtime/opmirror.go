@@ -59,6 +59,10 @@ type operatorMirror struct {
 	// unknown, which a phone cannot approve).
 	recordFloor func(id string, onFloor bool)
 
+	// db keeps what the operator was shown of an approval. Nil keeps nothing.
+	db     *store.Store
+	asking sync.Mutex // one approval is shown again at a time
+
 	mu       sync.Mutex
 	inFlight map[string]int
 }
@@ -97,7 +101,80 @@ func (m *operatorMirror) handle(ev builtin.MirrorEvent) {
 	if !worth {
 		return
 	}
-	m.deliver(ev.Source, mirrorText(ev))
+	if ev.Kind != builtin.MirrorApproval {
+		m.deliver(ev.Source, mirrorText(ev))
+		return
+	}
+	text, cut := approvalText(ev, mirrorApprovalLimit, false)
+	if m.deliver(ev.Source, text) {
+		m.showed(ev, cut)
+	}
+}
+
+const (
+	// What the operator was shown of an approval, by its id: one of the states
+	// and the code of the text it was.
+	approvalShownGroup = "approval-shown"
+	approvalShownFor   = 365 * 24 * time.Hour
+	approvalWhole      = "whole "
+	approvalByCode     = "code "
+	// approvalOld: after so long a yes has to name what it is to.
+	approvalOld = 30 * 24 * time.Hour
+)
+
+func (m *operatorMirror) showed(ev builtin.MirrorEvent, asksCode bool) {
+	if m.db == nil || ev.ProposalID == "" {
+		return
+	}
+	state := approvalWhole
+	if asksCode {
+		state = approvalByCode
+	}
+	if err := m.db.KVSet(approvalShownGroup, ev.ProposalID, state+approvalCode(ev), approvalShownFor); err != nil {
+		m.log.Warn("could not keep what was shown of an approval; a yes to it will be asked for again by code", zap.String("proposal", ev.ProposalID), zap.Error(err))
+	}
+}
+
+// askByCode shows the operator an approval again, asking for its code. Once:
+// it does nothing when that was done.
+func (m *operatorMirror) askByCode(p store.StoredProposal) error {
+	m.asking.Lock()
+	defer m.asking.Unlock()
+	if need, asked, err := needsCode(m.db, p); err != nil || !need || asked {
+		return err
+	}
+	ev := shownEvent(p)
+	text, _ := approvalText(ev, mirrorApprovalLimit, true)
+	if !m.deliver(ev.Source, text) {
+		return errors.New("it could not be sent to the operator's chat")
+	}
+	m.showed(ev, true)
+	return nil
+}
+
+// shownEvent is a stored approval as it was announced: what was found out about
+// its floor came after that.
+func shownEvent(p store.StoredProposal) builtin.MirrorEvent {
+	if p.Floor == store.FloorClassified || p.Floor == store.FloorOff {
+		p.Floor = ""
+	}
+	return builtin.ApprovalEvent(p, "")
+}
+
+// needsCode reports an approval that a plain yes does not approve, since the
+// operator saw a part of it only or saw it long ago; asked, that they were sent
+// the code. One announced before there was a record of it was cut at
+// mirrorBodyLimit.
+func needsCode(db *store.Store, p store.StoredProposal) (need, asked bool, err error) {
+	state, _, err := db.KVGet(approvalShownGroup, p.ID)
+	if err != nil {
+		return false, false, err
+	}
+	ev := shownEvent(p)
+	code := approvalCode(ev)
+	whole := state == approvalWhole+code || state == "" && len(ev.Body) <= mirrorBodyLimit
+	need = time.Since(p.CreatedAt) > approvalOld || p.Floor != store.FloorOff && !whole
+	return need, state == approvalByCode+code, nil
 }
 
 // routeNotification gives an urgent notification its attention level and
@@ -325,7 +402,7 @@ func (m *operatorMirror) Notifier(push func(target, content string)) func(target
 
 func mirrorText(ev builtin.MirrorEvent) string {
 	if ev.Kind == builtin.MirrorApproval {
-		text, _ := approvalText(ev, mirrorApprovalLimit)
+		text, _ := approvalText(ev, mirrorApprovalLimit, false)
 		return text
 	}
 	text := strings.TrimSpace(ev.Title)
@@ -343,8 +420,9 @@ const cutNote = "CUT: this is not all of it. The full text is in the app."
 // room whatever the limit; the rest of the text is what gives way.
 //
 // Without all of the text in front of them a plain yes agrees to what they did
-// not see, so a cut one asks for the code of the whole text.
-func approvalText(ev builtin.MirrorEvent, limit int) (text string, cut bool) {
+// not see, so a cut one asks for the code of the whole text; byCode asks for it
+// though nothing is cut.
+func approvalText(ev builtin.MirrorEvent, limit int, byCode bool) (text string, cut bool) {
 	title, floor, body := strings.TrimSpace(ev.Title), clipRunes(strings.TrimSpace(ev.Floor), 120), strings.TrimSpace(ev.Body)
 	keep := strings.TrimSpace(ev.Keep)
 	if rest, ok := strings.CutPrefix(body, keep); ok {
@@ -367,6 +445,8 @@ func approvalText(ev builtin.MirrorEvent, limit int) (text string, cut bool) {
 		case keep != "": // it says how
 		case cut:
 			b.WriteString("\nRead it there. Then, to approve it, write exactly: yes " + approvalCode(ev))
+		case byCode:
+			b.WriteString("\nTo approve it, write exactly: yes " + approvalCode(ev))
 		default:
 			b.WriteString("\nReply in this chat to approve or reject it.")
 		}
@@ -422,7 +502,8 @@ func clip(s string, n int) string {
 // installOperatorMirror wires the mirror and re-registers the proactive notifier behind its guard.
 func (rt *KarmaxRuntime) installOperatorMirror(s *store.Store, agentID string, send func(string) error) {
 	m := newOperatorMirror(rt.log.Named("opmirror"), send, rt.decide, rt.policy)
-	m.attention = rt.attention
+	m.attention, m.db = rt.attention, s
+	rt.mirror = m
 	// A proposal the policy clears goes through the operator's own approval
 	// path: decided once (whoever is first), carried out as a turn of the
 	// agent, its outcome recorded on the proposal, its sends reported.

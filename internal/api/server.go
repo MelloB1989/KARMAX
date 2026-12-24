@@ -603,6 +603,9 @@ func (s *Server) handlePushRegister(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleProposals(w http.ResponseWriter, r *http.Request) {
 	status := r.URL.Query().Get("status")
 	limit := 50
+	if status == "pending" {
+		limit = 10000 // what waits for an answer has to be there to be answered
+	}
 	if l := r.URL.Query().Get("limit"); l != "" {
 		if n, err := strconv.Atoi(l); err == nil && n > 0 {
 			limit = n
