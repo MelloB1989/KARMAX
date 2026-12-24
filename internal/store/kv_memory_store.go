@@ -145,12 +145,14 @@ func (s *Store) KVClearGroup(group string) error {
 }
 
 // KVPurgeExpired deletes entries whose TTL has passed and returns how many went.
-// With them go the texts of summed-up turns that are over summarizedKept old.
+// With them go the texts of summed-up turns that are over summarizedKept old,
+// but for those a summary is still to be made again from.
 // Reads already hide expired rows; this just keeps the table from growing.
 func (s *Store) KVPurgeExpired() (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := s.exec(`UPDATE chat_summarized SET content = '', places = '' WHERE at < ? AND content <> ''`, time.Now().Add(-summarizedKept).Unix()); err != nil {
+	if _, err := s.exec(`UPDATE chat_summarized SET content = '', places = '' WHERE at < ? AND content <> ''
+AND NOT EXISTS (SELECT 1 FROM chat_history h WHERE h.id = chat_summarized.summary_id AND h.role = 'system' AND h.content = '')`, time.Now().Add(-summarizedKept).Unix()); err != nil {
 		return 0, err
 	}
 	if _, err := s.exec(`DELETE FROM kv_sources WHERE NOT EXISTS (SELECT 1 FROM kv_memory k WHERE k.grp = kv_sources.grp AND k.key = kv_sources.key)`); err != nil {
