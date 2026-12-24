@@ -273,6 +273,23 @@ func TestMaintenanceKeepsTheSourcesOfWhatIsStillQueued(t *testing.T) {
 	}
 }
 
+// Everything may happen within one step of the clock, or while it is set back.
+func TestALocalSweepDoesNotGoByTheClock(t *testing.T) {
+	r := newOutRig(t)
+	m := NewManager("a", "local", t.TempDir(), r.db, zap.NewNop())
+	t.Cleanup(m.Stop)
+	if err := m.Write(fact("a", "One.")); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.db.AddMemorySources(sourceRows("local", "gone", "Two.", Internal("test"), time.Now().Add(time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	m.Maintain()
+	if n := r.sourceRows(); n != 1 {
+		t.Errorf("%d rows for one fact", n)
+	}
+}
+
 func TestTheLocalStoreDropsTheSourcesOfWhatItForgets(t *testing.T) {
 	r := newOutRig(t)
 	m := NewManager("a", "local", t.TempDir(), r.db, zap.NewNop())

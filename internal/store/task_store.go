@@ -93,6 +93,9 @@ func (s *Store) CreateTask(t Task) (Task, error) {
 	return t, nil
 }
 
+// TaskSessionKey is the session a task has to itself.
+func TaskSessionKey(id string) string { return "task:" + id }
+
 // prepareTask fills what a new task is given by default.
 func prepareTask(t Task) Task {
 	if t.ID == "" {
@@ -105,7 +108,7 @@ func prepareTask(t Task) Task {
 		t.Title = firstLineOf(t.Goal, 120)
 	}
 	if t.SessionKey == "" {
-		t.SessionKey = "task:" + t.ID
+		t.SessionKey = TaskSessionKey(t.ID)
 	}
 	now := time.Now()
 	t.CreatedAt, t.UpdatedAt = now, now

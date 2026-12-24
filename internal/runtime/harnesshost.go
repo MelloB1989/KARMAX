@@ -238,7 +238,8 @@ func harnessEnviron() []string {
 		}
 		out = append(out, kv)
 	}
-	return out
+	// So that the operator's own hooks leave the session alone (karmax work hook).
+	return append(out, "KARMAX_SESSION=1")
 }
 
 func parseDur(s string, def time.Duration) time.Duration {

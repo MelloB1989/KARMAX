@@ -467,7 +467,7 @@ func unionStrings(a, b []string, max int) []string {
 func ToGitLoom(e MemoryEntry, path string, related []string) gitloom.NewMemory {
 	body := strings.TrimSpace(prefixRe.ReplaceAllString(e.Content, ""))
 
-	tags := unionTags(nil, slices.Concat(e.Tags, []string{e.Category}, e.Source.tags()))
+	tags := unionTags(nil, slices.Concat(e.Tags, []string{e.Category}, e.Source.tags(), packTags(e)))
 
 	m := gitloom.NewMemory{
 		Path:       path,
@@ -488,9 +488,7 @@ func ToGitLoom(e MemoryEntry, path string, related []string) gitloom.NewMemory {
 	// Only incidents can expire, and only they should: a task from March is
 	// noise by August, while a fact about a person is not.
 	if e.ExpiresAt != nil && strings.HasPrefix(path, "incidents/") {
-		if d := time.Until(*e.ExpiresAt); d > 0 {
-			m.TTL = fmt.Sprintf("%dd", int(d.Hours()/24)+1)
-		}
+		m.TTL = ttlLeft(*e.ExpiresAt)
 	}
 	return m
 }

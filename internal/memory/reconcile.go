@@ -63,6 +63,8 @@ type Reconciler interface {
 // makes out of date. "merge" also puts it in the old one's place: measured on
 // real memory, that finds the right answer less often (62 to 71% of questions
 // against 81%), so it is for measuring and not for use.
+//
+// With either, a memory written with an end ends then: see endsExactly.
 func ReconcileFromEnv() (on, merge bool) {
 	v := strings.ToLower(strings.TrimSpace(os.Getenv("KARMAX_MEMORY_RECONCILE")))
 	return v == "1" || v == "merge", v == "merge"

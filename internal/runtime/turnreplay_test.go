@@ -27,6 +27,21 @@ func turnFor(t *testing.T, chatID string, startedAt time.Time) store.AgentTurn {
 	}
 }
 
+// saidAt records a message sent to a chat at a time. The store stamps a message
+// with the moment it is saved, to the second, whatever time it is given.
+func saidAt(t *testing.T, db *store.Store, id, chat, text string, at time.Time) {
+	t.Helper()
+	if err := db.SaveChannelMessage(store.StoredChannelMessage{
+		ID: id, ChannelID: chat, ChannelType: "whatsapp", Direction: string(comms.Outbound), Content: text,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB().Exec(`UPDATE channel_messages SET created_at = ? WHERE id = ?`,
+		at.UTC().Format("2006-01-02 15:04:05"), id); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func runtimeWithStore(t *testing.T) *KarmaxRuntime {
 	t.Helper()
 	db, err := store.New(filepath.Join(t.TempDir(), "t.db"), zap.NewNop())
@@ -44,13 +59,7 @@ func TestATurnThatAlreadyRepliedIsNotResumed(t *testing.T) {
 	started := time.Now().Add(-2 * time.Minute)
 	turn := turnFor(t, "919999999999@s.whatsapp.net", started)
 
-	if err := rt.store.SaveChannelMessage(store.StoredChannelMessage{
-		ID: "m1", ChannelID: "919999999999@s.whatsapp.net", ChannelType: "whatsapp",
-		Direction: string(comms.Outbound), Content: "on it — setting that up now",
-		CreatedAt: started.Add(20 * time.Second),
-	}); err != nil {
-		t.Fatal(err)
-	}
+	saidAt(t, rt.store, "m1", "919999999999@s.whatsapp.net", "on it — setting that up now", started.Add(20*time.Second))
 	if !rt.turnAlreadySpoke(turn) {
 		t.Error("a turn that replied before the crash must not be replayed")
 	}
@@ -71,13 +80,7 @@ func TestAnOlderMessageInTheSameChatDoesNotCount(t *testing.T) {
 	started := time.Now()
 	turn := turnFor(t, "919999999999@s.whatsapp.net", started)
 
-	if err := rt.store.SaveChannelMessage(store.StoredChannelMessage{
-		ID: "old", ChannelID: "919999999999@s.whatsapp.net", ChannelType: "whatsapp",
-		Direction: string(comms.Outbound), Content: "yesterday's reply",
-		CreatedAt: started.Add(-3 * time.Hour),
-	}); err != nil {
-		t.Fatal(err)
-	}
+	saidAt(t, rt.store, "old", "919999999999@s.whatsapp.net", "this morning's reply", started.Add(-3*time.Hour))
 	if rt.turnAlreadySpoke(turn) {
 		t.Error("a message sent before this turn began is not evidence this turn spoke")
 	}
