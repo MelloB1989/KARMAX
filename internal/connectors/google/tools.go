@@ -512,7 +512,9 @@ func calendarCreate(ctx context.Context, cr connectorkit.Credentials, in map[str
 	}
 	if err := comms.Guarded(ctx, comms.Outgoing{Service: "gcal", Account: cr.Account, Target: "primary " + strArg(in, "attendees"),
 		Text: summary + "\n" + start + "\n" + end},
-		func(ctx context.Context) error { return do(ctx, cr, http.MethodPost, calendarAPI+"/calendars/primary/events", body, &res) }); err != nil {
+		func(ctx context.Context) error {
+			return do(ctx, cr, http.MethodPost, calendarAPI+"/calendars/primary/events", body, &res)
+		}); err != nil {
 		return nil, err
 	}
 	return map[string]any{"created": true, "id": res.ID, "link": res.HTMLLink, "on": cr.Account}, nil

@@ -1,15 +1,15 @@
 package comms
 
 import (
-	"context"
-	"errors"
-	"fmt"
 	"testing"
 	"time"
+
+	"github.com/MelloB1989/karmax/internal/store"
 )
 
-// A lookup that fails is no answer: the deletion is neither held nor lost,
-// but kept and taken again once the store answers.
+// A lookup that fails is no answer: the deletion is neither held as not
+// arrived nor lost; the message reads as deleted at once, and the deletion
+// is decided once the store answers.
 func TestADeletionWhoseLookupFailsIsTakenAgain(t *testing.T) {
 	ch, s, log := revisionRig(t)
 	deliverAll(t, ch, said("m1", "ana", "pin 1234", time.Minute))
@@ -23,21 +23,22 @@ func TestADeletionWhoseLookupFailsIsTakenAgain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("not acknowledged once kept: %v", err)
 	}
-	if rows, _ := s.KVList(heldGroup); len(rows) != 0 {
-		t.Errorf("a message that is there was held as not arrived: %d", len(rows))
+	if got := storedText(t, s, "m1"); got != "(deleted)" {
+		t.Errorf("readers see %q while the deletion waits", got)
 	}
-	if got := storedText(t, s, "m1"); got != "pin 1234" || len(log.all()) != 0 {
+	if got := rawText(t, s, "m1"); got != "pin 1234" || len(log.all()) != 0 {
 		t.Fatalf("taken while the store failed: %q, told %d", got, len(log.all()))
 	}
+	dueNow(t, s)
 	defaultManager.Load().retryRevisions()
-	if got := storedText(t, s, "m1"); got != "(deleted)" {
+	if got := rawText(t, s, "m1"); got != "(deleted)" {
 		t.Errorf("stored %q after the retry", got)
 	}
 	if n := len(log.all()); n != 1 {
 		t.Errorf("told %d times, want once", n)
 	}
-	if rows, _ := s.KVList(retryGroup); len(rows) != 0 {
-		t.Errorf("%d revisions still kept after they were taken", len(rows))
+	if due, _ := s.DueFates(time.Now().Add(time.Hour).UnixNano(), 10); len(due) != 0 {
+		t.Errorf("%d revisions still waiting after they were taken", len(due))
 	}
 }
 
@@ -89,69 +90,48 @@ func TestAnOlderHeldEditDoesNotReplaceANewer(t *testing.T) {
 	}
 }
 
-// An edit applied by a run that stopped before memory was told is applied
-// and told when it is delivered again, not taken for one that changes
-// nothing.
-func TestAnEditDeliveredAgainAfterACrashIsTold(t *testing.T) {
-	ch, s, log := revisionRig(t)
-	deliverAll(t, ch, said("m1", "ana", "at 4", time.Minute))
-	e := edit("e1", "m1", "ana", "at 5", 2*time.Minute)
-	// What takeEdit leaves when its run stops after applyEdit.
-	if err := s.KVSet(applyingGroup, "acct-a/m1", e.Timestamp.UTC().Format(time.RFC3339Nano), time.Hour); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.BlankChannelMessage("C1", []string{"acct-a/m1"}, "at 5"); err != nil {
-		t.Fatal(err)
-	}
-	deliverAll(t, ch, e)
-	if n := len(log.all()); n != 1 {
-		t.Fatalf("told %d times, want once", n)
-	}
-	if _, found, _ := s.KVGet(applyingGroup, "acct-a/m1"); found {
-		t.Error("still marked as being applied once told")
-	}
-	// An edit that changes nothing, with nothing being applied, stays a no-op.
-	deliverAll(t, ch, edit("e2", "m1", "ana", "at 5", 3*time.Minute))
-	if n := len(log.all()); n != 1 {
-		t.Errorf("a no-op edit was told: %d", n)
-	}
-}
-
-// flakyReviser refuses while down.
-type flakyReviser struct {
-	reviserLog
-	down bool
-}
-
-func (f *flakyReviser) Revise(ctx context.Context, rev Revised) error {
-	if f.down {
-		return errors.New("memory is down")
-	}
-	return f.reviserLog.Revise(ctx, rev)
-}
-
-// An edit memory could not take, and that could not be kept owed either,
-// is not marked done: it is kept and told when taken again.
-func TestAnEditNeitherToldNorOwedIsTakenAgain(t *testing.T) {
+// A run that stopped after an edit was written and before memory was told:
+// the next run tells memory from the queue written with it, once.
+func TestAnEditWrittenButNotToldIsToldAfterARestart(t *testing.T) {
 	ch, s, _ := revisionRig(t)
-	r := &flakyReviser{down: true}
-	defaultManager.Load().SetReviser(r)
-	deliverAll(t, ch, said("m1", "ana", "at 4", time.Minute))
-	full := `CREATE TRIGGER full%s BEFORE %s ON kv_memory WHEN NEW.grp='comms.revisions.owed' BEGIN SELECT RAISE(FAIL,'database or disk is full'); END`
-	for _, op := range []string{"INSERT", "UPDATE"} {
-		if _, err := s.DB().Exec(fmt.Sprintf(full, op, op)); err != nil {
-			t.Fatal(err)
-		}
+	r := &downReviser{down: true}
+	mgr := defaultManager.Load()
+	mgr.SetReviser(r)
+	deliverAll(t, ch, said("m1", "ana", "at 4", time.Minute), edit("e1", "m1", "ana", "at 5", 2*time.Minute))
+	if got := storedText(t, s, "m1"); got != "at 5" {
+		t.Fatalf("stored %q", got)
 	}
-	deliverAll(t, ch, edit("e1", "m1", "ana", "at 5", 2*time.Minute))
-	for _, op := range []string{"INSERT", "UPDATE"} {
-		if _, err := s.DB().Exec("DROP TRIGGER full" + op); err != nil {
-			t.Fatal(err)
-		}
-	}
-	r.down = false
-	defaultManager.Load().retryRevisions()
+	r.set(false)
+	dueNow(t, s)
+	mgr.retryRevisions()
+	mgr.retryRevisions()
 	if got := r.all(); len(got) != 1 || got[0].Text != "at 5" {
 		t.Errorf("told %+v, want the edit once", got)
 	}
+	// Delivered again: nothing more to tell.
+	deliverAll(t, ch, edit("e1", "m1", "ana", "at 5", 2*time.Minute))
+	if n := len(r.all()); n != 1 {
+		t.Errorf("told %d times, want once", n)
+	}
+}
+
+// dueNow makes every waiting revision, and everything memory is owed, due.
+func dueNow(t *testing.T, s *store.Store) {
+	t.Helper()
+	for _, q := range []string{`UPDATE message_fates SET next_at = 1 WHERE next_at > 0`, `UPDATE revision_outbox SET next_at = 0`} {
+		if _, err := s.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// rawText is a message's stored text as it is in the table, whatever its
+// fate says readers see.
+func rawText(t *testing.T, s *store.Store, id string) string {
+	t.Helper()
+	var c string
+	if err := s.DB().QueryRow(`SELECT content FROM channel_messages WHERE id = ?`, "acct-a/"+id).Scan(&c); err != nil {
+		return "<none>"
+	}
+	return c
 }

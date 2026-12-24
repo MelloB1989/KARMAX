@@ -81,6 +81,9 @@ type Manager struct {
 	reviser Reviser // told of edits and deletions (revise.go)
 	run     run     // this process's run, for the send ledger (runs.go)
 
+	unwrittenMu sync.Mutex
+	unwritten   []unwrittenRevision // edits and deletions the store would not take (revise.go)
+
 	unsettledMu sync.Mutex
 	unsettled   map[string]unsettled // sends whose outcome the ledger would not take (once.go)
 	idsOnce     sync.Once
@@ -369,7 +372,7 @@ func (m *Manager) StartAll(ctx context.Context) error {
 	}
 
 	if m.store != nil {
-		go m.owedLoop(ctx)
+		go m.revisionLoop(ctx)
 		if SendOnce() {
 			m.runID() // the run's entry and the ledger's sweep start with the daemon
 		}
@@ -419,31 +422,26 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 					msg.Done(err)
 				}
 			}
-			// An edit or deletion stands only when signed and made by the
-			// message's author or an admin of its room, and in order; one
-			// that came before its message waits for it.
-			// One that cannot be decided or applied yet is kept and taken
-			// again (revise.go); acknowledged only once it is kept.
-			if admitted, err := m.admitRevision(ch, msg); err != nil {
-				done(m.owe(ch, msg, err))
-				continue
-			} else if !admitted {
-				done(nil)
-				continue
-			}
-			if Revisions() && msg.Revision.Kind == RevisionEdited && m.store != nil {
-				if err := m.takeEdit(ch, msg); err != nil {
-					done(m.owe(ch, msg, err))
+			// An edit or deletion is decided against its message's fate and
+			// written with it in one transaction (revise.go). One the store
+			// would not take is kept and taken again, and not acknowledged,
+			// so a provider that delivers again does.
+			revision := msg.Revision.Kind == RevisionEdited || msg.Revision.Kind == RevisionDeleted
+			if Revisions() && m.store != nil && revision && msg.Revision.Of != "" {
+				stands, err := m.takeRevision(ch, msg)
+				if err != nil {
+					m.log.Error("could not write an edit or deletion; it is taken again",
+						zap.String("channel_id", ch.ID()), zap.String("revision_of", msg.Revision.Of), zap.Error(err))
+					m.keepUnwritten(ch, msg)
+					done(err)
 					continue
 				}
-				done(nil)
-				continue
-			}
-			if err := m.applyHeld(ch, &msg); err != nil {
-				m.log.Error("could not apply an early edit or deletion; the provider must deliver the message again",
-					zap.String("channel_id", ch.ID()), zap.String("message_id", msg.ID), zap.Error(err))
-				done(err)
-				continue
+				if !stands {
+					// An edit, or a deletion held, refused or seen before:
+					// nothing more is stored or published.
+					done(nil)
+					continue
+				}
 			}
 			pending := InboundEventID(ch.ID(), msg.ID)
 			wasPending := false
@@ -474,7 +472,7 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 			metaJSON, _ := json.Marshal(msg.Metadata)
 			err := m.storedBefore(msg)
 			if err == nil {
-				err = m.store.SaveChannelMessage(store.StoredChannelMessage{
+				err = m.saveInbound(ch, &msg, store.StoredChannelMessage{
 					// Two accounts in one chat see one message under the
 					// provider's one id; each keeps its own copy.
 					ID:          m.storedMessageID(ch.ID(), msg),
@@ -503,6 +501,13 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 				// what hid this: the operator sees one reply and never learns
 				// the side effects happened twice.
 				if isDuplicateMessage(err) {
+					// What its fate made of it, should it be published now.
+					if err := m.asStored(ch, &msg); err != nil {
+						m.log.Error("could not read a redelivered message's fate; the provider must deliver it again",
+							zap.String("channel_id", ch.ID()), zap.String("message_id", msg.ID), zap.Error(err))
+						done(err)
+						continue
+					}
 					m.log.Info("ignoring a redelivered message",
 						zap.String("channel_id", ch.ID()),
 						zap.String("message_id", msg.ID),
@@ -589,32 +594,18 @@ func revisedContent(msg Message) string {
 }
 
 // forget takes a deleted message's text out of the stored history, on the
-// account that received it, under either row id it may be stored with.
+// account that received it, under either row id it may be stored with. With
+// KARMAX_COMMS_REVISIONS=1 its fate did that already (revise.go).
 func (m *Manager) forget(ch Channel, msg Message) error {
-	if m.store == nil || msg.Revision.Of == "" {
+	if m.store == nil || msg.Revision.Of == "" || Revisions() {
 		return nil
 	}
-	if err := m.blank(ch, msg); err != nil {
+	err := m.store.BlankChannelMessage(msg.ChannelID, rowIDs(ch, msg.Revision.Of), deletedText)
+	if err != nil {
 		m.log.Error("could not take a deleted message out of the history",
 			zap.String("channel_id", ch.ID()), zap.String("message_id", msg.Revision.Of), zap.Error(err))
-		if Revisions() && msg.Revision.Of != msg.ID {
-			return m.owe(ch, msg, err)
-		}
-		return err
 	}
-	return nil
-}
-
-// blank empties a deleted message's stored text, then tells the Reviser.
-func (m *Manager) blank(ch Channel, msg Message) error {
-	err := m.store.BlankChannelMessage(msg.ChannelID, []string{ch.ID() + "/" + msg.Revision.Of, msg.Revision.Of}, "(deleted)")
-	if err != nil {
-		return err
-	}
-	if msg.Revision.Of != msg.ID { // a message deleted before it came was told of then (applyHeld)
-		return m.revised(ch, msg)
-	}
-	return nil
+	return err
 }
 
 // storedMessageID is the row id of an inbound message: the provider's id on

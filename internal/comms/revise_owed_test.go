@@ -63,7 +63,7 @@ func TestDeletingAnOlderMessage(t *testing.T) {
 	if _, err := s.DB().Exec(`UPDATE channel_messages SET created_at = '2026-01-01 00:00:00'`); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < revisionLookback+5; i++ {
+	for i := 0; i < 205; i++ {
 		if err := s.SaveChannelMessage(store.StoredChannelMessage{ID: fmt.Sprintf("acct-a/x%d", i), ChannelID: "C1",
 			SenderID: "raj", Direction: string(Inbound), Content: "chatter"}); err != nil {
 			t.Fatal(err)
@@ -112,12 +112,14 @@ func TestADeletionWhileMemoryIsDown(t *testing.T) {
 		if again == "redelivered" {
 			deliverAll(t, ch, deletion("d1", "m1", "ana", 2*time.Minute))
 		} else {
-			mgr.retryOwed()
+			dueNow(t, mgr.store)
+			mgr.retryRevisions()
 		}
 		if got := r.all(); len(got) != 1 || got[0].Kind != RevisionDeleted {
 			t.Errorf("%s: reviser told %+v, want the deletion", again, got)
 		}
-		mgr.retryOwed()
+		dueNow(t, mgr.store)
+		mgr.retryRevisions()
 		deliverAll(t, ch, deletion("d1", "m1", "ana", 2*time.Minute))
 		if got := r.all(); len(got) != 1 {
 			t.Errorf("%s: reviser told %d times, want once", again, len(got))
@@ -125,8 +127,9 @@ func TestADeletionWhileMemoryIsDown(t *testing.T) {
 	}
 }
 
-// Durable ack on: blanking the message fails once; the deletion is kept,
-// acknowledged, and applied when it is taken again.
+// Durable ack on: blanking the message fails once. The message reads as
+// deleted at once, the deletion is acknowledged, and its words are blanked
+// when it is decided again.
 func TestADeletionRedeliveredAfterAFullDisk(t *testing.T) {
 	t.Setenv("KARMAX_COMMS_REVISIONS", "1")
 	chs, s, _ := accountsManager(t, true, "acct-a")
@@ -138,14 +141,15 @@ func TestADeletionRedeliveredAfterAFullDisk(t *testing.T) {
 	if err := handledBy(ch, deletion("d1", "m1", "ana", 2*time.Minute)); err != nil {
 		t.Errorf("acknowledged only once kept, and it was kept: %v", err)
 	}
-	if rows, _ := s.KVList(retryGroup); len(rows) != 1 {
-		t.Fatalf("a deletion that failed is kept %d times, want once", len(rows))
+	if got := storedText(t, s, "m1"); got != "(deleted)" {
+		t.Errorf("readers see %q while the deletion waits", got)
 	}
 	if _, err := s.DB().Exec("DROP TRIGGER full"); err != nil {
 		t.Fatal(err)
 	}
+	dueNow(t, s)
 	defaultManager.Load().retryRevisions()
-	if got := storedText(t, s, "m1"); got != "(deleted)" {
+	if got := rawText(t, s, "m1"); got != "(deleted)" {
 		t.Errorf("the deleted text is still kept: %q", got)
 	}
 }
