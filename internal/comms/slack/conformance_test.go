@@ -53,6 +53,10 @@ func socketEvent(c *Channel, it commstest.Item) slackevents.EventsAPIEvent {
 		User: user, Text: text, Channel: it.Chat, ChannelType: typ, TimeStamp: it.ID, ThreadTimeStamp: it.Thread,
 	}
 	switch {
+	case it.File != "":
+		ev.SubType = "file_share"
+		ev.Message = &slack.Msg{User: user, Text: text, Timestamp: it.ID,
+			Files: []slack.File{{ID: "F1", Name: it.File, Mimetype: "application/octet-stream"}}}
 	case it.Edits != "":
 		ev = &slackevents.MessageEvent{SubType: "message_changed", Channel: it.Chat, ChannelType: typ, TimeStamp: it.ID,
 			Message: &slack.Msg{User: user, Text: text, Timestamp: it.Edits}}
@@ -120,7 +124,7 @@ func TestSlackAppConforms(t *testing.T) {
 		comms.CapAudience:        comms.Supported(),
 		comms.CapUnknownAudience: comms.Supported(),
 		comms.CapFullInbox:       comms.Supported(),
-		comms.CapAttachments:     comms.Unsupported("a file without text is dropped"),
+		comms.CapAttachments:     comms.Supported(),
 		comms.CapRevisions:       comms.Supported(),
 		comms.CapRedelivery:      comms.Supported(),
 		comms.CapDurableAck:      comms.Supported(),
@@ -164,5 +168,21 @@ func TestAnEditIsDroppedUnlessRevisionsAreOn(t *testing.T) {
 	c.handleEvent(context.Background(), socketEvent(c, it))
 	if len(c.inbox) != 0 {
 		t.Fatal("an edit was passed on with revisions off")
+	}
+}
+
+// Post hands the item to the socket pump while handle answers for the
+// manager; accepted is an acknowledgement to Slack.
+func (*fakeSocket) Post(t *testing.T, it commstest.Item, handle func(comms.Message)) bool {
+	c := newSuiteChannel(it.Account)
+	acked := make(chan struct{}, 1)
+	c.ackHook = func(socketmode.Request) { acked <- struct{}{} }
+	go func() { handle(<-c.inbox) }()
+	c.handleDurably(context.Background(), socketEvent(c, it), &socketmode.Request{EnvelopeID: "env-" + it.ID})
+	select {
+	case <-acked:
+		return true
+	case <-time.After(300 * time.Millisecond):
+		return false
 	}
 }

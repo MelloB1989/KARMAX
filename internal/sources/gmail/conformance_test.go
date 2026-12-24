@@ -1,6 +1,7 @@
 package gmail
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -20,11 +21,31 @@ func (p fakeMailbox) Deliver(t *testing.T, it commstest.Item) (comms.InboundMess
 	return comms.InboundFromEvent(e.BusEvent("agent"))
 }
 
-func (fakeMailbox) Event(t *testing.T, it commstest.Item) (sources.Event, bool) {
+func (p fakeMailbox) Event(t *testing.T, it commstest.Item) (sources.Event, bool) {
 	t.Helper()
-	me := it.Account + "@example.com"
+	me, m := p.mail(it)
 	w := New(Config{}, nil, nil, sources.Seen{})
-	h := []Header{{Name: "From", Value: it.Sender + "@example.com"}, {Name: "Subject", Value: it.Text}}
+	return w.event(me, map[string]bool{me: true}, m, it.Thread != ""), true
+}
+
+// Poll runs the watcher's own handling of one mail it listed, with its seen
+// list and publish.
+func (p fakeMailbox) Poll(t *testing.T, seen sources.Seen, it commstest.Item, publish func(sources.Event) error) error {
+	me, m := p.mail(it)
+	m.ThreadID = m.ID // a thread's first mail: nothing to read about the thread
+	w := New(Config{}, nil, nil, seen)
+	res := Result{Skipped: map[string]int{}}
+	return w.consider(context.Background(), me, State{}, map[string]bool{me: true}, m, &res, publish)
+}
+
+// mail is the item as the Gmail API lists it, and the account's address.
+func (fakeMailbox) mail(it commstest.Item) (string, Message) {
+	me := it.Account + "@example.com"
+	from := it.Sender + "@example.com"
+	if it.FromUs {
+		from = me
+	}
+	h := []Header{{Name: "From", Value: from}, {Name: "Subject", Value: it.Text}}
 	switch {
 	case it.Audience == comms.AudienceDM:
 		h = append(h, Header{Name: "To", Value: me})
@@ -37,11 +58,11 @@ func (fakeMailbox) Event(t *testing.T, it commstest.Item) (sources.Event, bool) 
 	if it.Thread != "" {
 		thread = it.Thread
 	}
-	m := Message{ID: it.ID, ThreadID: thread, Snippet: it.Text, At: time.Unix(1, 0), Headers: h}
+	m := Message{ID: it.ID, ThreadID: thread, Snippet: it.Text, At: time.Unix(1, 0), Headers: h, Labels: []string{"INBOX", "UNREAD"}}
 	if it.File != "" {
 		m.Attachments = []string{it.File}
 	}
-	return w.event(me, map[string]bool{me: true}, m, it.Thread != ""), true
+	return me, m
 }
 
 func TestGmailSourceConforms(t *testing.T) {
@@ -53,7 +74,7 @@ func TestGmailSourceConforms(t *testing.T) {
 		comms.CapAttachments:     comms.Supported(),
 		comms.CapDurableAck:      comms.Supported(),
 		comms.CapOrdering:        comms.Supported(),
-		comms.CapNoSelfTurn:      comms.Unsupported("the own-mail filter is in the poll, which the suite cannot drive yet"),
+		comms.CapNoSelfTurn:      comms.Supported(),
 		comms.CapFullInbox:       comms.Unsupported(sources.NoInbox),
 		comms.CapRevisions:       comms.Unsupported("the cursor is by creation time, so an edit or withdrawal is never seen"),
 	}, sources.ReadOnly))
