@@ -94,7 +94,7 @@ func (l *lanes) sentDuring(batchID string, started time.Time) ([]store.StoredCha
 			theirs[k]--
 			continue
 		}
-		if comms.IsAnswerProducer(r.SenderID) && strings.TrimSpace(r.Content) != ackMessage {
+		if comms.IsAnswerProducer(r.SenderID) && !lateEcho(r, started) && strings.TrimSpace(r.Content) != ackMessage {
 			out = append(out, r)
 		}
 	}

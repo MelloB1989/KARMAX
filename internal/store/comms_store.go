@@ -81,12 +81,23 @@ func (s *Store) UpdateChannelStatus(id, status string) error {
 	return nil
 }
 
+// SaveChannelMessage records a message, as of now unless it says when.
 func (s *Store) SaveChannelMessage(msg StoredChannelMessage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	_, err := s.exec(`INSERT INTO channel_messages (id, channel_id, channel_type, sender_id, sender_name, direction, content, reply_to_id, metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		msg.ID, msg.ChannelID, msg.ChannelType, msg.SenderID, msg.SenderName, msg.Direction, msg.Content, msg.ReplyToID, msg.Metadata)
+	cols, marks := "", ""
+	args := []any{msg.ID, msg.ChannelID, msg.ChannelType, msg.SenderID, msg.SenderName, msg.Direction, msg.Content, msg.ReplyToID, msg.Metadata}
+	if !msg.CreatedAt.IsZero() {
+		at := msg.CreatedAt.UTC().Truncate(time.Second)
+		cols, marks = ", created_at", ", ?"
+		if s.Kind() == SQLite {
+			args = append(args, at.Format(time.DateTime)) // as datetime('now') writes it: times are compared as text
+		} else {
+			args = append(args, at)
+		}
+	}
+	_, err := s.exec(`INSERT INTO channel_messages (id, channel_id, channel_type, sender_id, sender_name, direction, content, reply_to_id, metadata`+cols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?`+marks+`)`, args...)
 	if err != nil {
 		return fmt.Errorf("save channel message: %w", err)
 	}

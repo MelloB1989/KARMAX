@@ -1516,7 +1516,7 @@ func (a *Agent) repliedSince(target string, since time.Time, older map[string]bo
 		if !strings.EqualFold(r.Direction, "outbound") {
 			continue
 		}
-		if r.CreatedAt.Before(since) || older[r.ID] {
+		if r.CreatedAt.Before(since) || older[r.ID] || lateEcho(r, since) {
 			continue
 		}
 		if strings.TrimSpace(r.Content) == ackMessage {
@@ -1531,6 +1531,14 @@ func (a *Agent) repliedSince(target string, since time.Time, older map[string]bo
 		return true
 	}
 	return false
+}
+
+// lateEcho reports a send known only by its echo, made in the second a turn
+// began. Its row is written seconds after it, so it was not there to be seen
+// when the turn began, and no turn thinks and sends within that second: it is
+// the turn before's.
+func lateEcho(r store.StoredChannelMessage, began time.Time) bool {
+	return r.SenderID == comms.ProducerWacli && r.CreatedAt.Unix() <= began.Unix()
 }
 
 // commsSendShellCall reports whether a tool record is a harness shell call that
