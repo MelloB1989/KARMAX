@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/MelloB1989/karmax/internal/store"
 )
 
 // A "yes" to one message and a "yes" to another are two sends: the sweep
@@ -33,6 +35,20 @@ func TestTheSweepTellsTwoRepliesApart(t *testing.T) {
 	rows, _ := s.KVList(sendsGroup)
 	if r := mustRecord(t, rows[0].Value); r.State == SendSent {
 		t.Errorf("the reply to A was taken for sent: %+v", r)
+	}
+	// The reply to B the provider has, by its key: settled, not told.
+	if err := s.KVDelete(sendsGroup, rows[0].Key); err != nil {
+		t.Fatal(err)
+	}
+	unknownSend(t, a, Outgoing{Service: "whatsapp", Account: "wa", Target: "C1", Key: "B", Text: "yes"})
+	pastTheWire(t, s)
+	a.SweepUnknown()
+	rows, _ = s.KVList(sendsGroup)
+	if r := mustRecord(t, rows[0].Value); r.State != SendSent {
+		t.Errorf("the reply to B, which the provider has by its key, is %s", r.State)
+	}
+	if n := len(op.sentSnapshot()); n != 1 {
+		t.Errorf("told of the reply to B, which the provider has: %d notices", n)
 	}
 }
 
@@ -69,22 +85,39 @@ func (k *keyedChecked) SentSinceKeyed(_ context.Context, _, key, _ string, _ tim
 	return k.sent[key], nil
 }
 
-// Two live runs sweeping at once tell the operator once.
+// Two live runs sweeping at once tell the operator once: the second sweeps
+// while the first is telling.
 func TestTwoSweepsTellOnce(t *testing.T) {
 	a, b, _ := twoRuns(t)
-	opA, opB := operatorOf(t, a), operatorOf(t, b)
+	slow := &slowOperator{fakeChannel: newFakeChannel("op", "slack"), in: make(chan struct{}), out: make(chan struct{})}
+	if err := a.Register(slow, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	a.SetOperatorChats("op", []string{"D0123456789"})
+	opB := operatorOf(t, b)
 	unknownSend(t, a, owed)
 	var wg sync.WaitGroup
-	for _, m := range []*Manager{a, b} {
-		wg.Add(1)
-		go func(m *Manager) { defer wg.Done(); m.SweepUnknown() }(m)
-	}
-	wg.Wait()
-	a.SweepUnknown()
+	wg.Add(1)
+	go func() { defer wg.Done(); a.SweepUnknown() }()
+	<-slow.in
 	b.SweepUnknown()
-	if n := len(opA.sentSnapshot()) + len(opB.sentSnapshot()); n != 1 {
+	close(slow.out)
+	wg.Wait()
+	if n := len(slow.sentSnapshot()) + len(opB.sentSnapshot()); n != 1 {
 		t.Errorf("told %d times, want once", n)
 	}
+}
+
+// slowOperator holds its first send until told to go on.
+type slowOperator struct {
+	*fakeChannel
+	once    sync.Once
+	in, out chan struct{}
+}
+
+func (s *slowOperator) Send(ctx context.Context, target, text string) error {
+	s.once.Do(func() { close(s.in); <-s.out })
+	return s.fakeChannel.Send(ctx, target, text)
 }
 
 // A repeat asked for goes out; an unasked double is held, and its refusal
@@ -100,7 +133,7 @@ func TestARepeatAskedForGoesOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := send(context.Background())
-	if !errors.Is(err, ErrDuplicateSend) || !strings.Contains(err.Error(), "repeat") {
+	if !errors.Is(err, ErrDuplicateSend) || !strings.Contains(err.Error(), "repeat: true") {
 		t.Fatalf("an unasked double: %v", err)
 	}
 	if err := send(WithRepeat(context.Background())); err != nil {
@@ -192,5 +225,22 @@ func TestAGuardedSendThatPausesIsCheckedAtTheWire(t *testing.T) {
 	})
 	if sent != 0 || !errors.Is(err, ErrDuplicateSend) {
 		t.Errorf("sent %d times, err %v; want none and ErrDuplicateSend", sent, err)
+	}
+}
+
+// A message just said in the chat's history is a double unless asked for
+// again; the refusal says how.
+func TestARepeatOfWhatWasJustSaid(t *testing.T) {
+	a, _, s := twoRuns(t)
+	if err := s.SaveChannelMessage(store.StoredChannelMessage{ID: "out-1", ChannelID: "spaces/A", ChannelType: "gchat",
+		Direction: string(Outbound), Content: owed.Text}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := a.Begin(context.Background(), owed)
+	if !errors.Is(err, ErrDuplicateSend) || !strings.Contains(err.Error(), "repeat: true") {
+		t.Fatalf("an unasked double: %v", err)
+	}
+	if _, err := a.Begin(WithRepeat(context.Background()), owed); err != nil {
+		t.Errorf("a repeat asked for: %v", err)
 	}
 }
