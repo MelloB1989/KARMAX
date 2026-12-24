@@ -51,7 +51,11 @@ func TestTheSpendIsShownByDayAndInDoctor(t *testing.T) {
 	answer.Limits = jevgate.Limits{}
 	has(doctor(), "FAIL, down since", jevgate.NoCredits, "no daily limit")
 	t.Setenv("KARMAX_JEV_DAILY", "lots")
-	has(doctor(), "lots", "2000 calls a day until then")
+	// switches-same: an unread value is no limit, and never shown.
+	if got := doctor(); strings.Contains(got, "lots") {
+		t.Errorf("the doctor shows the value: %s", got)
+	}
+	has(doctor(), "KARMAX_JEV_DAILY is set to a value it does not know", "no daily limit until then")
 	srv.Close()
 	has(doctor(), "not known")
 }

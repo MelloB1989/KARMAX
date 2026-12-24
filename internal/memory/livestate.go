@@ -35,7 +35,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -45,16 +44,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/switches"
 	"github.com/MelloB1989/karmax/internal/work"
 )
 
 // LiveFromEnv reports KARMAX_MEMORY_LIVE. Unset is off: reads are as before.
 func LiveFromEnv() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("KARMAX_MEMORY_LIVE"))) {
-	case "1", "on", "true":
-		return true
-	}
-	return false
+	return switches.On("KARMAX_MEMORY_LIVE")
 }
 
 // The limits of one read: lines, characters (about 4 to a token), and refs

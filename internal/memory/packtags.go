@@ -1,8 +1,9 @@
 package memory
 
 import (
-	"os"
 	"strings"
+
+	"github.com/MelloB1989/karmax/internal/switches"
 )
 
 // TagPinned marks a pinned memory, for a reader that finds memories by tag: no
@@ -12,7 +13,7 @@ const TagPinned = "pinned"
 // packTags are the tags a pack finds a memory by (internal/pack): its work, its
 // repository and its pin. None until packs are on.
 func packTags(e MemoryEntry) []string {
-	if strings.TrimSpace(os.Getenv("KARMAX_MEMORY_PACK")) != "1" {
+	if !switches.On("KARMAX_MEMORY_PACK") {
 		return nil
 	}
 	out := append([]string(nil), e.Source.tags()...)

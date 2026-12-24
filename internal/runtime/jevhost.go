@@ -17,7 +17,7 @@ func (rt *KarmaxRuntime) openReflex() (err error) {
 	log := rt.log.Named("reflex")
 	limits, err := jevgate.LimitsFromEnv()
 	if err != nil {
-		log.Error("KARMAX_JEV_DAILY cannot be read; a safe limit holds until it is put right", zap.Int64("calls_a_day", limits.Calls), zap.Error(err))
+		log.Error("KARMAX_JEV_DAILY cannot be read; there is no daily limit until it is put right", zap.Error(err))
 	}
 	rt.jev = jevgate.New(rt.store, jevgate.Options{Limits: limits, Tell: rt.tellOutage, Log: log,
 		Heard: func(err error) { selfcare.Called(decisionModel, err) }})
@@ -32,11 +32,11 @@ const jevLimitTitle = "KARMAX_JEV_DAILY cannot be read"
 
 // sayJevLimit tells the operator of a daily limit they wrote that is not kept.
 func (rt *KarmaxRuntime) sayJevLimit() {
-	limits, err := jevgate.LimitsFromEnv()
+	_, err := jevgate.LimitsFromEnv()
 	if err == nil {
 		return
 	}
-	if err := rt.tellOperator(jevLimitTitle, fmt.Sprintf("%v. Until then the limit is %d calls a day.", err, limits.Calls)); err != nil {
+	if err := rt.tellOperator(jevLimitTitle, fmt.Sprintf("%v. Until then there is no daily limit.", err)); err != nil {
 		rt.log.Error("could not tell the operator that KARMAX_JEV_DAILY cannot be read", zap.Error(err))
 	}
 }

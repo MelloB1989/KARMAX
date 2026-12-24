@@ -17,20 +17,17 @@ package jevgate
 import (
 	"context"
 	"errors"
-	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karma/ai/jev"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/switches"
 	"go.uber.org/zap"
 )
 
@@ -73,35 +70,22 @@ type Limits struct {
 
 func (l Limits) set() bool { return l.None || l.Calls > 0 || l.Tokens > 0 }
 
-// safeLimits screens an ordinary day's events and costs well under a dollar.
-var safeLimits = Limits{Calls: 2000}
-
-// LimitsFromEnv reads KARMAX_JEV_DAILY: "5000" calls, "5000,20000000" calls and
-// tokens, or ",20000000" tokens only. Unset is no limit, and 0 allows no call.
-// What cannot be read is an error and safeLimits: whoever wrote it wanted a
-// limit.
+// LimitsFromEnv reads KARMAX_JEV_DAILY (internal/switches): "5000" calls,
+// "5000,20000000" calls and tokens, or ",20000000" tokens only. Unset is no
+// limit, and 0 allows no call. What cannot be read is no limit too, and an
+// error that names the switch but not its value.
 func LimitsFromEnv() (l Limits, err error) {
-	v := strings.TrimSpace(os.Getenv("KARMAX_JEV_DAILY"))
-	if v == "" {
-		return l, nil
+	if w := switches.Warning("KARMAX_JEV_DAILY"); w != "" {
+		return l, errors.New(w)
 	}
-	bad := fmt.Errorf("KARMAX_JEV_DAILY is %q; write how many calls a day, or calls,tokens (0 for none), or leave it unset for no limit", v)
-	calls, tokens, both := strings.Cut(v, ",")
-	if both && strings.TrimSpace(calls+tokens) == "" {
-		return safeLimits, bad
-	}
+	calls, tokens := switches.Limit("KARMAX_JEV_DAILY")
 	for _, f := range []struct {
-		s  string
+		n  int64
 		to *int64
 	}{{calls, &l.Calls}, {tokens, &l.Tokens}} {
-		if f.s = strings.TrimSpace(f.s); f.s == "" {
-			continue
+		if f.n >= 0 {
+			*f.to, l.None = f.n, l.None || f.n == 0
 		}
-		n, err := strconv.ParseInt(strings.ReplaceAll(f.s, "_", ""), 10, 64)
-		if err != nil || n < 0 {
-			return safeLimits, bad
-		}
-		*f.to, l.None = n, l.None || n == 0
 	}
 	return l, nil
 }

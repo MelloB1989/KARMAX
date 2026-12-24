@@ -7,7 +7,7 @@ import (
 )
 
 func TestThePromptIsAddedOnlyWhenSwitchedOn(t *testing.T) {
-	for _, v := range []string{"", "0", "on", "true"} {
+	for _, v := range []string{"", "0", "off", "maybe"} { // switches-same: on and true are on
 		t.Setenv("KARMAX_SELFCHECK", v)
 		for _, p := range []string{"", "You are X.\n"} {
 			if got := AppendPrompt(p); got != p {

@@ -2,11 +2,11 @@ package memory
 
 import (
 	"context"
-	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/MelloB1989/karmax/internal/switches"
 	"github.com/MelloB1989/karmax/internal/withheld"
 	"go.uber.org/zap"
 )
@@ -43,11 +43,7 @@ const (
 
 // FindFromEnv reports whether KARMAX_MEMORY_FIND is on.
 func FindFromEnv() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("KARMAX_MEMORY_FIND"))) {
-	case "1", "on", "true", "yes":
-		return true
-	}
-	return false
+	return switches.On("KARMAX_MEMORY_FIND")
 }
 
 // startFind starts the find index of a namespace held in GitLoom. Called with

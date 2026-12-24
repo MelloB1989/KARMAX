@@ -1,15 +1,13 @@
 package agent
 
 import (
-	"fmt"
-	"os"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/switches"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
@@ -36,17 +34,12 @@ func LaneShadowFromEnv() (*LaneConfig, error) {
 	return laneConfig("KARMAX_COALESCE_SHADOW")
 }
 
+// laneConfig reads a lane switch (internal/switches): a quiet time, or off
+// (nil). A value it does not know is off, and named once at start.
 func laneConfig(name string) (*LaneConfig, error) {
-	raw := strings.TrimSpace(os.Getenv(name))
-	if raw == "" {
+	d := switches.Duration(name)
+	if d <= 0 {
 		return nil, nil
-	}
-	d, err := time.ParseDuration(raw)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", name, err)
-	}
-	if d < 0 {
-		return nil, fmt.Errorf("%s: %s is negative", name, raw)
 	}
 	return &LaneConfig{Quiet: d, MaxWait: max(laneMaxWait, d)}, nil
 }

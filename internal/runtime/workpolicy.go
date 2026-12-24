@@ -1,10 +1,7 @@
 package runtime
 
 import (
-	"strconv"
-	"strings"
-	"time"
-
+	"github.com/MelloB1989/karmax/internal/switches"
 	"github.com/MelloB1989/karmax/internal/workroute"
 )
 
@@ -27,46 +24,23 @@ import (
 func workPolicy(get func(string) string) (p workroute.Policy, unread []string) {
 	p = workroute.Tuned
 	p.NoAskSystem = true
-	on := func(name string, to *bool) {
-		switch v := strings.ToLower(strings.TrimSpace(get(name))); v {
-		case "":
-		case "on", "1", "true", "yes":
-			*to = true
-		case "off", "0", "false", "no":
-			*to = false
-		default:
-			unread = append(unread, name)
+	env := switches.Env(get)
+	for _, n := range []string{"KARMAX_WORK_CONTEXT", "KARMAX_WORK_CHAT_TEXT", "KARMAX_WORK_QUOTE_FACT", "KARMAX_WORK_NO_ASK_SYSTEM",
+		"KARMAX_WORK_UNSURE", "KARMAX_WORK_OLD", "KARMAX_WORK_STICKY", "KARMAX_WORK_CANDIDATES"} {
+		if !env.Known(n) {
+			unread = append(unread, n)
 		}
 	}
-	on("KARMAX_WORK_CONTEXT", &p.Context)
-	on("KARMAX_WORK_CHAT_TEXT", &p.ChatText)
-	on("KARMAX_WORK_QUOTE_FACT", &p.QuoteIDFact)
-	on("KARMAX_WORK_NO_ASK_SYSTEM", &p.NoAskSystem)
-	var unsure, old bool
-	on("KARMAX_WORK_UNSURE", &unsure)
-	on("KARMAX_WORK_OLD", &old)
-	if unsure {
+	p.Context, p.ChatText, p.QuoteIDFact = env.On("KARMAX_WORK_CONTEXT"), env.On("KARMAX_WORK_CHAT_TEXT"), env.On("KARMAX_WORK_QUOTE_FACT")
+	p.NoAskSystem = env.On("KARMAX_WORK_NO_ASK_SYSTEM")
+	if env.On("KARMAX_WORK_UNSURE") {
 		p.Unsure, p.UnsureNew, p.UnsureWithin, p.StickyUnsureWords = true, workroute.UnsureNew, workroute.UnsureWithin, workroute.StickyUnsureWords
 	}
-	if old {
+	if env.On("KARMAX_WORK_OLD") {
 		p.OldAfter = workroute.OldAfter
 	}
-	if v := strings.TrimSpace(get("KARMAX_WORK_STICKY")); v != "" {
-		if d, err := time.ParseDuration(v); err == nil && d >= 0 {
-			p.Sticky = d
-		} else if n, err := strconv.Atoi(v); err == nil && n == 0 {
-			p.Sticky = 0
-		} else {
-			unread = append(unread, "KARMAX_WORK_STICKY")
-		}
-	}
-	if v := strings.TrimSpace(get("KARMAX_WORK_CANDIDATES")); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			p.Shortlist = n
-		} else {
-			unread = append(unread, "KARMAX_WORK_CANDIDATES")
-		}
-	}
+	p.Sticky = env.Duration("KARMAX_WORK_STICKY")
+	p.Shortlist = env.Number("KARMAX_WORK_CANDIDATES")
 	return p, unread
 }
 

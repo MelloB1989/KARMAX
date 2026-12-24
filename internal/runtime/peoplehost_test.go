@@ -69,8 +69,9 @@ func TestPeopleSwitch(t *testing.T) {
 	if err := build("on"); !errors.Is(err, identity.ErrNoOperator) {
 		t.Errorf("on, with no operator: %v", err)
 	}
-	if err := build("maybe", testOperatorDM); err == nil {
-		t.Error("an unknown value was accepted")
+	// switches-same: an unknown value is off and said, and KARMAX starts.
+	if err := build("maybe", testOperatorDM); err != nil || rt.people.Mode() != identity.ModeOff {
+		t.Errorf("an unknown value: %v", err)
 	}
 	// A colleague writes in a group that is listed as an operator chat.
 	evt := bus.NewEvent(bus.EventCommsMessage, "nexus", map[string]any{"channel_type": "whatsapp",

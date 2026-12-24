@@ -4,13 +4,31 @@ This page covers the 42 environment switches added since the first round.
 Each one changes how a running KARMAX behaves. The plan is to start with all
 of them off and turn them on one at a time.
 
-- **Off when unset.** Every switch is off, or keeps its old behaviour, when it
-  is not set. There is one exception: `KARMAX_WORK_NO_ASK_SYSTEM` is on when it
-  is unset. The `KARMAX_WORK_*` waits and sizes have defaults, which are given
-  below.
-- **Exact values matter.** Many switches accept only `1`. Others take `on`, a
-  duration or a number. A value the switch does not accept usually means off,
-  and nothing warns you. Each switch below says what it accepts.
+- **How every switch is read.** One reader in the daemon reads every switch
+  on this page the same way, except the five named at the end of this list.
+  - Spaces around the value are cut, and case does not matter (`ON` is `on`).
+  - Unset or empty is the switch's default. That is off, or the old
+    behaviour, except for `KARMAX_WORK_NO_ASK_SYSTEM` (on when unset) and the
+    `KARMAX_WORK_*` waits and sizes, whose defaults are given below.
+  - `0`, `false`, `off` and `no` are off; `1`, `true`, `on` and `yes` are on.
+  - A switch with levels also takes its level names: `shadow` for
+    `KARMAX_WORK`, `KARMAX_PEOPLE` and `KARMAX_MEMORY_SCOPES`; `told` and
+    `mark` for `KARMAX_MEMORY_FACTS`; `merge` for `KARMAX_MEMORY_RECONCILE`.
+    `on` (or `1`, `true`, `yes`) is the full `on` level.
+  - A switch that holds a time takes a positive Go duration such as `30s` or
+    `5m`. If it can be off, `0`, `0s` and the off words turn it off, and the on
+    words give its usual time. A wait that cannot be off takes the on words as
+    its default.
+  - A switch that holds a number takes a whole number from its least value.
+  - Any other value is the switch's default (off for most). At start the
+    daemon logs one warning for each such switch: `<NAME> is set to a value
+    it does not know, so it is <off or its default>. It knows: <values>`. It
+    never prints the value you set, since that may be a secret pasted in the
+    wrong place.
+  - `KARMAX_SESSION`, `KARMAX_WORK_ACTOR`, `KARMAX_WORK_MODEL`,
+    `KARMAX_CONTEXTBENCH_GITLOOM` and `KARMAX_CONTEXTBENCH_GITLOOM_TOKEN` are
+    not read this way: they hold a name, an address, a token or a marker, not
+    on or off. Their sections say what they take.
 - **Where to set one.** Set it in the daemon's environment: the service's
   environment, or a `.env` file. The daemon reads `.env` in its working
   directory, then the one beside its config file, then `~/.karmax/.env`. A
@@ -80,16 +98,16 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_COALESCE
 
-- **On:** An agent's events wait in lanes until the agent has been quiet for the given time, and one turn then answers them all. The value is a duration such as `2s`; unset or empty is off, and the longest wait is 20 seconds or the value, whichever is longer. Read when an agent starts: restart.
+- **On:** An agent's events wait in lanes until the agent has been quiet for the given time, and one turn then answers them all. The value is a positive duration such as `2s`; `on`, `1`, `true` or `yes` is `2s`; unset, empty, `0`, `0s`, `off`, `false` or `no` is off. The longest wait is 20 seconds or the value, whichever is longer. Read when an agent starts: restart.
 - **First:** The lane tables come from ordinary migrations. Watch `KARMAX_COALESCE_SHADOW` first.
 - **With:** Turns `KARMAX_COALESCE_SHADOW` off. Separate from `KARMAX_COALESCE_LOOPS`. With lanes on, a turn cut short by a restart that is too old is not taken up again; you get a notice instead.
-- **Check:** Log `lane turn` with `turn`, `events` and `lanes`. A bad value logs `events are not coalesced`. Tables `lane_events` and `turn_batches`, rows with `status = 'open'`.
+- **Check:** Log `lane turn` with `turn`, `events` and `lanes`. A value it does not know is off, with the start warning. Tables `lane_events` and `turn_batches`, rows with `status = 'open'`.
 - **Open rows:** When on, events and turns are kept in `lane_events`, `turn_batches` and `turn_sends`, and rows older than 14 days are pruned. When turned off, the next start hands open lane events back to the turn journal as interrupted turns and logs `lanes are off; the turn journal resumes what they had waiting`.
 - **Back:** Unset and restart. Open work goes back to the turn journal. Closed lane rows stay; the 14-day prune runs only while lanes are on. If the hand-back keeps failing, the log says `could not hand back events left in lanes` and those events stay open.
 
 ### KARMAX_COALESCE_LOOPS
 
-- **On:** A loop's event triggers from one chat wait until that chat has been quiet for the given time, and one loop run answers them all. The value is a duration such as `30s`; unset, `0`, negative or unreadable is off. A chat that never goes quiet waits at most one minute. Restart to apply.
+- **On:** A loop's event triggers from one chat wait until that chat has been quiet for the given time, and one loop run answers them all. The value is a positive duration such as `30s`; `on`, `1`, `true` or `yes` is `30s`; unset, empty, `0`, `0s`, `off`, `false` or `no` is off. Any other value is off, with the start warning. A chat that never goes quiet waits at most one minute. Restart to apply.
 - **First:** Nothing. It uses the existing `loop_triggers` table.
 - **With:** none. Urgent events and your own messages in your own chat never wait, and they take the waiting triggers of that chat with them.
 - **Check:** No log line is specific to it. In `loop_triggers`, a waiting trigger stays `pending` a little longer. Replies in a busy chat come as one answer.
@@ -98,10 +116,10 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_COALESCE_SHADOW
 
-- **On:** Lanes are simulated beside the normal handling: KARMAX only writes down what lanes would have done. No model is asked and nothing is sent. Same values as `KARMAX_COALESCE`: a duration, unset is off. Read when an agent starts: restart.
+- **On:** Lanes are simulated beside the normal handling: KARMAX only writes down what lanes would have done. No model is asked and nothing is sent. Same values as `KARMAX_COALESCE`: a positive duration, the on words for `2s`, and unset, `0`, `0s` or the off words for off. Read when an agent starts: restart.
 - **First:** The `lane_shadow` table comes from migrations.
 - **With:** Does nothing while `KARMAX_COALESCE` is set; it then logs `KARMAX_COALESCE is set, so its shadow is not`.
-- **Check:** Rows in the `lane_shadow` table. Notes are written in batches (up to 2000 events or after an hour), so rows can take an hour to appear. A bad value logs `there is no shadow of lanes`; write errors log `could not write down what lanes would have done`.
+- **Check:** Rows in the `lane_shadow` table. Notes are written in batches (up to 2000 events or after an hour), so rows can take an hour to appear. A value it does not know is off, with the start warning; write errors log `could not write down what lanes would have done`.
 - **Open rows:** Each write prunes rows older than 14 days. Turning it off stops the writes and the prune. Notes not yet written when the daemon stops are lost.
 - **Back:** Unset and restart. The `lane_shadow` rows stay. Safe: it never changes real handling.
 
@@ -109,7 +127,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_COMMS_DURABLE_ACK
 
-- **On:** WhatsApp, the webhook chat channel and Slack acknowledge an inbound message only after it is stored and published. If that takes over 8 seconds, they answer 503 (Slack: no acknowledgement) so the sender delivers it again. Only `1` is on. Restart.
+- **On:** WhatsApp, the webhook chat channel and Slack acknowledge an inbound message only after it is stored and published. If that takes over 8 seconds, they answer 503 (Slack: no acknowledgement) so the sender delivers it again. On for `1`, `true`, `on` or `yes`; unset is off. Restart.
 - **First:** The sender must retry on 503 (check your webhook chat senders).
 - **With:** none.
 - **Check:** A slow store gives HTTP 503 with body `not stored yet, try again`. Rows in the `kv_memory` table, group `comms.inbound.pending`, while messages are in flight. Logs `could not mark an inbound message pending; the provider must deliver it again` and `slack inbox is full; left unacknowledged so Slack delivers it again`.
@@ -118,7 +136,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_COMMS_REQUIRE_TOKEN
 
-- **On:** A WhatsApp webhook with no webhook secret, and a webhook chat channel with no `inbound_token`, refuse every inbound post instead of taking it unchecked. Only `1` is on. Restart.
+- **On:** A WhatsApp webhook with no webhook secret, and a webhook chat channel with no `inbound_token`, refuse every inbound post instead of taking it unchecked. On for `1`, `true`, `on` or `yes`; unset is off. Restart.
 - **First:** Set the WhatsApp webhook secret (it must match the sender's secret) and an `inbound_token` on every webhook chat channel. Without them, inbound messages on those channels stop.
 - **With:** none.
 - **Check:** At start, a channel with no token logs `webhook channel has no inbound_token, so it refuses every post; set one`. A refused post gets HTTP 401 `no inbound_token is configured for this channel`. The health report lists channel warnings.
@@ -127,16 +145,16 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_COMMS_REVISIONS
 
-- **On:** Edits and deletions of chat messages are passed on and acted on: a deleted message's text is blanked, memory taken from it is revised, and summaries keep track of what they summed up so a later deletion can be removed from them. Only `1` is on. Restart.
+- **On:** Edits and deletions of chat messages are passed on and acted on: a deleted message's text is blanked, memory taken from it is revised, and summaries keep track of what they summed up so a later deletion can be removed from them. On for `1`, `true`, `on` or `yes`; unset is off. Restart.
 - **First:** The `message_fates` and `revision_outbox` tables come from migrations and stay empty until this is on. Edits come from Slack, WhatsApp, and Google Chat (by reading again). Turn on `KARMAX_COMMS_DURABLE_ACK` and `KARMAX_COMMS_SEND_ONCE` first.
-- **With:** Revising learned memory also needs `KARMAX_MEMORY_FACTS` set to `1`, `on` or `told`. It changes the summary prompt.
+- **With:** Revising learned memory also needs `KARMAX_MEMORY_FACTS` set to `on` (or `1`, `true`, `yes`) or `told`. It changes the summary prompt.
 - **Check:** Rows in `message_fates`, `revision_outbox` and `chat_summarized`. An edit or deletion of a message KARMAX never stored logs `dropped an edit or deletion nothing vouches for`.
 - **Open rows:** When on, the three tables fill; `chat_summarized` keeps rows for 30 days, and the outbox is retried every minute. When turned off, a deletion just blanks the stored message as before, and rows already in the outbox are no longer retried.
 - **Back:** Unset and restart. The table rows stay. Summaries made while it was off cannot later drop a deleted message.
 
 ### KARMAX_COMMS_SEND_ONCE
 
-- **On:** Every outgoing send is claimed in one ledger before it goes and its outcome is written down. A send already made is refused. A send whose outcome is unknown is not retried by itself: you are told, and can answer `send again` with its number. Only `1` is on. Restart.
+- **On:** Every outgoing send is claimed in one ledger before it goes and its outcome is written down. A send already made is refused. A send whose outcome is unknown is not retried by itself: you are told, and can answer `send again` with its number. On for `1`, `true`, `on` or `yes`; unset is off. Restart.
 - **First:** Nothing beyond the store.
 - **With:** none. It also changes how Slack and webhook chat treat a 4xx answer, and makes WhatsApp file sends match by content rather than path.
 - **Check:** `karmax sends` lists messages that may or may not have been sent. Rows in `kv_memory`, group `comms.sends`. Logs `a send's claim was taken over before it was settled` and `could not ask the provider whether a send went out`. Files whose names start with `unsettled-sends-` hold outcomes the ledger could not take.
@@ -147,7 +165,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_MEMORY_AUTOFILES
 
-- **On:** Every 20 minutes KARMAX copies Claude Code's own memory files (`~/.claude/projects/*/memory/*.md`, but not `MEMORY.md`) into KARMAX memory, one memory per file, and forgets the memory when the file is deleted. Only `1` is on. Restart.
+- **On:** Every 20 minutes KARMAX copies Claude Code's own memory files (`~/.claude/projects/*/memory/*.md`, but not `MEMORY.md`) into KARMAX memory, one memory per file, and forgets the memory when the file is deleted. On for `1`, `true`, `on` or `yes`; unset is off. Restart.
 - **First:** `KARMAX_MEMORY_OUTBOX=1`, and so GitLoom. It needs no model.
 - **With:** Needs `KARMAX_MEMORY_OUTBOX`. Capped by `KARMAX_MEMORY_AUTOFILES_MAX`. Runs in the same 20-minute pass as `KARMAX_MEMORY_CAPTURE`. Directories in the sessions `Exclude` list are skipped.
 - **Check:** Log `Claude's memory files` with a `files` result. Without the outbox: `KARMAX_MEMORY_AUTOFILES needs KARMAX_MEMORY_OUTBOX=1, which says where each file's memory is: the files are not read`. `karmax doctor` shows a `memory capture` line. Rows in `kv_memory`, group `memory-autofiles`, one per file.
@@ -156,7 +174,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_MEMORY_AUTOFILES_MAX
 
-- **On:** Sets how many new or changed files one sync may add; if a sync would add more, it writes nothing at all. A whole number; unset, `0`, negative or unreadable gives 50. Read at start: restart.
+- **On:** Sets how many new or changed files one sync may add; if a sync would add more, it writes nothing at all. A whole number from 1; unset gives 50. `0`, a negative number or any other value also gives 50, with the start warning. Read at start: restart.
 - **First:** `KARMAX_MEMORY_AUTOFILES=1`.
 - **With:** Works only with `KARMAX_MEMORY_AUTOFILES`.
 - **Check:** Over the cap, the log says `Claude's memory files wait for a person: ` followed by a message that names the value to set.
@@ -165,7 +183,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_MEMORY_CAPTURE
 
-- **On:** Every 20 minutes (first pass 2 minutes after start) KARMAX reads your ended and idle Claude sessions and has a model propose facts to keep. At most 30 facts and 8,000 characters a day. Only `1` is on. Restart.
+- **On:** Every 20 minutes (first pass 2 minutes after start) KARMAX reads your ended and idle Claude sessions and has a model propose facts to keep. At most 30 facts and 8,000 characters a day. On for `1`, `true`, `on` or `yes`; unset is off. Restart.
 - **First:** A model to judge with. If the only model is the harness, `CLAUDE_CODE_OAUTH_TOKEN` must be set (from `claude setup-token`), or capture stays off for that start.
 - **With:** Also makes every memory write treat its end exactly, like `KARMAX_MEMORY_RECONCILE` and `KARMAX_MEMORY_FACTS`. With `KARMAX_WORK` not off, each session's boundary comes from the record of work. With `KARMAX_MEMORY_SKILLS=1`, procedures become how-tos.
 - **Check:** Log `capture: a pass` with `sessions` and `facts`. No model: `KARMAX_MEMORY_CAPTURE is on, but there is no model to judge with: sessions are not read`. `karmax doctor` shows a `memory capture` line. `karmax capture --dry-run <dir>` shows what would be kept and writes nothing. At the day's limit an alert titled `Memory capture stopped for today`.
@@ -174,16 +192,16 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_MEMORY_FACTS
 
-- **On:** KARMAX keeps who said what as separate claims and works out what is true from them. Values: `1` or `on`; `told` (also uses a fact wherever every reader was told it); `mark` (notes stay as written, but notes they make out of date are marked and ended, and near repeats are not kept). Anything else is off. Restart.
+- **On:** KARMAX keeps who said what as separate claims and works out what is true from them. Values: `on` (or `1`, `true`, `yes`); `told` (also uses a fact wherever every reader was told it); `mark` (notes stay as written, but notes they make out of date are marked and ended, and near repeats are not kept). Unset or the off words are off; any other value is off, with the start warning. Restart.
 - **First:** A model to read notes, and GitLoom (facts go through the outbox). The `memory_tellings`, `memory_values`, `memory_names`, `memory_rooms`, `memory_said` and `memory_marks` tables come from migrations and stay empty until this is on.
-- **With:** Turns on the same fact comparing as `KARMAX_MEMORY_RECONCILE`, exact ends, and the outbox sender even when `KARMAX_MEMORY_OUTBOX` is off. In `1` and `told`, chat memory learns claims instead of notes. Needed by `KARMAX_COMMS_REVISIONS` to revise memory.
+- **With:** Turns on the same fact comparing as `KARMAX_MEMORY_RECONCILE`, exact ends, and the outbox sender even when `KARMAX_MEMORY_OUTBOX` is off. In `on` and `told`, chat memory learns claims instead of notes. Needed by `KARMAX_COMMS_REVISIONS` to revise memory.
 - **Check:** `karmax memory marks` (and `karmax memory marks undo`). Logs `memory: a claim is not kept` and `memory: could not settle open facts`.
 - **Open rows:** When on, the six tables, `memory_outbox` and `memory_history` fill. When turned off, the tables stay, notes already ended stay ended, and rows left in the outbox are still sent.
 - **Back:** Unset and restart. Tables and ends already written stay.
 
 ### KARMAX_MEMORY_FIND
 
-- **On:** KARMAX keeps a local index of GitLoom memory, and a memory read adds single notes (numbers, work items) that the ranked search missed. On for `1`, `on`, `true` or `yes`. Read when GitLoom is attached: restart.
+- **On:** KARMAX keeps a local index of GitLoom memory, and a memory read adds single notes (numbers, work items) that the ranked search missed. On for `1`, `true`, `on` or `yes`; unset is off. Read when GitLoom is attached: restart.
 - **First:** GitLoom. Without it the switch does nothing and says nothing. The `memory_find_docs` and `memory_find_notes` tables come from migrations. Run `KARMAX_MEMORY_SCOPES=shadow` first so you see what the added notes would show to whom.
 - **With:** `KARMAX_MEMORY_SCOPES` filters what it adds.
 - **Check:** Debug log `memory: find: added` with `notes` and `took`. Rows in `memory_find_docs` and `memory_find_notes`. The separate `memfind` tool reads each question with find off and on.
@@ -192,7 +210,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_MEMORY_LIVE
 
-- **On:** Memories that are read back get the current state of the work items they mention added beside them. On for `1`, `on` or `true`. Restart.
+- **On:** Memories that are read back get the current state of the work items they mention added beside them. On for `1`, `true`, `on` or `yes`; unset is off. Restart.
 - **First:** The record of work (`KARMAX_WORK` on or shadow), so there are work items to read.
 - **With:** Also adds state to tracker event payloads, which work routing then records.
 - **Check:** Recalled memory text carries the added "now" and "as of" lines. No log line. It reads the `work_refs` table.
@@ -201,7 +219,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_MEMORY_OUTBOX
 
-- **On:** Every write to GitLoom memory is first queued in the local `memory_outbox` table, and counts as saved only once a read of the document shows it. Writes then survive GitLoom being down. Only `1` is on. Restart.
+- **On:** Every write to GitLoom memory is first queued in the local `memory_outbox` table, and counts as saved only once a read of the document shows it. Writes then survive GitLoom being down. On for `1`, `true`, `on` or `yes`; unset is off. Restart.
 - **First:** GitLoom. The `memory_outbox`, `memory_sources` and `memory_history` tables come from migrations.
 - **With:** Needed by `KARMAX_MEMORY_AUTOFILES`. `KARMAX_MEMORY_FACTS` uses the outbox without it. With `KARMAX_WORK=on` it also turns on notes for finished work.
 - **Check:** `karmax doctor` shows a `memory writes` line. Logs `memory: writes go out again`, `memory: GitLoom refused a write for good; it is kept in quarantine` and `memory: writes have not reached GitLoom for over an hour`. Rows in `memory_outbox`.
@@ -210,7 +228,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_MEMORY_PACK
 
-- **On:** A Claude session started for a KARMAX task gets a pack in front of its prompt: whose work it is, the rules, the item, what else is open, notes and the newest memories, up to 9,000 characters. Later rounds get only what changed. Only `1` is on. Restart.
+- **On:** A Claude session started for a KARMAX task gets a pack in front of its prompt: whose work it is, the rules, the item, what else is open, notes and the newest memories, up to 9,000 characters. Later rounds get only what changed. On for `1`, `true`, `on` or `yes`; unset is off. Restart.
 - **First:** `KARMAX_WORK=on`.
 - **With:** Needs `KARMAX_WORK=on` for packs. Even without it, it adds pack tags to every memory write and makes the memory rule strict for others, whatever `KARMAX_MEMORY_SCOPES` says.
 - **Check:** Rows in `work_receipts`, one per pack. Log `a task's round starts without its pack` when one fails.
@@ -219,7 +237,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_MEMORY_RECONCILE
 
-- **On:** Each new fact is compared by a model with the facts already held: repeats are skipped, facts now out of date are marked, and the rest is kept. `1` is on. `merge` also overwrites the old fact, and the code says it is for measuring, not for use. Anything else is off. Restart.
+- **On:** Each new fact is compared by a model with the facts already held: repeats are skipped, facts now out of date are marked, and the rest is kept. On for `1`, `true`, `on` or `yes`. `merge` also overwrites the old fact, and the code says it is for measuring, not for use. Unset or the off words are off; any other value is off, with the start warning. Restart.
 - **First:** A decision model.
 - **With:** Turns on exact ends for memory writes. With `KARMAX_WORK=on` it turns on notes. `KARMAX_MEMORY_FACTS` turns on the same comparing even when this is off.
 - **Check:** Rows in `memory_history` (was, became, why). Log `memory: could not compare a fact with what is held; keeping it as new`.
@@ -228,7 +246,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_MEMORY_SCOPES
 
-- **On:** `on`: anyone but you sees only memories said in their own chat or marked for everyone in their boundary. `shadow`: nothing is held back, but the log shows what would be. Anything else, `1` included, is off. Restart.
+- **On:** `on`: anyone but you sees only memories said in their own chat or marked for everyone in their boundary. `shadow`: nothing is held back, but the log shows what would be. `1`, `true` and `yes` are `on` too. Unset or the off words are off; any other value is off, with the start warning. Restart.
 - **First:** For `on`, every reader in the code must say who asks; otherwise `on` stays shadow and logs `memory: scopes stay in shadow: some code still reads memory without saying who asks`. Run `shadow` first.
 - **With:** Filters what `KARMAX_MEMORY_FIND` adds. `KARMAX_PEOPLE=on` and `KARMAX_MEMORY_PACK=1` make the rule strict whatever this says. With `KARMAX_WORK=on`, any value but off turns on notes.
 - **Check:** Log `memory: scopes: would withhold` with the memory ids.
@@ -237,7 +255,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_MEMORY_SKILLS
 
-- **On:** KARMAX keeps how-tos (procedures) as memory documents under `skills/howto/` and offers the best match to work about to start. Only `1` is on. Restart.
+- **On:** KARMAX keeps how-tos (procedures) as memory documents under `skills/howto/` and offers the best match to work about to start. On for `1`, `true`, `on` or `yes`; unset is off. Restart.
 - **First:** GitLoom, a decision model (to join duplicates), and your approval for how-tos it holds back.
 - **With:** Changes capture, the folding of finished work, the memory ingest tool, delegation and Claude Code sessions. While on, people other than you never see how-tos.
 - **Check:** `karmax memory howtos --dry-run` lists them and writes nothing. Log `how-tos compared`. With it off, saving says `how-tos are off (KARMAX_MEMORY_SKILLS)`.
@@ -248,7 +266,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_WORK
 
-- **On:** KARMAX keeps a record of live work (items, their events, notes and owners) and places incoming events on items. `shadow` writes the record and routes events; `on` also makes each turn wait up to 8 seconds to learn its item and lets memory fold in finished work. Anything else, `1` and `true` included, is off. Read once at start: restart.
+- **On:** KARMAX keeps a record of live work (items, their events, notes and owners) and places incoming events on items. `shadow` writes the record and routes events; `on` (or `1`, `true`, `yes`) also makes each turn wait up to 8 seconds to learn its item and lets memory fold in finished work. Unset or the off words are off; any other value is off, with the start warning. Read once at start: restart.
 - **First:** The work tables come from migrations. A decision model is optional; without one, the log says `no decision model; only facts put two events on one item`. Changes that need your approval need WhatsApp set up with a private operator chat.
 - **With:** Base of every `KARMAX_WORK_*` switch. `KARMAX_WORK_CLAIMS` and `KARMAX_MEMORY_PACK` need `on`; `KARMAX_SELFCHECK` needs `on` or `shadow`.
 - **Check:** Log `placing events on work items` with `mode`. `karmax work status` prints the mode and whether claims are enforced. Tables `work_items` and `work_events`.
@@ -266,25 +284,25 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_WORK_ANSWER_WAIT
 
-- **On:** How long a person who asked something waits for the item's owner to answer before today's route answers. A duration; unset gives 2m. A bad or non-positive value keeps 2m and is named in `work: settings that cannot be read are left as they were`. Restart.
+- **On:** How long a person who asked something waits for the item's owner to answer before today's route answers. A positive duration; unset, `on`, `1`, `true` or `yes` gives 2m. It cannot be off: `0`, `0s`, the off words, a negative or any other value give 2m, with the start warning, and it is named in `work: settings that cannot be read are left as they were`. Restart.
 - **First:** `KARMAX_WORK=on` and `KARMAX_WORK_CLAIMS=1`.
 - **With:** Needs `KARMAX_WORK_CLAIMS`. The only wait left when `KARMAX_WORK_BEGIN_WAIT=off`.
-- **Check:** The `answer_wait` field of `work: one actor per event`. It shows `0s` when unset; the default still applies.
+- **Check:** The `answer_wait` field of `work: one actor per event`.
 - **Open rows:** At start, promises older than the longer of take-up and this wait lapse, so a smaller value lapses more.
 - **Back:** Unset and restart for 2m.
 
 ### KARMAX_WORK_BEGIN_WAIT
 
-- **On:** How long an owner has to begin work on a question before today's route takes it. A positive duration; exactly `off` (lower case) turns this wait off; anything else, unset included, gives 1m. Not used for items you own. Restart.
+- **On:** How long an owner has to begin work on a question before today's route takes it. A positive duration; unset, `on`, `1`, `true` or `yes` gives 1m; `off`, `0`, `0s`, `false` or `no`, in any case, turns this wait off. Any other value gives 1m, with the start warning. Not used for items you own. Restart.
 - **First:** `KARMAX_WORK=on` and `KARMAX_WORK_CLAIMS=1`.
 - **With:** Needs `KARMAX_WORK_CLAIMS`. With `off`, only `KARMAX_WORK_ANSWER_WAIT` applies.
-- **Check:** Not logged. A bad value silently means 1m.
+- **Check:** Not logged, except the start warning for a value it does not know.
 - **Open rows:** Applies to the questions the regular sweep looks at.
 - **Back:** Unset and restart for 1m.
 
 ### KARMAX_WORK_CANDIDATES
 
-- **On:** The most open items offered to the model in one routing question. A whole number above 0; unset gives 12. `0`, negative or unreadable keeps 12 and is named in `work: settings that cannot be read are left as tuned`. Restart.
+- **On:** The most open items offered to the model in one routing question. A whole number from 1; unset gives 12. `0`, a negative number or any other value keeps 12, with the start warning, and is named in `work: settings that cannot be read are left as tuned`. Restart.
 - **First:** `KARMAX_WORK` on or shadow.
 - **With:** `KARMAX_WORK_OLD` takes one of these places. Not used for system events while `KARMAX_WORK_NO_ASK_SYSTEM` is on.
 - **Check:** The items the model saw are stored in the `doc` column of `work_decisions`.
@@ -293,7 +311,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_WORK_CHAT_TEXT
 
-- **On:** For a chat message whose text field is empty, routing reads its words from another source, and if there are none it tells the model there is no text. On for `on`, `1`, `true`, `yes`; unset is off. Restart.
+- **On:** For a chat message whose text field is empty, routing reads its words from another source, and if there are none it tells the model there is no text. On for `1`, `true`, `on` or `yes`; unset is off. Restart.
 - **First:** `KARMAX_WORK` on or shadow.
 - **With:** none.
 - **Check:** No log line. `karmax work routes` shows the decisions.
@@ -302,7 +320,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_WORK_CLAIMS
 
-- **On:** Exactly one of an item's owner and today's route acts on each event: the owner gets time to take it up or answer, then the route acts. Items owned by the orchestrator get a session of their own. Only `1` is on. Restart.
+- **On:** Exactly one of an item's owner and today's route acts on each event: the owner gets time to take it up or answer, then the route acts. Items owned by the orchestrator get a session of their own. On for `1`, `true`, `on` or `yes`; unset is off. Restart.
 - **First:** `KARMAX_WORK=on` (shadow is not enough, and nothing warns). The harness, for separate sessions per item. fleetctl, for items owned by a fleet agent.
 - **With:** Needs `KARMAX_WORK=on`. Enables `KARMAX_WORK_TAKE_UP`, `KARMAX_WORK_ANSWER_WAIT`, `KARMAX_WORK_URGENT_WAIT`, `KARMAX_WORK_BEGIN_WAIT` and `KARMAX_WORK_SESSIONS`. Needed for `KARMAX_WORK_UNSURE` to tell anyone.
 - **Check:** Log `work: one actor per event` with `take_up`, `answer_wait` and `sessions`. `karmax work status` shows `claims enforced: true`.
@@ -311,7 +329,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_WORK_CONTEXT
 
-- **On:** The routing question also shows the model up to 3 earlier messages of the same chat, and for each item whether it holds a message of this chat and how long ago. On for `on`, `1`, `true`, `yes`; unset is off. Restart.
+- **On:** The routing question also shows the model up to 3 earlier messages of the same chat, and for each item whether it holds a message of this chat and how long ago. On for `1`, `true`, `on` or `yes`; unset is off. Restart.
 - **First:** `KARMAX_WORK` on or shadow.
 - **With:** none.
 - **Check:** No log line. Compare routing in `karmax work routes --count` before and after.
@@ -329,7 +347,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_WORK_NO_ASK_SYSTEM
 
-- **On:** On when unset. A system's event with no person's comment is never sent to the model, and starts its own item unless a fact placed it. Only `off`, `0`, `false` or `no` turns it off. Restart.
+- **On:** On when unset. A system's event with no person's comment is never sent to the model, and starts its own item unless a fact placed it. `0`, `false`, `off` or `no`, in any case, turns it off; unset, empty or the on words leave it on. Any other value leaves it on, with the start warning. Restart.
 - **First:** `KARMAX_WORK` on or shadow.
 - **With:** While on, `KARMAX_WORK_STICKY`, `KARMAX_WORK_UNSURE`, `KARMAX_WORK_OLD`, `KARMAX_WORK_CONTEXT`, `KARMAX_WORK_CANDIDATES` and `KARMAX_WORK_QUOTE_FACT` do nothing for system events.
 - **Check:** `karmax work routes --count` shows the reason `a system's event is not asked about`.
@@ -338,7 +356,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_WORK_OLD
 
-- **On:** If no item in the shortlist is one the message names (by number, a rare word of its title, or a person only it has) and has been quiet for over 12 hours, the last place goes to such an item. On for `on`, `1`, `true`, `yes`; unset is off. Restart.
+- **On:** If no item in the shortlist is one the message names (by number, a rare word of its title, or a person only it has) and has been quiet for over 12 hours, the last place goes to such an item. On for `1`, `true`, `on` or `yes`; unset is off. Restart.
 - **First:** `KARMAX_WORK` on or shadow.
 - **With:** Takes a place out of `KARMAX_WORK_CANDIDATES`; it does not add one.
 - **Check:** The `old_place` field in the `doc` column of `work_decisions`.
@@ -347,7 +365,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_WORK_QUOTE_FACT
 
-- **On:** A reply that quotes, by id, a message already on a live item joins that item, however old the quote; without it, only quotes within 6 hours join. On for `on`, `1`, `true`, `yes`; unset is off. Restart.
+- **On:** A reply that quotes, by id, a message already on a live item joins that item, however old the quote; without it, only quotes within 6 hours join. On for `1`, `true`, `on` or `yes`; unset is off. Restart.
 - **First:** `KARMAX_WORK` on or shadow. The sender must be verified.
 - **With:** none.
 - **Check:** `karmax work routes --count` shows the reason `quotes a message of the item`.
@@ -356,7 +374,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_WORK_SESSIONS
 
-- **On:** How many separate sessions for items owned by the orchestrator may run at once; `0` means none, so every turn runs in the main session. A whole number; unset gives 4. Restart.
+- **On:** How many separate sessions for items owned by the orchestrator may run at once; `0` means none, so every turn runs in the main session. A whole number from 0; unset gives 4. A negative number or any other value gives 4, with the start warning. Restart.
 - **First:** `KARMAX_WORK=on`, `KARMAX_WORK_CLAIMS=1` and the harness.
 - **With:** Needs `KARMAX_WORK_CLAIMS`.
 - **Check:** The `sessions` field of `work: one actor per event`.
@@ -365,7 +383,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_WORK_STICKY
 
-- **On:** In one chat, a message goes to the one item whose last message in that chat is at most this old, unless the model joins another item or clearly chooses new. A duration such as `30m`; unset or `0` is off. `on` is not a duration and leaves it off. Restart.
+- **On:** In one chat, a message goes to the one item whose last message in that chat is at most this old, unless the model joins another item or clearly chooses new. A positive duration such as `30m`; `on`, `1`, `true` or `yes` is `30m`; unset, `0`, `0s` or the off words are off. Any other value is off, with the start warning. Restart.
 - **First:** `KARMAX_WORK` on or shadow.
 - **With:** Needed for the second half of `KARMAX_WORK_UNSURE`.
 - **Check:** `karmax work routes --count` shows the reason `the last message of the item in this chat is recent`.
@@ -374,16 +392,16 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_WORK_TAKE_UP
 
-- **On:** How long an item's owner has to take up news that asks nothing before today's route acts on it. A duration; unset gives 30m. A bad or non-positive value keeps 30m and is named in `work: settings that cannot be read are left as they were`. Restart.
+- **On:** How long an item's owner has to take up news that asks nothing before today's route acts on it. A positive duration; unset, `on`, `1`, `true` or `yes` gives 30m. It cannot be off: `0`, `0s`, the off words, a negative or any other value give 30m, with the start warning, and it is named in `work: settings that cannot be read are left as they were`. Restart.
 - **First:** `KARMAX_WORK=on` and `KARMAX_WORK_CLAIMS=1`.
 - **With:** Needs `KARMAX_WORK_CLAIMS`.
-- **Check:** The `take_up` field of `work: one actor per event`. It shows `0s` when unset; the default still applies.
+- **Check:** The `take_up` field of `work: one actor per event`.
 - **Open rows:** At start, promises older than the longer of this and the answer wait lapse, so a smaller value lapses more.
 - **Back:** Unset and restart for 30m.
 
 ### KARMAX_WORK_UNSURE
 
-- **On:** Two rules. When the model is sure a message is not new work but no item is clear enough, the message is kept on the likeliest live item of its chat (one with a message in the last 30 minutes) and marked `unsure` for the owner to settle. A long sticky join that shares no rare word with the item is also marked `unsure`. On for `on`, `1`, `true`, `yes`; unset is off. Restart.
+- **On:** Two rules. When the model is sure a message is not new work but no item is clear enough, the message is kept on the likeliest live item of its chat (one with a message in the last 30 minutes) and marked `unsure` for the owner to settle. A long sticky join that shares no rare word with the item is also marked `unsure`. On for `1`, `true`, `on` or `yes`; unset is off. Restart.
 - **First:** `KARMAX_WORK` on or shadow, `KARMAX_WORK_CLAIMS=1` so the owner is told, and `KARMAX_WORK_STICKY` for the second rule.
 - **With:** Without `KARMAX_WORK_CLAIMS` the log says `KARMAX_WORK_UNSURE: without KARMAX_WORK_CLAIMS no owner is told of an unsure message, so it is only recorded`. Without `KARMAX_WORK_STICKY` it says `KARMAX_WORK_UNSURE: its sticky part needs KARMAX_WORK_STICKY`.
 - **Check:** `karmax work routes --count` shows the reason `not new, not sure which: the likeliest item of this chat`. Rows in `work_events` with `how = 'unsure'`.
@@ -392,10 +410,10 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_WORK_URGENT_WAIT
 
-- **On:** How long an owner has for something urgent before today's route acts. A duration; unset gives 2m. A bad value also gives 2m, without a warning. Restart.
+- **On:** How long an owner has for something urgent before today's route acts. A positive duration; unset, `on`, `1`, `true` or `yes` gives 2m. It cannot be off: `0`, `0s`, the off words, a negative or any other value give 2m, with the start warning. Restart.
 - **First:** `KARMAX_WORK=on` and `KARMAX_WORK_CLAIMS=1`.
 - **With:** Needs `KARMAX_WORK_CLAIMS`.
-- **Check:** Not logged, and no command shows it.
+- **Check:** Not logged, except the start warning for a value it does not know, and no command shows it.
 - **Open rows:** Applies to new urgent events.
 - **Back:** Unset and restart for 2m.
 
@@ -403,7 +421,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_PEOPLE
 
-- **On:** KARMAX decides by the sender, not by the chat, who is the operator. Other people and groups get closed sessions of their own (circles), and a model call or session that names no circle is refused. `shadow` keeps the chat deciding and logs differences; `on` lets the sender decide. Unset or `off` is off; any other value stops the daemon from starting. Restart.
+- **On:** KARMAX decides by the sender, not by the chat, who is the operator. Other people and groups get closed sessions of their own (circles), and a model call or session that names no circle is refused. `shadow` keeps the chat deciding and logs differences; `on` (or `1`, `true`, `yes`) lets the sender decide. Unset or the off words are off. Any other value is off, with the start warning; it does not stop the daemon. `on` with no operator set still stops the daemon from starting. Restart.
 - **First:** An operator, set with `karmax people set-operator <channel> <id>` or a private chat in `WHATSAPP_OPERATOR_CHATS`. With WhatsApp, your WhatsApp id must be known: start once with `shadow` and send a direct message. A login for separate sessions: `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, unless the harness may fall back to the API.
 - **With:** `on` makes the memory and tool rules strict, whatever `KARMAX_MEMORY_SCOPES` says. Not tied to `KARMAX_WORK`.
 - **Check:** `karmax people preview` shows what `on` would change and changes nothing (it reads its own shell's environment). In shadow, log `people: the sender decides otherwise than the chat`. With `on`, log `a model call or a session was refused`. `karmax doctor` shows an `Other circles` line.
@@ -412,7 +430,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_SESSION
 
-- **On:** Marks a Claude session as started by KARMAX: the `karmax` Claude Code hook then does nothing for it. Any non-empty value is on. Read by the hook each time: no restart.
+- **On:** Marks a Claude session as started by KARMAX: the `karmax` Claude Code hook then does nothing for it. Any non-empty value is on. It is a marker KARMAX sets for its own children, not a switch, so the switch reader leaves it alone. Read by the hook each time: no restart.
 - **First:** Nothing. KARMAX sets `KARMAX_SESSION=1` for the sessions it starts.
 - **With:** none.
 - **Check:** The hook does nothing for that session. There is no log line.
@@ -423,7 +441,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_SELFCHECK
 
-- **On:** KARMAX watches itself: it reads its own error logs and failed model calls, records faults as work items, and wakes the agent. It also keeps versions of configs and recipes, and adds standing self-care orders to agent prompts. Only `1` is on. Restart.
+- **On:** KARMAX watches itself: it reads its own error logs and failed model calls, records faults as work items, and wakes the agent. It also keeps versions of configs and recipes, and adds standing self-care orders to agent prompts. On for `1`, `true`, `on` or `yes`; unset is off. Restart.
 - **First:** `KARMAX_WORK` on or shadow. Without it the log says `KARMAX_SELFCHECK is on, but faults are not looked for`, while the prompt orders and version keeping still run.
 - **With:** Needs `KARMAX_WORK`. While it runs, `KARMAX_JEV_DAILY` leaves telling of a "no credits" outage to it. Reads the record `KARMAX_SELFSHIP` writes.
 - **Check:** Rows in `selfcare_rows`. Copies in the `versions` folder under `selfcare` in the state directory.
@@ -432,7 +450,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_SELFSHIP
 
-- **On:** KARMAX may replace its own binary through the `packaging/ship/karmax-ship` script. While a ship asks, new event turns are held back, for at most an hour. The browser token is refused on the operator's routes, so a session cannot approve its own ship. Only `1` is on. Restart.
+- **On:** KARMAX may replace its own binary through the `packaging/ship/karmax-ship` script. While a ship asks, new event turns are held back, for at most an hour. The browser token is refused on the operator's routes, so a session cannot approve its own ship. The daemon takes `1`, `true`, `on` or `yes` as on, and unset as off, but the `karmax-ship` script reads it itself and is on only for exactly `1`, so set `1`. Restart.
 - **First:** Set it in the daemon's environment and in `ship.env`, and set the script's `KARMAX_SHIP_*` settings (see `packaging/ship/INSTALL.md`). Each ship needs your approval (`karmax selfcare approved <revision>`).
 - **With:** Feeds `KARMAX_SELFCHECK`.
 - **Check:** `karmax-ship status` prints `on` or `off`. With it off, `karmax-ship ship` fails with `off; KARMAX_SELFSHIP is not 1`. A browser token on the operator's routes gets 403 `not available with the browser token`.
@@ -441,10 +459,10 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_JEV_DAILY
 
-- **On:** Paid calls to the decision model are counted per day (UTC) and refused once a use reaches its share of the limit. `5000` is calls a day, `5000,20000000` is calls and tokens, `,20000000` is tokens only; `_` may separate digits. Unset is no limit. Read at start: restart.
+- **On:** Paid calls to the decision model are counted per day (UTC) and refused once a use reaches its share of the limit. `5000` is calls a day, `5000,20000000` is calls and tokens, `,20000000` is tokens only; `_` may separate digits. `0` allows no call. Unset, `off`, `false` or `no` is no limit. Any other value is no limit too, with the start warning, and you are told. Read at start: restart.
 - **First:** Look at the spend so far with `karmax jev` and pick a limit well above it.
 - **With:** While `KARMAX_SELFCHECK` runs, it tells of a "no credits" outage instead.
-- **Check:** `karmax jev` prints the limit (or `no daily limit (KARMAX_JEV_DAILY is not set)`) and spend per day. A bad value logs `KARMAX_JEV_DAILY cannot be read; a safe limit holds until it is put right`. Table `jev_spend`.
+- **Check:** `karmax jev` prints the limit (or `no daily limit (KARMAX_JEV_DAILY is not set)`) and spend per day. A value it does not know logs an error that starts `KARMAX_JEV_DAILY cannot be read` and carries the start warning; the limit is then none. Table `jev_spend`.
 - **Open rows:** Spend is recorded in `jev_spend` with or without a limit; with a limit, every call is counted in the database at once.
 - **Back:** Unset and restart. The `jev_spend` rows stay and `karmax jev` still shows them.
 
@@ -468,8 +486,8 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ## Not what the name says
 
-- `KARMAX_COALESCE`: `0` or `0s` turns lanes on with no quiet time; it does not turn them off.
-- `KARMAX_COALESCE_LOOPS`: `0` is off here, unlike `KARMAX_COALESCE`.
+Values are no longer one of these: every switch reads on, off and its levels the same way (see the top).
+
 - `KARMAX_COMMS_REQUIRE_TOKEN`: it does not add token checks; tokens are checked whenever set. It only makes a channel with no token refuse everything.
 - `KARMAX_COMMS_SEND_ONCE`: more than removing duplicates; a send of unknown outcome is held for you, not retried.
 - `KARMAX_COMMS_REVISIONS`: an edit or deletion of a message KARMAX never stored is dropped.
@@ -477,28 +495,25 @@ Each switch below has the same lines: what it does when on, what must be true fi
 - `KARMAX_MEMORY_AUTOFILES_MAX`: all or nothing; one file over the cap blocks the whole sync. It counts changed files too.
 - `KARMAX_MEMORY_CAPTURE`: also changes how every memory write ends; and its "sessions" are your Claude sessions on disk, not chats. Silently off without `CLAUDE_CODE_OAUTH_TOKEN` when the harness is the only model.
 - `KARMAX_MEMORY_FACTS`: three different modes in one switch; it also runs the comparing of `KARMAX_MEMORY_RECONCILE` and the outbox without their switches.
-- `KARMAX_MEMORY_FIND`: does nothing without GitLoom, and says nothing. It accepts `yes` and `true`, unlike most.
+- `KARMAX_MEMORY_FIND`: does nothing without GitLoom, and says nothing.
 - `KARMAX_MEMORY_LIVE`: also changes tracker events and work routing, not only memory reads.
 - `KARMAX_MEMORY_OUTBOX`: turning it off does not stop sending what is already queued.
 - `KARMAX_MEMORY_PACK`: even without `KARMAX_WORK=on` it tags every memory write and makes the memory rule strict for others.
 - `KARMAX_MEMORY_RECONCILE`: `merge` gives worse answers; the code says it is for measuring, not for use.
-- `KARMAX_MEMORY_SCOPES`: `1` and `true` mean off; `on` can silently stay shadow.
+- `KARMAX_MEMORY_SCOPES`: `on` can silently stay shadow.
 - `KARMAX_MEMORY_SKILLS`: the code calls them how-tos. Turning it off removes a protection: how-tos become visible to others.
-- `KARMAX_WORK`: `1` and `true` are off. `shadow` is not a dry run: it writes the record and routes events.
+- `KARMAX_WORK`: `shadow` is not a dry run: it writes the record and routes events.
 - `KARMAX_WORK_ACTOR`: proves nothing; set but empty means "not the operator".
 - `KARMAX_WORK_CLAIMS`: not about claims as such; it makes one actor answer each event and opens sessions per item. No effect under `KARMAX_WORK=shadow`, with no warning.
 - `KARMAX_WORK_MODEL`: does not choose a model in the daemon; it only drives a warning.
 - `KARMAX_WORK_NO_ASK_SYSTEM`: on when unset; unsetting it turns it on.
 - `KARMAX_WORK_OLD`: does not reopen old items or route old messages; it keeps one shortlist place for an old item the message names.
 - `KARMAX_WORK_CHAT_TEXT`: changes no stored text; only what routing reads.
-- `KARMAX_WORK_CANDIDATES`: `0` does not mean off or unlimited; it keeps 12.
-- `KARMAX_WORK_STICKY`: a duration, not on/off; `on` leaves it off.
+- `KARMAX_WORK_CANDIDATES`: `0` does not mean off or unlimited; it keeps 12, with the start warning.
 - `KARMAX_WORK_UNSURE`: two rules in one; without `KARMAX_WORK_CLAIMS` messages become unsure and nobody is told.
-- `KARMAX_WORK_TAKE_UP` and `KARMAX_WORK_ANSWER_WAIT`: the start log shows `0s` when unset, though 30m and 2m apply.
-- `KARMAX_WORK_URGENT_WAIT` and `KARMAX_WORK_BEGIN_WAIT`: a typo silently gives the default; `off` for `KARMAX_WORK_BEGIN_WAIT` is lower case only.
-- `KARMAX_PEOPLE`: a wrong value stops the daemon from starting. `shadow` is not inert: it learns ids and writes proposals. Turning it off runs everything it parked.
+- `KARMAX_PEOPLE`: `shadow` is not inert: it learns ids and writes proposals. Turning it off runs everything it parked.
 - `KARMAX_SESSION`: a marker KARMAX sets, not a feature; set in your own shell it switches the hook off for you.
 - `KARMAX_SELFCHECK`: without `KARMAX_WORK` it still changes prompts and keeps versions, but finds no faults.
 - `KARMAX_SELFSHIP`: also locks the browser token out of the operator's routes.
-- `KARMAX_JEV_DAILY`: a typo means 2000 calls a day, not no limit; `0` blocks every call, approvals too; it also takes a token budget.
+- `KARMAX_JEV_DAILY`: `0` blocks every call, approvals too; it also takes a token budget.
 - `KARMAX_CONTEXTBENCH_GITLOOM`: not a daemon switch; only a default for one command.

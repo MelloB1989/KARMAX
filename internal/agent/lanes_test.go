@@ -373,7 +373,7 @@ func TestUnsetNothingChanges(t *testing.T) {
 }
 
 func TestAtZeroATurnTakesAllThatIsWaitingInItsLane(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	release := r.busyWith()
 	r.send(posted("room", "first thing"), posted("other", "unrelated"), posted("room", "second thing"), posted("room", "third thing"))
 	r.waitScreened(4)
@@ -393,7 +393,7 @@ func TestAtZeroATurnTakesAllThatIsWaitingInItsLane(t *testing.T) {
 
 // With nothing running, 0 s waits for nobody.
 func TestAtZeroALoneEventStartsAtOnce(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	e := posted("room", "hello")
 	r.send(e)
 	if got := r.waitTurns(1); strings.Contains(got[0], "arrived before you could start") {
@@ -458,7 +458,7 @@ func TestTheOperatorAndUrgentEventsNeverWait(t *testing.T) {
 
 func TestFiveHundredAlarmsWaitForTheOperator(t *testing.T) {
 	// Alarms on separate accounts, so none of them can share a turn.
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	release := r.busyWith()
 	for i := range 500 {
 		r.send(sources.Event{Source: "aws", Account: fmt.Sprintf("acct-%d", i), Key: "cpu", Title: "cpu is in ALARM",
@@ -476,7 +476,7 @@ func TestFiveHundredAlarmsWaitForTheOperator(t *testing.T) {
 }
 
 func TestAStormOnOneAccountIsOneTurn(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	release := r.busyWith()
 	var names []string
 	for i := range 30 {
@@ -496,7 +496,7 @@ func TestAStormOnOneAccountIsOneTurn(t *testing.T) {
 }
 
 func TestAfterTenMinutesALaneIsUrgent(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	release := r.busyWith()
 	r.send(posted("room", "an old question"))
 	r.waitScreened(1)
@@ -523,7 +523,7 @@ func TestTwoLanesFoundToBeOneItemShareATurn(t *testing.T) {
 		return ""
 	}
 	for _, joined := range []bool{false, true} {
-		r := laneAgent(t, "0s", func(a *Agent) { a.SetItemResolver(item) })
+		r := laneAgent(t, "1ns", func(a *Agent) { a.SetItemResolver(item) })
 		release := r.busyWith()
 		r.send(hook("t1", "the invoice is wrong"), hook("t2", "a billing mistake"), hook("t3", "the invoice again"), hook("t4", "lunch"))
 		r.waitScreened(4)
@@ -549,7 +549,7 @@ func TestTwoLanesFoundToBeOneItemShareATurn(t *testing.T) {
 }
 
 func TestABurstFromTheOperatorIsAnsweredOnce(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	release := r.busyWith()
 	r.send(says(operatorChat, "book the table"), says(operatorChat, "for four"), says(operatorChat, "at eight"))
 	r.waitScreened(3)
@@ -568,7 +568,7 @@ func startOfASecond() {
 // The outbound record is kept to the second. A turn that starts in the second
 // the last answer went must not take that answer for its own and stay silent.
 func TestATurnDoesNotTakeTheLastTurnsAnswerForItsOwn(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	r.session.reply = func(p string) string {
 		if strings.Contains(p, "the second question") {
 			return "the second answer"
@@ -592,7 +592,7 @@ func TestWhatWasDeletedOrEditedWhileWaiting(t *testing.T) {
 		c.Payload["revision"], c.Payload["revision_of"] = kind, messageID(e)
 		return c
 	}
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	release := r.busyWith()
 	one, two := says(operatorChat, "pay the blue one"), says(operatorChat, "tell nobody SECRET")
 	r.send(one, two, revise(one, "edited", "pay the red one"), revise(two, "deleted", ""))
@@ -618,7 +618,7 @@ func TestWhatWasDeletedOrEditedWhileWaiting(t *testing.T) {
 // Delivered again while its turn runs: the bus and the start-up recovery both
 // may.
 func TestADuplicateDuringTheTurnRunsNothing(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	release := r.session.hold()
 	e := says(operatorChat, "just once")
 	r.send(e)
@@ -642,7 +642,7 @@ func TestADuplicateDuringTheTurnRunsNothing(t *testing.T) {
 // When the turns of a burst all fail though the model answers, each event is
 // tried once with the others and once alone, and no more.
 func TestAFailedTurnFailsEveryEventInIt(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	release := r.busyWith()
 	a, b := posted("room", "x"), posted("room", "y")
 	r.send(a, b)
@@ -664,7 +664,7 @@ func TestAFailedTurnFailsEveryEventInIt(t *testing.T) {
 // A chat with KARMAX waits for the session with the lanes, ahead of all but
 // other people waiting.
 func TestAChatWaitsWithTheLanesAndGoesFirst(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	release := r.busyWith()
 	r.send(posted("room", "waiting its turn"))
 	r.waitScreened(1)
@@ -688,7 +688,7 @@ func TestAChatWaitsWithTheLanesAndGoesFirst(t *testing.T) {
 
 func TestHeavyWorkATaskTakesDoesNotWaitForTheSession(t *testing.T) {
 	owner := &fakeOwner{}
-	r := laneAgent(t, "0s", func(a *Agent) {
+	r := laneAgent(t, "1ns", func(a *Agent) {
 		a.SetTaskOwner(owner)
 		a.SetScreener(func(_ context.Context, e bus.Event) (bus.Event, bool) {
 			if s, _ := e.Payload["content"].(string); strings.Contains(s, "rebuild") {

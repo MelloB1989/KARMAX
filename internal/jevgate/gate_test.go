@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -373,7 +374,8 @@ func TestLimitsFromEnv(t *testing.T) {
 	}
 	for _, v := range []string{"lots", "5k", "5000;100", "-5", ",", "5,x"} {
 		t.Setenv("KARMAX_JEV_DAILY", v)
-		if l, err := LimitsFromEnv(); err == nil || l != safeLimits {
+		// switches-same: what cannot be read is no limit, and said without the value.
+		if l, err := LimitsFromEnv(); err == nil || l != (Limits{}) || len(v) > 1 && strings.Contains(err.Error(), v) {
 			t.Errorf("%q: %+v %v", v, l, err)
 		}
 	}

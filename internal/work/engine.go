@@ -6,13 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"os"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/switches"
 	"go.uber.org/zap"
 )
 
@@ -32,7 +32,7 @@ type Options struct {
 
 // ModeFromEnv reads KARMAX_WORK. Anything but "shadow" or "on" is off.
 func ModeFromEnv() Mode {
-	switch Mode(strings.ToLower(strings.TrimSpace(os.Getenv("KARMAX_WORK")))) {
+	switch Mode(switches.Level("KARMAX_WORK")) {
 	case On:
 		return On
 	case Shadow:
@@ -42,7 +42,7 @@ func ModeFromEnv() Mode {
 }
 
 // ClaimsFromEnv reads KARMAX_WORK_CLAIMS.
-func ClaimsFromEnv() bool { return strings.TrimSpace(os.Getenv("KARMAX_WORK_CLAIMS")) == "1" }
+func ClaimsFromEnv() bool { return switches.On("KARMAX_WORK_CLAIMS") }
 
 // Engine is the Service backed by KARMAX's database. It is safe for
 // concurrent use.
