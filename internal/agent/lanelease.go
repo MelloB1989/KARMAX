@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -59,21 +60,71 @@ func (h laneHolder) gone(held store.LaneLease) bool {
 	return errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH)
 }
 
+// errNotHeld is a turn whose lanes another process has by now.
+var errNotHeld = errors.New("another KARMAX process has taken over this work, so nothing more is done here")
+
 // takeLease takes or renews this process's hold on the lanes. Only a hold
 // somebody else has is refused: a database that will not say is no reason to
-// leave people without an answer.
+// leave people without an answer. How long a hold lasts is between processes,
+// so it goes by the database's time; heldUntil is the same for this process
+// alone, by a clock that setting the time does not move.
 func (l *lanes) takeLease() (held bool, by store.LaneLease) {
-	now, dead := l.clock.Now(), ""
+	began, dead := l.clock.Now(), ""
 	if cur, ok, err := l.st.LaneLeaseOf(l.a.def.ID); err == nil && ok && l.holder.gone(cur) {
 		dead = cur.Owner
 	}
-	held, by, err := l.st.TakeLaneLease(store.LaneLease{AgentID: l.a.def.ID, Owner: l.owner, Process: l.holder.process,
-		Host: l.holder.host, PID: l.holder.pid, Until: now.Add(laneLease)}, now, dead)
+	now, err := l.leaseTime()
+	if err == nil {
+		held, by, err = l.st.TakeLaneLease(store.LaneLease{AgentID: l.a.def.ID, Owner: l.owner, Process: l.holder.process,
+			Host: l.holder.host, PID: l.holder.pid, Until: now.Add(laneLease)}, now, dead)
+	}
 	if err != nil {
 		l.log.Warn("could not see whether another process works these lanes; going on", zap.Error(err))
-		held = true
+		return true, by
+	}
+	if held {
+		l.mu.Lock()
+		l.heldUntil = began.Add(laneLease)
+		l.mu.Unlock()
 	}
 	return held, by
+}
+
+// stillHeld is asked before a turn does anything that cannot be taken back.
+// A process that slept, or a clock that jumped, may have let the hold run out
+// under a turn, and another process then works the same events. It is one read
+// of the hold; only one that ran out is also renewed.
+func (l *lanes) stillHeld() error {
+	l.mu.Lock()
+	lost, fresh := l.lost, l.clock.Now().Before(l.heldUntil)
+	l.mu.Unlock()
+	if lost {
+		return errNotHeld
+	}
+	cur, ok, err := l.st.LaneLeaseOf(l.a.def.ID)
+	switch {
+	case err != nil && fresh:
+		return nil // nobody can have taken it yet
+	case err != nil:
+		return fmt.Errorf("cannot tell whether another KARMAX process has taken over this work: %w", err)
+	case fresh && ok && cur.Owner == l.owner:
+		return nil
+	}
+	if held, by := l.takeLease(); !held {
+		l.loseLease(by)
+		return errNotHeld
+	}
+	return nil
+}
+
+// mayRun is the guard of a lane turn's tools: one that only reads may always
+// run, any other only while this process holds the lanes.
+func (a *Agent) mayRun(t tools.Tool) error {
+	l := a.laneSet()
+	if l == nil || t.Manifest().ReadOnly {
+		return nil
+	}
+	return l.stillHeld()
 }
 
 // lease has these lanes held before anything in them runs. It reports false
@@ -113,10 +164,28 @@ func (l *lanes) renew() {
 	if l.closed {
 		return
 	}
-	if l.leased = held; held {
+	if held {
+		l.leased = true
 		l.renewStop = l.clock.AfterFunc(laneLeaseRenew, l.renew)
 		return
 	}
+	l.lose(by)
+}
+
+// loseLease is lose for a caller without mu.
+func (l *lanes) loseLease(by store.LaneLease) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lose(by)
+}
+
+// lose stops work in lanes another process has now. Held under mu.
+func (l *lanes) lose(by store.LaneLease) {
+	if l.lost || l.closed {
+		l.lost = true
+		return
+	}
+	l.leased, l.lost = false, true
 	l.log.Error("another KARMAX process took over this database; starting afresh", zap.String("host", by.Host), zap.Int("pid", by.PID))
 	l.a.triggerCleanRestart(fmt.Errorf("process %d on %s took over the lanes", by.PID, by.Host))
 }

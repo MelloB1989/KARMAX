@@ -2003,7 +2003,7 @@ func (a *Agent) handleEventLegacy(evt bus.Event, userPrompt string) error {
 		Once:         true,
 	}, allTools)
 
-	response, toolCalls, _, err := session.Chat(a.ctx, userPrompt)
+	response, toolCalls, _, err := session.Chat(karmahelper.WithGuard(a.ctx, a.mayRun), userPrompt)
 	if err != nil {
 		return &turnFailure{calls: toolCalls, err: fmt.Errorf("chat inference: %w", err)}
 	}

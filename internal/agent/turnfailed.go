@@ -66,7 +66,8 @@ func (a *Agent) tellOperatorTurnFailed(in turnInput, evt bus.Event, started time
 	if a.repliedSince(target, started.Truncate(time.Second), in.older) {
 		return
 	}
-	done := a.doneDuring(started, cause, in.older)
+	done, known := a.doneDuring(started, cause, in.older)
+	in.unsure = in.unsure || !known
 	// What was done as the operator is told whatever the message was; only a
 	// turn that did nothing asks whether the failure is worth a word.
 	if len(done) == 0 && !in.unsure && !a.shouldTellOperatorTurnFailed(evt, cause) {
@@ -98,9 +99,16 @@ func turnFailedNotice(why string, done []string, unsure bool, messages int) stri
 	for _, d := range done {
 		b.WriteString("• " + d + "\n")
 	}
+	if unsure {
+		b.WriteString(notAllKnown)
+	}
 	b.WriteString("So don't send it again as it was — that would do these twice. Tell me what's still missing, if anything.")
 	return b.String()
 }
+
+// notAllKnown is said beside what is known to be done when part of the record
+// could not be read.
+const notAllKnown = "There may be more: I couldn't read everything that was recorded.\n"
 
 // maxDoneLines bounds the actions a failure notice lists by name.
 const maxDoneLines = 5
@@ -110,15 +118,15 @@ const maxDoneLines = 5
 // sending tool writes, whichever brain or tool sent it), then the actions it
 // took — commands run by name, anything else counted. Calls that themselves
 // failed did nothing and are left out.
-func (a *Agent) doneDuring(started time.Time, cause error, older map[string]bool) []string {
-	sent, _ := a.sentSince(started, older)
-	done := append([]string(nil), sent...)
+func (a *Agent) doneDuring(started time.Time, cause error, older map[string]bool) (done []string, known bool) {
+	sent, _, err := a.listSent(started, older)
+	done = append([]string(nil), sent...)
 
 	var f *turnFailure
 	if !errors.As(cause, &f) {
-		return done
+		return done, err == nil
 	}
-	return append(done, describeCalls(f.calls, maxDoneLines-len(done))...)
+	return append(done, describeCalls(f.calls, maxDoneLines-len(done))...), err == nil
 }
 
 // describeCalls says what a turn's calls did: at most room of them by name, and

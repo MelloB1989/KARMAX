@@ -114,13 +114,13 @@ func TestAFailedSharedTurnNamesWhatItLeft(t *testing.T) {
 		t.Fatalf("the operator was told %d things: %q", len(said), said)
 	}
 	got := said[0]
-	for _, want := range []string{"those 7 messages", "the quote you asked for", "operator question number 0 about the roof and…", "operator question number 4", "and 2 more", "do it"} {
+	for _, want := range []string{"those 7 messages", "the quote you asked for", "operator question number 0 about the roof and…", "operator question number 4", "operator question number 6", "do it"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the notice lacks %q:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, "number 5") || strings.Contains(got, "gutters") {
-		t.Errorf("more than five, or more than their first words:\n%s", got)
+	if strings.Contains(got, "gutters") {
+		t.Errorf("more than their first words:\n%s", got)
 	}
 }
 
@@ -189,7 +189,7 @@ func TestOneReplyDoesNotAnswerSeveralMessages(t *testing.T) {
 		}
 	}
 	d := &turnDid{Sent: []store.TurnSend{{Chat: "a-client", Status: store.SendSent}}}
-	if left := r.a.unanswered([]bus.Event{says("a-client", "just this"), says(operatorChat, "and this")}, d); len(left) != 1 || !strings.Contains(left[0], "and this") {
-		t.Errorf("left: %q", left)
+	if left := r.a.unanswered([]bus.Event{says("a-client", "just this"), says(operatorChat, "and this")}, d); len(left) != 1 || left[0].Payload["content"] != "and this" {
+		t.Errorf("left: %v", left)
 	}
 }

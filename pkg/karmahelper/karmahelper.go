@@ -214,6 +214,42 @@ type callRecorder struct {
 	once bool // see SessionConfig.Once
 	// source is where the current turn came from.
 	source memory.Source
+	// guard is asked before each of the current turn's tools (WithGuard).
+	guard Guard
+}
+
+// Guard says why a tool may not run now, or nil.
+type Guard func(tools.Tool) error
+
+type guardKey struct{}
+
+// WithGuard has every tool a turn under ctx calls ask g first. A tool g
+// refuses does not run, and the model is told why.
+func WithGuard(ctx context.Context, g Guard) context.Context {
+	return context.WithValue(ctx, guardKey{}, g)
+}
+
+func guardFrom(ctx context.Context) Guard {
+	g, _ := ctx.Value(guardKey{}).(Guard)
+	return g
+}
+
+func (g Guard) refuses(t tools.Tool) error {
+	if g == nil {
+		return nil
+	}
+	return g(t)
+}
+
+// refuses asks the current turn's guard.
+func (c *callRecorder) refuses(t tools.Tool) error {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	g := c.guard
+	c.mu.Unlock()
+	return g.refuses(t)
 }
 
 // from notes where the turn that starts now came from, by its context.
@@ -223,7 +259,7 @@ func (c *callRecorder) from(ctx context.Context) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.source = memory.SourceFrom(ctx)
+	c.source, c.guard = memory.SourceFrom(ctx), guardFrom(ctx)
 }
 
 // sourced is a tool's context with the turn's source put back.
@@ -1135,6 +1171,9 @@ func execTool(ctx context.Context, t tools.Tool, input map[string]any, rec *call
 		if who := actor(); who != "" {
 			ctx = connectorkit.WithActor(ctx, who)
 		}
+	}
+	if err := rec.refuses(t); err != nil {
+		return "", err
 	}
 	result, err := t.Execute(ctx, input)
 	// Recorded here because this is the only point that sees the call:

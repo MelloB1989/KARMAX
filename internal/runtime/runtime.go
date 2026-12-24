@@ -1744,15 +1744,21 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 		// already refuses to retry a run that has messaged somebody; agent
 		// turns must refuse for the same reason. A person can repeat
 		// themselves; they cannot un-receive a duplicate.
-		if rt.turnAlreadySpoke(t) {
+		// Only one that said nothing can be too old: as old as what the router
+		// would still hand over, and no older. An answer to this morning's
+		// message can be worse than none.
+		var age time.Duration
+		state, _ := agent.StateOfLeft(func() (bool, error) { return rt.turnAlreadySpoke(t), nil }, func() (stale bool) {
+			age, stale = staleEvent(evt)
+			return stale
+		})
+		if state == agent.LeftAnswered {
 			rt.log.Info("not resuming a turn that already replied",
 				zap.String("event", t.EventID), zap.String("kind", t.EventKind))
 			_ = rt.store.FinishAgentTurn(t.EventID, store.TurnOK, "")
 			continue
 		}
-		// As old as what the router would still hand over, and no older: an
-		// answer to this morning's message can be worse than none.
-		if age, stale := staleEvent(evt); stale {
+		if state == agent.LeftTooOld {
 			rt.log.Warn("not resuming a turn too old to act on", zap.String("event", t.EventID),
 				zap.String("kind", t.EventKind), zap.Duration("age", age.Round(time.Minute)))
 			_ = rt.store.FinishAgentTurn(t.EventID, store.TurnFailed, "too old to take up after a restart: "+age.Round(time.Minute).String())

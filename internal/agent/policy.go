@@ -320,13 +320,20 @@ func eventHeadline(evt bus.Event) string {
 // people". older is what the record already held when the turn began: its times
 // are kept to the second, so the turn's first second may hold others' sends.
 func (a *Agent) sentSince(since time.Time, older map[string]bool) (out, dests []string) {
+	out, dests, _ = a.listSent(since, older)
+	return out, dests
+}
+
+// listSent is sentSince for a caller that must know when the record could not
+// be read: nothing listed is then not the same as nothing sent.
+func (a *Agent) listSent(since time.Time, older map[string]bool) (out, dests []string, err error) {
 	if a.store == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	rows, err := a.store.ListOutboundSince(since, 50)
 	if err != nil {
 		a.log.Warn("could not list what this turn sent", zap.Error(err))
-		return nil, nil
+		return nil, nil, err
 	}
 	a.ops.mu.Lock()
 	defer a.ops.mu.Unlock()
@@ -368,7 +375,7 @@ func (a *Agent) sentSince(since time.Time, older map[string]bool) (out, dests []
 		// the name without it, and the dedupe must still see one send.
 		dests = append(dests, r.ChannelID, to, strings.TrimSuffix(to, store.DeviceNameMarker))
 	}
-	return out, dests
+	return out, dests, nil
 }
 
 // sentInSecond is the ids of what is on record as sent in the second at falls

@@ -89,6 +89,24 @@ WHERE agent_id = ? AND (until_at <= ? OR process = ? OR (owner <> '' AND owner =
 	return held || by.Owner == l.Owner, by, err
 }
 
+// Clock is the database's time, which every process on it shares.
+func (s *Store) Clock() (time.Time, error) {
+	q := `SELECT CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)`
+	switch s.Kind() {
+	case Postgres:
+		q = `SELECT CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000 AS BIGINT)`
+	case MySQL:
+		q = `SELECT CAST(UNIX_TIMESTAMP(NOW(6)) * 1000 AS SIGNED)`
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var ms int64
+	if err := s.queryRow(q).Scan(&ms); err != nil {
+		return time.Time{}, err
+	}
+	return time.UnixMilli(ms), nil
+}
+
 // LeaveLaneLease gives up a hold; one that somebody else has since is theirs.
 func (s *Store) LeaveLaneLease(owner string) error {
 	s.mu.Lock()

@@ -12,6 +12,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
+	"github.com/MelloB1989/karmax/pkg/karmahelper"
 	"go.uber.org/zap"
 )
 
@@ -25,6 +26,8 @@ type laneDeps struct {
 	step  func(string)
 	// holder is the process these lanes are in.
 	holder *laneHolder
+	// leaseTime is the time processes share.
+	leaseTime func() (time.Time, error)
 }
 
 func (a *Agent) laneSet() *lanes {
@@ -66,6 +69,12 @@ func (a *Agent) openLanes() *lanes {
 		clock = a.laneDeps.clock
 	}
 	l := newLanes(a.ctx, a, *cfg, st, clock)
+	if a.laneDeps.clock != nil {
+		l.leaseTime = func() (time.Time, error) { return clock.Now(), nil }
+	}
+	if a.laneDeps.leaseTime != nil {
+		l.leaseTime = a.laneDeps.leaseTime
+	}
 	l.step, l.loading, l.unread = a.laneDeps.step, true, true
 	if a.laneDeps.holder != nil {
 		l.holder = *a.laneDeps.holder
@@ -169,6 +178,11 @@ func (a *Agent) RecordSend(channelID, chat, thread, content string) func(sent bo
 
 // executeRecorded runs a tool, recording it first when it sends something.
 func (a *Agent) executeRecorded(ctx context.Context, t tools.Tool, input map[string]any) (tools.ToolResult, error) {
+	if l := a.laneSet(); l != nil && l.currentTurn() != nil {
+		if err := a.mayRun(t); err != nil {
+			return tools.ErrorResult(err), nil
+		}
+	}
 	_, acts := t.(tools.SendsAsOperator)
 	if !acts && tools.CanonicalName(t.Manifest().Name) != "comms_send" {
 		return t.Execute(ctx, input)
@@ -201,6 +215,10 @@ func (a *Agent) answerFrom(b *turnBatch, channelID, target, reply string) {
 	l := a.laneSet()
 	if b == nil || l == nil {
 		a.deliverFallbackReply(channelID, target, reply)
+		return
+	}
+	if err := l.stillHeld(); err != nil {
+		a.log.Warn("not sending an answer", zap.String("turn", b.id), zap.String("chat", target), zap.Error(err))
 		return
 	}
 	if b.maybeAnswered {
@@ -259,6 +277,7 @@ func (a *Agent) laneContext(ctx context.Context, b *turnBatch) context.Context {
 	if b == nil {
 		return ctx
 	}
+	ctx = karmahelper.WithGuard(ctx, a.mayRun)
 	return withSessionUse(ctx, sessionUse{skip: b.past, left: func() { a.leaveSession(b) }})
 }
 
@@ -321,25 +340,37 @@ func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 
 	started := time.Now()
 	in.older = a.sentInSecond(started)
-	if err := a.handleTurn(in); err != nil {
+	l := a.laneSet()
+	err = a.handleTurn(in)
+	if herr := l.stillHeld(); errors.Is(herr, errNotHeld) {
+		// Its events are another process's now: what became of them is for
+		// that one to say.
+		a.log.Warn("leaving a turn open", zap.String("turn", b.id), zap.Error(herr))
+		return errCut
+	}
+	if err != nil {
 		if a.lanesStopped(b) {
 			return errCut
 		}
-		l := a.laneSet()
 		did, acted := l.whatItDid(b, started, in.older, err)
 		if !acted {
 			return l.failedIdle(b, in, lead, started, err)
 		}
-		in.unsure = did == nil || len(did.Sent)+len(did.Ran) == 0
+		in.unsure = did == nil || did.Unread || len(did.Sent)+len(did.Ran) == 0
 		l.remember(b, did)
 		in.acted = true
-		a.turnFailed(in, lead, started, err)
+		var text string
 		if len(in.events) > 1 {
-			l.tellActed(in, lead, started, did, err)
+			// Before turnFailed: its report marks what was sent as told.
+			text = l.actedText(in, started, did, err)
+		}
+		a.turnFailed(in, lead, started, err)
+		if text != "" {
+			l.tellActed(in, lead, text)
 		}
 		return err
 	}
-	a.laneSet().worked(b)
+	l.worked(b)
 	a.resetEventErrors()
 	return nil
 }

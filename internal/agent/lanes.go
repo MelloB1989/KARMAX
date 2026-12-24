@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -82,6 +83,7 @@ type laneStore interface {
 	LaneLeaseOf(agentID string) (store.LaneLease, bool, error)
 	TakeLaneLease(l store.LaneLease, now time.Time, dead string) (bool, store.LaneLease, error)
 	LeaveLaneLease(owner string) error
+	Clock() (time.Time, error)
 	PruneLanes(before time.Time) (int64, error)
 }
 
@@ -115,6 +117,7 @@ type waiting struct {
 	over             bool // its turn has ended, whether or not that is stored
 	starts           int
 	tried            bool // it was in a turn that failed for want of the model
+	begun            bool // too old to go on with, though its turn had sent something, or may have
 	// part is the share of a failed turn it is tried again with.
 	part *turnPart
 }
@@ -250,6 +253,9 @@ type lanes struct {
 	holder    laneHolder
 	owner     string
 	leased    bool
+	lost      bool      // another process took them while this one had them
+	heldUntil time.Time // how long the hold lasts at least, by this process's own clock
+	leaseTime func() (time.Time, error)
 	refused   bool
 	renewStop func()
 	// shadow: these only say what they would do. start takes the place of run
@@ -260,7 +266,8 @@ type lanes struct {
 
 func newLanes(ctx context.Context, a *Agent, cfg LaneConfig, st laneStore, clock laneClock) *lanes {
 	return &lanes{
-		a: a, cfg: cfg, st: st, clock: clock, log: a.log, ctx: ctx,
+		leaseTime: func() (time.Time, error) { return st.Clock() },
+		a:         a, cfg: cfg, st: st, clock: clock, log: a.log, ctx: ctx,
 		screens: make(chan struct{}, laneScreeners), urgentScreens: make(chan struct{}, laneScreeners),
 		queues: map[string]*laneQueue{}, known: map[string]*waiting{}, mine: map[string]bool{}, since: clock.Now(),
 		did: map[string][]*turnDid{}, probeWait: laneProbeFirst,
@@ -859,7 +866,11 @@ func (l *lanes) run(b *turnBatch) {
 		// The agent was stopped under it: it stays open, and runs again. A stop
 		// it may have caused counts against it, as a crash does; the agent
 		// starting afresh after other turns failed does not.
-		if b.saved && l.a.startingAfresh() {
+		// One another process has now is counted there.
+		l.mu.Lock()
+		lost := l.lost
+		l.mu.Unlock()
+		if b.saved && !lost && l.a.startingAfresh() {
 			if err := l.st.ForgetTurnStart(b.id); err != nil {
 				l.log.Warn("a turn cut off by the agent's own restart counts as one that died", zap.String("turn", b.id), zap.Error(err))
 			}
@@ -1107,6 +1118,29 @@ type leftOver struct {
 	out     *outage
 }
 
+// LeftState is what a stopped process left of one piece of work.
+type LeftState int
+
+const (
+	LeftOpen     LeftState = iota // to be taken up again
+	LeftAnswered                  // done: it only was not closed
+	LeftTooOld                    // to be given up, and said so
+)
+
+// StateOfLeft decides it, the same with lanes and without: work that had its
+// answer is done, however old. Only what had none can be too old.
+func StateOfLeft(answered func() (bool, error), tooOld func() bool) (LeftState, error) {
+	if done, err := answered(); err != nil {
+		return LeftOpen, err
+	} else if done {
+		return LeftAnswered, nil
+	}
+	if tooOld() {
+		return LeftTooOld, nil
+	}
+	return LeftOpen, nil
+}
+
 // readLeft reads what the last process left open, and decides nothing that a
 // second read would not decide again.
 func (l *lanes) readLeft() (*leftOver, error) {
@@ -1130,6 +1164,7 @@ func (l *lanes) readLeft() (*leftOver, error) {
 		_ = json.Unmarshal([]byte(raw), &left.out)
 	}
 	byID := map[string]*waiting{}
+	var open []*waiting
 	for _, r := range rows {
 		l.mu.Lock()
 		mine := l.mine[r.EventID]
@@ -1150,14 +1185,10 @@ func (l *lanes) readLeft() (*leftOver, error) {
 		w := l.newWaiting(e, at)
 		w.lane, w.item, w.pos, w.screened, w.saved, w.starts = r.Lane, r.Item, r.Pos, r.Screened, true, r.Attempts
 		w.size = promptSize(e)
-		// The row keeps milliseconds: an event at the limit exactly is not over it.
-		if now.Sub(at).Truncate(time.Millisecond) > staleAfter(e) {
-			left.stale = append(left.stale, w)
-			continue
-		}
 		byID[e.ID], left.inBatch[e.ID] = w, r.BatchID
-		left.events = append(left.events, w)
+		open = append(open, w)
 	}
+	turnOf := map[*waiting]*turnBatch{}
 	for _, row := range batches {
 		b := &turnBatch{id: row.ID, started: row.StartedAt, saved: true, again: true}
 		mine := false
@@ -1172,6 +1203,7 @@ func (l *lanes) readLeft() (*leftOver, error) {
 		for _, id := range row.EventIDs {
 			if w := byID[id]; w != nil {
 				b.events = append(b.events, w)
+				turnOf[w] = b
 			}
 		}
 		if len(b.events) > 0 {
@@ -1180,6 +1212,25 @@ func (l *lanes) readLeft() (*leftOver, error) {
 			}
 		}
 		left.turns = append(left.turns, b)
+	}
+	for _, w := range open {
+		b := turnOf[w]
+		state, err := StateOfLeft(func() (bool, error) { return b != nil && b.outcome != "", nil }, func() bool {
+			// The row keeps milliseconds: an event at the limit exactly is not over it.
+			return now.Sub(w.at).Truncate(time.Millisecond) > staleAfter(w.evt)
+		})
+		if err != nil {
+			return nil, err
+		}
+		if state != LeftTooOld {
+			left.events = append(left.events, w)
+			continue
+		}
+		if b != nil {
+			b.events = slices.DeleteFunc(b.events, func(o *waiting) bool { return o == w })
+			w.begun = b.maybeAnswered || len(b.sends) > 0
+		}
+		left.stale = append(left.stale, w)
 	}
 	if len(rows)+len(batches) > 0 {
 		l.log.Info("taking up events the last run did not finish", zap.Int("events", len(rows)), zap.Int("turns", len(batches)))
@@ -1260,6 +1311,9 @@ func (l *lanes) dropStale(ws []*waiting) {
 		l.settle(w, store.LaneDead, "too old to act on")
 		if i < 10 {
 			heads.WriteString("\n• " + l.a.fromWhere(w.evt) + ": " + truncateStr(eventHeadline(w.evt), 200))
+			if w.begun {
+				heads.WriteString(" (it was begun and may be partly done: look before you ask again)")
+			}
 		}
 	}
 	if n := len(ws) - 10; n > 0 {
