@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/chatmemory"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"go.uber.org/zap"
 )
 
@@ -87,5 +88,46 @@ func TestHeldEditsOutliveARestart(t *testing.T) {
 	}
 	if rows, _ := st.KVList(heldEditsGroup); len(rows) != 0 {
 		t.Errorf("%d edits still kept once read", len(rows))
+	}
+}
+
+// deletesWhileReading has the message deleted while it is read again, and
+// then fails.
+type deletesWhileReading struct {
+	rereadLog
+	m     *memoryReviser
+	calls int
+}
+
+func (d *deletesWhileReading) Again(ctx context.Context, chat chatmemory.Chat, ms ...chatmemory.Message) error {
+	d.calls++
+	if d.calls == 1 {
+		del := waEdit
+		del.Kind, del.Text = comms.RevisionDeleted, ""
+		_ = d.m.Revise(ctx, del)
+		return errors.New("the model is busy")
+	}
+	return d.rereadLog.Again(ctx, chat, ms...)
+}
+
+// A message deleted while its edit was being read again is not held again
+// when the read fails.
+func TestAnEditDeletedWhileReadIsNotHeldAgain(t *testing.T) {
+	bothOn(t)
+	now := time.Now()
+	m, _, pending := testReviser(t, &now)
+	m.Store = testStore(t)
+	d := &deletesWhileReading{m: m}
+	m.Attach("whatsapp", d)
+	if err := m.Revise(context.Background(), waEdit); err != nil {
+		t.Fatal(err)
+	}
+	runPending(pending)
+	runPending(pending)
+	if len(d.again) != 0 {
+		t.Errorf("a deleted message's edit was read again: %+v", d.again)
+	}
+	if rows, _ := m.Store.KVList(heldEditsGroup); len(rows) != 0 {
+		t.Errorf("%d edits kept for a deleted message", len(rows))
 	}
 }

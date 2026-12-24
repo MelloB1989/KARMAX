@@ -1,6 +1,9 @@
 package comms
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -111,5 +114,44 @@ func TestAnEditDeliveredAgainAfterACrashIsTold(t *testing.T) {
 	deliverAll(t, ch, edit("e2", "m1", "ana", "at 5", 3*time.Minute))
 	if n := len(log.all()); n != 1 {
 		t.Errorf("a no-op edit was told: %d", n)
+	}
+}
+
+// flakyReviser refuses while down.
+type flakyReviser struct {
+	reviserLog
+	down bool
+}
+
+func (f *flakyReviser) Revise(ctx context.Context, rev Revised) error {
+	if f.down {
+		return errors.New("memory is down")
+	}
+	return f.reviserLog.Revise(ctx, rev)
+}
+
+// An edit memory could not take, and that could not be kept owed either,
+// is not marked done: it is kept and told when taken again.
+func TestAnEditNeitherToldNorOwedIsTakenAgain(t *testing.T) {
+	ch, s, _ := revisionRig(t)
+	r := &flakyReviser{down: true}
+	defaultManager.Load().SetReviser(r)
+	deliverAll(t, ch, said("m1", "ana", "at 4", time.Minute))
+	full := `CREATE TRIGGER full%s BEFORE %s ON kv_memory WHEN NEW.grp='comms.revisions.owed' BEGIN SELECT RAISE(FAIL,'database or disk is full'); END`
+	for _, op := range []string{"INSERT", "UPDATE"} {
+		if _, err := s.DB().Exec(fmt.Sprintf(full, op, op)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deliverAll(t, ch, edit("e1", "m1", "ana", "at 5", 2*time.Minute))
+	for _, op := range []string{"INSERT", "UPDATE"} {
+		if _, err := s.DB().Exec("DROP TRIGGER full" + op); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.down = false
+	defaultManager.Load().retryRevisions()
+	if got := r.all(); len(got) != 1 || got[0].Text != "at 5" {
+		t.Errorf("told %+v, want the edit once", got)
 	}
 }
