@@ -52,8 +52,10 @@ func TestWhatWasApprovedBeforeRunsWereKeptIsUnknown(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			told = append(told, text)
-			// Told first, then marked: told twice is better than never.
-			if now, err := first.store.GetProposal(p.ID); err != nil || now.RunState != "" {
+			// Told first, then marked: told twice is better than never. A
+			// process that read before another marked may tell after it, so
+			// only the first telling is sure to come before any mark.
+			if now, err := first.store.GetProposal(p.ID); len(told) == 1 && (err != nil || now.RunState != "") {
 				t.Errorf("%s was marked %q before the operator was told", p.ID, now.RunState)
 			}
 		})
