@@ -60,7 +60,17 @@ cannot be cut to one chat (the profile, the chat summaries, other sessions,
 all WhatsApp chats) is refused unless the session answers the operator, and a
 tool that shows one chat shows a chat its own. Between turns nobody is known,
 and nobody sees any of it. `TestEveryToolSaysWhatItReads` fails for a new tool
-that does not say what it reads.
+without a class.
+
+Every tool has one class in `internal/toolscope`, and the walk fails for one that
+has none. The check runs for a session's token, for a tool granted to a turn
+(`--turn`) and for the engines inside KARMAX. With `KARMAX_PEOPLE=on` a turn that
+answers somebody else than the operator, in a chat or a group, is also refused the
+operator's own data, reads and writes: mail, calendar, tasks, approvals, files, the
+shell, their place. Loops, sweeps, KARMAX's own work, and mail, GitHub and
+calendar events that reached the operator's account, are as before. The operator
+lifts single tools, or marks accounts as the company's, under `for_others:` in
+karmax.yaml.
 
 ### The record of live work
 

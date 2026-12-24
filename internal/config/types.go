@@ -8,6 +8,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/mcp"
 	"github.com/MelloB1989/karmax/internal/policy"
 	"github.com/MelloB1989/karmax/internal/reflex"
+	"github.com/MelloB1989/karmax/internal/toolscope"
 )
 
 type KarmaxConfig struct {
@@ -27,6 +28,9 @@ type KarmaxConfig struct {
 	// Policy is how KARMAX acts for the operator and when it reaches them:
 	// act then report, the hard floor, and what reaches their WhatsApp.
 	Policy policy.Config `yaml:"policy"`
+	// ForOthers is what a turn that answers somebody else than the operator may
+	// use of what is the operator's; nothing, unless listed.
+	ForOthers toolscope.Config `yaml:"for_others"`
 	// Resources are the machines KARMAX may use, and the watch on its own.
 	Resources ResourcesConfig `yaml:"resources"`
 	// Which services this install manages. Omitted means every one compiled

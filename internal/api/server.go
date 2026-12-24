@@ -1704,7 +1704,7 @@ func (s *Server) handleCallTool(w http.ResponseWriter, r *http.Request) {
 	}
 
 	who := asker(r.Context())
-	if why := s.withheldRead(who, name, input); why != "" {
+	if why := s.withheld(memory.WithAsker(r.Context(), who), name, input); why != "" {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": name + ": " + why})
 		return
 	}

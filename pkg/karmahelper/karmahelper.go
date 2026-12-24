@@ -15,6 +15,7 @@ import (
 	"github.com/MelloB1989/karma/models"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/tools"
+	"github.com/MelloB1989/karmax/internal/toolscope"
 	"github.com/MelloB1989/karmax/pkg/connectorkit"
 )
 
@@ -1119,7 +1120,13 @@ func execTool(ctx context.Context, t tools.Tool, input map[string]any, rec *call
 			ctx = connectorkit.WithActor(ctx, who)
 		}
 	}
-	result, err := t.Execute(ctx, input)
+	var result tools.ToolResult
+	var err error
+	if why := toolscope.Refuse(ctx, manifest.Name, input); why != "" {
+		result = tools.ErrorResult(fmt.Errorf("%s: %s", manifest.Name, why))
+	} else {
+		result, err = t.Execute(ctx, input)
+	}
 	// Recorded here because this is the only point that sees the call:
 	// karma runs the tool itself and its final response says nothing
 	// about what ran. Recorded on failure too — "it tried and the tool

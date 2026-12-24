@@ -2,7 +2,7 @@ package api
 
 import (
 	"cmp"
-	"fmt"
+	"context"
 	"net/http"
 	"net/url"
 	"slices"
@@ -10,6 +10,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/tools"
+	"github.com/MelloB1989/karmax/internal/toolscope"
 )
 
 // The sessions that do the operator's work (the main one, its tasks, a chat)
@@ -83,55 +84,12 @@ var workerTools = func() map[string][]string {
 	return out
 }()
 
-// What a tool shows its caller of memory and of chats is what whoever the
-// session answers may see, under the condition of GET /api/memory/entries. A
-// tool that reads either is in one of these three (TestEveryToolSaysWhatItReads).
-var (
-	// askerTools read memory for the asker they find in their context.
-	askerTools = canonical(`memory.retrieve mem_search mem_recent tree_search tree_navigate memory.ingest memory.forget claude_code.call`)
-	// operatorReads show what cannot be cut to an asker: the operator's only.
-	// Of profile_update it is every action but write.
-	operatorReads = canonical(`profile_read profile_update chat_summaries sessions.consult harness.transcript
-		gchat.read google.chat.spaces slack.channels whatsapp_download_media whatsapp_get_chat whatsapp_group_info whatsapp_group_participants
-		whatsapp_list_calls whatsapp_list_chats whatsapp_list_groups whatsapp_logs whatsapp_message_receipts whatsapp_search_messages`)
-	// chatReads show one chat, named by this argument: a chat is shown its own.
-	chatReads = map[string]struct{ channel, arg string }{
-		tools.CanonicalName("whatsapp.read"):       {"whatsapp", "chat"},
-		tools.CanonicalName("whatsapp.view_media"): {"whatsapp", "chat"},
-		tools.CanonicalName("gchat.messages"):      {"gchat", "space"},
-		tools.CanonicalName("slack.history"):       {"slack", "channel"},
-	}
-)
-
-func canonical(names string) map[string]bool {
-	out := map[string]bool{}
-	for _, n := range strings.Fields(names) {
-		out[tools.CanonicalName(n)] = true
-	}
-	return out
-}
-
-// withheldRead is why a tool may not be read for this asker, "" when it may.
-func (s *Server) withheldRead(who memory.Asker, name string, input map[string]any) string {
-	base, _, _ := strings.Cut(name, "@")
-	base = tools.CanonicalName(base)
-	chat, isChat := chatReads[base]
-	if !operatorReads[base] && !isChat || s.mem == nil || !s.mem.For("", s.defaultNamespace()).As(who).Closed() {
-		return ""
-	}
-	if isChat {
-		at := who.Source()
-		asked, _ := input[chat.arg].(string)
-		_, lists := input["list_chats"]
-		if at.Chat != "" && strings.EqualFold(at.Channel, chat.channel) && strings.TrimSpace(asked) == at.Chat && !lists {
-			return ""
-		}
-		return fmt.Sprintf("this session answers one chat now and may read that one only, by its id in %q", chat.arg)
-	}
-	if action, _ := input["action"].(string); base == tools.CanonicalName("profile_update") && strings.EqualFold(strings.TrimSpace(action), "write") {
-		return ""
-	}
-	return "this shows what is the operator's, and this session does not answer the operator now"
+// withheld is why a tool may not run for whoever the session answers, "" when it
+// may. What cannot be cut to an asker is refused under the condition of
+// GET /api/memory/entries, between turns too.
+func (s *Server) withheld(ctx context.Context, name string, input map[string]any) string {
+	closed := s.mem != nil && s.mem.For("", s.defaultNamespace()).As(memory.AskerFrom(ctx)).Closed()
+	return toolscope.RefuseCall(ctx, closed, name, input)
 }
 
 // workerActions is workerTools for a tool's name as called. A connector with

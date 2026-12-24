@@ -11,25 +11,8 @@ import (
 	"testing"
 
 	"github.com/MelloB1989/karmax/internal/tools"
+	"github.com/MelloB1989/karmax/internal/toolscope"
 )
-
-// readsNeither is every tool of a working session that shows nothing of
-// memory or of a chat's words. Mail, the calendar, tasks, approvals and the
-// operator's place are shown to every working session, as before.
-var readsNeither = canonical(`
-	activity.recent app.push aws.read browser calendar.add call.start comms.escalate comms.send contact.add contact.update cost.report
-	email.send file.list file.read file.write gcal.create gcal.read gcal.reschedule gcal.respond gchat.send
-	github.accounts github.comment github.issue github.issues github.merge github.read github.reply github.review gmail.label gmail.read gmail.reply gmail.send
-	google google.accounts google.calendar.create google.calendar.list google.chat.post google.drive.read
-	google.drive.search google.mail.read google.mail.search google.mail.send google.schema
-	harness.close harness.list harness.model harness.prune harness.send harness.show harness.stop
-	http.request karmax.capabilities lyzn.status lyzn.work.claim lyzn.work.list lyzn.work.report memory.correct notify.push notify.send
-	operator.whereabouts proposal.list propose recipe.write reminder.add resources.status review.resolve
-	scheduler.add self.remind shell.exec slack.post slack.user task.create task.list task.progress task.start task.status task.update tools.load tools.search
-	whatsapp.monitored whatsapp_monitor whatsapp.send_media whatsapp_answer_call whatsapp_bulk_send whatsapp_call_status whatsapp_check_numbers whatsapp_create_group
-	whatsapp_delete_message whatsapp_edit_message whatsapp_end_call whatsapp_get_contact whatsapp_group_invite_link whatsapp_join_group
-	whatsapp_leave_group whatsapp_list_contacts whatsapp_list_triggers whatsapp_place_call whatsapp_reject_call
-	whatsapp_rename_group whatsapp_resolve whatsapp_send_message whatsapp_send_story whatsapp_set_presence whatsapp_set_typing whatsapp_status whatsapp_sync`)
 
 // readCalls are the calls that read memory, the summaries of chats or a
 // session's words.
@@ -38,44 +21,40 @@ var readCalls = map[string]bool{"As": true, "Recall": true, "SearchSemantic": tr
 
 // askedElsewhere are tools that are handed readers which know the asker; that
 // they hold to it is TestTheMemoryToolsAnswerTheirAsker (internal/agent).
-var askedElsewhere = canonical(`memory.retrieve`)
+var askedElsewhere = map[string]bool{"memory_retrieve": true, "memory_lookup": true}
 
 // A new tool has to say here what it reads, and one that reads memory without
 // asking for whom fails.
 func TestEveryToolSaysWhatItReads(t *testing.T) {
+	names := toolNames(t)
+	known := map[string]bool{}
+	for _, name := range names {
+		known[tools.CanonicalName(name)] = true
+	}
 	for name := range workerTools {
-		n := 0
-		for _, in := range []map[string]bool{askerTools, operatorReads, readsNeither} {
-			if in[name] {
-				n++
-			}
-		}
-		if _, ok := chatReads[name]; ok {
-			n++
-		}
-		if n != 1 {
-			t.Errorf("%s is in %d of askerTools, operatorReads, chatReads and readsNeither: say what it reads, in one", name, n)
+		known[name] = true
+	}
+	for name := range known {
+		if toolscope.ClassOf(name) == "" {
+			t.Errorf("%s has no class in internal/toolscope: say what it shows", name)
 		}
 	}
-	for _, in := range []map[string]bool{askerTools, operatorReads, readsNeither} {
-		for name := range in {
-			if _, ok := workerTools[name]; !ok {
-				t.Errorf("%s is no tool of a working session", name)
-			}
+	for _, name := range toolscope.Names("") {
+		if !known[name] {
+			t.Errorf("%s has a class in internal/toolscope and is no tool", name)
 		}
 	}
 
 	readers := 0
 	for typ, tool := range toolTypes(t) {
-		_, given := workerTools[tool.name]
-		if !given || !tool.reads {
+		if tool.name == "" || !tool.reads {
 			continue
 		}
 		readers++
-		switch {
-		case readsNeither[tool.name]:
-			t.Errorf("%s (%s) reads memory or chats, and readsNeither says it does not", tool.name, typ)
-		case askerTools[tool.name] && !tool.asks && !askedElsewhere[tool.name]:
+		switch class := toolscope.ClassOf(tool.name); {
+		case class == toolscope.Open || class == toolscope.OperatorData || class == toolscope.SenderData:
+			t.Errorf("%s (%s) reads memory or chats, and its class %q says it does not", tool.name, typ, class)
+		case class == toolscope.ReadsForAsker && !tool.asks && !askedElsewhere[tool.name]:
 			t.Errorf("%s (%s) reads memory without memory.AskerFrom", tool.name, typ)
 		}
 	}

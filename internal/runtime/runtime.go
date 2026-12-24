@@ -55,6 +55,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
+	"github.com/MelloB1989/karmax/internal/toolscope"
 	"github.com/MelloB1989/karmax/internal/tracker"
 	"github.com/MelloB1989/karmax/internal/voice"
 	"github.com/MelloB1989/karmax/internal/wasmloop"
@@ -1294,9 +1295,11 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		return nil
 	})
 	rt.installOperatorMirror(s, waAgentID, rt.messageOperator)
+	peopleOn := people.Mode() == identity.ModeOn
+	strict := peopleOn || pack.FromEnv()
+	toolscope.Set(toolscope.Rules{Config: cfg.ForOthers, Memory: strict || memory.ScopesFromEnv() == memory.ScopesOn, People: peopleOn})
 	if apiSrv != nil {
-		people, _ := identity.ParseMode(os.Getenv("KARMAX_PEOPLE")) // newPeople refused a wrong one
-		apiSrv.SetSessionSource(rt.turnSource, people == identity.ModeOn || pack.FromEnv())
+		apiSrv.SetSessionSource(rt.turnSource, strict)
 		apiSrv.SetSessionActor(rt.runActor)
 		apiSrv.SetOnPaired(rt.tellPaired)
 	}
