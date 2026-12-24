@@ -527,7 +527,8 @@ func (c *Capturer) write(ctx context.Context, session string, f judgedFact, at t
 		if !errors.Is(err, memory.ErrNotesOff) {
 			return out, err
 		}
-		// Notes are off: memory keeps it with its expiry, as F's Save does.
+		// Notes are off: a memory, filed where the store ends it.
+		e.EndsApart = true
 	}
 	saved, err := c.mem.Save(ctx, e)
 	if err != nil {

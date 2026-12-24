@@ -8,8 +8,13 @@ Everything stays off until its switch is set, and with none set nothing is read,
 - `(*KarmaxRuntime).startMemory(ctx, decide chatmemory.Decide)`. `decide` is the one gate for the paid decision model;
   nil until it is merged. nil means "no judgement": facts are kept beside each other and linked, and capture and folding,
   which need a judgement, do not start.
-- `UseReconciler` when `KARMAX_MEMORY_OUTBOX`, `KARMAX_MEMORY_SCOPES` or `KARMAX_MEMORY_RECONCILE=1` is on; `UseNotes`
-  with the same and `KARMAX_WORK=on`.
+- `UseReconciler` only with `KARMAX_MEMORY_RECONCILE`: `1` skips what is held already and keeps both of the rest; the
+  newer one supersedes the older one's document when that holds nothing else, and is linked to it otherwise. `merge` puts
+  the newer one in the older one's place. Measured on real memory that is worse (right answer found for 62 to 71% of
+  questions against 81%), so it is there to measure with.
+- `UseNotes` with `KARMAX_WORK=on` and the outbox, scopes or reconcile switch. Without notes, what `memory.ingest` is told
+  to keep for some days goes under `incidents/`, one document for each subject and last day: GitLoom ends nothing
+  elsewhere, ends a document as a whole, and counts a TTL from the day the memory is about.
 - Capture: `KARMAX_MEMORY_CAPTURE=1`, every 20 minutes. Auto-memory files: `KARMAX_MEMORY_AUTOFILES=1`, in the same loop.
 - Folding: `KARMAX_WORK=on`, one step a minute.
 
