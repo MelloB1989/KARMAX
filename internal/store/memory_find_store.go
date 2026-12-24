@@ -1,5 +1,7 @@
 package store
 
+import "fmt"
+
 // FindDoc is one document of the local find index.
 type FindDoc struct {
 	Doc       string
@@ -60,4 +62,73 @@ func dropFindDoc(q workQuerier, namespace, doc string) error {
 	}
 	_, err := q.Exec(`DELETE FROM memory_find_docs WHERE namespace = ? AND doc = ?`, namespace, doc)
 	return err
+}
+
+// FindNotesHeld reports which of these notes of one document the index still
+// holds, by fact: a scrub may have dropped one since it was read.
+func (s *Store) FindNotesHeld(namespace, doc string, facts []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(facts) == 0 {
+		return out, nil
+	}
+	args := []any{namespace, doc}
+	for _, f := range facts {
+		args = append(args, f)
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.query(`SELECT fact FROM memory_find_notes WHERE namespace = ? AND doc = ? AND fact IN (`+marks(len(facts))+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var f string
+		if err := rows.Scan(&f); err != nil {
+			return nil, err
+		}
+		out[f] = true
+	}
+	return out, rows.Err()
+}
+
+// dropFoundWords takes a deleted message's words out of the find index: a
+// note that quotes them is dropped, and its document is marked as never
+// indexed, so that the next fill builds it again from the note as memory has
+// it now, without them. Memory itself is told of the deletion, and takes them
+// out of the note.
+func dropFoundWords(q workQuerier, x *Scrub) error {
+	if len(x.Words) == 0 {
+		return nil
+	}
+	rows, err := q.Query(`SELECT namespace, doc, fact, header, body FROM memory_find_notes`)
+	if err != nil {
+		return fmt.Errorf("take deleted words out of the find index: %w", err)
+	}
+	type key struct{ ns, doc, fact string }
+	var hit []key
+	for rows.Next() {
+		var k key
+		var header, body string
+		if err := rows.Scan(&k.ns, &k.doc, &k.fact, &header, &body); err != nil {
+			rows.Close()
+			return err
+		}
+		if x.clean(body) != body || x.clean(header) != header {
+			hit = append(hit, k)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, k := range hit {
+		if _, err := q.Exec(`DELETE FROM memory_find_notes WHERE namespace = ? AND doc = ? AND fact = ?`, k.ns, k.doc, k.fact); err != nil {
+			return fmt.Errorf("take deleted words out of the find index: %w", err)
+		}
+		if _, err := q.Exec(`UPDATE memory_find_docs SET updated = 0 WHERE namespace = ? AND doc = ?`, k.ns, k.doc); err != nil {
+			return fmt.Errorf("take deleted words out of the find index: %w", err)
+		}
+	}
+	return nil
 }

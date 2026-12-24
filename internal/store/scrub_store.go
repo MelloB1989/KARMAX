@@ -88,7 +88,7 @@ func scrub(q workQuerier, x *Scrub) error {
 		}
 	}
 	if len(links[linkEvent]) == 0 {
-		return nil
+		return dropFoundWords(q, x)
 	}
 	// The events first: they still hold the words the message was first said
 	// with, which an edit has replaced elsewhere.
@@ -118,6 +118,9 @@ func scrub(q workQuerier, x *Scrub) error {
 		return err
 	}
 	if err := dropChatSummary(q, x); err != nil {
+		return err
+	}
+	if err := dropFoundWords(q, x); err != nil {
 		return err
 	}
 	for _, t := range scrubTables {
