@@ -303,6 +303,10 @@ type Options struct {
 	// final text, marked Late. Called off the session's reader, after the
 	// turn is accounted. Nil leaves such a turn to OnBackgroundTurn.
 	OnLate func(Turn)
+	// Confine starts the session confined to one circle (confine.go): its
+	// workdir is the confinement's, and Workdir, Instructions, MCPConfig and
+	// SessionEnv are not used. A key is confined or not for its whole life.
+	Confine *Confine
 }
 
 // Send is the whole caller-facing surface: give it a key and a message.
@@ -528,7 +532,7 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 		resume = false
 		opt.SessionID = ""
 	}
-	if resume && len(pol.Launch) == 0 && s.cfg.TranscriptGone != nil && s.cfg.TranscriptGone(rec.HarnessSessionID) {
+	if resume && len(pol.Launch) == 0 && opt.Confine == nil && s.cfg.TranscriptGone != nil && s.cfg.TranscriptGone(rec.HarnessSessionID) {
 		s.log.Warn("harness: the session's transcript is gone; starting it over", "key", key, "session", rec.HarnessSessionID)
 		resume = false
 	}
@@ -542,11 +546,19 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 		id = uuid.New().String()
 	}
 
+	if (opt.Confine != nil) != IsConfinedKey(key) {
+		return nil, fmt.Errorf("harness: %s: a confined key opens only confined, and only a confined key does", key)
+	}
 	workdir := strings.TrimSpace(opt.Workdir)
-	if workdir == "" {
+	if opt.Confine != nil {
+		if err := opt.Confine.prepare(); err != nil {
+			return nil, err
+		}
+		workdir = opt.Confine.Workdir()
+	} else if workdir == "" {
 		workdir = filepath.Join(s.cfg.WorkdirRoot, sanitize(key))
 	}
-	if isHome(workdir, s.cfg.Env) {
+	if opt.Confine == nil && isHome(workdir, s.cfg.Env) {
 		// Never the operator's home: its transcripts would pile up among theirs.
 		workdir = filepath.Join(s.cfg.WorkdirRoot, sanitize(kind))
 	}
@@ -556,6 +568,12 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 			Name: pol.Name, Launch: pol.Launch, InheritMCP: pol.InheritMCP, Ephemeral: pol.Ephemeral,
 			OnlyMCPConfig: s.cfg.OnlyMCPConfig, Limit: limit, Unit: unit, stopUnit: s.stopUnit}
 		s.customise(sess, pol)
+		if opt.Confine != nil {
+			// Nothing of the operator's: no plugins, skills, settings or servers.
+			sess.Confine, sess.MCPConfig, sess.OnlyMCPConfig = opt.Confine, "", ""
+			sess.Settings, sess.PluginDirs, sess.SkillsDir = "", nil, ""
+			sess.InheritMCP, sess.InheritUserConfig, sess.Launch = false, false, nil
+		}
 		sess.onBackground = func(t Turn, claim func(Turn)) { s.background(key, kind, t, claim) }
 		return sess
 	}
@@ -585,6 +603,9 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 	s.evictIfFull()
 
 	// Written before the spawn, because the harness reads it as it starts.
+	if opt.Confine != nil {
+		opt.Instructions = "" // the confined CLI reads no project file
+	}
 	if err := writeInstructions(workdir, opt.Instructions); err != nil {
 		s.log.Warn("harness: could not write session instructions",
 			"key", key, "workdir", workdir, "err", err.Error())
@@ -592,7 +613,7 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 
 	env := slices.Clip(s.cfg.Env) // shared by every session, so appending must copy
 	run := "run-" + strconv.FormatUint(s.started.Add(1), 10)
-	if s.cfg.SessionEnv != nil {
+	if s.cfg.SessionEnv != nil && opt.Confine == nil {
 		env = append(env, s.cfg.SessionEnv(key, kind, run)...)
 	}
 	err = spawn(ctx, s.cfg.Binary, sess, workdir, resume, env, s.cfg.FallbackModel)
@@ -835,8 +856,8 @@ func (s *Supervisor) ReviveResident(ctx context.Context) {
 	}
 	for _, r := range recs {
 		pol := s.policy(r.Kind)
-		if !pol.Resident {
-			continue
+		if !pol.Resident || IsConfinedKey(r.Key) {
+			continue // a confined session comes back only with its confinement, on its next turn
 		}
 		s.reviveOne(ctx, r, pol)
 	}

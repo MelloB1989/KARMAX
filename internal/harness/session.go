@@ -24,7 +24,10 @@ import (
 // neither could be attributed — the mutex is what makes a turn parseable, not
 // merely what makes it tidy.
 type Session struct {
-	Key   string
+	// Confine, when set, is a session of another circle (confine.go). Fixed
+	// for its life: a session is confined from its first turn or never.
+	Confine *Confine
+	Key     string
 	Kind  string
 	ID    string // the CLI's session uuid, for --resume
 	Model string
@@ -167,6 +170,9 @@ func extraArgs(opt Options) []string {
 //
 // Split out of spawn so ordering can be tested without starting a process.
 func spawnArgs(s *Session, resume bool, fallbackModel string) []string {
+	if s.Confine != nil {
+		return confinedArgs(s, resume, fallbackModel)
+	}
 	args := []string{
 		"--print",
 		"--input-format", "stream-json",
@@ -250,6 +256,9 @@ func spawn(ctx context.Context, bin string, s *Session, workdir string, resume b
 	cmd := exec.Command(name, argv...)
 	cmd.Dir = workdir
 	cmd.Env = env
+	if s.Confine != nil {
+		cmd.Env = append(s.Confine.environ(env), s.Confine.Env...)
+	}
 	setProcessGroup(cmd)
 	if s.Thinking {
 		// Extended thinking is off unless the child is given a budget for it.
