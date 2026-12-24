@@ -32,6 +32,13 @@ type rig struct {
 	pages  []string
 	noPage error
 	judge  Judge
+	one    bool     // Options.OneActor
+	routed []string // what today's route was given to act on, with why
+}
+
+func (r *rig) RouteActs(_ context.Context, item, event, log, why string) error {
+	r.routed = append(r.routed, event+": "+why)
+	return nil
 }
 
 func newRig(t *testing.T) *rig { return rigOn(t, ":memory:") }
@@ -44,7 +51,7 @@ func rigOn(t *testing.T, path string) *rig {
 }
 
 func (r *rig) restart() {
-	r.Desk = New(r.rec, r.st, Options{Hands: r, Judge: r.judge, Now: r.clock.Now})
+	r.Desk = New(r.rec, r.st, Options{Hands: r, Judge: r.judge, Now: r.clock.Now, OneActor: r.one})
 }
 
 func (r *rig) Give(_ context.Context, to work.Owner, m Message) error {
