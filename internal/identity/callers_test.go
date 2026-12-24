@@ -37,6 +37,7 @@ var chatChecksAllowed = map[string]string{
 	"internal/wasmloop/host.go dispatch":                           "the configured chats",
 	"pkg/loopwasm/kit.go OperatorChats":                            "the configured chats",
 	"internal/agent/agent.go Agent":                                "the configured chats",
+	"internal/runtime/identityhost.go learnedAliases":              "lists what was learned beside what is configured",
 	"internal/agent/agent.go memorySource":                         "who reads the answer, together with FromOperator",
 	"internal/runtime/loopask.go inOperatorsOwnChat":               "who reads the answer; callers ask triggerFromOperator too",
 	"internal/agent/people.go FromOperator":                        "hands the chat's answer to identity.FromOperator",

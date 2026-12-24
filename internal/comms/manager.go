@@ -146,13 +146,20 @@ func (m *Manager) SetOperatorChats(channelID string, chats []string) {
 	m.mu.Unlock()
 }
 
-// alertTargetFor is where an alert on this channel goes, or "" for nowhere.
+// alertTargetFor is where an alert on this channel goes, or "" for nowhere: the
+// first of the operator's chats known to be private, for others read a group.
 func (m *Manager) alertTargetFor(channelID string) string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	if chats := m.operatorChats[channelID]; len(chats) > 0 {
-		return chats[0]
+	e := m.channels[channelID]
+	if e == nil {
+		return ""
+	}
+	for _, c := range m.operatorChats[channelID] {
+		if PrivateChat(e.channel.Type(), c) {
+			return c
+		}
 	}
 	return ""
 }
@@ -182,24 +189,28 @@ func (m *Manager) SetOperatorAccounts(fn func(target string) bool) {
 // NOT trigger a proactive "sent" notification). Empty target = a reply/default
 // (operator-facing). Whoever wrote last is not the operator for that, and with
 // no operator chat configured nobody is.
-func (m *Manager) isOperatorTarget(target string) bool {
-	t := normalizeTarget(target)
-	if t == "" {
+func (m *Manager) isOperatorTarget(channelID, target string) bool {
+	if strings.TrimSpace(target) == "" {
 		return true
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.operatorTargets[t] {
-		return true
+	kind := ""
+	if e := m.channels[channelID]; e != nil {
+		kind = e.channel.Type()
 	}
-	for _, chats := range m.operatorChats {
-		for _, c := range chats {
-			if normalizeTarget(c) == t {
-				return true
-			}
+	t := ChatKey(kind, target)
+	for _, c := range m.operatorChats[channelID] {
+		if ChatKey(kind, c) == t {
+			return true
 		}
 	}
-	return m.operatorAccounts != nil && m.operatorAccounts(target)
+	// These are phone numbers and WhatsApp ids: on another channel the same
+	// text is somebody else's.
+	if !isPhoneKind(kind) {
+		return false
+	}
+	return m.operatorTargets[t] || m.operatorAccounts != nil && m.operatorAccounts(target)
 }
 
 // normalizeTarget reduces a target to comparable digits/id, stripping any
@@ -713,7 +724,7 @@ func (m *Manager) sendFrom(ctx context.Context, producer, channelID, target, con
 	m.mu.RLock()
 	notify := m.proactiveNotify
 	m.mu.RUnlock()
-	if notify != nil && !m.isOperatorTarget(target) {
+	if notify != nil && !m.isOperatorTarget(channelID, target) {
 		notify(target, content)
 	}
 	return nil

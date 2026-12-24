@@ -9,6 +9,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"go.uber.org/zap"
 )
 
@@ -74,20 +75,92 @@ func (rt *KarmaxRuntime) notePerson(a *agent.Agent, evt bus.Event) {
 	}
 }
 
-// operatorChatOf is where what is meant for the operator goes: the preferred
-// chat when it is one of theirs, else the first that is, else nowhere ("").
+// operatorChatOf is where what is meant for the operator alone goes on
+// WhatsApp: the preferred chat when it is one of theirs, else the first that
+// is, else nowhere (""). Only a chat known to be private is chosen: a group may
+// be listed among the operator's chats, and others read it.
 func operatorChatOf(operatorChats []string, preferred string) string {
-	for _, c := range operatorChats {
-		if n := normalizeChat(c); n != "" && n == normalizeChat(preferred) {
-			return preferred
-		}
-	}
-	for _, c := range operatorChats {
-		if c = strings.TrimSpace(c); c != "" {
-			return c
-		}
+	if chats := privateChats("whatsapp", operatorChats, preferred); len(chats) > 0 {
+		return chats[0]
 	}
 	return ""
+}
+
+// privateChats are those of the operator's chats known to be private, the
+// preferred one first when it is among them.
+func privateChats(kind string, chats []string, preferred string) []string {
+	var out []string
+	for _, c := range chats {
+		if c = strings.TrimSpace(c); !comms.PrivateChat(kind, c) {
+			continue
+		}
+		if comms.ChatKey(kind, c) == comms.ChatKey(kind, preferred) && comms.PrivateChat(kind, preferred) {
+			out = append([]string{strings.TrimSpace(preferred)}, out...)
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// setupNotice is something about how the operator is set that they must know,
+// told in the app once.
+type setupNotice struct{ key, title, body string }
+
+// operatorNotices are the channels whose messages are not taken as the
+// operator's though the install expects them to be, and a missing private chat.
+func operatorNotices(channels []config.ChannelConfig, on []operatorChannel, whatsApp []string, secret string, mode identity.Mode) []setupNotice {
+	mine := map[string]bool{}
+	for _, o := range on {
+		mine[o.channel] = true
+	}
+	var out []setupNotice
+	for _, ch := range channels {
+		nobody := len(on) == 0 && mode != identity.ModeOn // it used to mean everybody
+		because, fix, reason := "", "", ""
+		switch kind := strings.ToLower(strings.TrimSpace(ch.Type)); {
+		case !mine[ch.ID] && !nobody:
+			continue
+		case kind == "whatsapp" && secret == "":
+			reason, because = "unsigned", "nothing signs them, so anybody who can reach the webhook could write as you"
+			fix = "set WHATSAPP_WEBHOOK_SECRET in the daemon's environment, and the same value as the wacli webhook's --secret"
+			if nobody {
+				fix += "; then set WHATSAPP_OPERATOR_CHATS to your own number"
+			}
+		case kind == "webhook" && ch.Settings["inbound_token"] == "":
+			reason, because = "no-token", "the channel has no inbound_token, so anybody who finds its address could write as you"
+			fix = "set inbound_token in the channel's settings, and send it with every post"
+			if nobody {
+				fix += "; then set operator_chats there to your own chat"
+			}
+		case nobody && kind == "whatsapp":
+			reason, because, fix = "no-chat", "no chat is set as yours", "set WHATSAPP_OPERATOR_CHATS to your own number"
+		case nobody:
+			reason, because, fix = "no-chat", "no chat is set as yours", "set operator_chats in the channel's settings to your own chat with KARMAX"
+		default:
+			continue
+		}
+		out = append(out, setupNotice{key: "operator-setup:" + ch.ID + ":" + reason,
+			title: "Your messages from " + ch.ID + " are not taken as yours",
+			body:  "Messages from " + ch.ID + " are no longer taken as yours, because " + because + ". To fix it: " + fix + ". Then restart KARMAX."})
+	}
+	if len(whatsApp) > 0 && operatorChatOf(whatsApp, "") == "" {
+		out = append(out, setupNotice{key: "operator-setup:no-private-chat", title: "KARMAX has no private WhatsApp chat with you",
+			body: "What is meant for you alone is not sent on WhatsApp, because every chat in WHATSAPP_OPERATOR_CHATS is a group or is not a number. " +
+				"To fix it: add your own number. Then restart KARMAX."})
+	}
+	return out
+}
+
+// tellOperatorSetup puts each notice in the app once. Not mirrored to WhatsApp:
+// that is what may be set up wrong.
+func (rt *KarmaxRuntime) tellOperatorSetup(agentID string, notices []setupNotice) {
+	for _, n := range notices {
+		_, _ = rt.deliverWith(store.Delivery{Key: n.key, Content: n.body}, func() error {
+			builtin.PushAppNotificationQuiet(rt.store, agentID, "alert", n.title, n.body)
+			return nil
+		})
+	}
 }
 
 // operatorSender sends to the operator's chat on WhatsApp; nil when there is

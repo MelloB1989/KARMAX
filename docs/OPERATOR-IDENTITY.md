@@ -4,6 +4,16 @@ KARMAX obeys the operator and nobody else. From this version, a message counts a
 can show who sent it, and an install with no operator set has none: only the app can give commands. Check the settings
 below **before** you upgrade, or your own messages stop being commands.
 
+## Before you upgrade
+
+1. `WHATSAPP_WEBHOOK_SECRET` is set, and is the same as the wacli webhook's `--secret`.
+2. `WHATSAPP_OPERATOR_CHATS` lists your own number, a private chat, first. The channel's `target_chat` is one of them.
+3. Every other channel you give commands from has `operator_chats`, private chats only. A webhook channel also has
+   `inbound_token`.
+4. If WhatsApp posts were ever unsigned, somebody may have taught KARMAX their id as yours. Run
+   `karmax people aliases`, and `karmax people forget-alias <id>` for each one that is not yours, then restart. (These
+   commands come with this version, so do it right after the upgrade.)
+
 ## What to set
 
 **WhatsApp** (the daemon's environment):
@@ -55,6 +65,8 @@ The webhook secret and `inbound_token` are needed in this mode too.
   missing WhatsApp secret or missing operator chats.
 - **`karmax people list`** shows who has the role `operator`, and `karmax people show <person>` their accounts. It does
   not show chats that come from the settings.
+- **In the app**, once for each problem: a notice that messages from a channel are no longer taken as yours, why, and
+  how to fix it.
 - Then send KARMAX a message from your own chat on each channel.
 
 ## Warnings at start
@@ -64,7 +76,13 @@ The webhook secret and `inbound_token` are needed in this mode too.
 | `no operator chat is configured, so KARMAX takes commands from nobody but the app` | set `WHATSAPP_OPERATOR_CHATS` or `operator_chats` |
 | `WHATSAPP_WEBHOOK_SECRET is not set, so anybody who can reach the WhatsApp webhook could write as you` | set the secret on both sides |
 | `webhook channel has no inbound_token` | set `inbound_token` |
+| `none of WHATSAPP_OPERATOR_CHATS is known to be a private chat` | add your own number; until then what is meant for you alone is not sent on WhatsApp |
+| `identity: a WhatsApp id learned as the operator's, not configured` | if it is not yours, `karmax people forget-alias <id>` and restart |
 | `KARMAX_PEOPLE=on, but no operator is set` (an error: KARMAX does not start) | `karmax people set-operator` |
+
+Alerts and other messages for you alone go only to a chat KARMAX can tell is private from its id: a phone number or
+`@lid` on WhatsApp, a direct chat (`D…`) or user id on Slack. On a webhook channel it cannot tell, so none are sent
+there; they are in the app.
 
 The first appears only when **no** channel has an operator chat. A Slack channel without `operator_chats` beside a
 WhatsApp that has one gives no warning.

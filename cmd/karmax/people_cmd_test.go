@@ -97,3 +97,29 @@ func mustWriteConfig(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 }
+
+func TestALearnedAliasIsListedAndForgotten(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("KARMAX_DATA_DIR", dir)
+	t.Setenv("KARMAX_DB_URL", filepath.Join(dir, "t.db"))
+	oldCfg := cfgPath
+	cfgPath = filepath.Join(dir, "karmax.yaml")
+	t.Cleanup(func() { cfgPath = oldCfg })
+	mustWriteConfig(t, cfgPath)
+
+	run := func(args ...string) (string, error) {
+		var out strings.Builder
+		cmd := peopleCmd()
+		cmd.SetArgs(args)
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	if out, err := run("aliases"); err != nil || !strings.Contains(out, "None learned") {
+		t.Fatalf("aliases: %q %v", out, err)
+	}
+	if _, err := run("forget-alias", "1000@lid"); err == nil {
+		t.Error("an id never learned was forgotten")
+	}
+}

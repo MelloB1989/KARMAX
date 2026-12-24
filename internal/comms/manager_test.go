@@ -149,7 +149,7 @@ func TestManagerDNDAlertsAlternativeChannel(t *testing.T) {
 	if err := mgr.Register(alt, "agent-main"); err != nil {
 		t.Fatalf("Register alt: %v", err)
 	}
-	mgr.SetOperatorChats("whatsapp-main", []string{"operator-chat"})
+	mgr.SetOperatorChats("whatsapp-main", []string{"15550001111"})
 
 	if err := mgr.Send("discord-main", "discord-target", "needs attention"); err == nil {
 		t.Fatal("expected DND primary send to fail")

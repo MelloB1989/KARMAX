@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/identity"
+	"github.com/MelloB1989/karmax/internal/runtime"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/spf13/cobra"
 )
@@ -23,7 +24,7 @@ func peopleCmd() *cobra.Command {
 		SilenceUsage: true,
 	}
 	cmd.AddCommand(peopleListCmd(), peopleShowCmd(), peopleSetOperatorCmd(), peopleLinkCmd(),
-		peopleUnlinkCmd(), peopleProposalsCmd(), peopleConfirmCmd())
+		peopleUnlinkCmd(), peopleProposalsCmd(), peopleConfirmCmd(), peopleAliasesCmd(), peopleForgetAliasCmd())
 	return cmd
 }
 
@@ -292,6 +293,45 @@ func peopleConfirmCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&reject, "reject", false, "it is not theirs")
 	return cmd
+}
+
+func peopleAliasesCmd() *cobra.Command {
+	return &cobra.Command{
+		Use: "aliases", Short: "WhatsApp ids KARMAX learned as yours, because they wrote in your own chat", Args: cobra.NoArgs,
+		RunE: withStore(func(cmd *cobra.Command, s *store.Store, _ []string) error {
+			all, err := runtime.LearnedAliases(s)
+			if err != nil {
+				return err
+			}
+			if len(all) == 0 {
+				fmt.Fprintln(cmd.OutOrStdout(), "None learned.")
+				return nil
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			fmt.Fprintln(w, "ID\tWROTE IN YOUR CHAT")
+			for _, a := range all {
+				fmt.Fprintf(w, "%s\t%s\n", a.ID, a.From)
+			}
+			return w.Flush()
+		}),
+	}
+}
+
+func peopleForgetAliasCmd() *cobra.Command {
+	return &cobra.Command{
+		Use: "forget-alias <id>", Short: "Stop taking a learned WhatsApp id as yours", Args: cobra.ExactArgs(1),
+		RunE: withStore(func(cmd *cobra.Command, s *store.Store, args []string) error {
+			had, err := runtime.ForgetAlias(s, args[0])
+			if err != nil {
+				return err
+			}
+			if !had {
+				return fmt.Errorf("%s was never learned", args[0])
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s is forgotten. Restart KARMAX: until then it still counts as you.\n", args[0])
+			return nil
+		}),
+	}
 }
 
 func handleName(h store.PersonHandle) string {

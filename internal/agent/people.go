@@ -2,6 +2,7 @@ package agent
 
 import (
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/identity"
 )
 
@@ -25,7 +26,7 @@ func (a *Agent) SetOperatorChats(chats []string) {
 func (a *Agent) AddOperatorChats(channel, kind string, chats []string) {
 	set := operatorChatSet{channel: channel, kind: kind, chats: map[string]bool{}}
 	for _, c := range chats {
-		if n := normalizeChat(c); n != "" {
+		if n := comms.ChatKey(kind, c); n != "" {
 			set.chats[n] = true
 		}
 	}
@@ -38,7 +39,6 @@ func (a *Agent) AddOperatorChats(channel, kind string, chats []string) {
 // own: where a message went. Who wrote one is FromOperator. channel may be
 // empty when only the kind is known. With no chat configured, none is.
 func (a *Agent) IsOperatorChat(channel, kind, chat string) bool {
-	n := normalizeChat(chat)
 	if kind == "phone" {
 		kind = "whatsapp" // the same numbers
 	}
@@ -47,7 +47,7 @@ func (a *Agent) IsOperatorChat(channel, kind, chat string) bool {
 		if set.channel != "" && channel != "" {
 			here = set.channel == channel
 		}
-		if here && set.chats[n] {
+		if here && set.chats[comms.ChatKey(set.kind, chat)] {
 			return true
 		}
 	}

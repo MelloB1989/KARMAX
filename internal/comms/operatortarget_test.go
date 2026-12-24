@@ -53,3 +53,28 @@ func TestWhoeverWroteLastIsNotTheOperator(t *testing.T) {
 		})
 	}
 }
+
+// The text of an id is somebody else's on another channel.
+func TestATargetIsTheOperatorsOnlyOnItsChannel(t *testing.T) {
+	r := newAlertRig(t)
+	for _, ch := range []*fakeChannel{newFakeChannel("wa", "whatsapp"), newFakeChannel("teams", "webhook:teams")} {
+		if err := r.mgr.Register(ch, "nexus"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.mgr.RegisterOperatorTarget("15550001111")
+	r.mgr.SetOperatorChats("teams", []string{"19:aaaa@thread.v2"})
+	for _, c := range []struct {
+		channel, target string
+		want            bool
+	}{
+		{"wa", "15550001111:7@s.whatsapp.net", true},
+		{"teams", "15550001111:bbbb", false},
+		{"teams", "19:aaaa@thread.v2", true},
+		{"teams", "19:bbbb@thread.v2", false},
+	} {
+		if got := r.mgr.isOperatorTarget(c.channel, c.target); got != c.want {
+			t.Errorf("%s %s: %v, want %v", c.channel, c.target, got, c.want)
+		}
+	}
+}

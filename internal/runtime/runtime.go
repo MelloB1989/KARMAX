@@ -475,9 +475,6 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		}
 	}
 
-	// Now that the channel exists, the dry run has somewhere to send a draft.
-	socialLimit.Preview = socialPreview(commsMgr, waTarget, log)
-
 	// Operator identity: the operator's own chats (commands to KARMAX) vs
 	// monitored third-party chats (proactive proxy). Comma-separated
 	// phone/JID/@lid in WHATSAPP_OPERATOR_CHATS; falls back to WHATSAPP_TARGET.
@@ -528,6 +525,16 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	}
 	// What is meant for the operator goes to this chat, or nowhere.
 	operatorChat := operatorChatOf(operatorChats, waTarget)
+	if operatorChat == "" && len(operatorChats) > 0 {
+		log.Warn("none of WHATSAPP_OPERATOR_CHATS is known to be a private chat, so what is meant for the operator alone " +
+			"is not sent on WhatsApp; add your own number")
+	}
+	for _, a := range learnedAliases(s, operatorChats) {
+		log.Info("identity: a WhatsApp id learned as the operator's, not configured; if it is not yours, run "+
+			"`karmax people forget-alias "+a.ID+"` and restart", zap.String("learned_from", a.From))
+	}
+	// Now that the channel exists, the dry run has somewhere to send a draft.
+	socialLimit.Preview = socialPreview(commsMgr, operatorChat, log)
 
 	// Act-and-inform: messages KARMAX sends to people OTHER than the operator
 	// don't need approval, but the operator is shown every one via an app push.
@@ -1201,6 +1208,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	if googleSrc != nil {
 		googleSrc.listens = rt.loopListens
 	}
+	rt.tellOperatorSetup(waAgentID, operatorNotices(cfg.Comms.Channels, chatsOn, operatorChats, waWebhookSecret, people.Mode()))
 	recipeTool.Run, recipeTool.Test = rt.startRecipe, rt.testRecipe
 
 	// Every model call in the process reports here, so the tracker measures
