@@ -345,6 +345,26 @@ func (m *Manager) Register(ch Channel, agentID string) error {
 	return m.RegisterWithOptions(ch, agentID, ChannelOptions{})
 }
 
+// UseChannelNameResolver installs the package name resolver (SetNameResolver),
+// so an answer addressed by a contact's name is matched to the chat it goes to:
+// the channel of the answer's account resolves the name the same way a send
+// does. A name whose account has no channel, or a channel that cannot resolve
+// names, leaves no match.
+func (m *Manager) UseChannelNameResolver() {
+	SetNameResolver(func(ctx context.Context, service, account, target string) (string, bool) {
+		m.mu.RLock()
+		entry, ok := m.channels[account]
+		m.mu.RUnlock()
+		if !ok || entry.channel.Type() != service {
+			return "", false
+		}
+		if r, ok := entry.channel.(ChatResolver); ok {
+			return r.ResolveChat(ctx, target)
+		}
+		return "", false
+	})
+}
+
 // RegisterWithOptions adds a channel with runtime behavior flags.
 func (m *Manager) RegisterWithOptions(ch Channel, agentID string, opts ChannelOptions) error {
 	m.mu.Lock()
@@ -970,11 +990,9 @@ func (m *Manager) SendFileContext(ctx context.Context, producer, channelID, targ
 	if err != nil {
 		return err
 	}
-	if err = p.Sending(); err == nil {
-		err = Door(p.Wire(ctx), Exit{Way: WayFile, Service: o.Service, Account: channelID, Target: target, Text: o.Text, Producer: producer}, func(ctx context.Context) error { // door.go
-			return entry.channel.SendFile(context.WithoutCancel(ctx), target, name, data)
-		})
-	}
+	err = Door(p.Wire(ctx), Exit{Way: WayFile, Service: o.Service, Account: channelID, Target: target, Text: o.Text, Producer: producer}, func(ctx context.Context) error { // door.go
+		return entry.channel.SendFile(context.WithoutCancel(ctx), target, name, data)
+	})
 	p.Done(err)
 	if err != nil {
 		return err
@@ -1032,12 +1050,10 @@ func (m *Manager) PostThreadID(ctx context.Context, channelID, target, thread, c
 		if gerr != nil {
 			return "", "", gerr
 		}
-		if err = p.Sending(); err == nil {
-			err = Door(p.Wire(ctx), Exit{Way: WayThread, Service: entry.channel.Type(), Account: channelID, Target: target, Thread: thread, Text: content, Producer: producerOf(ctx)}, func(ctx context.Context) (err error) { // door.go
-				threadID, err = t.PostThread(ctx, target, thread, content)
-				return err
-			})
-		}
+		err = Door(p.Wire(ctx), Exit{Way: WayThread, Service: entry.channel.Type(), Account: channelID, Target: target, Thread: thread, Text: content, Producer: producerOf(ctx)}, func(ctx context.Context) (err error) { // door.go
+			threadID, err = t.PostThread(ctx, target, thread, content)
+			return err
+		})
 		p.Done(err)
 		if err == nil && SendOnce() {
 			m.recordThreadPost(entry, producerOf(ctx), channelID, target, threadID, content)
@@ -1298,9 +1314,7 @@ func (m *Manager) sendOnce(ctx context.Context, entry *channelEntry, producer, c
 		m.log.Info("refusing a message the guard holds", zap.String("target", target), zap.Error(err))
 		return err
 	}
-	if err = p.Sending(); err == nil {
-		err = m.deliver(p.Wire(ctx), entry, producer, channelID, target, content, alertOnFailure)
-	}
+	err = m.deliver(p.Wire(ctx), entry, producer, channelID, target, content, alertOnFailure)
 	p.Done(err)
 	return err
 }

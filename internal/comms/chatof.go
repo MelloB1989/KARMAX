@@ -37,6 +37,12 @@ func ChatOfExit(e Exit) string {
 // names no single chat is the same chat as none.
 type NameResolver func(ctx context.Context, service, account, target string) (chat string, ok bool)
 
+// ChatResolver is a channel that turns a target given as a contact's name into
+// the chat to send to, the same way it resolves a name before a send.
+type ChatResolver interface {
+	ResolveChat(ctx context.Context, target string) (chat string, ok bool)
+}
+
 var nameResolver atomic.Pointer[NameResolver]
 
 // SetNameResolver installs the resolver SameChat uses for a target given as a

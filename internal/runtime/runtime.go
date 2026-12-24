@@ -507,6 +507,12 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		}
 	}
 
+	// An answer addressed by a contact's name is matched to the chat it goes to
+	// by asking the channel of its account to resolve the name the way a send
+	// does (WhatsApp: resolveTarget); without this, a route answer sent by name
+	// would not be seen as already in that chat, so a second would go.
+	commsMgr.UseChannelNameResolver()
+
 	// Operator identity: the operator's own chats (commands to KARMAX) vs
 	// monitored third-party chats (proactive proxy). Comma-separated
 	// phone/JID/@lid in WHATSAPP_OPERATOR_CHATS; falls back to WHATSAPP_TARGET.

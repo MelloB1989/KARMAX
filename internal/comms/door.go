@@ -83,6 +83,15 @@ func Door(ctx context.Context, e Exit, send func(context.Context) error) error {
 	if err != nil {
 		return err
 	}
+	// The once-only ledger marks the claim as at the provider (Sending) only
+	// now, past the answer check: a run that dies in the check never called the
+	// provider, so its claim is still read as not reached and sent again.
+	if p, _ := ctx.Value(wireKey{}).(*Pending); p != nil {
+		if err := p.Sending(); err != nil {
+			slot.settle(ctx, OutcomeOf(err))
+			return err
+		}
+	}
 	err = send(ctx)
 	slot.settle(ctx, OutcomeOf(err))
 	return err
