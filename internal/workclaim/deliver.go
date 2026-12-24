@@ -48,6 +48,7 @@ const (
 	Stale MessageKind = "stale" // an owner before sent a result
 	Yours MessageKind = "yours" // it was handed over
 	Pause MessageKind = "pause" // it waits for the operator; the owner stays
+	Late  MessageKind = "late"  // today's route answered what the owner had
 )
 
 // Message is one thing for an owner to know.
@@ -79,10 +80,53 @@ type Message struct {
 	Others []string `json:"others,omitempty"`
 	// Burst are the deliveries given together with this one.
 	Burst []string `json:"burst,omitempty"`
+	// Where an event came from and where an answer to it goes. From and Where
+	// are what others wrote (a name, a chat's title): data, like About. Chat
+	// and Thread are ids. Ask: somebody waits for an answer. Info: the reader
+	// is only to know it; no answer is right.
+	From   string `json:"from,omitempty"`
+	Where  string `json:"where,omitempty"`
+	Chat   string `json:"chat,omitempty"`
+	Thread string `json:"thread,omitempty"`
+	Ask    bool   `json:"ask,omitempty"`
+	Info   bool   `json:"info,omitempty"`
+}
+
+// Origin is where an event came from, as others wrote it: data to the reader.
+func (m Message) Origin() string {
+	var out []string
+	if m.Where != "" {
+		out = append(out, "Came in: "+m.Where)
+	}
+	if m.From != "" {
+		out = append(out, "From: "+m.From)
+	}
+	return strings.Join(out, "\n")
+}
+
+// reply is what the reader is to do about an answer, in KARMAX's words.
+func (m Message) reply() string {
+	switch {
+	case m.Info || m.Kind == Late:
+		return "For your information only: no answer is right, and do nothing about it."
+	case m.Kind != Event || m.Chat == "":
+		return ""
+	}
+	where := "chat " + m.Chat
+	if m.Thread != "" {
+		where += ", thread " + m.Thread
+	}
+	if m.Ask {
+		return "An answer is expected. Answer there (" + where + "), once, through comms send; nowhere else."
+	}
+	return "No answer is expected. If one is right, it goes there (" + where + "), once, through comms send."
 }
 
 // Words are what the reader is told, without what others wrote.
 func (m Message) Words() string {
+	if r := m.reply(); r != "" {
+		m.Say = strings.TrimSpace(m.Say + " " + r)
+	}
 	if m.Missed == "" {
 		return m.Say
 	}
@@ -126,6 +170,13 @@ func (d *Desk) send(ctx context.Context, m Message) error { return d.sendTo(ctx,
 // sendTo is send to one owner, whoever has the item; an empty one is the item's
 // owner at the time.
 func (d *Desk) sendTo(ctx context.Context, m Message, to work.Owner) error {
+	return d.put(ctx, m, to, true)
+}
+
+// keep is send for a caller that holds d.mu: the next Tick makes the attempt.
+func (d *Desk) keep(m Message) error { return d.put(context.Background(), m, work.Owner{}, false) }
+
+func (d *Desk) put(ctx context.Context, m Message, to work.Owner, attempt bool) error {
 	doc, err := json.Marshal(m)
 	if err != nil {
 		return err
@@ -143,7 +194,7 @@ func (d *Desk) sendTo(ctx context.Context, m Message, to work.Owner) error {
 	if err := d.st.WorkTx(func(t *store.WorkTx) (err error) {
 		isNew, err = t.PutDelivery(row)
 		return err
-	}); err != nil || !isNew || wait {
+	}); err != nil || !isNew || wait || !attempt {
 		return err
 	}
 	d.mu.Lock()
@@ -221,6 +272,20 @@ func (d *Desk) give(ctx context.Context, row store.WorkDeliveryRow) error {
 		}
 	}
 
+	one := d.o.OneActor && m.Kind == Event && m.Event != "" && !m.Info
+	if one && m.Missed != "" {
+		// Nobody could reach the owner: today's route acts, and names them.
+		return d.unreached(ctx, &row, m, it)
+	}
+	if one {
+		if r, err := d.Who(m.Event); err != nil {
+			return err
+		} else if r.Who == WhoRoute {
+			m.Info, m.Say = true, "Today's route had this one already ("+r.Why+")."
+			one = false
+		}
+	}
+
 	if m.Kind == Event && !m.Urgent && d.o.Busy != nil && now.Sub(time.Unix(row.Made, 0)) < busyMost && d.o.Busy(to, it.ID) {
 		// A turn on the item still runs: no second one beside it.
 		_, err := d.move(&row, waits, now.Add(busyAgain), m)
@@ -246,6 +311,10 @@ func (d *Desk) give(ctx context.Context, row store.WorkDeliveryRow) error {
 	} else {
 		err = d.o.Hands.Give(ctx, to, m)
 	}
+	if errors.Is(err, ErrNoWay) && one {
+		m.Missed = named(to)
+		return d.unreached(ctx, &row, m, it)
+	}
 	if errors.Is(err, ErrNoWay) && to.Kind != work.Orchestrator {
 		m.Missed = named(to)
 		to = work.Owner{Kind: work.Orchestrator}
@@ -253,11 +322,11 @@ func (d *Desk) give(ctx context.Context, row store.WorkDeliveryRow) error {
 	}
 	switch {
 	case err == nil:
-		failed := []error{d.settle(ctx, &row, m)}
+		failed := []error{d.given(ctx, m), d.settle(ctx, &row, m)}
 		for _, b := range burst {
 			var bm Message
 			if err := json.Unmarshal([]byte(b.Doc), &bm); err == nil {
-				failed = append(failed, d.settle(ctx, &b, bm))
+				failed = append(failed, d.given(ctx, bm), d.settle(ctx, &b, bm))
 			}
 		}
 		return errors.Join(failed...)
@@ -411,11 +480,39 @@ func (d *Desk) Tick(ctx context.Context) error {
 			}
 		}
 	}
-	failed = append(failed, d.held(ctx), d.st.WorkTx(func(t *store.WorkTx) error {
+	failed = append(failed, d.held(ctx), d.overdue(ctx), d.st.WorkTx(func(t *store.WorkTx) error {
 		if _, _, err := t.Delivery(""); err != nil { // read first: see WorkTx.KVGet
 			return err
 		}
 		return t.PurgeDeliveries(settled, now.Add(-keep).Unix())
 	}))
 	return errors.Join(failed...)
+}
+
+// given marks news as taken up by its owner. When today's route had it by
+// then, the owner is told so at once.
+func (d *Desk) given(ctx context.Context, m Message) error {
+	if !d.o.OneActor || m.Kind != Event || m.Event == "" || m.Info {
+		return nil
+	}
+	ok, r, err := d.took(m)
+	if err != nil || ok {
+		return err
+	}
+	return d.keep(Message{ID: deliveryID("late", m.Item, m.Event), Kind: Late, Item: m.Item, Event: m.Event, Log: m.Log,
+		Say: "What you were just given about " + m.Item + " was answered by today's route (" + r.Why + "). Do not answer it, and do not act on it."})
+}
+
+// unreached: the owner of news cannot be reached. Today's route acts on the
+// event, naming the owner, and the delivery is over.
+func (d *Desk) unreached(ctx context.Context, row *store.WorkDeliveryRow, m Message, it work.Item) error {
+	r, moved, err := d.routeHas(it.ID, m.Event, m.Log, m.Missed+" could not be reached", true)
+	if err != nil {
+		return err
+	}
+	var failed []error
+	if moved {
+		failed = append(failed, d.routeActs(ctx, r, m.Event))
+	}
+	return errors.Join(append(failed, d.settle(ctx, row, m))...)
 }

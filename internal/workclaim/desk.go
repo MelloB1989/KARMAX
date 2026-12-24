@@ -43,8 +43,20 @@ type Options struct {
 	// runs. News for it then waits, and goes as one when the turn is over;
 	// nil: never busy.
 	Busy func(to work.Owner, item string) bool
-	Now  func() time.Time
-	Log  *zap.Logger
+	// OneActor: exactly one of the owner and today's route acts on an event,
+	// as one stored row says (see actor.go); false: as before, where both may.
+	OneActor bool
+	// TakeUp is how long an owner has to take up news that asks nothing, and
+	// AnswerWait how long a person who asked waits for the owner's answer;
+	// then today's route acts. Zero: 30 and 10 minutes. With AnswerWait set,
+	// a person who waits gives the owner that long even without a Judge.
+	TakeUp     time.Duration
+	AnswerWait time.Duration
+	// SettleWait is how long today's route waits for an event's owner to be
+	// known; zero: 6 seconds.
+	SettleWait time.Duration
+	Now        func() time.Time
+	Log        *zap.Logger
 }
 
 // Desk is safe for concurrent use.
