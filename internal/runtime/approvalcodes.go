@@ -38,6 +38,8 @@ type codeKeeper struct {
 	key []byte
 	mu  sync.Mutex
 	by  map[string]*givenCode // by proposal id
+	// carried are the ids of the messages that asked for an approval.
+	carried map[string]bool
 }
 
 // givenCode is the code of one approval as it was shown.
@@ -55,7 +57,7 @@ func newCodeKeeper() *codeKeeper {
 	if _, err := rand.Read(key); err != nil {
 		panic("no randomness for the codes of approvals: " + err.Error())
 	}
-	return &codeKeeper{key: key, by: map[string]*givenCode{}}
+	return &codeKeeper{key: key, by: map[string]*givenCode{}, carried: map[string]bool{}}
 }
 
 // approvalCodes is the process's codes. Every mirror uses it unless a test
@@ -94,7 +96,7 @@ func (k *codeKeeper) codeFor(p store.StoredProposal, now time.Time) string {
 		for i := range code {
 			code[i] = codeLetters[int(sum[i])%len(codeLetters)]
 		}
-		if !taken[string(code)] && !isAnswerWord(strings.ToLower(string(code))) {
+		if !taken[string(code)] && hasDigitAndLetter(string(code)) {
 			k.by[p.ID] = &givenCode{code: string(code), text: text, at: now, asks: map[string]bool{}}
 			return string(code)
 		}
@@ -117,6 +119,107 @@ func (k *codeKeeper) asks(id, text string) {
 	defer k.mu.Unlock()
 	if g := k.by[id]; g != nil {
 		g.asks[k.keyOf(text)] = true
+	}
+}
+
+// whose is the approval whose code own names, "" when it names none or more
+// than one.
+func (k *codeKeeper) whose(own string) string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	found := ""
+	for id, g := range k.by {
+		if _, _, ok := codeSpan(own, map[string]bool{strings.ToLower(g.code): true}); ok {
+			if found != "" {
+				return ""
+			}
+			found = id
+		}
+	}
+	return found
+}
+
+// sentAs records the id of a message that asks for an approval.
+func (k *codeKeeper) sentAs(id string) {
+	if id == "" {
+		return
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.carried[id] = true
+}
+
+// Carries is withheld.Carrier.Carries: a message that asks for an approval.
+func (k *codeKeeper) Carries(id string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.carried[id]
+}
+
+// lureReach is how many words after a yes may hold a piece of a code.
+const lureReach = 12
+
+// Lures is withheld.Lurer.Lures: while a code is open, text other than an
+// approval's own request that asks for a yes with letters or digits after it
+// that could make a code, in one piece or several ("yes PQB and then M3"). A
+// word in capitals or with a digit, of code letters only and no longer than a
+// code, is such a piece.
+func (k *codeKeeper) Lures(text string) bool {
+	k.mu.Lock()
+	open := false
+	for _, g := range k.by {
+		open = open || g.named.IsZero()
+	}
+	k.mu.Unlock()
+	if !open {
+		return false
+	}
+	key := k.keyOf(text)
+	k.mu.Lock()
+	for _, g := range k.by {
+		if g.asks[key] {
+			k.mu.Unlock()
+			return false
+		}
+	}
+	k.mu.Unlock()
+	words := strings.FieldsFunc(text, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	for i, w := range words {
+		if !strings.EqualFold(w, "yes") {
+			continue
+		}
+		for _, next := range words[i+1 : min(len(words), i+1+lureReach)] {
+			if codePiece(next) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// codePiece reports a word that could be all or part of a code as written.
+func codePiece(w string) bool {
+	if w == "" || len(w) > codeLength {
+		return false
+	}
+	digit := strings.ContainsAny(w, "0123456789")
+	if !digit && strings.ToUpper(w) != w {
+		return false
+	}
+	for _, r := range strings.ToUpper(w) {
+		if !strings.ContainsRune(codeLetters, r) {
+			return false
+		}
+	}
+	return true
+}
+
+// void makes the code given for id void, as a message naming it does.
+func (k *codeKeeper) void(id string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if g := k.by[id]; g != nil && g.named.IsZero() {
+		g.named = time.Now()
 	}
 }
 
@@ -173,20 +276,26 @@ func (k *codeKeeper) take(p store.StoredProposal, own string) codeVerdict {
 	return codeWrong
 }
 
+// hasDigitAndLetter reports a word with both, as every code has: an ordinary
+// word, or a number, is never one.
+func hasDigitAndLetter(w string) bool {
+	return strings.ContainsFunc(w, unicode.IsDigit) && strings.ContainsFunc(w, unicode.IsLetter)
+}
+
 // looksLikeCode reports a word in own that is written as a code is: five of
-// its letters, with a digit or in capitals, and no word of an answer.
+// its letters, with a digit and a letter. Only such a word counts as a wrong
+// code; an ordinary word after a yes does not.
 func looksLikeCode(own string) bool {
 	for _, w := range strings.FieldsFunc(own, notInWord) {
-		if len([]rune(w)) != codeLength || isAnswerWord(strings.ToLower(w)) {
+		if len([]rune(w)) != codeLength || !hasDigitAndLetter(w) {
 			continue
 		}
-		code, digit := true, false
+		code := true
 		for _, r := range w {
 			l := unicode.ToUpper(looksLike(r))
 			code = code && l != 0 && strings.ContainsRune(codeLetters, l)
-			digit = digit || unicode.IsDigit(r)
 		}
-		if code && (digit || w == strings.ToUpper(w)) {
+		if code {
 			return true
 		}
 	}
@@ -195,7 +304,10 @@ func looksLikeCode(own string) bool {
 
 // mask masks the codes given here in text, but for those that keep says may
 // stay, and reports the ones it masked.
-func (k *codeKeeper) mask(text string, keep func(*givenCode) bool) (string, []*givenCode) {
+//
+// anywhere masks a code also where it is part of a longer word: what a session
+// reads must not hold it at all, whatever stands before or after it.
+func (k *codeKeeper) mask(text string, keep func(*givenCode) bool, anywhere bool) (string, []*givenCode) {
 	codes, set := map[string]*givenCode{}, map[string]bool{}
 	for _, g := range k.by {
 		codes[strings.ToLower(g.code)] = g
@@ -207,7 +319,7 @@ func (k *codeKeeper) mask(text string, keep func(*givenCode) bool) (string, []*g
 	var b strings.Builder
 	var found []*givenCode
 	for {
-		from, to, ok := codeSpan(text, set)
+		from, to, ok := codeSpanIn(text, set, anywhere)
 		if !ok {
 			return b.String() + text, found
 		}
@@ -234,8 +346,14 @@ func (k *codeKeeper) mask(text string, keep func(*givenCode) bool) (string, []*g
 func (k *codeKeeper) Mask(text string) string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	out, _ := k.mask(text, func(*givenCode) bool { return false })
+	out, _ := k.mask(text, func(*givenCode) bool { return false }, true)
 	return out
+}
+
+// Cut is withheld.Cutter.Cut: every code is cut out.
+func (k *codeKeeper) Cut(text string) string {
+	out, _ := k.mask(text, func(*givenCode) bool { return false }, true)
+	return strings.ReplaceAll(out, codeMask, "")
 }
 
 // Out is withheld.Keeper.Out: a message keeps the codes it asks for; any other
@@ -244,7 +362,7 @@ func (k *codeKeeper) Out(text string) (string, bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	key := k.keyOf(text)
-	out, found := k.mask(text, func(g *givenCode) bool { return g.asks[key] })
+	out, found := k.mask(text, func(g *givenCode) bool { return g.asks[key] }, false)
 	now := time.Now()
 	for _, g := range found {
 		g.named = now
@@ -255,7 +373,7 @@ func (k *codeKeeper) Out(text string) (string, bool) {
 // keyOf is the key of a message by its words without any code, so that one
 // masked on the way is still the message that asked.
 func (k *codeKeeper) keyOf(text string) string {
-	all, _ := k.mask(text, func(*givenCode) bool { return false })
+	all, _ := k.mask(text, func(*givenCode) bool { return false }, false)
 	return textKey(all)
 }
 

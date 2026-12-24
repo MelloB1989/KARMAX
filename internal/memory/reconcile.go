@@ -545,13 +545,7 @@ func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int, may fu
 			}
 		}
 	}
-	score := func(h held) float64 {
-		words := h.fact.header + " " + h.fact.body
-		return max(matchScore(text, words), matchScore(asked, words))
-	}
-	slices.SortStableFunc(out, func(a, b held) int {
-		return cmp.Or(cmp.Compare(score(b), score(a)), newestFirst(a.at, b.at, a.path, b.path))
-	})
+	byNearness(out, text, asked)
 	if len(out) <= limit {
 		return out
 	}
@@ -576,6 +570,28 @@ func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int, may fu
 		}
 	}
 	return keep
+}
+
+// byNearness orders held facts by the words they share with text or asked,
+// then newest first. Each is scored once: a score inside the comparison is
+// taken again on every comparison, which on a large store costs more than the
+// rest of the search.
+func byNearness(out []held, text, asked string) {
+	type scored struct {
+		h held
+		s float64
+	}
+	all := make([]scored, len(out))
+	for i, h := range out {
+		words := h.fact.header + " " + h.fact.body
+		all[i] = scored{h, max(matchScore(text, words), matchScore(asked, words))}
+	}
+	slices.SortStableFunc(all, func(a, b scored) int {
+		return cmp.Or(cmp.Compare(b.s, a.s), newestFirst(a.h.at, b.h.at, a.h.path, b.h.path))
+	})
+	for i := range all {
+		out[i] = all[i].h
+	}
 }
 
 // queuedNear are the queued facts closest to a text, nearest first, however

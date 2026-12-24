@@ -161,8 +161,9 @@ func TestAYesBelongsToTheApprovalShownLast(t *testing.T) {
 	if yes(a) == "" || yes(b) == "" {
 		t.Error("approved")
 	}
-	if c.status(a) != "pending" || c.status(b) != "pending" || len(c.sent) != 3 ||
-		!strings.Contains(c.sent[2], "Reply: yes "+answerCode(a)) || !strings.Contains(c.sent[2], "Reply: yes "+answerCode(b)) {
+	// Asked which: a list without codes, then each whole with its code.
+	if c.status(a) != "pending" || c.status(b) != "pending" || len(c.sent) != 5 || looksLikeCode(c.sent[2]) ||
+		!strings.HasSuffix(c.sent[3], "Reply: yes "+answerCode(a)) || !strings.HasSuffix(c.sent[4], "Reply: yes "+answerCode(b)) {
 		t.Errorf("%s %s, sent %q", c.status(a), c.status(b), c.sent)
 	}
 	// Each by its code from that question.
@@ -206,14 +207,31 @@ func TestOnlyTheExactTextIsShownWhole(t *testing.T) {
 		other := c.pending("other", "x", time.Hour)
 		p := c.pending("p1", strings.Replace(action, "CODE", answerCode(other), 1), time.Hour)
 		c.m.handle(shownEvent(p))
-		if !strings.Contains(c.sent[0], "yes "+answerCode(p)) || !strings.Contains(c.sent[0], cutNote) && !strings.Contains(c.sent[0], changeNote) {
-			t.Errorf("%s: sent %q", name, c.sent[0])
+		switch name {
+		case "cut": // approvals-7: shown whole in parts, the code at the end of the last
+			if last := c.sent[len(c.sent)-1]; len(c.sent) < 2 || !strings.HasSuffix(last, "yes "+answerCode(p)) || strings.Count(strings.Join(c.sent, ""), "x") < 2*mirrorApprovalLimit {
+				t.Errorf("%s: sent %q", name, c.sent)
+			}
+		case "changed and too long": // approvals-7: no code in the chat, answered in the app
+			if len(c.sent) != 1 || strings.Contains(c.sent[0], "Reply: yes") || !strings.Contains(c.sent[0], "open it in the app") {
+				t.Errorf("%s: sent %q", name, c.sent)
+			}
+		default:
+			if !strings.Contains(c.sent[0], "yes "+answerCode(p)) || !strings.Contains(c.sent[0], cutNote) && !strings.Contains(c.sent[0], changeNote) {
+				t.Errorf("%s: sent %q", name, c.sent[0])
+			}
 		}
 		if strings.Contains(c.sent[0], "correcthorse") || strings.Contains(c.sent[0], answerCode(other)) {
 			t.Errorf("%s: it was sent: %q", name, c.sent[0])
 		}
 		if approving(c, p, yesNow()) {
 			t.Errorf("%s: a plain yes approved it", name)
+		}
+		if name == "changed and too long" {
+			if approving(c, p, said10("yes "+answerCode(p), time.Now())) {
+				t.Errorf("%s: a code the chat never showed approved it", name)
+			}
+			continue
 		}
 		if !approving(c, p, said10("yes "+answerCode(p), time.Now())) {
 			t.Errorf("%s: its code did not approve it", name)
@@ -309,7 +327,8 @@ func TestOnlyTheOperatorsNoRejects(t *testing.T) {
 func TestASessionsNoteGoesNowhere(t *testing.T) {
 	c := newChat(t)
 	p := c.raised("p1", "pay 5", time.Hour)
-	tool := &proposalDecideTool{store: c.db, msg: yesNow(), refused: c.m.refused, decide: func(p store.StoredProposal, _, note, by string) error {
+	// On the hard floor: the yes names the code its message showed.
+	tool := &proposalDecideTool{store: c.db, msg: said10("yes "+answerCode(p), time.Now()), refused: c.m.refused, decide: func(p store.StoredProposal, _, note, by string) error {
 		if strings.Contains(note, "5000") {
 			t.Errorf("the note is %q", note)
 		}
@@ -332,7 +351,8 @@ func TestTheOperatorIsToldWhyAnAnswerWasNotTaken(t *testing.T) {
 	yes := c.turn(said10("ok wait", time.Now()), "approve", nil)
 	yes(p)
 	yes(p)
-	if len(c.sent) != 1 || strings.Count(c.sent[0], "\n") != 1 || !strings.Contains(c.sent[0], "or to wait") || !strings.HasSuffix(c.sent[0], "\nReply: yes "+answerCode(p)) {
+	// Once, why first, then the whole request with its code under it.
+	if len(c.sent) != 1 || !strings.HasPrefix(c.sent[0], "Not approved yet: ") || !strings.Contains(c.sent[0], "or to wait") || !strings.Contains(c.sent[0], "pay 5") || !strings.HasSuffix(c.sent[0], "\nReply: yes "+answerCode(p)) {
 		t.Errorf("sent %q", c.sent)
 	}
 	for name, spoil := range map[string]func(*proposalDecideTool){

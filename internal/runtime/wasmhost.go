@@ -336,7 +336,7 @@ func asLoopkitTool(t tools.Tool) loopkit.Tool {
 	return loopkit.Tool{
 		Name: m.Name, Description: m.Description, Schema: m.Parameters,
 		Run: func(ctx context.Context, in map[string]any) (string, error) {
-			res, err := t.Execute(ctx, in)
+			res, err := tools.Run(ctx, t, in)
 			if err != nil {
 				return "", err
 			}
@@ -402,7 +402,7 @@ func (w *wasmKit) Tool(ctx context.Context, name string, input map[string]any) (
 	if input == nil {
 		input = map[string]any{}
 	}
-	res, err := t.Execute(ctx, input)
+	res, err := tools.Run(ctx, t, input)
 	if err != nil {
 		return "", err
 	}

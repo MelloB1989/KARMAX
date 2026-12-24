@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -137,6 +138,9 @@ func (m *operatorMirror) showApproval(ev builtin.MirrorEvent, why string) bool {
 		how = byChange
 	}
 	text, cut := approvalText(ev, limit, how)
+	if cut && how != byChange {
+		return m.showLong(ev, why)
+	}
 	text = m.clean(why+text, ev.ProposalID)
 	if !cut && how != byChange && !verbatim(ev, approvalCodes.Mask(text)) {
 		how = byChange
@@ -146,11 +150,111 @@ func (m *operatorMirror) showApproval(ev builtin.MirrorEvent, why string) bool {
 	approvalCodes.asks(ev.ProposalID, text)
 	sent := sentApproval{At: time.Now(), Text: textKey(approvalCodes.Mask(text))}
 	id, ok := m.deliverAs(comms.ProducerNotice, ev.Source, text)
+	approvalCodes.sentAs(id)
 	if sent.ID = id; !ok {
 		sent = sentApproval{}
 	}
 	m.showed(ev, sent, !cut && how != byChange, cut || how != byYes)
 	return ok
+}
+
+// longParts is how many messages a request too long for one may take. Its code
+// stands only at the end of the last, and only once all of them went.
+const longParts = 3
+
+// showLong shows a request too long for one message whole, in up to longParts
+// messages with its code at the end of the last. One longer than that, or one
+// that cannot be shown word for word, has no code in the chat: it is answered
+// in the app, where the whole text stands above the button. A code must not
+// stand for what the operator was not shown.
+func (m *operatorMirror) showLong(ev builtin.MirrorEvent, why string) bool {
+	full, cut := approvalText(ev, math.MaxInt32, byCode)
+	full = m.clean(why+full, ev.ProposalID)
+	var parts []string
+	if !cut && verbatim(ev, approvalCodes.Mask(full)) {
+		parts = inParts(full, mirrorApprovalLimit, longParts)
+	}
+	if parts == nil {
+		text, _ := approvalText(ev, mirrorApprovalLimit-len(why), byApp)
+		text = m.clean(why+text, ev.ProposalID)
+		id, ok := m.deliverAs(comms.ProducerNotice, ev.Source, text)
+		approvalCodes.sentAs(id)
+		if ok {
+			m.showed(ev, sentApproval{At: time.Now(), ID: id, Text: textKey(approvalCodes.Mask(text)), App: true}, false, false)
+		}
+		return ok
+	}
+	last := parts[len(parts)-1]
+	approvalCodes.asks(ev.ProposalID, last)
+	sent := sentApproval{At: time.Now()}
+	for i, part := range parts {
+		id, ok := m.deliverAs(comms.ProducerNotice, ev.Source, part)
+		approvalCodes.sentAs(id)
+		if !ok {
+			// A code stands for all of it or for nothing.
+			approvalCodes.void(ev.ProposalID)
+			return false
+		}
+		if i < len(parts)-1 {
+			sent.Parts = append(sent.Parts, textKey(part))
+			continue
+		}
+		sent.ID, sent.Text = id, textKey(approvalCodes.Mask(part))
+	}
+	m.showed(ev, sent, false, true)
+	return true
+}
+
+// inParts is text in at most most messages of at most limit bytes each, cut
+// between paragraphs, lines or words and numbered; nil when it does not fit.
+// The last line, which names the code, is never cut from the last part.
+func inParts(text string, limit, most int) []string {
+	if len(text) <= limit {
+		return []string{text}
+	}
+	body, lastLine := text, ""
+	if i := strings.LastIndex(text, "\n\n"); i >= 0 {
+		body, lastLine = text[:i], text[i:]
+	}
+	const mark = "(9/9)\n\n"
+	room := limit - len(mark)
+	var parts []string
+	for rest := body; rest != ""; {
+		if len(parts) == most {
+			return nil
+		}
+		if len(rest)+len(lastLine) <= room {
+			parts, rest = append(parts, rest+lastLine), ""
+			lastLine = ""
+			break
+		}
+		at := min(room, len(rest))
+		cutAt := -1
+		for _, sep := range []string{"\n\n", "\n", " "} {
+			if i := strings.LastIndex(rest[:at], sep); i > room/2 {
+				cutAt = i
+				break
+			}
+		}
+		if cutAt < 0 {
+			for cutAt = at; cutAt > 0 && cutAt < len(rest) && !utf8.RuneStart(rest[cutAt]); cutAt-- {
+			}
+			if cutAt == 0 {
+				return nil
+			}
+		}
+		parts, rest = append(parts, rest[:cutAt]), strings.TrimLeft(rest[cutAt:], " \n")
+	}
+	if lastLine != "" {
+		if len(parts) == most {
+			return nil
+		}
+		parts = append(parts, strings.TrimLeft(lastLine, "\n"))
+	}
+	for i := range parts {
+		parts[i] = fmt.Sprintf("(%d/%d)\n\n", i+1, len(parts)) + parts[i]
+	}
+	return parts
 }
 
 // plainYesWillDo reports an approval that is known to be off the hard floor. For
@@ -202,6 +306,12 @@ type sentApproval struct {
 	At   time.Time `json:"at"`
 	ID   string    `json:"id,omitempty"` // on the channel
 	Text string    `json:"text"`         // a textKey
+	// Parts are the textKeys of the messages before this one that showed the
+	// rest of a request too long for one; its code stands only while all are
+	// as they went.
+	Parts []string `json:"parts,omitempty"`
+	// App is a request with no code in the chat, answered in the app alone.
+	App bool `json:"app,omitempty"`
 }
 
 func textKey(text string) string {
@@ -289,12 +399,10 @@ func (m *operatorMirror) refused(p store.StoredProposal, word, why string) error
 	if now, err := m.db.GetProposal(p.ID); err == nil && now != nil {
 		p = *now
 	}
-	shown, err := shownOf(m.db, p)
-	if err != nil {
-		return err
-	}
 	open := p.Status == "pending"
-	if open && word == "yes" && !shown.Asked && p.Kind != api.WorkProposal {
+	// A code stands only under the whole request: a yes not taken is answered
+	// with the request again, why above it and its code under it.
+	if open && word == "yes" {
 		if !m.showApproval(shownEvent(p), why) {
 			return errNotSent
 		}
@@ -312,11 +420,6 @@ func (m *operatorMirror) refused(p store.StoredProposal, word, why string) error
 	case !open:
 	case word == "no":
 		text += "\nReply: no " + answerCode(p)
-	default:
-		if !shown.Whole {
-			text += " Its whole text is in the app."
-		}
-		text += "\nReply: yes " + answerCode(p)
 	}
 	return m.tell(p, text)
 }
@@ -330,10 +433,12 @@ const (
 	startWait = 20 * time.Second
 )
 
-// showAgainAfterStart shows every approval that waits once more, with a new
-// code: the codes this process gives die with it. Several go in one message,
-// and a start soon after another shows nothing; an answer then shows its
-// approval again.
+// showAgainAfterStart shows what waits once more, with new codes: the codes
+// this process gives die with it. One that waits is shown whole. Of several,
+// a list without codes says how many wait, then the oldest is shown whole with
+// its code, and each next one once the one before is decided, or when the
+// operator asks for it by its number. A start soon after another shows
+// nothing; an answer then shows its approval again.
 func (m *operatorMirror) showAgainAfterStart(ctx context.Context) {
 	if m.db == nil {
 		return
@@ -343,17 +448,46 @@ func (m *operatorMirror) showAgainAfterStart(ctx context.Context) {
 		return
 	case <-time.After(startWait):
 	}
-	m.showWaiting()
-}
-
-func (m *operatorMirror) showWaiting() {
-	waiting, err := m.db.ListProposals("pending", 1000)
-	if err != nil || len(waiting) == 0 {
+	if !m.showWaiting() {
 		return
 	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(nextWaitingEvery):
+		}
+		if !m.showNextWaiting() {
+			return
+		}
+	}
+}
+
+const (
+	// startListKey holds the ids of the list sent after a start, in its order.
+	startListKey = "list"
+	// startListCurrent holds the one of them shown whole last.
+	startListCurrent = "current"
+	// nextWaitingEvery is how often it is looked whether the one shown was
+	// decided, so that the next is shown.
+	nextWaitingEvery = 20 * time.Second
+	// startListLines is how many of the list are named in its message.
+	startListLines = 30
+	// startListFor is how long the list's numbers stand.
+	startListFor = 7 * 24 * time.Hour
+)
+
+// showWaiting shows what waits after a start, and reports whether more than
+// one is left to show.
+func (m *operatorMirror) showWaiting() bool {
+	waiting, err := m.db.ListProposals("pending", 1000)
+	if err != nil || len(waiting) == 0 {
+		return false
+	}
+	slices.Reverse(waiting) // oldest first
 	claim := uuid.NewString()
 	if won, _, err := m.db.KVClaim(startShownGroup, "last", claim, startShownFor); err != nil || !won {
-		return
+		return m.goOnWithList()
 	}
 	var sent error
 	if len(waiting) == 1 {
@@ -363,28 +497,140 @@ func (m *operatorMirror) showWaiting() {
 		}
 		m.asking.Unlock()
 	} else {
+		ids := make([]string, len(waiting))
 		var b strings.Builder
-		b.WriteString("KARMAX restarted, and the codes it gave before are void. These wait for your answer:")
-		for _, p := range waiting {
-			fmt.Fprintf(&b, "\n\n%s\nReply: yes %s", clipRunes(comms.Plain(safety.MaskCommands(p.Title)), 60), answerCode(p))
+		fmt.Fprintf(&b, "KARMAX restarted, and the codes it gave before are void. %d approvals wait for your answer. Each is shown again whole with a new code, oldest first, the next once you have answered the one before. To see one now, ask for it by its number:\n", len(waiting))
+		for i, line := range listLines(waiting) {
+			ids[i] = waiting[i].ID
+			if i < startListLines {
+				fmt.Fprintf(&b, "\n%d. %s", i+1, line)
+			}
 		}
-		m.asking.Lock()
-		sent = m.sendAsking(waiting, b.String())
-		m.asking.Unlock()
+		if len(waiting) > startListLines {
+			fmt.Fprintf(&b, "\n… and %d more, numbers %d to %d.", len(waiting)-startListLines, startListLines+1, len(waiting))
+		}
+		list, _ := json.Marshal(ids)
+		_ = m.db.KVSet(startShownGroup, startListKey, string(list), startListFor)
+		_ = m.db.KVDelete(startShownGroup, startListCurrent)
+		if !m.deliver("proposal:list", m.clean(b.String(), "")) {
+			sent = errNotSent
+		} else if !m.showNextWaiting() {
+			return false
+		}
 	}
 	if sent != nil {
 		_, _ = m.db.KVDeleteIf(startShownGroup, "last", claim)
 		m.log.Warn("could not show the approvals that wait after a start; an answer shows its own again", zap.Error(sent))
+		return false
 	}
+	return len(waiting) > 1
+}
+
+// goOnWithList goes on, after a start soon after another, with the list the
+// store holds from that one: the one shown whole last had a code of the process
+// before, so it is shown again with a new one, and the rest follow as promised.
+// It reports whether any of the list still waits.
+func (m *operatorMirror) goOnWithList() bool {
+	if len(m.startList()) == 0 {
+		return false
+	}
+	// Shown by this process, its code still stands: nothing to show again.
+	if cur, ok, err := m.db.KVGet(startShownGroup, startListCurrent); err == nil && ok && approvalCodes.given(cur) == "" {
+		_ = m.db.KVDelete(startShownGroup, startListCurrent)
+	}
+	return m.showNextWaiting()
+}
+
+// startList is the list sent after a start, "" ids when there is none.
+func (m *operatorMirror) startList() []string {
+	v, ok, err := m.db.KVGet(startShownGroup, startListKey)
+	var ids []string
+	if err == nil && ok {
+		_ = json.Unmarshal([]byte(v), &ids)
+	}
+	return ids
+}
+
+// showNextWaiting shows the oldest of the list sent after a start that still
+// waits, once the one shown before it is decided. It reports whether any of
+// the list still waits.
+func (m *operatorMirror) showNextWaiting() bool {
+	m.asking.Lock()
+	defer m.asking.Unlock()
+	if cur, ok, err := m.db.KVGet(startShownGroup, startListCurrent); err == nil && ok {
+		if p, err := m.db.GetProposal(cur); err == nil && p != nil && p.Status == "pending" {
+			return true
+		}
+	}
+	for _, id := range m.startList() {
+		p, err := m.db.GetProposal(id)
+		if err != nil || p == nil || p.Status != "pending" {
+			continue
+		}
+		if !m.showApproval(shownEvent(*p), "") {
+			return true // tried again at the next look
+		}
+		_ = m.db.KVSet(startShownGroup, startListCurrent, id, startListFor)
+		return true
+	}
+	return false
+}
+
+// showNumber shows the operator, whole with its code, the approval of that
+// number on the list sent after a start.
+func (m *operatorMirror) showNumber(n int) error {
+	ids := m.startList()
+	if n < 1 || n > len(ids) {
+		return fmt.Errorf("there is no number %d on the list", n)
+	}
+	m.asking.Lock()
+	defer m.asking.Unlock()
+	p, err := m.db.GetProposal(ids[n-1])
+	if err != nil || p == nil {
+		return fmt.Errorf("number %d is gone", n)
+	}
+	if p.Status != "pending" {
+		return fmt.Errorf("number %d is %s already", n, p.Status)
+	}
+	if !m.showApproval(shownEvent(*p), "") {
+		return errNotSent
+	}
+	return nil
+}
+
+// listLines are the titles of ps, one line each, marked where letters look
+// alike; two never read the same.
+func listLines(ps []store.StoredProposal) []string {
+	full := make([]string, len(ps))
+	for i, p := range ps {
+		full[i] = markScripts(comms.Plain(safety.MaskCommands(p.Title)))
+	}
+	lines := make([]string, len(ps))
+	for i := range ps {
+		lines[i] = clipRunes(full[i], 60)
+	}
+	for i := range lines {
+		for j := range lines {
+			if i != j && lines[i] == lines[j] {
+				lines[i] = clipRunes(full[i], approvalTitleMost)
+			}
+		}
+	}
+	for i := range lines {
+		for j := range lines {
+			if i != j && lines[i] == lines[j] {
+				lines[i] += " (proposal " + ps[i].ID + ")"
+			}
+		}
+	}
+	return lines
 }
 
 // askWhich asks the operator which of several approvals a plain answer was
-// to, each in a few words with its code.
+// to: a list without codes, then each whole with its code under it.
 func (m *operatorMirror) askWhich(ids []string) error {
 	m.asking.Lock()
 	defer m.asking.Unlock()
-	var b strings.Builder
-	b.WriteString("Which one? More than one approval waits for your answer:")
 	var asked []store.StoredProposal
 	for _, id := range ids {
 		p, err := m.db.GetProposal(id)
@@ -392,12 +638,24 @@ func (m *operatorMirror) askWhich(ids []string) error {
 			continue
 		}
 		asked = append(asked, *p)
-		fmt.Fprintf(&b, "\n\n%s\nReply: yes %s", clipRunes(comms.Plain(safety.MaskCommands(p.Title)), 60), answerCode(*p))
 	}
 	if len(asked) == 0 {
 		return nil
 	}
-	return m.sendAsking(asked, b.String())
+	var b strings.Builder
+	b.WriteString("Which one? More than one approval waits for your answer; each follows whole, with the code to write under it:\n")
+	for i, line := range listLines(asked) {
+		fmt.Fprintf(&b, "\n%d. %s", i+1, line)
+	}
+	if !m.deliver("proposal:which", m.clean(b.String(), "")) {
+		return errNotSent
+	}
+	for _, p := range asked {
+		if !m.showApproval(shownEvent(p), "your yes could be to this one or another, so write the code of the one you mean") {
+			return errNotSent
+		}
+	}
+	return nil
 }
 
 // sendAsking sends a text that asks for the codes of ps, and keeps that it
@@ -409,6 +667,7 @@ func (m *operatorMirror) sendAsking(ps []store.StoredProposal, text string) erro
 	}
 	sent := sentApproval{At: time.Now(), Text: textKey(approvalCodes.Mask(text))}
 	id, ok := m.deliverAs(comms.ProducerStatus, "proposal:"+ps[0].Kind, text)
+	approvalCodes.sentAs(id)
 	if !ok {
 		return errNotSent
 	}
@@ -423,9 +682,11 @@ func (m *operatorMirror) sendAsking(ps []store.StoredProposal, text string) erro
 func (m *operatorMirror) tell(p store.StoredProposal, text string) error {
 	text = m.clean(text, p.ID)
 	approvalCodes.asks(p.ID, text)
-	if _, ok := m.deliverAs(comms.ProducerStatus, "proposal:"+p.Kind, text); !ok {
+	id, ok := m.deliverAs(comms.ProducerStatus, "proposal:"+p.Kind, text)
+	if !ok {
 		return errNotSent
 	}
+	approvalCodes.sentAs(id)
 	return nil
 }
 
@@ -694,6 +955,7 @@ const (
 	byYes    answerBy = iota // by a plain yes
 	byCode                   // by its code
 	byChange                 // by its code, since the text is not shown as it is
+	byApp                    // in the app alone: it is too long for the chat
 )
 
 const (
@@ -729,6 +991,8 @@ func approvalText(ev builtin.MirrorEvent, limit int, how answerBy) (text string,
 		}
 		b.WriteString("\n\nProposal id: " + ev.ProposalID)
 		switch {
+		case how == byApp:
+			b.WriteString("\nIt is too long for this chat, so it has no code here: open it in the app, where the whole text stands above the button, and answer it there.")
 		case cut:
 			b.WriteString("\nRead it there, then answer here.")
 		case how == byYes:
@@ -738,18 +1002,25 @@ func approvalText(ev builtin.MirrorEvent, limit int, how answerBy) (text string,
 	}
 	// The last line is what to write, word for word, wherever a plain yes will
 	// not do: room is kept for it.
-	last := "\n\nReply: yes " + approvalCode(ev)
+	last := ""
+	if how != byApp {
+		last = "\n\nReply: yes " + approvalCode(ev)
+	}
 	defer func() {
 		if how != byYes || keep != "" || cut {
 			text += last
 		}
 	}()
 	limit -= len(last)
+	// A change raised before codes were given by this process still has its old
+	// line to write in its text: only the last line names a code.
+	body, keep = withoutOldCode(body), withoutOldCode(keep)
+	ev.Action, ev.Summary = withoutOldCode(ev.Action), withoutOldCode(ev.Summary)
 	if how == byChange && oddScript(ev.Title+"\n"+ev.Summary+"\n"+ev.Action) {
 		title, body = markScripts(title), markScripts(body)
 		ev.Action, ev.Summary = markScripts(ev.Action), markScripts(ev.Summary)
 	}
-	if whole := strings.TrimSpace(head(title, false) + "\n\n" + body); how != byChange && utf8.RuneCountInString(title) <= approvalTitleMost && len(whole) <= limit {
+	if whole := strings.TrimSpace(head(title, false) + "\n\n" + body); how != byChange && how != byApp && utf8.RuneCountInString(title) <= approvalTitleMost && len(whole) <= limit {
 		return whole, false
 	}
 	if how == byChange {

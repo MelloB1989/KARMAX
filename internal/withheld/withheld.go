@@ -35,6 +35,62 @@ func Set(k Keeper) {
 	keeper.Store(&holder{k})
 }
 
+// Carrier is a Keeper that knows the messages that ask for a withheld word,
+// which no session may change.
+type Carrier interface {
+	// Carries reports a message, by its id, that asks for a withheld word.
+	Carries(id string) bool
+}
+
+// Carries is Carrier.Carries, false with no Keeper or one that keeps no
+// messages.
+func Carries(id string) bool {
+	if h := keeper.Load(); h != nil && id != "" {
+		if c, ok := h.k.(Carrier); ok {
+			return c.Carries(id)
+		}
+	}
+	return false
+}
+
+// Cutter is a Keeper that can cut its words out of a text altogether, rather
+// than mask them: what a search compares, where the mask's own letters must not
+// match a query.
+type Cutter interface {
+	Cut(text string) string
+}
+
+// Cut is Cutter.Cut, or Mask with a Keeper that cannot cut.
+func Cut(text string) string {
+	if h := keeper.Load(); h != nil && text != "" {
+		if c, ok := h.k.(Cutter); ok {
+			return c.Cut(text)
+		}
+	}
+	return Mask(text)
+}
+
+// Lurer is a Keeper that knows a message that asks its reader to answer with
+// what could be a withheld word, in whatever pieces: such a message, not one
+// the Keeper sent itself, would have the operator write a code for something
+// else.
+type Lurer interface {
+	Lures(text string) bool
+}
+
+// Lures is Lurer.Lures, false with no Keeper or one that knows none.
+func Lures(text string) bool {
+	if h := keeper.Load(); h != nil && text != "" {
+		if l, ok := h.k.(Lurer); ok {
+			return l.Lures(text)
+		}
+	}
+	return false
+}
+
+// ErrLures refuses a message that asks for an answer that could be a code.
+var ErrLures = errors.New("it asks for an answer of yes and letters or digits while an approval waits for its code, which only KARMAX's own request may ask for")
+
 // Mask is Keeper.Mask, or text itself with no Keeper.
 func Mask(text string) string {
 	if h := keeper.Load(); h != nil && text != "" {

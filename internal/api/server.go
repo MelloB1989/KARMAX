@@ -1086,8 +1086,8 @@ func (s *Server) OnApprovals(askAgain func(store.StoredProposal), tell func(p st
 // Call it once, at the start, before anything can be approved.
 //
 // What was approved before KARMAX kept the state of a run, and is not done, is
-// not known to be done or not: it becomes unknown, the operator is told once,
-// in one message, and it is not done. A how-to has no run.
+// not known to be done or not: the operator is told in one message, then it
+// becomes unknown, and it is not done. A how-to has no run.
 func (s *Server) ResumeApprovals() error {
 	begun, err := s.store.ProposalsRunning(store.RunRunning)
 	if err != nil {
@@ -1116,31 +1116,37 @@ func (s *Server) ResumeApprovals() error {
 }
 
 // endBeforeRuns makes unknown what was approved before runs were kept and is
-// not done, and tells the operator of all of it in one message. Of two
-// processes, the one that moves a proposal tells of it.
+// not done, and tells the operator of all of it in one message. They are told
+// first, then it is marked: a process that stops between the two tells again
+// at its next start, and told twice is better than never. What another process
+// has marked already is not told again.
 func (s *Server) endBeforeRuns(ps []store.StoredProposal) {
-	var ended []store.StoredProposal
+	var open []store.StoredProposal
 	for _, p := range ps {
 		if p.Kind == HowtoProposal {
 			continue
 		}
-		won, err := s.store.MoveRun(p.ID, "", store.RunUnknown, "not known whether it was done: it was approved before KARMAX kept whether an approval was carried out, and was not done again")
-		if err != nil {
-			s.log.Error("could not record that an approved action may or may not be done", zap.String("proposal", p.ID), zap.Error(err))
+		if now, err := s.store.GetProposal(p.ID); err != nil || now == nil || now.Status != "approved" || now.RunState != "" {
+			continue
 		}
-		if won {
-			ended = append(ended, p)
-		}
+		open = append(open, p)
 	}
-	if len(ended) == 0 || s.tellOperator == nil {
+	if len(open) == 0 {
 		return
 	}
-	var b strings.Builder
-	b.WriteString("Not known whether these were done. You approved them before KARMAX was updated, and KARMAX does not do them again by itself: look, and ask for any that is missing.")
-	for _, p := range ended {
-		b.WriteString("\n- " + clipTitle(p.Title))
+	if s.tellOperator != nil {
+		var b strings.Builder
+		b.WriteString("Not known whether these were done. You approved them before KARMAX was updated, and KARMAX does not do them again by itself: look, and ask for any that is missing.")
+		for _, p := range open {
+			b.WriteString("\n- " + clipTitle(p.Title))
+		}
+		s.tellOperator(open[0], b.String())
 	}
-	s.tellOperator(ended[0], b.String())
+	for _, p := range open {
+		if _, err := s.store.MoveRun(p.ID, "", store.RunUnknown, "not known whether it was done: it was approved before KARMAX kept whether an approval was carried out, and was not done again"); err != nil {
+			s.log.Error("could not record that an approved action may or may not be done", zap.String("proposal", p.ID), zap.Error(err))
+		}
+	}
 }
 
 // clipTitle is a title short enough for a list.

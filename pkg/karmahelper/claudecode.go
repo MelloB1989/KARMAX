@@ -359,7 +359,7 @@ func CallTurnTool(ctx context.Context, token, name string, input map[string]any)
 		res = tools.ErrorResult(gerr)
 	} else {
 		refused = false
-		res, err = t.Execute(ctx, input)
+		res, err = tools.Run(ctx, t, input)
 	}
 	rec := ToolCallRecord{Name: name, Input: input, Result: res, Error: err, said: err == nil && !res.IsError && sends(t), refused: refused}
 	reg.mu.Lock()
