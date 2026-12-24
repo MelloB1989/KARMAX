@@ -584,3 +584,49 @@ func TestTheOrderOfArrivalDoesNotMatter(t *testing.T) {
 		}
 	}
 }
+
+// surely is a decider with a certainty of its own.
+type surely struct {
+	Reconciler
+	p float64
+}
+
+func (d surely) Reconcile(ctx context.Context, e MemoryEntry, held []Candidate) (Decision, error) {
+	out, err := d.Reconciler.Reconcile(ctx, e, held)
+	out.P = d.p
+	return out, err
+}
+
+// Two questions that looked apart when each was first told are one when the
+// news of the one answers the other: what it said is out of date then.
+func TestNewsJoinsTwoQuestions(t *testing.T) {
+	move := func(value, text string) Claim {
+		return Claim{About: "Kite", What: "move", Value: value, Text: text, Kind: KindChanged}
+	}
+	for p, joined := range map[float64]bool{0.9: true, 0.6: false} {
+		b := newFacts(t, FactsTold, 0)
+		b.f.UseReconciler(surely{sameWords{"host"}, p}, ReconcileConfig{})
+		b.start(new([]string))
+		b.say("ana", "team", host("alder", KindStated))
+		b.later(day)
+		b.say("ana", "team", move("planned", "The move of Kite is planned."))
+		b.later(day)
+		b.say("bo", "team", move("done", "Kite has moved, its host is birch."))
+		check := func(when string) {
+			t.Helper()
+			got := b.ask("which host does Kite run on", direct("cy"))
+			err := first(lines(got, 1, "Kite has moved, its host is birch. [since", "Earlier, no longer so:", "alder"))
+			if (err == nil) != joined {
+				t.Errorf("sure %.1f, %s: joined %v, want %v: %q", p, when, err == nil, joined, got)
+			}
+		}
+		check("told")
+		b.start(new([]string))
+		check("after a restart")
+		b.later(day)
+		b.say("bo", "team", move("back", "Kite has moved again, its host is cedar."))
+		if got := b.ask("which host does Kite run on", direct("cy")); joined && lines(got, 1, "cedar. [since") != nil {
+			t.Errorf("news of a joined question: %q", got)
+		}
+	}
+}

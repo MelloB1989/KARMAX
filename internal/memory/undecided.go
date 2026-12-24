@@ -218,42 +218,33 @@ func (m *Manager) settleOne(ctx context.Context, f *facts) (more bool, err error
 	c := store.FactsChange{Namespace: m.namespace, Version: uuid.New().String(), At: now.UnixMilli()}
 	touched := map[string]bool{t.Question: true}
 	if t.Open&openQuestion != 0 {
-		of, near, err := m.compare(ctx, f, sp, t, true)
+		of, near, err := m.compare(ctx, f, sp, t, true, sameQuestion)
 		if err != nil || len(near) > 0 {
 			return false, err
 		}
-		own := t.Question
-		f.mu.Lock()
+		own, settled := t.Question, map[string]bool{}
+		for _, x := range sp.question(own).said {
+			settled[x.ID] = true
+		}
 		if of != "" && of != own {
-			rows := []store.NameRow{f.questionName(m, own, of)}
-			for _, n := range sp.names { // what led to it leads on
-				if n.Kind == nameQuestion && n.Means == own {
-					n.Means = of
-					rows = append(rows, n)
-				}
-			}
-			for _, r := range rows {
-				sp.names = append(slices.DeleteFunc(slices.Clone(sp.names), func(n store.NameRow) bool { return n.ID == r.ID }), r)
-			}
+			rows, _ := f.join(m, sp, own, of)
 			c.Names = append(c.Names, rows...)
 			t.Question, touched[of] = of, true
 		}
-		from, to := sp.question(own), sp.question(t.Question)
-		moving := from.said
-		from.said = nil
-		for _, x := range moving {
-			x.Question = t.Question
+		f.mu.Lock()
+		to := sp.question(t.Question)
+		to.said = slices.Clone(to.said)
+		for i, x := range to.said {
+			if !settled[x.ID] {
+				continue
+			}
 			x.Open &^= openQuestion
 			if x.Open == 0 {
 				x.Against = nil
 			}
-			if x.ID == t.ID {
-				t = x
-			}
-			to.said = append(slices.Clone(to.said), x)
+			to.said[i] = x
 			c.Tellings = append(c.Tellings, x.row(m.namespace))
 		}
-		f.fill(sp, from)
 		f.fill(sp, to)
 		f.mu.Unlock()
 		_, err = m.commit(f, sp, now, &c, touched)

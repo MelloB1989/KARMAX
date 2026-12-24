@@ -143,6 +143,7 @@ const (
 	nameNickname = "nickname"
 	nameDeleted  = "deleted" // a message that is gone, by its id
 	nameEnded    = "ended"   // a plain memory that is no longer so: its document, its text and since when
+	oneQuestion  = 0.7       // and that two questions with facts of their own are one: it cannot be undone
 	sameQuestion = 0.5       // how sure the decider must be that two facts answer one question
 	askedAbout   = 12        // questions of one subject it is shown
 	askedNear    = 6         // and others near by
@@ -428,7 +429,25 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 				t.Open = openQuestion * b2i(len(t.Against) > 0)
 			}
 			q := sp.questions[t.Question]
-			if q == nil || !slices.ContainsFunc(q.values, func(v *heldValue) bool { return !v.slip && sameValue(v.value, t.Value) }) {
+			news := q == nil || !slices.ContainsFunc(q.values, func(v *heldValue) bool { return !v.slip && sameValue(v.value, t.Value) })
+			if news && q != nil && len(q.said) > 0 && cl.of == "" && len(names) == 0 && f.off&RuleOneQuestion == 0 {
+				// What it is asked by was compared when it was first told, with
+				// what was held then. Its news may answer another question too.
+				of, _, err := m.compare(ctx, f, sp, t, false, oneQuestion)
+				if err != nil {
+					return out, err
+				}
+				if of != "" {
+					rows, all := f.join(m, sp, t.Question, of)
+					c.Names = append(c.Names, rows...)
+					touched[t.Question], touched[of] = true, true
+					for _, x := range all {
+						moved[x.ID] = x
+					}
+					t.Question, q = of, sp.questions[of]
+				}
+			}
+			if news {
 				held, ended, near, err := m.againstPlain(ctx, f, t, false)
 				if err != nil {
 					return out, err
@@ -666,6 +685,32 @@ func what(s string) string {
 	return strings.Join(slices.Compact(w), " ")
 }
 
+// join makes one question of two: all that was said of own is said of of.
+func (f *facts) join(m *Manager, sp *space, own, of string) (names []store.NameRow, moved []telling) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	names = []store.NameRow{f.questionName(m, own, of)}
+	for _, n := range sp.names { // what led to it leads on
+		if n.Kind == nameQuestion && n.Means == own {
+			n.Means = of
+			names = append(names, n)
+		}
+	}
+	for _, r := range names {
+		sp.names = append(slices.DeleteFunc(slices.Clone(sp.names), func(n store.NameRow) bool { return n.ID == r.ID }), r)
+	}
+	from, to := sp.question(own), sp.question(of)
+	for _, x := range from.said {
+		x.Question = of
+		to.said = append(slices.Clone(to.said), x)
+		moved = append(moved, x)
+	}
+	from.said = nil
+	f.fill(sp, from)
+	f.fill(sp, to)
+	return names, moved
+}
+
 // questionName leads from one name of a question to another.
 func (f *facts) questionName(m *Manager, id, means string) store.NameRow {
 	return store.NameRow{ID: shortHash(m.namespace, nameQuestion, id), Namespace: m.namespace, Kind: nameQuestion, Name: id, Means: means, At: f.now().UnixMilli()}
@@ -685,7 +730,7 @@ func (m *Manager) questionOf(ctx context.Context, f *facts, sp *space, t telling
 		return id, nil, nil, nil
 	}
 	t.Question = id
-	of, open, err := m.compare(ctx, f, sp, t, false)
+	of, open, err := m.compare(ctx, f, sp, t, false, sameQuestion)
 	if err != nil || of == "" {
 		return id, nil, open, err
 	}
@@ -694,7 +739,7 @@ func (m *Manager) questionOf(ctx context.Context, f *facts, sp *space, t telling
 
 // compare asks which question that is held a claim answers, "" for none. open
 // are the likeliest ones, given only when the model is away.
-func (m *Manager) compare(ctx context.Context, f *facts, sp *space, t telling, probe bool) (of string, open []string, err error) {
+func (m *Manager) compare(ctx context.Context, f *facts, sp *space, t telling, probe bool, sure float64) (of string, open []string, err error) {
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()
@@ -738,7 +783,7 @@ func (m *Manager) compare(ctx context.Context, f *facts, sp *space, t telling, p
 		return "", nil, fmt.Errorf("memory: which question does it answer: %w", err)
 	case !ok:
 		return "", closest(t.Text, held), nil
-	case d.Verdict != VerdictNew && d.P >= sameQuestion && seen[d.Of]:
+	case d.Verdict != VerdictNew && d.P >= sure && seen[d.Of]:
 		return d.Of, nil, nil
 	}
 	return "", nil, nil
