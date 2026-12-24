@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/sources/gcal"
 )
 
@@ -343,7 +344,16 @@ func (c *Client) Create(ctx context.Context, account string, n NewEvent) (gcal.E
 	cal := calendarOr(n.CalendarID)
 	send := sendUpdates(n.Notify)
 	var out gcal.Event
-	err := c.with(ctx, account, "calendar", func(l Login) error {
+	err := comms.Guarded(ctx, comms.Outgoing{Service: "gcal", Account: account, Target: cal + " " + strings.Join(n.Attendees, ","),
+		Text: n.Title + "\n" + n.Start.Format(time.RFC3339) + "\n" + n.End.Format(time.RFC3339)}, func() error {
+		return c.create(ctx, account, cal, send, n, &out)
+	})
+	return out, err
+}
+
+// create is Create's call to the provider.
+func (c *Client) create(ctx context.Context, account, cal, send string, n NewEvent, out *gcal.Event) error {
+	return c.with(ctx, account, "calendar", func(l Login) error {
 		if l.Path == Gog {
 			args := []string{"calendar", "create", cal, "--summary", n.Title,
 				"--from", n.Start.Format(time.RFC3339), "--to", n.End.Format(time.RFC3339), "--send-updates", send}
@@ -365,7 +375,7 @@ func (c *Client) Create(ctx context.Context, account string, n NewEvent) (gcal.E
 			if err := c.gog(ctx, l, "calendar create", &wrapped, args...); err != nil {
 				return err
 			}
-			out = wrapped.Event.toEvent(cal, c.loc)
+			*out = wrapped.Event.toEvent(cal, c.loc)
 			return nil
 		}
 		body := map[string]any{
@@ -399,10 +409,9 @@ func (c *Client) Create(ctx context.Context, account string, n NewEvent) (gcal.E
 			"--params", jsonArg(params), "--json", jsonArg(body)); err != nil {
 			return err
 		}
-		out = e.toEvent(cal, c.loc)
+		*out = e.toEvent(cal, c.loc)
 		return nil
 	})
-	return out, err
 }
 
 func sendUpdates(notify bool) string {

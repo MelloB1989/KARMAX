@@ -1,6 +1,7 @@
 package gchat
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -18,10 +19,37 @@ func (p fakeChatAPI) Deliver(t *testing.T, it commstest.Item) (comms.InboundMess
 	return comms.InboundFromEvent(e.BusEvent("agent"))
 }
 
-func (fakeChatAPI) Event(t *testing.T, it commstest.Item) (sources.Event, bool) {
+func (p fakeChatAPI) Event(t *testing.T, it commstest.Item) (sources.Event, bool) {
 	t.Helper()
 	w := New(Config{}, nil, nil, sources.Seen{})
-	me := Me{User: "users/me", Name: "Me"}
+	sp, m := p.message(it)
+	return w.event(it.Account, suiteMe, sp, m, Person{Name: it.Sender}), true
+}
+
+// Poll runs one tick of the watcher over a space that holds the item, with
+// the suite's seen list and publish.
+func (p fakeChatAPI) Poll(t *testing.T, seen sources.Seen, it commstest.Item, publish func(sources.Event) error) error {
+	t.Helper()
+	sp, m := p.message(it)
+	m.Created = t0.Add(time.Minute)
+	sp.LastActive = m.Created
+	api := newFake()
+	api.me = suiteMe
+	api.spaces = []Space{sp}
+	api.msgs[sp.Name] = []Message{m}
+	api.people[m.Sender] = Person{Name: it.Sender}
+	store := memStore{it.Account: State{FirstSeen: t0, Me: suiteMe, Cursors: map[string]time.Time{sp.Name: t0}}}
+	w := New(Config{}, api, store, seen)
+	w.now = func() time.Time { return m.Created }
+	_, err := w.Tick(context.Background(), it.Account, publish)
+	return err
+}
+
+var suiteMe = Me{User: "users/me", Name: "Me"}
+
+// message is the item as the Chat API lists it, in its space.
+func (fakeChatAPI) message(it commstest.Item) (Space, Message) {
+	me := suiteMe
 	sp := Space{Name: "spaces/" + it.Chat}
 	switch it.Audience {
 	case comms.AudienceDM:
@@ -37,7 +65,10 @@ func (fakeChatAPI) Event(t *testing.T, it commstest.Item) (sources.Event, bool) 
 	if it.Thread != "" {
 		m.Thread = sp.Name + "/threads/" + it.Thread
 	}
-	return w.event(it.Account, me, sp, m, Person{Name: it.Sender}), true
+	if it.FromUs {
+		m.Sender = me.User
+	}
+	return sp, m
 }
 
 func TestGoogleChatSourceConforms(t *testing.T) {
@@ -49,7 +80,7 @@ func TestGoogleChatSourceConforms(t *testing.T) {
 		comms.CapAttachments:     comms.Supported(),
 		comms.CapDurableAck:      comms.Supported(),
 		comms.CapOrdering:        comms.Supported(),
-		comms.CapNoSelfTurn:      comms.Unsupported("the own-message filter is in the poll, which the suite cannot drive yet"),
+		comms.CapNoSelfTurn:      comms.Supported(),
 		comms.CapFullInbox:       comms.Unsupported(sources.NoInbox),
-	}, commstest.NotChecked))
+	}, sources.ReadOnly))
 }

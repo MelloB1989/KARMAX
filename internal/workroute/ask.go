@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/pkg/loopkit"
+
+	"github.com/MelloB1989/karmax/internal/safety"
 )
 
 // Decider asks the decision model; the runtime's decide has this shape.
@@ -152,7 +154,7 @@ type askState struct {
 
 func (r *Router) question(ev Event, cands []candidate) (askState, loopkit.Questions) {
 	// Masked before it is cut: half a secret is not recognised as one.
-	mask := r.o.Filter
+	mask := func(s string) string { return safety.MaskForSending(r.o.Filter(s)) }
 	st := askState{NewEvent: stateMessage{Where: mask(ev.Where), From: mask(ev.From), Says: short(mask(ev.Text), 1200)}, OpenItems: []stateItem{}}
 	opts := map[string]string{choseNew: askNew}
 	qs := loopkit.Questions{}
@@ -184,6 +186,15 @@ var errUnusable = errors.New("workroute: an unusable answer")
 
 // ask puts the question once.
 func (r *Router) ask(ctx context.Context, st askState, qs loopkit.Questions, n int) (answer, error) {
+	ids := make([]string, n)
+	for i := range ids {
+		ids[i] = option(i)
+	}
+	return r.asked(ctx, st, qs, "item", ids...)
+}
+
+// asked is one call: the choice named, if any, and the yes-or-no answers.
+func (r *Router) asked(ctx context.Context, st any, qs loopkit.Questions, choice string, ids ...string) (answer, error) {
 	ctx, cancel := context.WithTimeout(ctx, askTimeout)
 	defer cancel()
 	d, err := r.o.Decide(ctx, st, qs)
@@ -193,15 +204,18 @@ func (r *Router) ask(ctx context.Context, st askState, qs loopkit.Questions, n i
 	if d == nil {
 		return answer{}, errUnusable
 	}
-	which, ok := d.Answers["item"]
-	if !ok {
-		return answer{}, fmt.Errorf("%w: it does not say which item", errUnusable)
+	a := answer{model: d.Model, p: make([]float64, len(ids))}
+	if choice != "" {
+		which, ok := d.Answers[choice]
+		if !ok {
+			return answer{}, fmt.Errorf("%w: it does not say which item", errUnusable)
+		}
+		a.choice = which.Choice
 	}
-	a := answer{choice: which.Choice, model: d.Model, p: make([]float64, n)}
-	for i := range a.p {
-		v, ok := d.Answers[option(i)]
+	for i, id := range ids {
+		v, ok := d.Answers[id]
 		if !ok || math.IsNaN(v.Noul) {
-			return answer{}, fmt.Errorf("%w: it says nothing about %s", errUnusable, option(i))
+			return answer{}, fmt.Errorf("%w: it says nothing about %s", errUnusable, id)
 		}
 		a.p[i] = v.Noul
 	}

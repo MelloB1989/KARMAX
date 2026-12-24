@@ -322,7 +322,9 @@ type Event struct {
 	At       time.Time
 	// Outcome is set when the event itself proves the work finished (the PR
 	// was merged). Such an event never reopens an item.
-	Outcome  string
+	Outcome string
+	// Quiet leaves a finished item finished: the event is only noted on it.
+	Quiet    bool
 	GoneWhen GoneWhen // for a new alarm or fault
 	// Related become visible links on whichever item the event lands on: the
 	// other items it is probably about too.

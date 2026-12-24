@@ -355,16 +355,80 @@ func TestWhatIsNoOutage(t *testing.T) {
 }
 
 func TestLimitsFromEnv(t *testing.T) {
-	for v, want := range map[string]Limits{"": {}, " 5000 ": {Calls: 5000}, "5_000,20000000": {Calls: 5000, Tokens: 20000000}, ",7": {Tokens: 7}} {
+	for v, want := range map[string]Limits{"": {}, " 5000 ": {Calls: 5000}, "5_000,20000000": {Calls: 5000, Tokens: 20000000}, ",7": {Tokens: 7},
+		"0": {None: true}, "5,0": {Calls: 5, None: true}} {
 		t.Setenv("KARMAX_JEV_DAILY", v)
 		if l, err := LimitsFromEnv(); err != nil || l != want {
 			t.Errorf("%q: %+v %v", v, l, err)
 		}
 	}
-	for _, v := range []string{"lots", "0", "-5", ",", "5,x"} {
+	for _, v := range []string{"lots", "5k", "5000;100", "-5", ",", "5,x"} {
 		t.Setenv("KARMAX_JEV_DAILY", v)
-		if l, err := LimitsFromEnv(); err == nil || l.set() {
+		if l, err := LimitsFromEnv(); err == nil || !l.None {
 			t.Errorf("%q: %+v %v", v, l, err)
 		}
+	}
+}
+
+func TestNoneAllowedIsNone(t *testing.T) {
+	r := newRig(t, Limits{None: true})
+	for _, u := range []Use{Approval, Screening, Capture} {
+		if err := r.call(u, 0, nil); !errors.Is(err, ErrLimit) {
+			t.Errorf("%s: %v", u, err)
+		}
+	}
+}
+
+func TestAnswersCostTokensToo(t *testing.T) {
+	r := newRig(t, Limits{})
+	p, err := r.Enter(For(t.Context(), Approval, 0), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Done(t.Context(), &jev.Usage{InputTokens: 10, OutputTokens: 5000}, nil, false)
+	if n := r.spent(Approval).Tokens; n != 5010 {
+		t.Errorf("%d tokens counted of 5010", n)
+	}
+}
+
+// One bad moment is one bad moment, however many calls it met.
+func TestWhatFailsTogetherPausesOnce(t *testing.T) {
+	r := newRig(t, Limits{})
+	enter := func(n int) (ps []*Pass) {
+		t.Helper()
+		for range n {
+			p, err := r.Enter(t.Context(), 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ps = append(ps, p)
+		}
+		return ps
+	}
+	fail := func(p *Pass) { p.Done(t.Context(), nil, &jev.APIError{StatusCode: 503}, false) }
+	flight := enter(8)
+	late := flight[7]
+	for _, p := range flight[:7] {
+		fail(p)
+	}
+	r.clock.Add(pauseFirst)
+	probe := enter(1)[0] // the pause was no longer
+	fail(late)
+	fail(probe) // this one is news: the pause doubles
+	r.clock.Add(2*pauseFirst - time.Second)
+	if r.Open() {
+		t.Error("a probe that failed did not make the pause longer")
+	}
+	r.clock.Add(time.Second)
+	if !r.Open() {
+		t.Error("a call from before the pause made it longer")
+	}
+	// A refusal is news whenever it comes.
+	flight = enter(1)
+	fail(flight[0])
+	r.clock.Add(time.Hour)
+	enter(1)[0].Done(t.Context(), nil, refused, false)
+	if len(r.told) == 0 || r.told[len(r.told)-1].Reason != NoCredits {
+		t.Errorf("told %+v", r.told)
 	}
 }

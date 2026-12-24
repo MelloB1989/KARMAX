@@ -577,6 +577,7 @@ func (k *loopKit) Observe(ctx context.Context, prompt string) (string, error) {
 // WASM workflow hands the agent its own tools to answer with.
 func (k *loopKit) AskWithTools(ctx context.Context, prompt string, lent []tools.Tool) (string, error) {
 	prompt = k.withIdentity(prompt)
+	ctx = memory.WithSource(ctx, k.source())
 	ag, ok := k.rt.agents.Get(k.agentID)
 	if !ok || ag == nil {
 		return "", fmt.Errorf("agent %q unavailable", k.agentID)
@@ -761,6 +762,30 @@ func (k *loopKit) Remember(fact string) error {
 	return k.mem.Write(memory.LoopLog(k.loopName, fact))
 }
 
+// source is where a run's work comes from. Only a run nobody outside caused is
+// the loop's own, which is the operator's; one that an event, a webhook, a
+// timer or a retry started is as that event says, and nobody's if it says
+// nothing.
+func (k *loopKit) source() memory.Source {
+	switch k.trigger.Kind {
+	case loopkit.TriggerSchedule, loopkit.TriggerManual, "":
+		return memory.Internal(k.loopName)
+	}
+	kind, _ := k.trigger.Payload["event_kind"].(string)
+	if k.trigger.Kind == loopkit.TriggerTimer {
+		kind = string(bus.EventTimerFired)
+	}
+	if kind == "" {
+		kind = string(bus.EventWebhookFired)
+	}
+	evt := bus.Event{Kind: bus.EventKind(kind), Payload: k.trigger.Payload}
+	s := memory.SourceOf(evt)
+	if evt.Kind == bus.EventCommsMessage {
+		s.Operator = operatorsOwnChat(s.Chat) && !memory.SenderUnverified(evt.Payload)
+	}
+	return s
+}
+
 func (k *loopKit) Recall(query string, limit int) ([]string, error) {
 	if k.mem == nil {
 		return nil, fmt.Errorf("memory unavailable")
@@ -768,7 +793,7 @@ func (k *loopKit) Recall(query string, limit int) ([]string, error) {
 	if limit <= 0 {
 		limit = 8
 	}
-	res, err := k.mem.SearchSemantic(query, limit)
+	res, err := k.mem.As(k.source().Asker()).Search(context.Background(), memory.Query{Text: query, TopK: limit})
 	if err != nil {
 		return nil, err
 	}
@@ -1168,7 +1193,7 @@ func (k *loopKit) After(id string, d time.Duration, payload map[string]any) erro
 		Kind:    string(bus.EventTimerFired),
 		AgentID: k.agentID,
 		Loop:    k.loopName,
-		Payload: payload,
+		Payload: memory.CarrySource(memory.WithSource(context.Background(), k.source()), payload),
 	}, d)
 }
 

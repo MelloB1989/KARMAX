@@ -63,7 +63,7 @@ func TestMedianOfWhatCame(t *testing.T) {
 
 func TestTheNumbersAreTheReports(t *testing.T) {
 	want := Policy{Shortlist: 12, Join: .84, JoinJustBefore: .70, JustBefore: 2 * time.Minute, Near: .04, LinkOthers: .86,
-		Link: .50, QuoteFact: 6 * time.Hour, Idle: 72 * time.Hour, CloseAfterMessages: 12, CloseAfterQuiet: 4 * time.Hour}
+		Link: .50, Reopen: .60, QuoteFact: 6 * time.Hour, Idle: 72 * time.Hour, CloseAfterMessages: 12, CloseAfterQuiet: 4 * time.Hour}
 	if Tuned != want {
 		t.Fatalf("got %+v\nwant %+v", Tuned, want)
 	}

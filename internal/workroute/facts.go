@@ -37,6 +37,8 @@ type Event struct {
 	// answers puts it on an item; it is linked at most. named is what it names.
 	Unverified bool
 	named      []work.Mention
+	// comment: what a person wrote on a system's object.
+	comment bool
 
 	Text, From, Where string
 }
@@ -102,8 +104,16 @@ func FromBus(evt bus.Event) (Event, Skip) {
 		ev.Unverified = true
 	}
 	if ev.Unverified {
-		ev.named, ev.Mentions, ev.Refs = ev.Mentions, nil, nil
+		ev.named = ev.Mentions
+		for _, ref := range ev.Refs {
+			if ev.Object {
+				ev.named = append(ev.named, work.Mention{Ref: ref})
+			}
+		}
+		// Whose repository it names is only its word, too.
+		ev.Mentions, ev.Refs, ev.Arrival.Owners = nil, nil, nil
 	}
+	ev.Quiet = ev.personal()
 	return ev, ""
 }
 
@@ -176,6 +186,8 @@ func fromAccount(evt bus.Event, src sources.Event) (Event, Skip) {
 	}
 	ev.Text = strings.TrimSpace(src.Title + "\n" + src.Summary)
 
+	ev.comment = str("comment_author") != ""
+
 	number, _ := strconv.Atoi(str("number"))
 	repo := str("repo")
 	switch {
@@ -243,7 +255,7 @@ func fromTracker(evt bus.Event) (Event, Skip) {
 	if source == "" || ref == "" {
 		return Event{}, SkipNoRef
 	}
-	ev := Event{Object: true, From: str("actor"), Where: source + " " + project,
+	ev := Event{Object: true, comment: str("kind") == "comment", From: str("actor"), Where: source + " " + project,
 		Text: strings.TrimSpace(str("title") + "\n" + first(str("body"), str("summary")))}
 	ev.Event = work.Event{At: evt.Timestamp, What: strings.TrimSpace(source + " " + str("kind") + " " + str("action")),
 		Title: strings.TrimSpace(str("title") + " (" + project + ref + ")"), Audience: work.AudienceOperator}
@@ -335,6 +347,7 @@ func fromHook(evt bus.Event, route string, body map[string]any) (Event, Skip) {
 	} else {
 		ev.Refs = []work.Ref{{Kind: work.RefTask, Key: route + "/" + noun + "/" + id}}
 	}
+	ev.Unverified = evt.Payload[bus.PayloadSenderVerified] != true
 	noun = strings.ReplaceAll(noun, "_", " ")
 	ev.What = strings.TrimSpace(noun + " " + str("event", "action", "type", "status"))
 	ev.Title = strings.ToUpper(noun[:1]) + noun[1:] + " " + id

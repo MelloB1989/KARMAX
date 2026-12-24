@@ -14,10 +14,14 @@ import (
 // many calls routing may have made today for this one still to be made. A
 // non-empty reason is why there is no answer.
 func (r *Router) consult(ctx context.Context, st askState, qs loopkit.Questions, n int, limit int64) (answer, string) {
+	return r.consulted(ctx, limit, func(ctx context.Context) (answer, error) { return r.ask(ctx, st, qs, n) })
+}
+
+func (r *Router) consulted(ctx context.Context, limit int64, ask func(context.Context) (answer, error)) (answer, string) {
 	if r.o.Decide == nil {
 		return answer{}, ReasonNoAnswer
 	}
-	a, err := r.ask(jevgate.For(ctx, jevgate.Routing, limit), st, qs, n)
+	a, err := ask(jevgate.For(ctx, jevgate.Routing, limit))
 	switch {
 	case err == nil:
 		return a, ""

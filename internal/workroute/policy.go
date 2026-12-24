@@ -21,6 +21,7 @@ type Policy struct {
 	Near               float64
 	LinkOthers         float64
 	Link               float64
+	Reopen             float64
 	QuoteFact          time.Duration
 	Idle               time.Duration
 	CloseChats         bool
@@ -56,6 +57,11 @@ const (
 	// least this for some item, so the new one shows where it may belong.
 	Link = 0.50
 
+	// Reopen: a message that needs finished work taken up again, at least this
+	// surely, opens it. Not measured yet; over a half, because opening erases
+	// the outcome and a message left on a finished item is still seen there.
+	Reopen = 0.60
+
 	// QuoteFact: quotes up to 6 hours old joined rightly in 76 of 76 cases. A
 	// day-old quote is often a way to start something else, so it is a hint.
 	QuoteFact = 6 * time.Hour
@@ -76,7 +82,7 @@ const (
 
 // Tuned is the policy the constants describe.
 var Tuned = Policy{Shortlist: Shortlist, Join: Join, JoinJustBefore: JoinJustBefore, JustBefore: JustBefore, Near: Near,
-	LinkOthers: LinkOthers, Link: Link, QuoteFact: QuoteFact, Idle: Idle,
+	LinkOthers: LinkOthers, Link: Link, Reopen: Reopen, QuoteFact: QuoteFact, Idle: Idle,
 	CloseChats: CloseChats, CloseAfterMessages: CloseAfterMessages, CloseAfterQuiet: CloseAfterQuiet}
 
 // The account is shared with screening, which matters more.

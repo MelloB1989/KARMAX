@@ -8,7 +8,6 @@ import (
 	"github.com/MelloB1989/karmax/internal/jevgate"
 	"github.com/MelloB1989/karmax/internal/reflex"
 	"github.com/MelloB1989/karmax/internal/selfcare"
-	"go.uber.org/zap"
 )
 
 // openReflex makes the one client of the decision model and the gate all its
@@ -17,7 +16,7 @@ func (rt *KarmaxRuntime) openReflex() (err error) {
 	log := rt.log.Named("reflex")
 	limits, err := jevgate.LimitsFromEnv()
 	if err != nil {
-		log.Error("no daily limit is applied to the decision model", zap.Error(err))
+		return err // a limit somebody meant to set is not left out
 	}
 	rt.jev = jevgate.New(rt.store, jevgate.Options{Limits: limits, Tell: rt.tellOutage, Log: log,
 		Heard: func(err error) { selfcare.Called(decisionModel, err) }})

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/pkg/connectorkit"
 )
 
@@ -114,7 +115,7 @@ func CheckBinarySession(binary string, args ...string) func(context.Context, con
 		}
 		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
-		out, err := exec.CommandContext(cctx, path, args...).CombinedOutput()
+		out, err := safety.Command(cctx, path, args...).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("%s %s: %v — %s", path, strings.Join(args, " "), err,
 				trunc(strings.TrimSpace(string(out)), 300))

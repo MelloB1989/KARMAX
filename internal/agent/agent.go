@@ -430,11 +430,11 @@ func (a *Agent) buildMemoryRetrieveTool() tools.Tool {
 				if a.memory == nil {
 					return nil
 				}
-				return []recallIn{{store: a.memory, label: "org"}}
+				return []recallIn{{store: a.memory.As(memory.AskerFrom(ctx)), label: "org"}}
 			}
 			var out []recallIn
 			for _, m := range a.scopes.Read(ctx) {
-				out = append(out, recallIn{store: m, label: scopeLabel(a.scopes, m)})
+				out = append(out, recallIn{store: m.As(memory.AskerFrom(ctx)), label: scopeLabel(a.scopes, m)})
 			}
 			return out
 		},
@@ -1135,7 +1135,8 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 	// Whatever happens below, the turn's outcome is known when it returns.
 	defer req.settle()
 
-	recentMem, _ := a.memory.Recent(recentMemoryInPrompt)
+	memCtx := memory.WithSource(a.ctx, a.memorySource(evt))
+	recentMem, _ := a.memory.As(memory.AskerFrom(memCtx)).Recent(memCtx, recentMemoryInPrompt)
 
 	// Build user prompt from event and context
 	userPrompt := buildPromptFromEvent(evt, recentMem)
@@ -1149,9 +1150,9 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 	// Retrieve relevant long-term context before complex requests.
 	// The model-driven retrieval runs for requests that look like they need it;
 	// every other turn with a subject gets a direct search, which costs no model.
-	retrievedCtx := a.buildProactiveMemoryContext(a.ctx, evt, userPrompt)
+	retrievedCtx := a.buildProactiveMemoryContext(memCtx, evt, userPrompt)
 	if retrievedCtx == "" {
-		retrievedCtx = a.buildRelatedMemoryContext(evt)
+		retrievedCtx = a.buildRelatedMemoryContext(memCtx, evt)
 	}
 
 	// Combine dynamic context and inject into the main session
@@ -1552,7 +1553,7 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	// text warrants one, else a direct search for what the text is about.
 	mc := a.buildProactiveMemoryContext(ctx, evt, text)
 	if mc == "" {
-		mc = a.buildRelatedMemoryContext(evt)
+		mc = a.buildRelatedMemoryContext(ctx, evt)
 	}
 	ic := a.buildIdentityContext()
 	opc := a.buildOperatingContext()
@@ -2241,14 +2242,14 @@ func cleanOutboundResponse(s string) string {
 	return karmahelper.CleanContent(s)
 }
 
-// memorySource is where a turn came from, for tagging what it teaches.
+// memorySource is where a turn came from, for tagging what it teaches and for
+// what it may be told.
 func (a *Agent) memorySource(evt bus.Event) memory.Source {
-	src := memory.Source{At: evt.Timestamp}
-	if evt.Kind == bus.EventCommsMessage && evt.Payload != nil {
-		src.Chat, _ = evt.Payload["channel_id"].(string)
-		src.Person, _ = evt.Payload["sender_id"].(string)
+	s := memory.SourceOf(evt)
+	if evt.Kind == bus.EventCommsMessage {
+		s.Operator = a.isKnownOperatorChat(s.Chat) && !memory.SenderUnverified(evt.Payload)
 	}
-	return src
+	return s
 }
 
 // actingMember resolves the org member an event is on behalf of.

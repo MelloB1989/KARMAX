@@ -36,7 +36,7 @@ func main() {
 	m := f.For("nexus", ns)
 
 	if len(os.Args) > 1 && os.Args[1] == "--list" {
-		entries, err := m.Survey(context.Background(), 2000)
+		entries, err := m.As(memory.TheOperator).Survey(context.Background(), 2000)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "survey:", err)
 			os.Exit(1)
@@ -59,7 +59,7 @@ func main() {
 	}
 
 	for _, path := range os.Args[1:] {
-		e, err := m.Load(context.Background(), path)
+		e, err := m.As(memory.TheOperator).Load(context.Background(), path)
 		if err != nil || e == nil {
 			fmt.Printf("=== %s : ERR %v\n", path, err)
 			continue

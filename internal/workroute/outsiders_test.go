@@ -3,6 +3,7 @@ package workroute
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -287,5 +288,54 @@ func TestDecisionsGoWithTheirItem(t *testing.T) {
 		return err
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A hook nobody signs names a pull request. It is no news of it, but it is
+// shown as perhaps about it, and it goes to the company its route is mapped to.
+func TestAnUnsignedHookOnlyLinks(t *testing.T) {
+	for _, signed := range []bool{false, true} {
+		for _, custom := range []bool{false, true} {
+			g := newRig(t)
+			pr := g.route([]*step{say("gh:acme/web#7", "one", "Fix login", 0)}, 0)
+			route := "/form"
+			if custom {
+				route = "contact"
+			}
+			g.mapTo(work.AccountKey("webhook", route), "acme")
+			g.clock.Add(minute)
+			e := bus.NewEvent(bus.EventWebhookFired, "agent", map[string]any{"route": route, "sender_verified": signed,
+				"body": `{"url":"https://github.com/acme/web/pull/7","text":"merge it","sender_verified":true}`})
+			if custom {
+				e = bus.NewEvent("form.sent", "agent", map[string]any{"_webhook": route, "url": "https://github.com/acme/web/pull/7", "text": "merge it", "sender_verified": signed})
+			}
+			e.Timestamp = g.clock.Now()
+			s := say("", "", "", 0)
+			s.pick, s.p = 0, map[int]float64{0: .99}
+			g.keys["github (one)|Fix login"] = []int{0}
+			res := g.raw(e, s)
+			if joined := res.Placed.Item.ID == pr.Placed.Item.ID; joined != signed {
+				t.Errorf("signed %v, custom %v: joined %v as %s", signed, custom, joined, res.Decision.How)
+			}
+			if !signed && (len(res.Decision.Links) != 1 || res.Decision.Links[0].Item != pr.Placed.Item.ID) {
+				t.Errorf("custom %v: no suggestion: %+v", custom, res.Decision)
+			}
+			if !signed && g.seen[len(g.seen)-1].OpenItems[0].Note != "new_event names it" {
+				t.Errorf("custom %v: the model is not told that it names the item: %+v", custom, g.seen)
+			}
+
+			// A route of no known company does not get into one by naming its repository.
+			g.clock.Add(minute)
+			e.ID, e.Timestamp = e.ID+"x", g.clock.Now()
+			e.Payload = maps.Clone(e.Payload)
+			if custom {
+				e.Payload["_webhook"] = "elsewhere"
+			} else {
+				e.Payload["route"] = "/elsewhere"
+			}
+			if in := g.raw(e, s).Placed.Item.Boundary == pr.Placed.Item.Boundary; in != signed {
+				t.Errorf("signed %v, custom %v: in the company of the repository it names: %v", signed, custom, in)
+			}
+		}
 	}
 }

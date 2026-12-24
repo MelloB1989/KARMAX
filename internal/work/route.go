@@ -435,7 +435,7 @@ func (t *tx) record(a *arrival, it *Item, how How, via Ref, p float64, created b
 			}
 			it.Outcome, it.ClosedBy, it.DeadOwners = a.Outcome, a.ID, 0
 		}
-	case !it.Status.Live():
+	case !it.Status.Live() && !a.Quiet:
 		if err := t.reopen(it); err != nil {
 			return out, err
 		}

@@ -109,7 +109,7 @@ d=` + dir + `
 case "$1 $2" in
 "webhooks deliveries")
   case "$3" in
-  --status) cat "$d/failed.json" ;;
+  --status) if [ -f "$d/$4.json" ]; then cat "$d/$4.json"; else echo '{"webhook_deliveries":[]}'; fi ;;
   --query) if [ -f "$d/q-$4.json" ]; then cat "$d/q-$4.json"; else echo '{"webhook_deliveries":[]}'; fi ;;
   esac ;;
 "webhooks replay") echo "$4" >> "$d/replayed"; echo '{"ok":true,"delivery":{"status":"delivered"}}' ;;
@@ -129,5 +129,61 @@ esac
 	sort.Strings(got)
 	if want := []string{"1", "7"}; strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("redelivered deliveries %v, want %v: the missed message once, and the account's own missed send", got, want)
+	}
+}
+
+// A wacli restart can leave a delivery pending or retrying for good: the sweep
+// redelivers those too once they have stopped moving, leaves one that is
+// still being retried to wacli, and hands everything over oldest first.
+func TestDeliveriesARestartLeftBehindAreRedeliveredOldestFirst(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now().UTC()
+	at := func(ago time.Duration) string { return now.Add(-ago).Format(time.RFC3339) }
+	here := "http://127.0.0.1:9090" + WebhookPath
+	rec := func(id int, msg, status string, ago time.Duration) map[string]any {
+		return map[string]any{"id": id, "webhook_id": 35, "url": here, "event": "incoming_message",
+			"message_id": msg, "status": status, "created_at": at(ago), "updated_at": at(ago)}
+	}
+	lists := map[string][]map[string]any{
+		"failed":   {rec(30, "third", "failed", 2*time.Minute)},
+		"pending":  {rec(10, "first", "pending", time.Hour), rec(40, "in-flight", "pending", 30*time.Second)},
+		"retrying": {rec(20, "second", "retrying", 30*time.Minute)},
+	}
+	write := func(name string, v any) {
+		b, _ := json.Marshal(map[string]any{"webhook_deliveries": v})
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for status, recs := range lists {
+		write(status+".json", recs)
+		for _, r := range recs {
+			write("q-"+r["message_id"].(string)+".json", []map[string]any{r})
+		}
+	}
+	script := `#!/bin/sh
+d=` + dir + `
+case "$1 $2" in
+"webhooks deliveries")
+  case "$3" in
+  --status) if [ -f "$d/$4.json" ]; then cat "$d/$4.json"; else echo '{"webhook_deliveries":[]}'; fi ;;
+  --query) if [ -f "$d/q-$4.json" ]; then cat "$d/q-$4.json"; else echo '{"webhook_deliveries":[]}'; fi ;;
+  esac ;;
+"webhooks replay") echo "$4" >> "$d/replayed"; echo '{"ok":true,"delivery":{"status":"delivered"}}' ;;
+*) echo "unexpected: $*" >&2; exit 2 ;;
+esac
+`
+	fake := filepath.Join(dir, "wacli")
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	w := New("wa", fake, "", "", zap.NewNop())
+	w.sweepMissed(context.Background())
+
+	raw, _ := os.ReadFile(filepath.Join(dir, "replayed"))
+	got := strings.Join(strings.Fields(string(raw)), ",")
+	if want := "10,20,30"; got != want {
+		t.Errorf("redelivered %s, want %s: the stuck pending, the stuck retry and the failure, oldest first, and not the one in flight", got, want)
 	}
 }

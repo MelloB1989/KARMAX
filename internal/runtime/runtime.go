@@ -386,6 +386,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// CLI), so no chat is hardcoded. The optional HMAC secret must match the
 	// wacli webhook's --secret (set WHATSAPP_WEBHOOK_SECRET; empty = no verify).
 	waWebhookSecret := os.Getenv("WHATSAPP_WEBHOOK_SECRET")
+	withholdSecrets(cfg, waWebhookSecret, log)
 	var waChannel *whatsapp.WhatsAppChannel
 
 	// Channel credentials come through the integration layer, so a token can be

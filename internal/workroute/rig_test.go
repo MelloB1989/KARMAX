@@ -94,6 +94,8 @@ type rig struct {
 	mapped  map[string]bool
 	wobble  []float64 // added to each successive answer about one event
 	thisAsk int
+	again   float64 // the answer about a message on finished work
+	agains  []againState
 }
 
 func newRig(t testing.TB) *rig {
@@ -144,6 +146,10 @@ func (g *rig) decide(ctx context.Context, state any, qs loopkit.Questions) (*loo
 	}
 	if g.fail != nil {
 		return nil, g.fail
+	}
+	if st, ok := state.(againState); ok {
+		g.agains = append(g.agains, st)
+		return &loopkit.Decision{Model: g.model, Answers: map[string]loopkit.Answer{againID: {Noul: g.again}}}, nil
 	}
 	st := state.(askState)
 	g.seen = append(g.seen, st)
@@ -235,7 +241,7 @@ func (g *rig) event(steps []*step, i int) Event {
 		src.Conversation = bus.Conversation{Channel: "gcal", ID: rest}
 		g.mapTo(work.AccountKey("gcal", company), company)
 	case "task":
-		e = bus.NewEvent(bus.EventWebhookFired, "agent", map[string]any{"route": "/" + company,
+		e = bus.NewEvent(bus.EventWebhookFired, "agent", map[string]any{"route": "/" + company, "sender_verified": true,
 			"body": fmt.Sprintf(`{"event":"done","task":%q,"text":%q}`, name, s.text)})
 		e.ID, e.Timestamp = "hook-"+key, now
 		g.mapTo(work.AccountKey("webhook", "/"+company), company)

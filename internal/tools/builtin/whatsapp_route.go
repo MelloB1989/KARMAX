@@ -63,18 +63,34 @@ func (r *routedSend) Execute(ctx context.Context, input map[string]any) (tools.T
 	}
 	if str("media") != "" {
 		var res tools.ToolResult
-		var innerErr error
+		var innerErr, guardErr error
 		err := r.ch.Exclusive(ctx, to, func(ctx context.Context) error {
-			res, innerErr = r.inner.Execute(ctx, input)
+			// Once only: the same file and caption to the same chat.
+			guardErr = comms.Guarded(ctx, comms.Outgoing{Service: "whatsapp", Target: to, Thread: str("reply_to"),
+				Text: "[" + str("media") + "] " + text}, func() error {
+				res, innerErr = r.inner.Execute(ctx, input)
+				if innerErr == nil && res.IsError {
+					return errors.New("not sent")
+				}
+				return innerErr
+			})
 			return nil
 		})
+		if errors.Is(guardErr, comms.ErrDuplicateSend) || errors.Is(guardErr, comms.ErrUnknownOutcome) {
+			return tools.ErrorResult(guardErr), nil
+		}
 		if err != nil {
 			return refused(r.inner.Execute(ctx, input)) // unresolved: the tool says why
 		}
 		return refused(res, innerErr)
 	}
 	rawText, _ := input["text"].(string) // as given: not trimmed
-	answer, err := r.ch.SendReplying(ctx, to, rawText, str("reply_to"))
+	var answer []byte
+	err := comms.Guarded(ctx, comms.Outgoing{Service: "whatsapp", Target: to, Thread: str("reply_to"), Text: rawText},
+		func() (err error) {
+			answer, err = r.ch.SendReplying(ctx, to, rawText, str("reply_to"))
+			return err
+		})
 	var unresolved *comms.UnresolvedTargetError
 	var ambiguous *comms.AmbiguousTargetError
 	if errors.As(err, &unresolved) || errors.As(err, &ambiguous) {

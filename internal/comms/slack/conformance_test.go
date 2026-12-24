@@ -7,6 +7,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/comms/commstest"
+	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/slackevents"
 	"github.com/slack-go/slack/socketmode"
 	"go.uber.org/zap"
@@ -48,12 +49,22 @@ func socketEvent(c *Channel, it commstest.Item) slackevents.EventsAPIEvent {
 	if it.Mention {
 		text = "<@UBOT> " + text
 	}
-	return slackevents.EventsAPIEvent{
-		Type: slackevents.CallbackEvent,
-		InnerEvent: slackevents.EventsAPIInnerEvent{Data: &slackevents.MessageEvent{
-			User: user, Text: text, Channel: it.Chat, ChannelType: typ, TimeStamp: it.ID, ThreadTimeStamp: it.Thread,
-		}},
+	ev := &slackevents.MessageEvent{
+		User: user, Text: text, Channel: it.Chat, ChannelType: typ, TimeStamp: it.ID, ThreadTimeStamp: it.Thread,
 	}
+	switch {
+	case it.File != "":
+		ev.SubType = "file_share"
+		ev.Message = &slack.Msg{User: user, Text: text, Timestamp: it.ID,
+			Files: []slack.File{{ID: "F1", Name: it.File, Mimetype: "application/octet-stream"}}}
+	case it.Edits != "":
+		ev = &slackevents.MessageEvent{SubType: "message_changed", Channel: it.Chat, ChannelType: typ, TimeStamp: it.ID,
+			Message: &slack.Msg{User: user, Text: text, Timestamp: it.Edits}}
+	case it.Deletes != "":
+		ev = &slackevents.MessageEvent{SubType: "message_deleted", Channel: it.Chat, ChannelType: typ, TimeStamp: it.ID,
+			DeletedTimeStamp: it.Deletes, PreviousMessage: &slack.Msg{User: user, Text: text, Timestamp: it.Deletes}}
+	}
+	return slackevents.EventsAPIEvent{Type: slackevents.CallbackEvent, InnerEvent: slackevents.EventsAPIInnerEvent{Data: ev}}
 }
 
 // route hands the item to the channel as the socket would and returns what
@@ -113,13 +124,15 @@ func TestSlackAppConforms(t *testing.T) {
 		comms.CapAudience:        comms.Supported(),
 		comms.CapUnknownAudience: comms.Supported(),
 		comms.CapFullInbox:       comms.Supported(),
-		comms.CapAttachments:     comms.Unsupported("a file without text is dropped"),
-		comms.CapRevisions:       comms.Unsupported("edits and deletions are ignored"),
+		comms.CapAttachments:     comms.Supported(),
+		comms.CapRevisions:       comms.Supported(),
 		comms.CapRedelivery:      comms.Supported(),
 		comms.CapDurableAck:      comms.Supported(),
 		comms.CapOrdering:        comms.Supported(),
 		comms.CapNoSelfTurn:      comms.Supported(),
-		comms.CapTypedSend:       comms.Unsupported("a failed chat.postMessage is an untyped error"),
+		comms.CapSendRecorded:    comms.Supported(),
+		comms.CapThreadReply:     comms.Supported(),
+		comms.CapTypedSend:       comms.Supported(),
 	}, commstest.NotChecked))
 }
 
@@ -147,3 +160,29 @@ func TestASocketEventIsAcknowledgedOnlyOnceHandled(t *testing.T) {
 }
 
 var errFailed = context.DeadlineExceeded
+
+// Without KARMAX_COMMS_REVISIONS an edit is dropped, as before.
+func TestAnEditIsDroppedUnlessRevisionsAreOn(t *testing.T) {
+	c := newSuiteChannel("acct-a")
+	it := commstest.Item{Account: "acct-a", Chat: "D1", ID: "2.2", Sender: "U1", Text: "fixed", Audience: comms.AudienceDM, Edits: "2.1"}
+	c.handleEvent(context.Background(), socketEvent(c, it))
+	if len(c.inbox) != 0 {
+		t.Fatal("an edit was passed on with revisions off")
+	}
+}
+
+// Post hands the item to the socket pump while handle answers for the
+// manager; accepted is an acknowledgement to Slack.
+func (*fakeSocket) Post(t *testing.T, it commstest.Item, handle func(comms.Message)) bool {
+	c := newSuiteChannel(it.Account)
+	acked := make(chan struct{}, 1)
+	c.ackHook = func(socketmode.Request) { acked <- struct{}{} }
+	go func() { handle(<-c.inbox) }()
+	c.handleDurably(context.Background(), socketEvent(c, it), &socketmode.Request{EnvelopeID: "env-" + it.ID})
+	select {
+	case <-acked:
+		return true
+	case <-time.After(300 * time.Millisecond):
+		return false
+	}
+}

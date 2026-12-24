@@ -51,7 +51,7 @@ func webhookBody(it commstest.Item) []byte {
 	body, _ := json.Marshal(map[string]any{"event": event, "payload": map[string]any{
 		"chat": map[string]any{"jid": chat, "is_group": it.Audience == comms.AudienceGroup},
 		"message": map[string]any{"id": it.ID, "chat_jid": chat, "sender_jid": sender, "content": it.Text,
-			"mentions_me": it.Mention, "message_type": messageType(it), "file_name": it.File},
+			"mentions_me": it.Mention, "quoted_is_from_me": it.ReplyToUs, "message_type": messageType(it), "file_name": it.File},
 	}})
 	return body
 }
@@ -123,9 +123,12 @@ func TestWhatsAppConforms(t *testing.T) {
 		comms.CapDurableAck:      comms.Supported(),
 		comms.CapOrdering:        comms.Supported(),
 		comms.CapNoSelfTurn:      comms.Supported(),
-		comms.CapTypedSend:       comms.Unsupported("a failed wacli send is an untyped error"),
+		comms.CapTypedSend:       comms.Supported(),
 		comms.CapFullInbox:       comms.Supported(),
 		comms.CapAttachments:     comms.Supported(),
+		comms.CapRevisions:       comms.Unsupported("wacli's webhook carries no edit or deletion events"),
+		comms.CapThreadReply:     comms.Unsupported("WhatsApp has no threads"),
+		comms.CapSendRecorded:    comms.Supported(),
 	}, commstest.NotChecked))
 }
 
@@ -158,4 +161,22 @@ func messageType(it commstest.Item) string {
 		return "document"
 	}
 	return "text"
+}
+
+func (*wacliProvider) RepliesToUs() {}
+
+func (*wacliProvider) NoProviderWait() string {
+	return "a bridge that is not connected names no wait; the adapter's own is used"
+}
+
+// Post posts the item to the webhook while handle answers for the manager.
+func (*wacliProvider) Post(t *testing.T, it commstest.Item, handle func(comms.Message)) bool {
+	old := durableAckWait
+	durableAckWait = 200 * time.Millisecond
+	defer func() { durableAckWait = old }()
+	w := New(it.Account, "/nonexistent/wacli", "", "", zap.NewNop())
+	go func() { handle(<-w.inbox) }()
+	rec := httptest.NewRecorder()
+	w.HandleWebhook(rec, httptest.NewRequest(http.MethodPost, "/wacli", bytes.NewReader(webhookBody(it))))
+	return rec.Code == http.StatusOK
 }

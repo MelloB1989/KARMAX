@@ -211,6 +211,7 @@ func memoryEntryForEvent(evt bus.Event, v reflex.Verdict, agentID string) (memor
 		Role:       "system",
 		Importance: importance,
 		CreatedAt:  time.Now(),
+		Source:     memory.SourceOf(evt),
 	}
 	if src, ok := sources.FromBusEvent(evt); ok {
 		entry.Content = src.Fact()

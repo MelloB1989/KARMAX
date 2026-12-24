@@ -132,7 +132,7 @@ func (w *World) seed() error {
 		if f.Owner != "" {
 			m = w.Scopes.ForMember(f.Owner)
 		}
-		e := memory.MemoryEntry{ID: benchAgent + "-" + f.ID, Role: "fact", Content: f.Text, Tags: f.Tags}
+		e := memory.MemoryEntry{ID: benchAgent + "-" + f.ID, Role: "fact", Content: f.Text, Tags: f.Tags, Source: memory.Internal("bench")}
 		if f.Occurred != "" {
 			t, err := time.Parse("2006-01-02", f.Occurred)
 			if err != nil {

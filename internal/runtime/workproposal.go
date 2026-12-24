@@ -2,9 +2,11 @@ package runtime
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -53,6 +55,8 @@ type workChange struct {
 	Epoch    int64  `json:"epoch,omitempty"`
 	Enforced bool   `json:"enforced,omitempty"`
 
+	// Code names the proposal in the operator's answer.
+	Code   string `json:"code"`
 	Caller string `json:"caller,omitempty"`
 	Asked  int64  `json:"asked"` // Unix milliseconds
 }
@@ -90,7 +94,7 @@ func (c workChange) text() string {
 		}
 		fmt.Fprintf(&b, "Everything from %s is filed under %s.\n%s.\nOpen items that move: %s, and any that arrive before you answer.\n", c.Ref, c.To, was, count)
 	}
-	fmt.Fprintf(&b, "Without an answer it lapses on %s.\nAsked for by something that calls itself %s.", c.expires().Format("2 Jan at 15:04"), c.Caller)
+	fmt.Fprintf(&b, "To agree, write exactly: yes %s\nWithout an answer it lapses on %s.\nAsked for by something that calls itself %s.", c.Code, c.expires().Format("2 Jan at 15:04"), c.Caller)
 	return b.String()
 }
 
@@ -164,6 +168,7 @@ func (w *workProposals) ask(ctx context.Context, a api.WorkAsk) (api.WorkAsked, 
 			return api.WorkAsked{}, fmt.Errorf("%w: the operator said no to this today", work.ErrState)
 		}
 	}
+	c.Code = newCode()
 	doc, err := json.Marshal(c)
 	if err != nil {
 		return api.WorkAsked{}, err
@@ -255,13 +260,45 @@ func (w *workProposals) proposals(status string) ([]store.StoredProposal, error)
 	return mine, err
 }
 
-// operatorSaid is the proof: a message that came in through a channel, from
-// its own account of who sent it, in a chat known to be the operator's. Not a
-// request to the API, and not an event that something made to look like one.
+// newCode is easy to read and to type, and is written by nobody by chance.
+func newCode() string {
+	const letters = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+	b := make([]byte, 5)
+	_, _ = rand.Read(b) // never fails
+	for i := range b {
+		b[i] = letters[int(b[i])%len(letters)]
+	}
+	return string(b)
+}
+
+// agrees reports a message that says yes to this proposal and nothing else: a
+// yes and the proposal's code. What else is in a message may be anything, a
+// page the operator passes on included.
+func (c workChange) agrees(text string) bool {
+	yes, named := false, false
+	for _, w := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+		switch {
+		case w == strings.ToLower(c.Code):
+			named = true
+		case slices.Contains([]string{"yes", "ok", "okay", "approve", "approved", "agree", "agreed"}, w):
+			yes = true
+		case !slices.Contains([]string{"i", "it", "please", "to"}, w):
+			return false
+		}
+	}
+	return yes && named && c.Code != ""
+}
+
+// operatorSaid is the proof: a message that came in through a channel that
+// checks a secret or a signature, from its own account of who sent it, in a
+// chat known to be the operator's. Not a request to the API, not an event that
+// something made to look like one, and nothing over a channel anybody on this
+// machine can post to.
 func (w *workProposals) operatorSaid(evt bus.Event) bool {
 	channel, _ := evt.Payload["karmax_channel_id"].(string)
 	message, _ := evt.Payload["message_id"].(string)
 	return evt.Kind == bus.EventCommsMessage && channel != "" && message != "" &&
+		evt.Payload[comms.PayloadSenderVerified] == true &&
 		evt.ID == comms.InboundEventID(channel, message) && isOperatorTurn(evt, w.own)
 }
 
@@ -300,6 +337,9 @@ func (w *workProposals) decide(ctx context.Context, evt bus.Event, id, decision,
 	// Channels give a message's time in whole seconds.
 	if !evt.Timestamp.After(asked) || in.At.Before(asked.Truncate(time.Second)) {
 		return "", errors.New("the operator's message is older than this proposal, so it does not answer it; show it to them and wait for their next message")
+	}
+	if !c.agrees(in.Text) {
+		return "", fmt.Errorf("the operator's message does not agree to this proposal by its code; ask them to write exactly: yes %s", c.Code)
 	}
 	if !w.now().Before(c.expires()) {
 		w.lapse(*p)

@@ -5,9 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"strings"
 
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
 
@@ -55,7 +55,7 @@ func (t *GogSchemaTool) Execute(ctx context.Context, input map[string]any) (tool
 	runCtx, cancel := context.WithTimeout(ctx, gogTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(runCtx, (&GogTool{Path: t.Path}).bin(), append([]string{"schema"}, command...)...)
+	cmd := safety.Command(runCtx, (&GogTool{Path: t.Path}).bin(), append([]string{"schema"}, command...)...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {

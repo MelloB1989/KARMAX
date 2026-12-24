@@ -46,20 +46,15 @@ func HarnessEnv() []string {
 	for k := range harnessAllowed {
 		allowed[k] = true
 	}
-	for _, extra := range strings.Split(os.Getenv("KARMAX_HARNESS_ENV_PASSTHROUGH"), ",") {
-		if extra = strings.TrimSpace(extra); extra != "" {
-			allowed[extra] = true
-		}
+	for _, extra := range passed() {
+		allowed[extra] = true
 	}
 
 	env := os.Environ()
 	out := make([]string, 0, len(allowed))
 	for _, kv := range env {
-		key := kv
-		if i := strings.IndexByte(kv, '='); i >= 0 {
-			key = kv[:i]
-		}
-		if allowed[key] {
+		key, value, _ := strings.Cut(kv, "=")
+		if allowed[key] && mayInherit(key, value) {
 			out = append(out, kv)
 		}
 	}

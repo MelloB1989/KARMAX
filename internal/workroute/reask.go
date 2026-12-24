@@ -41,6 +41,9 @@ func (r *Router) Reask(ctx context.Context) (bool, error) {
 	if err := json.Unmarshal([]byte(row.Doc), &d); err != nil {
 		return true, r.revise(row, Decision{How: Undecided, Reason: ReasonNoAnswer})
 	}
+	if d.Chosen != "" && d.Reason == ReasonNoAnswer {
+		return r.reopenLate(ctx, row, d)
+	}
 	own, ok, err := r.untouched(ctx, row.EventID)
 	if err != nil {
 		return false, err
@@ -90,6 +93,28 @@ func (r *Router) Reask(ctx context.Context) (bool, error) {
 	r.log.Info("work: routed late", zap.String("event", row.EventID), zap.String("item", first(late.Chosen, own.ID)),
 		zap.String("how", string(late.How)), zap.Float64("p", late.P), zap.Int("links", len(late.Links)))
 	return true, r.revise(row, late)
+}
+
+// reopenLate asks again whether a message needs the finished work it is on. If
+// the item is open by now, or gone, there is nothing left to ask.
+func (r *Router) reopenLate(ctx context.Context, row store.WorkDecisionRow, d Decision) (bool, error) {
+	d.Reason = ""
+	it, err := r.svc.Get(ctx, d.Chosen)
+	if err != nil && !errors.Is(err, work.ErrNotFound) {
+		return false, err
+	}
+	ev, known := r.o.Words(ctx, row.BusID)
+	if err != nil || !known {
+		return true, r.revise(row, d)
+	}
+	p := work.Placed{Item: it}
+	if err := r.again(ctx, ev, &d, &p, CallsPerDay*reaskPercent/100); err != nil {
+		return false, err
+	}
+	if d.Reason == ReasonNoAnswer || d.Reason == ReasonLimit {
+		return false, nil // still waiting
+	}
+	return true, r.revise(row, d)
 }
 
 // keep stores the late answer before it is carried out, so that a crash does

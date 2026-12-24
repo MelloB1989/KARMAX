@@ -174,9 +174,9 @@ func (rt *KarmaxRuntime) wakeAgent(id, job, prompt, about string) error {
 	return rt.bus.Publish(ev)
 }
 
-// workFilter masks secrets in what the record keeps. The full filter comes to
-// internal/safety with the memory writes; it replaces this one here.
-var workFilter = maskSecrets
+// workFilter masks secrets in what the record keeps. What is sent to the
+// decision model is masked harder, where every call passes (internal/reflex).
+var workFilter = safety.Mask
 
 // workDecider asks the decision model as routing: jevgate says which other uses
 // come before it.

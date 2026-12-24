@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/pkg/connectorkit"
+
+	"github.com/MelloB1989/karmax/internal/comms"
 )
 
 // Every tool here runs AS THE ACTING EMPLOYEE. The credentials arrive already
@@ -394,7 +396,10 @@ func mailSend(ctx context.Context, cr connectorkit.Credentials, in map[string]an
 		ID       string `json:"id"`
 		ThreadID string `json:"threadId"`
 	}
-	if err := do(ctx, cr, http.MethodPost, gmailAPI+"/gmail/v1/users/me/messages/send", payload, &res); err != nil {
+	if err := comms.Guarded(ctx, comms.Outgoing{Service: "gmail", Account: cr.Account, Target: to, Text: subject + "\n" + body},
+		func() error {
+			return do(ctx, cr, http.MethodPost, gmailAPI+"/gmail/v1/users/me/messages/send", payload, &res)
+		}); err != nil {
 		return nil, err
 	}
 	return map[string]any{"sent": true, "id": res.ID, "thread": res.ThreadID, "from": cr.Account}, nil
@@ -505,7 +510,9 @@ func calendarCreate(ctx context.Context, cr connectorkit.Credentials, in map[str
 		ID       string `json:"id"`
 		HTMLLink string `json:"htmlLink"`
 	}
-	if err := do(ctx, cr, http.MethodPost, calendarAPI+"/calendars/primary/events", body, &res); err != nil {
+	if err := comms.Guarded(ctx, comms.Outgoing{Service: "gcal", Account: cr.Account, Target: "primary " + strArg(in, "attendees"),
+		Text: summary + "\n" + start + "\n" + end},
+		func() error { return do(ctx, cr, http.MethodPost, calendarAPI+"/calendars/primary/events", body, &res) }); err != nil {
 		return nil, err
 	}
 	return map[string]any{"created": true, "id": res.ID, "link": res.HTMLLink, "on": cr.Account}, nil
@@ -679,8 +686,10 @@ func chatPost(ctx context.Context, cr connectorkit.Credentials, in map[string]an
 	var res struct {
 		Name string `json:"name"`
 	}
-	if err := do(ctx, cr, http.MethodPost, chatAPI+"/v1/"+space+"/messages",
-		map[string]any{"text": text}, &res); err != nil {
+	if err := comms.Guarded(ctx, comms.Outgoing{Service: "gchat", Account: cr.Account, Target: space, Text: text},
+		func() error {
+			return do(ctx, cr, http.MethodPost, chatAPI+"/v1/"+space+"/messages", map[string]any{"text": text}, &res)
+		}); err != nil {
 		return nil, err
 	}
 	return map[string]any{"posted": true, "message": res.Name, "as": cr.Account}, nil

@@ -15,6 +15,7 @@
 package reflex
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,7 @@ import (
 	"github.com/MelloB1989/karma/ai/jev"
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/jevgate"
+	"github.com/MelloB1989/karmax/internal/safety"
 	"go.uber.org/zap"
 )
 
@@ -138,11 +140,14 @@ func (e *Evaluator) SetGate(g *jevgate.Gate) {
 // call is the one place a request is sent from. Every try passes the gate, and
 // all of them together have one time limit.
 func (e *Evaluator) call(ctx context.Context, state any, qs jev.Questions) (*jev.Result, error) {
+	state, qs, err := masked(state, qs)
+	if err != nil {
+		return nil, fmt.Errorf("reflex: the question was not sent: %w", err)
+	}
 	callCtx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
 	size := sizeOf(state, qs)
 	var pass *jevgate.Pass
-	var err error
 	for tried := 1; ; tried++ {
 		next, no := e.gate.Enter(ctx, size)
 		if no != nil {
@@ -165,8 +170,37 @@ func (e *Evaluator) call(ctx context.Context, state any, qs jev.Questions) (*jev
 			break
 		}
 	}
-	pass.Done(context.WithoutCancel(ctx), nil, err, ctx.Err() != nil)
+	pass.Done(context.WithoutCancel(ctx), nil, err, errors.Is(ctx.Err(), context.Canceled))
 	return nil, err
+}
+
+// masked is a request without secrets. It is the one place every paid call
+// passes, so what a loop or a workflow asks is masked as well. What cannot be
+// checked is not sent.
+func masked(state any, qs jev.Questions) (any, jev.Questions, error) {
+	was, err := json.Marshal(state)
+	if err != nil {
+		return nil, nil, err
+	}
+	now, err := safety.MaskJSONForSending(was, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !bytes.Equal(was, now) {
+		state = json.RawMessage(now)
+	}
+	if was, err = json.Marshal(qs); err != nil {
+		return nil, nil, err
+	}
+	if now, err = safety.MaskJSONForSending(was, false); err != nil {
+		return nil, nil, err
+	}
+	if !bytes.Equal(was, now) {
+		if qs, err = ParseQuestions(now); err != nil {
+			return nil, nil, err
+		}
+	}
+	return state, qs, nil
 }
 
 // waited is false, at once, when the pause would outlast ctx.

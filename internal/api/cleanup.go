@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
 )
 
@@ -122,7 +123,7 @@ func (s *Server) handleCleanupQuestion(w http.ResponseWriter, r *http.Request) {
 	// and back untouched, so the answer handler deletes the thing the question
 	// was actually about.
 	mgr := s.mem.For("", ns)
-	entries, err := mgr.Survey(ctx, cleanupBatch)
+	entries, err := mgr.As(memory.TheOperator).Survey(ctx, cleanupBatch)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -182,7 +183,7 @@ func (s *Server) handleCleanupQuestion(w http.ResponseWriter, r *http.Request) {
 	// asking someone to judge a memory from its first sixty characters is
 	// asking them to guess.
 	content := ""
-	if full, err := mgr.Load(ctx, out.MemoryID); err == nil && full != nil {
+	if full, err := mgr.As(memory.TheOperator).Load(ctx, out.MemoryID); err == nil && full != nil {
 		content = full.Content
 	}
 	if strings.TrimSpace(content) == "" {

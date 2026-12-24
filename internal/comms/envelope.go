@@ -18,7 +18,21 @@ const (
 	PayloadInThread      = "in_thread" // the thread is one of the channel's own, not a quoted message
 	// PayloadSenderUnverified is set when nothing vouches for the sender.
 	PayloadSenderUnverified = "sender_unverified"
+	// PayloadSenderVerified is set when the channel checked a secret or a
+	// signature. Neither key means that nobody said.
+	PayloadSenderVerified = bus.PayloadSenderVerified
+	// PayloadRevision and PayloadRevisionOf mark an edit or a deletion and
+	// name the original message; absent on a new message.
+	PayloadRevision   = "revision"
+	PayloadRevisionOf = "revision_of"
 )
+
+func revisionOf(msg Message) Revision {
+	if msg.Revision.Kind == "" {
+		return Revision{Kind: RevisionNew}
+	}
+	return msg.Revision
+}
 
 // Envelope is a channel's message in the shared shape. The conversation is
 // the chat it arrived in, on the KARMAX channel (account) that received it, so
@@ -43,12 +57,12 @@ func Envelope(ch Channel, msg Message) InboundMessage {
 		Conversation:  conv,
 		Thread:        thread,
 		InThread:      msg.ThreadID != "",
-		From:          Sender{ID: msg.SenderID, Handle: msg.SenderName, Unverified: msg.SenderUnverified},
+		From:          Sender{ID: msg.SenderID, Handle: msg.SenderName, Unverified: msg.SenderUnverified, Verified: msg.SenderVerified},
 		Audience:      audienceOf(msg),
 		AddressedToUs: msg.AddressedToUs,
 		Text:          msg.Content,
 		Attachments:   msg.Attachments,
-		Revision:      Revision{Kind: RevisionNew},
+		Revision:      revisionOf(msg),
 		At:            msg.Timestamp,
 	}
 }
@@ -77,6 +91,14 @@ func envelopePayload(evt bus.Event, in InboundMessage) bus.Event {
 	evt.Payload[PayloadThread] = in.Thread
 	if in.InThread {
 		evt.Payload[PayloadInThread] = true
+	}
+	if in.Revision.Kind != "" && in.Revision.Kind != RevisionNew {
+		evt.Payload[PayloadRevision] = string(in.Revision.Kind)
+		evt.Payload[PayloadRevisionOf] = in.Revision.Of
+	}
+	delete(evt.Payload, PayloadSenderVerified) // only the channel says so, never the message
+	if in.From.Verified && !in.From.Unverified {
+		evt.Payload[PayloadSenderVerified] = true
 	}
 	if in.From.Unverified {
 		// Whatever the adapter's metadata claimed, an unverified sender is
@@ -115,7 +137,8 @@ func InboundFromEvent(evt bus.Event) (InboundMessage, bool) {
 			in.Account = str("karmax_channel_id")
 		}
 		unverified, _ := p[PayloadSenderUnverified].(bool)
-		in.From = Sender{ID: str("sender_id"), Handle: str("sender_name"), Unverified: unverified}
+		in.From = Sender{ID: str("sender_id"), Handle: str("sender_name"), Unverified: unverified,
+			Verified: !unverified && p[PayloadSenderVerified] == true}
 		in.Text = str("content")
 		switch ts := p["timestamp"].(type) {
 		case time.Time:
@@ -135,6 +158,9 @@ func InboundFromEvent(evt bus.Event) (InboundMessage, bool) {
 		}
 	default:
 		return InboundMessage{}, false
+	}
+	if k := str(PayloadRevision); k != "" {
+		in.Revision = Revision{Kind: RevisionKind(k), Of: str(PayloadRevisionOf)}
 	}
 	return in, true
 }

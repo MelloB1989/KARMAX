@@ -17,7 +17,9 @@ package slack
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -297,7 +299,7 @@ func (c *Channel) routeEvent(ctx context.Context, api slackevents.EventsAPIEvent
 		// channel it is not a member of.
 		if mention, ok := api.InnerEvent.Data.(*slackevents.AppMentionEvent); ok {
 			return c.deliver(ctx, mention.User, mention.Channel, mention.Text, mention.TimeStamp, mention.ThreadTimeStamp,
-				comms.AudienceUnknown, true, done)
+				comms.AudienceUnknown, true, comms.Revision{}, done)
 		}
 		return routeDropped
 	}
@@ -306,16 +308,86 @@ func (c *Channel) routeEvent(ctx context.Context, api slackevents.EventsAPIEvent
 	c.mu.RLock()
 	self := c.botID
 	c.mu.RUnlock()
+	if r, ok := revision(inner); ok {
+		if !comms.Revisions() || r.msg == nil || r.msg.BotID != "" || r.msg.User == "" || r.msg.User == self {
+			return routeDropped
+		}
+		audience := slackAudience(inner.ChannelType)
+		addressed := audience == comms.AudienceDM || (self != "" && strings.Contains(r.text, "<@"+self+">"))
+		return c.deliver(ctx, r.msg.User, inner.Channel, r.text, r.id, r.msg.ThreadTimestamp, audience, addressed, r.rev, done)
+	}
 	if inner.BotID != "" || inner.User == "" || inner.User == self {
 		return routeDropped
 	}
-	// Edits, deletions and joins arrive as messages with a subtype.
-	if inner.SubType != "" {
+	// Edits, deletions and joins arrive as messages with a subtype. A shared
+	// file and a thread reply also sent to the channel are a person's words.
+	if inner.SubType != "" && inner.SubType != "file_share" && inner.SubType != "thread_broadcast" {
 		return routeDropped
 	}
+	text, files := inner.Text, sharedFiles(inner)
+	if strings.TrimSpace(text) == "" && len(files) > 0 {
+		names := make([]string, len(files))
+		for i, f := range files {
+			names[i] = f.Filename
+		}
+		text = "[shared " + strings.Join(names, ", ") + "]"
+	}
 	audience := slackAudience(inner.ChannelType)
-	addressed := audience == comms.AudienceDM || (self != "" && strings.Contains(inner.Text, "<@"+self+">"))
-	return c.deliver(ctx, inner.User, inner.Channel, inner.Text, inner.TimeStamp, inner.ThreadTimeStamp, audience, addressed, done)
+	addressed := audience == comms.AudienceDM || (self != "" && strings.Contains(text, "<@"+self+">"))
+	return c.deliverFiles(ctx, inner.User, inner.Channel, text, inner.TimeStamp, inner.ThreadTimeStamp, audience, addressed, comms.Revision{}, files, done)
+}
+
+// sharedFiles are the files a message shares, by name, type and private URL.
+func sharedFiles(inner *slackevents.MessageEvent) []comms.Attachment {
+	if inner.Message == nil {
+		return nil
+	}
+	var out []comms.Attachment
+	for _, f := range inner.Message.Files {
+		name := firstNonEmpty(f.Name, f.Title, f.ID)
+		out = append(out, comms.Attachment{Filename: name, URL: f.URLPrivate, MimeType: f.Mimetype})
+	}
+	return out
+}
+
+// slackRevision is an edit or a deletion as a message of its own.
+type slackRevision struct {
+	msg  *slack.Msg // the message as it now is (an edit) or was (a deletion)
+	text string
+	id   string // the revision's own id, distinct from the original's
+	rev  comms.Revision
+}
+
+// revision reads an edit or a deletion; ok is false for anything else.
+func revision(inner *slackevents.MessageEvent) (slackRevision, bool) {
+	switch inner.SubType {
+	case "message_changed":
+		if inner.Message == nil {
+			return slackRevision{}, true
+		}
+		return slackRevision{msg: inner.Message, text: inner.Message.Text, id: inner.Message.Timestamp + "/edit/" + inner.TimeStamp,
+			rev: comms.Revision{Kind: comms.RevisionEdited, Of: inner.Message.Timestamp}}, true
+	case "message_deleted":
+		if inner.PreviousMessage == nil {
+			return slackRevision{}, true
+		}
+		return slackRevision{msg: inner.PreviousMessage, text: "[deleted] " + inner.PreviousMessage.Text,
+			id:  inner.DeletedTimeStamp + "/delete/" + inner.TimeStamp,
+			rev: comms.Revision{Kind: comms.RevisionDeleted, Of: inner.DeletedTimeStamp}}, true
+	}
+	return slackRevision{}, false
+}
+
+// slackTime is when Slack says a message was written, from its ts
+// ("1717171700.000100"); now when the ts does not read.
+func slackTime(ts string) time.Time {
+	sec, frac, _ := strings.Cut(ts, ".")
+	n, err := strconv.ParseInt(sec, 10, 64)
+	if err != nil || n <= 0 {
+		return time.Now()
+	}
+	usec, _ := strconv.ParseInt((frac + "000000")[:6], 10, 64)
+	return time.Unix(n, usec*1000)
 }
 
 // slackAudience is who can read a Slack conversation, from the channel type
@@ -332,7 +404,11 @@ func slackAudience(channelType string) comms.Audience {
 	return comms.AudienceUnknown
 }
 
-func (c *Channel) deliver(ctx context.Context, user, channel, text, ts, threadTS string, audience comms.Audience, addressed bool, done func(error)) routed {
+func (c *Channel) deliver(ctx context.Context, user, channel, text, ts, threadTS string, audience comms.Audience, addressed bool, rev comms.Revision, done func(error)) routed {
+	return c.deliverFiles(ctx, user, channel, text, ts, threadTS, audience, addressed, rev, nil, done)
+}
+
+func (c *Channel) deliverFiles(ctx context.Context, user, channel, text, ts, threadTS string, audience comms.Audience, addressed bool, rev comms.Revision, files []comms.Attachment, done func(error)) routed {
 	if strings.TrimSpace(text) == "" {
 		return routeDropped
 	}
@@ -351,12 +427,16 @@ func (c *Channel) deliver(ctx context.Context, user, channel, text, ts, threadTS
 		Direction:   comms.Inbound,
 		ReplyToID:   threadTS,
 		ThreadID:    threadTS,
-		Timestamp:   time.Now(),
-		Metadata:    map[string]any{"slack_channel": channel, "thread_ts": threadTS},
-		Audience:    audience,
+		// Slack's own connection, opened with the app's token.
+		SenderVerified: true,
+		Timestamp:      slackTime(ts),
+		Metadata:       map[string]any{"slack_channel": channel, "thread_ts": threadTS},
+		Audience:       audience,
 		// A mention or a direct message speaks to KARMAX.
 		AddressedToUs: addressed,
 		Done:          done,
+		Revision:      rev,
+		Attachments:   files,
 	}
 	select {
 	case c.inbox <- msg:
@@ -422,10 +502,32 @@ func (c *Channel) Send(ctx context.Context, target, content string) error {
 			opts = append(opts, slack.MsgOptionTS(thread))
 		}
 		if _, _, err := c.api.PostMessageContext(ctx, channel, opts...); err != nil {
-			return err
+			return sendError(err)
 		}
 	}
 	return nil
+}
+
+// sendError is a failed Slack call as a typed error: rate limited, with the
+// wait Slack asked for; rejected for good (Slack answered ok:false, or a
+// 4xx); or of unknown outcome (a 5xx, a timeout, a dropped connection), since
+// Slack may have posted it before the failure.
+func sendError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var limited *slack.RateLimitedError
+	var refused slack.SlackErrorResponse
+	var status slack.StatusCodeError
+	switch {
+	case errors.As(err, &limited):
+		return fmt.Errorf("slack: %w", comms.ErrRateLimited{After: limited.RetryAfter})
+	case errors.As(err, &refused):
+		return fmt.Errorf("slack: %v: %w", err, comms.ErrRejected)
+	case errors.As(err, &status) && status.Code/100 == 4:
+		return fmt.Errorf("slack: %v: %w", err, comms.ErrRejected)
+	}
+	return fmt.Errorf("slack: %w: %w", comms.ErrUnknownOutcome, err)
 }
 
 // SendEmbed renders an embed as a Slack attachment.
@@ -469,7 +571,7 @@ func (c *Channel) SendFile(ctx context.Context, target, filename string, data []
 		Reader:          bytes.NewReader(data),
 		ThreadTimestamp: thread,
 	})
-	return err
+	return sendError(err)
 }
 
 // Stop closes the socket.
