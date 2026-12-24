@@ -195,7 +195,7 @@ func TestTheSweepStartsWithTheDaemon(t *testing.T) {
 	if err := b.Register(op, "agent"); err != nil {
 		t.Fatal(err)
 	}
-	b.SetOperatorChats("op", []string{"OP"})
+	b.SetOperatorChats("op", []string{"D0123456789"})
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	if err := b.StartAll(ctx); err != nil {
@@ -243,7 +243,7 @@ func TestANoticeWhoseAnswerIsLost(t *testing.T) {
 	if err := a.Register(op, "agent"); err != nil {
 		t.Fatal(err)
 	}
-	a.SetOperatorChats("op", []string{"OP"})
+	a.SetOperatorChats("op", []string{"D0123456789"})
 	unknownSend(t, a, owed)
 	for i := 0; i < 12; i++ {
 		a.SweepUnknown()
@@ -268,7 +268,7 @@ func TestManyUnknownSendsMakeOneNotice(t *testing.T) {
 	if err := a.Register(op, "agent"); err != nil {
 		t.Fatal(err)
 	}
-	a.SetOperatorChats("op", []string{"OP"})
+	a.SetOperatorChats("op", []string{"D0123456789"})
 	for i := 0; i < 40; i++ {
 		unknownSend(t, a, Outgoing{Service: "gmail", Account: "me@example.com", Target: fmt.Sprintf("p%d@example.com", i),
 			Text: fmt.Sprintf("note %d about the order", i)})
@@ -301,7 +301,7 @@ func TestTheSweepAsksTheProviderFirst(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	a.SetOperatorChats("op", []string{"OP"})
+	a.SetOperatorChats("op", []string{"D0123456789"})
 	unknownSend(t, a, Outgoing{Service: "whatsapp", Account: "wa", Target: "C1", Text: "your order shipped"})
 	a.SweepUnknown()
 	if sent := op.sentSnapshot(); len(sent) != 0 {

@@ -45,7 +45,7 @@ func operatorOf(t *testing.T, m *Manager) *fakeChannel {
 	if err := m.Register(op, "agent"); err != nil {
 		t.Fatal(err)
 	}
-	m.SetOperatorChats("op", []string{"OP"})
+	m.SetOperatorChats("op", []string{"D0123456789"})
 	return op
 }
 
