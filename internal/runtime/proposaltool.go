@@ -30,7 +30,8 @@ type proposalDecideTool struct {
 	// refused tells the operator why their yes or no (word) was not taken, and
 	// what to write. Nil when they have no chat for it.
 	refused func(p store.StoredProposal, word, why string) error
-	settled map[string]bool // what this turn decided, or told the operator of
+	settled map[string]bool   // what this turn decided, or told the operator of
+	decided map[string]string // what this turn decided, and how
 	// which asks the operator which of several approvals they answered.
 	which func(ids []string) error
 	// unproven is why this turn may decide nothing, "" when it may.
@@ -71,6 +72,18 @@ func (t *proposalDecideTool) Execute(ctx context.Context, in map[string]any) (to
 	}
 	if p == nil {
 		return tools.ErrorResult(fmt.Errorf("no such proposal")), nil
+	}
+	// The approval is the one whose code the operator wrote, whichever the
+	// model guessed.
+	if own, _, _ := comms.OwnWords(t.msg.text); own != "" {
+		if named := approvalCodes.whose(own); named != "" && named != p.ID {
+			if q, err := t.store.GetProposal(named); err == nil && q != nil {
+				p, id = q, q.ID
+			}
+		}
+	}
+	if t.decided[id] == decision {
+		return tools.SuccessResult(map[string]any{"id": id, "decision": decision, "title": p.Title, "note": "decided already in this turn"}), nil
 	}
 	word := "yes"
 	if decision == "reject" {
@@ -114,13 +127,22 @@ func (t *proposalDecideTool) Execute(ctx context.Context, in map[string]any) (to
 			return t.refuse(*p, word, err.Error()), nil
 		}
 		t.settle(id)
+		t.decidedAs(id, decision)
 		return tools.SuccessResult(map[string]any{"id": id, "decision": decision, "title": p.Title, "done": done}), nil
 	}
 	if err := t.decide(*p, decision, own, byOperatorsChat); err != nil {
 		return t.refuse(*p, word, err.Error()), nil
 	}
 	t.settle(id)
+	t.decidedAs(id, decision)
 	return tools.SuccessResult(map[string]any{"id": id, "decision": decision, "title": p.Title}), nil
+}
+
+func (t *proposalDecideTool) decidedAs(id, decision string) {
+	if t.decided == nil {
+		t.decided = map[string]string{}
+	}
+	t.decided[id] = decision
 }
 
 func (t *proposalDecideTool) settle(id string) {

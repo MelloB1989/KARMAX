@@ -120,6 +120,23 @@ func (k *codeKeeper) asks(id, text string) {
 	}
 }
 
+// whose is the approval whose code own names, "" when it names none or more
+// than one.
+func (k *codeKeeper) whose(own string) string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	found := ""
+	for id, g := range k.by {
+		if _, _, ok := codeSpan(own, map[string]bool{strings.ToLower(g.code): true}); ok {
+			if found != "" {
+				return ""
+			}
+			found = id
+		}
+	}
+	return found
+}
+
 // codeVerdict is what a message's code says to one approval.
 type codeVerdict int
 
