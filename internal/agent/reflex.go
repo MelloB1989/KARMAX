@@ -27,6 +27,7 @@ type Screener func(ctx context.Context, evt bus.Event) (bus.Event, bool)
 func (a *Agent) SetScreener(s Screener) {
 	a.mu.Lock()
 	a.screener = s
+	a.screens.Store(s != nil)
 	a.mu.Unlock()
 }
 
@@ -47,6 +48,9 @@ func (a *Agent) SetDecider(d Decider) {
 // a time, so a network call there would put every screening in series behind
 // every other. Here they run concurrently across conversations, and stay
 // ordered within one.
+// hasScreener reports whether System One looks at events before a turn.
+func (a *Agent) hasScreener() bool { return a.screens.Load() }
+
 func (a *Agent) screen(evt bus.Event) (bus.Event, bool) {
 	a.mu.RLock()
 	s := a.screener

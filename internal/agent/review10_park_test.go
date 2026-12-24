@@ -232,25 +232,26 @@ func TestNewsLetThroughByADownScreenerIsNotCountedUnread(t *testing.T) {
 	t.Setenv("KARMAX_COALESCE_MAX_LANE", "3")
 	t.Setenv("KARMAX_COALESCE_SCREEN_DOWN", "10m")
 	r := laneAgent(t, "0s", func(a *Agent) {
-		a.SetScreener(func(_ context.Context, e bus.Event) (bus.Event, bool) { return e, true })
+		a.SetScreener(func(_ context.Context, e bus.Event) (bus.Event, bool) {
+			e.Meta = map[string]string{bus.MetaReflexOpen: "reflex breaker open"} // as runtime.annotate marks it
+			return e, true
+		})
 	})
 	release := r.busyWith()
 	r.send(posted("ops room", "news."), posted("ops room", "the payment server is down"))
 	for i := 0; i < 12; i++ {
 		r.send(posted("ops room", fmt.Sprintf("news %d.", i)))
 	}
-	eventually(t, "all let through", func() bool {
+	// What has no verdict stays unscreened: each is waiting or parked.
+	eventually(t, "all waiting or parked", func() bool {
 		l := r.a.laneSet()
 		l.mu.Lock()
 		defer l.mu.Unlock()
+		n := l.parked
 		for _, q := range l.queues {
-			for _, w := range q.events {
-				if !w.screened {
-					return false
-				}
-			}
+			n += len(q.events)
 		}
-		return l.parked == 0
+		return n == 14
 	})
 	r.clock.advance(time.Hour)
 	release()

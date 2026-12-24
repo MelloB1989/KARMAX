@@ -80,4 +80,7 @@ const (
 	MetaReflexRisk     = "reflex.risk"
 	MetaReflexApproval = "reflex.approval"
 	MetaReflexReason   = "reflex.reason"
+	// MetaReflexOpen marks an event the screener could not judge (it is down)
+	// and let through: no verdict was given on it.
+	MetaReflexOpen = "reflex.open"
 )

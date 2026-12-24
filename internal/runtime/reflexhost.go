@@ -141,11 +141,12 @@ func (rt *KarmaxRuntime) sentToOperator(evt bus.Event) bool {
 
 // annotate writes the verdict onto the event so the turn can read it.
 func annotate(evt *bus.Event, v reflex.Verdict) {
-	if v.FailedOpen {
-		return
-	}
 	if evt.Meta == nil {
 		evt.Meta = map[string]string{}
+	}
+	if v.FailedOpen {
+		evt.Meta[bus.MetaReflexOpen] = v.Reason // judged by nobody: the lanes wait for a real screening
+		return
 	}
 	evt.Meta[bus.MetaReflexAction] = string(v.Action)
 	evt.Meta[bus.MetaReflexEffort] = string(v.Effort)

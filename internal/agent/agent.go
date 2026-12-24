@@ -88,6 +88,7 @@ type Agent struct {
 	// screener is System One: the cheap pass that decides whether an event is
 	// worth a turn at all. Nil means every event gets one.
 	screener Screener
+	screens  atomic.Bool // a screener is installed; read under the lanes' lock too
 	decider  Decider
 
 	// conversations archives the OPERATOR's conversations in GitLoom. Nil when

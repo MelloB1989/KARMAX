@@ -28,7 +28,7 @@ var errOnlyReading = errors.New("this turn may only read: later messages could n
 // lookAfter finds what came after a turn's events in its lanes, from the same
 // party. Held under mu.
 func (l *lanes) lookAfter(b *turnBatch) {
-	b.after, b.reading = nil, false
+	b.after, b.afterAt, b.reading = nil, nil, false
 	head, last := b.events[0], b.events[len(b.events)-1]
 	if head.alone {
 		return // a job's runs are not one burst
@@ -37,8 +37,9 @@ func (l *lanes) lookAfter(b *turnBatch) {
 	add := func(ws []*waiting) {
 		for _, w := range ws {
 			if w.pos > last.pos && w.party == head.party && !w.over {
-				b.after = append(b.after, w)
-				runes += utf8.RuneCountInString(afterLine(w.evt))
+				line := afterLine(w.evt)
+				b.after, b.afterAt = append(b.after, w), append(b.afterAt, line)
+				runes += utf8.RuneCountInString(line)
 			}
 		}
 	}
@@ -97,8 +98,8 @@ func afterNote(b *turnBatch) string {
 	var s strings.Builder
 	s.WriteString("## What came after\n\nThese came after what is below, from the same place. Read them first: when one of them stops, changes or corrects what is asked below, go by it. " +
 		"Do not do or answer what they ask by themselves; they have a turn of their own next.\n\n")
-	for _, w := range b.after {
-		s.WriteString(afterLine(w.evt))
+	for _, line := range b.afterAt {
+		s.WriteString(line)
 	}
 	s.WriteString("\n")
 	return s.String()

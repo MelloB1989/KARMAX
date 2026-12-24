@@ -274,12 +274,17 @@ WHERE agent_id = ? AND status = 'open' ORDER BY started_at, id`, agentID)
 }
 
 // ParkedLaneEvents is the oldest of an agent's parked events, at most limit.
+//
+// Each chat's oldest first, the chats in turns: the oldest of every chat,
+// then the second of every chat, so that one chat's many never hold another's.
 func (s *Store) ParkedLaneEvents(agentID string, limit int) ([]LaneEvent, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	rows, err := s.query(`
-SELECT event_id, agent_id, lane, pos, event_json, created_at
-FROM lane_events WHERE agent_id = ? AND status = 'parked' ORDER BY pos, event_id LIMIT ?`, agentID, limit)
+SELECT event_id, agent_id, lane, pos, event_json, created_at FROM (
+  SELECT *, ROW_NUMBER() OVER (PARTITION BY lane ORDER BY pos, event_id) AS turn
+  FROM lane_events WHERE agent_id = ? AND status = 'parked')
+ORDER BY turn, pos, event_id LIMIT ?`, agentID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -310,6 +315,27 @@ func (s *Store) ParkedLanes(agentID string) (n int, since time.Time, err error) 
 		since = time.UnixMilli(at)
 	}
 	return n, since, nil
+}
+
+// ParkedByLane counts an agent's parked events in each lane.
+func (s *Store) ParkedByLane(agentID string) (map[string]int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.query(`SELECT lane, COUNT(*) FROM lane_events WHERE agent_id = ? AND status = 'parked' GROUP BY lane`, agentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var lane string
+		var n int
+		if err := rows.Scan(&lane, &n); err != nil {
+			return nil, err
+		}
+		out[lane] = n
+	}
+	return out, rows.Err()
 }
 
 // UnparkLaneEvent opens a parked event, and reports whether it was parked.

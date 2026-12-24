@@ -92,7 +92,7 @@ func (l *lanes) bound(lane string) {
 		for _, q := range qs {
 			for _, w := range q.events {
 				switch {
-				case !w.foldable():
+				case !l.foldable(w):
 				case into == nil || w.pos < into.pos:
 					into, from = w, into
 				case from == nil || w.pos < from.pos:
@@ -145,11 +145,11 @@ func (l *lanes) bound(lane string) {
 	// there is other news in its lane to count it in.
 	for _, q := range l.queues {
 		for _, from := range slices.Clone(q.events) {
-			if !from.old || !from.foldable() {
+			if !from.old || !l.foldable(from) {
 				continue
 			}
 			for _, into := range q.events {
-				if into != from && into.foldable() {
+				if into != from && l.foldable(into) {
 					merge(into, from)
 					all--
 					break
@@ -191,7 +191,9 @@ func (l *lanes) bound(lane string) {
 }
 
 // foldable is news that screening found not urgent.
-func (w *waiting) foldable() bool { return w.screened && w.isNews() }
+func (l *lanes) foldable(w *waiting) bool {
+	return w.isNews() && !w.unjudged && (w.screened || !l.a.hasScreener())
+}
 
 // longest is how many events the fullest lane has. Held under mu.
 func (l *lanes) longest() (n int) {
