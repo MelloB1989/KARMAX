@@ -35,7 +35,12 @@ func reviewAgent(t *testing.T) (a *Agent, s *store.Store, told func() []string) 
 	a.SetCommsSend(func(string, string, string) error { return nil })
 	var mu sync.Mutex
 	var notices []string
-	a.SetStatusSend(func(_, _, text string) error { mu.Lock(); defer mu.Unlock(); notices = append(notices, text); return nil })
+	a.SetStatusSend(func(_, _, text string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		notices = append(notices, text)
+		return nil
+	})
 	return a, s, func() []string { mu.Lock(); defer mu.Unlock(); return append([]string(nil), notices...) }
 }
 
