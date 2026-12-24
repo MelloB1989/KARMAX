@@ -27,7 +27,7 @@ type proposalDecideTool struct {
 	said   string    // the message this turn answers
 	at     time.Time // when it was written; now if zero
 	// show sends the operator an approval with the code to answer by, once, and
-	// which all that wait with theirs. Both or neither.
+	// which all they were shown lately with theirs. Both or neither.
 	show   func(store.StoredProposal) error
 	which  func(first store.StoredProposal, open []store.StoredProposal) error
 	listed bool
@@ -104,25 +104,29 @@ func (t *proposalDecideTool) agreed(p store.StoredProposal, decision string) err
 	case agreesTo(approvalCode(shownEvent(p)), own):
 		return nil
 	}
-	need, _, err := needsCode(t.store, p)
+	shown, err := shownOf(t.store, p)
 	if err != nil {
 		return err
 	}
-	if need {
-		return t.asked("a plain yes does not approve this one: the operator was shown a part of it only, or it is over 30 days old. ", func() error { return t.show(p) })
+	if !shown.Whole {
+		return t.asked("a plain yes does not approve this one: the operator was not shown all of it. ", func() error { return t.show(p) })
 	}
 	if about == p.ID {
 		return nil
 	}
-	open, err := t.store.OpenProposals(cmp.Or(t.at, time.Now()), byOperatorsChat, workDecidedBy)
+	at := cmp.Or(t.at, time.Now())
+	if !slices.ContainsFunc(shown.At, func(t time.Time) bool { return !t.After(at) }) {
+		return errors.New("this was raised after the operator's message, so that does not answer it; show it to them and wait for their next message")
+	}
+	if !shown.inMind(at) {
+		return t.asked("a plain yes does not approve this one: the operator was shown it more than a day before they wrote. ", func() error { return t.show(p) })
+	}
+	open, err := shownLately(t.store, at)
 	if err != nil {
 		return err
 	}
-	if !slices.ContainsFunc(open, func(o store.StoredProposal) bool { return o.ID == p.ID }) {
-		return errors.New("this was raised after the operator's message, so that does not answer it; show it to them and wait for their next message")
-	}
 	if len(open) > 1 {
-		return t.asked("more than one approval waited when the operator wrote, so a plain yes approves none of them. ", func() error {
+		return t.asked("the operator was shown more than one approval in the day before they wrote, so a plain yes approves none of them. ", func() error {
 			if t.listed {
 				return nil
 			}
@@ -236,15 +240,17 @@ func (t *proposalListTool) Execute(_ context.Context, in map[string]any) (tools.
 			row["decided_at"] = p.DecidedAt.Format(time.RFC3339)
 		}
 		if p.Status == "pending" && p.Kind != api.WorkProposal {
-			need, asked, err := needsCode(t.store, p)
+			shown, err := shownOf(t.store, p)
 			if err != nil {
 				return tools.ErrorResult(err), nil
 			}
-			if need {
+			if !shown.Whole {
 				row["needs_code"] = "a plain yes does not approve it; the operator answers with the code in the message about it"
-				if !asked && t.show != nil && sent < showAtOnce && t.show(p) == nil {
+				if !shown.Asked && len(shown.At) > 0 && t.show != nil && sent < showAtOnce && t.show(p) == nil {
 					sent++
 				}
+			} else if !shown.inMind(now) {
+				row["needs_reply"] = "a plain yes does not approve it, since it was shown over a day ago; the operator replies to its message, or answers by its code"
 			}
 		}
 		rows = append(rows, row)

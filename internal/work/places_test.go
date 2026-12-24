@@ -3,6 +3,8 @@ package work_test
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -639,4 +641,91 @@ func TestADismissedFaultStaysAway(t *testing.T) {
 	if p := must(checker.Create(ctx, ev, nil))(t); p.Item.ID != it.ID || !p.Reopened {
 		t.Errorf("%+v", p)
 	}
+}
+
+// A person joined the work of two pull requests, and it was finished. When it
+// comes back it is one with the live work on either of them.
+func TestWorkOfTwoPullRequestsIsOneWithEither(t *testing.T) {
+	t.Parallel()
+	pr := func(id, account string, n int) work.Event {
+		ev := mailOn(id, account, id)
+		ev.Refs = []work.Ref{{Kind: work.RefPR, Key: fmt.Sprintf("org/repo#%d", n)}}
+		return ev
+	}
+	for _, live := range []int{1, 2} {
+		e, _ := worktest.New(t)
+		must(e.SetMapping(ctx, work.AccountKey("mail", "a"), "alpha"))(t)
+		both := attachOrCreate(t, e, pr("m1", "b", 1)).Item
+		must(e.Join(ctx, attachOrCreate(t, e, pr("m2", "b", 2)).Item.ID, both.ID, operator))(t)
+		must(e.Finish(ctx, work.Finish{Item: both.ID, By: operator, Outcome: "merged"}))(t)
+		on := attachOrCreate(t, e, pr("m3", "a", live)).Item
+		must(e.Claim(ctx, work.Claim{Item: on.ID, By: task("t1")}))(t)
+		must(e.SetMapping(ctx, work.AccountKey("mail", "b"), "alpha"))(t)
+
+		p := attachOrCreate(t, e, pr("m4", "a", 3-live))
+		its := liveIn(t, e, "alpha")
+		if len(its) != 1 || its[0].Count != 4 || its[0].ID != follow(t, e, p.Item.ID).ID || !slices.Contains(its[0].Owner.Sessions, "t1") {
+			t.Errorf("PR %d is live, and two items stand for it: %+v", live, its)
+		}
+	}
+}
+
+// Between the two steps of a map change a finished item is still where it was.
+// Until it moved, nothing of it starts a life there: no half of it that was
+// split off, and no summary in that company's memory.
+func TestNothingIsMadeOfAnItemThatHasYetToMove(t *testing.T) {
+	t.Parallel()
+	e, c := worktest.New(t)
+	for _, a := range []string{"a", "b"} {
+		must(e.SetMapping(ctx, work.AccountKey("mail", a), "alpha"))(t)
+	}
+	it := attachOrCreate(t, e, mailOn("m1", "a", "crocus", "T1")).Item
+	attachOrCreate(t, e, mailOn("m2", "b", "marigold", "T1", "T2"))
+	must(e.Finish(ctx, work.Finish{Item: it.ID, By: operator, Outcome: "done"}))(t)
+	must(e.StartFold(ctx, it.ID))(t) // it stays while it is written to memory
+	must(e.SetMapping(ctx, work.AccountKey("mail", "b"), "beta"))(t)
+	must(e.FinishFold(ctx, it.ID))(t)
+	if got := must(e.Get(ctx, it.ID))(t); got.Boundary != "alpha" {
+		t.Fatalf("it moved already: %+v", got)
+	}
+	_, err := e.Split(ctx, it.ID, "m2", operator)
+	wantErr(t, err, work.ErrState)
+	c.Add(time.Minute)
+	must(e.Sweep(ctx, work.Sweep{Every: time.Minute}))(t)
+	if its := liveIn(t, e, "alpha"); len(its) != 0 {
+		t.Fatalf("%+v", its)
+	}
+}
+
+// The same for a summary: the process died after the map changed and before the
+// finished item followed. Its text is another company's by then, and must not
+// be written to the memory of the one it still lies in.
+func TestAnItemThatHasYetToMoveIsNotFolded(t *testing.T) {
+	t.Parallel()
+	c := worktest.NewClock()
+	st := worktest.Store(t, filepath.Join(t.TempDir(), "k.db"))
+	e := worktest.Open(t, st, c)
+	must(e.SetMapping(ctx, work.AccountKey("mail", "a"), "alpha"))(t)
+	it := attachOrCreate(t, e, mailOn("m1", "a", "crocus", "T1")).Item
+	must(e.Finish(ctx, work.Finish{Item: it.ID, By: operator, Outcome: "done"}))(t)
+	if err := st.WorkTx(func(tx *store.WorkTx) error {
+		rows, err := tx.UnsettledMap()
+		if err != nil || len(rows) != 1 {
+			return fmt.Errorf("%d rows, %v", len(rows), err)
+		}
+		row := rows[0]
+		row.Boundary, row.Rev = "beta", row.Rev+1
+		return tx.PutMapped(row, row.Rev-1)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.StartFold(ctx, it.ID)
+	wantErr(t, err, work.ErrState)
+	c.Add(time.Minute)
+	must(e.Sweep(ctx, work.Sweep{Every: time.Minute}))(t)
+	now := follow(t, e, it.ID)
+	if now.Boundary != "beta" {
+		t.Fatalf("%+v", now)
+	}
+	must(e.StartFold(ctx, now.ID))(t)
 }

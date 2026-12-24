@@ -89,6 +89,18 @@ func run(ctx context.Context, o options, ask askFunc, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// The cuts are about what is said. An export from an install that signs
+	// nothing, or from before the mark, would measure that nothing may join.
+	unsigned := 0
+	for _, e := range events {
+		if e.Payload != nil && e.Payload[bus.PayloadSenderVerified] != true {
+			e.Payload[bus.PayloadSenderVerified] = true
+			unsigned++
+		}
+	}
+	if unsigned > 0 {
+		fmt.Fprintf(out, "%d of %d events do not say that their sender was verified; they are measured as if it was, and a daemon would only suggest for them\n", unsigned, len(events))
+	}
 	labels, err := readLabels(o.labels)
 	if err != nil {
 		return err

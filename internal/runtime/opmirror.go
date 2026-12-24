@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -106,6 +107,7 @@ func (m *operatorMirror) handle(ev builtin.MirrorEvent) {
 		worth = m.worthWhatsApp(ctx, ev)
 	}
 	if !worth {
+		m.showed(ev, "", false, false, false)
 		return
 	}
 	if ev.Kind != builtin.MirrorApproval {
@@ -114,39 +116,109 @@ func (m *operatorMirror) handle(ev builtin.MirrorEvent) {
 	}
 	how := byYes
 	if m.db != nil {
-		if open, err := m.db.OpenProposals(time.Now()); err != nil || slices.ContainsFunc(open, func(p store.StoredProposal) bool { return p.ID != ev.ProposalID }) {
+		if open, err := shownLately(m.db, time.Now()); err != nil || slices.ContainsFunc(open, func(p store.StoredProposal) bool { return p.ID != ev.ProposalID }) {
 			how = byQuote
 		}
 	}
 	text, cut := approvalText(ev, mirrorApprovalLimit, how)
-	if text = m.withoutCodes(text, ev.ProposalID); m.deliver(ev.Source, text) {
-		m.showed(ev, text, cut)
+	if text = m.withoutCodes(text, ev.ProposalID); !m.deliver(ev.Source, text) {
+		text = ""
 	}
+	m.showed(ev, text, !cut, cut, false)
 }
 
 const (
-	// What the operator was shown of an approval, by its id: one of the states
-	// and the code of the text it was.
+	// What the operator was shown of an approval, by its id: an approvalShown.
 	approvalShownGroup = "approval-shown"
 	approvalShownFor   = 365 * 24 * time.Hour
-	approvalWhole      = "whole "
-	approvalByCode     = "code "
 	// Which approval a message to the operator was, by its words.
 	approvalMessageGroup = "approval-message"
-	// approvalOld: after so long a yes has to name what it is to.
-	approvalOld = 30 * 24 * time.Hour
+	// inMindFor is how long after it was shown an approval can be what a plain
+	// yes means.
+	inMindFor = 24 * time.Hour
 )
 
-func (m *operatorMirror) showed(ev builtin.MirrorEvent, text string, asksCode bool) {
+// approvalShown is what the operator was sent of an approval's text.
+type approvalShown struct {
+	Code  string      `json:"code"` // of the text
+	Whole bool        `json:"whole"`
+	Asked bool        `json:"asked"` // they were sent its code to answer by
+	At    []time.Time `json:"at,omitempty"`
+}
+
+// inMind reports whether who wrote at at can have meant it.
+func (s approvalShown) inMind(at time.Time) bool {
+	return slices.ContainsFunc(s.At, func(t time.Time) bool { return !t.After(at) && t.After(at.Add(-inMindFor)) })
+}
+
+// shownOf is what the operator was shown of an approval. One from before there
+// was a record of it was sent as it was raised, cut at mirrorBodyLimit, unless
+// it is off the hard floor.
+func shownOf(db *store.Store, p store.StoredProposal) (approvalShown, error) {
+	ev := shownEvent(p)
+	code := approvalCode(ev)
+	kept, found, err := db.KVGet(approvalShownGroup, p.ID)
+	if err != nil {
+		return approvalShown{}, err
+	}
+	var s approvalShown
+	if !found {
+		if p.Floor == store.FloorOff {
+			return approvalShown{Code: code}, nil
+		}
+		return approvalShown{Code: code, Whole: len(ev.Body) <= mirrorBodyLimit, At: []time.Time{p.CreatedAt}}, nil
+	}
+	if json.Unmarshal([]byte(kept), &s) != nil || s.Code != code {
+		return approvalShown{Code: code}, nil
+	}
+	return s, nil
+}
+
+// shownLately are the approvals a message written at at can be about: shown to
+// the operator within the day before it, and open then.
+func shownLately(db *store.Store, at time.Time) ([]store.StoredProposal, error) {
+	open, err := db.OpenProposals(at, byOperatorsChat, workDecidedBy)
+	if err != nil {
+		return nil, err
+	}
+	var lately []store.StoredProposal
+	for _, p := range open {
+		s, err := shownOf(db, p)
+		if err != nil {
+			return nil, err
+		}
+		if s.inMind(at) {
+			lately = append(lately, p)
+		}
+	}
+	return lately, nil
+}
+
+// showed keeps what the operator was sent of an approval, "" for nothing; again,
+// that it is one they were asked about before.
+func (m *operatorMirror) showed(ev builtin.MirrorEvent, text string, whole, asked, again bool) {
 	if m.db == nil || ev.ProposalID == "" {
 		return
 	}
-	state := approvalWhole
-	if asksCode {
-		state = approvalByCode
+	now := approvalShown{Code: approvalCode(ev)}
+	p, err := m.db.GetProposal(ev.ProposalID)
+	if err == nil && p != nil && again {
+		now, err = shownOf(m.db, *p)
 	}
-	if err := m.db.KVSet(approvalShownGroup, ev.ProposalID, state+approvalCode(ev), approvalShownFor); err != nil {
+	if text != "" {
+		now.Whole, now.Asked, now.At = now.Whole || whole, asked, append(now.At, time.Now())
+	}
+	if err == nil {
+		var kept []byte
+		if kept, err = json.Marshal(now); err == nil {
+			err = m.db.KVSet(approvalShownGroup, ev.ProposalID, string(kept), approvalShownFor)
+		}
+	}
+	if err != nil {
 		m.log.Warn("could not keep what was shown of an approval; a yes to it will be asked for again by code", zap.String("proposal", ev.ProposalID), zap.Error(err))
+	}
+	if text == "" {
+		return
 	}
 	if err := m.db.KVSet(approvalMessageGroup, wordsKey(text), ev.ProposalID, approvalShownFor); err != nil {
 		m.log.Warn("could not keep which approval a message was; a reply that quotes it needs the code", zap.String("proposal", ev.ProposalID), zap.Error(err))
@@ -230,7 +302,7 @@ func answerCode(p store.StoredProposal) string {
 // listAtOnce is how many approvals one message lists.
 const listAtOnce = 5
 
-// askWhich lists the approvals that wait, each with its code, for a yes that
+// askWhich lists the approvals shown lately, each with its code, for a yes that
 // could be to any of them; first is the one it was taken for.
 func (m *operatorMirror) askWhich(first store.StoredProposal, open []store.StoredProposal) error {
 	rows := []store.StoredProposal{first}
@@ -270,15 +342,20 @@ var errNotSent = errors.New("it could not be sent to the operator's chat")
 func (m *operatorMirror) askByCode(p store.StoredProposal) error {
 	m.asking.Lock()
 	defer m.asking.Unlock()
-	if need, asked, err := needsCode(m.db, p); err != nil || !need || asked {
+	shown, err := shownOf(m.db, p)
+	if err != nil || shown.Asked {
 		return err
 	}
+	how := byCode
+	if shown.Whole {
+		how = byQuote // it is only long ago
+	}
 	ev := shownEvent(p)
-	text, _ := approvalText(ev, mirrorApprovalLimit, byCode)
+	text, _ := approvalText(ev, mirrorApprovalLimit, how)
 	if text = m.withoutCodes(text, p.ID); !m.deliver(ev.Source, text) {
 		return errNotSent
 	}
-	m.showed(ev, text, true)
+	m.showed(ev, text, false, true, true)
 	return nil
 }
 
@@ -287,21 +364,6 @@ func (m *operatorMirror) askByCode(p store.StoredProposal) error {
 func shownEvent(p store.StoredProposal) builtin.MirrorEvent {
 	p.Floor = p.NamedFloor()
 	return builtin.ApprovalEvent(p, "")
-}
-
-// needsCode reports an approval that a plain yes does not approve, since the
-// operator saw a part of it only or saw it long ago; asked, that they were sent
-// the code. One announced before there was a record of it was cut at
-// mirrorBodyLimit.
-func needsCode(db *store.Store, p store.StoredProposal) (need, asked bool, err error) {
-	state, _, err := db.KVGet(approvalShownGroup, p.ID)
-	if err != nil {
-		return false, false, err
-	}
-	ev := shownEvent(p)
-	code := approvalCode(ev)
-	whole := state == approvalWhole+code || state == "" && len(ev.Body) <= mirrorBodyLimit
-	return time.Since(p.CreatedAt) > approvalOld || !whole, state == approvalByCode+code, nil
 }
 
 // routeNotification gives an urgent notification its attention level and

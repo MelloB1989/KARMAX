@@ -258,7 +258,7 @@ func TestAnOldCutMessageIsShownAgainOnce(t *testing.T) {
 	}
 }
 
-func TestWhatWasShownWholeNeedsNoCodeForAMonth(t *testing.T) {
+func TestWhatWasShownWholeNeedsNoCode(t *testing.T) {
 	c := newChat(t)
 	fits := c.pending("p1", strings.Repeat("x", mirrorBodyLimit+100), time.Hour)
 	c.m.handle(builtin.ApprovalEvent(fits, ""))
@@ -271,24 +271,105 @@ func TestWhatWasShownWholeNeedsNoCodeForAMonth(t *testing.T) {
 	if ok, _ := c.says(cut, "yes"); ok || len(c.sent) != 2 {
 		t.Errorf("a cut one: %v, sent %d: its message has the code already", ok, len(c.sent))
 	}
-	c.done(cut)
-	for id, tc := range map[string]struct {
-		age time.Duration
-		ok  bool
-	}{"young": {29 * 24 * time.Hour, true}, "old": {31 * 24 * time.Hour, false}} {
-		p := c.pending(id, "short", tc.age)
-		before := len(c.sent)
-		if ok, told := c.says(p, "yes"); ok != tc.ok || (len(c.sent) > before) == tc.ok {
-			t.Errorf("%s: %v %s, sent %d", id, ok, told, len(c.sent)-before)
+}
+
+// A plain yes is to what the operator was shown within the last day. What waits
+// from before that neither takes it nor stands in its way.
+func TestAYesIsToWhatWasShownLately(t *testing.T) {
+	c := newChat(t)
+	for i := range 20 {
+		c.pending(fmt.Sprint("old", i), "tidy", 40*24*time.Hour)
+	}
+	rent := c.pending("rent", "pay 5", time.Hour)
+	c.m.handle(shownEvent(rent))
+	if strings.Contains(c.sent[0], "yes ") {
+		t.Errorf("nothing else was shown lately: %s", c.sent[0])
+	}
+	if ok, told := c.says(rent, "yes"); !ok {
+		t.Fatal(told)
+	}
+
+	old, _ := c.db.GetProposal("old3")
+	at := time.Now()
+	for range 2 { // the message that is no answer stays none once it was asked about
+		if told := c.turn("yes", at)(*old); told == "" || strings.Contains(told, answerCode(*old)) {
+			t.Errorf("a plain yes to an old one: %q", told)
 		}
-		if tc.ok {
-			c.done(p)
-			continue
+	}
+	if len(c.sent) != 2 || !strings.Contains(c.sent[1], "yes "+answerCode(*old)) {
+		t.Fatalf("sent %q", c.sent)
+	}
+	if told := c.turn("yes", at.Add(time.Minute))(*old); told != "" { // now it was shown today, and nothing else was
+		t.Error(told)
+	}
+	old, _ = c.db.GetProposal("old4")
+	if ok, told := c.says(*old, "yes "+answerCode(*old)); !ok {
+		t.Error(told)
+	}
+}
+
+// A reply to its message approves one however old, also after it was asked
+// about again.
+func TestAnOldOneIsApprovedByAReply(t *testing.T) {
+	c := newChat(t)
+	p := c.pending("rent", "pay 5", time.Hour)
+	c.m.handle(shownEvent(p))
+	for days, tc := range map[time.Duration]struct {
+		said string
+		ok   bool
+	}{0: {"yes", true}, 2: {"yes", false}, 40: {"[replying to: " + c.sent[0] + "] yes", true}} {
+		if _, err := c.db.DB().Exec("UPDATE proposals SET status = 'pending', decided_at = NULL, decided_by = '' WHERE id = 'rent'"); err != nil {
+			t.Fatal(err)
 		}
-		if ok, told := c.says(p, "yes "+approvalCode(shownEvent(p))); !ok {
-			t.Errorf("%s by its code: %s", id, told)
+		if told := c.turn(tc.said, time.Now().Add(days*24*time.Hour))(p); (told == "") != tc.ok {
+			t.Errorf("after %d days: %q", days, told)
 		}
-		c.done(p)
+	}
+}
+
+// What a message was sent for after the operator wrote is still what they could
+// have meant, if it was shown before too.
+func TestShowingOneAgainDoesNotTakeItOutOfTheChoice(t *testing.T) {
+	c := newChat(t)
+	rent := c.pending("rent", "pay 5", time.Hour)
+	cut := c.pending("cut", strings.Repeat("x", mirrorBodyLimit+1), 2*time.Hour)
+	approve := c.turn("yes", time.Now())
+	if told := approve(cut); told == "" || len(c.sent) != 1 {
+		t.Errorf("%q, sent %d", told, len(c.sent))
+	}
+	if told := approve(rent); told == "" {
+		t.Error("the yes could have been to the other one")
+	}
+}
+
+// What never reached the chat cannot be what a yes there means.
+func TestAYesIsNotToWhatWasNeverShown(t *testing.T) {
+	c := newChat(t)
+	c.down = true
+	lost := c.pending("lost", "pay 5", time.Minute)
+	c.m.handle(shownEvent(lost))
+	c.down = false
+	off := c.pending("off", "reply to Asha", time.Minute)
+	if err := c.db.SetProposalFloor(off.ID, store.FloorOff); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.db.DB().Exec("UPDATE proposals SET floor = ? WHERE id = 'off'", store.FloorOff); err != nil {
+		t.Fatal(err)
+	}
+	seen := c.pending("seen", "pay 6", time.Minute)
+	c.m.handle(shownEvent(seen))
+	if ok, told := c.says(seen, "yes"); !ok {
+		t.Error(told)
+	}
+	res, err := (&proposalListTool{store: c.db, show: c.m.askByCode}).Execute(context.Background(), map[string]any{})
+	if err != nil || res.IsError || len(c.sent) != 1 {
+		t.Errorf("%v %s: listing sent the operator %d they were never sent", err, res.Error, len(c.sent)-1)
+	}
+	for i, id := range []string{"lost", "off"} {
+		p, _ := c.db.GetProposal(id)
+		if ok, _ := c.says(*p, "yes"); ok || len(c.sent) != 2+i || !strings.Contains(c.sent[1+i], "yes "+answerCode(*p)) {
+			t.Errorf("%s: approved %v, sent %q", id, ok, c.sent)
+		}
 	}
 }
 
@@ -466,8 +547,8 @@ func TestAReplyMeansTheApprovalItQuotes(t *testing.T) {
 func TestAYesIsNotToWhatWasRaisedAfterIt(t *testing.T) {
 	c := newChat(t)
 	at := time.Now().Add(-time.Hour)
-	if told := c.turn("yes, delete it", at)(c.pending("p1", "delete it", time.Minute)); told == "" {
-		t.Error("the turn approved what it raised itself")
+	if told := c.turn("yes, delete it", at)(c.pending("p1", "delete it", time.Minute)); !strings.Contains(told, "raised after") || len(c.sent) != 0 {
+		t.Errorf("the turn approved what it raised itself, or had the operator asked again: %q, sent %d", told, len(c.sent))
 	}
 }
 
