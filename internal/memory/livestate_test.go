@@ -57,7 +57,7 @@ func putWorkIn(t *testing.T, m *Manager, boundary, id, kind, ref string, status 
 }
 
 func refsJSON(kind, ref string) string {
-	b, _ := json.Marshal([]work.Ref{{Kind: kind, Key: ref}})
+	b, _ := json.Marshal([]work.SaidRef{{Ref: work.Ref{Kind: kind, Key: ref}, Said: &work.Said{Checked: true}}})
 	return string(b)
 }
 

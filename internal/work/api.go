@@ -406,6 +406,21 @@ type Event struct {
 	// Related become visible links on whichever item the event lands on: the
 	// other items it is probably about too.
 	Related []Related
+	// Said is kept beside the event's own refs, for who tells the state.
+	Said *Said
+}
+
+// Said is what a tracker's event says of the state of the thing it is about.
+type Said struct {
+	At      int64  `json:"at,omitempty"`    // by the tracker's own clock, in seconds; 0: it gave none
+	State   string `json:"state,omitempty"` // where the event's What does not tell it
+	Checked bool   `json:"checked"`         // it proved with a secret that the tracker sent it
+}
+
+// SaidRef is a ref as an event keeps it, with what the event said of it.
+type SaidRef struct {
+	Ref
+	Said *Said `json:"said,omitempty"`
 }
 
 // Placed says where an event went.

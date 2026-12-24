@@ -2,6 +2,8 @@ package memory
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -89,6 +91,81 @@ func TestReview06APullRequestReopenedAndTwoCompanies(t *testing.T) {
 	for name, who := range map[string]Asker{"operator": TheOperator, "one company's chat": {Boundary: "acme", Conversation: "slack:acme/G1"}} {
 		if got := readLive(m, who, nil, text)[0]; got != text {
 			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
+// said06 is one event: what it is, when it came and what its tracker said, in
+// hours after the note.
+type said06 struct {
+	what     string
+	came, at int // at 0: the tracker gave no time
+	state    string
+	forged   bool
+	old      bool // kept before trackers' words were
+}
+
+func toldOf06(t *testing.T, kind, ref, text string, evs ...said06) string {
+	t.Helper()
+	m := localManager(t)
+	putWorkIn(t, m, "acme", "w1", "thread", "x", work.Active, liveNoted.Add(-time.Hour), work.AudienceOperator, nil)
+	if err := m.db.WorkTx(func(tx *store.WorkTx) error {
+		if err := tx.PutRef(store.WorkRefRow{Boundary: "acme", Kind: kind, Hash: "h", Ref: ref, ItemID: "w1", How: "fact", Rev: 1}, 0); err != nil {
+			return err
+		}
+		for i, e := range evs {
+			r := work.SaidRef{Ref: work.Ref{Kind: kind, Key: ref}, Said: &work.Said{State: e.state, Checked: !e.forged}}
+			if e.at != 0 {
+				r.Said.At = liveNoted.Add(time.Duration(e.at) * time.Hour).Unix()
+			}
+			if e.old {
+				r.Said = nil
+			}
+			refs, _ := json.Marshal([]work.SaidRef{r})
+			at := liveNoted.Add(time.Duration(e.came) * time.Hour).Unix()
+			if err := tx.AddEvent(store.WorkEventRow{EventID: fmt.Sprint("e", i), ItemID: "w1", Boundary: "acme", Audience: work.AudienceOperator,
+				At: at, Placed: at, What: e.what, Title: "x", How: "fact", Refs: string(refs)}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return readLive(m, TheOperator, nil, text)[0]
+}
+
+func TestReview06TheTrackersOwnTimeDecides(t *testing.T) {
+	liveOn(t)
+	const pr, ticket, asOf = "acme/api#12 is stuck.", "OPS-44 is stuck.", "[That was so as of"
+	const opened, closed, reopened = "github pull_request opened", "github pull_request closed", "github pull_request reopened"
+	for name, c := range map[string]struct {
+		ref, want string
+		evs       []said06
+	}{
+		"closed came after the reopening":  {"", "is open since 1 Dec 2026 12:00", []said06{{what: reopened, came: 3, at: 2}, {what: closed, came: 4, at: 1}}},
+		"a reopening from before a close":  {"", "is closed (merged or not, the event does not say) since 1 Dec 2026 13:00", []said06{{what: closed, came: 4, at: 3}, {what: reopened, came: 5, at: 2}}},
+		"all at one time":                  {"", "is closed", []said06{{what: closed, came: 1, at: 1}, {what: opened, came: 2, at: 1}}},
+		"all at one time, with a reopened": {"", "is open since", []said06{{what: reopened, came: 1, at: 1}, {what: closed, came: 1, at: 1}, {what: opened, came: 2, at: 1}}},
+		"no times":                         {"", "is closed", []said06{{what: closed, came: 1}, {what: opened, came: 2}}},
+		"no times, reopened":               {"", "is open since 1 Dec 2026 12:00", []said06{{what: closed, came: 1}, {what: reopened, came: 2}, {what: opened, came: 3}}},
+		"a clock years ahead":              {"", "is open since 1 Dec 2026 12:00", []said06{{what: closed, came: 1, at: 99999}, {what: reopened, came: 2}}},
+		"a status from before the last":    {"jira/OPS-44", "is Done since 1 Dec 2026 13:00", []said06{{what: "jira issue updated → Done", came: 3, at: 3}, {what: "jira issue updated → In Progress", came: 4, at: 1}}},
+		"youtrack, another state":          {"youtrack/OPS-44", "is Reopened since 1 Dec 2026 12:00", []said06{{what: "youtrack issue resolved", came: 1}, {what: "youtrack issue updated", came: 2, state: "Reopened"}}},
+		"youtrack, no state":               {"youtrack/OPS-44", "was resolved (as of 1 Dec 2026 11:00)", []said06{{what: "youtrack issue resolved", came: 1}, {what: "youtrack issue updated", came: 2}}},
+		"youtrack, an older update":        {"youtrack/OPS-44", "is resolved since", []said06{{what: "youtrack issue resolved", came: 2, at: 2}, {what: "youtrack issue updated", came: 3, at: 1}}},
+		"forged":                           {"", "", []said06{{what: closed, came: 1, forged: true}}},
+		"a forged ticket":                  {"jira/OPS-44", "", []said06{{what: "jira issue updated → Done", came: 1, forged: true}}},
+		"forged after a proved one":        {"", "is open since 1 Dec 2026 11:00", []said06{{what: opened, came: 1}, {what: closed, came: 2, forged: true}}},
+		"nobody knows if it was proved":    {"", asOf, []said06{{what: closed, came: 1, old: true}}},
+	} {
+		kind, ref, text := work.RefPR, "acme/api#12", pr
+		if c.ref != "" {
+			kind, ref, text = work.RefTask, c.ref, ticket
+		}
+		got := toldOf06(t, kind, ref, text, c.evs...)
+		if c.want == "" && got != text || !strings.Contains(got, c.want) {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
 		}
 	}
 }

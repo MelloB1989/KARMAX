@@ -75,7 +75,8 @@ func (s *Store) WorkStates(ctx context.Context, q WorkStateQuery) ([]WorkStateRo
 	rows, err := s.db.QueryContext(ctx, s.sqlFor(`SELECT r.boundary, r.kind, r.ref, COALESCE(e.event_id, ''), COALESCE(e.what, ''),
 			COALESCE(e.outcome, ''), COALESCE(e.refs, ''), COALESCE(e.at, 0)
 		FROM work_refs r LEFT JOIN work_events e ON e.item_id = r.item_id AND e.how <> 'unsure'
-			AND (e.what LIKE 'github %' OR e.what LIKE 'jira %' OR e.what LIKE 'youtrack %') AND e.what NOT LIKE '% comment %'`+on+`
+			AND (e.what LIKE 'github %' OR e.what LIKE 'jira %' OR e.what LIKE 'youtrack %')
+			AND e.what NOT LIKE 'github comment %' AND e.what NOT LIKE 'jira comment %' AND e.what NOT LIKE 'youtrack comment %'`+on+`
 		WHERE `+where+fmt.Sprintf(` ORDER BY e.at, e.placed, e.event_id LIMIT %d`, workStateRows+1)), args...)
 	out, err := workRows(rows, err, func(r *WorkStateRow) []any {
 		return []any{&r.Boundary, &r.Kind, &r.Ref, &r.EventID, &r.What, &r.Outcome, &r.EventRefs, &r.At}

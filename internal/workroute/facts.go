@@ -267,6 +267,15 @@ func fromTracker(evt bus.Event) (Event, Skip) {
 		Text: strings.TrimSpace(str("title") + "\n" + first(str("body"), str("summary")))}
 	ev.Event = work.Event{At: evt.Timestamp, What: strings.TrimSpace(source + " " + str("kind") + " " + str("action")),
 		Title: strings.TrimSpace(str("title") + " (" + project + ref + ")"), Audience: work.AudienceOperator}
+	if at, told := evt.Payload[tracker.PayloadStateAt]; told { // only with KARMAX_MEMORY_LIVE
+		ev.Said = &work.Said{State: str(tracker.PayloadState), Checked: evt.Payload[bus.PayloadSenderVerified] == true}
+		switch at := at.(type) { // a number read back from the log is a float
+		case int64:
+			ev.Said.At = at
+		case float64:
+			ev.Said.At = int64(at)
+		}
+	}
 	if n, err := strconv.Atoi(strings.TrimPrefix(ref, "#")); err == nil && strings.Contains(project, "/") {
 		ev.Refs = []work.Ref{prRef(str("url"), project, n)}
 		ev.Arrival.Owners = keys(repoOwner(str("url"), project))

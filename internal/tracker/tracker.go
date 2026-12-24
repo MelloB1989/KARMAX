@@ -26,11 +26,20 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"go.uber.org/zap"
 )
 
 // EventKind is the bus event every tracker delivery becomes.
 const EventKind bus.EventKind = "tracker.event"
+
+// What an event says of the state, by the tracker's own word: when it was made
+// so, in seconds and 0 when it gives no time, and the state's name where the
+// action does not tell. Only with KARMAX_MEMORY_LIVE.
+const (
+	PayloadStateAt = "tracker_state_at"
+	PayloadState   = "tracker_state"
+)
 
 // Source identifies a supported platform.
 type Source string
@@ -72,6 +81,9 @@ type normalized struct {
 	Project  string `json:"project"`  // repo or project key
 	URL      string `json:"url"`      // link a human can open
 	Body     string `json:"body"`     // comment/description excerpt
+
+	StateAt int64  `json:"-"` // PayloadStateAt
+	State   string `json:"-"` // PayloadState
 }
 
 // summary renders the one-line form a loop puts in front of a model.
@@ -133,7 +145,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		zap.String("source", n.Source), zap.String("kind", n.Kind),
 		zap.String("action", n.Action), zap.String("ref", n.Ref))
 
-	if err := h.bus.Publish(bus.NewEvent(EventKind, h.cfg.AgentID, map[string]any{
+	payload := map[string]any{
 		"source":    n.Source,
 		"kind":      n.Kind,
 		"action":    n.Action,
@@ -149,7 +161,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		bus.PayloadSenderVerified: h.cfg.Secret != "",
 		"sender_unverified":       h.cfg.Secret == "",
-	})); err != nil {
+	}
+	if memory.LiveFromEnv() {
+		payload[PayloadStateAt], payload[PayloadState] = n.StateAt, n.State
+	}
+	if err := h.bus.Publish(bus.NewEvent(EventKind, h.cfg.AgentID, payload)); err != nil {
 		h.log.Error("tracker event could not be recorded",
 			zap.String("source", n.Source), zap.Error(err))
 	}
@@ -186,6 +202,45 @@ func excerpt(s string, n int) string {
 
 // ---- GitHub -----------------------------------------------------------------
 
+// gitHubTimes are an issue's or a pull request's own times.
+type gitHubTimes struct {
+	Created json.RawMessage `json:"created_at"`
+	Updated json.RawMessage `json:"updated_at"`
+	Closed  json.RawMessage `json:"closed_at"`
+}
+
+// of is when action was done.
+func (t gitHubTimes) of(action string) int64 {
+	switch action {
+	case "opened":
+		return firstTime(t.Created, t.Updated)
+	case "closed":
+		return firstTime(t.Closed, t.Updated)
+	}
+	return firstTime(t.Updated)
+}
+
+// firstTime is the first of a tracker's times that can be read, in seconds:
+// milliseconds since 1970, or a date with its zone. 0 is none.
+func firstTime(times ...json.RawMessage) int64 {
+	for _, raw := range times {
+		var ms int64
+		if json.Unmarshal(raw, &ms) == nil && ms > 0 {
+			return ms / 1000
+		}
+		var text string
+		if json.Unmarshal(raw, &text) != nil {
+			continue
+		}
+		for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05.999-0700"} {
+			if t, err := time.Parse(layout, text); err == nil && t.Unix() > 0 {
+				return t.Unix()
+			}
+		}
+	}
+	return 0
+}
+
 func parseGitHub(event string, body []byte) *normalized {
 	var p struct {
 		Action     string `json:"action"`
@@ -203,6 +258,7 @@ func parseGitHub(event string, body []byte) *normalized {
 			Assignee *struct {
 				Login string `json:"login"`
 			} `json:"assignee"`
+			gitHubTimes
 		} `json:"issue"`
 		PullRequest *struct {
 			Number   int    `json:"number"`
@@ -212,6 +268,7 @@ func parseGitHub(event string, body []byte) *normalized {
 			Assignee *struct {
 				Login string `json:"login"`
 			} `json:"assignee"`
+			gitHubTimes
 		} `json:"pull_request"`
 		Comment *struct {
 			Body    string `json:"body"`
@@ -241,6 +298,7 @@ func parseGitHub(event string, body []byte) *normalized {
 		}
 		n.Kind, n.Ref, n.Title, n.URL = "issue", fmt.Sprintf("#%d", p.Issue.Number), p.Issue.Title, p.Issue.HTMLURL
 		n.Body = excerpt(p.Issue.Body, 400)
+		n.StateAt = p.Issue.of(p.Action)
 		if p.Issue.Assignee != nil {
 			n.Assignee = p.Issue.Assignee.Login
 		}
@@ -250,6 +308,7 @@ func parseGitHub(event string, body []byte) *normalized {
 		}
 		n.Kind, n.Ref, n.Title, n.URL = "pull_request", fmt.Sprintf("#%d", p.PullRequest.Number), p.PullRequest.Title, p.PullRequest.HTMLURL
 		n.Body = excerpt(p.PullRequest.Body, 400)
+		n.StateAt = p.PullRequest.of(p.Action)
 		if p.PullRequest.Assignee != nil {
 			n.Assignee = p.PullRequest.Assignee.Login
 		}
@@ -282,7 +341,8 @@ func parseGitHub(event string, body []byte) *normalized {
 
 func parseJira(body []byte) *normalized {
 	var p struct {
-		WebhookEvent string `json:"webhookEvent"`
+		WebhookEvent string          `json:"webhookEvent"`
+		Timestamp    json.RawMessage `json:"timestamp"`
 		User         struct {
 			DisplayName string `json:"displayName"`
 		} `json:"user"`
@@ -290,8 +350,9 @@ func parseJira(body []byte) *normalized {
 			Key    string `json:"key"`
 			Self   string `json:"self"`
 			Fields struct {
-				Summary     string `json:"summary"`
-				Description string `json:"description"`
+				Summary     string          `json:"summary"`
+				Description string          `json:"description"`
+				Updated     json.RawMessage `json:"updated"`
 				Project     struct {
 					Key string `json:"key"`
 				} `json:"project"`
@@ -323,6 +384,7 @@ func parseJira(body []byte) *normalized {
 		Project: p.Issue.Fields.Project.Key,
 		URL:     browseURL(p.Issue.Self, p.Issue.Key),
 		Body:    excerpt(p.Issue.Fields.Description, 400),
+		StateAt: firstTime(p.Timestamp, p.Issue.Fields.Updated),
 	}
 	if a := p.Issue.Fields.Assignee; a != nil {
 		n.Assignee = a.DisplayName
@@ -360,10 +422,14 @@ func parseYouTrack(body []byte) *normalized {
 	// shape and degrades gracefully rather than dropping unknown payloads.
 	var p struct {
 		Issue struct {
-			IDReadable  string `json:"idReadable"`
-			Summary     string `json:"summary"`
-			Description string `json:"description"`
-			URL         string `json:"url"`
+			IDReadable  string          `json:"idReadable"`
+			Summary     string          `json:"summary"`
+			Description string          `json:"description"`
+			URL         string          `json:"url"`
+			State       json.RawMessage `json:"state"`
+			Created     json.RawMessage `json:"created"`
+			Updated     json.RawMessage `json:"updated"`
+			Resolved    json.RawMessage `json:"resolved"`
 			Project     struct {
 				ShortName string `json:"shortName"`
 			} `json:"project"`
@@ -374,8 +440,9 @@ func parseYouTrack(body []byte) *normalized {
 				FullName string `json:"fullName"`
 			} `json:"assignee"`
 		} `json:"issue"`
-		Action  string `json:"action"`
-		Comment struct {
+		Action    string          `json:"action"`
+		Timestamp json.RawMessage `json:"timestamp"`
+		Comment   struct {
 			Text   string `json:"text"`
 			Author struct {
 				FullName string `json:"fullName"`
@@ -398,6 +465,21 @@ func parseYouTrack(body []byte) *normalized {
 	}
 	if n.Action == "" {
 		n.Action = "updated"
+	}
+	switch n.Action {
+	case "created", "opened":
+		n.StateAt = firstTime(p.Issue.Created, p.Timestamp, p.Issue.Updated)
+	case "resolved":
+		n.StateAt = firstTime(p.Issue.Resolved, p.Timestamp, p.Issue.Updated)
+	default:
+		n.StateAt = firstTime(p.Timestamp, p.Issue.Updated)
+	}
+	// A state is its name, or an object that has it.
+	var state struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(p.Issue.State, &n.State) != nil && json.Unmarshal(p.Issue.State, &state) == nil {
+		n.State = state.Name
 	}
 	if p.Comment.Text != "" {
 		n.Kind, n.Action = "comment", "commented"
