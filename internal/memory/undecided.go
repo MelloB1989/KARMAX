@@ -412,7 +412,7 @@ func (m *Manager) old(ctx context.Context, f *facts, e MemoryEntry, how comparin
 	}
 	if f.off&RuleNearRepeat == 0 { // a repeat word for word is known without a model
 		for i := range near {
-			if saysAgain(prefixRe.ReplaceAllString(e.Content, ""), near[i].fact.text()) && (!endsAsAWhole(near[i].path) || how.ends) {
+			if nearSame(e.Content, near[i].fact.text()) && (!endsAsAWhole(near[i].path) || how.ends) {
 				c.same = &near[i]
 				return c, nil
 			}
@@ -476,7 +476,11 @@ func (m *Manager) besides(ctx context.Context, f *facts, e MemoryEntry) (v verdi
 		same := inTheWords(how.near, e)
 		if len(same) == 0 && f.off&RuleNearRepeat == 0 {
 			for _, h := range how.near {
-				if slices.Equal(plainWords(prefixRe.ReplaceAllString(e.Content, "")), plainWords(h.fact.text())) {
+				alike := nearSame
+				if f.Mode == FactsMark { // which loses no word without a mark
+					alike = wordForWord
+				}
+				if alike(e.Content, h.fact.text()) {
 					same = append(same, h)
 				}
 			}

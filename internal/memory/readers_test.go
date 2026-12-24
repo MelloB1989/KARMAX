@@ -36,6 +36,11 @@ var unmarkedReads = map[string]string{
 	"Manager.ProfilePath":         "a path",
 	"Manager.Namespace":           "a name",
 	"Manager.RemoteStatus":        "the state of the store",
+	"Reader.Closed":               "yes or no",
+	"Manager.HeldHowtos":          "how-tos, which near leaves out: they are never compared with a note, so no mark is on one",
+	"Manager.ShowHowto":           "the same",
+	"Manager.HowtoNote":           "the how-to just written, for the work record",
+	"Manager.SaveHowto":           "what became of a write",
 	"Manager.Export":              "a copy of the local rows for the operator, word for word",
 }
 
