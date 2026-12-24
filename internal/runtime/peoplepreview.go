@@ -53,22 +53,31 @@ func PreviewPeople(w io.Writer, s *store.Store, cfg *config.KarmaxConfig, loops 
 	if err != nil {
 		return err
 	}
+	// What starts them, for the list below; none of it is registered here.
+	type started struct {
+		name, webhook string
+		events        []string
+	}
+	var all []started
+	for _, l := range loops {
+		all = append(all, started{l.Name, l.Webhook, l.Events})
+	}
 	for _, r := range recipes.LoadAll(recipes.Dir()) {
 		if r.Recipe != nil {
-			loops = append(loops, loopkit.Loop{Name: "recipe:" + r.Recipe.Name, Webhook: r.Recipe.On.Webhook, Events: []string{r.Recipe.On.Event}})
+			all = append(all, started{"recipe:" + r.Recipe.Name, r.Recipe.On.Webhook, []string{r.Recipe.On.Event}})
 		}
 	}
 	fmt.Fprintln(w, "\nLoops and recipes that an event starts, and whose such a run is. REFUSED: its steps run, but it can ask no model:")
 	none := true
-	for _, l := range loops {
-		if l.Webhook != "" {
+	for _, l := range all {
+		if l.webhook != "" {
 			none = false
-			fmt.Fprintf(w, "  %s: webhook %s: REFUSED, nothing checks who posts to it\n", l.Name, l.Webhook)
+			fmt.Fprintf(w, "  %s: webhook %s: REFUSED, nothing checks who posts to it\n", l.name, l.webhook)
 		}
-		for _, kind := range l.Events {
+		for _, kind := range l.events {
 			if kind != "" {
 				none = false
-				fmt.Fprintf(w, "  %s: on %s: %s\n", l.Name, kind, previewKind(kind, ends))
+				fmt.Fprintf(w, "  %s: on %s: %s\n", l.name, kind, previewKind(kind, ends))
 			}
 		}
 	}
