@@ -16,8 +16,9 @@ import (
 // each subscriber records how far it has read, so a crash resumes rather than
 // starting blind.
 //
-// Delivery is at-least-once — the offset advances only after a handler returns —
-// so handlers must tolerate seeing an event twice.
+// Delivery is at-least-once: after a crash between a handler's return and the
+// saving of its position, the subscriber gets that event again, so every handler
+// must tolerate a repeat.
 
 const (
 	batchSize = 128
