@@ -223,6 +223,9 @@ func workCmd() *cobra.Command {
 			}
 			fmt.Fprintf(w, "  owner %s %s %s (item %s, epoch %d)\n", workWhen(m.At), what, workOwner(m.Owner), m.Item, m.Epoch)
 		}
+		if e := it.Earlier; e.Count > 0 {
+			fmt.Fprintf(w, "  owner and %d earlier owners, who lost it between %s and %s\n", e.Count, workWhen(e.From), workWhen(e.To))
+		}
 		for _, r := range it.Related {
 			fmt.Fprintf(w, "  maybe the same as %s (%.2f)\n", r.Item, r.P)
 		}

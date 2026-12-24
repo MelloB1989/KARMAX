@@ -99,10 +99,10 @@ func (it *Item) moved(by Actor) bool {
 // the epochs that led to the one there is.
 const maxMoves = 20
 
-// standing are the moves that still mean something: a moved owner's only while
-// they are the owner. The two halves do not push each other out: a full list of
+// standing keeps the moves that still mean something: a moved owner's only
+// while they are the owner. The two halves do not push each other out: a full list of
 // owners to tell must not end the epoch somebody works under.
-func (it *Item) standing() []OwnerMove {
+func (it *Item) standing() {
 	var lost, led []OwnerMove
 	for _, m := range it.OwnerMoves {
 		switch {
@@ -116,13 +116,17 @@ func (it *Item) standing() []OwnerMove {
 			led = append(led, m)
 		}
 	}
-	return append(fewer(lost, maxMoves), tail(led, maxMoves)...)
+	it.OwnerMoves = append(it.fewer(lost, maxMoves), tail(led, maxMoves)...)
 }
 
-// fewer drops the oldest until n are left, those who know first.
-func fewer(moves []OwnerMove, n int) []OwnerMove {
+// fewer drops the oldest until n are left, those who know first. Who lost the
+// work is still counted.
+func (it *Item) fewer(moves []OwnerMove, n int) []OwnerMove {
 	for len(moves) > n {
 		i := max(slices.IndexFunc(moves, func(m OwnerMove) bool { return m.Lost() && m.Told }), 0)
+		if m := moves[i]; m.Lost() {
+			it.Earlier.add(EarlierOwners{Count: 1, From: m.At, To: m.At})
+		}
 		moves = slices.Delete(moves, i, i+1)
 	}
 	return moves
@@ -152,6 +156,7 @@ func (t *tx) joinOwners(into, from *Item, as string) {
 			into.OwnerMoves = append(into.OwnerMoves, m)
 		}
 	}
+	into.Earlier.add(from.Earlier)
 	if from.ownerless() && into.Owner.Kind == "" {
 		// Its owner died, and somebody still has to hear of it.
 		into.DeadOwners, into.DeadTurns = max(into.DeadOwners, from.DeadOwners), max(into.DeadTurns, from.DeadTurns)

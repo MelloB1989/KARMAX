@@ -338,7 +338,7 @@ func (t *tx) flush() error {
 		// A value is at most 32 KB, so the lists are bounded too.
 		it.Refs, it.Related, it.NotSame = tail(it.Refs, 50), tail(it.Related, 20), tail(it.NotSame, 100)
 		it.Helpers, it.Watching, it.Owner.Sessions = tail(it.Helpers, 20), tail(it.Watching, 20), tail(it.Owner.Sessions, 10)
-		it.OwnerMoves = it.standing()
+		it.standing()
 
 		was := t.was[id]
 		it.Rev, it.UpdatedAt, it.WriteID = was+1, t.now.Unix(), newID("", t.now)
@@ -401,7 +401,7 @@ func (it *Item) fit() ([]byte, error) {
 			{it.Helpers, len(it.Helpers), func() { it.Helpers = tail(it.Helpers, len(it.Helpers)/2) }},
 			{it.Watching, len(it.Watching), func() { it.Watching = tail(it.Watching, len(it.Watching)/2) }},
 			{it.Related, len(it.Related), func() { it.Related = tail(it.Related, len(it.Related)/2) }},
-			{it.OwnerMoves, len(it.OwnerMoves), func() { it.OwnerMoves = fewer(it.OwnerMoves, len(it.OwnerMoves)/2) }},
+			{it.OwnerMoves, len(it.OwnerMoves), func() { it.OwnerMoves = it.fewer(it.OwnerMoves, len(it.OwnerMoves)/2) }},
 		} {
 			if b, _ := json.Marshal(l.v); l.n > 0 && len(b) > most {
 				cut, most = l.cut, len(b)

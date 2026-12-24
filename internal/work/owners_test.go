@@ -400,3 +400,38 @@ func TestAJoinCarriesADeadOwner(t *testing.T) {
 		}
 	}
 }
+
+// Owners who no longer fit on the item are counted, with when they lost it,
+// also once it is joined into another one.
+func TestOwnersWhoDoNotFitAreCounted(t *testing.T) {
+	t.Parallel()
+	e, c := worktest.New(t)
+	into := newItem(t, e, "into")
+	must(e.Claim(ctx, work.Claim{Item: into.ID, By: task("me")}))(t)
+	const others = 30
+	var at []int64
+	for i := range others {
+		c.Add(time.Minute)
+		it := newItem(t, e, fmt.Sprint("n", i))
+		must(e.Claim(ctx, work.Claim{Item: it.ID, By: task(fmt.Sprint("t", i))}))(t)
+		joinIn(t, e, it, into)
+		at = append(at, c.Now().Unix())
+	}
+	check := func(id string, total int) {
+		t.Helper()
+		it := follow(t, e, id)
+		named := 0
+		for _, m := range it.OwnerMoves {
+			if m.Lost() {
+				named++
+			}
+		}
+		if x := it.Earlier; named+x.Count != total || x.Count == 0 || x.From != at[0] || x.To != at[x.Count-1] {
+			t.Errorf("%d named, and %+v; want %d in all, the first at %d", named, x, total, at[0])
+		}
+	}
+	check(into.ID, others)
+	last := newItem(t, e, "last")
+	joinIn(t, e, into, last)
+	check(last.ID, others)
+}
