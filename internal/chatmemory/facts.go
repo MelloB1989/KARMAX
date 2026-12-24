@@ -76,8 +76,8 @@ Answer with ONLY this JSON:
 const shape = `"fact":"…","about":"…","matter":"…","value":"…","asked":["…","…"],"kind":"…","until":"","keep":"…"`
 
 const fields = `- fact: one sentence that stands alone in a year: full names, absolute dates (YYYY-MM-DD). Only what is said here.
-- about: the subject in one fixed form: the project's, person's or company's name as written. When people speak of themselves ("my office", "I'm ill") it is the speaker as "Name <account>".
-- matter: the question it answers, 1 to 4 plain words, the same words every time ("opening hours", "supplier", "shoe size", "visa").
+- about: what it is about, in one fixed form: the most particular thing that has a name or number of its own (a person, a project, one ticket or change, a machine, a meeting), written the same way every time with the name of what it is numbered in. What it belongs to goes into the fact, and is the subject only when nothing more particular is. When people speak of themselves ("my office", "I'm ill") it is the speaker as "Name <account>".
+- matter: the question it answers, 1 to 4 plain words, the same words every time ("opening hours", "supplier", "shoe size", "visa"). How far a thing has got, what it waits for and what is in its way are all one question, "status", and the value says all of it.
 - value: the answer, copied exactly; a date as YYYY-MM-DD.
 - asked: 2 or 3 short questions it answers, in different words, as somebody who does not know the answer would ask.
 - kind: one of
