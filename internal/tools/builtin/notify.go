@@ -43,7 +43,7 @@ func (t *NotifyTool) Execute(ctx context.Context, input map[string]any) (tools.T
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "linux":
-		cmd = exec.CommandContext(ctx, "notify-send", "-u", urgency, title, body)
+		cmd = exec.CommandContext(ctx, "notify-send", "-u", urgency, "--", title, body)
 	case "darwin":
 		cmd = exec.CommandContext(ctx, "osascript", macNotification(title, body)...)
 	default:
