@@ -42,6 +42,7 @@ const (
 	parkedTask       = "task"
 	parkedDelegation = "delegation"
 	parkedWait       = "wait"
+	parkedDelivery   = "delivery"
 
 	parkedGroup, parkedKey = "parked", "list"
 	// parkedShown is how many one list shows. A yes covers only what was shown.
@@ -126,6 +127,11 @@ func ParkedIn(s *store.Store) ([]Parked, error) {
 	for _, w := range waits {
 		out = append(out, Parked{parkedWait, w.ID, "the loop " + w.Loop + ", which waits for " + parkedLine(w.EventKind)})
 	}
+	held, err := parkedDeliveries(s)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, held...)
 	return out, nil
 }
 
@@ -534,6 +540,8 @@ func (rt *KarmaxRuntime) unpark(p Parked) error {
 			}
 			return nil
 		}
+	case parkedDelivery:
+		return rt.unparkDelivery(p.ID)
 	case parkedTask, parkedDelegation:
 		found, err := rt.store.SetTaskCircle(p.ID, circle.Stored(ctx))
 		if err != nil {

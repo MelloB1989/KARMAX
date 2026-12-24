@@ -197,7 +197,7 @@ type Heard struct {
 //   - their own message, checked, in a direct chat (a group never is);
 //   - something that reached their own inbox, read by their own sign-in;
 //   - a timer or a job that says their turn, a loop of theirs or the config set it;
-//   - a webhook on a route of theirs, with a valid signature;
+//   - a webhook on a route of theirs, with a valid signature (CauseOf);
 //   - a delegation their own turn started.
 func OfEvent(evt bus.Event, h Heard) Circle {
 	c := ofEvent(evt, h)
@@ -208,8 +208,7 @@ func OfEvent(evt bus.Event, h Heard) Circle {
 func ofEvent(evt bus.Event, h Heard) Circle {
 	nobody := Circle{Kind: Unknown}
 	audience, _ := evt.Payload["audience"].(string)
-	signed, _ := evt.Payload[bus.PayloadSenderVerified].(bool)
-	switch evt.Cause() {
+	switch CauseOf(evt) {
 	case bus.CauseOperator:
 		return TheOperator
 	case bus.CauseNobody, bus.CauseRecord:
@@ -221,9 +220,6 @@ func ofEvent(evt bus.Event, h Heard) Circle {
 		// A custom webhook, under whatever kind the operator gave it. The body
 		// is its poster's and is merged into the payload, so nothing it says of
 		// a source, a chat, an audience or a circle is read.
-		if signed {
-			return TheOperator
-		}
 		return nobody
 	}
 	switch evt.Kind {
@@ -260,15 +256,9 @@ func ofEvent(evt bus.Event, h Heard) Circle {
 	case bus.EventWebhookFired:
 		named, _ := evt.Payload["source"].(string)
 		if strings.TrimSpace(named) == "" {
-			if signed {
-				return TheOperator
-			}
 			return nobody
 		}
 		return ofSource(evt, h, audience)
-	}
-	if _, route := evt.Payload["webhook_id"]; route && signed {
-		return TheOperator // a route that publishes under a kind of its own
 	}
 	return nobody
 }
