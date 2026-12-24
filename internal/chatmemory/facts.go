@@ -3,6 +3,7 @@ package chatmemory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ import (
 // Learner is a Memory that keeps who said what. Config.Facts needs one.
 type Learner interface {
 	Learn(ctx context.Context, said ...memory.Said) error
+	Unsay(ctx context.Context, message memory.Source) error
 }
 
 // Roster is a Source that knows who is in a chat. Without one, only a direct
@@ -73,19 +75,39 @@ type claim struct {
 var kinds = []memory.Kind{memory.KindStated, memory.KindChanged, memory.KindCorrected, memory.KindDiffers, memory.KindRecalled,
 	memory.KindPlan, memory.KindJoke, memory.KindEnded, memory.KindNickname}
 
-// Again reads messages that were read before: they were edited, and what they
-// say now takes the place of what they said. A deleted message is
-// memory.Manager's Unsay.
+// Again reads messages that were edited: what they say now takes the place of
+// what they said. Each carries the id of the original and when that was sent.
+// It waits for a tick that is running, which may hold the old text.
 func (s *Syncer) Again(ctx context.Context, chat Chat, ms ...Message) error {
+	if !s.cfg.Facts || s.skip(chat) {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.learn(ctx, chat, ms, map[string]string{}, &Result{}, true)
 }
+
+// Gone takes back what a deleted message claimed, whether or not it was read
+// yet. id is the original's.
+func (s *Syncer) Gone(ctx context.Context, chat Chat, id string) error {
+	if !s.cfg.Facts {
+		return nil
+	}
+	to, ok := s.mem.(Learner)
+	if !ok {
+		return errNotKept
+	}
+	return to.Unsay(ctx, memory.ChatSource(s.cfg.Tag, chat.Account, chat.ID, "", id, time.Time{}))
+}
+
+var errNotKept = errors.New("this memory cannot keep who said what")
 
 // learn asks the model what messages claim and hands it to memory. all also
 // tells memory of the messages that claim nothing.
 func (s *Syncer) learn(ctx context.Context, chat Chat, ms []Message, names map[string]string, res *Result, all bool) error {
 	to, ok := s.mem.(Learner)
 	if !ok {
-		return fmt.Errorf("%s: this memory cannot keep who said what", s.cfg.Name)
+		return fmt.Errorf("%s: %w", s.cfg.Name, errNotKept)
 	}
 	type sender struct {
 		name, account string
@@ -125,6 +147,9 @@ func (s *Syncer) learn(ctx context.Context, chat Chat, ms []Message, names map[s
 			return fmt.Errorf("%s: extract %s: %w", s.cfg.Name, key(chat), err)
 		}
 		got, err := parseClaims(reply)
+		if err != nil && all { // else it would count as saying nothing any more
+			return fmt.Errorf("%s: read %s again: %w", s.cfg.Name, key(chat), err)
+		}
 		if err != nil {
 			// Asking again would most likely get the same reply.
 			s.log.Warn(s.cfg.Name+": unreadable extraction; batch skipped", zapChat(chat), zapErr(err))

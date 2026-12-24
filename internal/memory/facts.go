@@ -104,6 +104,8 @@ type Said struct {
 	// To is who this very message went to, for a mail or a call.
 	To     *Room
 	Claims []Claim
+
+	deleted bool
 }
 
 // ErrFactsOff is a call of Learn or Unsay without the switch.
@@ -112,9 +114,10 @@ var ErrFactsOff = errors.New("memory: KARMAX_MEMORY_FACTS is not set")
 const (
 	nameQuestion = "question"
 	nameNickname = "nickname"
-	sameQuestion = 0.5 // how sure the decider must be that two facts answer one question
-	askedAbout   = 12  // questions of one subject it is shown
-	askedNear    = 6   // and others near by
+	nameDeleted  = "deleted" // a message that is gone, by its id
+	sameQuestion = 0.5       // how sure the decider must be that two facts answer one question
+	askedAbout   = 12        // questions of one subject it is shown
+	askedNear    = 6         // and others near by
 )
 
 type facts struct {
@@ -246,9 +249,13 @@ func (m *Manager) Learn(ctx context.Context, said ...Said) error {
 	return nil
 }
 
-// Unsay takes back what a message claimed: it was deleted.
+// Unsay takes back what a message claimed: it was deleted. A reader that comes
+// to the message only afterwards learns nothing from it.
 func (m *Manager) Unsay(ctx context.Context, s Source) error {
-	return m.Learn(ctx, Said{Source: s})
+	if s.MessageID == "" {
+		return errors.New("memory: which message was deleted is not said")
+	}
+	return m.Learn(ctx, Said{Source: s, deleted: true})
 }
 
 func (m *Manager) rules() *facts {
@@ -285,6 +292,13 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) error {
 		return err
 	}
 	c := store.FactsChange{Namespace: m.namespace, Version: uuid.New().String(), At: now.UnixMilli()}
+	if slices.ContainsFunc(sp.names, func(n store.NameRow) bool { return n.Kind == nameDeleted && n.Name == message }) {
+		return nil
+	}
+	if s.deleted {
+		n := store.NameRow{ID: shortHash(m.namespace, nameDeleted, message), Namespace: m.namespace, Kind: nameDeleted, Name: message, Taught: 1, At: now.UnixMilli()}
+		c.Names, sp.names = append(c.Names, n), append(sp.names, n)
+	}
 	before := map[string]telling{}
 	touched := map[string]bool{}
 	moved := map[string]telling{}
