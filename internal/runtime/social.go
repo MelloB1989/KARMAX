@@ -106,7 +106,7 @@ func (f *forbiddenNames) List() []string {
 	if f.factory != nil {
 		for _, m := range f.factory.Managers() {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			surveyed, err := m.Survey(ctx, 0)
+			surveyed, err := m.As(memory.TheOperator).Survey(ctx, 0)
 			cancel()
 			if err != nil {
 				f.log.Warn("forbidden names: memory unavailable, posts will not be checked against its subjects",

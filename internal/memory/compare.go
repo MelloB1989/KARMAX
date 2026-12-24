@@ -121,13 +121,6 @@ func percentiles(d []time.Duration) (p50, p95 time.Duration) {
 	return d[len(d)*50/100], d[min(len(d)*95/100, len(d)-1)]
 }
 
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
 // Report renders a comparison for a terminal.
 func Report(scores ...Score) string {
 	var b strings.Builder

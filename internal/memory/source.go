@@ -2,11 +2,17 @@ package memory
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/google/uuid"
 )
 
 // Where a piece of work came from, carried to the tools that write and read
@@ -14,13 +20,219 @@ import (
 
 type sourceKey struct{}
 
-// Source is who and where the work being done came from.
+// Audiences of a memory that did not come from one chat. A memory from a chat
+// has that chat's conversation key (bus.Conversation.Key) instead.
+const (
+	// AudienceOperator is also what an unknown source means.
+	AudienceOperator = "operator"
+	// AudienceBoundary is everyone in the memory's boundary. Only code that
+	// knows the operator marked it so may set it.
+	AudienceBoundary = "boundary"
+)
+
+// Source is where what KARMAX learned came from. It is taken from the event
+// being worked on and never from a tool's arguments, because it decides who
+// may be told the fact later.
 type Source struct {
-	Person string
-	Chat   string
+	// Channel names the medium, and Account the login it arrived on.
+	Channel string `json:"channel,omitempty"`
+	Account string `json:"account,omitempty"`
+	// Conversation is the chat's key; Chat is the provider's own id for it.
+	Conversation string `json:"conversation,omitempty"`
+	Chat         string `json:"chat,omitempty"`
+	// Person is who wrote the message.
+	Person string `json:"person,omitempty"`
+	// Operator says the work is the operator's own: a message in their own chat,
+	// KARMAX's upkeep, or a job they set. Only code that knows may set it.
+	Operator bool `json:"operator,omitempty"`
+	// Audience is who may be told: AudienceOperator, AudienceBoundary or a
+	// conversation key. Empty means AudienceOperator.
+	Audience string `json:"audience,omitempty"`
+	// Boundary is the company, or the operator's private life.
+	Boundary  string `json:"boundary,omitempty"`
+	MessageID string `json:"message_id,omitempty"`
+	// Item is the work item, and Refs tags for what it is about, such as
+	// "pr:owner/repo#12". Both are set by whoever placed the event.
+	Item string   `json:"item,omitempty"`
+	Refs []string `json:"refs,omitempty"`
 	// At is when the triggering message was sent, which is when what the agent
 	// learns from it happened.
-	At time.Time
+	At time.Time `json:"at,omitzero"`
+}
+
+// Known reports a source that says anything about where a fact came from.
+func (s Source) Known() bool {
+	return s.Channel != "" || s.Conversation != "" || s.Audience != "" || s.Chat != "" || s.Person != ""
+}
+
+func (s Source) audience() string {
+	if s.Audience == "" {
+		return AudienceOperator
+	}
+	return s.Audience
+}
+
+// Internal is the source of what KARMAX itself wrote down, such as a loop's log
+// or a nightly review: the operator's only.
+func Internal(channel string) Source {
+	return Source{Channel: channel, Audience: AudienceOperator, Operator: true}
+}
+
+// ChatSource is the source of a message in one chat of one account.
+func ChatSource(channel, account, chat, person, messageID string, at time.Time) Source {
+	s := Source{Channel: channel, Account: account, Chat: chat, Person: person, MessageID: messageID, At: at}
+	id := chat
+	if account != "" && chat != "" {
+		id = strings.ToLower(account) + "/" + chat
+	}
+	return s.in(bus.Conversation{Channel: channel, ID: id})
+}
+
+func (s Source) in(c bus.Conversation) Source {
+	if s.Conversation = c.Key(); s.Conversation != "" {
+		s.Audience = s.Conversation
+	} else {
+		s.Audience = AudienceOperator
+	}
+	return s
+}
+
+// PayloadSource is where the payload of a job or a timer says who set it.
+const PayloadSource = "memory_source"
+
+// CarrySource writes the source of the current work into the payload of a job
+// or a timer it sets, so that the turn it wakes later is its maker's too: it
+// may recall what they may. What the payload said itself is overwritten, since
+// a model wrote it.
+func CarrySource(ctx context.Context, payload map[string]any) map[string]any {
+	out := maps.Clone(payload)
+	if out == nil {
+		out = map[string]any{}
+	}
+	raw, _ := json.Marshal(SourceFrom(ctx))
+	out[PayloadSource] = string(raw)
+	return out
+}
+
+// carried is the source of whoever set the job or timer that fired. A job that
+// carries none was set by code or the config, which is the operator's, unless
+// its id is one that the tools give: those are from before sources were carried.
+func carried(evt bus.Event) (Source, bool) {
+	if evt.Kind != bus.EventScheduledJob && evt.Kind != bus.EventTimerFired {
+		return Source{}, false
+	}
+	raw, ok := evt.Payload[PayloadSource].(string)
+	if inner, is := evt.Payload["payload"].(map[string]any); !ok && is {
+		raw, ok = inner[PayloadSource].(string)
+	}
+	var s Source
+	if ok {
+		if json.Unmarshal([]byte(raw), &s) != nil {
+			return Source{}, false
+		}
+		s.At = evt.Timestamp
+		return s, true
+	}
+	id, _ := evt.Payload["job_id"].(string)
+	if evt.Kind != bus.EventScheduledJob || id == "" || uuid.Validate(id) == nil || strings.HasPrefix(id, "once:") {
+		return Source{}, false
+	}
+	s = Internal(string(evt.Kind))
+	s.At = evt.Timestamp
+	return s, true
+}
+
+// SenderUnverified reports a message whose sender nothing vouches for.
+func SenderUnverified(payload map[string]any) bool {
+	v, _ := payload["sender_unverified"].(bool)
+	return v
+}
+
+// SourceOf is where an event came from: for a job or a timer, whoever set it.
+// An event in no conversation is the operator's only. Operator, Boundary, Item
+// and Refs are otherwise for whoever placed the event.
+func SourceOf(evt bus.Event) Source {
+	if s, ok := carried(evt); ok {
+		return s
+	}
+	str := func(k string) string { v, _ := evt.Payload[k].(string); return strings.TrimSpace(v) }
+	first := func(keys ...string) string {
+		for _, k := range keys {
+			if v := str(k); v != "" {
+				return v
+			}
+		}
+		return ""
+	}
+	s := Source{Channel: string(evt.Kind), At: evt.Timestamp}
+	if v := first("channel_type", "source"); v != "" {
+		s.Channel = v
+	}
+	s.Account = first("account", "karmax_channel_id")
+	c, ok := bus.ConversationOf(evt)
+	if evt.Kind == bus.EventCommsMessage {
+		s.Chat, s.Person, s.MessageID = str("channel_id"), str("sender_id"), str("message_id")
+		if !ok && s.Chat != "" {
+			// A channel that does not name its conversation yet: the chat, on
+			// the account that received it, written as comms' envelope does.
+			c = bus.Conversation{Channel: s.Channel, ID: s.Account + "/" + s.Chat}
+		}
+	} else {
+		s.MessageID = first("key", "id")
+	}
+	if s.Person == "" {
+		s.Person = c.Person
+	}
+	return s.in(c)
+}
+
+// sameChat reports two sources of one chat of which at most one says through
+// which account it was read, so that their keys differ.
+func sameChat(a, b Source) bool {
+	return a.Chat != "" && a.Chat == b.Chat && a.Channel != "" && strings.EqualFold(a.Channel, b.Channel) &&
+		(a.Conversation == b.Conversation || a.Account == "" || b.Account == "")
+}
+
+// sameAudience reports two sources whose facts may be told to the same people.
+func sameAudience(a, b Source) bool {
+	return a.audience() == b.audience() ||
+		a.Audience != "" && a.Audience == a.Conversation && b.Audience != "" && b.Audience == b.Conversation && sameChat(a, b)
+}
+
+// Narrowest is the source of one fact made from several: what they agree on,
+// and the narrowest of their audiences. Two chats share no audience but the
+// operator.
+func Narrowest(of ...Source) Source {
+	if len(of) == 0 {
+		return Source{Audience: AudienceOperator}
+	}
+	out := of[0]
+	out.Audience = out.audience()
+	for _, s := range of[1:] {
+		a := s.audience()
+		switch {
+		case sameAudience(out, s) && s.Boundary == out.Boundary:
+		case s.Boundary != out.Boundary:
+			out.Audience = AudienceOperator
+		case out.Audience == AudienceBoundary:
+			out.Audience = a
+		case a == AudienceBoundary:
+		default:
+			out.Audience = AudienceOperator
+		}
+		for _, f := range []struct{ a, b *string }{
+			{&out.Channel, &s.Channel}, {&out.Account, &s.Account}, {&out.Conversation, &s.Conversation}, {&out.Chat, &s.Chat},
+			{&out.Person, &s.Person}, {&out.Boundary, &s.Boundary}, {&out.MessageID, &s.MessageID}, {&out.Item, &s.Item},
+		} {
+			if *f.a != *f.b {
+				*f.a = ""
+			}
+		}
+		out.Refs = slices.DeleteFunc(slices.Clone(out.Refs), func(r string) bool { return !slices.Contains(s.Refs, r) })
+		out.Operator = out.Operator && s.Operator
+		out.At = laterOf(out.At, s.At)
+	}
+	return out
 }
 
 // WithSource attaches the origin of the current work to ctx.
@@ -81,13 +293,18 @@ func ParseWhen(s string, loc *time.Location, endOfDay bool) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+const (
+	personPrefix = "person:"
+	chatPrefix   = "chat:"
+)
+
 // PersonTag and ChatTag are the tags a write carries so a later question can
 // be scoped to one person or one conversation.
 func PersonTag(id string) string {
 	if strings.TrimSpace(id) == "" {
 		return ""
 	}
-	return "person:" + sanitiseMember(id)
+	return personPrefix + sanitiseMember(id)
 }
 
 func ChatTag(id string) string {
@@ -98,7 +315,7 @@ func ChatTag(id string) string {
 	if id == "" {
 		return ""
 	}
-	return "chat:" + sanitiseMember(id)
+	return chatPrefix + sanitiseMember(id)
 }
 
 // The server's tag rules: letters, digits, spaces and - _ . : / # @, at most

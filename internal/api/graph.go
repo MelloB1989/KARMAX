@@ -187,7 +187,7 @@ func (s *Server) storeGraph(ctx context.Context, ns string) (*memory.Graph, bool
 	if mgr == nil || !mgr.HasRemote() {
 		return nil, false
 	}
-	g, err := mgr.Graph(ctx, graphNodeLimit)
+	g, err := mgr.As(memory.TheOperator).Graph(ctx, graphNodeLimit)
 	if err != nil {
 		s.log.Warn("could not read the memory graph from the store", zap.Error(err))
 		return nil, false
@@ -208,7 +208,7 @@ func (s *Server) handleMemoryGraph(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	entries, err := s.store.ListMemoryEntries(ns, graphNodeLimit)
+	entries, err := s.mem.For("", ns).As(memory.TheOperator).Rows(graphNodeLimit)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -264,7 +264,7 @@ func (s *Server) handleRebuildGraph(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	entries, err := s.store.ListMemoryEntries(ns, graphNodeLimit)
+	entries, err := s.mem.For("", ns).As(memory.TheOperator).Rows(graphNodeLimit)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -303,7 +303,7 @@ func (s *Server) startGraphMaintainer(ctx context.Context) {
 	lastCount := -1
 	rebuild := func(reason string) {
 		ns := s.defaultNamespace()
-		entries, err := s.store.ListMemoryEntries(ns, graphNodeLimit)
+		entries, err := s.mem.For("", ns).As(memory.TheOperator).Rows(graphNodeLimit)
 		if err != nil || len(entries) < 2 {
 			return
 		}

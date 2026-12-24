@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/MelloB1989/karmax/internal/memory"
 	"go.uber.org/zap"
@@ -13,7 +14,7 @@ import (
 // apply carries out what the model proposed, refusing anything it may not do:
 // touch a memory it was not shown, forget a whole document to retire one fact
 // in it, or store a secret.
-func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResult, at time.Time, res *Result) {
+func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResult, src memory.Source, res *Result) {
 	handle := func(n int) (string, bool) {
 		if n < 1 || n > len(shown) {
 			return "", false
@@ -23,10 +24,15 @@ func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResul
 	for _, o := range ops {
 		switch strings.ToLower(strings.TrimSpace(o.Op)) {
 		case "add":
-			e, ok := s.entry(o, at)
+			e, ok := s.entry(o, src)
 			if !ok {
 				res.Refused++
 				continue
+			}
+			for _, r := range shown {
+				if saysMostOf(r.Entry.Content, e.Content) {
+					e.Source = s.narrowed(r.Entry.ID, e.Source)
+				}
 			}
 			if err := s.mem.Write(e); err != nil {
 				s.log.Warn(s.cfg.Name+": could not add a fact", zap.String("fact", oneLine(e.Content, 120)), zapErr(err))
@@ -37,11 +43,12 @@ func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResul
 
 		case "update":
 			h, ok := handle(o.Memory)
-			e, ok2 := s.entry(o, at)
+			e, ok2 := s.entry(o, src)
 			if !ok || !ok2 {
 				res.Refused++
 				continue
 			}
+			e.Source = s.narrowed(h, e.Source)
 			// The correction first: a fact retired before its replacement is
 			// stored is a fact lost when the write fails.
 			if err := s.mem.Write(e); err != nil {
@@ -75,15 +82,42 @@ func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResul
 	}
 }
 
+// narrowed is src for a fact that also says what the memory at handle says: it
+// may be told only to those who may be told both.
+func (s *Syncer) narrowed(handle string, src memory.Source) memory.Source {
+	both := memory.Narrowest(s.mem.SourceOfFacts([]string{handle}), src)
+	src.Audience, src.Boundary = both.Audience, both.Boundary
+	return src
+}
+
+// saysMostOf reports that a memory holds most of the words of a new fact, so
+// that the fact may have been taken from it instead of from the messages.
+func saysMostOf(held, fact string) bool {
+	words := func(s string) []string {
+		return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	}
+	have := map[string]bool{}
+	for _, w := range words(held) {
+		have[w] = true
+	}
+	all, n := words(fact), 0
+	for _, w := range all {
+		if have[w] {
+			n++
+		}
+	}
+	return 2*n > len(all)
+}
+
 // entry is the memory an add or update writes, or false when it must not be
 // written at all.
-func (s *Syncer) entry(o op, at time.Time) (memory.MemoryEntry, bool) {
+func (s *Syncer) entry(o op, src memory.Source) (memory.MemoryEntry, bool) {
 	fact := strings.TrimSpace(o.Fact)
 	subject := strings.ToLower(strings.TrimSpace(o.Subject))
 	if fact == "" || subject == "" || looksSecret(fact) {
 		return memory.MemoryEntry{}, false
 	}
-	when := at
+	when := src.At
 	if d, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(o.When), s.cfg.Location); err == nil {
 		when = d
 	}
@@ -95,6 +129,7 @@ func (s *Syncer) entry(o op, at time.Time) (memory.MemoryEntry, bool) {
 		Category:   category(o.Category),
 		Importance: importance(o.Importance),
 		OccurredAt: when,
+		Source:     src,
 	}, true
 }
 

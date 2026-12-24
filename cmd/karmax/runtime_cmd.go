@@ -15,6 +15,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/logtally"
 	"github.com/MelloB1989/karmax/internal/loopinstall"
 	"github.com/MelloB1989/karmax/internal/runtime"
+	"github.com/MelloB1989/karmax/internal/selfcare"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"github.com/spf13/cobra"
@@ -66,7 +67,7 @@ func newStartCmd() *cobra.Command {
 			} else {
 				log, _ = zap.NewProduction()
 			}
-			log = logtally.Attach(log)
+			log = selfcare.Tap(logtally.Attach(log))
 			defer log.Sync()
 
 			rt, err := runtime.New(cfg, log)
@@ -281,6 +282,12 @@ func newDoctorCmd() *cobra.Command {
 			}
 			fmt.Printf("  %-18s %d registered, %d disabled\n", "loops",
 				len(loopkit.Registered()), len(loopinstall.LoadDisabledLoops()))
+			// The running daemon knows; one that is not running says nothing.
+			if res, err := apiGET("/api/loops/health"); err == nil {
+				if w := asStr(res["memory_writes"]); w != "" {
+					fmt.Printf("  %-18s %s\n", "memory writes", oneLineStr(w))
+				}
+			}
 		},
 	}
 }

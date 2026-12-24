@@ -21,12 +21,12 @@ type fakeRecall struct {
 	asked    []string
 }
 
-func (f *fakeRecall) SearchSemanticWith(_ string, _ int, opts memory.SearchOpts) ([]memory.SearchResult, error) {
-	f.searches = append(f.searches, opts)
+func (f *fakeRecall) Search(_ context.Context, q memory.Query) ([]memory.SearchResult, error) {
+	f.searches = append(f.searches, q.SearchOpts)
 	return f.hits, nil
 }
 
-func (f *fakeRecall) Answer(_ context.Context, q string, _ int) (memory.Answered, error) {
+func (f *fakeRecall) Ask(_ context.Context, q string, _ int) (memory.Answered, error) {
 	f.asked = append(f.asked, q)
 	return f.answer, f.answerOn
 }

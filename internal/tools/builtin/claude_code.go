@@ -107,7 +107,7 @@ func (t *ClaudeCodeTool) Manifest() tools.ToolManifest {
 // call: the operator profile, memory entries relevant to the prompt, and how to
 // self-serve more via the karmax CLI. This is what makes the executor act with
 // the operator's full context instead of cold.
-func (t *ClaudeCodeTool) memoryContext(prompt string) string {
+func (t *ClaudeCodeTool) memoryContext(ctx context.Context, prompt string) string {
 	ns := t.Namespace
 	if ns == "" {
 		ns = t.AgentID
@@ -137,7 +137,7 @@ func (t *ClaudeCodeTool) memoryContext(prompt string) string {
 		seen := map[string]bool{}
 		var hits []string
 		for _, kw := range pickKeywords(prompt, 4) {
-			results, _ := t.MemoryMgr.Search(kw, 4)
+			results, _ := t.MemoryMgr.As(memory.AskerFrom(ctx)).Search(ctx, memory.Query{Text: kw, TopK: 4, Exact: true})
 			for _, r := range results {
 				if seen[r.Entry.ID] {
 					continue
@@ -456,7 +456,7 @@ func (t *ClaudeCodeTool) runCLIOnce(ctx context.Context, workingDir, prompt, ses
 	}
 	// Every call carries the operator's KARMAX context (profile + relevant
 	// memory + how to query more), so the executor never starts cold.
-	args = append(args, t.memoryContext(prompt)+prompt)
+	args = append(args, t.memoryContext(ctx, prompt)+prompt)
 	args = append(args, t.browserArgs(ctx)...)
 	// After the prompt, like --mcp-config and for the same reason: both are
 	// variadic, and a variadic flag placed before the positional prompt eats

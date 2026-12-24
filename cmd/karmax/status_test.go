@@ -65,6 +65,17 @@ func TestStatusKeepsItsTableFormat(t *testing.T) {
 	}
 }
 
+func TestStatusTellsOfMemoryWritesOnlyWhenThereIsSomethingToTell(t *testing.T) {
+	loops := `"loops":[{"name":"watch"}],`
+	if out := statusText(t, `{`+loops+cleanSystem+`}`); strings.Contains(out, "memory") {
+		t.Errorf("status:\n%s", out)
+	}
+	out := statusText(t, `{`+loops+`"memory_writes":"3 on their way, failing for 1h0m0s",`+cleanSystem+`}`)
+	if !strings.Contains(out, "\nmemory writes: 3 on their way, failing for 1h0m0s\n") || !strings.Contains(out, "\n1 loops, all healthy\n") {
+		t.Errorf("status:\n%s", out)
+	}
+}
+
 // A webhook channel without a token is named in status and stops "all healthy".
 func TestAChannelSetUpUnsafelyNeedsAttention(t *testing.T) {
 	loops := `"loops":[{"name":"watch"}]`

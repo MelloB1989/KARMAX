@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/sources"
 )
 
@@ -166,7 +168,7 @@ func relatedMemoryQueries(evt bus.Event) []string {
 // event needs one. For an account's event the subject comes first, because
 // memory files one document per subject; the title catches what is filed under
 // a different name.
-func (a *Agent) buildRelatedMemoryContext(evt bus.Event) string {
+func (a *Agent) buildRelatedMemoryContext(ctx context.Context, evt bus.Event) string {
 	queries := relatedMemoryQueries(evt)
 	if len(queries) == 0 || a.memory == nil {
 		return ""
@@ -179,7 +181,7 @@ func (a *Agent) buildRelatedMemoryContext(evt bus.Event) string {
 			continue
 		}
 		seen["q:"+q] = true
-		results, err := a.memory.Search(q, relatedMemoryLimit)
+		results, err := a.memory.As(memory.AskerFrom(ctx)).Search(ctx, memory.Query{Text: q, TopK: relatedMemoryLimit, Exact: true})
 		if err != nil {
 			continue
 		}
@@ -214,16 +216,23 @@ func (a *Agent) buildRelatedMemoryContext(evt bus.Event) string {
 }
 
 // withoutRequestHeaders is a payload minus a webhook's HTTP headers, which can
-// carry the caller's credentials and say nothing about what happened.
+// carry the caller's credentials and say nothing about what happened, and minus
+// who set a job, which is for code.
 func withoutRequestHeaders(payload map[string]any) map[string]any {
-	if _, ok := payload["headers"]; !ok {
+	inner, _ := payload["payload"].(map[string]any)
+	_, headers := payload["headers"]
+	_, set := payload[memory.PayloadSource]
+	_, setInside := inner[memory.PayloadSource]
+	if !headers && !set && !setInside {
 		return payload
 	}
-	out := make(map[string]any, len(payload))
-	for k, v := range payload {
-		if k != "headers" {
-			out[k] = v
-		}
+	out := maps.Clone(payload)
+	delete(out, "headers")
+	delete(out, memory.PayloadSource)
+	if setInside {
+		inner = maps.Clone(inner)
+		delete(inner, memory.PayloadSource)
+		out["payload"] = inner
 	}
 	return out
 }
