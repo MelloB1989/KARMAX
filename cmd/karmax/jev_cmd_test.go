@@ -51,7 +51,7 @@ func TestTheSpendIsShownByDayAndInDoctor(t *testing.T) {
 	answer.Limits = jevgate.Limits{}
 	has(doctor(), "FAIL, down since", jevgate.NoCredits, "no daily limit")
 	t.Setenv("KARMAX_JEV_DAILY", "lots")
-	has(doctor(), "lots", "does not start with it")
+	has(doctor(), "lots", "2000 calls a day until then")
 	srv.Close()
 	has(doctor(), "not known")
 }

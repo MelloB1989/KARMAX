@@ -138,14 +138,14 @@ func (e *Evaluator) SetGate(g *jevgate.Gate) {
 }
 
 // call is the one place a request is sent from. Every try passes the gate, and
-// all of them together have one time limit.
+// all of them together have one time limit; what the gate waits for is not the
+// model's time.
 func (e *Evaluator) call(ctx context.Context, state any, qs jev.Questions) (*jev.Result, error) {
 	state, qs, err := masked(state, qs)
 	if err != nil {
 		return nil, fmt.Errorf("reflex: the question was not sent: %w", err)
 	}
-	callCtx, cancel := context.WithTimeout(ctx, e.timeout)
-	defer cancel()
+	left := e.timeout
 	size := sizeOf(state, qs)
 	var pass *jevgate.Pass
 	for tried := 1; ; tried++ {
@@ -157,6 +157,9 @@ func (e *Evaluator) call(ctx context.Context, state any, qs jev.Questions) (*jev
 			break // the last answer stands
 		}
 		pass = next
+		began := time.Now()
+		callCtx, cancel := context.WithTimeout(ctx, left)
+		defer cancel()
 		var res *jev.Result
 		if res, err = e.client.Evaluate(callCtx, state, qs); err == nil {
 			pass.Done(context.WithoutCancel(ctx), &res.Usage, nil, false)
@@ -169,6 +172,7 @@ func (e *Evaluator) call(ctx context.Context, state any, qs jev.Questions) (*jev
 		if !again || !waited(callCtx, pause) {
 			break
 		}
+		left -= time.Since(began)
 	}
 	pass.Done(context.WithoutCancel(ctx), nil, err, errors.Is(ctx.Err(), context.Canceled))
 	return nil, err

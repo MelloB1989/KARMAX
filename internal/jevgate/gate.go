@@ -7,7 +7,9 @@
 // and, once KARMAX_JEV_DAILY is set, when the day's share of its use is gone.
 //
 // The counts are in the database, so a restart does not start them again and a
-// second process is counted with the first.
+// second process is counted with the first. No call waits for that: while the
+// database is held the counts go on in memory, and the limits with them. What a
+// crash loses is what was not written yet.
 package jevgate
 
 import (
@@ -18,9 +20,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karma/ai/jev"
@@ -67,10 +71,13 @@ type Limits struct {
 
 func (l Limits) set() bool { return l.None || l.Calls > 0 || l.Tokens > 0 }
 
+// safeLimits screens an ordinary day's events and costs well under a dollar.
+var safeLimits = Limits{Calls: 2000}
+
 // LimitsFromEnv reads KARMAX_JEV_DAILY: "5000" calls, "5000,20000000" calls and
 // tokens, or ",20000000" tokens only. Unset is no limit, and 0 allows no call.
-// What cannot be read is an error, and allows none either: whoever wrote it
-// wanted a limit.
+// What cannot be read is an error and safeLimits: whoever wrote it wanted a
+// limit.
 func LimitsFromEnv() (l Limits, err error) {
 	v := strings.TrimSpace(os.Getenv("KARMAX_JEV_DAILY"))
 	if v == "" {
@@ -79,7 +86,7 @@ func LimitsFromEnv() (l Limits, err error) {
 	bad := fmt.Errorf("KARMAX_JEV_DAILY is %q; write how many calls a day, or calls,tokens (0 for none), or leave it unset for no limit", v)
 	calls, tokens, both := strings.Cut(v, ",")
 	if both && strings.TrimSpace(calls+tokens) == "" {
-		return Limits{None: true}, bad
+		return safeLimits, bad
 	}
 	for _, f := range []struct {
 		s  string
@@ -90,7 +97,7 @@ func LimitsFromEnv() (l Limits, err error) {
 		}
 		n, err := strconv.ParseInt(strings.ReplaceAll(f.s, "_", ""), 10, 64)
 		if err != nil || n < 0 {
-			return Limits{None: true}, bad
+			return safeLimits, bad
 		}
 		*f.to, l.None = n, l.None || n == 0
 	}
@@ -101,9 +108,6 @@ func LimitsFromEnv() (l Limits, err error) {
 var (
 	ErrPaused = errors.New("jevgate: the decision model is down; not asked again yet")
 	ErrLimit  = errors.New("jevgate: this use has had its share of the day's calls")
-	// ErrUncounted: the count could not be kept, and a limit that is not
-	// counted is no limit.
-	ErrUncounted = errors.New("jevgate: the call could not be counted")
 )
 
 const (
@@ -111,6 +115,10 @@ const (
 	pauseFirst   = 30 * time.Second // then doubled with each probe that fails
 	pauseLongest = 5 * time.Minute
 	pauseRefused = 5 * time.Minute
+
+	// lockWait is how long the first call that is to be counted waits for a
+	// database that another process holds. The next ones do not.
+	lockWait = 300 * time.Millisecond
 )
 
 type Options struct {
@@ -136,7 +144,12 @@ type Gate struct {
 	since    time.Time        // of the first of them
 	denied   bool             // no credits, or the key was refused
 	pauses   int              // begun or made longer so far
-	missed   []store.JevSpend // calls that could not be counted yet
+	known    []store.JevSpend // what the database held when last read
+	missed   []store.JevSpend // not in it yet
+	writing  bool             // somebody sees to that
+	held     bool             // the database did not answer in time
+
+	book sync.Mutex // one writes at a time
 
 	outage sync.Mutex // guards what is stored of an outage
 }
@@ -149,6 +162,12 @@ func New(st *store.Store, o Options) *Gate {
 		o.Log = zap.NewNop()
 	}
 	g := &Gate{st: st, o: o}
+	if st != nil {
+		_ = st.WorkRead(func(t *store.WorkTx) (err error) {
+			g.known, err = t.JevSpend(day(o.Now()))
+			return err
+		})
+	}
 	// An outage that began before a restart goes on after it.
 	if was, err := g.stored(); err == nil && !was.Since.IsZero() && was.Until.IsZero() {
 		g.since, g.denied = was.Since, was.Reason != NoAnswers
@@ -225,56 +244,144 @@ func (g *Gate) Enter(ctx context.Context, tokens int64) (*Pass, error) {
 
 func day(t time.Time) string { return t.UTC().Format("2006-01-02") }
 
-// spend counts the call if its use may have it: one transaction, which fails
-// when another process wrote since it read.
+// spend counts the call if its use may have it. With a limit it does so in the
+// database, so that two processes keep to one; without, or while the database
+// is held, in memory.
 func (g *Gate) spend(p *Pass, why purpose) error {
 	if g.st == nil {
 		return nil
 	}
-	one := store.JevSpend{Day: p.day, Use: string(p.use), Calls: 1, Tokens: p.tokens}
-	missed := g.takeMissed()
-	err := g.tx(func(t *store.WorkTx) error {
+	g.mu.Lock()
+	held := g.held
+	g.mu.Unlock()
+	if held || !g.o.Limits.set() && why.ceiling <= 0 {
+		return g.remember(p, why)
+	}
+	var taken atomic.Bool // by whoever counts it
+	counted := make(chan error, 1)
+	go func() { counted <- g.count(p, why, &taken) }()
+	select {
+	case err := <-counted:
+		if err == nil || errors.Is(err, ErrLimit) {
+			return err
+		}
+	case <-time.After(lockWait):
+		if !taken.CompareAndSwap(false, true) {
+			return <-counted // it is being written
+		}
+	}
+	g.mu.Lock()
+	g.held = true
+	g.catchUpSoon() // or nobody learns that it is free again
+	g.mu.Unlock()
+	return g.remember(p, why)
+}
+
+func (p *Pass) one() store.JevSpend {
+	return store.JevSpend{Day: p.day, Use: string(p.use), Calls: 1, Tokens: p.tokens}
+}
+
+// remember counts the call in memory.
+func (g *Gate) remember(p *Pass, why purpose) error {
+	g.mu.Lock()
+	ok := g.o.Limits.allows(p, why.ceiling, g.known, g.missed)
+	if g.held {
+		g.catchUpSoon()
+	}
+	g.mu.Unlock()
+	if !ok {
+		return ErrLimit
+	}
+	g.miss(p.one())
+	return nil
+}
+
+var errTaken = errors.New("jevgate: it was counted in memory")
+
+// count counts the call in the database, and with it what is missed there.
+func (g *Gate) count(p *Pass, why purpose, taken *atomic.Bool) error {
+	return g.write(func(t *store.WorkTx, missed []store.JevSpend) error {
 		rows, err := t.JevSpend(p.day)
 		if err != nil {
 			return err
 		}
-		var own, all store.JevSpend
-		for _, r := range rows {
-			if r.Day != p.day {
-				continue // a clock that went back
-			}
-			all.Calls, all.Tokens = all.Calls+r.Calls, all.Tokens+r.Tokens
-			if r.Use == string(p.use) {
-				own = r
-			}
-		}
-		if !g.o.Limits.allows(p, own, all) || why.ceiling > 0 && own.Calls >= why.ceiling {
+		if !g.o.Limits.allows(p, why.ceiling, rows, missed) {
 			return ErrLimit
 		}
-		for _, m := range append(missed[:len(missed):len(missed)], one) {
+		if !taken.CompareAndSwap(false, true) {
+			return errTaken
+		}
+		return t.AddJevSpend(p.one())
+	})
+}
+
+// write writes what is missed, and what more does, in one transaction.
+func (g *Gate) write(more func(t *store.WorkTx, missed []store.JevSpend) error) error {
+	g.book.Lock()
+	defer g.book.Unlock()
+	g.mu.Lock()
+	missed := slices.Clone(g.missed)
+	g.mu.Unlock()
+	var known []store.JevSpend
+	err := g.st.WorkTx(func(t *store.WorkTx) (err error) {
+		if more != nil {
+			if err := more(t, missed); err != nil {
+				return err
+			}
+		}
+		for _, m := range missed {
 			if err := t.AddJevSpend(m); err != nil {
 				return err
 			}
 		}
-		return nil
+		known, err = t.JevSpend(day(g.o.Now()))
+		return err
 	})
 	if err != nil {
-		g.miss(missed...)
-	}
-	switch {
-	case err == nil, errors.Is(err, ErrLimit):
 		return err
-	case g.o.Limits.set() || why.ceiling > 0:
-		return fmt.Errorf("%w: %w", ErrUncounted, err)
 	}
-	// Nothing depends on the count but the report, and events must not wait
-	// for a database: made up for with the next call that is counted.
-	g.miss(one)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.known, g.held = known, false
+	for _, m := range missed {
+		g.missed = plus(g.missed, store.JevSpend{Day: m.Day, Use: m.Use, Calls: -m.Calls, Failed: -m.Failed, Tokens: -m.Tokens})
+	}
 	return nil
 }
 
-func (l Limits) allows(p *Pass, own, all store.JevSpend) bool {
+// plus adds one row to rows; a row that comes to nothing goes.
+func plus(rows []store.JevSpend, m store.JevSpend) []store.JevSpend {
+	i := slices.IndexFunc(rows, func(r store.JevSpend) bool { return r.Day == m.Day && r.Use == m.Use })
+	if i < 0 {
+		return append(rows, m)
+	}
+	r := &rows[i]
+	r.Calls, r.Failed, r.Tokens = r.Calls+m.Calls, r.Failed+m.Failed, r.Tokens+m.Tokens
+	if r.Calls == 0 && r.Failed == 0 && r.Tokens == 0 {
+		return slices.Delete(rows, i, i+1)
+	}
+	return rows
+}
+
+// allows says whether the limits have room for one more call, after what rows
+// and missed say was made. ceiling is the caller's own, 0 for none.
+func (l Limits) allows(p *Pass, ceiling int64, rows, missed []store.JevSpend) bool {
 	if l.None {
+		return false
+	}
+	var own, all store.JevSpend
+	for _, list := range [][]store.JevSpend{rows, missed} {
+		for _, r := range list {
+			if r.Day != p.day {
+				continue // also when a clock went back
+			}
+			all.Calls, all.Tokens = all.Calls+r.Calls, all.Tokens+r.Tokens
+			if r.Use == string(p.use) {
+				own.Calls, own.Tokens = own.Calls+r.Calls, own.Tokens+r.Tokens
+			}
+		}
+	}
+	if ceiling > 0 && own.Calls >= ceiling {
 		return false
 	}
 	s, ok := shares[p.use]
@@ -300,27 +407,39 @@ func (g *Gate) tx(f func(*store.WorkTx) error) (err error) {
 	return err
 }
 
-// takeMissed is what is still to be counted, to be given back if it is not.
-func (g *Gate) takeMissed() []store.JevSpend {
+// miss notes what is to be counted, and has it written soon.
+func (g *Gate) miss(m store.JevSpend) {
+	if g.st == nil {
+		return
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	m := g.missed
-	g.missed = nil
-	return m
+	g.missed = plus(g.missed, m)
+	g.catchUpSoon()
 }
 
-func (g *Gate) miss(ms ...store.JevSpend) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-next:
-	for _, m := range ms {
-		for i := range g.missed {
-			if o := &g.missed[i]; o.Day == m.Day && o.Use == m.Use {
-				o.Calls, o.Failed, o.Tokens = o.Calls+m.Calls, o.Failed+m.Failed, o.Tokens+m.Tokens
-				continue next
-			}
+func (g *Gate) catchUpSoon() { // with mu held
+	if !g.writing {
+		g.writing = true
+		go g.catchUp()
+	}
+}
+
+// catchUp writes what is missed until nothing is. It gives up after a while;
+// the next call begins again.
+func (g *Gate) catchUp() {
+	for failed := 0; ; {
+		if err := g.write(nil); err != nil {
+			failed++
+			time.Sleep(100 * time.Millisecond << min(failed, 6))
 		}
-		g.missed = append(g.missed, m)
+		g.mu.Lock()
+		if len(g.missed) == 0 && !g.held || failed > 10 {
+			g.writing = false
+			g.mu.Unlock()
+			return
+		}
+		g.mu.Unlock()
 	}
 }
 
@@ -345,7 +464,7 @@ func (p *Pass) Done(ctx context.Context, usage *jev.Usage, err error, cancelled 
 	}
 	if err == nil {
 		if g.answered() {
-			g.changed(ctx, "", time.Time{})
+			g.beside(func() { g.changed(ctx, "", time.Time{}) })
 		}
 		return
 	}
@@ -357,7 +476,18 @@ func (p *Pass) Done(ctx context.Context, usage *jev.Usage, err error, cancelled 
 		} else {
 			g.o.Log.Warn("the decision model is not answering; asked again now and then", zap.Error(err))
 		}
-		g.changed(ctx, reason, since)
+		g.beside(func() { g.changed(ctx, reason, since) })
+	}
+}
+
+// beside does f, and leaves it to itself when it has to wait for the database:
+// the caller has its answer.
+func (g *Gate) beside(f func()) {
+	done := make(chan struct{})
+	go func() { defer close(done); f() }()
+	select {
+	case <-done:
+	case <-time.After(lockWait):
 	}
 }
 
@@ -378,15 +508,8 @@ func (p *Pass) book(usage *jev.Usage, err error) {
 	case err != nil:
 		fix.Failed = 1 // it may have been answered and billed
 	}
-	if g.st != nil && (fix.Failed != 0 || fix.Tokens != 0) {
-		if err := g.tx(func(t *store.WorkTx) error {
-			if _, err := t.JevSpend(p.day); err != nil {
-				return err
-			}
-			return t.AddJevSpend(fix)
-		}); err != nil {
-			g.miss(fix)
-		}
+	if fix.Failed != 0 || fix.Tokens != 0 {
+		g.miss(fix)
 	}
 }
 
@@ -515,6 +638,9 @@ type Status struct {
 
 // Status covers the last days, today included.
 func (g *Gate) Status(days int) (Status, error) {
+	if err := g.write(nil); err != nil {
+		g.o.Log.Debug("the calls are counted a little short", zap.Error(err))
+	}
 	now := g.o.Now()
 	s := Status{Limits: g.o.Limits, Shares: map[Use]float64{}, Spend: []store.JevSpend{}, Today: day(now)}
 	for u, sh := range shares {
