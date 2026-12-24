@@ -81,6 +81,7 @@ type laneStore interface {
 	StartTurnBatch(store.TurnBatch) error
 	FinishTurnBatch(id, status, why string) error
 	SplitTurnBatch(id string, died bool) error
+	ForgetTurnStart(id string) error
 	OpenLanes(agentID string) ([]store.LaneEvent, []store.TurnBatch, error)
 	CloseFinishedLanes(agentID string) (int64, error)
 	MoveLaneItem(agentID, from, to string) (int64, error)
@@ -828,7 +829,14 @@ func (l *lanes) run(b *turnBatch) {
 	l.at("turn-over")
 	switch {
 	case errors.Is(err, errCut):
-		// The agent was stopped under it: it stays open, and runs again.
+		// The agent was stopped under it: it stays open, and runs again. A stop
+		// it may have caused counts against it, as a crash does; the agent
+		// starting afresh after other turns failed does not.
+		if b.saved && l.a.startingAfresh() {
+			if err := l.st.ForgetTurnStart(b.id); err != nil {
+				l.log.Warn("a turn cut off by the agent's own restart counts as one that died", zap.String("turn", b.id), zap.Error(err))
+			}
+		}
 	case errors.Is(err, errInParts):
 		// Its events wait again, in smaller turns.
 	default:

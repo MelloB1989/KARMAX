@@ -332,6 +332,13 @@ func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 	return nil
 }
 
+// startingAfresh reports whether the agent is restarting itself after errors.
+func (a *Agent) startingAfresh() bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.restartPending
+}
+
 func (a *Agent) lanesStopped(b *turnBatch) bool { return b.ctx != nil && b.ctx.Err() != nil }
 
 // ackFor is the "on it" for a turn: the one its lane started while the message

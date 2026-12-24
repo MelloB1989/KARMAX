@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -368,6 +369,40 @@ func TestARestartMidTurnRunsItOnceMore(t *testing.T) {
 	r.waitIdle()
 	if got := r.chats.all(); len(got) != 1 || len(r.session.turns()) != 2 {
 		t.Fatalf("answers %q in %d turns", got, len(r.session.turns()))
+	}
+}
+
+// The agent restarts itself when other turns keep failing. That is not the fault
+// of the turn it cuts off, which is never given up for it; a stop the turn may
+// have asked for itself counts, or it could ask forever.
+func TestTheAgentsOwnRestartsAreNotHeldAgainstATurn(t *testing.T) {
+	for _, own := range []bool{true, false} {
+		t.Run(fmt.Sprint("its own ", own), func(t *testing.T) {
+			r := laneAgent(t, "0s", nil)
+			release := r.session.hold()
+			e := says(operatorChat, "a long piece of work")
+			r.send(e)
+			for n := range laneMaxStarts {
+				r.waitTurns(n + 1)
+				r.a.mu.Lock()
+				r.a.restartPending = own
+				r.a.mu.Unlock()
+				if err := r.a.Stop(); err != nil {
+					t.Fatal(err)
+				}
+				r.restart()
+			}
+			want := store.TurnDead
+			if own {
+				want = store.TurnOK
+				r.waitTurns(laneMaxStarts + 1)
+			}
+			release()
+			r.waitIdle()
+			if row, _, _ := r.st.AgentTurnByEvent(e.ID); row.Status != want {
+				t.Fatalf("after %d restarts it is %q, want %q", laneMaxStarts, row.Status, want)
+			}
+		})
 	}
 }
 

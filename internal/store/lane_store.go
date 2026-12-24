@@ -203,6 +203,15 @@ func (s *Store) SplitTurnBatch(id string, died bool) error {
 	})
 }
 
+// ForgetTurnStart takes a turn's latest start off what its events are allowed:
+// it was cut off for a reason that is not theirs.
+func (s *Store) ForgetTurnStart(id string) error {
+	return s.laneTx(func(tx *Tx) error {
+		_, err := tx.Exec(`UPDATE lane_events SET attempts = attempts - 1 WHERE batch_id = ? AND status = 'open' AND attempts > 0`, id)
+		return err
+	})
+}
+
 // OpenLanes is everything an agent has not finished: its events in order, and
 // the turns some of them are in.
 func (s *Store) OpenLanes(agentID string) ([]LaneEvent, []TurnBatch, error) {
