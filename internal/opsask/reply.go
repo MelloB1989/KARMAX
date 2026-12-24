@@ -89,8 +89,12 @@ func (s *Service) target(channelID string) (Target, bool) {
 
 // fromOperator reports whether msg is the operator writing: a sender named as
 // theirs anywhere, or, outside a group, a sender the channel vouches for or a
-// chat configured as theirs. A chat or space id never vouches in a group.
+// chat configured as theirs. A chat or space id never vouches in a group,
+// and nothing does on a channel that checks no token.
 func fromOperator(t Target, msg comms.Message) bool {
+	if msg.SenderUnverified {
+		return false
+	}
 	sender := normalize(msg.SenderID)
 	for _, f := range t.From {
 		if n := normalize(f); n != "" && n == sender {

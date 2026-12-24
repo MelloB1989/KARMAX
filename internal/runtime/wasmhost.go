@@ -384,7 +384,7 @@ func (w *wasmKit) Tool(ctx context.Context, name string, input map[string]any) (
 			// someone else: a fallback built for third parties — "they're
 			// away, I've let them know" — is refused here, whichever route of
 			// whichever workflow reached it.
-			if k := (&loopKit{rt: w.rt, trigger: trig}); k.triggerFromOperator() {
+			if k := (&loopKit{rt: w.rt, agentID: w.rt.loopDefaultAgent, trigger: trig}); k.triggerFromOperator() {
 				asked, _ := trig.Payload["content"].(string)
 				if text := sendText(input); text != "" && w.rt.treatsOperatorAsOther(ctx, asked, text) {
 					w.rt.log.Warn("refused a reply that treats the operator as someone else",

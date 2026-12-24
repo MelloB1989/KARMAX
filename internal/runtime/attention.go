@@ -43,8 +43,7 @@ func (rt *KarmaxRuntime) observeOperator(evt bus.Event) {
 	if rt.attention == nil || evt.Kind != bus.EventCommsMessage {
 		return
 	}
-	chatID, _ := evt.Payload["channel_id"].(string)
-	if !rt.isOperatorChat(evt.AgentID, chatID) {
+	if !rt.fromOperator(evt) {
 		return
 	}
 	text, _ := evt.Payload["content"].(string)
@@ -59,7 +58,7 @@ func (rt *KarmaxRuntime) observeOperator(evt bus.Event) {
 // attentionTools lends the operator's turn the tool that sets what pages
 // them, so "don't ping me for X" takes effect from the turn it is said in.
 func (rt *KarmaxRuntime) attentionTools(evt bus.Event) []tools.Tool {
-	if rt.attention == nil || !isOperatorTurn(evt, rt.isOperatorChat) {
+	if rt.attention == nil || !isOperatorTurn(evt, rt.fromOperator) {
 		return nil
 	}
 	said, _ := evt.Payload["content"].(string)

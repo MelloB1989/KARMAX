@@ -220,7 +220,7 @@ func (a *Agent) conversationThread(evt bus.Event) (id, title string, ok bool) {
 		// The line that keeps third parties out. A monitored chat is someone
 		// KARMAX talks to FOR the operator, not a conversation the operator is
 		// having, and it contributes memories instead of a transcript.
-		if !a.isFromOperator(chatID) {
+		if !a.FromOperator(evt) {
 			return "", "", false
 		}
 		name, _ := evt.Payload["chat_name"].(string)

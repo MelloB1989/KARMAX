@@ -69,12 +69,17 @@ type Manager struct {
 	lastIncomingTargets map[string]map[string]string // agentID -> KARMAX channel ID -> target
 	operatorTargets     map[string]bool              // normalized targets that are the operator (never "proactive")
 	operatorChats       map[string][]string          // KARMAX channel ID -> the operator's chats there, preferred first
+	alertChats          map[string]string            // KARMAX channel ID -> the chat the operator named for alerts there
+	alertChatShared     func(channelID, chat string) // told once when that chat turns out to be a group; may be nil
+	operatorAccounts    func(target string) bool     // knows the operator's other ids; may be nil
 	proactiveNotify     func(target, content string) // fired when a message is sent to a NON-operator target
 	intercept           func(channelID string, msg Message) bool
 	// durableAck republishes a redelivered message that was stored but may
 	// not have been published (KARMAX_COMMS_DURABLE_ACK=1).
 	durableAck bool
 	// idsSince is when stored message ids began to name their account.
+	reviser  Reviser // told of edits and deletions (revise.go)
+	run      run     // this process's run, for the send ledger (runs.go)
 	idsOnce  sync.Once
 	idsSince time.Time
 	bus      *bus.Log
@@ -146,22 +151,97 @@ func (m *Manager) SetOperatorChats(channelID string, chats []string) {
 	m.mu.Unlock()
 }
 
-// alertTargetFor is where an alert on this channel goes, or "" for nowhere.
+// alertTargetFor is where an alert on this channel goes, or "" for nowhere: the
+// chat they named for it, else the first of their chats known to be private, for
+// others read a group.
 func (m *Manager) alertTargetFor(channelID string) string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	if chats := m.operatorChats[channelID]; len(chats) > 0 {
-		return chats[0]
+	e := m.channels[channelID]
+	if e == nil {
+		return ""
+	}
+	if chat := m.alertChats[channelID]; chat != "" {
+		return chat
+	}
+	for _, c := range m.operatorChats[channelID] {
+		if PrivateChat(e.channel.Type(), c) {
+			return c
+		}
 	}
 	return ""
+}
+
+// sharedAlertChats is the store group of named alert chats seen to be groups.
+const sharedAlertChats = "comms.alertchat.shared"
+
+func sharedAlertKey(channelID, chat string) string { return channelID + " " + chat }
+
+// SetAlertChat names the chat a channel's alerts go to. The id need not show
+// that the chat is private: naming it is the operator's word for that. It is
+// not used, and shared is true, when the platform has shown it to be a group.
+func (m *Manager) SetAlertChat(channelID, chat string) (shared bool) {
+	chat = strings.TrimSpace(chat)
+	if chat != "" && m.store != nil {
+		_, seen, err := m.store.KVGet(sharedAlertChats, sharedAlertKey(channelID, chat))
+		if err != nil {
+			m.log.Warn("could not read whether the alert chat is a group", zap.String("channel_id", channelID), zap.Error(err))
+		}
+		shared = seen
+	}
+	if shared {
+		chat = ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.alertChats == nil {
+		m.alertChats = map[string]string{}
+	}
+	m.alertChats[channelID] = chat
+	return shared
+}
+
+// OnSharedAlertChat installs what is told when a named alert chat turns out to
+// be a group and stops getting alerts.
+func (m *Manager) OnSharedAlertChat(fn func(channelID, chat string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.alertChatShared = fn
+}
+
+// noteSharedAlertChat stops alerts to a named chat once the platform says it
+// is a group. A post nothing vouches for says nothing about a chat.
+func (m *Manager) noteSharedAlertChat(channelID string, msg Message) {
+	if to := audienceOf(msg); msg.SenderUnverified || to != AudienceGroup && to != AudiencePublic {
+		return
+	}
+	m.mu.Lock()
+	chat, tell := m.alertChats[channelID], m.alertChatShared
+	space, _, _ := strings.Cut(chat, "/threads/")
+	if chat == "" || strings.TrimSpace(msg.ChannelID) != space {
+		m.mu.Unlock()
+		return
+	}
+	m.alertChats[channelID] = ""
+	m.mu.Unlock()
+	m.log.Warn("the chat named for alerts is a group, so it gets no more alerts; name a private one in target_chat",
+		zap.String("channel_id", channelID))
+	if m.store != nil {
+		if err := m.store.KVSet(sharedAlertChats, sharedAlertKey(channelID, chat), "group", 0); err != nil {
+			m.log.Error("could not record that the alert chat is a group", zap.String("channel_id", channelID), zap.Error(err))
+		}
+	}
+	if tell != nil {
+		tell(channelID, chat)
+	}
 }
 
 // sendAlert is the only way an alert leaves, and refuses any chat that is not
 // one the operator configured. An empty target is refused too.
 func (m *Manager) sendAlert(channelID, target, content string) error {
 	m.mu.RLock()
-	allowed := slices.Contains(m.operatorChats[channelID], target)
+	allowed := slices.Contains(m.operatorChats[channelID], target) || target != "" && m.alertChats[channelID] == target
 	m.mu.RUnlock()
 	if !allowed {
 		m.log.Error("refusing an alert to a chat that is not the operator's", zap.String("channel_id", channelID))
@@ -170,27 +250,43 @@ func (m *Manager) sendAlert(channelID, target, content string) error {
 	return m.send(context.Background(), ProducerSystem, channelID, target, content, false)
 }
 
+// SetOperatorAccounts installs what knows the operator's other ids, such as
+// the one WhatsApp now addresses them by.
+func (m *Manager) SetOperatorAccounts(fn func(target string) bool) {
+	m.mu.Lock()
+	m.operatorAccounts = fn
+	m.mu.Unlock()
+}
+
 // isOperatorTarget reports whether a send target is the operator (so it should
 // NOT trigger a proactive "sent" notification). Empty target = a reply/default
-// (operator-facing). Also matches any chat the operator has messaged from.
-func (m *Manager) isOperatorTarget(target string) bool {
-	t := normalizeTarget(target)
-	if t == "" {
+// (operator-facing). Whoever wrote last is not the operator for that, and with
+// no operator chat configured nobody is.
+func (m *Manager) isOperatorTarget(channelID, target string) bool {
+	if strings.TrimSpace(target) == "" {
 		return true
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.operatorTargets[t] {
-		return true
+	kind := ""
+	if e := m.channels[channelID]; e != nil {
+		kind = e.channel.Type()
 	}
-	for _, byChannel := range m.lastIncomingTargets {
-		for _, in := range byChannel {
-			if normalizeTarget(in) == t {
-				return true
-			}
+	t := ChatKey(kind, target)
+	for _, c := range m.operatorChats[channelID] {
+		if ChatKey(kind, c) == t {
+			return true
 		}
 	}
-	return false
+	if chat := m.alertChats[channelID]; chat != "" && ChatKey(kind, chat) == t {
+		return true
+	}
+	// These are phone numbers and WhatsApp ids: on another channel the same
+	// text is somebody else's.
+	if !isPhoneKind(kind) {
+		return false
+	}
+	return m.operatorTargets[t] || m.operatorAccounts != nil && m.operatorAccounts(target)
 }
 
 // normalizeTarget reduces a target to comparable digits/id, stripping any
@@ -313,6 +409,14 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 					msg.Done(err)
 				}
 			}
+			// An edit or deletion stands only when signed and made by the
+			// message's author or an admin of its room, and in order; one
+			// that came before its message waits for it.
+			if !m.admitRevision(ch, msg) {
+				done(nil)
+				continue
+			}
+			m.applyHeld(ch, &msg)
 			pending := InboundEventID(ch.ID(), msg.ID)
 			wasPending := false
 			// Only a channel that waits for Done can have the provider
@@ -560,6 +664,7 @@ func (m *Manager) publishInbound(agentID string, ch Channel, msg Message) error 
 		// the history later turns read, and nothing is published.
 		return m.forget(ch, msg)
 	}
+	m.noteSharedAlertChat(ch.ID(), msg)
 	// Surface metadata fields the proactive proxy uses for routing: group
 	// vs 1:1, chat display name, and whether the bot is being directly
 	// addressed (@-mentioned or replied-to) — the latter computed
@@ -729,7 +834,7 @@ func (m *Manager) sendFrom(ctx context.Context, producer, channelID, target, con
 	m.mu.RLock()
 	notify := m.proactiveNotify
 	m.mu.RUnlock()
-	if notify != nil && !m.isOperatorTarget(target) {
+	if notify != nil && !m.isOperatorTarget(channelID, target) {
 		notify(target, content)
 	}
 	return nil
@@ -761,7 +866,9 @@ func (m *Manager) SendFile(producer, channelID, target, path string) error {
 	if err != nil {
 		return err
 	}
-	err = entry.channel.SendFile(context.Background(), target, name, data)
+	if err = p.Sending(); err == nil {
+		err = entry.channel.SendFile(context.Background(), target, name, data)
+	}
 	p.Done(err)
 	if err != nil {
 		return err
@@ -815,7 +922,9 @@ func (m *Manager) PostThreadID(ctx context.Context, channelID, target, thread, c
 		if gerr != nil {
 			return "", "", gerr
 		}
-		threadID, err = t.PostThread(ctx, target, thread, content)
+		if err = p.Sending(); err == nil {
+			threadID, err = t.PostThread(ctx, target, thread, content)
+		}
 		p.Done(err)
 		if err == nil && SendOnce() {
 			m.recordThreadPost(entry, producerOf(ctx), channelID, target, threadID, content)
@@ -1057,7 +1166,9 @@ func (m *Manager) sendOnce(ctx context.Context, entry *channelEntry, producer, c
 		m.log.Info("refusing a message the guard holds", zap.String("target", target), zap.Error(err))
 		return err
 	}
-	err = m.deliver(ctx, entry, producer, channelID, target, content, alertOnFailure)
+	if err = p.Sending(); err == nil {
+		err = m.deliver(ctx, entry, producer, channelID, target, content, alertOnFailure)
+	}
 	p.Done(err)
 	return err
 }

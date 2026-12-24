@@ -24,7 +24,7 @@ func scriptedWacli(t *testing.T, result commstest.SendResult) (bin, files string
 		commstest.SendOK:          `echo '{"ok": true, "message": {"id": "3EB0AAA"}}'`,
 		commstest.SendRateLimited: `echo 'client is not connected'; exit 1`,
 		commstest.SendRejected:    `echo 'recipient is not on WhatsApp'; exit 1`,
-		commstest.SendTimeout:     `sleep 2; echo '{"ok": true}'`,
+		commstest.SendTimeout:     `sleep 60; echo '{"ok": true}'`,
 		commstest.SendServerError: `exit 1`,
 	}[result]
 	script := "#!/bin/bash\nfor a in \"$@\"; do if [ \"$prev\" = --media ]; then echo \"$a\" >> " + files + "; fi; prev=$a; done\n" + answer + "\n"
@@ -38,7 +38,12 @@ func (*wacliProvider) Send(t *testing.T, result commstest.SendResult) error {
 	quickRetries(t)
 	bin, _ := scriptedWacli(t, result)
 	w := New("acct-a", bin, "", "", zap.NewNop())
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	// Only a timeout waits for the clock: under load starting wacli is slow.
+	wait := 30 * time.Second
+	if result == commstest.SendTimeout {
+		wait = 300 * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	return w.Send(ctx, "15550009999@s.whatsapp.net", "hello")
 }
@@ -51,12 +56,13 @@ func (*wacliProvider) SendChannel(t *testing.T) (comms.Channel, func() int) {
 	}
 }
 
-// wacli's own store being busy is a passing refusal: the send was not made,
-// and it is tried again shortly, not given up for good.
-func TestABusyWacliStoreIsRetried(t *testing.T) {
+// wacli's store being busy can come after WhatsApp took the message (wacli
+// stores it after sending), so the outcome is unknown: neither retried nor
+// given up.
+func TestABusyWacliStoreIsAnUnknownOutcome(t *testing.T) {
 	err := sendFailure(context.Background(), "send", "database is locked", errors.New("exit status 1"))
 	var limited comms.ErrRateLimited
-	if !errors.As(err, &limited) || errors.Is(err, comms.ErrRejected) {
-		t.Fatalf("got %v, want ErrRateLimited, not ErrRejected", err)
+	if !errors.Is(err, comms.ErrUnknownOutcome) || errors.As(err, &limited) || errors.Is(err, comms.ErrRejected) {
+		t.Fatalf("got %v, want ErrUnknownOutcome only", err)
 	}
 }

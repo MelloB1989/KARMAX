@@ -12,6 +12,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/policy"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
@@ -336,7 +337,7 @@ func TestMirrorSendIsNotEchoedBackToTheApp(t *testing.T) {
 }
 
 func TestProposalDecideGateAndExecution(t *testing.T) {
-	isOp := func(_, chat string) bool { return chat == "op" }
+	isOp := func(evt bus.Event) bool { return identity.FromOperator(evt, evt.Payload["channel_id"] == "op", nil) }
 	mk := func(kind bus.EventKind, chat string) bus.Event {
 		return bus.NewEvent(kind, "a", map[string]any{"channel_id": chat})
 	}

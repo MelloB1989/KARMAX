@@ -145,6 +145,10 @@ type wacliMessage struct {
 	MentionCount int `json:"mention_count"`
 	// FileName names a media message's file.
 	FileName string `json:"file_name"`
+	// EditOf and RevokeOf name the message an edit replaces or a "delete for
+	// everyone" takes back, when wacli says (message_type edit or revoke).
+	EditOf   string `json:"edit_of"`
+	RevokeOf string `json:"revoke_of"`
 }
 
 // WhatsAppChannel implements comms.Channel for WhatsApp via the local wacli
@@ -296,8 +300,9 @@ func (w *WhatsAppChannel) speakerOf(chatJID string, isGroup bool, senderJID stri
 	w.mu.RLock()
 	dir, names := w.who, w.names
 	w.mu.RUnlock()
-	if !isGroup {
-		// Learns only when chatJID is one of the operator's own accounts.
+	if !isGroup && w.webhookSecret != "" {
+		// Learns only when chatJID is one of the operator's own accounts, and
+		// only from a signed post: anybody could write an unsigned one.
 		dir.LearnAlias(chatJID, senderJID)
 	}
 	role := dir.RoleOf(senderJID)
@@ -367,6 +372,10 @@ func (w *WhatsAppChannel) HandleWebhook(rw http.ResponseWriter, r *http.Request)
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
 		http.Error(rw, "read body", http.StatusBadRequest)
+		return
+	}
+	if w.webhookSecret == "" && comms.RequireToken() {
+		http.Error(rw, "no webhook secret is configured for this channel", http.StatusUnauthorized)
 		return
 	}
 	if w.webhookSecret != "" && !verifyWacliSignature(body, w.webhookSecret, r.Header.Get("X-WACLI-Signature")) {
@@ -493,6 +502,15 @@ func (w *WhatsAppChannel) routeEventDone(env wacliWebhookEnvelope, done func(err
 			body = body + "\n" + marker
 		}
 	}
+	rev, isRevision := whatsappRevision(chatJID, msg)
+	if isRevision {
+		if !comms.Revisions() {
+			return routeDropped // as before the switch: not a new message
+		}
+		if rev.Kind == comms.RevisionDeleted {
+			body = "(deleted)"
+		}
+	}
 	if body == "" {
 		return routeDropped // truly empty / non-actionable (reaction, protocol message)
 	}
@@ -555,8 +573,16 @@ func (w *WhatsAppChannel) routeEventDone(env wacliWebhookEnvelope, done func(err
 			"mention_count":     msg.MentionCount,
 		},
 		Timestamp: ts,
+		// Unsigned, the body is whatever the caller wrote.
+		SenderUnverified: w.webhookSecret == "",
 	}
 	who.metadata(cm.Metadata)
+	if isRevision {
+		cm.Revision = rev
+		cm.Metadata["revision_of_id"] = firstNonEmpty(msg.EditOf, msg.RevokeOf)
+		// Only a signed webhook vouches for who edited or deleted.
+		cm.SenderUnverified = w.webhookSecret == ""
+	}
 
 	cm.Done = done
 
@@ -803,9 +829,6 @@ const bridgeRetryAfter = 30 * time.Second
 // ErrUnknownOutcome, never to be sent again blindly. A bridge not connected to
 // WhatsApp sent nothing: ErrRateLimited, try later. Anything wacli refused in
 // its own words: ErrRejected.
-// lockedRetryAfter is how long to wait when wacli's store was busy.
-const lockedRetryAfter = 5 * time.Second
-
 func sendFailure(ctx context.Context, what, reason string, err error) error {
 	switch {
 	case ctx.Err() != nil:
@@ -813,9 +836,9 @@ func sendFailure(ctx context.Context, what, reason string, err error) error {
 	case bridgeNotReady(reason):
 		return fmt.Errorf("%s: %s: %w", what, reason, comms.ErrRateLimited{After: bridgeRetryAfter})
 	case strings.Contains(strings.ToLower(reason), "database is locked"):
-		// wacli's own store was busy: the send was not made, and the same
-		// send shortly after goes through.
-		return fmt.Errorf("%s: %s: %w", what, reason, comms.ErrRateLimited{After: lockedRetryAfter})
+		// wacli's own store was busy, which can be after WhatsApp took the
+		// message (wacli stores it after sending): whether it went is unknown.
+		return fmt.Errorf("%s: %s: %w: %w", what, reason, comms.ErrUnknownOutcome, err)
 	case reason != "":
 		return fmt.Errorf("%s: %s: %w", what, reason, comms.ErrRejected)
 	}
@@ -1070,8 +1093,10 @@ func (w *WhatsAppChannel) routeIncomingCall(env wacliWebhookEnvelope) {
 		SenderID:    normalizeJID(peer),
 		SenderName:  who,
 		Content:     body,
-		Direction:   comms.Inbound,
-		Timestamp:   time.Now(),
+		// As for a message: unsigned, anybody could have written it.
+		SenderUnverified: w.webhookSecret == "",
+		Direction:        comms.Inbound,
+		Timestamp:        time.Now(),
 		Metadata: map[string]any{
 			"call_id":   call.CallID,
 			"is_call":   true,
@@ -1086,4 +1111,16 @@ func (w *WhatsAppChannel) routeIncomingCall(env wacliWebhookEnvelope) {
 	default:
 		w.log.Warn("dropped an incoming call: the inbox is full", zap.String("peer", peer))
 	}
+}
+
+// whatsappRevision reads an edit or a "delete for everyone" from wacli's
+// message, naming the original as messageKey does.
+func whatsappRevision(chatJID string, msg wacliMessage) (comms.Revision, bool) {
+	switch {
+	case strings.TrimSpace(msg.EditOf) != "":
+		return comms.Revision{Kind: comms.RevisionEdited, Of: messageKey(chatJID, msg.EditOf)}, true
+	case strings.TrimSpace(msg.RevokeOf) != "":
+		return comms.Revision{Kind: comms.RevisionDeleted, Of: messageKey(chatJID, msg.RevokeOf)}, true
+	}
+	return comms.Revision{}, false
 }

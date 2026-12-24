@@ -57,6 +57,7 @@ type Directory struct {
 	mu       sync.RWMutex
 	name     string
 	operator map[string]bool // bare id -> true
+	groups   map[string]bool // those of operator that are groups, so nobody's own
 	opShown  []string        // operator accounts as shown to a model
 	linked   map[string]bool
 	lkShown  []string
@@ -69,6 +70,7 @@ func New(name string, accounts []string) *Directory {
 	d := &Directory{
 		name:     strings.TrimSpace(name),
 		operator: map[string]bool{},
+		groups:   map[string]bool{},
 		linked:   map[string]bool{},
 	}
 	for _, a := range accounts {
@@ -119,6 +121,9 @@ func (d *Directory) addOperator(id string) bool {
 		return false
 	}
 	d.operator[b] = true
+	if isWhatsAppGroup(id) {
+		d.groups[b] = true
+	}
 	d.opShown = append(d.opShown, shown(id))
 	return true
 }
