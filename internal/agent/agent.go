@@ -40,7 +40,13 @@ type Agent struct {
 	mcpTools []tools.Tool
 	// boxes routes events to one worker per conversation: ordered within a
 	// chat, concurrent across chats. See mailbox.go.
-	boxes  *mailboxes
+	boxes *mailboxes
+	// lanes take the mailboxes' place when KARMAX_COALESCE is set, and itemFor
+	// names the item an event is about. See lanes.go.
+	lanes    *lanes
+	itemFor  func(context.Context, bus.Event) string
+	laneDeps laneDeps
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	mu     sync.RWMutex
@@ -219,6 +225,7 @@ func (a *Agent) SetCommsChannels(channels []CommsChannelInfo) {
 }
 
 func (a *Agent) Start(ctx context.Context) error {
+	a.settleLanes()
 	a.mu.Lock()
 	if a.status == StatusRunning {
 		a.mu.Unlock()
@@ -230,19 +237,22 @@ func (a *Agent) Start(ctx context.Context) error {
 	// Built before run() so an event arriving between Start and the goroutine
 	// scheduling has somewhere to go.
 	a.boxes = newMailboxes(a.ctx, a.log, a.handleOne)
+	a.lanes = a.openLanes()
 	a.startedAt = time.Now()
 	a.status = StatusRunning
 	a.paused = false
 	a.errorStreak = 0
 	a.restartPending = false
+	started := a.ctx // a restart replaces a.ctx, perhaps before run gets to read it
 	a.mu.Unlock()
 
 	// Initialize multi-model architecture
 	if err := a.initModels(); err != nil {
 		a.log.Error("failed to initialize models, falling back to legacy mode", zap.Error(err))
 	}
+	a.loadLanes()
 
-	go a.run()
+	go a.run(started)
 
 	a.bus.Publish(bus.NewEvent(bus.EventAgentStarted, a.def.ID, map[string]any{
 		"name": a.def.Name,
@@ -858,6 +868,9 @@ func (a *Agent) Stop() error {
 	a.mu.Unlock()
 
 	a.cancel()
+	if l := a.laneSet(); l != nil {
+		l.close()
+	}
 
 	// Wait briefly for goroutine to exit
 	time.Sleep(100 * time.Millisecond)
@@ -885,13 +898,17 @@ func (a *Agent) Pause() error {
 
 func (a *Agent) Resume() error {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-
 	if a.status != StatusPaused {
+		a.mu.Unlock()
 		return fmt.Errorf("agent %s not paused", a.def.ID)
 	}
 	a.paused = false
 	a.status = StatusRunning
+	l := a.lanes
+	a.mu.Unlock()
+	if l != nil {
+		l.pump()
+	}
 	return nil
 }
 
@@ -899,8 +916,11 @@ func (a *Agent) Resume() error {
 // dropped, so the event log retries rather than losing it.
 func (a *Agent) Send(e bus.Event) error {
 	a.mu.RLock()
-	boxes := a.boxes
+	boxes, l := a.boxes, a.lanes
 	a.mu.RUnlock()
+	if l != nil {
+		return l.accept(e)
+	}
 	if boxes == nil {
 		return fmt.Errorf("agent %s is not running", a.def.ID)
 	}
@@ -946,10 +966,10 @@ func (a *Agent) Def() AgentDef {
 	return a.def
 }
 
-func (a *Agent) run() {
+func (a *Agent) run(ctx context.Context) {
 	a.log.Info("agent started", zap.String("model", a.def.Model), zap.String("provider", a.def.Provider))
 	// The mailbox workers do the work; this only holds the agent's lifetime.
-	<-a.ctx.Done()
+	<-ctx.Done()
 }
 
 // handleOne processes a single event on its conversation's worker.
@@ -959,17 +979,9 @@ func (a *Agent) run() {
 func (a *Agent) handleOne(evt bus.Event) {
 	defer func() {
 		if r := recover(); r != nil {
-			a.log.Error("panic while handling an event",
-				zap.String("kind", string(evt.Kind)), zap.Any("panic", r))
-			a.mu.Lock()
-			a.lastErr = fmt.Errorf("panic: %v", r)
-			a.mu.Unlock()
-			_ = a.bus.Publish(bus.NewEvent(bus.EventAgentFailed, a.def.ID, map[string]any{
-				"error": fmt.Sprintf("%v", r),
-			}))
 			// A panicking turn is over, not running. Left open, the next restart
 			// would resume it and panic again.
-			a.finishTurn(evt, store.TurnFailed, fmt.Sprintf("panic: %v", r))
+			a.finishTurn(evt, store.TurnFailed, a.panicked(evt, r).Error())
 		}
 	}()
 
@@ -1000,26 +1012,46 @@ func (a *Agent) handleOne(evt bus.Event) {
 	started := time.Now()
 	if err := a.handleEvent(evt); err != nil {
 		a.finishTurn(evt, store.TurnFailed, err.Error())
-		streak := a.recordEventError(err)
-		a.log.Error("event handling failed", zap.Error(err))
-		a.afterFailedTurn(evt, started, err)
-		_ = a.bus.Publish(bus.NewEvent(bus.EventAgentFailed, a.def.ID, map[string]any{
-			"error":              err.Error(),
-			"consecutive_errors": streak,
-		}))
-		// One alert per restart, not one per error: the streak keeps climbing
-		// while a restart is in flight, and each of those errors used to publish
-		// its own identical critical.
-		if streak >= 3 && a.triggerCleanRestart(err) {
-			a.publishCritical("agent error streak reached restart threshold", map[string]any{
-				"error":              err.Error(),
-				"consecutive_errors": streak,
-			})
-		}
+		a.turnFailed(turnInput{events: []bus.Event{evt}}, evt, started, err)
 		return
 	}
 	a.finishTurn(evt, store.TurnOK, "")
 	a.resetEventErrors()
+}
+
+// panicked records a panic while an event was handled.
+func (a *Agent) panicked(evt bus.Event, r any) error {
+	a.log.Error("panic while handling an event",
+		zap.String("kind", string(evt.Kind)), zap.Any("panic", r))
+	err := fmt.Errorf("panic: %v", r)
+	a.mu.Lock()
+	a.lastErr = err
+	a.mu.Unlock()
+	_ = a.bus.Publish(bus.NewEvent(bus.EventAgentFailed, a.def.ID, map[string]any{
+		"error": fmt.Sprintf("%v", r),
+	}))
+	return err
+}
+
+// turnFailed tells whoever should know that a turn ended in an error. evt is
+// the event it answered.
+func (a *Agent) turnFailed(in turnInput, evt bus.Event, started time.Time, err error) {
+	streak := a.recordEventError(err)
+	a.log.Error("event handling failed", zap.Error(err))
+	a.afterFailedTurn(in, evt, started, err)
+	_ = a.bus.Publish(bus.NewEvent(bus.EventAgentFailed, a.def.ID, map[string]any{
+		"error":              err.Error(),
+		"consecutive_errors": streak,
+	}))
+	// One alert per restart, not one per error: the streak keeps climbing
+	// while a restart is in flight, and each of those errors used to publish
+	// its own identical critical.
+	if streak >= 3 && a.triggerCleanRestart(err) {
+		a.publishCritical("agent error streak reached restart threshold", map[string]any{
+			"error":              err.Error(),
+			"consecutive_errors": streak,
+		})
+	}
 }
 
 // finishTurn closes this event's journal row. Best-effort: a turn that ran but
@@ -1069,7 +1101,7 @@ func (a *Agent) lentTools(evt bus.Event) []tools.Tool {
 // long for the chat's turn, or the caller gave up — is tried once more, and if
 // that is stopped too the operator is told it was not sent: a reply is never
 // dropped without a word.
-func (a *Agent) deliverFallbackReply(channelID, target, reply string) {
+func (a *Agent) deliverFallbackReply(channelID, target, reply string) (sent bool) {
 	err := a.commsSend(channelID, target, reply)
 	var stopped *comms.StoppedError
 	if errors.As(err, &stopped) && (a.ctx == nil || a.ctx.Err() == nil) {
@@ -1080,16 +1112,24 @@ func (a *Agent) deliverFallbackReply(channelID, target, reply string) {
 	if err == nil {
 		a.log.Info("delivered reply (model did not call comms.send)",
 			zap.String("channel", channelID), zap.Int("len", len(reply)))
-		return
+		return true
 	}
 	a.log.Warn("fallback auto-reply failed", zap.String("channel", channelID), zap.Error(err))
 	if errors.As(err, &stopped) {
 		a.sendReport(fmt.Sprintf("I did not manage to send my reply to %s (%v). It was: %q",
 			shortTarget(target), err, truncateAction(reply)))
 	}
+	return false
 }
 
 func (a *Agent) handleEvent(evt bus.Event) error {
+	return a.handleTurn(turnInput{events: []bus.Event{evt}})
+}
+
+// handleTurn is one turn over one event, or over everything a lane had
+// waiting. Of several, evt is the one the turn answers (turnInput.lead).
+func (a *Agent) handleTurn(in turnInput) error {
+	evt := in.lead()
 	// Harness loops (e.g. tech-news) run their prompt directly through a coding
 	// harness and ingest the result, bypassing the main model entirely — so they
 	// keep working even when the main model is rate-limited.
@@ -1136,6 +1176,11 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 
 	// Build user prompt from event and context
 	userPrompt := buildPromptFromEvent(evt, recentMem)
+	if len(in.events) > 1 {
+		userPrompt = batchPrompt(in.events, recentMem)
+		a.noteAccounts(in.events)
+	}
+	userPrompt += redeliveredNote(in.batch)
 
 	// Inject coding session context
 	sessionCtx := a.buildSessionContext()
@@ -1165,6 +1210,13 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 		// second because that is the resolution the store records at, and a
 		// finer mark would place an in-turn send before the turn began.
 		turnStart := time.Now().Truncate(time.Second)
+		// That second may also hold the answer of the turn before, sent as this
+		// one began. What the chat already had is not this turn's.
+		var before map[string]bool
+		if evt.Kind == bus.EventCommsMessage {
+			chat, _ := evt.Payload["channel_id"].(string)
+			before = a.sentTo(chat)
+		}
 		// Acknowledge slow turns: if we're still thinking after a few seconds,
 		// send a lightweight "on it" to the originating chat so the operator
 		// knows the message landed and isn't dropped (high-effort turns take a
@@ -1178,11 +1230,11 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 			// spending a turn's whole budget finding out it does not fit.
 			if s := screeningOf(evt); s.Screened && s.Effort == effortHeavy {
 				if res, ok := a.handOff(a.ctx, req, dynamicCtx, nil, nil, "the screen judged it heavy work"); ok {
-					return a.afterHandOff(evt, userPrompt, turnStart, res)
+					return a.afterHandOff(in, evt, userPrompt, turnStart, res)
 				}
 			}
 		}
-		ackCancel := a.startAckWatchdog(evt)
+		ackCancel := a.ackFor(in, evt)
 		// Bound the model call: a hung/slow provider must never wedge the single
 		// inbox worker forever (that silently deafens the whole agent). On
 		// timeout the turn fails and the loop moves on to the next message.
@@ -1190,6 +1242,7 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 		// configured turn timeout, and a shorter one here cut off turns it was
 		// still entitled to finish.
 		brain := a.brainFor(evt)
+		defer a.takeSession(in, brain)()
 		turnCtx, turnCancel := context.WithTimeout(a.ctx, turnBudget(brain))
 		// Mark whose behalf this turn acts on, for connectors that authenticate
 		// as an individual rather than as the install. Established from WHO SENT
@@ -1197,20 +1250,26 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 		// argument, or the model could choose whose mailbox it reads.
 		turnCtx = connectorkit.WithActor(turnCtx, a.actingMember(evt))
 		turnCtx = memory.WithSource(turnCtx, a.memorySource(evt))
+		if in.batch != nil {
+			// A lane turn's sends are looked up under its own id, which a
+			// restart keeps; its lead event may be another one by then.
+			turnCtx = comms.WithTurn(turnCtx, in.batch.id)
+		}
 		turnCtx = turnScoped(turnCtx, evt)
-		lent := a.lentTools(evt)
+		lent := a.lentToolsAll(evt, in.events)
 		// With the call, not parked on the brain: other conversations share it.
 		turnCtx = WithTurnContext(turnCtx, dynamicCtx)
 		// If the session finishes this turn after the call gives up on it,
 		// the rest comes back to this conversation (latereply.go).
 		var answered atomic.Bool
-		late := a.lateReplyFor(evt, turnStart, userPrompt, answered.Load)
+		late := a.lateReplyFor(evt, turnStart, userPrompt, answered.Load, before)
 		if req != nil {
 			// The rest of a turn a task took over belongs to the task.
 			late = a.requestLate(req, late)
 			turnCtx = WithRequest(turnCtx, req)
 		}
 		turnCtx = WithLateReply(turnCtx, late)
+		turnCtx = a.laneContext(turnCtx, in.batch)
 		response, toolCalls, err := brain.ProcessMessageWithheld(turnCtx, userPrompt, lent, nil)
 		answered.Store(err == nil)
 		turnCancel()
@@ -1220,7 +1279,7 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 			// it continues as a task, and the operator is told it is underway.
 			if req != nil && unfinished(err) {
 				if res, ok := a.handOff(a.ctx, req, dynamicCtx, toolCalls, err, "out of time: "+rootCause(err)); ok {
-					return a.afterHandOff(evt, userPrompt, turnStart, res)
+					return a.afterHandOff(in, evt, userPrompt, turnStart, res)
 				}
 			}
 			// With what it had already done, so the operator is told that
@@ -1247,7 +1306,7 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 				"1. ACTUALLY DO IT — call the correct tool this turn (comms.send / reminder.add / scheduler.add / claude_code.call / etc.). Delegate to claude_code if it needs the shell, files, or research.\n" +
 				"2. If you literally CANNOT (you're missing information — e.g. you don't have the credentials/file/detail it needs), say so plainly in ONE sentence and ask the one specific thing you need. Never a vague \"standing by\".\n" +
 				"Do not just acknowledge again. Act or state the blocker."
-			rctx, rcancel := context.WithTimeout(a.ctx, turnBudget(brain))
+			rctx, rcancel := context.WithTimeout(a.laneContext(a.ctx, in.batch), turnBudget(brain))
 			resp2, tc2, err2 := brain.ProcessMessageWithheld(rctx, nudge, nil, nil)
 			rcancel()
 			if err2 == nil && strings.TrimSpace(resp2) != "" {
@@ -1255,6 +1314,7 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 				toolCalls = tc2
 			}
 		}
+		a.leaveSession(in.batch)
 
 		// Log response length for diagnostics
 		a.log.Debug("LLM response received",
@@ -1298,20 +1358,20 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 			// command, a delegated session. Reading the turn's tool names alone
 			// missed the shell ones and sent the model's narration of a reply as
 			// a second message right behind the reply itself.
-			alreadyAnswered := a.repliedDuringTurn(target, turnStart)
+			alreadyAnswered := a.repliedSince(target, turnStart, before)
 			if alreadyAnswered {
 				a.log.Info("chat already answered this turn; withholding the final text",
 					zap.String("target", target), zap.Int("len", len(response)))
 			}
 			reply := strings.TrimSpace(response)
 			if karmaxChannelID != "" && reply != "" && !alreadyAnswered {
-				a.deliverFallbackReply(karmaxChannelID, target, reply)
+				a.answerFrom(in.batch, karmaxChannelID, target, reply)
 			}
 		}
 
 		// Tell the operator what the policy says they hear about: an urgent
 		// event and what was done, and what was sent as them — one message.
-		a.deliverTurnReport(evt, turnStart, response)
+		a.deliverReport(in, evt, turnStart, response)
 
 		// Check if compaction is needed
 		if a.mainSession.NeedsCompaction() && a.summaryModel != nil {
@@ -1349,6 +1409,9 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 			payload["channel_id"] = evt.Payload["channel_id"]
 			payload["karmax_channel_id"] = evt.Payload["karmax_channel_id"]
 		}
+		if len(in.events) > 1 {
+			payload["trigger_events"] = eventIDs(in.events)
+		}
 		a.bus.Publish(bus.NewEvent(bus.EventAgentMessage, a.def.ID, payload))
 
 		a.persistSnapshot()
@@ -1384,12 +1447,12 @@ func (a *Agent) messageRequest(evt bus.Event) *Request {
 // operator was told it is underway (by the hand-off), and the turn is
 // recorded and reported like any other. Its journal row already says
 // handed_off, which the turn finishing does not change.
-func (a *Agent) afterHandOff(evt bus.Event, prompt string, started time.Time, res HandoffResult) error {
+func (a *Agent) afterHandOff(in turnInput, evt bus.Event, prompt string, started time.Time, res HandoffResult) error {
 	a.recordConversation(a.ctx, evt, prompt, res.Ack)
 	a.publish(bus.NewEvent(bus.EventAgentMessage, a.def.ID, map[string]any{
 		"response": res.Ack, "trigger_event": evt.ID, "task_id": res.TaskID, "handed_off": true,
 	}))
-	a.deliverTurnReport(evt, started, "")
+	a.deliverReport(in, evt, started, "")
 	a.persistSnapshot()
 	return nil
 }
@@ -1412,6 +1475,30 @@ const ackMessage = "👀 on it…"
 // every outbound passes through, whichever engine, loop or delegated session
 // produced it.
 func (a *Agent) repliedDuringTurn(target string, since time.Time) bool {
+	return a.repliedSince(target, since, nil)
+}
+
+// sentTo is the ids of the last messages sent to a chat.
+func (a *Agent) sentTo(chat string) map[string]bool {
+	if a.store == nil || chat == "" {
+		return nil
+	}
+	rows, err := a.store.ListChannelMessages(chat, 20)
+	if err != nil {
+		return nil
+	}
+	ids := map[string]bool{}
+	for _, r := range rows {
+		if strings.EqualFold(r.Direction, "outbound") {
+			ids[r.ID] = true
+		}
+	}
+	return ids
+}
+
+// repliedSince is repliedDuringTurn, leaving out messages known to be older
+// than the turn: the record's times are kept to the second.
+func (a *Agent) repliedSince(target string, since time.Time, older map[string]bool) bool {
 	if a.store == nil || target == "" {
 		return false
 	}
@@ -1426,7 +1513,7 @@ func (a *Agent) repliedDuringTurn(target string, since time.Time) bool {
 		if !strings.EqualFold(r.Direction, "outbound") {
 			continue
 		}
-		if r.CreatedAt.Before(since) {
+		if r.CreatedAt.Before(since) || older[r.ID] {
 			continue
 		}
 		if strings.TrimSpace(r.Content) == ackMessage {
@@ -1592,6 +1679,8 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	}
 
 	brain := a.thinkingBrain()
+	ctx, leave := a.enterSession(ctx, req, brain)
+	defer leave()
 	// With the call, not parked on the brain: other conversations share it.
 	response, toolCalls, err := brain.ProcessMessageWithheld(WithTurnContext(ctx, dynamicCtx), text, lent, withhold)
 	if err != nil {
@@ -1691,7 +1780,7 @@ func (a *Agent) ExecuteTool(ctx context.Context, name string, input map[string]a
 				"input":  input,
 				"source": "api",
 			}))
-			return t.Execute(ctx, input)
+			return a.executeRecorded(ctx, t, input)
 		}
 	}
 	return tools.ToolResult{}, fmt.Errorf("unknown tool: %s", name)
@@ -2305,6 +2394,7 @@ func (a *Agent) SetHarnessBrain(b Brain) {
 	a.mu.Lock()
 	a.harnessBrain = b
 	a.mu.Unlock()
+	a.releaseLanes()
 }
 
 // thinkingBrain is the engine for this turn: the harness when one is wired,

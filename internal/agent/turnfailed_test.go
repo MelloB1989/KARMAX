@@ -213,7 +213,7 @@ func TestWhatAFailedEventTurnSentIsStillReported(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	a.afterFailedTurn(accountEvent(false), started, errors.New("harness turn timed out after 3m0s"))
+	a.afterFailedTurn(turnInput{events: []bus.Event{accountEvent(false)}}, accountEvent(false), started, errors.New("harness turn timed out after 3m0s"))
 
 	if len(reports) != 1 || !strings.Contains(reports[0], "GitHub as octo-work") {
 		t.Errorf("reports = %v, want the review listed", reports)

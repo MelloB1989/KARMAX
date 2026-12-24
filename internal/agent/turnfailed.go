@@ -35,9 +35,9 @@ func (f *turnFailure) Unwrap() error { return f.err }
 // afterFailedTurn is what a failed turn still owes the operator: an answer in
 // their own chat saying what happened, and, for any turn, the policy's report
 // of what it sent as them before it failed.
-func (a *Agent) afterFailedTurn(evt bus.Event, started time.Time, cause error) {
+func (a *Agent) afterFailedTurn(in turnInput, evt bus.Event, started time.Time, cause error) {
 	a.tellOperatorTurnFailed(evt, started, cause)
-	a.deliverTurnReport(evt, started.Truncate(time.Second), "")
+	a.deliverReport(in, evt, started.Truncate(time.Second), "")
 }
 
 // tellOperatorTurnFailed answers an operator message whose turn failed. A

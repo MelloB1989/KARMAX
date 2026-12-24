@@ -1973,17 +1973,32 @@ func unconfiguredChannel(log *zap.Logger, id, kind string, tokens ...string) boo
 //
 // Only chat-shaped turns can be judged this way. A scheduled job or a timer
 // has no chat to check, and those are safe to retry — nobody has heard them.
+//
+// The row is written when the message arrives, and a chat's messages are
+// answered one at a time: what was said while an earlier one was still open
+// answered that one.
 func (rt *KarmaxRuntime) turnAlreadySpoke(t store.AgentTurn) bool {
 	if t.EventKind != string(bus.EventCommsMessage) {
 		return false
 	}
-	var evt bus.Event
-	if json.Unmarshal([]byte(t.EventJSON), &evt) != nil {
+	chatID := chatOfTurn(t)
+	if chatID == "" {
 		return false
 	}
-	chatID, _ := evt.Payload["channel_id"].(string)
-	if strings.TrimSpace(chatID) == "" {
-		return false
+	// Messages are recorded to the second.
+	since := t.StartedAt.Truncate(time.Second)
+	earlier, err := rt.store.TurnsOpenWhen(t)
+	if err != nil {
+		rt.log.Warn("could not tell what an interrupted turn had waited for", zap.String("event", t.EventID), zap.Error(err))
+	}
+	for _, o := range earlier {
+		if chatOfTurn(o) != chatID {
+			continue
+		}
+		// The second it ended in is its own: its answer was the last thing it did.
+		if end := o.FinishedAt.Truncate(time.Second).Add(time.Second); end.After(since) {
+			since = end
+		}
 	}
 	msgs, err := rt.store.ListChannelMessages(chatID, 20)
 	if err != nil {
@@ -1995,12 +2010,22 @@ func (rt *KarmaxRuntime) turnAlreadySpoke(t store.AgentTurn) bool {
 		// Only an answer counts. The slow-turn "on it" goes out six seconds
 		// into every long turn, and counting it as the reply left a request
 		// the daemon died during unanswered for good.
-		if m.Direction == string(comms.Outbound) && !m.CreatedAt.Before(t.StartedAt) &&
+		if m.Direction == string(comms.Outbound) && !m.CreatedAt.Before(since) &&
 			comms.IsAnswerProducer(m.SenderID) {
 			return true
 		}
 	}
 	return false
+}
+
+// chatOfTurn is the chat a journalled message came from.
+func chatOfTurn(t store.AgentTurn) string {
+	var evt bus.Event
+	if json.Unmarshal([]byte(t.EventJSON), &evt) != nil {
+		return ""
+	}
+	id, _ := evt.Payload["channel_id"].(string)
+	return strings.TrimSpace(id)
 }
 
 // voiceFallbackDefs converts the configured call fallbacks.

@@ -46,8 +46,9 @@ const lateHeader = "Finished late — "
 // deliverLateReply takes the rest of a turn for evt, begun at started, that
 // finished after the agent stopped waiting for it, to where the turn's answer
 // would have gone. answered: the turn was answered anyway (the fallback took
-// it), so this is not a second answer — only what it sent is reported.
-func (a *Agent) deliverLateReply(evt bus.Event, started time.Time, prompt string, t HarnessTurn, answered bool) {
+// it), so this is not a second answer — only what it sent is reported. older is
+// what the chat had been sent before the turn.
+func (a *Agent) deliverLateReply(evt bus.Event, started time.Time, prompt string, t HarnessTurn, answered bool, older map[string]bool) {
 	text := strings.TrimSpace(cleanOutboundResponse(t.Text))
 	a.log.Info("a turn finished after its caller gave up; delivering it to its conversation",
 		zap.String("event", evt.ID), zap.String("kind", string(evt.Kind)),
@@ -68,7 +69,7 @@ func (a *Agent) deliverLateReply(evt bus.Event, started time.Time, prompt string
 	if evt.Kind == bus.EventCommsMessage && a.commsSend != nil && text != "" {
 		channelID, _ := evt.Payload["karmax_channel_id"].(string)
 		target, _ := evt.Payload["channel_id"].(string)
-		if channelID != "" && !a.repliedDuringTurn(target, started) {
+		if channelID != "" && !a.repliedSince(target, started, older) {
 			if err := a.commsSend(channelID, target, text); err != nil {
 				a.log.Warn("could not deliver a late reply", zap.String("channel", channelID), zap.Error(err))
 			}
@@ -95,8 +96,8 @@ func (a *Agent) publish(e bus.Event) {
 // lateReplyFor is the handler a turn for evt hands its harness call.
 // answered reports, when the rest arrives, whether the turn was answered
 // anyway.
-func (a *Agent) lateReplyFor(evt bus.Event, started time.Time, prompt string, answered func() bool) func(HarnessTurn) {
-	return func(t HarnessTurn) { a.deliverLateReply(evt, started, prompt, t, answered()) }
+func (a *Agent) lateReplyFor(evt bus.Event, started time.Time, prompt string, answered func() bool, older map[string]bool) func(HarnessTurn) {
+	return func(t HarnessTurn) { a.deliverLateReply(evt, started, prompt, t, answered(), older) }
 }
 
 // ReportBackgroundTurn tells the operator, per the policy, about a turn this
