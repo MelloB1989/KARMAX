@@ -4,7 +4,7 @@ package main
 // number they share, beside look-alikes that must stay apart. Every name is
 // invented. The labels are complete by construction: each event's "same"
 // lists every earlier event of its matter, and a look-alike's is empty, so
-// an "unlabelled" join on this set is a wrong one.
+// a join to an item that holds none of them is a wrong one.
 //
 // Regenerate the files with: go test ./cmd/routecuts -run TestMattersFile -update
 
@@ -329,11 +329,13 @@ func TestRuleFlags(t *testing.T) {
 	if !reflect.DeepEqual(p, workroute.Tuned) {
 		t.Fatalf("without flags the rules are %+v, want Tuned", p)
 	}
-	if err := fs.Parse([]string{"-context", "-chat-text", "-quote-fact", "-sticky", "30m", "-no-ask-system", "-candidates", "6"}); err != nil {
+	if err := fs.Parse([]string{"-context", "-chat-text", "-quote-fact", "-sticky", "30m", "-no-ask-system", "-candidates", "6", "-unsure", "-old"}); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(p, allRules()) {
-		t.Errorf("the flags give %+v, want %+v", p, allRules())
+	want := allRules()
+	want.Unsure, want.UnsureNew, want.UnsureWithin, want.StickyUnsureWords, want.OldAfter = true, workroute.UnsureNew, workroute.UnsureWithin, workroute.StickyUnsureWords, workroute.OldAfter
+	if !reflect.DeepEqual(p, want) {
+		t.Errorf("the flags give %+v, want %+v", p, want)
 	}
 }
 
@@ -374,5 +376,21 @@ func TestARuleFailsWithoutItsField(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "lack "+c.field) {
 			t.Errorf("an event without %s: %v", c.field, err)
 		}
+	}
+}
+
+// How often the place kept for an old matter is used on the made-up set.
+func TestMattersOldPlace(t *testing.T) {
+	p := allRules()
+	p.OldAfter = workroute.OldAfter
+	o := options{events: mattersEvents, labels: mattersLabels, companies: mattersCompanies, policy: p}
+	var out bytes.Buffer
+	if err := run(t.Context(), o, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	// Without a model nothing joins, so every item has one message: the
+	// place is used 9 times, and never for the matter's own item.
+	if !strings.Contains(out.String(), "a place kept for an old matter: 9 times, 0 of them for an item of the label") {
+		t.Errorf("the old place on the made-up set:\n%s", out.String())
 	}
 }

@@ -104,6 +104,11 @@ func TestCuts(t *testing.T) {
 	if _, err := do(model(&calls, 3)); err == nil || calls != 3 {
 		t.Fatalf("%d calls, %v", calls, err)
 	}
+	// Unasked questions are priced at the real mean of those answered.
+	if out, err = do(nil); err != nil {
+		t.Fatal(err)
+	}
+	has("a dry run on two answers", out, "about 210 tokens at 105 each, the mean of the 2 answered ones")
 	calls = 0
 	out, err = do(model(&calls, 0))
 	if err != nil {

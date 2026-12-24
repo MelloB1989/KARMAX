@@ -60,7 +60,28 @@ func ruleFlags(fs *flag.FlagSet, p *workroute.Policy) {
 	fs.DurationVar(&p.Sticky, "sticky", 0, "in one chat, a message goes to the item last on in it within this time (0: off)")
 	fs.BoolVar(&p.NoAskSystem, "no-ask-system", false, "never ask about system events")
 	fs.IntVar(&p.Shortlist, "candidates", workroute.Shortlist, "how many items the question offers")
+	fs.Func("unsure", "not new, not sure which: keep the message on the likeliest item of its chat, unsure; long sticky joins that share no rare word are unsure too", func(string) error {
+		p.Unsure, p.UnsureNew, p.UnsureWithin, p.StickyUnsureWords = true, workroute.UnsureNew, workroute.UnsureWithin, workroute.StickyUnsureWords
+		return nil
+	})
+	fs.Func("old", "keep one place of the shortlist for an old matter the message names", func(string) error {
+		p.OldAfter = workroute.OldAfter
+		return nil
+	})
+	boolFlag(fs, "unsure", "old")
 }
+
+// boolFlag lets the named Func flags be given without a value.
+func boolFlag(fs *flag.FlagSet, names ...string) {
+	for _, n := range names {
+		f := fs.Lookup(n)
+		f.Value = boolValue{f.Value}
+	}
+}
+
+type boolValue struct{ flag.Value }
+
+func (boolValue) IsBoolFlag() bool { return true }
 
 func main() {
 	o := options{policy: workroute.Tuned}
@@ -190,7 +211,11 @@ type book struct {
 	paid     int
 	tokens   int64
 	unasked  int
-	estimate int64
+	estimate int64 // by length, of the questions not asked
+	// Of the questions answered, from the cache or paid for: how many, and
+	// the tokens they really took.
+	answered   int
+	realTokens int64
 }
 
 type entry struct {
@@ -251,6 +276,8 @@ func (b *book) decide(ctx context.Context, state any, qs loopkit.Questions) (*lo
 	switch size := int64(float64(len(body)) / charsPerToken); {
 	case res != nil:
 		b.kept++
+		b.answered++
+		b.realTokens += int64(res.Usage.InputTokens + res.Usage.OutputTokens)
 	case b.ask == nil:
 		b.unasked++
 		b.estimate += size
@@ -274,6 +301,8 @@ func (b *book) decide(ctx context.Context, state any, qs loopkit.Questions) (*lo
 		}
 		b.paid++
 		b.tokens += int64(res.Usage.InputTokens + res.Usage.OutputTokens)
+		b.answered++
+		b.realTokens += int64(res.Usage.InputTokens + res.Usage.OutputTokens)
 		b.answers[key] = res
 		line, err := json.Marshal(entry{key, res})
 		if err == nil {
@@ -294,8 +323,15 @@ func (b *book) decide(ctx context.Context, state any, qs loopkit.Questions) (*lo
 
 func (b *book) print(w io.Writer) {
 	fmt.Fprintf(w, "\n%d answers from the cache, %d calls paid for, %d tokens\n", b.kept, b.paid, b.tokens)
-	if b.unasked > 0 {
-		fmt.Fprintf(w, "NOT asked: %d questions, at most about %d tokens. The figures above are those of a model that never answers. Add -pay to ask.\n", b.unasked, b.estimate)
+	switch {
+	case b.unasked > 0 && b.answered > 0:
+		mean := b.realTokens / int64(b.answered)
+		fmt.Fprintf(w, "NOT asked: %d questions, about %d tokens at %d each, the mean of the %d answered ones. The figures above are those of a model that does not answer them. Add -pay to ask.\n",
+			b.unasked, mean*int64(b.unasked), mean, b.answered)
+	case b.unasked > 0:
+		// A model that never answers leaves every item with one message, so
+		// these questions are shorter than real ones.
+		fmt.Fprintf(w, "NOT asked: %d questions, more than %d tokens: no answered question says how big a real one is. The figures above are those of a model that never answers. Add -pay to ask.\n", b.unasked, b.estimate)
 	}
 }
 
