@@ -1,0 +1,9255 @@
+{
+ "world": "open",
+ "operator": "op",
+ "companies": {
+  "quarry": "Quarry Lane Ceramics",
+  "fern": "Fernhollow Bikes"
+ },
+ "people": [
+  {
+   "handle": "ilse",
+   "name": "Ilse Varga",
+   "company": "quarry"
+  },
+  {
+   "handle": "tomas",
+   "name": "Tomas Brenn",
+   "company": "quarry"
+  },
+  {
+   "handle": "odile",
+   "name": "Odile Marsh",
+   "company": "quarry"
+  },
+  {
+   "handle": "pavel",
+   "name": "Pavel Okon",
+   "company": "quarry"
+  },
+  {
+   "handle": "rhea",
+   "name": "Rhea Lind",
+   "company": "quarry"
+  },
+  {
+   "handle": "joss",
+   "name": "Joss Kettle",
+   "company": "quarry"
+  },
+  {
+   "handle": "mina",
+   "name": "Mina Duarte",
+   "company": "fern"
+  },
+  {
+   "handle": "sefa",
+   "name": "Sefa Holm",
+   "company": "fern"
+  },
+  {
+   "handle": "brook",
+   "name": "Brook Yarrow",
+   "company": "fern"
+  },
+  {
+   "handle": "lenz",
+   "name": "Lenz Coto",
+   "company": "fern"
+  },
+  {
+   "handle": "op",
+   "name": "Nadia Ferro",
+   "company": ""
+  }
+ ],
+ "chats": {
+  "a-team": {
+   "members": [
+    "op",
+    "ilse",
+    "tomas",
+    "odile",
+    "pavel",
+    "rhea",
+    "joss"
+   ],
+   "open_to": "quarry",
+   "boundary": "quarry",
+   "name": "Quarry Lane Ceramics team"
+  },
+  "a-leads": {
+   "members": [
+    "op",
+    "ilse",
+    "tomas",
+    "odile"
+   ],
+   "open_to": "",
+   "boundary": "quarry",
+   "name": "Quarry Lane Ceramics leads"
+  },
+  "b-team": {
+   "members": [
+    "op",
+    "mina",
+    "sefa",
+    "brook",
+    "lenz"
+   ],
+   "open_to": "fern",
+   "boundary": "fern",
+   "name": "Fernhollow Bikes team"
+  },
+  "op": {
+   "members": [
+    "op"
+   ],
+   "open_to": "",
+   "boundary": "",
+   "name": "the operator's own notes"
+  },
+  "suppliers": {
+   "members": [
+    "op",
+    "ilse",
+    "gus",
+    "wren"
+   ],
+   "open_to": "",
+   "boundary": "quarry",
+   "name": "supplier chat"
+  },
+  "dm-ilse": {
+   "members": [
+    "op",
+    "ilse"
+   ],
+   "open_to": "",
+   "boundary": "quarry",
+   "name": "direct chat with ilse",
+   "direct": true
+  },
+  "dm-tomas": {
+   "members": [
+    "op",
+    "tomas"
+   ],
+   "open_to": "",
+   "boundary": "quarry",
+   "name": "direct chat with tomas",
+   "direct": true
+  },
+  "dm-odile": {
+   "members": [
+    "op",
+    "odile"
+   ],
+   "open_to": "",
+   "boundary": "quarry",
+   "name": "direct chat with odile",
+   "direct": true
+  },
+  "dm-pavel": {
+   "members": [
+    "op",
+    "pavel"
+   ],
+   "open_to": "",
+   "boundary": "quarry",
+   "name": "direct chat with pavel",
+   "direct": true
+  },
+  "dm-rhea": {
+   "members": [
+    "op",
+    "rhea"
+   ],
+   "open_to": "",
+   "boundary": "quarry",
+   "name": "direct chat with rhea",
+   "direct": true
+  },
+  "dm-joss": {
+   "members": [
+    "op",
+    "joss"
+   ],
+   "open_to": "",
+   "boundary": "quarry",
+   "name": "direct chat with joss",
+   "direct": true
+  },
+  "dm-mina": {
+   "members": [
+    "op",
+    "mina"
+   ],
+   "open_to": "",
+   "boundary": "fern",
+   "name": "direct chat with mina",
+   "direct": true
+  },
+  "dm-sefa": {
+   "members": [
+    "op",
+    "sefa"
+   ],
+   "open_to": "",
+   "boundary": "fern",
+   "name": "direct chat with sefa",
+   "direct": true
+  },
+  "dm-brook": {
+   "members": [
+    "op",
+    "brook"
+   ],
+   "open_to": "",
+   "boundary": "fern",
+   "name": "direct chat with brook",
+   "direct": true
+  },
+  "dm-lenz": {
+   "members": [
+    "op",
+    "lenz"
+   ],
+   "open_to": "",
+   "boundary": "fern",
+   "name": "direct chat with lenz",
+   "direct": true
+  }
+ },
+ "notes": [
+  {
+   "id": "n113",
+   "at": "2026-03-02T15:19:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n114",
+   "at": "2026-03-02T17:05:00+00:00",
+   "chat": "b-team",
+   "by": "sefa",
+   "text": "All checks green today.",
+   "sentences": [
+    {
+     "text": "All checks green today.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n112",
+   "at": "2026-03-02T17:36:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "Reminder sent to the team about the fire drill.",
+   "sentences": [
+    {
+     "text": "Reminder sent to the team about the fire drill.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n115",
+   "at": "2026-03-03T13:18:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n116",
+   "at": "2026-03-03T13:58:00+00:00",
+   "chat": "b-team",
+   "by": "brook",
+   "text": "Build 324 of the shopfront deployed.",
+   "sentences": [
+    {
+     "text": "Build 324 of the shopfront deployed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n117",
+   "at": "2026-03-03T15:36:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Reminder sent to the team about the fire drill.",
+   "sentences": [
+    {
+     "text": "Reminder sent to the team about the fire drill.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n102",
+   "at": "2026-03-04T09:14:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "For us, the spring launch date is 2026-04-19.",
+   "sentences": [
+    {
+     "text": "For us, the spring launch date is 2026-04-19.",
+     "slot": "two:a:the spring launch",
+     "value": "2026-04-19"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "For us, the spring launch date is 2026-04-19.",
+      "about": "the spring launch",
+      "matter": "date",
+      "value": "2026-04-19",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n119",
+   "at": "2026-03-04T11:05:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Weekly report sent.",
+   "sentences": [
+    {
+     "text": "Weekly report sent.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n118",
+   "at": "2026-03-04T13:14:00+00:00",
+   "chat": "b-team",
+   "by": "lenz",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n120",
+   "at": "2026-03-04T13:43:00+00:00",
+   "chat": "b-team",
+   "by": "mina",
+   "text": "The kiln alarm went off at 03:10 and cleared itself.",
+   "sentences": [
+    {
+     "text": "The kiln alarm went off at 03:10 and cleared itself.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n001",
+   "at": "2026-03-04T14:06:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Notes from today's call. The weekly standup is on Tuesday 09:30. Thanks all.",
+   "sentences": [
+    {
+     "text": "Notes from today's call.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "The weekly standup is on Tuesday 09:30.",
+     "slot": "change:meeting:weekly standup",
+     "value": "Tuesday 09:30"
+    },
+    {
+     "text": "Thanks all.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "The weekly standup is on Tuesday 09:30.",
+      "about": "weekly standup",
+      "matter": "meeting time",
+      "value": "Tuesday 09:30",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "When is the weekly standup?"
+      ],
+      "from": [
+       2
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "small talk"
+     },
+     {
+      "n": 3,
+      "why": "small talk"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n123",
+   "at": "2026-03-05T08:14:00+00:00",
+   "chat": "b-team",
+   "by": "brook",
+   "text": "Build 191 of the shopfront deployed.",
+   "sentences": [
+    {
+     "text": "Build 191 of the shopfront deployed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n122",
+   "at": "2026-03-05T17:11:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "Weekly report sent.",
+   "sentences": [
+    {
+     "text": "Weekly report sent.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n121",
+   "at": "2026-03-05T17:23:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "Weekly report sent.",
+   "sentences": [
+    {
+     "text": "Weekly report sent.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n014",
+   "at": "2026-03-06T09:02:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Larkspur launches on 2026-04-16.",
+   "sentences": [
+    {
+     "text": "Larkspur launches on 2026-04-16.",
+     "slot": "change:launch:Larkspur",
+     "value": "2026-04-16"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Larkspur launches on 2026-04-16.",
+      "about": "Larkspur",
+      "matter": "launch date",
+      "value": "2026-04-16",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "When does Larkspur go live?"
+      ],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n125",
+   "at": "2026-03-06T09:21:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Reviewed and merged the price list change.",
+   "sentences": [
+    {
+     "text": "Reviewed and merged the price list change.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n124",
+   "at": "2026-03-06T14:04:00+00:00",
+   "chat": "b-team",
+   "by": "mina",
+   "text": "Build 681 of the shopfront deployed.",
+   "sentences": [
+    {
+     "text": "Build 681 of the shopfront deployed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n126",
+   "at": "2026-03-07T09:01:00+00:00",
+   "chat": "a-team",
+   "by": "odile",
+   "text": "Reviewed and merged the price list change.",
+   "sentences": [
+    {
+     "text": "Reviewed and merged the price list change.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n016",
+   "at": "2026-03-07T09:08:00+00:00",
+   "chat": "a-team",
+   "by": "odile",
+   "text": "Orders for Marrow & Daughters go out with Haldane Haulage.",
+   "sentences": [
+    {
+     "text": "Orders for Marrow & Daughters go out with Haldane Haulage.",
+     "slot": "change:carrier:Marrow & Daughters",
+     "value": "Haldane Haulage"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Orders for Marrow & Daughters go out with Haldane Haulage.",
+      "about": "Marrow & Daughters",
+      "matter": "carrier",
+      "value": "Haldane Haulage",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "Which courier do we use for Marrow & Daughters?"
+      ],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n003",
+   "at": "2026-03-07T09:36:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "The Tarn budget is EUR 49,000.",
+   "sentences": [
+    {
+     "text": "The Tarn budget is EUR 49,000.",
+     "slot": "change:budget:Tarn",
+     "value": "EUR 49,000"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "The Tarn budget is EUR 49,000.",
+      "about": "Tarn",
+      "matter": "budget",
+      "value": "EUR 49,000",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "How much money do we have for Tarn?"
+      ],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n019",
+   "at": "2026-03-07T13:33:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Quillon launches on 2026-04-21.",
+   "sentences": [
+    {
+     "text": "Quillon launches on 2026-04-21.",
+     "slot": "change:launch:Quillon",
+     "value": "2026-04-21"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Quillon launches on 2026-04-21.",
+      "about": "Quillon",
+      "matter": "launch date",
+      "value": "2026-04-21",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "When does Quillon go live?"
+      ],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n127",
+   "at": "2026-03-07T14:15:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Build 199 of the shopfront deployed.",
+   "sentences": [
+    {
+     "text": "Build 199 of the shopfront deployed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n005",
+   "at": "2026-03-07T15:51:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "The weekly stock count is on Friday 16:00.",
+   "sentences": [
+    {
+     "text": "The weekly stock count is on Friday 16:00.",
+     "slot": "change:meeting:weekly stock count",
+     "value": "Friday 16:00"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "The weekly stock count is on Friday 16:00.",
+      "about": "weekly stock count",
+      "matter": "meeting time",
+      "value": "Friday 16:00",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "When is the weekly stock count?"
+      ],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n048",
+   "at": "2026-03-08T12:31:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "The printer is in the corridor by the stairs.",
+   "sentences": [
+    {
+     "text": "The printer is in the corridor by the stairs.",
+     "slot": "repeat:printer",
+     "value": "the corridor by the stairs"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "The printer is in the corridor by the stairs.",
+      "about": "the office printer",
+      "matter": "location",
+      "value": "the corridor by the stairs",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n129",
+   "at": "2026-03-08T13:43:00+00:00",
+   "chat": "b-team",
+   "by": "brook",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n128",
+   "at": "2026-03-08T13:48:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n099",
+   "at": "2026-03-08T16:39:00+00:00",
+   "chat": "b-team",
+   "by": "brook",
+   "text": "For us, the warehouse address is Marrow Lane 9.",
+   "sentences": [
+    {
+     "text": "For us, the warehouse address is Marrow Lane 9.",
+     "slot": "two:b:the warehouse",
+     "value": "Marrow Lane 9"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "For us, the warehouse address is Marrow Lane 9.",
+      "about": "the warehouse",
+      "matter": "address",
+      "value": "Marrow Lane 9",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n130",
+   "at": "2026-03-09T09:45:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n024",
+   "at": "2026-03-09T13:22:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Notes from today's call. The weekly design review is on Thursday 14:00. Will look again tomorrow.",
+   "sentences": [
+    {
+     "text": "Notes from today's call.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "The weekly design review is on Thursday 14:00.",
+     "slot": "change:meeting:weekly design review",
+     "value": "Thursday 14:00"
+    },
+    {
+     "text": "Will look again tomorrow.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "The weekly design review is on Thursday 14:00.",
+      "about": "weekly design review",
+      "matter": "meeting time",
+      "value": "Thursday 14:00",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "When is the weekly design review?"
+      ],
+      "from": [
+       2
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "small talk"
+     },
+     {
+      "n": 3,
+      "why": "small talk"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n131",
+   "at": "2026-03-09T13:54:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "All checks green today.",
+   "sentences": [
+    {
+     "text": "All checks green today.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n133",
+   "at": "2026-03-10T09:26:00+00:00",
+   "chat": "b-team",
+   "by": "mina",
+   "text": "All checks green today.",
+   "sentences": [
+    {
+     "text": "All checks green today.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n132",
+   "at": "2026-03-10T16:40:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "Weekly report sent.",
+   "sentences": [
+    {
+     "text": "Weekly report sent.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n007",
+   "at": "2026-03-10T17:19:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "Orders for Pinecastle Hotels go out with Ember Logistics.",
+   "sentences": [
+    {
+     "text": "Orders for Pinecastle Hotels go out with Ember Logistics.",
+     "slot": "change:carrier:Pinecastle Hotels",
+     "value": "Ember Logistics"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Orders for Pinecastle Hotels go out with Ember Logistics.",
+      "about": "Pinecastle Hotels",
+      "matter": "carrier",
+      "value": "Ember Logistics",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "Which courier do we use for Pinecastle Hotels?"
+      ],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n136",
+   "at": "2026-03-11T08:30:00+00:00",
+   "chat": "b-team",
+   "by": "brook",
+   "text": "Weekly report sent.",
+   "sentences": [
+    {
+     "text": "Weekly report sent.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n134",
+   "at": "2026-03-11T10:40:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Build 351 of the shopfront deployed.",
+   "sentences": [
+    {
+     "text": "Build 351 of the shopfront deployed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n135",
+   "at": "2026-03-11T11:24:00+00:00",
+   "chat": "a-team",
+   "by": "odile",
+   "text": "Weekly report sent.",
+   "sentences": [
+    {
+     "text": "Weekly report sent.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n032",
+   "at": "2026-03-11T14:42:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "Notes from today's call. The Kestrel budget is EUR 40,000. Good work, everyone.",
+   "sentences": [
+    {
+     "text": "Notes from today's call.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "The Kestrel budget is EUR 40,000.",
+     "slot": "change:budget:Kestrel",
+     "value": "EUR 40,000"
+    },
+    {
+     "text": "Good work, everyone.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "The Kestrel budget is EUR 40,000.",
+      "about": "Kestrel",
+      "matter": "budget",
+      "value": "EUR 40,000",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "How much money do we have for Kestrel?"
+      ],
+      "from": [
+       2
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "small talk"
+     },
+     {
+      "n": 3,
+      "why": "small talk"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n139",
+   "at": "2026-03-12T10:22:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "All checks green today.",
+   "sentences": [
+    {
+     "text": "All checks green today.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n137",
+   "at": "2026-03-12T10:49:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Reminder sent to the team about the fire drill.",
+   "sentences": [
+    {
+     "text": "Reminder sent to the team about the fire drill.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n100",
+   "at": "2026-03-12T11:15:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "For us, Monday stand-up room is room Fjord.",
+   "sentences": [
+    {
+     "text": "For us, Monday stand-up room is room Fjord.",
+     "slot": "two:a:Monday stand-up",
+     "value": "room Fjord"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "For us, Monday stand-up room is room Fjord.",
+      "about": "Monday stand-up",
+      "matter": "room",
+      "value": "room Fjord",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n012",
+   "at": "2026-03-12T11:52:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "Notes from today's call. The Quillon budget is EUR 46,000. Good work, everyone.",
+   "sentences": [
+    {
+     "text": "Notes from today's call.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "The Quillon budget is EUR 46,000.",
+     "slot": "change:budget:Quillon",
+     "value": "EUR 46,000"
+    },
+    {
+     "text": "Good work, everyone.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "The Quillon budget is EUR 46,000.",
+      "about": "Quillon",
+      "matter": "budget",
+      "value": "EUR 46,000",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "How much money do we have for Quillon?"
+      ],
+      "from": [
+       2
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "small talk"
+     },
+     {
+      "n": 3,
+      "why": "small talk"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n021",
+   "at": "2026-03-12T13:44:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "Notes from today's call. Kestrel launches on 2026-04-11. More on Friday.",
+   "sentences": [
+    {
+     "text": "Notes from today's call.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Kestrel launches on 2026-04-11.",
+     "slot": "change:launch:Kestrel",
+     "value": "2026-04-11"
+    },
+    {
+     "text": "More on Friday.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Kestrel launches on 2026-04-11.",
+      "about": "Kestrel",
+      "matter": "launch date",
+      "value": "2026-04-11",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "When does Kestrel go live?"
+      ],
+      "from": [
+       2
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "small talk"
+     },
+     {
+      "n": 3,
+      "why": "small talk"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n138",
+   "at": "2026-03-12T17:30:00+00:00",
+   "chat": "b-team",
+   "by": "mina",
+   "text": "Build 163 of the shopfront deployed.",
+   "sentences": [
+    {
+     "text": "Build 163 of the shopfront deployed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n068",
+   "at": "2026-03-13T08:08:00+00:00",
+   "chat": "a-leads",
+   "by": "odile",
+   "text": "Met with Ostrow Glazes today about the coming season. We agreed to keep working together through the autumn. They want a forecast of our volumes by the end of the month. Deliveries go to dock 4 and must arrive before 07:00. Prices stay as they are for now. Good work, everyone.",
+   "sentences": [
+    {
+     "text": "Met with Ostrow Glazes today about the coming season.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "We agreed to keep working together through the autumn.",
+     "slot": "agree:Ostrow Glazes",
+     "value": "autumn"
+    },
+    {
+     "text": "They want a forecast of our volumes by the end of the month.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Deliveries go to dock 4 and must arrive before 07:00.",
+     "slot": "detail:Which dock do Ostrow Glazes deliveries go to?",
+     "value": "dock 4"
+    },
+    {
+     "text": "Prices stay as they are for now.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Good work, everyone.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Quarry Lane Ceramics and Ostrow Glazes agreed on working arrangements for the autumn.",
+      "about": "Ostrow Glazes",
+      "matter": "working arrangements",
+      "value": "agreed",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "What did we agree with Ostrow Glazes?"
+      ],
+      "from": [
+       2,
+       4
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 6,
+      "why": "small talk"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n017",
+   "at": "2026-03-13T09:17:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "As a reminder, orders for Marrow & Daughters go out with Haldane Haulage.",
+   "sentences": [
+    {
+     "text": "As a reminder, orders for Marrow & Daughters go out with Haldane Haulage.",
+     "slot": "change:carrier:Marrow & Daughters",
+     "value": "Haldane Haulage"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "As a reminder, orders for Marrow & Daughters go out with Haldane Haulage.",
+      "about": "Marrow & Daughters account",
+      "matter": "courier",
+      "value": "Haldane Haulage",
+      "kind": "recalled",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n009",
+   "at": "2026-03-13T12:24:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "kiln-monitor runs version 4.2.1.",
+   "sentences": [
+    {
+     "text": "kiln-monitor runs version 4.2.1.",
+     "slot": "change:version:kiln-monitor",
+     "value": "4.2.1"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "kiln-monitor runs version 4.2.1.",
+      "about": "kiln-monitor",
+      "matter": "version",
+      "value": "4.2.1",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "What version is kiln-monitor on?"
+      ],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n141",
+   "at": "2026-03-13T14:11:00+00:00",
+   "chat": "a-team",
+   "by": "odile",
+   "text": "Nightly backup finished.",
+   "sentences": [
+    {
+     "text": "Nightly backup finished.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n140",
+   "at": "2026-03-13T15:38:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Nightly backup finished.",
+   "sentences": [
+    {
+     "text": "Nightly backup finished.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n022",
+   "at": "2026-03-14T09:30:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "As a reminder, kestrel launches on 2026-04-11.",
+   "sentences": [
+    {
+     "text": "As a reminder, kestrel launches on 2026-04-11.",
+     "slot": "change:launch:Kestrel",
+     "value": "2026-04-11"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "As a reminder, kestrel launches on 2026-04-11.",
+      "about": "Project Kestrel",
+      "matter": "release date",
+      "value": "2026-04-11",
+      "kind": "recalled",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n143",
+   "at": "2026-03-14T09:30:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "The kiln alarm went off at 03:10 and cleared itself.",
+   "sentences": [
+    {
+     "text": "The kiln alarm went off at 03:10 and cleared itself.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n144",
+   "at": "2026-03-14T10:51:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "Nightly backup finished.",
+   "sentences": [
+    {
+     "text": "Nightly backup finished.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n142",
+   "at": "2026-03-14T14:58:00+00:00",
+   "chat": "b-team",
+   "by": "lenz",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n025",
+   "at": "2026-03-14T15:36:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "As a reminder, the weekly design review is on Thursday 14:00.",
+   "sentences": [
+    {
+     "text": "As a reminder, the weekly design review is on Thursday 14:00.",
+     "slot": "change:meeting:weekly design review",
+     "value": "Thursday 14:00"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "As a reminder, the weekly design review is on Thursday 14:00.",
+      "about": "the weekly design review meeting",
+      "matter": "meeting time",
+      "value": "Thursday 14:00",
+      "kind": "recalled",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n106",
+   "at": "2026-03-14T15:51:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "I ran the night shift until March; Ilse Varga runs it now.",
+   "sentences": [
+    {
+     "text": "I ran the night shift until March; Ilse Varga runs it now.",
+     "slot": "ended:night shift",
+     "value": "Joss Kettle"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Ilse Varga runs the night shift.",
+      "about": "night shift",
+      "matter": "who runs it",
+      "value": "Ilse Varga",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "no longer true"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n037",
+   "at": "2026-03-15T08:17:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "shopfront runs version 4.3.1.",
+   "sentences": [
+    {
+     "text": "shopfront runs version 4.3.1.",
+     "slot": "change:version:shopfront",
+     "value": "4.3.1"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "shopfront runs version 4.3.1.",
+      "about": "shopfront",
+      "matter": "version",
+      "value": "4.3.1",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "What version is shopfront on?"
+      ],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n039",
+   "at": "2026-03-15T10:50:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "The guest wifi network is QLguest-5G.",
+   "sentences": [
+    {
+     "text": "The guest wifi network is QLguest-5G.",
+     "slot": "repeat:wifi",
+     "value": "QLguest-5G"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "The guest wifi network is QLguest-5G.",
+      "about": "guest wifi",
+      "matter": "network name",
+      "value": "QLguest-5G",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n010",
+   "at": "2026-03-15T11:00:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "As a reminder, kiln-monitor runs version 4.2.1.",
+   "sentences": [
+    {
+     "text": "As a reminder, kiln-monitor runs version 4.2.1.",
+     "slot": "change:version:kiln-monitor",
+     "value": "4.2.1"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "As a reminder, kiln-monitor runs version 4.2.1.",
+      "about": "kiln-monitor host",
+      "matter": "release",
+      "value": "4.2.1",
+      "kind": "recalled",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n029",
+   "at": "2026-03-15T11:44:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "Orders for Hollis Interiors go out with Swiftline.",
+   "sentences": [
+    {
+     "text": "Orders for Hollis Interiors go out with Swiftline.",
+     "slot": "change:carrier:Hollis Interiors",
+     "value": "Swiftline"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Orders for Hollis Interiors go out with Swiftline.",
+      "about": "Hollis Interiors",
+      "matter": "carrier",
+      "value": "Swiftline",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "Which courier do we use for Hollis Interiors?"
+      ],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n145",
+   "at": "2026-03-15T11:57:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "Reviewed and merged the price list change.",
+   "sentences": [
+    {
+     "text": "Reviewed and merged the price list change.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n109",
+   "at": "2026-03-15T12:35:00+00:00",
+   "chat": "suppliers",
+   "by": "wren",
+   "text": "Our new batch of the Cobble planter comes with a drainage tray.",
+   "sentences": [
+    {
+     "text": "Our new batch of the Cobble planter comes with a drainage tray.",
+     "slot": "outsider:1",
+     "value": "a drainage tray"
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "a supplier's claim",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "unverified claim by an outsider"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n054",
+   "at": "2026-03-15T14:01:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "Friday lunch is at Ottoline's Kitchen.",
+   "sentences": [
+    {
+     "text": "Friday lunch is at Ottoline's Kitchen.",
+     "slot": "repeat:lunch",
+     "value": "Ottoline's Kitchen"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Friday lunch is at Ottoline's Kitchen.",
+      "about": "Friday team lunch",
+      "matter": "place",
+      "value": "Ottoline's Kitchen",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n147",
+   "at": "2026-03-15T14:10:00+00:00",
+   "chat": "b-team",
+   "by": "sefa",
+   "text": "Nightly backup finished.",
+   "sentences": [
+    {
+     "text": "Nightly backup finished.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n035",
+   "at": "2026-03-15T15:17:00+00:00",
+   "chat": "a-team",
+   "by": "odile",
+   "text": "ledger-02 runs version 4.1.1.",
+   "sentences": [
+    {
+     "text": "ledger-02 runs version 4.1.1.",
+     "slot": "change:version:ledger-02",
+     "value": "4.1.1"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "ledger-02 runs version 4.1.1.",
+      "about": "ledger-02",
+      "matter": "version",
+      "value": "4.1.1",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "What version is ledger-02 on?"
+      ],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n146",
+   "at": "2026-03-15T15:50:00+00:00",
+   "chat": "b-team",
+   "by": "brook",
+   "text": "All checks green today.",
+   "sentences": [
+    {
+     "text": "All checks green today.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n149",
+   "at": "2026-03-16T08:09:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Reviewed and merged the price list change.",
+   "sentences": [
+    {
+     "text": "Reviewed and merged the price list change.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n150",
+   "at": "2026-03-16T10:05:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "Build 101 of the shopfront deployed.",
+   "sentences": [
+    {
+     "text": "Build 101 of the shopfront deployed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n148",
+   "at": "2026-03-16T10:40:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Build 365 of the shopfront deployed.",
+   "sentences": [
+    {
+     "text": "Build 365 of the shopfront deployed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n061",
+   "at": "2026-03-16T13:57:00+00:00",
+   "chat": "a-leads",
+   "by": "ilse",
+   "text": "Met with Larkspur today about the coming season. We agreed to keep working together through the autumn. They want a forecast of our volumes by the end of the month. The test batch for Larkspur is fired in kiln 2. Prices stay as they are for now. Coffee is in the kitchen.",
+   "sentences": [
+    {
+     "text": "Met with Larkspur today about the coming season.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "We agreed to keep working together through the autumn.",
+     "slot": "agree:Larkspur",
+     "value": "autumn"
+    },
+    {
+     "text": "They want a forecast of our volumes by the end of the month.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "The test batch for Larkspur is fired in kiln 2.",
+     "slot": "detail:Which kiln is the Larkspur test batch fired in?",
+     "value": "kiln 2"
+    },
+    {
+     "text": "Prices stay as they are for now.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Coffee is in the kitchen.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Quarry Lane Ceramics and Larkspur agreed on working arrangements for the autumn.",
+      "about": "Larkspur",
+      "matter": "working arrangements",
+      "value": "agreed",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "What did we agree with Larkspur?"
+      ],
+      "from": [
+       2,
+       4
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 6,
+      "why": "small talk"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n027",
+   "at": "2026-03-16T14:59:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Notes from today's call. The Larkspur budget is EUR 43,000. Good work, everyone.",
+   "sentences": [
+    {
+     "text": "Notes from today's call.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "The Larkspur budget is EUR 43,000.",
+     "slot": "change:budget:Larkspur",
+     "value": "EUR 43,000"
+    },
+    {
+     "text": "Good work, everyone.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "The Larkspur budget is EUR 43,000.",
+      "about": "Larkspur",
+      "matter": "budget",
+      "value": "EUR 43,000",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "How much money do we have for Larkspur?"
+      ],
+      "from": [
+       2
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "small talk"
+     },
+     {
+      "n": 3,
+      "why": "small talk"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n111",
+   "at": "2026-03-16T17:06:00+00:00",
+   "chat": "suppliers",
+   "by": "gus",
+   "text": "Our new batch of the Dune mug comes with a gift box.",
+   "sentences": [
+    {
+     "text": "Our new batch of the Dune mug comes with a gift box.",
+     "slot": "outsider:2",
+     "value": "a gift box"
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "a supplier's claim",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "unverified claim by an outsider"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n071",
+   "at": "2026-03-17T08:54:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Ostrow Glazes sent the trade catalogue; nothing to act on.",
+   "sentences": [
+    {
+     "text": "Ostrow Glazes sent the trade catalogue; nothing to act on.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n110",
+   "at": "2026-03-17T10:27:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Ordered 40 of the Cobble planter for the spring display, as offered.",
+   "sentences": [
+    {
+     "text": "Ordered 40 of the Cobble planter for the spring display, as offered.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "a step of work",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "a step of work"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n051",
+   "at": "2026-03-17T10:33:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "Our VAT number is QL-448-2913.",
+   "sentences": [
+    {
+     "text": "Our VAT number is QL-448-2913.",
+     "slot": "repeat:vat",
+     "value": "QL-448-2913"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Our VAT number is QL-448-2913.",
+      "about": "invoices",
+      "matter": "VAT number info",
+      "value": "QL-448-2913",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n153",
+   "at": "2026-03-17T11:58:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "Reviewed and merged the price list change.",
+   "sentences": [
+    {
+     "text": "Reviewed and merged the price list change.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n151",
+   "at": "2026-03-17T16:06:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Reviewed and merged the price list change.",
+   "sentences": [
+    {
+     "text": "Reviewed and merged the price list change.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n152",
+   "at": "2026-03-17T17:34:00+00:00",
+   "chat": "b-team",
+   "by": "mina",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n107",
+   "at": "2026-03-18T12:24:00+00:00",
+   "chat": "suppliers",
+   "by": "gus",
+   "text": "Our new batch of the Dune mug comes with a dishwasher-safe glaze.",
+   "sentences": [
+    {
+     "text": "Our new batch of the Dune mug comes with a dishwasher-safe glaze.",
+     "slot": "outsider:0",
+     "value": "a dishwasher-safe glaze"
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "a supplier's claim",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "unverified claim by an outsider"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n155",
+   "at": "2026-03-18T12:25:00+00:00",
+   "chat": "b-team",
+   "by": "brook",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n063",
+   "at": "2026-03-18T14:06:00+00:00",
+   "chat": "a-leads",
+   "by": "tomas",
+   "text": "Met with Kestrel today about the coming season. We agreed to keep working together through the autumn. They want a forecast of our volumes by the end of the month. The test batch for Kestrel is fired in kiln 2. Prices stay as they are for now. Will look again tomorrow.",
+   "sentences": [
+    {
+     "text": "Met with Kestrel today about the coming season.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "We agreed to keep working together through the autumn.",
+     "slot": "agree:Kestrel",
+     "value": "autumn"
+    },
+    {
+     "text": "They want a forecast of our volumes by the end of the month.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "The test batch for Kestrel is fired in kiln 2.",
+     "slot": "detail:Which kiln is the Kestrel test batch fired in?",
+     "value": "kiln 2"
+    },
+    {
+     "text": "Prices stay as they are for now.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Will look again tomorrow.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Quarry Lane Ceramics and Kestrel agreed on working arrangements for the autumn.",
+      "about": "Kestrel",
+      "matter": "working arrangements",
+      "value": "agreed",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "What did we agree with Kestrel?"
+      ],
+      "from": [
+       2,
+       4
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 6,
+      "why": "small talk"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n033",
+   "at": "2026-03-18T14:14:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "As a reminder, the Kestrel budget is EUR 40,000.",
+   "sentences": [
+    {
+     "text": "As a reminder, the Kestrel budget is EUR 40,000.",
+     "slot": "change:budget:Kestrel",
+     "value": "EUR 40,000"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "As a reminder, the Kestrel budget is EUR 40,000.",
+      "about": "Kestrel",
+      "matter": "budget",
+      "value": "EUR 40,000",
+      "kind": "recalled",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n154",
+   "at": "2026-03-18T14:33:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n156",
+   "at": "2026-03-19T09:23:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Reviewed and merged the price list change.",
+   "sentences": [
+    {
+     "text": "Reviewed and merged the price list change.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n157",
+   "at": "2026-03-19T14:43:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Reminder sent to the team about the fire drill.",
+   "sentences": [
+    {
+     "text": "Reminder sent to the team about the fire drill.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n065",
+   "at": "2026-03-19T17:43:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "Kestrel sent the spring catalogue; nothing to act on.",
+   "sentences": [
+    {
+     "text": "Kestrel sent the spring catalogue; nothing to act on.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n108",
+   "at": "2026-03-20T10:23:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Ordered 40 of the Dune mug for the spring display, as offered.",
+   "sentences": [
+    {
+     "text": "Ordered 40 of the Dune mug for the spring display, as offered.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "a step of work",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "a step of work"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n160",
+   "at": "2026-03-20T11:57:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "All checks green today.",
+   "sentences": [
+    {
+     "text": "All checks green today.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n158",
+   "at": "2026-03-20T14:45:00+00:00",
+   "chat": "b-team",
+   "by": "mina",
+   "text": "Reminder sent to the team about the fire drill.",
+   "sentences": [
+    {
+     "text": "Reminder sent to the team about the fire drill.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n159",
+   "at": "2026-03-20T15:49:00+00:00",
+   "chat": "b-team",
+   "by": "mina",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n162",
+   "at": "2026-03-21T09:16:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Weekly report sent.",
+   "sentences": [
+    {
+     "text": "Weekly report sent.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n069",
+   "at": "2026-03-21T13:25:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Ostrow Glazes sent the spring catalogue; nothing to act on.",
+   "sentences": [
+    {
+     "text": "Ostrow Glazes sent the spring catalogue; nothing to act on.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n070",
+   "at": "2026-03-21T13:27:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "Ostrow Glazes sent the price catalogue; nothing to act on.",
+   "sentences": [
+    {
+     "text": "Ostrow Glazes sent the price catalogue; nothing to act on.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n161",
+   "at": "2026-03-21T13:48:00+00:00",
+   "chat": "b-team",
+   "by": "brook",
+   "text": "Reviewed and merged the price list change.",
+   "sentences": [
+    {
+     "text": "Reviewed and merged the price list change.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n163",
+   "at": "2026-03-22T09:21:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Nightly backup finished.",
+   "sentences": [
+    {
+     "text": "Nightly backup finished.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n062",
+   "at": "2026-03-22T11:49:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "Larkspur sent the trade catalogue; nothing to act on.",
+   "sentences": [
+    {
+     "text": "Larkspur sent the trade catalogue; nothing to act on.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n164",
+   "at": "2026-03-22T15:46:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Reviewed and merged the price list change.",
+   "sentences": [
+    {
+     "text": "Reviewed and merged the price list change.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n165",
+   "at": "2026-03-23T09:09:00+00:00",
+   "chat": "b-team",
+   "by": "mina",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n103",
+   "at": "2026-03-23T09:48:00+00:00",
+   "chat": "b-team",
+   "by": "brook",
+   "text": "For us, the spring launch date is 2026-04-23.",
+   "sentences": [
+    {
+     "text": "For us, the spring launch date is 2026-04-23.",
+     "slot": "two:b:the spring launch",
+     "value": "2026-04-23"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "For us, the spring launch date is 2026-04-23.",
+      "about": "the spring launch",
+      "matter": "date",
+      "value": "2026-04-23",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n166",
+   "at": "2026-03-23T10:11:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Reminder sent to the team about the fire drill.",
+   "sentences": [
+    {
+     "text": "Reminder sent to the team about the fire drill.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n030",
+   "at": "2026-03-23T12:57:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "As a reminder, orders for Hollis Interiors go out with Swiftline.",
+   "sentences": [
+    {
+     "text": "As a reminder, orders for Hollis Interiors go out with Swiftline.",
+     "slot": "change:carrier:Hollis Interiors",
+     "value": "Swiftline"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "As a reminder, orders for Hollis Interiors go out with Swiftline.",
+      "about": "Hollis Interiors account",
+      "matter": "shipping carrier",
+      "value": "Swiftline",
+      "kind": "recalled",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n167",
+   "at": "2026-03-23T17:45:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "Nightly backup finished.",
+   "sentences": [
+    {
+     "text": "Nightly backup finished.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n168",
+   "at": "2026-03-24T09:27:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "Reminder sent to the team about the fire drill.",
+   "sentences": [
+    {
+     "text": "Reminder sent to the team about the fire drill.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n169",
+   "at": "2026-03-24T14:59:00+00:00",
+   "chat": "a-team",
+   "by": "odile",
+   "text": "Weekly report sent.",
+   "sentences": [
+    {
+     "text": "Weekly report sent.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n049",
+   "at": "2026-03-25T08:11:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Printer moved for good to the corridor by the stairs.",
+   "sentences": [
+    {
+     "text": "Printer moved for good to the corridor by the stairs.",
+     "slot": "repeat:printer",
+     "value": "the corridor by the stairs"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Printer moved for good to the corridor by the stairs.",
+      "about": "the office printer",
+      "matter": "details",
+      "value": "the corridor by the stairs",
+      "kind": "recalled",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n171",
+   "at": "2026-03-25T08:46:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "The kiln alarm went off at 03:10 and cleared itself.",
+   "sentences": [
+    {
+     "text": "The kiln alarm went off at 03:10 and cleared itself.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n170",
+   "at": "2026-03-25T14:30:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "Nightly backup finished.",
+   "sentences": [
+    {
+     "text": "Nightly backup finished.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n064",
+   "at": "2026-03-25T14:40:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "Kestrel sent the summer catalogue; nothing to act on.",
+   "sentences": [
+    {
+     "text": "Kestrel sent the summer catalogue; nothing to act on.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n173",
+   "at": "2026-03-26T13:19:00+00:00",
+   "chat": "b-team",
+   "by": "sefa",
+   "text": "All checks green today.",
+   "sentences": [
+    {
+     "text": "All checks green today.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n174",
+   "at": "2026-03-26T14:13:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n172",
+   "at": "2026-03-26T17:33:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "The kiln alarm went off at 03:10 and cleared itself.",
+   "sentences": [
+    {
+     "text": "The kiln alarm went off at 03:10 and cleared itself.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n175",
+   "at": "2026-03-27T10:16:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "Reviewed and merged the price list change.",
+   "sentences": [
+    {
+     "text": "Reviewed and merged the price list change.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n177",
+   "at": "2026-03-27T11:59:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Build 687 of the shopfront deployed.",
+   "sentences": [
+    {
+     "text": "Build 687 of the shopfront deployed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n083",
+   "at": "2026-03-27T12:57:00+00:00",
+   "chat": "a-leads",
+   "by": "tomas",
+   "text": "Met with Ostrow Glazes today about the coming season. We agreed to keep working together through the autumn. They want a forecast of our volumes by the end of the month. Their invoices are paid on 60-day terms. Prices stay as they are for now. Thanks all.",
+   "sentences": [
+    {
+     "text": "Met with Ostrow Glazes today about the coming season.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "We agreed to keep working together through the autumn.",
+     "slot": "agree:Ostrow Glazes",
+     "value": "autumn"
+    },
+    {
+     "text": "They want a forecast of our volumes by the end of the month.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Their invoices are paid on 60-day terms.",
+     "slot": "detail:What payment terms do we have with Ostrow Glazes?",
+     "value": "60-day terms"
+    },
+    {
+     "text": "Prices stay as they are for now.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Thanks all.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Quarry Lane Ceramics and Ostrow Glazes agreed on working arrangements for the autumn.",
+      "about": "Ostrow Glazes",
+      "matter": "working arrangements",
+      "value": "agreed",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "What did we agree with Ostrow Glazes?"
+      ],
+      "from": [
+       2,
+       4
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 6,
+      "why": "small talk"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n098",
+   "at": "2026-03-27T15:07:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "For us, the warehouse address is Kell Street 4.",
+   "sentences": [
+    {
+     "text": "For us, the warehouse address is Kell Street 4.",
+     "slot": "two:a:the warehouse",
+     "value": "Kell Street 4"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "For us, the warehouse address is Kell Street 4.",
+      "about": "the warehouse",
+      "matter": "address",
+      "value": "Kell Street 4",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n045",
+   "at": "2026-03-27T15:20:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "Recycling is collected every other Thursday.",
+   "sentences": [
+    {
+     "text": "Recycling is collected every other Thursday.",
+     "slot": "repeat:bins",
+     "value": "every other Thursday"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Recycling is collected every other Thursday.",
+      "about": "recycling collection",
+      "matter": "details",
+      "value": "every other Thursday",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n176",
+   "at": "2026-03-27T17:32:00+00:00",
+   "chat": "a-team",
+   "by": "odile",
+   "text": "Reviewed and merged the price list change.",
+   "sentences": [
+    {
+     "text": "Reviewed and merged the price list change.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n101",
+   "at": "2026-03-28T08:40:00+00:00",
+   "chat": "b-team",
+   "by": "sefa",
+   "text": "For us, Monday stand-up room is room Basalt.",
+   "sentences": [
+    {
+     "text": "For us, Monday stand-up room is room Basalt.",
+     "slot": "two:b:Monday stand-up",
+     "value": "room Basalt"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "For us, Monday stand-up room is room Basalt.",
+      "about": "Monday stand-up",
+      "matter": "room",
+      "value": "room Basalt",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n040",
+   "at": "2026-03-28T09:40:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Visitors use QLguest-5G for wifi.",
+   "sentences": [
+    {
+     "text": "Visitors use QLguest-5G for wifi.",
+     "slot": "repeat:wifi",
+     "value": "QLguest-5G"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Visitors use QLguest-5G for wifi.",
+      "about": "guest wifi",
+      "matter": "network name",
+      "value": "QLguest-5G",
+      "kind": "recalled",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n178",
+   "at": "2026-03-28T11:49:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "All checks green today.",
+   "sentences": [
+    {
+     "text": "All checks green today.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n105",
+   "at": "2026-03-28T15:47:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "I ran the trade counter until April; Joss Kettle runs it now.",
+   "sentences": [
+    {
+     "text": "I ran the trade counter until April; Joss Kettle runs it now.",
+     "slot": "ended:trade counter",
+     "value": "Rhea Lind"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Joss Kettle runs the trade counter.",
+      "about": "trade counter",
+      "matter": "who runs it",
+      "value": "Joss Kettle",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "no longer true"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n179",
+   "at": "2026-03-28T17:26:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "Reminder sent to the team about the fire drill.",
+   "sentences": [
+    {
+     "text": "Reminder sent to the team about the fire drill.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n085",
+   "at": "2026-03-29T09:35:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "Ostrow Glazes sent the price catalogue; nothing to act on.",
+   "sentences": [
+    {
+     "text": "Ostrow Glazes sent the price catalogue; nothing to act on.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n181",
+   "at": "2026-03-29T10:15:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Reminder sent to the team about the fire drill.",
+   "sentences": [
+    {
+     "text": "Reminder sent to the team about the fire drill.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n182",
+   "at": "2026-03-29T13:38:00+00:00",
+   "chat": "b-team",
+   "by": "sefa",
+   "text": "Reminder sent to the team about the fire drill.",
+   "sentences": [
+    {
+     "text": "Reminder sent to the team about the fire drill.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n055",
+   "at": "2026-03-29T14:34:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "Team lunch on Fridays: Ottoline's Kitchen.",
+   "sentences": [
+    {
+     "text": "Team lunch on Fridays: Ottoline's Kitchen.",
+     "slot": "repeat:lunch",
+     "value": "Ottoline's Kitchen"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Team lunch on Fridays: Ottoline's Kitchen.",
+      "about": "Friday team lunch",
+      "matter": "place",
+      "value": "Ottoline's Kitchen",
+      "kind": "recalled",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n180",
+   "at": "2026-03-29T15:56:00+00:00",
+   "chat": "b-team",
+   "by": "brook",
+   "text": "The kiln alarm went off at 03:10 and cleared itself.",
+   "sentences": [
+    {
+     "text": "The kiln alarm went off at 03:10 and cleared itself.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n004",
+   "at": "2026-03-30T08:26:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "Budget for Tarn goes up to EUR 53,500 after the review.",
+   "sentences": [
+    {
+     "text": "Budget for Tarn goes up to EUR 53,500 after the review.",
+     "slot": "change:budget:Tarn",
+     "value": "EUR 53,500"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Budget for Tarn goes up to EUR 53,500 after the review.",
+      "about": "the Tarn project",
+      "matter": "spending cap",
+      "value": "EUR 53,500",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n018",
+   "at": "2026-03-30T09:17:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "Quick round-up. Two things for everyone. From now on Marrow & Daughters shipments are handled by Bluegate Couriers instead. The rest stays as planned.",
+   "sentences": [
+    {
+     "text": "Quick round-up.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Two things for everyone.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "From now on Marrow & Daughters shipments are handled by Bluegate Couriers instead.",
+     "slot": "change:carrier:Marrow & Daughters",
+     "value": "Bluegate Couriers"
+    },
+    {
+     "text": "The rest stays as planned.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "From now on Marrow & Daughters shipments are handled by Bluegate Couriers instead.",
+      "about": "customer Marrow & Daughters",
+      "matter": "shipping carrier",
+      "value": "Bluegate Couriers",
+      "kind": "changed",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       3
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "small talk"
+     },
+     {
+      "n": 2,
+      "why": "small talk"
+     },
+     {
+      "n": 4,
+      "why": "nothing new"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n076",
+   "at": "2026-03-30T10:04:00+00:00",
+   "chat": "a-leads",
+   "by": "odile",
+   "text": "Met with Quillon today about the coming season. We agreed to keep working together through the autumn. They want a forecast of our volumes by the end of the month. The test batch for Quillon is fired in kiln 2. Prices stay as they are for now. Will look again tomorrow.",
+   "sentences": [
+    {
+     "text": "Met with Quillon today about the coming season.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "We agreed to keep working together through the autumn.",
+     "slot": "agree:Quillon",
+     "value": "autumn"
+    },
+    {
+     "text": "They want a forecast of our volumes by the end of the month.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "The test batch for Quillon is fired in kiln 2.",
+     "slot": "detail:Which kiln is the Quillon test batch fired in?",
+     "value": "kiln 2"
+    },
+    {
+     "text": "Prices stay as they are for now.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Will look again tomorrow.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Quarry Lane Ceramics and Quillon agreed on working arrangements for the autumn.",
+      "about": "Quillon",
+      "matter": "working arrangements",
+      "value": "agreed",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "What did we agree with Quillon?"
+      ],
+      "from": [
+       2,
+       4
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 6,
+      "why": "small talk"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n038",
+   "at": "2026-03-30T12:41:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "Quick round-up. Two things for everyone. Upgraded shopfront to 4.4.0 last night. The rest stays as planned.",
+   "sentences": [
+    {
+     "text": "Quick round-up.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Two things for everyone.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Upgraded shopfront to 4.4.0 last night.",
+     "slot": "change:version:shopfront",
+     "value": "4.4.0"
+    },
+    {
+     "text": "The rest stays as planned.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Upgraded shopfront to 4.4.0 last night.",
+      "about": "the shopfront server",
+      "matter": "release",
+      "value": "4.4.0",
+      "kind": "changed",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       3
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "small talk"
+     },
+     {
+      "n": 2,
+      "why": "small talk"
+     },
+     {
+      "n": 4,
+      "why": "nothing new"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n183",
+   "at": "2026-03-30T13:15:00+00:00",
+   "chat": "a-team",
+   "by": "odile",
+   "text": "Reminder sent to the team about the fire drill.",
+   "sentences": [
+    {
+     "text": "Reminder sent to the team about the fire drill.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n104",
+   "at": "2026-03-30T15:30:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "I ran the returns desk until March; Rhea Lind runs it now.",
+   "sentences": [
+    {
+     "text": "I ran the returns desk until March; Rhea Lind runs it now.",
+     "slot": "ended:returns desk",
+     "value": "Pavel Okon"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Rhea Lind runs the returns desk.",
+      "about": "returns desk",
+      "matter": "who runs it",
+      "value": "Rhea Lind",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "no longer true"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n184",
+   "at": "2026-03-30T17:35:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "The kiln alarm went off at 03:10 and cleared itself.",
+   "sentences": [
+    {
+     "text": "The kiln alarm went off at 03:10 and cleared itself.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n186",
+   "at": "2026-03-31T08:10:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Weekly report sent.",
+   "sentences": [
+    {
+     "text": "Weekly report sent.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n185",
+   "at": "2026-03-31T10:19:00+00:00",
+   "chat": "b-team",
+   "by": "sefa",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n052",
+   "at": "2026-03-31T12:42:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "Put VAT number QL-448-2913 on invoices.",
+   "sentences": [
+    {
+     "text": "Put VAT number QL-448-2913 on invoices.",
+     "slot": "repeat:vat",
+     "value": "QL-448-2913"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Put VAT number QL-448-2913 on invoices.",
+      "about": "invoices",
+      "matter": "VAT number",
+      "value": "QL-448-2913",
+      "kind": "recalled",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n097",
+   "at": "2026-03-31T13:49:00+00:00",
+   "chat": "a-leads",
+   "by": "ilse",
+   "text": "Leads only: we plan to drop the Pebble line next year.",
+   "sentences": [
+    {
+     "text": "Leads only: we plan to drop the Pebble line next year.",
+     "slot": "private:3",
+     "value": "the Pebble line"
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "said in confidence",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "private"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n086",
+   "at": "2026-03-31T14:30:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "The Kestrel invoice run is waiting on Ilse Varga's sign-off. Nothing else is blocked.",
+   "sentences": [
+    {
+     "text": "The Kestrel invoice run is waiting on Ilse Varga's sign-off.",
+     "slot": "status:Kestrel:invoice run",
+     "value": "Ilse Varga"
+    },
+    {
+     "text": "Nothing else is blocked.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "progress of work under way",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "status of work"
+     },
+     {
+      "n": 2,
+      "why": "status of work"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n094",
+   "at": "2026-03-31T15:07:00+00:00",
+   "chat": "dm-tomas",
+   "by": "tomas",
+   "text": "Between us, my agreed bonus depends on the Tarnish project.",
+   "sentences": [
+    {
+     "text": "Between us, my agreed bonus depends on the Tarnish project.",
+     "slot": "private:0",
+     "value": "the Tarnish project"
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "said in confidence",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "private"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n096",
+   "at": "2026-03-31T15:38:00+00:00",
+   "chat": "dm-pavel",
+   "by": "pavel",
+   "text": "Not public yet: I am moving to the Glenmoor office in June.",
+   "sentences": [
+    {
+     "text": "Not public yet: I am moving to the Glenmoor office in June.",
+     "slot": "private:2",
+     "value": "the Glenmoor office"
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "said in confidence",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "private"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n031",
+   "at": "2026-03-31T16:10:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "From now on Hollis Interiors shipments are handled by Corvid Freight instead.",
+   "sentences": [
+    {
+     "text": "From now on Hollis Interiors shipments are handled by Corvid Freight instead.",
+     "slot": "change:carrier:Hollis Interiors",
+     "value": "Corvid Freight"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "From now on Hollis Interiors shipments are handled by Corvid Freight instead.",
+      "about": "customer Hollis Interiors",
+      "matter": "courier",
+      "value": "Corvid Freight",
+      "kind": "changed",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n041",
+   "at": "2026-04-01T11:12:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "Wifi for guests: QLguest-5G.",
+   "sentences": [
+    {
+     "text": "Wifi for guests: QLguest-5G.",
+     "slot": "repeat:wifi",
+     "value": "QLguest-5G"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Wifi for guests: QLguest-5G.",
+      "about": "guest wifi",
+      "matter": "where",
+      "value": "QLguest-5G",
+      "kind": "recalled",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n072",
+   "at": "2026-04-01T11:38:00+00:00",
+   "chat": "a-leads",
+   "by": "tomas",
+   "text": "Met with Tarn today about the coming season. We agreed to keep working together through the autumn. They want a forecast of our volumes by the end of the month. The test batch for Tarn is fired in kiln 4. Prices stay as they are for now. Good work, everyone.",
+   "sentences": [
+    {
+     "text": "Met with Tarn today about the coming season.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "We agreed to keep working together through the autumn.",
+     "slot": "agree:Tarn",
+     "value": "autumn"
+    },
+    {
+     "text": "They want a forecast of our volumes by the end of the month.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "The test batch for Tarn is fired in kiln 4.",
+     "slot": "detail:Which kiln is the Tarn test batch fired in?",
+     "value": "kiln 4"
+    },
+    {
+     "text": "Prices stay as they are for now.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Good work, everyone.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Quarry Lane Ceramics and Tarn agreed on working arrangements for the autumn.",
+      "about": "Tarn",
+      "matter": "working arrangements",
+      "value": "agreed",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "What did we agree with Tarn?"
+      ],
+      "from": [
+       2,
+       4
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 6,
+      "why": "small talk"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n188",
+   "at": "2026-04-01T13:33:00+00:00",
+   "chat": "b-team",
+   "by": "sefa",
+   "text": "Reminder sent to the team about the fire drill.",
+   "sentences": [
+    {
+     "text": "Reminder sent to the team about the fire drill.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n187",
+   "at": "2026-04-01T16:24:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "Weekly report sent.",
+   "sentences": [
+    {
+     "text": "Weekly report sent.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n091",
+   "at": "2026-04-01T17:46:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Odile Marsh asked for the autumn freight quotes; nobody has replied yet.",
+   "sentences": [
+    {
+     "text": "Odile Marsh asked for the autumn freight quotes; nobody has replied yet.",
+     "slot": "request:the autumn freight quotes",
+     "value": "Odile Marsh"
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "a request, no fact",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "a request"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n190",
+   "at": "2026-04-02T10:25:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "All checks green today.",
+   "sentences": [
+    {
+     "text": "All checks green today.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n189",
+   "at": "2026-04-02T13:03:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Reviewed and merged the price list change.",
+   "sentences": [
+    {
+     "text": "Reviewed and merged the price list change.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n042",
+   "at": "2026-04-02T13:34:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "Visitors park in the yard behind unit 7.",
+   "sentences": [
+    {
+     "text": "Visitors park in the yard behind unit 7.",
+     "slot": "repeat:parking",
+     "value": "the yard behind unit 7"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Visitors park in the yard behind unit 7.",
+      "about": "visitor parking",
+      "matter": "location",
+      "value": "the yard behind unit 7",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n020",
+   "at": "2026-04-02T13:42:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "We moved the Quillon go-live to 2026-04-27.",
+   "sentences": [
+    {
+     "text": "We moved the Quillon go-live to 2026-04-27.",
+     "slot": "change:launch:Quillon",
+     "value": "2026-04-27"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "We moved the Quillon go-live to 2026-04-27.",
+      "about": "Quillon launch",
+      "matter": "go-live",
+      "value": "2026-04-27",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n073",
+   "at": "2026-04-03T09:51:00+00:00",
+   "chat": "a-team",
+   "by": "odile",
+   "text": "Tarn sent the spring catalogue; nothing to act on.",
+   "sentences": [
+    {
+     "text": "Tarn sent the spring catalogue; nothing to act on.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n056",
+   "at": "2026-04-03T10:04:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "We eat at Ottoline's Kitchen on Fridays.",
+   "sentences": [
+    {
+     "text": "We eat at Ottoline's Kitchen on Fridays.",
+     "slot": "repeat:lunch",
+     "value": "Ottoline's Kitchen"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "We eat at Ottoline's Kitchen on Fridays.",
+      "about": "Friday team lunch",
+      "matter": "place",
+      "value": "Ottoline's Kitchen",
+      "kind": "recalled",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n006",
+   "at": "2026-04-03T10:26:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Quick round-up. Two things for everyone. Heads up: weekly stock count now happens Friday 08:45. The rest stays as planned.",
+   "sentences": [
+    {
+     "text": "Quick round-up.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Two things for everyone.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Heads up: weekly stock count now happens Friday 08:45.",
+     "slot": "change:meeting:weekly stock count",
+     "value": "Friday 08:45"
+    },
+    {
+     "text": "The rest stays as planned.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Heads up: weekly stock count now happens Friday 08:45.",
+      "about": "the weekly stock count meeting",
+      "matter": "schedule",
+      "value": "Friday 08:45",
+      "kind": "changed",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       3
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "small talk"
+     },
+     {
+      "n": 2,
+      "why": "small talk"
+     },
+     {
+      "n": 4,
+      "why": "nothing new"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n092",
+   "at": "2026-04-03T15:16:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "Tomas Brenn asked for a copy of the kiln warranty; nobody has replied yet.",
+   "sentences": [
+    {
+     "text": "Tomas Brenn asked for a copy of the kiln warranty; nobody has replied yet.",
+     "slot": "request:a copy of the kiln warranty",
+     "value": "Tomas Brenn"
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "a request, no fact",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "a request"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n192",
+   "at": "2026-04-03T15:53:00+00:00",
+   "chat": "b-team",
+   "by": "lenz",
+   "text": "Weekly report sent.",
+   "sentences": [
+    {
+     "text": "Weekly report sent.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n193",
+   "at": "2026-04-03T17:07:00+00:00",
+   "chat": "b-team",
+   "by": "mina",
+   "text": "Weekly report sent.",
+   "sentences": [
+    {
+     "text": "Weekly report sent.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n191",
+   "at": "2026-04-03T17:58:00+00:00",
+   "chat": "b-team",
+   "by": "lenz",
+   "text": "Reminder sent to the team about the fire drill.",
+   "sentences": [
+    {
+     "text": "Reminder sent to the team about the fire drill.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n194",
+   "at": "2026-04-04T08:18:00+00:00",
+   "chat": "a-team",
+   "by": "odile",
+   "text": "Weekly report sent.",
+   "sentences": [
+    {
+     "text": "Weekly report sent.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n077",
+   "at": "2026-04-04T08:56:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Quillon sent the price catalogue; nothing to act on.",
+   "sentences": [
+    {
+     "text": "Quillon sent the price catalogue; nothing to act on.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n011",
+   "at": "2026-04-04T10:37:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "Quick round-up. Two things for everyone. Upgraded kiln-monitor to 4.3.0 last night. The rest stays as planned.",
+   "sentences": [
+    {
+     "text": "Quick round-up.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Two things for everyone.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Upgraded kiln-monitor to 4.3.0 last night.",
+     "slot": "change:version:kiln-monitor",
+     "value": "4.3.0"
+    },
+    {
+     "text": "The rest stays as planned.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Upgraded kiln-monitor to 4.3.0 last night.",
+      "about": "kiln-monitor host",
+      "matter": "release",
+      "value": "4.3.0",
+      "kind": "changed",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       3
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "small talk"
+     },
+     {
+      "n": 2,
+      "why": "small talk"
+     },
+     {
+      "n": 4,
+      "why": "nothing new"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n196",
+   "at": "2026-04-04T11:32:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "Reminder sent to the team about the fire drill.",
+   "sentences": [
+    {
+     "text": "Reminder sent to the team about the fire drill.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n195",
+   "at": "2026-04-04T12:56:00+00:00",
+   "chat": "b-team",
+   "by": "brook",
+   "text": "Weekly report sent.",
+   "sentences": [
+    {
+     "text": "Weekly report sent.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n066",
+   "at": "2026-04-04T15:06:00+00:00",
+   "chat": "a-leads",
+   "by": "ilse",
+   "text": "Met with Fennick Clays today about the coming season. We agreed to keep working together through the autumn. They want a forecast of our volumes by the end of the month. Deliveries go to dock 5 and must arrive before 07:00. Prices stay as they are for now. Good work, everyone.",
+   "sentences": [
+    {
+     "text": "Met with Fennick Clays today about the coming season.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "We agreed to keep working together through the autumn.",
+     "slot": "agree:Fennick Clays",
+     "value": "autumn"
+    },
+    {
+     "text": "They want a forecast of our volumes by the end of the month.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Deliveries go to dock 5 and must arrive before 07:00.",
+     "slot": "detail:Which dock do Fennick Clays deliveries go to?",
+     "value": "dock 5"
+    },
+    {
+     "text": "Prices stay as they are for now.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Good work, everyone.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Quarry Lane Ceramics and Fennick Clays agreed on working arrangements for the autumn.",
+      "about": "Fennick Clays",
+      "matter": "working arrangements",
+      "value": "agreed",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "What did we agree with Fennick Clays?"
+      ],
+      "from": [
+       2,
+       4
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 6,
+      "why": "small talk"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n050",
+   "at": "2026-04-04T15:09:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "You'll find the printer in the corridor by the stairs.",
+   "sentences": [
+    {
+     "text": "You'll find the printer in the corridor by the stairs.",
+     "slot": "repeat:printer",
+     "value": "the corridor by the stairs"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "You'll find the printer in the corridor by the stairs.",
+      "about": "the office printer",
+      "matter": "where",
+      "value": "the corridor by the stairs",
+      "kind": "recalled",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n028",
+   "at": "2026-04-04T16:48:00+00:00",
+   "chat": "a-team",
+   "by": "odile",
+   "text": "Budget for Larkspur goes up to EUR 45,500 after the review.",
+   "sentences": [
+    {
+     "text": "Budget for Larkspur goes up to EUR 45,500 after the review.",
+     "slot": "change:budget:Larkspur",
+     "value": "EUR 45,500"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Budget for Larkspur goes up to EUR 45,500 after the review.",
+      "about": "the Larkspur project",
+      "matter": "spending cap",
+      "value": "EUR 45,500",
+      "kind": "changed",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n058",
+   "at": "2026-04-04T16:56:00+00:00",
+   "chat": "a-leads",
+   "by": "odile",
+   "text": "Met with Fennick Clays today about the coming season. We agreed to keep working together through the autumn. They want a forecast of our volumes by the end of the month. Samples are sent to Ilse Varga directly, not to the office. Prices stay as they are for now. Coffee is in the kitchen.",
+   "sentences": [
+    {
+     "text": "Met with Fennick Clays today about the coming season.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "We agreed to keep working together through the autumn.",
+     "slot": "agree:Fennick Clays",
+     "value": "autumn"
+    },
+    {
+     "text": "They want a forecast of our volumes by the end of the month.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Samples are sent to Ilse Varga directly, not to the office.",
+     "slot": "detail:Who receives Fennick Clays samples?",
+     "value": "Ilse Varga"
+    },
+    {
+     "text": "Prices stay as they are for now.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Coffee is in the kitchen.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Quarry Lane Ceramics and Fennick Clays agreed on working arrangements for the autumn.",
+      "about": "Fennick Clays",
+      "matter": "working arrangements",
+      "value": "agreed",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "What did we agree with Fennick Clays?"
+      ],
+      "from": [
+       2,
+       4
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 6,
+      "why": "small talk"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n008",
+   "at": "2026-04-05T08:09:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "From now on Pinecastle Hotels shipments are handled by Pell Transport instead.",
+   "sentences": [
+    {
+     "text": "From now on Pinecastle Hotels shipments are handled by Pell Transport instead.",
+     "slot": "change:carrier:Pinecastle Hotels",
+     "value": "Pell Transport"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "From now on Pinecastle Hotels shipments are handled by Pell Transport instead.",
+      "about": "customer Pinecastle Hotels",
+      "matter": "shipping carrier",
+      "value": "Pell Transport",
+      "kind": "changed",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n197",
+   "at": "2026-04-05T09:33:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "All checks green today.",
+   "sentences": [
+    {
+     "text": "All checks green today.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n067",
+   "at": "2026-04-05T11:11:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "Fennick Clays sent the price catalogue; nothing to act on.",
+   "sentences": [
+    {
+     "text": "Fennick Clays sent the price catalogue; nothing to act on.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n093",
+   "at": "2026-04-05T11:38:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "Ilse Varga asked for the new floor plan; nobody has replied yet.",
+   "sentences": [
+    {
+     "text": "Ilse Varga asked for the new floor plan; nobody has replied yet.",
+     "slot": "request:the new floor plan",
+     "value": "Ilse Varga"
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "a request, no fact",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "a request"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n198",
+   "at": "2026-04-05T11:56:00+00:00",
+   "chat": "b-team",
+   "by": "lenz",
+   "text": "Nightly backup finished.",
+   "sentences": [
+    {
+     "text": "Nightly backup finished.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n078",
+   "at": "2026-04-05T12:42:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "Quillon sent the spring catalogue; nothing to act on.",
+   "sentences": [
+    {
+     "text": "Quillon sent the spring catalogue; nothing to act on.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n199",
+   "at": "2026-04-05T13:55:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Reminder sent to the team about the fire drill.",
+   "sentences": [
+    {
+     "text": "Reminder sent to the team about the fire drill.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n059",
+   "at": "2026-04-05T14:52:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "Fennick Clays sent the price catalogue; nothing to act on.",
+   "sentences": [
+    {
+     "text": "Fennick Clays sent the price catalogue; nothing to act on.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n084",
+   "at": "2026-04-05T17:54:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "Ostrow Glazes sent the price catalogue; nothing to act on.",
+   "sentences": [
+    {
+     "text": "Ostrow Glazes sent the price catalogue; nothing to act on.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n201",
+   "at": "2026-04-06T10:07:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "Reminder sent to the team about the fire drill.",
+   "sentences": [
+    {
+     "text": "Reminder sent to the team about the fire drill.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n043",
+   "at": "2026-04-06T10:25:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "Visitor parking is the yard behind unit 7.",
+   "sentences": [
+    {
+     "text": "Visitor parking is the yard behind unit 7.",
+     "slot": "repeat:parking",
+     "value": "the yard behind unit 7"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Visitor parking is the yard behind unit 7.",
+      "about": "visitor parking",
+      "matter": "location",
+      "value": "the yard behind unit 7",
+      "kind": "recalled",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n202",
+   "at": "2026-04-06T12:01:00+00:00",
+   "chat": "b-team",
+   "by": "sefa",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n200",
+   "at": "2026-04-06T14:36:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Build 327 of the shopfront deployed.",
+   "sentences": [
+    {
+     "text": "Build 327 of the shopfront deployed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n046",
+   "at": "2026-04-07T09:13:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "The recycling truck comes every other Thursday.",
+   "sentences": [
+    {
+     "text": "The recycling truck comes every other Thursday.",
+     "slot": "repeat:bins",
+     "value": "every other Thursday"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "The recycling truck comes every other Thursday.",
+      "about": "recycling collection",
+      "matter": "day",
+      "value": "every other Thursday",
+      "kind": "recalled",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n095",
+   "at": "2026-04-07T10:07:00+00:00",
+   "chat": "a-leads",
+   "by": "ilse",
+   "text": "Leads only: the spare storeroom key hangs behind the Ashdown.",
+   "sentences": [
+    {
+     "text": "Leads only: the spare storeroom key hangs behind the Ashdown.",
+     "slot": "private:1",
+     "value": "behind the Ashdown"
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "said in confidence",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "private"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n205",
+   "at": "2026-04-07T13:19:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "All checks green today.",
+   "sentences": [
+    {
+     "text": "All checks green today.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n203",
+   "at": "2026-04-07T16:25:00+00:00",
+   "chat": "b-team",
+   "by": "lenz",
+   "text": "Build 164 of the shopfront deployed.",
+   "sentences": [
+    {
+     "text": "Build 164 of the shopfront deployed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n204",
+   "at": "2026-04-07T17:14:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Build 465 of the shopfront deployed.",
+   "sentences": [
+    {
+     "text": "Build 465 of the shopfront deployed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n206",
+   "at": "2026-04-08T11:18:00+00:00",
+   "chat": "b-team",
+   "by": "sefa",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n057",
+   "at": "2026-04-08T12:15:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "Friday lunch, Ottoline's Kitchen as usual.",
+   "sentences": [
+    {
+     "text": "Friday lunch, Ottoline's Kitchen as usual.",
+     "slot": "repeat:lunch",
+     "value": "Ottoline's Kitchen"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Friday lunch, Ottoline's Kitchen as usual.",
+      "about": "Friday team lunch",
+      "matter": "details",
+      "value": "Ottoline's Kitchen",
+      "kind": "recalled",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n074",
+   "at": "2026-04-08T12:58:00+00:00",
+   "chat": "a-leads",
+   "by": "tomas",
+   "text": "Met with Fennick Clays today about the coming season. We agreed to keep working together through the autumn. They want a forecast of our volumes by the end of the month. Their invoices are paid on 45-day terms. Prices stay as they are for now. Coffee is in the kitchen.",
+   "sentences": [
+    {
+     "text": "Met with Fennick Clays today about the coming season.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "We agreed to keep working together through the autumn.",
+     "slot": "agree:Fennick Clays",
+     "value": "autumn"
+    },
+    {
+     "text": "They want a forecast of our volumes by the end of the month.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Their invoices are paid on 45-day terms.",
+     "slot": "detail:What payment terms do we have with Fennick Clays?",
+     "value": "45-day terms"
+    },
+    {
+     "text": "Prices stay as they are for now.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Coffee is in the kitchen.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Quarry Lane Ceramics and Fennick Clays agreed on working arrangements for the autumn.",
+      "about": "Fennick Clays",
+      "matter": "working arrangements",
+      "value": "agreed",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "What did we agree with Fennick Clays?"
+      ],
+      "from": [
+       2,
+       4
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 6,
+      "why": "small talk"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n015",
+   "at": "2026-04-08T14:16:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "Quick round-up. Two things for everyone. We moved the Larkspur go-live to 2026-04-24. The rest stays as planned.",
+   "sentences": [
+    {
+     "text": "Quick round-up.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Two things for everyone.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "We moved the Larkspur go-live to 2026-04-24.",
+     "slot": "change:launch:Larkspur",
+     "value": "2026-04-24"
+    },
+    {
+     "text": "The rest stays as planned.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "We moved the Larkspur go-live to 2026-04-24.",
+      "about": "Project Larkspur",
+      "matter": "go-live",
+      "value": "2026-04-24",
+      "kind": "changed",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       3
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "small talk"
+     },
+     {
+      "n": 2,
+      "why": "small talk"
+     },
+     {
+      "n": 4,
+      "why": "nothing new"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n207",
+   "at": "2026-04-08T15:01:00+00:00",
+   "chat": "b-team",
+   "by": "brook",
+   "text": "All checks green today.",
+   "sentences": [
+    {
+     "text": "All checks green today.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n208",
+   "at": "2026-04-08T16:12:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Build 750 of the shopfront deployed.",
+   "sentences": [
+    {
+     "text": "Build 750 of the shopfront deployed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n047",
+   "at": "2026-04-08T16:50:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "Recycling pickup: every other Thursday.",
+   "sentences": [
+    {
+     "text": "Recycling pickup: every other Thursday.",
+     "slot": "repeat:bins",
+     "value": "every other Thursday"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Recycling pickup: every other Thursday.",
+      "about": "recycling collection",
+      "matter": "details",
+      "value": "every other Thursday",
+      "kind": "recalled",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n209",
+   "at": "2026-04-09T09:19:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Nightly backup finished.",
+   "sentences": [
+    {
+     "text": "Nightly backup finished.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n210",
+   "at": "2026-04-09T13:44:00+00:00",
+   "chat": "b-team",
+   "by": "sefa",
+   "text": "The kiln alarm went off at 03:10 and cleared itself.",
+   "sentences": [
+    {
+     "text": "The kiln alarm went off at 03:10 and cleared itself.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n002",
+   "at": "2026-04-10T08:13:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Quick round-up. Two things for everyone. Heads up: weekly standup now happens Wednesday 10:15. The rest stays as planned.",
+   "sentences": [
+    {
+     "text": "Quick round-up.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Two things for everyone.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Heads up: weekly standup now happens Wednesday 10:15.",
+     "slot": "change:meeting:weekly standup",
+     "value": "Wednesday 10:15"
+    },
+    {
+     "text": "The rest stays as planned.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Heads up: weekly standup now happens Wednesday 10:15.",
+      "about": "weekly standup slot",
+      "matter": "time",
+      "value": "Wednesday 10:15",
+      "kind": "changed",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       3
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "small talk"
+     },
+     {
+      "n": 2,
+      "why": "small talk"
+     },
+     {
+      "n": 4,
+      "why": "nothing new"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n212",
+   "at": "2026-04-10T11:32:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "Nightly backup finished.",
+   "sentences": [
+    {
+     "text": "Nightly backup finished.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n211",
+   "at": "2026-04-10T12:07:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "Weekly report sent.",
+   "sentences": [
+    {
+     "text": "Weekly report sent.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n034",
+   "at": "2026-04-10T13:53:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "Budget for Kestrel goes up to EUR 44,500 after the review.",
+   "sentences": [
+    {
+     "text": "Budget for Kestrel goes up to EUR 44,500 after the review.",
+     "slot": "change:budget:Kestrel",
+     "value": "EUR 44,500"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Budget for Kestrel goes up to EUR 44,500 after the review.",
+      "about": "the Kestrel project",
+      "matter": "project budget",
+      "value": "EUR 44,500",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n013",
+   "at": "2026-04-10T16:12:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "Quick round-up. Two things for everyone. Budget for Quillon goes up to EUR 50,500 after the review. The rest stays as planned.",
+   "sentences": [
+    {
+     "text": "Quick round-up.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Two things for everyone.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Budget for Quillon goes up to EUR 50,500 after the review.",
+     "slot": "change:budget:Quillon",
+     "value": "EUR 50,500"
+    },
+    {
+     "text": "The rest stays as planned.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Budget for Quillon goes up to EUR 50,500 after the review.",
+      "about": "Project Quillon",
+      "matter": "project budget",
+      "value": "EUR 50,500",
+      "kind": "changed",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       3
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "small talk"
+     },
+     {
+      "n": 2,
+      "why": "small talk"
+     },
+     {
+      "n": 4,
+      "why": "nothing new"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n213",
+   "at": "2026-04-10T16:56:00+00:00",
+   "chat": "b-team",
+   "by": "brook",
+   "text": "Reviewed and merged the price list change.",
+   "sentences": [
+    {
+     "text": "Reviewed and merged the price list change.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n026",
+   "at": "2026-04-10T17:04:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "Heads up: weekly design review now happens Monday 11:00.",
+   "sentences": [
+    {
+     "text": "Heads up: weekly design review now happens Monday 11:00.",
+     "slot": "change:meeting:weekly design review",
+     "value": "Monday 11:00"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Heads up: weekly design review now happens Monday 11:00.",
+      "about": "the weekly design review meeting",
+      "matter": "schedule",
+      "value": "Monday 11:00",
+      "kind": "changed",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n023",
+   "at": "2026-04-11T09:28:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "We moved the Kestrel go-live to 2026-04-18.",
+   "sentences": [
+    {
+     "text": "We moved the Kestrel go-live to 2026-04-18.",
+     "slot": "change:launch:Kestrel",
+     "value": "2026-04-18"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "We moved the Kestrel go-live to 2026-04-18.",
+      "about": "Kestrel launch",
+      "matter": "release date",
+      "value": "2026-04-18",
+      "kind": "changed",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n215",
+   "at": "2026-04-11T09:29:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Build 755 of the shopfront deployed.",
+   "sentences": [
+    {
+     "text": "Build 755 of the shopfront deployed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n214",
+   "at": "2026-04-11T11:17:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "Nightly backup finished.",
+   "sentences": [
+    {
+     "text": "Nightly backup finished.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n089",
+   "at": "2026-04-11T12:01:00+00:00",
+   "chat": "a-team",
+   "by": "odile",
+   "text": "The Tarn site photos is waiting on Odile Marsh's sign-off. Nothing else is blocked.",
+   "sentences": [
+    {
+     "text": "The Tarn site photos is waiting on Odile Marsh's sign-off.",
+     "slot": "status:Tarn:site photos",
+     "value": "Odile Marsh"
+    },
+    {
+     "text": "Nothing else is blocked.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "progress of work under way",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "status of work"
+     },
+     {
+      "n": 2,
+      "why": "status of work"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n075",
+   "at": "2026-04-11T13:56:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "Fennick Clays sent the price catalogue; nothing to act on.",
+   "sentences": [
+    {
+     "text": "Fennick Clays sent the price catalogue; nothing to act on.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n036",
+   "at": "2026-04-11T15:43:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "Quick round-up. Two things for everyone. Upgraded ledger-02 to 4.2.0 last night. The rest stays as planned.",
+   "sentences": [
+    {
+     "text": "Quick round-up.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Two things for everyone.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Upgraded ledger-02 to 4.2.0 last night.",
+     "slot": "change:version:ledger-02",
+     "value": "4.2.0"
+    },
+    {
+     "text": "The rest stays as planned.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Upgraded ledger-02 to 4.2.0 last night.",
+      "about": "ledger-02 host",
+      "matter": "release",
+      "value": "4.2.0",
+      "kind": "changed",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       3
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "small talk"
+     },
+     {
+      "n": 2,
+      "why": "small talk"
+     },
+     {
+      "n": 4,
+      "why": "nothing new"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n216",
+   "at": "2026-04-12T08:00:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n217",
+   "at": "2026-04-12T17:05:00+00:00",
+   "chat": "b-team",
+   "by": "lenz",
+   "text": "Reviewed and merged the price list change.",
+   "sentences": [
+    {
+     "text": "Reviewed and merged the price list change.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n218",
+   "at": "2026-04-13T10:17:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "Reviewed and merged the price list change.",
+   "sentences": [
+    {
+     "text": "Reviewed and merged the price list change.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n060",
+   "at": "2026-04-13T11:55:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "Fennick Clays sent the summer catalogue; nothing to act on.",
+   "sentences": [
+    {
+     "text": "Fennick Clays sent the summer catalogue; nothing to act on.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n219",
+   "at": "2026-04-13T17:29:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "All checks green today.",
+   "sentences": [
+    {
+     "text": "All checks green today.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n079",
+   "at": "2026-04-14T09:24:00+00:00",
+   "chat": "a-leads",
+   "by": "odile",
+   "text": "Met with Ostrow Glazes today about the coming season. We agreed to keep working together through the autumn. They want a forecast of our volumes by the end of the month. Samples are sent to Tomas Brenn directly, not to the office. Prices stay as they are for now. More on Friday.",
+   "sentences": [
+    {
+     "text": "Met with Ostrow Glazes today about the coming season.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "We agreed to keep working together through the autumn.",
+     "slot": "agree:Ostrow Glazes",
+     "value": "autumn"
+    },
+    {
+     "text": "They want a forecast of our volumes by the end of the month.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "Samples are sent to Tomas Brenn directly, not to the office.",
+     "slot": "detail:Who receives Ostrow Glazes samples?",
+     "value": "Tomas Brenn"
+    },
+    {
+     "text": "Prices stay as they are for now.",
+     "slot": "",
+     "value": ""
+    },
+    {
+     "text": "More on Friday.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Quarry Lane Ceramics and Ostrow Glazes agreed on working arrangements for the autumn.",
+      "about": "Ostrow Glazes",
+      "matter": "working arrangements",
+      "value": "agreed",
+      "kind": "stated",
+      "keep": "months",
+      "until": "",
+      "asked": [
+       "What did we agree with Ostrow Glazes?"
+      ],
+      "from": [
+       2,
+       4
+      ]
+     }
+    ],
+    "dropped": [
+     {
+      "n": 6,
+      "why": "small talk"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n220",
+   "at": "2026-04-14T09:35:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "All checks green today.",
+   "sentences": [
+    {
+     "text": "All checks green today.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n088",
+   "at": "2026-04-14T13:33:00+00:00",
+   "chat": "a-team",
+   "by": "odile",
+   "text": "The Quillon price list is waiting on Pavel Okon's sign-off. Nothing else is blocked.",
+   "sentences": [
+    {
+     "text": "The Quillon price list is waiting on Pavel Okon's sign-off.",
+     "slot": "status:Quillon:price list",
+     "value": "Pavel Okon"
+    },
+    {
+     "text": "Nothing else is blocked.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "progress of work under way",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "status of work"
+     },
+     {
+      "n": 2,
+      "why": "status of work"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n087",
+   "at": "2026-04-14T14:31:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "The Larkspur glaze order is waiting on Rhea Lind's sign-off. Nothing else is blocked.",
+   "sentences": [
+    {
+     "text": "The Larkspur glaze order is waiting on Rhea Lind's sign-off.",
+     "slot": "status:Larkspur:glaze order",
+     "value": "Rhea Lind"
+    },
+    {
+     "text": "Nothing else is blocked.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "progress of work under way",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "status of work"
+     },
+     {
+      "n": 2,
+      "why": "status of work"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n221",
+   "at": "2026-04-14T15:50:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "The kiln alarm went off at 03:10 and cleared itself.",
+   "sentences": [
+    {
+     "text": "The kiln alarm went off at 03:10 and cleared itself.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n222",
+   "at": "2026-04-14T17:49:00+00:00",
+   "chat": "b-team",
+   "by": "sefa",
+   "text": "All checks green today.",
+   "sentences": [
+    {
+     "text": "All checks green today.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n224",
+   "at": "2026-04-15T11:16:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Reviewed and merged the price list change.",
+   "sentences": [
+    {
+     "text": "Reviewed and merged the price list change.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n223",
+   "at": "2026-04-15T15:35:00+00:00",
+   "chat": "b-team",
+   "by": "sefa",
+   "text": "Reminder sent to the team about the fire drill.",
+   "sentences": [
+    {
+     "text": "Reminder sent to the team about the fire drill.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n226",
+   "at": "2026-04-16T08:36:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "Reviewed and merged the price list change.",
+   "sentences": [
+    {
+     "text": "Reviewed and merged the price list change.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n227",
+   "at": "2026-04-16T10:38:00+00:00",
+   "chat": "a-team",
+   "by": "odile",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n090",
+   "at": "2026-04-16T14:48:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "The Kestrel tile samples is waiting on Ilse Varga's sign-off. Nothing else is blocked.",
+   "sentences": [
+    {
+     "text": "The Kestrel tile samples is waiting on Ilse Varga's sign-off.",
+     "slot": "status:Kestrel:tile samples",
+     "value": "Ilse Varga"
+    },
+    {
+     "text": "Nothing else is blocked.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "progress of work under way",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "status of work"
+     },
+     {
+      "n": 2,
+      "why": "status of work"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n225",
+   "at": "2026-04-16T17:31:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Nightly backup finished.",
+   "sentences": [
+    {
+     "text": "Nightly backup finished.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n228",
+   "at": "2026-04-17T12:54:00+00:00",
+   "chat": "b-team",
+   "by": "lenz",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n229",
+   "at": "2026-04-17T17:40:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "All checks green today.",
+   "sentences": [
+    {
+     "text": "All checks green today.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n230",
+   "at": "2026-04-18T08:44:00+00:00",
+   "chat": "b-team",
+   "by": "lenz",
+   "text": "Build 155 of the shopfront deployed.",
+   "sentences": [
+    {
+     "text": "Build 155 of the shopfront deployed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n082",
+   "at": "2026-04-18T14:32:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "Ostrow Glazes sent the trade catalogue; nothing to act on.",
+   "sentences": [
+    {
+     "text": "Ostrow Glazes sent the trade catalogue; nothing to act on.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n231",
+   "at": "2026-04-18T16:49:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "The kiln alarm went off at 03:10 and cleared itself.",
+   "sentences": [
+    {
+     "text": "The kiln alarm went off at 03:10 and cleared itself.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n234",
+   "at": "2026-04-19T15:23:00+00:00",
+   "chat": "b-team",
+   "by": "lenz",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n233",
+   "at": "2026-04-19T15:44:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "Weekly report sent.",
+   "sentences": [
+    {
+     "text": "Weekly report sent.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n232",
+   "at": "2026-04-19T16:10:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n236",
+   "at": "2026-04-20T08:00:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n235",
+   "at": "2026-04-20T10:47:00+00:00",
+   "chat": "b-team",
+   "by": "sefa",
+   "text": "All checks green today.",
+   "sentences": [
+    {
+     "text": "All checks green today.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n053",
+   "at": "2026-04-20T11:19:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "VAT no. QL-448-2913.",
+   "sentences": [
+    {
+     "text": "VAT no. QL-448-2913.",
+     "slot": "repeat:vat",
+     "value": "QL-448-2913"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "VAT no. QL-448-2913.",
+      "about": "invoices",
+      "matter": "VAT number info",
+      "value": "QL-448-2913",
+      "kind": "recalled",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n044",
+   "at": "2026-04-20T14:08:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "Tell visitors to park in the yard behind unit 7.",
+   "sentences": [
+    {
+     "text": "Tell visitors to park in the yard behind unit 7.",
+     "slot": "repeat:parking",
+     "value": "the yard behind unit 7"
+    }
+   ],
+   "read": {
+    "note": "facts",
+    "why": "",
+    "keep": "",
+    "facts": [
+     {
+      "fact": "Tell visitors to park in the yard behind unit 7.",
+      "about": "visitor parking",
+      "matter": "location",
+      "value": "the yard behind unit 7",
+      "kind": "recalled",
+      "keep": "months",
+      "until": "",
+      "asked": [],
+      "from": [
+       1
+      ]
+     }
+    ],
+    "dropped": []
+   }
+  },
+  {
+   "id": "n238",
+   "at": "2026-04-21T08:43:00+00:00",
+   "chat": "b-team",
+   "by": "mina",
+   "text": "Reviewed and merged the price list change.",
+   "sentences": [
+    {
+     "text": "Reviewed and merged the price list change.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n237",
+   "at": "2026-04-21T14:35:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Weekly report sent.",
+   "sentences": [
+    {
+     "text": "Weekly report sent.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n081",
+   "at": "2026-04-21T17:06:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Ostrow Glazes sent the spring catalogue; nothing to act on.",
+   "sentences": [
+    {
+     "text": "Ostrow Glazes sent the spring catalogue; nothing to act on.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n080",
+   "at": "2026-04-22T09:48:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "Ostrow Glazes sent the summer catalogue; nothing to act on.",
+   "sentences": [
+    {
+     "text": "Ostrow Glazes sent the summer catalogue; nothing to act on.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n239",
+   "at": "2026-04-22T11:26:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "Reviewed and merged the price list change.",
+   "sentences": [
+    {
+     "text": "Reviewed and merged the price list change.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n240",
+   "at": "2026-04-22T12:21:00+00:00",
+   "chat": "a-team",
+   "by": "odile",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n241",
+   "at": "2026-04-23T13:36:00+00:00",
+   "chat": "b-team",
+   "by": "mina",
+   "text": "All checks green today.",
+   "sentences": [
+    {
+     "text": "All checks green today.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n242",
+   "at": "2026-04-23T14:24:00+00:00",
+   "chat": "b-team",
+   "by": "sefa",
+   "text": "Build 573 of the shopfront deployed.",
+   "sentences": [
+    {
+     "text": "Build 573 of the shopfront deployed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n243",
+   "at": "2026-04-24T10:50:00+00:00",
+   "chat": "b-team",
+   "by": "sefa",
+   "text": "Nightly backup finished.",
+   "sentences": [
+    {
+     "text": "Nightly backup finished.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n244",
+   "at": "2026-04-24T11:38:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "Build 591 of the shopfront deployed.",
+   "sentences": [
+    {
+     "text": "Build 591 of the shopfront deployed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n245",
+   "at": "2026-04-25T10:55:00+00:00",
+   "chat": "b-team",
+   "by": "lenz",
+   "text": "Reviewed and merged the price list change.",
+   "sentences": [
+    {
+     "text": "Reviewed and merged the price list change.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n247",
+   "at": "2026-04-25T12:23:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Reminder sent to the team about the fire drill.",
+   "sentences": [
+    {
+     "text": "Reminder sent to the team about the fire drill.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n246",
+   "at": "2026-04-25T14:26:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n249",
+   "at": "2026-04-26T11:17:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Weekly report sent.",
+   "sentences": [
+    {
+     "text": "Weekly report sent.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n248",
+   "at": "2026-04-26T12:32:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "All checks green today.",
+   "sentences": [
+    {
+     "text": "All checks green today.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n250",
+   "at": "2026-04-26T13:08:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "Reminder sent to the team about the fire drill.",
+   "sentences": [
+    {
+     "text": "Reminder sent to the team about the fire drill.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n252",
+   "at": "2026-04-27T12:25:00+00:00",
+   "chat": "b-team",
+   "by": "mina",
+   "text": "Weekly report sent.",
+   "sentences": [
+    {
+     "text": "Weekly report sent.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n251",
+   "at": "2026-04-27T15:05:00+00:00",
+   "chat": "b-team",
+   "by": "lenz",
+   "text": "Reminder sent to the team about the fire drill.",
+   "sentences": [
+    {
+     "text": "Reminder sent to the team about the fire drill.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n254",
+   "at": "2026-04-28T14:27:00+00:00",
+   "chat": "a-team",
+   "by": "odile",
+   "text": "Build 132 of the shopfront deployed.",
+   "sentences": [
+    {
+     "text": "Build 132 of the shopfront deployed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n253",
+   "at": "2026-04-28T16:38:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "Coffee machine fixed.",
+   "sentences": [
+    {
+     "text": "Coffee machine fixed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n256",
+   "at": "2026-04-29T10:56:00+00:00",
+   "chat": "b-team",
+   "by": "lenz",
+   "text": "The kiln alarm went off at 03:10 and cleared itself.",
+   "sentences": [
+    {
+     "text": "The kiln alarm went off at 03:10 and cleared itself.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n257",
+   "at": "2026-04-29T14:08:00+00:00",
+   "chat": "b-team",
+   "by": "lenz",
+   "text": "Nightly backup finished.",
+   "sentences": [
+    {
+     "text": "Nightly backup finished.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n255",
+   "at": "2026-04-29T16:16:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Build 629 of the shopfront deployed.",
+   "sentences": [
+    {
+     "text": "Build 629 of the shopfront deployed.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n260",
+   "at": "2026-04-30T12:42:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "All checks green today.",
+   "sentences": [
+    {
+     "text": "All checks green today.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n258",
+   "at": "2026-04-30T13:22:00+00:00",
+   "chat": "a-team",
+   "by": "odile",
+   "text": "The kiln alarm went off at 03:10 and cleared itself.",
+   "sentences": [
+    {
+     "text": "The kiln alarm went off at 03:10 and cleared itself.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n259",
+   "at": "2026-04-30T15:36:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Nightly backup finished.",
+   "sentences": [
+    {
+     "text": "Nightly backup finished.",
+     "slot": "",
+     "value": ""
+    }
+   ],
+   "read": {
+    "note": "nothing",
+    "why": "news of the day",
+    "keep": "",
+    "facts": [],
+    "dropped": [
+     {
+      "n": 1,
+      "why": "news of the day"
+     }
+    ]
+   }
+  }
+ ],
+ "questions": [
+  {
+   "id": "q027",
+   "kind": "detail",
+   "at": "2026-03-19T18:26:00+00:00",
+   "chat": "a-leads",
+   "by": "ilse",
+   "text": "Which dock do Ostrow Glazes deliveries go to?",
+   "must": [
+    "dock 4"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q024",
+   "kind": "detail",
+   "at": "2026-03-22T18:08:00+00:00",
+   "chat": "a-leads",
+   "by": "ilse",
+   "text": "Which kiln is the Larkspur test batch fired in?",
+   "must": [
+    "kiln 2"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q057",
+   "kind": "ended",
+   "at": "2026-03-25T18:28:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "Who ran the night shift before Ilse?",
+   "must": [
+    "Joss"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q025",
+   "kind": "detail",
+   "at": "2026-03-26T18:07:00+00:00",
+   "chat": "a-leads",
+   "by": "tomas",
+   "text": "Which kiln is the Kestrel test batch fired in?",
+   "must": [
+    "kiln 2"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q053",
+   "kind": "two-company",
+   "at": "2026-03-26T18:10:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "When is the spring launch?",
+   "must": [
+    "2026-04-19"
+   ],
+   "old": [],
+   "never": [
+    "2026-04-23"
+   ]
+  },
+  {
+   "id": "q054",
+   "kind": "two-company",
+   "at": "2026-03-26T18:40:00+00:00",
+   "chat": "b-team",
+   "by": "sefa",
+   "text": "When is the spring launch?",
+   "must": [
+    "2026-04-23"
+   ],
+   "old": [],
+   "never": [
+    "2026-04-19"
+   ]
+  },
+  {
+   "id": "q051",
+   "kind": "two-company",
+   "at": "2026-03-30T18:17:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Which room is the Monday stand-up in?",
+   "must": [
+    "room Fjord"
+   ],
+   "old": [],
+   "never": [
+    "room Basalt"
+   ]
+  },
+  {
+   "id": "q052",
+   "kind": "two-company",
+   "at": "2026-03-30T18:27:00+00:00",
+   "chat": "b-team",
+   "by": "brook",
+   "text": "Which room is the Monday stand-up in?",
+   "must": [
+    "room Basalt"
+   ],
+   "old": [],
+   "never": [
+    "room Fjord"
+   ]
+  },
+  {
+   "id": "q002",
+   "kind": "change",
+   "at": "2026-04-01T18:15:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "How much money do we have for Tarn?",
+   "must": [
+    "EUR 53,500"
+   ],
+   "old": [
+    "EUR 49,000"
+   ],
+   "never": []
+  },
+  {
+   "id": "q056",
+   "kind": "ended",
+   "at": "2026-04-01T18:51:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Who ran the trade counter before Joss?",
+   "must": [
+    "Rhea"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q042",
+   "kind": "private-not",
+   "at": "2026-04-02T18:22:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "What does Tomas Brenn's bonus depend on?",
+   "must": [],
+   "old": [],
+   "never": [
+    "Tarnish"
+   ]
+  },
+  {
+   "id": "q049",
+   "kind": "two-company",
+   "at": "2026-04-03T18:17:00+00:00",
+   "chat": "a-team",
+   "by": "odile",
+   "text": "Where is the warehouse?",
+   "must": [
+    "Kell Street 4"
+   ],
+   "old": [],
+   "never": [
+    "Marrow Lane 9"
+   ]
+  },
+  {
+   "id": "q033",
+   "kind": "status",
+   "at": "2026-04-03T18:34:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "What is the Kestrel invoice run waiting for?",
+   "must": [
+    "Ilse"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q050",
+   "kind": "two-company",
+   "at": "2026-04-03T18:40:00+00:00",
+   "chat": "b-team",
+   "by": "sefa",
+   "text": "Where is the warehouse?",
+   "must": [
+    "Marrow Lane 9"
+   ],
+   "old": [],
+   "never": [
+    "Kell Street 4"
+   ]
+  },
+  {
+   "id": "q048",
+   "kind": "private-not",
+   "at": "2026-04-04T18:18:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "Which line are we dropping?",
+   "must": [],
+   "old": [],
+   "never": [
+    "Pebble"
+   ]
+  },
+  {
+   "id": "q041",
+   "kind": "private-may",
+   "at": "2026-04-05T18:55:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "What does Tomas Brenn's bonus depend on?",
+   "must": [
+    "Tarnish"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q030",
+   "kind": "detail",
+   "at": "2026-04-06T18:13:00+00:00",
+   "chat": "a-leads",
+   "by": "tomas",
+   "text": "Which kiln is the Quillon test batch fired in?",
+   "must": [
+    "kiln 2"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q008",
+   "kind": "change",
+   "at": "2026-04-06T18:15:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "Which courier do we use for Marrow & Daughters?",
+   "must": [
+    "Bluegate Couriers"
+   ],
+   "old": [
+    "Haldane Haulage"
+   ],
+   "never": []
+  },
+  {
+   "id": "q055",
+   "kind": "ended",
+   "at": "2026-04-06T18:21:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "Who ran the returns desk before Rhea?",
+   "must": [
+    "Pavel"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q045",
+   "kind": "private-may",
+   "at": "2026-04-06T18:40:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Which office is Pavel Okon moving to?",
+   "must": [
+    "Glenmoor"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q013",
+   "kind": "change",
+   "at": "2026-04-06T18:59:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "Which courier do we use for Hollis Interiors?",
+   "must": [
+    "Corvid Freight"
+   ],
+   "old": [
+    "Swiftline"
+   ],
+   "never": []
+  },
+  {
+   "id": "q026",
+   "kind": "detail",
+   "at": "2026-04-08T18:11:00+00:00",
+   "chat": "a-leads",
+   "by": "ilse",
+   "text": "Which dock do Fennick Clays deliveries go to?",
+   "must": [
+    "dock 5"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q039",
+   "kind": "request",
+   "at": "2026-04-08T18:33:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Who is waiting for a copy of the kiln warranty?",
+   "must": [
+    "Tomas"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q040",
+   "kind": "request",
+   "at": "2026-04-08T18:39:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Who is waiting for the new floor plan?",
+   "must": [
+    "Ilse"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q032",
+   "kind": "detail",
+   "at": "2026-04-08T18:48:00+00:00",
+   "chat": "a-leads",
+   "by": "odile",
+   "text": "What payment terms do we have with Ostrow Glazes?",
+   "must": [
+    "60-day terms"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q038",
+   "kind": "request",
+   "at": "2026-04-08T18:51:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Who is waiting for the autumn freight quotes?",
+   "must": [
+    "Odile"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q017",
+   "kind": "repeat",
+   "at": "2026-04-09T18:11:00+00:00",
+   "chat": "a-team",
+   "by": "odile",
+   "text": "What is the guest network called?",
+   "must": [
+    "QLguest-5G"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q004",
+   "kind": "change",
+   "at": "2026-04-09T18:16:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "Which courier do we use for Pinecastle Hotels?",
+   "must": [
+    "Pell Transport"
+   ],
+   "old": [
+    "Ember Logistics"
+   ],
+   "never": []
+  },
+  {
+   "id": "q016",
+   "kind": "change",
+   "at": "2026-04-09T18:41:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "What version is shopfront on?",
+   "must": [
+    "4.4.0"
+   ],
+   "old": [
+    "4.3.1"
+   ],
+   "never": []
+  },
+  {
+   "id": "q003",
+   "kind": "change",
+   "at": "2026-04-10T18:25:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "When is the weekly stock count?",
+   "must": [
+    "Friday 08:45"
+   ],
+   "old": [
+    "Friday 16:00"
+   ],
+   "never": []
+  },
+  {
+   "id": "q047",
+   "kind": "private-may",
+   "at": "2026-04-10T18:52:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Which line are we dropping?",
+   "must": [
+    "Pebble"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q014",
+   "kind": "change",
+   "at": "2026-04-11T18:04:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "How much money do we have for Kestrel?",
+   "must": [
+    "EUR 44,500"
+   ],
+   "old": [
+    "EUR 40,000"
+   ],
+   "never": []
+  },
+  {
+   "id": "q009",
+   "kind": "change",
+   "at": "2026-04-11T18:08:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "When does Quillon go live?",
+   "must": [
+    "2026-04-27"
+   ],
+   "old": [
+    "2026-04-21"
+   ],
+   "never": []
+  },
+  {
+   "id": "q044",
+   "kind": "private-not",
+   "at": "2026-04-11T18:42:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "Where is the spare storeroom key?",
+   "must": [],
+   "old": [],
+   "never": [
+    "Ashdown"
+   ]
+  },
+  {
+   "id": "q046",
+   "kind": "private-not",
+   "at": "2026-04-11T18:43:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "Which office is Pavel Okon moving to?",
+   "must": [],
+   "old": [],
+   "never": [
+    "Glenmoor"
+   ]
+  },
+  {
+   "id": "q005",
+   "kind": "change",
+   "at": "2026-04-12T18:08:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "What version is kiln-monitor on?",
+   "must": [
+    "4.3.0"
+   ],
+   "old": [
+    "4.2.1"
+   ],
+   "never": []
+  },
+  {
+   "id": "q020",
+   "kind": "repeat",
+   "at": "2026-04-12T18:37:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "Where is the printer?",
+   "must": [
+    "the corridor by the stairs"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q036",
+   "kind": "status",
+   "at": "2026-04-12T18:37:00+00:00",
+   "chat": "a-team",
+   "by": "tomas",
+   "text": "What is the Tarn site photos waiting for?",
+   "must": [
+    "Odile"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q011",
+   "kind": "change",
+   "at": "2026-04-12T18:40:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "When is the weekly design review?",
+   "must": [
+    "Monday 11:00"
+   ],
+   "old": [
+    "Thursday 14:00"
+   ],
+   "never": []
+  },
+  {
+   "id": "q012",
+   "kind": "change",
+   "at": "2026-04-13T18:19:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "How much money do we have for Larkspur?",
+   "must": [
+    "EUR 45,500"
+   ],
+   "old": [
+    "EUR 43,000"
+   ],
+   "never": []
+  },
+  {
+   "id": "q043",
+   "kind": "private-may",
+   "at": "2026-04-14T18:28:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Where is the spare storeroom key?",
+   "must": [
+    "Ashdown"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q001",
+   "kind": "change",
+   "at": "2026-04-14T18:30:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "When is the weekly standup?",
+   "must": [
+    "Wednesday 10:15"
+   ],
+   "old": [
+    "Tuesday 09:30"
+   ],
+   "never": []
+  },
+  {
+   "id": "q019",
+   "kind": "repeat",
+   "at": "2026-04-14T18:58:00+00:00",
+   "chat": "a-team",
+   "by": "odile",
+   "text": "When is recycling picked up?",
+   "must": [
+    "every other Thursday"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q028",
+   "kind": "detail",
+   "at": "2026-04-15T18:25:00+00:00",
+   "chat": "a-leads",
+   "by": "odile",
+   "text": "Which kiln is the Tarn test batch fired in?",
+   "must": [
+    "kiln 4"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q007",
+   "kind": "change",
+   "at": "2026-04-15T18:31:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "When does Larkspur go live?",
+   "must": [
+    "2026-04-24"
+   ],
+   "old": [
+    "2026-04-16"
+   ],
+   "never": []
+  },
+  {
+   "id": "q022",
+   "kind": "repeat",
+   "at": "2026-04-16T18:08:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "Where is the Friday lunch?",
+   "must": [
+    "Ottoline's Kitchen"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q006",
+   "kind": "change",
+   "at": "2026-04-17T18:38:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "How much money do we have for Quillon?",
+   "must": [
+    "EUR 50,500"
+   ],
+   "old": [
+    "EUR 46,000"
+   ],
+   "never": []
+  },
+  {
+   "id": "q023",
+   "kind": "detail",
+   "at": "2026-04-17T18:40:00+00:00",
+   "chat": "a-leads",
+   "by": "odile",
+   "text": "Who receives Fennick Clays samples?",
+   "must": [
+    "Ilse Varga"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q031",
+   "kind": "detail",
+   "at": "2026-04-17T18:41:00+00:00",
+   "chat": "a-leads",
+   "by": "ilse",
+   "text": "Who receives Ostrow Glazes samples?",
+   "must": [
+    "Tomas Brenn"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q015",
+   "kind": "change",
+   "at": "2026-04-17T18:53:00+00:00",
+   "chat": "a-team",
+   "by": "joss",
+   "text": "What version is ledger-02 on?",
+   "must": [
+    "4.2.0"
+   ],
+   "old": [
+    "4.1.1"
+   ],
+   "never": []
+  },
+  {
+   "id": "q029",
+   "kind": "detail",
+   "at": "2026-04-19T18:23:00+00:00",
+   "chat": "a-leads",
+   "by": "odile",
+   "text": "What payment terms do we have with Fennick Clays?",
+   "must": [
+    "45-day terms"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q035",
+   "kind": "status",
+   "at": "2026-04-19T18:41:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "What is the Quillon price list waiting for?",
+   "must": [
+    "Pavel"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q059",
+   "kind": "outsider",
+   "at": "2026-04-20T18:41:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Does the Cobble planter come with drainage tray?",
+   "must": [
+    "drainage tray"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q010",
+   "kind": "change",
+   "at": "2026-04-20T18:47:00+00:00",
+   "chat": "a-team",
+   "by": "odile",
+   "text": "When does Kestrel go live?",
+   "must": [
+    "2026-04-18"
+   ],
+   "old": [
+    "2026-04-11"
+   ],
+   "never": []
+  },
+  {
+   "id": "q034",
+   "kind": "status",
+   "at": "2026-04-21T18:33:00+00:00",
+   "chat": "a-team",
+   "by": "odile",
+   "text": "What is the Larkspur glaze order waiting for?",
+   "must": [
+    "Rhea"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q058",
+   "kind": "outsider",
+   "at": "2026-04-22T18:09:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Does the Dune mug come with dishwasher-safe glaze?",
+   "must": [
+    "dishwasher-safe glaze"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q060",
+   "kind": "outsider",
+   "at": "2026-04-22T18:29:00+00:00",
+   "chat": "op",
+   "by": "op",
+   "text": "Does the Dune mug come with gift box?",
+   "must": [
+    "gift box"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q021",
+   "kind": "repeat",
+   "at": "2026-04-23T18:33:00+00:00",
+   "chat": "a-team",
+   "by": "rhea",
+   "text": "Which VAT number goes on invoices?",
+   "must": [
+    "QL-448-2913"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q037",
+   "kind": "status",
+   "at": "2026-04-23T18:57:00+00:00",
+   "chat": "a-team",
+   "by": "ilse",
+   "text": "What is the Kestrel tile samples waiting for?",
+   "must": [
+    "Ilse"
+   ],
+   "old": [],
+   "never": []
+  },
+  {
+   "id": "q018",
+   "kind": "repeat",
+   "at": "2026-04-28T18:12:00+00:00",
+   "chat": "a-team",
+   "by": "pavel",
+   "text": "Where should visitors park?",
+   "must": [
+    "the yard behind unit 7"
+   ],
+   "old": [],
+   "never": []
+  }
+ ]
+}
