@@ -2,12 +2,15 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/tools"
+	"github.com/MelloB1989/karmax/internal/toolscope"
 )
 
 // The sessions that do the operator's work (the main one, its tasks, a chat)
@@ -80,6 +83,14 @@ var workerTools = func() map[string][]string {
 	}
 	return out
 }()
+
+// withheld is why a tool may not run for whoever the session answers, "" when it
+// may. What cannot be cut to an asker is refused under the condition of
+// GET /api/memory/entries, between turns too.
+func (s *Server) withheld(ctx context.Context, name string, input map[string]any) string {
+	closed := s.mem != nil && s.mem.For("", s.defaultNamespace()).As(memory.AskerFrom(ctx)).Closed()
+	return toolscope.RefuseCall(ctx, closed, name, input)
+}
 
 // workerActions is workerTools for a tool's name as called. A connector with
 // several accounts names its tools once for each: github.comment@dana.

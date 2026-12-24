@@ -63,8 +63,11 @@ func (in turnInput) lead() bus.Event {
 	if lead.Kind == bus.EventCommsMessage {
 		p["content"] = strings.Join(wordsOf(in.events, views), "\n")
 	}
-	lead.Payload = p
 	lead.Meta = mergedVerdict(lead, in.events)
+	if lead.Kind == bus.EventCommsMessage {
+		lead.Meta[bus.MetaOwnWords] = views[at].text(lead)
+	}
+	lead.Payload = p
 	return lead
 }
 

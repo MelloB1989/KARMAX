@@ -8,6 +8,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/mcp"
 	"github.com/MelloB1989/karmax/internal/policy"
 	"github.com/MelloB1989/karmax/internal/reflex"
+	"github.com/MelloB1989/karmax/internal/toolscope"
 )
 
 type KarmaxConfig struct {
@@ -27,6 +28,9 @@ type KarmaxConfig struct {
 	// Policy is how KARMAX acts for the operator and when it reaches them:
 	// act then report, the hard floor, and what reaches their WhatsApp.
 	Policy policy.Config `yaml:"policy"`
+	// ForOthers is what a turn that answers somebody else than the operator may
+	// use of what is the operator's; nothing, unless listed.
+	ForOthers toolscope.Config `yaml:"for_others"`
 	// Resources are the machines KARMAX may use, and the watch on its own.
 	Resources ResourcesConfig `yaml:"resources"`
 	// Which services this install manages. Omitted means every one compiled
@@ -99,6 +103,23 @@ type HarnessConfig struct {
 	// disableAllHooks, …): what a session would otherwise have taken from the
 	// operator's own settings.
 	Settings map[string]any `yaml:"settings"`
+	// Circles are the sessions of other circles, with KARMAX_PEOPLE=on: one
+	// per other person or group, each confined (internal/circle).
+	Circles HarnessCircles `yaml:"circles"`
+}
+
+// HarnessCircles bounds the sessions of other circles.
+type HarnessCircles struct {
+	// MaxAlive is how many may run at once; 0 is 4. The longest idle closes
+	// first, and a turn that finds every one busy waits.
+	MaxAlive int `yaml:"max_alive"`
+	// Idle closes one after this long without a turn; "" is 30m. It is
+	// resumed by its id when its circle speaks again.
+	Idle string `yaml:"idle"`
+	// APIFallback lets another circle's turn be answered on the paid API when
+	// a confined session cannot run (no CLAUDE_CODE_OAUTH_TOKEN). Off, such a
+	// turn is answered that it cannot be done now, and the operator is told.
+	APIFallback bool `yaml:"api_fallback"`
 }
 
 // MCPConfigJSON is MCPServers as a --mcp-config value, "" when none are set.

@@ -447,6 +447,9 @@ func (m *Manager) ReplaceFact(ctx context.Context, handle, was string, entry Mem
 		if err != nil {
 			return v, err
 		}
+		if IsHowtoPath(path) {
+			return v, refusedHowto("a how-to changes only by being told again as one")
+		}
 		i := slices.IndexFunc(facts, func(f docFact) bool { return factHash(f.text()) == factHash(was) })
 		if i < 0 {
 			return v, fmt.Errorf("%w: %s does not say that any more", ErrNotStored, handle)
@@ -483,7 +486,7 @@ func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int, may fu
 	var docs []string
 	add := func(path string) {
 		file, _, _ := strings.Cut(path, "#")
-		if file != "" && !isNote(file) && !IsLoopLogPath(file) && !IsFactPath(file) && (exact || rules.on() || endsAsAWhole(file) == ends) && !slices.Contains(docs, file) {
+		if file != "" && !isNote(file) && !IsLoopLogPath(file) && !IsFactPath(file) && !IsHowtoPath(file) && (exact || rules.on() || endsAsAWhole(file) == ends) && !slices.Contains(docs, file) {
 			docs = append(docs, file)
 		}
 	}

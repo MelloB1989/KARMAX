@@ -15,10 +15,13 @@ import (
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/harness"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/selfcare"
+	"github.com/MelloB1989/karmax/internal/sessiontoken"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
+	"github.com/MelloB1989/karmax/internal/work"
 	"go.uber.org/zap"
 )
 
@@ -82,11 +85,11 @@ func (rt *KarmaxRuntime) startHarness() *harness.Supervisor {
 		return nil
 	}
 
-	root := hc.WorkdirRoot
-	if root == "" {
-		root = filepath.Join(hostDataDir(), "sessions")
-	}
+	root := rt.harnessRoot()
 	policies := harnessPolicies(hc)
+	if _, ok := policies[circleKind]; !ok {
+		policies[circleKind] = circlePolicy(policies["agent"])
+	}
 
 	// The breaker announces both directions. A limiter that trips quietly is
 	// indistinguishable from a feature nobody uses.
@@ -221,6 +224,21 @@ func (rt *KarmaxRuntime) auditHarnessTool(sessionKey string, tc harness.ToolCall
 	}))
 }
 
+// WorkActorEnv tells `karmax work` which session runs it, as "kind:session".
+// The command does not act for the operator where it is set.
+const WorkActorEnv = "KARMAX_WORK_ACTOR"
+
+// workActorOf names a session by its harness key, a task by its own id.
+func workActorOf(key, kind string) string {
+	switch {
+	case kind == "task":
+		return "task:" + strings.TrimPrefix(key, "task:")
+	case kind == "gateway" || strings.HasPrefix(kind, "loop"):
+		return "loop:" + key
+	}
+	return "orchestrator:" + key
+}
+
 // harnessEnviron is what a child may have (safety.ChildEnv) without KARMAX's
 // own model credentials.
 //
@@ -265,19 +283,47 @@ func withholdSecrets(cfg *config.KarmaxConfig, webhook string, log *zap.Logger) 
 // are asked one thing and get the token every other session gets.
 var workerKinds = map[string]bool{"orchestrator": true, "agent": true, "task": true, "hard": true, "chat": true}
 
-// sessionEnv is what one session is told beyond harnessEnviron: where the API
-// is and a token of its own, never the operator's. The token is set even when
-// there is none to give, or the karmax command would read the operator's from
+// sessionEnv is what one session is told beyond harnessEnviron: who it is
+// (WorkActorEnv), where the API is, and a token of its own, never the
+// operator's, with its run behind it. The token is set even when there is none to give, or the karmax command would read the operator's from
 // a file (safety.NoToken).
 //
 // karmahelper's sessions ("api/…": a review, a merge, the agent's own fallback)
 // run as a chat for want of a kind of their own. Their tools come with the turn
 // (--turn), which the narrow token carries.
-func (rt *KarmaxRuntime) sessionEnv(key, kind string) []string {
+func (rt *KarmaxRuntime) sessionEnv(key, kind, run string) []string {
+	token := rt.apiBrowserToken
 	if workerKinds[kind] && !strings.HasPrefix(key, "api/") {
-		return apiEnv(rt.apiBaseURL, rt.apiWorkerToken)
+		token = rt.apiWorkerToken
 	}
-	return apiEnv(rt.apiBaseURL, rt.apiBrowserToken)
+	return append(apiEnv(rt.apiBaseURL, sessiontoken.ForSession(token, run)), WorkActorEnv+"="+workActorOf(key, kind))
+}
+
+// turnSource is where the work one run of a session does now comes from. Between turns, and
+// in one nobody asked for, it is nobody's: such a turn may be the end of what a
+// stranger's message began.
+func (rt *KarmaxRuntime) turnSource(run string) memory.Source {
+	if rt.harness == nil {
+		return memory.Source{}
+	}
+	if ctx := rt.harness.TurnContext(run); ctx != nil {
+		return memory.SourceFrom(ctx)
+	}
+	return memory.Source{}
+}
+
+// runActor is whom the record of live work knows one run of a session as, false
+// when that run is over.
+func (rt *KarmaxRuntime) runActor(run string) (work.Actor, bool) {
+	if rt.harness == nil {
+		return work.Actor{}, false
+	}
+	key, kind, ok := rt.harness.Run(run)
+	if !ok {
+		return work.Actor{}, false
+	}
+	owner, session, _ := strings.Cut(workActorOf(key, kind), ":")
+	return work.Actor{Kind: work.OwnerKind(owner), Session: session}, session != ""
 }
 
 func apiEnv(url, token string) []string {
@@ -296,6 +342,14 @@ func parseDur(s string, def time.Duration) time.Duration {
 		return def
 	}
 	return d
+}
+
+// harnessRoot is where sessions run.
+func (rt *KarmaxRuntime) harnessRoot() string {
+	if root := rt.cfg.Harness.WorkdirRoot; root != "" {
+		return root
+	}
+	return filepath.Join(hostDataDir(), "sessions")
 }
 
 func hostDataDir() string {
@@ -324,6 +378,7 @@ func (rt *KarmaxRuntime) startHarnessReaper(ctx context.Context) {
 				return
 			case now := <-t.C:
 				rt.harness.Reap(now)
+				rt.circles.reap()
 				rt.harness.ReviveResident(ctx)
 			}
 		}
@@ -731,14 +786,34 @@ type harnessSenderFor struct {
 	browser browserConfigger
 	// prompts maps a session key to the agent brief it is spawned with.
 	prompts map[string]string
+	// circles takes the turns of other circles; nil with KARMAX_PEOPLE off.
+	circles *circleHost
 }
 
 func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (agent.HarnessTurn, error) {
+	if c, other := circleOf(ctx); other && h.circles != nil {
+		// Another person's or a group's: never the operator's session.
+		turn, ran, err := h.circles.send(ctx, key, text, h.prompts[key]+circleBrief(c), c)
+		if !ran {
+			return agent.HarnessTurn{Available: false, Reason: "no session of another circle can run"}, nil
+		}
+		got, err := harnessTurnOf(turn, err)
+		// Not the agent's fallback either, whatever failed: that is the paid
+		// API, allowed only by harness.circles.api_fallback. The turn fails,
+		// and its lane holds it as it does any failed turn.
+		got.NoFallback = !h.circles.api
+		return got, err
+	}
 	turn, err := h.sup.SendWith(ctx, key, kind, text, harness.Options{
 		MCPConfig:    browserMCPConfig(ctx, h.browser, kind),
 		SystemPrompt: h.prompts[key],
 		OnLate:       lateReplyTo(agent.LateReplyFrom(ctx)),
 	})
+	return harnessTurnOf(turn, err)
+}
+
+// harnessTurnOf is a supervisor's turn as the agent takes it.
+func harnessTurnOf(turn harness.Turn, err error) (agent.HarnessTurn, error) {
 	calls := make([]agent.HarnessToolCall, 0, len(turn.ToolCalls))
 	for _, tc := range turn.ToolCalls {
 		calls = append(calls, agent.HarnessToolCall{Name: tc.Name, Input: tc.Input, Failed: tc.Failed})
@@ -785,7 +860,7 @@ func (rt *KarmaxRuntime) wireHarnessBrains() {
 	if rt.harness == nil {
 		return
 	}
-	sender := harnessSenderFor{sup: rt.harness, browser: rt.browserMCPCache, prompts: map[string]string{}}
+	sender := harnessSenderFor{sup: rt.harness, browser: rt.browserMCPCache, prompts: map[string]string{}, circles: rt.circles}
 	for _, a := range rt.agents.List() {
 		// No fallback means a declined turn has nowhere to go, and the agent
 		// answers nothing at all. The metered path is worse than the harness;

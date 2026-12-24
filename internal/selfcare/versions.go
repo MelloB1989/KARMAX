@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -56,8 +58,10 @@ type kept struct {
 
 func (k *Keeper) file(path, hash string) string {
 	// Ends in the hash, so it is never taken for a recipe.
-	return filepath.Join(k.dir, filepath.Base(path)+"."+hash)
+	return filepath.Join(k.dir, versionsOf(path)+hash)
 }
+
+func versionsOf(path string) string { return filepath.Base(path) + "." + digest(path)[:8] + "." }
 
 func (k *Keeper) load() (map[string]*kept, error) {
 	rows, err := loadRows[kept](k.st, "version")
@@ -123,8 +127,10 @@ func (k *Keeper) note(v *kept, path, loop string) error {
 	}
 	now := time.Now()
 	if v == nil {
+		defer k.tidy(path, hash)
 		return k.save(&kept{Path: path, Loop: loop, Hash: hash, At: now.UnixMilli()})
 	}
+	before, _ := os.ReadFile(k.file(path, v.Hash))
 	v.Loop, v.At = loop, now.UnixMilli()
 	switch {
 	case hash == v.Hash:
@@ -142,7 +148,34 @@ func (k *Keeper) note(v *kept, path, loop string) error {
 	if err := k.save(v); err != nil {
 		return err
 	}
-	return saveChange(k.st, now, changeOf(v, "changed", false))
+	ch := changeOf(v, "changed", false)
+	ch.Item = named(body, before)
+	k.tidy(path, v.Hash, v.Prev)
+	return saveChange(k.st, now, ch)
+}
+
+var reItem = regexp.MustCompile(`\bw_[0-9A-HJKMNP-TV-Z]{26}\b`)
+
+// named is the work item a new version mentions and the one before did not:
+// what the change was made for.
+func named(now, before []byte) string {
+	for _, id := range reItem.FindAllString(string(now), -1) {
+		if !strings.Contains(string(before), id) {
+			return id
+		}
+	}
+	return ""
+}
+
+// tidy removes the versions of a file nothing can go back to any more. What
+// it misses, it removes the next time.
+func (k *Keeper) tidy(path string, keep ...string) {
+	files, _ := os.ReadDir(k.dir)
+	for _, f := range files {
+		if hash, ok := strings.CutPrefix(f.Name(), versionsOf(path)); ok && !has(keep, hash) {
+			_ = os.Remove(filepath.Join(k.dir, f.Name()))
+		}
+	}
 }
 
 func changeOf(v *kept, what string, restored bool) Change {
@@ -172,7 +205,7 @@ func (k *Keeper) Trials(ctx context.Context) error {
 }
 
 func (k *Keeper) trial(v *kept) error {
-	runs, err := k.st.FirstRuns(v.Loop, time.UnixMilli(v.At), 20)
+	runs, err := k.st.FirstRuns(v.Loop, time.UnixMilli(v.At), deferral, 20)
 	if err != nil {
 		return err
 	}

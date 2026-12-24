@@ -10,12 +10,17 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
+	"go.uber.org/zap"
 )
 
 // answers are the different boundaries a level's keys map to.
 func (t *tx) answers(keys []string) ([]string, error) {
 	var out []string
 	for _, k := range keys {
+		if k == SelfAccount {
+			out = append(out, SelfBoundary)
+			continue
+		}
 		row, ok, err := t.Mapped(hashOf(k))
 		if err != nil {
 			return nil, err
@@ -30,7 +35,7 @@ func (t *tx) answers(keys []string) ([]string, error) {
 func cleanKeys(keys []string) []string {
 	var out []string
 	for _, k := range keys {
-		if k = strings.TrimSpace(k); k != "" && !contains(out, k) {
+		if k = short(k); k != "" && !contains(out, k) {
 			out = append(out, k)
 		}
 	}
@@ -73,31 +78,41 @@ func (e *Engine) Boundary(ctx context.Context, a Arrival) (b string, err error) 
 		b, _, err = t.place(a)
 		return err
 	})
+	if err == nil {
+		a = cleanArrival(a)
+		e.remember(ctx, place{Arrival: &a}, b)
+	}
 	return
 }
 
 func (e *Engine) SessionBoundary(ctx context.Context, directory, remote string) (b string, err error) {
+	p := place{Directory: DirKey(directory), Remote: RemoteOwner(remote)}
 	err = e.read(ctx, func(t *tx) error {
-		b, err = t.sessionBoundary(directory, remote)
+		b, err = t.sessionPlace(p.Directory, p.Remote)
 		return err
 	})
+	if err == nil {
+		e.remember(ctx, p, b)
+	}
 	return
 }
 
-func (t *tx) sessionBoundary(directory, remote string) (string, error) {
+// sessionPlace is the boundary of a session's two map keys, either of which
+// may be "".
+func (t *tx) sessionPlace(dir, owner string) (string, error) {
 	var found []string
+	at := "" // the directory that decided
 	// The nearest mapped directory above the session's counts.
-	for d := DirKey(directory); strings.HasPrefix(d, "dir:/"); d = d[:strings.LastIndexByte(d, '/')] {
+	for d := dir; strings.HasPrefix(d, "dir:/"); d = d[:strings.LastIndexByte(d, '/')] {
 		got, err := t.answers([]string{d})
 		if err != nil {
 			return "", err
 		}
 		if len(got) > 0 {
-			found = got
+			found, at = got, d
 			break
 		}
 	}
-	owner := RemoteOwner(remote)
 	if owner != "" {
 		got, err := t.answers([]string{owner})
 		if err != nil {
@@ -112,10 +127,13 @@ func (t *tx) sessionBoundary(directory, remote string) (string, error) {
 	switch {
 	case len(found) == 1:
 		return found[0], nil
+	case len(found) > 1:
+		// Named after both: an island named after one of them belongs to it.
+		return islandOf(at + "\n" + owner), nil
 	case owner != "":
 		return islandOf(owner), nil
-	case DirKey(directory) != "":
-		return islandOf(DirKey(directory)), nil
+	case dir != "":
+		return islandOf(dir), nil
 	}
 	return "", fmt.Errorf("%w: a session needs a directory or a remote", ErrInvalid)
 }
@@ -161,23 +179,53 @@ func (e *Engine) mappings(ctx context.Context, mapped bool) (out []Mapping, err 
 func (e *Engine) Mappings(ctx context.Context) ([]Mapping, error) { return e.mappings(ctx, true) }
 func (e *Engine) Unmapped(ctx context.Context) ([]Mapping, error) { return e.mappings(ctx, false) }
 
-func (e *Engine) SetMapping(ctx context.Context, ref, boundary string) (out Remapped, err error) {
+// MapKey is a mapping as SetMapping would store it, or why it would not.
+func MapKey(ref, boundary string) (string, string, error) {
 	ref, boundary = strings.TrimSpace(ref), strings.ToLower(strings.TrimSpace(boundary))
 	level, rest, _ := strings.Cut(ref, ":")
 	if !contains([]string{"account", "owner", "chat", "dir"}, level) || rest == "" {
-		return out, fmt.Errorf("%w: map ref %q: start it with account:, owner:, chat: or dir:", ErrInvalid, ref)
+		return "", "", fmt.Errorf("%w: map ref %q: start it with account:, owner:, chat: or dir:", ErrInvalid, ref)
 	}
 	if level == "account" || level == "owner" {
 		ref = strings.ToLower(ref)
 	}
 	if level == "dir" {
 		ref = DirKey(rest)
+	} else {
+		ref = short(ref)
+	}
+	if ref == "" || len(ref) > maxDir {
+		return "", "", fmt.Errorf("%w: a directory of at most %d characters", ErrInvalid, maxDir)
+	}
+	if ref == SelfAccount {
+		return "", "", fmt.Errorf("%w: %s is KARMAX's own and is not mapped", ErrInvalid, ref)
 	}
 	if err := checkBoundary(boundary); err != nil {
-		return out, err
+		return "", "", err
 	}
 	if IsIsland(boundary) {
-		return out, fmt.Errorf("%w: %q is an island, which nothing maps to", ErrInvalid, boundary)
+		return "", "", fmt.Errorf("%w: %q is an island, which nothing maps to", ErrInvalid, boundary)
+	}
+	if boundary == SelfBoundary {
+		return "", "", fmt.Errorf("%w: %q holds KARMAX's own faults, and nothing maps to it", ErrInvalid, boundary)
+	}
+	return ref, boundary, nil
+}
+
+// errPreview undoes a change that was only asked about.
+var errPreview = errors.New("work: only asked")
+
+func (e *Engine) PreviewMapping(ctx context.Context, ref, boundary string) (out Remapped, err error) {
+	return e.setMapping(ctx, ref, boundary, true)
+}
+
+func (e *Engine) SetMapping(ctx context.Context, ref, boundary string) (out Remapped, err error) {
+	return e.setMapping(ctx, ref, boundary, false)
+}
+
+func (e *Engine) setMapping(ctx context.Context, ref, boundary string, preview bool) (out Remapped, err error) {
+	if ref, boundary, err = MapKey(ref, boundary); err != nil {
+		return out, err
 	}
 	err = e.change(ctx, func(t *tx) error {
 		out = Remapped{Items: map[string]string{}}
@@ -189,7 +237,8 @@ func (e *Engine) SetMapping(ctx context.Context, ref, boundary string) (out Rema
 		if !ok {
 			row = store.WorkMapRow{Hash: hashOf(ref), Ref: ref, Island: islandOf(ref)}
 		}
-		row.Boundary, row.Rev, row.SeenAt = boundary, was+1, t.now.Unix()
+		// Unsettled until a sweep finds that everything has followed.
+		row.Boundary, row.Rev, row.SeenAt, row.Unsettled = boundary, was+1, t.now.Unix(), true
 		if err := t.PutMapped(row, was); err != nil {
 			return err
 		}
@@ -202,148 +251,32 @@ func (e *Engine) SetMapping(ctx context.Context, ref, boundary string) (out Rema
 			return err
 		}
 		out.Mapping = Mapping{Ref: ref, Boundary: boundary, Island: row.Island, SeenAt: row.SeenAt}
-		return t.empty(row.Island, boundary, out.Items)
+		if _, _, err = t.settle(ref, true, &out); err == nil && preview {
+			err = errPreview
+		}
+		return err
 	})
+	if errors.Is(err, errPreview) {
+		return out, nil
+	}
+	if err != nil {
+		return
+	}
+	if _, err := e.settleClosed(ctx, ref); err != nil {
+		e.log.Warn("work: closed items are still to follow a change of the map; the next sweep goes on", zap.Error(err))
+	}
 	return
 }
 
-// empty recreates an island's live items and notes in the boundary it turned
-// out to be. The island's own rows stay readable until they are purged.
-func (t *tx) empty(island, boundary string, moved map[string]string) error {
-	f := store.WorkItemFilter{Boundary: island}
-	for _, s := range liveStates {
-		f.Statuses = append(f.Statuses, string(s))
-	}
-	rows, err := t.Items(f)
-	if err != nil {
-		return err
-	}
-	for i := len(rows) - 1; i >= 0; i-- { // oldest first, so it is joined into
-		old, err := t.item(rows[i].ID)
-		if err != nil {
-			return err
-		}
-		into, err := t.recreate(old, boundary)
-		if err != nil {
-			return err
-		}
-		moved[old.ID] = into.ID
-	}
-	// Links between the island's items now name the new ones.
-	for _, id := range moved {
-		it, err := t.item(id)
-		if err != nil {
-			return err
-		}
-		for i, r := range it.Related {
-			if to := moved[r.Item]; to != "" {
-				it.Related[i].Item = to
-			}
-		}
-		for i, n := range it.NotSame {
-			if to := moved[n]; to != "" {
-				it.NotSame[i] = to
-			}
-		}
-	}
-	notes, err := t.NotesOf(island, "", "", t.now.Unix(), 0)
-	if err != nil {
-		return err
-	}
-	for _, r := range notes {
-		var n Note
-		if err := json.Unmarshal([]byte(r.Doc), &n); err != nil {
-			return err
-		}
-		n.ID, n.Boundary, n.Rev = newID("n_", t.now), boundary, 0
-		if to := moved[n.Item]; to != "" {
-			n.Item = to
-		}
-		if err := t.putNote(&n); err != nil {
-			return err
-		}
-		if err := t.endNote(r); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (t *tx) recreate(old *Item, boundary string) (*Item, error) {
-	refs, err := t.RefsOf(old.ID)
-	if err != nil {
-		return nil, err
-	}
-	// The boundary may already know this work through a ref.
-	var into *Item
-	for _, r := range refs {
-		row, ok, err := t.Ref(boundary, r.Kind, r.Hash)
-		if err != nil {
-			return nil, err
-		}
-		if !ok || How(row.How) == Judged || How(r.How) == Judged {
-			continue
-		}
-		it, err := t.current(row.ItemID)
-		if errors.Is(err, ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if it.Boundary == boundary && it.Status.Live() {
-			into = it
-			break
-		}
-	}
-	if into == nil {
-		c := *old
-		c.ID, c.Boundary, c.Rev = newID("w_", t.now), boundary, 0
-		c.Refs, c.Related = nil, append([]Related{}, old.Related...)
-		c.NotSame = append([]string{}, old.NotSame...)
-		c.Helpers, c.Watching = append([]Helper{}, old.Helpers...), append([]string{}, old.Watching...)
-		c.Owner.Sessions = append([]string{}, old.Owner.Sessions...)
-		into = &c
-		created := old.CreatedAt
-		t.add(into)
-		into.CreatedAt = created
-	} else {
-		t.absorb(into, old)
-	}
-	for _, r := range refs {
-		row, ok, err := t.Ref(boundary, r.Kind, r.Hash)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			if _, err := t.current(row.ItemID); err == nil {
-				continue
-			} else if !errors.Is(err, ErrNotFound) {
-				return nil, err
-			}
-		}
-		if err := t.setRef(into, Ref{Kind: r.Kind, Key: r.Ref}, How(r.How), r.EventID, row); err != nil {
-			return nil, err
-		}
-	}
-	events, err := t.WorkTx.Events(old.ID, "", 0)
-	if err != nil {
-		return nil, err
-	}
-	for _, ev := range events {
-		if err := t.MoveEvent(ev.EventID, boundary, into.ID); err != nil {
-			return nil, err
-		}
-	}
-	return into, t.close(old, into)
-}
-
-// close drops an item in favour of another.
+// close drops an item in favour of another. What came after its first event
+// may be from elsewhere and leave with the other item, so it is not kept here.
 func (t *tx) close(old, into *Item) error {
 	if err := t.move(old, Dropped); err != nil {
 		return err
 	}
 	old.JoinedInto = into.ID
+	old.Summary, old.NextStep, old.WaitingFor, old.Outcome = "", "", "", ""
+	old.LastEvent, old.Related, old.Refs = LastEvent{At: old.LastEvent.At}, nil, nil
 	if old.Owner.Kind != "" {
 		old.Owner, old.Epoch = Owner{}, old.Epoch+1
 	}

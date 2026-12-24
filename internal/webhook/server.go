@@ -125,7 +125,8 @@ func (s *WebhookServer) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if route.Secret != "" && route.SignatureHeader != "" {
+	signed := route.Secret != "" && route.SignatureHeader != ""
+	if signed {
 		sig := r.Header.Get(route.SignatureHeader)
 		if !verifyHMAC(body, route.Secret, sig) {
 			s.log.Warn("webhook signature verification failed", zap.String("path", path))
@@ -158,6 +159,8 @@ func (s *WebhookServer) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		"method":     r.Method,
 		"headers":    headers,
 		"body":       string(body),
+
+		bus.PayloadSenderVerified: signed,
 	})
 
 	if route.BusEvent != "" {

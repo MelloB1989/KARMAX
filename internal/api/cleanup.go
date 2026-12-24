@@ -136,6 +136,9 @@ func (s *Server) handleCleanupQuestion(w http.ResponseWriter, r *http.Request) {
 	var sb strings.Builder
 	candidates := 0
 	for _, e := range entries {
+		if memory.IsHowto(e) {
+			continue // its answer would rewrite the whole of it
+		}
 		if isJunkMemory(e.Content) {
 			continue // skip AI/system scaffolding & trivial entries
 		}
@@ -212,6 +215,10 @@ func (s *Server) handleCleanupAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(req.MemoryID) == "" || strings.TrimSpace(req.Answer) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "memory_id and answer are required"})
+		return
+	}
+	if s.mem.For("", s.defaultNamespace()).HoldsHowto(req.MemoryID) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "a how-to is not changed or forgotten by a cleanup answer"})
 		return
 	}
 

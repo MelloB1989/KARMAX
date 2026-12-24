@@ -108,6 +108,7 @@ func (d *CustomDispatcher) serve(w http.ResponseWriter, r *http.Request) {
 
 	payload := decode(body)
 	payload["_webhook"] = ep.Slug
+	payload[bus.PayloadSenderVerified] = ep.Secret != "" // verify checked it; the body has no say
 	payload["_received_at"] = time.Now().UTC().Format(time.RFC3339)
 	if src := source(r); src != "" {
 		payload["_source"] = src

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/MelloB1989/karmax/internal/memory"
 )
 
 // shell.exec runs for a session, and a session may not hold KARMAX's secrets.
@@ -37,7 +39,7 @@ func TestShellExecDoesNotHaveKARMAXsSecrets(t *testing.T) {
 
 func TestShellExecRunsWithTheSessionsToken(t *testing.T) {
 	t.Setenv("KARMAX_API_TOKEN", "made-up-api-token")
-	tool := &ShellTool{SessionEnv: []string{"KARMAX_API_TOKEN=made-up-worker"}}
+	tool := &ShellTool{SessionEnv: func(memory.Source) []string { return []string{"KARMAX_API_TOKEN=made-up-worker"} }}
 	res, _ := tool.Execute(context.Background(), map[string]any{"command": "echo token is $KARMAX_API_TOKEN"})
 	if out := fmt.Sprint(res.Output); !strings.Contains(out, "token is made-up-worker") {
 		t.Error(out)

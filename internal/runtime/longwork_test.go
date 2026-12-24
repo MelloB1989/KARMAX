@@ -74,6 +74,10 @@ type longWorkFlow struct {
 	mu       sync.Mutex
 	out      []sent
 	fallback int
+	// notices are the agent's own words about a turn that is slow. Whether one
+	// goes out depends on how fast this machine is, so they are kept apart
+	// from what the chat is owed, as the daemon keeps them (SetStatusSend).
+	notices []sent
 }
 
 // record notes what went out and, as comms does after every send, stores it
@@ -203,6 +207,12 @@ func newLongWorkFlowWith(t *testing.T, dbPath, deck string, cli func(t *testing.
 	a.SetOperatorChats([]string{opChat})
 	a.SetCommsSend(func(channel, target, text string) error {
 		f.record(sent{channel: channel, target: target, text: text})
+		return nil
+	})
+	a.SetStatusSend(func(channel, target, text string) error {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.notices = append(f.notices, sent{channel: channel, target: target, text: text})
 		return nil
 	})
 	a.SetHarnessBrain(agent.NewHarnessBrain(harnessSenderFor{sup: sup, prompts: map[string]string{}},

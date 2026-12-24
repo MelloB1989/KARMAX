@@ -127,9 +127,8 @@ func CreateProposalOnFloor(s *store.Store, agentID, kind, title, summary, action
 	if dup, _ := s.HasSimilarProposal(title, 12*time.Hour); dup {
 		return "", nil
 	}
-	id := uuid.New().String()
-	if err := s.CreateProposal(store.StoredProposal{
-		ID:             id,
+	p := store.StoredProposal{
+		ID:             uuid.New().String(),
 		AgentID:        agentID,
 		Kind:           kind,
 		Title:          title,
@@ -137,32 +136,47 @@ func CreateProposalOnFloor(s *store.Store, agentID, kind, title, summary, action
 		ProposedAction: action,
 		Status:         "pending",
 		Floor:          floor,
-	}); err != nil {
+	}
+	if err := s.CreateProposal(p); err != nil {
 		return "", err
 	}
+	AnnounceProposal(s, p, urgency, "")
+	return p.ID, nil
+}
 
+// ApprovalEvent is a stored proposal as the operator is told of it. The same
+// proposal always makes the same event, so what they were shown can be worked
+// out again when they answer. keep: see MirrorEvent.Keep.
+func ApprovalEvent(p store.StoredProposal, keep string) MirrorEvent {
+	body := p.ProposedAction
+	if strings.TrimSpace(p.Summary) != "" {
+		body = p.Summary + "\n\n" + body
+	}
+	return MirrorEvent{Kind: MirrorApproval, Title: p.Title, Body: body, Keep: keep, Summary: p.Summary, Action: p.ProposedAction,
+		Source: "proposal:" + p.Kind, ProposalID: p.ID, Floor: p.Floor}
+}
+
+// AnnounceProposal tells the operator of a proposal that was just stored. keep
+// is the start of its text that must not be cut, "" for none.
+func AnnounceProposal(s *store.Store, p store.StoredProposal, urgency, keep string) {
 	priority := "high"
 	if urgency == "low" {
 		priority = "default"
 	}
 	push := func() {
-		_, _, _ = SendExpoPush(s, "Approval needed", title, priority, map[string]any{
+		_, _, _ = SendExpoPush(s, "Approval needed", p.Title, priority, map[string]any{
 			"type":        "proposal",
-			"proposal_id": id,
+			"proposal_id": p.ID,
 		})
-	}
-	body := action
-	if strings.TrimSpace(summary) != "" {
-		body = summary + "\n\n" + action
 	}
 	// The observer applies the operating policy — a proposal it clears needs
 	// no one and is not announced — so the phone push is its to send. With no
 	// observer the approval waits, and the phone is told now.
-	if !notifyMirror(MirrorEvent{Kind: MirrorApproval, Title: title, Body: body, Summary: summary, Action: action, Source: "proposal:" + kind,
-		ProposalID: id, Floor: floor, Push: push}) {
+	ev := ApprovalEvent(p, keep)
+	ev.Push = push
+	if !notifyMirror(ev) {
 		push()
 	}
-	return id, nil
 }
 
 // meaningfulText returns the input with leading/trailing separator noise and

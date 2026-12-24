@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -59,7 +58,7 @@ func (t *WhatsAppReadTool) Execute(ctx context.Context, input map[string]any) (t
 
 	// list_chats mode: enumerate available chats.
 	if b, _ := input["list_chats"].(bool); b {
-		out, err := exec.CommandContext(cmdCtx, wacli, "chats").CombinedOutput()
+		out, err := safety.Command(cmdCtx, wacli, "chats").CombinedOutput()
 		if err != nil {
 			return tools.ErrorResult(fmt.Errorf("wacli chats: %w (%s)", err, strings.TrimSpace(string(out)))), nil
 		}
@@ -79,7 +78,7 @@ func (t *WhatsAppReadTool) Execute(ctx context.Context, input map[string]any) (t
 		args = append(args, "--chat", chat)
 	}
 
-	out, err := exec.CommandContext(cmdCtx, wacli, args...).CombinedOutput()
+	out, err := safety.Command(cmdCtx, wacli, args...).CombinedOutput()
 	if err != nil {
 		return tools.ErrorResult(fmt.Errorf("wacli messages: %w (%s)", err, strings.TrimSpace(string(out)))), nil
 	}

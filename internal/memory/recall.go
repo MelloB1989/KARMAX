@@ -41,6 +41,8 @@ func ScopesFromEnv() Scoping {
 // Asker is who will see the answer. The zero Asker is nobody known, who is
 // told nothing.
 type Asker struct {
+	// Strict holds the rule for this asker although scopes are not on.
+	Strict bool
 	// Operator is the operator in their own chat, or KARMAX's own upkeep.
 	Operator bool
 	// Conversation is the key of the chat the answer goes to.
@@ -52,13 +54,46 @@ type Asker struct {
 	at Source
 }
 
-// AskerFrom is who the current work answers, by its source.
-func AskerFrom(ctx context.Context) Asker { return SourceFrom(ctx).Asker() }
+type (
+	askerKey  struct{}
+	strictKey struct{}
+)
+
+// WithAsker says who reads memory in ctx where that is not told by the source
+// of the work: a call over the API reads as whoever its session answers, and
+// what it writes does not come from there.
+func WithAsker(ctx context.Context, who Asker) context.Context {
+	return context.WithValue(ctx, askerKey{}, who)
+}
+
+// WithStrict holds the rule for whoever reads in ctx although scopes are not on.
+func WithStrict(ctx context.Context) context.Context {
+	return context.WithValue(ctx, strictKey{}, true)
+}
+
+// AskerFrom is who the current work answers: whom WithAsker named, else whoever
+// its source says.
+func AskerFrom(ctx context.Context) Asker {
+	who, named := ctx.Value(askerKey{}).(Asker)
+	if !named {
+		who = SourceFrom(ctx).Asker()
+	}
+	strict, _ := ctx.Value(strictKey{}).(bool)
+	who.Strict = who.Strict || strict
+	return who
+}
 
 // Asker is who an answer to work from this source goes to.
 func (s Source) Asker() Asker {
 	return Asker{Operator: s.Operator, Conversation: s.Conversation, Boundary: s.Boundary,
 		at: Source{Channel: s.Channel, Account: s.Account, Chat: s.Chat, Conversation: s.Conversation, Person: s.Person, Direct: s.Direct}}
+}
+
+// Source is where work comes from whose answer goes to this asker.
+func (a Asker) Source() Source {
+	s := a.at
+	s.Operator, s.Conversation, s.Boundary = a.Operator, a.Conversation, a.Boundary
+	return s
 }
 
 // may reports whether the asker may be told a fact from s.
@@ -99,18 +134,43 @@ type Recalled struct {
 // overfetch makes up for what the rule takes away.
 const overfetch = 3
 
-// Recall reads memory for an asker.
+// Recall reads memory for an asker. A how-to the operator did not tell says so.
 func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, error) {
+	got, err := m.recall(ctx, q, who)
+	if err != nil || !HowtosFromEnv() || !m.HasRemote() {
+		return got, err
+	}
+	for i, r := range got.Results {
+		if !isHowto(r.Entry) {
+			continue
+		}
+		r.Entry.Content, r.Excerpt = plainHowto(r.Entry.Content), plainHowto(r.Excerpt)
+		if got.Results[i] = r; !m.operatorTold(ctx, r.Entry) {
+			got.Results[i] = marked(r, "["+howtoClaim+"] ")
+		}
+	}
+	return got, nil
+}
+
+func (m *Manager) recall(ctx context.Context, q Query, who Asker) (Recalled, error) {
 	m.mu.Lock()
 	scopes, remote := m.scopes, m.remote
 	m.mu.Unlock()
+	if who.Strict {
+		scopes = ScopesOn
+	}
 	find := m.semantic
 	if q.Exact {
 		find = m.phrase
 	}
 	k := q.TopK
 	f := m.rules()
-	if scopes == ScopesOn && !who.Operator || f.on() { // a question has a document for each of its values
+	// Others' how-tos are kept from an asker even with scopes off.
+	closed := scopes != ScopesOn && m.howtosClosed(who)
+	// More than asked for whenever a rule may drop some: a question has a
+	// document for each of its values, and what an asker may not read is cut
+	// before the top ones are taken.
+	if scopes == ScopesOn && !who.Operator || f.on() || closed {
 		if k <= 0 {
 			k = 10
 		}
@@ -126,13 +186,29 @@ func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, err
 	} else {
 		found, err = find(q.Text, k, q.SearchOpts)
 	}
-	if f.on() {
-		return m.recallFacts(ctx, f, q, who, scopes, found, since, err)
+	// Rights first, every one of them, then the cut to the top results: a cut
+	// before a filter would leave a reader fewer than there are.
+	var kept []string
+	if err == nil && closed {
+		found, kept = m.withoutOthersHowtos(ctx, found, who)
 	}
-	if err != nil || scopes == ScopesOff {
-		return Recalled{Results: found}, err
+	var out Recalled
+	switch {
+	case f.on():
+		out, err = m.recallFacts(ctx, f, q, who, scopes, found, since, err)
+	case err != nil || scopes == ScopesOff:
+		out = Recalled{Results: found}
+	default:
+		out, err = m.scoped(ctx, q, who, scopes, found, since)
 	}
-	return m.scoped(ctx, q, who, scopes, found, since)
+	if err != nil {
+		return out, err
+	}
+	if q.TopK > 0 && len(out.Results) > q.TopK {
+		out.Results = out.Results[:q.TopK]
+	}
+	out.Withheld = append(kept, out.Withheld...)
+	return out, nil
 }
 
 // scoped applies the rule to what a search found.

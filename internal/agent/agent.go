@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/sources"
@@ -1189,6 +1190,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 	if retrievedCtx == "" {
 		retrievedCtx = a.buildRelatedMemoryContext(memCtx, evt)
 	}
+	retrievedCtx += a.buildHowtoContext(memCtx, evt)
 
 	// Combine dynamic context and inject into the main session
 	// Identity first: it is what everything after it must not contradict.
@@ -1247,6 +1249,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// argument, or the model could choose whose mailbox it reads.
 		turnCtx = connectorkit.WithActor(turnCtx, a.actingMember(evt))
 		turnCtx = memory.WithSource(turnCtx, a.memorySource(evt))
+		turnCtx = circle.With(turnCtx, a.circleOf(evt))
 		if in.batch != nil {
 			// A lane turn's sends are looked up under its own id, which a
 			// restart keeps; its lead event may be another one by then.
@@ -2272,6 +2275,9 @@ func (a *Agent) runHarnessLoop(evt bus.Event) (bool, error) {
 	a.log.Info("running harness loop", zap.String("loop", loopName), zap.String("harness", harness))
 	ctx, cancel := context.WithTimeout(a.ctx, 9*time.Minute)
 	defer cancel()
+	if memory.HowtosFromEnv() {
+		ctx = memory.WithSource(ctx, a.memorySource(evt))
+	}
 
 	res, err := tool.Execute(ctx, map[string]any{"prompt": prompt})
 	if err != nil {
@@ -2337,6 +2343,16 @@ func cleanOutboundResponse(s string) string {
 
 // memorySource is where a turn came from, for tagging what it teaches and for
 // what it may be told.
+// circleOf is whose session a turn about evt goes to (internal/circle): the
+// operator's, unless it answers one other person or one group.
+func (a *Agent) circleOf(evt bus.Event) circle.Circle {
+	audience, _ := evt.Payload["audience"].(string)
+	fromOperator := evt.Kind == bus.EventCommsMessage && a.FromOperator(evt)
+	c := circle.Of(a.memorySource(evt), audience, fromOperator)
+	c.Event = evt.ID
+	return c
+}
+
 func (a *Agent) memorySource(evt bus.Event) memory.Source {
 	s := memory.SourceOf(evt)
 	if evt.Kind == bus.EventCommsMessage {

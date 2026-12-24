@@ -32,6 +32,7 @@ type ManagerFactory struct {
 	reconcileCfg ReconcileConfig
 	scopes       Scoping
 	facts        *facts
+	howtos       HowtoJudge
 	stopSettling func()
 }
 
@@ -63,6 +64,12 @@ func (f *ManagerFactory) UseReconciler(r Reconciler, cfg ReconcileConfig) {
 	f.each(func() { f.reconcile, f.reconcileCfg = r, cfg })
 }
 
+// UseHowtos has j tell whether a how-to is one memory already holds. Without
+// one only the same name is the same procedure.
+func (f *ManagerFactory) UseHowtos(j HowtoJudge) {
+	f.each(func() { f.howtos = j })
+}
+
 // UseScopes sets how Recall applies its rule. It starts as ScopesFromEnv.
 func (f *ManagerFactory) UseScopes(s Scoping) {
 	f.each(func() { f.scopes = allowedScopes(s, f.log) })
@@ -85,6 +92,7 @@ func (f *ManagerFactory) settle(m *Manager) {
 	if f.facts.on() {
 		m.scopes = ScopesOn // who was told is part of these rules, for every memory
 	}
+	m.howtos = f.howtos
 	if m.remote != nil {
 		m.remote.out = f.out
 	}

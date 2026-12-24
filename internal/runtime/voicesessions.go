@@ -11,6 +11,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/voice"
 )
@@ -55,7 +56,7 @@ func newFleetDesk() desk {
 }
 
 func (d *fleetDesk) run(ctx context.Context, args ...string) ([]byte, error) {
-	out, err := exec.CommandContext(ctx, d.bin, args...).CombinedOutput()
+	out, err := safety.Command(ctx, d.bin, args...).CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(out)), "fleetctl:"))
 		if msg == "" {

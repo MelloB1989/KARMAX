@@ -20,7 +20,7 @@ func TestASessionRetriedWithoutItsScopeKeepsItsOwnEnvironment(t *testing.T) {
 	})
 	sup := New(Config{
 		Binary: "fakeclaude", WorkdirRoot: t.TempDir(), MaxLive: 4, Env: append(os.Environ(), "ACTOR=nobody"),
-		SessionEnv: func(key, _ string) []string { return []string{"ACTOR=" + key} },
+		SessionEnv: func(key, _, _ string) []string { return []string{"ACTOR=" + key} },
 		Policies:   map[string]Policy{"task": {TurnTimeout: 5 * time.Second}},
 		Limits:     Limits{CPUQuota: "150%"},
 		ScopeCheck: func(context.Context, []string) error { return nil },

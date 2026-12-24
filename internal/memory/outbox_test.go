@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +23,8 @@ import (
 type outStore struct {
 	mu    sync.Mutex
 	files map[string]string
+	// limited holds a retrieval to the limit it asks for.
+	limited bool
 	// held keeps accepted writes back until apply; lose drops the next n.
 	held   bool
 	queue  []func()
@@ -146,10 +150,26 @@ func (s *outStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"tree": map[string]any{"path": "", "children": leaves}})
 	case strings.HasPrefix(r.URL.Path, "/v1/retrieve"):
 		var hits []any
+		var paths []string
 		for p, doc := range s.files {
 			if q.Get("q") == "" || matchScore(q.Get("q"), doc) > 0 {
-				hits = append(hits, map[string]any{"path": p, "content": doc, "score": 0.5})
+				paths = append(paths, p)
 			}
+		}
+		// Best first, as the store ranks, and no more than asked for when the
+		// test asks to be held to it (limitedRetrieve).
+		sort.SliceStable(paths, func(i, j int) bool {
+			a, b := matchScore(q.Get("q"), s.files[paths[i]]), matchScore(q.Get("q"), s.files[paths[j]])
+			if a != b {
+				return a > b
+			}
+			return paths[i] < paths[j]
+		})
+		if n, err := strconv.Atoi(q.Get("limit")); err == nil && n > 0 && s.limited && len(paths) > n {
+			paths = paths[:n]
+		}
+		for _, p := range paths {
+			hits = append(hits, map[string]any{"path": p, "content": s.files[p], "score": 0.5})
 		}
 		writeJSON(w, map[string]any{"memories": hits, "rank": "fused"})
 	default:

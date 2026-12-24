@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -135,6 +136,17 @@ func TestDeviceProposalDecisions(t *testing.T) {
 	}
 	if w, _ := do(t, srv, "POST", "/api/proposals/p-plain/decision", token, map[string]any{"decision": "approve"}); w.Code != 200 {
 		t.Errorf("plain approve from a phone: %d, want 200", w.Code)
+	}
+
+	// A how-to: a phone, which is paired, and no token, which any session has.
+	for cred, want := range map[string]int{fullTok: http.StatusForbidden, token: 200} {
+		id := fmt.Sprint("p-howto-", want)
+		if err := srv.store.CreateProposal(store.StoredProposal{ID: id, AgentID: "a", Kind: HowtoProposal, Title: "Keep it", ProposedAction: "all of it", Floor: "x"}); err != nil {
+			t.Fatal(err)
+		}
+		if w, _ := do(t, srv, "POST", "/api/proposals/"+id+"/decision", cred, map[string]any{"decision": "approve"}); w.Code != want {
+			t.Errorf("approve %s: %d, want %d", id, w.Code, want)
+		}
 	}
 
 	srv.cfg.API.Device.ApproveHardFloor = true

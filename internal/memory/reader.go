@@ -49,8 +49,16 @@ var ErrOperatorsOnly = errors.New("memory: this can only be read for the operato
 func (r Reader) closed() bool {
 	r.m.mu.Lock()
 	defer r.m.mu.Unlock()
-	return r.m.scopes == ScopesOn && !r.who.Operator
+	return (r.m.scopes == ScopesOn || r.who.Strict) && !r.who.Operator
 }
+
+// Closed reports that this asker may not read what cannot be cut to what they
+// may see.
+func (r Reader) Closed() bool { return r.closed() }
+
+// mixed reports a read that would show how-tos the asker may not see among
+// what cannot be told apart.
+func (r Reader) mixed() bool { return r.closed() || r.m.howtosClosed(r.who) }
 
 // Search answers a question. While memory is degraded a line that says so
 // comes first.
@@ -63,9 +71,9 @@ func (r Reader) Search(ctx context.Context, q Query) ([]SearchResult, error) {
 }
 
 // Ask has the store's own agent answer. What it rests its words on cannot be
-// told apart, so with scopes on it is the operator's only.
+// told apart, so with scopes on, or how-tos, it is the operator's only.
 func (r Reader) Ask(ctx context.Context, question string, topK int) (Answered, error) {
-	if r.closed() {
+	if r.mixed() {
 		return Answered{}, ErrNoAgent
 	}
 	return r.m.answer(ctx, question, topK)
@@ -108,7 +116,20 @@ func (r Reader) listed(ctx context.Context, what string, list func() ([]MemoryEn
 	r.m.mu.Lock()
 	scopes, f := r.m.scopes, r.m.facts
 	r.m.mu.Unlock()
+	if r.who.Strict {
+		scopes = ScopesOn
+	}
 	all, err := list()
+	if err == nil && scopes != ScopesOn && r.m.howtosClosed(r.who) {
+		var out []MemoryEntry
+		for _, e := range all {
+			may, _ := r.m.withoutOthersHowtos(ctx, []SearchResult{{Entry: e}}, r.who)
+			for _, a := range may {
+				out = append(out, a.Entry)
+			}
+		}
+		all = out
+	}
 	if err != nil {
 		return all, err
 	}
@@ -165,7 +186,7 @@ func (r Reader) within(ctx context.Context, what string, scopes Scoping, all []M
 
 // Graph is the relationship structure between memories; see Manager.Graph.
 func (r Reader) Graph(ctx context.Context, limit int) (*Graph, error) {
-	if r.closed() {
+	if r.mixed() {
 		return nil, ErrOperatorsOnly
 	}
 	return r.m.graph(ctx, limit)
@@ -173,7 +194,7 @@ func (r Reader) Graph(ctx context.Context, limit int) (*Graph, error) {
 
 // History is what the facts of a memory used to say, newest first.
 func (r Reader) History(handle string) ([]Past, error) {
-	if r.closed() {
+	if r.closed() || IsHowtoPath(handle) && r.mixed() {
 		return nil, ErrOperatorsOnly
 	}
 	return r.m.history(handle)

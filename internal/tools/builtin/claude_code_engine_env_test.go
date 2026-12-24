@@ -4,10 +4,14 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/hostpaths"
+	"github.com/MelloB1989/karmax/internal/memory"
+	"github.com/MelloB1989/karmax/internal/sessiontoken"
 	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
 )
@@ -51,8 +55,8 @@ done
 
 if [ -n "${KARMAX_TEST_ENV_LOG:-}" ]; then
   {
-    echo "KARMAX_API_URL=${KARMAX_API_URL:-<unset>}"
-    echo "KARMAX_API_TOKEN=${KARMAX_API_TOKEN:-<unset>}"
+    echo "KARMAX_API_URL=${KARMAX_API_URL-<unset>}"
+    echo "KARMAX_API_TOKEN=${KARMAX_API_TOKEN-<unset>}"
   } > "$KARMAX_TEST_ENV_LOG"
 fi
 
@@ -143,7 +147,7 @@ func TestEngineFieldsSetInjectScopedURLAndToken(t *testing.T) {
 	}
 }
 
-func TestEngineFieldsEmptyInjectNeitherVar(t *testing.T) {
+func TestEngineFieldsEmptyInjectNoToken(t *testing.T) {
 	_, envLogPath := fakeClaudeThatDumpsEnv(t)
 	tool, workingDir := newEngineEnvTestTool(t)
 	t.Setenv("KARMAX_TEST_CLAUDE_WORKDIR", hostpaths.Resolve(workingDir))
@@ -165,7 +169,42 @@ func TestEngineFieldsEmptyInjectNeitherVar(t *testing.T) {
 	if env["KARMAX_API_URL"] != "<unset>" {
 		t.Fatalf("KARMAX_API_URL = %q, want unset (unchanged behaviour)", env["KARMAX_API_URL"])
 	}
-	if env["KARMAX_API_TOKEN"] != "<unset>" {
-		t.Fatalf("KARMAX_API_TOKEN = %q, want unset (unchanged behaviour)", env["KARMAX_API_TOKEN"])
+	if env["KARMAX_API_TOKEN"] != "" {
+		t.Fatalf("KARMAX_API_TOKEN = %q, want it empty: unset, karmax reads the operator's from its file", env["KARMAX_API_TOKEN"])
+	}
+}
+
+// A session without a token of its own must not end up with the operator's: the
+// karmax command reads it from its file when the variable is not set. Letting
+// the variable through by name changes nothing.
+func TestNoTokenToFallBackOn(t *testing.T) {
+	for _, pass := range []string{"", ",KARMAX_API_TOKEN"} {
+		_, envLogPath := fakeClaudeThatDumpsEnv(t)
+		tool, workingDir := newEngineEnvTestTool(t)
+		t.Setenv("KARMAX_TEST_CLAUDE_WORKDIR", hostpaths.Resolve(workingDir))
+		t.Setenv("KARMAX_API_TOKEN", "full")
+		t.Setenv("KARMAX_HARNESS_ENV_PASSTHROUGH", os.Getenv("KARMAX_HARNESS_ENV_PASSTHROUGH")+pass)
+		if res, err := tool.Execute(context.Background(), map[string]any{"prompt": "read this file", "ephemeral": true, "working_dir": workingDir}); err != nil || res.IsError {
+			t.Fatal(res, err)
+		}
+		if got := envLogLines(t, envLogPath)["KARMAX_API_TOKEN"]; got != "" {
+			t.Errorf("let through %q: the session has %q, want it empty", pass, got)
+		}
+	}
+}
+
+// Its token says for whom it works, and is still the token it was given.
+func TestASessionsTokenSaysForWhomItWorks(t *testing.T) {
+	_, envLogPath := fakeClaudeThatDumpsEnv(t)
+	tool, workingDir := newEngineEnvTestTool(t)
+	t.Setenv("KARMAX_TEST_CLAUDE_WORKDIR", hostpaths.Resolve(workingDir))
+	tool.EngineAPIURL, tool.EngineBrowserToken = "http://localhost:9091", "browser-scoped"
+	chat := memory.ChatSource("whatsapp", "main", "dana@example", "dana", "m1", time.Now())
+	if res, err := tool.Execute(memory.WithSource(t.Context(), chat), map[string]any{"prompt": "read this file", "ephemeral": true, "working_dir": workingDir}); err != nil || res.IsError {
+		t.Fatal(res, err)
+	}
+	token, who := sessiontoken.Read(envLogLines(t, envLogPath)["KARMAX_API_TOKEN"])
+	if token != "browser-scoped" || who.Source == nil || !reflect.DeepEqual(who.Source.Asker(), chat.Asker()) {
+		t.Errorf("%q for %+v", token, who.Source)
 	}
 }

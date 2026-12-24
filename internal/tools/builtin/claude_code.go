@@ -17,6 +17,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/safety"
+	"github.com/MelloB1989/karmax/internal/sessiontoken"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/google/uuid"
@@ -47,6 +48,11 @@ type ClaudeCodeTool struct {
 	// with an explicit stop and parent-context cancellation, and all three
 	// go through the same process-group kill in runCLIOnce.
 	Timeout time.Duration
+	// Task is what the work is, for finding how it was done before; "" is the
+	// prompt. Question marks a prompt that only asks something, for which it is
+	// not looked up.
+	Task     string
+	Question bool
 	// EngineAPIURL and EngineBrowserToken, when both set, are handed to the
 	// spawned harness as KARMAX_API_URL/KARMAX_API_TOKEN (see runCLIOnce), so
 	// `karmax browser ...` and `karmax memory search` run from inside it can
@@ -155,6 +161,14 @@ func (t *ClaudeCodeTool) memoryContext(ctx context.Context, prompt string) strin
 		}
 	}
 
+	if !t.Question {
+		task := t.Task
+		if task == "" {
+			task = prompt
+		}
+		sb.WriteString(t.MemoryMgr.HowtoNote(ctx, task, memory.AskerFrom(ctx)))
+	}
+
 	karmaxBin := hostpaths.KarmaxBin()
 	search := "- `" + karmaxBin + " memory search \"<query>\"` — search the operator's long-term memory. Use before acting when you need context about people, projects, commitments, or preferences.\n"
 	if t.EngineBrowserToken != "" {
@@ -231,6 +245,11 @@ func (t *ClaudeCodeTool) Execute(ctx context.Context, input map[string]any) (too
 	// inline, it holds the agent's session for ten minutes and every other chat
 	// waits. Backgrounding it is what keeps the agent answering meanwhile.
 	if bg, _ := input["background"].(bool); bg && t.Publish != nil {
+		if memory.HowtosFromEnv() {
+			// The run outlives this context, and what it may be told of how
+			// things were done depends on whose work it is.
+			input = memory.CarrySource(ctx, input)
+		}
 		return t.startBackground(input, prompt), nil
 	}
 	return t.run(ctx, input, prompt)
@@ -505,7 +524,7 @@ func (t *ClaudeCodeTool) runCLIOnce(ctx context.Context, workingDir, prompt, ses
 		// full engine token — see the field doc on EngineBrowserToken.
 		cmd.Env = append(cmd.Env,
 			"KARMAX_API_URL="+t.EngineAPIURL,
-			"KARMAX_API_TOKEN="+t.EngineBrowserToken,
+			"KARMAX_API_TOKEN="+sessiontoken.ForSource(t.EngineBrowserToken, memory.AskerFrom(ctx).Source()),
 		)
 	} else {
 		cmd.Env = append(cmd.Env, safety.NoToken()...)

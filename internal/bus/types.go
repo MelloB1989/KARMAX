@@ -8,6 +8,10 @@ import (
 
 type EventKind string
 
+// PayloadSenderVerified is set on an event by whoever checked that it was
+// signed, or came with a secret, and by nothing else.
+const PayloadSenderVerified = "sender_verified"
+
 const (
 	EventAgentStarted   EventKind = "agent.started"
 	EventAgentStopped   EventKind = "agent.stopped"
@@ -80,4 +84,8 @@ const (
 	MetaReflexRisk     = "reflex.risk"
 	MetaReflexApproval = "reflex.approval"
 	MetaReflexReason   = "reflex.reason"
+
+	// MetaOwnWords is, on the event of a turn over several messages, what its
+	// own message says; its text then has the words of all of them.
+	MetaOwnWords = "turn.own_words"
 )
