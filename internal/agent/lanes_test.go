@@ -88,12 +88,13 @@ type session struct {
 	reply   func(prompt string) string
 	during  func(prompt string)
 	err     error
+	fail    func(prompt string) error
 }
 
 func (s *session) Send(ctx context.Context, _, _, text string) (HarnessTurn, error) {
 	s.mu.Lock()
 	s.prompts = append(s.prompts, text)
-	gate, reply, during, err := s.gate, s.reply, s.during, s.err
+	gate, reply, during, err, fail := s.gate, s.reply, s.during, s.err, s.fail
 	s.mu.Unlock()
 	if during != nil {
 		during(text)
@@ -104,6 +105,9 @@ func (s *session) Send(ctx context.Context, _, _, text string) (HarnessTurn, err
 		case <-ctx.Done():
 			return HarnessTurn{}, ctx.Err()
 		}
+	}
+	if err == nil && fail != nil {
+		err = fail(text)
 	}
 	if err != nil {
 		return HarnessTurn{}, err
@@ -160,6 +164,8 @@ type laneRig struct {
 	prepare func(*Agent)
 	// noEngine leaves the agent as the runtime has it just after the start.
 	noEngine bool
+	// fallback answers what the session does not; nil is none.
+	fallback Brain
 	stop     context.CancelFunc
 }
 
@@ -208,7 +214,7 @@ func (r *laneRig) boot() {
 	a.memoryModel, a.summaryModel = nil, nil
 	r.a, r.st, r.stop = a, s, stop
 	if !r.noEngine {
-		a.SetHarnessBrain(NewHarnessBrain(r.session, "k", "agent", nil))
+		a.SetHarnessBrain(NewHarnessBrain(r.session, "k", "agent", r.fallback))
 	}
 }
 
@@ -299,6 +305,14 @@ func posted(conv, text string) bus.Event {
 	if e.ID == "" {
 		e.ID = fmt.Sprintf("ev-%d", msgN)
 	}
+	return e
+}
+
+// hook is a webhook about a task: in no chat, and on nobody's account.
+func hook(task, text string) bus.Event {
+	msgN++
+	e := bus.NewEvent(bus.EventWebhookFired, "a", map[string]any{"route": "fleet", "body": fmt.Sprintf(`{"task":%q,"text":%q}`, task, text)})
+	e.ID = fmt.Sprintf("ev-%d", msgN)
 	return e
 }
 
@@ -485,10 +499,7 @@ func TestAfterTenMinutesALaneIsUrgent(t *testing.T) {
 
 func TestTwoLanesFoundToBeOneItemShareATurn(t *testing.T) {
 	item := func(_ context.Context, e bus.Event) string {
-		s, _ := e.Payload["summary"].(string)
-		if s == "" {
-			s, _ = e.Payload["title"].(string)
-		}
+		s, _ := e.Payload["body"].(string)
 		switch {
 		case strings.Contains(s, "invoice"):
 			return "item-1"
@@ -500,7 +511,7 @@ func TestTwoLanesFoundToBeOneItemShareATurn(t *testing.T) {
 	for _, joined := range []bool{false, true} {
 		r := laneAgent(t, "0s", func(a *Agent) { a.SetItemResolver(item) })
 		release := r.busyWith()
-		r.send(posted("room-a", "the invoice is wrong"), posted("room-b", "a billing mistake"), posted("room-c", "the invoice again"), posted("room-d", "lunch"))
+		r.send(hook("t1", "the invoice is wrong"), hook("t2", "a billing mistake"), hook("t3", "the invoice again"), hook("t4", "lunch"))
 		r.waitScreened(4)
 		if joined {
 			if err := r.a.JoinItems("item-2", "item-1"); err != nil {
@@ -614,6 +625,8 @@ func TestADuplicateDuringTheTurnRunsNothing(t *testing.T) {
 	}
 }
 
+// When every turn fails, so does every event, told once each way: the shared
+// turn, then each alone, and no more.
 func TestAFailedTurnFailsEveryEventInIt(t *testing.T) {
 	r := laneAgent(t, "0s", nil)
 	release := r.busyWith()
@@ -631,8 +644,8 @@ func TestAFailedTurnFailsEveryEventInIt(t *testing.T) {
 			t.Fatalf("%s: %+v", e.ID, row)
 		}
 	}
-	if n := len(r.session.turns()); n != 2 {
-		t.Fatalf("%d turns: a failure is not run again", n)
+	if n := len(r.session.turns()); n != 4 {
+		t.Fatalf("%d turns, want the one before, the shared one and one each", n)
 	}
 }
 

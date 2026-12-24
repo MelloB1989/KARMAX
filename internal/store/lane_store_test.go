@@ -139,7 +139,7 @@ func TestSplittingABatchPutsItsEventsBack(t *testing.T) {
 	b := TurnBatch{ID: "b", AgentID: "a", EventIDs: []string{"e1", "e2"}}
 	_ = s.StartTurnBatch(b)
 	_ = s.StartTurnBatch(b)
-	if err := s.SplitTurnBatch("b"); err != nil {
+	if err := s.SplitTurnBatch("b", true); err != nil {
 		t.Fatal(err)
 	}
 	evs, bs, _ := s.OpenLanes("a")
@@ -154,9 +154,6 @@ func TestTheOldRecoveryDoesNotSeeWhatLanesOwn(t *testing.T) {
 	s := laneStore(t)
 	addLane(t, s, "e1", "l", 1)
 	if _, err := s.StartAgentTurn(AgentTurn{ID: "o", AgentID: "a", EventID: "other", EventKind: "k", EventJSON: "{}", Attempt: 1}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.OwnLaneTurns("a"); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(2 * time.Millisecond)
@@ -174,6 +171,71 @@ func TestTheOldRecoveryDoesNotSeeWhatLanesOwn(t *testing.T) {
 	}
 	if evs, _, _ := s.OpenLanes("a"); len(evs) != 0 {
 		t.Fatalf("still in a lane: %+v", evs)
+	}
+}
+
+// A process without lanes finished what they had waiting: lanes do not run it
+// again, and its row keeps saying how it ended.
+func TestWhatWasFinishedElsewhereIsClosed(t *testing.T) {
+	s := laneStore(t)
+	for i, id := range []string{"ok", "failed", "open"} {
+		addLane(t, s, id, "l", int64(i))
+	}
+	_ = s.StartTurnBatch(TurnBatch{ID: "b", AgentID: "a", EventIDs: []string{"ok", "failed"}})
+	_ = s.FinishAgentTurn("ok", TurnOK, "")
+	_ = s.FinishAgentTurn("failed", TurnFailed, "no luck")
+	if n, err := s.CloseFinishedLanes("a"); err != nil || n != 2 {
+		t.Fatalf("closed %d %v, want 2", n, err)
+	}
+	if evs, _, _ := s.OpenLanes("a"); len(evs) != 1 || evs[0].EventID != "open" {
+		t.Fatalf("open: %+v", evs)
+	}
+	if err := s.FinishTurnBatch("b", LaneDone, ""); err != nil {
+		t.Fatal(err)
+	}
+	if st := rowStatus(t, s, "failed"); st != TurnFailed {
+		t.Fatalf("the failed one says %q", st)
+	}
+}
+
+// A turn that failed without ending the process is not held against its events.
+func TestSplittingAFailedTurnForgetsIt(t *testing.T) {
+	s := laneStore(t)
+	addLane(t, s, "e1", "l", 1)
+	_ = s.StartTurnBatch(TurnBatch{ID: "b", AgentID: "a", EventIDs: []string{"e1"}})
+	if err := s.SplitTurnBatch("b", false); err != nil {
+		t.Fatal(err)
+	}
+	if evs, _, _ := s.OpenLanes("a"); len(evs) != 1 || evs[0].Attempts != 0 || evs[0].BatchID != "" {
+		t.Fatalf("%+v", evs)
+	}
+}
+
+// A message that waited is handed back as begun now: what was said in its chat
+// while it waited is no answer to it. One that was in a turn keeps its start.
+func TestReleasingSaysWhenEachBegan(t *testing.T) {
+	s := laneStore(t)
+	addLane(t, s, "waited", "l", 1)
+	addLane(t, s, "begun", "l", 2)
+	old := time.Now().Add(-time.Hour)
+	if _, err := s.exec(`UPDATE agent_turns SET started_at = ?`, old); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.StartTurnBatch(TurnBatch{ID: "b", AgentID: "a", EventIDs: []string{"begun"}})
+	begun, _, _ := s.AgentTurnByEvent("begun")
+	if time.Since(begun.StartedAt) > time.Minute {
+		t.Fatalf("its turn started at %v by the journal", begun.StartedAt)
+	}
+	time.Sleep(5 * time.Millisecond)
+	from := time.Now()
+	if _, err := s.ReleaseLanes("a"); err != nil {
+		t.Fatal(err)
+	}
+	if row, _, _ := s.AgentTurnByEvent("waited"); row.StartedAt.Before(from) {
+		t.Errorf("the one that waited began at %v", row.StartedAt)
+	}
+	if row, _, _ := s.AgentTurnByEvent("begun"); !row.StartedAt.Before(from) {
+		t.Errorf("the one in a turn began at %v", row.StartedAt)
 	}
 }
 

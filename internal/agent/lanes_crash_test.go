@@ -191,8 +191,13 @@ func TestAProcessKilledAtAnyStepLosesNothingAndAnswersOnce(t *testing.T) {
 						t.Errorf("%s was answered %d times: %q", w, n, got)
 					}
 				}
-				if s.unknown && len(got) != 0 {
-					t.Errorf("sent again: %q", got)
+				if s.unknown && (len(got) != 1 || !strings.Contains(got[0], "can't tell whether my answer reached you")) {
+					t.Errorf("sent again, or not said: %q", got)
+				}
+				for _, x := range notes {
+					if !s.unknown && x.Kind != "report" {
+						t.Errorf("nothing was in doubt, and the app says %q", x.Body)
+					}
 				}
 				for _, e := range evs {
 					if st, err := r.st.AddLaneEvent(store.LaneEvent{EventID: e.ID, AgentID: "a"}); err != nil || st != store.LaneClosed {
@@ -242,7 +247,7 @@ func TestASendNobodyRecordedIsNotRepeated(t *testing.T) {
 	eventually(t, "it died", m.dead.Load)
 	r.reboot()
 	r.waitIdle()
-	if got := r.chats.all(); len(got) != 1 {
+	if got := r.chats.all(); len(got) != 2 || strings.Contains(got[1], "quarter past four") || !strings.Contains(got[1], "can't tell whether") {
 		t.Fatalf("sent %q", got)
 	}
 	if got := r.session.turns(); len(got) != 1 || !strings.Contains(got[0], "May or may not have been sent") {

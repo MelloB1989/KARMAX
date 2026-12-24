@@ -125,10 +125,10 @@ func TestWhatHasNoConversationWaitsWithItsConditionItsTaskOrAlone(t *testing.T) 
 	if laneKey(fleet("t1")) != laneKey(fleet("t1")) || laneKey(fleet("t1")) == laneKey(fleet("t2")) {
 		t.Error("a task's news shares the task's lane")
 	}
-	job := func() bus.Event {
-		return bus.NewEvent(bus.EventScheduledJob, "a", map[string]any{"job_id": "j"})
+	other := func() bus.Event {
+		return bus.NewEvent(bus.EventWebhookFired, "a", map[string]any{"route": "/hooks/y", "body": "ping"})
 	}
-	if laneKey(job()) == laneKey(job()) {
+	if laneKey(other()) == laneKey(other()) {
 		t.Error("an event about nothing shared waits alone")
 	}
 }
