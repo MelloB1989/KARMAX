@@ -86,6 +86,18 @@ func (s *Store) SetLoopTriggerStatus(key, status string, attempt bool) error {
 	return err
 }
 
+// QueueLoopTrigger marks a trigger as waiting for its loop, unless its run has
+// begun meanwhile: whoever queues it notes so afterwards, and by then the loop
+// may have taken it, and be done with it. A row that said "queued" again would
+// be run once more at the next start.
+func (s *Store) QueueLoopTrigger(key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.exec(`UPDATE loop_triggers SET status = ?, updated_at = ? WHERE trigger_key = ? AND status NOT IN (?, ?)`,
+		LoopTriggerQueued, time.Now(), key, LoopTriggerRunning, LoopTriggerDone)
+	return err
+}
+
 // MarkLoopTriggerActed records that the trigger's run has put something in
 // front of another person.
 func (s *Store) MarkLoopTriggerActed(key string) error {

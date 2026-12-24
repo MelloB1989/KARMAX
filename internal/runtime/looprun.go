@@ -46,6 +46,10 @@ var (
 	// run stays under fifteen minutes too, the claim a LYZN task is lent for.
 	loopRunTimeout = 14 * time.Minute
 	leaseTTL       = 15 * time.Minute
+
+	// queueStep lets a test stop between finding a loop busy, queueing its
+	// event and noting so.
+	queueStep = func(string) {}
 )
 
 // retryDelay is how long to wait before attempt n+1.
@@ -99,13 +103,23 @@ func (rt *KarmaxRuntime) runLoopOn(parent context.Context, l loopkit.Loop, trigg
 		// carries a message that exists nowhere else — the bus offset has
 		// already moved past it — so it waits for the loop instead of being
 		// thrown away. See loopqueue.go.
+		queueStep("busy")
 		if trigger.Kind == loopkit.TriggerEvent && rt.pending.add(l.Name, trigger) {
 			rt.log.Info("loop is busy; queued this event for when it finishes",
 				zap.String("loop", l.Name),
 				zap.String("conversation", conversationOf(trigger)),
 				zap.Int("waiting", rt.pending.waiting(l.Name)))
 			// The queue is memory; the trigger's row is what outlives a crash.
+			queueStep("queued")
 			rt.markTrigger(l.Name, trigger, store.LoopTriggerQueued, false)
+			// The run that held the loop may have ended before this was in the
+			// queue, and found it empty: then nobody else comes for it.
+			if free, err := rt.store.AcquireLoopLease(l.Name, owner, leaseTTL); err == nil && free {
+				if err := rt.store.ReleaseLoopLease(l.Name, owner); err != nil {
+					rt.log.Warn("could not release loop lease", zap.String("loop", l.Name), zap.Error(err))
+				}
+				rt.drainPending(parent, l)
+			}
 			return
 		}
 		rt.log.Info("loop already running; skipping this trigger",
