@@ -26,6 +26,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/loopregistry"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/opsask"
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/scheduler"
 	"github.com/MelloB1989/karmax/internal/sessiontoken"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -81,6 +82,9 @@ type Server struct {
 	// runApproved carries out an approved proposal's action; nil runs it as
 	// a turn of the default agent (runApproval). A field so a test can watch.
 	runApproved func(ctx context.Context, prompt string) (string, error)
+	// See OnApprovals. Nil asks and tells nobody.
+	askAgain     func(store.StoredProposal)
+	tellOperator func(p store.StoredProposal, text string)
 	// devices is the bookkeeping for paired phones — see device.go.
 	devices *deviceState
 	// identity is the instance secret paired phones check the daemon by —
@@ -837,7 +841,7 @@ func (s *Server) handleProposalDecision(w http.ResponseWriter, r *http.Request) 
 	}
 	// Decided only if still pending: the operator on WhatsApp or the policy
 	// may have decided it since it was read, and its action must run once.
-	won, err := s.store.DecideProposalIfPending(id, decidedStatus(req.Decision), req.Note, "")
+	won, err := s.recordDecision(*p, req.Decision, req.Edit, req.Note, "")
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -847,7 +851,7 @@ func (s *Server) handleProposalDecision(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "already " + updated.Status, "proposal": proposalJSON(*updated)})
 		return
 	}
-	if err := s.actOnDecision(*p, req.Decision, req.Edit, req.Note, ""); err != nil {
+	if err := s.actOnDecision(*p, req.Decision, req.Note); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
@@ -889,9 +893,8 @@ var ErrAlreadyDecided = errors.New("proposal is already decided")
 // "act, then report", one that is not on the hard floor needs no one's yes.
 const ByPolicy = "policy (act, then report)"
 
-// DecideProposal is the app's decision for a caller that is not the app —
-// the operator answering on WhatsApp, or the operating policy (ByPolicy) —
-// with who decided recorded.
+// DecideProposal is DecideShown for a caller that showed nobody the proposal:
+// the operating policy (ByPolicy).
 func (s *Server) DecideProposal(id, decision, note, by string) error {
 	p, err := s.store.GetProposal(id)
 	if err != nil {
@@ -900,6 +903,13 @@ func (s *Server) DecideProposal(id, decision, note, by string) error {
 	if p == nil {
 		return errors.New("proposal not found")
 	}
+	return s.DecideShown(*p, decision, note, by)
+}
+
+// DecideShown is the app's decision for a caller that is not the app, with who
+// decided recorded. A yes is to the text of p and no other: when the proposal
+// says something else by now, nothing is approved.
+func (s *Server) DecideShown(p store.StoredProposal, decision, note, by string) error {
 	if p.Status != "pending" {
 		return fmt.Errorf("%w: %s", ErrAlreadyDecided, p.Status)
 	}
@@ -916,14 +926,27 @@ func (s *Server) DecideProposal(id, decision, note, by string) error {
 	if decision == "approve" && p.Kind != HowtoProposal && !s.canRunApproval() {
 		return errors.New("no agent available")
 	}
-	won, err := s.store.DecideProposalIfPending(id, decidedStatus(decision), note, by)
+	won, err := s.recordDecision(p, decision, "", note, by)
 	if err != nil {
 		return err
 	}
 	if !won {
-		return fmt.Errorf("%w by someone else just now", ErrAlreadyDecided)
+		return fmt.Errorf("%w by someone else just now, or its text changed", ErrAlreadyDecided)
 	}
-	return s.actOnDecision(*p, decision, "", note, by)
+	return s.actOnDecision(p, decision, note)
+}
+
+// recordDecision writes a decision down if nobody was faster. With a yes to
+// something KARMAX carries out goes that it is still to be done, so that a crash
+// between the two loses neither.
+func (s *Server) recordDecision(p store.StoredProposal, decision, edit, note, by string) (won bool, err error) {
+	if decision != "approve" || p.Kind == HowtoProposal {
+		return s.store.DecideProposalIfPending(p.ID, decidedStatus(decision), note, by)
+	}
+	if strings.TrimSpace(edit) == "" {
+		edit = ""
+	}
+	return s.store.AgreeProposal(p, edit, note, by)
 }
 
 func decidedStatus(decision string) string {
@@ -934,10 +957,9 @@ func decidedStatus(decision string) string {
 }
 
 // actOnDecision carries out a decision already recorded: an approval runs the
-// action (edit, when set, in place of the proposed one), a reject with a note
-// is fed back so the agent can rework it, and a bare reject just drops it. by
-// is who decided ("" for the app).
-func (s *Server) actOnDecision(p store.StoredProposal, decision, edit, note, by string) error {
+// action, a reject with a note is fed back so the agent can rework it, and a
+// bare reject just drops it.
+func (s *Server) actOnDecision(p store.StoredProposal, decision, note string) error {
 	id := p.ID
 	if p.Kind == HowtoProposal {
 		return nil // answerHowtos in the runtime acts on what is recorded
@@ -950,7 +972,7 @@ func (s *Server) actOnDecision(p store.StoredProposal, decision, edit, note, by 
 			if ag := s.resolveAgent(""); ag != nil {
 				prompt := fmt.Sprintf(
 					"The operator REJECTED your proposed action and left feedback. Rework your approach using that feedback. If a revised action still makes sense, call the `propose` tool to submit a NEW proposal that incorporates the feedback (do not repeat the rejected version). If the feedback means they don't want this at all, just acknowledge and do not re-propose.\n\nRejected title: %s\nRejected action: %s\nOperator feedback: %s",
-					p.Title, p.ProposedAction, note,
+					safety.MaskCommands(p.Title), safety.MaskCommands(p.ProposedAction), note,
 				)
 				go func() {
 					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -964,28 +986,96 @@ func (s *Server) actOnDecision(p store.StoredProposal, decision, edit, note, by 
 		return nil
 	}
 
-	action := p.ProposedAction
-	if strings.TrimSpace(edit) != "" {
-		action = edit
-	}
 	if !s.canRunApproval() {
 		_ = s.store.SetProposalResult(id, "failed", "no agent available")
 		return errors.New("no agent available")
 	}
-
-	prompt := approvalPrompt(p.Title, action, note, by)
-
 	// Execute in the background so the decision request returns immediately;
 	// the app polls and sees the status flip to executed/failed.
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		defer cancel()
-		reply, gerr := s.runApproval(ctx, prompt)
-		if gerr != nil {
-			_ = s.store.SetProposalResult(id, "failed", gerr.Error())
-			return
+	go s.carryOut(id)
+	return nil
+}
+
+// carryOut does what was agreed to, once: only the caller that takes it from
+// agreed to running does.
+func (s *Server) carryOut(id string) {
+	fail := func(what string, err error) {
+		s.log.Error(what, zap.String("proposal", id), zap.Error(err))
+	}
+	p, err := s.store.GetProposal(id)
+	if err != nil || p == nil {
+		fail("an approved action could not be read, so it is not done yet", err)
+		return
+	}
+	action, same := p.Agreed()
+	if !same {
+		if again, err := s.store.ReopenProposal(id); err != nil || !again {
+			fail("an approval whose text changed could not be asked for again; it is not done", err)
+		} else if s.askAgain != nil {
+			s.askAgain(*p)
 		}
-		_ = s.store.SetProposalResult(id, "executed", reply)
+		return
+	}
+	if won, err := s.store.MoveRun(id, store.RunAgreed, store.RunRunning, ""); err != nil || !won {
+		if err != nil {
+			fail("an approved action could not be begun; it is after the next start", err)
+		}
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	reply, err := s.runApproval(ctx, approvalPrompt(p.Title, action, p.DecisionNote, p.DecidedBy))
+	switch {
+	case err != nil && ctx.Err() != nil:
+		s.endUnknown(*p, "it took more than 5 minutes and was cut off")
+		return
+	case err != nil:
+		err = s.store.SetProposalResult(id, "failed", err.Error())
+	default:
+		err = s.store.SetProposalResult(id, "executed", reply)
+	}
+	if err != nil {
+		fail("what came of an approved action could not be kept; after the next start it counts as unknown", err)
+	}
+}
+
+// endUnknown tells the operator of an action that may or may not be done, and
+// has it never begin again by itself. They are told first: told twice is better
+// than never.
+func (s *Server) endUnknown(p store.StoredProposal, why string) {
+	if s.tellOperator != nil {
+		s.tellOperator(p, "Not known whether this was done: \""+p.Title+"\". You approved it, and "+why+". KARMAX does not do it again by itself: look, and ask for it again if it is missing.")
+	}
+	if _, err := s.store.MoveRun(p.ID, store.RunRunning, store.RunUnknown, "not known whether it was done: "+why); err != nil {
+		s.log.Error("could not record that an approved action may or may not be done", zap.String("proposal", p.ID), zap.Error(err))
+	}
+}
+
+// OnApprovals sets how the operator is asked again for an approval whose text
+// changed after their yes, and how they are told of one.
+func (s *Server) OnApprovals(askAgain func(store.StoredProposal), tell func(p store.StoredProposal, text string)) {
+	s.askAgain, s.tellOperator = askAgain, tell
+}
+
+// ResumeApprovals goes on with the approvals of a KARMAX that stopped: what was
+// agreed to and not begun is done now; what was begun is not done a second time.
+// Call it once, at the start, before anything can be approved.
+func (s *Server) ResumeApprovals() error {
+	begun, err := s.store.ProposalsRunning(store.RunRunning)
+	if err != nil {
+		return err
+	}
+	agreed, err := s.store.ProposalsRunning(store.RunAgreed)
+	if err != nil {
+		return err
+	}
+	go func() {
+		for _, p := range begun {
+			s.endUnknown(p, "KARMAX stopped while it was being done")
+		}
+		for _, p := range agreed {
+			s.carryOut(p.ID)
+		}
 	}()
 	return nil
 }
@@ -1009,7 +1099,9 @@ func approvalPrompt(title, action, note, by string) string {
 		"The operator APPROVED this proposed action. Execute it now using your tools, then confirm exactly what you did.\n\nTitle: %s\nAction: %s",
 		title, action,
 	)
-	if strings.TrimSpace(note) != "" {
+	// Only the app's note is part of what they agreed to. What they wrote in a
+	// chat was an answer to the text as it stood.
+	if by == "" && strings.TrimSpace(note) != "" {
 		prompt += "\nNote from the operator: " + note
 	}
 	return prompt
@@ -1046,6 +1138,7 @@ func proposalJSON(p store.StoredProposal) map[string]any {
 		"context":    p.Context,
 		"action":     p.ProposedAction,
 		"status":     p.Status,
+		"run":        p.RunState,
 		"note":       p.DecisionNote,
 		"result":     p.Result,
 		"created_at": p.CreatedAt.Format(time.RFC3339),

@@ -412,7 +412,12 @@ func TestThePolicysYesIsNoApprovalOfAShip(t *testing.T) {
 		t.Errorf("the policy's yes was taken for the operator's (%v)", err)
 	}
 	propose("chat")
-	res, err := (&proposalDecideTool{store: rt.store, decide: decide}).Execute(context.Background(), map[string]any{"id": "chat", "decision": "approve"})
+	p, err := rt.store.GetProposal("chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepShown(t, rt.store, *p)
+	res, err := (&proposalDecideTool{store: rt.store, msg: said10("yes", time.Now()), decide: func(p store.StoredProposal, d, n, by string) error { return decide(p.ID, d, n, by) }}).Execute(context.Background(), map[string]any{"id": "chat", "decision": "approve"})
 	if err != nil || res.IsError || !approved() {
 		t.Errorf("the operator's yes in their chat does not count: %v %+v", err, res)
 	}

@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"time"
@@ -352,4 +353,17 @@ func operatorSender(mgr *comms.Manager, producer, chat string) func(string) erro
 		return nil
 	}
 	return func(text string) error { return mgr.SendFrom(producer, id, chat, text) }
+}
+
+// operatorPoster is operatorSender that says who in KARMAX sends, and returns
+// the message's id on the channel, "" when it does not say.
+func operatorPoster(mgr *comms.Manager, chat string) func(producer, text string) (string, error) {
+	id, _ := mgr.FindChannelIDByType("whatsapp")
+	if id == "" || chat == "" {
+		return nil
+	}
+	return func(producer, text string) (string, error) {
+		_, sent, err := mgr.PostThreadID(comms.WithProducer(context.Background(), producer), id, chat, "", text)
+		return sent, err
+	}
 }

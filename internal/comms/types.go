@@ -48,6 +48,9 @@ type Message struct {
 	// SenderVerified is true when the channel checked a secret or a signature
 	// that only the provider has. The adapter sets it, never the message.
 	SenderVerified bool
+	// Forwarded is whether its sender passed on somebody else's message; nil
+	// when the channel does not say.
+	Forwarded *bool
 	// Revision says whether this is an edit or a deletion of an earlier
 	// message; zero for a new message.
 	Revision Revision

@@ -67,6 +67,9 @@ var (
 		{re: secretRe(`(?i)\b(?:chat\.googleapis\.com/\S*?[?&]|[?&])(?:key|token)=([^\s&"'<>|)]+)`)},
 		{re: secretRe(`(?i)\b(\d{4,8})\s+is\s+(?:your|the|my)\b[^.\n]{0,30}\b(?:otp|code|pin|passcode)\b`)},
 		{re: secretRe(`(?i)\b(?:otp|pin|cvv|passcode|code)\s+(\d{3,8})\b`)},
+		// --password -x, --password=--x: a password may begin like an option.
+		{re: secretRe(`(?i)(?:^|\s)--?(?:[\w-]*[_-])?(?:passw(?:or)?d|passphrase|passcode|pwd|pass|secret|token)=["'` + "`" + `]?(-[^\s"'` + "`" + `<>]+)`)},
+		{re: secretRe(`(?i)(?:^|\s)--?(?:[\w-]*[_-])?(?:passw(?:or)?d|passphrase|passcode|pwd|pass|secret|token)\s+["'` + "`" + `]?(-[^\s"'` + "`" + `<>-][^\s"'` + "`" + `<>]*)`)},
 	}
 )
 

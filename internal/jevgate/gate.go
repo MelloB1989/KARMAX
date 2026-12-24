@@ -8,8 +8,10 @@
 //
 // The counts are in the database, so a restart does not start them again and a
 // second process is counted with the first. No call waits for that: while the
-// database is held the counts go on in memory, and the limits with them. What a
-// crash loses is what was not written yet.
+// database is held the counts go on in memory, and the limits with them. Close
+// writes what is left of them. A process that ended without it may have made
+// calls that nobody wrote down, so the next one takes a tenth of the day's
+// limit for spent (reserve), until the day is over.
 package jevgate
 
 import (
@@ -119,6 +121,9 @@ const (
 	// lockWait is how long the first call that is to be counted waits for a
 	// database that another process holds. The next ones do not.
 	lockWait = 300 * time.Millisecond
+
+	// closeWait is how long Close waits for it.
+	closeWait = 5 * time.Second
 )
 
 type Options struct {
@@ -148,6 +153,7 @@ type Gate struct {
 	missed   []store.JevSpend // not in it yet
 	writing  bool             // somebody sees to that
 	held     bool             // the database did not answer in time
+	unsure   string           // the day of which calls may be missing in it
 
 	book sync.Mutex // one writes at a time
 
@@ -163,10 +169,21 @@ func New(st *store.Store, o Options) *Gate {
 	}
 	g := &Gate{st: st, o: o}
 	if st != nil {
-		_ = st.WorkRead(func(t *store.WorkTx) (err error) {
-			g.known, err = t.JevSpend(day(o.Now()))
+		whole := false
+		err := st.WorkRead(func(t *store.WorkTx) (err error) {
+			if g.known, err = t.JevSpend(day(o.Now())); err != nil {
+				return err
+			}
+			if _, whole, err = t.KVGet(outageGroup, wholeKey); err != nil || whole {
+				return err
+			}
+			ever, err := t.JevSpend("")
+			whole = len(ever) == 0 // the first start
 			return err
 		})
+		if err != nil || !whole {
+			g.unsure = day(o.Now())
+		}
 	}
 	// An outage that began before a restart goes on after it.
 	if was, err := g.stored(); err == nil && !was.Since.IsZero() && was.Until.IsZero() {
@@ -176,6 +193,48 @@ func New(st *store.Store, o Options) *Gate {
 		}
 	}
 	return g
+}
+
+// wholeKey stands in the database while no process has made a call since the
+// last one closed with all of its calls written.
+const wholeKey = "whole"
+
+// Close writes the calls that are not in the database yet. It gives up when
+// another process holds that for too long.
+func (g *Gate) Close() {
+	if g == nil || g.st == nil {
+		return
+	}
+	end := time.Now().Add(closeWait)
+	done := make(chan error, 1)
+	go func() {
+		for {
+			err := g.write(func(t *store.WorkTx, _ []store.JevSpend) error { return t.KVSet(outageGroup, wholeKey, "1", 0) })
+			if err == nil || time.Now().After(end) {
+				done <- err
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(closeWait):
+		err = errors.New("the database is held")
+	}
+	if err != nil {
+		g.o.Log.Warn("some calls of the decision model could not be counted; the next start takes a tenth of the day's limit for spent", zap.Error(err))
+	}
+}
+
+// reserve is what is taken for spent of a limit on a day of which calls may be
+// missing: a tenth, as much as sets one use's share of the day off from the next.
+func (g *Gate) reserve(day string, limit int64) int64 {
+	if day != g.unsure || limit <= 0 {
+		return 0
+	}
+	return (limit + 9) / 10
 }
 
 type ctxKey struct{}
@@ -284,7 +343,7 @@ func (p *Pass) one() store.JevSpend {
 // remember counts the call in memory.
 func (g *Gate) remember(p *Pass, why purpose) error {
 	g.mu.Lock()
-	ok := g.o.Limits.allows(p, why.ceiling, g.known, g.missed)
+	ok := g.allows(p, why.ceiling, g.known, g.missed)
 	if g.held {
 		g.catchUpSoon()
 	}
@@ -305,7 +364,7 @@ func (g *Gate) count(p *Pass, why purpose, taken *atomic.Bool) error {
 		if err != nil {
 			return err
 		}
-		if !g.o.Limits.allows(p, why.ceiling, rows, missed) {
+		if !g.allows(p, why.ceiling, rows, missed) {
 			return ErrLimit
 		}
 		if !taken.CompareAndSwap(false, true) {
@@ -324,6 +383,11 @@ func (g *Gate) write(more func(t *store.WorkTx, missed []store.JevSpend) error) 
 	g.mu.Unlock()
 	var known []store.JevSpend
 	err := g.st.WorkTx(func(t *store.WorkTx) (err error) {
+		if more != nil || len(missed) > 0 { // a late catch-up after Close has nothing to add
+			if err := t.KVDelete(outageGroup, wholeKey); err != nil {
+				return err
+			}
+		}
 		if more != nil {
 			if err := more(t, missed); err != nil {
 				return err
@@ -365,7 +429,8 @@ func plus(rows []store.JevSpend, m store.JevSpend) []store.JevSpend {
 
 // allows says whether the limits have room for one more call, after what rows
 // and missed say was made. ceiling is the caller's own, 0 for none.
-func (l Limits) allows(p *Pass, ceiling int64, rows, missed []store.JevSpend) bool {
+func (g *Gate) allows(p *Pass, ceiling int64, rows, missed []store.JevSpend) bool {
+	l := g.o.Limits
 	if l.None {
 		return false
 	}
@@ -381,7 +446,7 @@ func (l Limits) allows(p *Pass, ceiling int64, rows, missed []store.JevSpend) bo
 			}
 		}
 	}
-	if ceiling > 0 && own.Calls >= ceiling {
+	if ceiling > 0 && own.Calls+g.reserve(p.day, ceiling) >= ceiling {
 		return false
 	}
 	s, ok := shares[p.use]
@@ -389,6 +454,7 @@ func (l Limits) allows(p *Pass, ceiling int64, rows, missed []store.JevSpend) bo
 		s = shares[Capture]
 	}
 	under := func(limit, own, all, more int64) bool {
+		more += g.reserve(p.day, limit)
 		return limit <= 0 || float64(own+more) <= s.own*float64(limit) && float64(all+more) <= s.all*float64(limit)
 	}
 	return under(l.Calls, own.Calls, all.Calls, 1) && under(l.Tokens, own.Tokens, all.Tokens, p.tokens)

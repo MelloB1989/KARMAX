@@ -149,6 +149,7 @@ var unkeyedThreadPosts = map[string]string{
 	"runtime/orgsupport.go postToCase":           "a wrapper: CaseSay keys it by the run",
 	"comms/commstest/thread.go checkThreadReply": "the conformance suite: distinct posts per thread",
 	"comms/manager.go PostThreadID":              "the channel call inside the manager; its callers key their sends",
+	"runtime/peoplehost.go operatorPoster":       "an approval names itself, so the same words are a repeat; a line about one is a status, which the guard lets repeat",
 }
 
 // Every caller that posts in a thread names what makes each post its own, so
