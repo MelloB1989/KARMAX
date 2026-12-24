@@ -119,6 +119,11 @@ func TestACloudLoginReachesTheSessionOnlyWhenItIsOn(t *testing.T) {
 	if got := leaked(env, daemonSecrets); len(got) > 0 {
 		t.Errorf("Bedrock is on and a session holds %q", got)
 	}
+	// One key for both is still the login's.
+	t.Setenv("KARMAX_VOICE_BEDROCK_API_KEY", keys["AWS_BEARER_TOKEN_BEDROCK"])
+	if !slices.Contains(ChildEnv(), "AWS_BEARER_TOKEN_BEDROCK="+keys["AWS_BEARER_TOKEN_BEDROCK"]) {
+		t.Error("the login lost its key because KARMAX uses the same one")
+	}
 }
 
 func TestWithheldEnvNamesAndNeverQuotes(t *testing.T) {

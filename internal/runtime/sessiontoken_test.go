@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -75,11 +76,15 @@ func TestASupervisorSessionGetsItsOwnTokenAndNoSecret(t *testing.T) {
 	for kind, token := range map[string]string{
 		"orchestrator": madeUpWorker, "agent": madeUpWorker, "task": madeUpWorker, "hard": madeUpWorker, "chat": madeUpWorker,
 		"gateway": madeUpSession, "summary": madeUpSession, "extract": madeUpSession, "memory": madeUpSession, "voice": madeUpSession,
-		"a kind nobody knows": madeUpSession,
+		"a kind nobody knows":                     madeUpSession,
+		harnessKindFor("review") + " of a helper": madeUpSession, harnessKindFor("main") + " of a helper": madeUpSession,
 	} {
 		t.Run(kind, func(t *testing.T) {
-			dir := t.TempDir()
-			if _, err := sup.SendWith(context.Background(), "k:"+kind, kind, "hi", harness.Options{Workdir: dir}); err != nil {
+			dir, key := t.TempDir(), "k:"+kind
+			if k, helper := strings.CutSuffix(kind, " of a helper"); helper {
+				key, kind = "api/review/a/1", k // karmahelper's own key
+			}
+			if _, err := sup.SendWith(context.Background(), key, kind, "hi", harness.Options{Workdir: dir}); err != nil {
 				t.Fatal(err)
 			}
 			env := readEnv(t, dir)
@@ -156,6 +161,11 @@ func TestTheAPIKnowsTheSessionsTokens(t *testing.T) {
 	t.Cleanup(func() { rt.store.Close() })
 	if strings.Contains(strings.Join(harnessEnviron(), " "), "made-up-wired-secret") {
 		t.Error("a route's secret is handed on")
+	}
+	shell, _ := rt.tools.Get("shell.exec")
+	res, err := shell.Execute(context.Background(), map[string]any{"command": "/bin/bash", "args": []any{"-c", "echo token=$KARMAX_API_TOKEN"}})
+	if out := fmt.Sprint(res.Output); err != nil || !strings.Contains(out, "token="+rt.apiWorkerToken) {
+		t.Errorf("shell.exec does not run with the worker token: %v", err)
 	}
 	for kind, route := range map[string]string{"orchestrator": "/api/memory/entries?limit=10000", "gateway": "/api/tools"} {
 		token, _ := strings.CutPrefix(rt.sessionEnv("k", kind)[1], "KARMAX_API_TOKEN=")

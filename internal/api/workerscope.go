@@ -57,7 +57,7 @@ var workerTools = func() map[string][]string {
 		activity.recent app.push aws.read browser calendar.add call.start chat_summaries claude_code.call
 		comms.escalate comms.send contact.add contact.update cost.report email.send file.list file.read file.write
 		gcal.create gcal.read gcal.reschedule gcal.respond gchat.messages gchat.read gchat.send
-		github.accounts github.merge github.read github.reply github.review gmail.label gmail.read gmail.reply gmail.send
+		github.accounts github.comment github.issue github.issues github.merge github.read github.reply github.review gmail.label gmail.read gmail.reply gmail.send
 		google google.accounts google.calendar.create google.calendar.list google.chat.post google.chat.spaces google.drive.read
 		google.drive.search google.mail.read google.mail.search google.mail.send google.schema
 		harness.close harness.list harness.model harness.prune harness.send harness.show harness.stop harness.transcript
@@ -79,10 +79,18 @@ var workerTools = func() map[string][]string {
 	return out
 }()
 
+// workerActions is workerTools for a tool's name as called. A connector with
+// several accounts names its tools once for each: github.comment@dana.
+func workerActions(name string) (actions []string, ok bool) {
+	base, _, _ := strings.Cut(name, "@")
+	actions, ok = workerTools[tools.CanonicalName(base)]
+	return actions, ok
+}
+
 // workerAllowsInput reports whether a working session may call the tool with this
 // input. The action is read as the tools read it.
 func workerAllowsInput(name string, input map[string]any) bool {
-	actions, ok := workerTools[tools.CanonicalName(name)]
+	actions, ok := workerActions(name)
 	if !ok || actions == nil {
 		return ok
 	}
@@ -95,7 +103,7 @@ func workerAllowsInput(name string, input map[string]any) bool {
 
 // workerManifest is a tool as a working session is told of it.
 func workerManifest(m tools.ToolManifest) tools.ToolManifest {
-	if actions := workerTools[tools.CanonicalName(m.Name)]; actions != nil {
+	if actions, _ := workerActions(m.Name); actions != nil {
 		m.Description = "In this session only action " + strings.Join(actions, " or ") + "; the rest is for the operator. " + m.Description
 	}
 	return m

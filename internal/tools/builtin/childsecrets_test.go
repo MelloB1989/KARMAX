@@ -26,9 +26,21 @@ func TestShellExecDoesNotHaveKARMAXsSecrets(t *testing.T) {
 		if strings.Contains(out, "made-up") {
 			t.Errorf("%s: the command was given a secret", name)
 		}
+		if !strings.Contains(out, "\nKARMAX_API_TOKEN=\n") && !strings.Contains(out, "\nKARMAX_API_TOKEN=]") {
+			t.Errorf("%s: the token is unset, so karmax would read the operator's: %s", name, out)
+		}
 		if name == "with env" && !strings.Contains(out, "GREETING=hello") {
 			t.Error("the variable the call set is missing")
 		}
+	}
+}
+
+func TestShellExecRunsWithTheSessionsToken(t *testing.T) {
+	t.Setenv("KARMAX_API_TOKEN", "made-up-api-token")
+	tool := &ShellTool{SessionEnv: []string{"KARMAX_API_TOKEN=made-up-worker"}}
+	res, _ := tool.Execute(context.Background(), map[string]any{"command": "echo token is $KARMAX_API_TOKEN"})
+	if out := fmt.Sprint(res.Output); !strings.Contains(out, "token is made-up-worker") {
+		t.Error(out)
 	}
 }
 

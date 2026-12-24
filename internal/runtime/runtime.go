@@ -577,6 +577,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 			*token = base64.RawURLEncoding.EncodeToString(raw)
 		}
 		apiBaseURL = fmt.Sprintf("http://localhost:%d", cfg.API.Port)
+		toolReg.Register(&builtin.ShellTool{SessionEnv: apiEnv(apiBaseURL, apiWorkerToken)})
 	}
 
 	// One browser for the whole instance: the window the operator signs into is

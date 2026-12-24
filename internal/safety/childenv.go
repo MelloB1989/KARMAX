@@ -110,7 +110,9 @@ func mayInherit(name, value string) bool {
 	if ownSecret(name) {
 		return false
 	}
-	if len(value) >= 8 { // shorter is a switch or a number, not a secret
+	// Shorter is a switch or a number, not a secret. And Claude Code's Bedrock
+	// login may well be the key KARMAX uses for Bedrock itself.
+	if len(value) >= 8 && !cloudLogin(name) {
 		for _, kv := range os.Environ() {
 			if n, v, _ := strings.Cut(kv, "="); v == value && ownSecret(n) {
 				return false

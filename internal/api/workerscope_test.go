@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/MelloB1989/karmax/internal/config"
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
@@ -125,6 +126,8 @@ func TestWorkerTokenReadsWhatItMayNotChange(t *testing.T) {
 		{"whatsapp.monitor", `{"action":"ADD","chat":"Dana"}`, false},
 		{"whatsapp.monitor", `{"action":"remove","chat":"Dana"}`, false},
 		{"memory.ingest", `{"content":"Dana moved"}`, true},
+		{"github.comment@dana", `{"body":"done"}`, true},
+		{"profile.update@dana", `{"action":"write"}`, false},
 	} {
 		before := *calls
 		w := asWorker(srv, "POST", "/api/tools/"+c.tool, c.input)
@@ -179,13 +182,27 @@ var refusedForWorker = map[string]string{
 	"memory.lookup":          "a call's own tool",
 	"call.hangup":            "a call's own tool",
 	"subagent.spawn":         "a copy with every tool, inside KARMAX, where no token is asked",
+	"attention.preferences":  "a setting: what pages the operator; lent to their own turns",
 	"wacli":                  "any wacli command, its webhooks among them; whatsapp_* are the ones a session needs",
+}
+
+// namedElsewhere is where a tool's name is not written beside it: it is
+// refused unless the reason says how it is classified.
+var namedElsewhere = map[string]string{
+	"../mcp/types.go":                "an MCP server's own tools; none is configured, and one would be refused",
+	"../connectors/host.go":          "a connector's tool: classified where the connector names it",
+	"../runtime/githubsource.go":     "the same, wrapped",
+	"../runtime/loophost.go":         "a loop's tool, lent to its own turn (--turn)",
+	"../runtime/providedtools.go":    "a loop's tool, lent to its own turn (--turn)",
+	"../tools/builtin/gofunctool.go": "a loop's tool, lent to its own turn (--turn)",
+	"../policy/attention/tool.go":    "attention.preferences, a constant",
 }
 
 // toolNames is the name of every tool written out in KARMAX's code.
 func toolNames(t *testing.T) []string {
 	t.Helper()
-	var out []string
+	out := []string{"attention.preferences"}
+	elsewhere := map[string]bool{}
 	err := filepath.WalkDir("..", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
 			return err
@@ -207,7 +224,20 @@ func toolNames(t *testing.T) []string {
 					}
 				}
 			}
-			if name, ok := fields["Name"].(*ast.BasicLit); ok && fields["Description"] != nil && fields["Parameters"] != nil {
+			if fields["Name"] == nil || fields["Description"] == nil || fields["Parameters"] == nil {
+				return true
+			}
+			at := fields["Name"]
+			if call, ok := at.(*ast.CallExpr); ok && len(call.Args) == 1 {
+				at = call.Args[0] // c.name("github.issues")
+			}
+			name, ok := at.(*ast.BasicLit)
+			if !ok {
+				elsewhere[filepath.ToSlash(p)] = true
+				if namedElsewhere[filepath.ToSlash(p)] == "" {
+					t.Errorf("%s has a tool whose name this test cannot read: say in namedElsewhere how it is classified", p)
+				}
+			} else {
 				s, err := strconv.Unquote(name.Value)
 				if err != nil {
 					t.Fatal(err)
@@ -220,6 +250,11 @@ func toolNames(t *testing.T) []string {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	for p := range namedElsewhere {
+		if !elsewhere[p] {
+			t.Errorf("%s names its tools now: take it out of namedElsewhere", p)
+		}
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
@@ -273,6 +308,19 @@ func TestWorkingSessionRunsTheRealCLI(t *testing.T) {
 		if ok || !strings.Contains(out, "this session may not do that") || !slices.Equal(statuses, []int{http.StatusForbidden}) {
 			t.Errorf("karmax %s: %v %q, want one 403 said plainly", strings.Join(args, " "), statuses, out)
 		}
+	}
+}
+
+// A child given no token has an empty one, and karmax then has none: it does
+// not take the operator's from ~/.karmax/.env, as it does with none set.
+func TestAnEmptyTokenIsNotTheOperators(t *testing.T) {
+	c := newSessionCLI(t)
+	if out, _, ok := c.run(t, []string{"KARMAX_API_URL=" + c.url}, "memory", "export"); !ok {
+		t.Fatalf("the file's token does not work, so this test shows nothing: %s", out)
+	}
+	env := append([]string{"KARMAX_API_URL=" + c.url}, safety.NoToken()...)
+	if out, statuses, ok := c.run(t, env, "memory", "export"); ok || !slices.Equal(statuses, []int{http.StatusUnauthorized}) {
+		t.Errorf("%v %s, want one 401", statuses, out)
 	}
 }
 

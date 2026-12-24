@@ -385,7 +385,7 @@ func scopeAllowsTool(scope toolScope, name string) bool {
 		return false
 	}
 	if scope == scopeWorker {
-		_, ok := workerTools[tools.CanonicalName(name)]
+		_, ok := workerActions(name)
 		return ok
 	}
 	return browserScopedTools[tools.CanonicalName(name)]
@@ -1555,8 +1555,9 @@ func (s *Server) handleCallTool(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if scopeFromContext(r.Context()) == scopeWorker && !workerAllowsInput(name, input) {
+		actions, _ := workerActions(name)
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": fmt.Sprintf("%s: only action %s here; %s",
-			name, strings.Join(workerTools[tools.CanonicalName(name)], " or "), workerRefusal)})
+			name, strings.Join(actions, " or "), workerRefusal)})
 		return
 	}
 

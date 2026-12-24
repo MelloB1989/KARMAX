@@ -260,23 +260,29 @@ func withholdSecrets(cfg *config.KarmaxConfig, webhook string, log *zap.Logger) 
 
 // workerKinds are the sessions that do the operator's work with KARMAX's tools.
 // The rest (a summary, a classification, a memory extraction, a call's lookup)
-// are asked one thing: they get the token every other session gets, which
-// carries the tools of their own turn.
+// are asked one thing and get the token every other session gets.
 var workerKinds = map[string]bool{"orchestrator": true, "agent": true, "task": true, "hard": true, "chat": true}
 
 // sessionEnv is what one session is told beyond harnessEnviron: where the API
 // is and a token of its own, never the operator's. The token is set even when
 // there is none to give, or the karmax command would read the operator's from
 // a file (safety.NoToken).
-func (rt *KarmaxRuntime) sessionEnv(_, kind string) []string {
-	token := rt.apiBrowserToken
-	if workerKinds[kind] {
-		token = rt.apiWorkerToken
+//
+// karmahelper's sessions ("api/…": a review, a merge, the agent's own fallback)
+// run as a chat for want of a kind of their own. Their tools come with the turn
+// (--turn), which the narrow token carries.
+func (rt *KarmaxRuntime) sessionEnv(key, kind string) []string {
+	if workerKinds[kind] && !strings.HasPrefix(key, "api/") {
+		return apiEnv(rt.apiBaseURL, rt.apiWorkerToken)
 	}
+	return apiEnv(rt.apiBaseURL, rt.apiBrowserToken)
+}
+
+func apiEnv(url, token string) []string {
 	if token == "" {
 		return safety.NoToken()
 	}
-	return []string{"KARMAX_API_URL=" + rt.apiBaseURL, "KARMAX_API_TOKEN=" + token}
+	return []string{"KARMAX_API_URL=" + url, "KARMAX_API_TOKEN=" + token}
 }
 
 func parseDur(s string, def time.Duration) time.Duration {
@@ -430,7 +436,8 @@ session for a specific job — read the CLAUDE.md beside this one for what that 
 ## Reaching KARMAX
 
 If your prompt lists the karmax commands this session may run, only those work for
-it, and the others named in this file are refused. Otherwise, everything KARMAX
+it, and the others named in this file are refused. A session asked only to sort,
+sum up or extract something has ` + "`karmax memory search`" + ` and no more. Otherwise, everything KARMAX
 can do is a shell call away. There is no API to learn:
 
     karmax tool list                     # every tool, with a short description
