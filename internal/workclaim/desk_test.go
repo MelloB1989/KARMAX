@@ -32,7 +32,7 @@ type rig struct {
 	pages  []string
 	noPage error
 	judge  Judge
-	one    bool     // Options.OneActor
+	one    bool // Options.OneActor
 	wire   func(work.Owner) bool
 	routed []string // what today's route was given to act on, with why
 }
