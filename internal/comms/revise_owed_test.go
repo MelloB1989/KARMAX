@@ -148,3 +148,18 @@ func TestADeletionRedeliveredAfterAFullDisk(t *testing.T) {
 		t.Errorf("the deleted text is still kept: %q", got)
 	}
 }
+
+// Nothing follows a deletion: a later edit neither brings the words back
+// nor reaches the reviser.
+func TestAnEditAfterADeletion(t *testing.T) {
+	ch, s, log := revisionRig(t)
+	deliverAll(t, ch, said("m1", "ana", "my pin is 1234", time.Minute),
+		deletion("d1", "m1", "ana", 2*time.Minute),
+		edit("e1", "m1", "ana", "my pin is 5678", 3*time.Minute))
+	if text := storedText(t, s, "m1"); text != "(deleted)" {
+		t.Errorf("stored %q", text)
+	}
+	if got := log.all(); len(got) != 1 || got[0].Kind != RevisionDeleted {
+		t.Errorf("reviser told %+v", got)
+	}
+}
