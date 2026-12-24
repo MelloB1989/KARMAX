@@ -225,7 +225,8 @@ func Lacks(p Policy, e bus.Event) []string {
 	}
 	if p.ChatText && ev.Chat() != "" {
 		if src, ok := sources.FromBusEvent(e); ok {
-			if _, said := src.Data["text"]; !said {
+			// Mail has no text field; Google Chat and Slack write one.
+			if _, said := src.Data["text"]; !said && (src.Source == "gchat" || src.Source == "slack") {
 				out = append(out, "text")
 			}
 		} else if _, said := e.Payload["content"]; !said && e.Kind == bus.EventCommsMessage {
