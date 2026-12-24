@@ -123,11 +123,12 @@ const (
 	deletedMark      = "deleted"
 )
 
-// admitRevision decides whether an edit or deletion stands, and tells the
-// Reviser of one that does. It refuses one nothing vouches for, one by
-// somebody who neither wrote the message nor runs its room, one older than a
-// revision already applied, and any after a deletion. One whose message has
-// not arrived is held until it does.
+// admitRevision decides whether an edit or deletion stands; the caller
+// applies one that does, then calls revised. It refuses one nothing vouches
+// for, an edit by anybody but the message's author, a deletion by somebody
+// who neither wrote the message nor runs its room, one older than a revision
+// already applied, and any after a deletion. One whose message has not
+// arrived is held until it does.
 func (m *Manager) admitRevision(ch Channel, msg Message) bool {
 	if !Revisions() || m.store == nil || (msg.Revision.Kind != RevisionEdited && msg.Revision.Kind != RevisionDeleted) {
 		return true
@@ -140,32 +141,46 @@ func (m *Manager) admitRevision(ch Channel, msg Message) bool {
 	}
 	key := ch.ID() + "/" + msg.Revision.Of
 	orig, found := m.originalOf(ch, msg.ChannelID, msg.Revision.Of)
-	author, said := orig.SenderID, orig.Content
 	if !found {
 		m.hold(key, msg)
 		log.Info("holding an edit or deletion until its message arrives")
 		return false
 	}
-	if !m.mayRevise(ch, msg.ChannelID, author, msg.SenderID) {
-		log.Warn("dropped an edit or deletion by somebody who neither wrote the message nor runs the room",
-			zap.String("author", author))
+	if !m.mayRevise(ch, msg.Revision.Kind, msg.ChannelID, orig.SenderID, msg.SenderID) {
+		log.Warn("dropped an edit by somebody other than its author, or a deletion by somebody who neither wrote the message nor runs the room",
+			zap.String("author", orig.SenderID))
 		return false
 	}
-	if msg.Revision.Kind == RevisionEdited && strings.TrimSpace(msg.Content) == strings.TrimSpace(said) {
-		log.Info("dropped an edit that leaves the words as they were (a link preview, say)")
-		return false
-	}
-	if !m.newest(key, msg.Revision.Kind, msg.Timestamp) {
+	if !m.later(key, msg.Timestamp) {
+		// Delivered again, perhaps because memory could not take it: what
+		// is owed for the message is handed on now.
+		m.retryOwed(key)
 		log.Info("dropped an edit or deletion older than one applied already, or after a deletion")
 		return false
 	}
-	m.tellReviser(ch, msg, msg.Revision.Kind, msg.Content, msg.Timestamp, author, orig.CreatedAt)
+	if msg.Revision.Kind == RevisionEdited && strings.TrimSpace(msg.Content) == strings.TrimSpace(orig.Content) {
+		log.Info("dropped an edit that leaves the words as they are (a link preview, say)")
+		return false
+	}
 	return true
+}
+
+// revised records an edit or deletion once it is applied, and tells the
+// Reviser of it.
+func (m *Manager) revised(ch Channel, msg Message) {
+	if !Revisions() || m.store == nil {
+		return
+	}
+	key := ch.ID() + "/" + msg.Revision.Of
+	m.mark(key, msg.Revision.Kind, msg.Timestamp)
+	orig, _ := m.originalOf(ch, msg.ChannelID, msg.Revision.Of)
+	m.tellReviser(ch, msg, msg.Revision.Kind, msg.Content, msg.Timestamp, orig.SenderID, orig.CreatedAt)
 }
 
 // applyHeld applies a revision that came before msg, its original: an edit
 // gives msg its current text; a deletion turns msg into its own deletion, so
-// it is stored blank and runs no turn. A revision by a stranger is dropped.
+// it is stored blank and runs no turn. A revision by anybody the message's
+// author would not let change it is dropped.
 func (m *Manager) applyHeld(ch Channel, msg *Message) {
 	if !Revisions() || m.store == nil || msg.Revision.Kind == RevisionEdited || msg.Revision.Kind == RevisionDeleted {
 		return
@@ -180,15 +195,17 @@ func (m *Manager) applyHeld(ch Channel, msg *Message) {
 	if json.Unmarshal([]byte(raw), &h) != nil {
 		return
 	}
-	if !m.mayRevise(ch, msg.ChannelID, msg.SenderID, h.By) {
-		m.log.Warn("dropped an early edit or deletion by somebody who neither wrote the message nor runs the room",
+	if !m.mayRevise(ch, h.Kind, msg.ChannelID, msg.SenderID, h.By) {
+		m.log.Warn("dropped an early edit by somebody other than its author, or deletion by somebody who neither wrote the message nor runs the room",
 			zap.String("channel_id", ch.ID()), zap.String("message_id", msg.ID), zap.String("by", h.By))
 		return
 	}
-	if !m.newest(key, h.Kind, h.At) {
+	if !m.later(key, h.At) {
 		return
 	}
+	m.mark(key, h.Kind, h.At)
 	orig := *msg
+	orig.SenderID = h.By
 	if h.Raw != "" {
 		orig.Metadata = map[string]any{"revision_of_id": h.Raw}
 	}
@@ -220,39 +237,38 @@ func (m *Manager) hold(key string, msg Message) {
 	}
 }
 
-// newest records a revision made at at, and reports whether it is later than
-// every one applied to the message before; nothing follows a deletion.
-func (m *Manager) newest(key string, kind RevisionKind, at time.Time) bool {
-	if last, found, _ := m.store.KVGet(lastRevisionGroup, key); found {
-		if last == deletedMark {
-			return false
-		}
-		if t, err := time.Parse(time.RFC3339Nano, last); err == nil && !at.After(t) {
-			return false
-		}
+// later reports whether a revision made at at is later than every one
+// applied to the message before; nothing follows a deletion.
+func (m *Manager) later(key string, at time.Time) bool {
+	last, found, _ := m.store.KVGet(lastRevisionGroup, key)
+	if !found {
+		return true
 	}
-	mark := at.UTC().Format(time.RFC3339Nano)
-	if kind == RevisionDeleted {
-		mark = deletedMark
+	if last == deletedMark {
+		return false
 	}
-	if err := m.store.KVSet(lastRevisionGroup, key, mark, revisionKept); err != nil {
-		m.log.Warn("could not record a revision", zap.Error(err))
-	}
-	return true
+	t, err := time.Parse(time.RFC3339Nano, last)
+	return err != nil || at.After(t)
 }
 
-// originalOf is a stored message, found among the chat's latest.
+// mark records a revision made at at as applied to the message.
+func (m *Manager) mark(key string, kind RevisionKind, at time.Time) {
+	v := at.UTC().Format(time.RFC3339Nano)
+	if kind == RevisionDeleted {
+		v = deletedMark
+	}
+	if err := m.store.KVSet(lastRevisionGroup, key, v, revisionKept); err != nil {
+		m.log.Warn("could not record a revision", zap.Error(err))
+	}
+}
+
+// originalOf is a stored message, looked up by its id.
 func (m *Manager) originalOf(ch Channel, chat, id string) (store.StoredChannelMessage, bool) {
-	rows, err := m.store.ListChannelMessages(chat, revisionLookback)
+	r, found, err := m.store.ChannelMessageByID(chat, []string{ch.ID() + "/" + id, id})
 	if err != nil {
-		return store.StoredChannelMessage{}, false
+		m.log.Warn("could not look up the message an edit or deletion names", zap.Error(err))
 	}
-	for _, r := range rows {
-		if r.ID == ch.ID()+"/"+id || r.ID == id {
-			return r, true
-		}
-	}
-	return store.StoredChannelMessage{}, false
+	return r, found
 }
 
 // applyEdit gives the stored original its edited text, so later turns read
@@ -262,15 +278,16 @@ func (m *Manager) applyEdit(ch Channel, msg Message) error {
 	return m.store.BlankChannelMessage(msg.ChannelID, []string{ch.ID() + "/" + msg.Revision.Of, msg.Revision.Of}, msg.Content)
 }
 
-// mayRevise reports whether by may change author's message in chat: the
-// author may, and so may an admin of the room when the channel can say who
-// that is.
-func (m *Manager) mayRevise(ch Channel, chat, author, by string) bool {
+// mayRevise reports whether by may make this revision of author's message
+// in chat: only the author edits; the author or an admin of the room, when
+// the channel can say who that is, deletes. A deletion only takes words
+// away; an edit would put them in the author's mouth.
+func (m *Manager) mayRevise(ch Channel, kind RevisionKind, chat, author, by string) bool {
 	if by != "" && strings.EqualFold(author, by) {
 		return true
 	}
 	r, ok := ch.(Roster)
-	if !ok || by == "" {
+	if kind != RevisionDeleted || !ok || by == "" {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -304,10 +321,80 @@ func (m *Manager) tellReviser(ch Channel, msg Message, kind RevisionKind, text s
 	if kind == RevisionEdited {
 		rev.Text = text
 	}
+	m.handOn(ch.ID()+"/"+msg.Revision.Of, rev)
+}
+
+// owedGroup keeps revisions the Reviser could not take, by message, until it
+// does: the latest for each message.
+const owedGroup = "comms.revisions.owed"
+
+// handOn tells the Reviser of a revision; one it cannot take is owed.
+func (m *Manager) handOn(key string, rev Revised) {
+	m.mu.RLock()
+	r := m.reviser
+	m.mu.RUnlock()
+	if r == nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	if err := r.Revise(ctx, rev); err != nil {
-		m.log.Warn("the reviser refused a revision", zap.String("channel_id", ch.ID()),
-			zap.String("message_id", id), zap.Error(err))
+		m.log.Warn("the reviser could not take a revision; it is owed", zap.String("channel_id", rev.Account),
+			zap.String("message_id", rev.MessageID), zap.Error(err))
+		b, _ := json.Marshal(rev)
+		if err := m.store.KVSet(owedGroup, key, string(b), revisionKept); err != nil {
+			m.log.Error("could not keep a revision the reviser owes", zap.Error(err))
+		}
+		return
+	}
+	// Whatever was owed for the message is older than this.
+	_ = m.store.KVDelete(owedGroup, key)
+}
+
+// retryOwed hands on again the revisions owed for these messages, or all.
+func (m *Manager) retryOwed(keys ...string) {
+	if m.store == nil {
+		return
+	}
+	if len(keys) == 0 {
+		rows, err := m.store.KVList(owedGroup)
+		if err != nil {
+			m.log.Warn("could not list owed revisions", zap.Error(err))
+			return
+		}
+		for _, r := range rows {
+			keys = append(keys, r.Key)
+		}
+	}
+	for _, key := range keys {
+		raw, found, err := m.store.KVGet(owedGroup, key)
+		if err != nil || !found {
+			continue
+		}
+		var rev Revised
+		if json.Unmarshal([]byte(raw), &rev) != nil {
+			_ = m.store.KVDelete(owedGroup, key)
+			continue
+		}
+		m.handOn(key, rev)
+	}
+}
+
+// retryOwedEvery is how often owed revisions are handed on again.
+const retryOwedEvery = 5 * time.Minute
+
+// owedLoop hands owed revisions on until ctx ends.
+func (m *Manager) owedLoop(ctx context.Context) {
+	t := time.NewTicker(retryOwedEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if Revisions() {
+				m.retryOwed()
+			}
+		}
 	}
 }

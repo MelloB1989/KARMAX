@@ -271,6 +271,10 @@ func (m *Manager) StartAll(ctx context.Context) error {
 		}
 	}
 
+	if m.store != nil {
+		go m.owedLoop(ctx)
+	}
+
 	if len(failures) > 0 {
 		err := fmt.Errorf("failed to start comms channels: %s", strings.Join(failures, "; "))
 		for id, entry := range entries {
@@ -323,7 +327,11 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 				continue
 			}
 			if Revisions() && msg.Revision.Kind == RevisionEdited && m.store != nil {
-				done(m.applyEdit(ch, msg))
+				err := m.applyEdit(ch, msg)
+				if err == nil {
+					m.revised(ch, msg)
+				}
+				done(err)
 				continue
 			}
 			m.applyHeld(ch, &msg)
@@ -480,8 +488,12 @@ func (m *Manager) forget(ch Channel, msg Message) error {
 	if err != nil {
 		m.log.Error("could not take a deleted message out of the history",
 			zap.String("channel_id", ch.ID()), zap.String("message_id", msg.Revision.Of), zap.Error(err))
+		return err
 	}
-	return err
+	if msg.Revision.Of != msg.ID { // a message deleted before it came was told of then (applyHeld)
+		m.revised(ch, msg)
+	}
+	return nil
 }
 
 // storedMessageID is the row id of an inbound message: the provider's id on

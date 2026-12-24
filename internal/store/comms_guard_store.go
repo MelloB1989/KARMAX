@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -71,6 +72,26 @@ func (s *Store) BlankChannelMessage(channelID string, ids []string, content stri
 	_, err := s.exec(`UPDATE channel_messages SET content = ? WHERE channel_id = ? AND id IN (`+
 		strings.Join(marks, ", ")+`)`, args...)
 	return err
+}
+
+// ChannelMessageByID is a chat's stored message under the first of the ids
+// given that names one, however long ago it was stored.
+func (s *Store) ChannelMessageByID(channelID string, ids []string) (StoredChannelMessage, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, id := range ids {
+		var m StoredChannelMessage
+		err := s.queryRow(`SELECT id, channel_id, channel_type, sender_id, sender_name, direction, content, reply_to_id, metadata, created_at FROM channel_messages WHERE channel_id = ? AND id = ?`,
+			channelID, id).Scan(&m.ID, &m.ChannelID, &m.ChannelType, &m.SenderID, &m.SenderName, &m.Direction, &m.Content, &m.ReplyToID, &m.Metadata, &m.CreatedAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return StoredChannelMessage{}, false, fmt.Errorf("channel message by id: %w", err)
+		}
+		return m, true, nil
+	}
+	return StoredChannelMessage{}, false, nil
 }
 
 // ChannelMessageExists reports whether a message with this id was stored

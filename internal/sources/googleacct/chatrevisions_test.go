@@ -26,8 +26,8 @@ func TestChatRevisionsComeFromTheAPI(t *testing.T) {
 	if r := revs[1]; !r.Deleted || r.DeletedBy != "SPACE_OWNER" || r.Updated.Minute() != 6 {
 		t.Errorf("deletion %+v", r)
 	}
-	if p := params(t, f.find(t, "gws", "chat", "messages", "list")); p["showDeleted"] != true {
-		t.Errorf("params %v: deleted messages not asked for", p)
+	if p := params(t, f.find(t, "gws", "chat", "messages", "list")); p["showDeleted"] != true || p["orderBy"] != "createTime desc" {
+		t.Errorf("params %v: deleted messages or the newest first not asked for", p)
 	}
 
 	_, g := gogOnly()
