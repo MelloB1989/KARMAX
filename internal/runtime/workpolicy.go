@@ -9,17 +9,20 @@ import (
 )
 
 // workPolicy is routing's policy: Tuned, with the rules being measured turned
-// on one by one. Read only when KARMAX_WORK is set; with none of these set it
-// is Tuned. What cannot be read is left as Tuned has it, and said.
+// on one by one. Read only when KARMAX_WORK is set. With none of these set it
+// is Tuned with NoAskSystem on: a system's event joins only by a fact, and
+// asking about it cost most of the tokens. What cannot be read is left as
+// that default, and said.
 //
 //	KARMAX_WORK_CONTEXT=on         the question shows the chat's previous messages
 //	KARMAX_WORK_CHAT_TEXT=on       a chat message's words are found where its text field lacks them
 //	KARMAX_WORK_QUOTE_FACT=on      a reply naming a message of an item joins it as a fact
 //	KARMAX_WORK_STICKY=30m         a message goes to the item last on in its chat that recently (0: off)
-//	KARMAX_WORK_NO_ASK_SYSTEM=on   system events are never asked about
+//	KARMAX_WORK_NO_ASK_SYSTEM=off  system events are asked about again (on by default)
 //	KARMAX_WORK_CANDIDATES=12      how many items the question offers
 func workPolicy(get func(string) string) (p workroute.Policy, unread []string) {
 	p = workroute.Tuned
+	p.NoAskSystem = true
 	on := func(name string, to *bool) {
 		switch v := strings.ToLower(strings.TrimSpace(get(name))); v {
 		case "":
