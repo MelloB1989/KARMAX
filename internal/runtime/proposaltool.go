@@ -237,6 +237,9 @@ func (t *proposalDecideTool) answers(p store.StoredProposal, word string) (own s
 	// A yes to the hard floor names the code, but in a reply to that very
 	// message, which the chat says was no forward.
 	if p.Floor != store.FloorOff && !(reply && t.msg.forwarded != nil) {
+		if p.Floor == "" {
+			return "", errNeedsCode{"it has not been classified as off the hard floor"}
+		}
 		return "", errNeedsCode{"it is on the hard floor"}
 	}
 	return own, nil

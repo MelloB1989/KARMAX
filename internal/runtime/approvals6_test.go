@@ -54,7 +54,7 @@ func TestAPlainYesToWhatNobodyClassifiedSaysSo(t *testing.T) {
 	}}
 	res, _ := tool.Execute(t.Context(), map[string]any{"id": p.ID, "decision": "approve"})
 	why := "it has not been classified as off the hard floor"
-	if !res.IsError || !strings.Contains(res.Error, why) || len(c.sent) != 1 || !strings.Contains(c.sent[0], "It has not been classified as off the hard floor.") {
+	if !res.IsError || !strings.Contains(res.Error, why) || len(c.sent) != 1 || !strings.Contains(c.sent[0], why) {
 		t.Errorf("%s, sent %q", res.Error, c.sent)
 	}
 	if ok, told := c.says(p, "yes "+answerCode(p)); !ok {
