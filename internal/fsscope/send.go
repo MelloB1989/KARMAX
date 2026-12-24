@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -37,7 +39,7 @@ func SetSendRules(r SendRules) { sendRules.Store(&r) }
 // OpenToSend opens a local file that is about to be sent, or says why it never
 // is. Every link is followed first, and the file judged is the one opened.
 func OpenToSend(path string) (*os.File, error) {
-	real, err := clean(path)
+	real, err := clean(resolve(path))
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +67,22 @@ func OpenToSend(path string) (*os.File, error) {
 		"tell the operator, who can send it themselves", ErrRefused, path, why)
 }
 
-// neverSent is why a file may not be sent to anybody, or "".
+// resolve is the file a tool would read for s: "~/", "$HOME/" and a file://
+// URL are turned into a path. What the tool is given stays as it was.
+func resolve(s string) string {
+	if u, err := url.Parse(s); err == nil && u.Scheme == "file" && (u.Host == "" || u.Host == "localhost") {
+		return u.Path
+	}
+	for _, h := range []string{"~/", "$HOME/", "${HOME}/"} {
+		if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(s, h) {
+			return filepath.Join(home, s[len(h):])
+		}
+	}
+	return s
+}
+
+// neverSent is why a file may not be sent to anybody, or "". A hard link to a
+// key under another name is a known limit: only names and places are judged.
 func neverSent(real string, f io.ReaderAt) string {
 	if secretName(real, f) {
 		return "its name or folder is one that holds secrets"
@@ -74,16 +91,24 @@ func neverSent(real string, f io.ReaderAt) string {
 	if p := sendRules.Load(); p != nil {
 		r = *p
 	}
-	home, _ := os.UserHomeDir()
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return "there is no home folder, so where secrets are kept cannot be told"
+	}
 	std := filepath.Join(home, ".karmax")
 	data := cmp.Or(r.DataDir, std)
-	for _, d := range append(append([]string{}, r.Never...), Load(data).Deny...) {
+	var policy Policy
+	if b, err := os.ReadFile(Path(data)); err == nil && json.Unmarshal(b, &policy) != nil || err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return Path(data) + " cannot be read, so the operator's settings cannot be told"
+	}
+	for _, d := range append(append([]string{}, r.Never...), policy.Deny...) {
 		if under(real, d) {
 			return "the operator's settings keep it from being sent"
 		}
 	}
 	wacli := cmp.Or(strings.TrimSpace(os.Getenv("WACLI_HOME")), filepath.Join(home, ".wacli"))
-	sessions := append([]string{filepath.Join(data, "sessions"), filepath.Join(std, "sessions")}, r.Open...)
+	sessions := append([]string{filepath.Join(data, "sessions"), filepath.Join(std, "sessions"),
+		filepath.Join(data, "src"), filepath.Join(std, "src")}, r.Open...)
 	for _, s := range sessions {
 		if sessionState(real, s) {
 			return "it is KARMAX's own state"
@@ -122,17 +147,19 @@ func sessionState(real, sessions string) bool {
 }
 
 var (
-	secretDir = regexp.MustCompile(`/(\.ssh|\.aws|\.azure|\.gnupg|\.kube|\.?gcloud|gogcli|\.?secrets|\.password-store|keyrings|keychains)/`)
+	secretDir = regexp.MustCompile(`/(\.ssh|\.aws|\.azure|\.gnupg|\.kube|\.?gcloud|gogcli|\.?secrets|\.password-store|keyrings|keychains|\.config/(gh|rclone)|\.terraform\.d)/`)
 	// A whole file name, so that "secrets-policy.pdf" is not one.
 	secretFile = regexp.MustCompile(`^(` +
 		`\.env([._-].*)?|\.envrc|.+\.env|id_(rsa|dsa|ecdsa|ed25519)[^.]*|` +
 		`.+\.(pem|p12|pfx|jks|keystore|ppk|kdbx|token|secret)|` +
-		`\.(netrc|npmrc|pypirc|pgpass|git-credentials|htpasswd|vault-token|credentials\.json|claude\.json|mcp\.json)|` +
+		`\.(netrc|npmrc|pypirc|pgpass|git-credentials|htpasswd|vault-token|credentials\.json|claude\.json|mcp\.json|my\.cnf|s3cfg)|` +
+		`cookies(\.sqlite)?|login data( for account)?|web data|logins\.json|key[34]\.db|` + // browser profiles
 		`(client[_-]?secret|service[_-]?account).*\.json|` +
 		`(secrets?|credentials?|tokens?|api[_-]?keys?|access[_-]?tokens?|private[_-]?key)(\.(json|ya?ml|toml|txt|ini|conf|cfg))?|` +
 		`auth\.json|kubeconfig|karmax\.ya?ml)$`)
 	sessionFile     = regexp.MustCompile(`^(\.|[^/]+/(\.|(CLAUDE|AGENTS)\.md$))`)
 	sessionWorktree = regexp.MustCompile(`^[^/]+/\.claude/worktrees/`)
+	envTemplate     = regexp.MustCompile(`^\.env[._-](example|sample|template)$`)
 	backupEnd       = regexp.MustCompile(`(\.(bak|old|orig|save|swp)|~)+$`)
 )
 
@@ -146,7 +173,7 @@ func secretName(path string, f io.ReaderAt) bool {
 		_, _ = f.ReadAt(head, 0)
 		return string(head) != "PK\x03\x04"
 	}
-	return secretDir.MatchString(path) || secretFile.MatchString(base)
+	return secretDir.MatchString(path) || secretFile.MatchString(base) && !envTemplate.MatchString(base)
 }
 
 // under reports whether path is dir or inside it.
@@ -221,8 +248,9 @@ func checkText(key, s string, wacli bool) error {
 	if media && !filepath.IsAbs(s) {
 		return fmt.Errorf("give the full path of %s", s)
 	}
-	if info, err := os.Stat(s); media || (err == nil && info.Mode().IsRegular()) {
-		f, err := OpenToSend(s)
+	p := resolve(s)
+	if info, err := os.Stat(p); media || (err == nil && info.Mode().IsRegular()) {
+		f, err := OpenToSend(p)
 		if err != nil {
 			return err
 		}
@@ -235,6 +263,8 @@ func checkText(key, s string, wacli bool) error {
 			return err
 		}
 		return checkText("", string(b), wacli)
+	} else if err == nil && info.IsDir() {
+		return checkDir(p)
 	}
 	var list any
 	if (s[0] == '{' || s[0] == '[') && json.Unmarshal([]byte(s), &list) == nil {
@@ -243,6 +273,8 @@ func checkText(key, s string, wacli bool) error {
 	sep := ","
 	if strings.Contains(s, "\n") {
 		sep = "\n"
+	} else if len(s) > 4096 {
+		return nil // too long to be a path, or a list of them
 	}
 	if parts := strings.Split(s, sep); len(parts) > 1 {
 		for _, part := range parts {
@@ -256,4 +288,33 @@ func checkText(key, s string, wacli bool) error {
 		return checkText("", s[1:], wacli)
 	}
 	return nil
+}
+
+// checkDir refuses a folder that is, or lies in, a place no file is sent
+// from, or holds one within two levels; a larger one is not looked through.
+// A ".key" in it is judged by name only.
+func checkDir(dir string) error {
+	root, err := clean(dir)
+	if err != nil {
+		return err
+	}
+	n := 0
+	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if n++; err != nil || n > 2000 {
+			return fmt.Errorf("%w: %s was not sent, because it is too large to check; send a file", ErrRefused, dir)
+		}
+		real, err := clean(p)
+		if info, e := os.Stat(real); err != nil || e != nil {
+			return nil
+		} else if info.IsDir() {
+			real = filepath.Join(real, "x") // as a file in it would be
+		}
+		if why := neverSent(real, strings.NewReader("")); why != "" {
+			return fmt.Errorf("%w: %s was not sent, because it holds %s, and %s", ErrRefused, dir, p, why)
+		}
+		if d.IsDir() && strings.Count(p[len(root):], string(filepath.Separator)) >= 2 {
+			return filepath.SkipDir
+		}
+		return nil
+	})
 }
