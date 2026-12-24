@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -28,9 +29,18 @@ import (
 func TestSwitchOffIsAsTheBase(t *testing.T) {
 	// In a bubble whose clock starts at the same moment each time and stands
 	// still while anything runs, so no age and no date in the dump moves.
-	was := time.Local
-	time.Local = time.UTC
-	defer func() { time.Local = was }()
+	// The zone is set for a process of its own: time.Local is read by whatever
+	// the tests before this one left running.
+	if os.Getenv("OFFBASE_ALONE") == "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		defer cancel()
+		alone := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSwitchOffIsAsTheBase$", "-test.count=1")
+		alone.Env = append(os.Environ(), "OFFBASE_ALONE=1", "TZ=UTC")
+		if out, err := alone.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
 	var got string
 	synctest.Test(t, func(t *testing.T) { got = offBaseDump(t) })
 	if os.Getenv("OFFBASE_WRITE") != "" {

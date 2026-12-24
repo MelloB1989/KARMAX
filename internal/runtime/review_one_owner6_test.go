@@ -77,11 +77,11 @@ func TestReview6ASendByNameIsMatchedToItsChatThroughTheRuntime(t *testing.T) {
 // plainChannel is a channel that does not resolve names.
 type plainChannel struct{ id string }
 
-func (c *plainChannel) ID() string                                        { return c.id }
-func (c *plainChannel) Type() string                                      { return "whatsapp" }
-func (c *plainChannel) Start(context.Context) error                       { return nil }
-func (c *plainChannel) Stop() error                                       { return nil }
-func (c *plainChannel) IncomingMessages() <-chan comms.Message            { return nil }
-func (c *plainChannel) SendEmbed(context.Context, string, comms.Embed) error { return nil }
+func (c *plainChannel) ID() string                                             { return c.id }
+func (c *plainChannel) Type() string                                           { return "whatsapp" }
+func (c *plainChannel) Start(context.Context) error                            { return nil }
+func (c *plainChannel) Stop() error                                            { return nil }
+func (c *plainChannel) IncomingMessages() <-chan comms.Message                 { return nil }
+func (c *plainChannel) SendEmbed(context.Context, string, comms.Embed) error   { return nil }
 func (c *plainChannel) SendFile(context.Context, string, string, []byte) error { return nil }
-func (c *plainChannel) Send(context.Context, string, string) error           { return nil }
+func (c *plainChannel) Send(context.Context, string, string) error             { return nil }
