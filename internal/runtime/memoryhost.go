@@ -60,8 +60,13 @@ func (rt *KarmaxRuntime) startMemory(ctx context.Context, decide chatmemory.Deci
 
 func (rt *KarmaxRuntime) newMemoryHost(decide chatmemory.Decide) *memoryHost {
 	h := &memoryHost{rt: rt, decide: decide, now: time.Now, log: rt.log.Named("memory")}
-	if rt.harness != nil {
-		h.ask = rt.harnessExtract
+	// The model that reads chats into memory, by the same way.
+	var api *apiExtract
+	if len(rt.cfg.Agents) > 0 {
+		api = newAPIExtract(rt.cfg.Agents[0].ExtractModel, os.Getenv)
+	}
+	if api != nil || rt.harness != nil {
+		h.ask = api.orElse(rt.harnessExtract, h.log)
 	}
 	return h
 }
@@ -160,6 +165,9 @@ func (h *memoryHost) capturing(sessions, files bool, most int) func(context.Cont
 	return func(ctx context.Context) {
 		if capture != nil {
 			res, err := capture.Run(ctx)
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return // KARMAX stops: no failure, and the next start goes on
+			}
 			if res.Sessions > 0 || err != nil {
 				h.log.Info("capture: a pass", zap.Int("sessions", res.Sessions), zap.Any("facts", res.Counts), zap.Error(err))
 			}
@@ -167,6 +175,9 @@ func (h *memoryHost) capturing(sessions, files bool, most int) func(context.Cont
 		}
 		if auto != nil && ctx.Err() == nil {
 			res, err := auto.Sync(ctx)
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return
+			}
 			var many *chatmemory.TooManyError
 			switch waits := errors.As(err, &many); {
 			case waits && many.Error() != h.paused:
@@ -225,6 +236,9 @@ func repeat(ctx context.Context, now func() time.Time, j job) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		once, cancel := context.WithTimeout(ctx, max(j.every, 10*time.Minute))
 		j.do(once)

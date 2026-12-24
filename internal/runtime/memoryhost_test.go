@@ -107,6 +107,47 @@ func TestMemoryOffIsOff(t *testing.T) {
 	}
 }
 
+// The switches reach the memory manager: a restated fact is kept and linked
+// when nobody can judge it and replaced when somebody can, and what expires is
+// a note only with the record of work.
+func TestMemorySwitchesReachTheManager(t *testing.T) {
+	ctx := context.Background()
+	calls := 0
+	for _, tc := range []struct {
+		name, reconcile, work string
+		decide                chatmemory.Decide
+		facts                 int
+		asked, notes          bool
+	}{
+		{name: "off", work: "on", decide: decided(&calls, "updates"), facts: 2},
+		{name: "nobody to ask", reconcile: "1", facts: 2},
+		{name: "judged", reconcile: "1", work: "on", decide: decided(&calls, "updates"), facts: 1, asked: true, notes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := memoryRuntime(t)
+			t.Setenv("KARMAX_MEMORY_RECONCILE", tc.reconcile)
+			t.Setenv("KARMAX_WORK", tc.work)
+			calls = 0
+			h := rt.newMemoryHost(tc.decide)
+			h.jobs()
+			m := h.manager()
+			for _, s := range []string{"The corner shop opens at nine in the morning.", "The corner shop opens at ten in the morning."} {
+				if _, err := m.Save(ctx, memory.MemoryEntry{Content: s, Category: "context", Source: memory.Internal("test")}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if n := rows(t, rt, "memory_entries"); n != tc.facts || calls > 0 != tc.asked {
+				t.Errorf("%d facts after %d decisions, want %d", n, calls, tc.facts)
+			}
+			end := time.Now().Add(time.Hour)
+			_, err := m.AddNote(ctx, memory.MemoryEntry{Content: "The shop is shut this hour.", ExpiresAt: &end, Source: memory.Internal("test")})
+			if errors.Is(err, memory.ErrNotesOff) == tc.notes || tc.notes && err != nil {
+				t.Errorf("a note: %v", err)
+			}
+		})
+	}
+}
+
 // Without a judgement nothing that needs one starts, and no transcript is read.
 func TestMemoryWithoutAModelReadsNothing(t *testing.T) {
 	rt := memoryRuntime(t)
