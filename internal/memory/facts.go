@@ -800,6 +800,11 @@ func (m *Manager) compare(ctx context.Context, f *facts, sp *space, t telling, p
 			take(q, askedAbout)
 		}
 	}
+	if f.off&RuleLinkBySubject == 0 {
+		for _, q := range sp.linked(t) {
+			take(q, len(held)+1)
+		}
+	}
 	limit := len(held) + askedNear
 	near := sp.rank(clipText(t.About+" "+t.What+" "+t.Text, 300), nil)
 	if remote != nil {
