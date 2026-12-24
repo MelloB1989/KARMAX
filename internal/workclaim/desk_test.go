@@ -447,6 +447,7 @@ func TestAJoinStopsOneOwnerAndKeepsTheOther(t *testing.T) {
 		t.Fatalf("%+v", list)
 	}
 	for range 2 { // the second as if the first had died before the record was told
+		r.clock.Add(time.Minute)
 		if err := r.Displaced(t.Context(), list[0]); err != nil {
 			t.Fatal(err)
 		}
@@ -463,6 +464,24 @@ func TestAJoinStopsOneOwnerAndKeepsTheOther(t *testing.T) {
 	}
 	if err := r.Fresh(t.Context(), Stamp{b.ID, work.Actor{Kind: work.Loop, Session: "l1", Epoch: b.Epoch}}); err != nil {
 		t.Errorf("the other's does not: %v", err)
+	}
+}
+
+// Only who lost the work and has not heard of it is stopped.
+func TestWhoIsNotStopped(t *testing.T) {
+	r := newRig(t)
+	it := r.owned("e1", loop)
+	owner := func(id string) work.Owner { return work.Owner{Kind: work.Task, Sessions: []string{id}} }
+	it.OwnerMoves = []work.OwnerMove{
+		{Item: "w_a", Owner: owner("told"), Epoch: 1, At: 1, Told: true},
+		{Item: "w_b", Owner: owner("moved"), Epoch: 1, At: 1, Now: it.Epoch},
+		{Item: "w_c", Owner: owner("lost"), Epoch: 1, At: 1},
+	}
+	if err := r.Displaced(t.Context(), it); err != nil {
+		t.Fatal(err)
+	}
+	if r.to() != "task lost stop" {
+		t.Errorf("given %s", r.to())
 	}
 }
 
