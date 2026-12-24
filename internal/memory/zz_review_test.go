@@ -96,7 +96,7 @@ func TestReviewWebhookAddsStep(t *testing.T) {
 		}
 		r.settle()
 		for name, src := range map[string]Source{
-			"webhook": SourceOf(bus.Event{Kind: bus.EventWebhookFired, Payload: map[string]any{"source": "ci"}}),
+			"webhook":   SourceOf(bus.Event{Kind: bus.EventWebhookFired, Payload: map[string]any{"source": "ci"}}),
 			"groupchat": ChatSource("whatsapp", "", "120363@g.us", "4477", "m1", time.Now()),
 		} {
 			got, err := r.m.SaveHowto(context.Background(), b, MemoryEntry{Role: "system", Source: src})
