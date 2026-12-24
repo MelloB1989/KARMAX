@@ -88,17 +88,18 @@ type memoryReviser struct {
 	// failed re-read nor a restart loses one; nil keeps them only here.
 	Store heldStore
 
-	mu      sync.Mutex
-	routes  map[string]reviseRoute                        // by comms service
-	rosters map[string]func(chatmemory.Chat) comms.Roster // by comms service
-	held    []*heldChat                                   // oldest first
-	count   int                                           // messages in held
-	calls   []time.Time                                   // Again calls in the last hour
-	timer   bool                                          // a flush is scheduled
-	reading map[string]bool                               // being read again now, by heldEditKey
-	gone    map[string]bool                               // deleted while being read again, by heldEditKey
-	urgent  bool                                          // past Held: the next flush is now, for the fullest chat
-	failing map[string]failing                            // chats whose re-read failed, by chatKey
+	mu       sync.Mutex
+	routes   map[string]reviseRoute                        // by comms service
+	rosters  map[string]func(chatmemory.Chat) comms.Roster // by comms service
+	held     []*heldChat                                   // oldest first
+	count    int                                           // messages in held
+	calls    []time.Time                                   // Again calls in the last hour
+	timer    bool                                          // a flush is scheduled
+	reading  map[string]bool                               // being read again now, by heldEditKey
+	gone     map[string]bool                               // deleted while being read again, by heldEditKey
+	urgent   bool                                          // past Held: the next flush is now, for the fullest chat
+	timerNow bool                                          // the flush arranged is at once
+	failing  map[string]failing                            // chats whose re-read failed, by chatKey
 }
 
 // failing is a chat whose re-read failed: it waits on its own, and its
@@ -388,15 +389,16 @@ func (m *memoryReviser) bound() {
 	m.urgent = true
 }
 
-// schedule arranges one flush, if none is; m.mu is held.
+// schedule arranges one flush, if none is, and one at once past the held
+// bound even when one is arranged for later; m.mu is held.
 func (m *memoryReviser) schedule() {
-	if m.timer || len(m.held) == 0 {
+	if len(m.held) == 0 || (m.timer && (!m.urgent || m.timerNow)) {
 		return
 	}
 	m.timer = true
 	wait := m.HoldFor
 	if m.urgent {
-		wait = 0
+		wait, m.timerNow = 0, true
 	}
 	after := m.After
 	if after == nil {
@@ -415,7 +417,7 @@ func (m *memoryReviser) schedule() {
 // longer after each failure, and its tries do not use the shared budget.
 func (m *memoryReviser) Flush(ctx context.Context) {
 	m.mu.Lock()
-	m.timer = false
+	m.timer, m.timerNow = false, false
 	urgent := m.urgent
 	m.urgent = false
 	now := m.now()

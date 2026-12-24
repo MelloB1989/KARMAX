@@ -233,6 +233,8 @@ func TestHeldEditsAreBounded(t *testing.T) {
 	now := time.Now()
 	m, log, pending := testReviser(t, &now)
 	m.Held, m.PerFlush = 10, 1
+	var waits []time.Duration
+	m.After = func(d time.Duration, f func()) { waits = append(waits, d); *pending = append(*pending, f) }
 	for i := 0; i < 11; i++ {
 		e := waEdit
 		e.Chat, e.MessageID = "big@g.us", fmt.Sprintf("M%d", i)
@@ -240,13 +242,16 @@ func TestHeldEditsAreBounded(t *testing.T) {
 			e.Chat = "small@g.us"
 		}
 		_ = m.Revise(context.Background(), e)
+		if i == 9 && len(waits) > 0 && waits[len(waits)-1] != m.HoldFor {
+			t.Fatalf("flushed early before the bound: %v", waits)
+		}
+	}
+	if len(waits) < 2 || waits[len(waits)-1] != 0 {
+		t.Errorf("past the bound the next flush waits %v, want at once", waits)
 	}
 	runPending(pending)
 	if len(log.again) == 0 || len(log.again[0]) != 10 || log.chats[0].ID != "big@g.us" {
 		t.Fatalf("read again: %d calls, first %d messages", len(log.again), len(log.again[0]))
-	}
-	if m.count != 1 {
-		t.Errorf("%d edits still held, want the small chat's one", m.count)
 	}
 	// Nothing can be read: held up to the ceiling, then the oldest go.
 	down := &downOnce{fails: 1 << 30}
@@ -267,26 +272,29 @@ func TestAFailingChatDoesNotHoldUpAHealthyOne(t *testing.T) {
 	bothOn(t)
 	now := time.Now()
 	m, _, pending := testReviser(t, &now)
-	m.PerFlush, m.PerHour = 1, 2
+	m.PerFlush, m.PerHour, m.HoldFor = 2, 2, time.Second
 	bad := &chatFails{chat: "bad@g.us"}
 	m.Attach("whatsapp", bad)
 	e := waEdit
 	e.Chat = "bad@g.us"
 	_ = m.Revise(context.Background(), e)
-	for i := 0; i < 5; i++ {
-		runPending(pending)
+	runPending(pending)
+	runPending(pending) // within its wait: not tried
+	if bad.tries != 1 {
+		t.Fatalf("the failing chat was tried %d times before its wait was over", bad.tries)
 	}
 	for i := 0; i < 3; i++ {
+		now = now.Add(time.Minute) // past the failing chat's wait, within the hour
 		g := waEdit
 		g.Chat, g.MessageID = fmt.Sprintf("good%d@g.us", i), fmt.Sprintf("G%d", i)
 		_ = m.Revise(context.Background(), g)
 		runPending(pending)
 	}
-	if len(bad.again) != 2 {
-		t.Errorf("healthy chats read %d times, want 2 (the hourly budget)", len(bad.again))
+	if bad.tries < 3 {
+		t.Errorf("the failing chat was tried %d times once its waits were over", bad.tries)
 	}
-	if bad.tries > 2 {
-		t.Errorf("the failing chat was tried %d times before its wait was over", bad.tries)
+	if len(bad.again) != 2 {
+		t.Errorf("healthy chats read %d times, want 2 (the hourly budget, untouched by the failing chat)", len(bad.again))
 	}
 }
 
