@@ -20,6 +20,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/memory"
+	"github.com/MelloB1989/karmax/internal/resources"
 	"github.com/MelloB1989/karmax/internal/scheduler"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/spf13/cobra"
@@ -44,14 +45,20 @@ func probeCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, cancel := context.WithTimeout(cmd.Context(), limit)
 			defer cancel()
-			done := make(chan error, 1)
-			go func() { done <- runProbe(ctx, findConfig(), db, cmd.OutOrStdout()) }()
-			select {
-			case err := <-done:
+			tidyProbes(time.Now())
+			dir, err := os.MkdirTemp("", probeDir)
+			if err != nil {
 				return err
-			case <-ctx.Done():
-				return fmt.Errorf("the probe did not finish within %s", limit)
 			}
+			done := make(chan error, 1)
+			go func() { done <- runProbe(ctx, findConfig(), db, dir, cmd.OutOrStdout()) }()
+			select {
+			case err = <-done:
+			case <-ctx.Done():
+				err = fmt.Errorf("the probe did not finish within %s", limit)
+			}
+			// Here, so that a probe that hangs leaves no copy either.
+			return errors.Join(err, os.RemoveAll(dir))
 		},
 	}
 	cmd.Flags().StringVar(&db, "database", "", "the SQLite database to copy (default: the one in the config)")
@@ -59,7 +66,42 @@ func probeCmd() *cobra.Command {
 	return cmd
 }
 
-func runProbe(ctx context.Context, cfgFile, db string, out io.Writer) (err error) {
+const probeDir = "karmax-probe-"
+
+// tidyProbes removes the copies of probes that were killed.
+func tidyProbes(now time.Time) {
+	left, _ := filepath.Glob(filepath.Join(os.TempDir(), probeDir+"*"))
+	for _, dir := range left {
+		if info, err := os.Lstat(dir); err == nil && info.IsDir() && now.Sub(info.ModTime()) > 24*time.Hour {
+			_ = os.RemoveAll(dir)
+		}
+	}
+}
+
+// roomFor refuses to copy a database where the copy, and what migrating it
+// writes, would fill the disk.
+func roomFor(db, dir string) error {
+	path, err := store.SQLiteFile(db)
+	if err != nil {
+		return err
+	}
+	var size int64
+	for _, f := range []string{path, path + "-wal"} {
+		if info, err := os.Stat(f); err == nil {
+			size += info.Size()
+		}
+	}
+	_, free, err := resources.DiskSpace(dir)
+	if err != nil {
+		return nil // cannot say; the copy fails by itself
+	}
+	if need := (size+size/2)>>20 + 64; free < need {
+		return fmt.Errorf("a copy needs %d MB in %s and %d MB are free", need, dir, free)
+	}
+	return nil
+}
+
+func runProbe(ctx context.Context, cfgFile, db, dir string, out io.Writer) (err error) {
 	cfgFile, err = filepath.Abs(cfgFile)
 	if err != nil {
 		return err
@@ -71,15 +113,6 @@ func runProbe(ctx context.Context, cfgFile, db string, out io.Writer) (err error
 		}
 		db = cfg.DatabaseDSN()
 	}
-	dir, err := os.MkdirTemp("", "karmax-probe-")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if rerr := os.RemoveAll(dir); err == nil && rerr != nil {
-			err = rerr
-		}
-	}()
 	if err := probeEnv(cfgFile, dir); err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
@@ -89,7 +122,14 @@ func runProbe(ctx context.Context, cfgFile, db string, out io.Writer) (err error
 		return fmt.Errorf("config: %w", err)
 	}
 	copied := filepath.Join(dir, "karmax.db")
+	if err := roomFor(db, dir); err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
 	if err := store.CopySQLite(db, copied); err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+	before, err := store.SQLiteSchema(copied)
+	if err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
 	cfg.Karmax.DataDir, cfg.Database.URL = dir, copied
@@ -117,6 +157,10 @@ func runProbe(ctx context.Context, cfgFile, db string, out io.Writer) (err error
 		return fmt.Errorf("database: open the migrated copy: %w", err)
 	}
 	defer st.Close()
+	after, err := st.SchemaOf()
+	if err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
 
 	var asked atomic.Int64
 	gitloom, err := net.Listen("tcp", "127.0.0.1:0")
@@ -149,6 +193,10 @@ func runProbe(ctx context.Context, cfgFile, db string, out io.Writer) (err error
 	}
 	if n := asked.Load(); n != 0 {
 		return fmt.Errorf("memory was asked %d times by a daemon doing nothing", n)
+	}
+	if before != after {
+		// Read by karmax-ship, which then keeps the database first.
+		fmt.Fprintln(out, "schema changed")
 	}
 	fmt.Fprintf(out, "probe ok: config checked, database copied and migrated, API answered (version %s, install %s)\n", Version, install)
 	return nil

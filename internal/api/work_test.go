@@ -127,7 +127,7 @@ func TestWorkRoutes(t *testing.T) {
 			split = fmt.Sprint(field(out, "item", "id"))
 		}
 	}
-	if len(asked) != 4 || asked[3].Item != id || asked[3].Dismiss != "known, harmless" || asked[1].Ref != "chat:conv:gchat:y" || asked[1].Boundary != "alpha" || asked[2].Item != id {
+	if len(asked) != 4 || asked[3].Item != "" || asked[3].Dismiss == nil || *asked[3].Dismiss != (WorkDismissal{Item: id, Reason: "known, harmless"}) || asked[1].Ref != "chat:conv:gchat:y" || asked[1].Boundary != "alpha" || asked[2].Item != id {
 		t.Errorf("asked %+v", asked)
 	}
 	if m, _ := e.Mappings(t.Context()); len(m) != 0 {
@@ -161,12 +161,12 @@ func TestNobodyIsTheOperatorBySayingSo(t *testing.T) {
 	}
 	id := p.Item.ID
 	for path, body := range map[string]string{
-		"claim": `{"item":"` + id + `",BY}`, "release": `{"item":"` + id + `",BY}`, "done": `{"item":"` + id + `","outcome":"x",BY}`,
-		"items/" + id: `{"summary":"x",BY}`, "join": `{"from":"` + id + `","into":"` + id + `",BY}`,
-		"split": `{"item":"` + id + `","event":"e1",BY}`, "note": `{"item":"` + id + `","text":"x",BY}`,
-		"map": `{"ref":"chat:conv:gchat:x","boundary":"alpha",BY}`,
+		"claim": `{"item":"` + id + `",@by}`, "release": `{"item":"` + id + `",@by}`, "done": `{"item":"` + id + `","outcome":"x",@by}`,
+		"items/" + id: `{"summary":"x",@by}`, "join": `{"from":"` + id + `","into":"` + id + `",@by}`,
+		"split": `{"item":"` + id + `","event":"e1",@by}`, "note": `{"item":"` + id + `","text":"x",@by}`,
+		"map": `{"ref":"chat:conv:gchat:x","boundary":"alpha",@by}`,
 	} {
-		code, out := askCall(t, h, "op-token", "POST", "/api/work/"+path, strings.Replace(body, "BY", `"by":{"kind":"operator"}`, 1))
+		code, out := askCall(t, h, "op-token", "POST", "/api/work/"+path, strings.Replace(body, "@by", `"by":{"kind":"operator"}`, 1))
 		if code != http.StatusForbidden || out["code"] != "operator_unproven" && out["code"] != "operator_only" {
 			t.Errorf("%s: %d %v", path, code, out)
 		}

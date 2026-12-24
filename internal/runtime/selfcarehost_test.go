@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/agent"
+	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/policy"
@@ -333,28 +335,6 @@ func TestWhichLoopsStillRun(t *testing.T) {
 	}
 }
 
-func TestOnlyTheOperatorIsLentTheDismissTool(t *testing.T) {
-	t.Setenv("KARMAX_SELFCHECK", "1")
-	t.Setenv("KARMAX_WORK", "on")
-	rt := selfcareRuntime(t)
-	rt.agents = agent.NewRegistry(rt.bus, rt.store, zap.NewNop())
-	said := bus.NewEvent("api.chat", "main", map[string]any{"content": "stop telling me about that"})
-	if len(rt.selfcareTools(said)) != 0 {
-		t.Error("lent while switched off")
-	}
-	rt.selfcare = rt.newSelfcare()
-	if len(rt.selfcareTools(bus.NewEvent(bus.EventScheduledJob, "main", nil))) != 0 {
-		t.Error("lent to a loop")
-	}
-	got := rt.selfcareTools(said)
-	if len(got) != 1 {
-		t.Fatalf("lent %v", got)
-	}
-	if res, err := got[0].Execute(context.Background(), map[string]any{"item": "w_none"}); err != nil || res.Error == "" {
-		t.Errorf("dismissed nothing: %+v, %v", res, err)
-	}
-}
-
 func TestTheProbesOfAWorkingDaemonPass(t *testing.T) {
 	t.Setenv("KARMAX_SELFCHECK", "1")
 	rt := selfcareRuntime(t)
@@ -403,5 +383,68 @@ func TestAModelProviderThatIsUnpaidIsHeardOf(t *testing.T) {
 	}
 	if notes, _ := rt.store.ListNotifications(10); len(notes) != 1 || !strings.Contains(notes[0].Title, "anthropic models") {
 		t.Errorf("notifications %+v", notes)
+	}
+}
+
+// Who selfcare takes for the operator has to be what each way of deciding
+// writes: the policy's own yes is none, the operator's in their chat is one.
+func TestThePolicysYesIsNoApprovalOfAShip(t *testing.T) {
+	rt := selfcareRuntime(t)
+	rev := strings.Repeat("a1", 20)
+	propose := func(id string) {
+		if err := rt.store.CreateProposal(store.StoredProposal{ID: id, AgentID: "main", Kind: selfcare.ShipApproval, Title: "t", ProposedAction: rev, Status: "pending"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	decide := func(id, decision, note, by string) error {
+		_, err := rt.store.DecideProposalIfPending(id, decision+"d", note, by)
+		return err
+	}
+	approved := func() bool {
+		_, ok, err := selfcare.ShipApproved(rt.store, rev, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	propose("policy")
+	if err := decide("policy", "approve", "", api.ByPolicy); err != nil || approved() {
+		t.Errorf("the policy's yes was taken for the operator's (%v)", err)
+	}
+	propose("chat")
+	res, err := (&proposalDecideTool{store: rt.store, decide: decide}).Execute(context.Background(), map[string]any{"id": "chat", "decision": "approve"})
+	if err != nil || res.IsError || !approved() {
+		t.Errorf("the operator's yes in their chat does not count: %v %+v", err, res)
+	}
+}
+
+func TestAShipHoldsBackEventsOnlyWhenSwitchedOn(t *testing.T) {
+	for _, on := range []string{"", "1"} {
+		t.Setenv("KARMAX_SELFSHIP", on)
+		rt := selfcareRuntime(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		rt.startSelfcare(ctx)
+		dir := filepath.Join(rt.stateDir(), "selfcare")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "ship-paused"), []byte(fmt.Sprint(time.Now().Unix()+60)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := make(chan bool, 1)
+		rt.bus.Consume(ctx, "s", nil, func(context.Context, bus.Event) error { got <- true; return nil })
+		if err := rt.bus.Publish(bus.NewEvent(bus.EventCommsMessage, "main", nil)); err != nil {
+			t.Fatal(err)
+		}
+		delivered := false
+		select {
+		case <-got:
+			delivered = true
+		case <-time.After(time.Second):
+		}
+		if delivered != (on == "") {
+			t.Errorf("KARMAX_SELFSHIP=%q: delivered = %v", on, delivered)
+		}
+		cancel()
 	}
 }

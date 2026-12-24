@@ -152,6 +152,18 @@ func TestTheBrowserProfileIsAlwaysOutOfReach(t *testing.T) {
 	}
 }
 
+// So is the file with the daemon's own keys: the token in it opens everything.
+func TestTheDaemonsKeysAreAlwaysOutOfReach(t *testing.T) {
+	data := t.TempDir()
+	want := filepath.Join(data, ".env") + ")"
+	for _, rule := range settings(t, Policy{Enforced: true}, data).Deny {
+		if strings.HasPrefix(rule, "Read(") && strings.HasSuffix(rule, want) {
+			return
+		}
+	}
+	t.Errorf("%s is readable", filepath.Join(data, ".env"))
+}
+
 // Credential stores are denied even when the operator has restricted nothing.
 func TestStandardDeniesCoverTheObviousSecrets(t *testing.T) {
 	home, err := os.UserHomeDir()

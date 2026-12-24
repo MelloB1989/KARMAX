@@ -593,16 +593,18 @@ func TestADismissedFaultStaysAway(t *testing.T) {
 		it := seen("s1", "medium").Item
 		must(e.Claim(ctx, work.Claim{Item: it.ID, By: task("t1")}))(t)
 
-		_, err := checker.Dismiss(ctx, it.ID, "so says the check")
+		_, err := checker.Dismiss(ctx, it.ID, "medium", "so says the check")
 		wantErr(t, err, work.ErrChecker)
-		_, err = checker.Drop(ctx, it.ID, work.Actor{Kind: work.Loop, Session: check, Reason: "x"}, "so says the check")
+		_, err = checker.Drop(ctx, it.ID, operator, "so says the check")
 		wantErr(t, err, work.ErrChecker)
 		_, err = e.Drop(ctx, it.ID, operator, "no approval")
 		wantErr(t, err, work.ErrChecker)
-		_, err = e.Dismiss(ctx, it.ID, " ")
+		_, err = e.Dismiss(ctx, it.ID, "medium", " ")
 		wantErr(t, err, work.ErrInvalid)
+		_, err = e.Dismiss(ctx, it.ID, "low", "it was low when I was asked")
+		wantErr(t, err, work.ErrState)
 
-		got := must(e.Dismiss(ctx, it.ID, "known, harmless"))(t)
+		got := must(e.Dismiss(ctx, it.ID, "medium", "known, harmless"))(t)
 		if got.Status != work.Dropped || got.Dismissed == nil || got.Dismissed.Reason != "known, harmless" || got.Dismissed.Severity != "medium" {
 			t.Fatalf("%+v", got)
 		}
@@ -624,6 +626,17 @@ func TestADismissedFaultStaysAway(t *testing.T) {
 		}
 	}
 	e, _ := worktest.New(t)
-	_, err := e.Dismiss(ctx, newItem(t, e, "x").ID, "not a fault")
+	_, err := e.Dismiss(ctx, newItem(t, e, "x").ID, "", "not a fault")
 	wantErr(t, err, work.ErrInvalid)
+
+	// What its check drops is not dismissed: seen again, it is back at once.
+	checker := e.AsChecker(check)
+	ev := work.Event{ID: "d1", Title: "a fault", Kind: work.KindFault, GoneWhen: work.GoneWhen{Check: check},
+		Refs: []work.Ref{{Kind: "fault", Key: "g"}}, Arrival: work.Arrival{Accounts: []string{work.SelfAccount}}}
+	it := must(checker.Create(ctx, ev, nil))(t).Item
+	must(checker.Drop(ctx, it.ID, work.Actor{Kind: work.Loop, Session: check, Reason: "its loop was removed"}, "removed"))(t)
+	ev.ID = "d2"
+	if p := must(checker.Create(ctx, ev, nil))(t); p.Item.ID != it.ID || !p.Reopened {
+		t.Errorf("%+v", p)
+	}
 }

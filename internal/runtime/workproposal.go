@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -92,7 +93,8 @@ func (c workChange) text() string {
 	case c.Install != "":
 		fmt.Fprintf(&b, "This KARMAX keeps the record of work from then on. The one that keeps it now (install %s) writes nothing more; stop it first, or both work on the same things until it notices.\n", c.Install)
 	case c.Dismiss != "":
-		fmt.Fprintf(&b, "The fault %s, %q, is dropped though it is still there. The reason given: %q.\nIt comes back if it is seen in a week, or gets worse.\n", c.Item, c.Title, c.Dismiss)
+		fmt.Fprintf(&b, "The fault %s, %q, is dropped though it is still there. Its severity: %s. The reason given: %q.\nIt comes back if it is seen in a week, or gets worse.\n",
+			c.Item, c.Title, cmp.Or(c.Severity, "none given"), c.Dismiss)
 	case c.Item != "":
 		fmt.Fprintf(&b, "Item %s of %s, %q, becomes yours. Its owner now: %s.\n", c.Item, c.Company, c.Title, c.Owner)
 		if c.Enforced {
@@ -210,6 +212,23 @@ func (w *workProposals) describe(ctx context.Context, a api.WorkAsk) (c workChan
 		}
 		return c, nil
 	}
+	if d := a.Dismiss; d != nil {
+		it, err := w.svc.Get(ctx, d.Item)
+		if err != nil {
+			return c, err
+		}
+		if !it.Status.Live() {
+			return c, fmt.Errorf("%w: %s is %s", work.ErrState, it.ID, it.Status)
+		}
+		if it.Kind != work.KindFault || it.GoneWhen.Check == "" {
+			return c, fmt.Errorf("%w: %s is no fault that KARMAX's own checks opened", work.ErrState, it.ID)
+		}
+		if c.Dismiss = shown(d.Reason, 300); c.Dismiss == "" {
+			return c, fmt.Errorf("%w: dismissing needs a reason", work.ErrInvalid)
+		}
+		c.Item, c.Title, c.Company, c.Severity = it.ID, shown(it.Title, 80), it.Boundary, shown(it.Severity, 20)
+		return c, nil
+	}
 	if a.Item != "" {
 		it, err := w.svc.Get(ctx, a.Item)
 		if err != nil {
@@ -217,16 +236,6 @@ func (w *workProposals) describe(ctx context.Context, a api.WorkAsk) (c workChan
 		}
 		if !it.Status.Live() {
 			return c, fmt.Errorf("%w: %s is %s", work.ErrState, it.ID, it.Status)
-		}
-		if a.Dismiss != "" {
-			if it.Kind != work.KindFault {
-				return c, fmt.Errorf("%w: %s is no fault that KARMAX's own checks opened", work.ErrState, it.ID)
-			}
-			if c.Dismiss = shown(a.Dismiss, 300); c.Dismiss == "" {
-				return c, fmt.Errorf("%w: dismissing needs a reason", work.ErrInvalid)
-			}
-			c.Item, c.Title, c.Company, c.Severity = it.ID, shown(it.Title, 80), it.Boundary, it.Severity
-			return c, nil
 		}
 		if it.Owner.Kind == work.Operator {
 			return c, fmt.Errorf("%w: the operator has %s already", work.ErrState, it.ID)
@@ -435,12 +444,11 @@ func (w *workProposals) apply(ctx context.Context, c workChange) (string, error)
 			return "", err
 		}
 		if it.Status.Live() {
-			if work.Worse(it.Severity, c.Severity) {
-				return "", changed("the fault got worse")
-			}
-			if _, err := w.svc.Dismiss(ctx, c.Item, c.Dismiss); err != nil {
+			if _, err := w.svc.Dismiss(ctx, c.Item, c.Severity, c.Dismiss); err != nil {
 				return "", err
 			}
+		} else if it.Dismissed == nil {
+			return fmt.Sprintf("%s was over already: it is %s.", c.Item, it.Status), nil
 		}
 		return fmt.Sprintf("%s is dropped. It comes back if it is seen in a week, or gets worse.", c.Item), nil
 	}

@@ -556,8 +556,9 @@ type Owners interface {
 	Drop(ctx context.Context, item string, by Actor, reason string) (Item, error)
 	// Dismiss drops a fault though its check did not find it gone. It is the
 	// operator's alone: call it only for what they approved in their own chat.
-	// The fault's check cannot (ErrChecker).
-	Dismiss(ctx context.Context, item, reason string) (Item, error)
+	// The fault's check cannot (ErrChecker). seen is the severity they were
+	// shown: a fault that is worse by now is refused (ErrState).
+	Dismiss(ctx context.Context, item, seen, reason string) (Item, error)
 	Heartbeat(ctx context.Context, b Beat) (Session, error)
 	Session(ctx context.Context, id string) (Session, error)
 	// Sweep applies expired leases, quiet items and crashed folds.

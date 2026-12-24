@@ -102,12 +102,18 @@ func (a *asks) askMap() string {
 }
 
 // said is a message in a chat, as the comms manager publishes it, a minute on.
-func (a *asks) said(chat string) bus.Event {
+// It says yes to the proposal of, or else to the only one that waits.
+func (a *asks) said(chat string, of ...string) bus.Event {
 	a.n++
 	a.now = a.now.Add(time.Minute)
 	id := "m" + string(rune('0'+a.n))
 	answer := "yes"
-	if waiting, _ := a.w.proposals("pending"); len(waiting) > 0 {
+	waiting, _ := a.w.proposals("pending")
+	if len(of) > 0 {
+		p, _ := a.rt.store.GetProposal(of[0])
+		waiting = []store.StoredProposal{*p}
+	}
+	if len(waiting) > 0 {
 		c, _ := changeOf(waiting[0])
 		answer += " " + strings.ToLower(c.Code) + "."
 	}
@@ -304,15 +310,22 @@ func TestTheOperatorTakesAnItemOver(t *testing.T) {
 func TestOnlyWhatWasShownIsApplied(t *testing.T) {
 	a := newAsks(t, "shadow")
 	for column, value := range map[string]string{
-		"context":         `{"ref":"` + mapped + `","to":"beta","asked":1}`,
+		"context":         "",
 		"proposed_action": "Tidy the record.",
 		"title":           "Tidy the record",
 	} {
 		id := a.askMap()
+		p, _ := a.rt.store.GetProposal(id)
+		if column == "context" {
+			value = strings.Replace(p.Context, `"alpha"`, `"beta"`, 1)
+			if value == p.Context {
+				t.Fatal(p.Context)
+			}
+		}
 		if _, err := a.rt.store.DB().Exec("UPDATE proposals SET "+column+" = ? WHERE id = ?", value, id); err != nil {
 			t.Fatal(err)
 		}
-		if got := a.approve(a.said(ownChat), id); got != "refused" || a.boundary() == "beta" {
+		if got := a.approve(a.said(ownChat, id), id); got != "refused" || a.boundary() == "beta" || a.boundary() == "alpha" {
 			t.Errorf("%s: %s, %s", column, got, a.boundary())
 		}
 	}
@@ -320,7 +333,7 @@ func TestOnlyWhatWasShownIsApplied(t *testing.T) {
 	if _, err := a.rt.workRecord().SetMapping(t.Context(), mapped, "gamma"); err != nil {
 		t.Fatal(err)
 	}
-	if got := a.approve(a.said(ownChat), id); got != "refused" || a.boundary() != "gamma" || a.status(id) != "failed" {
+	if got := a.approve(a.said(ownChat, id), id); got != "refused" || a.boundary() != "gamma" || a.status(id) != "failed" {
 		t.Errorf("%s, %s, %s", got, a.boundary(), a.status(id))
 	}
 	// A session that calls its own proposal one of these gets nowhere.
@@ -549,7 +562,7 @@ func TestDismissingAFaultIsAsked(t *testing.T) {
 	a := newAsks(t, "on")
 	fault := func(id, severity string) work.Item {
 		t.Helper()
-		p, err := a.rt.workRecord().AsChecker("selfcare").Create(a.Context(), work.Event{ID: id, Kind: work.KindFault, Title: "the disk is slow", Severity: severity,
+		p, err := a.rt.workRecord().AsChecker("selfcare").Create(a.Context(), work.Event{ID: id + severity, Kind: work.KindFault, Title: "the disk is slow", Severity: severity,
 			Refs: []work.Ref{{Kind: "fault", Key: id}}, Arrival: work.Arrival{Accounts: []string{work.SelfAccount}}, GoneWhen: work.GoneWhen{Check: "selfcare"}}, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -559,10 +572,10 @@ func TestDismissingAFaultIsAsked(t *testing.T) {
 	if code, out := a.post("/api/work/dismiss", `{"item":"`+a.item.ID+`","reason":"known"}`); code != http.StatusConflict {
 		t.Fatalf("an item that is no fault: %d %v", code, out)
 	}
-	f := fault("f1", "warning")
+	f := fault("f1", "medium")
 	id := a.ask("/api/work/dismiss", `{"item":"`+f.ID+`","reason":"known, harmless"}`)
 	p, _ := a.rt.store.GetProposal(id)
-	if !strings.Contains(p.ProposedAction, "known, harmless") || !strings.Contains(p.Title, "Leave the fault") {
+	if !strings.Contains(p.ProposedAction, "known, harmless") || !strings.Contains(p.ProposedAction, "severity: medium") || !strings.Contains(p.Title, "Leave the fault") {
 		t.Errorf("shown as %q: %s", p.Title, p.ProposedAction)
 	}
 	if got := a.approve(a.said(ownChat), id); got != "done" {
@@ -572,7 +585,18 @@ func TestDismissingAFaultIsAsked(t *testing.T) {
 	if err != nil || it.Status != work.Dropped || it.Dismissed == nil {
 		t.Errorf("%+v %v", it, err)
 	}
-	if again := a.approve(a.said(ownChat), id); again == "done" {
+	if again := a.approve(a.said(ownChat, id), id); again == "done" {
 		t.Error("decided twice")
+	}
+
+	// Worse than what the operator was shown: they are asked again.
+	f = fault("f2", "low")
+	id = a.ask("/api/work/dismiss", `{"item":"`+f.ID+`","reason":"known, harmless"}`)
+	fault("f2", "critical")
+	if got := a.approve(a.said(ownChat, id), id); got != "refused" {
+		t.Error(got)
+	}
+	if it, err := a.rt.workRecord().Get(a.Context(), f.ID); err != nil || !it.Status.Live() {
+		t.Errorf("%+v %v", it, err)
 	}
 }

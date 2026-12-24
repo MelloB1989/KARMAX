@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/MelloB1989/karmax/internal/work"
 	"go.uber.org/zap"
 )
 
@@ -206,45 +205,6 @@ func (r *round) allClear(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-// Dismiss closes a fault for good, because the operator said so. It opens
-// again only when it comes back after weeks without it. Whoever calls this
-// has made sure that it is the operator who asks.
-func (c *Checker) Dismiss(ctx context.Context, item, why string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	faults, err := loadRows[fault](c.o.Store, "fault")
-	if err != nil {
-		return err
-	}
-	var its []*fault
-	for _, f := range faults {
-		if f.Item == item && f.Closed == 0 {
-			f.Dismissed = c.o.Now().UnixMilli()
-			f.Closing = f.Dismissed
-			its = append(its, f)
-		}
-	}
-	if len(its) == 0 {
-		return fmt.Errorf("selfcare: %s is not an open fault", item)
-	}
-	if err := c.save(its...); err != nil {
-		return err
-	}
-	if strings.TrimSpace(why) == "" {
-		why = "Dismissed by the operator."
-	}
-	if _, err := c.o.Work.Drop(ctx, item, work.Actor{Kind: work.Operator, Reason: "dismissed"}, why); err != nil {
-		for _, f := range its {
-			f.Dismissed, f.Closing = 0, 0
-		}
-		return errors.Join(err, c.save(its...))
-	}
-	for _, f := range its {
-		f.Closed, f.Closing = f.Closing, 0
-	}
-	return c.save(its...)
 }
 
 // forget drops what no check will look at again.
