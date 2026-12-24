@@ -32,7 +32,6 @@ const (
 	workAskLasts  = 24 * time.Hour
 	workAsksAtOne = 10  // waiting for the operator at once
 	workRefMax    = 200 // bytes; more would not be shown in full
-	workCountMax  = 1000
 	// workFloor is why these always wait, whatever the operating policy is.
 	workFloor = "who work belongs to"
 	// workDecidedBy marks a decision made here. No other path writes it.
@@ -46,6 +45,7 @@ type workChange struct {
 	To    string `json:"to,omitempty"`
 	From  string `json:"from,omitempty"` // the company it was mapped to, "" for none
 	Items int    `json:"items,omitempty"`
+	Lost  int    `json:"lost,omitempty"` // sessions whose work is another's then
 
 	Item     string `json:"item,omitempty"`
 	Title    string `json:"title,omitempty"`
@@ -54,6 +54,9 @@ type workChange struct {
 	Epoch    int64  `json:"epoch,omitempty"`
 	Enforced bool   `json:"enforced,omitempty"`
 
+	// Install is the KARMAX that keeps the record now.
+	Install string `json:"install,omitempty"`
+
 	// Code names the proposal in the operator's answer.
 	Code   string `json:"code"`
 	Caller string `json:"caller,omitempty"`
@@ -61,12 +64,15 @@ type workChange struct {
 }
 
 func (c workChange) same(o workChange) bool {
-	return c.Ref == o.Ref && c.To == o.To && c.Item == o.Item
+	return c.Ref == o.Ref && c.To == o.To && c.Item == o.Item && c.Install == o.Install
 }
 
 func (c workChange) expires() time.Time { return time.UnixMilli(c.Asked).Add(workAskLasts) }
 
 func (c workChange) title() string {
+	if c.Install != "" {
+		return "Keep the record of work on this machine"
+	}
 	if c.Item != "" {
 		return fmt.Sprintf("Take over %q", c.Title)
 	}
@@ -75,23 +81,25 @@ func (c workChange) title() string {
 
 func (c workChange) text() string {
 	var b strings.Builder
-	if c.Item != "" {
+	switch {
+	case c.Install != "":
+		fmt.Fprintf(&b, "This KARMAX keeps the record of work from then on. The one that keeps it now (install %s) writes nothing more; stop it first, or both work on the same things until it notices.\n", c.Install)
+	case c.Item != "":
 		fmt.Fprintf(&b, "Item %s of %s, %q, becomes yours. Its owner now: %s.\n", c.Item, c.Company, c.Title, c.Owner)
 		if c.Enforced {
 			b.WriteString("KARMAX's sessions leave it alone from then on.\n")
 		} else {
 			b.WriteString("Ownership is only recorded so far: nothing stops a session that works on it.\n")
 		}
-	} else {
+	default:
 		was := "It belongs to no company yet"
 		if c.From != "" {
-			was = "It belongs to " + c.From + " now, and what is filed there stays there"
+			was = "It belongs to " + c.From + " now, and its open work leaves there"
 		}
-		count := fmt.Sprint(c.Items)
-		if c.Items >= workCountMax {
-			count += " or more"
+		fmt.Fprintf(&b, "Everything from %s is filed under %s.\n%s.\nOpen items that move: %d, and any that arrive before you answer.\n", c.Ref, c.To, was, c.Items)
+		if c.Lost > 0 {
+			fmt.Fprintf(&b, "Sessions that lose their work to another one that has the same there: %d.\n", c.Lost)
 		}
-		fmt.Fprintf(&b, "Everything from %s is filed under %s.\n%s.\nOpen items that move: %s, and any that arrive before you answer.\n", c.Ref, c.To, was, count)
 	}
 	fmt.Fprintf(&b, "To agree, write exactly: yes %s\nWithout an answer it lapses on %s.\nAsked for by something that calls itself %s.", c.Code, c.expires().Format("2 Jan at 15:04"), c.Caller)
 	return b.String()
@@ -186,6 +194,12 @@ func (w *workProposals) describe(ctx context.Context, a api.WorkAsk) (c workChan
 	if by := shown(strings.Trim(string(a.By.Kind)+":"+a.By.Session, ":"), 60); by != "" {
 		c.Caller = fmt.Sprintf("%q", by)
 	}
+	if a.Install {
+		if c.Install = shown(w.svc.Status().OtherInstall, 80); c.Install == "" {
+			return c, fmt.Errorf("%w: this KARMAX keeps the record already", work.ErrState)
+		}
+		return c, nil
+	}
 	if a.Item != "" {
 		it, err := w.svc.Get(ctx, a.Item)
 		if err != nil {
@@ -214,14 +228,21 @@ func (w *workProposals) describe(ctx context.Context, a api.WorkAsk) (c workChan
 	if c.From = m.Boundary; c.From == c.To {
 		return c, fmt.Errorf("%w: %s belongs to %s already", work.ErrState, c.Ref, c.To)
 	}
-	if m.Island != "" {
-		items, err := w.svc.List(ctx, work.Query{Boundary: m.Island, Limit: workCountMax})
-		if err != nil {
-			return c, err
-		}
-		c.Items = len(items)
+	would, err := w.svc.PreviewMapping(ctx, c.Ref, c.To)
+	if err != nil {
+		return c, err
 	}
+	c.Items, c.Lost = len(would.Items), lost(would.Owners)
 	return c, nil
+}
+
+func lost(moves []work.OwnerMove) (n int) {
+	for _, m := range moves {
+		if m.Lost() {
+			n++
+		}
+	}
+	return n
 }
 
 func ownerShown(o work.Owner) string {
@@ -374,6 +395,19 @@ func (w *workProposals) carryOut(ctx context.Context, p store.StoredProposal, c 
 func (w *workProposals) apply(ctx context.Context, c workChange) (string, error) {
 	changed := func(what string) error {
 		return fmt.Errorf("%w: %s since the operator was asked; nothing was done, ask again", work.ErrState, what)
+	}
+	if c.Install != "" {
+		switch now := shown(w.svc.Status().OtherInstall, 80); now {
+		case "":
+			return "This KARMAX keeps the record.", nil
+		case c.Install:
+		default:
+			return "", changed("the record went to install " + now)
+		}
+		if err := w.svc.TakeInstall(ctx); err != nil {
+			return "", err
+		}
+		return "This KARMAX keeps the record as soon as it reaches GitLoom, within a minute or so.", nil
 	}
 	if c.Item != "" {
 		it, err := w.svc.Get(ctx, c.Item)

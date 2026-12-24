@@ -40,7 +40,9 @@ var childAllowed = map[string]bool{
 	"EDITOR": true, "PAGER": true, "COLORTERM": true, "HOSTNAME": true, "SYSTEMROOT": true, "APPDATA": true, "LOCALAPPDATA": true,
 	"KARMAX_BIN": true, "KARMAX_DATA_DIR": true, "KARMAX_WORKDIR": true, "KARMAX_SRC": true, "KARMAX_API_URL": true, "KARMAX_API_PORT": true,
 	"KARMAX_WACLI_PATH": true, "KARMAX_WACLI_API_URL": true, "KARMAX_GWS_PATH": true, "KARMAX_GOG_PATH": true, "KARMAX_WORK": true,
-	"WACLI_API": true, "WACLI_HOME": true, "WACLI_PATH": true, "GOG_HOME": true, "GOG_PATH": true, "GWS_CONFIG_DIRS": true, "FLEET_NAME": true,
+	// Without it `karmax work` takes a session for the operator at a terminal.
+	"KARMAX_WORK_ACTOR": true,
+	"WACLI_API":         true, "WACLI_HOME": true, "WACLI_PATH": true, "GOG_HOME": true, "GOG_PATH": true, "GWS_CONFIG_DIRS": true, "FLEET_NAME": true,
 }
 
 var withheld struct {

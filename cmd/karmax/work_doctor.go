@@ -35,6 +35,9 @@ func workDoctor(w io.Writer) {
 }
 
 func workProblems(st work.Status) (out []string) {
+	if st.OtherInstall != "" {
+		out = append(out, fmt.Sprintf("another KARMAX keeps this record (install %s), so nothing is written here; to move it to this machine, stop the other one and run: karmax work install take", st.OtherInstall))
+	}
 	if st.Degraded {
 		out = append(out, "the last write failed: "+st.Reason)
 	}

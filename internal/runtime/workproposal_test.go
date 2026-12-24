@@ -405,7 +405,7 @@ func TestTheOperatorIsNotFlooded(t *testing.T) {
 
 // The longest change still fits in the message the operator gets.
 func TestTheWholeChangeIsShown(t *testing.T) {
-	c := workChange{Ref: "dir:/" + strings.Repeat("x", workRefMax-5), To: strings.Repeat("b", 63), From: strings.Repeat("c", 63), Items: workCountMax, Caller: "z", Asked: 1}
+	c := workChange{Ref: "dir:/" + strings.Repeat("x", workRefMax-5), To: strings.Repeat("b", 63), From: strings.Repeat("c", 63), Items: 1000, Lost: 1000, Caller: "z", Asked: 1}
 	want := c.expires().Format("2 Jan at 15:04")
 	if got := mirrorText(builtin.MirrorEvent{Kind: builtin.MirrorApproval, Title: c.title(), Body: c.text()}); !strings.Contains(got, want) {
 		t.Errorf("cut before the end: %s", got)
@@ -499,3 +499,43 @@ func TestAPostNobodySignedApprovesNothing(t *testing.T) {
 		})
 	}
 }
+
+// Another KARMAX keeps the record: doing without it is the operator's to say.
+func TestTakingTheRecordOverIsAsked(t *testing.T) {
+	a := newAsks(t, "shadow")
+	if code, out := a.post("/api/work/install/take", `{"by":{"kind":"task","session":"t1"}}`); code != http.StatusConflict {
+		t.Fatalf("asked for what is so already: %d %v", code, out)
+	}
+	f := &refusedRecord{Service: a.w.svc, other: "abc, since Monday"}
+	a.w.svc = f
+	id := a.ask("/api/work/install/take", `{"by":{"kind":"task","session":"t1"}}`)
+	p, _ := a.rt.store.GetProposal(id)
+	if !strings.Contains(p.ProposedAction, "abc, since Monday") {
+		t.Errorf("it does not say who has it: %s", p.ProposedAction)
+	}
+	if again := a.ask("/api/work/install/take", `{}`); again != id {
+		t.Error("asked twice")
+	}
+	f.other = "def, since Tuesday"
+	if got := a.approve(a.said(ownChat), id); got == "done" || f.taken != 0 {
+		t.Errorf("taken from another one than was shown: %s, %d", got, f.taken)
+	}
+	id = a.ask("/api/work/install/take", `{}`)
+	if got := a.approve(a.said(ownChat), id); got != "done" || f.taken != 1 {
+		t.Errorf("%s, taken %d times", got, f.taken)
+	}
+}
+
+type refusedRecord struct {
+	work.Service
+	other string
+	taken int
+}
+
+func (r *refusedRecord) Status() work.Status {
+	st := r.Service.Status()
+	st.OtherInstall = r.other
+	return st
+}
+
+func (r *refusedRecord) TakeInstall(context.Context) error { r.taken++; return nil }

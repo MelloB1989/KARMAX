@@ -53,7 +53,9 @@ func eventually(t *testing.T, what string, ok func() bool) {
 func workRuntime(t *testing.T) *KarmaxRuntime {
 	t.Helper()
 	t.Setenv("GITLOOM_API_KEY", "") // set by gitLoom, after this
-	return &KarmaxRuntime{store: worktest.Store(t, ":memory:"), cfg: &config.KarmaxConfig{}, log: zap.NewNop()}
+	cfg := &config.KarmaxConfig{}
+	cfg.Karmax.DataDir = t.TempDir() // the install's id is made there
+	return &KarmaxRuntime{store: worktest.Store(t, ":memory:"), cfg: cfg, log: zap.NewNop()}
 }
 
 func itemsOf(t *testing.T, st *store.Store) []work.Item {
@@ -206,5 +208,19 @@ func TestTheReaderKeepsItsPlace(t *testing.T) {
 	read(bg)
 	if !slices.Equal(got, []string{"fine"}) {
 		t.Fatalf("%v", got)
+	}
+}
+
+// While another KARMAX keeps the record it places the events, so this one
+// neither tries again nor stops at the first.
+func TestEventsOfAnotherInstallArePassedOver(t *testing.T) {
+	tried := 0
+	w := &workReader{log: zap.NewNop(), route: func(context.Context, workroute.Event) (workroute.Result, error) {
+		tried++
+		return workroute.Result{}, fmt.Errorf("attach: %w", work.ErrInstall)
+	}}
+	w.place(t.Context(), store.LogEvent{ID: "e1", CreatedAt: time.Now()}, workroute.Event{}, "")
+	if tried != 1 {
+		t.Errorf("tried %d times", tried)
 	}
 }

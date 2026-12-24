@@ -78,3 +78,12 @@ func TestTheHarnessIsNotPassedASigningSecret(t *testing.T) {
 		t.Errorf("the harness is given %v", got)
 	}
 }
+
+// Losing this name would make a session's `karmax work` the operator's.
+func TestAStrictChildStillSaysWhoItIs(t *testing.T) {
+	t.Setenv("KARMAX_WORK_ACTOR", "orchestrator:daemon")
+	t.Setenv(SessionEnvVar, "strict")
+	if !slices.Contains(names(ChildEnv()), "KARMAX_WORK_ACTOR") {
+		t.Error("a child does not know whose it is")
+	}
+}

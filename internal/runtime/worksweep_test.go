@@ -3,12 +3,14 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/work"
+	"github.com/MelloB1989/karmax/internal/work/worktest"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 )
@@ -115,52 +117,75 @@ func TestWhoIsAlive(t *testing.T) {
 
 // With claims enforced an item without an owner goes to the orchestrator's
 // next turn, and one that owner after owner died on to the operator: once for
-// each state of the item, over restarts and failures too.
+// each death, over restarts and failures too.
 func TestAnOwnerlessItemGetsAnOwnerOnce(t *testing.T) {
-	st := workRuntime(t).store
-	a, b, c := work.Item{ID: "w_1", Status: work.Active, Epoch: 1, DeadOwners: 1}, work.Item{ID: "w_2", Status: work.Blocked, Epoch: 1, DeadOwners: 1},
-		work.Item{ID: "w_3", Title: "the lift", Status: work.Blocked, Epoch: 3, DeadOwners: 3}
-	now := map[string]work.Item{"w_1": a, "w_2": b, "w_3": c}
-	f := &sweeps{out: []work.Swept{{Redeliver: []work.Item{a}, TakenOver: []work.Item{b}, Stuck: []work.Item{c}}}}
+	e, clock := worktest.New(t)
+	p, err := e.Create(t.Context(), work.Event{ID: "e1", Title: "the lift", Arrival: work.Arrival{Chats: []string{"chat:a"}}, At: clock.Now()}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := p.Item.ID
 	var woken, told []string
-	broken := errors.New("the bus is closed")
-	newSweeper := func() *workSweeper {
-		return &workSweeper{svc: f, log: zap.NewNop(), hands: &workHands{st: st,
-			get:  func(_ context.Context, id string) (work.Item, error) { return now[id], nil },
-			wake: func(id, _, _, about string) error { woken = append(woken, id+"\n"+about); return broken },
-			tell: func(title, _ string) error { told = append(told, title); return broken }}}
+	var broken error
+	newSweeper := func() *workSweeper { // another one is a daemon that was restarted
+		return &workSweeper{svc: e, log: zap.NewNop(), alive: func(context.Context, work.Item) work.Liveness { return work.Dead },
+			hands: &workHands{told: e.MarkTold,
+				wake: func(id, _, _, about string) error { woken = append(woken, id+"\n"+about); return broken },
+				tell: func(title, _ string) error { told = append(told, title); return broken }}}
 	}
 	s := newSweeper()
 	s.sweep(t.Context())
-	if len(woken) != 1 || len(told) != 1 || !strings.Contains(woken[0], "w_1") || !strings.Contains(woken[0], "w_2") || strings.Contains(woken[0], "w_3") || !strings.Contains(told[0], "the lift") {
-		t.Fatalf("woken %q told %q", woken, told)
+	die := func(n int) {
+		t.Helper()
+		got, err := e.Claim(t.Context(), work.Claim{Item: id, By: work.Actor{Kind: work.Orchestrator, Session: fmt.Sprint("turn", n)}})
+		if err != nil || !got.Won {
+			t.Fatalf("claim %d: %+v %v", n, got, err)
+		}
+		for range 3 * 60 { // past every lease, without a gap that looks like sleep
+			clock.Add(time.Minute)
+			s.sweep(t.Context())
+		}
 	}
-	broken, f.out = nil, []work.Swept{{}} // the sweep names each of them only once
-	s.sweep(t.Context())
-	if len(woken) != 2 || woken[1] != woken[0] || len(told) != 2 {
-		t.Fatalf("what failed was not tried again: %q %q", woken, told)
+	die(1)
+	if len(woken) != 1 || !strings.Contains(woken[0], id) || len(told) != 0 {
+		t.Fatalf("the first death: woken %q told %q", woken, told)
 	}
-	f.out = []work.Swept{{Redeliver: []work.Item{a}, TakenOver: []work.Item{b}, Stuck: []work.Item{c}}} // and one that repeats itself
-	s.sweep(t.Context())
 	newSweeper().sweep(t.Context())
-	if len(woken) != 2 || len(told) != 2 {
-		t.Fatalf("done twice: %q %q", woken, told)
+	if len(woken) != 1 {
+		t.Fatalf("a restart wakes again: %q", woken)
 	}
-	died := a
-	died.Epoch, died.DeadOwners = 2, 2
-	now["w_1"] = died
-	f.out = []work.Swept{{Redeliver: []work.Item{died}}}
-	s.sweep(t.Context())
-	if len(woken) != 3 {
-		t.Error("a new death of the item was not seen to")
+
+	broken = errors.New("the bus is closed")
+	die(2)
+	if len(woken) < 3 {
+		t.Fatalf("what failed was not tried again: %q", woken)
 	}
-	claimed := died
-	claimed.Epoch = 5
-	f.out = []work.Swept{{Redeliver: []work.Item{{ID: "w_2", Status: work.Active, Epoch: 4}}}}
-	now["w_2"] = claimed
+	if last := woken[len(woken)-1]; last != woken[1] {
+		t.Errorf("another try is another turn: %q", woken)
+	}
+	broken, woken = nil, nil
+	newSweeper().sweep(t.Context()) // over a restart as well
+	newSweeper().sweep(t.Context())
+	if len(woken) != 1 || len(told) != 0 {
+		t.Fatalf("after a restart: woken %q told %q", woken, told)
+	}
+
+	die(3)
+	if len(told) != 1 || !strings.Contains(told[0], "the lift") || len(woken) != 1 {
+		t.Fatalf("the third death: woken %q told %q", woken, told)
+	}
+}
+
+// Nobody is told and nothing is marked while the hands are off.
+func TestWhatIsOnlyLoggedStaysOwed(t *testing.T) {
+	it := work.Item{ID: "w_1", Status: work.Active, DeadOwners: 1}
+	f := &sweeps{out: []work.Swept{{Ownerless: []work.Item{it}, Displaced: []work.Item{it}}}}
+	core, logs := observer.New(zap.InfoLevel)
+	s := &workSweeper{svc: f, log: zap.New(core)} // MarkTold on it would panic
 	s.sweep(t.Context())
-	if len(woken) != 3 {
-		t.Error("a turn for an item somebody has by now")
+	s.sweep(t.Context())
+	if logs.Len() != 2 {
+		t.Errorf("%d lines, want one for each: %v", logs.Len(), logs.All())
 	}
 }
 

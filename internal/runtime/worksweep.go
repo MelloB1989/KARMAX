@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -22,7 +21,7 @@ import (
 // item.
 //
 // In shadow, and while claims are not enforced, nobody is woken: what a sweep
-// asks for is only logged, and no item is marked as told, because nobody was.
+// asks for is only logged, and the record is not told that it was seen to.
 type workSweeper struct {
 	svc   work.Owners
 	alive func(context.Context, work.Item) work.Liveness
@@ -45,36 +44,47 @@ func (o owed) key() string {
 const (
 	owedTurn   = "its owner is gone; it needs a new one"
 	owedPerson = "three owners died; tell the operator"
+	// owedStop is only logged so far: the item's OwnerMoves name who to stop.
+	owedStop = "a join gave it to another owner; the one before must stop"
 )
 
 func (s *workSweeper) sweep(ctx context.Context) {
 	// Unpushed work is unknown here, which never takes an item from the operator.
-	out, err := s.svc.Sweep(ctx, work.Sweep{Alive: s.alive})
+	out, err := s.svc.Sweep(ctx, work.Sweep{Every: sweepEvery, Alive: s.alive})
 	if err != nil && ctx.Err() == nil {
 		s.log.Warn("could not sweep the work items", zap.Error(err)) // what it did before that still counts
 	}
 	var all []owed
+	there := map[string]bool{}
 	for _, l := range []struct {
 		what  string
 		items []work.Item
 	}{
+		{owedPerson, out.Stuck},
 		{owedTurn, out.Redeliver},
 		{owedTurn, out.TakenOver},
-		{owedPerson, out.Stuck},
+		{owedTurn, out.Ownerless}, // the ones above again, and those still owed from before
+		{owedStop, out.Displaced},
 		{"its fold crashed; it is done again", out.Unfolded},
 	} {
 		for _, it := range l.items {
-			all = append(all, owed{l.what, it})
+			o := owed{l.what, it}
+			if o.what == owedTurn && it.Owner.Kind == "" && it.DeadOwners >= workMostDead {
+				o.what = owedPerson
+			}
+			if !there[o.key()] {
+				there[o.key()] = true
+				all = append(all, o)
+			}
 		}
 	}
-	said := map[string]bool{}
 	for _, o := range all {
-		if said[o.key()] = true; !s.said[o.key()] {
+		if !s.said[o.key()] {
 			s.log.Info("work: "+o.what, zap.String("item", o.item.ID), zap.Int64("epoch", o.item.Epoch))
 		}
 	}
 	if err == nil {
-		s.said = said
+		s.said = there
 	}
 	if s.hands != nil {
 		if err := s.hands.see(ctx, all); err != nil && ctx.Err() == nil {
@@ -84,74 +94,52 @@ func (s *workSweeper) sweep(ctx context.Context) {
 }
 
 const (
-	workSeenGroup = "worksweep"
-	// workSeenFor outlasts the 14 days after which an item counts as quiet.
-	workSeenFor = 30 * 24 * time.Hour
+	sweepEvery  = time.Minute
 	workWakeMax = 20 // items named in one turn
+	// workMostDead: after as many owners the record calls an item stuck.
+	workMostDead = 3
 )
 
-// workHands finds items that lost their owner a new one, once for each state
-// of an item: the orchestrator, or the operator where a sweep says that owner
-// after owner died on it.
+// workHands finds items that lost their owner a new one: the orchestrator, or
+// the operator where owner after owner died on it. The record goes on listing
+// an item until it is told that this was done, so what fails is tried at the
+// next sweep, over restarts too.
 type workHands struct {
-	get  func(context.Context, string) (work.Item, error)
-	st   *store.Store
+	told func(context.Context, work.Item) error
 	wake func(id, job, prompt, about string) error
 	tell func(title, text string) error
-	left map[string]owed // could not be done yet
 }
 
-func (h *workHands) see(ctx context.Context, asked []owed) error {
-	todo := map[string]owed{}
-	for k, o := range h.left {
-		todo[k] = o
-	}
-	for _, o := range asked {
-		if o.what == owedTurn || o.what == owedPerson {
-			todo[o.key()] = o
-		}
-	}
+func (h *workHands) see(ctx context.Context, all []owed) error {
 	var failed []error
-	turn := []owed{}
-	for _, k := range slices.Sorted(maps.Keys(todo)) {
-		o := todo[k]
-		_, seen, err := h.st.KVGet(workSeenGroup, k)
-		switch {
-		case err != nil:
-			failed = append(failed, err)
-		case seen || h.moved(ctx, o):
-			delete(todo, k)
-		case o.what == owedPerson:
+	var turn []work.Item
+	for _, o := range all {
+		switch o.what {
+		case owedTurn:
+			turn = append(turn, o.item)
+		case owedPerson:
 			err := h.tell(fmt.Sprintf("KARMAX needs you: %q keeps failing", shown(o.item.Title, 80)),
 				fmt.Sprintf("%d sessions in a row stopped while they had it, so nobody works on it now. Item %s of %s.", o.item.DeadOwners, o.item.ID, o.item.Boundary))
 			if err == nil {
-				err = h.done(todo, k)
+				err = h.told(ctx, o.item)
 			}
 			failed = append(failed, err)
-		default:
-			turn = append(turn, o)
 		}
 	}
 	if len(turn) > 0 {
-		failed = append(failed, h.giveTurn(todo, turn[:min(len(turn), workWakeMax)]))
+		slices.SortFunc(turn, func(a, b work.Item) int { return strings.Compare(a.ID, b.ID) })
+		failed = append(failed, h.giveTurn(ctx, turn[:min(len(turn), workWakeMax)]))
 	}
-	h.left = todo
 	return errors.Join(failed...)
 }
 
-// moved: somebody saw to it since the sweep.
-func (h *workHands) moved(ctx context.Context, o owed) bool {
-	it, err := h.get(ctx, o.item.ID)
-	return err == nil && (!it.Status.Live() || (owed{o.what, it}).key() != o.key())
-}
-
 // giveTurn wakes the orchestrator once for all of them. Its id is made of what
-// it is about, so a crash before that is noted does not wake it twice.
-func (h *workHands) giveTurn(todo map[string]owed, turn []owed) error {
+// it is about, so a crash before the record is told does not wake it twice.
+func (h *workHands) giveTurn(ctx context.Context, turn []work.Item) error {
 	var about, keys strings.Builder
-	for _, o := range turn {
-		fmt.Fprintf(&about, "%s (%s, %s): %s\n", o.item.ID, o.item.Boundary, o.item.Status, shown(o.item.Title, 120))
-		keys.WriteString(o.key() + "\n")
+	for _, it := range turn {
+		fmt.Fprintf(&about, "%s (%s, %s): %s\n", it.ID, it.Boundary, it.Status, shown(it.Title, 120))
+		keys.WriteString(owed{owedTurn, it}.key() + "\n")
 	}
 	sum := sha256.Sum256([]byte(keys.String()))
 	if err := h.wake("work:sweep:"+hex.EncodeToString(sum[:12]), "work-ownerless",
@@ -161,18 +149,10 @@ func (h *workHands) giveTurn(todo map[string]owed, turn []owed) error {
 		return err
 	}
 	var failed []error
-	for _, o := range turn {
-		failed = append(failed, h.done(todo, o.key()))
+	for _, it := range turn {
+		failed = append(failed, h.told(ctx, it))
 	}
 	return errors.Join(failed...)
-}
-
-func (h *workHands) done(todo map[string]owed, k string) error {
-	if err := h.st.KVSet(workSeenGroup, k, "1", workSeenFor); err != nil {
-		return err
-	}
-	delete(todo, k)
-	return nil
 }
 
 // workAlive says whether an item's owner still runs. One live session is

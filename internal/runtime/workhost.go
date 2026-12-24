@@ -48,7 +48,11 @@ func (rt *KarmaxRuntime) workRecord() *work.Engine {
 	h := &rt.work
 	h.once.Do(func() {
 		log := rt.log.Named("work")
-		h.engine = work.New(rt.store, work.Options{Mode: work.ModeFromEnv(), Claims: work.ClaimsFromEnv(), Filter: workFilter, Log: log})
+		o := work.Options{Mode: work.ModeFromEnv(), Claims: work.ClaimsFromEnv(), Filter: workFilter, Log: log}
+		if o.Mode != work.Off {
+			o.Install = rt.installID()
+		}
+		h.engine = work.New(rt.store, o)
 		if h.engine.Status().Mode == work.Off {
 			return
 		}
@@ -106,7 +110,7 @@ func (rt *KarmaxRuntime) newSweeper() *workSweeper {
 	svc := rt.workRecord()
 	s := &workSweeper{svc: svc, alive: rt.workAlive, log: rt.log.Named("work")}
 	if st := svc.Status(); st.Mode == work.On && st.Claims {
-		s.hands = &workHands{get: svc.Get, st: rt.store, wake: rt.wakeAgent, tell: rt.tellOperator}
+		s.hands = &workHands{told: svc.MarkTold, wake: rt.wakeAgent, tell: rt.tellOperator}
 	}
 	return s
 }
@@ -262,6 +266,10 @@ func (w *workReader) place(ctx context.Context, rec store.LogEvent, ev workroute
 	for try := range workTries {
 		if err = w.try(ctx, rec, ev, skip); err == nil || ctx.Err() != nil {
 			return
+		}
+		if errors.Is(err, work.ErrInstall) {
+			w.log.Debug("another KARMAX places events", zap.String("event", rec.ID))
+			return // status and doctor say so
 		}
 		select {
 		case <-ctx.Done():
