@@ -96,3 +96,59 @@ func (s *Store) LeaveLaneLease(owner string) error {
 	_, err := s.exec(`UPDATE lane_leases SET until_at = 0 WHERE owner = ?`, owner)
 	return err
 }
+
+// LaneShadow is what lanes would have done with one event, beside what was
+// done.
+type LaneShadow struct {
+	EventID, AgentID, Lane string
+	// Turn is the turn it would have been in, with Size events.
+	Turn string
+	Size int
+	// Arrived and RanAt are as they were, and Ran how long its own turn took.
+	Arrived, RanAt time.Time
+	Ran            time.Duration
+	WouldStart     time.Time
+}
+
+// AddLaneShadow writes down what lanes would have done, and forgets what is
+// older than before.
+func (s *Store) AddLaneShadow(rows []LaneShadow, before time.Time) error {
+	return s.laneTx(func(tx *Tx) error {
+		for _, r := range rows {
+			if _, err := tx.Exec(`
+INSERT OR IGNORE INTO lane_shadow (event_id, agent_id, lane, turn, size, arrived_at, ran_at, ran_ms, would_start_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, r.EventID, r.AgentID, r.Lane, r.Turn, r.Size, laneMillis(r.Arrived), laneMillis(r.RanAt),
+				r.Ran.Milliseconds(), laneMillis(r.WouldStart)); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(`DELETE FROM lane_shadow WHERE arrived_at < ?`, laneMillis(before))
+		return err
+	})
+}
+
+// LaneShadows is what lanes would have done with an agent's events since a
+// moment, in the order they arrived.
+func (s *Store) LaneShadows(agentID string, since time.Time) ([]LaneShadow, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.query(`
+SELECT event_id, agent_id, lane, turn, size, arrived_at, ran_at, ran_ms, would_start_at FROM lane_shadow
+WHERE agent_id = ? AND arrived_at >= ? ORDER BY arrived_at, event_id`, agentID, laneMillis(since))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LaneShadow
+	for rows.Next() {
+		var r LaneShadow
+		var arrived, ran, took, would int64
+		if err := rows.Scan(&r.EventID, &r.AgentID, &r.Lane, &r.Turn, &r.Size, &arrived, &ran, &took, &would); err != nil {
+			return nil, err
+		}
+		r.Arrived, r.RanAt, r.WouldStart = time.UnixMilli(arrived), time.UnixMilli(ran), time.UnixMilli(would)
+		r.Ran = time.Duration(took) * time.Millisecond
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}

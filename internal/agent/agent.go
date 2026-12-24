@@ -51,6 +51,7 @@ type Agent struct {
 	lanes    *lanes
 	itemFor  func(context.Context, bus.Event) string
 	laneDeps laneDeps
+	shadow   *laneShadow // see laneshadow.go; nil is none
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -243,6 +244,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	// scheduling has somewhere to go.
 	a.boxes = newMailboxes(a.ctx, a.log, a.handleOne)
 	a.lanes = a.openLanes()
+	a.shadow = a.openShadow()
 	a.startedAt = time.Now()
 	a.status = StatusRunning
 	a.paused = false
@@ -932,7 +934,10 @@ func (a *Agent) Send(e bus.Event) error {
 	if boxes == nil {
 		return fmt.Errorf("agent %s is not running", a.def.ID)
 	}
+	shadow := a.laneShadow()
+	shadow.arrived(e)
 	if !boxes.deliver(e) {
+		shadow.refused(e)
 		return fmt.Errorf("agent %s is too far behind on %s", a.def.ID, conversationKey(e))
 	}
 	return nil
@@ -1007,10 +1012,14 @@ func (a *Agent) handleOne(evt bus.Event) {
 	a.mu.Lock()
 	a.lastEvent = time.Now()
 	a.mu.Unlock()
+	shadow := a.laneShadow()
+	defer shadow.over(evt)
+	shadow.taken(evt)
 
 	// System One. An event it settles never reaches a model: the turn is closed
 	// as done, because deciding it needed nothing IS handling it.
 	screened, proceed := a.screen(evt)
+	shadow.judged(screened, proceed)
 	if !proceed {
 		a.finishTurn(evt, store.TurnOK, "")
 		return

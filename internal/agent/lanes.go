@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -58,18 +57,7 @@ type LaneConfig struct {
 
 // LaneConfigFromEnv reads KARMAX_COALESCE: a duration, or unset for off (nil).
 func LaneConfigFromEnv() (*LaneConfig, error) {
-	raw := strings.TrimSpace(os.Getenv("KARMAX_COALESCE"))
-	if raw == "" {
-		return nil, nil
-	}
-	d, err := time.ParseDuration(raw)
-	if err != nil {
-		return nil, fmt.Errorf("KARMAX_COALESCE: %w", err)
-	}
-	if d < 0 {
-		return nil, fmt.Errorf("KARMAX_COALESCE: %s is negative", raw)
-	}
-	return &LaneConfig{Quiet: d, MaxWait: max(laneMaxWait, d)}, nil
+	return laneConfig("KARMAX_COALESCE")
 }
 
 // laneStore is the part of the store lanes live in.
@@ -263,6 +251,10 @@ type lanes struct {
 	leased    bool
 	refused   bool
 	renewStop func()
+	// shadow: these only say what they would do. start takes the place of run
+	// (laneshadow.go).
+	shadow bool
+	start  func(*turnBatch)
 }
 
 func newLanes(ctx context.Context, a *Agent, cfg LaneConfig, st laneStore, clock laneClock) *lanes {
@@ -617,7 +609,7 @@ func (l *lanes) pump() {
 		return
 	}
 	now := l.clock.Now()
-	paused := l.a.isPaused() // a paused agent handles no events; it still answers when asked
+	paused := !l.shadow && l.a.isPaused() // a paused agent handles no events; it still answers when asked
 	for l.startNext(now, paused) {
 	}
 	l.setTimer(now)
@@ -728,6 +720,10 @@ func (l *lanes) startNext(now time.Time, paused bool) bool {
 	l.remembered(b)
 	if b.session {
 		l.busy, l.current = true, b
+	}
+	if l.start != nil {
+		l.start(b)
+		return true
 	}
 	l.wg.Add(1)
 	go l.run(b)
