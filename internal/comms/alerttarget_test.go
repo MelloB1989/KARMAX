@@ -218,3 +218,26 @@ func TestAnOrdinaryReplyToAnOutsiderStillGoesOut(t *testing.T) {
 	}
 	onlyTarget(t, wa, alertOutsider)
 }
+
+// defaulting sends any chat but "known" to its default chat; "wrote" wrote there.
+type defaulting struct{ *fakeChannel }
+
+func (defaulting) FallsBack(target string) (bool, bool) { return target != "known", target == "wrote" }
+
+func TestAnAlertNeverFallsBackToTheDefaultChat(t *testing.T) {
+	r := newAlertRig(t)
+	ch := defaulting{newFakeChannel("hook", "webhook")}
+	r.add(t, ch, ChannelOptions{}, "wrote", "known")
+	if err := r.mgr.sendAlert("hook", "wrote", "a private matter"); err == nil || len(ch.sentMessages()) != 0 {
+		t.Errorf("%v, sent %+v", err, ch.sentMessages())
+	}
+	if err := r.mgr.sendAlert("hook", "known", "a private matter"); err != nil {
+		t.Error(err)
+	}
+	onlyTarget(t, ch.fakeChannel, "known")
+	for target, want := range map[string]bool{"known": false, "wrote": false, "other": true} {
+		if got := r.mgr.SentToDefault("hook", target); got != want {
+			t.Errorf("%s: %v, want %v", target, got, want)
+		}
+	}
+}

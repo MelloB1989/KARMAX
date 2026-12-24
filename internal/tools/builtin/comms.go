@@ -26,6 +26,9 @@ type CommsSendTool struct {
 	// Used to catch a channel id passed where a recipient belongs — the two
 	// arrive side by side in every event payload and are easy to swap.
 	KnownChannelID func(string) bool
+	// SentToDefault reports that a message to target went to the channel's
+	// default chat, because target is not configured there. Nil is never.
+	SentToDefault func(channelID, target string) bool
 	// HeardFromSince reports whether the target has written since a time; a new message from them starts a new exchange.
 	HeardFromSince func(target string, since time.Time) bool
 
@@ -180,6 +183,10 @@ func (t *CommsSendTool) Execute(ctx context.Context, input map[string]any) (tool
 		"channel_id": channelID,
 		"target":     target,
 		"status":     "sent",
+	}
+	if t.SentToDefault != nil && t.SentToDefault(channelID, target) {
+		out["sent_to_default_chat"] = true
+		out["warning"] = fmt.Sprintf("%s isn't configured on this channel, so the message was sent to its default chat. Do not say that %s got it.", target, target)
 	}
 	if previous, repeat := t.noteSent(target, content); repeat {
 		out["already_replied_this_turn"] = true

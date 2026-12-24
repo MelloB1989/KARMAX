@@ -321,3 +321,12 @@ type CapabilityReporter interface {
 type Warner interface {
 	Warnings() []string
 }
+
+// Fallbacker is implemented by a channel that posts to a default chat when a
+// target is not one it knows.
+type Fallbacker interface {
+	// FallsBack reports whether a post to target goes to the default chat
+	// instead, and whether target is a chat that wrote here, so that the post
+	// is a reply to it.
+	FallsBack(target string) (fallback, reply bool)
+}

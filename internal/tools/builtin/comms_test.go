@@ -52,3 +52,19 @@ func TestCommsSendAllowsARealRecipient(t *testing.T) {
 		t.Errorf("sent = %v", sent)
 	}
 }
+
+func TestCommsSendSaysWhenItWentToTheDefaultChat(t *testing.T) {
+	var sent []string
+	tool := sendTool(&sent)
+	tool.SentToDefault = func(channelID, target string) bool { return channelID == "hook" && target == "sales" }
+	for target, want := range map[string]bool{"sales": true, "ops": false} {
+		res, err := tool.Execute(context.Background(), map[string]any{"channel_id": "hook", "target": target, "content": "hi " + target})
+		if err != nil || res.IsError {
+			t.Fatalf("%v %+v", err, res)
+		}
+		warning, _ := res.Output.(map[string]any)["warning"].(string)
+		if strings.Contains(warning, "sales isn't configured") != want {
+			t.Errorf("%s: warning %q", target, warning)
+		}
+	}
+}
