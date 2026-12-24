@@ -235,7 +235,7 @@ func (g *rig) event(steps []*step, i int) Event {
 		src.Conversation = bus.Conversation{Channel: "gcal", ID: rest}
 		g.mapTo(work.AccountKey("gcal", company), company)
 	case "task":
-		e = bus.NewEvent(bus.EventWebhookFired, "agent", map[string]any{"route": "/" + company,
+		e = bus.NewEvent(bus.EventWebhookFired, "agent", map[string]any{"route": "/" + company, "sender_verified": true,
 			"body": fmt.Sprintf(`{"event":"done","task":%q,"text":%q}`, name, s.text)})
 		e.ID, e.Timestamp = "hook-"+key, now
 		g.mapTo(work.AccountKey("webhook", "/"+company), company)

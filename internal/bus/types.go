@@ -8,6 +8,10 @@ import (
 
 type EventKind string
 
+// PayloadSenderVerified is set on an event by whoever checked that it was
+// signed, or came with a secret, and by nothing else.
+const PayloadSenderVerified = "sender_verified"
+
 const (
 	EventAgentStarted   EventKind = "agent.started"
 	EventAgentStopped   EventKind = "agent.stopped"

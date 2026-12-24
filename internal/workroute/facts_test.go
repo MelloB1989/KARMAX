@@ -185,11 +185,11 @@ func TestWordsAreNotFacts(t *testing.T) {
 }
 
 func hook(route, body string) bus.Event {
-	return bus.NewEvent(bus.EventWebhookFired, "agent", map[string]any{"webhook_id": "h", "route": route, "body": body})
+	return bus.NewEvent(bus.EventWebhookFired, "agent", map[string]any{"webhook_id": "h", "route": route, "body": body, "sender_verified": true})
 }
 
 func TestWhatIsNotRouted(t *testing.T) {
-	custom := map[string]any{"_webhook": "shop", "event_kind": "order.paid", "task_id": "7"}
+	custom := map[string]any{"_webhook": "shop", "sender_verified": true, "event_kind": "order.paid", "task_id": "7"}
 	for name, tc := range map[string]struct {
 		e    bus.Event
 		want Skip
@@ -226,17 +226,17 @@ func TestAWebhookIsRoutedByWhatItNames(t *testing.T) {
 	}
 	// An endpoint made in the console publishes the body itself, under a kind
 	// its owner chose.
-	ev, skip := FromBus(logged(t, bus.NewEvent("order.paid", "", map[string]any{"_webhook": "shop", "task_id": "7"})))
+	ev, skip := FromBus(logged(t, bus.NewEvent("order.paid", "", map[string]any{"_webhook": "shop", "sender_verified": true, "task_id": "7"})))
 	if skip != "" || refsOf(ev) != "task:shop/task/7" {
 		t.Errorf("a custom endpoint: %q %s", skip, refsOf(ev))
 	}
 }
 
-// One provider item published twice has two bus ids and one event id.
+// One provider item published twice is one event.
 func TestASourcesItemKeepsItsID(t *testing.T) {
 	e := sources.Event{Source: "gmail", Account: "me@acme.example", Key: "m1", Title: "Email", At: noon}
 	a, b := fromSource(t, e), fromSource(t, e)
-	if a.ID != b.ID || a.BusID == b.BusID {
+	if a.ID != b.ID || a.BusID != b.BusID {
 		t.Fatalf("ids %q %q, bus %q %q", a.ID, b.ID, a.BusID, b.BusID)
 	}
 	e.Key = strings.Repeat("k", 400)

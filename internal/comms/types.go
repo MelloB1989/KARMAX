@@ -45,6 +45,9 @@ type Message struct {
 	// in on a channel that checks no token. Such a sender is never the
 	// operator, nor any known person.
 	SenderUnverified bool
+	// SenderVerified is true when the channel checked a secret or a signature
+	// that only the provider has. The adapter sets it, never the message.
+	SenderVerified bool
 	// Revision says whether this is an edit or a deletion of an earlier
 	// message; zero for a new message.
 	Revision Revision
@@ -207,6 +210,8 @@ type Sender struct {
 	IsUs   bool // written by the account KARMAX speaks as
 	// Unverified: nothing vouches for ID; it names nobody known.
 	Unverified bool
+	// Verified: the channel checked a secret or a signature.
+	Verified bool
 }
 
 // RevisionKind says whether a message is new, an edit or a deletion.

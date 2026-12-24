@@ -3,8 +3,10 @@ package reflex
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -223,6 +225,27 @@ func readAll(r *http.Request) ([]byte, error) {
 		buf = append(buf, tmp[:n]...)
 		if err != nil {
 			return buf, nil
+		}
+	}
+}
+
+// Every paid call passes here, so no caller can send a secret by forgetting.
+func TestNoSecretLeavesWithAQuestion(t *testing.T) {
+	var sent []byte
+	e := stubJev(t, func(w http.ResponseWriter, r *http.Request) {
+		sent, _ = io.ReadAll(r.Body)
+		http.Error(w, "no", http.StatusBadRequest)
+	})
+	qs := jev.Questions{"asks_for_password": jev.Noul("Is DB_PASSWORD=hunter2xyz in the message?").When("it is", "it is not")}
+	_, _ = e.Ask(context.Background(), map[string]any{"text": "the lift is broken; password: swordfish", "token": "abcd"}, qs)
+	for _, s := range []string{"hunter2", "swordfish", "abcd"} {
+		if strings.Contains(string(sent), s) {
+			t.Errorf("%s was sent: %s", s, sent)
+		}
+	}
+	for _, s := range []string{"the lift is broken", "asks_for_password", "it is not", "noul"} {
+		if !strings.Contains(string(sent), s) {
+			t.Errorf("%s is lost: %s", s, sent)
 		}
 	}
 }

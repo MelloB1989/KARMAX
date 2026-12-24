@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/pkg/loopkit"
+
+	"github.com/MelloB1989/karmax/internal/safety"
 )
 
 // Decider asks the decision model; the runtime's decide has this shape.
@@ -152,7 +154,7 @@ type askState struct {
 
 func (r *Router) question(ev Event, cands []candidate) (askState, loopkit.Questions) {
 	// Masked before it is cut: half a secret is not recognised as one.
-	mask := r.o.Filter
+	mask := func(s string) string { return safety.MaskForSending(r.o.Filter(s)) }
 	st := askState{NewEvent: stateMessage{Where: mask(ev.Where), From: mask(ev.From), Says: short(mask(ev.Text), 1200)}, OpenItems: []stateItem{}}
 	opts := map[string]string{choseNew: askNew}
 	qs := loopkit.Questions{}

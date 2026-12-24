@@ -102,7 +102,14 @@ func FromBus(evt bus.Event) (Event, Skip) {
 		ev.Unverified = true
 	}
 	if ev.Unverified {
-		ev.named, ev.Mentions, ev.Refs = ev.Mentions, nil, nil
+		ev.named = ev.Mentions
+		for _, ref := range ev.Refs {
+			if ev.Object {
+				ev.named = append(ev.named, work.Mention{Ref: ref})
+			}
+		}
+		// Whose repository it names is only its word, too.
+		ev.Mentions, ev.Refs, ev.Arrival.Owners = nil, nil, nil
 	}
 	return ev, ""
 }
@@ -335,6 +342,7 @@ func fromHook(evt bus.Event, route string, body map[string]any) (Event, Skip) {
 	} else {
 		ev.Refs = []work.Ref{{Kind: work.RefTask, Key: route + "/" + noun + "/" + id}}
 	}
+	ev.Unverified = evt.Payload[bus.PayloadSenderVerified] != true
 	noun = strings.ReplaceAll(noun, "_", " ")
 	ev.What = strings.TrimSpace(noun + " " + str("event", "action", "type", "status"))
 	ev.Title = strings.ToUpper(noun[:1]) + noun[1:] + " " + id

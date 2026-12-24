@@ -543,6 +543,8 @@ func (w *WhatsAppChannel) routeEventDone(env wacliWebhookEnvelope, done func(err
 		Content:       body,
 		Direction:     comms.Inbound,
 		ReplyToID:     replyTo(chatJID, msg.QuotedID),
+		// HandleWebhook refuses what is not signed with it.
+		SenderVerified: w.webhookSecret != "",
 		Metadata: map[string]any{
 			"wacli_message_id":  msg.ID,
 			"chat_jid":          chatJID,

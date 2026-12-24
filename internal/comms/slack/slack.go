@@ -427,9 +427,11 @@ func (c *Channel) deliverFiles(ctx context.Context, user, channel, text, ts, thr
 		Direction:   comms.Inbound,
 		ReplyToID:   threadTS,
 		ThreadID:    threadTS,
-		Timestamp:   slackTime(ts),
-		Metadata:    map[string]any{"slack_channel": channel, "thread_ts": threadTS},
-		Audience:    audience,
+		// Slack's own connection, opened with the app's token.
+		SenderVerified: true,
+		Timestamp:      slackTime(ts),
+		Metadata:       map[string]any{"slack_channel": channel, "thread_ts": threadTS},
+		Audience:       audience,
 		// A mention or a direct message speaks to KARMAX.
 		AddressedToUs: addressed,
 		Done:          done,

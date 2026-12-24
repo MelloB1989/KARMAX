@@ -436,7 +436,7 @@ func (c *Channel) HandleInbound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Nothing vouches for the sender of a post to a channel with no token.
-	msg.SenderUnverified = c.token == ""
+	msg.SenderUnverified, msg.SenderVerified = c.token == "", c.token != ""
 	var handled chan error
 	if comms.DurableAck() {
 		handled = make(chan error, 1)

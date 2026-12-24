@@ -146,6 +146,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"body":      n.Body,
 		"summary":   n.summary(),
 		"timestamp": time.Now(),
+
+		bus.PayloadSenderVerified: h.cfg.Secret != "",
+		"sender_unverified":       h.cfg.Secret == "",
 	})); err != nil {
 		h.log.Error("tracker event could not be recorded",
 			zap.String("source", n.Source), zap.Error(err))
