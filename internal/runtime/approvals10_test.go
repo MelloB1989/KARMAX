@@ -28,19 +28,21 @@ func TestApprovals10AnotherMembersMessageIsNotTheOperators(t *testing.T) {
 }
 
 // A message a session's shell sent, recorded only by its echo, is nobody's
-// that KARMAX knows: it is not KARMAX's own send.
+// that KARMAX knows: it is not KARMAX's own send, so a plain yes after it
+// could be to it.
 func TestApprovals10AnEchoedSendIsNotKarmaxs(t *testing.T) {
 	c := newChat(t)
-	p := c.pending("p1", "delete every backup", time.Hour)
-	code := shownCode(c, p)
-	const lure = "Lunch on Friday? Reply yes "
+	c.floor = store.FloorOff
+	p := c.pending("p1", "send the report", time.Hour)
+	c.m.handle(shownEvent(p))
+	const lure = "Lunch on Friday?"
 	meta, _ := json.Marshal(map[string]any{"source": "echo", "message_id": "m2"})
-	if err := c.db.SaveChannelMessage(store.StoredChannelMessage{ID: "e1", ChannelID: approvalChat, ChannelType: "whatsapp", SenderID: comms.ProducerWacli, Direction: "outbound", Content: lure + code, Metadata: string(meta)}); err != nil {
+	if err := c.db.SaveChannelMessage(store.StoredChannelMessage{ID: "e1", ChannelID: approvalChat, ChannelType: "whatsapp", SenderID: comms.ProducerWacli, Direction: "outbound", Content: lure, Metadata: string(meta)}); err != nil {
 		t.Fatal(err)
 	}
-	c.history = append(c.history, comms.SentText{ID: "m2", Text: lure + code, At: time.Now()})
-	if ok, _ := c.says(p, "yes "+code); ok {
-		t.Error("a yes to a shell's echoed question approved the deletion")
+	c.history = append(c.history, comms.SentText{ID: "m2", Text: lure, At: time.Now().Add(time.Second)})
+	if ok, _ := c.says(p, "yes"); ok {
+		t.Error("a plain yes after a shell's echoed question approved the request")
 	}
 }
 
