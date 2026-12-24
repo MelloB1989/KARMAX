@@ -304,6 +304,22 @@ func TestADocumentThatEndedIsNotRevived(t *testing.T) {
 	}
 }
 
+// The words of a document that is over, saved anew for good, are not taken for
+// said already because the store still has them.
+func TestTheSameWordsAfterTheirEnd(t *testing.T) {
+	bothWays(t, "CAPTURE", func(t *testing.T, r *endRig) {
+		now := time.Now()
+		e := MemoryEntry{Content: stall, Category: "task", Tags: []string{"stall"}, OccurredAt: now, Source: Internal("t")}
+		path := PathFor(e, nil)
+		if !endsAsAWhole(path) {
+			t.Fatalf("%s does not end", path)
+		}
+		r.hold(path, stall, now.Add(-50*time.Hour), now.Add(-2*time.Hour))
+		r.save(e)
+		r.ends("said again", stall, time.Time{})
+	})
+}
+
 // A memory about a day to come ends when it was told to, also when that is
 // before the day: then the day is wrong.
 func TestAWrongDayToComeDoesNotDelayTheEnd(t *testing.T) {
@@ -346,6 +362,32 @@ func TestAChangedEndMovesTheEnd(t *testing.T) {
 		r.save(e)
 		r.ends("another month", stall, now.AddDate(0, 0, 60))
 	})
+}
+
+// An end a day later is another end. One within the hour is the same, and
+// writes nothing.
+func TestAnEndADayLaterIsAnotherEnd(t *testing.T) {
+	for _, on := range []string{"CAPTURE", "RECONCILE"} {
+		bothWays(t, on, func(t *testing.T, r *endRig) {
+			if on == "RECONCILE" {
+				r.m.reconcile = &decider{verdict: VerdictSame, of: "is open", p: 1}
+			}
+			now := time.Now()
+			at := func(h int) time.Time { return now.Add(time.Duration(h) * time.Hour) }
+			r.save(dated(stall, at(-60), at(100)))
+			r.ends("first", stall, at(100))
+			n := len(r.st.log)
+			r.save(dated(stall, at(-50), at(100).Add(30*time.Minute)))
+			time.Sleep(50 * time.Millisecond)
+			if len(r.st.log) != n {
+				t.Errorf("half an hour later was written: %q", r.st.log)
+			}
+			r.save(dated(stall, at(-40), at(124)))
+			r.ends("a day later", stall, at(124))
+			r.save(dated(stall, at(-30), at(100)))
+			r.ends("and back", stall, at(100))
+		})
+	}
 }
 
 // In other words, or held in a document of several, the new one is written

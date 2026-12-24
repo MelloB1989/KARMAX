@@ -23,6 +23,7 @@ type each struct {
 	order []string
 	calls int
 	fails string // a text it fails on
+	then  func() // after it was asked for facts
 }
 
 func (e *each) Propose(_ context.Context, s Stretch) ([]Proposal, error) {
@@ -35,6 +36,9 @@ func (e *each) Propose(_ context.Context, s Stretch) ([]Proposal, error) {
 		e.heard[t.Text]++
 		e.order = append(e.order, t.Text)
 		out = append(out, Proposal{Fact: "fact of " + t.Text, Basis: BasisSaid})
+	}
+	if e.then != nil {
+		e.then()
 	}
 	return out, nil
 }
