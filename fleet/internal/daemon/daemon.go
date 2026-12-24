@@ -90,6 +90,8 @@ type Fleet struct {
 	mu     sync.Mutex // guards states
 	runMu  sync.Mutex // Run, Assign: pick and assign are one critical section
 	states map[string]reconcile.State
+	// held is what each worker's session was given (held.go); under mu.
+	held map[string]heldWork
 
 	lastRetain time.Time
 	// The cleanup pass (cleanup.go): one at a time, the scheduled one's
@@ -1051,6 +1053,7 @@ func (f *Fleet) assignBy(ctx context.Context, name, task, from, brief string, no
 func (f *Fleet) assign(name, task, from string, now time.Time) error {
 	f.locks[name].Lock()
 	defer f.locks[name].Unlock()
+	defer f.heldChanged(name) // held.go: once the ledger has it
 	st := f.State(name)
 	if st.Phase == reconcile.Disabled {
 		return fmt.Errorf("%s is disabled (%s)", name, st.DisabledReason)
