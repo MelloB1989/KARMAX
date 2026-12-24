@@ -61,6 +61,7 @@ func TestReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	r.st.now = r.clock.now
 	srv := httptest.NewServer(r.st)
 	defer srv.Close()
 	log := zap.NewNop()
@@ -379,6 +380,7 @@ type replayStore struct {
 	size   int
 	answer json.RawMessage
 	ops    []any
+	now    func() time.Time
 }
 
 type replayOp struct {
@@ -488,7 +490,7 @@ func (s *replayStore) edit(path string, old []string, text string) {
 }
 
 func (s *replayStore) wrote(d gitloom.StoredMemory, supersedes string) {
-	o := replayOp{Op: "write", Path: d.Path, Content: d.Content, Tags: d.Tags, Cues: d.Cues, Related: d.Related, Confidence: d.Confidence, Supersedes: supersedes}
+	o := replayOp{Op: "write", Time: s.now().Format(time.RFC3339), Path: d.Path, Content: d.Content, Tags: d.Tags, Cues: d.Cues, Related: d.Related, Confidence: d.Confidence, Supersedes: supersedes}
 	if !d.OccurredAt.IsZero() {
 		o.Occurred = strconv.FormatInt(d.OccurredAt.Unix(), 10)
 	}
@@ -500,7 +502,7 @@ func (s *replayStore) remove(path string) {
 	defer s.mu.Unlock()
 	if _, ok := s.docs[path]; ok {
 		s.take(path)
-		s.ops = append(s.ops, replayOp{Op: "forget", Paths: []string{path}})
+		s.ops = append(s.ops, replayOp{Op: "forget", Time: s.now().Format(time.RFC3339), Paths: []string{path}})
 	}
 }
 
@@ -537,7 +539,7 @@ func (s *replayStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				s.wrote(d, "")
 			} else if ok {
 				s.take(file)
-				s.ops = append(s.ops, replayOp{Op: "forget", Paths: []string{file}})
+				s.ops = append(s.ops, replayOp{Op: "forget", Time: s.now().Format(time.RFC3339), Paths: []string{file}})
 			}
 		}
 		writeJSON(w, map[string]any{"status": "accepted"})
