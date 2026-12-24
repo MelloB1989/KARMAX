@@ -472,7 +472,7 @@ func (e *Engine) Drop(ctx context.Context, item string, by Actor, reason string)
 // checked: only its check says when this fault is over.
 func (it *Item) checked() bool { return it.Kind == KindFault && it.GoneWhen.Check != "" }
 
-func (e *Engine) Dismiss(ctx context.Context, item, reason string) (out Item, err error) {
+func (e *Engine) Dismiss(ctx context.Context, item, seen, reason string) (out Item, err error) {
 	if reason = clip(e.o.Filter(strings.TrimSpace(reason)), 300); reason == "" {
 		return out, fmt.Errorf("%w: dismissing needs a reason", ErrInvalid)
 	}
@@ -485,6 +485,9 @@ func (e *Engine) Dismiss(ctx context.Context, item, reason string) (out Item, er
 		}
 		if !it.Status.Live() {
 			return fmt.Errorf("%w: %s is %s", ErrState, it.ID, it.Status)
+		}
+		if Worse(it.Severity, seen) {
+			return fmt.Errorf("%w: %s is worse than when the operator was asked: %s, not %q", ErrState, it.ID, it.Severity, seen)
 		}
 		if o := it.Owner; o.Kind != "" && o.Kind != Operator {
 			// Whoever works on it has to be told to stop.

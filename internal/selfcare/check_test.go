@@ -784,7 +784,7 @@ func TestTheOperatorDismissesAFault(t *testing.T) {
 	}
 	seen()
 	id := r.one().ID
-	if _, err := r.w.Dismiss(ctx, id, "known, harmless"); err != nil {
+	if _, err := r.w.Dismiss(ctx, id, r.one().Severity, "known, harmless"); err != nil {
 		t.Fatal(err)
 	}
 	for range 3 {
@@ -809,7 +809,7 @@ func TestTheOperatorDismissesAFault(t *testing.T) {
 		r.step()
 	}
 	answers("503")
-	if _, err := r.w.Dismiss(ctx, r.one().ID, "known"); err != nil {
+	if _, err := r.w.Dismiss(ctx, r.one().ID, r.one().Severity, "known"); err != nil {
 		t.Fatal(err)
 	}
 	answers("503")
