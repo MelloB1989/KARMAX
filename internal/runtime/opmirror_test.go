@@ -111,7 +111,7 @@ func TestAHardFloorApprovalReachesWhatsApp(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("sent %d, want 1", len(got))
 	}
-	for _, want := range []string{"Approval needed: Pay invoice", "pay 5", "payments or spending money", "Proposal id: p-1", "To approve it, write exactly: yes "} {
+	for _, want := range []string{"Approval needed: Pay invoice", "pay 5", "payments or spending money", "Proposal id: p-1", "\n\nReply: yes "} {
 		if !strings.Contains(got[0], want) {
 			t.Errorf("approval text %q missing %q", got[0], want)
 		}
