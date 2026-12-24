@@ -301,6 +301,17 @@ func TestATurnFromTheFuture(t *testing.T) {
 	r.put("s1", r.line("s1", "u1", 58, "one")+r.line("s1", "u2", 70, "two"))
 	_ = r.pass()
 	r.once("a cursor ahead", "one", "two")
+	// Nor does a cursor go ahead for a turn that is so by less than counts.
+	r = newLogRig(t)
+	r.cur["s2"] = Cursor{At: r.now.AddDate(0, 1, 0), ID: "u0"}
+	r.put("s1", r.line("s1", "u1", 62, "soon"))
+	c := r.capturer(r.mem, r.kv, r.cur)
+	if _, err := c.Run(context.Background()); err != nil || r.cur["s1"].At.After(r.now) || len(r.model.order) != 1 {
+		t.Errorf("read %q, the cursor is at %v, %v", r.model.order, r.cur["s1"].At, err)
+	}
+	if got, err := c.after("s2"); err != nil || got.At.After(r.now) {
+		t.Errorf("a cursor ahead is taken as it is: %v, %v", got.At, err)
+	}
 	// An open session whose last turn is one.
 	r = newLogRig(t)
 	r.put("s1", r.line("s1", "u1", 0, "one")+r.line("s1", "u2", 60*24*30, "ahead"))
