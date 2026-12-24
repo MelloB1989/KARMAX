@@ -3,10 +3,13 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/MelloB1989/karma/models"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
@@ -55,8 +58,9 @@ func NewSummaryModel(cfg SummaryModelConfig, log *zap.Logger) *SummaryModel {
 //   - a context block containing the summary
 //   - the keepRecent most recent messages
 //
-// The compacted history is also persisted to the store.
-func (sm *SummaryModel) Compact(ctx context.Context, history *models.AIChatHistory, keepRecent int, s *store.Store, agentID string, memMgr *memory.Manager) (*models.AIChatHistory, error) {
+// The compacted history is also persisted to the store. mark is the one the
+// history was read at (Refresh): a deletion since ends the compaction.
+func (sm *SummaryModel) Compact(ctx context.Context, history *models.AIChatHistory, mark string, keepRecent int, s *store.Store, agentID string, memMgr *memory.Manager) (*models.AIChatHistory, error) {
 	if len(history.Messages) <= keepRecent {
 		return history, nil
 	}
@@ -72,9 +76,7 @@ func (sm *SummaryModel) Compact(ctx context.Context, history *models.AIChatHisto
 		sb.WriteString(fmt.Sprintf("[%s] %s\n\n", role, msg.Message))
 	}
 
-	prompt := "Summarize the following conversation history:\n\n" + sb.String()
-
-	summaryResponse, _, _, err := sm.session.Chat(ctx, prompt)
+	summaryResponse, err := sm.summarize(ctx, sb.String())
 	if err != nil {
 		return nil, fmt.Errorf("summary model chat: %w", err)
 	}
@@ -94,7 +96,7 @@ func (sm *SummaryModel) Compact(ctx context.Context, history *models.AIChatHisto
 	// Build the new compacted history.
 	newHistory := &models.AIChatHistory{
 		SystemMsg: history.SystemMsg,
-		Context:   "## Previous Conversation Summary\n\n" + summaryResponse,
+		Context:   summaryHeading + summaryResponse,
 		Messages:  make([]models.AIMessage, len(recentMessages)),
 	}
 	copy(newHistory.Messages, recentMessages)
@@ -126,12 +128,77 @@ func (sm *SummaryModel) Compact(ctx context.Context, history *models.AIChatHisto
 		})
 	}
 
-	if err := s.ReplaceChatHistory(agentID, storedMessages); err != nil {
+	switch err := s.ReplaceChatHistoryAt(agentID, mark, storedMessages); {
+	case errors.Is(err, store.ErrChatScrubbed):
+		return nil, fmt.Errorf("%w while it was summed up; it is summed up again after the next turn", err)
+	case err != nil:
 		sm.log.Error("failed to persist compacted history", zap.Error(err))
 		// Non-fatal: the in-memory history is still compacted.
 	}
 
 	return newHistory, nil
+}
+
+const summaryHeading = "## Previous Conversation Summary\n\n"
+
+// summarize asks for a summary of a transcript. With revisions on the session
+// forgets it afterwards: it would read a message deleted since again with the
+// next one.
+func (sm *SummaryModel) summarize(ctx context.Context, transcript string) (string, error) {
+	if comms.Revisions() {
+		before := sm.session.GetHistory()
+		before.Messages = append([]models.AIMessage(nil), before.Messages...)
+		defer func() { sm.session.SetHistory(before) }()
+	}
+	summary, _, _, err := sm.session.Chat(ctx, "Summarize the following conversation history:\n\n"+transcript)
+	return summary, err
+}
+
+const (
+	// remakeLimit bounds the transcript a summary is made again from: the
+	// newest part of it, in bytes.
+	remakeLimit = 400_000
+	// remakeWithin bounds the wait of the turn that makes it, and remakeAgain
+	// is how long after a failure it is not tried.
+	remakeWithin = time.Minute
+	remakeAgain  = 10 * time.Minute
+)
+
+// remakeSummaries makes the summaries a deletion undid again from their turns
+// as they are now. Until then the conversation goes on without them.
+func (a *Agent) remakeSummaries(ctx context.Context) {
+	if a.summaryModel == nil || a.store == nil || !comms.Revisions() || time.Now().UnixNano() < a.remakeAfter.Load() {
+		return
+	}
+	ids, err := a.store.UndoneSummaries(a.def.ID)
+	for _, id := range ids {
+		var turns []store.StoredChatMessage
+		if turns, err = a.store.SummarizedTurns(id); err != nil || len(turns) == 0 {
+			break
+		}
+		var sb strings.Builder
+		for _, t := range turns {
+			fmt.Fprintf(&sb, "[%s] %s\n\n", t.Role, t.Content)
+		}
+		text := sb.String()
+		if cut := len(text) - remakeLimit; cut > 0 {
+			text = strings.ToValidUTF8(text[cut:], "")
+		}
+		sctx, cancel := context.WithTimeout(ctx, remakeWithin)
+		var summary string
+		summary, err = a.summaryModel.summarize(sctx, text)
+		cancel()
+		if err != nil {
+			break
+		}
+		if _, err = a.store.RemakeSummary(id, summaryHeading+summary, turns); err != nil {
+			break
+		}
+	}
+	if err != nil {
+		a.remakeAfter.Store(time.Now().Add(remakeAgain).UnixNano())
+		a.log.Warn("could not make a summary again after a deletion; the conversation goes on without it", zap.Error(err))
+	}
 }
 
 // encodeHistoryToolCalls serialises the tool calls attached to a history

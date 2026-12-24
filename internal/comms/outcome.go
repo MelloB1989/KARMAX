@@ -62,9 +62,10 @@ func SlackRefused(code string) bool {
 // refusedBefore is what a command line client says when it stopped before it
 // handed the message on. wacli and its bridge: no such recipient or several,
 // sending switched off or the chat locked, no text, a file it could not read
-// or upload, no connection to begin with. All come before its call to
+// or upload, no connection to begin with. `wacli send` puts "send: " before
+// each (its die("send: %v")). All come before its call to
 // WhatsApp; whatever its own store says comes after it.
-var refusedBefore = regexp.MustCompile(`(?i)^(?:error: )?(?:` +
+var refusedBefore = regexp.MustCompile(`(?i)^(?:send: )?(?:` +
 	`no matches found for |reference (?:is required|".*" is ambiguous)|` +
 	`dnd mode is off|chat \S+ is locked$|text or media_path required|` +
 	`read media file: |upload media: |(?:whatsapp )?client is not connected|` +

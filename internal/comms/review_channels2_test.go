@@ -110,7 +110,7 @@ func TestReviewCh2NoticesInABadHour(t *testing.T) {
 		t.Fatalf("%d notices, want one now and one an hour later", len(sent))
 	}
 	last := sent[1].content
-	if !strings.Contains(last, "11 messages") || strings.Count(last, "\n- to ") != 3 || !strings.Contains(last, "8 more") || !strings.Contains(last, "karmax sends") {
+	if !strings.Contains(last, "11 messages") || strings.Count(last, "\n- ") != 3 || !strings.Contains(last, "8 more") || !strings.Contains(last, "karmax sends") {
 		t.Errorf("the second notice says %q", last)
 	}
 	all, err := UnsettledSends(s)

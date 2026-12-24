@@ -200,6 +200,19 @@ const taskHeading = "## Current Task\n\n"
 // order it came, none left out. The rules that close each event's own prompt
 // are said once when they are the same for all.
 func batchPrompt(events []bus.Event, recentMem []memory.MemoryEntry) string {
+	prompt, _ := batchPlaces(events, recentMem)
+	return prompt
+}
+
+// batchPlaces is batchPrompt with where each message stands in it. An edit or
+// a deletion has no place: what it says is another message's.
+func batchPlaces(events []bus.Event, recentMem []memory.MemoryEntry) (string, []store.Place) {
+	var places []store.Place
+	place := func(i, from, to int, v eventView) {
+		if v.rev.Kind == comms.RevisionNew || v.rev.Kind == "" {
+			places = append(places, store.Place{Event: events[i].ID, At: from, Len: to - from})
+		}
+	}
 	views := viewsOf(events)
 	full := min(len(events), batchInFull)
 	bodies := make([]string, full)
@@ -215,19 +228,27 @@ func batchPrompt(events []bus.Event, recentMem []memory.MemoryEntry) string {
 		"Read every one before you act, then deal with them together: messages from one conversation get one answer "+
 		"that covers them all, not one each, and separate matters stay separate.\n\n", len(events))
 	for i, body := range bodies {
-		fmt.Fprintf(&b, "### %d of %d%s\n\n%s\n\n", i+1, len(events), arrived(events[i]), strings.TrimSpace(body))
+		fmt.Fprintf(&b, "### %d of %d%s\n\n", i+1, len(events), arrived(events[i]))
+		from := b.Len()
+		b.WriteString(strings.TrimSpace(body))
+		place(i, from, b.Len(), views[i])
+		b.WriteString("\n\n")
 	}
 	if full < len(events) {
 		fmt.Fprintf(&b, "### %d to %d of %d, one line each\n\n", full+1, len(events), len(events))
 		for i := full; i < len(events); i++ {
-			fmt.Fprintf(&b, "%d.%s %s\n", i+1, arrived(events[i]), eventLine(events[i], views[i]))
+			fmt.Fprintf(&b, "%d.%s ", i+1, arrived(events[i]))
+			from := b.Len()
+			b.WriteString(eventLine(events[i], views[i]))
+			place(i, from, b.Len(), views[i])
+			b.WriteString("\n")
 		}
 		b.WriteString("\n")
 	}
 	if rules != "" {
 		b.WriteString("For each of these:\n" + rules + "\n")
 	}
-	return b.String()
+	return b.String(), places
 }
 
 func arrived(e bus.Event) string {

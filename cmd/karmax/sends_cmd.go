@@ -34,6 +34,9 @@ func sendsCmd() *cobra.Command {
 				if r.State == comms.SendPending && !r.Wire {
 					state = "not sent"
 				}
+				if r.No != 0 {
+					state = fmt.Sprintf("%d: %s", r.No, state)
+				}
 				fmt.Printf("%s  %s  to %s on %s  %s\n", r.At.Local().Format(time.RFC3339), state, r.Target, r.Service, strconv.Quote(r.Text))
 			}
 			return nil

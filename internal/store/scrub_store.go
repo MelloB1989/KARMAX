@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -20,7 +21,8 @@ type Scrub struct {
 	Chat     string    // the conversation it was said in
 	EventIDs []string  // the ids its event may have
 	Words    []string  // its texts; those its event still holds are added
-	Since    time.Time // when it was stored; nothing is looked for by time
+	Since    time.Time // when it was stored; a chat's summary made before is without it
+	Deleted  time.Time // when its deletion was taken; zero is now
 }
 
 // scrubbed is what stands where the words were.
@@ -60,6 +62,7 @@ var scrubTables = []scrubTable{
 	{name: "waiters", link: "event_id", event: "result_json"},
 	{name: "event_dead_letters", link: "event_id", cols: []string{"last_error"}},
 	{name: "chat_history", link: "turn_id", to: linkTurn, cols: []string{"content"}},
+	{name: "chat_summarized", link: "turn_id", to: linkTurn, cols: []string{"content"}},
 	{name: "work_events", link: "event_id", cols: []string{"what", "title", "outcome"}},
 	{name: "work_notes", link: "event_id", cols: []string{"doc"}},
 	{name: "work_items", link: "id", to: linkItem, cols: []string{"doc"}},
@@ -107,12 +110,83 @@ func scrub(q workQuerier, x *Scrub) error {
 	if err := findLinks(q, links); err != nil {
 		return err
 	}
+	if err := scrubTurns(q, x, links[linkEvent], links[linkTurn]); err != nil {
+		return err
+	}
+	if err := scrubShort(q, x, links[linkEvent]); err != nil {
+		return err
+	}
+	if err := dropChatSummary(q, x); err != nil {
+		return err
+	}
 	for _, t := range scrubTables {
+		if t.to == linkTurn {
+			continue
+		}
 		for _, c := range t.cols {
 			if err := rewrite(q, t, c, links[t.to], x.clean); err != nil {
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+// scrubShort takes the words out of the short-term values a loop wrote while
+// it handled the message's event.
+func scrubShort(q workQuerier, x *Scrub, events []string) error {
+	for _, id := range events {
+		rows, err := q.Query(`SELECT k.grp, k.key, k.value FROM kv_sources s JOIN kv_memory k ON k.grp = s.grp AND k.key = s.key WHERE s.event_id = ?`, id)
+		if err != nil {
+			return fmt.Errorf("take deleted words out of kv_memory: %w", err)
+		}
+		var found [][3]string
+		for rows.Next() {
+			var r [3]string
+			if err := rows.Scan(&r[0], &r[1], &r[2]); err != nil {
+				rows.Close()
+				return err
+			}
+			found = append(found, r)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, r := range found {
+			if now := x.clean(r[2]); now != r[2] {
+				if _, err := q.Exec(`UPDATE kv_memory SET value = ? WHERE grp = ? AND key = ?`, now, r[0], r[1]); err != nil {
+					return fmt.Errorf("take deleted words out of kv_memory: %w", err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// summaryUnderWay is how long after a deletion a chat's summary may still have
+// been made from what was read before it.
+const summaryUnderWay = 5 * time.Minute
+
+// dropChatSummary removes the summary of the message's chat when the message
+// may be in it: the loop that keeps it makes it anew.
+func dropChatSummary(q workQuerier, x *Scrub) error {
+	var made sql.NullTime
+	switch err := q.QueryRow(`SELECT summarized_at FROM chat_summaries WHERE chat_jid = ?`, x.Chat).Scan(&made); {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("read a chat's summary: %w", err)
+	}
+	deleted := x.Deleted
+	if deleted.IsZero() {
+		deleted = time.Now()
+	}
+	if made.Valid && (made.Time.Before(x.Since) || made.Time.After(deleted.Add(summaryUnderWay))) {
+		return nil
+	}
+	if _, err := q.Exec(`DELETE FROM chat_summaries WHERE chat_jid = ?`, x.Chat); err != nil {
+		return fmt.Errorf("drop a chat's summary: %w", err)
 	}
 	return nil
 }

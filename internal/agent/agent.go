@@ -60,6 +60,7 @@ type Agent struct {
 
 	// Multi-model architecture
 	mainSession  *MainModelSession
+	remakeAfter  atomic.Int64 // no summary is made again before this (remakeSummaries)
 	memoryModel  *MemoryModel
 	summaryModel *SummaryModel
 
@@ -1170,11 +1171,19 @@ func (a *Agent) handleTurn(in turnInput) error {
 
 	// Build user prompt from event and context
 	userPrompt := buildPromptFromEvent(evt, recentMem)
+	var places []store.Place
 	if len(in.events) > 1 {
-		userPrompt = batchPrompt(in.events, recentMem)
+		userPrompt, places = batchPlaces(in.events, recentMem)
 		a.noteAccounts(in.events)
 	}
-	userPrompt = beforeNote(in.batch) + userPrompt + redeliveredNote(in.batch)
+	before := beforeNote(in.batch)
+	userPrompt = before + userPrompt + redeliveredNote(in.batch) + releaseSends(a.saidByOperator(in.events))
+	for i := range places {
+		places[i].At += len(before)
+	}
+	if len(places) == 0 {
+		places = []store.Place{{Event: evt.ID, Len: len(userPrompt)}}
+	}
 
 	// Inject coding session context
 	sessionCtx := a.buildSessionContext()
@@ -1238,6 +1247,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// The bound is the brain's own (turnBudget): a harness session has a
 		// configured turn timeout, and a shorter one here cut off turns it was
 		// still entitled to finish.
+		a.remakeSummaries(a.ctx)
 		brain := a.brainFor(evt)
 		defer a.takeSession(in, brain)()
 		turnCtx, turnCancel := context.WithTimeout(a.ctx, turnBudget(brain))
@@ -1252,7 +1262,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			// restart keeps; its lead event may be another one by then.
 			turnCtx = comms.WithTurn(turnCtx, in.batch.id)
 		}
-		turnCtx = withSaid(turnScoped(turnCtx, evt), a.saidByOperator(in.events))
+		turnCtx = withPlaces(turnScoped(turnCtx, evt), userPrompt, places)
 		lent := a.lentToolsAll(evt, in.events)
 		// With the call, not parked on the brain: other conversations share it.
 		turnCtx = WithTurnContext(turnCtx, dynamicCtx)
@@ -1376,10 +1386,12 @@ func (a *Agent) handleTurn(in turnInput) error {
 				zap.Int64("total_tokens", a.mainSession.GetTotalTokens()),
 			)
 
+			mark := a.mainSession.Refresh()
 			history := a.mainSession.GetHistory()
 			compacted, err := a.summaryModel.Compact(
 				a.ctx,
 				history,
+				mark,
 				a.mainSession.GetKeepRecent(),
 				a.store,
 				a.def.ID,
@@ -1662,6 +1674,7 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	// journalled before it starts, and what it cannot finish continues as a
 	// task (request.go). Without an owner for that, it runs as it always did.
 	req := RequestFrom(ctx)
+	text += releaseSends(saidInApp(req))
 	if req != nil && a.owner() == nil {
 		req = nil
 	}
@@ -1683,11 +1696,12 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 		ctx = WithRequest(ctx, nil)
 	}
 
+	a.remakeSummaries(ctx)
 	brain := a.thinkingBrain()
 	ctx, leave := a.enterSession(ctx, req, brain)
 	defer leave()
 	// With the call, not parked on the brain: other conversations share it.
-	response, toolCalls, err := brain.ProcessMessageWithheld(WithTurnContext(withSaid(ctx, saidInApp(RequestFrom(ctx))), dynamicCtx), text, lent, withhold)
+	response, toolCalls, err := brain.ProcessMessageWithheld(WithTurnContext(ctx, dynamicCtx), text, lent, withhold)
 	if err != nil {
 		if req != nil && unfinished(err) {
 			if res, ok := a.handOff(ctx, req, dynamicCtx, toolCalls, err, "out of time: "+rootCause(err)); ok {
@@ -1730,8 +1744,9 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	a.ingestInteractionMemory(ctx, evt, text, response)
 
 	if session.NeedsCompaction() && a.summaryModel != nil {
+		mark := session.Refresh()
 		history := session.GetHistory()
-		if compacted, cerr := a.summaryModel.Compact(ctx, history, session.GetKeepRecent(), a.store, a.def.ID, a.memory); cerr == nil {
+		if compacted, cerr := a.summaryModel.Compact(ctx, history, mark, session.GetKeepRecent(), a.store, a.def.ID, a.memory); cerr == nil {
 			session.SetHistory(*compacted)
 			session.ResetTokenCount()
 		} else {

@@ -1298,7 +1298,7 @@ func (k *loopKit) ShortSet(group, key, value string, ttl time.Duration) error {
 	if k.rt.store == nil {
 		return fmt.Errorf("store unavailable")
 	}
-	return k.rt.store.KVSet(k.shortGroup(group), key, value, ttl)
+	return k.rt.store.KVSetFrom(k.shortGroup(group), key, value, ttl, triggerEventID(k.trigger))
 }
 
 func (k *loopKit) ShortGet(group, key string) (string, bool, error) {

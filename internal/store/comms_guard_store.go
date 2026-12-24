@@ -111,6 +111,15 @@ func (s *Store) MarkMessageID(id string) error {
 	return err
 }
 
+// PruneMessageMarks removes the marks MarkMessageID made before a time.
+func (s *Store) PruneMessageMarks(before time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.exec(`DELETE FROM channel_messages WHERE channel_id = '' AND channel_type = '' AND direction = '' AND content = '' AND created_at < ?`,
+		before.UTC().Format("2006-01-02 15:04:05"))
+	return err
+}
+
 // ChannelMessageExists reports whether a message with this id was stored
 // after a moment.
 func (s *Store) ChannelMessageExists(id string, since time.Time) (bool, error) {

@@ -56,6 +56,19 @@ ON CONFLICT(grp, key) DO UPDATE SET
 	return err
 }
 
+// KVSetFrom is KVSet for a value written while handling an event, which a
+// deletion of the event's message then finds.
+func (s *Store) KVSetFrom(group, key, value string, ttl time.Duration, eventID string) error {
+	if err := s.KVSet(group, key, value, ttl); err != nil || eventID == "" {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.exec(`INSERT OR IGNORE INTO kv_sources (event_id, grp, key) VALUES (?, ?, ?)`,
+		eventID, strings.TrimSpace(group), strings.TrimSpace(key))
+	return err
+}
+
 // KVGet returns a value, or found=false when it's absent or expired.
 func (s *Store) KVGet(group, key string) (value string, found bool, err error) {
 	s.mu.RLock()
@@ -129,6 +142,9 @@ func (s *Store) KVClearGroup(group string) error {
 func (s *Store) KVPurgeExpired() (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, err := s.exec(`DELETE FROM kv_sources WHERE NOT EXISTS (SELECT 1 FROM kv_memory k WHERE k.grp = kv_sources.grp AND k.key = kv_sources.key)`); err != nil {
+		return 0, err
+	}
 	res, err := s.exec(`DELETE FROM kv_memory WHERE expires_at IS NOT NULL AND expires_at <= datetime('now')`)
 	if err != nil {
 		return 0, err

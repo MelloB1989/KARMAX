@@ -40,13 +40,14 @@ var notScrubbed = map[string]string{
 	"harness_sessions":           "a job, an approval, an audit or a decision: never changed",
 	"cases":                      "a job, an approval, an audit or a decision: never changed",
 	"case_events":                "may quote a message, and has no link to it: left alone",
-	"chat_summaries":             "may quote a message, and has no link to it: left alone",
-	"agent_snapshots":            "may quote a message, and has no link to it: left alone",
+	"chat_summaries":             "dropped when the message may be in it (dropChatSummary)",
+	"kv_sources":                 "names, ids, settings, counters or states",
+	"agent_snapshots":            "written and read by nothing (SaveAgentState has no caller): the model never sees it",
 	"loop_steps":                 "may quote a message, and has no link to it: left alone",
 	"webhook_events":             "may quote a message, and has no link to it: left alone",
 	"webhook_deliveries":         "may quote a message, and has no link to it: left alone",
 	"work_sessions":              "may quote a message, and has no link to it: left alone",
-	"kv_memory":                  "may quote a message, and has no link to it: left alone",
+	"kv_memory":                  "a loop's values by kv_sources (scrubShort); the rest has no link to a message, or records what KARMAX did",
 	"attention_conditions":       "names, ids, settings, counters or states",
 	"attention_health":           "names, ids, settings, counters or states",
 	"attention_prefs":            "names, ids, settings, counters or states",
@@ -247,6 +248,9 @@ func TestAStrangersDeletionChangesNoRowOfAnybodyElse(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := s.DB().Exec(`DELETE FROM chat_history WHERE rowid = ?`, turn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().Exec(`DELETE FROM kv_memory WHERE grp = ? AND key = 'x'`, chatScrubbedGroup); err != nil { // the mark of the turn's own agent
 		t.Fatal(err)
 	}
 	after := dump(t, s, tables)

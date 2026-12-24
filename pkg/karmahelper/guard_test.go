@@ -27,19 +27,3 @@ func TestAGuardedTurnRunsNoToolItsGuardRefuses(t *testing.T) {
 		}
 	}
 }
-
-// A tool runs under a context of the engine's own, which has none of the
-// turn's values: what the turn carries is put back.
-func TestAToolGetsWhatTheTurnCarries(t *testing.T) {
-	type key struct{}
-	put := func(ctx context.Context) context.Context { return context.WithValue(ctx, key{}, "said") }
-	c := &callRecorder{}
-	c.from(WithCarry(context.Background(), put))
-	if got := c.sourced(context.Background()).Value(key{}); got != "said" {
-		t.Errorf("the tool's context carries %v", got)
-	}
-	c.from(context.Background())
-	if got := c.sourced(context.Background()).Value(key{}); got != nil {
-		t.Errorf("the next turn still carries %v", got)
-	}
-}

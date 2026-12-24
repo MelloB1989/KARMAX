@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
-	"time"
 )
 
 // SendingTools is every tool that writes to somebody through the send guard.
@@ -49,10 +48,8 @@ func RepeatParam(tool string, params json.RawMessage) json.RawMessage {
 		props = map[string]any{}
 	}
 	props["repeat"] = map[string]any{"type": "boolean",
-		"description": "Set only when the person asked for this same message again, or wants it sent although an earlier try may have arrived: an identical message is otherwise refused as a double."}
+		"description": "Set only when the person asked for this same message again: an identical message is otherwise refused as a double. It does not repeat a send whose outcome is unknown; the refusal of that one says what the operator has to reply."}
 	props["repeat_reason"] = map[string]any{"type": "string", "description": "With repeat: who asked for it again, and why."}
-	props["operator_words"] = map[string]any{"type": "string",
-		"description": "With repeat, after a send whose outcome is unknown: the operator's own whole sentence asking for it again, copied exactly from the message this turn answers. They are checked."}
 	schema["properties"] = props
 	raw, err := json.Marshal(schema)
 	if err != nil {
@@ -69,12 +66,11 @@ func AskedAgain(ctx context.Context, tool string, in map[string]any) (context.Co
 	}
 	if again, _ := in["repeat"].(bool); again {
 		why, _ := in["repeat_reason"].(string)
-		words, _ := in["operator_words"].(string)
-		ctx = context.WithValue(WithRepeatFor(ctx, why), quotedKey{}, words)
+		ctx = WithRepeatFor(ctx, why)
 	}
 	rest := make(map[string]any, len(in))
 	for k, v := range in {
-		if k != "repeat" && k != "repeat_reason" && k != "operator_words" {
+		if k != "repeat" && k != "repeat_reason" {
 			rest[k] = v
 		}
 	}
@@ -96,78 +92,6 @@ func WithRepeatFor(ctx context.Context, why string) context.Context {
 func RepeatOf(ctx context.Context) bool {
 	_, ok := ctx.Value(repeatKey{}).(string)
 	return ok
-}
-
-// quotedKey holds the words a repeat says the operator asked with.
-type quotedKey struct{}
-
-// Said is a message of the operator's own.
-type Said struct {
-	Text string
-	At   time.Time
-}
-
-type saidKey struct{}
-
-// WithOperatorSaid gives the sends under ctx the operator's messages the
-// running turn answers. The caller vouches for them: sent by the operator, in
-// a direct chat or the app. Never taken from a tool's input.
-func WithOperatorSaid(ctx context.Context, said []Said) context.Context {
-	return context.WithValue(ctx, saidKey{}, said)
-}
-
-// askedInWords reports whether the operator asked for a repeat after a lost
-// send: the words quoted for it are a whole sentence, or all, of a message of
-// theirs that this turn answers, sent after it. A part of a sentence may say
-// the opposite ("do not send it again"), and a line they quoted is somebody
-// else's: neither counts.
-func askedInWords(ctx context.Context, lost time.Time) bool {
-	quoted, _ := ctx.Value(quotedKey{}).(string)
-	want := strings.Join(sentences(quoted), " ")
-	if want == "" {
-		return false
-	}
-	said, _ := ctx.Value(saidKey{}).([]Said)
-	for _, s := range said {
-		if !s.At.After(lost) {
-			continue
-		}
-		var own []string
-		for _, line := range strings.Split(s.Text, "\n") {
-			if !strings.HasPrefix(strings.TrimSpace(line), ">") {
-				own = append(own, sentences(line)...)
-			}
-		}
-		if strings.Join(own, " ") == want {
-			return true
-		}
-		for _, one := range own {
-			if one == want {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// sentences is a line's sentences, in lower case, without the marks that end
-// them and with single spaces.
-func sentences(line string) (out []string) {
-	const ends = ".!?…।"
-	var words []string
-	for _, w := range strings.Fields(strings.ToLower(line)) {
-		bare := strings.TrimRight(w, ends)
-		if bare != "" {
-			words = append(words, bare)
-		}
-		if bare != w && len(words) > 0 {
-			out, words = append(out, strings.Join(words, " ")), nil
-		}
-	}
-	if len(words) > 0 {
-		out = append(out, strings.Join(words, " "))
-	}
-	return out
 }
 
 // repeatReason is what the ledger keeps of a repeat: the reason given, or the

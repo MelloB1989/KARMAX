@@ -359,7 +359,13 @@ func (m *Manager) saveInbound(ch Channel, msg *Message, row store.StoredChannelM
 			err = m.saveInboundAs(ch, msg, row)
 		}
 	}
-	if err == nil && row.ID != msg.ID {
+	// Only a channel that waits for Done can have the provider deliver again.
+	if err == nil && row.ID != msg.ID && msg.Done != nil {
+		if last, now := m.marksPruned.Load(), time.Now(); now.Unix()-last > 3600 && m.marksPruned.CompareAndSwap(last, now.Unix()) {
+			if perr := m.store.PruneMessageMarks(now.Add(-markKept)); perr != nil {
+				m.log.Warn("could not remove old id marks", zap.Error(perr))
+			}
+		}
 		if merr := m.store.MarkMessageID(msg.ID); merr != nil {
 			m.log.Warn("could not mark a message's bare id; after a downgrade a redelivery of it is answered again",
 				zap.String("channel_id", ch.ID()), zap.String("message_id", msg.ID), zap.Error(merr))
@@ -367,6 +373,10 @@ func (m *Manager) saveInbound(ch Channel, msg *Message, row store.StoredChannelM
 	}
 	return err
 }
+
+// markKept is how long a bare id stays marked: longer than any provider
+// delivers a message again.
+const markKept = 7 * 24 * time.Hour
 
 // storedID is the id a message is stored under: its account and the
 // provider's id, as before chats were part of it.
@@ -557,7 +567,7 @@ func (m *Manager) plan(ch Channel, rd store.FateRead, h *heldRevision, in *arriv
 					tell(x)
 					x.Told = true
 					held[by] = x
-					out.w.Scrub = &store.Scrub{Chat: key.Chat, EventIDs: eventIDs(ch, key.Chat, key.ID)}
+					out.w.Scrub = &store.Scrub{Chat: key.Chat, EventIDs: eventIDs(ch, key.Chat, key.ID), Deleted: time.Now()}
 				}
 			}
 		}
@@ -608,7 +618,7 @@ func (m *Manager) plan(ch Channel, rd store.FateRead, h *heldRevision, in *arriv
 	}
 	switch {
 	case del != nil:
-		out.w.Scrub = &store.Scrub{Chat: key.Chat, EventIDs: eventIDs(ch, key.Chat, key.ID), Words: []string{text}}
+		out.w.Scrub = &store.Scrub{Chat: key.Chat, EventIDs: eventIDs(ch, key.Chat, key.ID), Words: []string{text}, Deleted: time.Now()}
 		if rd.Found {
 			out.w.Scrub.Since = rd.Orig.CreatedAt
 		}

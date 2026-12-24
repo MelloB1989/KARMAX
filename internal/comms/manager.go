@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
@@ -92,6 +93,8 @@ type Manager struct {
 
 	unsettledMu sync.Mutex
 	unsettled   map[string]unsettled // sends whose outcome the ledger would not take (once.go)
+	spool       string               // the file they are kept in as well (spool.go)
+	marksPruned atomic.Int64         // when old id marks were last removed (revise.go)
 	idsOnce     sync.Once
 	idsSince    time.Time
 	bus         *bus.Log
