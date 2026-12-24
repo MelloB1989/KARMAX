@@ -19,7 +19,12 @@ var liveNoted = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 // putWork puts one item, its ref and its newest event in the record.
 func putWork(t *testing.T, m *Manager, id, kind, ref string, status work.State, at time.Time, audience string, extra func(*work.Item)) {
 	t.Helper()
-	it := work.Item{V: 1, ID: id, Boundary: "acme", Kind: work.Kind("pr"), Status: status, Refs: []work.Ref{{Kind: kind, Key: ref}}}
+	putWorkIn(t, m, "acme", id, kind, ref, status, at, audience, extra)
+}
+
+func putWorkIn(t *testing.T, m *Manager, boundary, id, kind, ref string, status work.State, at time.Time, audience string, extra func(*work.Item)) {
+	t.Helper()
+	it := work.Item{V: 1, ID: id, Boundary: boundary, Kind: work.Kind("pr"), Status: status, Refs: []work.Ref{{Kind: kind, Key: ref}}}
 	if !status.Live() {
 		it.ClosedAt = at.Unix()
 	}
@@ -28,15 +33,15 @@ func putWork(t *testing.T, m *Manager, id, kind, ref string, status work.State, 
 	}
 	doc, _ := json.Marshal(it)
 	err := m.db.WorkTx(func(tx *store.WorkTx) error {
-		if err := tx.PutItem(store.WorkItemRow{ID: id, Boundary: "acme", Kind: "pr", Status: string(status), Rev: 1, LastEventAt: at.Unix(), UpdatedAt: at.Unix(), Doc: string(doc)}, 0); err != nil {
+		if err := tx.PutItem(store.WorkItemRow{ID: id, Boundary: boundary, Kind: "pr", Status: string(status), Rev: 1, LastEventAt: at.Unix(), UpdatedAt: at.Unix(), Doc: string(doc)}, 0); err != nil {
 			return err
 		}
 		if ref != "" {
-			if err := tx.PutRef(store.WorkRefRow{Boundary: "acme", Kind: kind, Hash: "h-" + id, Ref: ref, ItemID: id, How: "fact", Rev: 1}, 0); err != nil {
+			if err := tx.PutRef(store.WorkRefRow{Boundary: boundary, Kind: kind, Hash: "h-" + id, Ref: ref, ItemID: id, How: "fact", Rev: 1}, 0); err != nil {
 				return err
 			}
 		}
-		return tx.AddEvent(store.WorkEventRow{EventID: "ev-" + id, ItemID: id, Boundary: "acme", Audience: audience, At: at.Unix(), Placed: at.Unix(),
+		return tx.AddEvent(store.WorkEventRow{EventID: "ev-" + id, ItemID: id, Boundary: boundary, Audience: audience, At: at.Unix(), Placed: at.Unix(),
 			What: "pr.merged", Title: "label", How: "fact", ViaRef: ref})
 	})
 	if err != nil {
@@ -141,18 +146,84 @@ func TestAMeasuredValueIsAsOfAndNamesTheToolOfItsSource(t *testing.T) {
 	}
 }
 
-func TestTheStateOfAnItemIsToldOnlyToWhoMaySeeIt(t *testing.T) {
+func TestTheStateOfAnItemIsToldOnlyToWhoMaySeeTheItem(t *testing.T) {
 	liveOn(t)
 	m := localManager(t)
-	putWork(t, m, "w1", work.RefPR, "acme/secret#3", work.Done, liveNoted.Add(48*time.Hour), work.AudienceOperator, nil)
-	putWork(t, m, "w2", work.RefPR, "acme/open#4", work.Done, liveNoted.Add(48*time.Hour), "slack:work/C1", nil)
-	stranger := Asker{Conversation: "slack:work/C1"}
-	got := readLive(m, stranger, nil, "acme/secret#3 is in review.", "acme/open#4 is in review.")
-	if strings.Contains(got[0], "done") || strings.Contains(got[0], "[Now") {
-		t.Fatalf("a private repository's state is not told to somebody who may not see it: %q", got[0])
+	later := liveNoted.Add(48 * time.Hour)
+	// A private repository's PR, known from GitHub: the operator's only.
+	putWork(t, m, "w1", work.RefPR, "acme/secret#3", work.Done, later, work.AudienceOperator, nil)
+	// A PR talked about in acme's group chat.
+	putWork(t, m, "w2", work.RefPR, "acme/shared#4", work.Done, later, "slack:acme/G1", nil)
+	// Another company's PR, talked about in a channel acme shares with it.
+	putWorkIn(t, m, "globex", "w3", work.RefPR, "globex/core#5", work.Done, later, "slack:acme/G1", nil)
+	readers := []string{"github.read"}
+	notes := []string{"acme/secret#3 is in review.", "acme/shared#4 is in review.", "globex/core#5 is in review.", "acme/unknown#6 is in review."}
+
+	for _, c := range []struct {
+		name string
+		who  Asker
+		now  []bool // the [Now line, per note
+		tool []bool // a tool to look it up, per note
+	}{
+		{"operator", TheOperator, []bool{true, true, true, false}, []bool{false, false, false, true}},
+		{"colleague", Asker{Boundary: "acme", Conversation: "slack:acme/D-ravi"}, []bool{false, false, false, false}, []bool{false, false, false, false}},
+		{"group", Asker{Boundary: "acme", Conversation: "slack:acme/G1"}, []bool{false, true, false, false}, []bool{false, false, false, false}},
+		{"other company", Asker{Boundary: "globex", Conversation: "slack:acme/G1"}, []bool{false, false, true, false}, []bool{false, false, false, false}},
+	} {
+		got := readLive(m, c.who, readers, notes...)
+		for i, text := range got {
+			if now := strings.HasPrefix(text, "[Now"); now != c.now[i] {
+				t.Errorf("%s, %q: state told %v, want %v", c.name, notes[i], now, c.now[i])
+			}
+			if tool := strings.Contains(text, "github.read"); tool != c.tool[i] {
+				t.Errorf("%s, %q: tool named %v, want %v", c.name, notes[i], tool, c.tool[i])
+			}
+			if !c.now[i] && i < 3 && text != notes[i] {
+				t.Errorf("%s may not see %q's item: nothing is added, got %q", c.name, notes[i], text)
+			}
+		}
 	}
-	if !strings.HasPrefix(got[1], "[Now") {
-		t.Fatalf("the state that came through their own chat is told to them: %q", got[1])
+}
+
+func TestTheLimitIsForTheWholeRead(t *testing.T) {
+	liveOn(t)
+	m := localManager(t)
+	var texts []string
+	for i := range 8 {
+		ref := fmt.Sprintf("acme/r%d#1", i)
+		putWork(t, m, fmt.Sprintf("w%d", i), work.RefPR, ref, work.Done, liveNoted.Add(time.Hour), work.AudienceOperator, nil)
+		texts = append(texts, ref+" is in review.")
+	}
+	ctx := WithLiveRead(context.Background())
+	lines := 0
+	for _, part := range [][]string{texts[:4], texts[4:], texts[:1]} {
+		var got []SearchResult
+		for _, s := range part {
+			got = append(got, note(s))
+		}
+		for _, r := range m.withLive(ctx, TheOperator, got) {
+			lines += strings.Count(r.Entry.Content, "\n")
+		}
+	}
+	if lines != liveLinesMost {
+		t.Fatalf("searches of one read share its limit and a thing's line comes once: %d lines", lines)
+	}
+}
+
+func TestRecentAndAskSourcesCarryTheLines(t *testing.T) {
+	liveOn(t)
+	m := localManager(t)
+	putWork(t, m, "w1", work.RefPR, "acme/api#12", work.Done, time.Now().Add(time.Hour), work.AudienceOperator, nil)
+	if err := m.Write(fact("api", "acme/api#12 is waiting for review.")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.As(TheOperator).Recent(context.Background(), 5)
+	if err != nil || len(got) == 0 || !strings.HasPrefix(got[len(got)-1].Content, "[Now, from KARMAX's own record") {
+		t.Fatalf("a list of memories carries the line too: %+v %v", got, err)
+	}
+	src := m.withLive(context.Background(), TheOperator, []SearchResult{{Entry: got[len(got)-1]}})
+	if strings.Count(src[0].Entry.Content, "[Now") != 1 {
+		t.Fatalf("a memory that has its line gets no second one: %q", src[0].Entry.Content)
 	}
 }
 

@@ -93,6 +93,7 @@ func (t *memSearchTool) Execute(ctx context.Context, in map[string]any) (tools.T
 	q, _ := in["query"].(string)
 	limit := intOr(in["limit"], 12)
 	opts := t.opts(ctx, in)
+	ctx = memory.WithLiveRead(ctx) // one read across the tiers (KARMAX_MEMORY_LIVE)
 
 	managers := t.searchIn(ctx)
 	var sb strings.Builder

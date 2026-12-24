@@ -90,13 +90,18 @@ func (r Reader) Ask(ctx context.Context, question string, topK int) (Answered, e
 	} else if old { // the caller searches itself, which tells what is outdated
 		return Answered{}, fmt.Errorf("%w that knows what is outdated", ErrNoAgent)
 	}
+	got.Sources = r.m.withLive(ctx, r.who, got.Sources)
 	return got, nil
 }
 
 // Recent, Survey and Older list memories: the newest last, the cheap listing
 // of paths and summaries, and those not updated since a time.
 func (r Reader) Recent(ctx context.Context, n int) ([]MemoryEntry, error) {
-	return r.listed(ctx, "recent", func() ([]MemoryEntry, error) { return r.m.recent(n) })
+	got, err := r.listed(ctx, "recent", func() ([]MemoryEntry, error) { return r.m.recent(n) })
+	if err == nil {
+		got = r.m.listedLive(ctx, r.who, got)
+	}
+	return got, err
 }
 
 func (r Reader) Survey(ctx context.Context, limit int) ([]MemoryEntry, error) {

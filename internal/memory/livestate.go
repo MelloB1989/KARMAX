@@ -23,6 +23,8 @@ package memory
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -30,6 +32,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -52,6 +55,12 @@ const (
 	liveLinesMost       = 6
 	liveLineChars       = 240
 	liveCharsMost       = 1000
+)
+
+// How the added lines begin, so a memory read twice gets them once.
+const (
+	liveNowMark  = "[Now, from KARMAX's own record, newer than the memory below:"
+	liveAsOfMark = "[That was so as of"
 )
 
 type readersKey struct{}
@@ -107,22 +116,48 @@ type liveRead struct {
 	who     Asker
 	readers []string
 	loc     *time.Location
-	seen    map[string]bool
-	lines   int
-	chars   int
+	*liveBudget
+}
+
+// liveBudget is what one read may still add, shared by every search and list
+// of that read: WithLiveRead.
+type liveBudget struct {
+	mu    sync.Mutex
+	seen  map[string]bool
+	lines int
+	chars int
+}
+
+type liveReadKey struct{}
+
+// WithLiveRead makes everything read from memory under ctx one read: the
+// limit on added lines and characters is for all of it together, and a thing
+// gets its line once. Without it each search or list is a read of its own.
+func WithLiveRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, liveReadKey{}, &liveBudget{seen: map[string]bool{}})
+}
+
+func (m *Manager) liveRead(ctx context.Context, who Asker) *liveRead {
+	if !LiveFromEnv() || m == nil || m.db == nil {
+		return nil
+	}
+	b, _ := ctx.Value(liveReadKey{}).(*liveBudget)
+	if b == nil {
+		b = &liveBudget{seen: map[string]bool{}}
+	}
+	return &liveRead{m: m, who: who, readers: readersFrom(ctx), loc: OperatorLocation(), liveBudget: b}
 }
 
 // withLive puts the state now beside the memories in got. It changes nothing
 // while KARMAX_MEMORY_LIVE is unset.
 func (m *Manager) withLive(ctx context.Context, who Asker, got []SearchResult) []SearchResult {
-	if !LiveFromEnv() || m == nil || m.db == nil || len(got) == 0 {
+	l := m.liveRead(ctx, who)
+	if l == nil {
 		return got
 	}
-	l := &liveRead{m: m, who: who, readers: readersFrom(ctx), loc: OperatorLocation(), seen: map[string]bool{}}
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	for i := range got {
-		if l.lines >= liveLinesMost {
-			break
-		}
 		if got[i].Entry.ID == "" {
 			continue // a notice of KARMAX's own, not a memory
 		}
@@ -138,6 +173,23 @@ func (m *Manager) withLive(ctx context.Context, who Asker, got []SearchResult) [
 	return got
 }
 
+// listedLive is withLive for a list, the newest last: the newest are served
+// first.
+func (m *Manager) listedLive(ctx context.Context, who Asker, got []MemoryEntry) []MemoryEntry {
+	l := m.liveRead(ctx, who)
+	if l == nil {
+		return got
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i := len(got) - 1; i >= 0; i-- {
+		if before, after := l.linesFor(got[i]); len(before)+len(after) > 0 {
+			got[i].Content = besides(before, got[i].Content, after)
+		}
+	}
+	return got
+}
+
 func besides(before []string, text string, after []string) string {
 	parts := append(append(slices.Clone(before), text), after...)
 	return strings.Join(parts, "\n")
@@ -145,6 +197,9 @@ func besides(before []string, text string, after []string) string {
 
 // linesFor is what goes before and after one memory.
 func (l *liveRead) linesFor(e MemoryEntry) (before, after []string) {
+	if strings.Contains(e.Content, liveNowMark) || strings.Contains(e.Content, liveAsOfMark) {
+		return nil, nil // it has its lines already: read twice in one turn
+	}
 	noted := e.OccurredAt
 	if noted.IsZero() {
 		noted = e.CreatedAt
@@ -157,7 +212,10 @@ func (l *liveRead) linesFor(e MemoryEntry) (before, after []string) {
 		}
 		l.seen[t.kind+" "+t.key] = true
 		if t.kind != "measure" {
-			now, known := l.state(t)
+			now, known, hidden := l.state(t)
+			if hidden {
+				continue // neither its state nor a tool to look it up
+			}
 			if known && now.since.After(noted) {
 				if line, ok := l.take(l.stateLine(now)); ok {
 					before = append(before, line)
@@ -166,6 +224,11 @@ func (l *liveRead) linesFor(e MemoryEntry) (before, after []string) {
 			}
 			if !known && t.kind != work.RefPR {
 				continue // a key nobody knows the source of
+			}
+			if !known && !l.who.Operator {
+				// A PR the record does not know may be a private repo's:
+				// only the operator is pointed at a tool for it.
+				t.system = ""
 			}
 			if known {
 				t.system = now.system
@@ -204,7 +267,7 @@ func (l *liveRead) when(t time.Time) string {
 }
 
 func (l *liveRead) stateLine(s stateNow) string {
-	line := fmt.Sprintf("[Now, from KARMAX's own record, newer than the memory below: %s is %s since %s", s.name, s.status, l.when(s.since))
+	line := fmt.Sprintf(liveNowMark+" %s is %s since %s", s.name, s.status, l.when(s.since))
 	if s.what != "" {
 		line += fmt.Sprintf(", from event %q (%s)", s.what, s.event)
 	}
@@ -212,7 +275,7 @@ func (l *liveRead) stateLine(s stateNow) string {
 }
 
 func (l *liveRead) asOfLine(noted time.Time, tools []string) string {
-	line := fmt.Sprintf("[That was so as of %s; KARMAX knows nothing newer.", l.when(noted))
+	line := fmt.Sprintf(liveAsOfMark+" %s; KARMAX knows nothing newer.", l.when(noted))
 	if len(tools) > 2 {
 		tools = tools[:2]
 	}
@@ -260,7 +323,9 @@ func liveThings(e MemoryEntry) []liveThing {
 }
 
 // state is the newest the record knows about t that the asker may be told.
-func (l *liveRead) state(t liveThing) (out stateNow, known bool) {
+// hidden: the record knows t, but not as anything the asker may see; then
+// nothing at all is said of it.
+func (l *liveRead) state(t liveThing) (out stateNow, known, hidden bool) {
 	err := l.m.db.WorkRead(func(tx *store.WorkTx) error {
 		var ids []string
 		switch t.kind {
@@ -288,7 +353,9 @@ func (l *liveRead) state(t liveThing) (out stateNow, known bool) {
 			if err != nil {
 				return err
 			}
-			if ok && (!known || s.since.After(out.since)) {
+			if !ok {
+				hidden = true
+			} else if !known || s.since.After(out.since) {
 				out, known = s, true
 			}
 		}
@@ -296,9 +363,25 @@ func (l *liveRead) state(t liveThing) (out stateNow, known bool) {
 	})
 	if err != nil {
 		l.m.log.Debug("memory: live state unread: " + err.Error())
-		return stateNow{}, false
+		return stateNow{}, false, true // unread is not "nothing newer"
 	}
-	return out, known
+	if hidden {
+		// One ref may name items in several places; if any is shut to the
+		// asker, its line could speak of it.
+		return stateNow{}, false, true
+	}
+	return out, known, false
+}
+
+// workAudience is the audience key the record stores for a conversation: a
+// long one is cut and told apart by a hash, as work.short does.
+func workAudience(conversation string) string {
+	if c := strings.TrimSpace(conversation); len(c) <= 190 {
+		return c
+	} else {
+		sum := sha256.Sum256([]byte(c))
+		return strings.ToValidUTF8(c[:150], "") + "~" + hex.EncodeToString(sum[:16])
+	}
 }
 
 // itemNow reads one item, following joins, and its newest event. Nothing
@@ -318,14 +401,21 @@ func (l *liveRead) itemNow(tx *store.WorkTx, id string, t liveThing) (stateNow, 
 		}
 		id = it.JoinedInto
 	}
-	evs, err := tx.Events(it.ID, "", 1)
+	// The item's own check, apart from the note's: the operator sees all of
+	// it; anyone else only an item of their own company, and of it only
+	// what was said in their own chat, as the record's View does.
+	audience := ""
+	if !l.who.Operator {
+		if l.who.Boundary == "" || it.Boundary != l.who.Boundary || l.who.Conversation == "" {
+			return stateNow{}, false, nil
+		}
+		audience = workAudience(l.who.Conversation)
+	}
+	evs, err := tx.Events(it.ID, audience, 1)
 	if err != nil || len(evs) == 0 {
 		return stateNow{}, false, err
 	}
 	ev := evs[0]
-	if !l.who.may(Source{Audience: ev.Audience, Boundary: it.Boundary}) {
-		return stateNow{}, false, nil
-	}
 	s := stateNow{name: t.key, status: it.Status, since: time.Unix(ev.At, 0), what: ev.What, event: ev.EventID, system: t.system}
 	if !it.Status.Live() && it.ClosedAt > 0 {
 		s.since = time.Unix(it.ClosedAt, 0)
