@@ -3,14 +3,17 @@ package reflex
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/MelloB1989/karma/ai/jev"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/jevgate"
 	"go.uber.org/zap"
 )
 
@@ -32,6 +35,7 @@ func stubJev(t *testing.T, handler http.HandlerFunc) *Evaluator {
 	return &Evaluator{
 		client: client, thresholds: DefaultThresholds,
 		timeout: 2 * time.Second, log: zap.NewNop(),
+		gate: jevgate.New(nil, jevgate.Options{}),
 	}
 }
 
@@ -140,20 +144,22 @@ func TestScreenFailsOpenOnGarbage(t *testing.T) {
 
 // The breaker is what stops an outage costing one timeout per event.
 func TestBreakerStopsCallingAfterRepeatedFailures(t *testing.T) {
+	const trips = 3
 	var calls atomic.Int32
 	e := stubJev(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		http.Error(w, `{"error":{"message":"down"}}`, http.StatusInternalServerError)
 	})
 	evt := bus.NewEvent(bus.EventCommsMessage, "a", nil)
-	for i := 0; i < breakerTrip+3; i++ {
+	const tries = 3 // at one event
+	for i := 0; i < trips+3; i++ {
 		v := e.Screen(context.Background(), evt, Hint{})
 		if !v.FailedOpen {
 			t.Fatal("every one of these must fail open")
 		}
 	}
-	if got := calls.Load(); got > breakerTrip {
-		t.Errorf("made %d calls, want the breaker to stop at %d", got, breakerTrip)
+	if got := calls.Load(); got != trips*tries {
+		t.Errorf("made %d calls, want the breaker to stop at %d", got, trips*tries)
 	}
 	if !e.Stats().BreakerOpen {
 		t.Error("the breaker should read as open")
@@ -219,6 +225,27 @@ func readAll(r *http.Request) ([]byte, error) {
 		buf = append(buf, tmp[:n]...)
 		if err != nil {
 			return buf, nil
+		}
+	}
+}
+
+// Every paid call passes here, so no caller can send a secret by forgetting.
+func TestNoSecretLeavesWithAQuestion(t *testing.T) {
+	var sent []byte
+	e := stubJev(t, func(w http.ResponseWriter, r *http.Request) {
+		sent, _ = io.ReadAll(r.Body)
+		http.Error(w, "no", http.StatusBadRequest)
+	})
+	qs := jev.Questions{"asks_for_password": jev.Noul("Is DB_PASSWORD=hunter2xyz in the message?").When("it is", "it is not")}
+	_, _ = e.Ask(context.Background(), map[string]any{"text": "the lift is broken; password: swordfish", "token": "abcd"}, qs)
+	for _, s := range []string{"hunter2", "swordfish", "abcd"} {
+		if strings.Contains(string(sent), s) {
+			t.Errorf("%s was sent: %s", s, sent)
+		}
+	}
+	for _, s := range []string{"the lift is broken", "asks_for_password", "it is not", "noul"} {
+		if !strings.Contains(string(sent), s) {
+			t.Errorf("%s is lost: %s", s, sent)
 		}
 	}
 }

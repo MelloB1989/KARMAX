@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Runs the tests of a revision, on the build host.
+. "$(dirname "$(readlink -f "$0")")/common"
+check_out "$1"
+on_host "go vet ./... && go test ./..."

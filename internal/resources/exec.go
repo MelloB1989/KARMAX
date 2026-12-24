@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"strconv"
 	"time"
+
+	"github.com/MelloB1989/karmax/internal/safety"
 )
 
 // ExecRunner runs a probe in place for a local host and over ssh for the
@@ -21,13 +23,13 @@ type ExecRunner struct {
 func (r ExecRunner) Run(ctx context.Context, h Host, script string) (string, error) {
 	var cmd *exec.Cmd
 	if h.Local() {
-		cmd = exec.CommandContext(ctx, "sh", "-s")
+		cmd = safety.Command(ctx, "sh", "-s")
 	} else {
 		ct := r.ConnectTimeout
 		if ct <= 0 {
 			ct = 5 * time.Second
 		}
-		cmd = exec.CommandContext(ctx, "ssh",
+		cmd = safety.Command(ctx, "ssh",
 			"-o", "BatchMode=yes",
 			"-o", "ConnectTimeout="+strconv.Itoa(int(ct.Seconds())),
 			h.SSH, "sh", "-s")

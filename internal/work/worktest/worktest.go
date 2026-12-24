@@ -54,5 +54,11 @@ func Store(t testing.TB, path string) *store.Store {
 // Open is the record kept in st.
 func Open(t testing.TB, st *store.Store, c *Clock) *work.Engine {
 	t.Helper()
-	return work.New(st, work.Options{Mode: work.On, Claims: true, Now: c.Now})
+	return OpenAs(t, st, c, "test-install")
+}
+
+// OpenAs is Open for an install of its own, as on another machine.
+func OpenAs(t testing.TB, st *store.Store, c *Clock, install string) *work.Engine {
+	t.Helper()
+	return work.New(st, work.Options{Mode: work.On, Claims: true, Now: c.Now, Install: install})
 }

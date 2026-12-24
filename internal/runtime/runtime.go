@@ -38,6 +38,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/integrations"
+	"github.com/MelloB1989/karmax/internal/jevgate"
 	"github.com/MelloB1989/karmax/internal/mcp"
 	"github.com/MelloB1989/karmax/internal/memmerge"
 	"github.com/MelloB1989/karmax/internal/memory"
@@ -193,6 +194,9 @@ type KarmaxRuntime struct {
 	// attention decides what reaches the operator now, what waits for the
 	// end of quiet hours or a digest, and learns from how they react.
 	attention *attention.Engine
+	// mirror takes approvals and notices to the operator's chat. Nil before it
+	// is installed.
+	mirror *operatorMirror
 
 	// voice holds the voice integrations this instance can place calls through.
 	voice *voice.Registry
@@ -209,6 +213,7 @@ type KarmaxRuntime struct {
 	// screened by before anything expensive looks at it. Nil-safe — an
 	// unconfigured reflex passes every event through untouched.
 	reflex *reflex.Evaluator
+	jev    *jevgate.Gate // what every paid call of reflex passes
 
 	// policy is how KARMAX acts for the operator and when it reaches them.
 	policy policy.Policy
@@ -223,6 +228,7 @@ type KarmaxRuntime struct {
 	sourceToolsMu sync.Mutex
 	sourceTools   map[string][]tools.Tool
 
+	work     workHost      // the one record of live work (workhost.go)
 	selfcare *selfcareHost // nil unless KARMAX_SELFCHECK (selfcarehost.go)
 }
 
@@ -390,6 +396,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// CLI), so no chat is hardcoded. The optional HMAC secret must match the
 	// wacli webhook's --secret (set WHATSAPP_WEBHOOK_SECRET; empty = no verify).
 	waWebhookSecret := os.Getenv("WHATSAPP_WEBHOOK_SECRET")
+	withholdSecrets(cfg, waWebhookSecret, log)
 	var waChannel *whatsapp.WhatsAppChannel
 
 	// Channel credentials come through the integration layer, so a token can be
@@ -1255,9 +1262,8 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// System One. An error here is a misconfiguration worth refusing to start
 	// over; a missing key is not, and returns a nil evaluator that passes every
 	// event straight through.
-	rt.reflex, err = reflex.New(cfg.Reflex, log.Named("reflex"))
-	if err != nil {
-		return nil, fmt.Errorf("reflex: %w", err)
+	if err = rt.openReflex(); err != nil {
+		return nil, err
 	}
 	if rt.reflex != nil {
 		log.Info("reflex screening is on",
@@ -1318,9 +1324,10 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	// nobody has established is not a status, and one that resets on every
 	// restart is worse — it teaches people the column means nothing.
 	rt.connectors.StartProbing(ctx)
+	rt.startJev(ctx)
 	rt.startSelfcare(ctx) // before the recipes, whose versions it keeps
 	rt.startRecipes(ctx)
-	rt.startMemory(ctx, nil) // off unless switched on (memoryhost.go); nil: no judgement
+	rt.startMemory(ctx, rt.memoryDecider()) // off unless switched on (memoryhost.go)
 	rt.startAgentRouter(ctx)
 	rt.startCriticalAlertLoop(ctx)
 	rt.startAttentionSweep(ctx)
@@ -1494,6 +1501,8 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 		rt.api.SetListLoops(rt.listLoopInfos)
 		rt.api.SetLoopsChanged(rt.ReapplyRecipes)
 	}
+
+	rt.startWork(ctx) // off unless KARMAX_WORK is set
 
 	var wg sync.WaitGroup
 	errCh := make(chan error, 2)

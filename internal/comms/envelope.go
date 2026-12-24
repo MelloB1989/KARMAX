@@ -15,8 +15,12 @@ const (
 	PayloadAudience      = "audience"
 	PayloadAddressedToUs = "addressed_to_us"
 	PayloadThread        = "thread"
+	PayloadInThread      = "in_thread" // the thread is one of the channel's own, not a quoted message
 	// PayloadSenderUnverified is set when nothing vouches for the sender.
 	PayloadSenderUnverified = "sender_unverified"
+	// PayloadSenderVerified is set when the channel checked a secret or a
+	// signature. Neither key means that nobody said.
+	PayloadSenderVerified = bus.PayloadSenderVerified
 	// PayloadRevision and PayloadRevisionOf mark an edit or a deletion and
 	// name the original message; absent on a new message.
 	PayloadRevision   = "revision"
@@ -42,13 +46,18 @@ func Envelope(ch Channel, msg Message) InboundMessage {
 	if chat := strings.TrimSpace(msg.ChannelID); chat != "" {
 		conv = bus.Conversation{Channel: kind, ID: ch.ID() + "/" + chat, Person: msg.SenderID}
 	}
+	thread := msg.ThreadID
+	if thread == "" {
+		thread = msg.ReplyToID
+	}
 	return InboundMessage{
 		ID:            msg.ID,
 		Channel:       kind,
 		Account:       ch.ID(),
 		Conversation:  conv,
-		Thread:        msg.ReplyToID,
-		From:          Sender{ID: msg.SenderID, Handle: msg.SenderName, Unverified: msg.SenderUnverified},
+		Thread:        thread,
+		InThread:      msg.ThreadID != "",
+		From:          Sender{ID: msg.SenderID, Handle: msg.SenderName, Unverified: msg.SenderUnverified, Verified: msg.SenderVerified},
 		Audience:      audienceOf(msg),
 		AddressedToUs: msg.AddressedToUs,
 		Text:          msg.Content,
@@ -80,9 +89,16 @@ func envelopePayload(evt bus.Event, in InboundMessage) bus.Event {
 	evt.Payload[PayloadAudience] = string(in.Audience)
 	evt.Payload[PayloadAddressedToUs] = in.AddressedToUs
 	evt.Payload[PayloadThread] = in.Thread
+	if in.InThread {
+		evt.Payload[PayloadInThread] = true
+	}
 	if in.Revision.Kind != "" && in.Revision.Kind != RevisionNew {
 		evt.Payload[PayloadRevision] = string(in.Revision.Kind)
 		evt.Payload[PayloadRevisionOf] = in.Revision.Of
+	}
+	delete(evt.Payload, PayloadSenderVerified) // only the channel says so, never the message
+	if in.From.Verified && !in.From.Unverified {
+		evt.Payload[PayloadSenderVerified] = true
 	}
 	if in.From.Unverified {
 		// Whatever the adapter's metadata claimed, an unverified sender is
@@ -107,6 +123,7 @@ func InboundFromEvent(evt bus.Event) (InboundMessage, bool) {
 		Account:       str(PayloadAccount),
 		Conversation:  conv,
 		Thread:        str(PayloadThread),
+		InThread:      p[PayloadInThread] == true,
 		Audience:      ParseAudience(str(PayloadAudience)),
 		AddressedToUs: addressed,
 		Revision:      Revision{Kind: RevisionNew},
@@ -120,7 +137,8 @@ func InboundFromEvent(evt bus.Event) (InboundMessage, bool) {
 			in.Account = str("karmax_channel_id")
 		}
 		unverified, _ := p[PayloadSenderUnverified].(bool)
-		in.From = Sender{ID: str("sender_id"), Handle: str("sender_name"), Unverified: unverified}
+		in.From = Sender{ID: str("sender_id"), Handle: str("sender_name"), Unverified: unverified,
+			Verified: !unverified && p[PayloadSenderVerified] == true}
 		in.Text = str("content")
 		switch ts := p["timestamp"].(type) {
 		case time.Time:

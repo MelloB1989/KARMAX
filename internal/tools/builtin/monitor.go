@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
 
@@ -201,7 +201,7 @@ type hookSet struct {
 func (t *WhatsAppMonitorTool) currentWebhook(ctx context.Context, wacli string) (hookSet, error) {
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	out, cmdErr := exec.CommandContext(cctx, wacli, "webhooks", "list").CombinedOutput()
+	out, cmdErr := safety.Command(cctx, wacli, "webhooks", "list").CombinedOutput()
 	if cmdErr != nil {
 		return hookSet{}, fmt.Errorf("wacli webhooks list: %v: %s", cmdErr, strings.TrimSpace(string(out)))
 	}
@@ -315,7 +315,7 @@ func (t *WhatsAppMonitorTool) executeWide(ctx context.Context, wacli, action, ch
 func (t *WhatsAppMonitorTool) resolveChat(ctx context.Context, wacli, ref string) (jid, name string, err error) {
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	out, cmdErr := exec.CommandContext(cctx, wacli, "resolve", "--kind", "chat", ref).CombinedOutput()
+	out, cmdErr := safety.Command(cctx, wacli, "resolve", "--kind", "chat", ref).CombinedOutput()
 	if cmdErr == nil {
 		var resp struct {
 			Matches []struct {
@@ -349,7 +349,7 @@ func (t *WhatsAppMonitorTool) applyWebhook(ctx context.Context, wacli string, id
 		if id == 0 {
 			continue
 		}
-		if out, err := exec.CommandContext(cctx, wacli, "webhooks", "remove", fmt.Sprintf("%d", id)).CombinedOutput(); err != nil {
+		if out, err := safety.Command(cctx, wacli, "webhooks", "remove", fmt.Sprintf("%d", id)).CombinedOutput(); err != nil {
 			return fmt.Errorf("remove webhook %d: %v: %s", id, err, strings.TrimSpace(string(out)))
 		}
 	}
@@ -381,7 +381,7 @@ func (t *WhatsAppMonitorTool) applyWebhook(ctx context.Context, wacli string, id
 	if t.Secret != "" {
 		args = append(args, "--secret", t.Secret)
 	}
-	if out, err := exec.CommandContext(cctx, wacli, args...).CombinedOutput(); err != nil {
+	if out, err := safety.Command(cctx, wacli, args...).CombinedOutput(); err != nil {
 		return fmt.Errorf("add webhook: %v: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil

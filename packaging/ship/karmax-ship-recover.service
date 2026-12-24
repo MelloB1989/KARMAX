@@ -1,0 +1,19 @@
+[Unit]
+Description=Put the old KARMAX binary back if the power went while a new one was tried
+Documentation=https://github.com/MelloB1989/KARMAX/tree/main/packaging/ship
+# After, and not before: recover stops and starts that service itself.
+After=karmax.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/karmax/ship.env
+ExecStart=%h/.local/lib/karmax-ship/karmax-ship recover
+# 7: another binary was installed by hand meanwhile, and left alone.
+SuccessExitStatus=7
+TimeoutStartSec=15min
+# It needs a handful of processes. Whatever goes wrong in a hook stays small.
+TasksMax=100
+MemoryMax=1G
+
+[Install]
+WantedBy=default.target

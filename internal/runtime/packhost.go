@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -13,7 +14,6 @@ import (
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/pack"
-	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/work"
 	"go.uber.org/zap"
@@ -32,9 +32,8 @@ import (
 const packWait = 2 * time.Second
 
 type packHost struct {
-	mu  sync.Mutex
-	rec *work.Engine
-	h   *pack.Handler
+	mu sync.Mutex
+	h  *pack.Handler
 	// told is the pack each session has, and sent the one it was given and has
 	// not answered to yet.
 	told map[string]toldPack
@@ -55,20 +54,6 @@ type toldPack struct {
 // the whole pack again.
 const maxTold = 200
 
-// workRecord is the record of live work, nil while KARMAX_WORK is off.
-func (rt *KarmaxRuntime) workRecord() *work.Engine {
-	mode := work.ModeFromEnv()
-	if mode == work.Off || rt.store == nil {
-		return nil
-	}
-	rt.packs.mu.Lock()
-	defer rt.packs.mu.Unlock()
-	if rt.packs.rec == nil {
-		rt.packs.rec = work.New(rt.store, work.Options{Mode: mode, Claims: work.ClaimsFromEnv(), Filter: safety.Mask, Log: rt.log})
-	}
-	return rt.packs.rec
-}
-
 // packsOn: in shadow the record is kept and nobody is told of it.
 func packsOn() bool { return pack.FromEnv() && work.ModeFromEnv() == work.On }
 
@@ -78,9 +63,6 @@ func (rt *KarmaxRuntime) packHandler() *pack.Handler {
 		return nil
 	}
 	rec := rt.workRecord()
-	if rec == nil {
-		return nil
-	}
 	rt.packs.mu.Lock()
 	defer rt.packs.mu.Unlock()
 	if rt.packs.h == nil {
@@ -97,8 +79,7 @@ func (rt *KarmaxRuntime) packHandler() *pack.Handler {
 // serveWork wires the API to the record of live work, and the two routes for
 // packs. They answer "off" while packs are.
 func (rt *KarmaxRuntime) serveWork() {
-	rec := rt.workRecord()
-	if rt.api == nil || rec == nil {
+	if rt.api == nil || rt.store == nil || work.ModeFromEnv() == work.Off {
 		return
 	}
 	route := func(serve func(*pack.Handler) http.HandlerFunc) http.HandlerFunc {
@@ -110,7 +91,7 @@ func (rt *KarmaxRuntime) serveWork() {
 			serve(h)(w, r)
 		}
 	}
-	rt.api.SetWork(rec)
+	rt.api.SetWork(rt.workRecord())
 	rt.api.SetWorkPack(route(func(h *pack.Handler) http.HandlerFunc { return h.ServePack }))
 	rt.api.SetWorkRecall(route(func(h *pack.Handler) http.HandlerFunc { return h.ServeRecall }))
 }
@@ -209,7 +190,12 @@ func (rt *KarmaxRuntime) transcriptOf(session string) string {
 // not, or when that was only a judgement: a task is not told a guess is its work.
 func (rt *KarmaxRuntime) itemOf(request string) (item string) {
 	err := rt.store.WorkRead(func(w *store.WorkTx) error {
-		row, ok, err := w.Event(request)
+		// An account's event may be on record under another id than the bus's.
+		event, err := w.RoutedAs(request)
+		if err != nil {
+			return err
+		}
+		row, ok, err := w.Event(cmp.Or(event, request))
 		if ok && work.How(row.How) != work.Judged {
 			item = row.ItemID
 		}

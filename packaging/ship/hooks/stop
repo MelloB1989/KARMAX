@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Stops the service.
+. "$(dirname "$(readlink -f "$0")")/common"
+exec systemctl --user stop "$unit"

@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"github.com/MelloB1989/karmax/internal/jevgate"
 
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
 
@@ -39,6 +40,7 @@ const Version = "0.2.0"
 // Server is the HTTP API the KARMAX phone app talks to. It binds to 0.0.0.0 so
 // it is reachable over both the LAN and Tailscale.
 type Server struct {
+	jev   func(days int) (jevgate.Status, error) // jev.go
 	addr  string
 	port  int
 	token string
@@ -286,6 +288,7 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 	srv.registerDeviceRoutes(mux)
 	srv.registerAskRoutes(mux)
 	srv.registerWorkRoutes(mux)
+	mux.HandleFunc("GET /api/jev", srv.auth(srv.handleJev))
 
 	srv.httpSrv = &http.Server{
 		Addr:              addr,
@@ -602,6 +605,9 @@ func (s *Server) handlePushRegister(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleProposals(w http.ResponseWriter, r *http.Request) {
 	status := r.URL.Query().Get("status")
 	limit := 50
+	if status == "pending" {
+		limit = 10000 // what waits for an answer has to be there to be answered
+	}
 	if l := r.URL.Query().Get("limit"); l != "" {
 		if n, err := strconv.Atoi(l); err == nil && n > 0 {
 			limit = n
@@ -647,6 +653,10 @@ func (s *Server) handleProposalDecision(w http.ResponseWriter, r *http.Request) 
 
 	if req.Decision != "approve" && req.Decision != "reject" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "decision must be 'approve' or 'reject'"})
+		return
+	}
+	if p.Kind == WorkProposal && req.Decision == "approve" {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": ErrOwnChatOnly.Error()})
 		return
 	}
 	if _, isDevice := deviceFromContext(r.Context()); isDevice {
@@ -729,6 +739,9 @@ func (s *Server) DecideProposal(id, decision, note, by string) error {
 	}
 	if decision != "approve" && decision != "reject" {
 		return errors.New("decision must be 'approve' or 'reject'")
+	}
+	if p.Kind == WorkProposal && decision == "approve" {
+		return ErrOwnChatOnly
 	}
 	// Nothing to carry it out: left pending rather than approved and stuck.
 	if decision == "approve" && !s.canRunApproval() {

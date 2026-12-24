@@ -3,13 +3,18 @@ package work
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
 )
 
-const maxNote = 2000
+const (
+	maxNote     = 2000
+	maxNoteLife = 5 * 366 * 24 * time.Hour // a year past 9999 has no JSON
+)
 
 func (e *Engine) AddNote(ctx context.Context, n Note) (out Note, err error) {
 	n.Text = strings.TrimSpace(n.Text)
@@ -26,6 +31,7 @@ func (e *Engine) AddNote(ctx context.Context, n Note) (out Note, err error) {
 		if out.ExpiresAt <= t.now.Unix() {
 			return fmt.Errorf("%w: a note needs an expiry in the future", ErrInvalid)
 		}
+		out.ExpiresAt = min(out.ExpiresAt, expiry(t.now.Unix(), maxNoteLife))
 		if out.Item != "" {
 			it, err := t.current(out.Item)
 			if err != nil {
@@ -41,7 +47,7 @@ func (e *Engine) AddNote(ctx context.Context, n Note) (out Note, err error) {
 				return err
 			}
 		}
-		if out.Audience == "" {
+		if out.Audience, out.Event = short(out.Audience), short(out.Event); out.Audience == "" {
 			out.Audience = AudienceOperator
 		}
 		out.ID, out.Rev, out.CreatedAt = newID("n_", t.now), 0, t.now.Unix()
@@ -63,7 +69,16 @@ func (t *tx) putNote(n *Note) error {
 		Rev: n.Rev, CreatedAt: n.CreatedAt, ExpiresAt: n.ExpiresAt, Doc: string(doc)}, was); err != nil {
 		return err
 	}
-	return t.queue(noteKey(n.Boundary, n.ID), n.Boundary, n.Rev, n.WriteID, string(doc), n.ExpiresAt, expiry(n.ExpiresAt, noteKept))
+	// A note goes with its item.
+	until := n.ExpiresAt
+	if n.Item != "" {
+		if it, err := t.item(n.Item); err == nil && it.PurgeAfter > 0 {
+			until = min(until, it.PurgeAfter)
+		} else if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+	}
+	return t.queue(noteKey(n.Boundary, n.ID), n.Boundary, n.Rev, n.WriteID, string(doc), until, expiry(until, noteKept))
 }
 
 func (t *tx) endNote(r store.WorkNoteRow) error {
@@ -104,7 +119,7 @@ func (e *Engine) Notes(ctx context.Context, q NoteQuery) (out []Note, err error)
 	if q.Item == "" && q.Boundary == "" {
 		return nil, fmt.Errorf("%w: notes need an item or a boundary", ErrInvalid)
 	}
-	if q.Audience == AudienceOperator {
+	if q.Audience = short(q.Audience); q.Audience == AudienceOperator {
 		q.Audience = ""
 	}
 	if q.Limit <= 0 {
@@ -156,7 +171,7 @@ func (e *Engine) AddReceipt(ctx context.Context, r Receipt) error {
 		if at == 0 {
 			at = t.now.Unix()
 		}
-		return t.WorkTx.AddReceipt(store.WorkReceiptRow{ID: newID("rc_", t.now), Session: r.Session, ItemID: r.Item, Hash: r.Hash, State: r.State, At: at})
+		return t.WorkTx.AddReceipt(store.WorkReceiptRow{ID: newID("rc_", t.now), Session: short(r.Session), ItemID: r.Item, Hash: r.Hash, State: r.State, At: at})
 	})
 }
 
@@ -166,7 +181,7 @@ func (e *Engine) Receipts(ctx context.Context, session string, limit int) (out [
 	}
 	out = []Receipt{}
 	err = e.read(ctx, func(t *tx) error {
-		rows, err := t.WorkTx.Receipts(session, limit)
+		rows, err := t.WorkTx.Receipts(short(session), limit)
 		for _, r := range rows {
 			out = append(out, Receipt{Session: r.Session, Item: r.ItemID, Hash: r.Hash, State: r.State, At: r.At})
 		}

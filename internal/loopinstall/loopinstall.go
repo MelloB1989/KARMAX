@@ -4,12 +4,14 @@
 package loopinstall
 
 import (
+	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/MelloB1989/karmax/internal/safety"
 )
 
 // DataDir is KARMAX's data directory (state + disabled-loops list). Honors
@@ -76,7 +78,7 @@ func SetLoopDisabled(name string, disabled bool) error {
 // run executes a command, returning its combined output on failure so the
 // caller can say what went wrong rather than that something did.
 func run(dir, name string, args ...string) (string, error) {
-	cmd := exec.Command(name, args...)
+	cmd := safety.Command(context.Background(), name, args...)
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err

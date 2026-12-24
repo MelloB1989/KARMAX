@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
 
@@ -91,7 +92,7 @@ func (t *GogTool) Execute(ctx context.Context, input map[string]any) (tools.Tool
 	runCtx, cancel := context.WithTimeout(ctx, gogTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(runCtx, t.bin(), full...)
+	cmd := safety.Command(runCtx, t.bin(), full...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()

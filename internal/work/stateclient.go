@@ -68,6 +68,9 @@ var (
 	ErrStateMissing = errors.New("work: GitLoom has no such state row")
 	// ErrStateOld: this GitLoom has no /v1/state.
 	ErrStateOld = errors.New("work: this GitLoom has no state table")
+	// ErrStateConfig: GitLoom refuses the namespace, so every row alike. The
+	// copy waits, as in an outage, for the setting to be put right.
+	ErrStateConfig = errors.New("work: GitLoom does not accept the state namespace; check its setting")
 )
 
 // StateConflict: the row is not at the version named. Current is nil when
@@ -149,7 +152,13 @@ func (c *httpState) do(ctx context.Context, method, path string, q url.Values, b
 		}
 		return &StateConflict{Current: e.Current}
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
-		return &StateRefused{Status: res.StatusCode, Code: code}
+		switch code {
+		case "invalid_namespace":
+			return ErrStateConfig
+		case "": // not GitLoom's answer: something between here and there
+		default:
+			return &StateRefused{Status: res.StatusCode, Code: code}
+		}
 	}
 	return fmt.Errorf("work: GitLoom answered %d %s", res.StatusCode, e.Error.Code)
 }
@@ -172,6 +181,11 @@ func (c *httpState) Put(ctx context.Context, key string, ifVersion int64, p Stat
 		err = errors.New("work: GitLoom's answer has no version")
 	}
 	return out.Version, err
+}
+
+func (c *httpState) Get(ctx context.Context, key string) (out StateRemote, err error) {
+	err = c.do(ctx, http.MethodGet, "/v1/state/"+url.PathEscape(key), url.Values{}, nil, &out)
+	return
 }
 
 func (c *httpState) List(ctx context.Context, prefix, after string, limit int) ([]StateRemote, string, error) {
