@@ -138,6 +138,9 @@ func TestEverySendGoesThroughTheGuard(t *testing.T) {
 // repeat its words on purpose (a reminder, a case update).
 var threadPosters = map[string]bool{"PostThread": true, "PostThreadID": true, "postToCase": true}
 
+// keyers are helpers that key a send (they call comms.WithSendKey).
+var keyers = map[string]bool{"caseSendCtx": true}
+
 // unkeyedThreadPosts are thread posts allowed without comms.WithSendKey in
 // the same function, each with why.
 var unkeyedThreadPosts = map[string]string{
@@ -179,6 +182,9 @@ func TestEveryThreadPostIsKeyed(t *testing.T) {
 				if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
 					keyed = keyed || sel.Sel.Name == "WithSendKey"
 					posts = posts || threadPosters[sel.Sel.Name]
+				}
+				if id, ok := call.Fun.(*ast.Ident); ok && keyers[id.Name] {
+					keyed = true
 				}
 				return true
 			})
