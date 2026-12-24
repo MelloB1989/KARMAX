@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -132,5 +133,63 @@ func TestFirstWords(t *testing.T) {
 		if got := firstWords(in, 8); got != want {
 			t.Errorf("firstWords(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// What a failed turn did, asked directly. A failure that says nothing of its
+// tools may have acted; a send recorded in the very millisecond the turn began
+// is the turn's.
+func TestWhatItDidAtItsEdges(t *testing.T) {
+	r := laneAgent(t, "0s", nil)
+	l := r.a.laneSet()
+	started := time.UnixMilli(r.clock.Now().UnixMilli())
+	b := &turnBatch{id: "edge-turn"}
+
+	if did, acted := l.whatItDid(b, started, nil, errors.New("no word of its tools")); !acted || did != nil {
+		t.Errorf("a failure that says nothing of its tools: acted %v, did %+v", acted, did)
+	}
+
+	if err := r.st.BeginTurnSend(store.TurnSend{ID: "edge-send", BatchID: b.id, ChannelID: "wa", Chat: "a-client", Content: "sent as it began", CreatedAt: started}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.EndTurnSend("edge-send", true); err != nil {
+		t.Fatal(err)
+	}
+	did, acted := l.whatItDid(b, started, nil, &turnFailure{err: errors.New("down")})
+	if !acted || did == nil || len(did.Sent) != 1 {
+		t.Errorf("a send in the turn's first millisecond: acted %v, did %+v", acted, did)
+	}
+}
+
+// One reply to a chat that sent several of the turn's messages cannot be told
+// to answer each: all of them are named. A chat's single message, replied to,
+// is not.
+func TestOneReplyDoesNotAnswerSeveralMessages(t *testing.T) {
+	var h heard
+	r := laneAgent(t, "0s", h.listen)
+	r.a.SetHarnessBrain(NewHarnessBrain(r.session, "k", "agent", &brainFunc{f: func(p string) (string, []karmahelper.ToolCallRecord, error) {
+		_ = r.a.commsSend("wa", operatorChat, "an answer to one of them")
+		return "", nil, errors.New("all models failed")
+	}}))
+	release := r.busyWith()
+	evs := []bus.Event{says(operatorChat, "first of mine"), says(operatorChat, "second of mine"), says(operatorChat, "third of mine")}
+	r.send(evs...)
+	r.waitScreened(len(evs))
+	r.failOn("of mine")
+	release()
+	eventually(t, "all closed", func() bool { return r.statuses(evs)[store.TurnFailed] == len(evs) })
+	r.waitIdle()
+	said := h.all()
+	if len(said) != 1 {
+		t.Fatalf("told %q", said)
+	}
+	for _, w := range []string{"first of mine", "second of mine", "third of mine"} {
+		if !strings.Contains(said[0], w) {
+			t.Errorf("%q is not named:\n%s", w, said[0])
+		}
+	}
+	d := &turnDid{Sent: []store.TurnSend{{Chat: "a-client", Status: store.SendSent}}}
+	if left := r.a.unanswered([]bus.Event{says("a-client", "just this"), says(operatorChat, "and this")}, d); len(left) != 1 || !strings.Contains(left[0], "and this") {
+		t.Errorf("left: %q", left)
 	}
 }

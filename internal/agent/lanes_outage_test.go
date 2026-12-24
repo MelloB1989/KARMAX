@@ -439,3 +439,116 @@ func TestAFailedTurnNobodyCanVouchForSaysSo(t *testing.T) {
 		t.Fatalf("%d turns", n)
 	}
 }
+
+// Turns fail while the model answers, and then the model stops answering too:
+// one outage, told once, and its end told once.
+func TestAnOutageThatChangesItsCauseIsToldOnce(t *testing.T) {
+	var h heard
+	r := laneAgent(t, "0s", h.listen)
+	r.failOn("boom")
+	var evs []bus.Event
+	for i := range laneLoneFails + 2 {
+		e := posted(fmt.Sprintf("room%d", i), fmt.Sprintf("boom %d", i))
+		evs = append(evs, e)
+		r.send(e)
+	}
+	r.waitOut(true)
+	eventually(t, "it is told", func() bool { return len(h.all()) == 1 })
+
+	// The next probe answers, so a turn is tried; it fails, and the probe it
+	// makes then does not answer: now it is the model.
+	probes := 0
+	r.session.mu.Lock()
+	r.session.fail = func(p string) error {
+		if p != laneProbePrompt {
+			return errors.New("cannot take this")
+		}
+		probes++
+		if probes == 1 {
+			return nil
+		}
+		return errors.New("model unavailable")
+	}
+	r.session.mu.Unlock()
+	late := posted("room-late", "boom late")
+	r.send(late)
+	for range 5 {
+		r.askedAgain()
+	}
+	r.waitOut(true)
+	if got := h.all(); len(got) != 1 {
+		t.Fatalf("one outage was told as %d: %q", len(got), got)
+	}
+	r.recovered()
+	r.askedAgain()
+	r.waitOut(false)
+	eventually(t, "its end is told", func() bool { return len(h.all()) == 2 })
+	if got := h.all(); !strings.Contains(got[1], "works again") {
+		t.Fatalf("told %q", got)
+	}
+}
+
+// The end of an outage nobody was told of is not told either; and of what
+// failed in it, ten are named.
+func TestTheEndOfAnOutageIsToldOnlyWhenItsStartWas(t *testing.T) {
+	var h heard
+	r := laneAgent(t, "0s", h.listen)
+	l := r.a.laneSet()
+	failed := make([]string, 300)
+	for i := range failed {
+		failed[i] = fmt.Sprintf("failed thing %03d", i)
+	}
+	l.mu.Lock()
+	l.out = &outage{Since: r.clock.Now(), Why: "model unavailable", Failed: failed}
+	l.mu.Unlock()
+	l.back()
+	if got := h.all(); len(got) != 0 {
+		t.Fatalf("an outage never told was told over: %q", got)
+	}
+	l.mu.Lock()
+	l.out = &outage{Since: r.clock.Now(), Why: "model unavailable", Told: true, Failed: failed}
+	l.mu.Unlock()
+	l.back()
+	got := h.all()
+	if len(got) != 1 || !strings.Contains(got[0], "300 of them") || strings.Count(got[0], "failed thing") != 10 {
+		t.Fatalf("told %q", got)
+	}
+}
+
+// An outage that ended is over for the next process too.
+func TestAnOutageThatEndedStaysEnded(t *testing.T) {
+	var h heard
+	r := laneAgent(t, "0s", h.listen)
+	r.failOn("")
+	r.send(says(operatorChat, "hello"))
+	r.waitOut(true)
+	r.recovered()
+	r.askedAgain()
+	r.waitOut(false)
+	r.waitIdle()
+	r.rebootStopped()
+	l := r.a.laneSet()
+	l.mu.Lock()
+	out := l.out
+	l.mu.Unlock()
+	if out != nil {
+		t.Fatalf("the next process thinks the model is down: %+v", out)
+	}
+}
+
+// What waits is counted by chat: the six with most by name, the rest together.
+func TestWhatWaitsNamesSixChatsAndCountsTheRest(t *testing.T) {
+	r := laneAgent(t, "0s", nil)
+	var ws []*waiting
+	for i := range 9 {
+		for range 9 - i {
+			e := says(fmt.Sprintf("room%d", i), "hello")
+			e.Payload["sender_name"] = fmt.Sprintf("Person %d", i)
+			ws = append(ws, &waiting{evt: e})
+		}
+	}
+	got := r.a.whatWaits(ws)
+	if !strings.Contains(got, "45 messages are waiting") || !strings.Contains(got, "6 from 3 other places") || strings.Contains(got, "Person 6") {
+		t.Fatalf("%s", got)
+	}
+}
