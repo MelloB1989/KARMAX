@@ -51,12 +51,13 @@ func (*wacliProvider) SendChannel(t *testing.T) (comms.Channel, func() int) {
 	}
 }
 
-// wacli's own store being busy is a passing refusal: the send was not made,
-// and it is tried again shortly, not given up for good.
-func TestABusyWacliStoreIsRetried(t *testing.T) {
+// wacli's store being busy can come after WhatsApp took the message (wacli
+// stores it after sending), so the outcome is unknown: neither retried nor
+// given up.
+func TestABusyWacliStoreIsAnUnknownOutcome(t *testing.T) {
 	err := sendFailure(context.Background(), "send", "database is locked", errors.New("exit status 1"))
 	var limited comms.ErrRateLimited
-	if !errors.As(err, &limited) || errors.Is(err, comms.ErrRejected) {
-		t.Fatalf("got %v, want ErrRateLimited, not ErrRejected", err)
+	if !errors.Is(err, comms.ErrUnknownOutcome) || errors.As(err, &limited) || errors.Is(err, comms.ErrRejected) {
+		t.Fatalf("got %v, want ErrUnknownOutcome only", err)
 	}
 }

@@ -822,9 +822,6 @@ const bridgeRetryAfter = 30 * time.Second
 // ErrUnknownOutcome, never to be sent again blindly. A bridge not connected to
 // WhatsApp sent nothing: ErrRateLimited, try later. Anything wacli refused in
 // its own words: ErrRejected.
-// lockedRetryAfter is how long to wait when wacli's store was busy.
-const lockedRetryAfter = 5 * time.Second
-
 func sendFailure(ctx context.Context, what, reason string, err error) error {
 	switch {
 	case ctx.Err() != nil:
@@ -832,9 +829,9 @@ func sendFailure(ctx context.Context, what, reason string, err error) error {
 	case bridgeNotReady(reason):
 		return fmt.Errorf("%s: %s: %w", what, reason, comms.ErrRateLimited{After: bridgeRetryAfter})
 	case strings.Contains(strings.ToLower(reason), "database is locked"):
-		// wacli's own store was busy: the send was not made, and the same
-		// send shortly after goes through.
-		return fmt.Errorf("%s: %s: %w", what, reason, comms.ErrRateLimited{After: lockedRetryAfter})
+		// wacli's own store was busy, which can be after WhatsApp took the
+		// message (wacli stores it after sending): whether it went is unknown.
+		return fmt.Errorf("%s: %s: %w: %w", what, reason, comms.ErrUnknownOutcome, err)
 	case reason != "":
 		return fmt.Errorf("%s: %s: %w", what, reason, comms.ErrRejected)
 	}
