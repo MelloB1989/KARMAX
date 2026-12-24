@@ -108,6 +108,18 @@ func ChildEnv() []string {
 	})
 }
 
+// NoToken is for a session that is given no token of its own. The karmax
+// command reads the operator's from a file when the variable is not set, and
+// leaves one alone that is set to nothing. Strict only, and not when the
+// operator lets the variable through by name.
+func NoToken() []string {
+	const name = "KARMAX_API_TOKEN"
+	if !strict() || slices.Contains(passed(), name) {
+		return nil
+	}
+	return []string{name + "="}
+}
+
 // Command is exec.CommandContext with ChildEnv.
 func Command(ctx context.Context, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, args...)
