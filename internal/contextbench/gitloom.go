@@ -170,7 +170,8 @@ func (w *World) said() (out []Fact) {
 	rows, _ := w.Store.FactValues(benchAgent)
 	for _, r := range rows {
 		var e memory.MemoryEntry
-		if json.Unmarshal([]byte(r.Entry), &e) == nil {
+		// One that ends may be over in the store before it can be found.
+		if json.Unmarshal([]byte(r.Entry), &e) == nil && e.ExpiresAt == nil {
 			first, _, _ := strings.Cut(e.Content, "\n")
 			out = append(out, Fact{ID: r.Path, Text: first})
 		}
