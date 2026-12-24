@@ -54,6 +54,9 @@ func renderStatus(res map[string]any) string {
 	if w := asStr(res["memory_writes"]); w != "" {
 		fmt.Fprintf(&b, "\nmemory writes: %s\n", oneLineStr(w))
 	}
+	if w := asStr(res["memory_marks"]); w != "" {
+		fmt.Fprintf(&b, "\nmemory marks: %s\n", oneLineStr(w))
+	}
 	if c := asStr(res["memory_capture"]); c != "" {
 		fmt.Fprintf(&b, "\nmemory capture: %s\n", oneLineStr(c))
 	}

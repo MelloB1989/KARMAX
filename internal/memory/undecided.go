@@ -66,25 +66,34 @@ type away struct {
 // ask puts one decision to the model. ok is false when it is away. Only a
 // probe asks a model that did not answer last time.
 func (m *Manager) ask(ctx context.Context, f *facts, fact MemoryEntry, held []Candidate, probe bool) (d Decision, ok bool, err error) {
+	m.mu.Lock()
+	decide := m.reconcile
+	m.mu.Unlock()
+	ok, err = m.consult(ctx, f, probe, func(ctx context.Context) (err error) { d, err = decide.Reconcile(ctx, fact, held); return err })
+	return d, ok, err
+}
+
+// consult is one call of the model, whatever is asked.
+func (m *Manager) consult(ctx context.Context, f *facts, probe bool, call func(context.Context) error) (ok bool, err error) {
 	f.mu.Lock()
 	gone := f.away.fails > 0 && !probe
 	f.mu.Unlock()
 	if gone {
-		return d, false, nil
+		return false, nil
 	}
 	m.mu.Lock()
 	decide, cfg := m.reconcile, m.reconcileCfg.withDefaults()
 	m.mu.Unlock()
 	if err = errNoDecider; decide != nil {
 		dctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
-		d, err = decide.Reconcile(dctx, fact, held)
+		err = call(dctx)
 		cancel()
 	}
 	if err != nil && ctx.Err() != nil {
-		return d, false, ctx.Err() // stopped, which says nothing of the model
+		return false, ctx.Err() // stopped, which says nothing of the model
 	}
 	f.answered(ctx, err)
-	return d, err == nil, nil
+	return err == nil, nil
 }
 
 // answered notes that the model did or did not, and tells the operator once.
@@ -181,7 +190,11 @@ func (m *Manager) SettleFacts(ctx context.Context) error {
 		if wait {
 			return nil
 		}
-		if more, err := m.settleOne(ctx, f); err != nil || !more {
+		settle := m.settleOne
+		if f.Mode == FactsMark {
+			settle = m.settleMarked
+		}
+		if more, err := settle(ctx, f); err != nil || !more {
 			return err
 		}
 	}
@@ -357,23 +370,28 @@ type compared struct {
 	near []held
 }
 
+// nearby are the plain memories near a statement, and those that name what it
+// names.
+func (m *Manager) nearby(ctx context.Context, f *facts, e MemoryEntry, limit int, may func(of []Source) bool) []held {
+	near := m.near(ctx, e, limit, may)
+	if names := namedIn("", e.Content); f.off&RuleLinkBySubject == 0 && len(names) > 0 {
+		by := e
+		by.Content = strings.Join(names, " ")
+		for _, h := range m.near(ctx, by, askedLinked, may) {
+			if !slices.ContainsFunc(near, func(x held) bool { return x.path == h.path && factHash(x.fact.text()) == factHash(h.fact.text()) }) {
+				near = append(near, h)
+			}
+		}
+	}
+	return near
+}
+
 // old sets a statement against the plain memories.
 func (m *Manager) old(ctx context.Context, f *facts, e MemoryEntry, how comparing) (c compared, err error) {
 	m.mu.Lock()
 	cfg := m.reconcileCfg.withDefaults()
 	m.mu.Unlock()
-	near := m.near(ctx, e, cfg.Candidates, how.may)
-	if f.off&RuleLinkBySubject == 0 { // and those that name what it names
-		if names := namedIn("", e.Content); len(names) > 0 {
-			by := e
-			by.Content = strings.Join(names, " ")
-			for _, h := range m.near(ctx, by, askedLinked, how.may) {
-				if !slices.ContainsFunc(near, func(x held) bool { return x.path == h.path && factHash(x.fact.text()) == factHash(h.fact.text()) }) {
-					near = append(near, h)
-				}
-			}
-		}
-	}
+	near := m.nearby(ctx, f, e, cfg.Candidates, how.may)
 	near = slices.DeleteFunc(near, func(h held) bool {
 		return docKey(m.namespace, h.path) == how.but.Name && factHash(h.fact.text()) == factHash(how.but.Means)
 	})
@@ -383,7 +401,7 @@ func (m *Manager) old(ctx context.Context, f *facts, e MemoryEntry, how comparin
 	}
 	if f.off&RuleNearRepeat == 0 { // a repeat word for word is known without a model
 		for i := range near {
-			if nearSame(e.Content, near[i].fact.text()) && (!endsAsAWhole(near[i].path) || how.ends) {
+			if saysAgain(prefixRe.ReplaceAllString(e.Content, ""), near[i].fact.text()) && (!endsAsAWhole(near[i].path) || how.ends) {
 				c.same = &near[i]
 				return c, nil
 			}
@@ -423,6 +441,9 @@ func (m *Manager) old(ctx context.Context, f *facts, e MemoryEntry, how comparin
 // besides adds a plain memory beside those it is set against: one that says it
 // already is enough, and those that are no longer so are marked, never changed.
 func (m *Manager) besides(ctx context.Context, f *facts, e MemoryEntry) (Saved, error) {
+	if f.Mode == FactsMark {
+		return m.keepMarked(ctx, f, e)
+	}
 	c, err := m.old(ctx, f, e, comparing{ends: e.ExpiresAt != nil, settles: !f.outsider(e.Source), may: f.replaces(e.Source)})
 	if err != nil {
 		return Saved{}, err

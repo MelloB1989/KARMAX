@@ -150,7 +150,7 @@ func (m chatMemory) start(d chatMemoryDeps, src chatmemory.Source, tune func(*ch
 	if tune != nil {
 		tune(&cfg)
 	}
-	if memory.FactsFromEnv() != memory.FactsOff {
+	if on := memory.FactsFromEnv(); on != memory.FactsOff && on != memory.FactsMark { // mark keeps notes, which know no claims
 		cfg.Facts, cfg.Boundary = true, chatBoundary(d.Store, m.Tag, d.Log)
 	}
 	syncer := chatmemory.New(cfg, src, d.Memory, m.cursors(d.Store), sent,

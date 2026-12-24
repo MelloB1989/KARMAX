@@ -212,6 +212,7 @@ type facts struct {
 	learning sync.Mutex // one message at a time
 	mu       sync.Mutex // guards spaces and what is in them
 	spaces   map[string]*space
+	version  map[string]int64 // of the notes marks stand beside, as this process left them
 	away     away
 }
 

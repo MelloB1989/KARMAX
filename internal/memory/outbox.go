@@ -181,6 +181,10 @@ func newOutbox(db *store.Store, log *zap.Logger, accept bool, backend func(agent
 // queue keeps one change until the store shows it. was are the facts it
 // removes; an entry without content only removes.
 func (o *outbox) queue(m *Manager, kind, path string, e MemoryEntry, was []string, hist *store.MemoryHistoryRow) (string, error) {
+	return o.queueWith(m, kind, path, e, was, hist, nil)
+}
+
+func (o *outbox) queueWith(m *Manager, kind, path string, e MemoryEntry, was []string, hist *store.MemoryHistoryRow, with *store.NoteChange) (string, error) {
 	r, moot, err := o.row(m, kind, path, e, was)
 	if err != nil {
 		return "", err
@@ -190,7 +194,7 @@ func (o *outbox) queue(m *Manager, kind, path string, e MemoryEntry, was []strin
 	if later.adds() {
 		src = sourceRows(m.namespace, path, later.body(), later.entry.Source, o.now())
 	}
-	err = o.db.AddMemoryOutbox(r, moot, src, hist)
+	err = o.db.AddMemoryOutbox(r, moot, src, hist, with)
 	o.some.Store(true)
 	o.changed()
 	if err != nil {

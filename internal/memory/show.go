@@ -256,6 +256,11 @@ func (m *Manager) recallFacts(ctx context.Context, f *facts, q Query, who Asker,
 			out.Results[i].set(line, "", false)
 		}
 	}
+	if f.Mode == FactsMark {
+		if err := m.mark(out.Results, who, q.Text, q.TopK); err != nil { // the notes stand without their marks
+			f.log.Warn("memory: could not read the marks", zap.Error(err))
+		}
+	}
 	if q.TopK > 0 && len(out.Results) > q.TopK {
 		out.Results = out.Results[:q.TopK]
 	}

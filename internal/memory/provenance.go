@@ -239,6 +239,7 @@ func pruneSources(db *store.Store, log *zap.Logger, namespace, handle, doc strin
 // factsLeft prunes the sources of a document whose facts were just removed or
 // replaced.
 func (m *Manager) factsLeft(handle string) {
+	m.saidLeft(context.Background(), handle)
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()

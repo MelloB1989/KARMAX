@@ -41,6 +41,7 @@ type Candidate struct {
 	ID         string
 	Text       string
 	OccurredAt time.Time
+	Note       string // the note it is a sentence of, when that says more
 }
 
 // Decision is the decider's answer: the verdict, the candidate it is about

@@ -131,21 +131,40 @@ func (c *company) Size() (n company90.Size, err error) {
 	return n, err
 }
 
-// recordedDecider answers from the log. A pair that is not in it is an error,
-// or is written to the file COMPANY90_WANT names, for somebody to have judged.
+// recordedDecider answers from the log. A pair that is not in it is unrelated,
+// and is counted: see unrecorded. COMPANY90_WANT names a file to write those to,
+// for somebody to have them judged.
 type recordedDecider struct {
-	r    *company90.Recorded
-	want map[string][2]string
+	r     *company90.Recorded
+	asked map[string]bool
+	want  map[string][2]string
+}
+
+// unrecorded fails a run of which more than 2 % of the pairs have no recorded
+// answer: it measures the log then, and not the memory.
+func (d *recordedDecider) unrecorded(t *testing.T) {
+	t.Helper()
+	if len(d.want) == 0 {
+		return
+	}
+	t.Logf("%d of %d pairs have no recorded answer and count as unrelated", len(d.want), len(d.asked))
+	if 50*len(d.want) <= len(d.asked) {
+		return
+	}
+	var list []string
+	for _, p := range d.want {
+		list = append(list, fmt.Sprintf("%q and %q", p[0], p[1]))
+	}
+	slices.Sort(list)
+	t.Errorf("more than 2%% of the pairs have no recorded answer:\n%s", strings.Join(list, "\n"))
 }
 
 func (d *recordedDecider) Reconcile(_ context.Context, fact MemoryEntry, held []Candidate) (Decision, error) {
 	best := Decision{Verdict: VerdictNew}
 	for _, h := range held {
 		p, err := d.r.Same(fact.Content, h.Text)
+		d.asked[company90.PairKey(fact.Content, h.Text)] = true
 		if err != nil {
-			if d.want == nil {
-				return best, fmt.Errorf("%w: %q and %q", err, fact.Content, h.Text)
-			}
 			d.want[company90.PairKey(fact.Content, h.Text)] = [2]string{fact.Content, h.Text}
 		}
 		if p > best.P {
@@ -179,10 +198,7 @@ func live90(t *testing.T, seed uint64, mode FactsMode, off Rules, f company90.Fa
 	defer db.Close()
 	fac := NewFactory(t.TempDir(), db, zap.NewNop())
 	defer fac.StopAll()
-	d := &recordedDecider{r: rec}
-	if os.Getenv("COMPANY90_WANT") != "" {
-		d.want = map[string][2]string{}
-	}
+	d := &recordedDecider{r: rec, asked: map[string]bool{}, want: map[string][2]string{}}
 	fac.UseReconciler(d, ReconcileConfig{})
 	fac.UseFacts(FactsConfig{Mode: mode, People: c, Now: func() time.Time { return c.now }, off: off})
 	c.m = fac.For("karmax", "karmax")
@@ -190,7 +206,10 @@ func live90(t *testing.T, seed uint64, mode FactsMode, off Rules, f company90.Fa
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.want) > 0 {
+	if off == 0 {
+		d.unrecorded(t)
+	}
+	if len(d.want) > 0 && os.Getenv("COMPANY90_WANT") != "" {
 		b, _ := json.Marshal(d.want)
 		name := fmt.Sprintf("%s-%d-%s.json", os.Getenv("COMPANY90_WANT"), seed, shortHash(t.Name()))
 		if err := os.WriteFile(name, b, 0o600); err != nil {

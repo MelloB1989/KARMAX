@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -269,11 +270,19 @@ func (m *Manager) checkText(e *MemoryEntry) error {
 }
 
 // add files a new fact beside what is held.
-func (m *Manager) add(entry MemoryEntry) (Saved, error) {
+func (m *Manager) add(entry MemoryEntry) (Saved, error) { return m.addWith(entry, nil) }
+
+// addWith files it together with what it makes of the notes held, in one
+// transaction. Only GitLoom without the queue has none to share: there the fact
+// goes first, and what may be lost is what it says of others.
+func (m *Manager) addWith(entry MemoryEntry, with *store.NoteChange) (Saved, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	out := m.remote.queueing()
+	if with != nil && m.remote != nil {
+		out = m.remote.out
+	}
 	if err := m.appendToMarkdown(entry); err != nil {
 		if out == nil {
 			return Saved{}, fmt.Errorf("write markdown: %w", err)
@@ -299,9 +308,12 @@ func (m *Manager) add(entry MemoryEntry) (Saved, error) {
 			} else if n := m.remote.openLogPart(path); n > 1 {
 				kind, path = rowPart, logPart(path, n)
 			}
-			id, err := out.queue(m, kind, path, entry, nil, nil)
+			id, err := out.queueWith(m, kind, path, entry, nil, nil, with)
 			if err == nil {
 				return Saved{State: SaveQueued, ID: id}, nil
+			}
+			if errors.Is(err, store.ErrMarksMoved) {
+				return Saved{}, err
 			}
 			m.log.Warn("memory: could not queue a write; sending it now", zap.Error(err))
 		}
@@ -309,6 +321,12 @@ func (m *Manager) add(entry MemoryEntry) (Saved, error) {
 			return Saved{}, err
 		}
 		m.recordSource(path, entry.Content, entry.Source)
+		if with != nil {
+			with.Seen = -1
+			if err := m.db.SaveNoteChange(*with); err != nil {
+				m.log.Warn("memory: could not note what a fact makes of those held", zap.Error(err))
+			}
+		}
 		return Saved{State: SaveStored}, nil
 	}
 
@@ -317,7 +335,11 @@ func (m *Manager) add(entry MemoryEntry) (Saved, error) {
 		tags = unionTags(tags, more)
 	}
 	tagsJSON, _ := json.Marshal(tags)
-	if err := m.db.InsertMemoryEntry(store.StoredMemoryEntry{
+	var src []store.MemorySourceRow
+	if with != nil {
+		src = sourceRows(m.namespace, entry.ID, entry.Content, entry.Source, time.Now())
+	}
+	if err := m.db.AddMemoryEntry(store.StoredMemoryEntry{
 		ID:         entry.ID,
 		AgentID:    entry.AgentID,
 		Namespace:  entry.Namespace,
@@ -328,10 +350,10 @@ func (m *Manager) add(entry MemoryEntry) (Saved, error) {
 		Importance: entry.Importance,
 		Pinned:     entry.Pinned,
 		ExpiresAt:  entry.ExpiresAt,
-	}); err != nil {
+	}, src, with); err != nil {
 		return Saved{}, fmt.Errorf("insert memory entry: %w", err)
 	}
-	if !IsLoopLog(entry) {
+	if with == nil && !IsLoopLog(entry) {
 		m.recordSource(entry.ID, entry.Content, entry.Source)
 	}
 	m.dirty = true
