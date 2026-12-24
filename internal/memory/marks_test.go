@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -213,7 +214,7 @@ func TestForgettingOrUndoingBringsItBack(t *testing.T) {
 		if _, err := b.m.Correct(ctx, paths[0], "Heron stages on birch."); err != nil {
 			t.Fatal(err)
 		}
-		b.settle()
+		b.compared()
 		b.tells("alder")
 	})
 	t.Run("undo", func(t *testing.T) {
@@ -240,18 +241,34 @@ func TestForgettingOrUndoingBringsItBack(t *testing.T) {
 		b := newMarks(t)
 		at := b.clock.now()
 		b.say("m1", onAlder, at.Add(-day))
-		again := "Kite still stages release candidates on alder."
+		b.say("m0", "The gate is blue. The van is red.", at.Add(-day))
+		again := "The van is red. " + onAlder
 		if got := b.say("m2", again, at); got.State != SaveSame {
 			t.Fatalf("%+v", got)
 		}
-		if n, err := b.m.UndoMarks(ctx, "", time.Now().Add(-time.Hour)); n != 1 || err != nil {
+		if n, err := b.m.UndoMarks(ctx, "", time.Now().Add(-time.Hour)); n != 2 || err != nil {
 			t.Fatal(n, err)
 		}
 		b.settle()
-		if p, _ := b.holding("still stages"); len(p) != 1 {
+		if p, _ := b.holding(again); len(p) != 1 {
 			t.Errorf("undone, and kept in %q", p)
 		}
 	})
+}
+
+// compared sends what is queued and compares what waits.
+func (b markBench) compared() {
+	b.t.Helper()
+	b.settle()
+	for range 20 {
+		if err := b.m.SettleFacts(context.Background()); err != nil {
+			b.t.Fatal(err)
+		}
+		if rows, err := b.db.OpenSaid(b.m.namespace); err != nil || len(rows) == 0 {
+			return
+		}
+	}
+	b.t.Fatal("notes still wait to be compared")
 }
 
 // A note is kept as it is and never taken apart, and a repeat in the same words
@@ -318,28 +335,35 @@ func TestUnsureMakesNoMark(t *testing.T) {
 	}
 }
 
+// Only a note whose every sentence is held already, word for word, is not kept,
+// whatever the model says.
 func TestNothingNewIsLost(t *testing.T) {
-	const held = "Kite stages its weekly release candidates for the shop on alder in the north rack."
-	for text, lost := range map[string]bool{
-		held: true,
-		"kite stages its weekly release candidates for the shop on alder in the north rack": true,
-		strings.Replace(held, "on alder", "not on alder", 1):                                false,
-		strings.Replace(held, "north", "south", 1):                                          false,
-		strings.Replace(held, "weekly ", "", 1):                                             false,
+	const held = "Kite stages on alder. The gate is blue."
+	for text, kept := range map[string]bool{
+		"The gate is blue. Kite stages on alder.": false,
+		"The gate is BLUE!":                       false,
+		"The shop's Kite is staged on alder.":     true,
+		"Kite stages on alder. It is slow there.": true,
+		"Kite stages on alder, slowly.":           true,
+		"Kite stages on alder and birch.":         true,
 	} {
-		if got := saysAgain(text, held); got != lost {
-			t.Errorf("%q: %v", text, got)
+		b := newMarks(t)
+		at := b.clock.now()
+		b.say("m1", held, at.Add(-day))
+		s := b.say("m2", text, at)
+		if (s.State != SaveSame) != kept {
+			t.Errorf("%q: kept %v, state %s", text, !kept, s.State)
 		}
-	}
-	for text, adds := range map[string]bool{
-		"The shop's Kite candidates are staged on alder.": false,
-		"Kite does not stage on alder.":                   true,
-		"Kite stages on alder with Omar.":                 true,
-		"Kite stages on alder at 07:00.":                  true,
-		"Kite stages on alder twice.":                     true,
-	} {
-		if got := addsAnything(text, held); got != adds {
-			t.Errorf("%q adds: %v", text, got)
+		if paths, _ := b.holding(text); kept && len(paths) != 1 {
+			t.Errorf("%q is held in %v", text, paths)
+		}
+		all, err := b.m.Marks(time.Time{}, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shown := slices.ContainsFunc(all, func(m Mark) bool { return m.Kind == "same" })
+		if shown == kept {
+			t.Errorf("%q: kept %v, and among the marks %v", text, kept, shown)
 		}
 	}
 }

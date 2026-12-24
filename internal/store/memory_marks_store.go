@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"slices"
 
 	"github.com/google/uuid"
 )
@@ -17,6 +18,7 @@ var ErrMarksMoved = errors.New("store: another note was kept meanwhile")
 const (
 	MarkOutdated = "outdated" // the two sentences cannot both be so
 	MarkSame     = "same"     // the newer note says nothing new and was not kept
+	MarkEdited   = "edited"   // Old is outdated by New; one was edited since, and is to be compared again
 )
 
 // SaidRow is a note there is, and when it was said. Until is when it ends, 0
@@ -49,7 +51,8 @@ type NoteChange struct {
 	Namespace string
 	Seen      int64     // the version it was worked out from; negative is any
 	Said      []SaidRow // the later date stays
-	Marks     []MarkRow // one that is there stays as it is, undone or not
+	Marks     []MarkRow // one that is there is written again, unless undone
+	Drop      []string  // marks
 	Settled   []string  // said rows that are compared now
 	Undo      []string  // marks
 	Free      []string  // names of facts.go that say the note is over: it is told again
@@ -98,6 +101,18 @@ func saveNoteChange(q workQuerier, c *NoteChange) error {
 		if _, err := q.Exec(`INSERT OR IGNORE INTO memory_marks (`+markCols+`) VALUES (`+marks(19)+`)`,
 			r.ID, r.Namespace, r.Kind, r.Old.Doc, r.Old.Path, r.Old.Fact, r.Old.Text, r.Old.At,
 			r.New.Doc, r.New.Path, r.New.Fact, r.New.Text, r.New.At, r.P, r.Sure, r.Question, r.Entry, r.At, r.Undone); err != nil {
+			return err
+		}
+		// Its notes may have changed. One that was not kept is told again, and
+		// again not kept.
+		if _, err := q.Exec(`UPDATE memory_marks SET old_doc = ?, old_path = ?, old_fact = ?, old_text = ?, old_at = ?,
+			new_doc = ?, new_path = ?, new_fact = ?, new_text = ?, new_at = ?, entry = ?, at = ?, undone = 0 WHERE id = ? AND (undone = 0 OR kind = ?)`,
+			r.Old.Doc, r.Old.Path, r.Old.Fact, r.Old.Text, r.Old.At, r.New.Doc, r.New.Path, r.New.Fact, r.New.Text, r.New.At, r.Entry, r.At, r.ID, MarkSame); err != nil {
+			return err
+		}
+	}
+	for _, id := range c.Drop {
+		if _, err := q.Exec(`DELETE FROM memory_marks WHERE id = ?`, id); err != nil {
 			return err
 		}
 	}
@@ -230,14 +245,15 @@ func (s *Store) MarksByID(ids []string) ([]MarkRow, error) {
 	return s.marked(`id IN `+in, args...)
 }
 
-// MarksSince are a namespace's marks from a time on, the last first.
+// MarksSince are a namespace's marks from a time on, the last first, without
+// what stands in for one while an edited note waits to be compared.
 func (s *Store) MarksSince(namespace string, since int64, limit int) ([]MarkRow, error) {
-	return s.marked(`namespace = ? AND at >= ? ORDER BY at DESC, id LIMIT ?`, namespace, since, limit)
+	return s.marked(`namespace = ? AND at >= ? AND kind <> ? ORDER BY at DESC, id LIMIT ?`, namespace, since, MarkEdited, limit)
 }
 
-// CountMarks counts the marks that are not undone, by kind, those that are,
-// and the notes still to be compared.
-func (s *Store) CountMarks() (outdated, same, undone, open int, err error) {
+// CountMarks counts a namespace's marks that are not undone, by kind, those that
+// are, and the notes still to be compared.
+func (s *Store) CountMarks(namespace string) (outdated, same, undone, open int, err error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, c := range []struct {
@@ -245,16 +261,34 @@ func (s *Store) CountMarks() (outdated, same, undone, open int, err error) {
 		query string
 		args  []any
 	}{
-		{&outdated, `SELECT COUNT(*) FROM memory_marks WHERE undone = 0 AND kind = ?`, []any{MarkOutdated}},
-		{&same, `SELECT COUNT(*) FROM memory_marks WHERE undone = 0 AND kind = ?`, []any{MarkSame}},
-		{&undone, `SELECT COUNT(*) FROM memory_marks WHERE undone > 0`, nil},
-		{&open, `SELECT COUNT(*) FROM memory_said WHERE waiting > 0`, nil},
+		{&outdated, countMarks + ` AND kind = ? AND undone = 0`, []any{namespace, MarkOutdated}},
+		{&same, countMarks + ` AND kind = ? AND undone = 0`, []any{namespace, MarkSame}},
+		{&undone, countMarks + ` AND undone > 0`, []any{namespace}},
+		{&open, `SELECT COUNT(*) FROM memory_said WHERE namespace = ? AND waiting > 0`, []any{namespace}},
 	} {
 		if err := s.queryRow(c.query, c.args...).Scan(c.to); err != nil {
 			return 0, 0, 0, 0, err
 		}
 	}
 	return
+}
+
+const (
+	countMarks  = `SELECT COUNT(*) FROM memory_marks WHERE namespace = ?`
+	anyOutdated = `SELECT COUNT(*) FROM (SELECT 1 FROM memory_marks WHERE namespace = ? AND kind = ? AND undone = 0 LIMIT 1)`
+)
+
+// AnyOutdated reports a mark in a namespace that says a sentence is outdated.
+func (s *Store) AnyOutdated(namespace string) (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, kind := range []string{MarkOutdated, MarkEdited} {
+		n := 0
+		if err := s.queryRow(anyOutdated, namespace, kind).Scan(&n); err != nil || n > 0 {
+			return n > 0, err
+		}
+	}
+	return false, nil
 }
 
 // DropSaid forgets notes that are gone; what they marked holds no more.
@@ -264,6 +298,13 @@ func (s *Store) DropSaid(ids []string) error {
 	}
 	in, args := anyOf(ids)
 	return s.inTx(func(q workQuerier) error {
+		// The marks of an edit that did not happen, or was done over.
+		for _, side := range []string{"old", "new"} {
+			if _, err := q.Exec(`DELETE FROM memory_marks WHERE kind = '`+MarkEdited+`' AND `+side+`_doc IN (SELECT doc FROM memory_said WHERE id IN `+in+`)
+				AND EXISTS (SELECT 1 FROM memory_said s WHERE s.id IN `+in+` AND s.doc = `+side+`_doc AND s.fact = `+side+`_fact)`, slices.Concat(args, args)...); err != nil {
+				return err
+			}
+		}
 		_, err := q.Exec(`DELETE FROM memory_said WHERE id IN `+in, args...)
 		return err
 	})

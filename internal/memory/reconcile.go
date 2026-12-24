@@ -629,6 +629,8 @@ func (m *Manager) replace(ctx context.Context, of held, entry MemoryEntry, why s
 	m.mu.Unlock()
 	text := strings.TrimSpace(prefixRe.ReplaceAllString(entry.Content, ""))
 	past := historyRow(m.namespace, of.path, of.fact.text(), text, why, entry.Source)
+	done := m.editing(ctx, of.path, entry.Content, EventTime(entry), &of.fact, true)
+	defer func() { done(err) }()
 	defer func() {
 		if err == nil {
 			m.nowSays(of.path, text)
@@ -637,6 +639,7 @@ func (m *Manager) replace(ctx context.Context, of held, entry MemoryEntry, why s
 	if out := remote.queueing(); out != nil {
 		id, err := out.queue(m.namespace, m.agentID, rowFact, of.path, entry, []string{of.fact.text()}, past)
 		if err == nil {
+			m.saidLeft(ctx, of.path)
 			return id, nil
 		}
 		m.log.Warn("memory: could not queue a write; sending it now", zap.Error(err))

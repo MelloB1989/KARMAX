@@ -420,6 +420,7 @@ func runAudit(ctx context.Context, o auditOptions) error {
 
 	cutoff := time.Now().AddDate(0, 0, -o.StaleDays)
 	fmt.Printf("auditing memories under %v in namespace %q\n", o.Topics, ns)
+	fmt.Println(marksNotApplied)
 	fmt.Printf("%d candidates; only those not updated since %s\n\n",
 		len(candidates), cutoff.Format("2006-01-02"))
 

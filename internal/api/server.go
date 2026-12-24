@@ -2000,7 +2000,7 @@ func (s *Server) handleLoopHealth(w http.ResponseWriter, r *http.Request) {
 		} else if line := writes.Line(time.Now()); line != "" {
 			out["memory_writes"] = line
 		}
-		if line := memory.MarksLine(s.store); line != "" {
+		if line := memory.MarksLine(s.store, s.defaultNamespace()); line != "" {
 			out["memory_marks"] = line
 		}
 		if line := chatmemory.CaptureLine(s.store, time.Now()); line != "" {
