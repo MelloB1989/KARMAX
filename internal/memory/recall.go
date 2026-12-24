@@ -3,7 +3,6 @@ package memory
 import (
 	"context"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -168,7 +167,10 @@ func (m *Manager) recall(ctx context.Context, q Query, who Asker) (Recalled, err
 	f := m.rules()
 	// Others' how-tos are kept from an asker even with scopes off.
 	closed := scopes != ScopesOn && m.howtosClosed(who)
-	if scopes == ScopesOn && !who.Operator || f.on() || closed && slices.Contains(q.Tiers, skillsTier) && !who.Operator { // a question has a document for each of its values
+	// More than asked for whenever a rule may drop some: a question has a
+	// document for each of its values, and what an asker may not read is cut
+	// before the top ones are taken.
+	if scopes == ScopesOn && !who.Operator || f.on() || closed {
 		if k <= 0 {
 			k = 10
 		}

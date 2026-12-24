@@ -512,3 +512,40 @@ func TestAHowtoCarriesItsNameAndExamplesAsCues(t *testing.T) {
 		t.Errorf("tags %q lack the kind or the audience", tags)
 	}
 }
+
+// Another chat's how-to that ranks first is kept from an asker, and they still
+// get as many results as they asked for: the rule comes before the cut.
+func TestARecallCutAfterTheRulesIsFull(t *testing.T) {
+	for name, scopes := range map[string]Scoping{"off": ScopesOff, "shadow": ScopesShadow} {
+		t.Run(name, func(t *testing.T) {
+			r := howtoRig(t, recordedJudge{})
+			r.m.scopes = scopes
+			r.st.set(func() { r.st.limited = true })
+			r.howto(deployHowto(), chatSource("A"))
+			for i, text := range []string{"deploy kestrel to staging: ask Dana first", "deploy kestrel to staging only on weekdays", "deploy kestrel to staging after the tests"} {
+				// Three subjects, so three documents.
+				if _, err := r.m.Save(context.Background(), MemoryEntry{Role: "system", Content: text, Tags: []string{[]string{"dana", "weekdays", "tests"}[i]}, Source: Internal("test")}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.settle()
+			b := ChatSource("slack", "work", "B", "someone", "m2", time.Unix(1700000000, 0)).Asker()
+			got, err := r.m.Recall(context.Background(), Query{Text: "deploy kestrel to staging with make image", TopK: 2}, b) // the how-to ranks first
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, h := range got.Results {
+				if strings.Contains(h.Entry.Content, "make image") {
+					t.Fatalf("B is shown A's how-to")
+				}
+			}
+			if len(got.Results) != 2 {
+				var ids []string
+				for _, h := range got.Results {
+					ids = append(ids, h.Entry.ID)
+				}
+				t.Fatalf("%d results for TopK 2: %q", len(got.Results), ids)
+			}
+		})
+	}
+}
