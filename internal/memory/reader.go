@@ -2,7 +2,9 @@ package memory
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -68,7 +70,16 @@ func (r Reader) Ask(ctx context.Context, question string, topK int) (Answered, e
 	if r.closed() {
 		return Answered{}, ErrNoAgent
 	}
-	return r.m.answer(ctx, question, topK)
+	got, err := r.m.answer(ctx, question, topK)
+	if err != nil {
+		return got, err
+	}
+	if old, err := r.m.restsOnOld(got, r.who); err != nil {
+		return Answered{}, err
+	} else if old { // the caller searches itself, which tells what is outdated
+		return Answered{}, fmt.Errorf("%w that knows what is outdated", ErrNoAgent)
+	}
+	return got, nil
 }
 
 // Recent, Survey and Older list memories: the newest last, the cheap listing
@@ -132,7 +143,8 @@ func (r Reader) listed(ctx context.Context, what string, list func() ([]MemoryEn
 			kept, left[e.ID] = append(kept, l[0]), l[1:]
 		}
 	}
-	return f.listed(r.m, r.who, kept)
+	kept, err = f.listed(r.m, r.who, kept)
+	return r.m.markEntries(kept, r.who), err
 }
 
 // within are the plain memories of a list that the asker may read.
@@ -168,7 +180,22 @@ func (r Reader) Graph(ctx context.Context, limit int) (*Graph, error) {
 	if r.closed() {
 		return nil, ErrOperatorsOnly
 	}
-	return r.m.graph(ctx, limit)
+	g, err := r.m.graph(ctx, limit)
+	if err != nil || g == nil {
+		return g, err
+	}
+	var ids, texts []string
+	for _, n := range g.Nodes {
+		ids, texts = append(ids, n.ID, n.ID), append(texts, n.Title, n.Content)
+	}
+	for i, t := range r.m.markTexts(ids, texts, r.who) {
+		if i%2 == 0 {
+			g.Nodes[i/2].Title = t
+		} else {
+			g.Nodes[i/2].Content = t
+		}
+	}
+	return g, nil
 }
 
 // History is what the facts of a memory used to say, newest first.
@@ -187,7 +214,7 @@ func (r Reader) Rows(limit int) ([]store.StoredMemoryEntry, error) {
 	if r.closed() {
 		return nil, nil
 	}
-	return r.m.db.ListMemoryEntries(r.m.namespace, limit)
+	return r.rows(r.m.db.ListMemoryEntries(r.m.namespace, limit))
 }
 
 // FindRows are the local rows that hold a text.
@@ -195,7 +222,56 @@ func (r Reader) FindRows(text string, limit int) ([]store.StoredMemoryEntry, err
 	if r.closed() {
 		return nil, nil
 	}
-	return r.m.db.SearchMemoryEntries(r.m.namespace, text, limit)
+	return r.rows(r.m.db.SearchMemoryEntries(r.m.namespace, text, limit))
+}
+
+func (r Reader) rows(rows []store.StoredMemoryEntry, err error) ([]store.StoredMemoryEntry, error) {
+	ids, texts := make([]string, len(rows)), make([]string, len(rows))
+	for i, e := range rows {
+		ids[i], texts[i] = e.ID, e.Content
+	}
+	for i, t := range r.m.markTexts(ids, texts, r.who) {
+		rows[i].Content = t
+	}
+	return rows, err
+}
+
+// AsStored are the memories word for word, without what the marks say of them.
+// It is for upkeep that compares notes with one another, for which the newer
+// words in an older note's line would make the two look alike. Nothing that
+// tells somebody something may use it: the scan test names who does.
+func (r Reader) AsStored(ctx context.Context, limit int) ([]store.StoredMemoryEntry, error) {
+	if r.closed() {
+		return nil, nil
+	}
+	if !r.m.HasRemote() {
+		return r.m.db.ListMemoryEntries(r.m.namespace, limit)
+	}
+	all, err := r.m.survey(ctx, limit)
+	if err != nil {
+		return nil, fmt.Errorf("survey memory: %w", err)
+	}
+	out := make([]store.StoredMemoryEntry, 0, len(all))
+	for _, e := range all {
+		out = append(out, store.StoredMemoryEntry{ID: e.ID, Content: e.Content, Category: e.Category, Importance: e.Importance, Pinned: e.Pinned})
+	}
+	return out, nil
+}
+
+// nodes are index nodes with what is outdated in them marked.
+func (r Reader) nodes(nodes []store.PageIndexNode, err error) ([]store.PageIndexNode, error) {
+	var ids, texts []string
+	for _, n := range nodes { // SearchText is all three in a row, see flattenTree
+		whole := strings.TrimPrefix(n.SearchText, n.Title+" "+n.Summary+" ")
+		ids, texts = append(ids, n.NodeID, n.NodeID, n.NodeID), append(texts, n.Title, n.Summary, whole)
+	}
+	shown := r.m.markTexts(ids, texts, r.who)
+	for i := range nodes {
+		if t := shown[3*i : 3*i+3]; !slices.Equal(t, texts[3*i:3*i+3]) {
+			nodes[i].Title, nodes[i].Summary, nodes[i].SearchText = t[0], t[1], strings.Join(t, " ")
+		}
+	}
+	return nodes, err
 }
 
 // Nodes are the index's nodes that match a query.
@@ -203,7 +279,7 @@ func (r Reader) Nodes(query string, limit int) ([]store.PageIndexNode, error) {
 	if r.closed() {
 		return nil, nil
 	}
-	return r.m.db.SearchPageIndexNodes(r.m.namespace, query, limit)
+	return r.nodes(r.m.db.SearchPageIndexNodes(r.m.namespace, query, limit))
 }
 
 // NodesUnder are a node's children, and Node is one node.
@@ -211,14 +287,19 @@ func (r Reader) NodesUnder(id string) ([]store.PageIndexNode, error) {
 	if r.closed() {
 		return nil, nil
 	}
-	return r.m.db.PageIndexChildren(r.m.namespace, id)
+	return r.nodes(r.m.db.PageIndexChildren(r.m.namespace, id))
 }
 
 func (r Reader) Node(id string) (store.PageIndexNode, bool, error) {
 	if r.closed() {
 		return store.PageIndexNode{}, false, nil
 	}
-	return r.m.db.GetPageIndexNode(r.m.namespace, id)
+	n, ok, err := r.m.db.GetPageIndexNode(r.m.namespace, id)
+	if err != nil || !ok {
+		return n, ok, err
+	}
+	got, err := r.nodes([]store.PageIndexNode{n}, nil)
+	return got[0], ok, err
 }
 
 // Tree is the index as JSON, empty for none.
@@ -227,7 +308,30 @@ func (r Reader) Tree() (string, error) {
 		return "", nil
 	}
 	tree, _, err := r.m.db.LoadPageIndexTree(r.m.namespace)
-	return tree, err
+	if err != nil || tree == "" || r.m.Facts() != FactsMark {
+		return tree, err
+	}
+	var root TreeNode
+	if err := json.Unmarshal([]byte(tree), &root); err != nil {
+		return "", err
+	}
+	var ids, texts []string
+	var fields []*string
+	var walk func(n *TreeNode)
+	walk = func(n *TreeNode) {
+		for _, f := range []*string{&n.Title, &n.Summary, &n.Content} {
+			ids, texts, fields = append(ids, n.NodeID), append(texts, *f), append(fields, f)
+		}
+		for _, c := range n.Children {
+			walk(c)
+		}
+	}
+	walk(&root)
+	for i, t := range r.m.markTexts(ids, texts, r.who) {
+		*fields[i] = t
+	}
+	b, err := json.Marshal(root)
+	return string(b), err
 }
 
 // Shown reports that the fact at a handle can be read now, as an exact read

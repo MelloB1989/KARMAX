@@ -57,7 +57,8 @@ type SearchResult struct {
 	// when it was last known to be so. The content says it too.
 	AsOf time.Time `json:"as_of,omitzero"`
 
-	past bool // it is only about what was
+	past    bool     // it is only about what was
+	related []string // the memories its related lines quote, one for each
 }
 
 type TreeNode struct {

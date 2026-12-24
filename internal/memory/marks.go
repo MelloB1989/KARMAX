@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -301,7 +302,7 @@ func (m *Manager) opinion(ctx context.Context, f *facts, e MemoryEntry, near []h
 	judge, _ := m.reconcile.(Judge)
 	m.mu.Unlock()
 	text := prefixRe.ReplaceAllString(e.Content, "")
-	near = m.nearby(ctx, f, e, near, reachOf(e))
+	near = m.nearby(ctx, f, e, near, f.replaces(e.Source))
 	near = slices.DeleteFunc(near, func(h held) bool { return self != "" && h.path == self && factHash(h.fact.text()) == factHash(text) })
 	blind := m.storeAway()
 	if len(near) == 0 {
@@ -681,13 +682,18 @@ func (m *Manager) mark(results []SearchResult, who Asker, query string, top int)
 			paths[i] = PathFor(r.Entry, nil) // on its way
 		}
 	}
-	ended, err := m.endings(paths, who)
+	near := slices.Clone(paths)
+	for _, r := range results {
+		near = append(near, r.related...)
+	}
+	ended, err := m.endings(near, who)
 	if err != nil || len(ended) == 0 {
 		return err
 	}
 	by := make([]string, len(results)) // the document that took a result's place
 	for i := range results {
 		by[i] = m.markOne(&results[i], docKey(m.namespace, paths[i]), ended, query)
+		m.markRelated(&results[i], ended)
 	}
 	if top <= 0 || top > len(results) {
 		top = len(results)
@@ -725,7 +731,7 @@ func (m *Manager) markOne(r *SearchResult, doc string, ended map[sentence]ending
 				continue
 			}
 			rest = strings.Replace(rest, s, "", 1)
-			lines = append(lines, earlierUntil+e.until.In(m.rules().loc()).Format(time.DateOnly)+earlierNow+clipText(oneLine(e.now.Text), markText)+earlierWas+oneLine(words))
+			lines = append(lines, m.earlier(e, words))
 			best, by = max(best, matchScore(query, s)), e.now.Doc
 		}
 		if len(lines) == 0 {
@@ -756,6 +762,101 @@ func (m *Manager) markOne(r *SearchResult, doc string, ended map[sentence]ending
 		return ""
 	}
 	return by
+}
+
+// earlier is a sentence that is no longer so, with what is so now.
+func (m *Manager) earlier(e ending, words string) string {
+	return earlierUntil + e.until.In(m.rules().loc()).Format(time.DateOnly) + earlierNow + clipText(oneLine(e.now.Text), markText) + earlierWas + oneLine(words)
+}
+
+// markRelated shows what a result quotes of its related memories in the same
+// way.
+func (m *Manager) markRelated(r *SearchResult, ended map[sentence]ending) {
+	text, more, ok := strings.Cut(r.Entry.Content, relationMark)
+	quotes := strings.Split(more, relationMark)
+	if !ok || len(quotes) != len(r.related) {
+		return
+	}
+	changed := false
+	for i, q := range quotes {
+		for _, s := range Sentences(q) {
+			doc := docKey(m.namespace, r.related[i])
+			e, _, ok := endingOf(ended, doc, "", s)
+			if _, rest, labelled := strings.Cut(s, ": "); !ok && labelled { // "about: The shop …"
+				s = rest
+				e, _, ok = endingOf(ended, doc, "", s)
+			}
+			if ok {
+				quotes[i], changed = strings.Replace(quotes[i], s, m.earlier(e, s), 1), true
+			}
+		}
+	}
+	if changed {
+		r.set(text, strings.Join(quotes, relationMark), true)
+	}
+}
+
+// markEntries is mark for a list, which keeps its order.
+func (m *Manager) markEntries(all []MemoryEntry, who Asker) []MemoryEntry {
+	if m.Facts() != FactsMark || len(all) == 0 {
+		return all
+	}
+	results := make([]SearchResult, len(all))
+	for i, e := range all {
+		results[i].Entry = e
+	}
+	if err := m.mark(results, who, "", 1); err != nil {
+		m.log.Warn("memory: could not read the marks", zap.Error(err))
+		return all
+	}
+	out := make([]MemoryEntry, len(all))
+	for i, r := range results {
+		out[i] = r.Entry
+	}
+	return out
+}
+
+// markTexts is markEntries for other things that quote a memory: ids are the
+// memories, and texts what is shown of each.
+func (m *Manager) markTexts(ids, texts []string, who Asker) []string {
+	all := make([]MemoryEntry, len(ids))
+	for i := range ids {
+		all[i] = MemoryEntry{ID: ids[i], Content: texts[i]}
+	}
+	out := make([]string, len(ids))
+	for i, e := range m.markEntries(all, who) {
+		out[i] = e.Content
+	}
+	return out
+}
+
+// restsOnOld reports an answer of the store's own agent, which knows no marks,
+// that may be made of what is outdated.
+func (m *Manager) restsOnOld(a Answered, who Asker) (bool, error) {
+	if m.Facts() != FactsMark {
+		return false, nil
+	}
+	if len(a.Sources) == 0 { // it does not say
+		outdated, _, _, _, err := m.db.CountMarks()
+		return outdated > 0, err
+	}
+	paths := make([]string, len(a.Sources))
+	for i, s := range a.Sources {
+		paths[i], _, _ = strings.Cut(s.Entry.ID, "#")
+	}
+	ended, err := m.endings(paths, who)
+	return len(ended) > 0, err
+}
+
+var earlierRe = regexp.MustCompile(`Earlier \(until \d{4}-\d{2}-\d{2}\), now: .*? Before: `)
+
+// asWritten takes out of a text what mark put in: a caller that read a memory
+// and writes it back would else make an opinion part of the note.
+func (m *Manager) asWritten(text string) string {
+	if !strings.Contains(text, earlierUntil) || m.Facts() != FactsMark {
+		return text
+	}
+	return earlierRe.ReplaceAllString(text, "")
 }
 
 // endingOf finds a sentence as a result shows it: the store and focus may have
@@ -855,7 +956,7 @@ func (m *Manager) settleMarked(ctx context.Context, f *facts) (more bool, err er
 	m.mu.Lock()
 	cfg := m.reconcileCfg.withDefaults()
 	m.mu.Unlock()
-	j, err := m.opinion(ctx, f, e, m.near(ctx, e, 2*cfg.Candidates, reachOf(e)), e.OccurredAt, n.Path, true)
+	j, err := m.opinion(ctx, f, e, m.near(ctx, e, 2*cfg.Candidates, f.replaces(e.Source)), e.OccurredAt, n.Path, true)
 	if err != nil || j.open {
 		return false, err
 	}

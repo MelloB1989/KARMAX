@@ -143,6 +143,17 @@ func (e *everyday) decide(_ context.Context, state any, qs loopkit.Questions) (*
 	_ = json.Unmarshal(all["facts"], &facts)
 	words := func(s string) string { return strings.Join(strings.Fields(s)[:min(3, len(strings.Fields(s)))], " ") }
 	out := &loopkit.Decision{Answers: map[string]loopkit.Answer{}}
+	if _, ok := qs["pair"]; ok { // the second question of a mark: can both be so?
+		var a, b string
+		_ = json.Unmarshal(all["sentence_a"], &a)
+		_ = json.Unmarshal(all["sentence_b"], &b)
+		pick := "both"
+		if a != b && words(a) == words(b) {
+			pick = "one"
+		}
+		out.Answers["pair"] = loopkit.Answer{Choice: pick, Probabilities: map[string]float64{pick: 0.95}}
+		return out, nil
+	}
 	for name := range qs {
 		pick := "keep"
 		switch h, isHeld := held["held_"+name]; {
