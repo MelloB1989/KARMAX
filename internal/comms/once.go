@@ -45,7 +45,27 @@ type Outgoing struct {
 	// Check, when set, asks the provider whether this message went out since
 	// a moment: how an unknown outcome is settled instead of resent blindly.
 	Check func(ctx context.Context, since time.Time) (delivered bool, err error)
+	// Repeat is a send asked for again on purpose (the person asked for it
+	// once more): one sent before within the window goes out again. One
+	// whose outcome is unknown is still held. WithRepeat sets it for a path.
+	Repeat bool
 }
+
+type repeatKey struct{}
+
+// WithRepeat marks every send under ctx as asked for again on purpose.
+func WithRepeat(ctx context.Context) context.Context {
+	return context.WithValue(ctx, repeatKey{}, true)
+}
+
+// RepeatOf reports whether ctx carries WithRepeat.
+func RepeatOf(ctx context.Context) bool {
+	r, _ := ctx.Value(repeatKey{}).(bool)
+	return r
+}
+
+// howToRepeat ends the refusal of a repeat: what to do when it is wanted.
+const howToRepeat = "; if the person asked for it again, send it once more marked as a repeat (repeat: true)"
 
 // SendState is what became of a send written down in the ledger.
 type SendState string
@@ -59,9 +79,12 @@ const (
 // SendRecord is one send in the ledger.
 type SendRecord struct {
 	Service, Account, Target, Thread, Text string
-	Turn                                   string
-	State                                  SendState
-	At                                     time.Time
+	// Key is the send's key (a reply's quoted message, a file, a send key):
+	// what tells it apart from another with the same words.
+	Key   string `json:",omitempty"`
+	Turn  string
+	State SendState
+	At    time.Time
 	// Owner is the run that claimed the send, and Claim the claim itself:
 	// only its holder changes or drops the entry.
 	Owner string `json:",omitempty"`
@@ -375,6 +398,7 @@ func (m *Manager) Begin(ctx context.Context, o Outgoing) (*Pending, error) {
 	if o.Key == "" {
 		o.Key = SendKeyOf(ctx)
 	}
+	o.Repeat = o.Repeat || RepeatOf(ctx)
 	words := normalizeMessage(o.Text)
 	if o.Key != "" {
 		words = strings.TrimSpace(o.Text)
@@ -389,7 +413,7 @@ func (m *Manager) Begin(ctx context.Context, o Outgoing) (*Pending, error) {
 		return nil, fmt.Errorf("%w: an identical message to %s is being sent right now", ErrDuplicateSend, o.Target)
 	}
 	p := &Pending{m: m, key: key, hold: key, record: SendRecord{Service: o.Service, Account: o.Account,
-		Target: o.Target, Thread: o.Thread, Text: o.Text, Turn: TurnOf(ctx), State: SendPending, At: time.Now()}}
+		Target: o.Target, Thread: o.Thread, Text: o.Text, Key: o.Key, Turn: TurnOf(ctx), State: SendPending, At: time.Now()}}
 	refuse := func(err error) (*Pending, error) {
 		m.guard.release(key)
 		return nil, err
@@ -405,7 +429,7 @@ func (m *Manager) Begin(ctx context.Context, o Outgoing) (*Pending, error) {
 		// outcome: not written down, or a failed notice would itself become
 		// an unknown outcome to tell of. Plain repeats are still refused.
 		p.key = ""
-		if why, dup := m.recentlySaid(o.Target, o.Text, false); dup {
+		if why, dup := m.recentlySaid(o.Target, o.Text, false); dup && !o.Repeat {
 			return refuse(fmt.Errorf("%w: %s", ErrDuplicateSend, why))
 		}
 		return p, nil
@@ -414,6 +438,7 @@ func (m *Manager) Begin(ctx context.Context, o Outgoing) (*Pending, error) {
 	raw, _ := json.Marshal(p.record)
 	// The claim is made in the database, so two processes sending the same
 	// message cannot both pass; what an earlier claim says decides the rest.
+claim:
 	for try := 0; ; try++ {
 		won, _, err := m.store.KVClaim(sendsGroup, key, string(raw), unsettledKept)
 		if err != nil {
@@ -446,7 +471,16 @@ func (m *Manager) Begin(ctx context.Context, o Outgoing) (*Pending, error) {
 		}
 		switch prev.State {
 		case SendSent:
-			return refuse(fmt.Errorf("%w: an identical message went to %s %s ago", ErrDuplicateSend, o.Target, humanAge(time.Since(prev.At))))
+			if o.Repeat {
+				// Asked for again: this send takes the earlier one's place.
+				if ok, err := m.store.KVReplaceIf(sendsGroup, key, prev.Claim, string(raw), unsettledKept); err != nil {
+					return refuse(fmt.Errorf("the send could not be written down, so it was not made: %w", err))
+				} else if ok {
+					break claim
+				}
+				continue
+			}
+			return refuse(fmt.Errorf("%w: an identical message went to %s %s ago%s", ErrDuplicateSend, o.Target, humanAge(time.Since(prev.At)), howToRepeat))
 		case SendPending:
 			return refuse(fmt.Errorf("%w: an identical message to %s is being sent by another process; do not send it again yet",
 				ErrUnknownOutcome, o.Target))
@@ -475,11 +509,11 @@ func (m *Manager) Begin(ctx context.Context, o Outgoing) (*Pending, error) {
 		}
 	}
 	// Near-duplicates are words to a chat; a thread post or a keyed send is
-	// told apart by its thread and key alone.
-	if o.Key == "" && o.Thread == "" {
+	// told apart by its thread and key alone, and a repeat asked for is sent.
+	if o.Key == "" && o.Thread == "" && !o.Repeat {
 		if why, dup := m.recentlySaid(o.Target, o.Text, o.Producer == ProducerNotice); dup {
 			p.drop()
-			return refuse(fmt.Errorf("%w: %s", ErrDuplicateSend, why))
+			return refuse(fmt.Errorf("%w: %s%s", ErrDuplicateSend, why, howToRepeat))
 		}
 	}
 	return p, nil
@@ -511,6 +545,7 @@ func (m *Manager) SweepUnknown() {
 		r      SendRecord
 		never  bool // claimed by a run that died before the provider
 		memory bool // kept here: the ledger would not take it
+		taken  bool // claimed for this notice in the ledger
 	}
 	var all []owed
 	rows, err := m.store.KVList(sendsGroup)
@@ -551,12 +586,26 @@ func (m *Manager) SweepUnknown() {
 		case time.Since(r.wireAt()) < wireLimit || (!r.NoticeAt.IsZero() && time.Since(r.NoticeAt) < noticeAgain):
 			continue
 		default:
-			out := Outgoing{Service: r.Service, Account: r.Account, Target: r.Target, Text: r.Text}
+			out := Outgoing{Service: r.Service, Account: r.Account, Target: r.Target, Text: r.Text, Key: r.Key}
 			if delivered, known := m.lookUp(context.Background(), out, r.At); known && delivered {
 				r.State = SendSent
 				m.settle(o.key, r, o.memory, identicalWindow)
 				continue
 			}
+		}
+		// Taken for this notice first, so that of two runs sweeping at
+		// once only one tells of it.
+		if !o.memory {
+			was := r.NoticeAt
+			mine := r
+			mine.NoticeAt, mine.Claim = time.Now(), newID()
+			raw, _ := json.Marshal(mine)
+			if won, err := m.store.KVReplaceIf(sendsGroup, o.key, r.Claim, string(raw), unsettledKept); err != nil || !won {
+				continue
+			}
+			mine.NoticeAt = was
+			o.r = mine
+			o.taken = true
 		}
 		if _, seen := byAccount[r.Account]; !seen {
 			accounts = append(accounts, r.Account)
@@ -609,6 +658,11 @@ func (m *Manager) SweepUnknown() {
 		lost := errors.Is(err, ErrUnknownOutcome) || timedOut(err) || errors.Is(err, context.DeadlineExceeded)
 		if err != nil && !lost {
 			m.log.Warn("could not tell the operator about sends of unknown outcome; trying again on the next sweep", zap.Error(err))
+			for _, o := range byAccount[account] {
+				if o.taken {
+					m.settle(o.key, o.r, false, unsettledKept) // let go for the next sweep
+				}
+			}
 			continue
 		}
 		if lost {
@@ -668,8 +722,17 @@ func (m *Manager) ledger(key string) (SendRecord, bool) {
 func (m *Manager) lookUp(ctx context.Context, o Outgoing, at time.Time) (delivered, known bool) {
 	check := o.Check
 	if check == nil {
+		// Words alone tell a keyed send (a reply to one message, say) from
+		// another with the same words to the same chat only with its key: a
+		// "yes" to one message found as a "yes" to another would be a false
+		// "sent", the worst answer. Without a check that knows keys, a keyed
+		// send's outcome is not known.
 		if e, ok := m.getEntry(o.Account); ok {
-			if c, ok := e.channel.(SentChecker); ok {
+			if c, ok := e.channel.(KeyedSentChecker); ok && o.Key != "" {
+				check = func(ctx context.Context, since time.Time) (bool, error) {
+					return c.SentSinceKeyed(ctx, o.Target, o.Key, o.Text, since)
+				}
+			} else if c, ok := e.channel.(SentChecker); ok && o.Key == "" {
 				check = func(ctx context.Context, since time.Time) (bool, error) {
 					return c.SentSince(ctx, o.Target, o.Text, since)
 				}

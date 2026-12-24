@@ -1184,7 +1184,7 @@ func (m *Manager) send(ctx context.Context, producer, channelID, target, content
 	if SendOnce() {
 		return m.sendOnce(ctx, entry, producer, channelID, target, content, alertOnFailure)
 	}
-	if why, dup := m.recentlySaid(target, content, producer == ProducerNotice); dup && producer != ProducerStatus {
+	if why, dup := m.recentlySaid(target, content, producer == ProducerNotice); dup && producer != ProducerStatus && !RepeatOf(ctx) {
 		m.log.Info("refusing a duplicate message",
 			zap.String("target", target),
 			zap.String("reason", why),

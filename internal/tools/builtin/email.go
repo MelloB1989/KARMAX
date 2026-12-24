@@ -85,6 +85,10 @@ func (t *EmailTool) Execute(ctx context.Context, input map[string]any) (tools.To
 	}
 	if err := comms.Guarded(ctx, comms.Outgoing{Service: "email", Account: fromAddr, Target: to, Text: subject + "\n" + body},
 		func(ctx context.Context) error {
+			// SMTP takes no context: the claim is checked here, at the wire.
+			if err := comms.AtWire(ctx); err != nil {
+				return err
+			}
 			return send(smtpHost+":"+smtpPort, auth, fromAddr, recipients, []byte(msg))
 		}); err != nil {
 		return tools.ErrorResult(err), nil
