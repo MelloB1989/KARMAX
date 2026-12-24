@@ -73,10 +73,10 @@ type day2Mode struct {
 
 var (
 	day2Before = day2Mode{name: "claims on, one actor off"}
-	day2Was    = day2Mode{name: "4de8e9c2", one: true}
-	day2Now    = day2Mode{name: "now", one: true, uptake: true, atDue: true}
-	// The trade: what the aim costs, without doubles.
-	day2Short = day2Mode{name: "now, answer wait 2m", one: true, uptake: true, atDue: true, answerWait: 2 * time.Minute}
+	day2Was    = day2Mode{name: "4de8e9c2", one: true, answerWait: 10 * time.Minute}
+	day2Now    = day2Mode{name: "now (answer wait 2m, the default)", one: true, uptake: true, atDue: true}
+	// one-owner-3 as it was, for the table.
+	day2Short = day2Mode{name: "24554542 (answer wait 10m)", one: true, uptake: true, atDue: true, answerWait: 10 * time.Minute}
 	day2Route = day2Mode{name: "now, every question to today's route", one: true, uptake: true, atDue: true, noWire: true}
 )
 
@@ -180,7 +180,7 @@ type day2Action struct {
 func (d *day2) now() time.Time { return d.r.clock.Now() }
 
 func newDay2(t *testing.T, seed uint64, mode day2Mode, kills func(string) bool) *day2 {
-	r := rigOn(t, filepath.Join(t.TempDir(), "w.db"))
+	r := newRig(t) // one store for both processes
 	r.one = mode.one
 	r.wire = func(o work.Owner) bool { return o.Kind == work.Task && !mode.noWire } // tasks answer through KARMAX's send; the fleet does not
 	d := &day2{t: t, r: r, mode: mode, seed: seed, rnd: rand.New(rand.NewPCG(seed, seed^0x5eed)), kills: kills,
@@ -627,7 +627,14 @@ func runDay2(t *testing.T, seed uint64, mode day2Mode, n int, kills func(string)
 		d.arrive(i)
 		d.until(d.now().Add(time.Minute + time.Duration(d.rnd.Int64N(int64(time.Minute)))))
 	}
-	d.until(d.now().Add(3 * time.Hour))
+	// The rest of the day, three hours at most: once nothing is left to do
+	// (quiet), the minute beats find nothing more and are not run.
+	for range 18 {
+		d.until(d.now().Add(10 * time.Minute))
+		if d.quiet() {
+			break
+		}
+	}
 	res := day2Result{events: n, perQuestion: map[int]int{}, waits: map[string]day2Wait{}, turns: d.turns, blocked: d.blocked, kills: d.nKills,
 		died: d.died, failed: d.failed, ways: d.ways}
 	byKind := map[string][]time.Duration{}
@@ -737,4 +744,27 @@ func TestADayThroughTheFunnelWithACrashAtEveryWrite(t *testing.T) {
 		}
 	}
 	t.Logf("%d crashes, one at each write of a day of %d events: every day ended with one answer per question", writes, n)
+}
+
+// quiet: nothing is due, no promise is open and no delivery waits or is on
+// its way. What waits for the operator's next prompt sends nobody an answer.
+func (d *day2) quiet() bool {
+	if len(d.due) > 0 {
+		return false
+	}
+	if open, err := d.r.st.KVList(openGroup); err != nil || len(open) > 0 {
+		return false
+	}
+	busy := false
+	err := d.r.st.WorkRead(func(t *store.WorkTx) error {
+		for _, state := range []string{waits, onWay} {
+			rows, err := t.Deliveries(state, d.now().Add(24*time.Hour).Unix(), 1)
+			if err != nil {
+				return err
+			}
+			busy = busy || len(rows) > 0
+		}
+		return nil
+	})
+	return err == nil && !busy
 }

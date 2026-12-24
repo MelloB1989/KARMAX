@@ -365,22 +365,29 @@ func TestADayWithACrashAtEveryWrite(t *testing.T) {
 	if writes < 40 {
 		t.Fatalf("only %d writes", writes)
 	}
-	for n := 1; n <= writes; n++ {
-		at := 0
-		var where string
-		d := newDay(t, true, func(label string) bool {
-			at++
-			if at == n {
-				where = label
-				return true
-			}
-			return false
-		})
-		d.run(events)
-		if lost, doubled, wrong := d.check(t, events); lost+doubled+wrong > 0 {
-			t.Fatalf("crash at write %d (%s): lost %d, doubled %d, questions without one answer %d", n, where, lost, doubled, wrong)
+	// Each crash is a day of its own, with its own store and clock: they run
+	// side by side.
+	t.Run("crashes", func(t *testing.T) {
+		for n := 1; n <= writes; n++ {
+			t.Run(fmt.Sprint(n), func(t *testing.T) {
+				t.Parallel()
+				at := 0
+				var where string
+				d := newDay(t, true, func(label string) bool {
+					at++
+					if at == n {
+						where = label
+						return true
+					}
+					return false
+				})
+				d.run(events)
+				if lost, doubled, wrong := d.check(t, events); lost+doubled+wrong > 0 {
+					t.Fatalf("crash at write %d (%s): lost %d, doubled %d, questions without one answer %d", n, where, lost, doubled, wrong)
+				}
+			})
 		}
-	}
+	})
 	t.Logf("%d crashes, one at each write: every day ended with one actor per event and one answer per question", writes)
 }
 

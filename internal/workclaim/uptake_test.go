@@ -41,6 +41,8 @@ func TestAnOwnerThatHasNotBegunLosesAQuestion(t *testing.T) {
 func TestAWorkingOwnerKeepsAQuestion(t *testing.T) {
 	state := Working
 	r := uptakeRig(t, &state)
+	r.answer = 10 * time.Minute // the long wait, as KARMAX_WORK_ANSWER_WAIT can set it
+	r.restart()
 	it := r.owned("e0", task)
 	r.arrive(it, "q1", Arrival{Person: true, Chat: "conv:wa:g"})
 	for range 5 {
@@ -93,6 +95,8 @@ func TestADeadOrFullOwnerLosesAQuestionAtOnce(t *testing.T) {
 // decides, as before.
 func TestWithoutAStateOnlyTheClockDecides(t *testing.T) {
 	r := oneRig(t)
+	r.answer = 10 * time.Minute // the long wait, as KARMAX_WORK_ANSWER_WAIT can set it
+	r.restart()
 	it := r.owned("e0", task)
 	r.arrive(it, "q1", Arrival{Person: true, Chat: "conv:wa:g"})
 	r.tick(5 * time.Minute)

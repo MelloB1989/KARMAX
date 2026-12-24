@@ -23,7 +23,10 @@ import (
 
 const (
 	actorGroup = "workactor"
-	actorKept  = 30 * 24 * time.Hour
+	// openGroup names the rows the sweep still has to look at (ActorRow.open),
+	// so that it does not read every row of a month each minute.
+	openGroup = "workactor-open"
+	actorKept = 30 * 24 * time.Hour
 
 	// WhoOwner and WhoRoute are who acts on an event.
 	WhoOwner = "owner"
@@ -154,7 +157,32 @@ func (d *Desk) putActor(t *store.WorkTx, event string, r ActorRow) error {
 	if err != nil {
 		return err
 	}
-	return t.KVSet(actorGroup, actorKey(event), string(b), actorKept)
+	if err := t.KVSet(actorGroup, actorKey(event), string(b), actorKept); err != nil {
+		return err
+	}
+	if r.open() {
+		return t.KVSet(openGroup, actorKey(event), "", actorKept)
+	}
+	return t.KVDelete(openGroup, actorKey(event))
+}
+
+// open: the sweep may still have to act on the row. Not open: lapsed,
+// answered (and settled), today's route's own with nothing to redo, or news
+// its owner took up.
+func (r ActorRow) open() bool {
+	switch {
+	case r.Lapsed:
+		return false
+	case r.Sending:
+		return true
+	case r.Spoke != "":
+		return false
+	case r.Who == WhoRoute:
+		return r.Redo
+	case r.Who == WhoOwner:
+		return r.Ask || !r.Took && !r.Held
+	}
+	return false
 }
 
 // change runs f on the row of an event in one transaction; f says whether to
@@ -453,7 +481,7 @@ func (d *Desk) keepLate(event string, r ActorRow, text string) {
 // overdue hands to today's route the events whose owner let the promise
 // lapse, and tells the late owner.
 func (d *Desk) overdue(ctx context.Context) error {
-	rows, err := d.st.KVList(actorGroup)
+	keys, err := d.st.KVList(openGroup)
 	if err != nil {
 		return err
 	}
@@ -461,9 +489,14 @@ func (d *Desk) overdue(ctx context.Context) error {
 	var failed []error
 	var next int64
 	defer func() { d.next.Store(next) }()
-	for _, kv := range rows {
-		var r ActorRow
-		if json.Unmarshal([]byte(kv.Value), &r) != nil || r.Lapsed {
+	for _, kv := range keys {
+		r, err := d.storedRow(kv.Key)
+		if err != nil {
+			failed = append(failed, err)
+			continue
+		}
+		if !r.open() {
+			_ = d.st.KVDelete(openGroup, kv.Key) // written before the index knew it, or a crash between
 			continue
 		}
 		if r.Sending {
@@ -473,7 +506,7 @@ func (d *Desk) overdue(ctx context.Context) error {
 			}
 			continue
 		}
-		if r.Spoke == "" && r.Event != "" {
+		if r.Event != "" {
 			if r, err = d.follow(ctx, kv.Key); err != nil || r.Lapsed {
 				failed = append(failed, err)
 				continue

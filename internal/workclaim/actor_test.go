@@ -78,7 +78,7 @@ func TestWhenTodaysRouteActs(t *testing.T) {
 		"no way":     {Arrival{}, ErrNoWay, "task t1 could not be reached"},
 		"not taken":  {Arrival{}, errBusy, "task t1 could not be reached"},
 		"unsure":     {Arrival{Unsure: true}, nil, ""},
-		"no answer":  {Arrival{Person: true}, errBusy, "task t1 could not be reached"},
+		"no answer":  {Arrival{Person: true}, errBusy, "task t1 did not answer in time"}, // the 2 minute answer wait ends before the busy owner is given up
 		"operator's": {Arrival{FromOperator: true}, nil, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -125,6 +125,8 @@ func (errBusyT) Error() string { return "busy" }
 // is refused, and today's route never acts.
 func TestTheOwnerAnswersOnce(t *testing.T) {
 	r := oneRig(t)
+	r.answer = 10 * time.Minute
+	r.restart()
 	it := r.owned("e0", task)
 	r.arrive(it, "q1", Arrival{Person: true, Chat: "conv:wa:g", Thread: "t9"})
 	r.tick(time.Minute)

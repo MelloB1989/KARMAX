@@ -105,7 +105,16 @@ func (d *Desk) lapse() {
 	n := 0
 	for _, kv := range rows {
 		var r ActorRow
-		if json.Unmarshal([]byte(kv.Value), &r) != nil || r.Lapsed || r.Spoke != "" || r.last() >= cut || r.Who == WhoRoute && !r.Redo {
+		if json.Unmarshal([]byte(kv.Value), &r) != nil {
+			continue
+		}
+		if r.open() {
+			// Rows written before the sweep kept an index of open ones.
+			if err := d.st.KVSet(openGroup, kv.Key, "", actorKept); err != nil {
+				d.log.Warn("work: an open promise could not be listed for the sweep", zap.String("event", kv.Key), zap.Error(err))
+			}
+		}
+		if r.Lapsed || r.Spoke != "" || r.last() >= cut || r.Who == WhoRoute && !r.Redo {
 			continue
 		}
 		if _, _, err := d.change(kv.Key, func(x *ActorRow, found bool) bool {
