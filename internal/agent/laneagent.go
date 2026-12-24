@@ -225,10 +225,10 @@ func (a *Agent) executeRecorded(ctx context.Context, t tools.Tool, input map[str
 }
 
 // answerFrom delivers a turn's answer to the chat it came from, on record.
-func (a *Agent) answerFrom(b *turnBatch, channelID, target, reply string) {
+func (a *Agent) answerFrom(ctx context.Context, b *turnBatch, channelID, target, reply string) {
 	l := a.laneSet()
 	if b == nil || l == nil {
-		a.deliverFallbackReply(channelID, target, reply)
+		a.deliverFallbackReply(ctx, channelID, target, reply)
 		return
 	}
 	if err := l.stillHeld(); err != nil {
@@ -250,7 +250,7 @@ func (a *Agent) answerFrom(b *turnBatch, channelID, target, reply string) {
 		return
 	}
 	done := l.recordSend(b, channelID, target, "", reply, true)
-	done(a.deliverFallbackReply(channelID, target, reply))
+	done(a.deliverFallbackReply(ctx, channelID, target, reply))
 }
 
 // needsSession reports whether a turn over these events uses the session.

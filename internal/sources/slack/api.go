@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/MelloB1989/karmax/internal/comms"
 )
 
 // apiError is Slack's {"ok":false,"error":...}, which arrives with HTTP 200.
@@ -24,10 +26,15 @@ func (e *apiError) Error() string {
 	return fmt.Sprintf("slack %s: %s", e.Method, e.Code)
 }
 
+// NotSent is comms' word for an answer that clearly refuses the call.
+func (e *apiError) NotSent() bool { return comms.SlackRefused(e.Code) }
+
 // rateLimited is HTTP 429: wait, then carry on.
 type rateLimited struct{ wait time.Duration }
 
 func (e *rateLimited) Error() string { return fmt.Sprintf("slack rate limit: retry in %s", e.wait) }
+
+func (e *rateLimited) NotSent() bool { return true }
 
 // call makes one Web API request with token. The token is never part of an
 // error, so errors can be logged and shown as they are.
@@ -61,7 +68,11 @@ func (s *Source) call(ctx context.Context, token, method string, form url.Values
 		return fmt.Errorf("slack %s: %w", method, err)
 	}
 	if res.StatusCode < 200 || res.StatusCode > 299 {
-		return fmt.Errorf("slack %s: HTTP %d", method, res.StatusCode)
+		err := fmt.Errorf("slack %s: HTTP %d", method, res.StatusCode)
+		if comms.RefusedStatus(res.StatusCode) {
+			return comms.NotSent(err)
+		}
+		return err
 	}
 	var env struct {
 		OK     bool   `json:"ok"`

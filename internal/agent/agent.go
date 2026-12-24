@@ -49,10 +49,13 @@ type Agent struct {
 	boxes *mailboxes
 	// lanes take the mailboxes' place when KARMAX_COALESCE is set, and itemFor
 	// names the item an event is about. See lanes.go.
-	lanes    *lanes
-	itemFor  func(context.Context, bus.Event) string
-	laneDeps laneDeps
-	shadow   *laneShadow // see laneshadow.go; nil is none
+	lanes     *lanes
+	itemFor   func(context.Context, bus.Event) string
+	matterOf  func(context.Context, bus.Event) string // matter.go
+	workNote  func(bus.Event) string                  // matter.go
+	answering bool                                    // matter.go
+	laneDeps  laneDeps
+	shadow    *laneShadow // see laneshadow.go; nil is none
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -68,6 +71,7 @@ type Agent struct {
 
 	// Multi-model architecture
 	mainSession  *MainModelSession
+	remakeAfter  atomic.Int64 // no summary is made again before this (remakeSummaries)
 	memoryModel  *MemoryModel
 	summaryModel *SummaryModel
 
@@ -100,7 +104,8 @@ type Agent struct {
 	conversations *Conversations
 
 	// Communication send function (injected to avoid circular imports)
-	commsSend func(channelID, target, content string) error
+	commsSend        func(channelID, target, content string) error
+	commsSendContext func(ctx context.Context, channelID, target, content string) error
 	// statusSend sends turn-status notices; see SetStatusSend.
 	statusSend func(channelID, target, content string) error
 	// Communication escalation function for permission requests and failures.
@@ -171,6 +176,21 @@ func (a *Agent) SetCommsSend(fn func(channelID, target, content string) error) {
 	a.commsSend = fn
 }
 
+// SetCommsSendContext injects the send a turn's own answer goes through,
+// with the turn's context: it says what the answer answers (comms' door).
+func (a *Agent) SetCommsSendContext(fn func(ctx context.Context, channelID, target, content string) error) {
+	a.commsSendContext = fn
+}
+
+// sendAnswer sends a turn's answer with its context.
+func (a *Agent) sendAnswer(ctx context.Context, channelID, target, content string) error {
+	if a.commsSendContext != nil {
+		return a.commsSendContext(ctx, channelID, target, content)
+	}
+	defer comms.Carry(ctx, target)()
+	return a.commsSend(channelID, target, content)
+}
+
 // SetStatusSend injects the send used for the agent's fixed turn-status
 // notices (the slow-turn ack, the failed-turn notice). They are the same
 // words every time, each about a different message, so they must not go
@@ -221,10 +241,12 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.parentCtx = ctx
 	// Built before run() so an event arriving between Start and the goroutine
 	// scheduling has somewhere to go.
-	// They keep what arrives until the models are in place.
-	ready := make(chan struct{})
+	// They keep what arrives until the models are in place, and begin with what
+	// the last run left unread.
+	ready, last := make(chan struct{}), a.boxes
 	a.boxes, a.ready = newMailboxes(a.ctx, a.log, a.handleOne), ready
 	a.boxes.open = ready
+	a.boxes.takeOver(last)
 	a.lanes = a.openLanes()
 	a.shadow = a.openShadow()
 	a.startedAt = time.Now()
@@ -916,11 +938,12 @@ func (a *Agent) buildCommsContext() string {
 func (a *Agent) Stop() error {
 	a.mu.Lock()
 	if a.status != StatusRunning && a.status != StatusPaused {
+		status := a.status
 		a.mu.Unlock()
-		return fmt.Errorf("agent %s not running (status: %s)", a.def.ID, a.status)
+		return fmt.Errorf("agent %s not running (status: %s)", a.def.ID, status)
 	}
 	a.status = StatusStopping
-	cancel := a.cancel
+	stopping, cancel := a.ctx, a.cancel
 	a.mu.Unlock()
 
 	cancel()
@@ -935,6 +958,10 @@ func (a *Agent) Stop() error {
 	}
 
 	a.mu.Lock()
+	if a.ctx != stopping {
+		a.mu.Unlock()
+		return nil // started again meanwhile: that run is not stopped
+	}
 	a.status = StatusStopped
 	a.mu.Unlock()
 
@@ -975,15 +1002,15 @@ func (a *Agent) Resume() error {
 // dropped, so the event log retries rather than losing it.
 func (a *Agent) Send(e bus.Event) error {
 	a.mu.RLock()
-	boxes, l := a.boxes, a.lanes
-	a.mu.RUnlock()
-	if l != nil {
+	if l := a.lanes; l != nil {
+		a.mu.RUnlock() // accept reads the lanes in place itself
 		return l.accept(e)
 	}
+	defer a.mu.RUnlock() // held to the end, or a Start could take the mailboxes over before e is in them
+	boxes, shadow := a.boxes, a.shadow
 	if boxes == nil {
 		return fmt.Errorf("agent %s is not running", a.def.ID)
 	}
-	shadow := a.laneShadow()
 	shadow.arrived(e)
 	if !boxes.deliver(e) {
 		shadow.refused(e)
@@ -1231,13 +1258,13 @@ func (a *Agent) lentTools(evt bus.Event) []tools.Tool {
 // long for the chat's turn, or the caller gave up — is tried once more, and if
 // that is stopped too the operator is told it was not sent: a reply is never
 // dropped without a word.
-func (a *Agent) deliverFallbackReply(channelID, target, reply string) (sent bool) {
-	err := a.commsSend(channelID, target, reply)
+func (a *Agent) deliverFallbackReply(ctx context.Context, channelID, target, reply string) (sent bool) {
+	err := a.sendAnswer(ctx, channelID, target, reply)
 	var stopped *comms.StoppedError
-	if ctx := a.runCtx(); errors.As(err, &stopped) && (ctx == nil || ctx.Err() == nil) {
+	if errors.As(err, &stopped) && (a.runCtx() == nil || a.runCtx().Err() == nil) {
 		a.log.Info("reply stopped before it was sent; trying once more",
 			zap.String("channel", channelID), zap.Error(err))
-		err = a.commsSend(channelID, target, reply)
+		err = a.sendAnswer(ctx, channelID, target, reply)
 	}
 	if err == nil {
 		a.log.Info("delivered reply (model did not call comms.send)",
@@ -1329,12 +1356,20 @@ func (a *Agent) handleTurn(in turnInput) error {
 
 	// Build user prompt from event and context
 	userPrompt := buildPromptFromEvent(evt, recentMem)
+	var places []store.Place
 	if len(in.events) > 1 {
-		userPrompt = batchPrompt(in.events, recentMem)
+		userPrompt, places = batchPlaces(in.events, recentMem)
 		a.noteAccounts(in.events)
 	}
-	userPrompt = a.laneNotes(in.batch, who, on) + userPrompt +
-		told(who, on, "redeliveredNote", func() string { return redeliveredNote(in.batch) })
+	before := a.laneNotes(in.batch, who, on) + a.workNoteOf(in.events)
+	userPrompt = before + userPrompt + told(who, on, "redeliveredNote", func() string { return redeliveredNote(in.batch) }) +
+		told(who, on, "releaseSends", func() string { return releaseSends(a.saidByOperator(in.events)) })
+	for i := range places {
+		places[i].At += len(before)
+	}
+	if len(places) == 0 {
+		places = []store.Place{{Event: evt.ID, Len: len(userPrompt)}}
+	}
 
 	// Inject coding session context
 	sessionCtx := told(who, on, "buildSessionContext", a.buildSessionContext)
@@ -1410,6 +1445,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// The bound is the brain's own (turnBudget): a harness session has a
 		// configured turn timeout, and a shorter one here cut off turns it was
 		// still entitled to finish.
+		a.remakeSummaries(set.ctx)
 		brain := a.brainWith(set.main, evt, in.other)
 		defer a.takeSession(in, brain)()
 		turnCtx, turnCancel := context.WithTimeout(set.ctx, turnBudget(brain))
@@ -1427,10 +1463,13 @@ func (a *Agent) handleTurn(in turnInput) error {
 			// restart keeps; its lead event may be another one by then.
 			turnCtx = comms.WithTurn(turnCtx, in.batch.id)
 		}
-		turnCtx = turnScoped(turnCtx, evt)
+		turnCtx = withPlaces(turnScoped(turnCtx, evt), userPrompt, places)
 		lent := a.lentToolsAll(evt, in.events)
 		if in.batch != nil && mayTell(who, on, "openNote") && len(in.batch.open)+countOpen(in.batch.before) > 0 {
 			lent = append(lent[:len(lent):len(lent)], &leftCloseTool{agent: a})
+		}
+		if memory.LiveFromEnv() {
+			turnCtx = memory.WithReaders(turnCtx, readOnlyNames(a.ToolManifests(), lent))
 		}
 		// With the call, not parked on the brain: other conversations share it.
 		turnCtx = WithTurnContext(turnCtx, dynamicCtx)
@@ -1448,7 +1487,11 @@ func (a *Agent) handleTurn(in turnInput) error {
 			turnCtx = karmahelper.WithGuard(turnCtx, a.markingGuard(evt.ID))
 		}
 		turnCtx = a.laneContext(turnCtx, in.batch)
+		turnCtx, leaveMatter := a.matterContext(turnCtx, in.events)
+		turnCtx, unCarry := a.answeringContext(turnCtx, in.events)
+		defer unCarry()
 		response, toolCalls, err := brain.ProcessMessageWithheld(turnCtx, userPrompt, lent, nil)
+		leaveMatter()
 		answered.Store(err == nil)
 		turnCancel()
 		ackCancel()
@@ -1543,7 +1586,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			}
 			reply := strings.TrimSpace(response)
 			if karmaxChannelID != "" && reply != "" && !alreadyAnswered {
-				a.answerFrom(in.batch, karmaxChannelID, target, reply)
+				a.answerFrom(context.WithoutCancel(turnCtx), in.batch, karmaxChannelID, target, reply)
 			}
 		}
 
@@ -1557,10 +1600,12 @@ func (a *Agent) handleTurn(in turnInput) error {
 				zap.Int64("total_tokens", set.main.GetTotalTokens()),
 			)
 
+			mark := set.main.Refresh()
 			history := set.main.GetHistory()
 			compacted, err := set.summary.Compact(
 				set.ctx,
 				history,
+				mark,
 				set.main.GetKeepRecent(),
 				a.store,
 				a.def.ID,
@@ -1849,6 +1894,7 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	// journalled before it starts, and what it cannot finish continues as a
 	// task (request.go). Without an owner for that, it runs as it always did.
 	req := RequestFrom(ctx)
+	text += releaseSends(saidInApp(req))
 	if req != nil && a.owner() == nil {
 		req = nil
 	}
@@ -1870,6 +1916,7 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 		ctx = WithRequest(ctx, nil)
 	}
 
+	a.remakeSummaries(ctx)
 	brain := a.thinkingWith(session)
 	ctx, leave := a.enterSession(ctx, req, brain)
 	defer leave()
@@ -1917,8 +1964,9 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	a.ingestInteractionMemory(ctx, evt, text, response)
 
 	if session.NeedsCompaction() && set.summary != nil {
+		mark := session.Refresh()
 		history := session.GetHistory()
-		if compacted, cerr := set.summary.Compact(ctx, history, session.GetKeepRecent(), a.store, a.def.ID, a.memory); cerr == nil {
+		if compacted, cerr := set.summary.Compact(ctx, history, mark, session.GetKeepRecent(), a.store, a.def.ID, a.memory); cerr == nil {
 			session.SetHistory(*compacted)
 			session.ResetTokenCount()
 		} else {
@@ -2240,7 +2288,7 @@ func buildPromptFromEvent(evt bus.Event, recentMem []memory.MemoryEntry) string 
 	if len(recentMem) > 0 {
 		prompt += "## Recent Context\n\n_What was filed in memory most recently — not necessarily related to this task._\n\n"
 		for _, m := range recentMem {
-			prompt += fmt.Sprintf("[%s] %s: %s\n\n", m.CreatedAt.Format("15:04"), m.Role, truncateStr(m.Content, recentMemoryRunes))
+			prompt += fmt.Sprintf("[%s] %s: %s\n\n", m.CreatedAt.Format("15:04"), m.Role, truncateStr(memory.WithAsOf(m, recentMemoryRunes), recentMemoryRunes))
 		}
 		prompt += "---\n\n"
 	}

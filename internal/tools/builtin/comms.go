@@ -14,11 +14,21 @@ import (
 	"github.com/MelloB1989/karmax/internal/tools"
 )
 
+// sendLimit is how long one comms.send may take, whatever its caller does.
+const sendLimit = 2 * time.Minute
+
 type CommsSendTool struct {
 	// SendFunc sends a message via the specified channel.
 	// Accepts channelID, target, and content. Using a function type
 	// avoids circular imports with the comms package.
 	SendFunc func(channelID, target, content string) error
+	// SendContext, when set, is used instead of SendFunc: it takes the
+	// turn's context, which says what the message answers (comms' door) and
+	// whether it is asked for again on purpose (comms.WithRepeat).
+	SendContext func(ctx context.Context, channelID, target, content string) error
+	// SendAgain is SendFunc for a message asked for again on purpose; ctx
+	// says so, and which turn asks. Used when SendContext is not set.
+	SendAgain func(ctx context.Context, channelID, target, content string) error
 	// DefaultChannelID resolves the channel to use when the caller omits
 	// channel_id (injected by the runtime; never a hardcoded name).
 	DefaultChannelID func() (string, bool)
@@ -93,7 +103,7 @@ func (t *CommsSendTool) Manifest() tools.ToolManifest {
 		Description: "Send a message via a communication channel (WhatsApp, Discord, etc.). Omit channel_id to use the default channel. " +
 			"On WhatsApp the target may be a contact or group NAME — it is resolved before sending. If the name matches " +
 			"several conversations nothing is sent and you get the candidates back; retry with one of their jids.",
-		Parameters: json.RawMessage(`{
+		Parameters: comms.RepeatParam("comms.send", json.RawMessage(`{
 			"type": "object",
 			"properties": {
 				"channel_id": {"type": "string", "description": "Which channel to send THROUGH (e.g. 'whatsapp-main'). Optional: defaults to the primary channel. Never put this in 'target'."},
@@ -102,11 +112,12 @@ func (t *CommsSendTool) Manifest() tools.ToolManifest {
 				"content": {"type": "string", "description": "The message content to send"}
 			},
 			"required": ["content"]
-		}`),
+		}`)),
 	}
 }
 
 func (t *CommsSendTool) Execute(ctx context.Context, input map[string]any) (tools.ToolResult, error) {
+	ctx, input = comms.AskedAgain(ctx, "comms.send", input)
 	channelID, _ := input["channel_id"].(string)
 	if channelID == "" && t.DefaultChannelID != nil {
 		if id, ok := t.DefaultChannelID(); ok {
@@ -148,11 +159,29 @@ func (t *CommsSendTool) Execute(ctx context.Context, input map[string]any) (tool
 		return tools.ErrorResult(fmt.Errorf("content is required")), nil
 	}
 
-	if t.SendFunc == nil {
+	if t.SendFunc == nil && t.SendContext == nil {
 		return tools.ErrorResult(fmt.Errorf("comms send function not configured")), nil
 	}
 
-	if err := t.SendFunc(channelID, target, content); err != nil {
+	send := func() error {
+		if t.SendContext != nil {
+			// The send keeps the turn's values (what it answers) but not its
+			// cancelling: a turn past its budget, or a caller that hung up,
+			// does not cut a message off half way, as SendFunc never did. It
+			// has a limit of its own instead.
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sendLimit)
+			defer cancel()
+			return t.SendContext(sctx, channelID, target, content)
+		}
+		// A send without the context is still the turn's: the door knows
+		// it by the chat (comms.Carry).
+		defer comms.Carry(ctx, target)()
+		if t.SendAgain != nil && comms.RepeatOf(ctx) {
+			return t.SendAgain(ctx, channelID, target, content)
+		}
+		return t.SendFunc(channelID, target, content)
+	}
+	if err := send(); err != nil {
 		// An ambiguous name is answerable — the candidates come back as data so
 		// the next call can name one, instead of the model re-sending to the same
 		// unresolvable string or giving up on a message it could deliver.

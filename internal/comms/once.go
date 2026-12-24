@@ -10,10 +10,12 @@ import (
 	"github.com/MelloB1989/karmax/internal/withheld"
 	"net"
 	"os"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
 )
 
@@ -37,6 +39,7 @@ type Outgoing struct {
 	Account  string // the login or channel it is sent as
 	Target   string // the chat, address, thread or issue it goes to
 	Thread   string // the thread within Target, when there is one
+	Hidden   string // who gets a hidden copy: not in Target, which others see
 	Text     string // what the person reads; for a file, its name
 	Producer string // who in KARMAX sends it (ProducerStatus, ProducerNotice, …)
 	// Key, when set, is what makes this send itself beyond its words: a
@@ -47,22 +50,9 @@ type Outgoing struct {
 	// a moment: how an unknown outcome is settled instead of resent blindly.
 	Check func(ctx context.Context, since time.Time) (delivered bool, err error)
 	// Repeat is a send asked for again on purpose (the person asked for it
-	// once more): one sent before within the window goes out again. One
-	// whose outcome is unknown is still held. WithRepeat sets it for a path.
+	// once more): one sent before within the window goes out again, and
+	// so does one whose outcome is unknown. WithRepeat sets it for a path.
 	Repeat bool
-}
-
-type repeatKey struct{}
-
-// WithRepeat marks every send under ctx as asked for again on purpose.
-func WithRepeat(ctx context.Context) context.Context {
-	return context.WithValue(ctx, repeatKey{}, true)
-}
-
-// RepeatOf reports whether ctx carries WithRepeat.
-func RepeatOf(ctx context.Context) bool {
-	r, _ := ctx.Value(repeatKey{}).(bool)
-	return r
 }
 
 // howToRepeat ends the refusal of a repeat: what to do when it is wanted.
@@ -82,10 +72,16 @@ type SendRecord struct {
 	Service, Account, Target, Thread, Text string
 	// Key is the send's key (a reply's quoted message, a file, a send key):
 	// what tells it apart from another with the same words.
-	Key   string `json:",omitempty"`
-	Turn  string
-	State SendState
-	At    time.Time
+	Key string `json:",omitempty"`
+	// Hidden is who gets a hidden copy.
+	Hidden string `json:",omitempty"`
+	Turn   string
+	State  SendState
+	At     time.Time
+	// Repeat is who asked for an identical message again and why, and Before
+	// what had become of the one this took the place of.
+	Repeat string    `json:",omitempty"`
+	Before SendState `json:",omitempty"`
 	// Owner is the run that claimed the send, and Claim the claim itself:
 	// only its holder changes or drops the entry.
 	Owner string `json:",omitempty"`
@@ -100,6 +96,13 @@ type SendRecord struct {
 	// outcome is unknown.
 	Told     bool      `json:",omitempty"`
 	NoticeAt time.Time `json:",omitempty"`
+	// No is the number the operator knows a send of unknown outcome by, Asked
+	// when it was given, and Released when they had it sent again (release.go).
+	No       int       `json:",omitempty"`
+	Asked    time.Time `json:",omitempty"`
+	Released time.Time `json:",omitempty"`
+	// Again is the number this send itself was released by: that reply is used.
+	Again int `json:",omitempty"`
 }
 
 // wireLimit is how long a call to a provider may still deliver after it was
@@ -163,6 +166,7 @@ type Pending struct {
 	hold   string // the in-flight reservation to release; "" when none
 	record SendRecord
 	marked time.Time // when Sending marked the send, with the monotonic clock
+	check  func(ctx context.Context, since time.Time) (bool, error)
 }
 
 // Sending marks the send as at the provider, in the one statement that
@@ -180,7 +184,7 @@ func (p *Pending) Sending() error {
 	ok, err := p.m.store.KVReplaceIf(sendsGroup, p.key, p.record.Claim, string(raw), unsettledKept)
 	if err != nil {
 		p.drop()
-		return fmt.Errorf("the send could not be written down, so it was not made: %w", err)
+		return NotSent(fmt.Errorf("the send could not be written down, so it was not made: %w", err))
 	}
 	if !ok {
 		return fmt.Errorf("%w: another run took this send over; not sent", ErrDuplicateSend)
@@ -261,9 +265,9 @@ func (p *Pending) atWire() error {
 // went out, and it may be sent again.
 var errAbandoned = errors.New("send abandoned")
 
-// Done records what became of the send: nil is sent; ErrUnknownOutcome or a
-// cancelled call is unknown; any other error is a failure, and the message may
-// be sent again.
+// Done records what became of the send (outcomeOf): nil is sent; one that
+// never reached the provider, or that it clearly refused, is cleared and may
+// be sent again; any other error leaves the outcome unknown.
 func (p *Pending) Done(err error) {
 	if p == nil || p.m == nil {
 		return
@@ -274,15 +278,43 @@ func (p *Pending) Done(err error) {
 	if p.key == "" || p.m.store == nil {
 		return
 	}
-	switch {
-	case err == nil:
-		_ = p.replace(SendSent)
-	case errors.Is(err, ErrUnknownOutcome) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
-		timedOut(err):
-		_ = p.replace(SendUnknown)
-	default:
-		p.drop()
+	state := outcomeOf(err)
+	if state == SendUnknown && p.check != nil {
+		p.m.keepCheck(p.key, p.check)
 	}
+	if state == "" {
+		p.drop()
+		return
+	}
+	_ = p.replace(state)
+}
+
+// keptCheck is how to ask a provider about a send of unknown outcome.
+type keptCheck struct {
+	ask func(ctx context.Context, since time.Time) (bool, error)
+	at  time.Time
+}
+
+// keepCheck keeps a send's own lookup for the sweep. It is a function, so a
+// restart loses it: the operator is then told instead.
+func (m *Manager) keepCheck(key string, ask func(ctx context.Context, since time.Time) (bool, error)) {
+	m.checksMu.Lock()
+	defer m.checksMu.Unlock()
+	if m.checks == nil {
+		m.checks = map[string]keptCheck{}
+	}
+	for k, c := range m.checks {
+		if time.Since(c.at) > 24*time.Hour {
+			delete(m.checks, k)
+		}
+	}
+	m.checks[key] = keptCheck{ask: ask, at: time.Now()}
+}
+
+func (m *Manager) checkFor(key string) func(ctx context.Context, since time.Time) (bool, error) {
+	m.checksMu.Lock()
+	defer m.checksMu.Unlock()
+	return m.checks[key].ask
 }
 
 // replace writes the entry as state, only while this claim still holds it.
@@ -292,6 +324,9 @@ func (p *Pending) replace(state SendState) error {
 	ttl := unsettledKept
 	if state == SendSent {
 		ttl = identicalWindow
+		if p.record.Again != 0 {
+			ttl = numberKept // for as long as its reply counts
+		}
 	}
 	ok, err := retryLedger(func() (bool, error) {
 		return p.m.store.KVReplaceIf(sendsGroup, p.key, p.record.Claim, string(raw), ttl)
@@ -330,8 +365,9 @@ func retryLedger(write func() (bool, error)) (ok bool, err error) {
 	return false, err
 }
 
-// unsettled is a send's outcome the ledger would not take: kept in memory,
-// written again by every sweep, and told from here when it is unknown.
+// unsettled is a send's outcome the ledger would not take: kept in memory and
+// in a file a restart reads (spool.go), written again by every sweep, and told
+// from here when it is unknown.
 type unsettled struct {
 	record SendRecord
 	ttl    time.Duration
@@ -345,6 +381,7 @@ func (m *Manager) keepUnsettled(key string, u unsettled) {
 		m.unsettled = map[string]unsettled{}
 	}
 	m.unsettled[key] = u
+	m.spoolUnsettled()
 }
 
 // writeUnsettled writes again what the ledger would not take, and returns
@@ -352,6 +389,7 @@ func (m *Manager) keepUnsettled(key string, u unsettled) {
 func (m *Manager) writeUnsettled() map[string]unsettled {
 	m.unsettledMu.Lock()
 	defer m.unsettledMu.Unlock()
+	before := len(m.unsettled)
 	for key, u := range m.unsettled {
 		var err error
 		if u.clear {
@@ -363,6 +401,9 @@ func (m *Manager) writeUnsettled() map[string]unsettled {
 		if err == nil {
 			delete(m.unsettled, key)
 		}
+	}
+	if len(m.unsettled) != before {
+		m.spoolUnsettled()
 	}
 	left := make(map[string]unsettled, len(m.unsettled))
 	for key, u := range m.unsettled {
@@ -407,14 +448,18 @@ func (m *Manager) Begin(ctx context.Context, o Outgoing) (*Pending, error) {
 	if words == "" || strings.TrimSpace(o.Target) == "" {
 		return &Pending{}, nil
 	}
-	sum := sha256.Sum256([]byte(strings.ToLower(o.Service) + "\x00" + strings.ToLower(o.Account) + "\x00" +
-		o.Target + "\x00" + o.Thread + "\x00" + words + "\x00" + o.Key))
+	id := strings.ToLower(o.Service) + "\x00" + strings.ToLower(o.Account) + "\x00" +
+		o.Target + "\x00" + o.Thread + "\x00" + words + "\x00" + o.Key
+	if o.Hidden != "" {
+		id += "\x00" + o.Hidden
+	}
+	sum := sha256.Sum256([]byte(id))
 	key := hex.EncodeToString(sum[:16])
 	if !m.guard.reserve(key, time.Now()) {
 		return nil, fmt.Errorf("%w: an identical message to %s is being sent right now", ErrDuplicateSend, o.Target)
 	}
 	p := &Pending{m: m, key: key, hold: key, record: SendRecord{Service: o.Service, Account: o.Account,
-		Target: o.Target, Thread: o.Thread, Text: o.Text, Key: o.Key, Turn: TurnOf(ctx), State: SendPending, At: time.Now()}}
+		Target: o.Target, Hidden: o.Hidden, Thread: o.Thread, Text: o.Text, Key: o.Key, Turn: TurnOf(ctx), State: SendPending, At: time.Now()}}
 	refuse := func(err error) (*Pending, error) {
 		m.guard.release(key)
 		return nil, err
@@ -436,6 +481,10 @@ func (m *Manager) Begin(ctx context.Context, o Outgoing) (*Pending, error) {
 		return p, nil
 	}
 	p.record.Owner, p.record.Claim = m.runID(), newID()
+	p.check = o.Check
+	if o.Repeat {
+		p.record.Repeat = repeatReason(ctx)
+	}
 	raw, _ := json.Marshal(p.record)
 	// The claim is made in the database, so two processes sending the same
 	// message cannot both pass; what an earlier claim says decides the rest.
@@ -472,8 +521,16 @@ claim:
 		}
 		switch prev.State {
 		case SendSent:
+			if o.Repeat && prev.Again != 0 {
+				// The turn that read the reply may run twice, and the
+				// operator may say it twice.
+				return refuse(fmt.Errorf("%w: the operator's \"%s\" let this message to %s go once, and it went %s ago; it is not sent once more",
+					ErrDuplicateSend, AgainLine(prev.Again), o.Target, humanAge(time.Since(prev.At))))
+			}
 			if o.Repeat {
 				// Asked for again: this send takes the earlier one's place.
+				p.record.Before = prev.State
+				raw, _ = json.Marshal(p.record)
 				if ok, err := m.store.KVReplaceIf(sendsGroup, key, prev.Claim, string(raw), unsettledKept); err != nil {
 					return refuse(fmt.Errorf("the send could not be written down, so it was not made: %w", err))
 				} else if ok {
@@ -486,23 +543,44 @@ claim:
 			return refuse(fmt.Errorf("%w: an identical message to %s is being sent by another process; do not send it again yet",
 				ErrUnknownOutcome, o.Target))
 		}
-		if since := time.Since(prev.wireAt()); since < wireLimit {
-			return refuse(fmt.Errorf("%w: an identical message to %s was handed to the provider %s ago and may still arrive; "+
-				"do not send it again yet", ErrUnknownOutcome, o.Target, humanAge(since)))
+		// The earlier try may have arrived. A repeat, too, looks first, and
+		// goes out unseen only when the operator released it.
+		since := time.Since(prev.wireAt())
+		early := since < wireLimit
+		var delivered, known bool
+		released := !prev.Released.IsZero() && time.Since(prev.Released) < releaseKept
+		if !early || o.Repeat || released {
+			delivered, known = m.lookUp(ctx, o, prev.At)
 		}
-		delivered, known := m.lookUp(ctx, o, prev.At)
 		switch {
 		case known && delivered:
 			prev.State = SendSent
 			b, _ := json.Marshal(prev)
 			_, _ = m.store.KVReplaceIf(sendsGroup, key, prev.Claim, string(b), identicalWindow)
 			return refuse(fmt.Errorf("%w: an identical message reached %s at %s", ErrDuplicateSend, o.Target, prev.At.Format(time.RFC3339)))
+		case released:
+			p.record.Before, p.record.Again = prev.State, prev.No
+			if p.record.Repeat == "" {
+				p.record.Repeat = "the operator replied: " + AgainLine(prev.No)
+			}
+			raw, _ = json.Marshal(p.record)
+		case early:
+			return refuse(fmt.Errorf("%w: an identical message to %s was handed to the provider %s ago and may still arrive; "+
+				"do not send it again yet", ErrUnknownOutcome, o.Target, humanAge(since)))
 		case !known:
+			if m.number(&prev); prev.No != 0 {
+				b, _ := json.Marshal(prev)
+				if ok, err := m.store.KVReplaceIf(sendsGroup, key, prev.Claim, string(b), unsettledKept); err == nil && ok {
+					return refuse(fmt.Errorf("%w: an identical message to %s may already have gone at %s, and there is no way to check; "+
+						"only the operator can have it sent again: ask them, ending with this line: Reply: %s",
+						ErrUnknownOutcome, o.Target, prev.At.Format(time.RFC3339), AgainLine(prev.No)))
+				}
+			}
 			return refuse(fmt.Errorf("%w: an identical message to %s may already have gone at %s, and there is no way to check; "+
-				"the operator is told; ask the person before sending it again", ErrUnknownOutcome, o.Target, prev.At.Format(time.RFC3339)))
+				"do not send it again; the operator is told", ErrUnknownOutcome, o.Target, prev.At.Format(time.RFC3339)))
 		}
-		// The provider does not have it: the earlier try is settled as not
-		// sent, and this one takes its place.
+		// The provider does not have it, or the operator wants it all the
+		// same: this send takes the earlier one's place.
 		if ok, err := m.store.KVReplaceIf(sendsGroup, key, prev.Claim, string(raw), unsettledKept); err != nil {
 			return refuse(fmt.Errorf("the send could not be written down, so it was not made: %w", err))
 		} else if ok {
@@ -521,14 +599,20 @@ claim:
 }
 
 // noticeAgain is how long after a notice whose own outcome is unknown it is
-// tried again; noticeList how many sends one notice names.
+// tried again; noticeEvery how long one notice stands before the next, over
+// all runs and accounts; noticeList how many sends one names.
 const (
 	noticeAgain = 24 * time.Hour
-	noticeList  = 10
+	noticeEvery = time.Hour
+	noticeList  = 3
+	noticeGroup = "comms.notices"
+	noticeKey   = "unknown_sends"
+	numberKey   = "send_number"
 )
 
 // SweepUnknown tells the operator of every send whose outcome is unknown, in
-// one notice per account. A send the provider has since been seen to deliver
+// at most one notice an hour: how many, the first three, those to somebody
+// who waits for an answer before others, and where all are listed. A send the provider has since been seen to deliver
 // is settled as sent and not reported. A send is marked told once its notice
 // was delivered; a notice that failed is tried on the next sweep, and one
 // whose own outcome is unknown at most daily. A send its dead run left at the
@@ -541,12 +625,16 @@ func (m *Manager) SweepUnknown() {
 		return
 	}
 	left := m.writeUnsettled()
+	if _, told, err := m.store.KVGet(noticeGroup, noticeKey); err == nil && told {
+		return // the rest waits for the next notice
+	}
 	type owed struct {
 		key    string
 		r      SendRecord
 		never  bool // claimed by a run that died before the provider
 		memory bool // kept here: the ledger would not take it
 		taken  bool // claimed for this notice in the ledger
+		waits  bool // whoever it went to waits for an answer
 	}
 	var all []owed
 	rows, err := m.store.KVList(sendsGroup)
@@ -567,8 +655,7 @@ func (m *Manager) SweepUnknown() {
 			all = append(all, owed{key: key, r: u.record, memory: true})
 		}
 	}
-	byAccount := map[string][]owed{}
-	var accounts []string
+	var due []owed
 	for _, o := range all {
 		r := o.r
 		if r.Told {
@@ -587,101 +674,172 @@ func (m *Manager) SweepUnknown() {
 		case time.Since(r.wireAt()) < wireLimit || (!r.NoticeAt.IsZero() && time.Since(r.NoticeAt) < noticeAgain):
 			continue
 		default:
-			out := Outgoing{Service: r.Service, Account: r.Account, Target: r.Target, Text: r.Text, Key: r.Key}
+			out := Outgoing{Service: r.Service, Account: r.Account, Target: r.Target, Hidden: r.Hidden, Text: r.Text, Key: r.Key,
+				Check: m.checkFor(o.key)}
 			if delivered, known := m.lookUp(context.Background(), out, r.At); known && delivered {
 				r.State = SendSent
 				m.settle(o.key, r, o.memory, identicalWindow)
 				continue
 			}
 		}
-		// Taken for this notice first, so that of two runs sweeping at
-		// once only one tells of it.
+		o.waits = m.awaitsAnswer(r.Target)
+		due = append(due, o)
+	}
+	if len(due) == 0 {
+		return
+	}
+	// The hour is taken in the database, so two runs do not both tell. A
+	// store that takes nothing must not keep the operator from being told.
+	hour := newID()
+	if won, _, err := m.store.KVClaim(noticeGroup, noticeKey, `{"Claim":"`+hour+`"}`, noticeEvery); err != nil {
+		m.log.Warn("could not write down that a notice is being sent", zap.Error(err))
+	} else if !won {
+		return
+	}
+	release := func() { _, _ = m.store.KVDeleteIf(noticeGroup, noticeKey, hour) }
+	var tell []owed
+	for _, o := range due {
+		// Taken for this notice first, so that a send settled or made again
+		// meanwhile is not told of.
 		if !o.memory {
-			was := r.NoticeAt
-			mine := r
+			mine := o.r
 			mine.NoticeAt, mine.Claim = time.Now(), newID()
+			if !o.never {
+				m.number(&mine)
+			}
 			raw, _ := json.Marshal(mine)
-			if won, err := m.store.KVReplaceIf(sendsGroup, o.key, r.Claim, string(raw), unsettledKept); err != nil || !won {
+			if won, err := m.store.KVReplaceIf(sendsGroup, o.key, o.r.Claim, string(raw), unsettledKept); err != nil || !won {
 				continue
 			}
-			mine.NoticeAt = was
+			mine.NoticeAt = o.r.NoticeAt
 			o.r = mine
 			o.taken = true
 		}
-		if _, seen := byAccount[r.Account]; !seen {
-			accounts = append(accounts, r.Account)
-		}
-		byAccount[r.Account] = append(byAccount[r.Account], o)
+		tell = append(tell, o)
 	}
-	for _, account := range accounts {
-		var unknown, never []owed
-		for _, o := range byAccount[account] {
-			if o.never {
-				never = append(never, o)
-			} else {
-				unknown = append(unknown, o)
+	if len(tell) == 0 {
+		release()
+		return
+	}
+	sort.SliceStable(tell, func(i, j int) bool {
+		if tell[i].waits != tell[j].waits {
+			return tell[i].waits
+		}
+		return tell[i].r.At.Before(tell[j].r.At)
+	})
+	never := 0
+	for _, o := range tell {
+		if o.never {
+			never++
+		}
+	}
+	unknown := len(tell) - never
+	var b strings.Builder
+	switch {
+	case unknown == 1:
+		b.WriteString("A message may or may not have been sent, and it could not be checked. " +
+			"It is sent again only if you say so within a day.")
+	case unknown > 1:
+		fmt.Fprintf(&b, "%d messages may or may not have been sent, and they could not be checked. "+
+			"Each is sent again only if you say so within a day.", unknown)
+	}
+	if unknown > 0 && never > 0 {
+		b.WriteString("\n")
+	}
+	switch {
+	case never == 1:
+		b.WriteString("A message was about to be sent when KARMAX stopped. It was not sent; it is sent if asked for again.")
+	case never > 1:
+		fmt.Fprintf(&b, "%d messages were about to be sent when KARMAX stopped. They were not sent; each is sent if asked for again.", never)
+	}
+	first := 0 // the number the reply shows
+	for i, o := range tell {
+		if i == noticeList {
+			fmt.Fprintf(&b, "\n… and %d more. All of them: karmax sends", len(tell)-i)
+			break
+		}
+		mark := ""
+		if o.never && unknown > 0 {
+			mark = " (not sent)"
+		}
+		name := ""
+		if o.r.No != 0 {
+			name = fmt.Sprintf("%d: ", o.r.No)
+			if first == 0 {
+				first = o.r.No
 			}
 		}
-		var b strings.Builder
-		listed := 0
-		list := func(xs []owed) {
-			for _, o := range xs {
-				if listed == noticeList {
-					return
-				}
-				listed++
-				fmt.Fprintf(&b, "\n- to %s on %s at %s: %q", o.r.Target, o.r.Service, o.r.At.Format(time.RFC3339), clipText(o.r.Text, 200))
+		if o.r.Hidden != "" {
+			mark = " (hidden copy to " + o.r.Hidden + ")" + mark
+		}
+		fmt.Fprintf(&b, "\n- %sto %s on %s at %s%s: %q", name, o.r.Target, o.r.Service, o.r.At.Format(time.RFC3339), mark, clipText(o.r.Text, 200))
+	}
+	if first != 0 {
+		b.WriteString("\nReply: " + AgainLine(first))
+	}
+	// Told on an account of theirs where the operator can be reached.
+	account := tell[0].r.Account
+	for _, o := range tell {
+		if m.alertTargetFor(o.r.Account) != "" {
+			account = o.r.Account
+			break
+		}
+	}
+	err = m.RequestEscalation("", account, b.String())
+	lost := errors.Is(err, ErrUnknownOutcome) || timedOut(err) || errors.Is(err, context.DeadlineExceeded)
+	if err != nil && !lost {
+		m.log.Warn("could not tell the operator about sends of unknown outcome; trying again on the next sweep", zap.Error(err))
+		for _, o := range tell {
+			if o.taken {
+				m.settle(o.key, o.r, false, unsettledKept) // let go for the next sweep
 			}
 		}
-		if len(unknown) == 1 {
-			b.WriteString("A message may or may not have been sent, and it could not be checked. " +
-				"It will not be sent again; send it yourself if it is needed.")
-		} else if len(unknown) > 1 {
-			fmt.Fprintf(&b, "%d messages may or may not have been sent, and they could not be checked. "+
-				"They will not be sent again; send any that are needed yourself.", len(unknown))
-		}
-		list(unknown)
-		if len(never) > 0 {
-			if b.Len() > 0 {
-				b.WriteString("\n\n")
-			}
-			if len(never) == 1 {
-				b.WriteString("A message was about to be sent when KARMAX stopped. It was not sent; it is sent if asked for again.")
-			} else {
-				fmt.Fprintf(&b, "%d messages were about to be sent when KARMAX stopped. They were not sent; each is sent if asked for again.", len(never))
-			}
-			list(never)
-		}
-		if n := len(unknown) + len(never); n > listed {
-			fmt.Fprintf(&b, "\n… and %d more.", n-listed)
-		}
-		err := m.RequestEscalation("", account, b.String())
-		lost := errors.Is(err, ErrUnknownOutcome) || timedOut(err) || errors.Is(err, context.DeadlineExceeded)
-		if err != nil && !lost {
-			m.log.Warn("could not tell the operator about sends of unknown outcome; trying again on the next sweep", zap.Error(err))
-			for _, o := range byAccount[account] {
-				if o.taken {
-					m.settle(o.key, o.r, false, unsettledKept) // let go for the next sweep
-				}
-			}
-			continue
+		release()
+		return
+	}
+	if lost {
+		m.log.Warn("a notice of sends of unknown outcome may not have arrived; it is tried again in a day", zap.Error(err))
+	}
+	for _, o := range tell {
+		r := o.r
+		if !o.never {
+			r.State = SendUnknown
 		}
 		if lost {
-			m.log.Warn("a notice of sends of unknown outcome may not have arrived; it is tried again in a day", zap.Error(err))
+			r.NoticeAt = time.Now()
+		} else {
+			r.Told = true
 		}
-		for _, o := range byAccount[account] {
-			r := o.r
-			if !o.never {
-				r.State = SendUnknown
-			}
-			if lost {
-				r.NoticeAt = time.Now()
-			} else {
-				r.Told = true
-			}
-			m.settle(o.key, r, o.memory, unsettledKept)
+		m.settle(o.key, r, o.memory, unsettledKept)
+	}
+}
+
+// awaitsAnswer reports whether the last thing said in a chat was said to us.
+func (m *Manager) awaitsAnswer(chat string) bool {
+	last, err := m.store.ListChannelMessages(chat, 1)
+	return err == nil && len(last) == 1 && last[0].Direction == string(Inbound)
+}
+
+// UnsettledSends is every send in a store's ledger that may not have arrived,
+// oldest first, whether or not the operator was told: those whose outcome is
+// unknown, and those a stopped run left before (never) or at the provider.
+func UnsettledSends(s *store.Store) ([]SendRecord, error) {
+	rows, err := s.KVList(sendsGroup)
+	if err != nil {
+		return nil, err
+	}
+	var out []SendRecord
+	for _, row := range rows {
+		var r SendRecord
+		if json.Unmarshal([]byte(row.Value), &r) != nil {
+			continue
+		}
+		if r.State == SendUnknown || r.State == SendPending && time.Since(r.wireAt()) >= wireLimit {
+			out = append(out, r)
 		}
 	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].At.Before(out[j].At) })
+	return out, nil
 }
 
 // settle writes what the sweep learnt of a send, to the ledger or, for one
@@ -796,7 +954,7 @@ func Guarded(ctx context.Context, o Outgoing, send func(ctx context.Context) err
 		p.Done(err)
 		return err
 	}
-	err = send(wired)
+	err = Door(wired, Exit{Way: WayTool, Service: o.Service, Account: o.Account, Target: o.Target, Thread: o.Thread, Text: o.Text, Producer: o.Producer}, send) // door.go
 	p.Done(err)
 	return err
 }

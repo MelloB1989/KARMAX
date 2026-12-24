@@ -44,6 +44,7 @@ var fateMigrations = []string{
 		given_up   INTEGER NOT NULL DEFAULT 0
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_revision_outbox_due ON revision_outbox(next_at, seq)`,
+	`CREATE INDEX IF NOT EXISTS idx_revision_outbox_msg ON revision_outbox(service, account, chat, message_id)`,
 }
 
 func init() { migrations = append(migrations, fateMigrations...) }

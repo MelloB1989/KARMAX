@@ -186,6 +186,9 @@ type chatOf struct {
 	// floor is what pending raises on: the hard floor unless a test says
 	// it is off, where a plain yes is enough.
 	floor string
+	// history is what the chat's own history holds that did not go through
+	// KARMAX, as the channel lists it at a yes.
+	history []comms.SentText
 }
 
 func newChat(t testing.TB) *chatOf {
@@ -320,7 +323,8 @@ func (c *chatOf) turn(msg operatorAnswer, decision string, j *judge) func(store.
 			}
 			return c.db.DecideProposalBy(p.ID, "rejected", note, by)
 		}}
-	tool.which = c.m.askWhich
+	tool.which, tool.told = c.m.askWhich, c.m.tell
+	tool.sentTo = func(context.Context, time.Time) ([]comms.SentText, error) { return c.history, nil }
 	return func(p store.StoredProposal) string {
 		c.Helper()
 		res, err := tool.Execute(context.Background(), map[string]any{"id": p.ID, "decision": decision})
@@ -446,7 +450,9 @@ func TestNoTextAsksForAnothersCode(t *testing.T) {
 			t.Error("its own code is gone")
 		}
 	}
-	if got := approvalCodes.Mask("al" + code + " x"); got != "al"+code+" x" {
+	// approvals-7: a code is masked also inside a longer word, so that no
+	// character before or after it lets a session read it.
+	if got := approvalCodes.Mask("al" + code + " x"); got != "al"+codeMask+" x" {
 		t.Error(got)
 	}
 }

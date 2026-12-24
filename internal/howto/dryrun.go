@@ -86,7 +86,7 @@ func DryRun(ctx context.Context, mem memory.Reader, model Model, limit int, w io
 	var parts []part
 	for _, e := range all {
 		// A listing has only the first few hundred characters of a memory.
-		full, err := mem.Load(ctx, e.ID)
+		full, err := mem.Load(memory.AsWritten(ctx), e.ID)
 		if err != nil {
 			return err
 		}
