@@ -910,3 +910,28 @@ func TestRenderStampsTheFleetctlThatRendered(t *testing.T) {
 		t.Error("a changed brief template keeps the stamp")
 	}
 }
+
+// What an agent is told of packs and work items comes with the switch.
+func TestBriefSpeaksOfPacksOnlyWhenTheyAreOn(t *testing.T) {
+	c := cfg(t)
+	off, err := Brief(c, "agent-04")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Memory = &config.Memory{Pack: true}
+	on, err := Brief(c, "agent-04")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []string{"work note", "KARMAX's records", "Work item"} {
+		if strings.Contains(off, w) || !strings.Contains(on, w) {
+			t.Errorf("%q: off %v, on %v", w, strings.Contains(off, w), strings.Contains(on, w))
+		}
+	}
+	if n := len(strings.Fields(on)) - len(strings.Fields(off)); n > 200 {
+		t.Errorf("packs add %d words to what an agent always loads", n)
+	}
+	if !strings.Contains(off, "memory recall") || strings.Contains(off, "\n\n\n") || strings.Contains(on, "\n\n\n") {
+		t.Error("the memory section is out of shape")
+	}
+}

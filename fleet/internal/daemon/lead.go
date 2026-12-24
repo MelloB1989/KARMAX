@@ -129,11 +129,14 @@ func (f *Fleet) installLeadSkill(ctx context.Context, d LeadDesk) error {
 // leadBrief is the lead's first message: its project, where its plan and specs are, and its skill.
 func (f *Fleet) leadBrief(p ledger.Project) string {
 	plan := firstNonEmpty(p.PlanPath, f.cfg.Projects.PlanPath)
+	memory := ""
+	if f.cfg.Memory != nil && f.cfg.Memory.Pack {
+		memory = "You and your agents cannot read the operator's memory: when the plan needs a past decision, ask the operator. "
+	}
 	return fmt.Sprintf("You are %s, the lead of project %s: repo %s, base %s. Its plan is %s in the repo, read from %s; "+
 		"its specs are under the plan's specs: dir (default %s). Use the %s skill: it is your manual, with every fleetctl "+
-		"command you need. You and your agents cannot read the operator's memory: "+
-		"when the plan needs a past decision, ask the operator. The operator approves the breakdown and every spec change. Start with: fleetctl project show %s",
-		leadOf(p), p.ID, p.Repo, p.Base, plan, p.Base, f.cfg.Projects.SpecsDir, leadSkillName, p.ID)
+		"command you need. %sThe operator approves the breakdown and every spec change. Start with: fleetctl project show %s",
+		leadOf(p), p.ID, p.Repo, p.Base, plan, p.Base, f.cfg.Projects.SpecsDir, leadSkillName, memory, p.ID)
 }
 
 // leadBriefTries and leadBriefEvery pace the first brief while the lead's Claude Code starts and cannot take it yet.

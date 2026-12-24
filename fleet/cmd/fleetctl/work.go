@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -35,7 +36,8 @@ func workCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := c.do("POST", "/v1/work/note", map[string]string{"task": task, "text": text}, nil); err != nil {
+	// Its own id, so that one sent again after a lost answer is not two.
+	if err := doAgain(c, "POST", "/v1/work/note", map[string]string{"task": task, "text": text, "id": rand.Text()}, nil); err != nil {
 		return err
 	}
 	fmt.Println("noted: fleetd puts it on the work item, later if KARMAX is away")

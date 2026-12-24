@@ -395,6 +395,16 @@ func (t *tasksTab) detailView(c *Ctx, w, h int) string {
 	if x.PR != "" {
 		more = append(more, th.Muted.Render("pr ")+text.Render(x.PR))
 	}
+	if x.Work != nil && x.Work.Item != "" {
+		more = append(more, th.Muted.Render("item ")+text.Render(oneLine(x.Work.Item)))
+	}
+	if x.Work != nil && x.Work.Pack != "" {
+		pack := x.Work.Pack
+		if x.Work.PackWhy != "" {
+			pack += ": " + oneLine(x.Work.PackWhy)
+		}
+		more = append(more, th.Muted.Render("pack ")+text.Render(pack))
+	}
 	if d.data.Ahead > 0 {
 		more = append(more, th.Muted.Render(fmt.Sprintf("%d commits ahead", d.data.Ahead)))
 	}

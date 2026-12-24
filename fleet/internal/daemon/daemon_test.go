@@ -44,6 +44,7 @@ type box struct {
 	// relayErr is what Relay returns; onRelay runs as it sends. The first
 	// relayFails relays fail whatever relayErr is.
 	relayErr   error
+	putErr     error // what PutFiles returns
 	relayFails int
 	onRelay    func()
 	// relayHangs makes Relay wait for its context: a host gone silent.
@@ -1289,6 +1290,9 @@ func TestARowWithATaskIsNotStandby(t *testing.T) {
 
 // PutFiles keeps each file of the tar under its path, in files.
 func (b *box) PutFiles(_ context.Context, dir string, r io.Reader) error {
+	if b.putErr != nil {
+		return b.putErr
+	}
 	tr := tar.NewReader(r)
 	for {
 		h, err := tr.Next()

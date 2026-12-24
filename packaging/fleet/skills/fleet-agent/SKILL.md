@@ -298,8 +298,7 @@ fleetctl karmax call some.tool --json-args '{"query": "x", "limit": 5}' --reason
 
 On the operator's tasks. See the `fleet-memory` skill: `fleetctl memory recall`
 before work the operator has history with, `fleetctl memory suggest` for durable
-facts, `fleetctl work note` for progress on a work item you own. Only the
-orchestrator saves.
+facts. Only the orchestrator saves.
 
 ## Secrets
 

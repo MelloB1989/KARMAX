@@ -260,7 +260,7 @@ func (f *Fleet) buildSnapshot(now time.Time, seq uint64) *fullSnapshot {
 		for _, l := range lines {
 			s.Tasks = append(s.Tasks, fleetapi.Task{ID: l.ID, Agent: l.Agent, Assigner: l.Assigner, Outcome: l.Outcome,
 				Repo: l.Repo, Model: l.Model, Branch: l.Branch, PR: l.PR, Assigned: l.Assigned, Closed: l.Closed,
-				Messages: l.Messages, Last: firstLine(l.Last, 200), LastAt: l.LastAt, LastKind: l.LastKind})
+				Messages: l.Messages, Last: firstLine(l.Last, 200), LastAt: l.LastAt, LastKind: l.LastKind, Work: shownWork(l)})
 		}
 	}
 	if evs, err := f.db.EventsWhere(ledger.EventQuery{Newest: true, Limit: snapshotPool, Kinds: fleetapi.StreamKinds}); err != nil {
@@ -530,4 +530,13 @@ func runOut(q ledger.Quota, rate float64, now time.Time) time.Time {
 		return time.Time{}
 	}
 	return at
+}
+
+// shownWork is a task's work item and pack for the console; a task that is
+// not the operator's own shows neither.
+func shownWork(l ledger.TaskLine) *fleetapi.TaskWork {
+	if l.Work == nil || !l.AdminWork {
+		return nil
+	}
+	return &fleetapi.TaskWork{Item: l.Work.Item, Link: l.Work.Link, Own: l.Work.Own, Pack: l.Work.Pack, PackWhy: l.Work.PackWhy}
 }

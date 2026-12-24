@@ -44,7 +44,7 @@ func TestEventsOnceEachAndTheItemStaysOpen(t *testing.T) {
 	}
 	for i := range 3 {
 		// A new fleetd has only the ledger.
-		f.work.looked, f.work.beat, f.work.noticed = nil, nil, nil
+		f.work.tasks = nil
 		pass(f, t0.Add(time.Hour+time.Duration(i)*time.Minute))
 	}
 	n := strings.Join(k.noted("w_a"), "\n")
@@ -85,7 +85,7 @@ func TestKarmaxAwayAtTheStartAndBackLater(t *testing.T) {
 	b := workRun(t, f, RunRequest{Task: "T1", Repo: "anvil", WorkItem: "w_a", Agent: "agent-03"}, t0)
 	has(t, b, "could not be asked", "No memory pack")
 	pass(f, t0)
-	if err := f.WorkNote(context.Background(), "agent-03", "", "half way", t0); err != nil {
+	if err := f.WorkNote(context.Background(), "agent-03", "", "", "half way", t0); err != nil {
 		t.Fatal(err)
 	}
 	f.Settle()
@@ -133,7 +133,7 @@ func TestTwoTasksOnOneItem(t *testing.T) {
 	f, boxes, k := startItem(t)
 	b := workRun(t, f, RunRequest{Task: "T2", Repo: "anvil", WorkItem: "w_a", Agent: "agent-05"}, t0)
 	has(t, b, "belongs to another fleet (T1), not to you")
-	if err := f.WorkNote(context.Background(), "agent-05", "", "x", t0); !errors.Is(err, ErrConflict) {
+	if err := f.WorkNote(context.Background(), "agent-05", "", "", "x", t0); !errors.Is(err, ErrConflict) {
 		t.Errorf("a note by the one who does not own it: %v", err)
 	}
 	if err := f.Close("agent-05", "T2", "done", "", "", t0.Add(time.Minute)); err != nil {
@@ -183,7 +183,7 @@ func TestOperatorTakesTheItemOver(t *testing.T) {
 		k.items["w_a"].Owner, k.items["w_a"].Epoch = outbound.WorkOwner{Kind: "operator", Sessions: []string{"cc-1"}}, 9
 	})
 	for i := 1; i < 5; i++ {
-		f.work.looked = nil // a restart
+		f.work.tasks = nil // a restart
 		pass(f, t0.Add(time.Duration(i)*10*time.Minute))
 	}
 	b := boxes["agent-03"]
@@ -191,7 +191,7 @@ func TestOperatorTakesTheItemOver(t *testing.T) {
 		t.Fatalf("calls %q", b.snapshotCalls())
 	}
 	has(t, lastRelay(b), "now belongs to the operator", "Stop work on it", "report to operator")
-	if err := f.WorkNote(context.Background(), "agent-03", "", "x", t0); !errors.Is(err, ErrConflict) {
+	if err := f.WorkNote(context.Background(), "agent-03", "", "", "x", t0); !errors.Is(err, ErrConflict) {
 		t.Errorf("a note after it was taken over: %v", err)
 	}
 	if f.State("agent-03").Task != "T1" {

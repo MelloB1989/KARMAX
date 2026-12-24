@@ -367,3 +367,18 @@ func TestTimesShowInTheViewersZone(t *testing.T) {
 		t.Errorf("an event at 17:37 UTC is not shown at 23:07 IST:\n%s", v)
 	}
 }
+
+func TestTheTaskDetailShowsItsPackAndItem(t *testing.T) {
+	t.Parallel()
+	a, f := testApp(t, fleetapi.RoleAdmin, 160, 40, false)
+	f.SetTaskWork("20261025-access-3c4d", &fleetapi.TaskWork{Item: "w_1", Pack: "no", PackWhy: "KARMAX says it is off"})
+	snap(t, a, f)
+	selectTask(t, a, "20261025-access-3c4d")
+	pressDo(a, "enter")
+	v := ansi.Strip(view(a))
+	for _, want := range []string{"item w_1", "pack no: KARMAX says it is off"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("the detail lacks %q:\n%s", want, v)
+		}
+	}
+}

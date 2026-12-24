@@ -801,6 +801,9 @@ const (
 	KindQuestion = "question"
 	KindProgress = "progress"
 	KindAnswer   = "answer"
+	// KindNote is fleetd telling an agent of a change on its work item. It is
+	// no instruction: a report from before it still answers the brief.
+	KindNote = "note"
 )
 
 // ValidKind reports whether an agent may send a message of that kind
@@ -892,7 +895,7 @@ func (db *DB) TaskThread(task string) ([]Relay, error) {
 func (db *DB) LastInstruction(task string) (int64, error) {
 	var id int64
 	err := db.sql.QueryRow(`SELECT COALESCE(MAX(id),0) FROM relays WHERE task=?
-		AND sender IS NOT (SELECT agent FROM tasks WHERE id=?)`, task, task).Scan(&id)
+		AND sender IS NOT (SELECT agent FROM tasks WHERE id=?) AND kind IS NOT ?`, task, task, KindNote).Scan(&id)
 	return id, err
 }
 
@@ -901,9 +904,9 @@ func (db *DB) LastInstruction(task string) (int64, error) {
 // follow-up), not one it wrote. An agent that owes is still working on it.
 func (db *DB) Owes(task string) (bool, error) {
 	var owes bool
-	err := db.sql.QueryRow(`SELECT COALESCE(MAX(CASE WHEN r.sender IS NOT t.agent AND r.delivered THEN r.id END), 0)
+	err := db.sql.QueryRow(`SELECT COALESCE(MAX(CASE WHEN r.sender IS NOT t.agent AND r.kind IS NOT ? AND r.delivered THEN r.id END), 0)
 		> COALESCE(MAX(CASE WHEN r.sender = t.agent THEN r.id END), 0)
-		FROM relays r JOIN tasks t ON t.id = r.task WHERE r.task = ?`, task).Scan(&owes)
+		FROM relays r JOIN tasks t ON t.id = r.task WHERE r.task = ?`, KindNote, task).Scan(&owes)
 	return owes, err
 }
 

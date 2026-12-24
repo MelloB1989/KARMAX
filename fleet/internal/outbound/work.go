@@ -30,6 +30,10 @@ var (
 	ErrWorkNoItem   = errors.New("KARMAX knows no such work item")
 	// ErrWorkRefused is an answer that asking again does not change.
 	ErrWorkRefused = errors.New("KARMAX refused")
+	// ErrWorkAway is no answer at all, or half of one: the call may have been obeyed.
+	ErrWorkAway = errors.New("KARMAX does not answer")
+	// ErrWorkUnsaid is a 200 that does not say that what was asked is done.
+	ErrWorkUnsaid = errors.New("KARMAX's answer does not say that it was done")
 )
 
 // WorkAsk is which task asks, and where it works.
@@ -67,10 +71,12 @@ type WorkItem struct {
 	Rev        int64     `json:"rev"`
 	Owner      WorkOwner `json:"owner"`
 	JoinedInto string    `json:"joined_into"`
-	NextStep   string    `json:"next_step"`
-	WaitingFor string    `json:"waiting_for"`
-	Outcome    string    `json:"outcome"`
-	Summary    string    `json:"summary"`
+	// DeadOwners counts the owners in a row whose lease ran out.
+	DeadOwners int    `json:"dead_owners"`
+	NextStep   string `json:"next_step"`
+	WaitingFor string `json:"waiting_for"`
+	Outcome    string `json:"outcome"`
+	Summary    string `json:"summary"`
 }
 
 // Live says the item is still being worked on or waits to be.
@@ -98,9 +104,14 @@ const maxWorkAnswer = 512 << 10
 type workBy struct {
 	Kind    string `json:"kind"`
 	Session string `json:"session"`
+	Epoch   int64  `json:"epoch,omitempty"`
 }
 
-func fleetTask(task string) workBy { return workBy{Kind: "fleet", Session: task} }
+// fleetTask is a task as the one who acts. KARMAX refuses it once the item is
+// no longer at that epoch; 0 is any.
+func fleetTask(task string, epoch int64) workBy {
+	return workBy{Kind: "fleet", Session: task, Epoch: epoch}
+}
 
 func (a WorkAsk) body() map[string]any {
 	m := map[string]any{"session": a.Task, "kind": "fleet", "operator": true}
@@ -134,7 +145,14 @@ func (k KarmaxWork) Pack(ctx context.Context, a WorkAsk) (WorkPack, error) {
 func (k KarmaxWork) Confirm(ctx context.Context, a WorkAsk, hash string) error {
 	m := a.body()
 	m["confirm"], m["report"] = hash, true
-	return k.do(ctx, http.MethodPost, "/api/work/pack", m, nil)
+	var out struct {
+		Mode string `json:"mode"`
+	}
+	err := k.do(ctx, http.MethodPost, "/api/work/pack", m, &out)
+	if err == nil && out.Mode != "on" {
+		err = ErrWorkUnsaid
+	}
+	return err
 }
 
 // Item reads an item and its notes.
@@ -152,35 +170,59 @@ func (k KarmaxWork) Item(ctx context.Context, id string) (WorkView, error) {
 func (k KarmaxWork) Beat(ctx context.Context, a WorkAsk) (string, error) {
 	var out struct {
 		Session struct {
+			Session  string `json:"session"`
 			Boundary string `json:"boundary"`
 		} `json:"session"`
 	}
 	in := map[string]any{"session": a.Task, "kind": "fleet", "directory": a.Directory, "remote": a.Remote}
 	err := k.do(ctx, http.MethodPost, "/api/work/heartbeat", in, &out)
+	if err == nil && (out.Session.Session != a.Task || out.Session.Boundary == "") {
+		err = ErrWorkUnsaid
+	}
 	return out.Session.Boundary, err
 }
 
 // Claim makes a task the owner of an item, unless someone has it. The item
-// comes back either way.
-func (k KarmaxWork) Claim(ctx context.Context, item, task string) (bool, WorkItem, error) {
+// comes back either way. An epoch, when not 0, is the only one it is claimed at.
+func (k KarmaxWork) Claim(ctx context.Context, item, task string, epoch int64) (bool, WorkItem, error) {
 	var out struct {
 		Won  bool     `json:"won"`
 		Item WorkItem `json:"item"`
 	}
-	err := k.do(ctx, http.MethodPost, "/api/work/claim", map[string]any{"item": item, "by": fleetTask(task)}, &out)
+	err := k.do(ctx, http.MethodPost, "/api/work/claim", map[string]any{"item": item, "by": fleetTask(task, epoch)}, &out)
+	if err == nil && out.Item.ID == "" {
+		err = ErrWorkUnsaid
+	}
 	return out.Won, out.Item, err
 }
 
-// Release gives up a task's claim. The item stays as it is, with nobody.
-func (k KarmaxWork) Release(ctx context.Context, item, task string) error {
-	return k.do(ctx, http.MethodPost, "/api/work/release", map[string]any{"item": item, "by": fleetTask(task), "to": map[string]any{}}, nil)
+// Release leaves an item with nobody. KARMAX may obey one who does not own it:
+// the caller looks first, and gives the epoch it saw, so that an owner who
+// came since is not dropped.
+func (k KarmaxWork) Release(ctx context.Context, item, task string, epoch int64) error {
+	var out struct {
+		Item WorkItem `json:"item"`
+	}
+	err := k.do(ctx, http.MethodPost, "/api/work/release",
+		map[string]any{"item": item, "by": fleetTask(task, epoch), "to": map[string]any{}}, &out)
+	if err == nil && out.Item.ID == "" {
+		err = ErrWorkUnsaid
+	}
+	return err
 }
 
 // Note puts a fact on an item. KARMAX does not look at event for one it has
 // already: the caller does, among Item's notes.
 func (k KarmaxWork) Note(ctx context.Context, item, task, event, text string) error {
-	return k.do(ctx, http.MethodPost, "/api/work/note",
-		map[string]any{"item": item, "event": event, "text": text, "by": fleetTask(task)}, nil)
+	var out struct {
+		Note WorkNote `json:"note"`
+	}
+	err := k.do(ctx, http.MethodPost, "/api/work/note",
+		map[string]any{"item": item, "event": event, "text": text, "by": fleetTask(task, 0)}, &out)
+	if err == nil && (out.Note.ID == "" || out.Note.Event != event) {
+		err = ErrWorkUnsaid
+	}
+	return err
 }
 
 func (k KarmaxWork) do(ctx context.Context, method, path string, in, out any) error {
@@ -209,12 +251,12 @@ func (k KarmaxWork) do(ctx context.Context, method, path string, in, out any) er
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := c.Do(req)
 	if err != nil {
-		return fmt.Errorf("KARMAX does not answer: %w", err)
+		return fmt.Errorf("%w: %w", ErrWorkAway, err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxWorkAnswer+1))
 	if err != nil {
-		return fmt.Errorf("KARMAX stopped in the middle of its answer: %w", err)
+		return fmt.Errorf("%w in full: %w", ErrWorkAway, err)
 	}
 	if len(raw) > maxWorkAnswer {
 		return ErrWorkTooLarge

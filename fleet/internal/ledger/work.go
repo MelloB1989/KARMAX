@@ -13,7 +13,8 @@ const workSchema = `
 CREATE TABLE IF NOT EXISTS task_work (
   task TEXT PRIMARY KEY, item TEXT NOT NULL DEFAULT '', link TEXT NOT NULL DEFAULT '', own TEXT NOT NULL DEFAULT '',
   seen TEXT NOT NULL DEFAULT '', pack TEXT NOT NULL DEFAULT '', pack_why TEXT NOT NULL DEFAULT '',
-  pack_hash TEXT NOT NULL DEFAULT '', pack_at INTEGER);
+  pack_hash TEXT NOT NULL DEFAULT '', pack_at INTEGER, epoch INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS task_work_left (task TEXT NOT NULL, item TEXT NOT NULL, PRIMARY KEY (task, item));
 CREATE TABLE IF NOT EXISTS task_work_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, task TEXT NOT NULL, key TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL,
   tries INTEGER NOT NULL DEFAULT 0, sent INTEGER, error TEXT NOT NULL DEFAULT '', UNIQUE(task, key));
@@ -45,13 +46,15 @@ type TaskWork struct {
 	PackHash string `json:"pack_hash,omitempty"`
 	// Seen is what the agent was last told of the item, fleetd's own form.
 	Seen string `json:"-"`
+	// Epoch is the item's when the task got it: another one is another owner.
+	Epoch int64 `json:"-"`
 }
 
 const workColumns = `COALESCE(w.item,''), COALESCE(w.link,''), COALESCE(w.own,''), COALESCE(w.pack,''),
-	COALESCE(w.pack_why,''), COALESCE(w.pack_hash,''), COALESCE(w.seen,'')`
+	COALESCE(w.pack_why,''), COALESCE(w.pack_hash,''), COALESCE(w.seen,''), COALESCE(w.epoch,0)`
 
 func (w *TaskWork) into() []any {
-	return []any{&w.Item, &w.Link, &w.Own, &w.Pack, &w.PackWhy, &w.PackHash, &w.Seen}
+	return []any{&w.Item, &w.Link, &w.Own, &w.Pack, &w.PackWhy, &w.PackHash, &w.Seen, &w.Epoch}
 }
 
 // orNil leaves a task that has nothing here without a "work" in its JSON.
@@ -72,10 +75,55 @@ func (db *DB) TaskWork(task string) (TaskWork, error) {
 	return w, err
 }
 
-// SetTaskItem starts a task's row afresh with its work item ("" for none).
+// SetTaskItem starts a task's row afresh with its work item ("" for none). The
+// one it was on before is kept in LeftItems, as the task may still own it.
 func (db *DB) SetTaskItem(task, item string) error {
-	_, err := db.sql.Exec(`INSERT INTO task_work(task, item) VALUES(?,?) ON CONFLICT(task) DO UPDATE SET
-		item=excluded.item, link='', own='', seen='', pack='', pack_why='', pack_hash='', pack_at=NULL`, task, item)
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO task_work_left(task, item) SELECT task, item FROM task_work WHERE task=? AND item<>'' AND item<>?
+			AND link<>? AND own NOT IN (?,?) ON CONFLICT DO NOTHING`, []any{task, item, LinkRefused, OwnOther, OwnReleased}},
+		{`DELETE FROM task_work_left WHERE task=? AND item=?`, []any{task, item}},
+		{`INSERT INTO task_work(task, item) VALUES(?,?) ON CONFLICT(task) DO UPDATE SET item=excluded.item, link='', own='',
+			seen='', epoch=0, pack='', pack_why='', pack_hash='', pack_at=NULL`, []any{task, item}},
+	} {
+		if _, err := tx.Exec(q.sql, q.args...); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// LeftItem is a work item a task was on before it was run again on another.
+type LeftItem struct{ Task, Item string }
+
+// LeftItems are those whose claim may still have to be given up.
+func (db *DB) LeftItems() ([]LeftItem, error) {
+	rows, err := db.sql.Query(`SELECT task, item FROM task_work_left ORDER BY task, item`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LeftItem
+	for rows.Next() {
+		var l LeftItem
+		if err := rows.Scan(&l.Task, &l.Item); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// EndLeftItem forgets one: its claim is given up.
+func (db *DB) EndLeftItem(l LeftItem) error {
+	_, err := db.sql.Exec(`DELETE FROM task_work_left WHERE task=? AND item=?`, l.Task, l.Item)
 	return err
 }
 
@@ -97,9 +145,9 @@ func (db *DB) SetTaskLink(task, link string) error {
 	return err
 }
 
-// SetTaskOwn records whether a task owns its item.
-func (db *DB) SetTaskOwn(task, own string) error {
-	_, err := db.sql.Exec(`UPDATE task_work SET own=? WHERE task=?`, own, task)
+// SetTaskOwn records whether a task owns its item, and the item's epoch.
+func (db *DB) SetTaskOwn(task, own string, epoch int64) error {
+	_, err := db.sql.Exec(`UPDATE task_work SET own=?, epoch=? WHERE task=?`, own, epoch, task)
 	return err
 }
 
@@ -176,9 +224,9 @@ func (db *DB) AddWorkEvent(task, key, text string, at time.Time) error {
 	return err
 }
 
-// UnsentWorkEvents are a task's queued events, oldest first.
+// UnsentWorkEvents are a task's queued events, oldest first but its start before all.
 func (db *DB) UnsentWorkEvents(task string) ([]WorkEvent, error) {
-	rows, err := db.sql.Query(`SELECT id, task, key, text, tries FROM task_work_events WHERE task=? AND sent IS NULL ORDER BY id`, task)
+	rows, err := db.sql.Query(`SELECT id, task, key, text, tries FROM task_work_events WHERE task=? AND sent IS NULL ORDER BY key<>'start', id`, task)
 	if err != nil {
 		return nil, err
 	}

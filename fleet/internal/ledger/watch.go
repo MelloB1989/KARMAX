@@ -22,12 +22,12 @@ type TaskLine struct {
 func (db *DB) TaskLines(closedSince time.Time) ([]TaskLine, error) {
 	rows, err := db.sql.Query(`WITH t AS (
 		SELECT id, COALESCE(agent,'') agent, COALESCE(assigner,'') assigner, assigned, closed, COALESCE(outcome,'') outcome,
-			COALESCE(branch,'') branch, COALESCE(pr,'') pr, COALESCE(repo,'') repo, COALESCE(model,'') model
+			COALESCE(branch,'') branch, COALESCE(pr,'') pr, COALESCE(repo,'') repo, COALESCE(model,'') model, COALESCE(admin_work,0) admin_work
 		FROM tasks WHERE agent IS NOT NULL AND (closed IS NULL OR closed >= ?)),
 	m AS (SELECT task, COUNT(*) n, MAX(id) last FROM relays WHERE task IN (SELECT id FROM t) GROUP BY task)
-	SELECT t.id, t.agent, t.assigner, t.assigned, t.closed, t.outcome, t.branch, t.pr, t.repo, t.model,
-		COALESCE(m.n,0), COALESCE(r.text,''), r.at, COALESCE(r.kind,'')
-	FROM t LEFT JOIN m ON m.task = t.id LEFT JOIN relays r ON r.id = m.last
+	SELECT t.id, t.agent, t.assigner, t.assigned, t.closed, t.outcome, t.branch, t.pr, t.repo, t.model, t.admin_work,
+		COALESCE(m.n,0), COALESCE(r.text,''), r.at, COALESCE(r.kind,''), `+workColumns+`
+	FROM t LEFT JOIN task_work w ON w.task = t.id LEFT JOIN m ON m.task = t.id LEFT JOIN relays r ON r.id = m.last
 	ORDER BY t.assigned DESC, t.id DESC`, closedSince.Unix())
 	if err != nil {
 		return nil, err
@@ -37,10 +37,12 @@ func (db *DB) TaskLines(closedSince time.Time) ([]TaskLine, error) {
 	for rows.Next() {
 		var l TaskLine
 		var as, cl, at sql.NullInt64
-		if err := rows.Scan(&l.ID, &l.Agent, &l.Assigner, &as, &cl, &l.Outcome, &l.Branch, &l.PR, &l.Repo, &l.Model,
-			&l.Messages, &l.Last, &at, &l.LastKind); err != nil {
+		var w TaskWork
+		if err := rows.Scan(append([]any{&l.ID, &l.Agent, &l.Assigner, &as, &cl, &l.Outcome, &l.Branch, &l.PR, &l.Repo, &l.Model, &l.AdminWork,
+			&l.Messages, &l.Last, &at, &l.LastKind}, w.into()...)...); err != nil {
 			return nil, err
 		}
+		l.Work = w.orNil()
 		l.Assigned, l.Closed, l.LastAt = fromUnix(as), fromUnix(cl), fromUnix(at)
 		if l.Messages > 0 && l.LastKind == "" {
 			l.LastKind = KindReport

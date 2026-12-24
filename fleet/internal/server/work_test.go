@@ -11,7 +11,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
-func (f *fake) WorkNote(_ context.Context, agent, task, text string, _ time.Time) error {
+func (f *fake) WorkNote(_ context.Context, agent, task, id, text string, _ time.Time) error {
 	f.calls = append(f.calls, fmt.Sprintf("worknote %q %q %q", agent, task, text))
 	return nil
 }

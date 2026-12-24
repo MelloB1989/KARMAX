@@ -11,7 +11,7 @@ import (
 
 // WorkOps is fleetd's side of KARMAX's record of live work: *daemon.Fleet is one.
 type WorkOps interface {
-	WorkNote(ctx context.Context, agent, task, text string, now time.Time) error
+	WorkNote(ctx context.Context, agent, task, id, text string, now time.Time) error
 	PackCount(since time.Time) (ledger.PackCount, error)
 }
 
@@ -21,7 +21,7 @@ func workRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err := operatorWork(r, ops); err != nil {
 			return nil, err
 		}
-		var in struct{ Task, Text string }
+		var in struct{ Task, ID, Text string }
 		if err := body(r, &in); err != nil {
 			return nil, err
 		}
@@ -35,7 +35,7 @@ func workRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		return map[string]bool{"ok": true}, o.WorkNote(r.Context(), agent, in.Task, in.Text, time.Now())
+		return map[string]bool{"ok": true}, o.WorkNote(r.Context(), agent, in.Task, in.ID, in.Text, time.Now())
 	}, full, relay)
 	route("GET /v1/memory/packs", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		since, err := time.Parse(time.RFC3339, r.URL.Query().Get("since"))

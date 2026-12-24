@@ -104,6 +104,7 @@ func Brief(c *config.Config, name string) (string, error) {
 		"OrchestratorLocal": c.Orchestrator.Host == a.Host, "Local": local, "Remote": remote,
 		"BuildHost": buildHost(c.Build.DockerHost), "GitHubOwners": c.GitHub.OwnerNames(),
 		"GitHubPackages": c.GitHub.PackagesTokenEnv != "", "Slots": max(a.Slots, 1),
+		"Packs": c.Memory != nil && c.Memory.Pack,
 	})
 	return b.String(), err
 }

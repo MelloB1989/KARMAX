@@ -461,3 +461,14 @@ func (f *Fake) change(c AccessChange) error {
 	}
 	return nil
 }
+
+// SetTaskWork gives a task a work item and a memory pack, for tests.
+func (f *Fake) SetTaskWork(id string, w *TaskWork) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.tasks {
+		if f.tasks[i].ID == id {
+			f.tasks[i].Work = w
+		}
+	}
+}

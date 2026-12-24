@@ -30,7 +30,7 @@ Do not turn to it for what you can read in the repository in front of you.
     fleetctl karmax call <tool> k=v … --reason "<why>"   # a read runs at once; a write waits for approval
     fleetctl sessions                                 # the operator's open Claude Code sessions and their work
     fleetctl skills                                   # the operator's own skills; `skills install <name>` gets one
-    fleetctl run "<brief>" [--work <item>]            # hand work to the fleet, on a work item KARMAX already has
+    fleetctl run "<brief>" [--work <item>]            # hand work to the fleet; --work needs packs on
 
 `karmax ask` is for what needs judgement or several steps: "what did we decide about the billing migration, and
 who owns it?", "is anyone already working on the login redirect?", "ask the operator whether to ship today; I
