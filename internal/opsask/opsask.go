@@ -243,7 +243,7 @@ func (s *Service) Create(ctx context.Context, in Ask) (Ask, error) {
 	text := askText(in, now)
 	for _, t := range s.cfg.Targets {
 		d := Delivery{Channel: t.Channel, To: t.To}
-		thread, msgID, err := s.post(ctx, t.Channel, t.To, "", text)
+		thread, msgID, err := s.post(comms.WithSendKey(ctx, "opsask:"+in.ID), t.Channel, t.To, "", text)
 		if err != nil {
 			d.Error = err.Error()
 			s.log.Warn("ask not delivered", zap.String("ask", in.Code), zap.String("channel", t.Channel), zap.Error(err))
@@ -396,7 +396,9 @@ func (s *Service) broadcast(a Ask, line string) {
 		if d.Error != "" {
 			continue
 		}
-		if _, _, err := s.post(context.Background(), d.Channel, d.To, d.Thread, line); err != nil {
+		// Each ask's messages are its own: the same words for two asks are
+		// two messages, and a step repeated for one ask is a repeat.
+		if _, _, err := s.post(comms.WithSendKey(context.Background(), "opsask:"+a.ID), d.Channel, d.To, d.Thread, line); err != nil {
 			s.log.Warn("ask follow-up not delivered", zap.String("ask", a.Code), zap.String("channel", d.Channel), zap.Error(err))
 		}
 	}

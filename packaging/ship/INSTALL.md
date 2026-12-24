@@ -49,11 +49,14 @@ KARMAX proposes a revision and you approve it, in your chat or the app. It does
 not ship by itself: nothing starts this command for it.
 
 ```sh
-~/.local/lib/karmax-ship/karmax-ship ship REV
+systemd-run --user --scope -p TasksMax=500 -p MemoryMax=4G \
+  ~/.local/lib/karmax-ship/karmax-ship ship REV
 ```
 
-Run it from a terminal of your own, not from one of KARMAX's sessions. If you
-close the terminal, the old binary is put back.
+Run it from a terminal of your own, not from one of KARMAX's sessions. The
+limits keep a hook that goes wrong from taking the machine with it; the service
+itself is started outside them. If you close the terminal, the old binary is
+put back.
 
 ## Turning it off
 

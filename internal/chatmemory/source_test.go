@@ -127,7 +127,7 @@ func (asUpdates) Reconcile(_ context.Context, _ memory.MemoryEntry, held []memor
 // it must not take the new one.
 func TestAnUpdateSurvivesAReconcilerThatMadeItInPlace(t *testing.T) {
 	f, m, s := realMemory(t)
-	f.UseReconciler(asUpdates{}, memory.ReconcileConfig{})
+	f.UseReconciler(asUpdates{}, memory.ReconcileConfig{Merge: true})
 	src := memory.ChatSource("whatsapp", "", "c1", "", "", time.Now())
 	keep(t, m, "Priya joins on Friday.", src)
 	shown := s.recall(context.Background(), Chat{ID: "c1"}, []string{"Priya"}, src)

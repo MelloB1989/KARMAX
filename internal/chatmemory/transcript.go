@@ -28,7 +28,10 @@ type Turn struct {
 // Transcript is one session file, read.
 type Transcript struct {
 	// ID is the file's own session id.
-	ID    string
+	ID string
+	// First is the session its first turn was written in: another one's when
+	// this session resumed that one.
+	First string
 	Turns []Turn
 	// Cut: the file ends inside a line, which was not read. The next read,
 	// once the line is whole, takes it up.
@@ -72,55 +75,102 @@ const maxLine = 8 << 20
 
 // ReadTranscript reads a session file's prose, in order.
 func ReadTranscript(path string) (Transcript, error) {
-	tr := Transcript{ID: strings.TrimSuffix(filepath.Base(path), ".jsonl")}
+	r := reading{tr: Transcript{ID: strings.TrimSuffix(filepath.Base(path), ".jsonl")}}
+	err := r.more(path)
+	return r.tr, err
+}
+
+// reading is how far a transcript was read. Claude Code only adds to the end
+// of one, so a file that grew is read on from there.
+type reading struct {
+	tr   Transcript
+	info os.FileInfo // the file when it was read; nil: never
+	off  int64       // after the last whole line
+	cwd  string
+	seen int // turns found so far; tr.Turns loses those that were used
+}
+
+// asIs reports a file nobody wrote to since it was read.
+func (r *reading) asIs(info os.FileInfo) bool {
+	return r.info != nil && os.SameFile(r.info, info) && r.info.Size() == info.Size() && r.info.ModTime().Equal(info.ModTime())
+}
+
+// next is the reading to go on with: this one if the file only grew, else a
+// new one from its start.
+func (r *reading) next(f *os.File, info os.FileInfo) *reading {
+	last := []byte{0}
+	if r.info != nil && r.off > 0 && os.SameFile(r.info, info) && info.Size() > r.info.Size() {
+		if _, err := f.ReadAt(last, r.off-1); err == nil && last[0] == '\n' {
+			return r
+		}
+	}
+	return &reading{tr: Transcript{ID: r.tr.ID}}
+}
+
+// more reads what the file holds past the offset.
+func (r *reading) more(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
-		return tr, err
+		return err
 	}
 	defer f.Close()
-	r := bufio.NewReaderSize(f, 64<<10)
-	cwd := ""
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	n := r.next(f, info)
+	if _, err := f.Seek(n.off, io.SeekStart); err != nil {
+		return err
+	}
+	b := bufio.NewReaderSize(f, 64<<10)
 	for {
-		line, err := readLine(r)
+		line, size, err := readLine(b)
 		if errors.Is(err, io.EOF) {
-			tr.Cut = len(strings.TrimSpace(string(line))) > 0
-			return tr, nil
+			n.tr.Cut = len(strings.TrimSpace(string(line))) > 0
+			n.info = info
+			*r = *n
+			return nil
 		}
 		if err != nil {
-			return tr, err
+			return err
 		}
+		n.off += size
 		var rec transcriptRecord
 		if len(line) > maxLine || json.Unmarshal(line, &rec) != nil {
 			continue
 		}
 		if rec.Cwd != "" {
-			cwd = rec.Cwd
+			n.cwd = rec.Cwd
 		}
-		if tr.Entrypoint == "" && rec.Entrypoint != "" {
-			tr.Entrypoint = rec.Entrypoint
+		if n.tr.Entrypoint == "" && rec.Entrypoint != "" {
+			n.tr.Entrypoint = rec.Entrypoint
 		}
-		if t, ok := turnOf(rec, tr.ID, cwd); ok {
-			tr.Turns = append(tr.Turns, t)
+		if t, ok := turnOf(rec, n.tr.ID, n.cwd); ok {
+			n.tr.Turns = append(n.tr.Turns, t)
+			n.seen++
+			if n.tr.First == "" {
+				n.tr.First = t.Session
+			}
 		}
 	}
 }
 
-// readLine is one whole line without its newline; io.EOF with what was left
-// when the file ends without one.
-func readLine(r *bufio.Reader) ([]byte, error) {
-	var out []byte
+// readLine is one whole line without its newline and its size with it; io.EOF
+// with what was left when the file ends without one.
+func readLine(r *bufio.Reader) (out []byte, size int64, err error) {
 	for {
 		chunk, err := r.ReadSlice('\n')
+		size += int64(len(chunk))
 		if len(out) <= maxLine {
 			out = append(out, chunk...)
 		}
 		switch {
 		case err == nil:
-			return out[:len(out)-1], nil
+			return out[:len(out)-1], size, nil
 		case errors.Is(err, bufio.ErrBufferFull):
 			continue
 		default:
-			return out, err
+			return out, size, err
 		}
 	}
 }
