@@ -442,3 +442,39 @@ func TestWhatHoldsTwoPeopleOfOneLaneDoNotShareATurn(t *testing.T) {
 		}
 	}
 }
+
+// offStillMissing is what the tests above show with the switch on and the off
+// path still lacks, once fleet/agent-10/stop-hotfix is in. Off is main's
+// restart path (actsOnce); whether any of these goes into it is for
+// stop-hotfix's owner to judge.
+//   - A crash (not a Stop) after a tool that acts: the row is 'running' and
+//     the next process runs the turn again (first call, second asking, a tool
+//     loaded by tools.load, a harness session's ExecuteTool).
+//   - A crash after a harness session's shell commands: run again.
+//   - Several turns cut by one crash: each taken up again, none told of.
+var offStillMissing = []string{
+	"crash after a tool that acts",
+	"crash after a session's shell commands",
+	"several turns cut by one crash are told of",
+}
+
+// With the switch off nothing is written down while a turn runs: the restart
+// path is main's.
+func TestWithTheSwitchOffNothingIsMarked(t *testing.T) {
+	_ = offStillMissing
+	r := newR10(t, "openai", nil)
+	bill := &billTool{st: r.st, event: "e"}
+	r.a.SetHarnessBrain(&ctxBrain{f: func(ctx context.Context, _ string) (string, []karmahelper.ToolCallRecord, error) {
+		return "The invoice went out at four.", callAs(ctx, bill), nil
+	}})
+	r.start()
+	if err := r.say("op-1", "e", "send the invoice"); err != nil {
+		t.Fatal(err)
+	}
+	if !r10Wait(10*time.Second, func() bool { return r.row("e") == store.TurnOK }) || bill.runs.Load() != 1 {
+		t.Fatalf("the rig: row %q, %d runs", r.row("e"), bill.runs.Load())
+	}
+	if m := bill.marked(); m != "" {
+		t.Errorf("off, the journal says the turn had begun %q", m)
+	}
+}
