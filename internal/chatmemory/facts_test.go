@@ -97,7 +97,7 @@ func TestTheReaderSaysWhoClaimedWhatAndWhen(t *testing.T) {
 	if a.Name != "Omar Haddad" || a.Place != "Kestrel" || a.Room != nil || a.Claims[0].Kind != memory.KindChanged || a.Claims[0].Value != "birch" || len(a.Claims[0].Asked) != 3 || a.Claims[0].Handle != "" {
 		t.Errorf("said %+v", a)
 	}
-	if c := a.Claims[1]; c.About != "Omar Haddad" || c.Handle != omar || !c.Until.Equal(time.Date(2026, 11, 14, 0, 0, 0, 0, kolkata)) {
+	if c := a.Claims[1]; c.About != "Omar Haddad" || c.Handle != omar || !c.Until.Equal(time.Date(2026, 11, 14, 23, 59, 59, 0, kolkata)) {
 		t.Errorf("the speaker's own %+v", c)
 	}
 	if c := b.Claims[0]; b.Source.Person != "999@s.whatsapp.net" || b.Name != "Quinn" || c.Handle != "999@s.whatsapp.net" || c.Kind != memory.KindStated {
@@ -297,7 +297,7 @@ func TestANoteIsTakenApart(t *testing.T) {
 	leak := claim{Fact: "The wifi password is hunter22x.", About: "office", Matter: "wifi", Value: "hunter22x"}
 	ask.replies = []string{reads(lead, away), reads(), reads(lead, leak), "no"}
 	got, err := read(context.Background(), note)
-	if err != nil || len(got.Claims) != 2 || got.Claims[0].What != "role" || got.Claims[0].Asked[0] != "Who runs delivery?" || !got.Claims[1].Until.Equal(time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)) {
+	if err != nil || len(got.Claims) != 2 || got.Claims[0].What != "role" || got.Claims[0].Asked[0] != "Who runs delivery?" || !got.Claims[1].Until.Equal(time.Date(2026, 11, 14, 23, 59, 59, 0, time.UTC)) {
 		t.Errorf("%+v, %v", got, err)
 	}
 	if p := ask.prompts[0]; !strings.Contains(p, "SUBJECT: omar\nWRITTEN: 2026-10-29\nNOTE:\nOmar leads") {
@@ -355,5 +355,21 @@ func TestWhatBecomesOfANote(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// "Until the 14th" is so all of the 14th where the operator is, wherever that
+// is, and no longer.
+func TestUntilADayIsThroughThatDay(t *testing.T) {
+	for _, zone := range []*time.Location{time.UTC, time.FixedZone("ahead", 14*3600), time.FixedZone("behind", -10*3600)} {
+		ask := &recorder{replies: []string{reads(claim{Fact: "Omar is away.", About: "Omar", Matter: "leave", Value: "away", Kind: "stated", Until: "2026-11-14"})}}
+		got, err := NoteReader(ask.ask, zone)(context.Background(), memory.MemoryEntry{Content: "Omar is away until the 14th.", Source: memory.Source{At: t0}})
+		if err != nil || len(got.Claims) != 1 {
+			t.Fatalf("%s: %+v, %v", zone, got, err)
+		}
+		until := got.Claims[0].Until
+		if last := time.Date(2026, 11, 14, 23, 59, 0, 0, zone); !until.After(last) || !until.Before(last.Add(time.Minute)) {
+			t.Errorf("%s: ends %s", zone, until)
+		}
 	}
 }

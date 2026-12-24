@@ -318,9 +318,7 @@ func (c claim) claim(account map[string]string, at time.Time, loc *time.Location
 			out.Handle = account[shown]
 		}
 	}
-	if t, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(c.Until), loc); err == nil {
-		out.Until = t
-	}
+	out.Until = memory.LastDay(c.Until, loc)
 	out.Fades = fades(c.Keep, at)
 	return out
 }

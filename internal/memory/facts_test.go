@@ -630,3 +630,20 @@ func TestNewsJoinsTwoQuestions(t *testing.T) {
 		}
 	}
 }
+
+func TestWhatEndsWithADayIsSoAllThatDay(t *testing.T) {
+	for _, zone := range []*time.Location{time.FixedZone("ahead", 14*3600), time.FixedZone("behind", -10*3600)} {
+		b := newFacts(t, FactsTold, 0)
+		b.now = b.now.In(zone)
+		c := Claim{About: "office", What: "opening", Value: "closed", Text: "The office is closed until 2026-03-06.", Kind: KindStated, Until: LastDay("2026-03-06", zone)}
+		b.say("ana", "team", c)
+		b.now = time.Date(2026, 3, 6, 23, 30, 0, 0, zone)
+		if got := b.ask("is the office closed", direct("cy")); hasAll(got, "The office is closed") != nil || lacks(got, "Earlier") != nil {
+			t.Errorf("%s, on its last evening: %q", zone, got)
+		}
+		b.now = time.Date(2026, 3, 7, 0, 30, 0, 0, zone)
+		if got := b.ask("is the office closed", direct("cy")); hasAll(got, "Earlier, no longer so:") != nil || hasAll(got, "2026-03-06]") != nil {
+			t.Errorf("%s, the morning after: %q", zone, got)
+		}
+	}
+}
