@@ -310,6 +310,33 @@ func says(chat, text string) bus.Event {
 	return e
 }
 
+// own is a prompt without what it says came after the turn's events.
+func own(p string) string {
+	from := strings.Index(p, "## What came after")
+	if from < 0 {
+		return p
+	}
+	rest := p[from+3:]
+	return p[:from] + rest[strings.Index(rest, "\n## ")+1:]
+}
+
+// closeAllOpen is a turn having dealt with what was open.
+func (r *laneRig) closeAllOpen() {
+	r.t.Helper()
+	l := r.a.laneSet()
+	l.mu.Lock()
+	open := l.stillOpen(nil)
+	l.mu.Unlock()
+	if len(open) == 0 {
+		r.t.Fatal("nothing is open")
+	}
+	for _, d := range open {
+		if res, err := r.a.ExecuteTool(FromSession(context.Background(), "a"), "left.close", map[string]any{"id": d.ID}); err != nil || res.IsError {
+			r.t.Fatalf("%v %+v", err, res)
+		}
+	}
+}
+
 // posted is a message in a conversation read from a source: not the
 // operator's, not urgent, and worked by a turn.
 func posted(conv, text string) bus.Event {
@@ -640,7 +667,8 @@ func TestADuplicateDuringTheTurnRunsNothing(t *testing.T) {
 }
 
 // When the turns of a burst all fail though the model answers, each event is
-// tried once with the others and once alone, and no more.
+// tried once with the others, once alone with what came after it, and once
+// without, and no more.
 func TestAFailedTurnFailsEveryEventInIt(t *testing.T) {
 	r := laneAgent(t, "0s", nil)
 	release := r.busyWith()
@@ -656,8 +684,8 @@ func TestAFailedTurnFailsEveryEventInIt(t *testing.T) {
 			t.Fatalf("%s: %+v", e.ID, row)
 		}
 	}
-	if n := len(r.session.turns()); n != 4 {
-		t.Fatalf("%d turns, want the one before, the shared one and one each", n)
+	if n := len(r.session.turns()); n != 5 {
+		t.Fatalf("%d turns, want the one before, the shared one, two for the first and one for the last", n)
 	}
 }
 

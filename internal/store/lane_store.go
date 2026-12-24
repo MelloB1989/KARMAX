@@ -73,6 +73,9 @@ type TurnSend struct {
 	// Final is the turn's own answer, as opposed to something it sent on the way.
 	Final     bool
 	CreatedAt time.Time
+	// Kind is the type of its channel when the send was read from the record
+	// of messages; the table of sends does not have it.
+	Kind string `json:",omitempty"`
 }
 
 func laneMillis(t time.Time) int64 {

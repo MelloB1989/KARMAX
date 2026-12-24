@@ -395,6 +395,9 @@ func (a *Agent) buildModels() (set runSet, err error) {
 	if a.commsEscalate != nil {
 		allTools = append(allTools, &commsEscalateTool{agent: a})
 	}
+	if a.laneSet() != nil {
+		allTools = append(allTools, &leftCloseTool{agent: a})
+	}
 
 	// The model is given the core tools in full and told about the rest by name.
 	// Seventy-one schemas is ~5,000 tokens on every routing decision; the ones it
@@ -1220,7 +1223,9 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// handle it — its own tools for things it can do directly, or
 		// claude_code.call when IT judges the task complex/multi-step. No
 		// hardcoded routing: the intelligence is the model's, not a keyword list.
-		req = a.messageRequest(evt)
+		if !in.onlyReads() { // a task would act
+			req = a.messageRequest(evt)
+		}
 	}
 	// Whatever happens below, the turn's outcome is known when it returns.
 	defer req.settle()
@@ -1238,7 +1243,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		userPrompt = batchPrompt(in.events, recentMem)
 		a.noteAccounts(in.events)
 	}
-	userPrompt = beforeNote(in.batch) + userPrompt + redeliveredNote(in.batch)
+	userPrompt = a.laneNotes(in.batch) + userPrompt + redeliveredNote(in.batch)
 
 	// Inject coding session context
 	sessionCtx := a.buildSessionContext()
@@ -1318,12 +1323,15 @@ func (a *Agent) handleTurn(in turnInput) error {
 		}
 		turnCtx = turnScoped(turnCtx, evt)
 		lent := a.lentToolsAll(evt, in.events)
+		if in.batch != nil && len(in.batch.open)+countOpen(in.batch.before) > 0 {
+			lent = append(lent[:len(lent):len(lent)], &leftCloseTool{agent: a})
+		}
 		// With the call, not parked on the brain: other conversations share it.
 		turnCtx = WithTurnContext(turnCtx, dynamicCtx)
 		// If the session finishes this turn after the call gives up on it,
 		// the rest comes back to this conversation (latereply.go).
 		var answered atomic.Bool
-		late := a.lateReplyFor(evt, turnStart, userPrompt, answered.Load, before)
+		late := a.lateReplyIn(in, answered.Load, a.lateReplyFor(evt, turnStart, userPrompt, answered.Load, before))
 		if req != nil {
 			// The rest of a turn a task took over belongs to the task.
 			late = a.requestLate(req, late)
@@ -1360,7 +1368,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// sent/removed/scheduled something while calling zero tools. If the reply
 		// asserts a completed action but nothing actually ran this turn, re-prompt
 		// ONCE to force a real tool call (or an honest "here's what's blocking").
-		if demandsAction(evt) && len(toolCalls) == 0 && (claimsCompletedAction(response) || looksPassiveStall(response)) {
+		if demandsAction(evt) && !in.onlyReads() && len(toolCalls) == 0 && (claimsCompletedAction(response) || looksPassiveStall(response)) {
 			a.log.Warn("act-evidence: reply asserts/defers action with no tool call; re-prompting",
 				zap.String("agent", a.def.ID), zap.String("reply", truncateStr(response, 80)))
 			nudge := "SYSTEM: Your last reply either claimed to do something or promised to (\"on it\", \"standing by\", \"I'll send it\", etc.) but you called NO tool — so NOTHING actually happened. This is unacceptable: the operator gave you an instruction and you did nothing. Right now, do ONE of exactly these:\n" +
@@ -1480,7 +1488,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 	}
 
 	// Legacy fallback: this path is only used if buildModels() failed
-	return a.handleEventLegacy(set.ctx, evt, userPrompt)
+	return a.handleEventLegacy(set.ctx, in.batch, evt, userPrompt)
 }
 
 // effortHeavy mirrors reflex.EffortHeavy, as effortTrivial does.
@@ -1654,7 +1662,7 @@ func (a *Agent) startAckWatchdog(evt bus.Event) func() {
 // (per the operator's requirement) and runs compaction when needed. This is the
 // path used by the HTTP API so the phone app can talk to the agent directly.
 func (a *Agent) Chat(ctx context.Context, text string) (string, error) {
-	return a.ChatWithTools(ctx, text, nil)
+	return a.ChatWithTools(context.WithValue(ctx, appChatKey{}, true), text, nil)
 }
 
 // ChatWithTools is Chat with tools lent for the turn.
@@ -1714,6 +1722,10 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	opc := a.buildOperatingContext()
 	selfc, wc, nc := a.buildSelfContext(), a.buildWhereaboutsContext(ctx), a.buildNewsContext()
 	dynamicCtx := ic + oc + selfc + tc + wc + nc + pc + opc + rc + ac + sc + cc + mc
+	if note, closer := a.appChatNotes(ctx); note != "" {
+		dynamicCtx += note
+		lent = append(lent[:len(lent):len(lent)], closer...)
+	}
 	// What the turn actually pays for, block by block. A total cannot say which
 	// block grew, and a block repeating what another already said is invisible
 	// in a single number.
@@ -2063,7 +2075,7 @@ func (a *Agent) publishCritical(message string, fields map[string]any) {
 
 // handleEventLegacy is the original single-session event handler, used
 // as a fallback when multi-model initialization fails.
-func (a *Agent) handleEventLegacy(ctx context.Context, evt bus.Event, userPrompt string) error {
+func (a *Agent) handleEventLegacy(ctx context.Context, b *turnBatch, evt bus.Event, userPrompt string) error {
 	allTools := append(a.bindAgentTools(a.tools), a.mcpTools...)
 
 	session := karmahelper.NewSession(karmahelper.SessionConfig{
@@ -2076,7 +2088,7 @@ func (a *Agent) handleEventLegacy(ctx context.Context, evt bus.Event, userPrompt
 		Once:         true,
 	}, allTools)
 
-	response, toolCalls, _, err := session.Chat(karmahelper.WithGuard(ctx, a.mayRun), userPrompt)
+	response, toolCalls, _, err := session.Chat(karmahelper.WithGuard(ctx, a.guardOf(b)), userPrompt)
 	if err != nil {
 		return &turnFailure{calls: toolCalls, err: fmt.Errorf("chat inference: %w", err)}
 	}

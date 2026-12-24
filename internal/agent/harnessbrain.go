@@ -146,9 +146,6 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		if err == nil {
 			err = fmt.Errorf("harness unavailable: %s", turn.Reason)
 		}
-		if h.fallback == nil {
-			return "", nil, err
-		}
 		// The harness took the turn and acted before it failed — commands
 		// ran, messages may have gone. The fallback has none of that
 		// conversation, so handing it the same message is how one "go ahead"
@@ -157,6 +154,9 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		// for a request, so the work continues as a task (ErrUnfinished).
 		if n := len(turn.ToolCalls); n > 0 {
 			return "", harnessRecords(turn.ToolCalls), fmt.Errorf("harness turn failed after %d tool call(s), so it is not run again on the fallback: %w", n, &unfinishedError{err})
+		}
+		if h.fallback == nil {
+			return "", nil, err
 		}
 		// A request whose turn simply ran out of time is longer than a turn.
 		// A lighter, shorter model will not do in less time what this one

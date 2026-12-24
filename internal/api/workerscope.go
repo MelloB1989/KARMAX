@@ -2,11 +2,13 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 
+	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
 
@@ -20,6 +22,24 @@ import (
 
 // workerRefusal is what a working session hears on a route it may not use.
 const workerRefusal = "a session KARMAX started may use its tools and read memory; approving, speaking as the operator, and changing a setting are for the operator"
+
+// SetTurnTokens gives the server a way to tell an agent's own session by its
+// token, which has the rights of the work token. Call it before Start.
+func (s *Server) SetTurnTokens(agentOf func(token string) (agentID string)) { s.turnAgent = agentOf }
+
+// workerCall reports a request with the work token or with an agent's own
+// session's, and in that case says whose session it is, for its turn.
+func (s *Server) workerCall(ctx context.Context, token string) (context.Context, bool) {
+	if s.workerToken != "" && token == s.workerToken {
+		return ctx, true
+	}
+	if s.turnAgent != nil && token != "" {
+		if id := s.turnAgent(token); id != "" {
+			return agent.FromSession(ctx, id), true
+		}
+	}
+	return ctx, false
+}
 
 // SetWorkerToken gives the server the token of the working sessions. Call it
 // before Start; without it there is no such token.
@@ -62,7 +82,7 @@ var workerTools = func() map[string][]string {
 		github.accounts github.comment github.issue github.issues github.merge github.read github.reply github.review gmail.label gmail.read gmail.reply gmail.send
 		google google.accounts google.calendar.create google.calendar.list google.chat.post google.chat.spaces google.drive.read
 		google.drive.search google.mail.read google.mail.search google.mail.send google.schema
-		harness.close harness.list harness.model harness.prune harness.send harness.show harness.stop harness.transcript
+		harness.close harness.list harness.model harness.prune harness.send harness.show harness.stop harness.transcript left.close
 		http.request karmax.capabilities lyzn.status lyzn.work.claim lyzn.work.list lyzn.work.report
 		mem_recent mem_search memory.correct memory.forget memory.ingest memory.retrieve notify.push notify.send
 		operator.whereabouts profile_read proposal.list propose recipe.write reminder.add resources.status review.resolve

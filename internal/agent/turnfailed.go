@@ -37,6 +37,9 @@ func (f *turnFailure) Unwrap() error { return f.err }
 // of what it sent as them before it failed.
 func (a *Agent) afterFailedTurn(in turnInput, evt bus.Event, started time.Time, cause error) {
 	a.tellOperatorTurnFailed(in, evt, started, cause)
+	if in.told {
+		return
+	}
 	a.deliverReport(in, evt, started.Truncate(time.Second), "")
 }
 

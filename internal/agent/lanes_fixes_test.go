@@ -106,6 +106,7 @@ func TestAFailedSharedTurnOverSourceMessagesCanBeTakenUp(t *testing.T) {
 		t.Errorf("the turn is asked:\n%s", p)
 	}
 	r.waitIdle()
+	r.closeAllOpen()
 	r.send(says(operatorChat, "thank you"))
 	if p := r.waitTurns(n + 2)[n+1]; strings.Contains(p, "failed part-way") {
 		t.Errorf("told again:\n%s", p)

@@ -38,6 +38,8 @@ type turnInput struct {
 	unsure bool
 	// older is what was on record as sent when the turn began (sentInSecond).
 	older map[string]bool
+	// told: the operator is told of its failure by the lanes, and not again.
+	told bool
 	// acted: a lane turn that did something before it failed.
 	acted bool
 }

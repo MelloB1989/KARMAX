@@ -2,6 +2,9 @@ package runtime
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -275,9 +278,39 @@ var workerKinds = map[string]bool{"orchestrator": true, "agent": true, "task": t
 // (--turn), which the narrow token carries.
 func (rt *KarmaxRuntime) sessionEnv(key, kind string) []string {
 	if workerKinds[kind] && !strings.HasPrefix(key, "api/") {
-		return apiEnv(rt.apiBaseURL, rt.apiWorkerToken)
+		return apiEnv(rt.apiBaseURL, rt.workerTokenOf(key))
 	}
 	return apiEnv(rt.apiBaseURL, rt.apiBrowserToken)
+}
+
+// workerTokenOf is the work token, and with lanes on, for the session an
+// agent's turns run in, one of its own with the same rights: what that session
+// sends is its turn's, and what anything else sends is not (agent.FromSession).
+func (rt *KarmaxRuntime) workerTokenOf(key string) string {
+	id, turns := strings.CutPrefix(key, "agent:")
+	if cfg, _ := agent.LaneConfigFromEnv(); cfg == nil || !turns || rt.apiWorkerToken == "" {
+		return rt.apiWorkerToken
+	}
+	if token, ok := rt.turnTokens.Load(id); ok {
+		return token.(string)
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return rt.apiWorkerToken
+	}
+	token, _ := rt.turnTokens.LoadOrStore(id, base64.RawURLEncoding.EncodeToString(raw))
+	return token.(string)
+}
+
+// agentOfToken is the agent whose turns' session has this token, "" for none.
+func (rt *KarmaxRuntime) agentOfToken(token string) (id string) {
+	rt.turnTokens.Range(func(k, v any) bool {
+		if subtle.ConstantTimeCompare([]byte(token), []byte(v.(string))) == 1 {
+			id = k.(string)
+		}
+		return id == ""
+	})
+	return id
 }
 
 func apiEnv(url, token string) []string {

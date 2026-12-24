@@ -110,6 +110,8 @@ type KarmaxRuntime struct {
 	// apiWorkerToken is what the sessions doing the operator's work get instead
 	// (sessionEnv; internal/api's workerscope.go).
 	apiWorkerToken string
+	// turnTokens are the agents' own sessions' tokens, by agent (workerTokenOf).
+	turnTokens sync.Map
 
 	// broker decides what each loop, peer and connector may do.
 	broker *broker.Broker
@@ -1240,6 +1242,9 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		apiBrowserToken: apiBrowserToken,
 		apiBaseURL:      apiBaseURL,
 		apiWorkerToken:  apiWorkerToken,
+	}
+	if apiSrv != nil {
+		apiSrv.SetTurnTokens(rt.agentOfToken)
 	}
 	if googleSrc != nil {
 		googleSrc.listens = rt.loopListens

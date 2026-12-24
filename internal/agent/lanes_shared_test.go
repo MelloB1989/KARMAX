@@ -547,7 +547,7 @@ func TestAToolsSendsAreRecorded(t *testing.T) {
 			send.fail.Store(fail)
 			for _, name := range []string{"comms.send", "clock.now"} {
 				in := map[string]any{"channel_id": "wa", "target": "someone", "content": fmt.Sprintf("failing: %v", fail)}
-				_, _ = r.a.executeRecorded(context.Background(), map[string]tools.Tool{"comms.send": send, "clock.now": look}[name], in)
+				_, _ = r.a.executeRecorded(FromSession(context.Background(), "a"), map[string]tools.Tool{"comms.send": send, "clock.now": look}[name], in)
 			}
 		}
 		got, _ = r.st.TurnSends(id)

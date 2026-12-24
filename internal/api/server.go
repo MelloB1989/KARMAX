@@ -50,7 +50,9 @@ type Server struct {
 	browserToken string
 	// workerToken is the credential of the sessions that do the operator's work
 	// (see workerscope.go).
-	workerToken  string
+	workerToken string
+	// turnAgent is whose session a token belongs to (SetTurnTokens).
+	turnAgent    func(token string) string
 	agents       *agent.Registry
 	store        *store.Store
 	scheduler    *scheduler.Scheduler
@@ -472,6 +474,7 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 		supplied := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
 		hasBearer := strings.HasPrefix(header, "Bearer ")
 
+		workCtx, works := s.workerCall(r.Context(), supplied)
 		switch {
 		case hasBearer && supplied == s.token:
 			next(w, r.WithContext(context.WithValue(r.Context(), scopeCtxKey{}, scopeFull)))
@@ -483,12 +486,12 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 			next(w, r.WithContext(context.WithValue(r.Context(), scopeCtxKey{}, scopeBrowserOnly)))
-		case hasBearer && s.workerToken != "" && supplied == s.workerToken:
+		case hasBearer && works:
 			if allows := workerRoutes[r.Pattern]; allows == nil || !allows(r) {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": workerRefusal})
 				return
 			}
-			next(w, r.WithContext(context.WithValue(r.Context(), scopeCtxKey{}, scopeWorker)))
+			next(w, r.WithContext(context.WithValue(workCtx, scopeCtxKey{}, scopeWorker)))
 		case !hasBearer && isSigned(r):
 			// A paired phone's signed request on a route that is not one of
 			// the app's: a signed 403 if the signature is good, so the phone
