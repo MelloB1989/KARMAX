@@ -113,6 +113,8 @@ type Fleet struct {
 	holdAfter time.Duration
 	// beforeBrief, when set, runs after an assignment's skills and before its brief: the tests'.
 	beforeBrief func()
+	// heldRead, when set, runs once SessionTasks has read the ledger: the tests'.
+	heldRead func()
 	// sendMus keeps each receiver's messages in order: one send or resend to
 	// a receiver at a time.
 	sendMus map[string]*sync.Mutex
@@ -284,6 +286,9 @@ func (f *Fleet) event(name, kind, session string, detail any) {
 	}
 	if err := f.db.AddEvent(ledger.Event{Agent: name, At: time.Now(), Kind: kind, Session: session, Detail: d}); err != nil {
 		f.Log("ledger: event %s: %v", kind, err)
+	}
+	if kind == "fleet.rotate" || kind == "fleet.restore" {
+		f.heldChanged(name) // held.go: a fresh session
 	}
 	f.touch()
 }

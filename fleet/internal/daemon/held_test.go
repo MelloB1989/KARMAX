@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"path/filepath"
 	"slices"
-	"strconv"
-	"sync"
 	"testing"
 	"time"
 
@@ -66,36 +64,64 @@ func TestSessionTasksAreKept(t *testing.T) {
 	}
 }
 
-// Read while the assignments go on, a session's tasks are never kept without one that was given by then.
+// A task given while the ledger is read is not missing from what is kept.
 func TestSessionTasksNeverMissAnAssignment(t *testing.T) {
 	t.Parallel()
 	f, _, _ := newFleet(t)
-	set(f, "agent-03", func(s *reconcile.State) { s.SessionID = "s1" })
-	stop := make(chan struct{})
-	var wg sync.WaitGroup
-	for range 3 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-					_, _ = f.SessionTasks("agent-03", "s1")
-				}
-			}
-		}()
-	}
-	defer wg.Wait()
-	defer close(stop)
-	for i := range 150 {
-		id := "T" + strconv.Itoa(i)
-		assignAs(t, f, "agent-03", id, "operator")
-		time.Sleep(time.Millisecond) // a read that began before it is kept by now, if it ever is
-		if got, err := f.SessionTasks("agent-03", "s1"); err != nil || !slices.Contains(got, id) {
-			t.Fatalf("%s is missing: %d tasks, %v", id, len(got), err)
+	for _, session := range []string{"", "s1"} {
+		set(f, "agent-03", func(s *reconcile.State) { s.SessionID = session })
+		id := "T" + session
+		f.heldRead = func() {
+			f.heldRead = nil
+			assignAs(t, f, "agent-03", id, "operator")
 		}
+		if _, err := f.SessionTasks("agent-03", session); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := f.SessionTasks("agent-03", session); err != nil || !slices.Contains(got, id) {
+			t.Errorf("session %q: %v %v", session, got, err)
+		}
+	}
+}
+
+// What is kept is dropped only once the assignment is written: dropped sooner,
+// it could be read again without it, and kept.
+func TestSessionTasksAreDroppedOnceTheAssignmentIsWritten(t *testing.T) {
+	t.Parallel()
+	f, _, _ := newFleet(t)
+	set(f, "agent-03", func(s *reconcile.State) { s.SessionID = "s1" })
+	raw, err := sql.Open("sqlite", filepath.Join(f.cfg.StateDir, "fleet.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	raw.SetMaxOpenConns(1)
+	if _, err := raw.Exec("BEGIN IMMEDIATE"); err != nil { // the ledger takes no writes, but is read
+		t.Fatal(err)
+	}
+	seq := func() uint64 {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.held["agent-03"].seq
+	}
+	was := seq()
+	done := make(chan error, 1)
+	go func() { done <- f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0) }()
+	for f.State("agent-03").Task != "T1" {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if seq() != was {
+		t.Error("dropped before it is written")
+	}
+	if _, err := raw.Exec("COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.SessionTasks("agent-03", "s1"); err != nil || !slices.Equal(got, []string{"T1"}) {
+		t.Errorf("after: %v %v", got, err)
 	}
 }
 
@@ -131,6 +157,12 @@ func TestTasksOfASessionNotKnownYet(t *testing.T) {
 	f.Tick(context.Background(), t0)
 	is("s2")
 	is("s-agent-03", "T1", "T2", "T3")
+
+	set(f, "agent-03", func(s *reconcile.State) { s.SessionID = "" }) // replaced before its id was known
+	assignAs(t, f, "agent-03", "T4", "operator")
+	is("", "T4")
+	f.event("agent-03", "fleet.rotate", "", map[string]string{"task": "T4"})
+	is("")
 }
 
 // A session whose tasks the ledger cannot file yet is not known yet.
