@@ -3,6 +3,7 @@ package runtime
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,6 +28,20 @@ func TestWorkPolicyIsTunedUntilSet(t *testing.T) {
 	want.Context, want.ChatText, want.QuoteIDFact, want.Sticky, want.NoAskSystem, want.Shortlist = true, true, true, 30*time.Minute, true, 6
 	if !reflect.DeepEqual(p, want) || len(unread) > 0 {
 		t.Fatalf("got %+v (%v), want %+v", p, unread, want)
+	}
+	env = map[string]string{"KARMAX_WORK_UNSURE": "on", "KARMAX_WORK_OLD": "on"}
+	p, unread = workPolicy(func(k string) string { return env[k] })
+	want = def
+	want.Unsure, want.UnsureNew, want.UnsureWithin, want.StickyUnsureWords, want.OldAfter = true, workroute.UnsureNew, workroute.UnsureWithin, workroute.StickyUnsureWords, workroute.OldAfter
+	if !reflect.DeepEqual(p, want) || len(unread) > 0 {
+		t.Fatalf("got %+v (%v), want %+v", p, unread, want)
+	}
+	if idle := workIdle(p, false); len(idle) != 2 || !strings.Contains(idle[0], "KARMAX_WORK_CLAIMS") {
+		t.Errorf("unsure without claims or sticky is not said to do nothing: %v", idle)
+	}
+	p.Sticky = 30 * time.Minute
+	if idle := workIdle(p, true); len(idle) != 0 {
+		t.Errorf("idle with claims and sticky on: %v", idle)
 	}
 	env = map[string]string{"KARMAX_WORK_CONTEXT": "maybe", "KARMAX_WORK_STICKY": "soon", "KARMAX_WORK_CANDIDATES": "0"}
 	p, unread = workPolicy(func(k string) string { return env[k] })

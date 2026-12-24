@@ -44,6 +44,7 @@ type workHost struct {
 	asks   *workProposals  // nil while the record is off
 	desk   *workclaim.Desk // nil unless claims are enforced (workdesk.go)
 	ctx    context.Context // the daemon's, for what outlives a call
+	turns  workTurns       // the turns given to the orchestrator, by item
 }
 
 // workRecord is the record of live work, for everything in the daemon that
@@ -61,7 +62,7 @@ func (rt *KarmaxRuntime) workRecord() *work.Engine {
 			return
 		}
 		if h.engine.Status().Mode == work.On && h.engine.Status().Claims {
-			h.desk = workclaim.New(h.engine, rt.store, workclaim.Options{Hands: workOwners{rt}, Handled: rt.turnOf, Log: log})
+			h.desk = workclaim.New(h.engine, rt.store, workclaim.Options{Hands: workOwners{rt}, Handled: rt.turnOf, Busy: rt.workBusy, Log: log})
 		}
 		h.asks = &workProposals{st: rt.store, svc: h.engine, desk: h.desk, log: log, now: time.Now, agent: rt.loopDefaultAgent,
 			own: func(agentID, chatID string) bool {
@@ -129,6 +130,12 @@ func (rt *KarmaxRuntime) startWork(ctx context.Context) {
 	policy, unread := workPolicy(os.Getenv)
 	if len(unread) > 0 {
 		log.Warn("work: settings that cannot be read are left as tuned", zap.Strings("settings", unread))
+	}
+	if idle := workIdle(policy, st.Claims && rt.workDesk().On()); len(idle) > 0 {
+		log.Warn("work: settings that do nothing as set", zap.Strings("settings", idle))
+		if rt.api != nil {
+			rt.api.SetWorkIdle(idle)
+		}
 	}
 	router := workroute.New(svc, rt.store, workroute.Options{
 		Decide: rt.workDecider(log), Words: workWords(rt.store), Filter: workFilter,
@@ -246,7 +253,7 @@ type workReader struct {
 	// skipped keeps why an event has no item.
 	skipped func(ctx context.Context, id string, at time.Time, why workroute.Skip) error
 	// placed hears of each event that was put on an item; nil for nobody.
-	placed func(ctx context.Context, ev workroute.Event, it work.Item)
+	placed func(ctx context.Context, ev workroute.Event, got workroute.Result)
 	log    *zap.Logger
 }
 
@@ -345,7 +352,7 @@ func (w *workReader) try(ctx context.Context, rec store.LogEvent, ev workroute.E
 	}
 	got, err := w.route(ctx, ev)
 	if err == nil && w.placed != nil && got.Placed.Item.ID != "" {
-		w.placed(ctx, ev, got.Placed.Item)
+		w.placed(ctx, ev, got)
 	}
 	return err
 }

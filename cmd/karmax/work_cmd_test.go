@@ -56,6 +56,7 @@ func TestWorkCommands(t *testing.T) {
 		{[]string{"give", "w_1"}, "POST /api/work/release", "operator"},
 		{[]string{"done", "w_1", "it", "shipped"}, "POST /api/work/done", "operator"},
 		{[]string{"split", "w_1", "e1"}, "POST /api/work/split", "operator"},
+		{[]string{"settle", "w_1", "e1", "new"}, "POST /api/work/settle", "operator"},
 	} {
 		out, path, body, err := runWork(t, answer, tc.args...)
 		by, _ := body["by"].(map[string]any)

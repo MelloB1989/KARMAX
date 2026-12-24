@@ -353,6 +353,18 @@ func workCmd() *cobra.Command {
 		return post(c, "split", map[string]any{"item": a[0], "event": a[1], "by": by})
 	})
 
+	sub("settle <item> <event> <into|new>", "Say where an unsure event belongs: an item (this one or another), or new for one of its own", cobra.ExactArgs(3), func(c *cobra.Command, a []string) error {
+		by, err := who()
+		if err != nil {
+			return err
+		}
+		into := a[2]
+		if into == "new" {
+			into = ""
+		}
+		return post(c, "settle", map[string]any{"item": a[0], "event": a[1], "into": into, "by": by})
+	})
+
 	cmd.AddCommand(workMapCmd(who, &asJSON))
 	cmd.AddCommand(workRoutesCmd(&asJSON), workMarkCmd()) // work_routes_cmd.go
 	cmd.AddCommand(workInstallCmd(who, &asJSON))

@@ -230,7 +230,7 @@ func TestALoopGetsOnlyWhatItListensFor(t *testing.T) {
 func TestATurnHasItsItemWhileItRuns(t *testing.T) {
 	c := newClaims(t, "on", "1")
 	it := c.item(work.Actor{})
-	c.firsts.arrived(t.Context(), workroute.Event{BusID: "bus1"}, it)
+	c.firsts.arrived(t.Context(), workroute.Event{BusID: "bus1"}, workroute.Result{Placed: work.Placed{Item: it}})
 	tick := func() work.Item {
 		t.Helper()
 		if err := c.firsts.tick(t.Context()); err != nil {
@@ -274,7 +274,7 @@ func TestATurnHasItsItemWhileItRuns(t *testing.T) {
 	}
 
 	c.now = c.now.Add(time.Hour)
-	c.firsts.arrived(t.Context(), workroute.Event{BusID: "bus4"}, it)
+	c.firsts.arrived(t.Context(), workroute.Event{BusID: "bus4"}, workroute.Result{Placed: work.Placed{Item: it}})
 	c.now = c.now.Add(time.Hour)
 	tick()
 	if len(c.firsts.free) != 0 {
@@ -387,5 +387,32 @@ func TestATaskThatLostItsWorkToAJoinIsStopped(t *testing.T) {
 	}
 	if out, err := c.rt.workRecord().Sweep(t.Context(), work.Sweep{}); err != nil || len(out.Displaced) != 0 {
 		t.Errorf("%+v %v", out.Displaced, err)
+	}
+}
+
+func TestNewsWaitsWhileTheOrchestratorsTurnOnTheItemRuns(t *testing.T) {
+	rt := newClaims(t, "on", "1").rt
+	if rt.workBusy(work.Owner{Kind: work.Orchestrator}, "w_1") {
+		t.Fatal("busy before any turn was given")
+	}
+	rt.work.turns.gave("w_1", "work:d1", time.Now())
+	if !rt.workBusy(work.Owner{Kind: work.Orchestrator}, "w_1") {
+		t.Error("a turn given and not begun is not busy")
+	}
+	if rt.workBusy(work.Owner{Kind: work.Task, Sessions: []string{"t1"}}, "w_1") || rt.workBusy(work.Owner{Kind: work.Orchestrator}, "w_2") {
+		t.Error("busy for another owner or item")
+	}
+	if _, err := rt.store.StartAgentTurn(store.AgentTurn{ID: "turn1", AgentID: "a", EventID: "work:d1", EventKind: "scheduled.job", EventJSON: "{}"}); err != nil {
+		t.Fatal(err)
+	}
+	if !rt.workBusy(work.Owner{Kind: work.Orchestrator}, "w_1") {
+		t.Error("a running turn is not busy")
+	}
+	rt.work.turns.gave("w_1", "work:d1", time.Now().Add(-time.Hour))
+	if err := rt.store.FinishAgentTurn("work:d1", store.TurnOK, ""); err != nil {
+		t.Fatal(err)
+	}
+	if rt.workBusy(work.Owner{Kind: work.Orchestrator}, "w_1") {
+		t.Error("a finished turn is busy")
 	}
 }

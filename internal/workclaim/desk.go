@@ -39,8 +39,12 @@ type Options struct {
 	// Handled says who got an event of the log by today's route, no Kind for
 	// nobody. With it an arrival without a Handler waits a moment for that to show.
 	Handled func(log string) work.Actor
-	Now     func() time.Time
-	Log     *zap.Logger
+	// Busy says whether a turn the owner was given about the item still
+	// runs. News for it then waits, and goes as one when the turn is over;
+	// nil: never busy.
+	Busy func(to work.Owner, item string) bool
+	Now  func() time.Time
+	Log  *zap.Logger
 }
 
 // Desk is safe for concurrent use.

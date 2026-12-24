@@ -24,6 +24,9 @@ const (
 	longestTry = 5 * time.Minute
 	// giving is how long one attempt keeps others from making it as well.
 	giving = time.Minute
+	// busyAgain is how soon news for an owner whose turn on the item still
+	// runs is looked at again. Whatever came meanwhile goes as one.
+	busyAgain = 20 * time.Second
 	// lost is how long the orchestrator may be out of reach before the
 	// operator is told.
 	lost = time.Hour
@@ -68,6 +71,12 @@ type Message struct {
 	Since int64  `json:"since,omitempty"`
 	// Lost: the operator was told that nobody could be reached.
 	Lost bool `json:"lost,omitempty"`
+	// Unsure: the event is kept on the item until the owner settles it;
+	// Others are the other live items of its chat.
+	Unsure bool     `json:"unsure,omitempty"`
+	Others []string `json:"others,omitempty"`
+	// Burst are the deliveries given together with this one.
+	Burst []string `json:"burst,omitempty"`
 }
 
 // Words are what the reader is told, without what others wrote.
@@ -210,6 +219,17 @@ func (d *Desk) give(ctx context.Context, row store.WorkDeliveryRow) error {
 		}
 	}
 
+	if m.Kind == Event && !m.Urgent && d.o.Busy != nil && d.o.Busy(to, it.ID) {
+		// A turn on the item still runs: no second one beside it.
+		_, err := d.move(&row, waits, now.Add(busyAgain), m)
+		return err
+	}
+	var burst []store.WorkDeliveryRow
+	if m.Kind == Event && !m.Urgent {
+		if burst, err = d.together(row, to, &m); err != nil {
+			return err
+		}
+	}
 	was := row
 	row.Tries++
 	if won, err := d.moveFrom(was, &row, waits, now.Add(giving), m); err != nil || !won {
@@ -231,12 +251,51 @@ func (d *Desk) give(ctx context.Context, row store.WorkDeliveryRow) error {
 	}
 	switch {
 	case err == nil:
-		return d.settle(ctx, &row, m)
+		failed := []error{d.settle(ctx, &row, m)}
+		for _, b := range burst {
+			var bm Message
+			if err := json.Unmarshal([]byte(b.Doc), &bm); err == nil {
+				failed = append(failed, d.settle(ctx, &b, bm))
+			}
+		}
+		return errors.Join(failed...)
 	case errors.Is(err, ErrUnconfirmed):
 		_, err = d.move(&row, onWay, now.Add(unconfirmed), m)
 		return err
 	}
 	return errors.Join(err, d.later(ctx, &row, m, to, it))
+}
+
+// together are the other news of the item that wait for the same owner;
+// they are added to m, to be given as one. Each is settled once m is given;
+// until then each is tried on its own as well.
+func (d *Desk) together(row store.WorkDeliveryRow, to work.Owner, m *Message) (out []store.WorkDeliveryRow, err error) {
+	rows, err := d.due(waits, d.o.Now().Add(100*365*24*time.Hour), 1000)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		var o Message
+		if r.ID == row.ID || r.ItemID != row.ItemID || r.ToKind != row.ToKind || r.ToSession != row.ToSession || json.Unmarshal([]byte(r.Doc), &o) != nil ||
+			o.Kind != Event || o.Urgent || o.Missed != "" {
+			continue
+		}
+		if d.unsettled(o) {
+			o.Not = d.o.Handled(o.Log)
+		}
+		if o.Not.Kind != "" && handles(to, o.Not) {
+			continue // whoever had it by today's route is the owner: it is over on its own
+		}
+		if len(out) == 0 {
+			m.Say = "Several things came in for work you have, given together:\n- " + m.Say
+		}
+		m.Say += "\n- " + o.Say
+		m.About = strings.TrimSpace(m.About + "\n" + o.About)
+		m.Text = strings.TrimSpace(m.Text + "\n" + o.Text)
+		m.Burst = append(m.Burst, r.ID)
+		out = append(out, r)
+	}
+	return out, nil
 }
 
 // later sets the next attempt after a failed one.

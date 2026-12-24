@@ -28,6 +28,7 @@ import (
 //	POST /api/work/note             {"item"|"boundary","text","ttl_seconds","audience","event","by"}
 //	POST /api/work/join             {"from","into","by"}
 //	POST /api/work/split            {"item","event","by"}
+//	POST /api/work/settle           {"item","event","into","by"}; an unsure event: into an item, or "" for a new one
 //	POST /api/work/heartbeat        {"session","kind","directory","remote","branch","head","ended"}
 //	GET  /api/work/map              what is mapped, and what is waiting to be
 //	POST /api/work/map              {"ref","boundary","by"}; asks the operator
@@ -93,10 +94,15 @@ func (s *Server) SetWorkAsk(f func(context.Context, WorkAsk) (WorkAsked, error))
 // SetWorkGap wires why the operator can approve nothing here, "" when they can.
 func (s *Server) SetWorkGap(f func() string) { s.work.gap = f }
 
+// SetWorkIdle wires the switches that are set and do nothing.
+func (s *Server) SetWorkIdle(idle []string) { s.work.idle = idle }
+
 // WorkStatus is what GET /api/work/status answers.
 type WorkStatus struct {
 	work.Status
 	NoApprovals string `json:"no_approvals,omitempty"`
+	// Idle are switches that are set and do nothing, each with why.
+	Idle []string `json:"idle,omitempty"`
 }
 
 func (s *Server) askOperator(w http.ResponseWriter, r *http.Request, a WorkAsk) {
@@ -126,6 +132,7 @@ func (s *Server) workBy(w http.ResponseWriter, by work.Actor) bool {
 type workRoutes struct {
 	ask          func(context.Context, WorkAsk) (WorkAsked, error)
 	gap          func() string
+	idle         []string
 	svc          work.Service
 	pack, recall http.HandlerFunc
 	words        func(ctx context.Context, busID string) (workroute.Event, bool)
@@ -144,6 +151,7 @@ func (s *Server) registerWorkRoutes(mux *http.ServeMux) {
 		"POST /api/work/note":         s.workNote,
 		"POST /api/work/join":         s.workJoin,
 		"POST /api/work/split":        s.workSplit,
+		"POST /api/work/settle":       s.workSettle,
 		"POST /api/work/heartbeat":    s.workHeartbeat,
 		"GET /api/work/map":           s.workMap,
 		"POST /api/work/map":          s.workSetMap,
@@ -227,6 +235,7 @@ func (s *Server) workStatus(w http.ResponseWriter, _ *http.Request) {
 	if s.work.gap != nil {
 		st.NoApprovals = s.work.gap()
 	}
+	st.Idle = s.work.idle
 	writeJSON(w, http.StatusOK, st)
 }
 
@@ -401,6 +410,20 @@ func (s *Server) workSplit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	it, err := s.work.svc.Split(r.Context(), in.Item, in.Event, in.By)
+	workAnswer(w, map[string]any{"item": it}, err)
+}
+
+func (s *Server) workSettle(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Item  string     `json:"item"`
+		Event string     `json:"event"`
+		Into  string     `json:"into"`
+		By    work.Actor `json:"by"`
+	}
+	if !workBody(w, r, &in) || !s.workBy(w, in.By) {
+		return
+	}
+	it, err := s.work.svc.Settle(r.Context(), in.Item, in.Event, in.Into, in.By)
 	workAnswer(w, map[string]any{"item": it}, err)
 }
 

@@ -54,7 +54,11 @@ func (o workOwners) Give(_ context.Context, to work.Owner, m workclaim.Message) 
 		if m.Missed != "" {
 			id += ":missed"
 		}
-		return o.rt.wakeAgent(id, "work-item", m.Words()+"\n\nRead it first: `karmax work show "+m.Item+"`.", about)
+		if err := o.rt.wakeAgent(id, "work-item", m.Words()+"\n\nRead it first: `karmax work show "+m.Item+"`.", about); err != nil {
+			return err
+		}
+		o.rt.work.turns.gave(m.Item, id, time.Now())
+		return nil
 	case work.Task:
 		return o.rt.giveTask(to, m, about)
 	case work.Loop:
@@ -186,7 +190,8 @@ type freeItem struct {
 }
 
 // arrived is told of every event that was put on an item.
-func (f *workFirsts) arrived(ctx context.Context, ev workroute.Event, it work.Item) {
+func (f *workFirsts) arrived(ctx context.Context, ev workroute.Event, got workroute.Result) {
+	it := got.Placed.Item
 	if it.Owner.Kind == "" {
 		f.mu.Lock()
 		if f.free == nil {
@@ -196,7 +201,8 @@ func (f *workFirsts) arrived(ctx context.Context, ev workroute.Event, it work.It
 		f.mu.Unlock()
 		return
 	}
-	f.desk.Arrived(ctx, workclaim.Arrival{Event: ev.ID, Log: ev.BusID, Item: it.ID, What: ev.What})
+	f.desk.Arrived(ctx, workclaim.Arrival{Event: ev.ID, Log: ev.BusID, Item: it.ID, What: ev.What,
+		Unsure: got.Placed.How == work.Unsure, Others: got.Decision.Others})
 }
 
 func (f *workFirsts) tick(ctx context.Context) error {
@@ -320,4 +326,52 @@ func (rt *KarmaxRuntime) workReplaced(ctx context.Context, task store.Task, text
 		rt.log.Warn("could not end a task whose work has another owner", zap.String("task", task.ID), zap.Error(err))
 	}
 	return true
+}
+
+// workTurns remembers the last turn the orchestrator was given about each
+// item, so that news for it waits while that turn runs (workclaim's Busy).
+type workTurns struct {
+	mu   sync.Mutex
+	last map[string]givenTurn
+}
+
+type givenTurn struct {
+	id string
+	at time.Time
+}
+
+// workQueued is how long a turn given and not yet begun counts as running.
+const workQueued = 2 * time.Minute
+
+func (w *workTurns) gave(item, id string, at time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.last == nil {
+		w.last = map[string]givenTurn{}
+	}
+	w.last[item] = givenTurn{id, at}
+}
+
+// busy: the orchestrator's last turn about the item runs, or waits to begin.
+// Tasks and loops are not asked: a task's running round reads what came at
+// its next one, and a loop's queue joins what waits.
+func (rt *KarmaxRuntime) workBusy(to work.Owner, item string) bool {
+	if to.Kind != work.Orchestrator {
+		return false
+	}
+	w := &rt.work.turns
+	w.mu.Lock()
+	g, ok := w.last[item]
+	w.mu.Unlock()
+	if !ok {
+		return false
+	}
+	t, found, err := rt.store.AgentTurnByEvent(g.id)
+	switch {
+	case err != nil:
+		return false
+	case found:
+		return t.Status == store.TurnRunning
+	}
+	return time.Since(g.at) < workQueued
 }

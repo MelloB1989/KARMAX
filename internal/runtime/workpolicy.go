@@ -20,6 +20,10 @@ import (
 //	KARMAX_WORK_STICKY=30m         a message goes to the item last on in its chat that recently (0: off)
 //	KARMAX_WORK_NO_ASK_SYSTEM=off  system events are asked about again (on by default)
 //	KARMAX_WORK_CANDIDATES=12      how many items the question offers
+//	KARMAX_WORK_UNSURE=on          "not new, not sure which" is kept on the likeliest item of the chat for its
+//	                               owner to settle, and a long sticky join sharing no rare word is unsure too;
+//	                               without KARMAX_WORK_CLAIMS nobody is told, so it only records
+//	KARMAX_WORK_OLD=on             one place of the shortlist is kept for an old matter the message names
 func workPolicy(get func(string) string) (p workroute.Policy, unread []string) {
 	p = workroute.Tuned
 	p.NoAskSystem = true
@@ -38,6 +42,15 @@ func workPolicy(get func(string) string) (p workroute.Policy, unread []string) {
 	on("KARMAX_WORK_CHAT_TEXT", &p.ChatText)
 	on("KARMAX_WORK_QUOTE_FACT", &p.QuoteIDFact)
 	on("KARMAX_WORK_NO_ASK_SYSTEM", &p.NoAskSystem)
+	var unsure, old bool
+	on("KARMAX_WORK_UNSURE", &unsure)
+	on("KARMAX_WORK_OLD", &old)
+	if unsure {
+		p.Unsure, p.UnsureNew, p.UnsureWithin, p.StickyUnsureWords = true, workroute.UnsureNew, workroute.UnsureWithin, workroute.StickyUnsureWords
+	}
+	if old {
+		p.OldAfter = workroute.OldAfter
+	}
 	if v := strings.TrimSpace(get("KARMAX_WORK_STICKY")); v != "" {
 		if d, err := time.ParseDuration(v); err == nil && d >= 0 {
 			p.Sticky = d
@@ -55,4 +68,15 @@ func workPolicy(get func(string) string) (p workroute.Policy, unread []string) {
 		}
 	}
 	return p, unread
+}
+
+// workIdle are the switches that are set and do nothing, each with why.
+func workIdle(p workroute.Policy, claims bool) (idle []string) {
+	if (p.Unsure || p.StickyUnsureWords > 0) && !claims {
+		idle = append(idle, "KARMAX_WORK_UNSURE: without KARMAX_WORK_CLAIMS no owner is told of an unsure message, so it is only recorded")
+	}
+	if p.StickyUnsureWords > 0 && p.Sticky <= 0 {
+		idle = append(idle, "KARMAX_WORK_UNSURE: its sticky part needs KARMAX_WORK_STICKY")
+	}
+	return idle
 }

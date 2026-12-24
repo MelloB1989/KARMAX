@@ -2,6 +2,7 @@ package workclaim
 
 import (
 	"context"
+	"strings"
 
 	"github.com/MelloB1989/karmax/internal/work"
 	"go.uber.org/zap"
@@ -20,6 +21,10 @@ type Arrival struct {
 	FromOperator bool
 	// Person: somebody waits for an answer.
 	Person bool
+	// Unsure: the router was sure it is not new work but not that it is this
+	// item's; Others are the other live items of its chat. The owner settles it.
+	Unsure bool
+	Others []string
 }
 
 // Role is what a turn on an event may do.
@@ -68,7 +73,10 @@ func (d *Desk) Arrived(ctx context.Context, a Arrival) Decision {
 		return Decision{Role: Works, Epoch: it.Epoch, Owner: it.Owner}
 	}
 	m := Message{ID: deliveryID("event", it.ID, a.Event), Kind: Event, Item: it.ID, Event: a.Event, Log: a.Log, Urgent: a.Urgent,
-		Say: "Something new came in for work you have.", About: a.What, Not: a.Handler}
+		Say: "Something new came in for work you have.", About: a.What, Not: a.Handler, Unsure: a.Unsure, Others: a.Others}
+	if a.Unsure {
+		m.Say = unsureSay(it.ID, a.Event, a.Others)
+	}
 	if err := d.send(ctx, m); err != nil {
 		d.log.Warn("work: an event could not be kept for its owner; it goes where it always went", zap.String("event", a.Event), zap.Error(err))
 		return today
@@ -91,4 +99,14 @@ func (d *Desk) cannotWait(ctx context.Context, it work.Item, what string) bool {
 	}
 	yes, err := d.o.Judge(ctx, it, what)
 	return yes || err != nil
+}
+
+// unsureSay asks the owner to settle an unsure event.
+func unsureSay(item, event string, others []string) string {
+	say := "Something came in that is not new work but may not be this item's (" + item + ")"
+	if len(others) > 0 {
+		say += "; the chat also has " + strings.Join(others, ", ")
+	}
+	return say + ". Until it is settled it adds nothing to the item. Settle it: `karmax work settle " + item + " " + event +
+		" <item>` puts it on that item (this one or another), `karmax work settle " + item + " " + event + " new` splits it off."
 }
