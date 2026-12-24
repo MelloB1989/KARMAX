@@ -11,6 +11,9 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
 
 // Options are fleetd's own choices; the zero value is safe.
@@ -25,6 +28,8 @@ type Options struct {
 	// the plumbing in hostWrites. See the package doc.
 	Untrusted []string
 	Box       Box
+	// MaxTime, when set, cuts the limits of limit.go to it: the tests'.
+	MaxTime time.Duration
 }
 
 var opts atomic.Pointer[Options]
@@ -183,10 +188,19 @@ var afterGate func(dir string)
 // Command is git args in dir, once dir's repo has passed the gate, on the
 // git dir and work tree the gate read: in the box when the repo is
 // untrusted, else on this host. The caller sets Stdout and Stderr.
+//
+// When ctx ends, git is asked to stop, and killed only if it does not
+// (target.Gentle): it takes its lock files with it.
 func Command(ctx context.Context, dir string, extra []string, args ...string) (*exec.Cmd, error) {
+	cmd, _, err := command(ctx, dir, extra, args)
+	return cmd, err
+}
+
+// command is Command, and whether it runs in the box.
+func command(ctx context.Context, dir string, extra, args []string) (cmd *exec.Cmd, box bool, err error) {
 	r, err := resolve(dir)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if afterGate != nil {
 		afterGate(dir)
@@ -195,24 +209,22 @@ func Command(ctx context.Context, dir string, extra []string, args ...string) (*
 	if o.untrusted(r) && !hostWrite(args) {
 		argv, err := boxArgv(ctx, o, r, dir, extra, gitArgv(r, dir, args))
 		if err != nil {
-			return nil, err
+			return nil, true, err
 		}
-		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-		cmd.Env = Env()
-		return cmd, nil
+		return boxCommand(ctx, argv), true, nil
 	}
 	if !o.untrusted(r) && touchesWorkTree(args) {
 		if err := nestedRepos(r); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
-	return hostCommand(ctx, r, dir, extra, args), nil
+	return hostCommand(ctx, r, dir, extra, args), false, nil
 }
 
 // hostCommand is git args on this host, on r.
 func hostCommand(ctx context.Context, r repo, dir string, extra []string, args []string) *exec.Cmd {
 	argv := gitArgv(r, dir, args)
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd := target.Gentle(exec.CommandContext(ctx, argv[0], argv[1:]...), stopGrace)
 	cmd.Env = Env(append(r.gitEnv(), extra...)...)
 	return cmd
 }

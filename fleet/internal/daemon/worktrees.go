@@ -44,10 +44,30 @@ func (f *Fleet) wtLock(agentName string) *sync.Mutex {
 // through safegit's gate.
 var rescueHere = func(ctx context.Context, args ...string) ([]byte, error) {
 	out, err := cleanup.RunHost(ctx, agent.RescueHostScript, args...)
-	if err != nil {
+	if err != nil && !ranOver(err) {
 		return out, errors.New(clip(err.Error(), 300))
 	}
-	return out, nil
+	return out, err
+}
+
+// ranOver is whether err is a script's, or its git's, that ran past its limit.
+func ranOver(err error) bool {
+	return errors.As(err, new(*safegit.LimitError)) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// tellOver says in the log and the event list that the work on a place (an
+// agent, a worktree) ran past its limit and was stopped, if that is what err
+// is. It is tried again every tick, so it is said once in alertEvery.
+func (f *Fleet) tellOver(worker, place string, err error) bool {
+	if !ranOver(err) {
+		return false
+	}
+	why := clip(err.Error(), 300)
+	if f.firstAlert("stopped "+place, time.Now()) {
+		f.Log("cleanup of %s: %s", place, why)
+		f.event(worker, "fleet.cleanup.stopped", "", map[string]string{"place": place, "why": why})
+	}
+	return true
 }
 
 // finalOutcomes are the ends a task's worktrees go at. Parked, stale,
@@ -269,6 +289,7 @@ func (f *Fleet) removeSafe(ctx context.Context, worker string, wts []agent.Workt
 		res, err := f.rescueAndRemove(rctx, r, "safe", time.Time{}, keep)
 		cancel()
 		switch {
+		case ranOver(err): // rescue has said so
 		case err != nil:
 			f.Log("remove worktree %s: %v", w.Path, err)
 		case res.Result == agent.RescueRemoved:
@@ -383,7 +404,9 @@ func (f *Fleet) retryWorktrees(ctx context.Context, now time.Time) {
 func (f *Fleet) removeTaskWorktree(ctx context.Context, r ledger.TaskWorktree, now time.Time) {
 	res, err := f.rescueAndRemove(ctx, r, "rescue", r.Recorded, func() string { return f.stillOurs(r.Task, r.Branch) })
 	if err != nil {
-		f.Log("rescue worktree %s: %v", r.Path, err)
+		if !ranOver(err) { // rescue has said that one
+			f.Log("rescue worktree %s: %v", r.Path, err)
+		}
 		return
 	}
 	detail := map[string]string{"task": r.Task, "path": r.Path, "branch": r.Branch, "why": res.Why}
@@ -561,6 +584,7 @@ func (f *Fleet) rescue(ctx context.Context, worker, path, task, step string, sin
 		out, err = f.cleanIn(ctx, worker, agent.RescueScript, args...)
 	}
 	if err != nil {
+		f.tellOver(worker, path, err)
 		return agent.Rescue{}, err
 	}
 	return agent.ParseRescue(out)
@@ -584,6 +608,8 @@ func (f *Fleet) rescueKept(ctx context.Context, worker string, items []fleetapi.
 	if !f.cleanupPolicy().RemoveOnDone() || scheduled {
 		return items
 	}
+	ctx, cancel := context.WithTimeout(ctx, cleanupOne) // the pass has others to look at
+	defer cancel()
 	for i, it := range items {
 		m := keptWork.FindStringSubmatch(it.Why)
 		if it.Action != fleetapi.CleanupKept || m == nil || m[2] != it.Path || !f.isWorktreeDir(it.Path) {

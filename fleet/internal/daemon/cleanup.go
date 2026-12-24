@@ -144,6 +144,7 @@ func (f *Fleet) cleanup(ctx context.Context, dry, scheduled bool, now time.Time)
 				mu := f.wtLock(a) // not while its tasks' worktrees are being rescued
 				mu.Lock()
 				items, err := f.cleanContainer(ctx, a, cut, dry, listed[a])
+				f.tellOver(a, a, err)
 				items = f.rescueKept(ctx, a, items, cut, dry, scheduled, now)
 				mu.Unlock()
 				add(a, items, err)
@@ -278,11 +279,19 @@ func (f *Fleet) cleanSharedCode(ctx context.Context, agents []string, cut time.T
 	if len(dirs) == 0 {
 		return nil, nil, false
 	}
-	ctx, cancel := context.WithTimeout(ctx, cleanupOne)
-	defer cancel()
-	out, err := f.cleanHere(ctx, cleanup.Dirs(cut, dry, dirs...)...)
-	items, perr := cleanup.Parse(out)
-	return items, errors.Join(err, perr), true
+	// One at a time: a git that hangs in one agent's ends that one's only.
+	for _, d := range dirs {
+		dctx, cancel := context.WithTimeout(ctx, cleanupOne)
+		out, derr := f.cleanHere(dctx, cleanup.Dirs(cut, dry, d)...)
+		cancel()
+		got, perr := cleanup.Parse(out)
+		items = append(items, got...)
+		if derr = errors.Join(derr, perr); derr != nil {
+			f.tellOver("", d, derr)
+			err = errors.Join(err, fmt.Errorf("%s: %w", d, derr))
+		}
+	}
+	return items, err, true
 }
 
 // cleanArchives deletes the session archives made before cut, but never one

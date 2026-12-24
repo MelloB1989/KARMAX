@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
 
 // ErrUnsafeRepo is what every refusal of the gate wraps.
@@ -426,7 +428,7 @@ func inspect(common string, files []configFile) Status {
 func configEntries(data []byte) ([][2]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append(Args("config"), "--file", "-", "--no-includes", "--list", "-z")...)
+	cmd := target.Gentle(exec.CommandContext(ctx, "git", append(Args("config"), "--file", "-", "--no-includes", "--list", "-z")...), time.Second)
 	cmd.Dir, cmd.Env, cmd.Stdin = "/", Env("GIT_CEILING_DIRECTORIES=/"), bytes.NewReader(data)
 	out, err := cmd.Output()
 	if err != nil {

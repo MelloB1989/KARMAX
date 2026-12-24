@@ -51,8 +51,14 @@ func fakeCleanups(f *Fleet) *cleanups {
 	f.cleanHere = func(ctx context.Context, args ...string) ([]byte, error) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		c.here = args[3:]
-		return []byte(c.out["code"]), nil
+		c.here = append(c.here, args[3:]...)
+		out := ""
+		for _, l := range strings.SplitAfter(c.out["code"], "\n") { // the lines of the dir asked for
+			if f := strings.Split(l, "\t"); len(f) == 4 && strings.HasPrefix(f[2], args[3]+"/") {
+				out += l
+			}
+		}
+		return []byte(out), nil
 	}
 	return c
 }
