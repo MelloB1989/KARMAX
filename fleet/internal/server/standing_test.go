@@ -2,16 +2,19 @@ package server
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/config"
+	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
 
@@ -259,10 +262,181 @@ func TestAHostFilesDownloadEndsWithTheTag(t *testing.T) {
 			t.Errorf("%s: %d MB more came, %v", way, n>>20, err)
 		}
 		resp.Body.Close()
-		if resp := get(); resp.StatusCode != 401 && resp.StatusCode != 403 {
+		if resp := get(); resp.StatusCode != map[string]int{"tailnet": 403, "lan": 401}[way] { // the LAN's at its door
 			t.Errorf("%s: asked again: %d", way, resp.StatusCode)
 		}
 		srv.CloseClientConnections()
 		srv.Close()
+	}
+}
+
+// Rights that cannot be read end nothing at once: they are read again until
+// they can be. A guest's stream, or a lead's, ends after a while; an admin's stays, but not past a real no.
+func TestUnreadableRightsAreReadAgain(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		c     *Caller
+		stays bool
+	}{{"guest", &Caller{Role: "guest"}, false}, {"lead", nil, false}, {"admin", &Caller{Role: "admin"}, true}} {
+		var m moved
+		var says atomic.Value
+		answer := func(err error) { says.Store([]error{err}) }
+		locked := unreadable{errors.New("database is locked")}
+		answer(nil)
+		st := newStanding(c.c, m.wait(), m.wait, func() (*Caller, error) { return c.c, says.Load().([]error)[0] })
+		st.readFor, st.readEvery = 400*time.Millisecond, 10*time.Millisecond
+		ctx, cancel := st.follow(context.Background())
+		defer cancel()
+
+		answer(locked)
+		m.fire()
+		time.Sleep(100 * time.Millisecond)
+		if ctx.Err() != nil || st.check() != nil || !isUnreadable(st.read()) {
+			t.Errorf("%s: a failed read ended it: %v, new ones: %v", c.name, context.Cause(ctx), st.read())
+		}
+		answer(nil)
+		time.Sleep(500 * time.Millisecond) // longer than readFor since the first failure
+		answer(locked)
+		m.fire()
+		time.Sleep(100 * time.Millisecond)
+		if ctx.Err() != nil {
+			t.Errorf("%s: the earlier failure still counts", c.name)
+		}
+		time.Sleep(600 * time.Millisecond)
+		if (ctx.Err() == nil) != c.stays {
+			t.Errorf("%s: unreadable for long: %v", c.name, context.Cause(ctx))
+		}
+		answer(errors.New("taken away"))
+		select {
+		case <-ctx.Done():
+			if ended(ctx) == nil {
+				t.Errorf("%s: ended with %v", c.name, context.Cause(ctx))
+			}
+		case <-time.After(soon):
+			t.Errorf("%s: a real no did not end it", c.name)
+		}
+	}
+}
+
+// An open watch outlives a locked access list, and ends at the no that is read after it.
+func TestAnOpenWatchOutlivesALockedAccessList(t *testing.T) {
+	t.Parallel()
+	d, h := rightsFleet(t, newSightFake())
+	open := map[string]chan *httptest.ResponseRecorder{opIP: make(chan *httptest.ResponseRecorder, 1), friendIP: make(chan *httptest.ResponseRecorder, 1)}
+	for ip, done := range open {
+		go func() { done <- tdo(t, h, "GET", "/v1/watch?since=1", ip, "", "") }()
+	}
+	time.Sleep(200 * time.Millisecond)
+	d.broken.Store(true)
+	d.tag(t, friendIP, "")
+	time.Sleep(300 * time.Millisecond)
+	for ip, done := range open {
+		if len(done) != 0 {
+			t.Errorf("%s: ended by a locked list: %s", ip, (<-done).Body)
+		}
+	}
+	d.broken.Store(false)
+	select {
+	case rec := <-open[friendIP]:
+		if rec.Code != 403 || !strings.Contains(rec.Body.String(), "taken away") {
+			t.Errorf("%d %s", rec.Code, rec.Body)
+		}
+	case <-time.After(soon):
+		t.Error("the revoked device's watch goes on")
+	}
+	if len(open[opIP]) != 0 {
+		t.Errorf("the operator's ended: %s", (<-open[opIP]).Body)
+	}
+}
+
+// What a run asks as it is placed: the lent agents of that moment, or a refusal.
+func TestARunsRightsAreReadAgainWhenPlaced(t *testing.T) {
+	t.Parallel()
+	f := &fake{}
+	d := &devices{db: openLedger(t, filepath.Join(t.TempDir(), "fleet.db"))}
+	d.tag(t, opIP, fleetapi.RoleAdmin)
+	d.tag(t, friendIP, fleetapi.RoleGuest, "agent-09", "agent-10")
+	h := Tailnet(Handler(f, Tokens{Full: "full"}, nil), tailnetWho, d, &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: t.TempDir()})
+	for _, q := range []struct{ ip, body string }{{friendIP, `{"brief":"x"}`}, {friendIP, `{"brief":"x","agent":"agent-10"}`}, {opIP, `{"brief":"x"}`}} {
+		if rec := tdo(t, h, "POST", "/v1/run", q.ip, "", q.body); rec.Code != 200 {
+			t.Fatalf("%d %s", rec.Code, rec.Body)
+		}
+	}
+	any, named, op := f.runs[0].Still, f.runs[1].Still, f.runs[2].Still
+	if got, err := any(); err != nil || len(got) != 2 {
+		t.Errorf("unchanged: %v %v", got, err)
+	}
+	d.broken.Store(true)
+	d.tag(t, friendIP, fleetapi.RoleGuest, "agent-09")
+	if _, err := any(); !errors.Is(err, daemon.ErrConflict) {
+		t.Errorf("unreadable: %v, want one a queued run waits on", err)
+	}
+	if got, err := op(); got != nil || err != nil {
+		t.Errorf("unreadable, the operator's: %v %v", got, err)
+	}
+	d.broken.Store(false)
+	if got, err := any(); err != nil || len(got) != 1 || got[0] != "agent-09" {
+		t.Errorf("one unlent: %v %v", got, err)
+	}
+	if _, err := named(); !errors.As(err, new(forbidden)) {
+		t.Errorf("the named one unlent: %v", err)
+	}
+	d.tag(t, friendIP, "")
+	if _, err := any(); !errors.As(err, new(forbidden)) {
+		t.Errorf("revoked: %v", err)
+	}
+	if got, err := op(); got != nil || err != nil {
+		t.Errorf("the operator's: %v %v", got, err)
+	}
+}
+
+// approvalFake has an approval nobody decides.
+type approvalFake struct{ *fake }
+
+func (approvalFake) AwaitApproval(ctx context.Context, _ daemon.Requester, _ int64) (daemon.CallReply, error) {
+	<-ctx.Done()
+	return daemon.CallReply{}, ctx.Err()
+}
+
+// A wait for an approval ends with its device's rights.
+func TestAWaitForAnApprovalEndsWithItsRights(t *testing.T) {
+	t.Parallel()
+	d := tagDevices(t)
+	h := Tailnet(Handler(approvalFake{&fake{}}, Tokens{Full: "full"}, nil), tailnetWho, d, &config.Tailnet{Listen: "100.64.0.1:7878", Dist: t.TempDir()})
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- tdo(t, h, "GET", "/v1/approvals/7?wait=20s", opIP, "", "") }()
+	time.Sleep(200 * time.Millisecond)
+	if len(done) != 0 {
+		t.Fatalf("it did not stay open: %s", (<-done).Body)
+	}
+	d.tag(t, opIP, "")
+	select {
+	case rec := <-done:
+		if rec.Code != 403 || !strings.Contains(rec.Body.String(), "taken away") {
+			t.Errorf("%d %s", rec.Code, rec.Body)
+		}
+	case <-time.After(soon):
+		t.Error("the wait goes on")
+	}
+}
+
+// With the access list unreadable the LAN takes nothing new, as the tailnet does.
+func TestTheLANIsShutWhileTheAccessListIsUnreadable(t *testing.T) {
+	t.Parallel()
+	_, api, _, lan, ops := hostSetup(t)
+	d := tagDevices(t)
+	tn := Tailnet(api, tailnetWho, d, &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: t.TempDir()})
+	_, body, _ := strings.Cut(tdo(t, tn, "GET", fleetapi.PathFilesLAN, opIP, "", "").Body.String(), `"token":"`)
+	token, _, _ := strings.Cut(body, `"`)
+	for _, c := range []struct {
+		broken bool
+		want   int
+	}{{false, 200}, {true, 503}, {false, 200}} {
+		d.broken.Store(c.broken)
+		d.moved.fire()
+		if rec := do(t, lan.Handler(ops), "GET", fleetapi.PathFilesRead+"?path=~/code/notes.txt", token, ""); rec.Code != c.want {
+			t.Errorf("unreadable %v: %d %s", c.broken, rec.Code, rec.Body)
+		}
 	}
 }

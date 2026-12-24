@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,11 +53,11 @@ const (
 type devices struct {
 	moved  moved
 	db     *ledger.DB
-	broken bool
+	broken atomic.Bool
 }
 
 func (d *devices) ResolveDevice(w tailnet.Who, _ time.Time) (fleetapi.Device, error) {
-	if d.broken {
+	if d.broken.Load() {
 		return fleetapi.Device{}, errors.New("database is locked")
 	}
 	return access.Resolve(d.db, w)

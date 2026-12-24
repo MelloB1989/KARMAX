@@ -622,12 +622,30 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 				return nil, err
 			}
 		}
+		// still is asked as the run is placed, which may be long after it was
+		// asked for: who may run it, and on what, is as it is then.
+		still := func() ([]string, error) {
+			switch err := standingOf(r).read(); {
+			case isUnreadable(err) && !isAdmin(r):
+				return nil, fmt.Errorf("%w: %v", daemon.ErrConflict, err) // a queued run looks again
+			case err != nil && !isUnreadable(err):
+				return nil, forbidden{err}
+			}
+			if scopeOf(r) != guest {
+				return nil, nil
+			}
+			_, lent := lentAgents(r)
+			if len(lent) == 0 || in.Agent != "" && !mayUseAgent(r, in.Agent) {
+				return nil, forbidden{errUnlent}
+			}
+			return lent, nil
+		}
 		// A queued run holds the request open for the queue time.
 		ctx, cancel := context.WithTimeout(r.Context(), queue+3*time.Minute)
 		defer cancel()
 		rep, err := ops.Run(ctx, daemon.RunRequest{Brief: in.Brief, Repo: in.Repo, Agent: in.Agent, From: in.From,
 			Task: in.Task, Model: in.Model, Queue: queue, Limit: limit, Attach: in.Attach,
-			Among: among, AdminWork: adminScope(r), Skills: in.Skills, Project: in.Project}, time.Now())
+			Among: among, Still: still, AdminWork: adminScope(r), Skills: in.Skills, Project: in.Project}, time.Now())
 		return rep, newSight(r, ops).refusal(err)
 	}, and(fullOnly, guest)...)
 	route("GET /v1/pick", func(w http.ResponseWriter, r *http.Request) (any, error) {

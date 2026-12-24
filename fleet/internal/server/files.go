@@ -380,7 +380,12 @@ func (l *LAN) Handler(ops Ops) http.Handler {
 				return
 			}
 			st, ok := l.valid(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-			if !ok || st.check() != nil {
+			why := st.read()
+			if isUnreadable(why) {
+				writeErr(w, http.StatusServiceUnavailable, why)
+				return
+			}
+			if !ok || why != nil {
 				writeErr(w, http.StatusUnauthorized, errors.New("a token from "+fleetapi.PathFilesLAN+" is required"))
 				return
 			}

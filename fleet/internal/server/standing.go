@@ -18,12 +18,28 @@ type standing struct {
 	changed func() <-chan struct{}  // the fleet's: closed when anyone's rights change
 	again   func() (*Caller, error) // who the caller is now, nil for a lead; an error when what the request rests on is gone
 
+	readFor, readEvery time.Duration // how long rights that cannot be read are tried again, and how often
+
+	look   sync.Mutex // held for a read of the rights, which may be slow; mu is not
+	unread time.Time  // since when they cannot be read; look guards it
+
 	mu      sync.Mutex
 	c       *Caller
 	next    <-chan struct{} // taken before c was read, so that no change is missed
 	renewed chan struct{}   // closed when c is replaced
 	lost    error           // once the rights are gone; they do not come back to an open request
 }
+
+// A busy ledger answers "database is locked" for a moment: that is no answer about anyone's rights.
+const (
+	rightsReadFor   = 30 * time.Second
+	rightsReadEvery = time.Second
+)
+
+// unreadable is an error of again's that says nothing about the rights: they could not be read.
+type unreadable struct{ error }
+
+func isUnreadable(err error) bool { _, ok := err.(unreadable); return ok }
 
 type standingKey struct{}
 
@@ -34,7 +50,8 @@ func standingOf(r *http.Request) *standing {
 
 // newStanding is the standing of a caller read after next was taken.
 func newStanding(c *Caller, next <-chan struct{}, changed func() <-chan struct{}, again func() (*Caller, error)) *standing {
-	return &standing{changed: changed, again: again, c: c, next: next, renewed: make(chan struct{})}
+	return &standing{changed: changed, again: again, c: c, next: next, renewed: make(chan struct{}),
+		readFor: rightsReadFor, readEvery: rightsReadEvery}
 }
 
 // caller is who the caller is, as last read.
@@ -54,31 +71,56 @@ func (st *standing) renewal() <-chan struct{} {
 	return st.renewed
 }
 
-// check is why the caller's rights are gone, nil while they are not. It reads
-// them again only when somebody's have changed since.
+// check is why the caller's rights are gone, nil while they are not, or while
+// that cannot be told: what is open goes on meanwhile.
 func (st *standing) check() error {
+	if err := st.read(); !isUnreadable(err) {
+		return err
+	}
+	return nil
+}
+
+// read is check for something new, which rights that cannot be read do not
+// allow: it says so (isUnreadable). It reads them again only when somebody's
+// have changed since they were last read. After readFor of failures the
+// rights count as gone, but an admin's: its streams stay, and it is tried on.
+func (st *standing) read() error {
 	if st == nil {
 		return nil
 	}
+	st.look.Lock()
+	defer st.look.Unlock()
 	st.mu.Lock()
-	defer st.mu.Unlock()
-	if st.lost != nil {
-		return st.lost
+	was, next, lost := st.c, st.next, st.lost
+	st.mu.Unlock()
+	if lost != nil {
+		return lost
 	}
 	select {
-	case <-st.next:
+	case <-next:
 	default:
 		return nil
 	}
-	next := st.changed()
+	next = st.changed()
 	c, err := st.again()
-	if err == nil && st.c != nil && c.Role != st.c.Role {
-		err = fmt.Errorf("this device's role is now %s, not %s: connect again", c.Role, st.c.Role)
+	switch {
+	case isUnreadable(err):
+		if st.unread.IsZero() {
+			st.unread = time.Now()
+		}
+		if was != nil && was.Role == "admin" || time.Since(st.unread) < st.readFor {
+			return err // st.next stays closed: the next look reads again
+		}
+	case err == nil && was != nil && c.Role != was.Role:
+		err = fmt.Errorf("this device's role is now %s, not %s: connect again", c.Role, was.Role)
 	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
 	if err != nil {
 		st.lost = lostRights{err}
 		return st.lost
 	}
+	st.unread = time.Time{}
 	st.c, st.next = c, next
 	close(st.renewed)
 	st.renewed = make(chan struct{})
@@ -101,7 +143,16 @@ func (st *standing) follow(ctx context.Context) (context.Context, context.Cancel
 			case <-ctx.Done():
 				return
 			case <-next:
-				if err := st.check(); err != nil {
+				err := st.read()
+				if isUnreadable(err) {
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(st.readEvery):
+					}
+					continue
+				}
+				if err != nil {
 					cancel(err)
 					return
 				}

@@ -306,6 +306,10 @@ type RunRequest struct {
 	// Among, when set, is the only agents the run may go to: a guest's lent
 	// ones. The server sets it for a guest.
 	Among []string
+	// Still, when set, is asked as the run is placed, which a queued one may be
+	// long after it was asked for: an error refuses it (ErrConflict: it waits
+	// on), and agents given replace Among.
+	Still func() (among []string, err error) `json:"-"`
 	// Skills are installed in the agent before the brief, from Project's
 	// library first, then the operator's published skills; the previous
 	// task's are cleared.
@@ -453,6 +457,15 @@ func (f *Fleet) retried(ctx context.Context, in RunRequest, rep RunReply, admin 
 func (f *Fleet) place(in RunRequest, want []taskSkill, now time.Time) (RunReply, error) {
 	f.runMu.Lock()
 	defer f.runMu.Unlock()
+	if in.Still != nil {
+		among, err := in.Still()
+		if err != nil {
+			return RunReply{}, err
+		}
+		if len(among) > 0 {
+			in.Among = among
+		}
+	}
 	if in.Task != "" {
 		// The same id again is the same run, retried: never a second agent.
 		// A brief cut short on its way is sent again by the tick (resend).

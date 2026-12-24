@@ -2,9 +2,11 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -80,5 +82,57 @@ func TestTheEndOfALeadsTokenIsTold(t *testing.T) {
 	}
 	if cur, err := f.db.Project("shop"); err != nil || cur.State != ledger.ProjectClosed {
 		t.Errorf("%+v %v", cur, err)
+	}
+}
+
+// A change that failed is told too: it may have been written before it failed.
+func TestAFailedChangeOfAccessIsTold(t *testing.T) {
+	t.Parallel()
+	f, _, _ := newFleet(t)
+	ch := f.RightsChanged()
+	if _, err := f.ChangeAccess(fleetapi.AccessChange{Op: fleetapi.AccessRevoke, Device: "nobody"}, "operator", t0); err == nil || !closed(ch) {
+		t.Errorf("told %v, error %v", closed(ch), err)
+	}
+}
+
+// A queued run asks again, as it is placed, who may run it and on what.
+func TestAQueuedRunIsPlacedByTheRightsOfThatMoment(t *testing.T) {
+	t.Parallel()
+	gone := errors.New("not yours any more")
+	for _, c := range []struct {
+		name  string
+		then  []string
+		err   error
+		agent string
+	}{
+		{"lent others", []string{"agent-02"}, nil, "agent-02"},
+		{"unlent", nil, gone, ""},
+		{"unreadable for a moment", []string{"agent-01"}, ErrConflict, "agent-01"},
+	} {
+		f, _ := newPool(t)
+		if err := f.Assign(context.Background(), "agent-01", "T-op", "operator", "", t0); err != nil {
+			t.Fatal(err)
+		}
+		asked := 0
+		still := func() ([]string, error) {
+			switch asked++; {
+			case asked < 3:
+				return []string{"agent-01"}, nil // at work
+			case asked == 3:
+				if err := f.Close("", "T-op", "done", "", "", t0); err != nil {
+					t.Error(err)
+				}
+				return c.then, c.err
+			}
+			return c.then, nil
+		}
+		rep, err := f.Run(context.Background(), RunRequest{Brief: "x", From: "friend@example.com", Task: "T-friend",
+			Among: []string{"agent-01"}, Still: still, Queue: 5 * time.Second}, t0)
+		if rep.Agent != c.agent || (err == nil) != (c.agent != "") || c.agent == "" && !errors.Is(err, c.err) {
+			t.Errorf("%s: placed on %q, %v", c.name, rep.Agent, err)
+		}
+		if _, err := f.db.Task("T-friend"); (err == nil) != (c.agent != "") {
+			t.Errorf("%s: the task: %v", c.name, err)
+		}
 	}
 }

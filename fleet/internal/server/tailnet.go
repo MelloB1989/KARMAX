@@ -77,7 +77,7 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet) 
 			d, err := devices.ResolveDevice(wh, time.Now())
 			switch {
 			case err != nil:
-				return nil, fmt.Errorf("fleetd cannot read its access list: %v", err)
+				return nil, unreadable{fmt.Errorf("fleetd cannot read its access list: %v", err)}
 			case d.Role == "":
 				return nil, errors.New("this device's access to the fleet was taken away")
 			}
