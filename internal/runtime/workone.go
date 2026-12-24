@@ -27,7 +27,7 @@ import (
 // of it runs, and nothing is read or written.
 //
 //	KARMAX_WORK_TAKE_UP=30m      how long an owner has to take up news that asks nothing
-//	KARMAX_WORK_ANSWER_WAIT=10m  how long a person who asked waits for the owner; then today's route answers
+//	KARMAX_WORK_ANSWER_WAIT=2m   how long a person who asked waits for the owner; then today's route answers
 //	KARMAX_WORK_SESSIONS=4       how many sessions of matters may live at once; 0: none, every turn in the main one
 
 const workSessionsDefault = 4

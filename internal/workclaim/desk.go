@@ -52,7 +52,7 @@ type Options struct {
 	AtTheWire func(work.Owner) bool
 	// TakeUp is how long an owner has to take up news that asks nothing, and
 	// AnswerWait how long a person who asked waits for the owner's answer;
-	// then today's route acts. Zero: 30 and 10 minutes. With AnswerWait set,
+	// then today's route acts. Zero: 30 and 2 minutes. With AnswerWait set,
 	// a person who waits gives the owner that long even without a Judge.
 	TakeUp     time.Duration
 	AnswerWait time.Duration

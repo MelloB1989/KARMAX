@@ -157,3 +157,25 @@ func TestOneTurnOfTodaysRouteAnswers(t *testing.T) {
 		t.Fatalf("the second turn: ok %v by %q err %v", ok, by, err)
 	}
 }
+
+// When today's route took a question over, the owner's own late answer is
+// not thrown away: it is kept on the matter's record, once.
+func TestAnOwnersLateAnswerGoesToTheMattersRecord(t *testing.T) {
+	state := NotBegun
+	r := uptakeRig(t, &state)
+	it := r.owned("e0", task)
+	r.arrive(it, "q1", Arrival{Person: true, Chat: "conv:wa:g"})
+	r.tick(61 * time.Second)
+	if r.who("q1") != WhoRoute {
+		t.Fatal("today's route did not take it over")
+	}
+	for range 2 {
+		if ok, _, _, _ := r.Speak(t.Context(), "q1", WhoOwner+"#turn:o", "the invoice was paid on the 3rd"); ok {
+			t.Fatal("the owner may still answer")
+		}
+	}
+	notes, err := r.rec.Notes(t.Context(), work.NoteQuery{Item: it.ID})
+	if err != nil || len(notes) != 1 || !strings.Contains(notes[0].Text, "the invoice was paid on the 3rd") {
+		t.Fatalf("notes %+v, err %v", notes, err)
+	}
+}

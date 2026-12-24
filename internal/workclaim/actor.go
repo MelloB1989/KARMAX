@@ -34,7 +34,7 @@ const (
 	// (harness: work.answer_wait; KARMAX_WORK_ANSWER_WAIT); settleWait how
 	// long today's route waits for the item's owner to be known.
 	takeUp     = 30 * time.Minute
-	answerWait = 10 * time.Minute
+	answerWait = 2 * time.Minute
 	urgentWait = 2 * time.Minute
 	settleWait = 6 * time.Second
 	// beginWait is how long an owner has to take a question up (uptake.go;
@@ -88,6 +88,8 @@ type ActorRow struct {
 	Unknown bool   `json:"unknown,omitempty"`
 	Fails   int    `json:"fails,omitempty"`
 	Told    bool   `json:"told,omitempty"`
+	// Kept: the owner's late answer is on the matter's record (keepLate).
+	Kept bool `json:"kept,omitempty"`
 }
 
 // kept: an owner's promise that is still good at now.
@@ -415,7 +417,37 @@ func (d *Desk) Speak(ctx context.Context, event, who, text string) (ok bool, by,
 	if r.Spoke == who {
 		by += " in another turn"
 	}
+	if who == WhoOwner && r.Who == WhoRoute && !r.Kept {
+		d.keepLate(event, r, text)
+	}
 	return false, by, r.Said, nil
+}
+
+// lateKept is how long an owner's late answer stays on its matter's record.
+const lateKept = 90 * 24 * time.Hour
+
+// keepLate puts on the matter's record what the owner worked out after today's
+// route took its question over, so nobody works it out again. Once per event;
+// a crash between the two writes keeps it twice, which is harmless.
+func (d *Desk) keepLate(event string, r ActorRow, text string) {
+	notes, ok := d.rec.(work.Notes)
+	if text = strings.TrimSpace(text); !ok || text == "" || r.Item == "" {
+		return
+	}
+	_, err := notes.AddNote(context.Background(), work.Note{Item: r.Item, Event: r.Event, By: r.Owner,
+		Text: clip(r.Owner+" answered after today's route took it over ("+r.Why+"): "+text, 2000), ExpiresAt: d.o.Now().Add(lateKept).Unix()})
+	if err == nil {
+		_, _, err = d.change(event, func(x *ActorRow, found bool) bool {
+			if !found || x.Kept {
+				return false
+			}
+			x.Kept = true
+			return true
+		})
+	}
+	if err != nil {
+		d.log.Warn("work: an owner's late answer could not be kept on its matter", zap.String("event", event), zap.Error(err))
+	}
 }
 
 // overdue hands to today's route the events whose owner let the promise
