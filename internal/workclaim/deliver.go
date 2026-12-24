@@ -1,0 +1,360 @@
+package workclaim
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/work"
+	"go.uber.org/zap"
+)
+
+const (
+	// unconfirmed is how long a delivery may take before the orchestrator gets it.
+	unconfirmed = 5 * time.Minute
+	// settling is how long today's route has to show who handles an event.
+	settling   = 30 * time.Second
+	firstTry   = 15 * time.Second // the pause after the first failure; doubled
+	longestTry = 5 * time.Minute
+	// giving is how long one attempt keeps others from making it as well.
+	giving = time.Minute
+	// lost is how long the orchestrator may be out of reach before the
+	// operator is told.
+	lost = time.Hour
+	// heldAgain is how often what waits for the operator is looked at: they may
+	// have given the item back.
+	heldAgain = 5 * time.Minute
+	keep      = 7 * 24 * time.Hour
+	perTick   = 100
+)
+
+// MessageKind is what a message is about.
+type MessageKind string
+
+const (
+	Event MessageKind = "event" // something happened to the item
+	Stop  MessageKind = "stop"  // it is somebody else's now
+	Stale MessageKind = "stale" // an owner before sent a result
+	Yours MessageKind = "yours" // it was handed over
+	Pause MessageKind = "pause" // it waits for the operator; the owner stays
+)
+
+// Message is one thing for an owner to know.
+type Message struct {
+	ID    string      `json:"id"` // the same one is never to be shown twice
+	Kind  MessageKind `json:"kind"`
+	Item  string      `json:"item"`
+	Event string      `json:"event,omitempty"`
+	Log   string      `json:"log,omitempty"` // the event's id in the event log
+	// Say is KARMAX's own words. About and Text are not: they come from
+	// messages and results, and are data to whoever reads them.
+	Say    string `json:"say"`
+	About  string `json:"about,omitempty"`
+	Text   string `json:"text,omitempty"`
+	Urgent bool   `json:"urgent,omitempty"`
+	// Not had it already, by today's route.
+	Not work.Actor `json:"not,omitzero"`
+	// Missed is the owner who could not be reached, when it comes to the
+	// orchestrator instead.
+	Missed string `json:"missed,omitempty"`
+	// For is who it is being given to, and Since when that began.
+	For   string `json:"for,omitempty"`
+	Since int64  `json:"since,omitempty"`
+	// Lost: the operator was told that nobody could be reached.
+	Lost bool `json:"lost,omitempty"`
+}
+
+// Words are what the reader is told, without what others wrote.
+func (m Message) Words() string {
+	if m.Missed == "" {
+		return m.Say
+	}
+	if m.Kind == Stop || m.Kind == Pause {
+		return m.Missed + " could not be told this; see to it that it stops: " + m.Say
+	}
+	return "This was for " + m.Missed + ", who could not be reached: " + m.Say + " Item " + m.Item + " is still theirs. Find out what became of them, " +
+		"answer or page if it cannot wait, and take the work over only if they are gone."
+}
+
+// ErrNoWay: there is no way to reach this owner, so waiting is no use.
+var ErrNoWay = errors.New("workclaim: no way to reach this owner")
+
+// ErrUnconfirmed: it is on its way, and Confirm will be called when it is there.
+var ErrUnconfirmed = errors.New("workclaim: not confirmed yet")
+
+// Hands reach the owners. Nil means there: the owner will read it. The same
+// message may be given again after a crash, with the same ID.
+type Hands interface {
+	Give(ctx context.Context, to work.Owner, m Message) error
+	// Page is for the operator, at once.
+	Page(ctx context.Context, title, text string) error
+}
+
+// States of a delivery.
+const (
+	waits   = "waiting" // to be given at due
+	onWay   = "given"   // to be confirmed by due
+	prompt  = "prompt"  // for the operator's next prompt
+	settled = "settled"
+)
+
+func deliveryID(parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return "wd_" + hex.EncodeToString(sum[:12])
+}
+
+// send keeps m and makes the first attempt. An error means it is not kept.
+func (d *Desk) send(ctx context.Context, m Message) error { return d.sendTo(ctx, m, work.Owner{}) }
+
+// sendTo is send to one owner, whoever has the item; an empty one is the item's
+// owner at the time.
+func (d *Desk) sendTo(ctx context.Context, m Message, to work.Owner) error {
+	doc, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	now := d.o.Now().Unix()
+	row := store.WorkDeliveryRow{ID: m.ID, ItemID: m.Item, EventID: m.Event, ToKind: string(to.Kind), State: waits, Made: now, Due: now, Doc: string(doc)}
+	if len(to.Sessions) > 0 {
+		row.ToSession = to.Sessions[len(to.Sessions)-1]
+	}
+	wait := m.Kind == Event && d.unsettled(m) && !m.Urgent
+	if wait {
+		row.Due += int64(settling / time.Second)
+	}
+	isNew := false
+	if err := d.st.WorkTx(func(t *store.WorkTx) (err error) {
+		isNew, err = t.PutDelivery(row)
+		return err
+	}); err != nil || !isNew || wait {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.give(ctx, row); err != nil {
+		d.log.Warn("work: a delivery is tried again later", zap.String("delivery", row.ID), zap.Error(err))
+	}
+	return nil
+}
+
+// unsettled: nobody has said yet who got this event by today's route.
+func (d *Desk) unsettled(m Message) bool { return d.o.Handled != nil && m.Not.Kind == "" }
+
+// move changes a delivery that nobody else changed meanwhile.
+func (d *Desk) move(row *store.WorkDeliveryRow, state string, due time.Time, m Message) (won bool, err error) {
+	return d.moveFrom(*row, row, state, due, m)
+}
+
+func (d *Desk) moveFrom(was store.WorkDeliveryRow, row *store.WorkDeliveryRow, state string, due time.Time, m Message) (won bool, err error) {
+	doc, err := json.Marshal(m)
+	if err != nil {
+		return false, err
+	}
+	row.State, row.Due, row.Doc = state, due.Unix(), string(doc)
+	err = d.st.WorkTx(func(t *store.WorkTx) (err error) {
+		won, err = t.MoveDelivery(was, *row)
+		return err
+	})
+	return won, err
+}
+
+// give makes one attempt at a delivery that is due.
+func (d *Desk) give(ctx context.Context, row store.WorkDeliveryRow) error {
+	var m Message
+	if err := json.Unmarshal([]byte(row.Doc), &m); err != nil {
+		return err
+	}
+	now := d.o.Now()
+	it, err := d.item(ctx, row.ItemID)
+	if errors.Is(err, work.ErrNotFound) {
+		return d.settle(ctx, &row, m)
+	}
+	if err != nil {
+		return err
+	}
+	if m.Kind == Event && d.unsettled(m) {
+		m.Not = d.o.Handled(m.Log)
+	}
+	fixed := row.ToKind != ""
+	to := it.Owner
+	if fixed {
+		to = work.Owner{Kind: work.OwnerKind(row.ToKind)}
+		if row.ToSession != "" {
+			to.Sessions = []string{row.ToSession}
+		}
+	}
+	if m.Missed == "" && m.For != named(to) {
+		m.For, m.Since = named(to), now.Unix() // a new owner has 5 minutes of their own
+	}
+	switch {
+	case !fixed && !it.Status.Live(), !fixed && handles(it.Owner, m.Not), m.Kind == Stop && sameOwner(it.Owner, to):
+		// Over, or with whoever had the event anyway, or theirs again.
+		return d.settle(ctx, &row, m)
+	case to.Kind == "" || m.Missed != "":
+		to = work.Owner{Kind: work.Orchestrator}
+	case to.Kind != work.Orchestrator && now.Unix()-m.Since >= int64(unconfirmed/time.Second) && (to.Kind != work.Operator || m.Urgent):
+		m.Missed = named(to)
+		to = work.Owner{Kind: work.Orchestrator}
+	case to.Kind == work.Operator:
+		// Kept for their next prompt before they are paged, so that it is
+		// there whatever becomes of the page.
+		if !m.Urgent {
+			_, err := d.move(&row, prompt, now.Add(heldAgain), m)
+			return err
+		}
+	}
+
+	was := row
+	row.Tries++
+	if won, err := d.moveFrom(was, &row, waits, now.Add(giving), m); err != nil || !won {
+		return err // or another process makes the attempt
+	}
+	if to.Kind == work.Operator {
+		if err = d.o.Hands.Page(ctx, "Urgent, for work you have: "+it.Title, strings.TrimSpace(m.About+"\nItem "+it.ID+".")); err == nil {
+			m.Urgent = false // paged; the rest is there at their next prompt
+			_, err = d.move(&row, prompt, now.Add(heldAgain), m)
+			return err
+		}
+	} else {
+		err = d.o.Hands.Give(ctx, to, m)
+	}
+	if errors.Is(err, ErrNoWay) && to.Kind != work.Orchestrator {
+		m.Missed = named(to)
+		to = work.Owner{Kind: work.Orchestrator}
+		err = d.o.Hands.Give(ctx, to, m)
+	}
+	switch {
+	case err == nil:
+		return d.settle(ctx, &row, m)
+	case errors.Is(err, ErrUnconfirmed):
+		_, err = d.move(&row, onWay, now.Add(unconfirmed), m)
+		return err
+	}
+	return errors.Join(err, d.later(ctx, &row, m, to, it))
+}
+
+// later sets the next attempt after a failed one.
+func (d *Desk) later(ctx context.Context, row *store.WorkDeliveryRow, m Message, to work.Owner, it work.Item) error {
+	now := d.o.Now()
+	due := now.Add(min(firstTry<<min(max(row.Tries-1, 0), 10), longestTry))
+	if end := time.Unix(m.Since, 0).Add(unconfirmed); to.Kind != work.Orchestrator && due.After(end) {
+		due = end
+	}
+	if to.Kind == work.Orchestrator && !m.Lost && now.Sub(time.Unix(row.Made, 0)) >= lost {
+		if err := d.o.Hands.Page(ctx, "KARMAX needs you: news about "+it.Title+" reaches nobody",
+			"For an hour neither its owner nor KARMAX's own session could be given it. Item "+it.ID+". It is still tried."); err == nil {
+			m.Lost = true
+		}
+		if m.Event != "" {
+			_ = d.rec.SetDelivery(ctx, m.Event, work.DeliveryFailed)
+		}
+	}
+	_, err := d.move(row, waits, due, m)
+	return err
+}
+
+func (d *Desk) settle(ctx context.Context, row *store.WorkDeliveryRow, m Message) error {
+	m.Text = "" // nobody needs it any more
+	won, err := d.move(row, settled, d.o.Now(), m)
+	if err != nil || !won || m.Event == "" {
+		return err
+	}
+	if err := d.rec.SetDelivery(ctx, m.Event, work.DeliveryDelivered); err != nil && !rule(err) {
+		return err
+	}
+	return nil
+}
+
+// Confirm says that an owner has read what was given.
+func (d *Desk) Confirm(ctx context.Context, ids ...string) error {
+	if !d.On() {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var failed []error
+	for _, id := range ids {
+		row, m, ok, err := d.stored(id)
+		if err == nil && ok && row.State != settled {
+			err = d.settle(ctx, &row, m)
+		}
+		failed = append(failed, err)
+	}
+	return errors.Join(failed...)
+}
+
+func (d *Desk) stored(id string) (row store.WorkDeliveryRow, m Message, ok bool, err error) {
+	err = d.st.WorkRead(func(t *store.WorkTx) (err error) {
+		row, ok, err = t.Delivery(id)
+		return err
+	})
+	if err == nil && ok {
+		err = json.Unmarshal([]byte(row.Doc), &m)
+	}
+	return row, m, ok, err
+}
+
+// ForPrompt is what waits for the operator's next prompt, oldest first. It
+// stays until Confirm: a prompt that was given up showed them nothing.
+func (d *Desk) ForPrompt(ctx context.Context, limit int) ([]Message, error) {
+	if !d.On() {
+		return nil, nil
+	}
+	rows, err := d.due(prompt, d.o.Now().Add(100*365*24*time.Hour), 1000)
+	out := []Message{}
+	for _, row := range rows {
+		var m Message
+		if json.Unmarshal([]byte(row.Doc), &m) != nil || len(out) == limit {
+			continue
+		}
+		if it, err := d.item(ctx, row.ItemID); err != nil || !it.Status.Live() || row.ToKind == "" && it.Owner.Kind != work.Operator {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out, err
+}
+
+func (d *Desk) due(state string, by time.Time, limit int) (rows []store.WorkDeliveryRow, err error) {
+	err = d.st.WorkRead(func(t *store.WorkTx) (err error) {
+		rows, err = t.Deliveries(state, by.Unix(), limit)
+		return err
+	})
+	return rows, err
+}
+
+// Tick makes the attempts that are due. Call it every minute or so.
+func (d *Desk) Tick(ctx context.Context) error {
+	if !d.On() {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := d.o.Now()
+	var failed []error
+	for _, state := range []string{waits, onWay, prompt} {
+		rows, err := d.due(state, now, perTick)
+		failed = append(failed, err)
+		for _, row := range rows {
+			if ctx.Err() != nil {
+				return errors.Join(append(failed, ctx.Err())...)
+			}
+			if err := d.give(ctx, row); err != nil {
+				failed = append(failed, fmt.Errorf("%s: %w", row.ID, err))
+			}
+		}
+	}
+	failed = append(failed, d.held(ctx), d.st.WorkTx(func(t *store.WorkTx) error {
+		if _, _, err := t.Delivery(""); err != nil { // read first: see WorkTx.KVGet
+			return err
+		}
+		return t.PurgeDeliveries(settled, now.Add(-keep).Unix())
+	}))
+	return errors.Join(failed...)
+}

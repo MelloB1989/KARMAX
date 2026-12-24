@@ -312,6 +312,10 @@ func TestTheOperatorTakesAnItemOver(t *testing.T) {
 	if it, _ := rec.Get(ctx, a.item.ID); it.Owner.Kind != work.Operator {
 		t.Fatalf("%+v", it.Owner)
 	}
+	// t2 is no task here, so it has stopped: nobody has to be told, and nobody was.
+	if rows(t, a.rt, "work_deliveries") != 1 {
+		t.Error("the owner before was not to be told to stop")
+	}
 	if code, out := a.post("/api/work/claim", body); code != http.StatusConflict {
 		t.Errorf("asked for what is theirs already: %d %v", code, out)
 	}

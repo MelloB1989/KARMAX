@@ -203,6 +203,7 @@ func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
 		return
 	}
 
+	rt.workStamps(ctx, task.ID) // whose work this is, before the round starts
 	turnCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
 
@@ -234,6 +235,9 @@ func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
 		return
 	}
 
+	if rt.workReplaced(ctx, task, turn.Text) {
+		return
+	}
 	status, report, progress := parseTaskTurn(turn.Text)
 	files := parseTaskFiles(turn.Text)
 	rt.log.Info("task round finished",

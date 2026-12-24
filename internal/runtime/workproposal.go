@@ -19,6 +19,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/internal/work"
+	"github.com/MelloB1989/karmax/internal/workclaim"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
@@ -154,6 +155,7 @@ func shown(s string, most int) string {
 type workProposals struct {
 	st    *store.Store
 	svc   work.Service
+	desk  *workclaim.Desk // nil: nobody is told to stop
 	log   *zap.Logger
 	now   func() time.Time
 	agent string
@@ -500,6 +502,9 @@ func (w *workProposals) apply(ctx context.Context, c workChange) (string, error)
 			}
 			if !got.Won {
 				return "", changed("the item changed hands")
+			}
+			if err := w.desk.Took(ctx, got); err != nil {
+				w.log.Error("the owner an item was taken from could not be told to stop", zap.String("item", c.Item), zap.Error(err))
 			}
 		}
 		return fmt.Sprintf("%s is the operator's now; it was with %s before.", c.Item, c.Owner), nil
