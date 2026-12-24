@@ -178,20 +178,15 @@ func TestAClockSetBackHoldsNothing(t *testing.T) {
 // Urgency outlives a restart: what the screener found is on disk.
 func TestUrgencyOutlivesARestart(t *testing.T) {
 	r := laneAgent(t, "0s", nil)
-	if err := r.a.Stop(); err != nil {
-		t.Fatal(err)
-	}
+	release := r.busyWith()
+	defer release()
 	urgent := posted("boss", "the real one")
 	urgent.Meta = map[string]string{bus.MetaReflexAction: "handle", bus.MetaReflexUrgency: "0.99"}
 	r.send(posted("room", "nothing much"))
-	raw := urgent
-	r.send(raw)
-	r.noEngine = true
-	r.session = &session{}
-	r.boot()
-	r.waitScreened(2)
-	r.a.SetHarnessBrain(NewHarnessBrain(r.session, "k", "agent", nil))
-	if got := r.waitTurns(2); !strings.Contains(got[0], "the real one") {
+	r.send(urgent)
+	r.waitScreened(2) // and stored so: the next process does not screen them again
+	r.reboot()
+	if got := r.waitTurns(3); !strings.Contains(got[0], "the real one") {
 		t.Fatalf("first was:\n%s", got[0])
 	}
 	r.waitIdle()
