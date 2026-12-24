@@ -83,15 +83,25 @@ const chatSyncWait = 3 * time.Second
 // so that a code a message named before the sync brought it is void. A session
 // with a free shell can still send in ways no history here shows.
 //
-// Only a message that asks for a yes with the code is a misuse: it would have
-// the operator's "yes CODE" answer it. The operator's own words that name the
-// code ("is CODE the one for the rent?") are in the account's history too, and
-// are none.
-func (t *proposalDecideTool) syncChat(ctx context.Context, since time.Time, code string) {
+// A message in the history that holds the code voids it unless the operator
+// wrote it or it is the request itself: see decision.
+func (t *proposalDecideTool) syncChat(ctx context.Context, since time.Time, code string, shown approvalShown) {
 	sent := t.history(ctx, since)
 	written := cmp.Or(t.msg.written, time.Now())
+	request := map[string]bool{}
+	for _, s := range shown.Sent {
+		request[s.Text] = true
+		for _, k := range s.Parts {
+			request[k] = true
+		}
+	}
 	for _, m := range sent {
-		if m.At.Before(written) && m.Text != strings.TrimSpace(t.msg.text) && asksYesWith(m.Text, code) {
+		if !m.At.Before(written) {
+			continue
+		}
+		_, _, named := codeSpan(m.Text, map[string]bool{strings.ToLower(code): true})
+		theRequest := request[textKey(m.Text)] || request[textKey(approvalCodes.Mask(m.Text))]
+		if decision(t.writerOf(m.Text), sayingOf(m.Text, code), named, theRequest, 1) == voidCode {
 			withheld.Out(m.Text)
 		}
 	}
@@ -110,22 +120,6 @@ func (t *proposalDecideTool) history(ctx context.Context, since time.Time) []com
 		return nil
 	}
 	return sent
-}
-
-// asksYesWith reports a text that names code after a word of agreement, as a
-// request to answer with it does ("Reply: yes CODE").
-func asksYesWith(text, code string) bool {
-	from, _, ok := codeSpan(text, map[string]bool{strings.ToLower(code): true})
-	if !ok {
-		return false
-	}
-	before := spoken(text[:from])
-	for _, w := range before[max(0, len(before)-lureReach):] {
-		if yesWords[w] {
-			return true
-		}
-	}
-	return false
 }
 
 // nothingElseSince is nil when the chat's own history has nothing after the
@@ -154,7 +148,7 @@ func (t *proposalDecideTool) nothingElseSince(shown approvalShown, written time.
 		}
 	}
 	for _, m := range sent {
-		if m.At.After(last) && m.At.Before(written) && !ours[textKey(m.Text)] && !ours[textKey(approvalCodes.Mask(m.Text))] {
+		if m.At.After(last) && m.At.Before(written) && !ours[textKey(m.Text)] && !ours[textKey(approvalCodes.Mask(m.Text))] && t.writerOf(m.Text) == byOther {
 			return errNeedsCode{"something else was sent to their chat after it, so a plain yes could be to that"}
 		}
 	}
@@ -409,14 +403,15 @@ func (t *proposalDecideTool) answers(p store.StoredProposal, word string) (own s
 	}
 	if code := approvalCodes.given(p.ID); code != "" {
 		if _, _, named := codeSpan(own, map[string]bool{strings.ToLower(code): true}); named {
-			if !names(word, code, own) {
-				if word == "yes" && conditional(own, code) {
-					return "", errCondition{clipRunes(own, 1000)}
-				}
+			switch out := decision(byOperator, sayingOf(own, code), true, false, 1); {
+			case out == approve && word == "yes", out == reject && word == "no":
+			case out == leaveOpen && word == "yes" && conditional(own, code):
+				return "", errCondition{clipRunes(own, 1000)}
+			default:
 				return "", errors.New("the message says more than " + word + " and the code: a condition, a question, a change or a name")
 			}
 			if shown, err := shownOf(t.store, p); err == nil && len(shown.Sent) > 0 {
-				t.syncChat(context.Background(), shown.Sent[0].At, code)
+				t.syncChat(context.Background(), shown.Sent[0].At, code, shown)
 			}
 			if err := t.stillAsShown(p); err != nil {
 				return "", err
