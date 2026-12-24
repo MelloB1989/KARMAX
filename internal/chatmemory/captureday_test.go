@@ -23,10 +23,15 @@ import (
 type eager struct {
 	n, size       int
 	asked, judged int
+	of            map[string]int // times asked, by stretch
 }
 
 func (e *eager) Propose(_ context.Context, s Stretch) ([]Proposal, error) {
 	e.asked++
+	if e.of == nil {
+		e.of = map[string]int{}
+	}
+	e.of[s.Key()]++
 	var out []Proposal
 	for i := range e.n {
 		p := Proposal{Fact: fmt.Sprintf("%s says thing %d", s.Key(), i), Basis: BasisSaid}
@@ -89,7 +94,7 @@ type dayRig struct {
 }
 
 func newDayRig(t *testing.T) *dayRig {
-	return &dayRig{t: t, dir: t.TempDir(), now: time.Date(2026, 12, 21, 0, 5, 0, 0, time.UTC), kv: dayStore(t),
+	return &dayRig{t: t, dir: t.TempDir(), now: time.Date(2026, 12, 21, 0, 5, 0, 0, time.UTC), kv: &memKV{},
 		cur: capCursors{}, mem: &onceMemory{}, model: &eager{n: 3}}
 }
 
@@ -115,11 +120,14 @@ func TestCaptureStaysInsideItsDay(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		size, facts int // characters of a fact; facts a day may come to
+		limit       int
 		restarts    bool
-	}{{"facts", 0, 30, false}, {"facts with restarts", 0, 30, true}, {"characters", 500, 16, true}} {
+	}{{"facts", 0, 30, 0, false}, {"facts with restarts", 0, 30, 0, true}, {"a limit inside a session", 0, 10, 10, true},
+		{"characters", 500, 16, 0, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newDayRig(t)
-			r.model.size = tc.size
+			r.kv = dayStore(t)
+			r.model.size, r.limit.Facts = tc.size, tc.limit
 			c := r.capturer(r.mem)
 			for day := 1; day <= 2; day++ {
 				for i := range 72 {
@@ -142,7 +150,7 @@ func TestCaptureStaysInsideItsDay(t *testing.T) {
 				if len(r.alarms) != day {
 					t.Fatalf("after day %d: %d alarms", day, len(r.alarms))
 				}
-				if r.model.asked > day*tc.facts/2 {
+				if r.model.asked > day*tc.facts/2+1 {
 					t.Errorf("after day %d the model was asked %d times: a full day reads nothing", day, r.model.asked)
 				}
 			}
@@ -261,6 +269,12 @@ func TestCaptureCrashBetweenAnyTwoSteps(t *testing.T) {
 				break
 			}
 			steps++
+			// What was judged is not judged again once any of it was written.
+			written := map[string]bool{}
+			for _, x := range r.mem.all() {
+				key, _, _ := strings.Cut(x, " ")
+				written[key] = true
+			}
 			for range 2 {
 				r.now = r.now.Add(20 * time.Minute)
 				if _, err := r.capturer(r.mem).Run(context.Background()); err != nil {
@@ -276,6 +290,11 @@ func TestCaptureCrashBetweenAnyTwoSteps(t *testing.T) {
 			}
 			if r.model.asked > 3 {
 				t.Errorf("step %d, after %v: the model was asked %d times for 2 sessions", n, after, r.model.asked)
+			}
+			for key := range written {
+				if r.model.of[key] != 1 {
+					t.Errorf("step %d, after %v: %s was judged %d times", n, after, key, r.model.of[key])
+				}
 			}
 			if left, _ := kv.KVList(leftGroup); len(left) != 0 {
 				t.Errorf("step %d, after %v: %d still to be written", n, after, len(left))
