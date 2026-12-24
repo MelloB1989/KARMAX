@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/work"
 	"github.com/MelloB1989/karmax/internal/workclaim"
 )
@@ -102,5 +104,39 @@ func TestWhoWaitsForAnAnswer(t *testing.T) {
 	}
 	if !asksSomething("hello", "whatsapp dm chat dana") {
 		t.Error("a direct chat waits")
+	}
+}
+
+// Today's route is silent on what an owner has, acts on what nobody owns,
+// and, with claims off, acts on everything and writes nothing.
+func TestTodaysRouteAsksWhoActs(t *testing.T) {
+	evt := func(id string) bus.Event { return bus.Event{ID: id, Kind: bus.EventCommsMessage, AgentID: "nexus"} }
+	c := newClaims(t, "on", "1")
+	owned := c.item(work.Actor{Kind: work.Task, Session: c.task(store.TaskOpen).ID})
+	free := c.item(work.Actor{})
+	desk := c.rt.workDesk()
+	desk.Arrived(t.Context(), workclaim.Arrival{Event: "w1", Log: "b1", Item: owned.ID, What: "a comment", Handler: work.Actor{Kind: work.Orchestrator, Session: "b1"}})
+	desk.Arrived(t.Context(), workclaim.Arrival{Event: "w2", Log: "b2", Item: free.ID, What: "a comment", Handler: work.Actor{Kind: work.Orchestrator, Session: "b2"}})
+	if c.rt.workActs(nil, evt("b1")) {
+		t.Error("today's route acts on what the task has")
+	}
+	if !c.rt.workActs(nil, evt("b2")) {
+		t.Error("today's route is silent on what nobody owns")
+	}
+	if !c.rt.workActs(nil, bus.Event{ID: "b3", Kind: bus.EventScheduledJob}) {
+		t.Error("a job's turn waits for an owner")
+	}
+
+	off := newClaims(t, "on", "")
+	unreached := c.item(work.Actor{Kind: work.Task, Session: "gone"})
+	desk.Arrived(t.Context(), workclaim.Arrival{Event: "w4", Log: "b4", Item: unreached.ID, What: "a comment", Handler: work.Actor{Kind: work.Orchestrator, Session: "b4"}})
+	if !c.rt.workActs(nil, evt("b4")) || !strings.Contains(c.rt.workNote(evt("b4")), "could not be reached") {
+		t.Errorf("an owner that cannot be reached: today's route is silent, or does not name them: %q", c.rt.workNote(evt("b4")))
+	}
+	if !off.rt.workActs(nil, evt("b1")) || off.rt.workNote(evt("b1")) != "" {
+		t.Error("claims off: today's route does not act as before")
+	}
+	if rows, err := off.rt.store.KVList("workactor"); err != nil || len(rows) != 0 {
+		t.Errorf("claims off wrote %d rows: %v", len(rows), err)
 	}
 }

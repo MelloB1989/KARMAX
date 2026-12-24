@@ -2,8 +2,6 @@ package runtime
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -101,10 +99,16 @@ func (o workOwners) RouteActs(ctx context.Context, item, event, log, why string)
 		log = event
 	}
 	rec, found, err := o.rt.store.LogEventByID(log)
-	if err != nil || !found {
-		return errors.Join(err, fmt.Errorf("work: event %s is not in the log", log))
+	if err != nil {
+		return err
 	}
-	return o.rt.routeToAgent(loggedEvent(rec))
+	if found && rec.AgentID != "" {
+		return o.rt.routeToAgent(loggedEvent(rec))
+	}
+	// No agent's turn of its own (a loop's event, or one no longer logged):
+	// the orchestrator gets it, once, as it did before.
+	return o.rt.wakeAgent("work-route-"+event, "work-item", "This was for "+why+". It is yours to deal with now; name them. "+
+		"Read it first: `karmax work show "+item+"`.", "item "+item+", event "+event)
 }
 
 // workNote is what a turn of today's route is told when it answers for an
