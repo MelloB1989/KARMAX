@@ -3,6 +3,7 @@ package slack
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -41,7 +42,13 @@ func (f *fakeWebAPI) serve(t *testing.T) *httptest.Server {
 			_, _ = w.Write([]byte(`{"ok":false,"error":"channel_not_found"}`))
 			return
 		case commstest.SendTimeout:
-			time.Sleep(300 * time.Millisecond)
+			// Answers only once the client gave up. The body is read first,
+			// or the server cannot see the client go.
+			_, _ = io.Copy(io.Discard, r.Body)
+			select {
+			case <-r.Context().Done():
+			case <-time.After(10 * time.Second):
+			}
 			return
 		case commstest.SendServerError:
 			w.WriteHeader(http.StatusInternalServerError)
@@ -76,16 +83,26 @@ func (f *fakeWebAPI) serve(t *testing.T) *httptest.Server {
 
 // channelOver is a Slack app channel whose Web API is the fake.
 func (f *fakeWebAPI) channelOver(t *testing.T) *Channel {
+	return f.channelWaiting(t, 30*time.Second)
+}
+
+// channelWaiting is channelOver with a client that gives up after wait.
+func (f *fakeWebAPI) channelWaiting(t *testing.T, wait time.Duration) *Channel {
 	srv := f.serve(t)
 	c := New("acct-a", "xapp-x", "xoxb-x", zap.NewNop())
 	c.api = slack.New("xoxb-x", slack.OptionAPIURL(srv.URL+"/"),
-		slack.OptionHTTPClient(&http.Client{Timeout: 100 * time.Millisecond}))
+		slack.OptionHTTPClient(&http.Client{Timeout: wait}))
 	return c
 }
 
 func (*fakeSocket) Send(t *testing.T, result commstest.SendResult) error {
 	f := &fakeWebAPI{result: result}
-	return f.channelOver(t).Send(t.Context(), "C1", "hello")
+	// Only a timeout waits for the clock: under load an answer may be slow.
+	c := f.channelOver(t)
+	if result == commstest.SendTimeout {
+		c = f.channelWaiting(t, 100*time.Millisecond)
+	}
+	return c.Send(t.Context(), "C1", "hello")
 }
 
 func (*fakeSocket) SendChannel(t *testing.T) (comms.Channel, func() int) {
