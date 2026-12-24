@@ -48,14 +48,27 @@ func CanMove(from, to State) bool { return from == to || moves[[2]State{from, to
 // AllStates is every state, for Query.States.
 var AllStates = []State{Open, Active, Blocked, Done, Folding, Folded, Dropped}
 
-var liveStates = []State{Open, Active, Blocked}
+var (
+	liveStates = []State{Open, Active, Blocked}
+	liveNames  = []string{string(Open), string(Active), string(Blocked)}
+	ownerKinds = []string{string(Orchestrator), string(Loop), string(Task), string(Fleet), string(Operator)}
+)
 
 const (
 	day          = 24 * time.Hour
 	reopenWithin = 14 * day
 	quietAfter   = 14 * day
 	keepClosed   = 30 * day
-	foldTimeout  = 10 * time.Minute
+	// keepDone is for work nobody writes to memory. Its copy in GitLoom goes
+	// at the same time, or the daily comparison would bring it back.
+	keepDone = 180 * day
+	// maxLease bounds every lease from now, so that one taken while the clock
+	// was ahead ends within a day of it being right again.
+	maxLease = day
+	// sweepGap is how long without a sweep means this machine was asleep, when
+	// the caller does not say how often it sweeps.
+	sweepGap    = 15 * time.Minute
+	foldTimeout = 10 * time.Minute
 	// lifeUnknownGrace is how long past its lease an owner is kept when
 	// nobody can say whether it is alive.
 	lifeUnknownGrace = time.Hour

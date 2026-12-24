@@ -323,8 +323,7 @@ func TestAProbeProvesWhatSilenceCannot(t *testing.T) {
 	r.want(work.Done)
 }
 
-// The record lets anyone finish or drop an item. The check puts back what it
-// did not close itself.
+// The record lets only the check finish or drop a fault.
 func TestOnlyTheCheckClosesAFault(t *testing.T) {
 	ctx := context.Background()
 	me := work.Actor{Kind: work.Orchestrator, Session: "s1"}
@@ -332,19 +331,12 @@ func TestOnlyTheCheckClosesAFault(t *testing.T) {
 	r.fail(KindLog, "internal/bus/bus.go", "could not deliver")
 	r.step()
 	id := r.one().ID
-	if _, err := r.w.Finish(ctx, work.Finish{Item: id, By: me, Outcome: "fixed"}); !errors.Is(err, work.ErrNotGone) {
+	r.clock.Add(2 * day)
+	if _, err := r.w.Finish(ctx, work.Finish{Item: id, By: me, Outcome: "fixed", CheckPassed: true, Successes: 9}); !errors.Is(err, work.ErrChecker) {
 		t.Errorf("finished by its owner: %v", err)
 	}
-	r.clock.Add(2 * day)
-	if _, err := r.w.Finish(ctx, work.Finish{Item: id, By: me, Outcome: "fixed", CheckPassed: true, Successes: 9}); err != nil {
-		t.Fatal(err)
-	}
-	r.step()
-	if it := r.want(work.Open); it.ID != id {
-		t.Errorf("a new item %s", it.ID)
-	}
-	if _, err := r.w.Drop(ctx, id, me, "not worth it"); err != nil {
-		t.Fatal(err)
+	if _, err := r.w.Drop(ctx, id, me, "not worth it"); !errors.Is(err, work.ErrChecker) {
+		t.Errorf("dropped by its owner: %v", err)
 	}
 	r.step()
 	r.want(work.Open)

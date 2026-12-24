@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,7 +36,7 @@ func (o Owner) is(by Actor) bool {
 	}
 	// The operator is one person however many terminals they have, and an
 	// item handed to a kind of owner waits for any session of it.
-	return o.Kind == Operator || len(o.Sessions) == 0 || contains(o.Sessions, by.Session)
+	return o.Kind == Operator || len(o.Sessions) == 0 || contains(o.Sessions, short(by.Session))
 }
 
 func checkActor(by Actor) error {
@@ -57,7 +58,7 @@ func (t *tx) authorise(it *Item, by Actor) error {
 	if err := checkActor(by); err != nil {
 		return err
 	}
-	if by.Epoch != 0 && by.Epoch != it.Epoch {
+	if by.Epoch != 0 && by.Epoch != it.Epoch && !it.moved(by) {
 		return fmt.Errorf("%w: %s is at epoch %d, not %d", ErrStale, it.ID, it.Epoch, by.Epoch)
 	}
 	if !t.e.o.Claims || by.Kind == Operator || it.Owner.Kind == "" || !it.Status.Live() || it.Owner.is(by) {
@@ -75,11 +76,125 @@ func (t *tx) authorise(it *Item, by Actor) error {
 // own makes by the owner. The epoch rises because the owner changes.
 func (t *tx) own(it *Item, by Actor, how Taking, lease time.Duration) {
 	it.Owner = Owner{Kind: by.Kind, Sessions: []string{}, Since: t.now.Unix(), LeaseUntil: t.now.Add(lease).Unix(), Taken: how}
-	if s := strings.TrimSpace(by.Session); s != "" {
+	if s := short(by.Session); s != "" {
 		it.Owner.Sessions = []string{s}
 	}
 	it.Epoch++
+	it.Told = false
 	t.touch(it)
+}
+
+// moved reports that by owns the item since a join moved them to it, and
+// names the epoch they had before.
+func (it *Item) moved(by Actor) bool {
+	for _, m := range it.OwnerMoves {
+		if !m.Lost() && m.Epoch == by.Epoch && m.Now == it.Epoch && it.Owner.is(by) {
+			return true
+		}
+	}
+	return false
+}
+
+// maxMoves bounds OwnerMoves.
+const maxMoves = 10
+
+// standing are the latest moves that still mean something: a moved owner's
+// only while they are the owner.
+func (it *Item) standing() []OwnerMove {
+	var out []OwnerMove
+	for _, m := range it.OwnerMoves {
+		if m.Lost() || m.Now == it.Epoch && it.Owner.Kind != "" {
+			out = append(out, m)
+		}
+	}
+	// Whoever is still to be told that they lost the work goes last.
+	for i := 0; len(out) > maxMoves && i < len(out); {
+		if out[i].Lost() && !out[i].Told {
+			i++
+		} else {
+			out = slices.Delete(out, i, i+1)
+		}
+	}
+	return tail(out, 3*maxMoves)
+}
+
+// ownerless: the owner died and nobody has been told or has taken over.
+func (it *Item) ownerless() bool {
+	return it.Status.Live() && it.Owner.Kind == "" && it.DeadOwners > 0 && !it.Told
+}
+
+func (it *Item) displaced() bool {
+	for _, m := range it.OwnerMoves {
+		if m.Lost() && !m.Told {
+			return true
+		}
+	}
+	return false
+}
+
+// joinOwners settles who has the work once from is part of into. into's owner
+// keeps it, unless only from has one or from's is the operator, whom no
+// machine beats. Both sides are remembered: one loses the work and goes on
+// working until told, the other holds an epoch of an item that is gone.
+func (t *tx) joinOwners(into, from *Item, as string) {
+	for _, m := range from.OwnerMoves {
+		if m.Lost() {
+			into.OwnerMoves = append(into.OwnerMoves, m)
+		}
+	}
+	if from.Owner.Kind == "" || !from.Status.Live() {
+		return
+	}
+	entry := func(item string, o Owner, epoch, now int64) OwnerMove {
+		o.Sessions = append([]string{}, tail(o.Sessions, 3)...)
+		return OwnerMove{Item: item, Owner: o, Epoch: epoch, Now: now, At: t.now.Unix()}
+	}
+	same := into.Owner.Kind == from.Owner.Kind && (into.Owner.Kind == Operator || len(into.Owner.Sessions) == 0 || len(from.Owner.Sessions) == 0)
+	for _, s := range from.Owner.Sessions {
+		same = same || into.Owner.Kind == from.Owner.Kind && contains(into.Owner.Sessions, s)
+	}
+	switch {
+	case same:
+		for _, s := range from.Owner.Sessions {
+			if !contains(into.Owner.Sessions, s) {
+				into.Owner.Sessions = append(into.Owner.Sessions, s)
+			}
+		}
+		into.Owner.LeaseUntil = max(into.Owner.LeaseUntil, from.Owner.LeaseUntil)
+		into.Owner.Held = into.Owner.Held && from.Owner.Held
+	case into.Owner.Kind == "" || from.Owner.Kind == Operator:
+		if into.Owner.Kind != "" {
+			into.OwnerMoves = append(into.OwnerMoves, entry(into.ID, into.Owner, into.Epoch, 0))
+		}
+		into.Owner = from.Owner
+		into.Owner.Sessions = append([]string{}, from.Owner.Sessions...)
+		into.Epoch = max(into.Epoch, from.Epoch) + 1
+		into.DeadOwners = 0
+		if into.Status == Open {
+			into.Status = Active
+		}
+	default:
+		into.OwnerMoves = append(into.OwnerMoves, entry(as, from.Owner, from.Epoch, 0))
+		return
+	}
+	// The epochs that led to from lead to into now.
+	for _, m := range from.OwnerMoves {
+		if !m.Lost() && m.Now == from.Epoch {
+			m.Now = into.Epoch
+			into.OwnerMoves = append(into.OwnerMoves, m)
+		}
+	}
+	if from.Epoch != into.Epoch {
+		into.OwnerMoves = append(into.OwnerMoves, entry(as, from.Owner, from.Epoch, into.Epoch))
+	}
+}
+
+// closes refuses to close a fault that a check opened, except to that check.
+func (e *Engine) closes(it *Item) error {
+	if it.Kind == KindFault && it.GoneWhen.Check != "" && it.GoneWhen.Check != e.checker {
+		return fmt.Errorf("%w: %s is open until %q finds it gone", ErrChecker, it.ID, it.GoneWhen.Check)
+	}
+	return nil
 }
 
 func (e *Engine) Claim(ctx context.Context, c Claim) (out Claimed, err error) {
@@ -96,6 +211,7 @@ func (e *Engine) Claim(ctx context.Context, c Claim) (out Claimed, err error) {
 	if c.Lease <= 0 {
 		c.Lease = Lease(c.By.Kind)
 	}
+	c.Lease = min(c.Lease, maxLease)
 	err = e.onItem(ctx, c.Item, &out.Item, func(t *tx, it *Item) error {
 		out.Won, out.Previous = false, nil
 		if !it.Status.Live() {
@@ -104,12 +220,12 @@ func (e *Engine) Claim(ctx context.Context, c Claim) (out Claimed, err error) {
 		if it.Owner.is(c.By) {
 			// A renewal: same owner, same epoch.
 			out.Won = true
-			it.Owner.LeaseUntil = max(it.Owner.LeaseUntil, t.now.Add(c.Lease).Unix())
+			t.renew(it, c.Lease)
 			it.Owner.Held = false
 			if c.Taken == Taken {
 				it.Owner.Taken = Taken
 			}
-			if s := strings.TrimSpace(c.By.Session); s != "" && !contains(it.Owner.Sessions, s) {
+			if s := short(c.By.Session); s != "" && !contains(it.Owner.Sessions, s) {
 				it.Owner.Sessions = append(it.Owner.Sessions, s)
 			}
 			t.touch(it)
@@ -119,10 +235,9 @@ func (e *Engine) Claim(ctx context.Context, c Claim) (out Claimed, err error) {
 			return nil
 		}
 		if prev := it.Owner; prev.Kind != "" {
-			// A task's or agent's lease running out does not free its item:
-			// it may be alive, which only Sweep can ask.
-			free := (prev.Kind == Orchestrator || prev.Kind == Loop) && prev.LeaseUntil < t.now.Unix()
-			if c.By.Kind != Operator && !free {
+			// A lease that ran out does not free the item: its owner may be
+			// alive, on a machine that slept. Only Sweep can tell.
+			if c.By.Kind != Operator {
 				return nil
 			}
 			out.Previous = &prev
@@ -132,6 +247,13 @@ func (e *Engine) Claim(ctx context.Context, c Claim) (out Claimed, err error) {
 		return t.work(it, c.By)
 	})
 	return
+}
+
+// renew moves the end of the owner's lease, never back, and never further than
+// maxLease from now even if the clock was ahead when it was set.
+func (t *tx) renew(it *Item, lease time.Duration) {
+	it.Owner.LeaseUntil = min(max(it.Owner.LeaseUntil, t.now.Add(lease).Unix()), t.now.Add(maxLease).Unix())
+	t.touch(it)
 }
 
 // work marks a claimed item as being worked on. One that waits for something
@@ -236,21 +358,21 @@ func (e *Engine) Update(ctx context.Context, item string, by Actor, ch Change) (
 		if ch.WaitingFor != nil && it.Status == Blocked && strings.TrimSpace(it.WaitingFor) == "" {
 			return fmt.Errorf("%w: %s is blocked; say what it is waiting for, or make it active", ErrInvalid, it.ID)
 		}
-		if w := strings.TrimSpace(ch.Watch); w != "" && !contains(it.Watching, w) {
+		if w := short(ch.Watch); w != "" && !contains(it.Watching, w) {
 			it.Watching = append(it.Watching, w)
 		}
 		if h := ch.Help; h != nil && h.Session != "" {
-			keep := []Helper{}
+			keep, session := []Helper{}, short(h.Session)
 			for _, x := range it.Helpers {
-				if x.Session != h.Session {
+				if x.Session != session {
 					keep = append(keep, x)
 				}
 			}
-			it.Helpers = append(keep, Helper{Session: h.Session, Role: clip(h.Role, 60)})
+			it.Helpers = append(keep, Helper{Session: session, Role: clip(h.Role, 60)})
 		}
 		if acts && it.Owner.is(by) {
 			it.DeadOwners = 0
-			it.Owner.LeaseUntil = max(it.Owner.LeaseUntil, t.now.Add(Lease(by.Kind)).Unix())
+			t.renew(it, Lease(by.Kind))
 		}
 		t.touch(it)
 		return nil
@@ -290,6 +412,9 @@ func (e *Engine) Finish(ctx context.Context, f Finish) (out Item, err error) {
 		if !it.Status.Live() {
 			return fmt.Errorf("%w: %s is already %s", ErrState, it.ID, it.Status)
 		}
+		if err := e.closes(it); err != nil {
+			return err
+		}
 		if err := t.gone(it, f); err != nil {
 			return err
 		}
@@ -309,6 +434,9 @@ func (e *Engine) Drop(ctx context.Context, item string, by Actor, reason string)
 		}
 		if it.Status == Dropped {
 			return fmt.Errorf("%w: %s is already dropped", ErrState, it.ID)
+		}
+		if err := e.closes(it); err != nil && it.Status.Live() {
+			return err
 		}
 		if it.Status.Live() {
 			it.Outcome = reason
@@ -330,9 +458,8 @@ const (
 )
 
 func (e *Engine) Heartbeat(ctx context.Context, b Beat) (out Session, err error) {
-	b.Session = strings.TrimSpace(b.Session)
-	if b.Session == "" || len(b.Session) > 190 {
-		return out, fmt.Errorf("%w: a heartbeat needs a session of at most 190 characters", ErrInvalid)
+	if b.Session = short(b.Session); b.Session == "" {
+		return out, fmt.Errorf("%w: a heartbeat needs a session", ErrInvalid)
 	}
 	by := Actor{Kind: b.Kind, Session: b.Session}
 	if err = checkActor(by); err != nil {
@@ -341,8 +468,12 @@ func (e *Engine) Heartbeat(ctx context.Context, b Beat) (out Session, err error)
 	err = e.change(ctx, func(t *tx) error {
 		b := b
 		if b.Boundary == "" {
-			if at, err := t.sessionBoundary(b.Directory, b.Remote); err == nil {
+			p := place{Directory: DirKey(b.Directory), Remote: RemoteOwner(b.Remote)}
+			if at, err := t.sessionPlace(p.Directory, p.Remote); err == nil {
 				b.Boundary = at
+				if err := t.saw(p, at); err != nil {
+					return err
+				}
 			} else if !isRule(err) {
 				return err
 			} else {
@@ -353,8 +484,9 @@ func (e *Engine) Heartbeat(ctx context.Context, b Beat) (out Session, err error)
 				return err
 			}
 		}
+		b.Directory, b.Remote, b.Branch, b.Head = clipText(b.Directory, 1000), clipText(b.Remote, 500), clipText(b.Branch, 300), clipText(b.Head, 100)
 		out = Session{Beat: b, Items: []string{}, SeenAt: t.now.Unix()}
-		rows, err := t.Items(store.WorkItemFilter{OwnerKind: string(b.Kind), Statuses: []string{string(Open), string(Active), string(Blocked)}})
+		rows, err := t.Items(store.WorkItemFilter{OwnerKind: string(b.Kind), Statuses: liveNames})
 		if err != nil {
 			return err
 		}
@@ -373,6 +505,7 @@ func (e *Engine) Heartbeat(ctx context.Context, b Beat) (out Session, err error)
 				t.touch(it)
 			}
 		}
+		out.Items = tail(out.Items, 200) // a state row holds no more
 		return t.putSession(out)
 	})
 	return
@@ -396,7 +529,7 @@ func (t *tx) putSession(s Session) error {
 			return err
 		}
 		if old.Beat == s.Beat && strings.Join(old.Items, " ") == strings.Join(s.Items, " ") &&
-			s.SeenAt-old.SeenAt < int64(sessionEvery/time.Second) {
+			absent(t.now, old.SeenAt) < sessionEvery {
 			return nil
 		}
 	}
@@ -425,7 +558,7 @@ func (t *tx) putSession(s Session) error {
 
 func (e *Engine) Session(ctx context.Context, id string) (out Session, err error) {
 	err = e.read(ctx, func(t *tx) error {
-		row, ok, err := t.WorkTx.Session(strings.TrimSpace(id))
+		row, ok, err := t.WorkTx.Session(short(id))
 		if err != nil {
 			return err
 		}
@@ -444,14 +577,15 @@ func (e *Engine) Session(ctx context.Context, id string) (out Session, err error
 
 func (e *Engine) Sweep(ctx context.Context, s Sweep) (out Swept, err error) {
 	now := e.o.Now().UTC()
+	pass := e.awake(now, s.Every)
 	var owned, quiet, folding []Item
 	err = e.read(ctx, func(t *tx) error {
 		for _, q := range []struct {
 			f  store.WorkItemFilter
 			to *[]Item
 		}{
-			{store.WorkItemFilter{Owned: true, Statuses: []string{string(Open), string(Active), string(Blocked)}}, &owned},
-			{store.WorkItemFilter{QuietSince: now.Add(-quietAfter).Unix(), Statuses: []string{string(Open), string(Active), string(Blocked)}}, &quiet},
+			{store.WorkItemFilter{OwnerKinds: ownerKinds, Statuses: liveNames}, &owned},
+			{store.WorkItemFilter{QuietSince: now.Add(-quietAfter).Unix(), Statuses: liveNames}, &quiet},
 			{store.WorkItemFilter{Statuses: []string{string(Folding)}}, &folding},
 		} {
 			rows, err := t.Items(q.f)
@@ -472,6 +606,18 @@ func (e *Engine) Sweep(ctx context.Context, s Sweep) (out Swept, err error) {
 		return
 	}
 	for _, it := range owned {
+		if it.Owner.LeaseUntil > now.Add(maxLease).Unix() {
+			// Taken while the clock was ahead.
+			if err = e.onItem(ctx, it.ID, new(Item), func(t *tx, now *Item) error {
+				if now.Epoch == it.Epoch && now.Owner.Kind != "" {
+					t.renew(now, 0)
+				}
+				return nil
+			}); err != nil {
+				return
+			}
+			continue
+		}
 		if it.Owner.LeaseUntil >= now.Unix() || it.Owner.Held {
 			continue
 		}
@@ -479,7 +625,7 @@ func (e *Engine) Sweep(ctx context.Context, s Sweep) (out Swept, err error) {
 		// transaction; the epoch and lease are compared again inside.
 		life, unpushed := LifeUnknown, true
 		switch it.Owner.Kind {
-		case Task, Fleet:
+		case Task, Fleet, Orchestrator, Loop:
 			if s.Alive != nil {
 				life = s.Alive(ctx, it)
 			}
@@ -488,6 +634,9 @@ func (e *Engine) Sweep(ctx context.Context, s Sweep) (out Swept, err error) {
 				u, known := s.Unpushed(ctx, it)
 				unpushed = u || !known
 			}
+		}
+		if life != Alive && pass(it) {
+			continue
 		}
 		if err = e.lapse(ctx, it, life, unpushed, &out); err != nil {
 			return
@@ -516,8 +665,74 @@ func (e *Engine) Sweep(ctx context.Context, s Sweep) (out Swept, err error) {
 			out.Unfolded = append(out.Unfolded, it)
 		}
 	}
-	err = e.change(ctx, func(t *tx) error { return t.PurgeWork(now.Unix()) })
+	if err = e.settleAll(ctx); err != nil {
+		return
+	}
+	if err = e.change(ctx, func(t *tx) error { return t.PurgeWork(now.Unix()) }); err != nil {
+		return
+	}
+	err = e.read(ctx, func(t *tx) error {
+		rows, err := t.Items(store.WorkItemFilter{Tell: true})
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			it, err := decodeItem(r)
+			if err != nil {
+				return err
+			}
+			if it.ownerless() {
+				out.Ownerless = append(out.Ownerless, *it)
+			}
+			if it.displaced() {
+				out.Displaced = append(out.Displaced, *it)
+			}
+		}
+		return nil
+	})
 	return
+}
+
+// awake notes that a sweep runs now. The answer says whether to let an item's
+// lease pass this once: it ran out while nothing swept, so its owner had no
+// chance to renew it.
+func (e *Engine) awake(now time.Time, every time.Duration) func(Item) bool {
+	gap := sweepGap
+	if every > 0 {
+		gap = 3 * every
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	slept := !e.swept.IsZero() && now.Sub(e.swept) > gap
+	before := e.excused
+	e.swept, e.excused = now, map[string]int64{}
+	return func(it Item) bool {
+		if !slept || before[it.ID] == it.Owner.LeaseUntil {
+			return false
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.excused[it.ID] = it.Owner.LeaseUntil
+		return true
+	}
+}
+
+func (e *Engine) MarkTold(ctx context.Context, listed Item) error {
+	return e.onItem(ctx, listed.ID, new(Item), func(t *tx, it *Item) error {
+		if it.ID == listed.ID && it.Epoch == listed.Epoch && it.ownerless() {
+			it.Told = true
+			t.touch(it)
+		}
+		for i := range it.OwnerMoves {
+			for _, m := range listed.OwnerMoves {
+				if o := &it.OwnerMoves[i]; o.Lost() && !o.Told && o.Item == m.Item && o.Epoch == m.Epoch && o.At == m.At {
+					o.Told = true
+					t.touch(it)
+				}
+			}
+		}
+		return nil
+	})
 }
 
 // lapse applies the lease table to one item whose lease ran out.
@@ -540,17 +755,17 @@ func (e *Engine) lapse(ctx context.Context, was Item, life Liveness, unpushed bo
 			it.Owner.Held = true
 			t.touch(it)
 			return nil
-		case Task, Fleet:
+		default:
 			switch {
 			case life == Alive:
-				it.Owner.LeaseUntil = t.now.Add(Lease(it.Owner.Kind)).Unix()
-				t.touch(it)
+				t.renew(it, Lease(it.Owner.Kind))
 				return nil
-			case life == LifeUnknown && t.now.Unix() < it.Owner.LeaseUntil+int64(lifeUnknownGrace/time.Second):
+			case life == LifeUnknown && (it.Owner.Kind == Task || it.Owner.Kind == Fleet) && t.now.Unix() < it.Owner.LeaseUntil+int64(lifeUnknownGrace/time.Second):
 				return nil
 			}
 		}
 		it.DeadOwners++
+		it.Told = false
 		turn := it.Owner.Kind == Orchestrator || it.Owner.Kind == Loop
 		switch {
 		case it.DeadOwners >= maxDeadOwners:

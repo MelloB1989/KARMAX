@@ -195,6 +195,7 @@ func New(o Options) (*Checker, error) {
 	if o.Log == nil {
 		o.Log = zap.NewNop()
 	}
+	o.Work = o.Work.AsChecker(checkName)
 	return &Checker{o: o, tap: processTap}, nil
 }
 
@@ -371,12 +372,6 @@ func (r *round) load(ctx context.Context) (err error) {
 
 	if r.where, err = r.c.o.Work.Boundary(ctx, r.place); err != nil {
 		return err
-	}
-	if work.IsIsland(r.where) {
-		if _, err = r.c.o.Work.SetMapping(ctx, selfAccount, Boundary); err != nil {
-			return err
-		}
-		r.where = Boundary
 	}
 	return nil
 }
