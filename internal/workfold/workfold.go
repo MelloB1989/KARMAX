@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -255,6 +256,7 @@ func (f *Folder) fold(ctx context.Context, it work.Item, res *Result) error {
 	if err != nil {
 		return err
 	}
+	events = slices.DeleteFunc(events, func(e work.EventLine) bool { return e.How == work.Unsure }) // nobody has said it is this work
 	old, earlier, err := f.earlier(ctx, it)
 	if err != nil {
 		return err

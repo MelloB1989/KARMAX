@@ -512,6 +512,12 @@ func (t *WorkTx) MoveEvent(id, boundary, item string) error {
 	return err
 }
 
+// SetEventHow changes how an event came to its item.
+func (t *WorkTx) SetEventHow(id, how string) error {
+	_, err := t.q.Exec(`UPDATE work_events SET how = ? WHERE event_id = ?`, how, id)
+	return err
+}
+
 func (t *WorkTx) SetEventDelivery(id, delivery string) error {
 	_, err := t.q.Exec(`UPDATE work_events SET delivery = ? WHERE event_id = ?`, delivery, id)
 	return err
