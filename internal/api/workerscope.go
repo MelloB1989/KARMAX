@@ -65,7 +65,7 @@ var workerTools = func() map[string][]string {
 		harness.close harness.list harness.model harness.prune harness.send harness.show harness.stop harness.transcript
 		http.request karmax.capabilities lyzn.status lyzn.work.claim lyzn.work.list lyzn.work.report
 		mem_recent mem_search memory.correct memory.forget memory.ingest memory.retrieve notify.push notify.send
-		operator.whereabouts profile_read propose recipe.write reminder.add resources.status review.resolve
+		operator.whereabouts profile_read proposal.list propose recipe.write reminder.add resources.status review.resolve
 		scheduler.add self.remind sessions.consult shell.exec slack.channels slack.history slack.post slack.user
 		task.create task.list task.progress task.start task.status task.update tools.load tools.search tree_navigate tree_search
 		whatsapp.monitored whatsapp.read whatsapp.send_media whatsapp.view_media
