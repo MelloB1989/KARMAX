@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -103,13 +104,21 @@ func (p *Pending) Done(err error) {
 	switch {
 	case err == nil:
 		p.write(SendSent)
-	case errors.Is(err, ErrUnknownOutcome) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):
+	case errors.Is(err, ErrUnknownOutcome) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+		timedOut(err):
 		p.write(SendUnknown)
 	default:
 		if derr := p.m.store.KVDelete(sendsGroup, p.key); derr != nil {
 			p.m.log.Warn("could not clear a failed send from the ledger", zap.Error(derr))
 		}
 	}
+}
+
+// timedOut reports a network timeout: the request may have reached the
+// provider, so whether it was sent is unknown.
+func timedOut(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
 }
 
 func (p *Pending) write(state SendState) {
@@ -239,4 +248,17 @@ func (m *Manager) SendsOfTurn(turnID string) []SendRecord {
 		}
 	}
 	return out
+}
+
+// Guarded is Begin, send, Done in one call, for a path that sends outside the
+// manager: send runs only when the guard lets it, and its error is the send's
+// outcome. Off (KARMAX_COMMS_SEND_ONCE unset), send just runs.
+func Guarded(ctx context.Context, o Outgoing, send func() error) error {
+	p, err := Begin(ctx, o)
+	if err != nil {
+		return err
+	}
+	err = send()
+	p.Done(err)
+	return err
 }
