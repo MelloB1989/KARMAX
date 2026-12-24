@@ -63,6 +63,8 @@ func (o workOwners) Give(_ context.Context, to work.Owner, m workclaim.Message) 
 		return o.rt.giveTask(to, m, about)
 	case work.Loop:
 		return o.rt.giveLoop(to, m)
+	case work.Fleet:
+		return o.rt.giveFleet(o.rt.workCtx(), to, m)
 	}
 	return workclaim.ErrNoWay // the fleet: fleetd has no call for it that the daemon may make
 }
@@ -201,8 +203,12 @@ func (f *workFirsts) arrived(ctx context.Context, ev workroute.Event, got workro
 		f.mu.Unlock()
 		return
 	}
-	f.desk.Arrived(ctx, workclaim.Arrival{Event: ev.ID, Log: ev.BusID, Item: it.ID, What: ev.What,
-		Unsure: got.Placed.How == work.Unsure, Others: got.Decision.Others})
+	a := workclaim.Arrival{Event: ev.ID, Log: ev.BusID, Item: it.ID, What: ev.What,
+		Unsure: got.Placed.How == work.Unsure, Others: got.Decision.Others}
+	if f.desk.OneActor() {
+		f.rt.arrivalOf(&a, ev)
+	}
+	f.desk.Arrived(ctx, a)
 }
 
 func (f *workFirsts) tick(ctx context.Context) error {

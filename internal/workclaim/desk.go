@@ -70,6 +70,9 @@ type Desk struct {
 	mu sync.Mutex
 }
 
+// OneActor reports that one stored row says who acts on each event.
+func (d *Desk) OneActor() bool { return d != nil && d.o.OneActor }
+
 func New(rec Record, st *store.Store, o Options) *Desk {
 	if o.Now == nil {
 		o.Now = time.Now

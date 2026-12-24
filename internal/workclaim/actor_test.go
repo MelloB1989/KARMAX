@@ -19,7 +19,7 @@ func oneRig(t *testing.T) *rig {
 }
 
 func (r *rig) arrive(it work.Item, event string, a Arrival) Decision {
-	a.Event, a.Log, a.Item = event, "log-"+event, it.ID
+	a.Event, a.Log, a.Item = "w-"+event, event, it.ID
 	if a.Handler.Kind == "" {
 		a.Handler = main_
 	}

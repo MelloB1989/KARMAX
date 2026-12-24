@@ -46,6 +46,14 @@ type workHost struct {
 	desk   *workclaim.Desk // nil unless claims are enforced (workdesk.go)
 	ctx    context.Context // the daemon's, for what outlives a call
 	turns  workTurns       // the turns given to the orchestrator, by item
+
+	// With one actor (workone.go): place puts one event on its item now,
+	// resolve names an event's item, fleet reaches fleet owners, and matters
+	// bounds the sessions of matters.
+	place   func(context.Context, bus.Event) (string, bool)
+	resolve func(context.Context, bus.Event) string
+	fleet   fleetFollowup
+	matters *matterSessions
 }
 
 // workRecord is the record of live work, for everything in the daemon that
@@ -63,7 +71,14 @@ func (rt *KarmaxRuntime) workRecord() *work.Engine {
 			return
 		}
 		if h.engine.Status().Mode == work.On && h.engine.Status().Claims {
-			h.desk = workclaim.New(h.engine, rt.store, workclaim.Options{Hands: workOwners{rt}, Handled: rt.turnOf, Busy: rt.workBusy, Log: log})
+			take, answer, sessions, unread := workOneOptions(os.Getenv)
+			h.desk = workclaim.New(h.engine, rt.store, workclaim.Options{Hands: workOwners{rt}, Handled: rt.turnOf, Busy: rt.workBusy, Log: log,
+				OneActor: true, TakeUp: take, AnswerWait: answer})
+			h.fleet = newFleetFollowup()
+			if rt.harness != nil {
+				h.matters = &matterSessions{max: sessions, close: rt.harness.CloseIfIdle}
+			}
+			workOneLog(log, take, answer, sessions, unread)
 		}
 		h.asks = &workProposals{st: rt.store, svc: h.engine, desk: h.desk, log: log, now: time.Now, agent: rt.loopDefaultAgent,
 			own: rt.fromOperator, account: rt.operatorAccount, gap: rt.approvalGap}
@@ -141,6 +156,10 @@ func (rt *KarmaxRuntime) startWork(ctx context.Context) {
 	if st.Mode == work.On && rt.agents != nil {
 		for _, a := range rt.agents.List() {
 			a.SetItemResolver(itemResolver(router.Route, log))
+			if rt.oneActor() {
+				a.SetMatterOf(rt.matterOf)
+				a.SetWorkNote(rt.workNote)
+			}
 		}
 	}
 	go router.Run(ctx)
@@ -151,6 +170,8 @@ func (rt *KarmaxRuntime) startWork(ctx context.Context) {
 		rt.work.ctx = ctx
 		firsts := &workFirsts{desk: desk, svc: svc, rt: rt, now: time.Now}
 		reader.placed = firsts.arrived
+		rt.work.place = workPlacer(router.Route, firsts.arrived)
+		rt.work.resolve = itemResolver(router.Route, log)
 		go everyMinute(ctx, func(ctx context.Context) {
 			// In this order: a turn that ended well is no dead owner, and what a
 			// dead one was still to be told goes to the next.

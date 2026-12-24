@@ -278,7 +278,7 @@ func (d *Desk) give(ctx context.Context, row store.WorkDeliveryRow) error {
 		return d.unreached(ctx, &row, m, it)
 	}
 	if one {
-		if r, err := d.Who(m.Event); err != nil {
+		if r, err := d.Who(turnKey(m.Event, m.Log)); err != nil {
 			return err
 		} else if r.Who == WhoRoute {
 			m.Info, m.Say = true, "Today's route had this one already ("+r.Why+")."
@@ -512,7 +512,7 @@ func (d *Desk) unreached(ctx context.Context, row *store.WorkDeliveryRow, m Mess
 	}
 	var failed []error
 	if moved {
-		failed = append(failed, d.routeActs(ctx, r, m.Event))
+		failed = append(failed, d.routeActs(ctx, r, turnKey(m.Event, m.Log)))
 	}
 	return errors.Join(append(failed, d.settle(ctx, row, m))...)
 }

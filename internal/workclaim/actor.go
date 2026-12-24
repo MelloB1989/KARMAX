@@ -48,6 +48,10 @@ type ActorRow struct {
 	Spoke string `json:"spoke,omitempty"` // who answered: WhoOwner or WhoRoute
 	Why   string `json:"why,omitempty"`   // why today's route has it
 	Late  bool   `json:"late,omitempty"`  // the owner was told it came too late
+	// Redo: today's route has it after its first turn was silent, and is
+	// still to be given it. Cleared once given, so a crash in between gives
+	// it again (today's route opens one turn per event, so never twice).
+	Redo bool `json:"redo,omitempty"`
 }
 
 // kept: an owner's promise that is still good at now.
@@ -79,6 +83,15 @@ const (
 // the owner and what became of the promise; it is KARMAX's own words.
 type Router interface {
 	RouteActs(ctx context.Context, item, event, log, why string) error
+}
+
+// turnKey is what today's route knows an event by: its line in the event log
+// when it has one, else the event's own id.
+func turnKey(event, log string) string {
+	if log != "" {
+		return log
+	}
+	return event
 }
 
 func actorKey(event string) string { return event }
@@ -153,7 +166,7 @@ func (d *Desk) limits() (take, answer time.Duration) {
 func (d *Desk) promise(it work.Item, a Arrival) (ActorRow, error) {
 	take, answer := d.limits()
 	now := d.o.Now()
-	r, _, err := d.change(a.Event, func(r *ActorRow, found bool) bool {
+	r, _, err := d.change(turnKey(a.Event, a.Log), func(r *ActorRow, found bool) bool {
 		if found {
 			return false
 		}
@@ -173,12 +186,12 @@ func (d *Desk) promise(it work.Item, a Arrival) (ActorRow, error) {
 func (d *Desk) routeHas(item, event, log, why string, force bool) (ActorRow, bool, error) {
 	now := d.o.Now()
 	moved := false
-	r, _, err := d.change(event, func(r *ActorRow, found bool) bool {
+	r, _, err := d.change(turnKey(event, log), func(r *ActorRow, found bool) bool {
 		switch {
 		case !found:
 			*r = ActorRow{Who: WhoRoute, Item: item, Log: log, Why: why}
 		case r.Who == WhoOwner && r.Spoke == "" && (force || !r.kept(now)):
-			r.Who, r.Why = WhoRoute, why
+			r.Who, r.Why, r.Redo = WhoRoute, why, true
 		default:
 			return false
 		}
@@ -243,7 +256,7 @@ func (d *Desk) took(m Message) (bool, ActorRow, error) {
 		return true, ActorRow{}, nil
 	}
 	now := d.o.Now()
-	r, _, err := d.change(m.Event, func(r *ActorRow, found bool) bool {
+	r, _, err := d.change(turnKey(m.Event, m.Log), func(r *ActorRow, found bool) bool {
 		switch {
 		case !found:
 			return false // decided before rows were kept: as it was
@@ -305,14 +318,21 @@ func (d *Desk) overdue(ctx context.Context) error {
 	var failed []error
 	for _, kv := range rows {
 		var r ActorRow
-		if json.Unmarshal([]byte(kv.Value), &r) != nil || r.Who != WhoOwner || r.kept(now) {
+		if json.Unmarshal([]byte(kv.Value), &r) != nil {
+			continue
+		}
+		if r.Who == WhoRoute && r.Redo {
+			failed = append(failed, d.routeActs(ctx, r, kv.Key))
+			continue
+		}
+		if r.Who != WhoOwner || r.kept(now) {
 			continue
 		}
 		why := r.Owner + " did not take it up in time"
 		if r.Ask {
 			why = r.Owner + " did not answer in time"
 		}
-		after, moved, err := d.routeHas(r.Item, kv.Key, r.Log, why, false)
+		after, moved, err := d.routeHas(r.Item, kv.Key, "", why, false)
 		if err != nil || !moved {
 			failed = append(failed, err)
 			continue
@@ -329,9 +349,38 @@ func (d *Desk) routeActs(ctx context.Context, r ActorRow, event string) error {
 	if router, ok := d.o.Hands.(Router); ok {
 		failed = append(failed, router.RouteActs(ctx, r.Item, event, r.Log, r.Why))
 	}
+	if len(failed) == 0 || failed[0] == nil {
+		_, _, err := d.change(event, func(r *ActorRow, found bool) bool {
+			if !found || !r.Redo {
+				return false
+			}
+			r.Redo = false
+			return true
+		})
+		failed = append(failed, err)
+	}
 	if r.Took && r.Item != "" {
 		failed = append(failed, d.keep(Message{ID: deliveryID("late", r.Item, event), Kind: Late, Item: r.Item, Event: event, Log: r.Log,
 			Say: "Today's route has answered this one (" + r.Why + "). For your information: do not answer it, and do not act on it."}))
 	}
 	return errors.Join(failed...)
+}
+
+// meanwhile counts the events of an item the operator had while they held it.
+func (d *Desk) meanwhile(item string) int {
+	if !d.o.OneActor {
+		return 0
+	}
+	rows, err := d.st.KVList(actorGroup)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, kv := range rows {
+		var r ActorRow
+		if json.Unmarshal([]byte(kv.Value), &r) == nil && r.Item == item && r.Owner == string(work.Operator) {
+			n++
+		}
+	}
+	return n
 }
