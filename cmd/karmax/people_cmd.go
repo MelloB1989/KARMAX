@@ -4,15 +4,19 @@ import (
 	"errors"
 	"fmt"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
+	"os"
 	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/runtime"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"github.com/spf13/cobra"
+	"go.uber.org/zap"
 )
 
 // peopleCmd manages who KARMAX knows, and which handles on which channels are
@@ -26,7 +30,8 @@ func peopleCmd() *cobra.Command {
 		SilenceUsage: true,
 	}
 	cmd.AddCommand(peopleListCmd(), peopleShowCmd(), peopleSetOperatorCmd(), peopleLinkCmd(),
-		peopleUnlinkCmd(), peopleProposalsCmd(), peopleConfirmCmd(), peopleLeftCmd(), peopleAliasesCmd(), peopleForgetAliasCmd())
+		peopleUnlinkCmd(), peopleProposalsCmd(), peopleConfirmCmd(), peopleLeftCmd(), peopleAliasesCmd(), peopleForgetAliasCmd(),
+		peoplePreviewCmd())
 	return cmd
 }
 
@@ -434,6 +439,27 @@ func peopleForgetAliasCmd() *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "%s is forgotten. Restart KARMAX: until then it still counts as you.\n", args[0])
 			return nil
 		}),
+	}
+}
+
+// peoplePreviewCmd opens the database read only, so it can run beside KARMAX.
+func peoplePreviewCmd() *cobra.Command {
+	return &cobra.Command{
+		Use: "preview", Short: "Show what KARMAX_PEOPLE=on would change today; it changes nothing", Args: cobra.NoArgs,
+		Long: "Chats and whose they become, and the tasks, reminders, loops and webhooks that would change.\n" +
+			"It reads the settings from its own environment: run it with the one KARMAX is started with.",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, err := config.Load(findConfig())
+			if err != nil {
+				return err
+			}
+			s, err := store.OpenReadOnly(cfg.DatabaseDSN(), zap.NewNop())
+			if err != nil {
+				return err
+			}
+			defer s.Close()
+			return runtime.PreviewPeople(cmd.OutOrStdout(), s, cfg, loopkit.Registered(), os.Getenv, time.Now())
+		},
 	}
 }
 

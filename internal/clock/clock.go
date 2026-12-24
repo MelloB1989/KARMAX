@@ -5,6 +5,7 @@ package clock
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
@@ -20,6 +21,9 @@ const resolution = 10 * time.Second
 const batch = 64
 
 type Clock struct {
+	// Hold reports a timer that stays armed and does not fire. Set before Start.
+	Hold func(store.Timer) bool
+
 	store     *store.Store
 	bus       *bus.Log
 	workspace string
@@ -78,14 +82,29 @@ func (c *Clock) Start(ctx context.Context) {
 	}()
 }
 
+// due are the due timers that are not held. What is held must not fill up the
+// batch, or nothing behind it would ever fire.
+func (c *Clock) due() ([]store.Timer, error) {
+	for limit := batch; ; limit *= 2 {
+		all, err := c.store.DueTimers(c.workspace, time.Now(), limit)
+		if err != nil || c.Hold == nil {
+			return all, err
+		}
+		free := slices.DeleteFunc(slices.Clone(all), c.Hold)
+		if len(free) > 0 || len(all) < limit {
+			return free, nil
+		}
+	}
+}
+
 func (c *Clock) sweep() {
-	due, err := c.store.DueTimers(c.workspace, time.Now(), batch)
+	due, err := c.due()
 	if err != nil {
 		c.log.Warn("could not read due timers", zap.Error(err))
 		return
 	}
 	for _, t := range due {
-		if err := c.bus.Publish(eventFor(t)); err != nil {
+		if err := c.bus.Publish(EventFor(t)); err != nil {
 			// Left armed: the next sweep retries rather than losing it.
 			c.log.Error("timer could not be published; it stays armed",
 				zap.String("timer", t.ID), zap.Error(err))
@@ -97,9 +116,9 @@ func (c *Clock) sweep() {
 	}
 }
 
-// eventFor builds the event a timer publishes. The id is derived, not random,
+// EventFor builds the event a timer publishes. The id is derived, not random,
 // so a republish after a crash appends once — exactly-once firing.
-func eventFor(t store.Timer) bus.Event {
+func EventFor(t store.Timer) bus.Event {
 	payload := map[string]any{}
 	for k, v := range t.Payload {
 		payload[k] = v

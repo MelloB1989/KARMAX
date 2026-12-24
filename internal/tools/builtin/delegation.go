@@ -195,6 +195,9 @@ func ResumeDelegations(base ClaudeCodeTool) int {
 	}
 	n := 0
 	for _, row := range rows {
+		if base.Hold != nil && base.Hold(row) {
+			continue
+		}
 		jobID := strings.TrimPrefix(row.ID, "delegation-")
 		t := base
 		t.AgentID = row.AgentID
@@ -205,6 +208,9 @@ func ResumeDelegations(base ClaudeCodeTool) int {
 		var input map[string]any
 		if err := json.Unmarshal([]byte(row.Progress), &input); err != nil || input == nil {
 			input = map[string]any{"prompt": row.Goal}
+		}
+		if c, ok := circle.Decode(row.Circle); ok {
+			input = circle.Carry(circle.With(context.Background(), c), input)
 		}
 		prompt := row.Goal
 		if sid := row.SessionKey; looksLikeUUID(sid) && sessionCreated(sid) {

@@ -16,6 +16,9 @@ import (
 )
 
 type Scheduler struct {
+	// Hold reports a job that stays scheduled and does not run. Set before Start.
+	Hold func(ScheduledJob) bool
+
 	cron  *cron.Cron
 	store *store.Store
 	bus   *bus.Log
@@ -218,6 +221,16 @@ func (s *Scheduler) RunJobNow(id string) error {
 	return nil
 }
 
+// EventFor is the event a job publishes when it fires.
+func EventFor(j ScheduledJob) bus.Event {
+	return bus.NewEvent(bus.EventScheduledJob, j.AgentID, map[string]any{
+		"job_id":   j.ID,
+		"job_name": j.Name,
+		"agent_id": j.AgentID,
+		"payload":  j.Payload,
+	})
+}
+
 func (s *Scheduler) fireJob(id string) {
 	s.mu.RLock()
 	entry, ok := s.jobs[id]
@@ -228,16 +241,15 @@ func (s *Scheduler) fireJob(id string) {
 	}
 
 	j := entry.job
+	if s.Hold != nil && s.Hold(j) {
+		s.log.Info("a scheduled job is held and did not run", zap.String("job", j.Name))
+		return
+	}
 	now := time.Now()
 
 	s.log.Info("firing scheduled job", zap.String("job", j.Name), zap.String("agent", j.AgentID))
 
-	if err := s.bus.Publish(bus.NewEvent(bus.EventScheduledJob, j.AgentID, map[string]any{
-		"job_id":   j.ID,
-		"job_name": j.Name,
-		"agent_id": j.AgentID,
-		"payload":  j.Payload,
-	})); err != nil {
+	if err := s.bus.Publish(EventFor(j)); err != nil {
 		s.log.Error("scheduled job did not fire — the event could not be recorded",
 			zap.String("job", j.Name), zap.Error(err))
 	}

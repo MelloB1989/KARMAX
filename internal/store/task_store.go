@@ -348,6 +348,19 @@ WHERE status = 'working' AND updated_at < ?`, time.Now(), stuckSince)
 	return res.RowsAffected()
 }
 
+// SetTaskCircle says whose a task is that does not say so yet; found is false
+// when there is no such task.
+func (s *Store) SetTaskCircle(id, circle string) (found bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.exec(`UPDATE tasks SET circle = ? WHERE id = ? AND circle = ''`, circle, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // PruneTasks drops finished tasks older than a cutoff. Failed ones survive, so
 // something that never got done stays visible rather than ageing quietly out.
 func (s *Store) PruneTasks(before time.Time) (int64, error) {

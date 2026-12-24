@@ -314,10 +314,19 @@ func (rt *KarmaxRuntime) notifyOnce(key, agentID, kind, title, body string) {
 // resumeDelegations restarts the background delegations the daemon died
 // during (builtin.ResumeDelegations), each for the agent that started it.
 func (rt *KarmaxRuntime) resumeDelegations() {
+	if circle.Gated() {
+		rt.resumeDelegationsBut(delegationParked)
+		return
+	}
+	rt.resumeDelegationsBut(nil)
+}
+
+// resumeDelegationsBut leaves those that hold reports as they are.
+func (rt *KarmaxRuntime) resumeDelegationsBut(hold func(store.Task) bool) {
 	if rt.store == nil || rt.bus == nil {
 		return
 	}
-	base := builtin.ClaudeCodeTool{Store: rt.store, Publish: rt.bus.Publish}
+	base := builtin.ClaudeCodeTool{Store: rt.store, Publish: rt.bus.Publish, Hold: hold}
 	if rt.cfg != nil {
 		base.DataDir = rt.cfg.Karmax.DataDir
 		base.EngineAPIURL, base.EngineBrowserToken = rt.apiBaseURL, rt.apiBrowserToken

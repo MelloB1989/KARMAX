@@ -179,6 +179,11 @@ func (m chatMemory) start(d chatMemoryDeps, src chatmemory.Source, tune func(*ch
 		Schedule:    loopkit.Every(m.Every),
 		Run: func(ctx context.Context, k loopkit.Kit) error {
 			res, err := syncer.Tick(ctx)
+			if errors.Is(err, circle.ErrCantNow) {
+				// The chat's cursor stays where it is, so nothing is lost.
+				k.Logf("%s: waits, because %s is not set; what was said is kept and read later", m.Loop, circleLoginEnv)
+				err = nil
+			}
 			if res.Batches > 0 || len(res.Stalled) > 0 || err != nil {
 				k.Logf("%s: %d batches: added %d, corrected %d, forgot %d, refused %d; more to read: %v; stalled chats: %d",
 					m.Loop, res.Batches, res.Added, res.Updated, res.Forgotten, res.Refused, res.More, len(res.Stalled))

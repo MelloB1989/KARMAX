@@ -37,6 +37,8 @@ type ClaudeCodeTool struct {
 	// Publish delivers the result of a background delegation as an event. Nil
 	// means background mode is unavailable and every call runs inline.
 	Publish func(bus.Event) error
+	// Hold reports an interrupted delegation that ResumeDelegations leaves as it is.
+	Hold func(store.Task) bool
 	// Browser is the operator's browser session. When it is running, the
 	// harness gets it — see browserArgs.
 	Browser *browser.Session

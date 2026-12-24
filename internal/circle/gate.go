@@ -98,6 +98,8 @@ const (
 	ByCall Proof = "the operator, on the phone"
 	// ByTask: a task whose maker was the operator.
 	ByTask Proof = "a task the operator's own turn made"
+	// ByAnswer: the operator said yes to work that did not say who set it.
+	ByAnswer Proof = "the operator's own answer to the list of parked work"
 )
 
 // Own says that the work of ctx is the operator's, and why. Work that somebody

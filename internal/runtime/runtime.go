@@ -202,6 +202,8 @@ type KarmaxRuntime struct {
 	messageOperator func(text string) error
 	// reportOperator delivers a turn's report there, as a notice.
 	reportOperator func(text string) error
+	// parkedMu keeps two answers to the list of parked work apart (parked.go).
+	parkedMu sync.Mutex
 	// postOperator is both, for text that an answer has to be matched to.
 	postOperator func(producer, text string) (id string, err error)
 	// attention decides what reaches the operator now, what waits for the
@@ -1374,6 +1376,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 		// runs initModels, and capturing it here captures nil.
 	}
 
+	rt.holdParked()
 	rt.clock.Start(ctx)
 	rt.connectors.StartPollers(ctx)
 	// Keep the console's health column true without anyone clicking. A status
@@ -1444,6 +1447,8 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	// Owned work is driven forward on its own clock, not by whoever happens to
 	// send the next message.
 	rt.startTaskRunner(ctx)
+	rt.tellNoLogin()
+	rt.startParked(ctx)
 
 	// Now that every agent has its API session, the harness can be given one
 	// to fall back to. Wired before this point, the fallback is nil and a
@@ -1534,7 +1539,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	if rt.api != nil {
 		rt.api.SetRunLoop(rt.RunLoopByName)
 		rt.api.SetChatTurn(rt.chatTurn)
-		rt.api.SetChatCommand(rt.peopleCommand)
+		rt.api.SetChatCommand(rt.chatCommand)
 		rt.api.SetLoopHealth(func() (any, error) { return rt.LoopHealthReport() })
 		rt.api.SetSystemHealth(func() (any, error) { return rt.SystemHealthReport() })
 		// listLoopInfos (loopinfo.go) covers every tier, including disabled
@@ -1665,7 +1670,7 @@ func (rt *KarmaxRuntime) routeToAgent(evt bus.Event) error {
 		return nil
 	}
 	rt.notePerson(a, evt)
-	if rt.peopleCommandMessage(evt) {
+	if rt.peopleCommandMessage(evt) || rt.parkedMessage(evt) {
 		return nil
 	}
 	// A delegation started for a request a task now owns reports to that
