@@ -80,7 +80,9 @@ the operator starts is not held back.
 
 ## Hooks
 
-Executables. All but `exe` are required; none is supplied.
+Executables. All but `exe` are required. `hooks/` has a set for a systemd user
+service and a build host reached by SSH; INSTALL.md says how to put them in
+place.
 
 |Hook|Does|
 |---|---|
@@ -97,5 +99,5 @@ Executables. All but `exe` are required; none is supplied.
 Run it outside the daemon's own process group: a ship started from a turn would
 wait for that turn. In a systemd unit, set `KillMode=process`, or the second
 process ends with the first. After a power cut run `karmax-ship recover` before the
-service is relied on, for example from a unit at boot. It does nothing when no
-ship was cut short.
+service is relied on; `karmax-ship-recover.service` does so at every start. It
+does nothing when no ship was cut short.
