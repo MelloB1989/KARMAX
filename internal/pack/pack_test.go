@@ -237,6 +237,10 @@ func TestDiffTakesBackWhatIsGone(t *testing.T) {
 			t.Errorf("it takes back %q:\n%s", no, d)
 		}
 	}
+	// How many did not fit is no news.
+	if d := Diff(make("- w_1 [open] One\n", "- Rent is 90 (id: m1)\n- and 3 more not shown\n"), make("- w_1 [open] One\n", "- Rent is 90 (id: m1)\n- and 4 more not shown\n")); d != "" {
+		t.Errorf("only the number left out changed: %q", d)
+	}
 	other := make("- w_2 [open] Two\n", "")
 	other.Item = "w_2"
 	if d := Diff(was, other); d != "This replaces all that KARMAX memory told you before.\n\n"+other.Text {
