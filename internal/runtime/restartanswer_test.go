@@ -31,6 +31,10 @@ func TestARestartClosesOnlyWhatWasAnswered(t *testing.T) {
 			[]msg{{"new", "op", 0, 0}}, map[string][]float64{"op": {20}}, map[string]bool{"new": false}},
 		"it was answered in the second it came": {
 			[]msg{{"new", "op", 0.4, 0}}, map[string][]float64{"op": {0}}, map[string]bool{"new": false}},
+		"the answer in that second was to the one before": {
+			[]msg{{"old", "op", -30, 0.2}, {"new", "op", 0.4, 0}}, map[string][]float64{"op": {0}}, map[string]bool{"new": true}},
+		"the one before was over a second earlier": {
+			[]msg{{"old", "op", -30, -0.8}, {"new", "op", 0.4, 0}}, map[string][]float64{"op": {0}}, map[string]bool{"new": false}},
 		"it came while the one before was answered, and then began": {
 			[]msg{{"old", "op", 0, 30.6}, {"new", "op", 10, 0}}, map[string][]float64{"op": {30}}, map[string]bool{"new": true}},
 		"it waited, and then was answered": {
@@ -54,7 +58,7 @@ func TestARestartClosesOnlyWhatWasAnswered(t *testing.T) {
 				if _, err := rt.store.StartAgentTurn(row); err != nil {
 					t.Fatal(err)
 				}
-				if m.end > 0 {
+				if m.end != 0 {
 					if err := rt.store.FinishAgentTurn(m.id, store.TurnOK, ""); err != nil {
 						t.Fatal(err)
 					}
@@ -65,16 +69,7 @@ func TestARestartClosesOnlyWhatWasAnswered(t *testing.T) {
 			}
 			for chat, times := range c.answers {
 				for _, s := range times {
-					id := chat + at(s).String()
-					if err := rt.store.SaveChannelMessage(store.StoredChannelMessage{ID: id, ChannelID: chat, ChannelType: "whatsapp",
-						Direction: "outbound", Content: "an answer"}); err != nil {
-						t.Fatal(err)
-					}
-					// The record stamps a message itself, to the second.
-					if _, err := rt.store.DB().Exec(`UPDATE channel_messages SET created_at = ? WHERE id = ?`,
-						at(s).UTC().Format("2006-01-02 15:04:05"), id); err != nil {
-						t.Fatal(err)
-					}
+					saidAt(t, rt.store, chat+at(s).String(), chat, "an answer", at(s))
 				}
 			}
 			rt.resumeInterruptedTurns()
