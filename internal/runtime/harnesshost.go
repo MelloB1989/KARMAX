@@ -809,6 +809,9 @@ func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (age
 	prompt := h.prompts[key]
 	if h.matter != nil {
 		key = h.matter(ctx, key) // a matter's own session has the agent's brief
+		if oneOff(key) {
+			defer h.sup.CloseIfIdle(key)
+		}
 	}
 	turn, err := h.sup.SendWith(ctx, key, kind, text, harness.Options{
 		MCPConfig:    browserMCPConfig(ctx, h.browser, kind),

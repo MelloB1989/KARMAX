@@ -34,6 +34,7 @@ const (
 	// long today's route waits for the item's owner to be known.
 	takeUp     = 30 * time.Minute
 	answerWait = 10 * time.Minute
+	urgentWait = 2 * time.Minute
 	settleWait = 6 * time.Second
 )
 
@@ -181,6 +182,14 @@ func (d *Desk) storedRow(event string) (ActorRow, error) {
 	return r, err
 }
 
+// urgentWait is how long an owner has for what the screen called urgent.
+func (d *Desk) urgentWait() time.Duration {
+	if d.o.UrgentWait > 0 {
+		return d.o.UrgentWait
+	}
+	return urgentWait
+}
+
 func (d *Desk) limits() (take, answer time.Duration) {
 	take, answer = d.o.TakeUp, d.o.AnswerWait
 	if take <= 0 {
@@ -204,6 +213,9 @@ func (d *Desk) promise(it work.Item, a Arrival) (ActorRow, error) {
 		due := now.Add(take)
 		if a.Person {
 			due = now.Add(answer)
+		}
+		if a.Urgent {
+			due = now.Add(d.urgentWait())
 		}
 		*r = ActorRow{Who: WhoOwner, Owner: named(it.Owner), Item: it.ID, Log: a.Log, Due: due.Unix(), Ask: a.Person, Held: it.Owner.Kind == work.Operator, Event: a.Event}
 		return true

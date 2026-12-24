@@ -59,6 +59,16 @@ func workOneOptions(get func(string) string) (take, answer time.Duration, sessio
 	return take, answer, sessions, unread
 }
 
+// workUrgentWait is KARMAX_WORK_URGENT_WAIT (default 2m): how long an owner
+// has for what the screen or the source calls urgent.
+func workUrgentWait(get func(string) string) time.Duration {
+	d, err := time.ParseDuration(strings.TrimSpace(get("KARMAX_WORK_URGENT_WAIT")))
+	if err != nil || d <= 0 {
+		return 0
+	}
+	return d
+}
+
 // oneActor reports that the router asks who acts.
 func (rt *KarmaxRuntime) oneActor() bool {
 	d := rt.workDesk()
@@ -331,6 +341,9 @@ func (rt *KarmaxRuntime) arrivalOf(a *workclaim.Arrival, ev workroute.Event) {
 		evt := loggedEvent(rec)
 		a.FromOperator = rt.fromOperator(evt)
 		a.Urgent = evt.Kind == bus.EventSystemCritical
+		if ag, ok := rt.agents.Get(evt.AgentID); ok && ag != nil && ag.Urgent(evt) {
+			a.Urgent = true // what the screen or the source says
+		}
 	}
 	a.Person = !a.FromOperator && ev.MessageID != "" && a.Chat != "" && asksSomething(ev.Text, ev.Where)
 }
@@ -342,18 +355,26 @@ func asksSomething(text, where string) bool {
 }
 
 // matterSession is the session a turn goes to: its matter's own when it has
-// one and the bound lets it live, else key.
+// one and the bound lets it live; else, and for a question that could not
+// wait for it, a one-off session of the matter's (its record only, no
+// history), closed after the turn. Never the agent's main session.
 func (rt *KarmaxRuntime) matterSession(ctx context.Context, key string) string {
 	item := agent.MatterOf(ctx)
 	if item == "" || !rt.oneActor() {
 		return key
 	}
 	k := matterKey(key, item)
-	if !rt.work.matters.admit(k) {
-		return key
+	if !agent.MatterOnce(ctx) && rt.work.matters.admit(k) {
+		return k
 	}
-	return k
+	return k + matterOnceMark + strconv.FormatInt(time.Now().UnixNano(), 36)
 }
+
+// matterOnceMark is in the key of a one-off session of a matter.
+const matterOnceMark = "/once/"
+
+// oneOff reports a one-off session's key: closed after its turn.
+func oneOff(key string) bool { return strings.Contains(key, matterOnceMark) }
 
 // answersOf is the key of the event news asks its owner to answer; "" when
 // it is for information, or not about one event.

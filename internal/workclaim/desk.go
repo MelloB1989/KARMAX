@@ -55,6 +55,9 @@ type Options struct {
 	// a person who waits gives the owner that long even without a Judge.
 	TakeUp     time.Duration
 	AnswerWait time.Duration
+	// UrgentWait is how long an owner has for what the screen (reflex) or
+	// the source calls urgent; zero: 2 minutes.
+	UrgentWait time.Duration
 	// SettleWait is how long today's route waits for an event's owner to be
 	// known; zero: 6 seconds.
 	SettleWait time.Duration
